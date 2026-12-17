@@ -13,18 +13,29 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
-// swapBeforeLoadStore runs swap right before the first LoadRun after arming
-// reads, then delegates unchanged; it applies no identity policy of its own.
+// swapBeforeLoadStore runs swap right before its first read of a run after
+// arming — the read door's header observation (store.ObserveRun), or a load —
+// then delegates unchanged; it applies no identity policy of its own, and
+// observes headers through the store it wraps.
 type swapBeforeLoadStore struct {
 	store.RunStore
 	swap func()
 }
 
-func (s *swapBeforeLoadStore) LoadRun(ctx context.Context, id string) (*store.Run, error) {
+func (s *swapBeforeLoadStore) runSwap() {
 	if hook := s.swap; hook != nil {
 		s.swap = nil
 		hook()
 	}
+}
+
+func (s *swapBeforeLoadStore) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
+	s.runSwap()
+	return store.ObserveRunDataHeader(ctx, s.RunStore, id)
+}
+
+func (s *swapBeforeLoadStore) LoadRun(ctx context.Context, id string) (*store.Run, error) {
+	s.runSwap()
 	return s.RunStore.LoadRun(ctx, id)
 }
 

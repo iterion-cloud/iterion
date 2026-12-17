@@ -548,7 +548,10 @@ func TestExpectedMutationsServeTheAdmittedRun(t *testing.T) {
 
 // W4 (E rows): an unchecked request — no expectation, or one under
 // ITERION_RUN_BIRTH_CHECK=0 — calls its service as HEAD does: HEAD's status
-// and not one bound store access, before or after the response.
+// and, before or after the response, not one store access bound to an
+// admitted origin; the execution it starts makes no bound access at all. The
+// run service's reads through its read door carry the header-only binding of
+// what each observed (assertNoOriginBinding).
 func TestUncheckedExpectedMutationsStayUnbound(t *testing.T) {
 	for _, off := range []bool{false, true} {
 		for _, row := range expectRows() {
@@ -569,11 +572,7 @@ func TestUncheckedExpectedMutationsStayUnbound(t *testing.T) {
 					t.Fatalf("%s unchecked: %d %s, want %d", row.name, got.status, got.body, row.ok)
 				}
 				calls, _ := fx.store.probe.recorded()
-				for _, c := range calls {
-					if c.bound {
-						t.Fatalf("%s unchecked made a bound access: %+v", row.name, c)
-					}
-				}
+				assertNoOriginBinding(t, row.name+" unchecked", calls)
 			})
 		}
 	}

@@ -31,11 +31,18 @@ import (
 // ---------------------------------------------------------------------------
 
 // storeCall is one store access the probe recorded: the method, the run it
-// addressed, whether its context carried a run data binding, and whether it
-// came after the handler returned.
+// addressed, whether its context carried a run data binding and whose, and
+// whether it came after the handler returned.
 type storeCall struct {
 	method, runID string
 	bound, after  bool
+	// origin: the binding observes the run's stored tenant, as
+	// store.BindRunObservation binds an admitted origin (the gate's
+	// admission, a socket's). A binding that observes no tenant is the
+	// header-only one the run service's read door (store.ObserveRun) took
+	// from the header it observed: the service's own read of whatever run
+	// holds the ID, never an admission.
+	origin bool
 	// inRun: the access came from a run goroutine the run service
 	// spawned, whenever it ran relative to the response.
 	inRun bool
@@ -62,10 +69,11 @@ type chainedFailure struct {
 }
 
 func (p *actionProbe) observe(ctx context.Context, method, id string) error {
-	_, bound := store.RunDataBindingFrom(ctx)
+	binding, bound := store.RunDataBindingFrom(ctx)
+	_, tenantObserved := binding.TenantID()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.calls = append(p.calls, storeCall{method: method, runID: id, bound: bound, after: p.after.Load(), inRun: inRunGoroutine()})
+	p.calls = append(p.calls, storeCall{method: method, runID: id, bound: bound, origin: bound && tenantObserved, after: p.after.Load(), inRun: inRunGoroutine()})
 	if err, ok := p.fail[method]; ok {
 		delete(p.fail, method)
 		if next, ok := p.then[method]; ok {
@@ -122,7 +130,21 @@ func (p *actionProbe) recorded() ([]storeCall, []string) {
 }
 
 // The probed methods of the filesystem gate store: every write a bound row
-// makes, and the reads beside LoadRun an execution makes most.
+// makes, the read door's header observation, and the reads beside LoadRun an
+// execution makes most.
+
+// ObserveRunDataHeader is the read door's header observation (store.ObserveRun)
+// of a reader that writes the run after it. A reader that writes nothing
+// observes the header without the run's write lock
+// (store.LockFreeObservation), through the filesystem store's own listing
+// observation, which no probe sees: its first probed access is the door's
+// load under the binding it observed.
+func (s *gateStore) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
+	if err := s.probe.observe(ctx, "ObserveRunDataHeader", id); err != nil {
+		return store.RunDataHeader{}, err
+	}
+	return s.FilesystemRunStore.ObserveRunDataHeader(ctx, id)
+}
 
 func (s *gateStore) SaveRun(ctx context.Context, r *store.Run) error {
 	if err := s.probe.observe(ctx, "SaveRun", r.ID); err != nil {
@@ -723,22 +745,37 @@ func (fx *actionFixture) assertSuccessorUntouched(t *testing.T, pic *replacement
 }
 
 // assertBoundUntilRefused is the site half: after the replacement, every
-// store access of the action carried the binding, and the only unbound one
-// is the failure rule's confirm read.
+// store access of the action carried the admitted origin's binding, and the
+// only other one is the failure rule's unbound confirm read.
 func (fx *actionFixture) assertBoundUntilRefused(t *testing.T) {
 	t.Helper()
 	calls, _ := fx.store.probe.recorded()
-	var unbound []storeCall
-	bound := 0
+	assertOriginUntilConfirmRead(t, calls)
+}
+
+// assertOriginUntilConfirmRead requires every access but one to carry the
+// admitted origin's binding, and that one to be the failure rule's unbound
+// confirm read (LoadRun). The run service reads the addressed run through
+// its read door, whose header observation under the origin's binding refuses
+// the successor: a reader that writes nothing makes that observation through
+// the filesystem store's lock-free listing observation, which no probe sees,
+// so the confirm read may be the only access recorded. An action that dropped
+// the binding shows here either way: the door would observe the successor
+// fresh, and its load or the action's writes would carry the header-only
+// binding of that observation, or none.
+func assertOriginUntilConfirmRead(t *testing.T, calls []storeCall) {
+	t.Helper()
+	var other []storeCall
+	origin := 0
 	for _, c := range calls {
-		if c.bound {
-			bound++
+		if c.origin {
+			origin++
 			continue
 		}
-		unbound = append(unbound, c)
+		other = append(other, c)
 	}
-	if bound == 0 || len(unbound) != 1 || unbound[0].method != "LoadRun" {
-		t.Fatalf("after the replacement the action made %d bound accesses and these unbound ones %+v, want its accesses bound and one unbound confirm read", bound, unbound)
+	if len(other) != 1 || other[0].method != "LoadRun" || other[0].bound {
+		t.Fatalf("after the replacement the action made %d accesses bound to the admitted origin and these others %+v, want its accesses bound to the origin and one unbound confirm read", origin, other)
 	}
 }
 
@@ -1050,7 +1087,9 @@ func waitRunSettled(t *testing.T, st store.RunStore, id string) {
 }
 
 // W3b: at the current birth every probed store access of a bound row
-// carries the binding — no service path of a B or P row drops it.
+// carries the admitted origin's binding — no service path of a B or P row
+// drops it, and none reads the run afresh through the read door, which would
+// bind only the header it observed.
 func TestBoundMutationsBindEveryStoreAccess(t *testing.T) {
 	for _, row := range actionRows() {
 		t.Run(fmt.Sprintf("%02d-%s", row.n, row.name), func(t *testing.T) {
@@ -1074,8 +1113,8 @@ func TestBoundMutationsBindEveryStoreAccess(t *testing.T) {
 				t.Fatalf("%s made no probed store access", row.name)
 			}
 			for _, c := range calls {
-				if !c.bound {
-					t.Fatalf("%s made an unbound access: %+v (all: %+v)", row.name, c, calls)
+				if !c.origin {
+					t.Fatalf("%s made an access without the admitted origin's binding: %+v (all: %+v)", row.name, c, calls)
 				}
 			}
 		})
@@ -1084,8 +1123,12 @@ func TestBoundMutationsBindEveryStoreAccess(t *testing.T) {
 
 // W4: an unchecked request — no expectation, or one under
 // ITERION_RUN_BIRTH_CHECK=0 — calls its service as HEAD does: HEAD's status
-// and not one bound store access. A failure of an unchecked action reads
-// nothing more (no confirm read).
+// and the request context unbound, so not one store access carries an
+// admitted origin's binding. The run service reads the run through its read
+// door (ADR-181 D8): the door's load, and what the service does next under
+// it, carry the header-only binding of the header that read observed, never
+// an admission. A failure of an unchecked action reads nothing more (no
+// confirm read).
 func TestUncheckedMutationsStayUnbound(t *testing.T) {
 	for _, off := range []bool{false, true} {
 		for _, row := range actionRows() {
@@ -1101,11 +1144,7 @@ func TestUncheckedMutationsStayUnbound(t *testing.T) {
 					t.Fatalf("%s unchecked: %d %s, want %d", row.name, got.status, got.body, row.ok)
 				}
 				calls, _ := fx.store.probe.recorded()
-				for _, c := range calls {
-					if c.bound {
-						t.Fatalf("%s unchecked made a bound access: %+v", row.name, c)
-					}
-				}
+				assertNoOriginBinding(t, row.name+" unchecked", calls)
 			})
 		}
 	}
@@ -1116,10 +1155,27 @@ func TestUncheckedMutationsStayUnbound(t *testing.T) {
 		if got.status != http.StatusNotFound {
 			t.Fatalf("pause of an absent run: %d %s, want 404", got.status, got.body)
 		}
-		if n := fx.store.loads.Load() - before; n != 1 {
-			t.Fatalf("an unchecked failure read the store %d times, want the handler's one load", n)
+		// The handler's one read is the read door's lock-free header
+		// observation, which answers the absent run without a load.
+		if n := fx.store.loads.Load() - before; n != 0 {
+			t.Fatalf("an unchecked failure loaded the run %d times, want none: the handler's read observed no run, and no confirm read follows", n)
 		}
 	})
+}
+
+// assertNoOriginBinding is W4's site half: no access of an unchecked request
+// carries an admitted origin's binding, and an execution it started makes
+// none bound at all — it never inherits a binding.
+func assertNoOriginBinding(t *testing.T, label string, calls []storeCall) {
+	t.Helper()
+	for _, c := range calls {
+		if c.origin {
+			t.Fatalf("%s made an access bound to an admitted origin: %+v (all: %+v)", label, c, calls)
+		}
+		if c.inRun && c.bound {
+			t.Fatalf("%s started an execution that made a bound access: %+v (all: %+v)", label, c, calls)
+		}
+	}
 }
 
 // nonEndorsingStore forwards every call with its context but does not

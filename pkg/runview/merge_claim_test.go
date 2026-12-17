@@ -279,6 +279,13 @@ func (c cancelSensitiveStore) UpdateRunMergeIf(ctx context.Context, id string, u
 	return c.RunStore.UpdateRunMergeIf(ctx, id, upd, expectedFrom)
 }
 
+// ObserveRunDataHeader is the wrapped store's header observation, so the
+// read door (store.ObserveRun) observes through this decorator and its
+// overrides stay in force.
+func (c cancelSensitiveStore) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
+	return store.ObserveRunDataHeader(ctx, c.RunStore, id)
+}
+
 // cancelAfterMergeClaimStore disconnects the request only after the real
 // conditional claim succeeds. It preserves the context-sensitive outcome
 // writer, so dropping WithoutCancel in production still loses the outcome.

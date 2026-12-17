@@ -114,28 +114,35 @@ func wantSocketOpen(t *testing.T, c *websocket.Conn, label string) {
 
 // The act rung of a socket with a credential (the DisableAuth chain stamps
 // the dev-mode one) reads the run twice before the envelope's handler:
-// originHolds' bound load, then the run's team (runTenant, unbound).
+// originHolds' load bound to the socket's origin, then the run's team
+// (runTenant), under no origin: the run service's read door binds that load
+// to the header it observed.
 const wsActRungLoads = 2
 
 // assertWSBoundUntilRefused is the site half of a refused envelope whose run
 // was replaced right after originHolds' load: the act rung's team read
-// comes first (unbound), the failure rule's confirm read last (unbound), and
-// every access between them — the action's — carries the binding. An
-// ID-keyed signal makes no access between them.
+// comes first, bound to no origin (its read door binds only the header it
+// observed, here the successor's), the failure rule's confirm read last
+// (unbound), and every access between them — the action's — carries the
+// socket's origin. An ID-keyed signal makes no access between them. A bound
+// action whose service reads the run without the run's write lock is refused
+// at its read door's lock-free header observation, which no probe sees: it
+// may make no recorded access between them either, and an action that
+// dropped the origin would show there as an access without it.
 func assertWSBoundUntilRefused(t *testing.T, fx *actionFixture, row wsActionRow) {
 	t.Helper()
 	calls, _ := fx.store.probe.recorded()
 	n := len(calls)
-	if n < 2 || calls[0].method != "LoadRun" || calls[0].bound || calls[n-1].method != "LoadRun" || calls[n-1].bound {
-		t.Fatalf("%s after the replacement: %+v, want the team read first and the confirm read last, both unbound", row.typ, calls)
+	if n < 2 || calls[0].method != "LoadRun" || calls[0].origin || calls[n-1].method != "LoadRun" || calls[n-1].bound {
+		t.Fatalf("%s after the replacement: %+v, want the team read first, bound to no origin, and the unbound confirm read last", row.typ, calls)
 	}
 	action := calls[1 : n-1]
 	for _, c := range action {
-		if !c.bound {
-			t.Fatalf("%s made an unbound access after the replacement: %+v (all: %+v)", row.typ, c, calls)
+		if !c.origin {
+			t.Fatalf("%s made an access without the socket's origin after the replacement: %+v (all: %+v)", row.typ, c, calls)
 		}
 	}
-	if row.bound != (len(action) > 0) {
+	if !row.bound && len(action) > 0 {
 		t.Fatalf("%s made %d accesses between the team read and the confirm read: %+v", row.typ, len(action), calls)
 	}
 }
@@ -255,8 +262,10 @@ func TestRunWSAnswerCarriesTheOrigin(t *testing.T) {
 // T6': on a socket admitted on the run's current birth the mutating
 // envelopes serve the run: queue_message and the inactive cancel ack and
 // land, every probed store access after the act rung bound to the socket's
-// origin; the answer resumes the run, and nothing after originHolds' load —
-// the envelope's reads, the execution's accesses — carries the binding.
+// origin; the answer resumes the run, and nothing after originHolds' load
+// carries the socket's origin: the envelope's reads go through the run
+// service's read door, bound to the header each observed, and the
+// execution's accesses carry no binding at all.
 func TestRunWSOriginMutationsBindOnAnExpectation(t *testing.T) {
 	for _, name := range []string{"queue-message", "cancel-inactive"} {
 		t.Run("writes/"+name, func(t *testing.T) {
@@ -276,8 +285,8 @@ func TestRunWSOriginMutationsBindOnAnExpectation(t *testing.T) {
 				t.Fatalf("%s at the current birth landed no write (calls %+v)", row.typ, calls)
 			}
 			for _, call := range calls {
-				if !call.bound {
-					t.Fatalf("%s at the current birth made an unbound access: %+v (all: %+v)", row.typ, call, calls)
+				if !call.origin {
+					t.Fatalf("%s at the current birth made an access without the socket's origin: %+v (all: %+v)", row.typ, call, calls)
 				}
 			}
 			a, err := fx.native.LoadRun(t.Context(), actionRunID)
@@ -308,11 +317,9 @@ func TestRunWSOriginMutationsBindOnAnExpectation(t *testing.T) {
 		waitRunSettled(t, fx.native, actionRunID)
 		mustWS(t, fx.store.failure())
 		calls, _ := fx.store.probe.recorded()
+		assertNoOriginBinding(t, "the answer", calls)
 		executed := false
 		for _, call := range calls {
-			if call.bound {
-				t.Fatalf("the answer or its execution made a bound access: %+v", call)
-			}
 			if call.method == "AppendEvent" || call.method == "SaveCheckpoint" {
 				executed = true
 			}
@@ -359,8 +366,10 @@ func armLegacyReplacement(fx *gateFixture, n int32, replace func(context.Context
 	return pic
 }
 
-// assertLegacyCalls: the replacement ran; the envelope's only bound access
-// was originHolds' one load, and every access after it was unbound.
+// assertLegacyCalls: the replacement ran; the envelope's only access bound
+// to the socket's origin was originHolds' one load, and no access after it
+// carried an origin (assertNoOriginBinding): the run service's reads through
+// its read door bind only the header each observed.
 func (pic *wsLegacyPicture) assertLegacyCalls(t *testing.T, fx *gateFixture, original string) {
 	t.Helper()
 	mustWS(t, fx.store.failure())
@@ -369,20 +378,16 @@ func (pic *wsLegacyPicture) assertLegacyCalls(t *testing.T, fx *gateFixture, ori
 	if pic.birth == "" || pic.birth == original {
 		t.Fatalf("the replacement did not run: successor birth %q, original %q", pic.birth, original)
 	}
-	if len(pic.pre) < 1 || pic.pre[0].method != "LoadRun" || !pic.pre[0].bound {
-		t.Fatalf("before the replacement: %+v, want originHolds' bound load first", pic.pre)
+	if len(pic.pre) < 1 || pic.pre[0].method != "LoadRun" || !pic.pre[0].origin {
+		t.Fatalf("before the replacement: %+v, want originHolds' load bound to the socket's origin first", pic.pre)
 	}
 	for _, c := range pic.pre[1:] {
-		if c.bound {
-			t.Fatalf("a bound access besides originHolds' load: %+v (all: %+v)", c, pic.pre)
+		if c.origin {
+			t.Fatalf("an access bound to the socket's origin besides originHolds' load: %+v (all: %+v)", c, pic.pre)
 		}
 	}
 	calls, _ := fx.store.probe.recorded()
-	for _, c := range calls {
-		if c.bound {
-			t.Fatalf("an unchecked envelope made a bound access: %+v", c)
-		}
-	}
+	assertNoOriginBinding(t, "an unchecked envelope", calls)
 }
 
 // legacySocket dials the case's socket: (a) without an expectation, (b) on
@@ -408,8 +413,9 @@ func legacySocket(t *testing.T, fx *gateFixture, birth string, off bool) *websoc
 // A replaced by B after originHolds' bound load — after the answer's own
 // load for the answer: each envelope acts exactly as at HEAD — the message
 // lands in B's inbox, B's queued message is cancelled, the steering and the
-// pause answer their own refusal, the answer resumes B — with no bound
-// access but originHolds' load, and the socket stays open.
+// pause answer their own refusal, the answer resumes B — with no access
+// bound to the socket's origin but originHolds' load, and the socket stays
+// open.
 func TestRunWSUncheckedMutationsStayUnbound(t *testing.T) {
 	for _, tc := range []struct {
 		name string

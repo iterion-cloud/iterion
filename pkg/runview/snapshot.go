@@ -1671,14 +1671,21 @@ func worktreeAvailable(dir string) bool {
 // from the store, then fold them into a RunSnapshot. Events are
 // streamed via ScanEvents to keep memory bounded for long runs.
 //
+// The run is read through the read door (store.ObserveRunFrom): its header
+// is observed and the record loaded under that binding, so an Exact run is
+// folded and a successor born under the ID between the two is refused. The
+// fold writes nothing, so the observation takes no run write lock
+// (store.LockFreeObservation).
+//
 // The scan carries the loaded run's observation — its header and the
 // tenant its store recorded (runObservation) — so a native store refuses
 // the events of a successor recreated under the same ID with a different
 // header or in another tenant instead of folding them into this run's
-// metadata. Caller intent is compared, never replaced, and nothing is
-// reloaded. A store that ignores its context gets no such guarantee.
+// metadata. What the caller's context carries for this run is compared,
+// never replaced, and nothing is reloaded. A store that ignores its context
+// gets no such guarantee.
 func BuildSnapshot(ctx context.Context, s store.RunStore, runID string) (*RunSnapshot, error) {
-	ctx, run, err := store.LoadRunWithValueFormat(ctx, s, runID)
+	ctx, run, err := store.ObserveRunFrom(ctx, s, runID, store.LockFreeObservation())
 	if err != nil {
 		return nil, err
 	}

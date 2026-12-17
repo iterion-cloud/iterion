@@ -51,12 +51,17 @@ func (s *Service) AnswerInteractionCtx(ctx context.Context, runID, interactionID
 // them. The auto-resume carries origin (ResumeSpec.ExpectOrigin) on the
 // unbound ctx, so the execution it starts keeps no binding. The wake of a
 // parked node is keyed by run ID, behind the bound load.
+//
+// The run is read through the read door (store.ObserveRunFrom): without an
+// origin, the accesses above run under the binding that read observed, so
+// an Exact run is answered and a successor born under the ID since the read
+// refuses them.
 func (s *Service) AnswerInteractionExpecting(ctx context.Context, runID, interactionID, answer string, origin ActionOrigin) (*AnswerInteractionResult, error) {
 	bctx, err := origin.Bind(ctx, s.store)
 	if err != nil {
 		return nil, err
 	}
-	r, err := s.LoadRunCtx(bctx, runID)
+	bctx, r, err := store.ObserveRunFrom(bctx, s.store, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -125,10 +130,13 @@ func (s *Service) AnswerInteractionExpecting(ctx context.Context, runID, interac
 }
 
 // PendingAsyncInteractions lists the run's pending async questions
-// (studio card + CLI inspect surface).
+// (studio card + CLI inspect surface). The run is read through the read
+// door, without the run write lock (it writes nothing), and its
+// interactions are listed under the binding that read observed.
 func (s *Service) PendingAsyncInteractions(ctx context.Context, runID string) ([]*store.Interaction, error) {
-	if _, err := s.LoadRunCtx(ctx, runID); err != nil {
+	bound, _, err := store.ObserveRunFrom(ctx, s.store, runID, store.LockFreeObservation())
+	if err != nil {
 		return nil, err
 	}
-	return store.ListPendingAsyncInteractions(ctx, s.store, runID, "")
+	return store.ListPendingAsyncInteractions(bound, s.store, runID, "")
 }

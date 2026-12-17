@@ -26,6 +26,13 @@ type snapshotOriginBarrier struct {
 	exact      string
 }
 
+// ObserveRunDataHeader is the wrapped store's header observation, so the
+// read door (store.ObserveRun) observes through this decorator and its
+// overrides stay in force.
+func (s *snapshotOriginBarrier) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
+	return store.ObserveRunDataHeader(ctx, s.RunStore, id)
+}
+
 func (s *snapshotOriginBarrier) LoadRun(ctx context.Context, id string) (*store.Run, error) {
 	run, err := s.RunStore.LoadRun(ctx, id)
 	if hook := s.afterLoad; hook != nil {
@@ -381,6 +388,8 @@ func TestSnapshotOriginScanFailureAfterVisit(t *testing.T) {
 	}
 }
 
+// snapshotOriginCustom is a store outside the native guarantee: it answers
+// the run it holds whatever ID is asked, and scans no event.
 type snapshotOriginCustom struct {
 	store.RunStore
 	run   *store.Run
@@ -396,16 +405,26 @@ func (s *snapshotOriginCustom) ScanEvents(context.Context, string, func(*store.E
 	return nil
 }
 
+// snapshotOriginCustomHeaders is snapshotOriginCustom observing the header of
+// a protocol-0 run "r".
+type snapshotOriginCustomHeaders struct{ *snapshotOriginCustom }
+
+func (s snapshotOriginCustomHeaders) ObserveRunDataHeader(context.Context, string) (store.RunDataHeader, error) {
+	return store.RunDataHeader{RunID: "r", Format: store.LegacyValueFormat}, nil
+}
+
 // TestSnapshotOriginCustomContract pins what a store outside the native
-// guarantee still gets: its own run snapshots as before, while metadata
-// naming another run (or none) is refused before any event is scanned.
+// guarantee gets from the read door BuildSnapshot reads through: a store
+// that observes the header of its run snapshots it as before, metadata
+// naming another run (or none) is refused before any event is scanned, and
+// a store that observes no header is refused, never read unbound.
 func TestSnapshotOriginCustomContract(t *testing.T) {
 	for _, id := range []string{"r", "", "other"} {
 		t.Run("id="+id, func(t *testing.T) {
 			s := &snapshotOriginCustom{run: &store.Run{ID: id, WorkflowName: "wf"}}
-			snap, err := BuildSnapshot(t.Context(), s, "r")
+			snap, err := BuildSnapshot(t.Context(), snapshotOriginCustomHeaders{s}, "r")
 			if id != "r" {
-				if !errors.Is(err, store.ErrValueFormatChanged) || snap != nil || s.scans != 0 {
+				if !errors.Is(err, store.ErrRunDataIdentityChanged) || snap != nil || s.scans != 0 {
 					t.Fatalf("foreign metadata must refuse before scan: err=%v snapshot=%v scans=%d", err, snap != nil, s.scans)
 				}
 				return
@@ -415,6 +434,12 @@ func TestSnapshotOriginCustomContract(t *testing.T) {
 			}
 		})
 	}
+	t.Run("no header observation", func(t *testing.T) {
+		s := &snapshotOriginCustom{run: &store.Run{ID: "r", WorkflowName: "wf"}}
+		if snap, err := BuildSnapshot(t.Context(), s, "r"); !errors.Is(err, store.ErrRunDataCapability) || snap != nil || s.scans != 0 {
+			t.Fatalf("a store that observes no header must be refused before scan: err=%v snapshot=%v scans=%d", err, snap != nil, s.scans)
+		}
+	})
 }
 
 func TestSnapshotOriginExistingIntentAndCancel(t *testing.T) {

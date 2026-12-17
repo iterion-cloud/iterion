@@ -18,13 +18,18 @@ import (
 
 // snapshotWSStore replaces run A with B through the native store once the
 // snapshot's scan begins, then delegates the scan unchanged. It schedules
-// the race; the identity policy under test stays in the native store.
+// the race; the identity policy under test stays in the native store, whose
+// header observation the read door makes through it.
 type snapshotWSStore struct {
 	ran atomic.Bool
 	store.RunStore
 	before func() error
 	once   sync.Once
 	err    error
+}
+
+func (s *snapshotWSStore) ObserveRunDataHeader(c context.Context, id string) (store.RunDataHeader, error) {
+	return store.ObserveRunDataHeader(c, s.RunStore, id)
 }
 
 func (s *snapshotWSStore) ScanEvents(c context.Context, id string, v func(*store.Event) bool) error {
