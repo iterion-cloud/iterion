@@ -663,7 +663,9 @@ func (e *Engine) resolveEachPath(path []string, sc resolveScope) any {
 		return nil
 	}
 	fe := e.workflow.Foreaches[name]
-	coll := e.resolveForeachCollection(fe, sc)
+	// A refused collection reads as empty here, in a template; the foreach's
+	// back-edge fails its crossing on the refusal.
+	coll, _ := e.resolveForeachCollection(fe, sc)
 	idx := runStateIterationCounters(sc.rs)[foreachCounterKey(name)]
 	count := len(coll)
 	switch path[field] {
@@ -697,10 +699,13 @@ func foreachCounterKey(name string) string { return "foreach/" + name }
 // resolveForeachCollection resolves a foreach's collection template to a slice,
 // reusing the same coercion as fan_out_each (handles []interface{}, a
 // JSON-string array, and reflected slices). A non-array resolves to nil, which
-// foreach treats as an empty collection.
-func (e *Engine) resolveForeachCollection(fe *ir.Foreach, sc resolveScope) []any {
+// foreach treats as an empty collection. A collection the run's exact
+// contract refuses (ErrExactValueRefused) is no empty collection: it is
+// returned with the nil slice, and the foreach's back-edge fails its crossing
+// on it.
+func (e *Engine) resolveForeachCollection(fe *ir.Foreach, sc resolveScope) ([]any, error) {
 	if len(fe.CollectionRefs) == 0 {
-		return nil
+		return nil, nil
 	}
 	var values valueContract
 	ctx := context.Background()
@@ -710,7 +715,7 @@ func (e *Engine) resolveForeachCollection(fe *ir.Foreach, sc resolveScope) []any
 			ctx = sc.rs.ctx
 		}
 	}
-	arr, err := values.array(ctx, e.resolveRef(fe.CollectionRefs[0], sc), fe.Name, fe.CollectionRaw)
+	arr, err := values.array(ctx, e.resolveRef(fe.CollectionRefs[0], sc), "foreach", fe.Name, fe.CollectionRaw)
 	if err != nil {
 		// A simulation may know the failure rests on a value it made up: the
 		// simulated collection stands in, so the body is crossed and its
@@ -723,12 +728,15 @@ func (e *Engine) resolveForeachCollection(fe *ir.Foreach, sc resolveScope) []any
 			Err:        err,
 		}); inconclusive {
 			if list, ok := standIn.([]any); ok {
-				return list
+				return list, nil
 			}
 		}
-		return nil
+		if errors.Is(err, ErrExactValueRefused) {
+			return nil, err
+		}
+		return nil, nil
 	}
-	return arr
+	return arr, nil
 }
 
 // resolveLoopPath resolves a {{loop.<name>.<field>[.subfield…]}} reference.
@@ -1078,21 +1086,23 @@ func (e *Engine) resolveVarsLogging(inputs map[string]any, logger *iterlog.Logge
 // resolveVarsUnder is resolveVarsLogging under a run's value contract
 // (valueContract.readVar). Under the exact contract a value the exact reading
 // refuses for its fidelity (exactRefusal) refuses the run with
-// ErrExactValueRefused, the first var by name; a declared-type mismatch keeps
-// the raw value, as the legacy reading does.
+// ErrExactValueRefused, the first such var by name — a default the launch
+// replaces counts only through its launch value; a declared-type mismatch
+// keeps the raw value, as the legacy reading does.
 func (e *Engine) resolveVarsUnder(ctx context.Context, values valueContract, inputs map[string]any, logger *iterlog.Logger) (map[string]any, error) {
 	vars := make(map[string]any)
 	expandFn := e.varExpandFn()
-	var refused error
+	// refused holds each var's refusal by name: a launch value that replaces
+	// a refused default clears it, since the run never reads that default.
+	refused := map[string]error{}
 	read := func(origin, name string, raw any, vt ir.VarType) any {
+		delete(refused, name)
 		resolved, err := values.readVar(ctx, raw, vt, expandFn)
 		if err == nil {
 			return resolved
 		}
 		if values.exact && exactRefusal(err) {
-			if refused == nil {
-				refused = fmt.Errorf("%w: var %q (%s): %w", ErrExactValueRefused, name, origin, err)
-			}
+			refused[name] = fmt.Errorf("%w: var %q (%s): %w", ErrExactValueRefused, name, origin, err)
 			return nil
 		}
 		// Fall back to whatever the caller passed, expanded — the engine's
@@ -1120,8 +1130,8 @@ func (e *Engine) resolveVarsUnder(ctx context.Context, values valueContract, inp
 		}
 		vars[k] = read("launch value", k, inputs[k], decl.Type)
 	}
-	if refused != nil {
-		return nil, refused
+	if len(refused) > 0 {
+		return nil, refused[slices.Min(slices.Collect(maps.Keys(refused)))]
 	}
 
 	// Foot-gun guard: a var explicitly set to the repo root — e.g.

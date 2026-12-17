@@ -459,7 +459,7 @@ The orchestrator made these calls and stated them:
 
 - Same-format ABA, revocation of external handles, and Mongo+S3 atomicity. They stay out of scope, as `run-value-formats.md` already says.
 - The absence of bytes written by a binary that held old credentials and was never stopped. The window's scale-to-0 and the credential rotation are the guarantee, not a witness.
-- Arbitrary decimal arithmetic. The numeric contract preserves lexemes and integer range, and an Exact run refuses arithmetic that cannot stay exact (`expr.ErrInexactArithmetic`, P9) rather than rounding it.
+- Arbitrary decimal arithmetic. The numeric contract preserves lexemes and integer range, and an Exact run refuses arithmetic that cannot stay exact (`expr.ErrInexactArithmetic`, P9) rather than rounding it; only an operation with a native float (a declared `float`, `run.cost_usd`) rounds, in binary64.
 
 ## Adversarial review disposition (codex gpt-6-astra, xhigh — 15 findings, each re-verified against the code)
 

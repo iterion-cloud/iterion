@@ -81,7 +81,7 @@ func TestLiteralTemplateForeachRefIsAStringNotAnArray(t *testing.T) {
 	if value := e.resolveRef(refs[0], rs.scope()); value != "{{" {
 		t.Fatalf("collection reference=%v", value)
 	}
-	if got := e.resolveForeachCollection(wf.Foreaches["scan"], rs.scope()); len(got) != 0 {
-		t.Fatalf("non-array literal produced items=%v", got)
+	if got, err := e.resolveForeachCollection(wf.Foreaches["scan"], rs.scope()); len(got) != 0 || err != nil {
+		t.Fatalf("non-array literal produced items=%v, %v", got, err)
 	}
 }

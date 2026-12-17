@@ -71,19 +71,27 @@ func exactRefusal(err error) bool {
 }
 
 // array is coerceToArray under c: the exact contract decodes a collection
-// given as JSON text without rounding its numbers.
-func (c valueContract) array(ctx context.Context, val any, routerID, over string) ([]any, error) {
+// given as JSON text without rounding its numbers. Text that is no JSON
+// reads as in a legacy run, and JSON `null` is the empty collection there
+// too; JSON text the exact reading cannot hold (a repeated key, invalid
+// Unicode) is refused, typed (ErrExactValueRefused). owner names the
+// collection's node for the error: `fan_out_each router "r"`, `foreach "f"`.
+func (c valueContract) array(ctx context.Context, val any, owner, name, over string) ([]any, error) {
 	text, isText := val.(string)
-	if !c.exact || !isText || strings.TrimSpace(text) == "" {
-		return coerceToArray(val, routerID, over)
+	trimmed := strings.TrimSpace(text)
+	if !c.exact || !isText || trimmed == "" || !json.Valid([]byte(trimmed)) {
+		return coerceToArray(val, name, over)
 	}
-	decoded, err := valuecodec.DecodeJSON(ctx, []byte(strings.TrimSpace(text)))
+	decoded, err := valuecodec.DecodeJSON(ctx, []byte(trimmed))
 	if err != nil {
-		return nil, fmt.Errorf("fan_out_each router %q: 'over' %q resolved to a string that is not an exact JSON array: %w", routerID, over, err)
+		return nil, fmt.Errorf("%w: %s %q: 'over' %q resolved to a string that is not an exact JSON array: %w", ErrExactValueRefused, owner, name, over, err)
+	}
+	if decoded == nil {
+		return nil, nil
 	}
 	arr, ok := decoded.([]any)
 	if !ok {
-		return nil, fmt.Errorf("fan_out_each router %q: 'over' %q resolved to a string that is not a JSON array: it holds %T", routerID, over, decoded)
+		return nil, fmt.Errorf("%s %q: 'over' %q resolved to a string that is not a JSON array: it holds %T", owner, name, over, decoded)
 	}
 	return arr, nil
 }

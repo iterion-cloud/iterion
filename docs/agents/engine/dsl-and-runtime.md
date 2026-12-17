@@ -68,15 +68,22 @@ child and a resume, and `n > 9007199254740992` takes the right edge.
 
 **Refusals.** `ErrExactValueRefused` refuses what the exact reading cannot
 hold: a var's text (a repeated key, invalid Unicode, a non-finite number)
-fails the run at its start, an answer refuses the resume before it writes,
-and a fractional or out-of-range cap refuses the crossing. A declared-type
-mismatch keeps its raw value, as in a legacy run. `expr.ErrInexactArithmetic`
-refuses arithmetic that cannot stay exact: an int64 overflow, an integer
-past int64, an operand binary64 does not hold exactly (the decimal 0.1, an
-integer past 2^53) meeting a float, a non-finite result. Decimal arithmetic
-is not implemented: `100 * 0.8` is refused, `100 * 0.5` computes. A native
-float (a declared `float`, `run.cost_usd`) computes in binary64. A decimal
-lexeme negates by its text, so `-0.1` is the decimal.
+fails the run at its start, unless a launch value replaces that default; an
+answer refuses the resume before it writes; a fractional or out-of-range cap
+refuses the crossing; a foreach collection's JSON text fails its back-edge.
+A declared-type mismatch keeps its raw value, as in a legacy run.
+`expr.ErrInexactArithmetic` refuses arithmetic that cannot stay exact: an
+int64 overflow, an integer past int64, an operand binary64 does not hold
+exactly (the decimal 0.1, an integer past 2^53) meeting a fraction, and a
+fractional result binary64 does not hold. Decimal arithmetic is not
+implemented: a fraction computes on binary64-exact operands to a
+binary64-exact result, returned as its decimal lexeme. `100 * 0.5` is `50`;
+`100 * 0.8`, `0.5 / 3` and `9007199254740991 + 0.5` are refused. An
+operation with a native float (a declared `float`, `run.cost_usd`) computes
+in binary64 and rounds. A decimal lexeme negates by its text, so `-0.1` is
+the decimal. A refusal fails the site that meets it, with
+`EXPRESSION_FAILED` at a crossing: a compute node, an edge's `when` (never
+read as false), a loop cap, a `sized_by` reading the guard prices with.
 
 A declared `float` (var, schema field, answer) is binary64 in both formats,
 and an Exact run compares it with a decimal literal exactly: a `float` 0.1
@@ -84,14 +91,19 @@ is not the literal `0.1`. Declare `json` to keep the lexeme.
 
 **Not yet under the contract.** Backend and sandbox transports (P9b: the
 tool node's stdout, claw's output, delegate IPC), a model route's `when:`
-gate (`ClawExecutor.fallbackWhenActive`), the compute conformance of a
-`float` field (`model.ConformComputeOutput`), the supervisors'
-`Engine.ResolveVars`, queue and HTTP ingress (P11a, P12), and the CLI's
-`--answers-file` read through `encoding/json`.
+gate (`ClawExecutor.fallbackWhenActive`), the launch-time walks over launch
+vars (`ir.Workflow.LaunchVarEdgeFilter`, `ir.DecideOnLaunchVars`), the
+compute conformance of a `float` field (`model.ConformComputeOutput`), the
+legacy var readings beside the run (the supervisors' `Engine.ResolveVars`,
+the sandbox's file-secret vars in `startSandbox`, the credential
+admission's `credentialRouteView`), queue and HTTP ingress (P11a, P12), and
+the CLI's `--answers-file` read through `encoding/json`.
 
-Witnesses: `TestExactRunKeepsEveryNumberExact` (tagged, a real Exact run on
-the filesystem store), `TestLegacyRunKeepsItsNumericReading` (the legacy
-reading pinned), `TestValueContract*`, `TestExactNumericOperations`.
+Witnesses: `TestExactRunKeepsEveryNumberExact` and
+`TestExactRunFailsOnAWhenItCannotComputeExactly` (tagged, real Exact runs
+on the filesystem store), `TestLegacyRunKeepsItsNumericReading` (the legacy
+reading pinned), `TestExact*Refusal*`, `TestValueContract*`,
+`TestExactNumericOperations`.
 
 ## Where the rest went
 

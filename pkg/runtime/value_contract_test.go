@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/iterion-cloud/iterion/pkg/dsl/expr"
@@ -126,6 +127,26 @@ func TestExactVarReadingRefusesWhatItCannotHold(t *testing.T) {
 	}
 }
 
+// TestExactRefusalOfAReplacedDefaultDoesNotCount: a default the exact
+// reading refuses refuses the run only when the run reads it; a launch value
+// that replaces it is the var's only reading.
+func TestExactRefusalOfAReplacedDefaultDoesNotCount(t *testing.T) {
+	wf := numericVarsWorkflow()
+	wf.Vars["doc"].Default = `{"n": 1, "n": 2}`
+	e := New(wf, nil, nil, WithLogger(iterlog.Nop()))
+	exact := valueContract{exact: true}
+	if _, err := e.resolveVarsUnder(context.Background(), exact, nil, iterlog.Nop()); !errors.Is(err, ErrExactValueRefused) {
+		t.Fatalf("exact reading of a refused default = %v, want ErrExactValueRefused", err)
+	}
+	got, err := e.resolveVarsUnder(context.Background(), exact, map[string]any{"doc": `{"n": 3}`}, iterlog.Nop())
+	if err != nil || !reflect.DeepEqual(got["doc"], map[string]any{"n": json.Number("3")}) {
+		t.Fatalf("exact reading of a replaced default = %#v, %v; want the launch value", got["doc"], err)
+	}
+	if _, err := e.resolveVarsUnder(context.Background(), exact, map[string]any{"doc": `{"m": 1, "m": 2}`}, iterlog.Nop()); !errors.Is(err, ErrExactValueRefused) || !strings.Contains(err.Error(), "launch value") {
+		t.Fatalf("exact reading of a refused launch value = %v, want its own refusal", err)
+	}
+}
+
 // TestExactRunRefusesAVarItCannotHoldAndFailsIt: the refusal of a var
 // reaches the run's start, which fails the run with the typed cause before
 // any node runs.
@@ -158,16 +179,31 @@ func TestValueContractReadsCollectionsAnswersAndCapsExactly(t *testing.T) {
 	ctx := context.Background()
 	exact, legacy := valueContract{exact: true}, valueContract{}
 
-	arr, err := exact.array(ctx, `[9007199254740993, 1.10]`, "r", "o")
+	arr, err := exact.array(ctx, `[9007199254740993, 1.10]`, "foreach", "r", "o")
 	if err != nil || !reflect.DeepEqual(arr, []any{json.Number("9007199254740993"), json.Number("1.10")}) {
 		t.Fatalf("exact collection = %#v, %v", arr, err)
 	}
-	if arr, err = legacy.array(ctx, `[9007199254740993, 1.10]`, "r", "o"); err != nil || !reflect.DeepEqual(arr, []any{float64(9007199254740992), 1.1}) {
+	if arr, err = legacy.array(ctx, `[9007199254740993, 1.10]`, "foreach", "r", "o"); err != nil || !reflect.DeepEqual(arr, []any{float64(9007199254740992), 1.1}) {
 		t.Fatalf("legacy collection = %#v, %v", arr, err)
 	}
-	for _, text := range []string{`[{"a":1,"a":2}]`, `{"a":1}`} {
-		if _, err := exact.array(ctx, text, "r", "o"); err == nil {
-			t.Fatalf("exact collection %s accepted", text)
+	// The exact reading refuses, typed, only the JSON text it cannot hold;
+	// a shape the legacy reading refuses too is refused as it is there.
+	for _, text := range []string{`[{"a":1,"a":2}]`, `["\ud800"]`} {
+		if _, err := exact.array(ctx, text, "foreach", "r", "o"); !errors.Is(err, ErrExactValueRefused) {
+			t.Fatalf("exact collection %s = %v, want ErrExactValueRefused", text, err)
+		}
+	}
+	for _, text := range []string{`{"a":1}`, `not json`} {
+		_, err := exact.array(ctx, text, "foreach", "r", "o")
+		_, legacyErr := legacy.array(ctx, text, "foreach", "r", "o")
+		if err == nil || legacyErr == nil || errors.Is(err, ErrExactValueRefused) {
+			t.Fatalf("collection %s: exact %v, legacy %v; want both refused, neither as ErrExactValueRefused", text, err, legacyErr)
+		}
+	}
+	// JSON null is the empty collection under both contracts.
+	for _, c := range []valueContract{exact, legacy} {
+		if arr, err := c.array(ctx, ` null `, "foreach", "r", "o"); err != nil || len(arr) != 0 {
+			t.Fatalf("exact=%v collection null = %#v, %v; want empty", c.exact, arr, err)
 		}
 	}
 
