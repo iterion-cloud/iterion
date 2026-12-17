@@ -144,7 +144,13 @@ func TestConfirmRebirthActsOnPositiveEvidenceOnly(t *testing.T) {
 			})
 			t.Run("the run deleted", func(t *testing.T) {
 				f := setup(t, protocol)
-				if err := f.fs.DeleteRun(store.WithIdentity(context.Background(), "team-1", "u1"), id); err != nil {
+				// The delete runs under the binding its read observed, as every
+				// delete authority does: a protocol-1 run refuses an unbound one.
+				bound, _, err := store.ObserveRunFrom(store.WithIdentity(context.Background(), "team-1", "u1"), f.fs, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := f.fs.DeleteRun(bound, id); err != nil {
 					t.Fatal(err)
 				}
 				got := f.r.confirmRebirth(f.ctx, f.msg, identityFault())
