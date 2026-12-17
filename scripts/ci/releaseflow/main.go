@@ -93,9 +93,10 @@ var newGitHub = func() (*client, repo, error) {
 	return gh, repo{dir: ".", authURL: env["GITHUB_SERVER_URL"], auth: auth}, nil
 }
 
-// newCommitter builds the client publish writes the release commit with,
-// on the release app's installation token; tests replace it. It goes to the
-// same API hosts as the job token, never anywhere else.
+// newCommitter builds the client publish and reconcile-tag write the release
+// commit and the tag's ref with, on the release app's installation token;
+// tests replace it. It goes to the same API hosts as the job token, never
+// anywhere else.
 var newCommitter = func() (*client, error) {
 	token := os.Getenv("RELEASE_COMMIT_TOKEN")
 	// Out of the environment once read: no git, script or other child the
@@ -104,7 +105,7 @@ var newCommitter = func() (*client, error) {
 		return nil, err
 	}
 	if token == "" {
-		return nil, errors.New("missing environment: RELEASE_COMMIT_TOKEN, the release app's installation token publish writes the release commit with")
+		return nil, errors.New("missing environment: RELEASE_COMMIT_TOKEN, the release app's installation token publish and reconcile-tag write the release commit and the tag's ref with")
 	}
 	return newGitHubClient(os.Getenv("GITHUB_API_URL"), os.Getenv("GITHUB_GRAPHQL_URL"), os.Getenv("GITHUB_REPOSITORY"), token)
 }
@@ -123,7 +124,7 @@ var (
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: releaseflow reconcile|plan|collect|intent|publish|verify-tag|retract|notes [flags]")
+		return errors.New("usage: releaseflow reconcile|reconcile-tag|plan|collect|intent|publish|verify-tag|retract|notes [flags]")
 	}
 	sub := args[0]
 	fs := flag.NewFlagSet("releaseflow "+sub, flag.ContinueOnError)

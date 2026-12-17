@@ -834,7 +834,8 @@ of `v*` tags, not their creation (#4427). The owner decided on 2026-12-17:
   (a publish job that stopped between its commit and its tag) is deferred,
   and `reconcile` names its tag on its `tags` output. A dedicated job,
   `reconcile-tag`, runs only then: it enters the environment `release`, mints
-  the app's token as publish does, and finishes those releases. Two jobs now
+  the app's token as publish does, and runs the whole reconciliation with
+  it, which finishes those releases. Two jobs now
   reach the key, publish and reconcile-tag; `gate` waits for both, a skipped
   reconcile-tag included. `internal/ciguard`'s release-app guard and the
   release pins hold the two jobs step for step.

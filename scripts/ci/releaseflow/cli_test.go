@@ -39,8 +39,9 @@ func workflowHelperCalls(t *testing.T, file string) map[string]string {
 		for _, st := range job.Steps {
 			if m := call.FindStringSubmatch(st.Run); m != nil {
 				args := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(m[1]), `>> "$GITHUB_OUTPUT"`))
-				// reconcile and reconcile-tag share the step id: one call,
-				// read from either job, so the two must agree.
+				// Jobs may share a step id (publish's and reconcile-tag's
+				// `helper` both build the helper): one id, one call, so
+				// the steps must agree.
 				if prev, seen := calls[st.ID]; seen && prev != args {
 					t.Fatalf("%s runs the helper as %q and %q under the step id %q: one id, one call", file, prev, args, st.ID)
 				}

@@ -46,8 +46,9 @@ name: 🏷️ Version
 # internal/ciguard/release_test.go pins the jobs,
 # scripts/ci/releaseflow's tests the plan and the derivation.
 #
-# The release is written through the GitHub API under the job's own token
-# (ADR-187) by scripts/ci/releaseflow, built from main's tree, and the
+# The release is written through the GitHub API by scripts/ci/releaseflow,
+# built from main's tree — the commit and the tag's ref under the release
+# app's token, everything else under the job's own (ADR-187) — and the
 # release commit is DERIVED by it, never taken from the job that runs
 # release-it:
 #   - reconcile (contents + actions: write) runs main's helper only: it
@@ -78,8 +79,8 @@ name: 🏷️ Version
 #     a compare-and-swap on the base, the annotated tag (its ref with the
 #     release app's token, as the commit), the Release, the
 #     dispatches of every workflow the tag's push and the commit's push used
-#     to start (a push of the job token starts none; trivy aside), then the
-#     done marker.
+#     to start (the release commit's `[skip ci]` keeps the app's pushes from
+#     starting them; trivy aside), then the done marker.
 # The writing jobs and the gate are pinned step for step by
 # internal/ciguard; no checkout persists a credential.
 #
