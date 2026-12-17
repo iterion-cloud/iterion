@@ -9,9 +9,10 @@ import "unicode/utf8"
 // rune boundary, followed by marker. The marker is not counted in maxBytes:
 // a caller bounding the whole result subtracts len(marker) itself.
 //
-// A budget below zero keeps no byte of s. Where s is not valid UTF-8 at the
-// cut (no rune start within utf8.UTFMax-1 bytes before it), no rune of s
-// straddles the cut and the prefix keeps maxBytes bytes.
+// A budget below zero keeps no byte of s. Rune boundaries are the ones
+// utf8.DecodeRuneInString reads: a byte that starts no valid rune counts as
+// a one-byte rune, so malformed input keeps every byte up to the budget
+// that no valid rune straddles.
 func Clip(s string, maxBytes int, marker string) string {
 	if maxBytes < 0 {
 		maxBytes = 0
@@ -25,10 +26,15 @@ func Clip(s string, maxBytes int, marker string) string {
 // runeCut returns the largest index at most maxBytes, with maxBytes <
 // len(s), at which s can be cut without splitting a rune. A rune that
 // straddles maxBytes starts at most utf8.UTFMax-1 bytes before it, which
-// bounds the walk back.
+// bounds the walk back. The nearest rune start found cuts only when the
+// rune it begins ends past maxBytes: a rune ending at or before maxBytes,
+// followed by stray continuation bytes, leaves the cut at maxBytes.
 func runeCut(s string, maxBytes int) int {
 	for cut := maxBytes; cut >= 0 && cut > maxBytes-utf8.UTFMax; cut-- {
 		if utf8.RuneStart(s[cut]) {
+			if _, size := utf8.DecodeRuneInString(s[cut:]); cut+size <= maxBytes {
+				return maxBytes
+			}
 			return cut
 		}
 	}

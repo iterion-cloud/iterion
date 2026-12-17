@@ -98,8 +98,6 @@ func TestAssessScheduleStall(t *testing.T) {
 	}
 }
 
-// The episode is what dedups the alert: stable while the row keeps showing
-// the same stall, new when the row shows another one.
 // The launch error a stall carries is cut at 300 bytes on a rune boundary:
 // a multi-byte rune straddling the cut is dropped whole, never sent to the
 // operator's channel as half its bytes.
@@ -121,6 +119,8 @@ func TestAssessScheduleStallReasonKeepsRunesWhole(t *testing.T) {
 	}
 }
 
+// The episode is what dedups the alert: stable while the row keeps showing
+// the same stall, new when the row shows another one.
 func TestAssessScheduleStallEpisodes(t *testing.T) {
 	now := time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC)
 	grace := 2 * time.Hour

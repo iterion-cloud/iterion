@@ -1,6 +1,7 @@
 package textclip
 
 import (
+	"math/rand/v2"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -54,6 +55,66 @@ func TestClipMalformedInputKeepsTheBudget(t *testing.T) {
 	if got, want := Clip(s, 7, "…"), "ab"+strings.Repeat("\x80", 5)+"…"; got != want {
 		t.Fatalf("Clip(malformed, 7) = %q, want %q", got, want)
 	}
+}
+
+// A complete rune followed by stray continuation bytes ends on a rune
+// boundary: the cut keeps that rune and the strays up to the budget.
+func TestClipStrayContinuationKeepsTheRuneBefore(t *testing.T) {
+	tests := []struct {
+		s        string
+		maxBytes int
+		want     string
+	}{
+		{s: "a€\x80tail", maxBytes: 4, want: "a€|"},
+		{s: "a€\x80tail", maxBytes: 5, want: "a€\x80|"},
+		{s: "a\x80\x80\x80\x80", maxBytes: 3, want: "a\x80\x80|"},
+		{s: "a₀a\xff\xff\x80", maxBytes: 7, want: "a₀a\xff\xff|"},
+		{s: "\xe2\x82x€", maxBytes: 1, want: "\xe2|"},
+		{s: "ab€\x80", maxBytes: 3, want: "ab|"},
+	}
+	for _, tc := range tests {
+		if got := Clip(tc.s, tc.maxBytes, "|"); got != tc.want {
+			t.Fatalf("Clip(%q, %d) = %q, want %q", tc.s, tc.maxBytes, got, tc.want)
+		}
+	}
+}
+
+// Over random byte strings, valid or not, Clip keeps the longest prefix
+// within the budget that ends where a forward utf8.DecodeRuneInString walk
+// of s puts a rune boundary.
+func TestClipRandomInputKeepsTheLongestBoundary(t *testing.T) {
+	pieces := []string{"a", "z", "é", "€", "😀", "\x80", "\xbf", "\xc3", "\xe2", "\xf0", "\xff", "\xed\xa0\x80"}
+	rng := rand.New(rand.NewPCG(3556, 106))
+	for range 50000 {
+		var b strings.Builder
+		for range rng.IntN(10) {
+			b.WriteString(pieces[rng.IntN(len(pieces))])
+		}
+		s := b.String()
+		maxBytes := rng.IntN(len(s)+2) - 1
+		want := s
+		if budget := max(maxBytes, 0); len(s) > budget {
+			want = s[:decodeBoundaryAtOrBefore(s, budget)] + "|"
+		}
+		if got := Clip(s, maxBytes, "|"); got != want {
+			t.Fatalf("Clip(%q, %d) = %q, want %q", s, maxBytes, got, want)
+		}
+	}
+}
+
+// decodeBoundaryAtOrBefore walks s forward rune by rune, as
+// utf8.DecodeRuneInString reads it, and returns the last boundary at or
+// before limit.
+func decodeBoundaryAtOrBefore(s string, limit int) int {
+	i := 0
+	for i < len(s) {
+		_, size := utf8.DecodeRuneInString(s[i:])
+		if i+size > limit {
+			break
+		}
+		i += size
+	}
+	return i
 }
 
 // Every budget over a string mixing one- to four-byte runes: the result is
