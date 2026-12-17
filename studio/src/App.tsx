@@ -30,6 +30,7 @@ const BotWorkspaceView = lazy(() => import("@/views/botWorkspace"));
 const BotBuilderView = lazy(() => import("@/views/Bots/BotBuilder"));
 const BoardView = lazy(() => import("@/views/Board"));
 const PipelineBoardView = lazy(() => import("@/views/PipelineBoard"));
+const PipelineCardPage = lazy(() => import("@/views/PipelineBoard/PipelineCardPage"));
 const LabelsView = lazy(() => import("@/views/Board/Labels"));
 const FieldsView = lazy(() => import("@/views/Board/Fields"));
 const RunsAnalyticsView = lazy(() => import("@/views/RunsAnalytics"));
@@ -873,6 +874,26 @@ function AuthedApp() {
                 ctaLabel="Open Bots"
                 ctaHref="/bots"
                 ctaHint="Bots still ship their own bundled skills — browse them from the catalog."
+              />
+            </Route>
+          )}
+          {/* The dedicated card page every "open full page" link and
+              assistant action navigates to (cardRoutePath). */}
+          {serverInfo?.native_tracker_enabled ? (
+            <Route path="/pipelines/cards/:kind/:id">
+              <ErrorBoundary area="Pipeline card view">
+                <PipelineCardPage />
+              </ErrorBoundary>
+            </Route>
+          ) : (
+            <Route path="/pipelines/cards/:kind/:id">
+              <FeatureUnavailable
+                title="Pipeline card"
+                description="Dedicated page of one pipeline task and its in-flight run."
+                reason="The pipeline board sits on the native kanban tracker, which isn't wired on this server."
+                ctaLabel="Open Runs"
+                ctaHref="/runs"
+                ctaHint="Runs launched on this server remain visible in the Runs view."
               />
             </Route>
           )}
