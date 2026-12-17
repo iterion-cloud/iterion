@@ -300,7 +300,7 @@ func (s *Service) ConfirmPasswordReset(ctx context.Context, token, newPassword, 
 	if err != nil {
 		return LoginResult{}, fmt.Errorf("auth: read the account of reset %s: %w", rec.ID, err)
 	}
-	hash, err := HashPassword(newPassword)
+	hash, err := s.passwords.Hash(ctx, u.ID, newPassword)
 	if err != nil {
 		return LoginResult{}, err
 	}
@@ -387,10 +387,10 @@ func (s *Service) ChangePassword(ctx context.Context, userID, currentPassword, n
 	}
 	u, err := s.store.GetUser(ctx, userID)
 	if errors.Is(err, identity.ErrNotFound) {
-		return LoginResult{}, refused(ErrInvalidCredentials, ReasonUnknownAccount)
+		return LoginResult{}, s.refuseProof(ctx, currentPassword, refused(ErrInvalidCredentials, ReasonUnknownAccount))
 	}
 	if err == nil && u.Status != identity.UserStatusActive {
-		return LoginResult{}, refused(ErrInvalidCredentials, ReasonWrongStatus)
+		return LoginResult{}, s.refuseProof(ctx, currentPassword, refused(ErrInvalidCredentials, ReasonWrongStatus))
 	}
 	if err != nil {
 		return LoginResult{}, fmt.Errorf("auth: read user %s: %w", userID, err)
@@ -398,7 +398,7 @@ func (s *Service) ChangePassword(ctx context.Context, userID, currentPassword, n
 	if err := s.provePassword(ctx, u, currentPassword); err != nil {
 		return LoginResult{}, err
 	}
-	hash, err := HashPassword(newPassword)
+	hash, err := s.passwords.Hash(ctx, u.ID, newPassword)
 	if err != nil {
 		return LoginResult{}, err
 	}
@@ -411,8 +411,11 @@ func (s *Service) ChangePassword(ctx context.Context, userID, currentPassword, n
 	if u, err = s.store.GetUser(ctx, userID); err != nil {
 		return LoginResult{}, fmt.Errorf("auth: read user %s: %w", userID, err)
 	}
-	if u.Status != identity.UserStatusActive || u.PasswordHash != verified {
+	if u.Status != identity.UserStatusActive {
 		return LoginResult{}, refused(ErrInvalidCredentials, ReasonCredentialReplaced)
+	}
+	if verified, err = s.stillProven(ctx, u, currentPassword, verified); err != nil {
+		return LoginResult{}, err
 	}
 	// The session's reads run before the change commits: a read that fails
 	// then leaves the password and every session as they were.
@@ -429,6 +432,7 @@ func (s *Service) ChangePassword(ctx context.Context, userID, currentPassword, n
 	// reset committed since, whose temporary password is already on its way
 	// to the account's owner out of band — and still hold the password this
 	// request verified.
+	commitAt := s.now().UTC()
 	u, err = s.store.PatchUser(ctx, u.ID, identity.UserPatch{
 		PasswordHash: &hash,
 		// The proof verified: the brute-force counter it fed clears, the
@@ -436,9 +440,15 @@ func (s *Service) ChangePassword(ctx context.Context, userID, currentPassword, n
 		Lockout:        &identity.UserLockout{},
 		IfNotStatus:    append(identity.SignInRefusingStatuses(), identity.UserStatusPendingPasswordChange),
 		IfPasswordHash: &verified,
+		// A lock landed while the current password was being checked
+		// stands: the change does not clear it.
+		IfNotLockedAt: &commitAt,
 	})
 	if errors.Is(err, identity.ErrUserPasswordChanged) {
 		return LoginResult{}, refused(ErrInvalidCredentials, ReasonCredentialReplaced)
+	}
+	if errors.Is(err, identity.ErrUserLocked) {
+		return LoginResult{}, refused(ErrInvalidCredentials, ReasonLocked)
 	}
 	if errors.Is(err, identity.ErrUserStatusChanged) {
 		return LoginResult{}, refused(ErrInvalidCredentials, ReasonWrongStatus)
@@ -474,7 +484,10 @@ func (s *Service) ResetPasswordByAdmin(ctx context.Context, userID, hash string)
 	u, err := s.store.PatchUser(ctx, userID, identity.UserPatch{
 		PasswordHash: &hash,
 		Status:       &pending,
-		IfNotStatus:  identity.SignInRefusingStatuses(),
+		// Every write that installs a new password clears the brute-force
+		// lockout: the temporary password is usable at once.
+		Lockout:     &identity.UserLockout{},
+		IfNotStatus: identity.SignInRefusingStatuses(),
 	})
 	if errors.Is(err, identity.ErrUserStatusChanged) {
 		return identity.User{}, err
@@ -488,24 +501,63 @@ func (s *Service) ResetPasswordByAdmin(ctx context.Context, userID, hash string)
 	return u, nil
 }
 
+// stillProven answers the hash a credential change commits under, re-read
+// as u after its proof verified the hash verified. The stored hash may
+// have moved meanwhile: another replica's sign-in rewrote it for the same
+// password. The same password verified against the new value carries the
+// change on, under the new value — the proof already counted, so a
+// mismatch here feeds no lockout — and any other value is a credential
+// replaced meanwhile (ReasonCredentialReplaced). A transient failure of
+// that verification is returned as it is.
+func (s *Service) stillProven(ctx context.Context, u identity.User, password, verified string) (string, error) {
+	if u.PasswordHash == verified {
+		return verified, nil
+	}
+	ok, _, err := s.passwords.Verify(ctx, u.ID, password, u.PasswordHash)
+	switch {
+	case err != nil && !errors.Is(err, errPasswordMismatch) && !errors.Is(err, ErrInvalidPasswordHash) && !errors.Is(err, ErrPasswordKeyUnavailable):
+		return "", err
+	case err != nil || !ok:
+		return "", refused(ErrInvalidCredentials, ReasonCredentialReplaced)
+	}
+	return u.PasswordHash, nil
+}
+
+// refuseProof answers refusal to a password proof after the work of every
+// refusal (PasswordHasher.Refuse), or the transient failure that work met.
+func (s *Service) refuseProof(ctx context.Context, password string, refusal error) error {
+	if err := s.passwords.Refuse(ctx, password); err != nil {
+		return err
+	}
+	return refusal
+}
+
 // provePassword checks password as the proof of authority of a route acting
 // on account u, the login's proof's twin: it is refused while the account is
-// locked, and a wrong one feeds the same brute-force counter the sign-in
-// reads. The refusals are ErrInvalidCredentials, annotated with their reason.
+// locked, a wrong one feeds the same brute-force counter the sign-in reads,
+// and a right one is decided by claimProof before the route goes on — a
+// lock landed meanwhile refuses it. The refusals are ErrInvalidCredentials,
+// annotated with their reason.
 func (s *Service) provePassword(ctx context.Context, u identity.User, password string) error {
 	if passwordProofLocked(s.now(), u) {
-		_, _ = VerifyPassword(password, dummyHash)
+		if err := s.passwords.Refuse(ctx, password); err != nil {
+			return err
+		}
 		return refused(ErrInvalidCredentials, ReasonLocked)
 	}
-	ok, err := VerifyPassword(password, u.PasswordHash)
+	// The failure counts as soon as the comparison failed (Login's rule).
+	v, err := s.passwords.verify(ctx, u.ID, password, u.PasswordHash, func() { s.countPasswordProofFailure(ctx, u) })
 	if err != nil {
-		return refused(ErrInvalidCredentials, ReasonCorruptPasswordHash)
+		return s.proofFailure(ctx, u.ID, password, err)
 	}
-	if !ok {
-		s.countPasswordProofFailure(ctx, u)
+	if !v.ok {
 		return refused(ErrInvalidCredentials, ReasonBadPassword)
 	}
-	return nil
+	_, err = s.claimProof(ctx, u, password, v)
+	if errors.Is(err, identity.ErrUserStatusChanged) {
+		return refused(ErrInvalidCredentials, ReasonWrongStatus)
+	}
+	return err
 }
 
 // logf logs through the service logger when one is wired.

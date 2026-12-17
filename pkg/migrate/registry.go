@@ -46,6 +46,14 @@ func NewRegistry(steps ...Step) (*Registry, error) {
 				return nil, fmt.Errorf("migrate: registry: step %q requires an empty capability name", id)
 			}
 		}
+		// The runner applies an AsOfCensus step through ApplyAsOf, never
+		// ApplyCensused: a step implementing both would lose its
+		// fingerprint check without a word.
+		_, asOf := s.(AsOfCensus)
+		_, bound := s.(censusBound)
+		if asOf && bound {
+			return nil, fmt.Errorf("migrate: registry: step %q implements both AsOfCensus and ApplyCensused; the runner applies it through ApplyAsOf alone, so its fingerprint bound would never run — keep one", id)
+		}
 		r.byID[id] = s
 		r.steps = append(r.steps, s)
 	}

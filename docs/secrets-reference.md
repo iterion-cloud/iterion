@@ -274,6 +274,7 @@ intended record so a sealed bundle cannot be silently transplanted:
 | `oauth_credentials.sealed_payload` | `oauth:<user_id>:<kind>` |
 | `webhook_configs.hmac_secret_sealed` | `webhook_hmac_secret:<webhook_id>` |
 | `run_secrets.sealed_bundle` | `run_secrets:<tenant_id>/<runner_pool>/<run_id>` (records with a `key_id`; the pool segment is empty for shared-fleet runs) — legacy id-less records keep `run_secrets:<run_id>` |
+| `users.password_hash` | `iterion/password-hash/v1:<user_id>` — the Argon2id PHC string, stored as `$iterion-sealed$v=1$<key id>$<sealed>` once sealing is armed (a bare PHC string before); the key id names the ring key that sealed it |
 
 `ITERION_SECRETS_KEY` — or the `ITERION_SECRETS_KEYS` ring — is required
 at boot by the cloud SERVER, which refuses to start without key material
@@ -291,21 +292,44 @@ publish bounce.
 
 ### Rotating `ITERION_SECRETS_KEY` — current state
 
-There is **no rotation tooling yet**. The honest manual procedure
-documented in [cloud-admin.md §8](cloud-admin.md):
+Rotate through the ring
+([below](#rotating-the-at-rest-key--the-ring), [cloud-admin.md §8](cloud-admin.md)):
+a single `ITERION_SECRETS_KEY` is the ring entry `default`, so the first
+ring is `ITERION_SECRETS_KEYS="default=<old b64>,<new_id>=<new b64>"`.
+Records sealed under `default` keep opening while it stays in the ring;
+`iterion migrate password-hashes [--apply]` reports and re-seals the
+password hashes, and there is no re-seal tool yet for the other at-rest
+records (they re-seal when rewritten).
 
-1. Generate the new key.
-2. Have all users re-paste their API keys + OAuth blobs through the UI.
-3. Roll the new key into the server + runner Secret simultaneously.
-4. Drop the `api_keys`, `generic_secrets`, `oauth_credentials`,
+Replacing the key outright — the old one gone from the ring — is the
+destructive path: every sealed blob becomes unreadable the moment the new
+key takes over, and every sealed account password with it (recovery: the
+declared bootstrap admin password — `ITERION_BOOTSTRAP_ADMIN_PASSWORD` with
+`ITERION_BOOTSTRAP_ADMIN_EMAIL`, both set — then password resets by email —
+[cloud-admin.md §2](cloud-admin.md#2-required-secrets-at-boot)). A key
+believed lost is first read back from any server pod (or main-deployment
+runner pod; pool runner pods hold no key ring) still running, before
+anything restarts
+(`iterion migrate password-hashes --export-key <id>` run in the pod, redirected to a private file — the command is in [cloud-admin.md §2](cloud-admin.md#2-required-secrets-at-boot)),
+checked against its pin with the report, and put back into the Secret. The
+new key takes a **new id** through the ring — `ITERION_SECRETS_KEYS="<new id>=<key>"`
+with `ITERION_SECRETS_KEY_ID=<new id>` — never a new bare
+`ITERION_SECRETS_KEY`: that is the id `default`, pinned to the old key
+([the key id pins](#the-key-id-pins)), and every server would refuse to
+boot, its error naming the ring form. `ITERION_SECRETS_KEY_ID` does not
+apply to a bare `ITERION_SECRETS_KEY` (it is ignored without
+`ITERION_SECRETS_KEYS`): renaming the bare key would move the records
+sealed under `default`. The old key's pin stays: found again, the key goes
+back into the ring under its own id, alongside the new one, and opens what
+it sealed. For the blobs:
+
+1. Have all users re-paste their API keys + OAuth blobs through the UI.
+2. Drop the `api_keys`, `generic_secrets`, `oauth_credentials`,
    `bot_secret_bindings`, `run_secrets`, `webhook_configs.hmac_secret_sealed`
    (or wait for users / admins to overwrite their entries).
 
 Phase G in the public roadmap will add envelope encryption (master key
-in KMS, per-tenant DEKs) so rotation becomes a single update; until
-then, the step-by-step above is the operator path. **Be deliberate**:
-this is a destructive change, every sealed blob becomes unreadable the
-moment the new key takes over.
+in KMS, per-tenant DEKs) so rotation becomes a single update.
 
 ### Run bundles: no key to rotate
 
@@ -328,17 +352,110 @@ token it was launched with.
 
 The ring (`ITERION_SECRETS_KEYS` + `ITERION_SECRETS_KEY_ID`) covers
 `api_keys`, `oauth_credentials` and `generic_secrets` — the records
-that carry no key id and seal under the ring's current key:
+that carry no key id and seal under the ring's current key — and the
+account password hashes, which name theirs. A single `ITERION_SECRETS_KEY`
+is the ring entry `default`. Rotate in two restarts:
 
-1. Set `ITERION_SECRETS_KEYS="<old_id>=<b64>,<new_id>=<b64>"` and
-   `ITERION_SECRETS_KEY_ID="<new_id>"` on the server (the runner does
-   not need it any more). Restart. Opens fall back across the whole
-   ring, so records sealed under `<old_id>` keep working while it
-   stays; they re-seal under `<new_id>` only when rewritten (a
-   re-paste, a refresh-worker rewrite, a publisher grant).
-2. Retire `<old_id>` from the ring once every at-rest record has been
-   rewritten or re-pasted. A record whose key is gone refuses with
-   authentication failure.
+1. **Add** the new key to every server's ring, the old one still current:
+   `ITERION_SECRETS_KEYS="default=<old b64>,<new_id>=<b64>"` (or
+   `<old_id>=…` for a ring already named) and `ITERION_SECRETS_KEY_ID` the
+   old id. Restart every server and runner pod — the runner holds the
+   same ring to open the at-rest records it reads during a run: the
+   credential pool's API keys and OAuth records, the generic secrets, and
+   any run bundle sealed before per-run keys (ADR-123; a bundle sealed
+   since opens under its own per-run key) — each now opens what the new
+   key will seal.
+2. **Switch** `ITERION_SECRETS_KEY_ID="<new_id>"`, restart. Opens fall
+   back across the whole ring, so records sealed under the old key keep
+   working while it stays; they re-seal under `<new_id>` only when
+   rewritten (a re-paste, a refresh-worker rewrite, a publisher grant).
+3. **Retire** the old key from the ring once every at-rest record has been
+   rewritten or re-pasted, once `iterion migrate password-hashes` exits 0
+   and counts no password hash under it (`--apply` re-seals them), and
+   once every live server records the new id as current (the same report
+   lists them). A record whose key is gone refuses with authentication
+   failure. Keep the retired key offline while any archive sealed under it
+   is retained (13 months in the cold tier,
+   [cloud-backup.md](cloud-backup.md)): its restore puts the key back in
+   the ring **alongside** the key that replaced it — never instead of it,
+   the current key unchanged — then runs `iterion migrate password-hashes
+   --apply`.
+
+Password hashes are sealed once the `password-hash-sealing` migration has
+an apply recorded and each server pod has armed sealing (deploy everywhere,
+apply the step, each pod arms within one `ITERION_PASSWORD_HASH_ARM_POLL`;
+before that they stay unsealed so a rollback stays possible —
+[cloud-admin.md §2](cloud-admin.md#2-required-secrets-at-boot)). A hash
+sealed under the old key opens while it stays in the ring (under its own
+id, or under any other id holding the same key) and is re-sealed under
+`<new_id>` at the account's next sign-in or by `iterion migrate
+password-hashes --apply`, which counts each hash under the ring key that
+actually opens it, whatever key it names. A hash no ring key opens refuses
+the sign-in until the account resets its password. The re-seal and the
+sealing step compare every key of their ring with every live server's, as
+recorded in `secrets_key_checks` (a check value — HMAC-SHA-384 of a fixed
+label under the key — per key id, refreshed every minute, stamped by the
+database's clock): they refuse when a live server does not hold their
+current key the same and current, holds another key under an id they
+hold, or holds a key id they lack
+([cloud-admin.md §2](cloud-admin.md#2-required-secrets-at-boot)). The
+report alone (no `--apply`) is never refused by that comparison. A run
+refused before it read the hashes prints no count, and its `--json` carries
+the refusal as `error`. A server arms sealing once every live server holds
+its current key the same; a divergence on another key id is logged at
+error, once each time what differs changes, and does not hold back the
+arming.
+
+### The key id pins
+
+A key id names one key forever (the pins below need MongoDB as a replica
+set, as every cloud deployment does: a boot whose ring is pinned already —
+every restart of an unchanged fleet — only reads them, from the primary at
+a majority read concern — falling back to a local read when the majority
+read does not answer within 2 s (a primary elected while the set cannot
+commit at majority), the one case where a pin a later failover rolls back
+can be read; a
+boot that pins a new id writes it in a transaction a majority of the set
+must acknowledge within 30 s, else the boot fails naming the missing
+majority — a primary-secondary-arbiter set with its secondary down boots
+its unchanged fleet, and refuses a new key id until the secondary is back;
+`ITERION_SECRETS_KEY_PIN_WRITE_TIMEOUT` raises that bound and
+`ITERION_SECRETS_KEY_AGREEMENT_TIMEOUT` the 30 s of every other operation
+of the agreement, [cloud-admin.md §2](cloud-admin.md#2-required-secrets-at-boot)).
+`secrets_key_pins` holds, per key id, the
+check value of the first key seen under it (`_id` the key id, `check`,
+`pinned_at`): written insert-only, in a transaction, at boot by a server
+whose ring matches every pin, for its ids not pinned yet — a refused ring
+pins nothing — never updated, never aged out, and restored with the backups
+([cloud-backup.md](cloud-backup.md) — unlike `secrets_key_checks`, which a
+restore drops). Every process that seals compares every id of its ring with
+the pins: a server whose ring holds another key under a pinned id **refuses
+to boot** naming the id (a Secret mistyped under an id already pinned
+crash-loops rather than sealing hashes no other server opens). A new id is
+pinned to the first key a server boots with under it, whatever that key
+is: the pins tell keys apart, never which one the operator meant. A running
+server whose ring stops matching (pins restored from elsewhere)
+closes its seal gate — new passwords are refused
+(`ErrPasswordSealRefused`), nothing is sealed at sign-in — and does not arm,
+and the sealing step and `iterion migrate password-hashes` refuse. The
+liveness agreement above still decides the arming and the retirement
+("every live server holds my current key"); it no longer has to catch a
+mistype. A rotation's new key, and a lost key's replacement, take a **new
+id** through the ring, never a reused one nor a new bare
+`ITERION_SECRETS_KEY` (the id `default`); a refused boot is fixed by
+putting the pinned key back under its id. **A pin is never deleted**: a
+mistyped key that got pinned stays in the ring under its id (it opens what
+it sealed), the intended key takes a new id, and the mistyped id is retired
+once the report counts nothing under it — its pin stays
+([cloud-admin.md §2](cloud-admin.md#2-required-secrets-at-boot), which also
+shows how to check a key against its pin with the report, without booting
+a server).
+
+A key leaves a server's ring only through the documented retirement
+(cloud-admin.md §8, step 3): once armed, a new password is sealed under the
+server's current key as soon as its ring matches the pins, without waiting
+for the live servers' agreement, so a server whose ring dropped a key the
+others still seal under would seal hashes they cannot open.
 
 The per-run AAD (`tenant/pool/run`) also makes a bundle
 undecryptable outside its own identity context — a record ref served

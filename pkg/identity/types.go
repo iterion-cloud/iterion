@@ -205,18 +205,24 @@ func IsErasedEmail(email string) bool {
 
 // User is a person account.
 type User struct {
-	ID            string     `bson:"_id" json:"id"`
-	Email         string     `bson:"email" json:"email"`
-	Name          string     `bson:"name,omitempty" json:"name,omitempty"`
-	PasswordHash  string     `bson:"password_hash,omitempty" json:"-"`
-	Status        UserStatus `bson:"status" json:"status"`
-	IsSuperAdmin  bool       `bson:"is_super_admin,omitempty" json:"is_super_admin,omitempty"`
-	CreatedAt     time.Time  `bson:"created_at" json:"created_at"`
-	UpdatedAt     time.Time  `bson:"updated_at" json:"updated_at"`
-	LastLoginAt   *time.Time `bson:"last_login_at,omitempty" json:"last_login_at,omitempty"`
-	FailedLogins  int        `bson:"failed_logins,omitempty" json:"-"`
-	LockedUntil   *time.Time `bson:"locked_until,omitempty" json:"-"`
-	DefaultTeamID string     `bson:"default_team_id,omitempty" json:"default_team_id,omitempty"`
+	ID           string     `bson:"_id" json:"id"`
+	Email        string     `bson:"email" json:"email"`
+	Name         string     `bson:"name,omitempty" json:"name,omitempty"`
+	PasswordHash string     `bson:"password_hash,omitempty" json:"-"`
+	Status       UserStatus `bson:"status" json:"status"`
+	IsSuperAdmin bool       `bson:"is_super_admin,omitempty" json:"is_super_admin,omitempty"`
+	CreatedAt    time.Time  `bson:"created_at" json:"created_at"`
+	UpdatedAt    time.Time  `bson:"updated_at" json:"updated_at"`
+	LastLoginAt  *time.Time `bson:"last_login_at,omitempty" json:"last_login_at,omitempty"`
+	FailedLogins int        `bson:"failed_logins,omitempty" json:"-"`
+	LockedUntil  *time.Time `bson:"locked_until,omitempty" json:"-"`
+	// GrantRevocationPending marks an account a credential grant was
+	// written to (the bootstrap reconcile's) whose revocation after the
+	// write has not completed: set by the grant's own write, cleared once
+	// the revocation after it ended what the account minted. A reconcile
+	// that finds it set runs the grant's revocation again.
+	GrantRevocationPending bool   `bson:"grant_revocation_pending,omitempty" json:"-"`
+	DefaultTeamID          string `bson:"default_team_id,omitempty" json:"default_team_id,omitempty"`
 	// DefaultOrgID is the user's preferred active org for new sessions.
 	DefaultOrgID string `bson:"default_org_id,omitempty" json:"default_org_id,omitempty"`
 	// GitHubOrgs are the user's GitHub org logins, captured via a read:org grant
@@ -681,6 +687,12 @@ type OIDCLink struct {
 	// SSO sign-in) and for a link written before links recorded it.
 	// DeleteSessionOIDCLinks selects on it.
 	SessionLineage string `bson:"session_lineage,omitempty" json:"session_lineage,omitempty"`
+	// WriterGeneration is the session generation of the signed-in session
+	// that linked the identity (SessionLineage set): such a link is void
+	// once the account's SSO link floor rises above it (an end of what the
+	// account's sessions minted). Absent — a link written before links
+	// recorded it — reads as zero, which any raised floor voids.
+	WriterGeneration int64 `bson:"writer_generation,omitempty" json:"writer_generation,omitempty"`
 }
 
 // Sentinel errors returned by every Store implementation. Handlers
@@ -709,6 +721,9 @@ var (
 	// ErrUserEmailChanged is UserPatch.IfEmail refusing the write: the row's
 	// address is no longer the one the caller read.
 	ErrUserEmailChanged = errors.New("identity: user email changed under this write")
+	// ErrUserLocked is UserPatch.IfNotLockedAt refusing the write: the row
+	// is locked by the brute-force lockout at the instant the caller named.
+	ErrUserLocked = errors.New("identity: user locked under this write")
 	// ErrEmailPatchUnguarded is a UserPatch naming Email without IfEmail: an
 	// address change is written over the address it replaces, never blind.
 	ErrEmailPatchUnguarded = errors.New("identity: an email change names the address it replaces (IfEmail)")
@@ -828,6 +843,9 @@ type UserPatch struct {
 	// FailedLogins and LockedUntil move together or not at all — a counter
 	// written without the deadline it produced is a half-landed lockout.
 	Lockout *UserLockout
+	// GrantRevocationPending, when non-nil, sets or clears
+	// User.GrantRevocationPending.
+	GrantRevocationPending *bool
 	// IfNotStatus is the patch's PRECONDITION, evaluated atomically with the
 	// write by both stores: a row whose status is one of these is left
 	// untouched and the call returns ErrUserStatusChanged. It is what makes
@@ -851,6 +869,13 @@ type UserPatch struct {
 	// call returns ErrUserEmailChanged. It is what keeps two address changes
 	// from both landing, each over a history the other no longer matches.
 	IfEmail *string
+	// IfNotLockedAt, when non-nil, is a precondition evaluated with the
+	// write: the row must not be locked at that instant (no locked_until, or
+	// one at or before it), or the row is left untouched and the call
+	// returns ErrUserLocked. A verified password stamps under it, so a lock
+	// a concurrent wrong guess landed while the right one was being checked
+	// stands — the right guess does not clear it.
+	IfNotLockedAt *time.Time
 }
 
 // UserLockout is the brute-force lockout pair UserPatch.Lockout writes
@@ -866,7 +891,7 @@ type UserLockout struct {
 func (p UserPatch) Empty() bool {
 	return p.Name == nil && p.PasswordHash == nil && p.Status == nil && p.IsSuperAdmin == nil &&
 		p.DefaultTeamID == nil && p.DefaultOrgID == nil && p.GitHubOrgs == nil &&
-		p.LastLoginAt == nil && p.Lockout == nil && p.Email == nil
+		p.LastLoginAt == nil && p.Lockout == nil && p.Email == nil && p.GrantRevocationPending == nil
 }
 
 // refusedStatuses lists every status the patch does not write over: the ones
@@ -928,6 +953,9 @@ func (p UserPatch) precondition(u User) error {
 	}
 	if p.IfEmail != nil && u.Email != NormalizeEmail(*p.IfEmail) {
 		return ErrUserEmailChanged
+	}
+	if p.IfNotLockedAt != nil && u.LockedUntil != nil && u.LockedUntil.After(*p.IfNotLockedAt) {
+		return ErrUserLocked
 	}
 	return nil
 }

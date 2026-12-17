@@ -25,6 +25,7 @@ const (
 	forgePkg      = modulePath + "/pkg/forge"
 	webhooksPkg   = modulePath + "/pkg/webhooks"
 	orgssoPkg     = modulePath + "/pkg/auth/orgsso"
+	authPkg       = modulePath + "/pkg/auth"
 
 	useRecorderRecord = "(" + secretsPkg + ".UseRecorder).RecordUse"
 	checkUseRecorder  = secretsPkg + ".CheckUseRecorder"
@@ -115,6 +116,7 @@ var sealerOpenSites = map[string]string{
 	secretsPkg + ".openLegacyBundle":                       "the per-run sealed bundle (legacy AAD), not a stored credential",
 	secretsPkg + ".OpenOAuthVerifier":                      "a pending OAuth flow's PKCE verifier: transient state of one authorization, not a stored credential",
 	"(*" + forgePkg + ".Orchestrator).reserveHookIdentity": "issuance: the webhook identity this provisioning mints, opened to hand to its own forge hook at creation",
+	authPkg + ".OpenSealedPasswordHash":                    "an account's password hash, sealed at rest: a verifier the sign-in checks, not a credential the platform uses",
 }
 
 var sealerOpenNames = map[string]bool{"Open": true, "OpenWith": true, "OpenAny": true}

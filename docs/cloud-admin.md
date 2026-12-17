@@ -39,6 +39,261 @@ records want the server's key: with none, the 5-minute file-secret
 refresh fails every tick and the git-credential and OAuth refreshers
 never start.
 
+The same key ring seals the account password hashes: a sealed Argon2id
+hash is stored as `$iterion-sealed$v=1$<key id>$…`, sealed under the
+current key and bound to its account, so a dump of the `users` collection
+alone gives nothing to guess passwords against offline. A single
+`ITERION_SECRETS_KEY` is the ring entry `default`. Sealing arrives in an
+expand/contract sequence:
+
+1. **Deploy the release everywhere.** It reads sealed and unsealed hashes
+   and keeps writing unsealed ones, so a rollback to the previous release
+   stays possible.
+2. **Apply the migration**, by name — the epoch holds other steps an
+   operator runs on their own schedule (`bot-sources-dsl-v8`):
+   `iterion migrate epoch --census --step password-hash-sealing`, then
+   `--apply --step password-hash-sealing` (`--resume --step
+   password-hash-sealing` continues an interrupted apply), with the
+   server's key ring in the environment. The census runs every census
+   item of the epoch whatever `--step` names — the v8 items read the whole
+   run store too, so time it on a restored dump before planning the
+   window. Once the claim is acknowledged every server arms and its
+   sign-ins seal hashes meanwhile: a resume applies whatever is left, while
+   a new census followed by a new apply is refused (the store moved since
+   the census). `iterion migrate password-hashes --apply`, which seals what
+   is left once the step has an apply recorded, is the way out of an
+   interrupted apply too; `--resume` then records the step applied. The `password-hash-sealing` step
+   seals every existing hash. The census counts the accounts created more
+   than five minutes before it (on the database's clock, recorded with
+   it), and the apply and a resume count as of that same instant: an
+   account signing up between `--census` and `--apply` refuses neither,
+   and is sealed with the others. From its first `--apply` claim — not only
+   once it is applied — the boot floor of servers and runner pods refuses
+   any binary without the step's capability: the previous release stops
+   being a rollback target.
+3. **Every server pod arms sealing** within one poll of the migration
+   ledger (`ITERION_PASSWORD_HASH_ARM_POLL`, YAML
+   `auth.password_hash.arm_poll`, default `30s`, at least `1s`; a pod that
+   boots once the ledger records an apply arms at boot, one that boots
+   before says so once at warn) and writes sealed hashes from then on. A
+   hash written unsealed between the migration and the arming of its pod
+   is still verified and counted by
+   `iterion_password_hash_unsealed_after_arming_total`; the account's next
+   sign-in seals it (logged at warn with the user id where the seal is
+   written). Those hashes make `iterion migrate epoch --verify --step
+   password-hash-sealing` exit 1
+   after the apply: run `iterion migrate password-hashes --apply`, which
+   seals them once the step has an apply recorded, or let sign-ins seal
+   them.
+
+Both writers refuse a key ring that is not the servers': every server
+process records at boot, and every minute after, the check value of each
+key of its ring (an HMAC-SHA-384 of a fixed label under the key — never
+the key) and the id of its current key, in `secrets_key_checks`, one
+document per process (`_id` = host name and a nonce drawn at boot, `host`
+the host name), `seen_at` stamped by the database's clock; a graceful
+shutdown removes it. `iterion migrate epoch --apply --step
+password-hash-sealing`
+and `iterion migrate password-hashes --apply` compare every key of their
+ring with every server recorded in the last five minutes (a record dated in
+the database's future is invalid and ignored), and refuse — naming the key
+and the servers that differ — when a live server does not hold their
+current key, holds another key under its id, or seals under another current
+key; when a live server holds a key id their ring lacks, or another key
+under an id their ring holds; or when no server recorded at all. The step
+checks before the ledger records anything of its apply, so a refused apply
+neither starts the boot floor's contract nor arms a server. The report
+(`iterion migrate password-hashes` without `--apply`) writes nothing and is
+never refused by this agreement; the key pins below refuse it too. Run them with the servers' own `ITERION_SECRETS_KEY` /
+`ITERION_SECRETS_KEYS` / `ITERION_SECRETS_KEY_ID`, servers up. **Before
+`--apply`, check that every server pod appears in the report's live-servers
+table**: a pod of a release older than the sealing step writes no record, so
+the agreement cannot see it — and it would keep writing hashes under a ring
+no one compared. The report and every tool of this binary also refuse a
+store a newer binary migrated (a ledger step it does not know, a live server
+recording a capability it lacks): run the newer release's tool. Liveness is
+the record's age: the tools open the database only, not the queue the
+fleet registry lives on, so they cannot cross-check it. A server killed
+without a graceful shutdown leaves its record until it ages out of the
+window; to drop it at once:
+`db.secrets_key_checks.deleteOne({_id: "<host>/<nonce>"})`.
+
+**Bounds on a slow or degraded replica set.** The writes a majority must
+acknowledge, and the key agreement's reads, wait at most 30 s by default,
+then refuse, naming the override that raises the bound (each a duration,
+greater than zero):
+
+| Variable | Bounds |
+|---|---|
+| `ITERION_MIGRATE_LEDGER_WRITE_TIMEOUT` | every write of the migration ledger (`iterion migrate epoch`, the arming's reads stay bounded on their own) |
+| `ITERION_SECRETS_KEY_PIN_WRITE_TIMEOUT` | the transaction that pins a new key id, at boot and in the tools |
+| `ITERION_SECRETS_KEY_AGREEMENT_TIMEOUT` | every other database operation of the key agreement: the records, the pin reads, the index |
+
+Set them on the servers, the runner pods and wherever the tools run.
+
+**A key id names one key forever.** The first check value seen for a key
+id is pinned in `secrets_key_pins` — insert-only, never aged out, never
+updated, restored with the backups. A server **refuses to boot** when its
+ring holds another key under a pinned id (`keyagreement: the secrets key
+ring holds another key under an id already pinned to a key: key id
+"<id>"`), and a refused ring pins nothing; a ring that matches every pin
+then pins its ids not pinned yet. A Secret mistyped under an id already
+pinned therefore crash-loops instead of sealing hashes no other server
+opens, whether or not another server is live to compare with. A **new** id
+is pinned to the first key a server boots with under it, whatever that key
+is: the pins tell keys apart, never which one the operator meant — with a
+Secret shared by the fleet, a mistyped new key is adopted by every server,
+and the correct key is the one refused later. The arming, the sign-in's
+re-seal, every new password's seal, the sealing step and both modes of
+`iterion migrate password-hashes` compare the ring with the pins the same
+way and refuse a mismatch. The recovery from a refused boot is the key that
+id was pinned to, back under it. A genuinely new key — a replacement for a
+lost one included — always takes a **new id** through the ring
+(`ITERION_SECRETS_KEYS` with `ITERION_SECRETS_KEY_ID`), never a new bare
+`ITERION_SECRETS_KEY`, which is the id `default` again: never reuse an id,
+not even after its key is retired. A lost key's pin stays: found again, the
+key goes back under its own id, alongside the current one, and opens its
+hashes.
+
+**A pin is never deleted.** A mistyped key that got pinned — a new id
+whose first key was the typo, even one the fleet already seals under as
+current — is recovered by keeping it, never by deleting its pin (pods still
+on the typo would keep sealing under it while the pin is gone, and those
+hashes would become unopenable):
+
+1. **Keep the mistyped key under its id**, in every server's ring: it opens
+   whatever it sealed.
+2. **Add the intended key under a new id to the ring as it stands** — every
+   key the servers hold now, the mistyped one and `default` included, plus
+   the new entry —
+   `ITERION_SECRETS_KEYS="<every id=key the servers hold now>,<new id>=<intended key>"`,
+   `ITERION_SECRETS_KEY_ID` unchanged (the current id stays current), on
+   every server; restart. Dropping any key here loses every hash it sealed.
+   Then switch the current key (§8 step 2): `ITERION_SECRETS_KEY_ID=<new id>`,
+   restart; then `iterion migrate password-hashes --apply` seals again under
+   the new id what the older keys sealed.
+3. **Retire the old ids — the mistyped one included — as §8 step 3 says**:
+   an id leaves the ring only once the report exits 0 and counts no hash
+   under it, every live server records the new id as current (none holds
+   the old one as current), and the other at-rest records sealed under it
+   (BYOK, OAuth: [secrets-reference.md](secrets-reference.md#rotating-the-at-rest-key--the-ring))
+   have been rewritten. Its pin stays, and the id is never used again.
+
+A mistyped bare `ITERION_SECRETS_KEY` is the id `default`. Which key its pin
+holds is told by the boot refusal, or without booting by the report run with
+a candidate key (below, "Checking a key against its pin"): if the right key
+matches the pin (the typo came later), put the right key back; if the typo
+is pinned, take the ring form above, the mistyped key kept as `default`.
+
+**Checking a key against its pin**, without booting a server:
+`iterion migrate password-hashes` (report mode, writes nothing) refuses a
+ring holding another key under a pinned id and names the id. Run it inside
+a running server pod (it validates the server's whole cloud
+configuration), with the pod's own key variables replaced so only the
+candidate is checked (given both forms, the ring wins, as on a server). The
+candidate goes in on **stdin**, from a file — never on the command line,
+where it would land in the exec request's URI, the API server's audit log,
+the shell history and the pod's process list; the shell's builtins (`read`,
+`unset`, `export`) keep it out of every process's arguments:
+
+```sh
+kubectl -n <namespace> exec -i <server pod> -- sh -c 'IFS= read -r k; case "$k" in ""|*[!A-Za-z0-9+/=]*) echo "candidate-key.txt holds no base64 key" >&2; exit 2;; esac; unset ITERION_SECRETS_KEY ITERION_SECRETS_KEYS ITERION_SECRETS_KEY_ID; export ITERION_SECRETS_KEYS="<id>=$k" ITERION_SECRETS_KEY_ID="<id>"; exec iterion migrate password-hashes' < candidate-key.txt
+```
+
+A file whose first line is not a base64 key — an error message, the export
+refusing the terminal `-it` gave it — is refused before anything runs: `candidate-key.txt holds no base64 key`. The report's first
+line names the ring it used (`key ring used: <id>
+(current <id>)`). An error naming `key id "<id>"` is a mismatch. A report is a match only when
+it does not list `<id>` as `not pinned — nothing compared`: under an id no
+server has booted with, there is nothing to compare against.
+
+A server compares its own ring with the other live records too. It arms
+sealing only once every live server holds its current key, the same (equal
+check value); until then its writes stay unsealed, the bootstrap admin's
+included (logged at error, checked again at every poll). Two servers that
+differ on a key that is not this server's current one do not hold back its
+arming: that divergence is logged at error once, and again each time what
+differs changes. Every rewrite of
+a stored hash follows one rule:
+
+- a sealed hash is never replaced by an unsealed one — a pod not yet armed
+  leaves a sealed hash as it is, at whatever cost;
+- a hash is sealed under the current key only while every live server
+  holds that key, the same, and current — read from the live records at
+  the moment of that write. Otherwise a hash rewritten at the configured cost (§2's cost
+  paragraph) is sealed under the key that opened the stored one — or left
+  as it is when no key is known to have opened it — and a hash behind only
+  on its key is left as it is.
+
+The bootstrap admin's reconciliation (§3) follows the same rule. A pod
+that boots unarmed leaves a stored hash it can open as it is (a sealed one
+stays sealed); it writes the admin's password, unsealed, only when it must
+install one — none stored, another one stored, or a stored hash no key of
+its ring opens (a key replaced outright: the hash still sealed under the
+key the new pods lack). Once the pod arms, it checks again: with a
+declared password, a stored hash that holds it and is behind on its seal or
+cost is rewritten, sealed under the current key; one that does not hold
+this pod's declared password, or does not open, is left as it is, said at
+warn — the pod may hold a declaration the operator rotated away since it
+booted — and the next boot reconciles it. Without a declared password, the
+stored hash is sealed as it is, at its own cost. Nothing else: arming
+installs no password, re-issues no temporary password (the one printed at
+boot keeps working), leaves the admin's status, super-admin flag and
+lockout as they are. A sign-in seals a hash again under the current key only after
+reading the live servers' agreement at that moment — a pod of a fleet a
+rollout is replacing never seals under the key the new fleet lacks.
+
+Archives taken before the step still hold unsealed hashes, which can be
+guessed offline, and restoring one needs the step applied again. A restore
+drops `secrets_key_checks` before any server starts, and keeps
+`secrets_key_pins` as restored ([cloud-backup.md](cloud-backup.md)). For
+the v8 cut's drained window: the step applies only while servers run (it
+needs live servers agreeing on the ring, and with none up it refuses), so
+before draining, `iterion migrate epoch --verify --step
+password-hash-sealing` must exit 0 (nothing left to seal), and inside the
+window the v8 steps are applied by name, `--apply --step <id>` per step
+([migration-runner.md](agents/ops/migration-runner.md#the-boot-floor)).
+
+Losing the key that sealed a hash makes that password impossible to
+verify: the sign-in is refused (audit reason `password_key_unavailable`,
+the user id logged at error, never the hash). **First, before changing or
+restarting anything**: a server pod still running holds the key in its
+environment, and so does a runner pod of the main runner deployment — a
+pool runner pod holds no key ring. Export the key of the id to check — `default` for a
+bare `ITERION_SECRETS_KEY` — into a file only you can read, never onto the
+terminal or a command line; the pod's own binary reads its ring exactly as
+the server does, whatever spelling the Secret uses:
+
+```sh
+(umask 077; kubectl -n <namespace> exec <pod> -- iterion migrate password-hashes --export-key <id> > candidate-key.txt)
+```
+
+`--export-key` refuses a terminal as its output, but through `kubectl
+exec` without `-t` its output is a pipe, never your terminal: there the
+redirect is the only protection, so never run the line without it. With
+`-it` the tool sees a terminal and refuses, and its refusal lands in the
+file (the check below then answers `candidate-key.txt holds no base64
+key`).
+Check it against its pin (below, "Checking a key against its pin"), put it
+back into the Secret, and restart nothing before that: a restart destroys
+the last copy. Only when no running pod holds it is the key lost. The replacement key takes a
+**new id** through the ring — `ITERION_SECRETS_KEYS="<new id>=<key>"` with
+`ITERION_SECRETS_KEY_ID=<new id>` — never a new bare `ITERION_SECRETS_KEY`:
+that is the id `default`, pinned to the lost key, and every server would
+refuse to boot (the error names the ring form). The recovery is then the
+declared bootstrap admin password — `ITERION_BOOTSTRAP_ADMIN_PASSWORD` **and**
+`ITERION_BOOTSTRAP_ADMIN_EMAIL`, both set (§3,
+[cloud-admin-guide.md §1.1](cloud-admin-guide.md#11-bootstrap-the-super-admin)),
+which the next boot writes again — unsealed on a pod not yet armed, sealed
+under the new id once it arms; an address another account held before is
+refused, so declare one no account ever held — then a password reset by email for every
+other account — a reset stores the new password under the current key. The
+lost key's pin stays: if the key is found again, it goes back into the ring
+under its own id, alongside the new one, and opens its hashes. Replacing
+the key instead of rotating it (§8) is the same loss. A hash whose named key is gone but that another ring key opens
+still verifies, and is re-sealed under the current key at its account's
+next sign-in.
+
 The `ITERION_JWT_SECRET` is server-only. Rotating it invalidates every
 issued access token (users get a fresh one via the next refresh
 within 30 days; refresh tokens stored in Mongo are unaffected and can
@@ -71,6 +326,64 @@ refused at boot, and one above 5 minutes is logged as a warning. The price of th
 replayed within it receives the same successor the legitimate holder
 received — both then hold the same lineage, and the first rotated token
 either of them presents outside its window revokes that lineage.
+
+The Argon2id cost of account passwords is configurable:
+`ITERION_PASSWORD_ARGON2_MEMORY_KIB` (YAML
+`auth.password_hash.memory_kib`, default `65536`, 64 MiB),
+`ITERION_PASSWORD_ARGON2_TIME` (`auth.password_hash.time`, default `3`)
+and `ITERION_PASSWORD_ARGON2_THREADS` (`auth.password_hash.threads`,
+default `4`) — RFC 9106's second recommendation. A cost below it is
+accepted and logged as a warning at boot; memory above 4 GiB per hash or
+more than 64 passes is refused. A stored hash under a lower cost (less
+memory or fewer passes) is rewritten under the configured one at its
+account's next sign-in; one under a higher cost is kept. Every refused
+password — an unknown, locked, disabled or password-less account, an
+unreadable hash, a wrong password — does the same work: one hash at the
+configured cost and one at the cost of the releases before it (64 MiB, 2
+passes, 1 lane), so neither the timing nor a busy answer tells the cases
+apart. A wrong password answered busy after its comparison failed still
+counts toward the account's lockout, as soon as the comparison failed —
+a busy budget or a client hanging up afterwards does not skip the count,
+and concurrent wrong guesses all count. A locked account refuses every
+password proof, the right one included, for the lockout's duration; every
+write that installs a new password clears the lockout — an email password
+reset, an administrator's reset (its temporary password is usable at
+once), the bootstrap admin's declared password when a boot installs it (a
+new value, or one the stored hash does not hold) and its re-issued temporary
+one, a password change. Accepted: whoever knows an account's address can
+lock it again by guessing; the escapes are the email password reset, the
+bootstrap admin's new declared password and a restart (§3), and an SSO
+sign-in, which no password lockout gates. One gap is left: a hash stored at a
+third cost — written before any cost change, other than both the
+configured and the legacy cost — is verified at that cost, so its wrong
+passwords take measurably longer or shorter than the others (+57 %
+measured) until its account's next sign-in rewrites it. A hash is
+rewritten at the configured cost unless its cost is strictly higher in one
+total order — memory × passes, then lanes, then memory, then passes — so
+every cost change is eventually rewritten at sign-in (lanes-only and
+crossed ones included), two replicas configured differently never rewrite
+each other's hashes back and forth, and a stronger hash is never rewritten
+down. Keep cost changes rare. Lowering the cost leaves a permanent timing
+gap: the hashes written at the higher cost are never rewritten down, so a
+wrong password on those accounts keeps taking measurably longer than on
+the accounts at the configured cost, for as long as their hashes stand. Every hash, verification and refusal of a server process shares one
+memory budget, `ITERION_PASSWORD_HASH_BUDGET_KIB`
+(`auth.password_hash.budget_kib`, default four hashes of the configured
+memory or of 64 MiB, whichever is larger; below `65536` it is refused at
+boot, since a 64 MiB hash written by an earlier release would no longer
+fit): a stored hash asking for more memory than the budget is refused as
+unreadable, and a request that does not get its share within
+`ITERION_PASSWORD_HASH_WAIT` (`auth.password_hash.wait`, a Go duration,
+default `3s`, at least `1ms`) is answered `503` `password_hashing_busy`
+with a `Retry-After` (sign-in, registration, password change, reset and
+forced rotation, the email change's password proof, the administrator's
+password reset). Under saturation the server's heap holds about its
+baseline plus twice the budget (the budget in use, and as much again for
+the hashes the garbage collector has not reclaimed yet): size the pod's
+memory limit for that. The figure holds under the pod's `GOMEMLIMIT`, which
+the server derives at 90 % of its cgroup ceiling; with
+`ITERION_MEMLIMIT=off`, or no ceiling to derive from, the collector runs
+later and the peak can exceed baseline + 2 × budget by about half.
 
 A successor counts as handed out once the refresh that writes it has
 checked it and claimed it (`delivered_at`), the last step before it
@@ -163,7 +476,14 @@ its owner out of an account that signs in through SSO only (an
 administrator sees the kept identity in the account's file, and the
 account owner disconnects it once a password is set). Disconnecting the LAST sign-in
 method of an account with no password is refused outright (`409`
-`last_sign_in_method`): another provider or a password comes first. A
+`last_sign_in_method`): another provider or a password comes first. So is
+disconnecting, on an account with no password, the last identity it
+signed up or signed in with through SSO, whatever session-connected
+identities it also holds (`409` `last_sso_identity`): a session-connected
+identity may be an intruder's, and the account would keep only those — set
+a password first. An identity an end voided (it signs in no more once the
+account has a password) is connected again from the settings: the link is
+written again under the connecting session. A
 password change and a reset keep the
 tokens and the identities, so a CI token survives a password change; a
 reuse detection removes the SSO identities the reused lineage connected;
@@ -397,6 +717,52 @@ Capture the password from your log aggregator, sign in, change it,
 and unset `ITERION_BOOTSTRAP_ADMIN_EMAIL` on the next deploy (the
 guard is `users.count() == 0`, but removing the env var is cleaner).
 
+**Declared admin — the recovery path.** With
+`ITERION_BOOTSTRAP_ADMIN_PASSWORD` set **as well as**
+`ITERION_BOOTSTRAP_ADMIN_EMAIL`, the account is declarative: created
+active with that password and reconciled to it at every boot — its
+password rewritten when it drifted or no longer opens (a lost key, §2),
+its lockout cleared only when a boot installs the password — a boot that
+finds the declared password already in place leaves a lock standing (says
+so at warn), so pod starts give a guesser no fresh attempts; the way out of
+a lock is a new declared password and a restart
+([cloud-admin-guide.md §1.1](cloud-admin-guide.md#11-bootstrap-the-super-admin)).
+An account under the declared email is created at boot when none exists —
+on any deployment, since the address is reserved (below); without a
+declared password, only on an empty users collection, and otherwise the
+boot warns "declare ITERION_BOOTSTRAP_ADMIN_PASSWORD to create it".
+An address another account held before — it is in that account's address
+history (an admin whose address moved while undeclared, an account that
+left it) — is not created: the boot logs a warning naming that account and
+goes on, and the deployment has no declared admin under that address. While
+it is declared, the address is reserved, so moving the account back is
+refused (409). Either declare another address, or: remove
+`ITERION_BOOTSTRAP_ADMIN_EMAIL`, restart, move the account back to the
+address from the console, declare it again and restart — that account is
+then the declared admin, under the declared password.
+Keep **both** set on this path: the password alone is ignored, and the
+boot says so at warn
+(`ITERION_BOOTSTRAP_ADMIN_PASSWORD is set without ITERION_BOOTSTRAP_ADMIN_EMAIL`).
+
+No account can be created under the declared address: open signup, an
+invitation, an SSO or an org-SSO first sign-in refuse it (409, audited as
+`declared_address`) — only the declaration creates that account. And a
+reconcile that installs the declared password, grants the super-admin flag
+or re-activates the account — at boot, or when a pod arms sealing — runs
+under the account's credential-change claim and ends everything the account
+minted, before its write and again after it: every session, every personal
+access token, every SSO link (session-written or SSO-written), said at
+warn. An account that held the address before it was declared, or an
+intruder who used a leaked declared password, keeps nothing of the account
+itself once the operator rotates the declared password and restarts. What
+the intruder did with the super-admin's rights is another matter, found in
+the audit log (§9) over the exposure window: `auth.login.succeeded` for the
+account (its IPs and user agents), `user.updated` (`super_admin_changed`:
+another account promoted), `user.password_reset`, `user.email_changed`,
+`user.erased`, `pat.created`, `member.added` / `member.role_changed`,
+`org_member.added` / `org_member.role_changed`, `invitation.created`,
+`org_sso.created` / `org_sso.updated`, `secret.created` / `byok.created`.
+
 ## 4. Helm chart — `charts/iterion`
 
 ```bash
@@ -560,7 +926,7 @@ as `non_compliant` until a full RGAA audit gives a rate.
 
 | Provider | Required values | Notes |
 |---|---|---|
-| Email + password | nothing — built-in | Argon2id, no MFA in V1 |
+| Email + password | nothing — built-in | Argon2id (cost configurable, §2), each hash sealed under the secrets key ring; no MFA in V1 |
 | Google | `clientId` + `clientSecret`, redirect URI `${PUBLIC_URL}/api/auth/oidc/google/callback` | Standard Google Cloud OAuth client, type "Web application" |
 | GitHub | `clientId` + `clientSecret`, callback URL `${PUBLIC_URL}/api/auth/oidc/github/callback` | OAuth App (NOT GitHub App), scopes `read:user user:email` |
 | Generic OIDC | `issuerUrl` + `clientId` + `clientSecret` + `displayName`, `scopes` defaulting to `openid email profile` | Discovery-based; works with Keycloak, Auth0, Azure AD, Okta, … |
@@ -716,18 +1082,85 @@ of which backend consumes which credential is in
 
 ## 8. Rotating the master key
 
-Rotating `ITERION_SECRETS_KEY` invalidates every sealed BYOK + OAuth
-record. The clean path:
+A single `ITERION_SECRETS_KEY` is the ring entry named `default`. Rotate
+it through the ring (`ITERION_SECRETS_KEYS` + `ITERION_SECRETS_KEY_ID`,
+[secrets-reference.md](secrets-reference.md#rotating-the-at-rest-key--the-ring))
+in two restarts:
 
-1. Generate the new key.
-2. Have all users re-paste their API keys + OAuth blobs.
-3. Roll the new key into the server + runner Secret simultaneously.
-4. Drop the `api_keys`, `oauth_credentials` and `run_secrets`
+1. **Add the new key to every server's and runner's ring**, the old one
+   still current: `ITERION_SECRETS_KEYS="default=<old b64>,<new id>=<new b64>"`,
+   `ITERION_SECRETS_KEY_ID=default`. Restart every server pod and every
+   runner pod of the main runner deployment (a runner opens the at-rest
+   records it reads during a run with the same ring; pool runner pods hold
+   no key ring): each now opens what the new key seals. `<new id>` must be an id no key ever had.
+   The first pod to boot with `<new id>` pins it to its key, whatever that
+   key is (§2): a pod booting later with another key under `<new id>` is
+   refused, naming the id, but a mistyped key in a Secret the whole fleet
+   shares is adopted by every pod. Check the new key before the restart;
+   a mistyped one already pinned is kept under its id and the intended key
+   takes another new id (§2: a pin is never deleted).
+2. **Switch the current key**: `ITERION_SECRETS_KEY_ID=<new id>`, restart
+   the same server and runner pods.
+   New seals use it; records and password hashes sealed under `default`
+   still open.
+3. **Re-seal, then retire**: `iterion migrate password-hashes` reports the
+   password hashes by the ring key that opens each (`current: <id>`
+   first); `--apply` seals again under the current key every hash it does
+   not open under its own name, and prints the counts once written
+   (sign-ins re-seal the active accounts anyway). It refuses a ring that
+   does not match the key pins, and `--apply` also refuses unless every live
+   server holds the current key, the same and current, and holds no key id
+   the ring lacks or holds differently (§2); the refusal names the key and
+   the servers (also in `--json`, as `error`, with no count when nothing
+   was counted). It lists each live server's current key. Retire the old key only once that report
+   exits 0 and counts no hash under it, every live server records the new
+   id as current, and the other at-rest records have been rewritten
+   ([secrets-reference.md](secrets-reference.md#rotating-the-at-rest-key--the-ring)).
+4. **Keep the retired key offline** for as long as an archive sealed
+   under it is retained — 13 months in the cold tier
+   ([cloud-backup.md](cloud-backup.md)): restoring that archive needs it.
+
+An old key that reappears — an archive restored, a hash the report counts
+as unopenable naming it — goes back into the ring **alongside** the key
+that replaced it, never instead of it: the current key stays the
+replacement, and the report then re-seals what the old key opens.
+
+Replacing the key outright instead — a new key without the old one in the
+ring — makes every sealed record unreadable, and now every sealed password
+too. If the old key is lost rather than compromised, first read it back from
+any server pod (or main-deployment runner pod; pool runner pods hold no key
+ring) still running, before restarting anything (§2,
+"Losing the key"). The new key takes a new id through the ring,
+`ITERION_SECRETS_KEYS="<new id>=<key>"` with
+`ITERION_SECRETS_KEY_ID=<new id>`, never a new bare `ITERION_SECRETS_KEY`
+(the id `default`, pinned to the old key: every server refuses to boot). The
+recovery is the declared bootstrap admin password (§3: `ITERION_BOOTSTRAP_ADMIN_PASSWORD`
+and `ITERION_BOOTSTRAP_ADMIN_EMAIL`, both set), then a password
+reset by email for every other account (§2); the old key's pin stays, and
+the old key, if found again, goes back under its own id alongside the new
+one.
+
+Roll such a replacement out with a **Recreate** rollout — every old server
+stopped before a new one starts — not the chart's rolling update (full
+surge): for that one deploy, give the chart
+`server: {strategy: {type: Recreate, rollingUpdate: null}}` (a values
+file; `null` removes the default `rollingUpdate`), with the new Secret,
+then restore the default strategy on the next deploy. While old pods still
+run beside new ones, a
+registration, a password change or a reset served by an old, armed pod is
+sealed under the key being replaced, and is lost once the old pods leave.
+If a rolling update cannot be avoided, hold registrations, password changes
+and resets until every old pod is gone.
+
+For the BYOK and OAuth records the path stays:
+
+1. Have all users re-paste their API keys + OAuth blobs.
+2. Drop the `api_keys`, `oauth_credentials` and `run_secrets`
    collections (or wait for users to overwrite their entries).
 
 Phase G in the public roadmap will add envelope encryption (master
 key in KMS, per-tenant DEKs) so rotation is a single MongoDB
-update; until then, the step-by-step above is the operator path.
+update.
 
 ## 9. Audit log
 

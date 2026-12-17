@@ -158,17 +158,14 @@ func (s *Server) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 	// with it too; from the landing on, no sign-in, refresh, switch or
 	// credential mint of the account succeeds, and its personal access tokens
 	// and access tokens are refused at their next request (the identity
-	// middleware reads the account of each). The revocation is what keeps a
-	// later re-enable from resurrecting them: one that fails is answered as
-	// the failure it is — the account stays disabled — and the console's
-	// retry revokes again.
+	// middleware reads the account of each), in the order an SSO sign-in in
+	// flight cannot slip through (auth.Service.EndSessionsAndWhatTheyMinted).
+	// The revocation is what keeps a later re-enable from resurrecting them:
+	// one that fails is answered as the failure it is — the account stays
+	// disabled — and the console's retry revokes again.
 	if disabling {
-		if err := s.authSvc.RevokeUserSessions(r.Context(), u.ID); err != nil {
-			s.identityFailure(w, r, fmt.Errorf("revoke the sessions of user %s after disabling it: %w", u.ID, err))
-			return
-		}
-		if _, _, err := s.endWhatSessionsMinted(r.Context(), u.ID); err != nil {
-			s.identityFailure(w, r, fmt.Errorf("after disabling user %s: %w", u.ID, err))
+		if _, err := s.endSessionsAndWhatTheyMinted(r.Context(), u.ID); err != nil {
+			s.identityFailure(w, r, fmt.Errorf("end the sessions of user %s and what they minted after disabling it: %w", u.ID, err))
 			return
 		}
 	}
@@ -215,7 +212,11 @@ func (s *Server) handleAdminResetUserPassword(w http.ResponseWriter, r *http.Req
 		return
 	}
 	temp := base64.RawURLEncoding.EncodeToString(raw)
-	hash, err := auth.HashPassword(temp)
+	hash, err := s.authSvc.HashPassword(r.Context(), u.ID, temp)
+	if errors.Is(err, auth.ErrPasswordHashingBusy) {
+		s.passwordHashingBusy(w, r)
+		return
+	}
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "hash temp password: %s", err.Error())
 		return

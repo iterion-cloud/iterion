@@ -96,10 +96,11 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `pkg/askusermcp` | holds the ask-user MCP tool surface shared by the two transports that expose it to a claude_code session: - the stdio server (`iterion`… | — |
 | `pkg/assistantmission` | persists bounded, host-authorized control loops between a conversational assistant and one target run. | `Store` |
 | `pkg/audit` | persists control-plane mutations into a queryable, tenant-scoped log. | `Store` |
-| `pkg/auth` | implements the multitenant authentication core: password hashing, JWT issuance/verification, refresh token rotation, and the per-request Identity… | `EmailChangeStore`, `JWTDenylist`, `PasswordResetStore`, `SessionStore` |
+| `pkg/auth` | implements the multitenant authentication core: password hashing, JWT issuance/verification, refresh token rotation, and the per-request Identity… | `EmailChangeStore`, `JWTDenylist`, `PATRevoker`, `PasswordResetStore`, `SessionStore` |
 | `pkg/auth/desktopsso` | holds the single-use, TTL-bounded ticket store that carries a DEFERRED login between the OIDC callback (which MINTS a ticket for a desktop SSO flow)… | `Store` |
 | `pkg/auth/oidc` | owns the SSO connectors: Google, GitHub, and a generic OIDC discovery-based provider. | `Connector`, `StateStore` |
 | `pkg/auth/orgsso` | owns the per-tenant (per-org) SSO provider configuration: the rows an iterion org admin self-serves to enable login via their own Keycloak (a… | `DomainStore`, `Store` |
+| `pkg/auth/passwordseal` | the password-hash-sealing data migration: every account password hash still stored as a bare Argon2id PHC string is sealed under the secrets key… | — |
 | `pkg/auth/wsticket` | holds the single-use, short-TTL ticket store that lets a client open an authenticated WebSocket without carrying a long-lived access JWT in the URL… | `Store` |
 | `pkg/authoringlock` | owns the lock that serializes the writers of one stored bot file: its identity (where it lives and what it is called), its exclusive take, and the… | — |
 | `pkg/backend/ambient` | iterion's switch for what an agent node inherits from its surroundings besides its prompt (ADR-119). | — |
@@ -289,7 +290,7 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `pkg/marketplace` | the hosted bot registry that sits on top of pkg/botinstall. | `Store` |
 | `pkg/memlimit` | derives the Go GC's memory limit from the container's cgroup ceiling at startup (#2693), so the collector works harder as the pod nears its limit… | — |
 | `pkg/memory` | provides the per-workspace iterion memory tree at ~/.iterion/projects/<encoded-workdir>/memory/<scope>/. | — |
-| `pkg/migrate` | the data-migration runner: every persisted-data migration is a registered Step of one runner, and a ledger records what each step counted, changed… | `CensusItem`, `Ledger`, `Scoped`, `Step` |
+| `pkg/migrate` | the data-migration runner: every persisted-data migration is a registered Step of one runner, and a ledger records what each step counted, changed… | `AsOfCensus`, `CensusItem`, `CommittedReader`, `Ledger`, `PreApplier`, `Scoped`, `Step` |
 | `pkg/migrate/epoch` | the persistence epoch this binary carries: the ordered steps `iterion migrate epoch` runs and the boot floor checks, the census items its --census… | — |
 | `pkg/migrate/migratetest` | the contract suite of pkg/migrate: the ledger contract both twins pass, the runner contract run on each backend, and the kill -9 witness of a… | `Backend`, `Records` |
 | `pkg/migrate/preflight` | holds the census items of the v8 cut (v8 L6-02): the read-only counts an operator reads, at T-weeks, T-7, T-1 and in the window, of what the store… | — |
@@ -341,6 +342,7 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `pkg/scripthost` | runs model-authored JavaScript in a child process that holds no credential and no capability. | `BudgetRefusalObserver`, `ToolServer` |
 | `pkg/scripthost/toolindex` | codemode's discovery surface (CM-3, ADR-165): the catalogue of the tools a program may call, their TypeScript declarations, a BM25 index over them,… | — |
 | `pkg/secrets` | seals and unseals sensitive values (BYOK API keys, OAuth credentials, OIDC client secrets) at rest. | `ApiKeyStore`, `BotSecretBindingStore`, `GatewayKeyLookup`, `GenericSecretStore`, `KeyedSealer`, `OAuthPendingStore`, `OAuthStore`, `RunCloneTokenLister`, `RunSecretsStore`, `Sealer`, `UseRecorder` |
+| `pkg/secrets/keyagreement` | lets a process that writes under the secrets key ring check, before it writes, that the ring it holds is the one every live server holds. | `Ring`, `Store` |
 | `pkg/secure/gitproxy` | the connect-time guard of a git network fetch the server runs on a host named by someone else: a team's plugin source, a marketplace submission, a… | — |
 | `pkg/secure/gitproxy/gitproxytest` | holds the test doubles the tests of pkg/secure/gitproxy and of its callers share: a resolver answering fixed names, a resolver failing every lookup,… | — |
 | `pkg/secure/hostfold` | folds a URL hostname to the name a dial resolves. | — |

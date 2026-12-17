@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strings"
@@ -15,6 +16,8 @@ import (
 	iterconfig "github.com/iterion-cloud/iterion/pkg/config"
 	"github.com/iterion-cloud/iterion/pkg/migrate"
 	"github.com/iterion-cloud/iterion/pkg/migrate/epoch"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/secrets/keyagreement"
 	"github.com/iterion-cloud/iterion/pkg/store"
 	mongostore "github.com/iterion-cloud/iterion/pkg/store/mongo"
 )
@@ -125,6 +128,9 @@ func runMigrateEpoch(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return fmt.Errorf("migrate epoch: load config: %w", err)
 	}
+	if err := applyMajorityTimeouts(cfg); err != nil {
+		return fmt.Errorf("migrate epoch: %w", err)
+	}
 	reg, err := epoch.Registry()
 	if err != nil {
 		return err
@@ -211,6 +217,13 @@ func openMigrateEpochTarget(ctx context.Context, cfg iterconfig.Config) (migrate
 			closeDB()
 			return nil, nil, nil, err
 		}
+		keyagreement.SetFallbackWarn(warnOnStderr)
+		sealer, err := migrateEpochSealer(cfg, os.Stderr)
+		if err != nil {
+			closeDB()
+			return nil, nil, nil, err
+		}
+		h.WithSealer(sealer)
 		return mongostore.NewSchemaMigrations(mdb.DB()), h, closeDB, nil
 	}
 	cwd, err := os.Getwd()
@@ -223,6 +236,28 @@ func openMigrateEpochTarget(ctx context.Context, cfg iterconfig.Config) (migrate
 		return nil, nil, nil, fmt.Errorf("migrate epoch: %w", err)
 	}
 	return migrate.NewFSLedger(root), h, func() { _ = h.Close() }, nil
+}
+
+// migrateEpochSealer builds the secrets key ring the cloud server seals
+// with, from the same configuration (ITERION_SECRETS_KEY, or
+// ITERION_SECRETS_KEYS with ITERION_SECRETS_KEY_ID), for the steps that
+// seal what they write (password-hash-sealing) and for the password hash
+// re-seal. A cloud configuration without key material is refused when it
+// loads; key material that does not build a ring is an error here.
+func migrateEpochSealer(cfg iterconfig.Config, warn io.Writer) (secrets.KeyedSealer, error) {
+	if cfg.Auth.SecretsKey == "" && cfg.Auth.SecretsKeys == "" {
+		return nil, errors.New("migrate: no secrets key ring (ITERION_SECRETS_KEY, or ITERION_SECRETS_KEYS with ITERION_SECRETS_KEY_ID)")
+	}
+	// Given both, the tools do what the server does: the ring wins and the
+	// bare key is ignored, said on stderr. The report names the ring it used.
+	if strings.TrimSpace(cfg.Auth.SecretsKey) != "" && strings.TrimSpace(cfg.Auth.SecretsKeys) != "" {
+		fmt.Fprintln(warn, "warning: ITERION_SECRETS_KEY is set but ITERION_SECRETS_KEYS wins; the bare key is ignored")
+	}
+	sealer, err := secrets.NewKeyRingFromConfig(cfg.Auth.SecretsKey, cfg.Auth.SecretsKeys, cfg.Auth.SecretsKeyID)
+	if err != nil {
+		return nil, fmt.Errorf("migrate: build the secrets key ring: %w", err)
+	}
+	return sealer, nil
 }
 
 func printMigrateEpoch(p *cli.Printer, res migrateEpochResult, registered int) {

@@ -1219,12 +1219,12 @@ jobs:
     needs: [heavy-gate]
     if: "${{ !cancelled() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) && ((github.event_name != 'pull_request' && (github.event_name != 'push' || needs.heavy-gate.outputs.heavy != 'false')) || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}"
     runs-on: ${{ (vars.CI_SELF_HOSTED == 'off' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || endsWith(github.event.pull_request.user.login, 'renovate[bot]') || github.event.pull_request.user.login == 'dependabot[bot]'))) && 'ubuntu-latest' || vars.CI_HEAVY_RUNNER || 'arc-runners' }}
-    # The sum of the inner `go test -timeout`s (20m + 15m + 5m + 5m + 3m, and
-    # the subbot step's 5m) plus setup: a hang is named by go test's own
+    # The sum of the inner `go test -timeout`s (20m + 15m + 5m + 5m + 3m + 5m,
+    # and the subbot step's 5m) plus setup: a hang is named by go test's own
     # timeout, and
     # this ceiling only backstops the steps around it. At 15 it cut a green
     # 11-14 min suite whenever two runs shared the runners (#3390).
-    timeout-minutes: 55
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1333,6 +1333,15 @@ jobs:
           # to `test`.
           go test -mod=vendor -count=1 -v -timeout 3m ./pkg/runner/... \
             -run '^(TestCapacityTransit.*Mongo|TestUsageParkFrozenProgram.*Mongo)$'
+          # The password-hash sealing procedures (ADR-190) against the real
+          # store: the cmd/iterion tests whose Mongo legs run through
+          # podStoreSets (the bootstrap admin's reconcile, the key-ring
+          # replacement and rotation procedures). The `/...` form keeps
+          # cmd/iterion visible to pkg/store/mongo's gated-package guard;
+          # -run leaves the rest of it to `test`. The PSA-gated tests need
+          # the local harness (task test:mongo:psa).
+          go test -mod=vendor -count=1 -v -timeout 5m ./cmd/iterion/... \
+            -run '^(TestADeclaredAddressHeldInAnAccountsHistoryKeepsTheBoot|TestAKeyReplacedOutrightUnderARolloutKeepsTheDeclaredAdmin|TestAKeyReplacedOutrightWithARecreateRolloutLosesNoNewPassword|TestAMistypedKeyIDIsRecoveredWithTheDocumentedRing|TestAPendingAdminWithNoPasswordIsReissuedOnEveryStore|TestAPodThatLostTheCreationReconcilesTheAdmin|TestAPodThatLostTheTemporaryCreationPrintsTheAccountsPassword|TestAReissueAtBootClearsTheLockout|TestARotationAppliesWhateverInstantASignInLands|TestARotationRacingASignInsRewriteApplies|TestReplacingALostKeyTakesANewID|TestTheBootstrapReconcileRevokesWhatAClaimedAccountMinted|TestTheDocumentedRotationEndsTheIntrudersSSOLinks|TestTheHistoryHeldAddressRecoverySequence|TestTheLostKeyIsReadBackFromARunningPodFirst|TestTheReconcileLeavesNoPasswordlessAccountWithoutItsSignUpIdentity|TestTwoPodsCreatingTheDeclaredAdminAtOnceBothBoot)$'
 
       - name: Subbot lease Mongo and NATS witness
         env:

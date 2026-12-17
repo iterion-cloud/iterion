@@ -63,6 +63,11 @@ func (d *injectOnUserWrite) PatchUser(ctx context.Context, id string, p identity
 	return d.Store.PatchUser(ctx, id, p)
 }
 
+func (d *injectOnUserWrite) RecordFailedLogin(ctx context.Context, id string, threshold int, lockUntil time.Time) (identity.User, error) {
+	d.inject(id)
+	return d.Store.RecordFailedLogin(ctx, id, threshold, lockUntil)
+}
+
 func (d *injectOnUserWrite) assertInjected() {
 	d.t.Helper()
 	if !d.fired {

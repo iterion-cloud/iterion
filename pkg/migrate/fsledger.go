@@ -72,6 +72,12 @@ func (l *FSLedger) Entry(_ context.Context, stepID string) (Entry, bool, error) 
 	return Entry{}, false, nil
 }
 
+// CommittedEntry implements CommittedReader: the file is the only copy of
+// the ledger, so what Entry reads is committed.
+func (l *FSLedger) CommittedEntry(ctx context.Context, stepID string) (Entry, bool, error) {
+	return l.Entry(ctx, stepID)
+}
+
 // Swap implements Ledger.
 func (l *FSLedger) Swap(ctx context.Context, prev, next Entry) (Entry, error) {
 	if err := CheckSwap(prev, next); err != nil {

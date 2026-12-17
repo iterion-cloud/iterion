@@ -320,16 +320,17 @@ func eraseUserUpdate(id string, at time.Time) bson.M {
 			"updated_at": at,
 		},
 		"$unset": bson.M{
-			"name":            "",
-			"password_hash":   "",
-			"is_super_admin":  "",
-			"last_login_at":   "",
-			"failed_logins":   "",
-			"locked_until":    "",
-			"default_team_id": "",
-			"default_org_id":  "",
-			"github_orgs":     "",
-			"email_history":   "",
+			"name":                     "",
+			"password_hash":            "",
+			"is_super_admin":           "",
+			"last_login_at":            "",
+			"failed_logins":            "",
+			"locked_until":             "",
+			"grant_revocation_pending": "",
+			"default_team_id":          "",
+			"default_org_id":           "",
+			"github_orgs":              "",
+			"email_history":            "",
 		},
 	}
 }
@@ -350,10 +351,22 @@ func userPatchFilter(id string, p UserPatch) bson.M {
 	}
 	filter := bson.M{"_id": id, "status": bson.M{"$nin": blocked}}
 	if p.IfPasswordHash != nil {
+		// No password is stored as an absent field (omitempty): the empty
+		// precondition matches it, as the memory twin's "" does.
 		filter["password_hash"] = *p.IfPasswordHash
+		if *p.IfPasswordHash == "" {
+			filter["password_hash"] = bson.M{"$in": bson.A{nil, ""}}
+		}
 	}
 	if p.IfEmail != nil {
 		filter["email"] = NormalizeEmail(*p.IfEmail)
+	}
+	if p.IfNotLockedAt != nil {
+		// locked_until null matches the field absent too.
+		filter["$or"] = bson.A{
+			bson.M{"locked_until": nil},
+			bson.M{"locked_until": bson.M{"$lte": p.IfNotLockedAt.UTC()}},
+		}
 	}
 	return filter
 }
@@ -397,6 +410,9 @@ func userPatchSet(p UserPatch, at time.Time) bson.M {
 	}
 	if p.LastLoginAt != nil {
 		set["last_login_at"] = *p.LastLoginAt
+	}
+	if p.GrantRevocationPending != nil {
+		set["grant_revocation_pending"] = *p.GrantRevocationPending
 	}
 	if p.Lockout != nil {
 		set["failed_logins"] = p.Lockout.FailedLogins
@@ -824,6 +840,19 @@ func (s *MongoStore) DeleteInvitationsByInviter(ctx context.Context, userID stri
 	return res.DeletedCount, nil
 }
 
+func (s *MongoStore) DeletePendingSessionInvitations(ctx context.Context, userID string) (int64, error) {
+	if userID == "" {
+		return 0, errors.New("identity: delete pending session invitations: no user id")
+	}
+	// minted_with and accepted_at are omitempty: a session-minted pending
+	// row carries neither, which a null match selects.
+	res, err := s.invitations.DeleteMany(ctx, bson.M{"invited_by": userID, "minted_with": nil, "accepted_at": nil})
+	if err != nil {
+		return 0, fmt.Errorf("identity: delete the pending invitations user %s's sessions created: %w", userID, err)
+	}
+	return res.DeletedCount, nil
+}
+
 func (s *MongoStore) ListPendingInvitationsMintedWith(ctx context.Context, credentialID string) ([]Invitation, error) {
 	if credentialID == "" {
 		return nil, errors.New("identity: list invitations by minting credential: no credential id")
@@ -852,6 +881,20 @@ func (s *MongoStore) UpsertOIDCLink(ctx context.Context, link OIDCLink) error {
 		return fmt.Errorf("identity: upsert oidc link: %w", err)
 	}
 	return nil
+}
+
+// RestoreOIDCLink implements Store: one ReplaceOne filtered on the account
+// and the lineage the flow wrote.
+func (s *MongoStore) RestoreOIDCLink(ctx context.Context, prior OIDCLink, ifLineage string) (bool, error) {
+	filter := bson.M{"provider": prior.Provider, "provider_user_id": prior.ProviderUserID, "user_id": prior.UserID, "session_lineage": ifLineage}
+	if ifLineage == "" {
+		filter["session_lineage"] = bson.M{"$in": bson.A{nil, ""}}
+	}
+	res, err := s.oidcLinks.ReplaceOne(ctx, filter, prior)
+	if err != nil {
+		return false, fmt.Errorf("identity: restore oidc link: %w", err)
+	}
+	return res.MatchedCount == 1, nil
 }
 
 func (s *MongoStore) GetOIDCLink(ctx context.Context, provider, providerUserID string) (OIDCLink, error) {
@@ -961,4 +1004,37 @@ func duplicatePoolHolders(mapped []Team) error {
 		return fmt.Errorf("identity: the one-team-per-pool invariant is violated — unmap all but one team per pool before upgrading: %s", strings.Join(pools, "; "))
 	}
 	return nil
+}
+
+// RecordFailedLogin implements Store.RecordFailedLogin as one pipeline
+// update: failed_logins is incremented server-side ($add, never a value
+// read before), and locked_until is set from the new count in the same
+// write, so concurrent failures all count and the lock is never a count
+// behind.
+func (s *MongoStore) RecordFailedLogin(ctx context.Context, id string, threshold int, lockUntil time.Time) (User, error) {
+	update := mongo.Pipeline{
+		{{Key: "$set", Value: bson.D{
+			{Key: "failed_logins", Value: bson.D{{Key: "$add", Value: bson.A{bson.D{{Key: "$ifNull", Value: bson.A{"$failed_logins", 0}}}, 1}}}},
+			{Key: "updated_at", Value: time.Now().UTC()},
+		}}},
+		{{Key: "$set", Value: bson.D{
+			{Key: "locked_until", Value: bson.D{{Key: "$cond", Value: bson.A{
+				bson.D{{Key: "$gte", Value: bson.A{"$failed_logins", threshold}}},
+				lockUntil.UTC(),
+				"$locked_until",
+			}}}},
+		}}},
+	}
+	var out User
+	err := s.users.FindOneAndUpdate(ctx,
+		bson.M{"_id": id, "status": bson.M{"$ne": string(UserStatusErased)}},
+		update,
+		options.FindOneAndUpdate().SetReturnDocument(options.After)).Decode(&out)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return User{}, ErrNotFound
+	}
+	if err != nil {
+		return User{}, fmt.Errorf("identity: record a failed login of user %s: %w", id, err)
+	}
+	return out, nil
 }

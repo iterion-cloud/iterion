@@ -4,10 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/mongo/readconcern"
+	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
+	"go.mongodb.org/mongo-driver/v2/mongo/writeconcern"
 
 	"github.com/iterion-cloud/iterion/pkg/migrate"
 )
@@ -16,18 +20,46 @@ import (
 // keyed by the step id. Platform-wide, it carries no tenant.
 const colSchemaMigrations = "schema_migrations"
 
+// LedgerWriteTimeout bounds one swap of the ledger: its majority write
+// concern waits for a majority of the replica set to acknowledge, which a
+// replica set missing a data-bearing member (a PSA set with its secondary
+// down) never does.
+var LedgerWriteTimeout = 30 * time.Second
+
 // SchemaMigrations is the Mongo twin of the migration ledger. It needs no
 // index beyond _id and creates nothing until the first swap, so reading a
 // database that never ran a migration (no collection) is an empty ledger.
+//
+// Every swap — a step's claim, its apply, its census — is written with
+// majority write concern, whatever the connection string asks: a claim
+// only the primary holds is lost on a failover to a member that never
+// had it, and the servers that armed on it would seal hashes a rollback
+// target cannot read. Every read goes to the primary, whatever read
+// preference the connection string asks (a lagging secondary would let a
+// previous release past the floor): Entry and Entries read its own view,
+// which sees a claim as soon as it is written (the boot floor refuses early
+// rather than late); CommittedEntry reads what a majority holds.
 type SchemaMigrations struct {
-	coll *mongo.Collection
+	coll      *mongo.Collection
+	committed *mongo.Collection
 }
 
-var _ migrate.Ledger = (*SchemaMigrations)(nil)
+var (
+	_ migrate.Ledger          = (*SchemaMigrations)(nil)
+	_ migrate.CommittedReader = (*SchemaMigrations)(nil)
+)
 
 // NewSchemaMigrations returns the ledger of db.
 func NewSchemaMigrations(db *mongo.Database) *SchemaMigrations {
-	return &SchemaMigrations{coll: db.Collection(colSchemaMigrations)}
+	return &SchemaMigrations{
+		coll: db.Collection(colSchemaMigrations, options.Collection().
+			SetReadPreference(readpref.Primary()).
+			SetReadConcern(readconcern.Local()).
+			SetWriteConcern(writeconcern.Majority())),
+		committed: db.Collection(colSchemaMigrations, options.Collection().
+			SetReadPreference(readpref.Primary()).
+			SetReadConcern(readconcern.Majority())),
+	}
 }
 
 // Entries implements migrate.Ledger.
@@ -56,6 +88,21 @@ func (s *SchemaMigrations) Entry(ctx context.Context, stepID string) (migrate.En
 	return e, true, nil
 }
 
+// CommittedEntry implements migrate.CommittedReader: Entry under majority
+// read concern, the entry a failover cannot roll back. On a replica set
+// missing a member it answers the last entry a majority acknowledged.
+func (s *SchemaMigrations) CommittedEntry(ctx context.Context, stepID string) (migrate.Entry, bool, error) {
+	var e migrate.Entry
+	err := s.committed.FindOne(ctx, bson.D{{Key: "_id", Value: stepID}}).Decode(&e)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return migrate.Entry{}, false, nil
+	}
+	if err != nil {
+		return migrate.Entry{}, false, fmt.Errorf("store/mongo: read %s/%s at majority: %w", colSchemaMigrations, stepID, err)
+	}
+	return e, true, nil
+}
+
 // Swap implements migrate.Ledger: an insert when prev is absent (a
 // duplicate _id is the conflict), otherwise a replace whose filter pins
 // the revision, the state and the census fingerprint prev carries.
@@ -65,12 +112,18 @@ func (s *SchemaMigrations) Swap(ctx context.Context, prev, next migrate.Entry) (
 	}
 	stored := next.Clone()
 	stored.Revision = prev.Revision + 1
+	ctx, cancel := context.WithTimeout(ctx, LedgerWriteTimeout)
+	defer cancel()
+	bound := LedgerWriteTimeout
+	if d, ok := ctx.Deadline(); ok {
+		bound = time.Until(d)
+	}
 	if prev.Revision == 0 {
 		if _, err := s.coll.InsertOne(ctx, stored); err != nil {
 			if mongo.IsDuplicateKeyError(err) {
 				return migrate.Entry{}, fmt.Errorf("%w: %s already recorded", migrate.ErrLedgerConflict, next.StepID)
 			}
-			return migrate.Entry{}, fmt.Errorf("store/mongo: insert %s/%s: %w", colSchemaMigrations, next.StepID, err)
+			return migrate.Entry{}, swapFailed("insert", next, bound, err)
 		}
 		return stored, nil
 	}
@@ -86,12 +139,24 @@ func (s *SchemaMigrations) Swap(ctx context.Context, prev, next migrate.Entry) (
 	}
 	res, err := s.coll.ReplaceOne(ctx, filter, stored)
 	if err != nil {
-		return migrate.Entry{}, fmt.Errorf("store/mongo: replace %s/%s: %w", colSchemaMigrations, next.StepID, err)
+		return migrate.Entry{}, swapFailed("replace", next, bound, err)
 	}
 	if res.MatchedCount == 0 {
 		return migrate.Entry{}, fmt.Errorf("%w: %s is no longer at revision %d state %s", migrate.ErrLedgerConflict, next.StepID, prev.Revision, prev.State)
 	}
 	return stored, nil
+}
+
+// swapFailed names a failed swap. A write a majority did not acknowledge
+// within bound — the deadline that fired, the caller's when it was the
+// shorter — is migrate.ErrLedgerUnacknowledged, saying what the primary may
+// hold.
+func swapFailed(op string, next migrate.Entry, bound time.Duration, err error) error {
+	if errors.Is(err, context.DeadlineExceeded) || mongo.IsTimeout(err) {
+		return fmt.Errorf("store/mongo: the %s ledger entry (state %s), a write a majority of the replica set must acknowledge, did not answer within %s — a replica set member may be down, or the primary overloaded; the primary may hold it already, and it replicates once the set is whole; a set that answers slower raises the bound (ITERION_MIGRATE_LEDGER_WRITE_TIMEOUT): %w (%w)",
+			next.StepID, next.State, bound.Round(time.Second), migrate.ErrLedgerUnacknowledged, err)
+	}
+	return fmt.Errorf("store/mongo: %s %s/%s: %w", op, colSchemaMigrations, next.StepID, err)
 }
 
 // MigrationDatabase is a connection opened for the migration runner.
@@ -102,8 +167,8 @@ type MigrationDatabase struct {
 
 // OpenMigrationDatabase connects to the database the runner migrates. It
 // uses the store's codec registry, so a step decodes documents as the
-// store does, and it skips the store's EnsureSchema: a census writes
-// nothing, not even an index.
+// store does, reads from the primary (migrationClientOptions), and it skips
+// the store's EnsureSchema: a census writes nothing, not even an index.
 func OpenMigrationDatabase(ctx context.Context, uri, database string) (*MigrationDatabase, error) {
 	if uri == "" {
 		return nil, errors.New("store/mongo: migration database: URI is required")
@@ -111,7 +176,7 @@ func OpenMigrationDatabase(ctx context.Context, uri, database string) (*Migratio
 	if database == "" {
 		return nil, errors.New("store/mongo: migration database: database name is required")
 	}
-	cli, err := mongo.Connect(options.Client().ApplyURI(uri).SetRegistry(Registry()))
+	cli, err := mongo.Connect(migrationClientOptions(uri))
 	if err != nil {
 		return nil, fmt.Errorf("store/mongo: migration database: connect: %w", err)
 	}
@@ -120,6 +185,18 @@ func OpenMigrationDatabase(ctx context.Context, uri, database string) (*Migratio
 		return nil, err
 	}
 	return &MigrationDatabase{client: cli, db: cli.Database(database)}, nil
+}
+
+// migrationClientOptions are the options of the migration database's
+// client: the store's codec registry, and every read from the primary under
+// a local read concern, whatever read preference and read concern the
+// connection string asks — a census, an apply's count, a verify and the
+// password-hashes reseal read what the primary holds, never a lagging
+// secondary nor a majority snapshot that would under-count, and a primary
+// whose majority is down still answers them. A collection that needs the
+// majority's view (the ledger's committed read, the key pins) sets its own.
+func migrationClientOptions(uri string) *options.ClientOptions {
+	return options.Client().ApplyURI(uri).SetRegistry(Registry()).SetReadPreference(readpref.Primary()).SetReadConcern(readconcern.Local())
 }
 
 // DB returns the database.

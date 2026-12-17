@@ -186,6 +186,8 @@ var notPurged = map[string]string{
 	"platform_settings":  "the deployment's own settings record",
 	"sent_notifications": "idempotency claims keyed by notification key, TTL-reaped, carry no tenant",
 	"schema_migrations":  "the platform-wide data-migration ledger, one row per migration step (pkg/migrate), carries no tenant",
+	"secrets_key_checks": "the live servers' key-ring check values, one row per server process, TTL-reaped; carries no tenant (pkg/secrets/keyagreement)",
+	"secrets_key_pins":   "the key id pins, one row per secrets key id, never deleted; carries no tenant (pkg/secrets/keyagreement)",
 	// Uploads a launch form staged and no run claimed yet: the staging sweep
 	// of every replica removes the bytes THEN the record within the TTL. A
 	// tenant-filtered purge of the records would orphan the bytes under

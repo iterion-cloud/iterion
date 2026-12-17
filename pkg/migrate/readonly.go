@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
+	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
@@ -29,6 +31,28 @@ func (r *ReadDB) Name() string { return r.db.Name() }
 // that does not exist reads as empty, as in the driver.
 func (r *ReadDB) Collection(name string) *ReadCollection {
 	return &ReadCollection{coll: r.db.Collection(name)}
+}
+
+// Now reads the store's clock ($$NOW): what a census that bounds its
+// records by their age measures against (AsOfCensus).
+func (r *ReadDB) Now(ctx context.Context) (time.Time, error) {
+	cur, err := r.db.Aggregate(ctx, mongo.Pipeline{
+		{{Key: "$documents", Value: bson.A{bson.M{}}}},
+		{{Key: "$project", Value: bson.M{"now": "$$NOW"}}},
+	})
+	if err != nil {
+		return time.Time{}, fmt.Errorf("migrate: read the store's clock: %w", err)
+	}
+	var rows []struct {
+		Now time.Time `bson:"now"`
+	}
+	if err := cur.All(ctx, &rows); err != nil {
+		return time.Time{}, fmt.Errorf("migrate: read the store's clock: %w", err)
+	}
+	if len(rows) != 1 || rows[0].Now.IsZero() {
+		return time.Time{}, fmt.Errorf("migrate: read the store's clock: %d rows answered no instant", len(rows))
+	}
+	return rows[0].Now.UTC(), nil
 }
 
 // ListCollectionNames lists the database's collections.

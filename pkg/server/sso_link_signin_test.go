@@ -17,10 +17,12 @@ import (
 // to an admin disable — while a link another session wrote is still removed.
 
 // TestAnSSOOnlyAccountKeepsItsSignInAfterSignOutEverywhere: an SSO-only
-// account (no password) connects a second provider from the settings, drops
-// its original sign-up identity (an IdP migration), then signs out
-// everywhere. The removal pass keeps the account's remaining link — the one
-// sign-in method it had — and the next SSO sign-in with it lands signed-in.
+// account (no password) connects a second provider from the settings and
+// tries to drop its original sign-up identity (an IdP migration): refused
+// (409 last_sso_identity) — a session-connected identity may be an
+// intruder's, and the account would keep only those. It signs out
+// everywhere: the session-connected identity goes, the sign-up identity
+// stays, and the next SSO sign-in with it lands signed-in.
 func TestAnSSOOnlyAccountKeepsItsSignInAfterSignOutEverywhere(t *testing.T) {
 	f := newDerivationFixture(t)
 	f.withStubSSO(oidc.ExternalUser{Provider: "testsso", Subject: "orig-sub", Email: "sso-only@example.com"})
@@ -40,24 +42,23 @@ func TestAnSSOOnlyAccountKeepsItsSignInAfterSignOutEverywhere(t *testing.T) {
 		t.Fatalf("the second provider connect landed on %q", target)
 	}
 
-	// Drop the original sign-up identity: an explicit user act with another
-	// method in place.
-	if code, _, body := f.call(t, http.MethodDelete, "/api/me/sso/links/testsso/orig-sub", access, ""); code != http.StatusNoContent {
-		t.Fatalf("unlink the original identity with a second provider in place: %d %s", code, body)
+	// Dropping the original sign-up identity is refused: it is the account's
+	// last SSO-written identity, and the account has no password.
+	if code, _, body := f.call(t, http.MethodDelete, "/api/me/sso/links/testsso/orig-sub", access, ""); code != http.StatusConflict || !contains(body, "last_sso_identity") {
+		t.Fatalf("unlink the original identity of a password-less account: %d %s, want 409 last_sso_identity", code, body)
 	}
 
-	// Sign out everywhere: the session's links go, but the account keeps a
-	// sign-in method it had.
+	// Sign out everywhere: the session's link goes, the sign-up link stays.
 	if code, _, body := f.call(t, http.MethodPost, "/api/me/sessions/revoke-all", access, ""); code != http.StatusNoContent {
 		t.Fatalf("sign out everywhere: %d %s", code, body)
 	}
 	got := f.linkedSubjects(t, uid)
-	if !got["second-sub"] || len(got) != 1 {
-		t.Fatalf("after sign out everywhere the SSO-only account links %v, want [second-sub]", got)
+	if !got["orig-sub"] || len(got) != 1 {
+		t.Fatalf("after sign out everywhere the SSO-only account links %v, want [orig-sub]", got)
 	}
 
 	// The next SSO sign-in with the kept identity lands signed-in.
-	f.withStubSSO(oidc.ExternalUser{Provider: "testsso", Subject: "second-sub", Email: "sso-only@example.com"})
+	f.withStubSSO(oidc.ExternalUser{Provider: "testsso", Subject: "orig-sub", Email: "sso-only@example.com"})
 	again, land := f.ssoStartAndCallback(t, "/api/auth/oidc/testsso/start", nil)
 	if contains(land, "sso_link_error") || contains(land, "link_required") {
 		t.Fatalf("the SSO sign-in with the kept identity landed on %q", land)
@@ -226,4 +227,43 @@ func (f *derivationFixture) userIDViaCookies(t *testing.T, cookies []*http.Cooki
 		t.Fatal(err)
 	}
 	return me.User.ID
+}
+
+// TestATokensRevokeAllKeepsTheSignUpIdentity: "sign out everywhere"
+// presented by a personal access token (the path #4371 is about) cannot
+// take a password-less account's sign-up identity either: refused outright,
+// or answered with the session-connected identity removed and the sign-up
+// identity kept.
+func TestATokensRevokeAllKeepsTheSignUpIdentity(t *testing.T) {
+	f := newDerivationFixture(t)
+	f.withStubSSO(oidc.ExternalUser{Provider: "testsso", Subject: "orig-sub", Email: "sso-only@example.com"})
+	cookies, _ := f.ssoStartAndCallback(t, "/api/auth/oidc/testsso/start", nil)
+	access := f.accessViaCookies(t, cookies)
+	uid := f.userIDViaCookies(t, cookies)
+	f.withStubSSO(oidc.ExternalUser{Provider: "testsso", Subject: "second-sub", Email: "sso-only@example.com"})
+	if target := f.ssoRoundTrip(t, "/api/me/sso/testsso/link/start", access, nil); !contains(target, "sso_linked") {
+		t.Fatalf("the second provider connect landed on %q", target)
+	}
+	// The sign-up identity made the NEWER one: the order in which a removal
+	// that kept "the oldest" would keep the session-connected identity.
+	signUp, err := f.s.authStore().GetOIDCLink(context.Background(), "testsso", "orig-sub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	signUp.CreatedAt = time.Now().UTC().Add(time.Hour)
+	if err := f.s.authStore().UpsertOIDCLink(context.Background(), signUp); err != nil {
+		t.Fatal(err)
+	}
+	code, tok := f.mintPAT(t, access, "revoker")
+	if code != http.StatusCreated && code != http.StatusOK || tok == "" {
+		t.Fatalf("mint a token: %d", code)
+	}
+	code, _, body := f.call(t, http.MethodPost, "/api/me/sessions/revoke-all", tok, "")
+	got := f.linkedSubjects(t, uid)
+	if !got["orig-sub"] {
+		t.Fatalf("revoke-all by a token answered %d %s and left the account linking %v: its sign-up identity is gone", code, body, got)
+	}
+	if code == http.StatusNoContent && got["second-sub"] {
+		t.Fatalf("revoke-all by a token answered 204 and kept the session-connected identity: %v", got)
+	}
 }

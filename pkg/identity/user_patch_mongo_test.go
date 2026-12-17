@@ -38,21 +38,22 @@ func userPatchSeed() User {
 	locked := patchSeedTime.Add(time.Hour)
 	login := patchSeedTime.Add(2 * time.Hour)
 	return User{
-		ID:            "patch-keys",
-		Email:         "patch-keys@example.org",
-		Name:          "Seed Name",
-		PasswordHash:  "seed-hash",
-		Status:        UserStatusActive,
-		IsSuperAdmin:  true,
-		CreatedAt:     patchSeedTime,
-		UpdatedAt:     patchSeedTime,
-		LastLoginAt:   &login,
-		FailedLogins:  7,
-		LockedUntil:   &locked,
-		DefaultTeamID: "seed-team",
-		DefaultOrgID:  "seed-org",
-		GitHubOrgs:    []string{"seed-org-login"},
-		EmailHistory:  []string{"patch-keys-before@example.org", "patch-keys@example.org"},
+		ID:                     "patch-keys",
+		Email:                  "patch-keys@example.org",
+		Name:                   "Seed Name",
+		PasswordHash:           "seed-hash",
+		Status:                 UserStatusActive,
+		IsSuperAdmin:           true,
+		CreatedAt:              patchSeedTime,
+		UpdatedAt:              patchSeedTime,
+		LastLoginAt:            &login,
+		FailedLogins:           7,
+		LockedUntil:            &locked,
+		GrantRevocationPending: true,
+		DefaultTeamID:          "seed-team",
+		DefaultOrgID:           "seed-org",
+		GitHubOrgs:             []string{"seed-org-login"},
+		EmailHistory:           []string{"patch-keys-before@example.org", "patch-keys@example.org"},
 	}
 }
 
@@ -153,14 +154,16 @@ func TestUserPatchSetWritesTheSameRowAsTheMemoryTwin(t *testing.T) {
 		{"last_login_at", UserPatch{LastLoginAt: &patchAfterTime}},
 		{"lockout set", UserPatch{Lockout: &UserLockout{FailedLogins: 2, LockedUntil: &lockedAt}}},
 		{"lockout cleared", UserPatch{Lockout: &UserLockout{}}},
+		{"grant_revocation_pending cleared", UserPatch{GrantRevocationPending: &notSuper}},
 		{"email", UserPatch{Email: &newAddr, IfEmail: &seedAddr}},
 		{"email back to one the history holds", UserPatch{Email: &pastAddr, IfEmail: &seedAddr}},
 		{"every field at once", UserPatch{
 			Name: &name, PasswordHash: &hash, Status: &pending, IsSuperAdmin: &notSuper,
 			DefaultTeamID: &team, DefaultOrgID: &org, GitHubOrgs: &orgs,
-			LastLoginAt: &patchAfterTime,
-			Lockout:     &UserLockout{FailedLogins: 2, LockedUntil: &lockedAt},
-			Email:       &newAddr, IfEmail: &seedAddr,
+			LastLoginAt:            &patchAfterTime,
+			Lockout:                &UserLockout{FailedLogins: 2, LockedUntil: &lockedAt},
+			GrantRevocationPending: &notSuper,
+			Email:                  &newAddr, IfEmail: &seedAddr,
 		}},
 	}
 	for _, tc := range cases {

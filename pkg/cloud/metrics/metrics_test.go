@@ -43,6 +43,7 @@ func TestHandler_servesPrometheusText(t *testing.T) {
 	r.BotOverrideUnorderableVersion.WithLabelValues("review-pr").Set(1)
 	r.GatewayAliveRuns.Replace(map[string]float64{"gw.example": 1})
 	r.GatewayAliveRunsUnavailable.Set(0)
+	r.PasswordHashUnsealedAfterArming.Inc()
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
@@ -61,6 +62,7 @@ func TestHandler_servesPrometheusText(t *testing.T) {
 		"iterion_bot_override_unorderable_version",
 		"iterion_gateway_alive_runs{",
 		"iterion_gateway_alive_runs_unavailable",
+		"iterion_password_hash_unsealed_after_arming_total",
 	} {
 		if !strings.Contains(string(body), name) {
 			t.Errorf("/metrics body missing %s (registered?):\n%s", name, string(body))

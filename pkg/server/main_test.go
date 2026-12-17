@@ -7,14 +7,18 @@ import (
 
 	"github.com/iterion-cloud/iterion/internal/hometest"
 	"github.com/iterion-cloud/iterion/internal/pricingtest"
+	"github.com/iterion-cloud/iterion/pkg/auth"
 )
 
 // The servers these tests start resolve their run stores, installed plugins
 // and the global runs view from the iterion home; hometest keeps them off
 // the operator's. HOME is the binary's own too: a schedule guard runs
 // `sh -lc` and a run shell `$SHELL -l`, login shells that read their profile
-// from $HOME (#2231).
+// from $HOME (#2231). Password hashing is cheap here
+// (auth.UseCheapPasswordHashingForTests): the routes hash as a side effect,
+// and pkg/auth tests the costs.
 func TestMain(m *testing.M) {
+	auth.UseCheapPasswordHashingForTests()
 	os.Exit(hometest.IsolateUserHome(func() int {
 		return hometest.Isolate(func() int { return pricingtest.Run(m.Run) })
 	}))

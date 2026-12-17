@@ -229,6 +229,30 @@ func (s *MemoryEmailChangeStore) DeleteByUser(_ context.Context, userID string) 
 
 // ---- Service methods ----
 
+// refuseDeclaredAddress refuses a new account under the address the
+// operator declared for the bootstrap admin (ErrEmailDeclaredByOperator,
+// audited as declared_address): only the declaration creates that account.
+// Every path that creates an account asks it — open signup, an invitation,
+// an SSO or org-SSO first sign-in — so nobody registers the address for
+// the next boot to promote.
+func (s *Service) refuseDeclaredAddress(email string) error {
+	if s.declaredBootstrapEmail(email) {
+		return refused(ErrEmailDeclaredByOperator, ReasonDeclaredAddress)
+	}
+	return nil
+}
+
+// refuseDeclaredRegistration is refuseDeclaredAddress for a registration:
+// answered exactly as a taken address (identity.ErrEmailAlreadyTaken, the
+// same status and body), so the answer tells no one which address the
+// operator declared; the audit keeps declared_address.
+func (s *Service) refuseDeclaredRegistration(email string) error {
+	if s.declaredBootstrapEmail(email) {
+		return refused(identity.ErrEmailAlreadyTaken, ReasonDeclaredAddress)
+	}
+	return nil
+}
+
 // declaredBootstrapEmail reports whether addr is the address the operator
 // declared for the bootstrap admin.
 func (s *Service) declaredBootstrapEmail(addr string) bool {
@@ -261,13 +285,13 @@ func (s *Service) RequestEmailChange(ctx context.Context, userID, currentPasswor
 	}
 	u, err := s.store.GetUser(ctx, userID)
 	if errors.Is(err, identity.ErrNotFound) {
-		return EmailChangePending{}, refused(ErrInvalidCredentials, ReasonUnknownAccount)
+		return EmailChangePending{}, s.refuseProof(ctx, currentPassword, refused(ErrInvalidCredentials, ReasonUnknownAccount))
 	}
 	if err != nil {
 		return EmailChangePending{}, fmt.Errorf("auth: read user %s: %w", userID, err)
 	}
 	if u.Status != identity.UserStatusActive {
-		return EmailChangePending{}, refused(ErrInvalidCredentials, ReasonWrongStatus)
+		return EmailChangePending{}, s.refuseProof(ctx, currentPassword, refused(ErrInvalidCredentials, ReasonWrongStatus))
 	}
 	if u.PasswordHash == "" {
 		return EmailChangePending{}, ErrPasswordRequired
@@ -337,6 +361,15 @@ func (s *Service) RequestEmailChange(ctx context.Context, userID, currentPasswor
 		}
 		return EmailChangePending{}, refused(ErrInvalidCredentials, ReasonWrongStatus)
 	}
+	// The proof was decided before the checks above (claimProof); a lock
+	// landed since, before the link went out, takes the change back too.
+	if passwordProofLocked(s.now(), after) {
+		if _, derr := s.emailChanges.DeleteByUser(ctx, u.ID); derr != nil {
+			return EmailChangePending{}, fmt.Errorf("auth: take back the email change of user %s: %w", u.ID, derr)
+		}
+		return EmailChangePending{}, refused(ErrInvalidCredentials, ReasonLocked)
+	}
+
 	msg := mail.RenderEmailChangeConfirm(to, mail.EmailChangeData{
 		ConfirmURL:     s.publicURL + "/auth/email/confirm?token=" + plaintext,
 		ExpiresMinutes: int(EmailChangeTokenTTL.Minutes()),

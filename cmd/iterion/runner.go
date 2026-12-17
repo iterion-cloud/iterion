@@ -33,6 +33,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/sandbox"
 	k8ssandbox "github.com/iterion-cloud/iterion/pkg/sandbox/kubernetes"
 	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/secrets/keyagreement"
 	"github.com/iterion-cloud/iterion/pkg/store"
 	mongostore "github.com/iterion-cloud/iterion/pkg/store/mongo"
 	"github.com/iterion-cloud/iterion/pkg/usagecap"
@@ -103,6 +104,9 @@ func runRunner(cmd *cobra.Command, _ []string) error {
 	})
 	if err != nil {
 		return fmt.Errorf("runner: load config: %w", err)
+	}
+	if err := applyMajorityTimeouts(cfg); err != nil {
+		return fmt.Errorf("runner: %w", err)
 	}
 	if cfg.Mode != iterconfig.ModeCloud {
 		return fmt.Errorf("runner: ITERION_MODE must be 'cloud' (got %q)", cfg.Mode)
@@ -229,6 +233,10 @@ func runRunner(cmd *cobra.Command, _ []string) error {
 		ring, err := secrets.NewKeyRingFromConfig(cfg.Auth.SecretsKey, cfg.Auth.SecretsKeys, cfg.Auth.SecretsKeyID)
 		if err != nil {
 			return fmt.Errorf("runner: build sealer: %w", err)
+		}
+		keyagreement.SetFallbackWarn(logger.Warn)
+		if err := checkRunnerRingAgainstPins(rootCtx, keyagreement.NewMongoStore(st.DB()), ring); err != nil {
+			return err
 		}
 		sealer = ring
 	}
@@ -531,5 +539,23 @@ func runRunner(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("runner: loop: %w", err)
 	}
 	logger.Info("runner: exited cleanly")
+	return nil
+}
+
+// checkRunnerRingAgainstPins compares, read-only, the runner's key ring with
+// the key id pins the servers wrote (keyagreement.CheckPins without
+// pinning): a runner that holds a ring seals records (the credential pool's
+// OAuth refreshes) and must not seal them under another key than the one
+// an id names on every server. A ring holding another key under a pinned id
+// refuses the boot; an id no pin holds yet is compared with nothing — the
+// servers pin, the runner never does.
+func checkRunnerRingAgainstPins(ctx context.Context, store keyagreement.Store, sealer secrets.KeyedSealer) error {
+	ring, ok := sealer.(keyagreement.Ring)
+	if !ok {
+		return fmt.Errorf("runner: the secrets key ring (%T) gives no check values to compare with the servers' key id pins", sealer)
+	}
+	if err := keyagreement.CheckPins(ctx, store, ring, false); err != nil {
+		return fmt.Errorf("runner: the secrets key ring against the servers' key id pins: %w", err)
+	}
 	return nil
 }

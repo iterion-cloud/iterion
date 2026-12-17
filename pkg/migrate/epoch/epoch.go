@@ -3,22 +3,30 @@
 // items its --census reports, and the capabilities the binary compiles in.
 //
 // It lives apart from pkg/migrate so a step implemented in its own
-// package (pkg/migrate/steps/<name>) can import the migrate seam while
-// this list imports the step. In v7.x no step is Boot and none asks for a
-// capability: the floor is a no-op on every deployment whose ledger is
-// empty or missing, and a step runs only when an operator runs `iterion
-// migrate epoch`. The census items are the v8 cut's preflight
-// (pkg/migrate/preflight): they read and record nothing, so they leave the
-// floor dormant.
+// package (pkg/migrate/steps/<name>, pkg/auth/passwordseal) can import the
+// migrate seam while this list imports the step. No step is Boot: the
+// floor is a no-op on every deployment whose ledger is empty or missing,
+// and a step runs only when an operator runs `iterion migrate epoch`.
+// password-hash-sealing (pkg/auth/passwordseal) requires a capability, so
+// once the ledger records it applying or applied the floor refuses every
+// binary without that capability. The census items are the v8 cut's
+// preflight (pkg/migrate/preflight): they read and record nothing, so they
+// leave the floor dormant.
 package epoch
 
 import (
 	"fmt"
+	"slices"
 
+	"github.com/iterion-cloud/iterion/pkg/auth/passwordseal"
 	"github.com/iterion-cloud/iterion/pkg/migrate"
 	"github.com/iterion-cloud/iterion/pkg/migrate/preflight"
 	"github.com/iterion-cloud/iterion/pkg/migrate/steps/dslv8"
 )
+
+// stepIDs are the ids of steps(), named apart so the sealing step can be
+// told them without building the list it belongs to.
+var stepIDs = []string{dslv8.StepID, passwordseal.StepID}
 
 // steps returns the epoch's steps in apply order. A step joins by being
 // appended here; its id never changes once shipped.
@@ -27,6 +35,9 @@ func steps() []migrate.Step {
 		// v8 reads syntax profile 2 only: the stored bot sources are
 		// rewritten with iterion fix --to v8 while 7.x reads both (#4216).
 		&dslv8.Step{},
+		// Every bare Argon2id password hash sealed under the secrets key
+		// ring (ADR-190); it refuses a store migrated past this epoch.
+		passwordseal.NewFor(passwordseal.Compat{Steps: stepIDs, Capabilities: capabilities()}),
 	}
 }
 
@@ -37,7 +48,7 @@ func censusItems() []migrate.CensusItem {
 
 // capabilities returns the capabilities this binary compiles in.
 func capabilities() []string {
-	return nil
+	return []string{passwordseal.Capability}
 }
 
 // Registry returns the epoch's validated registry: its steps and its
@@ -52,6 +63,17 @@ func Registry() (*migrate.Registry, error) {
 		return nil, fmt.Errorf("epoch: %w", err)
 	}
 	return reg, nil
+}
+
+// StepIDs returns the ids of the epoch's steps, in apply order.
+func StepIDs() []string {
+	return slices.Clone(stepIDs)
+}
+
+// CapabilityNames returns the capabilities this binary compiles in, as
+// names.
+func CapabilityNames() []string {
+	return capabilities()
 }
 
 // Capabilities returns the capabilities this binary compiles in.

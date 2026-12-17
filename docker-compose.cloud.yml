@@ -144,7 +144,13 @@ services:
       # --- Auth (Phase A–D) ----------------------------------------
       # Required in cloud mode. Override via .env at the repo root.
       ITERION_JWT_SECRET: ${ITERION_JWT_SECRET:-ZGV2LWp3dC1zZWNyZXQtcGxlYXNlLXJvdGF0ZS1iZWZvcmUtcHJvZHVjdGlvbi11c2U=}
+      # The first boot pins this key to the id "default" in the Mongo
+      # volume: another key later takes a new id through the ring
+      # (ITERION_SECRETS_KEYS + ITERION_SECRETS_KEY_ID, which win over
+      # the bare key), or a fresh volume (task cloud:down drops it).
       ITERION_SECRETS_KEY: ${ITERION_SECRETS_KEY:-ZGV2LXNlY3JldHMta2V5LXJvdGF0ZS1pbi1wcm9kISE=}
+      ITERION_SECRETS_KEYS: ${ITERION_SECRETS_KEYS:-}
+      ITERION_SECRETS_KEY_ID: ${ITERION_SECRETS_KEY_ID:-}
       ITERION_BOOTSTRAP_ADMIN_EMAIL: ${ITERION_BOOTSTRAP_ADMIN_EMAIL:-admin@dev.local}
       ITERION_SIGNUP_MODE: ${ITERION_SIGNUP_MODE:-invite_only}
       ITERION_PUBLIC_URL: ${ITERION_PUBLIC_URL:-http://localhost:4891}
@@ -240,6 +246,8 @@ services:
       # it can unseal the per-run RunBundle (BYOK + OAuth-forfait).
       # Phase C+D.
       ITERION_SECRETS_KEY: ${ITERION_SECRETS_KEY:-ZGV2LXNlY3JldHMta2V5LXJvdGF0ZS1pbi1wcm9kISE=}
+      ITERION_SECRETS_KEYS: ${ITERION_SECRETS_KEYS:-}
+      ITERION_SECRETS_KEY_ID: ${ITERION_SECRETS_KEY_ID:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
     volumes:

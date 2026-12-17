@@ -358,13 +358,13 @@ func (s *gatedSessions) RotateSession(ctx context.Context, id string, rot Rotati
 	return s.MemorySessionStore.RotateSession(ctx, id, rot)
 }
 
-func (s *gatedSessions) RecordAccountRevocation(ctx context.Context, userID string, at time.Time) (int64, error) {
+func (s *gatedSessions) RecordAccountRevocation(ctx context.Context, userID string, at time.Time, floorLinks bool) (int64, error) {
 	s.record(ctx, "RecordAccountRevocation")
 	s.sleep()
 	if s.failRevokeAllArmed.CompareAndSwap(true, false) {
 		return 0, fmt.Errorf("auth: revoke user sessions: raise the session generation: %w", errStoreUnreachable)
 	}
-	return s.MemorySessionStore.RecordAccountRevocation(ctx, userID, at)
+	return s.MemorySessionStore.RecordAccountRevocation(ctx, userID, at, floorLinks)
 }
 
 func (s *gatedSessions) RecordLineageRevocation(ctx context.Context, userID, lineageID string, at time.Time) error {

@@ -165,6 +165,45 @@ func runEraseSuite(t *testing.T, s Store) {
 		}
 	})
 
+	t.Run("the pending invitations the account's sessions created go, in every team", func(t *testing.T) {
+		accepted := now.Add(-time.Minute)
+		for _, inv := range []Invitation{
+			{ID: "s1", TeamID: "ta", MintedWith: "", AcceptedAt: nil},
+			{ID: "s2", TeamID: "tb", MintedWith: "", AcceptedAt: nil},
+			{ID: "s3", TeamID: "ta", MintedWith: "pat-1", AcceptedAt: nil},
+			{ID: "s4", TeamID: "ta", MintedWith: "", AcceptedAt: &accepted},
+		} {
+			inv.Email, inv.Role, inv.TokenHash, inv.InvitedBy = inv.ID+"@example.org", RoleMember, "sh-"+inv.ID, "session-inviter"
+			inv.CreatedAt, inv.ExpiresAt = now, now.Add(time.Hour)
+			if err := s.CreateInvitation(ctx, inv); err != nil {
+				t.Fatalf("seed invitation %s: %v", inv.ID, err)
+			}
+		}
+		if err := s.CreateInvitation(ctx, Invitation{ID: "s5", TeamID: "ta", Email: "s5@example.org", Role: RoleMember, TokenHash: "sh-s5", InvitedBy: "another-inviter", CreatedAt: now, ExpiresAt: now.Add(time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+		n, err := s.DeletePendingSessionInvitations(ctx, "session-inviter")
+		if err != nil || n != 2 {
+			t.Fatalf("DeletePendingSessionInvitations = %d (%v), want 2", n, err)
+		}
+		for _, gone := range []string{"s1", "s2"} {
+			if _, err := s.GetInvitation(ctx, gone); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("pending session invitation %s survived: %v", gone, err)
+			}
+		}
+		if _, err := s.GetInvitationByTokenHash(ctx, "sh-s2"); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("the token of a deleted invitation still resolves: %v", err)
+		}
+		for _, kept := range []string{"s3", "s4", "s5"} {
+			if _, err := s.GetInvitation(ctx, kept); err != nil {
+				t.Fatalf("invitation %s (a token's, an accepted one, another inviter's) went too: %v", kept, err)
+			}
+		}
+		if _, err := s.DeletePendingSessionInvitations(ctx, ""); err == nil {
+			t.Fatal("a sweep naming no inviter answered no error")
+		}
+	})
+
 	t.Run("the invitations the account created go, in every team", func(t *testing.T) {
 		mk := func(id, team, inviter, hash string) {
 			t.Helper()

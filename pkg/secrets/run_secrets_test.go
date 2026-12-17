@@ -189,6 +189,11 @@ func TestKeyRingFromConfig(t *testing.T) {
 	if _, err := NewKeyRingFromConfig("", "novalue", "x"); err == nil {
 		t.Fatal("entry without id=base64 shape accepted")
 	}
+	// An entry missing its "id=" is bare key material: the refusal names
+	// its position, never its text.
+	if _, err := NewKeyRingFromConfig("", "a="+b64(1)+","+b64(2), "a"); err == nil || strings.Contains(err.Error(), b64(2)) || !strings.Contains(err.Error(), "entry 2") {
+		t.Fatalf("an entry without its id: %v, want it refused by position, never echoing the key", err)
+	}
 	if _, err := NewKeyRingFromConfig("", "a="+b64(1)+",b="+b64(2), ""); err == nil {
 		t.Fatal("ring without a current id accepted")
 	}

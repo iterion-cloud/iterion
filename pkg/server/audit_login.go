@@ -139,6 +139,9 @@ func (s *Server) auditLoginFailed(r *http.Request, a loginAttempt, err error) {
 	}
 	meta := a.meta()
 	meta["reason"] = loginFailureReason(err)
+	if detail := loginFailureDetail(err); detail != "" {
+		meta["detail"] = detail
+	}
 	if a.subject != "" && s.authSvc != nil {
 		if digest, ok := s.authSvc.SubjectDigest(a.subject); ok {
 			meta["subject_hash"] = digest
@@ -176,6 +179,17 @@ func actorKindOf(u identity.User) string {
 	return "user"
 }
 
+// loginFailureDetail names what kept a refusal's typed reason from its usual
+// answer: a wrong password whose remaining work met a busy hashing budget is
+// audited bad_password — the guess is the security signal — and answered
+// busy, which meta.detail records as hashing_busy. Empty otherwise.
+func loginFailureDetail(err error) string {
+	if _, typed := auth.ReasonOf(err); typed && errors.Is(err, auth.ErrPasswordHashingBusy) {
+		return "hashing_busy"
+	}
+	return ""
+}
+
 // loginFailureReason maps a refused sign-in to the stable token meta.reason
 // carries: a committed credential change that opened no session first — it
 // wraps whatever cause stopped the session, refusal reasons included, and
@@ -205,6 +219,8 @@ func loginFailureReason(err error) string {
 		return "link_required"
 	case errors.Is(err, auth.ErrLinkAlreadyOwned):
 		return "link_owned"
+	case errors.Is(err, auth.ErrSSOLinkRemoved):
+		return "sso_link_removed"
 	case errors.Is(err, auth.ErrSSORestricted):
 		return "sso_restricted"
 	case errors.Is(err, auth.ErrInvitationNotFound),
@@ -224,6 +240,8 @@ func loginFailureReason(err error) string {
 		return "no_membership"
 	case errors.Is(err, auth.ErrCredentialChangeBusy):
 		return "busy"
+	case errors.Is(err, auth.ErrPasswordHashingBusy):
+		return "hashing_busy"
 	case errors.Is(err, desktopsso.ErrTicketNotFound):
 		return "ticket_invalid"
 	case errors.Is(err, oidc.ErrEmailMissing):

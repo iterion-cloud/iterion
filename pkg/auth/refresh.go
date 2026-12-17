@@ -200,8 +200,12 @@ type SessionStore interface {
 	// returns the generation it raised it to: SessionRevoked answers true for
 	// every session born under a lower one from then on, and a session born
 	// under it is not covered. It is the commit point of "sign out
-	// everywhere", of a credential change and of an admin disable.
-	RecordAccountRevocation(ctx context.Context, userID string, at time.Time) (generation int64, err error)
+	// everywhere", of a credential change and of an admin disable. With
+	// floorLinks, the same write raises the account's SSO link floor to that
+	// generation (never lowers it): a link a signed-in session wrote
+	// (OIDCLink.SessionLineage) under a lower generation is void from then
+	// on — one write, so no reader sees the raise without the floor.
+	RecordAccountRevocation(ctx context.Context, userID string, at time.Time, floorLinks bool) (generation int64, err error)
 	// RevokeAccountSessions is the pass of an account revocation that raised
 	// the generation to below: it writes what every revocation writes on the
 	// sessions of userID born under a generation lower than below that are
@@ -223,6 +227,9 @@ type SessionStore interface {
 	// SessionGeneration reads the account's session generation: zero until
 	// its first revoke-all. IssueSession stamps it on the root it writes.
 	SessionGeneration(ctx context.Context, userID string) (int64, error)
+	// SSOLinkFloor reads the account's SSO link floor: zero until an end of
+	// what the account's sessions minted raised it.
+	SSOLinkFloor(ctx context.Context, userID string) (int64, error)
 	// SessionRevoked reports whether a revocation recorded by RevokeLineage
 	// or RevokeUserSessions covers s: its lineage revoked, or its account's
 	// generation raised above the one s was born under.
@@ -366,7 +373,7 @@ const refreshTokenBytes = 48
 // either 32 to 48 bytes of crypto/rand or, for a refresh successor, 48 bytes
 // of HMAC output under a server key, so a preimage is infeasible and a salt
 // — a defence for guessable inputs — would only break the index lookup. Do
-// not feed it a human-chosen value (passwords are argon2id, HashPassword;
+// not feed it a human-chosen value (passwords are argon2id, PasswordHasher;
 // an enumerable identifier such as an e-mail takes a peppered HMAC or is not
 // stored).
 func HashRefreshToken(token string) string {
@@ -458,6 +465,7 @@ type MemorySessionStore struct {
 	// generations is each account's session generation; revokedLineages
 	// holds every revoked lineage.
 	generations     map[string]int64
+	linkFloors      map[string]int64
 	revokedLineages map[string]bool
 	clock           func() time.Time
 	// claims holds the credential-change claims (ClaimCredentialChange).
@@ -472,6 +480,7 @@ func NewMemorySessionStore() *MemorySessionStore {
 		byHash:          map[string]string{},
 		byUserID:        map[string]map[string]bool{},
 		generations:     map[string]int64{},
+		linkFloors:      map[string]int64{},
 		revokedLineages: map[string]bool{},
 		clock:           time.Now,
 		claims:          lease.NewMemoryStore(),
@@ -687,10 +696,13 @@ func (m *MemorySessionStore) LineageStanding(_ context.Context, userID, lineageI
 	return lineageStateOf(rows, m.storeNow(), rotationWindow), nil
 }
 
-func (m *MemorySessionStore) RecordAccountRevocation(_ context.Context, userID string, _ time.Time) (int64, error) {
+func (m *MemorySessionStore) RecordAccountRevocation(_ context.Context, userID string, _ time.Time, floorLinks bool) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.generations[userID]++
+	if floorLinks && m.generations[userID] > m.linkFloors[userID] {
+		m.linkFloors[userID] = m.generations[userID]
+	}
 	return m.generations[userID], nil
 }
 
@@ -734,6 +746,12 @@ func (m *MemorySessionStore) SessionGeneration(_ context.Context, userID string)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.generations[userID], nil
+}
+
+func (m *MemorySessionStore) SSOLinkFloor(_ context.Context, userID string) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.linkFloors[userID], nil
 }
 
 func (m *MemorySessionStore) SessionRevoked(_ context.Context, s Session) (bool, error) {
@@ -806,6 +824,8 @@ type sessionRevocation struct {
 	UserID     string    `bson:"user_id"`
 	Generation int64     `bson:"generation,omitempty"`
 	RevokedAt  time.Time `bson:"revoked_at"`
+	// LinkFloor is the account's SSO link floor (account rows only).
+	LinkFloor int64 `bson:"link_floor,omitempty"`
 }
 
 func accountRevocationID(userID string) string { return "account:" + userID }
@@ -1070,14 +1090,24 @@ func (s *MongoSessionStore) LineageStanding(ctx context.Context, userID, lineage
 	return lineageStateOf(rows, got[0].StoreNow.UTC(), rotationWindow), nil
 }
 
-func (s *MongoSessionStore) RecordAccountRevocation(ctx context.Context, userID string, at time.Time) (int64, error) {
+func (s *MongoSessionStore) RecordAccountRevocation(ctx context.Context, userID string, at time.Time, floorLinks bool) (int64, error) {
+	// One pipeline update: the generation raised, and with floorLinks the
+	// link floor raised to it in the same document write.
+	raise := bson.D{{Key: "$set", Value: bson.M{
+		"generation": bson.M{"$add": bson.A{bson.M{"$ifNull": bson.A{"$generation", int64(0)}}, int64(1)}},
+		"user_id":    userID,
+		"revoked_at": at,
+	}}}
+	pipeline := bson.A{raise}
+	if floorLinks {
+		pipeline = append(pipeline, bson.D{{Key: "$set", Value: bson.M{
+			"link_floor": bson.M{"$max": bson.A{bson.M{"$ifNull": bson.A{"$link_floor", int64(0)}}, "$generation"}},
+		}}})
+	}
 	var raised sessionRevocation
 	if err := s.revocations.FindOneAndUpdate(ctx,
 		bson.M{"_id": accountRevocationID(userID)},
-		bson.M{
-			"$inc": bson.M{"generation": int64(1)},
-			"$set": bson.M{"user_id": userID, "revoked_at": at},
-		},
+		pipeline,
 		options.FindOneAndUpdate().SetUpsert(true).SetReturnDocument(options.After).SetProjection(bson.M{"generation": 1}),
 	).Decode(&raised); err != nil {
 		return 0, fmt.Errorf("auth: revoke user sessions: raise the session generation: %w", err)
@@ -1126,6 +1156,18 @@ func (s *MongoSessionStore) SessionGeneration(ctx context.Context, userID string
 		return 0, fmt.Errorf("auth: read the session generation: %w", err)
 	}
 	return row.Generation, nil
+}
+
+func (s *MongoSessionStore) SSOLinkFloor(ctx context.Context, userID string) (int64, error) {
+	var row sessionRevocation
+	err := s.revocations.FindOne(ctx, bson.M{"_id": accountRevocationID(userID)}).Decode(&row)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("auth: read the SSO link floor of user %s: %w", userID, err)
+	}
+	return row.LinkFloor, nil
 }
 
 func (s *MongoSessionStore) SessionRevoked(ctx context.Context, sess Session) (bool, error) {

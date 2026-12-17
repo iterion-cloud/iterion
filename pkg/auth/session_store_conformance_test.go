@@ -470,6 +470,40 @@ func runSessionStoreSuite(t *testing.T, st SessionStore) {
 		}
 	})
 
+	t.Run("a revocation with floorLinks raises the SSO link floor to its generation in the same write, and only then", func(t *testing.T) {
+		const user = "user-link-floor"
+		floor := func(t *testing.T) int64 {
+			t.Helper()
+			f, err := st.SSOLinkFloor(ctx, user)
+			if err != nil {
+				t.Fatalf("SSOLinkFloor: %v", err)
+			}
+			return f
+		}
+		if f := floor(t); f != 0 {
+			t.Fatalf("an account no end touched reads link floor %d, want 0", f)
+		}
+		if _, err := st.RecordAccountRevocation(ctx, user, now, false); err != nil {
+			t.Fatal(err)
+		}
+		if f := floor(t); f != 0 {
+			t.Fatalf("a revocation without floorLinks (a password change) raised the link floor to %d", f)
+		}
+		g, err := st.RecordAccountRevocation(ctx, user, now, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f := floor(t); f != g || g != 2 {
+			t.Fatalf("after a revocation with floorLinks the link floor reads %d, generation %d; want both 2", f, g)
+		}
+		if _, err := st.RecordAccountRevocation(ctx, user, now, false); err != nil {
+			t.Fatal(err)
+		}
+		if f := floor(t); f != 2 {
+			t.Fatalf("a later revocation without floorLinks moved the link floor to %d, want it kept at 2", f)
+		}
+	})
+
 	t.Run("revoking every session of a user raises its generation and covers every session born under a lower one", func(t *testing.T) {
 		const user = "user-gen"
 		gen := func(t *testing.T) int64 {
@@ -486,7 +520,7 @@ func runSessionStoreSuite(t *testing.T, st SessionStore) {
 		before := seedFor(t, user, "gen-before", Session{LineageID: "gen-before"})
 		legacy := seedFor(t, user, "gen-legacy", Session{})
 		at := now.Add(2 * time.Minute)
-		raised, err := st.RecordAccountRevocation(ctx, user, at)
+		raised, err := st.RecordAccountRevocation(ctx, user, at, false)
 		if err != nil {
 			t.Fatalf("RecordAccountRevocation: %v", err)
 		}
@@ -519,7 +553,7 @@ func runSessionStoreSuite(t *testing.T, st SessionStore) {
 		if revoked(t, fresh) {
 			t.Fatal("a login born under the raised generation is covered by the revoke-all before it")
 		}
-		raised, err = st.RecordAccountRevocation(ctx, user, at.Add(time.Minute))
+		raised, err = st.RecordAccountRevocation(ctx, user, at.Add(time.Minute), false)
 		if err != nil {
 			t.Fatalf("second RecordAccountRevocation: %v", err)
 		}
@@ -574,7 +608,7 @@ func runSessionStoreSuite(t *testing.T, st SessionStore) {
 			t.Fatalf("rotation: ok=%v err=%v", ok, err)
 		}
 		for _, uid := range []string{"user-s-all-rot", "user-s-all-live"} {
-			g, err := st.RecordAccountRevocation(ctx, uid, now.Add(time.Minute))
+			g, err := st.RecordAccountRevocation(ctx, uid, now.Add(time.Minute), false)
 			if err != nil {
 				t.Fatalf("RecordAccountRevocation: %v", err)
 			}
@@ -632,7 +666,7 @@ func runSessionStoreSuite(t *testing.T, st SessionStore) {
 			t.Fatalf("RevokeSession: %v", err)
 		}
 		other := seedFor(t, "user-neighbour", "erase-neighbour", Session{LineageID: "erase-neighbour"})
-		raised, err := st.RecordAccountRevocation(ctx, user, now)
+		raised, err := st.RecordAccountRevocation(ctx, user, now, false)
 		if err != nil {
 			t.Fatalf("RecordAccountRevocation: %v", err)
 		}
@@ -663,7 +697,7 @@ func runSessionStoreSuite(t *testing.T, st SessionStore) {
 		if err := st.RecordLineageRevocation(ctx, user, "sweep-lin", now); err != nil {
 			t.Fatalf("RecordLineageRevocation: %v", err)
 		}
-		if _, err := st.RecordAccountRevocation(ctx, user, now); err != nil {
+		if _, err := st.RecordAccountRevocation(ctx, user, now, false); err != nil {
 			t.Fatalf("RecordAccountRevocation: %v", err)
 		}
 		if !revoked(t, row) {

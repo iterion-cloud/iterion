@@ -125,7 +125,7 @@ func TestConfirmPasswordReset_ASpentLinkRevokesNothing(t *testing.T) {
 func TestChangePasswordPending_EndsEverySessionOfThePendingAccount(t *testing.T) {
 	ctx := context.Background()
 	f := newRotationFixture(t, errStoreUnreachable)
-	temp, err := HashPassword("temporary-pw-1")
+	temp, err := hashForTest("temporary-pw-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +244,7 @@ func TestPasswordFlows_TheNewSessionIsBornUnderTheirOwnRevocation(t *testing.T) 
 			case "reset confirm":
 				res, err = f.svc.ConfirmPasswordReset(ctx, seedReset(t, f.svc, f.userID), "another-horse-7", "ua", "ip")
 			case "forced rotation":
-				temp, herr := HashPassword("temporary-pw-1")
+				temp, herr := hashForTest("temporary-pw-1")
 				if herr != nil {
 					t.Fatal(herr)
 				}

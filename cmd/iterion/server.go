@@ -12,9 +12,11 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/spf13/cobra"
 
 	"github.com/iterion-cloud/iterion/internal/envtrust"
@@ -63,6 +65,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/runview/runstream"
 	"github.com/iterion-cloud/iterion/pkg/runwatch"
 	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/secrets/keyagreement"
 	"github.com/iterion-cloud/iterion/pkg/server"
 	"github.com/iterion-cloud/iterion/pkg/server/cloudpublisher"
 	mongostore "github.com/iterion-cloud/iterion/pkg/store/mongo"
@@ -376,6 +379,9 @@ func runServer(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return fmt.Errorf("server: load config: %w", err)
 	}
+	if err := applyMajorityTimeouts(cfg); err != nil {
+		return fmt.Errorf("server: %w", err)
+	}
 
 	// Both modes of this command are deployment shapes behind a Service,
 	// so both owe the warning: a server that trusts no range keys every
@@ -500,6 +506,26 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("server: build sealer: %w", err)
 	}
 
+	// Every server records the check values of its ring, so a tool that
+	// seals under the ring (the password-hash-sealing step, the password
+	// hash re-seal) refuses a ring that is not the servers', and the server
+	// itself neither arms sealing under a ring that diverges from another
+	// server's nor seals a hash again while the servers disagree on its
+	// current key (keyRingAgreement). A ring that holds another key under
+	// a key id already pinned to a key refuses the boot.
+	keyagreement.SetFallbackWarn(logger.Warn)
+	keyStore := keyagreement.NewMongoStore(st.DB())
+	ensureKeyCheckTTL(rootCtx, keyStore, logger)
+	keyChecks, stopKeyChecks, err := startKeyRingAgreement(rootCtx, keyStore, sealer, cfg.Auth.SecretsKeys == "", logger)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		sctx, cancel := context.WithTimeout(context.WithoutCancel(rootCtx), 5*time.Second)
+		defer cancel()
+		stopKeyChecks(sctx)
+	}()
+
 	stores, err := buildCloudStores(rootCtx, st, logger)
 	if err != nil {
 		return err
@@ -507,9 +533,22 @@ func runServer(cmd *cobra.Command, _ []string) error {
 
 	// The auth stack is built before the publisher so the publisher can
 	// resolve team → org for spend attribution (RunMessage.OrgID).
-	authStack, err := buildAuthStack(rootCtx, cfg, st, stores, logger)
+	authStack, err := buildAuthStack(rootCtx, cfg, st, stores, sealer, mreg.PasswordHashUnsealedAfterArming, logger)
 	if err != nil {
 		return err
+	}
+	// Password hashes are written sealed once the password-hash-sealing
+	// migration is applied: armed now when the ledger already says so,
+	// else by a poll of the ledger (startPasswordSealingArming). Before the
+	// bootstrap reconcile, which writes through the same hasher.
+	authStack.authSvc.SetPasswordResealGate(keyChecks.agreed)
+	authStack.authSvc.SetPasswordSealGate(keyChecks.pinned)
+	sealingArmed := newArmedSignal(authStack.authSvc)
+	// The arming state it returns (sealingArming.State: armed, unarmed or
+	// unknown) is the seam a consumer that must decide on "unknown" reads;
+	// password sealing itself serves unarmed with its poll running.
+	if _, err := startPasswordSealingArming(rootCtx, mongostore.NewSchemaMigrations(st.DB()), sealingArmed, cfg.Auth.PasswordHash.ArmPoll, logger, keyChecks.divergent); err != nil {
+		return fmt.Errorf("server: %w", err)
 	}
 
 	// The process's credential-use ledger: every reader of a stored
@@ -671,8 +710,17 @@ func runServer(cmd *cobra.Command, _ []string) error {
 	// — answers nothing, and the empty read parses to false (auth ON).
 	disableAuth, _ := strconv.ParseBool(envtrust.Inherited("ITERION_DISABLE_AUTH"))
 
-	if err := bootstrapAdmin(rootCtx, cfg, authStack.identityStore, authStack.authSvc, disableAuth, logger); err != nil {
+	armedAtBootstrap := authStack.authSvc.PasswordSealingArmed()
+	adminRevoker := bootstrapAccountRevoker{auth: authStack.authSvc, pats: pat.NewMongoStore(st.DB())}
+	if err := bootstrapAdmin(rootCtx, cfg, authStack.identityStore, authStack.authSvc, adminRevoker, disableAuth, logger); err != nil {
 		return err
+	}
+	if !armedAtBootstrap {
+		// The reconcile above wrote the declared password unsealed: it runs
+		// again once this pod arms, and seals it.
+		go reconcileOnceArmed(rootCtx, sealingArmed.Armed(), func(ctx context.Context) error {
+			return resealBootstrapAdmin(ctx, cfg, authStack.identityStore, authStack.authSvc, adminRevoker, disableAuth, logger)
+		}, logger)
 	}
 
 	registry := buildOIDCRegistry(cfg)
@@ -1329,7 +1377,7 @@ type authStack struct {
 // historical inline sequence (identity → sessions → password_resets).
 // Mailer construction is delegated to buildMailer (SMTP when
 // ITERION_SMTP_HOST is set, else the log fallback).
-func buildAuthStack(ctx context.Context, cfg iterconfig.Config, st *mongostore.Store, stores *cloudStores, logger *iterlog.Logger) (*authStack, error) {
+func buildAuthStack(ctx context.Context, cfg iterconfig.Config, st *mongostore.Store, stores *cloudStores, sealer secrets.KeyedSealer, unsealedAfterArming prometheus.Counter, logger *iterlog.Logger) (*authStack, error) {
 	a := &authStack{
 		identityStore: identity.NewMongoStore(st.DB()),
 		sessions:      iterauth.NewMongoSessionStore(st.DB()),
@@ -1364,10 +1412,141 @@ func buildAuthStack(ctx context.Context, cfg iterconfig.Config, st *mongostore.S
 		return nil, err
 	}
 
-	svc, err := iterauth.NewService(iterauth.Config{
+	authCfg, err := cloudAuthConfig(cfg, a, stores, mailer, sealer, unsealedAfterArming, logger)
+	if err != nil {
+		return nil, err
+	}
+	svc, err := iterauth.NewService(authCfg)
+	if err != nil {
+		return nil, fmt.Errorf("server: build auth service: %w", err)
+	}
+	a.authSvc = svc
+	return a, nil
+}
+
+// ensureKeyCheckTTL ensures the TTL index of the key-check records. It is
+// hygiene — the records of pods gone without a graceful shutdown expire —
+// and nothing the boot depends on: a failure (a degraded replica set that
+// cannot build an index, a timeout) is said at warn and the boot goes on.
+func ensureKeyCheckTTL(ctx context.Context, store interface {
+	EnsureSchema(context.Context) error
+}, logger *iterlog.Logger) {
+	if err := store.EnsureSchema(ctx); err != nil {
+		logger.Warn("server: %v; the boot goes on — the key-check records of pods gone without a graceful shutdown are not expired until a later boot ensures the index", err)
+	}
+}
+
+// agreementReadTimeout bounds the agreement read a sign-in's reseal asks
+// for: past it the reseal is skipped and the sign-in proceeds.
+const agreementReadTimeout = time.Second
+
+// keyRingAgreement is a server's view of the key-ring agreement: whether it
+// may seal a hash again at sign-in (agreed), whether its ring still matches
+// the key pins (pinned), and whether it may arm sealing (divergent).
+type keyRingAgreement struct {
+	agreed    func(context.Context) bool
+	pinned    func() bool
+	divergent ringCheck
+}
+
+// startKeyRingAgreement records this server's ring (keyagreement.Recorder)
+// under its host name and a boot nonce, now and every RecordInterval, and
+// answers the agreement the sealing paths consult; stop removes the record
+// at shutdown. Before anything, every key id of the ring is compared with
+// its pin, an id not pinned yet pinned to this ring's key
+// (keyagreement.CheckPins): a ring holding another key under a pinned id —
+// a mistyped Secret — or pins that cannot be read refuse the boot, so the
+// server crash-loops instead of sealing under that key. A host name that
+// cannot be read, or a ring that gives no check values, records nothing:
+// the server then never seals a hash again at sign-in and never arms
+// (nothing proves its ring is the others'), and says so at error.
+// fromBareKey is a ring built from a bare ITERION_SECRETS_KEY, the entry
+// "default": its refusal names the ring form a replacement key takes.
+func startKeyRingAgreement(ctx context.Context, store keyagreement.Store, sealer secrets.KeyedSealer, fromBareKey bool, logger *iterlog.Logger) (keyRingAgreement, func(context.Context), error) {
+	refuse := keyRingAgreement{
+		agreed:    func(context.Context) bool { return false },
+		pinned:    func() bool { return false },
+		divergent: func(context.Context) error { return errors.New("this server records no key checks") },
+	}
+	ring, ok := sealer.(keyagreement.Ring)
+	if !ok {
+		logger.Error("server: the secrets key ring gives no check values: sealing stays unarmed and the sealing tools refuse to write")
+		return refuse, func(context.Context) {}, nil
+	}
+	if err := keyagreement.CheckPins(ctx, store, ring, true); err != nil {
+		if fromBareKey && errors.Is(err, keyagreement.ErrPinMismatch) {
+			return keyRingAgreement{}, nil, fmt.Errorf("server: %w; ITERION_SECRETS_KEY is the ring entry %q, pinned to the key it first booted with: if a running server pod (or a runner pod of the main runner deployment — pool runner pods hold no key ring) still holds the pinned key, recover it from there before anything else — into a private file, as docs/cloud-admin.md §2 shows: (umask 077; kubectl -n <namespace> exec <pod> -- iterion migrate password-hashes --export-key default > candidate-key.txt) — and put it back; otherwise a replacement key takes a new id through the ring, ITERION_SECRETS_KEYS=\"<new id>=<key>\" with ITERION_SECRETS_KEY_ID=<new id> (and the old key alongside, under its own id, if it is found again)", err, secrets.DefaultKeyID)
+		}
+		if errors.Is(err, keyagreement.ErrPinMismatch) {
+			return keyRingAgreement{}, nil, fmt.Errorf("server: %w (ITERION_SECRETS_KEYS / ITERION_SECRETS_KEY_ID)", err)
+		}
+		return keyRingAgreement{}, nil, fmt.Errorf("server: check the secrets key ids against their pins: %w", err)
+	}
+	host, err := os.Hostname()
+	if err != nil {
+		logger.Error("server: read the host name to record the secrets key checks under: %v; sealing stays unarmed", err)
+		return refuse, func(context.Context) {}, nil
+	}
+	rec, err := keyagreement.NewRecorder(store, host, ring, logger)
+	if err != nil {
+		logger.Error("server: %v; sealing stays unarmed", err)
+		return refuse, func(context.Context) {}, nil
+	}
+	rec.WithCapabilities(compiledEpoch().Capabilities)
+	stop := rec.Start(ctx, keyagreement.RecordInterval)
+	return keyRingAgreement{
+		// Read at each write under the current key (rare: a sign-in
+		// sealing a behind hash), not the cycle's verdict.
+		agreed: func(rctx context.Context) bool {
+			actx, cancel := context.WithTimeout(rctx, agreementReadTimeout)
+			defer cancel()
+			return rec.AgreesNow(actx)
+		},
+		pinned:    rec.Pinned,
+		divergent: armingCheck(store, ring, rec.ID(), logger),
+	}, stop, nil
+}
+
+// armingCheck is the server's check before it arms sealing: its ring must
+// still match the key pins (keyagreement.CheckPins), and every other live
+// server must hold its current key, the same (keyagreement.HoldsCurrent) —
+// then any of them opens what it seals. Another key under a non-current id
+// does not block the arming (no first-boot-wins); it is logged at error
+// once each time the divergence seen changes.
+func armingCheck(store keyagreement.Store, ring keyagreement.Ring, self string, logger *iterlog.Logger) ringCheck {
+	var mu sync.Mutex
+	var lastDivergence string
+	return func(ctx context.Context) error {
+		if err := keyagreement.CheckPins(ctx, store, ring, false); err != nil {
+			return err
+		}
+		seen := ""
+		if err := keyagreement.Divergent(ctx, store, ring, self, keyagreement.LiveWindow); err != nil {
+			seen = err.Error()
+		}
+		mu.Lock()
+		changed := seen != lastDivergence
+		lastDivergence = seen
+		mu.Unlock()
+		if changed && seen != "" {
+			logger.Error("server: %s", seen)
+		}
+		return keyagreement.HoldsCurrent(ctx, store, ring, self, keyagreement.LiveWindow)
+	}
+}
+
+// cloudAuthConfig assembles the auth service config of a cloud server. The
+// secrets key ring is required: once sealing is armed every stored password
+// hash is sealed under it, bound to its account, so a database dump alone
+// does not allow guessing passwords offline.
+func cloudAuthConfig(cfg iterconfig.Config, a *authStack, stores *cloudStores, mailer mail.Mailer, sealer secrets.KeyedSealer, unsealedAfterArming prometheus.Counter, logger *iterlog.Logger) (iterauth.Config, error) {
+	if sealer == nil {
+		return iterauth.Config{}, errors.New("server: build auth service: no secrets key ring to seal password hashes with (ITERION_SECRETS_KEY or ITERION_SECRETS_KEYS)")
+	}
+	return iterauth.Config{
 		Store:                    a.identityStore,
 		Sessions:                 a.sessions,
-		Signer:                   signer,
+		Signer:                   a.signer,
 		SignupMode:               iterauth.SignupMode(cfg.Auth.SignupMode),
 		GitHubUngrantedPolicy:    iterauth.GitHubUngrantedPolicy(cfg.Auth.OIDC.GitHubUngrantedPolicy),
 		RefreshTTL:               cfg.Auth.RefreshTTL,
@@ -1381,12 +1560,16 @@ func buildAuthStack(ctx context.Context, cfg iterconfig.Config, st *mongostore.S
 		OrgSSO:                   stores.orgSSO,
 		Domains:                  stores.orgDomain,
 		TrustedAutoLinkProviders: cfg.Auth.TrustedAutoLinkProviders,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("server: build auth service: %w", err)
-	}
-	a.authSvc = svc
-	return a, nil
+		PasswordHash: iterauth.PasswordHashConfig{
+			MemoryKiB: cfg.Auth.PasswordHash.MemoryKiB,
+			Time:      cfg.Auth.PasswordHash.Time,
+			Threads:   cfg.Auth.PasswordHash.Threads,
+			BudgetKiB: cfg.Auth.PasswordHash.BudgetKiB,
+			Wait:      cfg.Auth.PasswordHash.Wait,
+		},
+		PasswordSealer:              sealer,
+		PasswordUnsealedAfterArming: unsealedAfterArming,
+	}, nil
 }
 
 // botsPathsFromEnv reads ITERION_BOTS_PATH — the colon-separated list
@@ -1436,14 +1619,131 @@ func runServerLoop(rootCtx context.Context, srv *server.Server, mreg *metrics.Re
 	}
 }
 
+// bootstrapAdminStore is what the bootstrap reconcile reads and writes of
+// the identity store.
+// accountRevoker runs a reconcile's write that hands an account a password,
+// the super-admin flag or an active status under the account's
+// credential-change claim, ending every session, personal access token and
+// SSO link of the account before the write and after it
+// (iterauth.Service.GrantUnderRevocation): an account someone else
+// registered or linked under the declared address keeps nothing it minted.
+type accountRevoker interface {
+	GrantUnderRevocation(ctx context.Context, userID string, commit func(context.Context) error) (iterauth.GrantRevocation, error)
+}
+
+// bootstrapAccountRevoker is the server's accountRevoker: the auth
+// service's GrantUnderRevocation over the personal access token store.
+type bootstrapAccountRevoker struct {
+	auth interface {
+		GrantUnderRevocation(ctx context.Context, userID string, pats iterauth.PATRevoker, commit func(context.Context) error) (iterauth.GrantRevocation, error)
+	}
+	pats iterauth.PATRevoker
+}
+
+// GrantUnderRevocation implements accountRevoker.
+func (r bootstrapAccountRevoker) GrantUnderRevocation(ctx context.Context, userID string, commit func(context.Context) error) (iterauth.GrantRevocation, error) {
+	return r.auth.GrantUnderRevocation(ctx, userID, r.pats, commit)
+}
+
+// grantReason names what a reconcile patch grants an account — a password
+// installed, the super-admin flag, an active status — "" when it grants
+// none of them.
+func grantReason(installed bool, patch identity.UserPatch) string {
+	var what []string
+	if installed {
+		what = append(what, "installs the declared password")
+	}
+	if patch.IsSuperAdmin != nil && *patch.IsSuperAdmin {
+		what = append(what, "grants super-admin")
+	}
+	if patch.Status != nil && *patch.Status == identity.UserStatusActive {
+		what = append(what, "re-activates the account")
+	}
+	if patch.GrantRevocationPending != nil && *patch.GrantRevocationPending {
+		what = append(what, "completes the revocation an earlier grant left pending")
+	}
+	return strings.Join(what, ", ")
+}
+
+// grantUnderRevocation runs commit, the reconcile's write that grants
+// account u what why names, under the revocation, and says at warn what it
+// ended. commit writes the account's GrantRevocationPending marker with
+// its grant; once the revocation after the write completed the marker is
+// cleared, so a grant whose revocation after it failed — or whose commit's
+// answer was lost after the write landed — is found by the next boot's
+// reconcile and revoked again. commit's error is returned as it is, for the
+// caller to answer.
+func grantUnderRevocation(ctx context.Context, store bootstrapAdminStore, revoker accountRevoker, u identity.User, why string, logger *iterlog.Logger, commit func(context.Context) error) error {
+	ended, err := revoker.GrantUnderRevocation(ctx, u.ID, commit)
+	if err != nil {
+		return err
+	}
+	done := false
+	if _, cerr := store.PatchUser(ctx, u.ID, identity.UserPatch{GrantRevocationPending: &done}); cerr != nil {
+		logger.Warn("server: BOOTSTRAP super-admin %s: the revocation after the reconcile completed, and its pending mark could not be cleared (%v): the next boot revokes again", u.Email, cerr)
+	}
+	logger.Warn("server: BOOTSTRAP super-admin %s: every session, %d personal access token(s), %d SSO link(s) and %d pending invitation(s) a session created revoked before and after the reconcile %s — nothing minted before it survives", u.Email, ended.PATs, ended.SSOLinks, ended.Invitations, why)
+	return nil
+}
+
+// grantFailedAdvice is what a boot refused by a failed grant tells the
+// operator: the grant may stand while what the account minted before it
+// does too.
+const grantFailedAdvice = "the grant may have been written while what the account minted before it still stands — sign the account out everywhere (the next boot runs the revocation again)"
+
+// lostConcurrentChange reports a reconcile write refused by its
+// precondition: the account changed while the reconcile read it.
+func lostConcurrentChange(err error) bool {
+	return errors.Is(err, identity.ErrUserPasswordChanged) || errors.Is(err, identity.ErrUserStatusChanged)
+}
+
+type bootstrapAdminStore interface {
+	GetUserByEmail(ctx context.Context, email string) (identity.User, error)
+	GetUserHoldingEmail(ctx context.Context, email string) (identity.User, error)
+	PatchUser(ctx context.Context, id string, p identity.UserPatch) (identity.User, error)
+	UserCount(ctx context.Context) (int64, error)
+}
+
+// bootstrapAdminAuth is what the bootstrap reconcile asks of the auth
+// service: its password hasher, the one every stored hash goes through,
+// and the account provisioning.
+type bootstrapAdminAuth interface {
+	HashPassword(ctx context.Context, userID, pw string) (string, error)
+	ResealStoredPassword(ctx context.Context, userID, stored string) (string, error)
+	ReviewPassword(ctx context.Context, userID, pw, stored string) (ok bool, rewrite string, err error)
+	PasswordSealingArmed() bool
+	CreateUserAndPersonalTeam(ctx context.Context, email, name, password string, isSuperAdmin bool, status identity.UserStatus) (identity.User, identity.Team, error)
+}
+
+// bootstrapPasswordDrift says why the reconcile rewrites the declared
+// password, empty when the stored hash already is it.
+type bootstrapPasswordDrift struct {
+	// installed: the declared password is written as a new credential
+	// (none stored, another one stored, or one no key opens), not a rewrite
+	// of the same one.
+	installed bool
+	reason    string
+	// recovery marks a stored hash the server cannot check at all — an
+	// unparseable one, or one sealed under a key the ring no longer holds:
+	// the documented recovery path after a key loss, logged at warn.
+	recovery bool
+	// unlocked marks a brute-force lockout the reconcile clears: the
+	// declared password is the account's, whatever guesses locked it.
+	unlocked bool
+}
+
 // bootstrapAdminDrift is the declarative reconcile's arithmetic: the fields
 // of `existing` that disagree with the declared secret, and nothing else — a
 // restart that finds the admin aligned writes nothing. The patch carries NO
 // precondition, deliberately: the declared secret is the authority, which
 // makes this the explicit re-enable path a disabled bootstrap admin recovers
-// through. The declared password is hashed only when the stored credential
-// does not already match it.
-func bootstrapAdminDrift(existing identity.User, declaredPW string) (identity.UserPatch, error) {
+// through. The declared password is hashed, through the service's hasher,
+// only when the stored credential is not already it as the hasher writes it
+// today: a mismatch, a stored hash the hasher asks to rewrite (another cost,
+// another key, unsealed), an unparseable one, or one sealed under a key the
+// ring lost. A transient failure (the hashing budget busy, the context
+// ended) is returned and nothing is rewritten.
+func bootstrapAdminDrift(ctx context.Context, hasher bootstrapAdminAuth, existing identity.User, declaredPW string) (identity.UserPatch, bootstrapPasswordDrift, error) {
 	var patch identity.UserPatch
 	if !existing.IsSuperAdmin {
 		super := true
@@ -1453,14 +1753,55 @@ func bootstrapAdminDrift(existing identity.User, declaredPW string) (identity.Us
 		active := identity.UserStatusActive
 		patch.Status = &active
 	}
-	if ok, _ := iterauth.VerifyPassword(declaredPW, existing.PasswordHash); !ok {
-		hash, err := iterauth.HashPassword(declaredPW)
+	// An earlier grant whose revocation after the write never completed:
+	// the reconcile runs it again, under the revocation.
+	if existing.GrantRevocationPending {
+		pending := true
+		patch.GrantRevocationPending = &pending
+	}
+	var drift bootstrapPasswordDrift
+	ok, rewrite, err := false, "", error(nil)
+	if existing.PasswordHash != "" {
+		ok, rewrite, err = hasher.ReviewPassword(ctx, existing.ID, declaredPW, existing.PasswordHash)
+	}
+	switch {
+	case existing.PasswordHash == "":
+		drift.reason = "the account has no password"
+	case errors.Is(err, iterauth.ErrPasswordKeyUnavailable):
+		drift = bootstrapPasswordDrift{reason: fmt.Sprintf("the stored hash cannot be opened (%v)", err), recovery: true}
+	case errors.Is(err, iterauth.ErrInvalidPasswordHash):
+		drift = bootstrapPasswordDrift{reason: fmt.Sprintf("the stored hash is unreadable (%v)", err), recovery: true}
+	case err != nil:
+		return identity.UserPatch{}, bootstrapPasswordDrift{}, fmt.Errorf("server: verify the bootstrap admin password: %w", err)
+	case !ok:
+		drift.reason = "the stored password is not the declared one"
+	case rewrite != "":
+		// Behind on cost (rewritten at the configured cost) or on its seal
+		// only (sealed again at its own cost): the sign-in's rewrite.
+		drift.reason = "the stored hash is behind the configured cost or the current key"
+		patch.PasswordHash = &rewrite
+	}
+	installs := false
+	if drift.reason != "" && patch.PasswordHash == nil {
+		hash, err := hasher.HashPassword(ctx, existing.ID, declaredPW)
 		if err != nil {
-			return identity.UserPatch{}, fmt.Errorf("server: hash bootstrap password: %w", err)
+			return identity.UserPatch{}, bootstrapPasswordDrift{}, fmt.Errorf("server: hash bootstrap password: %w", err)
 		}
 		patch.PasswordHash = &hash
+		installs = true
 	}
-	return patch, nil
+	// Only a write that installs the declared password — none stored, another
+	// one stored, or one no ring key opens — clears a brute-force lockout:
+	// a password a pod start finds already in place (verified, or rewritten
+	// at another cost or seal) leaves the lock standing, so pod starts give a
+	// guesser no fresh attempts. The way out of a lock is a new declared
+	// password and a restart.
+	if installs && passwordLocked(existing) {
+		patch.Lockout = &identity.UserLockout{}
+		drift.unlocked = true
+	}
+	drift.installed = installs
+	return patch, drift, nil
 }
 
 // bootstrapAdmin reconciles the configured super-admin per the
@@ -1469,8 +1810,11 @@ func bootstrapAdminDrift(existing identity.User, declaredPW string) (identity.Us
 // secret) is AUTHORITATIVE and reconciled idempotently; an un-activated admin
 // gets a fresh temp password re-issued; an empty users collection gets the
 // admin created. Passwords are never logged on the declarative path.
-func bootstrapAdmin(ctx context.Context, cfg iterconfig.Config, identityStore *identity.MongoStore, authSvc *iterauth.Service, disableAuth bool, logger *iterlog.Logger) error {
+func bootstrapAdmin(ctx context.Context, cfg iterconfig.Config, identityStore bootstrapAdminStore, authSvc bootstrapAdminAuth, revoker accountRevoker, disableAuth bool, logger *iterlog.Logger) error {
 	email := cfg.Auth.BootstrapAdminEmail
+	if email == "" && strings.TrimSpace(cfg.Auth.BootstrapAdminPassword) != "" && !disableAuth {
+		logger.Warn("server: ITERION_BOOTSTRAP_ADMIN_PASSWORD is set without ITERION_BOOTSTRAP_ADMIN_EMAIL: it is ignored — set both to declare (or recover) the bootstrap admin")
+	}
 	if email == "" || disableAuth {
 		return nil
 	}
@@ -1478,72 +1822,365 @@ func bootstrapAdmin(ctx context.Context, cfg iterconfig.Config, identityStore *i
 	existing, getErr := identityStore.GetUserByEmail(ctx, email)
 	switch {
 	case getErr == nil:
-		switch {
-		case declaredPW != "":
-			// Declarative admin: the secret is AUTHORITATIVE — ensure an active
-			// super-admin whose password matches it, resetting only on drift so
-			// idempotent restarts are no-ops. The password is never logged.
-			patch, err := bootstrapAdminDrift(existing, declaredPW)
-			if err != nil {
-				return err
-			}
-			if patch.PasswordHash != nil {
-				logger.Info("server: BOOTSTRAP super-admin %s password reconciled to ITERION_BOOTSTRAP_ADMIN_PASSWORD", email)
-			}
-			if !patch.Empty() {
-				if _, err := identityStore.PatchUser(ctx, existing.ID, patch); err != nil {
-					return fmt.Errorf("server: reconcile bootstrap admin: %w", err)
-				}
-			}
-		case existing.Status == identity.UserStatusPendingPasswordChange:
-			// No declared password and the admin was never activated. Re-issue
-			// a fresh temp password so an operator who lost the first one (e.g.
-			// the pod restarted before it was captured) can recover by
-			// restarting. An already-active admin's password is never reset.
-			pw, err := randomBootstrapPassword()
-			if err != nil {
-				return fmt.Errorf("server: bootstrap password: %w", err)
-			}
-			hash, err := iterauth.HashPassword(pw)
-			if err != nil {
-				return fmt.Errorf("server: hash bootstrap password: %w", err)
-			}
-			// The credential alone: the account stays pending_password_change
-			// and keeps every other field this read predates.
-			if _, err := identityStore.PatchUser(ctx, existing.ID, identity.UserPatch{PasswordHash: &hash}); err != nil {
-				return fmt.Errorf("server: re-issue bootstrap admin: %w", err)
-			}
-			logger.Warn("server: BOOTSTRAP super-admin %s still pending — re-issued temp_password=%s (rotate via POST /api/auth/password/change, or set ITERION_BOOTSTRAP_ADMIN_PASSWORD)", email, pw)
+		return reconcileExistingAdmin(ctx, identityStore, authSvc, revoker, existing, email, declaredPW, logger)
+	case errors.Is(getErr, identity.ErrNotFound) && declaredPW != "":
+		// Declarative: create an ACTIVE super-admin with the secret password
+		// — no temp-password dance, GitOps-friendly — on any deployment: the
+		// declared address is reserved (no signup, invitation or SSO creates
+		// an account under it), so the account the declaration names is the
+		// operator's.
+		// The provisioning answers the account the address names if one
+		// exists by then — a pod booting at once created it — and refuses an
+		// address an account holds otherwise (declaredAddressTaken). The
+		// account answered is reconciled as found: a no-op on the one this
+		// call created, the declared password installed on another pod's.
+		u, _, err := authSvc.CreateUserAndPersonalTeam(ctx, email, "Bootstrap admin", declaredPW, true, identity.UserStatusActive)
+		if errors.Is(err, identity.ErrEmailAlreadyTaken) {
+			return declaredAddressTaken(ctx, identityStore, authSvc, revoker, email, declaredPW, logger)
 		}
-		// getErr == nil && active && no declared password → no-op.
+		if err != nil {
+			return fmt.Errorf("server: bootstrap admin: %w", err)
+		}
+		if err := reconcileExistingAdmin(ctx, identityStore, authSvc, revoker, u, email, declaredPW, logger); err != nil {
+			return err
+		}
+		logger.Info("server: BOOTSTRAP super-admin %s active from ITERION_BOOTSTRAP_ADMIN_PASSWORD (created, or created by a pod booting at once and reconciled)", email)
 	case errors.Is(getErr, identity.ErrNotFound):
-		// First boot with an empty users collection → create the admin.
+		// No declared password: a temporary one, on an empty users
+		// collection only.
 		count, err := identityStore.UserCount(ctx)
 		if err != nil {
 			return fmt.Errorf("server: user count: %w", err)
 		}
-		if count == 0 {
-			if declaredPW != "" {
-				// Declarative: create an ACTIVE super-admin with the secret
-				// password — no temp-password dance, GitOps-friendly.
-				if _, _, err := authSvc.CreateUserAndPersonalTeam(ctx, email, "Bootstrap admin", declaredPW, true, identity.UserStatusActive); err != nil {
-					return fmt.Errorf("server: bootstrap admin: %w", err)
-				}
-				logger.Info("server: BOOTSTRAP super-admin created (active) from ITERION_BOOTSTRAP_ADMIN_PASSWORD — email=%s", email)
-			} else {
-				pw, err := randomBootstrapPassword()
-				if err != nil {
-					return fmt.Errorf("server: bootstrap password: %w", err)
-				}
-				if _, _, err := authSvc.CreateUserAndPersonalTeam(ctx, email, "Bootstrap admin", pw, true, identity.UserStatusPendingPasswordChange); err != nil {
-					return fmt.Errorf("server: bootstrap admin: %w", err)
-				}
-				logger.Warn("server: BOOTSTRAP super-admin created — email=%s temp_password=%s (rotate via POST /api/auth/password/change, or set ITERION_BOOTSTRAP_ADMIN_PASSWORD)", email, pw)
-			}
+		if count != 0 {
+			logger.Warn("server: ITERION_BOOTSTRAP_ADMIN_EMAIL %s names no account and the users collection is not empty (%d accounts): nothing is created — declare ITERION_BOOTSTRAP_ADMIN_PASSWORD to create it", email, count)
+			return nil
 		}
+		pw, err := randomBootstrapPassword()
+		if err != nil {
+			return fmt.Errorf("server: bootstrap password: %w", err)
+		}
+		u, _, err := authSvc.CreateUserAndPersonalTeam(ctx, email, "Bootstrap admin", pw, true, identity.UserStatusPendingPasswordChange)
+		if errors.Is(err, identity.ErrEmailAlreadyTaken) {
+			return declaredAddressTaken(ctx, identityStore, authSvc, revoker, email, "", logger)
+		}
+		if err != nil {
+			return fmt.Errorf("server: bootstrap admin: %w", err)
+		}
+		// An account a pod booting at once created holds that pod's
+		// temporary password, not this one: it is reconciled as found (a
+		// pending admin gets a fresh temporary password, printed there).
+		if ok, _, err := authSvc.ReviewPassword(ctx, u.ID, pw, u.PasswordHash); err != nil || !ok {
+			return reconcileExistingAdmin(ctx, identityStore, authSvc, revoker, u, email, "", logger)
+		}
+		logger.Warn("server: BOOTSTRAP super-admin created — email=%s temp_password=%s (rotate via POST /api/auth/password/change, or set ITERION_BOOTSTRAP_ADMIN_PASSWORD)", email, pw)
 	case getErr != nil:
 		return fmt.Errorf("server: bootstrap admin lookup: %w", getErr)
 	}
+	return nil
+}
+
+// reconcileExistingAdmin reconciles the account the declared address names:
+// a declared password is authoritative (installed or rewritten on drift,
+// under the account's revocation); without one, an admin never activated
+// gets a fresh temporary password; an active one is left alone.
+func reconcileExistingAdmin(ctx context.Context, identityStore bootstrapAdminStore, authSvc bootstrapAdminAuth, revoker accountRevoker, existing identity.User, email, declaredPW string, logger *iterlog.Logger) error {
+	switch {
+	case declaredPW != "":
+		// Declarative admin: the secret is AUTHORITATIVE — ensure an active
+		// super-admin whose password matches it, resetting only on drift so
+		// idempotent restarts are no-ops. The password is never logged.
+		patch, drift, err := bootstrapAdminDrift(ctx, authSvc, existing, declaredPW)
+		if err != nil {
+			return err
+		}
+		written := "unsealed (password hash sealing is not armed)"
+		if authSvc.PasswordSealingArmed() {
+			written = "sealed under the current secrets key"
+		}
+		switch {
+		case drift.unlocked:
+			logger.Warn("server: BOOTSTRAP super-admin %s lockout cleared (%d failed sign-ins): ITERION_BOOTSTRAP_ADMIN_PASSWORD is authoritative", email, existing.FailedLogins)
+		case passwordLocked(existing):
+			logger.Warn("server: BOOTSTRAP super-admin %s is locked (%d failed sign-ins) and the declared password is already its own: the lock stands — a new ITERION_BOOTSTRAP_ADMIN_PASSWORD and a restart clear it", email, existing.FailedLogins)
+		}
+		switch {
+		case drift.recovery:
+			logger.Warn("server: BOOTSTRAP super-admin %s password rewritten from ITERION_BOOTSTRAP_ADMIN_PASSWORD, %s: %s", email, written, drift.reason)
+		case patch.PasswordHash != nil:
+			logger.Info("server: BOOTSTRAP super-admin %s password reconciled to ITERION_BOOTSTRAP_ADMIN_PASSWORD, %s: %s", email, written, drift.reason)
+		}
+		// Under the account's credential-change claim the account is read
+		// again and its patch computed afresh, the write conditioned on the
+		// hash just read: of two pods booting at once, the second finds the
+		// first's install in place and writes nothing. A hash that moved
+		// between the read and the write — a sign-in's rewrite, which takes
+		// no claim — is read again and the patch computed again, up to
+		// declaredWriteAttempts times: the write gives up only on an account
+		// the fresh read finds aligned.
+		//
+		// Whether the write runs under the revocation is decided on what it
+		// writes: a write outside it (the first read asked a re-seal only)
+		// whose fresh read finds a grant to make — the account disabled,
+		// demoted or holding another password since — stops before writing
+		// (errGrantFoundFresh) and runs again under the revocation.
+		writeAs := func(underRevocation bool) func(ctx context.Context) error {
+			return func(ctx context.Context) error {
+				var err error
+				for attempt := 0; attempt < declaredWriteAttempts; attempt++ {
+					var cur identity.User
+					if cur, err = identityStore.GetUserByEmail(ctx, email); err != nil {
+						return err
+					}
+					fresh, freshDrift, derr := bootstrapAdminDrift(ctx, authSvc, cur, declaredPW)
+					if derr != nil || fresh.Empty() {
+						return derr
+					}
+					if !underRevocation && grantReason(freshDrift.installed, fresh) != "" {
+						return errGrantFoundFresh
+					}
+					if underRevocation {
+						pending := true
+						fresh.GrantRevocationPending = &pending
+					}
+					read := cur.PasswordHash
+					fresh.IfPasswordHash = &read
+					if _, err = identityStore.PatchUser(ctx, cur.ID, fresh); !errors.Is(err, identity.ErrUserPasswordChanged) {
+						return err
+					}
+				}
+				return err
+			}
+		}
+		err = nil
+		why := grantReason(drift.installed, patch)
+		if why == "" && !patch.Empty() {
+			if err = writeAs(false)(ctx); errors.Is(err, errGrantFoundFresh) {
+				why = "grants what a fresh read of the account asks (it changed since the boot read it)"
+			}
+		}
+		if why != "" {
+			err = grantUnderRevocation(ctx, identityStore, revoker, existing, why, logger, writeAs(true))
+		}
+		if lostConcurrentChange(err) {
+			logger.Warn("server: BOOTSTRAP super-admin %s changed while it was reconciled (its hash moved under the write %d times: sign-ins' rewrites, another pod's reconcile): nothing written — the next boot reconciles it", email, declaredWriteAttempts)
+			err = nil
+		}
+		if err != nil {
+			if why != "" {
+				return fmt.Errorf("server: reconcile bootstrap admin: %w; %s", err, grantFailedAdvice)
+			}
+			return fmt.Errorf("server: reconcile bootstrap admin: %w", err)
+		}
+	case existing.Status == identity.UserStatusPendingPasswordChange:
+		// No declared password and the admin was never activated. Re-issue
+		// a fresh temp password so an operator who lost the first one (e.g.
+		// the pod restarted before it was captured) can recover by
+		// restarting. An already-active admin's password is never reset.
+		pw, err := randomBootstrapPassword()
+		if err != nil {
+			return fmt.Errorf("server: bootstrap password: %w", err)
+		}
+		hash, err := authSvc.HashPassword(ctx, existing.ID, pw)
+		if err != nil {
+			return fmt.Errorf("server: hash bootstrap password: %w", err)
+		}
+		// The credential alone: the account stays pending_password_change
+		// and keeps every other field this read predates — under the
+		// hash and the status read, so a rotation of the temporary
+		// password committed meanwhile wins, and the password issued
+		// here, never stored, is never printed.
+		read := existing.PasswordHash
+		pending := true
+		err = grantUnderRevocation(ctx, identityStore, revoker, existing, "re-issues its temporary password", logger, func(ctx context.Context) error {
+			_, err := identityStore.PatchUser(ctx, existing.ID, identity.UserPatch{
+				PasswordHash: &hash,
+				// A new password clears the brute-force lockout: the
+				// re-issued temporary password is usable at once.
+				Lockout:                &identity.UserLockout{},
+				GrantRevocationPending: &pending,
+				IfPasswordHash:         &read,
+				IfNotStatus:            append(identity.SignInRefusingStatuses(), identity.UserStatusActive),
+			})
+			return err
+		})
+		if lostConcurrentChange(err) {
+			logger.Warn("server: BOOTSTRAP super-admin %s changed while its temporary password was re-issued (a rotation, a disable): its sessions were revoked, and nothing was re-issued — the change stands", email)
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("server: re-issue bootstrap admin: %w; %s", err, grantFailedAdvice)
+		}
+		if passwordLocked(existing) {
+			logger.Warn("server: BOOTSTRAP super-admin %s was locked (%d failed sign-ins): the re-issued temporary password clears the lockout", email, existing.FailedLogins)
+		}
+		logger.Warn("server: BOOTSTRAP super-admin %s still pending — re-issued temp_password=%s (rotate via POST /api/auth/password/change, or set ITERION_BOOTSTRAP_ADMIN_PASSWORD)", email, pw)
+	case existing.GrantRevocationPending:
+		// No declared password, an active account, and an earlier grant's
+		// revocation never completed: it runs again, with nothing to write.
+		err := grantUnderRevocation(ctx, identityStore, revoker, existing, "completes the revocation an earlier grant left pending", logger, func(context.Context) error { return nil })
+		if err != nil {
+			return fmt.Errorf("server: reconcile bootstrap admin: %w; %s", err, grantFailedAdvice)
+		}
+	}
+	// active and no declared password → no-op.
+	return nil
+}
+
+// errGrantFoundFresh stops a reconcile write running outside the
+// revocation whose fresh read finds a grant to make: it runs again under it.
+var errGrantFoundFresh = errors.New("server: the bootstrap admin's fresh read asks a grant")
+
+// declaredWriteAttempts bounds the declared password's write against a
+// stored hash that keeps moving under it (reconcileExistingAdmin).
+const declaredWriteAttempts = 3
+
+// declaredAddressTaken answers the creation of the declared admin refused
+// because an account holds the address (identity.ErrEmailAlreadyTaken):
+// the holder is read (GetUserHoldingEmail). An account whose current
+// address it is was created meanwhile — another pod booting at once — and
+// is reconciled as found. An account holding it in its address history (an
+// admin whose address moved while undeclared, an account that left it) is
+// named at warn, and the boot goes on: nothing is created or reconciled
+// until the address is that account's again or another one is declared.
+func declaredAddressTaken(ctx context.Context, identityStore bootstrapAdminStore, authSvc bootstrapAdminAuth, revoker accountRevoker, email, declaredPW string, logger *iterlog.Logger) error {
+	holder, err := identityStore.GetUserHoldingEmail(ctx, email)
+	if err != nil {
+		return fmt.Errorf("server: bootstrap admin: %s is taken, and its holder cannot be read: %w", email, err)
+	}
+	if identity.NormalizeEmail(holder.Email) == identity.NormalizeEmail(email) {
+		return reconcileExistingAdmin(ctx, identityStore, authSvc, revoker, holder, email, declaredPW, logger)
+	}
+	logger.Warn("server: ITERION_BOOTSTRAP_ADMIN_EMAIL %s names no account, and account %s (address %s) holds it in its address history: nothing is created or reconciled — declare another address, or remove ITERION_BOOTSTRAP_ADMIN_EMAIL, restart, move that account back to %s from the console, then declare it again and restart (docs/cloud-admin.md §3)", email, holder.ID, holder.Email, email)
+	return nil
+}
+
+// recheckDeclaredAdmin is the armed rerun of a declared bootstrap admin: the
+// declared password checked against the stored hash now that this pod
+// seals. A stored hash that holds the declared password and is behind on its
+// cost or seal is rewritten (the sign-in's rewrite). Nothing is installed:
+// a stored hash that does not hold this pod's declared password — the
+// operator may have rotated the declaration since this pod booted — or that
+// no ring key opens is left as it is, said at warn, for the next boot to
+// reconcile. Each write is a compare-and-set on the hash read; a hash that
+// moved meanwhile (a sign-in's rewrite, which takes no claim) is read again
+// and checked again, up to declaredWriteAttempts times. The status, the
+// super-admin flag and the lockout are not touched, and nothing is
+// re-issued.
+func recheckDeclaredAdmin(ctx context.Context, identityStore bootstrapAdminStore, authSvc bootstrapAdminAuth, revoker accountRevoker, existing identity.User, declaredPW string, logger *iterlog.Logger) error {
+	var err error
+	for attempt := 0; attempt < declaredWriteAttempts; attempt++ {
+		if attempt > 0 {
+			if existing, err = identityStore.GetUserByEmail(ctx, existing.Email); err != nil {
+				return fmt.Errorf("server: read the bootstrap admin again now that sealing is armed: %w", err)
+			}
+		}
+		var done bool
+		if done, err = recheckDeclaredAdminOnce(ctx, identityStore, authSvc, revoker, existing, declaredPW, logger); done || !errors.Is(err, identity.ErrUserPasswordChanged) {
+			return err
+		}
+	}
+	if lostConcurrentChange(err) {
+		logger.Warn("server: BOOTSTRAP super-admin %s changed while sealing armed and its password was reconciled (a sign-in's rewrite, a rotation), %d times: nothing written — the next boot reconciles it", existing.Email, declaredWriteAttempts)
+		return nil
+	}
+	return err
+}
+
+// recheckDeclaredAdminOnce is one attempt of recheckDeclaredAdmin on the
+// account as read: done once it wrote, or found nothing to write; a write
+// whose compare-and-set lost answers identity.ErrUserPasswordChanged.
+func recheckDeclaredAdminOnce(ctx context.Context, identityStore bootstrapAdminStore, authSvc bootstrapAdminAuth, revoker accountRevoker, existing identity.User, declaredPW string, logger *iterlog.Logger) (bool, error) {
+	_ = revoker
+	read := existing.PasswordHash
+	var ok bool
+	var rewrite string
+	var err error
+	if read != "" {
+		ok, rewrite, err = authSvc.ReviewPassword(ctx, existing.ID, declaredPW, read)
+	}
+	switch {
+	case err != nil && !errors.Is(err, iterauth.ErrPasswordKeyUnavailable) && !errors.Is(err, iterauth.ErrInvalidPasswordHash):
+		return true, fmt.Errorf("server: verify the bootstrap admin password: %w", err)
+	case read == "" || !ok || err != nil:
+		// Arming never installs: the pod's declaration may be the one the
+		// operator rotated away (a pod still on the old Secret), and only
+		// a boot, which reads the Secret it starts with, reconciles a
+		// password. The stored hash is left as it is.
+		why := "the stored password is not this pod's declared one"
+		switch {
+		case read == "":
+			why = "the account has no password"
+		case err != nil:
+			why = fmt.Sprintf("the stored hash cannot be opened (%v)", err)
+		}
+		logger.Warn("server: BOOTSTRAP super-admin %s not reconciled now that sealing is armed: %s — arming installs no password (this pod's declaration may be one rotated away since it booted); the next boot reconciles it", existing.Email, why)
+		return true, nil
+	case rewrite == "":
+		return true, nil
+	}
+	_, err = identityStore.PatchUser(ctx, existing.ID, identity.UserPatch{PasswordHash: &rewrite, IfPasswordHash: &read})
+	if errors.Is(err, identity.ErrUserPasswordChanged) {
+		return false, err
+	}
+	if lostConcurrentChange(err) {
+		logger.Warn("server: BOOTSTRAP super-admin %s changed while sealing armed and its password was resealed: nothing written — the next boot reconciles it", existing.Email)
+		return true, nil
+	}
+	if err != nil {
+		return true, fmt.Errorf("server: reseal the bootstrap admin's password now that sealing is armed: %w", err)
+	}
+	logger.Info("server: BOOTSTRAP super-admin %s password sealed under the current secrets key now that sealing is armed", existing.Email)
+	return true, nil
+}
+
+// passwordLocked reports whether u carries a brute-force lockout: a lock,
+// live or expired, or failed sign-ins counted toward one.
+func passwordLocked(u identity.User) bool {
+	return u.FailedLogins != 0 || u.LockedUntil != nil
+}
+
+// resealBootstrapAdmin seals the bootstrap admin's stored hash again once
+// this pod arms, under the rewrite rule (iterauth.Service.
+// ResealStoredPassword): the stored PHC string, at its own cost, compared
+// and set on the value read. It re-issues no password and touches neither
+// the status, the privilege nor the lockout: an admin the console disabled,
+// demoted or a burst locked since the boot stays so, and a temporary
+// password printed at boot keeps working.
+func resealBootstrapAdmin(ctx context.Context, cfg iterconfig.Config, identityStore bootstrapAdminStore, authSvc bootstrapAdminAuth, revoker accountRevoker, disableAuth bool, logger *iterlog.Logger) error {
+	email := cfg.Auth.BootstrapAdminEmail
+	if email == "" || disableAuth {
+		return nil
+	}
+	existing, err := identityStore.GetUserByEmail(ctx, email)
+	if errors.Is(err, identity.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("server: bootstrap admin lookup: %w", err)
+	}
+	read := existing.PasswordHash
+	if declaredPW := strings.TrimSpace(cfg.Auth.BootstrapAdminPassword); declaredPW != "" {
+		return recheckDeclaredAdmin(ctx, identityStore, authSvc, revoker, existing, declaredPW, logger)
+	}
+	if existing.PasswordHash == "" {
+		return nil
+	}
+	resealed, err := authSvc.ResealStoredPassword(ctx, existing.ID, existing.PasswordHash)
+	if err != nil {
+		return fmt.Errorf("server: reseal the bootstrap admin's password hash: %w", err)
+	}
+	if resealed == "" {
+		return nil
+	}
+	_, err = identityStore.PatchUser(ctx, existing.ID, identity.UserPatch{PasswordHash: &resealed, IfPasswordHash: &read})
+	if errors.Is(err, identity.ErrUserPasswordChanged) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("server: reseal the bootstrap admin's password hash: %w", err)
+	}
+	logger.Info("server: BOOTSTRAP super-admin %s password hash sealed under the current secrets key now that sealing is armed", email)
 	return nil
 }
 

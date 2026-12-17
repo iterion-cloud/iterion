@@ -27,7 +27,7 @@ func TestLinkExternalToUser_AttachAndIdempotent(t *testing.T) {
 	u := seedUser(t, svc, "alice@acme.example")
 	ext := oidc.ExternalUser{Provider: "oidc-org-prov1", Subject: "kc-1", Email: "alice@acme.example"}
 
-	created, err := svc.LinkExternalToUser(context.Background(), ext, u.ID, "lineage-1")
+	created, err := svc.LinkExternalToUser(context.Background(), ext, u.ID, "lineage-1", 0)
 	if err != nil || !created {
 		t.Fatalf("link: created=%v err=%v", created, err)
 	}
@@ -37,7 +37,7 @@ func TestLinkExternalToUser_AttachAndIdempotent(t *testing.T) {
 		t.Fatalf("link not stored for user with its session: %v (%+v)", err, link)
 	}
 	// Second link is a no-op, not an error, and writes nothing.
-	created, err = svc.LinkExternalToUser(context.Background(), ext, u.ID, "lineage-2")
+	created, err = svc.LinkExternalToUser(context.Background(), ext, u.ID, "lineage-2", 0)
 	if err != nil || created {
 		t.Fatalf("re-link should be an idempotent no-op: created=%v err=%v", created, err)
 	}
@@ -49,10 +49,10 @@ func TestLinkExternalToUser_RefusesIdentityOwnedByAnother(t *testing.T) {
 	other := seedUser(t, svc, "other@acme.example")
 	ext := oidc.ExternalUser{Provider: "github", Subject: "gh-9", Email: "owner@acme.example"}
 
-	if _, err := svc.LinkExternalToUser(context.Background(), ext, owner.ID, "lineage-1"); err != nil {
+	if _, err := svc.LinkExternalToUser(context.Background(), ext, owner.ID, "lineage-1", 0); err != nil {
 		t.Fatalf("first link: %v", err)
 	}
-	if _, err := svc.LinkExternalToUser(context.Background(), ext, other.ID, "lineage-2"); !errors.Is(err, ErrLinkAlreadyOwned) {
+	if _, err := svc.LinkExternalToUser(context.Background(), ext, other.ID, "lineage-2", 0); !errors.Is(err, ErrLinkAlreadyOwned) {
 		t.Fatalf("expected ErrLinkAlreadyOwned, got %v", err)
 	}
 }
@@ -62,7 +62,7 @@ func TestListAndUnlinkSSO(t *testing.T) {
 	u := seedUser(t, svc, "bob@acme.example")
 	other := seedUser(t, svc, "eve@acme.example")
 	ext := oidc.ExternalUser{Provider: "google", Subject: "g-1", Email: "bob@acme.example"}
-	if _, err := svc.LinkExternalToUser(context.Background(), ext, u.ID, "lineage-1"); err != nil {
+	if _, err := svc.LinkExternalToUser(context.Background(), ext, u.ID, "lineage-1", 0); err != nil {
 		t.Fatalf("link: %v", err)
 	}
 
@@ -80,7 +80,7 @@ func TestListAndUnlinkSSO(t *testing.T) {
 		t.Fatalf("unlinking the last sign-in method of a password-less account should be refused, got %v", err)
 	}
 	// With a second provider in place, the owner can.
-	if _, err := svc.LinkExternalToUser(context.Background(), oidc.ExternalUser{Provider: "google", Subject: "g-2", Email: "bob@acme.example"}, u.ID, "lineage-1"); err != nil {
+	if _, err := svc.LinkExternalToUser(context.Background(), oidc.ExternalUser{Provider: "google", Subject: "g-2", Email: "bob@acme.example"}, u.ID, "lineage-1", 0); err != nil {
 		t.Fatalf("second link: %v", err)
 	}
 	if err := svc.UnlinkExternal(context.Background(), u.ID, ext.Provider, ext.Subject); err != nil {

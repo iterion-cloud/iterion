@@ -22,6 +22,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/auth/desktopsso"
 	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
 	"github.com/iterion-cloud/iterion/pkg/auth/orgsso"
+	"github.com/iterion-cloud/iterion/pkg/auth/passwordseal"
 	"github.com/iterion-cloud/iterion/pkg/auth/wsticket"
 	"github.com/iterion-cloud/iterion/pkg/identity"
 	"github.com/iterion-cloud/iterion/pkg/pat"
@@ -74,6 +75,18 @@ var sentinelStatus = map[string]struct {
 	// server's own state.
 	"auth.ErrSessionExists":       {auth.ErrSessionExists, http.StatusInternalServerError},
 	"auth.ErrInvalidPasswordHash": {auth.ErrInvalidPasswordHash, http.StatusInternalServerError},
+	// A sealed hash whose key is gone is the server's own state too; the
+	// sign-in paths turn it into a credential refusal before any route
+	// sees it.
+	"auth.ErrPasswordKeyUnavailable": {auth.ErrPasswordKeyUnavailable, http.StatusInternalServerError},
+	// The hashing memory budget was full: transient, retried (authError adds
+	// the Retry-After).
+	"auth.ErrPasswordHashingBusy": {auth.ErrPasswordHashingBusy, http.StatusServiceUnavailable},
+	// The ring stopped matching the key pins while the server runs: its own
+	// state, no client's to fix.
+	"auth.ErrPasswordSealRefused": {auth.ErrPasswordSealRefused, http.StatusInternalServerError},
+	// An SSO sign-in whose link was removed under it: a credential refusal.
+	"auth.ErrSSOLinkRemoved": {auth.ErrSSOLinkRemoved, http.StatusUnauthorized},
 
 	"identity.ErrNotFound":             {identity.ErrNotFound, http.StatusNotFound},
 	"identity.ErrInvalidRole":          {identity.ErrInvalidRole, http.StatusBadRequest},
@@ -107,29 +120,32 @@ var sentinelAnsweredElsewhere = map[string]struct {
 	err   error
 	where string
 }{
-	"auth/desktopsso.ErrTicketNotFound": {desktopsso.ErrTicketNotFound, "handleDesktopExchange: 401 invalid or expired ticket"},
-	"auth/wsticket.ErrTicketNotFound":   {wsticket.ErrTicketNotFound, "wsTicketIdentity: errWSTicketRefused, the 401 of requireAuth's WS-ticket branch"},
-	"auth/oidc.ErrUnknownProvider":      {oidc.ErrUnknownProvider, "resolveConnector and LoginWithExternalForOrg: 404 at /start, an sso_error redirect at the callback, 400 on the GitHub-orgs routes"},
-	"auth/oidc.ErrProviderDisabled":     {oidc.ErrProviderDisabled, "resolveConnector: 404 at /start, sso_error=disabled at the callback, 400 on the GitHub-orgs routes"},
-	"auth/oidc.ErrProviderUnavailable":  {oidc.ErrProviderUnavailable, "resolveConnector wraps the failed provider read and the unsealable secret in it: identityFailure (500, the cause logged) at /start, sso_error=provider_unavailable at the callback"},
-	"auth/oidc.ErrStateNotFound":        {oidc.ErrStateNotFound, "the OIDC state stores' Take: sso_error=state_expired at the callback"},
-	"auth/oidc.ErrEmailMissing":         {oidc.ErrEmailMissing, "the connectors' ExchangeCode and the SSO logins: an sso_error redirect at the callback, identityFailure on the GitHub-orgs callback"},
-	"auth/oidc.ErrEmailNotVerified":     {oidc.ErrEmailNotVerified, "the Google and generic connectors' ExchangeCode: sso_error=exchange_failed at the callback"},
-	"auth/orgsso.ErrNotFound":           {orgsso.ErrNotFound, "the org SSO provider routes (loadTenantOrgSSORow: 404) and the SSO logins and resolver, which turn it into oidc.ErrUnknownProvider"},
-	"auth/orgsso.ErrExists":             {orgsso.ErrExists, "writeOrgSSOError: 409"},
-	"auth/orgsso.ErrInvalid":            {orgsso.ErrInvalid, "writeOrgSSOError: 400"},
-	"auth/orgsso.ErrOwnerNotGrant":      {orgsso.ErrOwnerNotGrant, "writeOrgSSOError: 400"},
-	"auth/orgsso.ErrDomainNotFound":     {orgsso.ErrDomainNotFound, "the org SSO domain routes: 404 domain not found"},
-	"auth/orgsso.ErrDomainExists":       {orgsso.ErrDomainExists, "handleCreateOrgSSODomain: 409"},
-	"auth.ErrLastSignInMethod":          {auth.ErrLastSignInMethod, "handleUnlinkMySSO: 409 last_sign_in_method"},
-	"auth/orgsso.ErrDomainInvalid":      {orgsso.ErrDomainInvalid, "the domain stores' Create, behind handleCreateOrgSSODomain's own 400 for an empty domain"},
-	"pat.ErrNotFound":                   {pat.ErrNotFound, "identityFromPAT (patReadFailure: a 401 refusal) and handleRevokePAT (204)"},
-	"pat.ErrRevoked":                    {pat.ErrRevoked, "patStateError, behind handleDisablePAT and handleEnablePAT: 409 pat_revoked"},
-	"pat.ErrNotRevoked":                 {pat.ErrNotRevoked, "patStateError, behind handlePurgePAT: 409 pat_not_revoked"},
-	"auth.ErrPasswordChangedSignIn":     {auth.ErrPasswordChangedSignIn, "credentialChangeError: 409 password_changed_sign_in, the cookies cleared"},
-	"auth.ErrEmailChangeNotFound":       {auth.ErrEmailChangeNotFound, "ConfirmEmailChange: collapsed into ErrEmailChangeLinkInvalid (400 email_change_link_invalid) before any caller sees it"},
-	"auth.ErrCredentialChangeBusy":      {auth.ErrCredentialChangeBusy, "credentialChangeError and handleAdminResetUserPassword: 409 credential_change_busy"},
-	"identity.ErrUserPasswordChanged":   {identity.ErrUserPasswordChanged, "the password sign-in's stamp and the credential flows' commits: auth.ErrInvalidCredentials"},
+	"auth/desktopsso.ErrTicketNotFound":   {desktopsso.ErrTicketNotFound, "handleDesktopExchange: 401 invalid or expired ticket"},
+	"auth/wsticket.ErrTicketNotFound":     {wsticket.ErrTicketNotFound, "wsTicketIdentity: errWSTicketRefused, the 401 of requireAuth's WS-ticket branch"},
+	"auth/oidc.ErrUnknownProvider":        {oidc.ErrUnknownProvider, "resolveConnector and LoginWithExternalForOrg: 404 at /start, an sso_error redirect at the callback, 400 on the GitHub-orgs routes"},
+	"auth/oidc.ErrProviderDisabled":       {oidc.ErrProviderDisabled, "resolveConnector: 404 at /start, sso_error=disabled at the callback, 400 on the GitHub-orgs routes"},
+	"auth/oidc.ErrProviderUnavailable":    {oidc.ErrProviderUnavailable, "resolveConnector wraps the failed provider read and the unsealable secret in it: identityFailure (500, the cause logged) at /start, sso_error=provider_unavailable at the callback"},
+	"auth/oidc.ErrStateNotFound":          {oidc.ErrStateNotFound, "the OIDC state stores' Take: sso_error=state_expired at the callback"},
+	"auth/oidc.ErrEmailMissing":           {oidc.ErrEmailMissing, "the connectors' ExchangeCode and the SSO logins: an sso_error redirect at the callback, identityFailure on the GitHub-orgs callback"},
+	"auth/oidc.ErrEmailNotVerified":       {oidc.ErrEmailNotVerified, "the Google and generic connectors' ExchangeCode: sso_error=exchange_failed at the callback"},
+	"auth/passwordseal.ErrStoreMovedPast": {passwordseal.ErrStoreMovedPast, "the password-hash sealing's tools (migrate password-hashes, the step's PreApply under migrate epoch): a refusal printed to the operator, never an HTTP answer"},
+	"auth/orgsso.ErrNotFound":             {orgsso.ErrNotFound, "the org SSO provider routes (loadTenantOrgSSORow: 404) and the SSO logins and resolver, which turn it into oidc.ErrUnknownProvider"},
+	"auth/orgsso.ErrExists":               {orgsso.ErrExists, "writeOrgSSOError: 409"},
+	"auth/orgsso.ErrInvalid":              {orgsso.ErrInvalid, "writeOrgSSOError: 400"},
+	"auth/orgsso.ErrOwnerNotGrant":        {orgsso.ErrOwnerNotGrant, "writeOrgSSOError: 400"},
+	"auth/orgsso.ErrDomainNotFound":       {orgsso.ErrDomainNotFound, "the org SSO domain routes: 404 domain not found"},
+	"auth/orgsso.ErrDomainExists":         {orgsso.ErrDomainExists, "handleCreateOrgSSODomain: 409"},
+	"auth.ErrLastSignInMethod":            {auth.ErrLastSignInMethod, "handleUnlinkMySSO: 409 last_sign_in_method"},
+	"auth.ErrLastSSOIdentity":             {auth.ErrLastSSOIdentity, "handleUnlinkMySSO: 409 last_sso_identity"},
+	"auth/orgsso.ErrDomainInvalid":        {orgsso.ErrDomainInvalid, "the domain stores' Create, behind handleCreateOrgSSODomain's own 400 for an empty domain"},
+	"pat.ErrNotFound":                     {pat.ErrNotFound, "identityFromPAT (patReadFailure: a 401 refusal) and handleRevokePAT (204)"},
+	"pat.ErrRevoked":                      {pat.ErrRevoked, "patStateError, behind handleDisablePAT and handleEnablePAT: 409 pat_revoked"},
+	"pat.ErrNotRevoked":                   {pat.ErrNotRevoked, "patStateError, behind handlePurgePAT: 409 pat_not_revoked"},
+	"auth.ErrPasswordChangedSignIn":       {auth.ErrPasswordChangedSignIn, "credentialChangeError: 409 password_changed_sign_in, the cookies cleared"},
+	"auth.ErrEmailChangeNotFound":         {auth.ErrEmailChangeNotFound, "ConfirmEmailChange: collapsed into ErrEmailChangeLinkInvalid (400 email_change_link_invalid) before any caller sees it"},
+	"auth.ErrCredentialChangeBusy":        {auth.ErrCredentialChangeBusy, "authError (every credential route, the SSO unlink included) and handleAdminResetUserPassword: 409 credential_change_busy"},
+	"identity.ErrUserPasswordChanged":     {identity.ErrUserPasswordChanged, "the password sign-in's stamp and the credential flows' commits: auth.ErrInvalidCredentials"},
+	"identity.ErrUserLocked":              {identity.ErrUserLocked, "the password sign-in's stamp (stampLogin) and the password change and forced rotation commits: auth.ErrInvalidCredentials, audit reason locked"},
 }
 
 // isSentinelName reports whether name is a sentinel error's name: Err or

@@ -26,6 +26,21 @@ type Ledger interface {
 	Swap(ctx context.Context, prev, next Entry) (Entry, error)
 }
 
+// CommittedReader reads an entry as a failover cannot roll it back: what a
+// majority of a replicated ledger acknowledged. What arms on a step's
+// claim (the password hash sealing of every server pod) reads it here; the
+// boot floor reads Entry, which sees a claim as soon as it is written.
+type CommittedReader interface {
+	CommittedEntry(ctx context.Context, stepID string) (e Entry, ok bool, err error)
+}
+
+// ErrLedgerUnacknowledged is Swap's answer when the write was sent and a
+// majority of a replicated ledger did not acknowledge it in time: the
+// primary may hold it already, and it replicates once the set is whole. A
+// census and an apply need that majority; a verify records nothing without
+// it (Runner.Verify).
+var ErrLedgerUnacknowledged = errors.New("migrate: the ledger write was not acknowledged by a majority of the replica set")
+
 // ErrLedgerConflict is Swap's refusal: the stored entry moved since it was
 // read (another runner, or a hand edit).
 var ErrLedgerConflict = errors.New("migrate: ledger entry changed since it was read")
@@ -60,8 +75,15 @@ type Entry struct {
 	// which FailuresDropped counts.
 	History []Event `json:"history,omitempty" bson:"history,omitempty"`
 	// FailuresDropped counts the failed applies History no longer lists.
-	FailuresDropped int64     `json:"failures_dropped,omitempty" bson:"failures_dropped,omitempty"`
-	UpdatedAt       time.Time `json:"updated_at" bson:"updated_at"`
+	FailuresDropped int64 `json:"failures_dropped,omitempty" bson:"failures_dropped,omitempty"`
+	// ClaimSnapshot is the opaque id the step's PreApply answered for what
+	// it wrote before the step's FIRST claim (PreApplier): set by that
+	// claim's compare-and-set, in the same write — a claim that loses the
+	// swap records nothing, and a failover that rolls the claim back rolls
+	// it back too — and never replaced afterwards: not by a later claim
+	// after a re-census, a --resume or a --verify. Empty: none.
+	ClaimSnapshot string    `json:"claim_snapshot,omitempty" bson:"claim_snapshot,omitempty"`
+	UpdatedAt     time.Time `json:"updated_at" bson:"updated_at"`
 }
 
 // Recorded names what the ledger records of the step, as the boot floor's
@@ -82,6 +104,9 @@ type CensusRecord struct {
 	Notes       []string  `json:"notes,omitempty" bson:"notes,omitempty"`
 	At          time.Time `json:"at" bson:"at"`
 	Actor       string    `json:"actor" bson:"actor"`
+	// Cutoff is the census's cutoff on the store clock (Census.Cutoff,
+	// AsOfCensus): zero for a step that counts every record.
+	Cutoff time.Time `json:"cutoff,omitzero" bson:"cutoff,omitempty"`
 }
 
 // ApplyRecord is a recorded apply.
@@ -96,6 +121,11 @@ type ApplyRecord struct {
 	// Capabilities the step required; the boot floor checks them.
 	Capabilities []string  `json:"capabilities,omitempty" bson:"capabilities,omitempty"`
 	StartedAt    time.Time `json:"started_at" bson:"started_at"`
+	// ClaimAcknowledgedAt is set by the swap that follows the claim (or a
+	// resume's token) once the claim's swap returned: on a replicated ledger
+	// that swap waits for a majority, so an entry carrying it holds a claim
+	// no failover rolls back. Zero on a claim whose swap did not return.
+	ClaimAcknowledgedAt time.Time `json:"claim_acknowledged_at" bson:"claim_acknowledged_at"`
 	// FinishedAt is zero while the apply is running or interrupted.
 	FinishedAt time.Time `json:"finished_at" bson:"finished_at"`
 	// Changed sums what the recorded attempts changed; an attempt killed
@@ -132,6 +162,9 @@ type Event struct {
 	Count       int64     `json:"count" bson:"count"`
 	Fingerprint string    `json:"fingerprint,omitempty" bson:"fingerprint,omitempty"`
 	Error       string    `json:"error,omitempty" bson:"error,omitempty"`
+	// Snapshot is, on an apply-start, the id the claim's PreApply answered
+	// (its audit trail; Entry.ClaimSnapshot keeps the first one).
+	Snapshot string `json:"snapshot,omitempty" bson:"snapshot,omitempty"`
 }
 
 // HistoryFailuresKept is how many failed applies an entry's History lists:

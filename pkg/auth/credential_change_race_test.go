@@ -20,7 +20,7 @@ type recordHook struct {
 	onCall map[int]func()
 }
 
-func (h *recordHook) RecordAccountRevocation(ctx context.Context, userID string, at time.Time) (int64, error) {
+func (h *recordHook) RecordAccountRevocation(ctx context.Context, userID string, at time.Time, floorLinks bool) (int64, error) {
 	h.mu.Lock()
 	h.calls++
 	fn := h.onCall[h.calls]
@@ -29,7 +29,7 @@ func (h *recordHook) RecordAccountRevocation(ctx context.Context, userID string,
 	if fn != nil {
 		fn()
 	}
-	return h.SessionStore.RecordAccountRevocation(ctx, userID, at)
+	return h.SessionStore.RecordAccountRevocation(ctx, userID, at, floorLinks)
 }
 
 // credentialChangeFlows runs each credential flow that commits a new password
@@ -189,7 +189,7 @@ func TestCredentialChange_ACommitWhoseAnswerIsLostStillRevokes(t *testing.T) {
 			var token string
 			var res LoginResult
 			if flow == "admin reset" {
-				hash, herr := HashPassword("temp-password-1")
+				hash, herr := hashForTest("temp-password-1")
 				if herr != nil {
 					t.Fatal(herr)
 				}

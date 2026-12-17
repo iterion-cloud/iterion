@@ -818,11 +818,18 @@ secrets:
     existingSecret: ""
     # Base64 of >=32 random bytes — `openssl rand -base64 48`
     jwtSecret: ""
-    # Base64 of exactly 32 random bytes — `openssl rand -base64 32`
+    # Base64 of exactly 32 random bytes — `openssl rand -base64 32`.
+    # The ring entry "default": the first server to boot pins that id to
+    # this key (secrets_key_pins, never deleted), and every server refuses
+    # to boot on another key under it — editing this value later
+    # (create: true included) crash-loops the fleet. A new key takes a new
+    # id through secretsKeys/secretsKeyID, the old one alongside
+    # (docs/secrets-reference.md#the-key-id-pins).
     secretsKey: ""
-    # Run-bundle key rotation ring: "id=base64,id=base64", with
-    # secretsKeyID naming the key new bundles seal under (docs/
-    # secrets-reference.md § rotating the run-bundle key).
+    # The key ring: "id=base64,id=base64", with secretsKeyID naming the
+    # current key, the one new seals use. A key id names one key forever:
+    # a rotation or a replacement adds a NEW id, never reuses one
+    # (docs/secrets-reference.md#rotating-the-at-rest-key--the-ring).
     secretsKeys: ""
     secretsKeyID: ""
     # The authenticated Mongo URI the RUNNER works under (the server's

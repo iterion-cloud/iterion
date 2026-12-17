@@ -2,9 +2,9 @@ package server
 
 import (
 	"net/http"
-	"strings"
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/identity"
 )
 
 // loginRouteBucket, refreshRouteBucket and registerRouteBucket are the
@@ -29,17 +29,7 @@ func (s *Server) registerAuthRoutes() {
 	// isn't surprised, but distributed brute-force is throttled.
 	loginLimit := s.limitRoute(
 		"login", loginRouteBucket,
-		func(r *http.Request) string {
-			// Second tier: rate-limit by email so distributed IPs
-			// hammering one account also throttle. Extracted as a
-			// pre-flight peek; if the body can't be parsed we fall
-			// back to IP-only — the handler will return 400 anyway.
-			email := peekJSONField(r, "email")
-			if email == "" {
-				return ""
-			}
-			return "email:" + strings.ToLower(email)
-		},
+		loginEmailLimitKey,
 	)
 	registerLimit := s.limitRoute("register", registerRouteBucket, nil)
 	refreshLimit := s.limitRoute("refresh", refreshRouteBucket, nil)
@@ -137,4 +127,22 @@ func (s *Server) registerAuthRoutes() {
 	s.mux.Handle("POST /api/admin/users/{id}/erase", s.requireSuperAdmin(http.HandlerFunc(s.handleAdminEraseUser)))
 	s.registerAdminOrgRoutes()
 	s.registerAdminTeamRoutes()
+}
+
+// loginEmailLimitKey is the login limiter's second tier: rate-limit by
+// email so distributed IPs hammering one account also throttle. The
+// address is normalized the way the account store keys it
+// (identity.NormalizeEmail), and read from the body the way the handler
+// decodes it (peekJSONEmail), so every spelling the handler resolves to the
+// same account — the address's case and white space, the field name's
+// case, a duplicate — shares its bucket. It keys the login, the forced
+// rotation and the reset request alike. Extracted as a pre-flight peek; if
+// the body can't be parsed it answers "" and the limit falls back to
+// IP-only — the handler will return 400 anyway.
+func loginEmailLimitKey(r *http.Request) string {
+	email := identity.NormalizeEmail(peekJSONEmail(r))
+	if email == "" {
+		return ""
+	}
+	return "email:" + email
 }

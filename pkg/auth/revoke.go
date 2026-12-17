@@ -19,7 +19,7 @@ var ErrPasswordChangedSignIn = errors.New("password changed, but no session coul
 // ErrCredentialChangeBusy answers a credential change of an account another
 // change of the same account still holds (ClaimCredentialChange) past the
 // wait: the caller presents the request again.
-var ErrCredentialChangeBusy = errors.New("auth: another password change of this account is in progress: try again in a moment")
+var ErrCredentialChangeBusy = errors.New("auth: another credential change of this account is in progress: try again in a moment")
 
 // passwordChangedSignIn wraps cause as ErrPasswordChangedSignIn.
 func passwordChangedSignIn(cause error) error {
@@ -43,10 +43,16 @@ var revocationPassBackoff = []time.Duration{time.Second, 4 * time.Second}
 // account to; the pass over the account's live sessions runs detached
 // (runPass). A record that fails is returned: nothing was revoked.
 func (s *Service) revokeAccount(ctx context.Context, userID string) (int64, error) {
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revocationRecordTimeout)
+	return s.revokeAccountWith(ctx, userID, false)
+}
+
+// revokeAccountWith is revokeAccount; with floorLinks the same record raises
+// the account's SSO link floor to the generation it raises (endMinted).
+func (s *Service) revokeAccountWith(ctx context.Context, userID string, floorLinks bool) (int64, error) {
+	rctx, cancel := detachedWithin(ctx, revocationRecordTimeout)
 	defer cancel()
 	now := s.now().UTC()
-	generation, err := s.sessions.RecordAccountRevocation(rctx, userID, now)
+	generation, err := s.sessions.RecordAccountRevocation(rctx, userID, now, floorLinks)
 	if err != nil {
 		return 0, fmt.Errorf("auth: revoke every session of user %s: %w", userID, err)
 	}
@@ -68,7 +74,7 @@ func (s *Service) revokeAccount(ctx context.Context, userID string) (int64, erro
 // the pass over the lineage's live sessions detached (runPass). A record that
 // fails is returned: nothing was revoked.
 func (s *Service) revokeLineage(ctx context.Context, userID, lineageID string) error {
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revocationRecordTimeout)
+	rctx, cancel := detachedWithin(ctx, revocationRecordTimeout)
 	defer cancel()
 	now := s.now().UTC()
 	if err := s.sessions.RecordLineageRevocation(rctx, userID, lineageID, now); err != nil {
@@ -120,11 +126,12 @@ func (s *Service) WaitRevocationPasses() { s.passes.Wait() }
 // claim; credentialChangeWait is how long a change waits for another change
 // of the same account to release it.
 const (
-	credentialChangeTTL   = time.Minute
-	credentialChangeBound = 40 * time.Second
-	credentialChangeWait  = 20 * time.Second
-	credentialChangePoll  = 100 * time.Millisecond
+	credentialChangeTTL  = time.Minute
+	credentialChangeWait = 20 * time.Second
+	credentialChangePoll = 100 * time.Millisecond
 )
+
+var credentialChangeBound = 40 * time.Second
 
 // claimCredentialChange takes the account's credential-change claim, waiting
 // up to credentialChangeWait for another change of the account to release
@@ -163,4 +170,149 @@ func (s *Service) claimCredentialChange(ctx context.Context, userID string) (con
 		}
 	}
 	return bounded, release, nil
+}
+
+// MintedLinks selects the SSO links an end of an account's sessions
+// removes (EndSessionsAndWhatTheyMinted, GrantUnderRevocation).
+type MintedLinks int
+
+const (
+	// NoSSOLinks keeps every link.
+	NoSSOLinks MintedLinks = iota
+	// SessionSSOLinks removes the links a signed-in session wrote from the
+	// account settings (RemoveSessionSSOLinks): an account that signs in
+	// through SSO only keeps its sign-in.
+	SessionSSOLinks
+	// AllSSOLinks removes every link, the SSO sign-ins' own included
+	// (RemoveAllSSOLinks).
+	AllSSOLinks
+)
+
+// MintedEnd counts what an end of an account's sessions ended. Raised
+// reports that the session generation raise landed: from then on every
+// session the account held is refused at its next use.
+type MintedEnd struct {
+	Raised                      bool
+	PATs, SSOLinks, Invitations int64
+}
+
+// EndSessionsAndWhatTheyMinted is the account's compromise response ("sign
+// out everywhere", an admin disable): every session of userID ends, and
+// what they minted that outlives them — every personal access token (pats,
+// nil for none), every SSO link a signed-in session wrote and every pending
+// invitation a session created. See endMinted for the order.
+func (s *Service) EndSessionsAndWhatTheyMinted(ctx context.Context, userID string, pats PATRevoker) (MintedEnd, error) {
+	return s.endMinted(ctx, userID, SessionSSOLinks, pats)
+}
+
+// afterWriteBackoff paces a revocation that follows a landed write — a
+// grant's pass after its write, a credential change's raise after its
+// commit: tried once, then again after each pause, so a store that blips
+// for less than their sum does not leave a session the write meant to end.
+var afterWriteBackoff = []time.Duration{100 * time.Millisecond, 500 * time.Millisecond, 2 * time.Second}
+
+// retryAfterWrite runs attempt until it succeeds or afterWriteBackoff is
+// spent, answering its last error. The pauses ignore the caller's
+// cancellation — the write already landed, and what follows it must run —
+// but not ctx's deadline: a pause that would end past it is not taken, so
+// the work a credential-change claim bounds ends inside the claim.
+func retryAfterWrite(ctx context.Context, attempt func() error) error {
+	deadline, bounded := ctx.Deadline()
+	for i := 0; ; i++ {
+		err := attempt()
+		if err == nil || i == len(afterWriteBackoff) {
+			return err
+		}
+		if bounded && time.Now().Add(afterWriteBackoff[i]).After(deadline) {
+			return err
+		}
+		time.Sleep(afterWriteBackoff[i])
+	}
+}
+
+// detachedWithin is ctx without its cancellation, bounded by bound from now
+// — or by ctx's own deadline when that comes first: the work runs whether or
+// not the caller still waits, and never past the bound the caller holds (a
+// credential-change claim's, a refresh reuse's).
+func detachedWithin(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+	deadline := time.Now().Add(bound)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	return context.WithDeadline(context.WithoutCancel(ctx), deadline)
+}
+
+// endMintedTimeout bounds an end of what an account's sessions minted:
+// both passes and the raise between them, run whether or not the caller
+// still waits.
+const endMintedTimeout = 60 * time.Second
+
+// endMinted ends every session of account userID and what they minted: the
+// SSO links (links), the personal access tokens (pats, nil for none) and the
+// pending invitations a session created are removed, the session generation
+// is raised — with links set, in the same
+// write as the account's SSO link floor (revokeAccountWith) — and the links,
+// tokens and invitations are removed again. From the raise on, a link a session wrote
+// under an older generation is void (stillLinked), whenever it was written —
+// before the call, or by a session still live during it — so an SSO sign-in
+// whose root follows the raise finds no link to sign in through, and one
+// whose root predates it mints a session the raise refuses. The passes tidy
+// what the floor and the raise already void.
+//
+// It runs detached from the caller's cancellation, bounded by
+// endMintedTimeout or the caller's own deadline when that comes first (a
+// credential-change claim's): a client gone mid-call leaves no step undone,
+// and the work never outlives the claim it runs under. A step
+// that fails does not stop the ones after it — the raise runs whatever the
+// pass before it answered, and the pass after runs whatever the raise
+// answered, tried again after each pause of afterWriteBackoff — and every
+// failure is returned, joined; MintedEnd.Raised says
+// whether the raise landed (a raise whose record landed and whose
+// follow-up failed counts as landed).
+func (s *Service) endMinted(ctx context.Context, userID string, links MintedLinks, pats PATRevoker) (MintedEnd, error) {
+	ctx, cancel := detachedWithin(ctx, endMintedTimeout)
+	defer cancel()
+	var end MintedEnd
+	pass := func(when string) error {
+		var errs []error
+		n, err := s.removeMintedLinks(ctx, userID, links)
+		end.SSOLinks += n
+		if err != nil {
+			errs = append(errs, err)
+		}
+		// A pending invitation a session created seats its invitee with
+		// nothing of that session read at acceptance: it ends with the
+		// sessions. One a token minted ends with the token's revocation.
+		n, err = s.store.DeletePendingSessionInvitations(ctx, userID)
+		end.Invitations += n
+		if err != nil {
+			errs = append(errs, fmt.Errorf("auth: end the pending invitations the sessions of user %s created %s they end: %w", userID, when, err))
+		}
+		if pats != nil {
+			n, err := pats.RevokeAllByUser(ctx, userID, s.now().UTC())
+			end.PATs += n
+			if err != nil {
+				errs = append(errs, fmt.Errorf("auth: revoke the personal access tokens of user %s %s its sessions end: %w", userID, when, err))
+			}
+		}
+		return errors.Join(errs...)
+	}
+	before := pass("before")
+	generation, err := s.revokeAccountWith(ctx, userID, links != NoSSOLinks)
+	end.Raised = generation > 0
+	// The pass after the raise is tried again after each pause of
+	// afterWriteBackoff: a store that blips leaves no token standing.
+	after := retryAfterWrite(ctx, func() error { return pass("after") })
+	return end, errors.Join(before, err, after)
+}
+
+// removeMintedLinks removes the SSO links of userID links selects.
+func (s *Service) removeMintedLinks(ctx context.Context, userID string, links MintedLinks) (int64, error) {
+	switch links {
+	case SessionSSOLinks:
+		return s.RemoveSessionSSOLinks(ctx, userID)
+	case AllSSOLinks:
+		return s.RemoveAllSSOLinks(ctx, userID)
+	}
+	return 0, nil
 }

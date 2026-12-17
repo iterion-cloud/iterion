@@ -12,15 +12,19 @@ import (
 	"time"
 )
 
-// peekJSONField reads a single string field from a JSON request body
-// without consuming it for downstream handlers. Used by the auth
-// rate-limiter to extract `email` for the per-account tier without
-// breaking the standard json.Unmarshal in handleLogin.
+// peekJSONEmail reads the `email` of a JSON request body without
+// consuming it for downstream handlers. Used by the auth rate-limiter to
+// key its per-account tier. The body is decoded exactly as the handlers
+// decode it — json.Unmarshal into a struct field tagged "email" — so the
+// key names the address the handler acts on: the field name matches
+// case-insensitively ("Email", "EMAIL") and the last duplicate wins, as
+// for the handler; a decoy under the exact key followed by the target
+// under another spelling keys the target.
 //
 // Cheap: reads at most ~4 KB; restores the body before returning.
-// Returns "" on any parse failure — the downstream handler will
-// surface the real 400 / 401 to the caller.
-func peekJSONField(r *http.Request, field string) string {
+// Returns "" on any parse failure — the downstream handler will surface
+// the real 400 / 401 to the caller.
+func peekJSONEmail(r *http.Request) string {
 	if r.Body == nil {
 		return ""
 	}
@@ -31,12 +35,13 @@ func peekJSONField(r *http.Request, field string) string {
 	}
 	// Restore the body so the downstream handler reads the same bytes.
 	r.Body = io.NopCloser(bytes.NewReader(buf))
-	var m map[string]any
-	if err := json.Unmarshal(buf, &m); err != nil {
+	var body struct {
+		Email string `json:"email"`
+	}
+	if err := json.Unmarshal(buf, &body); err != nil {
 		return ""
 	}
-	v, _ := m[field].(string)
-	return v
+	return body.Email
 }
 
 // authRateLimiterBackend is the token-bucket rate limiter. The in-memory impl

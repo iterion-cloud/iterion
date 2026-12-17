@@ -79,6 +79,7 @@ type yamlAuthConfig struct {
 	AccessTTL           *string                 `yaml:"access_ttl"`
 	RefreshTTL          *string                 `yaml:"refresh_ttl"`
 	RefreshReuseGrace   *string                 `yaml:"refresh_reuse_grace"`
+	PasswordHash        *yamlPasswordHashConfig `yaml:"password_hash"`
 	BootstrapAdminEmail *string                 `yaml:"bootstrap_admin_email"`
 	SignupMode          *string                 `yaml:"signup_mode"`
 	PublicURL           *string                 `yaml:"public_url"`
@@ -87,6 +88,15 @@ type yamlAuthConfig struct {
 	CookieSecure        *bool                   `yaml:"cookie_secure"`
 	OIDC                *yamlOIDCConfig         `yaml:"oidc"`
 	OAuthForfait        *yamlOAuthForfaitConfig `yaml:"oauth_forfait"`
+}
+
+type yamlPasswordHashConfig struct {
+	MemoryKiB *uint32 `yaml:"memory_kib"`
+	Time      *uint32 `yaml:"time"`
+	Threads   *uint8  `yaml:"threads"`
+	BudgetKiB *uint64 `yaml:"budget_kib"`
+	Wait      *string `yaml:"wait"`
+	ArmPoll   *string `yaml:"arm_poll"`
 }
 
 type yamlOIDCConfig struct {
@@ -312,6 +322,34 @@ func (y *yamlConfig) applyTo(cfg *Config) error {
 				return fmt.Errorf("auth.refresh_reuse_grace: %w", err)
 			}
 			cfg.Auth.RefreshReuseGrace = d
+		}
+		if ph := y.Auth.PasswordHash; ph != nil {
+			if ph.MemoryKiB != nil {
+				cfg.Auth.PasswordHash.MemoryKiB = *ph.MemoryKiB
+			}
+			if ph.Time != nil {
+				cfg.Auth.PasswordHash.Time = *ph.Time
+			}
+			if ph.Threads != nil {
+				cfg.Auth.PasswordHash.Threads = *ph.Threads
+			}
+			if ph.BudgetKiB != nil {
+				cfg.Auth.PasswordHash.BudgetKiB = *ph.BudgetKiB
+			}
+			if ph.Wait != nil {
+				d, err := time.ParseDuration(*ph.Wait)
+				if err != nil {
+					return fmt.Errorf("auth.password_hash.wait: %w", err)
+				}
+				cfg.Auth.PasswordHash.Wait = d
+			}
+			if ph.ArmPoll != nil {
+				d, err := time.ParseDuration(*ph.ArmPoll)
+				if err != nil {
+					return fmt.Errorf("auth.password_hash.arm_poll: %w", err)
+				}
+				cfg.Auth.PasswordHash.ArmPoll = d
+			}
 		}
 		applyString(y.Auth.BootstrapAdminEmail, &cfg.Auth.BootstrapAdminEmail)
 		applyString(y.Auth.SignupMode, &cfg.Auth.SignupMode)

@@ -54,6 +54,10 @@ func (s *Service) loginWithExternal(ctx context.Context, ext oidc.ExternalUser, 
 
 	link, err := s.store.GetOIDCLink(ctx, ext.Provider, ext.Subject)
 	if err == nil {
+		root, err := s.rootUnderLink(ctx, ext, link.UserID)
+		if err != nil {
+			return LoginResult{}, err
+		}
 		u, err := s.store.GetUser(ctx, link.UserID)
 		if err != nil {
 			return LoginResult{}, err
@@ -86,7 +90,7 @@ func (s *Service) loginWithExternal(ctx context.Context, ext oidc.ExternalUser, 
 		if errors.Is(err, ErrAccountDisabled) {
 			return LoginResult{}, err
 		}
-		return s.finishExternalLogin(ctx, u, "", userAgent, ip, desktop)
+		return s.finishExternalLogin(ctx, u, root, "", userAgent, ip, desktop)
 	}
 	if !errors.Is(err, identity.ErrNotFound) {
 		return LoginResult{}, err
@@ -111,6 +115,12 @@ func (s *Service) loginWithExternal(ctx context.Context, ext oidc.ExternalUser, 
 		if _, ok := s.trustedAutoLinkProviders[ext.Provider]; !ok {
 			return LoginResult{}, ErrLinkRequiresConsent
 		}
+		// The root before the link is written, the link read again after:
+		// see rootUnderLink.
+		root, err := NewSessionRoot(ctx, s.sessions, u.ID)
+		if err != nil {
+			return LoginResult{}, err
+		}
 		if err := s.store.UpsertOIDCLink(ctx, identity.OIDCLink{
 			Provider:       ext.Provider,
 			ProviderUserID: ext.Subject,
@@ -118,6 +128,9 @@ func (s *Service) loginWithExternal(ctx context.Context, ext oidc.ExternalUser, 
 			Email:          email,
 			CreatedAt:      now,
 		}); err != nil {
+			return LoginResult{}, err
+		}
+		if err := s.stillLinked(ctx, ext, u.ID); err != nil {
 			return LoginResult{}, err
 		}
 		if _, err := s.applyGitHubGrants(ctx, u.ID, gh, ext, now); err != nil {
@@ -129,9 +142,12 @@ func (s *Service) loginWithExternal(ctx context.Context, ext oidc.ExternalUser, 
 		if errors.Is(err, ErrAccountDisabled) {
 			return LoginResult{}, err
 		}
-		return s.finishExternalLogin(ctx, u, "", userAgent, ip, desktop)
+		return s.finishExternalLogin(ctx, u, root, "", userAgent, ip, desktop)
 	}
 	if !errors.Is(err, identity.ErrNotFound) {
+		return LoginResult{}, err
+	}
+	if err := s.refuseDeclaredAddress(email); err != nil {
 		return LoginResult{}, err
 	}
 
@@ -308,6 +324,10 @@ func (s *Service) loginWithExternalForOrg(ctx context.Context, ext oidc.External
 	// 1) Returning user — existing link for this org's provider slug.
 	link, err := s.store.GetOIDCLink(ctx, ext.Provider, ext.Subject)
 	if err == nil {
+		root, err := s.rootUnderLink(ctx, ext, link.UserID)
+		if err != nil {
+			return LoginResult{}, err
+		}
 		u, err := s.store.GetUser(ctx, link.UserID)
 		if err != nil {
 			return LoginResult{}, err
@@ -324,7 +344,7 @@ func (s *Service) loginWithExternalForOrg(ctx context.Context, ext oidc.External
 		if errors.Is(err, ErrAccountDisabled) {
 			return LoginResult{}, err
 		}
-		return s.finishExternalLogin(ctx, u, tenantID, userAgent, ip, desktop)
+		return s.finishExternalLogin(ctx, u, root, tenantID, userAgent, ip, desktop)
 	}
 	if !errors.Is(err, identity.ErrNotFound) {
 		return LoginResult{}, err
@@ -350,6 +370,12 @@ func (s *Service) loginWithExternalForOrg(ctx context.Context, ext oidc.External
 		if !allowed {
 			return LoginResult{}, ErrLinkRequiresConsent
 		}
+		// The root before the link is written, the link read again after:
+		// see rootUnderLink.
+		root, err := NewSessionRoot(ctx, s.sessions, existing.ID)
+		if err != nil {
+			return LoginResult{}, err
+		}
 		if err := s.store.UpsertOIDCLink(ctx, identity.OIDCLink{
 			Provider:       ext.Provider,
 			ProviderUserID: ext.Subject,
@@ -357,6 +383,9 @@ func (s *Service) loginWithExternalForOrg(ctx context.Context, ext oidc.External
 			Email:          email,
 			CreatedAt:      now,
 		}); err != nil {
+			return LoginResult{}, err
+		}
+		if err := s.stillLinked(ctx, ext, existing.ID); err != nil {
 			return LoginResult{}, err
 		}
 		if err := s.grantMembership(ctx, existing.ID, tenantID, role, identity.MembershipSourceOIDCSSO, now); err != nil {
@@ -368,8 +397,11 @@ func (s *Service) loginWithExternalForOrg(ctx context.Context, ext oidc.External
 		if errors.Is(err, ErrAccountDisabled) {
 			return LoginResult{}, err
 		}
-		return s.finishExternalLogin(ctx, existing, tenantID, userAgent, ip, desktop)
+		return s.finishExternalLogin(ctx, existing, root, tenantID, userAgent, ip, desktop)
 	} else if !errors.Is(err, identity.ErrNotFound) {
+		return LoginResult{}, err
+	}
+	if err := s.refuseDeclaredAddress(email); err != nil {
 		return LoginResult{}, err
 	}
 
@@ -422,30 +454,71 @@ func (s *Service) loginWithExternalForOrg(ctx context.Context, ext oidc.External
 // with ErrLinkAlreadyOwned if it belongs to a different account so an SSO
 // identity can never be silently re-pointed.
 //
-// sessionLineage names the signed-in session that links it: the link records
-// it (OIDCLink.SessionLineage), so "sign out everywhere", an admin disable and
-// a reuse revocation of that lineage remove it (RemoveSessionSSOLinks). created
+// sessionLineage and sessionGeneration name the signed-in session that links
+// it: the link records both (OIDCLink.SessionLineage, WriterGeneration), so
+// "sign out everywhere", an admin disable and a reuse revocation of that
+// lineage remove it (RemoveSessionSSOLinks), and an end of what the account's
+// sessions minted voids it at once (the SSO link floor, stillLinked). created
 // reports whether this call wrote the link — false when the identity was
 // already this account's.
-func (s *Service) LinkExternalToUser(ctx context.Context, ext oidc.ExternalUser, userID, sessionLineage string) (created bool, err error) {
+func (s *Service) LinkExternalToUser(ctx context.Context, ext oidc.ExternalUser, userID, sessionLineage string, sessionGeneration int64) (created bool, err error) {
+	w, err := s.ConnectExternal(ctx, ext, userID, sessionLineage, sessionGeneration)
+	return w.Created, err
+}
+
+// LinkWrite is what a connect of an SSO identity wrote (ConnectExternal):
+// Created when it wrote a row, and the row it replaced when it re-stamped a
+// void link of the account — what UndoLinkWrite puts back.
+type LinkWrite struct {
+	Created bool
+	userID  string
+	ext     oidc.ExternalUser
+	lineage string
+	prior   *identity.OIDCLink
+}
+
+// ConnectExternal is LinkExternalToUser answering what it wrote, for a
+// caller that may undo it (UndoLinkWrite).
+func (s *Service) ConnectExternal(ctx context.Context, ext oidc.ExternalUser, userID, sessionLineage string, sessionGeneration int64) (LinkWrite, error) {
+	w := LinkWrite{userID: userID, ext: ext, lineage: sessionLineage}
 	if ext.Subject == "" {
-		return false, fmt.Errorf("auth: external user missing subject")
+		return w, fmt.Errorf("auth: external user missing subject")
 	}
 	if ext.Email == "" {
-		return false, oidc.ErrEmailMissing
+		return w, oidc.ErrEmailMissing
 	}
 	if _, err := s.store.GetUser(ctx, userID); err != nil {
-		return false, err
+		return w, err
 	}
 	existing, err := s.store.GetOIDCLink(ctx, ext.Provider, ext.Subject)
 	if err == nil {
 		if existing.UserID != userID {
-			return false, ErrLinkAlreadyOwned
+			return w, ErrLinkAlreadyOwned
 		}
-		return false, nil // already linked to this user — no-op
+		void, verr := s.linkVoid(ctx, existing)
+		if verr != nil {
+			return w, verr
+		}
+		if !void {
+			return w, nil // already linked to this user — no-op
+		}
+		prior := existing
+		// A link of this account an end of what its sessions minted voided:
+		// connecting it again from a live session writes it again, under
+		// that session — a new link to the caller (its audit, its mail). Its
+		// CreatedAt stays: the keep-the-oldest rule (DeleteSessionOIDCLinks,
+		// keptSignInMethod) must not come to prefer a link written since.
+		existing.SessionLineage = sessionLineage
+		existing.WriterGeneration = writerGeneration(sessionLineage, sessionGeneration)
+		w.prior = &prior
+		if err := s.store.UpsertOIDCLink(ctx, existing); err != nil {
+			return w, err
+		}
+		w.Created = true
+		return w, nil
 	}
 	if !errors.Is(err, identity.ErrNotFound) {
-		return false, err
+		return w, err
 	}
 	if err := s.store.UpsertOIDCLink(ctx, identity.OIDCLink{
 		Provider:       ext.Provider,
@@ -454,16 +527,63 @@ func (s *Service) LinkExternalToUser(ctx context.Context, ext oidc.ExternalUser,
 		Email:          identity.NormalizeEmail(ext.Email),
 		CreatedAt:      s.now().UTC(),
 		SessionLineage: sessionLineage,
+		// Only a session-written link is held to the floor.
+		WriterGeneration: writerGeneration(sessionLineage, sessionGeneration),
 	}); err != nil {
-		return false, err
+		return w, err
 	}
-	return true, nil
+	w.Created = true
+	return w, nil
+}
+
+// linkUndoTimeout bounds UndoLinkWrite: a read and a write.
+var linkUndoTimeout = 2 * sessionOpTimeout
+
+// UndoLinkWrite takes back what a connect wrote (the link callback's undo:
+// its session refused once the link was written, or a write whose answer
+// was lost): a re-stamped link is put back as it was read, a
+// compare-and-set on the flow's lineage (identity.Store.RestoreOIDCLink) —
+// the row predates the flow and is not its to delete — and a row the
+// connect wrote is removed (RemoveFlowSSOLink). The undo runs detached
+// from the caller's cancellation (a client gone must not leave the row) and
+// under its own bound, linkUndoTimeout: a store that no longer answers
+// fails the undo instead of holding the callback forever.
+func (s *Service) UndoLinkWrite(ctx context.Context, w LinkWrite) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), linkUndoTimeout)
+	defer cancel()
+	if w.prior != nil {
+		if _, err := s.store.RestoreOIDCLink(ctx, *w.prior, w.lineage); err != nil {
+			return fmt.Errorf("auth: put back the SSO link %s/%s of user %s: %w", w.ext.Provider, w.ext.Subject, w.userID, err)
+		}
+		return nil
+	}
+	return s.RemoveFlowSSOLink(ctx, w.userID, w.ext.Provider, w.ext.Subject, w.lineage)
 }
 
 // ErrLastSignInMethod refuses the removal of an account's last sign-in
 // method: an account with no password and no other SSO identity would have
 // no way back in.
 var ErrLastSignInMethod = errors.New("auth: this is the account's last sign-in method — connect another provider or set a password first")
+
+// ErrLastSSOIdentity refuses the removal of the last SSO identity an account
+// without a password signed up or signed in with through SSO (a link an SSO
+// sign-in wrote, not one a signed-in session connected): a session-connected
+// identity may be an intruder's, and an account left with only those would
+// keep its oldest on "sign out everywhere". Set a password first.
+var ErrLastSSOIdentity = errors.New("auth: this is the last identity this account signed in with through SSO, and the account has no password — set a password first, then remove it")
+
+// linkVoid reports whether a session-written link is below the account's SSO
+// link floor (stillLinked refuses it). An SSO-written link is never void.
+func (s *Service) linkVoid(ctx context.Context, link identity.OIDCLink) (bool, error) {
+	if link.SessionLineage == "" {
+		return false, nil
+	}
+	floor, err := s.sessions.SSOLinkFloor(ctx, link.UserID)
+	if err != nil {
+		return false, fmt.Errorf("auth: read the SSO link floor of user %s: %w", link.UserID, err)
+	}
+	return link.WriterGeneration < floor, nil
+}
 
 // RemoveSessionSSOLinks removes every SSO link of userID a signed-in session
 // wrote from the account settings ("sign out everywhere", an admin disable): a
@@ -478,6 +598,191 @@ func (s *Service) RemoveSessionSSOLinks(ctx context.Context, userID string) (int
 	return n, nil
 }
 
+// rootUnderLink is the session root an SSO sign-in of account userID mints
+// under: read FIRST, before the link is read again — it must still name the
+// account and not be void (stillLinked) — so an end of what the account's
+// sessions minted (endMinted: GrantUnderRevocation, a sign-out everywhere),
+// which raises the SSO link floor before the session generation, covers the
+// sign-in either way: the root follows the raise and a link any session
+// alive before it wrote is void, or the root predates the raise and the
+// session it mints is refused at its next use. The password sign-in follows the same
+// order (Login: the root before the stamp commits to the hash verified).
+func (s *Service) rootUnderLink(ctx context.Context, ext oidc.ExternalUser, userID string) (SessionRoot, error) {
+	root, err := NewSessionRoot(ctx, s.sessions, userID)
+	if err != nil {
+		return SessionRoot{}, err
+	}
+	if err := s.stillLinked(ctx, ext, userID); err != nil {
+		return SessionRoot{}, err
+	}
+	return root, nil
+}
+
+// stillLinked reads ext's link again: it must still name userID, and not be
+// void. A link removed or moved meanwhile, or one a signed-in session wrote
+// under a generation below the account's SSO link floor (an end of what the
+// account's sessions minted landed since, endMinted), refuses the sign-in
+// (ErrSSOLinkRemoved). A link an SSO sign-in wrote itself has no floor.
+func (s *Service) stillLinked(ctx context.Context, ext oidc.ExternalUser, userID string) error {
+	link, err := s.store.GetOIDCLink(ctx, ext.Provider, ext.Subject)
+	switch {
+	case errors.Is(err, identity.ErrNotFound) || (err == nil && link.UserID != userID):
+		return ErrSSOLinkRemoved
+	case err != nil:
+		return fmt.Errorf("auth: read the SSO link %s/%s again: %w", ext.Provider, ext.Subject, err)
+	}
+	if link.SessionLineage == "" {
+		return nil
+	}
+	floor, err := s.sessions.SSOLinkFloor(ctx, userID)
+	if err != nil {
+		return fmt.Errorf("auth: read the SSO link floor of user %s: %w", userID, err)
+	}
+	if link.WriterGeneration >= floor {
+		return nil
+	}
+	kept, err := s.keptSignInMethod(ctx, userID, link, floor)
+	if err != nil {
+		return err
+	}
+	if !kept {
+		return ErrSSOLinkRemoved
+	}
+	return nil
+}
+
+// keptSignInMethod answers whether a void link is the sign-in method the
+// account keeps — the rule a removal of session-written links follows
+// (identity.Store.DeleteSessionOIDCLinks): an account with no password every
+// link of which is void keeps its OLDEST link (ties broken by provider and
+// subject), so the floor never locks out an account that signs in through
+// SSO only.
+func (s *Service) keptSignInMethod(ctx context.Context, userID string, link identity.OIDCLink, floor int64) (bool, error) {
+	u, err := s.store.GetUser(ctx, userID)
+	if err != nil {
+		return false, fmt.Errorf("auth: read user %s for its SSO sign-in: %w", userID, err)
+	}
+	if u.PasswordHash != "" {
+		return false, nil
+	}
+	links, err := s.store.ListOIDCLinksByUser(ctx, userID)
+	if err != nil {
+		return false, fmt.Errorf("auth: list the SSO links of user %s: %w", userID, err)
+	}
+	oldest := link
+	for _, l := range links {
+		if l.SessionLineage == "" || l.WriterGeneration >= floor {
+			return false, nil // the account keeps another sign-in method
+		}
+		if l.CreatedAt.Before(oldest.CreatedAt) || (l.CreatedAt.Equal(oldest.CreatedAt) && linkKey(l) < linkKey(oldest)) {
+			oldest = l
+		}
+	}
+	return linkKey(oldest) == linkKey(link), nil
+}
+
+// linkKey orders links as the identity stores' keep rule does.
+func linkKey(l identity.OIDCLink) string { return l.Provider + "\x00" + l.ProviderUserID }
+
+// writerGeneration is the generation a link records: its writing session's
+// for a session-written link, none for one an SSO sign-in writes.
+func writerGeneration(sessionLineage string, sessionGeneration int64) int64 {
+	if sessionLineage == "" {
+		return 0
+	}
+	return sessionGeneration
+}
+
+// ErrSSOLinkRemoved refuses an SSO sign-in whose link to the account was
+// removed (or moved) while it signed in: the account's links ended under
+// it — a credential grant, an unlink — and this identity reaches nothing.
+var ErrSSOLinkRemoved = errors.New("auth: this SSO identity is no longer linked to the account: sign in again")
+
+// RemoveAllSSOLinks deletes every SSO identity linked to userID — the ones
+// a signed-in session wrote and the ones an SSO sign-in wrote — and
+// answers how many it removed.
+func (s *Service) RemoveAllSSOLinks(ctx context.Context, userID string) (int64, error) {
+	links, err := s.store.ListOIDCLinksByUser(ctx, userID)
+	if err != nil {
+		return 0, fmt.Errorf("auth: list the SSO links of user %s: %w", userID, err)
+	}
+	var n int64
+	for _, l := range links {
+		if err := s.store.DeleteOIDCLink(ctx, l.Provider, l.ProviderUserID); err != nil && !errors.Is(err, identity.ErrNotFound) {
+			return n, fmt.Errorf("auth: remove the SSO link %s/%s of user %s: %w", l.Provider, l.ProviderUserID, userID, err)
+		}
+		n++
+	}
+	return n, nil
+}
+
+// PATRevoker revokes every personal access token of an account
+// (pat.Store).
+type PATRevoker interface {
+	RevokeAllByUser(ctx context.Context, userID string, at time.Time) (int64, error)
+}
+
+// GrantRevocation counts what GrantUnderRevocation ended, both passes
+// together.
+type GrantRevocation struct {
+	PATs, SSOLinks, Invitations int64
+}
+
+// GrantUnderRevocation runs commit — a write that hands account userID a
+// password, the super-admin flag or an active status (the bootstrap
+// reconcile) — under the account's credential-change claim, and ends
+// everything the account minted around it: every session, personal access
+// token and SSO link, before the write and again after it. The pass after
+// follows NewSessionRoot's rule: the write lands first, then the session
+// generation is raised, so a sign-in that read the account before the
+// write and stamped meanwhile is covered too. commit's error is returned as
+// it is (a precondition it lost included): the pass before has run.
+func (s *Service) GrantUnderRevocation(ctx context.Context, userID string, pats PATRevoker, commit func(context.Context) error) (GrantRevocation, error) {
+	return s.grantUnder(ctx, userID, pats, commit)
+}
+
+// grantUnder runs commit under the account's credential-change claim,
+// ending its sessions — and, with pats set, its personal access tokens and
+// SSO links — before the write and after it, each pass in endMinted's
+// order. The pass after runs after every commit attempt, a failed one
+// included, and is tried again after each pause of afterWriteBackoff before
+// it fails (retryAfterWrite); a failed commit's error comes first, joined
+// with the pass's.
+func (s *Service) grantUnder(ctx context.Context, userID string, pats PATRevoker, commit func(context.Context) error) (GrantRevocation, error) {
+	ctx, release, err := s.claimCredentialChange(ctx, userID)
+	if err != nil {
+		return GrantRevocation{}, err
+	}
+	defer release()
+	links := NoSSOLinks
+	if pats != nil {
+		links = AllSSOLinks
+	}
+	var total GrantRevocation
+	end := func(when string) error {
+		ended, err := s.endMinted(ctx, userID, links, pats)
+		total.PATs += ended.PATs
+		total.SSOLinks += ended.SSOLinks
+		total.Invitations += ended.Invitations
+		if err != nil {
+			return fmt.Errorf("auth: end what user %s minted %s the grant: %w", userID, when, err)
+		}
+		return nil
+	}
+	if err := end("before"); err != nil {
+		return total, err
+	}
+	// The pass after runs whatever commit answered: a write whose answer
+	// was lost may have landed, and what the account minted since the pass
+	// before must not outlive it.
+	cerr := commit(ctx)
+	aerr := retryAfterWrite(ctx, func() error { return end("after") })
+	if cerr != nil {
+		return total, errors.Join(cerr, aerr)
+	}
+	return total, aerr
+}
+
 // ListSSOLinks returns the SSO identities linked to a user, for the "connected
 // accounts" settings view.
 func (s *Service) ListSSOLinks(ctx context.Context, userID string) ([]identity.OIDCLink, error) {
@@ -486,10 +791,19 @@ func (s *Service) ListSSOLinks(ctx context.Context, userID string) ([]identity.O
 
 // UnlinkExternal removes one SSO identity from a user. Ownership is enforced:
 // the link must belong to userID (a user can only detach their own
-// identities). An account with no password and this one identity keeps its
-// sign-in method: the caller connects another provider or sets a password
-// first (ErrLastSignInMethod).
+// identities). An account with no password keeps its sign-in method: this
+// one identity is refused (ErrLastSignInMethod), and so is its last
+// SSO-written identity, whatever session-connected ones it holds
+// (ErrLastSSOIdentity) — the owner sets a password first. The decision and
+// the delete run under the account's credential-change claim, on the user
+// and links read inside it: two unlinks sent at once are decided one after
+// the other, each on what the other left.
 func (s *Service) UnlinkExternal(ctx context.Context, userID, provider, providerUserID string) error {
+	ctx, release, err := s.claimCredentialChange(ctx, userID)
+	if err != nil {
+		return err
+	}
+	defer release()
 	link, err := s.store.GetOIDCLink(ctx, provider, providerUserID)
 	if err != nil {
 		return err
@@ -497,7 +811,11 @@ func (s *Service) UnlinkExternal(ctx context.Context, userID, provider, provider
 	if link.UserID != userID {
 		return identity.ErrNotFound
 	}
-	if u, err := s.store.GetUser(ctx, userID); err == nil && u.PasswordHash == "" {
+	u, err := s.store.GetUser(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if u.PasswordHash == "" {
 		links, lerr := s.store.ListOIDCLinksByUser(ctx, userID)
 		if lerr != nil {
 			return lerr
@@ -505,10 +823,25 @@ func (s *Service) UnlinkExternal(ctx context.Context, userID, provider, provider
 		if len(links) <= 1 {
 			return ErrLastSignInMethod
 		}
-	} else if err != nil {
-		return err
+		if err := lastSSOIdentity(link, links); err != nil {
+			return err
+		}
 	}
 	return s.store.DeleteOIDCLink(ctx, provider, providerUserID)
+}
+
+// lastSSOIdentity refuses removing link when it is the last SSO-written link
+// among links (an account without a password: ErrLastSSOIdentity).
+func lastSSOIdentity(link identity.OIDCLink, links []identity.OIDCLink) error {
+	if link.SessionLineage != "" {
+		return nil
+	}
+	for _, l := range links {
+		if l.SessionLineage == "" && linkKey(l) != linkKey(link) {
+			return nil
+		}
+	}
+	return ErrLastSSOIdentity
 }
 
 // RemoveFlowSSOLink removes an SSO identity link only when it is the row the

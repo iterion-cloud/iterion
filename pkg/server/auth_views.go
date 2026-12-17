@@ -264,10 +264,37 @@ func (s *Server) writeSession(w http.ResponseWriter, r *http.Request, m mintedSe
 // connect the response to the cause logged by the shared HTTP writer.
 const identityUnavailable = httpx.InternalServerError
 
+// passwordHashingRetryAfter is the Retry-After of a password route refused
+// because the hashing memory budget was full: the budget frees as soon as
+// one hash in flight finishes, well under a second at the default cost.
+const passwordHashingRetryAfter = "1"
+
+// passwordHashingBusy answers a password route whose hash or verification
+// did not get the hashing memory budget in time (auth.ErrPasswordHashingBusy):
+// 503 `password_hashing_busy` with a Retry-After, the transient answer a
+// client retries rather than a refusal of its credential.
+func (s *Server) passwordHashingBusy(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Retry-After", passwordHashingRetryAfter)
+	s.httpErrorCode(w, r, http.StatusServiceUnavailable, "password_hashing_busy", "%s", auth.ErrPasswordHashingBusy.Error())
+}
+
 // authError answers err with the status mapAuthErrorStatus gives it: a
-// refusal (4xx) carries its own message, a failure (5xx) is answered by
-// identityFailure.
+// refusal (4xx) carries its own message, a busy password hashing budget
+// answers 503 with a Retry-After (passwordHashingBusy), any other failure
+// (5xx) is answered by identityFailure.
 func (s *Server) authError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, auth.ErrPasswordHashingBusy) {
+		s.passwordHashingBusy(w, r)
+		return
+	}
+	// Every route that changes an account's credentials under its claim
+	// (a password change or reset, an SSO unlink, an admin reset) answers
+	// a claim held past the wait the same way: the client presents the
+	// request again.
+	if errors.Is(err, auth.ErrCredentialChangeBusy) {
+		s.httpErrorCode(w, r, http.StatusConflict, "credential_change_busy", "%s", auth.ErrCredentialChangeBusy.Error())
+		return
+	}
 	status := mapAuthErrorStatus(err)
 	if status >= http.StatusInternalServerError {
 		s.identityFailure(w, r, err)
@@ -420,7 +447,8 @@ func mapAuthErrorStatus(err error) int {
 		errors.Is(err, auth.ErrResetNotFound),
 		errors.Is(err, auth.ErrTokenExpired),
 		errors.Is(err, auth.ErrTokenInvalid),
-		errors.Is(err, auth.ErrTokenRevoked):
+		errors.Is(err, auth.ErrTokenRevoked),
+		errors.Is(err, auth.ErrSSOLinkRemoved):
 		return http.StatusUnauthorized
 	case errors.Is(err, auth.ErrSignupClosed),
 		errors.Is(err, auth.ErrInvitationMismatch),
@@ -475,6 +503,8 @@ func mapAuthErrorStatus(err error) int {
 		return http.StatusForbidden
 	case errors.Is(err, auth.ErrGrantRefused):
 		return http.StatusUnprocessableEntity
+	case errors.Is(err, auth.ErrPasswordHashingBusy):
+		return http.StatusServiceUnavailable
 	}
 	return http.StatusInternalServerError
 }
@@ -493,8 +523,8 @@ func (s *Server) derivationError(w http.ResponseWriter, r *http.Request, err err
 // `password_changed_sign_in` with its own message and clears the cookies of
 // the session the change ended, so the client sends its user to sign in
 // with the new password instead of retrying into "invalid credentials"; the
-// cause is logged. ErrCredentialChangeBusy answers 409
-// `credential_change_busy`. Everything else goes through authError.
+// cause is logged. Everything else goes through authError, which answers
+// ErrCredentialChangeBusy 409 `credential_change_busy`.
 func (s *Server) credentialChangeError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, auth.ErrPasswordChangedSignIn):
@@ -503,8 +533,6 @@ func (s *Server) credentialChangeError(w http.ResponseWriter, r *http.Request, e
 		}
 		s.clearAuthCookies(w)
 		s.httpErrorCode(w, r, http.StatusConflict, "password_changed_sign_in", "%s", auth.ErrPasswordChangedSignIn.Error())
-	case errors.Is(err, auth.ErrCredentialChangeBusy):
-		s.httpErrorCode(w, r, http.StatusConflict, "credential_change_busy", "%s", auth.ErrCredentialChangeBusy.Error())
 	default:
 		s.authError(w, r, err)
 	}

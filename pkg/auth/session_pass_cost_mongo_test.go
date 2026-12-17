@@ -99,7 +99,7 @@ func TestMongoSessionStore_APassReadsTheLiveRowsNotTheHistory(t *testing.T) {
 	if examined := capture.explainLast(t, st); examined > 5 {
 		t.Fatalf("the lineage pass examined %d documents over a history of %d retired rows, want the live rows only", examined, retired)
 	}
-	generation, err := st.RecordAccountRevocation(ctx, user, at)
+	generation, err := st.RecordAccountRevocation(ctx, user, at, false)
 	if err != nil {
 		t.Fatalf("RecordAccountRevocation: %v", err)
 	}

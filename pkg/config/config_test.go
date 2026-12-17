@@ -935,6 +935,110 @@ func TestLoad_RefreshReuseGrace(t *testing.T) {
 	}
 }
 
+// TestLoad_PasswordHash pins auth.password_hash: zero by default (the auth
+// package's defaults), each field from the YAML, the env over the YAML, and
+// a value that does not parse refused with its variable named.
+func TestLoad_PasswordHash(t *testing.T) {
+	clearITERION(t)
+	cfg, err := Load(LoadOptions{})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Auth.PasswordHash != (PasswordHashConfig{ArmPoll: 30 * time.Second, LedgerWriteTimeout: 30 * time.Second, KeyPinWriteTimeout: 30 * time.Second, KeyAgreementTimeout: 30 * time.Second}) {
+		t.Fatalf("default PasswordHash = %+v, want zero cost fields (the auth defaults), a 30s arm poll and 30s majority bounds", cfg.Auth.PasswordHash)
+	}
+
+	path := filepath.Join(t.TempDir(), "auth.yaml")
+	yaml := "auth:\n  password_hash:\n    memory_kib: 131072\n    time: 4\n    threads: 2\n    budget_kib: 1048576\n    wait: \"5s\"\n    arm_poll: \"45s\"\n"
+	if err := os.WriteFile(path, []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = Load(LoadOptions{YAMLPath: path})
+	if err != nil {
+		t.Fatalf("Load YAML: %v", err)
+	}
+	if want := (PasswordHashConfig{MemoryKiB: 131072, Time: 4, Threads: 2, BudgetKiB: 1048576, Wait: 5 * time.Second, ArmPoll: 45 * time.Second, LedgerWriteTimeout: 30 * time.Second, KeyPinWriteTimeout: 30 * time.Second, KeyAgreementTimeout: 30 * time.Second}); cfg.Auth.PasswordHash != want {
+		t.Fatalf("auth.password_hash = %+v, want %+v", cfg.Auth.PasswordHash, want)
+	}
+
+	t.Setenv("ITERION_PASSWORD_ARGON2_MEMORY_KIB", "262144")
+	t.Setenv("ITERION_PASSWORD_ARGON2_TIME", "5")
+	t.Setenv("ITERION_PASSWORD_ARGON2_THREADS", "8")
+	t.Setenv("ITERION_PASSWORD_HASH_BUDGET_KIB", "2097152")
+	t.Setenv("ITERION_PASSWORD_HASH_WAIT", "750ms")
+	t.Setenv("ITERION_PASSWORD_HASH_ARM_POLL", "10s")
+	cfg, err = Load(LoadOptions{YAMLPath: path})
+	if err != nil {
+		t.Fatalf("Load env over YAML: %v", err)
+	}
+	if want := (PasswordHashConfig{MemoryKiB: 262144, Time: 5, Threads: 8, BudgetKiB: 2097152, Wait: 750 * time.Millisecond, ArmPoll: 10 * time.Second, LedgerWriteTimeout: 30 * time.Second, KeyPinWriteTimeout: 30 * time.Second, KeyAgreementTimeout: 30 * time.Second}); cfg.Auth.PasswordHash != want {
+		t.Fatalf("env over auth.password_hash = %+v, want %+v", cfg.Auth.PasswordHash, want)
+	}
+
+	for name, value := range map[string]string{
+		"ITERION_PASSWORD_ARGON2_MEMORY_KIB": "4294967296",
+		"ITERION_PASSWORD_ARGON2_TIME":       "-1",
+		"ITERION_PASSWORD_ARGON2_THREADS":    "256",
+		"ITERION_PASSWORD_HASH_BUDGET_KIB":   "lots",
+		"ITERION_PASSWORD_HASH_WAIT":         "3",
+		"ITERION_PASSWORD_HASH_ARM_POLL":     "soon",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, value)
+			if _, err := Load(LoadOptions{}); err == nil || !strings.Contains(err.Error(), name) {
+				t.Fatalf("%s=%s: got %v, want it refused and named", name, value, err)
+			}
+		})
+	}
+
+	// A cloud server needs a positive arm poll.
+	t.Setenv("ITERION_MODE", "cloud")
+	t.Setenv("ITERION_NATS_URL", "nats://nats:4222")
+	t.Setenv("ITERION_MONGO_URI", "mongodb://mongo:27017")
+	t.Setenv("ITERION_S3_ENDPOINT", "http://minio:9000")
+	t.Setenv("ITERION_JWT_SECRET", "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=")
+	t.Setenv("ITERION_SECRETS_KEY", "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=")
+	for _, poll := range []string{"0s", "999ms", "-1s"} {
+		t.Setenv("ITERION_PASSWORD_HASH_ARM_POLL", poll)
+		if _, err := Load(LoadOptions{}); err == nil || !strings.Contains(err.Error(), "ITERION_PASSWORD_HASH_ARM_POLL") {
+			t.Fatalf("ITERION_PASSWORD_HASH_ARM_POLL=%s in cloud mode: got %v, want it refused", poll, err)
+		}
+	}
+	t.Setenv("ITERION_PASSWORD_HASH_ARM_POLL", "1s")
+	if _, err := Load(LoadOptions{}); err != nil {
+		t.Fatalf("a cloud config with a 1s arm poll: %v", err)
+	}
+	// The bounds of the majority writes and the key agreement: an override
+	// read, a bound that is not positive refused and named.
+	for _, name := range []string{"ITERION_MIGRATE_LEDGER_WRITE_TIMEOUT", "ITERION_SECRETS_KEY_PIN_WRITE_TIMEOUT", "ITERION_SECRETS_KEY_AGREEMENT_TIMEOUT"} {
+		t.Run(name, func(t *testing.T) {
+			for _, bad := range []string{"0s", "-1s", "soon"} {
+				t.Setenv(name, bad)
+				if _, err := Load(LoadOptions{}); err == nil || !strings.Contains(err.Error(), name) {
+					t.Fatalf("%s=%s in cloud mode: got %v, want it refused and named", name, bad, err)
+				}
+			}
+			t.Setenv(name, "2m")
+			cfg, err := Load(LoadOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[string]time.Duration{
+				"ITERION_MIGRATE_LEDGER_WRITE_TIMEOUT":  cfg.Auth.PasswordHash.LedgerWriteTimeout,
+				"ITERION_SECRETS_KEY_PIN_WRITE_TIMEOUT": cfg.Auth.PasswordHash.KeyPinWriteTimeout,
+				"ITERION_SECRETS_KEY_AGREEMENT_TIMEOUT": cfg.Auth.PasswordHash.KeyAgreementTimeout,
+			}[name]
+			if got != 2*time.Minute {
+				t.Fatalf("%s=2m read as %s", name, got)
+			}
+		})
+	}
+	t.Setenv("ITERION_PASSWORD_HASH_ARM_POLL", "10s")
+	if _, err := Load(LoadOptions{}); err != nil {
+		t.Fatalf("a cloud config with a 10s arm poll: %v", err)
+	}
+}
+
 // The Anthropic forfait client id is defaulted, so an operator who sets
 // nothing keeps the connect flow and the claude_code refresh; an empty env
 // var leaves the default, and only an explicit empty YAML value clears it.

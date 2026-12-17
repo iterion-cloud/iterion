@@ -283,16 +283,38 @@ erDiagram
         string _id PK "the migration step id - never a tenant"
         string state "censused|applying|applied"
         int64 revision "bumped by every swap"
-        object census "fingerprint, count, notes, at, actor"
-        object apply "fingerprint, expected, token, capabilities, started_at, finished_at, changed, actor"
+        object census "fingerprint, count, cutoff, notes, at, actor"
+        string claim_snapshot "the snapshot id the first claim's PreApply recorded - never replaced"
+        object apply "fingerprint, expected, token, capabilities, started_at, claim_acknowledged_at, finished_at, changed, actor"
         object verify "remaining, at, actor"
-        array history "census|apply-start|apply-done|apply-noop|apply-failed|resume|verify"
+        array history "census|apply-start|apply-done|apply-noop|apply-failed|resume|verify - apply-start carries its snapshot"
         datetime updated_at
     }
 ```
 
 - **One document per registered step** of `iterion migrate epoch` ([migration runner](../agents/ops/migration-runner.md)); a swap is a replace filtered on `revision`, `state` and `census.fingerprint`.
 - **The boot floor reads it**: the server and every runner pod refuse a ledger recording a step they do not know as applying or applied, or as censused after an apply, and the other refusals the [migration runner](../agents/ops/migration-runner.md#the-boot-floor) page lists. A missing collection is an empty ledger; nothing creates it until a step records.
+
+## Block F — the secrets key agreement
+
+```mermaid
+erDiagram
+    secrets_key_checks {
+        string _id PK "host name and a nonce drawn at boot - one per server process"
+        string host "the host name"
+        string current "the id of the process's current key"
+        object checks "key id to check value - an HMAC-SHA-384 of a fixed label, never the key"
+        array capabilities "the migrate capabilities the process compiles in"
+        datetime seen_at "the database's clock; TTL seen_at_ttl, 24 hours"
+    }
+    secrets_key_pins {
+        string _id PK "a secrets key id"
+        string check "the check value it was first booted with - never deleted"
+    }
+```
+
+- **Never a tenant, never a key**: both hold check values only ([secrets reference](../secrets-reference.md#the-key-id-pins)). A server records its row at boot and every minute; a graceful shutdown removes it, and the TTL reaps a crashed one.
+- **A pin is insert-only**: a key id names one key forever; a ring holding another key under a pinned id is refused at boot and by the password-hash tools.
 
 ## Collections
 
@@ -307,6 +329,8 @@ erDiagram
 | `scheduled_bots` | `pkg/cloudsched` | `ScheduledBot` | `tenant_id` — a team | none unique, none TTL | none (cloud-only) — the in-process store is test-only; `~/.iterion/schedules.yaml` is the host counterpart |
 | `schedule_launch_intents` | `pkg/cloudsched` | `LaunchIntent` | `schedule.tenant_id` — a team | unique slot `_id`; no TTL | `schedule-intents.json` beside the native board (resident trigger scheduler) |
 | `schema_migrations` | `pkg/store/mongo` | `migrate.Entry` | none — deployment-wide step ids | the `_id` index only | file `schema_migrations.json` under the store root (`migrate.FSLedger`) |
+| `secrets_key_checks` | `pkg/secrets/keyagreement` | `keyagreement.Record` | none — one row per server process | TTL `seen_at_ttl`, 24 hours | memory-only (`keyagreement.MemoryStore`, tests) |
+| `secrets_key_pins` | `pkg/secrets/keyagreement` | `pinDoc` | none — one row per key id | the `_id` index only | memory-only (`keyagreement.MemoryStore`, tests) |
 | `leases` | `pkg/lease` | none — `{_id, owner, expires_at, renewed_at}` | none — deployment-wide names | the `_id` index only | memory-only (which elects every process, so it is for one) |
 | `forge_board_bindings` | `pkg/forge` | `BoardBinding` | the `_id` is the team | none unique, none TTL | none (cloud-only) — the in-process store answers the OpenAPI spec generator and tests, no runtime mode |
 | `bot_sources` | `pkg/botsource` | `BotSource` | `tenant_id` — a team, or `platform:` | `tenant_slug_unique` | `memory-only` (local mode and tests); the baked catalog is the filesystem tier |

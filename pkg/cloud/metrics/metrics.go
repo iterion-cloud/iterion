@@ -68,7 +68,12 @@ type Registry struct {
 	WebhookThrottledTotal   *prometheus.CounterVec // provider, reason (rate_limited|quota_exceeded|backlog_full)
 	AuthLoginsTotal         *prometheus.CounterVec // result (success|invalid|locked|password_change_required|error)
 	AuthPasswordResetsTotal *prometheus.CounterVec // step (requested|confirmed)
-	LaunchDeniedTotal       *prometheus.CounterVec // reason (org_suspended|monthly_run_quota_exceeded|…)
+	// PasswordHashUnsealedAfterArming counts the unsealed password hashes
+	// read once sealing is armed: hashes written unsealed between the
+	// password-hash-sealing migration and the arming of a pod, each sealed
+	// at its account's next sign-in.
+	PasswordHashUnsealedAfterArming prometheus.Counter
+	LaunchDeniedTotal               *prometheus.CounterVec // reason (org_suspended|monthly_run_quota_exceeded|…)
 	// LaunchGateFailOpenTotal counts the admission checks a launch passed
 	// because a store or the limiter errored (ADR-175 D5), by arm: one
 	// increment per check skipped, so a launch can count an arm more than
@@ -463,6 +468,10 @@ func New() *Registry {
 		Name: "iterion_auth_logins_total",
 		Help: "Password login attempts by result.",
 	}, []string{"result"})
+	r.PasswordHashUnsealedAfterArming = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "iterion_password_hash_unsealed_after_arming_total",
+		Help: "Unsealed password hashes read once password hash sealing is armed; each is sealed at its account's next sign-in.",
+	})
 	r.AuthPasswordResetsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "iterion_auth_password_resets_total",
 		Help: "Self-service password reset flow progression (requested|confirmed).",
@@ -576,7 +585,7 @@ func New() *Registry {
 		r.LLMTokensTotal, r.LLMCostUSDTotal, r.DelegateIdleDeadlockTotal, r.DelegateBackgroundTotal, r.RunnerHeartbeatErrors, r.WarmHolds, r.WarmHoldOutcomesTotal, r.WarmHoldSeconds,
 		r.RunnerAdmissionRejected, r.RolloutEpochRegression,
 		r.WebhookDeliveriesTotal, r.WebhookThrottledTotal,
-		r.AuthLoginsTotal, r.AuthPasswordResetsTotal,
+		r.AuthLoginsTotal, r.AuthPasswordResetsTotal, r.PasswordHashUnsealedAfterArming,
 		r.LaunchDeniedTotal, r.LaunchGateFailOpenTotal, r.RateLimitFailOpenTotal, r.RateLimitDeniedTotal,
 		r.RunsOrphanRecovered, r.OrphanSweepErrors, r.DLQDepth, r.DLQDepthByPool,
 		r.BotOverrideShadowsNewer, r.BotShadowCheckUnavailable, r.BotOverrideUnorderableVersion,

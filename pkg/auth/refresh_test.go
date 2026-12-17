@@ -41,12 +41,12 @@ func (s *flakyRevokeStore) RevokeSessionIfNotRevoked(ctx context.Context, id str
 	return s.MemorySessionStore.RevokeSessionIfNotRevoked(ctx, id, at)
 }
 
-func (s *flakyRevokeStore) RecordAccountRevocation(ctx context.Context, userID string, at time.Time) (int64, error) {
+func (s *flakyRevokeStore) RecordAccountRevocation(ctx context.Context, userID string, at time.Time, floorLinks bool) (int64, error) {
 	s.revokeUserCalls++
 	if s.revokeUserErr != nil {
 		return 0, s.revokeUserErr
 	}
-	return s.MemorySessionStore.RecordAccountRevocation(ctx, userID, at)
+	return s.MemorySessionStore.RecordAccountRevocation(ctx, userID, at, floorLinks)
 }
 
 func TestHashRefreshToken_Deterministic(t *testing.T) {
@@ -233,7 +233,7 @@ func TestMemorySessionStore_RevokeAccountSessions_SkipsAlreadyRevoked(t *testing
 	_ = store.CreateSession(ctx, revokedSess)
 	_ = store.CreateSession(ctx, freshSess)
 
-	generation, err := store.RecordAccountRevocation(ctx, "u", now)
+	generation, err := store.RecordAccountRevocation(ctx, "u", now, false)
 	if err != nil {
 		t.Fatalf("record the account revocation: %v", err)
 	}

@@ -223,6 +223,9 @@ func (m *MemoryStore) PatchUser(_ context.Context, id string, p UserPatch) (User
 		at := *p.LastLoginAt
 		cur.LastLoginAt = &at
 	}
+	if p.GrantRevocationPending != nil {
+		cur.GrantRevocationPending = *p.GrantRevocationPending
+	}
 	if p.Lockout != nil {
 		cur.FailedLogins = p.Lockout.FailedLogins
 		cur.LockedUntil = nil
@@ -958,6 +961,26 @@ func (m *MemoryStore) DeleteInvitationsByInviter(_ context.Context, userID strin
 	return n, nil
 }
 
+func (m *MemoryStore) DeletePendingSessionInvitations(_ context.Context, userID string) (int64, error) {
+	if userID == "" {
+		return 0, errors.New("identity: delete pending session invitations: no user id")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var n int64
+	for id, inv := range m.invitations {
+		if inv.InvitedBy != userID || inv.MintedWith != "" || inv.AcceptedAt != nil {
+			continue
+		}
+		delete(m.invitations, id)
+		if inv.TokenHash != "" {
+			delete(m.invHash, inv.TokenHash)
+		}
+		n++
+	}
+	return n, nil
+}
+
 func (m *MemoryStore) ListPendingInvitationsMintedWith(_ context.Context, credentialID string) ([]Invitation, error) {
 	if credentialID == "" {
 		return nil, errors.New("identity: list invitations by minting credential: no credential id")
@@ -1039,6 +1062,19 @@ func (m *MemoryStore) ListOIDCLinksByUser(_ context.Context, userID string) ([]O
 	return out, nil
 }
 
+// RestoreOIDCLink implements Store.
+func (m *MemoryStore) RestoreOIDCLink(_ context.Context, prior OIDCLink, ifLineage string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := oidcKey(prior.Provider, prior.ProviderUserID)
+	cur, ok := m.oidc[k]
+	if !ok || cur.UserID != prior.UserID || cur.SessionLineage != ifLineage {
+		return false, nil
+	}
+	m.oidc[k] = prior
+	return true, nil
+}
+
 // DeleteSessionOIDCLinks removes the SSO identity links a signed-in session
 // wrote (SessionLineage set), all of them or one lineage's. The removal never
 // leaves an account without a sign-in method it had: when the account has no
@@ -1107,4 +1143,23 @@ func (m *MemoryStore) DeleteOIDCLink(_ context.Context, provider, providerUserID
 		}
 	}
 	return nil
+}
+
+// RecordFailedLogin implements Store.RecordFailedLogin under the store's
+// lock: the increment and the lock it reaches are one write.
+func (m *MemoryStore) RecordFailedLogin(_ context.Context, id string, threshold int, lockUntil time.Time) (User, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur, ok := m.users[id]
+	if !ok || cur.Status == UserStatusErased {
+		return User{}, ErrNotFound
+	}
+	cur.FailedLogins++
+	if cur.FailedLogins >= threshold {
+		until := lockUntil.UTC()
+		cur.LockedUntil = &until
+	}
+	cur.UpdatedAt = time.Now().UTC()
+	m.users[id] = cur
+	return cur, nil
 }

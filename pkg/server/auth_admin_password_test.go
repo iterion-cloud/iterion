@@ -30,7 +30,7 @@ func TestAdminResetPasswordDisabledAccount(t *testing.T) {
 			}
 			if passwordLogin {
 				var err error
-				u.PasswordHash, err = auth.HashPassword("old-test-password")
+				u.PasswordHash, err = testHashPassword("old-test-password")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -115,7 +115,7 @@ func assertAdminPasswordReset(t *testing.T, p *placementE2E, before identity.Use
 	if after.Status != identity.UserStatusPendingPasswordChange || after.PasswordHash == before.PasswordHash {
 		t.Error("reset did not require rotation with a new password hash")
 	}
-	if ok, err := auth.VerifyPassword(response.TempPassword, after.PasswordHash); err != nil || !ok {
+	if ok, err := testVerifyPassword(response.TempPassword, after.PasswordHash); err != nil || !ok {
 		t.Errorf("returned temporary password does not match stored hash: %v", err)
 	}
 	if _, err := p.s.authSvc.Login(context.Background(), after.Email, response.TempPassword, "", ""); !errors.Is(err, auth.ErrPasswordChangeRequired) {

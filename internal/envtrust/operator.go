@@ -160,6 +160,23 @@ var operatorInfraNames = map[string]bool{
 	// a replayed refresh token still shares its successor. It tunes the
 	// session guard, never a bot's run.
 	"ITERION_REFRESH_REUSE_GRACE": true,
+	// The password hashing cost and memory budget (#4336): the SERVER's own
+	// posture — how expensive each stored password is to guess and how much
+	// memory hashing may hold at once. It configures the process, never a
+	// bot's run.
+	"ITERION_PASSWORD_ARGON2_MEMORY_KIB": true,
+	"ITERION_PASSWORD_ARGON2_TIME":       true,
+	"ITERION_PASSWORD_ARGON2_THREADS":    true,
+	"ITERION_PASSWORD_HASH_BUDGET_KIB":   true,
+	"ITERION_PASSWORD_HASH_WAIT":         true,
+	"ITERION_PASSWORD_HASH_ARM_POLL":     true,
+	// The bounds of the migrate ledger's majority writes and of the key
+	// agreement's operations and pin writes (ADR-190): how long the
+	// process waits on its database before it refuses. They configure the
+	// process, never a bot's run.
+	"ITERION_MIGRATE_LEDGER_WRITE_TIMEOUT":  true,
+	"ITERION_SECRETS_KEY_PIN_WRITE_TIMEOUT": true,
+	"ITERION_SECRETS_KEY_AGREEMENT_TIMEOUT": true,
 	// The checkpoint coalescing window (#561): the ENGINE's own durability
 	// posture — how much replay a crash may lose on a fan-out. It
 	// configures the process, never a bot's run.

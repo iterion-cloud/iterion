@@ -296,12 +296,12 @@ func (s *sessionGate) RotateSession(ctx context.Context, id string, rot auth.Rot
 	return s.MemorySessionStore.RotateSession(ctx, id, rot)
 }
 
-func (s *sessionGate) RecordAccountRevocation(ctx context.Context, userID string, at time.Time) (int64, error) {
+func (s *sessionGate) RecordAccountRevocation(ctx context.Context, userID string, at time.Time, floorLinks bool) (int64, error) {
 	s.sleep()
 	if s.failRevokeAllArmed.CompareAndSwap(true, false) {
 		return 0, fmt.Errorf("auth: revoke user sessions: %w", errClusterUnreachable)
 	}
-	return s.MemorySessionStore.RecordAccountRevocation(ctx, userID, at)
+	return s.MemorySessionStore.RecordAccountRevocation(ctx, userID, at, floorLinks)
 }
 
 func (s *sessionGate) RecordLineageRevocation(ctx context.Context, userID, lineageID string, at time.Time) error {
@@ -632,7 +632,7 @@ func credentialRoutes() []credentialRoute {
 			}},
 		{name: "pending password change", refresh: true, handle: func(s *Server) http.HandlerFunc { return s.handleChangePassword },
 			prepare: func(t *testing.T, f *authRouteFixture) *http.Request {
-				hash, err := auth.HashPassword("temporary-password-1")
+				hash, err := testHashPassword("temporary-password-1")
 				if err != nil {
 					t.Fatal(err)
 				}

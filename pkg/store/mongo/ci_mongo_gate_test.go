@@ -2,6 +2,9 @@ package mongo
 
 import (
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -19,9 +22,10 @@ import (
 func TestMongoGatedPackagesAreInTheCIJob(t *testing.T) {
 	root := "../../.." // pkg/store/mongo → repo root
 
-	// 1. Every package under pkg/ whose tests read the gate variable.
+	// 1. Every package under pkg/ and cmd/ whose tests read the gate
+	// variable — a command's procedure tests are suites too.
 	gated := map[string]bool{}
-	err := filepath.WalkDir(filepath.Join(root, "pkg"), func(path string, d os.DirEntry, err error) error {
+	walk := func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -53,15 +57,17 @@ func TestMongoGatedPackagesAreInTheCIJob(t *testing.T) {
 		}
 		gated["./"+filepath.ToSlash(rel)] = true
 		return nil
-	})
-	if err != nil {
-		t.Fatalf("walk pkg/: %v", err)
+	}
+	for _, top := range []string{"pkg", "cmd"} {
+		if err := filepath.WalkDir(filepath.Join(root, top), walk); err != nil {
+			t.Fatalf("walk %s/: %v", top, err)
+		}
 	}
 	if len(gated) == 0 {
 		t.Fatal("no gated packages found — the walk itself is broken (this file is one)")
 	}
 
-	// 2. The ./pkg/... patterns of the MONGO-CONFORMANCE job's go test run
+	// 2. The ./pkg/... and ./cmd/... patterns of the MONGO-CONFORMANCE job's go test run
 	// — that job's block only. Scanning the whole workflow counted the
 	// nats-conformance job's `./pkg/runner/... ./pkg/queue/...` (it
 	// provisions no Mongo), so a Mongo-gated suite added under either
@@ -75,9 +81,9 @@ func TestMongoGatedPackagesAreInTheCIJob(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v — the workflow's shape changed; update this parser rather than widening the scan", err)
 	}
-	patterns := regexp.MustCompile(`\./pkg/[\w/-]+/\.\.\.`).FindAllString(job, -1)
+	patterns := regexp.MustCompile(`\./(?:pkg|cmd)/[\w/-]+/\.\.\.`).FindAllString(job, -1)
 	if len(patterns) == 0 {
-		t.Fatal("no ./pkg/.../... patterns found in the mongo-conformance job — its command moved; update this parser")
+		t.Fatal("no ./pkg/.../... or ./cmd/.../... patterns found in the mongo-conformance job — its command moved; update this parser")
 	}
 	covered := func(pkg string) bool {
 		for _, p := range patterns {
@@ -165,4 +171,101 @@ func TestMongoGateGuardIsNotVacuous(t *testing.T) {
 	if !gateRead.MatchString(`uri := os.Getenv("ITERION_TEST_MONGO_URI")`) {
 		t.Fatal("the gated detector misses a real Getenv — every genuinely gated package would go unchecked")
 	}
+}
+
+// TestTheCmdIterionMongoLegRunsEveryStoreProcedureTest keeps the
+// mongo-conformance job's cmd/iterion leg honest: that leg selects its
+// tests with -run, so a procedure test added outside the selection — or a
+// selection that matches nothing, which go test answers with "no tests to
+// run" and exit 0 — runs its Mongo leg nowhere. Every Test func of
+// cmd/iterion that calls podStoreSets( or reads the gate variable must
+// match the leg's -run.
+func TestTheCmdIterionMongoLegRunsEveryStoreProcedureTest(t *testing.T) {
+	root := "../../.."
+	wf, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "tests.yml"))
+	if err != nil {
+		t.Fatalf("read tests.yml: %v", err)
+	}
+	job, err := workflowJobBlock(string(wf), "mongo-conformance")
+	if err != nil {
+		t.Fatalf("locate mongo-conformance: %v", err)
+	}
+	selection, err := cmdLegSelection(job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests, err := storeProcedureTests(filepath.Join(root, "cmd", "iterion"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tests) == 0 {
+		t.Fatal("found no cmd/iterion test calling podStoreSets( or reading ITERION_TEST_MONGO_URI: the scan reads nothing")
+	}
+	var outside []string
+	for _, name := range tests {
+		if !selection.MatchString(name) {
+			outside = append(outside, name)
+		}
+	}
+	if len(outside) > 0 {
+		t.Fatalf("cmd/iterion tests with a Mongo leg the mongo-conformance job's -run %q does not select (their Mongo legs run nowhere): %v — add them to the -run of the ./cmd/iterion/... line in .github/workflows/tests.yml", selection, outside)
+	}
+}
+
+// cmdLegSelection is the -run regex of the job's go test line that names
+// ./cmd/iterion/..., its continuation lines joined.
+func cmdLegSelection(job string) (*regexp.Regexp, error) {
+	lines := strings.Split(job, "\n")
+	for i, ln := range lines {
+		if !strings.Contains(ln, "go test") || !strings.Contains(ln, "./cmd/iterion/...") {
+			continue
+		}
+		cmd := ln
+		for j := i; strings.HasSuffix(strings.TrimSpace(lines[j]), `\`) && j+1 < len(lines); j++ {
+			cmd += " " + lines[j+1]
+		}
+		m := regexp.MustCompile(`-run\s+'([^']*)'`).FindStringSubmatch(cmd)
+		if m == nil {
+			return nil, fmt.Errorf("the mongo-conformance job's ./cmd/iterion/... line selects no -run '…': %s — its shape changed; update this parser", cmd)
+		}
+		re, err := regexp.Compile(m[1])
+		if err != nil {
+			return nil, fmt.Errorf("the cmd/iterion leg's -run %q does not compile: %w", m[1], err)
+		}
+		return re, nil
+	}
+	return nil, fmt.Errorf("the mongo-conformance job has no go test line naming ./cmd/iterion/...")
+}
+
+// storeProcedureTests are the Test funcs of dir's test files whose body
+// calls podStoreSets( or reads the gate variable.
+func storeProcedureTests(dir string) ([]string, error) {
+	files, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
+	if err != nil {
+		return nil, err
+	}
+	fset := token.NewFileSet()
+	var names []string
+	for _, f := range files {
+		src, err := os.ReadFile(f)
+		if err != nil {
+			return nil, err
+		}
+		file, err := parser.ParseFile(fset, f, src, 0)
+		if err != nil {
+			return nil, err
+		}
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv != nil || fn.Body == nil || !strings.HasPrefix(fn.Name.Name, "Test") {
+				continue
+			}
+			body := src[fset.Position(fn.Body.Pos()).Offset:fset.Position(fn.Body.End()).Offset]
+			if strings.Contains(string(body), "podStoreSets(") || gateRead.Match(body) {
+				names = append(names, fn.Name.Name)
+			}
+		}
+	}
+	sort.Strings(names)
+	return names, nil
 }

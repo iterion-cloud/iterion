@@ -76,7 +76,7 @@ func TestConfirmPasswordReset_ReadFailureKeepsTheLink(t *testing.T) {
 func TestChangePasswordPending_ReadFailureChangesNothing(t *testing.T) {
 	ctx := context.Background()
 	svc := newTestService(t, SignupOpen)
-	hash, err := HashPassword("temporary-pw-1")
+	hash, err := hashForTest("temporary-pw-1")
 	if err != nil {
 		t.Fatal(err)
 	}
