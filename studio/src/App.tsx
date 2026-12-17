@@ -878,10 +878,13 @@ function AuthedApp() {
             </Route>
           )}
           {/* The dedicated card page every "open full page" link and
-              assistant action navigates to (cardRoutePath). */}
+              assistant action navigates to (cardRoutePath). The Switch
+              reuses one boundary instance across routes, so resetKey clears
+              a crash (an id segment holding %25 throws a URIError) as soon
+              as the location changes. */}
           {serverInfo?.native_tracker_enabled ? (
             <Route path="/pipelines/cards/:kind/:id">
-              <ErrorBoundary area="Pipeline card view">
+              <ErrorBoundary area="Pipeline card view" resetKey={location}>
                 <PipelineCardPage />
               </ErrorBoundary>
             </Route>

@@ -7,7 +7,8 @@
 // board and picks the card — and only the heavy details panel is stubbed.
 import { Suspense, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { navigate } from "wouter/use-browser-location";
 
 vi.mock("@/components/shared/AppShell", () => ({
   default: ({ children }: { children: ReactNode }) => <Suspense fallback={null}>{children}</Suspense>,
@@ -124,5 +125,44 @@ describe("the pipeline card route", () => {
     ).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Pipeline card" })).toBeTruthy();
     expect(screen.queryByText("Signed-in home")).toBeNull();
+  });
+
+  // A card link whose id segment holds %25 makes the page throw a URIError:
+  // the router decodes the path once and the page decodes the id again. The top-level Switch reuses one boundary
+  // instance for every route, so the crash must clear when the location
+  // changes instead of following the user to the next page.
+  describe("after a malformed card link crashed the page", () => {
+    beforeEach(() => {
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    async function crashOnMalformedLink() {
+      serve(true);
+      renderAt("/pipelines/cards/issue/%25");
+      expect(await screen.findByText("Pipeline card view crashed", undefined, { timeout: 5000 })).toBeTruthy();
+    }
+
+    it("opens the next card link", async () => {
+      await crashOnMalformedLink();
+      await act(async () => {
+        navigate(STUDIO_BASE + cardRoutePath(TARGET));
+      });
+      expect(
+        await screen.findByRole("heading", { name: "page of Ship the card route" }, { timeout: 5000 }),
+      ).toBeTruthy();
+      expect(screen.queryByText("Pipeline card view crashed")).toBeNull();
+    });
+
+    it("opens the board", async () => {
+      await crashOnMalformedLink();
+      await act(async () => {
+        navigate(STUDIO_BASE + "/pipelines");
+      });
+      expect(await screen.findByRole("heading", { name: "Pipeline board" }, { timeout: 5000 })).toBeTruthy();
+      expect(screen.queryByText(/crashed/)).toBeNull();
+    });
   });
 });
