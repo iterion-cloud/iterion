@@ -37,6 +37,7 @@ jobs:
               with:
                 cosign-release: v2.5.2
             - name: Check the installed version
+              id: cosign
               env:
                 WANT: ${{ inputs.version }}
               run: |
@@ -47,14 +48,27 @@ jobs:
               with:
                 name: sigstore-qualification-signed
                 path: q
-            - name: Verify the subject's signatures and the latest release
+            - name: Verify the subject's signatures
               env:
                 VERSION: ${{ inputs.version }}
-                GH_TOKEN: ${{ github.token }}
               run: |
                 set -euo pipefail
                 cells="$RUNNER_TEMP/cells.jsonl"
                 : > "$cells"
+                report() {
+                  {
+                    echo "## Sigstore qualification: ${VERSION}, the subject"
+                    echo
+                    echo "Signed under v3.1.5; legacy P-384 .sig/.pem written: exit $(cat q/legacy-p384.rc 2>/dev/null || echo unknown)."
+                    echo
+                    echo "| cell | exit | output (end) |"
+                    echo "|---|---|---|"
+                    if [ -s "$cells" ]; then
+                      jq -s -r '.[] | "| \(.cell) | \(.rc) | \(.out | gsub("\n"; " ") | gsub("\\|"; "\\|") | .[0:240]) |"' "$cells"
+                    fi
+                  } >> "$GITHUB_STEP_SUMMARY"
+                }
+                trap report EXIT
                 # cell NAME COMMAND...: runs COMMAND, records its exit code and the
                 # end of its output.
                 cell() {
@@ -77,37 +91,7 @@ jobs:
                 if [ "$(cat q/legacy-p384.rc)" = 0 ]; then
                   cell p384-legacy cosign verify-blob q/subject.txt --signature q/legacy-p384.sig --certificate q/legacy-p384.pem "${own[@]}"
                 fi
-                # The signatures releases already carry, verified by the release
-                # verifiers under this version: the CLI's .sig/.pem pair (P-256)
-                # and the server image's signature.
-                tag="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)"
-                printf '%s\n' "$tag" > "$RUNNER_TEMP/release-tag"
-                [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::the latest release is '${tag}', not a vX.Y.Z tag"; exit 1; }
-                mkdir rel
-                gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir rel --pattern iterion-linux-amd64 --pattern iterion-linux-amd64.sig --pattern iterion-linux-amd64.pem
-                cell "release-cli" bash scripts/ci/verify-release-cli.sh "$tag" rel iterion-linux-amd64
-                cell "release-image" bash scripts/ci/verify-release-image.sh "$tag" iterion
-            - name: Write the cells to the job summary
-              if: always()
-              env:
-                VERSION: ${{ inputs.version }}
-              run: |
-                set -euo pipefail
-                cells="$RUNNER_TEMP/cells.jsonl"
-                legacy="$(cat q/legacy-p384.rc 2>/dev/null || echo unknown)"
-                tag="$(cat "$RUNNER_TEMP/release-tag" 2>/dev/null || echo unknown)"
-                {
-                  echo "## Sigstore qualification: ${VERSION}"
-                  echo
-                  echo "Signed under v3.1.5; legacy P-384 .sig/.pem written: exit ${legacy}. Latest release: ${tag}."
-                  echo
-                  echo "| cell | exit | output (end) |"
-                  echo "|---|---|---|"
-                  if [ -s "$cells" ]; then
-                    jq -s -r '.[] | "| \(.cell) | \(.rc) | \(.out | gsub("\n"; " ") | gsub("\\|"; "\\|") | .[0:240]) |"' "$cells"
-                  fi
-                } >> "$GITHUB_STEP_SUMMARY"
-            - name: Hold v3.1.5 to its cells
+            - name: Hold v3.1.5 to the subject's cells
               if: inputs.version == 'v3.1.5'
               run: |
                 set -euo pipefail
@@ -115,8 +99,56 @@ jobs:
                 jq -s -e '
                   def cell($c): (map(select(.cell == $c)) | if length == 1 then .[0] else error("want one cell \($c), found \(length)") end);
                   cell("p384-bundle").rc == 0 and cell("p256-bundle").rc == 0
-                  and cell("release-cli").rc == 0 and cell("release-image").rc == 0
                   and cell("p384-bundle-release-identity").rc != 0
                   and (cell("p384-bundle-release-identity").out | test("none of the expected identities matched|no matching CertificateIdentity found"))
-                ' "$cells" > /dev/null || { echo "::error::v3.1.5 does not hold its cells:"; cat "$cells"; exit 1; }
-                echo "v3.1.5 verifies the P-384 and P-256 bundles, refuses a release identity, and verifies the latest release"
+                ' "$cells" > /dev/null || { echo "::error::v3.1.5 does not hold the subject's cells:"; cat "$cells"; exit 1; }
+                echo "v3.1.5 verifies the P-384 and P-256 bundles and refuses a release identity"
+            - name: Verify the latest release
+              id: release
+              if: ${{ !cancelled() && steps.cosign.outcome == 'success' }}
+              env:
+                VERSION: ${{ inputs.version }}
+                GH_TOKEN: ${{ github.token }}
+              run: |
+                set -euo pipefail
+                cells="$RUNNER_TEMP/release-cells.jsonl"
+                : > "$cells"
+                tag=unknown
+                report() {
+                  {
+                    echo "## Sigstore qualification: ${VERSION}, the latest release (${tag})"
+                    echo
+                    echo "| cell | exit | output (end) |"
+                    echo "|---|---|---|"
+                    if [ -s "$cells" ]; then
+                      jq -s -r '.[] | "| \(.cell) | \(.rc) | \(.out | gsub("\n"; " ") | gsub("\\|"; "\\|") | .[0:240]) |"' "$cells"
+                    fi
+                  } >> "$GITHUB_STEP_SUMMARY"
+                }
+                trap report EXIT
+                # cell NAME COMMAND...: runs COMMAND, records its exit code and the
+                # end of its output.
+                cell() {
+                  local name=$1 rc=0 out
+                  shift
+                  out="$("$@" 2>&1)" || rc=$?
+                  jq -cn --arg c "$name" --argjson rc "$rc" --arg out "$(tail -n 3 <<< "$out")" '{cell: $c, rc: $rc, out: $out}' >> "$cells"
+                  echo "${name}: exit ${rc}"
+                }
+                latest="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)"
+                tag="$latest"
+                [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::the latest release is '${tag}', not a vX.Y.Z tag"; exit 1; }
+                mkdir rel
+                gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir rel --pattern iterion-linux-amd64 --pattern iterion-linux-amd64.sig --pattern iterion-linux-amd64.pem
+                cell "release-cli" bash scripts/ci/verify-release-cli.sh "$tag" rel iterion-linux-amd64
+                cell "release-image" bash scripts/ci/verify-release-image.sh "$tag" iterion
+            - name: Hold v3.1.5 to the release cells
+              if: ${{ !cancelled() && inputs.version == 'v3.1.5' && steps.release.outcome == 'success' }}
+              run: |
+                set -euo pipefail
+                cells="$RUNNER_TEMP/release-cells.jsonl"
+                jq -s -e '
+                  def cell($c): (map(select(.cell == $c)) | if length == 1 then .[0] else error("want one cell \($c), found \(length)") end);
+                  cell("release-cli").rc == 0 and cell("release-image").rc == 0
+                ' "$cells" > /dev/null || { echo "::error::v3.1.5 does not verify the latest release:"; cat "$cells"; exit 1; }
+                echo "v3.1.5 verifies the latest release"

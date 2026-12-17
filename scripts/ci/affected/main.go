@@ -50,6 +50,14 @@
 // undeclared read; 2 on a usage, git or go error. `task -x ci:affected`
 // builds and runs the binary so the status reaches its caller (`go run`
 // folds every nonzero status into 1).
+//
+// A test that starts reading a file outside its own package declares the
+// read under its package's `reads:` in inputs.yaml, with its `why`. The guard
+// that refuses an undeclared read, TestEveryOutOfDirectoryReadIsDeclared,
+// lives in THIS package, which the package you touched does not run: run
+// `affected -scan` (exit 1, UNDECLARED lines first) before pushing such a test.
+// A read the scan cannot see (the lone climb above, a path a subprocess such
+// as git lists) is declared all the same: nothing refuses its omission.
 package main
 
 import (

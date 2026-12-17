@@ -1,19 +1,26 @@
 package ciguard
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"text/template/parse"
 	"unicode"
 
 	"golang.org/x/text/cases"
 	"gopkg.in/yaml.v3"
+
+	"github.com/iterion-cloud/iterion/internal/gittest"
 )
 
 const sigstoreVerifyWorkflow = "_sigstore-verify.yml"
@@ -48,10 +55,9 @@ var sigstoreReserved = regexp.MustCompile(`\b(?:COSIGN|SIGSTORE|TUF)_|GITHUB_ENV
 //     v3.1.5 and v2.5.2; the leg on workflow_call alone with `version` as
 //     its one input, contents read alone, the same runner and escape
 //     rules; no YAML value of either file naming sigstoreReserved; no other
-//     workflow, Taskfile task or script naming the qualification, by file
-//     or by display name, through one normalisation of names and text (a
-//     heuristic: an ANSI-C escape, a glob, a computed name or the numeric
-//     id escapes it).
+//     workflow, Taskfile task, script or package.json naming the
+//     qualification, by file or by display name (sigstoreOtherNamersFindings,
+//     a heuristic).
 //
 // Mutations seen red with testdata/release_pins regenerated, as a mechanical
 // regeneration would leave them: in the sign job, an image sign after `;`,
@@ -70,9 +76,15 @@ var sigstoreReserved = regexp.MustCompile(`\b(?:COSIGN|SIGSTORE|TUF)_|GITHUB_ENV
 // workflow dispatching the qualification by file, by display name, by
 // `ſigstore`, by `sigstore-"qualification".yml`, a continuation, `$'q'`,
 // `${{ 'qualification' }}` or an apostrophe in the display name, a Task
-// template, a package.json postinstall, a job of image.yml
-// calling the leg, another commit of an action under a plain, quoted,
-// next-line or flow-mapping `uses` key.
+// template, a Task action that renders nothing, a Task string escape
+// (`{{"qu\x61lification"}}`) inside a range, with, block or define body, a
+// `{{/*` … `*/}}` cloak in
+// a script, a workflow, a package.json or the Taskfile, a percent escape
+// split by quotes, a package.json postinstall, a tracked package.json in a
+// dot-directory, a tracked package.json whose path begins with a space
+// beside a clean decoy at the trimmed path, a job of image.yml calling the
+// leg, another commit of an action under a plain, quoted, next-line or
+// flow-mapping `uses` key.
 func TestTheSigstoreQualificationSignsOnlyItsSubject(t *testing.T) {
 	var findings []string
 	qualPath := filepath.Join(workflowDir, sigstoreQualification)
@@ -199,29 +211,170 @@ func sigstoreReservedFindings(t *testing.T, path string) []string {
 	return findings
 }
 
+// sigstoreTaskReadings: a Taskfile value as written, as Task's template
+// parser leaves it (comments gone, the whitespace a trim marker eats gone,
+// every other action kept), as its top-level text alone (every action
+// dropped, one that renders nothing included), as its literal text (each
+// template text and each string literal's decoded value, so
+// {{"qu\x61lification"}} reads as qualification), and the same two readings
+// (its own text alone, its literal text) of each associated template (the
+// body a {{define}} or {{block}} names), read on its own so two templates'
+// texts are never joined into a name. A value the parser refuses is read
+// as written.
+func sigstoreTaskReadings(s string) []string {
+	trees := map[string]*parse.Tree{}
+	tr := parse.New("taskfile")
+	tr.Mode = parse.SkipFuncCheck
+	if _, err := tr.Parse(s, "", "", trees); err != nil {
+		return []string{s}
+	}
+	readings := []string{s, tr.Root.String(), sigstoreTaskText(tr.Root), sigstoreTaskLiterals(tr.Root)}
+	for _, name := range slices.Sorted(maps.Keys(trees)) {
+		if t := trees[name]; t != tr && t.Root != nil {
+			readings = append(readings, sigstoreTaskText(t.Root), sigstoreTaskLiterals(t.Root))
+		}
+	}
+	return readings
+}
+
+// sigstoreTaskText is a tree's own text: the text nodes directly in its root
+// list, every action left out as one that renders nothing would be.
+func sigstoreTaskText(root *parse.ListNode) string {
+	if root == nil {
+		return ""
+	}
+	var b strings.Builder
+	for _, n := range root.Nodes {
+		if tn, ok := n.(*parse.TextNode); ok {
+			b.Write(tn.Text)
+		}
+	}
+	return b.String()
+}
+
+// sigstoreTaskLiterals renders a parse tree as its literal text: every
+// template text and every string literal's decoded value, in source order,
+// the rest left out. It descends into every node that carries a body or a
+// pipeline: an action, a command, a pipeline, a chain, a template call, and
+// the branches and lists of if, range and with.
+func sigstoreTaskLiterals(n parse.Node) string {
+	var b strings.Builder
+	var walk func(parse.Node)
+	walk = func(n parse.Node) {
+		switch x := n.(type) {
+		case *parse.ListNode:
+			if x == nil {
+				return
+			}
+			for _, c := range x.Nodes {
+				walk(c)
+			}
+		case *parse.TextNode:
+			if x != nil {
+				b.Write(x.Text)
+			}
+		case *parse.StringNode:
+			if x != nil {
+				b.WriteString(x.Text)
+			}
+		case *parse.ActionNode:
+			if x != nil {
+				walk(x.Pipe)
+			}
+		case *parse.PipeNode:
+			if x == nil {
+				return
+			}
+			for _, c := range x.Cmds {
+				walk(c)
+			}
+		case *parse.CommandNode:
+			if x == nil {
+				return
+			}
+			for _, a := range x.Args {
+				walk(a)
+			}
+		case *parse.IfNode:
+			if x != nil {
+				walk(x.Pipe)
+				walk(x.List)
+				walk(x.ElseList)
+			}
+		case *parse.RangeNode:
+			if x != nil {
+				walk(x.Pipe)
+				walk(x.List)
+				walk(x.ElseList)
+			}
+		case *parse.WithNode:
+			if x != nil {
+				walk(x.Pipe)
+				walk(x.List)
+				walk(x.ElseList)
+			}
+		case *parse.ChainNode:
+			if x != nil {
+				walk(x.Node)
+			}
+		case *parse.TemplateNode:
+			if x != nil {
+				walk(x.Pipe)
+			}
+		}
+	}
+	walk(n)
+	return b.String()
+}
+
+// sigstorePercent is a percent escape, which GitHub decodes in an API path
+// (a workflow's file name at /actions/workflows/<name>).
+var sigstorePercent = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
+
 // sigstoreOtherNamersFindings: another file a workflow runs that names the
 // qualification (by file or display name) or its leg: a workflow, the
-// Taskfile, a script under scripts/, ci/ or docs/scripts/, a package.json
-// (its scripts run on install). The names and the text are read through
-// one normalisation: case-folded as gh folds a display name
-// (strings.EqualFold: ſ is s), with whitespace, quotes, backslashes, `$`,
-// `{` and `}` dropped, so what bash, a GitHub expression or a Task template
-// joins back (`sigstore-"qualification"`, a continuation, `$'q'`,
-// `${{ 'qualification' }}`, `{{"qualification"}}`) reads as the name. A
-// workflow, the Taskfile or a package.json is read as decoded YAML or JSON
-// values (YAML comments aside), a script as text. This is a heuristic: an
-// ANSI-C escape, a glob, a name computed at run time or the workflow's
-// numeric id escapes it.
+// Taskfile, a script under scripts/, ci/ or docs/scripts/, a tracked
+// package.json (its scripts run on install) outside node_modules and vendor.
+// The names and the text are read through one normalisation: whitespace,
+// quotes, backslashes, backquotes, `$`, `(`, `)`, `{` and `}` dropped, then
+// percent escapes decoded (GitHub decodes an API path once), then the drop
+// again, and the rest case-folded (full folding, at least as broad as gh's
+// strings.EqualFold for a display name: ſ is s). What bash or a GitHub
+// expression joins back (`sigstore-"qualification"`, a continuation, `$'q'`,
+// `$()`, `${{ 'qualification' }}`, `%2"D"`) reads as the name. A workflow
+// is read as decoded YAML values (its comments aside); the Taskfile too,
+// each value also through sigstoreTaskReadings, as Task renders it
+// (`{{- "qualification"}}`, `{{/* */}}`, `{{$x := 1}}`); a package.json as
+// decoded JSON keys and strings; a script as text. Only the Taskfile is
+// read as a template: elsewhere `{{/*` is text, and what follows it runs.
+// This is a heuristic: an ANSI-C escape, a glob, a name split across a
+// template's control structure, computed at run time, or the workflow's
+// numeric id escapes it. The Taskfile readings do not execute the template
+// (#4494): a declaration or assignment renders no text yet its string
+// literal joins the literal reading and nothing joins the text-alone one,
+// so `sigstore-{{$x := "x"}}{{"qualification"}}.yml` reads as
+// `sigstore-xqualification.yml` there and `sigstore-.yml` in the text
+// reading, while Task renders sigstore-qualification.yml.
 func sigstoreOtherNamersFindings(t *testing.T) []string {
 	t.Helper()
 	fold := cases.Fold()
-	norm := func(s string) string {
-		return fold.String(strings.Map(func(r rune) rune {
-			if unicode.IsSpace(r) || strings.ContainsRune("'\"\\${}", r) {
+	drop := func(s string) string {
+		return strings.Map(func(r rune) rune {
+			if unicode.IsSpace(r) || strings.ContainsRune("'\"\\`$(){}", r) {
 				return -1
 			}
 			return r
-		}, s))
+		}, s)
+	}
+	norm := func(s string) string {
+		s = sigstorePercent.ReplaceAllStringFunc(drop(s), func(m string) string {
+			b, err := strconv.ParseUint(m[1:], 16, 8)
+			if err != nil {
+				return m
+			}
+			return string(rune(b))
+		})
+		return fold.String(drop(s))
 	}
 	display, _ := yamlValue(t, mustRead(t, filepath.Join(workflowDir, sigstoreQualification))).(map[string]any)["name"].(string)
 	if display == "" {
@@ -240,35 +393,55 @@ func sigstoreOtherNamersFindings(t *testing.T) []string {
 	if err != nil || len(paths) < 10 {
 		t.Fatalf("read %d workflows from %s (err %v): the guard would hold nothing", len(paths), workflowDir, err)
 	}
-	paths = append(paths, "../../Taskfile.yml")
-	for _, pattern := range []string{"../../package.json", "../../*/package.json", "../../*/*/package.json", "../../*/*/*/package.json", "../../*/*/*/*/package.json"} {
-		found, err := filepath.Glob(pattern)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, f := range found {
-			if !strings.Contains(f, "/node_modules/") && !strings.Contains(f, "/vendor/") {
-				paths = append(paths, f)
-			}
-		}
-	}
-	manifests := 0
+	const taskfile = "../../Taskfile.yml"
+	paths = append(paths, taskfile)
 	for _, path := range paths {
 		base := filepath.Base(path)
 		if base == sigstoreQualification || base == sigstoreVerifyWorkflow {
 			continue
 		}
-		if base == "package.json" {
-			manifests++
-		}
 		for _, s := range sigstoreScalars(t, mustRead(t, path)) {
+			readings := []string{s}
+			if path == taskfile {
+				readings = sigstoreTaskReadings(s)
+			}
+			if slices.ContainsFunc(readings, named) {
+				findings = append(findings, fmt.Sprintf("%s names the Sigstore qualification or its leg in %q: only an operator's dispatch runs it", path, firstLine(s)))
+			}
+		}
+	}
+	// Every tracked manifest, dot-directories included; a checkout nested
+	// in the tree (a worktree, a clone) is not part of it.
+	manifests := 0
+	// git's stdout as it is, NUL-terminated paths: a helper that trims would
+	// eat a leading space of a path, and the trimmed path is another file.
+	listed, err := gittest.Cmd("../..", "ls-files", "-z", "--", ":(glob)**/package.json").Output()
+	if err != nil {
+		t.Fatalf("git ls-files: %v", err)
+	}
+	for _, f := range strings.Split(string(listed), "\x00") {
+		if f == "" || slices.ContainsFunc(strings.Split(f, "/"), func(c string) bool { return c == "node_modules" || c == "vendor" }) {
+			continue
+		}
+		manifests++
+		path := filepath.Join("../..", f)
+		dec := json.NewDecoder(bytes.NewReader(bytes.TrimPrefix(mustRead(t, path), []byte("\xef\xbb\xbf"))))
+		dec.UseNumber()
+		var doc any
+		if err := dec.Decode(&doc); err != nil {
+			t.Fatalf("decode %s: %v", path, err)
+		}
+		if _, err := dec.Token(); err != io.EOF {
+			t.Fatalf("decode %s: data after the JSON document", path)
+		}
+		for _, s := range sigstoreJSONStrings(doc) {
 			if named(s) {
 				findings = append(findings, fmt.Sprintf("%s names the Sigstore qualification or its leg in %q: only an operator's dispatch runs it", path, firstLine(s)))
 			}
 		}
 	}
 	if manifests < 5 {
-		t.Fatalf("read %d package.json files: the guard would miss what an install runs", manifests)
+		t.Fatalf("read %d tracked package.json files: the guard would miss what an install runs", manifests)
 	}
 	for _, dir := range []string{"../../scripts", "../../ci", "../../docs/scripts"} {
 		files := 0
@@ -291,6 +464,29 @@ func sigstoreOtherNamersFindings(t *testing.T) []string {
 		}
 	}
 	return findings
+}
+
+// sigstoreJSONStrings lists every key and string value of a decoded JSON
+// document.
+func sigstoreJSONStrings(v any) []string {
+	switch x := v.(type) {
+	case string:
+		return []string{x}
+	case map[string]any:
+		var out []string
+		for _, k := range slices.Sorted(maps.Keys(x)) {
+			out = append(out, k)
+			out = append(out, sigstoreJSONStrings(x[k])...)
+		}
+		return out
+	case []any:
+		var out []string
+		for _, e := range x {
+			out = append(out, sigstoreJSONStrings(e)...)
+		}
+		return out
+	}
+	return nil
 }
 
 func firstLine(s string) string {
