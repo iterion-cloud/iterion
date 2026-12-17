@@ -1106,3 +1106,16 @@ func TestBoundSquashMessage_FitsItsBoundNoteIncluded(t *testing.T) {
 		t.Fatalf("a CRLF message keeps %q before its note (%d bytes)", kept[len(kept)-20:], len(crlf))
 	}
 }
+
+// A title line in a legacy encoding — bytes that start no UTF-8 rune — is
+// cut at the budget the note leaves, never walked back to nothing: the cut
+// steps back over at most one split rune (textclip.Clip).
+func TestBoundSquashMessage_KeepsAMalformedTitleUpToItsBudget(t *testing.T) {
+	msg := strings.Repeat("\xa0", 70000) + "\n\nbody\n"
+	got := boundSquashMessage(msg)
+	kept := strings.SplitN(got, "\n\n[message truncated", 2)[0]
+	budget := maxSquashMessageBytes - len(squashTruncationNote(len(msg)))
+	if len(got) > maxSquashMessageBytes || len(kept) < budget-utf8.UTFMax {
+		t.Fatalf("kept %d bytes of the title (budget %d), %d in all", len(kept), budget, len(got))
+	}
+}

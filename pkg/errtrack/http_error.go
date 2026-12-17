@@ -30,6 +30,27 @@ func (w *httpErrorWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter
 // Flush and Hijack retain the interfaces used by SSE and WebSocket handlers.
 func (w *httpErrorWriter) Flush() { _ = http.NewResponseController(w.ResponseWriter).Flush() }
 
+// FlushError is Flush with the error it met, which http.ResponseController
+// returns to a handler flushing under a write deadline. The flush goes
+// through the wrapped chain, whose bookkeeping (a tracing wrapper's
+// header state) it keeps; a wrapper there may drop the error (an
+// http.Flusher has none to return), so the error is then read from the
+// innermost writer that returns one: net/http's buffered writers keep a
+// failed write's error, and an empty buffer flushes again as a no-op.
+func (w *httpErrorWriter) FlushError() error {
+	w.Flush()
+	for inner := w.ResponseWriter; ; {
+		if f, ok := inner.(interface{ FlushError() error }); ok {
+			return f.FlushError()
+		}
+		u, ok := inner.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return nil
+		}
+		inner = u.Unwrap()
+	}
+}
+
 func (w *httpErrorWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return http.NewResponseController(w.ResponseWriter).Hijack()
 }

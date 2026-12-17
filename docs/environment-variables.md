@@ -469,7 +469,9 @@ listing: the share is the organization's, keyed on the organization of the
 run a request acts on, never on the team — teams are self-service, an
 organization is created by a super-admin, or one per sign-up under open
 signup, so several organizations (several sign-ups) still sum to the whole
-ceiling; a run whose team has no organization is keyed on its team. The
+ceiling; a run whose team has no organization (an operator migration's
+leftover — a tenant cannot create one) is keyed on the caller's own
+organization, or on the team when the caller has none. The
 ceiling is charged each request's whole weight (at most the ceiling itself);
 only the organization's ledger is held to its share, so a request heavier
 than the share — a lowered share, or raised bounds — is admitted only into
@@ -487,18 +489,22 @@ merge records is refused 409 (`merge_pending_over_bound`) by every conflict
 route before it lists, stages or asks a model anything: abort the merge and
 merge again — a pending message recorded over the bound before it existed
 gets the same 409. Once encoded, a response holds only
-its body, written a MiB at a time, each under the write deadline, and the
-request keeps its share until the kernel has sent the last byte — the send
-queue drained at the same rate: a client that reads at least a MiB per
-deadline receives it whole; one that stops reading holds its share no longer
-than that, and its connection is reset (HTTP/1 on TCP: SO_LINGER 0 while the
+its body, written a MiB at a time at a minimum rate judged over the whole
+response — the k-th MiB is due k write deadlines after the response began —
+and the request keeps its share until the kernel has sent the last byte, the
+send queue drained by the response's budget plus one deadline: a client that
+reads, on average from the start, at least a MiB per deadline receives it
+whole, its lead carrying over any pause shorter than two deadlines; one that
+stops reading holds its share at most two deadlines past the write it
+stalls, and its connection is reset (HTTP/1 on TCP: SO_LINGER 0 while the
 listing is written), so the unsent tail is dropped rather than kept in kernel
 socket memory, outside the ceiling and the memory limit, for as long as the
-client holds the connection. Behind an L7 proxy the stalled client is the
-proxy, whose own buffers and timeouts then decide how long a slow browser
-holds the proxy's memory; the server resets its side all the same. The
-drain is measured on Linux (SIOCOUTQ); elsewhere the write ends with its
-last flush. The resolver agent shows its model, in listing order, the files
+client holds the connection; a client that resets its connection frees the
+share at once. Behind an L7 proxy the stalled client is the proxy, whose own
+buffers and timeouts then decide how long a slow browser holds the proxy's
+memory; the server resets its side all the same. The drain is measured on
+Linux (SIOCOUTQ and the socket's TCP state); elsewhere the write ends with
+its last flush. The resolver agent shows its model, in listing order, the files
 whose prompt stays under its bound; a file past it is neither shown nor
 written with an answer, and its response names each file it left conflicted
 and why (`agent_skipped`). The ceiling, the share and the deadline are read
@@ -512,7 +518,7 @@ default, said once on stderr as an error no log level silences.
 | `ITERION_MERGE_CONFLICT_MAX_TOTAL_MB` | What one listing holds and serves, in MiB — its entries' JSON, their line references and per-path records — in path order: once the entries listed first have used it, the next files are refused. | `16` |
 | `ITERION_MERGE_CONFLICT_ADMISSION_MAX_MB` | The server's ceiling, in MiB, on what concurrent conflict listings may cost together; per replica — N replicas admit N × this. | an eighth of the Go memory limit (256 with none) |
 | `ITERION_MERGE_CONFLICT_ORG_SHARE_PERCENT` | The share of that ceiling, in percent, the requests on one organization's runs may hold together. | `50` |
-| `ITERION_MERGE_CONFLICT_WRITE_TIMEOUT` | The time a client has to read each MiB of a listing's response, written or queued in the kernel (a Go duration). | `15s` |
+| `ITERION_MERGE_CONFLICT_WRITE_TIMEOUT` | The time a client has to read each MiB of a listing's response, written or queued in the kernel, counted from the response's start (a Go duration); a client that stops reading is cut within two of them. | `15s` |
 | `ITERION_MERGE_CONFLICT_AGENT_PROMPT_MB` | The prompt, in MiB, the resolver agent sends its model; read per resolution like the listing's bounds. | `1` |
 | `ITERION_MERGE_CONFLICT_AGENT_TIMEOUT` | How long the resolver agent's model call may last, every attempt included (a Go duration); read per resolution, `0` removes it, a value that is no Go duration fails the resolution naming the variable. | `3m` |
 

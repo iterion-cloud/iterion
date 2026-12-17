@@ -2,10 +2,13 @@ package errtrack
 
 import (
 	"bytes"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	sentry "github.com/getsentry/sentry-go"
 	"github.com/iterion-cloud/iterion/pkg/log"
@@ -49,5 +52,47 @@ func TestHTTPErrorWriterKeepsStreamingAndUpgradeOperations(t *testing.T) {
 	}
 	if _, _, err := bound.(http.Hijacker).Hijack(); err != nil || !w.hijacked {
 		t.Fatalf("WebSocket upgrade lost: %v", err)
+	}
+}
+
+// A handler flushing under a past write deadline gets the failed flush's
+// error from http.ResponseController through the server's chain: the error
+// writer alone, and inside the tracing wrapper, whose Flush has no error to
+// return.
+func TestHTTPErrorWriterReturnsAFailedFlushsError(t *testing.T) {
+	for _, traced := range []bool{false, true} {
+		name := map[bool]string{false: "untraced", true: "traced"}[traced]
+		t.Run(name, func(t *testing.T) {
+			if traced {
+				enable(t, Config{TracesSampleRate: rate(1)})
+			}
+			got := make(chan error, 1)
+			handler := HTTPErrorMiddleware(nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				rc := http.NewResponseController(w)
+				if err := rc.SetWriteDeadline(time.Now().Add(-time.Second)); err != nil {
+					got <- err
+					return
+				}
+				_, _ = w.Write([]byte("held in the response buffer"))
+				got <- rc.Flush()
+			}))
+			if traced {
+				handler = HTTPMiddleware(HTTPOptions{})(handler)
+			}
+			srv := httptest.NewServer(handler)
+			defer srv.Close()
+			if resp, err := http.Get(srv.URL); err == nil {
+				_ = resp.Body.Close()
+			}
+			select {
+			case err := <-got:
+				var nerr net.Error
+				if !errors.As(err, &nerr) || !nerr.Timeout() {
+					t.Fatalf("rc.Flush() = %v, want the write deadline's timeout", err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the handler never flushed")
+			}
+		})
 	}
 }

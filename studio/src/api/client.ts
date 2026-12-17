@@ -580,10 +580,20 @@ export class SessionRenewalUnavailableError extends ApiError {
   }
 }
 
+// The server answers a 5xx with the public text "internal server error" and
+// a stable code. A coded refusal the user can act on (it clears on retry)
+// reads as its sentence instead, on every surface that calls the route.
+export const DSL_READ_ADMISSION_CODE = "dsl_read_admission";
+const CODED_REFUSALS: Record<string, string> = {
+  [DSL_READ_ADMISSION_CODE]:
+    "The server is reading other workflow sources at its memory bound — retry in a few seconds.",
+};
+
 // apiErrorFrom is the error every non-2xx response throws. Exported so a test
 // can hand a caller the exact shape production produces, prefix included.
 export function apiErrorFrom(status: number, detail: ExtractedErrorDetail): ApiError {
-  return new ApiError(status, `API error ${status}: ${detail.message}`, detail.errorCode, detail.message, detail.body);
+  const message = (detail.errorCode && CODED_REFUSALS[detail.errorCode]) || detail.message;
+  return new ApiError(status, `API error ${status}: ${message}`, detail.errorCode, message, detail.body);
 }
 
 // is404 reports whether a thrown value represents an HTTP 404. Prefers
