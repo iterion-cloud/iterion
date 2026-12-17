@@ -134,11 +134,6 @@ func KnownBotCategorySlugs() string {
 	return strings.Join(slugs, ", ")
 }
 
-// NormalizeBotCategory is the form normalization applied to a declared
-// category AND to a `--category` filter value — one function so both
-// always meet in the same form.
-func NormalizeBotCategory(c string) string { return normalizeBotCategory(c) }
-
 // NormalizeBotTagList is normalizeBotTagList exported for filter values;
 // its dedupe is harmless on filter input (a repeated --tag narrows the
 // same way).

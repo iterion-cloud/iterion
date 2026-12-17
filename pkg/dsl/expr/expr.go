@@ -88,9 +88,6 @@ func NewBudget(limit int) *Budget {
 // Spent is what the expressions parsed on b took of it.
 func (b *Budget) Spent() int { return b.spent }
 
-// Limit is b's count of records.
-func (b *Budget) Limit() int { return b.limit }
-
 // BudgetError is the refusal of an expression past the read budget: the
 // reading stopped at the token the count ran out on. Before is what the
 // readings before this one spent of the same budget — 0 on a budget of the

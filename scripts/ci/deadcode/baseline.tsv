@@ -2,16 +2,11 @@
 # Every line is a function the analyser reports today, outside allowlist.tsv.
 # The list only shrinks: delete the function, then its line (task deadcode:prune).
 # A new dead function is never added here.
-github.com/iterion-cloud/iterion/e2e	assertCommitsBeyond
 github.com/iterion-cloud/iterion/internal/clawfold	RewriteFile
-github.com/iterion-cloud/iterion/internal/modtypes	Module.Rel
-github.com/iterion-cloud/iterion/internal/testparallel	Campaign.Declares
 github.com/iterion-cloud/iterion/pkg/backend/cost	EstimateUSDWithKnown
 github.com/iterion-cloud/iterion/pkg/backend/credroute	Carries
 github.com/iterion-cloud/iterion/pkg/backend/model	SlashCommandMaxBytes
 github.com/iterion-cloud/iterion/pkg/backend/tool	HostCapabilitiesFrom
-github.com/iterion-cloud/iterion/pkg/benchmark/discovery	SortNodes
-github.com/iterion-cloud/iterion/pkg/bundle	NormalizeBotCategory
 github.com/iterion-cloud/iterion/pkg/claw/internal/api/providers/anthropic	MapModelID
 github.com/iterion-cloud/iterion/pkg/claw/internal/api/providers/bedrock	MapModelID
 github.com/iterion-cloud/iterion/pkg/claw/internal/api/providers/zai	MapModelID
@@ -60,22 +55,9 @@ github.com/iterion-cloud/iterion/pkg/claw/pkg/api/tools	ResolveSkillFrontmatter
 github.com/iterion-cloud/iterion/pkg/claw/pkg/api/tools	ResolveSkillPinned
 github.com/iterion-cloud/iterion/pkg/claw/pkg/api/tools	ScopedTodosPath
 github.com/iterion-cloud/iterion/pkg/claw/pkg/runtime	PromptSectionNames
-github.com/iterion-cloud/iterion/pkg/dispatcher/native	IssueHasAllLabels
-github.com/iterion-cloud/iterion/pkg/dispatcher/native	OpenBlockerCount
-github.com/iterion-cloud/iterion/pkg/dispatcher/native	ResolveBlockers
-github.com/iterion-cloud/iterion/pkg/dsl/expr	Budget.Limit
 github.com/iterion-cloud/iterion/pkg/dsl/ir	DeliverableIsWorkspacePath
-github.com/iterion-cloud/iterion/pkg/dsl/parser	Budget.Spent
-github.com/iterion-cloud/iterion/pkg/dsl/unit	FragmentOf
-github.com/iterion-cloud/iterion/pkg/dsl/unit	Salvaged.RelError
-github.com/iterion-cloud/iterion/pkg/runtime	BuildSquashMessage
-github.com/iterion-cloud/iterion/pkg/runtime	WithArtifactContractsPrevalidated
 github.com/iterion-cloud/iterion/pkg/runview	WithExecutionContextPolicy
 github.com/iterion-cloud/iterion/pkg/runview	WithoutWorkspaceTracking
-github.com/iterion-cloud/iterion/pkg/scripthost	LandlockABI
 github.com/iterion-cloud/iterion/pkg/server/cloudpublisher	OrgCredentialAudienceOf
 github.com/iterion-cloud/iterion/pkg/store	DrainPendingMessages
 github.com/iterion-cloud/iterion/pkg/store	RetireAsyncInteractions
-github.com/iterion-cloud/iterion/pkg/trigger	WithBoardRepo
-github.com/iterion-cloud/iterion/pkg/trigger	WithBoardTenant
-github.com/iterion-cloud/iterion/pkg/usagecap	WithSettingsTTL

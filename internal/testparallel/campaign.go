@@ -115,9 +115,6 @@ func (c *Campaign) Files() []string { return c.files }
 // Tests returns the top-level tests a file declares, in source order.
 func (c *Campaign) Tests(file string) []*ast.FuncDecl { return c.tests[file] }
 
-// Declares returns the functions a file declares, in source order.
-func (c *Campaign) Declares(file string) []string { return c.declares[file] }
-
 // FileOf names the file declaring fn, or "" when the package's test files
 // declare no such function (a production function, or one from another
 // package).

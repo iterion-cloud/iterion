@@ -31,8 +31,6 @@ type BoardSource struct {
 	store     *native.Store
 	bus       Publisher
 	logger    *iterlog.Logger
-	tenantID  string
-	repo      string
 	boardName string
 
 	events       chan native.Event
@@ -44,13 +42,6 @@ type BoardSource struct {
 
 // BoardSourceOption configures a BoardSource.
 type BoardSourceOption func(*BoardSource)
-
-// WithBoardTenant stamps a tenant id onto emitted events (cloud mode).
-func WithBoardTenant(id string) BoardSourceOption { return func(b *BoardSource) { b.tenantID = id } }
-
-// WithBoardRepo stamps a repo slug onto emitted events so repo-scoped
-// subscriptions match.
-func WithBoardRepo(repo string) BoardSourceOption { return func(b *BoardSource) { b.repo = repo } }
 
 // WithBoardName records the board's name (informational, carried in payload).
 func WithBoardName(name string) BoardSourceOption {
@@ -150,8 +141,10 @@ func (b *BoardSource) worker() {
 // no cursor to protect, so a transient read error degrades to a skip like a
 // deletion (the dispatcher poll is this path's net) — the distinction only
 // buys something where an advanced cursor would make the loss permanent.
+// The local tail stamps no tenant and no source-wide repo: a card that links
+// a forge issue still carries that issue's repo slug.
 func (b *BoardSource) normalize(evt native.Event) (Event, bool) {
-	ev, ok, err := NormalizeBoardEvent(b.store.Get, evt, b.tenantID, b.repo, b.boardName)
+	ev, ok, err := NormalizeBoardEvent(b.store.Get, evt, "", "", b.boardName)
 	if err != nil {
 		b.logger.Warn("trigger: normalize board event for issue %s: %v", evt.IssueID, err)
 		return Event{}, false

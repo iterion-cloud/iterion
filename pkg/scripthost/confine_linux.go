@@ -243,15 +243,6 @@ func setCPUBound(secs uint64) (uint64, error) {
 // the run.
 var errLandlockAbsent = errors.New("scripthost: kernel offers no landlock")
 
-// LandlockABI reports the kernel's Landlock ABI version, or 0 where Landlock
-// is absent OR refused. It is the REPORTING form, for a bench that needs to
-// record what it proved; the enforcing path uses [landlockABI], which keeps
-// those two apart.
-func LandlockABI() int {
-	abi, _ := landlockABI()
-	return abi
-}
-
 // landlockABI probes the ABI and tells absence from refusal.
 //
 // Only ENOSYS (no such syscall) and EOPNOTSUPP (Landlock compiled in but

@@ -315,9 +315,6 @@ func (s *Salvaged) HasErrors() bool { return s.u.HasErrors() }
 // that crosses to a client (Unit.RelDiagnostics).
 func (s *Salvaged) RelDiagnostics() { s.u.RelDiagnostics() }
 
-// RelError cuts the unit's root from an error's text (Unit.RelError).
-func (s *Salvaged) RelError(err error) error { return s.u.RelError(err) }
-
 // Main, Root, Digest and Unread are the load's (Unit's fields of the same
 // names): the main's Rel, the root on disk, the revision — a short load's
 // is another than any whole load's — and the fragments named but not read.
@@ -522,19 +519,6 @@ func lineHeadOf(src string) string {
 		end += next + 1
 	}
 	return src[:end]
-}
-
-// FragmentOf reports whether the file at path, whose text is text, is a
-// fragment of a bot: a file that declares no workflow below a directory
-// named lib/. It returns the root of that bot — the parent of the nearest
-// lib/ ancestor, where the bot's mains live — and the file's slash path
-// from it. A text the reader refuses whole is no fragment it can tell.
-func FragmentOf(path string, text []byte) (root, rel string, ok bool) {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return "", "", false
-	}
-	return fragmentAlone(abs, text, nil)
 }
 
 func loadDir(mainPath, mainName string, staged map[string][]byte, mainAST *ast.File, mainSpent int, heads bool) *Unit {

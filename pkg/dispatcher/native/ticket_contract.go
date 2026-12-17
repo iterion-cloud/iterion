@@ -102,26 +102,6 @@ func RequireBlockerLabels(args map[string]string) []string {
 	return out
 }
 
-// IssueHasAllLabels reports whether iss carries every required label.
-func IssueHasAllLabels(iss *Issue, labels []string) bool {
-	if len(labels) == 0 {
-		return true
-	}
-	if iss == nil {
-		return false
-	}
-	have := make(map[string]struct{}, len(iss.Labels))
-	for _, l := range iss.Labels {
-		have[l] = struct{}{}
-	}
-	for _, want := range labels {
-		if _, ok := have[want]; !ok {
-			return false
-		}
-	}
-	return true
-}
-
 // FindByBotInputPath returns the first issue matching bot + bot_args.input_path.
 // Used by pipeline-board upsert. Match is exact on both strings.
 func FindByBotInputPath(store BoardStore, bot, inputPath string) (*Issue, error) {
