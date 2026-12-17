@@ -833,6 +833,7 @@ var unsafeFiles = map[string]string{
 	"pkg/scripthost/confine_linux.go":                 "the landlock_ruleset_attr handed to landlock_create_ruleset(2), which takes a struct pointer and its size",
 	"pkg/scripthost/socketdeny_linux.go":              "the sock_fprog handed to seccomp(2) to install the child's socket-denial filter",
 	"scripts/ci/inpodbench/main.go":                   "the io_uring_params buffer handed to io_uring_setup(2), the escape probe's attempt to get a ring",
+	"pkg/runtime/conflict.go":                         "a string view of the conflict listing's reusable read buffer for the cost pass, which returns counts only and keeps no string of it (TestConflictEntryCost_AllocatesNothingPerLine), and unsafe.Sizeof of the records a listing holds",
 }
 
 // reflectPointerFiles are the production files that turn a reflect.Value
