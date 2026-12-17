@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"fmt"
 	"go/ast"
+	"go/token"
 	"go/types"
 	"os"
 	"reflect"
@@ -26,14 +27,19 @@ import (
 // value-path packages to a census built from the tree:
 //
 //   - TestValuePathDecodesAreOnTheCensus: each (file, function) that calls
-//     json.Unmarshal or (*json.Decoder).Decode into a binary64 sink, and its
-//     count, is on testdata/value-path-decodes.tsv with a tagged reason, and
-//     each line of the census still names such a site, both ways;
+//     json.Unmarshal or (*json.Decoder).Decode into a binary64 sink, or
+//     (*json.Decoder).Token, and its count, is on
+//     testdata/value-path-decodes.tsv with a tagged reason, and each line of
+//     the census still names such a site, both ways; a line tagged `lexeme`
+//     holds only decodes through a decoder variable a UseNumber call reaches
+//     first;
 //   - TestValuePathDecodeDetectorSeesEverySink: the detector answers on the
 //     types the checker resolved — an alias, a named map, a generic target, a
-//     decoder whatever its name — and on no typed target;
+//     decoder whatever its name, a decoder held as an interface or a type
+//     parameter — and on no typed target;
 //   - TestValuePathDecodeCensusRefusesAPlantedDecode: a decode planted in a
-//     value-path function is off the census and refused.
+//     value-path function is off the census and refused, and a decode under
+//     a `lexeme` line that no UseNumber reaches is refused.
 //
 // A binary64 sink is a target whose type, behind its pointers, is an
 // interface (`any`), a type parameter, a map, slice or array whose elements
@@ -45,7 +51,12 @@ import (
 // with its own UnmarshalJSON decodes itself and is no sink; its body is
 // judged where it calls the decoder. A decoder taken as a value
 // (`decode := json.Unmarshal`, a method value `dec.Decode`, an argument) is
-// a site whatever it decodes into: the guard cannot see its target.
+// a site whatever it decodes into: the guard cannot see its target. A
+// token read ((*json.Decoder).Token) is a site: its token is untyped. A
+// decoder held as an interface or a type parameter decodes through the
+// interface's method: a call of an interface method `Decode` taking an
+// interface into a binary64 sink, or `Token` answering an interface, is a
+// site whatever stands behind it.
 //
 // A decode outside the swept packages is out of the guard's reach, and the
 // path that reaches it is held where it enters them. The MCP client
@@ -78,7 +89,7 @@ var valuePathPackages = []string{
 // the reason ("config: ...").
 var valuePathDecodeTags = map[string]string{
 	"legacy":     "the legacy arm of a reading the run's value contract selects: byte for byte the reading a legacy run has always had",
-	"lexeme":     "a decoder that keeps every number as its lexeme (UseNumber): no binary64 on the way",
+	"lexeme":     "a decoder that keeps every number as its lexeme (UseNumber, checked: a UseNumber call on the decoder variable comes first, no assignment between): no binary64 on the way",
 	"config":     "an operator or workspace configuration document, never a run value: settings hooks, a schema, a persisted envelope's own fields",
 	"error":      "a provider's error body or frame, read for its message",
 	"decision":   "a tool's input read to decide on the call (permission, hook, routing, a hint for a log line) while the call runs on the raw bytes",
@@ -116,8 +127,20 @@ func jsonDecodeIdent(call *ast.CallExpr) *ast.Ident {
 	return nil
 }
 
-// jsonDecodeName is the decoder id refers to — encoding/json.Unmarshal or
-// (*encoding/json.Decoder).Decode — or "".
+// The decoders jsonDecodeName names.
+const (
+	jsonUnmarshal    = "encoding/json.Unmarshal"
+	jsonDecoderDec   = "(*encoding/json.Decoder).Decode"
+	jsonDecoderToken = "(*encoding/json.Decoder).Token"
+	// An interface method a *json.Decoder may stand behind: Decode taking an
+	// interface, Token answering one.
+	interfaceDecode = "interface Decode"
+	interfaceToken  = "interface Token"
+)
+
+// jsonDecodeName is the decoder id refers to — encoding/json.Unmarshal,
+// (*encoding/json.Decoder).Decode or .Token, or an interface method a
+// *json.Decoder may stand behind (interfaceDecode, interfaceToken) — or "".
 func jsonDecodeName(info *types.Info, id *ast.Ident) string {
 	if id == nil {
 		return ""
@@ -127,8 +150,19 @@ func jsonDecodeName(info *types.Info, id *ast.Ident) string {
 		return ""
 	}
 	switch name := fn.Origin().FullName(); name {
-	case "encoding/json.Unmarshal", "(*encoding/json.Decoder).Decode":
+	case jsonUnmarshal, jsonDecoderDec, jsonDecoderToken:
 		return name
+	}
+	sig, ok := fn.Type().(*types.Signature)
+	if !ok || sig.Recv() == nil || !types.IsInterface(sig.Recv().Type()) {
+		return ""
+	}
+	params, results := sig.Params(), sig.Results()
+	switch {
+	case fn.Name() == "Decode" && params.Len() == 1 && types.IsInterface(params.At(0).Type()):
+		return interfaceDecode
+	case fn.Name() == "Token" && params.Len() == 0 && results.Len() == 2 && types.IsInterface(results.At(0).Type()):
+		return interfaceToken
 	}
 	return ""
 }
@@ -138,20 +172,30 @@ func jsonDecodeFunc(info *types.Info, id *ast.Ident) bool {
 	return jsonDecodeName(info, id) != ""
 }
 
-// jsonDecodeTarget reports which argument of call is its decode target: the
-// second of encoding/json.Unmarshal, the first of (*json.Decoder).Decode.
-func jsonDecodeTarget(info *types.Info, call *ast.CallExpr) (ast.Expr, bool) {
-	switch jsonDecodeName(info, jsonDecodeIdent(call)) {
-	case "encoding/json.Unmarshal":
-		if len(call.Args) == 2 {
-			return call.Args[1], true
+// jsonDecodeSink reports whether call, a call of the decoder name, decodes
+// into a binary64 sink: a token read always does; a decode when its target —
+// the second argument of encoding/json.Unmarshal, the first of a Decode — is
+// one. known is false where the call has no target the guard can read.
+func jsonDecodeSink(info *types.Info, call *ast.CallExpr, name string) (sink, known bool) {
+	var target ast.Expr
+	switch name {
+	case jsonDecoderToken, interfaceToken:
+		return true, true
+	case jsonUnmarshal:
+		if len(call.Args) != 2 {
+			return false, false
 		}
-	case "(*encoding/json.Decoder).Decode":
-		if len(call.Args) == 1 {
-			return call.Args[0], true
+		target = call.Args[1]
+	case jsonDecoderDec, interfaceDecode:
+		if len(call.Args) != 1 {
+			return false, false
 		}
+		target = call.Args[0]
+	default:
+		return false, false
 	}
-	return nil, false
+	tv, ok := info.Types[target]
+	return ok && binary64Sink(tv.Type), true
 }
 
 // binary64Sink reports whether a decode target of type t is a binary64 sink.
@@ -263,24 +307,33 @@ func decodesItself(t types.Type) bool {
 
 // valuePathDecodes returns the binary64-sink decodes of p's files by
 // (file, function), the function as the bare-read census writes it
-// (funcDeclName). A function literal counts toward the declaration that
-// holds it; a package-level initializer toward "<package>".
-func valuePathDecodes(p *modtypes.Package) map[valuePathDecodeSite]int {
-	out := map[valuePathDecodeSite]int{}
+// (funcDeclName), and, of them, those that go through a decoder that keeps
+// every number as its lexeme (lexemeDecode). A function literal counts
+// toward the declaration that holds it; a package-level initializer toward
+// "<package>".
+func valuePathDecodes(p *modtypes.Package) (sites, lexemes map[valuePathDecodeSite]int) {
+	sites, lexemes = map[valuePathDecodeSite]int{}, map[valuePathDecodeSite]int{}
 	for i, f := range p.Files {
 		rel := p.FileRels[i]
 		inspect := func(fn string, n ast.Node) {
+			site := valuePathDecodeSite{rel, fn}
+			numbers := useNumberReach(p.Info, n)
 			called := map[*ast.Ident]bool{}
 			ast.Inspect(n, func(n ast.Node) bool {
 				switch n := n.(type) {
 				case *ast.CallExpr:
-					target, ok := jsonDecodeTarget(p.Info, n)
-					if !ok {
+					id := jsonDecodeIdent(n)
+					name := jsonDecodeName(p.Info, id)
+					sink, known := jsonDecodeSink(p.Info, n, name)
+					if !known {
 						return true
 					}
-					called[jsonDecodeIdent(n)] = true
-					if tv, ok := p.Info.Types[target]; ok && binary64Sink(tv.Type) {
-						out[valuePathDecodeSite{rel, fn}]++
+					called[id] = true
+					if sink {
+						sites[site]++
+						if numbers.lexemeDecode(p.Info, n, name) {
+							lexemes[site]++
+						}
 					}
 				case *ast.Ident:
 					// A decoder taken as a value (`decode := json.Unmarshal`,
@@ -288,7 +341,7 @@ func valuePathDecodes(p *modtypes.Package) map[valuePathDecodeSite]int {
 					// the guard cannot see its target: the reference itself is
 					// the site.
 					if !called[n] && jsonDecodeFunc(p.Info, n) {
-						out[valuePathDecodeSite{rel, fn}]++
+						sites[site]++
 					}
 				}
 				return true
@@ -302,7 +355,95 @@ func valuePathDecodes(p *modtypes.Package) map[valuePathDecodeSite]int {
 			inspect("<package>", d)
 		}
 	}
-	return out
+	return sites, lexemes
+}
+
+// useNumberSites are, for each variable of one function, the positions of
+// the UseNumber calls on it and of the assignments to it.
+type useNumberSites struct {
+	useNumber, assigned map[types.Object][]token.Pos
+}
+
+// useNumberReach collects the UseNumber calls and assignments of n's
+// variables.
+func useNumberReach(info *types.Info, n ast.Node) useNumberSites {
+	u := useNumberSites{useNumber: map[types.Object][]token.Pos{}, assigned: map[types.Object][]token.Pos{}}
+	assign := func(id *ast.Ident) {
+		if obj := info.ObjectOf(id); obj != nil {
+			u.assigned[obj] = append(u.assigned[obj], id.Pos())
+		}
+	}
+	ast.Inspect(n, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.CallExpr:
+			id := jsonDecodeIdent(n)
+			if fn, ok := info.Uses[id].(*types.Func); !ok || fn.FullName() != "(*encoding/json.Decoder).UseNumber" {
+				return true
+			}
+			if obj := decoderVariable(info, n); obj != nil {
+				u.useNumber[obj] = append(u.useNumber[obj], n.Pos())
+			}
+		case *ast.AssignStmt:
+			for _, lhs := range n.Lhs {
+				if id, ok := ast.Unparen(lhs).(*ast.Ident); ok {
+					assign(id)
+				}
+			}
+		case *ast.ValueSpec:
+			for _, id := range n.Names {
+				assign(id)
+			}
+		}
+		return true
+	})
+	return u
+}
+
+// decoderVariable is the variable a method call is made on (`dec.M()`), or
+// nil for any other receiver.
+func decoderVariable(info *types.Info, call *ast.CallExpr) types.Object {
+	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok {
+		return nil
+	}
+	id, ok := ast.Unparen(sel.X).(*ast.Ident)
+	if !ok {
+		return nil
+	}
+	if v, ok := info.Uses[id].(*types.Var); ok {
+		return v
+	}
+	return nil
+}
+
+// lexemeDecode reports whether call, a decode of the decoder name, goes
+// through a *json.Decoder variable a UseNumber call on it reaches first: an
+// earlier UseNumber with no assignment to the variable between them. A
+// decoder held otherwise (an interface, a field, a chain) is no lexeme
+// decode: the guard cannot see its UseNumber.
+func (u useNumberSites) lexemeDecode(info *types.Info, call *ast.CallExpr, name string) bool {
+	if name != jsonDecoderDec && name != jsonDecoderToken {
+		return false
+	}
+	obj := decoderVariable(info, call)
+	if obj == nil {
+		return false
+	}
+	for _, use := range u.useNumber[obj] {
+		if use >= call.Pos() {
+			continue
+		}
+		reassigned := false
+		for _, at := range u.assigned[obj] {
+			if at > use && at < call.Pos() {
+				reassigned = true
+			}
+		}
+		if !reassigned {
+			return true
+		}
+	}
+	return false
 }
 
 // parseValuePathDecodeCensus parses the census: comment lines open with #,
@@ -348,11 +489,15 @@ func sortedTags() []string {
 	return tags
 }
 
-// valuePathCensusProblems compares the sites of the tree with the census.
-func valuePathCensusProblems(sites map[valuePathDecodeSite]int, census map[valuePathDecodeSite]valuePathDecodeEntry) []string {
+// valuePathCensusProblems compares the sites of the tree, and their lexeme
+// decodes, with the census.
+func valuePathCensusProblems(sites, lexemes map[valuePathDecodeSite]int, census map[valuePathDecodeSite]valuePathDecodeEntry) []string {
 	var problems []string
 	for site, n := range sites {
 		entry, listed := census[site]
+		if listed && strings.HasPrefix(entry.reason, "lexeme: ") && lexemes[site] < n {
+			problems = append(problems, fmt.Sprintf("%s:%d: %s %s is listed as lexeme, but %d of its %d decode(s) go through no decoder variable a UseNumber call reaches first: restore UseNumber, or read the value through the run's value contract (ADR-181 D8)", valuePathDecodeCensusFile, entry.line, site.file, site.function, n-lexemes[site], n))
+		}
 		switch {
 		case !listed:
 			problems = append(problems, fmt.Sprintf("%s %s decodes %d JSON value(s) into a binary64 sink and is not on the census: read a run's value through its value contract (delegate.ValueContract, ADR-181 D8); a decode that is no value path is listed with its reason in %s:\n\t%s\t%d\t<tag>: <reason>", site.file, site.function, n, valuePathDecodeCensusFile, site, n))
@@ -371,23 +516,33 @@ func valuePathCensusProblems(sites map[valuePathDecodeSite]int, census map[value
 	return problems
 }
 
-func loadValuePathSites(t *testing.T) (*modtypes.Module, map[valuePathDecodeSite]int) {
+func loadValuePathSites(t *testing.T) (m *modtypes.Module, sites, lexemes map[valuePathDecodeSite]int) {
 	t.Helper()
 	m, err := modtypes.Load(sweepwalk.ModuleRoot(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	sites := map[valuePathDecodeSite]int{}
+	sites, lexemes = map[valuePathDecodeSite]int{}, map[valuePathDecodeSite]int{}
 	for _, path := range valuePathPackages {
 		p := m.Package(path)
 		if p == nil || len(p.Files) == 0 {
 			t.Fatalf("the module has no package %s to sweep: a sweep that reads nothing passes over anything", path)
 		}
-		for site, n := range valuePathDecodes(p) {
-			sites[site] += n
-		}
+		addValuePathDecodes(p, sites, lexemes)
 	}
-	return m, sites
+	return m, sites, lexemes
+}
+
+// addValuePathDecodes adds p's decodes (valuePathDecodes) to sites and
+// lexemes.
+func addValuePathDecodes(p *modtypes.Package, sites, lexemes map[valuePathDecodeSite]int) {
+	pSites, pLexemes := valuePathDecodes(p)
+	for site, n := range pSites {
+		sites[site] += n
+	}
+	for site, n := range pLexemes {
+		lexemes[site] += n
+	}
 }
 
 func TestValuePathDecodesAreOnTheCensus(t *testing.T) {
@@ -399,13 +554,13 @@ func TestValuePathDecodesAreOnTheCensus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, sites := loadValuePathSites(t)
+	_, sites, lexemes := loadValuePathSites(t)
 	// The legacy arm of the contract's own reading is a site of the sweep:
 	// a sweep that does not see it sees nothing.
 	if sites[valuePathDecodeSite{"pkg/backend/delegate/value_contract.go", "ValueContract.DecodeObject"}] == 0 {
 		t.Fatal("the sweep does not see the legacy arm of delegate.ValueContract.DecodeObject: a sweep that sees nothing passes over anything")
 	}
-	for _, p := range valuePathCensusProblems(sites, census) {
+	for _, p := range valuePathCensusProblems(sites, lexemes, census) {
 		t.Error(p)
 	}
 }
@@ -439,6 +594,11 @@ type shadowed struct {
 	Output json.RawMessage
 }
 
+type decoder interface{ Decode(any) error }
+type tokens interface {
+	Token() (json.Token, error)
+}
+
 func (s *self) UnmarshalJSON(b []byte) error { return nil }
 
 func intoAny(b []byte)        { var v any; _ = json.Unmarshal(b, &v) }
@@ -457,6 +617,39 @@ func viaDecoder(b []byte) {
 	_ = dec.Decode(&v)
 }
 func inLiteral(b []byte) { f := func() { var v any; _ = json.Unmarshal(b, &v) }; f() }
+func viaInterface(b []byte) {
+	var d decoder = json.NewDecoder(bytes.NewReader(b))
+	var v map[string]any
+	_ = d.Decode(&v)
+}
+func viaConstraint[D interface{ Decode(any) error }](d D) { var v any; _ = d.Decode(&v) }
+func viaTokens(b []byte) {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	for {
+		if _, err := dec.Token(); err != nil {
+			return
+		}
+	}
+}
+func viaTokenInterface(t tokens) { _, _ = t.Token() }
+func lexemeTokens(b []byte) {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	_, _ = dec.Token()
+}
+func lateUseNumber(b []byte) {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	var v any
+	_ = dec.Decode(&v)
+	dec.UseNumber()
+}
+func reassigned(b []byte) {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	dec = json.NewDecoder(bytes.NewReader(b))
+	var v any
+	_ = dec.Decode(&v)
+}
 
 func intoWrapped(b []byte)   { var v wrapped; _ = json.Unmarshal(b, &v) }
 func intoAnonymous(b []byte) { var v struct{ V any }; _ = json.Unmarshal(b, &v) }
@@ -479,14 +672,16 @@ func intoSlice(b []byte)    { var v []string; _ = json.Unmarshal(b, &v) }
 func intoSkipped(b []byte)  { var v struct{ V any "json:\"-\"" }; _ = json.Unmarshal(b, &v) }
 func intoHidden(b []byte)   { var v struct{ v any }; _ = json.Unmarshal(b, &v) }
 func intoShadowed(b []byte) { var v shadowed; _ = json.Unmarshal(b, &v) }
+func intoTypedInterface(d decoder) { var v typed; _ = d.Decode(&v) }
 `
 	p, err := m.CheckSource("review/probe", "probe.go", src)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := valuePathDecodes(p)
+	got, lexemes := valuePathDecodes(p)
 	want := []string{"intoAny", "intoInterface", "intoMap", "intoAlias", "intoNamed", "intoList", "intoNested", "intoPointer", "intoGeneric", "viaDecoder", "inLiteral",
-		"intoWrapped", "intoAnonymous", "intoStructs", "intoPromoted", "intoFieldPtr", "<package>", "viaFuncValue", "viaMethodValue"}
+		"intoWrapped", "intoAnonymous", "intoStructs", "intoPromoted", "intoFieldPtr", "<package>", "viaFuncValue", "viaMethodValue",
+		"viaInterface", "viaConstraint", "viaTokens", "viaTokenInterface", "lexemeTokens", "lateUseNumber", "reassigned"}
 	for _, fn := range want {
 		if got[valuePathDecodeSite{"probe.go", fn}] != 1 {
 			t.Errorf("the detector misses the decode of %s: %v", fn, got)
@@ -494,6 +689,13 @@ func intoShadowed(b []byte) { var v shadowed; _ = json.Unmarshal(b, &v) }
 	}
 	if len(got) != len(want) {
 		t.Errorf("the detector found %d sites, want %d: %v", len(got), len(want), got)
+	}
+	// A lexeme decode goes through a decoder variable a UseNumber call
+	// reaches first; a UseNumber after the decode, or one an assignment
+	// voids, keeps no number its lexeme.
+	wantLexemes := map[valuePathDecodeSite]int{{"probe.go", "viaDecoder"}: 1, {"probe.go", "lexemeTokens"}: 1}
+	if !reflect.DeepEqual(lexemes, wantLexemes) {
+		t.Errorf("the lexeme decodes are %v, want %v", lexemes, wantLexemes)
 	}
 }
 
@@ -508,27 +710,64 @@ func TestValuePathDecodeCensusRefusesAPlantedDecode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m, sites := loadValuePathSites(t)
+	m, sites, lexemes := loadValuePathSites(t)
 	planted := `package model
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strings"
+)
 
 func readToolNodeOutputPlanted(stdout string) map[string]any {
 	var output map[string]any
 	_ = json.Unmarshal([]byte(stdout), &output)
 	return output
 }
+
+func lexemePlanted(text string) (v any) {
+	dec := json.NewDecoder(strings.NewReader(text))
+	dec.UseNumber()
+	_ = dec.Decode(&v)
+	return v
+}
+
+func lexemeDroppedPlanted(text string) (v any) {
+	dec := json.NewDecoder(strings.NewReader(text))
+	_ = dec.Decode(&v)
+	return v
+}
 `
 	p, err := m.CheckSource("github.com/iterion-cloud/iterion/pkg/backend/model", "pkg/backend/model/planted.go", planted)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for site, n := range valuePathDecodes(p) {
-		sites[site] += n
+	addValuePathDecodes(p, sites, lexemes)
+	// The two lexeme decodes are listed lexeme: the one no UseNumber reaches
+	// is refused all the same.
+	for _, fn := range []string{"lexemePlanted", "lexemeDroppedPlanted"} {
+		census[valuePathDecodeSite{"pkg/backend/model/planted.go", fn}] = valuePathDecodeEntry{count: 1, reason: "lexeme: planted", line: 1000}
 	}
-	problems := valuePathCensusProblems(sites, census)
-	if len(problems) != 1 || !strings.Contains(problems[0], "readToolNodeOutputPlanted") || !strings.Contains(problems[0], "not on the census") {
-		t.Fatalf("a planted value-path decode was not refused alone: %q", problems)
+	problems := valuePathCensusProblems(sites, lexemes, census)
+	refused := map[string]string{}
+	for _, problem := range problems {
+		explained := false
+		for _, fn := range []string{"readToolNodeOutputPlanted", "lexemePlanted", "lexemeDroppedPlanted"} {
+			if strings.Contains(problem, " "+fn+" ") {
+				refused[fn], explained = problem, true
+			}
+		}
+		if !explained {
+			t.Errorf("a problem the planted decodes do not explain: %s", problem)
+		}
+	}
+	if !strings.Contains(refused["readToolNodeOutputPlanted"], "not on the census") {
+		t.Errorf("a planted value-path decode was not refused: %q", problems)
+	}
+	if !strings.Contains(refused["lexemeDroppedPlanted"], "is listed as lexeme") {
+		t.Errorf("a lexeme line whose decode no UseNumber reaches was not refused: %q", problems)
+	}
+	if _, ok := refused["lexemePlanted"]; ok || len(problems) != 2 {
+		t.Errorf("want the two refusals alone, the lexeme decode a UseNumber reaches let through: %q", problems)
 	}
 
 	for _, bad := range []string{

@@ -31,7 +31,7 @@ pkg/backend/model/claw_step_budget.go	newCrossingTurns	1	transcript: a replayed 
 pkg/backend/model/executor.go	clawToolHint	1	decision: a tool input's string hint for a log line
 pkg/backend/model/executor_persist.go	(*ClawExecutor).UnpackSession	1	transcript: a persisted session's conversation (session: persist)
 pkg/backend/model/executor_reask.go	(*ClawExecutor).completedClawConversation	1	transcript: the answered pause's conversation a schema re-ask continues
-pkg/backend/model/executor_tool_action.go	decodeJSONValue	1	lexeme: an action parameter's JSON text, read with UseNumber
+pkg/backend/model/executor_tool_action.go	decodeJSONValue	2	lexeme: an action parameter's JSON text and its trailing-value check, read with UseNumber
 pkg/backend/model/executor_toolresolve.go	(*ClawExecutor).scopeMCPServerNamingTool	1	decision: the MCP server an mcp tool call names, read to allow the call while it runs on the raw bytes
 pkg/backend/model/generation.go	assistantToolUseMessage	1	lexeme: a tool_use block's input replayed in the conversation, read with UseNumber
 pkg/backend/model/generation.go	decodeStructured	1	legacy: a structured answer of a typed T, and the legacy arm of an object answer; the exact arm reads through delegate.ValueContract.DecodeObject
