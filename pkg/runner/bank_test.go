@@ -581,7 +581,7 @@ func TestBankDetachesOnlyFromOurOwnDeadline(t *testing.T) {
 
 // A bankable death naks, so a redelivered attempt banks into the SAME run
 // doc — and `runs merge` reads FinalBranch and FinalCommit TOGETHER
-// (PerformDeferredMerge takes BranchToMerge + FinalSHA; BuildSquashMessage
+// (PerformDeferredMerge takes BranchToMerge + FinalSHA; BuildSquashMessageForMerge
 // resolves FinalCommit in a clone that only fetched the branch). The two
 // orders a second attempt can arrive in must each leave the trio coherent.
 func TestBankKeepsTheRunDocCoherentAcrossAttempts(t *testing.T) {

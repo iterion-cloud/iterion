@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/store"
@@ -610,10 +609,4 @@ func intFieldPresent(data map[string]any, key string) (int, bool) {
 		return int(v), true
 	}
 	return 0, false
-}
-
-// SortNodes orders a profile's nodes by descending tool-call count, so a
-// report's first rows are the ones that did the most work.
-func SortNodes(nodes []NodeProfile) {
-	sort.SliceStable(nodes, func(i, j int) bool { return nodes[i].Calls > nodes[j].Calls })
 }

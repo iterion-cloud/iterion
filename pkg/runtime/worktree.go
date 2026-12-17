@@ -935,16 +935,10 @@ func trySquashMerge(repoRoot, target, branchToMerge, originalBranch, message str
 	return newHead, nil
 }
 
-// BuildSquashMessage is the public form of buildSquashMessage used by
-// the HTTP merge handler when the client did not supply its own message.
-// Identical semantics — see buildSquashMessage docs.
-func BuildSquashMessage(repoRoot, base, head, runName string) string {
-	return buildSquashMessage(repoRoot, base, head, runName)
-}
-
-// BuildSquashMessageForMerge is BuildSquashMessage for a merge that knows its
-// TARGET, which is what lets the range be bounded when the run's recorded base
-// is missing or does not resolve in this repository.
+// BuildSquashMessageForMerge is the public form of buildSquashMessage used by
+// the merge paths when the client did not supply its own message. It knows the
+// merge's TARGET, which is what lets the range be bounded when the run's
+// recorded base is missing or does not resolve in this repository.
 func BuildSquashMessageForMerge(repoRoot, base, target, head, runName string) string {
 	return buildSquashMessage(repoRoot, squashRangeBase(repoRoot, base, target, head), head, runName)
 }

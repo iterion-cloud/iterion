@@ -68,11 +68,6 @@ func NormalizeBlockers(ids []string) []string {
 	return out
 }
 
-// ResolveBlockers enriches blocker IDs with the default (state-only) policy.
-func ResolveBlockers(g IssueGetter, ids []string) []BlockerInfo {
-	return ResolveBlockersPolicy(g, ids, BlockerPolicy{})
-}
-
 // ResolveBlockersPolicy enriches blocker IDs. Missing IDs are unsatisfied
 // (fail closed). When policy.RequireLabels is set, a done blocker still
 // fails until it carries every required label.
@@ -153,12 +148,6 @@ func ResolveBlockersForIssue(g IssueGetter, iss *Issue) []BlockerInfo {
 	}
 	policy := BlockerPolicy{RequireLabels: RequireBlockerLabels(iss.BotArgs)}
 	return ResolveBlockersPolicy(g, iss.Blockers, policy)
-}
-
-// OpenBlockerCount is the number of unsatisfied hard blockers (state-only).
-func OpenBlockerCount(g IssueGetter, ids []string) int {
-	_, open := BlockersSatisfied(g, ids)
-	return len(open)
 }
 
 // CanLaunch is the unified admission rule for a pipeline / dispatcher ticket:

@@ -1268,7 +1268,7 @@ func (r *Runner) pushBank(ctx context.Context, msg *queue.RunMessage, workDir, h
 	// bankable death naks, so the redelivered attempt banks into this same
 	// doc — and `runs merge` reads FinalBranch and FinalCommit TOGETHER
 	// (PerformDeferredMerge takes BranchToMerge + FinalSHA, and
-	// BuildSquashMessage resolves FinalCommit in a clone that only fetched
+	// BuildSquashMessageForMerge resolves FinalCommit in a clone that only fetched
 	// the branch).
 	if pushErr != nil {
 		// This attempt's head is NOT on the forge. When an earlier attempt

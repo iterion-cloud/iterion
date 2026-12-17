@@ -115,9 +115,6 @@ func sourceBudget() *Budget {
 	return &Budget{limit: ReadBudget()}
 }
 
-// Spent is what the sources reading on b took of it.
-func (b *Budget) Spent() int { return b.spent }
-
 // Left is what is left of b.
 func (b *Budget) Left() int { return b.limit - b.spent }
 

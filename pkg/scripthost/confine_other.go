@@ -13,8 +13,5 @@ package scripthost
 // with no override.
 func Confine(Limits) (Applied, error) { return Applied{}, ErrConfinementUnsupported }
 
-// LandlockABI is zero off Linux: there is no Landlock to report.
-func LandlockABI() int { return 0 }
-
 // inheritedSocket has nothing to check off Linux: Confine refuses there.
 func inheritedSocket() (int, error) { return -1, nil }

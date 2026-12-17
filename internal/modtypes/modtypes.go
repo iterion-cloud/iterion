@@ -82,15 +82,6 @@ type Module struct {
 // Package is the module package of import path p, nil when there is none.
 func (m *Module) Package(p string) *Package { return m.byPath[p] }
 
-// Rel is the slash path of pos's file from the module root.
-func (m *Module) Rel(pos token.Pos) string {
-	name := m.Fset.Position(pos).Filename
-	if rel, err := filepath.Rel(m.Root, name); err == nil {
-		return filepath.ToSlash(rel)
-	}
-	return filepath.ToSlash(name)
-}
-
 var (
 	loadMu sync.Mutex
 	loaded = map[string]loadResult{}
