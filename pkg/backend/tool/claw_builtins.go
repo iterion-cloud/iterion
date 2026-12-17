@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"strings"
 
@@ -358,7 +359,16 @@ func registerClawTool(reg *Registry, spec clawBuiltinSpec) error {
 		}
 		var args map[string]any
 		if len(input) > 0 {
-			if jerr := json.Unmarshal(input, &args); jerr != nil {
+			if contract := delegate.ValueContractFrom(ctx); spec.forwardsArguments && contract.Exact() {
+				object, ok, derr := contract.DecodeObject(ctx, input)
+				if derr != nil {
+					return "", fmt.Errorf("decode tool input: %w", derr)
+				}
+				if !ok {
+					return "", fmt.Errorf("decode tool input: the %s arguments are not a JSON object", spec.tool.Name)
+				}
+				args = object
+			} else if jerr := json.Unmarshal(input, &args); jerr != nil {
 				return "", fmt.Errorf("decode tool input: %w", jerr)
 			}
 		}
@@ -414,6 +424,15 @@ type clawBuiltinSpec struct {
 	// the capability is missing whatever the model wrote, and a decode error
 	// would send it rewriting arguments for a tool that cannot run.
 	refuses bool
+	// forwardsArguments marks a built-in whose arguments cross, as values,
+	// into its result or an outbound request: structured_output echoes its
+	// payload, remote_trigger posts its json body. registerClawTool decodes
+	// them under the run's value contract (delegate.ValueContract), so in an
+	// Exact run every number reaches the result or the remote as written.
+	// Every other built-in consumes its arguments (a path, a pattern, a line
+	// count) and reads them as a legacy run always has: its numeric readers
+	// take a float64, and a json.Number would fail them.
+	forwardsArguments bool
 }
 
 // RegisterClawSimple registers the no-dependency claw tools that don't
@@ -425,12 +444,30 @@ type clawBuiltinSpec struct {
 func RegisterClawSimple(reg *Registry) error {
 	return registerClawSpecs(reg, []clawBuiltinSpec{
 		{tool: clawtools.SendUserMessageTool(), exec: clawtools.ExecuteSendUserMessage},
-		{tool: clawtools.RemoteTriggerTool(), exec: clawtools.ExecuteRemoteTrigger},
+		{tool: clawtools.RemoteTriggerTool(), exec: executeRemoteTrigger, forwardsArguments: true},
 		{tool: clawtools.SleepTool(), exec: clawtools.ExecuteSleep},
 		{tool: clawtools.NotebookEditTool(), exec: clawtools.ExecuteNotebookEdit},
 		{tool: clawtools.REPLTool(), exec: clawtools.ExecuteREPL},
-		{tool: clawtools.StructuredOutputTool(), exec: clawtools.ExecuteStructuredOutput},
+		{tool: clawtools.StructuredOutputTool(), exec: clawtools.ExecuteStructuredOutput, forwardsArguments: true},
 	})
+}
+
+// executeRemoteTrigger runs claw's remote_trigger on arguments decoded under
+// the run's value contract (forwardsArguments): the json body keeps every
+// number as written. timeout_seconds is the one number the tool consumes, and
+// its parser takes a float64, so a json.Number there is handed over as the
+// float64 a legacy decode reads (strconv.ParseFloat, bit for bit); one that
+// binary64 cannot hold (1e400) is refused, as a legacy decode refuses it.
+func executeRemoteTrigger(ctx context.Context, input map[string]any) (string, error) {
+	if n, ok := input["timeout_seconds"].(json.Number); ok {
+		secs, err := n.Float64()
+		if err != nil {
+			return "", fmt.Errorf("remote_trigger: timeout_seconds: %w", err)
+		}
+		input = maps.Clone(input)
+		input["timeout_seconds"] = secs
+	}
+	return clawtools.ExecuteRemoteTrigger(ctx, input)
 }
 
 // RegisterClawTodo registers the `todo_write` tool for read/write of the

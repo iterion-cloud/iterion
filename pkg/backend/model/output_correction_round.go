@@ -135,6 +135,9 @@ func (h *OutputCorrectionHandle) setCandidate(raw delegate.Result) delegate.Resu
 }
 
 func (e *ClawExecutor) runSchemaCorrectionRound(ctx context.Context, h *OutputCorrectionHandle, validation error) schemaCorrectionRound {
+	// The round's candidate is the node's answer: read under the contract
+	// the failed execution read its first answer under (h.values).
+	ctx = delegate.WithValueContract(ctx, h.values)
 	parent := ctx
 	if !h.deadline.IsZero() {
 		var cancel context.CancelFunc
@@ -209,7 +212,7 @@ func (e *ClawExecutor) runSchemaCorrectionRound(ctx context.Context, h *OutputCo
 		if err != nil {
 			return delegate.Result{}, err
 		}
-		return e.executeDelegate(withExecutionUsageBackend(ctx, h.backendName), h.backend, task)
+		return e.executeDelegate(withExecutionUsageBackend(ctx, h.backendName), h.backendName, h.backend, task)
 	})
 	usage := h.addDelegation(result)
 	// Event spend uses the same session high-water as the receipt, not a raw

@@ -1,6 +1,7 @@
 package model
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -426,18 +427,24 @@ func SandboxRelayHooks(write func(delegate.Envelope) error, report func(error)) 
 
 // relayEnvelope encodes a typed payload as an event envelope. EventData
 // carries its payload as a map, so the typed form goes through JSON once
-// here and once again on the host — two small encodes per LLM step. A
-// payload the field clamps could not bring under the IPC's per-line cap
-// is refused HERE: writing it would fail the launcher's reader and with
-// it the whole channel, so the caller reports one lost observation
-// instead of losing the node.
+// here and once again on the host — two small encodes per LLM step. The map
+// keeps every number as its lexeme (json.Number), whatever the task's
+// contract: a relayed tool input or output crosses the wire as the model
+// wrote it, which an exact launcher reads as it is
+// (delegate.Multiplexer.SetValueContract) and a legacy launcher reads into
+// the float64 it always has. A payload the field clamps could not bring
+// under the IPC's per-line cap is refused HERE: writing it would fail the
+// launcher's reader and with it the whole channel, so the caller reports
+// one lost observation instead of losing the node.
 func relayEnvelope(eventType string, payload any) (delegate.Envelope, error) {
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return delegate.Envelope{}, err
 	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
 	var m map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil {
+	if err := dec.Decode(&m); err != nil {
 		return delegate.Envelope{}, err
 	}
 	env, err := delegate.NewEventEnvelope(eventType, m)

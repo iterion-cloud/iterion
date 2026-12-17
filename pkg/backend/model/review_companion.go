@@ -34,6 +34,12 @@ func (e *ClawExecutor) ExecuteReviewCompanion(ctx context.Context, node *ir.Huma
 	if node == nil {
 		return nil, fmt.Errorf("model: review companion: nil node")
 	}
+	// The companion's answer is a value of the run (ADR-181 P9b): it is read
+	// under the run's value contract, derived here as Execute derives it.
+	ctx, err := withNodeValueContract(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("model: review node %q: %w", node.ID, err)
+	}
 	base, ok := e.schemas[node.OutputSchema]
 	if !ok {
 		return nil, fmt.Errorf("model: review node %q references unknown output schema %q", node.ID, node.OutputSchema)

@@ -843,7 +843,11 @@ func GenerateObjectDirect[T any](ctx context.Context, client api.APIClient, opts
 	// read takes a turn's answer: the synthetic tool block, else a JSON
 	// object the turn carried outside it. blockProblem says why a block
 	// that is there could not be used ("" when there is none).
-	read := func(agg *aggregatedResponse, step StepResult) (obj T, raw string, recovered string, ok bool, blockProblem string) {
+	//
+	// refusal is the run's exact contract refusing the answer the turn gave
+	// (delegate.ErrExactValueRefused): it ends the call, typed, rather than
+	// being read as a malformed block another turn could replace.
+	read := func(agg *aggregatedResponse, step StepResult) (obj T, raw string, recovered string, ok bool, blockProblem string, refusal error) {
 		for _, tu := range agg.toolUses {
 			if tu.Name != schemaName {
 				continue
@@ -852,7 +856,11 @@ func GenerateObjectDirect[T any](ctx context.Context, client api.APIClient, opts
 				blockProblem = "tool block with empty input"
 				continue
 			}
-			if err := json.Unmarshal([]byte(tu.PartialJSON), &obj); err != nil {
+			if err := decodeStructured(ctx, []byte(tu.PartialJSON), &obj); err != nil {
+				if errors.Is(err, delegate.ErrExactValueRefused) {
+					var zero T
+					return zero, "", "", false, "", err
+				}
 				// Cap the raw payload so a 5 MB truncated JSON doesn't flood
 				// logs.
 				head := tu.PartialJSON
@@ -862,14 +870,21 @@ func GenerateObjectDirect[T any](ctx context.Context, client api.APIClient, opts
 				blockProblem = fmt.Sprintf("tool block with malformed JSON: %v (raw: %s)", err, head)
 				continue
 			}
-			return obj, tu.PartialJSON, "", true, ""
+			return obj, tu.PartialJSON, "", true, "", nil
 		}
 		harvested, source := harvestStructured(opts.ExplicitSchema, agg.text, agg.thinkingText, step.FinishReason == FinishLength, opts.AnswerFromReasoning)
-		if harvested != nil && json.Unmarshal(harvested, &obj) == nil {
-			return obj, string(harvested), source, true, blockProblem
+		if harvested != nil {
+			err := decodeStructured(ctx, harvested, &obj)
+			if errors.Is(err, delegate.ErrExactValueRefused) {
+				var zero T
+				return zero, "", "", false, "", err
+			}
+			if err == nil {
+				return obj, string(harvested), source, true, blockProblem, nil
+			}
 		}
 		var zero T
-		return zero, "", "", false, blockProblem
+		return zero, "", "", false, blockProblem, nil
 	}
 
 	describe := func(label string, o GenerationOptions, agg *aggregatedResponse, step StepResult, blockProblem string) StructuredAttempt {
@@ -898,7 +913,10 @@ func GenerateObjectDirect[T any](ctx context.Context, client api.APIClient, opts
 		}
 		return partial(), err
 	}
-	obj, raw, recovered, ok, problem := read(agg, step)
+	obj, raw, recovered, ok, problem, refusal := read(agg, step)
+	if refusal != nil {
+		return partial(), fmt.Errorf("structured output: %w", refusal)
+	}
 	if ok {
 		return answer(obj, raw, messages, agg, step, recovered), nil
 	}
@@ -937,12 +955,37 @@ func GenerateObjectDirect[T any](ctx context.Context, client api.APIClient, opts
 		failure.Cause = err2
 		return partial(), failure
 	}
-	obj, raw, _, ok, problem = read(agg2, step2)
+	obj, raw, _, ok, problem, refusal = read(agg2, step2)
+	if refusal != nil {
+		return partial(), fmt.Errorf("structured output re-ask: %w", refusal)
+	}
 	if ok {
 		return answer(obj, raw, reaskMessages, agg2, step2, recoveredFromUnforced), nil
 	}
 	failure.Attempts = append(failure.Attempts, describe("unforced re-ask", reaskOpts, agg2, step2, problem))
 	return partial(), failure
+}
+
+// decodeStructured reads a structured answer into obj: an object answer
+// (T = map[string]any) under the value contract ctx carries
+// (delegate.ValueContract.DecodeObject), any other T through encoding/json,
+// as it always has. Under the exact contract a number keeps its lexeme, and
+// an answer the exact reading cannot hold is refused
+// (delegate.ErrExactValueRefused).
+func decodeStructured[T any](ctx context.Context, data []byte, obj *T) error {
+	values := delegate.ValueContractFrom(ctx)
+	if object, isMap := any(obj).(*map[string]any); isMap && values.Exact() {
+		decoded, ok, err := values.DecodeObject(ctx, data)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errors.New("the answer is not a JSON object")
+		}
+		*object = decoded
+		return nil
+	}
+	return json.Unmarshal(data, obj)
 }
 
 // clawRawTools: the claw tools whose result shows what the workspace holds —

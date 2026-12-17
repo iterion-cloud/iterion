@@ -1912,6 +1912,16 @@ func (e *ClawExecutor) delegateHooksFor(nodeID string, backendName string, itera
 
 // Execute implements runtime.NodeExecutor.
 func (e *ClawExecutor) Execute(ctx context.Context, node ir.Node, input map[string]any) (map[string]any, error) {
+	// The value contract, derived once from the run's bound format (ADR-181
+	// P9b) before anything else runs, so a context it cannot read is refused
+	// before any effect: every value this node's execution reads off a
+	// backend or a sandbox — a tool node's stdout, claw's answer, the
+	// sandboxed runner's result and relays, the script host's frames —
+	// decodes under it.
+	ctx, err := withNodeValueContract(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("model: node %q: %w", node.NodeID(), err)
+	}
 	ctx = WithOutputCorrectionPolicy(ctx, outputCorrectionPolicy(ctx))
 	// Host runs (no sandbox) materialise `as: file` workflow secrets to a
 	// tempdir on the first call so {{secrets.X.path}} resolves to a real

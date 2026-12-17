@@ -191,6 +191,13 @@ func (e *ClawExecutor) ExecuteHumanLLMForInteraction(
 	ni *ErrNeedsInteraction,
 	fields ir.InteractionFields,
 ) (answers, spend map[string]any, needsHuman bool, err error) {
+	// The runtime calls this beside Execute, not through it: the answers
+	// are read under the run's value contract, derived here as Execute
+	// derives it (ADR-181 P9b).
+	ctx, err = withNodeValueContract(ctx)
+	if err != nil {
+		return nil, nil, false, fmt.Errorf("model: interaction LLM for node %q: %w", nodeID, err)
+	}
 	// Build synthetic schema from question keys.
 	schemaFields := make([]*ir.SchemaField, 0, len(ni.Questions))
 	for key := range ni.Questions {

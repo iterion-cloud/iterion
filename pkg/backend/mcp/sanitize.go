@@ -1,5 +1,7 @@
 package mcp
 
+import "encoding/json"
+
 // SanitizationRule defines a tool argument fixup applied before MCP tool calls.
 // Rules are applied in order; each matching rule modifies args in-place.
 type SanitizationRule struct {
@@ -56,10 +58,24 @@ func DefaultSanitizationRules() []SanitizationRule {
 				limit, hasLimit := args["limit"]
 				if !hasLimit {
 					args["limit"] = float64(500)
-				} else if limitF, ok := limit.(float64); ok && limitF > 500 {
+				} else if limitF, ok := numberArg(limit); ok && limitF > 500 {
 					args["limit"] = float64(500)
 				}
 			},
 		},
 	}
+}
+
+// numberArg reads a numeric argument for a comparison: the float64 a legacy
+// decode holds, or the json.Number the exact decode keeps
+// (decodeCallArguments). Anything else is no number.
+func numberArg(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case json.Number:
+		f, err := n.Float64()
+		return f, err == nil
+	}
+	return 0, false
 }

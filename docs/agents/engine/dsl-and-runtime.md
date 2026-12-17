@@ -92,16 +92,27 @@ A declared `float` (var, schema field, answer) is binary64 in both formats,
 and an Exact run compares it with a decimal literal exactly: a `float` 0.1
 is not the literal `0.1`. Declare `json` to keep the lexeme.
 
-**Not yet under the contract.** Backend and sandbox transports (P9b: the
-tool node's stdout, claw's output, delegate IPC), a model route's `when:`
+**Backends and sandbox (P9b).** A tool node's stdout, an action node's
+answer, claw's answer in process and through the sandbox wire, and the
+script host's frames read under the same contract; claude_code, an action
+judged by `success_when` and the board's native transport refuse an Exact
+run's call:
+[backend-selection](../backends/backend-selection.md#an-exact-runs-values-across-a-backend).
+
+**Not yet under the contract.** The conversation transcripts a backend
+captures and replays, the literals a js or py `script:` body renders (its
+interpreter's own numbers), a model route's `when:`
 gate (`ClawExecutor.fallbackWhenActive`), the launch-time walks over launch
 vars (`ir.Workflow.LaunchVarEdgeFilter`, `ir.DecideOnLaunchVars`), the
 compute conformance of a `float` field (`model.ConformComputeOutput`), the
 legacy var readings beside the run (the supervisors' `Engine.ResolveVars`,
 the sandbox's file-secret vars in `startSandbox`, the credential
 admission's `credentialRouteView`), the dry run's passes (`pkg/dryrun`),
-the queue's v36 emission and HTTP ingress (P11b, P12), and the CLI's
-`--answers-file` read through `encoding/json`.
+the queue's v36 emission and HTTP ingress (P11b, P12), the CLI's
+`--answers-file` read through `encoding/json`, and an action node's
+connector answer past its numbers: a repeated key keeps its last value and
+invalid UTF-8 is replaced (`exec.decodePreciseJSON`), where the exact
+reading refuses both.
 
 Witnesses: `TestExactRunKeepsEveryNumberExact` and
 `TestExactRunFailsOnAWhenItCannotComputeExactly` (tagged, real Exact runs

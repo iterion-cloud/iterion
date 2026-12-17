@@ -1154,7 +1154,7 @@ func (e *ClawExecutor) validateAndRetry(
 		// attempt left, charged against the anchor its first attempt fixed.
 		var turnsAnchor toolTurnsAnchorCarry
 		retryResult, retryErr := e.retryDelegateLoopReask(callCtx, f.id, backendName, sharesSession(&retryTask), reask.mode, func() (delegate.Result, error) {
-			res, err := e.executeDelegate(callCtx, backend, turnsAnchor.attempt(retryTask))
+			res, err := e.executeDelegate(callCtx, backendName, backend, turnsAnchor.attempt(retryTask))
 			turnsAnchor.observe(res)
 			return res, err
 		})

@@ -147,7 +147,7 @@ func TestFeedEffortsReachEveryEffortWriter(t *testing.T) {
 	t.Run("delegation", func(t *testing.T) {
 		e := newTestClawExecutor(NewRegistry(), verdictWorkflow(), WithLogger(iterlog.Nop()))
 		b := &r3EffortBackend{}
-		if _, err := e.executeDelegate(ctx, b, delegate.Task{NodeID: "n", Model: spec, ReasoningEffort: "medium"}); err != nil || b.effort != "high" {
+		if _, err := e.executeDelegate(ctx, "test", b, delegate.Task{NodeID: "n", Model: spec, ReasoningEffort: "medium"}); err != nil || b.effort != "high" {
 			t.Fatalf("delegation sent %q (err %v), want high", b.effort, err)
 		}
 	})

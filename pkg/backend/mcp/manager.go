@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 	"github.com/iterion-cloud/iterion/pkg/backend/llmtypes"
 	"github.com/iterion-cloud/iterion/pkg/backend/tool"
 	"github.com/iterion-cloud/iterion/pkg/internal/appinfo"
@@ -619,15 +620,16 @@ func (m *Manager) ensureServer(ctx context.Context, registry *tool.Registry, ser
 		// different signature won't have its args overwritten.
 		toolHasLimitParam := schemaDeclaresLimit(info.InputSchema)
 		if err := registry.RegisterMCP(serverName, toolName, info.Description, info.InputSchema, func(callCtx context.Context, input json.RawMessage) (string, error) {
-			var args map[string]any
-			if len(input) > 0 && string(input) != "null" {
-				if err := json.Unmarshal(input, &args); err != nil {
-					return "", fmt.Errorf("mcp: decode input for %s.%s: %w", serverName, toolName, err)
-				}
+			args, err := decodeCallArguments(callCtx, input)
+			if err != nil {
+				return "", fmt.Errorf("mcp: decode input for %s.%s: %w", serverName, toolName, err)
 			}
 			m.applySanitizationRules(toolName, args, workDir)
 			result, err := client.CallTool(callCtx, toolName, args)
 			if err != nil {
+				return "", err
+			}
+			if err := exactStructuredRefusal(callCtx, serverName, toolName, result); err != nil {
 				return "", err
 			}
 			observeRichResult(callCtx, result)
@@ -643,14 +645,19 @@ func (m *Manager) ensureServer(ctx context.Context, registry *tool.Registry, ser
 				// Shrink to 300 and retry when no caller-supplied limit exists
 				// OR the current limit is still above 300. The DefaultSanitization
 				// rules inject limit=500, so a bare `!callerSet` guard never fired —
-				// the retry path was effectively dead. The float64 assertion is
-				// guarded so a non-numeric limit falls through to the shrink.
-				curLimit, isFloat := args["limit"].(float64)
+				// the retry path was effectively dead. The numeric read
+				// (numberArg: a legacy run's float64, an Exact run's
+				// json.Number) is guarded so a non-numeric limit falls through
+				// to the shrink.
+				curLimit, isFloat := numberArg(args["limit"])
 				if _, callerSet := args["limit"]; !callerSet || !isFloat || curLimit > 300 {
 					args["limit"] = float64(300)
 					retryResult, retryErr := client.CallTool(callCtx, toolName, args)
 					if retryErr != nil {
 						return "", retryErr
+					}
+					if err := exactStructuredRefusal(callCtx, serverName, toolName, retryResult); err != nil {
+						return "", err
 					}
 					observeRichResult(callCtx, retryResult)
 					return formatToolResult(retryResult)
@@ -830,6 +837,62 @@ func schemaDeclaresLimit(raw json.RawMessage) bool {
 	}
 	_, ok := s.Properties["limit"]
 	return ok
+}
+
+// decodeCallArguments reads a call's input object under the value contract
+// ctx carries (delegate.ValueContract). Under the legacy contract it is the
+// json.Unmarshal a call has always had. Under the exact contract (an Exact
+// run, ADR-181 P9b) it is the exact reading: a number stays a json.Number,
+// which the MCP client marshals back as the lexeme the caller wrote, and an
+// input the exact reading cannot hold (a repeated key, invalid Unicode) is
+// refused (delegate.ErrExactValueRefused). An absent or null input is no
+// arguments.
+func decodeCallArguments(ctx context.Context, input json.RawMessage) (map[string]any, error) {
+	if len(input) == 0 || string(input) == "null" {
+		return nil, nil
+	}
+	values := delegate.ValueContractFrom(ctx)
+	if !values.Exact() {
+		var args map[string]any
+		if err := json.Unmarshal(input, &args); err != nil {
+			return nil, err
+		}
+		return args, nil
+	}
+	args, ok, err := values.DecodeObject(ctx, input)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, errors.New("the input is not a JSON object")
+	}
+	return args, nil
+}
+
+// exactStructuredRefusal refuses, in an Exact run (ADR-181 P9b), a
+// successful call result whose structuredContent would become a value. The
+// MCP client (go-sdk) decodes structuredContent into an untyped Go value
+// before this package sees it, every number a binary64, so the lexemes the
+// server sent are gone and no exact reading of it exists. Two readers would
+// take it as a value: the program of a codemode call (the rich-result sink
+// armed on ctx) and, for a result that carries no text, every caller of the
+// tool's text (formatToolResult re-encodes the structured content), a tool
+// node's output among them — the closure cannot tell a tool node's read from
+// a model's, so both are refused. A result whose text content is present
+// crosses through that text, a string the client keeps as sent. Nil outside
+// an Exact run, for a failed result and for a result without structured
+// content.
+func exactStructuredRefusal(ctx context.Context, server, toolName string, result *ToolCallResult) error {
+	if result == nil || result.IsError || result.StructuredContent == nil || !delegate.ValueContractFrom(ctx).Exact() {
+		return nil
+	}
+	if _, armed := tool.RichResultSinkFrom(ctx); armed {
+		return fmt.Errorf("mcp: %s.%s ran, and its structured result cannot reach the program in an Exact run: %w: the MCP client reads structuredContent into binary64 numbers, so the lexemes the server sent are lost (ADR-181 P9b)", server, toolName, delegate.ErrExactValueRefused)
+	}
+	if stringsFromContent(result.Content) == "" {
+		return fmt.Errorf("mcp: %s.%s ran and answered with structured content only, which an Exact run cannot read: %w: the MCP client reads structuredContent into binary64 numbers, so the lexemes the server sent are lost (ADR-181 P9b); a server that also returns the JSON as a text block crosses through that text", server, toolName, delegate.ErrExactValueRefused)
+	}
+	return nil
 }
 
 // observeRichResult hands a successful call's structured content to the

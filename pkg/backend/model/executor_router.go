@@ -2,7 +2,6 @@ package model
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -27,16 +26,24 @@ import (
 // JSON text the backend's own parse already took as the answer (claw's
 // shaped-object harvest, claude_code's structuredObject) keeps those keys
 // (#3055).
-func adoptJSONObjectText(result *delegate.Result) {
+//
+// The text is read under the value contract ctx carries: under the exact
+// contract (an Exact run, ADR-181 P9b) a number keeps its lexeme, and an
+// object the exact reading cannot hold is refused
+// (delegate.ErrExactValueRefused) rather than left as a parse fallback.
+func adoptJSONObjectText(ctx context.Context, result *delegate.Result) error {
 	if !result.ParseFallback {
-		return
+		return nil
 	}
 	text, ok := result.Output["text"].(string)
 	if !ok {
-		return
+		return nil
 	}
-	var parsed map[string]any
-	if json.Unmarshal([]byte(text), &parsed) == nil && parsed != nil {
+	parsed, ok, err := delegate.ValueContractFrom(ctx).DecodeObject(ctx, []byte(text))
+	if err != nil {
+		return fmt.Errorf("model: the answer's JSON text: %w", err)
+	}
+	if ok && parsed != nil {
 		for key := range parsed {
 			if strings.HasPrefix(key, "_") {
 				delete(parsed, key)
@@ -45,6 +52,7 @@ func adoptJSONObjectText(result *delegate.Result) {
 		result.Output = parsed
 		result.ParseFallback = false
 	}
+	return nil
 }
 
 // extractJSON extracts a JSON object from text that may contain markdown

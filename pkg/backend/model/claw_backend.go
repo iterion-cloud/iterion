@@ -78,6 +78,10 @@ type ClawBackend struct {
 
 func (*ClawBackend) SupportsAsyncQuestions() bool { return true }
 
+// CarriesExactValues: claw reads its answer under the task's value contract
+// (delegate.CarriesExactValues), in process and across the sandbox wire.
+func (*ClawBackend) CarriesExactValues() bool { return true }
+
 // WithClawLogger attaches a leveled logger for operator-facing warnings.
 func WithClawLogger(l *iterlog.Logger) ClawBackendOption {
 	return func(b *ClawBackend) { b.logger = l }
@@ -299,7 +303,19 @@ func (b *ClawBackend) Execute(ctx context.Context, task delegate.Task) (result d
 	// the IPC (delegate.IOTask.TodoScope) — a runner left to compute its
 	// own would fall back to the workspace and share it across branches.
 	task = withClawTodoScope(ctx, task)
+	// The value contract the answer is read under (ADR-181 P9b): the task's,
+	// which the executor stamped from the node's context and the sandboxed
+	// runner read off the exact task frame, carried on ctx for every read
+	// below — the generation's structured decode, the tool loop's text, the
+	// script host's frames. A context that already carries the exact
+	// contract keeps it. Every result names it (Result.Values), which is the
+	// runner's announcement across the wire.
+	if delegate.ValueContractFrom(ctx).Exact() {
+		task.Values = delegate.ExactValueContract()
+	}
+	ctx = delegate.WithValueContract(ctx, task.Values)
 	defer func() {
+		result.Values = task.Values
 		// The one exit both placements return through (in process, and the
 		// sandboxed runner's relayed provider error).
 		err = clawUsageWindow(err, time.Now())
@@ -1647,8 +1663,11 @@ func (b *ClawBackend) generateTextWithToolsAndSchema(ctx context.Context, client
 	// Try the cheap path first: parse the tool-loop's final text as JSON.
 	// If the model already committed to structured output, we're done.
 	if text != "" {
-		var output map[string]any
-		if err := json.Unmarshal([]byte(text), &output); err == nil {
+		output, ok, err := delegate.ValueContractFrom(ctx).DecodeObject(ctx, []byte(text))
+		if err != nil {
+			return meteredFailure(ctx, task, result.TotalUsage), fmt.Errorf("claw backend: the tool loop's answer: %w", err)
+		}
+		if ok {
 			tokens := annotateUsage(ctx, output, task.Model, result.TotalUsage)
 			return delegate.Result{
 				CostUSD:         estimateUsageCost(ctx, task.Model, result.TotalUsage),
@@ -1676,7 +1695,14 @@ func (b *ClawBackend) generateTextWithToolsAndSchema(ctx context.Context, client
 	if answerTurn := final.FinishReason != FinishToolCalls && len(final.ToolCalls) == 0; answerTurn {
 		raw, source := harvestStructured(task.OutputSchema, result.Text, final.Thinking, final.FinishReason == FinishLength, true)
 		var output map[string]any
-		if raw != nil && json.Unmarshal(raw, &output) == nil {
+		harvested := false
+		if raw != nil {
+			var err error
+			if output, harvested, err = delegate.ValueContractFrom(ctx).DecodeObject(ctx, raw); err != nil {
+				return meteredFailure(ctx, task, result.TotalUsage), fmt.Errorf("claw backend: the tool loop's answer, read from its %s: %w", source, err)
+			}
+		}
+		if harvested {
 			b.logger.Warn("[%s] structured output read from the %s of the tool loop's final turn — its text held no JSON object to parse", task.NodeID, source)
 			tokens := annotateUsage(ctx, output, task.Model, result.TotalUsage)
 			return delegate.Result{
@@ -2475,6 +2501,9 @@ func (b *ClawBackend) executeViaSandboxRunner(ctx context.Context, task delegate
 	// 256-byte cut, or a value straddling the cut publishes its head into
 	// the node's error (iterion#2822).
 	mux.SetRedactor(task.RedactSecrets)
+	// An exact task's result and relays are read under its contract: the
+	// runner's Output keeps its numbers' lexemes across the wire.
+	mux.SetValueContract(task.Values)
 
 	if len(seed.replay) > 0 {
 		if err := mux.Send(delegate.NewSessionReplayEnvelope(seed.replay)); err != nil {
@@ -2634,6 +2663,14 @@ func (b *ClawBackend) executeViaSandboxRunner(ctx context.Context, task delegate
 	if waitErr != nil && ioRes.Error == "" {
 		return delegate.Result{}, crossingFailureAfterSpend(fmt.Errorf("claw backend: runner exited with error: %w (stderr: %s)", waitErr, runnerStderr()), approvalSpent)
 	}
+	// An exact task crossed in the exact task frame, and a runner that read
+	// it announces so on every result its backend returns. No announcement
+	// means the task never ran under the exact contract — an image whose
+	// runner predates the frame refuses to decode it before any model call —
+	// so the crossing is refused, typed, and nothing it returned is read.
+	if task.Values.Exact() && !ioRes.AnnouncesExactValues() {
+		return delegate.Result{}, unannouncedExactCrossing(task, runnerError)
+	}
 	// What the container's call spent rides the result as the runner's own
 	// walk named it through the crossing's record (ADR-161 decision 8: the
 	// keys are written by the process that built the call): relayed
@@ -2724,6 +2761,24 @@ func (b *ClawBackend) executeViaSandboxRunner(ctx context.Context, task delegate
 		}
 	}
 	return res, nil
+}
+
+// unannouncedExactCrossing is the refusal of an exact task whose sandbox
+// runner did not announce the exact contract (delegate.IOResult.ValueFormat):
+// the image's iterion predates the exact task frame, or failed before it ran
+// the task. runnerError is the runner's own account, redacted.
+func unannouncedExactCrossing(task delegate.Task, runnerError string) error {
+	answered := "nothing"
+	if runnerError != "" {
+		answered = fmt.Sprintf("%q", runnerError)
+	}
+	return &delegate.ErrCapabilityUnsupported{
+		NodeID:     task.NodeID,
+		Backend:    delegate.BackendClaw,
+		Capability: delegate.CapabilityExactValues + " in this sandbox image",
+		Remedy: fmt.Sprintf("the sandbox runner did not announce it ran the exact task frame (%s), so nothing it returned is read — roll the sandbox image to an iterion that reads it; the runner answered %s",
+			delegate.ExactTaskFrame, answered),
+	}
 }
 
 // sessionSeed is what the pre-spawn seed could hand a sandboxed crossing of

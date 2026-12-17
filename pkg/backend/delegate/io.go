@@ -1,7 +1,11 @@
 package delegate
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 
 	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 	"time"
@@ -210,6 +214,64 @@ type IOTask struct {
 	// at the crossing (model.ClawBackend.runnerIOTask). Nil from a launcher
 	// that predates it: the runner's calls name no credential.
 	CredentialFunds map[string]credroute.Spend `json:"credential_funds,omitempty"`
+	// Values is the task's value contract (Task.Values). It does not ride
+	// the object: an exact task crosses in the exact task frame instead
+	// (MarshalJSON), which a runner that predates it fails to decode before
+	// any model call, and which a runner that knows it reads back here
+	// (UnmarshalJSON). A legacy task crosses as the plain object, byte for
+	// byte as before.
+	Values ValueContract `json:"-"`
+}
+
+// ExactTaskFrame is the version tag of the exact task frame: an Exact run's
+// task crosses the sandbox wire as the JSON array [ExactTaskFrame, <task>],
+// the frame being the capability marker of ADR-181 P9b. A runner that
+// predates it decodes a task envelope into an IOTask object and refuses the
+// array ("cannot unmarshal array"), before any model call; the launcher then
+// reads no announcement in the result (IOResult.ValueFormat) and refuses the
+// crossing, typed.
+const ExactTaskFrame = "iterion.exact-task/1"
+
+// MarshalJSON writes a legacy task as its object and an exact task in the
+// exact task frame.
+func (t IOTask) MarshalJSON() ([]byte, error) {
+	type object IOTask
+	body, err := json.Marshal(object(t))
+	if err != nil || !t.Values.Exact() {
+		return body, err
+	}
+	return json.Marshal([]any{ExactTaskFrame, json.RawMessage(body)})
+}
+
+// UnmarshalJSON reads a task object as a legacy task, and an exact task
+// frame as an exact task. A frame of another version is refused: this
+// runner cannot know what it promises.
+func (t *IOTask) UnmarshalJSON(data []byte) error {
+	type object IOTask
+	trimmed := bytes.TrimLeft(data, " \t\r\n")
+	if len(trimmed) == 0 || trimmed[0] != '[' {
+		if err := json.Unmarshal(data, (*object)(t)); err != nil {
+			return err
+		}
+		t.Values = ValueContract{}
+		return nil
+	}
+	var frame []json.RawMessage
+	if err := json.Unmarshal(data, &frame); err != nil {
+		return fmt.Errorf("delegate: decode the task frame: %w", err)
+	}
+	var version string
+	if len(frame) != 2 || json.Unmarshal(frame[0], &version) != nil {
+		return fmt.Errorf("delegate: a task frame is [version, task], got %d elements", len(frame))
+	}
+	if version != ExactTaskFrame {
+		return fmt.Errorf("delegate: task frame %q is not %q, the one this runner reads — upgrade the runner", version, ExactTaskFrame)
+	}
+	if err := json.Unmarshal(frame[1], (*object)(t)); err != nil {
+		return fmt.Errorf("delegate: decode the exact task: %w", err)
+	}
+	t.Values = ExactValueContract()
+	return nil
 }
 
 // IORetryPolicy is model.RetryPolicy on the wire (this package cannot
@@ -291,6 +353,53 @@ type IOResult struct {
 	// the launcher rebuilds the stream error the in-process path returns and
 	// both classify it alike.
 	ProviderErrorStream bool `json:"provider_error_stream,omitempty"`
+	// ValueFormat is the runner's announcement that it read the task under
+	// the exact contract (Result.Values): 2 when it did, absent otherwise.
+	// The launcher of an exact task refuses a result that does not carry it
+	// (an image that predates the exact task frame) and reads Output under
+	// the exact contract (DecodeIOResult).
+	ValueFormat int `json:"value_format,omitempty"`
+}
+
+// exactResultFormat is IOResult.ValueFormat's announcement of the exact
+// contract: the run value format it reads (store.ExactValueFormat).
+const exactResultFormat = int(store.ExactValueFormat)
+
+// AnnouncesExactValues reports whether the runner announced it read the task
+// under the exact contract.
+func (r IOResult) AnnouncesExactValues() bool { return r.ValueFormat == exactResultFormat }
+
+// DecodeIOResult reads a result envelope's data under values: under the
+// legacy contract json.Unmarshal, as always; under the exact contract the
+// same, except Output, which decodes through the exact reading — a number
+// keeps its lexeme, and an Output the exact reading cannot hold is refused
+// (ErrExactValueRefused).
+func DecodeIOResult(ctx context.Context, data []byte, values ValueContract) (IOResult, error) {
+	var res IOResult
+	if !values.Exact() {
+		err := json.Unmarshal(data, &res)
+		return res, err
+	}
+	var wire struct {
+		IOResult
+		Output json.RawMessage `json:"output,omitempty"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return IOResult{}, err
+	}
+	res = wire.IOResult
+	if len(wire.Output) == 0 {
+		return res, nil
+	}
+	output, ok, err := values.DecodeObject(ctx, wire.Output)
+	if err != nil {
+		return IOResult{}, fmt.Errorf("output: %w", err)
+	}
+	if !ok {
+		return IOResult{}, errors.New("output is not a JSON object")
+	}
+	res.Output = output
+	return res, nil
 }
 
 // ToIOTask converts a [Task] to its wire form. The Sandbox handle and
@@ -375,6 +484,7 @@ func ToIOTask(t Task) IOTask {
 		CompressMode:           t.CompressMode,
 		Rewriters:              t.Rewriters,
 		SettingsHooks:          t.SettingsHooks,
+		Values:                 t.Values,
 	}
 }
 
@@ -449,6 +559,7 @@ func FromIOTask(t IOTask) Task {
 		CompressMode:           t.CompressMode,
 		Rewriters:              t.Rewriters,
 		SettingsHooks:          t.SettingsHooks,
+		Values:                 t.Values,
 	}
 }
 
@@ -493,7 +604,16 @@ func ToIOResult(r Result) IOResult {
 		PendingCommandNarrowing: r.PendingCommandNarrowing,
 
 		PendingPermissionInput: r.PendingPermissionInput,
+		ValueFormat:            ioValueFormat(r.Values),
 	}
+}
+
+// ioValueFormat is the announcement a result of contract c carries.
+func ioValueFormat(c ValueContract) int {
+	if c.Exact() {
+		return exactResultFormat
+	}
+	return 0
 }
 
 // FromIOResult converts an [IOResult] back to a [Result]. The Error
@@ -538,7 +658,16 @@ func FromIOResult(r IOResult) Result {
 		PendingCommandNarrowing: r.PendingCommandNarrowing,
 
 		PendingPermissionInput: r.PendingPermissionInput,
+		Values:                 resultValueContract(r),
 	}
+}
+
+// resultValueContract is the contract a result's announcement names.
+func resultValueContract(r IOResult) ValueContract {
+	if r.AnnouncesExactValues() {
+		return ExactValueContract()
+	}
+	return ValueContract{}
 }
 
 // ambientFromIO decodes the wire spelling of an ambient-context policy. An

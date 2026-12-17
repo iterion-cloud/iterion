@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 	"github.com/iterion-cloud/iterion/pkg/connector/exec"
 	"github.com/iterion-cloud/iterion/pkg/connector/spec"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
@@ -78,6 +79,9 @@ func (e *ClawExecutor) executeToolNodeAction(ctx context.Context, node *ir.ToolN
 	if err := checkOperationUsable(node, pkg, op); err != nil {
 		return nil, err
 	}
+	if err := refuseInexactOutcomePredicate(ctx, node, pkg, op); err != nil {
+		return nil, err
+	}
 
 	params, err := e.renderActionParams(ctx, node, op, input, secretsMaterialized)
 	if err != nil {
@@ -100,7 +104,14 @@ func (e *ClawExecutor) executeToolNodeAction(ctx context.Context, node *ir.ToolN
 		defer cancel()
 	}
 
-	executor := &exec.Executor{Client: e.connectorClient, BaseURL: baseURL, UserAgent: connectorUserAgent}
+	// Under an Exact run's contract the answer's numbers decode as their
+	// lexemes (json.Number), so an id past 2^53 or a decimal such as 1.10
+	// reaches the node's output as the vendor wrote it (ADR-181 P9b); a
+	// legacy run reads binary64, as it always has.
+	executor := &exec.Executor{
+		Client: e.connectorClient, BaseURL: baseURL, UserAgent: connectorUserAgent,
+		PreciseNumbers: delegate.ValueContractFrom(ctx).Exact(),
+	}
 	start := time.Now()
 	e.emitToolNodeStarted(node.ID, actionToolName(node), len(params))
 
@@ -251,6 +262,30 @@ func checkOperationUsable(node *ir.ToolNode, pkg *spec.Package, op spec.Operatio
 		return fmt.Errorf("model: tool node %q: operation %q is at maturity %q, which promises nothing and may not be bound to a node", node.ID, op.ID, m)
 	}
 	return nil
+}
+
+// refuseInexactOutcomePredicate refuses an Exact run's call to an operation
+// whose success an outcome predicate (`success_when`) judges, before the
+// call runs. An Exact run reads the answer's numbers as their lexemes
+// (json.Number), and pkg/connector/exec evaluates the predicate with the
+// legacy numeric reading, where such a number compares unequal to the
+// literal it equals (`body.code == 0` reads false) or not at all (`>`): the
+// call would be judged on a misreading. Typed (ErrCapabilityUnsupported), as
+// a backend that cannot carry the run's values is refused.
+func refuseInexactOutcomePredicate(ctx context.Context, node *ir.ToolNode, pkg *spec.Package, op spec.Operation) error {
+	if !delegate.ValueContractFrom(ctx).Exact() {
+		return nil
+	}
+	policy := pkg.EffectiveOutcome(op)
+	if policy == nil || policy.SuccessWhen == "" {
+		return nil
+	}
+	return &delegate.ErrCapabilityUnsupported{
+		NodeID:     node.ID,
+		Backend:    pkg.Connector.ID + " (connector action)",
+		Capability: delegate.CapabilityExactValues,
+		Remedy:     fmt.Sprintf("operation %q judges its answer with the outcome predicate %q, which reads the answer's numbers with the legacy numeric reading, so an Exact run cannot call it", op.ID, policy.SuccessWhen),
+	}
 }
 
 // finishAction emits the finish hooks and turns a typed failure into the
