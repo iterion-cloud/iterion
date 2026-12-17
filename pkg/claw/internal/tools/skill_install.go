@@ -177,7 +177,9 @@ func ensureMarketplaceClone(cache, url string) error {
 		if err := os.MkdirAll(filepath.Dir(cache), 0o755); err != nil {
 			return err
 		}
-		cmd := exec.Command("git", gitlib.NoRunHooks("clone", "--depth", "1", url, cache)...)
+		// `--`: the URL and the cache directory are operands, whatever
+		// they start with.
+		cmd := exec.Command("git", gitlib.NoRunHooks("clone", "--depth", "1", "--", url, cache)...)
 		cmd.Env = gitlib.SanitizeEnv(os.Environ())
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("git clone failed: %v: %s", err, out)

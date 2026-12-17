@@ -314,7 +314,10 @@ func gitTopLevel(dir string) (top string, ok bool) {
 // probe asks the same way — check-ignore consulting the index for a file
 // (a tracked file is never ignored), the rules alone (--no-index) for a
 // directory — about the top-anchored path (`:(top)`), the one the
-// exclusion names, whatever dir is. Absent from the work tree, nothing is
+// exclusion names, whatever dir is. check-ignore takes that path as
+// written — no glob, so a name holding `[`, `*` or `?` is judged alone —
+// and refuses every magic but `top` (`literal` included, exit 128), so
+// `:(top)` is its whole spelling. Absent from the work tree, nothing is
 // walked and nothing refused. Any answer but "ignored" (exit 0) — git
 // unable to answer included — keeps the exclusion.
 func gitAddRefusesExclusionOf(dir, top, rel string) bool {
