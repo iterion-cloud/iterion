@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -651,14 +652,14 @@ func TestADispatchThatFailedPartlyIsFinishedOnce(t *testing.T) {
 	if len(w.gh.dispatched) != 5 || refAt(w, doneRef("1.1.0")) != "" || refAt(w, pendingRef("1.1.0")) == "" {
 		t.Fatalf("dispatched %v, done %q, pending %q", w.gh.dispatched, refAt(w, doneRef("1.1.0")), refAt(w, pendingRef("1.1.0")))
 	}
-	if err := f.reconcile(context.Background()); err != nil {
+	if err := f.reconcile(context.Background(), io.Discard); err != nil {
 		t.Fatalf("reconcile: %v\n%s", err, log)
 	}
 	if len(w.gh.dispatched) != 6 || w.gh.dispatched[5] != "release-images.yml@v1.1.0" {
 		t.Errorf("dispatched %v, want only release-images.yml added", w.gh.dispatched)
 	}
 	runsBefore := w.gh.count("GET", "actions/workflows/")
-	if err := f.reconcile(context.Background()); err != nil {
+	if err := f.reconcile(context.Background(), io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	if n := w.gh.count("GET", "actions/workflows/") - runsBefore; n != 0 || len(w.gh.dispatched) != 6 {
@@ -744,7 +745,7 @@ func TestAPendingReleaseDispatchesEachTargetOnce(t *testing.T) {
 			}
 			w.gh.fail["dispatches/release-images.yml"] = 1000
 			for range 3 {
-				if err := f.reconcile(context.Background()); err == nil {
+				if err := f.reconcile(context.Background(), io.Discard); err == nil {
 					t.Fatalf("reconcile finished a release whose dispatch keeps failing\n%s", log)
 				}
 			}
@@ -884,7 +885,7 @@ func TestADocsDispatchRunsTheTipsDefinition(t *testing.T) {
 				t.Fatalf("docs.yml has no %q", tc.from)
 			}
 			landOnMain(t, w, "ci(docs): edit the dispatch", map[string]string{".github/workflows/docs.yml": edited})
-			if err := f.reconcile(context.Background()); err != nil || refAt(w, doneRef("1.1.0")) == "" {
+			if err := f.reconcile(context.Background(), io.Discard); err != nil || refAt(w, doneRef("1.1.0")) == "" {
 				t.Fatalf("reconcile = %v\n%s", err, log)
 			}
 			var docs []string
@@ -901,6 +902,70 @@ func TestADocsDispatchRunsTheTipsDefinition(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestTheReleaseTagIsWrittenWithTheReleaseAppsToken: ruleset 29414691 lets
+// the release app alone create a v* tag (#4427). publish creates the tag's
+// ref with the app's token; the reconcile job, which holds no such token,
+// defers a pending release whose tag is missing — it writes nothing past the
+// tag, never tries the job token, and names the tag on stdout — and the
+// reconcile-tag job, with the token, finishes it.
+func TestTheReleaseTagIsWrittenWithTheReleaseAppsToken(t *testing.T) {
+	t.Run("publish", func(t *testing.T) {
+		w := newWorld(t)
+		f, log := mustFlow(t, w)
+		w.prepare("1.1.0", punctuated, nil)
+		dir := collectCut(t, w, f)
+		if err := w.publish(f, dir, "main", "workflow_dispatch", "minor", "", w.baseSHA); err != nil {
+			t.Fatalf("publish: %v\n%s", err, log)
+		}
+		if refAt(w, "tags/v1.1.0") == "" || w.gh.jobTokenTags != 0 {
+			t.Errorf("tag %q, job token tag attempts %d: want the tag, written with the app's token alone\n%s", refAt(w, "tags/v1.1.0"), w.gh.jobTokenTags, log)
+		}
+	})
+	t.Run("reconcile, then reconcile-tag", func(t *testing.T) {
+		w := newWorld(t)
+		f, log := mustFlow(t, w)
+		w.prepare("1.1.0", punctuated, nil)
+		pendingCommit(t, w, f)
+		app := f.committer
+		f.committer = nil
+		var out bytes.Buffer
+		if err := f.reconcile(context.Background(), &out); err != nil {
+			t.Fatalf("reconcile without the app's token: %v\n%s", err, log)
+		}
+		if out.String() != "tags=v1.1.0\n" {
+			t.Errorf("reconcile printed %q, want the deferred tag", out.String())
+		}
+		if refAt(w, "tags/v1.1.0") != "" || w.gh.jobTokenTags != 0 || len(w.gh.dispatched) != 0 || refAt(w, doneRef("1.1.0")) != "" || refAt(w, pendingRef("1.1.0")) == "" {
+			t.Fatalf("the deferring reconcile wrote past the tag: tag %q, job token tag attempts %d, dispatched %v, done %q, pending %q", refAt(w, "tags/v1.1.0"), w.gh.jobTokenTags, w.gh.dispatched, refAt(w, doneRef("1.1.0")), refAt(w, pendingRef("1.1.0")))
+		}
+		f.committer = app
+		out.Reset()
+		if err := f.reconcile(context.Background(), &out); err != nil {
+			t.Fatalf("reconcile with the app's token: %v\n%s", err, log)
+		}
+		if out.String() != "tags=\n" || refAt(w, "tags/v1.1.0") == "" || refAt(w, doneRef("1.1.0")) == "" || refAt(w, pendingRef("1.1.0")) != "" {
+			t.Errorf("reconcile-tag printed %q, tag %q, done %q, pending %q: want the release finished", out.String(), refAt(w, "tags/v1.1.0"), refAt(w, doneRef("1.1.0")), refAt(w, pendingRef("1.1.0")))
+		}
+	})
+	t.Run("an already tagged pending release needs no token", func(t *testing.T) {
+		w := newWorld(t)
+		f, log := mustFlow(t, w)
+		w.prepare("1.1.0", punctuated, nil)
+		rc := pendingCommit(t, w, f)
+		if err := f.tagRelease(context.Background(), rc); err != nil {
+			t.Fatal(err)
+		}
+		f.committer = nil
+		var out bytes.Buffer
+		if err := f.reconcile(context.Background(), &out); err != nil {
+			t.Fatalf("reconcile: %v\n%s", err, log)
+		}
+		if out.String() != "tags=\n" || refAt(w, doneRef("1.1.0")) == "" {
+			t.Errorf("printed %q, done %q: a tagged release finishes without the app's token", out.String(), refAt(w, doneRef("1.1.0")))
+		}
+	})
 }
 
 // TestReconcileFinishesAPendingRelease: whatever stage a run stopped at, the
@@ -934,7 +999,7 @@ func TestReconcileFinishesAPendingRelease(t *testing.T) {
 			if tc.buried {
 				landOnMain(t, w, "fix: merged after the release", nil)
 			}
-			if err := f.reconcile(context.Background()); err != nil {
+			if err := f.reconcile(context.Background(), io.Discard); err != nil {
 				t.Fatalf("reconcile: %v\n%s", err, log)
 			}
 			var got []string
@@ -964,7 +1029,7 @@ func TestReconcileFinishesAPendingRelease(t *testing.T) {
 			t.Fatal("the injected dispatch failure did not fail")
 		}
 		landOnMain(t, w, "feat!: the breaking change", nil)
-		if err := f.reconcile(context.Background()); err != nil {
+		if err := f.reconcile(context.Background(), io.Discard); err != nil {
 			t.Fatalf("reconcile: %v\n%s", err, log)
 		}
 		if refAt(w, doneRef("1.1.0")) == "" || refAt(w, pendingRef("1.1.0")) != "" {
@@ -994,7 +1059,7 @@ func TestADoneReleaseIsNeverTouchedAgain(t *testing.T) {
 	delete(w.gh.releases, "v1.1.0")
 	gittest.Run(t, w.origin, "tag", "-d", "v1.1.0")
 	callsBefore := len(w.gh.calls)
-	if err := f.reconcile(context.Background()); err != nil {
+	if err := f.reconcile(context.Background(), io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range w.gh.calls[callsBefore:] {
@@ -1015,7 +1080,7 @@ func TestADoneReleaseIsNeverTouchedAgain(t *testing.T) {
 	}
 	// A pending marker put back on its base is never finished.
 	gittest.Run(t, w.origin, "update-ref", "refs/"+pendingRef("1.1.0"), w.baseSHA)
-	if err := f.reconcile(context.Background()); err == nil || !strings.Contains(err.Error(), "was retracted") {
+	if err := f.reconcile(context.Background(), io.Discard); err == nil || !strings.Contains(err.Error(), "was retracted") {
 		t.Errorf("reconcile over a retracted release's pending marker: %v", err)
 	}
 }
@@ -1056,7 +1121,7 @@ func TestAReleaseCommitIsAdoptedByItsIdentity(t *testing.T) {
 			w.gh.authorName, w.gh.authorEmail = tc.author, tc.email
 			writeTree(t, w.work, map[string]string{".mailmap": fakeAppAuthorName + " <" + fakeAppAuthorEmail + "> mallory <mallory@example.com>\n"})
 			sha := forgeRelease(t, w, full(w))
-			err := f.reconcile(context.Background())
+			err := f.reconcile(context.Background(), io.Discard)
 			if tc.adopted {
 				if err != nil {
 					t.Fatalf("reconcile refused the release commit of %s: %v\n%s", tc.name, err, log)
@@ -1186,7 +1251,7 @@ func TestReconcileActsOnMarkersOnly(t *testing.T) {
 		gittest.Run(t, w.origin, "update-ref", "refs/heads/main", w.baseSHA)
 		landOnMain(t, w, "chore: x\n\n\x1e"+offBranch+"\x1fchore: release v9.9.9\n\n"+flowTrailer+"\n"+baseTrailer+w.baseSHA+"\x1e", nil)
 		landOnMain(t, w, "docs: the trailer "+flowTrailer+" is quoted here", nil)
-		if err := f.reconcile(context.Background()); err != nil {
+		if err := f.reconcile(context.Background(), io.Discard); err != nil {
 			t.Fatalf("reconcile: %v\n%s", err, log)
 		}
 		for _, c := range w.gh.calls {
@@ -1235,7 +1300,7 @@ func TestReconcileActsOnMarkersOnly(t *testing.T) {
 			if tc.forge != nil {
 				tc.forge(w, sha)
 			}
-			err := f.reconcile(context.Background())
+			err := f.reconcile(context.Background(), io.Discard)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("reconcile error = %v, want %q", err, tc.want)
 			}
@@ -1251,7 +1316,7 @@ func TestReconcileActsOnMarkersOnly(t *testing.T) {
 		w := newWorld(t)
 		f, log := mustFlow(t, w)
 		forgeRelease(t, w, full(w, nil))
-		if err := f.reconcile(context.Background()); err != nil {
+		if err := f.reconcile(context.Background(), io.Discard); err != nil {
 			t.Fatalf("reconcile: %v\n%s", err, log)
 		}
 		if refAt(w, doneRef("1.1.0")) == "" {
@@ -1264,7 +1329,7 @@ func TestReconcileActsOnMarkersOnly(t *testing.T) {
 		sha := landOnMain(t, w, "chore: release v1.1.0\n\nIt mentions "+flowTrailer+" inline.\n\n"+baseTrailer+w.baseSHA, nil)
 		w.gh.created[sha] = true
 		gittest.Run(t, w.origin, "update-ref", "refs/"+pendingRef("1.1.0"), w.baseSHA)
-		if err := f.reconcile(context.Background()); err != nil {
+		if err := f.reconcile(context.Background(), io.Discard); err != nil {
 			t.Fatalf("reconcile: %v", err)
 		}
 		if w.originRef("refs/tags/v1.1.0") != "" || refAt(w, pendingRef("1.1.0")) != "" {
@@ -1291,7 +1356,7 @@ func TestReconcileActsOnMarkersOnly(t *testing.T) {
 		gittest.Run(t, other, "push", "-q", "origin", merge+":refs/heads/main")
 		w.gh.created[merge] = true
 		gittest.Run(t, w.origin, "update-ref", "refs/"+pendingRef("1.1.0"), side)
-		if err := f.reconcile(context.Background()); err != nil {
+		if err := f.reconcile(context.Background(), io.Discard); err != nil {
 			t.Fatalf("reconcile: %v", err)
 		}
 		if w.originRef("refs/tags/v1.1.0") != "" {
@@ -1302,7 +1367,7 @@ func TestReconcileActsOnMarkersOnly(t *testing.T) {
 		w := newWorld(t)
 		f, log := mustFlow(t, w)
 		gittest.Run(t, w.origin, "update-ref", "refs/"+pendingRef("1.1.0"), w.baseSHA)
-		if err := f.reconcile(context.Background()); err != nil {
+		if err := f.reconcile(context.Background(), io.Discard); err != nil {
 			t.Fatal(err)
 		}
 		if refAt(w, pendingRef("1.1.0")) != "" || !strings.Contains(log.String(), "::notice::the attempt to release v1.1.0") {
@@ -1314,7 +1379,7 @@ func TestReconcileActsOnMarkersOnly(t *testing.T) {
 		f, log := mustFlow(t, w)
 		gittest.Run(t, w.origin, "update-ref", "refs/tags/releaseflow-pending-v1.2.0-rc.1", w.baseSHA)
 		gittest.Run(t, w.origin, "tag", "releaseflow-pending-vnext", w.baseSHA)
-		if err := f.reconcile(context.Background()); err != nil {
+		if err := f.reconcile(context.Background(), io.Discard); err != nil {
 			t.Fatalf("reconcile: %v", err)
 		}
 		if !strings.Contains(log.String(), "::notice::refs/tags/releaseflow-pending-v1.2.0-rc.1 is no pending marker") {
@@ -1354,7 +1419,7 @@ func TestTheGateTagIsARecordedRelease(t *testing.T) {
 		if err := f.verifyTag(context.Background(), "refs/tags/v1.1.0", rc.SHA, &out); err != nil || out.String() != "version=1.1.0\n" {
 			t.Fatalf("verify-tag (pending): %v %q", err, out.String())
 		}
-		if err := f.reconcile(context.Background()); err != nil {
+		if err := f.reconcile(context.Background(), io.Discard); err != nil {
 			t.Fatal(err)
 		}
 		landOnMain(t, w, "fix: after", nil)
@@ -1365,7 +1430,7 @@ func TestTheGateTagIsARecordedRelease(t *testing.T) {
 	})
 	t.Run("a shallow clone after main moved is an error, not a no", func(t *testing.T) {
 		w, f, rc := setup(t)
-		if err := f.reconcile(context.Background()); err != nil {
+		if err := f.reconcile(context.Background(), io.Discard); err != nil {
 			t.Fatal(err)
 		}
 		landOnMain(t, w, "fix: after", nil)
@@ -1657,7 +1722,7 @@ func TestAReleaseIsProvedOnItsRecordedChangeWhateverMainBecame(t *testing.T) {
 			landOnMain(t, w, "feat(parser): later work", later)
 			g, after := mustFlow(t, w)
 			tc.build(g)
-			if err := g.reconcile(context.Background()); err != nil {
+			if err := g.reconcile(context.Background(), io.Discard); err != nil {
 				t.Fatalf("reconcile under a later main: %v\n%s", err, after)
 			}
 			if refAt(w, doneRef("1.1.0")) == "" || refAt(w, pendingRef("1.1.0")) != "" {

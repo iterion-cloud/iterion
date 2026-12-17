@@ -22,8 +22,9 @@ import (
 )
 
 // releaseWorkflowPath is the workflow that cuts every release: its commit,
-// tag and GitHub Release are written through the API under the job's token
-// (ADR-187), and the runs their pushes used to start are dispatched.
+// tag and GitHub Release are written through the API — the commit and the
+// tag's ref under the release app's token, the rest under the job's (ADR-187,
+// #4427) — and the runs their pushes would start are dispatched.
 const releaseWorkflowPath = "../../.github/workflows/version.yml"
 
 type releaseStep struct {
@@ -124,13 +125,15 @@ func TestReleaseRunsNeverOverlap(t *testing.T) {
 // The automatic release rule (#3741): a release follows a green HEAVY run of
 // 🧪 Tests on main, at most once a day, for the commit that run proved.
 const (
-	// The four jobs: reconcile and publish write and run main's helper
-	// only; gate reads and runs main's scripts and helper; prepare runs
+	// The five jobs: reconcile, reconcile-tag and publish write and run
+	// main's helper only (reconcile-tag and publish with the release app's
+	// token); gate reads and runs main's scripts and helper; prepare runs
 	// release-it and is untrusted by design (ADR-187).
-	reconcileJob   = "reconcile"
-	releaseGateJob = "gate"
-	prepareJob     = "prepare"
-	publishJob     = "publish"
+	reconcileJob    = "reconcile"
+	reconcileTagJob = "reconcile-tag"
+	releaseGateJob  = "gate"
+	prepareJob      = "prepare"
+	publishJob      = "publish"
 
 	lineStepID  = "line"
 	heavyStepID = "heavy"
@@ -244,8 +247,8 @@ func TestTheTrustedJobsArePinnedExactly(t *testing.T) {
 	}
 	pin := yamlValue(t, mustRead(t, filepath.Join(releasePinsDir, "version.yml"))).(map[string]any)
 	jobs := doc["jobs"].(map[string]any)
-	if got := slices.Sorted(maps.Keys(jobs)); !slices.Equal(got, []string{releaseGateJob, prepareJob, publishJob, reconcileJob}) {
-		t.Errorf("version.yml's jobs are %v, want exactly gate, prepare, publish and reconcile", got)
+	if got := slices.Sorted(maps.Keys(jobs)); !slices.Equal(got, []string{releaseGateJob, prepareJob, publishJob, reconcileJob, reconcileTagJob}) {
+		t.Errorf("version.yml's jobs are %v, want exactly gate, prepare, publish, reconcile and reconcile-tag", got)
 	}
 	top := map[string]any{}
 	for k, v := range doc {
@@ -312,6 +315,12 @@ func TestThePrepareJobIsUntrustedByConstruction(t *testing.T) {
 // directory. Nothing of the event, the token, the secrets, the vars.
 var prepareExpression = regexp.MustCompile(`^(?:needs\.gate\.outputs\.[a-z_]+|steps\.[a-z_]+\.outputs\.[a-z_]+|runner\.temp)$`)
 
+// prepareJobIfExpression is what prepare's job-level `if:` may read besides:
+// the gate's result and cancelled(), the status function that keeps a
+// skipped reconcile-tag upstream from skipping it. GitHub evaluates that
+// condition before the job starts; the job's own steps get neither.
+var prepareJobIfExpression = regexp.MustCompile(`^(?:needs\.gate\.outputs\.[a-z_]+|needs\.gate\.result|cancelled\()$`)
+
 // prepareContexts lists the context references of an expression, string
 // literals dropped: each dotted or indexed name, and each function call.
 func prepareContexts(expr string) []string {
@@ -337,11 +346,20 @@ func prepareFindings(t *testing.T, src []byte) []string {
 	node := doc.Jobs[prepareJob]
 	var findings []string
 	var walk func(n *yaml.Node, key string)
+	jobIf := (*yaml.Node)(nil)
 	walk = func(n *yaml.Node, key string) {
 		switch n.Kind {
 		case yaml.MappingNode:
 			for i := 0; i+1 < len(n.Content); i += 2 {
 				walk(n.Content[i], "")
+				if n == &node && n.Content[i].Value == "if" {
+					jobIf = n.Content[i+1]
+					// An anchored condition could be aliased into a step,
+					// carrying the contexts the job-level if alone may read.
+					if jobIf.Anchor != "" || jobIf.Kind == yaml.AliasNode {
+						findings = append(findings, "version.yml's prepare job anchors or aliases its job-level if: its extra contexts would reach wherever the alias lands")
+					}
+				}
 				walk(n.Content[i+1], n.Content[i].Value)
 			}
 		case yaml.SequenceNode, yaml.DocumentNode:
@@ -353,17 +371,17 @@ func prepareFindings(t *testing.T, src []byte) []string {
 			// trusted job's token, say: it is judged where it lands.
 			walk(n.Alias, key)
 		case yaml.ScalarNode:
-			var exprs []string
-			for _, m := range regexp.MustCompile(`\$\{\{(.*?)\}\}`).FindAllStringSubmatch(n.Value, -1) {
-				exprs = append(exprs, m[1])
-			}
+			// Expressions across lines included, as GitHub reads them.
+			exprs := exprBodies(n.Value)
 			if key == "if" && !strings.Contains(n.Value, "${{") {
 				exprs = append(exprs, n.Value)
 			}
 			for _, e := range exprs {
 				for _, c := range prepareContexts(e) {
-					if !prepareExpression.MatchString(strings.Join(strings.Fields(c), "")) {
-						findings = append(findings, fmt.Sprintf("version.yml's prepare job reads %q in %q: it reads only what the gate proved, its steps' outputs and runner.temp", c, strings.TrimSpace(e)))
+					c = strings.Join(strings.Fields(c), "")
+					allowedHere := prepareExpression.MatchString(c) || (n == jobIf && prepareJobIfExpression.MatchString(c))
+					if !allowedHere {
+						findings = append(findings, fmt.Sprintf("version.yml's prepare job reads %q in %q: it reads only what the gate proved, its steps' outputs and runner.temp (its job-level if, the gate's result and cancelled() besides)", c, strings.TrimSpace(e)))
 					}
 				}
 			}
@@ -442,14 +460,19 @@ func TestThePrepareGuardRefusesEachBreach(t *testing.T) {
 		{"the token in capitals", envAnchor, envAnchor + "          TOK: ${{ GITHUB.TOKEN }}\n", `reads "GITHUB.TOKEN"`},
 		{"the event's input", envAnchor, envAnchor + "          IN: ${{ github.event.inputs.version }}\n", `reads "github.event.inputs.version"`},
 		{"a condition on vars", "        if: steps.recommend.outputs.recommended != ''", "        if: vars.RELEASE != '' && steps.recommend.outputs.recommended != ''", `reads "vars.RELEASE"`},
-		{"a self-hosted runner", "    if: needs.gate.outputs.base != ''\n    runs-on: ubuntu-latest\n", "    if: needs.gate.outputs.base != ''\n    runs-on: [self-hosted, arc]\n", "not the pinned ubuntu-latest"},
-		{"an environment", "    if: needs.gate.outputs.base != ''\n", "    if: needs.gate.outputs.base != ''\n    environment: release\n", "sets environment"},
-		{"a container", "    if: needs.gate.outputs.base != ''\n", "    if: needs.gate.outputs.base != ''\n    container: node:24\n", "sets container"},
-		{"services", "    if: needs.gate.outputs.base != ''\n", "    if: needs.gate.outputs.base != ''\n    services:\n      db:\n        image: x\n", "sets services"},
+		{"a self-hosted runner", "    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.base != '' }}\n    runs-on: ubuntu-latest\n", "    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.base != '' }}\n    runs-on: [self-hosted, arc]\n", "not the pinned ubuntu-latest"},
+		{"an environment", "    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.base != '' }}\n", "    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.base != '' }}\n    environment: release\n", "sets environment"},
+		{"a container", "    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.base != '' }}\n", "    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.base != '' }}\n    container: node:24\n", "sets container"},
+		{"services", "    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.base != '' }}\n", "    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.base != '' }}\n    services:\n      db:\n        image: x\n", "sets services"},
 		{"a cached setup-go", "          # Nothing restored, nothing saved: no cache crosses this job.\n          cache: false\n", "", "restores or saves a build cache"},
 		{"an alias of a trusted job's token", envAnchor, envAnchor + "          TOK: *tok\n", `reads "github.token"`},
 		{"github-script", "      - name: Install deps\n", "      - uses: actions/github-script@v7\n        with:\n          script: console.log(1)\n\n      - name: Install deps\n", "uses actions/github-script"},
 		{"a docker step", "      - name: Install deps\n", "      - uses: docker://alpine:3\n\n      - name: Install deps\n", "uses docker://alpine:3"},
+		{"the event in the job's condition", "    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.base != '' }}\n", "    if: ${{ !cancelled() && github.actor == 'x' && needs.gate.outputs.base != '' }}\n", `reads "github.actor"`},
+		{"another status function in the job's condition", "    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.base != '' }}\n", "    if: ${{ always() && needs.gate.outputs.base != '' }}\n", `reads "always("`},
+		{"the token across a block scalar's lines", envAnchor, envAnchor + "          TOK: |\n            ${{ github.token\n            }}\n", `reads "github.token"`},
+		{"an anchored job-level condition", "    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.base != '' }}\n", "    if: &jif ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.base != '' }}\n", "anchors or aliases its job-level if"},
+		{"a status function in a step's condition", "        if: steps.recommend.outputs.recommended != ''", "        if: ${{ !cancelled() && steps.recommend.outputs.recommended != '' }}", `reads "cancelled("`},
 		{"a second document", "", "\n---\njobs:\n  evil:\n    runs-on: ubuntu-latest\n    steps: [{run: echo x}]\n", "a second YAML document"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -676,5 +699,173 @@ func TestTheDailyCapLetsOneAutomaticReleaseADay(t *testing.T) {
 				t.Errorf("log does not say %q:\n%s", tc.wantLog, r.log)
 			}
 		})
+	}
+}
+
+// TestTheReleaseChainRunsPastASkippedReconcileTag: reconcile-tag is skipped
+// in every run without a deferred tag, and GitHub applies a skip to every
+// job down the chain whose condition carries no status function — not to
+// the direct needs alone — so a release would never be cut, with every run
+// green (#4427). The jobs' own conditions are evaluated over every outcome
+// of the jobs before them: each job runs exactly when every job before it
+// proved its part.
+func TestTheReleaseChainRunsPastASkippedReconcileTag(t *testing.T) {
+	var wf struct {
+		Jobs map[string]struct {
+			If      string            `yaml:"if"`
+			Needs   any               `yaml:"needs"`
+			Outputs map[string]string `yaml:"outputs"`
+			Steps   []struct {
+				ID  string `yaml:"id"`
+				Run string `yaml:"run"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yamlSingle(mustRead(t, releaseWorkflowPath), &wf); err != nil {
+		t.Fatal(err)
+	}
+	// The deferred tags reach reconcile-tag only through reconcile's
+	// output: the reconcile step's stdout appended to $GITHUB_OUTPUT, the
+	// job's `tags` output, reconcile-tag's condition on it.
+	reconcile := wf.Jobs[reconcileJob]
+	if got := reconcile.Outputs["tags"]; got != "${{ steps.reconcile.outputs.tags }}" {
+		t.Errorf("%s's tags output is %q, want the reconcile step's", reconcileJob, got)
+	}
+	appended := false
+	for _, st := range reconcile.Steps {
+		if st.ID == "reconcile" && strings.HasSuffix(strings.TrimSpace(st.Run), `reconcile -latest-script "${RUNNER_TEMP}/release-guards/release-line-latest.sh" -hold-script "${RUNNER_TEMP}/release-guards/release-major-hold.sh" >> "$GITHUB_OUTPUT"`) {
+			appended = true
+		}
+	}
+	if !appended {
+		t.Errorf("%s's reconcile step does not append the helper's stdout to $GITHUB_OUTPUT: a deferred tag would never reach %s", reconcileJob, reconcileTagJob)
+	}
+	if got := strings.TrimSpace(wf.Jobs[reconcileTagJob].If); got != "needs.reconcile.outputs.tags != ''" {
+		t.Errorf("%s runs on %q, want exactly when reconcile deferred a tag", reconcileTagJob, got)
+	}
+	needsOf := func(job string) []string {
+		switch v := wf.Jobs[job].Needs.(type) {
+		case string:
+			return []string{v}
+		case []any:
+			var out []string
+			for _, n := range v {
+				out = append(out, fmt.Sprint(n))
+			}
+			return out
+		}
+		return nil
+	}
+	downstream := map[string]bool{}
+	for changed := true; changed; {
+		changed = false
+		for job := range wf.Jobs {
+			if downstream[job] {
+				continue
+			}
+			for _, n := range needsOf(job) {
+				if n == reconcileTagJob || downstream[n] {
+					downstream[job], changed = true, true
+				}
+			}
+		}
+	}
+	for _, want := range []string{releaseGateJob, prepareJob, publishJob} {
+		if !downstream[want] {
+			t.Fatalf("%s is not downstream of %s: the chain this guard reads changed", want, reconcileTagJob)
+		}
+	}
+	// The conditions themselves, evaluated (evalContexts) over every outcome
+	// of the jobs before each one, under GitHub's rules: without a status
+	// function a job runs only when every job up its needs chain succeeded;
+	// with one, on its condition alone; a cancelled run starts nothing. A
+	// spelling check would pass an `||` that runs prepare after a failed gate.
+	var raw struct{ Jobs map[string]map[string]any }
+	if err := yamlSingle(mustRead(t, releaseWorkflowPath), &raw); err != nil {
+		t.Fatal(err)
+	}
+	str := func(v any) string { s, _ := v.(string); return s }
+	order := []string{reconcileJob, reconcileTagJob, releaseGateJob, prepareJob, publishJob}
+	bad, publishes, scenarios := 0, 0, 0
+	for _, r := range []string{"success", "failure", "skipped"} {
+		for _, tags := range []string{"", "v1.2.3"} {
+			for _, tagJob := range []string{"success", "failure", "cancelled"} {
+				for _, gate := range []string{"success", "failure"} {
+					for _, base := range []string{"", "abc"} {
+						for _, prep := range []string{"success", "failure"} {
+							for _, version := range []string{"", "1.2.4"} {
+								for _, cancelled := range []bool{false, true} {
+									scenarios++
+									outcome := map[string]string{reconcileJob: r, reconcileTagJob: tagJob, releaseGateJob: gate, prepareJob: prep, publishJob: "success"}
+									outs := map[string]map[string]any{
+										reconcileJob:   {"tags": tags, "branch": "main"},
+										releaseGateJob: {"base": base},
+										prepareJob:     {"version": version},
+									}
+									result, outputs, ran := map[string]string{}, map[string]map[string]any{}, map[string]bool{}
+									var chainOK func(job string) bool
+									chainOK = func(job string) bool {
+										for _, n := range needsOf(job) {
+											if result[n] != "success" || !chainOK(n) {
+												return false
+											}
+										}
+										return true
+									}
+									for _, job := range order {
+										runs := job == reconcileJob && r != "skipped"
+										if job != reconcileJob && !cancelled {
+											cond := str(raw.Jobs[job]["if"])
+											runs = statusFunction.MatchString(cond) || chainOK(job)
+											if runs && strings.TrimSpace(cond) != "" {
+												needs := map[string]any{}
+												for _, n := range needsOf(job) {
+													needs[n] = map[string]any{"result": result[n], "outputs": outputs[n]}
+												}
+												v, err := evalContexts(cond, map[string]any{"event_name": "workflow_dispatch"}, needs)
+												if err != nil {
+													t.Fatalf("%s's condition %q: %v", job, cond, err)
+												}
+												runs = truthy(v)
+											}
+										}
+										ran[job], outputs[job] = runs, map[string]any{}
+										if !runs {
+											result[job] = "skipped"
+											continue
+										}
+										result[job] = outcome[job]
+										if outcome[job] == "success" && outs[job] != nil {
+											outputs[job] = outs[job]
+										}
+									}
+									up := !cancelled && r == "success" && (tags == "" || tagJob == "success")
+									want := map[string]bool{
+										reconcileTagJob: !cancelled && r == "success" && tags != "",
+										releaseGateJob:  up,
+										prepareJob:      up && gate == "success" && base != "",
+										publishJob:      up && gate == "success" && base != "" && prep == "success" && version != "",
+									}
+									if ran[publishJob] {
+										publishes++
+									}
+									for _, job := range order[1:] {
+										if ran[job] != want[job] {
+											bad++
+											if bad <= 5 {
+												t.Errorf("reconcile %s (tags %q), reconcile-tag %s, gate %s (base %q), prepare %s (version %q), cancelled %v: %s runs=%v, want %v", r, tags, tagJob, gate, base, prep, version, cancelled, job, ran[job], want[job])
+											}
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if bad > 0 || publishes == 0 {
+		t.Errorf("%d of %d scenarios' job decisions are wrong, publish ran in %d: the release must be cut exactly when every job before it proved its part", bad, scenarios, publishes)
 	}
 }

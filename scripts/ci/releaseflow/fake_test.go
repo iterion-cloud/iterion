@@ -63,6 +63,9 @@ type fakeGitHub struct {
 	// both stay empty for a flow that sends each token where it belongs.
 	jobTokenCommits   int
 	appTokenElsewhere []string
+	// jobTokenTags counts release tag refs the job token tried to create,
+	// which the tag ruleset refuses.
+	jobTokenTags int
 	// authorName and authorEmail, when set, replace the release app's
 	// identity on the next commits: a commit GitHub signed under another
 	// bot account.
@@ -235,12 +238,19 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	f.calls = append(f.calls, r.Method+" "+r.URL.RequestURI())
 	body, _ := io.ReadAll(r.Body)
 	commit := r.URL.Path == "/graphql" && strings.Contains(string(body), "createCommitOnBranch")
+	// A release tag's ref: ruleset 29414691 lets the release app alone
+	// create refs/tags/v* (#4427).
+	tagRef := r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/git/refs") && strings.Contains(string(body), `"ref":"refs/tags/v`)
 	switch {
 	case commit && auth != "Bearer "+fakeAppToken:
 		f.jobTokenCommits++
 		writeJSON(w, http.StatusOK, map[string]any{"data": map[string]any{"createCommitOnBranch": nil}, "errors": []map[string]string{{"type": "FORBIDDEN", "message": "Repository rule violations found: the job token cannot write main"}}})
 		return
-	case !commit && auth == "Bearer "+fakeAppToken:
+	case tagRef && auth != "Bearer "+fakeAppToken:
+		f.jobTokenTags++
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"message": "Repository rule violations found\n\nCannot create ref due to creations being restricted."})
+		return
+	case !commit && !tagRef && auth == "Bearer "+fakeAppToken:
 		f.appTokenElsewhere = append(f.appTokenElsewhere, r.Method+" "+r.URL.RequestURI())
 		writeJSON(w, http.StatusForbidden, map[string]string{"message": "Resource not accessible by integration"})
 		return

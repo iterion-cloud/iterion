@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -37,7 +38,14 @@ func workflowHelperCalls(t *testing.T, file string) map[string]string {
 	for _, job := range wf.Jobs {
 		for _, st := range job.Steps {
 			if m := call.FindStringSubmatch(st.Run); m != nil {
-				calls[st.ID] = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(m[1]), `>> "$GITHUB_OUTPUT"`))
+				args := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(m[1]), `>> "$GITHUB_OUTPUT"`))
+				// Jobs may share a step id (publish's and reconcile-tag's
+				// `helper` both build the helper): one id, one call, so
+				// the steps must agree.
+				if prev, seen := calls[st.ID]; seen && prev != args {
+					t.Fatalf("%s runs the helper as %q and %q under the step id %q: one id, one call", file, prev, args, st.ID)
+				}
+				calls[st.ID] = args
 			}
 		}
 	}
@@ -123,7 +131,7 @@ func TestTheWorkflowsCallTheHelperItKnows(t *testing.T) {
 			t.Errorf("releaseflow %v printed %q, want %q", words, out.String(), wantOut)
 		}
 	}
-	step(version["reconcile"], "")
+	step(version["reconcile"], "tags=\n")
 	step(version["plan"], "base="+w.baseSHA+"\n")
 	step(version["collect"], "version=1.1.0\n")
 	step(version["intent"], "cut=true\n")
@@ -133,11 +141,23 @@ func TestTheWorkflowsCallTheHelperItKnows(t *testing.T) {
 	}
 	w.gh.addArtifact(fakeRunID, intentArtifact, intentFile, recorded)
 	if committers != 0 {
-		t.Errorf("%d subcommand(s) before publish asked for the release app's token: only publish holds it", committers)
+		t.Errorf("%d subcommand(s) before publish asked for the release app's token: reconcile holds it in the reconcile-tag job alone, which sets RELEASE_COMMIT_TOKEN", committers)
 	}
 	step(version["publish"], "")
 	if committers != 1 {
 		t.Errorf("publish asked for the release app's token %d time(s), want once", committers)
+	}
+	// reconcile-tag, as its job runs it: it takes the release app's token
+	// for the tags it writes, and without one it fails rather than defer
+	// again and end green.
+	step(version["finish"], "tags=\n")
+	if committers != 2 {
+		t.Errorf("reconcile-tag asked for the release app's token %d time(s) in all, want once more than publish", committers)
+	}
+	newCommitter = restoreCommitter
+	t.Setenv("RELEASE_COMMIT_TOKEN", "")
+	if err := run(context.Background(), shellWords(t, version["finish"], env), io.Discard, &log); err == nil || !strings.Contains(err.Error(), "RELEASE_COMMIT_TOKEN") {
+		t.Errorf("reconcile-tag with an empty RELEASE_COMMIT_TOKEN: %v, want the missing token named", err)
 	}
 	sha := w.originRef("refs/tags/v1.1.0^{commit}")
 	if refAt(w, doneRef("1.1.0")) == "" {

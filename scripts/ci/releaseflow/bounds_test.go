@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -149,7 +150,7 @@ func TestAReleaseCommitNamesAProvenRun(t *testing.T) {
 			if tc.bend != nil {
 				tc.bend(w, rc)
 			}
-			err := f.reconcile(context.Background())
+			err := f.reconcile(context.Background(), io.Discard)
 			if tc.adopt {
 				if err != nil || refAt(w, doneRef("1.1.0")) == "" {
 					t.Fatalf("reconcile = %v\n%s", err, log)
@@ -186,7 +187,7 @@ func TestAStuckMarkerDoesNotStopTheOthers(t *testing.T) {
 	// be that release but is no bot's: an error, never adopted.
 	landOnMain(t, w, "chore: release v1.0.1\n\n"+flowTrailer+"\n"+baseTrailer+rc.SHA, nil)
 	gittest.Run(t, w.origin, "update-ref", "refs/"+pendingRef("1.0.1"), rc.SHA)
-	err := f.reconcile(context.Background())
+	err := f.reconcile(context.Background(), io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "releaseflow-pending-v1.0.1") || strings.Contains(err.Error(), "releaseflow-pending-v1.1.0") {
 		t.Errorf("reconcile = %v, want v1.0.1 stuck alone", err)
 	}
@@ -248,7 +249,7 @@ func TestAModeChangeIsNoDerivation(t *testing.T) {
 	w.gh.modes = map[string]string{"package.json": "100755"}
 	forgeRelease(t, w, files)
 	w.gh.modes = nil
-	if err := f.reconcile(context.Background()); err == nil || !strings.Contains(err.Error(), "mode 100644 -> 100755") || refAt(w, doneRef("1.1.0")) != "" {
+	if err := f.reconcile(context.Background(), io.Discard); err == nil || !strings.Contains(err.Error(), "mode 100644 -> 100755") || refAt(w, doneRef("1.1.0")) != "" {
 		t.Errorf("reconcile = %v", err)
 	}
 }
@@ -279,7 +280,7 @@ func TestAGitlinkHiddenBySubmoduleConfigIsNoRelease(t *testing.T) {
 	w.gh.modes = map[string]string{"tools": "160000"}
 	forgeRelease(t, w, files)
 	w.gh.modes = nil
-	if err := f.reconcile(context.Background()); err == nil || !strings.Contains(err.Error(), "changes tools as A") || refAt(w, doneRef("1.1.0")) != "" {
+	if err := f.reconcile(context.Background(), io.Discard); err == nil || !strings.Contains(err.Error(), "changes tools as A") || refAt(w, doneRef("1.1.0")) != "" {
 		t.Errorf("reconcile = %v", err)
 	}
 }
@@ -472,7 +473,7 @@ func TestAModeLostFromTheBaseIsNoRelease(t *testing.T) {
 	in := intent{Run: fakeRunID, Event: "workflow_dispatch", Branch: "main", Base: w.baseSHA, Version: "1.1.0", Recommended: "1.1.0", Change: changeDigest(derived)}
 	w.gh.addArtifact(fakeRunID, intentArtifact, intentFile, in.encode())
 	forgeCommit(t, w, files)
-	if err := f.reconcile(context.Background()); err == nil || !strings.Contains(err.Error(), "mode 100755 -> 100644") || refAt(w, doneRef("1.1.0")) != "" {
+	if err := f.reconcile(context.Background(), io.Discard); err == nil || !strings.Contains(err.Error(), "mode 100755 -> 100644") || refAt(w, doneRef("1.1.0")) != "" {
 		t.Errorf("reconcile = %v\n%s", err, log)
 	}
 }

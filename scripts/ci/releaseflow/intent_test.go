@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -168,7 +169,7 @@ func TestAReleaseIsAdoptedOnlyAsItsRunsIntent(t *testing.T) {
 			if err := f.verifyTag(context.Background(), "refs/tags/v1.1.0", rc.SHA, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("verify-tag = %v, want %q", err, tc.want)
 			}
-			err := f.reconcile(context.Background())
+			err := f.reconcile(context.Background(), io.Discard)
 			if err == nil || !strings.Contains(err.Error(), tc.want) || refAt(w, doneRef("1.1.0")) != "" {
 				t.Errorf("reconcile = %v, want %q and nothing finished\n%s", err, tc.want, log)
 			}
@@ -178,7 +179,7 @@ func TestAReleaseIsAdoptedOnlyAsItsRunsIntent(t *testing.T) {
 		w := newWorld(t)
 		f, log := mustFlow(t, w)
 		rc := stopAfterCommit(t, w, f)
-		if err := f.reconcile(context.Background()); err != nil || refAt(w, doneRef("1.1.0")) == "" {
+		if err := f.reconcile(context.Background(), io.Discard); err != nil || refAt(w, doneRef("1.1.0")) == "" {
 			t.Fatalf("reconcile = %v\n%s", err, log)
 		}
 		if err := f.verifyTag(context.Background(), "refs/tags/v1.1.0", rc.SHA, &bytes.Buffer{}); err != nil {
@@ -389,7 +390,7 @@ func TestAReRunDoesNotStrandAnHonestRelease(t *testing.T) {
 			f, log := mustFlow(t, w)
 			rc := stopAfterCommit(t, w, f)
 			w.gh.actionsJobs[fakeRunID] = append(w.gh.actionsJobs[fakeRunID], laterAttempt(tc.prepare)...)
-			if err := f.reconcile(context.Background()); err != nil || refAt(w, doneRef("1.1.0")) == "" {
+			if err := f.reconcile(context.Background(), io.Discard); err != nil || refAt(w, doneRef("1.1.0")) == "" {
 				t.Fatalf("reconcile after a re-run = %v\n%s", err, log)
 			}
 			if err := f.verifyTag(context.Background(), "refs/tags/v1.1.0", rc.SHA, &bytes.Buffer{}); err != nil {
@@ -425,7 +426,7 @@ func TestAReRunDoesNotStrandAnHonestRelease(t *testing.T) {
 			}
 		}
 		w.gh.artifacts[fakeRunID][0].CreatedAt = &created
-		err = f.reconcile(context.Background())
+		err = f.reconcile(context.Background(), io.Discard)
 		if err == nil || !strings.Contains(err.Error(), "after its publish job completed") || refAt(w, doneRef("1.1.0")) != "" {
 			t.Errorf("reconcile = %v\n%s", err, log)
 		}
@@ -510,7 +511,7 @@ func TestTheIntentIsJudgedOnTheAttemptThatRecordedIt(t *testing.T) {
 			}
 			rerunDone := at.Add(40 * time.Second)
 			w.gh.actionsJobs[fakeRunID] = listingOrders(rerunAfter(w, at, &rerunDone))[order]
-			if err := f.reconcile(context.Background()); err != nil || refAt(w, doneRef("1.1.0")) == "" {
+			if err := f.reconcile(context.Background(), io.Discard); err != nil || refAt(w, doneRef("1.1.0")) == "" {
 				t.Fatalf("reconcile of attempt 1's release = %v\n%s", err, log)
 			}
 			if err := f.verifyTag(context.Background(), "refs/tags/v1.1.0", rc.SHA, &bytes.Buffer{}); err != nil {
@@ -528,7 +529,7 @@ func TestTheIntentIsJudgedOnTheAttemptThatRecordedIt(t *testing.T) {
 			w.gh.actionsJobs[fakeRunID] = listingOrders(rerunAfter(w, at, nil))[order]
 			between := at.Add(15 * time.Second)
 			w.gh.artifacts[fakeRunID][0].CreatedAt = &between
-			err = f.reconcile(context.Background())
+			err = f.reconcile(context.Background(), io.Discard)
 			if err == nil || !strings.Contains(err.Error(), "inside no window of the publish jobs") || refAt(w, doneRef("1.1.0")) != "" {
 				t.Errorf("reconcile = %v\n%s", err, log)
 			}
@@ -618,7 +619,7 @@ func TestAReRunKeepsOrLosesTheIntentByItsKind(t *testing.T) {
 		if after := len(w.gh.artifacts[fakeRunID]); after != before || !strings.Contains(log.String(), "::notice::No release: ") {
 			t.Fatalf("the re-run did not end before the upload: %d intents, then %d\n%s", before, after, log)
 		}
-		if err := f.reconcile(context.Background()); err != nil || refAt(w, doneRef("1.1.0")) == "" {
+		if err := f.reconcile(context.Background(), io.Discard); err != nil || refAt(w, doneRef("1.1.0")) == "" {
 			t.Errorf("reconcile after the re-run = %v\n%s", err, log)
 		}
 	})
@@ -626,7 +627,7 @@ func TestAReRunKeepsOrLosesTheIntentByItsKind(t *testing.T) {
 		w, f, log, _, rc := stopped(t)
 		reRunAll(w)
 		for range 2 {
-			err := f.reconcile(context.Background())
+			err := f.reconcile(context.Background(), io.Discard)
 			if err == nil || !strings.Contains(err.Error(), `a "Re-run all jobs" of the run deleted it`) || !strings.Contains(err.Error(), "delete refs/"+pendingRef("1.1.0")+", revert the release commit on its branch") || refAt(w, pendingRef("1.1.0")) == "" {
 				t.Fatalf("reconcile without the intent = %v\n%s", err, log)
 			}
@@ -646,7 +647,7 @@ func TestAReRunKeepsOrLosesTheIntentByItsKind(t *testing.T) {
 		w.gh.actionsRuns[next] = releaseRunFixture(next)
 		w.gh.actionsJobs[next] = releaseJobsFixture()
 		f.runID = next
-		if err := f.reconcile(context.Background()); err != nil {
+		if err := f.reconcile(context.Background(), io.Discard); err != nil {
 			t.Fatalf("reconcile once recovered: %v\n%s", err, log)
 		}
 		w.prepare("1.1.0", punctuated, nil)
@@ -670,7 +671,7 @@ func TestAReRunKeepsOrLosesTheIntentByItsKind(t *testing.T) {
 			t.Fatalf("the run did not stop past its tag: tag %q\n%s", tagged, log)
 		}
 		reRunAll(w)
-		err := f.reconcile(context.Background())
+		err := f.reconcile(context.Background(), io.Discard)
 		if err == nil {
 			t.Fatalf("reconcile without the intent, past the tag, finished\n%s", log)
 		}
@@ -696,7 +697,7 @@ func TestAReRunKeepsOrLosesTheIntentByItsKind(t *testing.T) {
 		w.gh.actionsRuns[next] = releaseRunFixture(next)
 		w.gh.actionsJobs[next] = releaseJobsFixture()
 		f.runID = next
-		if err := f.reconcile(context.Background()); err != nil {
+		if err := f.reconcile(context.Background(), io.Discard); err != nil {
 			t.Fatalf("reconcile once recovered: %v\n%s", err, log)
 		}
 		w.prepare("1.2.0", sectionFor("1.2.0"), nil)
@@ -726,7 +727,7 @@ func TestAReRunKeepsOrLosesTheIntentByItsKind(t *testing.T) {
 		}
 		tagged := w.originRef("refs/tags/v1.1.0^{commit}")
 		reRunAll(w)
-		err := f.reconcile(context.Background())
+		err := f.reconcile(context.Background(), io.Discard)
 		if err == nil || tagged == "" {
 			t.Fatalf("reconcile without the intent on the line = %v (tag %q)\n%s", err, tagged, log)
 		}
@@ -760,7 +761,7 @@ func TestAReRunKeepsOrLosesTheIntentByItsKind(t *testing.T) {
 				}{fmt.Sprintf("iterion-%d.tar.gz", i)})
 			}
 			reRunAll(w)
-			err := f.reconcile(context.Background())
+			err := f.reconcile(context.Background(), io.Discard)
 			want, wrong := "v1.0.0 marked Latest again, since the run made v1.1.0's Release Latest and it carries no assets", "carries 2 assets"
 			if assets > 0 {
 				want, wrong = "nothing for its Release, which carries 2 assets uploaded while the run's intent existed", "marked Latest again"
@@ -785,13 +786,13 @@ func TestAReRunKeepsOrLosesTheIntentByItsKind(t *testing.T) {
 			t.Fatalf("the honest release commit: %v %v", found, ferr)
 		}
 		reRunAll(w)
-		if err := f.reconcile(context.Background()); err == nil || !strings.Contains(err.Error(), "is tagged, so never revert it") {
+		if err := f.reconcile(context.Background(), io.Discard); err == nil || !strings.Contains(err.Error(), "is tagged, so never revert it") {
 			t.Fatalf("the honest commit with no intent gets no publish-by-hand recovery: %v", err)
 		}
 		// The forgery: the same subject and trailers, a backdoor beside the
 		// derivation, on the same base, tagged, its pending marker written.
 		forged := forgeTaggedWithBackdoor(t, w, f, rc)
-		err := f.reconcile(context.Background())
+		err := f.reconcile(context.Background(), io.Discard)
 		if err == nil || strings.Contains(err.Error(), "never revert it") || !strings.Contains(err.Error(), "never publishes it") {
 			t.Errorf("reconcile over the forged %s = %v\n%s", forged, err, log)
 		}
@@ -893,7 +894,7 @@ func forgeNoIntentRelease(t *testing.T, w *world, f *flow, run, version string, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := other.CreateRef(ctx, "refs/tags/v"+version, obj); err != nil {
+	if err := w.gh.appClient().CreateRef(ctx, "refs/tags/v"+version, obj); err != nil {
 		t.Fatal(err)
 	}
 	return sha
@@ -956,7 +957,7 @@ func TestOnlyALostIntentGetsTheRecovery(t *testing.T) {
 			w.gh.actionsRuns[run] = r
 			w.gh.actionsJobs[run] = tc.jobs()
 			forgeNoIntentRelease(t, w, f, run, tc.version)
-			err := f.reconcile(context.Background())
+			err := f.reconcile(context.Background(), io.Discard)
 			if err == nil {
 				t.Fatalf("reconcile finished a release whose run recorded no intent\n%s", log)
 			}
@@ -979,7 +980,7 @@ func TestOnlyALostIntentGetsTheRecovery(t *testing.T) {
 		w.gh.actionsJobs[run] = lostJobs()
 		forgeNoIntentRelease(t, w, f, run, "1.1.0")
 		f.floors = func() map[string]string { return map[string]string{"parser.ContractSince": "1.1.0"} }
-		err := f.reconcile(context.Background())
+		err := f.reconcile(context.Background(), io.Discard)
 		if err == nil || !strings.Contains(err.Error(), "is tagged, so never revert it") {
 			t.Errorf("the recovery was not offered under main's realigned pins: %v\n%s", err, log)
 		}
@@ -993,7 +994,7 @@ func TestOnlyALostIntentGetsTheRecovery(t *testing.T) {
 		w.gh.actionsJobs[run] = lostJobs()
 		forgeNoIntentRelease(t, w, f, run, "1.1.0")
 		f.cutCorpus = func(string) error { return errors.New("the corpus reader is unavailable") }
-		err := f.reconcile(context.Background())
+		err := f.reconcile(context.Background(), io.Discard)
 		if err == nil || !strings.Contains(err.Error(), "could not be checked") || !strings.Contains(err.Error(), "the next reconcile retries") || strings.Contains(err.Error(), "never publishes it") || strings.Contains(err.Error(), "never revert it") {
 			t.Errorf("reconcile when the derivation cannot run = %v\n%s", err, log)
 		}
@@ -1015,7 +1016,7 @@ func TestOnlyALostIntentGetsTheRecovery(t *testing.T) {
 		w.gh.actionsRuns[run] = r
 		w.gh.actionsJobs[run] = lostJobs()
 		forgeNoIntentRelease(t, w, f, run, "1.1.0")
-		err := f.reconcile(context.Background())
+		err := f.reconcile(context.Background(), io.Discard)
 		if err == nil || !strings.Contains(err.Error(), "never publishes it") || !strings.Contains(err.Error(), "pkg/parser/hotfix.go") || strings.Contains(err.Error(), "never revert it") {
 			t.Errorf("reconcile over an exact derivation outside the shape = %v\n%s", err, log)
 		}
@@ -1070,7 +1071,7 @@ func TestOnlyALostIntentGetsTheRecovery(t *testing.T) {
 			w.gh.actionsRuns[run] = r
 			w.gh.actionsJobs[run] = lostJobs()
 			forgeNoIntentRelease(t, w, f, run, "1.1.0", tc.bend)
-			err := f.reconcile(context.Background())
+			err := f.reconcile(context.Background(), io.Discard)
 			if err == nil || !strings.Contains(err.Error(), "never publishes it") || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "the next reconcile retries") {
 				t.Errorf("reconcile = %v, want %q and never publishes it\n%s", err, tc.want, log)
 			}
@@ -1088,12 +1089,12 @@ func TestOnlyALostIntentGetsTheRecovery(t *testing.T) {
 		sha := forgeNoIntentRelease(t, w, f, run, "1.1.0")
 		arm := breakGit(t, "diff", "--raw", sha)
 		arm(true)
-		err := f.reconcile(context.Background())
+		err := f.reconcile(context.Background(), io.Discard)
 		if err == nil || !strings.Contains(err.Error(), "could not be checked") || !strings.Contains(err.Error(), "the next reconcile retries") || !strings.Contains(err.Error(), "a read the test breaks") || strings.Contains(err.Error(), "never publishes it") || strings.Contains(err.Error(), "never revert it") {
 			t.Errorf("reconcile when the commit's change cannot be read = %v\n%s", err, log)
 		}
 		arm(false)
-		if err := f.reconcile(context.Background()); err == nil || !strings.Contains(err.Error(), "is tagged, so never revert it") {
+		if err := f.reconcile(context.Background(), io.Discard); err == nil || !strings.Contains(err.Error(), "is tagged, so never revert it") {
 			t.Errorf("the next reconcile did not offer the recovery: %v\n%s", err, log)
 		}
 	})
@@ -1109,12 +1110,12 @@ func TestOnlyALostIntentGetsTheRecovery(t *testing.T) {
 		w.gh.actionsJobs[run] = lostJobs()
 		forgeNoIntentRelease(t, w, f, run, "1.1.0")
 		gittest.Run(t, w.work, "config", "grep.threads", "-1")
-		err := f.reconcile(context.Background())
+		err := f.reconcile(context.Background(), io.Discard)
 		if err == nil || !strings.Contains(err.Error(), "could not be checked") || !strings.Contains(err.Error(), "the next reconcile retries") || !strings.Contains(err.Error(), "grep.threads") || strings.Contains(err.Error(), "never publishes it") || strings.Contains(err.Error(), "never revert it") {
 			t.Errorf("reconcile when the shape cannot read = %v\n%s", err, log)
 		}
 		gittest.Run(t, w.work, "config", "--unset", "grep.threads")
-		if err := f.reconcile(context.Background()); err == nil || !strings.Contains(err.Error(), "is tagged, so never revert it") {
+		if err := f.reconcile(context.Background(), io.Discard); err == nil || !strings.Contains(err.Error(), "is tagged, so never revert it") {
 			t.Errorf("the next reconcile did not offer the recovery: %v\n%s", err, log)
 		}
 	})
@@ -1147,7 +1148,7 @@ func TestAReleaseCommitHasOneParent(t *testing.T) {
 	merge := strings.TrimSpace(string(out))
 	w.gh.created[merge] = true
 	gittest.Run(t, w.origin, "update-ref", "refs/heads/main", merge)
-	err = f.reconcile(context.Background())
+	err = f.reconcile(context.Background(), io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "has 2 parents") || refAt(w, doneRef("1.1.0")) != "" {
 		t.Errorf("reconcile over a two-parent release commit = %v\n%s", err, log)
 	}

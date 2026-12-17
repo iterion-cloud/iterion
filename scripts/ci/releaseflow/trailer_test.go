@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"io"
 	"slices"
 	"testing"
 )
@@ -28,7 +29,7 @@ func TestAnOlderFlowTrailerIsStillThisFlows(t *testing.T) {
 		w.prepare("1.1.0", punctuated, nil)
 		pendingCommit(t, w, f)
 		bump(t)
-		if err := f.reconcile(context.Background()); err != nil {
+		if err := f.reconcile(context.Background(), io.Discard); err != nil {
 			t.Fatalf("reconcile under a newer trailer: %v\n%s", err, log)
 		}
 		if refAt(w, doneRef("1.1.0")) == "" || refAt(w, pendingRef("1.1.0")) != "" {

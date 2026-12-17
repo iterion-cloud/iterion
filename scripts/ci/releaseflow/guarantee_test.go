@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -305,7 +306,7 @@ func forgeDerivation(t *testing.T, w *world, f *flow, base, branch, version, kin
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := other.CreateRef(ctx, "refs/tags/v"+version, obj); err != nil {
+		if err := w.gh.appClient().CreateRef(ctx, "refs/tags/v"+version, obj); err != nil {
 			t.Fatal(err)
 		}
 		if err := other.CreateRef(ctx, "refs/"+doneRef(version), obj); err != nil {
@@ -563,7 +564,7 @@ func TestNoHandoverOrRefLandsAnythingButTheDerivation(t *testing.T) {
 					forged = forgeDerivation(t, w, f, base, "release/v1", "1.0.1", sc.forge)
 				}
 				withAttempts(w, sc)
-				_ = f.reconcile(ctx)
+				_ = f.reconcile(ctx, io.Discard)
 				results <- checkOnlyDerivations(t, w, f, sc, forged) > 0
 			})
 		}
@@ -624,7 +625,7 @@ func forgeLiveRunRelease(t *testing.T, w *world, f *flow) (string, time.Time) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := other.CreateRef(ctx, "refs/tags/v"+version, obj); err != nil {
+	if err := w.gh.appClient().CreateRef(ctx, "refs/tags/v"+version, obj); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.fetch("main"); err != nil {
@@ -727,7 +728,7 @@ func TestAPrepareEraIntentIsRefusedAcrossAttempts(t *testing.T) {
 				}
 				w.gh.actionsJobs[fakeRunID] = jobs
 				verified := f.verifyTag(context.Background(), "refs/tags/v1.0.1", sha, &bytes.Buffer{})
-				reconciled := f.reconcile(context.Background())
+				reconciled := f.reconcile(context.Background(), io.Discard)
 				done := w.originRef("refs/"+doneRef("1.0.1")) != ""
 				if sh.adopted {
 					if verified != nil || reconciled != nil || !done {
