@@ -28,7 +28,11 @@
 # repository pin refuses the releases built under SocialGouv/iterion,
 # v7.55.0 and before: their certificates name the repository as it was then.
 # The tag's commit is read from the API, a tag object peeled to its commit;
-# a read that fails stops the script, it is never taken as an answer.
+# a read that fails stops the script, it is never taken as an answer. That
+# commit must be the tag's release, carried by main or the tag's release/vX
+# line at the tag's version (scripts/ci/release-tag-on-line.sh, sourced from
+# beside this script): whoever creates a v* tag chooses the commit whose
+# release.yml signs, so any other tag is refused before cosign runs.
 #
 # What cosign verifies is a private copy: each BINARY, .sig and .pem is copied
 # into a directory this script creates and works in, then hashed and verified
@@ -80,6 +84,12 @@ die() {
 	echo "verify-release-cli: $*" >&2
 	exit 1
 }
+
+# The release line rule, shared with the other release verifier; read from
+# beside this script before anything else is read.
+here=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || die "cannot resolve the directory of ${BASH_SOURCE[0]}"
+# shellcheck source=scripts/ci/release-tag-on-line.sh
+. "${here}/release-tag-on-line.sh" || die "cannot read ${here}/release-tag-on-line.sh"
 
 # clean_exec NAME=VALUE... -- COMMAND ARG...: runs COMMAND under `env -i`
 # with PATH and the pairs given before `--`. The values travel on file
@@ -183,23 +193,29 @@ done
 for var in GH_TOKEN GITHUB_TOKEN; do
 	[[ -z ${!var:-} ]] || gh_env+=("${var}=${!var}")
 done
+# api PATH JQ
 api() {
-	clean_exec "${gh_env[@]}" -- gh api "$1" --hostname github.com --jq '.object.type + " " + .object.sha'
+	clean_exec "${gh_env[@]}" -- gh api "$1" --hostname github.com --jq "$2"
 }
+readonly object_jq='.object.type + " " + .object.sha'
 
 # The tag's commit: the ref names a commit (lightweight tag) or a tag object
 # (annotated tag), which is peeled until it names a commit.
-answer=$(api "/repos/${repository}/git/ref/tags/${tag}") || die "cannot read the tag ${tag} of ${repository}"
+answer=$(api "/repos/${repository}/git/ref/tags/${tag}" "$object_jq") || die "cannot read the tag ${tag} of ${repository}"
 read -r kind sha <<< "$answer"
 for _ in 1 2 3 4; do
 	[[ ${kind:-} == tag ]] || break
 	[[ ${sha:-} =~ ^[0-9a-f]{40}$ ]] || die "tag ${tag} names the tag object '${sha:-}', not a sha"
-	answer=$(api "/repos/${repository}/git/tags/${sha}") || die "cannot read the tag object ${sha} of ${tag}"
+	answer=$(api "/repos/${repository}/git/tags/${sha}" "$object_jq") || die "cannot read the tag object ${sha} of ${tag}"
 	read -r kind sha <<< "$answer"
 done
 [[ ${kind:-} == commit ]] || die "tag ${tag} does not peel to a commit (got '${answer}')"
 commit=${sha:-}
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || die "tag ${tag} names the commit '${commit}', not a full sha"
+# A release tag's commit is carried by its release line at the tag's
+# version (release-tag-on-line.sh says why): anything else is refused before
+# cosign runs.
+release_tag_on_its_line api "$repository" "$tag" "$commit" || die "${tag} is not a release of ${repository}: its commit ${commit} is not that version's release commit on a release line"
 
 identity="${signer}@refs/tags/${tag}"
 lines=()

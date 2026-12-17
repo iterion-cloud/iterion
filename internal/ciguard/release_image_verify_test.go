@@ -26,6 +26,10 @@ const verifyReleaseImageScript = "../../scripts/ci/verify-release-image.sh"
 //     as a gh before 2.57 does;
 //   - the tag ref answers GH_REF (`<type> <sha>`), or a 502 when GH_REF is
 //     `error`; a tag object answers `commit $GH_COMMIT`;
+//   - the release line: comparing with main answers GH_MAIN (default
+//     `behind`, main carries the commit), with a release/vX line GH_LINE or
+//     a 404 when it is unset; package.json's version is GH_VERSION (default
+//     9.9.9, the tests' tag);
 //   - _build-image.yml answers the base64 text of GH_CONTENTS_FILE, whatever
 //     the ref (an empty ref reads the default branch, as GitHub's does);
 //     GH_CONTENTS `missing` answers a Not Found 404, `badref` a 404 for a
@@ -59,6 +63,11 @@ case "$2" in
     if [ "$GH_REF" = error ]; then echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi
     echo "$GH_REF" ;;
   */git/tags/*) echo "commit $GH_COMMIT" ;;
+  /repos/iterion-cloud/iterion/compare/refs/heads/main...*) echo "${GH_MAIN:-behind}" ;;
+  /repos/iterion-cloud/iterion/compare/refs/heads/release/*)
+    [ -n "${GH_LINE:-}" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+    echo "$GH_LINE" ;;
+  "/repos/iterion-cloud/iterion/contents/package.json?ref="*) echo "${GH_VERSION:-9.9.9}" ;;
   "/repos/iterion-cloud/iterion/contents/.github/workflows/_build-image.yml?ref="*)
     case "${GH_CONTENTS:-}" in
       missing) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
@@ -440,10 +449,13 @@ func TestTheReleaseImageVerifyScriptChecksItsRegexEngine(t *testing.T) {
 		t.Fatalf("%s defines signer_call on %d lines, want 1", verifyReleaseImageScript, n)
 	}
 	broken := def.ReplaceAllLiteralString(script, "readonly signer_call='^a line no call matches$'")
-	copyPath := filepath.Join(t.TempDir(), "verify-release-image.sh")
+	copyDir := t.TempDir()
+	copyPath := filepath.Join(copyDir, "verify-release-image.sh")
 	if err := os.WriteFile(copyPath, []byte(broken), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// The release line rule the script sources from beside itself.
+	mustWriteFile(t, filepath.Join(copyDir, "release-tag-on-line.sh"), string(mustRead(t, releaseTagOnLineScript)))
 	commit := "0123456789abcdef0123456789abcdef01234567"
 	r := runVerifyScript(t, copyPath, map[string]string{
 		"GH_REF":              "commit " + commit,
@@ -526,5 +538,41 @@ func TestTheReleaseImageVerifyScriptRunsCosignOnItsOwnEnvironment(t *testing.T) 
 	}
 	if _, err := os.Stat(fields["pwd"]); !os.IsNotExist(err) {
 		t.Errorf("the private directory %s is still there (%v)", fields["pwd"], err)
+	}
+}
+
+// The image verifier takes a tag only on its commit's release line and
+// version, as the CLI verifier does (release-tag-on-line.sh): a tag on a
+// commit no line carries, or on an older tree of main, is refused before
+// cosign runs; a tag on its maintenance line verifies.
+func TestTheReleaseImageVerifyScriptTakesATagOnlyOnItsReleaseLine(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		extra   map[string]string
+		refused string // empty: verified
+	}{
+		{"on its maintenance line", map[string]string{"GH_MAIN": "diverged", "GH_LINE": "behind"}, ""},
+		{"on no line", map[string]string{"GH_MAIN": "ahead"}, "which neither main release/v9 carries"},
+		{"an older tree of main", map[string]string{"GH_VERSION": "9.0.0"}, "carries version '9.0.0', not 9.9.9"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := imageVerifyOKEnv(t)
+			for k, v := range tc.extra {
+				env[k] = v
+			}
+			r := runVerifyScript(t, verifyReleaseImageScript, env, "v9.9.9", "iterion")
+			if tc.refused == "" {
+				if r.code != 0 || len(r.cosign) != 1 {
+					t.Fatalf("want the image verified, got exit %d, cosign %q\nstderr:\n%s", r.code, r.cosign, r.stderr)
+				}
+				return
+			}
+			if r.code != 1 || r.stdout != "" || !strings.Contains(r.stderr, tc.refused) || !strings.Contains(r.stderr, "is not a release of iterion-cloud/iterion") {
+				t.Fatalf("exit %d, stdout %q: want 1 and a refusal saying %q\nstderr:\n%s", r.code, r.stdout, tc.refused, r.stderr)
+			}
+			if len(r.cosign) != 0 {
+				t.Errorf("cosign ran on a tag that is not a release: %q", r.cosign)
+			}
+		})
 	}
 }

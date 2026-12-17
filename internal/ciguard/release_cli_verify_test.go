@@ -3,6 +3,7 @@ package ciguard
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"os"
@@ -23,7 +24,10 @@ import (
 // records each call and refuses, alters or races a binary on demand; the real
 // cosign against a real release is the PR's manual proof.
 
-const verifyReleaseCLIScript = "../../scripts/ci/verify-release-cli.sh"
+const (
+	verifyReleaseCLIScript = "../../scripts/ci/verify-release-cli.sh"
+	releaseTagOnLineScript = "../../scripts/ci/release-tag-on-line.sh"
+)
 
 // standInCLIVerifyGH answers `gh api <path> --hostname github.com --jq <q>`
 // by running jq's raw output of <q> (gh prints a string --jq result raw)
@@ -186,9 +190,54 @@ func (s cliVerifyStandIns) tagAnswers(t *testing.T, answers map[string]apiObject
 	writeFiles(t, s.fixtures, files)
 }
 
+// lightweightTag makes tag name commit, the release commit of its version on
+// main.
 func (s cliVerifyStandIns) lightweightTag(t *testing.T, tag, commit string) {
 	t.Helper()
 	s.tagAnswers(t, map[string]apiObject{"/repos/iterion-cloud/iterion/git/ref/tags/" + tag: {"commit", commit}})
+	s.releaseOf(t, tag, commit)
+}
+
+// releaseOf makes commit tag's release commit: main carries it, and its
+// package.json carries tag's version.
+func (s cliVerifyStandIns) releaseOf(t *testing.T, tag, commit string) {
+	t.Helper()
+	s.lineAnswer(t, "main", commit, "behind")
+	s.packageVersion(t, commit, strings.TrimPrefix(tag, "v"))
+}
+
+// lineAnswer makes the compare API answer status for refs/heads/line...commit,
+// the branch named in full; the same line as a bare name answers nothing.
+func (s cliVerifyStandIns) lineAnswer(t *testing.T, line, commit, status string) {
+	t.Helper()
+	writeFiles(t, s.fixtures, map[string]string{
+		strings.ReplaceAll("/repos/iterion-cloud/iterion/compare/refs/heads/"+line+"..."+commit, "/", "_"): `{"status":"` + status + `"}` + "\n",
+	})
+}
+
+// packageVersion makes the contents API serve, at commit, a package.json
+// carrying version, base64-encoded and wrapped at 60 columns as GitHub
+// serves it.
+func (s cliVerifyStandIns) packageVersion(t *testing.T, commit, version string) {
+	t.Helper()
+	pkg, err := json.Marshal(map[string]string{"name": "iterion", "version": version, "description": strings.Repeat("padding ", 8)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded := base64.StdEncoding.EncodeToString(pkg)
+	var wrapped strings.Builder
+	for len(encoded) > 60 {
+		wrapped.WriteString(encoded[:60] + "\n")
+		encoded = encoded[60:]
+	}
+	wrapped.WriteString(encoded + "\n")
+	body, err := json.Marshal(map[string]string{"content": wrapped.String(), "encoding": "base64"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, s.fixtures, map[string]string{
+		strings.ReplaceAll("/repos/iterion-cloud/iterion/contents/package.json?ref="+commit, "/", "_"): string(body) + "\n",
+	})
 }
 
 // env is the scripts' environment with the stand-ins first on PATH. A
@@ -376,6 +425,7 @@ func TestVerifyReleaseCLIPinsTheCommitAnAnnotatedTagPeelsTo(t *testing.T) {
 	} {
 		s := newCLIVerifyStandIns(t, t.TempDir())
 		s.tagAnswers(t, chain)
+		s.releaseOf(t, "v7.58.0", releaseCLITestCommit)
 		dir := t.TempDir()
 		sum := releaseArtefact(t, dir, "iterion-linux-arm64")
 
@@ -971,3 +1021,85 @@ const brewTapSkipIf = "steps.tag.outputs.skip != '1'"
 
 // brewTapUpdateRun is the update step's whole body.
 const brewTapUpdateRun = "VERSION=\"${TAG#v}\"\nbash scripts/update-brew-tap.sh \"$VERSION\" artifacts\n"
+
+// A tag is a release only on its commit's release line and version: main or
+// release/vX carries the commit, and its package.json carries X.Y.Z. A tag
+// anyone with write access creates on another commit — one no line carries,
+// another major's line, or an older tree of main relabelled — is refused
+// before cosign runs, and so is a line or package.json the API cannot read.
+func TestVerifyReleaseCLITakesATagOnlyOnItsReleaseLine(t *testing.T) {
+	const tag = "v7.57.2"
+	for _, tc := range []struct {
+		name    string
+		prepare func(t *testing.T, s cliVerifyStandIns)
+		refused string // empty: verified
+	}{
+		{"on main", func(t *testing.T, s cliVerifyStandIns) {
+			s.releaseOf(t, tag, releaseCLITestCommit)
+		}, ""},
+		{"on its maintenance line", func(t *testing.T, s cliVerifyStandIns) {
+			s.lineAnswer(t, "main", releaseCLITestCommit, "diverged")
+			s.lineAnswer(t, "release/v7", releaseCLITestCommit, "behind")
+			s.packageVersion(t, releaseCLITestCommit, "7.57.2")
+		}, ""},
+		{"on no line", func(t *testing.T, s cliVerifyStandIns) {
+			s.lineAnswer(t, "main", releaseCLITestCommit, "ahead")
+			s.packageVersion(t, releaseCLITestCommit, "7.57.2")
+		}, "which neither main release/v7 carries"},
+		{"on another major's line", func(t *testing.T, s cliVerifyStandIns) {
+			s.lineAnswer(t, "main", releaseCLITestCommit, "diverged")
+			s.lineAnswer(t, "release/v6", releaseCLITestCommit, "behind")
+			s.packageVersion(t, releaseCLITestCommit, "7.57.2")
+		}, "which neither main release/v7 carries"},
+		{"an older tree of main", func(t *testing.T, s cliVerifyStandIns) {
+			s.lineAnswer(t, "main", releaseCLITestCommit, "behind")
+			s.packageVersion(t, releaseCLITestCommit, "7.40.0")
+		}, "carries version '7.40.0', not 7.57.2"},
+		{"main unreadable", func(t *testing.T, s cliVerifyStandIns) {
+			s.packageVersion(t, releaseCLITestCommit, "7.57.2")
+		}, "cannot compare " + releaseCLITestCommit + " with main"},
+		{"an answer it does not know", func(t *testing.T, s cliVerifyStandIns) {
+			s.lineAnswer(t, "main", releaseCLITestCommit, "unrelated")
+			s.packageVersion(t, releaseCLITestCommit, "7.57.2")
+		}, "answered 'unrelated'"},
+		{"package.json unreadable", func(t *testing.T, s cliVerifyStandIns) {
+			s.lineAnswer(t, "main", releaseCLITestCommit, "identical")
+		}, "cannot read package.json at " + releaseCLITestCommit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newCLIVerifyStandIns(t, t.TempDir())
+			s.tagAnswers(t, map[string]apiObject{"/repos/iterion-cloud/iterion/git/ref/tags/" + tag: {"commit", releaseCLITestCommit}})
+			tc.prepare(t, s)
+			dir := t.TempDir()
+			sum := releaseArtefact(t, dir, "iterion-linux-arm64")
+			stdout, stderr, code := runVerifyReleaseCLI(t, s.env(t), tag, dir, "iterion-linux-arm64")
+			if tc.refused == "" {
+				if code != 0 || stdout != sum+"  iterion-linux-arm64\n" {
+					t.Fatalf("want the release verified, got exit %d, stdout %q\nstderr: %s", code, stdout, stderr)
+				}
+				if len(s.calls(t)) != 1 {
+					t.Errorf("cosign ran %d times, want once", len(s.calls(t)))
+				}
+				// What the scripts say, and nothing else: a shell error
+				// (a readonly variable shadowed, a command not found) is
+				// a defect even where the verdict survives it.
+				for _, line := range strings.Split(strings.TrimSuffix(stderr, "\n"), "\n") {
+					if !strings.HasPrefix(line, "release-tag-on-line: ") && !strings.HasPrefix(line, "verify-release-cli: ") && line != "Verified OK" {
+						t.Errorf("stderr carries a line neither script nor cosign writes: %q", line)
+					}
+				}
+				return
+			}
+			if code != 1 || stdout != "" {
+				t.Fatalf("want a refusal with nothing on stdout, got exit %d, stdout %q\nstderr: %s", code, stdout, stderr)
+			}
+			if !strings.Contains(stderr, tc.refused) || !strings.Contains(stderr, "is not a release of iterion-cloud/iterion") {
+				t.Errorf("the refusal does not say %q:\n%s", tc.refused, stderr)
+			}
+			if calls := s.calls(t); len(calls) != 0 {
+				t.Errorf("cosign ran on a tag that is not a release: %q", calls)
+			}
+			s.checkCopiesRemoved(t)
+		})
+	}
+}

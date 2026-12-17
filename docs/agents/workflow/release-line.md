@@ -70,7 +70,9 @@ deletion) plus **restrict creations**, so only an admin creates a line. The
 release commit is written through the API by the release app
 `iterion-cloud-release`, and the tag by the job's `GITHUB_TOKEN` (ADR-187):
 the app is the one bypass the ruleset grants `main`'s release commit, and the
-line's ruleset grants it the same.
+line's ruleset grants it the same. The release verifiers take a line's tag
+on the strength of that ruleset: `scripts/ci/release-tag-on-line.sh` accepts
+a commit `release/vX` carries as a `vX` release, as it does one on `main`.
 
 Then, when the first breaking change lands, create the line from the **last
 `main` commit before it** — every non-breaking commit merged until then

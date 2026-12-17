@@ -74,8 +74,8 @@ repository, the tag's commit and ref pinned, on a private copy it hashes;
 gh and cosign run under `env -i`, each with a HOME of its own; a `COSIGN_*`,
 `SIGSTORE_*` or `TUF_*` variable stops it. It prints the sha256 of the bytes it
 verified, and nothing until every binary verified. Signatures stay P-256
-until S1. The identity proves release.yml as committed at the tag: who may
-create a `v*` tag is #4427. A signature binds bytes, not a platform: a
+until S1. A tag counts only on its version's commit on main or
+`release/vX` (#4427). A signature binds bytes, not a platform: a
 swapped name is a refusal of service, never unsigned bytes.
 
 - The Homebrew tap: `update-brew-tap.sh` takes the formula's four hashes from

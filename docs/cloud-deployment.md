@@ -839,9 +839,11 @@ scripts/ci/verify-release-image.sh "$TAG" "$PACKAGE"
 
 [`verify-release-image.sh`](../scripts/ci/verify-release-image.sh) resolves
 the tag to the digest the registry serves (`docker buildx imagetools
-inspect`) and to its commit (an annotated tag peeled), reads
-`_build-image.yml` at that commit, and runs one `cosign verify` of that
-digest. Every verify pins the issuer, the certificate's repository
+inspect`) and to its commit (an annotated tag peeled), requires that commit
+to be the tag's release (carried by `main` or the tag's `release/vX` line,
+its `package.json` at the tag's version: whoever creates a `v*` tag chooses
+the commit whose workflow signs, #4427), reads `_build-image.yml` at that
+commit, and runs one `cosign verify` of that digest. Every verify pins the issuer, the certificate's repository
 (`iterion-cloud/iterion`), workflow SHA (the tag's commit) and workflow ref
 (`refs/tags/<tag>`): a public reusable workflow can be called from another
 repository, and the identity alone does not name the caller. Every read

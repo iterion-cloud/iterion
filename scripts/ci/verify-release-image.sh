@@ -32,6 +32,10 @@
 #     identity needs positive evidence;
 #   - `_build-image.yml` is missing (v0.1.0 to v0.24.0, signed in
 #     `image.yml`): refused, this script does not verify those releases.
+# The tag's commit must be the tag's release, carried by main or the tag's
+# release/vX line at the tag's version (scripts/ci/release-tag-on-line.sh,
+# sourced from beside this script): whoever creates a v* tag chooses the
+# commit whose workflow signs, so any other tag is refused before cosign.
 # Every verify also pins the issuer, the repository, the tag's commit and
 # the tag ref: the identity names the called workflow, not its caller, and
 # cosign reads an empty pin as no pin. Every read that fails stops the
@@ -79,6 +83,12 @@ die() {
 	echo "verify-release-image: $*" >&2
 	exit 1
 }
+
+# The release line rule, shared with the other release verifier; read from
+# beside this script before anything else is read.
+here=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || die "cannot resolve the directory of ${BASH_SOURCE[0]}"
+# shellcheck source=scripts/ci/release-tag-on-line.sh
+. "${here}/release-tag-on-line.sh" || die "cannot read ${here}/release-tag-on-line.sh"
 
 while IFS= read -r var; do
 	case $var in
@@ -166,6 +176,14 @@ done
 [[ ${kind:-} == commit ]] || die "tag ${tag} does not peel to a commit (got '${answer}')"
 commit=${sha:-}
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || die "tag ${tag} names the commit '${commit}', not a full sha"
+# A release tag's commit is carried by its release line at the tag's
+# version (release-tag-on-line.sh says why): anything else is refused before
+# the tag's tree is read.
+# api PATH JQ
+api() {
+	gh api "$1" --hostname github.com --jq "$2"
+}
+release_tag_on_its_line api "$repository" "$tag" "$commit" || die "${tag} is not a release of ${repository}: its commit ${commit} is not that version's release commit on a release line"
 
 # _build-image.yml at that commit, read whole before anything is decided.
 if ! content=$(gh api "/repos/${repository}/contents/.github/workflows/_build-image.yml?ref=${commit}" --hostname github.com --jq .content 2> "$errfile"); then
