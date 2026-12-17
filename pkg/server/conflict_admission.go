@@ -2,8 +2,10 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"math"
+	"net"
 	"net/http"
 	"os"
 	"runtime/debug"
@@ -36,19 +38,28 @@ import (
 // Each request takes its weight (runview.MergeConflictsWeight, or
 // runview.MergeConflictsAgentWeight for the agent's first phase) at once or
 // not at all: past the ceiling it is refused 503 + Retry-After, past its
-// team's share of the ceiling 429 + Retry-After — so no team holds more than
-// its share, and the rest stays open to the others. The agent's resolution
-// resizes its share between its phases (runview.ConflictHold). The write of
-// a listing holds only its body, a slice at a time under a deadline each, so
-// a client that stops reading releases it then. The ceiling is per replica:
-// N replicas admit N × the ceiling.
+// organization's share of the ceiling 429 + Retry-After — so no
+// organization holds more than its share, and the rest stays open to the
+// others. The share is keyed on the organization the run belongs to
+// (conflictShareKey), which a tenant cannot mint: teams are self-service,
+// organizations are created by a super-admin, or one per sign-up under open
+// signup — several organizations still sum to the whole ceiling. The ceiling
+// is always charged a request's whole weight (up to the ceiling itself);
+// only the organization's ledger is clamped to its share, so a request
+// heavier than the share is admitted only into an organization holding
+// nothing, and the memory bound never shrinks with the share. The agent's
+// resolution resizes its admission between its phases
+// (runview.ConflictHold). The write of a listing holds only its body, a slice
+// at a time under a deadline each, so a client that stops reading releases
+// it then — and its connection is reset, so the kernel drops the unsent tail
+// too. The ceiling is per replica: N replicas admit N × the ceiling.
 const (
 	// EnvConflictAdmissionMaxMB is the operator's override of the
 	// derived ceiling, in MiB. 0 removes the bound.
 	EnvConflictAdmissionMaxMB = "ITERION_MERGE_CONFLICT_ADMISSION_MAX_MB"
-	// EnvConflictTeamSharePercent is the share of the ceiling, in percent,
-	// one team's requests may hold together.
-	EnvConflictTeamSharePercent = "ITERION_MERGE_CONFLICT_TEAM_SHARE_PERCENT"
+	// EnvConflictOrgSharePercent is the share of the ceiling, in percent,
+	// the requests on one organization's runs may hold together.
+	EnvConflictOrgSharePercent = "ITERION_MERGE_CONFLICT_ORG_SHARE_PERCENT"
 	// EnvConflictWriteTimeout is the time a client has to read each MiB
 	// of a listing's response (a Go duration). 0 removes the deadline.
 	EnvConflictWriteTimeout = "ITERION_MERGE_CONFLICT_WRITE_TIMEOUT"
@@ -60,10 +71,10 @@ const (
 	// defaultConflictAdmissionMaxMB is the ceiling of a process with no
 	// memory limit (a local studio).
 	defaultConflictAdmissionMaxMB = 256
-	// defaultConflictTeamSharePercent keeps half the ceiling open to the
-	// other teams: one default listing (about 48 MiB) fits a share on a
-	// 1Gi server, and so does every phase of an agent's resolution.
-	defaultConflictTeamSharePercent = 50
+	// defaultConflictOrgSharePercent keeps half the ceiling open to the
+	// other organizations: one default listing (about 45 MiB) fits a share
+	// on a 1Gi server, and so does every phase of an agent's resolution.
+	defaultConflictOrgSharePercent = 50
 	// defaultConflictWriteTimeout is a minimum transfer rate of about
 	// 68 KiB/s: a slow link reads every slice in time, a client that stops
 	// reading frees its share within it.
@@ -78,31 +89,49 @@ const (
 )
 
 // The stable codes of a listing's refusals: past the ceiling (503), past
-// the team's share (429), a malformed conflict bound (500; the server log
-// names the variable), a pending merge recorded over its bound (409).
+// the organization's share (429), a malformed conflict bound (500; the
+// server log names the variable), a pending merge recorded over its bound
+// (409).
 const (
-	conflictListingCode   = "merge_conflict_admission"
-	conflictTeamShareCode = "merge_conflict_team_share"
-	conflictBoundsCode    = "merge_conflict_bounds"
-	conflictPendingCode   = "merge_pending_over_bound"
+	conflictListingCode  = "merge_conflict_admission"
+	conflictOrgShareCode = "merge_conflict_org_share"
+	conflictBoundsCode   = "merge_conflict_bounds"
+	conflictPendingCode  = "merge_pending_over_bound"
 )
 
-// errConflictCeiling and errConflictTeamShare are a growth the gate
-// refuses: past the ceiling, past the team's share.
+// errConflictCeiling and errConflictOrgShare are a growth the gate
+// refuses: past the ceiling, past the organization's share.
 var (
-	errConflictCeiling   = errors.New("server: the merge conflict listings' memory ceiling is reached")
-	errConflictTeamShare = errors.New("server: the team's share of the merge conflict listings' memory ceiling is reached")
+	errConflictCeiling  = errors.New("server: the merge conflict listings' memory ceiling is reached")
+	errConflictOrgShare = errors.New("server: the organization's share of the merge conflict listings' memory ceiling is reached")
 )
 
-// conflictAdmissionGate is the ceiling's weighted semaphore and the
-// share each team holds of it.
+// conflictAdmissionGate is the ceiling's weighted semaphore and the share
+// each organization holds of it (its ledger, keyed by conflictShareKey).
 type conflictAdmissionGate struct {
 	sem            *semaphore.Weighted
 	capacity       int64
 	share          int64
 	mu             sync.Mutex
-	teams          map[string]int64
+	orgs           map[string]int64
 	lastRefusalLog atomicTime
+}
+
+// conflictShareKey is the ledger key of a request acting as id: the
+// organization of the run it acts on — the route's scope re-anchors the
+// identity on the run's team and that team's organization
+// (identityInTeam) — or, for a run whose team has no organization, the
+// team. A super-admin keeps its own organization; a local server (no
+// identity) shares one unnamed key.
+func conflictShareKey(id auth.Identity) string {
+	switch {
+	case id.OrgID != "":
+		return "org:" + id.OrgID
+	case id.TeamID != "":
+		return "team:" + id.TeamID
+	default:
+		return ""
+	}
 }
 
 // conflictCeiling is the ceiling, in bytes, for a Go memory limit (limit
@@ -130,11 +159,11 @@ func conflictAdmissionFromEnv() (*conflictAdmissionGate, time.Duration) {
 			capacity = n << 20
 		}
 	}
-	percent := int64(defaultConflictTeamSharePercent)
-	if v := strings.TrimSpace(envOperator(EnvConflictTeamSharePercent)); v != "" {
+	percent := int64(defaultConflictOrgSharePercent)
+	if v := strings.TrimSpace(envOperator(EnvConflictOrgSharePercent)); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)
 		if err != nil || n < 1 || n > 100 {
-			iterlog.NewFromEnv(os.Stderr).Error("server: invalid %s=%q (a percent from 1 to 100); using the default %d", EnvConflictTeamSharePercent, v, defaultConflictTeamSharePercent)
+			iterlog.NewFromEnv(os.Stderr).Error("server: invalid %s=%q (a percent from 1 to 100); using the default %d", EnvConflictOrgSharePercent, v, defaultConflictOrgSharePercent)
 		} else {
 			percent = n
 		}
@@ -151,76 +180,105 @@ func conflictAdmissionFromEnv() (*conflictAdmissionGate, time.Duration) {
 	if capacity == 0 {
 		return nil, timeout
 	}
-	return &conflictAdmissionGate{
+	g := &conflictAdmissionGate{
 		sem:      semaphore.NewWeighted(capacity),
 		capacity: capacity,
 		share:    max(1, capacity/100*percent),
-		teams:    map[string]int64{},
-	}, timeout
+		orgs:     map[string]int64{},
+	}
+	g.warnShareTooSmall(iterlog.NewFromEnv(os.Stderr))
+	return g, timeout
 }
 
-// clamp holds a weight past the team's share to the share: such a request
-// is admitted alone, into a team holding nothing.
-func (g *conflictAdmissionGate) clamp(n int64) int64 {
+// warnShareTooSmall says, once, when an organization's share cannot hold a
+// default listing or the first phase of an agent's resolution: such a
+// request is then admitted only into an organization holding nothing, and
+// charged its whole weight to the ceiling.
+func (g *conflictAdmissionGate) warnShareTooSmall(log *iterlog.Logger) {
+	listing, lerr := runview.MergeConflictsWeight(1)
+	agent, aerr := runview.MergeConflictsAgentWeight()
+	if lerr != nil || aerr != nil || max(listing, agent) <= g.share {
+		return
+	}
+	log.Warn("server: an organization's share of the merge conflict listings' ceiling (%d MiB) is smaller than a listing (%d MiB) or an agent's resolution (%d MiB): each is admitted only into an organization holding nothing, and charged its whole weight to the %d MiB ceiling (%s, %s, %s, %s)", g.share>>20, listing>>20, agent>>20, g.capacity>>20, EnvConflictOrgSharePercent, EnvConflictAdmissionMaxMB, runtime.EnvConflictMaxFileMB, runtime.EnvConflictMaxTotalMB)
+}
+
+// ceilingPart is what the ceiling is charged for a request weighing n: its
+// whole weight, at most the ceiling itself.
+func (g *conflictAdmissionGate) ceilingPart(n int64) int64 {
+	return max(0, min(n, g.capacity))
+}
+
+// ledgerPart is what an organization's ledger is charged for a request
+// weighing n: at most the share, so a request heavier than the share fits
+// only an organization holding nothing.
+func (g *conflictAdmissionGate) ledgerPart(n int64) int64 {
 	return max(0, min(n, g.share))
 }
 
-// reserve takes d of team's share, or refuses past it.
-func (g *conflictAdmissionGate) reserve(team string, d int64) bool {
+// reserve takes d of org's share, or refuses past it.
+func (g *conflictAdmissionGate) reserve(org string, d int64) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.teams[team]+d > g.share {
+	if g.orgs[org]+d > g.share {
 		return false
 	}
-	g.teams[team] += d
+	g.orgs[org] += d
 	return true
 }
 
-// unreserve gives d of team's share back.
-func (g *conflictAdmissionGate) unreserve(team string, d int64) {
+// unreserve gives d of org's share back.
+func (g *conflictAdmissionGate) unreserve(org string, d int64) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.teams[team] -= d; g.teams[team] <= 0 {
-		delete(g.teams, team)
+	if g.orgs[org] -= d; g.orgs[org] <= 0 {
+		delete(g.orgs, org)
 	}
 }
 
-// conflictAdmission is one admitted request's share of the ceiling. It is
-// the runview.ConflictHold of the agent's resolution.
+// conflictAdmission is one admitted request's hold: held of the ceiling,
+// ledger of its organization's share. It is the runview.ConflictHold of the
+// agent's resolution.
 type conflictAdmission struct {
-	g    *conflictAdmissionGate
-	team string
-	held int64
+	g      *conflictAdmissionGate
+	org    string
+	held   int64
+	ledger int64
 }
 
 var _ runview.ConflictHold = (*conflictAdmission)(nil)
 
-// Resize makes the request's share n bytes (clamped to its team's share).
-// Shrinking gives back at once. Growing takes the difference of the team's
-// share (errConflictTeamShare past it, at once) and of the ceiling, polled
-// for at most conflictGrowWait (errConflictCeiling past it) — polled, never
-// queued, so a waiting growth blocks no other team's admission.
+// Resize makes the request's hold n bytes: the ceiling charged ceilingPart(n),
+// the organization's ledger ledgerPart(n). Shrinking gives back at once.
+// Growing takes the ledger's difference (errConflictOrgShare past the share,
+// at once), then the ceiling's, polled for at most conflictGrowWait
+// (errConflictCeiling past it) — polled, never queued, so a waiting growth
+// blocks no other organization's admission.
 func (a *conflictAdmission) Resize(ctx context.Context, n int64) error {
 	if a.g == nil {
 		return nil
 	}
-	n = a.g.clamp(n)
-	if n <= a.held {
-		if d := a.held - n; d > 0 {
+	held, ledger := a.g.ceilingPart(n), a.g.ledgerPart(n)
+	if held <= a.held {
+		if d := a.held - held; d > 0 {
 			a.g.sem.Release(d)
-			a.g.unreserve(a.team, d)
-			a.held = n
+			a.held = held
+		}
+		if d := a.ledger - ledger; d > 0 {
+			a.g.unreserve(a.org, d)
+			a.ledger = ledger
 		}
 		return nil
 	}
-	d := n - a.held
-	if !a.g.reserve(a.team, d) {
-		return errConflictTeamShare
+	dl := max(0, ledger-a.ledger)
+	if !a.g.reserve(a.org, dl) {
+		return errConflictOrgShare
 	}
+	dh := held - a.held
 	deadline := time.Now().Add(conflictGrowWait)
-	for !a.g.sem.TryAcquire(d) {
+	for !a.g.sem.TryAcquire(dh) {
 		if time.Now().After(deadline) || ctx.Err() != nil {
-			a.g.unreserve(a.team, d)
+			a.g.unreserve(a.org, dl)
 			return errConflictCeiling
 		}
 		select {
@@ -228,7 +286,7 @@ func (a *conflictAdmission) Resize(ctx context.Context, n int64) error {
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
-	a.held = n
+	a.held, a.ledger = held, a.ledger+dl
 	return nil
 }
 
@@ -242,34 +300,36 @@ func (a *conflictAdmission) release() {
 // status, Retry-After and the stable code with its sentence, written
 // without the failure logger — under a flood the refusals are the answer,
 // a log line each would be the flood's second front; the gate logs one
-// throttled line instead.
+// throttled line instead. A 5xx body carries the public
+// httpx.InternalServerError in place of the sentence, as every 5xx does.
 func (s *Server) writeAdmissionRefusal(w http.ResponseWriter, r *http.Request, status, retryAfter int, code, message string) {
 	s.reflectAllowedOrigin(w, r)
 	w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+	if status >= http.StatusInternalServerError {
+		message = httpx.InternalServerError
+	}
 	httpx.WriteJSON(w, status, map[string]string{"error": message, "error_code": code})
 }
 
-// conflictRefusalMessages are the sentences of the gate's two refusals.
-const (
-	conflictCeilingMessage   = "the server's concurrent merge conflict listings are at their memory ceiling — retry in a few seconds (operators: " + EnvConflictAdmissionMaxMB + ", 0 disables; the conflict bounds " + runtime.EnvConflictMaxFileMB + " and " + runtime.EnvConflictMaxTotalMB + " set a listing's weight)"
-	conflictTeamShareMessage = "this team's merge conflict listings hold their share of the server's memory ceiling — retry when one ends (operators: " + EnvConflictTeamSharePercent + ")"
-)
+// conflictOrgShareMessage is the sentence of the organization-share
+// refusal (429); the ceiling's (503) carries the public 5xx text.
+const conflictOrgShareMessage = "this organization's merge conflict listings hold their share of the server's memory ceiling — retry when one ends (operators: " + EnvConflictOrgSharePercent + ")"
 
 // writeConflictAdmissionRefusal answers err, a refusal of the gate
-// (errConflictCeiling: 503, errConflictTeamShare: 429), and reports
+// (errConflictCeiling: 503, errConflictOrgShare: 429), and reports
 // whether err was one.
 func (s *Server) writeConflictAdmissionRefusal(w http.ResponseWriter, r *http.Request, err error) bool {
 	g := s.conflictAdmission
 	switch {
 	case errors.Is(err, errConflictCeiling):
-		s.writeAdmissionRefusal(w, r, http.StatusServiceUnavailable, 5, conflictListingCode, conflictCeilingMessage)
-	case errors.Is(err, errConflictTeamShare):
-		s.writeAdmissionRefusal(w, r, http.StatusTooManyRequests, 5, conflictTeamShareCode, conflictTeamShareMessage)
+		s.writeAdmissionRefusal(w, r, http.StatusServiceUnavailable, 5, conflictListingCode, "")
+	case errors.Is(err, errConflictOrgShare):
+		s.writeAdmissionRefusal(w, r, http.StatusTooManyRequests, 5, conflictOrgShareCode, conflictOrgShareMessage)
 	default:
 		return false
 	}
 	if g != nil && g.lastRefusalLog.swapIfOlder(time.Now(), 10*time.Second) {
-		s.logger.Warn("server: refusing merge conflict listings (%v) — %s holds the ceiling, %s the team's share", err, EnvConflictAdmissionMaxMB, EnvConflictTeamSharePercent)
+		s.logger.Warn("server: refusing merge conflict listings (%v) — %s holds the ceiling (0 disables; %s and %s set a listing's weight), %s an organization's share", err, EnvConflictAdmissionMaxMB, runtime.EnvConflictMaxFileMB, runtime.EnvConflictMaxTotalMB, EnvConflictOrgSharePercent)
 	}
 	return true
 }
@@ -286,13 +346,13 @@ func (s *Server) writeConflictPendingRefusal(w http.ResponseWriter, r *http.Requ
 }
 
 // admitConflictListing takes the request's weight of the listings'
-// ceiling for the team the request acts in — the run's: the route's scope
-// re-anchors the caller's identity on the team that owns the run (a local
-// server has one, unnamed) — at once or not at all: agent selects the
-// weight of the agent's first phase. On a refusal it has already answered
-// (503 past the ceiling, 429 past the team's share, 500 on a malformed
-// conflict bound — its logged detail names the variable); the caller
-// returns. A nil gate (the operator's 0) admits every request.
+// ceiling, and its organization's ledger (conflictShareKey of the identity
+// the route's scope re-anchored on the run), at once or not at all: agent
+// selects the weight of the agent's first phase. On a refusal it has
+// already answered (503 past the ceiling, 429 past the organization's
+// share, 500 on a malformed conflict bound — its logged detail names the
+// variable); the caller returns. A nil gate (the operator's 0) admits every
+// request.
 func (s *Server) admitConflictListing(w http.ResponseWriter, r *http.Request, agent bool) (*conflictAdmission, bool) {
 	weigh := func() (int64, error) { return runview.MergeConflictsWeight(1) }
 	if agent {
@@ -307,25 +367,22 @@ func (s *Server) admitConflictListing(w http.ResponseWriter, r *http.Request, ag
 	if g == nil {
 		return &conflictAdmission{}, true
 	}
-	var team string
+	var org string
 	if id, ok := auth.FromContext(r.Context()); ok {
-		team = id.TeamID
+		org = conflictShareKey(id)
 	}
-	if weight > g.share {
-		s.logger.Info("server: a merge conflict listing weighing %d bytes exceeds a team's share of the listings' ceiling (%d) — admitted only into a team holding nothing (%s, %s)", weight, g.share, EnvConflictAdmissionMaxMB, EnvConflictTeamSharePercent)
-	}
-	a := &conflictAdmission{g: g, team: team}
-	n := g.clamp(weight)
-	if !g.reserve(team, n) {
-		s.writeConflictAdmissionRefusal(w, r, errConflictTeamShare)
+	a := &conflictAdmission{g: g, org: org}
+	held, ledger := g.ceilingPart(weight), g.ledgerPart(weight)
+	if !g.reserve(org, ledger) {
+		s.writeConflictAdmissionRefusal(w, r, errConflictOrgShare)
 		return nil, false
 	}
-	if !g.sem.TryAcquire(n) {
-		g.unreserve(team, n)
+	if !g.sem.TryAcquire(held) {
+		g.unreserve(org, ledger)
 		s.writeConflictAdmissionRefusal(w, r, errConflictCeiling)
 		return nil, false
 	}
-	a.held = n
+	a.held, a.ledger = held, ledger
 	return a, true
 }
 
@@ -334,6 +391,17 @@ func (s *Server) admitConflictListing(w http.ResponseWriter, r *http.Request, ag
 // request holds only the body of its admission, then written a slice at a
 // time, each under the write deadline (EnvConflictWriteTimeout) — a client
 // that stops reading ends the write, and the request's share, within it.
+//
+// The response is not over when the server's writes are: what the kernel
+// has accepted but the peer has not, it keeps in the socket's send queue —
+// outside the gate and the Go memory limit — and a peer that stops reading
+// keeps it there for as long as it holds the connection, past any close.
+// So, over HTTP/1 on TCP (abortableConn), the connection is set to reset on
+// close (SO_LINGER 0) for the length of the write: a write the deadline
+// ends closes it with its queued tail dropped. After the last flush the
+// request waits, still holding its share, for the send queue to drain at
+// the same minimum rate (sendQueueDrains); a queue that stops draining is
+// reset, a drained one gets its graceful close back.
 func (s *Server) writeConflictListing(w http.ResponseWriter, r *http.Request, a *conflictAdmission, res *runview.MergeConflictsResponse) {
 	body := res.AppendJSON(make([]byte, 0, res.JSONLen()+1))
 	body = append(body, '\n')
@@ -354,17 +422,85 @@ func (s *Server) writeConflictListing(w http.ResponseWriter, r *http.Request, a 
 			d = 0
 		}
 	}
+	var conn *net.TCPConn
+	if d > 0 {
+		if conn = abortableConn(r); conn != nil && conn.SetLinger(0) != nil {
+			conn = nil
+		}
+	}
 	for off := 0; off < len(body); off += conflictWriteSlice {
 		setDeadline()
 		if _, err := w.Write(body[off:min(off+conflictWriteSlice, len(body))]); err != nil {
 			return
 		}
 	}
-	if d > 0 {
-		// The last bytes the server buffers go out under a deadline too;
-		// the connection's next request is written with none.
-		setDeadline()
-		_ = rc.Flush()
-		_ = rc.SetWriteDeadline(time.Time{})
+	if d <= 0 {
+		return
 	}
+	// The last bytes the server buffers go out under a deadline too; the
+	// connection's next request is written with none.
+	setDeadline()
+	if err := rc.Flush(); err != nil {
+		return
+	}
+	_ = rc.SetWriteDeadline(time.Time{})
+	if conn == nil {
+		return
+	}
+	if !sendQueueDrains(conn, d) {
+		_ = conn.Close()
+		return
+	}
+	_ = conn.SetLinger(-1)
+}
+
+// sendQueueDrains waits until c's kernel send queue is empty, at the
+// listing's minimum rate: the queue must shrink by a MiB (or to empty)
+// within each perMiB. It reports false when it stops draining, true once
+// empty — or at once where the queue cannot be read (socketSendQueue).
+func sendQueueDrains(c *net.TCPConn, perMiB time.Duration) bool {
+	q, ok := socketSendQueue(c)
+	if !ok {
+		return true
+	}
+	mark, since := q, time.Now()
+	for q > 0 {
+		if time.Since(since) > perMiB {
+			return false
+		}
+		time.Sleep(20 * time.Millisecond)
+		if q, ok = socketSendQueue(c); !ok {
+			return true
+		}
+		if mark-q >= min(1<<20, mark) {
+			mark, since = q, time.Now()
+		}
+	}
+	return true
+}
+
+// servedConnKey carries, in a request's context, the connection the
+// server accepted it on (withServedConn).
+type servedConnKey struct{}
+
+// withServedConn is the server's ConnContext: it puts the accepted
+// connection in every request's context, for abortableConn.
+func withServedConn(ctx context.Context, c net.Conn) context.Context {
+	return context.WithValue(ctx, servedConnKey{}, c)
+}
+
+// abortableConn is the TCP connection r arrived on, when its close may be
+// made an abortive reset: HTTP/1 only — an HTTP/2 connection carries other
+// streams (its stream is reset by the protocol) — and nil for a connection
+// that is not TCP (a test's, a unix socket), which queues no such tail.
+func abortableConn(r *http.Request) *net.TCPConn {
+	if r.ProtoMajor != 1 {
+		return nil
+	}
+	c, _ := r.Context().Value(servedConnKey{}).(net.Conn)
+	if tc, ok := c.(*tls.Conn); ok {
+		c = tc.NetConn()
+	}
+	tcp, _ := c.(*net.TCPConn)
+	return tcp
 }

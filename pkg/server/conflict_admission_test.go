@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -15,12 +16,15 @@ import (
 	"path/filepath"
 	goruntime "runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/iterion-cloud/iterion/internal/gittest"
+	"github.com/iterion-cloud/iterion/internal/httpx"
 	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/identity"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/runtime"
 	"github.com/iterion-cloud/iterion/pkg/runview"
@@ -61,13 +65,13 @@ func gateFree(g *conflictAdmissionGate) bool {
 // listings' own ceiling: while the ceiling is held, each is refused 503 +
 // Retry-After with its stable code, at once.
 func TestConflictListingAdmission_RefusesPastTheCeiling(t *testing.T) {
-	t.Setenv(EnvConflictAdmissionMaxMB, "1") // a listing clamps to its team's share
+	t.Setenv(EnvConflictAdmissionMaxMB, "1") // a listing heavier than the ceiling is charged all of it
 	srv := newAdmissionTestServer(t)
 	g := srv.conflictAdmission
 	if g == nil {
 		t.Fatal("the gate is nil — the env ceiling did not resolve")
 	}
-	// Another team holds all but less than one share of the ceiling.
+	// Another organization holds all but less than one share of the ceiling.
 	occupied := g.capacity - g.share + 1
 	if !g.sem.TryAcquire(occupied) {
 		t.Fatal("occupy the gate")
@@ -83,8 +87,12 @@ func TestConflictListingAdmission_RefusesPastTheCeiling(t *testing.T) {
 		if rec.Header().Get("Retry-After") == "" {
 			t.Errorf("%s %s: the 503 carries no Retry-After", rq.method, rq.path)
 		}
-		if !strings.Contains(rec.Body.String(), conflictListingCode) {
-			t.Errorf("%s %s: the refusal body = %q, want the stable %s code", rq.method, rq.path, rec.Body.String(), conflictListingCode)
+		var body struct {
+			Error     string `json:"error"`
+			ErrorCode string `json:"error_code"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.ErrorCode != conflictListingCode || body.Error != httpx.InternalServerError {
+			t.Errorf("%s %s: the refusal body = %q, want the stable %s code and the public 5xx text %q", rq.method, rq.path, rec.Body.String(), conflictListingCode, httpx.InternalServerError)
 		}
 		if el := time.Since(start); el > time.Second {
 			t.Errorf("%s %s: refused after %s, want at once", rq.method, rq.path, el)
@@ -142,8 +150,8 @@ func TestConflictListingAdmission_MalformedBoundNamesItsVariable(t *testing.T) {
 // default bounds one listing, and the agent's first phase, fit one team's
 // share at 1Gi, so a team holding its share leaves room for another's
 // listing. The write deadline is 15s a MiB: the operator doc's numbers.
-func TestConflictListingAdmission_DefaultsFitATeamShare(t *testing.T) {
-	for _, env := range []string{EnvConflictAdmissionMaxMB, EnvConflictTeamSharePercent, EnvConflictWriteTimeout, runtime.EnvConflictMaxFileMB, runtime.EnvConflictMaxTotalMB, runview.EnvConflictAgentPromptMB} {
+func TestConflictListingAdmission_DefaultsFitAnOrgShare(t *testing.T) {
+	for _, env := range []string{EnvConflictAdmissionMaxMB, EnvConflictOrgSharePercent, EnvConflictWriteTimeout, runtime.EnvConflictMaxFileMB, runtime.EnvConflictMaxTotalMB, runview.EnvConflictAgentPromptMB} {
 		t.Setenv(env, "")
 	}
 	listing, err := runview.MergeConflictsWeight(1)
@@ -159,8 +167,8 @@ func TestConflictListingAdmission_DefaultsFitATeamShare(t *testing.T) {
 		limit, ceilingMiB int64
 	}{{gib * 9 / 10, 115}, {2 * gib * 9 / 10, 230}, {math.MaxInt64, 256}} {
 		ceiling := conflictCeiling(c.limit)
-		share := ceiling / 100 * defaultConflictTeamSharePercent
-		t.Logf("limit %d MiB: ceiling %d MiB, team share %.1f MiB; listing %.1f MiB, agent's first phase %.1f MiB", c.limit>>20, ceiling>>20, float64(share)/(1<<20), float64(listing)/(1<<20), float64(agent)/(1<<20))
+		share := ceiling / 100 * defaultConflictOrgSharePercent
+		t.Logf("limit %d MiB: ceiling %d MiB, organization share %.1f MiB; listing %.1f MiB, agent's first phase %.1f MiB", c.limit>>20, ceiling>>20, float64(share)/(1<<20), float64(listing)/(1<<20), float64(agent)/(1<<20))
 		if ceiling>>20 != c.ceilingMiB {
 			t.Errorf("a %d-byte memory limit derives a %d MiB ceiling, want %d", c.limit, ceiling>>20, c.ceilingMiB)
 		}
@@ -520,36 +528,42 @@ func TestConflictListingAdmission_AnAgentCallEndsWhenItsClientLeaves(t *testing.
 	}
 }
 
-// teamHeader names, in the tests below, the team a request acts in: the
-// route's scope re-anchors the caller's identity on the run's team, which
-// the test wrapper stands in for.
-const teamHeader = "X-Test-Team"
+// teamHeader and orgHeader name, in the tests below, the team and the
+// organization a request acts in: the route's scope re-anchors the caller's
+// identity on the run's team and its organization
+// (TestConflictShareKey_IsTheRunsOrganization), which the test wrapper
+// stands in for.
+const (
+	teamHeader = "X-Test-Team"
+	orgHeader  = "X-Test-Org"
+)
 
-// asTeam serves h with the identity of the team the request's teamHeader
-// names.
+// asTeam serves h with the identity of the team and the organization the
+// request's teamHeader and orgHeader name.
 func asTeam(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx := auth.WithIdentity(r.Context(), auth.Identity{UserID: "u-" + r.Header.Get(teamHeader), TeamID: r.Header.Get(teamHeader)})
+		ctx := auth.WithIdentity(r.Context(), auth.Identity{UserID: "u-" + r.Header.Get(teamHeader), TeamID: r.Header.Get(teamHeader), OrgID: r.Header.Get(orgHeader)})
 		h.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
-// A team whose requests hold its share of the ceiling is refused 429 +
-// Retry-After with its own code, at once; another team's request is still
-// admitted.
-func TestConflictListingAdmission_RefusesATeamPastItsShare(t *testing.T) {
+// An organization whose requests hold its share of the ceiling is refused
+// 429 + Retry-After with its own code, at once — from any of its teams;
+// another organization's request is still admitted.
+func TestConflictListingAdmission_RefusesAnOrgPastItsShare(t *testing.T) {
 	t.Setenv(EnvConflictAdmissionMaxMB, "512")
 	srv := newAdmissionTestServer(t)
 	g := srv.conflictAdmission
-	if !g.reserve("team-a", g.share) || !g.sem.TryAcquire(g.share) {
-		t.Fatal("hold team-a's share")
+	if !g.reserve("org:org-a", g.share) || !g.sem.TryAcquire(g.share) {
+		t.Fatal("hold org-a's share")
 	}
-	defer func() { g.sem.Release(g.share); g.unreserve("team-a", g.share) }()
+	defer func() { g.sem.Release(g.share); g.unreserve("org:org-a", g.share) }()
 	h := asTeam(srv.mux)
 	for _, rq := range conflictRouteRequests {
-		serve := func(team string) *httptest.ResponseRecorder {
+		serve := func(team, org string) *httptest.ResponseRecorder {
 			req := httptest.NewRequest(rq.method, rq.path, strings.NewReader(rq.body))
 			req.Header.Set(teamHeader, team)
+			req.Header.Set(orgHeader, org)
 			if rq.body != "" {
 				req.Header.Set("Content-Type", "application/json")
 			}
@@ -557,24 +571,58 @@ func TestConflictListingAdmission_RefusesATeamPastItsShare(t *testing.T) {
 			h.ServeHTTP(rec, req)
 			return rec
 		}
-		rec := serve("team-a")
-		if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "" || !strings.Contains(rec.Body.String(), conflictTeamShareCode) {
-			t.Errorf("%s %s from a team holding its share = %d %q (Retry-After %q), want 429 %s", rq.method, rq.path, rec.Code, rec.Body.String(), rec.Header().Get("Retry-After"), conflictTeamShareCode)
+		for _, team := range []string{"team-a1", "team-a2"} {
+			rec := serve(team, "org-a")
+			if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "" || !strings.Contains(rec.Body.String(), conflictOrgShareCode) || !strings.Contains(rec.Body.String(), EnvConflictOrgSharePercent) {
+				t.Errorf("%s %s from %s of an organization holding its share = %d %q (Retry-After %q), want 429 %s naming %s", rq.method, rq.path, team, rec.Code, rec.Body.String(), rec.Header().Get("Retry-After"), conflictOrgShareCode, EnvConflictOrgSharePercent)
+			}
 		}
-		if rec := serve("team-b"); rec.Code == http.StatusTooManyRequests || rec.Code == http.StatusServiceUnavailable {
-			t.Errorf("%s %s from another team = %d %q, want it admitted", rq.method, rq.path, rec.Code, rec.Body.String())
+		if rec := serve("team-b", "org-b"); rec.Code == http.StatusTooManyRequests || rec.Code == http.StatusServiceUnavailable {
+			t.Errorf("%s %s from another organization = %d %q, want it admitted", rq.method, rq.path, rec.Code, rec.Body.String())
 		}
 	}
 }
 
-// Over real TCP, a team that floods the listing route with requests it never
-// reads holds no more than its share: its excess is refused 429, and another
-// team's listings are served throughout — the replica's memory ceiling is
-// not one team's to fill.
-func TestConflictListingAdmission_AStallingTeamLeavesAnotherTeamServed(t *testing.T) {
-	t.Setenv(EnvConflictAdmissionMaxMB, "230") // a 2Gi server's derived ceiling
-	t.Setenv(runtime.EnvConflictMaxFileMB, "8")
-	t.Setenv(runtime.EnvConflictMaxTotalMB, "32")
+// stalledConflictsGETAs is stalledConflictsGET in the name of a team of an
+// organization; it reports the status line's code once the head arrives
+// (0 when none does within wait).
+func stalledConflictsGETAs(t *testing.T, addr, runID, team, org string, wait time.Duration) (net.Conn, int) {
+	t.Helper()
+	d := net.Dialer{Control: func(network, address string, c syscall.RawConn) error {
+		var serr error
+		if err := c.Control(func(fd uintptr) {
+			serr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, 4096)
+		}); err != nil {
+			return err
+		}
+		return serr
+	}}
+	conn, err := d.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	fmt.Fprintf(conn, "GET /api/runs/%s/merge/conflicts HTTP/1.1\r\nHost: %s\r\n%s: %s\r\n%s: %s\r\n\r\n", runID, addr, teamHeader, team, orgHeader, org)
+	_ = conn.SetReadDeadline(time.Now().Add(wait))
+	head := make([]byte, 16)
+	n, _ := io.ReadFull(conn, head)
+	_ = conn.SetReadDeadline(time.Time{})
+	var code int
+	if n == len(head) {
+		_, _ = fmt.Sscanf(string(head), "HTTP/1.1 %d", &code)
+	}
+	return conn, code
+}
+
+// Over real TCP, an organization whose four teams flood the listing route
+// with requests they never read holds no more than one organization's
+// share: the teams are the organization's to create, its share is not, and
+// another organization's listings are served throughout — on a 1Gi
+// server's ceiling (115 MiB, a share of 57.5), where four teams keyed apart
+// would fill it whole.
+func TestConflictListingAdmission_AnOrgsTeamsLeaveAnotherOrgServed(t *testing.T) {
+	t.Setenv(EnvConflictAdmissionMaxMB, "115")
+	t.Setenv(EnvConflictWriteTimeout, "15s")
 	workDir := t.TempDir()
 	srv := New(Config{
 		WorkDir:                 workDir,
@@ -582,38 +630,240 @@ func TestConflictListingAdmission_AStallingTeamLeavesAnotherTeamServed(t *testin
 		SkipProjectRegistration: true,
 		DisableAuth:             true,
 	}, iterlog.New(iterlog.LevelError, os.Stderr))
-	content := bytes.Repeat([]byte("abcdefghijklmno\n"), 7<<20/16)
-	seedConflictedRun(t, srv.cfg.StoreDir, conflictedRunRepo(t, []string{"a.txt", "b.txt", "c.txt"}, content), "run-a", "")
-	seedConflictedRun(t, srv.cfg.StoreDir, conflictedRunRepo(t, []string{"a.txt", "b.txt", "c.txt"}, content), "run-b", "")
+	g := srv.conflictAdmission
+	listing, err := runview.MergeConflictsWeight(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Each attacker listing's body fills what its share leaves beside a
+	// listing being admitted: the shape that keeps the most of a share.
+	per := int(g.share-listing-(400<<10)) / 3
+	line := strings.Repeat("abcdefghijklmnopqrstuvwxyz012345", 32)[:1023] + "\n"
+	content := []byte(strings.Repeat(line, per/len(line)))
+	const teams = 4
+	for i := range teams {
+		seedConflictedRun(t, srv.cfg.StoreDir, conflictedRunRepo(t, []string{"a.txt", "b.txt", "c.txt"}, content), fmt.Sprintf("run-a%d", i), "")
+	}
+	seedConflictedRun(t, srv.cfg.StoreDir, conflictedRunRepo(t, []string{"v.txt"}, []byte("<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> x\n")), "run-victim", "")
 	hs := httptest.NewServer(asTeam(srv.mux))
 	t.Cleanup(hs.Close)
 	addr := strings.TrimPrefix(hs.URL, "http://")
-	var throttled int
-	for range 10 {
-		conn := stalledConflictsGET(t, addr, "run-a", "team-a")
-		_ = conn.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
-		head := make([]byte, 64)
-		if n, _ := conn.Read(head); strings.Contains(string(head[:n]), " 429 ") {
-			throttled++
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	var mu sync.Mutex
+	admitted := 0
+	go func() {
+		defer close(done)
+		for {
+			for i := range teams {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if _, code := stalledConflictsGETAs(t, addr, fmt.Sprintf("run-a%d", i), fmt.Sprintf("team-a%d", i), "org-attacker", 2*time.Second); code == http.StatusOK {
+					mu.Lock()
+					admitted++
+					mu.Unlock()
+				}
+			}
+			time.Sleep(100 * time.Millisecond)
 		}
-	}
-	if throttled == 0 {
-		t.Fatal("ten stalled listings of one team were all admitted: no share bounded them")
-	}
-	for i := range 3 {
-		req, _ := http.NewRequest(http.MethodGet, hs.URL+"/api/runs/run-b/merge/conflicts", nil)
-		req.Header.Set(teamHeader, "team-b")
+	}()
+	time.Sleep(2 * time.Second)
+	var ok, refused int
+	for range 16 {
+		req, _ := http.NewRequest(http.MethodGet, hs.URL+"/api/runs/run-victim/merge/conflicts", nil)
+		req.Header.Set(teamHeader, "team-victim")
+		req.Header.Set(orgHeader, "org-victim")
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
 		_, _ = io.Copy(io.Discard, resp.Body)
 		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("team-b's listing %d beside team-a's stalled ones = %d, want 200", i, resp.StatusCode)
+		if resp.StatusCode == http.StatusOK {
+			ok++
+		} else {
+			refused++
+			t.Logf("victim refused %d", resp.StatusCode)
 		}
+		time.Sleep(250 * time.Millisecond)
 	}
-	t.Logf("team-a: %d of 10 stalled listings refused 429", throttled)
+	close(stop)
+	<-done
+	mu.Lock()
+	t.Logf("the attacker organization's %d teams had %d stalled listings admitted; the victim organization: %d x 200, %d refused", teams, admitted, ok, refused)
+	mu.Unlock()
+	if admitted == 0 {
+		t.Fatal("no attacker listing was admitted: the flood never held the ceiling")
+	}
+	if refused > 0 {
+		t.Fatalf("another organization was refused %d of %d listings beside one organization's four stalling teams", refused, ok+refused)
+	}
+}
+
+// The share is keyed on the organization of the run a request acts on, as
+// the route's scope re-anchors the caller: a member whose credential names
+// another organization, an org admin reading through the org lineage and an
+// org member through the org-shared axis all act in the run's organization,
+// and two teams of one organization share one key — teams are
+// self-service, organizations are not.
+func TestConflictShareKey_IsTheRunsOrganization(t *testing.T) {
+	srv, _ := newRunScopeServer(t)
+	ctx := context.Background()
+	shared := identity.RunVisibilityOrg
+	if _, err := srv.authStore().PatchTeam(ctx, "tenant-A", identity.TeamPatch{RunVisibility: &shared}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.authStore().CreateUser(ctx, identity.User{ID: "u-orgmember", Email: "u-orgmember@x", Status: identity.UserStatusActive}); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.authStore().UpsertOrgMembership(ctx, identity.OrgMembership{UserID: "u-orgmember", OrgID: "org-1", Role: identity.OrgRoleMember}); err != nil {
+		t.Fatal(err)
+	}
+	foreign := caller("u-member-a", "tenant-A")
+	foreign.OrgID = "org-other"
+	for _, tc := range []struct {
+		name string
+		id   auth.Identity
+		via  string
+	}{
+		{"member", caller("u-member-a", "tenant-A"), "membership"},
+		{"member whose credential names another organization", foreign, "membership"},
+		{"org admin", caller("u-orgadmin", ""), "org-admin-lineage"},
+		{"org member through the org-shared axis", caller("u-orgmember", ""), "org-shared"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, got, _ := scoped(t, srv, http.MethodGet, "/api/runs/run-1/merge/conflicts", tc.id)
+			if code != http.StatusOK || got.Via != tc.via {
+				t.Fatalf("scope = %d via %q, want 200 via %s", code, got.Via, tc.via)
+			}
+			if key := conflictShareKey(got); key != "org:org-1" {
+				t.Fatalf("share key = %q, want the run's organization org:org-1", key)
+			}
+		})
+	}
+	a, okA, errA := identityInTeamOn(srv.authStore(), ctx, caller("u-both", "tenant-A"), "tenant-A", true)
+	b, okB, errB := identityInTeamOn(srv.authStore(), ctx, caller("u-both", "tenant-B"), "tenant-B", true)
+	if errA != nil || errB != nil || !okA || !okB {
+		t.Fatalf("re-scope: %v %v %t %t", errA, errB, okA, okB)
+	}
+	if ka, kb := conflictShareKey(a), conflictShareKey(b); ka != kb || ka != "org:org-1" {
+		t.Fatalf("two teams of org-1 key %q and %q, want one org:org-1", ka, kb)
+	}
+	if k := conflictShareKey(auth.Identity{TeamID: "t-orphan"}); k != "team:t-orphan" {
+		t.Fatalf("a team with no organization keys %q, want its team", k)
+	}
+}
+
+// The ceiling is charged a request's whole weight, whatever the share: a
+// share smaller than a listing clamps the organization's ledger only, so
+// the ceiling still admits no more listings than it can hold — never one
+// per organization.
+func TestConflictListingAdmission_ChargesTheCeilingTheWholeWeight(t *testing.T) {
+	for _, percent := range []string{"10", "2"} {
+		t.Run(percent+"%", func(t *testing.T) {
+			t.Setenv(EnvConflictAdmissionMaxMB, "115")
+			t.Setenv(EnvConflictOrgSharePercent, percent)
+			srv := newAdmissionTestServer(t)
+			g := srv.conflictAdmission
+			weight, err := runview.MergeConflictsWeight(1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if weight <= g.share {
+				t.Fatalf("fixture: a %d-byte listing fits a %d-byte share", weight, g.share)
+			}
+			var held []*conflictAdmission
+			for i := range 40 {
+				req := httptest.NewRequest(http.MethodGet, "/api/runs/run-1/merge/conflicts", nil)
+				req = req.WithContext(auth.WithIdentity(req.Context(), auth.Identity{TeamID: fmt.Sprintf("t%d", i), OrgID: fmt.Sprintf("o%d", i)}))
+				a, ok := srv.admitConflictListing(httptest.NewRecorder(), req, false)
+				if ok {
+					held = append(held, a)
+				}
+			}
+			defer func() {
+				for _, a := range held {
+					a.release()
+				}
+				if !gateFree(g) {
+					t.Fatal("the gate is not whole after every release")
+				}
+			}()
+			var charged int64
+			for _, a := range held {
+				charged += a.held
+			}
+			if want := g.capacity / weight; int64(len(held)) != want || charged > g.capacity {
+				t.Fatalf("share %s%%: %d listings of %d bytes admitted (%d bytes charged) on a %d-byte ceiling, want %d", percent, len(held), weight, charged, g.capacity, want)
+			}
+		})
+	}
+}
+
+// A listing whose client stops reading ends with its connection reset:
+// the kernel drops the response's unsent tail, which a plain close would
+// leave queued — in socket memory outside the gate and the Go memory limit
+// — for as long as the client keeps the connection open. Two shapes: a 3
+// MiB listing whose write misses its deadline, and a 200 KiB one the kernel
+// takes whole, whose send queue then stops draining. Served by the
+// server's own http.Server (its ConnContext), over real TCP.
+func TestConflictListing_AStalledClientIsReset(t *testing.T) {
+	line := strings.Repeat("abcdefghijklmnopqrstuvwxyz012345", 32)[:1023] + "\n"
+	for _, c := range []struct {
+		name string
+		size int
+	}{{"write past its deadline", 3 << 20}, {"queue that stops draining", 200 << 10}} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv(EnvConflictWriteTimeout, "1s")
+			t.Setenv(EnvConflictAdmissionMaxMB, "512")
+			workDir := t.TempDir()
+			srv := New(Config{
+				WorkDir:                 workDir,
+				StoreDir:                workDir + "/.iterion",
+				SkipProjectRegistration: true,
+				DisableAuth:             true,
+			}, iterlog.New(iterlog.LevelError, os.Stderr))
+			seedConflictedRun(t, srv.cfg.StoreDir, conflictedRunRepo(t, []string{"a.txt"}, []byte(strings.Repeat(line, c.size/len(line)))), "run-p", "")
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			go func() { _ = srv.server.Serve(ln) }()
+			t.Cleanup(func() { _ = srv.server.Close() })
+			addr := ln.Addr().String()
+			var conns []net.Conn
+			for i := range 3 {
+				conn, code := stalledConflictsGETAs(t, addr, "run-p", fmt.Sprintf("t%d", i), fmt.Sprintf("o%d", i), 10*time.Second)
+				if code != http.StatusOK {
+					t.Fatalf("stalled listing %d = %d, want its 200 head", i, code)
+				}
+				conns = append(conns, conn)
+			}
+			free := time.Now().Add(20 * time.Second)
+			for !gateFree(srv.conflictAdmission) {
+				if time.Now().After(free) {
+					t.Fatal("the stalled listings still hold the gate past their write deadline")
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+			// Past net/http's close of a failed connection (it waits half
+			// a second after shutting its write side down).
+			time.Sleep(2 * time.Second)
+			for i, conn := range conns {
+				_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+				n, err := io.Copy(io.Discard, conn)
+				if !errors.Is(err, syscall.ECONNRESET) {
+					t.Errorf("listing %d: drained %d more bytes then %v, want the connection reset", i, n, err)
+				}
+				if n > 64<<10 {
+					t.Errorf("listing %d: %d bytes still reached the client after the server gave its write up — the tail stayed queued", i, n)
+				}
+			}
+		})
+	}
 }
 
 // A refused request is answered without the failure logger: under a flood of
@@ -653,7 +903,9 @@ func TestAdmissionRefusals_LogOneThrottledLine(t *testing.T) {
 
 // A client reading a listing slower than the write deadline allows for the
 // whole body, but faster than a MiB per deadline, receives it whole: the
-// deadline bounds each slice, not the response.
+// deadline bounds each slice and each MiB of the drained send queue, not the
+// response — and the connection reset kept for a stalled client never cuts
+// it.
 func TestConflictListing_ASlowClientReadsItWhole(t *testing.T) {
 	t.Setenv(EnvConflictWriteTimeout, "1s")
 	t.Setenv(runtime.EnvConflictMaxFileMB, "8")
@@ -666,9 +918,16 @@ func TestConflictListing_ASlowClientReadsItWhole(t *testing.T) {
 		DisableAuth:             true,
 	}, iterlog.New(iterlog.LevelError, os.Stderr))
 	seedConflictedRun(t, srv.cfg.StoreDir, conflictedRunRepo(t, []string{"a.txt"}, bytes.Repeat([]byte("abcdefghijklmno\n"), 6<<20/16)), "run-slow", "")
-	hs := httptest.NewServer(srv.handler)
-	t.Cleanup(hs.Close)
-	addr := strings.TrimPrefix(hs.URL, "http://")
+	// The server's own http.Server: its connections reset on a stalled
+	// write and wait for their send queue to drain, which a slow reader
+	// must pass.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.server.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.server.Close() })
+	addr := ln.Addr().String()
 	d := net.Dialer{Control: func(network, address string, c syscall.RawConn) error {
 		var serr error
 		if err := c.Control(func(fd uintptr) {

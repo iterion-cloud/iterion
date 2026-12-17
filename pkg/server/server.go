@@ -1507,6 +1507,9 @@ func New(cfg Config, logger *iterlog.Logger) *Server {
 		Addr:              net.JoinHostPort(cfg.Bind, fmt.Sprintf("%d", cfg.Port)),
 		Handler:           s.handler,
 		ReadHeaderTimeout: 10 * time.Second,
+		// A merge conflict listing whose client stopped reading resets its
+		// connection (abortableConn), which needs the connection.
+		ConnContext: withServedConn,
 	}
 	// Auto-register the boot workdir in the shared project registry so
 	// it shows up in the SPA's ProjectSwitcher — mirrors the desktop

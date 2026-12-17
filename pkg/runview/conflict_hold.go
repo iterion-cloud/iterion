@@ -18,7 +18,7 @@ import (
 type ConflictHold interface {
 	// Resize makes the share n bytes. Shrinking gives back at once and
 	// never fails; growing takes the difference or fails with an error the
-	// HTTP layer answers (past the ceiling, past the team's share).
+	// HTTP layer answers (past the ceiling, past the organization's share).
 	Resize(ctx context.Context, n int64) error
 }
 

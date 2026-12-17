@@ -581,8 +581,8 @@ const (
 
 // The default bounds of a conflict listing: 4 MiB read of one file, 16 MiB
 // held and served by the listing — a listing's weight under them (about
-// 48 MiB) fits one team's share of the listings' ceiling on a 1Gi server
-// (pkg/server/conflict_admission.go).
+// 45 MiB) fits one organization's share of the listings' ceiling on a 1Gi
+// server (pkg/server/conflict_admission.go).
 const (
 	defaultConflictMaxFileMB  = 4
 	defaultConflictMaxTotalMB = 16

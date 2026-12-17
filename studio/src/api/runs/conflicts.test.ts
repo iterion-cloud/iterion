@@ -4,7 +4,7 @@ import {
   getMergeConflicts,
   MERGE_CONFLICT_ADMISSION_CODE,
   MERGE_CONFLICT_BOUNDS_CODE,
-  MERGE_CONFLICT_TEAM_SHARE_CODE,
+  MERGE_CONFLICT_ORG_SHARE_CODE,
   MERGE_PENDING_OVER_BOUND_CODE,
   resolveMergeConflict,
   resolveMergeConflictWithAgent,
@@ -39,13 +39,13 @@ describe("conflict route refusals", () => {
     }
   });
 
-  it("says the team's share is held, for each route's 429", async () => {
+  it("says the organization's share is held, for each route's 429", async () => {
     for (const call of calls) {
-      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(refusal(429, MERGE_CONFLICT_TEAM_SHARE_CODE)));
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(refusal(429, MERGE_CONFLICT_ORG_SHARE_CODE)));
       await expect(call()).rejects.toMatchObject({
         status: 429,
-        errorCode: MERGE_CONFLICT_TEAM_SHARE_CODE,
-        message: expect.stringMatching(/team's .*share.*retry/),
+        errorCode: MERGE_CONFLICT_ORG_SHARE_CODE,
+        message: expect.stringMatching(/organization's .*share.*retry/),
       });
     }
   });

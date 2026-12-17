@@ -463,12 +463,21 @@ limit (`GOMEMLIMIT`, or the one the server derives from its pod's memory
 limit): 115 MiB on the chart's default 1Gi server, 230 MiB on a 2Gi one, so
 that the listings at their ceiling, the garbage they leave and the DSL
 readings at theirs stay under the limit together; a server with no memory
-limit takes 256 MiB. One team's requests hold at most half of it, so a team
-at its share leaves room for another team's listing. Past the ceiling a
-request is refused at once with 503 + `Retry-After`
-(`merge_conflict_admission`), past its team's share with 429 + `Retry-After`
-(`merge_conflict_team_share`); refusals log one throttled warning, not one
-line each. The resolver agent is admitted for its first phase — the listing
+limit takes 256 MiB. The requests on one organization's runs hold at most
+half of it, so an organization at its share leaves room for another's
+listing: the share is the organization's, keyed on the organization of the
+run a request acts on, never on the team — teams are self-service, an
+organization is created by a super-admin, or one per sign-up under open
+signup, so several organizations (several sign-ups) still sum to the whole
+ceiling; a run whose team has no organization is keyed on its team. The
+ceiling is charged each request's whole weight (at most the ceiling itself);
+only the organization's ledger is held to its share, so a request heavier
+than the share — a lowered share, or raised bounds — is admitted only into
+an organization holding nothing, never charged less, and the server says so
+once at start. Past the ceiling a request is refused at once with 503 +
+`Retry-After` (`merge_conflict_admission`, the public 5xx text), past its
+organization's share with 429 + `Retry-After` (`merge_conflict_org_share`);
+refusals log one throttled warning, not one line each. The resolver agent is admitted for its first phase — the listing
 and its prompt, about 47 MiB — then holds, while its model answers, what the
 call keeps live (about ten times its prompt), and after it the conflicts it
 reads again to stage the answer, then the listing it answers with; a model
@@ -476,10 +485,20 @@ call longer than its bound ends the resolution with an error naming the
 variable. A run whose recorded pending message or target is over the bound a
 merge records is refused 409 (`merge_pending_over_bound`) by every conflict
 route before it lists, stages or asks a model anything: abort the merge and
-merge again. Once encoded, a response holds only its body, written a MiB at a
-time, each under the write deadline: a client that reads at least a MiB per
-deadline receives it whole, one that stops reading holds its share no longer
-than that. The resolver agent shows its model, in listing order, the files
+merge again — a pending message recorded over the bound before it existed
+gets the same 409. Once encoded, a response holds only
+its body, written a MiB at a time, each under the write deadline, and the
+request keeps its share until the kernel has sent the last byte — the send
+queue drained at the same rate: a client that reads at least a MiB per
+deadline receives it whole; one that stops reading holds its share no longer
+than that, and its connection is reset (HTTP/1 on TCP: SO_LINGER 0 while the
+listing is written), so the unsent tail is dropped rather than kept in kernel
+socket memory, outside the ceiling and the memory limit, for as long as the
+client holds the connection. Behind an L7 proxy the stalled client is the
+proxy, whose own buffers and timeouts then decide how long a slow browser
+holds the proxy's memory; the server resets its side all the same. The
+drain is measured on Linux (SIOCOUTQ); elsewhere the write ends with its
+last flush. The resolver agent shows its model, in listing order, the files
 whose prompt stays under its bound; a file past it is neither shown nor
 written with an answer, and its response names each file it left conflicted
 and why (`agent_skipped`). The ceiling, the share and the deadline are read
@@ -492,8 +511,8 @@ default, said once on stderr as an error no log level silences.
 | `ITERION_MERGE_CONFLICT_MAX_FILE_MB` | Largest conflicted file, in MiB, the listing reads. | `4` |
 | `ITERION_MERGE_CONFLICT_MAX_TOTAL_MB` | What one listing holds and serves, in MiB — its entries' JSON, their line references and per-path records — in path order: once the entries listed first have used it, the next files are refused. | `16` |
 | `ITERION_MERGE_CONFLICT_ADMISSION_MAX_MB` | The server's ceiling, in MiB, on what concurrent conflict listings may cost together; per replica — N replicas admit N × this. | an eighth of the Go memory limit (256 with none) |
-| `ITERION_MERGE_CONFLICT_TEAM_SHARE_PERCENT` | The share of that ceiling, in percent, one team's requests may hold together. | `50` |
-| `ITERION_MERGE_CONFLICT_WRITE_TIMEOUT` | The time a client has to read each MiB of a listing's response (a Go duration). | `15s` |
+| `ITERION_MERGE_CONFLICT_ORG_SHARE_PERCENT` | The share of that ceiling, in percent, the requests on one organization's runs may hold together. | `50` |
+| `ITERION_MERGE_CONFLICT_WRITE_TIMEOUT` | The time a client has to read each MiB of a listing's response, written or queued in the kernel (a Go duration). | `15s` |
 | `ITERION_MERGE_CONFLICT_AGENT_PROMPT_MB` | The prompt, in MiB, the resolver agent sends its model; read per resolution like the listing's bounds. | `1` |
 | `ITERION_MERGE_CONFLICT_AGENT_TIMEOUT` | How long the resolver agent's model call may last, every attempt included (a Go duration); read per resolution, `0` removes it, a value that is no Go duration fails the resolution naming the variable. | `3m` |
 

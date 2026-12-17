@@ -1099,4 +1099,10 @@ func TestBoundSquashMessage_FitsItsBoundNoteIncluded(t *testing.T) {
 	if got := boundSquashMessage(at); got != at {
 		t.Fatalf("a message at the bound was changed (%d bytes)", len(got))
 	}
+	// A CRLF message is cut at a line end with its carriage return: no
+	// stray \r sits before the note.
+	crlf := boundSquashMessage("feat: title\r\n\r\n" + strings.Repeat("a line of the report\r\n", 5000))
+	if kept := strings.SplitN(crlf, "\n\n[message truncated", 2)[0]; strings.HasSuffix(kept, "\r") || len(crlf) > maxSquashMessageBytes {
+		t.Fatalf("a CRLF message keeps %q before its note (%d bytes)", kept[len(kept)-20:], len(crlf))
+	}
 }

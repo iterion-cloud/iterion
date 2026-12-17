@@ -1054,7 +1054,7 @@ func boundSquashMessage(msg string) string {
 			cut--
 		}
 	}
-	kept := strings.TrimRight(msg[:cut], "\n")
+	kept := strings.TrimRight(msg[:cut], "\r\n")
 	return kept + squashTruncationNote(len(msg)-len(kept))
 }
 
