@@ -3,6 +3,7 @@ package ciguard
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"os"
@@ -186,9 +187,72 @@ func (s cliVerifyStandIns) tagAnswers(t *testing.T, answers map[string]apiObject
 	writeFiles(t, s.fixtures, files)
 }
 
+// lightweightTag makes tag name commit, the release commit of its version on
+// main.
 func (s cliVerifyStandIns) lightweightTag(t *testing.T, tag, commit string) {
 	t.Helper()
 	s.tagAnswers(t, map[string]apiObject{"/repos/iterion-cloud/iterion/git/ref/tags/" + tag: {"commit", commit}})
+	s.releaseOf(t, tag, commit)
+}
+
+// releaseOf makes commit tag's release commit: main carries it, it has the
+// release flow's shape, and its package.json carries tag's version.
+func (s cliVerifyStandIns) releaseOf(t *testing.T, tag, commit string) {
+	t.Helper()
+	s.lineAnswer(t, "main", commit, "behind")
+	s.commitAnswer(t, commit, 1, "chore: release "+tag+"\n\n[skip ci]\n\nRelease-Run: https://github.com/iterion-cloud/iterion/actions/runs/1")
+	s.packageVersion(t, commit, strings.TrimPrefix(tag, "v"))
+}
+
+// commitAnswer makes the commits API answer commit with that many parents
+// and that message.
+func (s cliVerifyStandIns) commitAnswer(t *testing.T, commit string, parents int, message string) {
+	t.Helper()
+	var ps []map[string]string
+	for i := range parents {
+		ps = append(ps, map[string]string{"sha": strings.Repeat(string(rune('a'+i)), 40)})
+	}
+	body, err := json.Marshal(map[string]any{"sha": commit, "parents": ps, "commit": map[string]string{"message": message}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, s.fixtures, map[string]string{
+		strings.ReplaceAll("/repos/iterion-cloud/iterion/commits/"+commit, "/", "_"): string(body) + "\n",
+	})
+}
+
+// lineAnswer makes the compare API answer status for refs/heads/line...commit,
+// the branch named in full; the same line as a bare name answers nothing.
+func (s cliVerifyStandIns) lineAnswer(t *testing.T, line, commit, status string) {
+	t.Helper()
+	writeFiles(t, s.fixtures, map[string]string{
+		strings.ReplaceAll("/repos/iterion-cloud/iterion/compare/refs/heads/"+line+"..."+commit, "/", "_"): `{"status":"` + status + `"}` + "\n",
+	})
+}
+
+// packageVersion makes the contents API serve, at commit, a package.json
+// carrying version, base64-encoded and wrapped at 60 columns as GitHub
+// serves it.
+func (s cliVerifyStandIns) packageVersion(t *testing.T, commit, version string) {
+	t.Helper()
+	pkg, err := json.Marshal(map[string]string{"name": "iterion", "version": version, "description": strings.Repeat("padding ", 8)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded := base64.StdEncoding.EncodeToString(pkg)
+	var wrapped strings.Builder
+	for len(encoded) > 60 {
+		wrapped.WriteString(encoded[:60] + "\n")
+		encoded = encoded[60:]
+	}
+	wrapped.WriteString(encoded + "\n")
+	body, err := json.Marshal(map[string]string{"content": wrapped.String(), "encoding": "base64"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, s.fixtures, map[string]string{
+		strings.ReplaceAll("/repos/iterion-cloud/iterion/contents/package.json?ref="+commit, "/", "_"): string(body) + "\n",
+	})
 }
 
 // env is the scripts' environment with the stand-ins first on PATH. A
@@ -299,7 +363,12 @@ func releaseArtefact(t *testing.T, dir, name string) string {
 
 func runVerifyReleaseCLI(t *testing.T, env []string, args ...string) (stdout, stderr string, code int) {
 	t.Helper()
-	script, err := filepath.Abs(verifyReleaseCLIScript)
+	return runVerifyReleaseCLIScript(t, verifyReleaseCLIScript, env, args...)
+}
+
+func runVerifyReleaseCLIScript(t *testing.T, path string, env []string, args ...string) (stdout, stderr string, code int) {
+	t.Helper()
+	script, err := filepath.Abs(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -376,6 +445,7 @@ func TestVerifyReleaseCLIPinsTheCommitAnAnnotatedTagPeelsTo(t *testing.T) {
 	} {
 		s := newCLIVerifyStandIns(t, t.TempDir())
 		s.tagAnswers(t, chain)
+		s.releaseOf(t, "v7.58.0", releaseCLITestCommit)
 		dir := t.TempDir()
 		sum := releaseArtefact(t, dir, "iterion-linux-arm64")
 
@@ -461,6 +531,27 @@ func recordFields(t *testing.T, path string) map[string]string {
 	}
 	return fields
 }
+
+// recordLines is every record of a stand-in's environment file, one per
+// call: a frontier holds for each call, not for the last one.
+func recordLines(t *testing.T, path string) []map[string]string {
+	t.Helper()
+	var records []map[string]string
+	for _, line := range strings.Split(strings.TrimSpace(string(mustRead(t, path))), "\n") {
+		fields := map[string]string{}
+		for _, f := range strings.Fields(line) {
+			k, v, _ := strings.Cut(f, "=")
+			fields[k] = v
+		}
+		records = append(records, fields)
+	}
+	return records
+}
+
+// ghCallsOfALightweightTagOnMain are the API reads one verification of a
+// lightweight tag on main makes: the tag's ref, the line, the commit and its
+// package.json.
+const ghCallsOfALightweightTagOnMain = 4
 
 // testProxy is a proxy with credentials, which must reach gh and cosign and
 // never show on a command line.
@@ -557,24 +648,29 @@ func TestVerifyReleaseCLIRunsGhOnItsOwnEnvironment(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			fields := recordFields(t, s.ghEnv)
-			for _, name := range strings.Split(strings.TrimSuffix(fields["names"], ","), ",") {
-				if !ghEnvironment[name] && !bashAdded[name] {
-					t.Errorf("gh's environment carried %s: only PATH, its HOME, the token and the proxy variables may reach it (%v)", name, fields)
+			records := recordLines(t, s.ghEnv)
+			if len(records) != ghCallsOfALightweightTagOnMain {
+				t.Fatalf("gh ran %d times, want %d (the tag's ref, the line, the commit, its package.json): each call is held below", len(records), ghCallsOfALightweightTagOnMain)
+			}
+			for _, fields := range records {
+				for _, name := range strings.Split(strings.TrimSuffix(fields["names"], ","), ",") {
+					if !ghEnvironment[name] && !bashAdded[name] {
+						t.Errorf("gh's environment carried %s: only PATH, its HOME, the token and the proxy variables may reach it (%v)", name, fields)
+					}
 				}
-			}
-			if fields[strings.ToLower(token)] != "a-token-for-this-test" || fields["home"] != "gh-home" {
-				t.Errorf("gh ran with %s %q and HOME %q, want the caller's token and a HOME of its own", token, fields[strings.ToLower(token)], fields["home"])
-			}
-			if fields["seeded"] != "no" || !strings.HasPrefix(fields["pwd"], tmp+string(filepath.Separator)+"verify-release-cli.") {
-				t.Errorf("gh ran in %q (a caller's gh configuration seen: %s), want the private directory under %s and none", fields["pwd"], fields["seeded"], tmp)
-			}
-			if fields["https_proxy"] != testProxy {
-				t.Errorf("gh's environment lost HTTPS_PROXY: %v", fields)
-			}
-			for _, kv := range env {
-				if path, ok := strings.CutPrefix(kv, "PATH="); ok && fields["path"] != path {
-					t.Errorf("gh ran on PATH %q, want the caller's %q unchanged", fields["path"], path)
+				if fields[strings.ToLower(token)] != "a-token-for-this-test" || fields["home"] != "gh-home" {
+					t.Errorf("gh ran with %s %q and HOME %q, want the caller's token and a HOME of its own", token, fields[strings.ToLower(token)], fields["home"])
+				}
+				if fields["seeded"] != "no" || !strings.HasPrefix(fields["pwd"], tmp+string(filepath.Separator)+"verify-release-cli.") {
+					t.Errorf("gh ran in %q (a caller's gh configuration seen: %s), want the private directory under %s and none", fields["pwd"], fields["seeded"], tmp)
+				}
+				if fields["https_proxy"] != testProxy {
+					t.Errorf("gh's environment lost HTTPS_PROXY: %v", fields)
+				}
+				for _, kv := range env {
+					if path, ok := strings.CutPrefix(kv, "PATH="); ok && fields["path"] != path {
+						t.Errorf("gh ran on PATH %q, want the caller's %q unchanged", fields["path"], path)
+					}
 				}
 			}
 		})
@@ -603,8 +699,19 @@ func TestVerifyReleaseCLIKeepsSecretsOffCommandLines(t *testing.T) {
 			t.Errorf("a command line carried %q:\n%q", secret, argv)
 		}
 	}
-	if gh := recordFields(t, s.ghEnv); gh["gh_token"] != "a-token-for-this-test" || gh["https_proxy"] != testProxy {
-		t.Errorf("gh did not receive the token and the proxy through its environment: %v", gh)
+	// The tag's ref is the read whose answer is the commit pin: it runs
+	// through env like every other.
+	if !strings.Contains(argv, "/repos/iterion-cloud/iterion/git/ref/tags/v7.57.2") {
+		t.Errorf("no command line run through env reads the tag's ref:\n%q", argv)
+	}
+	records := recordLines(t, s.ghEnv)
+	if len(records) != ghCallsOfALightweightTagOnMain {
+		t.Errorf("gh ran %d times, want %d", len(records), ghCallsOfALightweightTagOnMain)
+	}
+	for i, gh := range records {
+		if gh["gh_token"] != "a-token-for-this-test" || gh["https_proxy"] != testProxy {
+			t.Errorf("gh's call %d did not receive the token and the proxy through its environment: %v", i, gh)
+		}
 	}
 	if cosign := recordFields(t, s.cosignEnv); cosign["https_proxy"] != testProxy {
 		t.Errorf("cosign did not receive the proxy through its environment: %v", cosign)
@@ -971,3 +1078,141 @@ const brewTapSkipIf = "steps.tag.outputs.skip != '1'"
 
 // brewTapUpdateRun is the update step's whole body.
 const brewTapUpdateRun = "VERSION=\"${TAG#v}\"\nbash scripts/update-brew-tap.sh \"$VERSION\" artifacts\n"
+
+// A tag is a release only on its version's release commit on a release
+// line: main, or a release/vX the script lists. A tag anyone with write
+// access creates on another commit — one no line carries, a branch merely
+// named like a line, an older tree of main relabelled, a commit of main that
+// is not the release flow's — is refused before cosign runs, and so is a
+// read the API cannot answer.
+func TestVerifyReleaseCLITakesATagOnlyOnItsReleaseLine(t *testing.T) {
+	const tag = "v7.57.2"
+	release := "chore: release " + tag + "\n\n[skip ci]"
+	for _, tc := range []struct {
+		name    string
+		lines   string // the release_lines the script runs with; empty: as shipped
+		prepare func(t *testing.T, s cliVerifyStandIns)
+		refused string // empty: verified
+	}{
+		{"on main", "", func(t *testing.T, s cliVerifyStandIns) {
+			s.releaseOf(t, tag, releaseCLITestCommit)
+		}, ""},
+		{"on a listed maintenance line", "release/v7", func(t *testing.T, s cliVerifyStandIns) {
+			s.lineAnswer(t, "main", releaseCLITestCommit, "diverged")
+			s.lineAnswer(t, "release/v7", releaseCLITestCommit, "behind")
+			s.commitAnswer(t, releaseCLITestCommit, 1, release)
+			s.packageVersion(t, releaseCLITestCommit, "7.57.2")
+		}, ""},
+		{"on a branch merely named like a line", "", func(t *testing.T, s cliVerifyStandIns) {
+			s.lineAnswer(t, "main", releaseCLITestCommit, "diverged")
+			s.lineAnswer(t, "release/v7", releaseCLITestCommit, "behind")
+			s.commitAnswer(t, releaseCLITestCommit, 1, release)
+			s.packageVersion(t, releaseCLITestCommit, "7.57.2")
+		}, "which no release line carries (lines: main)"},
+		{"on another major's listed line", "release/v6", func(t *testing.T, s cliVerifyStandIns) {
+			s.lineAnswer(t, "main", releaseCLITestCommit, "diverged")
+			s.lineAnswer(t, "release/v6", releaseCLITestCommit, "behind")
+			s.commitAnswer(t, releaseCLITestCommit, 1, release)
+			s.packageVersion(t, releaseCLITestCommit, "7.57.2")
+		}, "which no release line carries (lines: main)"},
+		{"a listed line that cannot be read", "release/v7", func(t *testing.T, s cliVerifyStandIns) {
+			s.lineAnswer(t, "main", releaseCLITestCommit, "diverged")
+			s.commitAnswer(t, releaseCLITestCommit, 1, release)
+			s.packageVersion(t, releaseCLITestCommit, "7.57.2")
+		}, "which no release line carries (lines: main release/v7)"},
+		{"on no line", "", func(t *testing.T, s cliVerifyStandIns) {
+			s.lineAnswer(t, "main", releaseCLITestCommit, "ahead")
+			s.commitAnswer(t, releaseCLITestCommit, 1, release)
+			s.packageVersion(t, releaseCLITestCommit, "7.57.2")
+		}, "which no release line carries"},
+		{"a commit of main that is not the release commit", "", func(t *testing.T, s cliVerifyStandIns) {
+			s.lineAnswer(t, "main", releaseCLITestCommit, "behind")
+			s.commitAnswer(t, releaseCLITestCommit, 1, "feat(queue): a change after the release")
+			s.packageVersion(t, releaseCLITestCommit, "7.57.2")
+		}, "is not the release commit of v7.57.2 (parents and subject: '1 feat(queue): a change after the release')"},
+		{"a merge titled as the release", "", func(t *testing.T, s cliVerifyStandIns) {
+			s.lineAnswer(t, "main", releaseCLITestCommit, "behind")
+			s.commitAnswer(t, releaseCLITestCommit, 2, release)
+			s.packageVersion(t, releaseCLITestCommit, "7.57.2")
+		}, "parents and subject: '2 chore: release v7.57.2'"},
+		{"an older tree of main", "", func(t *testing.T, s cliVerifyStandIns) {
+			s.lineAnswer(t, "main", releaseCLITestCommit, "behind")
+			s.commitAnswer(t, releaseCLITestCommit, 1, release)
+			s.packageVersion(t, releaseCLITestCommit, "7.40.0")
+		}, "carries version '7.40.0', not 7.57.2"},
+		{"main unreadable", "", func(t *testing.T, s cliVerifyStandIns) {
+			s.commitAnswer(t, releaseCLITestCommit, 1, release)
+			s.packageVersion(t, releaseCLITestCommit, "7.57.2")
+		}, "cannot compare " + releaseCLITestCommit + " with main"},
+		{"an answer it does not know", "", func(t *testing.T, s cliVerifyStandIns) {
+			s.lineAnswer(t, "main", releaseCLITestCommit, "unrelated")
+			s.commitAnswer(t, releaseCLITestCommit, 1, release)
+			s.packageVersion(t, releaseCLITestCommit, "7.57.2")
+		}, "answered 'unrelated'"},
+		{"the commit unreadable", "", func(t *testing.T, s cliVerifyStandIns) {
+			s.lineAnswer(t, "main", releaseCLITestCommit, "behind")
+			s.packageVersion(t, releaseCLITestCommit, "7.57.2")
+		}, "cannot read the commit " + releaseCLITestCommit},
+		{"package.json unreadable", "", func(t *testing.T, s cliVerifyStandIns) {
+			s.lineAnswer(t, "main", releaseCLITestCommit, "identical")
+			s.commitAnswer(t, releaseCLITestCommit, 1, release)
+		}, "cannot read package.json at " + releaseCLITestCommit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newCLIVerifyStandIns(t, t.TempDir())
+			s.tagAnswers(t, map[string]apiObject{"/repos/iterion-cloud/iterion/git/ref/tags/" + tag: {"commit", releaseCLITestCommit}})
+			tc.prepare(t, s)
+			dir := t.TempDir()
+			sum := releaseArtefact(t, dir, "iterion-linux-arm64")
+			script := verifyReleaseCLIScript
+			if tc.lines != "" {
+				script = scriptListingLine(t, verifyReleaseCLIScript, tc.lines)
+			}
+			stdout, stderr, code := runVerifyReleaseCLIScript(t, script, s.env(t), tag, dir, "iterion-linux-arm64")
+			if tc.refused == "" {
+				if code != 0 || stdout != sum+"  iterion-linux-arm64\n" {
+					t.Fatalf("want the release verified, got exit %d, stdout %q\nstderr: %s", code, stdout, stderr)
+				}
+				if len(s.calls(t)) != 1 {
+					t.Errorf("cosign ran %d times, want once", len(s.calls(t)))
+				}
+				// What the scripts say, and nothing else: a shell error
+				// (a readonly variable shadowed, a command not found) is
+				// a defect even where the verdict survives it.
+				for _, line := range strings.Split(strings.TrimSuffix(stderr, "\n"), "\n") {
+					if !strings.HasPrefix(line, "release-tag-on-line: ") && !strings.HasPrefix(line, "verify-release-cli: ") && line != "Verified OK" {
+						t.Errorf("stderr carries a line neither script nor cosign writes: %q", line)
+					}
+				}
+				return
+			}
+			if code != 1 || stdout != "" {
+				t.Fatalf("want a refusal with nothing on stdout, got exit %d, stdout %q\nstderr: %s", code, stdout, stderr)
+			}
+			if !strings.Contains(stderr, tc.refused) || !strings.Contains(stderr, "is not a release of iterion-cloud/iterion") {
+				t.Errorf("the refusal does not say %q:\n%s", tc.refused, stderr)
+			}
+			if calls := s.calls(t); len(calls) != 0 {
+				t.Errorf("cosign ran on a tag that is not a release: %q", calls)
+			}
+			s.checkCopiesRemoved(t)
+		})
+	}
+}
+
+// releaseLinesShipped is the release_lines line both verifiers ship.
+const releaseLinesShipped = "readonly -a release_lines=()"
+
+// scriptListingLine is a copy of script whose release_lines lists line — the
+// one line a pull request that opens a maintenance line changes — in a
+// directory of its own.
+func scriptListingLine(t *testing.T, script, line string) string {
+	t.Helper()
+	src := string(mustRead(t, script))
+	if strings.Count(src, releaseLinesShipped) != 1 {
+		t.Fatalf("%s does not ship %q exactly once", script, releaseLinesShipped)
+	}
+	copyPath := filepath.Join(t.TempDir(), filepath.Base(script))
+	mustWriteFile(t, copyPath, strings.Replace(src, releaseLinesShipped, "readonly -a release_lines=("+line+")", 1))
+	return copyPath
+}

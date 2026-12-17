@@ -28,7 +28,10 @@
 # repository pin refuses the releases built under SocialGouv/iterion,
 # v7.55.0 and before: their certificates name the repository as it was then.
 # The tag's commit is read from the API, a tag object peeled to its commit;
-# a read that fails stops the script, it is never taken as an answer.
+# a read that fails stops the script, it is never taken as an answer. That
+# commit must be the release commit of the tag's version on a release line
+# (the release line rule below): whoever creates a v* tag chooses the commit
+# whose release.yml signs, so any other tag is refused before cosign runs.
 #
 # What cosign verifies is a private copy: each BINARY, .sig and .pem is copied
 # into a directory this script creates and works in, then hashed and verified
@@ -80,6 +83,84 @@ die() {
 	echo "verify-release-cli: $*" >&2
 	exit 1
 }
+
+# --- release line rule: byte-identical in verify-release-cli.sh and
+# verify-release-image.sh (internal/ciguard holds the two copies equal) ---
+#
+# A signature at refs/tags/<tag> proves the workflow as committed at the tag,
+# run on the tag's commit, and whoever creates a v* tag chooses that commit
+# (#4427). A tag is taken as a release only when its commit is that
+# version's release commit on a release line:
+#   - a line carries it: the compare API answers `behind` or `identical` for
+#     refs/heads/LINE...COMMIT, the branch named in full (a tag named like a
+#     line, which no ruleset covers, would otherwise stand in for it). The
+#     lines are main and those release_lines lists, each added by the pull
+#     request that records its ruleset (docs/agents/workflow/release-line.md):
+#     any writer can create a branch named release/vX, so a name is no line.
+#     A line's tags verify while its branch exists;
+#   - it is the release flow's commit of that version: one parent, the
+#     subject `chore: release vX.Y.Z` (scripts/ci/releaseflow writes and
+#     checks it), and package.json at X.Y.Z.
+# Carried by main means written to main as its ruleset allows (a
+# squash-merged pull request with its required checks, or the release app's
+# bypass; ADR-189), not approved by a person.
+#
+# release_tag_on_its_line API REPO TAG COMMIT: API is the caller's function
+# `API PATH JQ` (gh api PATH --hostname github.com --jq JQ, in the caller's
+# frontier), TAG a validated vX.Y.Z, COMMIT the full sha it peels to.
+# Returns 0 and says so on stderr, or prints why and returns 1 (a failed
+# read refuses).
+readonly -a release_lines=()
+release_tag_on_its_line() {
+	local api=$1 repo=$2 tag=$3 commit=$4
+	local version=${tag#v} line status carrier="" shape carried
+	local lines=(main)
+	for line in ${release_lines[@]+"${release_lines[@]}"}; do
+		[[ $line != "release/v${version%%.*}" ]] || lines+=("$line")
+	done
+	for line in "${lines[@]}"; do
+		if ! status=$("$api" "/repos/${repo}/compare/refs/heads/${line}...${commit}" .status); then
+			if [[ $line == main ]]; then
+				echo "release-tag-on-line: cannot compare ${commit} with main" >&2
+				return 1
+			fi
+			continue
+		fi
+		case $status in
+		behind | identical)
+			carrier=$line
+			break
+			;;
+		ahead | diverged) ;;
+		*)
+			echo "release-tag-on-line: comparing ${commit} with ${line} answered '${status}', not behind, identical, ahead or diverged" >&2
+			return 1
+			;;
+		esac
+	done
+	if [[ -z $carrier ]]; then
+		echo "release-tag-on-line: ${tag} names ${commit}, which no release line carries (lines: ${lines[*]}): a tag on a commit no release line carries is not a release" >&2
+		return 1
+	fi
+	if ! shape=$("$api" "/repos/${repo}/commits/${commit}" '(.parents | length | tostring) + " " + (.commit.message | split("\n")[0])'); then
+		echo "release-tag-on-line: cannot read the commit ${commit}" >&2
+		return 1
+	fi
+	if [[ $shape != "1 chore: release ${tag}" ]]; then
+		echo "release-tag-on-line: ${tag} names ${commit} on ${carrier}, which is not the release commit of ${tag} (parents and subject: '${shape}')" >&2
+		return 1
+	fi
+	if ! carried=$("$api" "/repos/${repo}/contents/package.json?ref=${commit}" '.content | gsub("\n"; "") | @base64d | fromjson | .version'); then
+		echo "release-tag-on-line: cannot read package.json at ${commit}" >&2
+		return 1
+	fi
+	if [[ $carried != "$version" ]]; then
+		echo "release-tag-on-line: ${tag} names ${commit} on ${carrier}, whose package.json carries version '${carried}', not ${version}: not that version's release" >&2
+		return 1
+	fi
+	echo "release-tag-on-line: ${tag} names ${commit}, the release commit of ${version} on ${carrier}" >&2
+}
+# --- end of the release line rule ---
 
 # clean_exec NAME=VALUE... -- COMMAND ARG...: runs COMMAND under `env -i`
 # with PATH and the pairs given before `--`. The values travel on file
@@ -183,23 +264,29 @@ done
 for var in GH_TOKEN GITHUB_TOKEN; do
 	[[ -z ${!var:-} ]] || gh_env+=("${var}=${!var}")
 done
+# api PATH JQ
 api() {
-	clean_exec "${gh_env[@]}" -- gh api "$1" --hostname github.com --jq '.object.type + " " + .object.sha'
+	clean_exec "${gh_env[@]}" -- gh api "$1" --hostname github.com --jq "$2"
 }
+readonly object_jq='.object.type + " " + .object.sha'
 
 # The tag's commit: the ref names a commit (lightweight tag) or a tag object
 # (annotated tag), which is peeled until it names a commit.
-answer=$(api "/repos/${repository}/git/ref/tags/${tag}") || die "cannot read the tag ${tag} of ${repository}"
+answer=$(api "/repos/${repository}/git/ref/tags/${tag}" "$object_jq") || die "cannot read the tag ${tag} of ${repository}"
 read -r kind sha <<< "$answer"
 for _ in 1 2 3 4; do
 	[[ ${kind:-} == tag ]] || break
 	[[ ${sha:-} =~ ^[0-9a-f]{40}$ ]] || die "tag ${tag} names the tag object '${sha:-}', not a sha"
-	answer=$(api "/repos/${repository}/git/tags/${sha}") || die "cannot read the tag object ${sha} of ${tag}"
+	answer=$(api "/repos/${repository}/git/tags/${sha}" "$object_jq") || die "cannot read the tag object ${sha} of ${tag}"
 	read -r kind sha <<< "$answer"
 done
 [[ ${kind:-} == commit ]] || die "tag ${tag} does not peel to a commit (got '${answer}')"
 commit=${sha:-}
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || die "tag ${tag} names the commit '${commit}', not a full sha"
+# A release tag's commit is its version's release commit on a release line
+# (the release line rule above says why): anything else is refused before
+# cosign runs.
+release_tag_on_its_line api "$repository" "$tag" "$commit" || die "${tag} is not a release of ${repository}: its commit ${commit} is not that version's release commit on a release line"
 
 identity="${signer}@refs/tags/${tag}"
 lines=()
