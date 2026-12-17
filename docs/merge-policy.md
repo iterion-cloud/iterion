@@ -50,24 +50,25 @@ pull request's head: `test` (which aggregates its legs), `vendor-check`,
   and fixes a red one before anything else. A squash with no push run (a
   later push cancelled it, or GitHub skipped it) is witnessed by the next
   push run of `main` whose head contains it.
-- **The merge.** It happens on the owner's direct go, through a guarded
-  command that checks, in order:
-  - the head, pinned by sha, and `main` read when the command runs;
-  - the required check-runs of GitHub Actions (integration 15368), read
-    back;
-  - the overlap check above;
-  - no Release or Desktop Release run in progress;
-  - no skip instruction in the pull request's title or commit messages:
-    GitHub's bracketed strings (`[skip ci]`, `[ci skip]`, `[no ci]`,
-    `[skip actions]`, `[actions skip]`; matched regardless of case, which
-    GitHub does not document) or a final `skip-checks: true` trailer. The squash message is those messages (the
-    repository's `COMMIT_MESSAGES` setting), and GitHub runs no push workflow
-    on a commit whose message holds one, even quoted in prose: `main`'s run
-    on the squash never happens.
+- **The merge.** It happens on the owner's direct go, through
+  `scripts/ci/land.sh <pr> [body-file]` (`task ci:land`), run from the pull
+  request's worktree as `main`'s own copy: it refuses to run otherwise, so a
+  pull request cannot loosen the gate that merges it. Read when it runs, it
+  checks, in order:
+  - the head, pinned by sha, and `main`;
+  - the required check-runs of GitHub Actions (integration 15368), for
+    every context of `main`'s ruleset;
+  - the overlap check above: on a shared path it rebases as a pure replay
+    (every commit `=` in `git range-diff`), pushes with a lease, and waits
+    for CI again; a conflict is no merge;
+  - no Release or Desktop Release run queued or running.
 
-  Only then does it run `gh pr merge --squash --match-head-commit`. The
-  session names any red advisory check (the Windows lane included) when it
-  asks for the go.
+  Only then does it run `gh pr merge --squash --match-head-commit`. It names
+  the red advisory checks at the head (the Windows lane included), which the
+  session repeats when it asks for the go. After the merge it checks the
+  squash's tree against the merge-tree it predicted and follows `main`'s
+  push run to its end; either one wrong exits 3. `internal/ciguard`'s
+  `TestLand*` tests drive it against a stand-in forge.
 
 ## How it works
 

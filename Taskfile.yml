@@ -1694,6 +1694,11 @@ tasks:
     cmds:
       - go run -mod=vendor ./scripts/ci/train {{.CLI_ARGS}}
 
+  ci:land:
+    desc: "The guarded merge of one pull request, on the owner's direct go (ADR-189, docs/merge-policy.md#the-ci-is-the-gate) — `task ci:land PR=<n> [BODY=<file>]` from its worktree, on its head branch; runs only as main's own scripts/ci/land.sh. Merges when every required check of main's ruleset is a GitHub Actions success at the head, main's move since the base shares no path with the pull request (a shared path: a pure-replay rebase, push, CI again), and no Release or Desktop Release run is queued or running; then checks the squash against the predicted merge-tree and follows main's push run. Verdict lines `LAND …` then `MAINRUN …`; exit 0 merged and main green, 1 no merge, 2 usage, 3 merged but main's run or tree not right. Long: run it in a unit (systemd-run --user)"
+    cmds:
+      - ./scripts/ci/land.sh {{.PR}} {{.BODY}}
+
   ci:queue-stats:
     desc: "Measure main's merge queue over a window — enqueue→merge latency, merges that skipped the queue, queue builds a direct push discarded, failing tests (read-only, needs gh; e.g. `task ci:queue-stats -- --since 2026-09-22 --until 2026-09-28`)"
     cmds:
