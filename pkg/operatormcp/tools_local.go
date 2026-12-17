@@ -771,35 +771,29 @@ func handleLocalRun(ctx context.Context, s *Server, raw json.RawMessage) (string
 // detached `iterion run --background`, whose engine options this server does
 // not build, so it cannot birth the launch preimage that engine's first stamp
 // would find equal. Nothing was written; launch the bot with `iterion run`.
-var ErrLocalRunNotBornExact = fmt.Errorf("%w: the operator MCP's local run is executed by a detached runner whose launch it cannot freeze, and this store births Exact runs only: launch it with `iterion run`", store.ErrBirthRefused)
+// It wraps the store's refusal, a store.ErrExplicitBindingRefused.
+var ErrLocalRunNotBornExact = errors.New("operatormcp: the operator MCP's local run is executed by a detached runner whose launch it cannot freeze, and this store births Exact runs only: launch it with `iterion run`")
 
 // birthLocalRun births the run doc a local_run pre-creates through the
-// store's birth port (ADR-181 D3) under the store's birth policy, read here
-// (birthLocalRunUnder).
+// store's birth port (ADR-181 D3): the doc this tool has always created, its
+// workflow name and inputs, running, frozen with the explicit legacy binding
+// (format 1 × protocol 0) the store's CreateRun gives it, which the detached
+// runner's engine claims, stamps and saves as every legacy start does. The
+// store reads its birth policy under its own lock, at the seal and again at
+// the insert: a store that births Exact × Incarnation refuses the explicit
+// binding (store.ErrExplicitBindingRefused), answered here as
+// ErrLocalRunNotBornExact; every other refusal of the boundary (a censused,
+// applying or unreadable ledger) is returned as the store gave it.
 func birthLocalRun(ctx context.Context, st store.RunStore, runID, workflowName string, inputs map[string]any) error {
-	policy, err := store.BirthPolicyOf(ctx, st)
-	if err != nil {
-		return err
-	}
-	return birthLocalRunUnder(ctx, st, policy, runID, workflowName, inputs)
-}
-
-// birthLocalRunUnder births the local_run doc under policy, st's birth
-// policy: on a store that births legacy, the doc this tool has always created
-// — its workflow name and inputs, running — which the detached runner's
-// engine claims, stamps and saves as every legacy start does; under any other
-// policy, a typed refusal before any effect (ErrLocalRunNotBornExact). The
-// refusal is this function's own: the preimage leaves the binding to the
-// store, which births it Exact × Incarnation on a store that births exact.
-func birthLocalRunUnder(ctx context.Context, st store.RunStore, policy store.BirthPolicy, runID, workflowName string, inputs map[string]any) error {
-	if policy != store.LegacyBirths {
-		return ErrLocalRunNotBornExact
-	}
-	launch, err := store.FreezeRunLaunch(ctx, &store.Run{ID: runID, WorkflowName: workflowName, Inputs: inputs})
+	spec := store.RunCreateSpec{ID: runID, WorkflowName: workflowName, Inputs: inputs, Format: store.LegacyValueFormat, DataProtocol: store.HistoricalRunData}
+	launch, err := store.FreezeRunCreateSpec(ctx, spec, store.Run{ID: runID, WorkflowName: workflowName, Inputs: inputs})
 	if err != nil {
 		return err
 	}
 	_, err = store.PersistLaunchBirth(ctx, st, launch)
+	if errors.Is(err, store.ErrExplicitBindingRefused) {
+		return fmt.Errorf("%w: %w", ErrLocalRunNotBornExact, err)
+	}
 	return err
 }
 

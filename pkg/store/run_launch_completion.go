@@ -24,15 +24,17 @@ import (
 // nothing is written.
 
 // RunLaunchCompleter is a store that completes a launch over the run it
-// names (ADR-181 D3). ResolveRunLaunchCompletion resolves the completion of
-// prior, the run as its caller read it, by p, the frozen and admitted launch
-// of the new attempt (LaunchCompletionOf), and encodes it once: it reads and
+// names (ADR-181 D3). SealRunLaunchCompletion is a writer of that run, as the
+// birth's SealRunLaunch is of its own: it seals the completion of prior, the
+// run as its caller read it, by p, the frozen and admitted launch of the new
+// attempt (LaunchCompletionOf), encoded once, and the seal itself reads and
 // writes nothing. The returned completion's Write writes the run through the
 // store's metadata writers, under the protocol fence every one of them
 // reaches: it performs only database operations on those bytes, so a guard
-// may replay it (PersistLaunchCompletion).
+// may replay it (PersistLaunchCompletion). The protocol-1 writer fence holds
+// the seal and its Write as one writer (storetest.WriterFenceRows).
 type RunLaunchCompleter interface {
-	ResolveRunLaunchCompletion(ctx context.Context, p *RunLaunchPreimage, prior *Run) (RunLaunchCompletion, error)
+	SealRunLaunchCompletion(ctx context.Context, p *RunLaunchPreimage, prior *Run) (RunLaunchCompletion, error)
 }
 
 // AsRunLaunchCompleter returns s as RunLaunchCompleter, or nil.
@@ -222,7 +224,7 @@ func (c *sealedLaunchCompletion) Encoding() []byte { return slices.Clone(c.encod
 //
 //   - the store seals the completion before the guard: its attempt's instants
 //     and its document's one encoding are minted once
-//     (RunLaunchCompleter.ResolveRunLaunchCompletion);
+//     (RunLaunchCompleter.SealRunLaunchCompletion);
 //   - the guard's callback is the sealed completion's Write, which replays
 //     only database operations on those same bytes, conditional on prior's
 //     version;
@@ -239,7 +241,7 @@ func PersistLaunchCompletion(ctx context.Context, runs RunStore, p *RunLaunchPre
 	if completer == nil {
 		return nil, fmt.Errorf("%w: %T completes no launch preimage (RunLaunchCompleter)", ErrValueFormatCapability, runs)
 	}
-	completion, err := completer.ResolveRunLaunchCompletion(ctx, p, prior)
+	completion, err := completer.SealRunLaunchCompletion(ctx, p, prior)
 	if err != nil {
 		return nil, err
 	}

@@ -8,14 +8,14 @@ import (
 
 var _ RunLaunchCompleter = (*FilesystemRunStore)(nil)
 
-// ResolveRunLaunchCompletion is the filesystem's completion (ADR-181 D3): it
-// resolves the completed run (LaunchCompletionOf) and encodes its run.json
-// once; it reads and writes nothing. The completion's Write rewrites run.json
+// SealRunLaunchCompletion is the filesystem's completion (ADR-181 D3): it
+// resolves the completed run (LaunchCompletionOf) and seals its run.json,
+// encoded once; the seal reads and writes nothing. The completion's Write rewrites run.json
 // with those bytes under the store lock and the run's write lock, past the
 // protocol fence of the lock's read (writeLaunchCompletion). The filesystem
 // hosts no capacity park: a parked preimage is refused, and its caller
 // completes the run queued, then parks it through the granular writers.
-func (s *FilesystemRunStore) ResolveRunLaunchCompletion(ctx context.Context, p *RunLaunchPreimage, prior *Run) (RunLaunchCompletion, error) {
+func (s *FilesystemRunStore) SealRunLaunchCompletion(ctx context.Context, p *RunLaunchPreimage, prior *Run) (RunLaunchCompletion, error) {
 	if p == nil {
 		return nil, fmt.Errorf("%w: no preimage", ErrRunLaunchPreimage)
 	}

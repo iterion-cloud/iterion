@@ -345,8 +345,8 @@ func TestWriterFenceFilesystemCrossRunWritersHoldProtocolOne(t *testing.T) {
 		if _, ok := storetest.WriterFenceNotRunScoped[name]; !ok {
 			t.Errorf("%s is a cross-run writer but not in storetest.WriterFenceNotRunScoped", name)
 		}
-		if _, ok := fsWriterFenceCrossRunGaps[name]; ok {
-			t.Errorf("%s is both a fenced cross-run writer and a recorded gap", name)
+		if _, ok := storetest.WriterFenceProtocolOneExceptions[name]; ok {
+			t.Errorf("%s is both a fenced cross-run writer and a named exception of the fence", name)
 		}
 	}
 	for name := range cases {
@@ -383,29 +383,26 @@ func TestWriterFenceFilesystemCrossRunWritersHoldProtocolOne(t *testing.T) {
 	}
 }
 
-// fsWriterFenceCrossRunGaps are the methods of storetest.WriterFenceNotRunScoped
-// that write the filesystem protocol-1 run today.
-// TestWriterFenceFilesystemCrossRunWritersWriteProtocolOne shows each one
-// writing and fails once it stops, so the record cannot outlive the gap.
-var fsWriterFenceCrossRunGaps = map[string]string{
-	"ReattributeRunNotes": "the erasure rewrites the matching author in every run's notes, a protocol-1 run's included",
-}
-
-// TestWriterFenceFilesystemCrossRunWritersWriteProtocolOne gives each
-// filesystem cross-run gap its runtime twin on the protocol-1 fixture.
-func TestWriterFenceFilesystemCrossRunWritersWriteProtocolOne(t *testing.T) {
-	cases := map[string]func(ctx context.Context, s *store.FilesystemRunStore) error{
-		"ReattributeRunNotes": func(ctx context.Context, s *store.FilesystemRunStore) error {
-			n, err := s.ReattributeRunNotes(ctx, writerFenceNoteAuthor, "erased")
-			t.Logf("ReattributeRunNotes rewrote %d", n)
-			return err
+// TestWriterFenceFilesystemExceptionsRewriteProtocolOne gives each named
+// exception of the protocol-1 writer fence
+// (storetest.WriterFenceProtocolOneExceptions) its filesystem twin on the
+// protocol-1 fixture, in every build: account erasure
+// (docs/agents/engine/account-erasure.md) rewrites the erased author of the
+// run's note in the legacy domain (runs/<id>/notes) and in the strict domain
+// (.run-data-v1, under the run's birth), with no binding and in a build that
+// refuses every other unbound write of the run. The test fails once the
+// exception stops rewriting either domain: the exception is then stale.
+func TestWriterFenceFilesystemExceptionsRewriteProtocolOne(t *testing.T) {
+	cases := map[string]func(ctx context.Context, s *store.FilesystemRunStore) (int64, error){
+		"ReattributeRunNotes": func(ctx context.Context, s *store.FilesystemRunStore) (int64, error) {
+			return s.ReattributeRunNotes(ctx, writerFenceNoteAuthor, "erased")
 		},
 	}
 	var want, got []string
-	for name := range fsWriterFenceCrossRunGaps {
+	for name := range storetest.WriterFenceProtocolOneExceptions {
 		want = append(want, name)
 		if _, ok := storetest.WriterFenceNotRunScoped[name]; !ok {
-			t.Errorf("%s is a cross-run gap but not in storetest.WriterFenceNotRunScoped", name)
+			t.Errorf("%s is a named exception but not in storetest.WriterFenceNotRunScoped", name)
 		}
 	}
 	for name := range cases {
@@ -414,7 +411,7 @@ func TestWriterFenceFilesystemCrossRunWritersWriteProtocolOne(t *testing.T) {
 	slices.Sort(want)
 	slices.Sort(got)
 	if !slices.Equal(want, got) {
-		t.Fatalf("twins %v do not cover the recorded cross-run gaps %v", got, want)
+		t.Fatalf("twins %v do not cover the named exceptions %v", got, want)
 	}
 	for name, call := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -423,18 +420,66 @@ func TestWriterFenceFilesystemCrossRunWritersWriteProtocolOne(t *testing.T) {
 			if _, err := s.AppendRunNote(ctx, storetest.FenceRun, store.RunNote{Body: "x"}); !errors.Is(err, storetest.UnboundProtocolOneRefusal) {
 				t.Fatalf("fixture premise: AppendRunNote on the protocol-1 run = %v, want %v (%s)", err, storetest.UnboundProtocolOneRefusal, unboundRefusalReason())
 			}
+			notes := []string{filepath.Join(s.Root(), "runs", storetest.FenceRun, "notes", "0000.json"), strictFilesystemNote(t, ctx, s)}
 			before := treeDigest(t, s.Root())
-			err := call(ctx, s)
+			n, err := call(ctx, s)
 			changed := diffDigest(before, treeDigest(t, s.Root()))
-			if len(changed) == 0 {
-				t.Fatalf("%s no longer writes the protocol-1 run (err=%v): remove it from fsWriterFenceCrossRunGaps", name, err)
+			exception := storetest.WriterFenceProtocolOneExceptions[name]
+			if err != nil || n != int64(len(notes)) {
+				t.Fatalf("%s on the protocol-1 run = %d, %v; want both note domains rewritten, the named exception of the writer fence (%s)", name, n, err, exception)
 			}
-			if err != nil {
-				t.Fatalf("%s wrote the protocol-1 run and failed: %v\n  %s", name, err, strings.Join(changed, "\n  "))
+			for _, path := range notes {
+				raw, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var note store.RunNote
+				if err := json.Unmarshal(raw, &note); err != nil {
+					t.Fatal(err)
+				}
+				if note.Author != "erased" {
+					t.Errorf("%s left %s authored %q: the named exception of the writer fence (%s) no longer holds", name, path, note.Author, exception)
+				}
 			}
-			t.Logf("recorded gap %s wrote the protocol-1 run (%s):\n  %s", name, fsWriterFenceCrossRunGaps[name], strings.Join(changed, "\n  "))
+			t.Logf("named exception %s rewrote the protocol-1 run:\n  %s", name, strings.Join(changed, "\n  "))
 		})
 	}
+}
+
+// strictFilesystemNote writes, in the strict domain of the protocol-1
+// fixture's birth (.run-data-v1), a note authored by writerFenceNoteAuthor,
+// and returns its path.
+func strictFilesystemNote(t *testing.T, ctx context.Context, s *store.FilesystemRunStore) string {
+	t.Helper()
+	header, err := s.ObserveRunDataHeader(ctx, storetest.FenceRun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding, err := store.CaptureRunDataBinding(header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound, err := store.WithRunDataBinding(ctx, binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope, err := store.ResolveIncarnationDataScope(bound, header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := scope.FilesystemRoot(s.Root())
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "notes", "0000.json")
+	raw, err := json.Marshal(store.RunNote{Author: writerFenceNoteAuthor, Body: "strict"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, raw, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 // TestWriterFenceFilesystemFinishesADecidedDeletion: a protocol-1 run whose

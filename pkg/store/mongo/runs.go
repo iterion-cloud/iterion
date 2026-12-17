@@ -125,11 +125,17 @@ func listingRecord(id string, r store.Run) (*store.Run, error) {
 // Order: retain the original format, write its pending tombstone, sweep only
 // its namespaces, then remove child metadata and mark cleanup complete under
 // that same tombstone. Pending tombstones cannot be pruned or recreated.
+//
+// An unbound delete of a protocol-1 run is refused (the writer fence), unless
+// its tombstone already decided the deletion and this build stores protocol
+// 1: the delete then finishes it bound to the tombstone's own header
+// (readDecidedDeletion), so a tombstone reaped meanwhile answers what a
+// delete bound to it answers.
 func (s *Store) DeleteRun(ctx context.Context, id string) error {
 	if id == "" {
 		return fmt.Errorf("store/mongo: DeleteRun requires a run id")
 	}
-	original, _, err := s.readRunFormatMetadata(ctx, id)
+	ctx, original, _, err := s.readDecidedDeletion(ctx, id)
 	if err != nil {
 		return err
 	}

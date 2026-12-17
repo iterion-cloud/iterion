@@ -69,6 +69,14 @@ func (s ExactBirthsLedgerState) String() string {
 // Nothing was written.
 var ErrBirthRefused = errors.New("store: the birth policy refuses this birth")
 
+// ErrExplicitBindingRefused is the ErrBirthRefused of an explicit binding the
+// store's policy does not birth (ResolveBirth): a creator that states its
+// format and protocol, on a store that births another binding only. It is
+// none of the boundary's other refusals (a censused, applying or unreadable
+// ledger, a child's binding), so a caller that answers this one refusal in
+// its own words leaves those as the store gave them.
+var ErrExplicitBindingRefused = fmt.Errorf("%w: an explicit binding this store does not birth", ErrBirthRefused)
+
 // BirthPolicyStore is a store BirthPolicyOf judges. AtomicExactBirth is its
 // platform capability: whether it publishes an Exact birth atomically. A
 // store without the interface births legacy.
@@ -178,7 +186,7 @@ func ResolveBirth(ctx context.Context, s RunStore, spec RunCreateSpec) (RunCreat
 	format, protocol := policy.Binding()
 	explicit := !spec.storeBinding
 	if explicit && policy != LegacyBirths && (spec.Format != format || spec.DataProtocol != protocol) {
-		return spec, nil, fmt.Errorf("%w: run %s requests format %d × protocol %d, and this store births format %d × protocol %d only", ErrBirthRefused, spec.ID, spec.Format, spec.DataProtocol, format, protocol)
+		return spec, nil, fmt.Errorf("%w: run %s requests format %d × protocol %d, and this store births format %d × protocol %d only", ErrExplicitBindingRefused, spec.ID, spec.Format, spec.DataProtocol, format, protocol)
 	}
 	var parent *Run
 	if spec.ParentRunID != "" {

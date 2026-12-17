@@ -1,7 +1,9 @@
 package operatormcp
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/iterion-cloud/iterion/pkg/store"
@@ -32,20 +34,40 @@ func TestLocalRunDocKeepsTheLegacyRecord(t *testing.T) {
 	}
 }
 
-// TestLocalRunRefusesAStoreThatBirthsExact (ADR-181 D3, D5b): local_run
-// cannot birth the launch preimage of the detached `iterion run
-// --background` that executes it, whose engine options this server does not
-// build, so under a policy that births exact its birth is refused, typed
-// (ErrLocalRunNotBornExact, a store.ErrBirthRefused), before any effect: no
-// run is born. The store below births legacy, so a birth that ignored the
-// policy it was handed would land in it.
-func TestLocalRunRefusesAStoreThatBirthsExact(t *testing.T) {
+// birthRefusingStore is a run store whose launch birth answers refusal at the
+// seal, before any effect, as a store whose birth policy refuses the birth
+// does (store.ResolveBirth, read under the store's own lock).
+type birthRefusingStore struct {
+	store.RunStore
+	refusal error
+}
+
+func (s birthRefusingStore) SealRunLaunch(context.Context, *store.RunLaunchPreimage) (store.RunLaunchBirth, error) {
+	return nil, s.refusal
+}
+
+// TestLocalRunAnswersTheExplicitBindingRefusalOnly is the build-independent
+// witness of local_run's refusal (the iterion_exact lane drives the real
+// policy, TestLocalRunRefusesAStoreThatBirthsExact): the store's refusal of
+// local_run's explicit legacy binding (store.ErrExplicitBindingRefused) is
+// answered as ErrLocalRunNotBornExact, the store's refusal kept in the chain;
+// another refusal of the birth, a bare store.ErrBirthRefused, comes back as
+// the store gave it. Each refusal is worded as store.ResolveBirth and
+// store.BirthPolicyOf word it.
+func TestLocalRunAnswersTheExplicitBindingRefusalOnly(t *testing.T) {
 	st, err := store.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := birthLocalRunUnder(t.Context(), st, store.ExactBirths, "refused", "main", map[string]any{"target": "prod"}); !errors.Is(err, ErrLocalRunNotBornExact) || !errors.Is(err, store.ErrBirthRefused) {
-		t.Fatalf("local_run under a policy that births exact: %v, want ErrLocalRunNotBornExact", err)
+	explicit := fmt.Errorf("%w: run refused requests format 1 × protocol 0, and this store births format 2 × protocol 1 only", store.ErrExplicitBindingRefused)
+	err = birthLocalRun(t.Context(), birthRefusingStore{st, explicit}, "refused", "main", map[string]any{"target": "prod"})
+	if !errors.Is(err, ErrLocalRunNotBornExact) || !errors.Is(err, explicit) {
+		t.Fatalf("local_run on a store refusing its explicit binding: %v, want ErrLocalRunNotBornExact wrapping %v", err, explicit)
+	}
+	censused := fmt.Errorf("%w: the store's exact-births step is censused; births wait for its apply or its abort (iterion migrate epoch)", store.ErrBirthRefused)
+	err = birthLocalRun(t.Context(), birthRefusingStore{st, censused}, "refused", "main", map[string]any{"target": "prod"})
+	if !errors.Is(err, censused) || errors.Is(err, ErrLocalRunNotBornExact) {
+		t.Fatalf("local_run on a store refusing the birth for its ledger: %v, want %v as the store gave it, not ErrLocalRunNotBornExact", err, censused)
 	}
 	if ids, err := st.ListRuns(t.Context()); err != nil || len(ids) != 0 {
 		t.Fatalf("the store holds runs %v (%v), want none", ids, err)

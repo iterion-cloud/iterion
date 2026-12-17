@@ -168,6 +168,40 @@ func TestExactBirthIsExactTimesIncarnation(t *testing.T) {
 	}
 }
 
+// TestExplicitBindingRefusalIsTyped: the creation boundary's refusal of an
+// explicit binding the store does not birth is ErrExplicitBindingRefused, an
+// ErrBirthRefused, and none of its other refusals is: a censused or applying
+// ledger refuses an explicit legacy birth, and a store that births exact a
+// whole-document save, with ErrBirthRefused alone. A caller that answers the
+// explicit-binding refusal in its own words (the operator MCP's local run)
+// leaves those as the store gave them.
+func TestExplicitBindingRefusalIsTyped(t *testing.T) {
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	grantExactBirths(t)
+	legacy := func(id string) error {
+		_, err := s.CreateRunWithValueFormat(t.Context(), RunCreateSpec{ID: id, WorkflowName: "wf", Format: LegacyValueFormat, DataProtocol: HistoricalRunData})
+		return err
+	}
+	setExactBirthsLedger(t, s, ExactBirthsApplied)
+	if err := legacy("explicit-legacy"); !errors.Is(err, ErrExplicitBindingRefused) || !errors.Is(err, ErrBirthRefused) {
+		t.Errorf("an explicit legacy binding on a store that births exact: %v, want ErrExplicitBindingRefused", err)
+	}
+	if err := s.SaveRun(t.Context(), &Run{ID: "saved", WorkflowName: "wf", Status: RunStatusRunning}); !errors.Is(err, ErrBirthRefused) || errors.Is(err, ErrExplicitBindingRefused) {
+		t.Errorf("a whole-document birth on a store that births exact: %v, want ErrBirthRefused alone", err)
+	}
+	for _, state := range []ExactBirthsLedgerState{ExactBirthsCensused, ExactBirthsApplying} {
+		restore := setExactBirthsLedger(t, s, state)
+		if err := legacy("explicit-" + state.String()); !errors.Is(err, ErrBirthRefused) || errors.Is(err, ErrExplicitBindingRefused) {
+			t.Errorf("an explicit legacy binding on a %s ledger: %v, want ErrBirthRefused alone", state, err)
+		}
+		restore()
+	}
+	requireNoRun(t, s, "explicit-legacy", "saved", "explicit-censused", "explicit-applying")
+}
+
 // TestChildInheritsParentProtocol (ADR-181 D4): a child prepared through the
 // port shares its parent's full binding, format and protocol, never the
 // format alone, and links to the parent incarnation its context observed. A
