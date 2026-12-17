@@ -65,7 +65,90 @@ only the last password printed works. A rotation of the temporary
 password committed while a pod re-issues one wins: that pod writes and
 prints nothing. An already-active account is **never** force-reset this
 way. With `ITERION_BOOTSTRAP_ADMIN_PASSWORD` set this recovery is
-unnecessary: the declared secret already is the password.
+unnecessary: the declared secret already is the password. Once the
+ledger records the apply of the `mfa-records-armed` step of
+[ADR-191](adr/191-a-session-carries-its-assurance-and-every-session-mint-passes-the-second-factor-gate.md)
+(its claim), a restart re-issues and logs nothing: recover with
+`iterion admin mfa reset --email <address>` instead, whose temporary
+password is the one that stands. Run it from a binary that knows every
+step the ledger records an apply of, with the database, the `secrets`
+key ring and the queue configuration it reads the fleet registry
+through. Under that record, too, a declared secret signs in only beside
+a second factor the account has enrolled: recover a lost factor by
+rotating the secret to a value never declared before (a previously
+declared one is refused at boot, logged at error), which removes the
+factors and revokes every token of the account at the next boot, or
+with the same offline reset. From that step's read, a bootstrap
+administrator that holds no factor is marked: its sessions and tokens
+from before the upgrade are restricted and refused until it signs in
+again on its password and enrols a factor; it then re-enables each
+token it keeps.
+
+Until ADR-191's slice 1
+([#4335](https://github.com/iterion-cloud/iterion/issues/4335)) is
+deployed, the passes before and after the write described above apply.
+From slice 1 on, a credential change — a password change or its forced
+rotation, a password reset by email, a first enrolment, the removal of a
+factor, an SSO unlink, an administrator's or the offline reset, an
+administrator's status, address or role change, a bootstrap reconcile,
+and a sign out everywhere or an administrator's disable — commits as one
+database transaction: one interrupted before its commit (a pod killed
+mid-request) changed nothing and is simply made again; one interrupted
+after it, or answered `credential_not_durable` (HTTP 503) while a
+replica set member is down, may stand: make it again with the
+`Idempotency-Key` its client sent, or the `act_id` its answer named (the
+CLI and the desktop send a key from slice 1, the Studio from slice 2; a
+client that sends none and lost the answer makes a new act), which
+answers done only once a majority of the set holds the change and
+`credential_not_durable` while the primary alone does — reading the
+account shows what the primary holds, durable or not, so it decides
+nothing. A temporary password, recovery codes, a token, or a webhook's
+or a config share's token its answer would have shown once are lost with
+it: reset again, regenerate the codes, mint another token and revoke the
+one whose plaintext you never saw, rotate the webhook, or replace the
+share. A sign out everywhere, a session signed out, a reuse of a retired
+refresh token, a disable, a token's revocation or disabling, a member's
+removal or demotion and an invitation's withdrawal take effect on the
+primary at once, but while a member is down, or lags past the act's
+bound, each answers applied and not yet durable, and a failover to a
+member that has not replicated the change rolls it back: the server logs
+each one no majority acknowledged, at error, with its account, kind,
+target and time, and counts it by kind in a metric
+(`iterion_access_removals_not_durable_total`). Keep the server's logs
+outside its pods: after a failover they are the only record of these
+removals, whose audit rows the failover rolled back with them. Once the
+set is whole again, replay every logged one by its kind: for a sign out
+everywhere, a session signed out or a reused refresh token, end the
+account's sessions (`POST /api/admin/users/{id}/sessions/revoke-all`, a
+platform step-up), which ends all of them, those its owner opened in the
+window included; for a disable, disable the account; revoke or disable
+the token; remove or demote the member; withdraw the invitation. Then
+review in the audit log what happened between the failover and the
+replay: what the account's sessions and tokens did, what a removed or
+demoted member did in its team or org, and whether an invitation the log
+names as withdrawn was accepted — a withdrawal replayed after its
+acceptance withdraws nothing, so remove the member it seated. Until the
+replay, a session, a token, a seat or an invitation the removal had
+ended acts again, and what it does there stands. Run production on three
+data-bearing members, none of them a delayed voting member, which
+acknowledge every such removal while one secondary keeps up: the server
+warns at boot when its replica set counts an arbiter, and cannot see a
+delayed member. On an arbiter set (primary, secondary, arbiter) whose
+secondary is down, every other such change answers 503 until the member
+is back, and so does, from slice 1, every state change a super-admin
+makes on a platform-admin route (an org's deletion, a deployment-level
+provider's flag, a marketplace moderation, the global memory space's
+import) and a signed-in account's acceptance of an invitation, and, from
+the slice that brings it under that record's standing helper (a policy
+from slice 3, the others from slice 4), every change a signed-in
+administrator makes to a secret, a webhook, a config share, an
+invitation, a member's role, an org setting or a policy
+([ADR-191](adr/191-a-session-carries-its-assurance-and-every-session-mint-passes-the-second-factor-gate.md)
+§8). A password reset by email proves no enrolment where an
+administrator's reset or the bootstrap marked the account, or a flagged
+SSO link protects it: such an account enrols only after an
+administrator's reset, or, for the bootstrap administrator with no
+password declared, after the offline reset above.
 
 After login, post to `/api/auth/password/change` to rotate, then unset
 `ITERION_BOOTSTRAP_ADMIN_EMAIL` on the next deploy (the guard is
@@ -399,6 +482,18 @@ restart's reconciliation (§1.1) sets it active and super-admin again — the
 sessions, tokens and identities the disable ended stay ended — so remove
 the `ITERION_BOOTSTRAP_ADMIN_*` declaration before disabling that account
 for good. Disabling keeps the person's data; erasing them is §1.11.
+Until ADR-191's slice 1 is deployed, the reset of a disabled account is
+refused (`422`, "re-enable the account before resetting its password"):
+reset an account a thief holds while it is enabled, which revokes its
+sessions and replaces its password. From slice 1 on, an account a thief
+holds — its password and a factor it planted — is taken back in that
+order: disable it, which nothing the thief does on the account delays —
+a token of a session the disable ended, presented again at the sign-out
+route, writes nothing —, reset it while it is disabled, then set it
+`pending_password_change`; re-enabling it before the reset lets the
+thief sign in again and keep the reset conflicting
+([ADR-191](adr/191-a-session-carries-its-assurance-and-every-session-mint-passes-the-second-factor-gate.md)
+§8).
 
 **Change an account's email** — the support case of an owner who lost the
 mailbox, or a deployment without SMTP (where the owner cannot confirm a new

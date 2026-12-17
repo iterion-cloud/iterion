@@ -1,0 +1,972 @@
+PASS W01  C1: password and email OTP where the org allows it at aal1. (4 checks)
+PASS W02  C2: own password with a factor anchored on org X's provider, in org X. (4 checks)
+PASS W03  C3: Google-only account in a strict org and as a super-admin, Google's auth_time not (5 checks)
+PASS W04  C4: SSO-only member of org X, provider q (flag off). (4 checks)
+PASS W05  C5: mailbox-only attacker on an SSO-only account whose provider p is flagged. (7 checks)
+PASS W06  C5 with the flag off and no factor: the mailbox already held the account. (3 checks)
+PASS W07  C6: a link to org X's provider keeps that provider's anchor. (4 checks)
+PASS W08  C7: email reset before any enrolment, then enrolment. (4 checks)
+PASS W09  SSO-only with p flagged: the provider alone meets org X, never the platform. (4 checks)
+PASS W10  Flag on without required_amr: never a second factor. (1 checks)
+PASS W11  A legacy ID-token signature, reopened for that provider; re-pointing its issuer turns (5 checks)
+PASS W12  Email reset after enrolment: recovery_pending until a cleaner proof. (6 checks)
+PASS W13  Registration by an emailed invitation. (3 checks)
+PASS W14  An administrator's reset; an email reset before the next enrolment fails closed. (9 checks)
+PASS W15  Auto-link of a deployment-level provider onto an enrolled account. (4 checks)
+PASS W16  Auto-link of an org's provider: mail goes, the provider's anchor stays. (3 checks)
+PASS W17  A recovery-code batch issued untainted ends recovery_pending. (4 checks)
+PASS W18  A batch issued through org X's provider does not end recovery_pending. (4 checks)
+PASS W19  Re-anchoring attempts that must fail. (4 checks)
+PASS W20  Several qualifying proofs: the least set, or nothing; never the order. (4 checks)
+PASS W21  A re-anchoring loses to a writer that replaced the credential meanwhile. (1 checks)
+PASS W22  Personal access tokens pinned to a team of a strict org. (7 checks)
+PASS W23  SSO-only tokens; a super-admin's unpinned token follows the default team. (5 checks)
+PASS W24  sign_in_config on the provider itself. (5 checks)
+PASS W25  A platform change of a deployment-level provider counts none of its proofs. (2 checks)
+PASS W26  A mailed primary credential neither counts nor shrinks the account level's trust. (3 checks)
+PASS W27  An org's provider cannot widen the account level by removing the untainted primary; (3 checks)
+PASS W28  The bootstrap reconcile writes the declared secret untainted; a drift, the same declared password installed (5 checks)
+PASS W29  A status-only change moves no anchor; the rotation keeps the proven password's. (3 checks)
+PASS W30  A held factor is always asked; on_risk skips it only for a primary that counts at (5 checks)
+PASS W31  SSO-only account in an org that requires nothing. (2 checks)
+PASS W32  SSO-only account of org X in strict org Y. (3 checks)
+PASS W33  A flagged provider that does not hold the account does not answer the held-factor (3 checks)
+PASS W34  A requirement before its deadline restricts nothing. (1 checks)
+PASS W35  Renewal lands on the default team another lineage moved. (2 checks)
+PASS W36  The email OTP never pairs with a mail proof, and never counts for the platform. (3 checks)
+PASS W37  An account that holds only recovery codes still has to enrol a second factor. (3 checks)
+PASS W38  A class withdrawn without being named broken: inside the withdrawal's hold its factor is (7 checks)
+PASS W39  A requirement the platform sets for an org role is judged under the platform's trust (3 checks)
+PASS W40  The mailbox and flagged p cannot launder an SSO-only member: p's controller (9 checks)
+PASS W41  A Google link written in p's session carries p's anchor, so it cannot unlink p. (4 checks)
+PASS W42  Sticky protection: p's flag turned off by an owner signing in through q leaves the (6 checks)
+PASS W43  Sticky protection: the last recovery code consumed by a sign-in through q leaves the (5 checks)
+PASS W44  Re-pointing q is an ordinary step-up that turns its flag off and voids (4 checks)
+PASS W45  A role grant carries the anchors that authorized it, so an untainted invitee of (6 checks)
+PASS W46  A platform step-up counts proofs at the platform only. (4 checks)
+PASS W47  On a protected account, a mailed primary completes only beside a held factor, a (5 checks)
+PASS W48  An enrolled account with no held factor and no code is restricted at every (5 checks)
+PASS W49  The offline reset writes a temporary password with no anchor, so a super-admin (4 checks)
+PASS W50  A passkey whose class is withdrawn without being named broken proves its (3 checks)
+PASS W51  Where the org allows the email OTP, the mailbox is held: the gate asks for it. (1 checks)
+PASS W52  Inside a withdrawal's hold the account still meets the level with its held factor, so the (5 checks)
+PASS W53  A lowered requirement, the level's own policy edit, is the one in force now, and the account (2 checks)
+PASS W54  The hold of a withdrawal not named broken runs until its hold date, armed or not: before (3 checks)
+PASS W55  A factor of a class withdrawn as broken, and codes: no held second factor, so the codes (3 checks)
+PASS W56  A provider proof with no asserted authentication time serves the sign-in it opens and (5 checks)
+PASS W57  Sign out everywhere: never through a token; an account_security act when it would (6 checks)
+PASS W58  A step-up moves the links its lineage wrote to the new lineage; a lineage a step-up (4 checks)
+PASS W59  A step-up checks the category's minimum level. (2 checks)
+PASS W60  The account level resolves the platform policy: a requirement it imports brings its (3 checks)
+PASS W61  Before arming: no step-up category asks anything, so a token reaches what it reaches (2 checks)
+PASS W62  Editing an org's mfa_policies is a sign_in_config act: a token never reaches it. (1 checks)
+PASS W63  Only the proofs a step-up itself verifies re-anchor: a proof the session already holds (1 checks)
+PASS W64  A mailed reset never widens the account level: the mailed password stands there for (4 checks)
+PASS W65  A sticky protection ends only by the account's own untainted account_security (4 checks)
+PASS W66  A tainted act that takes a source of protection marks the account even while another (3 checks)
+PASS W67  A reuse revocation, which no proof authorizes, never ends a protection. (5 checks)
+PASS W68  A link that carries mail protects nothing; re-anchored beside the password, it does. (5 checks)
+PASS W69  A role change never sheds the changed grant's anchors, and a provisioned grant (4 checks)
+PASS W70  Deleting flagged p through q leaves the accounts p alone protected, as a flag-off (3 checks)
+PASS W71  A request that takes a super-admin branch inside a handler lands on the platform and asks (3 checks)
+PASS W72  A withdrawal never cuts a running grace: org Z's deadline, set on day 100 when the account (3 checks)
+PASS W73  A raise during a withdrawal's hold, the account holding codes beside its SHA-1 TOTP: it met (3 checks)
+PASS W74  A raise while two new members are in their grace keeps each member's deadline: a level's (2 checks)
+PASS W75  Each setting level has its own deadline: an account failing org Y since day 0 joins org Z on (4 checks)
+PASS W76  Each slice arms by its own step: requirements armed, step-ups not, a token reaches a (4 checks)
+PASS W77  A deployment-level provider's flag, required_amr and reopened classes stand under the (3 checks)
+PASS W78  Google asserts amr only when asked and its setting is on, and signs RS256 on 2048 bits: (3 checks)
+PASS W79  Enrolment keeps the category's maximum age, not its minimum level. (4 checks)
+PASS W80  A held passkey keeps the sign-in challenge armed, and answers it. (3 checks)
+PASS W81  A code stands for the second factor only while a held second factor's class is accepted (2 checks)
+PASS W82  At the account level, category and enrolment fields are the strongest any of the (3 checks)
+PASS W83  The link flow's own undo, which no proof authorizes, never ends a protection. (2 checks)
+PASS W84  An email reset revokes every session of the account. (2 checks)
+PASS W85  The GitHub-team gate grants member at most and records org:<id>/github: its grantee (4 checks)
+PASS W86  An SSO-only super-admin never enrolled is unprotected: its mailbox already held it, and the (5 checks)
+PASS W87  Deleting org X is a platform act that marks it for deletion; the nightly purge that removes (5 checks)
+PASS W88  A provider's proof is aal1 unless its amr stands for the second factor (aal2): under a (2 checks)
+PASS W89  A p-only owner's untainted invitee, made an admin, carries org:X/p on its grant: turning (9 checks)
+PASS W90  A reuse revocation that removes the account's only untainted primary leaves the account (5 checks)
+PASS W91  A password changed, or a passwordless passkey enrolled, in a session opened through flagged (7 checks)
+PASS W92  A boot that voids a deployment-level provider's flag is an act no proof authorized: the (3 checks)
+PASS W93  A GitHub-team grantee an untainted owner promoted to admin keeps org:X/github on its grant: (6 checks)
+PASS W94  An account that holds a passkey, with no factor and no code, owes the passkey's proof, or (5 checks)
+PASS W95  A level's deadline outlives a demotion and a departure: a role demoted and promoted again, or (2 checks)
+PASS W96  Before either step, the account's acts on its own factors are account_security step-ups: (5 checks)
+PASS W97  Enrolment refuses a class only where every level holding the account to a requirement (5 checks)
+PASS W98  Rule 11 holds armed or not: before either step, once a withdrawal's hold has ended, an (3 checks)
+PASS W99  The account level takes, per category, the strongest of the platform's value and every (2 checks)
+PASS W100  The first enrolment issues the first recovery-code batch, with its anchors. An enrolled (5 checks)
+PASS W101  recovery_pending ends only when no primary credential carries mail: an administrator's (2 checks)
+PASS W102  A read of the super-admin flag that admits what the account's roles do not is a (5 checks)
+PASS W103  mfa-step-up-armed is refused in the runner's pre-claim hook while mfa-enforcement-armed (9 checks)
+PASS W104  A personal key or secret written through /api/me lands on the team of the request's own (2 checks)
+PASS W105  Regenerating or re-enabling a token is a credentials step-up on the team the token pins: (3 checks)
+PASS W106  required_amr's sets hold a method from the issuer family's closed allow-list, and beside it (7 checks)
+PASS W107  A flag stands under the issuer, the discovery and JWKS locations, the client and the (4 checks)
+PASS W108  A sign-in through an org's provider grants member at most in the org (grantMembership) and (5 checks)
+PASS W109  Before mfa-step-up-armed, unflagged q's controller signs in through q as an untainted, unenrolled (2 checks)
+PASS W110  Before mfa-step-up-armed, a token unlinks the account's only protection source, a flagged link, (7 checks)
+PASS W111  An administrator's disable removes the links a session wrote; it never ends the protection a (2 checks)
+PASS W112  An account whose only protection is a passwordless passkey, once the passkey's class is (6 checks)
+PASS W113  A held passkey is a held factor beside a mailed primary, whatever its anchors: the owner's (3 checks)
+PASS W114  A recovery code proven in a step-up is consumed: codes are single use. (2 checks)
+PASS W115  on_risk applies only where every level of the landing scope leaves the role's enrolment (2 checks)
+PASS W116  A level that sets a step-up category's minimum level counts among those whose refusals (3 checks)
+PASS W117  A level counts a factor only where it accepts its class, its algorithm and the transport its (4 checks)
+PASS W118  No role, team or membership change within a setting level buys a grace: an admin demoted and (3 checks)
+PASS W119  Each level's requirement binds under that level's own trust, never merged into a strongest (1 checks)
+PASS W120  A pod serves no authenticated request until a ledger read has succeeded since its boot, (2 checks)
+PASS W121  The administrator's factor reset ships with slice 1, beside the first factor: in slice 1, (3 checks)
+PASS W122  A key or secret addressed by id through /api/me lands on the team that owns it, and one (3 checks)
+PASS W123  A super-admin's switch into an org where it holds no grant signs no role: it lands on the (3 checks)
+PASS W124  A token that pins none is a super-admin branch: its mint is a platform step-up, refused (2 checks)
+PASS W130  A token is refused for want of a held factor only while its owner is enrolled or has a (1 checks)
+PASS W131  A code stands for the second factor only beside a held second factor whose method, class, (1 checks)
+PASS W132  A hop within a setting level keeps the level's deadline, whatever the minimum: an admin since (4 checks)
+PASS W133  A deadline goes once the account meets its level, or once the level's own policy edit lowers (2 checks)
+PASS W134  A level that sets a step-up category's minimum adds what it accepts to enrolment, never what (3 checks)
+PASS W135  An exemption never lifts the platform's super_admin requirement: an exempted super-admin's (2 checks)
+PASS W136  Only the platform sets on_risk: an org's own setting is ignored. A session that skipped the (4 checks)
+PASS W137  The first enrolment revokes the account's other lineages and disables the tokens minted (5 checks)
+PASS W138  required_amr is a list of alternative method sets drawn from a closed allow-list per issuer (5 checks)
+PASS W139  A sign-in through q that upgrades a team grant records q's anchor on the account's grants in (3 checks)
+PASS W140  Narrowing a level's algorithms or enrolment transport is a rise: until its hold date the (4 checks)
+PASS W125  A lineage opened through p before slice 1 links Google before either step: the link carries (4 checks)
+PASS W126  Before either step, org X requiring nothing: a lineage opened through p links Google, and a (3 checks)
+PASS W127  The GitHub-team gate made g a member of org X before slice 1: its org grant carries (4 checks)
+PASS W128  Links a session wrote before slice 1, migrated: q linked in the settings of an SSO-only (4 checks)
+PASS W129  W90's account, every link session-written and no password, disabled by an administrator (3 checks)
+PASS W141  A lineage and a token opened through p before slice 1 keep p's anchor after p's link is gone: (3 checks)
+PASS W142  An invited member's team grant a sign-in through q upgraded before slice 1 keeps Source '' (2 checks)
+PASS W143  The GitHub-team gate's member whose team grant the gate's reconcile deleted before slice 1: (3 checks)
+PASS W144  An unlink or a sign-out everywhere that met no step-up is a removal no proof authorized: what (4 checks)
+PASS W145  A link another lineage wrote before the first enrolment stands for the second factor only once (5 checks)
+PASS W146  A write a personal access token makes records the token's frozen proofs, every one of them. (1 checks)
+PASS W147  The migration reads the account's audited sign-ins: a Google link p's controller wrote in a (2 checks)
+PASS W148  A team grant an SSO sign-in wrote before slice 1 records the providers of its team (2 checks)
+PASS W149  A reuse revocation of the lineage that wrote every link of an account without a password keeps (1 checks)
+PASS W150  A class named broken gives no hold: a level the account met until the break, and fails only by (4 checks)
+PASS W151  A category minimum binds the account level only while its setting level accepts a class that (1 checks)
+PASS W152  A platform narrowing's hold date is per rise, global: a TOTP enrolled over a classical (3 checks)
+PASS W153  Per family: a push never stands for the second factor (Entra ID's phone sign-in, swk; an Okta (11 checks)
+PASS W154  A hold and a deadline never stack: a member who met org Y's aal2 over a classical transport, (2 checks)
+PASS W155  An org grant written before slice 1 records the org's providers the account links, whatever (2 checks)
+PASS W156  At Entra ID, hwk stands alone: Entra asserts it only for Windows Hello for Business and (4 checks)
+PASS W157  A grant written before slice 1 records its granter's grant, as migrated: the admin an owner (8 checks)
+PASS W158  An unconfirmed link is no multi-factor proof for a step-up either: under on_risk, a stolen (4 checks)
+PASS W159  A removal no proof authorized keeps what the removed primary counted for at the account level: (2 checks)
+PASS W160  Re-enabling a token lifts the first enrolment's disabling, a super-admin's pinless one (2 checks)
+PASS W161  The first enrolment ends every lineage of the account, its caller's bearer included, and opens its caller's new (2 checks)
+PASS W162  W90's account built before slice 1, its sign-ins through p audited: the migrated GitHub link (4 checks)
+PASS W163  A rise's hold counts a factor only for the requirements it met before the rise: SHA-1 (2 checks)
+PASS W164  A failure the account's own act causes gets no grace: an account that meets org X removes its (4 checks)
+PASS W165  A platform narrowing made before arming has the same hold date: its factor stays held, an open (5 checks)
+PASS W166  The platform refuses on_risk until the adaptive signals ship (slice 5): with slice 4 deployed, (2 checks)
+PASS W167  A record written before slice 1 that the migration has not reached carries no anchor field, (2 checks)
+PASS W168  The seam reports a pod unknown again once its last successful ledger read is older than three (9 checks)
+PASS W169  An arm step's pre-claim check (PreApply) is fail-closed: it refuses while the fleet registry (7 checks)
+PASS W170  A token's act is authorized by every one of its frozen proofs (Rule 3), as its write records (2 checks)
+PASS W171  During a level's grace the level still binds the account at the strongest requirement its held (4 checks)
+PASS W179  A deadline remembers the strongest minimum level the level failed the account at: a TOTP (3 checks)
+PASS W180  What the account still meets keeps binding during a grace, and losing it by its own act or by (5 checks)
+PASS W181  A hold date that passed before requirements were armed gives the grace from the first armed (2 checks)
+PASS W182  Under a hold, the account holding codes beside its SHA-1 TOTP, a requirement the factor met (2 checks)
+PASS W183  A method no longer allowed is a rise: org Y stops allowing TOTP on day 100; a TOTP member stays (1 checks)
+PASS W184  New enrolments follow a rise at once, inside its hold too: a SHA-1 TOTP while SHA-1's (4 checks)
+PASS W185  A super-admin whose WebAuthn key met the platform's phishing_resistant member requirement (3 checks)
+PASS W194  Only the platform policy names a class broken: org Y's attempt to name SHA-1 broken is (2 checks)
+PASS W195  A hold date that passed before requirements were armed gives the grace from the first armed (2 checks)
+PASS W196  After the claim, the registry is read again and every live record whose binary lacks the (3 checks)
+PASS W197  The at-once restriction ends once the account meets again what it lost; the level's deadline (3 checks)
+PASS W208  Every later slice that adds a protection source, a factor kind or a primary kind registers (5 checks)
+PASS W209  Meeting a level for a moment buys no grace: a deadline set again within one enrolment grace of (2 checks)
+PASS W210  The account's own act removing a link it needed there restricts it at once, its deadline from (3 checks)
+PASS W211  The own act's deadline is from now, with the minimum it remembers: an account that met org Y (1 checks)
+PASS W212  A level's own policy edit clears a deadline only when it lowers a requirement the account failed (2 checks)
+PASS W219  Decision 2: the deployment-level Google and GitHub connectors always get the local factor: (2 checks)
+PASS W220  A password thief's first enrolment: an account flagged links protect owes the fresh proof of every (5 checks)
+PASS W221  A date taken back is the date only, when earlier, for no more than the minimum remembered: an (4 checks)
+PASS W222  From slice 1, armed or not, the platform role's acts are full platform step-ups: granting it, (6 checks)
+PASS W223  The administrator's and the offline reset disable every token of the account, as the first (4 checks)
+PASS W172  Slice 1 registers its own explicit-only step, mfa-records-armed (mfa-records-v1); until (5 checks)
+PASS W173  the records of an account that carry no anchor field are computed at once, at the first (4 checks)
+PASS W174  W147 through the lazy first read: the links a session wrote before slice 1, read before (2 checks)
+PASS W175  a link written before slice 1 with no session lineage, after its account, read before (3 checks)
+PASS W176  after an administrator's reset, only the password it wrote, or its forced rotation, (3 checks)
+PASS W177  an invitation an existing account accepts keeps what its changed grant carried: W93's (2 checks)
+PASS W178  the grant migration reads granters to a fixpoint, whatever the order it reaches them (4 checks)
+PASS W186  No source of protection before mfa-records-armed: slice 6 delivered, the step not applied, an (3 checks)
+PASS W187  The slices arm in order, slice 1's own step first: mfa-enforcement-armed is refused before (4 checks)
+PASS W188  A password the administration writes after the reset (the bootstrap reconcile), or the (3 checks)
+PASS W189  Before mfa-records-armed, the offline reset works as today's reset does, protecting nothing, and a (3 checks)
+PASS W190  W173 through the other removers: the owner signs out everywhere, or the link flow undoes its (2 checks)
+PASS W191  W143 with the GitHub-team gate turned off before slice 1: the migration reads that the org ran (2 checks)
+PASS W192  A link to a provider deleted before slice 1 (its row gone, its slug naming no org) records an (1 checks)
+PASS W193  The hatch keeps working past mfa-records-armed: a binary from before slice 1 boots with (2 checks)
+PASS W198  A password a pre-slice-1 binary rewrote (the hatch, a rollback below slice 1) reads as mail (5 checks)
+PASS W199  A rehash or a re-seal of the same password (ADR-190) keeps its provenance: a key rotation's (4 checks)
+PASS W200  A stand-in is the stored read and what the record's own first read finds: a token a (4 checks)
+PASS W201  A grant's anchors name the role they anchor: a member O invited from a password session, promoted (2 checks)
+PASS W202  mfa-records-armed claimed: a session the hatch pod opens on the password alone of an enrolled (1 checks)
+PASS W203  Before mfa-step-up-armed, the administrator's reset of an enrolled account asks the platform step-up: (2 checks)
+PASS W204  An anchor naming a provider no row holds is trusted at no level, the account level included. (1 checks)
+PASS W205  The administrator's and the offline reset revoke every session of the account. (1 checks)
+PASS W207  A provider's flag lives in a record no binary before slice 6 writes: an older binary's edit of the (3 checks)
+PASS W206  Past the records apply, a password with no anchor field is a pre-slice-1 write: the hatch's email (2 checks)
+PASS W213  What a binary of slices 1 to 5 writes or removes after mfa-idp-trust-armed's claim reads as written by a (4 checks)
+PASS W214  A re-bind binds only a field that names the hash it replaces: the sealing tool re-seals the hatch's (2 checks)
+PASS W215  The first enrolment's disable is a floor an older binary's enable does not lift: a token a stolen (1 checks)
+PASS W216  A removal no slice-1 remover recorded is an act no proof authorized: a binary from before slice 1 signs (2 checks)
+PASS W217  Slice-1 code reads the password through its binding wherever it reads it: a link the hatch's session (2 checks)
+PASS W218  A grant read conservatively records its actors' primaries as read: a member promoted in place by an older (1 checks)
+PASS W224  Taking a protecting flagged link away owes that link's own fresh proof: the password thief's unlink and its sign (3 checks)
+PASS W225  A link whose record entry predates its provider's flag, removed with no slice-6 read between: by (2 checks)
+PASS W226  An entry follows the re-anchoring that narrows it: GH written through p while the account level (1 checks)
+PASS W227  The first enrolment's proof on every flagged-link source: p signing with a legacy key not reopened, its (3 checks)
+PASS W228  A stamp counts against a write only for a step claimed before it: a slice-5 binary's registration (1 checks)
+PASS W229  A role an older binary set after the claim reads as unset in every super-admin branch. (1 checks)
+PASS W230  A grant an older binary rewrote carries mail, whatever its actors' primaries read later: W218 after (1 checks)
+PASS W231  A slice-5 pod after mfa-idp-trust-armed's claim: the mailbox's reset of an account a flagged link (1 checks)
+PASS W232  Rule D asks every flagged link that protects the account, its proof multi-factor where its amr is (2 checks)
+PASS W233  Taking a protecting flagged link away: the password thief's unlink and sign-out everywhere are refused, (7 checks)
+PASS W234  A factor or a recovery-code batch written after a step's claim by a binary that lacked the step is never (1 checks)
+PASS W235  Decision 2 by issuer and kind too: a generic provider at Google's issuer, one at GitHub's, and an org's (3 checks)
+PASS W236  A gone link was a source only when its provider's trust record was on at any time since its entry was (1 checks)
+PASS W237  The records apply annotates every role it finds but one whose latest user.updated audit row with (1 checks)
+PASS W238  A primary of a kind the binary does not know counts at the account level for untainted proofs only: an (1 checks)
+PASS W239  A link an act that met no step-up wrote meets no step-up and proves no first enrolment until a sign-in (4 checks)
+PASS W240  A token never makes an act asked armed or not, whatever maximum age the platform lifts: platform's (2 checks)
+PASS W241  The sealing step's PreApply and password-hashes --apply refuse while the ledger records an apply of a (1 checks)
+PASS W242  ADR-190 (#4336)'s bootstrap rule and this record's addition: every creation path reserves the declared (5 checks)
+PASS W243  A token the floor refuses regenerates nothing: the first enrolment floors a token; its regeneration; (2 checks)
+PASS W244  A removal no proof authorized keeps binding, until that level's deadline, what the removed credential (2 checks)
+PASS W245  A deadline set again within one grace of its clearing by a stronger minimum gets the grace from then, and the (4 checks)
+PASS W246  At the account level a requirement and a category's minimum level count only while their setting level (6 checks)
+PASS W247  The take-back window reads the failure's start, which the store dates for every cause but the hatch's (2 checks)
+PASS W248  A super_admin requirement nothing armed can meet is refused wherever the edit is applied, and iterion (5 checks)
+PASS W249  Before mfa-records-armed the administrator's reset works as today: a token minted before it, once the (1 checks)
+PASS W250  A rise whose hold date passed before arming hands the grace from the first armed evaluation only to (1 checks)
+PASS W251  A link is a factor in all but name: on an account its own flagged p link protects, unenrolled, the (3 checks)
+PASS W252  A link a stale bearer wrote before mfa-step-up-armed on an enrolled account is no multi-factor proof (2 checks)
+PASS W253  An org owner its own flagged p link protects, unenrolled, org X requiring nothing: the password thief (1 checks)
+PASS W254  A flagged link a reuse revocation took while the account was (1 checks)
+PASS W255  Rule D's proof is multi-factor wherever the provider's amr is usable: the thief holding the account's (1 checks)
+PASS W256  A gone link's source status outlives its provider's later re-point to Google's issuer and the loss of (1 checks)
+PASS W257  W239: a link an act that met no step-up wrote is proven only beside a primary no such act wrote: a stale (1 checks)
+PASS W258  Rule D asks every protecting flagged link: the owner's p link and the password thief's oidc link, both (1 checks)
+PASS W259  A flag a boot or a discovery voided keeps the protection it gave, and the first enrolment's reset path it (2 checks)
+PASS W260  The restricted credential links again the identity a removal no proof authorized took, on that identity's (2 checks)
+PASS W261  A gone link was a source only when its provider's trust record was on since its entry was written and since (1 checks)
+PASS W262  The offline tools refuse while the ledger records an apply of a step their binary does not know, or cannot (2 checks)
+PASS W263  A recovery-code issue makes an account enrolled: on an account its own flagged p link protects, (1 checks)
+PASS W264  The bootstrap reconcile that installs the declared password ends the account's SSO links: a declared (1 checks)
+PASS W265  Taking a source from another account owes more than a primary's proof, and leaving it with none is no org (1 checks)
+PASS W266  The same through an admin its own flagged p link protects: its password thief turns flagged q off, (1 checks)
+PASS W267  The removal guard owes the proof rule D owes: the thief holding the account's password and the password (1 checks)
+PASS W268  The bootstrap reads the platform role through its annotation: an account found at the declared address with (1 checks)
+PASS W269  A trust record never on reads as off, and outlives its provider: a link to org X's provider z, never (1 checks)
+PASS W270  A session the administrator's reset revoked meets no step-up: the thief's lineage opened before the (1 checks)
+PASS W271  The batch refusal and the records guard each alone: on a pod that has not read mfa-records-armed's apply, an account (1 checks)
+PASS W272  Rule D's proof where the amr is usable by the signature class, whatever required_amr says: W255's thief (1 checks)
+PASS W273  A regeneration replaces the batch: an enrolled account regenerates its recovery codes. (1 checks)
+PASS W274  A step is armed no sooner than twice the clock-skew bound after the last record lacking its capability left (2 checks)
+PASS W275  From slice 1 until mfa-records-armed a Google-only super-admin makes none of the acts that ask their category (2 checks)
+PASS W276  --assume-applied takes the offline tools past a ledger that cannot be read, logged and audited. It is refused (7 checks)
+PASS W277  A leaked declared password, unrotated, opens nothing an enrolled declared administrator holds: its mailbox's (3 checks)
+PASS W280  The declared administrator is never its mailbox's: born at the first boot, its mailbox's reset; that (1 checks)
+PASS W281  A lineage a revocation ended meets no step-up and writes nothing, whichever revocation: the thief's lineage (1 checks)
+PASS W278  An org admin's act never leaves another account unprotected: an unprotected owner's mailbox enrols a factor (1 checks)
+PASS W279  The bootstrap's link removal is a removal no proof authorized: it keeps binding, until the level's deadline, (1 checks)
+PASS W282  A reconcile that installs a declared password other than the last it installed is a rotation, and with no (3 checks)
+PASS W283  The bootstrap protects its account from mfa-records-armed only: before it, a bare declared administrator's (1 checks)
+PASS W284  With no declared password, a boot re-issues a pending administrator's temporary password, and logs it, until (4 checks)
+PASS W285  A session writes a password on the current one's re-proof only, and one it wrote before mfa-step-up-armed (4 checks)
+PASS W290  An edit that relaxes mfa_policies — any edit that does not only tighten it, a narrowing that leaves a requirement (5 checks)
+PASS W291  A re-bind keeps the arm steps and the time the annotation carried: three passwords a current binary wrote; (1 checks)
+PASS W292  The administrator's reset commits only on what it read: once mfa-records-armed is read, a stolen three-day-old (1 checks)
+PASS W298  With no password declared, an administrator born pending before mfa-records-armed rotates its temporary (1 checks)
+PASS W286  The declared administrator is protected from the read of mfa-records-armed, not from the next boot: created (1 checks)
+PASS W287  An org admin's untainted acts that each leave a member another source, run concurrently, never leave it (1 checks)
+PASS W288  A declared password the bootstrap installed before and replaced is never installed again (a stale pod's boot (1 checks)
+PASS W289  A disable or a role revocation of the enrolled declared administrator, the declared password unrotated: the (1 checks)
+PASS W293  A declared password installed before and replaced is never installed again, across the key ring's rotation: (3 checks)
+PASS W294  An aligned boot is judged against the verifier it read, before it records one: one naming another password (2 checks)
+PASS W295  A pod that arms from a fallback read marks the declared administrator before it enforces the step: born before (2 checks)
+PASS W296  With no password declared, the records step's read marks the account at the declared address, and the password (1 checks)
+PASS W297  An org admin's untainted acts of two kinds, each leaving a member another source, run concurrently, never leave (1 checks)
+PASS W300  A deletion takes a source of protection like a flag-off and a re-point: it checks and bumps the versions of (2 checks)
+PASS W301  The one-shot re-point bumps the versions too: p turned off and q re-pointed by an org admin, each read before (1 checks)
+PASS W302  The ring's rotation keeps every factor: a TOTP enrolled, its first batch issued, under k1; k2 made current and (1 checks)
+PASS W303  The records step claimed and its apply interrupted before it reached the roles: slice-1 code reads a role no (1 checks)
+PASS W304  Every reader compares a writer's stamp to a claim with the clock-skew bound: a TOTP a binary lacking (1 checks)
+PASS W305  A writer's arm steps are read for every step: a slice-3 binary (the boot race, the hatch) writes a TOTP before (1 checks)
+PASS W306  Rule D's link proof is fresh by the maximum age: flagged p asserting no auth_time, an account p alone protects: (1 checks)
+PASS W400  A read that falls back to the primary's own entry arms on a claim a majority acknowledged, which a re-claim (1 checks)
+PASS W401  mfa-records-armed's census and Apply count the accounts created before the census's cutoff, the census's time (2 checks)
+PASS W403  A declared password a replaced verifier verifies is never installed, nor judged, again, the boot aligned or (2 checks)
+PASS W404  A role no slice-1 writer annotated reads as its account held it at the records step's claim: a super-admin (1 checks)
+PASS W405  The bootstrap reconcile revokes the declared administrator's tokens, ADR-190 (#4336)'s bootstrap rule, and a (1 checks)
+PASS W500  Rule D's untimed opening proof takes the callback's time: flagged p asserting no auth_time, an account p alone (1 checks)
+PASS W502  The claim's snapshot speaks only for a role no slice-1 writer annotated: x a super-admin at (1 checks)
+PASS W503  The ring's rotation keeps every credential record: a WebAuthn second factor and a passkey sealed under k1, k2 (1 checks)
+PASS W602  An account's own removal of a source of protection bumps its protection-source version in the removal's own (1 checks)
+PASS W603  Before mfa-records-armed's claim, a role no slice-1 writer annotated reads as the flag reads: slice 1 (1 checks)
+PASS W701  The records step's pre-claim hook writes the role snapshot, a majority acknowledging it within the ledger's (1 checks)
+PASS W702  A key leaves the ring on the report of a binary that knows every record kind of the steps the ledger records, (2 checks)
+PASS W703  The sealing step, the re-seal tool and its report refuse on either of two facts, each alone: the ledger records (1 checks)
+PASS W704  A record no live ring key opens verifies nothing: a WebAuthn second factor and a passkey sealed under k1, k1 (1 checks)
+PASS W705  An account two flagged links protect, neither provider asserting an authentication time, cannot give both (1 checks)
+PASS W706  --census records its cutoff, its time on the store's clock less the clock-skew bound, and --apply's live (2 checks)
+PASS W803  A role a slice-1 writer annotated reads by that annotation alone, before the claim too: slice 1 deployed and (1 checks)
+PASS W806  An account's own factor removal bumps its protection-source version in its own write: a member's sources, its (1 checks)
+PASS W807  An account's own sign-out everywhere that removes a link bumps its protection-source version: a member's (1 checks)
+PASS W808  The consumption of an account's last recovery code bumps its protection-source version: a member's sources, (1 checks)
+PASS W809  An own removal that leaves the declared administrator holding none marks it in its own write: no password (1 checks)
+PASS W810  A provider's proof that asserts no authentication time is fresh for the first enrolment alone, never for taking (1 checks)
+PASS W900  The declared password proves the marked administrator's enrolment, whoever wrote it: before slice 1 the (1 checks)
+PASS W901  A role a slice-1 writer annotated reads by that annotation alone, before the claim too: slice 1 rolling out, (1 checks)
+PASS W1000  A password a session writes on a replaced password's re-proof inherits no designation: A, which a verifier the (1 checks)
+PASS W1305  A sign-in that presents a password a replaced verifier verifies proves nothing the designation gives: the same (1 checks)
+PASS W1306  The enrolment's re-proof checks the replaced verifiers too: the same world, A's leaker signed in before the (1 checks)
+PASS W1001  An own removal's marking designates no password that carries an anchor: the declared administrator, no (1 checks)
+PASS W1002  The marking designates the stored declared password, a rehash or a re-seal of it included: D declared, an (2 checks)
+PASS W1003  A boot's marking reads the stored password as slice-1 code reads it and designates none that carries an anchor: (1 checks)
+PASS W1004  The first enrolment is one transaction: a thief holding an account's password signs in between the owner's (1 checks)
+PASS W1200  The forced rotation passes on the designation of the password it proves, whoever wrote it: the declared (2 checks)
+PASS W1201  The claim's snapshot decides through a re-apply: a super-admin from before slice 1; mfa-records-armed applied, (1 checks)
+PASS W1202  A racing --apply never takes the claim's snapshot away: a super-admin from before slice 1; two runs of (1 checks)
+PASS W1203  An account's own removal of its recovery-code batch bumps its protection-source version in its own write: a (1 checks)
+PASS W1300  A sign-in the marking restricts reaches only the restricted credential at every request: the declared (1 checks)
+PASS W1302  The email reset is one transaction: an unprotected account; before the reset commits, a thief holding the old (1 checks)
+PASS W1303  An in-session password change is one transaction: before it commits, a thief holding the old password signs in: (1 checks)
+PASS W1500  Two acts on one account conflict on its version: an account whose password a thief holds starts its first (1 checks)
+PASS W1506  An act whose commit's compare-and-set loses commits nothing: an in-session password change whose compare-and-set (1 checks)
+PASS W1507  An own removal that leaves the account holding none ends every lineage of the account and opens its caller's new (2 checks)
+PASS W1407  An own removal that leaves the account holding nothing ends every lineage of the account, its caller's bearer (1 checks)
+PASS W1408  The forced rotation ends every lineage opened before it: a member's administrator's reset; a holder of the (1 checks)
+PASS W1411  A marking restricts every lineage opened through no designated password, an older one included, its tokens (1 checks)
+PASS W1700  The in-session password change spares no lineage: an enrolled member signs in and a copy of that lineage's (1 checks)
+PASS W1905  The offline reset marks the account in its transaction: an enrolled member; the offline reset dies right after (1 checks)
+PASS W1906  An in-session password change's raise is in its transaction: an unenrolled member, a session a thief opened on (1 checks)
+PASS W1907  The first enrolment's raise and token floor are in its transaction: an unenrolled member whose password a thief (1 checks)
+PASS W1908  A writing reconcile's raise and token revocation are in its transaction: nothing armed, the declared (1 checks)
+PASS W1909  The forced rotation's raise is in its transaction: an unprotected member, a session it had open; a super-admin (1 checks)
+PASS W1910  An own removal's raise is in its transaction: an enrolled member, another lineage open; it removes its only (1 checks)
+PASS W1912  The administrator's reset floors the tokens in its transaction: an enrolled member and a token its thief minted (1 checks)
+PASS W1911  A sign-out everywhere that commits between a first enrolment's read and its commit makes it conflict: a thief (1 checks)
+PASS W1900  The forced rotation checks the password it proves against the replaced verifiers, no act in flight: W1000's (1 checks)
+PASS W1901  A marking that holds the declared plaintext designates no password a replaced verifier verifies: the declared (1 checks)
+PASS W1902  An email reset's raise is in its transaction: an unprotected account, a session a thief opened on the old (1 checks)
+PASS W1903  An email reset's link is consumed in its transaction: the reset dies right after its commit; the same link (1 checks)
+PASS W1904  An administrator's reset marks the account and designates its temporary password in its transaction: an enrolled (1 checks)
+PASS W1707  A reset's token floor holds on every slice-1 pod, one that has not read mfa-records-armed included, which enforces (1 checks)
+PASS W1803  A stand-in names no password, so a marking restricts it: the declared administrator, no password declared, a (1 checks)
+PASS W2000  An act reads its caller's standing again in its transaction: a thief holding a copy of an unenrolled member's (1 checks)
+PASS W2001  A password thief's first enrolment request passes its checks on a fresh proof of the password; the owner's (1 checks)
+PASS W2002  An act on another account commits on its actor's version too: a thief holding a copy of a super-admin's fresh (1 checks)
+PASS W2008  A held act's standing read again stops the declared password's leaker: A leaked, its leaker signs in on A, (1 checks)
+PASS W2006  A later factor's write reads its caller's standing again: a thief holding a copy of an enrolled member's fresh (1 checks)
+PASS W2007  An own removal reads its caller's standing again: a thief holding a copy of an enrolled member's fresh lineage (1 checks)
+PASS W2003  A sign-in's gate reads are no older than its root's generation: a thief holding an unenrolled member's password (1 checks)
+PASS W2004  A sign-out everywhere's token revocation commits with its raise: a thief holding a copy of an enrolled member's (1 checks)
+PASS W2005  The caller's new root takes the links its old lineage wrote, as a step-up's new lineage does: an unenrolled (1 checks)
+PASS W2009  An act reads its caller's standing again in its transaction, its access token's expiry included: each request (1 checks)
+PASS W2104  The administrator's reset commits on the version its admission read: once mfa-records-armed is read, a stolen (1 checks)
+PASS W2105  A reuse revocation is one transaction that bumps the version: a thief holding a copy of an unenrolled member's (1 checks)
+PASS W2100  A boot fills an empty designation with the declared password it finds aligned: the declared administrator on (1 checks)
+PASS W2101  Two unlinks sent at once are decided one after the other: before mfa-step-up-armed, an account with no (1 checks)
+PASS W2102  A sign-out everywhere that commits after a first enrolment's admission and before its transaction leaves it (1 checks)
+PASS W2103  An administrator's reset that commits after a first enrolment's admission and before its transaction leaves (1 checks)
+PASS W2200  A write a category gates reads its actor's standing again at the write, as a credential act does: a thief (1 checks)
+PASS W2201  The same for an org owner's acts: a thief holding a copy of org X's owner's fresh lineage holds, past its (1 checks)
+PASS W2202  The acts section 8 lists beside the five the model encoded read their caller's standing again: a thief holding (1 checks)
+PASS W2203  CheckStanding's status and the administrator's disable, each alone: (a) a thief holding a copy of an (1 checks)
+PASS W2204  A raise outside an act commits whatever version it read, so a session that loops acts on the account starves (1 checks)
+PASS W2205  Slice P's grant-revocation-pending marker: the declared administrator on D, before mfa-records-armed; its (1 checks)
+PASS W2206  A lineage a revocation ended meets no step-up, the step-up's own guard alone: an enrolled member signs in, (1 checks)
+PASS W2207  CheckStanding's and identityFromPAT's reads are on the primary, as the sign-in's gate reads are: a thief (1 checks)
+PASS W2208  A step-up revokes the lineage it replaces, every copy of its bearer with it: an enrolled member signs in and a (1 checks)
+PASS W2300  Every act of the administrator on another account reads its actor's standing again and commits on its actor's (1 checks)
+PASS W2301  A lineage revocation in a request of its own ends an act a copy of that lineage holds: a thief holding a copy of (1 checks)
+PASS W2302  An act on a provider reads its actor's standing again in the transaction of its provider write: W261's world, a (1 checks)
+PASS W2209  An act on another account reads its actor's standing again, its access token's expiry included, the actor's (1 checks)
+PASS W2401  The standing helper reads its actor's standing and authority again and moves no credential version: (a) member (1 checks)
+PASS W2402  An act's retry answers done only for an act a majority acknowledged: an arbiter set whose secondary is down; a (1 checks)
+PASS W2403  An access removal no majority acknowledged is logged with its account and kind, counted, and made again by the (1 checks)
+PASS W2404  A write a callback completes goes through the standing helper as the lineage that started its flow: a thief (1 checks)
+PASS W2405  A presentation of a retired refresh token whose lineage no longer stands bumps nothing: an attacker holds (1 checks)
+PASS W2500  R32: a write a category gates, made between a credential act's read and its commit, moves no version the act (1 checks)
+PASS W2501  R32: a door a flow opens is written at its public callback through the helper, on the lineage that started (1 checks)
+PASS W2406  A flow's state records its starter's standing stamp, which every role writer moves on its grantee: A, a member of (1 checks)
+PASS W2600  The standing helper reads a personal access token's own standing -- its row, the account's token floors, its (1 checks)
+PASS W2601  A presentation of a retired refresh token writes nothing once it would remove nothing, the oldest link an (1 checks)
+PASS W2602  A standing change that commits inside the standing helper's transaction conflicts with the helper's write of (1 checks)
+PASS W2603  R34, the residual the record names (Consequences): an access removal no majority acknowledged is rolled back by (1 checks)
+PASS W2604  A retry's id is bound to the account, the actor, the act's kind and a digest of its inputs (422 (1 checks)
+PASS W2605  Every status change an administrator makes writes its target's standing stamp (section 8, Contents), not a (1 checks)
+PASS W2606  A flow's state records its starting lineage by value, and a step-up that replaces that lineage refuses the (1 checks)
+PASS W2903  R34: the act history's unique index is the id across accounts, so an id another account's act drew answers (1 checks)
+PASS W2700  R33: an act on another account compares its target's standing stamp, which every role and status write moves, (1 checks)
+PASS W2800  R34: a sign-out presenting a refresh token whose lineage no longer stands writes nothing, as a repeat (1 checks)
+PASS W2801  R34: a member's removal and an invitation's withdrawal are access removals as a raise is (section 8, Stores), (1 checks)
+PASS W2803  R34: a retry that finds its act done answers done only for the password it presents: a super-admin resets (1 checks)
+PASS W2804  R34: an act on another account restarts on what its admission judged of its target -- its platform role, read (1 checks)
+PASS W3000  R35: a flow compares what its admission judged of its starter -- its standing, its status and, for a role, its (1 checks)
+PASS W3001  R35: a raise whose object has already ended writes nothing, a token's included -- a revocation of a revoked (1 checks)
+PASS W3002  R35: an act on another account restarts on what its admission judged of its target -- its platform role, its (1 checks)
+PASS W3004  R35: a flow a personal access token starts is judged at its callback as the token is -- its row, the floors, (1 checks)
+PASS W3003  R35: the server warns at boot when the replica set it joins counts an arbiter, and boots: a (1 checks)
+scenarios: 420, failed: 0
+KILLED mutant token_refused_without_held       a token is refused whenever its owner holds no held factor -> red: W130, W150, W249, W1803
+KILLED mutant category_minimum_refuses         a level that sets a category minimum refuses what it refuses -> red: W134
+KILLED mutant exemption_lifts_super_admin      an exemption lifts the platform's super_admin requirement -> red: W135
+KILLED mutant org_sets_on_risk                 an org's own on_risk setting applies -> red: W136
+KILLED mutant on_risk_spills                   a session that skipped the held factor under on_risk lands anywhere -> red: W136
+KILLED mutant enrol_keeps_other_lineages       the first enrolment leaves the account's other lineages open -> red: W137, W161, W215, W243, W1004, W1907, W2003, W2005, W2202, W2207, W2500
+KILLED mutant otp_counts                       otp stands for a second factor -> red: W138
+KILLED mutant amr_sets_conjunctive             required_amr's sets are all required together -> red: W138
+KILLED mutant amr_family_ignored               an issuer family's own amr values count for every issuer -> red: W78, W153
+KILLED mutant amr_open_list                    an amr value outside the allow-list counts -> red: W78, W138, W153
+KILLED mutant team_grant_unanchored            a sign-in that upgrades only a team grant records no anchor -> red: W139
+KILLED mutant narrowing_binds_at_once          a narrowed algorithm or transport stops counting at once -> red: W140, W250
+KILLED mutant enrol_ignores_category_minimum   enrolment ignores the levels that set a step-up category's minimum -> red: W116
+KILLED mutant counts_ignore_alg_transport      a level counts a factor whatever its algorithm and enrolment transport -> red: W117, W131, W140, W195, W250
+KILLED mutant strongest_field_merged           the levels' requirements merge into the strongest, judged under the org's trust -> red: W39, W119
+KILLED mutant first_factor_amr_accepted        a required_amr naming first-factor methods alone stands for the second factor -> red: W78, W106, W138, W145, W153, W156, W158
+KILLED mutant arms_on_applied_state            pods arm a slice only once its step is applied, not from its apply record -> red: W103, W303, W404
+KILLED mutant serve_before_ledger_read         a pod booted with --skip-migration-floor serves before a ledger read succeeds -> red: W120, W168
+KILLED mutant recovery_tools_in_slice_3        the administrator's factor reset ships with slice 3 -> red: W121
+KILLED mutant me_byid_account_level            a key or secret edited by id through /api/me lands on the account level -> red: W122
+KILLED mutant step_in_signs_role               a super-admin's step-in switch signs an admin role -> red: W123
+KILLED mutant pinless_mint_account_level       a token that pins none is minted at the account level -> red: W124
+KILLED mutant pinless_enable_allowed           any owner re-enables a token that pins none -> red: W124
+KILLED mutant enrol_issues_no_batch            the first enrolment issues no recovery-code batch -> red: W66, W100, W232, W234, W254, W263, W282, W302, W809, W1001, W1002, W1300
+KILLED mutant stepup_keeps_code                a recovery code proven in a step-up stays usable -> red: W114
+KILLED mutant mail_gate_refuses_passkey        a held passkey is no held factor beside a mailed primary -> red: W113
+KILLED mutant passkey_challenge_needs_held     an account whose only protection is a passkey no longer held signs in on its password alone -> red: W112
+KILLED mutant dormant_widening                 a flag turned on before mfa-step-up-armed asks only the chokepoint -> red: W109
+KILLED mutant unmet_step_up_authorizes         an act no step-up met ends a protection on its session's proofs -> red: W110, W125, W144, W239, W252, W257, W285
+KILLED mutant disable_ends_protection          an administrator's disable ends the protection its removed links gave -> red: W111
+KILLED mutant no_role_ladder                   a member of an org changes its providers -> red: W85, W102, W123, W192
+KILLED mutant purge_authorized_by_deletion     the purge of a deleted org ends a protection on the deletion's proofs -> red: W87
+KILLED mutant ghost_cleared_by_any_act         a later step-up restores what a removal no proof authorized took from the account level -> red: W90
+KILLED mutant owed_ignores_passkey             an account that holds a passkey and no factor owes a primary credential's proof -> red: W94, W112
+KILLED mutant own_factor_dormant               the account's acts on its own factors ask nothing before step-ups are armed -> red: W96, W109, W222, W203, W239, W275, W290
+KILLED mutant token_manages_factors            a token removes a factor or issues recovery codes -> red: W96, W240
+KILLED mutant enrol_any_refusal                enrolment refuses a class any org of the account refuses -> red: W97, W116, W117, W134
+KILLED mutant no_held_needs_arming             Rule 11's restriction waits for requirements to be armed -> red: W98
+KILLED mutant account_level_platform_when_unset the account level takes the platform's maximum age only where no org sets one -> red: W99
+KILLED mutant account_stepup_imports_refusals  an account-level step-up counts classes by its orgs' refusals -> red: W60, W116, W134, W136
+KILLED mutant mailed_chain_broken              a mailed password that replaced a mailed one counts for that one's anchors -> red: W40
+KILLED mutant multi_skips_no_held              a multi-factor primary completes on an account none of whose factors is held -> red: W100
+KILLED mutant recovery_pending_reads_password  recovery_pending reads the password only -> red: W101, W175
+KILLED mutant account_level_skips_super_admin  the super-admin requirement does not bind at the account level -> red: W101, W2008
+KILLED mutant flag_read_unbranched             a read of the super-admin flag keeps the request's org landing -> red: W102, W123
+KILLED mutant step_order_unenforced            mfa-step-up-armed applies before mfa-enforcement-armed -> red: W103
+KILLED mutant floor_at_applied                 the boot floor rises when a step is applied, not when it is claimed -> red: W103
+KILLED mutant me_routes_account_level          a personal key written through /api/me lands on the account level -> red: W104, W122
+KILLED mutant regenerate_lands_on_session_team a token's regeneration lands on the request's own team -> red: W105
+KILLED mutant bare_mfa_accepted                a required_amr of mfa alone stands for the second factor -> red: W106
+KILLED mutant mailbox_amr_accepted             a required_amr naming a mailbox method stands for the second factor -> red: W106
+KILLED mutant discovery_unchecked              a discovery that reads another JWKS location keeps the flag -> red: W107
+KILLED mutant boot_ignores_discovery_and_claims a boot compares the issuer, client and JWKS location only -> red: W107
+KILLED mutant sso_upgrade_unanchored           a role a provider's sign-in upgrades carries no anchor -> red: W108, W139
+KILLED mutant rule3_ignores_grant              Rule 3 judges an org act by its proofs, not the actor's grant -> red: W89, W93, W127, W143, W157, W191, W218, W230
+KILLED mutant proofless_removal_widens         a removal no proof authorized widens the account level -> red: W90
+KILLED mutant primary_write_widens             a primary written in a session widens the account level -> red: W91, W147, W162, W174
+KILLED mutant boot_unjudged                    a boot that voids a flag ends the protection it gave unjudged -> red: W92, W207, W259
+KILLED mutant branch_keeps_org_landing         a super-admin branch inside a handler keeps the request's org landing -> red: W71
+KILLED mutant one_step_arms_all                arming requirements also arms step-ups -> red: W76, W110, W159, W290, W2101
+KILLED mutant boot_keeps_flag                  a boot under another issuer or client keeps the flag -> red: W77, W92, W107, W207
+KILLED mutant amr_ignores_signature_class      an amr counts whatever the signature class -> red: W11, W78
+KILLED mutant enrolment_checks_min_level       enrolment checks the category's minimum level -> red: W79, W116, W134
+KILLED mutant passkey_disarms_challenge        a held passkey neither arms nor answers the challenge -> red: W80, W94, W112, W113
+KILLED mutant codes_ignore_level_classes       a code stands beside a second factor the level refuses -> red: W81, W131, W140, W250
+KILLED mutant account_level_platform_categories the account level takes the platform's category fields only -> red: W82, W116
+KILLED mutant account_level_enrol_any_class    enrolment ignores the account's orgs' class refusals -> red: W82, W117
+KILLED mutant flow_undo_unjudged               the link flow's undo ends a protection unjudged -> red: W83
+KILLED mutant reset_keeps_sessions             an email reset keeps the open sessions -> red: W67, W84, W137, W161, W205, W242, W260, W281, W1004, W1302, W1303, W1507, W1407, W1408, W1700, W1906, W1907, W1908, W1909, W1910, W1902, W2000, W2002, W2006, W2007, W2003, W2102, W2103, W2200, W2201, W2202, W2203, W2204, W2205, W2206, W2207, W2208, W2300, W2301, W2302, W2403, W2404, W2500, W2602, W2603, W2606, W2800
+KILLED mutant github_grant_unanchored          the GitHub-team gate's grants carry no anchor -> red: W85, W93, W177
+KILLED mutant idp_level_always_aal2            a provider's proof is aal2 whatever its amr -> red: W88
+KILLED mutant delete_unjudged                  a provider's deletion ends the protection it gave unjudged -> red: W70, W89
+KILLED mutant role_change_sheds_anchors        a role change sheds the changed grant's anchors -> red: W69, W93, W108, W139, W127, W142, W143
+KILLED mutant provisioning_grant_unanchored    a grant provisioned through an org's provider carries no anchor -> red: W69
+KILLED mutant reset_widens_account_level       a mailed reset drops the password it replaced from the account level -> red: W64, W91, W198, W213, W231
+KILLED mutant sticky_cleared_by_any_untainted_act any untainted act on a linked account ends a sticky protection -> red: W65, W66
+KILLED mutant split_removal_unmarked           a tainted act that leaves another source of protection marks nothing -> red: W66
+KILLED mutant reuse_unjudged                   a reuse revocation's removal ends a protection unjudged -> red: W67, W233, W251
+KILLED mutant mail_link_protects               a link that carries mail protects the account -> red: W68
+KILLED mutant reanchor_replaces                re-anchoring replaces anchors instead of removing -> red: W02, W07, W18, W91, W226
+KILLED mutant provider_sheds_own_anchor        a link sheds its own provider's anchor -> red: W07, W16, W68, W90, W91, W113, W144, W146, W162, W170, W226
+KILLED mutant account_trusts_mail              the account level trusts mail and mailed primaries -> red: W05, W26, W40, W206, W213, W214, W217
+KILLED mutant reset_always_mail                an email reset always records mail -> red: W06, W08, W42, W68, W69, W86, W213, W227, W236, W275, W278, W283, W2100
+KILLED mutant reset_never_mail                 an email reset never records mail -> red: W05, W12, W14, W18, W19, W21, W26, W28, W29, W40, W41, W42, W43, W47, W49, W65, W66, W67, W70, W83, W87, W89, W92, W93, W110, W111, W127, W143, W199, W207, W213, W216, W218, W225, W230, W256, W264, W280, W284, W286, W294, W300, W809, W1001
+KILLED mutant trust_by_flag                    an org trusts its provider only under the flag -> red: W04, W16, W18, W20, W23, W32, W39, W42, W70, W71, W104, W122
+KILLED mutant challenge_ignores_account_count  a multi-factor primary skips the held factor anywhere -> red: W33, W64, W90, W91, W129, W144, W198, W216, W226
+KILLED mutant stepup_any_trust                 a step-up proof need not count anywhere -> red: W27, W46, W71, W102, W123, W124, W147, W174, W198, W199, W213, W214, W217
+KILLED mutant no_exclusion                     a step-up counts proofs of the provider it changes -> red: W25, W40, W224, W233
+KILLED mutant autolink_no_mail                 an auto-link records no mail -> red: W15, W16, W63, W68, W101, W159
+KILLED mutant first_factor_any_primary         a first factor on any primary credential -> red: W27, W147, W174, W198, W199, W213, W214, W217
+KILLED mutant pat_max_age_ignored              a token meets a category with a maximum age -> red: W22, W62, W102, W110
+KILLED mutant renewal_keeps_scope              a refresh judges the scope the lineage last held -> red: W35
+KILLED mutant incomparable_pick_first          incomparable candidates: the first wins -> red: W20
+KILLED mutant cas_ignored                      a re-anchoring lands on a replaced credential -> red: W21
+KILLED mutant no_pairing_ban                   an email OTP pairs with a mail proof -> red: W36
+KILLED mutant codes_are_a_factor               recovery codes alone stand for the second factor -> red: W37, W55, W81, W131, W140, W150, W180, W250
+KILLED mutant no_held_locks_out                an account holding no held factor is locked out -> red: W19, W38, W48, W52, W98, W112, W152, W165, W208, W234, W704
+KILLED mutant withdrawn_counts_nothing_held    a held credential's withdrawn class counts nowhere -> red: W38, W50, W54
+KILLED mutant platform_req_under_org_trust     a platform-set org-role requirement judged under the org's trust -> red: W39, W119
+KILLED mutant sticky_ignored                   protection ends however it is lost -> red: W42, W43, W47, W65, W66, W67, W70, W83, W87, W89, W92, W93, W110, W111, W127, W143, W157, W170, W191, W207, W213, W214, W216, W217, W218, W225, W230, W233, W256, W259
+KILLED mutant unlink_no_exclusion              an unlink counts proofs of the provider it removes -> red: W40, W224, W233
+KILLED mutant repoint_keeps_flag               re-pointing a provider keeps its flag -> red: W11, W44
+KILLED mutant role_anchors_ignored             a role grant carries no anchor -> red: W45, W69, W89, W93, W108, W139, W126, W141, W142, W146, W155, W157, W173, W177, W178, W200, W201
+KILLED mutant platform_stepup_account_level    a platform step-up counts proofs at the account level -> red: W46, W71, W102, W123, W124
+KILLED mutant mail_primary_completes           a mailed primary completes alone on a protected account -> red: W05, W40, W206
+KILLED mutant evaluate_ignores_no_held         an account with no held factor keeps its open sessions -> red: W48, W98, W100, W112
+KILLED mutant couldmeet_no_mailbox             the mailbox is not held where the org allows the email OTP -> red: W51
+KILLED mutant offline_reset_no_temp            the offline reset writes no temporary password -> red: W49
+KILLED mutant policy_edit_uncategorized        editing mfa_policies carries no category -> red: W62
+KILLED mutant held_means_record                a recovery code stands beside any recorded second factor -> red: W55, W81, W131, W140, W150, W180, W250
+KILLED mutant stepup_ignores_min_level         a step-up ignores the category's minimum level -> red: W59, W88, W105, W116
+KILLED mutant account_imports_classes          the account level imports an org's class refusals -> red: W60, W81
+KILLED mutant dormant_ignored                  requirements and step-ups apply before their steps are armed -> red: W61, W76, W110, W125, W126, W141, W144, W159, W167, W239, W252, W257, W275, W284, W285, W290, W298, W296, W809, W900, W1000, W1001, W1002, W1200, W1300, W1411, W1908, W1803, W2101
+KILLED mutant no_auth_time_fresh               a provider proof without auth_time meets any maximum age -> red: W56, W275
+KILLED mutant signout_by_pat                   a token signs out everywhere -> red: W57
+KILLED mutant signout_no_category              sign out everywhere removes session-written links with no step-up -> red: W57
+KILLED mutant rekey_ignored                    a step-up leaves the links on the replaced lineage -> red: W58
+KILLED mutant retired_reuse_removes            a reuse of a lineage a step-up retired removes its links -> red: W58
+KILLED mutant passkey_grace_ignored            a withdrawn passkey is never held -> red: W50
+KILLED mutant reanchor_session_proofs          a proof the session already holds re-anchors -> red: W63
+KILLED mutant mail_lineage_heals               a lineage a mailed primary opened turns full at its next request -> red: W47
+KILLED mutant legacy_session_untainted         a session opened before slice 1 writes untainted -> red: W125, W141, W167, W173, W190, W192, W200
+KILLED mutant org_grant_migrated_bare          the migration records no anchor on an org grant -> red: W127, W142, W143, W148, W155, W157, W178, W191
+KILLED mutant unmet_write_records_nothing      a write made before its category is armed records no proof -> red: W125, W126, W141, W146, W167, W173, W200
+KILLED mutant token_write_records_nothing      a write made through a token records no proof -> red: W126, W141, W146, W173, W200
+KILLED mutant migrated_link_own_anchor_only    a link a session wrote before slice 1 records its own provider only -> red: W128
+KILLED mutant disable_leaves_no_ghost          an administrator disable widens the account level -> red: W129
+KILLED mutant migration_ignores_granter        the migration ignores the granter of a grant written before slice 1 -> red: W157, W178
+KILLED mutant unconfirmed_multi_elsewhere      an unconfirmed link is multi-factor outside Rule 11's skip -> red: W158
+KILLED mutant mail_ghost_narrows               a removal no proof authorized keeps what a left-out mail primary carries -> red: W159
+KILLED mutant pinless_enable_keeps_floor       a pinless token the first enrolment disabled stays refused once re-enabled -> red: W160
+KILLED mutant disabled_token_used              a disabled token passes Use -> red: W160
+KILLED mutant enrol_revokes_own_lineage        the first enrolment revokes the lineage that enrols -> red: W161, W2005
+KILLED mutant migrated_link_uncapped           a link a session wrote before slice 1 counts at the account level for every anchor it records -> red: W147, W162
+KILLED mutant broken_cuts_grace                a class named broken binds at once for every account -> red: W150
+KILLED mutant google_flag_allowed              the deployment-level Google or GitHub connector is flagged -> red: W219, W235
+KILLED mutant thief_enrols_on_password         a first enrolment on an account a flagged link protects needs no proof of that link -> red: W145, W158, W162, W220, W227, W232, W233, W251, W255, W258, W259, W272, W306, W500, W705, W810
+KILLED mutant takeback_after_lowering          a deadline the level's own lowering cleared is taken back -> red: W221
+KILLED mutant takeback_stronger_min            a stronger minimum set within one grace of a clearing takes back the old date -> red: W221, W245
+KILLED mutant takeback_restores_min            a date taken back restores the minimum remembered with it -> red: W221
+KILLED mutant signout_not_own_act              a sign-out everywhere that removes a needed link is no own act -> red: W210
+KILLED mutant reset_unenrolled_sa_dormant      the administrator's reset of an unenrolled super-admin asks no platform step-up -> red: W222, W2700
+KILLED mutant role_grant_dormant               granting the platform role asks no platform step-up before arming -> red: W222, W239, W240, W275, W2202, W2300, W2209, W2401
+KILLED mutant address_change_dormant           the administrator's address change of a super-admin asks no platform step-up -> red: W222, W240, W2202, W2300, W2209
+KILLED mutant role_flag_unbound                a platform role set without its annotation reads as set -> red: W222, W229, W237, W268, W303, W404, W502, W803, W901
+KILLED mutant remember_while_running_only      a deadline stops remembering minimums once its date has passed -> red: W223
+KILLED mutant cycle_buys_grace                 a deadline set again within one grace of its clearing takes a fresh date -> red: W209, W245, W247
+KILLED mutant own_act_lost_only                the own act from a level the account met only marks what it lost -> red: W211
+KILLED mutant unlink_not_own_act               unlinking a link the account needed is no own act -> red: W210
+KILLED mutant resave_counts_as_lowering        a policy edit that lowers nothing clears a deadline -> red: W212
+KILLED mutant lowering_clears_any              a lowering clears the deadline while another requirement of the level still fails -> red: W212
+KILLED mutant late_step_before_step_up         a later slice's step claims before mfa-step-up-armed -> red: W208
+KILLED mutant idp_flag_unarmed                 a flag is turned on before slice 6's step is read -> red: W208
+KILLED mutant webauthn_unarmed                 a WebAuthn key enrols before slice 7's step is read -> red: W208
+KILLED mutant passkey_unarmed                  a passkey registers before slice 8's step is read -> red: W208
+KILLED mutant unknown_kind_absent              a binary reads a factor of a kind it does not know as absent -> red: W208
+KILLED mutant armed_pod_no_reread              an armed server never re-reads the registry -> red: W196
+KILLED mutant unarmed_reset_protects           the administrator's reset before mfa-records-armed removes factors and protects -> red: W172, W249
+KILLED mutant floor_read_known                 a pod booted without the hatch is known from its floor read -> red: W168
+KILLED mutant unknown_serves_unarmed           from slice 3 on, an unknown pod serves while slice 3's step is not applied -> red: W168
+KILLED mutant level_names_broken               a level below the platform names a class broken -> red: W194
+KILLED mutant lost_marks_deadline              the at-once restriction sets the level's deadline to now -> red: W73, W150, W180, W197
+KILLED mutant policy_flag_global               a level's own policy edit clears another level's deadline -> red: W179
+KILLED mutant enrol_accepts_unaccepted_class   an enrolment accepts a class the platform does not accept -> red: W184
+KILLED mutant no_post_claim_reread             after the claim, the registry is not read again -> red: W196
+KILLED mutant met_level_waits_deadline         a level binds an account that meets it only from its deadline -> red: W171, W244
+KILLED mutant grace_restricts                  a level restricts an account failing it before its deadline -> red: W34, W46, W71, W123, W136, W150, W164, W171, W180, W195, W197, W244, W251, W260, W290
+KILLED mutant withdrawal_cuts_grace            a withdrawal cuts a running grace -> red: W72
+KILLED mutant raise_resets_deadline            a raise gives an account already failing its level a fresh deadline -> red: W74, W75, W95, W118, W132, W179, W212, W223
+KILLED mutant email_otp_never_counts           an email OTP never counts, even where the org allows it -> red: W01, W36, W51
+KILLED mutant no_auth_time_never_enrols        a provider proof without auth_time proves no first enrolment -> red: W03, W25, W56, W85, W90, W91, W93, W127, W128, W129, W143, W144, W162, W219, W177, W191, W216, W226, W2601
+KILLED mutant org_provider_counts_for_platform an org's provider counts for the platform -> red: W07, W09, W27, W39, W46, W71, W101, W102, W119, W123, W124, W147, W174, W198, W199, W248
+KILLED mutant flag_alone_counts                a flagged provider without required_amr stands for the second factor -> red: W10
+KILLED mutant risk_skip_sticks                 a lineage that skipped the held factor under on_risk owes it after proving it -> red: W136
+KILLED mutant unmeetable_minimum_binds         a category minimum its setting level cannot meet binds the account level -> red: W151, W246
+KILLED mutant held_ignores_platform_narrowing  a factor stays held past the platform narrowing's hold date -> red: W152, W165
+KILLED mutant reenable_keeps_floor             a token the first enrolment disabled stays refused once re-enabled -> red: W137, W243
+KILLED mutant migration_ignores_audit          the migration ignores the account's audited sign-ins -> red: W147, W174
+KILLED mutant team_grant_records_org_providers a team grant an SSO sign-in wrote records every provider of its org -> red: W148
+KILLED mutant push_counts                      a push stands for the second factor -> red: W153
+KILLED mutant lone_possession_stands           a lone possession value stands where no user verification is documented -> red: W78, W138, W153
+KILLED mutant companion_refused                a set may not add pwd, pin or a biometric beside its method -> red: W78, W106, W138, W145, W153, W158
+KILLED mutant family_change_ordinary           setting a provider's issuer family is an ordinary step-up -> red: W153
+KILLED mutant legacy_read_at_write             a legacy lineage's anchors are read again at each write -> red: W141, W173, W190
+KILLED mutant migration_reads_source_only      the migration reads Membership.Source alone -> red: W142, W143, W155, W157, W178, W191
+KILLED mutant unmet_removal_leaves_no_ghost    an unlink or sign-out that met no step-up widens the account level -> red: W144
+KILLED mutant enrol_keeps_tokens               a token minted before the first enrolment stands -> red: W137, W215, W243, W1907, W2207
+KILLED mutant enrol_keeps_links                a link another lineage wrote before the first enrolment skips the new factor -> red: W145, W158, W232
+KILLED mutant token_write_records_latest       a token's write records its latest challenge only -> red: W146
+KILLED mutant no_keep_one                      a removal of every link of an account without a password keeps none -> red: W144, W149, W2601
+KILLED mutant org_grant_ignores_links          the migration's org grant records no provider the account links -> red: W155
+KILLED mutant deadline_per_requirement         a deadline is kept per requirement or scope, not per setting level -> red: W75, W118, W132, W211
+KILLED mutant levels_share_deadline            one deadline per account, across setting levels -> red: W75, W118, W179
+KILLED mutant deadline_kept_once_met           a deadline outlives the account meeting its level -> red: W133, W221, W245, W247
+KILLED mutant deadline_cleared_on_departure    a departure or a demotion clears the level's deadline -> red: W95, W118, W132, W179
+KILLED mutant own_act_gets_grace               a failure the account's own act causes gets the grace -> red: W164, W180, W185, W197, W211, W212
+KILLED mutant broken_met_gets_grace            an account that loses to a class named broken what it met at its level gets the grace -> red: W150, W180
+KILLED mutant hold_needs_arming                a rise's hold runs only once requirements are armed -> red: W54, W98, W165
+KILLED mutant hold_counts_for_new_reqs         a held factor counts for a requirement given after the rise -> red: W163
+KILLED mutant hold_at_setter_only              a rise's hold counts only at the level that made it -> red: W73, W133, W152, W163, W223
+KILLED mutant codes_ignore_hold                a recovery code stands for nothing beside a factor under a hold -> red: W140
+KILLED mutant hold_never_ends                  a rise's hold never ends -> red: W38, W52, W54, W73, W98, W112, W140, W154, W181, W182, W183, W195, W223, W250
+KILLED mutant entra_hwk_not_lone               Entra ID's hwk stands only beside a knowledge factor -> red: W106, W156
+KILLED mutant okta_lone_stands                 Okta's pop or phr stands alone -> red: W153
+KILLED mutant unconfirmed_no_risk              a link not yet proven beside a held factor is no risk signal -> red: W145
+KILLED mutant uncounted_primary_no_risk        a primary that does not count at the account level is no risk signal under on_risk -> red: W30, W64
+KILLED mutant on_risk_before_signals           the platform sets on_risk before the adaptive signals ship -> red: W166
+KILLED mutant lazy_read_untainted              a record written before slice 1 and not yet migrated reads as untainted -> red: W167, W173, W174, W175, W190, W192, W217
+KILLED mutant stale_read_stands                a pod whose last successful ledger read is older than three periods still serves -> red: W168
+KILLED mutant fleet_unchecked                  an arm step claims while a live server lacks its capability -> red: W103, W169, W172, W274, W401, W706
+KILLED mutant token_act_latest_only            a token's act is authorized by its latest challenge only -> red: W170
+KILLED mutant grace_binds_nothing              during a level's grace the level binds nothing, not even what the account meets -> red: W150, W171, W180, W197, W244, W260, W279
+KILLED mutant hold_then_fresh_deadline         a rise's hold date is followed by a fresh grace -> red: W154, W183, W195, W223, W250
+KILLED mutant deadline_cleared_by_weaker       a deadline clears once the account meets a weaker requirement of its level -> red: W179, W185, W212, W223
+KILLED mutant grace_loss_waits                 losing by its own act, inside a grace, what the account met there waits for the deadline -> red: W180, W197
+KILLED mutant prearming_hold_cuts_grace        a hold date that passed before arming is the deadline -> red: W181, W195
+KILLED mutant hold_identity_by_object          a requirement met before a rise is the requirement object in force then -> red: W182
+KILLED mutant hold_end_waits_other_grace       a failure a hold date ends waits for another running grace -> red: W73, W182
+KILLED mutant method_narrowing_no_rise         a method no longer allowed excludes it at once, with no hold -> red: W183, W223
+KILLED mutant enrol_ignores_rise               an enrolment ignores a rise inside its hold -> red: W184
+KILLED mutant fleet_check_fails_open           a step claims when the fleet registry is unreadable, empty, or a record lacks a capability field -> red: W169
+KILLED mutant set_names_two_methods            a required_amr set names two methods of the allow-list -> red: W153
+KILLED mutant unknown_refuses_before_arming    an unknown pod refuses authenticated requests before slice 3 is deployed -> red: W168
+KILLED mutant records_unarmed_protects         slice 1 protects an account before its step mfa-records-armed -> red: W172
+KILLED mutant per_record_first_read            each record carrying no anchor field is computed at its own first read -> red: W173, W190
+KILLED mutant removal_skips_materialize        a removal leaves the records that read what it removes uncomputed -> red: W173, W190
+KILLED mutant lazy_link_uncapped               the lazy first read of a link a session wrote records no account-level cap -> red: W174
+KILLED mutant lazy_autolink_signup             a link written before slice 1 after its account, outside a session, reads as a sign-up link -> red: W175
+KILLED mutant reset_any_primary_enrols         after an administrator's reset any primary proves the next enrolment -> red: W176, W295, W1000, W1306, W1900, W1901
+KILLED mutant reset_any_primary_signs_in       after an administrator's reset any primary signs in alone -> red: W176, W1305, W1001
+KILLED mutant invite_sheds_changed             an invitation an existing account accepts sheds its changed grant's anchors -> red: W177
+KILLED mutant grant_migration_one_pass         the grant migration makes one pass over the granters -> red: W178
+KILLED mutant flag_before_records              a flagged link protects an account before mfa-records-armed -> red: W186
+KILLED mutant flag_act_before_records          an owner turns a provider's flag on before mfa-records-armed -> red: W186
+KILLED mutant enforcement_before_records       mfa-enforcement-armed claims before mfa-records-armed -> red: W187
+KILLED mutant password_hash_unbound            a password whose anchor field names another hash keeps those anchors -> red: W193, W198, W206, W213, W214, W217, W231, W305, W1003
+KILLED mutant records_unarmed_offline_reset    the offline reset protects an account before mfa-records-armed -> red: W189
+KILLED mutant records_unarmed_codes            a recovery-code batch is issued before mfa-records-armed -> red: W271
+KILLED mutant bootstrap_drops_reset_password   the bootstrap reconcile's password is not the reset's -> red: W188, W242, W264, W277, W280, W282, W288, W293, W294, W403, W2008
+KILLED mutant change_drops_reset_password      a password changed on the reset's password's proof is not the reset's -> red: W188, W285
+KILLED mutant signout_skips_materialize        sign out everywhere removes a primary before computing the account's records -> red: W190
+KILLED mutant flow_undo_skips_materialize      the link flow's undo removes a primary before computing the account's records -> red: W190
+KILLED mutant gate_read_at_migration           the migration reads only whether the org runs the GitHub-team gate now -> red: W191
+KILLED mutant deleted_provider_untainted       a link to a provider no row holds records no anchor -> red: W192
+KILLED mutant flag_on_provider_row             a provider's flag lives on the row an older binary replaces whole -> red: W207
+KILLED mutant missing_field_untainted          past the records apply, a password with no anchor field reads untainted -> red: W206, W214
+KILLED mutant unknown_mail_left_out            a password the hash binding reads as mail is left out of the account level -> red: W198
+KILLED mutant mail_read_at_sign_in_only        the hash binding applies only to a sign-in's read of the password -> red: W198, W231
+KILLED mutant rehash_unbound                   a rehash or a re-seal leaves the anchor field naming the old hash -> red: W199, W291, W1002
+KILLED mutant stand_in_frozen                  a stand-in is the account's first read only -> red: W200
+KILLED mutant grant_role_unbound               a role a pre-slice-1 binary rewrote in place keeps the anchors of the role it replaced -> red: W201, W218, W230
+KILLED mutant post_claim_standin_counts        a field-less session or token written after mfa-records-armed's claim holds the stand-in -> red: W202
+KILLED mutant admin_reset_dormant              the administrator's reset asks nothing before mfa-step-up-armed -> red: W222, W203, W239, W240, W2002, W2009, W2401, W2700
+KILLED mutant reset_keeps_sessions_admin       the administrator's and the offline reset leave the account's sessions open -> red: W205, W2103
+KILLED mutant dangling_trusted                 the account level trusts an anchor naming a provider no row holds -> red: W204
+KILLED mutant writer_stamp_ignored             a record a binary lacking slice 6's step wrote or removed reads as genuine -> red: W213, W225, W231, W305
+KILLED mutant rebind_launders                  a re-bind binds a field that names another hash, or none -> red: W214
+KILLED mutant floor_is_disabled_at             the first enrolment's disable is the token's disabled_at, which any enable clears -> red: W215, W243
+KILLED mutant manifest_ignored                 a removal no slice-1 remover recorded ends what it removed unjudged -> red: W213, W216, W225, W226, W244, W256
+KILLED mutant migration_reads_stale_password   the migration reads a password's field without its binding -> red: W217
+KILLED mutant stepup_proof_unbound             a step-up proves the password from its field without its binding -> red: W213
+KILLED mutant session_write_unstamped          an in-session password write carries no writer stamp -> red: W231
+KILLED mutant unlink_skips_rule_d              taking a protecting flagged link away owes no proof of it -> red: W224, W233, W253, W267, W810
+KILLED mutant record_source_bit_only           a gone link was a source only if its entry said so when written -> red: W225, W261
+KILLED mutant record_not_updated_on_reanchor   a record entry keeps what a re-anchored link counted for before -> red: W226
+KILLED mutant rule_d_needs_usable_amr          the first enrolment owes the proof only of a flagged link whose amr is usable -> red: W227, W255, W267, W272
+KILLED mutant google_flag_protects             an operator's flag on the deployment-level Google connector protects -> red: W227, W235
+KILLED mutant stamp_ignores_write_time         a stamp counts against a write made before the step's claim -> red: W228
+KILLED mutant role_annotation_unread           the super-admin branches read the platform role without its annotation -> red: W229, W237, W303, W404, W502, W803, W901
+KILLED mutant grant_reading_reads_actors_now   a mismatched grant carries only its actors' primaries as read now -> red: W201, W230
+KILLED mutant rule_d_any_link                  the first enrolment owes the proof of one protecting flagged link, not every one -> red: W258, W705
+KILLED mutant rule_d_unconfirmed_counts        an unproven link's proof is the first enrolment's multi-factor proof where its amr is usable -> red: W232, W255, W267, W272
+KILLED mutant flag_kept_enrols                 a kept protection a flagged link gave lets the first enrolment through on a primary -> red: W233, W251, W259
+KILLED mutant flag_kept_ends_with_sticky       the step-up that ends a kept flagged protection also lifts the first enrolment's reset path -> red: W233
+KILLED mutant stale_writer_factor_held         a factor a binary lacking a claimed step wrote after the claim is held -> red: W234, W304, W305
+KILLED mutant void_by_name_only                decision 2 voids the Google and GitHub connectors by name only, not by issuer -> red: W235
+KILLED mutant record_source_ever_flagged       a gone link was a source when its provider was ever flagged -> red: W236, W261
+KILLED mutant apply_annotates_any_role         the records apply annotates a role an older binary set after the claim -> red: W237, W268, W303, W404
+KILLED mutant unknown_primary_counts           a primary of a kind the binary does not know counts as written -> red: W238
+KILLED mutant unmet_link_meets_own_factor      a primary an act that met no step-up wrote meets every step-up and proves a first enrolment -> red: W125, W239, W257, W285
+KILLED mutant token_makes_platform_acts        a token grants the platform role, resets or re-addresses once platform's age is lifted -> red: W240
+KILLED mutant seal_ignores_unknown_step        the sealing step, the re-seal tool and its report act while the ledger records an entry of a step their binary does not know -> red: W241, W702, W703
+KILLED mutant declared_address_claimable       an account claims the declared bootstrap address -> red: W242
+KILLED mutant regenerate_revives_floored       regenerating a token the floor refuses gives a live replacement -> red: W243
+KILLED mutant no_proof_removal_unbinds         a removal no proof authorized stops binding what the removed credential met -> red: W210, W244, W247, W260, W279
+KILLED mutant meanwhile_at_once                what a stronger minimum's deadline finds failed at or below the old minimum restricts at once -> red: W245
+KILLED mutant taken_date_dropped               what fails at or below the remembered minimum keeps the stronger minimum's grace -> red: W245
+KILLED mutant account_req_unguarded            the account level imports a requirement its setting level cannot meet -> red: W246
+KILLED mutant category_guard_unarmed           a minimum level counts though no armed method can meet it -> red: W246, W248
+KILLED mutant takeback_window_from_evaluation  the take-back window runs from the evaluation, not the failure's start -> red: W247
+KILLED mutant unmeetable_super_admin_accepted  the platform policy accepts a super_admin requirement nothing armed meets -> red: W248
+KILLED mutant no_offline_policy                no offline tool lowers the platform policy -> red: W248, W276
+KILLED mutant reset_floors_before_records      the administrator's reset disables tokens before mfa-records-armed -> red: W249
+KILLED mutant prearming_any_hold               any hold that ended before arming hands every hold-end failure the grace -> red: W250
+KILLED mutant link_skips_rule_d                a link on an account flagged links protect is written without the first enrolment's proofs -> red: W232, W251
+KILLED mutant config_act_skips_rule_d          an actor's flag-off, re-point or deletion takes its own protecting link unproven -> red: W253, W267
+KILLED mutant unmet_link_multi                 a link an act that met no step-up wrote is multi-factor before it is proven -> red: W252
+KILLED mutant unmet_proven_beside_unmet        a link an unmet act wrote is proven beside another such link -> red: W257
+KILLED mutant flag_kept_judged_at_enrolment    the reset-path guard binds an account its owner's held-factor acts unprotected -> red: W254
+KILLED mutant rule_d_usable_by_token           the first enrolment's link proof is owed multi-factor only where the token meets required_amr -> red: W255, W267, W272
+KILLED mutant record_source_current_issuer     a gone link's source status reads the provider's issuer now -> red: W256
+KILLED mutant record_source_missing_open       a gone link whose provider's trust record is gone was no source -> red: W256
+KILLED mutant rule_d_push_refused              the first enrolment's link proof refuses a push its issuer family documents -> red: W227
+KILLED mutant record_source_resurrects         a gone link's source status ignores an end of the protection since its entry -> red: W261
+KILLED mutant sa_reset_waits_records           the reset of a super-admin asks its step-up only once records are armed -> red: W222
+KILLED mutant offline_tools_ignore_unknown_step the offline tools run while the ledger records a step they do not know -> red: W262
+KILLED mutant bootstrap_keeps_access           the bootstrap's promoting reconcile keeps the account's sessions, tokens and links -> red: W242, W279, W405, W1908
+KILLED mutant bootstrap_keeps_factors          the bootstrap's promoting reconcile keeps the account's factors and passkeys -> red: W242, W268, W277, W282, W288, W293, W294, W403
+KILLED mutant role_revoke_dormant              revoking the platform role asks no platform step-up before arming -> red: W222, W240, W2300, W2209
+KILLED mutant sa_disable_dormant               disabling a super-admin asks no platform step-up before arming -> red: W222, W240, W2202, W2300, W2209
+KILLED mutant guard_ignores_rise               the guards count a class a rise withdrew as one a level accepts -> red: W246, W248
+KILLED mutant void_reset_path_kept             a voided flag's reset path outlives the flag on again over the same link -> red: W259
+KILLED mutant relink_refused                   the restricted credential never links again an identity a removal no proof authorized took -> red: W260
+KILLED mutant relink_any                       the restricted credential links any identity at a provider a removal no proof authorized took -> red: W260
+KILLED mutant org_github_flaggable             an org's GitHub-team gate is flagged -> red: W235
+KILLED mutant hatch_removal_unbinds            the hatch's unrecorded removal stops binding what the removed credential met -> red: W244, W247
+KILLED mutant rule_d_usable_reads_required_amr the first enrolment's usable amr reads required_amr and the family, not the signature class alone -> red: W272
+KILLED mutant codes_issue_unenrolled           a recovery-code batch is issued on an account neither enrolled nor holding a passkey -> red: W263
+KILLED mutant bootstrap_drift_unjudged         the bootstrap's reconcile leaves the account unprotected until it enrols -> red: W264
+KILLED mutant config_act_strips_others         a primary's proof alone takes a source from another account by a flag-off, re-point or deletion -> red: W265, W266, W278
+KILLED mutant removal_guard_any_link_proof     the removal guard accepts any fresh proof of the link, not the first enrolment's -> red: W267, W810
+KILLED mutant bootstrap_reads_raw_role         the bootstrap decides a grant on the raw platform role, not its annotation -> red: W268
+KILLED mutant record_never_on_reads_on         a gone link whose provider's trust record was never on was a source -> red: W269
+KILLED mutant stepup_ignores_revocation        a revoked session's step-up is met -> red: W2206
+KILLED mutant bootstrap_drift_wipes            a reconcile that installs the same declared password over a drift removes the factors -> red: W28, W277, W282, W294, W405
+KILLED mutant others_guard_reads_actor         an org admin's act leaves another account unprotected when the actor is enrolled -> red: W265, W278
+KILLED mutant bootstrap_link_removal_unbinds   the bootstrap's link removal stops binding what the removed links met -> red: W279
+KILLED mutant declared_admin_unmarked          a declared administrator no reconcile wrote is its mailbox's until it enrols -> red: W280, W294, W1003, W2100
+KILLED mutant signout_keeps_sessions           a sign-out everywhere leaves the account's sessions open -> red: W281, W1911, W2000, W2002, W2006, W2007, W2102, W2200, W2201, W2202, W2204, W2206, W2300, W2302, W2403, W2404, W2501, W2602
+KILLED mutant lineage_revocation_ignored       a reuse revocation leaves the reused lineage open -> red: W281, W2208, W2301, W2606, W2800
+KILLED mutant bootstrap_reconcile_unwiped      a reconcile that installs the declared password keeps the account's sessions, tokens and links -> red: W242, W268, W277, W280, W279, W282, W286, W288, W293, W294, W403, W405, W1003, W1908, W2008, W2205
+KILLED mutant regeneration_keeps_batch         a recovery-code regeneration keeps the old batch -> red: W273, W282, W293, W302, W503, W702
+KILLED mutant autolink_skips_rule_d            an auto-link is written on an account whose first enrolment owes proofs it cannot give -> red: W251
+KILLED mutant relink_ignores_revocation        a revoked session links an identity again -> red: W260
+KILLED mutant unmet_link_no_risk               a link an act that met no step-up wrote is no risk signal -> red: W252
+KILLED mutant guard_ignores_algorithms         the guards ignore a level's accepted algorithms -> red: W246, W248, W290
+KILLED mutant guard_ignores_methods            the guards ignore the methods a level allows -> red: W246
+KILLED mutant withdrawal_unguarded             a withdrawal or a narrowing leaves a super_admin requirement nothing armed can meet -> red: W248
+KILLED mutant taken_moves_deadline             an at-or-below failure moves the level's date back -> red: W245
+KILLED mutant taken_restriction_sticks         an at-or-below failure's restriction outlives meeting that minimum again -> red: W245
+KILLED mutant sa_status_dormant                re-enabling a super-admin or setting it pending asks no platform step-up before arming -> red: W222, W240, W2300
+KILLED mutant skew_wait_ignored                a step is armed inside the clock-skew bound after a record lacking its capability left -> red: W274, W401, W706
+KILLED mutant no_assume_applied                an offline tool has no way past a ledger that cannot be read -> red: W276
+KILLED mutant assume_applied_unchecked         --assume-applied accepts a step its binary does not know -> red: W276
+KILLED mutant bootstrap_marks_before_records   the bootstrap protects its account before mfa-records-armed -> red: W283, W1000, W1901
+KILLED mutant verifier_unrecorded              an aligned boot that finds no verifier records none -> red: W28, W277, W282
+KILLED mutant no_verifier_reads_drift          a reconcile with no verifier recorded keeps the factors, as over a drift -> red: W242, W268, W282
+KILLED mutant rotation_read_as_drift           a reconcile that installs another declared password keeps the factors -> red: W242, W277, W288, W293, W294, W403
+KILLED mutant unmet_meets_ordinary_stepups     a primary an act that met no step-up wrote meets the ordinary step-ups -> red: W239, W285
+KILLED mutant unmet_password_counts            a password written before mfa-step-up-armed on an unproven one's re-proof meets the step-ups -> red: W285
+KILLED mutant password_unmet_by_act            a password a session changed before mfa-step-up-armed on a proven one's re-proof meets no step-up -> red: W285
+KILLED mutant retired_key_reads_drift          a drift against a verifier no ring key opens keeps the factors -> red: W282
+KILLED mutant primary_guard_ignores_accounts   a narrowing of the primaries leaves a super-admin no allowed primary it holds -> red: W248
+KILLED mutant primary_guard_any_held           the primaries guard counts a primary a super-admin holds that does not count at the platform -> red: W248
+KILLED mutant no_offline_primaries             the offline policy tool cannot widen the allowed primary credentials -> red: W248
+KILLED mutant offline_policy_narrows_primaries the offline policy tool narrows the allowed primary credentials -> red: W248
+KILLED mutant password_write_unproven          a session writes a password without the current one's re-proof -> red: W285
+KILLED mutant assume_applied_while_readable    --assume-applied runs while the ledger reads -> red: W276
+KILLED mutant assume_applied_ignores_fleet     --assume-applied runs while a live member holds a capability its binary lacks -> red: W276
+KILLED mutant assume_applied_fleet_unread      --assume-applied runs while the fleet registry cannot be read -> red: W276
+KILLED mutant assume_applied_as_named          under --assume-applied the offline reset acts on the steps named -> red: W276
+KILLED mutant assume_applied_policy_raises     under --assume-applied the policy tool raises a requirement -> red: W276
+KILLED mutant arms_on_uncommitted              a pod arms from an apply record a majority has not acknowledged -> red: W168
+KILLED mutant skew_wait_single_bound           a step is armed once one clock-skew bound has passed after the last lacking record left -> red: W274
+KILLED mutant status_gate_reads_row            a status change is decided from the row: a request setting the status read asks nothing -> red: W222, W240
+KILLED mutant record_dies_with_provider        a provider's deletion takes its trust record, which then reads as on -> red: W269
+KILLED mutant sa_erase_dormant                 the administrator's erasure of a super-admin asks no platform step-up -> red: W222, W240, W2200, W2300, W2209
+KILLED mutant declared_admin_marked_at_boot_only the declared administrator is marked at the next boot only, not at the read of mfa-records-armed -> red: W284, W286, W296, W1000, W1305, W1306, W1002, W1200, W1411, W1900, W1901, W1803
+KILLED mutant source_version_unchecked         a flag-off's write checks no protection-source version of the accounts it judged -> red: W287, W300, W301, W602, W806, W807, W808, W1203
+KILLED mutant rollback_reads_rotation          a declared password the bootstrap installed before and replaced is installed again, as a rotation -> red: W288, W293, W403, W1901
+KILLED mutant regrant_wipes_matched            a re-grant or re-activation under the same declared password removes the factors -> red: W289
+KILLED mutant reissue_after_records            a boot re-issues a pending administrator's temporary password once mfa-records-armed is read -> red: W284, W400
+KILLED mutant reseal_skips_verifier            the re-seal tool leaves the bootstrap's verifier under the key it was sealed with -> red: W282, W293, W702
+KILLED mutant policy_relaxation_dormant        a relaxing edit of mfa_policies asks nothing more than the chokepoint before mfa-step-up-armed -> red: W290
+KILLED mutant exemption_dormant                a per-user exemption asks nothing more than the chokepoint before mfa-step-up-armed -> red: W290
+KILLED mutant fallback_makes_known             a read that falls back to the primary's own entry makes the pod known -> red: W168
+KILLED mutant fallback_arms_on_claim           a read that falls back to the primary's own entry arms a step on its claim -> red: W168
+KILLED mutant assume_applied_empty_registry    --assume-applied runs while the fleet registry lists no live server -> red: W276
+KILLED mutant rebind_restamps                  a re-bind takes the rewriter's arm steps and time -> red: W291
+KILLED mutant stamp_read_without_bound         a row stamped before the claim reads as written before it, whatever the clock-skew bound -> red: W274, W304
+KILLED mutant reseal_skips_replaced_verifiers  the re-seal tool carries the current verifier only, not the replaced ones -> red: W293
+KILLED mutant rollback_needs_current_verifier  the rollback refusal reads the replaced verifiers only when the current one opens -> red: W293
+KILLED mutant aligned_boot_keeps_stale_verifier an aligned boot keeps a verifier that names another declared password -> red: W294
+KILLED mutant fallback_arm_skips_marking       a pod that arms from a fallback read leaves the declared administrator unmarked -> red: W295
+KILLED mutant repoint_commit_unjudged          a re-point's write checks no protection-source version of the accounts it judged -> red: W297
+KILLED mutant aligned_by_value_only            a boot reads as aligned a stored password that verifies the declared one but carries an anchor -> red: W294
+KILLED mutant marking_without_claim            the step's marking commits without its version check, over an account that enrolled after its read -> red: W295
+KILLED mutant temp_admin_marked_on_bootstrap_only with no password declared, the marking designates the bootstrap's password only -> red: W298, W296, W809, W1000, W1001, W1003, W1200, W1300, W2100
+KILLED mutant fallback_boot_reissues           a boot whose read falls back re-issues once the primary's own entry shows a claim a majority acknowledged -> red: W284, W400
+KILLED mutant relaxation_by_list               only a lowered requirement relaxes the policy: a maximum age removed or an algorithm allowed asks nothing -> red: W290
+KILLED mutant unmeetable_narrowing_tightens    a narrowing that leaves a requirement nothing armed can meet counts as tightening -> red: W290
+KILLED mutant broken_naming_dormant            naming a class broken asks nothing more than the chokepoint before mfa-step-up-armed -> red: W290
+KILLED mutant no_offline_reopen                the offline policy tool cannot reopen a class named broken -> red: W290
+KILLED mutant delete_unversioned               a provider's deletion neither checks nor bumps the protection-source versions -> red: W300
+KILLED mutant edit_unversioned                 the one-shot re-point bumps no protection-source version -> red: W301
+KILLED mutant reseal_skips_factor_seeds        the re-seal tool carries the verifiers only, not the TOTP seeds and WebAuthn records -> red: W282, W293, W302, W503, W702
+KILLED mutant retire_ignores_batches           a key leaves the ring while an unconsumed recovery-code batch is peppered under it -> red: W282, W302
+KILLED mutant role_unset_until_apply           a role the records apply has not reached reads as unset -> red: W303, W404
+KILLED mutant role_read_trusts_audit_row       an unannotated role keys on the detached, best-effort audit row, not the claim's snapshot -> red: W303, W502
+KILLED mutant writer_steps_late_only           a writer's arm steps are read for slices 6 to 8 only -> red: W305
+KILLED mutant rule_d_freshness_unchecked       a flagged link's re-proof that asserts no authentication time proves a first enrolment -> red: W306, W500, W705, W810
+KILLED mutant fallback_on_finished_only        a read that falls back to the primary's own entry arms a step on a finished apply only -> red: W168, W400
+KILLED mutant fallback_ignores_ack             a read that falls back arms no step on its claim's acknowledgement -> red: W168
+KILLED mutant fallback_ignores_history         a read that falls back arms no step on the apply-done event its history keeps -> red: W400
+KILLED mutant census_counts_every_id           mfa-records-armed's census and Apply count every account, registrations included -> red: W401, W706
+KILLED mutant census_cutoff_unbounded          the census's cutoff is its own time, with no clock-skew bound -> red: W401, W706
+KILLED mutant apply_scoped_to_census           the records apply migrates only the accounts its census counted -> red: W401, W706
+KILLED mutant resume_rewatches                 a --resume of an acknowledged claim watches the registry again for twice the skew bound -> red: W401
+KILLED mutant resume_skips_watch_unacked       a --resume of a claim no majority acknowledged skips the skew watch -> red: W401
+KILLED mutant verifier_recorded_first          a writing reconcile records the new verifier before it moves the current one among the replaced, which then leaves none current -> red: W293, W294
+KILLED mutant aligned_boot_records_before_judging an aligned boot records a stale verifier before it judges, never a rotation -> red: W294, W403
+KILLED mutant aligned_rollback_unrefused       an aligned boot declaring a password a replaced verifier verifies is judged, not refused -> red: W403, W1901
+KILLED mutant role_read_by_row_stamp           an unannotated role keys on the row's updated_at, which every write moves, its login stamp included -> red: W23, W87, W102, W160, W222, W203, W240, W248, W303, W404, W502, W705
+KILLED mutant role_snapshot_after_claim        the hook writes the role snapshot again after the claim, at a resume or a re-apply -> red: W404
+KILLED mutant bootstrap_disables_tokens        the bootstrap disables the declared administrator's tokens behind a floor its owner lifts -> red: W405
+KILLED mutant rule_d_untimed_opening_unaged    a provider's opening proof that asserts no authentication time proves a first enrolment whatever the session's age -> red: W500, W810
+KILLED mutant snapshot_overrides_slice1_annotation the claim's snapshot decides a role a slice-1 writer annotated, before or after the claim, and an older binary rewrote -> red: W502, W803, W901
+KILLED mutant reseal_skips_credential_records  the re-seal tool carries the TOTP seeds only, not the WebAuthn and passkey credential records -> red: W503
+KILLED mutant retire_ignores_credential_records a key leaves the ring while a WebAuthn or passkey credential record is sealed under it -> red: W503
+KILLED mutant replaced_password_designated     a boot's marking designates a stored password a verifier the bootstrap replaced verifies -> red: W1901
+KILLED mutant own_removal_unversioned          an account's own unlink bumps no protection-source version -> red: W602
+KILLED mutant role_unset_before_claim          before mfa-records-armed's claim, a role no slice-1 writer annotated reads as unset -> red: W275, W603, W701, W901
+KILLED mutant snapshot_unacknowledged_claims   the records step claims though no majority acknowledged its hook's role snapshot -> red: W701
+KILLED mutant seal_reads_applies_only          the sealing step, the re-seal tool and its report read the ledger's applies, not its censuses -> red: W703
+KILLED mutant seal_ignores_key_checks          the sealing step, the re-seal tool and its report ignore the live servers' key-check capabilities -> red: W703
+KILLED mutant retire_ignores_verifiers         a key leaves the ring while a bootstrap verifier, current or replaced, is sealed under it -> red: W702
+KILLED mutant passkey_signs_in_unopened        a passkey whose record no live ring key opens still signs in -> red: W704
+KILLED mutant census_cutoff_per_run            --apply's live census and each resume count against their own cutoff, not the recorded census's -> red: W706
+KILLED mutant census_runs_skew_watch           the census waits out the skew watch as the pre-claim hook does -> red: W706
+KILLED mutant signin_skips_replaced_check      a sign-in presenting a password a replaced verifier verifies proves the enrolment -> red: W1305
+KILLED mutant enrol_skips_replaced_check       the enrolment's re-proof of a password a replaced verifier verifies proves it -> red: W1306
+KILLED mutant forced_rotation_skips_replaced_check the forced rotation of a password a replaced verifier verifies passes its designation on -> red: W1900
+KILLED mutant own_factor_removal_unversioned   an account's own factor or passkey removal bumps no protection-source version -> red: W806, W1203
+KILLED mutant own_signout_removal_unversioned  an account's own sign-out everywhere that removes a link bumps no protection-source version -> red: W807
+KILLED mutant own_code_consumption_unversioned the consumption of an account's last recovery code bumps no protection-source version -> red: W808
+KILLED mutant own_removal_leaves_declared_unmarked an own removal that leaves the declared administrator holding none leaves it unmarked until the next boot -> red: W809, W1001, W1300
+KILLED mutant removal_accepts_untimed_opening  taking away a protecting flagged link that asserts no authentication time accepts the opening proof only the first enrolment accepts -> red: W810
+KILLED mutant census_fingerprint_all_ids       the records step's census fingerprints every account id, not those its recorded cutoff counts -> red: W706
+KILLED mutant designation_by_writer            the marking designates only a password a bootstrap wrote, not the stored password an aligned boot verifies against the declared one -> red: W277, W286
+KILLED mutant aligned_noverifier_keeps         a reconcile that grants the role or re-activates the account on an aligned password keeps the factors when it opens no verifier -> red: W242, W268
+KILLED mutant preclaim_annotation_dropped      an older binary's rewrite before the claim drops a slice-1 annotation of the platform role, the flag and then the snapshot deciding -> red: W803, W901
+KILLED mutant reproof_skips_replaced_check     a password change's re-proof of a password a replaced verifier verifies passes the designation on to the password it writes -> red: W1000
+KILLED mutant designation_ignores_anchor       with no password declared, a marking designates the stored password whatever anchor it carries -> red: W1001, W1003
+KILLED mutant boot_designates_anchored         a boot's marking designates the stored password whatever anchor it carries -> red: W1003
+KILLED mutant marking_reads_raw_annotation     a marking judges the stored password's annotation as written, not as slice-1 code reads it -> red: W1003
+KILLED mutant marked_session_unrestricted      a lineage a sign-in the marking restricts opens is evaluated, and meets step-ups, as any other -> red: W1305
+KILLED mutant marking_designates_by_identity   the marking designates the bootstrap's write by its identity alone, which no rehash or re-seal binds again, never verifying the declared plaintext -> red: W1002, W1003, W2100
+KILLED mutant forced_rotation_designation_by_writer the forced rotation passes on only the designation of a password an administrator's reset or the bootstrap wrote -> red: W1200
+KILLED mutant reclaim_names_no_snapshot        a re-claim of mfa-records-armed records no snapshot in its apply record, its hook having written none -> red: W1201
+KILLED mutant snapshot_slot_replaced           a racing hook replaces the one snapshot record the claim's apply record names -> red: W1202
+KILLED mutant own_batch_removal_unversioned    an account's own removal of its recovery-code batch bumps no protection-source version -> red: W1203
+KILLED mutant own_batch_removal_unmarked       an own batch removal that leaves the declared administrator holding none leaves it unmarked until the next boot -> red: W809, W1001, W1300
+KILLED mutant own_removal_keeps_lineages       an own removal that leaves the account holding no factor, code or passkey ends no other lineage -> red: W1507, W1407, W1910
+KILLED mutant change_keeps_sessions            an in-session password change leaves the account's other sessions open -> red: W281, W1303, W1700, W1906
+KILLED mutant marking_restricts_signins_only   a marking restricts only the sign-ins made after it: a lineage it finds, opened through no designated password, keeps its power -> red: W1411, W1803
+KILLED mutant version_bump_missing             a credential act commits without bumping the account's version, so a concurrent credential act that read the account before it commits over it -> red: W292, W295, W1500, W2104, W2101, W2300
+KILLED mutant raise_outside_txn                an email reset's raise is written after its transaction, so a process that dies after the commit leaves a thief's session open -> red: W1902
+KILLED mutant marking_outside_txn              the administrator's reset writes its marking after its transaction, so a process that dies after the commit leaves the account unmarked, its factors removed -> red: W1904
+KILLED mutant link_consumption_outside_txn     an email reset consumes its link after its transaction, so a process that dies after the commit leaves the link to reset again -> red: W1903
+KILLED mutant stand_in_counts_as_designated    a stand-in proof passes a marking as the designated password's -> red: W1803
+KILLED mutant reset_keeps_tokens               the administrator's and the offline reset disable no token, the marking alone refusing them -> red: W1912, W1707
+KILLED mutant reset_floor_outside_txn          the administrator's reset writes its token floor after its transaction, so a process that dies after the commit leaves a thief's token standing on a pod that has not read mfa-records-armed, which enforces no marking -> red: W1912
+KILLED mutant offline_marking_outside_txn      the offline reset writes its marking after its transaction, so a process that dies after the commit leaves the account unmarked, its factors removed -> red: W1905
+KILLED mutant change_raise_outside_txn         an in-session password change writes its raise after its transaction, so a process that dies after the commit leaves a thief's session open -> red: W1906
+KILLED mutant enrolment_raise_outside_txn      the first enrolment writes its raise and its token floor after its transaction, so a process that dies after the commit leaves a thief's session and token standing beside the new factor -> red: W1907
+KILLED mutant bootstrap_revocation_outside_txn a writing reconcile writes its raise and its token revocation after its transaction, so a process that dies after the commit leaves a leaker's session and token standing -> red: W1908
+KILLED mutant rotation_raise_outside_txn       the forced rotation writes its raise after its transaction, so a process that dies after the commit leaves a session opened on the temporary password standing -> red: W1909
+KILLED mutant own_removal_raise_outside_txn    an own removal that leaves the account holding none writes its raise after its transaction, so a process that dies after the commit leaves every other lineage open -> red: W1910
+KILLED mutant change_spares_own_lineage        an in-session password change spares the lineage that asked for it, so a stolen copy of its bearer outlives the change -> red: W1700
+KILLED mutant enrolment_spares_own_bearer      the first enrolment re-stamps its caller's bearer instead of opening a new root, so a stolen copy of that bearer outlives it -> red: W161, W2005
+KILLED mutant own_removal_spares_own_bearer    an own removal that leaves the account holding none re-stamps its caller's bearer instead of opening a new root, so a stolen copy of that bearer outlives it -> red: W1407
+KILLED mutant signout_unstamped                a sign-out everywhere raises the generation without writing the account's standing stamp, so an act whose transaction it overlaps commits after it -> red: W1911, W2002, W2300, W2602
+KILLED mutant enrolment_trusts_request_standing the first enrolment commits on the standing its request's middleware read, an access token that expired while the request was held included -> red: W2000, W2009, W2102, W2103, W2203, W2301
+KILLED mutant factor_write_trusts_request_standing an in-session write (a factor, a batch, a link, a password) commits on the standing its request's middleware read, an access token that expired while the request was held included -> red: W2006, W2009
+KILLED mutant removal_trusts_request_standing  an own removal commits on the standing its request's middleware read, an access token that expired while the request was held included -> red: W2007, W2009
+KILLED mutant cross_account_act_ignores_actor_raise an act on another account commits on its target's version alone, so an actor's raise never conflicts with it -> red: W2002, W2401
+KILLED mutant signin_reads_generation_last     a sign-in stamps its root with the generation it reads after the gate read the factors, so an act that commits between them leaves it a session at the new generation -> red: W2003
+KILLED mutant gate_reads_lagging_secondary     a sign-in's gate reads the factors through the URI's read preference, so a lagging secondary hides an enrolment whose raise the primary's generation read already sees -> red: W2003
+KILLED mutant signout_token_pass_before_raise  a sign-out everywhere revokes the tokens before its raise and runs no pass after it, so a token minted between them survives -> red: W2004
+KILLED mutant signout_keeps_tokens             a sign-out everywhere revokes no personal access token -> red: W2004, W2600
+KILLED mutant new_root_keeps_lineage           the caller's new root keeps its old lineage's id, so a reuse revocation of the old lineage ends the new root -> red: W2005
+KILLED mutant new_root_leaves_links            the caller's new root leaves the links its old lineage wrote on that lineage, so a stolen copy of its retired refresh token removes them -> red: W2005
+KILLED mutant reset_trusts_request_standing    the administrator's reset commits on the standing its actor's request's middleware read, an access token that expired while the request was held included -> red: W2002, W2009
+KILLED mutant unlink_trusts_request_standing   an unlink commits on the standing its request's middleware read, an access token that expired while the request was held included -> red: W2009
+KILLED mutant reuse_unstamped                  a reuse revocation of a lineage writes no standing stamp, so an act that lineage made, its transaction overlapping the revocation, commits after it and opens the thief's new root -> red: W2105, W2405
+KILLED mutant act_reads_version_after_admission an act reads the account's version after its admission was judged, so a raise or an act that commits between them is missed and it commits on checks that no longer hold -> red: W2104
+KILLED mutant unlink_unversioned               an unlink that changes no protection takes neither the claim nor the account's version, so two unlinks sent at once each decide on what the other removes -> red: W2101
+KILLED mutant boot_never_fills_empty_designation a boot that finds the account marked with no password designated designates none, even the declared password it finds aligned -> red: W2100
+KILLED mutant exemption_trusts_request_standing a per-user exemption commits on the standing its request's middleware read, its actor signed out everywhere meanwhile -> red: W2200
+KILLED mutant policy_edit_trusts_request_standing a platform policy edit (a requirement removed, a maximum age lifted, a class named broken) commits on the standing its request's middleware read -> red: W2200, W2602
+KILLED mutant widening_trusts_request_standing a provider's widening (its flag turned on, its issuer family set) commits on the standing its request's middleware read -> red: W2201
+KILLED mutant provider_config_trusts_request_standing a provider's flag-off, re-point or deletion commits on the standing its request's middleware read -> red: W2201, W2302
+KILLED mutant members_act_trusts_request_standing a role change or an invitation commits on the standing its request's middleware read, its granter signed out everywhere meanwhile -> red: W2201, W2600
+KILLED mutant erasure_trusts_request_standing  an administrator's erasure commits on the standing its request's middleware read -> red: W2200, W2300, W2209
+KILLED mutant org_deletion_trusts_request_standing an org's deletion commits on the standing its request's middleware read -> red: W2200
+KILLED mutant mint_trusts_request_standing     a token's mint, regeneration or re-enabling commits on the standing its request's middleware read, its caller's lineage ended meanwhile -> red: W2202, W2203, W2301
+KILLED mutant role_grant_trusts_request_standing granting or revoking the platform role commits on the standing its actor's request's middleware read -> red: W2202, W2300, W2209
+KILLED mutant status_change_trusts_request_standing an administrator's status change commits on the standing its actor's request's middleware read -> red: W2202, W2300, W2209
+KILLED mutant address_change_trusts_request_standing an administrator's address change commits on the standing its actor's request's middleware read -> red: W2202, W2300, W2209
+KILLED mutant standing_ignores_status          an act's transaction reads its caller's lineage and generation again, not its account's status, so an erasure committed meanwhile refuses nothing -> red: W2203
+KILLED mutant disable_raises_nothing           an administrator's disable sets the status alone: no raise, no stamp, no token floor -> red: W2203, W2204
+KILLED mutant raise_refused_on_moved_version   a raise outside an act (a sign-out everywhere, an administrator's disable) commits only on the version it read, so a session that loops acts on the account starves it -> red: W2204
+KILLED mutant reset_reenables_disabled         the administrator's reset of a disabled account sets it pending_password_change, re-enabling it before the administrator does -> red: W2204
+KILLED mutant pending_marker_ignored           a slice-1 boot that finds slice P's grant-revocation-pending marker set and the declared password aligned ends nothing -> red: W2205
+KILLED mutant standing_reads_lagging_secondary CheckStanding and identityFromPAT read the account, the lineage and the token through the URI's read preference -> red: W2207
+KILLED mutant stepup_keeps_old_lineage         a step-up opens a new lineage and leaves the one it replaces standing, every copy of its bearer with it -> red: W2208, W2606
+KILLED mutant stepup_bumps_version             a step-up bumps the account's credential version (section 8's current text), so a session that steps up in a loop starves the owner's acts; W1004's enrolment conflicts -> red: W1004, W2500
+KILLED mutant mint_bumps_version               a token's mint bumps the account's credential version (section 8's current text), so a session that mints in a loop starves the owner's acts; W1004's enrolment conflicts -> red: W1004
+KILLED mutant admin_act_ignores_actor_raise    an act of the administrator on another account but the reset commits on its target's version alone, so its actor's raise never conflicts with it -> red: W2300, W2401
+KILLED mutant admin_act_ignores_target_version an act of the administrator on another account but the reset commits over an act of its target that committed since its read -> red: W2300
+KILLED mutant lineage_retirement_keeps_standing signing a session out leaves its lineage standing for an act a copy of it holds -> red: W2301, W2800
+KILLED mutant lineage_retirement_unstamped     signing a session out writes no standing stamp, so an act a copy of that lineage holds, its transaction overlapping it, commits after it -> red: W2301
+KILLED mutant gated_write_bumps_actor_version  round 31's text: the standing helper, and every act on another account, commit only on the actor's credential version its standing check read and write it back bumped, so a session that loops gated writes starves the account's acts and the administrator's acts on it -> red: W2401, W2500
+KILLED mutant helper_skips_role                the standing helper reads the actor's standing again but not the platform role its admission judged, so a held platform act commits after the actor's role was revoked -> red: W2401, W2602
+KILLED mutant retry_done_on_local_read         an act's retry answers done once the primary holds its id, a majority acknowledging it or not -> red: W2402, W2604
+KILLED mutant not_durable_shows_secret         an answer that does not know its act committed shows the one-time secret its first answer alone may show -> red: W2402
+KILLED mutant unacked_removal_unlogged         an access removal no majority acknowledged is answered done and logged nowhere, so a failover's rollback of it is made again by nobody -> red: W2403, W2603, W2801
+KILLED mutant flow_state_drops_lineage         a flow's pending state records its starter's user alone, so the callback's write reads no lineage and lands after its starter signed out everywhere -> red: W2404, W2606
+KILLED mutant act_ignores_stamp                an act on its own account commits on its credential version alone, so a raise that lands during its transaction, and moves no version, never conflicts with it -> red: W1911, W2105, W2301
+KILLED mutant role_change_unstamped            granting or revoking the platform role writes no standing stamp of its grantee, so an act of the grantee's whose transaction it overlaps commits on the authority it took -> red: W2401, W2406, W2602, W3000
+KILLED mutant repeat_reuse_bumps               a presentation of a retired refresh token whose lineage no longer stands is a reuse revocation again, writing the standing stamp each time, so a stale token presented in a loop makes every act of its account that a presentation overlaps conflict -> red: W2405, W2601
+KILLED mutant admin_act_skips_actor_role       an act of the administrator on another account reads its actor's standing again but not its platform role, so a grant or a reset held while another super-admin revokes that role commits -> red: W2401
+KILLED mutant repeat_reuse_ignores_links       a presentation of a retired refresh token whose lineage no longer stands removes nothing, the links that lineage wrote, a stolen session's links, included -> red: W2405
+KILLED mutant callback_ignores_stamp           a flow's callback reads its starter's standing again but not the standing stamp its state recorded, so a role write since the flow started leaves its write standing -> red: W2406, W2605, W3000, W3004
+KILLED mutant callback_trusts_flow             a flow's public callback writes the stored credential on its state alone, reading no standing of the lineage that started it, as handleForgeOAuthCallback does today -> red: W2404, W2606
+KILLED mutant token_standing_as_session        the standing helper reads a personal access token's standing as a session's -- its minter's lineage and the account's generation --, not its row and the floors, so a revoked token's held write lands and a standing token's write is refused once its minter signs out or its owner changes its password -> red: W2600, W3004
+KILLED mutant repeat_reuse_counts_kept_link    a presentation of a retired refresh token counts the oldest link an account without a password keeps as one it would remove, so every repeat writes the standing stamp and conflicts with every act it overlaps -> red: W2601
+KILLED mutant helper_row_write_noop            the standing helper writes its actor's row with the value it read, which changes no document and conflicts with nothing, so a raise or a role revocation that commits during its transaction leaves its write standing -> red: W2602
+KILLED mutant helper_row_write_moves_stamp     the standing helper writes its actor's row by moving the standing stamp, so its actor's own gated write refuses the callback of a flow it started -> red: W2401, W2500, W2602
+KILLED mutant status_change_unstamped          an administrator's status change other than a disable writes no standing stamp, so a flow its target started before it completes after it, its target pending a password change that mints no credential -> red: W2605, W3004
+KILLED mutant flow_state_by_reference          a flow's state follows its starter's own client through a step-up, which an implementation that records the lineage cannot do, so the model's own flow survives a step-up a recorded lineage refuses -> red: W2606
+KILLED mutant flow_follows_step_up             a flow's callback follows the lineage its state recorded to the one a step-up replaced it with, so a thief's copy's flow rides its owner's step-up that cut the copy -> red: W2606
+KILLED mutant retry_ignores_binding            a retry answers by its id alone, whatever account, actor, kind or input it presents, so an id another act drew answers done for an act never made -> red: W2604
+KILLED mutant act_id_keyed_per_account         the act history is keyed by the account and the id, so an id one account's act drew, presented for another account's act, finds no record and makes that act again -> red: W2903
+KILLED mutant admin_act_skips_target_role      an act of the administrator on another account commits on its target's credential version alone, which a role write never moves, so a grant of the platform role after its admission leaves its address change committing without the platform step-up -> red: W2700
+KILLED mutant reset_skips_target_role          the administrator's reset commits on its target's credential version alone, not its platform role and status, so a grant of the platform role after its admission leaves it committing without the platform step-up -> red: W2700, W2804
+KILLED mutant disable_skips_target_role        the administrator's disable, a raise on no version, does not read its target's platform role again in its transaction, so a grant after its admission leaves it disabling a super-admin without the platform step-up -> red: W2700
+KILLED mutant helper_skips_token_row           the standing helper writes no row of the personal access token that makes its write, so the token's revocation committing inside its transaction leaves its write standing -> red: W2600
+KILLED mutant unacked_removal_uncounted        an access removal no majority acknowledged is logged but counted by no metric, so no alert names the window a failover would open -> red: W2403
+KILLED mutant redisable_bumps                  a disable of a disabled account raises its generation and writes its standing stamp again, so a loop of them moves what a flow's callback compares and ends nothing -> red: W2800
+KILLED mutant stale_signout_bumps              a sign-out presenting a token whose lineage no longer stands revokes it again and writes the standing stamp, so a stale token presented in a loop at the public, unthrottled sign-out route makes every act of its account, and the takeback's reset and re-enabling, conflict -> red: W2800
+KILLED mutant retry_blind_to_password          a retry finding its act done answers done whatever password it presents, the digest leaving every password out, so a client that drew another password under the same key is told its password is set -> red: W2803
+KILLED mutant reset_compares_whole_stamp       the administrator's reset restarts on any write of its target's standing stamp, so its target's own raises -- a thief holding its password signing in and out -- restart it -> red: W3002
+KILLED mutant admin_act_compares_whole_stamp   an act of the administrator on another account restarts on any write of its target's standing stamp, so its target's own raises -- a thief holding its password signing in and out -- restart its address, status and role changes and its erasure -> red: W3002
+KILLED mutant role_write_moves_account_stamp   a role writer moves its grantee's account-wide standing stamp, which every flow the grantee starts compares, so an administrator's token of one team or org rewriting the grantee's role there refuses every flow it starts in every other -> red: W3000
+KILLED mutant revoke_disabled_noop             a revocation of a disabled token writes nothing, section 8's 'a revocation ... of a token already ... disabled', so a re-enabling lifts what its owner revoked and a thief holding its plaintext uses it again -> red: W3001
+KILLED mutant token_reremoval_writes           a revocation of a revoked token, or a disabling of a disabled one, writes the token's row again, an ended object written -> red: W3001
+KILLED mutant retry_requires_presented_password section 8's literal text: a record whose act wrote a password answers done only once the password the retry presents verifies, so the administrator's reset, whose temporary password the server draws and no retry presents, is never answered done -> red: W2402, W2604
+KILLED mutant arbiter_set_unwarned             the server boots on a replica set that counts an arbiter without the warning the record names -> red: W3003
+KILLED mutant token_flow_compares_raise_stamp  a flow a personal access token starts compares its owner's standing stamp, which a session signed out moves, so its owner's browser sign-out refuses the automation's flow the token outlives -> red: W3004
+mutants: 550, survived: 0

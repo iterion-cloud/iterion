@@ -1070,6 +1070,27 @@ tasks:
     cmds:
       - go run -mod=vendor ./scripts/docslinks -base {{.BASE}}
 
+  adr:191:model:
+    desc: Rerun ADR-191's frozen executable model (python3 on PATH, about three minutes) and rewrite its committed run log internal/adr191model/model.run.log; outside `task check`, whose `go test ./...` checks the record against the log
+    preconditions:
+      - sh: command -v python3
+        msg: "ADR-191's model runs on python3, which is not on PATH"
+    cmds:
+      # The log is replaced only by a complete run: a failed or interrupted run
+      # leaves the committed log as it was and its output in the .new file.
+      - python3 -I -B internal/adr191model/model.py > internal/adr191model/model.run.log.new
+      - mv internal/adr191model/model.run.log.new internal/adr191model/model.run.log
+
+  adr:191:model:check:
+    desc: Rerun ADR-191's frozen executable model (python3 on PATH, about three minutes) and fail if its output differs from the committed run log, rewriting nothing; outside `task check`
+    preconditions:
+      - sh: command -v python3
+        msg: "ADR-191's model runs on python3, which is not on PATH"
+    env:
+      ITERION_ADR191_MODEL_RUN: "1"
+    cmds:
+      - go test -count=1 -run '^TestModelRunMatchesTheCommittedLog$' -v ./internal/adr191model/
+
   brand:gen:
     desc: Regenerate every committed copy of the brand assets (favicons, app icon, docs logo, pkg/brand, studio mark) from assets/brand/
     cmds:
