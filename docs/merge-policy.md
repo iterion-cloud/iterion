@@ -84,10 +84,11 @@ pull request's head: `test` (which aggregates its legs), `vendor-check`,
   through again once the rebase rewrites the worktree; then it runs itself
   again on the variables it needs and nothing else, and checks its bytes
   are `origin/main`'s (a stale copy's check). git reads its attributes from
-  `main`'s tree (`GIT_ATTR_SOURCE`, git 2.43 or newer, which the script
-  checks), never the worktree's `.gitattributes`, which could name a merge
-  driver or a filter the operator's configuration defines; `main`'s own
-  `.gitattributes` names none (`TestMainsAttributesNameNoDriver`).
+  `main`'s tree (`GIT_ATTR_SOURCE`: git 2.43 or newer by its version, and a
+  probe that the source matters), never the worktree's `.gitattributes`,
+  which could name a merge driver or a filter the operator's configuration
+  defines; no `.gitattributes` of `main`'s tree names one
+  (`TestMainsAttributesNameNoDriver` reads them all).
   Read when it runs, it checks, in order:
   - the head, pinned by sha, and `main`;
   - the required check-runs of GitHub Actions (integration 15368), for
@@ -106,8 +107,12 @@ pull request's head: `test` (which aggregates its legs), `vendor-check`,
   judged, it is followed; open or closed, it is no merge, said with gh's
   reason; merged at another head, or unreadable, it exits 3. It refuses a
   pull request whose title or commit messages hold one of GitHub's skip
-  instructions, which the squash message would carry onto `main`, where
-  GitHub would run no push workflow. It names the red
+  instructions, judged each round before anything is rebased or pushed: the
+  squash message would carry it onto `main`, where GitHub would run no push
+  workflow. It merges with its own subject and body, made of the title and
+  commit messages it judged, so GitHub composes nothing (no
+  `Co-authored-by` trailer, whose name a commit's author picks). It names
+  the red
   advisory checks at the head (the Windows lane included), which the session
   repeats when it asks for the go. After the merge it checks the squash's
   tree against the merge-tree it predicted and follows `main`'s push run to

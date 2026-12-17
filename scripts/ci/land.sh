@@ -27,8 +27,8 @@
 #     looked through again once the rebase rewrites the worktree; then it
 #     runs itself again on the variables it needs and nothing else, and
 #     checks git's top-level is the working directory;
-#   - git's attributes read from main's tree (GIT_ATTR_SOURCE, git 2.43 or
-#     newer, which the script checks), never the worktree's .gitattributes,
+#   - git's attributes read from main's tree (GIT_ATTR_SOURCE; git 2.43 or
+#     newer by its version, and a probe that the source matters), never the worktree's .gitattributes,
 #     which could name a merge driver or a filter the operator's
 #     configuration defines. Main's own attributes are trusted to name none
 #     (internal/ciguard's TestMainsAttributesNameNoDriver holds it).
@@ -54,7 +54,8 @@
 # GATE_PENDING line becomes the gate line, written to the pull request before
 # the merge (the file keeps its template beside it, <body-file>.tmpl). It
 # refuses a pull request whose title or commit messages hold a skip
-# instruction, which the squash message would carry onto main. A
+# instruction, which the squash message would carry onto main, and merges
+# with the subject and body it judged. A
 # merge gh reports as failed is judged on the pull request's state: merged
 # at the head it judged, it is followed like any other; open or closed, it
 # is no merge, said once; merged at another head, or unreadable, exit 3.
@@ -204,7 +205,14 @@ main() {
   # GIT_ATTR_SOURCE is git 2.41's (2.43 fixed merge-tree with it); an older
   # git ignores it without a word and reads the worktree's attributes. A
   # source that does not exist must make this one fail.
-  if GIT_ATTR_SOURCE=refs/land/no-attribute-source git -C "$top" check-attr -a -- .gitattributes >/dev/null 2>&1; then
+  local gv
+  gv=$(git version) || return 2
+  if ! [[ $gv =~ ([0-9]+)\.([0-9]+) ]] || ((BASH_REMATCH[1] < 2 || (BASH_REMATCH[1] == 2 && BASH_REMATCH[2] < 43))); then
+    echo "land: $gv: land.sh needs git 2.43 or newer" >&2; return 2
+  fi
+  # And the source must matter: one that names nothing (no ref or tag can
+  # be called land..probe) makes a git that honours it fail.
+  if GIT_ATTR_SOURCE=land..probe git -C "$top" check-attr -a -- .gitattributes >/dev/null 2>&1; then
     echo "land: this git ignores GIT_ATTR_SOURCE: land.sh needs git 2.43 or newer" >&2; return 2
   fi
   gd=$(git rev-parse --path-format=absolute --git-common-dir) || return 2
@@ -226,7 +234,7 @@ main() {
   local tmpl=""
   if [ -n "$body" ]; then tmpl="$body.tmpl"; cp -- "$body" "$tmpl" || return 2; fi
 
-  local note="" round st H WANT NWANT r c ok done_n i M B shared rd T n gline adv merr rerr verdict msg log
+  local note="" round st H WANT NWANT r c ok done_n i M B shared rd T n gline adv merr rerr verdict msg log subject sbody
   local lock="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/iterion-land-${R//\//-}.lock"
   for round in 1 2 3 4 5 6 7 8 9; do
     [ "$round" -le 8 ] || { say "LAND no-merge main-kept-moving"; return 1; }
@@ -255,6 +263,15 @@ main() {
     adv=$(checkruns "$H" | jq -r --argjson want "$WANT" --argjson app "$actions" \
       '[.[]|select((.app.id==$app and (.name as $n|$want|index($n)))|not)|select(.conclusion=="failure" or .conclusion=="timed_out" or .conclusion=="action_required" or .conclusion=="startup_failure")|.name]|unique|join(" ")') || adv="(unread)"
     [ -z "$adv" ] || say "advisory red at ${H:0:9}: $adv"
+    # The squash's message is the pull request's title and its commit
+    # messages, and GitHub runs no push workflow on a commit whose message
+    # holds a skip instruction: main's witness run would never come. Judged
+    # each round, before anything is rebased or pushed.
+    msg=$(gh pr view "$pr" -R "$R" --json title --jq .title) || { say "LAND no-merge cannot-read-messages"; return 1; }
+    log=$(git -C "$top" log --format=%B "origin/main..$H") || { say "LAND no-merge cannot-read-messages"; return 1; }
+    if skips <<<"$msg"$'\n'"$log"; then
+      say "LAND no-merge skip-instruction-in-message"; return 1
+    fi
     M=$(main_sha) || { say "LAND no-merge gh-error"; return 1; }
     # The working tree is the pull request's: its .gitattributes could name
     # a merge driver or a filter the operator's config defines (a driver run
@@ -294,15 +311,12 @@ main() {
     fi
     T=$(git -C "$top" merge-tree --write-tree "$M" "$H") || { say "LAND no-merge merge-tree-conflict"; return 1; }
     T=$(head -1 <<<"$T")
-    # The squash's message is the pull request's title and its commit
-    # messages (COMMIT_MESSAGES), and GitHub runs no push workflow on a
-    # commit whose message holds a skip instruction: main's witness run
-    # would never come.
-    msg=$(gh pr view "$pr" -R "$R" --json title --jq .title) || { say "LAND no-merge cannot-read-messages"; return 1; }
-    log=$(git -C "$top" log --format=%B "$B..$H") || { say "LAND no-merge cannot-read-messages"; return 1; }
-    if skips <<<"$msg"$'\n'"$log"; then
-      say "LAND no-merge skip-instruction-in-message"; return 1
-    fi
+    # The merge sends its own subject and body, from the title and the
+    # commit messages judged this round: GitHub then composes nothing (no
+    # Co-authored-by trailer, whose name a commit's author picks, and no
+    # title edited since).
+    subject="$msg (#$pr)"
+    sbody=$(git -C "$top" log --reverse --format='* %B' "$B..$H") || { say "LAND no-merge cannot-read-messages"; return 1; }
     for ((n = 0; ; n++)); do
       [ "$(release_running)" = 0 ] && break
       [ "$n" -lt "$polls" ] || { say "LAND no-merge release-run-in-progress"; return 1; }
@@ -320,7 +334,7 @@ main() {
     if [ "$(main_sha)" = "$M" ] && [ "$(pr_state)" = "OPEN $H" ] &&
       [ "$(gate "$H" "$WANT" | jq 'map(select(.conclusion=="success"))|length')" = "$NWANT" ] &&
       [ "$(release_running)" = 0 ]; then
-      if merr=$(gh pr merge "$pr" -R "$R" --squash --match-head-commit "$H" 2>&1); then
+      if merr=$(gh pr merge "$pr" -R "$R" --squash --match-head-commit "$H" --subject "$subject" --body "$sbody" 2>&1); then
         flock -u 6
         watch_main "$H" "$M" "$T"; return
       fi
@@ -383,7 +397,7 @@ watch_main() {
       nw=$(gh api "repos/$R/actions/runs?branch=main&event=push&per_page=20" \
         --jq '[.workflow_runs[]|select(.path==".github/workflows/tests.yml")]|max_by(.id)|.head_sha')
       if [ -n "$nw" ] && [ "$nw" != "$w" ] && git --git-dir="$gd" merge-base --is-ancestor "$sq" "$nw"; then
-        say "main run of ${w:0:9} cancelled; following ${nw:0:9}"; w=$nw
+        say "main run of ${w:0:9} cancelled or skipped; following ${nw:0:9}"; w=$nw
       fi
       ;;
     "completed success "*) say "MAINRUN ${run#completed } (head ${w:0:9})"; return "$status" ;;

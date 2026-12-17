@@ -76,6 +76,7 @@ pr) [ "${3:-}" = "$(jq -r .number "$d/pr.json")" ] || { echo "GraphQL: Could not
 esac
 case "$1 $2" in
 "pr view")
+  case "$*" in *"--json title"*) [ -z "${LAND_FAKE_TITLE_FAIL:-}" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; } ;; esac
   state="$(jq -r '.state // "OPEN"' "$d/pr.json")"; merge=""
   if [ -e "$d/merged" ]; then
     [ -z "${LAND_FAKE_VIEW_FAIL_AFTER_MERGE:-}" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
@@ -92,7 +93,12 @@ case "$1 $2" in
 "pr merge")
   h=""; squash=""
   while [ $# -gt 0 ]; do
-    case "$1" in --match-head-commit) h="$2"; shift ;; --squash) squash=1 ;; esac
+    case "$1" in
+    --match-head-commit) h="$2"; shift ;;
+    --squash) squash=1 ;;
+    --subject) printf '%s' "$2" >"$d/subject"; shift ;;
+    --body) printf '%s' "$2" >"$d/body"; shift ;;
+    esac
     shift
   done
   [ -n "$squash" ] && [ -n "$h" ] || { echo "stand-in gh merges only --squash --match-head-commit" >&2; exit 64; }
@@ -244,7 +250,7 @@ func newLandWorld(t *testing.T) *landWorld {
 		"HOME="+t.TempDir(), "TMPDIR="+t.TempDir(), "XDG_RUNTIME_DIR="+t.TempDir(),
 		// The host's own values of the knobs never reach a test.
 		"LAND_EXTRA_CHECKS=", "LAND_FAKE_MAINRUN=", "LAND_FAKE_TREE=", "LAND_FAKE_MERGE=",
-		"LAND_FAKE_NEWEST=", "LAND_FAKE_RELEASE_ERROR=", "LAND_FAKE_EDIT_FAIL=", "LAND_FAKE_VIEW_FAIL_AFTER_MERGE=")
+		"LAND_FAKE_NEWEST=", "LAND_FAKE_RELEASE_ERROR=", "LAND_FAKE_EDIT_FAIL=", "LAND_FAKE_VIEW_FAIL_AFTER_MERGE=", "LAND_FAKE_TITLE_FAIL=")
 	return w
 }
 
@@ -792,7 +798,7 @@ func TestLandReportsWhatFollowsTheMerge(t *testing.T) {
 		w.wrapGH(pushOnce(`"api repos/example/repo/actions/runs?head_sha="*`, "main", "b.txt", "later"))
 		out, code := w.land([]string{"LAND_FAKE_MAINRUN=cancelled"}, "7")
 		later := strings.TrimSpace(string(mustRead(t, filepath.Join(w.gh, "pushed"))))
-		if code != 0 || !strings.Contains(out, "cancelled; following "+later[:9]) || !strings.Contains(out, "MAINRUN success") {
+		if code != 0 || !strings.Contains(out, "cancelled or skipped; following "+later[:9]) || !strings.Contains(out, "MAINRUN success") {
 			t.Errorf("land = %d:\n%s", code, out)
 		}
 	})
@@ -801,7 +807,7 @@ func TestLandReportsWhatFollowsTheMerge(t *testing.T) {
 		w.wrapGH(pushOnce(`"api repos/example/repo/actions/runs?head_sha="*`, "main", "b.txt", "later"))
 		out, code := w.land([]string{"LAND_FAKE_MAINRUN=none"}, "7")
 		later := strings.TrimSpace(string(mustRead(t, filepath.Join(w.gh, "pushed"))))
-		if code != 0 || !strings.Contains(out, "cancelled; following "+later[:9]) || !strings.Contains(out, "MAINRUN success") {
+		if code != 0 || !strings.Contains(out, "cancelled or skipped; following "+later[:9]) || !strings.Contains(out, "MAINRUN success") {
 			t.Errorf("land = %d:\n%s", code, out)
 		}
 	})
@@ -1575,10 +1581,29 @@ func TestLandReadsMainsAttributesFromItsFirstStatus(t *testing.T) {
 }
 
 // TestLandNeedsAGitThatHonoursTheAttributeSource: a git older than 2.41
-// ignores GIT_ATTR_SOURCE without a word; land.sh refuses to run on one (a
-// git that drops the variable stands in for it).
+// ignores GIT_ATTR_SOURCE without a word, and 2.43 fixed merge-tree with
+// it; land.sh refuses a git that says it is older than 2.43, and one that
+// ignores the source whatever it says (a git that drops the variable
+// stands in for it).
 //
-// Mutation seen red: the version probe dropped.
+// Mutations seen red: the version check dropped; the probe dropped.
+func TestLandNeedsGit243(t *testing.T) {
+	w := newLandWorld(t)
+	main := w.originRef("refs/heads/main")
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := t.TempDir()
+	if err := os.WriteFile(filepath.Join(old, "git"), []byte("#!/bin/sh\n[ \"$1\" = version ] && { echo 'git version 2.42.0'; exit 0; }\nexec '"+real+"' \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out, code := w.land([]string{w.pathEnv(old)}, "7")
+	if code != 2 || !strings.Contains(out, "needs git 2.43 or newer") || w.originRef("refs/heads/main") != main {
+		t.Errorf("land on git 2.42 = %d:\n%s", code, out)
+	}
+}
+
 func TestLandNeedsAGitThatHonoursTheAttributeSource(t *testing.T) {
 	w := newLandWorld(t)
 	main := w.originRef("refs/heads/main")
@@ -1601,17 +1626,25 @@ func TestLandNeedsAGitThatHonoursTheAttributeSource(t *testing.T) {
 // or diff driver an operator's configuration could define — only git's
 // built-in merges (text, binary, union).
 func TestMainsAttributesNameNoDriver(t *testing.T) {
-	raw := string(mustRead(t, "../../.gitattributes"))
+	// Every .gitattributes of the tree counts (vendored modules carry
+	// theirs), as git reads them all from the attribute source.
+	files := strings.Split(strings.TrimRight(gittest.Run(t, "../..", "ls-files", "-z", ":(glob)**/.gitattributes"), "\x00"), "\x00")
+	if len(files) == 0 || files[0] == "" {
+		t.Fatal("no tracked .gitattributes: the guard reads nothing")
+	}
 	named := regexp.MustCompile(`(?:^|\s)(merge|filter|diff)=(\S+)`)
-	for i, line := range strings.Split(raw, "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "#") {
-			continue
-		}
-		for _, m := range named.FindAllStringSubmatch(line, -1) {
-			if m[1] == "merge" && (m[2] == "text" || m[2] == "binary" || m[2] == "union") {
+	for _, f := range files {
+		raw := string(mustRead(t, filepath.Join("../..", f)))
+		for i, line := range strings.Split(raw, "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "#") {
 				continue
 			}
-			t.Errorf(".gitattributes:%d names %s=%s: land.sh would run what the operator's configuration defines for it", i+1, m[1], m[2])
+			for _, m := range named.FindAllStringSubmatch(line, -1) {
+				if m[1] == "merge" && (m[2] == "text" || m[2] == "binary" || m[2] == "union") {
+					continue
+				}
+				t.Errorf("%s:%d names %s=%s: land.sh would run what the operator's configuration defines for it", f, i+1, m[1], m[2])
+			}
 		}
 	}
 }
@@ -1623,8 +1656,15 @@ func TestMainsAttributesNameNoDriver(t *testing.T) {
 // skip-checks trailer is no merge; the words without their brackets are not
 // an instruction.
 //
-// Mutations seen red: the check dropped; the title not read; the trailer
-// form dropped; the case folding dropped.
+// The merge then sends the subject and body it judged, so GitHub composes
+// nothing (a Co-authored-by trailer would carry a name a commit's author
+// picks); and a title or commit messages it cannot read are no merge.
+//
+// Mutations seen red: the check dropped, or placed after the rebase (the
+// refused head pushed); the title not read; each bracketed form dropped; the trailer form, or its
+// optional space, dropped; the case folding dropped; merge commits left
+// out; a failed read of the title or of the messages tolerated; the
+// subject and body not sent.
 func TestLandRefusesASkipInstruction(t *testing.T) {
 	for _, tc := range []struct {
 		name, title, message string
@@ -1632,8 +1672,11 @@ func TestLandRefusesASkipInstruction(t *testing.T) {
 	}{
 		{"in the title", "feat: line one [no ci]", "", true},
 		{"in a commit message", "feat: line one", "chore: quiet\n\nnothing to run [skip ci] here", true},
+		{"the ci skip form", "feat: line one", "chore: quiet [ci skip]", true},
+		{"the skip actions form", "feat: line one", "chore: quiet [skip actions]", true},
 		{"in another case", "feat: line one", "chore: quiet [Actions Skip]", true},
 		{"as a trailer", "feat: line one", "chore: quiet\n\nskip-checks: true", true},
+		{"as a trailer without its space", "feat: line one", "chore: quiet\n\nskip-checks:true", true},
 		{"the words without brackets", "feat: line one", "docs: say what skip ci does", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1652,6 +1695,58 @@ func TestLandRefusesASkipInstruction(t *testing.T) {
 				return
 			}
 			w.merged(out, code, w.head, main)
+			// The merge sent the subject and body it judged.
+			if got := string(mustRead(t, filepath.Join(w.gh, "subject"))); got != tc.title+" (#7)" {
+				t.Errorf("subject sent = %q", got)
+			}
+			if got := string(mustRead(t, filepath.Join(w.gh, "body"))); !strings.Contains(got, "* feat: line one") || !strings.Contains(got, "* "+tc.message) {
+				t.Errorf("body sent = %q", got)
+			}
 		})
 	}
+	t.Run("in a merge commit's own message", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		gittest.Run(t, w.work, "checkout", "-q", "-b", "side", "main")
+		mustWriteFile(t, filepath.Join(w.work, "c.txt"), "c\n")
+		gittest.Run(t, w.work, "add", "c.txt")
+		gittest.Run(t, w.work, "commit", "-q", "-m", "side: c.txt")
+		gittest.Run(t, w.work, "checkout", "-q", "feat")
+		gittest.Run(t, w.work, "merge", "-q", "--no-ff", "-m", "merge side [skip ci]", "side")
+		gittest.Run(t, w.work, "push", "-q", "origin", "feat")
+		w.head = gittest.Run(t, w.work, "rev-parse", "HEAD")
+		out, code := w.land(nil, "7")
+		w.notMerged(out, code, "skip-instruction-in-message", main)
+	})
+	t.Run("before anything is rebased or pushed", func(t *testing.T) {
+		w := newLandWorld(t)
+		w.json("pr.json", map[string]any{"number": 7, "title": "feat: line one [no ci]", "baseRefName": "main", "headRefName": "feat", "isCrossRepository": false})
+		main := w.onMain(map[string]string{"a.txt": strings.Replace(landLines, "ten\n", "TEN\n", 1)})
+		out, code := w.land(nil, "7")
+		w.notMerged(out, code, "skip-instruction-in-message", main)
+		if got := w.originRef("refs/heads/feat"); got != w.head {
+			t.Errorf("the refused pull request was rebased and pushed (%s):\n%s", got, out)
+		}
+	})
+	t.Run("a title that cannot be read", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		out, code := w.land([]string{"LAND_FAKE_TITLE_FAIL=1"}, "7")
+		w.notMerged(out, code, "cannot-read-messages", main)
+	})
+	t.Run("commit messages that cannot be read", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		real, err := exec.LookPath("git")
+		if err != nil {
+			t.Fatal(err)
+		}
+		broken := t.TempDir()
+		src := "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = --format=%B ] && { echo 'fatal: a read the test breaks' >&2; exit 128; }; done\nexec '" + real + "' \"$@\"\n"
+		if err := os.WriteFile(filepath.Join(broken, "git"), []byte(src), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		out, code := w.land([]string{w.pathEnv(broken)}, "7")
+		w.notMerged(out, code, "cannot-read-messages", main)
+	})
 }
