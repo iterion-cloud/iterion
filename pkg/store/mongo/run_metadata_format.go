@@ -168,31 +168,7 @@ func decodeRunFormatObservation(ctx context.Context, raw bson.Raw, capture bool)
 	if err = bson.Unmarshal(encoded, &header); err != nil {
 		return nil, err
 	}
-	dataEntries, ok := raw.Lookup("data_headers").ArrayOK()
-	if !ok {
-		return nil, store.ErrInvalidRunDataIdentity
-	}
-	entries, err := dataEntries.Values()
-	if err != nil {
-		return nil, err
-	}
-	dataHeaders := bson.D{}
-	for _, entry := range entries {
-		document, ok := entry.DocumentOK()
-		if !ok {
-			return nil, store.ErrInvalidRunDataIdentity
-		}
-		key, ok := document.Lookup("k").StringValueOK()
-		if !ok {
-			return nil, store.ErrInvalidRunDataIdentity
-		}
-		dataHeaders = append(dataHeaders, bson.E{Key: key, Value: document.Lookup("v")})
-	}
-	dataEncoded, err := bson.Marshal(dataHeaders)
-	if err != nil {
-		return nil, err
-	}
-	dataHeader, err := store.RunDataHeaderFromBSON(ctx, dataEncoded)
+	dataHeader, err := projectedRunDataHeader(ctx, raw)
 	if err != nil {
 		return nil, err
 	}
@@ -225,6 +201,94 @@ func decodeRunFormatObservation(ctx context.Context, raw bson.Raw, capture bool)
 		return nil, store.ErrRunDataIdentityChanged
 	}
 	return &parent, nil
+}
+
+// projectedRunDataHeader is the strict data header of a record as its
+// data_headers projection (runDataHeaderProjection) shows it.
+func projectedRunDataHeader(ctx context.Context, raw bson.Raw) (store.RunDataHeader, error) {
+	dataEntries, ok := raw.Lookup("data_headers").ArrayOK()
+	if !ok {
+		return store.RunDataHeader{}, store.ErrInvalidRunDataIdentity
+	}
+	entries, err := dataEntries.Values()
+	if err != nil {
+		return store.RunDataHeader{}, err
+	}
+	dataHeaders := bson.D{}
+	for _, entry := range entries {
+		document, ok := entry.DocumentOK()
+		if !ok {
+			return store.RunDataHeader{}, store.ErrInvalidRunDataIdentity
+		}
+		key, ok := document.Lookup("k").StringValueOK()
+		if !ok {
+			return store.RunDataHeader{}, store.ErrInvalidRunDataIdentity
+		}
+		dataHeaders = append(dataHeaders, bson.E{Key: key, Value: document.Lookup("v")})
+	}
+	dataEncoded, err := bson.Marshal(dataHeaders)
+	if err != nil {
+		return store.RunDataHeader{}, err
+	}
+	return store.RunDataHeaderFromBSON(ctx, dataEncoded)
+}
+
+// decidedDeletion answers, for a writer that finishes a deletion (DeleteRun
+// and the prune, readDecidedDeletion), a record whose decode under ctx
+// (decodeRunFormatRecord) answered refusal. Only the refusal of an unbound
+// read of a protocol-1 record this build stores
+// (store.ErrRunDataBindingRequired) is judged again: a record whose deletion
+// mark LoadRun reads is a deletion its tombstone already decided. No birth
+// takes its ID until the reap (insertRunLaunchIn: guardNotDeleted, then an
+// insert-only write), and no read hands out a binding for a deleted run
+// (LoadRun answers store.ErrRunDeleted). Its writer finishes that deletion
+// under the capability fence and the identity check, without the binding
+// requirement, as the filesystem's requireRunJSONStorage does for a run whose
+// marker exists: raw is decoded again under the binding of its own header,
+// and ctx comes back bound to that header, so the deletion's later reads,
+// namespaces and transaction hold that incarnation. A record that is no
+// tombstone LoadRun reads, or that this second decode refuses, keeps
+// refusal.
+func decidedDeletion(ctx context.Context, runs *mongo.Collection, raw bson.Raw, refusal error) (context.Context, *store.Run, error) {
+	if !errors.Is(refusal, store.ErrRunDataBindingRequired) {
+		return ctx, nil, refusal
+	}
+	if _, bound := store.RunDataBindingFrom(ctx); bound {
+		return ctx, nil, refusal
+	}
+	header, err := projectedRunDataHeader(ctx, raw)
+	if err != nil {
+		return ctx, nil, refusal
+	}
+	binding, err := store.CaptureRunDataBinding(header)
+	if err != nil {
+		return ctx, nil, refusal
+	}
+	bound, err := store.WithRunDataBinding(ctx, binding)
+	if err != nil {
+		return ctx, nil, refusal
+	}
+	tombstone, _, err := decodeRunFormatRecord(bound, runs, raw, false, false)
+	if err != nil || tombstone == nil || tombstone.DeletedAt == nil {
+		return ctx, nil, refusal
+	}
+	return bound, tombstone, nil
+}
+
+// readDecidedDeletion is readRunFormatMetadata for a writer that finishes a
+// deletion: an unbound read of a protocol-1 tombstone this build stores
+// answers the tombstone and ctx bound to its header (decidedDeletion), every
+// other read what readRunFormatMetadata answers, under ctx.
+func (s *Store) readDecidedDeletion(ctx context.Context, id string) (context.Context, *store.Run, bson.Raw, error) {
+	parent, raw, err := s.readRunFormatMetadata(ctx, id)
+	if err == nil || raw == nil {
+		return ctx, parent, raw, err
+	}
+	bound, tombstone, err := decidedDeletion(ctx, s.runs, raw, err)
+	if err != nil {
+		return ctx, parent, raw, err
+	}
+	return bound, tombstone, raw, nil
 }
 
 // readRunFormatMetadata includes tombstones without decoding payload values.

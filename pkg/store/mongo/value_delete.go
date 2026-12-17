@@ -220,6 +220,11 @@ func (s *Store) pruneValueDeletionMarkers(ctx context.Context, cutoff time.Time)
 	for cur.Next(ctx) {
 		raw := cur.Current
 		r, _, err := decodeRunFormatRecord(ctx, s.runs, raw, false, false)
+		if err != nil {
+			// A protocol-1 tombstone this build stores is reaped unbound: its
+			// deletion is decided (decidedDeletion).
+			_, r, err = decidedDeletion(ctx, s.runs, raw, err)
+		}
 		if errors.Is(err, errRunRecordMarkUndecodable) {
 			// LoadRun refuses this record for its deletion mark: it is no
 			// tombstone LoadRun reads, and none is reaped.
@@ -250,7 +255,7 @@ func (s *Store) pruneValueDeletionMarkers(ctx context.Context, cutoff time.Time)
 			return reaped, err
 		}
 		if changed.DeletedCount == 0 {
-			current, _, e := s.readRunFormatMetadata(ctx, r.ID)
+			_, current, _, e := s.readDecidedDeletion(ctx, r.ID)
 			if e != nil {
 				return reaped, e
 			}
