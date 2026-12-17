@@ -302,6 +302,13 @@ type stampFailStore struct {
 	once sync.Once
 }
 
+// ObserveRunDataHeader is the wrapped store's header observation, so the
+// read door (store.ObserveRun) observes through this decorator and its
+// overrides stay in force.
+func (s *stampFailStore) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
+	return store.ObserveRunDataHeader(ctx, s.RunStore, id)
+}
+
 func (s *stampFailStore) SaveRun(ctx context.Context, r *store.Run) error {
 	fail := false
 	if r.LLMRoutePolicy != nil {

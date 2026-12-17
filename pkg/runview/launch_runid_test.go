@@ -15,19 +15,21 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
-// teamBlindAssertStore watches the FIRST LoadRun the service makes — the
-// launch's taken-id lookup, which is the first store read of a launch — and
-// counts the ones that are not team-blind. It counts rather than fails:
-// the check reads a lookup error as "id free", so a probe error would be
-// swallowed by the very code it probes, and the engine's own later loads
-// (unstamped, unfiltered, by design) must pass through untouched.
+// teamBlindAssertStore watches the FIRST run read the service makes — the
+// launch's taken-id lookup, which is the first store read of a launch: the
+// read door's header observation, then its load — and counts the ones that
+// are not team-blind. It counts rather than fails: the check reads a lookup
+// error as "id free", so a probe error would be swallowed by the very code
+// it probes, and the engine's own later loads (unstamped, unfiltered, by
+// design) must pass through untouched.
 type teamBlindAssertStore struct {
 	store.RunStore
 	seen    atomic.Bool
 	badCtxs atomic.Int64
 }
 
-func (s *teamBlindAssertStore) LoadRun(ctx context.Context, id string) (*store.Run, error) {
+// judge counts ctx when it is the first run read's and not team-blind.
+func (s *teamBlindAssertStore) judge(ctx context.Context) {
 	if s.seen.CompareAndSwap(false, true) {
 		if _, ok := store.TenantFromContext(ctx); ok {
 			s.badCtxs.Add(1)
@@ -36,6 +38,17 @@ func (s *teamBlindAssertStore) LoadRun(ctx context.Context, id string) (*store.R
 			s.badCtxs.Add(1)
 		}
 	}
+}
+
+// ObserveRunDataHeader is the read door's first access to a run: the
+// wrapped store's header observation, judged.
+func (s *teamBlindAssertStore) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
+	s.judge(ctx)
+	return store.ObserveRunDataHeader(ctx, s.RunStore, id)
+}
+
+func (s *teamBlindAssertStore) LoadRun(ctx context.Context, id string) (*store.Run, error) {
+	s.judge(ctx)
 	return s.RunStore.LoadRun(ctx, id)
 }
 

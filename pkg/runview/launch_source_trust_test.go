@@ -209,18 +209,21 @@ func TestResume_IsCompiledForTheRunsRecordedTrust(t *testing.T) {
 }
 
 // tenantProbeStore records, per store method, whether the context the service
-// handed it carried a tenant. On the Mongo store a tenant-scoped method given
-// a context without one does not fail soft — withTenantFilter PANICS — so
-// "did the identity survive" is the question, not "did the call succeed". The
-// Mongo twin of this row runs in pkg/store/mongo (TestServiceLaunch_…).
+// handed it carried a tenant, or lifted the tenant filter on purpose
+// (store.WithoutTenantFilter: the team-blind taken-id lookup). On the Mongo
+// store a tenant-scoped method given a context with neither does not fail
+// soft — withTenantFilter PANICS — so "did the identity survive" is the
+// question, not "did the call succeed". The Mongo twin of this row runs in
+// pkg/store/mongo (TestServiceLaunch_…).
 type tenantProbeStore struct {
 	store.RunStore
 	mu   sync.Mutex
-	seen map[string][]bool // method → ctx carried a tenant, per call
+	seen map[string][]bool // method → ctx carried a tenant or lifted the filter, per call
 }
 
 func (p *tenantProbeStore) note(method string, ctx context.Context) {
 	_, ok := store.TenantFromContext(ctx)
+	ok = ok || store.IsWithoutTenantFilter(ctx)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.seen == nil {
@@ -322,7 +325,7 @@ func TestSpawnRun_StoreCallsCarryTheLaunchIdentity(t *testing.T) {
 		}
 		for i, carried := range got {
 			if !carried {
-				t.Errorf("%s call %d received a context with NO tenant: on the Mongo store a tenant-scoped call there panics", method, i)
+				t.Errorf("%s call %d received a context with NO tenant and the tenant filter in force: on the Mongo store a tenant-scoped call there panics", method, i)
 			}
 		}
 	}

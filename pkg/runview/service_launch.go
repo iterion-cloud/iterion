@@ -204,7 +204,9 @@ func (s *Service) answerSubmission(parent context.Context, spec *LaunchSpec) (*L
 	spec.RunID = runID
 	// Team-blind like the taken-id lookup: the id must be judged against the
 	// run that holds it in ANY team, which a tenant-scoped read cannot see.
-	r, err := s.store.LoadRun(store.TeamBlind(context.WithoutCancel(parent)), runID)
+	// The run is read through the read door, so an Exact run is judged, not
+	// refused; the judgement writes nothing, so it takes no run write lock.
+	_, r, err := store.ObserveRunFrom(store.TeamBlind(context.WithoutCancel(parent)), s.store, runID, store.LockFreeObservation())
 	switch {
 	case errors.Is(err, store.ErrRunNotFound):
 		return nil, nil
@@ -356,13 +358,15 @@ func (s *Service) Launch(parent context.Context, spec LaunchSpec) (*LaunchResult
 		}
 		runID = generated
 	} else if spec.SubmissionKey == "" {
-		if _, err := s.store.LoadRun(store.TeamBlind(context.WithoutCancel(parent)), runID); err == nil || errors.Is(err, store.ErrRunDeleted) {
+		if _, _, err := store.ObserveRunFrom(store.TeamBlind(context.WithoutCancel(parent)), s.store, runID, store.LockFreeObservation()); err == nil || errors.Is(err, store.ErrRunDeleted) {
 			// The id names a run in ANY team: refuse it before the launch
 			// reaches anything that acts on the id — the credential pool
 			// supersedes a run id's leases, and its lease query knows no
 			// team. The lookup is team-blind on purpose: a plain detached
 			// context would keep the caller's tenant stamp, and the query
-			// would only see the caller's own team.
+			// would only see the caller's own team. It goes through the
+			// read door, so an Exact run holds its id as a legacy one does,
+			// and takes no run write lock: it writes nothing.
 			return nil, fmt.Errorf("%w: %q", ErrRunIDTaken, runID)
 		}
 	}
@@ -560,6 +564,11 @@ func (s *Service) LaunchSourceAdmission(ctx context.Context, parentRunID, delega
 // runs inherits, read off their documents once. The pool is "" when no
 // untrusted source carries one; two untrusted sources on two pools are
 // refused.
+//
+// Each source is read through the read door (store.ObserveRunFrom), so a
+// launch from an Exact run reads its facts instead of being refused before
+// its birth. The reading writes nothing to a source, so it takes no run
+// write lock (store.LockFreeObservation).
 func (s *Service) launchSourceFacts(ctx context.Context, parentRunID, delegationSourceRunID string) (GateAdmission, string, error) {
 	var out GateAdmission
 	pool := ""
@@ -570,7 +579,7 @@ func (s *Service) launchSourceFacts(ctx context.Context, parentRunID, delegation
 		if strings.TrimSpace(src.id) == "" {
 			continue
 		}
-		r, err := s.store.LoadRun(ctx, src.id)
+		_, r, err := store.ObserveRunFrom(ctx, s.store, src.id, store.LockFreeObservation())
 		if err != nil {
 			return GateAdmission{}, "", fmt.Errorf("runview: %w: the launch's %s %q: %w", store.ErrChildParentUnreadable, src.role, src.id, err)
 		}

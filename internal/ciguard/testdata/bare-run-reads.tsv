@@ -150,12 +150,9 @@ pkg/runview/service_control.go	(*Service).ResolveMergeConflictFile	LoadRun	1	P5e
 pkg/runview/service_control.go	(*Service).loadRunForMerge	LoadRun	1	P5e: an API or background reader
 pkg/runview/service_interactions.go	(*Service).AnswerInteractionExpecting	LoadRunCtx	2	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
 pkg/runview/service_interactions.go	(*Service).PendingAsyncInteractions	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/runview/service_launch.go	(*Service).Launch	LoadRun	1	P5e: an API or background reader
 pkg/runview/service_launch.go	(*Service).PreflightResume	LoadRunWithValueFormat	1	P5e: an API or background reader
 pkg/runview/service_launch.go	(*Service).Resume	LoadRunWithValueFormat	2	P5e: an API or background reader
 pkg/runview/service_launch.go	(*Service).Resume	reconcileRun	1	P5e: an API or background reader, through (*Service).reconcileRun (pkg/runview/service_lifecycle.go)
-pkg/runview/service_launch.go	(*Service).answerSubmission	LoadRun	1	P5e: an API or background reader
-pkg/runview/service_launch.go	(*Service).launchSourceFacts	LoadRun	1	P5e: an API or background reader
 pkg/runview/service_launch.go	(*Service).spawnRun	LoadRun	1	P5e: an API or background reader
 pkg/runview/service_launch.go	(*Service).spawnRun	LoadRunWithValueFormat	5	P5e: an API or background reader
 pkg/runview/service_launch.go	(*Service).stampWatchedFromOutput	LoadRun	1	P5e: an API or background reader
@@ -192,12 +189,6 @@ pkg/runview/subbot.go	ReattachSubbotChild	LoadRunWithValueFormat	1	P5e: an API o
 pkg/runview/subbot.go	SubbotParentTrust	LoadRun	1	P5e: an API or background reader
 pkg/runview/subbot_invocation.go	(*SubbotLease).PrepareInvocation	PrepareRunInvocation	1	P5e: an API or background reader, through PrepareRunInvocation (pkg/store/run_invocation.go)
 pkg/runview/subbot_invocation.go	PrepareSubbotInvocation	PrepareRunInvocation	1	P5e: an API or background reader, through PrepareRunInvocation (pkg/store/run_invocation.go)
-pkg/runview/workflow_export.go	(*Service).LoadWireWorkflowAttemptCtx	LoadWireWorkflowFromStoreCtx	1	P5e: an API or background reader, through (*Service).LoadWireWorkflowFromStoreCtx (pkg/runview/workflow_export.go)
-pkg/runview/workflow_export.go	(*Service).LoadWireWorkflowCtx	LoadWireWorkflowAttemptCtx	1	P5e: an API or background reader, through (*Service).LoadWireWorkflowAttemptCtx (pkg/runview/workflow_export.go)
-pkg/runview/workflow_export.go	(*Service).LoadWireWorkflowFromStoreCtx	buildWireWorkflow	1	P5e: an API or background reader, through buildWireWorkflow (pkg/runview/workflow_export.go)
-pkg/runview/workflow_export.go	BuildWireWorkflowAttemptFromStore	buildWireWorkflow	1	P5e: an API or background reader, through buildWireWorkflow (pkg/runview/workflow_export.go)
-pkg/runview/workflow_export.go	BuildWireWorkflowFromStore	buildWireWorkflow	1	P5e: an API or background reader, through buildWireWorkflow (pkg/runview/workflow_export.go)
-pkg/runview/workflow_export.go	buildWireWorkflow	LoadRun	1	P5e: an API or background reader
 pkg/runview/workspace_checkpoint.go	LoadWorkspaceCheckpoint	LoadRun	1	P5e: an API or background reader
 pkg/schedgate/live_runs.go	LiveAndStaleRunsForSchedule	LoadRun	1	P5e: kept: the overlap gate reads through ScheduleRunLister, whose production adapter (pkg/server/schedules_gate.go, a later P5e group) stamps the tenant on each call and observes no header; the door needs that interface widened in both packages at once
 pkg/trigger/runoutcome.go	BuildRunOutcome	LoadRun	1	P5e: kept: runview makes this read from its launch after the spawn took the run lock, and TestExpectedMutationExecutionStaysUnbound (pkg/runview, a later P5e group; action-origin W9) holds every store access of a launch after its spawn unbound: a read through the door binds, so this reader migrates in that group, with its witness
@@ -271,8 +262,6 @@ pkg/server/runs_commits.go	(*Server).handleListRunCommits	LoadRunCtx	1	P5e: an A
 pkg/server/runs_control.go	(*Server).handleCancelRun	LoadRunCtx	2	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
 pkg/server/runs_control.go	(*Server).handlePauseRun	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
 pkg/server/runs_control.go	(*Server).handleRewindRun	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/runs_detail.go	(*Server).handleGetRunWorkflow	LoadWireWorkflowAttemptCtx	1	P5e: an API or background reader, through (*Service).LoadWireWorkflowAttemptCtx (pkg/runview/workflow_export.go)
-pkg/server/runs_detail.go	(*Server).handleGetRunWorkflow	LoadWireWorkflowFromStoreCtx	1	P5e: an API or background reader, through (*Service).LoadWireWorkflowFromStoreCtx (pkg/runview/workflow_export.go)
 pkg/server/runs_detail.go	(*Server).handleListPlans	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
 pkg/server/runs_files.go	(*Server).handleGetRunFileContent	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
 pkg/server/runs_files.go	(*Server).handleGetRunFileDiff	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
