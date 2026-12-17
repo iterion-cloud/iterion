@@ -80,7 +80,10 @@ implemented: a fraction computes on binary64-exact operands to a
 binary64-exact result, returned as its decimal lexeme. `100 * 0.5` is `50`;
 `100 * 0.8`, `0.5 / 3` and `9007199254740991 + 0.5` are refused. An
 operation with a native float (a declared `float`, `run.cost_usd`) computes
-in binary64 and rounds. A decimal lexeme negates by its text, so `-0.1` is
+in binary64 and rounds, its other operand converted as IEEE 754 does:
+`vars.budget * 0.8` with `budget: float` reads as in a legacy run. `sum()`
+and a `+` chain fold left, so a refused partial sum refuses the whole, and
+element order can decide a refusal. A decimal lexeme negates by its text, so `-0.1` is
 the decimal. A refusal fails the site that meets it, with
 `EXPRESSION_FAILED` at a crossing: a compute node, an edge's `when` (never
 read as false), a loop cap, a `sized_by` reading the guard prices with.
@@ -96,8 +99,9 @@ vars (`ir.Workflow.LaunchVarEdgeFilter`, `ir.DecideOnLaunchVars`), the
 compute conformance of a `float` field (`model.ConformComputeOutput`), the
 legacy var readings beside the run (the supervisors' `Engine.ResolveVars`,
 the sandbox's file-secret vars in `startSandbox`, the credential
-admission's `credentialRouteView`), queue and HTTP ingress (P11a, P12), and
-the CLI's `--answers-file` read through `encoding/json`.
+admission's `credentialRouteView`), the dry run's passes (`pkg/dryrun`),
+the queue's v36 emission and HTTP ingress (P11b, P12), and the CLI's
+`--answers-file` read through `encoding/json`.
 
 Witnesses: `TestExactRunKeepsEveryNumberExact` and
 `TestExactRunFailsOnAWhenItCannotComputeExactly` (tagged, real Exact runs

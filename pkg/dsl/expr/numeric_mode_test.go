@@ -169,9 +169,26 @@ func TestExactNumericNativeFloatArithmetic(t *testing.T) {
 			}
 		})
 	}
-	for _, src := range []string{"input.frac * 0.8", "input.three * 0.8", "input.frac + 0.1"} {
+	// A native float chose binary64: the operand beside it enters binary64 as
+	// IEEE 754 converts it, a decimal binary64 does not hold or an integer past
+	// 2^53 included, and the result is the legacy reading's.
+	for _, src := range []string{"input.frac * 0.8", "input.three * 0.8", "input.frac + 0.1", "0.1 * input.rate", "input.frac + 9007199254740993"} {
+		t.Run("native:"+src, func(t *testing.T) {
+			legacy, legacyErr := MustParse(src).Eval(numericContext(LegacyNumeric, values()))
+			got, err := MustParse(src).Eval(numericContext(ExactNumeric, values()))
+			if _, isFloat := got.(float64); err != nil || legacyErr != nil || !isFloat || !reflect.DeepEqual(got, legacy) {
+				t.Fatalf("exact %T(%v), %v; want the legacy reading %T(%v), %v", got, got, err, legacy, legacy, legacyErr)
+			}
+		})
+	}
+	// Without a native float, nothing chose binary64: an operand it does not
+	// hold is refused.
+	for _, src := range []string{"0.1 * 3", "9007199254740993 + 0.5", "input.n * 0.1", "input.big + 1", "-input.big"} {
 		t.Run("inexact:"+src, func(t *testing.T) {
-			if got, err := MustParse(src).Eval(numericContext(ExactNumeric, values())); !errors.Is(err, ErrInexactArithmetic) {
+			v := values()
+			v["n"] = json.Number("3")
+			v["big"] = uint64(math.MaxUint64)
+			if got, err := MustParse(src).Eval(numericContext(ExactNumeric, v)); !errors.Is(err, ErrInexactArithmetic) {
 				t.Fatalf("got %T(%v), %v; want ErrInexactArithmetic", got, got, err)
 			}
 		})
