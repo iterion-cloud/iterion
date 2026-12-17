@@ -101,8 +101,9 @@ die() {
 #   - it is the release flow's commit of that version: one parent, the
 #     subject `chore: release vX.Y.Z` (scripts/ci/releaseflow writes and
 #     checks it), and package.json at X.Y.Z.
-# Carried by main means landed under main's ruleset, a pull request with its
-# required checks (ADR-189), not approved by a person.
+# Carried by main means written to main as its ruleset allows (a
+# squash-merged pull request with its required checks, or the release app's
+# bypass; ADR-189), not approved by a person.
 #
 # release_tag_on_its_line API REPO TAG COMMIT: API is the caller's function
 # `API PATH JQ` (gh api PATH --hostname github.com --jq JQ, in the caller's

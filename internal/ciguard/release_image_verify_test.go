@@ -577,6 +577,14 @@ func TestTheReleaseImageVerifyScriptTakesATagOnlyOnItsReleaseLine(t *testing.T) 
 				if r.code != 0 || len(r.cosign) != 1 {
 					t.Fatalf("want the image verified, got exit %d, cosign %q\nstderr:\n%s", r.code, r.cosign, r.stderr)
 				}
+				// The rule reads the commit the tag peels to, not another:
+				// the fake answers any commit alike, so the calls are read.
+				commit := env["GH_COMMIT"]
+				for _, read := range []string{"compare/refs/heads/main..." + commit + " ", "/commits/" + commit + " ", "package.json?ref=" + commit + " "} {
+					if !strings.Contains(r.gh, read) {
+						t.Errorf("gh never read %q: the rule judged another commit than the tag's\n%s", read, r.gh)
+					}
+				}
 				return
 			}
 			if r.code != 1 || r.stdout != "" || !strings.Contains(r.stderr, tc.refused) || !strings.Contains(r.stderr, "is not a release of iterion-cloud/iterion") {

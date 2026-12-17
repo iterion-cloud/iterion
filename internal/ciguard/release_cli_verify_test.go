@@ -1115,6 +1115,11 @@ func TestVerifyReleaseCLITakesATagOnlyOnItsReleaseLine(t *testing.T) {
 			s.commitAnswer(t, releaseCLITestCommit, 1, release)
 			s.packageVersion(t, releaseCLITestCommit, "7.57.2")
 		}, "which no release line carries (lines: main)"},
+		{"a listed line that cannot be read", "release/v7", func(t *testing.T, s cliVerifyStandIns) {
+			s.lineAnswer(t, "main", releaseCLITestCommit, "diverged")
+			s.commitAnswer(t, releaseCLITestCommit, 1, release)
+			s.packageVersion(t, releaseCLITestCommit, "7.57.2")
+		}, "which no release line carries (lines: main release/v7)"},
 		{"on no line", "", func(t *testing.T, s cliVerifyStandIns) {
 			s.lineAnswer(t, "main", releaseCLITestCommit, "ahead")
 			s.commitAnswer(t, releaseCLITestCommit, 1, release)
