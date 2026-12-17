@@ -616,8 +616,7 @@ above are published, not yet proven — and the next audit reads it as such.
 
 | Date | Target | Backup restored (Mongo dump + blob copy, timestamps; the copy before it, which opens the residue's window) | Duration | Anomalies |
 |---|---|---|---|---|
-
-No drill has run against this chart's copy yet.
+| 2026-12-17 | iterion.cloud production cluster, a throwaway namespace (egress denied outside it, destroyed afterwards) | the daily Mongo dump of 2026-12-15 (start 02:30:11Z, end 02:39:16Z, checksum verified) + the off-cluster copy of the same night (2026-12-15T02:45:58Z); the copy before it: 2026-12-14T02:45:25Z | step 1 → step 7: 1 h 02 min 31 s | handed to the operator |
 
 ---
 
