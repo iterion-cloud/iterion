@@ -564,7 +564,7 @@ func TestTheReleaseImageVerifyScriptTakesATagOnlyOnItsReleaseLine(t *testing.T) 
 		{"on a branch merely named like a line", "", map[string]string{"GH_MAIN": "diverged", "GH_LINE": "behind"}, "which no release line carries (lines: main)"},
 		{"on no line", "", map[string]string{"GH_MAIN": "ahead"}, "which no release line carries"},
 		{"a commit of main that is not the release commit", "", map[string]string{"GH_SUBJECT": "feat: after the release"}, "is not the release commit of v9.9.9"},
-		{"a release-shaped commit a merged pull request brought", "", map[string]string{"GH_PULLS": `[{"number":1,"merged_at":"2026-12-16T21:30:00Z"}]`}, "which a merged pull request brought (1)"},
+		{"a release-shaped commit a merged pull request brought", "", map[string]string{"GH_PULLS": `[{"number":2,"merged_at":null},{"number":1,"merged_at":"2026-12-16T21:30:00Z"}]`}, "which a merged pull request brought (1)"},
 		{"an older tree of main", "", map[string]string{"GH_VERSION": "9.0.0"}, "carries version '9.0.0', not 9.9.9"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

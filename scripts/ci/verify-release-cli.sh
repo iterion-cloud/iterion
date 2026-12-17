@@ -104,11 +104,13 @@ die() {
 #   - no merged pull request brought it: the flow writes its commit through
 #     the release app's bypass, never a pull request. Carried by main means
 #     written as main's ruleset allows — a squash-merged pull request with
-#     its required checks, or that bypass (ADR-189) — not approved by a
-#     person, so a release-shaped pull request a writer merges themself
-#     would otherwise pass. An open pull request whose branch holds the
-#     commit (the API lists those for a commit off the default branch)
-#     brought nothing.
+#     its required checks, an admin's merge of one before them
+#     (docs/merge-policy.md), or the release app's bypass (ADR-189) — not
+#     approved by a person, so a release-shaped pull request a writer
+#     merges themself would otherwise pass. An open pull request whose
+#     branch holds the commit (the API lists those for a commit off the
+#     default branch, in no documented order) brought nothing; a full page
+#     of one hundred refuses, since a merged one could sit past it.
 #
 # release_tag_on_its_line API REPO TAG COMMIT: API is the caller's function
 # `API PATH JQ` (gh api PATH --hostname github.com --jq JQ, in the caller's
@@ -155,7 +157,7 @@ release_tag_on_its_line() {
 		echo "release-tag-on-line: ${tag} names ${commit} on ${carrier}, which is not the release commit of ${tag} (parents and subject: '${shape}')" >&2
 		return 1
 	fi
-	if ! merged=$("$api" "/repos/${repo}/commits/${commit}/pulls?per_page=100" '[.[] | select(.merged_at != null)] | length'); then
+	if ! merged=$("$api" "/repos/${repo}/commits/${commit}/pulls?per_page=100" 'if length >= 100 then error("a full page of pull requests: more than one read lists") else [.[] | select(.merged_at != null)] | length end'); then
 		echo "release-tag-on-line: cannot read the pull requests of ${commit}" >&2
 		return 1
 	fi

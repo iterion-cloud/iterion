@@ -1164,6 +1164,24 @@ func TestVerifyReleaseCLITakesATagOnlyOnItsReleaseLine(t *testing.T) {
 			s.pullsAnswer(t, releaseCLITestCommit, openPull)
 			s.packageVersion(t, releaseCLITestCommit, "7.57.2")
 		}, ""},
+		{"an open and a merged pull request", "", func(t *testing.T, s cliVerifyStandIns) {
+			s.lineAnswer(t, "main", releaseCLITestCommit, "behind")
+			s.commitAnswer(t, releaseCLITestCommit, 1, release)
+			s.pullsAnswer(t, releaseCLITestCommit, "["+strings.Trim(openPull, "[]")+","+strings.Trim(mergedPull, "[]")+"]")
+			s.packageVersion(t, releaseCLITestCommit, "7.57.2")
+		}, "which a merged pull request brought (1)"},
+		{"a merged and an open pull request", "", func(t *testing.T, s cliVerifyStandIns) {
+			s.lineAnswer(t, "main", releaseCLITestCommit, "behind")
+			s.commitAnswer(t, releaseCLITestCommit, 1, release)
+			s.pullsAnswer(t, releaseCLITestCommit, "["+strings.Trim(mergedPull, "[]")+","+strings.Trim(openPull, "[]")+"]")
+			s.packageVersion(t, releaseCLITestCommit, "7.57.2")
+		}, "which a merged pull request brought (1)"},
+		{"a full page of open pull requests", "", func(t *testing.T, s cliVerifyStandIns) {
+			s.lineAnswer(t, "main", releaseCLITestCommit, "behind")
+			s.commitAnswer(t, releaseCLITestCommit, 1, release)
+			s.pullsAnswer(t, releaseCLITestCommit, "["+strings.Repeat(strings.Trim(openPull, "[]")+",", 99)+strings.Trim(openPull, "[]")+"]")
+			s.packageVersion(t, releaseCLITestCommit, "7.57.2")
+		}, "cannot read the pull requests of " + releaseCLITestCommit},
 		{"pull requests unreadable", "", func(t *testing.T, s cliVerifyStandIns) {
 			s.lineAnswer(t, "main", releaseCLITestCommit, "behind")
 			s.commitAnswer(t, releaseCLITestCommit, 1, release)
