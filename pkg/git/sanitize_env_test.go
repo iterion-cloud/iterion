@@ -22,6 +22,7 @@ func TestSanitizeEnv(t *testing.T) {
 		"GIT_ALTERNATE_OBJECT_DIRECTORIES=/tmp/alt",
 		"GIT_COMMON_DIR=/elsewhere/.git",
 		"GIT_NAMESPACE=refs/ns",
+		"GIT_REPLACE_REF_BASE=refs/elsewhere/",
 		// Kept: the sandbox sets these on purpose.
 		"GIT_AUTHOR_NAME=bot",
 		"GIT_AUTHOR_EMAIL=bot@example.com",
@@ -37,7 +38,7 @@ func TestSanitizeEnv(t *testing.T) {
 	got := strings.Join(SanitizeEnv(in), "\n")
 
 	for _, dropped := range []string{"GIT_DIR=", "GIT_WORK_TREE=", "GIT_INDEX_FILE=", "GIT_OBJECT_DIRECTORY=",
-		"GIT_ALTERNATE_OBJECT_DIRECTORIES=", "GIT_COMMON_DIR=", "GIT_NAMESPACE="} {
+		"GIT_ALTERNATE_OBJECT_DIRECTORIES=", "GIT_COMMON_DIR=", "GIT_NAMESPACE=", "GIT_REPLACE_REF_BASE="} {
 		if strings.Contains(got, dropped) {
 			t.Errorf("%s survived — a git call can still be redirected away from the directory it names", dropped)
 		}

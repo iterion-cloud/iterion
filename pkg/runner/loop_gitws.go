@@ -844,6 +844,9 @@ func newGitCmd(ctx context.Context, dir, authTok, remoteURL string, extraEnv []s
 //     transport, and the transport of an operator's env-carried rewrite of
 //     it, and no other (an operator's own GIT_ALLOW_PROTOCOL can only narrow
 //     the list);
+//   - GIT_NO_REPLACE_OBJECTS is set, so no replace ref the run wrote makes
+//     git answer an object id with another object's bytes — whether or not
+//     the command also carries gitlib.NoRunHooks;
 //   - credential.helper is reset, so no helper a configuration names runs.
 //
 // The entries are numbered after those env carries, and the token header
@@ -878,6 +881,7 @@ func clonePins(env []string, dir, remoteURL string) ([]string, error) {
 		}
 		env = append(env, "GIT_ALLOW_PROTOCOL="+allowed)
 	}
+	env = append(env, "GIT_NO_REPLACE_OBJECTS=1")
 	return gitlib.AppendConfigEnv(env, "credential.helper", "")
 }
 

@@ -36,6 +36,8 @@ func (r *Run) extractExport(stream io.Reader, hostDst string) (map[string]bool, 
 	root = filepath.Clean(root)
 	extracted := map[string]bool{}
 	dirTimes := map[string]time.Time{}
+	var kept keptGitMembers
+	defer func() { kept.report(r.driver.logger) }()
 	tr := tar.NewReader(stream)
 	for {
 		hdr, err := tr.Next()
@@ -50,6 +52,9 @@ func (r *Run) extractExport(stream io.Reader, hostDst string) (map[string]bool, 
 			return nil, err
 		}
 		if skip || rel == "." {
+			if skip && gitPrivatePath(rel) {
+				kept.add(rel)
+			}
 			continue
 		}
 		if gitPrivatePath(rel) && hdr.Typeflag != tar.TypeDir && (hdr.Typeflag != tar.TypeReg || rel == ".git") {
@@ -57,6 +62,13 @@ func (r *Run) extractExport(stream io.Reader, hostDst string) (map[string]bool, 
 			// files and directories: a link there, or a `.git` that is not a
 			// directory, would point the host clone's git somewhere else.
 			r.driver.logger.Warn("sandbox: export skipped %s: under .git the host takes back plain files and directories only, and the pod's archive carries it as type %q", rel, string(hdr.Typeflag))
+			continue
+		}
+		if gitPrivatePath(rel) && typeClashes(abs, hdr.Typeflag) {
+			// Under .git one member never costs the clone: the export runs
+			// after the host's loose refs were cleared, and failing it here
+			// would leave the clone with no refs at all.
+			r.driver.logger.Warn("sandbox: export skipped %s: the pod's archive carries it as type %q where the host clone holds the other kind", rel, string(hdr.Typeflag))
 			continue
 		}
 		switch hdr.Typeflag {
@@ -134,6 +146,54 @@ func (r *Run) exportTarget(root, name string) (rel, abs string, skip bool, err e
 		return landing, abs, true, nil
 	}
 	return landing, abs, false, nil
+}
+
+// typeClashes reports whether a directory member lands on an existing
+// non-directory, or a regular member on an existing directory.
+func typeClashes(abs string, typ byte) bool {
+	info, err := os.Lstat(abs)
+	if err != nil {
+		return false
+	}
+	switch typ {
+	case tar.TypeDir:
+		return !info.IsDir()
+	case tar.TypeReg:
+		return info.IsDir()
+	}
+	return false
+}
+
+// keptGitMembers collects the `.git` members of one export the host did not
+// take back, to name them in one line: a run whose clone then misbehaves on
+// the host is diagnosed from that line, and a routine export (an index lock,
+// the info directory) costs one line, not one per file.
+type keptGitMembers struct {
+	names []string
+	total int
+}
+
+// maxKeptGitNames bounds the names one export's line lists.
+const maxKeptGitNames = 16
+
+// add records rel, a landing path under `.git`.
+func (k *keptGitMembers) add(rel string) {
+	k.total++
+	if len(k.names) < maxKeptGitNames {
+		k.names = append(k.names, strings.TrimPrefix(strings.TrimPrefix(rel, ".git"), "/"))
+	}
+}
+
+// report logs the collected members, if any, in one line.
+func (k *keptGitMembers) report(logger interface{ Warn(string, ...any) }) {
+	if k.total == 0 {
+		return
+	}
+	more := ""
+	if k.total > len(k.names) {
+		more = fmt.Sprintf(" and %d more", k.total-len(k.names))
+	}
+	logger.Warn("sandbox: export kept %d member(s) under .git in the pod, which the host clone does not take back: %s%s", k.total, strings.Join(k.names, ", "), more)
 }
 
 // gitPrivatePath reports whether rel, a workspace-relative landing path, is

@@ -1468,20 +1468,39 @@ func exportExcluded(rel string) bool {
 }
 
 // exportGitTopFiles are the files directly under `.git` the export carries
-// back: the heads git writes (HEAD and those of an operation the run left in
-// progress), the messages that go with them, the index, the packed refs and
-// the shallow list.
+// back: HEAD, the index, the packed refs and the description. The index's
+// shared part, when the run split it, comes too (sharedIndexFile). What a
+// run left of an operation in progress (ORIG_HEAD, FETCH_HEAD, MERGE_HEAD,
+// CHERRY_PICK_HEAD, REVERT_HEAD, AUTO_MERGE and their messages) stays in the
+// pod: a later commit on the host clone would take a parent the run chose.
+// So does a shallow list: the host clone is complete, and a shallow one
+// cannot be pushed to the forge.
 var exportGitTopFiles = map[string]bool{
-	"HEAD": true, "ORIG_HEAD": true, "FETCH_HEAD": true, "MERGE_HEAD": true,
-	"CHERRY_PICK_HEAD": true, "REVERT_HEAD": true, "AUTO_MERGE": true,
-	"MERGE_MSG": true, "MERGE_MODE": true, "SQUASH_MSG": true, "COMMIT_EDITMSG": true,
-	"index": true, "packed-refs": true, "shallow": true, "description": true,
+	"HEAD": true, "index": true, "packed-refs": true, "description": true,
+}
+
+// sharedIndexFile reports whether name is the shared part of a split index,
+// `sharedindex.<object id>`: git loads it from the name the index records,
+// whatever the configuration says, so an index without it is unreadable.
+func sharedIndexFile(name string) bool {
+	id, ok := strings.CutPrefix(name, "sharedindex.")
+	if !ok || (len(id) != 40 && len(id) != 64) {
+		return false
+	}
+	for _, c := range id {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // exportGitObjectInfo are the members of `.git/objects/info` the export
-// carries back. Every other one — alternates and http-alternates included —
-// would make the host read objects from a place the run chose.
-var exportGitObjectInfo = map[string]bool{"packs": true, "commit-graph": true}
+// carries back. Every other one stays in the pod: alternates and
+// http-alternates would make the host read objects from a place the run
+// chose, and a commit-graph records parents and trees git believes without
+// reading the commits.
+var exportGitObjectInfo = map[string]bool{"packs": true}
 
 // exportGitAllowed reports whether rel, a path under `.git` (slash-separated,
 // "" for `.git` itself), is repository data the host reads back from the
@@ -1495,7 +1514,7 @@ func exportGitAllowed(rel string) bool {
 	}
 	first, rest, nested := strings.Cut(rel, "/")
 	if !nested {
-		return exportGitTopFiles[first] || first == "refs" || first == "logs" || first == "objects" || first == "lfs"
+		return exportGitTopFiles[first] || sharedIndexFile(first) || first == "refs" || first == "logs" || first == "objects" || first == "lfs"
 	}
 	switch first {
 	case "refs", "logs":
@@ -1509,7 +1528,7 @@ func exportGitAllowed(rel string) bool {
 			return true // the objects/info directory itself
 		}
 		top, _, _ := strings.Cut(leaf, "/")
-		return exportGitObjectInfo[top] || top == "commit-graphs"
+		return exportGitObjectInfo[top]
 	case "lfs":
 		return rest == "objects" || strings.HasPrefix(rest, "objects/")
 	}

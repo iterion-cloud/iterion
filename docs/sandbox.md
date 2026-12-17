@@ -3012,17 +3012,25 @@ Architecture:
   and before worktree finalization / the runner's git-metadata capture
   read the host workspace — so in-pod commits survive the pod and feed
   the Commits/Files panels. Under `.git` the export takes back the
-  repository data only, as plain files and directories: the heads, the
-  index, refs, packed refs, reflogs, objects (without
-  `objects/info/alternates`) and the LFS object store. The host's
-  `.git/config`, its hooks, `.git/commondir`, `info/`, `worktrees/`,
-  `modules/` and any pod-side `.git/iterion-credentials` stay the host
-  clone's own (host-authoritative). The runner's git commands on the clone
-  read the clone's own `.git` (`GIT_COMMON_DIR`), reach only the transport
-  of the run's validated remote and of an operator's env-carried
-  rewrite of it (`GIT_ALLOW_PROTOCOL`), and run no
-  credential helper. An export failure is loud: warn log + a
-  `sandbox_workspace_export_failed` run event.
+  repository data only, as plain files and directories: `HEAD`, the index
+  (with its shared part when the run split it), refs, packed refs,
+  reflogs, objects (without `objects/info/alternates` or a commit graph)
+  and the LFS object store. The host's `.git/config`, its hooks,
+  `.git/commondir`, `info/`, `worktrees/`, `modules/`, a shallow list,
+  what the run left of an operation in progress (`MERGE_HEAD`,
+  `ORIG_HEAD` and the like) and any pod-side `.git/iterion-credentials`
+  stay the host clone's own (host-authoritative); one warning per export
+  names the `.git` members left in the pod. A member whose type clashes
+  with what the host clone holds under `.git` is skipped with a warning.
+  The runner's git commands on the clone read the clone's own `.git`
+  (`GIT_COMMON_DIR`), reach only the transport of the run's validated
+  remote and of an operator's env-carried rewrite of it
+  (`GIT_ALLOW_PROTOCOL`), run no credential helper and apply no replace
+  ref (`GIT_NO_REPLACE_OBJECTS`); the git commands iterion runs under
+  `gitlib.NoRunHooks` read an object id as that object
+  (`core.useReplaceRefs=false`). An export
+  failure is loud: warn log + a `sandbox_workspace_export_failed` run
+  event.
 - **In-pod Claude forfait (blocker 3).** A run whose sealed bundle
   carries a materialised Claude Code OAuth `.credentials.json` ships it
   into the pod on the ADR-070 file-secret channel
