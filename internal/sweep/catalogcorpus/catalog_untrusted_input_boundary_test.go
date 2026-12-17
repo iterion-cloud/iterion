@@ -220,7 +220,7 @@ func TestCatalogUntrustedInputBoundaryOnActingPrompts(t *testing.T) {
 // It carries the same FLOOR argument as the walk, one level down: `members`
 // counts the prompts the class actually reached, and a predicate that stopped
 // classifying would report the same green as one that classifies them all —
-// the failure a guard cannot report about itself. 130 is under the 154 of
+// the failure a guard cannot report about itself. 130 is under the 149 of
 // today, so a bundle may be retired without touching this line.
 func TestEveryActingPromptSaysWhatMakesItOne(t *testing.T) {
 	var offenders []string
@@ -255,7 +255,7 @@ func TestEveryActingPromptSaysWhatMakesItOne(t *testing.T) {
 // that matters most: a prompt that LEAVES the class. The walk reports a member
 // whose system prompt lacks the paragraph; a rule that stops classifying a
 // route reports nothing at all, and the floor one level down is a COUNT — 130
-// against the 154 of today — so 24 prompts may fall out in silence.
+// against the 149 of today — so 19 prompts may fall out in silence.
 //
 // Measured: dropping the claude_code arm of the engine's rule
 // (pkg/runtime.declarationIsNoBound) leaves both walks above green while
