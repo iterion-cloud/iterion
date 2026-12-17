@@ -115,6 +115,11 @@ type OutputCorrectionHandle struct {
 	finalized         bool
 	sessionCosts      map[correctionSession]float64
 	usageCollector    *ExecutionUsageCollector
+	// values is the value contract the failed execution read its answer
+	// under (ADR-181 P9b), frozen with the handle: every round reads its
+	// candidate under it (runSchemaCorrectionRound), whatever context the
+	// owning caller hands the round.
+	values delegate.ValueContract
 }
 type correctionSession struct{ backend, id, fingerprint string }
 
@@ -174,7 +179,7 @@ func (e *ClawExecutor) newCorrectionHandle(ctx context.Context, node ir.Node, f 
 	if err != nil {
 		return nil, err
 	}
-	h := &OutputCorrectionHandle{usageCollector: executionUsageCollector(ctx), executor: e, node: node, fields: f, ownership: ownership, task: frozenTask, backend: backend, backendName: backendName, raw: copyCorrectionResult(result), aggregate: copyCorrectionResult(result), schema: copyCorrectionSchema(schema), registry: copyCorrectionSchemas(e.schemas), route: route, deadline: deadline, timeout: timeout, parseFallback: result.ParseFallback, lifetime: lifetime, sessionCosts: map[correctionSession]float64{}}
+	h := &OutputCorrectionHandle{usageCollector: executionUsageCollector(ctx), executor: e, node: node, fields: f, ownership: ownership, task: frozenTask, backend: backend, backendName: backendName, raw: copyCorrectionResult(result), aggregate: copyCorrectionResult(result), schema: copyCorrectionSchema(schema), registry: copyCorrectionSchemas(e.schemas), route: route, deadline: deadline, timeout: timeout, parseFallback: result.ParseFallback, lifetime: lifetime, sessionCosts: map[correctionSession]float64{}, values: delegate.ValueContractFrom(ctx)}
 	if node != nil {
 		h.finalSessionKey = nodeSessionKey(node)
 		llm, ok := node.(ir.LLMNode)

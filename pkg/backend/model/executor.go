@@ -1918,11 +1918,10 @@ func (e *ClawExecutor) Execute(ctx context.Context, node ir.Node, input map[stri
 	// backend or a sandbox — a tool node's stdout, claw's answer, the
 	// sandboxed runner's result and relays, the script host's frames —
 	// decodes under it.
-	values, err := nodeValueContract(ctx)
+	ctx, err := withNodeValueContract(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("model: node %q: %w", node.NodeID(), err)
 	}
-	ctx = delegate.WithValueContract(ctx, values)
 	ctx = WithOutputCorrectionPolicy(ctx, outputCorrectionPolicy(ctx))
 	// Host runs (no sandbox) materialise `as: file` workflow secrets to a
 	// tempdir on the first call so {{secrets.X.path}} resolves to a real

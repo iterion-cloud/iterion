@@ -44,15 +44,23 @@ import (
 // exact arm this guard cannot see into — the witnesses of
 // pkg/backend/model/exact_transport_test.go hold those.
 //
+// A decode inside a dependency is out of the guard's reach: the MCP client
+// (go-sdk) decodes a tool's structuredContent into binary64 numbers before
+// pkg/backend/mcp reads it, so its reader refuses it in an Exact run
+// (exactStructuredRefusal), held by pkg/backend/mcp/exact_values_test.go.
+//
 // The census is debt with an owner, not a licence (valuePathDecodeTags): a
 // new value-path decode goes through the run's value contract, not onto the
 // census.
 
 // valuePathPackages are the packages a run's values cross a backend or a
-// sandbox in.
+// sandbox in: the tools a node calls (the registry and the MCP client) among
+// them, since a tool node's output is its tool's text.
 var valuePathPackages = []string{
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate",
+	"github.com/iterion-cloud/iterion/pkg/backend/mcp",
 	"github.com/iterion-cloud/iterion/pkg/backend/model",
+	"github.com/iterion-cloud/iterion/pkg/backend/tool",
 	"github.com/iterion-cloud/iterion/pkg/scripthost",
 }
 

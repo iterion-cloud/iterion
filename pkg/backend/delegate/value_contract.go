@@ -21,10 +21,12 @@ import (
 // legacy contract (format 1) is the reading a run has always had. The zero
 // value is legacy.
 //
-// It is derived once per node execution (RunValueContract, at the model
-// executor's entry), carried on the context inside a process
-// (WithValueContract) and on the task across the backend boundary
-// (Task.Values) and the sandbox wire (the exact task frame, IOTask).
+// It is derived at each model executor entry the runtime calls — a node's
+// execution, a review gate's companion, an interaction model's answers
+// (RunValueContract) — frozen with an output-correction handle for its
+// rounds, carried on the context inside a process (WithValueContract) and on
+// the task across the backend boundary (Task.Values) and the sandbox wire
+// (the exact task frame, IOTask).
 type ValueContract struct{ exact bool }
 
 // ExactValueContract is the contract of an Exact run.
@@ -57,8 +59,8 @@ func RunValueContract(ctx context.Context, runID string) (ValueContract, error) 
 type valueContractKey struct{}
 
 // WithValueContract returns ctx carrying c: every read below it in this
-// process — the claw generation, the tool node's stdout, the script host's
-// frames — decodes under c.
+// process — the claw generation, the tool node's stdout, an MCP call's
+// arguments and result, the script host's frames — decodes under c.
 func WithValueContract(ctx context.Context, c ValueContract) context.Context {
 	return context.WithValue(ctx, valueContractKey{}, c)
 }

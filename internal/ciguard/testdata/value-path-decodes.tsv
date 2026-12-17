@@ -15,6 +15,7 @@ pkg/backend/delegate/opencode.go	parseOpenCodeOutput	1	frozen: opencode's answer
 pkg/backend/delegate/parse.go	structuredObject	3	frozen: parseSDKOutput's structured answer, read for claude_code, codex, pi and the CLI agents only, every one refused for an Exact run's task before it runs
 pkg/backend/delegate/value_contract.go	ValueContract.DecodeObject	1	legacy: the legacy arm of the contract's object reading, json.Unmarshal as a legacy run has always read
 pkg/backend/delegate/value_contract.go	ValueContract.DecodeValue	1	legacy: the legacy arm of the contract's value reading, json.Unmarshal as a legacy run has always read
+pkg/backend/mcp/manager.go	decodeCallArguments	1	legacy: the legacy arm of an MCP call's arguments, json.Unmarshal as a legacy run has always read; the exact arm reads through delegate.ValueContract.DecodeObject
 pkg/backend/model/claw_backend.go	(*ClawBackend).multiplexerHandler	1	decision: a forwarded call's arguments, read for the permission gate while the call runs on the raw bytes
 pkg/backend/model/claw_backend.go	applyAsyncAskExecs	1	tool: ask_user_async's own question and options
 pkg/backend/model/claw_sandbox_approval.go	(*ClawBackend).servePermissionAsk	1	decision: a permission ask's captured arguments, read for the gate while the approval binds the raw bytes
@@ -29,3 +30,6 @@ pkg/backend/model/sandbox_relay.go	relayEnvelope	1	lexeme: the relayed payload's
 pkg/backend/model/schema_shape.go	explicitSchemaShapeError	1	config: a node's declared output schema
 pkg/backend/model/structured_recovery.go	endingShapedObject	1	decision: whether the reasoning's tail is an object of the schema's shape; the answer is read through the run's value contract
 pkg/backend/model/structured_recovery.go	wholeShapedObject	1	decision: whether the text is an object of the schema's shape; the answer is read through the run's value contract
+pkg/backend/tool/classifier.go	decodeArgs	1	decision: a tool call's arguments, read to classify the call while it runs on the raw bytes
+pkg/backend/tool/claw_builtins.go	registerClawTool	1	tool: a claw built-in's own arguments, consumed by the built-in
+pkg/backend/tool/schema.go	SchemaFingerprint	1	config: a tool's declared input schema, read to fingerprint it
