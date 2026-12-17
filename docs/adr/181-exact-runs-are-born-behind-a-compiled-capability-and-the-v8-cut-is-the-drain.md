@@ -181,7 +181,7 @@ attempt's launch as a birth's do, and phase 2 writes it over the incarnation
 the publisher read, under that incarnation's binding (`RunLaunchCompleter`;
 an unbound write is refused by the protocol fence), never a birth:
 - `BirthID`, format, protocol, epoch and `CreatedAt` stay; the completion mints only its attempt: its queued and submission instants, its update instant, the next version;
-- the expected CAS version is a caller precondition, the one exception to "never the caller": a run written since the read (a claim, a park, another completion) refuses the completion with `store.ErrRunConflict`, and nothing is written (`TestOneOfTwoConcurrentExactCompletionsWins`);
+- the expected CAS version is a caller precondition, the one exception to "never the caller": a run written since the read (a claim, a park, another completion) refuses the completion with `store.ErrRunConflict`, and the completion writes neither the run nor a queue message (`TestOneOfTwoConcurrentExactCompletionsWins`);
 - a write-once launch field the run holds (`Trust`, `RepoSHAExpected`, `ForkAuthorSubject`, `GitPush`, `CloneForgeProvider`, `RoutingPolicy`), which no whole-document save changes, is restated, or the completion is refused at phase 0, before any admission effect (`store.CheckLaunchCompletion`): no credential sealed, no slot reserved, the slots the run's first attempt holds left to it;
 - a park the store hosts shares the write (Mongo), the epoch kept; the filesystem store completes the run queued, then parks it through the granular writers, as a birth there, the park's status write moving the epoch as every status transition does. Either way the parked run keeps its incarnation.
 
