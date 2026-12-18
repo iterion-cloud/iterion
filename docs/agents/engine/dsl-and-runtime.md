@@ -99,14 +99,16 @@ judged by `success_when` and the board's native transport refuse an Exact
 run's call:
 [backend-selection](../backends/backend-selection.md#an-exact-runs-values-across-a-backend).
 A sandbox runner that read the exact task frame and refuses before running
-the task announces the contract it read on that refusal
-(`IOResult.ValueFormat`), so its cause and exit status reach the node as in
-a legacy run; only a runner that read no task — an image that predates the
-frame — is refused as lacking the capability. Over MCP, the Read limit cap
-reads a `json.Number` beyond binary64's range as over every finite bound and
-caps it, and an error result that carries only `structuredContent` is
-refused in an Exact run as a structured-only success is: a result with text
-crosses through that text, and a failed call never feeds a program's sink.
+the task — a task whose body does not decode included — announces the
+contract it read on that refusal (`IOResult.ValueFormat`), so its cause and
+exit status reach the node as in a legacy run; a runner that did not read the
+exact task frame — an image that predates the frame — announces nothing and
+is refused as lacking the capability. Over MCP, the Read limit cap caps a
+`json.Number` beyond binary64's range as over every finite bound, whether or
+not the call carries `pages`, and an error result that carries only
+`structuredContent` is refused in an Exact run as a structured-only success
+is: a result with text crosses through that text, and a failed call never
+feeds a program's sink.
 
 **Launch-time walks and route gates (P9c).** The usage-cap pre-flight walks
 an Exact run's topology on its born inputs under the run's contract

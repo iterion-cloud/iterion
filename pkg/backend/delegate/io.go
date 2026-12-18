@@ -229,8 +229,9 @@ type IOTask struct {
 // predates it decodes a task envelope into an IOTask object and refuses the
 // array ("cannot unmarshal array"), before any model call; the launcher then
 // reads no announcement in the result (IOResult.ValueFormat) and refuses the
-// crossing, typed. A runner that reads the frame announces the contract on
-// every result it writes for the task, its own refusals included.
+// crossing, typed. A runner that reads the frame's version tag announces the
+// contract on every result it writes for the task, its own refusals
+// included, a malformed shape or body among them.
 const ExactTaskFrame = "iterion.exact-task/1"
 
 // MarshalJSON writes a legacy task as its object and an exact task in the
@@ -245,16 +246,19 @@ func (t IOTask) MarshalJSON() ([]byte, error) {
 }
 
 // UnmarshalJSON reads a task object as a legacy task, and an exact task
-// frame as an exact task. A frame of another version is refused: this
-// runner cannot know what it promises.
+// frame as an exact task. The contract is read off the frame's version tag
+// before the shape and the body decode, so a frame of ExactTaskFrame that is
+// malformed still carries the exact contract for the runner's refusal. A
+// frame of another version is refused: this runner cannot know what it
+// promises.
 func (t *IOTask) UnmarshalJSON(data []byte) error {
 	type object IOTask
+	t.Values = ValueContract{}
 	trimmed := bytes.TrimLeft(data, " \t\r\n")
 	if len(trimmed) == 0 || trimmed[0] != '[' {
 		if err := json.Unmarshal(data, (*object)(t)); err != nil {
 			return err
 		}
-		t.Values = ValueContract{}
 		return nil
 	}
 	var frame []json.RawMessage
@@ -262,7 +266,11 @@ func (t *IOTask) UnmarshalJSON(data []byte) error {
 		return fmt.Errorf("delegate: decode the task frame: %w", err)
 	}
 	var version string
-	if len(frame) != 2 || json.Unmarshal(frame[0], &version) != nil {
+	versionOK := len(frame) > 0 && json.Unmarshal(frame[0], &version) == nil
+	if versionOK && version == ExactTaskFrame {
+		t.Values = ExactValueContract()
+	}
+	if len(frame) != 2 || !versionOK {
 		return fmt.Errorf("delegate: a task frame is [version, task], got %d elements", len(frame))
 	}
 	if version != ExactTaskFrame {
@@ -271,7 +279,6 @@ func (t *IOTask) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(frame[1], (*object)(t)); err != nil {
 		return fmt.Errorf("delegate: decode the exact task: %w", err)
 	}
-	t.Values = ExactValueContract()
 	return nil
 }
 
@@ -358,11 +365,11 @@ type IOResult struct {
 	// the exact contract (Result.Values): 2 when it did, absent otherwise.
 	// The launcher of an exact task refuses a result that does not carry it
 	// (an image that predates the exact task frame) and reads Output under
-	// the exact contract (DecodeIOResult). A runner that read the task and
-	// refused it before running it (a skew with the launcher) announces it
-	// on that refusal too, so its cause and its exit status reach the node as
-	// a legacy run reports them; only a runner that read no task announces
-	// nothing.
+	// the exact contract (DecodeIOResult). A runner that read the exact task
+	// frame and refused the task before running it — a malformed body, a
+	// skew with the launcher — announces it on that refusal too, so its
+	// cause and its exit status reach the node as a legacy run reports them;
+	// a runner that did not read the exact task frame announces nothing.
 	ValueFormat int `json:"value_format,omitempty"`
 }
 

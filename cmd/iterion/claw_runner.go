@@ -88,7 +88,7 @@ func runClawRunner(ctx context.Context, stdin io.Reader, stdout, stderr io.Write
 		}
 		if env.Type == delegate.EnvelopeTask {
 			if uerr := unmarshalTaskEnvelope(env, &ioTask); uerr != nil {
-				return emitFatal(dispatcher, stderr, nil, uerr)
+				return emitFatal(dispatcher, stderr, &ioTask, uerr)
 			}
 			break
 		}
@@ -528,8 +528,9 @@ func unmarshalTaskEnvelope(env delegate.Envelope, ioTask *delegate.IOTask) error
 // does: the launcher of an Exact run reads a result without that
 // announcement as an image that predates the exact task frame, so the
 // announcement is what keeps this refusal and the exit status beside it
-// reported as they are, as a legacy run reports them. A refusal before any
-// task announces nothing: the runner cannot say what it would have read.
+// reported as they are, as a legacy run reports them. A refusal that read no
+// exact task contract — before any task, or from a frame that names none —
+// announces nothing: the runner cannot say what it would have read.
 func emitFatal(dispatcher *proxyDispatcher, stderr io.Writer, task *delegate.IOTask, err error) error {
 	var read delegate.Result
 	if task != nil {

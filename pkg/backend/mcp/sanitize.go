@@ -53,17 +53,20 @@ func DefaultSanitizationRules() []SanitizationRule {
 			// For Read tool: always ensure a limit is set to avoid "file too
 			// large" errors. The Claude Code MCP server rejects reads over 10K
 			// tokens. The auto-retry in the tool callback handles cases where
-			// even the capped limit is too large.
+			// even the capped limit is too large. A pages range injects no
+			// default limit, but a caller-supplied limit is capped either way.
 			Name:  "read-limit-cap",
 			Match: func(name string) bool { return name == "Read" },
 			Apply: func(_ string, args map[string]any, _ string) {
-				if _, hasPages := args["pages"]; hasPages {
+				limit, hasLimit := args["limit"]
+				_, hasPages := args["pages"]
+				if !hasLimit {
+					if !hasPages {
+						args["limit"] = float64(500)
+					}
 					return
 				}
-				limit, hasLimit := args["limit"]
-				if !hasLimit {
-					args["limit"] = float64(500)
-				} else if limitF, ok := numberArg(limit); ok && limitF > 500 {
+				if limitF, ok := numberArg(limit); ok && limitF > 500 {
 					args["limit"] = float64(500)
 				}
 			},

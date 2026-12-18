@@ -2195,9 +2195,10 @@ type Result struct {
 	BackendName string
 
 	// Values is the contract the backend read Output under: the claw backend
-	// stamps the task's (Task.Values) on every result it returns. Across the
-	// sandbox wire it is the in-container runner's announcement
-	// (IOResult.ValueFormat) that it ran an exact task exactly.
+	// stamps the task's (Task.Values) on every result it returns, its own
+	// pre-run refusals included. Across the sandbox wire it is the
+	// in-container runner's announcement (IOResult.ValueFormat) that it read
+	// the task under the exact contract (2), absent for a legacy task.
 	Values ValueContract
 
 	// RawOutputLen is the byte length of raw stdout before parsing.
