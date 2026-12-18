@@ -329,9 +329,12 @@ func runPriceFeedConfigStamps(t *testing.T, ctx context.Context, configs ConfigS
 					switch s := configs.(type) {
 					case *MemoryConfigStore:
 						stamp, _ := tc.value.(time.Time)
-						s.mu.Lock()
-						s.configs[id] = &ConfigRecord{UpdatedAt: stamp, UpdatedBy: "seed"}
-						s.mu.Unlock()
+						live, release, err := s.view(t.Context())
+						if err != nil {
+							t.Fatal(err)
+						}
+						live.configs[id] = &ConfigRecord{UpdatedAt: stamp, UpdatedBy: "seed"}
+						release()
 					case *MongoConfigStore:
 						doc := bson.M{"_id": id, "updated_at": tc.value, "updated_by": "seed"}
 						if tc.name == "absent" {

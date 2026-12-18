@@ -90,7 +90,7 @@ func (s *Service) loginWithExternal(ctx context.Context, ext oidc.ExternalUser, 
 		if errors.Is(err, ErrAccountDisabled) {
 			return LoginResult{}, err
 		}
-		return s.finishExternalLogin(ctx, u, root, "", userAgent, ip, desktop)
+		return s.finishExternalLogin(ctx, u, root, "", userAgent, ip, desktop, identity.LinkCredentialID(ext.Provider, ext.Subject))
 	}
 	if !errors.Is(err, identity.ErrNotFound) {
 		return LoginResult{}, err
@@ -99,6 +99,9 @@ func (s *Service) loginWithExternal(ctx context.Context, ext oidc.ExternalUser, 
 	email := identity.NormalizeEmail(ext.Email)
 	u, err := s.store.GetUserByEmail(ctx, email)
 	if err == nil {
+		if s.bootstrapAdminEmail != "" && email == s.bootstrapAdminEmail {
+			return LoginResult{}, ErrLinkRequiresConsent
+		}
 		if refusal := ssoRefusal(u); refusal != nil {
 			return LoginResult{}, refusal
 		}
@@ -121,7 +124,7 @@ func (s *Service) loginWithExternal(ctx context.Context, ext oidc.ExternalUser, 
 		if err != nil {
 			return LoginResult{}, err
 		}
-		if err := s.store.UpsertOIDCLink(ctx, identity.OIDCLink{
+		if err := s.autoLink(ctx, identity.OIDCLink{
 			Provider:       ext.Provider,
 			ProviderUserID: ext.Subject,
 			UserID:         u.ID,
@@ -142,7 +145,7 @@ func (s *Service) loginWithExternal(ctx context.Context, ext oidc.ExternalUser, 
 		if errors.Is(err, ErrAccountDisabled) {
 			return LoginResult{}, err
 		}
-		return s.finishExternalLogin(ctx, u, root, "", userAgent, ip, desktop)
+		return s.finishExternalLogin(ctx, u, root, "", userAgent, ip, desktop, identity.LinkCredentialID(ext.Provider, ext.Subject))
 	}
 	if !errors.Is(err, identity.ErrNotFound) {
 		return LoginResult{}, err
@@ -183,17 +186,14 @@ func (s *Service) loginWithExternal(ctx context.Context, ext oidc.ExternalUser, 
 	if err != nil {
 		return LoginResult{}, err
 	}
-	u, err = s.store.CreateUser(ctx, u)
-	if err != nil {
-		return LoginResult{}, err
-	}
-	if err := s.store.UpsertOIDCLink(ctx, identity.OIDCLink{
+	u, err = s.createWithPrimary(ctx, u, &identity.OIDCLink{
 		Provider:       ext.Provider,
 		ProviderUserID: ext.Subject,
 		UserID:         u.ID,
 		Email:          email,
 		CreatedAt:      now,
-	}); err != nil {
+	})
+	if err != nil {
 		return LoginResult{}, err
 	}
 	// GitHub-gated users join the allow-listed org(s) and land there (no
@@ -229,7 +229,7 @@ func (s *Service) loginWithExternal(ctx context.Context, ext oidc.ExternalUser, 
 	// be retried — the second attempt finds the email taken and, under the
 	// default config, answers 409 link_required forever (patchBestEffort).
 	u = s.patchBestEffort(ctx, u, patch, "the landing defaults of the new SSO account")
-	return s.finishNewAccountLogin(ctx, u, preferredTeam, userAgent, ip, desktop)
+	return s.finishExternalLogin(ctx, u, NewAccountRoot(), preferredTeam, userAgent, ip, desktop, identity.LinkCredentialID(ext.Provider, ext.Subject))
 }
 
 // provisionSubmitter creates a teamless account for a GitHub login that is
@@ -247,17 +247,14 @@ func (s *Service) provisionSubmitter(ctx context.Context, ext oidc.ExternalUser,
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
-	u, err := s.store.CreateUser(ctx, u)
-	if err != nil {
-		return LoginResult{}, err
-	}
-	if err := s.store.UpsertOIDCLink(ctx, identity.OIDCLink{
+	u, err := s.createWithPrimary(ctx, u, &identity.OIDCLink{
 		Provider:       ext.Provider,
 		ProviderUserID: ext.Subject,
 		UserID:         u.ID,
 		Email:          email,
 		CreatedAt:      now,
-	}); err != nil {
+	})
+	if err != nil {
 		return LoginResult{}, err
 	}
 	// The stamp alone, on the account this call just created — best-effort
@@ -265,7 +262,7 @@ func (s *Service) provisionSubmitter(ctx context.Context, ext oidc.ExternalUser,
 	// are already written (patchBestEffort).
 	u = s.patchBestEffort(ctx, u, identity.UserPatch{LastLoginAt: &now}, "the sign-in stamp of the new submitter account")
 	// No team: the login lands with an empty active team.
-	return s.finishNewAccountLogin(ctx, u, "", userAgent, ip, desktop)
+	return s.finishExternalLogin(ctx, u, NewAccountRoot(), "", userAgent, ip, desktop, identity.LinkCredentialID(ext.Provider, ext.Subject))
 }
 
 // LoginWithExternalForOrg completes a per-org OIDC flow (a tenant's own
@@ -321,6 +318,11 @@ func (s *Service) loginWithExternalForOrg(ctx context.Context, ext oidc.External
 	}
 	now := s.now().UTC()
 
+	ctx, err = s.providerGrant(ctx, tenantID, ext.Provider)
+	if err != nil {
+		return LoginResult{}, err
+	}
+
 	// 1) Returning user — existing link for this org's provider slug.
 	link, err := s.store.GetOIDCLink(ctx, ext.Provider, ext.Subject)
 	if err == nil {
@@ -344,7 +346,7 @@ func (s *Service) loginWithExternalForOrg(ctx context.Context, ext oidc.External
 		if errors.Is(err, ErrAccountDisabled) {
 			return LoginResult{}, err
 		}
-		return s.finishExternalLogin(ctx, u, root, tenantID, userAgent, ip, desktop)
+		return s.finishExternalLogin(ctx, u, root, tenantID, userAgent, ip, desktop, identity.LinkCredentialID(ext.Provider, ext.Subject))
 	}
 	if !errors.Is(err, identity.ErrNotFound) {
 		return LoginResult{}, err
@@ -357,6 +359,9 @@ func (s *Service) loginWithExternalForOrg(ctx context.Context, ext oidc.External
 	email := identity.NormalizeEmail(ext.Email)
 	existing, err := s.store.GetUserByEmail(ctx, email)
 	if err == nil {
+		if s.bootstrapAdminEmail != "" && email == s.bootstrapAdminEmail {
+			return LoginResult{}, ErrLinkRequiresConsent
+		}
 		if refusal := ssoRefusal(existing); refusal != nil {
 			return LoginResult{}, refusal
 		}
@@ -376,7 +381,7 @@ func (s *Service) loginWithExternalForOrg(ctx context.Context, ext oidc.External
 		if err != nil {
 			return LoginResult{}, err
 		}
-		if err := s.store.UpsertOIDCLink(ctx, identity.OIDCLink{
+		if err := s.autoLink(ctx, identity.OIDCLink{
 			Provider:       ext.Provider,
 			ProviderUserID: ext.Subject,
 			UserID:         existing.ID,
@@ -397,7 +402,7 @@ func (s *Service) loginWithExternalForOrg(ctx context.Context, ext oidc.External
 		if errors.Is(err, ErrAccountDisabled) {
 			return LoginResult{}, err
 		}
-		return s.finishExternalLogin(ctx, existing, root, tenantID, userAgent, ip, desktop)
+		return s.finishExternalLogin(ctx, existing, root, tenantID, userAgent, ip, desktop, identity.LinkCredentialID(ext.Provider, ext.Subject))
 	} else if !errors.Is(err, identity.ErrNotFound) {
 		return LoginResult{}, err
 	}
@@ -422,17 +427,14 @@ func (s *Service) loginWithExternalForOrg(ctx context.Context, ext oidc.External
 	if err != nil {
 		return LoginResult{}, err
 	}
-	u, err = s.store.CreateUser(ctx, u)
-	if err != nil {
-		return LoginResult{}, err
-	}
-	if err := s.store.UpsertOIDCLink(ctx, identity.OIDCLink{
+	u, err = s.createWithPrimary(ctx, u, &identity.OIDCLink{
 		Provider:       ext.Provider,
 		ProviderUserID: ext.Subject,
 		UserID:         u.ID,
 		Email:          email,
 		CreatedAt:      now,
-	}); err != nil {
+	})
+	if err != nil {
 		return LoginResult{}, err
 	}
 	if _, err := s.applyNewAccountGrants(ctx, []newAccountGrant{
@@ -444,7 +446,7 @@ func (s *Service) loginWithExternalForOrg(ctx context.Context, ext oidc.External
 	// through the one tolerant writer, so the cause reaches the log instead
 	// of nothing at all (patchBestEffort).
 	u = s.patchBestEffort(ctx, u, identity.UserPatch{LastLoginAt: &now}, "the sign-in stamp of the new org SSO account")
-	return s.finishNewAccountLogin(ctx, u, tenantID, userAgent, ip, desktop)
+	return s.finishExternalLogin(ctx, u, NewAccountRoot(), tenantID, userAgent, ip, desktop, identity.LinkCredentialID(ext.Provider, ext.Subject))
 }
 
 // LinkExternalToUser attaches a freshly-authenticated external identity to an
@@ -470,6 +472,7 @@ func (s *Service) LinkExternalToUser(ctx context.Context, ext oidc.ExternalUser,
 // Created when it wrote a row, and the row it replaced when it re-stamped a
 // void link of the account — what UndoLinkWrite puts back.
 type LinkWrite struct {
+	flow    string
 	Created bool
 	userID  string
 	ext     oidc.ExternalUser
@@ -486,6 +489,9 @@ func (s *Service) ConnectExternal(ctx context.Context, ext oidc.ExternalUser, us
 	}
 	if ext.Email == "" {
 		return w, oidc.ErrEmailMissing
+	}
+	if s.RecordsEnabled() {
+		return s.connect(ctx, ext, Identity{UserID: userID, Credential: CredentialAccessToken, SessionLineage: sessionLineage, SessionGeneration: sessionGeneration})
 	}
 	if _, err := s.store.GetUser(ctx, userID); err != nil {
 		return w, err
@@ -551,6 +557,9 @@ var linkUndoTimeout = 2 * sessionOpTimeout
 func (s *Service) UndoLinkWrite(ctx context.Context, w LinkWrite) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), linkUndoTimeout)
 	defer cancel()
+	if s.RecordsEnabled() {
+		return s.undoRecordedLink(ctx, w)
+	}
 	if w.prior != nil {
 		if _, err := s.store.RestoreOIDCLink(ctx, *w.prior, w.lineage); err != nil {
 			return fmt.Errorf("auth: put back the SSO link %s/%s of user %s: %w", w.ext.Provider, w.ext.Subject, w.userID, err)
@@ -799,11 +808,22 @@ func (s *Service) ListSSOLinks(ctx context.Context, userID string) ([]identity.O
 // and links read inside it: two unlinks sent at once are decided one after
 // the other, each on what the other left.
 func (s *Service) UnlinkExternal(ctx context.Context, userID, provider, providerUserID string) error {
+	if s.RecordsEnabled() {
+		actor, ok := FromContext(ctx)
+		if !ok || actor.UserID != userID {
+			return ErrNotDerivable
+		}
+		_, err := s.linkAct(ctx, actor, identity.OIDCLink{Provider: provider, ProviderUserID: providerUserID, UserID: userID}, true, nil)
+		return err
+	}
 	ctx, release, err := s.claimCredentialChange(ctx, userID)
 	if err != nil {
 		return err
 	}
 	defer release()
+	return s.unlink(ctx, userID, provider, providerUserID)
+}
+func (s *Service) unlink(ctx context.Context, userID, provider, providerUserID string) error {
 	link, err := s.store.GetOIDCLink(ctx, provider, providerUserID)
 	if err != nil {
 		return err
@@ -870,6 +890,13 @@ func (s *Service) RemoveFlowSSOLink(ctx context.Context, userID, provider, subje
 // existing membership at an equal-or-higher role is left untouched (never
 // downgrade a manually-promoted user); a lower one is upgraded.
 func (s *Service) grantMembership(ctx context.Context, userID, teamID string, role identity.Role, source string, now time.Time) error {
+	if source == identity.MembershipSourceGitHubSSO {
+		var err error
+		ctx, err = s.providerGrant(ctx, teamID, "github")
+		if err != nil {
+			return err
+		}
+	}
 	// Mirror the team grant up to an org membership so an SSO-granted user
 	// is a first-class member of the team's parent org.
 	if _, err := s.grantOrgMembershipForTeam(ctx, userID, teamID, role, now); err != nil {
@@ -960,10 +987,18 @@ func (s *Service) planOrgGrantForNewAccount(ctx context.Context, userID, teamID 
 func (s *Service) applyNewAccountGrants(ctx context.Context, plans []newAccountGrant, source string, now time.Time) ([]string, error) {
 	granted := make([]string, 0, len(plans))
 	for _, p := range plans {
-		if err := s.applyOrgGrant(ctx, p.org); err != nil {
+		grantCtx := ctx
+		if source == identity.MembershipSourceGitHubSSO {
+			var err error
+			grantCtx, err = s.providerGrant(ctx, p.teamID, "github")
+			if err != nil {
+				return granted, err
+			}
+		}
+		if err := s.applyOrgGrant(grantCtx, p.org); err != nil {
 			return granted, err
 		}
-		if err := s.store.UpsertMembership(ctx, identity.Membership{
+		if err := s.store.UpsertMembership(grantCtx, identity.Membership{
 			UserID: p.userID, TeamID: p.teamID, Role: p.role, Source: source, JoinedAt: now,
 		}); err != nil {
 			return granted, err

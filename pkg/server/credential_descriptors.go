@@ -85,7 +85,7 @@ func (s *Server) credentialDescriptorsFor(ctx context.Context, id auth.Identity,
 	d := credentialDescriptors{userID: id.UserID}
 	switch {
 	case scope == "", scope == secrets.PlatformTenantID:
-		d.scopeAdmin = id.IsSuperAdmin
+		d.scopeAdmin = s.mayExercisePlatform(ctx, id)
 	case secrets.IsOrgTierScope(scope):
 		orgID, _ := secrets.OrgIDFromTierScope(scope)
 		d.scopeAdmin = s.canManageOrg(ctx, id, orgID)

@@ -103,15 +103,28 @@ func (s *Service) EraseUser(ctx context.Context, userID string, opts EraseOption
 	if userID == "" {
 		return EraseResult{}, fmt.Errorf("auth: erase user: user id required")
 	}
-	u, err := s.store.GetUser(ctx, userID)
+	admission := ctx
+	if s.RecordsEnabled() {
+		var cancel context.CancelFunc
+		admission, cancel = s.records.acts.bounded(ctx)
+		defer cancel()
+	}
+	u, err := s.store.GetUser(admission, userID)
 	if err != nil {
 		return EraseResult{}, err
 	}
 	res := EraseResult{
 		AlreadyErased: u.Status == identity.UserStatusErased && identity.IsErasedEmail(u.Email),
-		Marked:        u.Status == identity.UserStatusErased,
 	}
 
+	if s.RecordsEnabled() {
+		u, err = s.beginErasure(admission, u, &res)
+		if err != nil {
+			return res, err
+		}
+	} else {
+		res.Marked = u.Status == identity.UserStatusErased
+	}
 	orgMems, err := s.store.ListOrgMembershipsByUser(ctx, userID)
 	if err != nil {
 		return res, fmt.Errorf("auth: erase user %s: list its org memberships: %w", userID, err)
@@ -173,10 +186,12 @@ func (s *Service) EraseUser(ctx context.Context, userID string, opts EraseOption
 		res.PersonalOrgsMarkedGone = append(res.PersonalOrgsMarkedGone, o.ID)
 	}
 
-	if _, err := s.revokeAccount(ctx, userID); err != nil {
-		return res, fmt.Errorf("auth: erase user %s: %w", userID, err)
-	}
+	if !s.RecordsEnabled() {
+		if _, err := s.revokeAccount(ctx, userID); err != nil {
+			return res, fmt.Errorf("auth: erase user %s: %w", userID, err)
+		}
 
+	}
 	// The addresses the row carries, kept for the second sweep once the
 	// row lost them: an anonymized row carries its marker, to which nothing
 	// was ever addressed, and no history.
@@ -194,7 +209,7 @@ func (s *Service) EraseUser(ctx context.Context, userID string, opts EraseOption
 		}
 	}
 
-	res.User, err = s.store.EraseUser(ctx, userID)
+	res.User, err = s.finishErasure(ctx, userID)
 	if err != nil {
 		return res, fmt.Errorf("auth: erase user %s: anonymize the row: %w", userID, err)
 	}

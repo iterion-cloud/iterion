@@ -359,7 +359,7 @@ func registrationRung(head, method, pattern string) string {
 		return "session + write rung"
 	case strings.Contains(head, "requireAuth"):
 		return "session"
-	case method == "OPTIONS" || isPublicPath(pattern) || isPublicMarketplaceRead(method, pattern):
+	case method == "OPTIONS" || admissionPolicy(method, pattern).public || isPublicMarketplaceRead(method, pattern):
 		// Open at the operator-JWT gate — public bootstrap routes, the CORS
 		// preflight responder, and the families that authenticate themselves
 		// (webhook tokens, config-share iws_ tokens, per-run tokens).

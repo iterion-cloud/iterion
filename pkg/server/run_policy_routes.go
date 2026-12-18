@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"time"
@@ -239,7 +240,10 @@ func (s *Server) putRunPolicy(w http.ResponseWriter, r *http.Request, sc runPoli
 			s.httpErrorFor(w, r, http.StatusInternalServerError, "run-policy store cannot clear")
 			return
 		}
-		wrote, err := del.DeleteIfUnchanged(r.Context(), prev)
+		wrote, err, answered := s.platformCAS(w, r, sc.kind == runpolicy.SourcePlatform, "platform-run-policy", req, func(tx context.Context) (bool, error) { return del.DeleteIfUnchanged(tx, prev) })
+		if answered {
+			return
+		}
 		if err != nil {
 			s.httpErrorFor(w, r, http.StatusInternalServerError, "%v", err)
 			return
@@ -269,7 +273,10 @@ func (s *Server) putRunPolicy(w http.ResponseWriter, r *http.Request, sc runPoli
 			s.httpErrorFor(w, r, http.StatusInternalServerError, "run-policy store cannot compare-and-set")
 			return
 		}
-		wrote, err := cas.PutIfUnchanged(r.Context(), rec, prev)
+		wrote, err, answered := s.platformCAS(w, r, sc.kind == runpolicy.SourcePlatform, "platform-run-policy", req, func(tx context.Context) (bool, error) { return cas.PutIfUnchanged(tx, rec, prev) })
+		if answered {
+			return
+		}
 		if err != nil {
 			s.httpErrorFor(w, r, http.StatusInternalServerError, "%v", err)
 			return

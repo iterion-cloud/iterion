@@ -3,8 +3,9 @@ package usagecap
 import (
 	"cmp"
 	"context"
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
+	"maps"
 	"strings"
-	"sync"
 
 	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
@@ -131,7 +132,6 @@ func OrgScope(orgID string) string {
 // MemStore is an in-process Store: the local CLI's whole world, and the
 // tests' substitute for Mongo.
 type MemStore struct {
-	mu   sync.RWMutex
 	data map[string]map[Window]Reading
 }
 
@@ -142,9 +142,12 @@ func NewMemStore() *MemStore {
 
 // Record keeps the newest reading per window and continues (or ends) the
 // window's refusal streak.
-func (s *MemStore) Record(_ context.Context, key string, r Reading) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemStore) Record(ctx context.Context, key string, r Reading) error {
+	s, unlock, err := s.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	byWindow, ok := s.data[key]
 	if !ok {
 		byWindow = map[Window]Reading{}
@@ -176,9 +179,12 @@ func nextRefusalCount(prev Reading, had bool, next Reading) int {
 }
 
 // Latest returns the newest reading per window.
-func (s *MemStore) Latest(_ context.Context, key string) ([]Reading, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+func (s *MemStore) Latest(ctx context.Context, key string) ([]Reading, error) {
+	s, unlock, err := s.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	byWindow := s.data[key]
 	if backend, fp, ok := accountKeyParts(key); ok {
 		byWindow = map[Window]Reading{}
@@ -245,13 +251,16 @@ func preferTiedAccountReading(next, prev Reading) bool {
 }
 
 // DeleteByFingerprint drops every key carrying the credential's fp segment.
-func (s *MemStore) DeleteByFingerprint(_ context.Context, fingerprint string) (int, error) {
+func (s *MemStore) DeleteByFingerprint(ctx context.Context, fingerprint string) (int, error) {
 	if strings.TrimSpace(fingerprint) == "" {
 		return 0, nil
 	}
 	suffix := keyFingerprintSuffix(fingerprint)
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s, unlock, err := s.view(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	n := 0
 	for key, byWindow := range s.data {
 		if strings.HasSuffix(key, suffix) {
@@ -260,4 +269,14 @@ func (s *MemStore) DeleteByFingerprint(_ context.Context, fingerprint string) (i
 		}
 	}
 	return n, nil
+}
+
+func (m *MemStore) view(ctx context.Context) (*MemStore, func(), error) {
+	return credentialtx.ViewContext(ctx, credentialtx.SharedMemory(), m, func() *MemStore {
+		data := maps.Clone(m.data)
+		for k, w := range data {
+			data[k] = maps.Clone(w)
+		}
+		return &MemStore{data: data}
+	}, func(v *MemStore) { m.data = v.data })
 }

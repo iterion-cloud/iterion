@@ -181,9 +181,10 @@ func TestAnEmailChangeDoesNotOutliveALockLandedMeanwhile(t *testing.T) {
 	if msgs := f.sentTo("new@example.org"); len(msgs) != 0 {
 		t.Fatal("the refused change sent its confirmation")
 	}
-	f.changes.mu.Lock()
+	_, releaseView, viewErr := f.changes.view(context.Background())
+	checkRecord(t, viewErr)
 	recorded := len(f.changes.byID)
-	f.changes.mu.Unlock()
+	releaseView()
 	if recorded != 0 {
 		t.Fatal("the refused change was recorded")
 	}

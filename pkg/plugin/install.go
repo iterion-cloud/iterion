@@ -41,10 +41,12 @@ func Install(ctx context.Context, src string) (string, error) {
 // InstallWith only places files — it never executes plugin code; the cloned
 // repo's .git metadata is stripped (see planTree).
 func InstallWith(ctx context.Context, opts InstallOptions) (string, error) {
-	reg, err := Load()
-	if err != nil {
-		return "", err
-	}
+	name, _, err := Installing(opts).Apply(ctx, Guard{})
+	return name, err
+}
+
+func stageInstall(ctx context.Context, opts InstallOptions, dest string) (string, error) {
+	var err error
 	src := opts.Source
 	srcDir := src
 	if isGitURL(src) {
@@ -118,15 +120,6 @@ func InstallWith(ctx context.Context, opts InstallOptions) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("plugin: install %q: %w", m.Name, err)
 	}
-	dest := reg.InstallDir(m.Name)
-	if _, ok := reg.Get(m.Name); ok {
-		// Overwrite an existing installed plugin (upgrade); builtins of the
-		// same name still win at load and the install is shadowed — warn-free
-		// here, surfaced by `plugin list`.
-		if rmErr := os.RemoveAll(dest); rmErr != nil {
-			return "", rmErr
-		}
-	}
 	if err := writeTree(fsys, entries, dest); err != nil {
 		return "", fmt.Errorf("plugin: install %q: %w", m.Name, err)
 	}
@@ -143,11 +136,8 @@ func InstallWith(ctx context.Context, opts InstallOptions) (string, error) {
 // Uninstall removes an installed plugin. Builtins cannot be uninstalled
 // (Registry.Remove rejects them — disable instead).
 func Uninstall(name string) error {
-	reg, err := Load()
-	if err != nil {
-		return err
-	}
-	return reg.Remove(name)
+	_, _, err := Removing(name).Apply(context.Background(), Guard{})
+	return err
 }
 
 func isGitURL(s string) bool {

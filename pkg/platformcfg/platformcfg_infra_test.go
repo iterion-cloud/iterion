@@ -91,6 +91,7 @@ var guardNames = []string{
 	"ITERION_DSL_READ_ADMISSION_MAX_BYTES", "ITERION_DSL_READ_ADMISSION_WAIT", "ITERION_MEMLIMIT",
 	"ITERION_MERGE_CONFLICT_MAX_FILE_MB", "ITERION_MERGE_CONFLICT_MAX_TOTAL_MB",
 	// The run's git gateway: the largest push, and the wait on the forge's answer.
+	"ITERION_REQUEST_BODY_TIMEOUT",
 	"ITERION_GIT_GATEWAY_MAX_PACK", "ITERION_GIT_GATEWAY_RESPONSE_TIMEOUT",
 	// Credential bounds: how long a minted forge token stays valid.
 	"ITERION_FORGE_PROJECT_BOT_LIFETIME_DAYS",

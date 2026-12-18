@@ -89,6 +89,12 @@ func TestAdminUsageReadings_ClearForgetsOneCredential(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("DELETE: %d %s", code, body)
 	}
+	var receipt struct {
+		ID string `json:"act_id"`
+	}
+	if json.Unmarshal(body, &receipt) != nil || len(receipt.ID) != 32 {
+		t.Error("missing usage receipt")
+	}
 	var view usageReadingsClearedView
 	if err := json.Unmarshal(body, &view); err != nil {
 		t.Fatalf("decode: %v (%s)", err, body)

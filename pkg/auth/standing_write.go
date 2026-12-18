@@ -1,0 +1,261 @@
+package auth
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
+)
+
+// PATSnapshot is the exact current row read for standing, independent
+// of the session that minted it and of the actor's current generation.
+type PATSnapshot struct {
+	UserID                 string
+	Usable                 bool
+	Floor, RevocationFloor int64
+	Assurance              *mfa.Assurance
+	Stamp                  *identity.ProvenanceStamp
+}
+type PATReader func(context.Context, string, time.Time) (PATSnapshot, error)
+type PATWriter interface {
+	Touch(ctx context.Context, id, userID string) error
+	RevokeAllByUser(context.Context, string, time.Time) (int64, error)
+}
+
+func (s *Service) SetPATReader(read PATReader, write PATWriter) { s.readPAT = read; s.writePAT = write }
+
+func (s *Service) presentation(ctx context.Context, id Identity, scope mfa.Scope, use mfa.Use) (identity.User, mfa.Verdict, error) {
+	if id.Credential == CredentialWSTicket {
+		id.Credential = id.MintedBy
+		id.MintedBy = ""
+	}
+	if id.Credential != CredentialAccessToken && id.Credential != CredentialPAT {
+		return identity.User{}, mfa.Verdict{}, ErrTokenInvalid
+	}
+	u, err := s.standing(ctx, id)
+	if err != nil {
+		return identity.User{}, mfa.Verdict{}, err
+	}
+	u, a, err := s.facts(ctx, u)
+	if err != nil {
+		return identity.User{}, mfa.Verdict{}, err
+	}
+	if err = sessionRefusal(u); err != nil {
+		return identity.User{}, mfa.Verdict{}, err
+	}
+	carried := mfa.LegacyAssurance(nil)
+	root := SessionRoot{ID: id.SessionLineage, Generation: id.SessionGeneration}
+	pat := id.Credential == CredentialPAT
+	if pat {
+		root = SessionRoot{ID: id.CredentialID}
+		if s.readPAT != nil {
+			row, err := s.readPAT(ctx, id.CredentialID, s.now().UTC())
+			if err != nil {
+				return identity.User{}, mfa.Verdict{}, err
+			}
+			if !row.Usable || row.UserID != u.ID || row.Floor != u.TokenFloor || row.RevocationFloor != u.TokenRevocationFloor {
+				return identity.User{}, mfa.Verdict{}, ErrTokenRevoked
+			}
+			if row.Assurance != nil && row.Stamp.Matches("pat", u.ID, id.CredentialID) {
+				carried = row.Assurance.Clone()
+			} else if s.records != nil {
+				carried = mfa.MissingAssurance()
+			}
+		} else if s.records != nil {
+			return identity.User{}, mfa.Verdict{}, ErrTokenInvalid
+		}
+	} else if s.records != nil {
+		live, found, err := s.sessions.LiveLineageSession(ctx, u.ID, id.SessionLineage)
+		if err != nil {
+			return identity.User{}, mfa.Verdict{}, err
+		}
+		if !found || live.Generation != root.Generation {
+			return identity.User{}, mfa.Verdict{}, ErrSessionRevoked
+		}
+		carried = s.carriedSession(live)
+	}
+	v, err := s.carry(u, a, root, carried, use, scope, pat)
+	return u, v, err
+}
+
+func (s *Service) StandingFor(ctx context.Context, id Identity, op mfa.Operation) (identity.User, mfa.Verdict, error) {
+	if id.Credential == CredentialDevMode {
+		return devModeDerivation(id).User, mfa.Verdict{}, nil
+	}
+	u, v, err := s.presentation(ctx, id, landing(id.OrgID, id.TeamID), mfa.Check)
+	if err != nil {
+		return identity.User{}, mfa.Verdict{}, err
+	}
+	if !v.Allows(op) {
+		return identity.User{}, mfa.Verdict{}, ErrRestricted
+	}
+	return u, v, nil
+}
+
+func (s *Service) rescope(ctx context.Context, actor, dest Identity) (mfa.Verdict, error) {
+	if actor.Credential == CredentialDevMode {
+		return mfa.Verdict{}, nil
+	}
+	scope := landing(dest.OrgID, dest.TeamID)
+	stepIn := dest.IsSuperAdmin && (dest.TeamID != "" && dest.Role == "" || dest.OrgID != "" && dest.OrgRole == "")
+	if stepIn {
+		d, err := s.CheckDerivation(ctx, actor, ExercisePlatformAuthority)
+		if err != nil {
+			return mfa.Verdict{}, err
+		}
+		if !actor.IsSuperAdmin || !d.User.IsSuperAdmin {
+			return mfa.Verdict{}, ErrNotDerivable
+		}
+		scope = mfa.PlatformScope()
+	}
+	u, v, err := s.presentation(ctx, actor, scope, mfa.Rescope)
+	if err != nil {
+		return mfa.Verdict{}, err
+	}
+	if stepIn && !u.IsSuperAdmin {
+		return mfa.Verdict{}, ErrNotDerivable
+	}
+	if u.ID != dest.UserID || actor.SessionLineage != dest.SessionLineage || actor.SessionGeneration != dest.SessionGeneration {
+		return mfa.Verdict{}, ErrTokenInvalid
+	}
+	if v.Restricted() {
+		return mfa.Verdict{}, ErrRestricted
+	}
+	return v, nil
+}
+
+// Write is valid only for the synchronous callback inside StandingWrite.
+type Write struct {
+	ctx     context.Context
+	actor   identity.User
+	verdict mfa.Verdict
+}
+
+func (w Write) Context() context.Context {
+	if w.ctx == nil || !credentialtx.InTransaction(w.ctx) {
+		panic("auth: inactive standing write")
+	}
+	return w.ctx
+}
+func (w Write) Account() identity.User   { return w.actor }
+func (w Write) Assurance() mfa.Assurance { return w.verdict.Assurance() }
+
+func (s *Service) touch(ctx context.Context, id Identity, w identity.CredentialWrite) error {
+	if _, err := s.store.WriteCredential(ctx, id.UserID, w); err != nil {
+		return err
+	}
+	if id.Credential == CredentialPAT {
+		if s.writePAT == nil {
+			return ErrTokenInvalid
+		}
+		return s.writePAT.Touch(ctx, id.CredentialID, id.UserID)
+	}
+	return nil
+}
+
+func (s *Service) StandingWrite(ctx context.Context, actor Identity, kind string, inputs []string, fn func(Write) error) (bool, error) {
+	return s.standingWrite(ctx, actor, kind, inputs, nil, fn)
+}
+
+func (s *Service) standingWrite(ctx context.Context, actor Identity, kind string, inputs []string, dispatch *dispatchRecord, fn func(Write) error) (bool, error) {
+	if s.records == nil {
+		return false, errors.New("auth: records required for standing write")
+	}
+	return s.records.acts.run(ctx, func(attempt context.Context) (actBinding, prepareAct, error) {
+		b := actBinding{dispatch: dispatch, actor: actor.UserID, target: actor.UserID, kind: kind, inputs: inputs}
+		if !actor.IsSuperAdmin {
+			return b, nil, ErrNotDerivable
+		}
+		u, v, err := s.presentation(attempt, actor, mfa.PlatformScope(), mfa.Check)
+		if err != nil {
+			return b, nil, err
+		}
+		if !u.IsSuperAdmin || v.Restricted() {
+			return b, nil, ErrNotDerivable
+		}
+		return b, func(context.Context) (func(context.Context) error, error) {
+			return func(tx context.Context) error {
+				u, v, err := s.presentation(tx, actor, mfa.PlatformScope(), mfa.Check)
+				if err != nil {
+					return err
+				}
+				if !u.IsSuperAdmin || v.Restricted() {
+					return ErrNotDerivable
+				}
+				if err = fn(Write{ctx: withGrantProofs(tx, mfa.ProofAnchors(v.Assurance().Proofs)), actor: u, verdict: v}); err != nil {
+					return err
+				}
+				if !actor.ExpiresAt.IsZero() && !s.now().Before(actor.ExpiresAt) {
+					return ErrTokenExpired
+				}
+				return s.touch(tx, actor, identity.CredentialWrite{})
+			}, nil
+		}, nil
+	})
+}
+
+func (s *Service) raiseInTransaction(ctx context.Context, id string, floorLinks bool) (int64, error) {
+	if !credentialtx.InTransaction(ctx) {
+		return 0, errActOutsideTransaction
+	}
+	now := s.now().UTC()
+	generation, err := s.sessions.RecordAccountRevocation(ctx, id, now, floorLinks)
+	if err != nil {
+		return 0, err
+	}
+	if _, err = s.DeleteEmailChanges(ctx, id); err != nil {
+		return 0, err
+	}
+	if _, err = s.sessions.RevokeAccountSessions(ctx, id, generation, now); err != nil {
+		return 0, err
+	}
+	if s.records != nil {
+		if err = s.records.store.Invalidate(ctx, id, generation); err != nil {
+			return 0, err
+		}
+	}
+	return generation, nil
+}
+
+// endBootstrap shares the caller's transaction, including all endings.
+// The reconcile has already advanced the PAT revocation floor.
+func (s *Service) endBootstrap(ctx context.Context, id string) error {
+	if _, err := s.raiseInTransaction(ctx, id, true); err != nil {
+		return err
+	}
+	if _, err := s.RemoveAllSSOLinks(ctx, id); err != nil {
+		return err
+	}
+	if _, err := s.store.DeletePendingSessionInvitations(ctx, id); err != nil {
+		return err
+	}
+	if s.writePAT != nil {
+		_, err := s.writePAT.RevokeAllByUser(ctx, id, s.now().UTC())
+		return err
+	}
+	return nil
+}
+
+// PlatformReplay is the preflight for an operation that needs a single-use
+// authorization code. A negative answer grants no authority to write.
+func (s *Service) PlatformReplay(ctx context.Context, actor Identity, kind string, inputs []string) (bool, error) {
+	if !s.RecordsEnabled() || !actor.IsSuperAdmin {
+		return false, ErrNotDerivable
+	}
+	ctx, cancel := s.records.acts.bounded(ctx)
+	defer cancel()
+	u, v, err := s.presentation(ctx, actor, mfa.PlatformScope(), mfa.Check)
+	if err != nil {
+		return false, err
+	}
+	if !u.IsSuperAdmin || v.Restricted() {
+		return false, ErrNotDerivable
+	}
+	if ActID(ctx) == "" {
+		return false, nil
+	}
+	return s.records.acts.prior(ctx, actBinding{actor: u.ID, target: u.ID, kind: kind, inputs: inputs})
+}

@@ -519,3 +519,29 @@ func TestMayContainSecret_CoversEveryCatalogueRule(t *testing.T) {
 		}
 	}
 }
+
+func TestImportWriterKeepsDocumentIndexOnRetry(t *testing.T) {
+	ctx := t.Context()
+	ref := testRef()
+	store := newMemStore()
+	entries := []tarEntry{{"manifest.json", []byte("{}")}, {"docs/first.md", []byte("first")}, {"docs/next.md", []byte("next")}}
+	interrupted := errors.New("standing refused")
+	for attempt := 0; attempt < 2; attempt++ {
+		sum, err := ImportSpaceWithWriter(ctx, store, ref, buildArchive(t, entries), ImportSkip, func(ctx context.Context, index int, source string, in DocumentInput) error {
+			if source != in.Path || index != map[string]int{"first.md": 0, "next.md": 1}[source] {
+				t.Fatalf("index %d for %q", index, source)
+			}
+			if index == 1 && attempt == 0 {
+				return interrupted
+			}
+			_, err := store.WriteDocument(ctx, ref, in)
+			return err
+		})
+		if attempt == 0 && (!errors.Is(err, interrupted) || sum.Imported != 1) {
+			t.Fatalf("first: %+v %v", sum, err)
+		}
+		if attempt == 1 && (err != nil || sum.Imported != 1 || sum.Skipped != 1) {
+			t.Fatalf("retry: %+v %v", sum, err)
+		}
+	}
+}

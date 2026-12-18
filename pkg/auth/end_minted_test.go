@@ -389,7 +389,8 @@ func TestALegacyReuseEndsTheLinksBeforeTheRaise(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mem.mu.Lock()
+	_, releaseView, viewErr := mem.view(context.Background())
+	checkRecord(t, viewErr)
 	found := false
 	for id, sess := range mem.byID {
 		if sess.TokenHash == HashRefreshToken(login.RefreshToken) {
@@ -400,7 +401,7 @@ func TestALegacyReuseEndsTheLinksBeforeTheRaise(t *testing.T) {
 			found = true
 		}
 	}
-	mem.mu.Unlock()
+	releaseView()
 	if !found {
 		t.Fatal("the presented session's row was not found")
 	}

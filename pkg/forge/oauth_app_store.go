@@ -3,9 +3,11 @@ package forge
 import (
 	"context"
 	"fmt"
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
+	"maps"
 	"sort"
 	"strings"
-	"sync"
+
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -184,7 +186,6 @@ func ownerOrInstance(a ForgeOAuthApp) string {
 // ---- in-memory store (tests / local) ----
 
 type MemoryOAuthAppStore struct {
-	mu   sync.RWMutex
 	apps map[string]ForgeOAuthApp
 }
 
@@ -192,14 +193,17 @@ func NewMemoryOAuthAppStore() *MemoryOAuthAppStore {
 	return &MemoryOAuthAppStore{apps: make(map[string]ForgeOAuthApp)}
 }
 
-func (m *MemoryOAuthAppStore) Create(_ context.Context, a ForgeOAuthApp) error {
+func (m *MemoryOAuthAppStore) Create(ctx context.Context, a ForgeOAuthApp) error {
 	base, err := ParseForgeBaseURL(a.Provider, a.ForgeBaseURL)
 	if err != nil {
 		return fmt.Errorf("forge: oauth app %s not stored: %w", a.ID, err)
 	}
 	a.ForgeBaseURL = base
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	for _, ex := range m.apps {
 		if ex.TenantID == a.TenantID && ex.Provider == a.Provider &&
 			ex.ForgeBaseURL == a.ForgeBaseURL && ex.OwnerLogin == a.OwnerLogin &&
@@ -216,9 +220,12 @@ func (m *MemoryOAuthAppStore) Create(_ context.Context, a ForgeOAuthApp) error {
 	return nil
 }
 
-func (m *MemoryOAuthAppStore) Get(_ context.Context, id string) (ForgeOAuthApp, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryOAuthAppStore) Get(ctx context.Context, id string) (ForgeOAuthApp, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return ForgeOAuthApp{}, err
+	}
+	defer unlock()
 	a, ok := m.apps[id]
 	if !ok {
 		return ForgeOAuthApp{}, ErrOAuthAppNotFound
@@ -226,14 +233,17 @@ func (m *MemoryOAuthAppStore) Get(_ context.Context, id string) (ForgeOAuthApp, 
 	return a, nil
 }
 
-func (m *MemoryOAuthAppStore) Update(_ context.Context, a ForgeOAuthApp) error {
+func (m *MemoryOAuthAppStore) Update(ctx context.Context, a ForgeOAuthApp) error {
 	base, err := ParseForgeBaseURL(a.Provider, a.ForgeBaseURL)
 	if err != nil {
 		return fmt.Errorf("forge: oauth app %s not stored: %w", a.ID, err)
 	}
 	a.ForgeBaseURL = base
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	prev, ok := m.apps[a.ID]
 	if !ok {
 		return ErrOAuthAppNotFound
@@ -243,9 +253,12 @@ func (m *MemoryOAuthAppStore) Update(_ context.Context, a ForgeOAuthApp) error {
 	return nil
 }
 
-func (m *MemoryOAuthAppStore) MarkUsed(_ context.Context, id string, at time.Time) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryOAuthAppStore) MarkUsed(ctx context.Context, id string, at time.Time) error {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	a, ok := m.apps[id]
 	if !ok {
 		return ErrOAuthAppNotFound
@@ -256,9 +269,12 @@ func (m *MemoryOAuthAppStore) MarkUsed(_ context.Context, id string, at time.Tim
 	return nil
 }
 
-func (m *MemoryOAuthAppStore) Delete(_ context.Context, id string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryOAuthAppStore) Delete(ctx context.Context, id string) error {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if _, ok := m.apps[id]; !ok {
 		return ErrOAuthAppNotFound
 	}
@@ -266,9 +282,12 @@ func (m *MemoryOAuthAppStore) Delete(_ context.Context, id string) error {
 	return nil
 }
 
-func (m *MemoryOAuthAppStore) ListByTenant(_ context.Context, tenantID string) ([]ForgeOAuthApp, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryOAuthAppStore) ListByTenant(ctx context.Context, tenantID string) ([]ForgeOAuthApp, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	var out []ForgeOAuthApp
 	for _, a := range m.apps {
 		if a.TenantID == tenantID {
@@ -279,10 +298,13 @@ func (m *MemoryOAuthAppStore) ListByTenant(_ context.Context, tenantID string) (
 	return out, nil
 }
 
-func (m *MemoryOAuthAppStore) ListByInstance(_ context.Context, tenantID string, provider Provider, baseURL string) ([]ForgeOAuthApp, error) {
+func (m *MemoryOAuthAppStore) ListByInstance(ctx context.Context, tenantID string, provider Provider, baseURL string) ([]ForgeOAuthApp, error) {
 	base := CanonicalBaseURL(provider, baseURL)
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	var out []ForgeOAuthApp
 	for _, a := range m.apps {
 		if a.TenantID == tenantID && a.Provider == provider && a.ForgeBaseURL == base {
@@ -408,4 +430,10 @@ func (s *MongoOAuthAppStore) ListByInstance(ctx context.Context, tenantID string
 
 func (s *MongoOAuthAppStore) GetByInstance(ctx context.Context, tenantID string, provider Provider, baseURL string) (ForgeOAuthApp, error) {
 	return firstAppOnInstance(s.ListByInstance(ctx, tenantID, provider, baseURL))
+}
+
+func (m *MemoryOAuthAppStore) view(ctx context.Context) (*MemoryOAuthAppStore, func(), error) {
+	return credentialtx.ViewContext(ctx, credentialtx.SharedMemory(), m, func() *MemoryOAuthAppStore {
+		return &MemoryOAuthAppStore{apps: maps.Clone(m.apps)}
+	}, func(v *MemoryOAuthAppStore) { m.apps = v.apps })
 }

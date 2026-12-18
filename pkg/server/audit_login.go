@@ -238,7 +238,7 @@ func loginFailureReason(err error) string {
 		errors.Is(err, auth.ErrNotAnOrgMember),
 		errors.Is(err, auth.ErrNoTeamInOrg):
 		return "no_membership"
-	case errors.Is(err, auth.ErrCredentialChangeBusy):
+	case errors.Is(err, auth.ErrCredentialChangeBusy), errors.Is(err, auth.ErrCredentialConflict):
 		return "busy"
 	case errors.Is(err, auth.ErrPasswordHashingBusy):
 		return "hashing_busy"

@@ -280,8 +280,9 @@ func TestRefresh_NoRawTokenAtRest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("refresh: %v", err)
 	}
-	f.sessions.mu.Lock()
-	defer f.sessions.mu.Unlock()
+	_, releaseView, viewErr := f.sessions.view(context.Background())
+	checkRecord(t, viewErr)
+	defer releaseView()
 	for _, s := range f.sessions.byID {
 		for _, raw := range []string{f.token, res.RefreshToken} {
 			for name, v := range map[string]string{
@@ -306,7 +307,7 @@ func TestRefresh_UnknownOrOrphanedSessionIsNotFound(t *testing.T) {
 	if _, err := f.svc.Refresh(ctx, "a-token-no-session-was-ever-issued-for", "ua", "ip"); !errors.Is(err, ErrSessionNotFound) {
 		t.Fatalf("unknown token: got %v, want ErrSessionNotFound", err)
 	}
-	orphan, _, err := IssueSession(ctx, f.sessions, NewAccountRoot(), "no-such-user", "ua", "ip", time.Hour)
+	orphan, _, err := issueTestSession(ctx, f.sessions, NewAccountRoot(), "no-such-user", "ua", "ip", time.Hour)
 	if err != nil {
 		t.Fatalf("IssueSession: %v", err)
 	}
@@ -326,12 +327,13 @@ func TestRefresh_SuccessorOfAnotherLineageIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first refresh: %v", err)
 	}
-	f.sessions.mu.Lock()
+	_, releaseView, viewErr := f.sessions.view(context.Background())
+	checkRecord(t, viewErr)
 	id := f.sessions.byHash[HashRefreshToken(b.RefreshToken)]
 	row := f.sessions.byID[id]
 	row.RotatedFromID = "another-session"
 	f.sessions.byID[id] = row
-	f.sessions.mu.Unlock()
+	releaseView()
 	f.clock.Advance(time.Second)
 	res, err := f.svc.Refresh(ctx, f.token, "ua", "ip")
 	if err == nil || errors.Is(err, ErrSessionRevoked) || res.RefreshToken != "" {

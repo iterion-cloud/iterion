@@ -5,12 +5,14 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/identity"
 	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
@@ -39,6 +41,9 @@ type AccessClaims struct {
 	IsSuperAdmin      bool   `json:"is_super_admin,omitempty"`
 	SessionID         string `json:"sid,omitempty"`
 	SessionGeneration int64  `json:"sgen,omitempty"`
+	// Display-only summary. Verify discards it when building Identity.
+	AMR      []string         `json:"amr,omitempty"`
+	AuthTime *jwt.NumericDate `json:"auth_time,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -169,6 +174,13 @@ func (s *JWTSigner) IssueAccess(id Identity) (token string, exp time.Time, err e
 // notAfter: it expires at notAfter when that comes before the access TTL
 // does. A zero notAfter bounds nothing.
 func (s *JWTSigner) IssueAccessUntil(id Identity, notAfter time.Time) (token string, exp time.Time, err error) {
+	return s.IssueAccessFor(id, notAfter, mfa.Verdict{})
+}
+
+// IssueAccessFor signs the gated session's display claims. The oldest
+// verification keeps a later proof or refresh from making older methods
+// look recent. A stand-in has neither an observed method nor a time.
+func (s *JWTSigner) IssueAccessFor(id Identity, notAfter time.Time, verdict mfa.Verdict) (token string, exp time.Time, err error) {
 	now := s.now().UTC()
 	exp = now.Add(s.accessTTL)
 	if !notAfter.IsZero() && notAfter.Before(exp) {
@@ -193,6 +205,24 @@ func (s *JWTSigner) IssueAccessUntil(id Identity, notAfter time.Time) (token str
 			ExpiresAt: jwt.NewNumericDate(exp),
 			ID:        jti,
 		},
+	}
+	for _, proof := range verdict.Assurance().Proofs {
+		if proof.Method == mfa.KindStandIn || proof.At.IsZero() {
+			continue
+		}
+		method := string(proof.Method)
+		switch proof.Method {
+		case mfa.KindPassword:
+			method = "pwd"
+		case mfa.KindTOTP:
+			method = "otp"
+		}
+		if !slices.Contains(claims.AMR, method) {
+			claims.AMR = append(claims.AMR, method)
+		}
+		if claims.AuthTime == nil || proof.At.Before(claims.AuthTime.Time) {
+			claims.AuthTime = jwt.NewNumericDate(proof.At)
+		}
 	}
 	t := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	t.Header["kid"] = s.activeKID

@@ -58,6 +58,9 @@ func (s *Server) handlePasswordResetConfirm(w http.ResponseWriter, r *http.Reque
 	// the password_reset flow, beside the user.password_reset row below.
 	attempt := loginAttempt{method: loginMethodPassword, flow: loginFlowPasswordReset}
 	res, err := s.authSvc.ConfirmPasswordReset(r.Context(), req.Token, req.Password, r.UserAgent(), s.clientIP(r))
+	if s.passwordActAnswer(w, r, res, err, "user.password_reset") {
+		return
+	}
 	if err != nil {
 		// A reset committed without a session (ErrPasswordChangedSignIn)
 		// answers its account: both rows name it.
@@ -96,6 +99,9 @@ func (s *Server) handleChangeMyPassword(w http.ResponseWriter, r *http.Request) 
 	// the caller's identity as the actor on both outcomes.
 	attempt := loginAttempt{method: loginMethodPassword, flow: loginFlowPasswordChange}
 	res, err := s.authSvc.ChangePassword(r.Context(), id.UserID, req.CurrentPassword, req.NewPassword, r.UserAgent(), s.clientIP(r))
+	if s.passwordActAnswer(w, r, res, err, "user.password_changed") {
+		return
+	}
 	if err != nil {
 		s.auditLoginFailed(r, attempt, err)
 		if errors.Is(err, auth.ErrPasswordChangedSignIn) {
@@ -125,8 +131,13 @@ func (s *Server) handleChangeMyPassword(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleRevokeAllSessions(w http.ResponseWriter, r *http.Request) {
 	id, _ := auth.FromContext(r.Context())
 	ended, err := s.endSessionsAndWhatTheyMinted(r.Context(), id.UserID)
+	if auth.RemovalApplied(err) {
+		s.clearAuthCookies(w)
+		writeLocalRemoval(w, r, http.StatusOK)
+		return
+	}
 	if err != nil && !ended.Raised {
-		s.identityFailure(w, r, err)
+		s.authError(w, r, err)
 		return
 	}
 	if err != nil {

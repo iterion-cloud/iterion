@@ -17,6 +17,7 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
 	"github.com/iterion-cloud/iterion/pkg/auth/desktopsso"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/identity"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
@@ -357,7 +358,9 @@ func mintDesktopTicket(t *testing.T, f *authRouteFixture, userID string) string 
 	if err != nil {
 		t.Fatalf("name the session root: %v", err)
 	}
-	ticket, err := f.s.desktopTickets.Mint(context.Background(), auth.DesktopLogin{UserID: userID, Root: root})
+	// Match the primary the callback must retain through redemption.
+	primary := mfa.Credential{ID: "password", Version: 1, Method: mfa.KindPassword, Level: mfa.AAL1}.Proof(time.Now().UTC())
+	ticket, err := f.s.desktopTickets.Mint(context.Background(), auth.DesktopLogin{UserID: userID, Root: root, Primary: &primary})
 	if err != nil {
 		t.Fatalf("mint ticket: %v", err)
 	}

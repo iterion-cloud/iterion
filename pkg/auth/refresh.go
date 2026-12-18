@@ -6,7 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"sync"
+	"maps"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,6 +15,9 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
 
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
 	"github.com/iterion-cloud/iterion/pkg/internal/mongoutil"
 	"github.com/iterion-cloud/iterion/pkg/lease"
 )
@@ -56,6 +59,9 @@ import (
 // A successor written but never claimed was handed to nobody, so its
 // predecessor is still its lineage's only credential (Service.refreshRetired).
 type Session struct {
+	Assurance  *mfa.Assurance            `bson:"assurance,omitempty" json:"-"`
+	ProofStamp *identity.ProvenanceStamp `bson:"proof_stamp,omitempty" json:"-"`
+
 	ID                string     `bson:"_id" json:"id"`
 	UserID            string     `bson:"user_id" json:"user_id"`
 	TokenHash         string     `bson:"token_hash" json:"-"`
@@ -429,7 +435,11 @@ func RevokedAccountRoot(generation int64) SessionRoot {
 // — root, the root of a new lineage — and returns the plaintext token to the
 // caller. The caller is responsible for setting the cookie / sending it to
 // the client. The root is delivered by the login that writes it.
-func IssueSession(ctx context.Context, store SessionStore, root SessionRoot, userID, userAgent, ip string, ttl time.Duration) (token string, sess Session, err error) {
+func IssueSession(ctx context.Context, store SessionStore, root SessionRoot, userID, userAgent, ip string, ttl time.Duration, scope mfa.Scope, v mfa.Verdict) (token string, sess Session, err error) {
+	if !v.ValidFor(userID, root.ID, mfa.Open, scope) && (!credentialtx.InTransaction(ctx) || !v.ValidFor(userID, root.ID, mfa.Replace, scope)) || !v.ValidGeneration(root.Generation) {
+		return "", Session{}, ErrTokenInvalid
+	}
+	proof := v.Assurance()
 	rawTok, _, err := GenerateRandomToken(refreshTokenBytes)
 	if err != nil {
 		return "", Session{}, fmt.Errorf("auth: gen refresh: %w", err)
@@ -439,6 +449,7 @@ func IssueSession(ctx context.Context, store SessionStore, root SessionRoot, use
 	}
 	now := time.Now().UTC()
 	sess = Session{
+		Assurance: &proof, ProofStamp: identity.StampProvenance(now, "session", userID, root.ID),
 		ID:          root.ID,
 		UserID:      userID,
 		TokenHash:   HashRefreshToken(rawTok),
@@ -458,7 +469,7 @@ func IssueSession(ctx context.Context, store SessionStore, root SessionRoot, use
 
 // MemorySessionStore is the in-memory SessionStore for tests.
 type MemorySessionStore struct {
-	mu       sync.Mutex
+	coord    *credentialtx.Memory
 	byID     map[string]Session
 	byHash   map[string]string // token hash → session id
 	byUserID map[string]map[string]bool
@@ -475,7 +486,11 @@ type MemorySessionStore struct {
 // NewMemorySessionStore returns an empty in-memory store on the process
 // clock.
 func NewMemorySessionStore() *MemorySessionStore {
-	return &MemorySessionStore{
+	return NewMemorySessionStoreWithCoordinator(credentialtx.SharedMemory())
+}
+
+func NewMemorySessionStoreWithCoordinator(coord *credentialtx.Memory) *MemorySessionStore {
+	return &MemorySessionStore{coord: coord,
 		byID:            map[string]Session{},
 		byHash:          map[string]string{},
 		byUserID:        map[string]map[string]bool{},
@@ -490,30 +505,36 @@ func NewMemorySessionStore() *MemorySessionStore {
 // SetClock replaces the store's clock — the one Now reads and RotateSession
 // stamps with — so a test can move it by hand.
 func (m *MemorySessionStore) SetClock(now func() time.Time) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock := credentialtx.View(context.Background(), m.coord, m, m.clone, m.publish)
+	defer unlock()
 	m.clock = now
 }
 
 // storeNow is the store's clock at millisecond precision, the precision
-// Mongo stores a date at. Callers hold m.mu.
+// Mongo stores a date at. Callers hold the transaction view.
 func (m *MemorySessionStore) storeNow() time.Time {
 	return m.clock().UTC().Truncate(time.Millisecond)
 }
 
-func (m *MemorySessionStore) Now(_ context.Context) (time.Time, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemorySessionStore) Now(ctx context.Context) (time.Time, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer unlock()
 	return m.storeNow(), nil
 }
 
-func (m *MemorySessionStore) CreateSession(_ context.Context, s Session) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemorySessionStore) CreateSession(ctx context.Context, s Session) error {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if _, ok := m.byHash[s.TokenHash]; ok {
 		return fmt.Errorf("%w: refresh token hash collision", ErrSessionExists)
 	}
-	m.byID[s.ID] = s
+	m.byID[s.ID] = s.snapshot()
 	m.byHash[s.TokenHash] = s.ID
 	if m.byUserID[s.UserID] == nil {
 		m.byUserID[s.UserID] = make(map[string]bool)
@@ -522,19 +543,25 @@ func (m *MemorySessionStore) CreateSession(_ context.Context, s Session) error {
 	return nil
 }
 
-func (m *MemorySessionStore) GetSessionByTokenHash(_ context.Context, tokenHash string) (Session, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemorySessionStore) GetSessionByTokenHash(ctx context.Context, tokenHash string) (Session, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return Session{}, err
+	}
+	defer unlock()
 	id, ok := m.byHash[tokenHash]
 	if !ok {
 		return Session{}, ErrSessionNotFound
 	}
-	return m.byID[id], nil
+	return m.byID[id].snapshot(), nil
 }
 
-func (m *MemorySessionStore) ClaimSession(_ context.Context, id string) (bool, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemorySessionStore) ClaimSession(ctx context.Context, id string) (bool, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
 	s, ok := m.byID[id]
 	if !ok || s.RevokedAt != nil {
 		return false, nil
@@ -547,7 +574,7 @@ func (m *MemorySessionStore) ClaimSession(_ context.Context, id string) (bool, e
 	return true, nil
 }
 
-// removeLocked drops s from every index. Callers hold m.mu.
+// removeLocked drops s from every index. Callers hold the transaction view.
 func (m *MemorySessionStore) removeLocked(s Session) {
 	delete(m.byID, s.ID)
 	if m.byHash[s.TokenHash] == s.ID {
@@ -560,7 +587,7 @@ func (m *MemorySessionStore) removeLocked(s Session) {
 
 // revokeLocked is what every revocation writes on one session: revoked_at
 // where it is absent, the rotation record cleared, the lineage stamped where
-// it is absent. Callers hold m.mu.
+// it is absent. Callers hold the transaction view.
 func (m *MemorySessionStore) revokeLocked(s Session, at time.Time) Session {
 	if s.RevokedAt == nil {
 		s.RevokedAt = &at
@@ -573,9 +600,12 @@ func (m *MemorySessionStore) revokeLocked(s Session, at time.Time) Session {
 	return s
 }
 
-func (m *MemorySessionStore) RevokeSession(_ context.Context, id string, at time.Time) (Rotation, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemorySessionStore) RevokeSession(ctx context.Context, id string, at time.Time) (Rotation, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return Rotation{}, err
+	}
+	defer unlock()
 	s, ok := m.byID[id]
 	if !ok {
 		return Rotation{}, ErrSessionNotFound
@@ -585,9 +615,12 @@ func (m *MemorySessionStore) RevokeSession(_ context.Context, id string, at time
 	return cleared, nil
 }
 
-func (m *MemorySessionStore) RevokeSessionIfNotRevoked(_ context.Context, id string, at time.Time) (bool, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemorySessionStore) RevokeSessionIfNotRevoked(ctx context.Context, id string, at time.Time) (bool, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
 	s, ok := m.byID[id]
 	if !ok {
 		return false, ErrSessionNotFound
@@ -600,9 +633,12 @@ func (m *MemorySessionStore) RevokeSessionIfNotRevoked(_ context.Context, id str
 	return true, nil
 }
 
-func (m *MemorySessionStore) RotateSession(_ context.Context, id string, rot Rotation) (time.Time, bool, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemorySessionStore) RotateSession(ctx context.Context, id string, rot Rotation) (time.Time, bool, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	defer unlock()
 	s, ok := m.byID[id]
 	if !ok || s.RevokedAt != nil {
 		return time.Time{}, false, nil
@@ -621,22 +657,28 @@ func (m *MemorySessionStore) RotateSession(_ context.Context, id string, rot Rot
 	return at, true, nil
 }
 
-func (m *MemorySessionStore) RecordLineageRevocation(_ context.Context, _ string, lineageID string, _ time.Time) error {
+func (m *MemorySessionStore) RecordLineageRevocation(ctx context.Context, _ string, lineageID string, _ time.Time) error {
 	if lineageID == "" {
 		return errors.New("auth: revoke a lineage: no lineage id")
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	m.revokedLineages[lineageID] = true
 	return nil
 }
 
-func (m *MemorySessionStore) RevokeLineageSessions(_ context.Context, userID, lineageID string, at time.Time) (int64, error) {
+func (m *MemorySessionStore) RevokeLineageSessions(ctx context.Context, userID, lineageID string, at time.Time) (int64, error) {
 	if lineageID == "" {
 		return 0, errors.New("auth: revoke a lineage: no lineage id")
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	var n int64
 	for id := range m.byUserID[userID] {
 		s := m.byID[id]
@@ -654,12 +696,15 @@ func (m *MemorySessionStore) RevokeLineageSessions(_ context.Context, userID, li
 // RevokeLineageSessions writes through, over the user's own rows only. The
 // newest-by-issued_at answer keeps the read deterministic should a store
 // ever hold more live rows than the one-row invariant allows.
-func (m *MemorySessionStore) LiveLineageSession(_ context.Context, userID, lineageID string) (Session, bool, error) {
+func (m *MemorySessionStore) LiveLineageSession(ctx context.Context, userID, lineageID string) (Session, bool, error) {
 	if lineageID == "" {
 		return Session{}, false, errors.New("auth: read the live session of a lineage: no lineage id")
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return Session{}, false, err
+	}
+	defer unlock()
 	var best Session
 	found := false
 	for id := range m.byUserID[userID] {
@@ -676,17 +721,20 @@ func (m *MemorySessionStore) LiveLineageSession(_ context.Context, userID, linea
 	if !found {
 		return Session{}, false, nil
 	}
-	return best, true, nil
+	return best.snapshot(), true, nil
 }
 
 // LineageStanding answers lineageStateOf over every row of the user's
 // lineage, on the store's clock.
-func (m *MemorySessionStore) LineageStanding(_ context.Context, userID, lineageID string, rotationWindow time.Duration) (LineageState, error) {
+func (m *MemorySessionStore) LineageStanding(ctx context.Context, userID, lineageID string, rotationWindow time.Duration) (LineageState, error) {
 	if lineageID == "" {
 		return LineageDead, errors.New("auth: read the standing of a lineage: no lineage id")
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return LineageDead, err
+	}
+	defer unlock()
 	var rows []Session
 	for id := range m.byUserID[userID] {
 		if s := m.byID[id]; s.lineage() == lineageID {
@@ -696,9 +744,12 @@ func (m *MemorySessionStore) LineageStanding(_ context.Context, userID, lineageI
 	return lineageStateOf(rows, m.storeNow(), rotationWindow), nil
 }
 
-func (m *MemorySessionStore) RecordAccountRevocation(_ context.Context, userID string, _ time.Time, floorLinks bool) (int64, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemorySessionStore) RecordAccountRevocation(ctx context.Context, userID string, _ time.Time, floorLinks bool) (int64, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	m.generations[userID]++
 	if floorLinks && m.generations[userID] > m.linkFloors[userID] {
 		m.linkFloors[userID] = m.generations[userID]
@@ -706,9 +757,12 @@ func (m *MemorySessionStore) RecordAccountRevocation(_ context.Context, userID s
 	return m.generations[userID], nil
 }
 
-func (m *MemorySessionStore) RevokeAccountSessions(_ context.Context, userID string, below int64, at time.Time) (int64, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemorySessionStore) RevokeAccountSessions(ctx context.Context, userID string, below int64, at time.Time) (int64, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	var n int64
 	for id := range m.byUserID[userID] {
 		s := m.byID[id]
@@ -722,18 +776,25 @@ func (m *MemorySessionStore) RevokeAccountSessions(_ context.Context, userID str
 }
 
 func (m *MemorySessionStore) ClaimCredentialChange(ctx context.Context, userID, owner string, ttl time.Duration) (bool, error) {
-	return m.claims.Acquire(ctx, credentialChangeLease(userID), owner, m.clockNow(), ttl)
+	now, err := m.clockNow(ctx)
+	if err != nil {
+		return false, err
+	}
+	return m.claims.Acquire(ctx, credentialChangeLease(userID), owner, now, ttl)
 }
 
 func (m *MemorySessionStore) ReleaseCredentialChange(ctx context.Context, userID, owner string) error {
 	return m.claims.Release(ctx, credentialChangeLease(userID), owner)
 }
 
-// clockNow reads the store's clock outside the lock.
-func (m *MemorySessionStore) clockNow() time.Time {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.clock()
+// Read the unrounded clock before acquiring the separate lease lock.
+func (m *MemorySessionStore) clockNow(ctx context.Context) (time.Time, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer unlock()
+	return m.clock(), nil
 }
 
 // credentialChangeLease names the lease that holds an account's
@@ -742,30 +803,42 @@ func credentialChangeLease(userID string) string {
 	return "auth/credential-change/" + userID
 }
 
-func (m *MemorySessionStore) SessionGeneration(_ context.Context, userID string) (int64, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemorySessionStore) SessionGeneration(ctx context.Context, userID string) (int64, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	return m.generations[userID], nil
 }
 
-func (m *MemorySessionStore) SSOLinkFloor(_ context.Context, userID string) (int64, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemorySessionStore) SSOLinkFloor(ctx context.Context, userID string) (int64, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	return m.linkFloors[userID], nil
 }
 
-func (m *MemorySessionStore) SessionRevoked(_ context.Context, s Session) (bool, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemorySessionStore) SessionRevoked(ctx context.Context, s Session) (bool, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
 	if m.revokedLineages[s.lineage()] {
 		return true, nil
 	}
 	return m.generations[s.UserID] > s.Generation, nil
 }
 
-func (m *MemorySessionStore) DeleteAccountSessions(_ context.Context, userID string) (int64, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemorySessionStore) DeleteAccountSessions(ctx context.Context, userID string) (int64, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	var n int64
 	for id := range m.byUserID[userID] {
 		m.removeLocked(m.byID[id])
@@ -775,9 +848,12 @@ func (m *MemorySessionStore) DeleteAccountSessions(_ context.Context, userID str
 	return n, nil
 }
 
-func (m *MemorySessionStore) DeleteExpired(_ context.Context, before time.Time) (int64, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemorySessionStore) DeleteExpired(ctx context.Context, before time.Time) (int64, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	var n int64
 	for _, s := range m.byID {
 		if s.ExpiresAt.Before(before) {
@@ -1223,4 +1299,38 @@ func (s *MongoSessionStore) DeleteExpired(ctx context.Context, before time.Time)
 		return 0, fmt.Errorf("auth: delete expired sessions: %w", err)
 	}
 	return res.DeletedCount, nil
+}
+
+func (m *MemorySessionStore) view(ctx context.Context) (*MemorySessionStore, func(), error) {
+	return credentialtx.ViewContext(ctx, m.coord, m, m.clone, m.publish)
+}
+func (m *MemorySessionStore) clone() *MemorySessionStore {
+	v := *m
+	v.byID = maps.Clone(m.byID)
+	v.byHash = maps.Clone(m.byHash)
+	v.byUserID = maps.Clone(m.byUserID)
+	for k, set := range v.byUserID {
+		v.byUserID[k] = maps.Clone(set)
+	}
+	v.generations = maps.Clone(m.generations)
+	v.linkFloors = maps.Clone(m.linkFloors)
+	v.revokedLineages = maps.Clone(m.revokedLineages)
+	return &v
+}
+func (m *MemorySessionStore) publish(v *MemorySessionStore) {
+	m.byID = v.byID
+	m.byHash = v.byHash
+	m.byUserID = v.byUserID
+	m.generations = v.generations
+	m.linkFloors = v.linkFloors
+	m.revokedLineages = v.revokedLineages
+}
+
+func (r Session) snapshot() Session {
+	if r.Assurance != nil {
+		a := r.Assurance.Clone()
+		r.Assurance = &a
+	}
+	r.ProofStamp = r.ProofStamp.Clone()
+	return r
 }

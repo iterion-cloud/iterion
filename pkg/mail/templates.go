@@ -129,3 +129,9 @@ iterion administrator.`, who, d.From, d.To, d.To)
 		template.HTMLEscapeString(who), template.HTMLEscapeString(d.From), template.HTMLEscapeString(d.To), template.HTMLEscapeString(d.To))
 	return Message{To: to, Subject: "Your iterion email address was changed", TextBody: text, HTMLBody: html}
 }
+
+// RenderFactorChanged deliberately knows neither the method nor its material.
+func RenderFactorChanged(to string) Message {
+	const body = "The two-factor sign-in settings on your iterion account have changed. If you did not make this change, contact your iterion administrator immediately."
+	return Message{To: to, Subject: "Your iterion sign-in settings changed", TextBody: body, HTMLBody: "<p>" + body + "</p>"}
+}

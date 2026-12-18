@@ -6,6 +6,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
+	"github.com/iterion-cloud/iterion/pkg/identity"
 )
 
 func runStoreSuite(t *testing.T, s Store) {
@@ -130,6 +133,48 @@ func runStoreSuite(t *testing.T, s Store) {
 		}
 		if n, err := s.RevokeAllByUser(ctx, "ra", at.Add(time.Hour)); err != nil || n != 0 {
 			t.Fatalf("a second RevokeAllByUser revoked %d (err %v), want 0", n, err)
+		}
+	})
+
+	t.Run("erase proofs only on revoked rows of the erased account", func(t *testing.T) {
+		proof := mfa.LegacyAssurance(mfa.Anchors{"holder"})
+		for _, row := range []Token{
+			{ID: "erased", UserID: "subject", RevokedAt: &now},
+			{ID: "live", UserID: "subject"},
+			{ID: "other", UserID: "other", RevokedAt: &now},
+		} {
+			row.TokenHash = "fixture-" + row.ID
+			row.CreatedAt = now.Add(-time.Hour)
+			row.Assurance = &proof
+			row.ProofStamp = &identity.ProvenanceStamp{}
+			if err := s.Create(ctx, row); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for range 2 {
+			if err := s.EraseProofs(ctx, "subject"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, id := range []string{"erased", "live", "other"} {
+			row, err := s.Get(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if id == "erased" {
+				if row.Assurance != nil || row.ProofStamp != nil {
+					t.Error("the revoked row retained its personal proofs")
+				}
+			} else if row.Assurance == nil || row.ProofStamp == nil {
+				t.Errorf("the %s row lost its proofs", id)
+			}
+			if id == "live" {
+				if row.RevokedAt != nil {
+					t.Error("the live row was revoked")
+				}
+			} else if row.RevokedAt == nil || !row.RevokedAt.Equal(now) {
+				t.Errorf("the %s row lost its first revocation time", id)
+			}
 		}
 	})
 

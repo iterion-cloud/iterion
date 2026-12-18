@@ -198,6 +198,8 @@ type DesktopAlertConfig struct {
 // Required in cloud mode; ignored in local mode (the studio process
 // is implicitly trusted to its TTY user).
 type AuthConfig struct {
+	CredentialActTimeout time.Duration `yaml:"credential_act_timeout"`
+	CredentialActIDTTL   time.Duration `yaml:"credential_act_id_ttl"`
 	// JWTSecret is a base64-encoded HS256 signing key (>=32 bytes).
 	// Required in cloud mode.
 	JWTSecret string `yaml:"jwt_secret"`

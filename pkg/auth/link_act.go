@@ -1,0 +1,320 @@
+package auth
+
+import (
+	"context"
+	"errors"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
+	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
+	"slices"
+)
+
+// Setup is inseparable from the first sign-in method. No reader can
+// mistake it for a fieldless credential left behind by a legacy writer.
+func (s *Service) createWithPrimary(ctx context.Context, u identity.User, link *identity.OIDCLink) (identity.User, error) {
+	if !s.RecordsEnabled() {
+		created, err := s.store.CreateUser(ctx, u)
+		if err == nil && link != nil {
+			err = s.store.UpsertOIDCLink(ctx, *link)
+		}
+		return created, err
+	}
+	if err := s.refuseDeclaredRegistration(u.Email); err != nil {
+		return identity.User{}, err
+	}
+	var created identity.User
+	acts := s.records.acts
+	err := credentialtx.Retry(ctx, acts.timeout, func(attempt context.Context) error {
+		return acts.runner.Run(attempt, func(tx context.Context) error {
+			now := s.now().UTC()
+			p := &identity.AccountProvenance{}
+			p.SetPlatformRole(false, now)
+			resolvedPassword(u, p, now, now, true)
+			if link != nil {
+				l := *link
+				if _, err := s.store.GetOIDCLink(tx, l.Provider, l.ProviderUserID); !errors.Is(err, identity.ErrNotFound) {
+					if err != nil {
+						return err
+					}
+					return ErrLinkAlreadyOwned
+				}
+				anchor, err := s.linkAnchor(tx, u, l.Provider)
+				if err != nil {
+					return err
+				}
+				c := historicLink(l, l.CreatedAt, anchor)
+				l.Provenance = l.BindLink(c, now)
+				p.RecordLink(l, now)
+				if err = s.store.UpsertOIDCLink(tx, l); err != nil {
+					return err
+				}
+			}
+			u.Provenance = p
+			var err error
+			created, err = s.store.CreateUser(tx, u)
+			return err
+		})
+	})
+	if err != nil {
+		return identity.User{}, err
+	}
+	return created, nil
+}
+
+func (s *Service) linkAnchor(ctx context.Context, u identity.User, provider string) (string, error) {
+	b := s.records.backfill
+	b.configure()
+	e, err := readEvidence(ctx, s.store, b.Evidence, u)
+	if err != nil {
+		return "", err
+	}
+	anchor := e.anchor(provider)
+	if b.Evidence != nil {
+		err = b.Evidence.EnsureProviderOff(ctx, providerKey(provider, anchor), s.now().UTC())
+	}
+	return anchor, err
+}
+
+func (s *Service) autoLink(ctx context.Context, l identity.OIDCLink) error {
+	if !s.RecordsEnabled() {
+		return s.store.UpsertOIDCLink(ctx, l)
+	}
+	_, err := s.linkAct(ctx, Identity{}, l, false, nil)
+	return err
+}
+
+func (s *Service) connect(ctx context.Context, ext oidc.ExternalUser, actor Identity) (LinkWrite, error) {
+	if actor.SessionLineage == "" || actor.UserID == "" {
+		return LinkWrite{}, ErrTokenInvalid
+	}
+	l := identity.OIDCLink{UserID: actor.UserID, Provider: ext.Provider, ProviderUserID: ext.Subject, CreatedAt: s.now().UTC(), Email: identity.NormalizeEmail(ext.Email), SessionLineage: actor.SessionLineage, WriterGeneration: actor.SessionGeneration}
+	nonce, err := WithActID(ctx, "")
+	if err != nil {
+		return LinkWrite{}, err
+	}
+	w := LinkWrite{flow: ActID(nonce), ext: ext, userID: actor.UserID, lineage: actor.SessionLineage}
+	w.Created, err = s.linkAct(ctx, actor, l, false, &w)
+	return w, err
+}
+
+func (s *Service) linkAct(ctx context.Context, actor Identity, l identity.OIDCLink, unlink bool, flow *LinkWrite) (bool, error) {
+	id := l.UserID
+	auto := actor.UserID == ""
+	if id == "" || l.Provider == "" || l.ProviderUserID == "" || auto && unlink || !auto && actor.UserID != id {
+		return false, ErrNotDerivable
+	}
+	ctx, release, err := s.claimCredentialChange(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	kind := "sso-link"
+	if unlink {
+		kind = "sso-unlink"
+	} else if auto {
+		kind = "sso-auto-link"
+	}
+	b := actBinding{actor: id, target: id, kind: kind, inputs: []string{l.Provider, l.ProviderUserID, l.SessionLineage}}
+	check := func(ctx context.Context) (identity.User, mfa.Verdict, error) {
+		if auto {
+			u, err := s.store.GetUser(ctx, id)
+			if err != nil {
+				return identity.User{}, mfa.Verdict{}, err
+			}
+			if u.Email != l.Email {
+				return identity.User{}, mfa.Verdict{}, ErrLinkRequiresConsent
+			}
+			return u, mfa.Verdict{}, ssoRefusal(u)
+		}
+		u, v, err := s.presentation(ctx, actor, mfa.AccountScope(), mfa.Check)
+		if err != nil {
+			return identity.User{}, v, err
+		}
+		if v.Restricted() {
+			proof := mfa.RemovedIdentity{Provider: l.Provider, Subject: l.ProviderUserID}
+			if unlink || u.Provenance == nil || !slices.ContainsFunc(u.Provenance.Removed, func(e identity.LinkEntry) bool {
+				return v.AllowsRelink(mfa.RemovedIdentity{Provider: e.Provider, Subject: e.Subject}, proof, true)
+			}) {
+				return identity.User{}, v, ErrRestricted
+			}
+		}
+		return u, v, nil
+	}
+	initial, has := ctx.Value(admissionKey{}).(admission)
+	changed := false
+	replay, err := s.records.acts.run(ctx, func(attempt context.Context) (actBinding, prepareAct, error) {
+		u, _, err := check(attempt)
+		if err != nil {
+			return b, nil, err
+		}
+		version := u.CredentialVersion
+		if has && !auto {
+			if initial.id != id {
+				return b, nil, ErrTokenInvalid
+			}
+			version = initial.version
+			has = false
+		}
+		return b, func(context.Context) (func(context.Context) error, error) {
+			return func(tx context.Context) error {
+				changed = false
+				live, v, err := check(tx)
+				if err != nil {
+					return err
+				}
+				live, a, err := s.facts(tx, live)
+				if err != nil {
+					return err
+				}
+				if live.CredentialVersion != version {
+					return ErrCredentialConflict
+				}
+				p := live.Provenance.Clone()
+				if unlink {
+					if err = s.unlink(tx, id, l.Provider, l.ProviderUserID); err != nil {
+						return err
+					}
+					p.RemoveLink(l.Provider, l.ProviderUserID, false, s.now())
+				} else {
+					changed, err = s.recordLink(tx, live, a, p, l, v, auto, flow)
+					if err != nil || !changed {
+						return err
+					}
+				}
+				if _, err = s.store.PatchUser(tx, id, identity.UserPatch{Provenance: p, IfProvenance: &live.Provenance}); err != nil {
+					return err
+				}
+				if !actor.ExpiresAt.IsZero() && !s.now().Before(actor.ExpiresAt) {
+					return ErrTokenExpired
+				}
+				if err := s.reportRecovery(tx, live, a); err != nil {
+					return err
+				}
+				return s.touch(tx, Identity{UserID: id, Credential: actor.Credential, CredentialID: actor.CredentialID}, identity.CredentialWrite{Advance: true, IfVersion: &version, Protection: true})
+			}, nil
+		}, nil
+	})
+	return !replay && err == nil && changed, err
+}
+
+func (s *Service) recordLink(ctx context.Context, u identity.User, a mfa.Account, p *identity.AccountProvenance, l identity.OIDCLink, v mfa.Verdict, auto bool, flow *LinkWrite) (bool, error) {
+	if flow != nil {
+		flow.prior = nil
+	}
+	existing, err := s.store.GetOIDCLink(ctx, l.Provider, l.ProviderUserID)
+	if err == nil {
+		if existing.UserID != l.UserID {
+			return false, ErrLinkAlreadyOwned
+		}
+		void, err := s.linkVoid(ctx, existing)
+		if err != nil || !void {
+			return false, err
+		}
+		if auto {
+			return false, ErrLinkRequiresConsent
+		}
+		l.CreatedAt = existing.CreatedAt
+		if flow != nil {
+			flow.prior = &existing
+		}
+	} else if !errors.Is(err, identity.ErrNotFound) {
+		return false, err
+	}
+	if a.Marked && !a.Enrolled() && s.records.Armed() && !v.Restricted() {
+		return false, ErrLinkRequiresConsent
+	}
+	if auto && s.records.Armed() && a.Marked && !a.Enrolled() {
+		return false, ErrLinkRequiresConsent
+	}
+	anchor, err := s.linkAnchor(ctx, u, l.Provider)
+	if err != nil {
+		return false, err
+	}
+	c := mfa.AutoLink(identity.LinkCredentialID(l.Provider, l.ProviderUserID), l.Provider, anchor, u.CredentialVersion+1)
+	if !auto {
+		c = a.SessionPrimary(c, v.Assurance().Latest(), false)
+	}
+	l.Provenance = l.BindLink(c, s.now())
+	if flow != nil {
+		l.Provenance.Flow = flow.flow
+	}
+	p.RecordLink(l, s.now())
+	if err = s.store.UpsertOIDCLink(ctx, l); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// A failed callback owns exactly one write. A subsequent link from the
+// very same session, or one transferred to a new lineage, is not its own.
+func (s *Service) undoRecordedLink(ctx context.Context, w LinkWrite) error {
+	if w.flow == "" || w.lineage == "" {
+		return nil
+	}
+	return credentialtx.Retry(ctx, s.records.acts.timeout, func(attempt context.Context) error {
+		return s.records.acts.runner.Run(attempt, func(tx context.Context) error {
+			u, err := s.store.GetUser(tx, w.userID)
+			if errors.Is(err, identity.ErrNotFound) || err == nil && u.Status == identity.UserStatusErased {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			l, err := s.store.GetOIDCLink(tx, w.ext.Provider, w.ext.Subject)
+			if errors.Is(err, identity.ErrNotFound) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if l.UserID != w.userID || l.SessionLineage != w.lineage || l.Provenance == nil || l.Provenance.Flow != w.flow {
+				return nil
+			}
+			// A legacy personal grant may still depend on this link.
+			// Freeze its proof before taking back the callback's row.
+			u, before, err := s.facts(tx, u)
+			if err != nil {
+				return err
+			}
+			p := u.Provenance.Clone()
+			if p == nil {
+				return ErrCredentialConflict
+			}
+			p.RemoveLink(l.Provider, l.ProviderUserID, false, s.now())
+			if w.prior != nil {
+				restored, e := s.store.RestoreOIDCLink(tx, *w.prior, w.lineage)
+				if e != nil {
+					return e
+				}
+				if !restored {
+					return ErrCredentialConflict
+				}
+				if w.prior.Bound() {
+					p.RecordLink(*w.prior, s.now())
+				}
+			} else if err = s.store.DeleteOIDCLink(tx, l.Provider, l.ProviderUserID); err != nil {
+				return err
+			}
+			if _, err = s.store.PatchUser(tx, u.ID, identity.UserPatch{Provenance: p, IfProvenance: &u.Provenance}); err != nil {
+				return err
+			}
+			if err := s.reportRecovery(tx, u, before); err != nil {
+				return err
+			}
+			_, err = s.store.WriteCredential(tx, u.ID, identity.CredentialWrite{Advance: true, IfVersion: &u.CredentialVersion, Protection: true})
+			return err
+		})
+	})
+}
+
+// A restricted caller can only initiate a proof of a previously removed
+// identity. The callback compares the verified subject inside linkAct.
+func (s *Service) MayProveRemovedLink(ctx context.Context, id Identity, provider string) bool {
+	if id.Credential != CredentialAccessToken || provider == "" || !s.RecordsEnabled() {
+		return false
+	}
+	u, v, err := s.StandingFor(ctx, id, mfa.ProveHeldFactor)
+	return err == nil && v.Restricted() && u.Provenance != nil &&
+		slices.ContainsFunc(u.Provenance.Removed, func(e identity.LinkEntry) bool { return e.Provider == provider && e.Subject != "" })
+}

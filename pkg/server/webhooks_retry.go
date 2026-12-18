@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -387,6 +388,7 @@ func (s *Server) parkFailedSpineClaim(ctx context.Context, cfg webhooks.Config, 
 }
 
 type webhookAcceptedResponse struct {
+	ActID      string `json:"act_id,omitempty"`
 	Status     string `json:"status"`
 	DeliveryID string `json:"delivery_id"`
 }
@@ -424,6 +426,11 @@ func (s *Server) sweepWebhookRetries(ctx context.Context, now time.Time) {
 	for _, d := range due {
 		if ctx.Err() != nil {
 			return
+		}
+		// An operator's dispatch (including an unknown launch result)
+		// cannot be retried by a sweeper on another replica.
+		if held, err := s.authSvc.WebhookRetryHeld(ctx, d.ID); err != nil || held {
+			continue
 		}
 		_, launch := s.prepareWebhookRetry(ctx, d)
 		if launch == nil {
@@ -538,6 +545,9 @@ func (s *Server) handleRetryWebhookDelivery(w http.ResponseWriter, r *http.Reque
 		return
 	default:
 	}
+	if s.dispatchReceipt(w, r, auth.WebhookDispatch(r.PathValue("id"), 0)) {
+		return
+	}
 	ctx, cancel := launchBookingContext(r.Context())
 	defer cancel()
 	d, err := s.webhookDeliveries.Get(ctx, r.PathValue("id"))
@@ -551,6 +561,51 @@ func (s *Server) handleRetryWebhookDelivery(w http.ResponseWriter, r *http.Reque
 	}
 	if !retryableWebhookDelivery(d) {
 		writeJSONStatus(w, http.StatusConflict, map[string]string{"error": "delivery_not_retryable", "status": d.Status, "delivery_id": d.ID})
+		return
+	}
+	if s.authSvc.RecordsEnabled() {
+		op := auth.WebhookDispatch(d.ID, d.Attempts)
+		work := auth.DispatchWork{
+			Check: func(tx context.Context) error {
+				current, e := s.webhookDeliveries.Get(tx, d.ID)
+				if e != nil {
+					return e
+				}
+				if !reflect.DeepEqual(current, d) {
+					return errPlatformCAS
+				}
+				return nil
+			},
+			Send: func(call context.Context) auth.DispatchPhase {
+				// The webhook's own principal, quotas and attempt CAS apply
+				// after the platform dispatch has been durably admitted.
+				booking, finish := launchBookingContext(call)
+				defer finish()
+				out, launch := s.prepareWebhookRetry(booking, d)
+				if launch == nil {
+					if out.httpStatus >= 500 {
+						return auth.DispatchUncertain
+					}
+					return auth.DispatchCancelled
+				}
+				result := launch(booking)
+				if result.Status == webhooks.StatusLaunched {
+					s.scheduleForgeBoardProjection(d.ProjectPath)
+					return auth.DispatchComplete
+				}
+				// Only a definitive, durably recorded refusal can put the
+				// delivery back on the automatic retry schedule.
+				now, e := s.webhookDeliveries.Get(booking, d.ID)
+				if e == nil && now.Attempts == d.Attempts+1 && now.Status == result.Status && (now.RunID != "" || retryableWebhookDelivery(now) || now.Status == webhooks.StatusLaunchExhausted) {
+					return auth.DispatchComplete
+				}
+				return auth.DispatchUncertain
+			},
+		}
+		if !s.dispatchPlatform(w, r, op, work) {
+			return
+		}
+		writeWebhookAccepted(w, webhookAcceptedResponse{Status: webhooks.StatusAccepted, DeliveryID: d.ID, ActID: auth.ActID(r.Context())})
 		return
 	}
 	out, launch := s.prepareWebhookRetry(ctx, d)

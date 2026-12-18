@@ -115,12 +115,8 @@ func runWSMaxLifetime() time.Duration {
 	return envDurationOrDefault("ITERION_RUN_WS_MAX_LIFETIME", defaultRunWSMaxLifetime)
 }
 
-// runWSStandingTickPeriod is how often a SUBSCRIBED passive connection
-// re-derives its standing. The ADR-148 review's F1: subscribe and
-// subscribe_logs carry no envelope of their own, so without a tick a
-// stream would outlive the standing it was opened under until the
-// lifetime cap. Overridable like the lifetime cap; the standing read
-// inside a tick is bounded by runWSStandingTimeout.
+// runWSStandingTickPeriod sets the standing interval for both run
+// sockets and the file-event hub, including idle connections (ADR-191).
 const defaultRunWSStandingTick = 5 * time.Minute
 
 func runWSStandingTickPeriod() time.Duration {
@@ -580,7 +576,7 @@ func (c *runConn) watchLifetime() {
 // watchStanding is the passive connection's half of the standing rule.
 // subscribe and subscribe_logs carry no envelope of their own, so the
 // mutating-envelope gate never re-derives their scope. Every tick, a
-// SUBSCRIBED connection re-asks what the upgrade answered once — does the
+// connection re-asks what the upgrade answered once — does the
 // credential still stand, and does a viewer standing in the run's team
 // still hold? The run-visibility axis is part of that standing (ADR-148):
 // closing it, or removing the org-membership it leaned on, ends the
@@ -592,14 +588,6 @@ func (c *runConn) watchStanding() {
 	if c.identity.Credential == "" {
 		return
 	}
-	// A cross-store connection (?store=) watches a FOREIGN store's run:
-	// runTenant below reads the primary store and would answer not-found,
-	// closing the socket at the first tick with a reason that names no
-	// bound — the same exemption the mutating-envelope gate makes for
-	// c.xStore (the ADR-148 review's R63ff56).
-	if c.xStore != nil {
-		return
-	}
 	t := time.NewTicker(runWSStandingTickPeriod())
 	defer t.Stop()
 	for {
@@ -607,12 +595,6 @@ func (c *runConn) watchStanding() {
 		case <-c.closed:
 			return
 		case <-t.C:
-		}
-		c.mu.Lock()
-		idle := c.eventOwner == nil && c.logOwner == nil
-		c.mu.Unlock()
-		if idle {
-			continue
 		}
 		ctx, cancel := context.WithTimeout(c.authCtx(), runWSStandingTimeout)
 		user, err := c.server.checkStanding(ctx, c.identity)
@@ -626,6 +608,12 @@ func (c *runConn) watchStanding() {
 			}
 			c.closeWithReason(websocket.ClosePolicyViolation, wsCloseCredentialRefused, err.Error())
 			return
+		}
+		// A foreign store's run has no scope in the primary store.
+		// Its opening credential must still pass every tick.
+		if c.xStore != nil {
+			cancel()
+			continue
 		}
 		scoped := c.identity
 		scoped.IsSuperAdmin = user.IsSuperAdmin

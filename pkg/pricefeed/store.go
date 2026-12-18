@@ -2,6 +2,7 @@ package pricefeed
 
 import (
 	"context"
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
 	"maps"
 	"slices"
 	"sync"
@@ -133,7 +134,6 @@ func nextConfigStamp(previous, now time.Time, precision time.Duration) time.Time
 // any single-process shape that wants feeds without a database. The
 // conformance suite pins it to the Mongo twin's semantics.
 type MemoryConfigStore struct {
-	mu      sync.Mutex
 	configs map[string]*ConfigRecord
 }
 
@@ -146,11 +146,11 @@ func NewMemoryConfigStore() *MemoryConfigStore {
 // an expired or cancelled ctx answers the ctx's error, as a database read
 // does: the fold's per-level deadline reads the same here as in Mongo.
 func (m *MemoryConfigStore) Get(ctx context.Context, docID string) (*ConfigRecord, error) {
-	if err := ctx.Err(); err != nil {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
 		return nil, err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer unlock()
 	if rec, ok := m.configs[docID]; ok {
 		return cloneConfigRecord(rec), nil
 	}
@@ -158,9 +158,12 @@ func (m *MemoryConfigStore) Get(ctx context.Context, docID string) (*ConfigRecor
 }
 
 // Put writes one config document, stamping UpdatedAt.
-func (m *MemoryConfigStore) Put(_ context.Context, docID string, rec *ConfigRecord) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryConfigStore) Put(ctx context.Context, docID string, rec *ConfigRecord) error {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	cp := cloneConfigRecord(rec)
 	var previous time.Time
 	if old := m.configs[docID]; old != nil {
@@ -172,9 +175,12 @@ func (m *MemoryConfigStore) Put(_ context.Context, docID string, rec *ConfigReco
 }
 
 // PutIfUnchanged CASses on the stored UpdatedAt (zero = no document).
-func (m *MemoryConfigStore) PutIfUnchanged(_ context.Context, docID string, rec *ConfigRecord, prevUpdatedAt time.Time) (bool, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryConfigStore) PutIfUnchanged(ctx context.Context, docID string, rec *ConfigRecord, prevUpdatedAt time.Time) (bool, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
 	old, ok := m.configs[docID]
 	if (!ok && !prevUpdatedAt.IsZero()) || (ok && !old.UpdatedAt.Equal(prevUpdatedAt)) {
 		return false, nil
@@ -186,9 +192,12 @@ func (m *MemoryConfigStore) PutIfUnchanged(_ context.Context, docID string, rec 
 }
 
 // DeleteIfUnchanged removes the document when the stamp still matches.
-func (m *MemoryConfigStore) DeleteIfUnchanged(_ context.Context, docID string, prevUpdatedAt time.Time) (bool, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryConfigStore) DeleteIfUnchanged(ctx context.Context, docID string, prevUpdatedAt time.Time) (bool, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
 	old, ok := m.configs[docID]
 	if !ok {
 		return false, nil
@@ -201,9 +210,12 @@ func (m *MemoryConfigStore) DeleteIfUnchanged(_ context.Context, docID string, p
 }
 
 // List answers every config document by id.
-func (m *MemoryConfigStore) List(_ context.Context) (map[string]*ConfigRecord, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryConfigStore) List(ctx context.Context) (map[string]*ConfigRecord, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	out := make(map[string]*ConfigRecord, len(m.configs))
 	for id, rec := range m.configs {
 		out[id] = cloneConfigRecord(rec)
@@ -255,4 +267,10 @@ func (m *MemoryStateStore) List(_ context.Context) (map[string]*StateRecord, err
 		out[id] = cloneStateRecord(rec)
 	}
 	return out, nil
+}
+
+func (m *MemoryConfigStore) view(ctx context.Context) (*MemoryConfigStore, func(), error) {
+	return credentialtx.ViewContext(ctx, credentialtx.SharedMemory(), m, func() *MemoryConfigStore {
+		return &MemoryConfigStore{configs: maps.Clone(m.configs)}
+	}, func(v *MemoryConfigStore) { m.configs = v.configs })
 }

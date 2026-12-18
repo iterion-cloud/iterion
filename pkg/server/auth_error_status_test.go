@@ -20,6 +20,7 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
 	"github.com/iterion-cloud/iterion/pkg/auth/desktopsso"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
 	"github.com/iterion-cloud/iterion/pkg/auth/orgsso"
 	"github.com/iterion-cloud/iterion/pkg/auth/passwordseal"
@@ -42,6 +43,16 @@ var sentinelStatus = map[string]struct {
 	err    error
 	status int
 }{
+	"auth.ErrDispatchHeld":             {auth.ErrDispatchHeld, http.StatusConflict},
+	"auth.ErrCredentialConflict":       {auth.ErrCredentialConflict, http.StatusConflict},
+	"auth.ErrCredentialNotDurable":     {auth.ErrCredentialNotDurable, http.StatusServiceUnavailable},
+	"auth.ErrIdempotencyKeyMismatch":   {auth.ErrIdempotencyKeyMismatch, http.StatusUnprocessableEntity},
+	"auth.ErrRestricted":               {auth.ErrRestricted, http.StatusForbidden},
+	"auth.ErrStepUp":                   {auth.ErrStepUp, http.StatusForbidden},
+	"auth.ErrSecondFactor":             {auth.ErrSecondFactor, http.StatusForbidden},
+	"identity.ErrCredentialWrite":      {identity.ErrCredentialWrite, http.StatusInternalServerError},
+	"auth/mfa.ErrKeyUnavailable":       {mfa.ErrKeyUnavailable, http.StatusInternalServerError},
+	"auth/mfa.ErrTransactionRequired":  {mfa.ErrTransactionRequired, http.StatusInternalServerError},
 	"auth.ErrInvalidCredentials":       {auth.ErrInvalidCredentials, http.StatusUnauthorized},
 	"auth.ErrAccountDisabled":          {auth.ErrAccountDisabled, http.StatusUnauthorized},
 	"auth.ErrAccountErased":            {auth.ErrAccountErased, http.StatusUnauthorized},
@@ -120,6 +131,13 @@ var sentinelAnsweredElsewhere = map[string]struct {
 	err   error
 	where string
 }{
+	"auth.ErrBootstrapReplaced":              {auth.ErrBootstrapReplaced, "consumed by bootstrap reconciliation and the password login challenge"},
+	"auth/mfa.ErrBadCode":                    {mfa.ErrBadCode, "factorFailure: 401 mfa_invalid"},
+	"auth/mfa.ErrExpiredChallenge":           {mfa.ErrExpiredChallenge, "factorFailure: 401 mfa_invalid"},
+	"auth/mfa.ErrFactorChanged":              {mfa.ErrFactorChanged, "factorFailure: 401 mfa_invalid"},
+	"auth/mfa.ErrAmbiguousCode":              {mfa.ErrAmbiguousCode, "factorFailure: 409 mfa_ambiguous_code"},
+	"auth/mfa.ErrRecordsDormant":             {mfa.ErrRecordsDormant, "factorFailure: 403 mfa_not_armed"},
+	"identity.ErrProvenanceChanged":          {identity.ErrProvenanceChanged, "a failed compare-and-set while migrating or arming, retried as a credential conflict"},
 	"auth/desktopsso.ErrTicketNotFound":      {desktopsso.ErrTicketNotFound, "handleDesktopExchange: 401 invalid or expired ticket"},
 	"auth/wsticket.ErrTicketNotFound":        {wsticket.ErrTicketNotFound, "wsTicketIdentity: errWSTicketRefused, the 401 of requireAuth's WS-ticket branch"},
 	"auth/oidc.ErrUnknownProvider":           {oidc.ErrUnknownProvider, "resolveConnector and LoginWithExternalForOrg: 404 at /start, an sso_error redirect at the callback, 400 on the GitHub-orgs routes"},

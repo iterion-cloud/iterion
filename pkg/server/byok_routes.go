@@ -400,14 +400,30 @@ func (s *Server) handleCreateApiKey(w http.ResponseWriter, r *http.Request, team
 	// is an org id while the row belongs under the reserved org-tier
 	// scope. teamID is already the right value on all three callers.
 	ctx := teamTenantCtx(r.Context(), teamID)
-	if err := s.apiKeys.Create(ctx, key); err != nil {
-		httpError(w, http.StatusInternalServerError, "%s", err.Error())
-		return
-	}
-	if req.IsDefault {
-		if err := s.apiKeys.ClearDefault(ctx, teamID, userID, provider, keyID); err != nil {
-			httpError(w, http.StatusInternalServerError, "key %s created but clearing previous default failed: %v", keyID, err)
+	if teamID == secrets.PlatformTenantID && s.authSvc.RecordsEnabled() {
+		public := req
+		public.Secret = ""
+		if !s.platformWrite(w, r.WithContext(ctx), "platform-key-create", public, func(tx context.Context) error {
+			if err := s.apiKeys.Create(tx, key); err != nil {
+				return err
+			}
+			if req.IsDefault {
+				return s.apiKeys.ClearDefault(tx, teamID, userID, provider, keyID)
+			}
+			return nil
+		}) {
 			return
+		}
+	} else {
+		if err := s.apiKeys.Create(ctx, key); err != nil {
+			httpError(w, http.StatusInternalServerError, "%s", err.Error())
+			return
+		}
+		if req.IsDefault {
+			if err := s.apiKeys.ClearDefault(ctx, teamID, userID, provider, keyID); err != nil {
+				httpError(w, http.StatusInternalServerError, "key %s created but clearing previous default failed: %v", keyID, err)
+				return
+			}
 		}
 	}
 	meta := map[string]any{"name": key.Name, "provider": string(provider), "user_scoped": userID != ""}
@@ -734,26 +750,48 @@ func (s *Server) handleUpdateApiKeyIn(w http.ResponseWriter, r *http.Request, sc
 			return
 		}
 	}
-	updated, err := s.apiKeys.Patch(ctx, key.ID, patch)
-	if err != nil {
-		if errors.Is(err, secrets.ErrApiKeyNotFound) {
-			httpError(w, http.StatusNotFound, "key not found")
+	var updated secrets.ApiKey
+	if key.ScopeTeamID == secrets.PlatformTenantID && s.authSvc.RecordsEnabled() {
+		public := req
+		public.Secret = nil
+		if !s.platformWrite(w, r.WithContext(ctx), "platform-key-update", []any{key.ID, public, rotated}, func(tx context.Context) error {
+			var err error
+			updated, err = s.apiKeys.Patch(tx, key.ID, patch)
+			if errors.Is(err, secrets.ErrApiKeyChanged) {
+				return errPlatformCAS
+			}
+			if err != nil {
+				return err
+			}
+			if req.IsDefault != nil && *req.IsDefault && updated.IsDefault {
+				return s.apiKeys.ClearDefault(tx, updated.ScopeTeamID, updated.ScopeUserID, updated.Provider, updated.ID)
+			}
+			return nil
+		}) {
 			return
 		}
-		if errors.Is(err, secrets.ErrApiKeyChanged) {
-			httpError(w, http.StatusConflict, "key %s was rotated or moved by another writer while this update was prepared — read it again and retry", key.ID)
+	} else {
+		updated, err = s.apiKeys.Patch(ctx, key.ID, patch)
+		if err != nil {
+			if errors.Is(err, secrets.ErrApiKeyNotFound) {
+				httpError(w, http.StatusNotFound, "key not found")
+				return
+			}
+			if errors.Is(err, secrets.ErrApiKeyChanged) {
+				httpError(w, http.StatusConflict, "key %s was rotated or moved by another writer while this update was prepared — read it again and retry", key.ID)
+				return
+			}
+			httpError(w, http.StatusInternalServerError, "%s", err.Error())
 			return
 		}
-		httpError(w, http.StatusInternalServerError, "%s", err.Error())
-		return
-	}
-	// Only a request that PROMOTES this key clears the others: a rename of
-	// the current default must not race a concurrent promotion of another
-	// key and erase it (updated is already stale by the time it is read).
-	if req.IsDefault != nil && *req.IsDefault && updated.IsDefault {
-		if err := s.apiKeys.ClearDefault(ctx, updated.ScopeTeamID, updated.ScopeUserID, updated.Provider, updated.ID); err != nil {
-			httpError(w, http.StatusInternalServerError, "key updated but clearing previous default failed: %v", err)
-			return
+		// Only a request that PROMOTES this key clears the others: a rename of
+		// the current default must not race a concurrent promotion of another
+		// key and erase it (updated is already stale by the time it is read).
+		if req.IsDefault != nil && *req.IsDefault && updated.IsDefault {
+			if err := s.apiKeys.ClearDefault(ctx, updated.ScopeTeamID, updated.ScopeUserID, updated.Provider, updated.ID); err != nil {
+				httpError(w, http.StatusInternalServerError, "key updated but clearing previous default failed: %v", err)
+				return
+			}
 		}
 	}
 	umeta := map[string]any{"name": updated.Name, "rotated": rotated}
@@ -814,7 +852,11 @@ func (s *Server) handleDeleteApiKeyIn(w http.ResponseWriter, r *http.Request, sc
 	if key.ScopeUserID == "" && !s.apiKeyChoiceAdmitted(w, r, id) {
 		return
 	}
-	if err := s.apiKeys.Delete(ctx, key.ID); err != nil {
+	if key.ScopeTeamID == secrets.PlatformTenantID && s.authSvc.RecordsEnabled() {
+		if !s.platformWrite(w, r.WithContext(ctx), "platform-key-delete", key.ID, func(tx context.Context) error { return s.apiKeys.Delete(tx, key.ID) }) {
+			return
+		}
+	} else if err := s.apiKeys.Delete(ctx, key.ID); err != nil {
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}

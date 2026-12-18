@@ -65,8 +65,7 @@ var connectorIngressIPBucket = authBucketCfg{rate: 20, burst: 200}
 // tenant's backlog is full.
 const connectorBacklogRetryAfter = 30 * time.Second
 
-// ingressWriteTimeout bounds the intake write, which runs detached from the
-// request.
+// ingressWriteTimeout bounds each store phase after verification.
 const ingressWriteTimeout = 10 * time.Second
 
 // maxIngressErrorText bounds what a refusal's cause may put in the log or an
@@ -265,7 +264,12 @@ func (s *Server) handleConnectorIngress(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// Authenticated: the admission every inbound lane applies.
+	// Once verified, the delivery can outlive the sender. Give admission
+	// its own deadline so a disconnect during the tenant lookup or quota
+	// check cannot cancel the delivery before the intake write starts.
+	ctx, cancelAdmission := context.WithTimeout(context.WithoutCancel(ctx), s.ingressWriteBound())
+	defer cancelAdmission()
+	r = r.WithContext(ctx)
 	if !s.webhookLive(w, r, cfg) || !s.webhookRateAllowed(w, cfg) {
 		return
 	}
@@ -369,7 +373,7 @@ func (s *Server) handleConnectorIngress(w http.ResponseWriter, r *http.Request) 
 	writeIngressAck(w, d.Ack)
 }
 
-// ingressWriteBound is the bound of the intake write and of its re-read
+// ingressWriteBound bounds admission, the intake write and its re-read separately
 // (ingressWriteTimeout unless a test sets ingressWriteLimit).
 func (s *Server) ingressWriteBound() time.Duration {
 	if s.ingressWriteLimit > 0 {

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/backend/detect"
 	"github.com/iterion-cloud/iterion/pkg/botsetup"
 	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
@@ -32,6 +33,12 @@ type routeOp struct {
 	responseStatus int
 	description    string
 	errors         map[int]string
+	// Credential acts accept one stable request id. A replay that would
+	// otherwise deliver one-time material returns only a receipt.
+	credentialAct bool
+	replayReceipt bool
+	linkAnswer    bool
+	challenge     bool
 	// requestOptional marks a body the handler accepts EMPTY (every field has
 	// a default); the spec must not declare it required.
 	requestOptional bool
@@ -71,10 +78,17 @@ var botIDParam = queryParam{
 	schemaType:  "string",
 }
 
+type challengeResponse struct {
+	Error     string      `json:"error"`
+	ErrorCode string      `json:"error_code,omitempty"`
+	Challenge *mfa.Prompt `json:"challenge,omitempty"`
+}
+
 // routeSchemas maps "METHOD /pattern" (matching the recorded route key) to the
 // Go types of its request/response bodies. Seeded with the high-value,
 // CLI-driven surface; extend it route-by-route as schemas are needed.
 func routeSchemas() map[string]routeOp {
+	factorErrors := map[int]string{401: "Authentication required or mfa_invalid", 403: "mfa_not_armed, step_up_required or restricted_session", 409: "mfa_ambiguous_code or credential_change_busy", 429: "Throttled like a sign-in"}
 	return map[string]routeOp{
 		"POST /api/webhooks/deliveries/{id}/retry": {
 			response: webhookAcceptedResponse{}, responseStatus: 202,
@@ -84,13 +98,40 @@ func routeSchemas() map[string]routeOp {
 		// Auth + identity. Every route that mints a credential answers the
 		// session alone (AuthSessionResponse); the identity view with its
 		// org tree is GET /api/auth/me's (AuthMeResponse).
-		"POST /api/auth/login":                  {request: loginReq{}, response: AuthSessionResponse{}},
+		"POST /api/auth/login": {request: loginReq{}, response: AuthSessionResponse{}, challenge: true},
+		"POST /api/auth/mfa/verify": {
+			request: verifyFactorRequest{}, linkAnswer: true, response: AuthSessionResponse{}, credentialAct: true, replayReceipt: true, challenge: true,
+			description: "Answer an offered challenge using its ticket, method and factor_id. For link, omit code and open authorize_url in the same browser. Native clients set desktop=1 and a loopback next URL, open authorize_url in the system browser and redeem the returned ticket at /api/auth/desktop/exchange. A further challenge issues no session. A replay of the final recovery code can return a receipt only.",
+			errors:      factorErrors,
+		},
+		"GET /api/admin/mfa/inventory": {
+			response: factorInventoryResponse{}, description: "Super-admin only. Count enrolled factors and active recovery batches by method, algorithm and class.",
+			errors: map[int]string{401: "Authentication required", 403: "Super-admin required"},
+		},
+		"GET /api/me/mfa": {response: factorListResponse{}, description: "List enrolled factors and unusable records without revealing seeds or codes."},
+		"POST /api/me/mfa/totp/begin": {
+			response: beginFactorResponse{}, errors: factorErrors, description: "Begin TOTP enrollment with a fresh session proof. Display the URI once. Keep the id and ticket for confirmation before expiry. A classical TLS key exchange adds transport_warning.",
+		},
+		"POST /api/me/mfa/totp/finish": {
+			request: enrollFactorRequest{}, response: factorResponse{}, credentialAct: true, errors: factorErrors,
+			description: "Confirm the enrollment by id, ticket and code. First enrollment replaces the session and issues recovery codes once, with transport_warning over classical TLS. A replay returns a receipt only.",
+		},
+		"POST /api/me/mfa/recovery": {
+			response: factorResponse{}, credentialAct: true, errors: factorErrors, description: "Invalidate the previous recovery batch and display the replacement codes once, with transport_warning over classical TLS.",
+		},
+		"DELETE /api/me/mfa/factors/{id}": {
+			response: factorResponse{}, credentialAct: true, errors: factorErrors, description: "Remove a factor on a fresh account security proof. Removing the last factor replaces the session.",
+		},
+		"POST /api/admin/users/{id}/sessions/revoke-all": {
+			response: ActReceipt{}, credentialAct: true, description: "Super-admin only. Revoke another account's sessions under a fresh platform proof.",
+			errors: map[int]string{409: "credential_change_busy"},
+		},
 		"POST /api/auth/register":               {request: registerReq{}, response: AuthSessionResponse{}},
 		"POST /api/auth/refresh":                {response: AuthSessionResponse{}},
-		"POST /api/auth/password/change":        {request: changePasswordReq{}, response: AuthSessionResponse{}},
-		"POST /api/auth/password/reset/confirm": {request: passwordResetConfirmReq{}, response: AuthSessionResponse{}},
-		"POST /api/auth/desktop/exchange":       {request: desktopExchangeReq{}, response: AuthSessionResponse{}},
-		"POST /api/me/password":                 {request: changeMyPasswordReq{}, response: AuthSessionResponse{}},
+		"POST /api/auth/password/change":        {request: changePasswordReq{}, response: AuthSessionResponse{}, credentialAct: true, replayReceipt: true, challenge: true},
+		"POST /api/auth/password/reset/confirm": {request: passwordResetConfirmReq{}, response: AuthSessionResponse{}, credentialAct: true, replayReceipt: true, challenge: true},
+		"POST /api/auth/desktop/exchange":       {request: desktopExchangeReq{}, response: AuthSessionResponse{}, challenge: true},
+		"POST /api/me/password":                 {request: changeMyPasswordReq{}, response: AuthSessionResponse{}, credentialAct: true, replayReceipt: true},
 		"POST /api/me/email": {request: requestMyEmailChangeReq{}, response: emailChangePendingResponse{}, responseStatus: 202,
 			description: "Asks for the caller's account to move to new_email: the current password proves the request, a one-shot link sent to new_email (valid 60 minutes) proves the address. Nothing changes until POST /api/auth/email/confirm redeems it; a new request replaces the pending one.",
 			errors:      map[int]string{400: "invalid_email, email_unchanged", 401: "Wrong current password, or the credential is refused", 403: "A personal access token cannot change the account email", 409: "email_taken, password_required (an SSO-only account sets a password first), email_delivery_unavailable (no mailer), email_declared_by_operator", 429: "The proof is throttled like a sign-in"}},
@@ -257,11 +298,8 @@ func routeSchemas() map[string]routeOp {
 
 		// Personal access tokens (the CLI mints/lists these).
 		"POST /api/me/tokens": {
-			request: createPATReq{},
-			response: struct {
-				PAT   pat.Token `json:"pat"`
-				Token string    `json:"token"`
-			}{},
+			request: createPATReq{}, response: patCreatedView{}, responseStatus: http.StatusCreated,
+			credentialAct: true, replayReceipt: true,
 		},
 		"GET /api/me/tokens": {
 			response: struct {
@@ -281,14 +319,15 @@ func routeSchemas() map[string]routeOp {
 		},
 		"POST /api/me/tokens/{token_id}/regenerate": {
 			response: patRegeneratedView{}, responseStatus: http.StatusCreated,
+			credentialAct: true, replayReceipt: true,
 			description: "Replace a token by a new one with the same name, team pin and expiry instant (clamped to ITERION_PAT_MAX_TTL), its plaintext shown once, then revoke the replaced token as DELETE does: the pending invitations it emailed end and are named. Owner only, from a session (a personal access token is refused 403). The replacement is minted first: when the revoke then fails, the answer still carries the replacement, with revoke_error saying the replaced token still authenticates.",
 			errors: map[int]string{
 				http.StatusNotFound: "No such token",
-				http.StatusConflict: "The token is revoked (pat_revoked — also when another call retired it during this regenerate: the replacement is then revoked and nothing is handed over) or expired (pat_expired), pins no team while the caller is not a super-admin (pat_unpinned), or is pinned to a team its owner holds no membership in (pat_pin_unreachable)",
+				http.StatusConflict: "The token is revoked (pat_revoked — also when another call retired it during this regenerate: the replacement is then revoked and nothing is handed over), expired (pat_expired), suspended by the account (pat_disabled, enable it first), pins no team while the caller is not a super-admin (pat_unpinned), or is pinned to a team its owner holds no membership in (pat_pin_unreachable)",
 			},
 		},
 		"POST /api/me/tokens/{token_id}/disable": {
-			response:    pat.Token{},
+			response: patStateView{}, credentialAct: true,
 			description: "Suspend a token: it authenticates nothing and the invitations it emailed are refused at accept until it is enabled — they are not swept. Idempotent: a disabled token keeps its first instant. Owner or super-admin.",
 			errors: map[int]string{
 				http.StatusNotFound: "No such token",
@@ -296,7 +335,7 @@ func routeSchemas() map[string]routeOp {
 			},
 		},
 		"POST /api/me/tokens/{token_id}/enable": {
-			response:    pat.Token{},
+			response: patStateView{}, credentialAct: true, replayReceipt: true,
 			description: "Lift a disable: the token authenticates again and the invitations it emailed stand again. Owner only, from a session (a personal access token is refused 403). Idempotent.",
 			errors: map[int]string{
 				http.StatusNotFound: "No such token",
@@ -350,7 +389,7 @@ func routeSchemas() map[string]routeOp {
 			}{},
 		},
 		"GET /api/admin/users/{id}":   {response: adminUserDetailView{}},
-		"PATCH /api/admin/users/{id}": {request: adminUpdateUserReq{}, response: UserView{}},
+		"PATCH /api/admin/users/{id}": {request: adminUpdateUserReq{}, response: adminUpdatedUserView{}, credentialAct: true, replayReceipt: true},
 		"POST /api/admin/users/{id}/erase": {
 			response:    adminEraseUserResponse{},
 			description: "Erase an account by anonymization (GDPR art. 17): the row keeps its id under an erased-<id>@erased.invalid marker with status `erased`; name, password, GitHub orgs, SSO links, memberships, pending invitations, sessions, personal access tokens and push subscriptions go; the audit rows naming the account lose their IP, user agent and address (the invitation rows addressed to it lose the address); the account's personal org is scheduled for the nightly purge. Idempotent: a second call answers 200 with already_erased. Refused on the caller's own account (422 self_erasure) and when the account is the last owner of a shared org (409 last_org_owner).",

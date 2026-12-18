@@ -212,8 +212,12 @@ func (s *Server) resolveOrgTenants(r *http.Request) []string {
 
 // ---- OIDC handlers ----
 
+type linkAuthorization struct {
+	URL string `json:"authorize_url"`
+}
+
 func (s *Server) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
-	s.beginOIDCFlow(w, r, r.PathValue("provider"), auth.Identity{})
+	s.beginOIDCFlow(w, r, r.PathValue("provider"), auth.Identity{}, nil)
 }
 
 // handleOIDCLinkStart begins an SSO flow that, on completion, attaches the
@@ -230,18 +234,18 @@ func (s *Server) handleOIDCLinkStart(w http.ResponseWriter, r *http.Request) {
 	// A link authenticates the account through an IdP identity from then on:
 	// only a live session starts one (auth.Service.CheckDerivation), and the
 	// callback asks again before it links.
-	if _, err := s.checkDerivation(r.Context(), id, auth.MintSSOLink); err != nil {
+	if _, err := s.checkDerivation(r.Context(), id, auth.MintSSOLink); err != nil && (!errors.Is(err, auth.ErrRestricted) || !s.authSvc.MayProveRemovedLink(r.Context(), id, r.PathValue("provider"))) {
 		s.derivationError(w, r, err)
 		return
 	}
-	s.beginOIDCFlow(w, r, r.PathValue("provider"), id)
+	s.beginOIDCFlow(w, r, r.PathValue("provider"), id, nil)
 }
 
 // beginOIDCFlow resolves the connector, persists PendingAuth and redirects to
 // the IdP authorize URL. link is the zero Identity for a sign-in flow and the
 // caller's identity for the connect-from-settings flow: its account, and the
 // session the callback checks again before it links.
-func (s *Server) beginOIDCFlow(w http.ResponseWriter, r *http.Request, name string, link auth.Identity) {
+func (s *Server) beginOIDCFlow(w http.ResponseWriter, r *http.Request, name string, link auth.Identity, answer *oidc.LinkAnswer) {
 	linkUserID := link.UserID
 	c, tenantID, providerID, err := s.resolveConnector(r.Context(), name)
 	if err != nil {
@@ -274,7 +278,7 @@ func (s *Server) beginOIDCFlow(w http.ResponseWriter, r *http.Request, name stri
 				return
 			}
 			desktop = true
-		} else {
+		} else if answer == nil {
 			next = safeNext(r.URL.Query().Get("next"))
 		}
 	}
@@ -300,6 +304,7 @@ func (s *Server) beginOIDCFlow(w http.ResponseWriter, r *http.Request, name stri
 	}
 	if err := s.oidcStates.Put(r.Context(), oidc.PendingAuth{
 		Provider:              name,
+		Answer:                answer,
 		State:                 state,
 		CodeVerifier:          verifier,
 		RedirectURI:           redirectURI,
@@ -339,8 +344,8 @@ func (s *Server) beginOIDCFlow(w http.ResponseWriter, r *http.Request, name stri
 			MaxAge:   int((10 * time.Minute).Seconds()),
 		})
 	}
-	if r.URL.Query().Get("format") == "json" {
-		writeJSON(w, map[string]string{"authorize_url": authURL})
+	if answer != nil || r.URL.Query().Get("format") == "json" {
+		writeJSON(w, linkAuthorization{URL: authURL})
 		return
 	}
 	http.Redirect(w, r, authURL, http.StatusFound)
@@ -386,7 +391,7 @@ func clearOIDCAgentBindingCookie(w http.ResponseWriter, domain string, secure bo
 
 func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("provider")
-	c, _, _, err := s.resolveConnector(r.Context(), name)
+	c, tenant, provider, err := s.resolveConnector(r.Context(), name)
 	if err != nil {
 		// The callback is a top-level navigation, so surface failures as a
 		// friendly SPA banner rather than a bare API error page.
@@ -468,6 +473,16 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		redirectSSOError(w, r, ssoErrStateExpired, provQ)
 		return
 	}
+	// A linked identity answering a challenge uses the same return channel
+	// as sign-in. The browser has a binding cookie, native clients a loopback.
+	if pending.Answer != nil {
+		browser := !pending.Desktop && pending.AgentBinding != ""
+		native := pending.Desktop && pending.AgentBinding == "" && safeDesktopRedirect(pending.DesktopRedirect) != ""
+		if (!browser && !native) || pending.LinkUserID != "" || pending.Answer.Provider != name || pending.TenantID != tenant || pending.OrgProviderID != provider {
+			redirectCallbackError(w, r, pending, ssoErrStateExpired, provQ)
+			return
+		}
+	}
 	if pending.Provider != name {
 		redirectCallbackError(w, r, pending, ssoErrStateExpired, provQ)
 		return
@@ -516,7 +531,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 			SessionLineage:    pending.LinkSessionLineage,
 			SessionGeneration: pending.LinkSessionGeneration,
 		}
-		if _, err := s.checkDerivation(r.Context(), started, auth.MintSSOLink); err != nil {
+		if _, err := s.checkDerivation(r.Context(), started, auth.MintSSOLink); err != nil && (!errors.Is(err, auth.ErrRestricted) || !s.authSvc.MayProveRemovedLink(r.Context(), started, name)) {
 			if s.logger != nil {
 				s.logger.Warn("oidc link refused for user %s via %s: the session that started it: %v", pending.LinkUserID, name, err)
 			}
@@ -549,7 +564,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		// removes the link this flow wrote before the caller is told
 		// anything.
 		if created {
-			if _, err := s.checkDerivation(r.Context(), started, auth.MintSSOLink); err != nil {
+			if _, err := s.checkDerivation(r.Context(), started, auth.MintSSOLink); err != nil && (!errors.Is(err, auth.ErrRestricted) || !s.authSvc.MayProveRemovedLink(r.Context(), started, name)) {
 				uerr := s.authSvc.UndoLinkWrite(r.Context(), written)
 				if uerr != nil {
 					s.identityFailure(w, r, fmt.Errorf("remove the SSO link %s/%s of user %s written from a session refused since: %w (refusal: %v)", ext.Provider, ext.Subject, pending.LinkUserID, uerr, err))
@@ -583,7 +598,9 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		// audited where its session is minted, at the ticket's redemption.
 		attempt := loginAttempt{method: loginMethodDesktop, provider: name, subject: ext.Email}
 		var d auth.DesktopLogin
-		if pending.TenantID != "" {
+		if pending.Answer != nil {
+			d, err = s.authSvc.DeferLinkAnswer(r.Context(), *pending.Answer, ext)
+		} else if pending.TenantID != "" {
 			d, err = s.authSvc.LoginWithExternalForOrgDesktop(r.Context(), ext, pending.TenantID, pending.OrgProviderID, r.UserAgent(), s.clientIP(r))
 		} else {
 			d, err = s.authSvc.LoginWithExternalDesktop(r.Context(), ext, r.UserAgent(), s.clientIP(r))
@@ -625,10 +642,17 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	// another tenant's policy.
 	attempt := loginAttempt{method: ssoLoginMethod(name, pending.TenantID != ""), provider: name, subject: ext.Email}
 	var res auth.LoginResult
-	if pending.TenantID != "" {
+	if pending.Answer != nil {
+		res, err = s.authSvc.FinishLinkAnswer(r.Context(), *pending.Answer, ext, r.UserAgent(), s.clientIP(r))
+	} else if pending.TenantID != "" {
 		res, err = s.authSvc.LoginWithExternalForOrg(r.Context(), ext, pending.TenantID, pending.OrgProviderID, r.UserAgent(), s.clientIP(r))
 	} else {
 		res, err = s.authSvc.LoginWithExternal(r.Context(), ext, r.UserAgent(), s.clientIP(r))
+	}
+	if errors.Is(err, auth.ErrSecondFactor) {
+		w.Header().Set("Cache-Control", "no-store")
+		s.authError(w, r, err)
+		return
 	}
 	if err != nil {
 		s.auditLoginFailed(r, attempt, err)
