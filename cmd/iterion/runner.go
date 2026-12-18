@@ -392,7 +392,7 @@ func runRunner(cmd *cobra.Command, _ []string) error {
 	// 4c. The fleet registry record the engine floor reads. Built here so
 	//     the loop gets it at construction; written just before the epoch
 	//     claim below.
-	presence, err := natsConn.NewPresence(queue.FleetRoleRunner, runnerID, cfg.Runner.Pool)
+	presence, err := natsConn.NewPresence(queue.FleetRoleRunner, runnerID, cfg.Runner.Pool, compiledEpoch().Capabilities...)
 	if err != nil {
 		return fmt.Errorf("runner: %w", err)
 	}

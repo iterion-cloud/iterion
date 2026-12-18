@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"slices"
 	"testing"
 
 	"github.com/iterion-cloud/iterion/pkg/queue"
@@ -40,12 +41,13 @@ func TestContracts(t *testing.T) {
 	if got.Queue.Schema != queue.SchemaVersion || got.Queue.Min != queue.MinSchemaVersion || got.Store.Format != store.RunFormatVersion || got.Store.Mongo != mongostore.SchemaVersion || got.Skew == "" {
 		t.Fatalf("contracts: %+v", got)
 	}
-	sealing := false
+	sealing, records := false, false
 	for _, st := range got.Epoch.Steps {
+		records = records || (st.ID == "mfa-records-armed" && len(st.Capabilities) == 1 && st.Capabilities[0] == "mfa-records-v1")
 		sealing = sealing || (st.ID == "password-hash-sealing" && len(st.Capabilities) == 1 && st.Capabilities[0] == "password-hash-sealing")
 	}
-	if !sealing || len(got.Epoch.Capabilities) != 1 || got.Epoch.Capabilities[0] != "password-hash-sealing" {
-		t.Fatalf("contracts migrate_epoch = %+v, want the password-hash-sealing step and capability", got.Epoch)
+	if !sealing || !records || len(got.Epoch.Capabilities) != 2 || !slices.Contains(got.Epoch.Capabilities, "password-hash-sealing") || !slices.Contains(got.Epoch.Capabilities, "mfa-records-v1") {
+		t.Fatalf("contracts migrate_epoch = %+v, want both password sealing and MFA records with their capabilities", got.Epoch)
 	}
 	args := os.Args
 	t.Cleanup(func() { os.Args = args })

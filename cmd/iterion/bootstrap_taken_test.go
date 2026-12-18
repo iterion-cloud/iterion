@@ -220,9 +220,8 @@ func (e *emptyBeforeCreate) UserCount(ctx context.Context) (int64, error) {
 
 // Two pods creating the admin of an empty users collection with no
 // declared password: the pod whose creation answers the other pod's
-// account prints a temporary password that is the account's — re-issued —
-// never one it did not store. Both stores.
-func TestAPodThatLostTheTemporaryCreationPrintsTheAccountsPassword(t *testing.T) {
+// account re-issues a temporary password without logging either value.
+func TestAPodThatLostTheTemporaryCreationReissuesWithoutLogging(t *testing.T) {
 	for _, st := range podStoreSets(t) {
 		t.Run(st.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -234,12 +233,13 @@ func TestAPodThatLostTheTemporaryCreationPrintsTheAccountsPassword(t *testing.T)
 			late := takenPod(t, st, iterauth.SignupInviteOnly)
 			var logs lockedBuffer
 			store := &emptyBeforeCreate{readBeforeCreate: missing(st.users, 1)}
-			if err := bootstrapAdmin(ctx, bootstrapConfig(addr, ""), store, late, revokerOf(late), false, iterlog.New(iterlog.LevelWarn, &logs)); err != nil {
+			observer := &observeBootstrap{bootstrapAdminAuth: late}
+			if err := bootstrapAdmin(ctx, bootstrapConfig(addr, ""), store, observer, revokerOf(late), false, iterlog.New(iterlog.LevelWarn, &logs)); err != nil {
 				t.Fatalf("the pod that lost the creation: %v, want it to boot", err)
 			}
-			printed := lastTempPassword(t, logs.String())
-			if _, err := late.Login(ctx, addr, printed, "ua", "ip"); !errors.Is(err, iterauth.ErrPasswordChangeRequired) {
-				t.Fatalf("the temporary password the late pod printed: %v, want it the account's (password change required); log %q", err, logs.String())
+			issued := observer.issued(t, logs.String())
+			if _, err := late.Login(ctx, addr, issued, "ua", "ip"); !errors.Is(err, iterauth.ErrPasswordChangeRequired) {
+				t.Fatalf("the temporary password the late pod issued: %v, want it the account's (password change required)", err)
 			}
 		})
 	}

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,20 +15,41 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/pat"
 )
 
-var tempPasswordInLog = regexp.MustCompile(`temp_password=(\S+)`)
+// Capture only synthetic inputs at the test boundary. Never recover them
+// from a diagnostic or include the captured buffer in a failure report.
+type observeBootstrap struct {
+	bootstrapAdminAuth
+	created, reissued, account string
+}
 
-// lastTempPassword is the temporary password the bootstrap last printed.
-func lastTempPassword(t *testing.T, logs string) string {
+func (o *observeBootstrap) CreateUserAndPersonalTeam(ctx context.Context, email, name, password string, admin bool, status identity.UserStatus) (identity.User, identity.Team, error) {
+	u, team, err := o.bootstrapAdminAuth.CreateUserAndPersonalTeam(ctx, email, name, password, admin, status)
+	o.created, o.account = password, u.ID
+	return u, team, err
+}
+
+func (o *observeBootstrap) HashPassword(ctx context.Context, id, pw string) (string, error) {
+	o.reissued, o.account = pw, id
+	return o.bootstrapAdminAuth.HashPassword(ctx, id, pw)
+}
+
+func (o *observeBootstrap) issued(t *testing.T, logs string) string {
 	t.Helper()
-	all := tempPasswordInLog.FindAllStringSubmatch(logs, -1)
-	if len(all) == 0 {
-		t.Fatalf("no temporary password printed: %q", logs)
+	event, pw := "created", o.created
+	if o.reissued != "" {
+		event, pw = "re-issued", o.reissued
 	}
-	return all[len(all)-1][1]
+	if pw == "" || o.account == "" || !strings.Contains(logs, "BOOTSTRAP temporary password "+event+" account_id="+o.account) {
+		t.Fatal("missing temporary issuance event or account id")
+	}
+	if strings.Contains(logs, "temp_password=") || strings.Contains(logs, pw) || (o.created != "" && strings.Contains(logs, o.created)) {
+		t.Fatal("temporary credential in bootstrap diagnostic")
+	}
+	return pw
 }
 
 // Once a pod arms, the bootstrap admin's stored hash is sealed again and
-// nothing else changes: a temporary password printed at boot keeps working
+// nothing else changes: a temporary password issued at boot keeps working
 // across two pods arming, a live lock stands, and an admin the console
 // disabled and demoted stays so.
 func TestTheArmedRerunOnlyReseals(t *testing.T) {
@@ -58,20 +78,21 @@ func TestTheArmedRerunOnlyReseals(t *testing.T) {
 		}
 	}
 
-	t.Run("a printed temporary password keeps working on two pods", func(t *testing.T) {
+	t.Run("a temporary password keeps working on two pods", func(t *testing.T) {
 		mem := identity.NewMemoryStore()
 		ring := testKeyRing(t, "k1")
 		a, b := newUnarmedBootstrapAuth(t, mem, ring), newUnarmedBootstrapAuth(t, mem, ring)
 		cfg := bootstrapConfig(email, "")
 		var logs lockedBuffer
-		if err := bootstrapAdmin(ctx, cfg, mem, a, revokerOf(a), false, iterlog.New(iterlog.LevelWarn, &logs)); err != nil {
+		observer := &observeBootstrap{bootstrapAdminAuth: a}
+		if err := bootstrapAdmin(ctx, cfg, mem, observer, revokerOf(a), false, iterlog.New(iterlog.LevelWarn, &logs)); err != nil {
 			t.Fatal(err)
 		}
-		t1 := lastTempPassword(t, logs.String())
+		t1 := observer.issued(t, logs.String())
 		arm(t, mem, cfg, a, b)
 		sealedNow(t, mem)
 		if _, err := b.Login(ctx, email, t1, "ua", "ip"); !errors.Is(err, iterauth.ErrPasswordChangeRequired) {
-			t.Fatalf("the temporary password printed at boot, after both pods armed: %v, want it still the account's (password change required)", err)
+			t.Fatalf("the temporary password issued at boot, after both pods armed: %v, want it still the account's (password change required)", err)
 		}
 	})
 
@@ -152,7 +173,7 @@ func (w *rotationHoldsTheClaim) PatchUser(ctx context.Context, id string, p iden
 // A boot that re-issues the pending admin's temporary password while the
 // admin rotates it waits on the account's credential-change claim the
 // rotation holds, then loses its write to the rotation: the admin keeps the
-// password it chose, the re-issued one is neither stored nor printed (the
+// password it chose, the re-issued one is never installed (the
 // lost write said at warn), and no temporary password opens a session.
 func TestARotationRacingTheReissueWins(t *testing.T) {
 	ctx := context.Background()
@@ -161,10 +182,11 @@ func TestARotationRacingTheReissueWins(t *testing.T) {
 	svc := newBootstrapAuth(t, w, testKeyRing(t, "k1"))
 	cfg := bootstrapConfig(email, "")
 	var first lockedBuffer
-	if err := bootstrapAdmin(ctx, cfg, w, svc, revokerOf(svc), false, iterlog.New(iterlog.LevelWarn, &first)); err != nil {
+	observer := &observeBootstrap{bootstrapAdminAuth: svc}
+	if err := bootstrapAdmin(ctx, cfg, w, observer, revokerOf(svc), false, iterlog.New(iterlog.LevelWarn, &first)); err != nil {
 		t.Fatal(err)
 	}
-	t1 := lastTempPassword(t, first.String())
+	t1 := observer.issued(t, first.String())
 	var second lockedBuffer
 	boot := make(chan error, 1)
 	reissue := func() {
@@ -182,14 +204,14 @@ func TestARotationRacingTheReissueWins(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("the boot that raced the rotation did not finish")
 	}
-	if strings.Contains(second.String(), "temp_password=") || !strings.Contains(second.String(), "nothing was re-issued") {
-		t.Fatalf("the boot that lost the race logged %q, want no temporary password and the lost write said", second.String())
+	if strings.Contains(second.String(), "BOOTSTRAP temporary password") || strings.Contains(second.String(), "temp_password=") || !strings.Contains(second.String(), "nothing was re-issued") {
+		t.Fatal("the losing boot must report only the lost write")
 	}
 	if _, err := svc.Login(ctx, email, chosen, "ua", "ip"); err != nil {
 		t.Fatalf("the admin's chosen password: %v, want it to sign in", err)
 	}
 	if res, err := svc.Login(ctx, email, t1, "ua", "ip"); err == nil || res.AccessToken != "" {
-		t.Fatalf("the temporary password printed at the first boot opened a session (%v)", err)
+		t.Fatalf("the temporary password issued at the first boot opened a session (%v)", err)
 	}
 }
 
@@ -222,16 +244,17 @@ func TestAReissueAtBootClearsTheLockout(t *testing.T) {
 				}
 			}
 			var logs lockedBuffer
-			if err := bootstrapAdmin(ctx, cfg, st.users, svc, revokerOf(svc), false, iterlog.New(iterlog.LevelWarn, &logs)); err != nil {
+			observer := &observeBootstrap{bootstrapAdminAuth: svc}
+			if err := bootstrapAdmin(ctx, cfg, st.users, observer, revokerOf(svc), false, iterlog.New(iterlog.LevelWarn, &logs)); err != nil {
 				t.Fatal(err)
 			}
 			if !strings.Contains(logs.String(), "was locked") {
-				t.Fatalf("log %q, want the cleared lockout said at warn", logs.String())
+				t.Fatal("missing cleared lockout warning")
 			}
 			if !strings.Contains(logs.String(), "personal access token(s), 0 SSO link(s) and 0 pending invitation(s) a session created revoked before and after the reconcile re-issues its temporary password") {
-				t.Fatalf("log %q, want the re-issue to end the account's sessions, tokens and SSO links (ADR-190 decision 3)", logs.String())
+				t.Fatal("missing revocation event")
 			}
-			if _, err := svc.ChangePasswordPending(ctx, email, lastTempPassword(t, logs.String()), chosen, "ua", "ip"); err != nil {
+			if _, err := svc.ChangePasswordPending(ctx, email, observer.issued(t, logs.String()), chosen, "ua", "ip"); err != nil {
 				t.Fatalf("the re-issued temporary password of a locked admin: %v, want the rotation", err)
 			}
 		})
@@ -277,10 +300,11 @@ func TestAPendingAdminWithNoPasswordIsReissuedOnEveryStore(t *testing.T) {
 				t.Fatal(err)
 			}
 			var logs lockedBuffer
-			if err := bootstrapAdmin(ctx, bootstrapConfig(email, ""), st.users, svc, revokerOf(svc), false, iterlog.New(iterlog.LevelWarn, &logs)); err != nil {
+			observer := &observeBootstrap{bootstrapAdminAuth: svc}
+			if err := bootstrapAdmin(ctx, bootstrapConfig(email, ""), st.users, observer, revokerOf(svc), false, iterlog.New(iterlog.LevelWarn, &logs)); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := svc.ChangePasswordPending(ctx, email, lastTempPassword(t, logs.String()), "the-admins-chosen-password-1", "ua", "ip"); err != nil {
+			if _, err := svc.ChangePasswordPending(ctx, email, observer.issued(t, logs.String()), "the-admins-chosen-password-1", "ua", "ip"); err != nil {
 				t.Fatalf("the temporary password re-issued to an admin with none: %v, want the rotation", err)
 			}
 		})

@@ -37,7 +37,7 @@ func keyCheck(t *testing.T, ctx context.Context, st podStores, cfg iterconfig.Co
 		t.Fatal(err)
 	}
 	if st.db != nil {
-		return passwordseal.Reseal(ctx, st.db, ring, passwordseal.ResealOptions{})
+		return passwordseal.Reseal(ctx, st.db, ring, passwordseal.ResealOptions{Compat: compiledEpoch()})
 	}
 	return passwordseal.ResealReport{}, keyagreement.CheckPins(ctx, st.keys, ring.(keyagreement.Ring), false)
 }
@@ -191,9 +191,9 @@ func TestAMistypedKeyIDIsRecoveredWithTheDocumentedRing(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					rep, err := passwordseal.Reseal(ctx, st.db, ring, passwordseal.ResealOptions{Apply: true, SealUnsealed: true})
+					rep, err := passwordseal.Reseal(ctx, st.db, ring, passwordseal.ResealOptions{Apply: true, SealUnsealed: true, Compat: compiledEpoch()})
 					if err != nil || rep.After == nil || rep.After.ByKey["k2"] != 0 || rep.After.ByKey["default"] != 0 || len(rep.After.Unopenable) != 0 {
-						t.Fatalf("the re-seal under k3 = %+v (%v), want nothing left under default or k2", rep, err)
+						t.Fatalf("the re-seal under k3 failed or left older records (error=%t, after=%t)", err != nil, rep.After != nil)
 					}
 				}
 				// Retire the old ids (the hashes; no BYOK/OAuth record here).
