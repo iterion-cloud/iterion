@@ -98,6 +98,10 @@ script host's frames read under the same contract; claude_code, an action
 judged by `success_when` and the board's native transport refuse an Exact
 run's call:
 [backend-selection](../backends/backend-selection.md#an-exact-runs-values-across-a-backend).
+A sandbox runner that read the exact task frame announces the contract on
+its refusals too (`IOResult.ValueFormat`); MCP's Read cap holds for a
+`json.Number` past binary64, and a structured-only error result is refused
+in an Exact run as a success is.
 
 **Launch-time walks and route gates (P9c).** The usage-cap pre-flight walks
 an Exact run's topology on its born inputs under the run's contract
