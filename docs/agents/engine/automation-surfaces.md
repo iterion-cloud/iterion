@@ -53,6 +53,20 @@ all sit in front of the launch. Key files:
 admission→idempotency→launch tail). Reference: [docs/webhooks.md](../../webhooks.md);
 platform overview: [Iterion Cloud overview](../../cloud-overview.md).
 
+**The issue-label trigger serves GitHub, GitLab and Forgejo/Gitea through
+one re-armable lane**
+([pkg/server/webhooks_trigger_lane.go](../../../pkg/server/webhooks_trigger_lane.go)),
+and the forges do not say the same thing. GitHub names the added label
+(`labeled`), GitLab the before/after pair. Forgejo and Gitea have no
+`labeled` action: a change is one `label_updated` carrying the issue's whole
+resulting set, under the `issue_label` subscription, and their delivery id
+names the delivery task (a replay keeps the bytes under a new id). The added
+labels are diffed against a label memory
+([pkg/server/forge_issue_labels.go](../../../pkg/server/forge_issue_labels.go),
+ADR-192), and a change the memory cannot answer launches nothing. Read a
+forge's own source before trusting a wire shape: `prforge.ParseIssues` had
+read a `labeled` action for Forgejo that no Forgejo ever sent.
+
 ### Event-driven trigger spine (`pkg/trigger` + `pkg/eventbus`)
 
 The unifying layer the four trigger families above (schedule, dispatcher

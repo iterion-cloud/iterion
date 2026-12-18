@@ -511,6 +511,24 @@ auto-trigger), so on Forgejo the draft→ready re-trigger is on-demand — a
 collaborator reopens the PR or uses the `/command` path. The no-draft and
 no-fork guarantees hold regardless.
 
+**The issue lane is GitHub's** (`handlePRForgeIssues`, one wire shape): a
+label added to an issue, or a zero-touch opening, launches the implementer
+bot with the same vars and under the same
+[trigger lane](#issue-trigger-lanes), keyed `fj|issue|`. The forges differ in
+how a delivery says which label it added, and here they differ for real:
+Forgejo and Gitea have no `labeled` action. A label change is one
+`label_updated` event carrying the issue's whole resulting label set, sent
+only to a hook that subscribes `issue_label` — so the added label is read
+against [the label memory](#label-memory), and a label change the memory
+cannot answer launches nothing, with the reason on its row. A label present
+when the issue opens is not a label gesture: without
+`auto_implement_on_open` it launches nothing, exactly as on GitHub.
+
+The issue lane of all three forges applies, at its entry, the rule the pull
+request and comment lanes apply: a webhook pinned to a forge
+(`forge_base_url`) refuses an issue that lives on another host — nothing is
+remembered, launched or metered, and the row names the pin.
+
 ### <a name="fork-review-lane"></a>The fork review lane — what ships today
 
 A fork pull request is still refused on every ordinary lane, unconditionally,
@@ -1294,7 +1312,8 @@ Every webhook carries four selection filters plus a bot-agnostic hold gate
   filtered delivery. It is the operator's escape hatch to pause
   automation on one PR/issue without disabling the webhook; a human can
   still trigger a bot manually via a `/command`. Applies to all four
-  auto-launch lanes (GitHub/Forgejo PR review + auto-heal, GitHub issue,
+  auto-launch lanes (GitHub/Forgejo PR review + auto-heal, GitHub and
+  Forgejo issue,
   GitLab MR review, GitLab issue). Case-insensitive; empty = off; a `*`
   entry holds everything. Fail-open: a minimal payload that doesn't carry
   the label set simply isn't suppressed. Unlike `label_allowlist` (which
@@ -1456,6 +1475,7 @@ across paths — most paths carry a literal prefix (`mr|`, `gh|`, `fj|`,
 | `fj\|` | `(tenant, webhook, project_path, pr_number, head_sha)` | a new push → fresh launch |
 | `generic\|` | `(tenant, webhook, request.idempotency_key OR sha256(body))` | any change in dedup token or body → fresh launch |
 | `gh\|issue\|` | `(tenant, webhook, project_path, issue_number, label OR "opened")` | the first claim of a [trigger lane](#issue-trigger-lanes) |
+| `fj\|issue\|` | `(tenant, webhook, project_path, issue_number, first admitted added label OR "opened")` | the first claim of a [trigger lane](#issue-trigger-lanes) |
 | `gl\|issue\|` | `(tenant, webhook, project_id, issue_iid, label)` | the first claim of a [trigger lane](#issue-trigger-lanes) |
 
 Rows recorded as terminal without ever being claimed — `invalid`, `filtered`,
@@ -1477,11 +1497,13 @@ shutdown behavior and terminal refusals.
 ### Issue trigger lanes
 
 An issue trigger — a label applied to an issue (GitHub `issues` `labeled`,
-GitLab `Issue Hook` label added) or GitHub's zero-touch `opened` — is a
-request a person can make again, so it is not claimed once for good like a
-comment. Each (repository, issue, trigger) is a **lane** whose claims form a
+GitLab `Issue Hook` label added, Forgejo/Gitea `label_updated`
+[read against the label memory](#label-memory)) or the zero-touch `opened` —
+is a request a person can make again, so it is not claimed once for good like
+a comment. Each (repository, issue, trigger) is a **lane** whose claims form a
 sequence, decided before anything is metered
-([pkg/server/webhooks_trigger_lane.go](../pkg/server/webhooks_trigger_lane.go)):
+([pkg/server/webhooks_trigger_lane.go](../pkg/server/webhooks_trigger_lane.go)),
+on every forge that carries the trigger:
 
 - **A redelivery is a duplicate.** An event is known by the forge's own
   delivery id, which its redeliveries carry again — GitHub's
@@ -1493,6 +1515,11 @@ sequence, decided before anything is metered
   never does (the issue's `updated_at` moves). A delivery row records the id
   as `forge_delivery_id`. A claim made for an event answers its redeliveries
   for as long as it exists, without touching the quota.
+  Forgejo and Gitea send an id — `X-Forgejo-Delivery`, `X-Gitea-Delivery` —
+  that names the wrong thing: the **delivery task**, not the event. A manual
+  replay copies the task under a new id with the same bytes, so read as an
+  event id a replay would be a fresh event. The lane reads none there and
+  knows their events by their bytes alone.
 - **A fresh trigger launches once the lane's latest claim has ended**: on the
   direct lane, its run is terminal (`finished`, `failed`,
   `failed_resumable`, `cancelled`) or gone, or its launch was exhausted; on
@@ -1544,6 +1571,67 @@ the forge's own retry or a redelivery can try again.
 Comment commands are unchanged: a comment (`comment:<id>`, `note:<id>`) is
 its own unique subject, claimed once by its key and, on the board, by its
 `cmd:<subject>` card.
+
+### <a name="label-memory"></a>The label memory (Forgejo and Gitea)
+
+GitHub names the label an event added (`labeled`, one event per label) and
+GitLab sends the before/after pair (`changes.labels`). A Forgejo or Gitea
+hook sends neither. Its label change — `label_updated`, or `label_cleared`
+when the last label was removed at once — carries the issue's whole
+resulting label set. The labels such an event **added** are the difference
+between that set and the one the previous issues event of the same issue
+showed, which the server remembers
+([pkg/server/forge_issue_labels.go](../pkg/server/forge_issue_labels.go),
+[pkg/webhooks/issue_labels.go](../pkg/webhooks/issue_labels.go)):
+
+- **What is remembered.** Per issue under one webhook: the label set as the
+  forge showed it, and the issue's `updated_at` at that event. One small
+  document in `webhook_issue_labels`, keyed on tenant, webhook, project and
+  issue. It never expires, and no index serves it beyond `_id`.
+- **What feeds it.** Every `issues` delivery of the webhook that carries the
+  issue's label set — the opening, an edit, a close, and each label change.
+  An issue opened after the hook was installed is therefore known before its
+  first label change.
+- **Order is the forge's.** A record is replaced only by an event whose
+  `updated_at` is not older than the one remembered, compared as instants (a
+  Forgejo instance stamps its own zone). A late or replayed delivery carries
+  the issue as it was: it moves nothing, and — though its difference against
+  the remembered set would name a trigger label — it launches nothing
+  (`label change older than an event already seen for this issue`).
+- **Never blind.** A label change on an issue no earlier issues event was
+  remembered for cannot say which label it added. It launches nothing and
+  its row says why (`…previous labels are unknown… remove and re-apply the
+  label to trigger`). The event is still remembered, so that removal and
+  re-application are a known pair and launch.
+- **Unreadable is retryable.** A memory that cannot be read or written
+  refuses the label change with `503` and a `launch_error` row, before
+  anything is metered — never a guess. An opening needs no memory and is
+  unaffected.
+- **A replay keeps the lane's answer.** A label change that adds no trigger
+  label is answered `200 filtered` (`label change added no trigger label`) —
+  unless a lane holds the claim made for these very bytes, which makes it a
+  replay: it then answers that lane's own duplicate (on the direct lane) or
+  carded answer (on the board lane).
+
+**Assumed limits.**
+
+- **The first sight of an existing issue.** The first label change iterion
+  ever sees for an issue that predates the hook launches nothing, even when
+  it applies the trigger label to a backlog issue: remove and re-apply the
+  label. One gesture, once per issue.
+- **Two changes in one second.** `updated_at` has second precision: a label
+  removed and applied again within one second carries the same stamp and
+  the same bytes as its first application, and is read as its replay — as on
+  GitHub. Two label changes stamped in the same second and delivered out of
+  order are remembered in arrival order.
+- **A payload that names no set** (`labels` absent) is not remembered.
+- **The replay answer reads the legacy lane.** On an integration whose
+  issues lane routes by subscription, the claim sits under a bot-scoped
+  chain the replay answer does not walk: the replay then answers
+  `200 filtered`, and launches nothing all the same.
+- **A no-op re-provision moves no hook.** An integration provisioned before
+  the `issue_label` subscription keeps it off its hook until its next
+  provision that changes the bot set.
 
 ## The path a delivery takes
 

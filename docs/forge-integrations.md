@@ -170,10 +170,29 @@ Normalized event vocabulary (mapped to the forge's native names by
 |---|---|---|---|
 | `pull_request` | `merge_request` | `pull_request` | `pull_request` |
 | `pull_request_comment` | `note` | `issue_comment` | `issue_comment` |
+| `issue_labeled` | `issues` | `issues` | `issues` **and** `issue_label` |
 
 (GitLab's native names `merge_request` / `note` are translated a second
 time — to the boolean request-body fields `merge_requests_events` /
 `note_events` — inside the GitLab admin client when the hook is created.)
+
+**Forgejo and Gitea split an issue's life over two subscriptions.** `issues`
+carries the issue's opening; every later label change is delivered only to a
+hook that also subscribes `issue_label` (both arrive with the header value
+`issues`). A `label_updated` delivery carries the issue's whole resulting
+label set and names neither the label it added nor an id its replay keeps, so
+iterion diffs it against the label set it remembers for that issue —
+[the label memory](webhooks.md#label-memory). Three
+consequences for an operator:
+
+- a **hand-created** Forgejo/Gitea webhook must tick *Issue label* beside
+  *Issues* for the label trigger; the zero-touch opening needs *Issues* alone;
+- an integration **provisioned before** the `issue_label` subscription keeps
+  its hook's event list until its next provision that changes the bot set —
+  a no-op re-provision reconciles nothing on the forge;
+- the first label change iterion ever sees for an issue launches nothing:
+  it cannot tell which label that change added. The delivery's row says so
+  and what to do — remove and re-apply the label.
 
 Unknown events / scope keys / levels fail manifest parsing
 ([pkg/bundle/manifest.go:validateForgeRequirements](../pkg/bundle/manifest.go)).
