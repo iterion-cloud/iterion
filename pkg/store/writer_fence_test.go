@@ -539,15 +539,16 @@ func TestWriterFenceFilesystemFinishesADecidedDeletion(t *testing.T) {
 			before := treeDigest(t, s.Root())
 			reaped := 0
 			var err error
-			if writer == "PruneDeletionMarkers" {
+			switch writer {
+			case "PruneDeletionMarkers":
 				reaped, err = s.PruneDeletionMarkers(ctx, time.Now())
-			} else if writer == "DeleteDecidedRun" {
+			case "DeleteDecidedRun":
 				var finished bool
 				finished, err = s.DeleteDecidedRun(ctx, storetest.FenceRun)
 				if err == nil && !finished {
 					t.Fatalf("DeleteDecidedRun on a decided protocol-1 deletion in the iterion_exact build removed nothing, want it finished")
 				}
-			} else {
+			default:
 				err = s.DeleteRun(ctx, storetest.FenceRun)
 			}
 			changed := diffDigest(before, treeDigest(t, s.Root()))
