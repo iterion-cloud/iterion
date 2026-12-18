@@ -63,6 +63,10 @@ type App struct {
 	removal     cloudRemovalSignal
 	cloudJar    *cloudTokenJar
 	cloudCancel context.CancelFunc
+	// A sign-out or login can outlive a switch or start without a pane.
+	// These callers still share one jar until they release it and there
+	// is no pending sign-out left to present. Guarded by mu.
+	cloudOps map[string]*cloudOperation
 
 	// shellEnvKeys records API-key env vars that existed before Iterion
 	// injected keychain values. Only these keys shadow Settings/keychain

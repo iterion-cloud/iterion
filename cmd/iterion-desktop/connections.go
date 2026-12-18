@@ -266,14 +266,13 @@ func (a *App) openCloudConn(ctx context.Context, p *Project) error {
 		a.mu.Unlock()
 		return nil
 	}
+	// A concurrent logout must take its hold on this jar before a late
+	// renewal can install a response or change the store.
+	prev := a.cloudJarForLocked(p.ID)
+	op := a.beginCloudOperationLocked(p.ID, p.CloudURL)
 	a.mu.Unlock()
-	// ONE jar per connection: resolveConnectionJar hands back the live jar
-	// when the connection has one (a cloud connection already current —
-	// activated at startup or by a switch — holds its jar outside this
-	// registry), so opening its pane neither builds a second jar over the
-	// entry nor spawns a second presenter over the session.
-	prev := a.cloudJarFor(p.ID)
-	jar := resolveConnectionJar(prev, p.ID, p.CloudURL, a.keychain, a.removal.raise)
+	defer a.endCloudOperation(op)
+	jar := op.jar
 	if prev == nil {
 		hydrated, err := jar.hydrate()
 		if err != nil {
@@ -284,6 +283,15 @@ func (a *App) openCloudConn(ctx context.Context, p *Project) error {
 		}
 	}
 	a.mu.Lock()
+	if jar.isRetired() {
+		a.mu.Unlock()
+		return errCloudConnectionClosed
+	}
+	if existing := a.conns[p.ID]; existing != nil && existing.jar != nil {
+		existing.opens++
+		a.mu.Unlock()
+		return nil
+	}
 	c := &activeConn{id: p.ID, kind: ProjectKindCloud, serverURL: cloudServerURL(p.CloudURL), jar: jar}
 	if a.ctx != nil && jar != a.cloudJar {
 		// A jar of its own gets a loop of its own; the active jar is renewed
