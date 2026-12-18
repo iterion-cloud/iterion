@@ -15,7 +15,7 @@ import { useAuth } from "@/auth/AuthContext";
 export default function ResetPassword() {
   const { completeSignIn, credentialSignedOut, continuePasswordChange } = useAuth();
   const [, navigate] = useLocation();
-  const [token, setToken] = useState("");
+  const [token, setToken] = useState(() => new URLSearchParams(window.location.search).get("token") ?? "");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
@@ -23,11 +23,7 @@ export default function ResetPassword() {
 
   useEffect(() => {
     const u = new URL(window.location.href);
-    const t = u.searchParams.get("token") ?? "";
-    if (t) {
-      setToken(t);
-      window.history.replaceState({}, "", u.pathname);
-    }
+    if (u.searchParams.has("token")) window.history.replaceState({}, "", u.pathname);
     // A cached document can be frozen before a batched React update
     // renders. Clear both the form state and its fields before returning.
     const clear = () => flushSync(() => {

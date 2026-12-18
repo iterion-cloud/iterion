@@ -512,6 +512,22 @@ describe("interrupted confirmations", () => {
     expect(calls.filter(c => c.path === "/api/me/password").map(c => c.id)).toEqual([first.actID, first.actID]);
   });
 
+  it("keeps the original reference when the owner abandons an unavailable check", async () => {
+    const calls = server(({ path }) => {
+      if (path === "/api/server/info") return json(info);
+      if (path === "/api/auth/me") return json({}, 503);
+      throw new TypeError("no response");
+    });
+    const result = changeMyPassword("old", "new").catch(error => error.message);
+    const first = await answerRetry();
+    await vi.waitFor(() => expect(currentActNotice()?.title).toBe("Could not check the request"));
+    const last = await answerRetry(false);
+    expect(last.actID).toBe(first.actID);
+    expect(await result).toBe("Result unknown. Check the operation with the operator. Reference " + first.actID);
+    expect(calls.filter(c => c.path === "/api/me/password").map(c => c.id)).toEqual([first.actID]);
+    expect(changingRoot()).toBe(false);
+  });
+
   it.each([502, 504])("treats a gateway %i as uncertain without repeating a dispatch", async status => {
     const calls = server(() => new Response(null, { status }));
     await expect(request("/admin/dlq/27", { method: "DELETE" })).rejects.toThrow("Result unknown");
@@ -623,8 +639,9 @@ describe("unavailable session services", () => {
     try {
       await vi.advanceTimersByTimeAsync(10);
       const n = currentActNotice();
-      expect(n?.kind).toBe("retry");
-      dismissNotice(n!, true);
+      if (!n) throw new Error("Missing retry notice");
+      expect(n.kind).toBe("retry");
+      dismissNotice(n, true);
       await vi.advanceTimersByTimeAsync(10);
       expect(read?.aborted).toBe(false);
       if (phase === "shortened") announceActLifetime(50);

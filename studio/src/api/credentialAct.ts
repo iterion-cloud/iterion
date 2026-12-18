@@ -366,7 +366,8 @@ export function prepareRequest(url: string, init: RequestInit): PreparedRequest 
             title: "Could not check the request", detail: "Nothing was repeated. Retry when the server is available.",
           }, window.checks, window.arm())) continue;
           if (window.expired()) throw expired();
-          throw new Error("Result unknown. Check the operation with the operator. Reference " + id);
+          error.message = "Result unknown. Check the operation with the operator. Reference " + id;
+          throw error;
         }
       }
       // Scope can be lost while renewal or a replay check is pending.

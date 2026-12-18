@@ -59,16 +59,32 @@ This file supersedes the three partial coverage docs it reconciles:
   embedded SPA over a throwaway store that `studio/e2e/serve.mjs` seeds with
   genuine artifacts — runs the engine actually executed (tool + compute
   fixtures, no LLM credential) and a board card created through the CLI. The
-  suite asserts rendered content and interactions, never HTTP status codes.
-  Its CI execution lane is [studio-e2e-advisory.yml](../.github/workflows/studio-e2e-advisory.yml):
-  Mondays at 05:30 UTC and manual dispatch, on the same non-blocking pattern
-  as a11y-advisory. The job installs Chromium, builds the embedded SPA and
-  binary, runs the whole spec directory, and uploads the HTML report and
-  failure traces. A failure makes this advisory red; it does not block a
-  merge. The local browser download remains opt-in. Without it the task
-  prints **SKIPPED: no Playwright Chromium browser installed; the Studio UI
-  e2e suite did not run**. CI treats that absence as an error. A successful
-  local task exit after that message is **not** a browser pass.
+  general suite checks rendered content and interactions. The separate
+  authentication project also checks HTTP status and cookie behavior.
+  [The advisory](../.github/workflows/studio-e2e-advisory.yml) runs on
+  Mondays at 06:00 UTC and on manual dispatch. It installs Chromium, builds
+  the SPA and binary and uploads the ordinary UI report and failure traces.
+  A failure turns the advisory red. The job is outside the merge gate.
+  Without Chromium the local UI and target-size tasks report a skip.
+  Only executed tests count as evidence.
+
+### Studio authentication
+
+Install the pinned Chromium with `devbox run -- task test:e2e:ui:install`.
+Run `devbox run -- task test:e2e:auth` separately. This project requires the
+browser. Each fixture starts a cloud server with the embedded SPA and
+in-memory accounts. The first request, anonymous `GET /api/me/mfa`, must
+return HTTP 401 with a JSON content type before setup. Use the private control channel
+for setup. Mail and external identity exchanges stay local. The organization
+case supplies the resolved provider at the pending-state boundary and checks
+the actual callback, provider recheck, grant and team after MFA. External
+provider discovery is outside this fixture.
+
+Keep credentials and page content out of assertions and reports. The
+status-only reporter rejects attachments. Keep screenshots, video, traces,
+snapshots and uploads off for authentication. To check the negative control,
+disable authentication only on the disposable fixture server and verify
+that the initial 401 assertion fails.
 
 ### Studio browser coverage and evidence (#1733, #2356)
 
@@ -78,13 +94,11 @@ could be mistaken for coverage. The advisory above now supplies the lane;
 its run report is the execution evidence. Until the workflow is landed and
 has run, no scheduled green result is claimed.
 
-At this revision there are **13 spec files**, covering **12 browser-backed
-matrix rows**, not 13 executed rows. `assistant-demo.spec.ts` is the thirteenth
-file: it explicitly skips unless `ITERION_COPI_DEMO=1` (see
-[COPI_DEMO.md](../studio/e2e/COPI_DEMO.md)). The separate
-`studio-ui.dsl-vocabulary` row is deterministic unit/Go coverage, not a
-Playwright row. All 13 files are discovered by the advisory; the opt-in demo
-skip remains visible in its report.
+The 14 files in `studio/e2e/specs` cover 12 rows in the `studio-ui` family
+and `security.response-headers` in the `server-api` family.
+The [Copi demo](../studio/e2e/COPI_DEMO.md) requires `ITERION_COPI_DEMO=1`
+and otherwise reports a skip. The separate authentication project covers
+`studio-ui.cloud-auth`. The `studio-ui.dsl-vocabulary` row uses unit and Go tests.
 
 The #1733 product decision keeps the per-node `ModelPicker` compact: the
 registry options carry context and price, and the inherit option names the

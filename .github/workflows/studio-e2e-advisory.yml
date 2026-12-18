@@ -1,12 +1,8 @@
-# The studio's Playwright e2e advisory (studio/e2e/specs, 13 files / 39
-# tests): serve the real iterion binary with the embedded SPA, run every
-# spec against it on the pinned chromium. No model in the loop. A second
-# step then runs the SC 2.5.8 target-size harness (studio/e2e/a11y via
-# playwright.a11y.config.ts, #2765) over the same build.
-#
-# ADVISORY on purpose: drift fails THIS job, never a merge — the nightly
-# cron is the drumbeat that surfaces it (a green run means the studio e2e
-# suite still runs and passes on a normal machine).
+# Weekly and manual advisory. Run the Studio UI and SC 2.5.8 target-size
+# suites against the embedded SPA in pinned Chromium. The separate cloud
+# authentication project runs the same SPA with real auth handlers, local
+# provider fixtures and a status-only reporter. Only the ordinary UI
+# report is uploaded. No live model participates.
 name: studio-e2e-advisory
 
 on:

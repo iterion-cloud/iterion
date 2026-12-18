@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { reconcileSession } from "@/api/actNotices";
@@ -53,14 +53,6 @@ it.each(["login", "register"])("reconciles an interrupted successful %s before r
   const cache = new QueryClient();
   let requests = 0;
   let profiles = 0;
-  let submit!: () => Promise<unknown>;
-  function Actions() {
-    const { signIn, signUp } = useAuth();
-    submit = () => route === "login"
-      ? signIn("member@example.test", "synthetic")
-      : signUp({ email: "member@example.test", password: "synthetic", name: "Member" });
-    return <Observer />;
-  }
   vi.stubGlobal("fetch", async (url: string) => {
     if (url.endsWith("/server/info")) return Response.json({ auth_required: true });
     if (url.endsWith("/auth/me")) {
@@ -73,10 +65,21 @@ it.each(["login", "register"])("reconciles an interrupted successful %s before r
     requests++;
     return new Response("{", { status: 200, headers: { "Content-Type": "application/json" } });
   });
-  render(<QueryClientProvider client={cache}><AuthProvider><Actions /></AuthProvider></QueryClientProvider>);
+  const { result } = renderHook(useAuth, {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={cache}>
+        <AuthProvider>{children}<Observer /></AuthProvider>
+      </QueryClientProvider>
+    ),
+  });
   await screen.findByText("first/false/false/team/1/admin");
   cache.setQueryData(["workspace"], "prior");
-  await act(async () => { await submit().catch(() => undefined); });
+  await act(async () => {
+    const request = route === "login"
+      ? result.current.signIn("member@example.test", "synthetic")
+      : result.current.signUp({ email: "member@example.test", password: "synthetic", name: "Member" });
+    await request.catch(() => undefined);
+  });
   expect(requests).toBe(1);
   expect(profiles).toBe(2);
   expect(!!screen.queryByText("next/true/false//0/")).toBe(true);

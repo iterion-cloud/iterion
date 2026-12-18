@@ -43,6 +43,12 @@ function Gate() {
   return attempt ? <VerifySignIn attempt={attempt} key={attempt.version} /> : null;
 }
 
+function sent(index: number) {
+  const request = deps.send.mock.calls[index];
+  if (!request) throw new Error("Expected a verification request");
+  return request[1];
+}
+
 function submit(label: string, value: string) {
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
   fireEvent.click(screen.getByRole("button", { name: "Verify" }));
@@ -75,7 +81,7 @@ it("admits only offered methods and distinguishes authenticators", async () => {
   submit("Authenticator code", "000001");
   await screen.findByText(/Invalid or expired proof/);
   expect(deps.send).toHaveBeenCalledOnce();
-  expect(JSON.parse(deps.send.mock.calls[0]![1].body).factor_id).toBe("second");
+  expect(JSON.parse(sent(0).body).factor_id).toBe("second");
   expect(deps.signIn).not.toHaveBeenCalled();
   expect(screen.queryByDisplayValue("000001")).toBeNull();
 });
@@ -93,7 +99,7 @@ it("does not adopt a receipt or a late answer after cancellation", async () => {
   deps.send.mockReturnValueOnce(new Promise(done => { resolve = done; }));
   submit("Authenticator code", "000001");
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-  expect(deps.send.mock.calls[1]![1].signal.aborted).toBe(true);
+  expect(sent(1).signal.aborted).toBe(true);
   await act(async () => { resolve({ user: { id: "owner" } }); });
   expect(deps.signIn).not.toHaveBeenCalled();
   expect(deps.navigate).toHaveBeenCalledOnce();
@@ -105,7 +111,7 @@ it("sends a link without code and rejects an invalid redirect", async () => {
   render(<Gate />);
   fireEvent.click(screen.getByRole("button", { name: "Continue in browser" }));
   await screen.findByText(/could not confirm/);
-  expect(JSON.parse(deps.send.mock.calls[0]![1].body)).toEqual({
+  expect(JSON.parse(sent(0).body)).toEqual({
     ticket: "one", factor_id: "first", method: "link", next: "/studio/account?tab=security",
   });
   expect(deps.signIn).not.toHaveBeenCalled();
@@ -145,7 +151,9 @@ it("correlates one fresh sign-in in this tab without persisting form data or arb
   const start = () => {
     const url = new URL(freshLoginURL("owner", "/studio/admin/users?key=private"), location.origin);
     expect(JSON.stringify(sessionStorage)).not.toContain("private");
-    const next = new URL(url.searchParams.get("next")!, location.origin);
+    const target = url.searchParams.get("next");
+    if (!target) throw new Error("Expected a return destination");
+    const next = new URL(target, location.origin);
     expect(next.pathname).toBe("/auth/reauth-return");
     return next.search;
   };

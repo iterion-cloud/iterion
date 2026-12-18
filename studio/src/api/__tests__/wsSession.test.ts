@@ -31,7 +31,8 @@ it("discards a ticket resolved for a prior root, stops idle delivery and dials t
   resolve("first");
   await vi.advanceTimersByTimeAsync(0);
   expect(Socket.opened.map(s => s.url)).toEqual(["second"]);
-  const idle = Socket.opened[0]!;
+  const idle = Socket.opened[0];
+  if (!idle) throw new Error("Expected an open socket");
   fileWatcher.disconnect();
   expect(idle.close).toHaveBeenCalledOnce();
   expect(idle.onmessage).toBeNull();
