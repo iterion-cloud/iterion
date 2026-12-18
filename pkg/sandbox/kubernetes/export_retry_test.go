@@ -264,16 +264,18 @@ func TestExportWorkspace_ClearsLooseRefsBeforeEveryAttempt(t *testing.T) {
 }
 
 // TestExportWorkspace_DropsWhatOnlyTheRacedArchiveWrote: a raced archive
-// catches a git operation mid-flight — its lock, its MERGE_HEAD. tar never
-// deletes, so without cleanup the host would read an operation still in
-// progress ("Unable to create '.git/index.lock': File exists"). The files the
-// host already had are never touched, even those the landing archive lacks.
+// catches a git operation mid-flight — its lock and its MERGE_HEAD, which the
+// allowlist keeps in the pod anyway, and repository files the archive that
+// lands no longer carries. tar never deletes, so without cleanup the host
+// would read a state no archive describes. The files the host already had are
+// never touched, even those the landing archive lacks.
 func TestExportWorkspace_DropsWhatOnlyTheRacedArchiveWrote(t *testing.T) {
 	fastExportRetries(t)
 	ws := exportTarget(t)
 	raced := podTree(t, map[string]string{
 		".git/index.lock": "lock",
 		".git/MERGE_HEAD": "3333333333333333333333333333333333333333\n",
+		".git/logs/raced": "a reflog only the raced archive wrote\n",
 		"note.txt":        "pod work",
 	})
 	settled := podTree(t, map[string]string{"note.txt": "pod work"})
@@ -281,7 +283,7 @@ func TestExportWorkspace_DropsWhatOnlyTheRacedArchiveWrote(t *testing.T) {
 	if err := exportRun(ws, kubectl).ExportWorkspace(context.Background()); err != nil {
 		t.Fatalf("export failed: %v", err)
 	}
-	for _, leftover := range []string{".git/index.lock", ".git/MERGE_HEAD"} {
+	for _, leftover := range []string{".git/index.lock", ".git/MERGE_HEAD", ".git/logs/raced"} {
 		if _, err := os.Stat(filepath.Join(ws, leftover)); err == nil {
 			t.Fatalf("%s from the raced archive survived the retry — host-side git reads an operation in progress", leftover)
 		}
@@ -343,8 +345,11 @@ func TestDropRacedGitLeftoversNeverRemovesAnExcludedMember(t *testing.T) {
 	if err := os.WriteFile(hook, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	stray := filepath.Join(hostGit, "MERGE_HEAD")
-	if err := os.WriteFile(stray, []byte("3333333333333333333333333333333333333333\n"), 0o644); err != nil {
+	stray := filepath.Join(hostGit, "logs", "stray")
+	if err := os.MkdirAll(filepath.Dir(stray), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stray, []byte("a reflog no archive wrote\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	// Host-side only: nothing spawns, so the run needs no kubectl.

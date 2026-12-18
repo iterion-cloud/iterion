@@ -8,10 +8,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/iterion-cloud/iterion/internal/envtrust"
 	gitlib "github.com/iterion-cloud/iterion/pkg/git"
 	"github.com/iterion-cloud/iterion/pkg/internal/proc"
 	"github.com/iterion-cloud/iterion/pkg/internal/strutil"
@@ -806,7 +808,7 @@ func (r *Runner) runGitCmd(ctx context.Context, dir, tok, authTok, remoteURL str
 // remoteURL's origin (gitlib.AuthEnv), never argv: argv is world-readable
 // through /proc/<pid>/cmdline while the command runs.
 func newGitCmd(ctx context.Context, dir, authTok, remoteURL string, extraEnv []string, args ...string) (*exec.Cmd, time.Duration, error) {
-	cmd := exec.CommandContext(ctx, "git", gitlib.NoAutoMaintenance(gitlib.NoRunHooks(args...)...)...)
+	cmd := exec.CommandContext(ctx, "git", gitlib.NoAutoMaintenance(gitlib.NoRunHooks(ownRemotePrograms(args)...)...)...)
 	if dir != "" {
 		cmd.Dir = dir
 	}
@@ -821,12 +823,181 @@ func newGitCmd(ctx context.Context, dir, authTok, remoteURL string, extraEnv []s
 	// SanitizeEnv drops the variables that would override which repository,
 	// index or object store this runs against — the clone dir is chosen here.
 	env := append(gitlib.SanitizeEnv(os.Environ()), "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1")
-	env, err := gitlib.AuthEnv(append(env, extraEnv...), remoteURL, authTok)
+	env, err := clonePins(append(env, extraEnv...), dir, remoteURL)
+	if err != nil {
+		return nil, 0, fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+	}
+	env, err = gitlib.AuthEnv(env, remoteURL, authTok)
 	if err != nil {
 		return nil, 0, fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
 	}
 	cmd.Env = env
 	return cmd, drainBound, nil
+}
+
+// clonePins keeps a git command the runner runs on a run's clone on that
+// clone's own repository and on the remote the runner validated, whatever
+// the clone's configuration — which the run writes — says:
+//   - GIT_COMMON_DIR is the clone's own .git, so no commondir file names a
+//     directory whose configuration git would read instead; a .git that is
+//     not a directory is refused;
+//   - GIT_ALLOW_PROTOCOL lets a command that reaches remoteURL use its
+//     transport, and the transport of an operator's env-carried rewrite of
+//     it, and no other (an operator's own GIT_ALLOW_PROTOCOL can only narrow
+//     the list);
+//   - GIT_NO_REPLACE_OBJECTS is set, so no replace ref the run wrote makes
+//     git answer an object id with another object's bytes — whether or not
+//     the command also carries gitlib.NoRunHooks;
+//   - credential.helper is reset, so no helper a configuration names runs;
+//   - GIT_ASKPASS is empty unless the runner's environment sets it, so git
+//     runs no core.askPass a configuration names (git reads the variable
+//     before the key, an empty value meaning no askpass; an operator's own
+//     GIT_ASKPASS is the runner's, not the run's, and is kept);
+//   - GIT_SSH_COMMAND, unless the runner's environment sets GIT_SSH_COMMAND
+//     or GIT_SSH, is plain ssh when the allowed transports include ssh and
+//     false otherwise: git and git-lfs read the variable before
+//     core.sshCommand, so no ssh command a configuration names runs;
+//   - lfs.standalonetransferagent is git-lfs's built-in local agent when
+//     the remote (as the operator's env-carried rewrites leave it) is a
+//     local path, and empty otherwise, so git-lfs selects no transfer agent
+//     of the configuration's;
+//   - core.alternateRefsCommand / core.alternateRefsPrefixes are empty, so
+//     no command a configuration names lists an alternate's refs;
+//   - push.gpgSign is false, so a push signs no certificate through a
+//     gpg.program a configuration names.
+//
+// The entries are numbered after those env carries, and the token header
+// AuthEnv adds comes after them.
+func clonePins(env []string, dir, remoteURL string) ([]string, error) {
+	if dir != "" {
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			return nil, fmt.Errorf("resolve %s: %w", dir, err)
+		}
+		gitDir := filepath.Join(abs, ".git")
+		info, err := os.Lstat(gitDir)
+		switch {
+		case err == nil && info.IsDir():
+			env = append(env, "GIT_COMMON_DIR="+gitDir)
+		case err == nil:
+			return nil, fmt.Errorf("the clone's %s is not a directory, so git would read the repository it names", gitDir)
+		case !os.IsNotExist(err):
+			return nil, fmt.Errorf("inspect %s: %w", gitDir, err)
+		}
+	}
+	sshAllowed, lfsAgent := false, ""
+	if remoteURL != "" {
+		allowed, err := gitlib.AllowedProtocols(env, remoteURL)
+		if err != nil {
+			return nil, err
+		}
+		if operator := lastEnv(env, "GIT_ALLOW_PROTOCOL"); operator != "" {
+			allowed = narrowProtocols(allowed, operator)
+			if allowed == "" {
+				return nil, fmt.Errorf("GIT_ALLOW_PROTOCOL=%q allows none of the transports this remote needs", operator)
+			}
+		}
+		env = append(env, "GIT_ALLOW_PROTOCOL="+allowed)
+		sshAllowed = slices.Contains(strings.Split(allowed, ":"), "ssh")
+		rewritten, err := gitlib.RewrittenProtocol(env, remoteURL)
+		if err != nil {
+			return nil, err
+		}
+		if rewritten == "file" {
+			lfsAgent = "lfs-standalone-file"
+		}
+	}
+	env = append(env, "GIT_NO_REPLACE_OBJECTS=1")
+	if !hasEnv(env, "GIT_ASKPASS") {
+		env = append(env, "GIT_ASKPASS=")
+	}
+	if !hasEnv(env, "GIT_SSH_COMMAND") && !hasEnv(env, "GIT_SSH") {
+		if sshAllowed {
+			env = append(env, "GIT_SSH_COMMAND=ssh")
+		} else {
+			env = append(env, "GIT_SSH_COMMAND=false")
+		}
+	}
+	for _, kv := range [][2]string{
+		{"credential.helper", ""},
+		{"lfs.standalonetransferagent", lfsAgent},
+		{"core.alternateRefsCommand", ""},
+		{"core.alternateRefsPrefixes", ""},
+		{"push.gpgSign", "false"},
+	} {
+		var err error
+		if env, err = gitlib.AppendConfigEnv(env, kv[0], kv[1]); err != nil {
+			return nil, err
+		}
+	}
+	return env, nil
+}
+
+// ownRemotePrograms names git's own programs for the remote side of a
+// fetch, ls-remote, clone or pull (--upload-pack) and of a push
+// (--receive-pack), right after the subcommand: a local or ssh transport
+// otherwise runs the remote.<name>.uploadpack / receivepack a configuration
+// names, and git keeps the FIRST such value it reads — the repository's,
+// before any env-carried entry — so only the command line decides.
+func ownRemotePrograms(args []string) []string {
+	i := 0
+	for i < len(args) && strings.HasPrefix(args[i], "-") {
+		if args[i] == "-c" || args[i] == "-C" {
+			i++
+		}
+		i++
+	}
+	if i >= len(args) {
+		return args
+	}
+	var opt string
+	switch args[i] {
+	case "fetch", "ls-remote", "clone", "pull":
+		opt = "--upload-pack=git-upload-pack"
+	case "push":
+		opt = "--receive-pack=git-receive-pack"
+	default:
+		return args
+	}
+	out := make([]string, 0, len(args)+1)
+	out = append(out, args[:i+1]...)
+	out = append(out, opt)
+	return append(out, args[i+1:]...)
+}
+
+// hasEnv reports whether env carries key, whatever its value.
+func hasEnv(env []string, key string) bool {
+	for _, kv := range env {
+		if k, _, ok := strings.Cut(kv, "="); ok && k == key {
+			return true
+		}
+	}
+	return false
+}
+
+// lastEnv returns the value of the last key=... entry of env, as a child
+// process sees it.
+func lastEnv(env []string, key string) string {
+	value := ""
+	for _, kv := range env {
+		if k, v, ok := strings.Cut(kv, "="); ok && k == key {
+			value = v
+		}
+	}
+	return value
+}
+
+// narrowProtocols keeps the protocols of the colon-separated list want that
+// the colon-separated list allowed names too.
+func narrowProtocols(want, allowed string) string {
+	keep := []string{}
+	permitted := strings.Split(allowed, ":")
+	for _, p := range strings.Split(want, ":") {
+		if slices.Contains(permitted, p) {
+			keep = append(keep, p)
+		}
+	}
+	return strings.Join(keep, ":")
 }
 
 // bankRepoWorkspace pushes a repo-targeted run's work to the forge as a
@@ -928,6 +1099,13 @@ func (r *Runner) pushLFSObjects(ctx context.Context, msg *queue.RunMessage, work
 		return "" // nothing in the tree is LFS-tracked: the push carries no pointer
 	}
 	branch := "iterion/run-" + msg.RunID
+	// git runs `git lfs` as the git-lfs program when one is on PATH and, only
+	// when none is, as an `lfs` alias a configuration defines: with no git-lfs
+	// on the runner the upload is refused by name and git is not asked. The
+	// lookup goes through envtrust, so a planted PATH names no program either.
+	if _, err := envtrust.LookPath("git-lfs"); err != nil {
+		return fmt.Sprintf("bank refused: the run's tree carries Git LFS paths (first: %s) and git-lfs is not installed on the runner (%v), so no upload can carry their objects — install git-lfs on the runner or land by hand", lfsPath, err)
+	}
 	tok := hostGitToken(ctx)
 	// A bare sha: git-lfs cannot resolve a `<sha>:<refspec>` argument, and a
 	// push of that shape exits 0 having uploaded nothing.

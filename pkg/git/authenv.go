@@ -60,18 +60,7 @@ func AuthEnv(env []string, remoteURL, token string) ([]string, error) {
 	if u.Host == "" {
 		return nil, fmt.Errorf("git: the http(s) remote URL names no host to scope the forge credential to")
 	}
-	next, err := nextConfigIndex(env)
-	if err != nil {
-		return nil, err
-	}
-	header := "AUTHORIZATION: " + BasicAuthorization(token)
-	out := make([]string, 0, len(env)+3)
-	out = append(out, env...)
-	return append(out,
-		fmt.Sprintf("GIT_CONFIG_KEY_%d=http.%s://%s/.extraHeader", next, strings.ToLower(u.Scheme), u.Host),
-		fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", next, header),
-		fmt.Sprintf("GIT_CONFIG_COUNT=%d", next+1),
-	), nil
+	return AppendConfigEnv(env, fmt.Sprintf("http.%s://%s/.extraHeader", strings.ToLower(u.Scheme), u.Host), "AUTHORIZATION: "+BasicAuthorization(token))
 }
 
 // BasicAuthorization returns the Authorization header value a forge token
@@ -98,7 +87,7 @@ func nextConfigIndex(env []string) (int, error) {
 	}
 	n, err := strconv.Atoi(strings.TrimLeft(raw, " \t\n\v\f\r"))
 	if err != nil || n < 0 {
-		return 0, fmt.Errorf("git: GIT_CONFIG_COUNT=%q is not a non-negative integer; the forge credential cannot be appended to the git config it numbers", raw)
+		return 0, fmt.Errorf("git: GIT_CONFIG_COUNT=%q is not a non-negative integer; no git config entry can be appended to the ones it numbers", raw)
 	}
 	return n, nil
 }

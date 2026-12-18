@@ -329,6 +329,10 @@ func TestASeamLookupKeepsThePathItResolved(t *testing.T) {
 		"pkg/claw/internal/commands/code_cmds.go": {sites: 1,
 			reason: "gitAvailable answers requireGit's \"is git there\" for claw's slash commands and spawns nothing; " +
 				"the spawn that follows (runGit) resolves its own path through the seam and runs that path"},
+		"pkg/runner/loop_gitws.go": {sites: 1,
+			reason: "pushLFSObjects only decides whether the bank's LFS upload is refused for want of git-lfs on the " +
+				"runner's PATH and spawns nothing itself: the spawn that follows is git's own (`git lfs`), which runs " +
+				"git-lfs from that PATH and, with none, an `lfs` alias the run's clone wrote"},
 	}
 
 	var offenders []string
