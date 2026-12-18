@@ -2,6 +2,7 @@
 // /api/admin/users handlers.
 
 import { FeatureUnavailableError, guard404, request } from "./client";
+import type { components } from "./schema";
 import type { OrgRole, Role, UserStatus, UserView } from "./auth";
 
 export { FeatureUnavailableError };
@@ -124,11 +125,15 @@ export function updateAdminUser(
 // Mints a one-shot temporary password for a locked-out account (shown
 // once); the user's next sign-in goes through the forced-rotation flow
 // with it. Super-admin only.
+type AdminResetResult =
+  | components["schemas"]["adminResetPasswordResponse"]
+  | components["schemas"]["ActReceipt"];
+
 export function resetAdminUserPassword(
   userID: string,
-): Promise<{ temp_password: string }> {
+): Promise<AdminResetResult> {
   return guard404("admin-users", () =>
-    request<{ temp_password: string }>(
+    request<AdminResetResult>(
       `/admin/users/${encodeURIComponent(userID)}/reset-password`,
       { method: "POST" },
     ),

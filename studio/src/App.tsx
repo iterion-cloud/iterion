@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useState, type ReactNode } from "react";
+import { Suspense, lazy, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Redirect, Route, Router, Switch, useLocation, useSearch } from "wouter";
 
 import AppShell from "@/components/shared/AppShell";
@@ -92,6 +92,14 @@ import { STUDIO_BASE, isScopedPane, scopePrefix } from "@/lib/scope";
 import { showRunAlertNotification, type RunAlertPayload } from "@/lib/desktopNotify";
 import { managesTeam } from "@/hooks/useTenantSubject";
 import { AuthProvider, useAuth } from "@/auth/AuthContext";
+import { initializeBackendDetect } from "@/store/backendDetect";
+import { currentSignIn, subscribeSignIn } from "@/auth/signInAttempt";
+import { proofReturn } from "@/auth/freshProof";
+import VerifySignIn, { ProofReturn } from "@/auth/VerifySignIn";
+import { FactorDeliveryProvider } from "@/views/account/FactorDelivery";
+import ActNotices from "@/components/shared/ActNotices";
+
+const SecurityPage = lazy(() => import("@/views/account/SecurityPage"));
 import type { ServerInfo } from "@/api/types";
 import { signInURL } from "@/auth/returnTo";
 import { setUnauthorizedHandler } from "@/api/client";
@@ -111,7 +119,10 @@ function activeEditorDocStore() {
 export default function App() {
   return (
     <AuthProvider>
-      <AuthGate />
+      <ActNotices />
+      <FactorDeliveryProvider>
+        <AuthGate />
+      </FactorDeliveryProvider>
       {/* Pinned over whatever the gate renders, and mutually exclusive by
           construction: a sign-out sets no notice, and a notice sets no
           sign-out mark (AuthContext). */}
@@ -288,7 +299,8 @@ function identityIndependentDoor(location: string, serverInfo: ServerInfo | null
 // session so the AuthGate consults the URL when it sees the
 // "anonymous" state and dispatches to the matching public view.
 function AuthGate() {
-  const { status, signOut, isRestricted, activeRole, retryConnection, retryKeychainUnlock, signOutUnconfirmed } = useAuth();
+  const attempt = useSyncExternalStore(subscribeSignIn, currentSignIn);
+  const { status, signOut, isRestricted, mfaRestricted, sessionLineage, activeRole, retryConnection, retryKeychainUnlock, signOutUnconfirmed } = useAuth();
   const [location] = useLocation();
   const serverInfo = useServerInfoStore((s) => s.info);
 
@@ -299,6 +311,9 @@ function AuthGate() {
     return () => setUnauthorizedHandler(null);
   }, [signOut]);
 
+  if (attempt && status !== "signing_out") {
+    return <VerifySignIn key={attempt.version} attempt={attempt} />;
+  }
   if (status === "loading") {
     return <BootLoading />;
   }
@@ -342,6 +357,7 @@ function AuthGate() {
       />
     );
   }
+  if (location === proofReturn) return <ProofReturn />;
   if (status === "anonymous") {
     // A workspace pane (iframe) can't run its own auth — the desktop owns the
     // token jar. On expiry, ask the shell (parent frame) to prompt re-login,
@@ -424,6 +440,9 @@ function AuthGate() {
   // anonymous visitor does — shell-less, never carried under /studio.
   if (location.startsWith("/legal/")) {
     return <LegalDoor signedIn />;
+  }
+  if (mfaRestricted && !location.startsWith("/auth/") && !location.startsWith("/config/")) {
+    return <Suspense fallback={<BootLoading />}><SecurityPage restricted /></Suspense>;
   }
   // Authenticated paths that don't belong in the AppShell go here (the
   // invitation accept needs the AuthContext but not the full shell). Kept
@@ -515,7 +534,7 @@ function AuthGate() {
   // /x/<id>/studio/… with nothing else to change.
   return (
     <Router base={STUDIO_BASE}>
-      <StudioShell activeRole={activeRole} isRestricted={isRestricted} />
+      <StudioShell key={sessionLineage} activeRole={activeRole} isRestricted={isRestricted} />
     </Router>
   );
 }
@@ -541,6 +560,10 @@ function StudioShell({
   const curatorOnly = activeRole === "config_curator" && !managesTeam(orgs, !!user?.is_super_admin, activeTeamID ?? "");
   const [location] = useLocation();
   const search = useSearch();
+  if ((curatorOnly || isRestricted || activeRole === "config_editor") &&
+      location === "/account" && new URLSearchParams(search).get("tab") === "security") {
+    return <Suspense fallback={<BootLoading />}><SecurityPage /></Suspense>;
+  }
   return (
     <>
       {
@@ -573,6 +596,9 @@ function StudioShell({
 }
 
 function AuthedApp() {
+  // Host backend information belongs to the confirmed workspace only.
+  // Never run the probe while deciding who owns this session.
+  useEffect(initializeBackendDetect, []);
   const [location] = useLocation();
   const { isDesktop, ready, firstRunPending, refresh, pickAndAddProject } =
     useDesktop();

@@ -9,6 +9,10 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
+import { subscribeRestriction, leaveActContext, reconcileSession } from "@/api/actNotices";
+import { continueChallenge, forgetSignIn, safeDestination } from "./signInAttempt";
+import { reauthenticate } from "./freshProof";
 import { apiBase } from "@/lib/scope";
 import { clearLaunchNotices, forgetLaunches } from "@/lib/sendLaunch";
 import {
@@ -43,7 +47,7 @@ import {
 } from "@/api/signOutMachine";
 import { startBackoffLoop, type Backoff, type BackoffLoop } from "@/auth/backoffLoop";
 import { useActiveRepoStore } from "@/store/activeRepo";
-import { useServerInfoStore } from "@/store/serverInfo";
+import { publishServerInfo } from "@/store/serverInfo";
 import type { ServerInfo } from "@/api/types";
 import {
   ApiError,
@@ -64,6 +68,9 @@ import {
 } from "@/api/auth";
 
 interface AuthState {
+  mfaRestricted: boolean;
+  mfaRecordsArmed?: boolean;
+  sessionLineage?: string;
   // "unreachable" = the server itself can't be reached (network error /
   // 5xx on the public /server/info probe) — distinct from "anonymous"
   // (server reachable, no session) so the gate can show a retry screen
@@ -105,7 +112,15 @@ interface AuthState {
   signedOutNotice: string | null;
 }
 
+interface PrimaryOptions {
+  anyway?: boolean;
+  signal?: AbortSignal;
+}
+
 interface AuthCtx extends AuthState {
+  resumeRestricted: (signal: AbortSignal) => Promise<boolean>;
+  continuePasswordChange: (error: unknown, returnTo: string) => boolean;
+  reauthenticate: (returnTo: string) => void;
   // signOutRecord is the machine's standing record and what this browser
   // derives from it: OWED warns (the sign-out is not confirmed), ABANDONED
   // notices (the user went on; the session stays active until its expiry),
@@ -140,7 +155,7 @@ interface AuthCtx extends AuthState {
   // form shows the held state and the explicit way past it. `anyway` is that
   // way — the user's "sign in anyway", which moves the record to ABANDONED
   // (the notice stays) and lets this sign-in land (I4).
-  signIn: (email: string, password: string, options?: { anyway?: boolean }) => Promise<void>;
+  signIn: (email: string, password: string, options?: PrimaryOptions) => Promise<void>;
   // signUp answers the registration's session: its active team is the one a
   // registration that honoured an invitation joined.
   signUp: (input: {
@@ -148,7 +163,7 @@ interface AuthCtx extends AuthState {
     password: string;
     name?: string;
     invitation?: string;
-  }, options?: { anyway?: boolean }) => Promise<AuthSession>;
+  }, options?: PrimaryOptions) => Promise<AuthSession>;
   signOut: () => Promise<void>;
   // Present the logout again for a sign-out still pending, and answer what it
   // came to ("none" when none is): the state says it too
@@ -193,6 +208,7 @@ interface AuthCtx extends AuthState {
 const Ctx = createContext<AuthCtx | null>(null);
 
 const initial: AuthState = {
+  mfaRestricted: false,
   status: "loading",
   user: null,
   orgs: [],
@@ -239,7 +255,7 @@ async function probeAuth(): Promise<"required" | "not_required" | "unreachable">
       // between the product home and the studio — would wait on a probe that
       // is never run again. This probe IS re-run, by every reconnect tick and
       // by the manual retry, so the two are one.
-      useServerInfoStore.setState({ info: body, loading: false, error: null });
+      publishServerInfo(body);
       return body.auth_required !== false ? "required" : "not_required";
     }
     return res.status >= 500 ? "unreachable" : "required";
@@ -251,6 +267,7 @@ async function probeAuth(): Promise<"required" | "not_required" | "unreachable">
 // localIdentity mirrors the synthetic principal the server's
 // requireAuth middleware injects when DisableAuth=true.
 const localIdentity: AuthState = {
+  mfaRestricted: false,
   status: "authenticated",
   user: {
     id: "dev",
@@ -277,7 +294,12 @@ const localIdentity: AuthState = {
 // tree, and the active context. The tree it carries is the server's current
 // one, so it clears any staleness mark.
 function applyIdentity(prev: AuthState, me: AuthIdentity): AuthState {
-  return withActiveContext(prev, me, me.orgs ?? [], false);
+  const sameRoot = prev.user?.id === me.user?.id && prev.sessionLineage === me.session_lineage;
+  return withActiveContext({
+    ...(sameRoot ? prev : initial),
+    sessionLineage: me.session_lineage,
+    mfaRecordsArmed: me.mfa_records_armed,
+  }, me, me.orgs ?? [], false);
 }
 
 // applySession moves an authenticated state to the active context a switch
@@ -289,6 +311,14 @@ function applySession(prev: AuthState, s: AuthSession): AuthState {
 }
 
 function withActiveContext(prev: AuthState, res: AuthIdentity | AuthSession, orgs: OrgTreeView[], treeStale: boolean): AuthState {
+  const security = {
+    sessionLineage: prev.sessionLineage,
+    mfaRecordsArmed: prev.mfaRecordsArmed,
+    mfaRestricted: res.restricted === true,
+  };
+  if (security.mfaRestricted) {
+    return { ...initial, ...security, status: "authenticated", user: res.user };
+  }
   // Resolve the active org: the server's value, else the org that
   // contains the active team, else the first org.
   let activeOrgID = res.active_org_id ?? prev.activeOrgID ?? "";
@@ -301,6 +331,7 @@ function withActiveContext(prev: AuthState, res: AuthIdentity | AuthSession, org
   return {
     status: "authenticated",
     user: res.user,
+    ...security,
     orgs,
     activeOrgID,
     activeOrgRole: activeOrg?.unavailable ? null : (res.active_org_role || activeOrg?.org_role || null) as OrgRole | null,
@@ -389,6 +420,7 @@ function stateWithout(kind: Exclude<IdentityFetch["kind"], "ok">): AuthState {
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<AuthState>(initial);
+  const queries = useContext(QueryClientContext);
 
   // The tab publishes the team it displays (#2662): every adoption point —
   // bootstrap, switch, identity re-read — re-publishes, and a sign-out
@@ -421,6 +453,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // empty the stores, so the next account to sign in still has to displace
   // this one.
   const scopedToUserID = useRef<string | null>(null);
+  const scopedToRoot = useRef<string | undefined>(undefined);
 
   // identityGen numbers the identity the state holds. EVERY /auth/me load is
   // started under the generation current then and adopts its answer only while
@@ -542,7 +575,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       expiresAt: res.session_lineage ? res.expires_at : null,
     });
     const nextID = res.user?.id ?? null;
-    if (scopedToUserID.current !== null && nextID !== null && scopedToUserID.current !== nextID) {
+    const replaced = scopedToRoot.current !== res.session_lineage;
+    scopedToRoot.current = res.session_lineage;
+    if (scopedToUserID.current !== null && nextID !== null &&
+        (scopedToUserID.current !== nextID || replaced || res.restricted)) {
+      leaveActContext();
+      queries?.clear();
       // Drop the repo-first context so a different account on this browser
       // never inherits the previous user's active repo — nor its launches in
       // flight and their notices.
@@ -554,7 +592,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       scopedToUserID.current = nextID;
     }
     setState((prev) => applyIdentity(prev, res));
-  }, [cancelTreeReread]);
+  }, [cancelTreeReread, queries]);
 
   // sessionRefused is the state for a session the server refused on renewal
   // (or kept refusing once renewed): it is over.
@@ -633,6 +671,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // identity the browser no longer has.
   const establishIdentity = useCallback(async (session?: { expires_at?: string }, kind: "sign-in" | "delivery" = "sign-in") => {
     sessionDelivered();
+    setState(initial);
     // The delivery replaced the cookies: the machine resolves its record
     // GONE before anything reads the new identity — an owed record whose
     // session is no longer held must not block the read, and a sign-in the
@@ -798,29 +837,61 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     throw new SignOutHeldError(record);
   }, []);
 
-  // A login answers the session alone; the identity — the tree — is read
-  // from /auth/me. A login that succeeded never throws over that read: the
-  // state says what it came to.
+  // A login or registration only owns an answer while its form stands.
+  // Even an aborted request can have set cookies before its body arrived.
+  const submitPrimary = useCallback(async (send: () => Promise<AuthSession>, options?: PrimaryOptions) => {
+    const signal = options?.signal;
+    await settleBeforeCredential(options?.anyway === true);
+    signal?.throwIfAborted();
+    const generation = currentSessionGeneration();
+    const ensureCurrent = (mayHaveDelivered: boolean) => {
+      if (!signal?.aborted && generation === currentSessionGeneration() && !signOutInProgress()) return;
+      if (mayHaveDelivered) reconcileSession();
+      throw new Error("Sign-in was interrupted.");
+    };
+    let session: AuthSession;
+    try {
+      session = await send();
+    } catch (error) {
+      // A transport failure can come after Set-Cookie. Even a mounted
+      // form must freeze the old profile until the browser identifies
+      // the session it now holds. Never submit the primary again here.
+      if (!(error instanceof ApiError)) reconcileSession();
+      ensureCurrent(false);
+      throw error;
+    }
+    ensureCurrent(true);
+    await establishIdentity(session, "sign-in");
+    return session;
+  }, [establishIdentity, settleBeforeCredential]);
+
   const signIn = useCallback(
-    async (email: string, password: string, options?: { anyway?: boolean }) => {
-      await settleBeforeCredential(options?.anyway === true);
-      const session = await apiLogin(email, password);
-      await establishIdentity(session, "sign-in");
+    async (email: string, password: string, options?: PrimaryOptions) => {
+      await submitPrimary(() => apiLogin(email, password, options?.signal), options);
     },
-    [establishIdentity, settleBeforeCredential],
+    [submitPrimary],
   );
 
-  // Registration sets the session cookies server-side just like login; its
-  // identity then flows into the auth state the same way.
   const signUp = useCallback(
-    async (input: { email: string; password: string; name?: string; invitation?: string }, options?: { anyway?: boolean }) => {
-      await settleBeforeCredential(options?.anyway === true);
-      const session = await apiRegister(input);
-      await establishIdentity(session, "sign-in");
-      return session;
-    },
-    [establishIdentity, settleBeforeCredential],
+    (input: { email: string; password: string; name?: string; invitation?: string }, options?: PrimaryOptions) =>
+      submitPrimary(() => apiRegister(input, options?.signal), options),
+    [submitPrimary],
   );
+
+  // The pending invitation or CLI request never leaves its original tab.
+  // Require a fresh profile for this owner before allowing its route to mount.
+  const resumeRestricted = useCallback(async (signal: AbortSignal) => {
+    const got = await readIdentityUnder(identityGen.current);
+    if (signal.aborted || got?.kind !== "ok" || got.sentSeq < adoptedSeq.current ||
+        !state.mfaRestricted || !state.user?.id || got.me.user?.id !== state.user.id ||
+        (got.me.restricted ?? false) !== false || !got.me.session_lineage ||
+        got.me.session_lineage === state.sessionLineage) return false;
+    sessionDelivered();
+    resolveDelivered("sign-in");
+    beginIdentityChange();
+    adoptIdentity(got);
+    return true;
+  }, [adoptIdentity, beginIdentityChange, readIdentityUnder, state]);
 
   // switchAborts are the switches in flight. A switch mints a credential — the
   // access cookie of its context — so a sign-out cancels them: an aborted
@@ -840,7 +911,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // The client keeps the server quiet until the logout settled
   // (signOutOfServer — which a second sign-out joins), and finishSignOut
   // closes the window on what it came to.
-  const signOut = useCallback(async () => {
+  useEffect(() => subscribeRestriction(() => {
+    if (signOutInProgress()) return;
+    abortSwitches();
+    leaveActContext();
+    cancelScheduledRefresh();
+    setState(initial);
+    const gen = beginIdentityChange();
+    // Do not renew on this path. A restricted refresh has already
+    // replaced the cookie, and an unavailable profile must stay closed.
+    void readIdentityUnder(gen).then((got) => {
+      if (!got) return;
+      if (got.kind === "ok") adoptIdentity(got);
+      else setState(stateWithout(got.kind));
+    });
+  }), [abortSwitches, adoptIdentity, beginIdentityChange, readIdentityUnder]);
+
+  const runSignOut = useCallback(async (source: "click" | "storage") => {
+    forgetSignIn();
+    queries?.clear();
     beginIdentityChange();
     abortSwitches();
     setState({ ...initial, status: "signing_out" });
@@ -849,9 +938,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // answer leaves it OWED (the loop re-presents), and an answer that the
     // presented credential belongs to ANOTHER lineage resolves the record
     // GONE with its warning; no ask to end whatever else the jar holds.
-    await signOutOfServer();
+    await signOutOfServer(source);
     finishSignOut();
-  }, [abortSwitches, beginIdentityChange, finishSignOut]);
+  }, [abortSwitches, beginIdentityChange, finishSignOut, queries]);
+
+  const signOut = useCallback(() => runSignOut("click"), [runSignOut]);
 
   // leaveAccount drops the account this tab shows WITHOUT presenting a logout:
   // the session is already over server-side — another tab's sign-out answered
@@ -861,6 +952,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // again, when there is one. The per-account stores go, as after a sign-out,
   // and the client presents nothing more for that session.
   const leaveAccount = useCallback((notice: string | null) => {
+    leaveActContext();
+    queries?.clear();
     beginIdentityChange();
     abortSwitches();
     cancelScheduledRefresh();
@@ -868,7 +961,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     forgetLaunches();
     scopedToUserID.current = null;
     setState({ ...initial, status: "anonymous", signedOutNotice: notice });
-  }, [abortSwitches, beginIdentityChange]);
+  }, [abortSwitches, beginIdentityChange, queries]);
+
+  const continuePasswordChange = useCallback((error: unknown, returnTo: string) => {
+    if (!continueChallenge(error, safeDestination(returnTo.replace(/^~/, "")), true)) return false;
+    leaveAccount(null);
+    return true;
+  }, [leaveAccount]);
 
   const credentialSignedOut = useCallback((notice: string) => leaveAccount(notice), [leaveAccount]);
 
@@ -929,12 +1028,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return;
       }
       if (record.state === "owed" && canPresent(record) && statusRef.current === "authenticated") {
-        void signOut();
+        void runSignOut("storage");
       }
     };
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
-  }, [leaveAccount, signOut]);
+  }, [leaveAccount, runSignOut]);
 
   // A tab frozen through a record write (suspended background tab, busy main
   // thread) processes no storage event and shows a stale view until one
@@ -1021,7 +1120,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       } finally {
         switchAborts.current.delete(abort);
       }
-      if (generation !== currentSessionGeneration() || signOutInProgress()) {
+      if (abort.signal.aborted || generation !== currentSessionGeneration() || signOutInProgress()) {
         // The answer belongs to a session this browser has left: it is
         // dropped, and the user asks again. There is no re-presented logout
         // here — a switch is not a sign-out ask, and the machine's sign-in
@@ -1067,9 +1166,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       selectTeam,
       reloadIdentity,
       completeSignIn: establishIdentity,
+      continuePasswordChange,
+      resumeRestricted,
+      reauthenticate: (returnTo) => reauthenticate(state.user?.id ?? "", returnTo),
       retryConnection: bootstrap,
     };
-  }, [state, signOutRecord, signIn, signUp, signOut, retrySignOut, credentialSignedOut, retryKeychainUnlock, selectOrg, selectTeam, reloadIdentity, establishIdentity, bootstrap]);
+  }, [state, signOutRecord, signIn, signUp, signOut, retrySignOut, credentialSignedOut, retryKeychainUnlock, selectOrg, selectTeam, reloadIdentity, establishIdentity, continuePasswordChange, resumeRestricted, bootstrap]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

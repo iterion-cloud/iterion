@@ -15,16 +15,20 @@ interface BackendDetectState {
   refresh: (force?: boolean) => Promise<void>;
 }
 
+let generation = 0;
+
 export const useBackendDetectStore = create<BackendDetectState>((set) => ({
   report: null,
   loading: false,
   error: null,
   refresh: async (force = false) => {
+    const current = ++generation;
     set({ loading: true, error: null });
     try {
       const report = await fetchBackendDetect({ force });
-      set({ report, loading: false });
+      if (current === generation) set({ report, loading: false });
     } catch (e) {
+      if (current !== generation) return;
       set({
         loading: false,
         error: errorMessage(e),
@@ -39,4 +43,8 @@ export const useBackendDetectStore = create<BackendDetectState>((set) => ({
 // manual refresh from Settings → Backends.
 export function initializeBackendDetect() {
   void useBackendDetectStore.getState().refresh();
+  return () => {
+    generation++;
+    useBackendDetectStore.setState({ report: null, error: null, loading: false });
+  };
 }

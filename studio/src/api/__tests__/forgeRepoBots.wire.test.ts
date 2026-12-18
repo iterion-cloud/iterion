@@ -18,13 +18,7 @@ beforeEach(() => {
       method: init?.method,
       body: JSON.parse(String(init?.body)) as Record<string, unknown>,
     });
-    return {
-      ok: true,
-      status: 200,
-      headers: { get: () => null },
-      json: async () => ({}),
-      text: async () => "{}",
-    };
+    return Response.json({});
   }) as unknown as typeof fetch;
 });
 

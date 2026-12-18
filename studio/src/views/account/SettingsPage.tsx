@@ -1,5 +1,5 @@
 import { errorMessage } from "@/lib/errorHints";
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { InlineBanner } from "@/components/ui/InlineBanner";
 import { Badge } from "@/components/ui/Badge";
@@ -8,6 +8,12 @@ import { Input } from "@/components/ui/Input";
 import { Spinner } from "@/components/ui/Spinner";
 import { Tabs } from "@/components/ui/Tabs";
 import { useConfirm } from "@/hooks/useConfirm";
+import { useLocation, useSearch } from "wouter";
+import { studioRoute } from "@/lib/scope";
+import { currentSessionGeneration } from "@/api/client";
+import { PasswordUpdated } from "./factorDeliveryContext";
+import SecurityPanel from "./SecurityPanel";
+import SignOutEverywhereSection from "./SignOutEverywhereSection";
 import ApiKeysPanel from "./ApiKeys";
 import ChangeEmailSection from "./ChangeEmailSection";
 import NotificationsPanel from "./NotificationsPanel";
@@ -20,10 +26,6 @@ import {
   listProviders,
   listSSOLinks,
   passwordChangedSignIn,
-  errorCodeOf,
-  revokeAllMySessions,
-  SIGNOUT_CLEANUP_FAILED_CODE,
-  SIGNOUT_CLEANUP_FAILED_TEXT,
   ssoLinkStartURL,
   unlinkSSO,
   type ProvidersResponse,
@@ -34,12 +36,26 @@ import { useAuth } from "@/auth/AuthContext";
 import { useServerInfoStore } from "@/store/serverInfo";
 import { useHeaderSlot } from "@/components/shared/useHeaderSlot";
 
-type Tab = "api-keys" | "oauth" | "shared-quota" | "tokens" | "notifications" | "profile";
+type Tab = "api-keys" | "oauth" | "shared-quota" | "tokens" | "notifications" | "security" | "profile";
 
 export default function SettingsPage() {
   const { user } = useAuth();
   const serverInfo = useServerInfoStore((s) => s.info);
-  const [tab, setTab] = useState<Tab>("api-keys");
+  const [, navigate] = useLocation();
+  const search = useSearch();
+  const query = new URLSearchParams(search);
+  // Keep the Profile tab selected after the SSO callback strips its query.
+  const [selection, setSelection] = useState<Tab>(() =>
+    query.has("sso_linked") || query.has("sso_link_error") ? "profile" : "api-keys");
+  const securityAvailable = serverInfo?.auth_required === true;
+  const tab = query.has("sso_linked") || query.has("sso_link_error") || query.get("tab") === "profile"
+    ? "profile" : query.get("tab") === "security" && securityAvailable ? "security" : selection;
+  const chooseTab = (next: Tab) => {
+    setSelection(next);
+    if (next === "security" || query.has("tab")) {
+      navigate(next === "security" ? "/account?tab=security" : "/account", { replace: true });
+    }
+  };
 
   // "Account" matches the /account route and the account-chip menu entry
   // ("Account settings") — plain "Settings" collided with the app-settings
@@ -47,15 +63,6 @@ export default function SettingsPage() {
   useHeaderSlot({
     left: <span className="text-sm font-semibold">Account</span>,
   });
-
-  // The SSO link/callback bounces back here with ?sso_linked / ?sso_link_error.
-  // Land the user on the Profile tab where the connections live.
-  useEffect(() => {
-    const u = new URL(window.location.href);
-    if (u.searchParams.has("sso_linked") || u.searchParams.has("sso_link_error")) {
-      setTab("profile");
-    }
-  }, []);
 
   const showAuthTabs = serverInfo?.auth_required !== false;
 
@@ -68,6 +75,7 @@ export default function SettingsPage() {
   if (showAuthTabs) tabs.push({ id: "shared-quota", label: "Share my quota" });
   if (showAuthTabs) tabs.push({ id: "tokens", label: "Access tokens" });
   if (serverInfo?.web_push_enabled) tabs.push({ id: "notifications", label: "Notifications" });
+  if (securityAvailable) tabs.push({ id: "security", label: "Security" });
   tabs.push({ id: "profile", label: "Profile" });
 
   return (
@@ -76,7 +84,7 @@ export default function SettingsPage() {
         <Tabs
           variant="pill"
           value={tab}
-          onValueChange={(v) => setTab(v as Tab)}
+          onValueChange={chooseTab}
           items={tabs.map((t) => ({ value: t.id, label: t.label }))}
           listClassName="flex sm:flex-col gap-1 flex-wrap"
           triggerClassName="sm:w-full sm:text-left"
@@ -88,6 +96,7 @@ export default function SettingsPage() {
           {tab === "shared-quota" && showAuthTabs && <SharedQuota />}
           {tab === "tokens" && showAuthTabs && <TokensPanel />}
           {tab === "notifications" && serverInfo?.web_push_enabled && <NotificationsPanel />}
+          {tab === "security" && securityAvailable && <SecurityPanel />}
           {tab === "profile" && (
             <div className="space-y-6">
               <section className="space-y-3 text-sm">
@@ -108,6 +117,11 @@ export default function SettingsPage() {
                           : user.status}
                     </Badge>
                   </div>
+                )}
+                {user?.recovery_pending && (
+                  <InlineBanner layout="inline" tone="warning" title="Recovery pending">
+                    A sign-in method still relies on email recovery. Sign in with a trusted authenticator or contact an administrator.
+                  </InlineBanner>
                 )}
                 {user?.is_super_admin && (
                   <div className="text-warning-fg">You are a platform super-admin.</div>
@@ -160,23 +174,23 @@ function ConnectedSSOSection({ userEmail }: { userEmail?: string }) {
   const [notice, setNotice] = useState<{
     tone: "success" | "danger";
     text: string;
-  } | null>(null);
+  } | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const linked = params.get("sso_linked");
+    const error = params.get("sso_link_error");
+    if (linked) return { tone: "success", text: `Connected ${linked}.` };
+    if (!error) return null;
+    return {
+      tone: "danger",
+      text: error === "already_linked"
+        ? "That SSO identity is already connected to a different account."
+        : "Couldn't connect that SSO identity. Please try again.",
+    };
+  });
   const { confirm, dialog } = useConfirm();
 
   useEffect(() => {
-    // Surface the post-link callback result, then clear the one-shot params.
-    const f = consumeQueryParams(["sso_linked", "sso_link_error"]);
-    if (f.sso_linked) {
-      setNotice({ tone: "success", text: `Connected ${f.sso_linked}.` });
-    } else if (f.sso_link_error) {
-      setNotice({
-        tone: "danger",
-        text:
-          f.sso_link_error === "already_linked"
-            ? "That SSO identity is already connected to a different account."
-            : "Couldn't connect that SSO identity. Please try again.",
-      });
-    }
+    consumeQueryParams(["sso_linked", "sso_link_error"]);
   }, []);
 
   const linkedProviders = new Set((links ?? []).map((l) => l.provider));
@@ -288,18 +302,18 @@ function ConnectedSSOSection({ userEmail }: { userEmail?: string }) {
 }
 
 function ChangePasswordSection() {
-  const { completeSignIn, credentialSignedOut } = useAuth();
+  const { completeSignIn, credentialSignedOut, continuePasswordChange } = useAuth();
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const [ok, setOk] = useState(false);
+  const passwordUpdated = useContext(PasswordUpdated);
+  const [, navigate] = useLocation();
 
   const submit = async (ev: React.FormEvent) => {
     ev.preventDefault();
     setErr(null);
-    setOk(false);
     if (next.length < 8) {
       setErr("New password must be at least 8 characters.");
       return;
@@ -319,17 +333,25 @@ function ChangePasswordSection() {
       // The kind is "delivery", not "sign-in": the change is not the user
       // choosing a sign-in over a pending sign-out, so an OWED record stays
       // OWED — resolved GONE (its cookie is gone), never ABANDONED.
-      await completeSignIn(answer, "delivery");
-      setOk(true);
+      // Delivery remounts the role shell. Preserve only the destination,
+      // and pin the acknowledgement above that shell for this generation.
+      navigate(studioRoute("/account?tab=profile"), { replace: true });
+      const reading = completeSignIn(answer, "delivery");
+      const generation = currentSessionGeneration();
+      await reading;
+      passwordUpdated?.(generation);
       setCurrent("");
       setNext("");
       setConfirm("");
     } catch (e) {
-      // The password IS the new one and the server cleared the cookies: this
-      // browser is signed out, and sending the same request again would only
-      // be refused (the current password it carries is no longer the
-      // account's). The state leaves the account, which lands the shell on the
-      // sign-in form, and the server's sentence is pinned over it.
+      if (continuePasswordChange(e, studioRoute("/account?tab=profile"))) {
+        setCurrent("");
+        setNext("");
+        setConfirm("");
+        return;
+      }
+      // The password was committed, but this browser is signed out.
+      // Surface the server's guidance instead of replaying the old password.
       const changed = passwordChangedSignIn(e);
       if (changed) {
         credentialSignedOut(changed);
@@ -403,81 +425,10 @@ function ChangePasswordSection() {
             {err}
           </InlineBanner>
         )}
-        {ok && (
-          <div className="text-sm text-success-fg">Password updated.</div>
-        )}
         <Button variant="primary" type="submit" loading={busy}>
           {busy ? "Working…" : "Change password"}
         </Button>
       </form>
-    </section>
-  );
-}
-
-function SignOutEverywhereSection() {
-  const { signOut } = useAuth();
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const { confirm, dialog } = useConfirm();
-
-  const submit = async () => {
-    const ok = await confirm({
-      title: "Sign out everywhere?",
-      message:
-        "End every signed-in session for this account AND revoke its personal access tokens — the ones your CLI and your CI jobs use will stop working until you issue new ones. Every SSO identity you connected from this page is disconnected too; the one you signed up or first signed in with stays, so you can still sign in with it.",
-      confirmLabel: "Sign out everywhere",
-      confirmVariant: "danger",
-    });
-    if (!ok) return;
-    setBusy(true);
-    setErr(null);
-    try {
-      await revokeAllMySessions();
-      // The server cleared this window's cookies as well; force the
-      // local AuthProvider to flip to anonymous so the UI lands on
-      // Login immediately rather than waiting for the next 401.
-      await signOut();
-    } catch (e) {
-      // A cleanup step that failed AFTER the sign-out landed answers 503
-      // signout_cleanup_failed: the sessions are gone and this window's
-      // cookies are cleared, but something on the account (tokens,
-      // connections) may be left half-done. The plain transport text would
-      // say nothing the user can act on, so the machine's own answer is
-      // rendered: sign in again and repeat the sign-out everywhere.
-      if (errorCodeOf(e) === SIGNOUT_CLEANUP_FAILED_CODE) {
-        setErr(SIGNOUT_CLEANUP_FAILED_TEXT);
-      } else {
-        setErr(errorMessage(e));
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <section className="space-y-3 text-sm bg-surface-1 border border-border-subtle rounded p-4">
-      {dialog}
-      <div>
-        <h3 className="font-medium">Sign out everywhere</h3>
-        <p className="text-xs text-fg-subtle mt-0.5">
-          Use this when a session may be compromised: every signed-in session ends and every personal access token of
-          this account is revoked, your CLI and CI tokens included. Every SSO identity you connected from this page is
-          disconnected as well — the one you signed up or first signed in with stays, so SSO sign-in keeps working.
-          Issue new tokens from the tokens tab afterwards, and reconnect the identities you still want.
-        </p>
-      </div>
-      {err && (
-        <InlineBanner tone="danger" layout="inline">
-          {err}
-        </InlineBanner>
-      )}
-      <Button
-        variant="danger"
-        loading={busy}
-        onClick={() => void submit()}
-      >
-        {busy ? "Working…" : "Sign out everywhere"}
-      </Button>
     </section>
   );
 }

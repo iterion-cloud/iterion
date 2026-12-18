@@ -1,0 +1,161 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { useSyncExternalStore } from "react";
+import { ApiError } from "@/api/auth";
+import { expectNoViolationsStrict, setupMatchMedia } from "@/__tests__/a11y/axeHelpers";
+import { continueChallenge, consumeStudioChallenge, currentSignIn, forgetSignIn, subscribeSignIn, safeDestination } from "./signInAttempt";
+import { consumeProofReturn, freshLoginURL } from "./freshProof";
+import VerifySignIn from "./VerifySignIn";
+
+const deps = vi.hoisted(() => ({
+  send: vi.fn(), signIn: vi.fn(), signedOut: vi.fn(), navigate: vi.fn(),
+}));
+
+vi.mock("@/api/auth", async (original) => ({ ...await original<object>(), sendAuth: deps.send }));
+vi.mock("./AuthContext", () => ({
+  useAuth: () => ({ completeSignIn: deps.signIn, credentialSignedOut: deps.signedOut }),
+}));
+vi.mock("wouter", () => ({ useLocation: () => ["/login", deps.navigate] }));
+setupMatchMedia();
+afterEach(() => {
+  cleanup();
+  forgetSignIn();
+  sessionStorage.clear();
+  history.replaceState(null, "", "/");
+  vi.useRealTimers();
+  vi.resetAllMocks();
+});
+
+function prompt(method = "totp") {
+  return {
+    ticket: "one", methods: [method], factors: [{ id: "first", kind: method }],
+    expires_at: new Date(Date.now() + 60_000).toISOString(),
+  };
+}
+
+function required(method = "totp") {
+  return new ApiError("Verification required", 403, { error_code: "mfa_required", challenge: prompt(method) });
+}
+
+function Gate() {
+  const attempt = useSyncExternalStore(subscribeSignIn, currentSignIn);
+  return attempt ? <VerifySignIn attempt={attempt} key={attempt.version} /> : null;
+}
+
+function submit(label: string, value: string) {
+  fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  fireEvent.click(screen.getByRole("button", { name: "Verify" }));
+}
+
+it("replaces a chained challenge, clears each form and preserves exact answers", async () => {
+  continueChallenge(required("password"), "/studio/account", true);
+  deps.send.mockRejectedValueOnce(required()).mockResolvedValueOnce({ user: { id: "owner" } });
+  const { container } = render(<Gate />);
+  await expectNoViolationsStrict(container, "verification");
+  expect(screen.getByText(/new password is in effect/)).toBeTruthy();
+  submit("Account password", " exact ");
+  await screen.findByLabelText("Authenticator code");
+  expect(screen.queryByDisplayValue(" exact ")).toBeNull();
+  expect(deps.signIn).not.toHaveBeenCalled();
+  submit("Authenticator code", "001234");
+  await waitFor(() => expect(deps.navigate).toHaveBeenCalledWith("/studio/account", { replace: true }));
+  expect(deps.signIn).toHaveBeenCalledWith({ user: { id: "owner" } }, "delivery");
+  expect(deps.send.mock.calls.map(([, init]) => JSON.parse(init.body).code)).toEqual([" exact ", "001234"]);
+  expect(currentSignIn()).toBeNull();
+});
+
+it("admits only offered methods and distinguishes authenticators", async () => {
+  const challenge = prompt();
+  challenge.factors.push({ id: "second", kind: "totp" });
+  continueChallenge({ status: 403, body: { error_code: "mfa_required", challenge } }, "/studio");
+  deps.send.mockRejectedValue(new ApiError("Invalid", 401));
+  render(<Gate />);
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "1" } });
+  submit("Authenticator code", "000001");
+  await screen.findByText(/Invalid or expired proof/);
+  expect(deps.send).toHaveBeenCalledOnce();
+  expect(JSON.parse(deps.send.mock.calls[0]![1].body).factor_id).toBe("second");
+  expect(deps.signIn).not.toHaveBeenCalled();
+  expect(screen.queryByDisplayValue("000001")).toBeNull();
+});
+
+it("does not adopt a receipt or a late answer after cancellation", async () => {
+  continueChallenge(required("recovery"), "/studio");
+  deps.send.mockResolvedValueOnce({ done: true });
+  render(<Gate />);
+  submit("One-time recovery code", "fixture");
+  await screen.findByText(/Only a receipt/);
+  expect(deps.signIn).not.toHaveBeenCalled();
+  expect(deps.signedOut).toHaveBeenCalledOnce();
+  act(() => { continueChallenge(required(), "/studio"); });
+  let resolve!: (value: unknown) => void;
+  deps.send.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+  submit("Authenticator code", "000001");
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(deps.send.mock.calls[1]![1].signal.aborted).toBe(true);
+  await act(async () => { resolve({ user: { id: "owner" } }); });
+  expect(deps.signIn).not.toHaveBeenCalled();
+  expect(deps.navigate).toHaveBeenCalledOnce();
+});
+
+it("sends a link without code and rejects an invalid redirect", async () => {
+  continueChallenge(required("link"), "/studio/account?tab=security");
+  deps.send.mockResolvedValueOnce({ authorize_url: "data:text/plain,unsupported" });
+  render(<Gate />);
+  fireEvent.click(screen.getByRole("button", { name: "Continue in browser" }));
+  await screen.findByText(/could not confirm/);
+  expect(JSON.parse(deps.send.mock.calls[0]![1].body)).toEqual({
+    ticket: "one", factor_id: "first", method: "link", next: "/studio/account?tab=security",
+  });
+  expect(deps.signIn).not.toHaveBeenCalled();
+});
+
+it("forgets an expired live challenge", () => {
+  vi.useFakeTimers();
+  continueChallenge(required(), "/studio");
+  render(<Gate />);
+  act(() => vi.advanceTimersByTime(61_000));
+  expect(currentSignIn()?.prompt).toBeNull();
+  expect(screen.getByRole("button", { name: "Restart sign-in" })).toBeTruthy();
+});
+
+it("removes callback data before routing and fails closed on malformed or unsupported choices", () => {
+  for (const challenge of [prompt(), prompt("unknown"), { ...prompt(), methods: ["other"] }, null]) {
+    const node = document.createElement("script");
+    node.id = "iterion-sign-in";
+    node.type = "application/json";
+    node.textContent = challenge ? JSON.stringify({ challenge, next: "/studio/account" }) : "{";
+    document.head.append(node);
+    history.replaceState(null, "", "/api/auth/oidc/test/callback?state=example");
+    consumeStudioChallenge();
+    expect(document.getElementById(node.id)).toBeNull();
+    expect(location.href).not.toContain("state=");
+    expect(location.pathname).toBe("/login");
+    expect(!!currentSignIn()?.prompt).toBe(challenge?.methods[0] === "totp");
+    forgetSignIn();
+    consumeStudioChallenge();
+    expect(currentSignIn()).toBeNull();
+  }
+  expect(safeDestination("//other.test")).toBe("/studio");
+  expect(safeDestination("/path/..//other.test")).toBe("/studio");
+});
+
+it("correlates one fresh sign-in in this tab without persisting form data or arbitrary destinations", () => {
+  const start = () => {
+    const url = new URL(freshLoginURL("owner", "/studio/admin/users?key=private"), location.origin);
+    expect(JSON.stringify(sessionStorage)).not.toContain("private");
+    const next = new URL(url.searchParams.get("next")!, location.origin);
+    expect(next.pathname).toBe("/auth/reauth-return");
+    return next.search;
+  };
+  const id = start();
+  expect(consumeProofReturn("owner", id)).toBe("/studio/admin/users");
+  expect(consumeProofReturn("owner", id)).toBeNull();
+  expect(consumeProofReturn("other", start())).toBeNull();
+  expect(consumeProofReturn("owner", start() + "1")).toBeNull();
+  vi.useFakeTimers();
+  const expired = start();
+  vi.advanceTimersByTime(11 * 60_000);
+  expect(consumeProofReturn("owner", expired)).toBeNull();
+});

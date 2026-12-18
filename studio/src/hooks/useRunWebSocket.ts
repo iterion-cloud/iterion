@@ -105,6 +105,7 @@ export function useRunWebSocket(runId: string | null): RunWsHandle {
   useEffect(() => {
     if (!runId) return;
     aliveRef.current = true;
+    let retired = false;
     reconnectDelay.current = INITIAL_RECONNECT_DELAY_MS;
     if (prevRunIdRef.current !== runId) {
       // Run changed — wipe inherited subscriber state.
@@ -188,12 +189,12 @@ export function useRunWebSocket(runId: string | null): RunWsHandle {
       } catch {
         // Could not resolve URL (e.g. desktop bindings not yet ready) — fall
         // through to the reconnect timer rather than crashing the run view.
-        if (!aliveRef.current || lost()) return;
+        if (retired || !aliveRef.current || lost()) return;
         setWsState("reconnecting");
         scheduleReconnect();
         return;
       }
-      if (!aliveRef.current) return; // tear-down raced the await
+      if (retired || !aliveRef.current) return; // tear-down raced the await
       // The run may have been lost while the URL was looked up (another
       // socket of this view closed scope_lost meanwhile): checked again
       // right before the open, on the run ID and on the URL itself.
@@ -391,6 +392,7 @@ export function useRunWebSocket(runId: string | null): RunWsHandle {
     void connect();
 
     return () => {
+      retired = true;
       aliveRef.current = false;
       offLost();
       document.removeEventListener("visibilitychange", onVisibility);

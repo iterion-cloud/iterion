@@ -246,6 +246,12 @@ function IdentitySection({ detail }: { detail: AdminUserDetail }) {
     <section className="space-y-3 mb-5">
       <h3 className="font-medium">Identity</h3>
 
+      {!erased && user.recovery_pending && (
+        <InlineBanner tone="warning" layout="inline" title="Recovery pending">
+          A sign-in method still relies on email recovery. Verify the account owner before resetting access.
+        </InlineBanner>
+      )}
+
       {unplaced && (
         <InlineBanner tone="warning" layout="inline" title="This account belongs to nothing">
           It can sign in{noWayIn ? " — except it has no credential either" : ""} and will

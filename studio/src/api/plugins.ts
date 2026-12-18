@@ -2,6 +2,7 @@
 // ~/.iterion/plugins) surfaced for the studio Plugins view. Mirrors
 // pkg/plugin.View and the GET/POST /api/v1/plugins endpoints.
 
+import { prepareRequest } from "./credentialAct";
 import { apiBase } from "@/lib/scope";
 
 const BASE = apiBase().replace(/\/$/, "");
@@ -95,11 +96,9 @@ export interface PluginLifecycleResult {
 }
 
 async function send<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${BASE}${path}`, {
-    credentials: "include",
-    headers: init?.body ? { "Content-Type": "application/json", ...(init?.headers ?? {}) } : init?.headers,
-    ...init,
-  });
+  const headers = new Headers(init?.headers);
+  if (init?.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+  const { res } = await prepareRequest(BASE + path, { credentials: "include", ...init, headers })();
   if (!res.ok) {
     let msg: string | undefined;
     try {
@@ -138,10 +137,10 @@ export async function runPluginLifecycle(
   phase: "index" | "refresh",
   onOutput?: (output: string) => void,
 ): Promise<PluginLifecycleResult> {
-  const res = await fetch(`${BASE}/v1/plugins/${encodeURIComponent(name)}/lifecycle/${phase}`, {
+  const { res } = await prepareRequest(`${BASE}/v1/plugins/${encodeURIComponent(name)}/lifecycle/${phase}`, {
     method: "POST",
     credentials: "include",
-  });
+  })();
   if (!res.ok) {
     let msg: string | undefined;
     try {
