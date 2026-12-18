@@ -83,13 +83,14 @@ type permissionsWorkflow struct {
 // callOnly reports whether a workflow runs on workflow_call alone: its jobs
 // run with what a caller grants, checked through each caller.
 func (wf permissionsWorkflow) callOnly() bool {
-	switch wf.On.Kind {
+	on := yamlDeref(&wf.On)
+	switch on.Kind {
 	case yaml.ScalarNode:
-		return wf.On.Value == "workflow_call"
+		return on.Value == "workflow_call"
 	case yaml.SequenceNode:
-		return len(wf.On.Content) == 1 && wf.On.Content[0].Value == "workflow_call"
+		return len(on.Content) == 1 && yamlKeyValue(on.Content[0]) == "workflow_call"
 	case yaml.MappingNode:
-		return len(wf.On.Content) == 2 && wf.On.Content[0].Value == "workflow_call"
+		return len(on.Content) == 2 && yamlKeyValue(on.Content[0]) == "workflow_call"
 	}
 	return false
 }

@@ -252,7 +252,7 @@ func shellQuoteRemoval(line string) string {
 // followed by a literal subcommand.
 func cosignVerbFindings(where, code string) []string {
 	var findings []string
-	for _, line := range exactCode(code) {
+	for _, line := range exactCodeAll(code) {
 		line = shellQuoteRemoval(line)
 		for _, loc := range cosignWord.FindAllStringIndex(line, -1) {
 			if rest := line[loc[1]:]; !cosignLiteral.MatchString(rest) {
@@ -277,14 +277,41 @@ func cosignVerbFindings(where, code string) []string {
 // sign the image it pushes, from the build job.
 //
 // Both checks read each line after shellQuoteRemoval, so a name split by
-// quotes (`co""sign sign`) is the cosign it runs.
+// quotes (`co""sign sign`) is the cosign it runs. A scan reads exactCodeAll:
+// exactCode's stateless lines and exactCodeQuoted's beside them, so it also
+// reads a `#` line inside an open quote or after a continuation, and a line
+// that a trailing `echo a\\` or a backslash in a comment does not glue to
+// the next (`echo hi # x\` then `cosign sign`). The first check also reads
+// every decoded scalar of a workflow, each line cut at its shell comment, so
+// an escape in a quoted scalar (`"cosign \x73ign-blob"`), a folded or plain
+// scalar joined across lines (`cosign` / `sign --yes …`), a lone CR, a CRLF
+// line break or a literal block's `cosign si\` / `gn`, and an unmatched
+// quote opening a `#` line all read as the command bash runs; prose in a
+// folded block's `#` line stays a comment.
 //
 // Mutations seen red: a `cosign sign --yes "$candidate"` line in
 // _build-image.yml's merge step; `sign: true` on its amd64 build;
 // `verb=sign; cosign "$verb" --yes "$candidate"` in the merge step;
 // `"$(command -v cosign)" sign --yes "$candidate"` in the merge step;
 // `co""sign sign --yes "$candidate"` and the same with single quotes in
-// the amd64 job.
+// the amd64 job; a `run: |` block `: '` / `#'; cosign sign … ; : '` / `'`,
+// `cosign si\` / `gn` after a quoted line, a heredoc with an apostrophe, a
+// substitution's nested quote, `echo a\ #b`, `${y:= #}`, `bash -c '…'`;
+// in a workflow, `run: >` with `cosign` / `sign --yes …`, a plain scalar
+// split across lines, a lone CR or NEL comment line, CRLF with a
+// continuation, `name: Don't sign here` beside a continuation or a `#`
+// line, `run: |` with `cosign si\` / `gn`; scripts under scripts/ with the
+// same continuation, heredoc and comment forms.
+//
+// Known limits (#4493): the shell readings are line by line. A `${…}` or
+// `$(…)` expansion left open at the end of a line is not carried to the
+// next — its `#` there reads as a comment — and an expansion of one kind
+// inside the other is not nested: a `}` inside `$(…)` within `${…}` closes
+// the outer expansion early. A `#` line bash runs through an escaped blank
+// (`echo a\ #'` then `#'; cosign sign …`) or after a heredoc body's
+// apostrophe can be dropped too. A command hidden by such a construct
+// escapes this scan; the guard reads what its lexer reads, not what bash
+// parses.
 func TestOnlyTheImageSignerSigns(t *testing.T) {
 	paths, err := filepath.Glob(filepath.Join(workflowDir, "*.y*ml"))
 	if err != nil || len(paths) < 10 {
@@ -295,9 +322,22 @@ func TestOnlyTheImageSignerSigns(t *testing.T) {
 		name := filepath.Base(path)
 		text := string(mustRead(t, path))
 		if name != signImageWorkflow && name != "release.yml" && name != sigstoreQualification {
-			for _, line := range exactCode(text) {
+			for _, line := range exactCodeAll(text) {
 				if m := imageSignCommand.FindString(shellQuoteRemoval(line)); m != "" {
 					t.Errorf("%s runs %q: only %s signs an image (%q)", name, m, signImageWorkflow, strings.TrimSpace(line))
+				}
+			}
+			// The decoded scalars too: an escape in a quoted scalar
+			// (`"cosign \x73ign-blob"`), a folded or plain scalar joined across
+			// lines (`cosign` / `sign --yes …`), a lone CR or a CRLF line break
+			// is text the raw bytes do not show line by line. A comment in the
+			// decoded text is cut first, as a shell cuts it: the `# …` line of a
+			// folded block (`run: >`) is prose, not a call.
+			for _, value := range sigstoreScalars(t, []byte(text)) {
+				for _, line := range exactCodeAll(exactStripComments(value)) {
+					if m := imageSignCommand.FindString(shellQuoteRemoval(line)); m != "" {
+						t.Errorf("%s runs %q in a decoded value: only %s signs an image (%q)", name, m, signImageWorkflow, strings.TrimSpace(line))
+					}
 				}
 			}
 		}
@@ -345,7 +385,7 @@ func TestOnlyTheImageSignerSigns(t *testing.T) {
 		}
 		scripts++
 		code := string(mustRead(t, path))
-		for _, line := range exactCode(code) {
+		for _, line := range exactCodeAll(code) {
 			if m := imageSignCommand.FindString(shellQuoteRemoval(line)); m != "" {
 				t.Errorf("%s runs %q: only %s signs an image", path, m, signImageWorkflow)
 			}
@@ -506,7 +546,7 @@ func TestTheImageSignerRefusesAForeignCaller(t *testing.T) {
 		verifiers := 0
 		for jobName, job := range wf.Jobs {
 			for _, st := range job.Steps {
-				for _, line := range exactCode(st.Run) {
+				for _, line := range exactCodeAll(st.Run) {
 					if !cosignVerifyCall.MatchString(line) {
 						continue
 					}
@@ -1087,21 +1127,37 @@ type imageWorkflow struct {
 	Jobs        map[string]imageJob `yaml:"jobs"`
 }
 
+// yamlDeref is a node as GitHub reads it: an alias is the node of the anchor
+// it names (GitHub resolves YAML anchors in a workflow).
+func yamlDeref(n *yaml.Node) *yaml.Node {
+	for n.Kind == yaml.AliasNode && n.Alias != nil {
+		n = n.Alias
+	}
+	return n
+}
+
+// yamlKeyValue is a key or an item as GitHub reads it: an alias is the value
+// of the anchor it names, not the anchor's name.
+func yamlKeyValue(n *yaml.Node) string {
+	return yamlDeref(n).Value
+}
+
 // triggers lists, sorted, the events of an `on:` in each form GitHub
 // accepts: a scalar (`on: push`), a sequence (`on: [push, pull_request]`)
 // or a mapping of events to their filters.
 func (wf imageWorkflow) triggers() []string {
 	var events []string
-	switch wf.On.Kind {
+	on := yamlDeref(&wf.On)
+	switch on.Kind {
 	case yaml.ScalarNode:
-		events = append(events, wf.On.Value)
+		events = append(events, on.Value)
 	case yaml.SequenceNode:
-		for _, n := range wf.On.Content {
-			events = append(events, n.Value)
+		for _, n := range on.Content {
+			events = append(events, yamlKeyValue(n))
 		}
 	case yaml.MappingNode:
-		for i := 0; i < len(wf.On.Content); i += 2 {
-			events = append(events, wf.On.Content[i].Value)
+		for i := 0; i < len(on.Content); i += 2 {
+			events = append(events, yamlKeyValue(on.Content[i]))
 		}
 	}
 	slices.Sort(events)
@@ -1203,7 +1259,7 @@ func TestAMultiarchBuildPublishesOnlyThroughTheSigner(t *testing.T) {
 			where := fmt.Sprintf("%s job %s step %q", name, jobName, cmpOr(st.Name, st.Uses))
 			markers := stepShipMarkers(st)
 			var writes []string
-			for _, line := range exactCode(st.Run) {
+			for _, line := range exactCodeAll(st.Run) {
 				if exactShipCommand.MatchString(line) || imageRefWrite.MatchString(line) || (exactImageBuild.MatchString(line) && exactBuildPushes.MatchString(line)) {
 					writes = append(writes, strings.TrimSpace(line))
 				}
@@ -1479,13 +1535,13 @@ func TestEveryReleaseImagePathGoesThroughTheSigner(t *testing.T) {
 	for _, path := range paths {
 		name := filepath.Base(path)
 		wf := readImageWorkflow(t, name)
-		text := strings.Join(exactCode(string(mustRead(t, path))), "\n")
+		text := strings.Join(exactCodeAll(string(mustRead(t, path))), "\n")
 		named := releasePackagesNamed(text)
 		reusable := slices.Contains(wf.triggers(), "workflow_call")
 		for _, jobName := range slices.Sorted(maps.Keys(wf.Jobs)) {
 			for _, st := range wf.Jobs[jobName].Steps {
 				writes := exactUsesAny(st.Uses, imageWriteActions)
-				for _, line := range exactCode(st.Run) {
+				for _, line := range exactCodeAll(st.Run) {
 					writes = writes || imageWriteCommand.MatchString(line)
 				}
 				for _, v := range st.With {
@@ -1530,7 +1586,7 @@ func TestEveryReleaseImagePathGoesThroughTheSigner(t *testing.T) {
 			}
 			for _, st := range job.Steps {
 				markers := stepShipMarkers(st)
-				for _, line := range exactCode(st.Run) {
+				for _, line := range exactCodeAll(st.Run) {
 					if imageRefWrite.MatchString(line) {
 						markers = append(markers, "writes "+strings.TrimSpace(line))
 					}
@@ -1758,7 +1814,7 @@ func runbookCode(text string) []string {
 	for _, line := range strings.Split(text, "\n") {
 		if strings.HasPrefix(strings.TrimSpace(line), "```") {
 			if inCode {
-				code = append(code, exactCode(strings.Join(block, "\n"))...)
+				code = append(code, exactCodeAll(strings.Join(block, "\n"))...)
 				block = nil
 			}
 			inCode = !inCode
@@ -1912,12 +1968,12 @@ func TestTheQualificationStaysOnItsScratchPackage(t *testing.T) {
 		findings = append(findings, fmt.Sprintf("%s does not set its image as %s", qualifyImageWorkflow, imageLine))
 	}
 	imageAssign := regexp.MustCompile(`(?:^|[\s;&|(])image=`)
-	for _, line := range exactCode(text) {
+	for _, line := range exactCodeAll(text) {
 		if imageAssign.MatchString(line) && strings.TrimSpace(line) != imageLine {
 			findings = append(findings, fmt.Sprintf("%s assigns image in %q: its one image assignment is %s", qualifyImageWorkflow, strings.TrimSpace(line), imageLine))
 		}
 	}
-	for _, line := range exactCode(strings.ReplaceAll(text, imageLine, `image="ghcr.io/OWNER/`+qualificationPackage+`"`)) {
+	for _, line := range exactCodeAll(strings.ReplaceAll(text, imageLine, `image="ghcr.io/OWNER/`+qualificationPackage+`"`)) {
 		for _, m := range regexp.MustCompile(`ghcr\.io/[^\s"']*`).FindAllString(line, -1) {
 			if !strings.HasSuffix(m, "/"+qualificationPackage) {
 				findings = append(findings, fmt.Sprintf("%s names %q: it writes the %s package only", qualifyImageWorkflow, m, qualificationPackage))
