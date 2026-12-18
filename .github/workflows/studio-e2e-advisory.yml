@@ -1,8 +1,10 @@
-# Weekly and manual advisory. Run the Studio UI and SC 2.5.8 target-size
-# suites against the embedded SPA in pinned Chromium. The separate cloud
-# authentication project runs the same SPA with real auth handlers, local
-# provider fixtures and a status-only reporter. Only the ordinary UI
-# report is uploaded. No live model participates.
+# Weekly, manual and pull-request advisory. Run the Studio UI and SC 2.5.8
+# target-size suites against the embedded SPA in pinned Chromium. The
+# separate cloud authentication project runs the same SPA with real auth
+# handlers, local provider fixtures and a status-only reporter. Only the
+# ordinary UI report is uploaded. No live model participates.
+# A pull request labelled `ci:full` that touches studio/** runs the Studio
+# UI suite only (advisory, #3583).
 name: studio-e2e-advisory
 
 on:
@@ -11,12 +13,25 @@ on:
     # workday.
     - cron: "0 6 * * 1"
   workflow_dispatch: {}
+  # The ci:full leg of the studio e2e suite (#3583, v8 L8-17): a pull
+  # request labelled `ci:full` that touches the studio. It is advisory: it
+  # runs no required check and blocks no merge. The job's condition reads
+  # the label; the path list stops every other pull request here.
+  pull_request:
+    types: [labeled, synchronize, opened, reopened]
+    paths:
+      - 'studio/**'
+      - '.github/workflows/studio-e2e-advisory.yml'
 
 permissions:
   contents: read
 
 jobs:
   advisory:
+    # A pull request runs the Playwright suite only when it carries
+    # `ci:full` (docs/merge-policy.md#pull-request-ci-on-demand); the
+    # schedule and a manual dispatch always run the whole advisory.
+    if: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -63,9 +78,11 @@ jobs:
         id: a11y-target-size
         continue-on-error: false
         # The real-engine half of the jsdom axe net (#2765): own config and
-        # testDir (playwright.a11y.config.ts -> e2e/a11y), so it stays out of
-        # the per-PR sweep and runs only here — scheduled + on demand, per
-        # the decided trigger. Same build, same chromium as the suite above.
+        # testDir (playwright.a11y.config.ts -> e2e/a11y). On the weekly
+        # schedule and a dispatch, never on the ci:full pull-request leg
+        # while runs-list reports its real target-size violations (#4500);
+        # it joins that leg once the product hit area is fixed.
+        if: ${{ github.event_name != 'pull_request' }}
         run: |
           corepack enable
           cd studio
@@ -74,7 +91,9 @@ jobs:
       # Separate test binary and browser contexts. Never include these
       # results in the ordinary Playwright report or its artifact upload.
       - name: Run real cloud authentication journeys
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        # Scheduled and dispatched runs only: the pull-request leg is the
+        # Playwright suite of e2e/specs, which is what #3583 measured.
+        if: ${{ github.event_name != 'pull_request' && !cancelled() && steps.build.outcome == 'success' }}
         working-directory: studio
         run: pnpm exec playwright test --config playwright.auth.config.ts
 
