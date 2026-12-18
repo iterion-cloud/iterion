@@ -90,6 +90,16 @@ func (r *Run) extractExport(stream io.Reader, hostDst string) (map[string]bool, 
 			if err := r.writeExportFile(abs, hdr, tr); err != nil {
 				return nil, err
 			}
+			if oid, ok := looseObjectOID(rel); ok {
+				if verr := verifyLooseObject(abs, oid); verr != nil {
+					// The bytes are not the object this id names: leave the
+					// member in the pod rather than let the host clone answer
+					// an object id with another object's data.
+					_ = os.Remove(abs)
+					r.driver.logger.Warn("sandbox: export skipped %s: loose object %s: %v", rel, oid, verr)
+					continue
+				}
+			}
 		case tar.TypeSymlink:
 			wrote, err := r.writeExportSymlink(root, abs, hdr)
 			if err != nil {
@@ -176,11 +186,18 @@ type keptGitMembers struct {
 // maxKeptGitNames bounds the names one export's line lists.
 const maxKeptGitNames = 16
 
-// add records rel, a landing path under `.git`.
+// add records rel, a landing path under `.git`. The host clone's own
+// config and hook samples — routine members every clone carries — are
+// counted but not named: the names are there to point at what an
+// operator would not expect to stay in the pod.
 func (k *keptGitMembers) add(rel string) {
 	k.total++
+	name := strings.TrimPrefix(strings.TrimPrefix(rel, ".git"), "/")
+	if name == "config" || name == "hooks" || strings.HasPrefix(name, "hooks/") {
+		return
+	}
 	if len(k.names) < maxKeptGitNames {
-		k.names = append(k.names, strings.TrimPrefix(strings.TrimPrefix(rel, ".git"), "/"))
+		k.names = append(k.names, name)
 	}
 }
 

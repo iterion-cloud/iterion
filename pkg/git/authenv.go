@@ -60,7 +60,10 @@ func AuthEnv(env []string, remoteURL, token string) ([]string, error) {
 	if u.Host == "" {
 		return nil, fmt.Errorf("git: the http(s) remote URL names no host to scope the forge credential to")
 	}
-	return AppendConfigEnv(env, fmt.Sprintf("http.%s://%s/.extraHeader", strings.ToLower(u.Scheme), u.Host), "AUTHORIZATION: "+BasicAuthorization(token))
+	return AppendConfigEnv(env, ConfigEntry{
+		Key:   fmt.Sprintf("http.%s://%s/.extraHeader", strings.ToLower(u.Scheme), u.Host),
+		Value: "AUTHORIZATION: " + BasicAuthorization(token),
+	})
 }
 
 // BasicAuthorization returns the Authorization header value a forge token

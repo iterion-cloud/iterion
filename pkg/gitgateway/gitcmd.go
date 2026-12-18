@@ -42,23 +42,25 @@ type gitResult struct {
 // gateway's own private repositories. It is built the way the runner builds
 // its git subprocesses (newGitCmd): no repository hook, no automatic
 // maintenance, the redirection variables of the ambient environment dropped,
-// no system or global config, no prompt; the caller's GitEnv (the clone
-// guard's proxy) applies; env adds the variables this command needs (its
-// object directories). token, when set, rides the environment as a header
+// no git config file and no template directory of the host
+// (gitlib.NoHostConfigFilesEnv), nothing from the runner user's HOME (a fresh
+// empty one per command, gitlib.ScratchHomeEnv), no prompt; the caller's
+// GitEnv (the clone guard's proxy) applies; env adds the variables this
+// command needs (its object directories). token, when set, rides the environment as a header
 // bound to the forge's origin, never argv. A non-zero exit is not an error
 // here: the callers read exit codes that answer a question (merge-base).
 func (g *Gateway) runGit(ctx context.Context, stdin io.Reader, env []string, token string, args ...string) (gitResult, error) {
 	cmd := exec.CommandContext(ctx, "git", gitlib.NoAutoMaintenance(gitlib.NoRunHooks(append(slices.Clone(gitHygiene), args...)...)...)...)
 	proc.TerminateGroupOnCancel(cmd)
 	proc.SetWaitDelay(cmd, gitDrainBound)
+	home, cleanup, err := gitlib.ScratchHomeEnv()
+	if err != nil {
+		return gitResult{exitCode: -1}, fmt.Errorf("git %s: %w", args[0], err)
+	}
+	defer cleanup()
 	base := gitlib.SanitizeEnv(append(os.Environ(), g.gitEnv...))
-	base = append(base,
-		"GIT_TERMINAL_PROMPT=0",
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_CONFIG_GLOBAL="+os.DevNull,
-		"LC_ALL=C",
-		"LANG=C",
-	)
+	base = append(append(base, home...), gitlib.NoHostConfigFilesEnv()...)
+	base = append(base, "LC_ALL=C", "LANG=C")
 	base = append(base, env...)
 	full, err := gitlib.AuthEnv(base, g.repoURL, token)
 	if err != nil {

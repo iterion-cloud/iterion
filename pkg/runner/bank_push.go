@@ -40,6 +40,14 @@ func (r *Runner) bankPushPolicy() (int, time.Duration) {
 // the earlier banked pair untouched.
 func (r *Runner) pushBankWithRetry(ctx context.Context, msg *queue.RunMessage, workDir, tok, branch, head, finalStatus string) (attempts int, allowed bool, pushErr error) {
 	maxAttempts, delay := r.bankPushPolicy()
+	// The forge-facing commands run in a repository the runner owns, on the
+	// clone's objects: the run may have written its clone's configuration,
+	// and none of it is read there (newForgeRepo).
+	fr, ferr := r.newForgeRepo(ctx, workDir, msg.RepoURL)
+	if ferr != nil {
+		return attempts, true, fmt.Errorf("bank: %w", ferr)
+	}
+	defer fr.close()
 	// The tip this call already archived and compared. A failed push leaves
 	// the remote untouched, so without this the retry re-fetches, re-archives
 	// and emits a SECOND run_bank_superseded — against the very forge that
@@ -49,10 +57,10 @@ func (r *Runner) pushBankWithRetry(ctx context.Context, msg *queue.RunMessage, w
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		var oldHead string
 		if attempt == 1 {
-			oldHead = r.bankedBranchHead(ctx, workDir, tok, msg.RepoURL, branch)
+			oldHead = r.bankedBranchHead(ctx, fr, tok, msg.RepoURL, branch)
 		} else {
 			var err error
-			oldHead, err = r.readBankedBranchHead(ctx, workDir, tok, msg.RepoURL, branch)
+			oldHead, err = r.readBankedBranchHead(ctx, fr, tok, msg.RepoURL, branch)
 			if err != nil {
 				return attempts, true, fmt.Errorf("bank retry inspection failed: %w", errors.Join(pushErr, err))
 			}
@@ -64,8 +72,8 @@ func (r *Runner) pushBankWithRetry(ctx context.Context, msg *queue.RunMessage, w
 			if finalStatus == "finished" {
 				// A finished chain may be shorter than a dead attempt's;
 				// preserve its old commits before superseding it, as before.
-				r.preserveSupersededChain(ctx, msg, workDir, tok, branch, oldHead, head)
-			} else if !r.bankSupersedes(ctx, msg, workDir, tok, branch, oldHead, head) {
+				r.preserveSupersededChain(ctx, msg, fr, workDir, tok, branch, oldHead, head)
+			} else if !r.bankSupersedes(ctx, msg, fr, workDir, tok, branch, oldHead, head) {
 				return attempts, false, nil
 			}
 			guarded = oldHead
@@ -78,7 +86,7 @@ func (r *Runner) pushBankWithRetry(ctx context.Context, msg *queue.RunMessage, w
 		}
 		// tok is the run's live clone credential (hostGitToken), presented
 		// through git's environment: the clone keeps no credential.
-		pushErr = r.runGitAuthEnv(ctx, workDir, tok, msg.RepoURL, nil, args...)
+		pushErr = r.runForgeAuthEnv(ctx, fr, tok, msg.RepoURL, nil, args...)
 		attempts++
 		if pushErr == nil || attempt == maxAttempts || ctx.Err() != nil {
 			return attempts, true, pushErr
@@ -97,8 +105,8 @@ func (r *Runner) pushBankWithRetry(ctx context.Context, msg *queue.RunMessage, w
 	return attempts, true, pushErr
 }
 
-func (r *Runner) readBankedBranchHead(ctx context.Context, workDir, tok, repoURL, branch string) (string, error) {
-	out, err := r.runGitAuthOut(ctx, workDir, tok, repoURL, nil, "ls-remote", "origin", "refs/heads/"+branch)
+func (r *Runner) readBankedBranchHead(ctx context.Context, fr *forgeRepo, tok, repoURL, branch string) (string, error) {
+	out, err := r.runForgeAuthOut(ctx, fr, tok, repoURL, nil, "ls-remote", "origin", "refs/heads/"+branch)
 	if err != nil {
 		return "", err
 	}
