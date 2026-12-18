@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -122,6 +123,37 @@ func TestReportRendersSandboxSkipped(t *testing.T) {
 			}
 			if reason, _ := c.data["reason"].(string); !strings.Contains(step.Summary, reason) {
 				t.Fatalf("summary = %q dropped the reason %q — the event's whole content", step.Summary, reason)
+			}
+		})
+	}
+}
+
+// extractInt reads a count the way the legacy float64 decode reads it, also
+// when an Exact run's decoded event keeps the count as a json.Number lexeme
+// (ADR-181): a fractional or exponent lexeme truncates toward zero.
+func TestExtractInt_ReadsLegacyAndExactNumbers(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value any
+		want  int
+	}{
+		{"legacy int", 1200, 1200},
+		{"legacy float64 integer", float64(1200), 1200},
+		{"legacy float64 fractional truncates", float64(1200.9), 1200},
+		{"legacy float64 negative truncates", float64(-1200.9), -1200},
+		{"exact integer lexeme", json.Number("1200"), 1200},
+		{"exact fractional lexeme truncates", json.Number("1200.9"), 1200},
+		{"exact exponent lexeme", json.Number("1e3"), 1000},
+		{"exact negative fractional lexeme", json.Number("-1200.9"), -1200},
+		{"exact unreadable lexeme", json.Number("many"), 0},
+		{"string is not a number", "1200", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := extractTokens(map[string]any{"_tokens": tc.value}); got != tc.want {
+				t.Errorf("extractTokens = %d, want %d", got, tc.want)
+			}
+			if got := extractInt(map[string]any{"input_tokens": tc.value}, "input_tokens"); got != tc.want {
+				t.Errorf("extractInt(input_tokens) = %d, want %d", got, tc.want)
 			}
 		})
 	}

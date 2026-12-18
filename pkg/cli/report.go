@@ -650,16 +650,8 @@ func extractInt(data map[string]any, key string) int {
 	if !ok {
 		return 0
 	}
-	switch t := v.(type) {
-	case float64:
-		return int(t)
-	case int:
-		return t
-	case json.Number:
-		n, _ := t.Int64()
-		return int(n)
-	}
-	return 0
+	n, _ := runtime.NumericInt(v)
+	return n
 }
 
 func extractCost(data map[string]any) float64 {

@@ -124,10 +124,8 @@ legacy var readings beside the run (the supervisors' `Engine.ResolveVars`,
 the sandbox's file-secret vars in `startSandbox`), the sandbox start's
 credential admission (`credentialRouteView`), which reads the executor
 before `pushExecutorVars` and so an Exact run's route gates in the legacy
-mode, the `node_finished` event's cost readers (`Engine.logEvent`,
-`sumRunCostByDay`), the benchmark's usage totals (`pkg/benchmark`) and
-`iterion report`'s token count (`pkg/cli`), the dry run's passes
-(`pkg/dryrun`), the queue's v36 emission and HTTP ingress (P11b, P12), the
+mode, the dry run's passes (`pkg/dryrun`), the queue's v36 emission and
+HTTP ingress (P11b, P12), the
 CLI's `--answers-file` read through
 `encoding/json`, and an action node's connector answer past its numbers: a
 repeated key keeps its last value and invalid UTF-8 is replaced
