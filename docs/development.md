@@ -35,7 +35,9 @@ pnpm` works without enable).
 The Go test tasks default to a 20-minute **per-package** timeout. On a loaded
 machine, `ITERION_TEST_TIMEOUT=40m devbox run -- task ci:gate` extends the
 budget for `test`, `test:verbose`, `test:race` and `test:e2e` without skipping
-tests. The same override applies through `task check`.
+tests. The same override applies through `task check`. The `iterion_exact`
+lane (`task test:exact`) is the exception: each of its two invocations runs
+several packages in one `go test`, and both default to 30 minutes.
 
 ```bash
 task build             # build studio, sync embedded dispatcher bots, then ./iterion
