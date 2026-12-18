@@ -2,7 +2,14 @@ import type { Page } from "@playwright/test";
 import { expect, test } from "@playwright/test";
 
 import { studio } from "../lib/paths";
-import { assertTargetSize, TARGET_SIZE_WAIVERS } from "./targetSize";
+import {
+  assertTargetSize,
+  scanTargetSize,
+  TARGET_SIZE_WAIVERS,
+  waiverMatches,
+  type TargetGeometry,
+  type TargetSizeWaiver,
+} from "./targetSize";
 
 // studio-a11y.target-size — SC 2.5.8 (WCAG 2.2 AA) judged in a REAL engine.
 //
@@ -93,6 +100,89 @@ for (const surface of SURFACES) {
     }
   });
 }
+
+// The harness's own invariant: a spacing waiver rests on spacing:MET, so it
+// can never claim an axe violation (spacing:failed).
+test("a spacing waiver never covers an axe violation", () => {
+  const waiver: TargetSizeWaiver = {
+    surface: "runs-list",
+    selector: 'title="Filter by',
+    maxNodes: 2,
+    decision: "spacing",
+    justification: "test waiver",
+  };
+  const geometry: TargetGeometry = {
+    selector: 'button.w-5[title="Filter by Demo Fixture"]',
+    tag: "button",
+    kind: "wcag-spacing-exception",
+    widthPx: 20,
+    heightPx: 20,
+    html: "<button>",
+    containers: [],
+    inlineCandidate: false,
+    equivalentCandidate: false,
+  };
+  expect(waiverMatches(waiver, geometry)).toBe(true);
+  expect(waiverMatches(waiver, { ...geometry, kind: "axe-violation" })).toBe(
+    false,
+  );
+});
+
+// An equivalent waiver rests on the at-rest equivalent candidate unless it
+// names the focused presentation (the sr-only skip link), which the at-rest
+// scan cannot measure; a spacing-passing node with no candidate is not
+// equivalent by default.
+test("an equivalent waiver needs a candidate unless it names the focused presentation", () => {
+  const waiver: TargetSizeWaiver = {
+    surface: "runs-list",
+    selector: "not-sr-only",
+    tag: "a",
+    decision: "equivalent",
+    justification: "test waiver",
+  };
+  const geometry: TargetGeometry = {
+    selector: "a.not-sr-only",
+    tag: "a",
+    kind: "wcag-spacing-exception",
+    widthPx: 1,
+    heightPx: 1,
+    html: "<a>",
+    containers: [],
+    inlineCandidate: false,
+    equivalentCandidate: false,
+  };
+  expect(waiverMatches(waiver, geometry)).toBe(false);
+  expect(
+    waiverMatches(waiver, { ...geometry, equivalentCandidate: true }),
+  ).toBe(true);
+  const focused: TargetSizeWaiver = { ...waiver, focusedEquivalent: true };
+  expect(waiverMatches(focused, geometry)).toBe(true);
+  expect(
+    waiverMatches(focused, { ...geometry, kind: "axe-violation" }),
+  ).toBe(false);
+});
+
+// The runs list carries real SC 2.5.8 violations — the 6×16 attach grips and
+// the 20×20 bot-filter buttons, whose adjacent grip breaks the spacing circle.
+// The filter buttons must surface as findings, never hide behind a waiver.
+test("the runs list reports its 20×20 bot-filter buttons as findings", async ({
+  page,
+}) => {
+  await page.goto(studio("/runs"));
+  await expect(
+    page.getByRole("row").filter({ hasText: "/demo-bot/main.bot" }),
+  ).toContainText("finished");
+  const scan = await scanTargetSize(page, "runs-list");
+  for (const { geometry, waiver } of scan.waived) {
+    if (waiver.decision === "spacing") {
+      expect(geometry.kind, geometry.selector).toBe("wcag-spacing-exception");
+    }
+  }
+  const filterFindings = scan.findings.filter((g) =>
+    g.selector.includes('title="Filter by'),
+  );
+  expect(filterFindings).toHaveLength(2);
+});
 
 // A waiver naming a surface nobody scans is a dead claim — the same way a
 // waiver matching no node is.

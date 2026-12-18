@@ -74,14 +74,26 @@ test("bot home renders the manifest the registry read off disk", async ({
 
   await expect(page.getByRole("heading", { name: "Demo Fixture" })).toBeVisible();
   await expect(page.getByText("v0.1.0")).toBeVisible();
-  await expect(
-    page.getByRole("textbox", { name: "Persona name (display_name)" }),
-  ).toHaveValue("Demo Fixture");
-  await expect(page.getByRole("textbox", { name: "Version" })).toHaveValue(
-    "0.1.0",
-  );
+
+  // The manifest form and the vars table sit in native disclosures that
+  // start closed: the actions stay visible at rest, the settings one click
+  // away. Each is opened from its own summary.
+  const disclosure = (title: string) =>
+    page.locator("details").filter({
+      has: page.locator("summary").filter({ hasText: new RegExp(`^${title}\\b`) }),
+    });
+  const metadata = disclosure("Metadata");
+  const persona = metadata.getByRole("textbox", { name: "Persona name (display_name)" });
+  await expect(persona).toBeHidden();
+  await metadata.locator("summary").click();
+  await expect(persona).toHaveValue("Demo Fixture");
+  await expect(metadata.getByRole("textbox", { name: "Version" })).toHaveValue("0.1.0");
+
   // The workflow declares no vars, and the page says exactly that.
-  await expect(page.getByText("This workflow declares no vars.")).toBeVisible();
+  const vars = disclosure("Variables");
+  await expect(vars.locator("summary")).toContainText("0 declared");
+  await vars.locator("summary").click();
+  await expect(vars.getByText("This workflow declares no vars.")).toBeVisible();
 });
 
 test("guided builder writes a real bundle to the workspace", async ({

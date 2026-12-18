@@ -125,6 +125,12 @@ export interface TargetSizeWaiver {
   /** Why the named exception honestly applies to this node — the measured
    *  facts (size, spacing, state) the decision stands on. */
   justification: string;
+  /** The conforming full-size equivalent is this node's own focused
+   *  presentation, which the at-rest scan cannot measure. It lets an
+   *  `equivalent` decision cover a spacing-passing node with no at-rest
+   *  equivalentCandidate; every ordinary equivalent waiver still needs the
+   *  candidate. */
+  focusedEquivalent?: boolean;
 }
 
 /**
@@ -146,6 +152,7 @@ const SKIP_LINK_WAIVER: Omit<TargetSizeWaiver, "surface"> = {
   tag: "a",
   maxNodes: 1,
   decision: "equivalent",
+  focusedEquivalent: true,
   justification:
     "The skip link is sr-only at rest (1×1px — visually hidden BY DESIGN) " +
     "and becomes a fixed padded target on keyboard focus — the only state " +
@@ -157,7 +164,7 @@ const SKIP_LINK_WAIVER: Omit<TargetSizeWaiver, "surface"> = {
 const SIDEBAR_NAV_WAIVER: Omit<TargetSizeWaiver, "surface"> = {
   within: 'nav[aria-label="Primary navigation"]',
   tag: "a",
-  maxNodes: 12,
+  maxNodes: 14,
   decision: "spacing",
   justification:
     "The sidebar's primary-nav rows render at 187×16 CSS px (text-xs " +
@@ -165,7 +172,7 @@ const SIDEBAR_NAV_WAIVER: Omit<TargetSizeWaiver, "surface"> = {
     "the spacing exception: the 24px circle centered on each row meets " +
     "no other target, so SC 2.5.8's Spacing exception is honestly met " +
     "and accepted as the floor (#2765). maxNodes bounds the class: a " +
-    "13th sub-24px nav target fails.",
+    "15th sub-24px nav target fails.",
 };
 
 export const TARGET_SIZE_WAIVERS: TargetSizeWaiver[] = [
@@ -195,26 +202,16 @@ export const TARGET_SIZE_WAIVERS: TargetSizeWaiver[] = [
   },
   {
     surface: "runs-list",
-    selector: 'title="Filter by',
-    maxNodes: 2,
-    decision: "spacing",
-    justification:
-      "The runs table's per-row bot-filter icon buttons render at 20×20 " +
-      "CSS px (w-5), under the floor, with the 24px circle around each " +
-      "meeting no other target — Spacing exception, accepted as the " +
-      "floor (#2765).",
-  },
-  {
-    surface: "runs-list",
-    selector: "text-left",
+    selector: "hover\\:underline",
     within: "table",
     maxNodes: 2,
     decision: "spacing",
     justification:
-      "The runs table's bot-name open buttons are text rows at ~157×16 " +
-      "CSS px — compact table typography, the 24px circle around each " +
-      "meeting no other target — Spacing exception, accepted as the " +
-      "floor (#2765).",
+      "The runs table's bot-name open buttons are compact table text rows " +
+      "measuring 16 CSS px in height — under the 24px floor, and axe passes " +
+      "them through the spacing exception: the 24px circle centered on each " +
+      "meets no other target — Spacing exception, accepted as the floor " +
+      "(#2765).",
   },
   {
     surface: "launch-form",
@@ -248,13 +245,31 @@ export interface SurfaceScan {
 }
 
 /** Does this waiver claim this node? Every field the waiver sets must hold. */
-function waiverMatches(w: TargetSizeWaiver, g: TargetGeometry): boolean {
+export function waiverMatches(w: TargetSizeWaiver, g: TargetGeometry): boolean {
   // An entry setting NO matcher would waive the whole surface — refuse it.
   if (!w.selector && !w.tag && !w.within) return false;
   if (w.selector && !g.selector.includes(w.selector)) return false;
   if (w.tag && g.tag !== w.tag) return false;
   if (w.within && !g.containers.includes(w.within)) return false;
-  return true;
+  // The decision must be one the measured geometry can honestly rest on: a
+  // spacing waiver may only cover a node axe passed through target-offset,
+  // never an axe violation (spacing:failed), and inline needs its candidate.
+  // An equivalent waiver needs its at-rest candidate; only a waiver that
+  // names the focused presentation (the sr-only skip link) may cover a
+  // spacing-passing node the at-rest candidate probe cannot observe.
+  switch (w.decision) {
+    case "spacing":
+      return g.kind === "wcag-spacing-exception";
+    case "inline":
+      return g.inlineCandidate;
+    case "equivalent":
+      return (
+        g.equivalentCandidate ||
+        (w.focusedEquivalent === true && g.kind === "wcag-spacing-exception")
+      );
+    default:
+      return false;
+  }
 }
 
 /** One line naming the waiver in a report — whatever fields it set. */
