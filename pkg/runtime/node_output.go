@@ -478,7 +478,26 @@ func (s nodeSpend) onlyUnreported() bool {
 // extractUsage reads, and the count of calls whose usage went unreported.
 func extractSpend(output map[string]any) nodeSpend {
 	tokens, costUSD := extractUsage(output)
-	return nodeSpend{tokens: tokens, costUSD: costUSD, unreportedCalls: cost.UnreportedCalls(output)}
+	return nodeSpend{tokens: tokens, costUSD: costUSD, unreportedCalls: unreportedCalls(output)}
+}
+
+// unreportedCalls reads the count of calls whose usage the provider did not
+// report: cost.UnreportedCalls' key. An Exact run's decoded output holds the
+// count as a json.Number lexeme (ADR-181), where a legacy run's holds an int
+// or float64; the lexeme reads through cost.UnreportedCalls too, so its
+// floor and bound live in one place.
+func unreportedCalls(output map[string]any) int {
+	lexeme, isNumber := output[cost.UnreportedCallsKey].(json.Number)
+	if !isNumber {
+		return cost.UnreportedCalls(output)
+	}
+	if n, err := lexeme.Int64(); err == nil {
+		return cost.UnreportedCalls(map[string]any{cost.UnreportedCallsKey: n})
+	}
+	if f, err := lexeme.Float64(); err == nil {
+		return cost.UnreportedCalls(map[string]any{cost.UnreportedCallsKey: f})
+	}
+	return 0
 }
 
 // buildNodeFinishedData builds the data payload for a node_finished event,

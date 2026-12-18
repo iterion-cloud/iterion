@@ -3,6 +3,8 @@ package runtime
 import (
 	"encoding/json"
 	"testing"
+
+	"github.com/iterion-cloud/iterion/pkg/backend/cost"
 )
 
 // `cost.Annotate` writes `_cost_usd` only when a price was resolved, and its
@@ -70,6 +72,34 @@ func TestExtractUsage_ReadsAnExactRunsDecodedSpend(t *testing.T) {
 			tokens, cost := extractUsage(tc.output)
 			if tokens != tc.wantTokens || cost != tc.wantCost {
 				t.Errorf("extractUsage = (%d, %v), want (%d, %v)", tokens, cost, tc.wantTokens, tc.wantCost)
+			}
+		})
+	}
+}
+
+// An Exact run's decoded output holds `_usage_unreported_calls` as a
+// json.Number lexeme, where a legacy run's holds an int or float64: the
+// count is the run's all the same, so its usage_unreported advisory and the
+// budget's lower-bound marker see the calls whose usage went unreported.
+func TestExtractSpend_ReadsAnExactRunsUnreportedCalls(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		output map[string]any
+		want   int
+	}{
+		{"legacy int", map[string]any{cost.UnreportedCallsKey: 2}, 2},
+		{"legacy float64", map[string]any{cost.UnreportedCallsKey: float64(2)}, 2},
+		{"exact integer lexeme", map[string]any{cost.UnreportedCallsKey: json.Number("2")}, 2},
+		{"exact decimal lexeme truncates as the float64 does", map[string]any{cost.UnreportedCallsKey: json.Number("2.9")}, 2},
+		{"exact exponent lexeme", map[string]any{cost.UnreportedCallsKey: json.Number("1e3")}, 1000},
+		{"exact zero is no unreported call", map[string]any{cost.UnreportedCallsKey: json.Number("0")}, 0},
+		{"exact negative floors at zero", map[string]any{cost.UnreportedCallsKey: json.Number("-3")}, 0},
+		{"exact value past the bound clamps as the float64 does", map[string]any{cost.UnreportedCallsKey: json.Number("1e30")}, 1 << 30},
+		{"exact non-number lexeme reads as absent", map[string]any{cost.UnreportedCallsKey: json.Number("many")}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := extractSpend(tc.output).unreportedCalls; got != tc.want {
+				t.Errorf("extractSpend(...).unreportedCalls = %d, want %d", got, tc.want)
 			}
 		})
 	}
