@@ -51,6 +51,12 @@ type Opts struct {
 	// Mongo starts at "queued" because the runner pod claims the
 	// run asynchronously.
 	InitialStatus store.RunStatus
+	// StageStoppedDeletion writes, under the finished run id it is handed
+	// (created, with one event, by the row), the state a delete that stopped
+	// part-way leaves: the run's deletion marker or tombstone standing while
+	// the record and the event are still there. Each backend stages its own
+	// shape. Nil runs the DecidedDelete row without that leg.
+	StageStoppedDeletion func(ctx context.Context, t *testing.T, s store.RunStore, id string)
 }
 
 // RunWithOpts executes the full conformance suite with backend-
@@ -131,6 +137,7 @@ func RunWithOpts(t *testing.T, factory Factory, opts Opts) {
 	t.Run("OutputCorrectionStore", func(t *testing.T) { testOutputCorrectionStore(t, factory(t)) })
 	t.Run("WatcherCursorStore", func(t *testing.T) { testWatcherCursorStore(t, factory(t)) })
 	t.Run("DeleteRun", func(t *testing.T) { testDeleteRun(t, factory(t)) })
+	t.Run("DecidedDelete", func(t *testing.T) { testDecidedDelete(t, factory(t), opts.StageStoppedDeletion) })
 	t.Run("BoundDeleteRefusesASuccessor", func(t *testing.T) { testBoundDeleteRefusesASuccessor(t, factory(t)) })
 	t.Run("RunLogStore", func(t *testing.T) { testRunLogStore(t, factory(t)) })
 	t.Run("TurnStore", func(t *testing.T) { testTurnStore(t, factory(t)) })

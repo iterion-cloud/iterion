@@ -98,14 +98,29 @@ var ErrRunNotDeletable = store.ErrRunNotDeletable
 // The run is read through the read door and deleted under the binding it
 // observed: the delete removes the run the guard judged, never a successor
 // born under the ID since. A delete that stopped part-way leaves its marker
-// beside the record, so the door answers ErrRunDeleted to a retry and
-// `iterion runs prune` finishes the removal; a retry that finishes it needs
-// a store delete that decides under the store's own locks (#4479), which no
-// call under the caller's context can be.
+// beside the record, and the door answers ErrRunDeleted to a retry: the retry
+// then finishes it through the store's decided-only delete
+// (store.FinishDecidedDeletion), which decides under the store's own locks
+// that the marker still stands — never through DeleteRun under the caller's
+// context, which decides again, unbound (#4479). The retry answers as a
+// finished delete when it finished the removal, and the door's ErrRunDeleted
+// when the tombstone was already complete: a run deleted long ago is gone,
+// and its repeat delete reports nothing deleted.
 func (s *Service) DeleteRunCtx(ctx context.Context, runID string) error {
 	bound, r, err := store.ObserveRunFrom(ctx, s.store, runID)
 	if err != nil {
-		return err
+		if !errors.Is(err, store.ErrRunDeleted) {
+			return err
+		}
+		finished, ferr := store.FinishDecidedDeletion(ctx, s.store, runID)
+		switch {
+		case ferr != nil:
+			return ferr
+		case finished:
+			return nil
+		default:
+			return err
+		}
 	}
 	if err := store.RunDeletable(r); err != nil {
 		return err

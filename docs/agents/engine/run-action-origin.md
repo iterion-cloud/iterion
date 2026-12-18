@@ -76,6 +76,12 @@ writer fence of the header (`requireRunJSONStorage`): a `run.json` that claims a
 data protocol is parsed strictly and a protocol-1 run is refused before the
 tombstone or the reap, unless its marker already decided the deletion and the
 build stores protocol 1; one that claims none keeps every shape the format accepts.
+The decided-only delete (`store.DecidedRunDeleter`, entered by
+`store.FinishDecidedDeletion` from the delete authorities a refused read door
+turned away) finishes a deletion whose marker or tombstone still stands and
+plants none: it refuses a missing marker or a live run with `ErrRunNotFound`
+before any write, so a successor born after a prune survives, reports a
+finished removal, and answers a complete tombstone as nothing to do.
 
 Mongo compares the binding at each read. `SaveRun`, the child-record
 transactions, the merge doors and `DeleteRun`'s transaction write
@@ -132,7 +138,8 @@ message is added: older studios, runners and CLIs see the same wire.
 - A merge's forge token (`forgeTokenForRun`) is opened for the record the bound
   load returned, under no birth condition. Mongo's delete releases
   credential-slot holders by run ID across tenants (`credSlots.UpdateMany`, by
-  design), only under the bound run's pending tombstone.
+  design), only under the run's pending tombstone (a bound delete's, or the
+  decided-only delete finishing one).
 - Effects outside the run store — git between the bound load and the CAS, the
   workspace file write, model calls, forge pushes: the bound load guarantees
   the record they derive from, not the files they touch.

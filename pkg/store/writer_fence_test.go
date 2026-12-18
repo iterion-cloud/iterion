@@ -25,14 +25,18 @@ import (
 var writerFenceImpls = []storetest.Impl{{Dir: ".", Receiver: "FilesystemRunStore"}, {Dir: "mongo", Receiver: "Store"}}
 
 // fsWriterFenceRefusals are filesystem rows whose call names an occupied run
-// ID to create a historical run: the no-replace refusal answers before any
-// header read, and the tree stays identical.
+// ID to create a historical run, and the decided-only delete: the no-replace
+// refusal and the refusal of a run whose deletion marker does not stand
+// answer before any header read, and the tree stays identical. On a decided
+// deletion (the marker beside the record) the delete holds the fence through
+// checkDeletionHeaderLocked, as DeleteRun does (TestWriterFenceFilesystemFinishesADecidedDeletion).
 var fsWriterFenceRefusals = map[string]struct {
 	err    error
 	reason string
 }{
-	"CreateQueuedRun": {fs.ErrExist, "creates a historical run under an unused ID only"},
-	"CreateRun":       {fs.ErrExist, "creates a historical run under an unused ID only"},
+	"CreateQueuedRun":  {fs.ErrExist, "creates a historical run under an unused ID only"},
+	"CreateRun":        {fs.ErrExist, "creates a historical run under an unused ID only"},
+	"DeleteDecidedRun": {store.ErrRunNotFound, "a decided-only delete answers before any header read: no deletion marker stands under the run's ID, so nothing is removed"},
 }
 
 // writerFenceTaggedBirths are rows that create a run of their own under an
@@ -504,16 +508,16 @@ func strictFilesystemNote(t *testing.T, ctx context.Context, s *store.Filesystem
 
 // TestWriterFenceFilesystemFinishesADecidedDeletion: a protocol-1 run whose
 // deletion stopped after its marker, run.json kept beside it, is finished by
-// an unbound DeleteRun and reaped by the prune in the iterion_exact build,
-// which stores protocol 1: the marker already decided the deletion, so the
-// writer fence holds the capability and the run's identity
-// (requireRunJSONStorage), not a binding no read hands out for a deleted
-// run. The protocol-0 tombstone sorting after it is reaped by the same
-// prune. A build without iterion_exact refuses both calls with the
-// capability fence, the tree unchanged.
+// an unbound DeleteRun and by the decided-only delete (DeleteDecidedRun), and
+// reaped by the prune, in the iterion_exact build, which stores protocol 1:
+// the marker already decided the deletion, so the writer fence holds the
+// capability and the run's identity (requireRunJSONStorage), not a binding no
+// read hands out for a deleted run. The protocol-0 tombstone sorting after it
+// is reaped by the same prune. A build without iterion_exact refuses every
+// call with the capability fence, the tree unchanged.
 func TestWriterFenceFilesystemFinishesADecidedDeletion(t *testing.T) {
 	const legacy = "zzz-legacy-tombstone"
-	for _, writer := range []string{"DeleteRun", "PruneDeletionMarkers"} {
+	for _, writer := range []string{"DeleteRun", "DeleteDecidedRun", "PruneDeletionMarkers"} {
 		t.Run(writer, func(t *testing.T) {
 			t.Parallel()
 			s, ctx := protocolOneFilesystemRun(t)
@@ -535,10 +539,16 @@ func TestWriterFenceFilesystemFinishesADecidedDeletion(t *testing.T) {
 			before := treeDigest(t, s.Root())
 			reaped := 0
 			var err error
-			if writer == "DeleteRun" {
-				err = s.DeleteRun(ctx, storetest.FenceRun)
-			} else {
+			if writer == "PruneDeletionMarkers" {
 				reaped, err = s.PruneDeletionMarkers(ctx, time.Now())
+			} else if writer == "DeleteDecidedRun" {
+				var finished bool
+				finished, err = s.DeleteDecidedRun(ctx, storetest.FenceRun)
+				if err == nil && !finished {
+					t.Fatalf("DeleteDecidedRun on a decided protocol-1 deletion in the iterion_exact build removed nothing, want it finished")
+				}
+			} else {
+				err = s.DeleteRun(ctx, storetest.FenceRun)
 			}
 			changed := diffDigest(before, treeDigest(t, s.Root()))
 			if !storetest.ProtocolOneStorage {
@@ -553,9 +563,9 @@ func TestWriterFenceFilesystemFinishesADecidedDeletion(t *testing.T) {
 			if _, err := os.Stat(filepath.Join(runs, storetest.FenceRun, "run.json")); !errors.Is(err, fs.ErrNotExist) {
 				t.Fatalf("%s kept the run.json of a decided deletion: %v", writer, err)
 			}
-			if writer == "DeleteRun" {
+			if writer != "PruneDeletionMarkers" {
 				if _, err := os.Stat(marker); err != nil {
-					t.Fatalf("DeleteRun finishing a deletion lost its marker: %v", err)
+					t.Fatalf("%s finishing a deletion lost its marker: %v", writer, err)
 				}
 				return
 			}

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,6 +36,9 @@ import (
 type purgeBlob struct {
 	mu      sync.Mutex
 	dropped map[string]int
+	// refusing, armed, refuses a run's attachment sweep once: the delete
+	// that meets the refusal stops after its tombstone transaction.
+	refusing atomic.Bool
 }
 
 func newPurgeBlob() *purgeBlob { return &purgeBlob{dropped: map[string]int{}} }
@@ -76,6 +80,9 @@ func (b *purgeBlob) PresignAttachment(context.Context, string, string, string, t
 }
 func (b *purgeBlob) DeleteAttachment(context.Context, string, string, string) error { return nil }
 func (b *purgeBlob) DeleteRunAttachments(ctx context.Context, runID string) error {
+	if b.refusing.CompareAndSwap(true, false) {
+		return errors.New("purgeBlob: the attachment sweep was refused")
+	}
 	return b.drop(runID)
 }
 func (b *purgeBlob) PutToolBlob(context.Context, string, string, string, []byte) error {

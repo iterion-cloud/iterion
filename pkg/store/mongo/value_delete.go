@@ -32,9 +32,45 @@ func boundDeletionAbsence(ctx context.Context, id string) error {
 	return nil
 }
 
+// decidedOnlyKey marks the context of a decided-only delete: one that
+// finishes only a deletion the store already decided. DeleteDecidedRun is its
+// one author. The read door refuses a deleted run (no binding to carry), and
+// an unbound DeleteRun decides again: after a prune reaps a tombstone it
+// removes a successor born under the same ID, and on the ID the prune freed
+// it plants a fresh tombstone (#4479). Under the mark the transaction
+// of beginValueDeletion proceeds only on a record its own read, inside that
+// transaction, answers as a tombstone: that read is the store's lock on the
+// decision.
+type decidedOnlyKey struct{}
+
+func withDecidedOnly(ctx context.Context) context.Context {
+	return context.WithValue(ctx, decidedOnlyKey{}, true)
+}
+
+func decidedOnly(ctx context.Context) bool {
+	decided, _ := ctx.Value(decidedOnlyKey{}).(bool)
+	return decided
+}
+
+// errDecidedDeletionComplete answers a decided deletion whose tombstone
+// already completed its cleanup: nothing is left to finish. DeleteDecidedRun
+// reads it; no other caller meets it.
+var errDecidedDeletionComplete = errors.New("store/mongo: the decided deletion is already complete")
+
+// errDecidedDeletionGone answers a decided deletion whose tombstone no
+// document holds, or whose ID a live run holds since the reap: the deletion
+// is no longer the store's to make, and nothing was written.
+func errDecidedDeletionGone(id string) error {
+	return fmt.Errorf("store/mongo: delete run %s: its deletion is no longer decided, the tombstone is gone: %w", id, store.ErrRunNotFound)
+}
+
 // The original format and deleted_at identify this cleanup. Pending tombstones
 // cannot be pruned. A tombstone's cleanup state is read by
-// valueCleanupPending.
+// valueCleanupPending. Under a decided-only context (withDecidedOnly) the
+// transaction decides on its own read of the record: an absent ID or a live
+// run is refused (errDecidedDeletionGone) before any write, a tombstone whose
+// cleanup completed is nothing to finish (errDecidedDeletionComplete), and
+// only a tombstone whose cleanup is pending goes on to its sweep.
 func (s *Store) beginValueDeletion(ctx context.Context, id string) (valueDeletion, bool, error) {
 	var target valueDeletion
 	pending := false
@@ -63,8 +99,12 @@ func (s *Store) beginValueDeletion(ctx context.Context, id string) (valueDeletio
 	_, err = session.WithTransaction(ctx, func(sc context.Context) (any, error) {
 		target = valueDeletion{}
 		pending = false
+		decided := decidedOnly(sc)
 		r, raw, err := s.readRunFormatMetadata(sc, id)
 		if err == nil && r == nil {
+			if decided {
+				return nil, errDecidedDeletionGone(id)
+			}
 			if e := boundDeletionAbsence(sc, id); e != nil {
 				return nil, e
 			}
@@ -87,6 +127,11 @@ func (s *Store) beginValueDeletion(ctx context.Context, id string) (valueDeletio
 		if err != nil {
 			return nil, err
 		}
+		// A live run under the ID is no decided deletion, whatever its
+		// format: the marker was reaped and a successor may hold the ID.
+		if decided && r.DeletedAt == nil {
+			return nil, errDecidedDeletionGone(id)
+		}
 		current, err := store.CaptureRunValueFormat(r)
 		if err != nil {
 			return nil, err
@@ -99,6 +144,9 @@ func (s *Store) beginValueDeletion(ctx context.Context, id string) (valueDeletio
 		if r.DeletedAt != nil {
 			target.At = *r.DeletedAt
 			pending, err = valueCleanupPending(raw, r)
+			if err == nil && decided && !pending {
+				return nil, errDecidedDeletionComplete
+			}
 			return nil, err
 		}
 		shown, err := runRecordMetadataEntries(raw.Lookup("data_headers"))

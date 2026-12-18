@@ -170,6 +170,10 @@ func WriterFenceRows() []WriterFenceRow {
 		row("DeleteBackendSession", func(ctx context.Context, s store.BackendSessionStore) error {
 			return s.DeleteBackendSession(ctx, FenceRun, "session")
 		}),
+		row("DeleteDecidedRun", func(ctx context.Context, s store.DecidedRunDeleter) error {
+			_, err := s.DeleteDecidedRun(ctx, FenceRun)
+			return err
+		}),
 		row("DeleteRun", func(ctx context.Context, s store.RunStore) error {
 			return s.DeleteRun(ctx, FenceRun)
 		}),

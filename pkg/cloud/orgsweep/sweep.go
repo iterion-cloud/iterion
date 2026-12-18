@@ -611,13 +611,33 @@ func (p *Purger) purgeRuns(ctx context.Context, org identity.Org, teams []identi
 // through the read door (store.ObserveRunFrom) and deleted under the binding
 // that read observed: the delete removes the run that was judged deletable,
 // and refuses a successor born under the same ID. A run the store reports
-// gone, on either side of the judgment (ErrRunNotFound, ErrRunDeleted), is no
-// failure: the step reports gone=false, nil.
+// gone before the judgment (ErrRunNotFound) is no failure: the step reports
+// gone=false, nil.
+//
+// A run the door reports as deleted (ErrRunDeleted) — a run another
+// authority deleted since the listing — is finished by the store's
+// decided-only delete (store.FinishDecidedDeletion), which decides under the
+// store's own locks that the deletion marker still stands: never by
+// DeleteRun under this context, which decides again, unbound and would
+// remove a successor born under the ID (#4479). The step reports a run
+// deleted when it finished a deletion that stopped part-way (the run's
+// objects are gone with it), and nothing when the tombstone was already
+// complete or a prune reaped it meanwhile.
 func (p *Purger) deleteRun(tctx context.Context, id string) (gone bool, err error) {
 	bound, r, err := store.ObserveRunFrom(tctx, p.Runs, id)
 	if err != nil {
-		if errors.Is(err, store.ErrRunNotFound) || errors.Is(err, store.ErrRunDeleted) {
+		if errors.Is(err, store.ErrRunNotFound) {
 			return false, nil
+		}
+		if errors.Is(err, store.ErrRunDeleted) {
+			finished, ferr := store.FinishDecidedDeletion(tctx, p.Runs, id)
+			if ferr != nil {
+				if errors.Is(ferr, store.ErrRunNotFound) {
+					return false, nil
+				}
+				return false, ferr
+			}
+			return finished, nil
 		}
 		return false, fmt.Errorf("load: %w", err)
 	}
