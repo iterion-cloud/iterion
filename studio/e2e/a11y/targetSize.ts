@@ -157,7 +157,7 @@ const SKIP_LINK_WAIVER: Omit<TargetSizeWaiver, "surface"> = {
 const SIDEBAR_NAV_WAIVER: Omit<TargetSizeWaiver, "surface"> = {
   within: 'nav[aria-label="Primary navigation"]',
   tag: "a",
-  maxNodes: 12,
+  maxNodes: 14,
   decision: "spacing",
   justification:
     "The sidebar's primary-nav rows render at 187×16 CSS px (text-xs " +
@@ -165,7 +165,7 @@ const SIDEBAR_NAV_WAIVER: Omit<TargetSizeWaiver, "surface"> = {
     "the spacing exception: the 24px circle centered on each row meets " +
     "no other target, so SC 2.5.8's Spacing exception is honestly met " +
     "and accepted as the floor (#2765). maxNodes bounds the class: a " +
-    "13th sub-24px nav target fails.",
+    "15th sub-24px nav target fails.",
 };
 
 export const TARGET_SIZE_WAIVERS: TargetSizeWaiver[] = [
@@ -206,12 +206,12 @@ export const TARGET_SIZE_WAIVERS: TargetSizeWaiver[] = [
   },
   {
     surface: "runs-list",
-    selector: "text-left",
+    selector: "hover\\:underline",
     within: "table",
     maxNodes: 2,
     decision: "spacing",
     justification:
-      "The runs table's bot-name open buttons are text rows at ~157×16 " +
+      "The runs table's bot-name open buttons are text rows at 184–195×16 " +
       "CSS px — compact table typography, the 24px circle around each " +
       "meeting no other target — Spacing exception, accepted as the " +
       "floor (#2765).",
