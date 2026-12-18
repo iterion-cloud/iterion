@@ -28,9 +28,10 @@ type KeyedSealer interface {
 // KeyRingSealer implements KeyedSealer over a set of AES-GCM keys.
 // Every key must be 32 bytes; the current id must name a ring entry.
 type KeyRingSealer struct {
-	current string
-	keys    map[string]Sealer
-	checks  map[string]string
+	derivations map[string][]byte
+	current     string
+	keys        map[string]Sealer
+	checks      map[string]string
 }
 
 // keyCheckLabel is the message a key check value is the MAC of.
@@ -80,7 +81,13 @@ func NewKeyRingSealer(ring map[string][]byte, current string) (*KeyRingSealer, e
 	}
 	keys := make(map[string]Sealer, len(ring))
 	checks := make(map[string]string, len(ring))
+	derivations := make(map[string][]byte, len(ring))
 	for id, material := range ring {
+		prk, derivationErr := extractDerivationKey(material)
+		if derivationErr != nil {
+			return nil, derivationErr
+		}
+		derivations[id] = prk
 		if id == "" {
 			return nil, fmt.Errorf("secrets: key ring ids must be non-empty")
 		}
@@ -91,7 +98,7 @@ func NewKeyRingSealer(ring map[string][]byte, current string) (*KeyRingSealer, e
 		keys[id] = s
 		checks[id] = KeyCheckValue(material)
 	}
-	return &KeyRingSealer{current: current, keys: keys, checks: checks}, nil
+	return &KeyRingSealer{current: current, keys: keys, checks: checks, derivations: derivations}, nil
 }
 
 // CurrentKeyID implements KeyedSealer.

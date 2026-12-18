@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
+	"maps"
+
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -37,6 +39,9 @@ type OAuthPending struct {
 
 // OAuthPendingStore persists in-flight browser-OAuth connects.
 type OAuthPendingStore interface {
+	// Inspect reads a pending grant for preparation. The completion
+	// transaction consumes and compares this exact state before publishing.
+	Inspect(ctx context.Context, ownerKey string, kind OAuthKind) (OAuthPending, error)
 	// Put upserts the pending record (overwriting any existing one for
 	// the same owner+kind).
 	Put(ctx context.Context, rec OAuthPending) error
@@ -83,17 +88,16 @@ func OpenOAuthVerifier(sealer Sealer, ownerKey string, kind OAuthKind, sealed []
 
 // MemoryOAuthPendingStore — for tests / local mode.
 type MemoryOAuthPendingStore struct {
-	mu sync.Mutex
-	m  map[string]OAuthPending
+	m map[string]OAuthPending
 }
 
 func NewMemoryOAuthPendingStore() *MemoryOAuthPendingStore {
 	return &MemoryOAuthPendingStore{m: make(map[string]OAuthPending)}
 }
 
-func (s *MemoryOAuthPendingStore) Put(_ context.Context, rec OAuthPending) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryOAuthPendingStore) Put(ctx context.Context, rec OAuthPending) error {
+	s, unlock := s.view(ctx)
+	defer unlock()
 	if rec.ID == "" {
 		rec.ID = mkPendingKey(rec.OwnerKey, rec.Kind)
 	}
@@ -101,9 +105,9 @@ func (s *MemoryOAuthPendingStore) Put(_ context.Context, rec OAuthPending) error
 	return nil
 }
 
-func (s *MemoryOAuthPendingStore) Take(_ context.Context, ownerKey string, kind OAuthKind) (OAuthPending, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryOAuthPendingStore) Take(ctx context.Context, ownerKey string, kind OAuthKind) (OAuthPending, error) {
+	s, unlock := s.view(ctx)
+	defer unlock()
 	key := mkPendingKey(ownerKey, kind)
 	rec, ok := s.m[key]
 	if !ok {
@@ -172,4 +176,28 @@ func (s *MongoOAuthPendingStore) Take(ctx context.Context, ownerKey string, kind
 		return OAuthPending{}, ErrOAuthPendingNotFound
 	}
 	return rec, nil
+}
+
+func (m *MemoryOAuthPendingStore) view(ctx context.Context) (*MemoryOAuthPendingStore, func()) {
+	return credentialtx.View(ctx, credentialtx.SharedMemory(), m, func() *MemoryOAuthPendingStore {
+		return &MemoryOAuthPendingStore{m: maps.Clone(m.m)}
+	}, func(v *MemoryOAuthPendingStore) { m.m = v.m })
+}
+
+func (s *MemoryOAuthPendingStore) Inspect(ctx context.Context, ownerKey string, kind OAuthKind) (OAuthPending, error) {
+	s, unlock := s.view(ctx)
+	defer unlock()
+	p, ok := s.m[mkPendingKey(ownerKey, kind)]
+	if !ok || !p.ExpiresAt.IsZero() && !time.Now().Before(p.ExpiresAt) {
+		return OAuthPending{}, ErrOAuthPendingNotFound
+	}
+	return p, nil
+}
+func (s *MongoOAuthPendingStore) Inspect(ctx context.Context, ownerKey string, kind OAuthKind) (OAuthPending, error) {
+	var p OAuthPending
+	err := s.coll.FindOne(ctx, bson.M{"owner_key": ownerKey, "kind": kind}).Decode(&p)
+	if errors.Is(err, mongo.ErrNoDocuments) || err == nil && !p.ExpiresAt.IsZero() && !time.Now().Before(p.ExpiresAt) {
+		return OAuthPending{}, ErrOAuthPendingNotFound
+	}
+	return p, err
 }

@@ -7,13 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -918,8 +919,7 @@ func LoadCodexCredentialsFromDisk() (CodexCredentialsView, error) {
 
 // MemoryOAuthStore — for tests.
 type MemoryOAuthStore struct {
-	mu sync.Mutex
-	m  map[string]OAuthRecord
+	m map[string]OAuthRecord
 }
 
 func NewMemoryOAuthStore() *MemoryOAuthStore {
@@ -960,9 +960,9 @@ func mkOAuthKey(userID string, kind OAuthKind, rank int) string {
 	return key
 }
 
-func (s *MemoryOAuthStore) Upsert(_ context.Context, rec OAuthRecord) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryOAuthStore) Upsert(ctx context.Context, rec OAuthRecord) error {
+	s, release := s.view(ctx)
+	defer release()
 	if rec.ID == "" {
 		rec.ID = mkOAuthKey(rec.UserID, rec.Kind, rec.Rank)
 	}
@@ -975,9 +975,9 @@ func (s *MemoryOAuthStore) Upsert(_ context.Context, rec OAuthRecord) error {
 	return nil
 }
 
-func (s *MemoryOAuthStore) MarkUsed(_ context.Context, id string, at time.Time) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryOAuthStore) MarkUsed(ctx context.Context, id string, at time.Time) error {
+	s, release := s.view(ctx)
+	defer release()
 	r, ok := s.m[id]
 	if !ok {
 		return ErrOAuthNotFound
@@ -988,9 +988,9 @@ func (s *MemoryOAuthStore) MarkUsed(_ context.Context, id string, at time.Time) 
 	return nil
 }
 
-func (s *MemoryOAuthStore) Get(_ context.Context, userID string, kind OAuthKind) (OAuthRecord, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryOAuthStore) Get(ctx context.Context, userID string, kind OAuthKind) (OAuthRecord, error) {
+	s, release := s.view(ctx)
+	defer release()
 	for _, r := range s.m {
 		if r.UserID == userID && r.Kind == kind && r.Rank == 0 {
 			return r, nil
@@ -999,9 +999,9 @@ func (s *MemoryOAuthStore) Get(_ context.Context, userID string, kind OAuthKind)
 	return OAuthRecord{}, ErrOAuthNotFound
 }
 
-func (s *MemoryOAuthStore) GetByID(_ context.Context, id string) (OAuthRecord, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryOAuthStore) GetByID(ctx context.Context, id string) (OAuthRecord, error) {
+	s, release := s.view(ctx)
+	defer release()
 	for _, r := range s.m {
 		if r.ID == id {
 			return r, nil
@@ -1010,9 +1010,9 @@ func (s *MemoryOAuthStore) GetByID(_ context.Context, id string) (OAuthRecord, e
 	return OAuthRecord{}, ErrOAuthNotFound
 }
 
-func (s *MemoryOAuthStore) ListByUser(_ context.Context, userID string) ([]OAuthRecord, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryOAuthStore) ListByUser(ctx context.Context, userID string) ([]OAuthRecord, error) {
+	s, release := s.view(ctx)
+	defer release()
 	var out []OAuthRecord
 	for _, r := range s.m {
 		if r.UserID == userID {
@@ -1023,9 +1023,9 @@ func (s *MemoryOAuthStore) ListByUser(_ context.Context, userID string) ([]OAuth
 	return out, nil
 }
 
-func (s *MemoryOAuthStore) Delete(_ context.Context, id string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryOAuthStore) Delete(ctx context.Context, id string) error {
+	s, release := s.view(ctx)
+	defer release()
 	// Report ErrOAuthNotFound for a missing key, matching MongoOAuthStore
 	// (DeleteOneChecked). Without parity, a caller that keys behaviour on
 	// the outcome — e.g. auditing a delete only when something was actually
@@ -1038,9 +1038,9 @@ func (s *MemoryOAuthStore) Delete(_ context.Context, id string) error {
 	return nil
 }
 
-func (s *MemoryOAuthStore) DueForRefresh(_ context.Context, t time.Time) ([]OAuthRecord, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryOAuthStore) DueForRefresh(ctx context.Context, t time.Time) ([]OAuthRecord, error) {
+	s, release := s.view(ctx)
+	defer release()
 	var out []OAuthRecord
 	for _, r := range s.m {
 		if r.AccessTokenExpiresAt == nil || r.AccessTokenExpiresAt.Before(t) {
@@ -1050,9 +1050,9 @@ func (s *MemoryOAuthStore) DueForRefresh(_ context.Context, t time.Time) ([]OAut
 	return out, nil
 }
 
-func (s *MemoryOAuthStore) SetAccountLabel(_ context.Context, id string, label string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryOAuthStore) SetAccountLabel(ctx context.Context, id string, label string) error {
+	s, release := s.view(ctx)
+	defer release()
 	r, ok := s.m[id]
 	if !ok {
 		return ErrOAuthNotFound
@@ -1063,9 +1063,9 @@ func (s *MemoryOAuthStore) SetAccountLabel(_ context.Context, id string, label s
 	return nil
 }
 
-func (s *MemoryOAuthStore) ClaimRefresh(_ context.Context, id string, owner string, now, until time.Time) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryOAuthStore) ClaimRefresh(ctx context.Context, id string, owner string, now, until time.Time) (bool, error) {
+	s, release := s.view(ctx)
+	defer release()
 	r, ok := s.m[id]
 	if !ok {
 		return false, nil
@@ -1080,9 +1080,9 @@ func (s *MemoryOAuthStore) ClaimRefresh(_ context.Context, id string, owner stri
 	return true, nil
 }
 
-func (s *MemoryOAuthStore) ReleaseRefreshClaim(_ context.Context, id string, owner string, notBefore *time.Time) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryOAuthStore) ReleaseRefreshClaim(ctx context.Context, id string, owner string, notBefore *time.Time) error {
+	s, release := s.view(ctx)
+	defer release()
 	r, ok := s.m[id]
 	// A record that vanished under the holder is the claim-lost outcome,
 	// not a lookup failure — same verdict the Mongo twin's MatchedCount
@@ -1104,9 +1104,9 @@ func copyTimePtr(t *time.Time) *time.Time {
 	return &c
 }
 
-func (s *MemoryOAuthStore) UpdateTokens(_ context.Context, id string, upd OAuthTokenUpdate) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryOAuthStore) UpdateTokens(ctx context.Context, id string, upd OAuthTokenUpdate) error {
+	s, release := s.view(ctx)
+	defer release()
 	r, ok := s.m[id]
 	if upd.ClaimOwner != "" {
 		// A fenced commit reads its verdict off the fence, exactly like
@@ -1473,4 +1473,12 @@ func (s *MongoOAuthStore) DueForRefresh(ctx context.Context, t time.Time) ([]OAu
 		return nil, fmt.Errorf("secrets: decode oauth due for refresh: %w", err)
 	}
 	return out, nil
+}
+
+// OAuth and the administrative claim that authorizes a rotation share
+// one memory transaction. Stored payload slices are replaced as a unit.
+func (s *MemoryOAuthStore) view(ctx context.Context) (*MemoryOAuthStore, func()) {
+	return credentialtx.View(ctx, credentialtx.SharedMemory(), s, func() *MemoryOAuthStore {
+		return &MemoryOAuthStore{m: maps.Clone(s.m)}
+	}, func(v *MemoryOAuthStore) { s.m = v.m })
 }

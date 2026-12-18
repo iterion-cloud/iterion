@@ -1,0 +1,220 @@
+package mfa
+
+import (
+	"context"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
+)
+
+// MemoryStore uses one coordinator with the account, PAT and session stores.
+// Stored values are immutable. Publish replaces maps, never a live slice.
+type MemoryStore struct {
+	coord   *credentialtx.Memory
+	factors map[string]Factor
+	batches map[string]RecoveryBatch
+	flows   map[string]flow
+}
+
+var _ Store = (*MemoryStore)(nil)
+
+func NewMemoryStore(coordinators ...*credentialtx.Memory) *MemoryStore {
+	var coord *credentialtx.Memory
+	if len(coordinators) > 0 {
+		coord = coordinators[0]
+	}
+	if coord == nil {
+		coord = credentialtx.SharedMemory()
+	}
+	return &MemoryStore{coord: coord, factors: map[string]Factor{}, batches: map[string]RecoveryBatch{}, flows: map[string]flow{}}
+}
+
+func (m *MemoryStore) clone() *MemoryStore {
+	return &MemoryStore{coord: m.coord, factors: maps.Clone(m.factors), batches: maps.Clone(m.batches), flows: maps.Clone(m.flows)}
+}
+func (m *MemoryStore) publish(staged *MemoryStore) {
+	m.factors, m.batches, m.flows = staged.factors, staged.batches, staged.flows
+}
+func (m *MemoryStore) view(ctx context.Context) (*MemoryStore, func(), error) {
+	return credentialtx.ViewContext(ctx, m.coord, m, m.clone, m.publish)
+}
+
+func (m *MemoryStore) Factors(ctx context.Context, userID string) ([]Factor, error) {
+	view, unlock, err := m.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	var factors []Factor
+	for _, f := range view.factors {
+		if f.UserID == userID {
+			factors = append(factors, f.clone())
+		}
+	}
+	slices.SortFunc(factors, func(a, b Factor) int { return strings.Compare(a.ID, b.ID) })
+	return factors, nil
+}
+func (m *MemoryStore) Recovery(ctx context.Context, userID string) (RecoveryBatch, error) {
+	view, unlock, err := m.view(ctx)
+	if err != nil {
+		return RecoveryBatch{}, err
+	}
+	defer unlock()
+	return view.batches[userID].clone(), nil
+}
+func (m *MemoryStore) Visit(ctx context.Context, visitFactor func(Factor) error, visitBatch func(RecoveryBatch) error) error {
+	view, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	snapshot := view.clone()
+	unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	for _, f := range snapshot.factors {
+		if err := visitFactor(f.clone()); err != nil {
+			return err
+		}
+	}
+	for _, b := range snapshot.batches {
+		if err := visitBatch(b.clone()); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+func (m *MemoryStore) putFactor(ctx context.Context, old *Factor, f Factor) error {
+	view, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	current, exists := view.factors[f.ID]
+	if old == nil && exists || old != nil && (!exists || current.UserID != old.UserID || current.Stamp.Digest != old.Stamp.Digest || !current.valid()) {
+		return ErrFactorChanged
+	}
+	view.factors[f.ID] = f.clone()
+	return nil
+}
+func (m *MemoryStore) putRecovery(ctx context.Context, oldID string, b RecoveryBatch) error {
+	view, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if view.batches[b.UserID].ID != oldID {
+		return ErrFactorChanged
+	}
+	view.batches[b.UserID] = b.clone()
+	return nil
+}
+func (m *MemoryStore) RemoveFactor(ctx context.Context, userID, id string, version int64) error {
+	if err := inAct(ctx); err != nil {
+		return err
+	}
+	view, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	f, ok := view.factors[id]
+	if !ok || f.UserID != userID || f.Version != version {
+		return ErrFactorChanged
+	}
+	delete(view.factors, id)
+	return nil
+}
+func (m *MemoryStore) RemoveRecovery(ctx context.Context, userID, id string) error {
+	if err := inAct(ctx); err != nil {
+		return err
+	}
+	view, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if id == "" || view.batches[userID].ID != id {
+		return ErrFactorChanged
+	}
+	delete(view.batches, userID)
+	return nil
+}
+
+func (m *MemoryStore) putFlow(ctx context.Context, f flow, now time.Time) error {
+	view, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	// Mirror the database TTL using the service clock, including in tests.
+	maps.DeleteFunc(view.flows, func(_ string, p flow) bool { return !now.Before(p.ExpiresAt) })
+	if _, exists := view.flows[f.ID]; exists {
+		return ErrExpiredChallenge
+	}
+	view.flows[f.ID] = f.clone()
+	return nil
+}
+func (m *MemoryStore) getFlow(ctx context.Context, id string, enrollment, attempt bool, now time.Time) (flow, error) {
+	view, unlock, err := m.view(ctx)
+	if err != nil {
+		return flow{}, err
+	}
+	defer unlock()
+	f, ok := view.flows[id]
+	if !ok || (f.Pending != nil) != enrollment || !now.Before(f.ExpiresAt) || f.Attempts >= f.MaxAttempts {
+		return flow{}, ErrExpiredChallenge
+	}
+	if attempt {
+		f.Attempts++
+		view.flows[id] = f
+	}
+	return f.clone(), nil
+}
+func (m *MemoryStore) consumeFlow(ctx context.Context, f flow, now time.Time) error {
+	view, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	current, ok := view.flows[f.ID]
+	if !ok || !now.Before(current.ExpiresAt) || !current.Binding.equal(f.Binding) || (current.Pending != nil) != (f.Pending != nil) {
+		return ErrExpiredChallenge
+	}
+	delete(view.flows, f.ID)
+	return nil
+}
+
+// Invalidate removes older generations, preserving challenges started under
+// the newly raised generation. DeleteByUser also erases every generation.
+func (m *MemoryStore) Invalidate(ctx context.Context, userID string, belowGeneration int64) error {
+	if err := inAct(ctx); err != nil {
+		return err
+	}
+	view, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	maps.DeleteFunc(view.flows, func(_ string, f flow) bool {
+		return f.Binding.UserID == userID && f.Binding.Generation < belowGeneration
+	})
+	return nil
+}
+func (m *MemoryStore) DeleteByUser(ctx context.Context, userID string) error {
+	if err := inAct(ctx); err != nil {
+		return err
+	}
+	view, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	maps.DeleteFunc(view.flows, func(_ string, f flow) bool { return f.Binding.UserID == userID })
+	maps.DeleteFunc(view.factors, func(_ string, f Factor) bool { return f.UserID == userID })
+	delete(view.batches, userID)
+	return nil
+}
