@@ -177,12 +177,9 @@ type repeatedRunInCheck struct {
 // judgeRepeatedRuns holds both ways: a repeat it does not name verbatim — a
 // new one, or a further path to a named task — fails, and so does an entry
 // the tree no longer yields.
-var repeatedRunsInCheck = map[string]repeatedRunInCheck{
-	"chart:check-version": {
-		report: "chart:check-version runs 2 times: check > gen:check > chart:check-version | check > chart:check > chart:check-version",
-		why:    "declared repeat (#3981): `gen:check` calls it and `chart:check` depends on it, each so that it stands alone; the run is a node/awk comparison of three version strings, and collapsing it (`run: once` on the task, or dropping one call) is a Taskfile change of its own",
-	},
-}
+// It names none today: `chart:check-version`, reached from `gen:check` and
+// from `chart:check`, declares `run: once` (#3981).
+var repeatedRunsInCheck = map[string]repeatedRunInCheck{}
 
 // judgeRepeatedRuns returns, sorted, one complaint per repeated run the
 // allowance does not pin verbatim, one per allowance entry the tree no longer
@@ -253,23 +250,30 @@ func TestARepeatedTaskInCheckIsNamed(t *testing.T) {
 	}
 }
 
-// TestATaskUnderThePinnedRepeatIsARepeatOfItsOwn plants a call under
-// chart:check-version, the repeat repeatedRunsInCheck pins, in an in-memory
-// copy of the real Taskfile: go-task runs the planted task once per run of
-// chart:check-version, so the judgement names it with both paths while the
-// pin's own report stays as pinned.
-func TestATaskUnderThePinnedRepeatIsARepeatOfItsOwn(t *testing.T) {
+// TestATaskUnderAnAllowedRepeatIsARepeatOfItsOwn plants a repeated task
+// and a call under it in an in-memory copy of the real Taskfile: `probe:parent`
+// called by `gen:check` and by `chart:check`, allowed verbatim, and
+// `probe:child` called by `probe:parent`. go-task runs the child once per
+// run of its parent, so the judgement names the child with both paths while
+// the allowance's own report stays as pinned.
+func TestATaskUnderAnAllowedRepeatIsARepeatOfItsOwn(t *testing.T) {
 	t.Parallel()
 
 	text := plantedTaskfile(t, func(tasks *yaml.Node) {
-		appendCmd(t, tasks, "chart:check-version", "task: probe:child")
-		tasks.Content = append(tasks.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: "probe:child"}, yamlNode(t, "cmds: [echo child]"))
+		appendCmd(t, tasks, "gen:check", "task: probe:parent")
+		appendCmd(t, tasks, "chart:check", "task: probe:parent")
+		tasks.Content = append(tasks.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Value: "probe:parent"}, yamlNode(t, "cmds: [task: probe:child]"),
+			&yaml.Node{Kind: yaml.ScalarNode, Value: "probe:child"}, yamlNode(t, "cmds: [echo child]"))
 	})
 
-	complaints := judgeRepeatedRuns(readTaskRunTree(t, "the planted Taskfile", text, "check"), repeatedRunsInCheck)
-	want := "under `task check`, probe:child runs 2 times: check > gen:check > chart:check-version > probe:child | check > chart:check > chart:check-version > probe:child — "
+	allowed := map[string]repeatedRunInCheck{
+		"probe:parent": {report: "probe:parent runs 2 times: check > gen:check > probe:parent | check > chart:check > probe:parent", why: "fixture"},
+	}
+	complaints := judgeRepeatedRuns(readTaskRunTree(t, "the planted Taskfile", text, "check"), allowed)
+	want := "under `task check`, probe:child runs 2 times: check > gen:check > probe:parent > probe:child | check > chart:check > probe:parent > probe:child — "
 	if len(complaints) != 1 || !strings.HasPrefix(complaints[0], want) {
-		t.Fatalf("judgement over a Taskfile with a task planted under the pinned repeat = %q, want exactly one complaint starting %q", complaints, want)
+		t.Fatalf("judgement over a Taskfile with a task planted under an allowed repeat = %q, want exactly one complaint starting %q", complaints, want)
 	}
 }
 

@@ -1734,6 +1734,11 @@ tasks:
 
   chart:check-version:
     desc: Fail if Chart.yaml version or appVersion drifts from package.json (CI gate)
+    # Reached from two places under `check` — `gen:check` calls it and
+    # `chart:check` depends on it, each so that it stands alone — and run
+    # once there: TestNoTaskRunsTwiceInCheck (internal/ciguard) holds every
+    # task to one run.
+    run: once
     cmds:
       - |
         PKG=$(node -p "require('./package.json').version")
