@@ -662,9 +662,10 @@ func defaultGitOpTimeout() time.Duration {
 // runGit runs a git subprocess, redacting tok from any error output so a
 // token git echoes never leaks into logs. tok only redacts here: runGit
 // presents no credential, so it serves the commands that stay in the clone;
-// every command that reaches the forge goes through runGitAuthEnv or
-// runGitAuthOut. Each invocation is bounded by gitOpTimeout on top of the
-// caller's ctx.
+// every command that reaches the forge goes through runGitAuthEnv (the
+// fresh clone's preparation) or the runner-owned repository's
+// runForgeAuthEnv / runForgeAuthOut (after the run). Each invocation is
+// bounded by gitOpTimeout on top of the caller's ctx.
 func (r *Runner) runGit(ctx context.Context, dir, tok string, args ...string) error {
 	return r.runGitEnv(ctx, dir, tok, nil, args...)
 }
@@ -688,12 +689,6 @@ func (r *Runner) runGitEnv(ctx context.Context, dir, tok string, extraEnv []stri
 func (r *Runner) runGitAuthEnv(ctx context.Context, dir, tok, remoteURL string, extraEnv []string, args ...string) error {
 	_, err := r.runGitCmd(ctx, dir, tok, tok, remoteURL, extraEnv, args...)
 	return err
-}
-
-// runGitAuthOut is runGitAuthEnv returning the command's combined output,
-// for the authenticated commands whose answer the caller reads (ls-remote).
-func (r *Runner) runGitAuthOut(ctx context.Context, dir, tok, remoteURL string, extraEnv []string, args ...string) (string, error) {
-	return r.runGitCmd(ctx, dir, tok, tok, remoteURL, extraEnv, args...)
 }
 
 // hostGitTokenKey carries the run's live clone-credential holder on its
@@ -760,13 +755,19 @@ func (r *Runner) runGitOutEnv(ctx context.Context, dir, tok string, extraEnv []s
 // is the forge token the command authenticates with toward remoteURL's
 // origin (runGitAuthEnv).
 func (r *Runner) runGitCmd(ctx context.Context, dir, tok, authTok, remoteURL string, extraEnv []string, args ...string) (string, error) {
+	return r.runGitCmdIn(ctx, dir, true, tok, authTok, remoteURL, extraEnv, args...)
+}
+
+// runGitCmdIn is runGitCmd; pinCommonDir false is for a repository the
+// runner owns (newForgeRepo): no GIT_COMMON_DIR pin (see newGitCmdIn).
+func (r *Runner) runGitCmdIn(ctx context.Context, dir string, pinCommonDir bool, tok, authTok, remoteURL string, extraEnv []string, args ...string) (string, error) {
 	parentCtx := ctx
 	if gitOpTimeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, gitOpTimeout)
 		defer cancel()
 	}
-	cmd, drainBound, cleanup, err := newGitCmd(ctx, dir, authTok, remoteURL, extraEnv, args...)
+	cmd, drainBound, cleanup, err := newGitCmdIn(ctx, dir, pinCommonDir, authTok, remoteURL, extraEnv, args...)
 	if err != nil {
 		return "", err
 	}
@@ -846,6 +847,17 @@ func isolateRunClones(workDir string) {
 // would have written are handed to git when git-lfs is on PATH
 // (gitlib.LFSFilterConfig), so LFS paths are still smudged and uploaded.
 func newGitCmd(ctx context.Context, dir, authTok, remoteURL string, extraEnv []string, args ...string) (*exec.Cmd, time.Duration, func(), error) {
+	return newGitCmdIn(ctx, dir, true, authTok, remoteURL, extraEnv, args...)
+}
+
+// newGitCmdIn is newGitCmd. pinCommonDir false is for a repository the
+// runner owns (newForgeRepo): the GIT_COMMON_DIR pin is skipped — the
+// repository is the runner's, with no commondir file to redirect, and
+// keeping GIT_COMMON_DIR out of the environment lets git-lfs's standalone
+// file agent (a local remote) read its endpoint's configuration from the
+// endpoint's own git dir: with the variable set, git-lfs reads the clone's
+// lfs.storage and skips the upload as already present.
+func newGitCmdIn(ctx context.Context, dir string, pinCommonDir bool, authTok, remoteURL string, extraEnv []string, args ...string) (*exec.Cmd, time.Duration, func(), error) {
 	cmd := exec.CommandContext(ctx, "git", gitlib.NoAutoMaintenance(gitlib.NoRunHooks(ownRemotePrograms(args)...)...)...)
 	if dir != "" {
 		cmd.Dir = dir
@@ -866,7 +878,11 @@ func newGitCmd(ctx context.Context, dir, authTok, remoteURL string, extraEnv []s
 	env := append(append(gitlib.SanitizeEnv(os.Environ()), home...), gitlib.NoHostConfigFilesEnv()...)
 	env, err = gitlib.AppendConfigEnv(env, gitlib.LFSFilterConfig()...)
 	if err == nil {
-		env, err = clonePins(append(env, extraEnv...), dir, remoteURL)
+		pinDir := dir
+		if !pinCommonDir {
+			pinDir = ""
+		}
+		env, err = clonePins(append(env, extraEnv...), pinDir, remoteURL)
 	}
 	if err == nil {
 		env, err = gitlib.AuthEnv(env, remoteURL, authTok)
@@ -898,9 +914,12 @@ func newGitCmd(ctx context.Context, dir, authTok, remoteURL string, extraEnv []s
 //     before the key, an empty value meaning no askpass; an operator's own
 //     GIT_ASKPASS is the runner's, not the run's, and is kept);
 //   - GIT_SSH_COMMAND, unless the runner's environment sets GIT_SSH_COMMAND
-//     or GIT_SSH, is plain ssh when the allowed transports include ssh and
-//     false otherwise: git and git-lfs read the variable before
-//     core.sshCommand, so no ssh command a configuration names runs;
+//     or GIT_SSH, is ssh with no configuration file and no known_hosts when
+//     the allowed transports include ssh and false otherwise: git and
+//     git-lfs read the variable before core.sshCommand, so no ssh command a
+//     configuration names runs, and ssh reads the passwd home's
+//     ~/.ssh/config and known_hosts (a scratch HOME does not reach them:
+//     OpenSSH resolves ~ through the passwd database);
 //   - lfs.standalonetransferagent is git-lfs's built-in local agent when
 //     the remote (as the operator's env-carried rewrites leave it) is a
 //     local path, and empty otherwise, so git-lfs selects no transfer agent
@@ -957,7 +976,7 @@ func clonePins(env []string, dir, remoteURL string) ([]string, error) {
 	}
 	if !hasEnv(env, "GIT_SSH_COMMAND") && !hasEnv(env, "GIT_SSH") {
 		if sshAllowed {
-			env = append(env, "GIT_SSH_COMMAND=ssh")
+			env = append(env, "GIT_SSH_COMMAND=ssh -F none -o UserKnownHostsFile=/dev/null")
 		} else {
 			env = append(env, "GIT_SSH_COMMAND=false")
 		}
@@ -997,9 +1016,9 @@ func ownRemotePrograms(args []string) []string {
 	var opt string
 	switch args[i] {
 	case "fetch", "ls-remote", "clone", "pull":
-		opt = "--upload-pack=git-upload-pack"
+		opt = "--upload-pack=" + remoteProgramEnv("ITERION_RUNNER_GIT_UPLOAD_PACK", "git-upload-pack")
 	case "push":
-		opt = "--receive-pack=git-receive-pack"
+		opt = "--receive-pack=" + remoteProgramEnv("ITERION_RUNNER_GIT_RECEIVE_PACK", "git-receive-pack")
 	default:
 		return args
 	}
@@ -1007,6 +1026,18 @@ func ownRemotePrograms(args []string) []string {
 	out = append(out, args[:i+1]...)
 	out = append(out, opt)
 	return append(out, args[i+1:]...)
+}
+
+// remoteProgramEnv returns the value of the runner's environment variable
+// name, or def when unset: the operator's escape hatch for a forge whose
+// custom upload-pack or receive-pack path the runner's own argv must name
+// (the clone's configuration is never read for it). The runner's
+// environment is the operator's; a run cannot write it.
+func remoteProgramEnv(name, def string) string {
+	if v := strings.TrimSpace(os.Getenv(name)); v != "" {
+		return v
+	}
+	return def
 }
 
 // hasEnv reports whether env carries key, whatever its value.
@@ -1156,7 +1187,19 @@ func (r *Runner) pushLFSObjects(ctx context.Context, msg *queue.RunMessage, work
 	// lfs.allowincompletepush is a config VALUE the run can write in its own
 	// clone: true makes this push exit 0 with objects missing (measured with
 	// git-lfs 3.4.1) — pinned off for the one upload the bank makes.
-	if err := r.runGitAuthEnv(ctx, workDir, tok, msg.RepoURL, nil, "-c", "lfs.allowincompletepush=false",
+	fr, ferr := r.newForgeRepo(ctx, workDir, msg.RepoURL)
+	if ferr != nil {
+		return fmt.Sprintf("bank refused: %v", ferr)
+	}
+	defer fr.close()
+	// git-lfs enumerates the repository's local refs before it uploads: a
+	// commit with no ref beside it answers "Error getting local refs". The
+	// ref lives in the runner's own repository and names the commit the
+	// upload covers.
+	if err := r.runGit(ctx, fr.dir, "", "update-ref", "refs/heads/iterion-bank", head); err != nil {
+		return fmt.Sprintf("bank refused: the run's tree carries Git LFS paths (first: %s) and the runner could not name the commit to upload: %v", lfsPath, err)
+	}
+	if err := r.runForgeAuthEnv(ctx, fr, tok, msg.RepoURL, nil, "-c", "lfs.allowincompletepush=false",
 		"lfs", "push", "origin", head); err != nil {
 		return fmt.Sprintf("bank refused: the run's tree carries Git LFS paths (first: %s) and uploading their objects failed: %v — "+
 			"the bank's push runs no hook, so git-lfs never uploads from it; install git-lfs on the runner or land by hand", lfsPath, err)
@@ -1331,7 +1374,14 @@ func (r *Runner) bankAttemptRef(parent context.Context, msg *queue.RunMessage, w
 	ref := "iterion/run-" + msg.RunID + "-parked-" + shortSHA(head)
 	// The park reads the token from the run's own context: ctx above is the
 	// park's fresh deadline, carrying only the picked run.
-	if err := r.runGitAuthEnv(ctx, workDir, hostGitToken(parent), msg.RepoURL, nil, "push", "origin", head+":refs/heads/"+ref); err != nil {
+	fr, ferr := r.newForgeRepo(ctx, workDir, msg.RepoURL)
+	if ferr != nil {
+		r.cfg.Logger.Error("runner: run %s: attempt ref push %s FAILED — %v", msg.RunID, ref, ferr)
+		record(ctx, msg, map[string]any{"cause": cause, "error": fmt.Sprintf("push %s: %v", ref, ferr)})
+		return
+	}
+	defer fr.close()
+	if err := r.runForgeAuthEnv(ctx, fr, hostGitToken(parent), msg.RepoURL, nil, "push", "origin", head+":refs/heads/"+ref); err != nil {
 		r.cfg.Logger.Error("runner: run %s: attempt ref push %s FAILED — the work exists only in this pod's clone and the git-meta snapshot: %v", msg.RunID, ref, err)
 		record(ctx, msg, map[string]any{"cause": cause, "error": fmt.Sprintf("push %s: %v", ref, err)})
 		return
@@ -1592,8 +1642,8 @@ func bankPushArgs(branch, head, oldHead string) []string {
 // branch ("" when the branch does not exist, or when the read itself
 // fails — an unreadable remote must not block the bank, it degrades to
 // the pre-check-less push).
-func (r *Runner) bankedBranchHead(ctx context.Context, workDir, tok, repoURL, branch string) string {
-	head, err := r.readBankedBranchHead(ctx, workDir, tok, repoURL, branch)
+func (r *Runner) bankedBranchHead(ctx context.Context, fr *forgeRepo, tok, repoURL, branch string) string {
+	head, err := r.readBankedBranchHead(ctx, fr, tok, repoURL, branch)
 	if err != nil {
 		r.cfg.Logger.Warn("runner: bank: ls-remote %s: %v — pushing without the prior-attempt check", branch, err)
 	}
@@ -1636,11 +1686,13 @@ func parseLsRemoteHead(out, branch string) string {
 // git-meta snapshot — pricier, but not gone. It is never silent either:
 // the divergence always lands on the run's timeline as
 // run_bank_superseded, carrying either the archive ref or the error.
-func (r *Runner) preserveSupersededChain(ctx context.Context, msg *queue.RunMessage, workDir, tok, branch, oldHead, head string) {
+func (r *Runner) preserveSupersededChain(ctx context.Context, msg *queue.RunMessage, fr *forgeRepo, workDir, tok, branch, oldHead, head string) {
 	// The banked head came from ls-remote; the finished clone has no
 	// reason to carry it. Fetch before any ancestry test or archive push
-	// — both need the object locally.
-	if err := r.runGitAuthEnv(ctx, workDir, tok, msg.RepoURL, nil, "fetch", "origin", oldHead); err != nil {
+	// — both need the object locally. The fetch runs in the runner's
+	// repository and lands in the clone's object store; the ancestry
+	// test reads the clone.
+	if err := r.runForgeAuthEnv(ctx, fr, tok, msg.RepoURL, nil, "fetch", "origin", oldHead); err != nil {
 		r.cfg.Logger.Error("runner: run %s: bank: cannot fetch superseded head %.12s to archive it — the finished push drops it from %s (still recoverable from the git-meta snapshot): %v", msg.RunID, oldHead, branch, err)
 		r.recordBankSuperseded(ctx, msg, branch, oldHead, head, "", "fetch superseded head: "+err.Error())
 		return
@@ -1649,7 +1701,7 @@ func (r *Runner) preserveSupersededChain(ctx context.Context, msg *queue.RunMess
 		return // contained in the finished chain — nothing to lose
 	}
 	archive := branch + "-attempt-" + shortSHA(oldHead)
-	if err := r.runGitAuthEnv(ctx, workDir, tok, msg.RepoURL, nil, "push", "origin", oldHead+":refs/heads/"+archive); err != nil {
+	if err := r.runForgeAuthEnv(ctx, fr, tok, msg.RepoURL, nil, "push", "origin", oldHead+":refs/heads/"+archive); err != nil {
 		r.cfg.Logger.Error("runner: run %s: bank: archive push %s FAILED — the finished push drops %.12s from %s (still recoverable from the git-meta snapshot): %v", msg.RunID, archive, oldHead, branch, err)
 		r.recordBankSuperseded(ctx, msg, branch, oldHead, head, "", "archive push: "+err.Error())
 		return
@@ -1711,9 +1763,9 @@ func (r *Runner) recordBankSuperseded(ctx context.Context, msg *queue.RunMessage
 // the chain comparison is skipped, but the push still carries
 // bankPushArgs' lease on the head that was read, so "unverifiable" costs
 // the comparison and never the anti-clobber guarantee.
-func (r *Runner) bankSupersedes(ctx context.Context, msg *queue.RunMessage, workDir, tok, branch, oldHead, head string) bool {
+func (r *Runner) bankSupersedes(ctx context.Context, msg *queue.RunMessage, fr *forgeRepo, workDir, tok, branch, oldHead, head string) bool {
 	runID := msg.RunID
-	if err := r.runGitAuthEnv(ctx, workDir, tok, msg.RepoURL, nil, "fetch", "origin", oldHead); err != nil {
+	if err := r.runForgeAuthEnv(ctx, fr, tok, msg.RepoURL, nil, "fetch", "origin", oldHead); err != nil {
 		r.cfg.Logger.Warn("runner: run %s: bank: fetch prior banked head %.12s: %v — pushing without the comparison", runID, oldHead, err)
 		return true
 	}

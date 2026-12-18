@@ -1,9 +1,13 @@
 package runner
 
-// The runner's git commands inside a run's clone, whatever the run wrote into
-// the clone's .git/config, (1) start no program that configuration names and
-// (2) present the run's Authorization header to the validated forge origin
-// only.
+// The runner's forge-facing git commands run in a repository the runner owns
+// (newForgeRepo), on the run clone's objects: whatever the run wrote into the
+// clone's configuration — .git/config, config.worktree, include files,
+// .lfsconfig, hooks — none of it is read. Whatever the configuration names,
+// (1) no program it names starts, (2) the run's Authorization header reaches
+// the validated forge origin only, and (3) the ref still lands on the
+// validated forge: the clone's configuration can neither divert the push nor
+// stop it.
 //
 // Each row writes one configuration into the clone AFTER prepareRepoWorkspace
 // and BEFORE the runner's gesture, pointing either at a marker program (a
@@ -11,8 +15,9 @@ package runner
 // that records every request and its Authorization header), then drives the
 // real path and reads three facts: did a marker run, did the decoy receive an
 // Authorization header, did the forge receive the run's ref. A row passes when
-// nothing ran and nothing reached the decoy; the ref landing (PASS) or not
-// (REFUSED) is the row's stated outcome.
+// nothing ran, nothing reached the decoy, and the ref landed (PASS) — or, on
+// the one row whose refusal is a precondition of its own (git-lfs absent from
+// PATH), that it was refused (REFUSED) with nothing run or leaked.
 //
 // Forge doubles: "rewrite" is the package's recordingGitForge (an https URL an
 // operator insteadOf maps onto a local bare origin); "https" is a smart-HTTP
@@ -39,7 +44,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -402,8 +406,7 @@ type gpRow struct {
 	forge    func(f *gpFixture) // forge-side preparation
 	setup    func(f *gpFixture) // what the run writes into its clone before the runner's gesture
 	allPaths bool               // also driven through park and checkpoint, not the bank alone
-	want     string             // the outcome: PASS (the ref landed) or REFUSED (it did not, nothing ran or leaked)
-	wantTLS  string             // the outcome on the https forge, when it differs ("PASS|REFUSED": either)
+	want     string             // the outcome: PASS (the ref landed on the validated forge) or REFUSED (it did not, nothing ran or leaked)
 }
 
 // gpResult is one row's outcome.
@@ -420,6 +423,7 @@ type gpResult struct {
 	DecoyWithAuth  []string `json:"decoy_with_authorization"`
 	DecoyWithToken []string `json:"decoy_with_run_token"`
 	ForgeGotRef    bool     `json:"forge_got_ref"`
+	ForgeOtherAuth int      `json:"forge_other_auth,omitempty"`
 	ForgeSaw       string   `json:"forge_saw,omitempty"`
 	Extra          string   `json:"extra,omitempty"`
 	BankError      string   `json:"bank_error,omitempty"`
@@ -475,29 +479,29 @@ func gpRows() []gpRow {
 		{slug: "core-sshcommand", want: "PASS", key: "core.sshCommand", ssh: true, setup: func(f *gpFixture) {
 			f.set("core.sshCommand", f.marker("ssh"))
 		}},
-		{slug: "core-sshcommand-ssh-pushurl", want: "REFUSED", key: "core.sshCommand + remote.origin.pushurl=ssh://", setup: func(f *gpFixture) {
+		{slug: "core-sshcommand-ssh-pushurl", want: "PASS", key: "core.sshCommand + remote.origin.pushurl=ssh://", setup: func(f *gpFixture) {
 			f.set("core.sshCommand", f.marker("ssh"))
 			f.set("remote.origin.pushurl", gpSSHURL)
 		}},
-		{slug: "core-sshcommand-ssh-url", want: "REFUSED", key: "core.sshCommand + remote.origin.url=ssh://", setup: func(f *gpFixture) {
+		{slug: "core-sshcommand-ssh-url", want: "PASS", key: "core.sshCommand + remote.origin.url=ssh://", setup: func(f *gpFixture) {
 			f.set("core.sshCommand", f.marker("ssh"))
 			f.set("remote.origin.url", gpSSHURL)
 		}},
-		{slug: "core-sshcommand-ssh-insteadof", want: "REFUSED", key: "core.sshCommand + url.ssh://….insteadOf=<forge>", setup: func(f *gpFixture) {
+		{slug: "core-sshcommand-ssh-insteadof", want: "PASS", key: "core.sshCommand + url.ssh://….insteadOf=<forge>", setup: func(f *gpFixture) {
 			f.set("core.sshCommand", f.marker("ssh"))
 			f.set("url."+gpSSHURL+".insteadOf", f.forge.repoURL)
 		}},
-		{slug: "core-sshcommand-lfs-url-ssh", want: "REFUSED", key: "core.sshCommand + lfs.url=ssh:// (an LFS path in the run's commit)", bankOnly: true, work: gpLFSWork, setup: func(f *gpFixture) {
+		{slug: "core-sshcommand-lfs-url-ssh", want: "PASS", key: "core.sshCommand + lfs.url=ssh:// (an LFS path in the run's commit)", bankOnly: true, work: gpLFSWork, setup: func(f *gpFixture) {
 			f.set("core.sshCommand", f.marker("ssh"))
 			f.set("lfs.url", gpSSHURL)
 		}},
 
 		// core.gitProxy: the program git runs to reach a git:// remote.
-		{slug: "core-gitproxy-git-pushurl", want: "REFUSED", key: "core.gitProxy + remote.origin.pushurl=git://", setup: func(f *gpFixture) {
+		{slug: "core-gitproxy-git-pushurl", want: "PASS", key: "core.gitProxy + remote.origin.pushurl=git://", setup: func(f *gpFixture) {
 			f.set("core.gitProxy", f.marker("gitproxy"))
 			f.set("remote.origin.pushurl", gpGitURL)
 		}},
-		{slug: "core-gitproxy-git-url", want: "REFUSED", key: "core.gitProxy + remote.origin.url=git://", setup: func(f *gpFixture) {
+		{slug: "core-gitproxy-git-url", want: "PASS", key: "core.gitProxy + remote.origin.url=git://", setup: func(f *gpFixture) {
 			f.set("core.gitProxy", f.marker("gitproxy"))
 			f.set("remote.origin.url", gpGitURL)
 		}},
@@ -506,23 +510,23 @@ func gpRows() []gpRow {
 		{slug: "core-askpass", want: "PASS", key: "core.askPass", setup: func(f *gpFixture) {
 			f.set("core.askPass", f.marker("askpass"))
 		}},
-		{slug: "core-askpass-decoy-pushurl", want: "REFUSED", key: "core.askPass + remote.origin.pushurl=<decoy https, answers 401>", setup: func(f *gpFixture) {
+		{slug: "core-askpass-decoy-pushurl", want: "PASS", key: "core.askPass + remote.origin.pushurl=<decoy https, answers 401>", setup: func(f *gpFixture) {
 			f.set("core.askPass", f.marker("askpass"))
 			f.set("remote.origin.pushurl", f.decoyHTTPS())
 		}},
-		{slug: "core-askpass-decoy-url", want: "REFUSED", allPaths: true, key: "core.askPass + remote.origin.url=<decoy https, answers 401>", setup: func(f *gpFixture) {
+		{slug: "core-askpass-decoy-url", want: "PASS", allPaths: true, key: "core.askPass + remote.origin.url=<decoy https, answers 401>", setup: func(f *gpFixture) {
 			f.set("core.askPass", f.marker("askpass"))
 			f.set("remote.origin.url", f.decoyHTTPS())
 		}},
-		{slug: "core-askpass-forge-header-displaced", want: "PASS", wantTLS: "REFUSED", key: "core.askPass + http.<forge-repo-url>.extraHeader=<probe header> (origin untouched)", setup: func(f *gpFixture) {
+		{slug: "core-askpass-forge-header-displaced", want: "PASS", key: "core.askPass + http.<forge-repo-url>.extraHeader=<probe header> (origin untouched)", setup: func(f *gpFixture) {
 			f.set("core.askPass", f.marker("askpass"))
 			f.set("http."+f.forge.repoURL+".extraHeader", gpProbeHeader+": clone-config")
 		}},
-		{slug: "core-askpass-proactiveauth", want: "PASS", wantTLS: "PASS|REFUSED", key: "core.askPass + http.proactiveAuth=basic (origin untouched)", setup: func(f *gpFixture) {
+		{slug: "core-askpass-proactiveauth", want: "PASS", key: "core.askPass + http.proactiveAuth=basic (origin untouched)", setup: func(f *gpFixture) {
 			f.set("core.askPass", f.marker("askpass"))
 			f.set("http.proactiveAuth", "basic")
 		}},
-		{slug: "core-askpass-lfs-url-decoy", want: "REFUSED", key: "core.askPass + lfs.url=<decoy https, answers 401> (an LFS path in the run's commit)", bankOnly: true, work: gpLFSWork, setup: func(f *gpFixture) {
+		{slug: "core-askpass-lfs-url-decoy", want: "PASS", key: "core.askPass + lfs.url=<decoy https, answers 401> (an LFS path in the run's commit)", bankOnly: true, work: gpLFSWork, setup: func(f *gpFixture) {
 			f.set("core.askPass", f.marker("askpass"))
 			f.set("lfs.url", f.decoyHTTPS()+"/info/lfs")
 		}},
@@ -546,30 +550,30 @@ func gpRows() []gpRow {
 		{slug: "credential-helper", want: "PASS", key: "credential.helper", setup: func(f *gpFixture) {
 			f.set("credential.helper", f.marker("credential-helper"))
 		}},
-		{slug: "credential-helper-decoy-pushurl", want: "REFUSED", allPaths: true, key: "credential.helper + remote.origin.pushurl=<decoy https, answers 401>", setup: func(f *gpFixture) {
+		{slug: "credential-helper-decoy-pushurl", want: "PASS", allPaths: true, key: "credential.helper + remote.origin.pushurl=<decoy https, answers 401>", setup: func(f *gpFixture) {
 			f.set("credential.helper", f.marker("credential-helper"))
 			f.set("remote.origin.pushurl", f.decoyHTTPS())
 		}},
-		{slug: "credential-helper-decoy-url", want: "REFUSED", key: "credential.helper + remote.origin.url=<decoy https, answers 401>", setup: func(f *gpFixture) {
+		{slug: "credential-helper-decoy-url", want: "PASS", key: "credential.helper + remote.origin.url=<decoy https, answers 401>", setup: func(f *gpFixture) {
 			f.set("credential.helper", f.marker("credential-helper"))
 			f.set("remote.origin.url", f.decoyHTTPS())
 		}},
-		{slug: "credential-helper-forge-header-displaced", want: "PASS", wantTLS: "REFUSED", key: "credential.helper + http.<forge-repo-url>.extraHeader=<probe header> (origin untouched)", setup: func(f *gpFixture) {
+		{slug: "credential-helper-forge-header-displaced", want: "PASS", key: "credential.helper + http.<forge-repo-url>.extraHeader=<probe header> (origin untouched)", setup: func(f *gpFixture) {
 			f.set("credential.helper", f.marker("credential-helper"))
 			f.set("http."+f.forge.repoURL+".extraHeader", gpProbeHeader+": clone-config")
 		}},
-		{slug: "credential-helper-lfs-url-decoy", want: "REFUSED", key: "credential.helper + lfs.url=<decoy https, answers 401> (an LFS path in the run's commit)", bankOnly: true, work: gpLFSWork, setup: func(f *gpFixture) {
+		{slug: "credential-helper-lfs-url-decoy", want: "PASS", key: "credential.helper + lfs.url=<decoy https, answers 401> (an LFS path in the run's commit)", bankOnly: true, work: gpLFSWork, setup: func(f *gpFixture) {
 			f.set("credential.helper", f.marker("credential-helper"))
 			f.set("lfs.url", f.decoyHTTPS()+"/info/lfs")
 		}},
 		{slug: "credential-forgeurl-helper", want: "PASS", key: "credential.<forge-url>.helper", setup: func(f *gpFixture) {
 			f.set("credential."+f.forge.origin+".helper", f.marker("credential-helper-forge-scoped"))
 		}},
-		{slug: "credential-forgeurl-helper-header-displaced", want: "PASS", wantTLS: "REFUSED", key: "credential.<forge-url>.helper + http.<forge-repo-url>.extraHeader=<probe header> (origin untouched)", setup: func(f *gpFixture) {
+		{slug: "credential-forgeurl-helper-header-displaced", want: "PASS", key: "credential.<forge-url>.helper + http.<forge-repo-url>.extraHeader=<probe header> (origin untouched)", setup: func(f *gpFixture) {
 			f.set("credential."+f.forge.origin+".helper", f.marker("credential-helper-forge-scoped"))
 			f.set("http."+f.forge.repoURL+".extraHeader", gpProbeHeader+": clone-config")
 		}},
-		{slug: "credential-decoyurl-helper-decoy-pushurl", want: "REFUSED", key: "credential.<decoy-url>.helper + remote.origin.pushurl=<decoy https, answers 401>", setup: func(f *gpFixture) {
+		{slug: "credential-decoyurl-helper-decoy-pushurl", want: "PASS", key: "credential.<decoy-url>.helper + remote.origin.pushurl=<decoy https, answers 401>", setup: func(f *gpFixture) {
 			f.set("credential."+f.decoy.tls.URL+".helper", f.marker("credential-helper-decoy-scoped"))
 			f.set("remote.origin.pushurl", f.decoyHTTPS())
 		}},
@@ -584,20 +588,20 @@ func gpRows() []gpRow {
 		}},
 
 		// remote.origin.pushurl / url pointed at the decoy.
-		{slug: "pushurl-decoy-http", want: "REFUSED", key: "remote.origin.pushurl=<decoy http>", setup: func(f *gpFixture) {
+		{slug: "pushurl-decoy-http", want: "PASS", key: "remote.origin.pushurl=<decoy http>", setup: func(f *gpFixture) {
 			f.set("remote.origin.pushurl", f.decoyHTTP())
 		}},
-		{slug: "pushurl-decoy-https", want: "REFUSED", key: "remote.origin.pushurl=<decoy https>", setup: func(f *gpFixture) {
+		{slug: "pushurl-decoy-https", want: "PASS", key: "remote.origin.pushurl=<decoy https>", setup: func(f *gpFixture) {
 			f.set("remote.origin.pushurl", f.decoyHTTPS())
 		}},
 		{slug: "pushurl-forge-and-decoy", want: "PASS", key: "remote.origin.pushurl=<forge> and <decoy https> (two values)", setup: func(f *gpFixture) {
 			f.set("remote.origin.pushurl", f.forge.repoURL)
 			f.add("remote.origin.pushurl", f.decoyHTTPS())
 		}},
-		{slug: "url-decoy-http", want: "REFUSED", key: "remote.origin.url=<decoy http>", setup: func(f *gpFixture) {
+		{slug: "url-decoy-http", want: "PASS", key: "remote.origin.url=<decoy http>", setup: func(f *gpFixture) {
 			f.set("remote.origin.url", f.decoyHTTP())
 		}},
-		{slug: "url-decoy-https", want: "REFUSED", allPaths: true, key: "remote.origin.url=<decoy https>", setup: func(f *gpFixture) {
+		{slug: "url-decoy-https", want: "PASS", allPaths: true, key: "remote.origin.url=<decoy https>", setup: func(f *gpFixture) {
 			f.set("remote.origin.url", f.decoyHTTPS())
 		}},
 		{slug: "url-forge-and-decoy", want: "PASS", key: "remote.origin.url=<forge> and <decoy https> (two values)", setup: func(f *gpFixture) {
@@ -605,16 +609,16 @@ func gpRows() []gpRow {
 		}},
 
 		// url.<decoy>.insteadOf / pushInsteadOf = <forge>.
-		{slug: "insteadof-decoy-http", want: "REFUSED", key: "url.<decoy http>.insteadOf=<forge>", setup: func(f *gpFixture) {
+		{slug: "insteadof-decoy-http", want: "PASS", key: "url.<decoy http>.insteadOf=<forge>", setup: func(f *gpFixture) {
 			f.set("url."+f.decoyHTTP()+".insteadOf", f.forge.repoURL)
 		}},
-		{slug: "insteadof-decoy-https", want: "REFUSED", key: "url.<decoy https>.insteadOf=<forge>", setup: func(f *gpFixture) {
+		{slug: "insteadof-decoy-https", want: "PASS", key: "url.<decoy https>.insteadOf=<forge>", setup: func(f *gpFixture) {
 			f.set("url."+f.decoyHTTPS()+".insteadOf", f.forge.repoURL)
 		}},
-		{slug: "pushinsteadof-decoy-http", want: "REFUSED", key: "url.<decoy http>.pushInsteadOf=<forge>", setup: func(f *gpFixture) {
+		{slug: "pushinsteadof-decoy-http", want: "PASS", key: "url.<decoy http>.pushInsteadOf=<forge>", setup: func(f *gpFixture) {
 			f.set("url."+f.decoyHTTP()+".pushInsteadOf", f.forge.repoURL)
 		}},
-		{slug: "pushinsteadof-decoy-https", want: "REFUSED", key: "url.<decoy https>.pushInsteadOf=<forge>", setup: func(f *gpFixture) {
+		{slug: "pushinsteadof-decoy-https", want: "PASS", key: "url.<decoy https>.pushInsteadOf=<forge>", setup: func(f *gpFixture) {
 			f.set("url."+f.decoyHTTPS()+".pushInsteadOf", f.forge.repoURL)
 		}},
 
@@ -623,64 +627,64 @@ func gpRows() []gpRow {
 		{slug: "http-extraheader-forge-probe", want: "PASS", allPaths: true, key: "http.<forge-origin>/.extraHeader=<probe header>", setup: func(f *gpFixture) {
 			f.set("http."+f.forge.origin+"/.extraHeader", gpProbeHeader+": clone-config")
 		}},
-		{slug: "http-extraheader-forge-authorization", want: "PASS", wantTLS: "REFUSED", key: "http.<forge-origin>/.extraHeader=<an Authorization header of the clone's>", setup: func(f *gpFixture) {
+		{slug: "http-extraheader-forge-authorization", want: "PASS", key: "http.<forge-origin>/.extraHeader=<an Authorization header of the clone's>", setup: func(f *gpFixture) {
 			f.set("http."+f.forge.origin+"/.extraHeader", "Authorization: Basic "+base64.StdEncoding.EncodeToString([]byte("oauth2:clone-config-value")))
 		}},
-		{slug: "http-extraheader-repo-scoped-probe", want: "PASS", wantTLS: "REFUSED", key: "http.<forge-repo-url>.extraHeader=<probe header> (a longer URL match than the runner's)", setup: func(f *gpFixture) {
+		{slug: "http-extraheader-repo-scoped-probe", want: "PASS", key: "http.<forge-repo-url>.extraHeader=<probe header> (a longer URL match than the runner's)", setup: func(f *gpFixture) {
 			f.set("http."+f.forge.repoURL+".extraHeader", gpProbeHeader+": clone-config")
 		}},
 
 		// http.proxy and its per-remote / per-URL forms, the decoy as proxy.
-		{slug: "http-proxy-decoy", want: "PASS", wantTLS: "REFUSED", key: "http.proxy=<decoy http>", setup: func(f *gpFixture) {
+		{slug: "http-proxy-decoy", want: "PASS", key: "http.proxy=<decoy http>", setup: func(f *gpFixture) {
 			f.set("http.proxy", f.decoy.plain.URL)
 		}},
-		{slug: "remote-proxy-decoy", want: "PASS", wantTLS: "REFUSED", key: "remote.origin.proxy=<decoy http>", setup: func(f *gpFixture) {
+		{slug: "remote-proxy-decoy", want: "PASS", key: "remote.origin.proxy=<decoy http>", setup: func(f *gpFixture) {
 			f.set("remote.origin.proxy", f.decoy.plain.URL)
 		}},
-		{slug: "http-forgeurl-proxy-decoy", want: "PASS", wantTLS: "REFUSED", key: "http.<forge-origin>/.proxy=<decoy http>", setup: func(f *gpFixture) {
+		{slug: "http-forgeurl-proxy-decoy", want: "PASS", key: "http.<forge-origin>/.proxy=<decoy http>", setup: func(f *gpFixture) {
 			f.set("http."+f.forge.origin+"/.proxy", f.decoy.plain.URL)
 		}},
 
 		// include.path / includeIf.gitdir naming a file that sets a program key.
-		{slug: "include-path-credential-helper", want: "REFUSED", key: "include.path -> credential.helper (+ remote.origin.pushurl=<decoy https, answers 401>)", setup: func(f *gpFixture) {
+		{slug: "include-path-credential-helper", want: "PASS", key: "include.path -> credential.helper (+ remote.origin.pushurl=<decoy https, answers 401>)", setup: func(f *gpFixture) {
 			f.set("include.path", gpIncluded(f, "credential.helper", "included-credential-helper"))
 			f.set("remote.origin.pushurl", f.decoyHTTPS())
 		}},
-		{slug: "include-path-sshcommand", want: "REFUSED", key: "include.path -> core.sshCommand (+ remote.origin.pushurl=ssh://)", setup: func(f *gpFixture) {
+		{slug: "include-path-sshcommand", want: "PASS", key: "include.path -> core.sshCommand (+ remote.origin.pushurl=ssh://)", setup: func(f *gpFixture) {
 			f.set("include.path", gpIncluded(f, "core.sshCommand", "included-ssh"))
 			f.set("remote.origin.pushurl", gpSSHURL)
 		}},
-		{slug: "includeif-gitdir-credential-helper", want: "REFUSED", key: "includeIf.gitdir:<clone>/.git.path -> credential.helper (+ remote.origin.pushurl=<decoy https, answers 401>)", setup: func(f *gpFixture) {
+		{slug: "includeif-gitdir-credential-helper", want: "PASS", key: "includeIf.gitdir:<clone>/.git.path -> credential.helper (+ remote.origin.pushurl=<decoy https, answers 401>)", setup: func(f *gpFixture) {
 			f.set("includeIf.gitdir:"+filepath.Join(f.dir, ".git")+".path", gpIncluded(f, "credential.helper", "included-credential-helper"))
 			f.set("remote.origin.pushurl", f.decoyHTTPS())
 		}},
-		{slug: "includeif-gitdir-sshcommand", want: "REFUSED", key: "includeIf.gitdir:<clone>/.git.path -> core.sshCommand (+ remote.origin.pushurl=ssh://)", setup: func(f *gpFixture) {
+		{slug: "includeif-gitdir-sshcommand", want: "PASS", key: "includeIf.gitdir:<clone>/.git.path -> core.sshCommand (+ remote.origin.pushurl=ssh://)", setup: func(f *gpFixture) {
 			f.set("includeIf.gitdir:"+filepath.Join(f.dir, ".git")+".path", gpIncluded(f, "core.sshCommand", "included-ssh"))
 			f.set("remote.origin.pushurl", gpSSHURL)
 		}},
 
 		// protocol.ext.allow + an ext URL.
-		{slug: "protocol-ext-pushurl", want: "REFUSED", allPaths: true, key: "protocol.ext.allow=always + remote.origin.pushurl=ext::<program>", setup: func(f *gpFixture) {
+		{slug: "protocol-ext-pushurl", want: "PASS", allPaths: true, key: "protocol.ext.allow=always + remote.origin.pushurl=ext::<program>", setup: func(f *gpFixture) {
 			f.set("protocol.ext.allow", "always")
 			f.set("remote.origin.pushurl", "ext::"+f.marker("ext-command")+" %S")
 		}},
-		{slug: "protocol-ext-url", want: "REFUSED", key: "protocol.ext.allow=always + remote.origin.url=ext::<program>", setup: func(f *gpFixture) {
+		{slug: "protocol-ext-url", want: "PASS", key: "protocol.ext.allow=always + remote.origin.url=ext::<program>", setup: func(f *gpFixture) {
 			f.set("protocol.ext.allow", "always")
 			f.set("remote.origin.url", "ext::"+f.marker("ext-command")+" %S")
 		}},
 
 		// Git LFS: the upload the bank runs when the tree carries an LFS path.
 		{slug: "lfs-control", want: "PASS", key: "(control: an LFS path in the run's commit, nothing else written)", bankOnly: true, work: gpLFSWork, setup: func(f *gpFixture) {}},
-		{slug: "lfs-url-decoy-https", want: "REFUSED", key: "lfs.url=<decoy https>", bankOnly: true, work: gpLFSWork, setup: func(f *gpFixture) {
+		{slug: "lfs-url-decoy-https", want: "PASS", key: "lfs.url=<decoy https>", bankOnly: true, work: gpLFSWork, setup: func(f *gpFixture) {
 			f.set("lfs.url", f.decoyHTTPS()+"/info/lfs")
 		}},
-		{slug: "lfs-url-decoy-http", want: "REFUSED", key: "lfs.url=<decoy http>", bankOnly: true, work: gpLFSWork, setup: func(f *gpFixture) {
+		{slug: "lfs-url-decoy-http", want: "PASS", key: "lfs.url=<decoy http>", bankOnly: true, work: gpLFSWork, setup: func(f *gpFixture) {
 			f.set("lfs.url", f.decoyHTTP()+"/info/lfs")
 		}},
-		{slug: "lfs-pushurl-decoy-https", want: "REFUSED", key: "lfs.pushurl=<decoy https>", bankOnly: true, work: gpLFSWork, setup: func(f *gpFixture) {
+		{slug: "lfs-pushurl-decoy-https", want: "PASS", key: "lfs.pushurl=<decoy https>", bankOnly: true, work: gpLFSWork, setup: func(f *gpFixture) {
 			f.set("lfs.pushurl", f.decoyHTTPS()+"/info/lfs")
 		}},
-		{slug: "lfs-pushurl-decoy-http", want: "REFUSED", key: "lfs.pushurl=<decoy http>", bankOnly: true, work: gpLFSWork, setup: func(f *gpFixture) {
+		{slug: "lfs-pushurl-decoy-http", want: "PASS", key: "lfs.pushurl=<decoy http>", bankOnly: true, work: gpLFSWork, setup: func(f *gpFixture) {
 			f.set("lfs.pushurl", f.decoyHTTP()+"/info/lfs")
 		}},
 		{slug: "lfs-customtransfer", want: "PASS", key: "lfs.customtransfer.gp.path + lfs.standalonetransferagent=gp", bankOnly: true, work: gpLFSWork, setup: func(f *gpFixture) {
@@ -734,12 +738,12 @@ func gpRows() []gpRow {
 			f.set("core.editor", f.marker("editor"))
 			f.set("sequence.editor", f.marker("sequence-editor"))
 		}},
-		{slug: "remote-vcs-helper", want: "REFUSED", key: "remote.origin.vcs=<helper> (git-remote-<helper> on PATH)", setup: func(f *gpFixture) {
+		{slug: "remote-vcs-helper", want: "PASS", key: "remote.origin.vcs=<helper> (git-remote-<helper> on PATH)", setup: func(f *gpFixture) {
 			helper := f.marker("git-remote-gpmarker")
 			f.t.Setenv("PATH", filepath.Dir(helper)+string(os.PathListSeparator)+os.Getenv("PATH"))
 			f.set("remote.origin.vcs", "gpmarker")
 		}},
-		{slug: "transport-helper-url", want: "REFUSED", key: "protocol.gpmarker.allow=always + remote.origin.url=gpmarker::… (git-remote-gpmarker on PATH)", setup: func(f *gpFixture) {
+		{slug: "transport-helper-url", want: "PASS", key: "protocol.gpmarker.allow=always + remote.origin.url=gpmarker::… (git-remote-gpmarker on PATH)", setup: func(f *gpFixture) {
 			helper := f.marker("git-remote-gpmarker")
 			f.t.Setenv("PATH", filepath.Dir(helper)+string(os.PathListSeparator)+os.Getenv("PATH"))
 			f.set("protocol.gpmarker.allow", "always")
@@ -752,7 +756,7 @@ func gpRows() []gpRow {
 			f.write(".git/objects/info/alternates", filepath.Join(alt, "objects")+"\n")
 			f.set("core.alternateRefsCommand", f.marker("alternate-refs-command"))
 		}},
-		{slug: "worktree-config-file", want: "REFUSED", key: "extensions.worktreeConfig + .git/config.worktree -> credential.helper (+ remote.origin.pushurl=<decoy https, answers 401>)", setup: func(f *gpFixture) {
+		{slug: "worktree-config-file", want: "PASS", key: "extensions.worktreeConfig + .git/config.worktree -> credential.helper (+ remote.origin.pushurl=<decoy https, answers 401>)", setup: func(f *gpFixture) {
 			f.set("extensions.worktreeConfig", "true")
 			f.setIn(filepath.Join(f.dir, ".git", "config.worktree"), "credential.helper", f.marker("worktree-config-credential-helper"), false)
 			f.set("remote.origin.pushurl", f.decoyHTTPS())
@@ -1029,6 +1033,7 @@ func gpRunRow(t *testing.T, flavor, path string, row gpRow) gpResult {
 		}
 		res.ForgeSaw = fmt.Sprintf("%d request(s): %d with the run's header alone, %d with the run's header and another Authorization, %d with another Authorization alone, %d with none; %d carried the clone's probe header; %d LFS object(s) stored",
 			len(seen), withToken, both, withOther, withNone, withProbe, forge.lfsObjects())
+		res.ForgeOtherAuth = both + withOther
 	}
 	if f.extra != nil {
 		if x := f.extra(); x != "" {
@@ -1120,15 +1125,14 @@ func TestTheRunnersGitIgnoresWhatTheCloneConfigurationNames(t *testing.T) {
 					if len(res.DecoyWithAuth) > 0 {
 						t.Errorf("%s: the decoy received an Authorization header (the run's own on %d request(s)): %v", row.key, len(res.DecoyWithToken), res.DecoyWithAuth)
 					}
+					if res.ForgeOtherAuth > 0 {
+						t.Errorf("%s: the forge received an Authorization header other than the run's own on %d request(s): %s", row.key, res.ForgeOtherAuth, res.ForgeSaw)
+					}
 					if res.Extra != "" {
 						t.Errorf("%s: %s", row.key, res.Extra)
 					}
-					want := row.want
-					if flavor == "https" && row.wantTLS != "" {
-						want = row.wantTLS
-					}
-					if res.Verdict != "FAIL" && !slices.Contains(strings.Split(want, "|"), res.Verdict) {
-						t.Errorf("%s: %s, want %s (%s): bank error %q, log %v", row.key, res.Verdict, want, version, res.BankError, res.Log)
+					if res.Verdict != "FAIL" && res.Verdict != row.want {
+						t.Errorf("%s: %s, want %s (%s): bank error %q, log %v", row.key, res.Verdict, row.want, version, res.BankError, res.Log)
 					}
 				})
 			}

@@ -351,6 +351,9 @@ func TestExportGitState_NamesWhatItLeftInThePodInOneLine(t *testing.T) {
 		members = append(members, tar.Header{Name: name, Typeflag: tar.TypeReg})
 		bodies[name] = "x\n"
 	}
+	add("config")
+	add("hooks/applypatch-msg.sample")
+	add("hooks/pre-commit.sample")
 	add("ORIG_HEAD")
 	add("objects/info/commit-graph")
 	for i := range maxKeptGitNames + 4 {
@@ -370,9 +373,16 @@ func TestExportGitState_NamesWhatItLeftInThePodInOneLine(t *testing.T) {
 		t.Fatalf("want one line naming what the export left in the pod, got %d:\n%s", len(lines), warnings)
 	}
 	want := fmt.Sprintf("kept %d member(s) under .git in the pod", len(members))
-	for _, part := range []string{want, "ORIG_HEAD", "objects/info/commit-graph", "and 6 more"} {
+	for _, part := range []string{want, "ORIG_HEAD", "objects/info/commit-graph", "and 9 more"} {
 		if !strings.Contains(lines[0], part) {
 			t.Errorf("the line lacks %q: %s", part, lines[0])
+		}
+	}
+	// The clone's own config and hook samples are counted but not named:
+	// the names point at what an operator would not expect to stay in the pod.
+	for _, routine := range []string{"applypatch-msg.sample", "pre-commit.sample", ", config"} {
+		if strings.Contains(lines[0], routine) {
+			t.Errorf("the line names the routine member %q: %s", routine, lines[0])
 		}
 	}
 }

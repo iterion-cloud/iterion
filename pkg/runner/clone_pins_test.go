@@ -127,7 +127,7 @@ func TestClonePins_NameNoProgramOfTheClonesConfiguration(t *testing.T) {
 		agent        string
 	}{
 		{name: "https", remote: "https://forge.example/o/r.git", ssh: "false"},
-		{name: "ssh", remote: "ssh://git@forge.example/o/r.git", ssh: "ssh"},
+		{name: "ssh", remote: "ssh://git@forge.example/o/r.git", ssh: "ssh -F none -o UserKnownHostsFile=/dev/null"},
 		{name: "rewritten to a local path", remote: "https://forge.example/o/r.git",
 			env: []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=url./srv/o/r.git.insteadOf", "GIT_CONFIG_VALUE_0=https://forge.example/o/r.git"},
 			ssh: "false", agent: "lfs-standalone-file"},
@@ -174,6 +174,26 @@ func TestClonePins_KeepTheOperatorsPrograms(t *testing.T) {
 	}
 	if hasEnv(env, "GIT_SSH_COMMAND") {
 		t.Errorf("GIT_SSH_COMMAND = %q set over the operator's GIT_SSH", lastEnv(env, "GIT_SSH_COMMAND"))
+	}
+}
+
+// The remote programs are the operator's to override: the runner's own
+// environment names a custom upload-pack or receive-pack path, and the
+// runner's argv carries it instead of git's default names. Unset (or empty),
+// the defaults stand.
+func TestOwnRemotePrograms_TheOperatorsOverride(t *testing.T) {
+	t.Setenv("ITERION_RUNNER_GIT_UPLOAD_PACK", "/opt/forge/git-upload-pack")
+	t.Setenv("ITERION_RUNNER_GIT_RECEIVE_PACK", "/opt/forge/git-receive-pack")
+	if got := strings.Join(ownRemotePrograms([]string{"fetch", "origin"}), " "); got != "fetch --upload-pack=/opt/forge/git-upload-pack origin" {
+		t.Errorf("fetch with the operator's upload-pack = %q", got)
+	}
+	if got := strings.Join(ownRemotePrograms([]string{"push", "origin", "a:b"}), " "); got != "push --receive-pack=/opt/forge/git-receive-pack origin a:b" {
+		t.Errorf("push with the operator's receive-pack = %q", got)
+	}
+	t.Setenv("ITERION_RUNNER_GIT_UPLOAD_PACK", "")
+	t.Setenv("ITERION_RUNNER_GIT_RECEIVE_PACK", "")
+	if got := strings.Join(ownRemotePrograms([]string{"push", "origin", "a:b"}), " "); got != "push --receive-pack=git-receive-pack origin a:b" {
+		t.Errorf("push with the variables empty = %q", got)
 	}
 }
 

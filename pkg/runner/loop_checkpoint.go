@@ -177,13 +177,23 @@ func (r *Runner) checkpointWorkspaceOnce(ctx context.Context, o sandboxObserverO
 	// survived only because it was fetched by hand in the gap, out of an
 	// object already unreferenced and waiting for GC. The safety net was
 	// destroyed by the one gesture that should have consulted it.
+	// Every forge-facing command of the checkpoint runs in a repository the
+	// runner owns, on the host clone's objects (newForgeRepo): the clone's
+	// configuration is never read by them.
+	fr, ferr := r.newForgeRepo(cctx, o.hostClone, o.repoURL)
+	if ferr != nil {
+		r.cfg.Logger.Warn("runner: run %s: workspace checkpoint: %v — the work is still only inside the pod", o.runID, ferr)
+		r.recordCheckpoint(ctx, o, map[string]any{"ref": ref, "error": "the runner's repository: " + strutilFirstLine("", ferr)})
+		return last
+	}
+	defer fr.close()
 	if last == "" {
-		r.preserveSupersededCheckpoint(cctx, o, tok, ref, sha)
+		r.preserveSupersededCheckpoint(cctx, o, fr, tok, ref, sha)
 	}
 
 	// newGitCmd runs no hook: the checkpoint ref is the runner's net, and
 	// the host clone's hooks are not the run's to refuse it with.
-	if perr := r.runGitAuthEnv(cctx, o.hostClone, tok, o.repoURL, nil, "push", "--force", "origin", sha+":refs/heads/"+ref); perr != nil {
+	if perr := r.runForgeAuthEnv(cctx, fr, tok, o.repoURL, nil, "push", "--force", "origin", sha+":refs/heads/"+ref); perr != nil {
 		r.cfg.Logger.Warn("runner: run %s: workspace checkpoint: push of %s to %s FAILED (%v) — the work is still only inside the pod",
 			o.runID, sha[:min(12, len(sha))], ref, perr)
 		r.recordCheckpoint(ctx, o, map[string]any{
@@ -283,8 +293,8 @@ func (r *Runner) importCheckpointObjects(ctx context.Context, o sandboxObserverO
 // decided by its nodes, never by whether its safety net could be laid. Each
 // failure says which step could not be taken, because a silent one here is
 // indistinguishable from having had nothing to preserve.
-func (r *Runner) preserveSupersededCheckpoint(ctx context.Context, o sandboxObserverOpts, tok, ref, next string) {
-	out, err := r.runGitAuthOut(ctx, o.hostClone, tok, o.repoURL, nil, "ls-remote", "origin", "refs/heads/"+ref)
+func (r *Runner) preserveSupersededCheckpoint(ctx context.Context, o sandboxObserverOpts, fr *forgeRepo, tok, ref, next string) {
+	out, err := r.runForgeAuthOut(ctx, fr, tok, o.repoURL, nil, "ls-remote", "origin", "refs/heads/"+ref)
 	if err != nil {
 		r.cfg.Logger.Warn("runner: run %s: cannot read %s before overwriting it (%v) — pushing anyway, but a previous generation's checkpoint may be lost",
 			o.runID, ref, err)
@@ -301,9 +311,9 @@ func (r *Runner) preserveSupersededCheckpoint(ctx context.Context, o sandboxObse
 		return
 	}
 	keep := ref + "-superseded-" + shortSHA(prev)
-	step, perr := "fetch", r.runGitAuthEnv(ctx, o.hostClone, tok, o.repoURL, nil, "fetch", "--no-tags", "origin", prev)
+	step, perr := "fetch", r.runForgeAuthEnv(ctx, fr, tok, o.repoURL, nil, "fetch", "--no-tags", "origin", prev)
 	if perr == nil {
-		step, perr = "push", r.runGitAuthEnv(ctx, o.hostClone, tok, o.repoURL, nil, "push", "origin", prev+":refs/heads/"+keep)
+		step, perr = "push", r.runForgeAuthEnv(ctx, fr, tok, o.repoURL, nil, "push", "origin", prev+":refs/heads/"+keep)
 	}
 	if perr != nil {
 		r.cfg.Logger.Warn("runner: run %s: could NOT preserve %s @ %.12s as %s (%s: %v) — it is about to be overwritten and will survive only as an unreferenced object",

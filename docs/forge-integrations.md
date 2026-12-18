@@ -258,6 +258,19 @@ in a config file. When `git-lfs` is on the runner's `PATH`, the runner hands
 git the filters `git lfs install` would have written, so LFS paths are still
 smudged and uploaded without a global config.
 
+**After the run, the runner's forge-facing commands read no configuration of
+the run's clone.** The bank push, its ref reads and its LFS upload, the
+parked attempt ref and the workspace checkpoint run in a repository the
+runner owns (`newForgeRepo`): a fresh temporary directory whose
+`remote.origin.url` is the validated repository URL, whose object store is
+the clone's (linked in) and whose `lfs.storage` is the clone's LFS store.
+The clone's `.git/config`, `config.worktree`, include files, `.lfsconfig`
+and hooks are never read by them: a remote, a proxy, a CA or a program the
+run wrote there does not divert the token, and the push still lands on the
+validated forge. The workspace preparation (clone, fetch, checkout, base ref,
+restore) is the one step whose commands run in the clone itself: they run on
+a clone the runner has just made, before the run starts.
+
 **Per-run clone token (GitHub App connections).** When a repo-targeted run's
 clone credential is a GitHub App connection's managed secret, the publisher
 does not seal the connection-wide installation token as the run's
