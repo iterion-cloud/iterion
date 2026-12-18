@@ -869,24 +869,26 @@ func decodeCallArguments(ctx context.Context, input json.RawMessage) (map[string
 	return args, nil
 }
 
-// exactStructuredRefusal refuses, in an Exact run (ADR-181 P9b), a
-// successful call result whose structuredContent would become a value. The
-// MCP client (go-sdk) decodes structuredContent into an untyped Go value
-// before this package sees it, every number a binary64, so the lexemes the
-// server sent are gone and no exact reading of it exists. Two readers would
-// take it as a value: the program of a codemode call (the rich-result sink
-// armed on ctx) and, for a result that carries no text, every caller of the
-// tool's text (formatToolResult re-encodes the structured content), a tool
-// node's output among them — the closure cannot tell a tool node's read from
-// a model's, so both are refused. A result whose text content is present
-// crosses through that text, a string the client keeps as sent. Nil outside
-// an Exact run, for a failed result and for a result without structured
-// content.
+// exactStructuredRefusal refuses, in an Exact run (ADR-181 P9b), a call
+// result whose structuredContent would become a value. The MCP client
+// (go-sdk) decodes structuredContent into an untyped Go value before this
+// package sees it, every number a binary64, so the lexemes the server sent
+// are gone and no exact reading of it exists. Two readers would take it as a
+// value: the program of a codemode call (the rich-result sink armed on ctx)
+// and, for a result that carries no text, every caller of the tool's text
+// (formatToolResult re-encodes the structured content), a tool node's output
+// among them — the closure cannot tell a tool node's read from a model's, so
+// both are refused. A result whose text content is present crosses through
+// that text, a string the client keeps as sent. A failed result never reaches
+// the program's sink (observeRichResult skips it); an error result without
+// text is rendered from its structured content just as a success without text
+// is, so it is refused the same way. Nil outside an Exact run and for a
+// result without structured content.
 func exactStructuredRefusal(ctx context.Context, server, toolName string, result *ToolCallResult) error {
-	if result == nil || result.IsError || result.StructuredContent == nil || !delegate.ValueContractFrom(ctx).Exact() {
+	if result == nil || result.StructuredContent == nil || !delegate.ValueContractFrom(ctx).Exact() {
 		return nil
 	}
-	if _, armed := tool.RichResultSinkFrom(ctx); armed {
+	if _, armed := tool.RichResultSinkFrom(ctx); armed && !result.IsError {
 		return fmt.Errorf("mcp: %s.%s ran, and its structured result cannot reach the program in an Exact run: %w: the MCP client reads structuredContent into binary64 numbers, so the lexemes the server sent are lost (ADR-181 P9b)", server, toolName, delegate.ErrExactValueRefused)
 	}
 	if stringsFromContent(result.Content) == "" {

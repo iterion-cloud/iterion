@@ -1,6 +1,11 @@
 package mcp
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"errors"
+	"math"
+	"strconv"
+)
 
 // SanitizationRule defines a tool argument fixup applied before MCP tool calls.
 // Rules are applied in order; each matching rule modifies args in-place.
@@ -69,12 +74,21 @@ func DefaultSanitizationRules() []SanitizationRule {
 // numberArg reads a numeric argument for a comparison: the float64 a legacy
 // decode holds, or the json.Number the exact decode keeps
 // (decodeCallArguments). Anything else is no number.
+//
+// A json.Number beyond binary64's range (1e400, which the exact decode keeps
+// and a legacy decode refuses) reads as +Inf: its magnitude is past every
+// finite bound the callers compare a limit against, so a bound check caps it
+// (the Read cap's 500, the retry's 300) rather than passing it through as no
+// number.
 func numberArg(v any) (float64, bool) {
 	switch n := v.(type) {
 	case float64:
 		return n, true
 	case json.Number:
 		f, err := n.Float64()
+		if errors.Is(err, strconv.ErrRange) {
+			return math.Inf(1), true
+		}
 		return f, err == nil
 	}
 	return 0, false

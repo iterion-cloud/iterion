@@ -229,7 +229,8 @@ type IOTask struct {
 // predates it decodes a task envelope into an IOTask object and refuses the
 // array ("cannot unmarshal array"), before any model call; the launcher then
 // reads no announcement in the result (IOResult.ValueFormat) and refuses the
-// crossing, typed.
+// crossing, typed. A runner that reads the frame announces the contract on
+// every result it writes for the task, its own refusals included.
 const ExactTaskFrame = "iterion.exact-task/1"
 
 // MarshalJSON writes a legacy task as its object and an exact task in the
@@ -357,7 +358,11 @@ type IOResult struct {
 	// the exact contract (Result.Values): 2 when it did, absent otherwise.
 	// The launcher of an exact task refuses a result that does not carry it
 	// (an image that predates the exact task frame) and reads Output under
-	// the exact contract (DecodeIOResult).
+	// the exact contract (DecodeIOResult). A runner that read the task and
+	// refused it before running it (a skew with the launcher) announces it
+	// on that refusal too, so its cause and its exit status reach the node as
+	// a legacy run reports them; only a runner that read no task announces
+	// nothing.
 	ValueFormat int `json:"value_format,omitempty"`
 }
 
