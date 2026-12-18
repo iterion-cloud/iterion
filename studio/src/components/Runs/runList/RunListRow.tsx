@@ -69,7 +69,7 @@ export const RunListRow = memo(function RunListRow({
               the same reference the drop of this grip would. */}
           <button
             type="button"
-            className="shrink-0 cursor-grab select-none text-fg-muted focus:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+            className="shrink-0 inline-flex items-center justify-center min-h-[24px] min-w-[24px] cursor-grab select-none text-fg-muted focus:outline-none focus-visible:rounded-none! focus-visible:ring-1 focus-visible:ring-accent"
             aria-label={`Attach ${friendlyLabel(run)} ${runRowQualifier(run)} to the assistant`}
             title="Attach to the assistant, or drag onto it, to ask about this run"
             {...referenceDragProps("run", run.id, friendlyLabel(run))}

@@ -27,9 +27,14 @@ export const BotAvatar = memo(function BotAvatar({
         e.stopPropagation();
         onFilter(key);
       }}
-      className="shrink-0 inline-flex items-center justify-center w-5 h-5 rounded text-sm leading-none hover:bg-surface-3"
+      className="group/avatar shrink-0 inline-flex min-h-[24px] min-w-[24px] text-sm leading-none focus-visible:rounded-none!"
     >
-      <span aria-hidden>{botEmoji(run)}</span>
+      <span
+        aria-hidden
+        className="grow inline-flex items-center justify-center rounded group-hover/avatar:bg-surface-3"
+      >
+        {botEmoji(run)}
+      </span>
     </button>
   );
 });

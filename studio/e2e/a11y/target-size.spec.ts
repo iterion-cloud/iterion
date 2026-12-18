@@ -1,10 +1,11 @@
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "@playwright/test";
 
 import { studio } from "../lib/paths";
 import {
   assertTargetSize,
   scanTargetSize,
+  TARGET_SIZE_FLOOR_PX,
   TARGET_SIZE_WAIVERS,
   waiverMatches,
   type TargetGeometry,
@@ -92,6 +93,9 @@ for (const surface of SURFACES) {
     // The ledger is part of the verdict: print what was waived so a green
     // run still SHOWS its exceptions.
     for (const { geometry, waiver } of scan.waived) {
+      if (waiver.decision === "spacing") {
+        expect(geometry.kind, geometry.selector).toBe("wcag-spacing-exception");
+      }
       console.log(
         `[target-size] ${surface.name}: waived ${geometry.selector} ` +
           `(${geometry.widthPx}×${geometry.heightPx}px, ${geometry.kind}, ` +
@@ -162,26 +166,96 @@ test("an equivalent waiver needs a candidate unless it names the focused present
   ).toBe(false);
 });
 
-// The runs list carries real SC 2.5.8 violations — the 6×16 attach grips and
-// the 20×20 bot-filter buttons, whose adjacent grip breaks the spacing circle.
-// The filter buttons must surface as findings, never hide behind a waiver.
-test("the runs list reports its 20×20 bot-filter buttons as findings", async ({
+// A rounded corner can send a click to the row behind the button even
+// when the bounding box is 24×24. Check the center of each corner pixel.
+async function expectTargetCorners(button: Locator, action: string) {
+  const hits = await button.evaluate((el, floor) => {
+    const box = el.getBoundingClientRect();
+    const cx = box.left + box.width / 2;
+    const cy = box.top + box.height / 2;
+    const inset = (floor - 1) / 2;
+    const offsets = [-inset, inset];
+    return offsets.flatMap((dx) =>
+      offsets.map((dy) => el.contains(document.elementFromPoint(cx + dx, cy + dy))),
+    );
+  }, TARGET_SIZE_FLOOR_PX);
+  expect.soft(hits, `${action} corner hits`).toEqual([true, true, true, true]);
+}
+
+// The floor is in CSS pixels, even with a smaller default font. A spacing
+// exception would still leave part of the target outside its hit area.
+for (const font of ["default", "12px"]) {
+  test(`attach and filter buttons meet the floor and work with ${font} text`, async ({
+    page,
+  }) => {
+    await page.goto(studio("/runs"));
+    if (font !== "default") {
+      await page.evaluate((size) => {
+        document.documentElement.style.fontSize = size;
+      }, font);
+    }
+    const table = page.getByRole("table", { name: /^Runs by state group/ });
+    const filters = table.getByRole("button", { name: /^Filter by / });
+    await expect(filters).toHaveCount(2);
+    for (const bot of ["demo-bot", "preview-bot"]) {
+      const row = table.getByRole("row").filter({ hasText: `/${bot}/main.bot` });
+      const grip = row.getByRole("button", { name: /^Attach .+ to the assistant$/ });
+      const filter = row.getByRole("button", { name: /^Filter by / });
+      for (const button of [grip, filter]) {
+        await expect(button).toBeVisible();
+        const box = await button.boundingBox();
+        if (!box) throw new Error(`Missing target: ${button}`);
+        const { width, height } = box;
+        const action = button === grip ? "attach" : "filter";
+        console.log(`[target-size] ${font} ${bot} ${action} ${width}×${height} CSS px`);
+        expect(width, `${bot} ${action} width`).toBeGreaterThanOrEqual(TARGET_SIZE_FLOOR_PX);
+        expect(height, `${bot} ${action} height`).toBeGreaterThanOrEqual(TARGET_SIZE_FLOOR_PX);
+        await expectTargetCorners(button, `${bot} ${action}`);
+      }
+
+      // Exercise the new padding at the left edge, away from each glyph.
+      const position = { x: 1, y: TARGET_SIZE_FLOOR_PX / 2 };
+      await expect(grip).toHaveAttribute("draggable", "true");
+      await grip.click({ position });
+      await expect(grip).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(filter).toBeFocused();
+      // The global keyboard focus outline also sets a radius on its target.
+      await expectTargetCorners(filter, `${bot} focused filter`);
+      await page.keyboard.press("Shift+Tab");
+      await expect(grip).toBeFocused();
+      await expectTargetCorners(grip, `${bot} focused attach`);
+      await filter.click({ position });
+      await expect(filters).toHaveCount(1);
+      await expect(row).toBeVisible();
+      await filter.press("Enter");
+      await expect(filters).toHaveCount(2);
+    }
+  });
+}
+
+// Render two adjacent targets that match the table checkbox waiver except
+// for their spacing. Both must still surface as real axe violations.
+test("crowded checkboxes cannot use the runs list spacing waiver", async ({
   page,
 }) => {
-  await page.goto(studio("/runs"));
-  await expect(
-    page.getByRole("row").filter({ hasText: "/demo-bot/main.bot" }),
-  ).toContainText("finished");
+  await page.setContent(`
+    <style>input { margin: 0; width: 14px; height: 14px }</style>
+    <table><tr><td>
+      <input type="checkbox" aria-label="First"><input type="checkbox" aria-label="Second">
+    </td></tr></table>
+  `);
   const scan = await scanTargetSize(page, "runs-list");
-  for (const { geometry, waiver } of scan.waived) {
-    if (waiver.decision === "spacing") {
-      expect(geometry.kind, geometry.selector).toBe("wcag-spacing-exception");
-    }
+  expect(scan.findings).toHaveLength(2);
+  for (const finding of scan.findings) {
+    expect(finding).toMatchObject({
+      kind: "axe-violation",
+      tag: "input",
+      widthPx: 14,
+      heightPx: 14,
+      containers: ["table"],
+    });
   }
-  const filterFindings = scan.findings.filter((g) =>
-    g.selector.includes('title="Filter by'),
-  );
-  expect(filterFindings).toHaveLength(2);
 });
 
 // A waiver naming a surface nobody scans is a dead claim — the same way a
