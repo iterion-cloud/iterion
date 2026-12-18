@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/iterion-cloud/iterion/pkg/auth"
 	"github.com/iterion-cloud/iterion/pkg/auth/desktopsso"
 )
 
@@ -93,7 +94,13 @@ func (s *Server) handleDesktopExchange(w http.ResponseWriter, r *http.Request) {
 	// on, handed to the desktop, never stored.
 	res, err := s.authSvc.RedeemDesktopLogin(r.Context(), d, r.UserAgent(), s.clientIP(r))
 	if err != nil {
-		s.auditLoginFailed(r, attempt, err)
+		if !errors.Is(err, auth.ErrSecondFactor) {
+			s.auditLoginFailed(r, attempt, err)
+		}
+		if d.LinkChallengeDigest != "" {
+			s.factorFailure(w, r, err)
+			return
+		}
 		if mapAuthErrorStatus(err) >= http.StatusInternalServerError {
 			s.identityFailure(w, r, fmt.Errorf("mint the session a desktop ticket defers: %w", err))
 			return

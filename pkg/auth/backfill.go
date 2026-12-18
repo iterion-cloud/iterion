@@ -1,0 +1,242 @@
+package auth
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"time"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
+	"github.com/iterion-cloud/iterion/pkg/migrate"
+)
+
+const patCollection = "personal_access_tokens"
+
+// Backfill is shared by the eager records step and a serving replica's
+// first read. A Mongo database supplies the external records by default.
+// For memory stores all participants use the same transaction coordinator.
+type Backfill struct {
+	eager        bool
+	DB           *mongo.Database
+	Sessions     ProofStore
+	PATs         ProofStore
+	Evidence     ProvenanceEvidence
+	Transactions credentialtx.Runner
+	Timeout      time.Duration
+	Now          func() time.Time
+}
+
+func (b Backfill) MigrateAccount(ctx context.Context, dst migrate.Target, id string, claimTime time.Time, hadPlatformRole bool) (bool, error) {
+	if dst.Mongo == nil || claimTime.IsZero() {
+		return false, errors.New("auth: records backfill requires a claimed Mongo target")
+	}
+	b.DB = dst.Mongo
+	b.eager = true
+	_, _, changed, err := b.apply(ctx, identity.NewMongoStore(dst.Mongo), id, claimTime, hadPlatformRole)
+	return changed, err
+}
+
+// NeedsMigration reads only presence metadata on the runner's read-only
+// source. All ages are in scope. Erased rows must not be re-identified.
+func (Backfill) NeedsMigration(ctx context.Context, src migrate.Source, id string) (bool, error) {
+	if src.Mongo == nil {
+		return false, errors.New("auth: records verification requires Mongo")
+	}
+	var row struct {
+		Status     identity.UserStatus         `bson:"status"`
+		Provenance *identity.AccountProvenance `bson:"provenance"`
+	}
+	err := src.Mongo.Collection("users").FindOne(ctx, bson.M{"_id": id},
+		options.FindOne().SetProjection(bson.M{"status": 1, "provenance": 1})).Decode(&row)
+	if err != nil {
+		return false, err
+	}
+	if row.Status == identity.UserStatusErased {
+		return false, nil
+	}
+	p := row.Provenance
+	if p == nil || p.PlatformRole == nil || p.PasswordStamp == nil || p.StandIn == nil {
+		return true, nil
+	}
+	for _, q := range []struct {
+		collection *migrate.ReadCollection
+		filter     bson.M
+	}{
+		{src.Mongo.Collection("memberships"), bson.M{"user_id": id, "provenance": nil}},
+		{src.Mongo.Collection("org_memberships"), bson.M{"user_id": id, "provenance": nil}},
+		{src.Mongo.Collection("oidc_links"), bson.M{"user_id": id, "provenance": nil}},
+		{src.Mongo.Collection("invitations"), bson.M{"invited_by": id, "accepted_at": nil, "provenance": nil}},
+		{src.Mongo.Collection(SessionsCollectionName), bson.M{"user_id": id, "$or": bson.A{bson.M{"assurance": nil}, bson.M{"proof_stamp": nil}}}},
+		{src.Mongo.Collection(patCollection), bson.M{"user_id": id, "$or": bson.A{bson.M{"assurance": nil}, bson.M{"proof_stamp": nil}}}},
+	} {
+		n, err := q.collection.CountDocuments(ctx, q.filter, options.Count().SetLimit(1))
+		if err != nil || n > 0 {
+			return n > 0, err
+		}
+	}
+	return false, nil
+}
+
+// LoadProvenance returns the effective role and primary credentials. The
+// caller adds held-factor store facts before evaluating the gate.
+func (b Backfill) LoadProvenance(ctx context.Context, store identity.Store, id string, claimTime time.Time, hadPlatformRole bool) (identity.User, mfa.Account, error) {
+	u, a, _, err := b.apply(ctx, store, id, claimTime, hadPlatformRole)
+	if err == nil && u.Status == identity.UserStatusErased {
+		err = identity.ErrNotFound
+	}
+	return u, a, err
+}
+
+func (b *Backfill) configure() {
+	if b.Now == nil {
+		b.Now = time.Now
+	}
+	if b.DB != nil {
+		if b.Evidence == nil {
+			b.Evidence = mongoEvidence{b.DB}
+		}
+		if b.Sessions == nil {
+			b.Sessions = mongoProofs{b.DB.Collection(SessionsCollectionName, primaryOptions()), true}
+		}
+		if b.PATs == nil {
+			b.PATs = mongoProofs{b.DB.Collection(patCollection, primaryOptions()), false}
+		}
+		if b.Transactions == nil {
+			b.Transactions = credentialtx.NewMongo(b.DB)
+		}
+	} else if b.Transactions == nil {
+		b.Transactions = credentialtx.SharedMemory()
+	}
+}
+
+func (b Backfill) apply(ctx context.Context, store identity.Store, id string, claimTime time.Time, hadRole bool) (identity.User, mfa.Account, bool, error) {
+	b.configure()
+	var u identity.User
+	var a mfa.Account
+	var changed bool
+	read := func(tx context.Context) error {
+		plan, err := b.plan(tx, store, id, claimTime, hadRole)
+		if err != nil {
+			return err
+		}
+		u, a = plan.user, plan.account
+		changed = len(plan.writes) > 0
+		for _, write := range plan.writes {
+			if err = write(tx); err != nil {
+				if errors.Is(err, identity.ErrProvenanceChanged) || errors.Is(err, identity.ErrUserPasswordChanged) {
+					return credentialtx.ErrConflict
+				}
+				return err
+			}
+		}
+		return nil
+	}
+	var err error
+	if credentialtx.InTransaction(ctx) {
+		err = read(ctx)
+	} else {
+		// Abort a read-only snapshot instead of asking for a majority
+		// commit. A newly elected PSA primary has its own current facts,
+		// but no majority commit point until another data node rejoins.
+		// Every actual annotation still requires a majority.
+		readOnly := errors.New("auth: no provenance write required")
+		err = credentialtx.Retry(ctx, b.Timeout, func(attempt context.Context) error {
+			return b.Transactions.Run(attempt, func(tx context.Context) error {
+				if err := read(tx); err != nil {
+					return err
+				}
+				if !changed && tx.Err() == nil {
+					return readOnly
+				}
+				return tx.Err()
+			})
+		})
+		if err == readOnly {
+			err = nil
+		}
+	}
+	if err != nil {
+		return identity.User{}, mfa.Account{}, false, err
+	}
+	return u, a, changed, nil
+}
+
+type accountPlan struct {
+	user    identity.User
+	account mfa.Account
+	writes  []func(context.Context) error
+}
+
+func (p *accountPlan) stage(fn func(context.Context) error) { p.writes = append(p.writes, fn) }
+
+// Compute every missing annotation to a fixed point before publishing
+// the first CAS. An outgoing grant participates even if its grantee has
+// never signed in on this binary.
+func (b Backfill) plan(ctx context.Context, store identity.Store, id string, claim time.Time, hadRole bool) (*accountPlan, error) {
+	user, err := store.GetUser(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	p := &accountPlan{user: user}
+	if user.Status == identity.UserStatusErased {
+		return p, nil
+	}
+	now := b.Now().UTC().Truncate(time.Millisecond)
+	facts, err := readEvidence(ctx, store, b.Evidence, user)
+	if err != nil {
+		return nil, err
+	}
+	links, err := store.ListOIDCLinksByUser(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	record, err := p.resolvePrimaries(ctx, store, user, links, facts, claim, now, b.eager)
+	if err != nil {
+		return nil, err
+	}
+	p.user.IsSuperAdmin = record.EffectivePlatformRole(user.IsSuperAdmin, !claim.IsZero(), hadRole)
+	if record.PlatformRole == nil && !claim.IsZero() {
+		record.SetPlatformRole(p.user.IsSuperAdmin, now)
+	}
+	if !reflect.DeepEqual(record, user.Provenance) {
+		p.stage(func(tx context.Context) error {
+			_, err := store.PatchUser(tx, id, identity.UserPatch{
+				IfPasswordHash: &user.PasswordHash, IfProvenance: &user.Provenance, Provenance: record,
+				IfNotStatus: []identity.UserStatus{identity.UserStatusErased},
+			})
+			return err
+		})
+	}
+	p.user.Provenance = record
+	standIn := mfa.Union(record.StandIn, facts.signins(id))
+	for _, c := range p.account.Credentials {
+		standIn = mfa.Union(standIn, c.Anchors)
+	}
+	for _, source := range []struct {
+		store ProofStore
+		kind  string
+	}{{b.Sessions, "session"}, {b.PATs, "pat"}} {
+		if source.store == nil {
+			continue
+		}
+		rows, err := source.store.ProofRecords(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		for _, change := range planProofs(source.store, source.kind, rows, standIn, claim, now) {
+			p.stage(func(tx context.Context) error {
+				return change.store.AnnotateProof(tx, change.row, change.assurance, change.stamp)
+			})
+		}
+	}
+	if err := p.planGrants(ctx, store, facts, standIn, now, claim); err != nil {
+		return nil, err
+	}
+	return p, nil
+}

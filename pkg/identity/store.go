@@ -12,6 +12,13 @@ import (
 // All methods accept a context. Operations that hit the network must
 // respect the context's deadline.
 type Store interface {
+	// Confirm an ending or a repeated demotion at either read concern.
+	GrantHasRole(ctx context.Context, userID, orgID, teamID, role string, majority bool) (bool, error)
+	AccessGone(ctx context.Context, userID, orgID, teamID, invitationID string, majority bool) (bool, error)
+	DurableErasure(ctx context.Context, id string) (User, error)
+	AccountDisabled(ctx context.Context, id string, majority bool) (bool, error)
+	WriteCredential(context.Context, string, CredentialWrite) (User, error)
+	ProvenanceStore
 	// Users
 	CreateUser(ctx context.Context, u User) (User, error)
 	GetUser(ctx context.Context, id string) (User, error)

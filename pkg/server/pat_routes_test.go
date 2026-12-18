@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -34,6 +35,7 @@ func newPATTestServer(t *testing.T) (*Server, context.Context) {
 	t.Helper()
 	s := newOrgTestServer(t)
 	s.pats = pat.NewMemoryStore()
+	s.wirePATState()
 	seedTeam(t, s, "t1", "acme")
 	if _, err := s.authStore().CreateUser(context.Background(), identity.User{
 		ID: "u1", Email: "u1@x", Status: identity.UserStatusActive, DefaultTeamID: "t1",
@@ -232,4 +234,58 @@ func TestPATExpiryAndPins(t *testing.T) {
 			t.Fatal("PAT survives membership removal")
 		}
 	})
+}
+
+func TestW3001FinalRevocationSurvivesASecondDisable(t *testing.T) {
+	s, ctx := newPATTestServer(t)
+	if err := s.authStore().UpsertMembership(ctx, identity.Membership{UserID: "u1", TeamID: "t1", Role: identity.RoleOwner}); err != nil {
+		t.Fatal(err)
+	}
+	create := func() (string, string) {
+		row, material := createPAT(t, s, ctx, `{"name":"final","team_id":"t1"}`)
+		if row.TeamID != "t1" {
+			t.Fatal("not pinned")
+		}
+		return row.ID, material
+	}
+	act := func(id string, fn http.HandlerFunc, want int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r := orgReq(ctx, "POST", "/api/me/tokens/"+id, "", "")
+		r.SetPathValue("token_id", id)
+		fn(w, r)
+		if w.Code != want {
+			t.Fatalf("status=%d, want %d", w.Code, want)
+		}
+	}
+	row := func(id string) pat.Token {
+		v, err := s.pats.Get(ctx, id)
+		if err != nil {
+			t.Fatal("missing row")
+		}
+		return v
+	}
+	id, bearer := create()
+	act(id, s.handleDisablePAT, http.StatusOK)
+	act(id, s.handleRevokePAT, http.StatusNoContent)
+	revoked := row(id)
+	act(id, s.handleEnablePAT, http.StatusConflict)
+	if _, err := s.identityFromPAT(ctx, bearer); err == nil {
+		t.Fatal("revoked credential authenticates")
+	}
+	act(id, s.handleRevokePAT, http.StatusNoContent)
+	if !reflect.DeepEqual(revoked, row(id)) {
+		t.Fatal("repeated revocation changed the row")
+	}
+	act(id, s.handleDisablePAT, http.StatusConflict)
+	if !reflect.DeepEqual(revoked, row(id)) {
+		t.Fatal("disable changed a revoked row")
+	}
+	second, _ := create()
+	act(second, s.handleDisablePAT, http.StatusOK)
+	disabled := row(second)
+	act(second, s.handleDisablePAT, http.StatusOK)
+	if !reflect.DeepEqual(disabled, row(second)) {
+		t.Fatal("repeated disable changed the row")
+	}
 }

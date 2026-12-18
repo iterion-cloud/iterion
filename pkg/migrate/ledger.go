@@ -86,6 +86,25 @@ type Entry struct {
 	UpdatedAt     time.Time `json:"updated_at" bson:"updated_at"`
 }
 
+// FirstApplyAt is the original claim on the store clock, even after a
+// re-census and re-apply. No claim has been made when the result is zero.
+func (e Entry) FirstApplyAt() time.Time {
+	for _, ev := range e.History {
+		if ev.Kind == EventApplyStart {
+			return ev.At
+		}
+	}
+	return time.Time{}
+}
+
+// ClaimsFirstApply reports whether this swap appends the first claim.
+// A replay, a resume and a re-claim keep the original timestamp.
+func (e Entry) ClaimsFirstApply() bool {
+	h := e.History
+	return len(h) != 0 && h[len(h)-1].Kind == EventApplyStart &&
+		!slices.ContainsFunc(h[:len(h)-1], func(ev Event) bool { return ev.Kind == EventApplyStart })
+}
+
 // Recorded names what the ledger records of the step, as the boot floor's
 // refusals and the `migrate epoch` report say it: its state, or "censused
 // after an apply" for a census that kept an apply record, which is a

@@ -83,22 +83,27 @@ func (s *Server) mintInvitation(w http.ResponseWriter, r *http.Request, id auth.
 		inv     identity.Invitation
 		deliver func()
 	)
-	if invitationMint(id) == auth.MintEmailedInvitation {
-		sealed, err := s.authSvc.CreateEmailedInvitation(r.Context(), c.req)
-		if err != nil {
-			httpError(w, mapAuthErrorStatus(err), "%s", err.Error())
-			return
+	change := auth.GrantChange{Kind: "mint_invitation", OrgID: c.orgID, TeamID: c.req.TeamID, OrgOnly: r.Pattern == "POST /api/orgs/{id}/invitations",
+		BindingFields: []string{identity.NormalizeEmail(c.req.Email), string(c.req.Role), string(c.req.OrgRole), string(invitationMint(id)), id.CredentialID}}
+	if !s.memberWrite(w, r, change, func(tx context.Context) error {
+		if invitationMint(id) == auth.MintEmailedInvitation {
+			sealed, err := s.authSvc.CreateEmailedInvitation(tx, c.req)
+			if err != nil {
+				return err
+			}
+			inv = sealed.Invitation
+			deliver = func() { s.deliverSealedInvitation(w, r, sealed, c.mail, c.orgID) }
+		} else {
+			tok, minted, err := s.authSvc.CreateInvitation(tx, c.req)
+			if err != nil {
+				return err
+			}
+			inv = minted
+			deliver = func() { s.deliverInvitationLink(w, inv, tok, c) }
 		}
-		inv = sealed.Invitation
-		deliver = func() { s.deliverSealedInvitation(w, r, sealed, c.mail, c.orgID) }
-	} else {
-		tok, minted, err := s.authSvc.CreateInvitation(r.Context(), c.req)
-		if err != nil {
-			httpError(w, mapAuthErrorStatus(err), "%s", err.Error())
-			return
-		}
-		inv = minted
-		deliver = func() { s.deliverInvitationLink(w, inv, tok, c) }
+		return nil
+	}) {
+		return
 	}
 	c.audit(inv)
 	// The caps were read BEFORE the row landed, and the sweep that follows a

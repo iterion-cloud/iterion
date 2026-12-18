@@ -213,7 +213,10 @@ func IterionSpec() Spec {
 			// access page explains, not only the can* predicates.
 			{"requireAuth", "pkg/server/middleware.go"},
 			{"stampAuthedContext", "pkg/server/middleware.go"},
-			{"isSuperAdmin", "pkg/server/middleware.go"},
+			{"platformAuthority", "pkg/server/derivation_gate.go"},
+			{"platformAuthorityStands", "pkg/server/derivation_gate.go"},
+			{"platformBranch", "pkg/server/derivation_gate.go"},
+			{"mayExercisePlatform", "pkg/server/derivation_gate.go"},
 			{"originGateAllows", "pkg/server/middleware.go"},
 			{"ghostTeamMutatingRefusal", "pkg/server/middleware.go"},
 			{"requireSafeOrigin", "pkg/server/server_files.go"},

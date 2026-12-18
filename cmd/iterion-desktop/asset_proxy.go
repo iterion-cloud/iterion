@@ -142,7 +142,7 @@ func (h *assetProxyHandler) proxyFor(serverURL string, jar *cloudTokenJar) (*htt
 					refresh = c.Value
 				}
 			}
-			if access != "" || refresh != "" {
+			if resp.StatusCode/100 == 2 && (access != "" || refresh != "") {
 				if err := jar.applyRotation(access, refresh); err != nil {
 					log.Printf("desktop: cloud token rotation persist failed: %v", err)
 				}

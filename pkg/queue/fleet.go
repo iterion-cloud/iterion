@@ -19,8 +19,11 @@ type FleetMember struct {
 	Role     string `json:"role"`
 	Instance string `json:"instance"`
 	Build    string `json:"build"`
-	Epoch    uint64 `json:"epoch"`
-	Pool     string `json:"pool,omitempty"`
+	// Capabilities names the binary's compiled migration capabilities.
+	// Older processes omit it and cannot attest a compatible rollout.
+	Capabilities []string `json:"capabilities"`
+	Epoch        uint64   `json:"epoch"`
+	Pool         string   `json:"pool,omitempty"`
 	// Draining is set by a runner once it has stopped fetching: it only
 	// finishes the run it holds. A server never sets it — a server in its
 	// lame-duck window still answers the requests routed to it.

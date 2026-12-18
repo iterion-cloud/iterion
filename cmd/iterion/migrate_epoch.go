@@ -16,6 +16,7 @@ import (
 	iterconfig "github.com/iterion-cloud/iterion/pkg/config"
 	"github.com/iterion-cloud/iterion/pkg/migrate"
 	"github.com/iterion-cloud/iterion/pkg/migrate/epoch"
+	natsq "github.com/iterion-cloud/iterion/pkg/queue/nats"
 	"github.com/iterion-cloud/iterion/pkg/secrets"
 	"github.com/iterion-cloud/iterion/pkg/secrets/keyagreement"
 	"github.com/iterion-cloud/iterion/pkg/store"
@@ -72,7 +73,7 @@ func init() {
 	f.BoolVar(&migrateEpochOpts.apply, "apply", false, "Apply each step whose census still matches the store")
 	f.BoolVar(&migrateEpochOpts.resume, "resume", false, "Apply, continuing a step whose apply was interrupted")
 	f.BoolVar(&migrateEpochOpts.verify, "verify", false, "Count what each step still has to change; fail unless all are applied and at zero")
-	f.StringSliceVar(&migrateEpochOpts.steps, "step", nil, "Only these step ids (repeatable; default every registered step)")
+	f.StringSliceVar(&migrateEpochOpts.steps, "step", nil, "Only these step ids (repeatable; default excludes explicit-only steps)")
 	f.StringVar(&migrateEpochOpts.storeDir, "store-dir", "", "Filesystem store to migrate (local mode; default: the resolved store of the working directory)")
 	f.StringVar(&migrateEpochOpts.configPath, "config", "", "Path to YAML config (env vars take precedence)")
 }
@@ -135,7 +136,8 @@ func runMigrateEpoch(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := reg.Select(migrateEpochOpts.steps); err != nil {
+	steps, err := reg.Select(migrateEpochOpts.steps)
+	if err != nil {
 		return fmt.Errorf("%w: %w", cli.ErrUserInput, err)
 	}
 	ctx := cmd.Context()
@@ -144,6 +146,23 @@ func runMigrateEpoch(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	defer closeTarget()
+
+	// Other operations, including verify, never need the broker. The
+	// registry reader has no provision, epoch write or presence join.
+	if handles.Backend() == migrate.BackendMongo && mode != "verify" {
+		for _, step := range steps {
+			if !step.Requirements().FleetGuard {
+				continue
+			}
+			reader, err := natsq.OpenFleetReader(ctx, natsConfig(cfg, nil))
+			if err != nil {
+				return fmt.Errorf("migrate epoch: open fleet registry: %w", err)
+			}
+			defer reader.Close()
+			handles.WithFleet(reader)
+			break
+		}
+	}
 
 	host, _ := os.Hostname()
 	runner := &migrate.Runner{
@@ -223,7 +242,7 @@ func openMigrateEpochTarget(ctx context.Context, cfg iterconfig.Config) (migrate
 			closeDB()
 			return nil, nil, nil, err
 		}
-		h.WithSealer(sealer)
+		h.WithSealer(sealer).WithLedgerWriteTimeout(mongostore.LedgerWriteTimeout)
 		return mongostore.NewSchemaMigrations(mdb.DB()), h, closeDB, nil
 	}
 	cwd, err := os.Getwd()

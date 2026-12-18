@@ -312,7 +312,7 @@ func (s *Server) startOAuthForOwner(w http.ResponseWriter, r *http.Request, owne
 	}
 	redirectURI := secrets.AnthropicRedirectURI()
 	now := time.Now().UTC()
-	if err := s.oauthPending.Put(r.Context(), secrets.OAuthPending{
+	pending := secrets.OAuthPending{
 		OwnerKey:       ownerKey,
 		Kind:           kind,
 		SealedVerifier: sealedVerifier,
@@ -320,7 +320,12 @@ func (s *Server) startOAuthForOwner(w http.ResponseWriter, r *http.Request, owne
 		RedirectURI:    redirectURI,
 		CreatedAt:      now,
 		ExpiresAt:      now.Add(secrets.DefaultOAuthPendingTTL),
-	}); err != nil {
+	}
+	if ownerKey == secrets.PlatformOwnerKey && s.authSvc.RecordsEnabled() {
+		if !s.platformWrite(w, r, "platform-oauth-start", kind, func(tx context.Context) error { return s.oauthPending.Put(tx, pending) }) {
+			return
+		}
+	} else if err := s.oauthPending.Put(r.Context(), pending); err != nil {
 		httpError(w, http.StatusInternalServerError, "persist pending: %v", err)
 		return
 	}
@@ -381,7 +386,22 @@ func (s *Server) completeOAuthForOwner(w http.ResponseWriter, r *http.Request, o
 		httpError(w, http.StatusBadRequest, "%s", err.Error())
 		return
 	}
-	pending, err := s.oauthPending.Take(r.Context(), ownerKey, kind)
+	var pending secrets.OAuthPending
+	if ownerKey == secrets.PlatformOwnerKey && s.authSvc.RecordsEnabled() {
+		actor, _ := auth.FromContext(r.Context())
+		replay, checkErr := s.authSvc.PlatformReplay(r.Context(), actor, "platform-oauth-connect", oauthInputs(kind, rank, accountLabel, credentialServerBuilt))
+		if checkErr != nil {
+			s.authError(w, r, checkErr)
+			return
+		}
+		if replay {
+			actDone(w, r)
+			return
+		}
+		pending, err = s.oauthPending.Inspect(r.Context(), ownerKey, kind)
+	} else {
+		pending, err = s.oauthPending.Take(r.Context(), ownerKey, kind)
+	}
 	if err != nil {
 		httpError(w, http.StatusBadRequest, "no pending authorization (expired? restart the connect)")
 		return
@@ -408,8 +428,11 @@ func (s *Server) completeOAuthForOwner(w http.ResponseWriter, r *http.Request, o
 		httpError(w, http.StatusInternalServerError, "build credentials: %v", err)
 		return
 	}
-	rec, err := s.sealOAuthRecord(r.Context(), ownerKey, kind, blob, accountLabel, credentialServerBuilt, rank)
+	rec, err := s.sealOAuthRecord(r.Context(), ownerKey, kind, blob, accountLabel, credentialServerBuilt, rank, pending.State)
 	if err != nil {
+		if s.answeredPlatformWrite(w, r, err) {
+			return
+		}
 		if s.refuseOAuthCredential(w, r, ownerKey, kind, "browser", err) {
 			return
 		}
@@ -447,8 +470,11 @@ func (s *Server) uploadOAuthForOwner(w http.ResponseWriter, r *http.Request, own
 		httpError(w, http.StatusBadRequest, "%s", err.Error())
 		return
 	}
-	rec, err := s.sealOAuthRecord(r.Context(), ownerKey, kind, body, accountLabel, credentialPasted, rank)
+	rec, err := s.sealOAuthRecord(r.Context(), ownerKey, kind, body, accountLabel, credentialPasted, rank, "")
 	if err != nil {
+		if s.answeredPlatformWrite(w, r, err) {
+			return
+		}
 		if s.refuseOAuthCredential(w, r, ownerKey, kind, "paste", err) {
 			return
 		}
@@ -529,7 +555,7 @@ func (s *Server) refuseOAuthCredential(w http.ResponseWriter, r *http.Request, o
 // Shared by the browser flow and the paste path; accountLabel arrives
 // already normalized by the handler. Every refusal of the blob's SHAPE is
 // a *secrets.ShapeError; anything else is a parse, seal or store failure.
-func (s *Server) sealOAuthRecord(ctx context.Context, ownerKey string, kind secrets.OAuthKind, blob []byte, accountLabel string, origin credentialOrigin, rank int) (secrets.OAuthRecord, error) {
+func (s *Server) sealOAuthRecord(ctx context.Context, ownerKey string, kind secrets.OAuthKind, blob []byte, accountLabel string, origin credentialOrigin, rank int, pendingState string) (secrets.OAuthRecord, error) {
 	now := time.Now().UTC()
 	rec := secrets.OAuthRecord{
 		// ID is derived in the OAuth store's Upsert (memory + Mongo agree
@@ -712,7 +738,26 @@ func (s *Server) sealOAuthRecord(ctx context.Context, ownerKey string, kind secr
 	if rec.AccountLabel == "" {
 		rec.AccountLabel = rec.AccountEmail
 	}
-	if err := s.oauthStore.Upsert(ctx, rec); err != nil {
+	if ownerKey == secrets.PlatformOwnerKey && s.authSvc.RecordsEnabled() {
+		replay, err := s.platformMutation(ctx, "platform-oauth-connect", oauthInputs(kind, rank, accountLabel, origin), func(tx context.Context) error {
+			if origin == credentialServerBuilt {
+				pending, err := s.oauthPending.Take(tx, ownerKey, kind)
+				if err != nil {
+					return err
+				}
+				if pending.State != pendingState || pendingState == "" {
+					return errPlatformCAS
+				}
+			}
+			return s.oauthStore.Upsert(tx, rec)
+		})
+		if err != nil {
+			return secrets.OAuthRecord{}, platformWriteResult{err}
+		}
+		if replay {
+			return secrets.OAuthRecord{}, platformWriteResult{}
+		}
+	} else if err := s.oauthStore.Upsert(ctx, rec); err != nil {
 		return secrets.OAuthRecord{}, err
 	}
 	// An expired credential that CAN be renewed is accepted on the promise
@@ -746,6 +791,12 @@ func (s *Server) refreshOAuthForOwner(w http.ResponseWriter, r *http.Request, ow
 			return
 		}
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
+		return
+	}
+	if ownerKey == secrets.PlatformOwnerKey && s.authSvc.RecordsEnabled() {
+		s.refreshPlatformConnection(w, r, rec, func(ctx context.Context, current *secrets.OAuthRecord) error {
+			return secrets.RefreshRecord(ctx, s.sealer, s.credentialUses(), s.httpClient, s.cfg.AnthropicOAuthClientID, s.cfg.CodexOAuthClientID, current)
+		})
 		return
 	}
 	// Take the record's refresh claim before touching the provider, exactly
@@ -894,7 +945,11 @@ func (s *Server) renameOAuthForOwner(w http.ResponseWriter, r *http.Request, own
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}
-	if err := s.oauthStore.SetAccountLabel(r.Context(), target.ID, label); err != nil {
+	if ownerKey == secrets.PlatformOwnerKey && s.authSvc.RecordsEnabled() {
+		if !s.platformWrite(w, r, "platform-oauth-rename", []string{target.ID, label}, func(tx context.Context) error { return s.oauthStore.SetAccountLabel(tx, target.ID, label) }) {
+			return
+		}
+	} else if err := s.oauthStore.SetAccountLabel(r.Context(), target.ID, label); err != nil {
 		if errors.Is(err, secrets.ErrOAuthNotFound) {
 			httpError(w, http.StatusNotFound, "no %s connection", kind)
 			return
@@ -950,7 +1005,11 @@ func (s *Server) deleteOAuthForOwner(w http.ResponseWriter, r *http.Request, own
 		httpError(w, http.StatusInternalServerError, "%s", verr.Error())
 		return
 	}
-	if err := s.oauthStore.Delete(r.Context(), victim.ID); err != nil {
+	if ownerKey == secrets.PlatformOwnerKey && s.authSvc.RecordsEnabled() {
+		if !s.platformWrite(w, r, "platform-oauth-delete", victim.ID, func(tx context.Context) error { return s.oauthStore.Delete(tx, victim.ID) }) {
+			return
+		}
+	} else if err := s.oauthStore.Delete(r.Context(), victim.ID); err != nil {
 		if errors.Is(err, secrets.ErrOAuthNotFound) {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -962,4 +1021,8 @@ func (s *Server) deleteOAuthForOwner(w http.ResponseWriter, r *http.Request, own
 	// deleting anything, and a "deleted" event for a no-op would be a lie.
 	s.auditOAuthByOwner(r, ownerKey, "deleted", kind, nil)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func oauthInputs(kind secrets.OAuthKind, rank int, label string, origin credentialOrigin) []string {
+	return []string{string(kind), strconv.Itoa(rank), label, strconv.Itoa(int(origin))}
 }

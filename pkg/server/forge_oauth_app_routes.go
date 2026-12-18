@@ -405,7 +405,15 @@ func (s *Server) createForgeOAuthApp(r *http.Request, teamID, userID string, pro
 		SecurityReadOnly: gh.SecurityReadOnly, WebhookBaseURL: gh.WebhookBaseURL,
 		CreatedBy: userID, CreatedAt: now, UpdatedAt: now,
 	}
-	if err := s.forgeOAuthApps.Create(store.WithTenant(r.Context(), teamID), app); err != nil {
+	if teamID == secrets.PlatformTenantID && s.authSvc.RecordsEnabled() {
+		replay, err := s.platformMutation(store.WithTenant(r.Context(), teamID), "platform-forge-register", []string{string(provider), baseURL, clientID, providerAppID, mode, gh.WebhookBaseURL}, func(tx context.Context) error { return s.forgeOAuthApps.Create(tx, app) })
+		if replay || err != nil && !errors.Is(err, forge.ErrOAuthAppExists) {
+			return forge.ForgeOAuthApp{}, platformWriteResult{err}
+		}
+		if err != nil {
+			return forge.ForgeOAuthApp{}, err
+		}
+	} else if err := s.forgeOAuthApps.Create(store.WithTenant(r.Context(), teamID), app); err != nil {
 		return forge.ForgeOAuthApp{}, err
 	}
 	meta := map[string]any{

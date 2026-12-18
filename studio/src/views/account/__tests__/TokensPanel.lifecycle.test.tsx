@@ -107,6 +107,14 @@ describe("the token lifecycle in the panel", () => {
     await vi.waitFor(() => expect(vi.mocked(purgeMyToken)).toHaveBeenCalledWith("p-dead"));
   });
 
+  it("enables a token suspended at the account floor", async () => {
+    vi.mocked(listMyTokens).mockResolvedValueOnce([{ ...live, disabled_by_floor: true }]);
+    renderPanel();
+    fireEvent.click(within(await rowOf("cli")).getByRole("button", { name: "Enable cli" }));
+    await vi.waitFor(() => expect(vi.mocked(enableMyToken)).toHaveBeenCalledWith("p-live"));
+    expect(vi.mocked(disableMyToken)).not.toHaveBeenCalled();
+  });
+
   it("disables a live token and enables a disabled one", async () => {
     renderPanel();
     fireEvent.click(within(await rowOf("cli")).getByRole("button", { name: "Disable cli" }));

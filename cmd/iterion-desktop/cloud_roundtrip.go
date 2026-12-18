@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/iterion-cloud/iterion/internal/mfaclient"
 	iserver "github.com/iterion-cloud/iterion/pkg/server"
 )
 
@@ -70,6 +71,10 @@ func (t *cloudRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 	if isCloudLogout(req) {
 		return t.logout(req)
 	}
+	// Stamp before sending. Both retry paths below clone this exact id and
+	// body, including a key supplied by a newer pane.
+	req = req.Clone(req.Context())
+	mfaclient.Stamp(req)
 	// Buffer the body so the request can be replayed after a refresh.
 	var body []byte
 	if req.Body != nil {

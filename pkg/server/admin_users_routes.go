@@ -282,8 +282,12 @@ func (s *Server) buildAdminUserDetail(ctx context.Context, u identity.User) (adm
 		})
 	}
 
+	view, err := s.profileView(ctx, u)
+	if err != nil {
+		return adminUserDetailView{}, err
+	}
 	return adminUserDetailView{
-		User:        s.toUserView(u),
+		User:        view,
 		HasPassword: u.PasswordHash != "",
 		Orgs:        orgs,
 		Teams:       teams,

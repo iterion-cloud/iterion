@@ -2,6 +2,7 @@ package nats
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"testing"
@@ -54,6 +55,15 @@ func TestFleetRegistryOnARealBroker(t *testing.T) {
 		nc.Close()
 	})
 
+	cfg := Config{URL: uri, Pool: pool, KVBucket: kvBucket}
+	if reader, err := OpenFleetReader(ctx, cfg); err == nil {
+		reader.Close()
+		t.Fatal("a fleet reader provisioned a missing bucket")
+	}
+	if _, err := js.KeyValue(ctx, kvBucket+"-presence"); !errors.Is(err, jetstream.ErrBucketNotFound) {
+		t.Fatalf("the missing registry should still be absent, got %v", err)
+	}
+
 	const ttl = 2 * time.Second
 	conn, err := Connect(ctx, Config{URL: uri, Pool: pool, KVBucket: kvBucket, RunnerEpoch: 7, PresenceTTL: ttl, Logger: iterlog.Nop()})
 	if err != nil {
@@ -75,6 +85,15 @@ func TestFleetRegistryOnARealBroker(t *testing.T) {
 		}
 	}
 
+	reader, err := OpenFleetReader(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	got, err := reader.FleetMembers(ctx)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("read-only fleet size %d, want two (%v)", len(got), err)
+	}
 	members := fleetOf(t, conn)
 	if len(members) != 2 {
 		t.Fatalf("fleet = %+v, want the server and the runner", members)

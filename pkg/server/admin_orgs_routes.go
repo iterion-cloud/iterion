@@ -357,9 +357,12 @@ func (s *Server) handleAdminCreateOrg(w http.ResponseWriter, r *http.Request) {
 		}
 		ownerID = u.ID
 	}
-	o, err := s.authSvc.CreateOrgFor(r.Context(), ownerID, req.Name, req.Slug)
-	if err != nil {
-		httpError(w, mapAuthErrorStatus(err), "%s", err.Error())
+	var o identity.Org
+	if !s.memberWrite(w, r, auth.GrantChange{Kind: "create_org", PlatformOnly: true, BindingFields: []string{ownerID, req.Name, req.Slug}}, func(tx context.Context) error {
+		var err error
+		o, err = s.authSvc.CreateOrgFor(tx, ownerID, req.Name, req.Slug)
+		return err
+	}) {
 		return
 	}
 	s.auditPlatform(r, o.ID, "org.created", "org", o.ID, map[string]any{"name": o.Name, "owner": ownerID})
@@ -386,9 +389,12 @@ func (s *Server) handleAdminDeleteOrg(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusConflict, "cannot delete your active organization — switch to another org first")
 		return
 	}
-	o, err := s.authSvc.MarkOrgForDeletion(r.Context(), orgID, orgDeletionGrace)
-	if err != nil {
-		httpError(w, mapAuthErrorStatus(err), "%s", err.Error())
+	var o identity.Org
+	if !s.memberWrite(w, r, auth.GrantChange{Kind: "delete_org", PlatformOnly: true, BindingFields: []string{orgID}}, func(tx context.Context) error {
+		var err error
+		o, err = s.authSvc.MarkOrgForDeletion(tx, orgID, orgDeletionGrace)
+		return err
+	}) {
 		return
 	}
 	s.auditPlatform(r, orgID, "org.deletion_scheduled", "org", orgID, map[string]any{
@@ -405,9 +411,12 @@ func (s *Server) handleAdminRestoreOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	orgID := r.PathValue("id")
-	o, err := s.authSvc.RestoreOrg(r.Context(), orgID)
-	if err != nil {
-		httpError(w, mapAuthErrorStatus(err), "%s", err.Error())
+	var o identity.Org
+	if !s.memberWrite(w, r, auth.GrantChange{Kind: "restore_org", PlatformOnly: true, BindingFields: []string{orgID}}, func(tx context.Context) error {
+		var err error
+		o, err = s.authSvc.RestoreOrg(tx, orgID)
+		return err
+	}) {
 		return
 	}
 	s.auditPlatform(r, orgID, "org.deletion_canceled", "org", orgID, map[string]any{"name": o.Name})
@@ -458,28 +467,30 @@ func (s *Server) handleAdminUpdateOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	o.UpdatedAt = time.Now().UTC()
-	if err := store.UpdateOrg(r.Context(), o); err != nil {
-		httpError(w, mapAuthErrorStatus(err), "%s", err.Error())
-		return
-	}
-	// Propagate a memory-quota change to the counter the CAS actually
-	// enforces. The memory store is keyed per-team-tenant, so the org's
-	// ceiling is pushed onto each of its teams. No-op for the FS store.
-	if req.MemoryQuotaBytes != nil {
-		if setter, ok := s.memoryStore().(tenantMemoryQuotaSetter); ok {
-			quota := effectiveOrgMemoryQuota(o)
-			teams, err := store.ListTeamsByOrg(r.Context(), o.ID)
-			if err != nil {
-				s.httpErrorFor(w, r, http.StatusInternalServerError, "admin: list teams to propagate memory quota for org %s: %v", o.ID, err)
-				return
-			}
-			for _, t := range teams {
-				if err := setter.SetTenantQuota(r.Context(), t.ID, quota); err != nil {
-					s.httpErrorFor(w, r, http.StatusInternalServerError, "admin: propagate memory quota for org %s team %s: %v", o.ID, t.ID, err)
-					return
-				}
+	if !s.memberWrite(w, r, auth.GrantChange{Kind: "update_org", PlatformOnly: true, OrgID: o.ID, BindingFields: []string{rosterInput(req)}}, func(tx context.Context) error {
+		if err := store.UpdateOrg(tx, o); err != nil {
+			return err
+		}
+		if req.MemoryQuotaBytes == nil {
+			return nil
+		}
+		setter, ok := s.memoryStore().(tenantMemoryQuotaSetter)
+		if !ok {
+			return nil
+		}
+		quota := effectiveOrgMemoryQuota(o)
+		teams, err := store.ListTeamsByOrg(tx, o.ID)
+		if err != nil {
+			return fmt.Errorf("admin: list teams to propagate memory quota for org %s: %w", o.ID, err)
+		}
+		for _, t := range teams {
+			if err := setter.SetTenantQuota(tx, t.ID, quota); err != nil {
+				return fmt.Errorf("admin: propagate memory quota for org %s team %s: %w", o.ID, t.ID, err)
 			}
 		}
+		return nil
+	}) {
+		return
 	}
 	s.auditPlatform(r, o.ID, "org.updated", "org", o.ID, map[string]any{
 		"monthly_run_quota": o.MonthlyRunQuota, "memory_quota_bytes": o.MemoryQuotaBytes,
@@ -523,8 +534,9 @@ func (s *Server) handleAdminSetOrgStatus(w http.ResponseWriter, r *http.Request)
 		o.SuspendReason = ""
 	}
 	o.UpdatedAt = time.Now().UTC()
-	if err := store.UpdateOrg(r.Context(), o); err != nil {
-		httpError(w, mapAuthErrorStatus(err), "%s", err.Error())
+	if !s.memberWrite(w, r, auth.GrantChange{Kind: "set_org_status", PlatformOnly: true, OrgID: o.ID, BindingFields: []string{rosterInput(req)}}, func(tx context.Context) error {
+		return store.UpdateOrg(tx, o)
+	}) {
 		return
 	}
 	if s.logger != nil {

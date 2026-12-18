@@ -95,8 +95,18 @@ func TestMemoryRoutes_GlobalWriteGate(t *testing.T) {
 	}
 
 	admin := auth.WithIdentity(context.Background(), auth.Identity{UserID: "admin", IsSuperAdmin: true, Credential: auth.CredentialDevMode})
+	admin, err := auth.WithActID(admin, "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	w = httptest.NewRecorder()
 	s.handleMemoryWriteDoc(w, httptest.NewRequest("PUT", "/api/memory/doc?"+gl+"&path=a.md", strings.NewReader("# A")).WithContext(admin))
+	var receipt struct {
+		ID string `json:"act_id"`
+	}
+	if json.Unmarshal(w.Body.Bytes(), &receipt) != nil || receipt.ID != auth.ActID(admin) {
+		t.Error("missing memory receipt")
+	}
 	if w.Code != http.StatusOK {
 		t.Fatalf("super-admin global write should 200, got %d (%s)", w.Code, w.Body.String())
 	}

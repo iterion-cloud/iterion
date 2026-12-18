@@ -84,6 +84,11 @@ func (s *Server) handleConfirmEmailChange(w http.ResponseWriter, r *http.Request
 		return
 	}
 	res, err := s.authSvc.ConfirmEmailChange(r.Context(), req.Token)
+	if res.Replayed && err == nil {
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, map[string]any{"done": true, "act_id": auth.ActID(r.Context())})
+		return
+	}
 	if err != nil {
 		s.emailChangeError(w, r, err)
 		return

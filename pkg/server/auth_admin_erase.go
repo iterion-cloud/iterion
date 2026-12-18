@@ -104,6 +104,9 @@ func (s *Server) handleAdminEraseUser(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, identity.ErrNotFound):
 		httpError(w, http.StatusNotFound, "%s", err.Error())
 		return
+	case err != nil && !res.Marked && s.authSvc.RecordsEnabled():
+		s.authError(w, r, err)
+		return
 	case err != nil:
 		s.identityFailure(w, r, fmt.Errorf("%w — the erasure is incomplete: repeat it", err))
 		return
@@ -151,7 +154,7 @@ func (s *Server) auditErasure(r *http.Request, id string, out adminEraseUserResp
 // beside the identity and session ones, counting into out — the
 // BeforeAnonymize half of an erasure, run while u still carries its
 // address. Every step is idempotent. In order:
-//   - every personal access token revoked (rows kept, hash only);
+//   - every personal access token revoked and its MFA proofs removed;
 //   - every credential-pool pledge withdrawn, then every LLM subscription
 //     credential the person holds under their own owner key deleted — the
 //     forfait a resumed run of theirs would otherwise still be sealed with,
@@ -175,6 +178,11 @@ func (s *Server) eraseAccountHoldings(ctx context.Context, u identity.User, out 
 	var err error
 	if out.PersonalAccessTokensRevoked, err = s.revokeAccountPATs(ctx, u.ID); err != nil {
 		return fmt.Errorf("revoke its personal access tokens: %w", err)
+	}
+	if s.pats != nil {
+		if err := s.pats.EraseProofs(ctx, u.ID); err != nil {
+			return fmt.Errorf("erase its personal access token proofs: %w", err)
+		}
 	}
 	if s.credPoolPledges != nil {
 		pledges, err := s.credPoolPledges.ListByUser(ctx, u.ID)

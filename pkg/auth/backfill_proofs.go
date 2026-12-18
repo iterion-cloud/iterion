@@ -1,0 +1,176 @@
+package auth
+
+import (
+	"context"
+	"reflect"
+	"time"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
+
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/migrate"
+)
+
+// ProofRecord projects only what is needed to annotate a PAT or session.
+// No bearer or bearer digest crosses this boundary.
+type ProofRecord struct {
+	ID         string                    `bson:"_id"`
+	UserID     string                    `bson:"user_id"`
+	Lineage    string                    `bson:"lineage,omitempty"`
+	CreatedAt  time.Time                 `bson:"created_at"`
+	IssuedAt   time.Time                 `bson:"issued_at"`
+	Assurance  *mfa.Assurance            `bson:"assurance,omitempty"`
+	ProofStamp *identity.ProvenanceStamp `bson:"proof_stamp,omitempty"`
+}
+
+type ProofStore interface {
+	ProofRecords(context.Context, string) ([]ProofRecord, error)
+	AnnotateProof(context.Context, ProofRecord, mfa.Assurance, *identity.ProvenanceStamp) error
+}
+
+func (r ProofRecord) binding(kind string) []string {
+	id := r.ID
+	if kind == "session" && r.Lineage != "" {
+		id = r.Lineage
+	}
+	return []string{kind, r.UserID, id}
+}
+
+func (r ProofRecord) valid(kind string) bool {
+	return r.Assurance != nil && r.Assurance.Version == mfa.AssuranceVersion && r.ProofStamp.Matches(r.binding(kind)...)
+}
+
+type proofChange struct {
+	store     ProofStore
+	row       ProofRecord
+	assurance mfa.Assurance
+	stamp     *identity.ProvenanceStamp
+}
+
+// A legacy successor inherits the lineage even if an old binary wrote
+// it after the claim. A new unannotated lineage or PAT in the skew
+// window is restricted or refused, never assigned a stand-in.
+func planProofs(store ProofStore, kind string, rows []ProofRecord, standIn mfa.Anchors, claim, now time.Time) []proofChange {
+	byLineage := map[string]mfa.Assurance{}
+	if kind == "session" {
+		for _, r := range rows {
+			if !r.valid(kind) {
+				continue
+			}
+			root := r.binding(kind)[2]
+			if old, ok := byLineage[root]; ok && !reflect.DeepEqual(old, *r.Assurance) {
+				byLineage[root] = mfa.MissingAssurance()
+			} else {
+				byLineage[root] = r.Assurance.Clone()
+			}
+		}
+	}
+	var out []proofChange
+	for _, r := range rows {
+		if r.valid(kind) {
+			continue
+		}
+		key := r.binding(kind)
+		a, ok := byLineage[key[2]]
+		if !ok {
+			at := r.CreatedAt
+			if kind == "session" {
+				at = r.IssuedAt
+			}
+			a = mfa.LegacyAssurance(standIn)
+			if !claim.IsZero() && (at.IsZero() || !at.Before(claim.Add(-migrate.ClockSkew))) {
+				a = mfa.MissingAssurance()
+			}
+		}
+		out = append(out, proofChange{store, r, a, identity.StampProvenance(now, key...)})
+	}
+	return out
+}
+
+func sessionProof(s Session) ProofRecord {
+	s = s.snapshot()
+	return ProofRecord{ID: s.ID, UserID: s.UserID, Lineage: s.LineageID, IssuedAt: s.IssuedAt, Assurance: s.Assurance, ProofStamp: s.ProofStamp}
+}
+
+func (m *MemorySessionStore) ProofRecords(ctx context.Context, id string) ([]ProofRecord, error) {
+	v, unlock, err := m.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	var out []ProofRecord
+	for key := range v.byUserID[id] {
+		out = append(out, sessionProof(v.byID[key]))
+	}
+	return out, nil
+}
+
+func (m *MemorySessionStore) AnnotateProof(ctx context.Context, before ProofRecord, a mfa.Assurance, s *identity.ProvenanceStamp) error {
+	v, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	row, ok := v.byID[before.ID]
+	if !ok || !reflect.DeepEqual(sessionProof(row), before) {
+		return identity.ErrProvenanceChanged
+	}
+	row.Assurance = &a
+	row.ProofStamp = s
+	v.byID[row.ID] = row.snapshot()
+	return nil
+}
+
+func (m *MongoSessionStore) ProofRecords(ctx context.Context, id string) ([]ProofRecord, error) {
+	return mongoProofs{m.coll, true}.ProofRecords(ctx, id)
+}
+
+func (m *MongoSessionStore) AnnotateProof(ctx context.Context, before ProofRecord, a mfa.Assurance, s *identity.ProvenanceStamp) error {
+	return mongoProofs{m.coll, true}.AnnotateProof(ctx, before, a, s)
+}
+
+func primaryOptions() *options.CollectionOptionsBuilder {
+	return options.Collection().SetReadPreference(readpref.Primary())
+}
+
+type mongoProofs struct {
+	collection *mongo.Collection
+	session    bool
+}
+
+func (m mongoProofs) ProofRecords(ctx context.Context, id string) ([]ProofRecord, error) {
+	projection := bson.M{"user_id": 1, "lineage": 1, "issued_at": 1, "created_at": 1, "assurance": 1, "proof_stamp": 1}
+	cur, err := m.collection.Find(ctx, bson.M{"user_id": id}, options.Find().SetProjection(projection))
+	if err != nil {
+		return nil, err
+	}
+	defer cur.Close(ctx)
+	var out []ProofRecord
+	if err = cur.All(ctx, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (m mongoProofs) AnnotateProof(ctx context.Context, r ProofRecord, a mfa.Assurance, s *identity.ProvenanceStamp) error {
+	filter := bson.M{"_id": r.ID, "user_id": r.UserID, "assurance": r.Assurance, "proof_stamp": r.ProofStamp}
+	if m.session {
+		if r.Lineage == "" {
+			filter["lineage"] = bson.M{"$in": bson.A{nil, ""}}
+		} else {
+			filter["lineage"] = r.Lineage
+		}
+	}
+	res, err := m.collection.UpdateOne(ctx, filter, bson.M{"$set": bson.M{"assurance": a, "proof_stamp": s}})
+	if err != nil {
+		return err
+	}
+	if res.MatchedCount != 1 {
+		return identity.ErrProvenanceChanged
+	}
+	return nil
+}

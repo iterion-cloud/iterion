@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
@@ -35,7 +36,21 @@ func (s *Server) handleAdminPurgeBotSourceHistory(w http.ResponseWriter, r *http
 		s.httpErrorFor(w, r, http.StatusNotFound, "stored bot %s/%s: %v", tenantID, slug, err)
 		return
 	}
-	purged, err := s.botSources.PurgeHistory(ctx, tenantID, bs.ID)
+	var purged int64
+	if s.authSvc.RecordsEnabled() {
+		if !s.platformWrite(w, r.WithContext(ctx), "platform-history-purge", []string{tenantID, slug, bs.ID}, func(tx context.Context) error {
+			var e error
+			purged, e = s.botSources.PurgeHistory(tx, tenantID, bs.ID)
+			if errors.Is(e, botsource.ErrNotFound) {
+				return nil
+			}
+			return e
+		}) {
+			return
+		}
+	} else {
+		purged, err = s.botSources.PurgeHistory(ctx, tenantID, bs.ID)
+	}
 	if errors.Is(err, botsource.ErrNotFound) {
 		// An empty history is a normal answer — a second purge, a
 		// pre-history row, or snapshots the TTL already swept (#1517).

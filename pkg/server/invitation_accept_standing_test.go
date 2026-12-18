@@ -10,11 +10,8 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/identity"
 )
 
-// POST /api/auth/invitations/accept is a public path (isPublicPath), so the
-// identity middleware never runs on it: its handler verifies the bearer
-// itself and must ask it what the middleware asks every access token
-// (accessTokenStanding). A token the middleware refuses everywhere else
-// accepts nothing here either, and a token that stands still accepts.
+// Only the invitation lookup is public. Signed-in acceptance takes
+// the same standing gate as an ordinary authenticated route.
 func TestInvitationAcceptRefusesAnAccessTokenThatNoLongerStands(t *testing.T) {
 	type ending struct {
 		name   string

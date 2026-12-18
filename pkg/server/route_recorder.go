@@ -5,7 +5,13 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 )
+
+// platformHandler marks an actual requireSuperAdmin registration. The path
+// cannot decide this: plugin administration and delivery retry live elsewhere.
+type platformHandler struct{ http.Handler }
 
 // recordingMux is the ONE routing table of the server, and the choke point
 // every registration crosses: the *http.ServeMux that serves requests is
@@ -35,9 +41,10 @@ type recordingMux struct {
 	// same whether its routes are published or raw.
 	ServeMux *rawRegistrar
 
-	mu     sync.Mutex
-	routes []RouteInfo
-	raw    []RouteInfo
+	mu       sync.RWMutex
+	policies map[string]requestPolicy
+	routes   []RouteInfo
+	raw      []RouteInfo
 }
 
 // rawRegistrar mounts a pattern on the recording mux's router and records
@@ -55,19 +62,19 @@ type RouteInfo struct {
 }
 
 func newRecordingMux() *recordingMux {
-	m := &recordingMux{recordedRouter: http.NewServeMux()}
+	m := &recordingMux{recordedRouter: http.NewServeMux(), policies: make(map[string]requestPolicy)}
 	m.ServeMux = &rawRegistrar{m: m}
 	return m
 }
 
 func (m *recordingMux) Handle(pattern string, h http.Handler) {
 	m.recordedRouter.Handle(pattern, h)
-	m.record(&m.routes, pattern)
+	m.record(&m.routes, pattern, h)
 }
 
 func (m *recordingMux) HandleFunc(pattern string, h func(http.ResponseWriter, *http.Request)) {
 	m.recordedRouter.HandleFunc(pattern, h)
-	m.record(&m.routes, pattern)
+	m.record(&m.routes, pattern, nil)
 }
 
 // ServeHTTP routes the request through the one router both tables mount on.
@@ -84,21 +91,30 @@ func (m *recordingMux) Handler(r *http.Request) (http.Handler, string) {
 
 func (r *rawRegistrar) Handle(pattern string, h http.Handler) {
 	r.m.recordedRouter.Handle(pattern, h)
-	r.m.record(&r.m.raw, pattern)
+	r.m.record(&r.m.raw, pattern, h)
 }
 
 func (r *rawRegistrar) HandleFunc(pattern string, h func(http.ResponseWriter, *http.Request)) {
 	r.m.recordedRouter.HandleFunc(pattern, h)
-	r.m.record(&r.m.raw, pattern)
+	r.m.record(&r.m.raw, pattern, nil)
 }
 
 // record splits a "METHOD /path" pattern (method optional) and stores it in
 // table. It runs after the router accepted the pattern, so a table holds
 // only what is mounted.
-func (m *recordingMux) record(table *[]RouteInfo, pattern string) {
+func (m *recordingMux) record(table *[]RouteInfo, pattern string, handler http.Handler) {
 	method, path := splitRoutePattern(pattern)
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	policy := admissionPolicy(method, path)
+	if _, ok := handler.(platformHandler); ok {
+		policy.public = false
+		policy.landing = mfa.ScopePlatform
+		if policy.write {
+			policy.category = mfa.Platform
+		}
+	}
+	m.policies[pattern] = policy
 	*table = append(*table, RouteInfo{Method: method, Pattern: path})
 }
 

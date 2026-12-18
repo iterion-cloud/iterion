@@ -131,6 +131,23 @@ func ExportSpace(ctx context.Context, store MemoryStore, ref SpaceRef, w io.Writ
 // path-clamped WriteDocument, so a malicious "../" entry is rejected by
 // the adapter. Bodies containing literal secret shapes are rejected.
 func ImportSpace(ctx context.Context, store MemoryStore, ref SpaceRef, r io.Reader, strategy ImportStrategy) (ImportSummary, error) {
+	return ImportSpaceWithWriter(ctx, store, ref, r, strategy, func(ctx context.Context, _ int, _ string, in DocumentInput) error {
+		_, err := store.WriteDocument(ctx, ref, in)
+		return err
+	})
+}
+
+// ImportDocument writes one validated entry. Index is zero-based among
+// documents in the input archive, including entries skipped on a retry.
+// Source is the original path, independent of collision-driven renames.
+type ImportDocument func(ctx context.Context, index int, source string, in DocumentInput) error
+
+// ImportSpaceWithWriter shares the streaming decoder and validation with
+// ImportSpace while letting the caller transact each document separately.
+func ImportSpaceWithWriter(ctx context.Context, store MemoryStore, ref SpaceRef, r io.Reader, strategy ImportStrategy, write ImportDocument) (ImportSummary, error) {
+	if write == nil {
+		return ImportSummary{}, errors.New("import: missing document writer")
+	}
 	if strategy == "" {
 		strategy = ImportSkip
 	}
@@ -173,6 +190,7 @@ func ImportSpace(ctx context.Context, store MemoryStore, ref SpaceRef, r io.Read
 			return sum, &ErrSecretInExport{Path: rel, Reason: "import source " + reason}
 		}
 
+		index := sum.Imported + sum.Skipped
 		dst := rel
 		if _, err := store.ReadDocument(ctx, ref, rel); err == nil {
 			switch strategy {
@@ -185,7 +203,7 @@ func ImportSpace(ctx context.Context, store MemoryStore, ref SpaceRef, r io.Read
 				sum.Renamed++
 			}
 		}
-		if _, err := store.WriteDocument(ctx, ref, DocumentInput{Path: dst, Content: body, UpdatedBy: "import"}); err != nil {
+		if err := write(ctx, index, rel, DocumentInput{Path: dst, Content: body, UpdatedBy: "import"}); err != nil {
 			return sum, fmt.Errorf("import write %q: %w", dst, err)
 		}
 		sum.Imported++

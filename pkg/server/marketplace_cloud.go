@@ -23,7 +23,7 @@ func (s *Server) marketplaceViewer(r *http.Request) marketplace.ViewerContext {
 	if id, ok := auth.FromContext(r.Context()); ok && id.UserID != "" {
 		v.Authenticated = true
 		v.UserID = id.UserID
-		v.IsSuperAdmin = id.IsSuperAdmin
+		v.IsSuperAdmin = s.mayExercisePlatform(r.Context(), id)
 		if id.TeamID != "" {
 			v.OrgIDs = []string{id.TeamID}
 		}
@@ -139,6 +139,13 @@ func (s *Server) marketplaceModerateGate(w http.ResponseWriter, r *http.Request,
 	return id, true
 }
 
+func (s *Server) marketplaceTeamAdmin(r *http.Request, id auth.Identity) bool {
+	if s.cfg.DisableAuth {
+		return id.Role.AtLeast(identity.RoleAdmin)
+	}
+	return id.TeamID != "" && s.canManageTeam(r.Context(), id, id.TeamID)
+}
+
 // handleMarketplaceModerationList answers
 // GET /api/v1/marketplace/moderation — the pending queue scoped to the
 // principal (super-admin sees all; an org admin sees only their org's).
@@ -155,12 +162,17 @@ func (s *Server) handleMarketplaceModerationList(w http.ResponseWriter, r *http.
 		s.httpErrorFor(w, r, http.StatusUnauthorized, "authentication required")
 		return
 	}
-	if !id.HasRole(identity.RoleAdmin) {
+	platform, err := s.platformBranch(r.Context(), id)
+	if err != nil {
+		s.authError(w, r, err)
+		return
+	}
+	if !platform && !s.marketplaceTeamAdmin(r, id) {
 		s.httpErrorFor(w, r, http.StatusForbidden, "admin required")
 		return
 	}
 	q := marketplace.ModerationQuery{Statuses: []marketplace.Status{marketplace.StatusPending}}
-	if id.IsSuperAdmin {
+	if platform {
 		q.All = true
 	} else {
 		q.OrgIDs = []string{id.TeamID}

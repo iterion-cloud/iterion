@@ -418,6 +418,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/mfa/inventory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/admin/mfa/inventory
+         * @description Super-admin only. Count enrolled factors and active recovery batches by method, algorithm and class.
+         */
+        get: operations["getAdminMfaInventory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/orgs": {
         parameters: {
             query?: never;
@@ -933,6 +953,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/users/{id}/sessions/revoke-all": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/admin/users/{id}/sessions/revoke-all
+         * @description Super-admin only. Revoke another account's sessions under a fresh platform proof.
+         */
+        post: operations["postAdminUsersByIdSessionsRevokeAll"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/assistant-watches/{watchID}": {
         parameters: {
             query?: never;
@@ -1106,6 +1148,26 @@ export interface paths {
         put?: never;
         /** POST /api/auth/me/team/{team_id} */
         post: operations["postAuthMeTeamByTeamId"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/mfa/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/auth/mfa/verify
+         * @description Answer an offered challenge using its ticket, method and factor_id. For link, omit code and open authorize_url in the same browser. Native clients set desktop=1 and a loopback next URL, open authorize_url in the system browser and redeem the returned ticket at /api/auth/desktop/exchange. A further challenge issues no session. A replay of the final recovery code can return a receipt only.
+         */
+        post: operations["postAuthMfaVerify"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1681,6 +1743,108 @@ export interface paths {
         get: operations["getMeMaintenance"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/me/mfa": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/me/mfa
+         * @description List enrolled factors and unusable records without revealing seeds or codes.
+         */
+        get: operations["getMeMfa"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/me/mfa/factors/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * DELETE /api/me/mfa/factors/{id}
+         * @description Remove a factor on a fresh account security proof. Removing the last factor replaces the session.
+         */
+        delete: operations["deleteMeMfaFactorsById"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/me/mfa/recovery": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/me/mfa/recovery
+         * @description Invalidate the previous recovery batch and display the replacement codes once, with transport_warning over classical TLS.
+         */
+        post: operations["postMeMfaRecovery"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/me/mfa/totp/begin": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/me/mfa/totp/begin
+         * @description Begin TOTP enrollment with a fresh session proof. Display the URI once. Keep the id and ticket for confirmation before expiry. A classical TLS key exchange adds transport_warning.
+         */
+        post: operations["postMeMfaTotpBegin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/me/mfa/totp/finish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/me/mfa/totp/finish
+         * @description Confirm the enrollment by id, ticket and code. First enrollment replaces the session and issues recovery codes once, with transport_warning over classical TLS. A replay returns a receipt only.
+         */
+        post: operations["postMeMfaTotpFinish"];
         delete?: never;
         options?: never;
         head?: never;
@@ -7784,6 +7948,10 @@ export interface components {
             rate?: string;
             status?: string;
         };
+        ActReceipt: {
+            act_id: string;
+            done: boolean;
+        };
         AdmissionDecision: {
             /** Format: date-time */
             checked_at: string;
@@ -7823,16 +7991,19 @@ export interface components {
             active_team_id?: string;
             expires_at?: string;
             orgs: components["schemas"]["OrgTreeView"][];
+            restricted?: boolean;
             session_lineage?: string;
             user: components["schemas"]["UserView"];
         };
         AuthSessionResponse: {
             access_token?: string;
+            act_id?: string;
             active_org_id?: string;
             active_org_role?: string;
             active_role?: string;
             active_team_id?: string;
             expires_at?: string;
+            restricted?: boolean;
             user: components["schemas"]["UserView"];
         };
         AuthoringEditableFile: {
@@ -8212,6 +8383,10 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        Choice: {
+            id: string;
+            kind: string;
+        };
         CodemodeBoundsRequest: {
             concurrent_tool_calls?: number;
             cpu?: string;
@@ -8538,6 +8713,7 @@ export interface components {
         };
         FleetMember: {
             build: string;
+            capabilities: string[];
             draining: boolean;
             epoch: number;
             instance: string;
@@ -9135,6 +9311,13 @@ export interface components {
             status?: string;
             to: string;
         };
+        Prompt: {
+            /** Format: date-time */
+            expires_at: string;
+            factors: components["schemas"]["Choice"][];
+            methods: string[];
+            ticket: string;
+        };
         ProviderStatus: {
             available: boolean;
             name: string;
@@ -9674,6 +9857,7 @@ export interface components {
             created_at: string;
             /** Format: date-time */
             disabled_at?: string;
+            disabled_by_floor?: boolean;
             /** Format: date-time */
             expires_at?: string;
             fingerprint?: string;
@@ -9764,6 +9948,7 @@ export interface components {
             is_super_admin: boolean;
             last_login_at?: string;
             name?: string;
+            recovery_pending?: boolean;
             status: string;
             updated_at?: string;
         };
@@ -9937,6 +10122,18 @@ export interface components {
             name?: string;
             status?: string;
         };
+        adminUpdatedUserView: {
+            act_id?: string;
+            created_at?: string;
+            email: string;
+            id: string;
+            is_super_admin: boolean;
+            last_login_at?: string;
+            name?: string;
+            recovery_pending?: boolean;
+            status: string;
+            updated_at?: string;
+        };
         adminUserDetailView: {
             has_password: boolean;
             orgs: components["schemas"]["adminUserOrgView"][];
@@ -10002,6 +10199,15 @@ export interface components {
             strategy: components["schemas"]["Strategy"];
             /** Format: date-time */
             updated_at?: string;
+        };
+        beginFactorResponse: {
+            codes?: string[];
+            /** Format: date-time */
+            expires_at: string;
+            id?: string;
+            ticket?: string;
+            transport_warning?: string;
+            uri?: string;
         };
         boardBindingReq: {
             connection_id: string;
@@ -10168,6 +10374,11 @@ export interface components {
             bots: components["schemas"]["botEntryView"][];
             discovery_errors?: components["schemas"]["DiscoveryError"][];
         };
+        challengeResponse: {
+            challenge?: components["schemas"]["Prompt"];
+            error: string;
+            error_code?: string;
+        };
         changeMyPasswordReq: {
             current_password: string;
             new_password: string;
@@ -10285,6 +10496,39 @@ export interface components {
         };
         emailChangedResponse: {
             email: string;
+        };
+        enrollFactorRequest: {
+            code: string;
+            id: string;
+            ticket: string;
+        };
+        factorInventoryResponse: {
+            factors: components["schemas"]["factorInventoryRow"][];
+        };
+        factorInventoryRow: {
+            algorithm: string;
+            class: string;
+            count: number;
+            method: string;
+        };
+        factorListResponse: {
+            factors: components["schemas"]["factorView"][];
+        };
+        factorResponse: {
+            access_token?: string;
+            act_id: string;
+            codes?: string[];
+            done: boolean;
+            legacy?: boolean;
+            replayed: boolean;
+            restricted?: boolean;
+            transport_warning?: string;
+        };
+        factorView: {
+            algorithm: string;
+            id: string;
+            method: string;
+            unusable?: boolean;
         };
         forgeAvatarReq: {
             force?: boolean;
@@ -10411,6 +10655,9 @@ export interface components {
             slug: string;
             title: string;
         };
+        linkAuthorization: {
+            authorize_url: string;
+        };
         loginReq: {
             email: string;
             password: string;
@@ -10501,7 +10748,14 @@ export interface components {
             password: string;
             token: string;
         };
+        patCreatedView: {
+            act_id?: string;
+            org_id?: string;
+            pat: components["schemas"]["Token"];
+            token: string;
+        };
         patRegeneratedView: {
+            act_id?: string;
             invitations_error?: string;
             invitations_revoked: components["schemas"]["revokedInvitationView"][];
             invitations_revoked_elsewhere?: number;
@@ -10515,6 +10769,26 @@ export interface components {
             invitations_error?: string;
             invitations_revoked: components["schemas"]["revokedInvitationView"][];
             invitations_revoked_elsewhere?: number;
+        };
+        patStateView: {
+            act_id?: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            disabled_at?: string;
+            disabled_by_floor?: boolean;
+            /** Format: date-time */
+            expires_at?: string;
+            fingerprint?: string;
+            id: string;
+            /** Format: date-time */
+            last_used_at?: string;
+            name: string;
+            /** Format: date-time */
+            revoked_at?: string;
+            team_id?: string;
+            token_last4: string;
+            user_id: string;
         };
         pipelineBoardReadyRequest: {
             ready: boolean;
@@ -10938,10 +11212,18 @@ export interface components {
             source: string;
         };
         usageReadingsClearedView: {
+            act_id?: string;
             deleted: number;
             fingerprint: string;
         };
+        verifyFactorRequest: {
+            code: string;
+            factor_id: string;
+            method: string;
+            ticket: string;
+        };
         webhookAcceptedResponse: {
+            act_id?: string;
             delivery_id: string;
             status: string;
         };
@@ -12072,6 +12354,40 @@ export interface operations {
                     "application/json": {
                         [key: string]: string;
                     };
+                };
+            };
+            /** @description The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getAdminMfaInventory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["factorInventoryResponse"];
                 };
             };
             /** @description The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone. */
@@ -13394,7 +13710,10 @@ export interface operations {
     patchAdminUsersById: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one. */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 id: string;
             };
@@ -13412,7 +13731,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["UserView"];
+                    "application/json": components["schemas"]["adminUpdatedUserView"] | components["schemas"]["ActReceipt"];
                 };
             };
             /** @description The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone. */
@@ -13424,6 +13743,20 @@ export interface operations {
             };
             /** @description The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description idempotency_key_mismatch */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description credential_not_durable or password_hashing_busy. Retry with the same id and body. */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13522,6 +13855,66 @@ export interface operations {
             };
         };
     };
+    postAdminUsersByIdSessionsRevokeAll: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one. */
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActReceipt"];
+                };
+            };
+            /** @description The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description credential_change_busy */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description idempotency_key_mismatch */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description credential_not_durable or password_hashing_busy. Retry with the same id and body. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     deleteAssistantWatchesByWatchID: {
         parameters: {
             query?: never;
@@ -13562,6 +13955,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AuthSessionResponse"];
+                };
+            };
+            /** @description mfa_required with a challenge, or access refused */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["challengeResponse"];
                 };
             };
         };
@@ -13667,6 +14069,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AuthSessionResponse"];
+                };
+            };
+            /** @description mfa_required with a challenge, or access refused */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["challengeResponse"];
                 };
             };
         };
@@ -13781,6 +14192,77 @@ export interface operations {
             };
         };
     };
+    postAuthMfaVerify: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one. */
+                "Idempotency-Key"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["verifyFactorRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthSessionResponse"] | components["schemas"]["ActReceipt"] | components["schemas"]["linkAuthorization"];
+                };
+            };
+            /** @description Authentication required or mfa_invalid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description mfa_required with a challenge, or access refused */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["challengeResponse"];
+                };
+            };
+            /** @description mfa_ambiguous_code or credential_change_busy */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description idempotency_key_mismatch */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Throttled like a sign-in */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description credential_not_durable or password_hashing_busy. Retry with the same id and body. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     getAuthOidcGithubCallbackOrgs: {
         parameters: {
             query?: never;
@@ -13842,7 +14324,10 @@ export interface operations {
     postAuthPasswordChange: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one. */
+                "Idempotency-Key"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -13858,15 +14343,41 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["AuthSessionResponse"];
+                    "application/json": components["schemas"]["AuthSessionResponse"] | components["schemas"]["ActReceipt"];
                 };
+            };
+            /** @description mfa_required with a challenge, or access refused */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["challengeResponse"];
+                };
+            };
+            /** @description idempotency_key_mismatch */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description credential_not_durable or password_hashing_busy. Retry with the same id and body. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
     postAuthPasswordResetConfirm: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one. */
+                "Idempotency-Key"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -13882,8 +14393,31 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["AuthSessionResponse"];
+                    "application/json": components["schemas"]["AuthSessionResponse"] | components["schemas"]["ActReceipt"];
                 };
+            };
+            /** @description mfa_required with a challenge, or access refused */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["challengeResponse"];
+                };
+            };
+            /** @description idempotency_key_mismatch */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description credential_not_durable or password_hashing_busy. Retry with the same id and body. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -14605,6 +15139,275 @@ export interface operations {
             };
         };
     };
+    getMeMfa: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["factorListResponse"];
+                };
+            };
+        };
+    };
+    deleteMeMfaFactorsById: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one. */
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["factorResponse"];
+                };
+            };
+            /** @description Authentication required or mfa_invalid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description mfa_not_armed, step_up_required or restricted_session */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description mfa_ambiguous_code or credential_change_busy */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description idempotency_key_mismatch */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Throttled like a sign-in */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description credential_not_durable or password_hashing_busy. Retry with the same id and body. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    postMeMfaRecovery: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one. */
+                "Idempotency-Key"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["factorResponse"];
+                };
+            };
+            /** @description Authentication required or mfa_invalid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description mfa_not_armed, step_up_required or restricted_session */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description mfa_ambiguous_code or credential_change_busy */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description idempotency_key_mismatch */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Throttled like a sign-in */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description credential_not_durable or password_hashing_busy. Retry with the same id and body. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    postMeMfaTotpBegin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["beginFactorResponse"];
+                };
+            };
+            /** @description Authentication required or mfa_invalid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description mfa_not_armed, step_up_required or restricted_session */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description mfa_ambiguous_code or credential_change_busy */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Throttled like a sign-in */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    postMeMfaTotpFinish: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one. */
+                "Idempotency-Key"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["enrollFactorRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["factorResponse"];
+                };
+            };
+            /** @description Authentication required or mfa_invalid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description mfa_not_armed, step_up_required or restricted_session */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description mfa_ambiguous_code or credential_change_busy */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description idempotency_key_mismatch */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Throttled like a sign-in */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description credential_not_durable or password_hashing_busy. Retry with the same id and body. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     getMeOauthConnections: {
         parameters: {
             query?: never;
@@ -14748,7 +15551,10 @@ export interface operations {
     postMePassword: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one. */
+                "Idempotency-Key"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -14764,7 +15570,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["AuthSessionResponse"];
+                    "application/json": components["schemas"]["AuthSessionResponse"] | components["schemas"]["ActReceipt"];
                 };
             };
             /** @description The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone. */
@@ -14788,8 +15594,22 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description idempotency_key_mismatch */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description The proof is throttled like the sign-in it stands for; Retry-After names the wait. */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description credential_not_durable or password_hashing_busy. Retry with the same id and body. */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15180,7 +16000,10 @@ export interface operations {
     postMeTokens: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one. */
+                "Idempotency-Key"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -15190,16 +16013,22 @@ export interface operations {
             };
         };
         responses: {
-            /** @description OK */
+            /** @description Already committed */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        pat: components["schemas"]["Token"];
-                        token: string;
-                    };
+                    "application/json": components["schemas"]["ActReceipt"];
+                };
+            };
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["patCreatedView"];
                 };
             };
             /** @description The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone. */
@@ -15211,6 +16040,20 @@ export interface operations {
             };
             /** @description The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description idempotency_key_mismatch */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description credential_not_durable or password_hashing_busy. Retry with the same id and body. */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15264,7 +16107,10 @@ export interface operations {
     postMeTokensByTokenIdDisable: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one. */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 token_id: string;
             };
@@ -15278,7 +16124,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Token"];
+                    "application/json": components["schemas"]["patStateView"];
                 };
             };
             /** @description The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone. */
@@ -15309,12 +16155,29 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description idempotency_key_mismatch */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description credential_not_durable or password_hashing_busy. Retry with the same id and body. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     postMeTokensByTokenIdEnable: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one. */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 token_id: string;
             };
@@ -15328,7 +16191,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Token"];
+                    "application/json": components["schemas"]["patStateView"] | components["schemas"]["ActReceipt"];
                 };
             };
             /** @description The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone. */
@@ -15354,6 +16217,20 @@ export interface operations {
             };
             /** @description The token is revoked (pat_revoked): a revocation is final */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description idempotency_key_mismatch */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description credential_not_durable or password_hashing_busy. Retry with the same id and body. */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15414,7 +16291,10 @@ export interface operations {
     postMeTokensByTokenIdRegenerate: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one. */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 token_id: string;
             };
@@ -15422,6 +16302,15 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description Already committed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActReceipt"];
+                };
+            };
             /** @description Created */
             201: {
                 headers: {
@@ -15452,8 +16341,22 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description The token is revoked (pat_revoked — also when another call retired it during this regenerate: the replacement is then revoked and nothing is handed over) or expired (pat_expired), pins no team while the caller is not a super-admin (pat_unpinned), or is pinned to a team its owner holds no membership in (pat_pin_unreachable) */
+            /** @description The token is revoked (pat_revoked — also when another call retired it during this regenerate: the replacement is then revoked and nothing is handed over), expired (pat_expired), suspended by the account (pat_disabled, enable it first), pins no team while the caller is not a super-admin (pat_unpinned), or is pinned to a team its owner holds no membership in (pat_pin_unreachable) */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description idempotency_key_mismatch */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description credential_not_durable or password_hashing_busy. Retry with the same id and body. */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -8,6 +8,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
 
 	"github.com/iterion-cloud/iterion/pkg/internal/mongoutil"
 	"github.com/iterion-cloud/iterion/pkg/internal/storekit"
@@ -19,12 +20,12 @@ const colTokens = "personal_access_tokens"
 type MongoStore struct{ kit *storekit.Mongo[Token] }
 
 func NewMongoStore(db *mongo.Database) *MongoStore {
-	return &MongoStore{kit: storekit.NewMongo[Token](db.Collection(colTokens), ErrNotFound, "pat")}
+	return &MongoStore{kit: storekit.NewMongo[Token](db.Collection(colTokens, options.Collection().SetReadPreference(readpref.Primary())), ErrNotFound, "pat")}
 }
 
 // EnsureSchema creates the PAT indexes idempotently.
 func EnsureSchema(ctx context.Context, db *mongo.Database) error {
-	col := db.Collection(colTokens)
+	col := db.Collection(colTokens, options.Collection().SetReadPreference(readpref.Primary()))
 	if _, err := col.Indexes().CreateMany(ctx, []mongo.IndexModel{
 		{Keys: bson.D{{Key: "token_hash", Value: 1}}, Options: options.Index().SetUnique(true).SetName("token_hash_unique")},
 		{Keys: bson.D{{Key: "user_id", Value: 1}, {Key: "created_at", Value: -1}}, Options: options.Index().SetName("user_recent")},

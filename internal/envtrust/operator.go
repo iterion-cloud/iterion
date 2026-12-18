@@ -86,6 +86,9 @@ var operatorInfraPrefixes = []string{
 	// server's repair of a required check, which a bot that lifted it would use
 	// to keep its own PR's check pending.
 	"ITERION_GATE_PAUSE_",
+	// Human credential transactions and the inbound body deadline are operator bounds.
+	"ITERION_REQUEST_BODY_TIMEOUT",
+	"ITERION_CREDENTIAL_ACT_",
 	// The run's git gateway bounds (pkg/gitgateway, pkg/runner): the largest
 	// push it accepts and how long it waits on the forge's answer — a bound
 	// on what a run's push may cost the runner, which a bot that lifted it

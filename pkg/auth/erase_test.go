@@ -422,17 +422,19 @@ func TestEraseUser_TheLastOwnerRefusalHoldsWhenTheOtherOwnerGoesMeanwhile(t *tes
 	}
 }
 
-// cancelingStore is raceStore whose writes answer the context's error, the
-// way the Mongo store does once a request is canceled.
+// The client disconnects after the recount has confirmed the last owner
+// was removed, just before the service must restore that membership.
 type cancelingStore struct {
 	*raceStore
+	cancel context.CancelFunc
 }
 
-func (c *cancelingStore) UpsertOrgMembership(ctx context.Context, m identity.OrgMembership) error {
-	if err := ctx.Err(); err != nil {
-		return err
+func (c *cancelingStore) ListOrgMembershipsByOrg(ctx context.Context, id string) ([]identity.OrgMembership, error) {
+	rows, err := c.raceStore.ListOrgMembershipsByOrg(ctx, id)
+	if err == nil && id == c.orgID && len(rows) == 0 {
+		c.cancel()
 	}
-	return c.raceStore.UpsertOrgMembership(ctx, m)
+	return rows, err
 }
 
 // TestEraseUser_ACanceledRequestStillPutsTheOwnershipBack: the request goes
@@ -443,10 +445,10 @@ func (c *cancelingStore) UpsertOrgMembership(ctx context.Context, m identity.Org
 func TestEraseUser_ACanceledRequestStillPutsTheOwnershipBack(t *testing.T) {
 	mem := identity.NewMemoryStore()
 	race := &raceStore{MemoryStore: mem, orgID: "duo"}
-	st := &cancelingStore{raceStore: race}
-	svc := newTestServiceOn(t, st, NewMemorySessionStore())
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	st := &cancelingStore{raceStore: race, cancel: cancel}
+	svc := newTestServiceOn(t, st, NewMemorySessionStore())
 	gina, err := svc.Register(ctx, "gina@example.org", "correcthorse", "Gina", "", "ua", "ip")
 	if err != nil {
 		t.Fatalf("Register: %v", err)
@@ -465,12 +467,14 @@ func TestEraseUser_ACanceledRequestStillPutsTheOwnershipBack(t *testing.T) {
 		if err := mem.DeleteOrgMembership(context.Background(), "hugo", "duo"); err != nil {
 			t.Errorf("the racing release: %v", err)
 		}
-		cancel() // the client goes away mid-erasure
 	}
 
 	_, err = svc.EraseUser(ctx, gina.User.ID, EraseOptions{PersonalOrgGrace: time.Hour})
 	if !errors.Is(err, ErrLastOrgOwner) {
 		t.Fatalf("EraseUser = %v, want ErrLastOrgOwner", err)
+	}
+	if ctx.Err() == nil {
+		t.Fatal("the request did not end after the final recount")
 	}
 	om, err := mem.GetOrgMembership(context.Background(), gina.User.ID, "duo")
 	if err != nil || om.Role != identity.OrgRoleOwner {

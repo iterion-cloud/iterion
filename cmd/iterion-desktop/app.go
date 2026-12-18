@@ -59,6 +59,7 @@ type App struct {
 	// inject the Bearer header + harvest rotated cookies; GetSessionToken
 	// reads it for the WS `?t=` channel. cloudCancel stops the background
 	// refresh loop when switching away / logging out. Both guarded by mu.
+	challenges  cloudChallenges
 	cloudJar    *cloudTokenJar
 	cloudCancel context.CancelFunc
 

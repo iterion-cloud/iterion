@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -11,7 +12,9 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/iterion-cloud/iterion/pkg/auth"
 	"github.com/iterion-cloud/iterion/pkg/errtrack"
+	"github.com/iterion-cloud/iterion/pkg/identity"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
@@ -70,20 +73,22 @@ type FileEvent struct {
 
 // Hub maintains the set of active WebSocket clients and broadcasts messages to them.
 type Hub struct {
-	logger     *iterlog.Logger
-	clients    map[*wsClient]bool
-	broadcast  chan []byte
-	register   chan *wsClient
-	unregister chan *wsClient
-	done       chan struct{}
-	stopOnce   sync.Once // guards done against a double close (panic)
+	checkStanding func(context.Context, auth.Identity) (identity.User, error)
+	logger        *iterlog.Logger
+	clients       map[*wsClient]bool
+	broadcast     chan []byte
+	register      chan *wsClient
+	unregister    chan *wsClient
+	done          chan struct{}
+	stopOnce      sync.Once // guards done against a double close (panic)
 }
 
 // wsClient wraps a single WebSocket connection.
 type wsClient struct {
-	hub  *Hub
-	conn *websocket.Conn
-	send chan []byte
+	opener auth.Identity
+	hub    *Hub
+	conn   *websocket.Conn
+	send   chan []byte
 }
 
 // upgrader for the studio file-event WebSocket. CheckOrigin enforces a
@@ -310,12 +315,17 @@ func (h *Hub) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	default:
 	}
+	opener, _ := auth.FromContext(r.Context())
+	if opener.Credential != "" && opener.Credential != auth.CredentialDevMode && h.checkStanding == nil {
+		httpError(w, http.StatusServiceUnavailable, "socket standing unavailable")
+		return
+	}
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		h.logger.Error("ws upgrade error: %v", err)
 		return
 	}
-	c := &wsClient{hub: h, conn: conn, send: make(chan []byte, sendBufferSize)}
+	c := &wsClient{hub: h, conn: conn, send: make(chan []byte, sendBufferSize), opener: opener}
 	select {
 	case h.register <- c:
 	case <-h.done:
@@ -361,6 +371,14 @@ func (c *wsClient) readPump() {
 // writePump drains the send channel to the WebSocket connection.
 func (c *wsClient) writePump() {
 	ticker := time.NewTicker(pingPeriod)
+	// Ask in the scope captured at upgrade. A socket with no human
+	// credential (the local editor) has no session to recheck.
+	var standing <-chan time.Time
+	if c.opener.Credential != "" && c.opener.Credential != auth.CredentialDevMode {
+		tick := time.NewTicker(runWSStandingTickPeriod())
+		defer tick.Stop()
+		standing = tick.C
+	}
 	defer func() {
 		ticker.Stop()
 		c.conn.Close()
@@ -376,6 +394,21 @@ func (c *wsClient) writePump() {
 			if err := c.conn.WriteMessage(websocket.TextMessage, msg); err != nil {
 				return
 			}
+		case <-standing:
+			ctx, cancel := context.WithTimeout(context.Background(), runWSStandingTimeout)
+			_, err := c.hub.checkStanding(ctx, c.opener)
+			cancel()
+			if err == nil {
+				continue
+			}
+			if mapAuthErrorStatus(err) >= http.StatusInternalServerError {
+				if c.hub.logger != nil {
+					c.hub.logger.Error("server: file socket standing could not be read: %v", err)
+				}
+				continue
+			}
+			_ = writeWSClose(c.conn, websocket.ClosePolicyViolation, wsCloseCredentialRefused, err.Error())
+			return
 		case <-ticker.C:
 			_ = c.conn.SetWriteDeadline(time.Now().Add(writeWait))
 			if err := c.conn.WriteMessage(websocket.PingMessage, nil); err != nil {

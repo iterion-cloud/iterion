@@ -6,6 +6,7 @@ This page maps every public top-level command in the current binary and document
 
 | Command | Purpose |
 |---|---|
+| `admin mfa reset` | [Recover an account offline](cloud-cli.md#recover-an-account-as-an-operator) with the deployment's database, key ring and fleet registry. |
 | `bench asymptote` | Build a workflow-quality stabilisation report from persisted runs. |
 | `bench discovery` | Report what persisted runs spent on orientation — reads and searches — rather than on the change. |
 | `map gen` | Regenerate the committed repository maps (packages, docs + ADR, bots + skills); `--check` fails on drift. |
@@ -33,7 +34,7 @@ This page maps every public top-level command in the current binary and document
 | `openapi inventory` | Regenerate the exhaustive REST inventory annex (docs/cloud-rest-api-generated.md); `--check` fails on drift. |
 | `plugin` | Install/configure/enable/run runtime plugins. |
 | `reliability` | Inspect and roll back the staged workflow-reliability rollout. |
-| `remote` | Authenticate to and drive a remote/cloud Iterion server. |
+| `remote` | Authenticate to and drive a remote/cloud Iterion server. [Set up a second factor or replace recovery codes](cloud-cli.md#set-up-and-use-a-second-factor) with `remote mfa`. |
 | `report` | Generate a chronological run report. |
 | `resume` | Resume a paused, cancelled, or resumable failed run. |
 | `rewind` | Re-anchor a run on an earlier node and invalidate everything downstream (same run id). |

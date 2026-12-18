@@ -197,15 +197,16 @@ func tokenCreateAdvice(base string) string {
 const tokensListAllPath = "/api/me/tokens?include_revoked=1"
 
 type remotePAT struct {
-	ID          string     `json:"id"`
-	Name        string     `json:"name"`
-	TokenLast4  string     `json:"token_last4"`
-	Fingerprint string     `json:"fingerprint,omitempty"`
-	TeamID      string     `json:"team_id,omitempty"`
-	CreatedAt   time.Time  `json:"created_at"`
-	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
-	RevokedAt   *time.Time `json:"revoked_at,omitempty"`
-	DisabledAt  *time.Time `json:"disabled_at,omitempty"`
+	ID              string     `json:"id"`
+	Name            string     `json:"name"`
+	TokenLast4      string     `json:"token_last4"`
+	Fingerprint     string     `json:"fingerprint,omitempty"`
+	TeamID          string     `json:"team_id,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
+	ExpiresAt       *time.Time `json:"expires_at,omitempty"`
+	RevokedAt       *time.Time `json:"revoked_at,omitempty"`
+	DisabledAt      *time.Time `json:"disabled_at,omitempty"`
+	DisabledByFloor bool       `json:"disabled_by_floor,omitempty"`
 }
 
 // state names what a token can do now, revocation first: a revoked token is
@@ -216,7 +217,7 @@ func (t remotePAT) state(now time.Time) string {
 		return "revoked"
 	case t.ExpiresAt != nil && t.ExpiresAt.Before(now):
 		return "expired"
-	case t.DisabledAt != nil:
+	case t.DisabledAt != nil || t.DisabledByFloor:
 		return "disabled"
 	}
 	return "active"
@@ -253,6 +254,30 @@ func RemoteTokensList(ctx context.Context, c *RemoteClient, p *Printer, all bool
 	return nil
 }
 
+// A successful retry can confirm creation without returning the plaintext
+// a second time. Login, team switching and interactive creation all need it.
+type remotePATMint struct {
+	PAT   remotePAT `json:"pat"`
+	Token string    `json:"token"`
+	OrgID string    `json:"org_id"`
+	Done  bool      `json:"done"`
+	ActID string    `json:"act_id"`
+}
+
+func (m remotePATMint) deliveryError() error {
+	if m.Done {
+		const advice = "the token was created and can no longer be shown. Revoke it and create another"
+		if ok, _ := regexp.MatchString("^[0-9a-fA-F]{32}$", m.ActID); ok {
+			return fmt.Errorf("%s (act_id=%s)", advice, m.ActID)
+		}
+		return errors.New(advice)
+	}
+	if m.Token == "" {
+		return errors.New("token endpoint returned no token")
+	}
+	return nil
+}
+
 // RemoteTokensCreate mints a PAT and prints the plaintext once. A token mints
 // no token (patCannotMint), so this refuses before it sends anything when the
 // stored credential is one.
@@ -269,10 +294,7 @@ func RemoteTokensCreate(ctx context.Context, c *RemoteClient, p *Printer, name, 
 		}
 		req["team_id"] = teamID
 	}
-	var out struct {
-		PAT   remotePAT `json:"pat"`
-		Token string    `json:"token"`
-	}
+	var out remotePATMint
 	raw, err := c.Call(ctx, "POST", "/api/me/tokens", req, &out)
 	if err != nil {
 		refusal, _ := asPATMintRefusal(err, advice)
@@ -281,6 +303,9 @@ func RemoteTokensCreate(ctx context.Context, c *RemoteClient, p *Printer, name, 
 	if p.Format == OutputJSON {
 		PrintRemoteJSON(p, raw)
 		return nil
+	}
+	if err := out.deliveryError(); err != nil {
+		return err
 	}
 	p.Line("Token %s created", out.PAT.ID)
 	p.Line("%s", out.Token)
@@ -505,11 +530,7 @@ func RemoteTeamsSwitch(ctx context.Context, c *RemoteClient, p *Printer, teamID,
 		// is the authority (it also grants org-admins and super-admins teams a
 		// plain membership listing may not carry). The server states the
 		// team’s org in the mint response — it owns that fact.
-		var minted struct {
-			PAT   remotePAT `json:"pat"`
-			Token string    `json:"token"`
-			OrgID string    `json:"org_id"`
-		}
+		var minted remotePATMint
 		req := map[string]any{"name": tokenName, "team_id": teamID, "expires_in_days": 0}
 		if _, err := c.Call(ctx, "POST", "/api/me/tokens", req, &minted); err != nil {
 			if refusal, ok := asPATMintRefusal(err, teamSwitchAdvice(c.BaseURL(), teamID)); ok {
@@ -517,8 +538,8 @@ func RemoteTeamsSwitch(ctx context.Context, c *RemoteClient, p *Printer, teamID,
 			}
 			return fmt.Errorf("%w (see `iterion remote teams list`)", err)
 		}
-		if minted.Token == "" {
-			return fmt.Errorf("token endpoint returned no token")
+		if err := minted.deliveryError(); err != nil {
+			return err
 		}
 		newToken, orgID = minted.Token, minted.OrgID
 		p.Line("Switched to team %s (new CLI token %s)", teamID, minted.PAT.ID)

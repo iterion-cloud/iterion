@@ -435,6 +435,24 @@ legacy entries) so bots and plugins share one hosted registry. `iterion
 marketplace list` can filter by kind; installing a plugin entry resolves its
 repo coordinates and runs the same `plugin install` path.
 
+### Retrying an administrative change
+
+For a server-side install, uninstall, enable, disable or configuration
+change, keep the same `Idempotency-Key` and request body across retries.
+The server prepares files in the destination home, takes an exclusive lock
+and keeps a backup while it rechecks the administrator's authority. A
+refusal restores the previous files.
+
+If a majority cannot confirm the write, the local `.plugin-change` directory
+keeps the recovery state. Plugin loading and concurrent writes wait for this
+operation to be resolved. Retry the original request against the same plugin
+home with the same account and key. Keep the directory private and intact.
+A confirmed replay returns a receipt without downloading another copy.
+Replicas with separate plugin homes do not share this recovery state.
+
+Run lifecycle commands with the local CLI. The HTTP lifecycle endpoint is
+restricted to local servers without cloud credential records.
+
 ## Contribution parity status
 
 The `contributes:` design covers the Claude Code plugin taxonomy from the UI,

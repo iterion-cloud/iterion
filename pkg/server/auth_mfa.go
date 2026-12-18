@@ -1,0 +1,200 @@
+package server
+
+import (
+	"errors"
+	"net/http"
+
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
+)
+
+type ActReceipt struct {
+	Done  bool   `json:"done"`
+	ActID string `json:"act_id"`
+}
+
+type beginFactorResponse struct {
+	mfa.Enrollment
+	TransportWarning string `json:"transport_warning,omitempty"`
+}
+
+type factorResponse struct {
+	TransportWarning string `json:"transport_warning,omitempty"`
+	Replayed         bool   `json:"replayed"`
+	ActReceipt
+	Legacy      bool     `json:"legacy,omitempty"`
+	Codes       []string `json:"codes,omitempty"`
+	Restricted  *bool    `json:"restricted,omitempty"`
+	AccessToken string   `json:"access_token,omitempty"`
+}
+
+type factorListResponse struct {
+	Factors []factorView `json:"factors"`
+}
+
+type verifyFactorRequest struct {
+	Ticket   string   `json:"ticket"`
+	FactorID string   `json:"factor_id"`
+	Method   mfa.Kind `json:"method"`
+	Code     string   `json:"code"`
+}
+
+type enrollFactorRequest struct {
+	ID     string `json:"id"`
+	Ticket string `json:"ticket"`
+	Code   string `json:"code"`
+}
+
+func (s *Server) factorFailure(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, mfa.ErrExpiredChallenge), errors.Is(err, mfa.ErrBadCode), errors.Is(err, mfa.ErrFactorChanged):
+		s.credentialError(w, r, http.StatusUnauthorized, "mfa_invalid", "Invalid or expired proof")
+	case errors.Is(err, mfa.ErrRecordsDormant):
+		s.credentialError(w, r, http.StatusForbidden, "mfa_not_armed", "Enrollment is not active")
+	case errors.Is(err, mfa.ErrAmbiguousCode):
+		s.credentialError(w, r, http.StatusConflict, "mfa_ambiguous_code", "Enter a code from the next time step")
+	default:
+		s.authError(w, r, err)
+	}
+}
+
+func (s *Server) handleVerifyFactor(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !s.requireSafeOrigin(w, r) {
+		return
+	}
+	var form verifyFactorRequest
+	if !decodeJSON(w, r, &form) {
+		return
+	}
+	if form.Method == mfa.KindLink {
+		if form.Ticket == "" || form.FactorID == "" || form.Code != "" {
+			httpError(w, http.StatusBadRequest, "a link answer requires only ticket and factor_id")
+			return
+		}
+		pending, err := s.authSvc.BeginLinkAnswer(r.Context(), form.Ticket, form.FactorID)
+		if err != nil {
+			s.factorFailure(w, r, err)
+			return
+		}
+		s.beginOIDCFlow(w, r, pending.Provider, auth.Identity{}, &pending)
+		return
+	}
+	if form.Ticket == "" || form.Code == "" {
+		httpError(w, http.StatusBadRequest, "ticket and code required")
+		return
+	}
+	result, err := s.authSvc.VerifySecondFactor(r.Context(), form.Ticket, form.Method, form.FactorID, form.Code, r.UserAgent(), s.clientIP(r))
+	attempt := loginAttempt{method: "mfa"}
+	if err != nil {
+		if !errors.Is(err, auth.ErrSecondFactor) {
+			s.auditLoginFailed(r, attempt, err)
+		}
+		s.factorFailure(w, r, err)
+		return
+	}
+	if result.Replayed {
+		actDone(w, r)
+		return
+	}
+	s.auditLoginSucceeded(r, attempt, result)
+	s.markLogin("success")
+	s.writeSession(w, r, loginSession(result))
+}
+
+type factorView struct {
+	ID        string   `json:"id"`
+	Method    mfa.Kind `json:"method"`
+	Algorithm string   `json:"algorithm"`
+	Unusable  bool     `json:"unusable,omitempty"`
+}
+
+func (s *Server) handleListFactors(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	actor, _ := auth.FromContext(r.Context())
+	rows, err := s.authSvc.ListFactors(r.Context(), actor)
+	if err != nil {
+		s.factorFailure(w, r, err)
+		return
+	}
+	views := make([]factorView, 0, len(rows))
+	for _, c := range rows {
+		views = append(views, factorView{ID: c.ID, Method: c.Method, Algorithm: c.Algorithm, Unusable: c.Unusable})
+	}
+	s.writeJSONFor(w, r, factorListResponse{Factors: views})
+}
+
+func (s *Server) handleBeginTOTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !s.requireSafeOrigin(w, r) {
+		return
+	}
+	actor, _ := auth.FromContext(r.Context())
+	transport := s.factorTransport(r)
+	e, err := s.authSvc.BeginTOTP(r.Context(), actor, transport)
+	if err != nil {
+		s.factorFailure(w, r, err)
+		return
+	}
+	s.auditTenant(r, actor.TeamID, "mfa.enrollment_started", "user", actor.UserID, nil)
+	s.writeJSONFor(w, r, beginFactorResponse{Enrollment: e, TransportWarning: s.factorWarning(transport)})
+}
+
+func (s *Server) handleFinishTOTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !s.requireSafeOrigin(w, r) {
+		return
+	}
+	var form enrollFactorRequest
+	if !decodeJSON(w, r, &form) {
+		return
+	}
+	actor, _ := auth.FromContext(r.Context())
+	result, err := s.authSvc.FinishTOTP(r.Context(), actor, form.ID, form.Ticket, form.Code, s.factorTransport(r), r.UserAgent(), s.clientIP(r))
+	s.factorAnswer(w, r, actor, "mfa.enrolled", result, err)
+}
+func (s *Server) handleRegenerateRecovery(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !s.requireSafeOrigin(w, r) {
+		return
+	}
+	actor, _ := auth.FromContext(r.Context())
+	result, err := s.authSvc.RegenerateRecovery(r.Context(), actor, s.factorTransport(r))
+	s.factorAnswer(w, r, actor, "mfa.recovery_regenerated", result, err)
+}
+func (s *Server) handleRemoveFactor(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !s.requireSafeOrigin(w, r) {
+		return
+	}
+	actor, _ := auth.FromContext(r.Context())
+	result, err := s.authSvc.RemoveFactor(r.Context(), actor, r.PathValue("id"), r.UserAgent(), s.clientIP(r))
+	s.factorAnswer(w, r, actor, "mfa.removed", result, err)
+}
+
+func (s *Server) factorAnswer(w http.ResponseWriter, r *http.Request, actor auth.Identity, event string, result auth.FactorResult, err error) {
+	if err != nil {
+		s.factorFailure(w, r, err)
+		return
+	}
+	body := factorResponse{Replayed: result.Replayed, ActReceipt: ActReceipt{Done: true, ActID: auth.ActID(r.Context())}}
+	if !result.Replayed {
+		s.auditTenant(r, actor.TeamID, event, "user", actor.UserID, nil)
+		if result.Downgraded {
+			s.auditTenant(r, actor.TeamID, "mfa.totp_legacy", "user", actor.UserID, nil)
+			body.Legacy = true
+		}
+		if len(result.Codes) > 0 {
+			body.Codes = result.Codes
+			body.TransportWarning = s.factorWarning(s.factorTransport(r))
+		}
+		if session := result.Session; session != nil {
+			s.setAuthCookies(w, session.AccessToken, session.AccessExpires, session.RefreshToken, session.RefreshExpires)
+			if !isBrowserClient(r) {
+				body.AccessToken = session.AccessToken
+			}
+			body.Restricted = &session.Restricted
+		}
+	}
+	s.writeJSONFor(w, r, body)
+}

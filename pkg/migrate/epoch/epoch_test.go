@@ -134,8 +134,9 @@ func TestTheEpochOnAFilesystemStoreRecordsNothing(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s on a filesystem store: %v", op, err)
 		}
-		if len(reps) != len(reg.Steps()) {
-			t.Fatalf("%s reported %d steps, want %d", op, len(reps), len(reg.Steps()))
+		defaults, err := reg.Select(nil)
+		if err != nil || len(reps) != len(defaults) {
+			t.Fatalf("%s reported %d steps, want %d (%v)", op, len(reps), len(defaults), err)
 		}
 		for _, rep := range reps {
 			if rep.Outcome != migrate.OutcomeNotApplicable || len(rep.Notes) != 1 {
@@ -162,5 +163,29 @@ func TestStepIDsAreTheRegisteredSteps(t *testing.T) {
 	}
 	if !slices.Equal(ids, epoch.StepIDs()) {
 		t.Fatalf("epoch.StepIDs() = %v, the registry holds %v", epoch.StepIDs(), ids)
+	}
+}
+
+func TestRecordsRequiresExplicitSelectionAndAFleet(t *testing.T) {
+	reg, err := epoch.Registry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := reg.Select([]string{"mfa-records-armed"})
+	if err != nil || len(got) != 1 {
+		t.Fatalf("explicit selection %v: %v", got, err)
+	}
+	req := got[0].Requirements()
+	if !req.ExplicitOnly || !req.FleetGuard || !req.StableCohort || !slices.Equal(req.Capabilities, []string{"mfa-records-v1"}) || !slices.Contains(epoch.CapabilityNames(), "mfa-records-v1") {
+		t.Errorf("wrong records contract: %+v", req)
+	}
+	all, err := reg.Select(nil)
+	if err != nil || len(all) == 0 {
+		t.Fatal("empty default epoch")
+	}
+	for _, step := range all {
+		if step.ID() == epoch.RecordsStepID {
+			t.Error("implicit selection included the records step")
+		}
 	}
 }

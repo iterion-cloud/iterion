@@ -148,8 +148,9 @@ func unsealedFilter() bson.D {
 }
 
 type userHash struct {
-	ID           string `bson:"_id"`
-	PasswordHash string `bson:"password_hash"`
+	ID           string   `bson:"_id"`
+	PasswordHash string   `bson:"password_hash"`
+	Provenance   bson.Raw `bson:"provenance"`
 }
 
 // PreApply implements migrate.PreApplier: on Mongo, the key ring must be
@@ -254,11 +255,12 @@ func (s *Step) ApplyAsOf(ctx context.Context, dst migrate.Target, expected int64
 			return 0, err
 		}
 	}
-	// Hashes sealed under a key the servers do not hold could never be
-	// verified: the ring must be theirs before anything is written.
-	if err := agree(ctx, dst.Mongo, dst.Sealer); err != nil {
-		return 0, fmt.Errorf("passwordseal: apply: %w", err)
+	// A newer writer may have appeared since PreApply, and ApplyAsOf can
+	// also resume an already claimed step.
+	if _, err := s.PreApply(ctx, dst); err != nil {
+		return 0, err
 	}
+
 	users := dst.Mongo.Collection(usersCollection)
 	authorised, err := findUnsealed(ctx, users, cutoff)
 	if err != nil {
@@ -284,13 +286,13 @@ func (s *Step) ApplyAsOf(ctx context.Context, dst migrate.Target, expected int64
 		if s.beforeSeal != nil {
 			s.beforeSeal(ctx, u.ID)
 		}
-		res, err := users.UpdateOne(ctx,
-			bson.D{{Key: "_id", Value: u.ID}, {Key: "password_hash", Value: u.PasswordHash}},
-			bson.D{{Key: "$set", Value: bson.D{{Key: "password_hash", Value: sealed}}}})
+		written, err := u.rewrite(ctx, users, sealed, bson.M{})
 		if err != nil {
 			return changed, fmt.Errorf("passwordseal: apply: seal the hash of user %s: %w", u.ID, err)
 		}
-		changed += res.ModifiedCount
+		if written {
+			changed++
+		}
 	}
 	return changed, nil
 }
@@ -343,7 +345,7 @@ func (*Step) Verify(ctx context.Context, src migrate.Source) (int64, error) {
 // fingerprint is order-sensitive.
 func findIDAndHash() *options.FindOptionsBuilder {
 	return options.Find().
-		SetProjection(bson.D{{Key: "_id", Value: 1}, {Key: "password_hash", Value: 1}}).
+		SetProjection(bson.D{{Key: "_id", Value: 1}, {Key: "password_hash", Value: 1}, {Key: "provenance", Value: 1}}).
 		SetSort(bson.D{{Key: "_id", Value: 1}})
 }
 
@@ -367,6 +369,12 @@ type ResealOptions struct {
 
 // ResealReport is what Reseal found and did.
 type ResealReport struct {
+	CurrentVerifiers  KeyUsage           `json:"current_verifiers"`
+	ReplacedVerifiers KeyUsage           `json:"replaced_verifiers"`
+	Seeds             KeyUsage           `json:"totp_seeds"`
+	BatchesByKey      map[string]int64   `json:"recovery_batches_by_key"`
+	Batches           []OutstandingBatch `json:"recovery_batches,omitempty"`
+	Unreadable        []string           `json:"unreadable_credentials,omitempty"`
 	// Current is the key id new seals are made under.
 	Current string `json:"current"`
 	// ByKey counts the sealed hashes by the id of the ring key that opens
@@ -385,7 +393,7 @@ type ResealReport struct {
 	// Resealed and Sealed count the hashes written (apply only).
 	Resealed int64 `json:"resealed"`
 	Sealed   int64 `json:"sealed"`
-	// Moved counts the hashes that changed between the read and the
+	// Moved counts the accounts or factors that changed between the read and the
 	// write, left as they are (apply only).
 	Moved int64 `json:"moved"`
 	// After is the report of the store once the apply wrote (apply only).
@@ -410,7 +418,7 @@ type ResealReport struct {
 // compare-and-set on the exact value read: a hash a sign-in or a password
 // change rewrote meanwhile is left as it is. Before writing, the ring must
 // be the servers' (keyagreement.Agree). A key can be retired from the ring
-// once the report counts no hash it opens. A hash no ring key opens is
+// once no hash, verifier, seed or outstanding batch needs it. A hash no ring key opens is
 // reported, never written, and fails the run.
 func Reseal(ctx context.Context, db *mongo.Database, sealer secrets.KeyedSealer, opts ResealOptions) (ResealReport, error) {
 	if sealer == nil {
@@ -452,8 +460,11 @@ func Reseal(ctx context.Context, db *mongo.Database, sealer secrets.KeyedSealer,
 	if err != nil || !opts.Apply {
 		return rep, err
 	}
-	after, err := reseal(ctx, db, sealer, ResealOptions{SealUnsealed: opts.SealUnsealed})
-	rep.After = &after
+	opts.Apply = false
+	after, err := Reseal(ctx, db, sealer, opts)
+	if after.Measured {
+		rep.After = &after
+	}
 	return rep, err
 }
 
@@ -499,9 +510,16 @@ func pinned(ctx context.Context, db *mongo.Database, sealer secrets.KeyedSealer)
 }
 
 func reseal(ctx context.Context, db *mongo.Database, sealer secrets.KeyedSealer, opts ResealOptions) (ResealReport, error) {
-	rep := ResealReport{Current: sealer.CurrentKeyID(), ByKey: map[string]int64{}}
+	rep := ResealReport{Current: sealer.CurrentKeyID(), ByKey: map[string]int64{},
+		CurrentVerifiers: KeyUsage{ByKey: map[string]int64{}}, ReplacedVerifiers: KeyUsage{ByKey: map[string]int64{}}, Seeds: KeyUsage{ByKey: map[string]int64{}}, BatchesByKey: map[string]int64{}}
 	users := db.Collection(usersCollection)
-	cur, err := users.Find(ctx, bson.D{{Key: "password_hash", Value: bson.Regex{Pattern: `^\$(argon2id|iterion-sealed)\$`}}}, findIDAndHash())
+	// A declaration can have live verifier history even without a password.
+	filter := bson.M{"$or": bson.A{
+		bson.M{"password_hash": bson.Regex{Pattern: `^\$(argon2id|iterion-sealed)\$`}},
+		bson.M{"provenance.bootstrap_verifier": bson.M{"$exists": true}},
+		bson.M{"provenance.replaced_verifiers.0": bson.M{"$exists": true}},
+	}}
+	cur, err := users.Find(ctx, filter, findIDAndHash())
 	if err != nil {
 		return rep, fmt.Errorf("passwordseal: reseal: find password hashes: %w", err)
 	}
@@ -509,59 +527,20 @@ func reseal(ctx context.Context, db *mongo.Database, sealer secrets.KeyedSealer,
 	if err := cur.All(ctx, &found); err != nil {
 		return rep, fmt.Errorf("passwordseal: reseal: read password hashes: %w", err)
 	}
-	rep.Measured = true
 	for _, u := range found {
-		var next string
-		if auth.IsUnsealedPasswordHash(u.PasswordHash) {
-			rep.Unsealed++
-			if !opts.SealUnsealed {
-				continue
-			}
-			sealed, err := auth.SealPasswordHash(sealer, u.ID, u.PasswordHash)
-			if err != nil {
-				return rep, fmt.Errorf("passwordseal: reseal: %w", err)
-			}
-			rep.ToSeal++
-			next = sealed
-		} else {
-			o, err := auth.OpenSealedPasswordHash(sealer, u.ID, u.PasswordHash)
-			if err != nil {
-				rep.Unopenable = append(rep.Unopenable, u.ID)
-				continue
-			}
-			rep.ByKey[o.OpenedBy]++
-			if o.OpenedBy == rep.Current && o.Named == rep.Current {
-				continue
-			}
-			resealed, err := auth.SealPasswordHash(sealer, u.ID, o.PHC)
-			if err != nil {
-				return rep, fmt.Errorf("passwordseal: reseal: %w", err)
-			}
-			rep.ToReseal++
-			next = resealed
-		}
-		if !opts.Apply {
-			continue
-		}
-		if resealBeforeWrite != nil {
-			resealBeforeWrite(ctx, u.ID)
-		}
-		res, err := users.UpdateOne(ctx,
-			bson.D{{Key: "_id", Value: u.ID}, {Key: "password_hash", Value: u.PasswordHash}},
-			bson.D{{Key: "$set", Value: bson.D{{Key: "password_hash", Value: next}}}})
-		if err != nil {
-			return rep, fmt.Errorf("passwordseal: reseal: write the hash of user %s: %w", u.ID, err)
-		}
-		switch {
-		case res.ModifiedCount != 1:
-			rep.Moved++
-		case auth.IsUnsealedPasswordHash(u.PasswordHash):
-			rep.Sealed++
-		default:
-			rep.Resealed++
+		if err := rep.account(ctx, users, sealer, opts, u); err != nil {
+			return rep, fmt.Errorf("passwordseal: reseal account %s: %w", u.ID, err)
 		}
 	}
+	if err := rep.secondFactors(ctx, db, sealer, opts.Apply); err != nil {
+		return rep, err
+	}
+	rep.Measured = true
 	sort.Strings(rep.Unopenable)
+	if len(rep.Unreadable) > 0 {
+		return rep, fmt.Errorf("passwordseal: %d unreadable MFA credentials; keep all ring keys", len(rep.Unreadable))
+	}
+
 	if len(rep.Unopenable) > 0 {
 		return rep, fmt.Errorf("passwordseal: reseal: %d password hashes no ring key opens (accounts %s): their key must return to the ring, or their passwords be reset", len(rep.Unopenable), strings.Join(rep.Unopenable, ", "))
 	}

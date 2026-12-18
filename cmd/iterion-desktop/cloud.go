@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/iterion-cloud/iterion/internal/mfaclient"
+
 	wruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
@@ -254,7 +256,7 @@ func (a *App) activateCloudConnection(ctx context.Context, p *Project) error {
 //
 // The machine's SIGN-IN runs its pre-mint half first (prepareSignInJar): the
 // keychain entry is read before the cloud mints (F7).
-func (a *App) ConnectCloud(cloudURL, email, password string) (*Project, error) {
+func (a *App) ConnectCloud(cloudURL, email, password string) (*CloudSignIn, error) {
 	cloudURL = strings.TrimSpace(cloudURL)
 	if cloudURL == "" {
 		return nil, fmt.Errorf("cloud URL is required")
@@ -278,6 +280,9 @@ func (a *App) ConnectCloud(cloudURL, email, password string) (*Project, error) {
 	if err != nil {
 		return nil, mapCloudLoginError(err)
 	}
+	if res.challenge != nil {
+		return a.challenges.offer(cloudURL, "", res.challenge), nil
+	}
 	return a.finishCloudConnect(cloudURL, res, prepared)
 }
 
@@ -295,7 +300,7 @@ func (a *App) ConnectCloud(cloudURL, email, password string) (*Project, error) {
 // of. A post-mint refusal (the keychain degraded between the two moments)
 // revokes the minted session: a sign-in that cannot land leaves no session
 // live behind it (F7).
-func (a *App) finishCloudConnect(cloudURL string, res cloudAuthResult, prepared *cloudTokenJar) (*Project, error) {
+func (a *App) finishCloudConnect(cloudURL string, res cloudAuthResult, prepared *cloudTokenJar) (*CloudSignIn, error) {
 	a.mu.Lock()
 	p := a.config.AddCloudConnection(cloudURL, res.User.ID, res.User.Email, "")
 	if res.User.ActiveOrgID != "" || res.User.ActiveTeamID != "" {
@@ -334,7 +339,7 @@ func (a *App) finishCloudConnect(cloudURL string, res cloudAuthResult, prepared 
 
 	wruntime.EventsEmit(a.ctx, eventProjectsChanged)
 	a.reloadWindowApp(a.ctx)
-	return &p, nil
+	return &CloudSignIn{Project: &p}, nil
 }
 
 // abandonMintedSession ends the session a sign-in minted when the sign-in
@@ -362,7 +367,7 @@ func (a *App) abandonMintedSession(cloudURL string, res cloudAuthResult, jar *cl
 // single-use ticket back to the loopback, redeems it for tokens, and finishes
 // the connection exactly like the password path. No refresh token ever passes
 // through a URL — the loopback only carries the one-time ticket.
-func (a *App) ConnectCloudSSO(cloudURL, provider string) (*Project, error) {
+func (a *App) ConnectCloudSSO(cloudURL, provider string) (*CloudSignIn, error) {
 	cloudURL = strings.TrimSpace(cloudURL)
 	if cloudURL == "" || provider == "" {
 		return nil, fmt.Errorf("cloud URL and provider are required")
@@ -440,6 +445,9 @@ func (a *App) ConnectCloudSSO(cloudURL, provider string) (*Project, error) {
 	if err != nil {
 		return nil, mapCloudLoginError(err)
 	}
+	if res.challenge != nil {
+		return a.challenges.offer(cloudURL, "", res.challenge), nil
+	}
 	return a.finishCloudConnect(cloudURL, res, prepared)
 }
 
@@ -454,7 +462,7 @@ func (a *App) ConnectCloudSSO(cloudURL, provider string) (*Project, error) {
 // the new session when the cloud does not confirm it (I4). The minted
 // session is then seeded into that SAME jar, which installSignInJarLocked
 // makes the one jar everywhere the connection lives (F4).
-func (a *App) LoginCloud(connID, email, password string) (*cloudUserSummary, error) {
+func (a *App) LoginCloud(connID, email, password string) (*CloudSignIn, error) {
 	a.mu.RLock()
 	p := a.config.ProjectByID(connID)
 	a.mu.RUnlock()
@@ -469,8 +477,15 @@ func (a *App) LoginCloud(connID, email, password string) (*cloudUserSummary, err
 	if err != nil {
 		return nil, mapCloudLoginError(err)
 	}
+	if res.challenge != nil {
+		return a.challenges.offer(p.CloudURL, connID, res.challenge), nil
+	}
+	return a.finishCloudLogin(connID, p.CloudURL, res, jar)
+}
+
+func (a *App) finishCloudLogin(connID, cloudURL string, res cloudAuthResult, jar *cloudTokenJar) (*CloudSignIn, error) {
 	if err := jar.seed(res); err != nil {
-		a.abandonMintedSession(p.CloudURL, res, jar)
+		a.abandonMintedSession(cloudURL, res, jar)
 		return nil, err
 	}
 	a.mu.Lock()
@@ -478,7 +493,7 @@ func (a *App) LoginCloud(connID, email, password string) (*cloudUserSummary, err
 	if cur := a.config.CurrentProject(); cur != nil && cur.ID == connID {
 		isCurrent = true
 	}
-	a.installSignInJarLocked(jar, p.CloudURL)
+	a.installSignInJarLocked(jar, cloudURL)
 	a.mu.Unlock()
 	// Re-authenticating the CURRENT connection (the cloud:auth-expired recovery
 	// path) reloads the SPA so any views stuck on 401s during the lapse
@@ -489,7 +504,7 @@ func (a *App) LoginCloud(connID, email, password string) (*cloudUserSummary, err
 		a.reloadWindowApp(a.ctx)
 	}
 	summary := res.User
-	return &summary, nil
+	return &CloudSignIn{User: &summary}, nil
 }
 
 // LogoutCloud revokes the connection's refresh token server-side and clears
@@ -499,6 +514,7 @@ func (a *App) LoginCloud(connID, email, password string) (*cloudUserSummary, err
 // It fails, and keeps the session, when the token could not be read or the
 // cloud did not confirm the sign-out (cloudTokenJar.logout).
 func (a *App) LogoutCloud(connID string) error {
+	a.challenges.forget(connID)
 	a.mu.RLock()
 	p := a.config.ProjectByID(connID)
 	isCurrent := a.cloudJar != nil && a.cloudJar.connID == connID
@@ -525,6 +541,7 @@ func (a *App) LogoutCloud(connID string) error {
 // config/MRU/daemon cascade of RemoveProject follows. For a local project it
 // is a straight alias of RemoveProject.
 func (a *App) RemoveConnection(id string) error {
+	a.challenges.forget(id)
 	a.mu.RLock()
 	p := a.config.ProjectByID(id)
 	a.mu.RUnlock()
@@ -593,4 +610,45 @@ func mapCloudLoginError(err error) error {
 	default:
 		return err
 	}
+}
+
+// CancelCloudMFA discards only this prompt. A verify already in flight must
+// revoke a mint that returns after cancellation.
+func (a *App) CancelCloudMFA(id string) { a.challenges.remove(id) }
+
+func (a *App) VerifyCloudMFA(id string, choice int, code string) (*CloudSignIn, error) {
+	p, err := a.challenges.claim(id)
+	if err != nil {
+		return nil, err
+	}
+	defer a.challenges.remove(id)
+	if p.connection != "" {
+		a.mu.RLock()
+		project := a.config.ProjectByID(p.connection)
+		matches := project != nil && project.IsCloud() && project.CloudURL == p.baseURL
+		a.mu.RUnlock()
+		if !matches {
+			return nil, mfaclient.ErrChallenge
+		}
+	}
+	// The keychain may have changed since the primary password/SSO proof.
+	jar, err := a.prepareSignInJar(p.connection, p.baseURL)
+	if err != nil {
+		return nil, err
+	}
+	res, err := a.challenges.verify(a.ctx, newCloudHTTPClient(), id, choice, code, a.OpenExternal)
+	if err != nil {
+		return nil, err
+	}
+	if res.challenge != nil {
+		return a.challenges.advance(id, res.challenge)
+	}
+	if !a.challenges.remove(id) {
+		a.abandonMintedSession(p.baseURL, res, jar)
+		return nil, mfaclient.ErrChallenge
+	}
+	if p.connection != "" {
+		return a.finishCloudLogin(p.connection, p.baseURL, res, jar)
+	}
+	return a.finishCloudConnect(p.baseURL, res, jar)
 }

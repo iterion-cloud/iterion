@@ -161,7 +161,7 @@ export default function TokensPanel() {
 
   const toggleDisabled = async (t: PersonalAccessToken) => {
     try {
-      if (t.disabled_at) await enableMyToken(t.id);
+      if (tokenStatus(t) === "disabled") await enableMyToken(t.id);
       else await disableMyToken(t.id);
       reload();
     } catch (e) {

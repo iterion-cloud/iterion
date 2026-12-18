@@ -136,7 +136,7 @@ func appliesTo(s Step, b Backend) (bool, string) {
 // record, the step's capabilities). A PreApply that refuses leaves the
 // ledger entry exactly as it was (censused with no Apply record on a first
 // apply, applying on a resume) and the step's records untouched — it must
-// write nothing — and the runner answers ErrPreApplyRefused wrapping the
+// write nothing any reader names — and the runner answers ErrPreApplyRefused wrapping the
 // step's error, the report carrying the ledger's state. A PreApply that
 // succeeds may write (what the apply then depends on, a snapshot it
 // takes); the runner records nothing of that write but the opaque id the
@@ -170,6 +170,14 @@ type Requirements struct {
 	// Boot makes the boot floor refuse a server or a runner until the step
 	// is applied.
 	Boot bool `json:"boot,omitempty"`
+	// ExplicitOnly excludes the step from every unnamed run. The boot
+	// floor still knows its ID and capabilities.
+	ExplicitOnly bool `json:"explicit_only,omitempty"`
+	// StableCohort counts a fixed population, including records Apply has
+	// already changed. A resume must still match the original census.
+	StableCohort bool `json:"stable_cohort,omitempty"`
+	// FleetGuard checks every live server and runner at census and claim.
+	FleetGuard bool `json:"fleet_guard,omitempty"`
 }
 
 // Census is what a step's census observed.
@@ -237,7 +245,13 @@ type Source struct {
 
 // Target is the writable view Apply receives.
 type Target struct {
-	Backend Backend
+	// Claim is the ledger entry whose revision PreApply is about to
+	// claim, or the acknowledged entry when Apply starts. It is a copy.
+	Claim Entry
+	// LedgerWriteTimeout bounds a snapshot that must be durable before
+	// the claim. Zero uses the default ledger bound.
+	LedgerWriteTimeout time.Duration
+	Backend            Backend
 	// StoreRoot is the filesystem store's root directory.
 	StoreRoot string
 	// Mongo is the database Apply writes to.
@@ -251,6 +265,7 @@ type Target struct {
 // Handles hold the store a runner migrates: the read-only Source handed to
 // Census and Verify, and the Target handed to Apply.
 type Handles struct {
+	fleet    FleetWatcher
 	location string
 	source   Source
 	target   Target
@@ -288,6 +303,12 @@ func ForMongo(db *mongo.Database) (*Handles, error) {
 		target:   Target{Backend: BackendMongo, Mongo: db},
 		close:    func() error { return nil },
 	}, nil
+}
+
+// WithLedgerWriteTimeout applies the same write bound to claim snapshots.
+func (h *Handles) WithLedgerWriteTimeout(timeout time.Duration) *Handles {
+	h.target.LedgerWriteTimeout = timeout
+	return h
 }
 
 // WithSealer hands the secrets key ring to every Apply through Target, and

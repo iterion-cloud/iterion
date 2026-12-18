@@ -113,9 +113,12 @@ func (s *Server) handleUpdateOrgSettings(w http.ResponseWriter, r *http.Request)
 	// audience and the super-admin plan fields are three independent
 	// editors of ONE document, and a whole-document replace lets each
 	// silently revert the others.
-	o, err := s.authStore().PatchOrg(r.Context(), orgID, patch)
-	if err != nil {
-		httpError(w, mapAuthErrorStatus(err), "%s", err.Error())
+	var o identity.Org
+	if !s.memberWrite(w, r, auth.GrantChange{Kind: "patch_org", OrgID: orgID, OrgOnly: true, BindingFields: []string{rosterInput(patch)}}, func(tx context.Context) error {
+		var err error
+		o, err = s.authStore().PatchOrg(tx, orgID, patch)
+		return err
+	}) {
 		return
 	}
 	s.auditOrg(r, orgID, "org.settings_updated", "org", orgID, map[string]any{
@@ -200,9 +203,8 @@ func (s *Server) handleUpdateOrgTeamCaps(w http.ResponseWriter, r *http.Request)
 		httpError(w, http.StatusUnprocessableEntity, "%s", msg)
 		return
 	}
-	updated, err := s.authStore().PatchTeam(r.Context(), teamID, patch)
-	if err != nil {
-		httpError(w, http.StatusInternalServerError, "%s", err.Error())
+	updated, applied := s.patchTeam(w, r, teamID, patch, true, false)
+	if !applied {
 		return
 	}
 	s.auditOrg(r, orgID, "team.caps_updated", "team", teamID, map[string]any{
@@ -335,6 +337,10 @@ func (s *Server) handleUpdateOrgMember(w http.ResponseWriter, r *http.Request) {
 	if !s.requireRankOverMember(w, r, id, orgID, "", memberID, "", false) {
 		return
 	}
+	if s.authSvc.RecordsEnabled() {
+		s.writeMembership(w, r, orgID, "", memberID, string(role), false)
+		return
+	}
 	mb.Role = role
 	if err := s.authStore().UpsertOrgMembership(r.Context(), mb); err != nil {
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
@@ -409,6 +415,10 @@ func (s *Server) handleRemoveOrgMember(w http.ResponseWriter, r *http.Request) {
 	// Before the cascade below, whose first pass already writes the target's
 	// grants.
 	if !s.requireRankOverMember(w, r, id, orgID, "", memberID, "", false) {
+		return
+	}
+	if s.authSvc.RecordsEnabled() {
+		s.removeMembership(w, r, orgID, "", memberID)
 		return
 	}
 	// Cascade: removing a user from the org also revokes their access to
@@ -1386,8 +1396,7 @@ func (s *Server) handleDeleteOrgInvitation(w http.ResponseWriter, r *http.Reques
 		httpError(w, http.StatusNotFound, "invitation not in org")
 		return
 	}
-	if err := s.authStore().DeleteInvitation(r.Context(), inviteID); err != nil {
-		httpError(w, mapAuthErrorStatus(err), "%s", err.Error())
+	if !s.withdrawInvitation(w, r, orgID, inv) {
 		return
 	}
 	s.auditOrg(r, orgID, "org_invitation.deleted", "invitation", inviteID, map[string]any{"email": inv.Email, "team_id": inv.TeamID})
@@ -1468,7 +1477,16 @@ func (s *Server) handleCreateOrgTeam(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "name required")
 		return
 	}
-	t, err := s.authSvc.CreateTeamFor(r.Context(), id.UserID, orgID, req.Name, req.Slug)
+	var t identity.Team
+	replayed, err := s.memberMutation(r.Context(), auth.GrantChange{Kind: "create_team", OrgOnly: true, OrgID: orgID, BindingFields: []string{req.Name, req.Slug}}, func(tx context.Context) error {
+		var err error
+		t, err = s.authSvc.CreateTeamFor(tx, id.UserID, orgID, req.Name, req.Slug)
+		return err
+	})
+	if replayed && err == nil {
+		actDone(w, r)
+		return
+	}
 	if err != nil {
 		httpError(w, mapAuthErrorStatus(err), "%s", err.Error())
 		return

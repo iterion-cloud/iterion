@@ -6,21 +6,12 @@ The rendered SVG lives next to this page: [erd-complete.svg](erd-complete.svg).
 Open it in a browser tab of its own for the full size — it is a vector image,
 so it stays crisp at any zoom and the page scrolls natively.
 
-**The image lags its source.** The committed SVG was rendered before the
-session changes of #1668 and lacks what `erd-complete.mmd` now holds: the
-`session_revocations` collection and its two relationships (to `users` and
-to `sessions`), the two self-relationships of `sessions` (`rotated_from`,
-`lineage`), and four relationships the run pages draw — `assistant_missions`
-and `assistant_run_watches` to `runs` by `assistant_run_id`, and `runs` to
-`runs` by `forked_from` and by `delegation.source_run_id`. Read those from
-the source or the data-model pages until the image is rendered again.
+![Complete database diagram including sessions, MFA and credential acts](erd-complete.svg)
 
-![The complete ERD as last rendered — it predates the relationships listed above](erd-complete.svg)
+Render `erd-complete.mmd` with Mermaid after each change. Keep the SVG here and
+the copy in `docs/public/diagrams/` identical. Check the labels of each loop
+on `sessions` and `runs`. Dagre in Mermaid can reuse the same edge identifier
+for several loops on one node. The current rendering gives each loop its
+own edge identifier so that all six labels remain visible.
 
-*Re-render the SVG after editing the source with
-`mermaid-cli -i erd-complete.mmd -o erd-complete.svg`. The theme and fonts
-the committed image was rendered with are not in the tree, so a render
-changes its look as well as its content.*
-
-
-*Drawn from the code at commit `61a305262` and held to the same source as the per-page diagrams. The [overview, conventions and glossary](README.md) explain the notation.*
+The [overview, conventions and glossary](README.md) explain the notation.

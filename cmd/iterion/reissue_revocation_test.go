@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -47,13 +46,11 @@ func TestAReissueEndsTokensAndLinksMintedBeforeIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	var logs strings.Builder
-	if err := bootstrapAdmin(ctx, bootstrapConfig(email, ""), mem, svc, bootstrapAccountRevoker{auth: svc, pats: pats}, false, iterlog.New(iterlog.LevelInfo, &logs)); err != nil {
+	observer := &observeBootstrap{bootstrapAdminAuth: svc}
+	if err := bootstrapAdmin(ctx, bootstrapConfig(email, ""), mem, observer, bootstrapAccountRevoker{auth: svc, pats: pats}, false, iterlog.New(iterlog.LevelInfo, &logs)); err != nil {
 		t.Fatal(err)
 	}
-	m := regexp.MustCompile(`temp_password=(\S+)`).FindStringSubmatch(logs.String())
-	if m == nil {
-		t.Fatalf("no re-issued temporary password in %q", logs.String())
-	}
+	issued := observer.issued(t, logs.String())
 	tok, err := pats.Get(ctx, "intruder-pat")
 	if err != nil {
 		t.Fatal(err)
@@ -61,7 +58,7 @@ func TestAReissueEndsTokensAndLinksMintedBeforeIt(t *testing.T) {
 	links, _ := mem.ListOIDCLinksByUser(ctx, u.ID)
 	t.Logf("after the re-issue: token revoked_at=%v, SSO links=%d", tok.RevokedAt, len(links))
 	// The operator rotates the temporary password.
-	if _, err := svc.ChangePasswordPending(ctx, email, m[1], "the-operator-new-password-2", "ua", "ip"); err != nil {
+	if _, err := svc.ChangePasswordPending(ctx, email, issued, "the-operator-new-password-2", "ua", "ip"); err != nil {
 		t.Fatalf("rotation: %v", err)
 	}
 	if tok.RevokedAt == nil && tok.Usable(time.Now().UTC(), 0) {

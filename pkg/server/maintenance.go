@@ -105,7 +105,11 @@ func (s *Server) handlePutMaintenance(w http.ResponseWriter, r *http.Request) {
 	rec := platformcfg.Maintenance{FenceLaunches: *req.FenceLaunches, Reason: strings.TrimSpace(req.Reason), UpdatedBy: id.UserID}
 	ctx, cancel := context.WithTimeout(r.Context(), platformcfg.FetchTimeout)
 	defer cancel()
-	if err := s.maintenanceStore.Put(ctx, rec); err != nil {
+	if s.authSvc.RecordsEnabled() {
+		if !s.platformWrite(w, r.WithContext(ctx), "platform-maintenance", req, func(tx context.Context) error { return s.maintenanceStore.Put(tx, rec) }) {
+			return
+		}
+	} else if err := s.maintenanceStore.Put(ctx, rec); err != nil {
 		s.httpErrorFor(w, r, http.StatusServiceUnavailable, "write maintenance.fence_launches: %v", err)
 		return
 	}

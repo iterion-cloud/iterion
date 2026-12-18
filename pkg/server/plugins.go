@@ -29,13 +29,11 @@ func (s *Server) handlePluginEnable(enabled bool) http.HandlerFunc {
 			http.Error(w, "plugin name required", http.StatusBadRequest)
 			return
 		}
-		reg, err := plugin.Load()
-		if err != nil {
-			s.httpErrorFor(w, r, http.StatusInternalServerError, "%v", err)
-			return
+		kind := "plugin.disable"
+		if enabled {
+			kind = "plugin.enable"
 		}
-		if err := reg.SetEnabled(name, enabled); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if _, ok := s.pluginChange(w, r, kind, plugin.Enabling(name, enabled), name); !ok {
 			return
 		}
 		s.writeJSONFor(w, r, map[string]any{"name": name, "enabled": enabled})
@@ -60,9 +58,8 @@ func (s *Server) handlePluginInstall(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "plugin source (git URL or path) required", http.StatusBadRequest)
 		return
 	}
-	name, err := plugin.Install(r.Context(), src)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	name, ok := s.pluginChange(w, r, "plugin.install", plugin.Installing(plugin.InstallOptions{Source: src}), pluginSourceIdentity(src))
+	if !ok {
 		return
 	}
 	// Reload so the freshly-installed plugin is in the registry, then return its
@@ -80,16 +77,14 @@ func (s *Server) handlePluginInstall(w http.ResponseWriter, r *http.Request) {
 }
 
 // handlePluginUninstall answers DELETE /api/v1/plugins/{name} — removes an
-// installed plugin. Super-admin only. Builtins cannot be removed (plugin.Uninstall
-// rejects them with a 400-worthy error; disable them instead).
+// installed plugin. Super-admin only. Builtins cannot be removed (disable them instead).
 func (s *Server) handlePluginUninstall(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if name == "" {
 		http.Error(w, "plugin name required", http.StatusBadRequest)
 		return
 	}
-	if err := plugin.Uninstall(name); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if _, ok := s.pluginChange(w, r, "plugin.uninstall", plugin.Removing(name), name); !ok {
 		return
 	}
 	s.writeJSONFor(w, r, map[string]any{"name": name, "removed": true})
@@ -113,18 +108,12 @@ func (s *Server) handlePluginConfig(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
+	if _, ok := s.pluginChange(w, r, "plugin.configure", plugin.Configuring(name, body.Values), name); !ok {
+		return
+	}
 	reg, err := plugin.Load()
 	if err != nil {
-		s.httpErrorFor(w, r, http.StatusInternalServerError, "%v", err)
-		return
-	}
-	if _, ok := reg.Get(name); !ok {
-		http.Error(w, "plugin not found", http.StatusNotFound)
-		return
-	}
-	// ApplyConfig accepts only declared fields and keeps a secret left blank.
-	if err := reg.ApplyConfig(name, body.Values); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		s.httpErrorFor(w, r, http.StatusInternalServerError, "plugin registry unavailable")
 		return
 	}
 	view, _ := reg.ViewFor(name)
@@ -214,7 +203,9 @@ func (s *Server) handlePluginLifecycle(w http.ResponseWriter, r *http.Request) {
 	if !s.requireSafeOrigin(w, r) {
 		return
 	}
-	if s.cfg.Mode == "cloud" {
+	// This command has no general inverse. It remains confined to the
+	// operator-only local server, which has no cloud credential records.
+	if s.cfg.Mode == "cloud" || s.authSvc.RecordsEnabled() {
 		s.httpErrorFor(w, r, http.StatusForbidden, "plugin lifecycle is not available in cloud mode")
 		return
 	}

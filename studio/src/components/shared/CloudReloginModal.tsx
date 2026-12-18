@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 
+import CloudMFAModal from "@/components/shared/CloudMFAModal";
+import { useCloudMFA } from "@/components/shared/useCloudMFA";
 import { Button, Dialog, Input } from "@/components/ui";
 import { desktop } from "@/lib/desktopBridge";
 
@@ -17,6 +19,7 @@ interface Props {
 // fully live again — a plain proxy cookie-harvest would re-seed the jar but
 // leave the refresh loop stopped.
 export default function CloudReloginModal({ connId, onClose }: Props) {
+  const mfa = useCloudMFA(connId);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -52,7 +55,11 @@ export default function CloudReloginModal({ connId, onClose }: Props) {
     setBusy(true);
     setError(null);
     try {
-      await desktop.loginCloud(connId, email.trim(), password);
+      if (!(await mfa.signIn(desktop.loginCloud(connId, email.trim(), password)))) {
+        setPassword("");
+        setBusy(false);
+        return;
+      }
       reset();
       onClose();
     } catch (e) {
@@ -60,6 +67,29 @@ export default function CloudReloginModal({ connId, onClose }: Props) {
       setBusy(false);
     }
   };
+
+  if (mfa.prompt) {
+    return (
+      <CloudMFAModal
+        key={mfa.prompt.id}
+        prompt={mfa.prompt}
+        onChallenge={mfa.advance}
+        onCancel={() => {
+          if (!mfa.finish(true)) return;
+          reset();
+          onClose();
+        }}
+        onVerified={() => {
+          if (!mfa.finish()) return;
+          reset();
+          onClose();
+        }}
+        onFailed={() => {
+          if (mfa.finish()) setError("Verification failed. Sign in again.");
+        }}
+      />
+    );
+  }
 
   return (
     <Dialog

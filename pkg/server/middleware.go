@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/identity"
 	"github.com/iterion-cloud/iterion/pkg/pat"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
@@ -46,6 +47,11 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 		// are set yet, and the per-route wrap re-runs it after the mux has.
 		teamResolved := s.canonicalizeTeamPathValue(r)
 		if s.cfg.DisableAuth {
+			r, done, ok := s.prepareRequest(w, r)
+			if !ok {
+				return
+			}
+			defer done()
 			// Dev mode synthesizes a super-admin identity, so the ghost
 			// refusal of the authenticated path below applies unconditionally.
 			if !teamResolved && isStateChangingMethod(r.Method) {
@@ -102,65 +108,64 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 			return
 		}
 		var id auth.Identity
-		if strings.HasPrefix(token, pat.TokenPrefix) {
-			// Personal access token path (programmatic clients). The
-			// prefix branch keeps the JWT hot path allocation-free.
-			// Fail-closed: an iap_ bearer with no PAT store is a 401,
-			// never a fall-through to JWT parsing.
-			var err error
-			id, err = s.identityFromPAT(r.Context(), token)
-			if err != nil {
-				// A row the server could not READ is its own failure, not a
-				// verdict on the credential: it answers through
-				// identityFailure (500, the generic body, the cause logged)
-				// like every other identity route. Only a refusal is a 401.
-				var failure patIdentityFailure
-				if errors.As(err, &failure) {
-					s.identityFailure(w, r, fmt.Errorf("resolve the identity of a personal access token: %w", failure.err))
-					return
-				}
-				httpError(w, http.StatusUnauthorized, "%s", err.Error())
-				return
-			}
-		} else if memo, ok := r.Context().Value(verifiedAccessTokenKey{}).(verifiedAccessToken); ok && memo.bearer == token {
-			// requireAuth runs twice on most routes — once around the whole
-			// mux (authMiddleware) and once in the route's own wrap — and
-			// the first pass already verified this exact bearer and asked
-			// its standing, in this same request. Only a byte-identical
-			// bearer reuses it; another one is verified from scratch.
+		if memo, ok := r.Context().Value(verifiedAccessTokenKey{}).(verifiedAccessToken); ok && memo.bearer == token {
 			id = memo.id
 		} else {
-			if s.signer == nil {
-				httpError(w, http.StatusInternalServerError, "auth not configured")
-				return
-			}
+			// The first pass authenticates the bearer alone. No owner,
+			// session, membership or platform role has been read yet.
+			personal := strings.HasPrefix(token, pat.TokenPrefix)
+			var row pat.Token
 			var err error
-			id, err = s.signer.Verify(token)
-			if err != nil {
-				switch {
-				case errors.Is(err, auth.ErrTokenExpired):
-					httpError(w, http.StatusUnauthorized, "token expired")
-				default:
-					httpError(w, http.StatusUnauthorized, "token invalid")
+			if personal {
+				row, err = s.verifyPAT(r.Context(), token)
+				if err != nil {
+					s.patAdmissionError(w, r, err)
+					return
 				}
+			} else {
+				if s.signer == nil {
+					httpError(w, http.StatusInternalServerError, "auth not configured")
+					return
+				}
+				id, err = s.signer.Verify(token)
+				if err != nil {
+					if errors.Is(err, auth.ErrTokenExpired) {
+						httpError(w, http.StatusUnauthorized, "token expired")
+					} else {
+						httpError(w, http.StatusUnauthorized, "token invalid")
+					}
+					return
+				}
+			}
+			prepared, done, ok := s.prepareRequest(w, r)
+			if !ok {
 				return
 			}
-			// Every access token is asked about its standing HERE, where the
-			// identity is established (accessTokenStanding): its session
-			// still holding a credential and not revoked, its account active.
-			// A refusal is a 401 and a read that fails a 5xx — the request
-			// is never judged on an unchecked token. The super-admin claim
-			// is re-derived in the same call: the flag a JWT carries was
-			// minted with it and says nothing about the account now, so
-			// every reader below — the platform-admin routes, the team/org
-			// RBAC escape hatches, the org-member placement, the marketplace
-			// moderation, the global memory space, the cross-account PAT
-			// revoke, the org-SSO proof bypass — reads a flag that stands.
-			if id, err = s.accessTokenStanding(r.Context(), id); err != nil {
-				s.derivationError(w, r, err)
-				return
+			defer done()
+			r = prepared
+			// A slow reader cannot hold the request between standing
+			// and the handler. Keep exactly the row whose status and
+			// authority were checked, for the later transactional write.
+			var actor identity.User
+			if personal {
+				id, actor, err = s.patStanding(r.Context(), row)
+				if err != nil {
+					s.patAdmissionError(w, r, err)
+					return
+				}
+			} else {
+				var restricted bool
+				id, actor, restricted, err = s.accessTokenAdmission(r.Context(), id, s.requestPolicy(r).operation)
+				if err != nil {
+					s.derivationError(w, r, err)
+					return
+				}
+				if restricted {
+					r = r.WithContext(context.WithValue(r.Context(), restrictedProfileKey{}, true))
+				}
 			}
-			r = r.WithContext(context.WithValue(r.Context(), verifiedAccessTokenKey{}, verifiedAccessToken{bearer: token, id: id}))
+			ctx := auth.WithAdmission(r.Context(), actor)
+			r = r.WithContext(context.WithValue(ctx, verifiedAccessTokenKey{}, verifiedAccessToken{bearer: token, id: id}))
 		}
 		// Stamp both the auth identity (for handlers + RBAC checks)
 		// and the store-level tenant_id / user_id (for the Mongo
@@ -180,12 +185,29 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 			ghostTeamMutatingRefusal(w, r)
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(ctx))
+		routed, ok := s.targetAdmission(w, r.WithContext(ctx), id)
+		if ok {
+			next.ServeHTTP(w, routed)
+		}
 	})
 }
 
-// verifiedAccessTokenKey carries, for the rest of one request, the access
-// token requireAuth verified and the identity its standing established
+func (s *Server) patAdmissionError(w http.ResponseWriter, r *http.Request, err error) {
+	var standing patStandingFailure
+	if errors.As(err, &standing) {
+		s.authError(w, r, standing.error)
+		return
+	}
+	var failure patIdentityFailure
+	if errors.As(err, &failure) {
+		s.identityFailure(w, r, fmt.Errorf("resolve the identity of a personal access token: %w", failure.err))
+		return
+	}
+	httpError(w, http.StatusUnauthorized, "%s", err.Error())
+}
+
+// verifiedAccessTokenKey carries, for the rest of one request, the bearer
+// (JWT or PAT) requireAuth verified and the identity its standing established
 // (verifiedAccessToken), so the route's own requireAuth wrap reuses them
 // instead of reading the standing a second time. The team canonicalization,
 // the run-by-id scoping and the ghost-team refusal still run on every pass:
@@ -193,7 +215,7 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 type verifiedAccessTokenKey struct{}
 
 // verifiedAccessToken is the access token one requireAuth pass verified and
-// the identity accessTokenStanding answered for it. It is reused only for
+// the identity its standing established. It is reused only for
 // the byte-identical bearer.
 type verifiedAccessToken struct {
 	bearer string
@@ -363,31 +385,17 @@ func (s *Server) stampIdentity(w http.ResponseWriter, r *http.Request, id auth.I
 	return store.WithIdentity(ctx, id.TeamID, id.UserID), true
 }
 
-// isSuperAdmin reports whether the request carries a platform
-// super-admin identity. Local DisableAuth mode always passes — that is
-// the same outcome requireAuth produces there (it synthesizes a
-// super-admin identity for every request), stated directly so the
-// predicate holds even when a caller sits outside the auth middleware.
-func (s *Server) isSuperAdmin(r *http.Request) bool {
-	if s.cfg.DisableAuth {
-		return true
-	}
-	id, _ := auth.FromContext(r.Context())
-	return id.IsSuperAdmin
-}
-
 // requireSuperAdmin wraps next, allowing only platform super-admins: the
 // flag was re-derived from the account when the identity was established
-// (accessTokenStanding), which refused (401) a credential that no longer
+// (accessTokenAdmission), which refused (401) a credential that no longer
 // stands before any route ran.
 func (s *Server) requireSuperAdmin(next http.Handler) http.Handler {
-	return s.requireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !s.isSuperAdmin(r) {
-			httpError(w, http.StatusForbidden, "super-admin only")
+	return platformHandler{s.requireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.platformAuthority(w, r) {
 			return
 		}
 		next.ServeHTTP(w, r)
-	}))
+	}))}
 }
 
 // extractBearer pulls the access JWT from the Authorization header
@@ -434,6 +442,7 @@ func isPublicPath(path string) bool {
 	switch path {
 	case "/healthz", "/readyz",
 		"/api/auth/login",
+		"/api/auth/mfa/verify",
 		"/api/auth/password/change",
 		"/api/auth/password/reset/request",
 		"/api/auth/password/reset/confirm",
@@ -444,7 +453,6 @@ func isPublicPath(path string) bool {
 		"/api/auth/providers",
 		"/api/auth/desktop/exchange",
 		"/api/auth/invitations/lookup",
-		"/api/auth/invitations/accept",
 		// /api/server/info carries the AuthRequired flag the SPA
 		// reads before deciding whether to show Login. It must
 		// always be reachable.
@@ -603,19 +611,19 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if isPublicPath(r.URL.Path) {
-			next.ServeHTTP(w, r)
-			return
-		}
 		// Marketplace reads are public for anonymous callers (landing-page
 		// browse / .botz download). A request that carries a credential
 		// still goes through requireAuth so a signed-in viewer keeps
 		// org-scoped visibility; only the no-credential case bypasses.
 		// Dev mode (DisableAuth) keeps going through requireAuth so its
 		// synthesized super-admin identity is injected.
-		if !s.cfg.DisableAuth && s.extractBearer(r) == "" &&
-			isPublicMarketplaceRead(r.Method, r.URL.Path) {
-			next.ServeHTTP(w, r)
+		if s.requestPolicy(r).public || !s.cfg.DisableAuth && s.extractBearer(r) == "" && isPublicMarketplaceRead(r.Method, r.URL.Path) {
+			prepared, done, ok := s.prepareRequest(w, r)
+			if !ok {
+				return
+			}
+			defer done()
+			next.ServeHTTP(w, prepared)
 			return
 		}
 		authed.ServeHTTP(w, r)

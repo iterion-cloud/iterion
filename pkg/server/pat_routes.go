@@ -41,6 +41,18 @@ func (s *Server) registerPATRoutes() {
 // list the tokens that no longer authenticate.
 const includeRevokedParam = "include_revoked"
 
+type patCreatedView struct {
+	ActID string    `json:"act_id,omitempty"`
+	PAT   pat.Token `json:"pat"`
+	Token string    `json:"token"`
+	OrgID string    `json:"org_id,omitempty"`
+}
+
+type patStateView struct {
+	pat.Token
+	ActID string `json:"act_id,omitempty"`
+}
+
 type createPATReq struct {
 	Name string `json:"name"`
 	// TeamID optionally pins the token to one of the user's teams.
@@ -71,10 +83,19 @@ func (s *Server) handleListPATs(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}
+	var current identity.User
+	if len(toks) != 0 && s.authSvc.RecordsEnabled() {
+		current, err = s.authStore().GetUser(r.Context(), id.UserID)
+		if err != nil {
+			s.authError(w, r, err)
+			return
+		}
+	}
 	out := make([]pat.Token, 0, len(toks))
 	now := time.Now().UTC()
 	for _, t := range toks {
 		if includeRevoked || !s.patIsDead(t, now) {
+			t.DisabledByFloor = s.patDisabledByFloor(t, current, now)
 			out = append(out, s.patView(t))
 		}
 	}
@@ -88,6 +109,15 @@ func (s *Server) handleListPATs(w http.ResponseWriter, r *http.Request) {
 func (s *Server) patIsDead(t pat.Token, now time.Time) bool {
 	return t.RevokedAt != nil || t.Expired(now, s.cfg.PATMaxTTL)
 }
+
+// A first enrollment or reset suspends older tokens until each is
+// enabled. A revoked or expired token has no such path back.
+func (s *Server) patDisabledByFloor(t pat.Token, owner identity.User, now time.Time) bool {
+	return owner.ID != "" && t.UserID == owner.ID && t.TokenFloor < owner.TokenFloor &&
+		t.TokenRevocationFloor == owner.TokenRevocationFloor && !s.patIsDead(t, now)
+}
+
+var errPATFloor = errors.New("enable this token before regenerating it")
 
 // patView is the token as the API shows it: expires_at is its effective
 // expiry, the earlier of its own and created_at + ITERION_PAT_MAX_TTL, the
@@ -119,7 +149,7 @@ func (s *Server) clampPATExpiry(now time.Time, expiresAt *time.Time) *time.Time 
 // recorded after this second check sees the row. A refusal — or a check that
 // could not complete — revokes the token before its plaintext is ever shown;
 // the response is then written here and ok is false.
-func (s *Server) mintPATRow(w http.ResponseWriter, r *http.Request, id auth.Identity, t pat.Token) (plaintext string, minted pat.Token, ok bool) {
+func (s *Server) mintPATRow(w http.ResponseWriter, r *http.Request, id auth.Identity, t pat.Token, replace, lifetime string) (plaintext string, minted pat.Token, ok bool) {
 	plaintext, hash, last4, fp, err := pat.MintToken()
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "mint token: %v", err)
@@ -128,7 +158,55 @@ func (s *Server) mintPATRow(w http.ResponseWriter, r *http.Request, id auth.Iden
 	t.ID = uuid.NewString()
 	t.UserID = id.UserID
 	t.TokenHash, t.TokenLast4, t.Fingerprint = hash, last4, fp
-	if err := s.pats.Create(r.Context(), t); err != nil {
+	if s.authSvc.RecordsEnabled() {
+		kind := "mint-pat"
+		if replace != "" {
+			kind = "regenerate-pat"
+		}
+		// A replacement on another replica can commit between the receipt
+		// lookup and this transaction. Re-admit to read that receipt once
+		// before rejecting a retired row. Never issue another write for it.
+		retiredElsewhere := false
+		replayed, err := s.authSvc.PATWrite(r.Context(), id, t.TeamID, kind, []string{t.Name, replace, lifetime}, func(w auth.Write) error {
+			if retiredElsewhere {
+				return pat.ErrRevoked
+			}
+			u := w.Account()
+			if replace != "" {
+				old, err := s.pats.Get(w.Context(), replace)
+				if err != nil {
+					return err
+				}
+				now := time.Now().UTC()
+				if old.RevokedAt != nil {
+					retiredElsewhere = true
+					return auth.ErrCredentialConflict
+				}
+				if s.patDisabledByFloor(old, u, now) {
+					return errPATFloor
+				}
+				if old.TeamID != t.TeamID || old.Name != t.Name || !old.StandsFor(u) || s.patIsDead(old, now) {
+					return pat.ErrRevoked
+				}
+				retired, err := s.pats.RevokeIfLive(w.Context(), replace, time.Now().UTC())
+				if err != nil {
+					return err
+				}
+				if !retired {
+					retiredElsewhere = true
+					return auth.ErrCredentialConflict
+				}
+			}
+			t.TokenFloor, t.TokenRevocationFloor = u.TokenFloor, u.TokenRevocationFloor
+			proof := w.Assurance()
+			t.Assurance = &proof
+			t.ProofStamp = identity.StampProvenance(t.CreatedAt, "pat", u.ID, t.ID)
+			return s.pats.Create(w.Context(), t)
+		})
+		if s.patWriteAnswered(w, r, replace, replayed, err) {
+			return "", pat.Token{}, false
+		}
+	} else if err := s.pats.Create(r.Context(), t); err != nil {
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return "", pat.Token{}, false
 	}
@@ -158,6 +236,26 @@ func (s *Server) pinnedOrgOf(r *http.Request, t pat.Token) string {
 		return ""
 	}
 	return team.OrgID
+}
+
+func (s *Server) patWriteAnswered(w http.ResponseWriter, r *http.Request, id string, replayed bool, err error) bool {
+	if replayed {
+		writeJSON(w, map[string]any{"done": true, "act_id": auth.ActID(r.Context())})
+		return true
+	}
+	if errors.Is(err, errPATFloor) {
+		s.credentialError(w, r, http.StatusConflict, "pat_disabled", errPATFloor.Error())
+		return true
+	}
+	if errors.Is(err, pat.ErrRevoked) || errors.Is(err, pat.ErrNotFound) {
+		s.patStateError(w, r, id, err)
+		return true
+	}
+	if err != nil {
+		s.authError(w, r, err)
+		return true
+	}
+	return false
 }
 
 func (s *Server) handleCreatePAT(w http.ResponseWriter, r *http.Request) {
@@ -243,7 +341,7 @@ func (s *Server) handleCreatePAT(w http.ResponseWriter, r *http.Request) {
 		TeamID:    req.TeamID,
 		CreatedAt: now,
 		ExpiresAt: expiresAt,
-	})
+	}, "", strconv.Itoa(req.ExpiresInDays))
 	if !ok {
 		return
 	}
@@ -254,11 +352,7 @@ func (s *Server) handleCreatePAT(w http.ResponseWriter, r *http.Request) {
 	orgID := s.pinnedOrgOf(r, t)
 	w.WriteHeader(http.StatusCreated)
 	// The plaintext is never recoverable after this response.
-	writeJSON(w, struct {
-		PAT   pat.Token `json:"pat"`
-		Token string    `json:"token"`
-		OrgID string    `json:"org_id,omitempty"`
-	}{PAT: s.patView(t), Token: plaintext, OrgID: orgID})
+	writeJSON(w, patCreatedView{ActID: auth.ActID(r.Context()), PAT: s.patView(t), Token: plaintext, OrgID: orgID})
 }
 
 func (s *Server) handleRevokePAT(w http.ResponseWriter, r *http.Request) {
@@ -273,21 +367,28 @@ func (s *Server) handleRevokePAT(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}
-	if t.UserID != id.UserID && !id.IsSuperAdmin {
+	if t.UserID != id.UserID && !s.mayExercisePlatform(r.Context(), id) {
 		httpError(w, http.StatusForbidden, "cannot revoke this token")
 		return
 	}
-	if err := s.pats.Revoke(r.Context(), tokenID, time.Now().UTC()); err != nil {
+	replay, err := s.authSvc.RemovePAT(r.Context(), s.pats, id, t.UserID, t.ID, false)
+	if auth.RemovalApplied(err) {
+		writeLocalRemoval(w, r, http.StatusOK)
+		return
+	}
+	if err != nil {
 		// A row purged between the read and the revoke was revoked before it
 		// went: the token is gone, which is what a revoke asks for.
 		if errors.Is(err, pat.ErrNotFound) {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		httpError(w, http.StatusInternalServerError, "%s", err.Error())
+		s.authError(w, r, err)
 		return
 	}
-	s.auditTenant(r, id.TeamID, "pat.revoked", "token", tokenID, map[string]any{"name": t.Name})
+	if !replay {
+		s.auditTenant(r, id.TeamID, "pat.revoked", "token", tokenID, map[string]any{"name": t.Name})
+	}
 	s.answerPATSweep(w, s.sweepRevokedPAT(r, id, tokenID))
 }
 
@@ -334,6 +435,7 @@ func (s *Server) answerPATSweep(w http.ResponseWriter, view patRevokedView) {
 // its plaintext exists nowhere else — and the replaced one still
 // authenticates until a DELETE /api/me/tokens/{token_id} of it lands.
 type patRegeneratedView struct {
+	ActID       string    `json:"act_id,omitempty"`
 	PAT         pat.Token `json:"pat"`
 	Token       string    `json:"token"`
 	OrgID       string    `json:"org_id,omitempty"`
@@ -356,7 +458,8 @@ type patRegeneratedView struct {
 // owner never chose. An expired token is therefore refused (409) — its
 // replacement would be born dead.
 //
-// It mints BEFORE it revokes. Revoking first would leave the owner with no
+// A records-enabled service replaces and revokes in the same commit.
+// For an embedded service without records, it mints BEFORE it revokes. Revoking first would leave the owner with no
 // credential at all when the mint then fails, and a regenerate could not be
 // re-issued on the revoked token; minting first leaves, on a revoke that
 // fails, two live tokens — the response says so (revoke_error) and still
@@ -388,7 +491,7 @@ func (s *Server) handleRegeneratePAT(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UTC()
-	if old.RevokedAt != nil {
+	if old.RevokedAt != nil && !s.authSvc.RecordsEnabled() {
 		s.httpErrorCode(w, r, http.StatusConflict, "pat_revoked", "token %s is revoked: create a new token instead", tokenID)
 		return
 	}
@@ -436,18 +539,21 @@ func (s *Server) handleRegeneratePAT(w http.ResponseWriter, r *http.Request) {
 		TeamID:    old.TeamID,
 		CreatedAt: now,
 		ExpiresAt: expiresAt,
-	})
+	}, old.ID, "")
 	if !ok {
 		return
 	}
 	s.auditTenant(r, id.TeamID, "pat.created", "token", t.ID, map[string]any{"name": t.Name, "team_pin": t.TeamID, "expires_at": expiresAt, "regenerated_from": old.ID})
-	view := patRegeneratedView{PAT: s.patView(t), Token: plaintext, OrgID: s.pinnedOrgOf(r, t), Replaced: old.ID, InvitationsRevoked: []revokedInvitationView{}}
+	view := patRegeneratedView{ActID: auth.ActID(r.Context()), PAT: s.patView(t), Token: plaintext, OrgID: s.pinnedOrgOf(r, t), Replaced: old.ID, InvitationsRevoked: []revokedInvitationView{}}
 	// The replacement exists and its plaintext is only in this response: the
 	// revoke runs even when the client has gone. It is a compare-and-set:
 	// only the call that retires the token hands a replacement over, so two
 	// regenerates of one token never leave two live replacements.
 	detached := context.WithoutCancel(r.Context())
-	retired, err := s.pats.RevokeIfLive(detached, old.ID, time.Now().UTC())
+	retired := true
+	if !s.authSvc.RecordsEnabled() {
+		retired, err = s.pats.RevokeIfLive(detached, old.ID, time.Now().UTC())
+	}
 	switch {
 	case err == nil && !retired, errors.Is(err, pat.ErrNotFound):
 		// Revoked — or revoked and purged — by another call since it was
@@ -482,11 +588,20 @@ func (s *Server) handleDisablePAT(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := s.pats.Disable(r.Context(), t.ID, time.Now().UTC()); err != nil {
-		s.patStateError(w, r, t.ID, err)
+	replay, err := s.authSvc.RemovePAT(r.Context(), s.pats, id, t.UserID, t.ID, true)
+	if auth.RemovalApplied(err) {
+		writeLocalRemoval(w, r, http.StatusOK)
 		return
 	}
-	if t.DisabledAt == nil {
+	if err != nil {
+		if errors.Is(err, pat.ErrNotFound) || errors.Is(err, pat.ErrRevoked) {
+			s.patStateError(w, r, t.ID, err)
+		} else {
+			s.authError(w, r, err)
+		}
+		return
+	}
+	if !replay && t.DisabledAt == nil {
 		s.auditTenant(r, id.TeamID, "pat.disabled", "token", t.ID, map[string]any{"name": t.Name})
 	}
 	s.answerPATRow(w, r, t.ID)
@@ -502,11 +617,25 @@ func (s *Server) handleEnablePAT(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := s.pats.Enable(r.Context(), t.ID); err != nil {
+	changed := t.DisabledAt != nil
+	if s.authSvc.RecordsEnabled() {
+		replayed, err := s.authSvc.PATWrite(r.Context(), id, t.TeamID, "enable-pat", []string{t.ID}, func(w auth.Write) error {
+			u := w.Account()
+			prior, err := s.pats.Get(w.Context(), t.ID)
+			if err != nil {
+				return err
+			}
+			changed = prior.DisabledAt != nil || prior.TokenFloor < u.TokenFloor
+			return s.pats.EnableAtFloor(w.Context(), t.ID, u.ID, u.TokenFloor, u.TokenRevocationFloor)
+		})
+		if s.patWriteAnswered(w, r, t.ID, replayed, err) {
+			return
+		}
+	} else if err := s.pats.Enable(r.Context(), t.ID); err != nil {
 		s.patStateError(w, r, t.ID, err)
 		return
 	}
-	if t.DisabledAt != nil {
+	if changed {
 		s.auditTenant(r, id.TeamID, "pat.enabled", "token", t.ID, map[string]any{"name": t.Name})
 	}
 	s.answerPATRow(w, r, t.ID)
@@ -532,7 +661,7 @@ func (s *Server) handlePurgePAT(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}
-	if t.UserID != id.UserID && !id.IsSuperAdmin {
+	if t.UserID != id.UserID && !s.mayExercisePlatform(r.Context(), id) {
 		httpError(w, http.StatusForbidden, "cannot purge this token")
 		return
 	}
@@ -603,7 +732,7 @@ func (s *Server) patForChange(w http.ResponseWriter, r *http.Request, id auth.Id
 	}
 	// A super-admin acts on another account's token only where this change
 	// admits it (superAdmin); the owner always may.
-	platformMay := superAdmin && id.IsSuperAdmin
+	platformMay := superAdmin && s.mayExercisePlatform(r.Context(), id)
 	if t.UserID != id.UserID && !platformMay {
 		httpError(w, http.StatusForbidden, "cannot %s this token", act)
 		return pat.Token{}, false
@@ -615,7 +744,7 @@ func (s *Server) patForChange(w http.ResponseWriter, r *http.Request, id auth.Id
 func (s *Server) patStateError(w http.ResponseWriter, r *http.Request, tokenID string, err error) {
 	switch {
 	case errors.Is(err, pat.ErrRevoked):
-		s.httpErrorCode(w, r, http.StatusConflict, "pat_revoked", "token %s is revoked: a revocation is final — create a new token instead", tokenID)
+		s.credentialError(w, r, http.StatusConflict, "pat_revoked", fmt.Sprintf("token %s is revoked: a revocation is final — create a new token instead", tokenID))
 	case errors.Is(err, pat.ErrNotRevoked):
 		s.httpErrorCode(w, r, http.StatusConflict, "pat_not_revoked", "token %s is not revoked: revoke it first (DELETE /api/me/tokens/%s), then purge it", tokenID, tokenID)
 	case errors.Is(err, pat.ErrNotFound):
@@ -632,7 +761,7 @@ func (s *Server) answerPATRow(w http.ResponseWriter, r *http.Request, tokenID st
 		s.patStateError(w, r, tokenID, err)
 		return
 	}
-	writeJSON(w, s.patView(t))
+	writeJSON(w, patStateView{Token: s.patView(t), ActID: auth.ActID(r.Context())})
 }
 
 // patRevokedView answers a revoke that ended invitations: the pending ones
@@ -704,49 +833,51 @@ func patReadFailure(what string, err error, refusal string) error {
 	return patIdentityFailure{fmt.Errorf("%s: %w", what, err)}
 }
 
-// identityFromPAT resolves an `iap_` bearer into an authenticated
-// Identity: hash lookup → usable (not revoked/disabled/expired, the
-// ITERION_PAT_MAX_TTL ceiling read against created_at) → owning user
-// must be active → team resolution (pin or default team) with the
-// membership re-checked at every use so a removed member's PAT dies
-// with the membership. Inherits the user's role + super-admin flag —
-// the v1 PAT security model documented on pkg/pat.
-//
-// Four rows are read, and each read has two outcomes the caller must keep
-// apart: a row the store says is NOT THERE (or a hash that does not verify,
-// a revoked token, an inactive owner) refuses the credential; a row the
-// store could not READ is a patIdentityFailure, the server's own failure.
-func (s *Server) identityFromPAT(ctx context.Context, presented string) (auth.Identity, error) {
-	// The store is read once: the lookup and the detached last_used_at write
-	// below go to the same store, and the detached goroutine reads no Server
-	// field.
+// verifyPAT authenticates the bearer before reading a request body. It
+// reads just the presented credential, never its owner or their grants.
+func (s *Server) verifyPAT(ctx context.Context, presented string) (pat.Token, error) {
 	pats := s.pats
 	if pats == nil {
-		return auth.Identity{}, errors.New("personal access tokens not enabled")
+		return pat.Token{}, errors.New("personal access tokens not enabled")
 	}
 	t, err := pats.GetByTokenHash(ctx, pat.HashToken(presented))
 	if err != nil {
 		// Same message either way: the refusal says nothing about whether a
 		// row exists for this hash.
-		return auth.Identity{}, patReadFailure("read the token row", err, "token invalid")
+		return pat.Token{}, patReadFailure("read the token row", err, "token invalid")
 	}
 	if !pat.VerifyToken(presented, t.TokenHash) {
-		return auth.Identity{}, errors.New("token invalid")
+		return pat.Token{}, errors.New("token invalid")
 	}
 	now := time.Now().UTC()
 	if !t.Usable(now, s.cfg.PATMaxTTL) {
-		return auth.Identity{}, errors.New("token revoked, disabled or expired")
+		return pat.Token{}, errors.New("token revoked, disabled or expired")
 	}
+	return t, nil
+}
+
+// patStandingFailure preserves the same status and error handling as
+// the access-token admission, including transient account read failures.
+type patStandingFailure struct{ error }
+
+// patStanding resolves the authenticated credential after the body read.
+// Return that exact account to pin admission to the same standing read.
+func (s *Server) patStanding(ctx context.Context, t pat.Token) (auth.Identity, identity.User, error) {
+	now := time.Now().UTC()
+	if !t.Usable(now, s.cfg.PATMaxTTL) {
+		return auth.Identity{}, identity.User{}, errors.New("token revoked, disabled or expired")
+	}
+
 	st := s.authStore()
 	if st == nil {
-		return auth.Identity{}, errors.New("auth not configured")
+		return auth.Identity{}, identity.User{}, errors.New("auth not configured")
 	}
 	u, err := st.GetUser(ctx, t.UserID)
 	if err != nil {
-		return auth.Identity{}, patReadFailure(fmt.Sprintf("read the owner %s of token %s", t.UserID, t.ID), err, "token owner unavailable")
+		return auth.Identity{}, identity.User{}, patReadFailure(fmt.Sprintf("read the owner %s of token %s", t.UserID, t.ID), err, "token owner unavailable")
 	}
-	if u.Status != identity.UserStatusActive {
-		return auth.Identity{}, errors.New("token owner unavailable")
+	if u.Status != identity.UserStatusActive || !t.StandsFor(u) {
+		return auth.Identity{}, identity.User{}, errors.New("token owner unavailable")
 	}
 	teamID := t.TeamID
 	if teamID == "" {
@@ -759,14 +890,14 @@ func (s *Server) identityFromPAT(ctx context.Context, presented string) (auth.Id
 	// design). This is the mint-side half of the requireAuth tenant
 	// choke (Sentry ITERION-13/-1W/-1Z).
 	if teamID == "" && !u.IsSuperAdmin {
-		return auth.Identity{}, errors.New("token carries no team scope (owner has no default team) — re-create it with an explicit team")
+		return auth.Identity{}, identity.User{}, errors.New("token carries no team scope (owner has no default team) — re-create it with an explicit team")
 	}
 	var role identity.Role
 	var orgID string
 	if teamID != "" {
 		mb, err := st.GetMembership(ctx, u.ID, teamID)
 		if err != nil {
-			return auth.Identity{}, patReadFailure(fmt.Sprintf("read the membership of %s in team %s", u.ID, teamID), err, "token team unavailable")
+			return auth.Identity{}, identity.User{}, patReadFailure(fmt.Sprintf("read the membership of %s in team %s", u.ID, teamID), err, "token team unavailable")
 		}
 		role = mb.Role
 		// The parent org, which the browser path carries on the JWT. A PAT
@@ -778,18 +909,10 @@ func (s *Server) identityFromPAT(ctx context.Context, presented string) (auth.Id
 		// identity than the token was granted.
 		team, err := st.GetTeam(ctx, teamID)
 		if err != nil {
-			return auth.Identity{}, patReadFailure(fmt.Sprintf("read the org scope of team %s", teamID), err, "token org scope unavailable")
+			return auth.Identity{}, identity.User{}, patReadFailure(fmt.Sprintf("read the org scope of team %s", teamID), err, "token org scope unavailable")
 		}
 		orgID = team.OrgID
 	}
-	// last_used_at is observability — detached write off the hot path, to
-	// the store that authenticated the token.
-	tokenID := t.ID
-	s.goSafe("pat-markused", func() {
-		bg, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = pats.MarkUsed(bg, tokenID, now)
-	})
 	// The identity carries the effective expiry, so what it derives — a WS
 	// ticket, an emailed invitation — expires no later than the token.
 	var expires time.Time
@@ -808,7 +931,7 @@ func (s *Server) identityFromPAT(ctx context.Context, presented string) (auth.Id
 	if t.TeamID != "" {
 		teamPin, orgPin = t.TeamID, orgID
 	}
-	return auth.Identity{
+	principal := auth.Identity{
 		UserID: u.ID,
 		Email:  u.Email,
 		TeamID: teamID,
@@ -822,7 +945,17 @@ func (s *Server) identityFromPAT(ctx context.Context, presented string) (auth.Id
 		ExpiresAt:    expires,
 		TeamPin:      teamPin,
 		OrgPin:       orgPin,
-	}, nil
+	}
+	if s.authSvc == nil {
+		return auth.Identity{}, identity.User{}, errors.New("auth: missing PAT standing service")
+	}
+	live, err := s.authSvc.CheckStanding(ctx, principal)
+	if err != nil {
+		return auth.Identity{}, identity.User{}, patStandingFailure{err}
+	}
+	s.markPATUsed(t.ID)
+	principal.IsSuperAdmin = principal.IsSuperAdmin && live.IsSuperAdmin
+	return principal, live, nil
 }
 
 // wirePATState registers, on the auth service this server is built on, the
@@ -835,23 +968,19 @@ func (s *Server) wirePATState() {
 	if s.authSvc == nil {
 		return
 	}
-	s.authSvc.SetPATState(func(ctx context.Context, id string, now time.Time) (bool, error) {
-		// With personal access tokens off, none authenticates
-		// (resolvePATIdentity refuses every one), so none stands: what such
-		// a token minted while they were on — an emailed invitation — is
-		// refused as the token's own request would be, not left failing.
+	s.authSvc.SetPATReader(func(ctx context.Context, id string, now time.Time) (auth.PATSnapshot, error) {
 		if s.pats == nil {
-			return false, nil
+			return auth.PATSnapshot{}, nil
 		}
-		t, err := s.pats.Get(ctx, id)
+		row, err := s.pats.Get(ctx, id)
 		if errors.Is(err, pat.ErrNotFound) {
-			return false, nil
+			return auth.PATSnapshot{}, nil
 		}
 		if err != nil {
-			return false, err
+			return auth.PATSnapshot{}, err
 		}
-		return t.Usable(now, s.cfg.PATMaxTTL), nil
-	})
+		return auth.PATSnapshot{UserID: row.UserID, Usable: row.Usable(now, s.cfg.PATMaxTTL), Floor: row.TokenFloor, RevocationFloor: row.TokenRevocationFloor, Assurance: row.Assurance, Stamp: row.ProofStamp}, nil
+	}, s.pats)
 }
 
 // revokeAccountPATs revokes every personal access token of userID ("sign

@@ -11,15 +11,36 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/connection"
 	"github.com/iterion-cloud/iterion/pkg/forge"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/pat"
 	"github.com/iterion-cloud/iterion/pkg/secrets"
 	"github.com/iterion-cloud/iterion/pkg/store"
 	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
+const patCredential secrets.CredentialKind = "pat"
+
+func patUseMarker(ps pat.Store) secrets.UseMarker {
+	if ps == nil {
+		return nil
+	}
+	return func(ctx context.Context, use secrets.CredentialUse, at time.Time) error {
+		err := ps.MarkUsed(ctx, use.ID, at)
+		if errors.Is(err, pat.ErrNotFound) {
+			return nil
+		}
+		return err
+	}
+}
+func (s *Server) markPATUsed(id string) {
+	uses := s.credentialUses()
+	s.goSafe("pat-markused", func() { uses.RecordUse(context.Background(), secrets.CredentialUse{Kind: patCredential, ID: id}) })
+}
+
 // CredentialUseStores are the stores whose records carry a credential's
 // `last_used_at`: the server process's credential-use ledger writes each
 // kind through its store. A nil store wires no marker for its kind.
 type CredentialUseStores struct {
+	PAT              pat.Store
 	GenericSecrets   secrets.GenericSecretStore
 	ApiKeys          secrets.ApiKeyStore
 	OAuth            secrets.OAuthStore
@@ -35,6 +56,9 @@ type CredentialUseStores struct {
 // publisher, credential pool), each kind written through its own store.
 func NewCredentialUseLedger(logger *iterlog.Logger, st CredentialUseStores) *secrets.UseLedger {
 	markers := map[secrets.CredentialKind]secrets.UseMarker{}
+	if st.PAT != nil {
+		markers[patCredential] = patUseMarker(st.PAT)
+	}
 	if st.GenericSecrets != nil {
 		markers[secrets.CredentialGenericSecret] = secrets.GenericSecretUseMarker(st.GenericSecrets)
 	}
@@ -99,6 +123,7 @@ func (s *Server) credentialUses() secrets.UseRecorder {
 		}
 	}
 	s.credUses = secrets.NewUseLedger(s.logger, map[secrets.CredentialKind]secrets.UseMarker{
+		patCredential: lazy(patCredential, func() secrets.UseMarker { return patUseMarker(s.pats) }),
 		secrets.CredentialGenericSecret: lazy(secrets.CredentialGenericSecret, func() secrets.UseMarker {
 			if s.genericSecrets == nil {
 				return nil

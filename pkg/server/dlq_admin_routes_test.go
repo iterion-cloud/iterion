@@ -897,3 +897,18 @@ func TestDLQAdmin_ReplayOfAGuardedMessageIsRefusedLikeItsDelivery(t *testing.T) 
 		})
 	}
 }
+
+func (q *fakeDLQQueue) DiscardParked(ctx context.Context, pool string, want natsq.DLQMessage) error {
+	view, _, err := q.PeekPoolDLQ(ctx, pool, want.Seq)
+	if err != nil || view != want {
+		return natsq.ErrParkedChanged
+	}
+	return q.DiscardPoolDLQ(ctx, pool, want.Seq)
+}
+func (q *fakeDLQQueue) RepublishParked(ctx context.Context, pool string, want natsq.DLQMessage) (string, error) {
+	view, _, err := q.PeekPoolDLQ(ctx, pool, want.Seq)
+	if err != nil || view != want {
+		return "", natsq.ErrParkedChanged
+	}
+	return q.RepublishPoolDLQ(ctx, pool, want.Seq)
+}

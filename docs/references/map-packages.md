@@ -58,6 +58,7 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `internal/isolationenv` | the ONE reader of every environment variable that can LOWER the isolation of the operator's run. | — |
 | `internal/liveenv` | reads the launch knobs of the live e2e harness from the environment: the route every LLM node of a run is re-targeted at, the credential route that… | — |
 | `internal/mdcode` | answers one question about markdown: which of its bytes are code. | — |
+| `internal/mfaclient` | the wire contract shared by the two native clients. | — |
 | `internal/modtypes` | type-checks this module's packages as the compiler sees them, for the guard tests that hold a rule over the whole tree: which code references a door,… | — |
 | `internal/orgmove` | tests scripts/org-move/rename-module.sh, the script that moves the module and repository path to github.com/iterion-cloud/iterion… | — |
 | `internal/pricingtest` | isolates a test binary from the host's live model prices. | — |
@@ -78,6 +79,7 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `internal/sweep/forgeegress` | guards the forge credential egress chokepoint of pkg/server (pkg/server/forge_egress.go) over the code as the type checker resolves it: every forge… | — |
 | `internal/sweep/fortestcallers` | guards the test seams production packages export under a ForTest name. | — |
 | `internal/sweep/itertoken` | holds the zero-trace guard for the deprecated workflow extension that `.bot` replaced: TestNoIterExtensionAnywhere greps every tracked file of the… | — |
+| `internal/sweep/mfagate` | guards the registration and authority boundaries in ADR-191. | — |
 | `internal/sweep/mintchokepoint` | guards the derivation chokepoint over team-token mints across the whole module: every mint primitive demands the gate's verdict, the verdict is… | — |
 | `internal/sweep/modelseams` | holds the source sweeps that pin pkg/backend/model's seams across the whole module: no test discards the restore a global lookup install returns… | — |
 | `internal/sweep/publishedtree` | holds the guards over what this repository publishes as a whole: no tracked file under bots/, examples/, docs/, skills/, scripts/, charts/, ci/ or… | — |
@@ -97,8 +99,9 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `pkg/askusermcp` | holds the ask-user MCP tool surface shared by the two transports that expose it to a claude_code session: - the stdio server (`iterion`… | — |
 | `pkg/assistantmission` | persists bounded, host-authorized control loops between a conversational assistant and one target run. | `Store` |
 | `pkg/audit` | persists control-plane mutations into a queryable, tenant-scoped log. | `Store` |
-| `pkg/auth` | implements the multitenant authentication core: password hashing, JWT issuance/verification, refresh token rotation, and the per-request Identity… | `EmailChangeStore`, `JWTDenylist`, `PATRevoker`, `PasswordResetStore`, `SessionStore` |
+| `pkg/auth` | implements the multitenant authentication core: password hashing, JWT issuance/verification, refresh token rotation, and the per-request Identity… | `ActKeyRing`, `EmailChangeStore`, `JWTDenylist`, `PATRemover`, `PATRevoker`, `PATWriter`, `PasswordResetStore`, `ProofStore`, `ProvenanceEvidence`, `SessionStore` |
 | `pkg/auth/desktopsso` | holds the single-use, TTL-bounded ticket store that carries a DEFERRED login between the OIDC callback (which MINTS a ticket for a desktop SSO flow)… | `Store` |
+| `pkg/auth/mfa` | evaluates the assurance of human credentials under ADR-191. | `KeyRing`, `Method`, `Store` |
 | `pkg/auth/oidc` | owns the SSO connectors: Google, GitHub, and a generic OIDC discovery-based provider. | `Connector`, `StateStore` |
 | `pkg/auth/orgsso` | owns the per-tenant (per-org) SSO provider configuration: the rows an iterion org admin self-serves to enable login via their own Keycloak (a… | `DomainStore`, `Store` |
 | `pkg/auth/passwordseal` | the password-hash-sealing data migration: every account password hash still stored as a bare Argon2id PHC string is sealed under the secrets key… | — |
@@ -271,10 +274,12 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `pkg/git` | a minimal wrapper around the `git` CLI for the studio's modified-files panel. | — |
 | `pkg/gitgateway` | the per-run git smart-HTTP gateway: the one door through which a run's agent reaches its bound forge repository over git. | — |
 | `pkg/hostmcp` | serves the host-owned MCP HTTP transports a SANDBOXED run reaches over the per-run gateway listener (C082): the board tools (/api/v1/mcp/board) and… | `RouteMux`, `TokenStore` |
-| `pkg/identity` | owns the multitenant user/team/membership domain. | `Store` |
+| `pkg/identity` | owns the multitenant user/team/membership domain. | `ProvenanceStore`, `Store` |
 | `pkg/internal/appinfo` | — | — |
 | `pkg/internal/clilocate` | centralises the host-side probe used by backends that shell out to a CLI binary (claude, codex, …). | — |
+| `pkg/internal/credentialtx` | coordinates the stores participating in an account change. | `Runner` |
 | `pkg/internal/jsonl` | provides a crash-safe append-only JSONL file writer. | — |
+| `pkg/internal/mfatest` | supplies an independent authenticator to integration tests. | — |
 | `pkg/internal/mongotest` | supplies the contexts the Mongo-gated test suites use. | — |
 | `pkg/internal/mongoutil` | holds tiny helpers for the Mongo driver shared across iterion's storage packages (pkg/store/mongo, pkg/identity, pkg/secrets, pkg/auth). | — |
 | `pkg/internal/proc` | holds tiny process-management primitives shared across iterion's shell-out wrappers (gitCmd, dockerCmd, kubectlCmd, tool nodes, hook and guard… | — |
@@ -292,11 +297,12 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `pkg/marketplace/marketplacetest` | holds the conformance suite both marketplace store twins (the JSON file store and the Mongo store) run, so the rule they apply is checked once… | — |
 | `pkg/memlimit` | derives the Go GC's memory limit from the container's cgroup ceiling at startup (#2693), so the collector works harder as the pod nears its limit… | — |
 | `pkg/memory` | provides the per-workspace iterion memory tree at ~/.iterion/projects/<encoded-workdir>/memory/<scope>/. | — |
-| `pkg/migrate` | the data-migration runner: every persisted-data migration is a registered Step of one runner, and a ledger records what each step counted, changed… | `AsOfCensus`, `CensusItem`, `CommittedReader`, `Ledger`, `PreApplier`, `Scoped`, `Step` |
+| `pkg/migrate` | the data-migration runner: every persisted-data migration is a registered Step of one runner, and a ledger records what each step counted, changed… | `AsOfCensus`, `CensusItem`, `CommittedReader`, `FleetReader`, `FleetWatcher`, `Ledger`, `PreApplier`, `Scoped`, `Step` |
 | `pkg/migrate/epoch` | the persistence epoch this binary carries: the ordered steps `iterion migrate epoch` runs and the boot floor checks, the census items its --census… | — |
 | `pkg/migrate/migratetest` | the contract suite of pkg/migrate: the ledger contract both twins pass, the runner contract run on each backend, and the kill -9 witness of a… | `Backend`, `Records` |
 | `pkg/migrate/preflight` | holds the census items of the v8 cut (v8 L6-02): the read-only counts an operator reads, at T-weeks, T-7, T-1 and in the window, of what the store… | — |
 | `pkg/migrate/steps/dslv8` | the migration step that rewrites the bot sources the cloud store holds (pkg/botsource) with the remedies of `iterion fix --to v8` (pkg/dsl/fix): v8… | — |
+| `pkg/migrate/steps/mfarecords` | implements the explicit provenance backfill and first-claim role snapshot of ADR-191 §2 and §9. | `Backfill` |
 | `pkg/migrate/steps/pairorder` | the migration step that rewrites the routing pair orders the cloud store holds from the codex harness to claw, before the codex pairs are refused:… | — |
 | `pkg/modelcatalog` | crosses the four sources that together answer "which models can I actually use here": 	model.KnownModelSpecs() — what iterion knows about (curated… | — |
 | `pkg/modelprefs` | persists an operator's chosen model/backend/effort for a long-lived surface, so the choice survives the surface rather than being re-made every time… | `Store` |

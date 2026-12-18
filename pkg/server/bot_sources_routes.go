@@ -610,6 +610,9 @@ func (s *Server) deleteBotSourceFileFor(w http.ResponseWriter, r *http.Request, 
 func (s *Server) writeBotSource(w http.ResponseWriter, r *http.Request, tenantID, userID string, bs botsource.BotSource, presented map[string]string, removedByName string, warnings ...string) {
 	out, created, err := s.storeBotSource(r.Context(), tenantID, userID, bs, presented, removedByName)
 	if err != nil {
+		if s.answeredPlatformWrite(w, r, err) {
+			return
+		}
 		var deleted botSourceDeletedError
 		switch {
 		case s.writeStoredFileRefusal(w, r, err):
@@ -663,6 +666,22 @@ func (e botSourceDeletedError) Error() string {
 // (botCredentialWriteAdmitted), a creation judged against no bundle at all.
 // created reports a creation.
 func (s *Server) storeBotSource(ctx context.Context, tenantID, userID string, bs botsource.BotSource, presented map[string]string, removedByName string) (out botsource.BotSource, created bool, err error) {
+	if !botsource.IsPlatform(tenantID) || !s.authSvc.RecordsEnabled() {
+		return s.persistBotSource(ctx, tenantID, userID, bs, presented, removedByName)
+	}
+	inputs := []string{tenantID, bs.Slug, bs.ID, strconv.Itoa(bs.Version), botsource.Digest(bs.Files), removedByName}
+	var storeErr error
+	replay, err := s.platformMutation(ctx, "platform-bot-write", inputs, func(tx context.Context) error {
+		out, created, storeErr = s.persistBotSource(tx, tenantID, userID, bs, presented, removedByName)
+		return storeErr
+	})
+	if replay || err != nil && (storeErr == nil || !errors.Is(err, storeErr)) {
+		return botsource.BotSource{}, false, platformWriteResult{err}
+	}
+	return out, created, err
+}
+
+func (s *Server) persistBotSource(ctx context.Context, tenantID, userID string, bs botsource.BotSource, presented map[string]string, removedByName string) (out botsource.BotSource, created bool, err error) {
 	// The sandbox image the bundle names is the operator's image policy's to
 	// admit, here where every update and creation of a bot's files lands.
 	if err := s.refuseBundleSandboxImages(bs.Files); err != nil {
@@ -778,7 +797,11 @@ func (s *Server) deleteBotSourceFor(w http.ResponseWriter, r *http.Request, tena
 			return
 		}
 	}
-	if err := s.botSources.Delete(ctx, bs.ID, version); err != nil {
+	if botsource.IsPlatform(tenantID) && s.authSvc.RecordsEnabled() {
+		if !s.platformWrite(w, r.WithContext(ctx), "platform-bot-delete", []any{tenantID, bs.ID, version}, func(tx context.Context) error { return s.botSources.Delete(tx, bs.ID, version) }) {
+			return
+		}
+	} else if err := s.botSources.Delete(ctx, bs.ID, version); err != nil {
 		s.botSourceError(w, r, err)
 		return
 	}
@@ -865,7 +888,18 @@ func (s *Server) forkBotSourceFor(w http.ResponseWriter, r *http.Request, tenant
 		s.botSourceError(w, r, err)
 		return
 	}
-	out, err := s.botSources.Create(store.WithTenant(r.Context(), tenantID), bs)
+	var out botsource.BotSource
+	if botsource.IsPlatform(tenantID) && s.authSvc.RecordsEnabled() {
+		if !s.platformWrite(w, r, "platform-bot-fork", []string{tenantID, slug}, func(tx context.Context) error {
+			var e error
+			out, e = s.botSources.Create(store.WithTenant(tx, tenantID), bs)
+			return e
+		}) {
+			return
+		}
+	} else {
+		out, err = s.botSources.Create(store.WithTenant(r.Context(), tenantID), bs)
+	}
 	if err != nil {
 		s.botSourceError(w, r, err)
 		return

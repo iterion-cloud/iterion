@@ -456,6 +456,10 @@ func (s *Server) handleAuthoringChange(w http.ResponseWriter, r *http.Request, c
 	}
 	version, recovery, warnings, err := s.commitAuthoring(r, target, previews, resolved)
 	if err != nil {
+		if s.answeredPlatformWrite(w, r, err) {
+			return
+		}
+
 		// A typed refusal of the write (the engine floor the edit's syntax
 		// asks for) carries its code, like a refusal of the preview: the
 		// client acts on the code, not on the sentence.

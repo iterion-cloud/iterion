@@ -80,9 +80,14 @@ var (
 	ErrProviderUnavailable = errors.New("oidc: provider is unavailable")
 )
 
+// LinkAnswer binds a browser state to a server-side MFA challenge.
+// The opaque digest is never accepted at a public endpoint.
+type LinkAnswer struct{ Challenge, Factor, Provider string }
+
 // PendingAuth captures the per-flow state held server-side between
 // /start and /callback. Stored in a StateStore (memory by default).
 type PendingAuth struct {
+	Answer       *LinkAnswer
 	Provider     string
 	State        string
 	CodeVerifier string

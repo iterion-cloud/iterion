@@ -359,6 +359,12 @@ const priceFeedExecEnv = "ITERION_PRICE_FEED_EXEC"
 // outlive it — a fetched feed later written under the same name would
 // inherit the declaration's entries as its own retained, fresh word.
 func (s *Server) priceFeedRefresh(ctx context.Context, scopeDocID string, feed pricefeed.FeedConfig) (pricefeed.SyncOutcome, error) {
+	return s.prepareFeed(ctx, scopeDocID, feed, s.priceFeedStates.Put)
+}
+
+type saveFeed func(context.Context, string, *pricefeed.StateRecord) error
+
+func (s *Server) prepareFeed(ctx context.Context, scopeDocID string, feed pricefeed.FeedConfig, save saveFeed) (pricefeed.SyncOutcome, error) {
 	if feed.Type == pricefeed.TypeExec && !priceFeedExecAllowed() {
 		err := fmt.Errorf("exec price feeds are the platform operator's: export %s=1 in the deployment's environment to arm them (super-admin configures them)", priceFeedExecEnv)
 		stateID := pricefeed.StateDocID(scopeDocID, feed.Name)
@@ -373,7 +379,7 @@ func (s *Server) priceFeedRefresh(ctx context.Context, scopeDocID string, feed p
 			state.FreshFor = prev.FreshFor
 			state.Status = pricefeed.DeriveStatus(prev.Entries, prev.RefreshedAt, prev.FreshFor, err.Error(), time.Now())
 		}
-		if putErr := s.priceFeedStates.Put(ctx, stateID, &state); putErr != nil {
+		if putErr := save(ctx, stateID, &state); putErr != nil {
 			return pricefeed.SyncOutcome{}, putErr
 		}
 		return pricefeed.SyncOutcome{Feed: feed.Name, Status: pricefeed.StateFailing, Error: err.Error()}, nil
@@ -426,7 +432,7 @@ func (s *Server) priceFeedRefresh(ctx context.Context, scopeDocID string, feed p
 			return outcome, nil
 		}
 	}
-	if err := s.priceFeedStates.Put(ctx, stateID, &state); err != nil {
+	if err := save(ctx, stateID, &state); err != nil {
 		return outcome, err
 	}
 	return outcome, nil

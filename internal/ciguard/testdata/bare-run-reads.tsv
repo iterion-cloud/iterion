@@ -190,7 +190,7 @@ pkg/server/outcome_router.go	(*Server).routeOutcomeOfferBefore	LoadRun	2	P5e: an
 pkg/server/outcome_spine.go	(*Server).stampRunOutcome	LoadRun	1	P5e: an API or background reader
 pkg/server/pipeline_admission.go	(*Server).reconcileFinishedTickets	LoadRun	1	P5e: an API or background reader
 pkg/server/pipeline_admission.go	pipelineTicketLaunchable	LoadRun	1	P5e: an API or background reader
-pkg/server/queue_sweeper.go	(*Server).handleDLQReplay	LoadRun	1	P5e: an API or background reader
+pkg/server/queue_sweeper.go	(*Server).handleDLQReplay	LoadRun	2	P5e: admission and transactional replay recheck by platform staff
 pkg/server/retry_probe.go	(*Server).standDownProbedRetry	LoadRun	1	P5e: an API or background reader
 pkg/server/retry_sweeper.go	(*Server).resumeDueRetry	LoadRun	2	P5e: an API or background reader
 pkg/server/retry_sweeper.go	(*Server).retryMaxAttempts	LoadRun	1	P5e: an API or background reader

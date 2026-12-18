@@ -10,7 +10,15 @@ vi.mock("@/api/typed", async () => {
 
 import { apiGet, apiPost } from "@/api/typed";
 import { ApiError } from "@/api/client";
-import { listMyTokens, purgeMyToken, tokenStatus, type PersonalAccessToken } from "@/api/pats";
+import {
+  createMyToken,
+  enableMyToken,
+  listMyTokens,
+  purgeMyToken,
+  regenerateMyToken,
+  tokenStatus,
+  type PersonalAccessToken,
+} from "@/api/pats";
 
 beforeEach(() => {
   vi.mocked(apiGet).mockReset();
@@ -24,6 +32,30 @@ const base: PersonalAccessToken = {
   created_at: "2026-11-01T00:00:00Z",
   user_id: "u",
 };
+
+describe("PAT act receipts", () => {
+  const receipt = { done: true, act_id: "a".repeat(32) };
+
+  it("keeps the first delivery for creation and regeneration", async () => {
+    const created = { pat: base, token: "fixture" };
+    const regenerated = { ...created, replaced: "p0", invitations_revoked: [] };
+    vi.mocked(apiPost).mockResolvedValueOnce(created as never).mockResolvedValueOnce(regenerated as never);
+    await expect(createMyToken({ name: base.name })).resolves.toEqual(created);
+    await expect(regenerateMyToken("p0")).resolves.toEqual(regenerated);
+  });
+
+  it("explains how to recover when the first delivery was lost", async () => {
+    vi.mocked(apiPost).mockResolvedValue(receipt as never);
+    await expect(createMyToken({ name: base.name })).rejects.toThrow(/Revoke it and create another/);
+    await expect(regenerateMyToken("p0")).rejects.toThrow(/Revoke it and create another/);
+    expect(apiPost).toHaveBeenCalledTimes(2);
+  });
+
+  it("accepts a receipt for re-enabling, which delivers no plaintext", async () => {
+    vi.mocked(apiPost).mockResolvedValueOnce(receipt as never);
+    await expect(enableMyToken(base.id)).resolves.toEqual(receipt);
+  });
+});
 
 describe("listMyTokens", () => {
   it("asks for the revoked tokens only when told to", async () => {
@@ -81,6 +113,10 @@ describe("tokenStatus", () => {
   const now = new Date("2026-11-10T00:00:00Z");
   it.each([
     ["active", base],
+    ["active", { ...base, disabled_by_floor: false }],
+    ["disabled", { ...base, disabled_by_floor: true }],
+    ["expired", { ...base, disabled_by_floor: true, expires_at: "2026-11-05T00:00:00Z" }],
+    ["revoked", { ...base, disabled_by_floor: true, revoked_at: "2026-11-03T00:00:00Z" }],
     ["disabled", { ...base, disabled_at: "2026-11-02T00:00:00Z" }],
     ["expired", { ...base, expires_at: "2026-11-05T00:00:00Z" }],
     ["expired", { ...base, disabled_at: "2026-11-02T00:00:00Z", expires_at: "2026-11-05T00:00:00Z" }],

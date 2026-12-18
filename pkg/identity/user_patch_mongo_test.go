@@ -38,7 +38,8 @@ func userPatchSeed() User {
 	locked := patchSeedTime.Add(time.Hour)
 	login := patchSeedTime.Add(2 * time.Hour)
 	return User{
-		ID:                     "patch-keys",
+		ID:         "patch-keys",
+		Provenance: &AccountProvenance{Sticky: true}, CredentialVersion: 11, StandingStamp: 12, ProtectionVersion: 13, Touch: 14, TokenFloor: 15, TokenRevocationFloor: 16, GrantVersions: map[string]int64{"team-1": 17},
 		Email:                  "patch-keys@example.org",
 		Name:                   "Seed Name",
 		PasswordHash:           "seed-hash",
@@ -77,6 +78,12 @@ func applyUserPatchSetThroughBSON(t *testing.T, seed User, p UserPatch) User {
 	update := userPatchUpdate(p, patchAfterTime)
 	for k, v := range update["$set"].(bson.M) {
 		doc[k] = v
+	}
+	if inc, ok := update["$inc"].(bson.M); ok {
+		for k, v := range inc {
+			old, _ := doc[k].(int64)
+			doc[k] = old + v.(int64)
+		}
 	}
 	if add, ok := update["$addToSet"].(bson.M); ok {
 		for k, v := range add {
@@ -144,6 +151,7 @@ func TestUserPatchSetWritesTheSameRowAsTheMemoryTwin(t *testing.T) {
 		patch UserPatch
 	}{
 		{"name", UserPatch{Name: &name}},
+		{"provenance", UserPatch{Provenance: &AccountProvenance{Marked: true}}},
 		{"password_hash", UserPatch{PasswordHash: &hash}},
 		{"status", UserPatch{Status: &pending}},
 		{"is_super_admin", UserPatch{IsSuperAdmin: &notSuper}},

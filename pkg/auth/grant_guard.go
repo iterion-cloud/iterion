@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
+
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 
 	"github.com/iterion-cloud/iterion/pkg/identity"
 )
@@ -26,6 +29,15 @@ import (
 // always sees the other write.
 type grantGuard struct {
 	identity.Store
+	records bool
+}
+
+func (g grantGuard) CreateInvitation(ctx context.Context, inv identity.Invitation) error {
+	if g.records {
+		role := string(inv.Role) + "/" + string(inv.OrgRole)
+		inv.Provenance = identity.NewGrantProvenance(role, inv.CreatedAt, grantProofs(ctx))
+	}
+	return g.Store.CreateInvitation(ctx, inv)
 }
 
 // erasureCompensationKey marks the context of the erasure's own
@@ -52,6 +64,14 @@ func (g grantGuard) UpsertMembership(ctx context.Context, m identity.Membership)
 	if err := g.refuseErased(ctx, m.UserID, what); err != nil {
 		return err
 	}
+	if g.records && !isErasureCompensation(ctx) {
+		old, err := g.GetMembership(ctx, m.UserID, m.TeamID)
+		if err != nil && !errors.Is(err, identity.ErrNotFound) {
+			return err
+		}
+		anchors := mfa.Union(grantProofs(ctx), old.Provenance.Resolve(string(old.Role), nil))
+		m.Provenance = identity.NewGrantProvenance(string(m.Role), time.Now().UTC(), anchors)
+	}
 	if err := g.Store.UpsertMembership(ctx, m); err != nil {
 		return err
 	}
@@ -64,6 +84,14 @@ func (g grantGuard) UpsertOrgMembership(ctx context.Context, m identity.OrgMembe
 	what := "a membership of org " + m.OrgID
 	if err := g.refuseErased(ctx, m.UserID, what); err != nil {
 		return err
+	}
+	if g.records && !isErasureCompensation(ctx) {
+		old, err := g.GetOrgMembership(ctx, m.UserID, m.OrgID)
+		if err != nil && !errors.Is(err, identity.ErrNotFound) {
+			return err
+		}
+		anchors := mfa.Union(grantProofs(ctx), old.Provenance.Resolve(string(old.Role), nil))
+		m.Provenance = identity.NewGrantProvenance(string(m.Role), time.Now().UTC(), anchors)
 	}
 	if err := g.Store.UpsertOrgMembership(ctx, m); err != nil {
 		return err

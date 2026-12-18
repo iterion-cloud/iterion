@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
 	"sync"
 	"time"
 
@@ -227,15 +228,17 @@ func (s *MongoStore[T]) DeleteIfUnchanged(ctx context.Context, prevUpdatedAt tim
 
 // MemoryStore is the in-process Store for tests and single-process wiring.
 type MemoryStore[T any] struct {
-	mu  sync.Mutex
 	rec *T
 }
 
 func NewMemoryStore[T any]() *MemoryStore[T] { return &MemoryStore[T]{} }
 
-func (m *MemoryStore[T]) Get(context.Context) (*T, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryStore[T]) Get(ctx context.Context) (*T, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	if m.rec == nil {
 		return nil, nil
 	}
@@ -243,19 +246,25 @@ func (m *MemoryStore[T]) Get(context.Context) (*T, error) {
 	return &cp, nil
 }
 
-func (m *MemoryStore[T]) Put(_ context.Context, rec T) error {
+func (m *MemoryStore[T]) Put(ctx context.Context, rec T) error {
 	stampUpdatedAt(&rec)
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	m.rec = &rec
 	return nil
 }
 
 // PutIfUnchanged is the MemoryStore mirror of the Mongo CAS write.
-func (m *MemoryStore[T]) PutIfUnchanged(_ context.Context, rec T, prevUpdatedAt time.Time) (bool, error) {
+func (m *MemoryStore[T]) PutIfUnchanged(ctx context.Context, rec T, prevUpdatedAt time.Time) (bool, error) {
 	stampUpdatedAt(&rec)
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
 	switch {
 	case m.rec == nil:
 		if !prevUpdatedAt.IsZero() {
@@ -269,17 +278,23 @@ func (m *MemoryStore[T]) PutIfUnchanged(_ context.Context, rec T, prevUpdatedAt 
 }
 
 // Delete is the MemoryStore mirror of the Mongo clear-outright write.
-func (m *MemoryStore[T]) Delete(context.Context) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryStore[T]) Delete(ctx context.Context) error {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	m.rec = nil
 	return nil
 }
 
 // DeleteIfUnchanged is the MemoryStore mirror of the Mongo CAS clear.
-func (m *MemoryStore[T]) DeleteIfUnchanged(_ context.Context, prevUpdatedAt time.Time) (bool, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryStore[T]) DeleteIfUnchanged(ctx context.Context, prevUpdatedAt time.Time) (bool, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
 	switch {
 	case m.rec == nil:
 		if !prevUpdatedAt.IsZero() {
@@ -518,4 +533,10 @@ func (r *Resolver[T]) Invalidate() {
 // NewMongoRunnerPools is the sovereign-pool registry store (#2029).
 func NewMongoRunnerPools(db *mongo.Database) *MongoStore[RunnerPools] {
 	return &MongoStore[RunnerPools]{col: db.Collection(colPlatformSettings), docID: FamilyRunnerPools}
+}
+
+func (m *MemoryStore[T]) view(ctx context.Context) (*MemoryStore[T], func(), error) {
+	return credentialtx.ViewContext(ctx, credentialtx.SharedMemory(), m, func() *MemoryStore[T] {
+		return &MemoryStore[T]{rec: m.rec}
+	}, func(v *MemoryStore[T]) { m.rec = v.rec })
 }

@@ -167,6 +167,23 @@ Details:
 
 ## 7. Password & account security
 
+When your deployment enables second factors, use the [remote CLI](cloud-cli.md)
+or the [account API](cloud-rest-api.md) to enroll an authenticator.
+Keep the setup URI private. Enter the current code to finish enrollment.
+Save the recovery codes in a safe place before closing the response.
+Each recovery code works once. Generating a new batch retires the previous
+batch. If the confirmation reports legacy compatibility, your app used
+SHA-1 instead of the requested SHA-512.
+
+Your first enrollment signs out the other sessions and disables existing
+personal access tokens. Review each one before re-enabling it. Its original
+proofs stay unchanged. A revoked token cannot be re-enabled. If you lose
+the authenticator and all recovery codes, contact the deployment operator.
+A password reset by email alone does not remove a second factor.
+If you see a recovery in progress, complete sign-in with an independent
+method the account offers. When email is enabled, changes to your factors
+trigger a notice. These notices never contain a setup URI or recovery code.
+
 - **Forgot password** — when the deployment has email enabled, the
   login page offers a reset link (valid 60 minutes, single use; every
   other session is revoked on completion). Without email, ask an

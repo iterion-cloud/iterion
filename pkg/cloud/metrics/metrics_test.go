@@ -211,3 +211,22 @@ func TestNew_ServesEveryChildARuleReadsAtZero(t *testing.T) {
 		t.Fatal("no launch-denial reason, webhook provider, fail-open arm or rate-limit bucket to create")
 	}
 }
+
+func TestAccessRemovalsOnlyExposeKind(t *testing.T) {
+	r := New()
+	r.AccessRemovalsNotDurableTotal.WithLabelValues("revoke_pat").Inc()
+	families, err := r.reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, family := range families {
+		if family.GetName() == "iterion_access_removals_not_durable_total" {
+			m := family.Metric[0]
+			if len(m.Label) != 1 || m.Label[0].GetName() != "kind" || m.Label[0].GetValue() != "revoke_pat" || m.Counter.GetValue() != 1 {
+				t.Error("unexpected label set or count")
+			}
+			return
+		}
+	}
+	t.Fatal("missing removal counter")
+}

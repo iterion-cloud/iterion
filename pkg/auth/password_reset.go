@@ -4,15 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
+	"maps"
 	"time"
 
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
 
 	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
 	"github.com/iterion-cloud/iterion/pkg/internal/mongoutil"
 	"github.com/iterion-cloud/iterion/pkg/mail"
 )
@@ -68,7 +70,7 @@ const resetsCollectionName = "password_resets"
 type MongoPasswordResetStore struct{ coll *mongo.Collection }
 
 func NewMongoPasswordResetStore(db *mongo.Database) *MongoPasswordResetStore {
-	return &MongoPasswordResetStore{coll: db.Collection(resetsCollectionName)}
+	return &MongoPasswordResetStore{coll: db.Collection(resetsCollectionName, options.Collection().SetReadPreference(readpref.Primary()))}
 }
 
 func (s *MongoPasswordResetStore) EnsureSchema(ctx context.Context) error {
@@ -122,26 +124,36 @@ func (s *MongoPasswordResetStore) Consume(ctx context.Context, id string, at tim
 // ---- Memory store ----
 
 type MemoryPasswordResetStore struct {
-	mu     sync.Mutex
+	coord  *credentialtx.Memory
 	byID   map[string]PasswordReset
 	byHash map[string]string
 }
 
 func NewMemoryPasswordResetStore() *MemoryPasswordResetStore {
-	return &MemoryPasswordResetStore{byID: map[string]PasswordReset{}, byHash: map[string]string{}}
+	return NewMemoryPasswordResetStoreWithCoordinator(credentialtx.SharedMemory())
 }
 
-func (s *MemoryPasswordResetStore) Create(_ context.Context, p PasswordReset) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func NewMemoryPasswordResetStoreWithCoordinator(coord *credentialtx.Memory) *MemoryPasswordResetStore {
+	return &MemoryPasswordResetStore{coord: coord, byID: map[string]PasswordReset{}, byHash: map[string]string{}}
+}
+
+func (s *MemoryPasswordResetStore) Create(ctx context.Context, p PasswordReset) error {
+	s, unlock, err := s.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	s.byID[p.ID] = p
 	s.byHash[p.TokenHash] = p.ID
 	return nil
 }
 
-func (s *MemoryPasswordResetStore) GetByTokenHash(_ context.Context, hash string) (PasswordReset, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryPasswordResetStore) GetByTokenHash(ctx context.Context, hash string) (PasswordReset, error) {
+	s, unlock, err := s.view(ctx)
+	if err != nil {
+		return PasswordReset{}, err
+	}
+	defer unlock()
 	id, ok := s.byHash[hash]
 	if !ok {
 		return PasswordReset{}, ErrResetNotFound
@@ -149,9 +161,12 @@ func (s *MemoryPasswordResetStore) GetByTokenHash(_ context.Context, hash string
 	return s.byID[id], nil
 }
 
-func (s *MemoryPasswordResetStore) Release(_ context.Context, id string, at time.Time) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryPasswordResetStore) Release(ctx context.Context, id string, at time.Time) error {
+	s, unlock, err := s.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	p, ok := s.byID[id]
 	if !ok || p.ConsumedAt == nil || !p.ConsumedAt.Equal(at) {
 		return nil
@@ -161,9 +176,12 @@ func (s *MemoryPasswordResetStore) Release(_ context.Context, id string, at time
 	return nil
 }
 
-func (s *MemoryPasswordResetStore) DeleteByUser(_ context.Context, userID string) (int64, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryPasswordResetStore) DeleteByUser(ctx context.Context, userID string) (int64, error) {
+	s, unlock, err := s.view(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	var n int64
 	for id, p := range s.byID {
 		if p.UserID == userID {
@@ -175,9 +193,12 @@ func (s *MemoryPasswordResetStore) DeleteByUser(_ context.Context, userID string
 	return n, nil
 }
 
-func (s *MemoryPasswordResetStore) Consume(_ context.Context, id string, at time.Time) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryPasswordResetStore) Consume(ctx context.Context, id string, at time.Time) (bool, error) {
+	s, unlock, err := s.view(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
 	p, ok := s.byID[id]
 	if !ok || p.ConsumedAt != nil {
 		return false, nil
@@ -231,7 +252,27 @@ func (s *Service) RequestPasswordReset(ctx context.Context, email string) error 
 		CreatedAt: now,
 		ExpiresAt: now.Add(ResetTokenTTL),
 	}
-	if err := s.resets.Create(ctx, rec); err != nil {
+	if s.RecordsEnabled() {
+		// Serialize this insert with address changes and the erasure mark.
+		// A request admitted before the terminal scrub must never recreate
+		// the former address after that scrub.
+		acts := s.records.acts
+		err = credentialtx.Retry(ctx, acts.timeout, func(attempt context.Context) error {
+			return acts.runner.Run(attempt, func(tx context.Context) error {
+				live, err := s.store.WriteCredential(tx, u.ID, identity.CredentialWrite{})
+				if err != nil {
+					return err
+				}
+				if live.Status.SignInRefused() || live.Email != rec.Email {
+					return ErrInvalidCredentials
+				}
+				return s.resets.Create(tx, rec)
+			})
+		})
+	} else {
+		err = s.resets.Create(ctx, rec)
+	}
+	if err != nil {
 		s.logf("auth: persist reset: %v", err)
 		return nil
 	}
@@ -270,6 +311,9 @@ func (s *Service) ConfirmPasswordReset(ctx context.Context, token, newPassword, 
 	}
 	if err != nil {
 		return LoginResult{}, fmt.Errorf("auth: read the reset record: %w", err)
+	}
+	if s.records != nil {
+		return s.runPasswordAct(ctx, passwordAct{kind: mailPassword, user: rec.UserID, reset: rec, next: newPassword, userAgent: userAgent, ip: ip})
 	}
 	// Millisecond precision, the store's: Release matches the stamp exactly.
 	now := s.now().UTC().Truncate(time.Millisecond)
@@ -384,6 +428,9 @@ func (s *Service) releaseReset(ctx context.Context, id string, at time.Time) {
 func (s *Service) ChangePassword(ctx context.Context, userID, currentPassword, newPassword, userAgent, ip string) (LoginResult, error) {
 	if len(newPassword) < MinPasswordLen {
 		return LoginResult{}, ErrPasswordWeak
+	}
+	if s.records != nil {
+		return s.runPasswordAct(ctx, passwordAct{kind: sessionPassword, user: userID, current: currentPassword, next: newPassword, userAgent: userAgent, ip: ip})
 	}
 	u, err := s.store.GetUser(ctx, userID)
 	if errors.Is(err, identity.ErrNotFound) {
@@ -565,4 +612,18 @@ func (s *Service) logf(format string, args ...any) {
 	if s.logger != nil {
 		s.logger.Warn(format, args...)
 	}
+}
+
+func (m *MemoryPasswordResetStore) view(ctx context.Context) (*MemoryPasswordResetStore, func(), error) {
+	return credentialtx.ViewContext(ctx, m.coord, m, m.clone, m.publish)
+}
+func (m *MemoryPasswordResetStore) clone() *MemoryPasswordResetStore {
+	v := *m
+	v.byID = maps.Clone(m.byID)
+	v.byHash = maps.Clone(m.byHash)
+	return &v
+}
+func (m *MemoryPasswordResetStore) publish(v *MemoryPasswordResetStore) {
+	m.byID = v.byID
+	m.byHash = v.byHash
 }

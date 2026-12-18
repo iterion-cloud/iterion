@@ -1,0 +1,455 @@
+package mfa
+
+import (
+	"slices"
+	"time"
+)
+
+// Act identifies the writes which must ask for proof before general
+// step-ups are armed. Admin targets are read afresh in the transaction.
+type Act string
+
+const (
+	IssueRecoveryCodes Act = "issue_recovery_codes"
+	RemoveFactor       Act = "remove_factor"
+	AdminReset         Act = "admin_reset"
+	WritePlatformRole  Act = "write_platform_role"
+	ChangeAdminStatus  Act = "change_admin_status"
+	ChangeAdminAddress Act = "change_admin_address"
+	EraseAdmin         Act = "erase_admin"
+	EndOtherSessions   Act = "end_other_sessions"
+)
+
+// Request is assembled from trusted store and verifier results, never
+// from access-token display claims. Verified contains only this challenge.
+// The service validates the root, expiration and generation against the
+// primary before evaluation and again at the write.
+type Request struct {
+	AccountID    string
+	Generation   int64
+	Root         string
+	Use          Use
+	Scope        Scope
+	Account      Account
+	Policy       Policy
+	Carried      Assurance
+	Verified     []Proof
+	Now          time.Time
+	RecordsArmed bool
+	Revoked      bool
+	PAT          bool
+
+	Category         Category
+	Act              Act
+	TargetAdmin      bool
+	TargetEnrolled   bool
+	ExcludeProviders []string
+	ExcludeAnchors   Anchors
+}
+
+// Decision is a transaction plan. When it grants, the caller must commit
+// every change and consumption before publishing the credential. ReplaceRoot
+// requires moving the old lineage's links and retiring the old root.
+type Decision struct {
+	Outcome     Outcome
+	Verdict     Verdict
+	Candidates  []string
+	Changes     []Change
+	Consume     []string
+	ReplaceRoot bool
+	ClearSticky bool
+}
+
+type evaluation struct {
+	Request
+	gate Gate
+}
+
+func Evaluate(r Request) Decision { return compiled.Evaluate(r) }
+
+func (g Gate) Evaluate(r Request) Decision {
+	e := evaluation{Request: r, gate: g}
+	if !e.prepare() {
+		return Decision{Outcome: Refused}
+	}
+	return e.decide()
+}
+
+func (e *evaluation) prepare() bool {
+	if e.Generation < 0 || e.AccountID == "" || e.Root == "" || !e.Scope.Valid() || e.Now.IsZero() || e.Account.Disabled || e.Revoked {
+		return false
+	}
+	if e.Policy.Minimum != "" && e.Policy.Minimum.rank() == 0 || e.Policy.MaximumAge < 0 {
+		return false
+	}
+	for _, req := range e.Policy.Binding {
+		if !req.Scope.Valid() || !e.Scope.includes(req.Scope) || req.Minimum.rank() == 0 {
+			return false
+		}
+	}
+	if e.PAT && (e.Use == Open || e.Use == Renew || e.Use == StepUp || e.Use == Enroll || len(e.Verified) > 0) {
+		return false
+	}
+	switch e.Use {
+	case Open:
+		if len(e.Verified) == 0 || !e.Verified[0].Method.primary() ||
+			e.Carried.Version != 0 || len(e.Carried.Proofs) > 0 {
+			return false
+		}
+	case Renew, Rescope, Check, Replace:
+		if len(e.Verified) > 0 {
+			return false
+		}
+	case StepUp, Enroll:
+	default:
+		return false
+	}
+	if !e.prepareCategory() {
+		return false
+	}
+	if e.Use != Open && !e.storedValid() {
+		return false
+	}
+	if !e.RecordsArmed {
+		e.Account.Marked = false
+	}
+
+	ids := make(map[string]bool, len(e.Account.Credentials))
+	for _, c := range e.Account.Credentials {
+		if c.ID == "" || ids[c.ID] || c.Method == KindStandIn {
+			return false
+		}
+		ids[c.ID] = true
+	}
+	for i, p := range e.Verified {
+		if !ids[p.FactorID] || p.At.IsZero() || p.At.After(e.Now) {
+			return false
+		}
+		delete(ids, p.FactorID)
+		c, _ := e.Account.find(p.FactorID)
+		if c.Unusable || c.Version != p.FactorVersion || c.Method != p.Method || !p.Anchors.Equal(c.Anchors) ||
+			(c.ProviderAnchor != "" && !c.Anchors.Contains(c.ProviderAnchor)) {
+			return false
+		}
+		if !e.accepted(c.Proof(p.At), PlatformScope()) {
+			return false
+		}
+		if i == 0 {
+			e.Verified = cloneProofs(e.Verified)
+		}
+		// Take all decision fields from the verified credential's current
+		// row. In particular a link can never assert itself as a factor.
+		q := c.Proof(p.At)
+		q.AssertedTime = p.AssertedTime
+		q.Replaced = p.Replaced
+		q.Opening = e.Use == Open
+		q.Challenge = e.Carried.lastChallenge() + 1
+		if q.Challenge <= 0 {
+			return false
+		}
+		e.Verified[i] = q
+	}
+	return true
+}
+
+func (e *evaluation) prepareCategory() bool {
+	if e.Use == Enroll {
+		if !e.RecordsArmed || e.Scope != AccountScope() || e.Act != "" {
+			return false
+		}
+		e.Category = AccountSecurity
+		return true
+	}
+	if e.Use != StepUp {
+		return e.Category == "" && e.Act == ""
+	}
+	switch e.Act {
+	case "":
+		if _, ok := e.Category.MaximumAge(); !ok {
+			return false
+		}
+	case IssueRecoveryCodes, RemoveFactor:
+		if !e.Account.Enrolled() || (e.Act == IssueRecoveryCodes && !e.RecordsArmed) || e.Scope != AccountScope() {
+			return false
+		}
+		e.Category = AccountSecurity
+	case AdminReset:
+		if e.Scope != PlatformScope() {
+			return false
+		}
+		if !e.TargetAdmin && (!e.RecordsArmed || !e.TargetEnrolled) {
+			// An ordinary account's pre-records reset, or a target with
+			// no factors, requires standing and authority alone.
+			e.Category = ""
+			return len(e.Verified) == 0
+		}
+		e.Category = Platform
+	case WritePlatformRole, ChangeAdminStatus, ChangeAdminAddress, EraseAdmin, EndOtherSessions:
+		e.Category = Platform
+	default:
+		return false
+	}
+	return (e.Category == Platform) == (e.Scope == PlatformScope())
+}
+
+func (e evaluation) storedValid() bool {
+	a := e.Carried
+	if a.Version != AssuranceVersion {
+		return false
+	}
+	if a.PostClaim {
+		return true
+	}
+	if len(a.Proofs) == 0 || !a.Proofs[0].Method.primary() {
+		return false
+	}
+	for _, p := range a.Proofs {
+		if p.Challenge <= 0 || p.Method == "" || p.Level.rank() == 0 || p.Anchors == nil ||
+			(p.Method != KindStandIn && (p.FactorID == "" || p.At.IsZero())) ||
+			(p.ProviderAnchor != "" && !p.Anchors.Contains(p.ProviderAnchor)) {
+			return false
+		}
+	}
+	return true
+}
+
+func (e evaluation) decide() Decision {
+	a := e.Carried.Clone()
+	if e.Use == StepUp && e.marked(a) {
+		return Decision{Outcome: Refused}
+	}
+	var changes []Change
+	var fresh []Proof
+	if e.Use == Open {
+		a = Assurance{Version: AssuranceVersion}
+		if d, done := e.opening(&a); done {
+			return d
+		}
+	}
+	if len(e.Verified) > 0 {
+		fresh, changes = e.narrow(e.Verified)
+		if len(changes) > 0 {
+			e.Account.Credentials = slices.Clone(e.Account.Credentials)
+			for _, ch := range changes {
+				for i := range e.Account.Credentials {
+					if ch.Apply(&e.Account.Credentials[i]) {
+						break
+					}
+				}
+			}
+		}
+		a.Proofs = append(a.Proofs, fresh...)
+	}
+	outcome, offers := e.landing(a)
+	if e.PAT && outcome != Full {
+		return Decision{Outcome: Refused}
+	}
+	if e.Use == StepUp || e.Use == Enroll {
+		if e.Use == StepUp && (outcome != Full || e.marked(a)) {
+			return Decision{Outcome: StepUpRequired, Candidates: offers}
+		}
+		if e.Use == Enroll && (a.PostClaim || (e.Account.Marked && !e.designated(a.Proofs))) {
+			return Decision{Outcome: Refused}
+		}
+		if e.Category != "" {
+			authority, ok := e.authorize(a)
+			if !ok {
+				return Decision{Outcome: StepUpRequired, Candidates: e.stepCandidates()}
+			}
+			// Enrollment is itself allowed through a restricted bearer.
+			// That verdict cannot issue an unrestricted session.
+			return e.grant(a, outcome != Full, authority, changes, fresh)
+		}
+	}
+	if outcome == StepUpRequired {
+		if e.Use == Open {
+			outcome = ChallengeRequired
+		}
+		return Decision{Outcome: outcome, Candidates: offers}
+	}
+	authority := Authority{Proofs: a.Latest()}
+	if e.PAT {
+		authority.Proofs = a.Proofs
+	}
+	return e.grant(a, outcome == Restricted, authority, changes, fresh)
+}
+
+func (e evaluation) grant(a Assurance, restricted bool, auth Authority, changes []Change, fresh []Proof) Decision {
+	d := Decision{
+		Outcome: Full, Changes: changes, ReplaceRoot: e.Use != Open && len(fresh) > 0,
+		ClearSticky: e.Account.Sticky && !e.Account.Enrolled() && !e.Account.Marked && e.Category == AccountSecurity && auth.Untainted(),
+		Verdict: Verdict{account: e.AccountID, root: e.Root, use: e.Use, scope: e.Scope, category: e.Category, generation: e.Generation, act: e.Act,
+			restricted: restricted, assurance: a, authority: auth},
+	}
+	if restricted {
+		d.Outcome = Restricted
+	}
+	for _, p := range fresh {
+		if p.Method == KindRecovery {
+			d.Consume = append(d.Consume, p.FactorID)
+		}
+	}
+	return d
+}
+
+// opening checks Rule 11 before considering re-anchoring. A pending
+// challenge always returns an empty verdict. Where no answer exists, only
+// the primary proof reaches the restricted credential.
+func (e evaluation) opening(a *Assurance) (Decision, bool) {
+	restrictOrAsk := func(match func(Credential) bool, marked bool) (Decision, bool) {
+		ids := e.matching(match)
+		if len(ids) > 0 {
+			return Decision{Outcome: ChallengeRequired, Candidates: ids}, true
+		}
+		a.Proofs = cloneProofs(e.Verified[:1])
+		a.MarkedRestricted = marked
+		return e.grant(*a, true, Authority{}, nil, nil), true
+	}
+	if e.Account.Marked && !e.designated(e.Verified) {
+		return restrictOrAsk(func(c Credential) bool {
+			return c.Method == KindPassword && c.Designated && !c.Unusable && !slices.ContainsFunc(e.Verified, func(p Proof) bool {
+				return p.FactorID == c.ID && p.Replaced
+			})
+		}, true)
+	}
+	if e.Account.Enrolled() && !slices.ContainsFunc(e.Verified, e.heldProof) {
+		return restrictOrAsk(e.held, false)
+	}
+	primary := e.Verified[0]
+	if e.Account.Protected() && primary.Anchors.Contains(Mail) {
+		clean := func(c Credential) bool {
+			return !c.Unusable && c.ID != primary.FactorID && (e.held(c) ||
+				c.Method.primary() && e.counts(c.Proof(e.Now), AccountScope()))
+		}
+		if !slices.ContainsFunc(e.Verified[1:], func(p Proof) bool { c, _ := e.Account.find(p.FactorID); return clean(c) }) {
+			return restrictOrAsk(clean, false)
+		}
+	}
+	return Decision{}, false
+}
+
+func (e evaluation) matching(match func(Credential) bool) []string {
+	var ids []string
+	for _, c := range e.Account.Credentials {
+		if match(c) {
+			ids = append(ids, c.ID)
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+func (e evaluation) designatedVersion(p Proof) bool {
+	if p.Method != KindPassword {
+		return false
+	}
+	c, ok := e.Account.find(p.FactorID)
+	return ok && c.Method == KindPassword && c.Version == p.FactorVersion && c.Designated && !c.Unusable
+}
+
+func (e evaluation) designated(proofs []Proof) bool {
+	return slices.ContainsFunc(proofs, func(p Proof) bool { return !p.Replaced && e.designatedVersion(p) })
+}
+
+func (e evaluation) marked(a Assurance) bool {
+	// Standing compares the version that opened the lineage. A blind
+	// marking can designate that version after sign-in. Fresh proofs
+	// and enrollment additionally check replaced verifiers (W1000,
+	// W1305, W1306). A sign-in already restricted stays restricted.
+	return a.MarkedRestricted || e.Account.Marked && !slices.ContainsFunc(a.Proofs, e.designatedVersion)
+}
+
+func (e evaluation) landing(a Assurance) (Outcome, []string) {
+	if a.PostClaim || e.marked(a) || (e.Account.Enrolled() && !slices.ContainsFunc(e.Account.Credentials, e.held)) {
+		return Restricted, nil
+	}
+	if e.Account.Protected() && !slices.ContainsFunc(a.Proofs, func(p Proof) bool {
+		return p.Method.primary() && !p.Anchors.Contains(Mail) || e.heldProof(p)
+	}) {
+		return Restricted, nil
+	}
+	var offers []string
+	for _, req := range e.Policy.Binding {
+		if e.meets(req, a.Proofs) {
+			continue
+		}
+		ids := e.offers(req)
+		if len(ids) == 0 {
+			return Restricted, nil
+		}
+		offers = append(offers, ids...)
+	}
+	if len(offers) > 0 {
+		slices.Sort(offers)
+		return StepUpRequired, slices.Compact(offers)
+	}
+	return Full, nil
+}
+
+func (e evaluation) excluded(p Proof) bool {
+	if p.Provider != "" && slices.Contains(e.ExcludeProviders, p.Provider) {
+		return true
+	}
+	for _, anchor := range e.ExcludeAnchors {
+		if p.Anchors.Contains(anchor) {
+			return true
+		}
+	}
+	return false
+}
+
+func (e evaluation) owed(p Proof) bool {
+	if !e.Account.Enrolled() {
+		return p.Method.primary() && p.Method != KindStandIn
+	}
+	return !p.Method.primary() && (p.Method != KindRecovery || e.Category == AccountSecurity)
+}
+
+func (e evaluation) stepCandidates() []string {
+	return e.matching(func(c Credential) bool {
+		p := c.Proof(e.Now)
+		return !c.Unusable && !c.Unproven && !e.excluded(p) && e.owed(p) && e.countsOnPath(p, true) &&
+			(e.Use == Enroll || p.Level.rank() >= e.Policy.Minimum.rank()) &&
+			(!e.Account.Marked || e.designated([]Proof{p}))
+	})
+}
+
+func (e evaluation) authorize(a Assurance) (Authority, bool) {
+	proofs := slices.DeleteFunc(slices.Clone(a.Proofs), e.excluded)
+	if e.Use != Enroll {
+		for _, req := range e.Policy.Binding {
+			if !e.meets(req, proofs) {
+				return Authority{}, false
+			}
+		}
+	}
+	age, _ := e.Category.MaximumAge()
+	if e.Policy.MaximumAge > 0 && (age == 0 || e.Policy.MaximumAge < age) {
+		age = e.Policy.MaximumAge
+	}
+	var challenge int64
+	for _, p := range proofs {
+		if c, ok := e.Account.find(p.FactorID); ok && c.Version == p.FactorVersion && c.Unproven {
+			continue
+		}
+		if p.Challenge <= challenge || !e.owed(p) || p.Unproven || p.Replaced ||
+			(e.Use != Enroll && p.Level.rank() < e.Policy.Minimum.rank()) || !e.countsOnPath(p, true) {
+			continue
+		}
+		if age > 0 && (p.At.IsZero() || p.At.After(e.Now) || e.Now.Sub(p.At) > age) {
+			continue
+		}
+		if age > 0 && p.Method == KindLink && !p.AssertedTime &&
+			(e.Use != Enroll || e.Account.Enrolled() || !p.Opening) {
+			continue
+		}
+		if e.Account.Marked && !e.designated([]Proof{p}) {
+			continue
+		}
+		challenge = p.Challenge
+	}
+	if challenge == 0 {
+		return Authority{}, false
+	}
+	return Authority{Met: true, Proofs: challengeProofs(proofs, challenge)}, true
+}

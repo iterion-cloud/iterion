@@ -83,6 +83,17 @@ export interface CloudUserSummary {
   active_team_id?: string;
 }
 
+export interface CloudMFAPrompt {
+  id: string;
+  factors: { id: string; kind: "totp" | "recovery" | "password" | "link" }[];
+}
+
+export interface CloudSignIn {
+  project?: Project;
+  user?: CloudUserSummary;
+  challenge?: CloudMFAPrompt;
+}
+
 export interface CloudProvider {
   name: string;
   display: string;
@@ -122,9 +133,11 @@ interface WailsBindings {
   GetOpenConnections: () => Promise<string[]>;
   PickProjectDirectory: () => Promise<string>;
   // Cloud connections (password + SSO auth).
-  ConnectCloud: (cloudURL: string, email: string, password: string) => Promise<Project>;
-  ConnectCloudSSO: (cloudURL: string, provider: string) => Promise<Project>;
-  LoginCloud: (connID: string, email: string, password: string) => Promise<CloudUserSummary>;
+  ConnectCloud: (cloudURL: string, email: string, password: string) => Promise<CloudSignIn>;
+  ConnectCloudSSO: (cloudURL: string, provider: string) => Promise<CloudSignIn>;
+  LoginCloud: (connID: string, email: string, password: string) => Promise<CloudSignIn>;
+  VerifyCloudMFA: (id: string, choice: number, code: string) => Promise<CloudSignIn>;
+  CancelCloudMFA: (id: string) => Promise<void>;
   LogoutCloud: (connID: string) => Promise<void>;
   ListCloudProviders: (cloudURL: string, email: string) => Promise<CloudProviders>;
   GetKnownSecretKeys: () => Promise<string[]>;
@@ -320,6 +333,9 @@ export const desktop = {
     call("ConnectCloudSSO", cloudURL, provider),
   loginCloud: (connID: string, email: string, password: string) =>
     call("LoginCloud", connID, email, password),
+  verifyCloudMFA: (id: string, choice: number, code: string) =>
+    call("VerifyCloudMFA", id, choice, code),
+  cancelCloudMFA: (id: string) => call("CancelCloudMFA", id),
   logoutCloud: (connID: string) => call("LogoutCloud", connID),
   listCloudProviders: (cloudURL: string, email: string) =>
     call("ListCloudProviders", cloudURL, email),

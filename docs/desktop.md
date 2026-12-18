@@ -79,6 +79,17 @@ The desktop app boots into a Welcome wizard that asks you to:
 
 After onboarding the studio opens on your project. Multi-project switcher is in the top-left.
 
+## Cloud verification
+
+When a cloud account requires a second factor, the connection dialog asks
+for an authenticator code or a one-time recovery code after password or
+browser sign-in. Choose the method and enter the code. If a linked SSO
+identity is offered, select it and complete sign-in in your browser. The
+desktop client exchanges the single-use ticket on return. Cancelling leaves
+the established session alone. If a cloud session expires, sign in again
+and complete verification. Use the [cloud CLI](cloud-cli.md#set-up-and-use-a-second-factor)
+to enrol an authenticator or replace recovery codes.
+
 ## Auto-update
 
 The desktop app polls GitHub for new releases every 4 hours (configurable in Settings → Updater) and offers in-app update on detection. The manifest is signed with ECDSA P-384 and binds each artefact by its sha256.

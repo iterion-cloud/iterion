@@ -2,6 +2,8 @@ package credpool
 
 import (
 	"context"
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
+	"maps"
 	"sort"
 	"sync"
 	"time"
@@ -16,15 +18,17 @@ import (
 // ---------------------------------------------------------------------------
 
 type MemoryPoolStore struct {
-	mu sync.Mutex
-	m  map[string]Pool
+	m map[string]Pool
 }
 
 func NewMemoryPoolStore() *MemoryPoolStore { return &MemoryPoolStore{m: map[string]Pool{}} }
 
-func (s *MemoryPoolStore) GetByOrg(_ context.Context, orgID string) (Pool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryPoolStore) GetByOrg(ctx context.Context, orgID string) (Pool, error) {
+	s, unlock, err := s.view(ctx)
+	if err != nil {
+		return Pool{}, err
+	}
+	defer unlock()
 	for _, p := range s.m {
 		if p.OrgID == orgID {
 			return p, nil
@@ -33,9 +37,12 @@ func (s *MemoryPoolStore) GetByOrg(_ context.Context, orgID string) (Pool, error
 	return Pool{}, ErrNotFound
 }
 
-func (s *MemoryPoolStore) Get(_ context.Context, id string) (Pool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryPoolStore) Get(ctx context.Context, id string) (Pool, error) {
+	s, unlock, err := s.view(ctx)
+	if err != nil {
+		return Pool{}, err
+	}
+	defer unlock()
 	p, ok := s.m[id]
 	if !ok {
 		return Pool{}, ErrNotFound
@@ -43,9 +50,12 @@ func (s *MemoryPoolStore) Get(_ context.Context, id string) (Pool, error) {
 	return p, nil
 }
 
-func (s *MemoryPoolStore) ListEnabled(_ context.Context) ([]Pool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryPoolStore) ListEnabled(ctx context.Context) ([]Pool, error) {
+	s, unlock, err := s.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	var out []Pool
 	for _, p := range s.m {
 		if p.Enabled {
@@ -56,9 +66,12 @@ func (s *MemoryPoolStore) ListEnabled(_ context.Context) ([]Pool, error) {
 	return out, nil
 }
 
-func (s *MemoryPoolStore) ListAll(_ context.Context) ([]Pool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryPoolStore) ListAll(ctx context.Context) ([]Pool, error) {
+	s, unlock, err := s.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	out := make([]Pool, 0, len(s.m))
 	for _, p := range s.m {
 		out = append(out, p)
@@ -67,9 +80,12 @@ func (s *MemoryPoolStore) ListAll(_ context.Context) ([]Pool, error) {
 	return out, nil
 }
 
-func (s *MemoryPoolStore) Upsert(_ context.Context, p Pool) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryPoolStore) Upsert(ctx context.Context, p Pool) error {
+	s, unlock, err := s.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	now := time.Now().UTC()
 	if existing, ok := s.m[p.ID]; ok {
 		p.CreatedAt = existing.CreatedAt
@@ -81,9 +97,12 @@ func (s *MemoryPoolStore) Upsert(_ context.Context, p Pool) error {
 	return nil
 }
 
-func (s *MemoryPoolStore) Delete(_ context.Context, id string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryPoolStore) Delete(ctx context.Context, id string) error {
+	s, unlock, err := s.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if _, ok := s.m[id]; !ok {
 		return ErrNotFound
 	}
@@ -96,15 +115,17 @@ func (s *MemoryPoolStore) Delete(_ context.Context, id string) error {
 // ---------------------------------------------------------------------------
 
 type MemoryPledgeStore struct {
-	mu sync.Mutex
-	m  map[string]Pledge
+	m map[string]Pledge
 }
 
 func NewMemoryPledgeStore() *MemoryPledgeStore { return &MemoryPledgeStore{m: map[string]Pledge{}} }
 
-func (s *MemoryPledgeStore) Get(_ context.Context, id string) (Pledge, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryPledgeStore) Get(ctx context.Context, id string) (Pledge, error) {
+	s, unlock, err := s.view(ctx)
+	if err != nil {
+		return Pledge{}, err
+	}
+	defer unlock()
 	p, ok := s.m[id]
 	if !ok {
 		return Pledge{}, ErrNotFound
@@ -112,9 +133,12 @@ func (s *MemoryPledgeStore) Get(_ context.Context, id string) (Pledge, error) {
 	return p, nil
 }
 
-func (s *MemoryPledgeStore) ListByPool(_ context.Context, poolID string) ([]Pledge, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryPledgeStore) ListByPool(ctx context.Context, poolID string) ([]Pledge, error) {
+	s, unlock, err := s.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	var out []Pledge
 	for _, p := range s.m {
 		if p.PoolID == poolID {
@@ -125,9 +149,12 @@ func (s *MemoryPledgeStore) ListByPool(_ context.Context, poolID string) ([]Pled
 	return out, nil
 }
 
-func (s *MemoryPledgeStore) ListByUser(_ context.Context, userID string) ([]Pledge, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryPledgeStore) ListByUser(ctx context.Context, userID string) ([]Pledge, error) {
+	s, unlock, err := s.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	var out []Pledge
 	for _, p := range s.m {
 		if p.UserID == userID {
@@ -138,9 +165,12 @@ func (s *MemoryPledgeStore) ListByUser(_ context.Context, userID string) ([]Pled
 	return out, nil
 }
 
-func (s *MemoryPledgeStore) Upsert(_ context.Context, p Pledge) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryPledgeStore) Upsert(ctx context.Context, p Pledge) error {
+	s, unlock, err := s.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if p.ID == "" {
 		p.ID = PledgeID(p.UserID, p.Source, p.Ref, p.KeyID)
 	}
@@ -155,9 +185,12 @@ func (s *MemoryPledgeStore) Upsert(_ context.Context, p Pledge) error {
 	return nil
 }
 
-func (s *MemoryPledgeStore) TouchLastServed(_ context.Context, id string, when time.Time) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryPledgeStore) TouchLastServed(ctx context.Context, id string, when time.Time) error {
+	s, unlock, err := s.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	p, ok := s.m[id]
 	if !ok {
 		return ErrNotFound
@@ -169,9 +202,12 @@ func (s *MemoryPledgeStore) TouchLastServed(_ context.Context, id string, when t
 	return nil
 }
 
-func (s *MemoryPledgeStore) Delete(_ context.Context, id string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryPledgeStore) Delete(ctx context.Context, id string) error {
+	s, unlock, err := s.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if _, ok := s.m[id]; !ok {
 		return ErrNotFound
 	}
@@ -568,9 +604,12 @@ func periodName(period string) string {
 // ---------------------------------------------------------------------------
 
 // Patch applies the named fields to the stored row (PoolPatch.applyTo).
-func (s *MemoryPoolStore) Patch(_ context.Context, id string, p PoolPatch) (Pool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryPoolStore) Patch(ctx context.Context, id string, p PoolPatch) (Pool, error) {
+	s, unlock, err := s.view(ctx)
+	if err != nil {
+		return Pool{}, err
+	}
+	defer unlock()
 	cur, ok := s.m[id]
 	if !ok {
 		return Pool{}, ErrNotFound
@@ -584,17 +623,19 @@ func (s *MemoryPoolStore) Patch(_ context.Context, id string, p PoolPatch) (Pool
 // MemoryAttachmentStore is the in-process attachment twin. Its semantics
 // are the contract the Mongo twin must match.
 type MemoryAttachmentStore struct {
-	mu sync.Mutex
-	m  map[string]Attachment
+	m map[string]Attachment
 }
 
 func NewMemoryAttachmentStore() *MemoryAttachmentStore {
 	return &MemoryAttachmentStore{m: map[string]Attachment{}}
 }
 
-func (s *MemoryAttachmentStore) Get(_ context.Context, scopeID string) (Attachment, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryAttachmentStore) Get(ctx context.Context, scopeID string) (Attachment, error) {
+	s, unlock, err := s.view(ctx)
+	if err != nil {
+		return Attachment{}, err
+	}
+	defer unlock()
 	a, ok := s.m[scopeID]
 	if !ok {
 		return Attachment{}, ErrNotFound
@@ -602,9 +643,12 @@ func (s *MemoryAttachmentStore) Get(_ context.Context, scopeID string) (Attachme
 	return a, nil
 }
 
-func (s *MemoryAttachmentStore) Put(_ context.Context, a Attachment) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryAttachmentStore) Put(ctx context.Context, a Attachment) error {
+	s, unlock, err := s.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	now := time.Now().UTC()
 	if prev, ok := s.m[a.ScopeID]; ok {
 		a.CreatedAt = prev.CreatedAt
@@ -618,9 +662,12 @@ func (s *MemoryAttachmentStore) Put(_ context.Context, a Attachment) error {
 	return nil
 }
 
-func (s *MemoryAttachmentStore) PutIfAbsent(_ context.Context, a Attachment) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryAttachmentStore) PutIfAbsent(ctx context.Context, a Attachment) (bool, error) {
+	s, unlock, err := s.view(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
 	if _, exists := s.m[a.ScopeID]; exists {
 		return false, nil
 	}
@@ -630,9 +677,12 @@ func (s *MemoryAttachmentStore) PutIfAbsent(_ context.Context, a Attachment) (bo
 	return true, nil
 }
 
-func (s *MemoryAttachmentStore) PutIfUnchanged(_ context.Context, a Attachment, expected time.Time) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryAttachmentStore) PutIfUnchanged(ctx context.Context, a Attachment, expected time.Time) (bool, error) {
+	s, unlock, err := s.view(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
 	prev, ok := s.m[a.ScopeID]
 	if !ok {
 		return false, ErrNotFound
@@ -645,9 +695,12 @@ func (s *MemoryAttachmentStore) PutIfUnchanged(_ context.Context, a Attachment, 
 	return true, nil
 }
 
-func (s *MemoryAttachmentStore) DeleteIfUnchanged(_ context.Context, scopeID string, expected time.Time) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryAttachmentStore) DeleteIfUnchanged(ctx context.Context, scopeID string, expected time.Time) (bool, error) {
+	s, unlock, err := s.view(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
 	prev, ok := s.m[scopeID]
 	if !ok {
 		return false, ErrNotFound
@@ -659,9 +712,12 @@ func (s *MemoryAttachmentStore) DeleteIfUnchanged(_ context.Context, scopeID str
 	return true, nil
 }
 
-func (s *MemoryAttachmentStore) Delete(_ context.Context, scopeID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryAttachmentStore) Delete(ctx context.Context, scopeID string) error {
+	s, unlock, err := s.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if _, ok := s.m[scopeID]; !ok {
 		return ErrNotFound
 	}
@@ -669,9 +725,12 @@ func (s *MemoryAttachmentStore) Delete(_ context.Context, scopeID string) error 
 	return nil
 }
 
-func (s *MemoryAttachmentStore) List(_ context.Context) ([]Attachment, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryAttachmentStore) List(ctx context.Context) ([]Attachment, error) {
+	s, unlock, err := s.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	var out []Attachment
 	for _, a := range s.m {
 		out = append(out, a)
@@ -698,4 +757,22 @@ func (s *MemoryLeaseStore) LiveCommitmentByAttachment(_ context.Context, attachm
 		committed += l.GrantedCostUSD
 	}
 	return runs, committed, nil
+}
+
+func (m *MemoryPoolStore) view(ctx context.Context) (*MemoryPoolStore, func(), error) {
+	return credentialtx.ViewContext(ctx, credentialtx.SharedMemory(), m, func() *MemoryPoolStore {
+		return &MemoryPoolStore{m: maps.Clone(m.m)}
+	}, func(v *MemoryPoolStore) { m.m = v.m })
+}
+
+func (m *MemoryAttachmentStore) view(ctx context.Context) (*MemoryAttachmentStore, func(), error) {
+	return credentialtx.ViewContext(ctx, credentialtx.SharedMemory(), m, func() *MemoryAttachmentStore {
+		return &MemoryAttachmentStore{m: maps.Clone(m.m)}
+	}, func(v *MemoryAttachmentStore) { m.m = v.m })
+}
+
+func (m *MemoryPledgeStore) view(ctx context.Context) (*MemoryPledgeStore, func(), error) {
+	return credentialtx.ViewContext(ctx, credentialtx.SharedMemory(), m, func() *MemoryPledgeStore {
+		return &MemoryPledgeStore{m: maps.Clone(m.m)}
+	}, func(v *MemoryPledgeStore) { m.m = v.m })
 }

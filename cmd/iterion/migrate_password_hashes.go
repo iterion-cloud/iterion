@@ -34,7 +34,7 @@ var migratePasswordHashesOpts struct {
 // ITERION_SECRETS_KEYS waits for.
 var migratePasswordHashesCmd = &cobra.Command{
 	Use:   "password-hashes",
-	Short: "Report the sealed password hashes by key, and re-seal them under the current key (--apply)",
+	Short: "Report password hashes, bootstrap verifiers and MFA credentials by key, and re-seal them (--apply)",
 	Long: `Count the account password hashes in the users collection by the secrets
 key each is sealed under. It loads and validates the server's whole cloud
 configuration — ITERION_MODE=cloud, ITERION_MONGO_URI (ITERION_MONGO_DB),
@@ -64,8 +64,12 @@ the servers that differ. The report alone is never refused by that
 comparison. A key id of this ring no pin holds yet is listed as not pinned:
 nothing was compared for it. --json carries the refusal as "error", without counts when the
 hashes were not counted.
-Retire a key from the ring only once this report exits 0 and counts no
-hash under it.
+Both modes count current and replaced bootstrap verifiers and TOTP seeds.
+--apply re-seals them under the current key. An outstanding batch of recovery
+codes needs its original key until the owner uses the last code or replaces
+the batch. Retire a key only after a successful report finds zero hashes,
+verifiers, seeds and outstanding batches under it. A retry of a recent
+credential change bound to a retired key returns idempotency_key_mismatch.
 
 The command exits non-zero when a hash no ring key opens is found: the key
 it was sealed under must come back to the ring, or the account's password
@@ -279,6 +283,45 @@ func printPasswordHashCounts(p *cli.Printer, rep passwordseal.ResealReport) {
 		rows = append(rows, []string{k, fmt.Sprint(rep.ByKey[k]), note})
 	}
 	p.Table([]string{"KEY", "SEALED HASHES", ""}, rows)
+	for _, record := range []struct {
+		name  string
+		usage passwordseal.KeyUsage
+	}{
+		{"CURRENT VERIFIERS", rep.CurrentVerifiers},
+		{"REPLACED VERIFIERS", rep.ReplacedVerifiers},
+		{"TOTP SEEDS", rep.Seeds},
+	} {
+		keys = keys[:0]
+		for id := range record.usage.ByKey {
+			keys = append(keys, id)
+		}
+		sort.Strings(keys)
+		rows = nil
+		for _, id := range keys {
+			rows = append(rows, []string{id, fmt.Sprint(record.usage.ByKey[id])})
+		}
+		if len(rows) == 0 {
+			p.KV(record.name, "0")
+			continue
+		}
+		p.Table([]string{"KEY", record.name}, rows)
+		p.Line("  to re-seal %d, re-sealed %d", record.usage.ToReseal, record.usage.Resealed)
+	}
+	rows = nil
+	for _, b := range rep.Batches {
+		rows = append(rows, []string{b.KeyID, b.Owner, b.ID, fmt.Sprint(b.Remaining)})
+	}
+	if len(rows) == 0 {
+		p.KV("RECOVERY BATCHES", "0")
+	} else {
+		p.Table([]string{"KEY", "ACCOUNT", "RECOVERY BATCH", "CODES LEFT"}, rows)
+	}
+	if len(rows) > 0 {
+		p.Line("Keep each batch key until the owner regenerates or uses all remaining codes.")
+	}
+	if len(rep.Unreadable) > 0 {
+		p.Line("Unreadable credentials (%d), keep all ring keys", len(rep.Unreadable))
+	}
 	p.KV("unsealed", fmt.Sprint(rep.Unsealed))
 	p.KV("to re-seal", fmt.Sprint(rep.ToReseal))
 	p.KV("to seal", fmt.Sprint(rep.ToSeal))
