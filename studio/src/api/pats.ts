@@ -13,10 +13,16 @@ export { FeatureUnavailableError };
 export type PersonalAccessToken = components["schemas"]["Token"];
 export type CreatePATInput = components["schemas"]["createPATReq"];
 
-export interface CreatePATResponse {
-  pat: PersonalAccessToken;
-  // The plaintext shown ONCE — never re-fetchable.
-  token: string;
+export type CreatePATResponse = components["schemas"]["patCreatedView"];
+type ActReceipt = components["schemas"]["ActReceipt"];
+
+// Replaying a committed act confirms the write without delivering its
+// plaintext again. Never present that receipt as a newly minted token.
+function delivered<T extends { token: string }>(result: T | ActReceipt): T {
+  if ("done" in result) {
+    throw new Error("The token was created and can no longer be shown. Revoke it and create another.");
+  }
+  return result;
 }
 
 // The server lists the live and disabled tokens; includeRevoked asks for the
@@ -38,13 +44,13 @@ export type TokenStatus = "active" | "disabled" | "expired" | "revoked";
 export function tokenStatus(t: PersonalAccessToken, now: Date = new Date()): TokenStatus {
   if (t.revoked_at) return "revoked";
   if (t.expires_at && new Date(t.expires_at).getTime() < now.getTime()) return "expired";
-  if (t.disabled_at) return "disabled";
+  if (t.disabled_at || t.disabled_by_floor) return "disabled";
   return "active";
 }
 
 export function createMyToken(input: CreatePATInput): Promise<CreatePATResponse> {
   // Body type-checked against the spec's createPATReq.
-  return guard404("pats", () => apiPost("/api/me/tokens", { body: input }));
+  return guard404("pats", async () => delivered(await apiPost("/api/me/tokens", { body: input })));
 }
 
 // What a revoke ended: the pending invitations the token had emailed
@@ -76,8 +82,8 @@ function sweepOf(r: TokenRevocation | undefined): TokenRevocation {
 export type TokenRegeneration = components["schemas"]["patRegeneratedView"];
 
 export function regenerateMyToken(tokenID: string): Promise<TokenRegeneration> {
-  return guard404("pats", () =>
-    apiPost("/api/me/tokens/{token_id}/regenerate", { params: { token_id: tokenID } }),
+  return guard404("pats", async () =>
+    delivered(await apiPost("/api/me/tokens/{token_id}/regenerate", { params: { token_id: tokenID } })),
   );
 }
 
@@ -89,7 +95,7 @@ export function disableMyToken(tokenID: string): Promise<PersonalAccessToken> {
   );
 }
 
-export function enableMyToken(tokenID: string): Promise<PersonalAccessToken> {
+export function enableMyToken(tokenID: string): Promise<PersonalAccessToken | ActReceipt> {
   return guard404("pats", () =>
     apiPost("/api/me/tokens/{token_id}/enable", { params: { token_id: tokenID } }),
   );

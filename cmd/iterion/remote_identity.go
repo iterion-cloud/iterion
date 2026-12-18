@@ -368,6 +368,9 @@ var remoteMePasswordCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		c.SetMFAResponder(interactiveMFA)
+		c.SetMFALinkOpener(browserOpener)
+		c.SetReauthentication(reauthenticateAct)
 		if err := c.ChangePassword(cmd.Context(), string(oldPw), string(newPw)); err != nil {
 			return err
 		}

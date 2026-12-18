@@ -113,7 +113,8 @@ var remoteAdminUsersCmd = &cobra.Command{
 		"no outbound email; hand the password over out-of-band. The instance\n" +
 		"refuses it (403) on YOUR OWN account when the CLI presents a personal\n" +
 		"access token — which is what a login stores: change your own password\n" +
-		"from the studio (Account → Profile → Change password).\n\n" +
+		"from the studio (Account → Profile → Change password). A protected\n" +
+		"target requires an interactive platform session or the offline reset.\n\n" +
 		"`erase` erases an account by anonymization (GDPR art. 17): the row keeps\n" +
 		"its id as a pseudonym under an erased-<id>@erased.invalid marker; name,\n" +
 		"password, SSO links, memberships, invitations, sessions, personal access\n" +

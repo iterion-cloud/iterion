@@ -36,15 +36,17 @@ type Op<P extends keyof paths, M extends Method> = M extends keyof paths[P] ? pa
 
 type JsonOf<T> = T extends { content: { "application/json": infer B } } ? B : never;
 
-// 200 (or 201) application/json response body. Routes without a typed schema
-// resolve to `unknown`, which still type-checks — they're just not narrowed.
+// A route can return both 201 on creation and 200 on replay. Keep both
+// JSON shapes so callers have to distinguish delivery from a receipt.
 type ResponseOf<P extends keyof paths, M extends Method> =
   Op<P, M> extends { responses: infer R }
-    ? R extends { 200: infer Ok }
-      ? JsonOf<Ok>
-      : R extends { 201: infer Created }
-        ? JsonOf<Created>
-        : unknown
+    ? R extends { 200: infer Ok; 201: infer Created }
+      ? JsonOf<Ok> | JsonOf<Created>
+      : R extends { 200: infer Ok }
+        ? JsonOf<Ok>
+        : R extends { 201: infer Created }
+          ? JsonOf<Created>
+          : unknown
     : unknown;
 
 // A body the server accepts EMPTY is `requestBody?:` in the spec; the optional

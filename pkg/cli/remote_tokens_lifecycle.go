@@ -64,6 +64,9 @@ func RemoteTokensRegenerate(ctx context.Context, c *RemoteClient, p *Printer, to
 	}
 	var out regeneratedPAT
 	decodeErr := json.Unmarshal(raw, &out)
+	if reported, err := regenerationReceipt(p, raw); reported {
+		return err
+	}
 	if decodeErr == nil && out.Token == "" {
 		decodeErr = fmt.Errorf("it carries no token")
 	}

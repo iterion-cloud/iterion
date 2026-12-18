@@ -28,6 +28,7 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
+	"github.com/iterion-cloud/iterion/internal/mfaclient"
 	"github.com/iterion-cloud/iterion/pkg/auth"
 	iserver "github.com/iterion-cloud/iterion/pkg/server"
 )
@@ -149,6 +150,7 @@ type cloudUserSummary struct {
 
 // cloudAuthResult is the parsed outcome of a login/refresh call.
 type cloudAuthResult struct {
+	challenge    *mfaclient.Challenge
 	AccessToken  string
 	AccessExpiry time.Time
 	RefreshToken string // harvested from the iterion_refresh Set-Cookie
@@ -602,14 +604,24 @@ func cloudAuthCall(ctx context.Context, hc *http.Client, method, baseURL, apiPat
 		req.Header.Set(k, v)
 	}
 
-	resp, err := hc.Do(req)
+	if apiPath != "/api/auth/refresh" {
+		mfaclient.Stamp(req)
+	}
+	resp, raw, err := sendCloudProof(hc, req, apiPath == mfaclient.VerifyPath)
 	if err != nil {
 		return out, fmt.Errorf("%s %s: %w", method, apiPath, err)
 	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 
 	if resp.StatusCode/100 != 2 {
+		challenge, err := mfaclient.Required(resp.StatusCode, raw)
+		if challenge != nil || err != nil {
+			if apiPath == "/api/auth/login" || apiPath == "/api/auth/desktop/exchange" || apiPath == mfaclient.VerifyPath {
+				return cloudAuthResult{challenge: challenge}, err
+			}
+			// An expired session must reauthenticate from scratch. In particular,
+			// never turn a refresh challenge into a successful renewal.
+			return out, &cloudAuthError{Status: resp.StatusCode, Message: "sign in again"}
+		}
 		return out, &cloudAuthError{Status: resp.StatusCode, Message: parseCloudErrorBody(raw)}
 	}
 

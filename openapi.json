@@ -15,6 +15,21 @@
         },
         "type": "object"
       },
+      "ActReceipt": {
+        "properties": {
+          "act_id": {
+            "type": "string"
+          },
+          "done": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "done",
+          "act_id"
+        ],
+        "type": "object"
+      },
       "AdmissionDecision": {
         "properties": {
           "checked_at": {
@@ -143,6 +158,9 @@
             },
             "type": "array"
           },
+          "restricted": {
+            "type": "boolean"
+          },
           "session_lineage": {
             "type": "string"
           },
@@ -161,6 +179,9 @@
           "access_token": {
             "type": "string"
           },
+          "act_id": {
+            "type": "string"
+          },
           "active_org_id": {
             "type": "string"
           },
@@ -175,6 +196,9 @@
           },
           "expires_at": {
             "type": "string"
+          },
+          "restricted": {
+            "type": "boolean"
           },
           "user": {
             "$ref": "#/components/schemas/UserView"
@@ -1273,6 +1297,21 @@
           "loop_counters",
           "artifact_versions",
           "vars"
+        ],
+        "type": "object"
+      },
+      "Choice": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind"
         ],
         "type": "object"
       },
@@ -2399,6 +2438,12 @@
           "build": {
             "type": "string"
           },
+          "capabilities": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "draining": {
             "type": "boolean"
           },
@@ -2427,6 +2472,7 @@
           "role",
           "instance",
           "build",
+          "capabilities",
           "epoch",
           "draining",
           "started_at",
@@ -4373,6 +4419,36 @@
         ],
         "type": "object"
       },
+      "Prompt": {
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "factors": {
+            "items": {
+              "$ref": "#/components/schemas/Choice"
+            },
+            "type": "array"
+          },
+          "methods": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "ticket": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ticket",
+          "methods",
+          "factors",
+          "expires_at"
+        ],
+        "type": "object"
+      },
       "ProviderStatus": {
         "properties": {
           "available": {
@@ -6151,6 +6227,9 @@
             "format": "date-time",
             "type": "string"
           },
+          "disabled_by_floor": {
+            "type": "boolean"
+          },
           "expires_at": {
             "format": "date-time",
             "type": "string"
@@ -6477,6 +6556,9 @@
           },
           "name": {
             "type": "string"
+          },
+          "recovery_pending": {
+            "type": "boolean"
           },
           "status": {
             "type": "string"
@@ -7085,6 +7167,47 @@
         },
         "type": "object"
       },
+      "adminUpdatedUserView": {
+        "properties": {
+          "act_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "is_super_admin": {
+            "type": "boolean"
+          },
+          "last_login_at": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "recovery_pending": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "email",
+          "status",
+          "is_super_admin"
+        ],
+        "type": "object"
+      },
       "adminUserDetailView": {
         "properties": {
           "has_password": {
@@ -7323,6 +7446,36 @@
           "enabled",
           "strategy",
           "limits"
+        ],
+        "type": "object"
+      },
+      "beginFactorResponse": {
+        "properties": {
+          "codes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "ticket": {
+            "type": "string"
+          },
+          "transport_warning": {
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "expires_at"
         ],
         "type": "object"
       },
@@ -7892,6 +8045,23 @@
         ],
         "type": "object"
       },
+      "challengeResponse": {
+        "properties": {
+          "challenge": {
+            "$ref": "#/components/schemas/Prompt"
+          },
+          "error": {
+            "type": "string"
+          },
+          "error_code": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "type": "object"
+      },
       "changeMyPasswordReq": {
         "properties": {
           "current_password": {
@@ -8324,6 +8494,135 @@
         ],
         "type": "object"
       },
+      "enrollFactorRequest": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "ticket": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "ticket",
+          "code"
+        ],
+        "type": "object"
+      },
+      "factorInventoryResponse": {
+        "properties": {
+          "factors": {
+            "items": {
+              "$ref": "#/components/schemas/factorInventoryRow"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "factors"
+        ],
+        "type": "object"
+      },
+      "factorInventoryRow": {
+        "properties": {
+          "algorithm": {
+            "type": "string"
+          },
+          "class": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "method": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "method",
+          "algorithm",
+          "class",
+          "count"
+        ],
+        "type": "object"
+      },
+      "factorListResponse": {
+        "properties": {
+          "factors": {
+            "items": {
+              "$ref": "#/components/schemas/factorView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "factors"
+        ],
+        "type": "object"
+      },
+      "factorResponse": {
+        "properties": {
+          "access_token": {
+            "type": "string"
+          },
+          "act_id": {
+            "type": "string"
+          },
+          "codes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "done": {
+            "type": "boolean"
+          },
+          "legacy": {
+            "type": "boolean"
+          },
+          "replayed": {
+            "type": "boolean"
+          },
+          "restricted": {
+            "type": "boolean"
+          },
+          "transport_warning": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "replayed",
+          "done",
+          "act_id"
+        ],
+        "type": "object"
+      },
+      "factorView": {
+        "properties": {
+          "algorithm": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "unusable": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "method",
+          "algorithm"
+        ],
+        "type": "object"
+      },
       "forgeAvatarReq": {
         "properties": {
           "force": {
@@ -8749,6 +9048,17 @@
         ],
         "type": "object"
       },
+      "linkAuthorization": {
+        "properties": {
+          "authorize_url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "authorize_url"
+        ],
+        "type": "object"
+      },
       "loginReq": {
         "properties": {
           "email": {
@@ -9067,8 +9377,32 @@
         ],
         "type": "object"
       },
+      "patCreatedView": {
+        "properties": {
+          "act_id": {
+            "type": "string"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "pat": {
+            "$ref": "#/components/schemas/Token"
+          },
+          "token": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pat",
+          "token"
+        ],
+        "type": "object"
+      },
       "patRegeneratedView": {
         "properties": {
+          "act_id": {
+            "type": "string"
+          },
           "invitations_error": {
             "type": "string"
           },
@@ -9122,6 +9456,62 @@
         },
         "required": [
           "invitations_revoked"
+        ],
+        "type": "object"
+      },
+      "patStateView": {
+        "properties": {
+          "act_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "disabled_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "disabled_by_floor": {
+            "type": "boolean"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_used_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "revoked_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "team_id": {
+            "type": "string"
+          },
+          "token_last4": {
+            "type": "string"
+          },
+          "user_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "user_id",
+          "name",
+          "token_last4",
+          "created_at"
         ],
         "type": "object"
       },
@@ -10588,6 +10978,9 @@
       },
       "usageReadingsClearedView": {
         "properties": {
+          "act_id": {
+            "type": "string"
+          },
           "deleted": {
             "type": "integer"
           },
@@ -10601,8 +10994,34 @@
         ],
         "type": "object"
       },
+      "verifyFactorRequest": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "factor_id": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "ticket": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ticket",
+          "factor_id",
+          "method",
+          "code"
+        ],
+        "type": "object"
+      },
       "webhookAcceptedResponse": {
         "properties": {
+          "act_id": {
+            "type": "string"
+          },
           "delivery_id": {
             "type": "string"
           },
@@ -11825,6 +12244,34 @@
         ]
       }
     },
+    "/api/admin/mfa/inventory": {
+      "get": {
+        "description": "Super-admin only. Count enrolled factors and active recovery batches by method, algorithm and class.",
+        "operationId": "getAdminMfaInventory",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/factorInventoryResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "description": "The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone."
+          },
+          "403": {
+            "description": "The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route."
+          }
+        },
+        "summary": "GET /api/admin/mfa/inventory",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/api/admin/orgs": {
       "get": {
         "operationId": "getAdminOrgs",
@@ -13017,6 +13464,18 @@
       ],
       "patch": {
         "operationId": "patchAdminUsersById",
+        "parameters": [
+          {
+            "description": "Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Fa-f0-9]{32}$",
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -13032,7 +13491,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/UserView"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/adminUpdatedUserView"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ActReceipt"
+                    }
+                  ]
                 }
               }
             },
@@ -13043,6 +13509,12 @@
           },
           "403": {
             "description": "The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route."
+          },
+          "422": {
+            "description": "idempotency_key_mismatch"
+          },
+          "503": {
+            "description": "credential_not_durable or password_hashing_busy. Retry with the same id and body."
           }
         },
         "summary": "PATCH /api/admin/users/{id}",
@@ -13128,6 +13600,65 @@
         ]
       }
     },
+    "/api/admin/users/{id}/sessions/revoke-all": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "description": "Super-admin only. Revoke another account's sessions under a fresh platform proof.",
+        "operationId": "postAdminUsersByIdSessionsRevokeAll",
+        "parameters": [
+          {
+            "description": "Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Fa-f0-9]{32}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActReceipt"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "description": "The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone."
+          },
+          "403": {
+            "description": "The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route."
+          },
+          "409": {
+            "description": "credential_change_busy"
+          },
+          "422": {
+            "description": "idempotency_key_mismatch"
+          },
+          "503": {
+            "description": "credential_not_durable or password_hashing_busy. Retry with the same id and body."
+          }
+        },
+        "summary": "POST /api/admin/users/{id}/sessions/revoke-all",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/api/assistant-watches/{watchID}": {
       "delete": {
         "operationId": "deleteAssistantWatchesByWatchID",
@@ -13175,6 +13706,16 @@
               }
             },
             "description": "OK"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/challengeResponse"
+                }
+              }
+            },
+            "description": "mfa_required with a challenge, or access refused"
           }
         },
         "summary": "POST /api/auth/desktop/exchange",
@@ -13275,6 +13816,16 @@
               }
             },
             "description": "OK"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/challengeResponse"
+                }
+              }
+            },
+            "description": "mfa_required with a challenge, or access refused"
           }
         },
         "summary": "POST /api/auth/login",
@@ -13392,6 +13943,85 @@
         ]
       }
     },
+    "/api/auth/mfa/verify": {
+      "post": {
+        "description": "Answer an offered challenge using its ticket, method and factor_id. For link, omit code and open authorize_url in the same browser. Native clients set desktop=1 and a loopback next URL, open authorize_url in the system browser and redeem the returned ticket at /api/auth/desktop/exchange. A further challenge issues no session. A replay of the final recovery code can return a receipt only.",
+        "operationId": "postAuthMfaVerify",
+        "parameters": [
+          {
+            "description": "Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Fa-f0-9]{32}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/verifyFactorRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/AuthSessionResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ActReceipt"
+                    },
+                    {
+                      "$ref": "#/components/schemas/linkAuthorization"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "description": "Authentication required or mfa_invalid"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/challengeResponse"
+                }
+              }
+            },
+            "description": "mfa_required with a challenge, or access refused"
+          },
+          "409": {
+            "description": "mfa_ambiguous_code or credential_change_busy"
+          },
+          "422": {
+            "description": "idempotency_key_mismatch"
+          },
+          "429": {
+            "description": "Throttled like a sign-in"
+          },
+          "503": {
+            "description": "credential_not_durable or password_hashing_busy. Retry with the same id and body."
+          }
+        },
+        "summary": "POST /api/auth/mfa/verify",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
     "/api/auth/oidc/github/callback/orgs": {
       "get": {
         "operationId": "getAuthOidcGithubCallbackOrgs",
@@ -13457,6 +14087,18 @@
     "/api/auth/password/change": {
       "post": {
         "operationId": "postAuthPasswordChange",
+        "parameters": [
+          {
+            "description": "Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Fa-f0-9]{32}$",
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -13472,11 +14114,34 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AuthSessionResponse"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/AuthSessionResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ActReceipt"
+                    }
+                  ]
                 }
               }
             },
             "description": "OK"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/challengeResponse"
+                }
+              }
+            },
+            "description": "mfa_required with a challenge, or access refused"
+          },
+          "422": {
+            "description": "idempotency_key_mismatch"
+          },
+          "503": {
+            "description": "credential_not_durable or password_hashing_busy. Retry with the same id and body."
           }
         },
         "summary": "POST /api/auth/password/change",
@@ -13488,6 +14153,18 @@
     "/api/auth/password/reset/confirm": {
       "post": {
         "operationId": "postAuthPasswordResetConfirm",
+        "parameters": [
+          {
+            "description": "Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Fa-f0-9]{32}$",
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -13503,11 +14180,34 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AuthSessionResponse"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/AuthSessionResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ActReceipt"
+                    }
+                  ]
                 }
               }
             },
             "description": "OK"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/challengeResponse"
+                }
+              }
+            },
+            "description": "mfa_required with a challenge, or access refused"
+          },
+          "422": {
+            "description": "idempotency_key_mismatch"
+          },
+          "503": {
+            "description": "credential_not_durable or password_hashing_busy. Retry with the same id and body."
           }
         },
         "summary": "POST /api/auth/password/reset/confirm",
@@ -14127,6 +14827,238 @@
         ]
       }
     },
+    "/api/me/mfa": {
+      "get": {
+        "description": "List enrolled factors and unusable records without revealing seeds or codes.",
+        "operationId": "getMeMfa",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/factorListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "GET /api/me/mfa",
+        "tags": [
+          "me"
+        ]
+      }
+    },
+    "/api/me/mfa/factors/{id}": {
+      "delete": {
+        "description": "Remove a factor on a fresh account security proof. Removing the last factor replaces the session.",
+        "operationId": "deleteMeMfaFactorsById",
+        "parameters": [
+          {
+            "description": "Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Fa-f0-9]{32}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/factorResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "description": "Authentication required or mfa_invalid"
+          },
+          "403": {
+            "description": "mfa_not_armed, step_up_required or restricted_session"
+          },
+          "409": {
+            "description": "mfa_ambiguous_code or credential_change_busy"
+          },
+          "422": {
+            "description": "idempotency_key_mismatch"
+          },
+          "429": {
+            "description": "Throttled like a sign-in"
+          },
+          "503": {
+            "description": "credential_not_durable or password_hashing_busy. Retry with the same id and body."
+          }
+        },
+        "summary": "DELETE /api/me/mfa/factors/{id}",
+        "tags": [
+          "me"
+        ]
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    "/api/me/mfa/recovery": {
+      "post": {
+        "description": "Invalidate the previous recovery batch and display the replacement codes once, with transport_warning over classical TLS.",
+        "operationId": "postMeMfaRecovery",
+        "parameters": [
+          {
+            "description": "Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Fa-f0-9]{32}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/factorResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "description": "Authentication required or mfa_invalid"
+          },
+          "403": {
+            "description": "mfa_not_armed, step_up_required or restricted_session"
+          },
+          "409": {
+            "description": "mfa_ambiguous_code or credential_change_busy"
+          },
+          "422": {
+            "description": "idempotency_key_mismatch"
+          },
+          "429": {
+            "description": "Throttled like a sign-in"
+          },
+          "503": {
+            "description": "credential_not_durable or password_hashing_busy. Retry with the same id and body."
+          }
+        },
+        "summary": "POST /api/me/mfa/recovery",
+        "tags": [
+          "me"
+        ]
+      }
+    },
+    "/api/me/mfa/totp/begin": {
+      "post": {
+        "description": "Begin TOTP enrollment with a fresh session proof. Display the URI once. Keep the id and ticket for confirmation before expiry. A classical TLS key exchange adds transport_warning.",
+        "operationId": "postMeMfaTotpBegin",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/beginFactorResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "description": "Authentication required or mfa_invalid"
+          },
+          "403": {
+            "description": "mfa_not_armed, step_up_required or restricted_session"
+          },
+          "409": {
+            "description": "mfa_ambiguous_code or credential_change_busy"
+          },
+          "429": {
+            "description": "Throttled like a sign-in"
+          }
+        },
+        "summary": "POST /api/me/mfa/totp/begin",
+        "tags": [
+          "me"
+        ]
+      }
+    },
+    "/api/me/mfa/totp/finish": {
+      "post": {
+        "description": "Confirm the enrollment by id, ticket and code. First enrollment replaces the session and issues recovery codes once, with transport_warning over classical TLS. A replay returns a receipt only.",
+        "operationId": "postMeMfaTotpFinish",
+        "parameters": [
+          {
+            "description": "Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Fa-f0-9]{32}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/enrollFactorRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/factorResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "description": "Authentication required or mfa_invalid"
+          },
+          "403": {
+            "description": "mfa_not_armed, step_up_required or restricted_session"
+          },
+          "409": {
+            "description": "mfa_ambiguous_code or credential_change_busy"
+          },
+          "422": {
+            "description": "idempotency_key_mismatch"
+          },
+          "429": {
+            "description": "Throttled like a sign-in"
+          },
+          "503": {
+            "description": "credential_not_durable or password_hashing_busy. Retry with the same id and body."
+          }
+        },
+        "summary": "POST /api/me/mfa/totp/finish",
+        "tags": [
+          "me"
+        ]
+      }
+    },
     "/api/me/oauth/connections": {
       "get": {
         "operationId": "getMeOauthConnections",
@@ -14283,6 +15215,18 @@
     "/api/me/password": {
       "post": {
         "operationId": "postMePassword",
+        "parameters": [
+          {
+            "description": "Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Fa-f0-9]{32}$",
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -14298,7 +15242,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AuthSessionResponse"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/AuthSessionResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ActReceipt"
+                    }
+                  ]
                 }
               }
             },
@@ -14313,8 +15264,14 @@
           "409": {
             "description": "The change conflicts with the account's state (see the error code in the body)."
           },
+          "422": {
+            "description": "idempotency_key_mismatch"
+          },
           "429": {
             "description": "The proof is throttled like the sign-in it stands for; Retry-After names the wait."
+          },
+          "503": {
+            "description": "credential_not_durable or password_hashing_busy. Retry with the same id and body."
           }
         },
         "summary": "POST /api/me/password",
@@ -14707,6 +15664,18 @@
       },
       "post": {
         "operationId": "postMeTokens",
+        "parameters": [
+          {
+            "description": "Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Fa-f0-9]{32}$",
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -14722,29 +15691,33 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "properties": {
-                    "pat": {
-                      "$ref": "#/components/schemas/Token"
-                    },
-                    "token": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "pat",
-                    "token"
-                  ],
-                  "type": "object"
+                  "$ref": "#/components/schemas/ActReceipt"
                 }
               }
             },
-            "description": "OK"
+            "description": "Already committed"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/patCreatedView"
+                }
+              }
+            },
+            "description": "Created"
           },
           "401": {
             "description": "The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone."
           },
           "403": {
             "description": "The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route."
+          },
+          "422": {
+            "description": "idempotency_key_mismatch"
+          },
+          "503": {
+            "description": "credential_not_durable or password_hashing_busy. Retry with the same id and body."
           }
         },
         "summary": "POST /api/me/tokens",
@@ -14808,12 +15781,24 @@
       "post": {
         "description": "Suspend a token: it authenticates nothing and the invitations it emailed are refused at accept until it is enabled — they are not swept. Idempotent: a disabled token keeps its first instant. Owner or super-admin.",
         "operationId": "postMeTokensByTokenIdDisable",
+        "parameters": [
+          {
+            "description": "Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Fa-f0-9]{32}$",
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Token"
+                  "$ref": "#/components/schemas/patStateView"
                 }
               }
             },
@@ -14830,6 +15815,12 @@
           },
           "409": {
             "description": "The token is revoked (pat_revoked)"
+          },
+          "422": {
+            "description": "idempotency_key_mismatch"
+          },
+          "503": {
+            "description": "credential_not_durable or password_hashing_busy. Retry with the same id and body."
           }
         },
         "summary": "POST /api/me/tokens/{token_id}/disable",
@@ -14852,12 +15843,31 @@
       "post": {
         "description": "Lift a disable: the token authenticates again and the invitations it emailed stand again. Owner only, from a session (a personal access token is refused 403). Idempotent.",
         "operationId": "postMeTokensByTokenIdEnable",
+        "parameters": [
+          {
+            "description": "Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Fa-f0-9]{32}$",
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Token"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/patStateView"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ActReceipt"
+                    }
+                  ]
                 }
               }
             },
@@ -14874,6 +15884,12 @@
           },
           "409": {
             "description": "The token is revoked (pat_revoked): a revocation is final"
+          },
+          "422": {
+            "description": "idempotency_key_mismatch"
+          },
+          "503": {
+            "description": "credential_not_durable or password_hashing_busy. Retry with the same id and body."
           }
         },
         "summary": "POST /api/me/tokens/{token_id}/enable",
@@ -14940,7 +15956,29 @@
       "post": {
         "description": "Replace a token by a new one with the same name, team pin and expiry instant (clamped to ITERION_PAT_MAX_TTL), its plaintext shown once, then revoke the replaced token as DELETE does: the pending invitations it emailed end and are named. Owner only, from a session (a personal access token is refused 403). The replacement is minted first: when the revoke then fails, the answer still carries the replacement, with revoke_error saying the replaced token still authenticates.",
         "operationId": "postMeTokensByTokenIdRegenerate",
+        "parameters": [
+          {
+            "description": "Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Fa-f0-9]{32}$",
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActReceipt"
+                }
+              }
+            },
+            "description": "Already committed"
+          },
           "201": {
             "content": {
               "application/json": {
@@ -14961,7 +15999,13 @@
             "description": "No such token"
           },
           "409": {
-            "description": "The token is revoked (pat_revoked — also when another call retired it during this regenerate: the replacement is then revoked and nothing is handed over) or expired (pat_expired), pins no team while the caller is not a super-admin (pat_unpinned), or is pinned to a team its owner holds no membership in (pat_pin_unreachable)"
+            "description": "The token is revoked (pat_revoked — also when another call retired it during this regenerate: the replacement is then revoked and nothing is handed over), expired (pat_expired), suspended by the account (pat_disabled, enable it first), pins no team while the caller is not a super-admin (pat_unpinned), or is pinned to a team its owner holds no membership in (pat_pin_unreachable)"
+          },
+          "422": {
+            "description": "idempotency_key_mismatch"
+          },
+          "503": {
+            "description": "credential_not_durable or password_hashing_busy. Retry with the same id and body."
           }
         },
         "summary": "POST /api/me/tokens/{token_id}/regenerate",
