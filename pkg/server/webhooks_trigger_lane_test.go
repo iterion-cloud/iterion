@@ -28,8 +28,9 @@ import (
 // again. These tests drive the real provider handlers through the four
 // promises of webhooks_trigger_lane.go, on the direct lane (no tenant board:
 // the launch tail claims a delivery row) and on the board lane (a board
-// dispatcher: the card is the claim), for both forges that carry an
-// issue-label trigger.
+// dispatcher: the card is the claim), for every forge that carries an
+// issue-label trigger: GitHub, GitLab, and Forgejo/Gitea (#3387), whose
+// label events the handler reads against a label memory.
 
 // laneRuns is the run side of the direct lane: every launch mints a live
 // run; a test ends it explicitly.
@@ -64,6 +65,19 @@ func (lr *laneRuns) count() int {
 // laneForge drives one forge's issue-label handler.
 type laneForge struct {
 	name string
+	// predatesTheSpine says the forge's legacy lane existed before ADR-172:
+	// its bytes are the recorded contract the spine cut must not disturb
+	// (forge_spine_golden_test.go). Forgejo's lane arrives with the router
+	// already in place, so there is no "before" to pin.
+	predatesTheSpine bool
+	// deliveryIDNamesEvent says whether the forge's delivery header names
+	// the EVENT, so that two ids are two events and one id is one event
+	// whatever its bytes. GitHub's X-GitHub-Delivery and GitLab's webhook-id
+	// do. Forgejo's and Gitea's X-Forgejo-Delivery name the delivery TASK: a
+	// manual replay copies the task under a new id with the same bytes
+	// (Forgejo and Gitea models/webhook/hooktask.go, ReplayHookTask), so the
+	// lane reads none there and a delivery's bytes are its identity.
+	deliveryIDNamesEvent bool
 	// labeled is the forge's label event for issue 42 of acme/widgets at the
 	// given issue update instant: a fresh application of the label moves it,
 	// a redelivery repeats the bytes.
@@ -78,7 +92,9 @@ type laneForge struct {
 func laneForges() []laneForge {
 	return []laneForge{
 		{
-			name: "github",
+			name:                 "github",
+			predatesTheSpine:     true,
+			deliveryIDNamesEvent: true,
 			labeled: func(updatedAt, label string) string {
 				body := strings.Replace(ghLabeledIssue, `"state": "open",`, `"state": "open", "updated_at": "`+updatedAt+`",`, 1)
 				return strings.Replace(body, `"label": {"name": "implement"}`, `"label": {"name": "`+label+`"}`, 1)
@@ -100,7 +116,9 @@ func laneForges() []laneForge {
 			},
 		},
 		{
-			name: "gitlab",
+			name:                 "gitlab",
+			predatesTheSpine:     true,
+			deliveryIDNamesEvent: true,
 			labeled: func(updatedAt, label string) string {
 				body := strings.Replace(glLabeledIssue, `"action": "update",`, `"action": "update", "updated_at": "`+updatedAt+`",`, 1)
 				return strings.ReplaceAll(body, `{"title": "implement"}`, `{"title": "`+label+`"}`)
@@ -118,6 +136,41 @@ func laneForges() []laneForge {
 					w := httptest.NewRecorder()
 					s.handleGitLabWebhook(w, r)
 					return w
+				}
+			},
+		},
+		{
+			name: "forgejo",
+			// A Forgejo label event names no added label: the handler diffs
+			// it against the label memory, which the forge's own deliveries
+			// feed. The issue opens here carrying no label, and every body a
+			// test posts for the first time is preceded by the change that
+			// empties the set one second earlier — the removal a second
+			// application of a label follows. A body posted again is that
+			// body's replay: nothing precedes it, the set it shows is already
+			// remembered, and the lane answers from its claim.
+			labeled: func(updatedAt, label string) string {
+				return fjIssueBody(prforge.IssueActionLabelUpdated, []string{label}, updatedAt)
+			},
+			bind: func(t *testing.T, s *Server, overlap string) func(string, ...string) *httptest.ResponseRecorder {
+				t.Helper()
+				cfg, pt := fjConfig(t, s)
+				cfg.BotIDs = []string{"feature-dev"}
+				cfg.LabelAllowlist = []string{"implement", "bug"}
+				cfg.Overlap = overlap
+				deliver := fjIssuesDeliver(s, cfg, pt)
+				deliver(fjIssueBody("opened", nil, "2026-11-18T09:00:00Z"))
+				var mu sync.Mutex
+				seen := map[string]bool{}
+				return func(body string, deliveryID ...string) *httptest.ResponseRecorder {
+					mu.Lock()
+					fresh := !seen[body]
+					seen[body] = true
+					mu.Unlock()
+					if fresh {
+						deliver(fjIssueBody(prforge.IssueActionLabelUpdated, nil, fjOneSecondBefore(fjIssueStampOf(t, body))))
+					}
+					return deliver(body, deliveryID...)
 				}
 			},
 		},
@@ -241,8 +294,15 @@ func reserialised(body string) string { return strings.ReplaceAll(body, ": ", ":
 // Promise 1 by delivery id: a resend that names the same delivery is the same
 // event whatever bytes it carries — on both lanes, and for an absorbed event
 // too — while a new delivery id is a fresh event.
+//
+// For the forges whose delivery id names the event. Forgejo and Gitea name
+// the delivery task: a replay is a new id over the same bytes, and their
+// promise is witnessed by TestTriggerLane_ForgejoAReplayIsOneEventWhateverItsDeliveryID.
 func TestTriggerLane_ARedeliveryIsKnownByItsDeliveryID(t *testing.T) {
 	for _, f := range laneForges() {
+		if !f.deliveryIDNamesEvent {
+			continue
+		}
 		t.Run(f.name+"/direct", func(t *testing.T) {
 			s, runs, counter := newDirectLaneServer(t)
 			deliver := f.bind(t, s, "")
@@ -394,9 +454,14 @@ func TestTriggerLane_Direct_ATakeoverThatFailsDisplacesNothing(t *testing.T) {
 }
 
 // Two delivery ids decide alone: a fresh label whose bytes happen to equal
-// the previous event's is still a fresh event.
+// the previous event's is still a fresh event. For the forges whose delivery
+// id names the event — on Forgejo and Gitea the same bytes are the same
+// event whatever id they carry (TestTriggerLane_ForgejoAReplayIsOneEventWhateverItsDeliveryID).
 func TestTriggerLane_Direct_TwoDeliveryIDsAreTwoEventsWhateverTheBytes(t *testing.T) {
 	for _, f := range laneForges() {
+		if !f.deliveryIDNamesEvent {
+			continue
+		}
 		t.Run(f.name, func(t *testing.T) {
 			s, runs, _ := newDirectLaneServer(t)
 			deliver := f.bind(t, s, "")

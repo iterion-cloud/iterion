@@ -183,6 +183,12 @@ type Config struct {
 	// window (the push debounce, ITERION_WEBHOOK_SYNC_DEBOUNCE). nil →
 	// every push launches immediately, as before.
 	WebhookDeferred webhooks.DeferredLaunchStore
+	// WebhookIssueLabels remembers, per issue, the label set the forge last
+	// showed on it — what a Forgejo/Gitea `label_updated` delivery is diffed
+	// against, since it carries the resulting set and no added labels. nil →
+	// such a delivery is refused retryably (never guessed at) and every other
+	// issues lane is unchanged.
+	WebhookIssueLabels webhooks.IssueLabelStore
 	// ConnectorIntakes is the durable intake a connector ingress writes an
 	// accepted delivery to (ADR-168 §8). Non-nil alongside WebhookConfigs →
 	// POST /api/webhooks/c/{id} is registered.

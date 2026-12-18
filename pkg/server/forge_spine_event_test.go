@@ -46,6 +46,28 @@ func spineGitLabCfg() webhooks.Config {
 	}
 }
 
+// spineForgejoCfg is the Forgejo/Gitea twin.
+func spineForgejoCfg() webhooks.Config {
+	return webhooks.Config{
+		ID:                     "fjw",
+		TenantID:               "t1",
+		Provider:               webhooks.ProviderForgejo,
+		ProvisionIntegrationID: spineIntegrationID,
+		LabelAllowlist:         []string{"nestor", "bug"},
+	}
+}
+
+// forgejoIssuePayload parses the label change a Forgejo hook sends once the
+// issue carries exactly labels.
+func forgejoIssuePayload(t *testing.T, labels ...string) prforge.ParsedIssue {
+	t.Helper()
+	p, err := prforge.ParseIssues([]byte(fjIssueBody(prforge.IssueActionLabelUpdated, labels, "2026-12-18T10:15:22+01:00")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
 // gitlabIssuePayload is the GitLab issue hook adding labels in the given
 // payload order, with the given current label set.
 func gitlabIssuePayload(t *testing.T, current, added []string) gitlab.ParsedIssue {
@@ -130,6 +152,29 @@ func TestForgeIssueDelivery(t *testing.T) {
 			}
 		})
 	}
+	t.Run("forgejo", func(t *testing.T) {
+		// The payload names no added label: `added` is what the handler
+		// diffed the set down to, and only the labels the repository gate
+		// admits join Added — in the issue's own order.
+		got := forgejoIssueDelivery(spineForgejoCfg(), forgejoIssuePayload(t, "nestor", "question", "bug"), []string{"nestor", "question", "bug"})
+		want := forgeIssueDelivery{
+			Provider:    webhooks.ProviderForgejo,
+			ProjectPath: spineRepo,
+			Number:      42,
+			Title:       "Add a CSV export endpoint",
+			Body:        "Users need their data as CSV.",
+			URL:         "https://forgejo.example/acme/widgets/issues/42",
+			State:       "open",
+			Labels:      []string{"nestor", "question", "bug"},
+			Added:       []string{"nestor", "bug"},
+			CloneURL:    "https://forgejo.example/acme/widgets.git",
+			RepoRef:     "", // as on GitHub: the runner clones the default branch
+			Sender:      "alice",
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("forgejoIssueDelivery = %+v, want %+v", got, want)
+		}
+	})
 }
 
 func TestForgeIssueDelivery_Event(t *testing.T) {
@@ -200,6 +245,24 @@ func TestForgeIssueDelivery_Event(t *testing.T) {
 			}
 		}
 	})
+	t.Run("forgejo", func(t *testing.T) {
+		// A Forgejo hook names no event its replay keeps, so the handler sets
+		// no delivery id: the event is known by its bytes.
+		fjMeta := webhookEventMeta{
+			Kind: "issues", Action: prforge.IssueActionLabelUpdated, ProjectPath: spineRepo,
+			SubjectID: "issue:42", SubjectURL: "https://forgejo.example/acme/widgets/issues/42",
+		}
+		d := forgejoIssueDelivery(spineForgejoCfg(), forgejoIssuePayload(t, "nestor", "bug"), []string{"nestor", "bug"})
+		d.PayloadHash = "cafef00d"
+		ev := d.event(spineForgejoCfg(), fjMeta)
+		if wantID := "forge:forgejo:integration:" + spineIntegrationID + ":sha256:cafef00d"; ev.ID != wantID {
+			t.Fatalf("event id = %q, want %q", ev.ID, wantID)
+		}
+		if ev.Source != trigger.SourceForge || ev.Kind != bundle.ForgeEventIssueLabeled || ev.Actor != "alice" ||
+			!reflect.DeepEqual(ev.AddedLabels, []string{"nestor", "bug"}) || !reflect.DeepEqual(ev.Labels, []string{"nestor", "bug"}) {
+			t.Fatalf("event = %+v", ev)
+		}
+	})
 }
 
 func TestForgeIssueDelivery_LegacyTrigger(t *testing.T) {
@@ -231,6 +294,25 @@ func TestForgeIssueDelivery_LegacyTrigger(t *testing.T) {
 				t.Fatalf("legacyTrigger = %q, want %q", got, tc.want)
 			}
 		})
+		// Forgejo/Gitea add several labels in one change too, and their
+		// legacy lane keys the event on the first the repository gate admits.
+		for _, tc := range []struct {
+			name  string
+			added []string
+			want  string
+		}{
+			{name: "the first matching label in the issue's order", added: []string{"nestor", "bug"}, want: "nestor"},
+			{name: "the other order picks the other label", added: []string{"bug", "nestor"}, want: "bug"},
+			{name: "a label outside the allowlist is skipped", added: []string{"question", "bug"}, want: "bug"},
+			{name: "nothing matches", added: []string{"question"}, want: ""},
+		} {
+			t.Run("forgejo "+tc.name, func(t *testing.T) {
+				d := forgejoIssueDelivery(spineForgejoCfg(), forgejoIssuePayload(t, tc.added...), tc.added)
+				if got := d.legacyTrigger(spineForgejoCfg()); got != tc.want {
+					t.Fatalf("legacyTrigger = %q, want %q", got, tc.want)
+				}
+			})
+		}
 	}
 }
 
@@ -253,6 +335,18 @@ func TestForgeIssueDelivery_LegacyString(t *testing.T) {
 		want := knowledge.ChecksumHex([]byte("gl|issue|t1|w1|42|42|nestor"))
 		if got := d.legacyString(spineGitLabCfg(), "nestor"); got != want {
 			t.Fatalf("legacyString = %q, want %q", got, want)
+		}
+	})
+	t.Run("forgejo", func(t *testing.T) {
+		// Its own prefix: a Forgejo issue's lane never shares a key with the
+		// same numbers on GitHub.
+		d := forgejoIssueDelivery(spineForgejoCfg(), forgejoIssuePayload(t, "nestor"), []string{"nestor"})
+		want := knowledge.ChecksumHex([]byte("fj|issue|t1|fjw|acme/widgets|42|nestor"))
+		if got := d.legacyString(spineForgejoCfg(), "nestor"); got != want {
+			t.Fatalf("legacyString = %q, want %q", got, want)
+		}
+		if github := (forgeIssueDelivery{Provider: webhooks.ProviderGitHub, ProjectPath: spineRepo, Number: 42}).legacyString(spineForgejoCfg(), "nestor"); github == want {
+			t.Fatalf("a Forgejo lane shares GitHub's key %q", want)
 		}
 	})
 	t.Run("the checksummed base feeds the bot lane", func(t *testing.T) {

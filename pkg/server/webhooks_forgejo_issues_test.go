@@ -1,0 +1,651 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
+	"github.com/iterion-cloud/iterion/pkg/knowledge"
+	"github.com/iterion-cloud/iterion/pkg/orgusage"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/webhooks/prforge"
+)
+
+// The issue-label trigger on Forgejo and Gitea (#3387). Their hook reports a
+// label change as the issue's whole resulting label set (`label_updated`)
+// and names neither the label that was added nor an event id a replay keeps,
+// so these tests drive the real handler with the deliveries such a hook
+// sends: an opening that carries the issue's first labels, one event per
+// change, stamps in the instance's own zone, and a replay that is the same
+// bytes under a new delivery id.
+
+// fjIssueConfig is fjConfig pinned to featurly and scoped to the "implement"
+// and "bug" labels — the Forgejo twin of issueConfig.
+func fjIssueConfig(t *testing.T, s *Server) (webhooks.Config, string) {
+	t.Helper()
+	cfg, pt := fjConfig(t, s)
+	cfg.BotIDs = []string{"feature-dev"}
+	cfg.LabelAllowlist = []string{"implement", "bug"}
+	return cfg, pt
+}
+
+// fjIssueBody renders an `issues` delivery as a Forgejo or Gitea hook sends
+// it (services/webhook/notifier.go): an IssuePayload carrying the action, the
+// issue — number 42 of acme/widgets, its whole label set and its updated_at —
+// the repository and the sender, and no Label. No label is `[]`; the forge
+// always sends the set.
+func fjIssueBody(action string, labels []string, updatedAt string) string {
+	names := make([]string, 0, len(labels))
+	for _, l := range labels {
+		names = append(names, fmt.Sprintf(`{"id": 1, "name": %q}`, l))
+	}
+	return `{"action": "` + action + `", "number": 42,
+	  "issue": {"id": 1234, "number": 42,
+	    "title": "Add a CSV export endpoint", "body": "Users need their data as CSV.",
+	    "state": "open", "updated_at": "` + updatedAt + `", "labels": [` + strings.Join(names, ", ") + `],
+	    "user": {"login": "alice"}, "html_url": "https://forgejo.example/acme/widgets/issues/42"},
+	  "repository": {"id": 7, "name": "widgets", "owner": "acme", "full_name": "acme/widgets",
+	    "clone_url": "https://forgejo.example/acme/widgets.git", "default_branch": "main"},
+	  "sender": {"login": "alice"}}`
+}
+
+var fjIssueStampRe = regexp.MustCompile(`"updated_at": "([^"]+)"`)
+
+// fjIssueStampOf reads the issue's updated_at out of a body fjIssueBody
+// rendered.
+func fjIssueStampOf(t *testing.T, body string) string {
+	t.Helper()
+	m := fjIssueStampRe.FindStringSubmatch(body)
+	if len(m) != 2 {
+		t.Fatalf("no updated_at in this Forgejo issue body: %s", body)
+	}
+	return m[1]
+}
+
+// fjOneSecondBefore stamps one second earlier, in the stamp's own zone.
+func fjOneSecondBefore(stamp string) string {
+	at, err := time.Parse(time.RFC3339, stamp)
+	if err != nil {
+		panic("fjOneSecondBefore: " + err.Error())
+	}
+	return at.Add(-time.Second).Format(time.RFC3339)
+}
+
+// fjIssuesDeliver is the delivery function of one Forgejo webhook: a signed
+// POST on the forgejo route with the `issues` event header — the value the
+// hook sends for an issue's opening and for each of its label changes alike
+// — and an optional id under the forge's own delivery header.
+func fjIssuesDeliver(s *Server, cfg webhooks.Config, pt string) func(body string, deliveryID ...string) *httptest.ResponseRecorder {
+	return func(body string, deliveryID ...string) *httptest.ResponseRecorder {
+		r := fjReq(gitlabCtx(cfg), body, "X-Forgejo-Event", prforge.EventHeaderIssues, pt, "X-Forgejo-Signature")
+		for _, id := range deliveryID {
+			r.Header.Set("X-Forgejo-Delivery", id)
+		}
+		w := httptest.NewRecorder()
+		s.handleForgejoWebhook(w, r)
+		return w
+	}
+}
+
+// fjIssues drives one Forgejo issue (number 42 of acme/widgets) through the
+// deliveries its hook sends, recording what launches.
+type fjIssues struct {
+	t        *testing.T
+	s        *Server
+	runs     *laneRuns
+	counter  *orgusage.MemoryCounter
+	cfg      webhooks.Config
+	stamp    time.Time
+	launched []fjLaunch
+	deliver  func(body string, deliveryID ...string) *httptest.ResponseRecorder
+}
+
+type fjLaunch struct {
+	bot  string
+	vars map[string]string
+}
+
+// newFjIssues builds the direct-lane server of one Forgejo webhook.
+func newFjIssues(t *testing.T) *fjIssues {
+	t.Helper()
+	s, runs, counter := newDirectLaneServer(t)
+	return newFjIssuesOn(t, s, runs, counter)
+}
+
+// newFjIssuesBoard builds the board-lane server of one Forgejo webhook: the
+// card is the claim, nothing launches directly.
+func newFjIssuesBoard(t *testing.T) (*fjIssues, native.BoardStore) {
+	t.Helper()
+	s, board, counter := newBoardLaneServer(t)
+	return newFjIssuesOn(t, s, &laneRuns{}, counter), board
+}
+
+func newFjIssuesOn(t *testing.T, s *Server, runs *laneRuns, counter *orgusage.MemoryCounter) *fjIssues {
+	t.Helper()
+	cfg, pt := fjIssueConfig(t, s)
+	h := &fjIssues{t: t, s: s, runs: runs, counter: counter, cfg: cfg, stamp: time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)}
+	base := s.webhookLaunchBot
+	s.webhookLaunchBot = func(ctx context.Context, bot string, vars map[string]string, repoURL, repoRef, pp string, a, b map[string]string) (string, error) {
+		h.launched = append(h.launched, fjLaunch{bot: bot, vars: vars})
+		return base(ctx, bot, vars, repoURL, repoRef, pp, a, b)
+	}
+	// h.cfg is read at call time: a test narrows it after the harness is built.
+	h.deliver = func(body string, deliveryID ...string) *httptest.ResponseRecorder {
+		return fjIssuesDeliver(s, h.cfg, pt)(body, deliveryID...)
+	}
+	return h
+}
+
+// at advances the issue's clock by d and stamps it in the zone a Forgejo
+// instance uses — one hour off UTC, so nothing orders these stamps as bytes.
+func (h *fjIssues) at(d time.Duration) string {
+	h.stamp = h.stamp.Add(d)
+	return h.stamp.In(time.FixedZone("CET", 3600)).Format(time.RFC3339)
+}
+
+// opened delivers the issue's opening, carrying labels.
+func (h *fjIssues) opened(labels ...string) *httptest.ResponseRecorder {
+	return h.deliver(fjIssueBody("opened", labels, h.at(time.Second)))
+}
+
+// change delivers a label change that leaves the issue with exactly labels.
+func (h *fjIssues) change(labels ...string) *httptest.ResponseRecorder {
+	h.t.Helper()
+	_, w := h.changeBody(labels...)
+	return w
+}
+
+// changeBody is change and also returns the body, which a replay repeats.
+func (h *fjIssues) changeBody(labels ...string) (string, *httptest.ResponseRecorder) {
+	h.t.Helper()
+	body := fjIssueBody(prforge.IssueActionLabelUpdated, labels, h.at(time.Minute))
+	return body, h.deliver(body)
+}
+
+// wantFilteredReason asserts the answer of a label change that launches
+// nothing: 200 filtered, for this reason.
+func wantFilteredReason(t *testing.T, w *httptest.ResponseRecorder, what, reason string) {
+	t.Helper()
+	resp := laneResp(t, w)
+	if w.Code != http.StatusOK || resp["status"] != webhooks.StatusFiltered || resp["reason"] != reason {
+		t.Fatalf("%s: code=%d body=%s, want 200 filtered with reason %q", what, w.Code, w.Body.String(), reason)
+	}
+}
+
+// The first label: the issue opens with none, the label is added, the bot
+// launches with the implementer contract, under the lane key of its own
+// provider — never under GitHub's.
+//
+// Mutations: route the issues event to "unsupported" again → red on "the
+// first label"; key the lane on "gh|issue|" for Forgejo → red on the key.
+func TestForgejoIssues_TheFirstLabelAddedLaunches(t *testing.T) {
+	h := newFjIssues(t)
+	if w := h.opened(); w.Code != http.StatusOK || laneResp(t, w)["status"] != webhooks.StatusFiltered {
+		t.Fatalf("the opening, zero-touch off: code=%d body=%s, want 200 filtered", w.Code, w.Body.String())
+	}
+	wantLaunched(t, h.change("implement"), "the first label")
+	if len(h.launched) != 1 || h.launched[0].bot != "feature-dev" {
+		t.Fatalf("launches = %+v, want one by feature-dev", h.launched)
+	}
+	vars := h.launched[0].vars
+	if vars["feature_prompt"] != "Add a CSV export endpoint\n\nUsers need their data as CSV." ||
+		vars["open_mr"] != "true" || vars["source_issue_ref"] != "https://forgejo.example/acme/widgets/issues/42" {
+		t.Fatalf("the implementer contract: %v", vars)
+	}
+	key := knowledge.ChecksumHex([]byte("fj|issue|t1|fjw|acme/widgets|42|implement"))
+	if _, err := h.s.webhookDeliveries.GetByIdempotencyKey(context.Background(), key); err != nil {
+		t.Fatalf("no claim row under the Forgejo issue lane key: %v", err)
+	}
+	if _, err := h.s.webhookDeliveries.GetByIdempotencyKey(context.Background(),
+		knowledge.ChecksumHex([]byte("gh|issue|t1|fjw|acme/widgets|42|implement"))); !errors.Is(err, webhooks.ErrNotFound) {
+		t.Fatalf("a Forgejo claim under GitHub's key prefix: %v", err)
+	}
+}
+
+// An issue opened WITH the trigger label is not a label gesture, exactly as
+// on GitHub: without the zero-touch lane nothing launches — neither on the
+// opening nor on the label change the forge sends right after it, which
+// shows a set the opening already showed. The label becomes a trigger when
+// it is applied later, after a removal.
+//
+// Mutations: diff nothing and take every trigger label the set carries →
+// red on "the change that follows the opening" (a launch).
+func TestForgejoIssues_OpenedWithTheLabelIsNoLabelGesture(t *testing.T) {
+	h := newFjIssues(t)
+	if w := h.opened("implement"); w.Code != http.StatusOK || laneResp(t, w)["status"] != webhooks.StatusFiltered {
+		t.Fatalf("the opening with the label: code=%d body=%s, want 200 filtered", w.Code, w.Body.String())
+	}
+	w := h.change("implement")
+	wantFilteredReason(t, w, "the change that follows the opening", issueLabelsNoTrigger)
+	if n := h.runs.count(); n != 0 {
+		t.Fatalf("launches = %d, want 0", n)
+	}
+	wantFilteredReason(t, h.change(), "the label removed", issueLabelsNoTrigger)
+	wantLaunched(t, h.change("implement"), "the label applied after a removal")
+	if n := h.runs.count(); n != 1 {
+		t.Fatalf("launches = %d, want 1", n)
+	}
+}
+
+// With the zero-touch lane on and a trusted author, the opening is the
+// trigger (the "opened" lane); the label change that follows it adds
+// nothing, the opening's replay is its duplicate, and the label applied
+// later is a trigger of its own.
+func TestForgejoIssues_OpenedWithTheLabelUnderTheZeroTouchLane(t *testing.T) {
+	h := newFjIssues(t)
+	h.cfg.AutoImplementOnOpen = true
+	h.cfg.AuthorAllowlist = []string{"alice"}
+	opened := fjIssueBody("opened", []string{"implement"}, h.at(time.Second))
+	wantLaunched(t, h.deliver(opened), "the opening")
+	wantFilteredReason(t, h.change("implement"), "the change that follows the opening", issueLabelsNoTrigger)
+	wantDuplicate(t, h.deliver(opened, "d-9"), "the opening replayed under a new delivery id", "run-1")
+	h.runs.end("run-1")
+	h.change()
+	wantLaunched(t, h.change("implement"), "the label applied after a removal")
+	if n, got := h.runs.count(), monthlyRuns(t, h.counter); n != 2 || got != 2 {
+		t.Fatalf("launches = %d, monthly runs = %d, want 2 and 2", n, got)
+	}
+}
+
+// Promise 2 and 3 on Forgejo: a label removed and applied again launches
+// again once the previous run has ended, is absorbed while it serves, and
+// every replay along the way launches nothing.
+//
+// Mutations: skip the diff and filter every label change whose label the
+// previous set already... → red on "the label applied again once run-1
+// ended"; drop the stale guard's clearing of `added` → red on "the re-add
+// replayed" (a launch).
+func TestForgejoIssues_RemovedThenAppliedAgainLaunchesAgainOnceTheRunEnded(t *testing.T) {
+	h := newFjIssues(t)
+	h.opened()
+	first, w := h.changeBody("implement")
+	wantLaunched(t, w, "the first application")
+	wantFilteredReason(t, h.change(), "the label removed", issueLabelsNoTrigger)
+	again, w := h.changeBody("implement")
+	wantDuplicate(t, w, "the label applied again while run-1 serves", "run-1")
+	if n := h.runs.count(); n != 1 {
+		t.Fatalf("launches = %d while run-1 serves, want 1", n)
+	}
+	h.runs.end("run-1")
+	if w := h.deliver(again, "d-2"); w.Code != http.StatusOK || laneResp(t, w)["status"] != webhooks.StatusDuplicate {
+		t.Fatalf("the absorbed application replayed after run-1 ended: code=%d body=%s, want 200 duplicate", w.Code, w.Body.String())
+	}
+	h.change()
+	wantLaunched(t, h.change("implement"), "the label applied again once run-1 ended")
+	h.runs.end("run-2")
+	wantDuplicate(t, h.deliver(first, "d-3"), "the very first application replayed after newer events", "run-1")
+	if n, got := h.runs.count(), monthlyRuns(t, h.counter); n != 2 || got != 2 {
+		t.Fatalf("launches = %d, monthly runs = %d, want 2 and 2", n, got)
+	}
+}
+
+// A change that touches no trigger label launches nothing, whatever the
+// trigger label's lane holds: adding, then removing, an unrelated label on
+// an issue whose trigger label stayed and whose run has ended.
+func TestForgejoIssues_AnUnrelatedLabelChangeLaunchesNothing(t *testing.T) {
+	h := newFjIssues(t)
+	h.opened()
+	wantLaunched(t, h.change("implement"), "the trigger label")
+	h.runs.end("run-1")
+	w := h.change("implement", "docs")
+	wantFilteredReason(t, w, "an unrelated label added", issueLabelsNoTrigger)
+	wantFilteredReason(t, h.change("implement"), "the unrelated label removed", issueLabelsNoTrigger)
+	if n, got := h.runs.count(), monthlyRuns(t, h.counter); n != 1 || got != 1 {
+		t.Fatalf("launches = %d, monthly runs = %d, want 1 and 1 — the trigger label never left", n, got)
+	}
+}
+
+// Two trigger labels added at once are two lanes: the legacy election keys
+// the event on the first the repository gate admits, and each application
+// is its own trigger.
+func TestForgejoIssues_TwoTriggerLabelsAddedAtOnce(t *testing.T) {
+	h := newFjIssues(t)
+	h.opened()
+	wantLaunched(t, h.change("bug", "implement"), "two trigger labels at once")
+	key := knowledge.ChecksumHex([]byte("fj|issue|t1|fjw|acme/widgets|42|bug"))
+	if _, err := h.s.webhookDeliveries.GetByIdempotencyKey(context.Background(), key); err != nil {
+		t.Fatalf("the event is keyed on the first admitted label in the issue's order: %v", err)
+	}
+}
+
+// Never blind: a label change on an issue no earlier issues event was
+// remembered for cannot say which label it added, and launches nothing —
+// the reason tells the operator what to do. The memory it seeds makes the
+// next removal and application a known pair, which launches.
+//
+// Mutations: treat a first-sight difference against an empty set (every
+// trigger label the issue carries as added) → red on "the first label
+// change ever seen" (a launch); skip the firstSight flag → red on the reason.
+func TestForgejoIssues_AFirstSightLabelChangeIsNeverGuessed(t *testing.T) {
+	h := newFjIssues(t)
+	w := h.change("implement")
+	wantFilteredReason(t, w, "the first label change ever seen", issueLabelsFirstSight)
+	if n, got := h.runs.count(), monthlyRuns(t, h.counter); n != 0 || got != 0 {
+		t.Fatalf("launches = %d, monthly runs = %d, want 0 and 0", n, got)
+	}
+	wantFilteredReason(t, h.change(), "the label removed", issueLabelsNoTrigger)
+	wantLaunched(t, h.change("implement"), "the label applied once its removal is known")
+	if n := h.runs.count(); n != 1 {
+		t.Fatalf("launches = %d, want 1", n)
+	}
+	// A first sight that touches no trigger label is ordinary traffic: the
+	// operator is not asked to re-apply a label the webhook ignores.
+	quiet := newFjIssues(t)
+	wantFilteredReason(t, quiet.change("docs"), "a first-sight change adding no trigger label", issueLabelsNoTrigger)
+}
+
+// A late delivery carries the issue as it was. A label change older than an
+// event already remembered adds nothing, though its difference against the
+// remembered set names a trigger label — and it does not move the memory.
+//
+// Mutations: drop the staleness predicate from Remember → red on "launches"
+// (the late change claims); drop the stale guard in the handler → red on
+// the reason.
+func TestForgejoIssues_ALateLabelChangeAddsNothing(t *testing.T) {
+	h := newFjIssues(t)
+	h.opened()
+	// The forge stamps an addition, then the removal a second later; the two
+	// deliveries arrive the other way round.
+	addition := h.at(time.Second)
+	removal := h.at(time.Second)
+	wantFilteredReason(t, h.deliver(fjIssueBody(prforge.IssueActionLabelUpdated, []string{}, removal)), "the removal, delivered first", issueLabelsNoTrigger)
+	wantFilteredReason(t, h.deliver(fjIssueBody(prforge.IssueActionLabelUpdated, []string{"implement"}, addition)), "the addition, delivered late", issueLabelsStale)
+	if n := h.runs.count(); n != 0 {
+		t.Fatalf("launches = %d after a late addition, want 0", n)
+	}
+	// The late delivery moved nothing: the label is not remembered as present,
+	// so a fresh application is a known addition.
+	wantLaunched(t, h.change("implement"), "a fresh application after the late one")
+	if n := h.runs.count(); n != 1 {
+		t.Fatalf("launches = %d, want 1", n)
+	}
+}
+
+// fjFailingLabels is a label memory whose reads, or whose writes, fail.
+type fjFailingLabels struct {
+	webhooks.IssueLabelStore
+	failGet, failRemember bool
+}
+
+func (f fjFailingLabels) Get(ctx context.Context, key string) (webhooks.IssueLabels, error) {
+	if f.failGet {
+		return webhooks.IssueLabels{}, errors.New("mongo: server selection timeout")
+	}
+	return f.IssueLabelStore.Get(ctx, key)
+}
+
+func (f fjFailingLabels) Remember(ctx context.Context, rec webhooks.IssueLabels) (bool, error) {
+	if f.failRemember {
+		return false, errors.New("mongo: server selection timeout")
+	}
+	return f.IssueLabelStore.Remember(ctx, rec)
+}
+
+// A label memory that cannot be read or written refuses the delivery as
+// retryable — never a guess in either direction, and nothing metered
+// (ADR-170 §3). An opening needs no memory and is unchanged.
+func TestForgejoIssues_AnUnreadableLabelMemoryRefusesRetryably(t *testing.T) {
+	for name, fail := range map[string]fjFailingLabels{
+		"the read":  {failGet: true},
+		"the write": {failRemember: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newFjIssues(t)
+			h.opened()
+			h.s.webhookIssueLabels = fjFailingLabels{IssueLabelStore: h.s.webhookIssueLabels, failGet: fail.failGet, failRemember: fail.failRemember}
+			w := h.change("implement")
+			if w.Code != http.StatusServiceUnavailable || h.runs.count() != 0 || monthlyRuns(t, h.counter) != 0 {
+				t.Fatalf("code=%d body=%s launches=%d, want 503 and nothing launched or metered", w.Code, w.Body.String(), h.runs.count())
+			}
+			rows, err := h.s.webhookDeliveries.ListByWebhook(context.Background(), "t1", "fjw", 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var named bool
+			for _, row := range rows {
+				if row.Status == webhooks.StatusLaunchError && strings.HasPrefix(row.Error, issueLabelsUnavailable) {
+					named = true
+				}
+			}
+			if !named {
+				t.Fatalf("no launch_error row names the label memory (rows: %+v)", rows)
+			}
+		})
+	}
+	t.Run("no memory wired", func(t *testing.T) {
+		h := newFjIssues(t)
+		h.s.webhookIssueLabels = nil
+		h.cfg.AutoImplementOnOpen, h.cfg.AuthorAllowlist = true, []string{"alice"}
+		wantLaunched(t, h.opened("implement"), "an opening needs no memory")
+		w := h.change("implement")
+		if w.Code != http.StatusServiceUnavailable || h.runs.count() != 1 {
+			t.Fatalf("a label change without a memory: code=%d body=%s launches=%d, want 503 and the opening's launch alone", w.Code, w.Body.String(), h.runs.count())
+		}
+	})
+}
+
+// The board lane: the card is the claim. A replay answers with the card
+// carded for it, a label applied again once that card ended cards again.
+func TestForgejoIssues_BoardLaneCardsOncePerApplication(t *testing.T) {
+	h, board := newFjIssuesBoard(t)
+	h.opened()
+	first, w := h.changeBody("implement")
+	c1 := wantCarded(t, w, "the first application", http.StatusAccepted)
+	wantFilteredReason(t, h.change(), "the label removed", issueLabelsNoTrigger)
+	if got := wantCarded(t, h.deliver(first, "d-2"), "the application replayed while its card serves", http.StatusOK); got != c1 {
+		t.Fatalf("the replay answered by card %q, want the serving card %s", got, c1)
+	}
+	finishCard(t, board, c1)
+	if got := wantCarded(t, h.deliver(first, "d-3"), "the application replayed once its card ended", http.StatusOK); got != c1 {
+		t.Fatalf("the replay answered by card %q, want the card carded for it %s", got, c1)
+	}
+	h.change()
+	c2 := wantCarded(t, h.change("implement"), "the label applied again once the card ended", http.StatusAccepted)
+	if c2 == "" || c2 == c1 {
+		t.Fatalf("second card id = %q, want a new card beside %s", c2, c1)
+	}
+	if n := len(laneCards(t, board)); n != 2 {
+		t.Fatalf("cards = %d, want 2", n)
+	}
+}
+
+// The forge's own retry can put the same label change on the wire twice at
+// once. One application is one request: one launch, whatever the order the
+// two copies are handled in.
+func TestForgejoIssues_TheSameLabelChangeDeliveredTwiceAtOnceLaunchesOnce(t *testing.T) {
+	h := newFjIssues(t)
+	h.opened()
+	body := fjIssueBody(prforge.IssueActionLabelUpdated, []string{"implement"}, h.at(time.Minute))
+	var wg sync.WaitGroup
+	codes := make([]int, 2)
+	start := make(chan struct{})
+	for i := range codes {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			codes[i] = h.deliver(body).Code
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	if sorted := slices.Sorted(slices.Values(codes)); !slices.Equal(sorted, []int{http.StatusOK, http.StatusAccepted}) {
+		t.Fatalf("codes = %v, want one 202 launch and one 200 duplicate", codes)
+	}
+	if n, got := h.runs.count(), monthlyRuns(t, h.counter); n != 1 || got != 1 {
+		t.Fatalf("launches = %d, monthly runs = %d, want 1 and 1", n, got)
+	}
+}
+
+// Promise 1 on Forgejo: the forge's delivery id names the delivery task, so
+// a replay is a NEW id over the same bytes — and is still the same event.
+// Whatever id it carries, a replayed application launches nothing, on both
+// lanes, while its claim serves and after it ended.
+//
+// Mutations: give forgeDeliveryID a Forgejo case reading X-Forgejo-Delivery
+// → red on "the replay while run-1 serves" (a fresh event absorbed answers
+// duplicate) and on "the replay after run-1 ended" (a second launch).
+func TestTriggerLane_ForgejoAReplayIsOneEventWhateverItsDeliveryID(t *testing.T) {
+	f := laneForgeNamed("forgejo")
+	t.Run("direct", func(t *testing.T) {
+		s, runs, counter := newDirectLaneServer(t)
+		deliver := f.bind(t, s, "")
+		first := f.labeled("2026-11-18T10:00:00Z", "implement")
+		wantLaunched(t, deliver(first, "d-1"), "the first label")
+		wantDuplicate(t, deliver(first, "d-2"), "its replay under a new delivery id while run-1 serves", "run-1")
+		runs.end("run-1")
+		wantDuplicate(t, deliver(first, "d-3"), "its replay under a new delivery id after run-1 ended", "run-1")
+		if n, got := runs.count(), monthlyRuns(t, counter); n != 1 || got != 1 {
+			t.Fatalf("launches = %d, monthly runs = %d, want 1 and 1", n, got)
+		}
+		wantLaunched(t, deliver(f.labeled("2026-11-18T11:00:00Z", "implement"), "d-4"), "a fresh label")
+		if n := runs.count(); n != 2 {
+			t.Fatalf("launches = %d, want 2", n)
+		}
+	})
+	t.Run("board", func(t *testing.T) {
+		s, board, _ := newBoardLaneServer(t)
+		deliver := f.bind(t, s, "")
+		first := f.labeled("2026-11-18T10:00:00Z", "implement")
+		c1 := wantCarded(t, deliver(first, "d-1"), "the first label", http.StatusAccepted)
+		if got := wantCarded(t, deliver(first, "d-2"), "its replay while the card serves", http.StatusOK); got != c1 {
+			t.Fatalf("the replay answered by card %q, want the serving card %s", got, c1)
+		}
+		finishCard(t, board, c1)
+		if got := wantCarded(t, deliver(first, "d-3"), "its replay once the card ended", http.StatusOK); got != c1 {
+			t.Fatalf("the replay answered by card %q, want the card carded for it %s", got, c1)
+		}
+		if n := len(laneCards(t, board)); n != 1 {
+			t.Fatalf("cards = %d, want 1", n)
+		}
+	})
+}
+
+func laneForgeNamed(name string) laneForge {
+	for _, f := range laneForges() {
+		if f.name == name {
+			return f
+		}
+	}
+	panic("no lane forge named " + name)
+}
+
+// newSpineRollForgejoDirectFixture is the Forgejo/Gitea twin of the
+// direct-only spine shape: a Forgejo webhook whose label deliveries are read
+// against the label memory. The issue opens carrying no label, and every
+// body posted for the first time is preceded by the change that empties the
+// set one second earlier.
+func newSpineRollForgejoDirectFixture(t *testing.T, bots ...spineBotDecl) *spineRollFixture {
+	t.Helper()
+	s, runs, counter := newDirectLaneServer(t)
+	cfg, pt := fjConfig(t, s)
+	cfg.BotIDs = spineBotIDs(bots)
+	stamp := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
+	f := &spineRollFixture{s: s, runs: runs, counter: counter, secret: pt, cfg: cfg,
+		body: func(added ...string) string {
+			stamp = stamp.Add(time.Minute)
+			return fjIssueBody(prforge.IssueActionLabelUpdated, added, stamp.Format(time.RFC3339))
+		}}
+	spineWriteCatalogueBots(t, s, bots...)
+	if err := s.webhookConfigs.Create(context.Background(), cfg); err != nil {
+		t.Fatalf("store the webhook config: %v", err)
+	}
+	post := func(cfg webhooks.Config, body string, deliveryID ...string) *httptest.ResponseRecorder {
+		return fjIssuesDeliver(s, cfg, pt)(body, deliveryID...)
+	}
+	post(cfg, fjIssueBody("opened", []string{}, "2026-12-18T09:00:00Z"))
+	var mu sync.Mutex
+	seen := map[string]bool{}
+	f.deliver = func(body string, deliveryID ...string) *httptest.ResponseRecorder {
+		mu.Lock()
+		fresh := !seen[body]
+		seen[body] = true
+		mu.Unlock()
+		if fresh {
+			// cfg is read at call time: a flip replaces it.
+			post(f.cfg, fjIssueBody(prforge.IssueActionLabelUpdated, []string{}, fjOneSecondBefore(fjIssueStampOf(t, body))))
+		}
+		return post(f.cfg, body, deliveryID...)
+	}
+	f.recordLaunch()
+	return f
+}
+
+// The spine router on Forgejo (ADR-172): a flipped integration answers from
+// its projected rows — every bot the added labels claim launches, in its own
+// lane — and a claim the legacy era made under the Forgejo key still dedupes
+// and absorbs once the integration routes by subscription.
+//
+// Mutations: legacyBaseString without its Forgejo arm → red on "the
+// redelivery of the legacy-claimed event" (a second launch: the spine reads
+// GitHub's chain, legacy wrote Forgejo's); forgejoIssueDelivery dropping the
+// added labels → red on "each bot launched once".
+func TestSpineIssueLabel_ForgejoRoutesBySubscription(t *testing.T) {
+	bots := []spineBotDecl{
+		{bot: "nestor", mode: bundle.ExecutionDirect, labels: []string{"nestor"}},
+		{bot: "saboteur", mode: bundle.ExecutionDirect, labels: []string{"saboteur"}},
+	}
+
+	t.Run("a label set claims every bot it names", func(t *testing.T) {
+		f := newSpineRollForgejoDirectFixture(t, bots...)
+		f.spineFlip(t, bots...)
+		e1 := f.body("nestor", "saboteur")
+		w := f.deliver(e1)
+		// The effect first: each label the change added started its own bot.
+		if n, m := f.launchesByBot("nestor"), f.launchesByBot("saboteur"); n != 1 || m != 1 {
+			t.Fatalf("launches: nestor %d, saboteur %d, want 1 and 1 — each bot its own lane (code=%d body=%s)", n, m, w.Code, w.Body.String())
+		}
+		if w.Code != http.StatusAccepted {
+			t.Fatalf("a change adding both labels: code=%d body=%s, want 202", w.Code, w.Body.String())
+		}
+		wantOutcomes(t, w, map[string]string{"nestor": webhooks.StatusAccepted, "saboteur": webhooks.StatusAccepted})
+		// The replay launches neither again.
+		if w := f.deliver(e1, "d-9"); w.Code != http.StatusOK {
+			t.Fatalf("the replay: code=%d body=%s, want 200", w.Code, w.Body.String())
+		}
+		if n, m := f.launchesByBot("nestor"), f.launchesByBot("saboteur"); n != 1 || m != 1 {
+			t.Fatalf("launches after the replay: nestor %d, saboteur %d, want 1 and 1", n, m)
+		}
+	})
+
+	t.Run("a legacy claim still dedupes and absorbs", func(t *testing.T) {
+		f := newSpineRollForgejoDirectFixture(t, bots...)
+		// The legacy era: nestor is the webhook's sole bot; the legacy
+		// election keys the event on the first label it added.
+		f.cfg.BotIDs = []string{"nestor"}
+		e1 := f.body("nestor", "saboteur")
+		wantLaunched(t, f.deliver(e1, "d-1"), "the legacy era's claim")
+		if got := f.launchesByBot("nestor"); got != 1 {
+			t.Fatalf("nestor's legacy launches = %d, want 1", got)
+		}
+		// The legacy claim sits under the Forgejo key the spine's reads derive from.
+		row, err := f.s.webhookDeliveries.GetByIdempotencyKey(context.Background(),
+			knowledge.ChecksumHex([]byte("fj|issue|t1|fjw|acme/widgets|42|nestor")))
+		if err != nil || row.BotID != "nestor" {
+			t.Fatalf("the legacy claim under the Forgejo issue key: %+v (%v)", row, err)
+		}
+
+		f.spineFlip(t, bots...)
+		f.cfg.BotIDs = []string{"nestor", "saboteur"}
+		wantDuplicate(t, f.deliver(e1, "d-1"), "the spine redelivery of the legacy-claimed event", "run-1")
+
+		w := f.deliver(f.body("nestor", "saboteur"), "d-2")
+		if w.Code != http.StatusAccepted {
+			t.Fatalf("a fresh label while the legacy claim serves: code=%d body=%s, want 202", w.Code, w.Body.String())
+		}
+		wantOutcomes(t, w, map[string]string{"nestor": webhooks.StatusDuplicate, "saboteur": webhooks.StatusAccepted})
+		if n, m := f.launchesByBot("nestor"), f.launchesByBot("saboteur"); n != 1 || m != 1 {
+			t.Fatalf("launches: nestor %d (absorbed by its legacy claim), saboteur %d (its own), want 1 and 1", n, m)
+		}
+	})
+}

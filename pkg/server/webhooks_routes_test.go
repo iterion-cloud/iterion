@@ -56,6 +56,7 @@ func newWebhookTestServer(t *testing.T) *Server {
 	s.webhookConfigs = webhooks.NewMemoryConfigStore()
 	s.webhookDeliveries = webhooks.NewMemoryDeliveryStore()
 	s.webhookCounter = webhooks.NewMemoryCounter()
+	s.webhookIssueLabels = webhooks.NewMemoryIssueLabelStore()
 	s.authLimiter = newAuthRateLimiter()
 	// Wire a sealer so hmac-mode webhook tests can seal/verify
 	// signatures. Same construction as the BYOK + bindings tests.

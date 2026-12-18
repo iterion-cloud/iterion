@@ -326,7 +326,9 @@ func (s *Server) handleGitLabIssueEvent(ctx context.Context, w http.ResponseWrit
 	// non-empty label IS "some added label passes the gate") already ran
 	// unchanged.
 	if s.forgeRoutingFor(cfg, webhooks.LaneIssues) == webhooks.RoutingSpine {
-		s.routeIssueThroughSpine(ctx, w, r, cfg, meta, gitlabIssueDelivery(cfg, p), payloadHash, srcIP)
+		d := gitlabIssueDelivery(cfg, p)
+		d.PayloadHash = payloadHash
+		s.routeIssueThroughSpine(ctx, w, r, cfg, meta, d, payloadHash, srcIP)
 		return
 	}
 
@@ -355,7 +357,9 @@ func (s *Server) handleGitLabIssueEvent(ctx context.Context, w http.ResponseWrit
 	// half, and its reads stay byte-identical.
 	var spine []laneSpineHalf
 	if cfg.SpineSince != nil {
-		spine = []laneSpineHalf{issueLaneSpineHalf(cfg, gitlabIssueDelivery(cfg, p), botID)}
+		d := gitlabIssueDelivery(cfg, p)
+		d.PayloadHash = payloadHash
+		spine = []laneSpineHalf{issueLaneSpineHalf(cfg, d, botID)}
 	}
 	// An issue carries no MR source branch — the bot opens its MR from the
 	// project default branch (finalize_mr cuts the branch from there).
