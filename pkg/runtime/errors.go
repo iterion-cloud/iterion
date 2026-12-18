@@ -291,6 +291,9 @@ func (e *RuntimeError) causeBeyondQuote(cause string) (rest string, ok bool) {
 	before, after := cause[:start], cause[start+len(quoted):]
 	before, cut := strings.CutSuffix(before, ": ")
 	if cut && before != "" {
+		if after == "" {
+			before = strings.TrimSuffix(before, "\n")
+		}
 		return before + after, true
 	}
 	// The quote opened the cause or one of its lines (errors.Join's
@@ -298,7 +301,7 @@ func (e *RuntimeError) causeBeyondQuote(cause string) (rest string, ok bool) {
 	if a, cut := strings.CutPrefix(after, ": "); cut {
 		after = a
 	} else {
-		after = strings.TrimPrefix(strings.TrimPrefix(after, "\n"), " ")
+		after = strings.TrimPrefix(strings.TrimLeft(after, "\n"), " ")
 	}
 	if after == "" {
 		before = strings.TrimSuffix(before, "\n")
@@ -306,10 +309,11 @@ func (e *RuntimeError) causeBeyondQuote(cause string) (rest string, ok bool) {
 	return before + after, true
 }
 
-// printsQuote reports whether text prints quoted with no letter or digit
-// glued to it: a quote whose first or last rune is a letter or a digit is not
-// printed where text holds it only inside a longer word (`exit 1` in
-// `exit 10`); a bracket, a space or a colon around it is a boundary.
+// printsQuote reports whether text prints quoted with no letter, digit, glue
+// rune or combining mark glued to it: a quote whose first or last rune is a
+// word rune is not printed where text holds it only inside a longer word or
+// name (`exit 1` in `exit 10`, `exit 1.5`, `exit 1_000`, `boom` in
+// `boom-box`); a bracket, a space or a colon around it is a boundary.
 func printsQuote(text, quoted string) bool {
 	for from := 0; ; {
 		i := strings.Index(text[from:], quoted)
@@ -331,8 +335,12 @@ func printsQuote(text, quoted string) bool {
 	}
 }
 
-// isWordRune reports whether r is a letter or a digit.
-func isWordRune(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
+// isWordRune reports whether r is a letter, a digit, a glue rune (`.` `_`
+// `-`) or a combining mark: the runes that keep a quote inside a longer word
+// or name.
+func isWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.Is(unicode.Mn, r) || r == '.' || r == '_' || r == '-'
+}
 
 // quotesErrorText reports whether text prints cause as a quote (quoteIndex).
 func quotesErrorText(text, cause string) bool {
