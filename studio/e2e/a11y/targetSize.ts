@@ -125,6 +125,12 @@ export interface TargetSizeWaiver {
   /** Why the named exception honestly applies to this node — the measured
    *  facts (size, spacing, state) the decision stands on. */
   justification: string;
+  /** The conforming full-size equivalent is this node's own focused
+   *  presentation, which the at-rest scan cannot measure. It lets an
+   *  `equivalent` decision cover a spacing-passing node with no at-rest
+   *  equivalentCandidate; every ordinary equivalent waiver still needs the
+   *  candidate. */
+  focusedEquivalent?: boolean;
 }
 
 /**
@@ -146,6 +152,7 @@ const SKIP_LINK_WAIVER: Omit<TargetSizeWaiver, "surface"> = {
   tag: "a",
   maxNodes: 1,
   decision: "equivalent",
+  focusedEquivalent: true,
   justification:
     "The skip link is sr-only at rest (1×1px — visually hidden BY DESIGN) " +
     "and becomes a fixed padded target on keyboard focus — the only state " +
@@ -247,16 +254,19 @@ export function waiverMatches(w: TargetSizeWaiver, g: TargetGeometry): boolean {
   // The decision must be one the measured geometry can honestly rest on: a
   // spacing waiver may only cover a node axe passed through target-offset,
   // never an axe violation (spacing:failed), and inline needs its candidate.
-  // An equivalent decision also stands on a spacing-passing node: the sr-only
-  // skip link is hidden at rest and relies on its focused presentation, which
-  // the at-rest candidate probe cannot observe.
+  // An equivalent waiver needs its at-rest candidate; only a waiver that
+  // names the focused presentation (the sr-only skip link) may cover a
+  // spacing-passing node the at-rest candidate probe cannot observe.
   switch (w.decision) {
     case "spacing":
       return g.kind === "wcag-spacing-exception";
     case "inline":
       return g.inlineCandidate;
     case "equivalent":
-      return g.equivalentCandidate || g.kind === "wcag-spacing-exception";
+      return (
+        g.equivalentCandidate ||
+        (w.focusedEquivalent === true && g.kind === "wcag-spacing-exception")
+      );
     default:
       return false;
   }

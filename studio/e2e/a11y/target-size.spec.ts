@@ -128,6 +128,40 @@ test("a spacing waiver never covers an axe violation", () => {
   );
 });
 
+// An equivalent waiver rests on the at-rest equivalent candidate unless it
+// names the focused presentation (the sr-only skip link), which the at-rest
+// scan cannot measure; a spacing-passing node with no candidate is not
+// equivalent by default.
+test("an equivalent waiver needs a candidate unless it names the focused presentation", () => {
+  const waiver: TargetSizeWaiver = {
+    surface: "runs-list",
+    selector: "not-sr-only",
+    tag: "a",
+    decision: "equivalent",
+    justification: "test waiver",
+  };
+  const geometry: TargetGeometry = {
+    selector: "a.not-sr-only",
+    tag: "a",
+    kind: "wcag-spacing-exception",
+    widthPx: 1,
+    heightPx: 1,
+    html: "<a>",
+    containers: [],
+    inlineCandidate: false,
+    equivalentCandidate: false,
+  };
+  expect(waiverMatches(waiver, geometry)).toBe(false);
+  expect(
+    waiverMatches(waiver, { ...geometry, equivalentCandidate: true }),
+  ).toBe(true);
+  const focused: TargetSizeWaiver = { ...waiver, focusedEquivalent: true };
+  expect(waiverMatches(focused, geometry)).toBe(true);
+  expect(
+    waiverMatches(focused, { ...geometry, kind: "axe-violation" }),
+  ).toBe(false);
+});
+
 // The runs list carries real SC 2.5.8 violations — the 6×16 attach grips and
 // the 20×20 bot-filter buttons, whose adjacent grip breaks the spacing circle.
 // The filter buttons must surface as findings, never hide behind a waiver.

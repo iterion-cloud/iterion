@@ -38,9 +38,26 @@ const PROVIDER_ENV_VARS = [
   "XDG_DATA_HOME",
 ];
 
-/** Copy of base with the provider credentials and detection inputs above removed. */
+// Dotenv switches and the engine-child marker are normalized, not merely
+// removed. A test child runs with its cwd inside this checkout, where the CLI
+// would otherwise walk up to the checkout root and auto-load the developer's
+// gitignored `.env`, refilling the provider keys scrubbed above. The
+// engine-child marker makes shouldLoadWorkspaceDotEnv skip that walk
+// (cmd/iterion/main.go); removing the dotenv switches first keeps an inherited
+// force hatch or endpoints opt-in from travelling with it.
+const DOTENV_ENV_VARS = [
+  "ITERION_ENGINE_CHILD",
+  "ITERION_DOTENV_FORCE",
+  "ITERION_DOTENV_ENDPOINTS",
+];
+
+/** Copy of base with the provider credentials and detection inputs above
+ *  removed, carrying the engine-child marker so no checkout `.env` fills
+ *  them back in. */
 export function scrubbedEnv(base = process.env) {
   const env = { ...base };
   for (const name of PROVIDER_ENV_VARS) delete env[name];
+  for (const name of DOTENV_ENV_VARS) delete env[name];
+  env.ITERION_ENGINE_CHILD = "1";
   return env;
 }
