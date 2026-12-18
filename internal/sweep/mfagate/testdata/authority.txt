@@ -30,6 +30,7 @@ admission pkg/server.Server.authMiddleware pkg/server.Server.prepareRequest 1
 admission pkg/server.Server.authMiddleware pkg/server.Server.requestPolicy 1
 admission pkg/server.Server.authMiddleware pkg/server.Server.requireAuth 1
 admission pkg/server.Server.authMiddleware pkg/server.isPublicMarketplaceRead 1
+admission pkg/server.Server.buildOpenAPI pkg/server.isPublicPath 1
 admission pkg/server.Server.gateDerivation pkg/server.Server.requestPolicy 1
 admission pkg/server.Server.gateInvitationMint pkg/server.Server.gateDerivation 1
 admission pkg/server.Server.handleMarketplaceInstall pkg/server.Server.pluginChange 1
@@ -133,9 +134,9 @@ admit pkg/auth.Service.DispatchPlatform pkg/auth.Service.DispatchStatus 2
 admit pkg/auth.Service.DispatchPlatform pkg/auth.Service.dispatchBegin 1
 admit pkg/auth.Service.DispatchPlatform pkg/auth.Service.dispatchFinish 3
 admit pkg/auth.Service.DispatchPlatform pkg/auth.Service.standingWrite 1
+admit pkg/auth.Service.FactorDisplay pkg/auth.Service.StandingFor 1
 admit pkg/auth.Service.FinishTOTP pkg/auth.Service.replaceSession 1
 admit pkg/auth.Service.GrantMutation pkg/auth.Service.touch 1
-admit pkg/auth.Service.ListFactors pkg/auth.Service.StandingFor 1
 admit pkg/auth.Service.Login pkg/auth.Service.opening 1
 admit pkg/auth.Service.MayProveRemovedLink pkg/auth.Service.StandingFor 1
 admit pkg/auth.Service.PATWrite pkg/auth.Service.presentation 1
@@ -533,8 +534,8 @@ identity pkg/auth.Service.signLogin construct 1
 identity pkg/server.Server.autofixForRunID construct 1
 identity pkg/server.Server.configShareAuth construct 1
 identity pkg/server.Server.fireDeferredWebhookLaunch construct 1
-identity pkg/server.Server.handleOIDCCallback construct 1
 identity pkg/server.Server.launchReviewTarget construct 1
+identity pkg/server.Server.oidcCallback construct 1
 identity pkg/server.Server.patStanding construct 1
 identity pkg/server.Server.prepareWebhookRetry construct 2
 identity pkg/server.Server.relaunchDeadGateRun construct 1

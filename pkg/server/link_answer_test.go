@@ -61,7 +61,7 @@ func TestMailResetBrowserLinkAnswer(t *testing.T) {
 	if !errors.As(err, &c) || len(c.Prompt.Factors) != 1 || c.Prompt.Factors[0].Kind != mfa.KindLink {
 		t.Fatal("missing independent primary")
 	}
-	body, err := json.Marshal(verifyFactorRequest{Ticket: c.Prompt.Ticket, Method: mfa.KindLink, FactorID: c.Prompt.Factors[0].ID})
+	body, err := json.Marshal(verifyFactorRequest{Next: "/studio/account?tab=security", Ticket: c.Prompt.Ticket, Method: mfa.KindLink, FactorID: c.Prompt.Factors[0].ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,6 +94,9 @@ func TestMailResetBrowserLinkAnswer(t *testing.T) {
 	reply := callback()
 	if reply.Code != http.StatusFound || len(reply.Result().Cookies()) < 3 {
 		t.Fatalf("no session on second pod, status %d", reply.Code)
+	}
+	if reply.Header().Get("Location") != "/studio/account?tab=security" {
+		t.Error("linked sign-in lost the browser destination")
 	}
 	if len(callback().Result().Cookies()) != 0 {
 		t.Fatal("consumed state issued a cookie")

@@ -82,6 +82,13 @@ func (s *Server) buildOpenAPI() map[string]any {
 						params = append(params, map[string]any{"in": "header", "name": "Idempotency-Key", "required": false,
 							"description": "Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one.",
 							"schema":      map[string]any{"type": "string", "pattern": "^[A-Fa-f0-9]{32}$"}})
+						if !isPublicPath(rt.Pattern) {
+							for _, name := range []string{expectedActorHeader, expectedLineageHeader} {
+								params = append(params, map[string]any{"in": "header", "name": name, "required": false,
+									"description": "Refuse a write if its authenticated session changed after the caller prepared it (409 session_changed).",
+									"schema":      map[string]any{"type": "string"}})
+							}
+						}
 					}
 					op["parameters"] = params
 				}
@@ -165,6 +172,15 @@ func (s *Server) buildOpenAPI() map[string]any {
 					resp = map[string]any{}
 				}
 				for code, r := range responses {
+					// The same status can be returned by the handler and the
+					// gate. Keep the route's schema (e.g. a password challenge).
+					if declared, ok := resp[code].(map[string]any); ok {
+						refusal := r.(map[string]any)["description"].(string)
+						if text, ok := declared["description"].(string); ok && text != refusal {
+							declared["description"] = text + ". " + refusal
+						}
+						continue
+					}
 					resp[code] = r
 				}
 				op["responses"] = resp

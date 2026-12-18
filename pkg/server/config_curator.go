@@ -27,7 +27,7 @@ func (s *Server) allowCuratorRequest(w http.ResponseWriter, r *http.Request, id 
 	// In particular, do not insert an unrelated team read before PAT minting.
 	if len(parts) >= 3 && parts[0] == "api" && parts[1] == "me" {
 		switch parts[2] {
-		case "tokens", "password", "email", "sessions", "sso", "maintenance":
+		case "tokens", "password", "email", "sessions", "sso", "maintenance", "mfa":
 			return true
 		}
 	}

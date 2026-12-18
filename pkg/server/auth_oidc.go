@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"strings"
@@ -217,7 +218,7 @@ type linkAuthorization struct {
 }
 
 func (s *Server) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
-	s.beginOIDCFlow(w, r, r.PathValue("provider"), auth.Identity{}, nil)
+	s.beginOIDCFlow(w, r, r.PathValue("provider"), auth.Identity{}, nil, "")
 }
 
 // handleOIDCLinkStart begins an SSO flow that, on completion, attaches the
@@ -238,14 +239,14 @@ func (s *Server) handleOIDCLinkStart(w http.ResponseWriter, r *http.Request) {
 		s.derivationError(w, r, err)
 		return
 	}
-	s.beginOIDCFlow(w, r, r.PathValue("provider"), id, nil)
+	s.beginOIDCFlow(w, r, r.PathValue("provider"), id, nil, "")
 }
 
 // beginOIDCFlow resolves the connector, persists PendingAuth and redirects to
 // the IdP authorize URL. link is the zero Identity for a sign-in flow and the
 // caller's identity for the connect-from-settings flow: its account, and the
 // session the callback checks again before it links.
-func (s *Server) beginOIDCFlow(w http.ResponseWriter, r *http.Request, name string, link auth.Identity, answer *oidc.LinkAnswer) {
+func (s *Server) beginOIDCFlow(w http.ResponseWriter, r *http.Request, name string, link auth.Identity, answer *oidc.LinkAnswer, answerNext string) {
 	linkUserID := link.UserID
 	c, tenantID, providerID, err := s.resolveConnector(r.Context(), name)
 	if err != nil {
@@ -280,6 +281,10 @@ func (s *Server) beginOIDCFlow(w http.ResponseWriter, r *http.Request, name stri
 			desktop = true
 		} else if answer == nil {
 			next = safeNext(r.URL.Query().Get("next"))
+		} else {
+			// A browser proving a held link continues its original sign-in.
+			// Native clients retain the independent loopback contract above.
+			next = safeNext(answerNext)
 		}
 	}
 	authURL, err := c.AuthorizeURL(r.Context(), redirectURI, state, verifier)
@@ -390,6 +395,10 @@ func clearOIDCAgentBindingCookie(w http.ResponseWriter, domain string, secure bo
 }
 
 func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
+	s.oidcCallback(w, r, StaticFS)
+}
+
+func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request, assets fs.FS) {
 	name := r.PathValue("provider")
 	c, tenant, provider, err := s.resolveConnector(r.Context(), name)
 	if err != nil {
@@ -651,6 +660,12 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	if errors.Is(err, auth.ErrSecondFactor) {
 		w.Header().Set("Cache-Control", "no-store")
+		var challenge *auth.ChallengeError
+		if pending.AgentBinding != "" && studioNavigation(r) && errors.As(err, &challenge) {
+			s.auditPlatform(r, "", "mfa.challenge_issued", "user", challenge.AccountID, nil)
+			serveStudioChallenge(w, assets, challenge.Prompt, safeNext(pending.NextURL))
+			return
+		}
 		s.authError(w, r, err)
 		return
 	}

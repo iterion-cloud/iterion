@@ -167,6 +167,15 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 			ctx := auth.WithAdmission(r.Context(), actor)
 			r = r.WithContext(context.WithValue(ctx, verifiedAccessTokenKey{}, verifiedAccessToken{bearer: token, id: id}))
 		}
+		// A browser tab shares its cookies with other tabs. Bind an
+		// outstanding write to the identity that prepared it, even if a
+		// different session arrived after its last profile read. Neither
+		// precondition can supply an identity or relax admission.
+		if isStateChangingMethod(r.Method) && (!matchesExpectation(r.Header, expectedActorHeader, id.UserID) ||
+			!matchesExpectation(r.Header, expectedLineageHeader, id.SessionLineage)) {
+			s.credentialError(w, r, http.StatusConflict, "session_changed", "The active session changed. Review the action again.")
+			return
+		}
 		// Stamp both the auth identity (for handlers + RBAC checks)
 		// and the store-level tenant_id / user_id (for the Mongo
 		// query filters in pkg/store/mongo). The store layer keeps
@@ -190,6 +199,16 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 			next.ServeHTTP(w, routed)
 		}
 	})
+}
+
+const (
+	expectedActorHeader   = "X-Iterion-Expected-Actor"
+	expectedLineageHeader = "X-Iterion-Expected-Lineage"
+)
+
+func matchesExpectation(h http.Header, name, actual string) bool {
+	values := h.Values(name)
+	return len(values) == 0 || len(values) == 1 && actual != "" && values[0] == actual
 }
 
 func (s *Server) patAdmissionError(w http.ResponseWriter, r *http.Request, err error) {

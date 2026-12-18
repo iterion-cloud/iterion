@@ -101,14 +101,14 @@ func routeSchemas() map[string]routeOp {
 		"POST /api/auth/login": {request: loginReq{}, response: AuthSessionResponse{}, challenge: true},
 		"POST /api/auth/mfa/verify": {
 			request: verifyFactorRequest{}, linkAnswer: true, response: AuthSessionResponse{}, credentialAct: true, replayReceipt: true, challenge: true,
-			description: "Answer an offered challenge using its ticket, method and factor_id. For link, omit code and open authorize_url in the same browser. Native clients set desktop=1 and a loopback next URL, open authorize_url in the system browser and redeem the returned ticket at /api/auth/desktop/exchange. A further challenge issues no session. A replay of the final recovery code can return a receipt only.",
+			description: "Answer an offered challenge using its ticket, method and factor_id. For link, omit code and open authorize_url in the same browser. An optional local next path resumes the browser sign-in. Native clients set desktop=1 and a loopback next URL, open authorize_url in the system browser and redeem the returned ticket at /api/auth/desktop/exchange. A further challenge issues no session. A replay of the final recovery code can return a receipt only.",
 			errors:      factorErrors,
 		},
 		"GET /api/admin/mfa/inventory": {
 			response: factorInventoryResponse{}, description: "Super-admin only. Count enrolled factors and active recovery batches by method, algorithm and class.",
 			errors: map[int]string{401: "Authentication required", 403: "Super-admin required"},
 		},
-		"GET /api/me/mfa": {response: factorListResponse{}, description: "List enrolled factors and unusable records without revealing seeds or codes."},
+		"GET /api/me/mfa": {response: factorListResponse{}, description: "List enrolled factors and unusable records. A readable recovery batch protected by an earlier key requests regeneration. No seeds, key identifiers or codes are returned."},
 		"POST /api/me/mfa/totp/begin": {
 			response: beginFactorResponse{}, errors: factorErrors, description: "Begin TOTP enrollment with a fresh session proof. Display the URI once. Keep the id and ticket for confirmation before expiry. A classical TLS key exchange adds transport_warning.",
 		},
@@ -131,7 +131,7 @@ func routeSchemas() map[string]routeOp {
 		"POST /api/auth/password/change":        {request: changePasswordReq{}, response: AuthSessionResponse{}, credentialAct: true, replayReceipt: true, challenge: true},
 		"POST /api/auth/password/reset/confirm": {request: passwordResetConfirmReq{}, response: AuthSessionResponse{}, credentialAct: true, replayReceipt: true, challenge: true},
 		"POST /api/auth/desktop/exchange":       {request: desktopExchangeReq{}, response: AuthSessionResponse{}, challenge: true},
-		"POST /api/me/password":                 {request: changeMyPasswordReq{}, response: AuthSessionResponse{}, credentialAct: true, replayReceipt: true},
+		"POST /api/me/password":                 {request: changeMyPasswordReq{}, response: AuthSessionResponse{}, credentialAct: true, replayReceipt: true, challenge: true},
 		"POST /api/me/email": {request: requestMyEmailChangeReq{}, response: emailChangePendingResponse{}, responseStatus: 202,
 			description: "Asks for the caller's account to move to new_email: the current password proves the request, a one-shot link sent to new_email (valid 60 minutes) proves the address. Nothing changes until POST /api/auth/email/confirm redeems it; a new request replaces the pending one.",
 			errors:      map[int]string{400: "invalid_email, email_unchanged", 401: "Wrong current password, or the credential is refused", 403: "A personal access token cannot change the account email", 409: "email_taken, password_required (an SSO-only account sets a password first), email_delivery_unavailable (no mailer), email_declared_by_operator", 429: "The proof is throttled like a sign-in"}},
@@ -390,6 +390,10 @@ func routeSchemas() map[string]routeOp {
 		},
 		"GET /api/admin/users/{id}":   {response: adminUserDetailView{}},
 		"PATCH /api/admin/users/{id}": {request: adminUpdateUserReq{}, response: adminUpdatedUserView{}, credentialAct: true, replayReceipt: true},
+		"POST /api/admin/users/{id}/reset-password": {
+			response: adminResetPasswordResponse{}, credentialAct: true, replayReceipt: true,
+			description: "Issue a temporary password once. An exact replay confirms the reset without returning the password.",
+		},
 		"POST /api/admin/users/{id}/erase": {
 			response:    adminEraseUserResponse{},
 			description: "Erase an account by anonymization (GDPR art. 17): the row keeps its id under an erased-<id>@erased.invalid marker with status `erased`; name, password, GitHub orgs, SSO links, memberships, pending invitations, sessions, personal access tokens and push subscriptions go; the audit rows naming the account lose their IP, user agent and address (the invitation rows addressed to it lose the address); the account's personal org is scheduled for the nightly purge. Idempotent: a second call answers 200 with already_erased. Refused on the caller's own account (422 self_erasure) and when the account is the last owner of a shared org (409 last_org_owner).",
