@@ -55,10 +55,13 @@ type proofChange struct {
 // it after the claim. A new unannotated lineage or PAT in the skew
 // window is restricted or refused, never assigned a stand-in.
 func planProofs(store ProofStore, kind string, rows []ProofRecord, standIn mfa.Anchors, claim, now time.Time) []proofChange {
+	return writerEpoch(nil).planProofs(store, kind, rows, standIn, claim, now)
+}
+func (e writerEpoch) planProofs(store ProofStore, kind string, rows []ProofRecord, standIn mfa.Anchors, claim, now time.Time) []proofChange {
 	byLineage := map[string]mfa.Assurance{}
 	if kind == "session" {
 		for _, r := range rows {
-			if !r.valid(kind) {
+			if !r.valid(kind) || !e.trusted(r.ProofStamp) {
 				continue
 			}
 			root := r.binding(kind)[2]
@@ -71,7 +74,7 @@ func planProofs(store ProofStore, kind string, rows []ProofRecord, standIn mfa.A
 	}
 	var out []proofChange
 	for _, r := range rows {
-		if r.valid(kind) {
+		if r.valid(kind) && e.trusted(r.ProofStamp) {
 			continue
 		}
 		key := r.binding(kind)
@@ -85,6 +88,9 @@ func planProofs(store ProofStore, kind string, rows []ProofRecord, standIn mfa.A
 			if !claim.IsZero() && (at.IsZero() || !at.Before(claim.Add(-migrate.ClockSkew))) {
 				a = mfa.MissingAssurance()
 			}
+		}
+		if r.ProofStamp != nil && !e.trusted(r.ProofStamp) {
+			a = mfa.MissingAssurance()
 		}
 		out = append(out, proofChange{store, r, a, identity.StampProvenance(now, key...)})
 	}

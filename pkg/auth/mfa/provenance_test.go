@@ -14,14 +14,14 @@ func TestProvenance(t *testing.T) {
 		f.totp.Anchors = Anchors{f.p}
 		r := f.open(f.password, f.totp)
 		r.Scope = f.x
-		r.Policy.Binding = []Requirement{{PlatformScope(), AAL2}, {f.x, AAL2}}
+		r.Policy.Binding = []Requirement{{Scope: PlatformScope(), Minimum: AAL2}, {Scope: f.x, Minimum: AAL2}}
 		d := expectGate(t, r, Full)
 		if len(d.Changes) != 1 || !d.Changes[0].Apply(&f.totp) || len(f.totp.Anchors) != 0 || len(f.password.Anchors) != 0 {
 			t.Fatal("wrong re-anchoring")
 		}
 		r = f.open(f.password, f.totp)
 		r.Scope = PlatformScope()
-		r.Policy.Binding = []Requirement{{r.Scope, AAL2}}
+		r.Policy.Binding = []Requirement{{Scope: r.Scope, Minimum: AAL2}}
 		expectGate(t, r, Full)
 	})
 	for _, id := range []string{"W03", "W56"} {
@@ -48,7 +48,7 @@ func TestProvenance(t *testing.T) {
 		}
 		r := f.open(f.link, f.totp)
 		r.Scope = f.x
-		r.Policy.Binding = []Requirement{{f.x, AAL2}}
+		r.Policy.Binding = []Requirement{{Scope: f.x, Minimum: AAL2}}
 		expectGate(t, r, Full)
 		r.Verified = r.Verified[:1]
 		expectGate(t, r, ChallengeRequired)
@@ -75,7 +75,7 @@ func TestProvenance(t *testing.T) {
 			if id == "W86" {
 				r := f.open(f.link)
 				r.Scope = PlatformScope()
-				r.Policy.Binding = []Requirement{{PlatformScope(), AAL2}}
+				r.Policy.Binding = []Requirement{{Scope: PlatformScope(), Minimum: AAL2}}
 				expectGate(t, r, Restricted)
 			}
 			if a.Protected() {
@@ -99,7 +99,7 @@ func TestProvenance(t *testing.T) {
 			if id == "W06" {
 				r.Scope = f.x
 			}
-			r.Policy.Binding = []Requirement{{r.Scope, AAL2}}
+			r.Policy.Binding = []Requirement{{Scope: r.Scope, Minimum: AAL2}}
 			expectGate(t, r, Full)
 		})
 	}
@@ -179,7 +179,7 @@ func TestProvenance(t *testing.T) {
 				t.Fatal("missing recovery_pending")
 			}
 			r.Scope = f.x
-			r.Policy.Binding = []Requirement{{f.x, AAL2}}
+			r.Policy.Binding = []Requirement{{Scope: f.x, Minimum: AAL2}}
 			all := r.Verified
 			r.Verified = all[:1]
 			expectGate(t, r, ChallengeRequired)
@@ -309,13 +309,13 @@ func gateScopeWitnesses(t *testing.T) {
 				r.Scope = ScopeForTeam("X", "TX")
 				level = PlatformScope()
 			}
-			r.Policy.Binding = []Requirement{{level, AAL2}}
+			r.Policy.Binding = []Requirement{{Scope: level, Minimum: AAL2}}
 			expectGate(t, r, Restricted)
 			r.Scope = AccountScope()
-			r.Policy.Binding = []Requirement{{r.Scope, AAL2}}
+			r.Policy.Binding = []Requirement{{Scope: r.Scope, Minimum: AAL2}}
 			r = f.next(t, r, Rescope)
 			r.Scope = ScopeForTeam("X", "TX")
-			r.Policy.Binding = []Requirement{{f.x, AAL2}}
+			r.Policy.Binding = []Requirement{{Scope: f.x, Minimum: AAL2}}
 			expectGate(t, r, Full)
 		})
 	}
@@ -329,14 +329,14 @@ func gateScopeWitnesses(t *testing.T) {
 				r.Use = Rescope
 			}
 			r.Scope = ScopeForTeam("Y", "TY")
-			r.Policy.Binding = []Requirement{{f.y, AAL2}}
+			r.Policy.Binding = []Requirement{{Scope: f.y, Minimum: AAL2}}
 			expectGate(t, r, Restricted)
 		})
 	}
 	t.Run("W37/Gate", func(t *testing.T) {
 		f := gateFixture()
 		r := f.open(f.password, f.batch)
-		r.Policy.Binding = []Requirement{{AccountScope(), AAL2}}
+		r.Policy.Binding = []Requirement{{Scope: AccountScope(), Minimum: AAL2}}
 		d := expectGate(t, r, Restricted)
 		r.Use = Enroll
 		r.Carried = d.Verdict.Assurance()
@@ -390,7 +390,7 @@ func gateScopeWitnesses(t *testing.T) {
 			r.Verified = nil
 			r.Carried = LegacyAssurance(nil)
 			expectGate(t, r, Full)
-			r.Policy.Binding = []Requirement{{AccountScope(), AAL2}}
+			r.Policy.Binding = []Requirement{{Scope: AccountScope(), Minimum: AAL2}}
 			expectGate(t, r, Refused)
 		})
 	}
@@ -398,7 +398,7 @@ func gateScopeWitnesses(t *testing.T) {
 		t.Run(id+"/Gate/Slice1", func(t *testing.T) {
 			f := gateFixture()
 			r := f.open(f.password, f.totp)
-			r.Policy.Binding = []Requirement{{AccountScope(), PhishingResistant}}
+			r.Policy.Binding = []Requirement{{Scope: AccountScope(), Minimum: PhishingResistant}}
 			d := expectGate(t, r, Restricted)
 			if len(d.Candidates) > 0 {
 				t.Fatal("offered unavailable method")
@@ -412,7 +412,7 @@ func gateScopeWitnesses(t *testing.T) {
 			f := gateFixture()
 			r := f.open(f.password, f.batch)
 			r.Account.Credentials = append(r.Account.Credentials, f.totp)
-			r.Policy.Binding = []Requirement{{AccountScope(), AAL2}}
+			r.Policy.Binding = []Requirement{{Scope: AccountScope(), Minimum: AAL2}}
 			expectGate(t, r, Full)
 			r.Scope = f.y
 			r.Policy.Binding[0].Scope = f.y

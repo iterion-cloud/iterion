@@ -144,6 +144,41 @@ the primary. The CLI exits non-zero. Give the operation id to the deployment
 operator so they can verify and replay the removal after restoring a
 majority.
 
+### Recover platform MFA policy
+
+A deployment operator can repair platform policy directly when the
+policy prevents an administrator from signing in. Use the same cloud
+configuration, database, key ring and fleet registry as for an offline
+reset. Supply `--config <path>` if needed. The command needs no remote
+session. Choose one operation per invocation.
+
+```sh
+iterion admin mfa policy --role super_admin --required=false
+iterion admin mfa policy --widen-primary password
+iterion admin mfa policy --reopen-class symmetric
+iterion admin mfa policy --role super_admin --required=true --minimum aal2
+```
+
+A role key such as `super_admin` or `team:admin` addresses the platform
+rule for that role. Omit `--minimum` to preserve its level. The tool
+refuses a super-admin requirement that no available method can meet.
+It can add `password` or `link` to the allowed primary methods, keeping
+all existing methods. It can reopen a class that was declared broken.
+Tenant edits, exemptions, primary method removal and new class breaks
+are outside this command.
+
+Record the operation id. On an uncertain result, repeat the same
+operation with `--act-id <id>`. A committed replay returns the current
+revision and makes no further change. Add `--json` for the operation
+id, platform scope, revision and replay indicator.
+
+During a ledger outage only, `--assume-applied=<steps>` permits a strict
+relaxation of a required role. The list may be empty. Every named step
+must be known, a server must be live and this binary must understand
+every live server and runner capability. The override is logged and
+audited. Restore ledger access before widening primary methods, reopening
+a class or tightening a requirement.
+
 ### CI / scripting (environment only)
 
 ```sh

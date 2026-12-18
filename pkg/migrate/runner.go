@@ -248,10 +248,41 @@ func (r *Runner) each(ctx context.Context, ids []string, op func(context.Context
 	return reports, nil
 }
 
+// checkPrerequisites accepts an interrupted or re-censused predecessor
+// that retains its apply. A local claim alone is reversible on failover.
+// A step cannot depend on a ledger without majority-read support.
+func (r *Runner) checkPrerequisites(ctx context.Context, req Requirements) error {
+	for _, id := range req.RequiresApplied {
+		reader, ok := r.Ledger.(CommittedReader)
+		if !ok {
+			return fmt.Errorf("cannot read the committed apply of %s", id)
+		}
+		// A new primary can answer local reads while its majority is
+		// unavailable. Do not let the prerequisite outlive the ledger bound.
+		bound := r.Handles.Target().LedgerWriteTimeout
+		if bound <= 0 {
+			bound = 30 * time.Second
+		}
+		read, cancel := context.WithTimeout(ctx, bound)
+		e, exists, err := reader.CommittedEntry(read, id)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("read committed prerequisite %s: %w", id, err)
+		}
+		if !exists || e.StepID != id || e.Apply == nil {
+			return fmt.Errorf("requires a committed apply of %s", id)
+		}
+	}
+	return nil
+}
+
 // census runs a step's census on the read-only source.
 // With a non-zero cutoff (the one a recorded census took) an AsOfCensus
 // step counts as of it; otherwise the step takes its own.
 func (r *Runner) census(ctx context.Context, s Step, cutoff time.Time) (Census, error) {
+	if err := r.checkPrerequisites(ctx, s.Requirements()); err != nil {
+		return Census{}, fmt.Errorf("migrate: step %s: census: %w", s.ID(), err)
+	}
 	var c Census
 	var err error
 	if ac, ok := s.(AsOfCensus); ok && !cutoff.IsZero() {
@@ -386,6 +417,9 @@ func (r *Runner) applyStep(ctx context.Context, s Step, resume bool) (Report, er
 	at := r.now()
 	next := prev.Clone()
 	next.State = StateApplying
+	if req.TrackActivation && next.Activation == nil {
+		next.Activation = &Activation{}
+	}
 	next.Apply = &ApplyRecord{
 		Fingerprint:  prev.Census.Fingerprint,
 		Expected:     prev.Census.Count,
@@ -417,6 +451,11 @@ func (r *Runner) applyStep(ctx context.Context, s Step, resume bool) (Report, er
 // records anything of the apply, and answers the snapshot id it gave.
 func (r *Runner) preApply(ctx context.Context, s Step, prev Entry) (string, error) {
 	if err := r.guardClaim(ctx, s.Requirements(), prev); err != nil {
+		return "", fmt.Errorf("%w: step %s: %w", ErrPreApplyRefused, s.ID(), err)
+	}
+	// The fleet watch can take minutes. Re-read the prerequisites after
+	// it, including on resume, before authorizing the claim swap.
+	if err := r.checkPrerequisites(ctx, s.Requirements()); err != nil {
 		return "", fmt.Errorf("%w: step %s: %w", ErrPreApplyRefused, s.ID(), err)
 	}
 	pa, ok := s.(PreApplier)

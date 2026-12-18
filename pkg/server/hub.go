@@ -401,7 +401,7 @@ func (c *wsClient) writePump() {
 			if err == nil {
 				continue
 			}
-			if mapAuthErrorStatus(err) >= http.StatusInternalServerError {
+			if transientStandingError(err) {
 				if c.hub.logger != nil {
 					c.hub.logger.Error("server: file socket standing could not be read: %v", err)
 				}

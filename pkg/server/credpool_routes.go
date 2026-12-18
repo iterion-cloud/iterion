@@ -143,10 +143,14 @@ type donorView struct {
 
 func (s *Server) handleGetMyPledges(w http.ResponseWriter, r *http.Request) {
 	id, _ := auth.FromContext(r.Context())
-	pledges, err := s.credPoolPledges.ListByUser(r.Context(), id.UserID)
-	if err != nil {
-		httpError(w, http.StatusInternalServerError, "%s", err.Error())
-		return
+	pledges, admitted := r.Context().Value(admittedPledgesKey{}).([]credpool.Pledge)
+	if !admitted {
+		var err error
+		pledges, err = s.credPoolPledges.ListByUser(r.Context(), id.UserID)
+		if err != nil {
+			httpError(w, http.StatusInternalServerError, "%s", err.Error())
+			return
+		}
 	}
 	now := time.Now().UTC()
 	connected := s.connectedKinds(r, id.UserID)

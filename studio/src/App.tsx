@@ -300,7 +300,7 @@ function identityIndependentDoor(location: string, serverInfo: ServerInfo | null
 // "anonymous" state and dispatches to the matching public view.
 function AuthGate() {
   const attempt = useSyncExternalStore(subscribeSignIn, currentSignIn);
-  const { status, signOut, isRestricted, mfaRestricted, sessionLineage, activeRole, retryConnection, retryKeychainUnlock, signOutUnconfirmed } = useAuth();
+  const { status, signOut, isRestricted, mfaRestricted, mfaStateUnknown, sessionLineage, activeRole, retryConnection, retryKeychainUnlock, signOutUnconfirmed } = useAuth();
   const [location] = useLocation();
   const serverInfo = useServerInfoStore((s) => s.info);
 
@@ -351,8 +351,10 @@ function AuthGate() {
     return (
       <ServerUnreachable
         onRetry={retryConnection}
-        title="Your identity is unavailable"
-        message="You are still signed in, but the server could not load your account and organizations right now. Retrying automatically…"
+        title={mfaStateUnknown ? "MFA status is unavailable" : "Your identity is unavailable"}
+        message={mfaStateUnknown
+          ? "Access is paused until the server can check your sign-in requirements. Retrying automatically…"
+          : "You are still signed in, but the server could not load your account and organizations right now. Retrying automatically…"}
         secondaryAction={{ label: "Sign out", onClick: signOut }}
       />
     );

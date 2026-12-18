@@ -49,6 +49,14 @@ func (s *Service) PATWrite(ctx context.Context, actor Identity, team, kind strin
 				if err = fn(w); err != nil {
 					return err
 				}
+				if s.listPAT != nil {
+					if err = s.reviewPATDeadline(tx, w.actor, team); err != nil {
+						return err
+					}
+				}
+				if !s.MFAAvailable() {
+					return ErrMFAUnknown
+				}
 				if !actor.ExpiresAt.IsZero() && !s.now().Before(actor.ExpiresAt) {
 					return ErrTokenExpired
 				}
@@ -56,4 +64,22 @@ func (s *Service) PATWrite(ctx context.Context, actor Identity, team, kind strin
 			}, nil
 		}, nil
 	})
+}
+
+// A newly written or re-enabled row may be the first token affected by
+// an existing deadline. Resolve its current pin or default after the write.
+func (s *Service) reviewPATDeadline(tx context.Context, u identity.User, team string) error {
+	if s.records == nil {
+		return nil
+	}
+	u, a, err := s.facts(tx, u)
+	if err != nil {
+		return err
+	}
+	lc, err := s.prepareLogin(tx, u, team)
+	if err != nil {
+		return err
+	}
+	_, err = s.resolvePolicy(tx, u, &mfa.Request{Account: a, Scope: lc.scope(), PAT: true})
+	return err
 }

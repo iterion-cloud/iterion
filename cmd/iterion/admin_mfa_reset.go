@@ -43,9 +43,7 @@ var adminMFAResetCmd = &cobra.Command{
 func init() {
 	flags := adminMFAResetCmd.Flags()
 	flags.String("email", "", "Account email")
-	flags.String("config", "", "Cloud YAML configuration")
-	flags.String("act-id", "", "Original operation id, only when retrying the same reset")
-	flags.String("assume-applied", "", "Known migration steps, comma-separated (ledger outage only)")
+	offlineMFAFlags(adminMFAResetCmd)
 	_ = adminMFAResetCmd.MarkFlagRequired("email")
 	adminMFACmd.AddCommand(adminMFAResetCmd)
 }
@@ -60,6 +58,33 @@ func runAdminMFAReset(cmd *cobra.Command, _ []string) error {
 	if email == "" {
 		return fmt.Errorf("%w: --email is required", cli.ErrUserInput)
 	}
+	return withOfflineMFA(cmd, func(ctx context.Context, policy resetPolicy, svc *auth.Service, events audit.Store, logger *iterlog.Logger) error {
+		return executeReset(ctx, email, policy, svc, events, logger, cli.NewPrinter(cli.OutputHuman))
+	})
+}
+
+func offlineMFAFlags(cmd *cobra.Command) {
+	flags := cmd.Flags()
+	flags.String("config", "", "Cloud YAML configuration")
+	flags.String("act-id", "", "Original operation id, only when retrying the same action")
+	flags.String("assume-applied", "", "Known migration steps, comma-separated (ledger outage only)")
+}
+
+// A present empty flag is an explicit override and still checks the fleet.
+func offlineAssumptions(cmd *cobra.Command) (bool, []string) {
+	flags := cmd.Flags()
+	assumed, _ := flags.GetString("assume-applied")
+	var names []string
+	if assumed != "" {
+		for _, name := range strings.Split(assumed, ",") {
+			names = append(names, strings.TrimSpace(name))
+		}
+	}
+	return flags.Changed("assume-applied"), names
+}
+
+func withOfflineMFA(cmd *cobra.Command, run func(context.Context, resetPolicy, *auth.Service, audit.Store, *iterlog.Logger) error) error {
+	flags := cmd.Flags()
 	id, _ := flags.GetString("act-id")
 	ctx, err := auth.WithActID(cmd.Context(), id)
 	if err != nil {
@@ -68,10 +93,10 @@ func runAdminMFAReset(cmd *cobra.Command, _ []string) error {
 	path, _ := flags.GetString("config")
 	cfg, err := iterconfig.Load(iterconfig.LoadOptions{YAMLPath: path, DefaultLogFormat: iterconfig.LogFormatHuman})
 	if err != nil {
-		return errors.New("offline reset: cannot load cloud configuration including the key ring")
+		return errors.New("offline MFA recovery: cannot load cloud configuration including the key ring")
 	}
 	if cfg.Mode != iterconfig.ModeCloud || cfg.Mongo.URI == "" {
-		return errors.New("offline reset requires the cloud database")
+		return errors.New("offline MFA recovery requires the cloud database")
 	}
 	if err := applyMajorityTimeouts(cfg); err != nil {
 		return err
@@ -82,7 +107,7 @@ func runAdminMFAReset(cmd *cobra.Command, _ []string) error {
 	}
 	db, err := mongostore.OpenMigrationDatabase(ctx, cfg.Mongo.URI, cfg.Mongo.DB)
 	if err != nil {
-		return errors.New("offline reset: cannot open cloud database")
+		return errors.New("offline MFA recovery: cannot open cloud database")
 	}
 	defer func() {
 		closing, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -91,17 +116,12 @@ func runAdminMFAReset(cmd *cobra.Command, _ []string) error {
 	}()
 	fleet, err := natsq.OpenFleetReader(ctx, natsConfig(cfg, nil))
 	if err != nil {
-		return errors.New("offline reset: cannot open fleet registry")
+		return errors.New("offline MFA recovery: cannot open fleet registry")
 	}
 	defer fleet.Close()
-	assumed, _ := flags.GetString("assume-applied")
-	var names []string
-	if assumed != "" {
-		for _, name := range strings.Split(assumed, ",") {
-			names = append(names, strings.TrimSpace(name))
-		}
-	}
-	policy, err := checkResetPolicy(ctx, mongostore.NewSchemaMigrations(db.DB()), fleet, flags.Changed("assume-applied"), names)
+	assume, names := offlineAssumptions(cmd)
+	ledger := mongostore.NewSchemaMigrations(db.DB())
+	policy, err := checkResetPolicy(ctx, ledger, fleet, assume, names)
 	if err != nil {
 		return err
 	}
@@ -109,14 +129,17 @@ func runAdminMFAReset(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	return executeReset(ctx, email, policy, svc, audit.NewMongoStore(db.DB()), iterlog.New(iterlog.LevelWarn, os.Stderr), cli.NewPrinter(cli.OutputHuman))
+	if err := policy.recheck(ctx, ledger, fleet, names); err != nil {
+		return err
+	}
+	return run(ctx, policy, svc, audit.NewMongoStore(db.DB()), iterlog.New(iterlog.LevelWarn, os.Stderr))
 }
 
 func offlineRing(cfg iterconfig.Config) (mfa.KeyRing, error) {
 	sealer, err := migrateEpochSealer(cfg, os.Stderr)
 	ring, ok := sealer.(mfa.KeyRing)
 	if err != nil || !ok || ring.CurrentKeyID() == "" {
-		return nil, errors.New("offline reset requires a configured credential key ring even before password sealing")
+		return nil, errors.New("offline MFA recovery requires a configured credential key ring even before password sealing")
 	}
 	return ring, nil
 }
@@ -168,6 +191,9 @@ func openResetService(ctx context.Context, cfg iterconfig.Config, db *mongo.Data
 		if err := svc.ArmRecords(ctx, policy.records.FirstApplyAt(), roles); err != nil {
 			return nil, err
 		}
+	}
+	if !policy.assumed {
+		svc.SetEnforcementObserver(func() (time.Time, time.Time, bool) { return policy.claim, policy.activation, true })
 	}
 	return svc, nil
 }

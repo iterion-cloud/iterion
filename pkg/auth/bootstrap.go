@@ -121,6 +121,7 @@ func (s *Service) createBootstrap(ctx context.Context) (BootstrapResult, error) 
 				return nil, err
 			}
 			p := &identity.AccountProvenance{Marked: r.Armed(), StandIn: mfa.Anchors{}}
+
 			p.SetPlatformRole(true, now)
 			p.SetPassword(hash, bootstrapPassword(1, r.Armed()), now)
 			if declared != "" {
@@ -138,6 +139,9 @@ func (s *Service) createBootstrap(ctx context.Context) (BootstrapResult, error) 
 					if err != nil || count != 0 {
 						return err
 					}
+				}
+				if err := s.records.store.FencePolicy(tx, []string{"admin-primaries"}); err != nil {
+					return err
 				}
 				u, err := s.store.CreateUser(tx, user)
 				if err != nil {
@@ -301,6 +305,13 @@ func (s *Service) writeBootstrap(ctx context.Context, u identity.User, plan boot
 	if plan.patch.Empty() {
 		return nil
 	}
+	if err := s.records.store.FencePolicy(ctx, []string{"admin-primaries"}); err != nil {
+		return err
+	}
+	prior, err := s.beforeChange(ctx, u, mfa.PlatformScope())
+	if err != nil {
+		return err
+	}
 	current, err := s.store.WriteCredential(ctx, u.ID, identity.CredentialWrite{
 		IfVersion: &u.CredentialVersion, Advance: plan.advance, Standing: plan.advance, Protection: plan.protect, RevokeTokens: plan.end,
 	})
@@ -321,6 +332,9 @@ func (s *Service) writeBootstrap(ctx context.Context, u identity.User, plan boot
 		if err = s.records.store.DeleteByUser(ctx, u.ID); err != nil {
 			return err
 		}
+	}
+	if err = s.afterChange(ctx, prior, mfa.UnprovedRemoval); err != nil {
+		return err
 	}
 	if plan.end {
 		return s.endBootstrap(ctx, u.ID)

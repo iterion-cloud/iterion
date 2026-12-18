@@ -86,7 +86,7 @@ func (r *Records) publish(claim time.Time, roles map[string]bool) error {
 }
 
 func landing(org, team string) mfa.Scope {
-	if team != "" && org != "" {
+	if team != "" {
 		return mfa.ScopeForTeam(org, team)
 	}
 	if org != "" {
@@ -121,11 +121,17 @@ func (s *Service) facts(ctx context.Context, u identity.User) (identity.User, mf
 		claim = epoch.claim
 		held = epoch.roles[u.ID]
 	}
-	row, a, err := r.backfill.LoadProvenance(ctx, s.store, u.ID, claim, held)
+	writers, err := s.writerEpoch()
 	if err != nil {
 		return identity.User{}, mfa.Account{}, err
 	}
-	factors, err := r.factors.Credentials(ctx, row.ID)
+	b := r.backfill
+	b.writers = writers
+	row, a, err := b.LoadProvenance(ctx, s.store, u.ID, claim, held)
+	if err != nil {
+		return identity.User{}, mfa.Account{}, err
+	}
+	factors, err := r.factors.WithWriterCheck(writers.known).Credentials(ctx, row.ID)
 	if err != nil {
 		return identity.User{}, mfa.Account{}, err
 	}
@@ -170,16 +176,36 @@ func (s *Service) primary(ctx context.Context, u identity.User, credentialID str
 }
 
 func (s *Service) opening(ctx context.Context, lc loginContext, root SessionRoot, primary mfa.Proof) (loginContext, error) {
-	row, a, err := s.facts(ctx, lc.user)
+	var req mfa.Request
+	var decision mfa.Decision
+	original := lc
+	err := s.policyRead(ctx, func(ctx context.Context) error {
+		lc = original
+		row, a, err := s.facts(ctx, lc.user)
+		if err != nil {
+			return err
+		}
+		if s.records == nil && primary.Method == mfa.KindLink {
+			a.Credentials = append(a.Credentials, mfa.Credential{ID: primary.FactorID, Version: primary.FactorVersion, Method: mfa.KindLink, Level: mfa.AAL1, Anchors: primary.Anchors, Provider: primary.Provider, ProviderAnchor: primary.ProviderAnchor, Unproven: primary.Unproven})
+		}
+		if s.RecordsEnabled() {
+			resolved, err := s.prepareLogin(ctx, row, lc.teamID)
+			if err != nil {
+				return err
+			}
+			if resolved.scope() != lc.scope() {
+				return ErrCredentialConflict
+			}
+			lc = resolved
+		}
+		lc.user = row
+		req = mfa.Request{AccountID: row.ID, Root: root.ID, Generation: root.Generation, Use: mfa.Open, Scope: lc.scope(), Account: a, Verified: []mfa.Proof{primary}, Now: s.now().UTC(), RecordsArmed: s.records.Armed()}
+		decision, err = s.policyDecision(ctx, row, &req)
+		return err
+	})
 	if err != nil {
 		return loginContext{}, err
 	}
-	if s.records == nil && primary.Method == mfa.KindLink {
-		a.Credentials = append(a.Credentials, mfa.Credential{ID: primary.FactorID, Version: primary.FactorVersion, Method: mfa.KindLink, Level: mfa.AAL1, Anchors: primary.Anchors, Provider: primary.Provider, ProviderAnchor: primary.ProviderAnchor, Unproven: primary.Unproven})
-	}
-	lc.user = row
-	req := mfa.Request{AccountID: row.ID, Root: root.ID, Generation: root.Generation, Use: mfa.Open, Scope: lc.scope(), Account: a, Verified: []mfa.Proof{primary}, Now: s.now().UTC(), RecordsArmed: s.records.Armed()}
-	decision := mfa.Evaluate(req)
 	switch decision.Outcome {
 	case mfa.Full, mfa.Restricted:
 		return s.signLogin(lc, root, decision.Verdict, mfa.Open)
@@ -218,13 +244,16 @@ func (s *Service) challenge(ctx context.Context, r mfa.Request, d mfa.Decision) 
 		if generation != r.Generation {
 			return ErrSessionRevoked
 		}
-		_, current, err := s.facts(tx, u)
+		u, current, err := s.facts(tx, u)
 		if err != nil {
 			return err
 		}
 		r.Account = current
 		r.Now = s.now()
-		fresh := mfa.Evaluate(r)
+		fresh, err := s.policyDecision(tx, u, &r)
+		if err != nil {
+			return err
+		}
 		if fresh.Outcome != d.Outcome {
 			return ErrCredentialConflict
 		}
@@ -255,18 +284,34 @@ func (s *Service) challenge(ctx context.Context, r mfa.Request, d mfa.Decision) 
 }
 
 func (s *Service) renew(ctx context.Context, lc loginContext, prev Session) (loginContext, error) {
+	var result loginContext
+	err := s.policyRead(ctx, func(tx context.Context) error {
+		var err error
+		result, err = s.renewIn(tx, lc, prev)
+		return err
+	})
+	return result, err
+}
+
+func (s *Service) renewIn(ctx context.Context, lc loginContext, prev Session) (loginContext, error) {
 	row, a, err := s.facts(ctx, lc.user)
 	if err != nil {
 		return loginContext{}, err
 	}
-	if s.records != nil && !sessionProof(prev).valid("session") {
+	if s.records != nil {
+		lc, err = s.prepareLogin(ctx, row, "")
+		if err != nil {
+			return loginContext{}, err
+		}
+	}
+	if s.records != nil && (!sessionProof(prev).valid("session") || !s.trustedStamp(prev.ProofStamp)) {
 		prev, err = s.sessionByHash(ctx, prev.TokenHash)
 		if err != nil {
 			return loginContext{}, err
 		}
 	}
 	carried := s.carriedSession(prev)
-	v, err := s.carry(row, a, prev.root(), carried, mfa.Renew, lc.scope(), false)
+	v, err := s.carry(ctx, row, a, prev.root(), carried, mfa.Renew, lc.scope(), false)
 	if err != nil {
 		return loginContext{}, err
 	}
@@ -274,7 +319,7 @@ func (s *Service) renew(ctx context.Context, lc loginContext, prev Session) (log
 	return s.signLogin(lc, prev.root(), v, mfa.Renew)
 }
 func (s *Service) carriedSession(session Session) mfa.Assurance {
-	if sessionProof(session).valid("session") {
+	if sessionProof(session).valid("session") && s.trustedStamp(session.ProofStamp) {
 		return session.Assurance.Clone()
 	}
 	if s.records != nil {
@@ -283,8 +328,14 @@ func (s *Service) carriedSession(session Session) mfa.Assurance {
 	return mfa.LegacyAssurance(nil)
 }
 
-func (s *Service) carry(u identity.User, a mfa.Account, root SessionRoot, carried mfa.Assurance, use mfa.Use, scope mfa.Scope, pat bool) (mfa.Verdict, error) {
-	d := mfa.Evaluate(mfa.Request{AccountID: u.ID, Root: root.ID, Generation: root.Generation, Use: use, Scope: scope, Account: a, Carried: carried, Now: s.now().UTC(), RecordsArmed: s.records.Armed(), PAT: pat})
+func (s *Service) carry(ctx context.Context, u identity.User, a mfa.Account, root SessionRoot, carried mfa.Assurance, use mfa.Use, scope mfa.Scope, pat bool) (mfa.Verdict, error) {
+	d, err := s.policyDecision(ctx, u, &mfa.Request{AccountID: u.ID, Root: root.ID, Generation: root.Generation, Use: use, Scope: scope, Account: a, Carried: carried, Now: s.now().UTC(), RecordsArmed: s.records.Armed(), PAT: pat})
+	if err != nil {
+		return mfa.Verdict{}, err
+	}
+	if pat && d.Outcome == mfa.Refused {
+		return mfa.Verdict{}, ErrPATPolicy
+	}
 	if d.Outcome == mfa.StepUpRequired {
 		return mfa.Verdict{}, ErrStepUp
 	}

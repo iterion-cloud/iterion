@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -129,9 +130,11 @@ const InvitationTTL = 7 * 24 * time.Hour
 type Service struct {
 	offline                bool
 	readPAT                PATReader
+	listPAT                PATLister
 	writePAT               PATWriter
 	bootstrapAdminPassword string
 	records                *Records
+	enforcement            atomic.Pointer[enforcementObserver]
 	removalCounter         func(string)
 	store                  identity.Store
 	sessions               SessionStore
@@ -354,7 +357,7 @@ func NewService(cfg Config) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Service{
+	service := &Service{
 		records: cfg.Records, passwords: passwords,
 		store:                    grantGuard{Store: cfg.Store, records: cfg.Records != nil},
 		sessions:                 cfg.Sessions,
@@ -374,7 +377,13 @@ func NewService(cfg Config) (*Service, error) {
 		emailChanges:             cfg.EmailChanges,
 		bootstrapAdminEmail:      identity.NormalizeEmail(cfg.BootstrapAdminEmail),
 		bootstrapAdminPassword:   strings.TrimSpace(cfg.BootstrapAdminPassword),
-	}, nil
+	}
+	if hooks, ok := cfg.Store.(interface {
+		SetGrantTransition(identity.GrantTransition)
+	}); ok && cfg.Records != nil {
+		hooks.SetGrantTransition(service.grantTransition)
+	}
+	return service, nil
 }
 
 // LongRefreshReuseGrace is the reuse grace window above which NewService
@@ -1090,9 +1099,15 @@ func (s *Service) openSessionAfterChange(ctx context.Context, lc loginContext, u
 // row the operation wrote — under the root the context names, which is the
 // one step after the commit; nothing is read after it.
 func (s *Service) commitLogin(ctx context.Context, lc loginContext, u identity.User, userAgent, ip string) (LoginResult, error) {
+	if !s.MFAAvailable() {
+		return LoginResult{}, ErrMFAUnknown
+	}
 	refresh, sess, err := IssueSession(ctx, s.sessions, lc.root, u.ID, userAgent, ip, s.refreshTTL, lc.scope(), lc.verdict)
 	if err != nil {
 		return LoginResult{}, err
+	}
+	if !s.MFAAvailable() {
+		return LoginResult{}, ErrMFAUnknown
 	}
 	return lc.result(refresh, sess.ExpiresAt), nil
 }
@@ -1109,6 +1124,9 @@ func (s *Service) finishExternalLogin(ctx context.Context, u identity.User, root
 		return LoginResult{}, err
 	}
 	if desktop != nil {
+		if !s.MFAAvailable() {
+			return LoginResult{}, ErrMFAUnknown
+		}
 		*desktop = DesktopLogin{UserID: u.ID, Root: root, PreferredTeamID: lc.teamID, Primary: &primary}
 		return LoginResult{}, nil
 	}
@@ -1250,6 +1268,9 @@ func (s *Service) loginContextFromRows(u identity.User, memberships []identity.M
 // refresh continues — so a switch can check the token against the
 // revocations of that session.
 func (s *Service) signLogin(lc loginContext, root SessionRoot, v mfa.Verdict, use mfa.Use) (loginContext, error) {
+	if !s.MFAAvailable() {
+		return loginContext{}, ErrMFAUnknown
+	}
 	if !v.ValidFor(lc.user.ID, root.ID, use, lc.scope()) || !v.ValidGeneration(root.Generation) {
 		return loginContext{}, ErrTokenInvalid
 	}
@@ -1879,6 +1900,9 @@ func (s *Service) refreshSuccessor(presented string, rot Rotation) (string, bool
 // successor never written. No refresh deletes a session it wrote, so no
 // successor another presentation was handed can disappear under it.
 func (s *Service) writeSuccessor(ctx context.Context, prev Session, successor string, rotatedAt time.Time, rot Rotation, scope mfa.Scope, v mfa.Verdict) (Session, error) {
+	if !s.MFAAvailable() {
+		return Session{}, ErrMFAUnknown
+	}
 	if !v.ValidFor(prev.UserID, prev.lineage(), mfa.Renew, scope) || !v.ValidGeneration(prev.Generation) {
 		return Session{}, ErrTokenInvalid
 	}
@@ -2057,7 +2081,7 @@ type SwitchResult struct {
 // default, and nothing is read after it: a failed read changes nothing, and
 // a switch that persisted its default answers with it.
 func (s *Service) SwitchTeam(ctx context.Context, presented Identity, teamID string) (SwitchResult, error) {
-	d, err := s.CheckDerivation(ctx, presented, MintAccessToken)
+	d, err := s.admitSwitch(ctx, presented)
 	if err != nil {
 		return SwitchResult{}, err
 	}
@@ -2084,6 +2108,9 @@ func (s *Service) SwitchTeam(ctx context.Context, presented Identity, teamID str
 	v, err := s.rescope(ctx, presented, id)
 	if err != nil {
 		return SwitchResult{}, err
+	}
+	if !s.MFAAvailable() {
+		return SwitchResult{}, ErrMFAUnknown
 	}
 	tok, exp, err := s.signer.IssueAccessFor(id, d.NotAfter, v)
 	if err != nil {
@@ -2126,7 +2153,25 @@ func (s *Service) SwitchTeam(ctx context.Context, presented Identity, teamID str
 // not turn into a log line. That write is stampLogin's, and it stays fatal on
 // those sentinels.
 func (s *Service) patchBestEffort(ctx context.Context, u identity.User, patch identity.UserPatch, what string) identity.User {
-	patched, err := s.store.PatchUser(ctx, u.ID, patch)
+	var patched identity.User
+	write := func(tx context.Context) error {
+		var err error
+		patched, err = s.store.PatchUser(tx, u.ID, patch)
+		if err != nil {
+			return err
+		}
+		markPolicyWrite(tx)
+		if patch.DefaultTeamID != nil && s.listPAT != nil {
+			return s.reviewPATDeadline(tx, patched, *patch.DefaultTeamID)
+		}
+		return nil
+	}
+	var err error
+	if patch.DefaultTeamID != nil && s.listPAT != nil {
+		err = s.policyRead(ctx, write)
+	} else {
+		err = write(ctx)
+	}
 	if err != nil {
 		if s.logger != nil {
 			s.logger.Warn("auth: %s of user %s could not be written: %v (the account and its access stand; the next sign-in resolves them again)", what, u.ID, err)
@@ -2146,7 +2191,7 @@ func (s *Service) patchBestEffort(ctx context.Context, u identity.User, patch id
 // what CheckDerivation refuses, and every read runs before the default is
 // persisted, none after.
 func (s *Service) SwitchOrg(ctx context.Context, presented Identity, orgID string) (SwitchResult, error) {
-	d, err := s.CheckDerivation(ctx, presented, MintAccessToken)
+	d, err := s.admitSwitch(ctx, presented)
 	if err != nil {
 		return SwitchResult{}, err
 	}
@@ -2189,6 +2234,9 @@ func (s *Service) SwitchOrg(ctx context.Context, presented Identity, orgID strin
 	v, err := s.rescope(ctx, presented, id)
 	if err != nil {
 		return SwitchResult{}, err
+	}
+	if !s.MFAAvailable() {
+		return SwitchResult{}, ErrMFAUnknown
 	}
 	tok, exp, err := s.signer.IssueAccessFor(id, d.NotAfter, v)
 	if err != nil {
@@ -2728,6 +2776,21 @@ func (s *Service) GrantOfOwnAcceptedInvitation(ctx context.Context, userID, toke
 	if inv.AcceptedAt == nil || inv.AcceptedBy != userID {
 		return identity.Membership{}, false, nil
 	}
+	if actor, present := FromContext(ctx); present && s.RecordsEnabled() {
+		if actor.UserID != userID || actor.Credential != CredentialAccessToken {
+			return identity.Membership{}, false, ErrNotDerivable
+		}
+		team, e := s.store.GetTeam(ctx, inv.TeamID)
+		if errors.Is(e, identity.ErrNotFound) {
+			return identity.Membership{}, false, nil
+		}
+		if e != nil {
+			return identity.Membership{}, false, e
+		}
+		if _, _, e = s.StandingAt(ctx, actor, landing(team.OrgID, team.ID), ""); e != nil {
+			return identity.Membership{}, false, e
+		}
+	}
 	mb, err = s.store.GetMembership(ctx, userID, inv.TeamID)
 	if errors.Is(err, identity.ErrNotFound) {
 		return identity.Membership{}, false, nil
@@ -3142,12 +3205,23 @@ func (s *Service) mintingCredentialStands(ctx context.Context, inv identity.Invi
 	}
 	// The cause stays out of the answer: whoever holds the invitation link
 	// learns that it does not stand, not the state of its sender's account.
-	_, err := s.CheckStanding(ctx, Identity{UserID: inv.InvitedBy, Credential: CredentialPAT, CredentialID: inv.MintedWith})
+	scope := mfa.AccountScope()
+	if inv.TeamID != "" {
+		team, err := s.store.GetTeam(ctx, inv.TeamID)
+		if errors.Is(err, identity.ErrNotFound) {
+			return ErrInvitationCredentialGone
+		}
+		if err != nil {
+			return err
+		}
+		scope = landing(team.OrgID, team.ID)
+	}
+	_, _, err := s.StandingAt(ctx, Identity{UserID: inv.InvitedBy, Credential: CredentialPAT, CredentialID: inv.MintedWith}, scope, "")
 	switch {
 	case err == nil:
 		return nil
 	case errors.Is(err, ErrTokenRevoked), errors.Is(err, ErrSessionNotFound),
-		errors.Is(err, ErrSessionRevoked), errors.Is(err, ErrAccountDisabled), errors.Is(err, ErrRestricted), errors.Is(err, ErrStepUp):
+		errors.Is(err, ErrSessionRevoked), errors.Is(err, ErrAccountDisabled), errors.Is(err, ErrRestricted), errors.Is(err, ErrStepUp), errors.Is(err, ErrPATPolicy), errors.Is(err, ErrNotDerivable):
 		return ErrInvitationCredentialGone
 	default:
 		return fmt.Errorf("auth: confirm the personal access token that sent invitation %s: %w", inv.ID, err)

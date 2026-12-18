@@ -228,6 +228,13 @@ func (s *Service) removeSessionLinks(tx context.Context, u identity.User, lineag
 	if err != nil {
 		return 0, err
 	}
+	var prior policyState
+	if len(before) > 0 {
+		prior, err = s.beforeFactsChange(tx, u, account, mfa.AccountScope())
+		if err != nil {
+			return 0, err
+		}
+	}
 	n, err := s.store.DeleteSessionOIDCLinks(tx, u.ID, lineage)
 	if err != nil || n == 0 {
 		return n, err
@@ -251,6 +258,9 @@ func (s *Service) removeSessionLinks(tx context.Context, u identity.User, lineag
 		p.RemoveLink(l.Provider, l.ProviderUserID, false, at)
 	}
 	_, err = s.store.PatchUser(tx, u.ID, identity.UserPatch{Provenance: p, IfProvenance: &u.Provenance})
+	if err == nil {
+		err = s.afterChange(tx, prior, mfa.UnprovedRemoval)
+	}
 	if err == nil {
 		err = s.reportRecovery(tx, u, account)
 	}

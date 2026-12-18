@@ -34,6 +34,20 @@ type CommittedReader interface {
 	CommittedEntry(ctx context.Context, stepID string) (e Entry, ok bool, err error)
 }
 
+// Activation separates the first confirmation of a claim from its first
+// write. The claim can stay on a primary for days before reaching a
+// majority. An opted-in step keeps this record through all later swaps.
+type Activation struct {
+	At time.Time `json:"at,omitzero" bson:"at,omitempty"`
+}
+
+// ActivationObserver fixes a committed claim's activation time on the
+// store clock if a reader got there before the runner's acknowledgement.
+// It never advances the claim revision or changes an existing timestamp.
+type ActivationObserver interface {
+	ObserveActivation(context.Context, Entry) (time.Time, error)
+}
+
 // ErrLedgerUnacknowledged is Swap's answer when the write was sent and a
 // majority of a replicated ledger did not acknowledge it in time: the
 // primary may hold it already, and it replicates once the set is whole. A
@@ -68,6 +82,8 @@ type Entry struct {
 	// Apply is the last apply, finished or not. A census keeps it: the
 	// boot floor reads a censused entry that has one as a migrated store.
 	Apply *ApplyRecord `json:"apply,omitempty" bson:"apply,omitempty"`
+	// Activation is allocated at the first claim for TrackActivation steps.
+	Activation *Activation `json:"activation,omitempty" bson:"activation,omitempty"`
 	// Verify is the last verification.
 	Verify *VerifyRecord `json:"verify,omitempty" bson:"verify,omitempty"`
 	// History lists the actions taken on the step, oldest first: every
@@ -237,6 +253,10 @@ func (e Entry) Clone() Entry {
 		a.Capabilities = slices.Clone(e.Apply.Capabilities)
 		out.Apply = &a
 	}
+	if e.Activation != nil {
+		a := *e.Activation
+		out.Activation = &a
+	}
 	if e.Verify != nil {
 		v := *e.Verify
 		out.Verify = &v
@@ -256,6 +276,13 @@ func CheckSwap(prev, next Entry) error {
 	}
 	if prev.Revision > 0 && prev.StepID != next.StepID {
 		return fmt.Errorf("migrate: ledger swap: previous entry is %s, next is %s", prev.StepID, next.StepID)
+	}
+	if prev.Activation != nil && (next.Activation == nil || !next.Activation.At.Equal(prev.Activation.At)) {
+		return fmt.Errorf("migrate: ledger swap %s: activation belongs to the store", next.StepID)
+	}
+	if prev.Activation == nil && next.Activation != nil &&
+		(!next.Activation.At.IsZero() || !next.ClaimsFirstApply() || next.Apply == nil) {
+		return fmt.Errorf("migrate: ledger swap %s: only the first claim can request activation", next.StepID)
 	}
 	switch next.State {
 	case StateCensused, StateApplying, StateApplied:

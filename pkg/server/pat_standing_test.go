@@ -24,11 +24,17 @@ func (s *Server) identityFromPAT(ctx context.Context, presented string) (auth.Id
 		return auth.Identity{}, err
 	}
 	id, _, err := s.patStanding(ctx, row)
+	if err == nil {
+		_, err = s.authSvc.CheckStanding(ctx, id)
+	}
 	return id, err
 }
 
 // accessTokenStanding is the identity projection used by older route tests.
 func (s *Server) accessTokenStanding(ctx context.Context, id auth.Identity) (auth.Identity, error) {
-	id, _, _, err := s.accessTokenAdmission(ctx, id, "")
+	id, _, err := s.accessTokenAdmission(ctx, id)
+	if err == nil && s.authSvc.RecordsEnabled() {
+		_, err = s.authSvc.CheckStanding(ctx, id)
+	}
 	return id, err
 }

@@ -96,7 +96,8 @@ func group(fn *types.Func) string {
 			return "write"
 		case "HasRole", "HasOrgRole", "GetMembership", "GetOrgMembership", "ListOrgMembershipsByOrg", "ListOrgMembershipsByUser", "ListMembershipsByUser", "ListMembershipsByTeam":
 			return "scope"
-		case "StandingWrite", "GrantMutation", "PlatformReplay", "DispatchPlatform", "dispatchStanding", "dispatchBegin", "dispatchFinish", "DispatchStatus", "standingWrite", "PATWrite", "RemovePAT", "Rescope", "StandingFor", "CheckStanding", "CheckDerivation", "CheckPlatform", "CheckScope", "RedeemDesktopLogin", "VerifySecondFactor", "PlatformAuthority", "ExercisePlatformAuthority", "presentation", "carry", "rescope", "opening", "raiseInTransaction", "adminAct", "replaceSession", "touch", "RemoveFlowSSOLink", "RemoveSessionSSOLinks", "removeReusedSSOLinks", "UnlinkExternal", "LinkExternalToUser", "ResetAccount", "ChangeAccount", "OfflineReset", "PurgeOrg", "EndOtherSessions", "adminAuthority", "factorAuthority":
+		case "verifyLanding", "PurgeTeamPolicy", "RunMFAWarnings", "SetPATLister", "StandingAt", "AdmissionStanding", "WithLanding", "MFAAvailable", "policyAuthority", "policyRead", "policyDecision", "resolvePolicy", "policyAct", "PutMFAPolicy", "GetMFAPolicy", "MyMFAPolicy", "GetMFAExemption", "PutMFAExemption", "OfflineMFAPolicy",
+			"StandingWrite", "GrantMutation", "PlatformReplay", "DispatchPlatform", "dispatchStanding", "dispatchBegin", "dispatchFinish", "DispatchStatus", "standingWrite", "PATWrite", "RemovePAT", "Rescope", "StandingFor", "CheckStanding", "CheckDerivation", "CheckPlatform", "CheckScope", "RedeemDesktopLogin", "VerifySecondFactor", "PlatformAuthority", "ExercisePlatformAuthority", "presentation", "carry", "rescope", "opening", "raiseInTransaction", "adminAct", "replaceSession", "touch", "RemoveFlowSSOLink", "RemoveSessionSSOLinks", "removeReusedSSOLinks", "UnlinkExternal", "LinkExternalToUser", "ResetAccount", "ChangeAccount", "OfflineReset", "PurgeOrg", "EndOtherSessions", "adminAuthority", "factorAuthority":
 			return "admit"
 		}
 		if strings.HasPrefix(name, "IssueAccess") {
@@ -112,13 +113,15 @@ func group(fn *types.Func) string {
 		switch name {
 		case "platformAuthority", "platformAuthorityStands", "requireSuperAdmin", "platformWrite", "platformCAS", "poolWrite", "mayExercisePlatform", "isSuperAdmin", "platformBranch", "platformMutation", "memberWrite", "memberMutation", "withdrawInvitation", "writeMembership", "removeMembership", "patchTeam":
 			return "platform"
-		case "resolveTenantScope", "canViewTeam", "canViewTeamOrFail", "canEditConfigShares", "canEditConfiguration", "canEditBots", "canManageTeam", "canManageTeamOrFail", "teamRoleOrFail", "orgAdminOfTeam", "orgAdminOfTeamOrFail", "canViewOrg", "canManageOrg", "canManageOrgOrFail", "requireRankToInvite", "confirmTeamGrantAfterMint", "confirmOrgStandingAfterMint", "requireOrgStandingToWriteOrgRole", "ownOrgStanding", "readOwnOrgStanding", "requireRankOverMember", "requireRankOverTeamMembers", "readTeamGrantRole", "applyExplicitTeamScope":
+		case "landingTeam", "requestLanding", "teamLanding", "requestedTeam", "teamGrantFor", "resourceGrant", "socketGrant", "resolveTenantScope", "canViewTeam", "canViewTeamOrFail", "canEditConfigShares", "canEditConfiguration", "canEditBots", "canManageTeam", "canManageTeamOrFail", "teamRoleOrFail", "orgAdminOfTeam", "orgAdminOfTeamOrFail", "canViewOrg", "canManageOrg", "canManageOrgOrFail", "requireRankToInvite", "confirmTeamGrantAfterMint", "confirmOrgStandingAfterMint", "requireOrgStandingToWriteOrgRole", "ownOrgStanding", "readOwnOrgStanding", "requireRankOverMember", "requireRankOverTeamMembers", "readTeamGrantRole", "applyExplicitTeamScope":
 			return "resolve"
-		case "admissionPolicy", "prepareRequest", "readRequestBody", "pluginChange", "readRequestBodyBeforeStanding", "targetAdmission", "requireAuth", "authMiddleware", "isPublicPath", "isPublicMarketplaceRead", "requestPolicy", "accessTokenAdmission", "record", "gateDerivation", "accessTokenStanding":
+		case "admitPledges", "admitLanding", "runSocketAdmission", "admissionPolicy", "prepareRequest", "readRequestBody", "pluginChange", "readRequestBodyBeforeStanding", "targetAdmission", "requireAuth", "authMiddleware", "isPublicPath", "isPublicMarketplaceRead", "requestPolicy", "accessTokenAdmission", "record", "gateDerivation", "accessTokenStanding":
 			return "admission"
 		}
 	case mfa:
 		switch name {
+		case "CommitPolicy", "FencePolicy", "SaveTimeline", "EraseTimeline", "PurgePolicies", "PolicySnapshot", "ReadTimeline":
+			return "policy"
 		case "putFactor", "putRecovery", "RemoveRecovery", "DeleteByUser", "Invalidate", "consumeFlow", "Decide", "Evaluate", "Valid", "ValidFor", "ValidGeneration", "Allows", "Authority", "Restricted", "Authorize", "Verify", "Enroll", "InsertFactor", "UpdateFactor", "DeleteFactor", "ReplaceRecoveryCodes", "IssueRecoveryCodes", "RemoveFactor", "RemoveFactors", "PurgeAccount", "RevokeAll":
 			return "factor"
 		}

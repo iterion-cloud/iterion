@@ -175,6 +175,8 @@ function announcedReason(control: Element): string {
 }
 
 beforeEach(() => {
+  identity.activeRole = "";
+  identity.activeTeamID = "";
   identity.orgs = [];
   identity.user = {
     id: "me",
@@ -188,6 +190,36 @@ beforeEach(() => {
   getTeam.mockReset();
 });
 afterEach(cleanup);
+
+describe("TeamPage · MFA policy outside the org tree", () => {
+  it.each(["admin", "owner"])("offers policy to the active standalone team's %s", async (role) => {
+    identity.activeTeamID = TEAM_ID;
+    identity.activeRole = role;
+    getTeam.mockResolvedValue({ id: TEAM_ID, name: "Team", slug: "team", org_id: "" });
+    mount();
+    await screen.findByRole("tab", { name: "MFA policy" });
+  });
+
+  it("uses the named standalone team's own roster off the active team", async () => {
+    identity.activeTeamID = "another";
+    identity.activeRole = "viewer";
+    getTeam.mockResolvedValue({ id: TEAM_ID, name: "Team", slug: "team" });
+    listTeamMembers.mockResolvedValue([teamMember("me", "admin")]);
+    mount();
+    await screen.findByRole("tab", { name: "MFA policy" });
+    expect(listTeamMembers).toHaveBeenCalledWith(TEAM_ID);
+  });
+
+  it.each(["", "unlisted-org"])("never imports an unrelated active grant for parent %s", async (org_id) => {
+    identity.activeTeamID = "another";
+    identity.activeRole = "owner";
+    getTeam.mockResolvedValue({ id: TEAM_ID, name: "Team", slug: "team", org_id });
+    listTeamMembers.mockResolvedValue([teamMember("me", "viewer"), teamMember("admin", "owner")]);
+    mount();
+    await screen.findByText("me@example.org");
+    expect(screen.queryByRole("tab", { name: "MFA policy" })).toBeNull();
+  });
+});
 
 describe("TeamPage · the roster's rank gate", () => {
   it("leaves the whole team roster to an admin of the parent org", async () => {

@@ -10,6 +10,8 @@ import {
   type Enrollment, type FactorResult, type FactorView,
 } from "@/api/mfa";
 import { useAuth } from "@/auth/AuthContext";
+import { useMyPolicy } from "@/hooks/useMyPolicy";
+import { PolicyGuidance } from "@/components/shared/MfaGuidance";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { CopyButton } from "@/components/ui/CopyButton";
@@ -30,6 +32,8 @@ function expired(enrollment: Enrollment): boolean {
 function describeFailure(error: unknown): string {
   const code = error instanceof ApiError ? error.errorCode : errorCodeOf(error);
   switch (code) {
+    case "mfa_policy_not_met": return "This method or connection cannot meet your policy. Check the enrollment requirements or contact an administrator.";
+    case "mfa_state_unknown": return "MFA status is unavailable. Try again when the server can check your sign-in requirements.";
     case "mfa_invalid": return "This code is invalid or expired. Try another code or start setup again.";
     case "mfa_ambiguous_code": return "Wait for the next code in your authenticator and enter it here.";
     case "mfa_not_armed": return "This server has not enabled setup or recovery code generation yet. Try again later.";
@@ -61,6 +65,7 @@ export default function SecurityPanel({ restricted = false }: { restricted?: boo
 
 function FactorManager({ restricted, owner }: { restricted: boolean; owner: string }) {
   const { user, mfaRecordsArmed, reauthenticate } = useAuth();
+  const policy = useMyPolicy();
   const deliver = useContext(FactorDelivery);
   const { confirm, dialog, dismiss } = useConfirm();
   const [notice, setNotice] = useState<Notice>();
@@ -176,6 +181,7 @@ function FactorManager({ restricted, owner }: { restricted: boolean; owner: stri
         <h2 className="flex items-center gap-2 text-lg font-semibold"><ShieldCheck aria-hidden size={20} /> Security</h2>
         <p className="mt-1 text-fg-muted">Use an authenticator app for a second sign-in step. Keep recovery codes somewhere safe in case you lose access.</p>
       </div>
+      <PolicyGuidance query={policy} security />
       {user?.recovery_pending && (
         <InlineBanner layout="inline" tone="warning" title="Recovery pending">
           A sign-in method still relies on email recovery. Sign in with a trusted authenticator or contact an administrator.
@@ -246,7 +252,7 @@ function FactorManager({ restricted, owner }: { restricted: boolean; owner: stri
             )
           )}
           <div className="flex flex-wrap items-center gap-2">
-            {(restricted || (!factors.isError && !!rows)) && (
+            {policy.data?.allowed_totp?.length !== 0 && (restricted || (!factors.isError && !!rows)) && (
               <Button variant="primary" ref={startButton} disabled={!!busy} loading={busy === "begin"} onClick={() => void run("begin", beginTOTP)}>Add authenticator</Button>
             )}
             {!restricted && !factors.isError && !!rows?.length && (

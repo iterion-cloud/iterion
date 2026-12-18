@@ -14,6 +14,7 @@ a step. Steps live in `pkg/migrate/steps/<name>`:
 | `password-hash-sealing` | Mongo | every bare password hash, sealed (a capability, not `Boot`: [rollout](../../cloud-admin.md#2-required-secrets-at-boot)) |
 | `pair-order` | Mongo | the stored routing pair orders, codex → claw (its report kinds: the package doc) |
 | `mfa-records-armed` | Mongo | [Rollout](../../cloud-admin-guide.md#delivery-and-activation-of-second-factors) and first-claim snapshot |
+| `mfa-enforcement-armed` | Mongo | [Activation](../../cloud-admin-guide.md#activate-mfa-policy-enforcement) after records |
 
 ## The step contract
 
@@ -121,8 +122,8 @@ already ensured its NATS streams and KV buckets (the queue, the rollout
 epoch, the fleet registry) to its own configuration, so a step that changes
 those is not protected by it.
 
-The floor is read once, at boot: a process already serving when a step is
-applied keeps serving and writing. Run `--apply` only once the previous
+Servers recheck the floor on joining the fleet and poll explicit arms.
+Run `--apply` only once the previous
 generation is drained — no fleet registry member runs a binary that does
 not know the step. The one-shot commands that write records into the cloud
 store, `iterion migrate to-cloud` and `iterion migrate orgs`, do not check

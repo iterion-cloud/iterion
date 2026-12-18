@@ -279,7 +279,10 @@ func (s *Service) commitAnswer(tx context.Context, answer *signInAnswer, final *
 	if b.Password != nil {
 		req.Verified = append(req.Verified, *b.Password)
 	}
-	offered := mfa.Evaluate(req)
+	offered, err := s.policyDecision(tx, u, &req)
+	if err != nil {
+		return err
+	}
 	if offered.Outcome != mfa.ChallengeRequired || !slices.Contains(offered.Candidates, proof.FactorID) {
 		return mfa.ErrExpiredChallenge
 	}
@@ -301,6 +304,13 @@ func (s *Service) commitAnswer(tx context.Context, answer *signInAnswer, final *
 		if !d.Verdict.ValidFor(u.ID, b.Root, mfa.Open, b.Scope) || proof.Method == mfa.KindRecovery && !slices.Contains(d.Consume, proof.FactorID) {
 			return mfa.ErrBadCode
 		}
+		var prior policyState
+		if len(d.Changes) > 0 || p.LastCode() {
+			prior, err = s.beforeFactsChange(tx, u, a, b.Scope)
+			if err != nil {
+				return err
+			}
+		}
 		if err = p.Commit(tx, b, d.Verdict); err != nil {
 			return err
 		}
@@ -308,6 +318,9 @@ func (s *Service) commitAnswer(tx context.Context, answer *signInAnswer, final *
 			return err
 		}
 		if len(d.Changes) > 0 || p.LastCode() {
+			if err = s.afterChange(tx, prior, mfa.ProvedRemoval); err != nil {
+				return err
+			}
 			if err := s.reportRecovery(tx, u, a); err != nil {
 				return err
 			}
@@ -327,7 +340,7 @@ func (s *Service) commitAnswer(tx context.Context, answer *signInAnswer, final *
 			if err != nil {
 				return err
 			}
-			view, err := s.carry(row, current, lc.root, d.Verdict.Assurance(), mfa.Check, b.Scope, false)
+			view, err := s.carry(tx, row, current, lc.root, d.Verdict.Assurance(), mfa.Check, b.Scope, false)
 			if err != nil {
 				return err
 			}

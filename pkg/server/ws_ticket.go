@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/auth/wsticket"
 	"github.com/iterion-cloud/iterion/pkg/identity"
 )
@@ -92,7 +93,44 @@ func (s *Server) checkStanding(ctx context.Context, id auth.Identity) (identity.
 		}
 		return identity.User{}, errors.New("auth not configured")
 	}
-	return s.authSvc.CheckStanding(ctx, auth.StandingOfOpenSocket(id))
+	id = auth.StandingOfOpenSocket(id)
+	if s.authSvc.RecordsEnabled() && id.TeamID != "" {
+		t, err := s.landingTeam(ctx, id.TeamID)
+		if err != nil {
+			return identity.User{}, err
+		}
+		u, _, err := s.authSvc.StandingAt(ctx, id, mfa.ScopeForTeam(t.OrgID, t.ID), "")
+		return u, err
+	}
+	return s.authSvc.CheckStanding(ctx, id)
+}
+
+// Unknown enforcement is itself a refusal of authenticated service. An
+// incidental failed read retains the socket's existing retry semantics.
+func transientStandingError(err error) bool {
+	return !errors.Is(err, auth.ErrMFAUnknown) && mapAuthErrorStatus(err) >= http.StatusInternalServerError
+}
+
+// The run's team can change after the upgrade. Authenticate the opener
+// first. Resolve the team and judge Use there before accepting a frame.
+func (s *Server) runSocketAdmission(ctx context.Context, opener auth.Identity, foreign bool) (identity.User, error) {
+	if foreign || !s.authSvc.RecordsEnabled() {
+		return s.checkStanding(ctx, opener)
+	}
+	return s.authSvc.AdmissionStanding(ctx, auth.StandingOfOpenSocket(opener))
+}
+
+func (s *Server) socketGrant(ctx context.Context, id auth.Identity, team string, minimum identity.Role) (auth.Identity, bool, error) {
+	id = auth.StandingOfOpenSocket(id)
+	if s.authSvc.RecordsEnabled() {
+		id.TeamID = team
+		user, err := s.checkStanding(ctx, id)
+		if err != nil {
+			return auth.Identity{}, false, err
+		}
+		id.IsSuperAdmin = id.IsSuperAdmin && user.IsSuperAdmin
+	}
+	return s.teamGrantFor(ctx, id, team, true, minimum)
 }
 
 // isWSTicketPath reports whether a path is a WebSocket-upgrade endpoint that
@@ -126,7 +164,7 @@ var errWSTicketRefused = errors.New("invalid or expired ws ticket")
 // store's failure, not a verdict on a ticket that may still be live.
 //
 // A redeemed ticket is checked again as the credential that minted it
-// (auth.Service.CheckDerivation): past that credential's expiry, or once its
+// (auth.Service.AdmissionStanding): past that credential's expiry, or once its
 // session is revoked or its account disabled or pending, it is refused
 // (errWSTicketRefused, the refusal logged). The identity it answers names
 // the ticket as its credential, so it mints nothing.
@@ -155,7 +193,19 @@ func (s *Server) wsTicketIdentity(r *http.Request) (id auth.Identity, presented 
 		// nothing to check it against.
 		return auth.Identity{}, true, errWSTicketRefused
 	}
-	d, derr := s.checkDerivation(r.Context(), id, auth.MintWSTicket)
+	var live identity.User
+	var derr error
+	if !s.authSvc.RecordsEnabled() {
+		var d auth.Derivation
+		d, derr = s.checkDerivation(r.Context(), id, auth.MintWSTicket)
+		live = d.User
+	} else if id.Credential == auth.CredentialAccessToken || id.Credential == auth.CredentialPAT {
+		// The ticket's original team is only a default. scopeRunByID will
+		// judge its frozen credential at the actual resource before upgrade.
+		live, derr = s.authSvc.AdmissionStanding(r.Context(), id)
+	} else {
+		return auth.Identity{}, true, errWSTicketRefused
+	}
 	if derr != nil {
 		if mapAuthErrorStatus(derr) >= http.StatusInternalServerError {
 			return auth.Identity{}, true, fmt.Errorf("check a redeemed ws ticket against its minting credential: %w", derr)
@@ -168,7 +218,7 @@ func (s *Server) wsTicketIdentity(r *http.Request) (id auth.Identity, presented 
 	// The ticket serializes the identity it was minted from, claim included:
 	// its super-admin flag is re-read from the account at redemption, so a
 	// demotion between the mint and the dial does not ride the ticket.
-	id.IsSuperAdmin = d.User.IsSuperAdmin
+	id.IsSuperAdmin = id.IsSuperAdmin && live.IsSuperAdmin
 	id.MintedBy = id.Credential
 	id.Credential = auth.CredentialWSTicket
 	return id, true, nil

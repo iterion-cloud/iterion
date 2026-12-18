@@ -21,6 +21,9 @@ function reviewScreen(path: string): string {
   const fallback = STUDIO_BASE + "/account?tab=security";
   if (!isLocalPath(path)) return fallback;
   const { pathname } = new URL(path, window.location.origin);
+  if (pathname === "/studio/admin/settings/mfa-policy") return pathname;
+  if (/^\/studio\/orgs\/[a-zA-Z0-9_-]+$/.test(pathname)) return pathname + "?tab=governance";
+  if (/^\/studio\/teams\/[a-zA-Z0-9_-]+$/.test(pathname)) return pathname + "?tab=mfa-policy";
   return /^\/studio\/admin(?:\/[a-z-]+)?$/.test(pathname) ? pathname : fallback;
 }
 

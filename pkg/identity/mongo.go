@@ -14,7 +14,6 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
 
-	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
 	"github.com/iterion-cloud/iterion/pkg/internal/mongoutil"
 )
 
@@ -32,6 +31,7 @@ const (
 
 // MongoStore implements Store on top of MongoDB.
 type MongoStore struct {
+	*grantTransitions
 	db             *mongo.Database
 	users          *mongo.Collection
 	orgs           *mongo.Collection
@@ -45,7 +45,7 @@ type MongoStore struct {
 // NewMongoStore returns a MongoStore wired to the given database.
 // EnsureSchema must be called once before serving traffic.
 func NewMongoStore(db *mongo.Database) *MongoStore {
-	return &MongoStore{
+	return &MongoStore{grantTransitions: &grantTransitions{},
 		db:             db,
 		users:          db.Collection(colUsers, options.Collection().SetReadPreference(readpref.Primary())),
 		orgs:           db.Collection(colOrgs, options.Collection().SetReadPreference(readpref.Primary())),
@@ -742,9 +742,9 @@ func (s *MongoStore) ListOrgs(ctx context.Context, page Page) ([]Org, error) {
 // ----- Org memberships -----
 
 func (s *MongoStore) UpsertOrgMembership(ctx context.Context, m OrgMembership) error {
-	if !credentialtx.InTransaction(ctx) {
-		return s.grantTransaction(ctx, func(tx context.Context) error { return s.UpsertOrgMembership(tx, m) })
-	}
+	return s.around(ctx, s.grantTransaction, m.UserID, m.OrgID, "", func(tx context.Context) error { return s.upsertOrgMembershipRow(tx, m) })
+}
+func (s *MongoStore) upsertOrgMembershipRow(ctx context.Context, m OrgMembership) error {
 	if !m.Role.Valid() {
 		return ErrInvalidRole
 	}
@@ -762,9 +762,9 @@ func (s *MongoStore) GetOrgMembership(ctx context.Context, userID, orgID string)
 }
 
 func (s *MongoStore) DeleteOrgMembership(ctx context.Context, userID, orgID string) error {
-	if !credentialtx.InTransaction(ctx) {
-		return s.grantTransaction(ctx, func(tx context.Context) error { return s.DeleteOrgMembership(tx, userID, orgID) })
-	}
+	return s.around(ctx, s.grantTransaction, userID, orgID, "", func(tx context.Context) error { return s.deleteOrgMembershipRow(tx, userID, orgID) })
+}
+func (s *MongoStore) deleteOrgMembershipRow(ctx context.Context, userID, orgID string) error {
 	res, err := s.orgMemberships.DeleteOne(ctx, bson.M{"user_id": userID, "org_id": orgID})
 	if err != nil {
 		return fmt.Errorf("identity: delete org membership: %w", err)
@@ -788,9 +788,9 @@ func (s *MongoStore) ListOrgMembershipsByOrg(ctx context.Context, orgID string) 
 // ----- Memberships -----
 
 func (s *MongoStore) UpsertMembership(ctx context.Context, m Membership) error {
-	if !credentialtx.InTransaction(ctx) {
-		return s.grantTransaction(ctx, func(tx context.Context) error { return s.UpsertMembership(tx, m) })
-	}
+	return s.around(ctx, s.grantTransaction, m.UserID, "", m.TeamID, func(tx context.Context) error { return s.upsertMembershipRow(tx, m) })
+}
+func (s *MongoStore) upsertMembershipRow(ctx context.Context, m Membership) error {
 	if !m.Role.Valid() {
 		return ErrInvalidRole
 	}
@@ -808,9 +808,9 @@ func (s *MongoStore) GetMembership(ctx context.Context, userID, teamID string) (
 }
 
 func (s *MongoStore) DeleteMembership(ctx context.Context, userID, teamID string) error {
-	if !credentialtx.InTransaction(ctx) {
-		return s.grantTransaction(ctx, func(tx context.Context) error { return s.DeleteMembership(tx, userID, teamID) })
-	}
+	return s.around(ctx, s.grantTransaction, userID, "", teamID, func(tx context.Context) error { return s.deleteMembershipRow(tx, userID, teamID) })
+}
+func (s *MongoStore) deleteMembershipRow(ctx context.Context, userID, teamID string) error {
 	res, err := s.memberships.DeleteOne(ctx, bson.M{"user_id": userID, "team_id": teamID})
 	if err != nil {
 		return fmt.Errorf("identity: delete membership: %w", err)

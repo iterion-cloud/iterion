@@ -132,6 +132,14 @@ func TestStudioAuthenticationServer(t *testing.T) {
 	})
 	must(err)
 	svc.SetPATReader(nil, pats)
+	var enforced atomic.Pointer[time.Time]
+	var unknown atomic.Bool
+	svc.SetEnforcementObserver(func() (time.Time, time.Time, bool) {
+		if at := enforced.Load(); at != nil {
+			return *at, *at, !unknown.Load()
+		}
+		return time.Time{}, time.Time{}, !unknown.Load()
+	})
 	password, adminPassword := rand.Text(), rand.Text()
 	member, err := svc.Register(ctx, "member@example.test", password, "Member", "", "browser", "127.0.0.1")
 	must(err)
@@ -169,6 +177,13 @@ func TestStudioAuthenticationServer(t *testing.T) {
 		switch command.Op {
 		case "arm":
 			must(svc.ArmRecords(ctx, now(), map[string]bool{owner.ID: true}))
+		case "enforce":
+			at := now()
+			enforced.Store(&at)
+		case "unknown":
+			unknown.Store(true)
+		case "known":
+			unknown.Store(false)
 		case "advance":
 			millis.Add(command.Seconds * 1000)
 		case "invalid":

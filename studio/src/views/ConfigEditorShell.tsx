@@ -29,6 +29,7 @@ import { BrandMark } from "@/components/ui/BrandMark";
 import { ThemeToggle } from "@/components/ui/ThemeToggle";
 import { BrandWordmark, Button, InlineBanner } from "@/components/ui";
 
+import MfaGuidance from "@/components/shared/MfaGuidance";
 import MaintenanceBanner from "@/components/shared/MaintenanceBanner";
 import { LegalLinks } from "@/views/Legal/LegalLinks";
 
@@ -65,6 +66,7 @@ export default function ConfigEditorShell() {
         </div>
       </header>
       <MaintenanceBanner />
+      <MfaGuidance />
 
       <div className="min-h-0 flex-1 overflow-auto">
         <main className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-6">

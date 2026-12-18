@@ -45,6 +45,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/identity"
 	"github.com/iterion-cloud/iterion/pkg/lease"
 	"github.com/iterion-cloud/iterion/pkg/log"
@@ -135,15 +136,19 @@ var orgScopedCollections = []string{
 // the reason here is how the next reader knows the loops above are not where
 // to look.
 var purgedByBespokeFilter = map[string]string{
-	"run_data_v1_seq":         "tenant encoded in _id.tenant_id, including retired/orphan births",
-	"oauth_credentials":       "keyed by an owner in its own namespace (secrets.OrgOwnerKey / OrgTierOwnerKey), not by a tenant id",
-	"llm_routing_policies":    "composite _id (\"team:<id>\" / \"org:<id>\"), ADR-121 delivery 2",
-	"price_feeds":             "composite _id (\"platform\" / \"org:<id>\" / \"team:<id>\"), ADR-163 — the platform doc is NOT an org row and stays",
-	"price_feed_state":        "composite _id (\"platform/<feed>\" / \"<scope>:<id>/<feed>\"), purged by the org: and team: scope prefixes, ADR-163 — the platform feeds' states stay",
-	"pool_attachments":        "composite _id (\"platform\" / \"org:<id>\" / \"team:<id>\" / \"bot:<team>/<bot>\"), purged by the scope prefix, ADR-164 — the platform doc is NOT an org row and stays",
-	"run_policies":            "composite _id (\"platform\" / \"org:<id>\" / \"team:<id>\" / \"bot:<team>/<bot>\"), purged by the scope prefix, ADR-183 — the platform doc is NOT an org row and stays",
-	"org_usage":               "composite _id (\"org|<id>|<month>\", \"forkauthor|<id>|…\", \"team|<id>|<team>|<month>\"), purged by the id-prefix alternation",
-	"schedule_launch_intents": "the tenant rides the embedded schedule document (schedule.tenant_id), not a top-level field",
+	mfa.PoliciesCollection:     "MFA policies keyed by org:<id> and team:<id>, leaving platform",
+	mfa.RevisionsCollection:    "MFA history keyed by sequence, with the scope key in change._id",
+	mfa.PolicyFencesCollection: "MFA scope fences by exact key, leaving global coordination rows",
+	mfa.TimelinesCollection:    "remove only this org's deadlines, holds and notices from each surviving account",
+	"run_data_v1_seq":          "tenant encoded in _id.tenant_id, including retired/orphan births",
+	"oauth_credentials":        "keyed by an owner in its own namespace (secrets.OrgOwnerKey / OrgTierOwnerKey), not by a tenant id",
+	"llm_routing_policies":     "composite _id (\"team:<id>\" / \"org:<id>\"), ADR-121 delivery 2",
+	"price_feeds":              "composite _id (\"platform\" / \"org:<id>\" / \"team:<id>\"), ADR-163 — the platform doc is NOT an org row and stays",
+	"price_feed_state":         "composite _id (\"platform/<feed>\" / \"<scope>:<id>/<feed>\"), purged by the org: and team: scope prefixes, ADR-163 — the platform feeds' states stay",
+	"pool_attachments":         "composite _id (\"platform\" / \"org:<id>\" / \"team:<id>\" / \"bot:<team>/<bot>\"), purged by the scope prefix, ADR-164 — the platform doc is NOT an org row and stays",
+	"run_policies":             "composite _id (\"platform\" / \"org:<id>\" / \"team:<id>\" / \"bot:<team>/<bot>\"), purged by the scope prefix, ADR-183 — the platform doc is NOT an org row and stays",
+	"org_usage":                "composite _id (\"org|<id>|<month>\", \"forkauthor|<id>|…\", \"team|<id>|<team>|<month>\"), purged by the id-prefix alternation",
+	"schedule_launch_intents":  "the tenant rides the embedded schedule document (schedule.tenant_id), not a top-level field",
 }
 
 // purgedByCascade name the identity records the auth-service cascade removes
@@ -495,6 +500,19 @@ func (p *Purger) PurgeOrg(ctx context.Context, orgID string) (int64, error) {
 		bson.M{"_id": bson.M{"$regex": orgUsagePurgePattern(orgID)}})
 	if sweepErr != nil {
 		return deleted, sweepErr
+	}
+	if err := ctx.Err(); err != nil {
+		return deleted, err
+	}
+	// Keep every team id available until the entire policy purge succeeds.
+	// A partial failure (including a timeline update after deleting the
+	// policy rows) can then replay the same exact scope keys next sweep.
+	keys := []string{mfa.ScopeForOrg(orgID).PolicyKey()}
+	for _, team := range teams {
+		keys = append(keys, mfa.ScopeForTeam(orgID, team.ID).PolicyKey())
+	}
+	if err := mfa.NewMongoStore(p.DB).PurgePolicies(ctx, keys); err != nil {
+		return deleted, fmt.Errorf("orgsweep: purge MFA policies for org %s: %w", orgID, err)
 	}
 	if err := ctx.Err(); err != nil {
 		return deleted, err

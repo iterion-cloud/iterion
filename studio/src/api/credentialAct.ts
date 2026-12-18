@@ -121,11 +121,16 @@ function dispatchKind(key: string): "exchange" | "dispatch" | undefined {
       key === "POST /admin/price-feeds/sync") return "dispatch";
 }
 
+function policyWrite(key: string) {
+  return /^PUT \/(?:admin|(?:orgs|teams)\/[^/]+)\/mfa\/policy$/.test(key) ||
+    /^(?:PUT|DELETE) \/admin\/users\/[^/]+\/mfa\/exemption$/.test(key);
+}
+
 // A correlation header alone promises no idempotency. Only routes backed
 // by an act transaction are eligible after loss. In particular no login,
 // enrollment start, provider redirect, plugin lifecycle or D4/D5 dispatch.
 function hasReceipt(key: string, url: string): boolean {
-  return changesRoot(key) ||
+  return changesRoot(key) || policyWrite(key) ||
     /^POST \/auth\/(?:mfa\/verify|password\/(?:change|reset\/confirm)|email\/confirm|invitations\/accept)$/.test(key) ||
     /^POST \/me\/(?:mfa\/recovery|sessions\/revoke-all|tokens(?:\/[^/]+\/(?:regenerate|enable|disable))?)$/.test(key) ||
     /^DELETE \/me\/(?:sso\/links\/[^/]+\/[^/]+|tokens\/[^/]+)$/.test(key) ||
@@ -161,9 +166,12 @@ async function inspect(r: Response): Promise<Envelope | undefined> {
   }
 }
 
-function handleRefusal(r: Response, body?: Envelope, key?: string) {
+function handleRefusal(r: Response, body: Envelope | undefined, key: string, workspace: boolean) {
   const code = body?.error_code;
-  if ((r.status === 403 && code === "restricted_session") || (r.status === 409 && code === "session_changed")) {
+  if (r.status === 503 && code === "mfa_state_unknown" && workspace &&
+      currentHeldIdentity().account && !signOutInProgress()) {
+    reconcileSession(code);
+  } else if ((r.status === 403 && code === "restricted_session") || (r.status === 409 && code === "session_changed")) {
     if (code === "restricted_session" && key === "POST /me/sessions/revoke-all") {
       showNotice({ kind: "warning", title: "Unable to sign out everywhere",
         detail: "Signing out everywhere could remove a linked identity. Sign in with full access or contact an administrator." });
@@ -210,11 +218,11 @@ function classify(key: string, id: string, r: Response, body: Envelope | undefin
   }
   if (!r.ok || !body) return;
   if (body.applied === true && body.durable === false) removalWarning(id);
-  if (!correlated && (changesRoot(key) || operation || key.startsWith("POST /auth/") || key.startsWith("POST /admin/users/") || key.startsWith("POST /me/")) && (body.done === true || body.replayed === true)) {
+  if (!correlated && (changesRoot(key) || policyWrite(key) || operation || key.startsWith("POST /auth/") || key.startsWith("POST /admin/users/") || key.startsWith("POST /me/")) && (body.done === true || body.replayed === true)) {
     report(id, "Unconfirmed receipt", "The server did not confirm the reference of this operation.");
   }
   if (body.done !== true && body.replayed !== true) return;
-  if (changesRoot(key) || key === "POST /me/mfa/recovery" ||
+  if (changesRoot(key) || policyWrite(key) || key === "POST /me/mfa/recovery" ||
       /^POST \/auth\/(?:mfa\/verify|password\/(?:change|reset\/confirm))$/.test(key) ||
       /^POST \/admin\/users\/[^/]+\/(?:reset-password|sessions\/revoke-all)$/.test(key) ||
       /^POST \/me\/tokens(?:\/[^/]+\/(?:regenerate|enable))?$/.test(key)) return;
@@ -235,6 +243,10 @@ async function checkedRead(path: string, signal: AbortSignal, headers?: HeadersI
   const response = await fetch(BASE + path, { credentials: "include", cache: "no-store", signal, headers })
     .catch(() => undefined);
   signal.throwIfAborted();
+  if (response?.status === 503 && (await inspect(response))?.error_code === "mfa_state_unknown" &&
+      !signal.aborted && !signOutInProgress() && currentHeldIdentity().account) {
+    reconcileSession("mfa_state_unknown");
+  }
   if (!response || response.status >= 500 || response.status === 429) throw new CheckUnavailable("Status unavailable.");
   return response;
 }
@@ -286,13 +298,19 @@ export function prepareRequest(url: string, init: RequestInit): PreparedRequest 
   const method = init.method?.toUpperCase() ?? "GET";
   const isPublic = !!path && path.startsWith("/auth/") && path !== "/auth/me" &&
     !path.startsWith("/auth/me/") && path !== "/auth/invitations/accept";
+  // GET /auth/me handles its own errors. Private context switches
+  // and invitation acceptance must close the workspace on a typed 503.
+  const workspace = !isPublic && !(method === "GET" && path === "/auth/me");
   const write = /^(POST|PUT|PATCH|DELETE)$/.test(method);
   const context = attemptSignal(false);
   if (!path || !write) {
     return async () => {
       assertRunReachable(url);
       const res = await fetch(url, init);
-      if (path && !context.aborted && (res.status === 403 || res.status === 409)) handleRefusal(res, await inspect(res));
+      if (path && !context.aborted && (res.status === 403 || res.status === 409 || res.status === 503)) {
+        const body = await inspect(res);
+        if (!context.aborted && !init.signal?.aborted) handleRefusal(res, body, method + " " + path, workspace);
+      }
       return { res, renew: !!path && !isPublic };
     };
   }
@@ -391,7 +409,7 @@ export function prepareRequest(url: string, init: RequestInit): PreparedRequest 
       }
       const stale = retry && accountOnly && res?.status === 401 && code !== "mfa_invalid";
       if (res) {
-        if (!signal.aborted) handleRefusal(res, body, key);
+        if (!signal.aborted) handleRefusal(res, body, key, workspace);
         if (retry && res.ok && !correlated) report(id, "Unconfirmed receipt", "Check the operation with the operator.");
         classify(key, id, res, body, correlated);
       }

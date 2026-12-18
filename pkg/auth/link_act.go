@@ -170,6 +170,10 @@ func (s *Service) linkAct(ctx context.Context, actor Identity, l identity.OIDCLi
 				if live.CredentialVersion != version {
 					return ErrCredentialConflict
 				}
+				prior, err := s.beforeFactsChange(tx, live, a, mfa.AccountScope())
+				if err != nil {
+					return err
+				}
 				p := live.Provenance.Clone()
 				if unlink {
 					if err = s.unlink(tx, id, l.Provider, l.ProviderUserID); err != nil {
@@ -187,6 +191,9 @@ func (s *Service) linkAct(ctx context.Context, actor Identity, l identity.OIDCLi
 				}
 				if !actor.ExpiresAt.IsZero() && !s.now().Before(actor.ExpiresAt) {
 					return ErrTokenExpired
+				}
+				if err = s.afterChange(tx, prior, mfa.UnprovedRemoval); err != nil {
+					return err
 				}
 				if err := s.reportRecovery(tx, live, a); err != nil {
 					return err
@@ -277,6 +284,10 @@ func (s *Service) undoRecordedLink(ctx context.Context, w LinkWrite) error {
 			if err != nil {
 				return err
 			}
+			prior, err := s.beforeFactsChange(tx, u, before, mfa.AccountScope())
+			if err != nil {
+				return err
+			}
 			p := u.Provenance.Clone()
 			if p == nil {
 				return ErrCredentialConflict
@@ -297,6 +308,9 @@ func (s *Service) undoRecordedLink(ctx context.Context, w LinkWrite) error {
 				return err
 			}
 			if _, err = s.store.PatchUser(tx, u.ID, identity.UserPatch{Provenance: p, IfProvenance: &u.Provenance}); err != nil {
+				return err
+			}
+			if err = s.afterChange(tx, prior, mfa.UnprovedRemoval); err != nil {
 				return err
 			}
 			if err := s.reportRecovery(tx, u, before); err != nil {

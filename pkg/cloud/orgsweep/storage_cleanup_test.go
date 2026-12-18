@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/identity"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/event"
@@ -283,6 +284,84 @@ func TestOrgStorageRunPolicies(t *testing.T) {
 		n, err := db.Collection("run_policies").CountDocuments(ctx, bson.M{"_id": id})
 		if err != nil || n != want {
 			t.Fatalf("run policy %s n=%d want%d err=%v", id, n, want, err)
+		}
+	}
+}
+
+func TestOrgStorageMFAPolicyRetryBeforeCascade(t *testing.T) {
+	db, ctx := orgStorageDB(t)
+	st := identity.NewMemoryStore()
+	org := pendingOrg(t, st, "purged", "team.+", "another")
+	removed := []string{"org:purged", "team:team.+", "team:another"}
+	kept := []string{"platform", "org:purged-more", "team:team.+more", "team:purged", "org:another"}
+	insert := func(collection string, doc any) {
+		t.Helper()
+		if _, err := db.Collection(collection).InsertOne(ctx, doc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Fail the account update after the per-scope deletes. The retry has
+	// to get its keys from the identities, even if no policy row remains.
+	err := db.RunCommand(ctx, bson.D{
+		{Key: "create", Value: mfa.TimelinesCollection},
+		{Key: "validator", Value: bson.M{"version": int64(1)}},
+	}).Err()
+	if err != nil {
+		t.Fatal(err)
+	}
+	history := mfa.Timeline{UserID: "member", Version: 1, Exemption: mfa.ExemptionView{Revision: 7}}
+	for i, key := range append(removed, kept...) {
+		insert(mfa.PoliciesCollection, bson.M{"_id": key})
+		insert(mfa.RevisionsCollection, bson.M{"_id": int64(i + 1), "change": bson.M{"_id": key}})
+		insert(mfa.PolicyFencesCollection, bson.M{"_id": key, "touch": 3})
+		history.Levels = append(history.Levels, mfa.Deadline{Key: key})
+		history.Awards = append(history.Awards, mfa.Award{Setter: "platform", At: key})
+		history.Warnings = append(history.Warnings, mfa.Notice{Warning: mfa.Warning{Scope: key}})
+	}
+	insert(mfa.TimelinesCollection, history)
+	insert(mfa.PolicyFencesCollection, bson.M{"_id": "revisions", "n": int64(8)})
+	cascades := 0
+	p := &Purger{DB: db, Store: st, Runs: newFakeRunStore(), Cascade: func(context.Context, string) error {
+		cascades++
+		return nil
+	}}
+	if _, err := p.PurgeOrg(ctx, org.ID); err == nil || !strings.Contains(err.Error(), "MFA policies") || cascades != 0 {
+		t.Fatalf("want failed policy cleanup before cascade, got err=%v cascades=%d", err, cascades)
+	}
+	if teams, err := st.ListTeamsByOrg(ctx, org.ID); err != nil || len(teams) != 2 {
+		t.Fatal("retry lost the team's identity")
+	}
+	assertRows := func(collection, field string, keys []string, want int) {
+		t.Helper()
+		got, err := db.Collection(collection).CountDocuments(ctx, bson.M{field: bson.M{"$in": keys}})
+		if err != nil || got != int64(want) {
+			t.Fatalf("%s %s: got %d, want %d, err=%v", collection, field, got, want, err)
+		}
+	}
+	assertRows(mfa.PoliciesCollection, "_id", removed, 0)
+	if err = db.RunCommand(ctx, bson.D{
+		{Key: "collMod", Value: mfa.TimelinesCollection}, {Key: "validator", Value: bson.M{}},
+	}).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.PurgeOrg(ctx, org.ID); err != nil || cascades != 1 {
+		t.Fatalf("retry failed: err=%v cascades=%d", err, cascades)
+	}
+	for coll, key := range map[string]string{
+		mfa.PoliciesCollection: "_id", mfa.RevisionsCollection: "change._id", mfa.PolicyFencesCollection: "_id",
+	} {
+		assertRows(coll, key, removed, 0)
+		assertRows(coll, key, kept, len(kept))
+	}
+	assertRows(mfa.PolicyFencesCollection, "_id", []string{"revisions"}, 1)
+	current, err := mfa.NewMongoStore(db).ReadTimeline(ctx, history.UserID)
+	if err != nil || current.Exemption.Revision != 7 || len(current.Levels) != len(kept) ||
+		len(current.Awards) != len(kept) || len(current.Warnings) != len(kept) {
+		t.Fatalf("surviving account lost unrelated state or kept deleted scopes, err=%v", err)
+	}
+	for i, key := range kept {
+		if current.Levels[i].Key != key || current.Awards[i].At != key || current.Warnings[i].Scope != key {
+			t.Fatalf("wrong scope at index %d", i)
 		}
 	}
 }

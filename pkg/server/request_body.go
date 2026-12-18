@@ -27,6 +27,7 @@ const (
 // unbounded read. A handler can impose a smaller semantic limit.
 type requestPolicy struct {
 	public, write, streaming bool
+	policyEndpoint           bool
 	limit                    int64
 	target                   string
 	category                 mfa.Category
@@ -39,7 +40,7 @@ func admissionPolicy(method, path string) requestPolicy {
 	// Exceptions are exact registered operations. The account-wide
 	// revocation also guards its link delta inside the transaction.
 	switch method + " " + path {
-	case "GET /api/auth/me":
+	case "GET /api/auth/me", "GET /api/me/mfa/policy":
 		p.operation = mfa.ReadOwnProfile
 		p.landing = mfa.ScopeAccount
 	case "POST /api/me/sessions/revoke-all", "DELETE /api/me/tokens/{token_id}", "POST /api/me/tokens/{token_id}/disable", "POST /api/me/tokens/{token_id}/purge":
@@ -50,6 +51,25 @@ func admissionPolicy(method, path string) requestPolicy {
 		p.operation = mfa.ProveHeldFactor
 	case "POST /api/auth/logout":
 		p.operation = mfa.SignOutCurrent
+	}
+	switch {
+	case teamIDRoutePattern(path):
+		p.landing = mfa.ScopeTeam
+	case path == "/api/orgs/{id}" || strings.HasPrefix(path, "/api/orgs/{id}/"):
+		p.landing = mfa.ScopeOrg
+	case strings.HasPrefix(path, "/api/me/"):
+		p.landing = mfa.ScopeAccount
+	}
+	switch path {
+	case "/api/teams/{id}/mfa/policy", "/api/orgs/{id}/mfa/policy":
+		p.policyEndpoint, p.category = true, mfa.SignInConfig
+	case "/api/admin/mfa/policy", "/api/admin/users/{id}/mfa/exemption":
+		p.policyEndpoint, p.category = true, mfa.Platform
+		if p.write && path == "/api/admin/users/{id}/mfa/exemption" {
+			p.target = "id"
+		}
+	case "/api/me/mfa/policy":
+		p.policyEndpoint = true
 	}
 	// A public caller can consume a flow or authenticate with the
 	// request itself, including on GET (and the HEAD served by it).
@@ -99,12 +119,6 @@ func admissionPolicy(method, path string) requestPolicy {
 	case strings.HasPrefix(path, "/api/me/sso/") || path == "/api/me/password" || path == "/api/me/email" || path == "/api/me/sessions/revoke-all" ||
 		path == "/api/auth/password/change" || path == "/api/auth/password/reset/confirm" || path == "/api/auth/email/confirm":
 		p.landing, p.category = mfa.ScopeAccount, mfa.AccountSecurity
-	}
-	if strings.HasPrefix(path, "/api/teams/{id}") {
-		p.landing = mfa.ScopeTeam
-	}
-	if strings.HasPrefix(path, "/api/orgs/{id}") {
-		p.landing = mfa.ScopeOrg
 	}
 	return p
 }
@@ -232,6 +246,7 @@ func (s *Server) readRequestBody(w http.ResponseWriter, r *http.Request, p reque
 		httpError(w, http.StatusBadRequest, "could not read request body")
 	default:
 		r.Body = io.NopCloser(bytes.NewReader(buf))
+		r.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(buf)), nil }
 		return noop, true
 	}
 	return noop, false

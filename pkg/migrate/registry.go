@@ -42,6 +42,11 @@ func NewRegistry(steps ...Step) (*Registry, error) {
 			return nil, fmt.Errorf("migrate: registry: step id %q registered twice", id)
 		}
 		req := s.Requirements()
+		for _, prior := range req.RequiresApplied {
+			if _, ok := r.byID[prior]; !ok {
+				return nil, fmt.Errorf("migrate: registry: step %q requires %q to be registered earlier", id, prior)
+			}
+		}
 		if req.FleetGuard && len(req.Capabilities) == 0 {
 			return nil, fmt.Errorf("migrate: registry: fleet guard on step %q requires a capability", id)
 		}

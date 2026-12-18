@@ -21,7 +21,8 @@ const (
 )
 
 type MongoStore struct {
-	factors, batches, challenges, enrollments *mongo.Collection
+	policies, revisions, timelines, policyFences *mongo.Collection
+	factors, batches, challenges, enrollments    *mongo.Collection
 }
 
 var _ Store = (*MongoStore)(nil)
@@ -31,6 +32,8 @@ func NewMongoStore(db *mongo.Database) *MongoStore {
 	// coordinator's majority write concern. Flow reservations also require it.
 	opts := options.Collection().SetReadPreference(readpref.Primary()).SetWriteConcern(writeconcern.Majority())
 	return &MongoStore{
+		policies: db.Collection(PoliciesCollection, opts), revisions: db.Collection(RevisionsCollection, opts),
+		timelines: db.Collection(TimelinesCollection, opts), policyFences: db.Collection(PolicyFencesCollection, opts),
 		factors:     db.Collection(FactorsCollection, opts),
 		batches:     db.Collection(RecoveryCollection, opts),
 		challenges:  db.Collection(ChallengesCollection, opts),
@@ -45,6 +48,16 @@ func (m *MongoStore) EnsureSchema(ctx context.Context) error {
 		coll  *mongo.Collection
 		model mongo.IndexModel
 	}{
+		{m.policies, mongo.IndexModel{Keys: bson.D{{Key: "scope.org_id", Value: 1}}}},
+		{m.revisions, mongo.IndexModel{Keys: bson.D{{Key: "change._id", Value: 1}, {Key: "_id", Value: 1}}}},
+		{m.timelines, mongo.IndexModel{Keys: bson.D{{Key: "next_notice", Value: 1}}, Options: options.Index().SetSparse(true)}},
+		// Purge selectors are separate multikey paths. A single compound
+		// index cannot cover several independent arrays in one document.
+		{m.timelines, mongo.IndexModel{Keys: bson.D{{Key: "levels.key", Value: 1}}, Options: options.Index().SetSparse(true)}},
+		{m.timelines, mongo.IndexModel{Keys: bson.D{{Key: "awards.setter", Value: 1}}, Options: options.Index().SetSparse(true)}},
+		{m.timelines, mongo.IndexModel{Keys: bson.D{{Key: "awards.at", Value: 1}}, Options: options.Index().SetSparse(true)}},
+		{m.timelines, mongo.IndexModel{Keys: bson.D{{Key: "warnings.scope", Value: 1}}, Options: options.Index().SetSparse(true)}},
+		{m.policyFences, mongo.IndexModel{Keys: bson.D{{Key: "touch", Value: 1}}}},
 		{m.factors, mongo.IndexModel{Keys: bson.D{{Key: "user_id", Value: 1}}}},
 		{m.batches, mongo.IndexModel{Keys: bson.D{{Key: "batch_id", Value: 1}}, Options: options.Index().SetUnique(true)}},
 	} {

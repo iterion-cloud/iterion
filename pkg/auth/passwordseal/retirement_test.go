@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -105,7 +106,12 @@ func TestW199_W214_BindingSurvivesOnlyAMatchedRewrite(t *testing.T) {
 			}
 			u := retirementUser(t, db, "valid")
 			p := u.Provenance
-			if p == nil || !p.PasswordStamp.Matches("password", u.PasswordHash) || !p.PasswordStamp.At.Equal(at) || len(p.PasswordStamp.Steps) != 2 || !p.Password.Designated || !p.Marked || !p.Password.Anchors.Equal(mfa.Anchors{mfa.Mail}) {
+			// Resealing only rebinds the hash. Preserve every step of the
+			// original writer, including one this binary does not know.
+			wantSteps := append(mfa.WriterSteps(), "another-step")
+			if p == nil || !p.PasswordStamp.Matches("password", u.PasswordHash) ||
+				!p.PasswordStamp.At.Equal(at) || !slices.Equal(p.PasswordStamp.Steps, wantSteps) ||
+				!p.Password.Designated || !p.Marked || !p.Password.Anchors.Equal(mfa.Anchors{mfa.Mail}) {
 				t.Error("valid password lost binding, original writer, anchors or designation")
 			}
 			stale := retirementUser(t, db, "mismatch")
@@ -309,6 +315,16 @@ func TestW302_RetirementKeepsLastRecoveryVerifier(t *testing.T) {
 // Drive the actual password and factor writers, retirement inventory and
 // both sign-in paths across three independent service instances.
 func TestW302_RetirementAfterOwnerReplacement(t *testing.T) {
+	retirementAfterReplacement(t, false)
+}
+
+// The same rotation has to preserve a declared administrator's proof of
+// the last declaration, even across a mailbox reset after retirement.
+func TestW282_RetirementUnderEnforcement(t *testing.T) {
+	retirementAfterReplacement(t, true)
+}
+
+func retirementAfterReplacement(t *testing.T, declared bool) {
 	ctx, db := t.Context(), mongoDB(t)
 	key := func() []byte {
 		k := make([]byte, 32)
@@ -323,6 +339,8 @@ func TestW302_RetirementAfterOwnerReplacement(t *testing.T) {
 		t.Fatal("fixture signer")
 	}
 	claim := time.Now()
+	const email, password = "rotation@example.test", "only-a-synthetic-fixture"
+	resets := auth.NewMongoPasswordResetStore(db)
 	users, sessions, factors := identity.NewMongoStore(db), auth.NewMongoSessionStore(db), mfa.NewMongoStore(db)
 	// Keep only the test authenticator's clock under manual control. Its
 	// first confirmation cannot be reused as the later sign-in proof.
@@ -342,15 +360,31 @@ func TestW302_RetirementAfterOwnerReplacement(t *testing.T) {
 		if err != nil {
 			t.Fatal("fixture records")
 		}
-		s, err := auth.NewService(auth.Config{Records: rec, Store: users, Sessions: sessions, Signer: signer, SignupMode: auth.SignupOpen, RefreshTTL: time.Hour, PasswordHash: cheapHash, PasswordSealer: ring})
+		cfg := auth.Config{Records: rec, Store: users, Sessions: sessions, Signer: signer, SignupMode: auth.SignupOpen, RefreshTTL: time.Hour, PasswordHash: cheapHash, PasswordSealer: ring}
+		if declared {
+			cfg.BootstrapAdminEmail = email
+			cfg.BootstrapAdminPassword = password
+			cfg.Resets = resets
+		}
+		s, err := auth.NewService(cfg)
 		if err != nil || s.ArmPasswordSealing() != nil || s.ArmRecords(ctx, claim, map[string]bool{}) != nil {
 			t.Fatal("fixture service")
 		}
+		if declared {
+			s.SetEnforcementObserver(func() (time.Time, time.Time, bool) { return claim, claim, true })
+		}
 		return s, ring
 	}
-	const email, password = "rotation@example.test", "only-a-synthetic-fixture"
 	before, _ := pod("k1", map[string][]byte{"k1": first})
-	opened, err := before.Register(ctx, email, password, "Fixture", "", "ua", "ip")
+	var opened auth.LoginResult
+	if declared {
+		if _, err = before.ReconcileBootstrap(ctx); err != nil {
+			t.Fatalf("bootstrap: %T", err)
+		}
+		opened, err = before.Login(ctx, email, password, "ua", "ip")
+	} else {
+		opened, err = before.Register(ctx, email, password, "Fixture", "", "ua", "ip")
+	}
 	if err != nil {
 		t.Fatalf("register: %T", err)
 	}
@@ -383,6 +417,9 @@ func TestW302_RetirementAfterOwnerReplacement(t *testing.T) {
 	if err != nil || report.After == nil || report.After.ByKey["k2"] != 1 || report.After.Seeds.ByKey["k2"] != 1 || report.After.BatchesByKey["k1"] != 1 {
 		t.Fatalf("old batch no longer protects the key: %T", err)
 	}
+	if declared && (report.After.CurrentVerifiers.ByKey["k2"] != 1 || report.After.CurrentVerifiers.ByKey["k1"] != 0) {
+		t.Fatal("declaration not resealed")
+	}
 	fresh, err := rotating.RegenerateRecovery(ctx, member, mfa.TransportClassical)
 	if err != nil || len(fresh.Codes) != 10 {
 		t.Fatalf("owner replacement: %T", err)
@@ -392,6 +429,22 @@ func TestW302_RetirementAfterOwnerReplacement(t *testing.T) {
 		t.Fatalf("key remained in use after replacement: %T", err)
 	}
 	after, _ := pod("k2", map[string][]byte{"k2": second})
+	if declared {
+		if err := resets.Create(ctx, auth.PasswordReset{ID: "recovery", UserID: member.UserID, Email: email, TokenHash: auth.HashRefreshToken("fixture"), CreatedAt: claim, ExpiresAt: claim.Add(time.Hour)}); err != nil {
+			t.Fatal("creating reset fixture")
+		}
+		if _, err := after.ConfirmPasswordReset(ctx, "fixture", "replacement-fixture", "ua", "ip"); !errors.Is(err, auth.ErrSecondFactor) {
+			t.Fatalf("expected challenge after mailbox replacement: %T", err)
+		}
+		reconciled, err := after.ReconcileBootstrap(ctx)
+		if err != nil || !reconciled.Installed || reconciled.Rotated {
+			t.Fatalf("declaration drift treated as a rotation: %T", err)
+		}
+		rows, err := factors.Factors(ctx, member.UserID)
+		if err != nil || len(rows) != 1 {
+			t.Fatal("resealed seed lost on drift")
+		}
+	}
 	signIn := func(kind mfa.Kind, code string) {
 		t.Helper()
 		session, err := after.Login(ctx, email, password, "ua", "ip")

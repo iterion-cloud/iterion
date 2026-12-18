@@ -174,6 +174,61 @@ the transport is `unknown`. Forwarded headers cannot assert a hybrid group.
 A one-time display delivered over classical TLS includes `transport_warning`.
 Replace that material over a post-quantum hybrid connection.
 
+### MFA policy and temporary exemptions
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| `GET` | `/api/me/mfa/policy` | session, including restricted | Current user and lineage, enforcement state, deadlines, enrollment guidance and permitted TOTP algorithms |
+| `GET` | `/api/admin/mfa/policy` | super-admin | Read the platform policy |
+| `PUT` | `/api/admin/mfa/policy` | super-admin | Replace the platform policy |
+| `GET` | `/api/orgs/{id}/mfa/policy` | org administrator | Read the organization policy |
+| `PUT` | `/api/orgs/{id}/mfa/policy` | org administrator | Replace the organization policy |
+| `GET` | `/api/teams/{id}/mfa/policy` | team or parent org administrator | Read the team policy |
+| `PUT` | `/api/teams/{id}/mfa/policy` | team or parent org administrator | Replace the team policy |
+| `GET` | `/api/admin/users/{id}/mfa/exemption` | super-admin | Read the account’s exemption, revision and expiry |
+| `PUT` | `/api/admin/users/{id}/mfa/exemption` | fresh platform proof | Grant or renew an exemption for another user with `revision`, a future RFC 3339 `expires_at` and a nonempty `reason` |
+| `DELETE` | `/api/admin/users/{id}/mfa/exemption` | fresh platform proof | Revoke another user’s exemption with `?revision=N` and an empty body. Success returns 204 |
+
+Read the policy before editing it. The response distinguishes the editable
+`policy` at this `scope` from the combined `effective` policy and its `sources`.
+It also reports `revision` and `ancestor_revisions`, whether enforcement is `armed`, and
+applicable warnings and temporary holds. A standalone team inherits from
+the platform directly. The response is marked `Cache-Control: no-store`.
+
+PUT replaces the entire editable level. For example, to require a second
+factor from team members on a new level, send the following body.
+
+```json
+{"revision":0,"policy":{"roles":{"team:member":{"required":true,"minimum":"aal2"}}}}
+```
+
+Omitted fields inherit. An empty object resets the level. An empty list
+accepts no values. An explicit `max_age_seconds` of zero at platform level
+removes that age limit. A child can tighten inherited settings. A relaxation
+requires fresh `sign_in_config` proof, or `platform` proof when using platform
+authority. Only the platform can declare a broken class. An exemption
+preserves the platform super-admin requirement, the obligation to prove
+a held factor and separate proof requirements on protected actions.
+
+A policy edit that immediately restricts its author returns just `scope` and
+`revision`. Read the current policy after restoring access. Each audit entry
+identifies the committed revision even if a subsequent edit supersedes it.
+On the personal policy route, `totp_requires_pq` lists the algorithms that
+require a post-quantum connection. It may be a subset of `allowed_totp`.
+
+Keep the `Idempotency-Key` for retries of the same edit. A successful replay
+returns the current authorized view. To bind reads and edits to the account
+and session that opened the editor, send `X-Iterion-Expected-Actor` and
+`X-Iterion-Expected-Lineage` from the personal policy response. Reload after
+`409 session_changed` or `409 mfa_policy_conflict`. Correct malformed settings
+on `400 mfa_policy_invalid` and infeasible settings on `403 mfa_policy_not_met`.
+After `403 step_up_required`, authenticate again and review the edit before
+submitting. A personal access token whose frozen proof fails the destination’s
+policy receives `403 mfa_pat_refused`. A server that cannot establish the
+enforcement state refuses authenticated service with `503 mfa_state_unknown`.
+
+### Credential changes and request scope
+
 For each credential change and challenge answer, draw 128 random bits before
 sending the first request. Send the 32 hexadecimal digits as `Idempotency-Key`.
 The server assigns an id when none is supplied. Every admitted response

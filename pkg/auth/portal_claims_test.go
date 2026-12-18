@@ -279,6 +279,13 @@ func steppedGrant(t *testing.T) {
 	checkRecord(t, f.sessions.CreateSession(ctx, Session{ID: "login", UserID: u.ID, IssuedAt: f.now, ExpiresAt: f.now.Add(time.Hour), Assurance: &proof, ProofStamp: identity.StampProvenance(f.now, "session", u.ID, "login")}))
 
 	actor := Identity{UserID: u.ID, Credential: CredentialAccessToken, SessionLineage: "login", TeamID: "T", OrgID: "X"}
+	// T declares a parent. Losing that parent cannot turn T into a standalone team.
+	_, missing := s.PATWrite(ctx, actor, "T", "absent-parent", nil, func(Write) error { t.Fatal("mint reached without a declared parent"); return nil })
+	if missing == nil {
+		t.Fatal("unresolved parent accepted")
+	}
+	_, createErr := f.store.CreateOrg(ctx, identity.Org{ID: "X", Slug: "org-x"})
+	checkRecord(t, createErr)
 	var minted mfa.Assurance
 	_, err := s.PATWrite(ctx, actor, "T", "grant-proof", nil, func(w Write) error { minted = w.Assurance(); return nil })
 	checkRecord(t, err)

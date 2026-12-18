@@ -309,6 +309,26 @@ func (s *Server) authError(w http.ResponseWriter, r *http.Request, err error) {
 		writeLocalRemoval(w, r, http.StatusOK)
 		return
 	}
+	switch {
+	case errors.Is(err, auth.ErrMFAUnknown):
+		s.credentialError(w, r, http.StatusServiceUnavailable, "mfa_state_unknown", auth.ErrMFAUnknown.Error())
+		return
+	case errors.Is(err, auth.ErrPolicyInvalid):
+		s.credentialError(w, r, http.StatusBadRequest, "mfa_policy_invalid", auth.ErrPolicyInvalid.Error())
+		return
+	case errors.Is(err, auth.ErrPolicyConflict):
+		s.credentialError(w, r, http.StatusConflict, "mfa_policy_conflict", auth.ErrPolicyConflict.Error())
+		return
+	case errors.Is(err, auth.ErrPolicyNotMet):
+		s.credentialError(w, r, http.StatusForbidden, "mfa_policy_not_met", auth.ErrPolicyNotMet.Error())
+		return
+	case errors.Is(err, auth.ErrPATPolicy):
+		if id, ok := auth.FromContext(r.Context()); ok && id.Credential == auth.CredentialPAT {
+			s.auditPlatform(r, "", "mfa.pat_refused", "pat", id.CredentialID, map[string]any{"owner_id": id.UserID})
+		}
+		s.credentialError(w, r, http.StatusForbidden, "mfa_pat_refused", auth.ErrPATPolicy.Error())
+		return
+	}
 	var prompt *auth.ChallengeError
 	if errors.As(err, &prompt) {
 		s.auditPlatform(r, "", "mfa.challenge_issued", "user", prompt.AccountID, nil)
@@ -322,7 +342,10 @@ func (s *Server) authError(w http.ResponseWriter, r *http.Request, err error) {
 		return
 	}
 	if errors.Is(err, auth.ErrStepUp) {
-		category := s.requestPolicy(r).category
+		category := auth.StepUpCategory(err)
+		if category == "" {
+			category = s.requestPolicy(r).category
+		}
 		guidance := "Sign in again with an interactive session."
 		switch category {
 		case mfa.Platform:
@@ -505,9 +528,14 @@ func (s *Server) authStore() identity.Store {
 
 func mapAuthErrorStatus(err error) int {
 	switch {
-	case errors.Is(err, auth.ErrRestricted), errors.Is(err, auth.ErrStepUp), errors.Is(err, auth.ErrSecondFactor):
+	case errors.Is(err, auth.ErrMFAUnknown):
+		return http.StatusServiceUnavailable
+	case errors.Is(err, auth.ErrPATPolicy), errors.Is(err, auth.ErrPolicyNotMet),
+		errors.Is(err, auth.ErrRestricted), errors.Is(err, auth.ErrStepUp), errors.Is(err, auth.ErrSecondFactor):
 		return http.StatusForbidden
-	case errors.Is(err, auth.ErrCredentialConflict), errors.Is(err, auth.ErrDispatchHeld):
+	case errors.Is(err, auth.ErrPolicyInvalid):
+		return http.StatusBadRequest
+	case errors.Is(err, auth.ErrPolicyConflict), errors.Is(err, auth.ErrCredentialConflict), errors.Is(err, auth.ErrDispatchHeld):
 		return http.StatusConflict
 	case errors.Is(err, auth.ErrCredentialNotDurable):
 		return http.StatusServiceUnavailable

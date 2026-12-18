@@ -56,6 +56,7 @@ func (p *accountPlan) resolvePrimaries(ctx context.Context, store identity.Store
 	if record == nil {
 		record = &identity.AccountProvenance{}
 	}
+	p.writers.password(record)
 	resolvedPassword(u, record, claim, now, eager)
 	a := mfa.Account{Providers: facts.live, Marked: record.Marked, Sticky: record.Sticky, Disabled: u.Status.SignInRefused()}
 	if u.PasswordHash != "" {
@@ -65,7 +66,7 @@ func (p *accountPlan) resolvePrimaries(ctx context.Context, store identity.Store
 	// deriving any session-written link, prevent cursor-order dependence.
 	for _, l := range links {
 		if l.SessionLineage == "" {
-			a.Credentials = append(a.Credentials, historicLink(l, u.CreatedAt, facts.anchor(l.Provider)))
+			a.Credentials = append(a.Credentials, historicLink(p.writers.link(l), u.CreatedAt, facts.anchor(l.Provider)))
 		}
 	}
 	originals := a
@@ -79,9 +80,10 @@ func (p *accountPlan) resolvePrimaries(ctx context.Context, store identity.Store
 		return slices.ContainsFunc(record.Links, func(c identity.LinkEntry) bool { return c.Provider == provider && c.Subject == subject })
 	}
 	for _, row := range links {
-		c := historicLink(row, u.CreatedAt, facts.anchor(row.Provider))
+		eligible := p.writers.link(row)
+		c := historicLink(eligible, u.CreatedAt, facts.anchor(row.Provider))
 		if row.SessionLineage != "" {
-			if !row.Bound() {
+			if !eligible.Bound() {
 				c.AccountCap = mfa.Union(capAtWrite, c.Anchors)
 				c.Anchors = mfa.Union(c.Anchors, base)
 				c.SessionWritten = true
@@ -89,7 +91,7 @@ func (p *accountPlan) resolvePrimaries(ctx context.Context, store identity.Store
 			a.Credentials = append(a.Credentials, c)
 		}
 		next := row
-		if !row.Bound() {
+		if !eligible.Bound() {
 			next.Provenance = row.BindLink(c, now)
 			p.stage(func(tx context.Context) error { return store.AnnotateOIDCLink(tx, row, next.Provenance) })
 		}

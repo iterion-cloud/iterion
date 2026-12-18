@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useLocation, useSearch } from "wouter";
 
 import { listEditorShares, type EditorShare } from "@/api/configEditor";
+import MfaGuidance from "@/components/shared/MfaGuidance";
 import { canEditConfigShares, hasOrgRole, hasRole, useAuth } from "@/auth/AuthContext";
 import { BrandWordmark, Button, Card, InlineBanner, Spinner } from "@/components/ui";
 import { ThemeToggle } from "@/components/ui/ThemeToggle";
@@ -49,6 +50,7 @@ export default function VigiePortal() {
         <ThemeToggle /><Button variant="secondary" size="sm" onClick={() => void signOut()}>Se déconnecter</Button>
       </div>
     </header>
+    <MfaGuidance />
     <main className="mx-auto w-full max-w-4xl flex-1 space-y-8 px-4 py-8 sm:px-6 sm:py-10">
       {switchError && <InlineBanner tone="danger" title="Équipe inaccessible">{switchError}</InlineBanner>}
       {mismatch ? <InlineBanner tone="warning" title="Cette veille appartient à une autre équipe">

@@ -33,7 +33,9 @@ func (s *Server) memberMutation(ctx context.Context, change auth.GrantChange, wr
 	if !ok {
 		return false, auth.ErrNotDerivable
 	}
-	if actor.IsSuperAdmin && !change.Demote && !change.Remove && change.MemberID == "" {
+	// GrantMutation resolves the concrete org or team grant before
+	// falling back to platform power, including in its transaction.
+	if actor.IsSuperAdmin && change.PlatformOnly && !change.Demote && !change.Remove && change.MemberID == "" {
 		public := append([]string{change.OrgID, change.TeamID, change.InvitationID}, change.BindingFields...)
 		return s.platformMutation(ctx, change.Kind, public, write)
 	}

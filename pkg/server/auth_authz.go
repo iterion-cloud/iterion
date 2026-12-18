@@ -46,7 +46,7 @@ func (s *Server) canViewTeamOrFail(ctx context.Context, id auth.Identity, teamID
 	// roles, but excludes the orthogonal config_editor capability (rank 0) — a
 	// config editor is not a team viewer (ADR-078); it reaches only its own
 	// endpoints via canEditConfigShares.
-	if id.TeamID == teamID && id.Role.AtLeast(identity.RoleViewer) {
+	if !s.authSvc.RecordsEnabled() && id.TeamID == teamID && id.Role.AtLeast(identity.RoleViewer) {
 		return true, nil
 	}
 	return s.teamRoleOrFail(ctx, id, teamID, identity.RoleViewer)
@@ -70,10 +70,10 @@ func (s *Server) canEditConfiguration(ctx context.Context, id auth.Identity, tea
 	if id.PinRefusesTeam(teamID) {
 		return false
 	}
-	if id.IsSuperAdmin {
+	if id.IsSuperAdmin && (s.cfg.DisableAuth || !s.authSvc.RecordsEnabled()) {
 		return s.mayExercisePlatform(ctx, id)
 	}
-	if id.TeamID == teamID && id.Role == identity.RoleConfigEditor {
+	if !s.authSvc.RecordsEnabled() && id.TeamID == teamID && id.Role == identity.RoleConfigEditor {
 		return true
 	}
 	if mb, err := s.authStore().GetMembership(ctx, id.UserID, teamID); err == nil && (mb.Role == identity.RoleConfigEditor || (allowCurator && mb.Role == identity.RoleConfigCurator)) {
@@ -133,7 +133,7 @@ func (s *Server) teamRoleOrFail(ctx context.Context, id auth.Identity, teamID st
 	if id.IsSynthetic() || id.PinRefusesTeam(teamID) {
 		return false, nil
 	}
-	if id.IsSuperAdmin {
+	if id.IsSuperAdmin && (s.cfg.DisableAuth || !s.authSvc.RecordsEnabled()) {
 		return s.platformBranch(ctx, id)
 	}
 	var unread error
@@ -144,12 +144,17 @@ func (s *Server) teamRoleOrFail(ctx context.Context, id auth.Identity, teamID st
 	case role.AtLeast(rung):
 		return true, nil
 	}
-	allowed, oerr := s.orgAdminOfTeamOrFail(ctx, id, teamID)
+	grants := id
+	grants.IsSuperAdmin = false
+	allowed, oerr := s.orgAdminOfTeamOrFail(ctx, grants, teamID)
 	if allowed {
 		return true, nil
 	}
 	if unread == nil {
 		unread = oerr
+	}
+	if unread == nil {
+		return s.platformBranch(ctx, id)
 	}
 	return false, unread
 }
@@ -194,17 +199,17 @@ func (s *Server) canViewOrg(ctx context.Context, id auth.Identity, orgID string)
 	if id.PinRefusesOrg(orgID) {
 		return false
 	}
-	if id.IsSuperAdmin {
+	if id.IsSuperAdmin && (s.cfg.DisableAuth || !s.authSvc.RecordsEnabled()) {
 		return s.mayExercisePlatform(ctx, id)
 	}
-	if id.OrgID == orgID && id.OrgRole.Valid() {
+	if !s.authSvc.RecordsEnabled() && id.OrgID == orgID && id.OrgRole.Valid() {
 		return true
 	}
 	om, err := s.authStore().GetOrgMembership(ctx, id.UserID, orgID)
-	if err != nil {
-		return false
+	if err == nil && om.Role.Valid() {
+		return true
 	}
-	return om.Role.Valid()
+	return (err == nil || errors.Is(err, identity.ErrNotFound)) && s.mayExercisePlatform(ctx, id)
 }
 
 // canManageOrg reports whether the principal may mutate an org (members,
@@ -225,17 +230,17 @@ func (s *Server) canManageOrgOrFail(ctx context.Context, id auth.Identity, orgID
 	if id.PinRefusesOrg(orgID) {
 		return false, nil
 	}
-	if id.IsSuperAdmin {
+	if id.IsSuperAdmin && (s.cfg.DisableAuth || !s.authSvc.RecordsEnabled()) {
 		return s.platformBranch(ctx, id)
 	}
 	om, err := s.authStore().GetOrgMembership(ctx, id.UserID, orgID)
-	if err != nil {
-		if errors.Is(err, identity.ErrNotFound) {
-			return false, nil
-		}
+	if err != nil && !errors.Is(err, identity.ErrNotFound) {
 		return false, fmt.Errorf("read the org standing of %s in %s: %w", id.UserID, orgID, err)
 	}
-	return om.Role.AtLeast(identity.OrgRoleAdmin), nil
+	if err == nil && om.Role.AtLeast(identity.OrgRoleAdmin) {
+		return true, nil
+	}
+	return s.platformBranch(ctx, id)
 }
 
 // requireRankToInvite applies the two caps a mint owes on the roles it hands

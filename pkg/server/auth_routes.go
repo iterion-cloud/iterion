@@ -122,6 +122,8 @@ func (s *Server) registerAuthRoutes() {
 	// audit org routes are registered by their own files.
 	s.registerOrgRoutes()
 
+	s.registerMFAPolicyRoutes()
+
 	// Super-admin only.
 	s.mux.Handle("GET /api/admin/mfa/inventory", s.requireSuperAdmin(http.HandlerFunc(s.handleFactorInventory)))
 	s.mux.Handle("GET /api/admin/users", s.requireSuperAdmin(http.HandlerFunc(s.handleAdminListUsers)))

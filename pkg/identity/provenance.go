@@ -20,10 +20,10 @@ type ProvenanceStamp struct {
 	Binding [sha512.Size384]byte `bson:"binding" json:"-"`
 }
 
-const RecordsStep = "mfa-records-armed"
+const RecordsStep = mfa.RecordsStep
 
 func StampProvenance(at time.Time, fields ...string) *ProvenanceStamp {
-	return &ProvenanceStamp{At: at.UTC().Truncate(time.Millisecond), Steps: []string{RecordsStep}, Binding: provenanceDigest(fields)}
+	return &ProvenanceStamp{At: at.UTC().Truncate(time.Millisecond), Steps: mfa.WriterSteps(), Binding: provenanceDigest(fields)}
 }
 
 func provenanceDigest(fields []string) [sha512.Size384]byte {

@@ -11,17 +11,19 @@ export type ActNotice = Message & (
 );
 
 type Listener = () => void;
-const restrictions = new Set<Listener>();
+type RestrictionReason = "mfa_state_unknown";
+type RestrictionListener = (reason?: RestrictionReason) => void;
+const restrictions = new Set<RestrictionListener>();
 const listeners = new Set<Listener>();
 const pending = new Map<ActNotice, (retry: boolean) => void>();
 
-export function subscribeRestriction(listener: Listener): () => void {
+export function subscribeRestriction(listener: RestrictionListener): () => void {
   restrictions.add(listener);
   return () => { restrictions.delete(listener); };
 }
 
-export function reconcileSession(): void {
-  for (const listener of restrictions) listener();
+export function reconcileSession(reason?: RestrictionReason): void {
+  for (const listener of restrictions) listener(reason);
 }
 
 // One epoch per identity/route. Team changes also end outstanding team

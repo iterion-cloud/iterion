@@ -11,8 +11,8 @@ const (
 	ScopeTeam     ScopeKind = "team"
 )
 
-// Scope is the resolved destination. A team is always qualified by its
-// organization. Never infer the platform from a URL or a role claim.
+// Scope is the resolved destination. A resolved standalone team has no
+// organization. A failed lookup grants no scope. Never infer the platform from a URL or a role claim.
 type Scope struct {
 	Kind   ScopeKind `bson:"kind" json:"kind"`
 	OrgID  string    `bson:"org_id,omitempty" json:"org_id,omitempty"`
@@ -33,7 +33,7 @@ func (s Scope) Valid() bool {
 	case ScopeOrg:
 		return s.OrgID != "" && s.TeamID == ""
 	case ScopeTeam:
-		return s.OrgID != "" && s.TeamID != ""
+		return s.TeamID != ""
 	}
 	return false
 }

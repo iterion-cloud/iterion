@@ -5,6 +5,7 @@ import { useLocation } from "wouter";
 import Sidebar from "./Sidebar";
 import ContextualHeaderBar from "./ContextualHeaderBar";
 import MainSpinner from "./MainSpinner";
+import MfaGuidance from "./MfaGuidance";
 import MaintenanceBanner from "./MaintenanceBanner";
 import { useAssistantReservedWidthPx } from "@/components/ChatDock/AssistantProvider";
 import { useUIStore } from "@/store/ui";
@@ -49,6 +50,7 @@ export default function AppShell({ children }: AppShellProps) {
         style={dockedWidth ? { paddingRight: dockedWidth } : undefined}
       >
         <MaintenanceBanner />
+        <MfaGuidance />
         <div className="flex-1 min-h-0">
           <Suspense fallback={<MainSpinner />}>{children}</Suspense>
         </div>
@@ -70,6 +72,7 @@ export default function AppShell({ children }: AppShellProps) {
       <Sidebar />
       <div className="flex-1 min-w-0 flex flex-col">
         <MaintenanceBanner />
+        <MfaGuidance />
         <ContextualHeaderBar />
         <main id="main-content" className="flex-1 min-h-0 overflow-hidden">
           <div key={viewKey} className="h-full min-h-0 animate-fade-in-opacity">

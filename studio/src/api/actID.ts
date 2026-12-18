@@ -52,7 +52,11 @@ export async function inspectSessionResult(id: string, r: Response, route: "refr
     showNotice({ kind: "warning", actID: id, title: "Access removal could not be verified",
       detail: "The response was interrupted. A failover could restore access. Ask the operator to check the removal." });
   }
-  return { restricted: body?.restricted === true, incomplete };
+  return {
+    restricted: body?.restricted === true,
+    mfaUnknown: r.status === 503 && body?.error_code === "mfa_state_unknown",
+    incomplete,
+  };
 }
 
 export const REMOVAL_WARNING = {

@@ -597,10 +597,10 @@ func (c *runConn) watchStanding() {
 		case <-t.C:
 		}
 		ctx, cancel := context.WithTimeout(c.authCtx(), runWSStandingTimeout)
-		user, err := c.server.checkStanding(ctx, c.identity)
+		user, err := c.server.runSocketAdmission(ctx, c.identity, c.xStore != nil)
 		if err != nil {
 			cancel()
-			if mapAuthErrorStatus(err) >= http.StatusInternalServerError {
+			if transientStandingError(err) {
 				if c.server.logger != nil {
 					c.server.logger.Error("server: ws of run %s: the standing of its credential could not be read: %v", c.runID, err)
 				}
@@ -616,7 +616,7 @@ func (c *runConn) watchStanding() {
 			continue
 		}
 		scoped := c.identity
-		scoped.IsSuperAdmin = user.IsSuperAdmin
+		scoped.IsSuperAdmin = scoped.IsSuperAdmin && user.IsSuperAdmin
 		_, run, terr := store.ObserveRun(store.TeamBlind(ctx), c.server.runs.RunStore(), c.runID)
 		if terr != nil {
 			cancel()
@@ -630,9 +630,13 @@ func (c *runConn) watchStanding() {
 			continue
 		}
 		team := run.TenantID
-		resolved, ok, serr := identityInTeamOn(c.server.authStore(), ctx, scoped, team, true)
+		resolved, ok, serr := c.server.socketGrant(ctx, scoped, team, identity.RoleViewer)
 		if serr != nil {
 			cancel()
+			if !transientStandingError(serr) {
+				c.closeWithReason(websocket.ClosePolicyViolation, wsCloseCredentialRefused, serr.Error())
+				return
+			}
 			if c.server.logger != nil {
 				c.server.logger.Error("server: ws of run %s: the caller's standing in %s could not be read: %v", c.runID, team, serr)
 			}
@@ -806,9 +810,9 @@ func (c *runConn) mutationAllowed(env runWSEnvelope) bool {
 	}
 	ctx, cancel := context.WithTimeout(c.authCtx(), runWSStandingTimeout)
 	defer cancel()
-	user, err := c.server.checkStanding(ctx, c.identity)
+	user, err := c.server.runSocketAdmission(ctx, c.identity, c.xStore != nil)
 	if err != nil {
-		if mapAuthErrorStatus(err) >= http.StatusInternalServerError {
+		if transientStandingError(err) {
 			if c.server.logger != nil {
 				c.server.logger.Error("server: ws of run %s: the standing of its credential could not be read: %v", c.runID, err)
 			}
@@ -841,9 +845,14 @@ func (c *runConn) mutationAllowed(env runWSEnvelope) bool {
 		return false
 	}
 	envID := c.identity
-	envID.IsSuperAdmin = user.IsSuperAdmin
-	resolved, ok, serr := identityInTeamOn(c.server.authStore(), ctx, envID, team, true)
+	envID.IsSuperAdmin = envID.IsSuperAdmin && user.IsSuperAdmin
+	resolved, ok, serr := c.server.socketGrant(ctx, envID, team, identity.RoleMember)
 	if serr != nil {
+		if !transientStandingError(serr) {
+			c.sendError(wsCloseCredentialRefused, serr.Error(), env.AckID)
+			c.closeWithReason(websocket.ClosePolicyViolation, wsCloseCredentialRefused, serr.Error())
+			return false
+		}
 		if c.server.logger != nil {
 			c.server.logger.Error("server: ws of run %s: the caller's standing in %s could not be read: %v", c.runID, team, serr)
 		}

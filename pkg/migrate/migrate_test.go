@@ -23,6 +23,10 @@ func TestFSLedgerContract(t *testing.T) {
 	})
 }
 
+func TestFSEnforcementActivation(t *testing.T) {
+	migratetest.ActivationContract(t, migratetest.FSBackend{})
+}
+
 func TestFSRunnerContract(t *testing.T) {
 	migratetest.RunnerContract(t, migratetest.FSBackend{})
 }

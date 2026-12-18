@@ -14,11 +14,12 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/readconcern"
 	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
 
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/migrate"
 )
 
 const (
-	StepID          = "mfa-records-armed"
+	StepID          = mfa.RecordsStep
 	Capability      = "mfa-records-v1"
 	usersCollection = "users"
 )

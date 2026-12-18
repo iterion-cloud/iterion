@@ -17,6 +17,8 @@ type FactorResult struct {
 	Session              *LoginResult
 }
 type factorAdmission struct {
+	prior   policyState
+	policy  mfa.Policy
 	user    identity.User
 	account mfa.Account
 	binding mfa.Binding
@@ -45,7 +47,7 @@ func (s *Service) FactorDisplay(ctx context.Context, id Identity) ([]mfa.Credent
 	if _, _, err := s.StandingFor(ctx, id, ""); err != nil {
 		return nil, "", err
 	}
-	return s.records.factors.FactorDisplay(ctx, id.UserID)
+	return s.factorView().FactorDisplay(ctx, id.UserID)
 }
 
 func (s *Service) factorAuthority(ctx context.Context, id Identity, act mfa.Act) (factorAdmission, error) {
@@ -76,11 +78,14 @@ func (s *Service) factorAuthority(ctx context.Context, id Identity, act mfa.Act)
 		use = mfa.Enroll
 	}
 	r := mfa.Request{AccountID: id.UserID, Root: id.SessionLineage, Generation: id.SessionGeneration, Scope: mfa.AccountScope(), Carried: carried, Account: a, Use: use, Category: mfa.AccountSecurity, Act: act, RecordsArmed: s.records.Armed(), Now: s.now()}
-	d := mfa.Evaluate(r)
+	d, err := s.policyDecision(ctx, u, &r)
+	if err != nil {
+		return f, err
+	}
 	if !d.Verdict.ValidFor(u.ID, r.Root, use, r.Scope) || !d.Verdict.ValidGeneration(r.Generation) || !d.Verdict.Authority().Met {
 		return f, ErrStepUp
 	}
-	return factorAdmission{user: u, account: a, verdict: d.Verdict, binding: mfa.Binding{UserID: u.ID, Root: r.Root, Generation: r.Generation, Primary: carried.Proofs[0], Scope: r.Scope, Use: r.Use, Category: r.Category, Act: r.Act}}, nil
+	return factorAdmission{policy: r.Policy, user: u, account: a, verdict: d.Verdict, binding: mfa.Binding{UserID: u.ID, Root: r.Root, Generation: r.Generation, Primary: carried.Proofs[0], Scope: r.Scope, Use: r.Use, Category: r.Category, Act: r.Act}}, nil
 }
 
 func (s *Service) BeginTOTP(ctx context.Context, actor Identity, transport mfa.Transport) (mfa.Enrollment, error) {
@@ -93,6 +98,9 @@ func (s *Service) BeginTOTP(ctx context.Context, actor Identity, transport mfa.T
 			f, err := s.factorAuthority(tx, actor, "")
 			if err != nil {
 				return err
+			}
+			if !f.policy.TOTPAllowed(mfa.SHA512, transport) && !f.policy.TOTPAllowed(mfa.SHA1, transport) {
+				return ErrPolicyNotMet
 			}
 			out, err = s.records.factors.BeginEnroll(tx, f.binding, transport, f.verdict)
 			if err != nil {
@@ -164,6 +172,11 @@ func (s *Service) changeFactor(ctx context.Context, id Identity, m factorMutatio
 				if live.user.CredentialVersion != version {
 					return ErrCredentialConflict
 				}
+				pre, err := s.beforeFactsChange(tx, live.user, live.account, mfa.AccountScope())
+				if err != nil {
+					return err
+				}
+				live.prior = pre
 				notify = live.user.Email
 				result, err = apply(tx, live)
 				if err != nil {
@@ -212,6 +225,9 @@ func (s *Service) FinishTOTP(ctx context.Context, id Identity, pendingID, ticket
 			return nil, mfa.ErrExpiredChallenge
 		}
 		return func(tx context.Context, live factorAdmission) (FactorResult, error) {
+			if !live.policy.CanEnrol(p.Proof()) || (first && !live.policy.CanEnrol(recoveryProfile(transport))) {
+				return FactorResult{}, ErrPolicyNotMet
+			}
 			if err := p.Commit(tx, live.binding, live.verdict); err != nil {
 				return FactorResult{}, err
 			}
@@ -226,17 +242,25 @@ func (s *Service) FinishTOTP(ctx context.Context, id Identity, pendingID, ticket
 				if err != nil {
 					return FactorResult{}, err
 				}
+				if err = s.afterChange(tx, live.prior, mfa.Evaluation); err != nil {
+					return FactorResult{}, err
+				}
 				next, err := s.replaceSession(tx, id, u, live.verdict.Assurance(), p.Proof(), true, ua, ip)
 				if err != nil {
 					return FactorResult{}, err
 				}
 				result.Session = &next
+			} else if err = s.afterChange(tx, live.prior, mfa.Evaluation); err != nil {
+				return FactorResult{}, err
 			}
 			return result, nil
 		}, nil
 	}})
 }
 
+func recoveryProfile(transport mfa.Transport) mfa.Proof {
+	return mfa.Proof{Method: mfa.KindRecovery, Class: mfa.Symmetric, Algorithm: mfa.HMACSHA384, Transport: transport}
+}
 func (s *Service) RegenerateRecovery(ctx context.Context, id Identity, transport mfa.Transport) (FactorResult, error) {
 	return s.changeFactor(ctx, id, factorMutation{kind: "issue-recovery", act: mfa.IssueRecoveryCodes, prepare: func(pre context.Context, f factorAdmission) (commitFactor, error) {
 		prior, err := s.records.store.Recovery(pre, id.UserID)
@@ -248,10 +272,13 @@ func (s *Service) RegenerateRecovery(ctx context.Context, id Identity, transport
 			return nil, err
 		}
 		return func(tx context.Context, live factorAdmission) (FactorResult, error) {
+			if !live.policy.CanEnrol(recoveryProfile(transport)) {
+				return FactorResult{}, ErrPolicyNotMet
+			}
 			if err := p.Commit(tx, prior.ID, live.binding, live.verdict); err != nil {
 				return FactorResult{}, err
 			}
-			return FactorResult{Codes: p.Codes()}, nil
+			return FactorResult{Codes: p.Codes()}, s.afterChange(tx, live.prior, mfa.ProvedRemoval)
 		}, nil
 	}})
 }
@@ -301,6 +328,9 @@ func (s *Service) RemoveFactor(ctx context.Context, id Identity, factorID, ua, i
 			}
 			u, err := s.store.PatchUser(tx, id.UserID, identity.UserPatch{Provenance: prov, IfProvenance: &live.user.Provenance})
 			if err != nil {
+				return FactorResult{}, err
+			}
+			if err = s.afterChange(tx, live.prior, mfa.ProvedRemoval); err != nil {
 				return FactorResult{}, err
 			}
 			if after.Enrolled() {
@@ -367,7 +397,10 @@ func (s *Service) replaceSession(tx context.Context, id Identity, u identity.Use
 	if err != nil {
 		return LoginResult{}, err
 	}
-	d := mfa.Evaluate(mfa.Request{AccountID: u.ID, Root: root.ID, Generation: generation, Use: mfa.Replace, Scope: lc.scope(), Account: account, Carried: a, Now: s.now(), RecordsArmed: s.records.Armed()})
+	d, err := s.policyDecision(tx, u, &mfa.Request{AccountID: u.ID, Root: root.ID, Generation: generation, Use: mfa.Replace, Scope: lc.scope(), Account: account, Carried: a, Now: s.now(), RecordsArmed: s.records.Armed()})
+	if err != nil {
+		return LoginResult{}, err
+	}
 	lc, err = s.signLogin(lc, root, d.Verdict, mfa.Replace)
 	if err != nil {
 		return LoginResult{}, err

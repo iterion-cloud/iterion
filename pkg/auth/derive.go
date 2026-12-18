@@ -236,7 +236,7 @@ func (s *Service) CheckDerivation(ctx context.Context, presented Identity, mint 
 		}
 		return Derivation{}, fmt.Errorf("auth: %s from a credential of unknown kind %q", mint, presented.Credential)
 	}
-	scope := landing(presented.OrgID, presented.TeamID)
+	scope := resolvedLanding(ctx, presented)
 	if mint == ExercisePlatformAuthority {
 		scope = mfa.PlatformScope()
 	}

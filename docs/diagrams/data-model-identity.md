@@ -323,6 +323,47 @@ erDiagram
         datetime last_enabled
         datetime last_disabled
     }
+    mfa_policies {
+        string _id PK "platform, org level or team level"
+        object scope "resolved ids"
+        int revision "compare and swap at this level"
+        int sequence "global revision number"
+        datetime at
+        datetime hold_until
+        array fields
+        object before
+        object policy
+        string actor
+        string act
+        bool relaxation
+    }
+    mfa_policy_revisions {
+        int _id PK "global sequence"
+        object change "complete revision with the old and new settings"
+    }
+    mfa_policy_timelines {
+        string _id PK "user id"
+        int version
+        int through "processed revision sequence"
+        array levels "grace, deadlines, loss and cure history per setter"
+        array awards "holds by setter, landing and credential version"
+        object exemption
+        string exempted_by
+        string exemption_act
+        array warnings "delivery status and lease"
+        datetime next_notice
+    }
+    mfa_policy_fences {
+        string _id PK "scope or shared coordination key"
+        int touch "write conflict counter"
+        int n "global sequence allocator"
+    }
+    mfa_policies }o..o| orgs : "scope.org_id"
+    mfa_policies }o..o| teams : "scope.team_id"
+    mfa_policy_revisions }o--|| mfa_policies : "change._id"
+    mfa_policy_timelines |o--|| users : "_id"
+    mfa_policy_timelines }o..o{ mfa_policies : "levels.key and awards.setter"
+    mfa_policy_fences |o..o| mfa_policies : "scope key when a local policy exists"
     mfa_factors }o--|| users : "user_id"
     mfa_recovery_batches |o--|| users : "_id"
     mfa_enrollments }o--|| users : "binding.user_id"
@@ -347,6 +388,18 @@ An operation whose binding key has left the ring returns
 `idempotency_key_mismatch`. The provider history survives provider deletion
 so earlier account links remain interpretable.
 
+Policy edits replace one scope at its current revision. The same transaction
+appends the previous and new settings to the global revision sequence.
+Account timelines replay that history to preserve deadlines across absence.
+They also record the eligible credential versions for temporary holds.
+The fence documents serialize competing changes at shared scopes.
+
+An organization purge removes its policies, revision history and scope
+fences, including its teams. It removes only the corresponding deadlines,
+holds and warnings from each account. The account, its exemption and the
+global sequence survive. A failed cleanup leaves the team and organization
+identifiers available for the next sweep.
+
 ## Collections
 
 | collection | package | document struct | tenant field (values) | unique / TTL indexes | twin |
@@ -358,6 +411,10 @@ so earlier account links remain interpretable.
 | `memberships` | `pkg/identity` | `identity.Membership` | `team_id` — a team | `{user_id, team_id}` unique; `{team_id, role}` | none (cloud-only) |
 | `invitations` | `pkg/identity` | `identity.Invitation` | `team_id` — a team; an org invitation names one, defaulting to the org's primary team | `token_hash` unique partial on `$exists`; TTL `expires_at` at 0s; `{team_id, email}` | none (cloud-only) |
 | `oidc_links` | `pkg/identity` | `identity.OIDCLink` | none — platform-global | `{provider, provider_user_id}` unique; `user_id` | none (cloud-only) |
+| `mfa_policies` | `pkg/auth/mfa` | `Revision` | `_id` is `platform`, `org:<id>` or `team:<id>` | `scope.org_id`, no TTL | memory |
+| `mfa_policy_revisions` | `pkg/auth/mfa` | `historyEntry` | `change._id` identifies the setting scope | `{change._id, _id}`, no TTL | memory |
+| `mfa_policy_timelines` | `pkg/auth/mfa` | `Timeline` | one per account via `_id` | sparse indexes on `next_notice`, `levels.key`, `awards.setter`, `awards.at`, `warnings.scope`, no TTL | memory |
+| `mfa_policy_fences` | `pkg/auth/mfa` | write counter or sequence allocator | scope key or shared coordination row | `touch`, no TTL | memory |
 | `mfa_factors` | `pkg/auth/mfa` | `Factor` | account via `user_id` | `user_id`, no TTL | memory |
 | `mfa_recovery_batches` | `pkg/auth/mfa` | `RecoveryBatch` | one per account via `_id` | unique `batch_id`, no TTL | memory |
 | `mfa_enrollments` | `pkg/auth/mfa` | `flow` with a pending factor | `binding.user_id` | `{binding.user_id, binding.generation}` and TTL on `expires_at` | memory |

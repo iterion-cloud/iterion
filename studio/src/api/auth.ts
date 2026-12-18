@@ -129,7 +129,9 @@ async function send<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       // body wasn't JSON; fall back to text
     }
-    const msg = body?.error ?? body?.message ?? res.statusText;
+    const msg = body?.error_code === "mfa_state_unknown"
+      ? "MFA status is unavailable. Try again when the server can check your sign-in requirements."
+      : body?.error ?? body?.message ?? res.statusText;
     const err = new ApiError(msg || `HTTP ${res.status}`, res.status, body);
     throw err;
   }

@@ -16,6 +16,7 @@ import (
 // reference implementation used by tests in pkg/auth and pkg/server
 // — keep its semantics in lock-step with mongo.go.
 type MemoryStore struct {
+	*grantTransitions
 	coord       *credentialtx.Memory
 	users       map[string]User            // id → user
 	emails      map[string]string          // normalized email → user id
@@ -38,7 +39,7 @@ func NewMemoryStore() *MemoryStore {
 }
 
 func NewMemoryStoreWithCoordinator(coord *credentialtx.Memory) *MemoryStore {
-	return &MemoryStore{coord: coord,
+	return &MemoryStore{grantTransitions: &grantTransitions{}, coord: coord,
 		users:       make(map[string]User),
 		emails:      make(map[string]string),
 		held:        make(map[string]string),
@@ -856,6 +857,9 @@ func (m *MemoryStore) ListOrgs(ctx context.Context, page Page) ([]Org, error) {
 }
 
 func (m *MemoryStore) UpsertOrgMembership(ctx context.Context, om OrgMembership) error {
+	return m.around(ctx, m.coord.Run, om.UserID, om.OrgID, "", func(tx context.Context) error { return m.upsertOrgMembershipRow(tx, om) })
+}
+func (m *MemoryStore) upsertOrgMembershipRow(ctx context.Context, om OrgMembership) error {
 	if !om.Role.Valid() {
 		return ErrInvalidRole
 	}
@@ -883,6 +887,9 @@ func (m *MemoryStore) GetOrgMembership(ctx context.Context, userID, orgID string
 }
 
 func (m *MemoryStore) DeleteOrgMembership(ctx context.Context, userID, orgID string) error {
+	return m.around(ctx, m.coord.Run, userID, orgID, "", func(tx context.Context) error { return m.deleteOrgMembershipRow(tx, userID, orgID) })
+}
+func (m *MemoryStore) deleteOrgMembershipRow(ctx context.Context, userID, orgID string) error {
 	m, unlock, err := m.view(ctx)
 	if err != nil {
 		return err
@@ -929,6 +936,9 @@ func (m *MemoryStore) ListOrgMembershipsByOrg(ctx context.Context, orgID string)
 }
 
 func (m *MemoryStore) UpsertMembership(ctx context.Context, mb Membership) error {
+	return m.around(ctx, m.coord.Run, mb.UserID, "", mb.TeamID, func(tx context.Context) error { return m.upsertMembershipRow(tx, mb) })
+}
+func (m *MemoryStore) upsertMembershipRow(ctx context.Context, mb Membership) error {
 	if !mb.Role.Valid() {
 		return ErrInvalidRole
 	}
@@ -956,6 +966,9 @@ func (m *MemoryStore) GetMembership(ctx context.Context, userID, teamID string) 
 }
 
 func (m *MemoryStore) DeleteMembership(ctx context.Context, userID, teamID string) error {
+	return m.around(ctx, m.coord.Run, userID, "", teamID, func(tx context.Context) error { return m.deleteMembershipRow(tx, userID, teamID) })
+}
+func (m *MemoryStore) deleteMembershipRow(ctx context.Context, userID, teamID string) error {
 	m, unlock, err := m.view(ctx)
 	if err != nil {
 		return err
