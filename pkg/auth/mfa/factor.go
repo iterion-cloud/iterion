@@ -92,13 +92,24 @@ func (s *Service) FactorDisplay(ctx context.Context, userID string) ([]Credentia
 	return out, renew, nil
 }
 
+// WithWriterCheck returns a request-local view of a single claim snapshot.
+func (s Service) WithWriterCheck(known func(time.Time, []string) bool) *Service {
+	s.writer = known
+	return &s
+}
+func (s *Service) recognizes(stamp FactorStamp) bool {
+	return s.writer == nil || s.writer(stamp.WrittenAt, stamp.Steps)
+}
+
 // SeedReadable and RecoveryReadable perform the same checks for the key
 // retirement report as for the account read model. No raw material leaves.
-func (s *Service) SeedReadable(f Factor) bool { return f.valid() && s.usable(f) }
+func (s *Service) SeedReadable(f Factor) bool {
+	return s.recognizes(f.Stamp) && f.valid() && s.usable(f)
+}
 func (s *Service) RecoveryReadable(b RecoveryBatch) bool {
 	pepper, err := recoveryPepper(s.ring, b.KeyID)
 	clear(pepper)
-	return len(b.Digests) > 0 && b.valid() && err == nil && b.Algorithm == HMACSHA384 && b.Class == Symmetric
+	return len(b.Digests) > 0 && s.recognizes(b.Stamp) && b.valid() && err == nil && b.Algorithm == HMACSHA384 && b.Class == Symmetric
 }
 
 // EnrollRequest carries only server-derived values. The user proves possession

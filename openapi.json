@@ -881,6 +881,17 @@
         ],
         "type": "object"
       },
+      "CategoryRule": {
+        "properties": {
+          "max_age_seconds": {
+            "type": "integer"
+          },
+          "minimum": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ChatBudgetSurface": {
         "properties": {
           "unlimited_workflow_when": {
@@ -2289,6 +2300,49 @@
         ],
         "type": "object"
       },
+      "ExemptionChange": {
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "expires_at",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "ExemptionView": {
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "expires_at",
+          "active"
+        ],
+        "type": "object"
+      },
       "ExternalProject": {
         "properties": {
           "item_id": {
@@ -2843,6 +2897,74 @@
         },
         "required": [
           "at"
+        ],
+        "type": "object"
+      },
+      "Guidance": {
+        "properties": {
+          "allowed_totp": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "armed": {
+            "type": "boolean"
+          },
+          "lineage": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "require_pq_transport": {
+            "type": "boolean"
+          },
+          "totp_requires_pq": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "user_id": {
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/Warning"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "user_id",
+          "lineage",
+          "armed",
+          "allowed_totp",
+          "require_pq_transport"
+        ],
+        "type": "object"
+      },
+      "Hold": {
+        "properties": {
+          "fields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "until": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope",
+          "until",
+          "fields"
         ],
         "type": "object"
       },
@@ -4258,6 +4380,165 @@
         },
         "type": "object"
       },
+      "PolicyChange": {
+        "properties": {
+          "policy": {
+            "$ref": "#/components/schemas/PolicySpec"
+          },
+          "revision": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision"
+        ],
+        "type": "object"
+      },
+      "PolicySpec": {
+        "properties": {
+          "algorithms": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "broken": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "categories": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/CategoryRule"
+            },
+            "type": "object"
+          },
+          "classes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "floor_seconds": {
+            "type": "integer"
+          },
+          "grace_seconds": {
+            "type": "integer"
+          },
+          "methods": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "passwordless_algorithms": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "passwordless_classes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "primaries": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "remember_seconds": {
+            "type": "integer"
+          },
+          "require_pq_transport": {
+            "type": "boolean"
+          },
+          "roles": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/RoleRule"
+            },
+            "type": "object"
+          },
+          "totp_algorithms": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "primaries",
+          "methods",
+          "classes",
+          "algorithms",
+          "totp_algorithms",
+          "passwordless_classes",
+          "passwordless_algorithms",
+          "broken"
+        ],
+        "type": "object"
+      },
+      "PolicyView": {
+        "properties": {
+          "ancestor_revisions": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "armed": {
+            "type": "boolean"
+          },
+          "effective": {
+            "$ref": "#/components/schemas/PolicySpec"
+          },
+          "holds": {
+            "items": {
+              "$ref": "#/components/schemas/Hold"
+            },
+            "type": "array"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/PolicySpec"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "sources": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "scope",
+          "revision",
+          "policy",
+          "effective",
+          "sources",
+          "armed"
+        ],
+        "type": "object"
+      },
       "PreEngineRefusal": {
         "properties": {
           "code": {
@@ -4655,6 +4936,17 @@
           "session",
           "usd"
         ],
+        "type": "object"
+      },
+      "RoleRule": {
+        "properties": {
+          "minimum": {
+            "type": "string"
+          },
+          "required": {
+            "type": "boolean"
+          }
+        },
         "type": "object"
       },
       "RoutingPolicy": {
@@ -6644,6 +6936,26 @@
           "until",
           "node_id",
           "pause_seq"
+        ],
+        "type": "object"
+      },
+      "Warning": {
+        "properties": {
+          "deadline": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "minimum": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope",
+          "minimum",
+          "deadline"
         ],
         "type": "object"
       },
@@ -12296,6 +12608,124 @@
         ]
       }
     },
+    "/api/admin/mfa/policy": {
+      "get": {
+        "description": "Read this level, effective policy, sources and time-limited holds.",
+        "operationId": "getAdminMfaPolicy",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PolicyView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "mfa_policy_invalid"
+          },
+          "401": {
+            "description": "Authentication required. The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone."
+          },
+          "403": {
+            "description": "Insufficient permissions, restricted_session, step_up_required or mfa_policy_not_met. The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route."
+          },
+          "409": {
+            "description": "session_changed, mfa_policy_conflict or credential_change_busy"
+          },
+          "422": {
+            "description": "idempotency_key_mismatch"
+          },
+          "503": {
+            "description": "mfa_state_unknown or credential_not_durable"
+          }
+        },
+        "summary": "GET /api/admin/mfa/policy",
+        "tags": [
+          "admin"
+        ]
+      },
+      "put": {
+        "description": "Replace this level at its current revision. Supply an empty policy object to inherit.",
+        "operationId": "putAdminMfaPolicy",
+        "parameters": [
+          {
+            "description": "Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Fa-f0-9]{32}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Refuse a write if its authenticated session changed after the caller prepared it (409 session_changed).",
+            "in": "header",
+            "name": "X-Iterion-Expected-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Refuse a write if its authenticated session changed after the caller prepared it (409 session_changed).",
+            "in": "header",
+            "name": "X-Iterion-Expected-Lineage",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PolicyChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PolicyView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "mfa_policy_invalid"
+          },
+          "401": {
+            "description": "Authentication required. The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone."
+          },
+          "403": {
+            "description": "Insufficient permissions, restricted_session, step_up_required or mfa_policy_not_met. The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route."
+          },
+          "409": {
+            "description": "session_changed, mfa_policy_conflict or credential_change_busy"
+          },
+          "422": {
+            "description": "idempotency_key_mismatch"
+          },
+          "503": {
+            "description": "credential_not_durable or password_hashing_busy. Retry with the same id and body."
+          }
+        },
+        "summary": "PUT /api/admin/mfa/policy",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/api/admin/orgs": {
       "get": {
         "operationId": "getAdminOrgs",
@@ -13610,6 +14040,204 @@
           }
         },
         "summary": "POST /api/admin/users/{id}/erase",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/admin/users/{id}/mfa/exemption": {
+      "delete": {
+        "description": "Revoke a different user's exemption.",
+        "operationId": "deleteAdminUsersByIdMfaExemption",
+        "parameters": [
+          {
+            "description": "Required current revision of the exemption.",
+            "in": "query",
+            "name": "revision",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Fa-f0-9]{32}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Refuse a write if its authenticated session changed after the caller prepared it (409 session_changed).",
+            "in": "header",
+            "name": "X-Iterion-Expected-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Refuse a write if its authenticated session changed after the caller prepared it (409 session_changed).",
+            "in": "header",
+            "name": "X-Iterion-Expected-Lineage",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "description": "mfa_policy_invalid"
+          },
+          "401": {
+            "description": "Authentication required. The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone."
+          },
+          "403": {
+            "description": "Insufficient permissions, restricted_session, step_up_required or mfa_policy_not_met. The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route."
+          },
+          "409": {
+            "description": "session_changed, mfa_policy_conflict or credential_change_busy"
+          },
+          "422": {
+            "description": "idempotency_key_mismatch"
+          },
+          "503": {
+            "description": "credential_not_durable or password_hashing_busy. Retry with the same id and body."
+          }
+        },
+        "summary": "DELETE /api/admin/users/{id}/mfa/exemption",
+        "tags": [
+          "admin"
+        ]
+      },
+      "get": {
+        "description": "Read a user's MFA exemption.",
+        "operationId": "getAdminUsersByIdMfaExemption",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExemptionView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "mfa_policy_invalid"
+          },
+          "401": {
+            "description": "Authentication required. The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone."
+          },
+          "403": {
+            "description": "Insufficient permissions, restricted_session, step_up_required or mfa_policy_not_met. The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route."
+          },
+          "409": {
+            "description": "session_changed, mfa_policy_conflict or credential_change_busy"
+          },
+          "422": {
+            "description": "idempotency_key_mismatch"
+          },
+          "503": {
+            "description": "mfa_state_unknown or credential_not_durable"
+          }
+        },
+        "summary": "GET /api/admin/users/{id}/mfa/exemption",
+        "tags": [
+          "admin"
+        ]
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "put": {
+        "description": "Grant a different user a time-limited exemption with a reason.",
+        "operationId": "putAdminUsersByIdMfaExemption",
+        "parameters": [
+          {
+            "description": "Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Fa-f0-9]{32}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Refuse a write if its authenticated session changed after the caller prepared it (409 session_changed).",
+            "in": "header",
+            "name": "X-Iterion-Expected-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Refuse a write if its authenticated session changed after the caller prepared it (409 session_changed).",
+            "in": "header",
+            "name": "X-Iterion-Expected-Lineage",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExemptionChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExemptionView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "mfa_policy_invalid"
+          },
+          "401": {
+            "description": "Authentication required. The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone."
+          },
+          "403": {
+            "description": "Insufficient permissions, restricted_session, step_up_required or mfa_policy_not_met. The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route."
+          },
+          "409": {
+            "description": "session_changed, mfa_policy_conflict or credential_change_busy"
+          },
+          "422": {
+            "description": "idempotency_key_mismatch"
+          },
+          "503": {
+            "description": "credential_not_durable or password_hashing_busy. Retry with the same id and body."
+          }
+        },
+        "summary": "PUT /api/admin/users/{id}/mfa/exemption",
         "tags": [
           "admin"
         ]
@@ -15042,6 +15670,46 @@
           }
         }
       ]
+    },
+    "/api/me/mfa/policy": {
+      "get": {
+        "description": "Read personal MFA requirements, registration options and deadlines, including on a restricted session.",
+        "operationId": "getMeMfaPolicy",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Guidance"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "mfa_policy_invalid"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Insufficient permissions, restricted_session, step_up_required or mfa_policy_not_met"
+          },
+          "409": {
+            "description": "session_changed, mfa_policy_conflict or credential_change_busy"
+          },
+          "422": {
+            "description": "idempotency_key_mismatch"
+          },
+          "503": {
+            "description": "mfa_state_unknown or credential_not_durable"
+          }
+        },
+        "summary": "GET /api/me/mfa/policy",
+        "tags": [
+          "me"
+        ]
+      }
     },
     "/api/me/mfa/recovery": {
       "post": {
@@ -16758,6 +17426,134 @@
           }
         },
         "summary": "PUT /api/orgs/{id}/members/{user_id}",
+        "tags": [
+          "orgs"
+        ]
+      }
+    },
+    "/api/orgs/{id}/mfa/policy": {
+      "get": {
+        "description": "Read this level, effective policy, sources and time-limited holds.",
+        "operationId": "getOrgsByIdMfaPolicy",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PolicyView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "mfa_policy_invalid"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Insufficient permissions, restricted_session, step_up_required or mfa_policy_not_met"
+          },
+          "409": {
+            "description": "session_changed, mfa_policy_conflict or credential_change_busy"
+          },
+          "422": {
+            "description": "idempotency_key_mismatch"
+          },
+          "503": {
+            "description": "mfa_state_unknown or credential_not_durable"
+          }
+        },
+        "summary": "GET /api/orgs/{id}/mfa/policy",
+        "tags": [
+          "orgs"
+        ]
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "put": {
+        "description": "Replace this level at its current revision. Supply an empty policy object to inherit.",
+        "operationId": "putOrgsByIdMfaPolicy",
+        "parameters": [
+          {
+            "description": "Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Fa-f0-9]{32}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Refuse a write if its authenticated session changed after the caller prepared it (409 session_changed).",
+            "in": "header",
+            "name": "X-Iterion-Expected-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Refuse a write if its authenticated session changed after the caller prepared it (409 session_changed).",
+            "in": "header",
+            "name": "X-Iterion-Expected-Lineage",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PolicyChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PolicyView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "mfa_policy_invalid"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Insufficient permissions, restricted_session, step_up_required or mfa_policy_not_met"
+          },
+          "409": {
+            "description": "session_changed, mfa_policy_conflict or credential_change_busy"
+          },
+          "422": {
+            "description": "idempotency_key_mismatch"
+          },
+          "503": {
+            "description": "credential_not_durable or password_hashing_busy. Retry with the same id and body."
+          }
+        },
+        "summary": "PUT /api/orgs/{id}/mfa/policy",
         "tags": [
           "orgs"
         ]
@@ -22969,6 +23765,134 @@
           }
         },
         "summary": "PUT /api/teams/{id}/members/{user_id}",
+        "tags": [
+          "teams"
+        ]
+      }
+    },
+    "/api/teams/{id}/mfa/policy": {
+      "get": {
+        "description": "Read this level, effective policy, sources and time-limited holds.",
+        "operationId": "getTeamsByIdMfaPolicy",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PolicyView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "mfa_policy_invalid"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Insufficient permissions, restricted_session, step_up_required or mfa_policy_not_met"
+          },
+          "409": {
+            "description": "session_changed, mfa_policy_conflict or credential_change_busy"
+          },
+          "422": {
+            "description": "idempotency_key_mismatch"
+          },
+          "503": {
+            "description": "mfa_state_unknown or credential_not_durable"
+          }
+        },
+        "summary": "GET /api/teams/{id}/mfa/policy",
+        "tags": [
+          "teams"
+        ]
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "put": {
+        "description": "Replace this level at its current revision. Supply an empty policy object to inherit.",
+        "operationId": "putTeamsByIdMfaPolicy",
+        "parameters": [
+          {
+            "description": "Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Fa-f0-9]{32}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Refuse a write if its authenticated session changed after the caller prepared it (409 session_changed).",
+            "in": "header",
+            "name": "X-Iterion-Expected-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Refuse a write if its authenticated session changed after the caller prepared it (409 session_changed).",
+            "in": "header",
+            "name": "X-Iterion-Expected-Lineage",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PolicyChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PolicyView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "mfa_policy_invalid"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Insufficient permissions, restricted_session, step_up_required or mfa_policy_not_met"
+          },
+          "409": {
+            "description": "session_changed, mfa_policy_conflict or credential_change_busy"
+          },
+          "422": {
+            "description": "idempotency_key_mismatch"
+          },
+          "503": {
+            "description": "credential_not_durable or password_hashing_busy. Retry with the same id and body."
+          }
+        },
+        "summary": "PUT /api/teams/{id}/mfa/policy",
         "tags": [
           "teams"
         ]

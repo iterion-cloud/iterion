@@ -27,6 +27,7 @@ import {
 } from "@/api/orgGovernance";
 import { type TeamUsage, fmtUSD, getOrgUsage } from "@/api/usage";
 import RoutingPolicySection from "./RoutingPolicySection";
+import MfaPolicySection from "@/components/shared/MfaPolicySection";
 import RunPolicySection from "@/components/shared/RunPolicySection";
 
 // GovernanceTab groups the org-admin-run controls: the ex-ante
@@ -147,6 +148,7 @@ export default function GovernanceTab({
       />
 
       <RunPolicySection level={{ scope: "org", orgID }} canManage={canManage} />
+      {canManage && <MfaPolicySection level={{ scope: "org", orgID }} />}
 
       <section className="bg-surface-1 border border-border-subtle rounded-[var(--radius-lg)] shadow-[var(--shadow-sm)] p-4 space-y-2">
         <h3 className="font-medium">Provisioning approval</h3>

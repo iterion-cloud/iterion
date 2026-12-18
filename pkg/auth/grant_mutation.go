@@ -51,7 +51,24 @@ func (s *Service) grantAuthority(ctx context.Context, actor Identity, change Gra
 	}
 	scope := landing(org, team)
 	if !change.Accept && actor.IsSuperAdmin {
-		scope = mfa.PlatformScope()
+		granted := false
+		if !change.PlatformOnly && org != "" {
+			g, err := s.store.GetOrgMembership(ctx, actor.UserID, org)
+			if err != nil && !errors.Is(err, identity.ErrNotFound) {
+				return nil, err
+			}
+			granted = err == nil && g.Role.AtLeast(identity.OrgRoleAdmin)
+		}
+		if !change.PlatformOnly && !change.OrgOnly && team != "" && !granted {
+			g, err := s.store.GetMembership(ctx, actor.UserID, team)
+			if err != nil && !errors.Is(err, identity.ErrNotFound) {
+				return nil, err
+			}
+			granted = err == nil && g.Role.AtLeast(identity.RoleAdmin)
+		}
+		if !granted {
+			scope = mfa.PlatformScope()
+		}
 	}
 	u, v, err := s.presentation(ctx, actor, scope, mfa.Check)
 	if err != nil {
@@ -67,8 +84,8 @@ func (s *Service) grantAuthority(ctx context.Context, actor Identity, change Gra
 		}
 		return ctx, nil
 	}
-	if actor.IsSuperAdmin {
-		if !u.IsSuperAdmin {
+	if scope == mfa.PlatformScope() {
+		if !actor.IsSuperAdmin || !u.IsSuperAdmin {
 			return nil, ErrNotDerivable
 		}
 		return ctx, nil

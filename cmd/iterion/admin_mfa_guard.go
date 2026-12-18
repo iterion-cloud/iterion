@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/auth/passwordseal"
 	"github.com/iterion-cloud/iterion/pkg/identity"
 	"github.com/iterion-cloud/iterion/pkg/migrate"
@@ -18,9 +20,10 @@ type resetLedger interface {
 }
 
 type resetPolicy struct {
-	seal    bool
-	records migrate.Entry
-	assumed bool
+	seal              bool
+	records           migrate.Entry
+	claim, activation time.Time
+	assumed           bool
 }
 
 var errUnreadableResetLedger = errors.New("cannot establish the migration ledger; check connectivity or use --assume-applied only during a ledger outage")
@@ -29,7 +32,7 @@ var errUnreadableResetLedger = errors.New("cannot establish the migration ledger
 // this binary must understand every capability any live process can write.
 func checkResetPolicy(ctx context.Context, ledger resetLedger, fleet migrate.FleetReader, assume bool, named []string) (resetPolicy, error) {
 	if fleet == nil {
-		return resetPolicy{}, errors.New("offline reset requires the fleet registry")
+		return resetPolicy{}, errors.New("offline MFA recovery requires the fleet registry")
 	}
 	members, err := fleet.FleetMembers(ctx)
 	if err != nil {
@@ -42,7 +45,7 @@ func checkResetPolicy(ctx context.Context, ledger resetLedger, fleet migrate.Fle
 			return resetPolicy{}, errors.New("the override requires a live server")
 		}
 		for _, m := range members {
-			if m.Role != queue.FleetRoleServer && m.Role != queue.FleetRoleRunner || len(have.Missing(m.Capabilities)) != 0 {
+			if m.Role != queue.FleetRoleServer && m.Role != queue.FleetRoleRunner || m.Capabilities == nil || len(have.Missing(m.Capabilities)) != 0 {
 				return resetPolicy{}, errors.New("the override requires a binary that understands the entire fleet")
 			}
 		}
@@ -75,7 +78,7 @@ func checkResetPolicy(ctx context.Context, ledger resetLedger, fleet migrate.Fle
 		applied[e.StepID] = true
 	}
 	var policy resetPolicy
-	for _, id := range []string{passwordseal.StepID, identity.RecordsStep} {
+	for _, id := range []string{passwordseal.StepID, identity.RecordsStep, mfa.EnforcementStep} {
 		observation, err := readMigration(ctx, ledger, id, func(string, ...any) {})
 		if err != nil {
 			return resetPolicy{}, errUnreadableResetLedger
@@ -86,11 +89,29 @@ func checkResetPolicy(ctx context.Context, ledger resetLedger, fleet migrate.Fle
 			}
 			continue
 		}
-		if observation.entry.Apply == nil || len(have.Missing(observation.entry.Apply.Capabilities)) != 0 {
+		if observation.entry.StepID != id || observation.entry.Apply == nil || len(have.Missing(observation.entry.Apply.Capabilities)) != 0 {
 			return resetPolicy{}, errors.New("unrecognized applied capability")
 		}
 		if id == passwordseal.StepID {
 			policy.seal = true
+			continue
+		}
+		if id == mfa.EnforcementStep {
+			e := observation.entry
+			if policy.records.Apply == nil || e.FirstApplyAt().IsZero() || e.Activation == nil {
+				return resetPolicy{}, errors.New("incomplete MFA enforcement claim")
+			}
+			policy.claim, policy.activation = e.FirstApplyAt(), e.Activation.At
+			if policy.activation.IsZero() {
+				stamp, ok := ledger.(migrate.ActivationObserver)
+				if !ok || !observation.committed {
+					return resetPolicy{}, errUnreadableResetLedger
+				}
+				policy.activation, err = stamp.ObserveActivation(ctx, e)
+				if err != nil || policy.activation.IsZero() {
+					return resetPolicy{}, errUnreadableResetLedger
+				}
+			}
 			continue
 		}
 		policy.records = observation.entry
@@ -99,4 +120,18 @@ func checkResetPolicy(ctx context.Context, ledger resetLedger, fleet migrate.Fle
 		}
 	}
 	return policy, nil
+}
+
+// Recheck the ledger and fleet after opening the recovery service. A new
+// claim can change the required snapshot, key agreement or policy dates.
+func (p resetPolicy) recheck(ctx context.Context, ledger resetLedger, fleet migrate.FleetReader, names []string) error {
+	latest, err := checkResetPolicy(ctx, ledger, fleet, p.assumed, names)
+	if err != nil {
+		return err
+	}
+	if p.seal != latest.seal || p.records.ClaimSnapshot != latest.records.ClaimSnapshot ||
+		!p.records.FirstApplyAt().Equal(latest.records.FirstApplyAt()) || !p.claim.Equal(latest.claim) || !p.activation.Equal(latest.activation) {
+		return errors.New("migration state changed while preparing offline recovery, retry the operation")
+	}
+	return nil
 }

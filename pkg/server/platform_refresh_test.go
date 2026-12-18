@@ -27,7 +27,9 @@ func platformReplicasWithDeclaration(t *testing.T, declaredEmail string, pats au
 }
 
 type platformTestConfig struct {
+	authOnly  bool
 	providers orgsso.Store
+	evidence  auth.ProvenanceEvidence
 	ring      *interleavedActRing
 	now       func() time.Time
 	sessions  *exchangeSessionStore
@@ -52,13 +54,21 @@ func platformTestPods(t *testing.T, declaredEmail string, pats auth.ProofStore, 
 	factors, acts := mfa.NewMemoryStore(), auth.NewMemoryCredentialActs(nil, bindings, 0, 0)
 	signer := mustSigner(t)
 	pod := func(bootstrapEmail string) *Server {
-		rec, err := auth.NewRecords(factors, ring, acts, auth.Backfill{Sessions: sessions, PATs: pats}, mfa.Options{Now: options.now})
+		rec, err := auth.NewRecords(factors, ring, acts, auth.Backfill{Sessions: sessions, PATs: pats, Evidence: options.evidence}, mfa.Options{Now: options.now})
 		if err != nil {
 			t.Fatal(err)
 		}
 		svc, err := auth.NewService(auth.Config{OrgSSO: options.providers, BootstrapAdminEmail: bootstrapEmail, Store: users, Sessions: sessions, Signer: signer, SignupMode: auth.SignupOpen, Records: rec, RefreshTTL: time.Hour})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if options.authOnly {
+			// A synchronized clock cannot advance while an unrelated
+			// filesystem watcher has a pending kernel read.
+			s := &Server{mux: newRecordingMux(), authSvc: svc, signer: signer, oauthStore: oauth, sealer: ring, logger: iterlog.New(iterlog.LevelError, nil)}
+			s.registerAuthRoutes()
+			s.mux.HandleFunc("GET /api/runs", s.handleListRuns)
+			return s
 		}
 		return New(Config{AuthService: svc, AuthSigner: signer, OAuthForfait: oauth, Sealer: ring, WorkDir: t.TempDir(), SkipProjectRegistration: true}, iterlog.New(iterlog.LevelError, nil))
 	}

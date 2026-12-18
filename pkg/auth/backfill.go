@@ -22,6 +22,7 @@ const patCollection = "personal_access_tokens"
 // first read. A Mongo database supplies the external records by default.
 // For memory stores all participants use the same transaction coordinator.
 type Backfill struct {
+	writers      writerEpoch
 	eager        bool
 	DB           *mongo.Database
 	Sessions     ProofStore
@@ -127,6 +128,9 @@ func (b Backfill) apply(ctx context.Context, store identity.Store, id string, cl
 		}
 		u, a = plan.user, plan.account
 		changed = len(plan.writes) > 0
+		if changed {
+			markPolicyWrite(tx)
+		}
 		for _, write := range plan.writes {
 			if err = write(tx); err != nil {
 				if errors.Is(err, identity.ErrProvenanceChanged) || errors.Is(err, identity.ErrUserPasswordChanged) {
@@ -168,6 +172,7 @@ func (b Backfill) apply(ctx context.Context, store identity.Store, id string, cl
 }
 
 type accountPlan struct {
+	writers writerEpoch
 	user    identity.User
 	account mfa.Account
 	writes  []func(context.Context) error
@@ -183,7 +188,7 @@ func (b Backfill) plan(ctx context.Context, store identity.Store, id string, cla
 	if err != nil {
 		return nil, err
 	}
-	p := &accountPlan{user: user}
+	p := &accountPlan{user: user, writers: b.writers}
 	if user.Status == identity.UserStatusErased {
 		return p, nil
 	}
@@ -201,6 +206,9 @@ func (b Backfill) plan(ctx context.Context, store identity.Store, id string, cla
 		return nil, err
 	}
 	p.user.IsSuperAdmin = record.EffectivePlatformRole(user.IsSuperAdmin, !claim.IsZero(), hadRole)
+	if record.PlatformRole != nil && !b.writers.trusted(record.PlatformRole) {
+		p.user.IsSuperAdmin = false
+	}
 	if record.PlatformRole == nil && !claim.IsZero() {
 		record.SetPlatformRole(p.user.IsSuperAdmin, now)
 	}
@@ -229,7 +237,7 @@ func (b Backfill) plan(ctx context.Context, store identity.Store, id string, cla
 		if err != nil {
 			return nil, err
 		}
-		for _, change := range planProofs(source.store, source.kind, rows, standIn, claim, now) {
+		for _, change := range b.writers.planProofs(source.store, source.kind, rows, standIn, claim, now) {
 			p.stage(func(tx context.Context) error {
 				return change.store.AnnotateProof(tx, change.row, change.assurance, change.stamp)
 			})

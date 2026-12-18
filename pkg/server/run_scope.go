@@ -217,7 +217,38 @@ func (s *Server) runTenant(ctx context.Context, runID string) (string, error) {
 //
 // A membership-store FAILURE is an error, never a silent degrade to viewer.
 func (s *Server) identityInTeam(ctx context.Context, id auth.Identity, teamID string, allowOrgShared bool) (auth.Identity, bool, error) {
+	return s.teamGrantFor(ctx, id, teamID, allowOrgShared, identity.RoleViewer)
+}
+
+// teamGrantFor uses an ordinary grant whenever it suffices. Only a grant
+// supplied by the platform role needs the additional platform decision.
+func (s *Server) teamGrantFor(ctx context.Context, id auth.Identity, teamID string, allowOrgShared bool, minimum identity.Role) (auth.Identity, bool, error) {
+	if !id.IsSuperAdmin || !s.authSvc.RecordsEnabled() || s.cfg.DisableAuth || id.PinRefusesTeam(teamID) || id.IsSynthetic() {
+		return identityInTeamOn(s.authStore(), ctx, id, teamID, allowOrgShared)
+	}
+	grants := id
+	grants.IsSuperAdmin = false
+	resolved, ok, err := identityInTeamOn(s.authStore(), ctx, grants, teamID, allowOrgShared)
+	if err != nil {
+		return auth.Identity{}, false, err
+	}
+	if ok && resolved.Role.AtLeast(minimum) {
+		resolved.IsSuperAdmin = id.IsSuperAdmin
+		return resolved, true, nil
+	}
+	allowed, err := s.platformBranch(ctx, id)
+	if !allowed {
+		return auth.Identity{}, false, err
+	}
 	return identityInTeamOn(s.authStore(), ctx, id, teamID, allowOrgShared)
+}
+
+func (s *Server) resourceGrant(r *http.Request, id auth.Identity, teamID string, shared bool, fixed int) (auth.Identity, bool, error) {
+	minimum := identity.RoleMember
+	if s.runScopeLadder(r, fixed, identity.RoleViewer) {
+		minimum = identity.RoleViewer
+	}
+	return s.teamGrantFor(r.Context(), id, teamID, shared, minimum)
 }
 
 // identityInTeamOn is identityInTeam against an explicit identity store —
@@ -422,8 +453,12 @@ func (s *Server) scopeRunByID(w http.ResponseWriter, r *http.Request, id auth.Id
 		s.httpErrorFor(w, r, http.StatusInternalServerError, "resolve run tenant: %v", err)
 		return nil, false
 	}
-	resolved, ok, err := s.identityInTeam(r.Context(), id, team, true)
+	resolved, ok, err := s.resourceGrant(r, id, team, true, fixedSegments)
 	if err != nil {
+		if mapAuthErrorStatus(err) < http.StatusInternalServerError || errors.Is(err, auth.ErrMFAUnknown) {
+			s.authError(w, r.WithContext(auth.WithIdentity(r.Context(), id)), err)
+			return nil, false
+		}
 		s.httpErrorFor(w, r, http.StatusInternalServerError, "resolve standing in team %s: %v", team, err)
 		return nil, false
 	}
@@ -481,8 +516,12 @@ func (s *Server) scopeIssueByID(w http.ResponseWriter, r *http.Request, id auth.
 		s.httpErrorFor(w, r, http.StatusInternalServerError, "resolve issue tenant: %v", err)
 		return nil, false
 	}
-	resolved, ok, err := s.identityInTeam(r.Context(), id, team, false)
+	resolved, ok, err := s.resourceGrant(r, id, team, false, fixedSegments)
 	if err != nil {
+		if mapAuthErrorStatus(err) < http.StatusInternalServerError || errors.Is(err, auth.ErrMFAUnknown) {
+			s.authError(w, r.WithContext(auth.WithIdentity(r.Context(), id)), err)
+			return nil, false
+		}
 		s.httpErrorFor(w, r, http.StatusInternalServerError, "resolve standing in team %s: %v", team, err)
 		return nil, false
 	}
@@ -561,9 +600,9 @@ type socketTick struct {
 // that did not complete is no verdict (socketUnreadable): the server's own
 // failure is no refusal, and mapAuthErrorStatus told the two apart above.
 func (s *Server) runSocketStanding(ctx context.Context, runID string, opener auth.Identity) socketTick {
-	user, err := s.checkStanding(ctx, opener)
+	user, err := s.runSocketAdmission(ctx, opener, false)
 	if err != nil {
-		if mapAuthErrorStatus(err) >= http.StatusInternalServerError {
+		if transientStandingError(err) {
 			if s.logger != nil {
 				s.logger.Error("server: run socket of %s: the standing of its credential could not be read: %v", runID, err)
 			}
@@ -582,9 +621,12 @@ func (s *Server) runSocketStanding(ctx context.Context, runID string, opener aut
 		return socketTick{outcome: socketUnreadable}
 	}
 	scoped := opener
-	scoped.IsSuperAdmin = user.IsSuperAdmin
-	resolved, ok, serr := identityInTeamOn(s.authStore(), ctx, scoped, team, true)
+	scoped.IsSuperAdmin = scoped.IsSuperAdmin && user.IsSuperAdmin
+	resolved, ok, serr := s.socketGrant(ctx, scoped, team, identity.RoleMember)
 	if serr != nil {
+		if !transientStandingError(serr) {
+			return socketTick{outcome: socketCredentialRefused, cause: serr.Error()}
+		}
 		if s.logger != nil {
 			s.logger.Error("server: run socket of %s: the caller's standing in %s could not be read: %v", runID, team, serr)
 		}

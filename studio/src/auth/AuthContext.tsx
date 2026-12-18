@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -22,6 +23,7 @@ import {
   publishExplicitTeam,
   renewSession,
   sessionDelivered,
+  sessionReplaced,
   settlePendingSignOut,
   signOutInProgress,
   signOutOfServer,
@@ -30,6 +32,7 @@ import {
 import {
   abandon,
   canPresent,
+  currentHeldIdentity,
   ensureLoop,
   expireStale,
   externalChange,
@@ -71,6 +74,7 @@ interface AuthState {
   mfaRestricted: boolean;
   mfaRecordsArmed?: boolean;
   sessionLineage?: string;
+  mfaStateUnknown?: boolean;
   // "unreachable" = the server itself can't be reached (network error /
   // 5xx on the public /server/info probe) — distinct from "anonymous"
   // (server reachable, no session) so the gate can show a retry screen
@@ -363,6 +367,7 @@ type IdentityFetch =
   | { kind: "unauthorized" }
   // 5xx: the server could not say who the session belongs to right now.
   | { kind: "unavailable" }
+  | { kind: "mfa_state_unknown" }
   // 503 keychain_locked: a desktop connection could not read the token
   // because the system keychain is locked. Terminal until the user acts —
   // each read is an OS unlock prompt — so it is never retried on its own.
@@ -396,6 +401,7 @@ async function fetchIdentity(stamp: () => number, options?: { keychainRetry?: bo
       // A locked keychain is not a server hiccup: retrying it here would cost
       // an unlock prompt per attempt and still answer the same thing.
       if (err instanceof ApiError && errorCodeOf(err) === KEYCHAIN_LOCKED_CODE) return { kind: "keychain_locked" };
+      if (errorCodeOf(err) === "mfa_state_unknown") return { kind: "mfa_state_unknown" };
       if (err instanceof ApiError && err.status < 500) return { kind: "refused" };
       last = err instanceof ApiError ? { kind: "unavailable" } : { kind: "unreachable" };
     }
@@ -407,6 +413,8 @@ async function fetchIdentity(stamp: () => number, options?: { keychainRetry?: bo
 // stateWithout is the auth state for an identity fetch that did not succeed.
 function stateWithout(kind: Exclude<IdentityFetch["kind"], "ok">): AuthState {
   switch (kind) {
+    case "mfa_state_unknown":
+      return { ...initial, status: "identity_unavailable", mfaStateUnknown: true };
     case "unavailable":
       return { ...initial, status: "identity_unavailable" };
     case "keychain_locked":
@@ -428,7 +436,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // travel with its own requests: the server scopes them to this team
   // (validated against the session's grants), whatever another tab's switch
   // did to the cookie since.
-  useEffect(() => {
+  // Publish before child queries subscribe. Otherwise a new team's first
+  // policy request captures the previous team's abort signal, and its
+  // unavailable result is discarded as if it belonged to that old team.
+  useLayoutEffect(() => {
     publishExplicitTeam(state.status === "authenticated" ? state.activeTeamID || null : null);
     clearLaunchNotices();
   }, [state.status, state.activeTeamID]);
@@ -529,8 +540,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const sentAt = Date.now();
       const got = await readIdentityUnder(gen, options);
       if (!got || got.kind !== "unauthorized" || renewals === 2) return got;
+      // A concurrent recovery can adopt another session and cancel this
+      // flight. Its cancellation says nothing about the adopted session.
+      const session = currentSessionGeneration();
       const renewal = await renewSession(sentAt);
-      if (gen !== identityGen.current) return null;
+      if (gen !== identityGen.current || session !== currentSessionGeneration()) return null;
       if (renewal.kind === "rejected") return { kind: "renewal_refused" };
       if (renewal.kind === "unavailable") return { kind: "renewal_unavailable", status: renewal.status };
     }
@@ -569,12 +583,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // names a session — a read naming none clears it, as it clears the
     // lineage; a read carrying no bound (an older server) leaves the one
     // the sign-in's own session answer gave.
+    const previous = currentHeldIdentity();
+    const nextID = res.user?.id ?? null;
+    if (previous.account && nextID &&
+        (previous.account !== nextID || previous.lineage !== res.session_lineage)) {
+      sessionReplaced();
+    }
     recordSessionIdentity({
       lineage: res.session_lineage ?? null,
       account: res.user?.id,
       expiresAt: res.session_lineage ? res.expires_at : null,
     });
-    const nextID = res.user?.id ?? null;
     const replaced = scopedToRoot.current !== res.session_lineage;
     scopedToRoot.current = res.session_lineage;
     if (scopedToUserID.current !== null && nextID !== null &&
@@ -640,8 +659,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
         // A locked keychain is not a tree the next attempt can land: only a
         // user action reads it again (retryKeychainUnlock).
-        if (got.kind === "keychain_locked") {
-          setState(stateWithout("keychain_locked"));
+        if (got.kind === "keychain_locked" || got.kind === "mfa_state_unknown") {
+          setState(stateWithout(got.kind));
           return "done";
         }
         return "retry";
@@ -911,13 +930,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // The client keeps the server quiet until the logout settled
   // (signOutOfServer — which a second sign-out joins), and finishSignOut
   // closes the window on what it came to.
-  useEffect(() => subscribeRestriction(() => {
+  useEffect(() => subscribeRestriction((reason) => {
     if (signOutInProgress()) return;
     abortSwitches();
     leaveActContext();
     cancelScheduledRefresh();
-    setState(initial);
     const gen = beginIdentityChange();
+    // A different pod may still serve /auth/me. An immediate read would
+    // reopen the workspace and trigger the same failing request again.
+    if (reason === "mfa_state_unknown") {
+      setState(stateWithout(reason));
+      return;
+    }
+    setState(initial);
     // Do not renew on this path. A restricted refresh has already
     // replaced the cookie, and an unavailable profile must stay closed.
     void readIdentityUnder(gen).then((got) => {
@@ -1051,8 +1076,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   // reloadIdentity re-reads /auth/me after a step the server committed and
-  // makes it the state; a read that fails — after fetchIdentity's retries —
-  // keeps the state as it was, marks the tree out of date and asks again until
+  // makes it the state. Unknown MFA enforcement always closes the workspace.
+  // A transient failure keeps the tree, marks it stale and asks again until
   // one lands. It never throws: the step it follows succeeded, and reporting
   // the read as that step's failure would be false.
   const reloadIdentity = useCallback(async () => {
@@ -1063,6 +1088,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       adoptIdentity(got);
       return;
     }
+    if (got.kind === "mfa_state_unknown") return reconcileSession(got.kind);
     console.warn(`auth: the identity could not be re-read (${got.kind}); the state keeps the tree it holds, marked out of date, and re-reads it`);
     markTreeStale();
   }, [adoptIdentity, markTreeStale, readIdentityUnder]);
@@ -1084,6 +1110,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           adoptIdentity(got);
           return;
         }
+        if (got.kind === "mfa_state_unknown") return reconcileSession(got.kind);
         console.warn(`auth: the identity could not be re-read after a switch (${got.kind}); the state keeps the tree it holds, marked out of date, and re-reads it`);
         markTreeStale();
       });
@@ -1155,6 +1182,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       isRestricted:
         state.status === "authenticated" &&
         !state.user?.is_super_admin &&
+        // Standalone teams have no entry in the organization tree.
+        // An active manager still needs the team policy editor.
+        !(state.activeTeamID && (state.activeRole === "admin" || state.activeRole === "owner")) &&
         state.orgs.every((o) => !o.unavailable && o.teams.length === 0),
       signIn,
       signUp,

@@ -8,6 +8,7 @@ import (
 // Acceptance is the resolved method filter, after applicable holds. A nil
 // list inherits the compiled choices. An explicit empty list accepts none.
 type Acceptance struct {
+	Primaries          []Kind
 	Methods            []Kind
 	Classes            []Class
 	Algorithms         []string
@@ -15,6 +16,9 @@ type Acceptance struct {
 }
 
 func (a Acceptance) accepts(p Proof) bool {
+	if p.Method.primary() && a.Primaries != nil {
+		return p.Method == KindStandIn || slices.Contains(a.Primaries, p.Method)
+	}
 	if a.Methods != nil && !slices.Contains(a.Methods, p.Method) {
 		return false
 	}
@@ -29,12 +33,20 @@ func (a Acceptance) accepts(p Proof) bool {
 type Requirement struct {
 	Scope   Scope
 	Minimum Level
+	// Account proofs use platform trust. Each imported requirement
+	// independently remembers where its withdrawal hold was earned.
+	origin Scope
 }
 
 // Policy is the resolved input, not a policy store. The compiled zero
 // value is optional with a challenge on every login. No age override can
 // weaken the defaults for an always-required step-up.
 type Policy struct {
+	local      map[Scope]PolicySpec
+	asOf       time.Time
+	awards     []Award
+	broken     []Class
+	enrolment  []Acceptance
 	Platform   Acceptance
 	Levels     map[Scope]Acceptance
 	Binding    []Requirement
@@ -43,18 +55,10 @@ type Policy struct {
 }
 
 func (e evaluation) accepted(p Proof, level Scope) bool {
-	if !e.gate.supports(p) || !e.Policy.Platform.accepts(p) {
-		return false
+	if p.Method == KindPassword && e.Account.Marked && e.designatedVersion(p) {
+		return e.gate.supports(p)
 	}
-	if level.Kind == ScopeOrg || level.Kind == ScopeTeam {
-		if !e.Policy.Levels[ScopeForOrg(level.OrgID)].accepts(p) {
-			return false
-		}
-		if level.Kind == ScopeTeam && !e.Policy.Levels[level].accepts(p) {
-			return false
-		}
-	}
-	return true
+	return e.gate.supports(p) && e.Policy.acceptedAt(p, level, "", e.Now)
 }
 
 func (e evaluation) counts(p Proof, level Scope) bool {
@@ -71,7 +75,7 @@ func (e evaluation) countsOnPath(p Proof, step bool) bool {
 	if step && e.counts(p, AccountScope()) {
 		return true
 	}
-	if e.Scope.Kind == ScopeTeam && e.counts(p, ScopeForOrg(e.Scope.OrgID)) {
+	if e.Scope.Kind == ScopeTeam && e.Scope.OrgID != "" && e.counts(p, ScopeForOrg(e.Scope.OrgID)) {
 		return true
 	}
 	return e.counts(p, e.Scope)
@@ -86,22 +90,22 @@ func (e evaluation) heldProof(p Proof) bool {
 	return ok && c.Version == p.FactorVersion && c.Method == p.Method && e.held(c)
 }
 
-func (e evaluation) heldSecond(scope Scope) bool {
+func (e evaluation) heldSecond(req Requirement) bool {
 	return slices.ContainsFunc(e.Account.Credentials, func(c Credential) bool {
-		return c.Method != KindRecovery && e.held(c) && e.accepted(c.Proof(time.Time{}), scope)
+		return c.Method != KindRecovery && e.held(c) && e.Policy.acceptedFor(c.Proof(e.Now), req, e.Now)
 	})
 }
 
 func (e evaluation) meets(req Requirement, proofs []Proof) bool {
 	var primary, second bool
 	for _, p := range proofs {
-		if !e.counts(p, req.Scope) {
+		if !e.counts(p, req.Scope) || !e.Policy.acceptedFor(p, req, e.Now) {
 			continue
 		}
 		if p.Method.primary() {
 			primary = true
 		} else if p.Level.rank() >= req.Minimum.rank() &&
-			(p.Method != KindRecovery || e.heldSecond(req.Scope)) {
+			(p.Method != KindRecovery || e.heldSecond(req)) {
 			second = true
 		}
 	}

@@ -257,22 +257,46 @@ type sealingArming struct {
 	mu       sync.Mutex
 	armed    bool
 	lastRead time.Time
+	// A delayed tick is caught by age. Count missed periods separately
+	// so a third punctual failure also closes authenticated service.
+	missed            int
+	pending           bool
+	claim, activation time.Time
 }
 
 func newSealingArming(period time.Duration) *sealingArming {
 	return &sealingArming{period: period, now: time.Now}
 }
 
-// read records a read of the ledger that answered.
-func (a *sealingArming) read() {
+// observe records a poll before any potentially blocking arming work.
+// A committed first claim and its pending state are published together.
+// A fallback can start arming but never renews the committed-read lease.
+func (a *sealingArming) observe(o migrationObservation) bool {
 	a.mu.Lock()
-	a.lastRead = a.now()
-	a.mu.Unlock()
+	defer a.mu.Unlock()
+	if o.committed {
+		a.lastRead = a.now()
+		a.missed = 0
+	} else if a.missed < 3 {
+		a.missed++
+	}
+	// A primary-only acknowledgement proves the claim, but its own
+	// activation write may roll back. After failover the committed
+	// original claim may still be awaiting its shared timestamp.
+	retry := o.started && o.committed && !a.activation.IsZero() && (o.entry.Activation == nil ||
+		!a.activation.Equal(o.entry.Activation.At) || !a.claim.Equal(o.entry.FirstApplyAt()))
+	if (o.started && !a.armed) || retry {
+		a.pending = true
+	}
+	return !a.armed || (a.pending && o.committed && o.started)
 }
+
+func (a *sealingArming) read() { a.observe(migrationObservation{committed: true}) }
 
 func (a *sealingArming) setArmed() {
 	a.mu.Lock()
 	a.armed = true
+	a.pending = false
 	a.mu.Unlock()
 }
 
@@ -282,12 +306,16 @@ func (a *sealingArming) State() (SealingState, time.Time) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	switch {
-	case a.lastRead.IsZero() || a.now().Sub(a.lastRead) > 3*a.period:
+	case !a.recentLocked():
 		return SealingUnknown, a.lastRead
 	case a.armed:
 		return SealingArmed, a.lastRead
 	}
 	return SealingUnarmed, a.lastRead
+}
+
+func (a *sealingArming) recentLocked() bool {
+	return !a.lastRead.IsZero() && a.now().Sub(a.lastRead) <= 3*a.period
 }
 
 // migrationArm describes one step observed by the shared ledger poller.
@@ -321,13 +349,11 @@ func passwordArm(armer passwordSealingArmer, check ringCheck, state *sealingArmi
 // or marking is retried at the next poll.
 func (a migrationArm) poll(ctx context.Context, ledger sealingLedger, logger *iterlog.Logger, boot bool) error {
 	observation, err := readMigration(ctx, ledger, a.stepID, logger.Warn)
-	if observation.committed {
-		a.state.read()
-	}
+	needsArm := a.state.observe(observation)
 	if err != nil {
 		logger.Error("server: migration %s: %v, retrying at the next poll", a.stepID, err)
 	}
-	if !a.state.isArmed() {
+	if needsArm {
 		if err != nil {
 			return nil
 		}
@@ -380,6 +406,61 @@ func recordsArm(armer recordsArmer, fleet migrate.FleetReader, load func(context
 			}
 			return armer.ArmRecords(ctx, at, roles)
 		},
+	}
+}
+
+// enforcementArm and its prerequisite share the poller's ticker, but
+// have independent freshness. The claim orders writer annotations. The
+// activation starts enforcement for the hold-date calculation (ADR-191 §4).
+func enforcementArm(records *migrationArm, period time.Duration, ledger migrate.ActivationObserver) (migrationArm, func() (time.Time, time.Time, bool)) {
+	r := newSealingArming(period)
+	records.state = r
+	s := newSealingArming(period)
+	arm := migrationArm{
+		stepID: epoch.EnforcementStepID, capability: epoch.EnforcementCapability,
+		state: s, fleet: records.fleet,
+		arm: func(ctx context.Context, e migrate.Entry) error {
+			claim := e.FirstApplyAt()
+			if claim.IsZero() || e.Activation == nil {
+				return fmt.Errorf("incomplete enforcement claim")
+			}
+			at := e.Activation.At
+			if at.IsZero() {
+				if ledger == nil {
+					return fmt.Errorf("no ledger for enforcement activation")
+				}
+				// The reader beat the runner's acknowledgement. Wait for
+				// a shared, majority-confirmed timestamp before serving.
+				var err error
+				at, err = ledger.ObserveActivation(ctx, e)
+				if err != nil {
+					return fmt.Errorf("confirm enforcement activation: %w", err)
+				}
+				if at.IsZero() {
+					return fmt.Errorf("missing enforcement activation")
+				}
+			}
+			s.mu.Lock()
+			if !s.claim.IsZero() && !claim.Equal(s.claim) {
+				s.mu.Unlock()
+				return fmt.Errorf("enforcement claim changed after arming")
+			}
+			s.claim, s.activation = claim, at
+			s.mu.Unlock()
+			return nil
+		},
+	}
+	// Once records are armed, their first claim and snapshot are immutable.
+	// Before then, a pending marking or an unknown records observation must
+	// never produce a known dormant verdict. Enforcement always needs its own
+	// recent committed read, even after the one-way latch closes.
+	return arm, func() (time.Time, time.Time, bool) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		ready := r.armed || (!s.armed && !r.pending && r.missed < 3 && r.recentLocked())
+		return s.claim, s.activation, ready && !s.pending && s.missed < 3 && s.recentLocked()
 	}
 }
 

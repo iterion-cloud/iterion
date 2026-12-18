@@ -6,6 +6,7 @@ This page maps every public top-level command in the current binary and document
 
 | Command | Purpose |
 |---|---|
+| `admin mfa policy` | [Recover platform MFA policy offline](cloud-cli.md#recover-platform-mfa-policy) by setting a role requirement, adding a primary method or reopening a class. |
 | `admin mfa reset` | [Recover an account offline](cloud-cli.md#recover-an-account-as-an-operator) with the deployment's database, key ring and fleet registry. |
 | `bench asymptote` | Build a workflow-quality stabilisation report from persisted runs. |
 | `bench discovery` | Report what persisted runs spent on orientation — reads and searches — rather than on the change. |

@@ -557,6 +557,9 @@ A request's **landing scope** is:
   `/api/me/sessions/revoke-all`, a token's revocation, disabling and purge, a paste or a browser
   connect (`authorize/complete`) that `/api/me/oauth/…` refuses (`oauth_routes.go:452` and
   `:413`, whose audit reads the team at `:243`) — stays at the account level;
+- a team that the authoritative team record places in no organization lands on that team under
+  the platform. It inherits no organization policy or provider trust. Failure to resolve the team
+  or its declared parent grants no landing.
 - otherwise the team or org the request selects: the token's own team, or the one a form the
   Rescoping contract lists selects.
 

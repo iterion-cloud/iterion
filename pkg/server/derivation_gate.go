@@ -122,7 +122,7 @@ func (s *Server) platformAuthorityStands(w http.ResponseWriter, r *http.Request)
 }
 
 // accessTokenAdmission asks the standing of an access token where the
-// identity is established (auth.Service.StandingFor), on every request it
+// identity is established (auth.Service.AdmissionStanding), on every request it
 // authenticates: its session not revoked and still holding a credential, its
 // account active. It answers the identity whose IsSuperAdmin is the token's
 // claim AND the account's flag as the store reads it NOW — a demoted
@@ -133,21 +133,19 @@ func (s *Server) platformAuthorityStands(w http.ResponseWriter, r *http.Request)
 // returned for the caller to answer 401; a read that fails is returned
 // wrapped, and mapAuthErrorStatus answers it 5xx. Nothing is stripped and
 // let through.
-func (s *Server) accessTokenAdmission(ctx context.Context, id auth.Identity, op mfa.Operation) (auth.Identity, identity.User, bool, error) {
+func (s *Server) accessTokenAdmission(ctx context.Context, id auth.Identity) (auth.Identity, identity.User, error) {
 	if s.authSvc == nil {
-		return auth.Identity{}, identity.User{}, false, errors.New("auth not configured: no service to read the standing of an access token")
+		return auth.Identity{}, identity.User{}, errors.New("auth not configured: no service to read the standing of an access token")
 	}
-	u, verdict, err := s.authSvc.StandingFor(ctx, id, op)
+	u, err := s.authSvc.AdmissionStanding(ctx, id)
 	if err != nil {
 		if mapAuthErrorStatus(err) >= http.StatusInternalServerError {
-			return auth.Identity{}, identity.User{}, false, fmt.Errorf("read the standing of the access token of %s: %w", id.UserID, err)
+			return auth.Identity{}, identity.User{}, fmt.Errorf("read the standing of the access token of %s: %w", id.UserID, err)
 		}
-		return auth.Identity{}, identity.User{}, false, err
+		return auth.Identity{}, identity.User{}, err
 	}
-	// The claim AND the account: a token minted before a promotion stays
-	// un-elevated until its next mint, as the token claimed.
 	id.IsSuperAdmin = id.IsSuperAdmin && u.IsSuperAdmin
-	return id, u, verdict.Restricted(), nil
+	return id, u, nil
 }
 
 // platformAuthority answers the in-handler super-admin gates the way
@@ -182,6 +180,11 @@ func (s *Server) platformAuthority(w http.ResponseWriter, r *http.Request) bool 
 func (s *Server) platformBranch(ctx context.Context, id auth.Identity) (bool, error) {
 	if !id.IsSuperAdmin || s.cfg.DisableAuth || !s.authSvc.RecordsEnabled() {
 		return id.IsSuperAdmin, nil
+	}
+	if id.Credential == auth.CredentialWSTicket {
+		// A ticket can use its minter's authority only on this socket.
+		live, _, err := s.authSvc.StandingAt(ctx, id, mfa.PlatformScope(), "")
+		return err == nil && live.IsSuperAdmin, err
 	}
 	d, err := s.checkDerivation(ctx, id, auth.ExercisePlatformAuthority)
 	if err != nil {

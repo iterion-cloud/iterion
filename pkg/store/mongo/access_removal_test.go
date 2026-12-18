@@ -23,7 +23,36 @@ import (
 
 func psaAccessFixture(t *testing.T, db *mongo.Database, log *bytes.Buffer) (*auth.Service, auth.Identity, *pat.MongoStore, *auth.JWTSigner) {
 	t.Helper()
+	ring, signer := accessFixtureKeys(t)
+	svc, id, pats := accessFixtureOwner(t, db, log, ring, signer)
+	return svc, id, pats, signer
+}
+
+func accessFixtureOwner(t *testing.T, db *mongo.Database, log *bytes.Buffer, ring mfa.KeyRing, signer *auth.JWTSigner) (*auth.Service, auth.Identity, *pat.MongoStore) {
+	t.Helper()
 	ctx := t.Context()
+	svc, pats := accessPod(t, db, log, ring, ring, signer)
+	login, err := svc.Register(ctx, "ending@example.test", "only-a-synthetic-fixture", "Fixture", "", "ua", "ip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := signer.Verify(login.AccessToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.CheckStanding(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"one", "two"} {
+		if err := pats.Create(ctx, pat.Token{ID: name, UserID: id.UserID, TokenHash: name, CreatedAt: time.Now()}); err != nil {
+			t.Fatal("create test PAT")
+		}
+	}
+	return svc, id, pats
+}
+
+func accessFixtureKeys(t *testing.T) (mfa.KeyRing, *auth.JWTSigner) {
+	t.Helper()
 	key := func() []byte {
 		buf := make([]byte, 32)
 		if _, err := rand.Read(buf); err != nil {
@@ -39,9 +68,15 @@ func psaAccessFixture(t *testing.T, db *mongo.Database, log *bytes.Buffer) (*aut
 	if err != nil {
 		t.Fatal(err)
 	}
+	return ring, signer
+}
+
+func accessPod(t *testing.T, db *mongo.Database, log *bytes.Buffer, ring mfa.KeyRing, actsRing auth.ActKeyRing, signer *auth.JWTSigner) (*auth.Service, *pat.MongoStore) {
+	t.Helper()
+	ctx := t.Context()
 	users := identity.NewMongoStore(db)
 	sessions := auth.NewMongoSessionStore(db)
-	acts := auth.NewMongoCredentialActs(db, ring, 2*time.Second, time.Hour)
+	acts := auth.NewMongoCredentialActs(db, actsRing, 2*time.Second, time.Hour)
 	factors := mfa.NewMongoStore(db)
 	for _, ensure := range []func(context.Context) error{users.EnsureSchema, sessions.EnsureSchema, acts.EnsureSchema, factors.EnsureSchema} {
 		if err := ensure(ctx); err != nil {
@@ -60,23 +95,7 @@ func psaAccessFixture(t *testing.T, db *mongo.Database, log *bytes.Buffer) (*aut
 	if err != nil {
 		t.Fatal(err)
 	}
-	login, err := svc.Register(ctx, "ending@example.test", "only-a-synthetic-fixture", "Fixture", "", "ua", "ip")
-	if err != nil {
-		t.Fatal(err)
-	}
-	id, err := signer.Verify(login.AccessToken)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = svc.CheckStanding(ctx, id); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"one", "two"} {
-		if err := pats.Create(ctx, pat.Token{ID: name, UserID: id.UserID, TokenHash: name, CreatedAt: time.Now()}); err != nil {
-			t.Fatal("create test PAT")
-		}
-	}
-	return svc, id, pats, signer
+	return svc, pats
 }
 
 func TestW2403AccessRemovalsOnPSA(t *testing.T) {

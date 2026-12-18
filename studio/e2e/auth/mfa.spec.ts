@@ -329,7 +329,7 @@ test("reset, forced rotation and mailed change lead to a restricted session", as
       await restricted.waitFor();
       await button(owner, "Sign in again").waitFor();
     }
-    expect(paths.every(path => ["/api/server/info", "/api/auth/me"].includes(path))).toBe(true);
+    expect(paths.every(path => ["/api/server/info", "/api/auth/me", "/api/me/mfa/policy"].includes(path))).toBe(true);
     await row.getByRole("button", { name: "Access & origin" }).click();
     await page.getByText("Recovery pending", { exact: true }).waitFor();
     await button(owner, "Sign in again").click();
@@ -691,4 +691,101 @@ test("a late renewal from another tab cannot restore a signed-out root", async (
     await tab.locator("#email").waitFor();
     expect((await tab.request.get(server.origin + inventory)).status()).toBe(401);
   } finally { await relay.dispose(); }
+});
+
+const policyScreen = "/studio/admin/settings/mfa-policy";
+const policyPath = "/api/admin/mfa/policy";
+
+async function openPolicy(page: Page, server: Server) {
+  const reading = page.waitForResponse(onPath(policyPath));
+  await page.goto(server.origin + policyScreen);
+  const response = await reading;
+  expect(response.status()).toBe(200);
+  expect(response.headers()["cache-control"] === "no-store").toBe(true);
+  await page.getByLabel("team:viewer requirement").waitFor();
+}
+
+test("MFA policy edits require review and a competing revision must be reloaded", async ({ server, page, context }) => {
+  expect((await page.request.get(server.origin + policyPath)).status()).toBe(401);
+  await manager(page, server, true);
+  await openPolicy(page, server);
+  const other = await context.newPage();
+  try {
+    await openPolicy(other, server);
+    await other.getByLabel("team:member requirement").selectOption("true");
+    await page.getByLabel("team:viewer requirement").selectOption("true");
+    await button(page, "Review changes").click();
+    await submit(page, "Acknowledge and save", policyPath);
+    await page.getByText(/Change confirmed/).waitFor();
+    await button(other, "Review changes").click();
+    const conflict = await submit(other, "Acknowledge and save", policyPath, 409);
+    expect((await conflict.json()).error_code === "mfa_policy_conflict").toBe(true);
+    await button(other, "Reload latest").click();
+    expect(await other.getByLabel("team:viewer requirement").inputValue()).toBe("true");
+    expect(await other.getByLabel("team:member requirement").inputValue()).toBe("");
+    expect(await button(other, "Review changes").isDisabled()).toBe(true);
+  } finally { await other.close(); }
+});
+
+test("MFA policy grace leads to security and a bounded exemption can be revoked", async ({ server, page }) => {
+  await server.command("arm");
+  await server.command("enforce");
+  const row = await manager(page, server, false);
+  await page.getByText(/Meet aal2 for platform/).waitFor();
+  await row.getByRole("button", { name: "Access & origin" }).click();
+  await page.getByText("No active exemption.").waitFor();
+  const tomorrow = new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 16);
+  await page.getByLabel("Expiry (local time)").fill(tomorrow);
+  await page.getByLabel("Audit reason").fill("Replacing a device");
+  await button(page, "Review exemption").click();
+  await button(page, "Grant exemption").click();
+  await page.getByText(/Exempt until/).waitFor();
+  await button(page, "Revoke exemption").click();
+  await button(page, "Revoke now").click();
+  await page.getByText("No active exemption.").waitFor();
+  await button(page, "Close").last().click();
+  await page.getByRole("link", { name: "Review account security" }).click();
+  await button(page, "Add authenticator").waitFor();
+});
+
+test("MFA policy availability pauses access and recovers the same session", async ({ server, page }) => {
+  await login(page, server);
+  const before = await profile(page, server);
+  await server.command("unknown");
+  await page.goto(server.origin + security);
+  await page.getByText("MFA status is unavailable", { exact: true }).waitFor();
+  expect(await button(page, "Sign out").isVisible()).toBe(true);
+  await server.command("known");
+  await page.reload();
+  await button(page, "Add authenticator").waitFor();
+  expect((await profile(page, server)).session_lineage === before.session_lineage).toBe(true);
+});
+
+test("MFA policy relaxation returns to a clean review after fresh proof", async ({ server, page }) => {
+  const offset = 11 * 60;
+  await page.clock.setFixedTime(new Date(Date.now() - offset * 1000));
+  await server.command("advance", { seconds: -offset });
+  await manager(page, server, true);
+  await openSecurity(page, server);
+  const uri = await setup(page, server);
+  await save(page, await submit(page, "Verify and add", finish));
+  await server.command("advance", { seconds: offset });
+  await page.clock.setFixedTime(new Date());
+  await openPolicy(page, server);
+  let writes = 0;
+  page.on("request", r => {
+    if (r.method() === "PUT" && new URL(r.url()).pathname === policyPath) writes++;
+  });
+  await page.getByLabel("super_admin requirement").selectOption("false");
+  await button(page, "Review changes").click();
+  const response = await submit(page, "Acknowledge and save", policyPath, 403);
+  expect((await response.json()).error_code === "step_up_required").toBe(true);
+  await page.getByRole("dialog", { name: /Fresh proof required/ }).getByRole("button", { name: "Sign in again" }).click();
+  await credentials(page, server.adminPassword, "manager", 403);
+  await page.getByText("Verify your sign-in", { exact: true }).waitFor();
+  await answer(page, await server.command("code", { uri }));
+  await page.waitForURL(url => url.pathname === policyScreen);
+  expect(await page.getByLabel("super_admin requirement").inputValue()).toBe("");
+  expect(await button(page, "Review changes").isDisabled()).toBe(true);
+  expect(writes).toBe(1);
 });

@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/identity"
 )
 
@@ -1280,6 +1281,15 @@ func (s *Server) handleListOrgInvitations(w http.ResponseWriter, r *http.Request
 	}{Invitations: out})
 }
 
+type orgInvitationRequest struct {
+	Email  string `json:"email"`
+	Role   string `json:"role"`
+	TeamID string `json:"team_id,omitempty"`
+	// OrgRole is the org membership accepting writes, decided apart
+	// from the team role: member when absent.
+	OrgRole string `json:"org_role,omitempty"`
+}
+
 func (s *Server) handleCreateOrgInvitation(w http.ResponseWriter, r *http.Request) {
 	id, _ := auth.FromContext(r.Context())
 	orgID := r.PathValue("id")
@@ -1287,14 +1297,7 @@ func (s *Server) handleCreateOrgInvitation(w http.ResponseWriter, r *http.Reques
 		httpError(w, http.StatusForbidden, "org admin or owner required")
 		return
 	}
-	var req struct {
-		Email  string `json:"email"`
-		Role   string `json:"role"`
-		TeamID string `json:"team_id,omitempty"`
-		// OrgRole is the org membership accepting writes, decided apart
-		// from the team role: member when absent.
-		OrgRole string `json:"org_role,omitempty"`
-	}
+	var req orgInvitationRequest
 	if !decodeJSON(w, r, &req) {
 		return
 	}
@@ -1343,6 +1346,12 @@ func (s *Server) handleCreateOrgInvitation(w http.ResponseWriter, r *http.Reques
 	}
 	if err != nil || t.OrgID != orgID {
 		httpError(w, http.StatusNotFound, "team not in org")
+		return
+	}
+	// A newly created primary between admission and dispatch cannot
+	// redirect an approved invitation into another team's policy.
+	if checked, ok := r.Context().Value(landingKey{}).(mfa.Scope); ok && checked.Valid() && checked != mfa.ScopeForTeam(t.OrgID, t.ID) {
+		s.authError(w, r, auth.ErrCredentialConflict)
 		return
 	}
 	// A credential pinned to one team (a personal access token) reaches that

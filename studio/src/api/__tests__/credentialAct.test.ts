@@ -738,3 +738,55 @@ it("never repeats a password change refused with an interrupted 422", async () =
   expect(prompt).toBeNull();
   expect(calls).toHaveLength(1);
 });
+
+describe("MFA policy receipts", () => {
+  it("reconciles an unavailable decision without replay, identity recursion or takeover of sign-in", async () => {
+    const calls = server(() => json({ error_code: "mfa_state_unknown" }, 503));
+    await expect(request("/me/mfa/policy")).rejects.toMatchObject({ status: 503 });
+    expect(restricted).toHaveBeenCalledOnce();
+    await expect(request("/auth/me")).rejects.toMatchObject({ status: 503 });
+    await expect(login("person@example.test", "example")).rejects.toThrow("MFA status is unavailable");
+    expect(restricted).toHaveBeenCalledOnce();
+    expect(calls).toHaveLength(3);
+    expect(currentActNotice()).toBeNull();
+  });
+
+  it.each([
+    ["PUT", "/admin/mfa/policy"],
+    ["PUT", "/orgs/o/mfa/policy"],
+    ["PUT", "/teams/t/mfa/policy"],
+    ["PUT", "/admin/users/u/mfa/exemption"],
+    ["DELETE", "/admin/users/u/mfa/exemption?revision=7"],
+  ])("recovers %s %s only after approval and the original actor check", async (method, path) => {
+    let writes = 0;
+    const calls = server((req) => {
+      if (req.path.endsWith("/server/info")) return json(info);
+      if (req.path.endsWith("/auth/me")) return json(me);
+      if (++writes === 1) throw new TypeError("lost");
+      return json({ done: true, replayed: true, act_id: req.id });
+    });
+    const sending = request(path, { method, body: method === "PUT" ? JSON.stringify({ revision: 7 }) : undefined });
+    const notice = await answerRetry();
+    await expect(sending).resolves.toMatchObject({ done: true, replayed: true });
+    expect(calls.map((r) => r.path)).toEqual(["/api" + path, "/api/server/info", "/api/auth/me", "/api" + path]);
+    expect(calls[3]?.body).toBe(calls[0]?.body);
+    for (const index of [0, 3]) {
+      expect(calls[index]?.id).toBe(notice.actID);
+      expect(calls[index]?.headers.get(actor)).toBe("alice");
+      expect(calls[index]?.headers.get(root)).toBe("first");
+    }
+  });
+
+  it("does not recover a policy write after a lineage change", async () => {
+    const calls = server(({ path }) => {
+      if (path.endsWith("/server/info")) return json(info);
+      if (path.endsWith("/auth/me")) return json({ ...me, session_lineage: "new" });
+      throw new TypeError("lost");
+    });
+    const sending = request("/admin/mfa/policy", { method: "PUT", body: "{}" });
+    const result = expect(sending).rejects.toThrow("not repeated");
+    await answerRetry();
+    await result;
+    expect(calls.filter(({ id }) => !!id)).toHaveLength(1);
+  });
+});

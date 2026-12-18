@@ -9,6 +9,7 @@ import { InlineBanner } from "@/components/ui/InlineBanner";
 import MainSpinner from "@/components/shared/MainSpinner";
 import { useAuth } from "@/auth/AuthContext";
 import { rootRoute } from "@/lib/scope";
+import MfaGuidance from "@/components/shared/MfaGuidance";
 import MaintenanceBanner from "@/components/shared/MaintenanceBanner";
 import { LegalLinks } from "@/views/Legal/LegalLinks";
 
@@ -42,6 +43,7 @@ export default function RestrictedShell() {
         </div>
       </header>
       <MaintenanceBanner />
+      <MfaGuidance />
 
       <div className="border-b border-border-subtle px-4 py-3 sm:px-6">
         <InlineBanner

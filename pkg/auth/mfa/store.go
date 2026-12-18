@@ -12,6 +12,7 @@ import (
 // can publish prepared credentials. The caller supplies the same transaction
 // used for the owner's standing, account version and session effects.
 type Store interface {
+	PolicyStore
 	Factors(context.Context, string) ([]Factor, error)
 	Recovery(context.Context, string) (RecoveryBatch, error) // zero value means absent
 	RemoveFactor(ctx context.Context, userID, id string, version int64) error

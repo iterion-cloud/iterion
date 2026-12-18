@@ -186,6 +186,107 @@ repeat that removal after restoring the majority. Verify memberships and
 accepted invitations created in the interval before the replay. A later
 removal cannot undo work already accepted by a different primary.
 
+#### Plan and verify MFA policy
+
+Use Studio's platform settings for the defaults, the organization's
+governance settings for its rules and each team's settings for local
+requirements. A standalone team inherits directly from the platform.
+Compare the stored fields, their sources and the effective result before
+saving. An omitted or null list inherits. An empty list permits no entries.
+An administrator can tighten a parent rule within its limits. A relaxation
+or declaring a class broken requires fresh proof. Review the change again
+after signing in or resolving a revision conflict. Keep the same request
+id only for a retry of the same operation.
+
+The platform requires `aal2` for super-admins by default. Other roles are
+optional until a policy requires them. Challenge enrolled accounts on
+every sign-in. An account with a method that works already owes its
+proofs. Otherwise the first evaluation after enforcement normally starts
+seven days of grace. A change of role or a departure and return preserves
+the deadline at the level that set the rule. During grace a stronger
+requirement still preserves the lower level already met. A short-lived
+recovery can bring the earlier deadline back. The account page shows
+upcoming dates and the available enrollment choices.
+
+Check that each administrator retains an independent primary and a usable
+second factor before changing allowed methods. A normal withdrawal blocks
+new enrollments immediately. An eligible existing credential can continue
+to count until the hold ends. A broken class stops counting immediately,
+even while role enforcement is dormant. A transport requirement applies
+separately to the seed and to delivery of the recovery batch. Verify the
+server sees the negotiated transport on the actual connection. If no
+acceptable proof remains, verify the owner and follow the
+[account recovery procedure](cloud-cli.md#recover-an-account-as-an-operator).
+If the platform policy itself prevents recovery, use
+[offline policy recovery](cloud-cli.md#recover-platform-mfa-policy).
+
+A platform administrator can grant another user a temporary exemption
+with a reason and a future expiry. Review it in the user drawer and
+revoke it when recovery is complete. It preserves the original dates,
+the super-admin requirement, enrollment protection and mandatory proof
+for sensitive acts.
+
+Personal access tokens keep their issuance proofs, including after
+re-enabling. Replace affected tokens from an eligible session. When a
+future deadline puts a usable token at risk, the server schedules a
+warning to its owner. Check mail delivery and the account page. The
+worker rechecks eligibility and retries failed sends. A relay that
+accepted a message but lost its acknowledgement can deliver a duplicate.
+Enforcement is independent of delivery.
+
+Ship compatible clients and follow the [activation procedure](#activate-mfa-policy-enforcement)
+for `mfa-enforcement-armed` after `mfa-records-armed`. This step governs
+role requirements. General category step-ups have a separate rollout.
+An authenticated request that reports `503 mfa_state_unknown` needs a
+fresh committed ledger observation. Check the registry and database
+majority, then retry with the same operation id when appropriate. Keep
+the previous ledger and its original claims intact.
+
+#### Activate MFA policy enforcement
+
+Only an operator arms MFA after a complete rollout. Run the
+[migration command](agents/ops/migration-runner.md#running-it) in the
+target server pod with `ITERION_MODE=cloud`. Name the step explicitly
+on each census, apply, resume and verification. An unnamed invocation
+omits both MFA steps. First verify `mfa-records-armed`, which establishes
+provenance and voluntary enrolment. Once every server and runner supports
+enforcement, run the census below. Check that the report names the
+intended database and the `mongo` backend before proceeding to apply.
+
+```
+iterion migrate epoch --census --step mfa-enforcement-armed
+iterion migrate epoch --apply --step mfa-enforcement-armed
+iterion migrate epoch --verify --step mfa-enforcement-armed
+```
+
+Require `verified` for the named step on `mongo`. A local filesystem
+store can return success with `not-applicable` and leave MFA dormant.
+The runner checks for a majority-visible records apply at enforcement
+census and again before the enforcement claim. Each step needs at least
+one live server and its own capability on every live server and runner
+(`mfa-records-v1` for records, `mfa-v1` for enforcement).
+
+A failed fleet watch before the claim leaves the ledger unchanged.
+The watch lasts twice the clock-skew bound. The first claim raises the
+boot floor and can remain on the primary even if acknowledgement fails.
+After an interruption, wait for the previous process to stop before using
+`--resume --step mfa-enforcement-armed`. An acknowledged claim requires
+one blocking fleet check before the write. Otherwise the watch repeats.
+Read any `fleet after claim` notes. They report the subsequent observation
+and cannot undo the claim. Neither step supports abort.
+
+The first claim on the store clock dates writer compatibility. A separate
+activation time governs withdrawal holds. The first acknowledgement or an
+earlier majority-confirmed observation fixes that time once, even on a
+resume. A bare claim on a primary alone cannot start enforcement.
+The shared ledger observer runs at boot and every arm-poll period.
+Authenticated cloud requests are unavailable until a committed read,
+while a required records marking is pending, after three missed polls or
+when the last committed read is older than three periods. This applies
+before the enforcement step and with the floor override. A primary-only
+fallback can latch an acknowledged arm and cannot renew freshness. A
+committed read restores availability once prerequisites are ready.
+
 #### When an operator command loses its response
 
 Keep the original request id. Look up the platform audit events by that id

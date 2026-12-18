@@ -26,6 +26,7 @@ type grantNode struct {
 }
 
 type grantGraph struct {
+	writers   writerEpoch
 	evidence  *evidence
 	nodes     []*grantNode
 	granted   map[grantKey]mfa.Anchors
@@ -34,7 +35,7 @@ type grantGraph struct {
 }
 
 func (p *accountPlan) planGrants(ctx context.Context, store identity.Store, facts *evidence, standIn mfa.Anchors, now, claim time.Time) error {
-	g := grantGraph{evidence: facts, granted: map[grantKey]mfa.Anchors{}, primaries: map[string]mfa.Anchors{}, queue: []string{p.user.ID}}
+	g := grantGraph{writers: p.writers, evidence: facts, granted: map[grantKey]mfa.Anchors{}, primaries: map[string]mfa.Anchors{}, queue: []string{p.user.ID}}
 	downstream, err := store.MembershipsGrantedBy(ctx, p.user.ID)
 	if err != nil {
 		return err
@@ -73,7 +74,8 @@ func (p *accountPlan) planGrants(ctx context.Context, store identity.Store, fact
 	}
 	for _, inv := range invitations {
 		role := string(inv.Role) + "/" + string(inv.OrgRole)
-		if grantBound(inv.Provenance, role) {
+		prior := g.writers.grant(inv.Provenance)
+		if grantBound(prior, role) {
 			continue
 		}
 		org, err := facts.org(ctx, store, inv.TeamID)
@@ -81,7 +83,7 @@ func (p *accountPlan) planGrants(ctx context.Context, store identity.Store, fact
 			return err
 		}
 		anchors := mfa.Union(standIn, g.granted[grantKey{p.user.ID, org}])
-		next := identity.NewGrantProvenance(role, now, inv.Provenance.Resolve(role, anchors))
+		next := identity.NewGrantProvenance(role, now, prior.Resolve(role, anchors))
 		p.stage(func(tx context.Context) error { return store.AnnotateInvitation(tx, inv, next) })
 	}
 	return nil
@@ -127,7 +129,7 @@ func (g *grantGraph) load(ctx context.Context, store identity.Store, id string, 
 	linked := map[string]bool{}
 	for _, row := range links {
 		linked[row.Provider] = true
-		c := historicLink(row, user.CreatedAt, facts.anchor(row.Provider))
+		c := historicLink(g.writers.link(row), user.CreatedAt, facts.anchor(row.Provider))
 		g.primaries[id] = mfa.Union(g.primaries[id], c.Anchors)
 	}
 	if user.PasswordHash != "" {
@@ -135,6 +137,7 @@ func (g *grantGraph) load(ctx context.Context, store identity.Store, id string, 
 		if p == nil {
 			p = &identity.AccountProvenance{}
 		}
+		g.writers.password(p)
 		resolvedPassword(user, p, claim, now, false)
 		g.primaries[id] = mfa.Union(g.primaries[id], p.Password.Anchors)
 	}
@@ -194,6 +197,7 @@ func (e *evidence) grantAnchors(org, team, source string, role identity.Role, li
 }
 
 func (g *grantGraph) add(n *grantNode, team string) {
+	n.existing = g.writers.grant(n.existing)
 	if grantBound(n.existing, n.role) {
 		g.granted[n.owner] = mfa.Union(g.granted[n.owner], n.existing.Anchors)
 		return

@@ -537,7 +537,13 @@ func (s *Server) handleDeleteTeam(w http.ResponseWriter, r *http.Request) {
 				return fmt.Errorf("revoke membership %s: %w", m.UserID, err)
 			}
 		}
-		return s.authStore().DeleteTeam(tx, teamID)
+		if err := s.authStore().DeleteTeam(tx, teamID); err != nil {
+			return err
+		}
+		if s.authSvc.RecordsEnabled() && !s.cfg.DisableAuth {
+			return s.authSvc.PurgeTeamPolicy(tx, teamID)
+		}
+		return nil
 	}) {
 		return
 	}

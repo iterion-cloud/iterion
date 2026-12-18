@@ -154,14 +154,10 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 					return
 				}
 			} else {
-				var restricted bool
-				id, actor, restricted, err = s.accessTokenAdmission(r.Context(), id, s.requestPolicy(r).operation)
+				id, actor, err = s.accessTokenAdmission(r.Context(), id)
 				if err != nil {
 					s.derivationError(w, r, err)
 					return
-				}
-				if restricted {
-					r = r.WithContext(context.WithValue(r.Context(), restrictedProfileKey{}, true))
 				}
 			}
 			ctx := auth.WithAdmission(r.Context(), actor)
@@ -171,7 +167,7 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 		// outstanding write to the identity that prepared it, even if a
 		// different session arrived after its last profile read. Neither
 		// precondition can supply an identity or relax admission.
-		if isStateChangingMethod(r.Method) && (!matchesExpectation(r.Header, expectedActorHeader, id.UserID) ||
+		if (isStateChangingMethod(r.Method) || s.requestPolicy(r).policyEndpoint) && (!matchesExpectation(r.Header, expectedActorHeader, id.UserID) ||
 			!matchesExpectation(r.Header, expectedLineageHeader, id.SessionLineage)) {
 			s.credentialError(w, r, http.StatusConflict, "session_changed", "The active session changed. Review the action again.")
 			return
@@ -344,7 +340,7 @@ const teamPathPrefix = "/api/teams/"
 // mint a team). By-id run routes never reach here with a header that
 // matters: scopeRunByID resolved them to the resource's team upstream.
 func (s *Server) applyExplicitTeamScope(w http.ResponseWriter, r *http.Request, id auth.Identity) (auth.Identity, bool) {
-	requested := strings.TrimSpace(r.Header.Get(tenantScopeHeader))
+	requested := s.requestedTeam(r)
 	if requested == "" || requested == id.TeamID || strings.HasPrefix(r.URL.Path, teamPathPrefix) {
 		return id, true
 	}
@@ -355,6 +351,10 @@ func (s *Server) applyExplicitTeamScope(w http.ResponseWriter, r *http.Request, 
 	// the team's run lists and stats to it).
 	resolved, ok, err := s.identityInTeam(r.Context(), id, requested, false)
 	if err != nil {
+		if mapAuthErrorStatus(err) < http.StatusInternalServerError || errors.Is(err, auth.ErrMFAUnknown) {
+			s.authError(w, r.WithContext(auth.WithIdentity(r.Context(), id)), err)
+			return auth.Identity{}, false
+		}
 		httpError(w, http.StatusInternalServerError, "resolve standing in team %s: %v", requested, err)
 		return auth.Identity{}, false
 	}
@@ -399,9 +399,10 @@ func (s *Server) stampIdentity(w http.ResponseWriter, r *http.Request, id auth.I
 		// No tenant to stamp: tenant-free handlers read the auth
 		// identity (or opt out via WithoutTenantFilter); any
 		// tenant-scoped store call remains guarded fail-closed.
-		return ctx, true
+	} else {
+		ctx = store.WithIdentity(ctx, id.TeamID, id.UserID)
 	}
-	return store.WithIdentity(ctx, id.TeamID, id.UserID), true
+	return s.admitLanding(w, r.WithContext(ctx), id)
 }
 
 // requireSuperAdmin wraps next, allowing only platform super-admins: the
@@ -630,13 +631,25 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		p := s.requestPolicy(r)
+		if p.policyEndpoint {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		if !s.cfg.DisableAuth && s.authSvc != nil && !s.authSvc.MFAAvailable() &&
+			(!p.public && (s.extractBearer(r) != "" || !isPublicMarketplaceRead(r.Method, r.URL.Path)) ||
+				strings.HasPrefix(r.URL.Path, "/api/auth/") && r.URL.Path != "/api/auth/providers" ||
+				strings.HasPrefix(r.URL.Path, "/api/forge/") && strings.HasSuffix(r.URL.Path, "/callback")) {
+			w.Header().Set("Cache-Control", "no-store")
+			s.authError(w, r, auth.ErrMFAUnknown)
+			return
+		}
 		// Marketplace reads are public for anonymous callers (landing-page
 		// browse / .botz download). A request that carries a credential
 		// still goes through requireAuth so a signed-in viewer keeps
 		// org-scoped visibility; only the no-credential case bypasses.
 		// Dev mode (DisableAuth) keeps going through requireAuth so its
 		// synthesized super-admin identity is injected.
-		if s.requestPolicy(r).public || !s.cfg.DisableAuth && s.extractBearer(r) == "" && isPublicMarketplaceRead(r.Method, r.URL.Path) {
+		if p.public || !s.cfg.DisableAuth && s.extractBearer(r) == "" && isPublicMarketplaceRead(r.Method, r.URL.Path) {
 			prepared, done, ok := s.prepareRequest(w, r)
 			if !ok {
 				return

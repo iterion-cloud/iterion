@@ -85,7 +85,7 @@ func (s *Service) adminAuthority(ctx context.Context, actor Identity, target ide
 	}
 	enrolled := false
 	if act == mfa.AdminReset && s.records.Armed() {
-		held, err := s.records.factors.Credentials(ctx, target.ID)
+		held, err := s.factorView().Credentials(ctx, target.ID)
 		if err != nil {
 			return err
 		}
@@ -102,7 +102,10 @@ func (s *Service) adminAuthority(ctx context.Context, actor Identity, target ide
 		return err
 	}
 	r := mfa.Request{AccountID: u.ID, Root: actor.SessionLineage, Generation: actor.SessionGeneration, Use: mfa.StepUp, Scope: mfa.PlatformScope(), Category: mfa.Platform, Act: act, TargetAdmin: target.IsSuperAdmin, TargetEnrolled: enrolled, Carried: v.Assurance(), Account: a, RecordsArmed: s.records.Armed(), Now: s.now()}
-	d := mfa.Evaluate(r)
+	d, err := s.policyDecision(ctx, u, &r)
+	if err != nil {
+		return err
+	}
 	if !d.Verdict.ValidFor(u.ID, r.Root, r.Use, r.Scope) || !d.Verdict.ValidGeneration(r.Generation) || !d.Verdict.Authority().Met {
 		return ErrStepUp
 	}
@@ -110,7 +113,14 @@ func (s *Service) adminAuthority(ctx context.Context, actor Identity, target ide
 }
 
 func (s *Service) effectiveTarget(u identity.User) identity.User {
+	if s.records == nil {
+		return u
+	}
 	epoch := s.records.epoch.Load()
+	if u.Provenance != nil && u.Provenance.PlatformRole != nil && !s.trustedStamp(u.Provenance.PlatformRole) {
+		u.IsSuperAdmin = false
+		return u
+	}
 	u.IsSuperAdmin = u.Provenance.EffectivePlatformRole(u.IsSuperAdmin, epoch != nil, epoch != nil && epoch.roles[u.ID])
 	return u
 }
@@ -206,7 +216,20 @@ func (s *Service) adminAct(ctx context.Context, actor Identity, target identity.
 				if err = s.adminAuthority(tx, actor, live, p.operation(live)); err != nil {
 					return err
 				}
+				var prior policyState
+				if p.operation(live) == mfa.AdminReset || p.operation(live) == mfa.WritePlatformRole {
+					if err = s.records.store.FencePolicy(tx, []string{"admin-primaries"}); err != nil {
+						return err
+					}
+					prior, err = s.beforeChange(tx, live, mfa.PlatformScope())
+					if err != nil {
+						return err
+					}
+				}
 				if err = write(tx, live); err != nil {
+					return err
+				}
+				if err = s.afterChange(tx, prior, mfa.UnprovedRemoval); err != nil {
 					return err
 				}
 				if s.offline {

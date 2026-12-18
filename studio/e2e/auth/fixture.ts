@@ -9,7 +9,7 @@ export interface Server {
   origin: string;
   password: string;
   adminPassword: string;
-  command: (op: "arm" | "advance" | "invalid" | "legacy" | "code" | "link" | "sticky" | "expireSSO" | "orgSSO" |
+  command: (op: "arm" | "enforce" | "unknown" | "known" | "advance" | "invalid" | "legacy" | "code" | "link" | "sticky" | "expireSSO" | "orgSSO" |
     "rotate" | "erase" | "invite" | "revoke" | "sameTeam" | "teamless" | "config_editor" | "config_curator" | "mail", extra?: { uri?: string; seconds?: number }) => Promise<string>;
 }
 

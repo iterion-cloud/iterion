@@ -167,6 +167,12 @@ type Requirements struct {
 	// applied, or censused after an apply: data written under a capability
 	// is unreadable without it.
 	Capabilities []string `json:"capabilities,omitempty"`
+	// RequiresApplied names earlier steps whose apply records must be
+	// visible at majority before this step can be censused or claimed.
+	RequiresApplied []string `json:"requires_applied,omitempty"`
+	// TrackActivation preserves when the store first confirmed that a
+	// majority held the claim, separately from when the claim was made.
+	TrackActivation bool `json:"track_activation,omitempty"`
 	// Boot makes the boot floor refuse a server or a runner until the step
 	// is applied.
 	Boot bool `json:"boot,omitempty"`
@@ -248,8 +254,8 @@ type Target struct {
 	// Claim is the ledger entry whose revision PreApply is about to
 	// claim, or the acknowledged entry when Apply starts. It is a copy.
 	Claim Entry
-	// LedgerWriteTimeout bounds a snapshot that must be durable before
-	// the claim. Zero uses the default ledger bound.
+	// LedgerWriteTimeout bounds committed prerequisite reads and snapshot
+	// writes before a claim. Zero uses the default ledger bound.
 	LedgerWriteTimeout time.Duration
 	Backend            Backend
 	// StoreRoot is the filesystem store's root directory.
@@ -305,7 +311,7 @@ func ForMongo(db *mongo.Database) (*Handles, error) {
 	}, nil
 }
 
-// WithLedgerWriteTimeout applies the same write bound to claim snapshots.
+// WithLedgerWriteTimeout also bounds prerequisite reads and claim snapshots.
 func (h *Handles) WithLedgerWriteTimeout(timeout time.Duration) *Handles {
 	h.target.LedgerWriteTimeout = timeout
 	return h

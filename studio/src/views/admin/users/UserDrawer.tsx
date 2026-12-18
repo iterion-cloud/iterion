@@ -14,6 +14,7 @@
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "wouter";
+import MfaExemption from "./MfaExemption";
 
 import {
   eraseAdminUser,
@@ -127,6 +128,7 @@ export default function UserDrawer({
       ) : (
         <>
           <IdentitySection detail={detail} />
+          <MfaExemption userID={detail.user.id} email={detail.user.email} />
           <OrgsSection detail={detail} busy={busy} run={run} confirm={confirm} />
           <TeamsSection detail={detail} busy={busy} run={run} confirm={confirm} />
           <ErasureSection detail={detail} busy={busy} confirm={confirm} onErase={eraseNow} />

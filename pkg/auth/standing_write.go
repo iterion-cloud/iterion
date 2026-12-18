@@ -13,12 +13,17 @@ import (
 // PATSnapshot is the exact current row read for standing, independent
 // of the session that minted it and of the actor's current generation.
 type PATSnapshot struct {
+	ID, TeamID             string
 	UserID                 string
 	Usable                 bool
 	Floor, RevocationFloor int64
 	Assurance              *mfa.Assurance
 	Stamp                  *identity.ProvenanceStamp
 }
+type PATLister func(context.Context, string, time.Time) ([]PATSnapshot, error)
+
+func (s *Service) SetPATLister(list PATLister) { s.listPAT = list }
+
 type PATReader func(context.Context, string, time.Time) (PATSnapshot, error)
 type PATWriter interface {
 	Touch(ctx context.Context, id, userID string) error
@@ -27,7 +32,30 @@ type PATWriter interface {
 
 func (s *Service) SetPATReader(read PATReader, write PATWriter) { s.readPAT = read; s.writePAT = write }
 
+func (s *Service) patProof(row PATSnapshot, user, id string) mfa.Assurance {
+	if row.Assurance != nil && s.trustedStamp(row.Stamp) && row.Stamp.Matches("pat", user, id) {
+		return row.Assurance.Clone()
+	}
+	if s.records != nil {
+		return mfa.MissingAssurance()
+	}
+	return mfa.LegacyAssurance(nil)
+}
+
 func (s *Service) presentation(ctx context.Context, id Identity, scope mfa.Scope, use mfa.Use) (identity.User, mfa.Verdict, error) {
+	var u identity.User
+	var v mfa.Verdict
+	err := s.policyRead(ctx, func(tx context.Context) error {
+		var err error
+		u, v, err = s.presentIn(tx, id, scope, use)
+		return err
+	})
+	return u, v, err
+}
+func (s *Service) presentIn(ctx context.Context, id Identity, scope mfa.Scope, use mfa.Use) (identity.User, mfa.Verdict, error) {
+	if !s.MFAAvailable() {
+		return identity.User{}, mfa.Verdict{}, ErrMFAUnknown
+	}
 	if id.Credential == CredentialWSTicket {
 		id.Credential = id.MintedBy
 		id.MintedBy = ""
@@ -46,6 +74,10 @@ func (s *Service) presentation(ctx context.Context, id Identity, scope mfa.Scope
 	if err = sessionRefusal(u); err != nil {
 		return identity.User{}, mfa.Verdict{}, err
 	}
+	id.IsSuperAdmin = id.IsSuperAdmin && u.IsSuperAdmin
+	if scope.Kind == mfa.ScopeTeam && id.PinRefusesTeam(scope.TeamID) || scope.Kind == mfa.ScopeOrg && id.PinRefusesOrg(scope.OrgID) {
+		return identity.User{}, mfa.Verdict{}, ErrNotDerivable
+	}
 	carried := mfa.LegacyAssurance(nil)
 	root := SessionRoot{ID: id.SessionLineage, Generation: id.SessionGeneration}
 	pat := id.Credential == CredentialPAT
@@ -56,14 +88,10 @@ func (s *Service) presentation(ctx context.Context, id Identity, scope mfa.Scope
 			if err != nil {
 				return identity.User{}, mfa.Verdict{}, err
 			}
-			if !row.Usable || row.UserID != u.ID || row.Floor != u.TokenFloor || row.RevocationFloor != u.TokenRevocationFloor {
+			if !row.stands(u) || !u.IsSuperAdmin && row.TeamID != "" && scope.Kind == mfa.ScopeTeam && row.TeamID != scope.TeamID {
 				return identity.User{}, mfa.Verdict{}, ErrTokenRevoked
 			}
-			if row.Assurance != nil && row.Stamp.Matches("pat", u.ID, id.CredentialID) {
-				carried = row.Assurance.Clone()
-			} else if s.records != nil {
-				carried = mfa.MissingAssurance()
-			}
+			carried = s.patProof(row, u.ID, id.CredentialID)
 		} else if s.records != nil {
 			return identity.User{}, mfa.Verdict{}, ErrTokenInvalid
 		}
@@ -77,22 +105,12 @@ func (s *Service) presentation(ctx context.Context, id Identity, scope mfa.Scope
 		}
 		carried = s.carriedSession(live)
 	}
-	v, err := s.carry(u, a, root, carried, use, scope, pat)
+	v, err := s.carry(ctx, u, a, root, carried, use, scope, pat)
 	return u, v, err
 }
 
 func (s *Service) StandingFor(ctx context.Context, id Identity, op mfa.Operation) (identity.User, mfa.Verdict, error) {
-	if id.Credential == CredentialDevMode {
-		return devModeDerivation(id).User, mfa.Verdict{}, nil
-	}
-	u, v, err := s.presentation(ctx, id, landing(id.OrgID, id.TeamID), mfa.Check)
-	if err != nil {
-		return identity.User{}, mfa.Verdict{}, err
-	}
-	if !v.Allows(op) {
-		return identity.User{}, mfa.Verdict{}, ErrRestricted
-	}
-	return u, v, nil
+	return s.StandingAt(ctx, id, resolvedLanding(ctx, id), op)
 }
 
 func (s *Service) rescope(ctx context.Context, actor, dest Identity) (mfa.Verdict, error) {
@@ -102,6 +120,13 @@ func (s *Service) rescope(ctx context.Context, actor, dest Identity) (mfa.Verdic
 	scope := landing(dest.OrgID, dest.TeamID)
 	stepIn := dest.IsSuperAdmin && (dest.TeamID != "" && dest.Role == "" || dest.OrgID != "" && dest.OrgRole == "")
 	if stepIn {
+		// The platform check below replaces the destination policy.
+		// Resolve the team and its declared parent before changing scope.
+		if s.RecordsEnabled() {
+			if err := s.verifyLanding(ctx, scope); err != nil {
+				return mfa.Verdict{}, err
+			}
+		}
 		d, err := s.CheckDerivation(ctx, actor, ExercisePlatformAuthority)
 		if err != nil {
 			return mfa.Verdict{}, err

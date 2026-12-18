@@ -73,6 +73,9 @@ func (s *Service) beginErasure(ctx context.Context, u identity.User, res *EraseR
 				if err = s.records.store.DeleteByUser(tx, u.ID); err != nil {
 					return err
 				}
+				if err := s.records.store.EraseTimeline(tx, u.ID); err != nil {
+					return err
+				}
 				role := false
 				p := live.Provenance.Clone()
 				if p == nil {
@@ -125,6 +128,9 @@ func (s *Service) finishErasure(ctx context.Context, id string) (identity.User, 
 					return err
 				}
 				if err := s.records.store.DeleteByUser(tx, id); err != nil {
+					return err
+				}
+				if err := s.records.store.EraseTimeline(tx, id); err != nil {
 					return err
 				}
 			}

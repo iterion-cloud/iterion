@@ -617,6 +617,9 @@ func (s *Server) handleEnablePAT(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if t.TeamID == "" && !s.platformAuthorityStands(w, r) {
+		return
+	}
 	changed := t.DisabledAt != nil
 	if s.authSvc.RecordsEnabled() {
 		replayed, err := s.authSvc.PATWrite(r.Context(), id, t.TeamID, "enable-pat", []string{t.ID}, func(w auth.Write) error {
@@ -624,6 +627,9 @@ func (s *Server) handleEnablePAT(w http.ResponseWriter, r *http.Request) {
 			prior, err := s.pats.Get(w.Context(), t.ID)
 			if err != nil {
 				return err
+			}
+			if prior.UserID != id.UserID || prior.TeamID != t.TeamID {
+				return auth.ErrNotDerivable
 			}
 			changed = prior.DisabledAt != nil || prior.TokenFloor < u.TokenFloor
 			return s.pats.EnableAtFloor(w.Context(), t.ID, u.ID, u.TokenFloor, u.TokenRevocationFloor)
@@ -896,10 +902,16 @@ func (s *Server) patStanding(ctx context.Context, t pat.Token) (auth.Identity, i
 	var orgID string
 	if teamID != "" {
 		mb, err := st.GetMembership(ctx, u.ID, teamID)
-		if err != nil {
+		switch {
+		case err == nil:
+			role = mb.Role
+		case t.TeamID == "" && u.IsSuperAdmin && errors.Is(err, identity.ErrNotFound):
+			// A platform administrator can select a default without a
+			// grant. An unpinned PAT follows that choice with no team
+			// role. Its authority still has to stand at platform use.
+		default:
 			return auth.Identity{}, identity.User{}, patReadFailure(fmt.Sprintf("read the membership of %s in team %s", u.ID, teamID), err, "token team unavailable")
 		}
-		role = mb.Role
 		// The parent org, which the browser path carries on the JWT. A PAT
 		// identity is FIXED for the token's whole life — there is no
 		// session to switch scope on — so an org dropped because the read
@@ -949,12 +961,14 @@ func (s *Server) patStanding(ctx context.Context, t pat.Token) (auth.Identity, i
 	if s.authSvc == nil {
 		return auth.Identity{}, identity.User{}, errors.New("auth: missing PAT standing service")
 	}
-	live, err := s.authSvc.CheckStanding(ctx, principal)
+	live, err := s.authSvc.AdmissionStanding(ctx, principal)
 	if err != nil {
 		return auth.Identity{}, identity.User{}, patStandingFailure{err}
 	}
-	s.markPATUsed(t.ID)
 	principal.IsSuperAdmin = principal.IsSuperAdmin && live.IsSuperAdmin
+	if role == "" && !principal.IsSuperAdmin {
+		return auth.Identity{}, identity.User{}, patStandingFailure{auth.ErrTokenRevoked}
+	}
 	return principal, live, nil
 }
 
@@ -968,6 +982,23 @@ func (s *Server) wirePATState() {
 	if s.authSvc == nil {
 		return
 	}
+	snapshot := func(row pat.Token, now time.Time) auth.PATSnapshot {
+		return auth.PATSnapshot{ID: row.ID, TeamID: row.TeamID, UserID: row.UserID, Usable: row.Usable(now, s.cfg.PATMaxTTL), Floor: row.TokenFloor, RevocationFloor: row.TokenRevocationFloor, Assurance: row.Assurance, Stamp: row.ProofStamp}
+	}
+	s.authSvc.SetPATLister(func(ctx context.Context, userID string, now time.Time) ([]auth.PATSnapshot, error) {
+		if s.pats == nil {
+			return nil, nil
+		}
+		rows, err := s.pats.ListByUser(ctx, userID)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]auth.PATSnapshot, 0, len(rows))
+		for _, row := range rows {
+			out = append(out, snapshot(row, now))
+		}
+		return out, nil
+	})
 	s.authSvc.SetPATReader(func(ctx context.Context, id string, now time.Time) (auth.PATSnapshot, error) {
 		if s.pats == nil {
 			return auth.PATSnapshot{}, nil
@@ -979,7 +1010,7 @@ func (s *Server) wirePATState() {
 		if err != nil {
 			return auth.PATSnapshot{}, err
 		}
-		return auth.PATSnapshot{UserID: row.UserID, Usable: row.Usable(now, s.cfg.PATMaxTTL), Floor: row.TokenFloor, RevocationFloor: row.TokenRevocationFloor, Assurance: row.Assurance, Stamp: row.ProofStamp}, nil
+		return snapshot(row, now), nil
 	}, s.pats)
 }
 

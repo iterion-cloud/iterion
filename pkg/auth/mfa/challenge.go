@@ -27,6 +27,7 @@ type Options struct {
 }
 
 type Service struct {
+	writer  func(time.Time, []string) bool
 	store   Store
 	ring    KeyRing
 	opts    Options

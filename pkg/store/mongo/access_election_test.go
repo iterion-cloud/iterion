@@ -12,6 +12,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/mongo/readconcern"
 	"go.mongodb.org/mongo-driver/v2/mongo/writeconcern"
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
@@ -189,9 +190,11 @@ func TestW2403W2603W2801RemovalElection(t *testing.T) {
 	if _, err := svc.CheckStanding(ctx, id); err != nil {
 		t.Fatalf("standing before loss: %T", err)
 	}
+	policy := newPSAPolicy(t, db.Client().Database(db.Name()+"_policy"))
 	resetStalled, resetRolledBack, resetRestored := resetElection(t, db)
 	barrier()
 	stall()
+	policy.stalled()
 	resetStalled()
 	remove(false)
 	checkState(true)
@@ -199,6 +202,7 @@ func TestW2403W2603W2801RemovalElection(t *testing.T) {
 		t.Fatal("missing or duplicate primary-only signal")
 	}
 	elected := awaitElection(t, db, "primary-applied", "secondary-elected", hello.Me)
+	policy.checkRows(readconcern.Local(), 0)
 	resetRolledBack()
 	checkState(false)
 	if _, err := st.GetInvitation(ctx, pending.ID); err != nil {
@@ -208,6 +212,7 @@ func TestW2403W2603W2801RemovalElection(t *testing.T) {
 		t.Fatal("unexpected final primary")
 	}
 	barrier()
+	policy.recover(false)
 	resetRestored()
 	checkState(false)
 	inGap := login()

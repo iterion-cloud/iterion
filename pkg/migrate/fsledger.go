@@ -112,20 +112,65 @@ func (l *FSLedger) Swap(ctx context.Context, prev, next Entry) (Entry, error) {
 		stored.History[len(stored.History)-1].At = time.Now().UTC().Truncate(time.Millisecond)
 	}
 	if i >= 0 {
+		// An observer can install this time without moving the runner's
+		// revision. Always preserve that value from the locked file.
+		if a := doc.Entries[i].Activation; a != nil {
+			stored.Activation = &Activation{At: a.At}
+			if a.At.IsZero() && stored.Apply != nil && !stored.Apply.ClaimAcknowledgedAt.IsZero() {
+				stored.Activation.At = time.Now().UTC().Truncate(time.Millisecond)
+			}
+		}
 		doc.Entries[i] = stored
 	} else {
 		doc.Entries = append(doc.Entries, stored)
 	}
 	slices.SortFunc(doc.Entries, func(a, b Entry) int { return strings.Compare(a.StepID, b.StepID) })
+	if err := l.write(doc); err != nil {
+		return Entry{}, err
+	}
+	return stored.Clone(), nil
+}
+
+// ObserveActivation fixes the activation on the file clock. The file is
+// the committed copy and a racing acknowledgement holds the same lock.
+func (l *FSLedger) ObserveActivation(ctx context.Context, e Entry) (time.Time, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	lock, err := l.lock(ctx)
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer func() { _ = lock.Unlock() }()
+	doc, err := l.read()
+	if err != nil {
+		return time.Time{}, err
+	}
+	for _, current := range doc.Entries {
+		if current.StepID != e.StepID || current.Activation == nil || current.Apply == nil ||
+			e.FirstApplyAt().IsZero() || !e.FirstApplyAt().Equal(current.FirstApplyAt()) {
+			continue
+		}
+		if current.Activation.At.IsZero() {
+			current.Activation.At = time.Now().UTC().Truncate(time.Millisecond)
+			if err := l.write(doc); err != nil {
+				return time.Time{}, err
+			}
+		}
+		return current.Activation.At, nil
+	}
+	return time.Time{}, fmt.Errorf("%w: no matching activation claim for %s", ErrLedgerConflict, e.StepID)
+}
+
+func (l *FSLedger) write(doc fsLedgerDoc) error {
 	doc.Format = fsLedgerFormat
 	b, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
-		return Entry{}, fmt.Errorf("migrate: encode ledger %s: %w", l.path, err)
+		return fmt.Errorf("migrate: encode ledger %s: %w", l.path, err)
 	}
 	if err := store.WriteFileAtomic(l.path, append(b, '\n'), 0o600); err != nil {
-		return Entry{}, fmt.Errorf("migrate: write ledger %s: %w", l.path, err)
+		return fmt.Errorf("migrate: write ledger %s: %w", l.path, err)
 	}
-	return stored.Clone(), nil
+	return nil
 }
 
 func (l *FSLedger) read() (fsLedgerDoc, error) {

@@ -89,6 +89,9 @@ type challengeResponse struct {
 // CLI-driven surface; extend it route-by-route as schemas are needed.
 func routeSchemas() map[string]routeOp {
 	factorErrors := map[int]string{401: "Authentication required or mfa_invalid", 403: "mfa_not_armed, step_up_required or restricted_session", 409: "mfa_ambiguous_code or credential_change_busy", 429: "Throttled like a sign-in"}
+	policyErrors := map[int]string{400: "mfa_policy_invalid", 401: "Authentication required", 403: "Insufficient permissions, restricted_session, step_up_required or mfa_policy_not_met", 409: "session_changed, mfa_policy_conflict or credential_change_busy", 422: "idempotency_key_mismatch", 503: "mfa_state_unknown or credential_not_durable"}
+	readPolicy := routeOp{response: mfa.PolicyView{}, errors: policyErrors, description: "Read this level, effective policy, sources and time-limited holds."}
+	writePolicy := routeOp{request: mfa.PolicyChange{}, response: mfa.PolicyView{}, errors: policyErrors, credentialAct: true, description: "Replace this level at its current revision. Supply an empty policy object to inherit."}
 	return map[string]routeOp{
 		"POST /api/webhooks/deliveries/{id}/retry": {
 			response: webhookAcceptedResponse{}, responseStatus: 202,
@@ -104,6 +107,16 @@ func routeSchemas() map[string]routeOp {
 			description: "Answer an offered challenge using its ticket, method and factor_id. For link, omit code and open authorize_url in the same browser. An optional local next path resumes the browser sign-in. Native clients set desktop=1 and a loopback next URL, open authorize_url in the system browser and redeem the returned ticket at /api/auth/desktop/exchange. A further challenge issues no session. A replay of the final recovery code can return a receipt only.",
 			errors:      factorErrors,
 		},
+		"GET /api/me/mfa/policy":                     {response: mfa.Guidance{}, errors: policyErrors, description: "Read personal MFA requirements, registration options and deadlines, including on a restricted session."},
+		"GET /api/admin/mfa/policy":                  readPolicy,
+		"PUT /api/admin/mfa/policy":                  writePolicy,
+		"GET /api/orgs/{id}/mfa/policy":              readPolicy,
+		"PUT /api/orgs/{id}/mfa/policy":              writePolicy,
+		"GET /api/teams/{id}/mfa/policy":             readPolicy,
+		"PUT /api/teams/{id}/mfa/policy":             writePolicy,
+		"GET /api/admin/users/{id}/mfa/exemption":    {response: mfa.ExemptionView{}, errors: policyErrors, description: "Read a user's MFA exemption."},
+		"PUT /api/admin/users/{id}/mfa/exemption":    {request: mfa.ExemptionChange{}, response: mfa.ExemptionView{}, errors: policyErrors, credentialAct: true, description: "Grant a different user a time-limited exemption with a reason."},
+		"DELETE /api/admin/users/{id}/mfa/exemption": {responseStatus: 204, errors: policyErrors, credentialAct: true, description: "Revoke a different user's exemption.", query: []queryParam{{name: "revision", description: "Required current revision of the exemption.", schemaType: "integer"}}},
 		"GET /api/admin/mfa/inventory": {
 			response: factorInventoryResponse{}, description: "Super-admin only. Count enrolled factors and active recovery batches by method, algorithm and class.",
 			errors: map[int]string{401: "Authentication required", 403: "Super-admin required"},

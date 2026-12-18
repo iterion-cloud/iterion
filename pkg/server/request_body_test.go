@@ -209,6 +209,7 @@ func TestRequestBodyStreamsAreBoundedInTheHandler(t *testing.T) {
 func TestRequestBodyRestrictedOperationsAreExact(t *testing.T) {
 	allowed := map[string]mfa.Operation{
 		"GET /api/me/sso/{provider}/link/start":  mfa.ProveHeldFactor,
+		"GET /api/me/mfa/policy":                 mfa.ReadOwnProfile,
 		"GET /api/auth/me":                       mfa.ReadOwnProfile,
 		"POST /api/me/sessions/revoke-all":       mfa.RevokeAccess,
 		"POST /api/auth/logout":                  mfa.SignOutCurrent,

@@ -309,6 +309,9 @@ func (s *Server) ListenAndServe() error {
 	s.startRunOutcomeSpine()
 	s.startConnectorWorker()
 	s.startConnectorPollers()
+	if s.authSvc.RecordsEnabled() && !s.cfg.DisableAuth {
+		s.goUntilShutdown("server.mfaWarnings", s.authSvc.RunMFAWarnings)
+	}
 	// Sweep abandoned OIDC PendingAuth entries — a user who clicks
 	// "Sign in with Google" then closes the tab never returns to
 	// trigger the lazy eviction inside Take, so without this the

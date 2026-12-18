@@ -13,6 +13,7 @@ import (
 // MemoryStore uses one coordinator with the account, PAT and session stores.
 // Stored values are immutable. Publish replaces maps, never a live slice.
 type MemoryStore struct {
+	policy  memoryPolicies
 	coord   *credentialtx.Memory
 	factors map[string]Factor
 	batches map[string]RecoveryBatch
@@ -33,9 +34,10 @@ func NewMemoryStore(coordinators ...*credentialtx.Memory) *MemoryStore {
 }
 
 func (m *MemoryStore) clone() *MemoryStore {
-	return &MemoryStore{coord: m.coord, factors: maps.Clone(m.factors), batches: maps.Clone(m.batches), flows: maps.Clone(m.flows)}
+	return &MemoryStore{coord: m.coord, policy: m.policy.copy(), factors: maps.Clone(m.factors), batches: maps.Clone(m.batches), flows: maps.Clone(m.flows)}
 }
 func (m *MemoryStore) publish(staged *MemoryStore) {
+	m.policy = staged.policy
 	m.factors, m.batches, m.flows = staged.factors, staged.batches, staged.flows
 }
 func (m *MemoryStore) view(ctx context.Context) (*MemoryStore, func(), error) {

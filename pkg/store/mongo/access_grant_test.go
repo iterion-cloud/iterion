@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"go.mongodb.org/mongo-driver/v2/mongo"
+
 	"github.com/iterion-cloud/iterion/pkg/auth"
 	"github.com/iterion-cloud/iterion/pkg/identity"
 	"github.com/iterion-cloud/iterion/pkg/pat"
@@ -37,14 +39,20 @@ func psaPATReader(s *auth.Service, rows *pat.MongoStore) {
 		if err != nil {
 			return auth.PATSnapshot{}, err
 		}
-		return auth.PATSnapshot{UserID: t.UserID, Usable: t.Usable(now, time.Hour), Floor: t.TokenFloor, RevocationFloor: t.TokenRevocationFloor, Assurance: t.Assurance, Stamp: t.ProofStamp}, nil
+		return auth.PATSnapshot{ID: t.ID, TeamID: t.TeamID, UserID: t.UserID, Usable: t.Usable(now, time.Hour), Floor: t.TokenFloor, RevocationFloor: t.TokenRevocationFloor, Assurance: t.Assurance, Stamp: t.ProofStamp}, nil
 	}, rows)
 }
 
 func TestW2804ScopedRoleWriteDuringAdminAct(t *testing.T) {
 	db, _, _ := psaWithoutItsSecondary(t)
+	scopedRoleWriteDuringAdminAct(t, db, db)
+}
+
+func scopedRoleWriteDuringAdminAct(t *testing.T, db, other *mongo.Database) {
+	t.Helper()
 	var log bytes.Buffer
-	svc, owner, rows, signer := psaAccessFixture(t, db, &log)
+	ring, signer := accessFixtureKeys(t)
+	svc, owner, rows := accessFixtureOwner(t, db, &log, ring, signer)
 	st := svc.Store()
 	ctx := t.Context()
 	psaPATReader(svc, rows)
@@ -99,6 +107,15 @@ func TestW2804ScopedRoleWriteDuringAdminAct(t *testing.T) {
 	if err := svc.ArmRecords(ctx, time.Now(), map[string]bool{admin.UserID: true}); err != nil {
 		t.Fatal(err)
 	}
+	granter := svc
+	if db != other {
+		var rows *pat.MongoStore
+		granter, rows = accessPod(t, other, &log, ring, ring, signer)
+		if err := granter.ArmRecords(ctx, time.Now(), map[string]bool{admin.UserID: true}); err != nil {
+			t.Fatal(err)
+		}
+		psaPATReader(granter, rows)
+	}
 	store := &beforeAdminWrite{Store: st, target: member.ID}
 	svc.SetStoreForTest(store)
 	target := func() identity.User {
@@ -113,8 +130,8 @@ func TestW2804ScopedRoleWriteDuringAdminAct(t *testing.T) {
 			v := target()
 			c := auth.WithTarget(auth.WithAdmission(ctx, u), v)
 			change := auth.GrantChange{MemberID: v.ID, OrgID: org, OrgOnly: true, BindingFields: []string{string(role)}, Kind: "write_org_member"}
-			_, err := svc.GrantMutation(c, pinned, change, func(tx context.Context) error {
-				return st.UpsertOrgMembership(tx, identity.OrgMembership{UserID: v.ID, OrgID: org, Role: role})
+			_, err := granter.GrantMutation(c, pinned, change, func(tx context.Context) error {
+				return granter.Store().UpsertOrgMembership(tx, identity.OrgMembership{UserID: v.ID, OrgID: org, Role: role})
 			})
 			return err
 		}

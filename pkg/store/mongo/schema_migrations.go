@@ -45,8 +45,9 @@ type SchemaMigrations struct {
 }
 
 var (
-	_ migrate.Ledger          = (*SchemaMigrations)(nil)
-	_ migrate.CommittedReader = (*SchemaMigrations)(nil)
+	_ migrate.Ledger             = (*SchemaMigrations)(nil)
+	_ migrate.CommittedReader    = (*SchemaMigrations)(nil)
+	_ migrate.ActivationObserver = (*SchemaMigrations)(nil)
 )
 
 // NewSchemaMigrations returns the ledger of db.
@@ -103,6 +104,50 @@ func (s *SchemaMigrations) CommittedEntry(ctx context.Context, stepID string) (m
 	return e, true, nil
 }
 
+// ObserveActivation handles the interval between a majority committing
+// the claim and the runner writing its acknowledgement. Both writers
+// install the first store instant in the ledger entry itself. A poll
+// observes only its own step and cannot create a claim or move its revision.
+func (s *SchemaMigrations) ObserveActivation(ctx context.Context, e migrate.Entry) (time.Time, error) {
+	ctx, cancel := context.WithTimeout(ctx, LedgerWriteTimeout)
+	defer cancel()
+	claim := e.FirstApplyAt()
+	read := func() (migrate.Entry, error) {
+		cur, ok, err := s.CommittedEntry(ctx, e.StepID)
+		if err != nil {
+			return migrate.Entry{}, err
+		}
+		if !ok || cur.Activation == nil || cur.Apply == nil || claim.IsZero() || !cur.FirstApplyAt().Equal(claim) {
+			return migrate.Entry{}, fmt.Errorf("%w: no matching activation claim for %s", migrate.ErrLedgerConflict, e.StepID)
+		}
+		return cur, nil
+	}
+	cur, err := read()
+	if err != nil {
+		return time.Time{}, err
+	}
+	if !cur.Activation.At.IsZero() {
+		return cur.Activation.At, nil
+	}
+	// A racing runner can move the revision or complete the stamp, and a
+	// competing server can stamp without changing the revision. Re-read
+	// at majority in all cases before allowing service.
+	filter := bson.M{"_id": e.StepID, "revision": cur.Revision, "activation.at": bson.M{"$exists": false}}
+	if _, err := s.coll.UpdateOne(ctx, filter, mongo.Pipeline{
+		{{Key: "$set", Value: bson.M{"activation.at": "$$NOW"}}},
+	}); err != nil {
+		return time.Time{}, swapFailed("activation", cur, LedgerWriteTimeout, err)
+	}
+	cur, err = read()
+	if err != nil {
+		return time.Time{}, err
+	}
+	if cur.Activation.At.IsZero() {
+		return time.Time{}, fmt.Errorf("%w: activation of %s is still pending", migrate.ErrLedgerConflict, e.StepID)
+	}
+	return cur.Activation.At, nil
+}
+
 // Swap implements migrate.Ledger: an insert when prev is absent (a
 // duplicate _id is the conflict), otherwise a replace whose filter pins
 // the revision, the state and the census fingerprint prev carries.
@@ -137,11 +182,12 @@ func (s *SchemaMigrations) Swap(ctx context.Context, prev, next migrate.Entry) (
 	} else {
 		filter = append(filter, bson.E{Key: "census", Value: bson.D{{Key: "$exists", Value: false}}})
 	}
+	var pipeline mongo.Pipeline
 	if stored.ClaimsFirstApply() && prev.FirstApplyAt().IsZero() {
 		// Pin the first claim to the primary's clock in the winning swap.
 		// Keep every operator-provided value literal (including strings
 		// starting with '$'). The post-image feeds the acknowledgement.
-		pipeline := mongo.Pipeline{
+		pipeline = mongo.Pipeline{
 			{{Key: "$replaceWith", Value: bson.M{"$literal": stored}}},
 			{{Key: "$set", Value: bson.M{"history": bson.M{"$map": bson.M{
 				"input": "$history", "as": "event",
@@ -152,6 +198,21 @@ func (s *SchemaMigrations) Swap(ctx context.Context, prev, next migrate.Entry) (
 				}},
 			}}}}},
 		}
+	} else if prev.Activation != nil {
+		// A server can observe an acknowledged write before the runner
+		// returns from its claim swap. Use the actual document's activation
+		// even on a resume with an older in-memory copy of this revision.
+		var activation any = "$activation"
+		if stored.Apply != nil && !stored.Apply.ClaimAcknowledgedAt.IsZero() {
+			activation = bson.M{"at": bson.M{"$ifNull": bson.A{"$activation.at", "$$NOW"}}}
+		}
+		pipeline = mongo.Pipeline{
+			{{Key: "$replaceWith", Value: bson.M{"$mergeObjects": bson.A{
+				bson.M{"$literal": stored}, bson.M{"activation": activation},
+			}}}},
+		}
+	}
+	if len(pipeline) != 0 {
 		var post migrate.Entry
 		err := s.coll.FindOneAndUpdate(ctx, filter, pipeline,
 			options.FindOneAndUpdate().SetReturnDocument(options.After)).Decode(&post)

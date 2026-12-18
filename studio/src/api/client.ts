@@ -248,11 +248,18 @@ export async function beforeSignIn(): Promise<SignOutResult | "none"> {
 // new identity is read, so the read is not blocked by a record whose session
 // is already gone from the jar.
 export function sessionDelivered(): void {
+  sessionReplaced();
+  recordRenewal();
+}
+
+// An identity read can discover cookies another tab replaced. Discard
+// the previous session's attempts, including retries, without publishing
+// a local renewal stamp. Navigating inside the same session does neither.
+export function sessionReplaced(): void {
   leaveActContext();
   sessionGeneration++;
   cancelScheduledRefresh();
   abortRefreshInFlight();
-  recordRenewal();
 }
 
 // RefreshFlight is the POST /auth/refresh in flight. Concurrent callers share
@@ -349,7 +356,7 @@ function abortRefreshInFlight(): void {
 // browser holds: "live" — the access cookie still works; "expired" — the
 // server refused it (401/403); "unknown" — it could not answer (5xx, rate
 // limit, no answer).
-type SessionLiveness = "live" | "expired" | "unknown";
+type SessionLiveness = "live" | "expired" | "unknown" | "mfa_state_unknown";
 
 // LIVENESS_READ_TIMEOUT_MS bounds that read. It exists to AVOID a rotation
 // another tab already made, and a read that cannot answer in time says
@@ -385,7 +392,17 @@ const LIVENESS_READ_TIMEOUT_MS = 1500;
 // also covers a tab that was suspended while the renewal happened.
 async function readSessionLiveness(): Promise<SessionLiveness> {
   try {
-    const res = await fetchWithin(`${BASE_URL}/auth/me`, { credentials: "include" }, LIVENESS_READ_TIMEOUT_MS);
+    // Inspect a typed outage under the same deadline as the probe.
+    // A sibling pod answering refresh must not reopen this workspace.
+    const generation = sessionGeneration;
+    let paused = false;
+    const res = await fetchWithin(`${BASE_URL}/auth/me`, { credentials: "include" }, LIVENESS_READ_TIMEOUT_MS, async (r) => {
+      if (r.status === 503) paused = (await r.json().catch(() => null))?.error_code === "mfa_state_unknown";
+    });
+    if (paused) {
+      if (generation === sessionGeneration && !signOutInProgress() && !changingRoot()) reconcileSession("mfa_state_unknown");
+      return "mfa_state_unknown";
+    }
     if (res.ok) return "live";
     return res.status === 401 || res.status === 403 ? "expired" : "unknown";
   } catch {
@@ -485,7 +502,10 @@ function startRefreshFlight(): RefreshFlight {
     signal: abort.signal,
   })
     .then(async (r): Promise<RefreshOutcome> => {
-      const { restricted, incomplete } = await inspectSessionResult(id, r, "refresh");
+      const { restricted, incomplete, mfaUnknown } = await inspectSessionResult(id, r, "refresh");
+      if (mfaUnknown && generation === sessionGeneration && !abort.signal.aborted && !signOutInProgress()) {
+        reconcileSession("mfa_state_unknown");
+      }
       const outcome = refreshOutcomeOf(r.status);
       if (outcome.kind === "renewed" && generation === sessionGeneration && !abort.signal.aborted) {
         recordRenewal();
@@ -533,7 +553,9 @@ async function renewAfterRefusal(evidenceSentAt: number, origin: "request" | "id
   const generation = sessionGeneration;
   let since = renewedSince(evidenceSentAt);
   if (since === null && origin === "request") {
-    if ((await readSessionLiveness()) === "live") return { kind: "superseded" };
+    const liveness = await readSessionLiveness();
+    if (liveness === "live") return { kind: "superseded" };
+    if (liveness === "mfa_state_unknown") return { kind: "unavailable", status: 503 };
     if (generation !== sessionGeneration) return { kind: "unavailable", status: null };
     since = renewedSince(evidenceSentAt);
   }

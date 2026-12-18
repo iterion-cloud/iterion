@@ -167,3 +167,17 @@ it("correlates one fresh sign-in in this tab without persisting form data or arb
   vi.advanceTimersByTime(11 * 60_000);
   expect(consumeProofReturn("owner", expired)).toBeNull();
 });
+
+it.each([
+  ["/studio/admin/settings/mfa-policy?next=discard#draft", "/studio/admin/settings/mfa-policy"],
+  ["/studio/teams/team-1?tab=discard", "/studio/teams/team-1?tab=mfa-policy"],
+  ["/studio/orgs/org_2#discard", "/studio/orgs/org_2?tab=governance"],
+  ["/studio/teams/team%2Fdiscard", "/studio/account?tab=security"],
+  ["//discard.test/studio/admin/settings/mfa-policy", "/studio/account?tab=security"],
+])("restores only a validated MFA review screen from %s", (source, expected) => {
+  const login = new URL(freshLoginURL("actor", source), location.origin);
+  const destination = new URL(login.searchParams.get("next") ?? "", location.origin);
+  expect(JSON.stringify(sessionStorage)).not.toContain("discard");
+  expect(consumeProofReturn("actor", destination.search)).toEqual(expected);
+  expect(consumeProofReturn("actor", destination.search)).toBeNull();
+});

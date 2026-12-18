@@ -226,6 +226,10 @@ func (s *Service) commitPasswordAct(ctx context.Context, p passwordAct, before i
 	default:
 		return LoginResult{}, ErrInvalidCredentials
 	}
+	prior, err := s.beforeFactsChange(ctx, u, a, mfa.AccountScope())
+	if err != nil {
+		return LoginResult{}, err
+	}
 	next.SetPassword(hash, password, now)
 	_, err = s.store.WriteCredential(ctx, u.ID, identity.CredentialWrite{
 		IfVersion: &before.CredentialVersion, Advance: true, Standing: p.kind != sessionPassword,
@@ -239,6 +243,9 @@ func (s *Service) commitPasswordAct(ctx context.Context, p passwordAct, before i
 	}
 	if err != nil {
 		return LoginResult{}, bootstrapConflict(err)
+	}
+	if err = s.afterChange(ctx, prior, mfa.UnprovedRemoval); err != nil {
+		return LoginResult{}, err
 	}
 	if err = s.reportRecovery(ctx, u, a); err != nil {
 		return LoginResult{}, err

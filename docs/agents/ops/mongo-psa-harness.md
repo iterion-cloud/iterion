@@ -20,8 +20,15 @@ builds each package's test binary, starts `iterion-psa-p-<run>` (priority
 2), `iterion-psa-s-<run>` and `iterion-psa-a-<run>` (arbiter) on the
 `iterion-psa-net-<run>` network — `<run>` the suffix of its own `mktemp`
 work dir, so two runs never meet — waits for all three before
-`rs.initiate`, runs the healthy phase, then stops the secondary and
-restarts the primary and runs the degraded phase. The tests run in a
+`rs.initiate` and runs three phases. First, `TestW2402PolicyOnPSA`
+stalls replication and checks that a clean read can proceed but a
+policy change, exemption or deadline cannot report success without
+majority acknowledgement. It checks the original receipts after catch-up.
+Next, `TestW2403W2603W2801RemovalElection` has the harness stop the
+primary, elect the secondary and restore replication. A new client
+must recover only committed operations and retry those rolled back.
+Finally the harness stops the secondary and restarts the primary for
+the degraded phase. The tests run in a
 throwaway alpine container on that network, where the members' host names
 resolve. On exit the run removes, by exact name, only what it created, then
 its work dir once checked to be the one it made under `$TMPDIR`.

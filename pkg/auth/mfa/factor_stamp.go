@@ -17,10 +17,10 @@ type FactorStamp struct {
 	Digest    [sha512.Size384]byte `bson:"digest"`
 }
 
-const factorStep = "mfa-records-armed"
+const factorStep = RecordsStep
 
 func newFactorStamp(at time.Time) FactorStamp {
-	return FactorStamp{Steps: []string{factorStep}, WrittenAt: at}
+	return FactorStamp{Steps: WriterSteps(), WrittenAt: at}
 }
 
 func (s FactorStamp) matches(record any) bool {

@@ -549,13 +549,15 @@ func runServer(cmd *cobra.Command, _ []string) error {
 	authStack.authSvc.SetPasswordResealGate(keyChecks.agreed)
 	authStack.authSvc.SetPasswordSealGate(keyChecks.pinned)
 	sealingArmed := newArmedSignal(authStack.authSvc)
-	// The arming state it returns (sealingArming.State: armed, unarmed or
-	// unknown) is the seam a consumer that must decide on "unknown" reads;
-	// password sealing itself serves unarmed with its poll running.
+	// Install the observer before boot reads. Unknown enforcement closes
+	// authenticated service even while the policy is still dormant.
 	records := recordsArm(authStack.authSvc, natsConn, func(ctx context.Context, snapshotID string) (map[string]bool, error) {
 		return migrate.LoadRoles(ctx, st.DB(), snapshotID)
 	})
-	if _, err := startPasswordSealingArming(rootCtx, mongostore.NewSchemaMigrations(st.DB()), sealingArmed, cfg.Auth.PasswordHash.ArmPoll, logger, keyChecks.divergent, records); err != nil {
+	migrationLedger := mongostore.NewSchemaMigrations(st.DB())
+	enforcement, observe := enforcementArm(&records, cfg.Auth.PasswordHash.ArmPoll, migrationLedger)
+	authStack.authSvc.SetEnforcementObserver(observe)
+	if _, err := startPasswordSealingArming(rootCtx, migrationLedger, sealingArmed, cfg.Auth.PasswordHash.ArmPoll, logger, keyChecks.divergent, records, enforcement); err != nil {
 		return fmt.Errorf("server: %w", err)
 	}
 

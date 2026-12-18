@@ -73,7 +73,7 @@ func landingWitnesses(t *testing.T) {
 		f := gateFixture()
 		r := f.next(t, f.open(f.link), Rescope)
 		r.Scope = PlatformScope()
-		r.Policy.Binding = []Requirement{{PlatformScope(), AAL2}}
+		r.Policy.Binding = []Requirement{{Scope: PlatformScope(), Minimum: AAL2}}
 		expectGate(t, r, Restricted)
 		r = f.next(t, f.open(f.password), StepUp)
 		r.Scope = PlatformScope()
@@ -150,10 +150,10 @@ func landingWitnesses(t *testing.T) {
 				r.Use = Check
 			}
 			r.Scope = ScopeForTeam("X", "TX")
-			r.Policy.Binding = []Requirement{{f.x, AAL2}}
+			r.Policy.Binding = []Requirement{{Scope: f.x, Minimum: AAL2}}
 			expectGate(t, r, Full)
 			r.Scope = ScopeForTeam("Y", "TY")
-			r.Policy.Binding = []Requirement{{f.y, AAL2}}
+			r.Policy.Binding = []Requirement{{Scope: f.y, Minimum: AAL2}}
 			if r.PAT {
 				expectGate(t, r, Refused)
 			} else {
@@ -173,7 +173,7 @@ func checkRejectedInputs(t *testing.T) {
 	expectGate(t, r, Refused)
 	r = f.open(f.password)
 	r.Scope = f.x
-	r.Policy.Binding = []Requirement{{f.y, AAL1}}
+	r.Policy.Binding = []Requirement{{Scope: f.y, Minimum: AAL1}}
 	expectGate(t, r, Refused)
 	f.password.Designated = true
 	r = f.open(f.global)

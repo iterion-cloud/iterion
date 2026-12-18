@@ -53,6 +53,7 @@ import AuditTab from "./tabs/AuditTab";
 import CredPoolTab from "./tabs/CredPoolTab";
 import MemoryTab from "./tabs/MemoryTab";
 import RoutingPolicySection from "@/views/orgs/RoutingPolicySection";
+import MfaPolicySection from "@/components/shared/MfaPolicySection";
 import RunPolicySection from "@/components/shared/RunPolicySection";
 import PoolSection from "@/views/orgs/PoolSection";
 import { getTeamRoutingPolicy, putTeamRoutingPolicy } from "@/api/orgGovernance";
@@ -62,7 +63,7 @@ import { getTeamRoutingPolicy, putTeamRoutingPolicy } from "@/api/orgGovernance"
 // resources: who can access this team, its API keys, audit and memory. The
 // integration surfaces (forges, webhooks, secrets, bot bindings, model
 // providers) moved to their own top-level destination (/integrations).
-type Tab = "members" | "api-keys" | "cred-pool" | "audit" | "memory" | "routing" | "run-policy" | "pool";
+type Tab = "members" | "api-keys" | "cred-pool" | "audit" | "memory" | "routing" | "run-policy" | "mfa-policy" | "pool";
 
 const TABS: Array<{ id: Tab; label: string }> = [
   { id: "members", label: "Team access" },
@@ -72,6 +73,7 @@ const TABS: Array<{ id: Tab; label: string }> = [
   { id: "memory", label: "Memory" },
   { id: "routing", label: "Routing policy" },
   { id: "run-policy", label: "Run policy" },
+  { id: "mfa-policy", label: "MFA policy" },
   { id: "pool", label: "Key pool" },
 ];
 
@@ -109,6 +111,21 @@ export default function TeamPage() {
   };
 
   const canManage = useCanManageTeam(teamID);
+  const { activeRole, activeTeamID, user } = useAuth();
+  // Standalone teams have no entry in the organization tree. The server
+  // supplies the active grant on /auth/me. For a different standalone
+  // team, share its roster with the access tab and read only our own row.
+  const standalone = team?.teamID === teamID && !team.orgID;
+  const readRole = standalone && activeTeamID !== teamID && !canManage && !!user;
+  const roster = useQuery({
+    queryKey: ["team-members", teamID],
+    queryFn: () => listTeamMembers(teamID),
+    enabled: readRole,
+  });
+  const standaloneRole = !standalone ? null
+    : activeTeamID === teamID ? activeRole
+    : readRole && roster.isSuccess ? roster.data.find((row) => row.user_id === user?.id)?.role : null;
+  const canManagePolicy = canManage || standaloneRole === "admin" || standaloneRole === "owner";
 
   // Breadcrumb: show "Org / Team" only when the org name actually adds
   // information. For the personal/default org (where org_name == team_name) the
@@ -123,7 +140,7 @@ export default function TeamPage() {
   // Same rule for the role line: the subject's role is the role on the team
   // on screen, which is a different team from the active one whenever this
   // page was reached by URL.
-  const shownRole = team?.role;
+  const shownRole = team?.role ?? standaloneRole;
   useHeaderSlot({
     left: team ? (
       <span className="text-sm font-semibold">
@@ -176,7 +193,7 @@ export default function TeamPage() {
           variant="pill"
           value={tab}
           onValueChange={(v) => selectTab(v as Tab)}
-          items={TABS.map((t) => ({ value: t.id, label: t.label }))}
+          items={TABS.filter((t) => t.id !== "mfa-policy" || canManagePolicy).map((t) => ({ value: t.id, label: t.label }))}
           listClassName="flex sm:flex-col gap-1 flex-wrap"
           triggerClassName="sm:w-full sm:text-left"
         />
@@ -205,6 +222,12 @@ export default function TeamPage() {
           {tab === "run-policy" && (
             <RunPolicySection level={{ scope: "team", teamID: team.teamID }} canManage={canManage} />
           )}
+          {tab === "mfa-policy" && (canManagePolicy
+            ? <MfaPolicySection level={{ scope: "team", teamID: team.teamID }} />
+            : readRole && roster.isPending ? <PanelLoading label="Checking your team role…" />
+            : <p className="text-sm text-fg-muted">{readRole && roster.isError
+              ? "Your team role could not be checked."
+              : "Only team managers can edit MFA policy."}</p>)}
           {tab === "pool" && <PoolSection scope="team" id={team.teamID} canManage={canManage} />}
         </main>
       </div>
