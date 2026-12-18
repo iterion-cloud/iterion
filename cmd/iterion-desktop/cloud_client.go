@@ -547,15 +547,6 @@ func cloudRefresh(ctx context.Context, hc *http.Client, baseURL, refreshToken st
 	return cloudAuthCall(ctx, hc, http.MethodPost, baseURL, "/api/auth/refresh", nil, headers)
 }
 
-// cloudLogout revokes a refresh token server-side. Only a 2xx ends the
-// session: a non-2xx (the cloud answers 500 "identity unavailable" when its
-// revocation failed) or no answer at all is returned as an error, and the
-// session is still live — the caller keeps the token to present again.
-func cloudLogout(ctx context.Context, hc *http.Client, baseURL, refreshToken string) error {
-	_, err := sendCloudLogout(ctx, hc, baseURL, refreshToken, nil)
-	return err
-}
-
 func primaryOnlyRemoval(raw []byte) bool {
 	var answer struct {
 		Applied bool  `json:"applied"`
@@ -919,6 +910,9 @@ type cloudTokenJar struct {
 	// ends with drops it; a sign-in presents it first and, unconfirmed, moves
 	// its token to heldSignOuts (prepareForSignIn).
 	signOutPending bool
+	// An explicit direct logout owns the current entry even when a
+	// locked store also carries obligations for earlier sessions.
+	directRead *logoutRead
 	// heldSignOuts are the refresh tokens of sessions this connection
 	// REPLACED and whose sign-out the cloud has not confirmed: a sign-in over
 	// a held sign-out keeps the token here instead of overwriting it, since it
@@ -1115,6 +1109,7 @@ func (j *cloudTokenJar) Expiry() time.Time {
 
 func (j *cloudTokenJar) advanceRootLocked() {
 	j.epoch++
+	j.directRead = nil
 	j.rootSince = j.epoch
 	j.renewSince = j.epoch
 	j.deliveries = 0
@@ -1134,16 +1129,24 @@ func (j *cloudTokenJar) advanceRootLocked() {
 // prepared the jar itself — with the app's context and the connection's live
 // jar — finds this a no-op.
 func (j *cloudTokenJar) seed(res cloudAuthResult) error {
-	if err := j.prepareForSignIn(context.Background(), nil); err != nil {
-		return err
+	for {
+		if err := j.prepareForSignIn(context.Background(), nil); err != nil {
+			return err
+		}
+		j.mu.Lock()
+		if j.retired {
+			j.mu.Unlock()
+			return errCloudConnectionClosed
+		}
+		// Another sign-out can supersede the presentation while it waits
+		// for the cloud. Never overwrite the new mark with this login.
+		if j.signOutPending {
+			j.mu.Unlock()
+			continue
+		}
+		j.advanceRootLocked()
+		return j.seedLocked(res)
 	}
-	j.mu.Lock()
-	if j.retired {
-		j.mu.Unlock()
-		return errCloudConnectionClosed
-	}
-	j.advanceRootLocked()
-	return j.seedLocked(res)
 }
 
 // seedAt is seed for what a refresh that started at epoch was answered: a
@@ -1284,6 +1287,7 @@ func (j *cloudTokenJar) hydrate() (bool, error) {
 		return false, fmt.Errorf("%w: %w", errCloudSessionUnread, err)
 	}
 	j.read, j.readErr, j.readFailedAt, j.readFailures = true, nil, time.Time{}, 0
+	direct := j.directRead != nil
 	if v == "" {
 		return false, nil
 	}
@@ -1310,8 +1314,14 @@ func (j *cloudTokenJar) hydrate() (bool, error) {
 	// beside its new session (F12). A named hold instead asks the cloud
 	// about a specific lineage, which an unrelated held entry cannot
 	// settle.
-	if j.signOutPending && !pending && len(held) > 0 && !j.signOutScope.named() {
+	if j.signOutPending && !direct && !pending && len(held) > 0 && !j.signOutScope.named() {
 		j.signOutPending = false
+	}
+	// The first successful read may belong to a refresh, a login or
+	// removal. Persist the direct hold here before any caller can use
+	// the entry. A failed write must still allow revocation.
+	if direct && j.signOutPending && j.refresh != "" {
+		j.directRead.persistErr = j.writeStoredSessionLocked()
 	}
 	return refresh != "", nil
 }
@@ -1549,10 +1559,24 @@ func (j *cloudTokenJar) clear() error {
 }
 
 func (j *cloudTokenJar) clearAt(epoch uint64) error {
+	return j.clearConfirmedAt(epoch, "")
+}
+
+func (j *cloudTokenJar) clearConfirmedAt(epoch uint64, confirmed string) error {
 	j.mu.Lock()
+	// A sign-in may have moved this exact session beside its successor
+	// before the direct request returned. Retire only that obligation.
+	if j.epoch != epoch && !j.retired && confirmed != "" && slices.Contains(j.heldSignOuts, confirmed) {
+		j.heldSignOuts = removeHeldSignOuts(j.heldSignOuts, []string{confirmed})
+		j.mu.Unlock()
+		return j.syncStoredSession()
+	}
 	if j.epoch != epoch || j.retired {
 		j.mu.Unlock()
 		return nil
+	}
+	if j.directRead != nil {
+		j.directRead.confirmed = true
 	}
 	return j.clearLocked(false, time.Time{})
 }
@@ -1792,6 +1816,11 @@ func (j *cloudTokenJar) markSignOutPending() error {
 // mark. An older obligation takes precedence over a later named ask.
 func (j *cloudTokenJar) beginSignOut(scope logoutScope, pane bool) (epoch uint64, refresh string, wasPending bool, err error) {
 	j.mu.Lock()
+	return j.beginSignOutLocked(scope, pane, nil)
+}
+
+// beginSignOutLocked releases j.mu after recording the hold.
+func (j *cloudTokenJar) beginSignOutLocked(scope logoutScope, pane bool, read *logoutRead) (epoch uint64, refresh string, wasPending bool, err error) {
 	wasPending = j.signOutPending
 	if !wasPending || scope.lineage == "" {
 		j.signOutScope = nil
@@ -1802,11 +1831,18 @@ func (j *cloudTokenJar) beginSignOut(scope logoutScope, pane bool) (epoch uint64
 		j.signOutScope = j.signOutScope.merge(logoutScopes{scope})
 	}
 	j.signOutPending = true
+	// A pane can join a direct sign-out while the keychain is locked.
+	// Keep the unread request across the epoch change so an older held
+	// entry cannot settle it when the store becomes readable.
+	if wasPending && read == nil {
+		read = j.directRead
+	}
 	since := j.renewSince
 	j.advanceRootLocked()
 	if j.signOutScope.named() {
 		j.renewSince = since
 	}
+	j.directRead = read
 	j.paneSigningOut = pane
 	epoch, refresh = j.epoch, j.refresh
 	if !j.read {
@@ -1943,6 +1979,9 @@ func (j *cloudTokenJar) prepareForSignIn(ctx context.Context, prev *cloudTokenJa
 	pending, refresh, target, epoch := j.signOutPending, j.refresh, j.storedTargetLocked(), j.epoch
 	if pending && refresh == "" {
 		// A mark with no token: nothing is left that could end that session.
+		if j.directRead != nil {
+			j.directRead.confirmed = true
+		}
 		j.signOutPending = false
 	}
 	j.mu.Unlock()
@@ -1990,18 +2029,19 @@ func (j *cloudTokenJar) adoptSignOutHold(prev *cloudTokenJar) {
 // between here and the seed does not lose it.
 func (j *cloudTokenJar) holdSignOutForLater(epoch uint64) error {
 	j.mu.Lock()
-	if j.epoch != epoch {
-		j.mu.Unlock()
+	defer j.mu.Unlock()
+	if j.epoch != epoch || j.retired {
 		return nil
 	}
-	j.heldSignOuts = mergeHeldSignOuts(j.heldSignOuts, []string{j.storedTargetLocked()})
+	// Do not release the only in-memory hold while its transfer can fail.
+	held := mergeHeldSignOuts(j.heldSignOuts, []string{j.storedTargetLocked()})
+	if err := j.store.Set(j.refreshKey(), encodeStoredSession("", false, held)); err != nil {
+		return fmt.Errorf("sign in to %s: the sign-out this computer still has to present could not be kept in the keychain (%w) — signing in would leave that session live with nothing able to end it", j.baseURL, err)
+	}
+	j.heldSignOuts = held
 	j.signOutPending = false
 	j.refresh, j.access, j.loggedIn = "", "", false
 	j.advanceRootLocked()
-	j.mu.Unlock()
-	if err := j.writeStoredSession(); err != nil {
-		return fmt.Errorf("sign in to %s: the sign-out this computer still has to present could not be kept in the keychain (%w) — signing in would leave that session live with nothing able to end it", j.baseURL, err)
-	}
 	return nil
 }
 
@@ -2046,27 +2086,61 @@ func (j *cloudTokenJar) presentHeldSignOuts(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// logout signs the jar's session out of the cloud and, once the cloud
-// answered 2xx, clears the jar and the keychain entry. A logout the cloud did
-// not confirm (cloudLogout), or a token it could not read, keeps both and
-// returns the error: the session is still live server-side, and the
-// keychain's copy is the only one that can still end it. What the desktop
-// does NOT do is keep using it — the sign-out is marked pending, so nothing
-// presents or renews the session and the background loop presents the
-// sign-out again. Removing the connection deletes the local copy without the
-// cloud.
+// A login can present an unread direct sign-out while its own caller
+// waits on the store. Only the exact hold's confirmation can answer that
+// caller. Moving the obligation beside a new session is not confirmation.
+// The jar lock guards both this result and its link to the pending sign-out.
+type logoutRead struct {
+	confirmed  bool
+	persistErr error
+}
+
+// logout holds the session before the direct request, just like a pane.
+// A failure leaves the existing hold for retry. Neither a late failure nor
+// a late confirmation may change the session a subsequent login installed.
 func (j *cloudTokenJar) logout(ctx context.Context) error {
-	if err := j.readIfUnread(); err != nil {
-		mark := j.markSignOutPending()
-		return fmt.Errorf("sign out of %s: %w — nothing was signed out; it is presented once the keychain answers%s", j.baseURL, err, signOutHoldSuffix(mark))
+	// Claim the entry before an unlock prompt can block. A sign-in
+	// completing during that read must see the hold, and can settle it.
+	j.mu.Lock()
+	if j.retired {
+		j.mu.Unlock()
+		return errCloudConnectionClosed
 	}
-	if refresh := j.storedRefresh(); refresh != "" {
-		if err := cloudLogout(ctx, j.hc, j.baseURL, refresh); err != nil {
-			mark := j.markSignOutPending()
-			return fmt.Errorf("sign out of %s: the cloud did not confirm it (%w) — this computer uses the session no more and presents the sign-out again until the cloud confirms it%s", j.baseURL, err, signOutHoldSuffix(mark))
+	var read *logoutRead
+	if !j.read {
+		read = j.directRead
+		if read == nil {
+			read = &logoutRead{}
 		}
 	}
-	return j.clear()
+	epoch, refresh, _, holdErr := j.beginSignOutLocked(logoutScope{}, true, read)
+	defer j.paneLogoutSettled(epoch)
+	if read != nil {
+		if err := j.readIfUnread(); err != nil {
+			return fmt.Errorf("sign out of %s: %w — nothing was signed out; it is presented once the keychain answers%s", j.baseURL, err, signOutHoldSuffix(holdErr))
+		}
+		j.mu.Lock()
+		if j.epoch != epoch || j.retired || !j.signOutPending {
+			confirmed := read.confirmed
+			var persistErr error
+			if !j.retired && j.signOutPending && j.directRead == read {
+				persistErr = read.persistErr
+			}
+			j.mu.Unlock()
+			if !confirmed {
+				return fmt.Errorf("the cloud did not confirm the earlier sign-out%s", signOutHoldSuffix(persistErr))
+			}
+			return nil
+		}
+		refresh, holdErr = j.refresh, read.persistErr
+		j.mu.Unlock()
+	}
+	if refresh != "" {
+		if err := j.presentLogout(ctx, refresh); err != nil {
+			return fmt.Errorf("sign out of %s: the cloud did not confirm it (%w) — this computer uses the session no more and presents the sign-out again until the cloud confirms it%s", j.baseURL, err, signOutHoldSuffix(holdErr))
+		}
+	}
+	return j.clearConfirmedAt(epoch, refresh)
 }
 
 // signOutHoldSuffix names a pending sign-out the store does not carry yet:

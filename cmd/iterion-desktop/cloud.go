@@ -45,11 +45,18 @@ func (a *App) activeCloudJar() *cloudTokenJar {
 func (a *App) cloudJarFor(connID string) *cloudTokenJar {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
+	return a.cloudJarForLocked(connID)
+}
+
+func (a *App) cloudJarForLocked(connID string) *cloudTokenJar {
 	if a.cloudJar != nil && a.cloudJar.connID == connID {
 		return a.cloudJar
 	}
 	if c := a.conns[connID]; c != nil && c.jar != nil {
 		return c.jar
+	}
+	if op := a.cloudOps[connID]; op != nil && !op.jar.isRetired() && (op.callers > 0 || op.jar.SignOutPending()) {
+		return op.jar
 	}
 	return nil
 }
@@ -113,9 +120,12 @@ func (a *App) prepareSignInJar(connID, cloudURL string) (*cloudTokenJar, error) 
 	if connID == "" {
 		connID = a.cloudConnIDForURL(cloudURL)
 	}
-	prev := a.cloudJarFor(connID)
-	jar := resolveConnectionJar(prev, connID, cloudURL, a.keychain, a.removal.raise)
-	if err := jar.prepareForSignIn(a.ctx, prev); err != nil {
+	a.mu.Lock()
+	op := a.beginCloudOperationLocked(connID, cloudURL)
+	a.mu.Unlock()
+	defer a.endCloudOperation(op)
+	jar := op.jar
+	if err := jar.prepareForSignIn(a.ctx, nil); err != nil {
 		return nil, err
 	}
 	return jar, nil
@@ -194,6 +204,11 @@ func (a *App) installSignInJarLocked(jar *cloudTokenJar, cloudURL string) bool {
 // an empty jar would answer an expiry the shell would prompt on.
 func (a *App) deactivateCloud() {
 	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.deactivateCloudLocked()
+}
+
+func (a *App) deactivateCloudLocked() {
 	if a.cloudCancel != nil {
 		a.cloudCancel()
 		a.cloudCancel = nil
@@ -213,7 +228,6 @@ func (a *App) deactivateCloud() {
 			go a.runCloudRefreshLoop(rctx, jar)
 		}
 	}
-	a.mu.Unlock()
 }
 
 // runCloudRefreshLoop runs cloudRefreshLoop (cloud_refresh_loop.go, untagged
@@ -246,7 +260,11 @@ func (a *App) activateCloudConnection(ctx context.Context, p *Project) error {
 	if p == nil || !p.IsCloud() {
 		return fmt.Errorf("activateCloudConnection: not a cloud connection")
 	}
-	jar := activateConnectionJar(ctx, a.cloudJarFor(p.ID), p.ID, p.CloudURL, a.keychain, a.removal.raise)
+	a.mu.Lock()
+	op := a.beginCloudOperationLocked(p.ID, p.CloudURL)
+	a.mu.Unlock()
+	defer a.endCloudOperation(op)
+	jar := activateConnectionJar(ctx, op.jar, p.ID, p.CloudURL, a.keychain, a.removal.raise)
 	a.mu.Lock()
 	installed := a.installSignInJarLocked(jar, p.CloudURL)
 	a.mu.Unlock()
@@ -299,9 +317,9 @@ func (a *App) ConnectCloud(cloudURL, email, password string) (*CloudSignIn, erro
 // result, persists it, seeds + activates its token jar, and reloads the SPA
 // against it. Shared by the password (ConnectCloud) and SSO (ConnectCloudSSO)
 // entry points, which ran the machine's pre-mint half first (prepareSignInJar)
-// and hand the jar it prepared in: when the mint landed on the connection
-// that jar was resolved for, it IS the jar the sign-in seeds — one jar per
-// connection (F4); otherwise the mint opened a connection that had none.
+// and hand in the jar it prepared. The mint can identify a different
+// connection, or a concurrent sign-out can now own its store entry.
+// Resolve that connection's one jar again before seeding (F4).
 //
 // Like LoginCloud, it presents the sign-out this connection holds before the
 // new session replaces its keychain entry (prepareForSignIn): the entry is
@@ -324,25 +342,15 @@ func (a *App) finishCloudConnect(cloudURL string, res cloudAuthResult, prepared 
 			p = *cur
 		}
 	}
-	saveErr := a.config.Save()
-	a.mu.Unlock()
-	if saveErr != nil {
+	if err := a.config.Save(); err != nil {
+		a.mu.Unlock()
 		a.abandonMintedSession(cloudURL, res, prepared)
-		return nil, saveErr
-	}
-
-	jar := prepared
-	if jar == nil || jar.connID != p.ID {
-		// The mint landed on a connection the pre-mint half could not name
-		// (its MRU stand-in resolved another connection at the URL): resolve
-		// THIS connection's ONE jar — the live one the registry holds, else a
-		// fresh one over its entry — and seed that.
-		jar = resolveConnectionJar(a.cloudJarFor(p.ID), p.ID, cloudURL, a.keychain, a.removal.raise)
-	}
-	if err := jar.prepareForSignIn(a.ctx, a.cloudJarFor(p.ID)); err != nil {
-		a.abandonMintedSession(cloudURL, res, jar)
 		return nil, err
 	}
+	op := a.beginCloudOperationLocked(p.ID, cloudURL)
+	a.mu.Unlock()
+	defer a.endCloudOperation(op)
+	jar := op.jar
 	if err := jar.seed(res); err != nil {
 		a.abandonMintedSession(cloudURL, res, jar)
 		return nil, err
@@ -371,7 +379,7 @@ func (a *App) abandonMintedSession(cloudURL string, res cloudAuthResult, jar *cl
 	}
 	lctx, cancel := context.WithTimeout(a.ctx, cloudSignOutTimeout)
 	defer cancel()
-	if err := cloudLogout(lctx, newCloudHTTPClient(), cloudURL, res.RefreshToken); err != nil {
+	if _, err := sendCloudLogout(lctx, newCloudHTTPClient(), cloudURL, res.RefreshToken, a.removal.raise); err != nil {
 		log.Printf("desktop: a refused sign-in's minted session could not be revoked: %v (it stays live until the refresh TTL)", err)
 	}
 	if jar != nil {
@@ -501,7 +509,17 @@ func (a *App) LoginCloud(connID, email, password string) (*CloudSignIn, error) {
 	return a.finishCloudLogin(connID, p.CloudURL, res, jar)
 }
 
-func (a *App) finishCloudLogin(connID, cloudURL string, res cloudAuthResult, jar *cloudTokenJar) (*CloudSignIn, error) {
+func (a *App) finishCloudLogin(connID, cloudURL string, res cloudAuthResult, prepared *cloudTokenJar) (*CloudSignIn, error) {
+	a.mu.Lock()
+	if prepared != nil && prepared.isRetired() {
+		a.mu.Unlock()
+		a.abandonMintedSession(cloudURL, res, prepared)
+		return nil, errCloudConnectionClosed
+	}
+	op := a.beginCloudOperationLocked(connID, cloudURL)
+	a.mu.Unlock()
+	defer a.endCloudOperation(op)
+	jar := op.jar
 	if err := jar.seed(res); err != nil {
 		a.abandonMintedSession(cloudURL, res, jar)
 		return nil, err
@@ -529,30 +547,77 @@ func (a *App) finishCloudLogin(connID, cloudURL string, res cloudAuthResult, jar
 	return &CloudSignIn{User: &summary}, nil
 }
 
-// LogoutCloud revokes the connection's refresh token server-side and clears
-// its local session (jar + keychain). If it was the current connection the
-// SPA will start 401ing until the operator switches away or logs back in;
-// the shell typically follows LogoutCloud with a switch to a local project.
-// It fails, and keeps the session, when the token could not be read or the
-// cloud did not confirm the sign-out (cloudTokenJar.logout).
+// The store is keyed by connection, including when there is no pane.
+// Resolve again at publication: a sign-out may have started after the
+// login prepared a private jar. Keep the chosen jar discoverable while
+// the network and store operations run outside the registry lock.
+type cloudOperation struct {
+	jar     *cloudTokenJar
+	callers int
+}
+
+func (a *App) beginCloudOperationLocked(id, url string) *cloudOperation {
+	// An add without a connection ID only probes whether the store is
+	// readable. It has no connection to share with another add.
+	if id == "" {
+		return &cloudOperation{jar: resolveConnectionJar(nil, id, url, a.keychain, a.removal.raise), callers: 1}
+	}
+	// When the connection is idle, read the current entry. A private jar
+	// prepared before the mint can predate an intervening sign-out.
+	jar := resolveConnectionJar(a.cloudJarForLocked(id), id, url, a.keychain, a.removal.raise)
+	if a.cloudOps == nil {
+		a.cloudOps = make(map[string]*cloudOperation)
+	}
+	op := a.cloudOps[id]
+	if op == nil || op.jar != jar {
+		op = &cloudOperation{jar: jar}
+		a.cloudOps[id] = op
+	}
+	op.callers++
+	return op
+}
+
+func (a *App) endCloudOperation(op *cloudOperation) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	id := op.jar.connID
+	op.callers--
+	// A locked store may have left the only sign-out mark in memory.
+	if op.callers == 0 && a.cloudOps[id] == op && (op.jar.isRetired() || !op.jar.SignOutPending()) {
+		delete(a.cloudOps, id)
+	}
+}
+
+// LogoutCloud holds the session until the cloud confirms the sign-out.
+// The connection can switch or sign in again during the network request.
 func (a *App) LogoutCloud(connID string) error {
 	a.challenges.forget(connID)
-	a.mu.RLock()
+	a.mu.Lock()
 	p := a.config.ProjectByID(connID)
-	isCurrent := a.cloudJar != nil && a.cloudJar.connID == connID
-	a.mu.RUnlock()
-	jar := a.cloudJarFor(connID)
 	if p == nil || !p.IsCloud() {
+		a.mu.Unlock()
 		return fmt.Errorf("cloud connection not found: %s", connID)
 	}
-	jar = resolveConnectionJar(jar, connID, p.CloudURL, a.keychain, a.removal.raise)
-	if err := jar.logout(a.ctx); err != nil {
-		return err
+	op := a.beginCloudOperationLocked(connID, p.CloudURL)
+	a.mu.Unlock()
+	defer a.endCloudOperation(op)
+	jar := op.jar
+	err := jar.logout(a.ctx)
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err == nil && a.cloudJar == jar && jar.signedOut() {
+		a.deactivateCloudLocked()
 	}
-	if isCurrent {
-		a.deactivateCloud()
-	}
-	return nil
+	return err
+}
+
+// A successful reply can belong to a previous login in this very jar.
+// The caller holds a.mu so a new installation cannot slip past the check.
+func (j *cloudTokenJar) signedOut() bool {
+	j.mu.RLock()
+	defer j.mu.RUnlock()
+	return !j.retired && !j.signOutPending && !j.loggedIn && j.refresh == ""
 }
 
 // RemoveConnection removes a cloud connection: the machine's CONNECTION
