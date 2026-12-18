@@ -20,28 +20,32 @@ const (
 	colDeliveries = "webhook_deliveries"
 	colQuotas     = "webhook_quotas"
 	colDeferred   = "webhook_deferred_launches"
+	colIssueLabel = "webhook_issue_labels"
 )
 
 // DeliveryTTLDays caps how long delivery audit rows are retained.
 const DeliveryTTLDays = 90
 
-// MongoStores bundles the three Mongo-backed stores over one database
+// MongoStores bundles the Mongo-backed stores over one database
 // (reuse via the cloud store's DB() accessor). Each sub-store satisfies
 // one interface; they are split because ConfigStore + DeliveryStore both
-// declare an Update method.
+// declare an Update method. IssueLabels needs no index of its own: its
+// key is _id.
 type MongoStores struct {
-	Configs    *MongoConfigStore
-	Deliveries *MongoDeliveryStore
-	Counter    *MongoCounter
-	Deferred   *MongoDeferredLaunchStore
+	Configs     *MongoConfigStore
+	Deliveries  *MongoDeliveryStore
+	Counter     *MongoCounter
+	Deferred    *MongoDeferredLaunchStore
+	IssueLabels *MongoIssueLabelStore
 }
 
 func NewMongoStores(db *mongo.Database) *MongoStores {
 	return &MongoStores{
-		Configs:    &MongoConfigStore{kit: storekit.NewMongo[Config](db.Collection(colConfigs), ErrNotFound, "webhooks")},
-		Deliveries: &MongoDeliveryStore{kit: storekit.NewMongo[Delivery](db.Collection(colDeliveries), ErrNotFound, "webhooks")},
-		Counter:    &MongoCounter{col: db.Collection(colQuotas)},
-		Deferred:   &MongoDeferredLaunchStore{col: db.Collection(colDeferred)},
+		Configs:     &MongoConfigStore{kit: storekit.NewMongo[Config](db.Collection(colConfigs), ErrNotFound, "webhooks")},
+		Deliveries:  &MongoDeliveryStore{kit: storekit.NewMongo[Delivery](db.Collection(colDeliveries), ErrNotFound, "webhooks")},
+		Counter:     &MongoCounter{col: db.Collection(colQuotas)},
+		Deferred:    &MongoDeferredLaunchStore{col: db.Collection(colDeferred)},
+		IssueLabels: &MongoIssueLabelStore{col: db.Collection(colIssueLabel)},
 	}
 }
 
@@ -512,6 +516,73 @@ func (s *MongoDeferredLaunchStore) DeleteBySubject(ctx context.Context, subjectK
 		return fmt.Errorf("webhooks: purge deferred launch: %w", err)
 	}
 	return nil
+}
+
+// ---- MongoIssueLabelStore ----
+
+// MongoIssueLabelStore keeps semantics in lock-step with
+// MemoryIssueLabelStore: _id IS the key, so the uniqueness it needs is the
+// index every collection has, and remembering is one UpdateOne carrying the
+// staleness predicate in its filter. A record is one small document per
+// issue a webhook has seen. It never expires: the first label change of an
+// issue whose record is gone cannot be told from a label that stayed, and
+// would launch nothing (docs/webhooks.md, the label memory).
+type MongoIssueLabelStore struct{ col *mongo.Collection }
+
+func (s *MongoIssueLabelStore) Get(ctx context.Context, key string) (IssueLabels, error) {
+	var rec IssueLabels
+	err := s.col.FindOne(ctx, bson.M{"_id": key}).Decode(&rec)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return IssueLabels{}, ErrNotFound
+	}
+	if err != nil {
+		return IssueLabels{}, fmt.Errorf("webhooks: read the labels remembered for an issue: %w", err)
+	}
+	return rec, nil
+}
+
+func (s *MongoIssueLabelStore) Remember(ctx context.Context, rec IssueLabels) (bool, error) {
+	set := bson.M{
+		"tenant_id":        rec.TenantID,
+		"webhook_id":       rec.WebhookID,
+		"project_path":     rec.ProjectPath,
+		"subject_id":       rec.SubjectID,
+		"labels":           rec.Labels,
+		"issue_updated_at": rec.IssueUpdatedAt,
+		"seen_at":          rec.SeenAt,
+	}
+	// Update-then-insert CAS, for the reason the deferred launch store gives:
+	// an upsert whose filter misses the existing (newer) record would answer
+	// a duplicate key as a store outage, and the caller's outage path
+	// refuses a delivery that needs no refusal. Here the duplicate key is
+	// the ANSWER: a record exists, so the next round's update judges the
+	// predicate against it and either wins or reports the event stale.
+	for round := 0; round < upsertCASRounds; round++ {
+		filter := bson.M{"_id": rec.ID}
+		if !rec.IssueUpdatedAt.IsZero() {
+			// Mirrors IssueLabelsStale: only a stored stamp that is present
+			// AND strictly newer refuses the write.
+			filter["$or"] = bson.A{
+				bson.M{"issue_updated_at": bson.M{"$exists": false}},
+				bson.M{"issue_updated_at": bson.M{"$lte": rec.IssueUpdatedAt}},
+			}
+		}
+		res, err := s.col.UpdateOne(ctx, filter, bson.M{"$set": set})
+		if err != nil {
+			return false, fmt.Errorf("webhooks: remember the labels of an issue: %w", err)
+		}
+		if res.MatchedCount > 0 {
+			return true, nil
+		}
+		// Nothing matched: either no record for this issue, or the remembered
+		// one is strictly newer. The insert tells us which.
+		if _, err := s.col.InsertOne(ctx, rec); err == nil {
+			return true, nil
+		} else if !mongo.IsDuplicateKeyError(err) {
+			return false, fmt.Errorf("webhooks: remember the labels of an issue: %w", err)
+		}
+	}
+	return false, nil // a newer event of the issue is remembered
 }
 
 // ---- MongoCounter ----

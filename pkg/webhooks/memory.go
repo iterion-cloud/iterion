@@ -3,6 +3,7 @@ package webhooks
 import (
 	"context"
 	"errors"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -364,6 +365,41 @@ func (s *MemoryDeferredLaunchStore) DeleteBySubject(_ context.Context, subjectKe
 	defer s.mu.Unlock()
 	delete(s.rows, subjectKey)
 	return nil
+}
+
+// MemoryIssueLabelStore is an in-process IssueLabelStore. Keep its
+// semantics in lock-step with MongoIssueLabelStore.
+type MemoryIssueLabelStore struct {
+	mu   sync.RWMutex
+	rows map[string]IssueLabels // by IssueLabels.ID
+}
+
+func NewMemoryIssueLabelStore() *MemoryIssueLabelStore {
+	return &MemoryIssueLabelStore{rows: make(map[string]IssueLabels)}
+}
+
+func (s *MemoryIssueLabelStore) Get(_ context.Context, key string) (IssueLabels, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rec, ok := s.rows[key]
+	if !ok {
+		return IssueLabels{}, ErrNotFound
+	}
+	rec.Labels = slices.Clone(rec.Labels)
+	return rec, nil
+}
+
+func (s *MemoryIssueLabelStore) Remember(_ context.Context, rec IssueLabels) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// The judgment and the write share one lock: two events of one issue
+	// are ordered by their stamps, and only a newer one moves the memory.
+	if prev, ok := s.rows[rec.ID]; ok && IssueLabelsStale(rec.IssueUpdatedAt, prev.IssueUpdatedAt) {
+		return false, nil // a NEWER event is already remembered
+	}
+	rec.Labels = slices.Clone(rec.Labels)
+	s.rows[rec.ID] = rec
+	return true, nil
 }
 
 // MemoryCounter is an in-process monthly Counter. Production uses the
