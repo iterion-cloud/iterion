@@ -480,6 +480,16 @@ func (s *Server) handlePRForgeIssues(ctx context.Context, w http.ResponseWriter,
 	meta := prforgeIssueMeta(p)
 	meta.DeliveryID = forgeDeliveryID(r, provider)
 
+	// A pinned webhook answers only for its forge: an issue that lives on
+	// another host is refused at the lane's entry — before anything is
+	// remembered or launched — the rule the pull request and comment lanes
+	// apply (webhookPinnedSubjectRefusal).
+	if reason := webhookPinnedSubjectRefusal(cfg, p.IssueURL, "issues"); reason != "" {
+		s.recordTerminalWebhookDelivery(ctx, cfg, meta, webhooks.StatusFiltered, payloadHash, srcIP, reason)
+		writeJSONStatus(w, http.StatusOK, map[string]string{"status": webhooks.StatusFiltered, "reason": reason})
+		return
+	}
+
 	// What the delivery added.
 	var added []string
 	var change issueLabelChange

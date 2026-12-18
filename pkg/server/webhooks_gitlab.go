@@ -306,6 +306,14 @@ func (s *Server) handleGitLabIssueEvent(ctx context.Context, w http.ResponseWrit
 	}
 	meta := gitlabIssueMeta(p)
 	meta.DeliveryID = forgeDeliveryID(r, webhooks.ProviderGitLab)
+	// A pinned webhook answers only for its forge: an issue that lives on
+	// another host is refused at the lane's entry, as on the merge request
+	// and note lanes (webhookPinnedSubjectRefusal).
+	if reason := webhookPinnedSubjectRefusal(cfg, p.URL, "issues"); reason != "" {
+		s.recordTerminalWebhookDelivery(ctx, cfg, meta, webhooks.StatusFiltered, payloadHash, srcIP, reason)
+		writeJSONStatus(w, http.StatusOK, map[string]string{"status": webhooks.StatusFiltered, "reason": reason})
+		return
+	}
 	label := webhooks.FirstMatchingLabel(cfg.LabelAllowlist, p.AddedLabels)
 	if p.State != "opened" || label == "" ||
 		!webhooks.MatchEvent(cfg.EventAllowlist, "issues", "issues") ||
