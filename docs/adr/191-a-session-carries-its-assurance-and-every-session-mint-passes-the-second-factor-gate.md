@@ -336,7 +336,7 @@ anchors, its writers and its removers.
 | Administrator's reset | `ResetPasswordByAdmin` | a temporary password with no anchor under `pending_password_change`; it removes the second factors, recovery codes and passwordless passkeys, and leaves the account protected until it enrols |
 | Offline reset | `iterion admin mfa reset` | what the administrator's reset writes and removes, the temporary password included |
 | Bootstrap reconcile, at every boot | `bootstrapAdmin`, `bootstrapAdminDrift` ([server.go](../../cmd/iterion/server.go)) | the declared password, with no anchor, on the account at the declared address, which every creation path reserves; every reconcile that installs it, grants the platform role or re-activates the account ends every session and SSO link and revokes every token in one transaction with its credential writes (ADR-190 (#4336), §8); it removes the factors, recovery codes and passkeys only on a rotation, a declared password other than the one it last installed, or on an account with no verifier it can open, and one whose verifier verifies the declared password keeps them, whether it installs it again over a drift, re-activates the account or grants the role; a rotation removes them, marks the account, writes the password, moves the current verifier among the replaced ones and records the new verifier in that transaction, so the password it replaces is refused from its commit on, a rollback of the Secret included, no marking that holds the declared plaintext designates a password a replaced verifier verifies — with none declared a marking cannot tell, and designates the stored one it finds —, every act that verifies a presented password checks it against the replaced verifiers, so such a password proves no enrolment however it was designated, and, with no password declared, no boot designates a password over a marking that designates none (§8); the verifier is an Argon2id hash of the declared password last installed, sealed under the `secrets` key ring, and a boot is judged against the verifier it read: none recorded or none a ring key opens on a drift, or one naming another password on an aligned boot, reading as a rotation; a declared password a verifier it replaced verifies is refused, drifted or aligned, never installed nor judged again, while a ring key opens that verifier; once `mfa-records-armed` is read, the account it leaves holding none is protected until it enrols on the declared password, as after the administrator's reset (§8); its link removal is a removal no proof authorized (Rules 3 and 6); a rehash or a re-seal of the same password removes nothing, and an aligned restart its verifier confirms writes no credential |
-| Temporary password the bootstrap re-issues, at a boot with no password declared, until `mfa-records-armed` is read | `bootstrapAdmin` (`cmd/iterion/server.go:1989-2031`), on an administrator still `pending_password_change` | none: the bootstrap's password, logged, the account's sessions ended under ADR-190 (#4336) (`grantUnderRevocation`, `cmd/iterion/server.go:2008`); a boot re-issues it only when a committed read finds no apply record of the step, and from the step on re-issues and logs nothing, so the offline reset's temporary password stands (§8) |
+| Temporary password the bootstrap re-issues, at a boot with no password declared, until `mfa-records-armed` is read | `bootstrapAdmin` (`cmd/iterion/server.go:1989-2031`), on an administrator still `pending_password_change` | none: only the issuance event and account id logged, the account's sessions ended under ADR-190 (#4336) (`grantUnderRevocation`, `cmd/iterion/server.go:2008`); a boot re-issues it only when a committed read finds no apply record of the step, and from the step on re-issues and logs nothing, so the offline reset's temporary password stands (§8) |
 | Status or address set by an administrator | `PATCH /api/admin/users/{id}` | writes no credential, adds and removes no anchor, and is an act on another account all the same, committing on its account's credential version, which it moves for an address, and on its account's platform role and status, read again and compared, a status it sets writing its account's standing stamp — a disable, a raise, committing on no version and reading its account's platform role again (§8, *Raises*) —, writing its account's row first, reading its actor's standing and role again and writing its actor's row (§8); the forced rotation a `pending_password_change` leads to records the anchors of the password it proves |
 | Enrolment of a second factor or a passwordless passkey | enrolment (§4) | the proofs' of the challenge that proved it |
 | Recovery-code batch, issue or regeneration | enrolment, `account_security` step-up | the proofs' of the challenge that issued it; a regeneration replaces the batch; refused on an account neither enrolled nor holding a passwordless passkey, whose first batch comes with its first enrolment (§4) |
@@ -845,7 +845,7 @@ hold for every mutating request:
   *Raises*; W2401, W2500). A token's mint, regeneration and re-enabling read the standing again and
   record the floors they read instead (§8, *Outside the transaction*). A write outside the store —
   a forge hook — reads the standing again once made and undoes itself for a credential that no
-  longer stands, as the SSO link callback undoes its link (`RemoveFlowSSOLink`). A write a flow's
+  longer stands. For a manually requested refresh of an existing platform OAuth credential, the act commits the actor's authority, the exact connection's exclusive claim and the request id together before any exchange. After majority acknowledgement the service, as for a scheduled refresh, may finish that rotation alone despite a later revocation. Never repeat an uncertain exchange, overwrite a replacement, or expose a result without rechecking authority. Only four irreversible operator dispatches have a second, closed exception. These are replay and discard of a dead-letter message, retry of a failed webhook delivery, and manual sync of an already authorized platform exec price feed. Bind the actor, operation, exact target and its version or attempt to one request id in a majority-committed standing transaction. Recheck standing before dispatch and cancel a refused, unsent operation. Fence competing callers and restarts. Never dispatch inside a retryable transaction. After dispatch the service may finish only that operation and its necessary bookkeeping. Audit authorization, attempted dispatch, known completion and uncertainty by safe identifiers. Never automatically repeat an uncertain effect. Check authority again before disclosing a result. Reversible effects (including plugin file changes) still require compensation. A write a flow's
   public callback makes carries no bearer and lands up to its state's ten minutes
   (`newValkeyForgeStateStore`, `pkg/server/server.go:1251`) after the gated request that started
   it: a forge connection's connect or re-authorisation (`handleForgeOAuthCallback`,
@@ -1452,8 +1452,8 @@ proof authorized took, on that identity's fresh proof (below).
   nothing armed can meet, which it refuses to set, as the platform step-up's edit does (§4). It
   also widens the platform's allowed primary credentials, never narrowing them, the way back for a
   super-admin who holds no primary the policy allows, and reopens a class named broken. Both
-  offline tools need the database, the `secrets` key ring once the password-hash sealing is armed,
-  and the fleet registry, and refuse while the ledger cannot be read or records an apply of a step
+  offline tools need the database, the reset needs the ring even before sealing to bind the act id,
+  and both need the fleet registry and refuse while the ledger cannot be read or records an apply of a step
   their binary does not know. For a ledger that cannot be read, `--assume-applied <steps>` takes
   them past it, each use logged and audited: it is refused while the ledger reads, for a step their
   binary does not know, and while the fleet registry lists a live member whose capability set holds
@@ -1552,13 +1552,13 @@ proof authorized took, on that identity's fresh proof (below).
   and its removal of the account's links is a removal no proof authorized (§2, Rules 3 and 6). An
   aligned restart whose verifier verifies the declared password writes no credential. With no
   password declared, a boot re-issues the temporary password of an administrator still
-  `pending_password_change` (`cmd/iterion/server.go:1989-2031`) and logs it, ending its sessions as
+  `pending_password_change` and logs only the event and account id, as on creation, ending sessions as
   ADR-190 (#4336) has it (`grantUnderRevocation`, `:2008`), only when a committed read finds no
   apply record of `mfa-records-armed`: a boot whose committed read fails and falls back to the
   primary's own entry, or one the hatch booted, re-issues nothing once it sees there a claim of the
   step a majority acknowledged, the fact §9's fallback read arms on, which a re-claim keeps in the
   entry's history. From the step on, a boot with no declared password re-issues and logs nothing,
-  so the temporary password of the offline reset, the operator's way to that account, stands.
+  so the offline reset's password stands. Only that reset discloses it once, interactively after durable commit.
 - **Every credential act is one transaction** (decision 10). Slice 1 ships the rule; a pod enforces
   the marking only once it has read `mfa-records-armed`'s apply record (§9), and the token floor on
   every slice-1 pod, armed or not (W1707).
@@ -1966,9 +1966,9 @@ proof authorized took, on that identity's fresh proof (below).
   - invalidation per account and per account generation;
   - binding to the use, the primary proof and the scope;
   - a re-evaluation when it is consumed.
-- **Erasure.** Every MFA record names its owner and its erasure, writes after the erasure mark
-  are refused, and the account revocation also revokes remembered devices and pending
-  challenges.
+- **Erasure.** In one act verify standing and last ownership serially, mark, revoke and remove MFA state.
+  Refuse later writes. Resume ADR-159 cleanup and its second scrub on retry. Only then complete erasure,
+  removing the target's act history including this act while keeping the pseudonymous audit result.
 
 ### 9. Activation is not delivery
 

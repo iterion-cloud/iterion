@@ -290,6 +290,11 @@ erDiagram
         array history "census|apply-start|apply-done|apply-noop|apply-failed|resume|verify - apply-start carries its snapshot"
         datetime updated_at
     }
+    mfa_role_snapshots {
+        string _id PK "immutable first-claim snapshot id"
+        array users "platform role holders at the claim"
+    }
+    schema_migrations |o..o| mfa_role_snapshots : "claim_snapshot for mfa-records-armed"
 ```
 
 - **One document per registered step** of `iterion migrate epoch` ([migration runner](../agents/ops/migration-runner.md)); a swap is a replace filtered on `revision`, `state` and `census.fingerprint`.
@@ -328,6 +333,7 @@ erDiagram
 | `board_config` | `pkg/dispatcher/boardmongo` | `configDoc` wrapping `native.Board` | the `_id` is the tenant: `<team>`, `seq:<team>`, `trigger-cursor:<team>` | the `_id` index only | file `board.json` (the seq is recovered from `events.jsonl`; the cursor has no twin) |
 | `scheduled_bots` | `pkg/cloudsched` | `ScheduledBot` | `tenant_id` — a team | none unique, none TTL | none (cloud-only) — the in-process store is test-only; `~/.iterion/schedules.yaml` is the host counterpart |
 | `schedule_launch_intents` | `pkg/cloudsched` | `LaunchIntent` | `schedule.tenant_id` — a team | unique slot `_id`; no TTL | `schedule-intents.json` beside the native board (resident trigger scheduler) |
+| `mfa_role_snapshots` | `pkg/migrate` | `roleSnapshot` | deployment-wide | `_id` only, no TTL | migration file snapshot |
 | `schema_migrations` | `pkg/store/mongo` | `migrate.Entry` | none — deployment-wide step ids | the `_id` index only | file `schema_migrations.json` under the store root (`migrate.FSLedger`) |
 | `secrets_key_checks` | `pkg/secrets/keyagreement` | `keyagreement.Record` | none — one row per server process | TTL `seen_at_ttl`, 24 hours | memory-only (`keyagreement.MemoryStore`, tests) |
 | `secrets_key_pins` | `pkg/secrets/keyagreement` | `pinDoc` | none — one row per key id | the `_id` index only | memory-only (`keyagreement.MemoryStore`, tests) |

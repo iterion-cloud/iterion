@@ -45,32 +45,19 @@ that someone did with the account's rights stays in the audit log
 ([cloud-admin.md §3](cloud-admin.md#3-bootstrap-the-first-super-admin)).
 The password is never logged on this path.
 
-**One-time temp password (when no password is declared).** Set only
-`ITERION_BOOTSTRAP_ADMIN_EMAIL` and roll the chart. The server creates
-the account on **first boot** if the `users` collection is empty and
-prints a one-time password at WARN level
-([cmd/iterion/server.go](../cmd/iterion/server.go)):
+**Bootstrap without a declared password.** Set only
+`ITERION_BOOTSTRAP_ADMIN_EMAIL` on an empty deployment. The first boot
+creates a pending administrator. Logs contain the issuance event and
+account id only. Obtain a temporary password once on a protected
+interactive terminal with `iterion admin mfa reset --email <address>`
+after the pods finish starting. Change it on first sign-in.
 
-```
-{"level":"warn","msg":"server: BOOTSTRAP super-admin created — email=ops@example.com temp_password=4xT0n… (rotate via POST /api/auth/password/change)"}
-```
-
-**Recovery case** (temp-password path only). If the operator missed the
-log (pod restarted, log aggregator misconfigured, …) and the bootstrap
-user is still in `pending_password_change`, restart the server pod — the
-bootstrap code path re-issues a fresh temp password for that one
-specific state, at boot only (a pod arming password sealing later
-re-issues nothing). Every booting pod re-issues one, so with several pods
-only the last password printed works. A rotation of the temporary
-password committed while a pod re-issues one wins: that pod writes and
-prints nothing. An already-active account is **never** force-reset this
-way. With `ITERION_BOOTSTRAP_ADMIN_PASSWORD` set this recovery is
-unnecessary: the declared secret already is the password. Once the
-ledger records the apply of the `mfa-records-armed` step of
-[ADR-191](adr/191-a-session-carries-its-assurance-and-every-session-mint-passes-the-second-factor-gate.md)
-(its claim), a restart re-issues and logs nothing: recover with
-`iterion admin mfa reset --email <address>` instead, whose temporary
-password is the one that stands. Run it from a binary that knows every
+Before the records step, a restart may replace that temporary password
+while the administrator remains pending. Repeat the offline reset if this
+happens. A concurrent change to an active account wins. Once the ledger
+records the apply of `mfa-records-armed`, boot no longer re-issues a
+password. The offline reset requires the ring even before password
+sealing, to bind the request id. Run it from a binary that knows every
 step the ledger records an apply of, with the database, the `secrets`
 key ring and the queue configuration it reads the fleet registry
 through. Under that record, too, a declared secret signs in only beside
@@ -84,10 +71,7 @@ from before the upgrade are restricted and refused until it signs in
 again on its password and enrols a factor; it then re-enables each
 token it keeps.
 
-Until ADR-191's slice 1
-([#4335](https://github.com/iterion-cloud/iterion/issues/4335)) is
-deployed, the passes before and after the write described above apply.
-From slice 1 on, a credential change — a password change or its forced
+With ADR-191 slice 1 deployed, a credential change — a password change or its forced
 rotation, a password reset by email, a first enrolment, the removal of a
 factor, an SSO unlink, an administrator's or the offline reset, an
 administrator's status, address or role change, a bootstrap reconcile,
@@ -120,8 +104,14 @@ removals, whose audit rows the failover rolled back with them. Once the
 set is whole again, replay every logged one by its kind: for a sign out
 everywhere, a session signed out or a reused refresh token, end the
 account's sessions (`POST /api/admin/users/{id}/sessions/revoke-all`, a
-platform step-up), which ends all of them, those its owner opened in the
-window included; for a disable, disable the account; revoke or disable
+platform step-up). Run
+`iterion admin mfa replay-removal <server> sessions <account-id> --email <admin-address>`
+from a terminal as a different platform administrator. Enter the password
+and complete verification at the prompts. The command accepts a single
+account ID and reports a confirmed receipt by its act ID. If only the
+primary acknowledged the change, retain the removal for another replay.
+This ends every session, including those opened in the window. For a
+disable, disable the account. Revoke or disable
 the token; remove or demote the member; withdraw the invitation. Then
 review in the audit log what happened between the failover and the
 replay: what the account's sessions and tokens did, what a removed or
@@ -156,6 +146,70 @@ After login, post to `/api/auth/password/change` to rotate, then unset
 cleaner). On the declarative path you **keep both** variables set —
 reconciliation on every boot is the point, and rotating means changing
 the secret rather than calling the password-change endpoint.
+
+#### Delivery and activation of second factors
+
+Roll out compatible servers, runners and clients before enabling enrollment.
+A browser client must understand the challenge response before its users
+enroll. CLI and desktop clients can answer a challenge in this release.
+The account and platform write checks, bounded request reads, credential
+receipts and access removals take effect when the new server starts.
+
+The Mongo-only step `mfa-records-armed` requires explicit operator selection.
+Check the fleet registry for `mfa-records-v1` on all serving processes. A
+missing server, incompatible member or clock discrepancy during the watch
+blocks the claim. Check the operator's key ring and recovery access before
+scheduling activation. Keep password hash sealing as a separate operation.
+
+The first apply claim records the store clock and the platform role snapshot.
+An interrupted apply must resume with the same claim and snapshot. A server
+that reads that record can already enforce restrictions and migrate an
+account on demand. An old binary cannot understand the new evidence.
+Do not roll back to it or clear the ledger after the first claim. Restore
+the account data, ledger and corresponding key versions together. Keep
+the previous key available until the retirement check succeeds. A missing
+key can make a pending enrollment, factor or receipt unverifiable. Restore
+the key before retrying. If a factor cannot be recovered, use the
+[offline recovery procedure](cloud-cli.md#recover-an-account-as-an-operator)
+after verifying the account owner.
+
+The transaction budget defaults to 10 seconds
+(`ITERION_CREDENTIAL_ACT_TIMEOUT`). Keep a request id for retries within
+the receipt window, 24 hours by default (`ITERION_CREDENTIAL_ACT_ID_TTL`).
+`ITERION_REQUEST_BODY_TIMEOUT` defaults to 30 seconds. When a removal is
+reported as applied locally, check
+`iterion_access_removals_not_durable_total`, preserve the operation id and
+repeat that removal after restoring the majority. Verify memberships and
+accepted invitations created in the interval before the replay. A later
+removal cannot undo work already accepted by a different primary.
+
+#### When an operator command loses its response
+
+Keep the original request id. Look up the platform audit events by that id
+and inspect the destination before starting a new operation. A manual
+OAuth refresh claims one existing connection. An exchange may have
+invalidated its old credential even when the response is missing.
+On `refresh_claimed` or `refresh_claim_lost`, check the connection and
+reconnect if necessary. A replacement connection supersedes the claim.
+
+The following receipts cover only DLQ replay and discard, operator retry
+of a failed webhook delivery, and manual sync of an authorized platform
+exec price feed. They distinguish permission to send from an effect
+that may already have reached its destination.
+
+| Receipt | What to check |
+| --- | --- |
+| `authorized` | Admission committed. Check for an active request or a subsequent audit event. |
+| `cancelled` | The dispatch was refused. Recheck permissions and target state. |
+| `attempted`, `uncertain` | Treat the effect as possibly delivered. Inspect the run and original sequence, the delivery attempt and run id, or the feed source and state. Do not retry the effect automatically. |
+| `published_cleanup_pending` | Publication succeeded. Confirm the original pool, sequence and parking time. Discard only that parked copy. |
+| `complete` | The dispatch finished. Read the resulting state using a current authorized session. |
+
+A retry with the same id returns a receipt without repeating the effect.
+A pending target fence survives process restarts and the operator account's
+erasure. An attempted dispatch with no confirmed outcome needs manual
+reconciliation even after the personal receipt expires. Keep the fence in
+place while the outcome is unresolved.
 
 ### 1.2 Create an org and a first owner
 

@@ -237,7 +237,7 @@ this pod's declared password, or does not open, is left as it is, said at
 warn — the pod may hold a declaration the operator rotated away since it
 booted — and the next boot reconciles it. Without a declared password, the
 stored hash is sealed as it is, at its own cost. Nothing else: arming
-installs no password, re-issues no temporary password (the one printed at
+installs no password, re-issues no temporary password (the one issued at
 boot keeps working), leaves the admin's status, super-admin flag and
 lockout as they are. A sign-in seals a hash again under the current key only after
 reading the live servers' agreement at that moment — a pod of a fleet a
@@ -706,16 +706,12 @@ account.
 
 Set `ITERION_BOOTSTRAP_ADMIN_EMAIL=ops@example.com` on a fresh
 deployment. On the first boot of an empty `users` collection the
-server creates the account with a one-time random password printed
-at `WARN` level in the structured log:
-
-```
-{"level":"warn","msg":"server: BOOTSTRAP super-admin created — email=ops@example.com temp_password=4xT0n... (change on first login)"}
-```
-
-Capture the password from your log aggregator, sign in, change it,
-and unset `ITERION_BOOTSTRAP_ADMIN_EMAIL` on the next deploy (the
-guard is `users.count() == 0`, but removing the env var is cleaner).
+server creates a pending account. Boot logs the event and account id only.
+Once the pods finish starting, run `iterion admin mfa reset --email <address>`
+at a protected interactive terminal. Change the temporary password on first
+sign-in. A restart before the records step may supersede it. See the
+[recovery procedure](cloud-admin-guide.md#11-bootstrap-the-super-admin).
+Unset `ITERION_BOOTSTRAP_ADMIN_EMAIL` on the next deploy if appropriate.
 
 **Declared admin — the recovery path.** With
 `ITERION_BOOTSTRAP_ADMIN_PASSWORD` set **as well as**
@@ -1252,7 +1248,7 @@ backup.
 |---|---|---|
 | Studio blank; console shows `/assets/*.js` blocked — as a disallowed MIME type (`text/html`) on replicas without this fix, as a 404 on replicas carrying it | Replicas are serving different builds — `image.tag` is a moving tag and a scale-up pulled a newer one. A mixed fleet shows both symptoms at once | Pin `image.digest` (§4). Confirm first: `kubectl -n <ns> get pods -l app.kubernetes.io/component=server -o custom-columns=NAME:.metadata.name,IMAGEID:.status.containerStatuses[0].imageID` — more than one digest across those pods means this. (`<none>` is a pod still pulling, not a second build) |
 | Server boots fine, every workflow fails at `unseal run_secrets` | The sealed record does not open under the per-run key the run message carries — the seal binds the tenant, the runner pool and the run id | Relaunch the run: each bundle is sealed for one run and expires after 24h |
-| `/api/auth/login` returns 401 with no logs | DB connection healthy but `users` collection empty | Set `ITERION_BOOTSTRAP_ADMIN_EMAIL`, restart the server, capture the temp password from logs |
+| `/api/auth/login` returns 401 with no logs | DB connection healthy but `users` collection empty | Set `ITERION_BOOTSTRAP_ADMIN_EMAIL`, restart the server, use the offline reset on a protected terminal |
 | OIDC redirect lands on the SPA but immediately bounces back to `/login` | `ITERION_PUBLIC_URL` doesn't match the redirect URI registered with the IdP | Update either side; the URI must equal `${PUBLIC_URL}/api/auth/oidc/<name>/callback` |
 | Anthropic calls fail with `refusing to spend a subscription OAuth token outside the vendor's own CLI` | The runner has `ITERION_FORBID_SUBSCRIPTION_OAUTH=1` and resolved subscription credentials for a `claw` or `pi` node (the pi check can see an uploaded credential even though that upload is not yet a pi auth source) | Keep the guard and configure tenant BYOK / switch to `claude_code`, or deliberately remove the guard after accepting Anthropic's separate extra-usage billing |
 | Anthropic reports that the subscription extra-usage balance is empty | A permitted `claw` call, or pi with ambient/local subscription auth, exhausted the separate balance | Replenish/enable extra usage, configure BYOK, or route the node through `claude_code` to use plan limits |

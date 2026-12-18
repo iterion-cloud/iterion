@@ -137,6 +137,32 @@ func (s *SchemaMigrations) Swap(ctx context.Context, prev, next migrate.Entry) (
 	} else {
 		filter = append(filter, bson.E{Key: "census", Value: bson.D{{Key: "$exists", Value: false}}})
 	}
+	if stored.ClaimsFirstApply() && prev.FirstApplyAt().IsZero() {
+		// Pin the first claim to the primary's clock in the winning swap.
+		// Keep every operator-provided value literal (including strings
+		// starting with '$'). The post-image feeds the acknowledgement.
+		pipeline := mongo.Pipeline{
+			{{Key: "$replaceWith", Value: bson.M{"$literal": stored}}},
+			{{Key: "$set", Value: bson.M{"history": bson.M{"$map": bson.M{
+				"input": "$history", "as": "event",
+				"in": bson.M{"$cond": bson.A{
+					bson.M{"$eq": bson.A{"$$event.kind", migrate.EventApplyStart}},
+					bson.M{"$mergeObjects": bson.A{"$$event", bson.M{"at": "$$NOW"}}},
+					"$$event",
+				}},
+			}}}}},
+		}
+		var post migrate.Entry
+		err := s.coll.FindOneAndUpdate(ctx, filter, pipeline,
+			options.FindOneAndUpdate().SetReturnDocument(options.After)).Decode(&post)
+		if errors.Is(err, mongo.ErrNoDocuments) {
+			return migrate.Entry{}, fmt.Errorf("%w: %s is no longer at revision %d state %s", migrate.ErrLedgerConflict, next.StepID, prev.Revision, prev.State)
+		}
+		if err != nil {
+			return migrate.Entry{}, swapFailed("claim", next, bound, err)
+		}
+		return post, nil
+	}
 	res, err := s.coll.ReplaceOne(ctx, filter, stored)
 	if err != nil {
 		return migrate.Entry{}, swapFailed("replace", next, bound, err)

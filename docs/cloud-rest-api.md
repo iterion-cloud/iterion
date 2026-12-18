@@ -115,7 +115,9 @@ JWT layer.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| `POST` | `/api/auth/login` | public | Email + password login |
+| `POST` | `/api/auth/login` | public | Email + password login, possibly followed by a challenge |
+| `POST` | `/api/auth/desktop/exchange` | public | Redeem a desktop sign-in ticket |
+| `POST` | `/api/auth/mfa/verify` | public | Answer one offered challenge before it expires |
 | `POST` | `/api/auth/refresh` | refresh cookie or `X-Iterion-Refresh` | Rotate access JWT |
 | `POST` | `/api/auth/logout` | public | Sign the presented refresh token's session out + clear the cookies; `?lineage=<id>` names the session meant (another one is left signed in, `204` with `X-Iterion-Logout: other-session`) |
 | `POST` | `/api/auth/register` | public (when `signup_mode=open` or with invite) | Create account. The address must be one bare mailbox — no display name, no list — or **400** `identity: invalid email address`, checked before anything is written |
@@ -131,6 +133,11 @@ JWT layer.
 | `GET` | `/api/auth/me` | authenticated (no role) | Current user, org→teams tree and active context, and `session_lineage` — the session the access token belongs to (absent for a PAT) — with `expires_at`, that session's own bound (a pending sign-out's record expires at it; absent when the session is gone). `/api/auth/*` is tenant-free, so an account with no team at all reads it |
 | `POST` | `/api/auth/me/team/{team_id}` | member, session access token (a PAT answers `403`) | Switch active team |
 | `POST` | `/api/auth/me/org/{org_id}` | member, session access token (a PAT answers `403`) | Switch active org (re-issues the JWT; validates org then team) |
+| `GET` | `/api/me/mfa` | authenticated | List factor identifiers, methods, algorithms and unusable records |
+| `POST` | `/api/me/mfa/totp/begin` | fresh enrollment proof | Display the provisioning URI once and retain `id` and `ticket` until `expires_at` |
+| `POST` | `/api/me/mfa/totp/finish` | same enrollment session | Confirm with `id`, `ticket` and `code`. First enrollment replaces the session and returns `codes` once |
+| `POST` | `/api/me/mfa/recovery` | fresh account security proof | Replace all previous recovery codes and return the new `codes` once |
+| `DELETE` | `/api/me/mfa/factors/{id}` | fresh account security proof | Remove the named factor. Removing the last one replaces the session |
 | `POST` | `/api/me/password` | member, a live session (below); a personal access token answers `403` | Self-service password change (`409` below); personal access tokens and connected SSO identities are kept. The current-password proof is throttled like the sign-in (`429`) and feeds the account's lockout |
 | `POST` | `/api/me/email` | member, a live session (below); a personal access token answers `403` | Ask to move the account to `new_email`, proven by `current_password` (throttled like the sign-in, `429`, and feeding the lockout): `202 {"pending_email","expires_at"}` and a single-use link valid 60 minutes is mailed to the **new** address; nothing changes until `POST /api/auth/email/confirm`, and a new request replaces the pending one; every account revocation (password change or reset, sign out everywhere, disable, erasure) ends it. Sessions are kept. `400 invalid_email`/`email_unchanged`, `409 email_taken` (another account holds the address, now or in its history), `password_required` (an SSO-only account sets a password first), `email_delivery_unavailable` (no mailer), `email_declared_by_operator` (the `ITERION_BOOTSTRAP_ADMIN_EMAIL` account). An address an account held stays its own until its erasure ([ADR-185](adr/185-an-account-email-changes-only-on-proof-of-the-new-mailbox.md)) |
 | `POST` | `/api/me/sessions/revoke-all` | member, a live session (below) | Sign out every device, revoke every personal access token of the account and remove every SSO identity a signed-in session connected (the one the account was created or first signed in with stays; a password-less account whose every remaining identity was session-written keeps its oldest). The invitations those tokens emailed stay listed but are refused at lookup and accept (**410**, ADR-174) — an admin disable leaves them the same way. A cleanup step failing after the record answers `503 signout_cleanup_failed` — sign in again and repeat |
@@ -138,6 +145,52 @@ JWT layer.
 Source: [pkg/server/auth_routes.go](../pkg/server/auth_routes.go) +
 [pkg/server/password_routes.go](../pkg/server/password_routes.go) +
 [pkg/server/email_change_routes.go](../pkg/server/email_change_routes.go).
+
+A `403 mfa_required` response contains an expiring `challenge` and opens no
+session. Select an entry from `challenge.factors` and post its `id` as
+`factor_id`, its `kind` as `method`, the `ticket` and the requested `code`
+to `/api/auth/mfa/verify`. Use the account password in `code` only for an
+offered `password` method. For an offered `link` omit `code` and open the
+returned `authorize_url` in the same browser. The callback proves the exact
+linked identity and completes the original challenge. No account is created
+or linked. A new challenge replaces the previous ticket.
+
+For native SSO confirmation, add `desktop=1` and a URL-encoded loopback
+`next` URL to the verification request. Open `authorize_url` in the system
+browser and exchange the returned single-use ticket with
+`POST /api/auth/desktop/exchange`. This callback creates no browser session.
+The profile and administrator detail responses include `user.recovery_pending`
+when the service can evaluate account evidence. It is true while the account
+is protected and a primary sign-in method still relies on the mailbox.
+
+Keep tickets, provisioning URIs and answers out of logs. A session with
+`restricted: true` has limited access, including enrollment. Its identity
+response omits the organization tree and returns `orgs: []`.
+
+The server records the transport separately for the TOTP seed, the first
+recovery batch and each replacement batch. A direct TLS handshake supplies
+the negotiated group. With no verified group or a known proxy in front,
+the transport is `unknown`. Forwarded headers cannot assert a hybrid group.
+A one-time display delivered over classical TLS includes `transport_warning`.
+Replace that material over a post-quantum hybrid connection.
+
+For each credential change and challenge answer, draw 128 random bits before
+sending the first request. Send the 32 hexadecimal digits as `Idempotency-Key`.
+The server assigns an id when none is supplied. Every admitted response
+names it in the `Idempotency-Key` and `act_id` headers, including redirects
+and responses without a body. Use the former if a proxy drops underscores.
+A JSON receipt also includes `act_id`.
+After `503 credential_not_durable` retry with the same id and body. A different
+act using that id receives `422 idempotency_key_mismatch`. A confirmed replay
+can return only `done` and `act_id`. Sign in again if a session was expected.
+Regenerate recovery codes if their one-time display was lost.
+
+Manual platform dispatches have a separate [receipt and reconciliation
+procedure](cloud-admin-guide.md#when-an-operator-command-loses-its-response).
+The first response retains the route's usual success status. A replay
+returns a `dispatch` field, with 200 for `complete` and 409 for other
+recorded states. A different request on a held target receives 409.
+A lost OAuth rotation may require reconnecting the existing connection.
 
 The active team rides the access credential, and the credential lives in a
 browser-wide cookie — every tab of a browser shares it. A caller that needs
@@ -155,7 +208,7 @@ is served from the run's team), and a credential without an active team is
 not rescued by one. Absent, it changes nothing.
 
 Every route that mints a credential — login, register, refresh, the
-password change and reset confirm, the desktop exchange, the team and org
+password change and reset confirm, the desktop exchange, challenge verification, the team and org
 switches — answers the session alone (`AuthSessionResponse`: `user`, the
 `active_*` context, `expires_at` — the access credential's own expiry, not
 `GET /api/auth/me`'s session bound — and `access_token` for a non-browser
@@ -1109,9 +1162,11 @@ Source: [pkg/server/runs.go](../pkg/server/runs.go).
 | `POST` | `/api/admin/orgs/{id}/status` | super-admin | Suspend / read-only / activate |
 | `GET` | `/api/admin/orgs/{id}/usage` | super-admin | Usage snapshot |
 | `GET` | `/api/admin/orgs/{id}/teams` | super-admin | List the org's teams |
+| `GET` | `/api/admin/mfa/inventory` | super-admin | Count enrolled factors and active recovery batches by `method`, `algorithm` and `class`. Each entry in `factors` has a `count`. Pending enrollments and exhausted batches are excluded |
 | `GET` | `/api/admin/users` | super-admin | List users (`?offset=&limit=` pagination, limit default 50 / max 200; `?q=` matches an email PREFIX or an exact user id — not a substring, so the match rides the unique index on `email`) |
 | `GET` | `/api/admin/users/{id}` | super-admin | One account's file: status, last sign-in, whether a password sign-in is possible at all, its SSO links, and the orgs/teams it was **granted** — not what it could reach. See [administering accounts](ticket-context.md#an-account-signs-in-and-sees-nothing) |
 | `PATCH` | `/api/admin/users/{id}` | super-admin | Status / super-admin flag / name / `email` — the address moves at once (no link: the administrator vouches), in the same write as the rest of the edit; both addresses are notified, a `user.email_changed` audit line names both, and the account's pending address change and reset links end; the personal organization and team follow as on `POST /api/auth/email/confirm`. On the caller's own account a personal access token answers `403` (the address is the recovery channel: a reset would mint a password the token may not mint). `409 email_taken`, `email_declared_by_operator`, `email_changed_meanwhile`; `400 invalid_email`, `email_unchanged` |
+| `POST` | `/api/admin/users/{id}/sessions/revoke-all` | super-admin, fresh platform proof | End another account's sessions |
 | `POST` | `/api/admin/users/{id}/reset-password` | super-admin | Force a user's password reset; disabled accounts return 422 and must be explicitly re-enabled first; a personal access token answers `403` for its own account |
 | `POST` | `/api/admin/users/{id}/erase` | super-admin | Erase the account by anonymization (GDPR art. 17, [ADR-159](adr/159-identity-data-lifecycle-erasure-by-anonymization.md)): the row keeps its id as a pseudonym under `erased-<id>@erased.invalid` with status `erased`; name, password, SSO links, memberships, pending invitations, sessions (deleted), personal access tokens (revoked), push subscriptions, the person's own subscription credentials and pool pledges, personal API keys and secrets go; run notes it wrote name its id; its config-share edits lose IP and user agent; the audit rows it acted in lose IP, user agent and address, the rows naming it otherwise the address — under every address the account held, not only its current one; its pending address change goes and the addresses it held are free again; the personal org is scheduled for purge. Idempotent (`already_erased`); the `user.erased` audit line is written for an interrupted erasure too, with `incomplete: true`. `422 self_erasure` on the caller's own account, `409 last_org_owner` for the last owner of a shared org; an erased account then answers `409 user_erased` to `PATCH` and `422` to `reset-password` |
 | `GET` | `/api/admin/audit` | super-admin | Platform audit log — super-admin actions and every refused sign-in (`auth.login.failed`, attempted address as a peppered digest) (filters: `action`, `actor`, `from`, `to`, `offset`, `limit`) |

@@ -52,8 +52,11 @@ Call sites are counted over `pkg/` and `cmd/`, excluding `_test.go`, as `grep -r
 | `canManageOrg` | [auth_authz.go](../../pkg/server/auth_authz.go) | not synthetic, and: super-admin, or a stored org membership `AtLeast(OrgRoleAdmin)` — the store, never the claim. The fail-closed form of `canManageOrgOrFail`, the same predicate returning the read that stopped a "no" — taken directly by `handleCreateTeam` alone | 27 |
 | `orgAdminOfTeam` | [auth_authz.go](../../pkg/server/auth_authz.go) | the team resolves, its `OrgID` is non-empty, and `canManageOrg` passes on that org. The fail-closed form of `orgAdminOfTeamOrFail` | 2 |
 | `requireOrgStandingToWriteOrgRole` | [auth_authz.go](../../pkg/server/auth_authz.go) | an org-membership role write, after the route's own gate: the written role mirrors to no org role, or the team has no parent org, or super-admin; else the writer's stored membership in that org `AtLeast` the role written | 1 |
-| `requireSuperAdmin` | [middleware.go](../../pkg/server/middleware.go) | `requireAuth` passes and `isSuperAdmin` holds | 61 |
-| `isSuperAdmin` | [middleware.go](../../pkg/server/middleware.go) | `cfg.DisableAuth`, or the ctx identity's `IsSuperAdmin` | 3 |
+| `requireSuperAdmin` | [middleware.go](../../pkg/server/middleware.go) | `requireAuth` passes, then `platformAuthority` checks the platform landing. The wrapper marks the registered operation as a platform read or write | 85 |
+| `platformAuthority` | [derivation_gate.go](../../pkg/server/derivation_gate.go) | A privileged identity passes `platformAuthorityStands` when records are enabled. Local mode admits the development principal | 5 |
+| `platformAuthorityStands` | [derivation_gate.go](../../pkg/server/derivation_gate.go) | Rechecks standing and the account's platform role for this request | 4 |
+| `platformBranch` | [derivation_gate.go](../../pkg/server/derivation_gate.go) | A privileged branch inside a handler checks `ExercisePlatformAuthority` at the platform before using the role | 6 |
+| `mayExercisePlatform` | [derivation_gate.go](../../pkg/server/derivation_gate.go) | Returns false if `platformBranch` refuses or cannot determine authority | 19 |
 | `canMutateScopedRecord` | [generic_secrets_routes.go](../../pkg/server/generic_secrets_routes.go) | super-admin; or a user-scoped record whose `ScopeUserID` is the caller's; or an org-tier scope and `canManageOrg`; else `canManageTeam` | 2, from `canMutateApiKey` ([byok_routes.go](../../pkg/server/byok_routes.go), 2) and `canMutateGenericSecret` (2) |
 | `requireMemoryWriteAuth` | [memory_routes.go](../../pkg/server/memory_routes.go) | the space's visibility is not `global`, or there is no identity store, or the caller is super-admin | 3 |
 | `requirePlatformApiKey` | [admin_llm_routes.go](../../pkg/server/admin_llm_routes.go) | the addressed key exists and its `ScopeTeamID` is the platform tenant | 2 |
@@ -118,7 +121,7 @@ flowchart TD
 | `orgAdminOfTeam` | ❌ | ❌ | ❌ | ❌ | ❌ | `their org's teams only` | `a team with an org only` | ❌ | ❌ | `n/r` |
 | `canViewOrg` | ❌ | ❌ | ❌ | ❌ | ✅ | ✅ | ✅ | ❌ | ❌ | `n/r` |
 | `canManageOrg` | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ | ✅ | ❌ | ❌ | `n/r` |
-| `requireSuperAdmin` / `isSuperAdmin` | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ | ❌ | ❌ | `n/r` |
+| `requireSuperAdmin` / `platformAuthority` / `platformAuthorityStands` / `platformBranch` / `mayExercisePlatform` | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ | ❌ | ❌ | `n/r` |
 | `handlePutOrgMember` — place an existing account in an org | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ | ❌ | ❌ | `n/r` |
 | `canMutateApiKey` / `canMutateGenericSecret` → `canMutateScopedRecord` | `own` | `own` | `own` · team rows ✅ · `org-tier → org admin` | `own` | `own` | `own` · their org's team rows ✅ · their org's `org-tier` ✅ | ✅ | ❌ | ❌ | `n/r` |
 | `requireMemoryWriteAuth` | `tenant ✅ · global ❌` | `tenant ✅ · global ❌` | `tenant ✅ · global ❌` | `tenant ✅ · global ❌` | `needs a team` | `tenant ✅ · global ❌` — step-in (admin claim) | ✅ | `n/r` | `n/r` | `n/r` |
