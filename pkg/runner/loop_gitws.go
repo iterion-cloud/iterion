@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/iterion-cloud/iterion/internal/envtrust"
 	gitlib "github.com/iterion-cloud/iterion/pkg/git"
 	"github.com/iterion-cloud/iterion/pkg/internal/proc"
 	"github.com/iterion-cloud/iterion/pkg/internal/strutil"
@@ -1100,8 +1101,9 @@ func (r *Runner) pushLFSObjects(ctx context.Context, msg *queue.RunMessage, work
 	branch := "iterion/run-" + msg.RunID
 	// git runs `git lfs` as the git-lfs program when one is on PATH and, only
 	// when none is, as an `lfs` alias a configuration defines: with no git-lfs
-	// on the runner the upload is refused by name and git is not asked.
-	if _, err := exec.LookPath("git-lfs"); err != nil {
+	// on the runner the upload is refused by name and git is not asked. The
+	// lookup goes through envtrust, so a planted PATH names no program either.
+	if _, err := envtrust.LookPath("git-lfs"); err != nil {
 		return fmt.Sprintf("bank refused: the run's tree carries Git LFS paths (first: %s) and git-lfs is not installed on the runner (%v), so no upload can carry their objects — install git-lfs on the runner or land by hand", lfsPath, err)
 	}
 	tok := hostGitToken(ctx)

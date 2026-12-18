@@ -107,7 +107,7 @@ func TestExportGitAllowlist_TakesBackRepositoryDataOnly(t *testing.T) {
 func TestExportGitAllowlist_RefusesLinksAndANonDirectoryGit(t *testing.T) {
 	cases := map[string][]tar.Header{
 		"a link under .git": {
-			{Name: "./.git/refs/heads/linked", Typeflag: tar.TypeSymlink, Linkname: "../../config"},
+			{Name: "./.git/refs/heads/feature/linked", Typeflag: tar.TypeSymlink, Linkname: "../../../config"},
 			{Name: "./.git/objects/linked", Typeflag: tar.TypeSymlink, Linkname: "/elsewhere/objects"},
 		},
 		".git as a file": {
@@ -128,7 +128,7 @@ func TestExportGitAllowlist_RefusesLinksAndANonDirectoryGit(t *testing.T) {
 			if err != nil || !info.IsDir() {
 				t.Fatalf("the host clone's .git is no longer a directory: %v, %v", info, err)
 			}
-			for _, link := range []string{"refs/heads/linked", "objects/linked"} {
+			for _, link := range []string{"refs/heads/feature/linked", "objects/linked"} {
 				if _, err := os.Lstat(filepath.Join(host, ".git", filepath.FromSlash(link))); err == nil {
 					t.Errorf("a link at .git/%s reached the host clone", link)
 				}
