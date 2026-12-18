@@ -157,6 +157,16 @@ type scratchDirSetter interface {
 
 type varsSetter interface{ SetVars(map[string]any) }
 
+// varsUnderSetter receives the run's vars with the numeric contract they were
+// read under (ADR-181 P9c, delegate.RunValueContract): the executor evaluates
+// a model route's `when:` gate in that contract's mode, at dispatch and at the
+// admission seams that read its chain. Preferred over varsSetter where the
+// executor implements both (model.ClawExecutor); pushed from pushExecutorVars
+// only.
+type varsUnderSetter interface {
+	SetVarsUnder(delegate.ValueContract, map[string]any)
+}
+
 // Engine executes workflows. It supports sequential execution and
 // parallel fan-out via bounded branch scheduling.
 type Engine struct {

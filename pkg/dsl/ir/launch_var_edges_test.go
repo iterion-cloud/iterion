@@ -726,10 +726,10 @@ func buildsFromResolveVars(e ast.Expr) bool {
 // written again — so a `when` that reads nothing but them answers the same
 // here and at the crossing. A per-key write, an in-place rewrite or a second
 // builder reddens here rather than in a pre-flight that silently disagrees
-// with the run. The premise holds for a legacy run: this walk reads the legacy
-// contract, and an Exact run's crossing reads the exact one (ADR-181 P9), so
-// a var past 2^53 or a decimal can decide differently here until the walk's
-// callers state the run's format.
+// with the run. The premise holds in both formats: the walk reads the run's
+// own contract (LaunchVarEdgeFilterUnder), the one its crossing reads
+// (ADR-181 P9), so a var past 2^53 or a decimal decides the same here and
+// there.
 //
 // The domain is the engine's whole source, read as the compiler reads it
 // (go/ast) and walked below pkg/runtime, the trees internal/treeskip names

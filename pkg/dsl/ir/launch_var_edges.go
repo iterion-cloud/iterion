@@ -1,15 +1,82 @@
 package ir
 
 import (
+	"context"
+	"errors"
 	"path/filepath"
 
 	"github.com/iterion-cloud/iterion/pkg/dsl/expr"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/valuecodec"
 )
 
 // varsNamespace is the one expression namespace a launch answers for. Every
 // other one — a node's outputs, an artifact, a loop or run counter, the
 // implicit `input` a bare identifier reads — is decided while the run runs.
 const varsNamespace = "vars"
+
+// ValueContract is the numeric contract a launch-time walk reads one run's
+// vars under (ADR-181 P9c): the run's own, so a pre-flight decides on a var
+// the way the run's execution decides on it. Under the exact contract (an
+// Exact run, format 2) a var's text reads through ResolveVarTextExact — a
+// number keeps its lexeme and its integer range — and a `when` evaluates in
+// expr.ExactNumeric; the legacy contract (format 1) is ResolveVarText and
+// expr.LegacyNumeric, the reading a run has always had. The zero value is
+// legacy.
+//
+// It is the walk's twin of the runtime's value contract and the backend's
+// (delegate.ValueContract), derived from the same bound format
+// (RunValueContract); a value's shape never selects it.
+type ValueContract struct{ exact bool }
+
+// ExactValueContract is the contract of an Exact run.
+func ExactValueContract() ValueContract { return ValueContract{exact: true} }
+
+// Exact reports whether c is the exact contract.
+func (c ValueContract) Exact() bool { return c.exact }
+
+// RunValueContract derives the contract from the value format ctx binds for
+// runID (store.ValueFormatForWrite), the read the runtime and the backends
+// make: exact for format 2, legacy for format 1 and for a context that binds
+// no run. A context bound to another run than runID is refused
+// (store.ErrValueFormatChanged), never read as legacy.
+func RunValueContract(ctx context.Context, runID string) (ValueContract, error) {
+	format, err := store.ValueFormatForWrite(ctx, runID)
+	if err != nil {
+		return ValueContract{}, err
+	}
+	return ValueContract{exact: format == store.ExactValueFormat}, nil
+}
+
+// NumericMode is the expression evaluator's mode under c: the mode a `when`
+// evaluates in for the run c belongs to, at its crossings and at a model
+// route's gate alike.
+func (c ValueContract) NumericMode() expr.NumericMode {
+	if c.exact {
+		return expr.ExactNumeric
+	}
+	return expr.LegacyNumeric
+}
+
+// readVar reads one var's text, or its launch value, as its declared type,
+// the way the run reads it under c.
+func (c ValueContract) readVar(ctx context.Context, raw any, vt VarType, lookup func(string) string) (any, error) {
+	if c.exact {
+		return ResolveVarTextExact(ctx, raw, vt, lookup)
+	}
+	return ResolveVarText(raw, vt, lookup)
+}
+
+// ExactReadingRefusal reports whether err is the exact reading refusing a
+// value's fidelity, or the context ending — as opposed to a declared-type
+// mismatch both contracts share (an `int` var given "abc"), which the run
+// keeps as its raw value (runtime.resolveVarsUnder). It is the twin of
+// runtime.exactRefusal, pinned against it by a pkg/runtime test.
+func ExactReadingRefusal(err error) bool {
+	return errors.Is(err, valuecodec.ErrInvalidJSON) || errors.Is(err, valuecodec.ErrUnsupportedValue) ||
+		errors.Is(err, valuecodec.ErrInvalidFrame) || errors.Is(err, valuecodec.ErrUnsupportedVersion) ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
 
 // LaunchVarEdgeFilter is the EdgeFilter a pre-flight walk reads ONE RUN's
 // topology through: the transitions this run's launch vars have already
@@ -75,7 +142,21 @@ const varsNamespace = "vars"
 // This narrows a walk; it never widens one. A caller asking "can this run
 // avoid X" gets a smaller set of executions to avoid it in, so the answer is
 // the run's own rather than the graph's.
+//
+// It reads a legacy run's vars; a reader holding the run reads them under the
+// run's contract (LaunchVarEdgeFilterUnder).
 func (w *Workflow) LaunchVarEdgeFilter(launch map[string]any) EdgeFilter {
+	return w.LaunchVarEdgeFilterUnder(context.Background(), ValueContract{}, launch)
+}
+
+// LaunchVarEdgeFilterUnder is LaunchVarEdgeFilter under the run's value
+// contract (RunValueContract): the launch values read as the run reads them
+// at its start, and each `when` evaluated in the run's numeric mode. An Exact
+// run's crossing evaluates `vars.big > 9007199254740992` true for big =
+// 9007199254740993; the legacy reading rounds big to 2^53 and drops the edge
+// the run takes. launch carries the values the run starts on: an Exact run's
+// born inputs, which keep their exact value class.
+func (w *Workflow) LaunchVarEdgeFilterUnder(ctx context.Context, values ValueContract, launch map[string]any) EdgeFilter {
 	if w == nil {
 		return nil
 	}
@@ -84,7 +165,7 @@ func (w *Workflow) LaunchVarEdgeFilter(launch map[string]any) EdgeFilter {
 	// premise is that the answer can MOVE between two readings — which a
 	// coercion failure's raw value answers differently again. The two
 	// questions share launchVarsView and disagree on purpose.
-	view, _ := launchVarsView(w, launch)
+	view, _ := launchVarsView(ctx, values, w, launch)
 	for name := range view {
 		if w.varReadingConsultsEnv(name, launch) {
 			delete(view, name)
@@ -118,7 +199,7 @@ func (w *Workflow) LaunchVarEdgeFilter(launch map[string]any) EdgeFilter {
 				}
 				continue
 			}
-			holds, decided := DecideOnLaunchVars(e.Expression, view)
+			holds, decided := DecideOnLaunchVars(e.Expression, view, values)
 			switch {
 			case !decided:
 			case holds:
@@ -185,6 +266,11 @@ func (w *Workflow) varReadingConsultsEnv(name string, launch map[string]any) boo
 // when every reference is a `vars.<name>` the view answers with a value the
 // run reads unchanged, and the evaluation returns without error.
 //
+// values is the contract the view was read under (launchVarsView), and the
+// evaluation takes its numeric mode: the mode the run's crossing evaluates
+// in. An evaluation the exact mode refuses (expr.ErrInexactArithmetic: the
+// run's crossing fails there) decides nothing.
+//
 // A predicate referencing nothing is not decided here: it reads no selection
 // this view narrows, and its value is the compiler's business.
 //
@@ -197,7 +283,7 @@ func (w *Workflow) varReadingConsultsEnv(name string, launch map[string]any) boo
 // own probe instead — varReadingConsultsEnv, a deliberately different
 // question, which keeps the edge standing on undecided rather than holding
 // anything; see its comment.)
-func DecideOnLaunchVars(ast *expr.AST, view map[string]any) (holds, decided bool) {
+func DecideOnLaunchVars(ast *expr.AST, view map[string]any, values ValueContract) (holds, decided bool) {
 	refs := ast.Refs()
 	if len(refs) == 0 {
 		return false, false
@@ -213,7 +299,7 @@ func DecideOnLaunchVars(ast *expr.AST, view map[string]any) (holds, decided bool
 	}
 	// Only Vars is populated: a reference to any other namespace would read
 	// nil or fail, and is refused above rather than answered with a blank.
-	v, err := ast.EvalBool(&expr.Context{Vars: func(path []string) any {
+	v, err := ast.EvalBool(&expr.Context{NumericMode: values.NumericMode(), Vars: func(path []string) any {
 		val, _ := drillVarsView(view, path)
 		return val
 	}})

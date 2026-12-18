@@ -360,8 +360,10 @@ func EffectiveProviders(v RouteView, known map[string]bool) ProviderResolution {
 				}
 				// The `when:` gate joins the reading (ADR-129 §4): a route
 				// the run's own vars deactivate is not a path the run may
-				// take. The view's posture keeps what it cannot answer.
-				if !FallbackWhenActive(gateVars, n.NodeID(), fb, nil) {
+				// take, read under the view's contract, the mode dispatch
+				// reads it in. The view's posture keeps what it cannot
+				// answer.
+				if !FallbackWhenActive(gateVars, v.Values, n.NodeID(), fb, nil) {
 					continue
 				}
 				acc.backend, acc.backendLate = nodeBackend, nodeBackendLate

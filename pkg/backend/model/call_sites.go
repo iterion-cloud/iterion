@@ -296,7 +296,8 @@ func directSite(id, nodeID string, kind SiteKind, mdl string, rescue bool) CallS
 // fallbackSites is n's active `fallbacks:` routes: each on its own backend
 // (the node's where it names none), its own hint, its own model (the node's
 // where it names none). A `skip` route dispatches nothing, and a route the
-// run's own vars deactivate is no path the run takes.
+// run's own vars deactivate — its gate read under the view's contract, the
+// mode dispatch reads it in — is no path the run takes.
 func (v RouteView) fallbackSites(n ir.Node, node CallSite) []CallSite {
 	gf, ok := n.(interface{ GetFallbacks() []ir.Fallback })
 	if !ok {
@@ -305,7 +306,7 @@ func (v RouteView) fallbackSites(n ir.Node, node CallSite) []CallSite {
 	var out []CallSite
 	for i, fb := range gf.GetFallbacks() {
 		fb = v.Overrides.EffectiveFallback(n.NodeID(), i, fb)
-		if fb.Action == ir.FallbackActionSkip || !FallbackWhenActive(v.DecidedVars(), n.NodeID(), fb, nil) {
+		if fb.Action == ir.FallbackActionSkip || !FallbackWhenActive(v.DecidedVars(), v.Values, n.NodeID(), fb, nil) {
 			continue
 		}
 		backend := strings.ToLower(v.field(fb.Backend))

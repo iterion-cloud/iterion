@@ -410,6 +410,11 @@ func (e *Engine) persistCorrectionEpisode(ctx context.Context, runID, ledgerKey 
 
 // extractUsage reads conventional _tokens and _cost_usd keys from a node
 // output. Returns zeros if absent.
+//
+// An Exact run's output holds a number it decoded — a sandboxed node's
+// result, a tool node's stdout, a checkpoint's outputs — as its json.Number
+// lexeme (ADR-181), where a legacy run's holds a float64: both are its spend,
+// read the way the float64 is.
 func extractUsage(output map[string]any) (tokens int, costUSD float64) {
 	if v, ok := output["_tokens"]; ok {
 		switch t := v.(type) {
@@ -419,6 +424,12 @@ func extractUsage(output map[string]any) (tokens int, costUSD float64) {
 			tokens = int(t)
 		case int64:
 			tokens = int(t)
+		case json.Number:
+			if n, err := t.Int64(); err == nil {
+				tokens = int(n)
+			} else if f, err := t.Float64(); err == nil {
+				tokens = int(f)
+			}
 		}
 	}
 	if v, ok := output["_cost_usd"]; ok {
@@ -427,6 +438,10 @@ func extractUsage(output map[string]any) (tokens int, costUSD float64) {
 			costUSD = t
 		case int:
 			costUSD = float64(t)
+		case json.Number:
+			if f, err := t.Float64(); err == nil {
+				costUSD = f
+			}
 		}
 	}
 	// `cost.Annotate` writes `_cost_usd` only when a price was resolved, so
@@ -463,7 +478,26 @@ func (s nodeSpend) onlyUnreported() bool {
 // extractUsage reads, and the count of calls whose usage went unreported.
 func extractSpend(output map[string]any) nodeSpend {
 	tokens, costUSD := extractUsage(output)
-	return nodeSpend{tokens: tokens, costUSD: costUSD, unreportedCalls: cost.UnreportedCalls(output)}
+	return nodeSpend{tokens: tokens, costUSD: costUSD, unreportedCalls: unreportedCalls(output)}
+}
+
+// unreportedCalls reads the count of calls whose usage the provider did not
+// report: cost.UnreportedCalls' key. An Exact run's decoded output holds the
+// count as a json.Number lexeme (ADR-181), where a legacy run's holds an int
+// or float64; the lexeme reads through cost.UnreportedCalls too, so its
+// floor and bound live in one place.
+func unreportedCalls(output map[string]any) int {
+	lexeme, isNumber := output[cost.UnreportedCallsKey].(json.Number)
+	if !isNumber {
+		return cost.UnreportedCalls(output)
+	}
+	if n, err := lexeme.Int64(); err == nil {
+		return cost.UnreportedCalls(map[string]any{cost.UnreportedCallsKey: n})
+	}
+	if f, err := lexeme.Float64(); err == nil {
+		return cost.UnreportedCalls(map[string]any{cost.UnreportedCallsKey: f})
+	}
+	return 0
 }
 
 // buildNodeFinishedData builds the data payload for a node_finished event,

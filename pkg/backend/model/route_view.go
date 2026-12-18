@@ -1,6 +1,10 @@
 package model
 
-import "github.com/iterion-cloud/iterion/pkg/dsl/ir"
+import (
+	"context"
+
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+)
 
 // RouteView is the one value every launch-time routing derivation reads —
 // the workflow under its launch-time overrides and run fallback chain, plus
@@ -24,6 +28,14 @@ type RouteView struct {
 	RunFallbacks []FallbackEntry
 	Vars         map[string]any
 	LateVars     map[string]bool
+	// Values is the numeric contract Vars were read under (ADR-181 P9c): the
+	// run's own, so a route's `when:` gate evaluates here in the mode its
+	// dispatch evaluates it in (FallbackWhenActive, fallbackWhenActive). An
+	// Exact run's view holds 9007199254740993 as its json.Number and decides
+	// `vars.n > 9007199254740992` true, as the run does. The zero value is
+	// the legacy contract, the reading of every view built without a run's
+	// contract (RouteViewForLaunch, RouteViewForDispatch).
+	Values ir.ValueContract
 	// AllowedProviders is the tenant's provider allowlist (ADR-129 §5) the
 	// walk enforces when non-empty: a route resolving to a provider outside
 	// it is excluded from the resolution's Providers and recorded in
@@ -59,10 +71,17 @@ type RouteView struct {
 // late and only declared defaults narrow — the conservative half.
 // trusted carries the operator-pinned names (runview.LaunchSpec.TrustedVarNames).
 func RouteViewForLaunch[V any](wf *ir.Workflow, overrides ModelOverrides, runFallbacks []FallbackEntry, launchOverrides map[string]V, trusted []string) RouteView {
+	return routeViewUnder(context.Background(), ir.ValueContract{}, wf, overrides, runFallbacks, launchOverrides, trusted)
+}
+
+// routeViewUnder is RouteViewForLaunch under a run's value contract: the
+// launch values read as the run reads them (ir.LaunchVarsViewUnder), the
+// contract carried on the view for its `when:` gates.
+func routeViewUnder[V any](ctx context.Context, values ir.ValueContract, wf *ir.Workflow, overrides ModelOverrides, runFallbacks []FallbackEntry, launchOverrides map[string]V, trusted []string) RouteView {
 	if wf == nil {
-		return RouteView{Overrides: overrides, RunFallbacks: runFallbacks}
+		return RouteView{Overrides: overrides, RunFallbacks: runFallbacks, Values: values}
 	}
-	vars, late := ir.LaunchVarsView(wf, launchOverrides)
+	vars, late := ir.LaunchVarsViewUnder(ctx, values, wf, launchOverrides)
 	trustedSet := make(map[string]bool, len(trusted))
 	for _, name := range trusted {
 		trustedSet[name] = true
@@ -78,7 +97,7 @@ func RouteViewForLaunch[V any](wf *ir.Workflow, overrides ModelOverrides, runFal
 			late[name] = true
 		}
 	}
-	return RouteView{Workflow: wf, Overrides: overrides, RunFallbacks: runFallbacks, Vars: vars, LateVars: late}
+	return RouteView{Workflow: wf, Overrides: overrides, RunFallbacks: runFallbacks, Vars: vars, LateVars: late, Values: values}
 }
 
 // RouteViewForDispatch is the runner-side reading: the run's own inputs —
@@ -90,11 +109,25 @@ func RouteViewForLaunch[V any](wf *ir.Workflow, overrides ModelOverrides, runFal
 // question. A name whose text consults the environment is late all the
 // same, because the reading process may not be the one that expands it
 // (the settings overlay repoints while a run waits).
+//
+// It reads a legacy run's inputs; a reader holding the run reads them under
+// the run's contract (RouteViewForDispatchUnder).
 func RouteViewForDispatch[V any](wf *ir.Workflow, overrides ModelOverrides, runFallbacks []FallbackEntry, msgVars map[string]V) RouteView {
+	return RouteViewForDispatchUnder(context.Background(), ir.ValueContract{}, wf, overrides, runFallbacks, msgVars)
+}
+
+// RouteViewForDispatchUnder is RouteViewForDispatch under the run's value
+// contract (ir.RunValueContract, the format ctx binds for the run): its
+// inputs read as the run reads them at its start, and each route's `when:`
+// gate evaluated in the mode its dispatch evaluates it in (Values). An Exact
+// run's view, given its born inputs, holds n = 9007199254740993 exactly and
+// keeps the route `when: "vars.n > 9007199254740992"` its dispatch takes,
+// where the legacy reading holds 2^53 and keeps the other one.
+func RouteViewForDispatchUnder[V any](ctx context.Context, values ir.ValueContract, wf *ir.Workflow, overrides ModelOverrides, runFallbacks []FallbackEntry, msgVars map[string]V) RouteView {
 	if wf == nil {
-		return RouteView{Overrides: overrides, RunFallbacks: runFallbacks}
+		return RouteView{Overrides: overrides, RunFallbacks: runFallbacks, Values: values}
 	}
-	return RouteViewForLaunch(wf, overrides, runFallbacks, msgVars, ir.DeclaredVarNames(wf))
+	return routeViewUnder(ctx, values, wf, overrides, runFallbacks, msgVars, ir.DeclaredVarNames(wf))
 }
 
 // field resolves a routing field's `{{vars.*}}` spans against the view —

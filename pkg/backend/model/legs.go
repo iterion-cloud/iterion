@@ -11,25 +11,28 @@ import (
 // chainReading is the one reading of a node's routing fields every reader of
 // its chain shares (ADR-161 decision 2): the launch-time overrides, the vars a
 // `{{vars.*}}` span resolves against — and the late ones that stay as written
-// —, and the run's provider allowlist. The executor reads it with its own
-// fields (chainReading), a launch-time reader with a RouteView's
-// (RouteView.chainReading): one code path, so dispatch and admission walk the
-// same chain.
+// —, the numeric contract those vars were read under, which a route's
+// `when:` gate evaluates in, and the run's provider allowlist. The executor
+// reads it with its own fields (chainReading), a launch-time reader with a
+// RouteView's (RouteView.chainReading): one code path, so dispatch and
+// admission walk the same chain.
 type chainReading struct {
 	overrides ModelOverrides
 	vars      map[string]any
 	late      map[string]bool
+	values    ir.ValueContract
 	allowed   map[string]bool
 }
 
 // chainReading is the executor's own reading.
 func (e *ClawExecutor) chainReading() chainReading {
-	return chainReading{overrides: e.modelOverrides, vars: e.vars, allowed: e.allowedProviders}
+	return chainReading{overrides: e.modelOverrides, vars: e.vars, values: e.values, allowed: e.allowedProviders}
 }
 
-// chainReading is the view's reading: its overrides, vars and allowlist.
+// chainReading is the view's reading: its overrides, vars, contract and
+// allowlist.
 func (v RouteView) chainReading() chainReading {
-	return chainReading{overrides: v.Overrides, vars: v.Vars, late: v.LateVars, allowed: AllowedProviderSet(v.AllowedProviders)}
+	return chainReading{overrides: v.Overrides, vars: v.Vars, late: v.LateVars, values: v.Values, allowed: AllowedProviderSet(v.AllowedProviders)}
 }
 
 // field is the dispatch reading of a routing field: template, environment,
@@ -193,14 +196,15 @@ func legsOf(chain []chainElement) []credroute.Leg {
 }
 
 // CredentialRouteView is the view this executor's dispatch reads wf's chains
-// under — its launch overrides, its vars and its allowlist — for a reader
-// that judges the same chains before any node dispatches: the launch's
-// credential admission (ADR-161 decision 4).
+// under — its launch overrides, its vars, the numeric contract they were read
+// under (SetVarsUnder) and its allowlist — for a reader that judges the same
+// chains before any node dispatches: the launch's credential admission
+// (ADR-161 decision 4).
 func (e *ClawExecutor) CredentialRouteView(wf *ir.Workflow) RouteView {
 	var allowed []string
 	for name := range e.allowedProviders {
 		allowed = append(allowed, name)
 	}
 	slices.Sort(allowed)
-	return RouteView{Workflow: wf, Overrides: e.modelOverrides, Vars: e.vars, AllowedProviders: allowed}
+	return RouteView{Workflow: wf, Overrides: e.modelOverrides, Vars: e.vars, Values: e.values, AllowedProviders: allowed}
 }
