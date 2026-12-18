@@ -150,11 +150,13 @@ type cloudUserSummary struct {
 
 // cloudAuthResult is the parsed outcome of a login/refresh call.
 type cloudAuthResult struct {
-	challenge    *mfaclient.Challenge
-	AccessToken  string
-	AccessExpiry time.Time
-	RefreshToken string // harvested from the iterion_refresh Set-Cookie
-	User         cloudUserSummary
+	removalWarning bool
+	restricted     bool
+	challenge      *mfaclient.Challenge
+	AccessToken    string
+	AccessExpiry   time.Time
+	RefreshToken   string // harvested from the iterion_refresh Set-Cookie
+	User           cloudUserSummary
 }
 
 // cloudAuthError carries the HTTP status of a failed auth call so the
@@ -550,27 +552,131 @@ func cloudRefresh(ctx context.Context, hc *http.Client, baseURL, refreshToken st
 // revocation failed) or no answer at all is returned as an error, and the
 // session is still live — the caller keeps the token to present again.
 func cloudLogout(ctx context.Context, hc *http.Client, baseURL, refreshToken string) error {
+	_, err := sendCloudLogout(ctx, hc, baseURL, refreshToken, nil)
+	return err
+}
+
+func primaryOnlyRemoval(raw []byte) bool {
+	var answer struct {
+		Applied bool  `json:"applied"`
+		Durable *bool `json:"durable"`
+	}
+	return json.Unmarshal(raw, &answer) == nil && answer.Applied && answer.Durable != nil && !*answer.Durable
+}
+
+// A pending sign-out can name a different lineage than the one the jar
+// holds. Persist the original query and act reference on the same line
+// as its refresh. Existing unscoped entries have no suffix. Escaping
+// keeps line and field delimiters out of both values.
+type logoutScope struct{ lineage, act string }
+
+// Two tabs can owe different named requests. Neither request may
+// suppress the other without a server answer for this session.
+type logoutScopes []logoutScope
+
+func (scopes logoutScopes) named() bool {
+	return len(scopes) > 0 && scopes[0].lineage != ""
+}
+
+// An unnamed request already covers the whole entry. Otherwise each
+// named request is owed until the server answers for the held session.
+func (scopes logoutScopes) merge(also logoutScopes) logoutScopes {
+	if !scopes.named() {
+		return scopes
+	}
+	if !also.named() {
+		return also
+	}
+	for _, scope := range also {
+		if !slices.Contains(scopes, scope) {
+			scopes = append(scopes, scope)
+		}
+	}
+	return scopes
+}
+
+func (scopes logoutScopes) bind(refresh string) string {
+	if refresh == "" {
+		return ""
+	}
+	var entry strings.Builder
+	entry.WriteString(refresh)
+	for _, scope := range scopes {
+		entry.WriteString(":" + url.QueryEscape(scope.lineage) + ":" + url.QueryEscape(scope.act))
+	}
+	return entry.String()
+}
+
+func splitLogout(target string) (string, logoutScopes) {
+	fields := strings.Split(target, ":")
+	var scopes logoutScopes
+	for i := 1; i+1 < len(fields); i += 2 {
+		lineage, _ := url.QueryUnescape(fields[i])
+		act, _ := url.QueryUnescape(fields[i+1])
+		scopes = append(scopes, logoutScope{lineage: lineage, act: act})
+	}
+	return fields[0], scopes
+}
+
+func (j *cloudTokenJar) storedTargetLocked() string {
+	if !j.signOutPending {
+		return j.refresh
+	}
+	return j.signOutScope.bind(j.refresh)
+}
+
+func (j *cloudTokenJar) presentLogout(ctx context.Context, target string) error {
+	_, err := sendCloudLogout(ctx, j.hc, j.baseURL, target, j.onRemovalWarning)
+	return err
+}
+
+// The bool is the server's explicit other-session result. A caller
+// presenting the current jar's mark keeps the session on that answer.
+func sendCloudLogout(ctx context.Context, hc *http.Client, baseURL, target string, warning func()) (bool, error) {
+	refresh, scopes := splitLogout(target)
+	if len(scopes) == 0 {
+		scopes = logoutScopes{{}}
+	}
+	for _, scope := range scopes {
+		other, err := sendLogoutOf(ctx, hc, baseURL, refresh, scope, warning)
+		if err != nil || !other {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+func sendLogoutOf(ctx context.Context, hc *http.Client, baseURL, refresh string, scope logoutScope, warning func()) (bool, error) {
 	endpoint, err := cloudEndpoint(baseURL, "/api/auth/logout")
 	if err != nil {
-		return err
+		return false, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if refreshToken != "" {
-		req.Header.Set("X-Iterion-Refresh", refreshToken)
+	if scope.lineage != "" {
+		req.URL.RawQuery = url.Values{"lineage": {scope.lineage}}.Encode()
+	}
+	if scope.act != "" {
+		req.Header.Set(mfaclient.ActHeader, scope.act)
+	}
+	if refresh != "" {
+		req.Header.Set("X-Iterion-Refresh", refresh)
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return fmt.Errorf("logout: %w", err)
+		return false, fmt.Errorf("logout: %w", err)
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("logout returned %d: %s", resp.StatusCode, parseCloudErrorBody(raw))
+		return false, fmt.Errorf("logout returned %d: %s", resp.StatusCode, parseCloudErrorBody(raw))
 	}
-	return nil
+	if warning != nil && primaryOnlyRemoval(raw) {
+		warning()
+	}
+	return resp.Header.Get(iserver.LogoutOutcomeHeader) == iserver.LogoutOtherSession, nil
 }
 
 // cloudAuthCall is the shared login/refresh request path: it marshals the
@@ -613,6 +719,9 @@ func cloudAuthCall(ctx context.Context, hc *http.Client, method, baseURL, apiPat
 	}
 
 	if resp.StatusCode/100 != 2 {
+		if apiPath == "/api/auth/refresh" && resp.StatusCode == http.StatusUnauthorized {
+			out.removalWarning = primaryOnlyRemoval(raw)
+		}
 		challenge, err := mfaclient.Required(resp.StatusCode, raw)
 		if challenge != nil || err != nil {
 			if apiPath == "/api/auth/login" || apiPath == "/api/auth/desktop/exchange" || apiPath == mfaclient.VerifyPath {
@@ -634,6 +743,7 @@ func cloudAuthCall(ctx context.Context, hc *http.Client, method, baseURL, apiPat
 		} `json:"user"`
 		ActiveOrg   string `json:"active_org_id"`
 		ActiveTeam  string `json:"active_team_id"`
+		Restricted  bool   `json:"restricted"`
 		AccessToken string `json:"access_token"`
 		ExpiresAt   string `json:"expires_at"`
 	}
@@ -647,6 +757,7 @@ func cloudAuthCall(ctx context.Context, hc *http.Client, method, baseURL, apiPat
 		return out, errors.New("cloud auth response carried no access_token (is this a browser-scoped endpoint?)")
 	}
 
+	out.restricted = parsed.Restricted
 	out.AccessToken = parsed.AccessToken
 	out.AccessExpiry = parseCloudExpiry(parsed.ExpiresAt, parsed.AccessToken)
 	out.RefreshToken = harvestRefreshCookie(resp.Cookies())
@@ -773,15 +884,17 @@ func jwtExpiry(token string) (time.Time, bool) {
 // refresh token to the injected store (the OS keychain in production) and
 // never to config.json.
 type cloudTokenJar struct {
-	mu       sync.RWMutex
-	connID   string
-	baseURL  string
-	store    refreshStore
-	hc       *http.Client
-	access   string
-	expiry   time.Time
-	refresh  string
-	loggedIn bool
+	onRemovalWarning func()
+	mu               sync.RWMutex
+	connID           string
+	baseURL          string
+	store            refreshStore
+	hc               *http.Client
+	access           string
+	expiry           time.Time
+	refresh          string
+	loggedIn         bool
+	restricted       bool
 	// read reports whether refresh is what the store holds, or what the
 	// cloud answered since: set by a hydrate that answered (a token, or
 	// nothing stored), a seed, a rotated refresh cookie and a clear. A jar
@@ -817,6 +930,18 @@ type cloudTokenJar struct {
 	// sign-out held: a refresh in flight across one does not seed the jar
 	// (seedAt).
 	epoch uint64
+	// A team switch increments epoch but preserves the root. A concurrent
+	// renewal can supply the next refresh without changing that selection.
+	rootSince uint64
+	// A named sign-out may turn out to refer to another session.
+	// Renewals of this root can still arrive under the hold.
+	renewSince       uint64
+	switchedAt       uint64
+	deliveries       int
+	awaitingDelivery bool
+	proofUntil       time.Time
+	signOutScope     logoutScopes
+	paneSigningOut   bool
 	// retired marks a jar another jar of the same connection replaced — a
 	// sign-in installed a new one over the same keychain entry (the ONE JAR
 	// PER CONNECTION transition). Its writes stand down (writeStoredSession-
@@ -827,6 +952,9 @@ type cloudTokenJar struct {
 	// refreshing makes refreshNow single-flight: callers that overlap share
 	// one refresh, so the stored token is presented once.
 	refreshing singleflight.Group
+	// A caller may stop waiting before its detached renewal completes.
+	// Closing a secondary pane waits for that bounded wire operation.
+	renewalDone chan struct{}
 	// wake carries a request to refresh now from a caller that cannot retry
 	// on its own cadence (the authenticating tunnel) to the background
 	// refresh loop. Buffered, and a send that would block is dropped: a
@@ -860,11 +988,15 @@ func newCloudTokenJar(connID, baseURL string, store refreshStore) *cloudTokenJar
 // jar rotated: a second live jar's next presentation lands outside the
 // server's reuse grace of the live jar's rotation, which revokes the lineage
 // and deletes the entry the live jar owns.
-func resolveConnectionJar(prev *cloudTokenJar, connID, baseURL string, store refreshStore) *cloudTokenJar {
+func resolveConnectionJar(prev *cloudTokenJar, connID, baseURL string, store refreshStore, warning ...func()) *cloudTokenJar {
 	if prev != nil {
 		return prev
 	}
-	return newCloudTokenJar(connID, baseURL, store)
+	jar := newCloudTokenJar(connID, baseURL, store)
+	if len(warning) > 0 {
+		jar.onRemovalWarning = warning[0]
+	}
+	return jar
 }
 
 // activateConnectionJar is the machine's startup/switch activation: it
@@ -875,8 +1007,8 @@ func resolveConnectionJar(prev *cloudTokenJar, connID, baseURL string, store ref
 // through the jar the registry and the pane tunnel hold. A jar whose sign-out
 // is pending renews nothing (presentRefresh refuses) — the loop presents the
 // sign-out instead, and logCloudRehydrate says so.
-func activateConnectionJar(ctx context.Context, prev *cloudTokenJar, connID, baseURL string, store refreshStore) *cloudTokenJar {
-	jar := resolveConnectionJar(prev, connID, baseURL, store)
+func activateConnectionJar(ctx context.Context, prev *cloudTokenJar, connID, baseURL string, store refreshStore, warning ...func()) *cloudTokenJar {
+	jar := resolveConnectionJar(prev, connID, baseURL, store, warning...)
 	if prev != nil {
 		logCloudRehydrate(connID, jar.refreshNow(ctx))
 		return jar
@@ -921,6 +1053,26 @@ func (j *cloudTokenJar) retire() {
 	j.mu.Unlock()
 }
 
+var errCloudConnectionClosed = errors.New("the cloud connection closed during sign-in, please sign in again")
+
+func (j *cloudTokenJar) isRetired() bool {
+	j.mu.RLock()
+	defer j.mu.RUnlock()
+	return j.retired
+}
+
+// A replacement login can retire the old jar immediately. A pane close
+// instead preserves the successor for a later reopen. Either the detached
+// renewal finishes first or the close makes any later renewal stand down.
+func (j *cloudTokenJar) retirePane() <-chan struct{} {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.renewalDone == nil {
+		j.retired = true
+	}
+	return j.renewalDone
+}
+
 // AccessToken returns the current access JWT (may be "" before login /
 // after clear). Used by the proxy injector and GetSessionToken.
 //
@@ -961,6 +1113,16 @@ func (j *cloudTokenJar) Expiry() time.Time {
 	return j.expiry
 }
 
+func (j *cloudTokenJar) advanceRootLocked() {
+	j.epoch++
+	j.rootSince = j.epoch
+	j.renewSince = j.epoch
+	j.deliveries = 0
+	j.awaitingDelivery = false
+	j.proofUntil = time.Time{}
+	j.paneSigningOut = false
+}
+
 // seed installs the session a SIGN-IN opened and persists its refresh token
 // to the store. A blank refresh token (an un-rotated refresh hop) keeps the
 // previously stored one.
@@ -976,6 +1138,11 @@ func (j *cloudTokenJar) seed(res cloudAuthResult) error {
 		return err
 	}
 	j.mu.Lock()
+	if j.retired {
+		j.mu.Unlock()
+		return errCloudConnectionClosed
+	}
+	j.advanceRootLocked()
 	return j.seedLocked(res)
 }
 
@@ -986,9 +1153,29 @@ func (j *cloudTokenJar) seed(res cloudAuthResult) error {
 // session the jar stopped holding.
 func (j *cloudTokenJar) seedAt(res cloudAuthResult, epoch uint64) error {
 	j.mu.Lock()
-	if j.epoch != epoch {
+	if epoch < j.renewSince || epoch > j.epoch || j.awaitingDelivery || j.retired || (j.signOutPending && epoch >= j.rootSince) {
 		j.mu.Unlock()
 		return errNoCloudSession
+	}
+	if epoch < j.switchedAt && !res.restricted {
+		// An access-only switch won the race. Keep the chosen scope and
+		// adopt just the successor of the same refresh credential.
+		res.AccessToken, res.AccessExpiry = j.access, j.expiry
+	}
+	if j.signOutPending {
+		// Only a named hold allows a prior renewal here. Store the
+		// successor under that same hold. It is not served unless all
+		// named asks turn out to target a different session.
+		j.access, j.expiry, j.restricted = res.AccessToken, res.AccessExpiry, res.restricted
+		if res.RefreshToken != "" {
+			j.refresh = res.RefreshToken
+		}
+		err := j.writeStoredSessionLocked()
+		j.mu.Unlock()
+		if err != nil {
+			return err
+		}
+		return errCloudSignOutPending
 	}
 	return j.seedLocked(res)
 }
@@ -1006,6 +1193,7 @@ func (j *cloudTokenJar) seedAt(res cloudAuthResult, epoch uint64) error {
 // into it; seedAt's epoch check under the same critical section is what
 // drops a whole answer decided before a hold.
 func (j *cloudTokenJar) seedLocked(res cloudAuthResult) error {
+	j.restricted = res.restricted
 	j.access = res.AccessToken
 	j.expiry = res.AccessExpiry
 	if res.RefreshToken != "" {
@@ -1014,17 +1202,11 @@ func (j *cloudTokenJar) seedLocked(res cloudAuthResult) error {
 	j.loggedIn = j.access != ""
 	j.read = true
 	j.signOutPending = false
-	if j.retired {
-		// Another jar was installed over this connection's entry; nothing
-		// this jar was answered goes to the keychain.
-		j.mu.Unlock()
-		return nil
-	}
 	if j.refresh == "" && len(j.heldSignOuts) == 0 {
 		j.mu.Unlock()
 		return nil
 	}
-	err := j.store.Set(j.refreshKey(), encodeStoredSession(j.refresh, j.signOutPending, j.heldSignOuts))
+	err := j.store.Set(j.refreshKey(), encodeStoredSession(j.storedTargetLocked(), j.signOutPending, j.heldSignOuts))
 	j.mu.Unlock()
 	if err != nil {
 		return fmt.Errorf("persist refresh token: %w", err)
@@ -1059,7 +1241,7 @@ func (j *cloudTokenJar) writeStoredSessionLocked() error {
 	if j.refresh == "" && len(j.heldSignOuts) == 0 {
 		return nil
 	}
-	if err := j.store.Set(j.refreshKey(), encodeStoredSession(j.refresh, j.signOutPending, j.heldSignOuts)); err != nil {
+	if err := j.store.Set(j.refreshKey(), encodeStoredSession(j.storedTargetLocked(), j.signOutPending, j.heldSignOuts)); err != nil {
 		return fmt.Errorf("persist refresh token: %w", err)
 	}
 	return nil
@@ -1112,23 +1294,24 @@ func (j *cloudTokenJar) hydrate() (bool, error) {
 	// failed to be read cannot be written either — is not unmarked by reading
 	// an entry that predates it.
 	if pending {
+		stored, scopes := splitLogout(refresh)
+		if j.signOutPending {
+			// The keychain can predate a different pane's request, made
+			// while locked. Never replace that request with the old one.
+			scopes = scopes.merge(j.signOutScope)
+		}
 		j.signOutPending = true
+		j.refresh, j.signOutScope = stored, scopes
 	}
 	// Likewise the sign-outs held for sessions this connection replaced: a
 	// restart adopts the stored ones, and a hold this process took is kept.
 	j.heldSignOuts = mergeHeldSignOuts(j.heldSignOuts, held)
-	// A tokenless in-memory hold — the keychain was locked when the sign-out
-	// was asked, so no token was ever read — is bound to the ENTRY: this read
-	// is its adoption. An entry that carries the hold's named form (a mark,
-	// or the held sign-outs a sign-in carried beside the session it opened)
-	// covers it: the memory hold stands down for the named one. A bare entry
-	// is the session the hold ends: it names the token just read, and only
-	// that one — a token a sign-in wrote after the hold reaches this jar only
-	// beside a named line, which stood the hold down above (F12).
-	if j.signOutPending && !pending {
-		if len(held) > 0 {
-			j.signOutPending = false
-		}
+	// A previous sign-in can have carried an unnamed in-memory hold
+	// beside its new session (F12). A named hold instead asks the cloud
+	// about a specific lineage, which an unrelated held entry cannot
+	// settle.
+	if j.signOutPending && !pending && len(held) > 0 && !j.signOutScope.named() {
+		j.signOutPending = false
 	}
 	return refresh != "", nil
 }
@@ -1237,6 +1420,22 @@ func (j *cloudTokenJar) refreshNow(ctx context.Context) error {
 // second presentation of a successor would be a second rotation, which is
 // what turns another client's in-flight duplicate into theft.
 func (j *cloudTokenJar) refreshOnce(ctx context.Context) error {
+	if err := j.ensureRead(); err != nil {
+		return err
+	}
+	j.mu.Lock()
+	if j.retired {
+		j.mu.Unlock()
+		return errNoCloudSession
+	}
+	j.renewalDone = make(chan struct{})
+	j.mu.Unlock()
+	defer func() {
+		j.mu.Lock()
+		close(j.renewalDone)
+		j.renewalDone = nil
+		j.mu.Unlock()
+	}()
 	err := j.presentRefresh(ctx, cloudRefreshTimeout)
 	if err == nil || !cloudRefreshAnswerLost(err) {
 		return err
@@ -1251,10 +1450,11 @@ func (j *cloudTokenJar) refreshOnce(ctx context.Context) error {
 // whose sign-out the cloud has not confirmed answers errCloudSignOutPending —
 // renewing that session is what the operator asked to end.
 func (j *cloudTokenJar) presentRefresh(ctx context.Context, timeout time.Duration) error {
-	if err := j.ensureRead(); err != nil {
-		return err
-	}
 	j.mu.RLock()
+	if j.retired {
+		j.mu.RUnlock()
+		return errNoCloudSession
+	}
 	refresh := j.refresh
 	baseURL := j.baseURL
 	epoch := j.epoch
@@ -1271,6 +1471,9 @@ func (j *cloudTokenJar) presentRefresh(ctx context.Context, timeout time.Duratio
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	res, err := cloudRefresh(ctx, j.hc, baseURL, refresh)
+	if res.removalWarning && j.onRemovalWarning != nil {
+		j.onRemovalWarning()
+	}
 	if err != nil {
 		if cloudRefreshRefused(err) {
 			j.clearIfStillHolds(refresh)
@@ -1289,19 +1492,47 @@ func (j *cloudTokenJar) presentRefresh(ctx context.Context, timeout time.Duratio
 // stays held, and the entry keeps it.
 func (j *cloudTokenJar) clearIfStillHolds(refresh string) {
 	j.mu.Lock()
-	if j.refresh != refresh {
+	if j.refresh != refresh || j.signOutPending {
 		j.mu.Unlock()
 		return
 	}
-	j.access = ""
-	j.refresh = ""
-	j.expiry = time.Time{}
-	j.loggedIn = false
-	j.read = true
-	j.signOutPending = false
-	j.epoch++
-	j.mu.Unlock()
-	_ = j.syncStoredSession()
+	// A first enrollment, final removal or password change can itself
+	// retire the root. Remove it immediately, but allow that operation's
+	// already issued replacement to arrive. Neither logout nor a new
+	// login grants this exception.
+	j.awaitingDelivery = j.deliveries > 0
+	_ = j.clearLocked(j.awaitingDelivery, time.Time{})
+}
+
+func (j *cloudTokenJar) waitingForDelivery() bool {
+	j.mu.RLock()
+	defer j.mu.RUnlock()
+	return j.awaitingDelivery || time.Now().Before(j.proofUntil)
+}
+
+func (j *cloudTokenJar) startDelivery(epoch uint64) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.epoch != epoch || j.awaitingDelivery || j.signOutPending || j.retired {
+		return false
+	}
+	j.deliveries++
+	return true
+}
+
+func (j *cloudTokenJar) finishDelivery(epoch uint64) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if epoch < j.rootSince {
+		return
+	}
+	j.deliveries--
+	if j.deliveries == 0 && j.awaitingDelivery {
+		// None of the writes delivered a replacement. Let the loop
+		// report expiry now that the last transport has settled.
+		j.advanceRootLocked()
+		j.kickRefresh()
+	}
 }
 
 // clear zeroes the in-memory session and its store entry when nothing is
@@ -1314,13 +1545,32 @@ func (j *cloudTokenJar) clearIfStillHolds(refresh string) {
 // presents-what-it-owes-then-deletes this used to skip (F5).
 func (j *cloudTokenJar) clear() error {
 	j.mu.Lock()
+	return j.clearLocked(false, time.Time{})
+}
+
+func (j *cloudTokenJar) clearAt(epoch uint64) error {
+	j.mu.Lock()
+	if j.epoch != epoch || j.retired {
+		j.mu.Unlock()
+		return nil
+	}
+	return j.clearLocked(false, time.Time{})
+}
+
+// clearLocked releases j.mu before synchronizing the current store entry.
+func (j *cloudTokenJar) clearLocked(allowDelivery bool, proofUntil time.Time) error {
 	j.access = ""
 	j.refresh = ""
 	j.expiry = time.Time{}
 	j.loggedIn = false
 	j.read = true
 	j.signOutPending = false
-	j.epoch++
+	if !allowDelivery {
+		j.advanceRootLocked()
+		// The pane is already asking for the next factor. Do not cover
+		// it with a second sign-in prompt from the background loop.
+		j.proofUntil = proofUntil
+	}
 	j.mu.Unlock()
 	return j.syncStoredSession()
 }
@@ -1341,13 +1591,13 @@ func (j *cloudTokenJar) removeConnection(ctx context.Context) error {
 		return fmt.Errorf("remove connection %s: the keychain entry could not be read (%w) — it may carry a sign-out this computer still has to present, or the only copy of a session that stays live: unlock your keychain and remove the connection again", j.baseURL, err)
 	}
 	j.mu.RLock()
-	refresh, pending, held, baseURL := j.refresh, j.signOutPending, slices.Clone(j.heldSignOuts), j.baseURL
+	refresh, pending, held := j.storedTargetLocked(), j.signOutPending, slices.Clone(j.heldSignOuts)
 	j.mu.RUnlock()
 	var errs []error
 	present := func(tok string) error {
 		lctx, cancel := context.WithTimeout(ctx, cloudSignOutTimeout)
 		defer cancel()
-		err := cloudLogout(lctx, j.hc, baseURL, tok)
+		err := j.presentLogout(lctx, tok)
 		switch {
 		case err == nil, cloudRefreshRefused(err):
 			// Confirmed, or the session it ends is already over.
@@ -1377,7 +1627,7 @@ func (j *cloudTokenJar) removeConnection(ctx context.Context) error {
 	j.read = true
 	j.signOutPending = false
 	j.heldSignOuts = nil
-	j.epoch++
+	j.advanceRootLocked()
 	j.mu.Unlock()
 	return j.syncStoredSession()
 }
@@ -1420,6 +1670,7 @@ func (j *cloudTokenJar) closeForPane(ctx context.Context) error {
 	// mark.
 	j.mu.RLock()
 	pending, held = j.signOutPending, slices.Clone(j.heldSignOuts)
+	target, epoch := j.storedTargetLocked(), j.epoch
 	j.mu.RUnlock()
 	if err := j.writeStoredSession(); err == nil {
 		// The entry carries the hold; the close cannot lose it, and a reopen
@@ -1429,18 +1680,28 @@ func (j *cloudTokenJar) closeForPane(ctx context.Context) error {
 	// The keychain does not carry the hold and cannot be made to: present
 	// what the jar owes, once. Everything confirmed → the jar ends exactly
 	// what the presentations named. Anything else → the close is refused.
-	if unconfirmed := j.presentOwedForClose(ctx); unconfirmed != nil {
+	if !pending {
+		target = ""
+	}
+	other, unconfirmed := j.presentOwedForClose(ctx, target, held)
+	if unconfirmed != nil {
 		return j.refusePaneClose(pending, held, errors.New("the keychain entry could not be written"), unconfirmed)
 	}
 	j.mu.Lock()
-	if pending {
+	if epoch != j.epoch {
+		j.mu.Unlock()
+		return errors.New("the connection changed during sign-out, close the pane again")
+	}
+	if pending && !other {
 		// The mark named this jar's own session and the presentation ended
 		// it; the jar serves it no more.
 		j.access, j.refresh, j.expiry, j.loggedIn = "", "", time.Time{}, false
 	}
 	j.signOutPending = false
 	j.heldSignOuts = removeHeldSignOuts(j.heldSignOuts, held)
-	j.epoch++
+	if pending && !other {
+		j.advanceRootLocked()
+	}
 	j.mu.Unlock()
 	// The entry follows the jar: deleted when nothing remains, rewritten
 	// around what stays. A write it still refuses leaves the entry as it
@@ -1457,33 +1718,25 @@ func (j *cloudTokenJar) closeForPane(ctx context.Context) error {
 	return nil
 }
 
-// presentOwedForClose presents the sign-outs the jar owes at its close — the
-// pending one and the held ones — once each, and returns what the cloud did
-// not confirm. It reads what the jar owes under one lock at its top: the
-// caller's pre-read snapshot describes the jar before its entry read, and
-// presenting from it can send a session that snapshot named and the read
-// state does not (the live session beside a stood-down mark). A refusal that
-// names the credential dead is a session already over: confirmed, as the
-// connection-removed presentation reads it.
-func (j *cloudTokenJar) presentOwedForClose(ctx context.Context) error {
-	j.mu.RLock()
-	refresh, pending, held, baseURL := j.refresh, j.signOutPending, slices.Clone(j.heldSignOuts), j.baseURL
-	j.mu.RUnlock()
+// presentOwedForClose acts on the post-read snapshot. Only the current
+// session can be kept by an other-session answer. Held sign-outs are
+// already separate from it.
+func (j *cloudTokenJar) presentOwedForClose(ctx context.Context, target string, held []string) (bool, error) {
 	var errs []error
-	present := func(tok string) {
+	present := func(target string) bool {
 		lctx, cancel := context.WithTimeout(ctx, cloudSignOutTimeout)
 		defer cancel()
-		if err := cloudLogout(lctx, j.hc, baseURL, tok); err != nil && !cloudRefreshRefused(err) {
+		other, err := sendCloudLogout(lctx, j.hc, j.baseURL, target, j.onRemovalWarning)
+		if err != nil && !cloudRefreshRefused(err) {
 			errs = append(errs, err)
 		}
+		return other
 	}
-	if pending && refresh != "" {
-		present(refresh)
-	}
+	other := target != "" && present(target)
 	for _, tok := range held {
 		present(tok)
 	}
-	return errors.Join(errs...)
+	return other, errors.Join(errs...)
 }
 
 // refusePaneClose is the error a pane close answers with when closing would
@@ -1530,23 +1783,56 @@ var errSignOutHeldInMemory = errors.New("the keychain could not be read, so the 
 // keyring that could not be read: it then answers errSignOutHeldInMemory, and
 // the first read that answers writes the mark (retrySignOut).
 func (j *cloudTokenJar) markSignOutPending() error {
-	j.mu.Lock()
-	j.signOutPending = true
-	j.epoch++
-	if j.refresh == "" {
-		read := j.read
-		j.mu.Unlock()
-		j.kickRefresh()
-		if !read {
-			return errSignOutHeldInMemory
-		}
-		// Nothing is stored: there is no session to end, and nothing to mark.
-		return nil
-	}
-	err := j.writeStoredSessionLocked()
-	j.mu.Unlock()
-	j.kickRefresh()
+	_, _, _, err := j.beginSignOut(logoutScope{}, false)
 	return err
+}
+
+// Take the hold and snapshot the exact session under one lock. A
+// presentation arriving after a fresh owner cannot move that owner's
+// mark. An older obligation takes precedence over a later named ask.
+func (j *cloudTokenJar) beginSignOut(scope logoutScope, pane bool) (epoch uint64, refresh string, wasPending bool, err error) {
+	j.mu.Lock()
+	wasPending = j.signOutPending
+	if !wasPending || scope.lineage == "" {
+		j.signOutScope = nil
+		if scope != (logoutScope{}) {
+			j.signOutScope = logoutScopes{scope}
+		}
+	} else {
+		j.signOutScope = j.signOutScope.merge(logoutScopes{scope})
+	}
+	j.signOutPending = true
+	since := j.renewSince
+	j.advanceRootLocked()
+	if j.signOutScope.named() {
+		j.renewSince = since
+	}
+	j.paneSigningOut = pane
+	epoch, refresh = j.epoch, j.refresh
+	if !j.read {
+		err = errSignOutHeldInMemory
+	} else if refresh != "" {
+		err = j.writeStoredSessionLocked()
+	}
+	j.mu.Unlock()
+	// The pane is already presenting. Wake the loop only once that
+	// presentation settles with a hold still owed, so a no-op cannot
+	// consume the first retry slot.
+	if !pane {
+		j.kickRefresh()
+	}
+	return
+}
+
+func (j *cloudTokenJar) paneLogoutSettled(epoch uint64) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if epoch == j.epoch {
+		j.paneSigningOut = false
+		if j.signOutPending {
+			j.kickRefresh()
+		}
+	}
 }
 
 // clearSignOutPending lifts a pending-sign-out mark whose answer said the
@@ -1559,8 +1845,12 @@ func (j *cloudTokenJar) markSignOutPending() error {
 // exactly as it was. A rewrite the keychain refuses leaves the entry marked
 // while the jar serves the session: the next renewal rewrites the entry
 // without it, and the tunnel logs the window.
-func (j *cloudTokenJar) clearSignOutPending() error {
+func (j *cloudTokenJar) clearSignOutPending(epoch uint64) error {
 	j.mu.Lock()
+	if j.epoch != epoch || j.retired {
+		j.mu.Unlock()
+		return nil
+	}
 	j.signOutPending = false
 	err := j.writeStoredSessionLocked()
 	j.mu.Unlock()
@@ -1584,21 +1874,25 @@ func (j *cloudTokenJar) retrySignOut(ctx context.Context) error {
 		return err
 	}
 	j.mu.RLock()
-	pending, refresh, baseURL := j.signOutPending, j.refresh, j.baseURL
+	pending, target, epoch := j.signOutPending && !j.paneSigningOut, j.storedTargetLocked(), j.epoch
 	j.mu.RUnlock()
 	if !pending {
 		return nil
 	}
-	if refresh == "" {
-		return j.clear()
+	if target == "" {
+		return j.clearAt(epoch)
 	}
 	holdErr := j.writeStoredSession()
 	ctx, cancel := context.WithTimeout(ctx, cloudSignOutTimeout)
 	defer cancel()
-	if err := cloudLogout(ctx, j.hc, baseURL, refresh); err != nil {
+	other, err := sendCloudLogout(ctx, j.hc, j.baseURL, target, j.onRemovalWarning)
+	if err != nil {
 		return fmt.Errorf("%w%s", err, signOutHoldSuffix(holdErr))
 	}
-	return j.clear()
+	if other {
+		return j.clearSignOutPending(epoch)
+	}
+	return j.clearAt(epoch)
 }
 
 // holdsSignOut reports whether this connection holds the sign-out of a
@@ -1636,6 +1930,9 @@ func (j *cloudTokenJar) owesRenewalOrPresentation() bool {
 // refuses the sign-in instead — the entry it would overwrite may be a held
 // sign-out's only copy.
 func (j *cloudTokenJar) prepareForSignIn(ctx context.Context, prev *cloudTokenJar) error {
+	if j.isRetired() {
+		return errCloudConnectionClosed
+	}
 	if prev != nil && prev != j && prev.connID == j.connID {
 		j.adoptSignOutHold(prev)
 	}
@@ -1643,7 +1940,7 @@ func (j *cloudTokenJar) prepareForSignIn(ctx context.Context, prev *cloudTokenJa
 		return fmt.Errorf("sign in to %s: the session stored for this connection could not be read (%w) — it may be one whose sign-out this computer still has to present, and signing in would overwrite it: unlock your keychain and sign in again", j.baseURL, err)
 	}
 	j.mu.Lock()
-	pending, refresh := j.signOutPending, j.refresh
+	pending, refresh, target, epoch := j.signOutPending, j.refresh, j.storedTargetLocked(), j.epoch
 	if pending && refresh == "" {
 		// A mark with no token: nothing is left that could end that session.
 		j.signOutPending = false
@@ -1654,16 +1951,14 @@ func (j *cloudTokenJar) prepareForSignIn(ctx context.Context, prev *cloudTokenJa
 	}
 	lctx, cancel := context.WithTimeout(ctx, cloudSignOutTimeout)
 	defer cancel()
-	if err := cloudLogout(lctx, j.hc, j.baseURL, refresh); err == nil {
-		j.mu.Lock()
-		j.signOutPending = false
-		if j.refresh == refresh {
-			j.refresh, j.access, j.loggedIn = "", "", false
-		}
-		j.mu.Unlock()
-		return nil
+	other, err := sendCloudLogout(lctx, j.hc, j.baseURL, target, j.onRemovalWarning)
+	if err != nil {
+		return j.holdSignOutForLater(epoch)
 	}
-	return j.holdSignOutForLater(refresh)
+	if other {
+		return j.clearSignOutPending(epoch)
+	}
+	return j.clearAt(epoch)
 }
 
 // adoptSignOutHold takes over what another jar of the SAME connection holds
@@ -1674,13 +1969,14 @@ func (j *cloudTokenJar) prepareForSignIn(ctx context.Context, prev *cloudTokenJa
 // memory — the keychain could not be written — would be lost with it.
 func (j *cloudTokenJar) adoptSignOutHold(prev *cloudTokenJar) {
 	prev.mu.RLock()
-	pending, refresh, held := prev.signOutPending, prev.refresh, slices.Clone(prev.heldSignOuts)
+	pending, refresh, scope, held := prev.signOutPending, prev.refresh, slices.Clone(prev.signOutScope), slices.Clone(prev.heldSignOuts)
 	prev.mu.RUnlock()
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.heldSignOuts = mergeHeldSignOuts(j.heldSignOuts, held)
 	if pending && !j.read {
 		j.signOutPending = true
+		j.signOutScope = scope
 		if refresh != "" {
 			j.refresh = refresh
 		}
@@ -1692,13 +1988,16 @@ func (j *cloudTokenJar) adoptSignOutHold(prev *cloudTokenJar) {
 // and this token is the only thing that can. It leaves the jar ready to be
 // seeded — no mark, no token — and writes the entry at once, so a crash
 // between here and the seed does not lose it.
-func (j *cloudTokenJar) holdSignOutForLater(refresh string) error {
+func (j *cloudTokenJar) holdSignOutForLater(epoch uint64) error {
 	j.mu.Lock()
-	j.heldSignOuts = mergeHeldSignOuts(j.heldSignOuts, []string{refresh})
-	j.signOutPending = false
-	if j.refresh == refresh {
-		j.refresh, j.access, j.loggedIn = "", "", false
+	if j.epoch != epoch {
+		j.mu.Unlock()
+		return nil
 	}
+	j.heldSignOuts = mergeHeldSignOuts(j.heldSignOuts, []string{j.storedTargetLocked()})
+	j.signOutPending = false
+	j.refresh, j.access, j.loggedIn = "", "", false
+	j.advanceRootLocked()
 	j.mu.Unlock()
 	if err := j.writeStoredSession(); err != nil {
 		return fmt.Errorf("sign in to %s: the sign-out this computer still has to present could not be kept in the keychain (%w) — signing in would leave that session live with nothing able to end it", j.baseURL, err)
@@ -1717,7 +2016,7 @@ func (j *cloudTokenJar) holdSignOutForLater(refresh string) error {
 // per presentation.
 func (j *cloudTokenJar) presentHeldSignOuts(ctx context.Context) error {
 	j.mu.RLock()
-	held, baseURL := slices.Clone(j.heldSignOuts), j.baseURL
+	held := slices.Clone(j.heldSignOuts)
 	j.mu.RUnlock()
 	if len(held) == 0 {
 		return nil
@@ -1726,7 +2025,7 @@ func (j *cloudTokenJar) presentHeldSignOuts(ctx context.Context) error {
 	confirmed := make([]string, 0, len(held))
 	for _, tok := range held {
 		lctx, cancel := context.WithTimeout(ctx, cloudSignOutTimeout)
-		err := cloudLogout(lctx, j.hc, baseURL, tok)
+		err := j.presentLogout(lctx, tok)
 		cancel()
 		if err != nil {
 			errs = append(errs, err)
@@ -1798,6 +2097,12 @@ func (j *cloudTokenJar) storedRefresh() string {
 // so its expiry is decoded from it. Returns any store-persist error.
 func (j *cloudTokenJar) applyRotation(accessCookie, refreshCookie string) error {
 	j.mu.Lock()
+	return j.rotateLocked(accessCookie, refreshCookie)
+}
+
+// rotateLocked releases the lock. A new refresh cookie from the pane is
+// a replacement, unlike a background renewal through seedAt.
+func (j *cloudTokenJar) rotateLocked(accessCookie, refreshCookie string) error {
 	if accessCookie != "" {
 		j.access = accessCookie
 		if exp, ok := jwtExpiry(accessCookie); ok {
@@ -1805,12 +2110,18 @@ func (j *cloudTokenJar) applyRotation(accessCookie, refreshCookie string) error 
 		}
 		j.loggedIn = true
 	}
+	if accessCookie != "" && refreshCookie == "" {
+		j.epoch++
+		j.switchedAt = j.epoch
+	}
 	if refreshCookie != "" {
+		j.advanceRootLocked()
+		j.restricted = false // the pane confirms standing via /auth/me
 		if j.signOutPending && j.refresh != "" && j.refresh != refreshCookie {
 			// The pending sign-out names the token this rotation replaces: it
 			// moves beside the entry's next one, named (a hold is never lost
 			// with the live token it ends — I4).
-			j.heldSignOuts = mergeHeldSignOuts(j.heldSignOuts, []string{j.refresh})
+			j.heldSignOuts = mergeHeldSignOuts(j.heldSignOuts, []string{j.storedTargetLocked()})
 			j.signOutPending = false
 		}
 		j.refresh = refreshCookie

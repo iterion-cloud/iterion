@@ -60,6 +60,7 @@ type App struct {
 	// reads it for the WS `?t=` channel. cloudCancel stops the background
 	// refresh loop when switching away / logging out. Both guarded by mu.
 	challenges  cloudChallenges
+	removal     cloudRemovalSignal
 	cloudJar    *cloudTokenJar
 	cloudCancel context.CancelFunc
 
@@ -79,6 +80,9 @@ func NewApp() *App {
 
 func (a *App) onStartup(ctx context.Context) {
 	a.ctx = ctx
+	a.removal.emit = func() { wruntime.EventsEmit(ctx, eventCloudRemovalWarning) }
+	wruntime.EventsOn(ctx, eventCloudRemovalCheck, func(...any) { a.removal.check() })
+	wruntime.EventsOn(ctx, eventCloudRemovalSeen, func(...any) { a.removal.seen() })
 
 	// Apply macOS PATH fix BEFORE looking up external CLIs. On Finder/Dock
 	// launches PATH is minimal; without this fix `claude`/`codex`/`git`

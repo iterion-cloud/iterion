@@ -114,7 +114,7 @@ func (a *App) prepareSignInJar(connID, cloudURL string) (*cloudTokenJar, error) 
 		connID = a.cloudConnIDForURL(cloudURL)
 	}
 	prev := a.cloudJarFor(connID)
-	jar := resolveConnectionJar(prev, connID, cloudURL, a.keychain)
+	jar := resolveConnectionJar(prev, connID, cloudURL, a.keychain, a.removal.raise)
 	if err := jar.prepareForSignIn(a.ctx, prev); err != nil {
 		return nil, err
 	}
@@ -128,7 +128,12 @@ func (a *App) prepareSignInJar(connID, cloudURL string) (*cloudTokenJar, error) 
 // entry the sign-in wrote) and its loop stops, so no second jar of this
 // connection writes one keychain key or presents from a session the sign-in
 // replaced (F4). Caller holds a.mu.
-func (a *App) installSignInJarLocked(jar *cloudTokenJar, cloudURL string) {
+func (a *App) installSignInJarLocked(jar *cloudTokenJar, cloudURL string) bool {
+	// Recheck under the registry lock. A pane may close after the
+	// prepared sign-in wrote its result and before installation.
+	if jar.isRetired() {
+		return false
+	}
 	c := a.conns[jar.connID]
 	isCurrent := false
 	if cur := a.config.CurrentProject(); cur != nil && cur.ID == jar.connID {
@@ -155,7 +160,7 @@ func (a *App) installSignInJarLocked(jar *cloudTokenJar, cloudURL string) {
 			c.jar = jar
 			c.serverURL = cloudServerURL(cloudURL)
 		}
-		return
+		return true
 	}
 	if c != nil {
 		c.jar = jar
@@ -173,6 +178,7 @@ func (a *App) installSignInJarLocked(jar *cloudTokenJar, cloudURL string) {
 			go a.runCloudRefreshLoop(rctx, jar)
 		}
 	}
+	return true
 }
 
 // deactivateCloud tears down the active cloud session (stops the refresh
@@ -240,10 +246,13 @@ func (a *App) activateCloudConnection(ctx context.Context, p *Project) error {
 	if p == nil || !p.IsCloud() {
 		return fmt.Errorf("activateCloudConnection: not a cloud connection")
 	}
-	jar := activateConnectionJar(ctx, a.cloudJarFor(p.ID), p.ID, p.CloudURL, a.keychain)
+	jar := activateConnectionJar(ctx, a.cloudJarFor(p.ID), p.ID, p.CloudURL, a.keychain, a.removal.raise)
 	a.mu.Lock()
-	a.installSignInJarLocked(jar, p.CloudURL)
+	installed := a.installSignInJarLocked(jar, p.CloudURL)
 	a.mu.Unlock()
+	if !installed {
+		return errCloudConnectionClosed
+	}
 	return nil
 }
 
@@ -302,6 +311,11 @@ func (a *App) ConnectCloud(cloudURL, email, password string) (*CloudSignIn, erro
 // live behind it (F7).
 func (a *App) finishCloudConnect(cloudURL string, res cloudAuthResult, prepared *cloudTokenJar) (*CloudSignIn, error) {
 	a.mu.Lock()
+	if prepared != nil && prepared.isRetired() {
+		a.mu.Unlock()
+		a.abandonMintedSession(cloudURL, res, prepared)
+		return nil, errCloudConnectionClosed
+	}
 	p := a.config.AddCloudConnection(cloudURL, res.User.ID, res.User.Email, "")
 	if res.User.ActiveOrgID != "" || res.User.ActiveTeamID != "" {
 		if cur := a.config.CurrentProject(); cur != nil && cur.ID == p.ID {
@@ -323,7 +337,7 @@ func (a *App) finishCloudConnect(cloudURL string, res cloudAuthResult, prepared 
 		// (its MRU stand-in resolved another connection at the URL): resolve
 		// THIS connection's ONE jar — the live one the registry holds, else a
 		// fresh one over its entry — and seed that.
-		jar = resolveConnectionJar(a.cloudJarFor(p.ID), p.ID, cloudURL, a.keychain)
+		jar = resolveConnectionJar(a.cloudJarFor(p.ID), p.ID, cloudURL, a.keychain, a.removal.raise)
 	}
 	if err := jar.prepareForSignIn(a.ctx, a.cloudJarFor(p.ID)); err != nil {
 		a.abandonMintedSession(cloudURL, res, jar)
@@ -334,8 +348,12 @@ func (a *App) finishCloudConnect(cloudURL string, res cloudAuthResult, prepared 
 		return nil, err
 	}
 	a.mu.Lock()
-	a.installSignInJarLocked(jar, cloudURL)
+	installed := a.installSignInJarLocked(jar, cloudURL)
 	a.mu.Unlock()
+	if !installed {
+		a.abandonMintedSession(cloudURL, res, jar)
+		return nil, errCloudConnectionClosed
+	}
 
 	wruntime.EventsEmit(a.ctx, eventProjectsChanged)
 	a.reloadWindowApp(a.ctx)
@@ -493,8 +511,12 @@ func (a *App) finishCloudLogin(connID, cloudURL string, res cloudAuthResult, jar
 	if cur := a.config.CurrentProject(); cur != nil && cur.ID == connID {
 		isCurrent = true
 	}
-	a.installSignInJarLocked(jar, cloudURL)
+	installed := a.installSignInJarLocked(jar, cloudURL)
 	a.mu.Unlock()
+	if !installed {
+		a.abandonMintedSession(cloudURL, res, jar)
+		return nil, errCloudConnectionClosed
+	}
 	// Re-authenticating the CURRENT connection (the cloud:auth-expired recovery
 	// path) reloads the SPA so any views stuck on 401s during the lapse
 	// re-bootstrap cleanly against the freshly-armed proxy. A JS
@@ -523,7 +545,7 @@ func (a *App) LogoutCloud(connID string) error {
 	if p == nil || !p.IsCloud() {
 		return fmt.Errorf("cloud connection not found: %s", connID)
 	}
-	jar = resolveConnectionJar(jar, connID, p.CloudURL, a.keychain)
+	jar = resolveConnectionJar(jar, connID, p.CloudURL, a.keychain, a.removal.raise)
 	if err := jar.logout(a.ctx); err != nil {
 		return err
 	}
@@ -549,7 +571,7 @@ func (a *App) RemoveConnection(id string) error {
 		return a.RemoveProject(id)
 	}
 	jar := a.cloudJarFor(id)
-	jar = resolveConnectionJar(jar, id, p.CloudURL, a.keychain)
+	jar = resolveConnectionJar(jar, id, p.CloudURL, a.keychain, a.removal.raise)
 	if err := jar.removeConnection(a.ctx); err != nil {
 		return err
 	}
