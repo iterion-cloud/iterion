@@ -705,7 +705,7 @@ func TestExactLaneTasksKeepTheirShape(t *testing.T) {
 	want := map[string][]string{
 		exactLaneRunTask: {
 			"set +e",
-			"go test -tags iterion_exact -count=1 -json {{if eq .EXACT_RACE \"-race\"}}-race{{end}} -timeout \"${ITERION_TEST_TIMEOUT:-1200s}\" {{." + exactLanePackagesVar + "}} >",
+			"go test -tags iterion_exact -count=1 -json {{if eq .EXACT_RACE \"-race\"}}-race{{end}} -timeout \"${ITERION_TEST_TIMEOUT:-1800s}\" {{." + exactLanePackagesVar + "}} >",
 			"go test -tags iterion_exact -count=1 -json {{if eq .EXACT_RACE \"-race\"}}-race{{end}} -timeout \"${ITERION_TEST_TIMEOUT:-1800s}\" {{." + exactLaneAloneVar + "}} >",
 			"-run '^TestExactLaneSkipCensus$' ./internal/ciguard", "-exact-census=\"$out/lane.json,$out/alone.json\" -exact-census-lane",
 			"^--- PASS: TestExactLaneSkipCensus ",
@@ -853,7 +853,7 @@ func TestExactLaneRunBlockExitsOnBothVerdicts(t *testing.T) {
 		}
 		if sc.green {
 			for _, want := range []string{
-				"test -tags iterion_exact -count=1 -json -timeout 1200s ./shared",
+				"test -tags iterion_exact -count=1 -json -timeout 1800s ./shared",
 				"test -tags iterion_exact -count=1 -json -timeout 1800s ./alone",
 				"/lane.json,", "/alone.json -exact-census-lane",
 			} {
@@ -1142,7 +1142,7 @@ func TestExactLaneRefusesAnyOtherEXACT_RACE(t *testing.T) {
 		if strings.Contains(calls, "-skip") {
 			t.Errorf("EXACT_RACE=%q reaches the lane's go test calls:\n%s", value, calls)
 		}
-		for _, call := range []string{want + " 1200s ./shared", want + " 1800s ./alone"} {
+		for _, call := range []string{want + " 1800s ./shared", want + " 1800s ./alone"} {
 			if !strings.Contains(calls, "test -tags iterion_exact -count=1 "+call) {
 				t.Errorf("EXACT_RACE=%q: no go test call holds %q:\n%s", value, call, calls)
 			}

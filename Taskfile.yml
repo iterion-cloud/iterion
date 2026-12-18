@@ -132,11 +132,14 @@ tasks:
       # TestExactLanePackagesAreComplete derives the set from the tree (a Go
       # file the lane compiles that references a lane helper, or a file only
       # the lane's build compiles) and holds the union of both lists to it.
+      # Both invocations default to the same 30-minute budget: pkg/server
+      # takes about 16 minutes in this build, so a 20-minute budget for the
+      # shared invocation bounds a loaded machine, not a hang.
       EXACT_PACKAGES: ./internal/subbottest ./pkg/botreplay ./pkg/cli ./pkg/dispatcher ./pkg/operatormcp ./pkg/queue ./pkg/queue/nats ./pkg/runner ./pkg/runtime ./pkg/runview ./pkg/runview/runstream ./pkg/server ./pkg/server/cloudpublisher ./pkg/store ./pkg/store/storetest
       # The Mongo store harness runs alone afterwards, as in CI's
       # mongo-conformance job: its transactions and change streams saturate a
       # shared mongod and starve the suites beside it; sharing one, it runs
-      # past its 20-minute budget.
+      # past the shared invocation's budget.
       EXACT_ALONE_PACKAGES: ./pkg/store/mongo
     preconditions:
       - sh: '[ -n "${ITERION_TEST_MONGO_URI:-}" ] && [ -n "${ITERION_TEST_NATS_URI:-}" ]'
@@ -161,7 +164,7 @@ tasks:
         out=$(mktemp -d "${TMPDIR:-/tmp}/iterion-exact-lane.XXXXXX")
         # Each stream goes to a file and its exit code is read on the next
         # line: never a pipe on a gate command.
-        go test -tags iterion_exact -count=1 -json {{if eq .EXACT_RACE "-race"}}-race{{end}} -timeout "${ITERION_TEST_TIMEOUT:-1200s}" {{.EXACT_PACKAGES}} > "$out/lane.json" 2> "$out/lane.stderr"
+        go test -tags iterion_exact -count=1 -json {{if eq .EXACT_RACE "-race"}}-race{{end}} -timeout "${ITERION_TEST_TIMEOUT:-1800s}" {{.EXACT_PACKAGES}} > "$out/lane.json" 2> "$out/lane.stderr"
         shared=$?
         go test -tags iterion_exact -count=1 -json {{if eq .EXACT_RACE "-race"}}-race{{end}} -timeout "${ITERION_TEST_TIMEOUT:-1800s}" {{.EXACT_ALONE_PACKAGES}} > "$out/alone.json" 2> "$out/alone.stderr"
         alone=$?
