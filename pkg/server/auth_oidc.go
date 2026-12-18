@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"io/fs"
 	"net/http"
 	"net/url"
 	"strings"
@@ -395,10 +394,6 @@ func clearOIDCAgentBindingCookie(w http.ResponseWriter, domain string, secure bo
 }
 
 func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
-	s.oidcCallback(w, r, StaticFS)
-}
-
-func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request, assets fs.FS) {
 	name := r.PathValue("provider")
 	c, tenant, provider, err := s.resolveConnector(r.Context(), name)
 	if err != nil {
@@ -663,7 +658,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request, assets fs.
 		var challenge *auth.ChallengeError
 		if pending.AgentBinding != "" && studioNavigation(r) && errors.As(err, &challenge) {
 			s.auditPlatform(r, "", "mfa.challenge_issued", "user", challenge.AccountID, nil)
-			serveStudioChallenge(w, assets, challenge.Prompt, safeNext(pending.NextURL))
+			serveStudioChallenge(w, s.studioAssets, challenge.Prompt, safeNext(pending.NextURL))
 			return
 		}
 		s.authError(w, r, err)

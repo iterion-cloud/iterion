@@ -535,7 +535,7 @@ func (s *Server) routes() {
 
 	// Serve static frontend files with SPA fallback so client-side routes
 	// (e.g. /runs/abc) render index.html instead of 404.
-	staticSub, err := fs.Sub(StaticFS, "static")
+	staticSub, err := fs.Sub(s.studioAssets, "static")
 	if err != nil {
 		// A library must not kill the process: the API surface
 		// registered above stays serving, and the failure is reported

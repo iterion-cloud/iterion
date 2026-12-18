@@ -641,31 +641,54 @@ test("an older proof asks for sign-in and never silently repeats the write", asy
   expect(sends).toBe(1);
 });
 
-test("a late renewal from another tab cannot restore a signed-out root", async ({ server, page, context }) => {
+test("a late renewal from another tab cannot restore a signed-out root", async ({ server, page, context, playwright }) => {
   await server.command("arm");
   await login(page, server);
   await openSecurity(page, server);
   const tab = await context.newPage();
   let deliver!: () => void;
-  let received!: (status: number) => void;
   const hold = new Promise<void>(resolve => { deliver = resolve; });
-  const renewed = new Promise<number>(resolve => { received = resolve; });
-  await tab.route("**/api/auth/refresh", async route => {
-    const response = await route.fetch({ maxRedirects: 0 });
-    received(response.status());
-    await hold;
-    await route.fulfill({ response });
-  }, { times: 1 });
-  // Expire only the access cookie. The real refresh cookie is path-bound.
-  await context.clearCookies({ path: "/" });
-  await tab.goto(server.origin + security);
+  // Removing the access cookie affects both tabs. A background read in
+  // the first could otherwise renew before the second even loads. Leave
+  // sign-out free to proceed and keep the context's origin check in place.
+  await page.route(server.origin + "/api/**", async route => {
+    if (route.request().method() === "GET") await hold;
+    await route.fallback();
+  });
+  const refresh = server.origin + "/api/auth/refresh";
+  let status: number | undefined;
+  let setsCookie = false;
+  let intercepted: Request | undefined;
+  let delivered = false;
+  tab.on("requestfinished", request => {
+    if (request === intercepted) delivered = true;
+  });
+  // route.fetch shares cookies with the browser. Isolate the real reply
+  // until after sign-out so the tab also receives Set-Cookie late.
+  const relay = await playwright.request.newContext();
   try {
-    expect(await renewed).toBe(200);
-    await page.getByRole("button", { name: /^Account menu/ }).first().click();
-    await submit(page, "Sign out", "/api/auth/logout", 204);
-  } finally { deliver(); }
-  await tab.waitForLoadState("networkidle");
-  await tab.reload();
-  await tab.locator("#email").waitFor();
-  expect((await tab.request.get(server.origin + inventory)).status()).toBe(401);
+    await tab.route(refresh, async route => {
+      intercepted = route.request();
+      const response = await relay.fetch(intercepted, { maxRedirects: 0 });
+      setsCookie = !!response.headers()["set-cookie"];
+      status = response.status();
+      await hold;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    try {
+      // Expire only access. The real refresh cookie is path-bound.
+      await context.clearCookies({ path: "/" });
+      await tab.goto(server.origin + security);
+      await expect.poll(() => status).toBeDefined();
+      expect(status).toBe(200);
+      expect(setsCookie).toBe(true);
+      await page.getByRole("button", { name: /^Account menu/ }).first().click();
+      await submit(page, "Sign out", "/api/auth/logout", 204);
+    } finally { deliver(); }
+    await expect.poll(() => delivered).toBe(true);
+    await tab.waitForLoadState("networkidle");
+    await tab.reload();
+    await tab.locator("#email").waitFor();
+    expect((await tab.request.get(server.origin + inventory)).status()).toBe(401);
+  } finally { await relay.dispose(); }
 });

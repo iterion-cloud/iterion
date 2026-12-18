@@ -534,8 +534,8 @@ identity pkg/auth.Service.signLogin construct 1
 identity pkg/server.Server.autofixForRunID construct 1
 identity pkg/server.Server.configShareAuth construct 1
 identity pkg/server.Server.fireDeferredWebhookLaunch construct 1
+identity pkg/server.Server.handleOIDCCallback construct 1
 identity pkg/server.Server.launchReviewTarget construct 1
-identity pkg/server.Server.oidcCallback construct 1
 identity pkg/server.Server.patStanding construct 1
 identity pkg/server.Server.prepareWebhookRetry construct 2
 identity pkg/server.Server.relaunchDeadGateRun construct 1

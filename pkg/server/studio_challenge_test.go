@@ -174,7 +174,7 @@ func TestStudioSSOCallback(t *testing.T) {
 			b.oidcStates = a.oidcStates
 			b.oidcRegistry = oidc.NewRegistry()
 			b.oidcRegistry.Register(stubSSO{ext: ext})
-			assets := fstest.MapFS{"static/index.html": {Data: []byte("<html><head></head></html>")}}
+			b.studioAssets = fstest.MapFS{"static/index.html": {Data: []byte("<html><head></head></html>")}}
 			flow := oidc.PendingAuth{Provider: "testsso", State: "once", IssuedAt: time.Now(), NextURL: "/studio/account?tab=security", AgentBinding: "bound", TenantID: tc.tenant}
 			if tc.tenant != "" {
 				seedTeam(t, a, tc.tenant, "studio")
@@ -195,7 +195,7 @@ func TestStudioSSOCallback(t *testing.T) {
 					r.AddCookie(&http.Cookie{Name: b.authCookieWriteName(oidcAgentBindingCookie), Value: flow.AgentBinding})
 				}
 				w := httptest.NewRecorder()
-				b.oidcCallback(w, r, assets)
+				b.handleOIDCCallback(w, r)
 				return w
 			}
 			w := send()
