@@ -286,6 +286,13 @@ tasks:
         fi
         ./node_modules/.bin/playwright test {{.CLI_ARGS}}
 
+  test:e2e:auth:
+    desc: Exercise Studio authentication against the real cloud handlers (requires pinned Chromium)
+    dir: studio
+    deps: [studio:build]
+    cmds:
+      - corepack pnpm exec playwright test --config playwright.auth.config.ts
+
   test:e2e:ui:install:
     desc: Download the Playwright chromium build the studio UI e2e suite needs
     dir: studio

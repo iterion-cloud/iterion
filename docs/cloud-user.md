@@ -167,10 +167,15 @@ Details:
 
 ## 7. Password & account security
 
-When your deployment enables second factors, use the [remote CLI](cloud-cli.md)
-or the [account API](cloud-rest-api.md) to enroll an authenticator.
-Keep the setup URI private. Enter the current code to finish enrollment.
-Save the recovery codes in a safe place before closing the response.
+Open **Account → Security** in Studio. The account security page is also
+available in the limited configuration and marketplace views. If enrollment
+is available, choose **Add authenticator** and scan the QR code with your
+authenticator app, or enter the setup key manually. Studio draws the code
+locally. Keep the QR code and key private. If setup expires, start again.
+You can also use the [remote CLI](cloud-cli.md) or [account API](cloud-rest-api.md).
+
+Enter the current code to confirm setup. Save the recovery codes somewhere
+safe before closing the dialog. Studio can show this batch only once.
 Each recovery code works once. Generating a new batch retires the previous
 batch. If the confirmation reports legacy compatibility, your app used
 SHA-1 instead of the requested SHA-512.
@@ -179,6 +184,17 @@ Your first enrollment signs out the other sessions and disables existing
 personal access tokens. Review each one before re-enabling it. Its original
 proofs stay unchanged. A revoked token cannot be re-enabled. If you lose
 the authenticator and all recovery codes, contact the deployment operator.
+At sign-in, choose a verification method offered for this account. If several
+authenticators are listed, select the one that generated your code. Keep
+leading zeroes. If verification expires, restart sign-in. When Studio asks
+for fresh proof during an account change, sign in again as the same user,
+then review and confirm the action. An administrator may need a stronger
+method than a recovery code.
+
+If you see **Restricted session**, only the listed account actions are
+available. Complete verification or enrollment as offered. Reopen any
+invitation or CLI approval link once you have full access.
+
 A password reset by email alone does not remove a second factor.
 If you see a recovery in progress, complete sign-in with an independent
 method the account offers. When email is enabled, changes to your factors
@@ -188,8 +204,15 @@ trigger a notice. These notices never contain a setup URI or recovery code.
   login page offers a reset link (valid 60 minutes, single use; every
   other session is revoked on completion). Without email, ask an
   admin to force a password rotation on your account.
-- **Change password** — `/account` → Profile: rotating your password
-  signs out every *other* session; yours continues seamlessly.
+- **Change password** — open **Account → Profile**. Changing your password
+  signs out your other sessions. If Studio requests another proof after
+  the change, use the new password from then on, even if you cancel.
+- **Interrupted confirmation** — keep the tab open. If Studio offers a
+  retry, use it for the original action. If asked, sign in as the same
+  account in a separate tab first. A receipt can confirm the operation
+  without delivering the new session or codes. Sign in again, then
+  regenerate any lost codes. If you have reloaded or left the original
+  page, check the current status before starting over.
 - **Change email** — `/account` → Profile → Change email (the studio only:
   it takes a signed-in session, which the CLI's stored token is not): enter
   the new address and your

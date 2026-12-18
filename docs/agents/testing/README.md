@@ -2,7 +2,7 @@
 
 | Leaf | Read it when |
 |---|---|
-| [testing.md](testing.md) | Adding a test, choosing the proof layer, generating the capability census, a leaking test, process-stream captures and sweep roots. |
+| [testing.md](testing.md) | Testing Studio authentication, adding a test, choosing the proof layer, generating the capability census, a leaking test, process-stream captures and sweep roots. |
 | [flakes.md](flakes.md), [corrected](flakes-corrected.md) | A result depends on the machine: evidence, disposition, dated re-checks; a fix proved by mutation moves its row to the corrected page. |
 | [suite-scheduling.md](suite-scheduling.md) | Package timeouts: scheduling evidence, isolated fixtures, what `-race` cannot read. |
 | [host-shaped-witnesses.md](host-shaped-witnesses.md) | Re-auditing the seven host-sensitive packages: signals, wall-clock bounds, the Kubernetes pod-mount witness. |

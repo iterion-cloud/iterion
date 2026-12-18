@@ -149,6 +149,19 @@ Chantier and current state: [epic #1410](https://github.com/iterion-cloud/iterio
 - Table-driven subtests with standard `testing` package
 - **Mongo conformance locally** — one `mongo:8.0` replica-set container per run, on a free port, launched exactly as the CI job does; recipe and the two traps in [docs/development.md](../../development.md#running-the-mongo-conformance-harness-locally). A store-twin or conformance-row change is unverified until it ran there.
 - **Cloud child leases** — Mongo child birth, NATS renewal, release and TTL configuration refusal, proven together: [docs/development.md](../../development.md#testing-child-leases-with-mongo-and-nats).
+- **Studio authentication** (`task test:e2e:auth`) runs the embedded production
+  SPA against the cloud handlers with real in-memory accounts and sessions.
+  Install pinned Chromium with `task test:e2e:ui:install`. The auth project
+  requires it and runs separately from the ordinary UI suite. Each fixture
+  starts with an anonymous `GET /api/me/mfa` that must return JSON and
+  HTTP 401. Only then can it check the server mode, sign in and exercise
+  protected actions. Provider exchange and mail stay local to the fixture.
+  The organization case supplies the resolved provider at the pending-state
+  boundary. It checks the real provider recheck, grant and team after MFA.
+  It does not exercise discovery against an external identity provider.
+  Use the private control channel for setup. Keep assertions free of
+  credentials and page content. Preserve the status-only reporter and the
+  ban on screenshots, video, traces, snapshots and uploaded auth output.
 - **Studio UI e2e** (`task test:e2e:ui`) — Playwright against the REAL server, seeded with genuine engine output (no LLM credential, no network); bootstrapped by the e2e-coverage bot's dogfood ([docs/bot-runs/e2e-coverage.md](../../bot-runs/e2e-coverage.md)). `ITERION_HOME`/`HOME`/`ITERION_SECRETS_KEY` are redirected into the throwaway workspace — a rule any new spec keeps. Specs assert rendered content and interactions, the store being the oracle for what the UI writes. The browser download is opt-in (`task test:e2e:ui:install`); workers: 1, so a spec that mutates state leaves it in a shape the others tolerate.
 - **E2E coverage matrix** ([docs/e2e-coverage-matrix.md](../../e2e-coverage-matrix.md)) — the feature×coverage inventory the **e2e-coverage bot (Endy)** grep-verifies; when you add a feature or an e2e test, update the matching row. Contract: [bots/e2e-coverage/skills/coverage-matrix.md](../../../bots/e2e-coverage/skills/coverage-matrix.md).
 - **Bot golden replay** (`task test:goldens`, wired into `check`) — freezes a bot's LLM node output as a committed fixture and re-validates it against the current schema + invariants with no API calls; record mode hits the real LLM (ADR-008).

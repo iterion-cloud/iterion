@@ -38,6 +38,7 @@ jobs:
           go-version-file: go.mod
 
       - name: Build the iterion binary with the studio SPA embedded
+        id: build
         # Mirror of test-e2e's build: the vite bundle IS the served SPA.
         run: |
           corepack enable
@@ -73,6 +74,13 @@ jobs:
           corepack enable
           cd studio
           pnpm exec playwright test --config playwright.a11y.config.ts
+
+      # Separate test binary and browser contexts. Never include these
+      # results in the ordinary Playwright report or its artifact upload.
+      - name: Run real cloud authentication journeys
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: studio
+        run: pnpm exec playwright test --config playwright.auth.config.ts
 
       - name: Upload the Playwright report
         if: always()
