@@ -43,7 +43,7 @@ func testDecidedDelete(t *testing.T, s store.RunStore, stageStopped func(ctx con
 	}
 	finished, err := deleter.DeleteDecidedRun(ctx, live)
 	refused(t, live, finished, err)
-	if _, err := s.LoadRun(ctx, live); err != nil {
+	if _, _, err := store.ObserveRun(ctx, s, live); err != nil {
 		t.Fatalf("the live run does not load after the refused decided delete: %v", err)
 	}
 	if events, err := s.LoadEvents(ctx, live); err != nil || len(events) != 1 {
@@ -54,8 +54,8 @@ func testDecidedDelete(t *testing.T, s store.RunStore, stageStopped func(ctx con
 	const never = "decided-delete-never"
 	finished, err = deleter.DeleteDecidedRun(ctx, never)
 	refused(t, never, finished, err)
-	if _, err := s.LoadRun(ctx, never); !errors.Is(err, store.ErrRunNotFound) {
-		t.Fatalf("LoadRun of an ID the decided delete was refused on = %v, want ErrRunNotFound: no tombstone was planted", err)
+	if _, _, err := store.ObserveRun(ctx, s, never); !errors.Is(err, store.ErrRunNotFound) {
+		t.Fatalf("the read door of an ID the decided delete was refused on = %v, want ErrRunNotFound: no tombstone was planted", err)
 	}
 	if _, err := s.CreateRun(ctx, never, "demo", nil); err != nil {
 		t.Fatalf("CreateRun under an ID the decided delete was refused on: %v", err)
@@ -84,8 +84,8 @@ func testDecidedDelete(t *testing.T, s store.RunStore, stageStopped func(ctx con
 	if err != nil || !finished {
 		t.Fatalf("DeleteDecidedRun on the stopped deletion = (%v, %v), want it finished", finished, err)
 	}
-	if _, err := s.LoadRun(ctx, stopped); !errors.Is(err, store.ErrRunDeleted) {
-		t.Fatalf("LoadRun after the decided delete finished the deletion = %v, want the tombstone's ErrRunDeleted", err)
+	if _, _, err := store.ObserveRun(ctx, s, stopped); !errors.Is(err, store.ErrRunDeleted) {
+		t.Fatalf("the read door after the decided delete finished the deletion = %v, want the tombstone's ErrRunDeleted", err)
 	}
 	finished, err = deleter.DeleteDecidedRun(ctx, stopped)
 	if err != nil || finished {
@@ -102,8 +102,8 @@ func testDecidedDelete(t *testing.T, s store.RunStore, stageStopped func(ctx con
 	}
 	finished, err = deleter.DeleteDecidedRun(ctx, stopped)
 	refused(t, stopped, finished, err)
-	if _, err := s.LoadRun(ctx, stopped); !errors.Is(err, store.ErrRunNotFound) {
-		t.Fatalf("LoadRun after the prune and the refused decided delete = %v, want ErrRunNotFound: no tombstone was planted", err)
+	if _, _, err := store.ObserveRun(ctx, s, stopped); !errors.Is(err, store.ErrRunNotFound) {
+		t.Fatalf("the read door after the prune and the refused decided delete = %v, want ErrRunNotFound: no tombstone was planted", err)
 	}
 	if _, err := s.CreateRun(ctx, stopped, "demo", nil); err != nil {
 		t.Fatalf("CreateRun under the reaped ID after the refused decided delete: %v", err)
@@ -153,7 +153,7 @@ func ReapAndBear(t *testing.T, rs *store.FilesystemRunStore, ctx context.Context
 // record, its running status, its event and its artifact.
 func RequireSuccessorIntact(t *testing.T, rs *store.FilesystemRunStore, ctx context.Context, id string) {
 	t.Helper()
-	r, err := rs.LoadRun(ctx, id)
+	_, r, err := store.ObserveRun(ctx, rs, id)
 	if err != nil {
 		t.Fatalf("the successor does not load under %s: %v", id, err)
 	}
