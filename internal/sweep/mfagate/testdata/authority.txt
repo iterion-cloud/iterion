@@ -2149,6 +2149,7 @@ transaction pkg/auth.Service.GrantMutation pkg/auth.CredentialActs.run 1
 transaction pkg/auth.Service.PATWrite construct 5
 transaction pkg/auth.Service.PATWrite pkg/auth.CredentialActs.run 1
 transaction pkg/auth.Service.ReconcileBootstrap pkg/auth.CredentialActs.run 1
+transaction pkg/auth.Service.RequestPasswordReset pkg/internal/credentialtx.Runner.Run 1
 transaction pkg/auth.Service.ResealBootstrap pkg/internal/credentialtx.Runner.Run 1
 transaction pkg/auth.Service.adminAct pkg/auth.CredentialActs.run 1
 transaction pkg/auth.Service.armAdmin pkg/auth.CredentialActs.run 1
@@ -2172,6 +2173,7 @@ transaction pkg/auth.Service.standingWrite construct 1
 transaction pkg/auth.Service.standingWrite pkg/auth.CredentialActs.run 1
 transaction pkg/auth.Service.undoRecordedLink pkg/internal/credentialtx.Runner.Run 1
 transaction pkg/auth.Write.Context pkg/internal/credentialtx.InTransaction 1
+transaction pkg/auth.invitationCheckContext pkg/internal/credentialtx.InTransaction 1
 transaction pkg/auth.memoryHistory.change pkg/internal/credentialtx.InTransaction 1
 transaction pkg/auth.memoryHistory.erase pkg/internal/credentialtx.InTransaction 1
 transaction pkg/auth.memoryHistory.insert pkg/internal/credentialtx.InTransaction 1
@@ -2288,6 +2290,7 @@ write pkg/auth.Service.RemoveAllSSOLinks pkg/identity.Store.DeleteOIDCLink 1
 write pkg/auth.Service.RemoveFactor pkg/identity.Store.PatchUser 1
 write pkg/auth.Service.RemoveFlowSSOLink pkg/identity.Store.DeleteOIDCLink 1
 write pkg/auth.Service.RemoveSessionSSOLinks pkg/identity.Store.DeleteSessionOIDCLinks 1
+write pkg/auth.Service.RequestPasswordReset pkg/identity.Store.WriteCredential 1
 write pkg/auth.Service.ResealBootstrap pkg/identity.Store.PatchUser 1
 write pkg/auth.Service.ResealBootstrap pkg/identity.Store.WriteCredential 1
 write pkg/auth.Service.ResetPasswordByAdmin pkg/identity.Store.PatchUser 1
