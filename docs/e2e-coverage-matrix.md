@@ -62,7 +62,9 @@ This file supersedes the three partial coverage docs it reconciles:
   general suite checks rendered content and interactions. The separate
   authentication project also checks HTTP status and cookie behavior.
   [The advisory](../.github/workflows/studio-e2e-advisory.yml) runs on
-  Mondays at 06:00 UTC and on manual dispatch. It installs Chromium, builds
+  Mondays at 06:00 UTC, on manual dispatch, and on a pull request labelled
+  `ci:full` that touches `studio/**` — that pull-request leg runs the
+  Playwright suite only (#3583). It installs Chromium, builds
   the SPA and binary and uploads the ordinary UI report and failure traces.
   A failure turns the advisory red. The job is outside the merge gate.
   Without Chromium the local UI and target-size tasks report a skip.
