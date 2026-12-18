@@ -200,9 +200,11 @@ func ApplyRunFallback(w *Workflow, routes []Fallback, sandboxed bool, vars map[s
 // values is the run's numeric contract, the reading resolveVars takes of the
 // same text (ValueContract.readVar): a legacy run's for the screens, the
 // run's own for a walk that holds it (LaunchVarEdgeFilterUnder). Under the
-// exact contract a value the exact reading fails on is left out — the run
-// refuses it at its start, or keeps a raw value this view does not read — so
-// the name stays undecided.
+// exact contract a value the exact reading refuses for its fidelity
+// (ExactReadingRefusal) is left out — the run refuses it at its start
+// (runtime.ErrExactValueRefused), so the name stays undecided — while a
+// declared-type mismatch keeps the raw expanded value, as resolveVarsUnder
+// does.
 //
 // The second return is the LATE set — the names whose value the READING
 // process decided, not the run: a text that consults the environment (the
@@ -235,11 +237,10 @@ func launchVarsView[V any](ctx context.Context, values ValueContract, w *Workflo
 			return
 		}
 		v, err := values.readVar(ctx, raw, vt, LookupEnv)
-		if err != nil && values.exact {
-			// The exact reading refuses the value, or reads it with the
-			// context ended: the run either refuses it at its start
-			// (runtime.ErrExactValueRefused) or keeps a raw value this view
-			// does not read. The name stays undecided.
+		if err != nil && values.exact && ExactReadingRefusal(err) {
+			// The exact reading refuses the value's fidelity, or reads it
+			// with the context ended: the run refuses it at its start
+			// (runtime.ErrExactValueRefused). The name stays undecided.
 			return
 		}
 		if err != nil {
@@ -306,9 +307,10 @@ func LaunchVarsView[V any](w *Workflow, overrides map[string]V) (map[string]any,
 // LaunchVarsViewUnder is LaunchVarsView under one run's value contract
 // (RunValueContract): each value read the way the run reads it at its start
 // (ValueContract.readVar), so an Exact run's view holds 9007199254740993
-// where the legacy reading holds 2^53. A value the exact reading refuses is
-// left out, its name undecided (launchVarsView). LaunchVarsView is it under
-// the zero, legacy contract.
+// where the legacy reading holds 2^53. A value the exact reading refuses for
+// its fidelity is left out, its name undecided; a declared-type mismatch
+// both contracts share keeps the raw expanded value, late (launchVarsView).
+// LaunchVarsView is it under the zero, legacy contract.
 func LaunchVarsViewUnder[V any](ctx context.Context, values ValueContract, w *Workflow, overrides map[string]V) (map[string]any, map[string]bool) {
 	return launchVarsView(ctx, values, w, overrides)
 }

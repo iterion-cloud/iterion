@@ -6,8 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
@@ -15,6 +17,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/runtime"
 	"github.com/iterion-cloud/iterion/pkg/store"
 	"github.com/iterion-cloud/iterion/pkg/store/storetest"
+	"github.com/iterion-cloud/iterion/pkg/usagecap"
 )
 
 // The tests of this file hold the process-wide exact-births grant: none calls
@@ -137,5 +140,78 @@ func TestTheExactLaunchEdgesKeepTheBranchTheRunTakes(t *testing.T) {
 	}
 	if !reaches("reviewer_claude") || reaches("reviewer_gpt") {
 		t.Errorf("under the exact contract the walk reaches claude=%v gpt=%v, want the claude branch alone", reaches("reviewer_claude"), reaches("reviewer_gpt"))
+	}
+}
+
+// An int var a launch overrides with a text its coercion refuses ("") stays
+// RAW in the engine's resolveVarsUnder in both contracts, and the crossing
+// evaluates `vars.n != 0` on that raw "" (true). The usage-cap pre-flight
+// reads the same raw value under the run's contract: the Exact run's
+// execution takes the guarded claude branch, so under a hard cap on the
+// Claude forfait its pre-flight parks the run — as the legacy walk does —
+// rather than letting it start onto the capped route.
+func TestAnExactRunsCoercionFailureVarStillParksOnTheCappedBranch(t *testing.T) {
+	storetest.RequireIncarnation(t)
+	blankAnthropicWireEnv(t)
+	t.Setenv("ITERION_SANDBOX_DEFAULT", "none")
+	wf := topologyWorkflow(
+		map[string]*ir.Var{"n": {Name: "n", Type: ir.VarInt, HasDefault: true, Default: int64(1)}},
+		whenEdge("topology", "reviewer_claude", "vars.n != 0"),
+		&ir.Edge{From: "topology", To: "reviewer_gpt"},
+	)
+	inputs := map[string]any{"n": ""}
+
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	storetest.GrantExactBirths(t)
+	storetest.SetExactBirthsLedger(t, st, store.ExactBirthsApplied)
+	identity := store.WithIdentity(context.Background(), "team-1", "u1")
+
+	const runID = "exact-coercion-cap"
+	p, err := store.FreezeRunLaunch(identity, &store.Run{ID: runID, WorkflowName: wf.Name, Status: store.RunStatusQueued, Inputs: inputs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PersistLaunchBirth(identity, st, p); err != nil {
+		t.Fatal(err)
+	}
+	bound, born, err := store.ObserveRun(identity, st, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	executor := &nodeRecordingExecutor{}
+	engine := runtime.New(wf, st, executor, runtime.WithLogger(iterlog.Nop()), runtime.WithWorkDir(t.TempDir()), runtime.WithSandboxOverride("none"))
+	if err := engine.Run(bound, runID, born.Inputs); err != nil {
+		t.Fatalf("the exact run: %v", err)
+	}
+	if !executor.executed("reviewer_claude") || executor.executed("reviewer_gpt") {
+		t.Fatalf("fixture: the exact run executed %v, want reviewer_claude alone (\"\" != 0 holds on the raw value)", executor.ran)
+	}
+
+	const preflightRun = "exact-coercion-preflight"
+	p2, err := store.FreezeRunLaunch(identity, &store.Run{ID: preflightRun, WorkflowName: wf.Name, Status: store.RunStatusQueued, Inputs: inputs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PersistLaunchBirth(identity, st, p2); err != nil {
+		t.Fatal(err)
+	}
+	_, born2, err := store.ObserveRun(identity, st, preflightRun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caps := usagecap.NewMemStore()
+	weekCapped(t, caps, platformKey("fp-forfait"), time.Now().UTC().Add(30*time.Hour).Truncate(time.Second))
+	creds := forfaitBesidePinnedKeys(t)
+	preflightCtx, err := store.BindRunValueFormat(store.WithIdentity(creds, "team-1", "u1"), born2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := capRunner(capTestPolicy(), caps, st)
+	err = r.usageCapPreflight(preflightCtx, wf, &queue.RunMessage{RunID: preflightRun, TenantID: "team-1", OwnerID: "u1", Vars: inputs}, iterlog.Nop())
+	if err == nil || !strings.Contains(err.Error(), "usage cap") {
+		t.Fatalf("the exact pre-flight under a hard cap returned %v, want a usage-cap park: the walk must read the raw value its execution reads and see the claude branch as the run's path", err)
 	}
 }

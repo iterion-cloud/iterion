@@ -2,10 +2,12 @@ package ir
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 
 	"github.com/iterion-cloud/iterion/pkg/dsl/expr"
 	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/valuecodec"
 )
 
 // varsNamespace is the one expression namespace a launch answers for. Every
@@ -63,6 +65,17 @@ func (c ValueContract) readVar(ctx context.Context, raw any, vt VarType, lookup 
 		return ResolveVarTextExact(ctx, raw, vt, lookup)
 	}
 	return ResolveVarText(raw, vt, lookup)
+}
+
+// ExactReadingRefusal reports whether err is the exact reading refusing a
+// value's fidelity, or the context ending — as opposed to a declared-type
+// mismatch both contracts share (an `int` var given "abc"), which the run
+// keeps as its raw value (runtime.resolveVarsUnder). It is the twin of
+// runtime.exactRefusal, pinned against it by a pkg/runtime test.
+func ExactReadingRefusal(err error) bool {
+	return errors.Is(err, valuecodec.ErrInvalidJSON) || errors.Is(err, valuecodec.ErrUnsupportedValue) ||
+		errors.Is(err, valuecodec.ErrInvalidFrame) || errors.Is(err, valuecodec.ErrUnsupportedVersion) ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
 // LaunchVarEdgeFilter is the EdgeFilter a pre-flight walk reads ONE RUN's

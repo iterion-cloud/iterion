@@ -89,6 +89,34 @@ func TestLaunchVarEdgeFilterUnderTheExactContractDecidesOnlyWhatTheRunDecides(t 
 	}
 }
 
+// A declared-type mismatch is no exact refusal: the run keeps the raw expanded
+// value (resolveVarsUnder) and its crossing evaluates the gate on that raw
+// value. The exact walk reads the same raw value — kept, late — so it drops
+// the fallback the guard pre-empts; omitting the var on any exact error left
+// every edge standing.
+func TestLaunchVarEdgeFilterUnderExactKeepsACoercionFailuresRawValue(t *testing.T) {
+	ctx := context.Background()
+	wf := pickGraph(RouterCondition, map[string]*Var{"n": varDecl("n", VarInt, nil)},
+		whenEdge("pick", "a", "vars.n != 0"),
+		&Edge{From: "pick", To: "b"},
+	)
+	launch := map[string]any{"n": ""}
+
+	view, late := LaunchVarsViewUnder(ctx, ExactValueContract(), wf, launch)
+	if got, ok := view["n"]; !ok || got != "" || !late["n"] {
+		t.Fatalf("exact view of a failed coercion = %v, late=%v; want the raw value \"\" kept and late", view, late)
+	}
+	if holds, decided := DecideOnLaunchVars(expr.MustParse("vars.n != 0"), view, ExactValueContract()); !decided || !holds {
+		t.Fatalf("exact evaluation of vars.n != 0 on the raw value: holds=%v decided=%v, want a decided true", holds, decided)
+	}
+	if got := droppedEdges(wf, wf.LaunchVarEdgeFilterUnder(ctx, ExactValueContract(), launch)); !sameStrings(got, []string{"b"}) {
+		t.Errorf("under the exact contract the walk drops %v, want [b]: the run keeps the raw value and takes the guarded edge, pre-empting the fallback", got)
+	}
+	if got := droppedEdges(wf, wf.LaunchVarEdgeFilter(launch)); !sameStrings(got, []string{"b"}) {
+		t.Errorf("the legacy walk drops %v, want [b]: both contracts keep a coercion failure's raw value", got)
+	}
+}
+
 // DecideOnLaunchVars evaluates in the contract's numeric mode, the mode the
 // run's crossing takes: a json.Number the legacy evaluator cannot compare is
 // decided under the exact contract.

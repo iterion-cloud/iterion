@@ -218,3 +218,39 @@ func TestTheCredentialRouteViewReadsTheLaunchUnderTheExecutorsContract(t *testin
 		t.Errorf("the view holds n = %T(%v) for a document the exact contract refuses, want no value: the run refuses it at its start", got, got)
 	}
 }
+
+// The launch-time walk and the engine's resolveVarsUnder keep the raw value
+// on the same failures: ir.ExactReadingRefusal, which launchVarsView reads,
+// is the twin of runtime.exactRefusal. Pin the two over a declared-type
+// mismatch both contracts share, a fidelity refusal only the exact reading
+// makes, and an ended context.
+func TestExactReadingRefusalMatchesTheEnginesExactRefusal(t *testing.T) {
+	ctx := context.Background()
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		raw  any
+		vt   ir.VarType
+		want bool
+	}{
+		{"an int var given an empty text", ctx, "", ir.VarInt, false},
+		{"a bool var given gibberish", ctx, "maybe", ir.VarBool, false},
+		{"a json var holding a repeated key", ctx, `{"a":1,"a":2}`, ir.VarJSON, true},
+		{"the context ended", canceled, "1", ir.VarInt, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ir.ResolveVarTextExact(tc.ctx, tc.raw, tc.vt, func(string) string { return "" })
+			if err == nil {
+				t.Fatal("fixture: ResolveVarTextExact returned no error")
+			}
+			if got := ir.ExactReadingRefusal(err); got != tc.want {
+				t.Errorf("ir.ExactReadingRefusal(%v) = %v, want %v", err, got, tc.want)
+			}
+			if got := exactRefusal(err); got != tc.want {
+				t.Errorf("runtime.exactRefusal(%v) = %v, want %v", err, got, tc.want)
+			}
+		})
+	}
+}
