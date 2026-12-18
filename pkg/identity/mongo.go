@@ -12,7 +12,9 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
 
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
 	"github.com/iterion-cloud/iterion/pkg/internal/mongoutil"
 )
 
@@ -45,13 +47,13 @@ type MongoStore struct {
 func NewMongoStore(db *mongo.Database) *MongoStore {
 	return &MongoStore{
 		db:             db,
-		users:          db.Collection(colUsers),
-		orgs:           db.Collection(colOrgs),
-		orgMemberships: db.Collection(colOrgMemberships),
-		teams:          db.Collection(colTeams),
-		memberships:    db.Collection(colMemberships),
-		invitations:    db.Collection(colInvitations),
-		oidcLinks:      db.Collection(colOIDCLinks),
+		users:          db.Collection(colUsers, options.Collection().SetReadPreference(readpref.Primary())),
+		orgs:           db.Collection(colOrgs, options.Collection().SetReadPreference(readpref.Primary())),
+		orgMemberships: db.Collection(colOrgMemberships, options.Collection().SetReadPreference(readpref.Primary())),
+		teams:          db.Collection(colTeams, options.Collection().SetReadPreference(readpref.Primary())),
+		memberships:    db.Collection(colMemberships, options.Collection().SetReadPreference(readpref.Primary())),
+		invitations:    db.Collection(colInvitations, options.Collection().SetReadPreference(readpref.Primary())),
+		oidcLinks:      db.Collection(colOIDCLinks, options.Collection().SetReadPreference(readpref.Primary())),
 	}
 }
 
@@ -261,6 +263,9 @@ func (s *MongoStore) PatchUser(ctx context.Context, id string, p UserPatch) (Use
 // address replaced and the new one in email_history.
 func userPatchUpdate(p UserPatch, at time.Time) bson.M {
 	update := bson.M{"$set": userPatchSet(p, at)}
+	if p.Status != nil || p.IsSuperAdmin != nil {
+		update["$inc"] = bson.M{"standing_stamp": int64(1)}
+	}
 	if to, from, ok := p.newEmail(); ok {
 		update["$addToSet"] = bson.M{"email_history": bson.M{"$each": []string{from, to}}}
 	}
@@ -327,10 +332,19 @@ func eraseUserUpdate(id string, at time.Time) bson.M {
 			"failed_logins":            "",
 			"locked_until":             "",
 			"grant_revocation_pending": "",
-			"default_team_id":          "",
-			"default_org_id":           "",
-			"github_orgs":              "",
-			"email_history":            "",
+			"provenance":               "",
+			"grant_versions":           "",
+			"credential_version":       "",
+			"standing_stamp":           "",
+			"protection_version":       "",
+			"token_floor":              "",
+			"token_revocation_floor":   "",
+			"touch":                    "",
+
+			"default_team_id": "",
+			"default_org_id":  "",
+			"github_orgs":     "",
+			"email_history":   "",
 		},
 	}
 }
@@ -350,6 +364,9 @@ func userPatchFilter(id string, p UserPatch) bson.M {
 		blocked = append(blocked, string(st))
 	}
 	filter := bson.M{"_id": id, "status": bson.M{"$nin": blocked}}
+	if p.IfProvenance != nil {
+		filter["provenance"] = *p.IfProvenance
+	}
 	if p.IfPasswordHash != nil {
 		// No password is stored as an absent field (omitempty): the empty
 		// precondition matches it, as the memory twin's "" does.
@@ -389,6 +406,9 @@ func userPatchFilter(id string, p UserPatch) bson.M {
 // runPatchSuite's docstring names.
 func userPatchSet(p UserPatch, at time.Time) bson.M {
 	set := bson.M{"updated_at": at}
+	if p.Provenance != nil {
+		set["provenance"] = p.Provenance
+	}
 	if p.Name != nil {
 		set["name"] = *p.Name
 	}
@@ -722,6 +742,9 @@ func (s *MongoStore) ListOrgs(ctx context.Context, page Page) ([]Org, error) {
 // ----- Org memberships -----
 
 func (s *MongoStore) UpsertOrgMembership(ctx context.Context, m OrgMembership) error {
+	if !credentialtx.InTransaction(ctx) {
+		return s.grantTransaction(ctx, func(tx context.Context) error { return s.UpsertOrgMembership(tx, m) })
+	}
 	if !m.Role.Valid() {
 		return ErrInvalidRole
 	}
@@ -731,7 +754,7 @@ func (s *MongoStore) UpsertOrgMembership(ctx context.Context, m OrgMembership) e
 	if err != nil {
 		return fmt.Errorf("identity: upsert org membership: %w", err)
 	}
-	return nil
+	return s.bumpGrant(ctx, m.UserID, true, m.OrgID)
 }
 
 func (s *MongoStore) GetOrgMembership(ctx context.Context, userID, orgID string) (OrgMembership, error) {
@@ -739,11 +762,17 @@ func (s *MongoStore) GetOrgMembership(ctx context.Context, userID, orgID string)
 }
 
 func (s *MongoStore) DeleteOrgMembership(ctx context.Context, userID, orgID string) error {
-	_, err := s.orgMemberships.DeleteOne(ctx, bson.M{"user_id": userID, "org_id": orgID})
+	if !credentialtx.InTransaction(ctx) {
+		return s.grantTransaction(ctx, func(tx context.Context) error { return s.DeleteOrgMembership(tx, userID, orgID) })
+	}
+	res, err := s.orgMemberships.DeleteOne(ctx, bson.M{"user_id": userID, "org_id": orgID})
 	if err != nil {
 		return fmt.Errorf("identity: delete org membership: %w", err)
 	}
-	return nil
+	if res.DeletedCount == 0 {
+		return nil
+	}
+	return s.bumpGrant(ctx, userID, true, orgID)
 }
 
 func (s *MongoStore) ListOrgMembershipsByUser(ctx context.Context, userID string) ([]OrgMembership, error) {
@@ -759,6 +788,9 @@ func (s *MongoStore) ListOrgMembershipsByOrg(ctx context.Context, orgID string) 
 // ----- Memberships -----
 
 func (s *MongoStore) UpsertMembership(ctx context.Context, m Membership) error {
+	if !credentialtx.InTransaction(ctx) {
+		return s.grantTransaction(ctx, func(tx context.Context) error { return s.UpsertMembership(tx, m) })
+	}
 	if !m.Role.Valid() {
 		return ErrInvalidRole
 	}
@@ -768,7 +800,7 @@ func (s *MongoStore) UpsertMembership(ctx context.Context, m Membership) error {
 	if err != nil {
 		return fmt.Errorf("identity: upsert membership: %w", err)
 	}
-	return nil
+	return s.bumpGrant(ctx, m.UserID, false, m.TeamID)
 }
 
 func (s *MongoStore) GetMembership(ctx context.Context, userID, teamID string) (Membership, error) {
@@ -776,11 +808,17 @@ func (s *MongoStore) GetMembership(ctx context.Context, userID, teamID string) (
 }
 
 func (s *MongoStore) DeleteMembership(ctx context.Context, userID, teamID string) error {
-	_, err := s.memberships.DeleteOne(ctx, bson.M{"user_id": userID, "team_id": teamID})
+	if !credentialtx.InTransaction(ctx) {
+		return s.grantTransaction(ctx, func(tx context.Context) error { return s.DeleteMembership(tx, userID, teamID) })
+	}
+	res, err := s.memberships.DeleteOne(ctx, bson.M{"user_id": userID, "team_id": teamID})
 	if err != nil {
 		return fmt.Errorf("identity: delete membership: %w", err)
 	}
-	return nil
+	if res.DeletedCount == 0 {
+		return nil
+	}
+	return s.bumpGrant(ctx, userID, false, teamID)
 }
 
 func (s *MongoStore) ListMembershipsByUser(ctx context.Context, userID string) ([]Membership, error) {

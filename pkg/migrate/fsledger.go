@@ -108,6 +108,9 @@ func (l *FSLedger) Swap(ctx context.Context, prev, next Entry) (Entry, error) {
 	}
 	stored := next.Clone()
 	stored.Revision = prev.Revision + 1
+	if stored.ClaimsFirstApply() && prev.FirstApplyAt().IsZero() {
+		stored.History[len(stored.History)-1].At = time.Now().UTC().Truncate(time.Millisecond)
+	}
 	if i >= 0 {
 		doc.Entries[i] = stored
 	} else {

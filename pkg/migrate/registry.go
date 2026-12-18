@@ -41,7 +41,11 @@ func NewRegistry(steps ...Step) (*Registry, error) {
 		if _, dup := r.byID[id]; dup {
 			return nil, fmt.Errorf("migrate: registry: step id %q registered twice", id)
 		}
-		for _, c := range s.Requirements().Capabilities {
+		req := s.Requirements()
+		if req.FleetGuard && len(req.Capabilities) == 0 {
+			return nil, fmt.Errorf("migrate: registry: fleet guard on step %q requires a capability", id)
+		}
+		for _, c := range req.Capabilities {
 			if c == "" {
 				return nil, fmt.Errorf("migrate: registry: step %q requires an empty capability name", id)
 			}
@@ -99,11 +103,11 @@ func (r *Registry) Lookup(id string) (Step, bool) {
 	return s, ok
 }
 
-// Select returns the steps named by ids, in apply order, or every step
-// when ids is empty. An id the registry does not know is refused.
+// Select returns the steps named by ids in apply order. An unnamed run
+// omits explicit-only steps. An id the registry does not know is refused.
 func (r *Registry) Select(ids []string) ([]Step, error) {
 	if len(ids) == 0 {
-		return r.Steps(), nil
+		return slices.DeleteFunc(r.Steps(), func(s Step) bool { return s.Requirements().ExplicitOnly }), nil
 	}
 	want := make(map[string]bool, len(ids))
 	for _, id := range ids {
