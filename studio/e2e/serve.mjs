@@ -15,6 +15,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { scrubbedEnv } from "./env.mjs";
 import { createMockOpenAI } from "./mock-openai.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -90,10 +91,14 @@ const isolationEnv = {
   // neither the network nor an operator's cached prices may change a spec.
   ITERION_MODEL_SPECS: "off",
   CLAW_DISABLE_LIVE_REGISTRY: "1",
+  // One fixture-owned synthetic key so detection deterministically marks the
+  // local claw backend available: the Launch form disables unavailable
+  // backends, and the fallback-route spec selects claw. Never a real key.
+  XAI_API_KEY: "iterion-e2e-local-only",
 };
 
 const childEnv = {
-  ...process.env,
+  ...scrubbedEnv(),
   ...isolationEnv,
   ...(copiDemoEnabled
     ? {

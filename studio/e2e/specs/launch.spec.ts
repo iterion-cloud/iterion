@@ -1,5 +1,7 @@
 import { expect, test } from "@playwright/test";
+
 import { studio } from "../lib/paths";
+import { seed } from "../lib/state";
 
 // studio-ui.launch-modal — the Launch view builds its form from the
 // workflow the server parsed: the bot's manifest identity, the `vars:`
@@ -8,6 +10,28 @@ import { studio } from "../lib/paths";
 // missing.
 
 const LAUNCH = studio("/runs/new?file=bots/launch-fixture/main.bot");
+
+// The server boots from the fixture's own environment: host provider
+// credentials are scrubbed and one synthetic key is set, so the available
+// providers do not depend on the host environment.
+test("backend detection ignores host provider credentials", async ({
+  request,
+}) => {
+  const response = await request.get("/api/backends/detect");
+  expect(response.ok()).toBeTruthy();
+  const report = (await response.json()) as {
+    providers: { name: string; available: boolean }[];
+    backends: { name: string; available: boolean }[];
+  };
+  const available = report.providers
+    .filter((p) => p.available)
+    .map((p) => p.name)
+    .sort();
+  expect(available).toEqual(
+    seed().mockOpenAIControlUrl ? ["openai", "xai"] : ["xai"],
+  );
+  expect(report.backends.find((b) => b.name === "claw")?.available).toBe(true);
+});
 
 test("bot picker resolves ?bot= to the catalog entry's workflow", async ({
   page,
@@ -95,10 +119,12 @@ test("the fallback section captions its model's capabilities", async ({
 
   const caption = page.getByTestId("model-caps-caption");
   // Off unless set: no route, no caption.
-  await expect(page.getByRole("combobox", { name: "Fallback backend" })).toHaveValue("");
+  const fallbackBackend = page.getByRole("combobox", { name: "Fallback backend" });
+  await expect(fallbackBackend).toHaveValue("");
   await expect(caption).toHaveCount(0);
 
-  await page.getByRole("combobox", { name: "Fallback backend" }).selectOption("claw");
+  await expect(fallbackBackend.locator('option[value="claw"]')).toBeEnabled();
+  await fallbackBackend.selectOption("claw");
   // The fixture's own curated-known model, so the offline suite can read it.
   // An input with a suggestion list is a combobox to assistive tech.
   await page.getByRole("combobox", { name: "Fallback model" }).fill("anthropic/glm-5.2");

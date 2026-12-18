@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 
 import { expect, test, type APIRequestContext, type Page, type WebSocketRoute } from "@playwright/test";
 
+import { scrubbedEnv } from "../env.mjs";
 import { studio } from "../lib/paths";
 import { seed } from "../lib/state";
 
@@ -36,7 +37,7 @@ let scenarioRunID: string | null = null;
 // the server is.
 function iterion(args: string[]): string {
   const { cli, workspace } = seed();
-  const res = spawnSync(cli.bin, args, { cwd: workspace, env: { ...process.env, ...cli.env }, encoding: "utf8" });
+  const res = spawnSync(cli.bin, args, { cwd: workspace, env: { ...scrubbedEnv(), ...cli.env }, encoding: "utf8" });
   if (res.status !== 0) {
     throw new Error(`iterion ${args.join(" ")} exited ${res.status}\n${res.stdout}\n${res.stderr}`);
   }
