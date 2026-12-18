@@ -10,6 +10,7 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
 	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
+	"github.com/iterion-cloud/iterion/pkg/auth/orgsso"
 	"github.com/iterion-cloud/iterion/pkg/identity"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/secrets"
@@ -26,9 +27,10 @@ func platformReplicasWithDeclaration(t *testing.T, declaredEmail string, pats au
 }
 
 type platformTestConfig struct {
-	ring     *interleavedActRing
-	now      func() time.Time
-	sessions *exchangeSessionStore
+	providers orgsso.Store
+	ring      *interleavedActRing
+	now       func() time.Time
+	sessions  *exchangeSessionStore
 }
 
 func platformTestPods(t *testing.T, declaredEmail string, pats auth.ProofStore, options platformTestConfig) (a, b *Server, admin auth.Identity, demote func()) {
@@ -54,7 +56,7 @@ func platformTestPods(t *testing.T, declaredEmail string, pats auth.ProofStore, 
 		if err != nil {
 			t.Fatal(err)
 		}
-		svc, err := auth.NewService(auth.Config{BootstrapAdminEmail: bootstrapEmail, Store: users, Sessions: sessions, Signer: signer, SignupMode: auth.SignupOpen, Records: rec, RefreshTTL: time.Hour})
+		svc, err := auth.NewService(auth.Config{OrgSSO: options.providers, BootstrapAdminEmail: bootstrapEmail, Store: users, Sessions: sessions, Signer: signer, SignupMode: auth.SignupOpen, Records: rec, RefreshTTL: time.Hour})
 		if err != nil {
 			t.Fatal(err)
 		}

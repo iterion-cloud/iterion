@@ -31,6 +31,11 @@ export const DesktopEvent = {
   // refresh failed / server revoked). Payload: the connection id. The
   // shell prompts the operator to log back in.
   CloudAuthExpired: "cloud:auth-expired",
+  // A native renewal can remove access with primary-only durability.
+  // No identity or operation data crosses the event boundary.
+  CloudRemovalWarning: "cloud:removal-warning",
+  CloudRemovalCheck: "cloud:removal-check",
+  CloudRemovalSeen: "cloud:removal-seen",
 } as const;
 
 export type DesktopEventName = (typeof DesktopEvent)[keyof typeof DesktopEvent];

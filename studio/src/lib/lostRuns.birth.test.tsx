@@ -10,7 +10,7 @@ import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { resolveAssistantContext } from "@/api/assistantContext";
-import { apiRequest, cancelScheduledRefresh, publishExplicitTeam, SESSION_RENEWED_AT_KEY } from "@/api/client";
+import { apiRequest, cancelScheduledRefresh, publishExplicitTeam, recordSessionIdentity, SESSION_RENEWED_AT_KEY } from "@/api/client";
 import {
   apiURL,
   artifactFileURL,
@@ -179,9 +179,13 @@ afterEach(() => {
 describe("S1: the expected birth rides on every request addressing a known run", () => {
   it("apiRequest sends it beside the caller's headers and the JSON and team defaults, on the 401 replay too (F6)", async () => {
     noteRunBirth("", "r", A);
+    recordSessionIdentity({ account: "u1", lineage: "root" });
     publishExplicitTeam("tb");
     let renewed = false;
     answer = (req) => {
+      if (req.url.endsWith("/auth/me")) {
+        return json(200, { user: { id: "u1" }, session_lineage: "root", active_team_id: "tb" });
+      }
       if (req.url.endsWith("/auth/refresh")) {
         renewed = true;
         return json(200, { user: { id: "u1" } });
@@ -197,6 +201,22 @@ describe("S1: the expected birth rides on every request addressing a known run",
       expect(call.headers.get("Content-Type")).toBe("application/json");
       expect(call.headers.get("X-Iterion-Team")).toBe("tb");
     }
+  });
+
+  it("refuses a run lost during the profile recheck before a renewed write", async () => {
+    noteRunBirth("", "r", A);
+    recordSessionIdentity({ account: "u1", lineage: "root" });
+    let count = 0;
+    answer = (req) => {
+      if (req.url.endsWith("/auth/refresh")) return json(200, {});
+      if (req.url.endsWith("/auth/me")) {
+        markRunLost("", "r");
+        return json(200, { user: { id: "u1" }, session_lineage: "root" });
+      }
+      return ++count === 1 ? json(401, {}) : json(200, {});
+    };
+    await expect(apiRequest("/api/runs/r/tags", { method: "PUT", body: "{}" })).rejects.toBeInstanceOf(LostRunError);
+    expect(count).toBe(1);
   });
 
   it("sends the sentinel for a historical run, nothing for an unknown run or a non-run path", async () => {

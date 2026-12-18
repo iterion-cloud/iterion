@@ -84,6 +84,16 @@ afterEach(() => {
 });
 
 describe("the run socket's redial", () => {
+  it("drops the old ticket even if a successor view is already alive", async () => {
+    const store = createRunStore();
+    const wrapper = ({ children }: { children: ReactNode }) => createElement(RunStoreProvider, { store, children });
+    const { rerender } = renderHook((id) => useRunWebSocket(id), { wrapper, initialProps: "old" });
+    rerender("next");
+    await flushMicrotasks();
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(socketAt(0).url).toContain("/ws/runs/next");
+  });
+
   it("carries the birth the first socket's snapshot taught", async () => {
     const store = createRunStore();
     const wrapper = ({ children }: { children: ReactNode }) => createElement(RunStoreProvider, { store, children });

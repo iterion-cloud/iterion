@@ -336,8 +336,18 @@ func runFactorStore(t *testing.T, store, other Store, runner credentialtx.Runner
 		if err != nil || len(factors) != 1 {
 			t.Fatal("missing seed")
 		}
+		assertHint := func(service *Service, want bool) {
+			t.Helper()
+			rows, renew, err := service.FactorDisplay(t.Context(), c.b.UserID)
+			if err != nil || len(rows) != 2 || rows[1].Method != KindRecovery ||
+				(renew != "") != want || (want && renew != rows[1].ID) {
+				t.Fatalf("wrong recovery regeneration hint, want %t", want)
+			}
+		}
+		assertHint(c.service, false)
 		newRing := mfaRing(t, "k2")
 		c.other = c.instance(t, other, newRing, true)
+		assertHint(c.other, true)
 		if err := c.other.Reseal(t.Context(), factors[0]); err != nil {
 			t.Fatal(err)
 		}
@@ -349,6 +359,7 @@ func runFactorStore(t *testing.T, store, other Store, runner credentialtx.Runner
 			t.Fatal(err)
 		}
 		missing := c.instance(t, other, single, true)
+		assertHint(missing, false)
 		creds, err := missing.Credentials(t.Context(), c.b.UserID)
 		if err != nil || len(creds) != 2 || creds[0].Unusable || !creds[1].Unusable {
 			t.Fatal("missing pepper treated as available")
@@ -367,6 +378,7 @@ func runFactorStore(t *testing.T, store, other Store, runner credentialtx.Runner
 		if err := runner.Run(t.Context(), func(ctx context.Context) error { return issue.Commit(ctx, creds[1].ID, bc, auth.Verdict) }); err != nil {
 			t.Fatal(err)
 		}
+		assertHint(c.other, false)
 		c.service, c.other = missing, missing
 		p, v = c.verify(t, c.b, KindRecovery, issue.Codes()[0])
 		if err := c.commit(t, p, v); err != nil {

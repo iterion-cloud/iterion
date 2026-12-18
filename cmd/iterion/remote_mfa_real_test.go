@@ -45,8 +45,8 @@ func testAuthenticator(t *testing.T, uri string, at time.Time) string {
 
 // Wire the real server, auth gates, PAT writer and CLI client together. The
 // terminal is the only substitute: answers never appear on argv or in logs.
-func TestRemoteMFAEndToEnd(t *testing.T) {
-	ctx := t.Context()
+func remoteMFAService(t *testing.T) (*auth.Service, *server.Server, time.Time, identity.Store, mfa.Store) {
+	t.Helper()
 	var k, j [32]byte
 	rand.Read(k[:])
 	rand.Read(j[:])
@@ -71,6 +71,12 @@ func TestRemoteMFAEndToEnd(t *testing.T) {
 	}
 	svc.SetPATReader(nil, pats)
 	s := server.New(server.Config{WorkDir: t.TempDir(), Bind: "127.0.0.1", SkipProjectRegistration: true, AuthService: svc, AuthSigner: signer, PATs: pats}, iterlog.New(iterlog.LevelError, nil))
+	return svc, s, now, users, store
+}
+
+func TestRemoteMFAEndToEnd(t *testing.T) {
+	ctx := t.Context()
+	svc, s, now, users, store := remoteMFAService(t)
 	hs := httptest.NewServer(s.Handler())
 	t.Cleanup(hs.Close)
 	client := cli.NewRemoteClientFor(cli.RemoteConfig{BaseURL: hs.URL})

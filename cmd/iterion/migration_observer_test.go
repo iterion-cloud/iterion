@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -204,5 +205,48 @@ func TestW400FallbackDuringUnacknowledgedReclaim(t *testing.T) {
 	arm.state = newSealingArming(time.Minute)
 	if err := arm.poll(ctx, splitLedger{local: &e}, iterlog.Nop(), true); err != nil || !called || !arm.state.isArmed() {
 		t.Fatalf("boot did not recover acknowledged epoch: %v", err)
+	}
+}
+
+type unreadableFloor struct{ migrate.Ledger }
+
+func (unreadableFloor) Entries(context.Context) ([]migrate.Entry, error) {
+	return nil, errors.New("ledger offline")
+}
+
+// W168 covers slice 2's dormant service here. Only slice 3 introduces
+// the enforcement floor on an unknown observation.
+func TestW168DormantHatch(t *testing.T) {
+	ctx := t.Context()
+	setHatch(t, serverCmd, "true")
+	if err := serverMigrationFloor.enforce(ctx, unreadableFloor{}, iterlog.Nop()); err != nil {
+		t.Fatal("the floor hatch must allow boot")
+	}
+	svc, s, _, _, _ := remoteMFAService(t)
+	arm := recordsArm(svc, &observerFleet{}, nil)
+	arm.state = newSealingArming(time.Minute)
+	if err := arm.poll(ctx, splitLedger{localErr: errors.New("unavailable")}, iterlog.Nop(), true); err != nil {
+		t.Fatal(err)
+	}
+	if state, last := arm.state.State(); state != SealingUnknown || !last.IsZero() || svc.RecordsArmed() {
+		t.Fatal("an unreadable ledger established a capability")
+	}
+	login, err := svc.Register(ctx, "hatch@example.test", "synthetic fixture only", "Fixture", "", "test", "ip")
+	if err != nil {
+		t.Fatal("slice 2 failed to serve a dormant account")
+	}
+	for _, tc := range []struct {
+		method, path string
+		want         int
+	}{
+		{"GET", "/api/auth/me", 200}, {"POST", "/api/me/mfa/totp/begin", 403},
+	} {
+		r := httptest.NewRequestWithContext(ctx, tc.method, tc.path, nil)
+		r.Header.Set("Authorization", "Bearer "+login.AccessToken)
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, r)
+		if w.Code != tc.want || (tc.want == 403 && !strings.Contains(w.Body.String(), "mfa_not_armed")) {
+			t.Fatalf("dormant service %s status %d", tc.path, w.Code)
+		}
 	}
 }

@@ -1,0 +1,100 @@
+// The notice carries presentation data only. The request and its exact body
+// stay on the suspended sender's stack until the user decides or it expires.
+type Message = {
+  title: string;
+  detail: string;
+  actID?: string;
+};
+export type ActNotice = Message & (
+  | { kind: "warning" | "step-up" }
+  | { kind: "retry"; reauthenticate: boolean; retryAt: number }
+);
+
+type Listener = () => void;
+const restrictions = new Set<Listener>();
+const listeners = new Set<Listener>();
+const pending = new Map<ActNotice, (retry: boolean) => void>();
+
+export function subscribeRestriction(listener: Listener): () => void {
+  restrictions.add(listener);
+  return () => { restrictions.delete(listener); };
+}
+
+export function reconcileSession(): void {
+  for (const listener of restrictions) listener();
+}
+
+// One epoch per identity/route. Team changes also end outstanding team
+// writes, but cannot end recovery of a replaced account root.
+let context = new AbortController();
+let team = new AbortController();
+export function attemptSignal(accountOnly: boolean): AbortSignal {
+  return accountOnly ? context.signal : team.signal;
+}
+
+export function leaveActContext(teamOnly = false): void {
+  team.abort();
+  team = new AbortController();
+  if (!teamOnly) {
+    context.abort();
+    context = new AbortController();
+    for (const notice of pending.keys()) {
+      if (notice.kind === "step-up") dismissNotice(notice);
+    }
+  }
+}
+
+function notify(): void {
+  for (const listener of listeners) listener();
+}
+
+export function subscribeActNotices(listener: Listener): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size) {
+      for (const notice of pending.keys()) dismissNotice(notice);
+    }
+  };
+}
+
+export function hasPendingRetry(): boolean {
+  return Array.from(pending.keys()).some((n) => n.kind === "retry");
+}
+
+export function currentActNotice(): ActNotice | null {
+  return pending.keys().next().value ?? null;
+}
+
+export function dismissNotice(notice: ActNotice, retry = false): void {
+  const resolve = pending.get(notice);
+  if (!resolve) return;
+  pending.delete(notice);
+  resolve(retry);
+  notify();
+}
+
+export function showNotice(notice: ActNotice): void {
+  if (!listeners.size) return;
+  pending.set(notice, () => {});
+  notify();
+}
+
+export function confirmRetry(
+  notice: Extract<ActNotice, { kind: "retry" }>,
+  signal: AbortSignal,
+  remaining: number,
+): Promise<boolean> {
+  if (!listeners.size || signal.aborted || remaining <= 0) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const cancel = () => dismissNotice(notice);
+    const expiry = setTimeout(cancel, remaining);
+    signal.addEventListener("abort", cancel, { once: true });
+    pending.set(notice, (retry) => {
+      clearTimeout(expiry);
+      signal.removeEventListener("abort", cancel);
+      resolve(retry && Date.now() >= notice.retryAt);
+    });
+    notify();
+  });
+}

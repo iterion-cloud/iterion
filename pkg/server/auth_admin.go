@@ -193,6 +193,11 @@ func (s *Server) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, adminUpdatedUserView{UserView: s.toUserView(u), ActID: auth.ActID(r.Context())})
 }
 
+type adminResetPasswordResponse struct {
+	TempPassword string `json:"temp_password"`
+	ActID        string `json:"act_id,omitempty"`
+}
+
 // handleAdminResetUserPassword mints a one-shot temporary password for
 // a locked-out account: the hash replaces the user's password, the
 // account flips to pending_password_change, and every live session is
@@ -237,7 +242,7 @@ func (s *Server) handleAdminResetUserPassword(w http.ResponseWriter, r *http.Req
 		}
 		s.auditPlatform(r, "", "user.password_reset", "user", u.ID, map[string]any{"act_id": auth.ActID(r.Context())})
 		w.Header().Set("Cache-Control", "no-store")
-		writeJSON(w, map[string]string{"temp_password": res.Temporary, "act_id": auth.ActID(r.Context())})
+		writeJSON(w, adminResetPasswordResponse{TempPassword: res.Temporary, ActID: auth.ActID(r.Context())})
 		return
 	}
 	if u.Status == identity.UserStatusDisabled {
@@ -288,9 +293,7 @@ func (s *Server) handleAdminResetUserPassword(w http.ResponseWriter, r *http.Req
 	}
 	u = patched
 	s.auditPlatform(r, "", "user.password_reset", "user", u.ID, nil)
-	writeJSON(w, struct {
-		TempPassword string `json:"temp_password"`
-	}{TempPassword: temp})
+	writeJSON(w, adminResetPasswordResponse{TempPassword: temp})
 }
 
 func actDone(w http.ResponseWriter, r *http.Request) {

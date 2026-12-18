@@ -7,12 +7,15 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
+	"encoding/json"
 	"errors"
 	"io"
 	"log"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/iterion-cloud/iterion/internal/mfaclient"
 	iserver "github.com/iterion-cloud/iterion/pkg/server"
@@ -68,12 +71,25 @@ func (t *cloudRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 		req = req.Clone(req.Context())
 		req.Header.Del(cloudKeychainRetryHeader)
 	}
-	if isCloudLogout(req) {
-		return t.logout(req)
-	}
-	// Stamp before sending. Both retry paths below clone this exact id and
-	// body, including a key supplied by a newer pane.
 	req = req.Clone(req.Context())
+	req.Header.Del("Cookie")
+	req.Header.Del("Authorization")
+	req.Header.Del("X-Iterion-Refresh")
+	// Some webviews send neither Origin nor Fetch Metadata. Always ask
+	// for the browser projection, even for an originless request.
+	req.Header.Set("Sec-Fetch-Mode", "cors")
+	if strings.Contains(req.URL.Path, "/api/me/mfa/") || paneReplacesRoot(req) {
+		// The small proof envelope is inspected here, not by the webview.
+		req.Header.Set("Accept-Encoding", "identity")
+	}
+	if isCloudLogout(req) {
+		resp, err := t.logout(req)
+		if resp != nil {
+			stripPaneCookies(resp)
+		}
+		return resp, err
+	}
+	// Stamp before sending. Both retry paths clone this id and body.
 	mfaclient.Stamp(req)
 	// Buffer the body so the request can be replayed after a refresh.
 	var body []byte
@@ -86,26 +102,40 @@ func (t *cloudRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 		body = b
 		req.Body = io.NopCloser(bytes.NewReader(body))
 	}
-	resp, err := t.base.RoundTrip(req)
-	if err != nil || resp.StatusCode != http.StatusUnauthorized {
+	epoch, access, _ := t.jar.paneSession()
+	resp, err := t.sendPane(req, epoch, access)
+	if err != nil || resp.StatusCode != http.StatusUnauthorized || proofRefused(req, resp) {
 		return resp, err
+	}
+	replay := func() (*http.Response, error) {
+		resp.Body.Close()
+		current, bearer, restricted := t.jar.paneSession()
+		// The identity read can reconcile a new session. Never move a
+		// mutation or a workspace request across this boundary.
+		profile := req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/api/auth/me")
+		if !profile && (current != epoch || restricted) {
+			return paneChanged(req), nil
+		}
+		req2 := req.Clone(req.Context())
+		if body != nil {
+			req2.Body = io.NopCloser(bytes.NewReader(body))
+		}
+		return t.sendPane(req2, current, bearer)
 	}
 	// 401 → refresh once, then replay the request with the new token.
 	if rerr := t.jar.refreshNow(req.Context()); rerr != nil {
 		if cloudRefreshRefused(rerr) {
+			if t.jar.waitingForDelivery() {
+				resp.Body.Close()
+				return renewalUnavailable(req), nil
+			}
 			if tok := t.jar.AccessToken(); tok != "" {
 				// The refusal named the token the renewal presented — a
 				// session a rotation or a sign-in replaced while it was in
 				// flight (clearIfStillHolds kept the jar). The jar holds a
 				// live one: answer the request with it instead of asking the
 				// shell for a sign-in (F13).
-				resp.Body.Close()
-				req2 := req.Clone(req.Context())
-				if body != nil {
-					req2.Body = io.NopCloser(bytes.NewReader(body))
-				}
-				req2.Header.Set("Authorization", "Bearer "+tok)
-				return t.base.RoundTrip(req2)
+				return replay()
 			}
 			if t.onExpired != nil {
 				t.onExpired(t.jar.connID)
@@ -127,15 +157,159 @@ func (t *cloudRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 		}
 		return renewalUnavailable(req), nil
 	}
-	resp.Body.Close()
-	req2 := req.Clone(req.Context())
-	if body != nil {
-		req2.Body = io.NopCloser(bytes.NewReader(body))
+	return replay()
+}
+
+func (j *cloudTokenJar) paneSession() (uint64, string, bool) {
+	j.mu.RLock()
+	defer j.mu.RUnlock()
+	if j.signOutPending || j.retired {
+		return j.epoch, "", true
 	}
-	if tok := t.jar.AccessToken(); tok != "" {
-		req2.Header.Set("Authorization", "Bearer "+tok)
+	return j.epoch, j.access, j.restricted
+}
+
+func paneChanged(req *http.Request) *http.Response {
+	return jsonResponse(req, http.StatusConflict, `{"error_code":"session_changed","error":"Reload your account before continuing."}`)
+}
+
+func stripPaneCookies(resp *http.Response) {
+	stripSetCookies(resp, append(
+		iserver.SessionCookieSpellings(cloudAuthCookieName),
+		iserver.SessionCookieSpellings(cloudRefreshCookieName)...,
+	)...)
+}
+
+func (t *cloudRoundTripper) sendPane(req *http.Request, epoch uint64, access string) (*http.Response, error) {
+	if access != "" {
+		req.Header.Set("Authorization", "Bearer "+access)
+	} else {
+		req.Header.Del("Authorization")
 	}
-	return t.base.RoundTrip(req2)
+	delivery := access != "" && paneReplacesRoot(req)
+	if delivery {
+		if !t.jar.startDelivery(epoch) {
+			if req.Body != nil {
+				req.Body.Close()
+			}
+			return paneChanged(req), nil
+		}
+		defer t.jar.finishDelivery(epoch)
+	}
+	resp, err := t.base.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	defer stripPaneCookies(resp)
+	var rotated, refresh string
+	var accessCleared, refreshCleared bool
+	for _, c := range resp.Cookies() {
+		switch {
+		case iserver.SessionCookieMatches(c.Name, cloudAuthCookieName):
+			rotated = c.Value
+			accessCleared = accessCleared || c.MaxAge < 0
+		case iserver.SessionCookieMatches(c.Name, cloudRefreshCookieName):
+			refresh = c.Value
+			refreshCleared = refreshCleared || c.MaxAge < 0
+		}
+	}
+	var proofUntil time.Time
+	ended := accessCleared && refreshCleared
+	if delivery && (resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusServiceUnavailable) {
+		var answer struct {
+			Code      string `json:"error_code"`
+			Challenge struct {
+				ExpiresAt time.Time `json:"expires_at"`
+			} `json:"challenge"`
+		}
+		if readPaneFailure(resp, &answer) {
+			switch {
+			case answer.Code == "mfa_required" && strings.HasSuffix(req.URL.Path, "/api/me/password"):
+				ended, proofUntil = true, answer.Challenge.ExpiresAt
+			case answer.Code == "signout_cleanup_failed" && strings.HasSuffix(req.URL.Path, "/api/me/sessions/revoke-all"):
+				ended = true
+			}
+		}
+	}
+	j := t.jar
+	j.mu.Lock()
+	rotation := resp.StatusCode/100 == 2 && (rotated != "" || refresh != "")
+	// A committed password change can deliver just a challenge, and
+	// revocation just a receipt. They belong to this root even after
+	// a refused background renewal or a change of active team.
+	currentDelivery := delivery && epoch >= j.rootSince && (!rotation || (rotated != "" && refresh != ""))
+	if j.awaitingDelivery && !delivery && epoch == j.epoch {
+		// An unrelated read cannot declare an identity change while
+		// the pane is still awaiting the committed replacement.
+		j.mu.Unlock()
+		resp.Body.Close()
+		return renewalUnavailable(req), nil
+	}
+	if j.retired || (rotation && j.signOutPending) || (!currentDelivery && (epoch != j.epoch || j.awaitingDelivery)) {
+		j.mu.Unlock()
+		resp.Body.Close()
+		return paneChanged(req), nil
+	}
+	if currentDelivery && ended && !rotation {
+		if err := j.clearLocked(false, proofUntil); err != nil {
+			log.Print("desktop: failed to remove a cleared cloud session from the keychain")
+		}
+		return resp, nil
+	}
+	if !rotation {
+		j.mu.Unlock()
+		return resp, nil
+	}
+	if err := j.rotateLocked(rotated, refresh); err != nil {
+		log.Print("desktop: failed to persist a cloud session rotation")
+	}
+	return resp, nil
+}
+
+func paneReplacesRoot(r *http.Request) bool {
+	path := r.URL.Path
+	switch r.Method {
+	case http.MethodPost:
+		return strings.HasSuffix(path, "/api/me/mfa/totp/finish") || strings.HasSuffix(path, "/api/me/password") || strings.HasSuffix(path, "/api/me/sessions/revoke-all")
+	case http.MethodDelete:
+		return strings.Contains(path, "/api/me/mfa/factors/")
+	}
+	return false
+}
+
+// A rejected proof must reach its form once. Only inspect the small
+// error envelope on protected factor routes and restore the stream.
+func proofRefused(req *http.Request, resp *http.Response) bool {
+	if strings.HasSuffix(req.URL.Path, "/api/auth/mfa/verify") {
+		return true
+	}
+	if !strings.Contains(req.URL.Path, "/api/me/mfa/") {
+		return false
+	}
+	var failure struct {
+		Code string `json:"error_code"`
+	}
+	return !readPaneFailure(resp, &failure) || failure.Code == "mfa_invalid"
+}
+
+func readPaneFailure(resp *http.Response, target any) bool {
+	body := resp.Body
+	buf, err := io.ReadAll(io.LimitReader(body, 16<<10))
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(buf), body), body}
+	// Preserve the exact compressed stream if a proxy returned gzip
+	// despite identity. Bound both the input and the decoded envelope.
+	if resp.Header.Get("Content-Encoding") == "gzip" {
+		z, zerr := gzip.NewReader(bytes.NewReader(buf))
+		if err != nil || zerr != nil {
+			return false
+		}
+		buf, err = io.ReadAll(io.LimitReader(z, 16<<10))
+		z.Close()
+	}
+	return err == nil && json.Unmarshal(buf, target) == nil
 }
 
 // isCloudLogout reports whether req is a pane's sign-out (POST
@@ -176,29 +350,33 @@ func isCloudLogout(req *http.Request) bool {
 // not be signed out yet") was the only trace, and the next pane load — a
 // reload, a restart — was served the session the operator ended.
 func (t *cloudRoundTripper) logout(req *http.Request) (*http.Response, error) {
+	scope := logoutScope{lineage: req.URL.Query().Get("lineage"), act: req.Header.Get(mfaclient.ActHeader)}
 	if err := t.jar.readIfUnread(); err != nil {
 		log.Printf("desktop: sign-out of %s not sent: %v (held: the connection presents the session no more)", t.jar.connID, err)
-		t.holdSignOut()
+		_, _, _, holdErr := t.jar.beginSignOut(scope, false)
+		if holdErr != nil {
+			t.logHoldFailure(holdErr)
+		}
 		if req.Body != nil {
 			req.Body.Close()
 		}
 		return jsonResponse(req, http.StatusServiceUnavailable, signOutUnavailable), nil
 	}
-	wasPending := t.jar.SignOutPending()
-	if refresh := t.jar.storedRefresh(); refresh != "" {
+	epoch, refresh, wasPending, holdErr := t.jar.beginSignOut(scope, true)
+	defer t.jar.paneLogoutSettled(epoch)
+	if holdErr != nil {
+		t.logHoldFailure(holdErr)
+	}
+	if refresh != "" {
 		// The mark is written BEFORE the wire: once the POST leaves, the
 		// answer alone decides the session's end, and a crash in between must
 		// not adopt the session — the entry already says its sign-out is owed.
-		t.holdSignOut()
 		req = req.Clone(req.Context())
 		req.Header.Set("X-Iterion-Refresh", refresh)
 	}
 	resp, err := t.base.RoundTrip(req)
 	if err != nil {
-		// No answer: the cloud may have revoked the session or not, and the
-		// desktop must not use it either way. The mark already stands; this
-		// re-write names a hold the keychain may not carry yet.
-		t.holdSignOut()
+		// The pre-wire hold already stands. Never re-mark a new owner.
 		return nil, err
 	}
 	if resp.StatusCode/100 == 2 {
@@ -210,31 +388,23 @@ func (t *cloudRoundTripper) logout(req *http.Request) (*http.Response, error) {
 			// that PREDATED the ask is the jar's own owed sign-out: this
 			// answer says nothing about it, and it stands.
 			if !wasPending {
-				if uerr := t.jar.clearSignOutPending(); uerr != nil {
+				if uerr := t.jar.clearSignOutPending(epoch); uerr != nil {
 					log.Printf("desktop: the kept session of %s is still marked sign-out-pending in its keychain entry (%v) — the next renewal rewrites the entry without the mark; a restart before that presents the kept session's sign-out", t.jar.connID, uerr)
 					t.jar.kickRefresh()
 				}
 			}
 			return resp, nil
 		}
-		if cerr := t.jar.clear(); cerr != nil {
+		if cerr := t.jar.clearAt(epoch); cerr != nil {
 			log.Printf("desktop: signed %s out, but deleting its keychain entry failed: %v", t.jar.connID, cerr)
 		}
 		return resp, nil
 	}
-	t.holdSignOut()
 	return resp, nil
 }
 
-// holdSignOut marks the jar's sign-out pending and reports a hold the store
-// does not carry yet — the keyring that could not be read cannot be written
-// either, so the hold lives in this process until a presentation whose read
-// answers writes it (cloudTokenJar.retrySignOut). It runs BEFORE the wire
-// too: the mark is written to the entry before the sign-out is sent.
-func (t *cloudRoundTripper) holdSignOut() {
-	if err := t.jar.markSignOutPending(); err != nil {
-		log.Printf("desktop: the sign-out of %s is held in this app's memory only: %v (it is written to the keychain at the first presentation the keychain answers; until then a restart loses it, and closing the pane is refused so the hold is not dropped with it)", t.jar.connID, err)
-	}
+func (t *cloudRoundTripper) logHoldFailure(err error) {
+	log.Printf("desktop: sign-out of %s is held in memory until its keychain entry can be written: %v", t.jar.connID, err)
 }
 
 // renewalUnavailable is the 503 the tunnel answers req with when the

@@ -1,5 +1,7 @@
 import { errorMessage } from "@/lib/errorHints";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { currentSessionGeneration } from "@/api/client";
+import { Dialog } from "@/components/ui/Dialog";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeftIcon, ChevronRightIcon } from "@radix-ui/react-icons";
 import { InlineBanner } from "@/components/ui/InlineBanner";
@@ -31,7 +33,12 @@ import UserDrawer from "./users/UserDrawer";
 const PAGE = 50;
 
 export default function UsersAdminPage() {
-  const { user: me } = useAuth();
+  const { user, sessionLineage } = useAuth();
+  return <UsersConsole key={JSON.stringify([user?.id, user?.is_super_admin, sessionLineage])} />;
+}
+
+function UsersConsole() {
+  const { user: me, mfaRecordsArmed } = useAuth();
   const isSuper = me?.is_super_admin ?? false;
   // User administration is a cloud-mode console (/api/admin/users isn't
   // registered locally) — gate on server_info BEFORE fetching so local
@@ -88,6 +95,23 @@ export default function UsersAdminPage() {
     password: string;
   } | null>(null);
 
+  const [resetReceipt, setResetReceipt] = useState(false);
+  const attempt = useRef(0);
+
+  useEffect(() => {
+    const leave = () => {
+      attempt.current++;
+      setTempIssued(null);
+      setConfirm(null);
+      setMutBusy(false);
+    };
+    window.addEventListener("pagehide", leave);
+    return () => {
+      window.removeEventListener("pagehide", leave);
+      leave();
+    };
+  }, []);
+
   useHeaderSlot({
     left: <span className="text-sm font-semibold">Users</span>,
     right: <span className="text-xs text-fg-muted">{users.length} user(s)</span>,
@@ -126,7 +150,12 @@ export default function UsersAdminPage() {
   }
 
   const runAction = async () => {
-    if (!confirm) return;
+    if (!confirm || mutBusy) return;
+    const id = ++attempt.current;
+    const generation = currentSessionGeneration();
+    const current = () => id === attempt.current && generation === currentSessionGeneration();
+    setConfirm(null);
+    setResetReceipt(false);
     const target = confirm.user;
     setMutBusy(true);
     try {
@@ -148,18 +177,29 @@ export default function UsersAdminPage() {
           break;
         case "reset_password": {
           const res = await resetAdminUserPassword(target.id);
-          setTempIssued({ email: target.email, password: res.temp_password });
+          if (!current()) return;
+          // A receipt confirms the reset but cannot deliver a second copy.
+          if ("done" in res) {
+            if (res.done !== true || !res.act_id) throw new Error("Missing reset confirmation");
+            setResetReceipt(true);
+          } else if (typeof res.temp_password === "string" && res.temp_password) {
+            setTempIssued({ email: target.email, password: res.temp_password });
+          } else throw new Error("Missing temporary password");
           break;
         }
       }
-      setConfirm(null);
+      if (!current()) return;
       setMutErr(null);
-      // Refetch the current page (and mark the others stale).
-      await queryClient.invalidateQueries({ queryKey: ["admin-users"] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["admin-users"] }),
+        queryClient.invalidateQueries({ queryKey: ["admin-user", target.id] }),
+      ]);
     } catch (e) {
-      setMutErr(errorMessage(e));
+      if (current()) setMutErr(confirm.action === "reset_password"
+        ? "Could not confirm the reset. Check the account before trying again."
+        : errorMessage(e));
     } finally {
-      setMutBusy(false);
+      if (id === attempt.current) setMutBusy(false);
     }
   };
 
@@ -181,26 +221,29 @@ export default function UsersAdminPage() {
           </InlineBanner>
         )}
 
+        {resetReceipt && (
+          <InlineBanner tone="warning" layout="inline" dismissable onDismiss={() => setResetReceipt(false)}>
+            Reset confirmed. The temporary password can no longer be shown.
+            Reset again if the user still needs a password.
+          </InlineBanner>
+        )}
+
         {tempIssued && (
-          <InlineBanner
-            tone="warning"
-            layout="inline"
-            title={`Temporary password for ${tempIssued.email} — it appears once`}
-            dismissable
-            onDismiss={() => setTempIssued(null)}
+          <Dialog
+            open
+            title={`Temporary password for ${tempIssued.email}`}
+            onOpenChange={open => { if (!open) setTempIssued(null); }}
+            footer={<Button onClick={() => setTempIssued(null)}>Dismiss</Button>}
           >
             <div className="flex items-center gap-2">
-              <code className="font-mono text-micro break-all">
-                {tempIssued.password}
-              </code>
+              <code className="font-mono text-sm break-all">{tempIssued.password}</code>
               <CopyButton value={tempIssued.password} label="Copy temp password" />
             </div>
-            <p className="mt-1">
-              Hand it to the user out-of-band. Their next sign-in forces
-              them to choose a new password (the temporary one is the
-              &quot;current password&quot; of that step).
+            <p className="mt-3 text-sm">
+              This password appears only once. Share it privately with the verified account owner.
+              They must enter it as their current password and choose a new one at their next sign-in.
             </p>
-          </InlineBanner>
+          </Dialog>
         )}
 
         <div>
@@ -277,7 +320,7 @@ export default function UsersAdminPage() {
                     {/* An erased account is a pseudonym: the server refuses
                         every write below (409 user_erased), so none is offered. */}
                     {u.status === "erased" ? null : u.status === "disabled" ? (
-                      <Button size="sm" variant="ghost" onClick={() => setConfirm({ user: u, action: "enable" })}>
+                      <Button size="sm" variant="ghost" disabled={mutBusy} onClick={() => setConfirm({ user: u, action: "enable" })}>
                         Re-enable
                       </Button>
                     ) : (
@@ -285,6 +328,7 @@ export default function UsersAdminPage() {
                         size="sm"
                         variant="ghost"
                         className="text-danger"
+                        disabled={mutBusy}
                         onClick={() => setConfirm({ user: u, action: "disable" })}
                       >
                         Disable
@@ -295,6 +339,7 @@ export default function UsersAdminPage() {
                     <Button
                       size="sm"
                       variant="ghost"
+                      disabled={mutBusy}
                       onClick={() => setConfirm({ user: u, action: "force_change" })}
                     >
                       Force password change
@@ -302,6 +347,7 @@ export default function UsersAdminPage() {
                     <Button
                       size="sm"
                       variant="ghost"
+                      disabled={mutBusy}
                       onClick={() => setConfirm({ user: u, action: "reset_password" })}
                     >
                       Reset password
@@ -311,7 +357,7 @@ export default function UsersAdminPage() {
                         size="sm"
                         variant="ghost"
                         className="text-warning-fg"
-                        disabled={guardSelfDemote(u) != null}
+                        disabled={mutBusy || guardSelfDemote(u) != null}
                         title={guardSelfDemote(u) ?? "Revoke super-admin"}
                         onClick={() => setConfirm({ user: u, action: "revoke" })}
                       >
@@ -322,7 +368,7 @@ export default function UsersAdminPage() {
                         size="sm"
                         variant="ghost"
                         className="text-warning-fg"
-                        disabled={guardSelfDemote(u) != null}
+                        disabled={mutBusy || guardSelfDemote(u) != null}
                         title={guardSelfDemote(u) ?? "Grant super-admin"}
                         onClick={() => setConfirm({ user: u, action: "grant" })}
                       >
@@ -371,10 +417,10 @@ export default function UsersAdminPage() {
       <ConfirmDialog
         open={confirm !== null}
         title={confirmTitle(confirm?.action)}
-        message={confirmMessage(confirm)}
+        message={confirmMessage(confirm, mfaRecordsArmed)}
         confirmLabel={confirm?.action === "enable" ? "Re-enable" : "Confirm"}
         confirmVariant={
-          confirm?.action === "disable" || confirm?.action === "revoke"
+          confirm?.action === "disable" || confirm?.action === "revoke" || confirm?.action === "reset_password"
             ? "danger"
             : "default"
         }
@@ -415,6 +461,7 @@ function confirmTitle(a?: string): string {
 
 function confirmMessage(
   c: { user: UserView; action: string } | null,
+  armed?: boolean,
 ): React.ReactNode {
   if (!c) return null;
   switch (c.action) {
@@ -439,9 +486,15 @@ function confirmMessage(
     case "reset_password":
       return (
         <>
-          Replaces the user&apos;s password with a one-shot temporary one (shown to you once)
-          and revokes every active session. Use this to recover a locked-out account; the
-          user picks a new password at their next sign-in.
+          <p>Reset the password for <strong className="break-all">{c.user.email}</strong>?
+            This revokes all active sessions. A disabled account stays disabled.</p>
+          <p>When multi-factor protection is active, this also removes all authenticators and
+            recovery codes and disables personal access tokens.</p>
+          <p>{armed === undefined ? "The server did not report whether protection was active."
+            : armed ? "Protection was active at the last check." : "Protection was inactive at the last check."}
+            {" "}The server handling the reset may have a different status.</p>
+          <p>You may need to sign in again with a fresh proof.
+            Save the temporary password when it appears. The user must change it at the next sign-in.</p>
         </>
       );
     case "grant":

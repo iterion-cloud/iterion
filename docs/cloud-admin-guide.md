@@ -150,8 +150,11 @@ the secret rather than calling the password-change endpoint.
 #### Delivery and activation of second factors
 
 Roll out compatible servers, runners and clients before enabling enrollment.
-A browser client must understand the challenge response before its users
-enroll. CLI and desktop clients can answer a challenge in this release.
+Studio, the CLI and the desktop client can answer a challenge. Check that
+every serving replica has the matching Studio build. The account profile
+reports the records state observed by the responding server. A later
+request can reach another server. Listing factors does not prove that the
+server can enroll one or generate codes.
 The account and platform write checks, bounded request reads, credential
 receipts and access removals take effect when the new server starts.
 
@@ -568,6 +571,22 @@ can take it ([ADR-185](adr/185-an-account-email-changes-only-on-proof-of-the-new
 `409 email_declared_by_operator` for the `ITERION_BOOTSTRAP_ADMIN_EMAIL`
 account (change the declaration instead). The studio's Users drawer has the
 same action.
+
+#### Recovering an account in Studio
+
+Open **Admin → Users** and inspect the account drawer. **Recovery pending**
+means the account still needs independent proof. Confirm ownership using
+your support procedure before resetting a password. A reset invalidates
+sessions. Once the records step is active it can also remove authenticators
+and recovery codes and disable personal access tokens. A disabled account
+stays disabled. The owner must change the temporary password.
+
+Deliver the temporary password through your approved private channel.
+Studio shows it once. If a retry returns only a receipt, check the account
+before authorizing another reset. If Studio warns that a removal only
+reached the primary, follow the [recovery procedure](#11-bootstrap-the-super-admin)
+and confirm the result after failover. A pending manual provider rotation
+or dispatch needs a status check before anyone repeats it.
 
 ### 1.7 DLQ triage
 

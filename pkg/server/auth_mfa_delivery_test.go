@@ -130,6 +130,19 @@ func TestFactorDeliveryAndInventory(t *testing.T) {
 			}
 		}
 	}
+	// A second replica can refuse the old root while the first answer
+	// is still in transit. That refusal says nothing about the replacement
+	// or its one-time delivery (see TestStudioPaneRefusedOldRoot).
+	stale := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/auth/refresh", nil)
+	stale.Header.Set("X-Iterion-Refresh", login.RefreshToken)
+	refused := httptest.NewRecorder()
+	b.handleRefresh(refused, stale)
+	if refused.Code != http.StatusUnauthorized {
+		t.Fatalf("previous root renewed after replacement, status %d", refused.Code)
+	}
+	if _, err := b.authSvc.CheckStanding(ctx, owner); err != nil {
+		t.Fatal("replacement lost after old renewal refusal")
+	}
 	verify(mfa.TransportPQ)
 	inventory(http.StatusOK, 2)
 	post(classical, "/api/me/mfa/recovery", struct{}{}, &second)
@@ -176,6 +189,22 @@ func TestFactorInventoryOpenAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	paths := doc["paths"].(map[string]any)
+	for _, path := range []string{"/api/me/password", "/api/auth/password/change", "/api/auth/password/reset/confirm"} {
+		post := paths[path].(map[string]any)["post"].(map[string]any)
+		refusal := post["responses"].(map[string]any)["403"].(map[string]any)
+		if refusal["content"] == nil {
+			t.Errorf("missing challenge schema on %s", path)
+		}
+	}
+	reset := paths["/api/admin/users/{id}/reset-password"].(map[string]any)["post"].(map[string]any)
+	success, _ := reset["responses"].(map[string]any)["200"].(map[string]any)
+	if success == nil || reset["parameters"] == nil {
+		t.Fatal("missing administrator reset contract")
+	}
+	result := success["content"].(map[string]any)["application/json"].(map[string]any)["schema"].(map[string]any)
+	if arms, _ := result["oneOf"].([]any); len(arms) != 2 || arms[1].(map[string]any)["$ref"] != "#/components/schemas/ActReceipt" {
+		t.Fatal("reset delivery and receipt must be distinct")
+	}
 	item, ok := paths[inventoryPath].(map[string]any)
 	if !ok {
 		t.Fatal("missing administrative MFA inventory")

@@ -27,8 +27,9 @@ type serverInfoResponse struct {
 	// no JWT) and true in cloud mode (multitenant). The SPA short-
 	// circuits its bootstrap when false and renders the studio as a
 	// synthetic super-admin so the existing local UX is preserved.
-	AuthRequired bool              `json:"auth_required"`
-	Limits       serverLimitsBlock `json:"limits"`
+	AuthRequired           bool              `json:"auth_required"`
+	CredentialActTTLMillis int64             `json:"credential_act_ttl_ms,omitempty"`
+	Limits                 serverLimitsBlock `json:"limits"`
 	// WorkDir is the absolute working directory the server was launched
 	// with (`iterion studio --dir`). Empty in cloud mode where there is
 	// no per-server folder concept.
@@ -173,10 +174,11 @@ func (s *Server) handleServerInfo(w http.ResponseWriter, r *http.Request) {
 		mode = "local"
 	}
 	resp := serverInfoResponse{
-		Mode:            mode,
-		RecoveryPassive: s.cfg.RecoveryPassive,
-		ServerBuild:     ServerBuild{Version: appinfo.Version, Commit: appinfo.Commit},
-		AuthRequired:    s.authSvc != nil && !s.cfg.DisableAuth,
+		Mode:                   mode,
+		RecoveryPassive:        s.cfg.RecoveryPassive,
+		ServerBuild:            ServerBuild{Version: appinfo.Version, Commit: appinfo.Commit},
+		AuthRequired:           s.authSvc != nil && !s.cfg.DisableAuth,
+		CredentialActTTLMillis: s.authSvc.CredentialActLifetime().Milliseconds(),
 		Limits: serverLimitsBlock{
 			Upload: uploadLimitsBlock{
 				MaxFileSize:    s.cfg.MaxUploadSize,

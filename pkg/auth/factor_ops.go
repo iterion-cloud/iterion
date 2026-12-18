@@ -33,14 +33,21 @@ func (s *Service) FactorInventory(ctx context.Context) (map[mfa.InventoryItem]in
 }
 
 func (s *Service) ListFactors(ctx context.Context, id Identity) ([]mfa.Credential, error) {
+	held, _, err := s.FactorDisplay(ctx, id)
+	return held, err
+}
+
+// FactorDisplay couples the owner-only renewal hint to the listed batch.
+func (s *Service) FactorDisplay(ctx context.Context, id Identity) ([]mfa.Credential, string, error) {
 	if s.records == nil {
-		return nil, mfa.ErrRecordsDormant
+		return nil, "", mfa.ErrRecordsDormant
 	}
 	if _, _, err := s.StandingFor(ctx, id, ""); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return s.records.factors.Credentials(ctx, id.UserID)
+	return s.records.factors.FactorDisplay(ctx, id.UserID)
 }
+
 func (s *Service) factorAuthority(ctx context.Context, id Identity, act mfa.Act) (factorAdmission, error) {
 	var f factorAdmission
 	if s.records == nil || (!s.records.Armed() && act != mfa.RemoveFactor) {

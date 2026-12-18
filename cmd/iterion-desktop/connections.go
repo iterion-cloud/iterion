@@ -63,6 +63,7 @@ type activeConn struct {
 	serverURL string // trailing-slash base: http://127.0.0.1:<port>/ or https://<cloud>/
 	jar       *cloudTokenJar
 	cancel    context.CancelFunc // cloud refresh loop; nil for local
+	opens     uint64             // reopens of this cloud entry, guarded by App.mu
 }
 
 // lookupConn returns the open connection with the given id, or nil.
@@ -257,16 +258,22 @@ func sameDir(a, b string) bool {
 func (a *App) openCloudConn(ctx context.Context, p *Project) error {
 	// Reuse an already-open jar so re-opening doesn't spawn a second refresh
 	// loop or drop a live token.
-	if existing := a.lookupConn(p.ID); existing != nil && existing.jar != nil {
+	a.mu.Lock()
+	if existing := a.conns[p.ID]; existing != nil && existing.jar != nil {
+		// Closing the previous pane may still be waiting for a renewal.
+		// Reuse the same jar and loop, but supersede that close.
+		existing.opens++
+		a.mu.Unlock()
 		return nil
 	}
+	a.mu.Unlock()
 	// ONE jar per connection: resolveConnectionJar hands back the live jar
 	// when the connection has one (a cloud connection already current —
 	// activated at startup or by a switch — holds its jar outside this
 	// registry), so opening its pane neither builds a second jar over the
 	// entry nor spawns a second presenter over the session.
 	prev := a.cloudJarFor(p.ID)
-	jar := resolveConnectionJar(prev, p.ID, p.CloudURL, a.keychain)
+	jar := resolveConnectionJar(prev, p.ID, p.CloudURL, a.keychain, a.removal.raise)
 	if prev == nil {
 		hydrated, err := jar.hydrate()
 		if err != nil {
@@ -305,28 +312,43 @@ func (a *App) openCloudConn(ctx context.Context, p *Project) error {
 func (a *App) CloseConnection(id string) error {
 	a.mu.RLock()
 	c := a.conns[id]
-	a.mu.RUnlock()
 	if c == nil {
+		a.mu.RUnlock()
 		return nil
 	}
-	if c.jar != nil {
-		// The presentation is a network call: it must not hold the app lock,
-		// and a close it refuses leaves the entry — jar and loop — in place.
-		if err := c.jar.closeForPane(a.ctx); err != nil {
-			return err
+	jar, opens := c.jar, c.opens
+	a.mu.RUnlock()
+	for {
+		if jar != nil {
+			// Presentation may use the network. A refusal keeps both
+			// the registry entry and its renewal loop alive.
+			if err := jar.closeForPane(a.ctx); err != nil {
+				return err
+			}
 		}
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	// The entry the close was decided for is the entry that goes: a sign-in
-	// that replaced it while the presentation ran keeps its own close.
-	if cur, ok := a.conns[id]; ok && cur == c {
+		a.mu.Lock()
+		cur := a.conns[id]
+		if cur != c || cur.jar != jar || cur.opens != opens {
+			// A replacement or reopen may reuse the same registry entry.
+			a.mu.Unlock()
+			return nil
+		}
+		if jar != nil && jar != a.cloudJar {
+			// The current jar still serves the shell. A secondary jar
+			// loses the right to write before another pane can open it.
+			if done := jar.retirePane(); done != nil {
+				a.mu.Unlock()
+				<-done
+				continue
+			}
+		}
 		if cur.cancel != nil {
 			cur.cancel()
 		}
 		delete(a.conns, id)
+		a.mu.Unlock()
+		return nil
 	}
-	return nil
 }
 
 // GetOpenConnections returns the ids of the connections currently open in the

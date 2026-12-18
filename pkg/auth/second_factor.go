@@ -64,6 +64,19 @@ func NewRecords(store mfa.Store, ring mfa.KeyRing, acts *CredentialActs, b Backf
 }
 
 func (r *Records) Armed() bool { return r != nil && r.epoch.Load() != nil }
+
+// RecordsArmed reports this replica's observation. Only an act's own
+// admission decides whether it may proceed.
+func (s *Service) RecordsArmed() bool { return s != nil && s.records.Armed() }
+
+// CredentialActLifetime bounds a client's receipt reconciliation window.
+func (s *Service) CredentialActLifetime() time.Duration {
+	if !s.RecordsEnabled() || s.records.acts == nil {
+		return 0
+	}
+	return s.records.acts.lifetime()
+}
+
 func (r *Records) publish(claim time.Time, roles map[string]bool) error {
 	if r == nil || claim.IsZero() || roles == nil {
 		return errors.New("auth: missing role snapshot or first claim time")

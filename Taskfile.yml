@@ -281,10 +281,17 @@ tasks:
       ## usable on a bare machine.
       - |
         if ! node e2e/guard.mjs; then
-          echo "task: [test:e2e:ui] SKIPPED — no Playwright chromium: run 'corepack pnpm -C studio exec playwright install chromium' to run the 13-spec studio e2e suite (39 tests). This line being the only output means NOTHING ran."
+          echo "task: [test:e2e:ui] SKIPPED — no Playwright chromium: run 'corepack pnpm -C studio exec playwright install chromium' to run the Studio UI e2e suite. This line being the only output means NOTHING ran."
           exit 0
         fi
         ./node_modules/.bin/playwright test {{.CLI_ARGS}}
+
+  test:e2e:auth:
+    desc: Exercise Studio authentication against the real cloud handlers (requires pinned Chromium)
+    dir: studio
+    deps: [studio:build]
+    cmds:
+      - corepack pnpm exec playwright test --config playwright.auth.config.ts
 
   test:e2e:ui:install:
     desc: Download the Playwright chromium build the studio UI e2e suite needs

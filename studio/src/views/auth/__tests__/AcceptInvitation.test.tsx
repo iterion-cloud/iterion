@@ -33,6 +33,8 @@ const identity = {
 let calls: string[];
 let meStatus: number;
 let accepted: boolean;
+let refuseSwitch = false;
+let changeAccount = false;
 // acceptedByMe: the accepted invitation is the signed-in account's own, and
 // it still holds the grant — the accept's 409 then names the team.
 let acceptedByMe: boolean;
@@ -41,6 +43,8 @@ beforeEach(() => {
   calls = [];
   meStatus = 200;
   accepted = false;
+  refuseSwitch = false;
+  changeAccount = false;
   acceptedByMe = true;
   useServerInfoStore.setState({ info: { mode: "cloud" } as ServerInfo });
   vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
@@ -48,6 +52,9 @@ beforeEach(() => {
     calls.push(`${init?.method ?? "GET"} ${path}`);
     const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
     if (path === "/api/server/info") return json({ auth_required: true, mode: "cloud" });
+    if (path === "/api/auth/me" && changeAccount && accepted) {
+      return json({ ...identity, user: { ...user, id: "another" } });
+    }
     if (path === "/api/auth/me") return meStatus === 200 ? json(identity) : json({ error: "identity unavailable" }, meStatus);
     if (path === "/api/auth/invitations/lookup") {
       return accepted ? json({ error: "identity: invitation already accepted" }, 409) : json({ email: "r@example.test", role: "member", team_id: "t9", team_name: "Nine" });
@@ -61,7 +68,7 @@ beforeEach(() => {
       accepted = true;
       return json({ user_id: "u", team_id: "t9", role: "member" });
     }
-    if (path === "/api/auth/me/team/t9") return json({ user, active_org_id: "o9", active_team_id: "t9", active_role: "member" });
+    if (path === "/api/auth/me/team/t9") return refuseSwitch ? json({}, 403) : json({ user, active_org_id: "o9", active_team_id: "t9", active_role: "member" });
     return json({}, 200);
   }));
 });
@@ -107,3 +114,30 @@ describe("accepting an invitation", () => {
     expect(calls.filter((c) => c === "POST /api/auth/invitations/accept")).toHaveLength(1);
   }, 15000);
 });
+
+it("retries team selection without accepting the invitation twice", async () => {
+  refuseSwitch = true;
+  window.history.replaceState({}, "", "/invitations/accept?token=inv-1");
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={qc}><App /></QueryClientProvider>);
+  fireEvent.click(await screen.findByRole("button", { name: "Join Nine" }, { timeout: 6000 }));
+  await waitFor(() => expect(!!screen.queryByRole("button", { name: "Open joined team" })).toBe(true));
+  expect(accepted).toBe(true);
+  refuseSwitch = false;
+  fireEvent.click(screen.getByRole("button", { name: "Open joined team" }));
+  await screen.findByRole("heading", { name: "Team page" }, { timeout: 8000 });
+  expect(calls.filter(c => c.endsWith("/accept"))).toHaveLength(1);
+}, 15000);
+
+it("does not switch a different account discovered after joining", async () => {
+  changeAccount = true;
+  window.history.replaceState({}, "", "/invitations/accept?token=inv-1");
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={qc}><App /></QueryClientProvider>);
+  fireEvent.click(await screen.findByRole("button", { name: "Join Nine" }, { timeout: 6000 }));
+  await waitFor(() => expect(calls.filter(c => c.endsWith("/me"))).toHaveLength(2));
+  expect(accepted).toBe(true);
+  expect(calls).not.toContain("POST /api/auth/me/team/t9");
+  expect(location.pathname).toBe("/invitations/accept");
+  expect(await screen.findByText(/account changed/i)).toBeTruthy();
+}, 15000);

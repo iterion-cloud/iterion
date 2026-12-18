@@ -33,6 +33,7 @@ type factorListResponse struct {
 }
 
 type verifyFactorRequest struct {
+	Next     string   `json:"next,omitempty"`
 	Ticket   string   `json:"ticket"`
 	FactorID string   `json:"factor_id"`
 	Method   mfa.Kind `json:"method"`
@@ -77,7 +78,7 @@ func (s *Server) handleVerifyFactor(w http.ResponseWriter, r *http.Request) {
 			s.factorFailure(w, r, err)
 			return
 		}
-		s.beginOIDCFlow(w, r, pending.Provider, auth.Identity{}, &pending)
+		s.beginOIDCFlow(w, r, pending.Provider, auth.Identity{}, &pending, form.Next)
 		return
 	}
 	if form.Ticket == "" || form.Code == "" {
@@ -103,23 +104,27 @@ func (s *Server) handleVerifyFactor(w http.ResponseWriter, r *http.Request) {
 }
 
 type factorView struct {
-	ID        string   `json:"id"`
-	Method    mfa.Kind `json:"method"`
-	Algorithm string   `json:"algorithm"`
-	Unusable  bool     `json:"unusable,omitempty"`
+	ID                      string   `json:"id"`
+	Method                  mfa.Kind `json:"method"`
+	Algorithm               string   `json:"algorithm"`
+	Unusable                bool     `json:"unusable,omitempty"`
+	RegenerationRecommended bool     `json:"regeneration_recommended,omitempty"`
 }
 
 func (s *Server) handleListFactors(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	actor, _ := auth.FromContext(r.Context())
-	rows, err := s.authSvc.ListFactors(r.Context(), actor)
+	rows, renew, err := s.authSvc.FactorDisplay(r.Context(), actor)
 	if err != nil {
 		s.factorFailure(w, r, err)
 		return
 	}
 	views := make([]factorView, 0, len(rows))
 	for _, c := range rows {
-		views = append(views, factorView{ID: c.ID, Method: c.Method, Algorithm: c.Algorithm, Unusable: c.Unusable})
+		views = append(views, factorView{
+			ID: c.ID, Method: c.Method, Algorithm: c.Algorithm, Unusable: c.Unusable,
+			RegenerationRecommended: c.Method == mfa.KindRecovery && renew != "" && c.ID == renew,
+		})
 	}
 	s.writeJSONFor(w, r, factorListResponse{Factors: views})
 }

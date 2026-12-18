@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"github.com/iterion-cloud/iterion/pkg/cloudsched"
 	"github.com/iterion-cloud/iterion/pkg/server/cloudpublisher"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -241,6 +242,7 @@ type Server struct {
 	authSvc        *auth.Service
 	authLimiter    authRateLimiterBackend
 	signer         *auth.JWTSigner
+	studioAssets   fs.FS
 	oidcRegistry   *oidc.Registry
 	oidcStates     oidc.StateStore
 	desktopTickets desktopsso.Store
@@ -1039,6 +1041,7 @@ func New(cfg Config, logger *iterlog.Logger) *Server {
 		forgeProjSem:         make(chan struct{}, forgeProjectionSemCap),
 		authSvc:              cfg.AuthService,
 		signer:               cfg.AuthSigner,
+		studioAssets:         StaticFS,
 		oidcRegistry:         cfg.OIDCRegistry,
 		oidcStates:           cfg.OIDCStates,
 		desktopTickets:       cfg.DesktopTickets,

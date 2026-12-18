@@ -311,6 +311,7 @@ export interface LegalDocument extends LegalDocumentRef {
 }
 
 export interface ServerInfo {
+  credential_act_ttl_ms?: number;
   mode: string;
   version: string;
   commit?: string;

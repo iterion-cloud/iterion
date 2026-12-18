@@ -20,13 +20,14 @@ import (
 // carries. /api/auth/me marks individually corrupt orgs unavailable; a read
 // it cannot complete is answered as an error, never as an empty tree.
 type AuthMeResponse struct {
-	Restricted    bool          `json:"restricted,omitempty"`
-	User          UserView      `json:"user"`
-	Orgs          []OrgTreeView `json:"orgs"`
-	ActiveOrg     string        `json:"active_org_id,omitempty"`
-	ActiveOrgRole string        `json:"active_org_role,omitempty"`
-	ActiveTeam    string        `json:"active_team_id,omitempty"`
-	ActiveRole    string        `json:"active_role,omitempty"`
+	MFARecordsArmed bool          `json:"mfa_records_armed"`
+	Restricted      bool          `json:"restricted,omitempty"`
+	User            UserView      `json:"user"`
+	Orgs            []OrgTreeView `json:"orgs"`
+	ActiveOrg       string        `json:"active_org_id,omitempty"`
+	ActiveOrgRole   string        `json:"active_org_role,omitempty"`
+	ActiveTeam      string        `json:"active_team_id,omitempty"`
+	ActiveRole      string        `json:"active_role,omitempty"`
 	// SessionLineage is the lineage of the refresh session the presented
 	// access token belongs to — what POST /api/auth/logout?lineage= names, so
 	// a client's pending sign-out ends that session and no other. Empty for a

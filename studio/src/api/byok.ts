@@ -1,5 +1,6 @@
 // BYOK + OAuth-forfait API client.
 
+import { prepareRequest } from "./credentialAct";
 import { apiBase } from "@/lib/scope";
 import type { InvitationMinted } from "./orgMembers";
 
@@ -70,11 +71,9 @@ export interface OAuthConnection {
 }
 
 async function send<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${BASE}${path}`, {
-    credentials: "include",
-    headers: init?.body ? { "Content-Type": "application/json", ...(init?.headers ?? {}) } : init?.headers,
-    ...init,
-  });
+  const headers = new Headers(init?.headers);
+  if (init?.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+  const { res } = await prepareRequest(BASE + path, { credentials: "include", ...init, headers })();
   if (!res.ok) {
     let msg: string | undefined;
     try {

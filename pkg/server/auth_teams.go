@@ -30,7 +30,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	// A restricted session sees its own profile, no organization
 	// picker, active roles or selected tenant.
 	if restricted, _ := r.Context().Value(restrictedProfileKey{}).(bool); restricted {
-		writeJSON(w, AuthMeResponse{Restricted: true, User: view, Orgs: []OrgTreeView{}, SessionLineage: id.SessionLineage})
+		writeJSON(w, AuthMeResponse{MFARecordsArmed: s.authSvc.RecordsArmed(), Restricted: true, User: view, Orgs: []OrgTreeView{}, SessionLineage: id.SessionLineage})
 		return
 	}
 	orgs, err := s.buildOrgTree(r.Context(), u.ID)
@@ -39,13 +39,14 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := AuthMeResponse{
-		User:           view,
-		Orgs:           orgs,
-		ActiveOrg:      id.OrgID,
-		ActiveOrgRole:  string(id.OrgRole),
-		ActiveTeam:     id.TeamID,
-		ActiveRole:     string(id.Role),
-		SessionLineage: id.SessionLineage,
+		MFARecordsArmed: s.authSvc.RecordsArmed(),
+		User:            view,
+		Orgs:            orgs,
+		ActiveOrg:       id.OrgID,
+		ActiveOrgRole:   string(id.OrgRole),
+		ActiveTeam:      id.TeamID,
+		ActiveRole:      string(id.Role),
+		SessionLineage:  id.SessionLineage,
 	}
 	// A credential that names a session answers that session's bound: the
 	// store read it, not the access token's exp. A read that failed is

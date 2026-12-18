@@ -58,9 +58,18 @@ func (f Factor) credential() Credential {
 // Credentials includes unreadable factors, so a missing key can restrict
 // an enrolled account but can never turn it into an unenrolled account.
 func (s *Service) Credentials(ctx context.Context, userID string) ([]Credential, error) {
+	held, _, err := s.FactorDisplay(ctx, userID)
+	return held, err
+}
+
+// FactorDisplay returns the same credential snapshot and the ID of the
+// readable recovery batch that still needs its previous ring key. Keep
+// this display hint out of the assurance model and credential bindings.
+func (s *Service) FactorDisplay(ctx context.Context, userID string) ([]Credential, string, error) {
+	var renew string
 	factors, err := s.store.Factors(ctx, userID)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	out := make([]Credential, 0, len(factors)+1)
 	for _, f := range factors {
@@ -70,14 +79,17 @@ func (s *Service) Credentials(ctx context.Context, userID string) ([]Credential,
 	}
 	b, err := s.store.Recovery(ctx, userID)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if len(b.Digests) > 0 {
 		c := b.credential()
 		c.Unusable = !s.RecoveryReadable(b)
+		if !c.Unusable && b.KeyID != s.ring.CurrentKeyID() {
+			renew = b.ID
+		}
 		out = append(out, c)
 	}
-	return out, nil
+	return out, renew, nil
 }
 
 // SeedReadable and RecoveryReadable perform the same checks for the key

@@ -922,7 +922,7 @@ as `non_compliant` until a full RGAA audit gives a rate.
 
 | Provider | Required values | Notes |
 |---|---|---|
-| Email + password | nothing — built-in | Argon2id (cost configurable, §2), each hash sealed under the secrets key ring; no MFA in V1 |
+| Email + password | nothing — built-in | Argon2id (cost configurable, §2), each hash sealed under the secrets key ring. See [second factors](cloud-admin-guide.md#delivery-and-activation-of-second-factors) |
 | Google | `clientId` + `clientSecret`, redirect URI `${PUBLIC_URL}/api/auth/oidc/google/callback` | Standard Google Cloud OAuth client, type "Web application" |
 | GitHub | `clientId` + `clientSecret`, callback URL `${PUBLIC_URL}/api/auth/oidc/github/callback` | OAuth App (NOT GitHub App), scopes `read:user user:email` |
 | Generic OIDC | `issuerUrl` + `clientId` + `clientSecret` + `displayName`, `scopes` defaulting to `openid email profile` | Discovery-based; works with Keycloak, Auth0, Azure AD, Okta, … |
