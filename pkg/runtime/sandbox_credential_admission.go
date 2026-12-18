@@ -74,12 +74,19 @@ type credentialRouteViewer interface {
 
 // credentialRouteView is the view the engine's executor dispatches the
 // workflow's chains under, for a run launched with inputs: the executor's own
-// overrides, vars and allowlist, and over its vars the ones the run pushes
-// it before its first node (pushExecutorVars: resolveVars over the same
-// inputs — the declared defaults, the launch's values, a subbot child's
-// `with:` bindings). Read before the sandbox starts, it is the reading the
-// dispatch's legs take once the run is under way. An executor that reports
-// no view applies no overrides or allowlist of its own.
+// overrides, vars, numeric contract and allowlist, and over its vars the ones
+// the run pushes it before its first node (pushExecutorVars: resolveVars over
+// the same inputs — the declared defaults, the launch's values, a subbot
+// child's `with:` bindings), read under the contract the view reports
+// (resolveVarsUnder), the mode its `when:` gates evaluate in: the view never
+// holds a value read under one contract beside a gate evaluated under
+// another. Read before the sandbox starts, it is the reading the dispatch's
+// legs take once the run is under way. An executor that reports no view
+// applies no overrides, contract or allowlist of its own.
+//
+// The contract is the one the executor holds when the admission reads it:
+// the sandbox starts before the engine pushes the run's (pushExecutorVars),
+// so an executor nothing pushed a contract to reports the legacy one.
 func (e *Engine) credentialRouteView(inputs map[string]any) model.RouteView {
 	v := model.RouteView{Workflow: e.workflow}
 	if viewer, ok := e.executor.(credentialRouteViewer); ok {
@@ -90,7 +97,15 @@ func (e *Engine) credentialRouteView(inputs map[string]any) model.RouteView {
 		vars = map[string]any{}
 	}
 	// Quiet: runInitState resolves the same vars and says what it coerced.
-	maps.Copy(vars, e.resolveVarsLogging(inputs, iterlog.Nop()))
+	read, err := e.resolveVarsUnder(context.Background(), valueContract{exact: v.Values.Exact()}, inputs, iterlog.Nop())
+	if err != nil && e.logger != nil {
+		// Only the exact contract refuses a value (ErrExactValueRefused),
+		// returning no vars, and the run refuses the same value at its start
+		// (startRunState), before any node dispatches: the view keeps the
+		// executor's own vars, never the refused value's raw text.
+		e.logger.Warn("credential admission: the launch's vars are not read into the route view: %v", err)
+	}
+	maps.Copy(vars, read)
 	v.Vars = vars
 	return v
 }

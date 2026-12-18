@@ -99,35 +99,45 @@ judged by `success_when` and the board's native transport refuse an Exact
 run's call:
 [backend-selection](../backends/backend-selection.md#an-exact-runs-values-across-a-backend).
 
-**Launch-time walks (P9c).** The usage-cap pre-flight walks an Exact run's
-topology on its born inputs under the run's contract (`ir.RunValueContract`,
-`ir.Workflow.LaunchVarEdgeFilterUnder`, `ir.DecideOnLaunchVars`), so
-`vars.big > 9007199254740992` decides there as at the crossing. A spend an
-output holds as a `json.Number` counts (`extractUsage`).
+**Launch-time walks and route gates (P9c).** The usage-cap pre-flight walks
+an Exact run's topology on its born inputs under the run's contract
+(`ir.RunValueContract`, `ir.Workflow.LaunchVarEdgeFilterUnder`,
+`ir.DecideOnLaunchVars`), so `vars.big > 9007199254740992` decides there as
+at the crossing. The engine pushes the contract with the vars
+(`pushExecutorVars`, `ClawExecutor.SetVarsUnder`): a model route's `when:`
+evaluates in its mode at dispatch, at the admission seams reading that
+chain, and in the walks over `RouteView.Values` (`model.FallbackWhenActive`,
+`RouteViewForDispatchUnder`, the usage-cap view). A spend an output holds as
+a `json.Number` counts (`extractUsage`).
 
 **Not yet under the contract.** The conversation transcripts a backend
 captures and replays, the literals a js or py `script:` body renders (its
-interpreter's own numbers), a model route's `when:` gate, at dispatch
-(`ClawExecutor.fallbackWhenActive`) and in the route walks
-(`model.FallbackWhenActive`, legacy so the two agree), the launch-time
-screens (`ir.ApplyRunFallback`, `ir.ApplyPolicyLadder`, the runner's ladder
-escapes, the publisher's route views), the
-compute conformance of a `float` field (`model.ConformComputeOutput`), the
+interpreter's own numbers), the launch-time screens (`ir.ApplyRunFallback`,
+`ir.ApplyPolicyLadder`, the runner's ladder escapes) and the route views
+outside the runner (every `RouteViewForLaunch` walk, the publisher's and
+`runview.refuseResumeOutsideAllowlist`'s `RouteViewForDispatch`), the
 legacy var readings beside the run (the supervisors' `Engine.ResolveVars`,
-the sandbox's file-secret vars in `startSandbox`, the credential
-admission's `credentialRouteView`), the dry run's passes (`pkg/dryrun`),
-the queue's v36 emission and HTTP ingress (P11b, P12), the CLI's
-`--answers-file` read through `encoding/json`, and an action node's
-connector answer past its numbers: a repeated key keeps its last value and
-invalid UTF-8 is replaced (`exec.decodePreciseJSON`), where the exact
-reading refuses both.
+the sandbox's file-secret vars in `startSandbox`), the sandbox start's
+credential admission (`credentialRouteView`), which reads the executor
+before `pushExecutorVars` and so an Exact run's route gates in the legacy
+mode, the dry run's passes (`pkg/dryrun`), the queue's v36 emission and
+HTTP ingress (P11b, P12), the CLI's `--answers-file` read through
+`encoding/json`, and an action node's connector answer past its numbers: a
+repeated key keeps its last value and invalid UTF-8 is replaced
+(`exec.decodePreciseJSON`), where the exact reading refuses both.
 
 Witnesses: `TestExactRunKeepsEveryNumberExact` and
 `TestExactRunFailsOnAWhenItCannotComputeExactly` (tagged, real Exact runs
 on the filesystem store), `TestLegacyRunKeepsItsNumericReading` (the legacy
 reading pinned), `TestExact*Refusal*`, `TestValueContract*`,
-`TestExactNumericOperations`, `TestTheUsageCapWalkOfAnExactRunDecidesAsItsExecution`
-(tagged) and `TestLaunchVarEdgeFilterReadsTheRunsContract`.
+`TestExactNumericOperations`, `TestTheUsageCapWalkOfAnExactRunDecidesAsItsExecution`,
+`TestAnExactRunsRouteGateDecidesUnderItsContract`,
+`TestAnExactRunIsServedByTheRouteItsGateKeepsUnderItsContract` and
+`TestTheUsageCapViewOfAnExactRunGatesItsRoutesAsItsExecution` (tagged),
+`TestLaunchVarEdgeFilterReadsTheRunsContract`,
+`TestARouteGateDecidesUnderTheRunsContractAtEveryReader`,
+`TestTheDispatchServesTheRouteItsGateKeepsUnderTheRunsContract` and
+`TestALegacyRunsRouteGateDecidesInTheLegacyMode`.
 
 ## Where the rest went
 

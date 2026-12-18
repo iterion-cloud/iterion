@@ -248,7 +248,7 @@ func TestPushExecutorVarsIsTheOnlyScratchRootPush(t *testing.T) {
 					return true
 				}
 				switch sel.Sel.Name {
-				case "SetScratchDirs", "SetVars":
+				case "SetScratchDirs", "SetVars", "SetVarsUnder":
 					sites[sel.Sel.Name] = append(sites[sel.Sel.Name], name+":"+fn.Name.Name)
 				}
 				return true
@@ -256,10 +256,12 @@ func TestPushExecutorVarsIsTheOnlyScratchRootPush(t *testing.T) {
 		}
 	}
 	// Both run-level values ride the same push, from the same one site:
-	// vars, so a resume arm cannot hand a node a stale template value, and
-	// the scratch root, so none can hand its agents a root keyed on a fact
-	// that was not settled yet.
-	for _, pushed := range []string{"SetScratchDirs", "SetVars"} {
+	// vars — with the numeric contract they were read under, or without for
+	// an executor that takes none —, so a resume arm cannot hand a node a
+	// stale template value nor a gate read under another contract, and the
+	// scratch root, so none can hand its agents a root keyed on a fact that
+	// was not settled yet.
+	for _, pushed := range []string{"SetScratchDirs", "SetVars", "SetVarsUnder"} {
 		if got := sites[pushed]; len(got) != 1 || got[0] != "resume.go:pushExecutorVars" {
 			t.Errorf("%s is called from %v; want exactly one site, resume.go:pushExecutorVars", pushed, got)
 		}

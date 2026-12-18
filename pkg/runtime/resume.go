@@ -3060,8 +3060,32 @@ func (e *Engine) restoreRunEnv(ctx context.Context, r *store.Run) {
 // to ${RUN_SCRATCH_DIR} reads no other run's leftovers, and an unmigrated
 // one keeps today's posture. The read scope follows the paths the
 // workflow actually uses.
+//
+// The vars travel with the numeric contract the run read them under
+// (ADR-181 P9c): an executor that takes it (varsUnderSetter) evaluates a
+// model route's `when:` gate in its mode — at dispatch, at the admission
+// seams that read its chain, in the view it reports — so an Exact run's gate
+// decides the json.Number its vars hold as the run's crossings do, and a
+// legacy run's as it always has. The contract is delegate.RunValueContract's
+// read of the binding startRunState read, which a cancellation does not
+// change: it is read past one (context.WithoutCancel).
 func (e *Engine) pushExecutorVars(ctx context.Context, runID string, vars map[string]any) {
-	if sv, ok := e.executor.(varsSetter); ok {
+	if sv, ok := e.executor.(varsUnderSetter); ok {
+		// Every caller reached startRunState on this ctx and run, which
+		// refused a binding to another run: an error here is that refusal
+		// arriving late. The executor keeps its reading rather than holding
+		// the vars under a contract the run was not read under, and the
+		// node's own derivation (model.withNodeValueContract) refuses the run
+		// on the same binding before any route is dispatched.
+		values, err := delegate.RunValueContract(context.WithoutCancel(ctx), runID)
+		if err != nil {
+			if e.logger != nil {
+				e.logger.Error("run %s: the executor's vars are not pushed: the run's value contract: %v", runID, err)
+			}
+		} else {
+			sv.SetVarsUnder(values, vars)
+		}
+	} else if sv, ok := e.executor.(varsSetter); ok {
 		sv.SetVars(vars)
 	}
 	if s, ok := e.executor.(scratchDirSetter); ok {

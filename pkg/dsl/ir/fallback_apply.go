@@ -303,6 +303,16 @@ func LaunchVarsView[V any](w *Workflow, overrides map[string]V) (map[string]any,
 	return launchVarsView(context.Background(), ValueContract{}, w, overrides)
 }
 
+// LaunchVarsViewUnder is LaunchVarsView under one run's value contract
+// (RunValueContract): each value read the way the run reads it at its start
+// (ValueContract.readVar), so an Exact run's view holds 9007199254740993
+// where the legacy reading holds 2^53. A value the exact reading refuses is
+// left out, its name undecided (launchVarsView). LaunchVarsView is it under
+// the zero, legacy contract.
+func LaunchVarsViewUnder[V any](ctx context.Context, values ValueContract, w *Workflow, overrides map[string]V) (map[string]any, map[string]bool) {
+	return launchVarsView(ctx, values, w, overrides)
+}
+
 // DeclaredVarsOnly returns the launch values that name a var of w —
 // resolveVars' one filter, applied at every reader of a launch's raw
 // values: the executor is seeded with it (runview.BuildExecutor) and the

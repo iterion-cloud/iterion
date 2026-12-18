@@ -46,8 +46,10 @@ func RunValueContract(ctx context.Context, runID string) (ValueContract, error) 
 	return ValueContract{exact: format == store.ExactValueFormat}, nil
 }
 
-// numericMode is the expression evaluator's mode under c.
-func (c ValueContract) numericMode() expr.NumericMode {
+// NumericMode is the expression evaluator's mode under c: the mode a `when`
+// evaluates in for the run c belongs to, at its crossings and at a model
+// route's gate alike.
+func (c ValueContract) NumericMode() expr.NumericMode {
 	if c.exact {
 		return expr.ExactNumeric
 	}
@@ -284,7 +286,7 @@ func DecideOnLaunchVars(ast *expr.AST, view map[string]any, values ValueContract
 	}
 	// Only Vars is populated: a reference to any other namespace would read
 	// nil or fail, and is refused above rather than answered with a blank.
-	v, err := ast.EvalBool(&expr.Context{NumericMode: values.numericMode(), Vars: func(path []string) any {
+	v, err := ast.EvalBool(&expr.Context{NumericMode: values.NumericMode(), Vars: func(path []string) any {
 		val, _ := drillVarsView(view, path)
 		return val
 	}})

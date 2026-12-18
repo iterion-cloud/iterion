@@ -691,11 +691,7 @@ func (r *Runner) usageCapPreflight(ctx context.Context, wf *ir.Workflow, msg *qu
 	if err != nil {
 		return err
 	}
-	view := model.RouteView{Workflow: wf, Overrides: modelOverridesFromMsg(msg.ModelOverrides), AllowedProviders: msg.LLMProviders}
-	if haveLaunch {
-		view = model.RouteViewForDispatch(wf, modelOverridesFromMsg(msg.ModelOverrides), nil, launchVars)
-		view.AllowedProviders = msg.LLMProviders
-	}
+	view := usageCapRouteView(ctx, wf, msg, values, launchVars, haveLaunch)
 	routes := model.AnthropicWireRoutes(view)
 	// One reading of the run's own topology, shared by the supervisor walk
 	// and the park decision: a transition this launch decided against is on
@@ -1110,6 +1106,23 @@ func (r *Runner) launchReading(ctx context.Context, msg *queue.RunMessage, value
 		return nil, true, nil
 	}
 	return r.storedLaunchVars(ctx, msg, logger)
+}
+
+// usageCapRouteView is the view the usage-cap pre-flight walks the run's
+// routes through: the launch's overrides and provider allowlist, and the
+// launch reading (launchReading) read under the run's contract values
+// (model.RouteViewForDispatchUnder), so a `{{vars.*}}` field resolves and a
+// route's `when:` gate decides as the run's dispatch will — the executor
+// evaluates the same gate under the same contract, which the engine pushes
+// with the vars. !have keeps no vars: every span stays as written, every gate
+// undecided.
+func usageCapRouteView(ctx context.Context, wf *ir.Workflow, msg *queue.RunMessage, values ir.ValueContract, launch map[string]any, have bool) model.RouteView {
+	view := model.RouteView{Workflow: wf, Overrides: modelOverridesFromMsg(msg.ModelOverrides), Values: values}
+	if have {
+		view = model.RouteViewForDispatchUnder(ctx, values, wf, modelOverridesFromMsg(msg.ModelOverrides), nil, launch)
+	}
+	view.AllowedProviders = msg.LLMProviders
+	return view
 }
 
 // launchVarEdges is the edge filter the park walk reads THIS RUN's topology
