@@ -10,7 +10,8 @@ import (
 
 // accumulateUsage reads _tokens and _cost_usd the way a legacy decode reads
 // them, also when an Exact run's decoded event keeps them as json.Number
-// lexemes (ADR-181).
+// lexemes (ADR-181). A legacy Mongo BSON decode yields int64 for wire
+// integers; that form reads too.
 func TestAccumulateUsage_ReadsLegacyAndExactNumbers(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -19,6 +20,7 @@ func TestAccumulateUsage_ReadsLegacyAndExactNumbers(t *testing.T) {
 		wantCost   float64
 	}{
 		{"legacy int tokens and float64 cost", map[string]any{"_tokens": 100, "_cost_usd": 0.01}, 100, 0.01},
+		{"legacy int64 tokens from Mongo BSON decode", map[string]any{"_tokens": int64(1200)}, 1200, 0},
 		{"legacy float64 tokens truncate", map[string]any{"_tokens": float64(200.9)}, 200, 0},
 		{"exact integer tokens and decimal cost", map[string]any{"_tokens": json.Number("1200"), "_cost_usd": json.Number("0.42")}, 1200, 0.42},
 		{"exact fractional tokens truncate", map[string]any{"_tokens": json.Number("1200.9")}, 1200, 0},

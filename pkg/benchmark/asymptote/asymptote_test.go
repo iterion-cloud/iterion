@@ -2,6 +2,7 @@ package asymptote
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -139,6 +140,30 @@ func TestExtractScore(t *testing.T) {
 			want:  0.0,
 		},
 		{
+			name:  "exact json.Number lexeme",
+			data:  map[string]any{"output": map[string]any{"score": json.Number("0.7")}},
+			field: "score",
+			want:  0.7,
+		},
+		{
+			name:  "exact json.Number lexeme clamps high",
+			data:  map[string]any{"output": map[string]any{"score": json.Number("1.5")}},
+			field: "score",
+			want:  1.0,
+		},
+		{
+			name:  "exact json.Number lexeme clamps low",
+			data:  map[string]any{"output": map[string]any{"score": json.Number("-0.2")}},
+			field: "score",
+			want:  0.0,
+		},
+		{
+			name:  "exact overflowing lexeme is refused",
+			data:  map[string]any{"output": map[string]any{"score": json.Number("1e400")}},
+			field: "score",
+			want:  0.0,
+		},
+		{
 			name:  "string true",
 			data:  map[string]any{"output": map[string]any{"approved": "true"}},
 			field: "approved",
@@ -219,6 +244,55 @@ func TestParseRunNumericScore(t *testing.T) {
 	}
 	if !got.Scores[2].Approved {
 		t.Errorf("iter 2 not approved: %.2f", got.Scores[2].Score)
+	}
+}
+
+// ParseRun scores an Exact run's decoded judge output: its numeric score is a
+// json.Number lexeme (ADR-181), not the float64 a legacy run holds.
+func TestParseRunExactNumericScore(t *testing.T) {
+	ctx := context.Background()
+	s, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	run, err := s.CreateRunWithValueFormat(ctx, store.RunCreateSpec{
+		ID: nextRunID("exact-judge"), WorkflowName: "wf", Format: store.ExactValueFormat,
+	})
+	if err != nil {
+		t.Fatalf("CreateRunWithValueFormat: %v", err)
+	}
+	bound, err := store.BindRunValueFormat(ctx, run)
+	if err != nil {
+		t.Fatalf("BindRunValueFormat: %v", err)
+	}
+	if _, err := s.AppendEvent(bound, run.ID, store.Event{
+		Type: store.EventNodeFinished, NodeID: "judge",
+		Data: map[string]any{"output": map[string]any{"score": json.Number("0.8")}},
+	}); err != nil {
+		t.Fatalf("AppendEvent: %v", err)
+	}
+	if err := s.UpdateRunStatus(ctx, run.ID, store.RunStatusFinished, ""); err != nil {
+		t.Fatalf("UpdateRunStatus: %v", err)
+	}
+	got, err := ParseRun(ctx, s, run.ID, ParseOptions{
+		JudgeNodeID:       "judge",
+		JudgeField:        "score",
+		ApprovalThreshold: 0.6,
+	})
+	if err != nil {
+		t.Fatalf("ParseRun: %v", err)
+	}
+	if len(got.Scores) != 1 {
+		t.Fatalf("scores = %d, want 1", len(got.Scores))
+	}
+	if got.Scores[0].Score != 0.8 {
+		t.Errorf("score = %v, want 0.8", got.Scores[0].Score)
+	}
+	if !got.Scores[0].Approved {
+		t.Errorf("score 0.8 approved = false, want true")
+	}
+	if got.Scores[0].RawValue != "0.8" {
+		t.Errorf("RawValue = %q, want %q", got.Scores[0].RawValue, "0.8")
 	}
 }
 

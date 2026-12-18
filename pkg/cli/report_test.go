@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -130,7 +131,8 @@ func TestReportRendersSandboxSkipped(t *testing.T) {
 
 // extractInt reads a count the way the legacy float64 decode reads it, also
 // when an Exact run's decoded event keeps the count as a json.Number lexeme
-// (ADR-181): a fractional or exponent lexeme truncates toward zero.
+// (ADR-181): a fractional or exponent lexeme truncates toward zero. A legacy
+// Mongo BSON decode yields int64 for wire integers; that form reads too.
 func TestExtractInt_ReadsLegacyAndExactNumbers(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -138,6 +140,8 @@ func TestExtractInt_ReadsLegacyAndExactNumbers(t *testing.T) {
 		want  int
 	}{
 		{"legacy int", 1200, 1200},
+		{"legacy int64 from Mongo BSON decode", int64(1200), 1200},
+		{"legacy negative int64 from Mongo BSON decode", int64(-7), -7},
 		{"legacy float64 integer", float64(1200), 1200},
 		{"legacy float64 fractional truncates", float64(1200.9), 1200},
 		{"legacy float64 negative truncates", float64(-1200.9), -1200},
@@ -156,5 +160,81 @@ func TestExtractInt_ReadsLegacyAndExactNumbers(t *testing.T) {
 				t.Errorf("extractInt(input_tokens) = %d, want %d", got, tc.want)
 			}
 		})
+	}
+}
+
+// extractCost reads a cost the way the legacy float64 decode reads it, also
+// when an Exact run's decoded event keeps it as a json.Number lexeme
+// (ADR-181); a lexeme float64 cannot represent reads as 0, as a legacy
+// decode refuses an overflowing number.
+func TestExtractCost_ReadsLegacyAndExactNumbers(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value any
+		want  float64
+	}{
+		{"legacy float64", float64(1.25), 1.25},
+		{"exact decimal lexeme", json.Number("1.25"), 1.25},
+		{"exact exponent lexeme", json.Number("5e-2"), 0.05},
+		{"exact integer lexeme", json.Number("3"), 3},
+		{"exact overflowing lexeme is refused", json.Number("1e400"), 0},
+		{"exact near-overflow lexeme is refused", json.Number("1e309"), 0},
+		{"exact negative overflow lexeme is refused", json.Number("-1e400"), 0},
+		{"exact unreadable lexeme is refused", json.Number("many"), 0},
+		{"string is not a number", "1.25", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := extractCost(map[string]any{"_cost_usd": tc.value}); got != tc.want {
+				t.Errorf("extractCost = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// An Exact run's decoded cost may be a json.Number lexeme float64 cannot
+// represent (e.g. 1e400): the report refuses it as 0 rather than letting +Inf
+// reach the rendered total and break JSON encoding.
+func TestBuildReport_ExactOverflowCostKeepsJSONEncodable(t *testing.T) {
+	ctx := context.Background()
+	s, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	run, err := s.CreateRunWithValueFormat(ctx, store.RunCreateSpec{
+		ID: "run-exact-overflow-cost", WorkflowName: "wf", Format: store.ExactValueFormat,
+	})
+	if err != nil {
+		t.Fatalf("CreateRunWithValueFormat: %v", err)
+	}
+	bound, err := store.BindRunValueFormat(ctx, run)
+	if err != nil {
+		t.Fatalf("BindRunValueFormat: %v", err)
+	}
+	if _, err := s.AppendEvent(bound, run.ID, store.Event{
+		Type: store.EventNodeFinished, NodeID: "tool",
+		Data: map[string]any{
+			"output":    map[string]any{"_cost_usd": json.Number("1e400")},
+			"_tokens":   json.Number("1200"),
+			"_cost_usd": json.Number("1e400"),
+		},
+	}); err != nil {
+		t.Fatalf("AppendEvent: %v", err)
+	}
+	events, err := s.LoadEvents(bound, run.ID)
+	if err != nil {
+		t.Fatalf("LoadEvents: %v", err)
+	}
+	rpt := buildReport(run, events, s)
+	if _, err := json.Marshal(rpt); err != nil {
+		t.Fatalf("json.Marshal(report) = %v, want the report encodable", err)
+	}
+	if rpt.Metrics.TotalCostUSD != 0 {
+		t.Errorf("TotalCostUSD = %v, want 0 for an overflowing lexeme", rpt.Metrics.TotalCostUSD)
+	}
+	if rpt.Metrics.TotalTokens != 1200 {
+		t.Errorf("TotalTokens = %d, want 1200", rpt.Metrics.TotalTokens)
+	}
+	if md := renderMarkdown(rpt); strings.Contains(md, "+Inf") || strings.Contains(md, "NaN") {
+		t.Errorf("markdown report leaks a non-finite cost:\n%s", md)
 	}
 }
