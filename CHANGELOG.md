@@ -3,6 +3,70 @@
 Generated from Conventional Commits at each release. Older majors are archived
 under [docs/changelog/](https://github.com/iterion-cloud/iterion/tree/main/docs/changelog).
 
+## [7.57.5](https://github.com/iterion-cloud/iterion/compare/v7.57.4...v7.57.5) (2026-12-18)
+
+### Features
+
+* **auth:** gate session creation and add voluntary two-factor authentication (ADR-191 slice 1) ([#4491](https://github.com/iterion-cloud/iterion/issues/4491)) ([6daca7a](https://github.com/iterion-cloud/iterion/commit/6daca7a383d2f1fc835db8d3988dc2d08c425d81))
+
+    <details><summary>why</summary>
+
+    Keep proof origin, anchor sets, restrictions and lineage together through the decision and its bound verdict. Share the memory coordinator and Mongo transaction semantics across stores. Add TOTP enrollment, sealed factor state, challenge consumption, recovery codes and key derivation.
+
+    </details>
+* **backend:** an Exact run's values cross the backend and sandbox transports exactly, and a path that cannot carry them refuses typed (Exact P9b) ([#4473](https://github.com/iterion-cloud/iterion/issues/4473)) ([326a89e](https://github.com/iterion-cloud/iterion/commit/326a89e8371f7a34094fefb895eeaa38c67fcd62)), references [#3961](https://github.com/iterion-cloud/iterion/issues/3961)
+
+    <details><summary>why</summary>
+
+    ADR-181 P9b. In an Exact run (format 2) a value a backend or a sandbox hands back keeps its lexeme and its integer range. One seam derives the backend value contract from the run's bound format, the read the runtime's runValueContract makes: ClawExecutor.Execute calls nodeValueContract (store.ValueFormatForWrite for the run the node belongs to: the trunk's run id, a branch's template snapshot, else the run of the data binding the context carries; a context naming no run without a data binding…
+
+    </details>
+* **migrate:** a dormant pair-order runner step audits and rewrites the stored routing seats (v8 L2-02) ([#4476](https://github.com/iterion-cloud/iterion/issues/4476)) ([801bc75](https://github.com/iterion-cloud/iterion/commit/801bc75e9545ec11ce5276ee606c3b9129d32425)), references [#3562](https://github.com/iterion-cloud/iterion/issues/3562)
+
+    <details><summary>why</summary>
+
+    The epoch registers pair-order (pkg/migrate/steps/pairorder): it rewrites codex+chatgpt_forfait to claw+chatgpt_forfait and codex+openai_key to claw+openai_key in every stored routing pair order, each claw pair keeping the first position it or its codex spelling held, so a list names the same credential slots and no pair twice. Mongo-scoped, not Boot, no capability: it stays dormant until an operator runs `iterion migrate epoch`, once claw serves the ChatGPT forfait.
+
+    </details>
+* **runview,server:** every runview reader reads a run through the door, and the action-origin witnesses judge the bound read (Exact P5e, runview group, part 2) ([#4481](https://github.com/iterion-cloud/iterion/issues/4481)) ([8c7d0e1](https://github.com/iterion-cloud/iterion/commit/8c7d0e15731b39ed36de2410e0a1e4b0a4311a67)), references [#3952](https://github.com/iterion-cloud/iterion/issues/3952) [#4479](https://github.com/iterion-cloud/iterion/issues/4479)
+
+    <details><summary>why</summary>
+
+    Exact P5e (#3952), second part of the pkg/runview group. The run service reads a run through the read door (store.ObserveRunFrom, ADR-181 D8) instead of a bare LoadRun, which refuses an Exact run with ErrRunDataBindingRequired:
+
+    </details>
+
+### Bug Fixes
+
+* **git,runner,runview,runtime:** hand git the clone source its validation judged, bound a refused finalize's unresolved listing, and keep a marketplace clone's source an operand ([#4478](https://github.com/iterion-cloud/iterion/issues/4478)) ([fa28eb9](https://github.com/iterion-cloud/iterion/commit/fa28eb94ccb98150c5d713a93c0303c627d4903c))
+
+    <details><summary>why</summary>
+
+    Mutations seen red (go test -overlay in a new temp dir each, worktree diff unchanged): - the probe spelled `:(top,literal)` -> TestGitAddRefusesExclusionOf_JudgesTheExactPath ("the ignored path ab is not reported ignored") - the marketplace clone without `--` -> TestMarketplaceClone_TakesItsSourceAsAnOperand (git read the source as `-o`) - ShallowClone, ShallowCloneWithoutLinks without NormalizeSource -> TestShallowClone_HandsGitTheSourceItValidated ("did not reach the ssh transport") -…
+
+    </details>
+* **marketplace,pluginsource,git,botinstall:** write a marketplace re-submit in one guarded step, refuse links in a remote-only archive, and hand git the source registration checked ([#4475](https://github.com/iterion-cloud/iterion/issues/4475)) ([2effdd9](https://github.com/iterion-cloud/iterion/commit/2effdd9ac3bce535a6f257970e3dc353175a488c))
+
+    <details><summary>why</summary>
+
+    Marketplace (pkg/marketplace, pkg/server/marketplace_routes.go): - Store.UpsertGuarded writes an entry in one atomic step: it inserts on a free slug and replaces a stored entry only when that entry admits the writer (WriteGuard): same effective kind, and the submitter, a teammate of the team owning an org-scoped entry, or Any (a super-admin; the local host's operator). A replace keeps the stored SubmittedBy, OrgID, CreatedAt and install count. The JSON store applies the rule under its lock; the…
+
+    </details>
+* **runner,sandbox,git:** the runner's git keeps to the clone's own repository and starts no program its configuration names, and the workspace export takes back repository data only ([#4489](https://github.com/iterion-cloud/iterion/issues/4489)) ([342429d](https://github.com/iterion-cloud/iterion/commit/342429dbb34c2e789ce2593f2ad6514047a7be1a))
+
+    <details><summary>why</summary>
+
+    Workspace export (pkg/sandbox/kubernetes): - Under .git the export is now an allowlist decided host-side on the landing path (exportGitAllowed): the heads and operation heads, their messages, the index, packed-refs, shallow, description, refs/, logs/, objects/ (objects/info: packs, commit-graph, commit-graphs only) and lfs/objects/. Everything else under .git — config, hooks, the credential store, commondir, config.worktree, objects/info/alternates and http-alternates, info/, worktrees/,…
+
+    </details>
+* **server,errtrack,runtime,studio:** judge a conflict listing's transfer rate over the whole response, free a reset client's share at once, and surface a failed flush ([#4472](https://github.com/iterion-cloud/iterion/issues/4472)) ([582fb4c](https://github.com/iterion-cloud/iterion/commit/582fb4cd3a92fca7dd6ddf6022ad2e06579feddc)), references [#4463](https://github.com/iterion-cloud/iterion/issues/4463)
+
+    <details><summary>why</summary>
+
+    Follow-ups to #4463 (round-6 lows of its review loop).
+
+    </details>
+
 ## [7.57.4](https://github.com/iterion-cloud/iterion/compare/v7.57.3...v7.57.4) (2026-12-17)
 
 ### Features
