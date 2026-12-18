@@ -78,10 +78,11 @@ test("run console renders the executed graph, log and outcome", async ({
   // routing decisions rather than scrolling — those are the two edges the
   // engine actually selected (the `fail` edge never fired).
   await page.getByRole("tab", { name: "Logs" }).click();
-  // exact: the log line is "Run finished"; the session-closed card renders
-  // "Run finished. Pick a node above..." — a bare text match hits both.
-  await expect(page.getByText("Run finished", { exact: true })).toBeVisible();
-  await page.getByRole("textbox", { name: "Search log…" }).fill("Edge:");
+  // The whole log line, anchored: the engine writes "HH:MM:SS ✅ Run finished",
+  // and the session-closed card's "Run finished. Pick a node above..." must
+  // not satisfy it.
+  await expect(page.getByText(/^\d{2}:\d{2}:\d{2} ✅ Run finished$/)).toBeVisible();
+  await page.getByRole("textbox", { name: "Search log", exact: true }).fill("Edge:");
   await expect(page.getByText("Edge:  → decide")).toBeVisible();
   await expect(page.getByText("Edge:  → done (condition: ok)")).toBeVisible();
   await expect(page.getByText("→ fail")).toHaveCount(0);
@@ -98,10 +99,15 @@ test("run console surfaces a published artifact's real payload", async ({
     page.getByRole("heading", { name: "Published outputs" }),
   ).toBeVisible();
 
-  // Both `publish:`ed nodes appear; expanding `decide` shows the exact
-  // values the compute node produced and the store persisted.
-  await expect(page.getByText("Collect facts", { exact: true })).toBeVisible();
-  const decide = page.locator("details").filter({ hasText: "Decide" });
+  // Both `publish:`ed nodes appear in the published outputs; expanding
+  // `decide` shows the exact values the compute node produced and the store
+  // persisted. Scoped to that section: the Steering dock names the same
+  // nodes beside the console.
+  const published = page
+    .locator("section")
+    .filter({ has: page.getByRole("heading", { name: "Published outputs" }) });
+  await expect(published.getByText("Collect facts", { exact: true })).toBeVisible();
+  const decide = published.locator("details").filter({ hasText: "Decide" });
   await decide.locator("summary").click();
   await expect(decide).toContainText("the deterministic fixture converged");
   await expect(decide).toContainText("ok");

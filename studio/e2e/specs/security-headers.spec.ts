@@ -112,7 +112,10 @@ test("Monaco loads self-hosted, under the CSP, with its workers", async ({ page 
   // pass on a page where the editor silently failed to load.
   const monaco = page.locator(".monaco-editor").first();
   await expect(monaco).toBeVisible({ timeout: 30_000 });
-  await expect(monaco).toContainText("ui_fixture", { timeout: 30_000 });
+  // Monaco virtualises: only the lines in view are in the DOM, so the oracle
+  // is the file's first line and a declaration above the fold.
+  await expect(monaco).toContainText("## Deterministic studio-UI fixture", { timeout: 30_000 });
+  await expect(monaco).toContainText("tool collect_facts:", { timeout: 30_000 });
 
   await page.waitForLoadState("networkidle");
 

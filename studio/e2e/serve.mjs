@@ -132,6 +132,16 @@ function run(args, { json = false } = {}) {
   }
 }
 
+// --- every fixture bot compiles -------------------------------------------
+
+// The specs read the fixtures through the server, where an invalid unit shows
+// up as a node missing from a canvas or a 30 s timeout, far from its cause.
+// Each fixture is meant to be a valid program, so the boot validates them all
+// and stops on the first one that is not, with the compiler's diagnostics.
+for (const entry of fs.readdirSync(path.join(ws, "bots"), { withFileTypes: true })) {
+  if (entry.isDirectory()) run(["validate", path.join("bots", entry.name, "main.bot")]);
+}
+
 // --- seed: real runs, a real board card -----------------------------------
 
 const store = ["--store-dir", storeDir];

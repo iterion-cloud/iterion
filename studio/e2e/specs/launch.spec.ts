@@ -77,25 +77,33 @@ test("engine options expose the workflow's own LLM node for retargeting", async 
   await expect(page.getByText("Sandbox: none")).toBeVisible();
 });
 
-// The model-capability caption reads the node's OWN model on the inherit
-// path — the input is empty and the model lives only in the placeholder, which
-// is most launches. Offline the spec aggregator contributes nothing, so the
-// assertion is on the curated context window and on the source that says the
-// answer can still improve; the published price needs a fetched table.
+// The model-capability caption describes the model the fallback route names.
+// Offline the spec aggregator contributes nothing, so the assertion is on the
+// curated context window and on the source that says the answer can still
+// improve; the published price needs a fetched table.
 test("the fallback section captions its model's capabilities", async ({
   page,
 }) => {
   // The per-node model picker dropped ModelCapsCaption in 6eea0ce899 (the
   // product chose the cleaner picker); the caption survives on the fallback
-  // section, which renders for a node whose model has no per-node override.
-  // This spec pins the caption where it actually renders.
+  // route, which is off until a backend is chosen and then captions the
+  // model typed for that route. This spec pins the caption where it renders.
   await page.goto(LAUNCH);
 
   await page.getByRole("button", { name: /^Engine options/ }).click();
   await page.getByRole("button", { name: /Model & backend per node/ }).click();
 
-  const caption = page.getByTestId("model-caps-caption").first();
-  await expect(caption).toBeVisible();
+  const caption = page.getByTestId("model-caps-caption");
+  // Off unless set: no route, no caption.
+  await expect(page.getByRole("combobox", { name: "Fallback backend" })).toHaveValue("");
+  await expect(caption).toHaveCount(0);
+
+  await page.getByRole("combobox", { name: "Fallback backend" }).selectOption("claw");
+  // The fixture's own curated-known model, so the offline suite can read it.
+  // An input with a suggestion list is a combobox to assistive tech.
+  await page.getByRole("combobox", { name: "Fallback model" }).fill("anthropic/glm-5.2");
+  await expect(caption).toHaveCount(1);
+  await expect(caption).toHaveAttribute("title", /^anthropic\/glm-5\.2 — /);
   await expect(caption).toContainText("1M context");
   await expect(caption).toContainText("curated");
   // Zero is unknown, never free — the caption must never print a $0 rate.
