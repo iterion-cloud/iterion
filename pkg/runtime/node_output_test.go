@@ -3,6 +3,7 @@ package runtime
 import (
 	"encoding/json"
 	"math"
+	"strconv"
 	"testing"
 
 	"github.com/iterion-cloud/iterion/pkg/backend/cost"
@@ -164,6 +165,29 @@ func TestNumericInt_ReadsLegacyAndExactNumbers(t *testing.T) {
 			got, ok := NumericInt(tc.value)
 			if got != tc.want || ok != tc.ok {
 				t.Errorf("NumericInt(%#v) = (%v, %v), want (%v, %v)", tc.value, got, ok, tc.want, tc.ok)
+			}
+		})
+	}
+}
+
+// An integer lexeme past 2^53 is where the Int64 read and a float64 read part
+// ways: float64 returns 2^53 for 2^53+1 and 2^63 for MaxInt64, a value outside
+// int's range, where Int64 returns both lexemes' digits.
+func TestNumericInt_IntegerLexemeKeepsItsDigits(t *testing.T) {
+	if strconv.IntSize != 64 {
+		t.Skip("pins lexemes only a 64-bit int holds")
+	}
+	for _, tc := range []struct {
+		lexeme string
+		want   int64
+	}{
+		{"9007199254740993", 9007199254740993},
+		{"9223372036854775807", math.MaxInt64},
+	} {
+		t.Run(tc.lexeme, func(t *testing.T) {
+			got, ok := NumericInt(json.Number(tc.lexeme))
+			if !ok || int64(got) != tc.want {
+				t.Errorf("NumericInt(json.Number(%q)) = (%d, %v), want (%d, true)", tc.lexeme, got, ok, tc.want)
 			}
 		})
 	}
