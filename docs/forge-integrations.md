@@ -177,8 +177,8 @@ time — to the boolean request-body fields `merge_requests_events` /
 `note_events` — inside the GitLab admin client when the hook is created.)
 
 **Forgejo and Gitea split an issue's life over two subscriptions.** `issues`
-carries the issue's opening; every later label change is delivered only to a
-hook that also subscribes `issue_label` (both arrive with the header value
+carries the issue's opening, its edits and its closes; every label change is
+delivered only to a hook that also subscribes `issue_label` (both arrive with the header value
 `issues`). A `label_updated` delivery carries the issue's whole resulting
 label set and names neither the label it added nor an id its replay keeps, so
 iterion diffs it against the label set it remembers for that issue —

@@ -70,6 +70,13 @@ type laneForge struct {
 	// (forge_spine_golden_test.go). Forgejo's lane arrives with the router
 	// already in place, so there is no "before" to pin.
 	predatesTheSpine bool
+	// webhook is the id of the webhook the forge's fixture mints, provider
+	// its webhook provider, prelude the deliveries its adapter sends before
+	// a label's own, and laneKey the pre-hash base of a trigger's lane.
+	webhook  string
+	provider webhooks.Provider
+	prelude  int
+	laneKey  func(trigger string) string
 	// deliveryIDNamesEvent says whether the forge's delivery header names
 	// the EVENT, so that two ids are two events and one id is one event
 	// whatever its bytes. GitHub's X-GitHub-Delivery and GitLab's webhook-id
@@ -95,6 +102,9 @@ func laneForges() []laneForge {
 			name:                 "github",
 			predatesTheSpine:     true,
 			deliveryIDNamesEvent: true,
+			webhook:              "ghw",
+			provider:             webhooks.ProviderGitHub,
+			laneKey:              func(trigger string) string { return "gh|issue|t1|ghw|acme/widgets|42|" + trigger },
 			labeled: func(updatedAt, label string) string {
 				body := strings.Replace(ghLabeledIssue, `"state": "open",`, `"state": "open", "updated_at": "`+updatedAt+`",`, 1)
 				return strings.Replace(body, `"label": {"name": "implement"}`, `"label": {"name": "`+label+`"}`, 1)
@@ -119,6 +129,9 @@ func laneForges() []laneForge {
 			name:                 "gitlab",
 			predatesTheSpine:     true,
 			deliveryIDNamesEvent: true,
+			webhook:              "w1",
+			provider:             webhooks.ProviderGitLab,
+			laneKey:              func(trigger string) string { return "gl|issue|t1|w1|42|42|" + trigger },
 			labeled: func(updatedAt, label string) string {
 				body := strings.Replace(glLabeledIssue, `"action": "update",`, `"action": "update", "updated_at": "`+updatedAt+`",`, 1)
 				return strings.ReplaceAll(body, `{"title": "implement"}`, `{"title": "`+label+`"}`)
@@ -140,7 +153,11 @@ func laneForges() []laneForge {
 			},
 		},
 		{
-			name: "forgejo",
+			name:     "forgejo",
+			webhook:  "fjw",
+			provider: webhooks.ProviderForgejo,
+			prelude:  1,
+			laneKey:  func(trigger string) string { return "fj|issue|t1|fjw|acme/widgets|42|" + trigger },
 			// A Forgejo label event names no added label: the handler diffs
 			// it against the label memory, which the forge's own deliveries
 			// feed. The issue opens here carrying no label, and every body a
@@ -541,16 +558,19 @@ func TestTriggerLane_Direct_AFreshLabelWhileTheRunServesIsAbsorbed(t *testing.T)
 // Promise 3, under overlap: supersede the next claim replaces the serving
 // run — the policy the launch tail applies to every other lane.
 func TestTriggerLane_Direct_SupersedeReplacesTheServingRun(t *testing.T) {
-	f := laneForges()[0]
-	s, runs, _ := newDirectLaneServer(t)
-	deliver := f.bind(t, s, "supersede")
-	wantLaunched(t, deliver(f.labeled("2026-11-18T10:00:00Z", "implement")), "first label")
-	wantLaunched(t, deliver(f.labeled("2026-11-18T10:05:00Z", "implement")), "a fresh label under supersede")
-	if n := runs.count(); n != 2 {
-		t.Fatalf("launches = %d, want 2", n)
-	}
-	if !slices.Equal(runs.canceled, []string{"run-1"}) {
-		t.Fatalf("canceled = %v, want [run-1] — the newest request wins", runs.canceled)
+	for _, f := range laneForges() {
+		t.Run(f.name, func(t *testing.T) {
+			s, runs, _ := newDirectLaneServer(t)
+			deliver := f.bind(t, s, "supersede")
+			wantLaunched(t, deliver(f.labeled("2026-11-18T10:00:00Z", "implement")), "first label")
+			wantLaunched(t, deliver(f.labeled("2026-11-18T10:05:00Z", "implement")), "a fresh label under supersede")
+			if n := runs.count(); n != 2 {
+				t.Fatalf("launches = %d, want 2", n)
+			}
+			if !slices.Equal(runs.canceled, []string{"run-1"}) {
+				t.Fatalf("canceled = %v, want [run-1] — the newest request wins", runs.canceled)
+			}
+		})
 	}
 }
 
@@ -586,101 +606,132 @@ func (b *barrierDeliveries) GetByIdempotencyKey(ctx context.Context, key string)
 // once — one launch, one quota unit — in either order of arrival, and when
 // both read the free lane before either writes.
 func TestTriggerLane_Direct_TwoFreshLabelsRacingForAFreeLaneLaunchOnce(t *testing.T) {
-	f := laneForges()[0]
-	second, third := f.labeled("2026-11-18T11:00:00Z", "implement"), f.labeled("2026-11-18T11:00:01Z", "implement")
-	for name, order := range map[string][2]string{"in order": {second, third}, "reversed": {third, second}} {
-		t.Run(name, func(t *testing.T) {
+	for _, f := range laneForges() {
+		second, third := f.labeled("2026-11-18T11:00:00Z", "implement"), f.labeled("2026-11-18T11:00:01Z", "implement")
+		orders := map[string][2]string{"in order": {second, third}}
+		if f.name != "forgejo" {
+			// A forge known by its bytes delivers the older event second: a
+			// late delivery, not a racing twin — witnessed right below.
+			orders["reversed"] = [2]string{third, second}
+		}
+		for name, order := range orders {
+			t.Run(f.name+"/"+name, func(t *testing.T) {
+				s, runs, counter := newDirectLaneServer(t)
+				deliver := f.bind(t, s, "")
+				wantLaunched(t, deliver(f.labeled("2026-11-18T10:00:00Z", "implement")), "first label")
+				runs.end("run-1")
+				wantLaunched(t, deliver(order[0]), "the first fresh label")
+				wantDuplicate(t, deliver(order[1]), "the second fresh label", "run-2")
+				if n, got := runs.count(), monthlyRuns(t, counter); n != 2 || got != 2 {
+					t.Fatalf("launches = %d, monthly runs = %d, want 2 and 2", n, got)
+				}
+			})
+		}
+		if f.name == "forgejo" {
+			t.Run(f.name+"/the older event delivered late adds nothing", func(t *testing.T) {
+				s, runs, _ := newDirectLaneServer(t)
+				deliver := f.bind(t, s, "")
+				wantLaunched(t, deliver(f.labeled("2026-11-18T10:00:00Z", "implement")), "first label")
+				runs.end("run-1")
+				wantLaunched(t, deliver(third), "the newer label")
+				wantFilteredReason(t, deliver(second), "the older label, delivered late", issueLabelsStale)
+				if n := runs.count(); n != 2 {
+					t.Fatalf("launches = %d, want 2", n)
+				}
+			})
+		}
+	}
+	// Handled at once, in either order of arrival, and when both read the
+	// free lane before either writes. Two same-second events race there on
+	// the two forges whose delivery id names the event: on a forge whose
+	// deliveries are known by their bytes, two fresh events of one second
+	// cannot be told apart once both arrive.
+	for _, f := range laneForges()[:2] {
+		t.Run(f.name+"/concurrent", func(t *testing.T) {
+			second, third := f.labeled("2026-11-18T11:00:00Z", "implement"), f.labeled("2026-11-18T11:00:01Z", "implement")
 			s, runs, counter := newDirectLaneServer(t)
 			deliver := f.bind(t, s, "")
 			wantLaunched(t, deliver(f.labeled("2026-11-18T10:00:00Z", "implement")), "first label")
 			runs.end("run-1")
-			wantLaunched(t, deliver(order[0]), "the first fresh label")
-			wantDuplicate(t, deliver(order[1]), "the second fresh label", "run-2")
+			rows, err := s.webhookDeliveries.ListByWebhook(context.Background(), "t1", f.webhook, 10)
+			if err != nil || len(rows) != 1 {
+				t.Fatalf("ListByWebhook = %v, %v; want the one claim", rows, err)
+			}
+			b := &barrierDeliveries{DeliveryStore: s.webhookDeliveries, key: laneGenerationKey(rows[0].IdempotencyKey, 1), armed: 2}
+			b.arrived.Add(2)
+			s.webhookDeliveries = b
+			var wg sync.WaitGroup
+			bodies := []string{second, third}
+			codes := make([]int, 2)
+			for i, body := range bodies {
+				wg.Add(1)
+				go func(i int, body string) {
+					defer wg.Done()
+					codes[i] = deliver(body).Code
+				}(i, body)
+			}
+			wg.Wait()
+			loser := slices.Index(codes, http.StatusOK)
+			if sorted := slices.Sorted(slices.Values(codes)); !slices.Equal(sorted, []int{http.StatusOK, http.StatusAccepted}) || loser < 0 {
+				t.Fatalf("codes = %v, want one 202 launch and one 200 duplicate", codes)
+			}
 			if n, got := runs.count(), monthlyRuns(t, counter); n != 2 || got != 2 {
-				t.Fatalf("launches = %d, monthly runs = %d, want 2 and 2", n, got)
+				t.Fatalf("launches = %d, monthly runs = %d, want 2 and 2 — the loser's quota unit is handed back", n, got)
+			}
+			// The loser was absorbed by the winner's claim: its resend once that
+			// run ended stays a duplicate.
+			runs.end("run-2")
+			if w := deliver(bodies[loser]); w.Code != http.StatusOK || laneResp(t, w)["status"] != webhooks.StatusDuplicate {
+				t.Fatalf("the race loser resent after run-2 ended: code=%d body=%s, want 200 duplicate", w.Code, w.Body.String())
+			}
+			if n := runs.count(); n != 2 {
+				t.Fatalf("launches = %d, want 2", n)
 			}
 		})
 	}
-	t.Run("concurrent", func(t *testing.T) {
-		s, runs, counter := newDirectLaneServer(t)
-		deliver := f.bind(t, s, "")
-		wantLaunched(t, deliver(f.labeled("2026-11-18T10:00:00Z", "implement")), "first label")
-		runs.end("run-1")
-		rows, err := s.webhookDeliveries.ListByWebhook(context.Background(), "t1", "ghw", 10)
-		if err != nil || len(rows) != 1 {
-			t.Fatalf("ListByWebhook = %v, %v; want the one claim", rows, err)
-		}
-		b := &barrierDeliveries{DeliveryStore: s.webhookDeliveries, key: laneGenerationKey(rows[0].IdempotencyKey, 1), armed: 2}
-		b.arrived.Add(2)
-		s.webhookDeliveries = b
-		var wg sync.WaitGroup
-		bodies := []string{second, third}
-		codes := make([]int, 2)
-		for i, body := range bodies {
-			wg.Add(1)
-			go func(i int, body string) {
-				defer wg.Done()
-				codes[i] = deliver(body).Code
-			}(i, body)
-		}
-		wg.Wait()
-		loser := slices.Index(codes, http.StatusOK)
-		if sorted := slices.Sorted(slices.Values(codes)); !slices.Equal(sorted, []int{http.StatusOK, http.StatusAccepted}) || loser < 0 {
-			t.Fatalf("codes = %v, want one 202 launch and one 200 duplicate", codes)
-		}
-		if n, got := runs.count(), monthlyRuns(t, counter); n != 2 || got != 2 {
-			t.Fatalf("launches = %d, monthly runs = %d, want 2 and 2 — the loser's quota unit is handed back", n, got)
-		}
-		// The loser was absorbed by the winner's claim: its resend once that
-		// run ended stays a duplicate.
-		runs.end("run-2")
-		if w := deliver(bodies[loser]); w.Code != http.StatusOK || laneResp(t, w)["status"] != webhooks.StatusDuplicate {
-			t.Fatalf("the race loser resent after run-2 ended: code=%d body=%s, want 200 duplicate", w.Code, w.Body.String())
-		}
-		if n := runs.count(); n != 2 {
-			t.Fatalf("launches = %d, want 2", n)
-		}
-	})
 }
 
 // The claim a fresh label reaches decides it by its launch verdict when it
 // names no run — with the launch tail's own retry predicates, so a failed
 // launch is retried by the next label and a spent one frees the lane.
 func TestTriggerLane_Direct_AClaimWithNoRunIsJudgedByItsLaunchVerdict(t *testing.T) {
-	f := laneForges()[0]
-	base := knowledge.ChecksumHex([]byte("gh|issue|t1|ghw|acme/widgets|42|implement"))
-	for _, tc := range []struct {
-		name   string
-		row    webhooks.Delivery
-		served bool // the fresh label is absorbed instead of launching
-	}{
-		{name: "a launch still in flight absorbs it", row: webhooks.Delivery{Status: webhooks.StatusAccepted}, served: true},
-		{name: "an uncertain launch absorbs it", row: webhooks.Delivery{Status: webhooks.StatusLaunchUncertain}, served: true},
-		{name: "a failed launch is retried by it", row: webhooks.Delivery{Status: webhooks.StatusLaunchError, Attempts: 1}},
-		{name: "a spent retry frees the lane", row: webhooks.Delivery{Status: webhooks.StatusLaunchError, Attempts: webhookMaxAttempts(),
-			RetryTarget: &webhooks.DeferredTarget{BotID: "feature-dev", IdemKey: base}}},
-		{name: "an exhausted launch frees the lane", row: webhooks.Delivery{Status: webhooks.StatusLaunchExhausted, Attempts: 3}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s, runs, _ := newDirectLaneServer(t)
-			deliver := f.bind(t, s, "")
-			row := tc.row
-			row.ID, row.TenantID, row.WebhookID, row.Provider = "prior", "t1", "ghw", webhooks.ProviderGitHub
-			row.IdempotencyKey, row.BotID, row.SubjectID, row.ProjectPath = base, "feature-dev", "issue:42", "acme/widgets"
-			row.PayloadHash, row.ReceivedAt = "an-earlier-event", time.Now().UTC().Add(-time.Hour)
-			if err := s.webhookDeliveries.Insert(context.Background(), row); err != nil {
-				t.Fatal(err)
-			}
-			w := deliver(f.labeled("2026-11-18T11:00:00Z", "implement"))
-			if tc.served {
-				if w.Code != http.StatusOK || laneResp(t, w)["status"] != webhooks.StatusDuplicate || runs.count() != 0 {
-					t.Fatalf("code=%d body=%s launches=%d, want an absorbed duplicate and no launch", w.Code, w.Body.String(), runs.count())
-				}
-				return
-			}
-			wantLaunched(t, w, "a fresh label")
-			if n := runs.count(); n != 1 {
-				t.Fatalf("launches = %d, want 1", n)
+	for _, f := range laneForges() {
+		t.Run(f.name, func(t *testing.T) {
+			base := knowledge.ChecksumHex([]byte(f.laneKey("implement")))
+			for _, tc := range []struct {
+				name   string
+				row    webhooks.Delivery
+				served bool // the fresh label is absorbed instead of launching
+			}{
+				{name: "a launch still in flight absorbs it", row: webhooks.Delivery{Status: webhooks.StatusAccepted}, served: true},
+				{name: "an uncertain launch absorbs it", row: webhooks.Delivery{Status: webhooks.StatusLaunchUncertain}, served: true},
+				{name: "a failed launch is retried by it", row: webhooks.Delivery{Status: webhooks.StatusLaunchError, Attempts: 1}},
+				{name: "a spent retry frees the lane", row: webhooks.Delivery{Status: webhooks.StatusLaunchError, Attempts: webhookMaxAttempts(),
+					RetryTarget: &webhooks.DeferredTarget{BotID: "feature-dev", IdemKey: base}}},
+				{name: "an exhausted launch frees the lane", row: webhooks.Delivery{Status: webhooks.StatusLaunchExhausted, Attempts: 3}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					s, runs, _ := newDirectLaneServer(t)
+					deliver := f.bind(t, s, "")
+					row := tc.row
+					row.ID, row.TenantID, row.WebhookID, row.Provider = "prior", "t1", f.webhook, f.provider
+					row.IdempotencyKey, row.BotID, row.SubjectID, row.ProjectPath = base, "feature-dev", "issue:42", "acme/widgets"
+					row.PayloadHash, row.ReceivedAt = "an-earlier-event", time.Now().UTC().Add(-time.Hour)
+					if err := s.webhookDeliveries.Insert(context.Background(), row); err != nil {
+						t.Fatal(err)
+					}
+					w := deliver(f.labeled("2026-11-18T11:00:00Z", "implement"))
+					if tc.served {
+						if w.Code != http.StatusOK || laneResp(t, w)["status"] != webhooks.StatusDuplicate || runs.count() != 0 {
+							t.Fatalf("code=%d body=%s launches=%d, want an absorbed duplicate and no launch", w.Code, w.Body.String(), runs.count())
+						}
+						return
+					}
+					wantLaunched(t, w, "a fresh label")
+					if n := runs.count(); n != 1 {
+						t.Fatalf("launches = %d, want 1", n)
+					}
+				})
 			}
 		})
 	}
@@ -737,6 +788,22 @@ func (f *failingFirstRead) GetByIdempotencyKey(ctx context.Context, key string) 
 	return f.DeliveryStore.GetByIdempotencyKey(ctx, key)
 }
 
+// failingFirstReads fails the first n idempotency reads: on a forge whose
+// adapter sends deliveries before the label's own, the lane's own reads begin
+// only after them.
+type failingFirstReads struct {
+	webhooks.DeliveryStore
+	failures int
+}
+
+func (f *failingFirstReads) GetByIdempotencyKey(ctx context.Context, key string) (webhooks.Delivery, error) {
+	if f.failures > 0 {
+		f.failures--
+		return webhooks.Delivery{}, errors.New("mongo: server selection timeout")
+	}
+	return f.DeliveryStore.GetByIdempotencyKey(ctx, key)
+}
+
 // failingKey fails the reads of one idempotency key only.
 type failingKey struct {
 	webhooks.DeliveryStore
@@ -760,49 +827,58 @@ func (failingBoard) List(native.ListFilter) ([]*native.Issue, error) {
 // A lane the server cannot read refuses the delivery as retryable — never a
 // guess in either direction, and nothing metered.
 func TestTriggerLane_AnUnreadableLaneRefusesTheDeliveryRetryably(t *testing.T) {
-	f := laneForges()[0]
-	t.Run("direct", func(t *testing.T) {
-		s, runs, counter := newDirectLaneServer(t)
-		deliver := f.bind(t, s, "")
-		mem := s.webhookDeliveries
-		s.webhookDeliveries = failingDeliveries{mem}
-		w := deliver(f.labeled("2026-11-18T10:00:00Z", "implement"))
-		if w.Code != http.StatusServiceUnavailable || runs.count() != 0 || monthlyRuns(t, counter) != 0 {
-			t.Fatalf("code=%d body=%s launches=%d, want 503 and nothing launched or metered", w.Code, w.Body.String(), runs.count())
-		}
-		rows, err := mem.ListByWebhook(context.Background(), "t1", "ghw", 10)
-		if err != nil || len(rows) != 1 || rows[0].Status != webhooks.StatusLaunchError || !strings.Contains(rows[0].Error, "trigger lane unavailable") {
-			t.Fatalf("audit rows = %+v, %v; want one launch_error naming the lane", rows, err)
-		}
-	})
-	t.Run("direct, the absorbed-row read alone", func(t *testing.T) {
-		s, runs, counter := newDirectLaneServer(t)
-		deliver := f.bind(t, s, "")
-		s.webhookDeliveries = &failingFirstRead{DeliveryStore: s.webhookDeliveries}
-		w := deliver(f.labeled("2026-11-18T10:00:00Z", "implement"))
-		if w.Code != http.StatusServiceUnavailable || runs.count() != 0 || monthlyRuns(t, counter) != 0 {
-			t.Fatalf("code=%d body=%s launches=%d, want 503 and nothing launched or metered", w.Code, w.Body.String(), runs.count())
-		}
-	})
-	t.Run("direct, a claim read alone", func(t *testing.T) {
-		s, runs, counter := newDirectLaneServer(t)
-		deliver := f.bind(t, s, "")
-		base := knowledge.ChecksumHex([]byte("gh|issue|t1|ghw|acme/widgets|42|implement"))
-		s.webhookDeliveries = failingKey{DeliveryStore: s.webhookDeliveries, key: base}
-		w := deliver(f.labeled("2026-11-18T10:00:00Z", "implement"))
-		if w.Code != http.StatusServiceUnavailable || runs.count() != 0 || monthlyRuns(t, counter) != 0 {
-			t.Fatalf("code=%d body=%s launches=%d, want 503 and nothing launched or metered", w.Code, w.Body.String(), runs.count())
-		}
-	})
-	t.Run("board", func(t *testing.T) {
-		s, board, counter := newBoardLaneServer(t)
-		deliver := f.bind(t, s, "")
-		s.cfg.CloudBoardFor = func(string) native.BoardStore { return failingBoard{board} }
-		w := deliver(f.labeled("2026-11-18T10:00:00Z", "implement"))
-		if w.Code != http.StatusServiceUnavailable || len(laneCards(t, board)) != 0 || monthlyRuns(t, counter) != 0 {
-			t.Fatalf("code=%d body=%s, want 503 and no card", w.Code, w.Body.String())
-		}
-	})
+	for _, f := range laneForges() {
+		t.Run(f.name, func(t *testing.T) {
+			t.Run("direct", func(t *testing.T) {
+				s, runs, counter := newDirectLaneServer(t)
+				deliver := f.bind(t, s, "")
+				mem := s.webhookDeliveries
+				s.webhookDeliveries = failingDeliveries{mem}
+				w := deliver(f.labeled("2026-11-18T10:00:00Z", "implement"))
+				if w.Code != http.StatusServiceUnavailable || runs.count() != 0 || monthlyRuns(t, counter) != 0 {
+					t.Fatalf("code=%d body=%s launches=%d, want 503 and nothing launched or metered", w.Code, w.Body.String(), runs.count())
+				}
+				rows, err := mem.ListByWebhook(context.Background(), "t1", f.webhook, 20)
+				named := 0
+				for _, row := range rows {
+					if row.Status == webhooks.StatusLaunchError && strings.Contains(row.Error, "trigger lane unavailable") {
+						named++
+					}
+				}
+				if err != nil || named < 1 {
+					t.Fatalf("audit rows = %+v, %v; want a launch_error naming the lane", rows, err)
+				}
+			})
+			t.Run("direct, the absorbed-row read alone", func(t *testing.T) {
+				s, runs, counter := newDirectLaneServer(t)
+				deliver := f.bind(t, s, "")
+				s.webhookDeliveries = &failingFirstReads{DeliveryStore: s.webhookDeliveries, failures: 1 + f.prelude}
+				w := deliver(f.labeled("2026-11-18T10:00:00Z", "implement"))
+				if w.Code != http.StatusServiceUnavailable || runs.count() != 0 || monthlyRuns(t, counter) != 0 {
+					t.Fatalf("code=%d body=%s launches=%d, want 503 and nothing launched or metered", w.Code, w.Body.String(), runs.count())
+				}
+			})
+			t.Run("direct, a claim read alone", func(t *testing.T) {
+				s, runs, counter := newDirectLaneServer(t)
+				deliver := f.bind(t, s, "")
+				base := knowledge.ChecksumHex([]byte(f.laneKey("implement")))
+				s.webhookDeliveries = failingKey{DeliveryStore: s.webhookDeliveries, key: base}
+				w := deliver(f.labeled("2026-11-18T10:00:00Z", "implement"))
+				if w.Code != http.StatusServiceUnavailable || runs.count() != 0 || monthlyRuns(t, counter) != 0 {
+					t.Fatalf("code=%d body=%s launches=%d, want 503 and nothing launched or metered", w.Code, w.Body.String(), runs.count())
+				}
+			})
+			t.Run("board", func(t *testing.T) {
+				s, board, counter := newBoardLaneServer(t)
+				deliver := f.bind(t, s, "")
+				s.cfg.CloudBoardFor = func(string) native.BoardStore { return failingBoard{board} }
+				w := deliver(f.labeled("2026-11-18T10:00:00Z", "implement"))
+				if w.Code != http.StatusServiceUnavailable || len(laneCards(t, board)) != 0 || monthlyRuns(t, counter) != 0 {
+					t.Fatalf("code=%d body=%s, want 503 and no card", w.Code, w.Body.String())
+				}
+			})
+		})
+	}
 }
 
 // Promise 4, direct lane: a comment command is claimed once for good. The

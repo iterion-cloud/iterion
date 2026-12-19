@@ -481,8 +481,9 @@ failures; [pkg/server/webhooks_github.go](../pkg/server/webhooks_github.go)):
   lane is NOT author-gated: applying the trigger label already requires
   triage+ rights on the forge — labeling IS the approval gesture.
 
-The label path (GitHub `issues` and GitLab `Issue Hook`) routes through
-the same dispatcher sink as the `/command` path, so when a tenant cloud
+The label path (GitHub `issues`, GitLab `Issue Hook`, Forgejo/Gitea through
+[the label memory](#label-memory)) routes through the same dispatcher sink
+as the `/command` path, so when a tenant cloud
 board is wired it also **materialises a one-way tracking card** for the
 issue — a read-only mirror linked back to the source issue via
 `source_issue_ref`. GitHub/GitLab stay the source of truth; iterion only
@@ -1626,13 +1627,17 @@ showed, which the server remembers
   (`…an event of the same second showed first…`).
 - **Unreadable is retryable.** A memory that cannot be read or written
   refuses the label change with `503` and a `launch_error` row, before
-  anything is metered — never a guess. An opening needs no memory and is
-  unaffected.
+  anything is metered — never a guess. Any other issues event — an opening,
+  an edit — is not refused for the memory: one it cannot feed is not
+  remembered, and the log says so.
 - **No trigger label.** A label change that adds no trigger label is answered
   `200 filtered` (`label change added no trigger label`) — unless a lane
   holds the claim made for these very bytes, the replay of a change that is
   no longer the issue's last one: it then answers that lane's own duplicate
-  (on the direct lane) or carded answer (on the board lane).
+  (on the direct lane) or carded answer (on the board lane). A change that
+  leaves the labels as the last event showed them, a trigger label among
+  them, says what to do (`…a label already present at the opening, or a
+  removal that was never delivered…`).
 
 **Assumed limits.**
 
@@ -1649,10 +1654,34 @@ showed, which the server remembers
   server is read as a time: a forged one makes the issue's real changes look
   older than an event already seen for at most that hour.
 - **A payload that names no set** (`labels` absent) is not remembered.
-- **The replay answer reads the legacy lane.** On an integration whose
-  issues lane routes by subscription, the claim sits under a bot-scoped
-  chain the replay answer does not walk: the replay then answers
-  `200 filtered`, and launches nothing all the same.
+- **The memory assumes every delivery arrived.** A delivery iterion never
+  received — refused before the handler (a rate limit, a 5xx), or lost in
+  an outage; neither forge redelivers by itself — leaves the memory on an
+  older set. A removal lost that way makes the re-application read as no
+  change, and the row says to remove and re-apply; a lost opening makes the
+  first label change a first sight. The forge's replay of the lost delivery
+  repairs it.
+- **Two deliveries of one issue handled at once.** When the older one is
+  judged after the newer one is remembered, it adds nothing and is answered
+  as older: by then its label is already gone.
+- **A label renamed on the forge.** Renaming a label into a trigger label's
+  name makes the issue's next label change look like it added the trigger.
+  On GitHub a rename emits no issue event.
+- **A replay of a change that is no longer the issue's last one.** On an
+  integration whose issues lane routes by subscription, the claim sits under
+  a bot-scoped chain that replay's answer does not walk: it answers
+  `200 filtered`, and launches nothing all the same. The replay of the last
+  change takes the lane itself.
+- **A payload without `updated_at`.** Forgejo and Gitea always send it. A
+  payload without it is known by its bytes alone, so a label removed and
+  applied again is read as the first application's replay.
+- **Deployment.** A Forgejo or Gitea webhook created by hand or through the
+  API without an `event_allowlist` admits `issues`. Behind a hook that
+  already subscribes `issue_label` (or everything) it starts launching on
+  labels when this version is deployed — on any label while
+  `label_allowlist` is empty, as a zero-config GitHub webhook already does.
+  Narrow `label_allowlist`, or remove `issues` from `event_allowlist`,
+  first.
 - **A no-op re-provision moves no hook.** An integration provisioned before
   the `issue_label` subscription keeps it off its hook until its next
   provision that changes the bot set.

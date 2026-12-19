@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -226,7 +227,7 @@ func TestForgejoIssues_OpenedWithTheLabelIsNoLabelGesture(t *testing.T) {
 		t.Fatalf("the opening with the label: code=%d body=%s, want 200 filtered", w.Code, w.Body.String())
 	}
 	w := h.change("implement")
-	wantFilteredReason(t, w, "the change that follows the opening", issueLabelsNoTrigger)
+	wantFilteredReason(t, w, "the change that follows the opening", issueLabelsSetUnchanged)
 	if n := h.runs.count(); n != 0 {
 		t.Fatalf("launches = %d, want 0", n)
 	}
@@ -247,7 +248,7 @@ func TestForgejoIssues_OpenedWithTheLabelUnderTheZeroTouchLane(t *testing.T) {
 	h.cfg.AuthorAllowlist = []string{"alice"}
 	opened := fjIssueBody("opened", []string{"implement"}, h.at(time.Second))
 	wantLaunched(t, h.deliver(opened), "the opening")
-	wantFilteredReason(t, h.change("implement"), "the change that follows the opening", issueLabelsNoTrigger)
+	wantFilteredReason(t, h.change("implement"), "the change that follows the opening", issueLabelsSetUnchanged)
 	wantDuplicate(t, h.deliver(opened, "d-9"), "the opening replayed under a new delivery id", "run-1")
 	h.runs.end("run-1")
 	h.change()
@@ -847,5 +848,145 @@ func TestForgejoIssues_AKeyTooLongIsNotRemembered(t *testing.T) {
 	}
 	if n := h.runs.count(); n != 0 {
 		t.Fatalf("launches = %d, want 0", n)
+	}
+}
+
+// An opening — with the zero-touch lane on or off — needs no label memory:
+// a memory that cannot be written does not refuse it, as on GitHub. Any
+// issues event that is not a label change only feeds the memory.
+//
+// Mutations: refuse a non-label event again when the memory fails to read or
+// to write → red on both cases.
+func TestForgejoIssues_AnOpeningNeedsNoLabelMemory(t *testing.T) {
+	for name, zeroTouch := range map[string]bool{"zero-touch on": true, "zero-touch off": false} {
+		t.Run(name, func(t *testing.T) {
+			h := newFjIssues(t)
+			h.cfg.AutoImplementOnOpen = zeroTouch
+			h.cfg.AuthorAllowlist = []string{"alice"}
+			h.s.webhookIssueLabels = fjFailingLabels{IssueLabelStore: h.s.webhookIssueLabels, failRemember: true}
+			w := h.opened("implement")
+			if !zeroTouch {
+				if w.Code != http.StatusOK || laneResp(t, w)["status"] != webhooks.StatusFiltered {
+					t.Fatalf("an opening while the memory cannot be written: code=%d body=%s, want 200 filtered", w.Code, w.Body.String())
+				}
+				return
+			}
+			wantLaunched(t, w, "an opening while the memory cannot be written")
+		})
+	}
+	t.Run("an edit while the memory cannot be read", func(t *testing.T) {
+		h := newFjIssues(t)
+		h.s.webhookIssueLabels = fjFailingLabels{IssueLabelStore: h.s.webhookIssueLabels, failGet: true}
+		if w := h.deliver(fjIssueBody("edited", []string{"docs"}, h.at(time.Minute))); w.Code != http.StatusOK || laneResp(t, w)["status"] != webhooks.StatusFiltered {
+			t.Fatalf("an edit while the memory cannot be read: code=%d body=%s, want 200 filtered", w.Code, w.Body.String())
+		}
+	})
+}
+
+// A delivery the event or the project allowlist filters is refused before
+// anything is remembered — and a memory that cannot be written changes
+// nothing for it: the webhook does not answer for it at all.
+//
+// Mutations: move a gate back after the label memory → red on "reached the
+// label memory".
+func TestForgejoIssues_AGatedOffDeliveryTouchesNoLabelMemory(t *testing.T) {
+	for name, narrow := range map[string]func(cfg *webhooks.Config){
+		"the issues event gated off":        func(cfg *webhooks.Config) { cfg.EventAllowlist = []string{"pull_request"} },
+		"the project outside the allowlist": func(cfg *webhooks.Config) { cfg.ProjectAllowlist = []string{"acme/gadgets"} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newFjIssues(t)
+			narrow(&h.cfg)
+			for _, w := range []*httptest.ResponseRecorder{h.opened(), h.change("implement")} {
+				if w.Code != http.StatusOK || laneResp(t, w)["status"] != webhooks.StatusFiltered {
+					t.Fatalf("a gated-off delivery: code=%d body=%s, want 200 filtered", w.Code, w.Body.String())
+				}
+			}
+			if _, err := h.s.webhookIssueLabels.Get(context.Background(), webhooks.IssueLabelsKey("t1", "fjw", "acme/widgets", "issue:42")); !errors.Is(err, webhooks.ErrNotFound) {
+				t.Fatalf("a gated-off delivery reached the label memory: %v, want ErrNotFound", err)
+			}
+			k := newFjIssues(t)
+			narrow(&k.cfg)
+			k.s.webhookIssueLabels = fjFailingLabels{IssueLabelStore: k.s.webhookIssueLabels, failRemember: true}
+			if w := k.change("implement"); w.Code != http.StatusOK {
+				t.Fatalf("a gated-off label change while the memory cannot be written: code=%d body=%s, want 200", w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
+// The memory assumes every delivery arrived. A removal the forge could not
+// deliver leaves the set as the last event showed it, so the re-application
+// is read as no change — and the row says what to do instead of a bare
+// "no trigger label".
+//
+// Mutation: drop the unchanged-set reason → red on the reason.
+func TestForgejoIssues_AnAppliedAgainAfterAnUndeliveredRemovalSaysWhy(t *testing.T) {
+	h := newFjIssues(t)
+	h.opened()
+	wantLaunched(t, h.deliver(fjIssueBody(prforge.IssueActionLabelUpdated, []string{"implement"}, h.at(time.Minute)), "d-1"), "the first application")
+	h.runs.end("run-1")
+	wantFilteredReason(t, h.deliver(fjIssueBody(prforge.IssueActionLabelUpdated, []string{"implement"}, h.at(time.Hour)), "d-2"),
+		"the label applied again, the removal never delivered", issueLabelsSetUnchanged)
+	if n := h.runs.count(); n != 1 {
+		t.Fatalf("launches = %d, want 1 — nothing is guessed", n)
+	}
+	// The gesture the row names launches.
+	h.change()
+	wantLaunched(t, h.change("implement"), "the label applied after a delivered removal")
+}
+
+// A refusal the operator can lift — the bot enters the webhook's scope — is
+// followed by the replay GitHub answers with a launch.
+func TestForgejoIssues_AReplayAfterAScopeRefusalLaunches(t *testing.T) {
+	h := newFjIssues(t)
+	h.opened()
+	h.cfg.BotIDs = nil
+	body := fjIssueBody(prforge.IssueActionLabelUpdated, []string{"implement"}, h.at(time.Minute))
+	if w := h.deliver(body, "d-1"); w.Code != http.StatusForbidden {
+		t.Fatalf("while the bot is outside the scope: code=%d body=%s, want 403", w.Code, w.Body.String())
+	}
+	h.cfg.BotIDs = []string{"feature-dev"}
+	wantLaunched(t, h.deliver(body, "d-2"), "the replayed label change once the scope admits the bot")
+	if n := h.runs.count(); n != 1 {
+		t.Fatalf("launches = %d, want 1", n)
+	}
+}
+
+// ADR-172 step 5, on the third forge: a partial answer's redelivery still
+// starts the bot it left unclaimed — the replay of the last change takes the
+// router, which answers per bot.
+func TestSpineIssueLabel_ForgejoPartialRedeliveryStartsTheUnclaimedBot(t *testing.T) {
+	bots := []spineBotDecl{
+		{bot: "nestor", mode: bundle.ExecutionDirect, labels: []string{"*-chaos"}},
+		{bot: "saboteur", mode: bundle.ExecutionDirect, labels: []string{"*-chaos"}},
+	}
+	f := newSpineRollForgejoDirectFixture(t, bots...)
+	f.spineFlip(t, bots...)
+	wantLaunched(t, f.deliver(f.body("run-chaos"), "d-0"), "the first application")
+	rows, err := f.s.webhookDeliveries.ListByWebhook(context.Background(), f.cfg.TenantID, f.cfg.ID, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		if r.BotID == "saboteur" && r.RunID != "" {
+			f.runs.end(r.RunID)
+		}
+	}
+	armed := &atomic.Bool{}
+	armed.Store(true)
+	f.s.webhookDeliveries = failBotDeliveries{DeliveryStore: f.s.webhookDeliveries, bot: "saboteur", armed: armed}
+	second := f.body("run-chaos")
+	if w := f.deliver(second, "d-1"); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("the second application with saboteur's store down: code=%d body=%s, want 503 partial", w.Code, w.Body.String())
+	}
+	armed.Store(false)
+	before := f.launchesByBot("saboteur")
+	wantLaunched(t, f.deliver(second, "d-1"), "the redelivery")
+	if got := f.launchesByBot("saboteur") - before; got != 1 {
+		t.Fatalf("saboteur launched %d time(s) by the redelivery, want 1 — the 503 asked for a redelivery that completes the fan-out", got)
+	}
+	if got := f.launchesByBot("nestor"); got != 1 {
+		t.Fatalf("nestor launches = %d, want 1 — absorbed by its serving claim, twice", got)
 	}
 }

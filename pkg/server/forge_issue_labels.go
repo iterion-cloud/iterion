@@ -59,6 +59,11 @@ type issueLabelChange struct {
 	// remembered set would be taken against a newer state, so it adds
 	// nothing.
 	stale bool
+	// setUnchanged says the delivery is a label change that left the issue's
+	// labels exactly as its last event showed them: a change between two
+	// events iterion never received — a removal the forge could not deliver
+	// — or one that came and went within the set.
+	setUnchanged bool
 	// refused, when set, is the reason the memory could not be used at all;
 	// the delivery answers it and launches nothing.
 	refused string
@@ -82,10 +87,13 @@ type issueLabelChange struct {
 // A GitHub-shaped payload (an explicit `labeled` action naming its label) is
 // taken at its word: it names what it added, whatever forge sent it.
 //
-// An error means the memory could not be read or written. The caller then
-// refuses the delivery retryably: a label change diffed against nothing is a
-// guess, and a memory that silently failed to move makes the next change
-// look like it added a label that never left.
+// An error means the memory could not be read or written for a label
+// change. The caller then refuses it retryably: a label change diffed against
+// nothing is a guess, and a memory that silently failed to move makes the
+// next change look like it added a label that never left. Any other issues
+// event is not refused for the memory: one it cannot feed is not remembered,
+// and the log says so — an opening launches or is filtered as if the memory
+// did not exist.
 func (s *Server) forgejoIssueLabels(ctx context.Context, cfg webhooks.Config, p prforge.ParsedIssue, meta webhookEventMeta, payloadHash string) (issueLabelChange, error) {
 	var ch issueLabelChange
 	if p.IsLabeled() {
@@ -118,7 +126,12 @@ func (s *Server) forgejoIssueLabels(ctx context.Context, cfg webhooks.Config, p 
 	case err == nil:
 	case errors.Is(err, webhooks.ErrNotFound):
 	default:
-		return ch, fmt.Errorf("read the labels remembered for %s of %s: %w", meta.SubjectID, meta.ProjectPath, err)
+		if ch.changed {
+			return ch, fmt.Errorf("read the labels remembered for %s of %s: %w", meta.SubjectID, meta.ProjectPath, err)
+		}
+		s.warnf("webhooks: %s/%s %s: the label memory could not be read, this event is not remembered (%v)",
+			cfg.Provider, meta.ProjectPath, meta.SubjectID, err)
+		return ch, nil
 	}
 	known := err == nil
 	stamp := forgeIssueStamp(p.UpdatedAt, s.gateNow())
@@ -151,6 +164,7 @@ func (s *Server) forgejoIssueLabels(ctx context.Context, cfg webhooks.Config, p 
 			}
 		default:
 			ch.added = append(ch.added, gain.Added...)
+			ch.setUnchanged = len(set) > 0 && slices.Equal(set, prev.Labels)
 		}
 	}
 	if !p.HasIssueLabels {
@@ -173,12 +187,17 @@ func (s *Server) forgejoIssueLabels(ctx context.Context, cfg webhooks.Config, p 
 	}
 	accepted, rerr := s.webhookIssueLabels.Remember(ctx, next)
 	if rerr != nil {
-		return ch, fmt.Errorf("remember the labels of %s of %s: %w", meta.SubjectID, meta.ProjectPath, rerr)
+		if ch.changed {
+			return ch, fmt.Errorf("remember the labels of %s of %s: %w", meta.SubjectID, meta.ProjectPath, rerr)
+		}
+		s.warnf("webhooks: %s/%s %s: the label memory could not be written, this event is not remembered (%v)",
+			cfg.Provider, meta.ProjectPath, meta.SubjectID, rerr)
+		return ch, nil
 	}
 	if !accepted {
 		// The difference was taken against a newer state: it names nothing.
 		ch.stale = true
-		ch.added, ch.firstSight, ch.twinUnknown = nil, false, false
+		ch.added, ch.firstSight, ch.twinUnknown, ch.setUnchanged = nil, false, false, false
 	}
 	return ch, nil
 }
@@ -233,6 +252,8 @@ func (s *Server) answerUnclaimedLabelChange(ctx context.Context, w http.Response
 		reason = issueLabelsFirstSight
 	case change.stale:
 		reason = issueLabelsStale
+	case change.setUnchanged && triggerLabel:
+		reason = issueLabelsSetUnchanged
 	}
 	if reason != issueLabelsNoTrigger {
 		s.warnf("webhooks: %s/%s %s: %s", cfg.Provider, meta.ProjectPath, meta.SubjectID, reason)
@@ -328,6 +349,11 @@ const (
 	// event of the same second showed the resulting set of first, on an
 	// issue whose earlier labels were never seen.
 	issueLabelsTwinUnknown = "label change whose resulting labels an event of the same second showed first, on an issue whose previous labels are unknown: nothing launched — remove and re-apply the label to trigger"
+	// issueLabelsSetUnchanged is the reason of a label change that left the
+	// issue's labels as its last event showed them while they carry a
+	// trigger label: the change that follows an opening with the label, or a
+	// re-application whose removal was never delivered.
+	issueLabelsSetUnchanged = "label change left the issue's labels as its last event seen here — a label already present at the opening, or a removal that was never delivered: remove and re-apply the trigger label to launch"
 	// issueLabelsStale is the reason of a label change older than an event
 	// already remembered for its issue.
 	issueLabelsStale = "label change older than an event already seen for this issue: nothing launched"

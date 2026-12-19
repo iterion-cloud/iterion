@@ -41,7 +41,8 @@ The server keeps a **label memory**: per issue under one webhook, the label set 
 ### 3. Never blind
 
 - A label change on an issue no earlier issues event was remembered for **launches nothing** and says why: its previous labels are unknown, so which label it added cannot be known. The event is still remembered: the removal and the re-application that follow are a known pair, and the re-application launches.
-- A label memory that cannot be read or written refuses the label change with `503` and a `launch_error` row, before anything is metered (ADR-170 §3). An opening needs no memory.
+- A label memory that cannot be read or written refuses the label change with `503` and a `launch_error` row, before anything is metered (ADR-170 §3). Any other issues event is not refused for the memory: one it cannot feed is not remembered, and the log says so — an opening launches or is filtered as if the memory did not exist.
+- A label change that leaves the labels as the last event showed them, a trigger label among them, launches nothing and says what to do: the label was already there — at the opening, or through a removal whose delivery never arrived.
 - A label present when the issue opens is not a label gesture. Without `auto_implement_on_open` the opening and the label change the forge sends right after it launch nothing, as on GitHub; with it, the opening is the trigger (the `opened` lane) and the label applied later is a trigger of its own.
 
 ### 4. An event is known by its bytes when the forge's delivery id names the task
@@ -65,7 +66,8 @@ An adversarial round on this change (2026-12-19) found four defects in the memor
 
 ## Consequences
 
-- A label applied to a Forgejo or Gitea issue launches the bot, re-launches once the previous run ended, and never launches twice for one event — the trigger lane's witnesses run on three forges.
+- A label applied to a Forgejo or Gitea issue launches the bot, re-launches once the previous run ended, and never launches twice for one event. The lane's redelivery, re-application, absorption, supersede, no-run-claim, in-order race and unreadable-lane witnesses run on `forgejo` beside `github` and `gitlab`; the rest of its matrix is bound to a wire shape Forgejo does not have (delivery ids, resends whose bytes move).
+- A webhook created by hand or through the API, with no `event_allowlist`, admits `issues` — as a zero-config GitHub webhook does. Behind a Forgejo/Gitea hook that already subscribes `issue_label`, it starts launching on labels when this record ships: on any label while `label_allowlist` is empty. Narrow `label_allowlist`, or remove `issues` from `event_allowlist`, first.
 - One durable collection is added (`webhook_issue_labels`). It grows with the issues a webhook has seen, one small document each; it never expires on its own and the org purge sweeps it with the rest of a team's data.
 - An integration provisioned before this record keeps its hook's event list — and so hears of no label — until its next provision that changes the bot set. There was no working Forgejo label trigger to migrate.
 - `forgeIssueDelivery.event` names a no-id event by its body hash, as its contract always said; GitHub and GitLab deliveries carry an id, so their event ids do not move.
@@ -85,7 +87,10 @@ An adversarial round on this change (2026-12-19) found four defects in the memor
 - The first label change ever seen for an issue that predates the hook launches nothing, even when it applies the trigger label: remove and re-apply it. One gesture, once per issue.
 - Two label changes stamped in the same second are remembered in arrival order. A label removed and applied again within one second is read as its first application's replay, as on GitHub.
 - A forged stamp less than an hour ahead of the server is read as a time: it makes the issue's real changes look older than an event already seen for at most that hour.
-- On an integration whose issues lane routes by subscription, a replay answers `200 filtered` rather than the lane's duplicate: its claim sits under a bot-scoped chain the replay answer does not walk. It launches nothing all the same.
+- The memory assumes every delivery arrived. One that iterion never received — refused before the handler, or lost in an outage; neither forge redelivers by itself — leaves it on an older set: a removal lost that way makes the re-application read as no change (the row says to remove and re-apply), a lost opening makes the first label change a first sight.
+- The replay of a change that is no longer the issue's last one answers `200 filtered` on an integration whose issues lane routes by subscription: its claim sits under a bot-scoped chain that replay's answer does not walk. It launches nothing all the same; the replay of the last change takes the lane itself.
+- Two deliveries of one issue handled at once: the older, judged after the newer is remembered, adds nothing — its label is already gone.
+- A label renamed on the forge into a trigger label's name launches on the issue's next label change. On GitHub a rename emits no issue event.
 
 ## Not decided here
 
