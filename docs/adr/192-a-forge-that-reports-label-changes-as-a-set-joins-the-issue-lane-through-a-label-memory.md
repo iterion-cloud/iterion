@@ -30,9 +30,12 @@ The operator's constraint frames the decision: the trigger must work on a real f
 
 The server keeps a **label memory**: per issue under one webhook, the label set the forge last showed and the issue's `updated_at` at that event (`webhooks.IssueLabelStore`, a memory twin and a Mongo twin, one small document per issue, never expiring).
 
-- Every `issues` delivery that carries the issue's label set is remembered — the opening, an edit, a close, and each label change. An issue opened while the hook was installed is known before its first label change.
+- Every `issues` delivery that carries the issue's label set and passes the webhook's event and project allowlists is remembered — the opening, an edit, a close, and each label change. An issue opened while the hook was installed is known before its first label change. The memory also keeps what the last event made the issue gain, and the last label change judged: the labels it added and the hash of its body.
 - The added labels are the difference, in the issue's own order, between the set a label change shows and the remembered one. `label_cleared` adds nothing and empties the memory.
-- A record is replaced only by an event whose `updated_at` is not older than the remembered one, compared as instants. A late or replayed delivery carries the issue as it was: remembered over a newer event, it would make a later change look like it added a label that never left. It moves nothing, and adds nothing.
+- A record is replaced only by an event whose `updated_at` is not older than the remembered one, compared as instants. A late delivery carries the issue as it was: remembered over a newer event, it would make a later change look like it added a label that never left. It moves nothing, and adds nothing. A stamp further ahead of the server than an hour is not read as a time — a clock gone wrong, or a forged delivery, would otherwise make every later change of the issue look older than one already seen.
+- A delivery whose bytes are those of the last label change judged is its replay, and adds what that change added: Forgejo and Gitea redeliver nothing by themselves (a task is marked delivered before it is sent), so their manual replay is the retry a failed delivery waits for.
+- When another event of the same second shows a change's resulting set first — the forge's edit form saves labels, assignees and milestone in one request, and its deliveries need not keep their order — the change adds what that event made the issue gain.
+- The key of an issue's memory is bounded: a project path or a subject that makes it over 1024 bytes is not remembered, and the label change says so.
 - A payload that names its label the way GitHub does (`labeled`, `.label`) is taken at its word, whatever forge sent it.
 
 ### 3. Never blind
@@ -45,7 +48,16 @@ The server keeps a **label memory**: per issue under one webhook, the label set 
 
 `forgeDeliveryID` reads no id for Forgejo and Gitea. Their events are known by the SHA-256 of their body: a replay repeats it, and a second application of a label does not (`updated_at` moved). The lane's promises hold unchanged — a replay is one event whatever id it carries, and launches once.
 
-A label change that adds no trigger label is not a trigger, so it never reaches a lane by itself. When a lane holds the claim made for these very bytes — the event is a replay — it is answered with that lane's own answer to a redelivery (the duplicate on the direct lane, the carded answer on the board lane); otherwise it is answered `200 filtered` with the reason it added nothing, or that the memory could not answer.
+A label change that adds no trigger label is not a trigger, so it never reaches a lane by itself. It is answered `200 filtered` with the reason it added nothing, or that the memory could not answer — unless a lane holds the claim made for these very bytes: the replay of a change that is no longer the issue's last one is answered with that lane's own answer to a redelivery (the duplicate on the direct lane, the carded answer on the board lane).
+
+### 6. What the first adversarial round changed
+
+An adversarial round on this change (2026-12-19) found four defects in the memory as first written; the decision above states the result, not the first draft.
+
+- **A replay was inert after a failure.** The memory moved before the tail, so the replay of a delivery that failed afterwards showed the set it already held, added nothing, and launched nothing — on a forge whose manual replay is the only redelivery. The memory now keeps the last change judged (§2), and a replay takes the lane.
+- **One forged delivery disarmed an issue.** A label change stamped in the year 9999 made every later real change look older than one already seen, for good — and it was remembered even for a project the webhook refuses. A stamp too far ahead is not a time, and the allowlists come before the memory.
+- **Another event of the same second swallowed the change.** Delivered first, it was what the memory kept, and the change added nothing. The change now adds what that event made the issue gain; when that event was itself a first sight, nothing is guessed and the row says why.
+- **The memory row was unbounded.** A signed delivery naming a huge project bought durable storage; the key is bounded.
 
 ### 5. The hook subscribes both
 
@@ -72,6 +84,7 @@ A label change that adds no trigger label is not a trigger, so it never reaches 
 
 - The first label change ever seen for an issue that predates the hook launches nothing, even when it applies the trigger label: remove and re-apply it. One gesture, once per issue.
 - Two label changes stamped in the same second are remembered in arrival order. A label removed and applied again within one second is read as its first application's replay, as on GitHub.
+- A forged stamp less than an hour ahead of the server is read as a time: it makes the issue's real changes look older than an event already seen for at most that hour.
 - On an integration whose issues lane routes by subscription, a replay answers `200 filtered` rather than the lane's duplicate: its claim sits under a bot-scoped chain the replay answer does not walk. It launches nothing all the same.
 
 ## Not decided here
@@ -83,4 +96,4 @@ A label change that adds no trigger label is not a trigger, so it never reaches 
 
 ## Witnesses this record owes
 
-`pkg/server/webhooks_forgejo_issues_test.go`: `TestForgejoIssues_TheFirstLabelAddedLaunches`, `TestForgejoIssues_OpenedWithTheLabelIsNoLabelGesture`, `TestForgejoIssues_OpenedWithTheLabelUnderTheZeroTouchLane`, `TestForgejoIssues_RemovedThenAppliedAgainLaunchesAgainOnceTheRunEnded`, `TestForgejoIssues_AnUnrelatedLabelChangeLaunchesNothing`, `TestForgejoIssues_TwoTriggerLabelsAddedAtOnce`, `TestForgejoIssues_AFirstSightLabelChangeIsNeverGuessed`, `TestForgejoIssues_ALateLabelChangeAddsNothing`, `TestForgejoIssues_AnUnreadableLabelMemoryRefusesRetryably`, `TestForgejoIssues_BoardLaneCardsOncePerApplication`, `TestForgejoIssues_TheSameLabelChangeDeliveredTwiceAtOnceLaunchesOnce`, `TestTriggerLane_ForgejoAReplayIsOneEventWhateverItsDeliveryID`, `TestSpineIssueLabel_ForgejoRoutesBySubscription`. The lane's own matrix (`pkg/server/webhooks_trigger_lane_test.go`) runs its promises on `forgejo` beside `github` and `gitlab`; `pkg/server/forge_issue_labels_test.go` and `pkg/webhooks/issue_labels_test.go` witness the memory and its two store twins; `TestIssueLabeled_LegacyRouting_ByteIdentical` is the non-regression of the two older forges.
+`pkg/server/webhooks_forgejo_issues_test.go`: `TestForgejoIssues_TheFirstLabelAddedLaunches`, `TestForgejoIssues_OpenedWithTheLabelIsNoLabelGesture`, `TestForgejoIssues_OpenedWithTheLabelUnderTheZeroTouchLane`, `TestForgejoIssues_RemovedThenAppliedAgainLaunchesAgainOnceTheRunEnded`, `TestForgejoIssues_AnUnrelatedLabelChangeLaunchesNothing`, `TestForgejoIssues_TwoTriggerLabelsAddedAtOnce`, `TestForgejoIssues_AFirstSightLabelChangeIsNeverGuessed`, `TestForgejoIssues_ALateLabelChangeAddsNothing`, `TestForgejoIssues_AnUnreadableLabelMemoryRefusesRetryably`, `TestForgejoIssues_BoardLaneCardsOncePerApplication`, `TestForgejoIssues_TheSameLabelChangeDeliveredTwiceAtOnceLaunchesOnce`, `TestTriggerLane_ForgejoAReplayIsOneEventWhateverItsDeliveryID`, `TestSpineIssueLabel_ForgejoRoutesBySubscription`; of the first adversarial round: `TestTriggerLane_AReplayAfterAFailedDeliveryLaunchesOnce`, `TestForgejoIssues_AForgedFutureStampDoesNotDisarmTheTrigger`, `TestForgejoIssues_ARefusedProjectWritesNoLabelMemory`, `TestForgejoIssues_ANonLabelEventOfTheSameSecondDoesNotSwallowTheTrigger`, `TestForgejoIssues_ASameSecondTwinOnAnUnknownIssueIsNeverGuessed`, `TestForgejoIssues_AKeyTooLongIsNotRemembered`, `TestForgejoIssueLabels_AReplayAddsWhatTheChangeAdded`, `TestForgejoIssueLabels_OnlyASameSecondTwinLendsItsGain`. The lane's own matrix (`pkg/server/webhooks_trigger_lane_test.go`) runs its promises on `forgejo` beside `github` and `gitlab`; `pkg/server/forge_issue_labels_test.go` and `pkg/webhooks/issue_labels_test.go` witness the memory and its two store twins; `TestIssueLabeled_LegacyRouting_ByteIdentical` is the non-regression of the two older forges.

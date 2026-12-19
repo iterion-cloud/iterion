@@ -490,16 +490,31 @@ func (s *Server) handlePRForgeIssues(ctx context.Context, w http.ResponseWriter,
 		return
 	}
 
+	// Common gates (event + project) mirror the PR path, and come before the
+	// label memory: a delivery the webhook does not answer for is not
+	// remembered either.
+	if !webhooks.MatchEvent(cfg.EventAllowlist, "issues", "issues") ||
+		!webhooks.MatchProject(cfg.ProjectAllowlist, p.ProjectPath) {
+		s.recordTerminalWebhookDelivery(ctx, cfg, meta, webhooks.StatusFiltered, payloadHash, srcIP, "")
+		writeJSONStatus(w, http.StatusOK, map[string]string{"status": webhooks.StatusFiltered})
+		return
+	}
+
 	// What the delivery added.
 	var added []string
 	var change issueLabelChange
 	if provider == webhooks.ProviderForgejo {
 		var cerr error
-		if change, cerr = s.forgejoIssueLabels(ctx, cfg, p, meta); cerr != nil {
+		if change, cerr = s.forgejoIssueLabels(ctx, cfg, p, meta, payloadHash); cerr != nil {
 			reason := issueLabelsUnavailable + cerr.Error()
 			s.recordTerminalWebhookDelivery(ctx, cfg, meta, webhooks.StatusLaunchError, payloadHash, srcIP, reason)
 			s.warnf("webhooks: %s/%s %s: %s", cfg.Provider, meta.ProjectPath, meta.SubjectID, reason)
 			httpError(w, http.StatusServiceUnavailable, "the issue's previous labels could not be read; redeliver to retry")
+			return
+		}
+		if change.refused != "" {
+			s.warnf("webhooks: %s/%s: %s", cfg.Provider, meta.ProjectPath, change.refused)
+			s.issueLabelMemoryRefusal(ctx, w, cfg, meta, payloadHash, srcIP, change.refused)
 			return
 		}
 		added = change.added
@@ -507,21 +522,20 @@ func (s *Server) handlePRForgeIssues(ctx context.Context, w http.ResponseWriter,
 		added = []string{p.LabelName}
 	}
 
-	// Common gates (event + project) mirror the PR path. A label change that
-	// names no trigger label is no trigger of itself: it passes this gate only
-	// to be answered with what is known of it.
+	// A label change that names no trigger label is no trigger of itself: it
+	// is answered with what is known of it.
 	labeled := webhooks.FirstMatchingLabel(cfg.LabelAllowlist, added) != ""
 	openedZeroTouch := p.IsOpened() && cfg.AutoImplementOnOpen
-	if (!labeled && !openedZeroTouch && !change.changed) ||
-		!webhooks.MatchEvent(cfg.EventAllowlist, "issues", "issues") ||
-		!webhooks.MatchProject(cfg.ProjectAllowlist, p.ProjectPath) {
-		s.recordTerminalWebhookDelivery(ctx, cfg, meta, webhooks.StatusFiltered, payloadHash, srcIP, "")
-		writeJSONStatus(w, http.StatusOK, map[string]string{"status": webhooks.StatusFiltered})
-		return
-	}
-	if change.changed && !labeled {
-		s.answerUnclaimedLabelChange(ctx, w, cfg, p, meta, change, payloadHash, srcIP)
-		return
+	if !labeled {
+		if change.changed {
+			s.answerUnclaimedLabelChange(ctx, w, cfg, p, meta, change, payloadHash, srcIP)
+			return
+		}
+		if !openedZeroTouch {
+			s.recordTerminalWebhookDelivery(ctx, cfg, meta, webhooks.StatusFiltered, payloadHash, srcIP, "")
+			writeJSONStatus(w, http.StatusOK, map[string]string{"status": webhooks.StatusFiltered})
+			return
+		}
 	}
 
 	// Hold-label gate (bot-agnostic, opt-in): a configured hold label on the

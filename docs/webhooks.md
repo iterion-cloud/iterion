@@ -1585,33 +1585,54 @@ showed, which the server remembers
 [pkg/webhooks/issue_labels.go](../pkg/webhooks/issue_labels.go)):
 
 - **What is remembered.** Per issue under one webhook: the label set as the
-  forge showed it, and the issue's `updated_at` at that event. One small
-  document in `webhook_issue_labels`, keyed on tenant, webhook, project and
-  issue. It never expires, and no index serves it beyond `_id`.
+  forge showed it, the issue's `updated_at` at that event, what the last
+  event made the issue gain, and the last label change judged — the labels it
+  added and the hash of its body. One small document in
+  `webhook_issue_labels`, keyed on tenant, webhook, project and issue. A key
+  over 1024 bytes is not a path: it is not remembered, and the label change
+  says so. It never expires, and no index serves it beyond `_id`.
 - **What feeds it.** Every `issues` delivery of the webhook that carries the
-  issue's label set — the opening, an edit, a close, and each label change.
-  An issue opened after the hook was installed is therefore known before its
-  first label change.
+  issue's label set and passes the event and project allowlists — the
+  opening, an edit, a close, and each label change. A delivery the webhook
+  does not answer for is not remembered. An issue opened after the hook was
+  installed is therefore known before its first label change.
 - **Order is the forge's.** A record is replaced only by an event whose
   `updated_at` is not older than the one remembered, compared as instants (a
-  Forgejo instance stamps its own zone). A late or replayed delivery carries
-  the issue as it was: it moves nothing, and — though its difference against
-  the remembered set would name a trigger label — it launches nothing
-  (`label change older than an event already seen for this issue`).
+  Forgejo instance stamps its own zone). A late delivery carries the issue as
+  it was: it moves nothing, and — though its difference against the
+  remembered set would name a trigger label — it launches nothing
+  (`label change older than an event already seen for this issue`). A stamp
+  further ahead of the server than an hour is not read as a time: taken for
+  the truth, a clock gone wrong or a forged delivery would make every later
+  change of the issue look older than one already seen. It orders against
+  nothing.
+- **A replay takes the lane.** A delivery whose bytes are those of the last
+  label change judged adds what that change added, and the lane decides: the
+  replay of a delivery that failed after the memory moved — a draining
+  replica, a lane that could not be read once, a launch that failed —
+  launches, and the replay of one that launched is its duplicate. Forgejo and
+  Gitea redeliver nothing by themselves (a task is marked delivered before it
+  is sent), so their manual replay is the retry the `503` asks for.
+- **One request, several events.** The forge's edit form saves labels,
+  assignees and milestone in one request, and its deliveries need not keep
+  their order. When another event of the same second shows the change's
+  resulting set first, the change adds what that event made the issue gain.
 - **Never blind.** A label change on an issue no earlier issues event was
   remembered for cannot say which label it added. It launches nothing and
   its row says why (`…previous labels are unknown… remove and re-apply the
   label to trigger`). The event is still remembered, so that removal and
-  re-application are a known pair and launch.
+  re-application are a known pair and launch. The same holds when the event
+  that showed the set first was itself a first sight
+  (`…an event of the same second showed first…`).
 - **Unreadable is retryable.** A memory that cannot be read or written
   refuses the label change with `503` and a `launch_error` row, before
   anything is metered — never a guess. An opening needs no memory and is
   unaffected.
-- **A replay keeps the lane's answer.** A label change that adds no trigger
-  label is answered `200 filtered` (`label change added no trigger label`) —
-  unless a lane holds the claim made for these very bytes, which makes it a
-  replay: it then answers that lane's own duplicate (on the direct lane) or
-  carded answer (on the board lane).
+- **No trigger label.** A label change that adds no trigger label is answered
+  `200 filtered` (`label change added no trigger label`) — unless a lane
+  holds the claim made for these very bytes, the replay of a change that is
+  no longer the issue's last one: it then answers that lane's own duplicate
+  (on the direct lane) or carded answer (on the board lane).
 
 **Assumed limits.**
 
@@ -1619,11 +1640,14 @@ showed, which the server remembers
   ever sees for an issue that predates the hook launches nothing, even when
   it applies the trigger label to a backlog issue: remove and re-apply the
   label. One gesture, once per issue.
-- **Two changes in one second.** `updated_at` has second precision: a label
-  removed and applied again within one second carries the same stamp and
-  the same bytes as its first application, and is read as its replay — as on
-  GitHub. Two label changes stamped in the same second and delivered out of
-  order are remembered in arrival order.
+- **Two label changes in one second.** `updated_at` has second precision: a
+  label removed and applied again within one second carries the same stamp
+  and the same bytes as its first application, and is read as its replay —
+  as on GitHub. Two label changes stamped in the same second and delivered
+  out of order are remembered in arrival order.
+- **A forged stamp within the hour.** A stamp less than an hour ahead of the
+  server is read as a time: a forged one makes the issue's real changes look
+  older than an event already seen for at most that hour.
 - **A payload that names no set** (`labels` absent) is not remembered.
 - **The replay answer reads the legacy lane.** On an integration whose
   issues lane routes by subscription, the claim sits under a bot-scoped

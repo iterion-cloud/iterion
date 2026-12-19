@@ -56,6 +56,8 @@ func labelRecord(labels []string, stamped time.Time) IssueLabels {
 		Labels:         NormalizeIssueLabels(labels),
 		IssueUpdatedAt: stamped,
 		SeenAt:         time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC),
+		Seen:           IssueLabelGain{Added: []string{"implement"}, Known: true},
+		Change:         IssueLabelGain{IsChange: true, Added: []string{"implement"}, Known: true, Hash: "cafef00d"},
 	}
 }
 
@@ -81,6 +83,29 @@ func TestIssueLabelStore_RemembersASetAndDistinguishesTheUnseen(t *testing.T) {
 		}
 		if got.TenantID != "t1" || got.WebhookID != "w1" || got.ProjectPath != "acme/widgets" || got.SubjectID != "issue:42" {
 			t.Fatalf("identity = %+v", got)
+		}
+		// What each side gained round-trips with the set.
+		if !slices.Equal(got.Seen.Added, []string{"implement"}) || !got.Seen.Known || got.Seen.IsChange {
+			t.Fatalf("the last event's gain = %+v, want [implement], known, not a change", got.Seen)
+		}
+		if got.Change.Hash != "cafef00d" || !got.Change.IsChange || !got.Change.Known || !slices.Equal(got.Change.Added, []string{"implement"}) {
+			t.Fatalf("the remembered change = %+v, want a known change of [implement] with its body hash", got.Change)
+		}
+		// An update carries what the event gained: a first write inserts the
+		// whole record, only a later one exercises the targeted update.
+		gains := labelRecord([]string{"implement", "bug"}, stamped)
+		gains.Seen = IssueLabelGain{Added: []string{"bug"}, Known: true}
+		gains.Change = IssueLabelGain{IsChange: true, Added: []string{"implement", "bug"}, Known: true, Hash: "deadbeef"}
+		if ok, err := st.Remember(ctx, gains); err != nil || !ok {
+			t.Fatalf("Remember a later event: accepted=%v err=%v, want true and nil", ok, err)
+		}
+		got, err = st.Get(ctx, IssueLabelsKey("t1", "w1", "acme/widgets", "issue:42"))
+		if err != nil {
+			t.Fatalf("Get after an update: %v", err)
+		}
+		if !slices.Equal(got.Labels, []string{"bug", "implement"}) || !slices.Equal(got.Seen.Added, []string{"bug"}) ||
+			got.Change.Hash != "deadbeef" || !slices.Equal(got.Change.Added, []string{"implement", "bug"}) || !got.Change.Known {
+			t.Fatalf("after an update: labels=%v seen=%+v change=%+v, want the later event's set and gains", got.Labels, got.Seen, got.Change)
 		}
 		// The same issue under another webhook is another memory.
 		if ok, err := st.Remember(ctx, labelRecord([]string{"implement"}, stamped)); err != nil || !ok {

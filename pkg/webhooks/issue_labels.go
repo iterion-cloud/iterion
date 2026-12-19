@@ -25,15 +25,40 @@ type IssueLabels struct {
 	WebhookID   string `bson:"webhook_id" json:"webhook_id"`
 	ProjectPath string `bson:"project_path" json:"project_path"`
 	SubjectID   string `bson:"subject_id" json:"subject_id"`
-	// Labels is the set as the forge showed it, normalized: trimmed, sorted,
-	// without duplicates. Empty means the issue carried no label.
+	// Labels is the set as the forge showed it at the last remembered event,
+	// normalized: trimmed, sorted, without duplicates. Empty means the issue
+	// carried no label.
 	Labels []string `bson:"labels" json:"labels"`
 	// IssueUpdatedAt is the forge's own `issue.updated_at` at the event that
 	// showed the set — the only ordering signal an issues delivery carries.
-	// Zero when the payload stamped none: it then orders against nothing.
+	// Zero when the payload stamped none, or one too far ahead of the server
+	// to be believed: it then orders against nothing.
 	IssueUpdatedAt time.Time `bson:"issue_updated_at" json:"issue_updated_at"`
 	// SeenAt is when iterion remembered the set.
 	SeenAt time.Time `bson:"seen_at" json:"seen_at"`
+	// Seen is what the last remembered event made the issue gain.
+	Seen IssueLabelGain `bson:"seen" json:"seen"`
+	// Change is the last label CHANGE judged, kept across the other issues
+	// events remembered after it: a delivery of its own bytes is its replay,
+	// and answers what it answered.
+	Change IssueLabelGain `bson:"change" json:"change"`
+}
+
+// IssueLabelGain is what one issues event made an issue gain.
+type IssueLabelGain struct {
+	// IsChange says the event was a label change (`label_updated`,
+	// `label_cleared`), not an opening, an edit, a close.
+	IsChange bool `bson:"is_change" json:"is_change"`
+	// Added is the labels the event made the issue gain, in the issue's
+	// label order. Meaningless unless Known.
+	Added []string `bson:"added" json:"added"`
+	// Known says whether Added could be told: false when the set the issue
+	// had before the event was never seen (the event was a first sight).
+	Known bool `bson:"known" json:"known"`
+	// Hash is the SHA-256 of the event's body, for a label change: a
+	// delivery of the same bytes is the same event, whatever delivery id it
+	// carries. Empty for any other event.
+	Hash string `bson:"hash,omitempty" json:"hash,omitempty"`
 }
 
 // IssueLabelsKey names the memory of one issue under one webhook. Each part

@@ -328,8 +328,10 @@ func TestForgejoIssues_TwoTriggerLabelsAddedAtOnce(t *testing.T) {
 // change ever seen" (a launch); skip the firstSight flag → red on the reason.
 func TestForgejoIssues_AFirstSightLabelChangeIsNeverGuessed(t *testing.T) {
 	h := newFjIssues(t)
-	w := h.change("implement")
+	body, w := h.changeBody("implement")
 	wantFilteredReason(t, w, "the first label change ever seen", issueLabelsFirstSight)
+	// Its replay is one too: nothing was ever told about what it added.
+	wantFilteredReason(t, h.deliver(body, "d-2"), "the first-sight change replayed", issueLabelsFirstSight)
 	if n, got := h.runs.count(), monthlyRuns(t, h.counter); n != 0 || got != 0 {
 		t.Fatalf("launches = %d, monthly runs = %d, want 0 and 0", n, got)
 	}
@@ -648,4 +650,202 @@ func TestSpineIssueLabel_ForgejoRoutesBySubscription(t *testing.T) {
 			t.Fatalf("launches: nestor %d (absorbed by its legacy claim), saboteur %d (its own), want 1 and 1", n, m)
 		}
 	})
+}
+
+// fjTriggerGestures makes n real trigger gestures on the issue — the label
+// removed, then applied, each once the previous run ended — and returns what
+// each application answered.
+func fjTriggerGestures(h *fjIssues, n int) []string {
+	var answers []string
+	for i := 0; i < n; i++ {
+		h.runs.end(fmt.Sprintf("run-%d", i))
+		h.change()
+		w := h.change("implement")
+		answers = append(answers, fmt.Sprintf("[%d %s]", w.Code, strings.TrimSpace(w.Body.String())))
+	}
+	return answers
+}
+
+// A label change whose first delivery failed AFTER the label memory moved is
+// relaunched by the forge's replay. Forgejo and Gitea have no automatic
+// redelivery (the task is marked delivered before it is sent), so what a
+// replay answers is the retry story of their lane. Three failures after the
+// memory moved: a draining replica, a lane that could not be read once, a
+// launch that failed. On every forge the replay launches once, no more.
+//
+// Mutations: drop the replay branch of forgejoIssueLabels (the body hash
+// against the remembered change) → red on forgejo in the three cases; never
+// write the remembered change → red likewise.
+func TestTriggerLane_AReplayAfterAFailedDeliveryLaunchesOnce(t *testing.T) {
+	for _, f := range laneForges() {
+		t.Run(f.name, func(t *testing.T) {
+			t.Run("a draining replica", func(t *testing.T) {
+				s, runs, _ := newDirectLaneServer(t)
+				deliver := f.bind(t, s, "")
+				body := f.labeled("2026-11-18T10:00:00Z", "implement")
+				drained := make(chan struct{})
+				close(drained)
+				s.shutdown = drained
+				if w := deliver(body, "d-1"); w.Code != http.StatusServiceUnavailable {
+					t.Fatalf("a draining replica: code=%d body=%s, want 503", w.Code, w.Body.String())
+				}
+				s.shutdown = make(chan struct{}) // a fresh replica takes the replay
+				w := deliver(body, "d-2")
+				if n := runs.count(); n != 1 {
+					t.Fatalf("the replay of the trigger a draining replica refused: launches=%d (code=%d body=%s), want 1 — the label change is lost for good", n, w.Code, w.Body.String())
+				}
+			})
+			t.Run("a lane unreadable once", func(t *testing.T) {
+				s, runs, _ := newDirectLaneServer(t)
+				deliver := f.bind(t, s, "")
+				body := f.labeled("2026-11-18T11:00:00Z", "implement")
+				s.webhookDeliveries = &failingFirstRead{DeliveryStore: s.webhookDeliveries}
+				if w := deliver(body, "d-1"); w.Code != http.StatusServiceUnavailable {
+					t.Fatalf("an unreadable lane: code=%d body=%s, want 503", w.Code, w.Body.String())
+				}
+				w := deliver(body, "d-2")
+				if n := runs.count(); n != 1 {
+					t.Fatalf("the replay of the trigger the unreadable lane refused (redeliver to retry): launches=%d (code=%d body=%s), want 1", n, w.Code, w.Body.String())
+				}
+			})
+			t.Run("a launch that failed", func(t *testing.T) {
+				s, runs, _ := newDirectLaneServer(t)
+				deliver := f.bind(t, s, "")
+				body := f.labeled("2026-11-18T12:00:00Z", "implement")
+				base := s.webhookLaunchBot
+				fail := true
+				s.webhookLaunchBot = func(ctx context.Context, bot string, vars map[string]string, repoURL, repoRef, pp string, a, b map[string]string) (string, error) {
+					if fail {
+						fail = false
+						return "", errors.New("runner unavailable (transient)")
+					}
+					return base(ctx, bot, vars, repoURL, repoRef, pp, a, b)
+				}
+				// The tail acknowledges before it launches: the receipt does not
+				// predict the result, the row does.
+				if w := deliver(body, "d-1"); w.Code != http.StatusAccepted || runs.count() != 0 {
+					t.Fatalf("the first delivery: code=%d body=%s launches=%d, want 202 and a launch that failed", w.Code, w.Body.String(), runs.count())
+				}
+				w := deliver(body, "d-2")
+				if n := runs.count(); n != 1 {
+					t.Fatalf("the replay of the trigger whose launch failed: launches=%d (code=%d body=%s), want 1", n, w.Code, w.Body.String())
+				}
+			})
+		})
+	}
+}
+
+// A holder of the webhook secret cannot disarm an issue's trigger with one
+// forged delivery. A stamp too far ahead of the server is not read as a
+// time: it orders against nothing, so the real gestures that follow are not
+// "older than an event already seen".
+//
+// Mutations: drop the bound on the future in forgeIssueStamp → red on "three
+// real gestures".
+func TestForgejoIssues_AForgedFutureStampDoesNotDisarmTheTrigger(t *testing.T) {
+	h := newFjIssues(t)
+	h.opened()
+	if w := h.deliver(fjIssueBody(prforge.IssueActionLabelUpdated, []string{}, "9999-12-31T23:59:59Z"), "d-poison"); w.Code != http.StatusOK {
+		t.Fatalf("the forged delivery: code=%d body=%s, want 200", w.Code, w.Body.String())
+	}
+	fjTriggerGestures(h, 3)
+	if n := h.runs.count(); n != 3 {
+		t.Fatalf("launches = %d after three real trigger gestures, want 3 — one forged delivery disarmed the issue's trigger", n)
+	}
+}
+
+// A delivery the webhook does not answer for is not remembered either: the
+// project and event gates come before the label memory, so a project outside
+// the allowlist writes none — and the memory is not already poisoned when
+// the operator admits it.
+//
+// Mutations: move the gates back after the label memory → red on "two real
+// gestures on an admitted project".
+func TestForgejoIssues_ARefusedProjectWritesNoLabelMemory(t *testing.T) {
+	h := newFjIssues(t)
+	h.cfg.ProjectAllowlist = []string{"acme/other"}
+	w := h.deliver(fjIssueBody(prforge.IssueActionLabelUpdated, []string{}, "9999-12-31T23:59:59Z"), "d-poison")
+	if w.Code != http.StatusOK || laneResp(t, w)["status"] != webhooks.StatusFiltered {
+		t.Fatalf("the forged delivery outside the project allowlist: code=%d body=%s, want 200 filtered", w.Code, w.Body.String())
+	}
+	if _, err := h.s.webhookIssueLabels.Get(context.Background(), webhooks.IssueLabelsKey("t1", "fjw", "acme/widgets", "issue:42")); !errors.Is(err, webhooks.ErrNotFound) {
+		t.Fatalf("the label memory after a delivery the project allowlist refused: %v, want ErrNotFound", err)
+	}
+	h.cfg.ProjectAllowlist = nil // the operator admits acme/widgets
+	fjTriggerGestures(h, 2)
+	if n := h.runs.count(); n != 2 {
+		t.Fatalf("launches = %d after two real trigger gestures on an admitted project, want 2", n)
+	}
+}
+
+// The forge's edit form saves labels, assignees and milestone in one request:
+// another event of the same second can show the change's resulting set first.
+// The label change then adds what that event made the issue gain — the
+// trigger is not swallowed.
+//
+// Mutations: drop the same-second twin rule → red on "the label change after
+// an assignment".
+func TestForgejoIssues_ANonLabelEventOfTheSameSecondDoesNotSwallowTheTrigger(t *testing.T) {
+	h := newFjIssues(t)
+	h.opened()
+	at := h.at(time.Minute)
+	h.deliver(fjIssueBody("assigned", []string{"implement"}, at), "d-1")
+	w := h.deliver(fjIssueBody(prforge.IssueActionLabelUpdated, []string{"implement"}, at), "d-2")
+	if n := h.runs.count(); n != 1 {
+		t.Fatalf("the label change, delivered after an assignment of the same second: code=%d body=%s launches=%d, want 1", w.Code, w.Body.String(), n)
+	}
+	// The other order needs no rule: the change is diffed, the assignment
+	// adds nothing.
+	h.runs.end("run-1")
+	h.change()
+	at2 := h.at(time.Minute)
+	wantLaunched(t, h.deliver(fjIssueBody(prforge.IssueActionLabelUpdated, []string{"implement"}, at2), "d-3"), "the label change delivered first")
+	if w := h.deliver(fjIssueBody("assigned", []string{"implement"}, at2), "d-4"); w.Code != http.StatusOK || laneResp(t, w)["status"] != webhooks.StatusFiltered {
+		t.Fatalf("the assignment delivered after: code=%d body=%s, want 200 filtered", w.Code, w.Body.String())
+	}
+	if n := h.runs.count(); n != 2 {
+		t.Fatalf("launches = %d, want 2", n)
+	}
+}
+
+// Never blind, the twin case too: when the same-second event that showed the
+// set first was a first sight, which labels the change added cannot be told,
+// and the row says so.
+//
+// Mutation: read a twin of an unknown issue as a known one → red on the
+// reason.
+func TestForgejoIssues_ASameSecondTwinOnAnUnknownIssueIsNeverGuessed(t *testing.T) {
+	h := newFjIssues(t)
+	at := h.at(time.Minute)
+	h.deliver(fjIssueBody("assigned", []string{"implement"}, at), "d-1")
+	wantFilteredReason(t, h.deliver(fjIssueBody(prforge.IssueActionLabelUpdated, []string{"implement"}, at), "d-2"),
+		"the label change after a first-sight assignment", issueLabelsTwinUnknown)
+	if n := h.runs.count(); n != 0 {
+		t.Fatalf("launches = %d, want 0", n)
+	}
+	// A twin that touches no trigger label is ordinary traffic.
+	quiet := newFjIssues(t)
+	atq := quiet.at(time.Minute)
+	quiet.deliver(fjIssueBody("assigned", []string{"docs"}, atq), "d-1")
+	wantFilteredReason(t, quiet.deliver(fjIssueBody(prforge.IssueActionLabelUpdated, []string{"docs"}, atq), "d-2"),
+		"a first-sight twin adding no trigger label", issueLabelsNoTrigger)
+}
+
+// The key of an issue's memory is bounded: a signed delivery that names a
+// huge project writes none, so a holder of the secret cannot buy durable
+// storage one delivery at a time. The label change answers why.
+//
+// Mutation: drop the bound → red on "no memory row".
+func TestForgejoIssues_AKeyTooLongIsNotRemembered(t *testing.T) {
+	h := newFjIssues(t)
+	h.opened()
+	huge := strings.Repeat("p", 1<<20)
+	body := strings.Replace(fjIssueBody(prforge.IssueActionLabelUpdated, []string{"implement"}, h.at(time.Minute)), `"full_name": "acme/widgets"`, `"full_name": "`+huge+`"`, 1)
+	wantFilteredReason(t, h.deliver(body), "a label change on a huge project", issueLabelsKeyTooLong)
+	if _, err := h.s.webhookIssueLabels.Get(context.Background(), webhooks.IssueLabelsKey("t1", "fjw", huge, "issue:42")); !errors.Is(err, webhooks.ErrNotFound) {
+		t.Fatalf("the memory of the huge project: %v, want ErrNotFound", err)
+	}
+	if n := h.runs.count(); n != 0 {
+		t.Fatalf("launches = %d, want 0", n)
+	}
 }

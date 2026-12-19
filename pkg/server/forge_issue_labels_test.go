@@ -7,16 +7,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iterion-cloud/iterion/pkg/knowledge"
+
 	"github.com/iterion-cloud/iterion/pkg/webhooks"
 	"github.com/iterion-cloud/iterion/pkg/webhooks/prforge"
 )
 
 // forgeIssueStamp orders instants, whatever zone the forge stamped them in —
 // never as bytes, which would rank 11:15+01:00 after 10:15Z though both are
-// the same instant.
+// the same instant — and reads no time in a stamp too far ahead of the
+// server.
 //
 // Mutations: answer one fixed instant for every stamp → red on "absent";
-// refuse a zone offset → red on "a stamp west of UTC".
+// refuse a zone offset → red on "a stamp west of UTC"; drop the bound on the
+// future → red on "a stamp years ahead".
 func TestForgeIssueStamp(t *testing.T) {
 	utc := time.Date(2026, 12, 18, 10, 15, 22, 0, time.UTC)
 	for name, tc := range map[string]struct {
@@ -28,11 +32,15 @@ func TestForgeIssueStamp(t *testing.T) {
 		"a stamp west of UTC":      {"2026-12-18T05:15:22-05:00", utc},
 		"with nanoseconds":         {"2026-12-18T10:15:22.123456789Z", utc.Add(123456789)},
 		"padded":                   {"  2026-12-18T10:15:22Z ", utc},
+		"ahead by a minute":        {"2026-12-18T10:16:22Z", utc.Add(time.Minute)},
+		"ahead by the whole skew":  {"2026-12-18T11:15:22Z", utc.Add(issueLabelFutureSkew)},
+		"ahead past the skew":      {"2026-12-18T11:15:23Z", time.Time{}},
+		"a stamp years ahead":      {"9999-12-31T23:59:59Z", time.Time{}},
 		"absent":                   {"", time.Time{}},
 		"not a stamp":              {"today", time.Time{}},
 		"a date alone":             {"2026-12-18", time.Time{}},
 	} {
-		if got := forgeIssueStamp(tc.raw); !got.Equal(tc.want) {
+		if got := forgeIssueStamp(tc.raw, utc); !got.Equal(tc.want) {
 			t.Errorf("%s: forgeIssueStamp(%q) = %v, want %v", name, tc.raw, got, tc.want)
 		}
 	}
@@ -47,17 +55,27 @@ func TestForgejoIssueLabels_ReadsAgainstTheMemory(t *testing.T) {
 	s := newWebhookTestServer(t)
 	cfg := webhooks.Config{ID: "fjw", TenantID: "t1", Provider: webhooks.ProviderForgejo}
 	ctx := context.Background()
-	read := func(action string, labels []string, stamp string) issueLabelChange {
+	// readHash is read under a given body hash ("" = the body's own): a
+	// replay carries the first delivery's.
+	readHash := func(action string, labels []string, stamp, hash string) issueLabelChange {
 		t.Helper()
-		p, err := prforge.ParseIssues([]byte(fjIssueBody(action, labels, stamp)))
+		body := fjIssueBody(action, labels, stamp)
+		p, err := prforge.ParseIssues([]byte(body))
 		if err != nil {
 			t.Fatal(err)
 		}
-		ch, rerr := s.forgejoIssueLabels(ctx, cfg, p, prforgeIssueMeta(p))
+		if hash == "" {
+			hash = knowledge.ChecksumHex([]byte(body))
+		}
+		ch, rerr := s.forgejoIssueLabels(ctx, cfg, p, prforgeIssueMeta(p), hash)
 		if rerr != nil {
 			t.Fatalf("forgejoIssueLabels(%s %v): %v", action, labels, rerr)
 		}
 		return ch
+	}
+	read := func(action string, labels []string, stamp string) issueLabelChange {
+		t.Helper()
+		return readHash(action, labels, stamp, "")
 	}
 	t0 := "2026-12-18T10:15:22+01:00"
 	t1 := "2026-12-18T10:15:23+01:00"
@@ -82,7 +100,7 @@ func TestForgejoIssueLabels_ReadsAgainstTheMemory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ch, rerr := s.forgejoIssueLabels(ctx, cfg, named, prforgeIssueMeta(named)); rerr != nil || !slices.Equal(ch.added, []string{"bug"}) || ch.changed {
+	if ch, rerr := s.forgejoIssueLabels(ctx, cfg, named, prforgeIssueMeta(named), knowledge.ChecksumHex([]byte(fjIssueBody("labeled", []string{"implement", "docs"}, t1)+named.LabelName))); rerr != nil || !slices.Equal(ch.added, []string{"bug"}) || ch.changed {
 		t.Fatalf("a GitHub-shaped labeled: %+v (%v), want [bug] added and no set change", ch, rerr)
 	}
 	// A cleared set is a change that adds nothing, and moves the memory.
@@ -99,10 +117,126 @@ func TestForgejoIssueLabels_ReadsAgainstTheMemory(t *testing.T) {
 	}
 	// A payload that names no set is remembered not at all.
 	bare := prforge.ParsedIssue{Action: prforge.IssueActionLabelUpdated, ProjectPath: "acme/widgets", IssueNumber: 42, UpdatedAt: t1}
-	if ch, rerr := s.forgejoIssueLabels(ctx, cfg, bare, prforgeIssueMeta(bare)); rerr != nil || ch.added != nil {
+	if ch, rerr := s.forgejoIssueLabels(ctx, cfg, bare, prforgeIssueMeta(bare), "bare-hash"); rerr != nil || ch.added != nil {
 		t.Fatalf("a label change naming no set: %+v (%v), want nothing added", ch, rerr)
 	}
 	if ch := read(prforge.IssueActionLabelUpdated, []string{"implement", "docs"}, t1); !slices.Equal(ch.added, []string{"docs"}) {
 		t.Fatalf("after a change naming no set: added = %v, want [docs] — the memory was left alone", ch.added)
+	}
+}
+
+// fjLabelReader reads one delivery of issue 42 against a fresh server's
+// memory, under its body's hash unless a replay's is given.
+func fjLabelReader(t *testing.T) (read func(action string, labels []string, at time.Time, replayOf ...string) issueLabelChange, raw func(body string) issueLabelChange, rec func() webhooks.IssueLabels) {
+	t.Helper()
+	s := newWebhookTestServer(t)
+	cfg := webhooks.Config{ID: "fjw", TenantID: "t1", Provider: webhooks.ProviderForgejo}
+	key := webhooks.IssueLabelsKey("t1", "fjw", "acme/widgets", "issue:42")
+	read = func(action string, labels []string, at time.Time, replayOf ...string) issueLabelChange {
+		t.Helper()
+		body := fjIssueBody(action, labels, at.Format(time.RFC3339))
+		p, err := prforge.ParseIssues([]byte(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		hash := knowledge.ChecksumHex([]byte(body))
+		if len(replayOf) > 0 {
+			hash = knowledge.ChecksumHex([]byte(replayOf[0]))
+		}
+		ch, rerr := s.forgejoIssueLabels(context.Background(), cfg, p, prforgeIssueMeta(p), hash)
+		if rerr != nil {
+			t.Fatalf("forgejoIssueLabels(%s %v): %v", action, labels, rerr)
+		}
+		return ch
+	}
+	raw = func(body string) issueLabelChange {
+		t.Helper()
+		p, err := prforge.ParseIssues([]byte(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ch, rerr := s.forgejoIssueLabels(context.Background(), cfg, p, prforgeIssueMeta(p), knowledge.ChecksumHex([]byte(body)))
+		if rerr != nil {
+			t.Fatalf("forgejoIssueLabels: %v", rerr)
+		}
+		return ch
+	}
+	rec = func() webhooks.IssueLabels {
+		t.Helper()
+		got, err := s.webhookIssueLabels.Get(context.Background(), key)
+		if err != nil {
+			t.Fatalf("read the memory: %v", err)
+		}
+		return got
+	}
+	return read, raw, rec
+}
+
+// The forge's replay of the last change judged adds what that change added
+// then — after a later non-label event too, since only events that change
+// no label can have followed it — and it does not move the memory back.
+//
+// Mutations: never remember the change's hash → red on "the replay"; never
+// remember what it added → red likewise; remember on a replay → red on "the
+// memory stayed on the later event".
+func TestForgejoIssueLabels_AReplayAddsWhatTheChangeAdded(t *testing.T) {
+	read, _, rec := fjLabelReader(t)
+	t0 := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	t1, t2 := t0.Add(time.Minute), t0.Add(2*time.Minute)
+	read("opened", []string{}, t0)
+	change := fjIssueBody(prforge.IssueActionLabelUpdated, []string{"implement"}, t1.Format(time.RFC3339))
+	if ch := read(prforge.IssueActionLabelUpdated, []string{"implement"}, t1); !slices.Equal(ch.added, []string{"implement"}) {
+		t.Fatalf("the change: added = %v, want [implement]", ch.added)
+	}
+	if ch := read("edited", []string{"implement"}, t2); ch.added != nil {
+		t.Fatalf("a later edit: added = %v, want none", ch.added)
+	}
+	ch := read(prforge.IssueActionLabelUpdated, []string{"implement"}, t1, change)
+	if ch.stale || !slices.Equal(ch.added, []string{"implement"}) {
+		t.Fatalf("the replay after a later event: %+v, want [implement] added and not stale", ch)
+	}
+	if got := rec(); !got.IssueUpdatedAt.Equal(t2) || got.Change.Hash != knowledge.ChecksumHex([]byte(change)) || !slices.Equal(got.Change.Added, []string{"implement"}) {
+		t.Fatalf("the memory after the replay: stamp=%v change=%+v, want the later event's stamp and the change remembered", got.IssueUpdatedAt, got.Change)
+	}
+}
+
+// A label change of a LATER second than the event that showed the same set
+// is no twin of it: the set was already there, the change adds nothing.
+//
+// Mutations: drop the same-second condition of the twin rule → red on "a
+// change one second later"; drop the requirement that the set be the same →
+// red on "a change of another set".
+func TestForgejoIssueLabels_OnlyASameSecondTwinLendsItsGain(t *testing.T) {
+	read, _, _ := fjLabelReader(t)
+	t0 := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	read("opened", []string{}, t0)
+	read("assigned", []string{"implement"}, t0.Add(time.Minute)) // the set, shown first
+	if ch := read(prforge.IssueActionLabelUpdated, []string{"implement"}, t0.Add(2*time.Minute)); len(ch.added) != 0 {
+		t.Fatalf("a change one second later than the event that showed the set: added = %v, want none", ch.added)
+	}
+	at := t0.Add(3 * time.Minute)
+	read("assigned", []string{"docs"}, at)
+	if ch := read(prforge.IssueActionLabelUpdated, []string{"implement", "docs"}, at); !slices.Equal(ch.added, []string{"implement"}) {
+		t.Fatalf("a same-second change of another set: added = %v, want [implement] — its own difference", ch.added)
+	}
+}
+
+// Two label changes of one second that end on the same set: the second adds
+// nothing. The twin rule lends a set's gain to a change only when a
+// NON-label event showed the set first.
+func TestForgejoIssueLabels_AChangeAfterAChangeOfTheSameSetAddsNothing(t *testing.T) {
+	read, raw, _ := fjLabelReader(t)
+	at := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC).Add(time.Minute)
+	read("opened", []string{}, at.Add(-time.Minute))
+	if ch := read(prforge.IssueActionLabelUpdated, []string{"implement"}, at); !slices.Equal(ch.added, []string{"implement"}) {
+		t.Fatalf("the change: added = %v, want [implement]", ch.added)
+	}
+	// The forge reports each label operation of one request as its own
+	// event, all stamped in the same second: a second change ending on the
+	// same set is other bytes (another gesture, another sender), not a
+	// replay of the first.
+	second := strings.Replace(fjIssueBody(prforge.IssueActionLabelUpdated, []string{"implement"}, at.Format(time.RFC3339)), `"login": "alice"`, `"login": "bob"`, 1)
+	if ch := raw(second); len(ch.added) != 0 {
+		t.Fatalf("a second change of the same second ending on the same set: added = %v, want none — the label was already there", ch.added)
 	}
 }
