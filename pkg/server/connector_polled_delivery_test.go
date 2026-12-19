@@ -163,10 +163,11 @@ func newPolledDeliveryWorld(t *testing.T) *polledDeliveryWorld {
 		t.Fatal(err)
 	}
 	w := &polledDeliveryWorld{
-		t: t, vendor: newFeedVendor(t), pollers: poller.NewMemoryStore(), intakes: intake.NewMemoryStore(),
+		t: t, vendor: newFeedVendor(t), pollers: poller.NewMemoryStore(),
 		subs: trigger.NewMemorySubscriptionStore(), launches: &launchRecorder{},
 		clock: &pairClock{now: time.Date(2026, 11, 19, 9, 0, 0, 0, time.UTC)},
 	}
+	w.intakes = intake.NewMemoryStoreWithClock(w.clock.Now)
 	conns := connection.NewMemoryStore()
 	sealed, err := connection.SealToken(sealer, "conn-feed", "vendor-token", time.Time{})
 	if err != nil {
@@ -307,6 +308,24 @@ func (w *polledDeliveryWorld) newRevision(before []string) {
 	w.match()
 	w.launch()
 	w.expect("after a new revision", append(before, "s1 "+intakeOf(w.b, "ENG-1", "2"), "s-b "+intakeOf(w.b, "ENG-1", "2"))...)
+}
+
+func TestPolledDeliveryExpiresOnTheWorkerClock(t *testing.T) {
+	w := newPolledDeliveryWorld(t)
+	w.vendor.put("ENG-1", "1", "first")
+	w.clock.now = w.clock.now.Add(time.Minute)
+	w.tick(w.a)
+	w.match()
+
+	id := intake.PairID(intakeOf(w.a, "ENG-1", "1"), "s1")
+	w.clock.now = w.clock.now.Add(w.ticker.Policy.IntakeRetention - time.Millisecond)
+	if _, err := w.intakes.GetPair(t.Context(), "t1", id); err != nil {
+		t.Fatalf("one millisecond before expiry: %v", err)
+	}
+	w.clock.now = w.clock.now.Add(time.Millisecond)
+	if _, err := w.intakes.GetPair(t.Context(), "t1", id); !errors.Is(err, intake.ErrNotFound) {
+		t.Fatalf("at expiry: got %v, want the pair gone", err)
+	}
 }
 
 // A subscription moved to the query of an existing poller that lags does
