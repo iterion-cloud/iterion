@@ -3,6 +3,63 @@
 Generated from Conventional Commits at each release. Older majors are archived
 under [docs/changelog/](https://github.com/iterion-cloud/iterion/tree/main/docs/changelog).
 
+## [7.58.0](https://github.com/iterion-cloud/iterion/compare/v7.57.5...v7.58.0) (2026-12-19)
+
+### Features
+
+* **auth:** enforce scoped MFA policies and preserve withdrawal deadlines ([#4509](https://github.com/iterion-cloud/iterion/issues/4509)) ([bde1720](https://github.com/iterion-cloud/iterion/commit/bde17205ead104f746e7b34844540df9d6b287e5)), references [#4339](https://github.com/iterion-cloud/iterion/issues/4339) [#4334](https://github.com/iterion-cloud/iterion/issues/4334)
+
+    <details><summary>why</summary>
+
+    Resolve per-role requirements at their setters and carry their origin through account-level checks. Preserve each deadline and withdrawal across membership changes, old writers, retries and replica changes.
+
+    </details>
+* **runtime,model,runner,dsl:** the launch-time walks and the model route when gate take the run's numeric contract (Exact P9c) ([#4503](https://github.com/iterion-cloud/iterion/issues/4503)) ([bafe15b](https://github.com/iterion-cloud/iterion/commit/bafe15b7871e18e8ab17fefe7faeff4f7a80c35f)), references [#4449](https://github.com/iterion-cloud/iterion/issues/4449)
+
+    <details><summary>why</summary>
+
+    ADR-181 P9c, item 5 of #4449. An Exact run's output holds a number it decoded (a sandboxed node's result, a tool node's stdout, a checkpoint's outputs) as its json.Number lexeme, and extractUsage read `_tokens` and `_cost_usd` only as Go-native numbers: such a node's spend read as zero, so the run's budget and its cost record missed it. extractUsage reads a json.Number the way it reads the float64 a legacy run holds (a fractional token count truncates). A legacy run never holds a json.Number…
+
+    </details>
+* **studio:** complete MFA sign-in and account security ([#4498](https://github.com/iterion-cloud/iterion/issues/4498)) ([42185e3](https://github.com/iterion-cloud/iterion/commit/42185e3a1683c45ca57f9aa6b2ffcc2ffca3d637))
+
+    <details><summary>why</summary>
+
+    Return per-replica readiness, owner recovery guidance and the receipt lifetime. Preserve the challenge through the bound browser callback, keep native and JSON responses separate and enforce optional owner and lineage preconditions on protected writes. Preserve typed 403 content.
+
+    </details>
+
+### Bug Fixes
+
+* **backend,claw:** an Exact run keeps a runner's own refusal and its exit status, the MCP Read cap holds with pages, and a structured-only error result is refused ([#4508](https://github.com/iterion-cloud/iterion/issues/4508)) ([333e692](https://github.com/iterion-cloud/iterion/commit/333e692fe144549111bdbe9f21d1751e455deb89)), references [#4469](https://github.com/iterion-cloud/iterion/issues/4469) [#4503](https://github.com/iterion-cloud/iterion/issues/4503)
+
+    <details><summary>why</summary>
+
+    An Exact run's runner that reads the exact task frame and refuses the task before Execute now announces the contract it read on that refusal (IOResult.ValueFormat), through the same result writer as every result its backend returns. The launcher no longer relabels that refusal as an image lacking the capability (capabilityUnsupported, "roll the sandbox image"): its cause and exit status reach the node as a legacy run reports them. Only a runner that read no task announces nothing and is refused…
+
+    </details>
+* **desktop:** keep direct sign-out bound to its cloud session ([#4506](https://github.com/iterion-cloud/iterion/issues/4506)) ([5d290e3](https://github.com/iterion-cloud/iterion/commit/5d290e39af5b3925cd2b45ab7cc4ee22d1bf44c3)), references [#4338](https://github.com/iterion-cloud/iterion/issues/4338) [#4334](https://github.com/iterion-cloud/iterion/issues/4334)
+
+    <details><summary>why</summary>
+
+    Mark the session before reading the keychain or calling the cloud. Share its owner across overlapping logins, sign-outs and pane opens. Persist the hold at the first successful read. Preserve the previous session for retry when a replacement signs in, and use the exact confirmation to retire it. A late reply cannot clear the new session or deactivate a different connection. Surface removal durability warnings from direct sign-out and cleanup of an abandoned login.
+
+    </details>
+* **runner,git,gitgateway,runtime,sandbox:** the runner's git reads no host git config, and its forge commands run from a repository the runner owns ([#4495](https://github.com/iterion-cloud/iterion/issues/4495)) ([c25327d](https://github.com/iterion-cloud/iterion/commit/c25327d759f0cea01b2ce0bd9909228ba4cd0b4d)), closes [#4489](https://github.com/iterion-cloud/iterion/issues/4489)
+
+    <details><summary>why</summary>
+
+    Every git command the runner runs for a run — the clone, the fetches, the bank and the LFS upload, the workspace checkpoint, the git gateway's commands, and the engine's commands in a run's clone — now reads no global or system git config file (the XDG config included) and copies no host template. Those are files a run executing on the runner host as the same user (the noop driver) can write, and a filter or driver they define runs on the next run's repository, the one its .gitattributes…
+
+    </details>
+* **studio:** enlarge run attachment and filter targets to 24 CSS pixels ([#4504](https://github.com/iterion-cloud/iterion/issues/4504)) ([00c9481](https://github.com/iterion-cloud/iterion/commit/00c948105129bb835895f1d64c7cdefad71626fc)), references [#4500](https://github.com/iterion-cloud/iterion/issues/4500) [#4338](https://github.com/iterion-cloud/iterion/issues/4338)
+
+    <details><summary>why</summary>
+
+    Keep the glyphs centered and use a fixed CSS pixel floor so a smaller font cannot shrink the targets. Keep the rounded hover background on the avatar child. Keyboard focus retains its outline on the whole target.
+
+    </details>
+
 ## [7.57.5](https://github.com/iterion-cloud/iterion/compare/v7.57.4...v7.57.5) (2026-12-18)
 
 ### Features
