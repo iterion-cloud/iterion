@@ -91,7 +91,7 @@ func TestTurnThroughClawRejectsStaleDecisionsAndRetainsSpend(t *testing.T) {
 			}
 			result, err := backend.Execute(ctx, delegate.Task{
 				MaxTokens: limit,
-				NodeID: "test", Model: "acp/" + probeModel, UserPrompt: "run probe",
+				NodeID:    "test", Model: "acp/" + probeModel, UserPrompt: "run probe",
 				HasTools: true, ToolMaxSteps: 3, ToolDefs: []delegate.ToolDef{{
 					Name: "probe", Description: "Observe dispatch", InputSchema: json.RawMessage(`{"type":"object","properties":{"value":{"type":"string"}},"required":["value"]}`),
 					Execute: func(context.Context, json.RawMessage) (string, error) {
