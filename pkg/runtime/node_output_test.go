@@ -159,6 +159,10 @@ func TestNumericInt_ReadsLegacyAndExactNumbers(t *testing.T) {
 		{"exact negative decimal lexeme", json.Number("-1200.9"), -1200, true},
 		{"exact non-number lexeme", json.Number("many"), 0, false},
 		{"overflowing lexeme is refused", json.Number("1e309"), 0, false},
+		{"lexeme past the int range is refused", json.Number("1e300"), 0, false},
+		{"lexeme just past the int range is refused", json.Number("9223372036854775808"), 0, false},
+		{"negative lexeme past the int range is refused", json.Number("-1e300"), 0, false},
+		{"negative lexeme just past the int range is refused", json.Number("-9223372036854775809"), 0, false},
 		{"string is not a number", "1200", 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -183,6 +187,8 @@ func TestNumericInt_IntegerLexemeKeepsItsDigits(t *testing.T) {
 	}{
 		{"9007199254740993", 9007199254740993},
 		{"9223372036854775807", math.MaxInt64},
+		// The largest float64 below 2^63 is inside int's range.
+		{"9.223372036854775e18", 9223372036854774784},
 	} {
 		t.Run(tc.lexeme, func(t *testing.T) {
 			got, ok := NumericInt(json.Number(tc.lexeme))

@@ -7,17 +7,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
-	"strconv"
-	"strings"
-	"time"
-
 	"github.com/iterion-cloud/iterion/pkg/backend/cost"
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 	"github.com/iterion-cloud/iterion/pkg/backend/model"
 	"github.com/iterion-cloud/iterion/pkg/backend/tool/privacy"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 	"github.com/iterion-cloud/iterion/pkg/store"
+	"math"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
 )
 
 // ---------------------------------------------------------------------------
@@ -435,8 +435,9 @@ func NumericFloat(v any) (float64, bool) {
 // output data: a legacy int, int64 or float64 (truncated toward zero as
 // int(float64) does), or an Exact run's json.Number lexeme. An integer
 // lexeme reads through Int64 so it keeps its digits; a decimal or exponent
-// spelling reads through float64. ok is false for anything else, and for a
-// lexeme neither parse accepts.
+// spelling reads through float64. ok is false for anything else, for a
+// lexeme neither parse accepts, and for a lexeme past int's range: the int
+// such a conversion returns is not a value the lexeme names.
 func NumericInt(v any) (int, bool) {
 	switch t := v.(type) {
 	case int:
@@ -447,9 +448,14 @@ func NumericInt(v any) (int, bool) {
 		return int(t), true
 	case json.Number:
 		if n, err := t.Int64(); err == nil {
+			if n < int64(math.MinInt) || n > int64(math.MaxInt) {
+				break
+			}
 			return int(n), true
+		} else if errors.Is(err, strconv.ErrRange) {
+			break
 		}
-		if f, err := t.Float64(); err == nil {
+		if f, err := t.Float64(); err == nil && f >= float64(math.MinInt) && f < -float64(math.MinInt) {
 			return int(f), true
 		}
 	}
