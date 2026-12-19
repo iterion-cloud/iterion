@@ -107,6 +107,7 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `pkg/auth/passwordseal` | the password-hash-sealing data migration: every account password hash still stored as a bare Argon2id PHC string is sealed under the secrets key… | — |
 | `pkg/auth/wsticket` | holds the single-use, short-TTL ticket store that lets a client open an authenticated WebSocket without carrying a long-lived access JWT in the URL… | `Store` |
 | `pkg/authoringlock` | owns the lock that serializes the writers of one stored bot file: its identity (where it lives and what it is called), its exclusive take, and the… | — |
+| `pkg/backend/acp` | implements the pinned ACP v2 client transport and a conservative qualification read model. | — |
 | `pkg/backend/ambient` | iterion's switch for what an agent node inherits from its surroundings besides its prompt (ADR-119). | — |
 | `pkg/backend/automemory` | iterion's switch for the backends' native auto-memory: the MEMORY.md an agent maintains across runs to carry what it learned. | — |
 | `pkg/backend/auxllm` | the ONE credential channel a server-side auxiliary LLM surface resolves through: the merge-conflict resolver (pkg/runview/conflict_agent.go), a… | — |
@@ -275,6 +276,7 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `pkg/gitgateway` | the per-run git smart-HTTP gateway: the one door through which a run's agent reaches its bound forge repository over git. | — |
 | `pkg/hostmcp` | serves the host-owned MCP HTTP transports a SANDBOXED run reaches over the per-run gateway listener (C082): the board tools (/api/v1/mcp/board) and… | `RouteMux`, `TokenStore` |
 | `pkg/identity` | owns the multitenant user/team/membership domain. | `ProvenanceStore`, `Store` |
+| `pkg/internal/acptest` | supplies an in-memory v2 peer for end-to-end workflow tests. | — |
 | `pkg/internal/appinfo` | — | — |
 | `pkg/internal/clilocate` | centralises the host-side probe used by backends that shell out to a CLI binary (claude, codex, …). | — |
 | `pkg/internal/credentialtx` | coordinates the stores participating in an account change. | `Runner` |

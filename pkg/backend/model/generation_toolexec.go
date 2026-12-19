@@ -22,6 +22,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/backend/rewrite"
 	"github.com/iterion-cloud/iterion/pkg/backend/secretguard"
 	"github.com/iterion-cloud/iterion/pkg/backend/tool"
+	"github.com/iterion-cloud/iterion/pkg/errtrack"
 	"github.com/iterion-cloud/iterion/pkg/internal/strutil"
 )
 
@@ -290,10 +291,8 @@ func (d *toolDispatcher) dispatchWithApproval(ctx context.Context, tu toolUseBlo
 // (success) or PostToolUseFailure (error) afterwards.
 //
 // A non-nil error return signals that the tool loop must abort and the
-// caller should propagate the error up. The only case currently using
-// this is *delegate.ErrAskUser (claw-code-go's native ask_user tool
-// asking iterion to pause the run and surface the question to the dev).
-// In every other failure mode the error is rendered into an isError=true
+// caller should propagate the error up. Pauses and ambiguous effects
+// stop the loop. An ordinary failure is rendered into an isError=true
 // tool_result and execution continues, so the LLM can recover.
 func executeToolsDirect(
 	ctx context.Context,
@@ -324,9 +323,8 @@ func executeToolsDirect(
 // lookup, input validation, lifecycle PreToolUse, permission gate,
 // execution, and result shaping. Every failure mode is rendered into the
 // returned isError tool_result so the LLM can recover; a non-nil abort
-// error (currently only *delegate.ErrAskUser, from the native ask_user
-// tool or a permission-gate Ask) signals the tool loop must stop and
-// propagate it, discarding the block.
+// error (including a pause or ambiguous effect) signals the tool loop
+// must stop and propagate it, discarding the block.
 func executeOneTool(
 	ctx context.Context,
 	tu toolUseBlock,
@@ -406,10 +404,8 @@ func executeOneToolWithApproval(
 		return api.ContentBlock{}, err
 	}
 	output, err := runToolExecution(ctx, gt, tu, materialize, onToolStarted, onToolCall)
-	// The tool returned, so its verdict is known: an ordinary error shapes
-	// into the is_error result the model reads. Only a dispatch that never
-	// returned — a cancelled context, or a tool that asked for a pause
-	// instead of answering — is ambiguous.
+	// For an approved call, cancellation and suspension interrupt the
+	// dispatch even without an explicit ambiguous-effect marker.
 	if approval != nil && err != nil {
 		interrupted := ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 		var ask *delegate.ErrAskUser
@@ -641,6 +637,12 @@ func runToolExecution(ctx context.Context, gt *GenerationTool, tu toolUseBlock, 
 // the policy refuses, shapes into an is_error result naming it.
 func shapeToolOutcome(ctx context.Context, runner *hooks.Runner, tu toolUseBlock, hookInput map[string]any, output string, err error, imageResult bool, images tool.ImagePolicy) (api.ContentBlock, error) {
 	if err != nil {
+		// A child may have submitted a prompt whose receipt was lost.
+		// A normal tool error would let the parent repeat it or proceed
+		// as if it were settled. Keep this stop ahead of pause handling.
+		if errtrack.IsAmbiguousEffect(err) {
+			return api.ContentBlock{}, err
+		}
 		var askErr *delegate.ErrAskUser
 		if errors.As(err, &askErr) {
 			askErr.PendingToolUseID = tu.ID
@@ -834,7 +836,8 @@ var contextWindowMarkers = []string{
 // isContextWindowError reports whether err is the backend rejecting a
 // request for exceeding the model's context window.
 func isContextWindowError(err error) bool {
-	if err == nil {
+	// A context limit in a joined error cannot authorize replay.
+	if err == nil || errtrack.IsAmbiguousEffect(err) {
 		return false
 	}
 	return strutil.ContainsAnyFold(err.Error(), contextWindowMarkers)

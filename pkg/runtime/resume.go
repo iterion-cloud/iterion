@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/iterion-cloud/iterion/internal/safepath"
+	"github.com/iterion-cloud/iterion/pkg/backend/cost"
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 	"github.com/iterion-cloud/iterion/pkg/backend/model"
 	"github.com/iterion-cloud/iterion/pkg/backend/permission"
@@ -1304,7 +1305,7 @@ func (e *Engine) resumeFromPauseWithHostInputs(ctx context.Context, r *store.Run
 		if e.expectedResumeStatus != "" && r.Status != e.expectedResumeStatus {
 			return fmt.Errorf("runtime: exact tool approval resume expected status %q, got %q", e.expectedResumeStatus, r.Status)
 		}
-		if err := e.supersededBy(r); err != nil {
+		if err := e.checkResumeClaim(ctx, r); err != nil {
 			return err
 		}
 		claim := store.ToolApprovalClaim{InteractionID: cp.InteractionID, Token: newSessionRef()}
@@ -1991,6 +1992,19 @@ func (e *Engine) claimForResume(ctx context.Context, r *store.Run, cp *store.Che
 	return e.markResumed(ctx, r.ID, data, cause)
 }
 
+// checkResumeClaim keeps every resume claim, including the separate exact
+// tool approval CAS, behind the same delivery and capacity checks. A stale
+// delivery must not exercise a guard on the newer attempt.
+func (e *Engine) checkResumeClaim(ctx context.Context, run *store.Run) error {
+	if err := e.supersededBy(run); err != nil {
+		return err
+	}
+	if e.resumeClaimGuard != nil {
+		return e.resumeClaimGuard(ctx, run)
+	}
+	return nil
+}
+
 // casResumeClaim is the compare-and-set of every resume claim: running from
 // one of allowed. With a queued attempt (WithQueuedAttempt) a queued run is
 // claimed only for that attempt, in the same atomic write — a run queued
@@ -2003,13 +2017,8 @@ func (e *Engine) casResumeClaim(ctx context.Context, run *store.Run, allowed []s
 	if len(handoff) != 0 {
 		pending = handoff[0]
 	}
-	if err := e.supersededBy(run); err != nil {
+	if err := e.checkResumeClaim(ctx, run); err != nil {
 		return false, err
-	}
-	if e.resumeClaimGuard != nil {
-		if err := e.resumeClaimGuard(ctx, run); err != nil {
-			return false, err
-		}
 	}
 	quota := e.resumeCodemodeQuota
 	if run.ResumePauseHandoff != nil && quota == (store.CodemodeScratchLimits{}) {
@@ -4008,13 +4017,17 @@ func (e *Engine) reInvokeBackend(ctx context.Context, rs *runState, nodeID strin
 	execStart := time.Now()
 	var output map[string]any
 	var err error
+	var approvedUsage *model.ExecutionUsageCollector
 	if claim == nil {
 		output, err = e.executeCorrectionInvocation(execCtx, rs, nodeID, rs.runID, node, nodeInput)
 		if errors.Is(err, errCorrectionOwnershipLost) {
 			return err
 		}
 	} else {
-		output, err = e.executeWithResources(execCtx, rs, node, nodeInput)
+		// An exact approval bypasses correction settlement. Collect its
+		// incremental usage in case a new pause returns no output to book.
+		approvedUsage = model.NewExecutionUsageCollector()
+		output, err = e.executeWithResources(model.WithExecutionUsageCollector(execCtx, approvedUsage), rs, node, nodeInput)
 	}
 	ctx = model.WithoutExactClawApproval(ctx)
 	stampNodeDuration(output, execStart)
@@ -4028,10 +4041,17 @@ func (e *Engine) reInvokeBackend(ctx context.Context, rs *runState, nodeID strin
 		// exhaustion.
 		var needsInput *model.ErrNeedsInteraction
 		if errors.As(err, &needsInput) {
-			// Still not booked: the call parks again and the NEXT
-			// re-invocation reports the session, exactly as the first one
-			// deferred to this one.
 			if claim != nil {
+				// Claw only reports usage since the last resume. The next
+				// approval starts from this checkpoint with a fresh bill.
+				usage, usageErr := approvedUsage.Snapshot()
+				if usageErr != nil {
+					return fail(usageErr)
+				}
+				e.recordRetryNodeSpend(rs, nodeID, map[string]any{
+					"_tokens": usage.Tokens, "_cost_usd": usage.OtherCostUSD,
+					cost.UnreportedCallsKey: usage.UnreportedCalls,
+				})
 				return e.pauseForBackendInteraction(rs, nodeID, needsInput, claim)
 			}
 			return e.handleNeedsInteraction(ctx, rs, nodeID, node, needsInput, depth+1)

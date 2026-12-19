@@ -190,7 +190,7 @@ closes.
 
 ## The chantier map
 
-The 24 open epics, their mark, and where the detail lives. Counts are board
+The 25 open epics, their mark, and where the detail lives. Counts are board
 items (closed + open) carrying the epic's `Epic` value, the epic issue
 excluded, as of 2026-11-23 — the day the board went from 34 epics to 23; a
 closed epic's items keep its option and are not counted here. An epic opened
@@ -198,6 +198,7 @@ since then is counted on the day it opened, which its row names.
 
 | epic | mark | items | what it is |
 |---|---|---|---|
+| 🔗 [ACP parity](https://github.com/iterion-cloud/iterion/issues/4149) | 🟠 | 3 (2026-12-19) | [ACP turns through claw](acp-turns.md), Claude and Codex with scripted providers, production qualification pending |
 | 🔀 [Adaptive routing](https://github.com/iterion-cloud/iterion/issues/2000) | 🟠 | 45 | on claw, the model / provider / credential route chosen and switched under an explicit policy — allowed destinations, payer, budgets, resume conditions |
 | 🔌 [Backends](https://github.com/iterion-cloud/iterion/issues/1404) | 🟠 | 111 | claw: a reliable, efficient and modular execution |
 | 🌱 [Bots prometteurs](https://github.com/iterion-cloud/iterion/issues/3526) | 🟠 | 11 | Vetty, Doki, Seki, Appy from demonstrator to product: a real consumer, a measured cost, on claw — absorbed Seki, auto-maintenance and Doki × TPE |

@@ -34,6 +34,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/backend/permission"
 	"github.com/iterion-cloud/iterion/pkg/backend/rewrite"
 	"github.com/iterion-cloud/iterion/pkg/backend/tool"
+	"github.com/iterion-cloud/iterion/pkg/errtrack"
 	"github.com/iterion-cloud/iterion/pkg/internal/proc"
 	"github.com/iterion-cloud/iterion/pkg/knowledge"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
@@ -994,7 +995,7 @@ func (b *ClawBackend) Execute(ctx context.Context, task delegate.Task) (result d
 		if err != nil {
 			return delegate.Result{}, fmt.Errorf("claw backend: %w", err)
 		}
-		dispatcher, dispatchCtx := newToolDispatcher(imagesCtx, buildToolMap(opts.Tools), opts.OnToolStarted, opts.OnToolCall, opts.Hooks, opts.MaterializeSecrets, opts.Permission)
+		dispatcher, dispatchCtx := newToolDispatcher(imagesCtx, buildToolMap(opts.Tools), opts.OnToolStarted, opts.toolCallObserver(), opts.Hooks, opts.MaterializeSecrets, opts.Permission)
 		call := toolUseBlock{ID: task.ResumePendingToolUseID, Name: pending.Name, PartialJSON: string(pending.Input)}
 		block, err := dispatcher.dispatchWithApproval(dispatchCtx, call, approval, dispatcher.images)
 		if err != nil {
@@ -1216,9 +1217,10 @@ func (b *ClawBackend) generateStructuredWithRetry(ctx context.Context, client ap
 // text+tools+schema). Conversation + PendingToolUseID propagate through
 // Result so the runtime can persist them in the checkpoint, enabling
 // mid-tool-loop resume on the next turn.
-func askUserResult(err error) (delegate.Result, bool) {
+func askUserResult(ctx context.Context, task delegate.Task, usage Usage, err error) (delegate.Result, bool) {
 	var ask *delegate.ErrAskUser
-	if !errors.As(err, &ask) {
+	// A pause is resumable. It cannot settle another effect in a joined error.
+	if !errors.As(err, &ask) || errtrack.IsAmbiguousEffect(err) {
 		return delegate.Result{}, false
 	}
 	questions := map[string]any{
@@ -1231,11 +1233,20 @@ func askUserResult(err error) (delegate.Result, bool) {
 	if len(ask.AwaitPending) > 0 {
 		questions[delegate.AwaitPendingInteractionsKey] = delegate.AwaitPendingToQuestions(ask.AwaitPending)
 	}
+	// A paused claw call has already incurred its own bill. Resuming
+	// replays messages and only reports usage from the new requests.
+	output := map[string]any{
+		"_needs_interaction":     true,
+		"_interaction_questions": questions,
+	}
 	return delegate.Result{
-		Output: map[string]any{
-			"_needs_interaction":     true,
-			"_interaction_questions": questions,
-		},
+		Output:                  output,
+		Tokens:                  annotateUsage(ctx, output, task.Model, usage),
+		CostUSD:                 estimateUsageCost(ctx, task.Model, usage),
+		UnreportedCalls:         usage.UnreportedCalls,
+		ThinkingTokens:          usage.ReasoningTokens,
+		ThinkingMs:              usage.ThinkingMs,
+		EffectiveModel:          task.Model,
 		BackendName:             delegate.BackendClaw,
 		PendingConversation:     ask.Conversation,
 		PendingPermissionInput:  ask.PermissionInput,
@@ -1403,12 +1414,12 @@ func (b *ClawBackend) generateStructured(ctx context.Context, client api.APIClie
 
 	result, err := GenerateObjectDirect[map[string]any](ctx, client, genOpts)
 	if err != nil {
-		if r, ok := askUserResult(err); ok {
+		if r, ok := askUserResult(ctx, task, objectUsage(result), err); ok {
 			return r, nil
 		}
 		logReaskCallFailure(b.logger, task.NodeID, err)
 		var structured *StructuredOutputError
-		if errors.As(err, &structured) {
+		if errors.As(err, &structured) && !errtrack.IsAmbiguousEffect(err) {
 			fallback := meteredFailure(ctx, task, objectUsage(result))
 			fallback.ParseFallback = true
 			fallback.ParseError = structured.Error()
@@ -1469,9 +1480,15 @@ func (b *ClawBackend) generateText(ctx context.Context, client api.APIClient, ta
 			BackendName:    delegate.BackendClaw,
 		}, nil
 	}
+	// A text-only terminal step is absent from the live retry prefix.
+	// Keep it in the persisted conversation just like a structured reply.
+	// Tool rounds already include their assistant message and result.
+	if err == nil && result != nil && result.FinishReason != FinishToolCalls && result.Text != "" {
+		result.Messages = terminalConversation(result.Messages, result.Text)
+	}
 	captureSessionMessages(ctx, taskSessionKey(task), result)
 	if err != nil {
-		if r, ok := askUserResult(err); ok {
+		if r, ok := askUserResult(ctx, task, partialUsage(result), err); ok {
 			return r, nil
 		}
 		return meteredFailure(ctx, task, partialUsage(result)), fmt.Errorf("claw backend: text generation: %w", err)
@@ -1569,9 +1586,12 @@ func (b *ClawBackend) generateTextWithToolsAndSchemaRetry(ctx context.Context, c
 func (b *ClawBackend) generateTextWithToolsAndSchema(ctx context.Context, client api.APIClient, task delegate.Task, opts GenerationOptions) (delegate.Result, error) {
 	opts = applySessionMessagesForTask(ctx, task, opts)
 	result, ran, err := runToolLoop(ctx, client, opts, nil)
-	captureSessionMessages(ctx, taskSessionKey(task), result)
+	// Publish a single snapshot after we know which pass supplied the
+	// answer. A failed correction still leaves the replayable tool prefix.
+	snapshot := result
+	defer func() { captureSessionMessages(ctx, taskSessionKey(task), snapshot) }()
 	if err != nil {
-		if r, ok := askUserResult(err); ok {
+		if r, ok := askUserResult(ctx, task, partialUsage(result), err); ok {
 			return r, nil
 		}
 		return meteredFailure(ctx, task, partialUsage(result)), fmt.Errorf("claw backend: text+tools generation: %w", err)
@@ -1630,7 +1650,7 @@ func (b *ClawBackend) generateTextWithToolsAndSchema(ctx context.Context, client
 			// accounting reflects both turns.
 			accumulateUsage(&reRun.TotalUsage, result.TotalUsage)
 			result = reRun
-			captureSessionMessages(ctx, taskSessionKey(task), result)
+			snapshot = result
 		default:
 			// A failure DURING the nudge must not be silently swallowed:
 			// otherwise the degenerate first-pass result falls through to
@@ -1640,20 +1660,26 @@ func (b *ClawBackend) generateTextWithToolsAndSchema(ctx context.Context, client
 			// retryLoop re-issues the whole turn; only a permanent failure
 			// (e.g. context overflow — retrying won't help) falls through to
 			// recovery with the original result.
-			if r, ok := askUserResult(reErr); ok {
+			// The nudge may have completed a round before failing or
+			// suspending on another call. Never overwrite captureToolRounds
+			// with the earlier prefix or an unanswered tool call.
+			if completedToolTurns(reRun) > 0 {
+				snapshot = nil
+				if validateToolPairs(reRun.Messages) == nil {
+					result.Messages = reRun.Messages
+					snapshot = reRun
+				}
+			}
+			// A pause, a failed call and a recovery all owe both passes.
+			accumulateUsage(&result.TotalUsage, partialUsage(reRun))
+			if r, ok := askUserResult(ctx, task, result.TotalUsage, reErr); ok {
 				return r, nil
 			}
-			if isRetryable(reErr) {
-				// The tool loop AND the nudge were both billed before this
-				// gave up; the outer retryLoop re-issues the whole turn, and
-				// if that one fails too this is the figure the node reports.
-				abandoned := result.TotalUsage
-				accumulateUsage(&abandoned, partialUsage(reRun))
-				return meteredFailure(ctx, task, abandoned), fmt.Errorf("claw backend: nudge re-run: %w", reErr)
+			// A nudge can run tools too. Propagate its undecided effect
+			// so neither recovery nor an outer retry can repeat the work.
+			if errtrack.IsAmbiguousEffect(reErr) || isRetryable(reErr) {
+				return meteredFailure(ctx, task, result.TotalUsage), fmt.Errorf("claw backend: nudge re-run: %w", reErr)
 			}
-			// Falling through to recovery: the nudge was billed too, so its
-			// partial usage rides the first pass's into every exit below.
-			accumulateUsage(&result.TotalUsage, partialUsage(reRun))
 		}
 	}
 
@@ -1668,6 +1694,9 @@ func (b *ClawBackend) generateTextWithToolsAndSchema(ctx context.Context, client
 			return meteredFailure(ctx, task, result.TotalUsage), fmt.Errorf("claw backend: the tool loop's answer: %w", err)
 		}
 		if ok {
+			if result.FinishReason != FinishToolCalls {
+				snapshot = &TextResult{Messages: terminalConversation(result.Messages, result.Text)}
+			}
 			tokens := annotateUsage(ctx, output, task.Model, result.TotalUsage)
 			return delegate.Result{
 				CostUSD:         estimateUsageCost(ctx, task.Model, result.TotalUsage),
@@ -1703,6 +1732,7 @@ func (b *ClawBackend) generateTextWithToolsAndSchema(ctx context.Context, client
 			}
 		}
 		if harvested {
+			snapshot = &TextResult{Messages: terminalConversation(result.Messages, string(raw))}
 			b.logger.Warn("[%s] structured output read from the %s of the tool loop's final turn — its text held no JSON object to parse", task.NodeID, source)
 			tokens := annotateUsage(ctx, output, task.Model, result.TotalUsage)
 			return delegate.Result{
@@ -1773,6 +1803,7 @@ func (b *ClawBackend) generateTextWithToolsAndSchema(ctx context.Context, client
 		}
 		both := result.TotalUsage
 		accumulateUsage(&both, obj.TotalUsage)
+		snapshot = &TextResult{Messages: obj.Messages}
 		tokens := annotateUsage(ctx, obj.Object, task.Model, both)
 		return delegate.Result{
 			CostUSD:            estimateUsageCost(ctx, task.Model, both),
@@ -1794,7 +1825,7 @@ func (b *ClawBackend) generateTextWithToolsAndSchema(ctx context.Context, client
 	// One billed call against a full restart of the review. A recovery the
 	// cut remedy already lowered cannot go lower, and effortAfterCut refuses
 	// it, so the retry fires at most once.
-	if lowered, to, ok := effortAfterCut(ctx, recoveryOpts); ok {
+	if lowered, to, ok := effortAfterCut(ctx, recoveryOpts); ok && !errtrack.IsAmbiguousEffect(recErr) {
 		if b.logger != nil {
 			b.logger.Warn("[%s] the recovery pass failed (%v); it runs once more at reasoning_effort %s instead of %s",
 				task.NodeID, recErr, to, reasoningEffortOf(recoveryOpts))
@@ -1823,6 +1854,7 @@ func (b *ClawBackend) generateTextWithToolsAndSchema(ctx context.Context, client
 				prevThinkingMs = obj.TotalUsage.ThinkingMs
 			}
 			accumulateUsage(&both, obj2.TotalUsage)
+			snapshot = &TextResult{Messages: obj2.Messages}
 			tokens := annotateUsage(ctx, obj2.Object, task.Model, both)
 			return delegate.Result{
 				CostUSD:            estimateUsageCost(ctx, task.Model, both),
@@ -1838,7 +1870,8 @@ func (b *ClawBackend) generateTextWithToolsAndSchema(ctx context.Context, client
 		}
 		// The retry is billed too: its partial usage rides the first
 		// recovery's into every exit below, and its failure is logged while
-		// the first recovery's stays the cause of record.
+		// the first recovery's stays the cause of record unless the retry
+		// left an effect undecided.
 		if obj2 != nil {
 			if obj == nil {
 				obj = obj2
@@ -1846,7 +1879,7 @@ func (b *ClawBackend) generateTextWithToolsAndSchema(ctx context.Context, client
 				accumulateUsage(&obj.TotalUsage, obj2.TotalUsage)
 			}
 		}
-		if recErr == nil {
+		if recErr == nil || errtrack.IsAmbiguousEffect(recErr2) {
 			recErr = recErr2
 		}
 	}
@@ -1861,6 +1894,12 @@ func (b *ClawBackend) generateTextWithToolsAndSchema(ctx context.Context, client
 	billed := result.TotalUsage
 	if obj != nil {
 		accumulateUsage(&billed, obj.TotalUsage)
+	}
+
+	// A failed formatting pass can have an undecided effect of its own.
+	// Passing the prose back would let validation start another correction.
+	if errtrack.IsAmbiguousEffect(recErr) {
+		return meteredFailure(ctx, task, billed), fmt.Errorf("claw backend: structured recovery: %w", recErr)
 	}
 
 	// Last-ditch: surface whatever text we got as a parse-fallback so

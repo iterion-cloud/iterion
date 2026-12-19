@@ -35,6 +35,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/iterion-cloud/iterion/pkg/backend/acp"
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 	"github.com/iterion-cloud/iterion/pkg/backend/mcp"
 	"github.com/iterion-cloud/iterion/pkg/backend/model"
@@ -1726,6 +1727,13 @@ type Config struct {
 	// driver answer, which is otherwise whatever this machine happens to
 	// have installed.
 	SandboxDrivers map[string]sandbox.DriverConstructor
+
+	// ACPProvidersFor supplies the qualified, lazy ACP launchers of one
+	// run. Called at first ACP dispatch on each executor, including
+	// resume, with the verified tenant and run IDs only. Return no providers
+	// for an unserved tenant. Nil leaves every ACP route unbound. The
+	// launchers stay in-process and do not change sandbox placement.
+	ACPProvidersFor func(tenantID, runID string) ([]acp.TurnProvider, error)
 
 	// BoardFor, when non-nil, resolves the tenant-scoped board store a
 	// sandboxed node's board MCP calls dispatch to (C082 on the cloud path,
@@ -4095,7 +4103,8 @@ func (r *Runner) buildExecutor(ctx context.Context, msg *queue.RunMessage, wf *i
 	if err := store.RequireRunValueFormat(ctx, msg.RunID); err != nil {
 		return nil, nil, err
 	}
-	if _, err := readRun(ctx, r.cfg.Store, msg.RunID); err != nil {
+	run, err := readRun(ctx, r.cfg.Store, msg.RunID)
+	if err != nil {
 		return nil, nil, err
 	}
 	// runview.BuildExecutor stats this directory to root Claw's file tools,
@@ -4110,6 +4119,21 @@ func (r *Runner) buildExecutor(ctx context.Context, msg *queue.RunMessage, wf *i
 	spec, usage, err := r.executorSpec(ctx, msg, wf, workDir, logger, hookObservers, guard)
 	if err != nil {
 		return nil, nil, err
+	}
+	if resolve := r.cfg.ACPProvidersFor; resolve != nil {
+		// Freeze the admitted identity now. Never retain the delivery,
+		// run document or credential-bearing context in the resolver.
+		tenant, scoped := store.TenantFromContext(ctx)
+		lease, admitted := store.LeaseIdentityFromContext(ctx)
+		runID := run.ID
+		verified := scoped && admitted && strings.TrimSpace(tenant) != "" && strings.TrimSpace(runID) != "" &&
+			runID == msg.RunID && tenant == msg.TenantID && tenant == lease.TenantID && tenant == run.TenantID
+		spec.ResolveACPProviders = func() ([]acp.TurnProvider, error) {
+			if !verified {
+				return nil, errors.New("runner: missing or inconsistent ACP run identity")
+			}
+			return resolve(tenant, runID)
+		}
 	}
 	exec, err := runview.BuildExecutor(spec)
 	if err != nil {

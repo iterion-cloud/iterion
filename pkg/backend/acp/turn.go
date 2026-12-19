@@ -1,0 +1,345 @@
+package acp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"sync/atomic"
+
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/errtrack"
+)
+
+// TurnProvider adapts a stateless ACP decision to the client of the claw
+// generation loop. The agent sees the already screened conversation and tool
+// schemas. It never receives an Execute closure, an approval or a run token.
+// All effects, including ask_user and Codemode, stay in claw's dispatcher.
+type TurnProvider struct {
+	Agent Implementation
+	Model string
+	// Open must provision a fresh, isolated agent with native tools, automatic
+	// retries, other models and ambient sources disabled. It enforces Limits
+	// before inference or refuses. No command comes from the workflow.
+	Open func(context.Context, Limits) (TurnLaunch, error)
+}
+
+// Limits describes the requested inference, without its user data.
+type Limits struct {
+	Model           string
+	MaxTokens       int
+	ReasoningEffort string
+	Thinking        *api.ThinkingConfig
+}
+
+// TurnLaunch is owned by one call. The launcher attests the binary, placement
+// and provider independently of the untrusted initialize response.
+type TurnLaunch struct {
+	Stream        io.ReadWriteCloser
+	Cwd           string
+	Meta          Entity
+	MaxFrameBytes int
+	// Configure selects advertised options required by this specific harness.
+	Configure func(context.Context, *Client, string) error
+	// Report is called after the agent has been closed. The authoritative
+	// provider must attest exactly one settled request and its usage. A missing
+	// receipt, extra request or disagreement cannot authorize a tool.
+	Report func() (Receipt, error)
+	// Release disposes of a provisioned sandbox on every path, including
+	// failed negotiation before a prompt or receipt exists.
+	Release func()
+	gateway *turnGateway
+}
+
+// Receipt counts non-overlapping token classes. Thinking is part of output.
+// Context occupancy and cumulative session cost are never token counters.
+type Receipt struct {
+	Model                                          string
+	Input, Output, CacheRead, CacheWrite, Thinking int
+}
+
+var _ api.APIClient = (*TurnProvider)(nil)
+
+// ReturnsCompleteStream signals that the entire turn, including any effects,
+// runs during StreamResponse. A successful return is buffered and closed.
+func (TurnProvider) ReturnsCompleteStream() bool { return true }
+
+type failedTurn struct {
+	cause   error
+	receipt Receipt
+}
+
+func (e *failedTurn) Error() string { return e.cause.Error() }
+func (e *failedTurn) Unwrap() error { return e.cause }
+func (e *failedTurn) FailedCallUsage() (input, output, cacheRead, cacheWrite, thinking int) {
+	r := e.receipt
+	return r.Input, r.Output, r.CacheRead, r.CacheWrite, r.Thinking
+}
+
+func (p TurnProvider) unsupported(capability string) error {
+	return &delegate.ErrCapabilityUnsupported{Backend: "acp", Capability: capability,
+		Remedy: fmt.Sprintf("use a qualified one-turn launcher for %s %s or use a direct claw provider", p.Agent.Name, p.Agent.Version)}
+}
+
+const turnInstruction = `You are the decision maker for an Iterion workflow. The input JSON contains the conversation, tools and optional tool_choice. Consider the last user message and prior tool results. Return exactly one JSON object. For a final answer return {"text":"your answer"}. To request tools return {"calls":[{"name":"exact advertised name","arguments":{}}]}. Use only the listed tools. Honour tool_choice: any requires a call, tool requires that exact name. Never execute tools yourself. Iterion will execute permitted calls and supply the results in the next conversation.`
+
+func (p TurnProvider) StreamResponse(ctx context.Context, req api.CreateMessageRequest) (<-chan api.StreamEvent, error) {
+	if p.Model == "" || req.Model != p.Model || p.Agent.Name == "" || p.Agent.Version == "" || p.Open == nil {
+		return nil, p.unsupported("pinned model and adapter")
+	}
+	if req.Temperature != nil || req.TopP != nil || req.FrequencyPenalty != nil || req.PresencePenalty != nil || len(req.Stop) != 0 || req.ResponseFormat != nil {
+		return nil, p.unsupported("native sampling options or response format")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	messages, images, err := p.attachImages(req.Messages)
+	if err != nil {
+		return nil, err
+	}
+	input, err := json.Marshal(struct {
+		Messages []api.Message   `json:"messages"`
+		Tools    []api.Tool      `json:"tools"`
+		Choice   *api.ToolChoice `json:"tool_choice,omitempty"`
+	}{messages, req.Tools, req.ToolChoice})
+	if err != nil {
+		return nil, ErrProtocol
+	}
+	system := req.System
+	if len(req.SystemBlocks) > 0 {
+		parts := make([]string, 0, len(req.SystemBlocks))
+		for _, block := range req.SystemBlocks {
+			if block.Type != "text" {
+				return nil, p.unsupported("non-text system block")
+			}
+			parts = append(parts, block.Text)
+		}
+		system = strings.Join(parts, "\n")
+	}
+	instruction := turnInstruction
+	if len(images) != 0 {
+		instruction += " Each image_reference in the conversation identifies an attached image by its 1-based id in attachment order."
+	}
+	instructions, _ := json.Marshal(map[string]any{"mode": "append", "content": []map[string]string{{"type": "text", "text": system + "\n\n" + instruction}}})
+	launch, err := p.Open(ctx, Limits{Model: req.Model, MaxTokens: req.MaxTokens, ReasoningEffort: req.ReasoningEffort, Thinking: req.Thinking})
+	if err != nil {
+		return nil, err
+	}
+	if launch.Release != nil {
+		defer launch.Release()
+	}
+	if launch.Stream == nil {
+		return nil, p.unsupported("isolated stream")
+	}
+	if launch.Report == nil {
+		_ = launch.Stream.Close()
+		return nil, p.unsupported("authoritative per-call accounting")
+	}
+	result, snap, runErr := p.run(ctx, launch, instructions, string(input), images)
+	if launch.gateway != nil && launch.gateway.disarm() && runErr != nil {
+		runErr = errors.Join(errtrack.ErrAmbiguousEffect, runErr)
+	}
+	if runErr != nil && !errtrack.IsAmbiguousEffect(runErr) {
+		if errors.Is(runErr, ErrUnsupported) {
+			return nil, errors.Join(p.unsupported("negotiated session capabilities"), runErr)
+		}
+		return nil, runErr
+	}
+	receipt, err := launch.Report()
+	if launch.gateway != nil && errors.Is(err, ErrProtocol) && receipt.Model == req.Model && receipt.valid() {
+		return nil, &failedTurn{cause: errors.Join(errtrack.ErrAmbiguousEffect, runErr, ErrProtocol), receipt: receipt}
+	}
+	if err != nil || receipt.Model != req.Model || !receipt.valid() {
+		return nil, errors.Join(runErr, errtrack.ErrAmbiguousEffect, errors.New("acp: missing or inconsistent provider receipt"))
+	}
+	if runErr != nil {
+		return nil, &failedTurn{cause: runErr, receipt: receipt}
+	}
+	if launch.gateway != nil && !launch.gateway.confirms(result.Text) {
+		return nil, &failedTurn{cause: errors.Join(errtrack.ErrAmbiguousEffect, ErrProtocol), receipt: receipt}
+	}
+	// The host must enforce the cap before inference. An upstream breach
+	// remains billable, but its decision must never release a tool.
+	if req.MaxTokens > 0 && receipt.Output > req.MaxTokens {
+		return nil, &failedTurn{cause: p.unsupported("provider output above the requested token limit"), receipt: receipt}
+	}
+	if result.StopReason != "end_turn" || len(snap.Tools) != 0 || !receipt.matches(ctx, snap.StateReport["usage"]) {
+		return receipt.failure("acp: unqualified terminal state, native tool or usage"), nil
+	}
+	blocks, err := turnBlocks(ctx, req, result.Text)
+	if err != nil {
+		return receipt.failure("acp: invalid decision"), nil
+	}
+	return receipt.events(blocks), nil
+}
+
+func (p TurnProvider) run(ctx context.Context, launch TurnLaunch, system json.RawMessage, input string, images []promptImage) (Candidate, Snapshot, error) {
+	var attempted atomic.Bool
+	client := NewClient(launch.Stream, ClientOptions{validateFrame: validTurnFrame, MaxFrameBytes: launch.MaxFrameBytes, Request: func(_ context.Context, method string, _ json.RawMessage) (any, *RPCError) {
+		attempted.Store(true)
+		if method == "session/request_permission" {
+			return map[string]any{"outcome": map[string]string{"outcome": "cancelled"}}, nil
+		}
+		return nil, &RPCError{Code: -32601, Message: "Method not found"}
+	}})
+	defer client.Close()
+	if launch.gateway != nil {
+		defer launch.gateway.disarm()
+	}
+	info, err := client.Initialize(ctx)
+	if err != nil {
+		return Candidate{}, Snapshot{}, err
+	}
+	if info.Info != p.Agent {
+		return Candidate{}, Snapshot{}, p.unsupported("adapter identity")
+	}
+	if len(images) != 0 && !info.supportsImages() {
+		return Candidate{}, Snapshot{}, p.unsupported("session.prompt.image")
+	}
+	session, err := client.NewSession(ctx, SessionRequest{Cwd: launch.Cwd, Meta: launch.Meta, SystemPrompt: system})
+	if err != nil {
+		return Candidate{}, Snapshot{}, err
+	}
+	id := session.SessionID
+	if launch.Configure != nil {
+		if err := launch.Configure(ctx, client, id); err != nil {
+			return Candidate{}, Snapshot{}, err
+		}
+	}
+	if err := client.SetTitle(ctx, id, "Iterion"); err != nil {
+		return Candidate{}, Snapshot{}, err
+	}
+	if attempted.Load() {
+		return Candidate{}, Snapshot{}, p.unsupported("agent-initiated requests")
+	}
+	if launch.gateway != nil && !launch.gateway.arm() {
+		return Candidate{}, Snapshot{}, p.unsupported("inference during setup")
+	}
+	// One insertion in a fresh session. The key is session-scoped. A lost
+	// acknowledgement never causes automatic submission to a new session.
+	sub, err := client.prompt(ctx, id, input, "iterion-turn", images)
+	if sub == nil {
+		// An RPC rejection contradicting observed activity on this fresh,
+		// single-writer session is not evidence that nothing was inserted.
+		snap, _ := client.Snapshot(id)
+		if len(snap.Messages) != 0 || len(snap.Tools) != 0 || snap.State != "idle" {
+			err = errors.Join(errtrack.ErrAmbiguousEffect, err)
+		}
+		return Candidate{}, Snapshot{}, err
+	}
+	var result Candidate
+	if err == nil {
+		result, err = sub.Wait(ctx)
+	}
+	if err == nil {
+		// Freeze admission at the candidate. A first inference made during
+		// close cannot justify a decision already made before that call.
+		if launch.gateway != nil {
+			launch.gateway.disarm()
+		}
+		err = client.CloseSession(ctx, id)
+	}
+	if err != nil {
+		return Candidate{}, Snapshot{}, errors.Join(errtrack.ErrAmbiguousEffect, err)
+	}
+	// Wait is a candidate. Close is the final barrier: a last patch can
+	// retract the answer before the agent acknowledges the close.
+	client.mu.Lock()
+	state := client.sessions[id]
+	final, ok := state.candidate(sub)
+	key := state.turnMessage(sub.messageID)
+	snap := clone(state.Snapshot)
+	client.mu.Unlock()
+	if attempted.Load() || !ok || final.StopReason != result.StopReason || final.Text != result.Text ||
+		(final.StopReason == "end_turn" && !matchesDecision(ctx, snap.Messages[key]["content"], final.Text)) {
+		return Candidate{}, Snapshot{}, errors.Join(errtrack.ErrAmbiguousEffect, ErrProtocol)
+	}
+	return result, snap, nil
+}
+
+// A fresh decision session admits only the acknowledged user and a single
+// agent message. Even its first chunk must follow the echo. Thoughts and
+// session notices are independent of the answer.
+func (s *sessionState) turnMessage(userID string) string {
+	user := "user_message:" + userID
+	if s.firstAgentContent <= max(s.firstSeen[user], s.contentSeq[user]) {
+		return ""
+	}
+	var answer string
+	for _, key := range s.MessageOrder {
+		switch {
+		case strings.HasPrefix(key, "user_message:") && key != user:
+			return ""
+		case strings.HasPrefix(key, "agent_message:"):
+			if answer != "" || s.contentSeq[key] >= s.idleSeq {
+				return ""
+			}
+			answer = key
+		}
+	}
+	return answer
+}
+
+// textOf is a display projection. Before dispatch, require every block
+// to be unambiguous text and account for every byte of the decision.
+func matchesDecision(ctx context.Context, raw json.RawMessage, answer string) bool {
+	value, err := delegate.ExactValueContract().DecodeValue(ctx, raw)
+	blocks, ok := value.([]any)
+	if err != nil || !ok || len(blocks) == 0 {
+		return false
+	}
+	for _, item := range blocks {
+		block, ok := item.(map[string]any)
+		if !ok || block["type"] != "text" {
+			return false
+		}
+		for key := range block {
+			switch key {
+			case "type", "text", "_meta", "annotations":
+			default:
+				return false
+			}
+		}
+		text, ok := block["text"].(string)
+		if !ok {
+			return false
+		}
+		answer, ok = strings.CutPrefix(answer, text)
+		if !ok {
+			return false
+		}
+	}
+	return answer == ""
+}
+
+// Qualify raw frames before encoding/json can merge duplicate fields or
+// accept differently cased spellings of a struct tag. An invalid frame must
+// never reach the reducer or resolve a pending call, even for one instant.
+func validTurnFrame(ctx context.Context, raw json.RawMessage) bool {
+	frame, ok, err := delegate.ExactValueContract().DecodeObject(ctx, raw)
+	if err != nil || !ok {
+		return false
+	}
+	params, _ := frame["params"].(map[string]any)
+	result, _ := frame["result"].(map[string]any)
+	info, _ := result["info"].(map[string]any)
+	return exactFieldNames(frame, "jsonrpc", "id", "method", "params", "result", "error") &&
+		exactFieldNames(params, "sessionId", "update") &&
+		exactFieldNames(result, "protocolVersion", "info", "capabilities", "sessionId", "configOptions", "title", "messageId") &&
+		exactFieldNames(info, "name", "version")
+}
+
+// Preserve extension fields, but disallow aliases for typed wire fields.
+func exactFieldNames(object map[string]any, names ...string) bool {
+	for key := range object {
+		for _, name := range names {
+			if key != name && strings.EqualFold(key, name) {
+				return false
+			}
+		}
+	}
+	return true
+}

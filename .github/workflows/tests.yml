@@ -1343,7 +1343,7 @@ jobs:
           go test -mod=vendor -count=1 -v -timeout 5m ./cmd/iterion/... \
             -run '^(TestADeclaredAddressHeldInAnAccountsHistoryKeepsTheBoot|TestAnEarlierGrantsLateClearLeavesALaterGrantsMark|TestAKeyReplacedOutrightUnderARolloutKeepsTheDeclaredAdmin|TestAKeyReplacedOutrightWithARecreateRolloutLosesNoNewPassword|TestAMistypedKeyIDIsRecoveredWithTheDocumentedRing|TestAPendingAdminWithNoPasswordIsReissuedOnEveryStore|TestAPodThatLostTheCreationReconcilesTheAdmin|TestAPodThatLostTheTemporaryCreationReissuesWithoutLogging|TestAReissueAtBootClearsTheLockout|TestARotationAppliesWhateverInstantASignInLands|TestARotationRacingASignInsRewriteApplies|TestReplacingALostKeyTakesANewID|TestTheBootstrapReconcileRevokesWhatAClaimedAccountMinted|TestTheDocumentedRotationEndsTheIntrudersSSOLinks|TestTheHistoryHeldAddressRecoverySequence|TestTheLostKeyIsReadBackFromARunningPodFirst|TestTheReconcileLeavesNoPasswordlessAccountWithoutItsSignUpIdentity|TestTwoPodsCreatingTheDeclaredAdminAtOnceBothBoot)$'
 
-      - name: Subbot lease Mongo and NATS witness
+      - name: Subbot lease and ACP resume with Mongo and NATS
         env:
           ITERION_TEST_MONGO_URI: mongodb://localhost:27017/?replicaSet=rs0
           ITERION_TEST_NATS_URI: nats://localhost:4222
@@ -1369,7 +1369,7 @@ jobs:
             exit 1
           fi
           go test -mod=vendor -count=1 -v -timeout 5m ./pkg/store/mongo \
-            -run '^TestSubbotLeaseMongoNATS$'
+            -run '^(TestSubbotLeaseMongoNATS|TestACPResumeAcrossRunners)$'
 
       - name: Mongo diagnostics on failure
         # A harness failure that reads "ReplicaSetNoPrimary" AFTER the

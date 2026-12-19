@@ -15,6 +15,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 	"github.com/iterion-cloud/iterion/pkg/backend/modelroute"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/errtrack"
 	"github.com/iterion-cloud/iterion/pkg/llmroute"
 	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
@@ -31,6 +32,11 @@ import (
 // errors) and claw-code-go's *clawapi.APIError (returned by provider HTTP
 // clients on non-2xx responses, e.g. 429 / 5xx).
 func isRetryable(err error) bool {
+	// A transport failure can coexist with an undecided effect. Retrying
+	// the generation would replay the work whose outcome was lost.
+	if errtrack.IsAmbiguousEffect(err) {
+		return false
+	}
 	// A deterministic provider refusal (budget, capability, grammar, a 4xx
 	// refusing the request) meets the same answer on every attempt, however
 	// its status or its wording reads — LiteLLM serves a grammar refusal as
@@ -83,7 +89,7 @@ func statusCodeOf(err error) int {
 // heuristics, which are kept as a fallback for backends that haven't
 // been migrated yet (and for SDK-internal errors we don't own).
 func isDelegateRetryable(err error) bool {
-	if err == nil {
+	if err == nil || errtrack.IsAmbiguousEffect(err) {
 		return false
 	}
 	// Before every arm below, for isRetryable's reason: a provider refusal
@@ -1265,11 +1271,9 @@ type chainOutcome struct {
 // fresh and returning the first success — or an ErrChainExhausted
 // carrying every element's error once the chain runs out.
 //
-// "Failure" is any non-nil error from the retry loop: a non-retryable
-// error, or a retryable one that exhausted its budget. Context
-// cancellation / deadline is NOT an element failure — it is terminal for
-// the whole node, so it aborts the walk rather than thrashing through
-// every remaining element.
+// A failed element can yield to another route after its retry budget.
+// Cancellation, deadline expiry and an undecided effect stop the entire
+// walk. Changing providers cannot settle an earlier submission.
 //
 // Each fall-through evicts the node's in-process conversation, emits one
 // log note and one OnProviderFallback hook, and accumulates what the
@@ -1351,6 +1355,14 @@ func (e *ClawExecutor) dispatchChain(
 		out.FoldedSpend = spent.slices
 		return out
 	}
+	// A stop preserves the last execution's bill and every earlier attempt.
+	// A build error has no spend of its own and leaves the route unchanged.
+	stop := func(cause error) (chainOutcome, error) {
+		return itemised(chainOutcome{
+			Result: spent.applyTo(result), BackendName: lastBackend,
+			Route: lastModel, Provider: lastProvider, Task: lastTask,
+		}), cause
+	}
 	noteSpend := func(backendName string, task *delegate.Task, r delegate.Result) {
 		if r.Tokens > 0 || r.CostUSD > 0 {
 			spender = attemptLabel(backendName, task, r)
@@ -1414,6 +1426,9 @@ func (e *ClawExecutor) dispatchChain(
 			// `spent` is not applied twice when the walk ends on a
 			// trailing build error (R5180a7).
 			result = delegate.Result{}
+			if errtrack.IsAmbiguousEffect(buildErr) {
+				return stop(buildErr)
+			}
 			if !fallbackRemains {
 				break
 			}
@@ -1572,7 +1587,7 @@ func (e *ClawExecutor) dispatchChain(
 		// unrelated cause (R1486ff).
 		sessionDegraded := false
 		if err != nil && ctx.Err() == nil && exactClawApprovalFrom(ctx) == nil && task.SessionOptional && task.SessionID != "" &&
-			sessionResumeEligible(backendName) {
+			sessionResumeEligible(backendName) && !errtrack.IsAmbiguousEffect(err) {
 			switch cat := delegate.ClassifyFallback(err, isDelegateRetryable(err)); cat {
 			case delegate.FallbackUnclassified:
 				e.noteSessionDegrade(ctx, nodeID, backendName, task.SessionID, cat, err)
@@ -1648,16 +1663,8 @@ func (e *ClawExecutor) dispatchChain(
 		})
 		noteSpend(backendName, task, result)
 
-		if ctx.Err() != nil {
-			// Cancellation is terminal for the node, but it does not
-			// un-spend what the abandoned attempts already burned: fold
-			// `spent` in here exactly as the exhausted-chain tail does.
-			// Dropping it under-reported an abandoned route's tokens and
-			// cost to max_cost_usd, the org monthly cap and a lending
-			// donor's ledger — and the optional-session degrade made that
-			// reachable on a SINGLE-route node, where `spent` used to be
-			// provably empty at this point.
-			return itemised(chainOutcome{Result: spent.applyTo(result), BackendName: backendName, Route: task.Model, Provider: servingProvider(backendName, task), Task: lastTask}), err
+		if ctx.Err() != nil || errtrack.IsAmbiguousEffect(err) {
+			return stop(err)
 		}
 		cat := delegate.ClassifyFallback(err, isDelegateRetryable(err))
 		lastCat = cat

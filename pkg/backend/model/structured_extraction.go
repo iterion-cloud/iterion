@@ -54,6 +54,10 @@ type extractionClient struct {
 	closed               bool
 }
 
+func (c *extractionClient) ReturnsCompleteStream() bool {
+	return returnsCompleteStream(c.inner)
+}
+
 func (c *extractionClient) StreamResponse(ctx context.Context, req api.CreateMessageRequest) (<-chan api.StreamEvent, error) {
 	c.mu.Lock()
 	if c.closed {
@@ -87,13 +91,15 @@ func (c *extractionClient) observeResponse(info ResponseInfo) {
 		c.closed = true
 		if entered && info.Usage.UnreportedCalls == 0 {
 			c.unreportedAdjustment++
+		} else if !entered && info.Usage.UnreportedCalls != 0 {
+			c.unreportedAdjustment--
 		}
 	}
 	// A cold watchdog can expire before its scheduled client goroutine starts.
 	// Generation marks one abandoned call in that case; fence the delayed
 	// goroutine and remove that phantom observation from this helper's usage.
 	var idle *StreamIdleError
-	if errors.As(info.Error, &idle) && !entered {
+	if errors.As(info.Error, &idle) && !entered && !c.closed {
 		c.closed = true
 		c.unreportedAdjustment--
 	}

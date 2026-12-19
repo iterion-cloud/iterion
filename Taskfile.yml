@@ -400,6 +400,18 @@ tasks:
     cmds:
       - go test -tags clilive -count=1 -run TestCLILive -v ./pkg/backend/delegate/...
 
+  test:clilive:acp:
+    desc: Qualify pinned Claude ACP v2 against the house SDK with a loopback scripted model ($0 spend; explicit adapter and CLI paths required)
+    cmds:
+      - test -n "$ITERION_ACP_CLAUDE_ADAPTER" && test -n "$ITERION_ACP_CLAUDE_CLI"
+      - go test -mod=vendor -tags clilive -count=1 -run TestClaudeACP -v ./pkg/backend/acp
+
+  test:clilive:acp:codex:
+    desc: Qualify Codex ACP v2 with a loopback Responses API and session transfer ($0 spend, explicit adapter and CLI paths required)
+    cmds:
+      - test -n "$ITERION_ACP_CODEX_ADAPTER" && test -n "$ITERION_ACP_CODEX_CLI"
+      - go test -mod=vendor -tags clilive -count=1 -run TestCodexACP -v ./pkg/backend/acp
+
   test:clilive:compile:
     desc: Compile every -tags=clilive test without running anything, so the real-CLI proofs cannot bit-rot unseen
     cmds:

@@ -19,6 +19,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/backend/permission"
 	"github.com/iterion-cloud/iterion/pkg/backend/secretguard"
 	"github.com/iterion-cloud/iterion/pkg/backend/tool"
+	"github.com/iterion-cloud/iterion/pkg/errtrack"
 )
 
 // ---------------------------------------------------------------------------
@@ -205,7 +206,7 @@ func GenerateTextDirect(ctx context.Context, client api.APIClient, opts Generati
 			choice = nil
 		}
 		agg, err := callWithContextRetry(ctx, client, opts, &messages, choice)
-		if err != nil && choice != nil && isGrammarRefusal(err) {
+		if err != nil && choice != nil && isGrammarRefusal(err) && !errtrack.IsAmbiguousEffect(err) {
 			// The refusal is deterministic, and it comes before any token:
 			// the same turn, asked without a grammar, can succeed.
 			if agg != nil {
@@ -257,12 +258,32 @@ func GenerateTextDirect(ctx context.Context, client api.APIClient, opts Generati
 			break
 		}
 
-		// Append assistant message with the tool_use blocks.
-		messages = append(messages, assistantToolUseMessage(agg.text, agg.toolUses))
-
-		// Execute tools and append tool_result message.
-		toolResults, toolErr := executeToolsDirect(ctx, agg.toolUses, toolMap, opts.OnToolStarted, opts.OnToolCall, opts.Hooks, opts.MaterializeSecrets, opts.Permission, opts.toolObserversAudited || (requireExecutedTool && observerless))
+		toolResults, toolErr := executeToolsDirect(ctx, agg.toolUses, toolMap, opts.OnToolStarted, opts.toolCallObserver(), opts.Hooks, opts.MaterializeSecrets, opts.Permission, opts.toolObserversAudited || (requireExecutedTool && observerless))
 		unmaterializeEchoingResults(toolResults, agg.toolUses, opts.MaterializeSecrets, opts.UnmaterializeSecrets, opts.NamesSecret)
+
+		// A joined ErrAskUser must never turn an ambiguous effect into a
+		// resumable question or replace its cause with a malformed-pause error.
+		if toolErr != nil && errtrack.IsAmbiguousEffect(toolErr) {
+			return result(), toolErr
+		}
+
+		// The dispatcher stops at the first suspension. Pair its completed
+		// prefix before the pending call, or pause compaction will discard
+		// that prefix as unanswered. The pending call must stand alone for
+		// exact approval. Later calls never ran. This is still one step.
+		text, calls := agg.text, agg.toolUses
+		var ask *delegate.ErrAskUser
+		if n := len(toolResults); toolErr != nil && errors.As(toolErr, &ask) {
+			if n >= len(calls) || calls[n].ID != ask.PendingToolUseID {
+				return result(), errors.New("claw: inconsistent pending tool call in paused batch")
+			}
+			if n > 0 {
+				messages = append(messages, assistantToolUseMessage(text, calls[:n]), api.Message{Role: "user", Content: toolResults})
+				text = ""
+			}
+			calls = calls[n : n+1]
+		}
+		messages = append(messages, assistantToolUseMessage(text, calls))
 		if toolErr != nil {
 			// ErrAskUser (and any future suspension signal) bubbles up to
 			// the backend, which converts it into iterion's pause flow.
@@ -378,21 +399,21 @@ func captureFinalTurn(opts GenerationOptions, messages []api.Message, step int, 
 	if opts.OnTurnCapture == nil {
 		return
 	}
-	snap := append([]api.Message(nil), messages...)
-	if stepResult.Text != "" {
-		snap = append(snap, api.Message{
-			Role: "assistant",
-			Content: []api.ContentBlock{{
-				Type: "text",
-				Text: stepResult.Text,
-			}},
-		})
-	}
 	opts.OnTurnCapture(TurnCaptureInfo{
 		Step:         step,
 		Result:       stepResult,
-		Conversation: snap,
+		Conversation: terminalConversation(messages, stepResult.Text),
 	})
+}
+
+// terminalConversation gives turn capture and session persistence the same
+// final assistant text without changing the generation loop's retry prefix.
+func terminalConversation(messages []api.Message, text string) []api.Message {
+	snap := append([]api.Message(nil), messages...)
+	if text != "" {
+		snap = append(snap, api.Message{Role: "assistant", Content: []api.ContentBlock{{Type: "text", Text: text}}})
+	}
+	return snap
 }
 
 // captureToolRoundTurn fires OnTurnCapture at the natural end-of-iteration
@@ -947,8 +968,9 @@ func GenerateObjectDirect[T any](ctx context.Context, client api.APIClient, opts
 	reaskMessages := withTrailingUserText(messages, unforcedReaskInstruction(schemaName))
 	agg2, step2, reaskMessages, _, err2 := turn(reaskOpts, reaskMessages, nil, 2)
 	if err2 != nil {
-		if isContextEnd(err2) && ctx.Err() != nil {
-			// The run's own cancellation or deadline stays what it is.
+		if errtrack.IsAmbiguousEffect(err2) || (isContextEnd(err2) && ctx.Err() != nil) {
+			// StructuredOutputError deliberately hides its call error. Keep
+			// an undecided effect and the run's own cancellation visible.
 			return partial(), fmt.Errorf("structured output re-ask: %w", err2)
 		}
 		failure.Attempts = append(failure.Attempts, StructuredAttempt{Label: "unforced re-ask", Effort: reasoningEffortOf(reaskOpts), CallError: callFailureKind(err2)})
@@ -995,6 +1017,27 @@ func decodeStructured[T any](ctx context.Context, data []byte, obj *T) error {
 // request, a message, a task or a structured payload echoing what it was
 // given, an MCP tool whatever it reports — goes back to placeholders.
 var clawRawTools = regexp.MustCompile(`^(read_file|bash|repl|grep|workspace_grep|glob|file_edit|lsp|read_image|screenshot|computer_use|diagnostic_shell)$`)
+
+// toolCallObserver screens the observer's copy before it can enter an
+// event. Tool completion precedes the conversation's own de-materialization,
+// including for exact approvals and nested Codemode calls. Preserve the
+// original typed error for dispatch, which still owns retry and suspension.
+func (opts GenerationOptions) toolCallObserver() func(ToolCallInfo) {
+	observe, screen := opts.OnToolCall, opts.UnmaterializeSecrets
+	if observe == nil || screen == nil {
+		return observe
+	}
+	return func(info ToolCallInfo) {
+		info.Output = screen(info.Output)
+		if info.Error != nil {
+			message := info.Error.Error()
+			if masked := screen(message); masked != message {
+				info.Error = errors.New(masked)
+			}
+		}
+		observe(info)
+	}
+}
 
 // unmaterializeEchoingResults turns the known secret values an echoing
 // tool's result quotes back into their placeholders, in place.

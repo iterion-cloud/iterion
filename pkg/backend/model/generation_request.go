@@ -450,6 +450,14 @@ func wireModelIfDistinct(spec string) string {
 	return ""
 }
 
+// A complete stream has no network wait after StreamResponse. A watchdog
+// expiring during start can race a real effect, while one expiring as we
+// drain the local channel would incorrectly retry a settled turn.
+func returnsCompleteStream(client api.APIClient) bool {
+	provider, ok := client.(interface{ ReturnsCompleteStream() bool })
+	return ok && provider.ReturnsCompleteStream()
+}
+
 // callAndAggregate calls StreamResponse, aggregates the stream, fires the
 // OnResponse hook, and returns the aggregated result. On StreamResponse
 // failure it fires OnResponse with the error and returns nil, err.
@@ -487,11 +495,19 @@ func callAndAggregate(
 	// remaining time into aggregation instead of accidentally granting a
 	// second full cold window to a provider that returned a stream late.
 	coldRemaining := coldTimeout
-	if err == nil && coldTimeout > 0 {
+	complete := returnsCompleteStream(client)
+	if complete {
+		coldRemaining, idleTimeout = 0, 0
+	} else if err == nil && coldTimeout > 0 {
 		coldRemaining = time.Until(start.Add(coldTimeout))
 		if coldRemaining <= 0 {
 			err = &StreamIdleError{Phase: StreamIdleCold, Idle: coldTimeout}
 		}
+	}
+	// A transport can finish a whole agent turn before opening its stream.
+	// On that path a cold timeout cannot establish non-insertion.
+	if complete && errors.As(err, new(*StreamIdleError)) {
+		err = errors.Join(errtrack.ErrAmbiguousEffect, err)
 	}
 	err = streamVerdict(ctx, err)
 	if err != nil {
@@ -504,7 +520,18 @@ func callAndAggregate(
 		// so an observer that books an unreported cancellation itself sees
 		// this one already booked.
 		var booked *aggregatedResponse
-		if opened || errors.As(err, new(*StreamIdleError)) {
+		// Parent cancellation can preempt this select after insertion.
+		// Keep cancellation as the verdict, with a conservative unknown bill.
+		var report interface {
+			FailedCallUsage() (input, output, cacheRead, cacheWrite, thinking int)
+		}
+		if errors.As(err, &report) {
+			// A completed turn can fail validation before exposing a stream.
+			// Its known bill survives even a definitive, non-ambiguous refusal.
+			in, out, read, write, thinking := report.FailedCallUsage()
+			booked = &aggregatedResponse{err: err, usage: Usage{InputTokens: in, OutputTokens: out, TotalTokens: in + out, CacheReadTokens: read, CacheWriteTokens: write, ReasoningTokens: thinking}}
+		} else if opened || errors.As(err, new(*StreamIdleError)) || errtrack.IsAmbiguousEffect(err) ||
+			(complete && ctx.Err() != nil) {
 			booked = abandonedCall(err)
 		}
 		if opts.OnResponse != nil {
@@ -608,8 +635,8 @@ func streamVerdict(ctx context.Context, err error) error {
 
 // abandonedCall is the response of a request the cold watchdog gave up on:
 // it went out, and whatever the provider spent on it, nothing reported it.
-// A provider that answered with an error instead served nothing, and
-// callAndAggregate returns that error alone.
+// An ordinary refusal before opening a stream has no bill. An error
+// carrying FailedCallUsage supplies its own accounting instead.
 //
 // On a run cancelled while the stream starts, the select decides: a start
 // it received as opened is booked; one the cold timer or the parent's
