@@ -42,3 +42,30 @@ concurrently, so the state the cases share stays under the detector
 `CIGUARD_RACE_FULL=1` runs them under `-race` too. The same four-core
 measure fell from 878 s to 172 s. Never drop the package from the race
 partition: its in-process code keeps the detector.
+
+## Repeated scans in mutation tests
+
+In [#4515](https://github.com/iterion-cloud/iterion/issues/4515), the slowest
+job on four green PRs was `test-unit (1)`. The Exact source guard spent
+about 80% of its CPU time in the regexp engine. The same 153 mutations
+ran in 68 s before reuse and 8 s after it in one local profiling run.
+These are timings of the selection below. Other packages run concurrently
+in CI, so the job can save less.
+
+Run from the module root in Devbox with a fresh process for each sample.
+Compare the sorted passing test names as well as package elapsed time.
+
+```sh
+set -o pipefail
+CGO_ENABLED=0 GOMAXPROCS=4 go test -mod=vendor -count=1 -json \
+  -run '^(TestExactSourceGuard.*|TestNoReleaseShipsUnprobed|TestTheGuardReadsWhatAGoRunExecutes)$' \
+  ./internal/ciguard |
+  jq -r 'select(.Action == "pass") | .Test // ("package seconds " + (.Elapsed | tostring))' |
+  sort
+```
+
+Each mutation runs on its own tree. The guard shares regexp matches
+and parsed references keyed by their full inputs. Always follow those
+references in the current tree. A script can change while the step
+invoking it stays identical. Repeat with `CGO_ENABLED=1 CIGUARD_RACE_FULL=1`
+and `-race` to exercise every case against the shared caches.
