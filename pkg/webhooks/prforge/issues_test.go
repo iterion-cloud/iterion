@@ -140,6 +140,22 @@ func TestParseIssues_ForgejoLabelUpdated(t *testing.T) {
 	if p.UpdatedAt != "2026-12-18T10:15:22+01:00" {
 		t.Fatalf("updated_at = %q, want the forge's own stamp verbatim", p.UpdatedAt)
 	}
+	if p.CreatedAt != "2026-12-18T09:00:00+01:00" {
+		t.Fatalf("created_at = %q, want the forge's own stamp verbatim", p.CreatedAt)
+	}
+}
+
+// A payload that omits created_at says nothing of the issue's creation: the
+// stamp is empty, never the event's own.
+func TestParseIssues_AnAbsentCreationStampIsAnEmptyOne(t *testing.T) {
+	p, err := ParseIssues([]byte(`{"action":"label_updated","repository":{"full_name":"o/r"},
+	  "issue":{"number":9,"updated_at":"2026-12-18T10:15:22+01:00","labels":[]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.CreatedAt != "" || p.UpdatedAt != "2026-12-18T10:15:22+01:00" {
+		t.Fatalf("created_at = %q, updated_at = %q, want the first empty and the second verbatim", p.CreatedAt, p.UpdatedAt)
+	}
 }
 
 // `labels: []` (the issue has none) and an omitted `labels` (the forge said

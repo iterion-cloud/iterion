@@ -1589,9 +1589,11 @@ showed, which the server remembers
   forge showed it, the issue's `updated_at` at that event, what the last
   event made the issue gain, and the last label change judged — the labels it
   added and the hash of its body. One small document in
-  `webhook_issue_labels`, keyed on tenant, webhook, project and issue. A key
-  over 1024 bytes is not a path: it is not remembered, and the label change
-  says so. It never expires, and no index serves it beyond `_id`.
+  `webhook_issue_labels`, keyed on tenant, webhook, project and issue — a few
+  kilobytes at most. A key over 1024 bytes is not a path, and a label set
+  whose names exceed 4096 bytes is no set a forge shows (theirs are capped at
+  50 characters): neither is remembered, and a label change says so. It
+  never expires, and no index serves it beyond `_id`.
 - **What feeds it.** Every `issues` delivery of the webhook that carries the
   issue's label set and passes the event and project allowlists — the
   opening, an edit, a close, and each label change. A delivery the webhook
@@ -1608,16 +1610,27 @@ showed, which the server remembers
   change of the issue look older than one already seen. It orders against
   nothing.
 - **A replay takes the lane.** A delivery whose bytes are those of the last
-  label change judged adds what that change added, and the lane decides: the
-  replay of a delivery that failed after the memory moved — a draining
-  replica, a lane that could not be read once, a launch that failed —
-  launches, and the replay of one that launched is its duplicate. Forgejo and
-  Gitea redeliver nothing by themselves (a task is marked delivered before it
-  is sent), so their manual replay is the retry the `503` asks for.
-- **One request, several events.** The forge's edit form saves labels,
-  assignees and milestone in one request, and its deliveries need not keep
-  their order. When another event of the same second shows the change's
-  resulting set first, the change adds what that event made the issue gain.
+  label change judged adds what that change added — less any of its labels a
+  later event showed gone from the issue, which its row names — and the lane
+  decides: the replay of a delivery that failed after the memory moved — a
+  draining replica, a lane that could not be read once, a launch that failed
+  — launches, and the replay of one that launched is its duplicate. Forgejo
+  and Gitea redeliver nothing by themselves (a task is marked delivered
+  before it is sent), so their manual replay is the retry the `503` asks for.
+- **Several events in one second.** An issue's creation notifies its labels,
+  its assignees and its milestone in one go, and an API edit of an issue
+  notifies its title, its assignees and its milestone in one request: several
+  events of one second, whose deliveries need not keep their order. When
+  other events of that second show the change's resulting set first, each
+  gains nothing by itself and the change adds what the first one made the
+  issue gain.
+- **The label event of a creation is no gesture.** An issue created with the
+  trigger label receives, in the opening's own second, the label change that
+  creation notifies — showing the set the opening showed. Without
+  `auto_implement_on_open` its row says the label was already present at the
+  opening and names the gesture (remove and re-apply); with it the opening is
+  the trigger, and the creation's label event is ordinary traffic: its row
+  says what it was, and nothing is logged.
 - **Never blind.** A label change on an issue no earlier issues event was
   remembered for cannot say which label it added. It launches nothing and
   its row says why (`…previous labels are unknown… remove and re-apply the
@@ -1637,7 +1650,8 @@ showed, which the server remembers
   (on the direct lane) or carded answer (on the board lane). A change that
   leaves the labels as the last event showed them, a trigger label among
   them, says what to do (`…a label already present at the opening, or a
-  removal that was never delivered…`).
+  removal that was never delivered…`). A replay answers what its first
+  delivery answered.
 
 **Assumed limits.**
 
@@ -1649,7 +1663,10 @@ showed, which the server remembers
   label removed and applied again within one second carries the same stamp
   and the same bytes as its first application, and is read as its replay —
   as on GitHub. Two label changes stamped in the same second and delivered
-  out of order are remembered in arrival order.
+  out of order are remembered in arrival order: when a non-label event of
+  that second shows their final set before both, the first change adds
+  nothing against that set and its label is not launched — the second
+  launches its own.
 - **A forged stamp within the hour.** A stamp less than an hour ahead of the
   server is read as a time: a forged one makes the issue's real changes look
   older than an event already seen for at most that hour.
@@ -1659,8 +1676,13 @@ showed, which the server remembers
   an outage; neither forge redelivers by itself — leaves the memory on an
   older set. A removal lost that way makes the re-application read as no
   change, and the row says to remove and re-apply; a lost opening makes the
-  first label change a first sight. The forge's replay of the lost delivery
-  repairs it.
+  first label change a first sight. The forge's replay of a lost label
+  change launches what that change added when no later event of the issue was
+  remembered since; once one was, the replay is older than an event already
+  seen, and the gesture is remove and re-apply.
+- **The creation's label change delivered before its opening.** The issue's
+  labels are then unknown, and the row says the first sight — under the
+  zero-touch lane too: nothing is guessed in either direction.
 - **Two deliveries of one issue handled at once.** When the older one is
   judged after the newer one is remembered, it adds nothing and is answered
   as older: by then its label is already gone.

@@ -71,11 +71,10 @@ type laneForge struct {
 	// already in place, so there is no "before" to pin.
 	predatesTheSpine bool
 	// webhook is the id of the webhook the forge's fixture mints, provider
-	// its webhook provider, prelude the deliveries its adapter sends before
-	// a label's own, and laneKey the pre-hash base of a trigger's lane.
+	// its webhook provider, and laneKey the pre-hash base of a trigger's
+	// lane.
 	webhook  string
 	provider webhooks.Provider
-	prelude  int
 	laneKey  func(trigger string) string
 	// deliveryIDNamesEvent says whether the forge's delivery header names
 	// the EVENT, so that two ids are two events and one id is one event
@@ -156,7 +155,6 @@ func laneForges() []laneForge {
 			name:     "forgejo",
 			webhook:  "fjw",
 			provider: webhooks.ProviderForgejo,
-			prelude:  1,
 			laneKey:  func(trigger string) string { return "fj|issue|t1|fjw|acme/widgets|42|" + trigger },
 			// A Forgejo label event names no added label: the handler diffs
 			// it against the label memory, which the forge's own deliveries
@@ -788,9 +786,9 @@ func (f *failingFirstRead) GetByIdempotencyKey(ctx context.Context, key string) 
 	return f.DeliveryStore.GetByIdempotencyKey(ctx, key)
 }
 
-// failingFirstReads fails the first n idempotency reads: on a forge whose
-// adapter sends deliveries before the label's own, the lane's own reads begin
-// only after them.
+// failingFirstReads fails the first n idempotency reads of the store it
+// wraps. The deliveries a forge's adapter sends before a label's own read no
+// lane (no trigger label names one), so the lane's own reads are the first.
 type failingFirstReads struct {
 	webhooks.DeliveryStore
 	failures int
@@ -852,7 +850,7 @@ func TestTriggerLane_AnUnreadableLaneRefusesTheDeliveryRetryably(t *testing.T) {
 			t.Run("direct, the absorbed-row read alone", func(t *testing.T) {
 				s, runs, counter := newDirectLaneServer(t)
 				deliver := f.bind(t, s, "")
-				s.webhookDeliveries = &failingFirstReads{DeliveryStore: s.webhookDeliveries, failures: 1 + f.prelude}
+				s.webhookDeliveries = &failingFirstReads{DeliveryStore: s.webhookDeliveries, failures: 1}
 				w := deliver(f.labeled("2026-11-18T10:00:00Z", "implement"))
 				if w.Code != http.StatusServiceUnavailable || runs.count() != 0 || monthlyRuns(t, counter) != 0 {
 					t.Fatalf("code=%d body=%s launches=%d, want 503 and nothing launched or metered", w.Code, w.Body.String(), runs.count())

@@ -44,6 +44,8 @@ type IssuesEvent struct {
 		// carries other bytes than its first, while a redelivery repeats
 		// them. Empty when the payload omits it.
 		UpdatedAt string `json:"updated_at"`
+		// CreatedAt is the forge's timestamp of the issue's creation.
+		CreatedAt string `json:"created_at"`
 		// AuthorAssociation is GitHub's relationship of the issue author to
 		// the repo (OWNER|MEMBER|COLLABORATOR|CONTRIBUTOR|NONE|…); Forgejo
 		// omits it (empty).
@@ -96,6 +98,11 @@ type ParsedIssue struct {
 	// It is the only ordering signal an issues delivery carries: forges do
 	// not guarantee delivery order. Empty when the payload omits it.
 	UpdatedAt string
+	// CreatedAt is the forge's own `issue.created_at`, verbatim. An issue's
+	// creation notifies its label change in the same second: a label change
+	// stamped in that second is the creation's own. Empty when the payload
+	// omits it.
+	CreatedAt string
 }
 
 // ParseIssues decodes an issues webhook body from GitHub or Forgejo/Gitea
@@ -123,6 +130,7 @@ func ParseIssues(body []byte) (ParsedIssue, error) {
 		IssueLabels:       labelNames(e.Issue.Labels),
 		HasIssueLabels:    e.Issue.Labels != nil,
 		UpdatedAt:         e.Issue.UpdatedAt,
+		CreatedAt:         e.Issue.CreatedAt,
 	}, nil
 }
 

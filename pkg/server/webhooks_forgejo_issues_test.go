@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -15,8 +16,10 @@ import (
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/boardmongo"
 	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
 	"github.com/iterion-cloud/iterion/pkg/knowledge"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/orgusage"
 	"github.com/iterion-cloud/iterion/pkg/webhooks"
 	"github.com/iterion-cloud/iterion/pkg/webhooks/prforge"
@@ -44,8 +47,15 @@ func fjIssueConfig(t *testing.T, s *Server) (webhooks.Config, string) {
 // it (services/webhook/notifier.go): an IssuePayload carrying the action, the
 // issue — number 42 of acme/widgets, its whole label set and its updated_at —
 // the repository and the sender, and no Label. No label is `[]`; the forge
-// always sends the set.
+// always sends the set. The issue was created a month before.
 func fjIssueBody(action string, labels []string, updatedAt string) string {
+	return fjIssueBodyCreated("2026-11-18T09:00:00Z", action, labels, updatedAt)
+}
+
+// fjIssueBodyCreated is fjIssueBody for an issue created at createdAt — the
+// forge's `issue.created_at`, which an issue's creation and its own label
+// change share to the second.
+func fjIssueBodyCreated(createdAt, action string, labels []string, updatedAt string) string {
 	names := make([]string, 0, len(labels))
 	for _, l := range labels {
 		names = append(names, fmt.Sprintf(`{"id": 1, "name": %q}`, l))
@@ -53,7 +63,7 @@ func fjIssueBody(action string, labels []string, updatedAt string) string {
 	return `{"action": "` + action + `", "number": 42,
 	  "issue": {"id": 1234, "number": 42,
 	    "title": "Add a CSV export endpoint", "body": "Users need their data as CSV.",
-	    "state": "open", "updated_at": "` + updatedAt + `", "labels": [` + strings.Join(names, ", ") + `],
+	    "state": "open", "created_at": "` + createdAt + `", "updated_at": "` + updatedAt + `", "labels": [` + strings.Join(names, ", ") + `],
 	    "user": {"login": "alice"}, "html_url": "https://forgejo.example/acme/widgets/issues/42"},
 	  "repository": {"id": 7, "name": "widgets", "owner": "acme", "full_name": "acme/widgets",
 	    "clone_url": "https://forgejo.example/acme/widgets.git", "default_branch": "main"},
@@ -171,6 +181,40 @@ func (h *fjIssues) changeBody(labels ...string) (string, *httptest.ResponseRecor
 	h.t.Helper()
 	body := fjIssueBody(prforge.IssueActionLabelUpdated, labels, h.at(time.Minute))
 	return body, h.deliver(body)
+}
+
+// created delivers the opening of an issue created now — its created_at and
+// its updated_at in the same second, as the forge stamps them — carrying
+// labels, and returns that second. The forge notifies an issue's creation
+// with its label change in that same second (creationChange).
+func (h *fjIssues) created(labels ...string) (string, *httptest.ResponseRecorder) {
+	h.t.Helper()
+	at := h.at(time.Second)
+	return at, h.deliver(fjIssueBodyCreated(at, "opened", labels, at))
+}
+
+// creationChange delivers the label change the forge notifies when an issue
+// is created with labels: stamped in the creation's second, showing the set
+// the opening showed.
+func (h *fjIssues) creationChange(at string, labels ...string) *httptest.ResponseRecorder {
+	h.t.Helper()
+	return h.deliver(fjIssueBodyCreated(at, prforge.IssueActionLabelUpdated, labels, at))
+}
+
+// event delivers a non-label event of the issue — assigned, milestoned,
+// edited, closed… — stamped at and showing labels.
+func (h *fjIssues) event(action string, labels []string, at string) *httptest.ResponseRecorder {
+	h.t.Helper()
+	return h.deliver(fjIssueBody(action, labels, at))
+}
+
+// fjQuiet points the server's logger at a buffer and returns it: what the
+// lane warns lands there.
+func fjQuiet(h *fjIssues) *bytes.Buffer {
+	h.t.Helper()
+	var buf bytes.Buffer
+	h.s.logger = iterlog.New(iterlog.LevelWarn, &buf)
+	return &buf
 }
 
 // wantFilteredReason asserts the answer of a label change that launches
@@ -988,5 +1032,357 @@ func TestSpineIssueLabel_ForgejoPartialRedeliveryStartsTheUnclaimedBot(t *testin
 	}
 	if got := f.launchesByBot("nestor"); got != 1 {
 		t.Fatalf("nestor launches = %d, want 1 — absorbed by its serving claim, twice", got)
+	}
+}
+
+// An issue's creation notifies its labels, its assignees and its milestone in
+// one go, and an API edit of an issue notifies its title, its assignees and
+// its milestone in one request: several events of one second, whose
+// deliveries need not keep their order. Each non-label event of that second
+// gains nothing by itself; the label change still adds what the first one
+// showed the issue gain.
+//
+// Mutations: let a second event of the second replace the first one's gain
+// by its own empty difference → red on "the label change after two events of
+// its second" (nothing launched) and on the unknown issue's reason.
+func TestForgejoIssues_ASecondEventOfTheSameSecondKeepsTheChangeItsGain(t *testing.T) {
+	h := newFjIssues(t)
+	h.opened()
+	at := h.at(time.Minute)
+	h.event("assigned", []string{"implement"}, at)
+	h.event("milestoned", []string{"implement"}, at)
+	wantLaunched(t, h.deliver(fjIssueBody(prforge.IssueActionLabelUpdated, []string{"implement"}, at), "d-3"),
+		"the label change after two events of its second")
+	if n := h.runs.count(); n != 1 {
+		t.Fatalf("launches = %d, want 1", n)
+	}
+	// Never blind, the second time too.
+	quiet := newFjIssues(t)
+	atq := quiet.at(time.Minute)
+	quiet.event("assigned", []string{"implement"}, atq)
+	quiet.event("milestoned", []string{"implement"}, atq)
+	wantFilteredReason(t, quiet.deliver(fjIssueBody(prforge.IssueActionLabelUpdated, []string{"implement"}, atq), "d-3"),
+		"the label change after two first-sight events of its second", issueLabelsTwinUnknown)
+	if n := quiet.runs.count(); n != 0 {
+		t.Fatalf("launches = %d, want 0", n)
+	}
+}
+
+// A stated limit (ADR-192): a change is read against the last event
+// remembered, so two label changes of one second delivered after a
+// non-label event of that second showed their final set are judged in
+// arrival order — the first adds nothing against the final set, and its
+// label is not launched; the second launches its own. This pins the limit: a
+// change here is a change of what the documentation promises.
+func TestForgejoIssues_TwoChangesOfOneSecondAreJudgedInArrivalOrder(t *testing.T) {
+	h := newFjIssues(t)
+	h.opened()
+	at := h.at(time.Minute)
+	h.event("assigned", []string{"bug", "implement"}, at) // their final set, shown first
+	wantFilteredReason(t, h.deliver(fjIssueBody(prforge.IssueActionLabelUpdated, []string{"implement"}, at), "d-1"),
+		"the first change, delivered after the final set", issueLabelsNoTrigger)
+	wantLaunched(t, h.deliver(fjIssueBody(prforge.IssueActionLabelUpdated, []string{"bug", "implement"}, at), "d-2"),
+		"the second change, against the first one's set")
+	if n := h.runs.count(); n != 1 {
+		t.Fatalf("launches = %d, want 1 — the first change's label is what the limit costs", n)
+	}
+}
+
+// An issue's creation notifies its label change in the same second as its
+// opening, its assignees in between: the label was present when the issue
+// opened, which is no label gesture. Without the zero-touch lane the row says
+// so and names the gesture; with it the opening is the trigger, and the
+// creation's label event is ordinary traffic — no advice, no warning.
+//
+// Mutations: read the opening as a first sight → red on "the creation's label
+// change" (the first-sight reason); read the creation's label change as one
+// to advise under the zero-touch lane → red on its reason and on the warning.
+func TestForgejoIssues_TheLabelChangeOfACreationIsNoGesture(t *testing.T) {
+	t.Run("without the zero-touch lane", func(t *testing.T) {
+		h := newFjIssues(t)
+		logs := fjQuiet(h)
+		at, w := h.created("implement")
+		if w.Code != http.StatusOK || laneResp(t, w)["status"] != webhooks.StatusFiltered {
+			t.Fatalf("the opening with the label: code=%d body=%s, want 200 filtered", w.Code, w.Body.String())
+		}
+		h.event("assigned", []string{"implement"}, at)
+		wantFilteredReason(t, h.creationChange(at, "implement"), "the creation's label change", issueLabelsSetUnchanged)
+		if n := h.runs.count(); n != 0 || !strings.Contains(logs.String(), issueLabelsSetUnchanged) {
+			t.Fatalf("launches = %d (want 0), log = %q, want the warning that names the gesture", n, logs.String())
+		}
+		// The gesture the row names launches.
+		h.change()
+		wantLaunched(t, h.change("implement"), "the label applied after a removal")
+	})
+	t.Run("under the zero-touch lane", func(t *testing.T) {
+		h := newFjIssues(t)
+		h.cfg.AutoImplementOnOpen = true
+		h.cfg.AuthorAllowlist = []string{"alice"}
+		logs := fjQuiet(h)
+		at, w := h.created("implement")
+		wantLaunched(t, w, "the opening")
+		h.event("milestoned", []string{"implement"}, at)
+		wantFilteredReason(t, h.creationChange(at, "implement"), "the creation's label change", issueLabelsAtOpening)
+		if n := h.runs.count(); n != 1 || strings.Contains(logs.String(), "label change") {
+			t.Fatalf("launches = %d (want 1, the opening), log = %q, want no line about a label change", n, logs.String())
+		}
+		// A label change judged in that second makes the next one any other:
+		// the same set again changed nothing, and the row says so.
+		if w := h.deliver(fjIssueBodyCreated(at, prforge.IssueActionLabelUpdated, []string{"docs", "implement"}, at), "d-3"); w.Code != http.StatusOK {
+			t.Fatalf("an unrelated label applied in the creation second: code=%d body=%s, want 200 filtered", w.Code, w.Body.String())
+		}
+		again := strings.Replace(fjIssueBodyCreated(at, prforge.IssueActionLabelUpdated, []string{"docs", "implement"}, at), `"login": "alice"`, `"login": "bob"`, 1)
+		wantFilteredReason(t, h.deliver(again, "d-4"), "the same set again after a judged change", issueLabelsSetUnchanged)
+		// The label applied later, after a removal, is a trigger of its own.
+		h.runs.end("run-1")
+		h.change()
+		wantLaunched(t, h.change("implement"), "the label applied after a removal")
+	})
+	t.Run("the label change delivered before the opening", func(t *testing.T) {
+		// The issue's labels are then unknown, and the row says the first
+		// sight: nothing is guessed in either direction.
+		h := newFjIssues(t)
+		h.cfg.AutoImplementOnOpen = true
+		h.cfg.AuthorAllowlist = []string{"alice"}
+		at := h.at(time.Second)
+		wantFilteredReason(t, h.creationChange(at, "implement"), "the creation's label change, delivered first", issueLabelsFirstSight)
+		wantLaunched(t, h.deliver(fjIssueBodyCreated(at, "opened", []string{"implement"}, at), "d-2"), "the opening")
+		if n := h.runs.count(); n != 1 {
+			t.Fatalf("launches = %d, want 1", n)
+		}
+	})
+}
+
+// A label change failed after the label memory moved, and a later event
+// showed its label gone — the removal was never delivered. The replay adds
+// nothing of a label the memory has seen gone, and says so.
+//
+// Mutations: give the replay every label the change added, whatever the
+// memory has shown since → red on "the replay" (a launch).
+func TestForgejoIssues_AReplayAddsNothingOfALabelTheMemoryHasSeenGone(t *testing.T) {
+	h := newFjIssues(t)
+	h.opened()
+	body := fjIssueBody(prforge.IssueActionLabelUpdated, []string{"implement"}, h.at(time.Minute))
+	drained := make(chan struct{})
+	close(drained)
+	h.s.shutdown = drained
+	if w := h.deliver(body, "d-1"); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("the first delivery, on a draining replica: code=%d body=%s, want 503", w.Code, w.Body.String())
+	}
+	h.s.shutdown = make(chan struct{})
+	if w := h.event("closed", nil, h.at(time.Minute)); w.Code != http.StatusOK {
+		t.Fatalf("the close, carrying no label: code=%d body=%s", w.Code, w.Body.String())
+	}
+	wantFilteredReason(t, h.deliver(body, "d-3"), "the replay of the change", issueLabelsSeenGone)
+	if n := h.runs.count(); n != 0 {
+		t.Fatalf("launches = %d, want 0 — the label is gone from the issue", n)
+	}
+}
+
+// A replay answers what the first delivery answered: a label change refused
+// with a reason keeps it when its bytes come back.
+//
+// Mutations: answer a replayed change as one that added no trigger label →
+// red on both reasons.
+func TestForgejoIssues_AReplayKeepsTheReasonOfARefusedChange(t *testing.T) {
+	h := newFjIssues(t)
+	h.opened()
+	wantLaunched(t, h.deliver(fjIssueBody(prforge.IssueActionLabelUpdated, []string{"implement"}, h.at(time.Minute)), "d-1"), "the first application")
+	h.runs.end("run-1")
+	unchanged := fjIssueBody(prforge.IssueActionLabelUpdated, []string{"implement"}, h.at(time.Hour))
+	wantFilteredReason(t, h.deliver(unchanged, "d-2"), "the label applied again, the removal never delivered", issueLabelsSetUnchanged)
+	wantFilteredReason(t, h.deliver(unchanged, "d-3"), "that change replayed", issueLabelsSetUnchanged)
+
+	k := newFjIssues(t)
+	at := k.at(time.Minute)
+	k.event("assigned", []string{"implement"}, at)
+	twin := fjIssueBody(prforge.IssueActionLabelUpdated, []string{"implement"}, at)
+	wantFilteredReason(t, k.deliver(twin, "d-1"), "the label change after a first-sight assignment", issueLabelsTwinUnknown)
+	wantFilteredReason(t, k.deliver(twin, "d-2"), "that change replayed", issueLabelsFirstSight)
+	if n := k.runs.count(); n != 0 {
+		t.Fatalf("launches = %d, want 0", n)
+	}
+}
+
+// The replay story holds for a change whose gain a same-second twin showed:
+// what that twin gained is what the memory keeps for the change.
+//
+// Mutations: keep the change's own empty difference instead of the twin's
+// gain → red on "the replay" (nothing launched).
+func TestForgejoIssues_AReplayOfATwinChangeAfterAFailedDeliveryLaunchesOnce(t *testing.T) {
+	h := newFjIssues(t)
+	h.opened()
+	at := h.at(time.Minute)
+	h.event("assigned", []string{"implement"}, at)
+	body := fjIssueBody(prforge.IssueActionLabelUpdated, []string{"implement"}, at)
+	h.s.webhookDeliveries = &failingFirstRead{DeliveryStore: h.s.webhookDeliveries}
+	if w := h.deliver(body, "d-1"); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("the change while the lane cannot be read once: code=%d body=%s, want 503", w.Code, w.Body.String())
+	}
+	wantLaunched(t, h.deliver(body, "d-2"), "the replay of the change whose lane could not be read once")
+	if n := h.runs.count(); n != 1 {
+		t.Fatalf("launches = %d, want 1", n)
+	}
+}
+
+// A label applied again while the previous run serves is absorbed, and its
+// replay is a duplicate for as long as that absorption exists — also once a
+// later change made it no longer the issue's last one, when the lane is read
+// here rather than by the tail.
+//
+// Mutations: ignore the row that answers the event → red on "the replay of
+// the absorbed application" (a filtered answer).
+func TestForgejoIssues_AReplayOfAnAbsorbedChangeIsAnsweredByItsAbsorption(t *testing.T) {
+	h := newFjIssues(t)
+	h.opened()
+	h.change("implement")
+	h.change()
+	absorbed, w := h.changeBody("implement")
+	wantDuplicate(t, w, "the label applied again while run-1 serves", "run-1")
+	wantFilteredReason(t, h.change("implement", "docs"), "an unrelated label added", issueLabelsNoTrigger)
+	if w := h.deliver(absorbed, "d-2"); w.Code != http.StatusOK || laneResp(t, w)["status"] != webhooks.StatusDuplicate {
+		t.Fatalf("the replay of the absorbed application, no longer the last change: code=%d body=%s, want 200 duplicate", w.Code, w.Body.String())
+	}
+	if n, got := h.runs.count(), monthlyRuns(t, h.counter); n != 1 || got != 1 {
+		t.Fatalf("launches = %d, monthly runs = %d, want 1 and 1", n, got)
+	}
+}
+
+// The memory holds a bounded label set — it keeps the set three times over,
+// and a forge's label names are short. A signed delivery naming a longer set
+// is not remembered: the memory row stays small whatever the body cap
+// allows, and a label change says why it launches nothing.
+//
+// Mutations: remember any set → red on "a label change naming a huge label"
+// (the reason) and on the memory read back; refuse without a reason → red on
+// the reason.
+func TestForgejoIssues_ALabelSetTooLargeIsNotRemembered(t *testing.T) {
+	h := newFjIssues(t)
+	huge := strings.Repeat("l", 1<<20)
+	if w := h.deliver(fjIssueBody("opened", []string{huge}, h.at(time.Second)), "d-0"); w.Code != http.StatusOK {
+		t.Fatalf("an opening naming a huge label: code=%d body=%s, want 200", w.Code, w.Body.String())
+	}
+	if _, err := h.s.webhookIssueLabels.Get(context.Background(), webhooks.IssueLabelsKey("t1", "fjw", "acme/widgets", "issue:42")); !errors.Is(err, webhooks.ErrNotFound) {
+		t.Fatalf("the memory after an opening naming a huge label: %v, want ErrNotFound", err)
+	}
+	wantFilteredReason(t, h.deliver(fjIssueBody(prforge.IssueActionLabelUpdated, []string{huge}, h.at(time.Minute)), "d-1"),
+		"a label change naming a huge label", issueLabelsSetTooLong)
+	if _, err := h.s.webhookIssueLabels.Get(context.Background(), webhooks.IssueLabelsKey("t1", "fjw", "acme/widgets", "issue:42")); !errors.Is(err, webhooks.ErrNotFound) {
+		t.Fatalf("the memory after a label change naming a huge label: %v, want ErrNotFound", err)
+	}
+	if n := h.runs.count(); n != 0 {
+		t.Fatalf("launches = %d, want 0", n)
+	}
+	// The bound is the names' total length.
+	for name, size := range map[string]int{"a set of exactly the bound": issueLabelsSetMaxBytes, "one byte over": issueLabelsSetMaxBytes + 1} {
+		t.Run(name, func(t *testing.T) {
+			k := newFjIssues(t)
+			k.deliver(fjIssueBody("opened", []string{strings.Repeat("l", size)}, k.at(time.Second)))
+			_, err := k.s.webhookIssueLabels.Get(context.Background(), webhooks.IssueLabelsKey("t1", "fjw", "acme/widgets", "issue:42"))
+			if remembered, want := err == nil, size <= issueLabelsSetMaxBytes; remembered != want {
+				t.Fatalf("a set of %d bytes: remembered = %v (%v), want %v", size, remembered, err, want)
+			}
+		})
+	}
+}
+
+// A claim the direct lane made keeps answering once a board serves the lane.
+// The replay of a change that is no longer the issue's last one names no
+// added label, so no tail runs: the lane is read here, and answers with that
+// claim — carded, as the tail answers a redelivery on a board lane.
+//
+// Mutations: answer it as the direct lane does → red on "the replay" (the
+// body); read the lane as a direct one → red likewise.
+func TestForgejoIssues_ADirectClaimAnswersCardedOnceABoardServesTheLane(t *testing.T) {
+	h := newFjIssues(t)
+	h.opened()
+	first, w := h.changeBody("implement")
+	wantLaunched(t, w, "the first application")
+	wantFilteredReason(t, h.change("implement", "docs"), "an unrelated label added", issueLabelsNoTrigger)
+	board, err := native.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.s.cfg.CloudBoardFor = func(string) native.BoardStore { return board }
+	h.s.cfg.CloudBoardCoordinator = &boardmongo.Coordinator{}
+
+	w = h.deliver(first, "d-2")
+	resp := laneResp(t, w)
+	row, err := h.s.webhookDeliveries.GetByIdempotencyKey(context.Background(),
+		knowledge.ChecksumHex([]byte("fj|issue|t1|fjw|acme/widgets|42|implement")))
+	if err != nil {
+		t.Fatalf("the direct lane's claim: %v", err)
+	}
+	if w.Code != http.StatusOK || resp["status"] != "carded" || resp["bot"] != "feature-dev" || resp["delivery_id"] != row.ID {
+		t.Fatalf("the replay once a board serves the lane: code=%d body=%s, want 200 carded naming the direct claim %s by feature-dev",
+			w.Code, w.Body.String(), row.ID)
+	}
+	if cards := len(laneCards(t, board)); cards != 0 {
+		t.Fatalf("cards = %d, want 0 — a replay cards nothing", cards)
+	}
+	if n := h.runs.count(); n != 1 {
+		t.Fatalf("launches = %d, want 1", n)
+	}
+}
+
+// nthReadFails fails the n-th idempotency read of the store it wraps (1-based)
+// and no other.
+type nthReadFails struct {
+	webhooks.DeliveryStore
+	n  int
+	so int
+}
+
+func (f *nthReadFails) GetByIdempotencyKey(ctx context.Context, key string) (webhooks.Delivery, error) {
+	f.so++
+	if f.so == f.n {
+		return webhooks.Delivery{}, errors.New("mongo: server selection timeout")
+	}
+	return f.DeliveryStore.GetByIdempotencyKey(ctx, key)
+}
+
+// A replay of a change that is no longer the issue's last one reads the lane
+// itself, with no tail behind it. A lane it cannot read — nor the claim that
+// lane hands back — refuses the delivery as retryable: nothing is answered
+// that a redelivery would contradict, and nothing is metered.
+//
+// Mutations: go on past a lane that cannot be read → red on "the lane cannot
+// be read"; go on past a claim that cannot be read → red on "the claim cannot
+// be read".
+func TestForgejoIssues_AReplayedChangeWhileTheLaneIsUnreadableIsRefusedRetryably(t *testing.T) {
+	for name, fail := range map[string]func(*Server){
+		"the lane cannot be read": func(s *Server) { s.webhookDeliveries = failingDeliveries{s.webhookDeliveries} },
+		"the claim cannot be read": func(s *Server) {
+			s.webhookDeliveries = &nthReadFails{DeliveryStore: s.webhookDeliveries, n: 3}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newFjIssues(t)
+			h.opened()
+			first, w := h.changeBody("implement")
+			wantLaunched(t, w, "the first application")
+			h.change("implement", "docs")
+			mem := h.s.webhookDeliveries
+			fail(h.s)
+			if w := h.deliver(first, "d-2"); w.Code != http.StatusServiceUnavailable {
+				t.Fatalf("the replay of a change no longer the last one: code=%d body=%s, want 503", w.Code, w.Body.String())
+			}
+			rows, err := mem.ListByWebhook(context.Background(), "t1", "fjw", 20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			named := 0
+			for _, row := range rows {
+				if row.Status == webhooks.StatusLaunchError && strings.Contains(row.Error, "trigger lane unavailable") {
+					named++
+				}
+			}
+			if named != 1 {
+				t.Fatalf("launch_error rows naming the lane = %d, want 1 — the replay alone was refused", named)
+			}
+			if n, got := h.runs.count(), monthlyRuns(t, h.counter); n != 1 || got != 1 {
+				t.Fatalf("launches = %d, monthly runs = %d, want 1 and 1", n, got)
+			}
+		})
 	}
 }

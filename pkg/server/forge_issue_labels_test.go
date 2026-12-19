@@ -173,12 +173,12 @@ func fjLabelReader(t *testing.T) (read func(action string, labels []string, at t
 }
 
 // The forge's replay of the last change judged adds what that change added
-// then — after a later non-label event too, since only events that change
-// no label can have followed it — and it does not move the memory back.
+// then — after a later non-label event too, as long as it shows the change's
+// labels on the issue — and it does not move the memory back.
 //
 // Mutations: never remember the change's hash → red on "the replay"; never
-// remember what it added → red likewise; remember on a replay → red on "the
-// memory stayed on the later event".
+// remember what it added → red likewise; let a replay fall through to the
+// memory → red on "the replay after a later event" (stale, adding nothing).
 func TestForgejoIssueLabels_AReplayAddsWhatTheChangeAdded(t *testing.T) {
 	read, _, rec := fjLabelReader(t)
 	t0 := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
@@ -238,5 +238,84 @@ func TestForgejoIssueLabels_AChangeAfterAChangeOfTheSameSetAddsNothing(t *testin
 	second := strings.Replace(fjIssueBody(prforge.IssueActionLabelUpdated, []string{"implement"}, at.Format(time.RFC3339)), `"login": "alice"`, `"login": "bob"`, 1)
 	if ch := raw(second); len(ch.added) != 0 {
 		t.Fatalf("a second change of the same second ending on the same set: added = %v, want none — the label was already there", ch.added)
+	}
+}
+
+// A second non-label event of the same second and set keeps the gain and the
+// known of the first: at the memory.
+//
+// Mutations: replace them by the second event's own empty difference → red
+// on both reads.
+func TestForgejoIssueLabels_ASecondTwinKeepsTheGain(t *testing.T) {
+	read, _, rec := fjLabelReader(t)
+	at := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	read("assigned", []string{"implement"}, at) // a first sight
+	read("milestoned", []string{"implement"}, at)
+	if got := rec(); got.Seen.Known || !slices.Equal(got.Seen.Added, []string{"implement"}) {
+		t.Fatalf("after a second first-sight event of the second: seen = %+v, want [implement] gained and not known", got.Seen)
+	}
+	read, _, rec = fjLabelReader(t)
+	read("opened", nil, at.Add(-time.Minute))
+	read("assigned", []string{"implement"}, at)
+	read("milestoned", []string{"implement"}, at)
+	if got := rec(); !got.Seen.Known || !slices.Equal(got.Seen.Added, []string{"implement"}) {
+		t.Fatalf("after a second event of the second: seen = %+v, want [implement] gained and known", got.Seen)
+	}
+}
+
+// An issue's opening is known from the start — the issue had no labels
+// before it — and gains nothing: the label change of the creation second
+// shows the same set, adds nothing, and is the creation's own.
+//
+// Mutations: remember an opening as a first sight that gained its set → red
+// on "the creation's label change" (a gain lent, the first-sight flag); read
+// a creation's label change as any other → red on the same line (atOpening).
+func TestForgejoIssueLabels_AnOpeningIsKnownAndGainsNothing(t *testing.T) {
+	at := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC).Format(time.RFC3339)
+	later := time.Date(2026, 12, 18, 10, 1, 0, 0, time.UTC).Format(time.RFC3339)
+	_, raw, rec := fjLabelReader(t)
+	raw(fjIssueBodyCreated(at, "opened", []string{"implement"}, at))
+	if got := rec(); !got.Seen.Known || len(got.Seen.Added) != 0 {
+		t.Fatalf("after the opening: seen = %+v, want known and nothing gained", got.Seen)
+	}
+	raw(fjIssueBodyCreated(at, "assigned", []string{"implement"}, at))
+	if got := rec(); !got.Seen.Known || len(got.Seen.Added) != 0 {
+		t.Fatalf("after an assignment of the opening's second: seen = %+v, want the opening's", got.Seen)
+	}
+	if ch := raw(fjIssueBodyCreated(at, prforge.IssueActionLabelUpdated, []string{"implement"}, at)); len(ch.added) != 0 || !ch.setUnchanged || !ch.atOpening {
+		t.Fatalf("the creation's label change: %+v, want nothing added, the set unchanged, at the opening", ch)
+	}
+	// A label applied in another second is a gesture.
+	if ch := raw(fjIssueBodyCreated(at, prforge.IssueActionLabelUpdated, []string{"implement", "docs"}, later)); !slices.Equal(ch.added, []string{"docs"}) {
+		t.Fatalf("a label applied later: added = %v, want [docs]", ch.added)
+	}
+	// The same set in another second, no label change judged yet, is any
+	// other change: it left the set as it was, and is not the opening's.
+	_, raw, _ = fjLabelReader(t)
+	raw(fjIssueBodyCreated(at, "opened", []string{"implement"}, at))
+	raw(fjIssueBodyCreated(at, "assigned", []string{"implement"}, at))
+	if ch := raw(fjIssueBodyCreated(at, prforge.IssueActionLabelUpdated, []string{"implement"}, later)); len(ch.added) != 0 || !ch.setUnchanged || ch.atOpening {
+		t.Fatalf("the same set in a later second: %+v, want the set unchanged and not at the opening", ch)
+	}
+}
+
+// The replay of the last change adds only the labels the memory still holds.
+//
+// Mutations: give the replay every label the change added → red on "the
+// replay" (bug added) and on "the replay once both are gone".
+func TestForgejoIssueLabels_AReplayAddsOnlyWhatTheMemoryStillHolds(t *testing.T) {
+	read, _, _ := fjLabelReader(t)
+	t0 := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	t1, t2, t3 := t0.Add(time.Minute), t0.Add(2*time.Minute), t0.Add(3*time.Minute)
+	read("opened", nil, t0)
+	change := fjIssueBody(prforge.IssueActionLabelUpdated, []string{"implement", "bug"}, t1.Format(time.RFC3339))
+	read(prforge.IssueActionLabelUpdated, []string{"implement", "bug"}, t1)
+	read("edited", []string{"implement"}, t2) // bug's removal was never delivered
+	if ch := read(prforge.IssueActionLabelUpdated, []string{"implement", "bug"}, t1, change); !slices.Equal(ch.added, []string{"implement"}) || !ch.seenGone {
+		t.Fatalf("the replay: %+v, want [implement] alone added, bug seen gone", ch)
+	}
+	read("edited", nil, t3)
+	if ch := read(prforge.IssueActionLabelUpdated, []string{"implement", "bug"}, t1, change); len(ch.added) != 0 || !ch.seenGone {
+		t.Fatalf("the replay once both are gone: %+v, want nothing added and seen gone", ch)
 	}
 }

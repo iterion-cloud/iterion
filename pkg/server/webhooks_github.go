@@ -513,7 +513,10 @@ func (s *Server) handlePRForgeIssues(ctx context.Context, w http.ResponseWriter,
 			return
 		}
 		if change.refused != "" {
-			s.warnf("webhooks: %s/%s: %s", cfg.Provider, meta.ProjectPath, change.refused)
+			// The project path stays out of the log: a refusal for a project
+			// too long to remember names one as long as the body cap. The
+			// delivery's audit row carries it.
+			s.warnf("webhooks: %s: %s", cfg.Provider, change.refused)
 			s.issueLabelMemoryRefusal(ctx, w, cfg, meta, payloadHash, srcIP, change.refused)
 			return
 		}
