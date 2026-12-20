@@ -36,12 +36,14 @@ type factorListResponse struct {
 	Factors []factorView `json:"factors"`
 }
 
+// Code answers a non-link method; a link answer omits it (a non-empty code
+// with method link is refused), so the schema does not require it.
 type verifyFactorRequest struct {
 	Next     string   `json:"next,omitempty"`
 	Ticket   string   `json:"ticket"`
 	FactorID string   `json:"factor_id"`
 	Method   mfa.Kind `json:"method"`
-	Code     string   `json:"code"`
+	Code     string   `json:"code,omitempty"`
 }
 
 type enrollFactorRequest struct {

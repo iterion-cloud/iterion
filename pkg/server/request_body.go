@@ -76,6 +76,15 @@ func admissionPolicy(method, path string) requestPolicy {
 	if p.public && strings.HasPrefix(path, "/api/") || strings.HasSuffix(path, "/start") || strings.HasSuffix(path, "/callback") {
 		p.write = true
 	}
+	// A GET that upgrades into a state-changing stream is a write, not an
+	// ordinary read: the run socket accepts mutating envelopes (cancel,
+	// pause, answer, queue edits) after the upgrade, the shell opens a PTY
+	// in the run worktree and the CDP bridge attaches to the run's browser.
+	// Its automatic HEAD is counted as a write with it.
+	switch method + " " + path {
+	case "GET /api/ws/runs/{id}", "GET /api/ws/runs/{id}/shell", "GET /api/runs/{id}/browser/cdp":
+		p.write = true
+	}
 	switch {
 	case path == "/api/me/mfa" || strings.HasPrefix(path, "/api/me/mfa/") || path == "/api/auth/mfa/verify":
 		p.landing, p.category = mfa.ScopeAccount, mfa.AccountSecurity

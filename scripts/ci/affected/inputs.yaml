@@ -149,7 +149,7 @@ packages:
   internal/sweep/mfagate:
     reads: ["**/*.go", "internal/sweep/mfagate/testdata/**", "pkg/server/**", "pkg/dispatcher/native/http.go", "pkg/dispatcher/manager.go"]
     module: true
-    why: "modtypes resolves callers, store contracts, transaction callbacks and throttled use stamps against the reviewed authority and other-writes inventories in testdata. routescan derives the served patterns from the server and its two dispatcher registrars"
+    why: "modtypes resolves callers, store contracts, transaction callbacks and throttled use stamps against the reviewed authority and other-writes inventories in testdata. routescan derives the served patterns from the server and its two dispatcher registrars; the state-changing GET cross-check reads pkg/server/testdata/step_up_routes.txt"
   internal/sweep/mintchokepoint:
     reads: ["**/*.go", "pkg/auth/**", "pkg/configshare/**", "pkg/forge/**", "pkg/server/**", "pkg/webhooks/**"]
     why: "the verdict-stamper and primitive-caller guards walk every non-test .go file from sweepwalk.ModuleRoot; the primitive and forge guards read the mint directories pkg/auth, pkg/configshare, pkg/forge, pkg/server and pkg/webhooks by name"

@@ -101,6 +101,9 @@ action pkg/auth.Service.writeStarter pkg/auth.Service.readStarter 1
 action pkg/auth.accountAction construct-pkg/auth/mfa.Action 1
 action pkg/auth.evaluateAction construct-pkg/auth/mfa.Action 1
 action pkg/server.Server.admitForgeApp pkg/server.Server.prepareTeamDoor 1
+action pkg/server.Server.answerTriggerUpdateReplay construct-pkg/auth/mfa.Action 1
+action pkg/server.Server.answerTriggerUpdateReplay pkg/auth.Service.PlanAction 1
+action pkg/server.Server.answerTriggerUpdateReplay pkg/auth.Service.StarterReplay 1
 action pkg/server.Server.applyBotAvatarEffect pkg/auth.Service.WriteStarter 1
 action pkg/server.Server.applyBotAvatarEffect pkg/server.Server.sendForgeEffect 1
 action pkg/server.Server.applyProvision pkg/auth.Service.CheckStarter 1
@@ -252,7 +255,7 @@ action pkg/server.Server.handleUpdatePluginSource pkg/server.Server.prepareTeamD
 action pkg/server.Server.handleUpdateSchedule pkg/server.Server.commitDoor 1
 action pkg/server.Server.handleUpdateSchedule pkg/server.Server.prepareTeamDoor 1
 action pkg/server.Server.handleUpdateTrigger pkg/server.Server.saveTrigger 1
-action pkg/server.Server.handleUpdateTrigger pkg/server.dispatchIntent 1
+action pkg/server.Server.handleUpdateTrigger pkg/server.dispatchIntent 2
 action pkg/server.Server.handleUpdateWebhook pkg/server.Server.commitDoor 1
 action pkg/server.Server.handleUpdateWebhook pkg/server.Server.prepareTeamDoor 1
 action pkg/server.Server.handleVerifyOrgSSODomain construct-pkg/auth.GrantChange 1
@@ -1154,6 +1157,7 @@ branch pkg/auth.resolveActionTarget OrgSettings 1
 branch pkg/auth.resolveActionTarget Platform 1
 branch pkg/auth.resolveActionTarget RequirePlatform 1
 branch pkg/auth.resolveActionTarget SignInConfig 1
+branch pkg/server.Server.answerTriggerUpdateReplay Credentials 1
 branch pkg/server.Server.attachmentWrite Credentials 1
 branch pkg/server.Server.attachmentWrite Platform 1
 branch pkg/server.Server.authError AccountSecurity 1
