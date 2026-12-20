@@ -13,12 +13,17 @@ import (
 
 // StepUpPrompt carries guidance for the refused operation, never permission
 // to replay it. There may be no usable answer on this account or deployment.
+// Scope, Minimum and ProofKind describe a resolved requirement or an issued
+// challenge: a refusal that issues no challenge (a personal access token, a
+// non-interactive client, a deployment without records) states only the
+// category, the age and the guidance, so the generated schema does not
+// require them.
 type StepUpPrompt struct {
 	ActID             string       `json:"act_id"`
 	Category          mfa.Category `json:"category"`
-	Scope             mfa.Scope    `json:"scope"`
-	Minimum           mfa.Level    `json:"minimum"`
-	ProofKind         string       `json:"proof_kind"`
+	Scope             mfa.Scope    `json:"scope" openapi:"optional"`
+	Minimum           mfa.Level    `json:"minimum" openapi:"optional"`
+	ProofKind         string       `json:"proof_kind" openapi:"optional"`
 	MaximumAgeSeconds int64        `json:"maximum_age_seconds"`
 	Challenge         *mfa.Prompt  `json:"challenge,omitempty"`
 }

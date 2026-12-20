@@ -185,5 +185,7 @@ func TestDoorReceiptsOfTheRemainingDoors(t *testing.T) {
 		doorExpect(f, "delete", w, 204)
 		w = doorSend(f, f.a, access, "DELETE", path, "", inTeam(doorKey2)...)
 		doorExpect(f, "delete-replay", w, 200)
+		w = doorSend(f, f.b, access, "PUT", path, edit, inTeam(doorKey4)...)
+		doorExpect(f, "update-replay-after-delete", w, 200)
 	})
 }

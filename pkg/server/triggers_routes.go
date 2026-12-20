@@ -764,6 +764,19 @@ var errForgeRowProjected = errors.New("forge subscriptions are projected from th
 
 func (s *Server) handleUpdateTrigger(w http.ResponseWriter, r *http.Request) {
 	tenant := s.triggerTenant(r)
+	var req triggerSubscriptionReq
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	// A committed edit answers its receipt before the stored row is read:
+	// the grant the original edit required (Manage when it decided
+	// credentials, Participate when it did not) lives in the keyed receipt
+	// binding and cannot be recomputed from a row a later editor changed —
+	// nor does the retry owe the row to still exist. The same probe precedes
+	// the row read on the webhook, schedule and binding doors.
+	if s.answerTriggerUpdateReplay(w, r, tenant, r.PathValue("id"), dispatchIntent(req)) {
+		return
+	}
 	cur, err := s.cfg.TriggerStore.Get(r.Context(), r.PathValue("id"))
 	if err == nil && cur.TenantID != tenant {
 		err = trigger.ErrSubscriptionNotFound
@@ -778,10 +791,6 @@ func (s *Server) handleUpdateTrigger(w http.ResponseWriter, r *http.Request) {
 	}
 	if cur.ForgeBinding != "" {
 		dispatcher.WriteErr(w, http.StatusConflict, errForgeRowProjected)
-		return
-	}
-	var req triggerSubscriptionReq
-	if !decodeJSON(w, r, &req) {
 		return
 	}
 	if err := req.validatePolicy(); err != nil {
@@ -993,6 +1002,37 @@ func deref(p *string) string {
 		return ""
 	}
 	return *p
+}
+
+// answerTriggerUpdateReplay answers the receipt of a committed update before
+// the route reads the stored row for its credential decision. The grant the
+// original edit required (Manage when it decided credentials, Participate
+// when it did not) is part of the keyed receipt binding and cannot be
+// recomputed from a row a later editor changed, so both bindings are tried;
+// only the original actor, request id and request digest match. No response
+// is written when neither binding holds a receipt.
+func (s *Server) answerTriggerUpdateReplay(w http.ResponseWriter, r *http.Request, tenant, id, intent string) bool {
+	if !s.authSvc.RecordsEnabled() || intent == "" {
+		return false
+	}
+	ctx := r.Context()
+	actor, ok := auth.FromContext(ctx)
+	if !ok || s.cfg.DisableAuth && actor.Credential == auth.CredentialDevMode {
+		return false
+	}
+	for _, grant := range []string{mfa.Manage, mfa.Participate} {
+		action := mfa.Action{Operation: "update-trigger", Target: id, Category: mfa.Credentials, Scope: mfa.ScopeForTeam("", tenant), Grant: grant}
+		start, err := s.authSvc.PlanAction(ctx, actor, action)
+		if err != nil {
+			continue
+		}
+		replay, err := s.authSvc.StarterReplay(ctx, start, []string{intent})
+		if err == nil && replay {
+			actDone(w, r)
+			return true
+		}
+	}
+	return false
 }
 
 // saveTrigger publishes the poller, its sequence and the subscription as

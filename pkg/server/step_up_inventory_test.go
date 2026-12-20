@@ -65,10 +65,17 @@ func validStepUpRoute(r RouteInfo, class string, p requestPolicy) bool {
 	if p.landing != landing {
 		return false
 	}
-	if class == "" {
-		// Only ordinary, authenticated reads can omit a row. A public
-		// operation or a GET consuming state must be named explicitly.
+	if class == "read" {
+		// An ordinary authenticated read: no state, no public path, named
+		// explicitly in the table so a GET added through any registration
+		// style (helper, factory, handler variable or registration alias) is
+		// a missing row until reviewed. Its automatic HEAD shares the policy.
 		return (r.Method == http.MethodGet || r.Method == http.MethodOptions) && !p.public && !p.write
+	}
+	if class == "" {
+		// No mounted route omits a row: an unlisted GET is refused rather
+		// than assumed to be an ordinary read.
+		return false
 	}
 	var category mfa.Category
 	public := false
@@ -122,8 +129,9 @@ func TestStepUpRouteInventory(t *testing.T) {
 			if !ok || !validStepUpRoute(r, classes[key], p) {
 				t.Errorf("route %s incorrect class %s", key, classes[key])
 			}
-			if r.Method == http.MethodGet && p.write {
-				// ServeMux automatically dispatches HEAD to GET.
+			if r.Method == http.MethodGet {
+				// ServeMux automatically dispatches HEAD to GET: an automatic
+				// HEAD shares the route's decision, read or write.
 				req := httptest.NewRequest(http.MethodHead, probePath(r.Pattern), nil)
 				if _, got := w.mux.Handler(req); got != key || srv.requestPolicy(req) != p {
 					t.Errorf("route %s missing HEAD policy", key)
@@ -166,5 +174,12 @@ func TestStepUpRouteInventoryRejectsMissingAuthority(t *testing.T) {
 	r = RouteInfo{"POST", "/api/new"}
 	if validStepUpRoute(r, "", admissionPolicy(r.Method, r.Pattern)) {
 		t.Error("accepted an unclassified write")
+	}
+	r = RouteInfo{"GET", "/api/new"}
+	if validStepUpRoute(r, "", admissionPolicy(r.Method, r.Pattern)) {
+		t.Error("accepted an unlisted read")
+	}
+	if !validStepUpRoute(r, "read", admissionPolicy(r.Method, r.Pattern)) {
+		t.Error("refused a declared read")
 	}
 }
