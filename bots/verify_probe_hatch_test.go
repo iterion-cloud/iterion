@@ -12,7 +12,6 @@ import (
 	"testing"
 	"unicode"
 
-	"github.com/iterion-cloud/iterion/internal/catalogtest"
 	"github.com/iterion-cloud/iterion/internal/gittest"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
@@ -66,28 +65,21 @@ func discoverReusePrechecks(t *testing.T) []reusePrecheck {
 	declares := map[string]bool{}
 	matched := map[string]bool{}
 	for _, rel := range mains {
-		pr := catalogtest.ParseBotUnit(rel)
-		if pr.File == nil {
-			continue
-		}
-		cr := ir.Compile(pr.File)
-		if cr.Workflow == nil {
-			continue
-		}
+		wf := readOnlyCatalogWorkflow(t, rel)
 		// A SECOND, independent signal that this bundle reuses a verify.sh: it
 		// declares the pre-check's own result schema. Independent of how the
 		// command spells its subprocess, which is the way the discriminator
 		// above can go stale without anyone noticing.
-		if cr.Workflow.Schemas["verify_probe_state"] != nil {
+		if wf.Schemas["verify_probe_state"] != nil {
 			declares[rel] = true
 		}
 		defaults := map[string]string{}
-		for name, v := range cr.Workflow.Vars {
+		for name, v := range wf.Vars {
 			if v != nil && v.HasDefault {
 				defaults[name] = fmt.Sprintf("%v", v.Default)
 			}
 		}
-		for node, raw := range cr.Workflow.Nodes {
+		for node, raw := range wf.Nodes {
 			tn, ok := raw.(*ir.ToolNode)
 			if !ok {
 				continue
@@ -95,7 +87,7 @@ func discoverReusePrechecks(t *testing.T) []reusePrecheck {
 			if !strings.Contains(tn.Command, decidesTheReuse) || !strings.Contains(tn.Command, printsTheVerdict) {
 				continue
 			}
-			found = append(found, reusePrecheck{rel: rel, node: node, command: tn.Command, vars: defaults, wf: cr.Workflow})
+			found = append(found, reusePrecheck{rel: rel, node: node, command: tn.Command, vars: defaults, wf: wf})
 			matched[rel] = true
 		}
 	}
@@ -672,6 +664,9 @@ func TestVerifyProbeNeverReusesAnEmptyGate(t *testing.T) {
 		for _, tc := range cases {
 			tc := tc
 			t.Run(c.rel+"/"+c.node+"/"+tc.name, func(t *testing.T) {
+				// Each case owns both directories. Keep its two probes in
+				// order so app-dev can reuse its own manifest fingerprint.
+				t.Parallel()
 				ws, scratch := t.TempDir(), t.TempDir()
 				// A build manifest, unchanged between the two passes below:
 				// app-dev's pre-check fingerprints the workspace's root-level

@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/iterion-cloud/iterion/internal/catalogtest"
 	"github.com/iterion-cloud/iterion/internal/gittest"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
@@ -62,28 +61,21 @@ func discoverScriptGateCarriers(t *testing.T) []scriptGateCarrier {
 	declares := map[string]bool{}
 	matched := map[string]bool{}
 	for _, rel := range mains {
-		pr := catalogtest.ParseBotUnit(rel)
-		if pr.File == nil {
-			continue
-		}
-		cr := ir.Compile(pr.File)
-		if cr.Workflow == nil {
-			continue
-		}
+		wf := readOnlyCatalogWorkflow(t, rel)
 		// A SECOND, independent signal that this bundle runs a verify.sh gate:
 		// it declares the gate's own result schema. Independent of how the
 		// command spells the exec, which is the way the discriminator above can
 		// go stale without anyone noticing.
-		if cr.Workflow.Schemas["verify_result"] != nil {
+		if wf.Schemas["verify_result"] != nil {
 			declares[rel] = true
 		}
 		defaults := map[string]string{}
-		for name, v := range cr.Workflow.Vars {
+		for name, v := range wf.Vars {
 			if v != nil && v.HasDefault {
 				defaults[name] = fmt.Sprintf("%v", v.Default)
 			}
 		}
-		for node, raw := range cr.Workflow.Nodes {
+		for node, raw := range wf.Nodes {
 			tn, ok := raw.(*ir.ToolNode)
 			if !ok || !strings.Contains(tn.Command, executesTheScript) {
 				continue

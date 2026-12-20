@@ -91,6 +91,33 @@ references in the current tree. A script can change while the step
 invoking it stays identical. Repeat with `CGO_ENABLED=1 CIGUARD_RACE_FULL=1`
 and `-race` to exercise every case against the shared caches.
 
+## Sharing read-only test inputs
+
+In [#4526](https://github.com/iterion-cloud/iterion/issues/4526), four
+discovery helpers in `bots` each compiled every `*/main.bot` on every
+call. They now reuse the checked-in workflows by path within a test
+process. Command and script helpers return strings. Each case still
+renders and runs its own program. For tests that edit a bot, change
+compiler settings or mutate the workflow, call
+`catalogtest.CompileBotFile` directly for a fresh copy.
+
+The 260 `TestVerifyProbeNeverReusesAnEmptyGate` cases run in the
+package's bounded parallel pool. Each case creates its own workspace
+and scratch directory. Keep both probes inside the case, in order.
+For `app-dev`, the second probe reads the manifest fingerprint written
+by the first.
+
+In `pkg/runview`, the three `TestEveryExecutorConstruction` tests took
+87.8 s together before and 27.4 s after sharing one source scan in a
+local four-core `-race -count=1` run. Each question keeps its own
+findings, including parse errors and sites the predicate cannot judge.
+Apply exemptions to those findings in the individual test. An exemption
+for bot identity may still require an answer about the sandbox.
+
+Measure with a fresh process for each sample. Compare the package time
+and test results together, since the first test to use a shared input
+pays for it. A faster package shortens CI only if it delays completion.
+
 ## Starting long packages early
 
 Go 1.26 starts package tests in argument order and can run several at

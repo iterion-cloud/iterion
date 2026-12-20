@@ -20,10 +20,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/iterion-cloud/iterion/internal/catalogtest"
 	"github.com/iterion-cloud/iterion/internal/gittest"
 	"github.com/iterion-cloud/iterion/pkg/backend/secretguard"
-	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 	"github.com/iterion-cloud/iterion/pkg/forge"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
@@ -738,32 +736,6 @@ func firstRef(s string) string {
 		return s[i:]
 	}
 	return s[i : i+j+2]
-}
-
-// toolScript extracts a tool node's `script:` body (language: py) from a
-// compiled bundle, the counterpart of toolCommand for script-form nodes.
-func toolScript(t *testing.T, rel, node string) string {
-	t.Helper()
-	pr := catalogtest.ParseBotUnit(rel)
-	if pr.File == nil {
-		t.Fatalf("parse produced no File")
-	}
-	cr := ir.Compile(pr.File)
-	if cr.Workflow == nil {
-		t.Fatalf("compile produced no Workflow")
-	}
-	raw, ok := cr.Workflow.Nodes[node]
-	if !ok {
-		t.Fatalf("no %s node", node)
-	}
-	tn, ok := raw.(*ir.ToolNode)
-	if !ok {
-		t.Fatalf("%s is %T, want *ir.ToolNode", node, raw)
-	}
-	if strings.TrimSpace(tn.Script) == "" {
-		t.Fatalf("%s has no script body", node)
-	}
-	return tn.Script
 }
 
 // runURLLit renders the python literal the engine substitutes for

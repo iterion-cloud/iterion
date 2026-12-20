@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/iterion-cloud/iterion/internal/catalogtest"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
@@ -38,22 +37,15 @@ func discoverDeliveryProbeCarriers(t *testing.T) []deliveryProbeCarrier {
 	var found []deliveryProbeCarrier
 	declares, matched := map[string]bool{}, map[string]bool{}
 	for _, rel := range mains {
-		pr := catalogtest.ParseBotUnit(rel)
-		if pr.File == nil {
-			continue
-		}
-		cr := ir.Compile(pr.File)
-		if cr.Workflow == nil {
-			continue
-		}
+		wf := readOnlyCatalogWorkflow(t, rel)
 		// A SECOND, independent signal that this bundle gates its delivery on
 		// the probe: it declares the probe's own result schema. Independent of
 		// how the command spells the payload, which is how the discriminator
 		// above can go stale without anyone noticing.
-		if cr.Workflow.Schemas["delivery_probe_state"] != nil {
+		if wf.Schemas["delivery_probe_state"] != nil {
 			declares[rel] = true
 		}
-		for node, raw := range cr.Workflow.Nodes {
+		for node, raw := range wf.Nodes {
 			tn, ok := raw.(*ir.ToolNode)
 			if !ok || !strings.Contains(tn.Command, deliveryProbeMarker) {
 				continue

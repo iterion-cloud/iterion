@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/iterion-cloud/iterion/internal/catalogtest"
 	"github.com/iterion-cloud/iterion/internal/gittest"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 	"github.com/iterion-cloud/iterion/pkg/treenoise"
@@ -322,31 +321,24 @@ func discoverForgePushers(t *testing.T) []forgePusher {
 	}
 	var found []forgePusher
 	for _, rel := range mains {
-		pr := catalogtest.ParseBotUnit(rel)
-		if pr.File == nil {
-			continue
-		}
-		cr := ir.Compile(pr.File)
-		if cr.Workflow == nil {
-			continue
-		}
+		wf := readOnlyCatalogWorkflow(t, rel)
 		bundle := filepath.Dir(rel)
 		p := forgePusher{bundle: bundle, rel: rel}
 		if _, err := os.Stat(filepath.Join(bundle, forgeMRSkill)); err == nil {
 			p.agentMR = true
 		}
 		routedTo := map[string]bool{}
-		for _, e := range cr.Workflow.Edges {
+		for _, e := range wf.Edges {
 			routedTo[e.To] = true
 		}
-		for node, raw := range cr.Workflow.Nodes {
+		for node, raw := range wf.Nodes {
 			if an, ok := raw.(*ir.AgentNode); ok {
 				// The agent whose CONTRACT is to open the pull request. Read
 				// off the output schema, never off the prompt: a campaign
 				// prompt names the forge MR skill too — to forbid it — so
 				// prose would read the loop body as a delivery and no gate
 				// could ever dominate it.
-				if opensAPullRequest(cr.Workflow, an.OutputSchema) {
+				if opensAPullRequest(wf, an.OutputSchema) {
 					p.deliveries = append(p.deliveries, node)
 				}
 				continue
@@ -360,7 +352,7 @@ func discoverForgePushers(t *testing.T) []forgePusher {
 				// Routed to, not merely present. A probe the graph never
 				// enters is a 230-line copy the drift guard keeps honest and
 				// no run ever executes — green here, and the push unproven.
-				if routedTo[node] || node == cr.Workflow.Entry {
+				if routedTo[node] || node == wf.Entry {
 					p.probed = append(p.probed, node)
 				} else {
 					p.orphanProbes = append(p.orphanProbes, node)
@@ -379,7 +371,7 @@ func discoverForgePushers(t *testing.T) []forgePusher {
 				// A declaration in a program that does NOT push is a GATE:
 				// it bounds a delivery performed further down the graph.
 				p.gates = append(p.gates, deliveryPush{node: node, program: body, owns: true})
-				if !routedTo[node] && node != cr.Workflow.Entry {
+				if !routedTo[node] && node != wf.Entry {
 					p.orphanGates = append(p.orphanGates, node)
 				}
 			}
@@ -390,7 +382,7 @@ func discoverForgePushers(t *testing.T) []forgePusher {
 		sort.Strings(p.deliveries)
 		sort.Slice(p.pushes, func(i, j int) bool { return p.pushes[i].node < p.pushes[j].node })
 		sort.Slice(p.gates, func(i, j int) bool { return p.gates[i].node < p.gates[j].node })
-		p.undominated, p.untypedRefusals = gateVerdict(cr.Workflow, p.gateNodes(), p.deliveries)
+		p.undominated, p.untypedRefusals = gateVerdict(wf, p.gateNodes(), p.deliveries)
 		if len(p.probed) == 0 && len(p.orphanProbes) == 0 && len(p.pushes) == 0 && len(p.gates) == 0 && !p.agentMR {
 			continue // holds the credential to READ a forge, never to deliver
 		}
