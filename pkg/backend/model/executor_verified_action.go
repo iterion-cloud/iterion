@@ -11,6 +11,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/errtrack"
 	"github.com/iterion-cloud/iterion/pkg/sandbox"
 )
 
@@ -124,6 +125,9 @@ func (e *ClawExecutor) executeVerifiedToolNode(ctx context.Context, node *ir.Too
 			for i := 0; i < node.Recovery.MaxRepairAttempts; i++ {
 				corrected, repairRes, rerr := e.selfRepair(ctx, node, lastStdout, lastStderr, lastCmd, data, &previousFingerprint)
 				if rerr != nil {
+					if errtrack.IsAmbiguousEffect(rerr) {
+						return nil, rerr
+					}
 					if errors.Is(rerr, errSelfRepairUnchanged) {
 						e.logVA(node.ID, fmt.Sprintf("self-repair stopped at attempt %d: proposal and failure evidence unchanged; duplicate command not executed", i+1))
 					} else {
@@ -160,6 +164,9 @@ func (e *ClawExecutor) executeVerifiedToolNode(ctx context.Context, node *ir.Too
 		if ir.ToolRecoveryAgentRung(node) {
 			for i := 0; i < node.Recovery.MaxAgentAttempts; i++ {
 				if aerr := e.agentRecovery(ctx, node, input, lastRung); aerr != nil {
+					if errtrack.IsAmbiguousEffect(aerr) {
+						return nil, aerr
+					}
 					e.logVA(node.ID, fmt.Sprintf("agent recovery attempt %d aborted: %v", i+1, aerr))
 					break
 				}

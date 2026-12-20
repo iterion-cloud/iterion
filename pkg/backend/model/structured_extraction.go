@@ -30,13 +30,13 @@ type StructuredExtractionInfo struct {
 }
 
 func newStructuredExtraction(ctx context.Context, model string, u Usage, success bool) StructuredExtractionInfo {
-	price, known := cost.EstimateUSDWithCacheKnownInEnv(ctx, model, u.InputTokens, u.OutputTokens, u.CacheReadTokens)
+	price, known := cost.EstimateUsageKnownInEnv(ctx, model, u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheWriteTokens)
 	outcome := "error"
 	if success {
 		outcome = "success"
 	}
 	return StructuredExtractionInfo{CallID: rand.Text(), Backend: delegate.BackendClaw, Model: model,
-		Provider: string(clawPinnedProvider(model)), InputTokens: u.InputTokens, OutputTokens: u.OutputTokens,
+		Provider: clawSpecProvider(model), InputTokens: u.InputTokens, OutputTokens: u.OutputTokens,
 		CacheReadTokens: u.CacheReadTokens, CacheWriteTokens: u.CacheWriteTokens,
 		UnreportedCalls: u.UnreportedCalls, CostUSD: price, CostKnown: known, Outcome: outcome}
 }
@@ -52,6 +52,10 @@ type extractionClient struct {
 	entered, responded   int
 	unreportedAdjustment int
 	closed               bool
+}
+
+func (c *extractionClient) ReturnsCompleteStream() bool {
+	return returnsCompleteStream(c.inner)
 }
 
 func (c *extractionClient) StreamResponse(ctx context.Context, req api.CreateMessageRequest) (<-chan api.StreamEvent, error) {
@@ -82,18 +86,24 @@ func (c *extractionClient) finish() bool {
 func (c *extractionClient) observeResponse(info ResponseInfo) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if info.unserved {
+		c.responded = c.entered
+		return
+	}
 	entered := c.entered > c.responded
 	if errors.Is(info.Error, context.Canceled) || errors.Is(info.Error, context.DeadlineExceeded) {
 		c.closed = true
-		if entered && info.Usage.UnreportedCalls == 0 {
+		if entered && !info.Usage.hasCharge() {
 			c.unreportedAdjustment++
+		} else if !entered && info.Usage.UnreportedCalls != 0 {
+			c.unreportedAdjustment--
 		}
 	}
 	// A cold watchdog can expire before its scheduled client goroutine starts.
 	// Generation marks one abandoned call in that case; fence the delayed
 	// goroutine and remove that phantom observation from this helper's usage.
 	var idle *StreamIdleError
-	if errors.As(info.Error, &idle) && !entered {
+	if errors.As(info.Error, &idle) && !entered && !c.closed {
 		c.closed = true
 		c.unreportedAdjustment--
 	}

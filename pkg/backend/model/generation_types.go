@@ -42,6 +42,8 @@ type RequestInfo struct {
 
 // ResponseInfo is passed to the OnResponse hook after a generation call completes.
 type ResponseInfo struct {
+	// The complete-turn provider withdrew before admitting inference.
+	unserved bool
 	// Latency is the time from request to response.
 	Latency time.Duration
 

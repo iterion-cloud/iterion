@@ -15,6 +15,9 @@ const (
 	// published — only a publication queues a run, so the message belongs to
 	// an attempt that is over, whatever the run's status now.
 	DropSupersededAttempt Drop = "superseded_attempt"
+	// DropPendingModelEffect protects an invocation that has no durable
+	// continuation yet. Only its current owner may finish it.
+	DropPendingModelEffect Drop = "pending_model_effect"
 	// DropExplicitResumeRequired: a rewound run waits for an operator's
 	// resume; a launch message does not resume it.
 	DropExplicitResumeRequired Drop = "explicit_resume_required"
@@ -71,6 +74,9 @@ func (a Admission) Proceeds() bool { return a.Drop == "" }
 func Admit(msg *RunMessage, run *store.Run) Admission {
 	if Superseded(msg, run) {
 		return Admission{Drop: DropSupersededAttempt}
+	}
+	if len(run.PendingModelEffects) != 0 {
+		return Admission{Drop: DropPendingModelEffect}
 	}
 	if run.ResumeRequiresExplicit && msg.Resume == nil {
 		return Admission{Drop: DropExplicitResumeRequired}

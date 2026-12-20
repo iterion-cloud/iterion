@@ -158,6 +158,7 @@ func (s *Service) sandboxContainerReapable(ctx context.Context, runID string) bo
 // status writer is not.
 //
 // Logic per orphan:
+//   - pending effect  → failed_resumable with a final, non-replayable outcome
 //   - has Checkpoint  → failed_resumable (user can iterion resume)
 //   - no Checkpoint   → failed           (no recovery point; restart)
 //
@@ -286,17 +287,17 @@ func (s *Service) reconcileOrphans(parent context.Context) {
 			continue
 		}
 		newStatus := store.RunStatusFailed
-		if r2.Checkpoint != nil {
+		if r2.Checkpoint != nil || len(r2.PendingModelEffects) != 0 {
 			newStatus = store.RunStatusFailedResumable
 		}
-		if err := s.store.UpdateRunStatusCoded(ctx, id, newStatus, ReasonProcessOrphaned, store.FailureProcessOrphaned); err != nil {
+		if changed, err := RecordOrphan(ctx, s.store, r2, newStatus, ReasonProcessOrphaned, store.RunOutcomeMeta{Code: store.FailureProcessOrphaned}); err != nil {
 			s.logger.Warn("runview: reconcile %s: %v", id, err)
-		} else {
+		} else if changed {
 			// The document alone is not the record: every other terminal
 			// transition writes the timeline too, and a consumer that
 			// triages by the events (the run console, a headless router)
 			// would otherwise read a run that simply stopped mid-flight.
-			s.emitOrphanReaped(ctx, id, newStatus)
+			s.emitOrphanReaped(ctx, r2, newStatus)
 			s.logger.Info("runview: reconciled orphan run %s → %s", id, newStatus)
 		}
 		_ = lock.Unlock()
@@ -772,19 +773,51 @@ func (s *Service) markUndecided(runID string, nodes []string) {
 	}
 }
 
+// RecordOrphan settles the snapshot whose owner the caller proved absent.
+// A late continuation or a new effect on the same execution changes the
+// revision. Neither can be judged on the evidence of the older snapshot.
+func RecordOrphan(ctx context.Context, runs store.RunStore, run *store.Run, status store.RunStatus, reason string, meta store.RunOutcomeMeta) (bool, error) {
+	if !run.Status.CanStartExecution() {
+		return false, nil
+	}
+	if err := runtime.CheckModelEffectReplay(run); err != nil {
+		status = store.RunStatusFailedResumable
+		reason = runtime.OperatorMessage(err)
+		meta = store.RunOutcomeMeta{Code: store.FailureAmbiguousEffect, Continuation: store.ContinuationFinal, ExactQueuedAt: meta.ExactQueuedAt}
+	}
+	from := []store.RunStatus{run.Status}
+	cas := store.AsRunOutcomeCASStore(runs)
+	if len(run.PendingModelEffects) != 0 && (cas == nil || run.ExecutionEpoch == "") {
+		return false, fmt.Errorf("cannot settle a model effect without an execution fence")
+	}
+	if cas == nil {
+		// Old stores can only compare the status of an ordinary orphan.
+		return runs.UpdateRunOutcome(ctx, run.ID, status, reason, meta, from)
+	}
+	// A legacy run can acquire its first epoch while remaining running.
+	// Compare the absence we observed as well as its original revision.
+	expected := store.RunOutcomeExpectation{
+		Version: run.CASVersion, Epoch: run.ExecutionEpoch, ExpectMissingEpoch: run.ExecutionEpoch == "",
+	}
+	return cas.UpdateRunOutcomeIf(ctx, run.ID, expected, status, reason, meta, from)
+}
+
 // emitOrphanReaped writes the orphan sweep's verdict on the run's
 // TIMELINE. The document alone leaves a consumer that triages by the
 // events — the run console, a headless outcome router — reading a run
 // that simply stopped mid-flight, with no code and no reason: the same
 // defect as a terminal status with an empty error. Best-effort: a missed
 // event must never keep an orphan flagged `running`.
-func (s *Service) emitOrphanReaped(ctx context.Context, runID string, status store.RunStatus) {
+func (s *Service) emitOrphanReaped(ctx context.Context, run *store.Run, status store.RunStatus) {
+	runID := run.ID
 	data := map[string]any{
 		"error":       ReasonProcessOrphaned,
 		"code":        string(store.FailureProcessOrphaned),
 		"interrupted": true,
 	}
-	if status == store.RunStatusFailedResumable {
+	if err := runtime.CheckModelEffectReplay(run); err != nil {
+		data["code"], data["error"], data["resumable"] = string(store.FailureAmbiguousEffect), runtime.OperatorMessage(err), false
+	} else if status == store.RunStatusFailedResumable {
 		data["resumable"] = true
 	}
 	if _, err := s.store.AppendEvent(ctx, runID, store.Event{
@@ -815,10 +848,9 @@ func (s *Service) reconcileRun(ctx context.Context, runID string) (*store.Run, b
 	if r.Status != store.RunStatusRunning {
 		return r, false, nil
 	}
-	// If the manager already tracks this run, it's live in this
-	// process — leave it alone, resume will reject with the active
-	// status error.
-	if s.manager.Active(runID) {
+	// As in reconcileOrphans, a cloud server's no-op lock cannot prove
+	// that a remote runner is gone, even between two model calls.
+	if s.manager.Active(runID) || !s.store.Capabilities().CrossProcessLock {
 		return r, false, nil
 	}
 	lock, err := s.store.LockRun(ctx, runID)
@@ -843,11 +875,14 @@ func (s *Service) reconcileRun(ctx context.Context, runID string) (*store.Run, b
 	// entry — either way the studio can offer the resume button.
 	newStatus := store.RunStatusFailedResumable
 	const reason = "orphan reconciled on resume request: server had no live goroutine for run"
-	if err := s.store.UpdateRunStatusCoded(ctx, runID, newStatus, reason, store.FailureProcessOrphaned); err != nil {
-		_ = lock.Unlock()
+	changed, err := RecordOrphan(ctx, s.store, r2, newStatus, reason, store.RunOutcomeMeta{Code: store.FailureProcessOrphaned})
+	_ = lock.Unlock()
+	if err != nil {
 		return r2, false, fmt.Errorf("reconcile %s: %w", runID, err)
 	}
-	_ = lock.Unlock()
+	if !changed {
+		return r2, false, nil
+	}
 	if s.logger != nil {
 		s.logger.Info("runview: reconciled orphan run %s on demand → %s", runID, newStatus)
 	}

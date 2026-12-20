@@ -105,7 +105,9 @@ func TestEveryPreEngineReturnHasARecorder(t *testing.T) {
 	// delivery's pickup, a cause refuseBeforeEngine never records on the run:
 	// its coverage is TestTheDeliveryRefusesARunBornAgainAfterItsPickup, not
 	// the recorded-verdict pipeline.
-	for _, phase := range []string{"finalization"} {
+	// The after-pickup model guard also has no right to write an outcome
+	// (TestPendingModelEffectAfterPickupStopsWithoutMutation).
+	for _, phase := range []string{"finalization", "model_effect"} {
 		if phases[phase] != 1 {
 			t.Errorf("phase %s has %d recorder calls", phase, phases[phase])
 		}
@@ -178,8 +180,8 @@ func TestEveryPreEngineReturnHasARecorder(t *testing.T) {
 	for pos := range unvisited {
 		t.Errorf("new control flow before engine needs recorder inventory: %s", fs.Position(pos))
 	}
-	if direct != 10 {
-		t.Errorf("direct refusal exits=%d want10", direct)
+	if direct != 11 {
+		t.Errorf("direct refusal exits=%d want11", direct)
 	}
 	for _, name := range []string{"r.failUnloadableIR", "r.admitAttempt", "r.guardEngineRequirement", "r.capacityBeforeEngine"} {
 		if specialized[name] != 1 {

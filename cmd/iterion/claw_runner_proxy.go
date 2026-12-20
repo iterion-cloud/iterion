@@ -38,6 +38,10 @@ type proxyDispatcher struct {
 
 	nextID atomic.Uint64
 
+	modelGate   chan struct{} // serializes the whole model round trip
+	modelSeq    uint64        // guarded by modelGate
+	modelFailed bool          // guarded by mu
+
 	// approvalInFlight / approvalCh hold the approval ask currently
 	// blocking (guarded by mu). While one blocks, mid-stream traffic that
 	// names no pending call is a protocol breach: the dispatcher refuses
@@ -54,11 +58,15 @@ type proxyDispatcher struct {
 // before any [proxyDispatcher.callTool] (or future [callAskUser])
 // invocation.
 func newProxyDispatcher(stdin io.Reader, stdout io.Writer) *proxyDispatcher {
+	reader := delegate.NewEnvelopeReader(stdin)
+	// A malformed private frame may not even have a readable type.
+	reader.OmitDecodePayload()
 	return &proxyDispatcher{
-		reader:  delegate.NewEnvelopeReader(stdin),
-		writer:  delegate.NewEnvelopeWriter(stdout),
-		pending: make(map[string]chan delegate.Envelope),
-		done:    make(chan struct{}),
+		reader:    reader,
+		modelGate: make(chan struct{}, 1),
+		writer:    delegate.NewEnvelopeWriter(stdout),
+		pending:   make(map[string]chan delegate.Envelope),
+		done:      make(chan struct{}),
 	}
 }
 
@@ -112,6 +120,9 @@ func (d *proxyDispatcher) start() {
 // (V2-4) session_replay; all carry the ID of their corresponding
 // outbound request.
 func (d *proxyDispatcher) route(env delegate.Envelope) {
+	if d.routeModelReply(env) {
+		return
+	}
 	if env.ID != "" {
 		d.mu.Lock()
 		ch, ok := d.pending[env.ID]
@@ -178,6 +189,9 @@ func (d *proxyDispatcher) route(env delegate.Envelope) {
 func (d *proxyDispatcher) failAllPending(err error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if errors.Is(err, errModelRelay) {
+		d.modelFailed = true
+	}
 	if err == nil {
 		err = errors.New("runner: launcher closed envelope channel")
 	}
@@ -211,6 +225,10 @@ func (d *proxyDispatcher) call(ctx context.Context, env delegate.Envelope) (dele
 	}
 	ch := make(chan delegate.Envelope, 1)
 	d.mu.Lock()
+	if d.modelFailed {
+		d.mu.Unlock()
+		return delegate.Envelope{}, errModelRelay
+	}
 	d.pending[env.ID] = ch
 	d.mu.Unlock()
 

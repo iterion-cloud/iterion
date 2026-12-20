@@ -173,7 +173,7 @@ func effortAfterCut(ctx context.Context, opts GenerationOptions) (lowered Genera
 	if from == "" {
 		return opts, "", false
 	}
-	to, _ = gatewayReasoningEffort(ctx, opts.Model, coerceEffortForModel("low", modelroute.Parse(opts.Model).CapabilityID()), iterlog.NewFromEnv(os.Stderr).Warn)
+	to, _ = gatewayReasoningEffort(ctx, opts.Model, coerceEffortForRoute("low", modelroute.Parse(opts.Model)), iterlog.NewFromEnv(os.Stderr).Warn)
 	if to == "" || effortRank(to) >= effortRank(from) {
 		return opts, "", false
 	}

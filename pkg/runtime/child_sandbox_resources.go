@@ -342,6 +342,15 @@ func (r *childPathRun) HostExecutesCommands() bool {
 	return ok && hr.HostExecutesCommands()
 }
 
+// ProxyEndpoint keeps the parent's egress policy visible through every
+// child devbox decorator, including nested sub-bots.
+func (r *childPathRun) ProxyEndpoint() string {
+	if proxy, ok := r.Run.(sandbox.ProxiedRun); ok {
+		return proxy.ProxyEndpoint()
+	}
+	return ""
+}
+
 // Preserve the capability tested by script staging and delegate state mirroring.
 type childCopyPathRun struct {
 	*childPathRun

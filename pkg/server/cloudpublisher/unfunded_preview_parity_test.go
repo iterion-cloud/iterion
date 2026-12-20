@@ -580,11 +580,11 @@ func TestMetadataFunding_TwinsTheBundleReadingChannelForChannel(t *testing.T) {
 	// caught: zai through the default slots, openai through the PINNED ones,
 	// anthropic through the forfait's provider.
 	for _, prov := range []string{"zai", "openai", "anthropic"} {
-		if !got[prov] {
+		if !got.providers[prov] {
 			t.Errorf("funded[%q] = false: the channel that funds it is not read — a route naming it would be refused on a run that holds its credential", prov)
 		}
 	}
-	if len(got) != 3 {
+	if len(got.providers) != 3 || len(got.keys) != 2 || got.keys["anthropic"] {
 		t.Errorf("funded = %v, want exactly the three providers the channels name", got)
 	}
 }
@@ -855,7 +855,7 @@ func TestCredentialPreview_StampedFundsProvidersAreTheLaunchsFundedSet(t *testin
 			if err != nil {
 				t.Fatalf("OpenRunBundle: %v", err)
 			}
-			launch := bundleFunding(bundle, unfundedPosture{})
+			launch := bundleFunding(bundle, unfundedPosture{}).providers
 			if !reflect.DeepEqual(stamped, launch) {
 				t.Errorf("stamped funds_provider set = %v, the launch's funded set = %v", stamped, launch)
 			}

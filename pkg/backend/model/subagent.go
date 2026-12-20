@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 
@@ -11,8 +12,8 @@ import (
 	clawhooks "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/hooks"
 	clawtools "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/tools"
 
-	"github.com/iterion-cloud/iterion/pkg/backend/cost"
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelroute"
 	"github.com/iterion-cloud/iterion/pkg/backend/permission"
 	"github.com/iterion-cloud/iterion/pkg/backend/tool"
 	"github.com/iterion-cloud/iterion/pkg/scripthost"
@@ -81,6 +82,10 @@ type ParentLoop struct {
 	// Model is the parent node's resolved model spec, the default a child
 	// runs on when neither the model's own argument nor the host names one.
 	Model string
+	// A child on the parent's ACP route uses the same generation
+	// contract enforced by the launcher.
+	MaxTokens       int
+	ReasoningEffort string
 	// Tools is the parent node's effective tool set.
 	Tools []GenerationTool
 	// MaxSteps is the parent node's tool-loop step budget; 0 leaves the
@@ -204,7 +209,7 @@ func (s *SubagentSpend) ReserveSubagent() (*subagentHold, error) {
 	if concurrent <= 0 {
 		concurrent = 1
 	}
-	if s.consumed+s.holds+perChild > s.reserve.Tokens {
+	if perChild > s.reserve.Tokens-s.holds-s.consumed {
 		return nil, fmt.Errorf("subagent reserve spent: admitting one child books %d tokens, %d of %d remain (children already settled consumed %d) — the node's reserve cannot fund another child",
 			perChild, max(int64(0), s.reserve.Tokens-s.consumed-s.holds), s.reserve.Tokens, s.consumed)
 	}
@@ -316,13 +321,22 @@ func (s *SubagentSpend) Record(ctx context.Context, modelSpec string, u Usage) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	accumulateUsage(&s.usage, u)
-	s.costUSD += cost.EstimateUSDWithCacheInEnv(ctx, modelSpec, u.InputTokens, u.OutputTokens, u.CacheReadTokens)
+	s.costUSD += estimateUsageCost(ctx, modelSpec, u)
 	// The settle half of the reserve (CM-13): what the child actually
 	// burned depletes it — the hold only ever booked the right to START.
 	// Whole tokens, cache reads included: the estimate a hold books is
 	// coarse, so the settled charge may exceed it, and the excess counts.
 	if s.reserve != nil {
-		s.consumed += int64(u.InputTokens) + int64(u.OutputTokens)
+		// ACP normalizes both cache classes out of input. Add them
+		// only to the whole-token hold, never to the price or the
+		// ordinary input counter. Do not wrap an exhausted reserve.
+		parts := [4]int{u.InputTokens, u.OutputTokens}
+		if modelroute.Parse(modelSpec).ACPProvider() != "" {
+			parts[2], parts[3] = u.CacheReadTokens, u.CacheWriteTokens
+		}
+		for _, n := range parts {
+			s.consumed += min(math.MaxInt64-s.consumed, int64(max(n, 0)))
+		}
 	}
 }
 
@@ -535,6 +549,12 @@ func NewSubagentRunner(
 			// (or off) parent policy leaves the child ungated, exactly like
 			// the parent's own loop.
 			Permission: ParentPermission(ctx),
+		}
+		if modelSpec == parent.Model && modelroute.Parse(modelSpec).Provider == modelroute.ACP {
+			opts.MaxTokens = parent.MaxTokens
+			if parent.ReasoningEffort != "" {
+				opts.ProviderOptions = providerOptsForNode(parent.ReasoningEffort)
+			}
 		}
 		applyHooks("subagent:"+spec.AgentID, LoopIterationFromContext(ctx), eventHooks, &opts)
 

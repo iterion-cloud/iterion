@@ -106,6 +106,14 @@ func TestFindPendingToolUse(t *testing.T) {
 	if _, _, ok := findPendingToolUse(msgs, "missing"); ok {
 		t.Error("missing id should not be found")
 	}
+	msgs = append(msgs, api.Message{Role: "user", Content: []api.ContentBlock{{Type: "tool_result", ToolUseID: "tu_9"}}})
+	if _, _, ok := findPendingToolUse(msgs, "tu_9"); ok {
+		t.Fatal("completed call is still pending")
+	}
+	msgs = append(msgs, api.Message{Role: "assistant", Content: []api.ContentBlock{{Type: "tool_use", ID: "tu_9", Name: "ask_user"}}})
+	if name, _, ok := findPendingToolUse(msgs, "tu_9"); !ok || name != "ask_user" {
+		t.Fatal("reused ID selected an earlier tool")
+	}
 }
 
 func TestExecuteToolsDirect_NilPolicyNoGate(t *testing.T) {

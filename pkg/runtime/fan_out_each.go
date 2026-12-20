@@ -189,7 +189,7 @@ func (e *Engine) execFanOutEach(ctx context.Context, rs *runState, routerNodeID 
 		return "", err
 	}
 
-	branchCtx, cancelBranches := context.WithCancel(ctx)
+	branchCtx, cancelBranches := parallel.branchContext(ctx)
 	defer cancelBranches()
 
 	sem := make(chan struct{}, maxParallel)
@@ -322,7 +322,9 @@ func (e *Engine) execFanOutEach(ctx context.Context, rs *runState, routerNodeID 
 		expectedIDs[i] = fmt.Sprintf("branch_%s_%d", routerNodeID, i)
 	}
 	results, ctxErr := e.collectBranches(ctx, branchCtx, cancelBranches, resultsCh, expectedIDs, rs, routerNodeID, "fan_out_each")
-	parallel.retire()
+	if parallel.retire() {
+		return "", errCorrectionOwnershipLost
+	}
 	if ctxErr != nil {
 		return "", e.wrapContextErr(ctxErr)
 	}

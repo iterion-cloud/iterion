@@ -317,6 +317,9 @@ type IOResult struct {
 	ThinkingTokens     int     `json:"thinking_tokens,omitempty"`
 	ThinkingMs         int     `json:"thinking_ms,omitempty"`
 	ToolTurns          int     `json:"tool_turns,omitempty"`
+	// ToolExecuted is Result.ToolExecuted: false is a real answer (only
+	// refused or malformed calls), nil means the runner predates it.
+	ToolExecuted *bool `json:"tool_executed,omitempty"`
 	// The efforts the in-container call's model requests carried
 	// (Result.WireReasoningEffort*): the launcher records what reached the
 	// model, not only what it handed the runner.
@@ -353,6 +356,9 @@ type IOResult struct {
 	// call that named none.
 	Credential *credroute.Spend `json:"credential,omitempty"`
 	Error      string           `json:"error,omitempty"`
+	// AmbiguousEffect prevents a retry after an indeterminate side effect.
+	// A diagnostic string cannot carry this classification.
+	AmbiguousEffect bool `json:"ambiguous_effect,omitempty"`
 	// ProviderError carries a typed provider refusal across the runner. Error
 	// remains the human-readable wrapper; it is never parsed for HTTP status.
 	ProviderError *api.APIError `json:"provider_error,omitempty"`
@@ -582,6 +588,11 @@ func ToIOResult(r Result) IOResult {
 		c := r.Credential
 		credential = &c
 	}
+	var toolExecuted *bool
+	if r.ToolExecuted != nil {
+		v := *r.ToolExecuted
+		toolExecuted = &v
+	}
 	return IOResult{
 		Credential:         credential,
 		Output:             r.Output,
@@ -596,6 +607,7 @@ func ToIOResult(r Result) IOResult {
 		ThinkingTokens:     r.ThinkingTokens,
 		ThinkingMs:         r.ThinkingMs,
 		ToolTurns:          r.ToolTurns,
+		ToolExecuted:       toolExecuted,
 
 		WireReasoningEffort:         r.WireReasoningEffort,
 		WireReasoningEffortLast:     r.WireReasoningEffortLast,
@@ -636,6 +648,11 @@ func FromIOResult(r IOResult) Result {
 	if r.Credential != nil {
 		credential = *r.Credential
 	}
+	var toolExecuted *bool
+	if r.ToolExecuted != nil {
+		v := *r.ToolExecuted
+		toolExecuted = &v
+	}
 	return Result{
 		Credential:         credential,
 		Output:             r.Output,
@@ -650,6 +667,7 @@ func FromIOResult(r IOResult) Result {
 		ThinkingTokens:     r.ThinkingTokens,
 		ThinkingMs:         r.ThinkingMs,
 		ToolTurns:          r.ToolTurns,
+		ToolExecuted:       toolExecuted,
 
 		WireReasoningEffort:         r.WireReasoningEffort,
 		WireReasoningEffortLast:     r.WireReasoningEffortLast,

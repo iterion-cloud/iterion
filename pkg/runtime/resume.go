@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/iterion-cloud/iterion/internal/safepath"
+	"github.com/iterion-cloud/iterion/pkg/backend/cost"
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 	"github.com/iterion-cloud/iterion/pkg/backend/model"
 	"github.com/iterion-cloud/iterion/pkg/backend/permission"
@@ -122,6 +123,9 @@ func (e *Engine) ResumeWithHostInputs(ctx context.Context, runID string, answers
 	ctx, r, err := store.LoadRunWithValueFormat(ctx, e.store, runID)
 	if err != nil {
 		return fmt.Errorf("runtime: load run for resume: %w", err)
+	}
+	if err := CheckModelEffectReplay(r); err != nil {
+		return err
 	}
 	// Every step below acts on this document, and the claim is anchored to
 	// it: the check a surface handed over (WithResumeRunCheck) judges it
@@ -1293,9 +1297,16 @@ func (e *Engine) resumeFromPauseWithHostInputs(ctx context.Context, r *store.Run
 	// every refusal the path makes before its writes is read first, with
 	// nothing written, so a refused resume leaves the run as it was.
 	var exactClaim *store.ToolApprovalClaim
+	pauseClaimCtx := ctx
+	if cp.BackendModelEffect && cp.BackendName != "" {
+		if !e.correctionProtocolCapable() || store.AsModelEffectStore(e.store) == nil {
+			return missingModelAuthority(ctx)
+		}
+		pauseClaimCtx = store.WithModelEffectResume(ctx)
+	}
 	claimResume := func() error {
 		if cp.BackendName != delegate.BackendClaw || len(cp.BackendPermissionInput) == 0 {
-			return e.claimPause(ctx, r, cp, nil)
+			return e.claimPause(pauseClaimCtx, r, cp, nil)
 		}
 		spender := store.AsToolApprovalSpender(e.store)
 		if spender == nil {
@@ -1304,11 +1315,13 @@ func (e *Engine) resumeFromPauseWithHostInputs(ctx context.Context, r *store.Run
 		if e.expectedResumeStatus != "" && r.Status != e.expectedResumeStatus {
 			return fmt.Errorf("runtime: exact tool approval resume expected status %q, got %q", e.expectedResumeStatus, r.Status)
 		}
-		if err := e.supersededBy(r); err != nil {
+		if err := e.checkResumeClaim(ctx, r); err != nil {
 			return err
 		}
 		claim := store.ToolApprovalClaim{InteractionID: cp.InteractionID, Token: newSessionRef()}
-		won, err := spender.ClaimToolApprovalResume(ctx, r.ID, claim, r.Status, r.CASVersion)
+		won, err := e.casSpecializedResumeClaim(pauseClaimCtx, r, []store.RunStatus{r.Status}, func(claimCtx context.Context, current *store.Run) (bool, error) {
+			return spender.ClaimToolApprovalResume(claimCtx, current.ID, claim, current.Status, current.CASVersion)
+		})
 		if err != nil {
 			return fmt.Errorf("runtime: claim exact tool approval: %w", err)
 		}
@@ -1317,7 +1330,9 @@ func (e *Engine) resumeFromPauseWithHostInputs(ctx context.Context, r *store.Run
 		}
 		exactClaim = &claim
 		cause := answerCause(cp)
-		e.consumePauseTime(ctx, r, cp)
+		if err := e.consumePauseTime(ctx, r, cp); err != nil {
+			return err
+		}
 		return e.markResumed(ctx, r.ID, nil, cause)
 	}
 	claimFirst := e.claimsFirst(r) || len(cp.BackendPermissionInput) != 0
@@ -1425,7 +1440,7 @@ func (e *Engine) resumeFromPauseWithHostInputs(ctx context.Context, r *store.Run
 	// claim also CONSUMES the pause pointer. A delivery's resume claimed
 	// before its writes, above.
 	if !claimFirst {
-		if err := e.claimPause(ctx, r, cp, nil); err != nil {
+		if err := e.claimPause(pauseClaimCtx, r, cp, nil); err != nil {
 			return err
 		}
 	}
@@ -1479,6 +1494,16 @@ func (e *Engine) resumeFromPauseWithHostInputs(ctx context.Context, r *store.Run
 			SessionStranded:    cp.BackendSessionStranded,
 			SessionStateRef:    cp.BackendSessionStateRef,
 			CommandNarrowing:   decodeCommandNarrowing(cp.BackendCommandNarrowing),
+		}
+		if effectID := store.ModelResumeEffectID(pauseClaimCtx); effectID != "" {
+			x := correctionExecutionFromContext(ctx)
+			if x == nil || x.authority.RunID != runID {
+				return errCorrectionOwnershipLost
+			}
+			rs.modelEffect = &modelEffect{authority: x.authority, bank: store.AsModelEffectStore(e.store), id: effectID}
+			if err := rs.modelEffect.arm(ctx); err != nil {
+				return err
+			}
 		}
 		resumeCtx := ctx
 		if exactClaim != nil {
@@ -1711,7 +1736,9 @@ func (e *Engine) resumeParallelPause(ctx context.Context, r *store.Run, cp *stor
 		// The run is this engine's since the claim: the consumed answer goes
 		// on its checkpoint, never in a pause — which would put back a status
 		// a newer attempt may hold by now.
-		e.saveClaimedCheckpoint(ctx, r, &persisted, "could not persist the branch's consumed answer — a crash before the branch's next boundary asks its question again")
+		if err := e.saveClaimedCheckpoint(ctx, r, &persisted, "could not persist the branch's consumed answer — a crash before the branch's next boundary asks its question again"); err != nil {
+			return err
+		}
 	} else {
 		// Persist the consumed answer while the run is still paused. If the
 		// process dies immediately after the subsequent claim, orphan recovery
@@ -1984,11 +2011,28 @@ func (e *Engine) claimForResume(ctx context.Context, r *store.Run, cp *store.Che
 	}
 	if r.ResumePauseHandoff != nil {
 		e.activeResumePauseHandoff = r.ResumePauseHandoff.ID
-		e.consumePauseTime(ctx, r, cp)
+		if err := e.consumePauseTime(ctx, r, cp); err != nil {
+			return err
+		}
 	} else {
-		e.consumePausePointer(ctx, r, cp)
+		if err := e.consumePausePointer(ctx, r, cp); err != nil {
+			return err
+		}
 	}
 	return e.markResumed(ctx, r.ID, data, cause)
+}
+
+// checkResumeClaim keeps every resume claim, including the separate exact
+// tool approval CAS, behind the same delivery and capacity checks. A stale
+// delivery must not exercise a guard on the newer attempt.
+func (e *Engine) checkResumeClaim(ctx context.Context, run *store.Run) error {
+	if err := e.supersededBy(run); err != nil {
+		return err
+	}
+	if e.resumeClaimGuard != nil {
+		return e.resumeClaimGuard(ctx, run)
+	}
+	return nil
 }
 
 // casResumeClaim is the compare-and-set of every resume claim: running from
@@ -2003,13 +2047,8 @@ func (e *Engine) casResumeClaim(ctx context.Context, run *store.Run, allowed []s
 	if len(handoff) != 0 {
 		pending = handoff[0]
 	}
-	if err := e.supersededBy(run); err != nil {
+	if err := e.checkResumeClaim(ctx, run); err != nil {
 		return false, err
-	}
-	if e.resumeClaimGuard != nil {
-		if err := e.resumeClaimGuard(ctx, run); err != nil {
-			return false, err
-		}
 	}
 	quota := e.resumeCodemodeQuota
 	if run.ResumePauseHandoff != nil && quota == (store.CodemodeScratchLimits{}) {
@@ -2088,14 +2127,14 @@ func (e *Engine) casSpecializedResumeClaim(ctx context.Context, run *store.Run, 
 	if err := entry.acquired(&correctionExecution{runs: e.store, ledger: ledger, authority: a}); err != nil {
 		return false, err
 	}
-	_, fresh, err := store.LoadRunWithValueFormat(ctx, e.store, run.ID)
+	bound, fresh, err := store.ObserveRun(ctx, e.store, run.ID)
 	if err != nil {
 		return false, err
 	}
 	if !a.Matches(fresh) {
 		return false, errCorrectionOwnershipLost
 	}
-	if err := e.prepareCorrectionAccounting(ctx, fresh); err != nil {
+	if err := e.prepareCorrectionAccounting(bound, fresh); err != nil {
 		return false, err
 	}
 	if fresh.Checkpoint != nil {
@@ -2230,20 +2269,24 @@ func pauseKind(kind store.AttemptCauseKind) bool {
 // that parks, an orphan sweep, a status-only cancel) would hand the closed
 // pause to the next attempt's cause, durably. The caller's cp loses it too,
 // so a park that writes cp back cannot restore it.
-func (e *Engine) consumePauseTime(ctx context.Context, r *store.Run, cp *store.Checkpoint) {
+func (e *Engine) consumePauseTime(ctx context.Context, r *store.Run, cp *store.Checkpoint) error {
 	if !carriesPauseTime(cp) {
-		return
+		return nil
 	}
 	consumed := withoutPauseTime(*cp)
-	err := e.store.SaveCheckpoint(ctx, r.ID, &consumed)
-	if err != nil {
-		err = e.store.SaveCheckpoint(ctx, r.ID, &consumed)
+	err := e.saveOwnedCheckpoint(ctx, r.ID, &consumed)
+	if err != nil && !errors.Is(err, errCorrectionOwnershipLost) {
+		err = e.saveOwnedCheckpoint(ctx, r.ID, &consumed)
+	}
+	if errors.Is(err, errCorrectionOwnershipLost) {
+		return err
 	}
 	if err != nil && e.logger != nil {
 		e.logger.Error("resume %s: could not clear the consumed pause time — a later park may hand it to the next attempt's cause: %v", r.ID, err)
 	}
 	r.Checkpoint = &consumed
 	*cp = withoutPauseTime(*cp)
+	return nil
 }
 
 // carriesPauseTime reports whether cp holds the time of a pause: its own,
@@ -2277,16 +2320,19 @@ func withoutPauseTime(cp store.Checkpoint) store.Checkpoint {
 // window resumes through resumeFromFailure anchored on cp.NodeID: the
 // gate re-pauses and re-asks, answers intact. The pause's time goes with
 // its pointer (consumePauseTime says why).
-func (e *Engine) consumePausePointer(ctx context.Context, r *store.Run, cp *store.Checkpoint) {
+func (e *Engine) consumePausePointer(ctx context.Context, r *store.Run, cp *store.Checkpoint) error {
 	if cp == nil || (cp.InteractionID == "" && len(cp.InteractionQuestions) == 0 && !carriesPauseTime(cp)) {
-		return
+		return nil
 	}
-	e.saveClaimedCheckpoint(ctx, r, cp, fmt.Sprintf("could not clear the consumed pause pointer — a later park may replay interaction %q over the operator's answers", cp.InteractionID))
+	if err := e.saveClaimedCheckpoint(ctx, r, cp, fmt.Sprintf("could not clear the consumed pause pointer — a later park may replay interaction %q over the operator's answers", cp.InteractionID)); err != nil {
+		return err
+	}
 	// The resumed fan-out's state is rebuilt from cp: its pending gate's time
 	// goes, or the siblings' writes put it back.
 	if cp.Parallel != nil && cp.Parallel.PendingPausedAt != nil {
 		*cp = withoutPauseTime(*cp)
 	}
+	return nil
 }
 
 // saveClaimedCheckpoint persists cp on a run this engine has claimed, its
@@ -2295,20 +2341,24 @@ func (e *Engine) consumePausePointer(ctx context.Context, r *store.Run, cp *stor
 // keeps its pointer: the delegate-pause and review-gate paths still read its
 // InteractionID in memory. One retry, then said with what the failure leaves
 // (failure): aborting here would wedge a run already claimed running.
-func (e *Engine) saveClaimedCheckpoint(ctx context.Context, r *store.Run, cp *store.Checkpoint, failure string) {
+func (e *Engine) saveClaimedCheckpoint(ctx context.Context, r *store.Run, cp *store.Checkpoint, failure string) error {
 	consumed := withoutPauseTime(*cp)
 	consumed.InteractionID = ""
 	consumed.InteractionQuestions = nil
 	consumed.RecoveryPause = false
 	consumed.RecoveryCode = ""
-	err := e.store.SaveCheckpoint(ctx, r.ID, &consumed)
-	if err != nil {
-		err = e.store.SaveCheckpoint(ctx, r.ID, &consumed)
+	err := e.saveOwnedCheckpoint(ctx, r.ID, &consumed)
+	if err != nil && !errors.Is(err, errCorrectionOwnershipLost) {
+		err = e.saveOwnedCheckpoint(ctx, r.ID, &consumed)
+	}
+	if errors.Is(err, errCorrectionOwnershipLost) {
+		return err
 	}
 	if err != nil && e.logger != nil {
 		e.logger.Error("resume %s: %s: %v", r.ID, failure, err)
 	}
 	r.Checkpoint = &consumed
+	return nil
 }
 
 // seedRepoRootForResume fills e.repoRoot from the run record when it has
@@ -2557,7 +2607,7 @@ func (e *Engine) parkResumeSandboxFailure(ctx context.Context, runID string, cp 
 	writeCtx, cancelWrite := context.WithTimeout(context.WithoutCancel(ctx), resumeParkWriteBudget)
 	defer cancelWrite()
 	if status == store.RunStatusCancelled {
-		if err := e.store.SaveCheckpoint(writeCtx, runID, cp); err != nil {
+		if err := e.saveOwnedCheckpoint(writeCtx, runID, cp); err != nil {
 			if isRunValueFormatRefusal(err) || errors.Is(err, errCorrectionOwnershipLost) {
 				return err
 			}
@@ -2833,7 +2883,9 @@ func (e *Engine) claimForFailureResume(ctx context.Context, run *store.Run, cp *
 		resumeData["from_entry"] = true
 	}
 	cause := failureResumeCause(run.Status, cp, e.resumeCause != "")
-	e.consumePauseTime(ctx, run, cp)
+	if err := e.consumePauseTime(ctx, run, cp); err != nil {
+		return err
+	}
 	return e.markResumed(ctx, runID, resumeData, cause)
 }
 
@@ -3320,7 +3372,10 @@ func (e *Engine) execAutoOrPauseHuman(ctx context.Context, rs *runState, nodeID 
 	}
 
 	// Best-effort checkpoint for resume-from-failed (parity with execLoopAfterExec).
-	if err := e.store.SaveCheckpoint(rs.ctx, rs.runID, buildCheckpoint(rs, nodeID)); err != nil {
+	if err := e.saveOwnedCheckpoint(rs.ctx, rs.runID, buildCheckpoint(rs, nodeID)); err != nil {
+		if errors.Is(err, errCorrectionOwnershipLost) {
+			return false, err
+		}
 		e.logger.Error("failed to save checkpoint after node %q: %v", nodeID, err)
 	}
 	// Per-node snapshot so the Fork API's rewind_code=true mode has an anchor.
@@ -3772,7 +3827,7 @@ func (e *Engine) handleInteractionLLM(ctx context.Context, rs *runState, nodeID 
 	}
 
 	fields := interactionFields(node)
-	answers, spend, _, err := clawExec.ExecuteHumanLLMForInteraction(ctx, nodeID, ni, fields)
+	answers, spend, _, err := clawExec.ExecuteHumanLLMForInteraction(rs.withModelEffect(ctx), nodeID, ni, fields)
 	// This generation ends here on every outcome. Book its independent bill
 	// before re-invoking the delegate or persisting a failure checkpoint.
 	e.recordUnsettledNodeSpend(rs, nodeID, spend)
@@ -3795,7 +3850,7 @@ func (e *Engine) handleInteractionLLMOrHuman(ctx context.Context, rs *runState, 
 	}
 
 	fields := interactionFields(node)
-	answers, spend, needsHuman, err := clawExec.ExecuteHumanLLMForInteraction(ctx, nodeID, ni, fields)
+	answers, spend, needsHuman, err := clawExec.ExecuteHumanLLMForInteraction(rs.withModelEffect(ctx), nodeID, ni, fields)
 	// An auto-answer and an escalation both consume a real generation.
 	e.recordUnsettledNodeSpend(rs, nodeID, spend)
 	if err != nil {
@@ -4008,13 +4063,17 @@ func (e *Engine) reInvokeBackend(ctx context.Context, rs *runState, nodeID strin
 	execStart := time.Now()
 	var output map[string]any
 	var err error
+	var approvedUsage *model.ExecutionUsageCollector
 	if claim == nil {
 		output, err = e.executeCorrectionInvocation(execCtx, rs, nodeID, rs.runID, node, nodeInput)
 		if errors.Is(err, errCorrectionOwnershipLost) {
 			return err
 		}
 	} else {
-		output, err = e.executeWithResources(execCtx, rs, node, nodeInput)
+		// An exact approval bypasses correction settlement. Collect its
+		// incremental usage in case a new pause returns no output to book.
+		approvedUsage = model.NewExecutionUsageCollector()
+		output, err = e.executeWithResources(model.WithExecutionUsageCollector(execCtx, approvedUsage), rs, node, nodeInput)
 	}
 	ctx = model.WithoutExactClawApproval(ctx)
 	stampNodeDuration(output, execStart)
@@ -4028,10 +4087,17 @@ func (e *Engine) reInvokeBackend(ctx context.Context, rs *runState, nodeID strin
 		// exhaustion.
 		var needsInput *model.ErrNeedsInteraction
 		if errors.As(err, &needsInput) {
-			// Still not booked: the call parks again and the NEXT
-			// re-invocation reports the session, exactly as the first one
-			// deferred to this one.
 			if claim != nil {
+				// Claw only reports usage since the last resume. The next
+				// approval starts from this checkpoint with a fresh bill.
+				usage, usageErr := approvedUsage.Snapshot()
+				if usageErr != nil {
+					return fail(usageErr)
+				}
+				e.recordRetryNodeSpend(rs, nodeID, map[string]any{
+					"_tokens": usage.Tokens, "_cost_usd": usage.OtherCostUSD,
+					cost.UnreportedCallsKey: usage.UnreportedCalls,
+				})
 				return e.pauseForBackendInteraction(rs, nodeID, needsInput, claim)
 			}
 			return e.handleNeedsInteraction(ctx, rs, nodeID, node, needsInput, depth+1)
@@ -4135,8 +4201,11 @@ func (e *Engine) reInvokeBackend(ctx context.Context, rs *runState, nodeID strin
 	// not at the node whose side effects may already have landed. A pending
 	// delegate handoff defers too: its successor checkpoint is committed
 	// atomically by finishResumePauseHandoff below.
-	if claim == nil && !pending {
-		if err := e.store.SaveCheckpoint(rs.ctx, rs.runID, buildCheckpoint(rs, nodeID)); err != nil {
+	if claim == nil && !pending && !rs.modelEffectPending() {
+		if err := e.saveOwnedCheckpoint(rs.ctx, rs.runID, buildCheckpoint(rs, nodeID)); err != nil {
+			if errors.Is(err, errCorrectionOwnershipLost) {
+				return err
+			}
 			e.logger.Error("failed to save checkpoint after re-invocation of node %q: %v", nodeID, err)
 		}
 	}
@@ -4144,6 +4213,11 @@ func (e *Engine) reInvokeBackend(ctx context.Context, rs *runState, nodeID strin
 	nextNodeID, err := e.selectEdgeRS(rs, nodeID, output)
 	if err != nil {
 		return fail(err)
+	}
+	if !pending && claim == nil {
+		if err := e.commitModelSuccessor(rs, nextNodeID); err != nil {
+			return err
+		}
 	}
 	if pending {
 		// Keep the original delegate checkpoint until the successor is durable.
@@ -4154,8 +4228,12 @@ func (e *Engine) reInvokeBackend(ctx context.Context, rs *runState, nodeID strin
 		}
 		original := rs.delegateHandoffCheckpoint
 		rs.delegateHandoffCheckpoint = nil
-		if err := e.finishResumePauseHandoff(ctx, run, buildCheckpoint(rs, nextNodeID)); err != nil {
+		continuationCtx := rs.modelContinuation(ctx)
+		if err := e.finishResumePauseHandoff(continuationCtx, run, buildCheckpoint(rs, nextNodeID)); err != nil {
 			rs.delegateHandoffCheckpoint = original
+			return err
+		}
+		if err := e.confirmModelContinuation(continuationCtx); err != nil {
 			return err
 		}
 		delete(rs.retrySessionCosts, nodeID)
@@ -4177,14 +4255,19 @@ func (e *Engine) reInvokeBackend(ctx context.Context, rs *runState, nodeID strin
 
 	if claim != nil {
 		spender := store.AsToolApprovalSpender(e.store)
-		won, err := spender.CommitToolApprovalContinuation(ctx, rs.runID, *claim, buildCheckpoint(rs, nextNodeID))
+		continuationCtx := rs.modelContinuation(ctx)
+		won, err := spender.CommitToolApprovalContinuation(continuationCtx, rs.runID, *claim, buildCheckpoint(rs, nextNodeID))
 		if err != nil {
 			return fmt.Errorf("runtime: commit approval continuation: %w", err)
 		}
 		if !won {
 			return fmt.Errorf("%w: approval continuation lost its resume claim", ErrResumeSuperseded)
 		}
+		if err := e.confirmModelContinuation(continuationCtx); err != nil {
+			return err
+		}
 	}
+	rs.modelEffect = nil
 	loopErr := e.execLoop(ctx, rs, nextNodeID)
 	e.evictRunSessions(rs.runID, loopErr)
 	return loopErr
@@ -4496,6 +4579,7 @@ func (e *Engine) doPause(rs *runState, nodeID string, questions map[string]any, 
 	cp.BackendSessionID = info.BackendSessionID
 	cp.BackendSessionFingerprint = info.BackendSessionFingerprint
 	cp.BackendName = info.BackendName
+	cp.BackendModelEffect = info.BackendName != "" && rs.modelEffectPending() && !info.RecoveryPause
 	cp.BackendConversation = info.BackendConversation
 	cp.BackendPermissionInput = info.BackendPermissionInput
 	cp.BackendPendingToolUseID = info.BackendPendingToolUseID
@@ -4505,14 +4589,18 @@ func (e *Engine) doPause(rs *runState, nodeID string, questions map[string]any, 
 	cp.RecoveryPause = info.RecoveryPause
 	cp.RecoveryCode = string(info.RecoveryCode)
 	paused := false
+	pauseCtx := checkpointOwnerContext(rs.ctx, rs.runID)
+	if !info.RecoveryPause {
+		pauseCtx = rs.modelContinuation(pauseCtx)
+	}
 	if run := rs.delegateHandoffRun; run != nil && run.ResumePauseHandoff != nil {
 		bank := store.AsResumePauseHandoffStore(e.store)
 		if bank == nil {
 			return errors.New("runtime: store cannot replace a resume pause handoff")
 		}
-		changed, err := bank.ReplaceResumePauseHandoff(rs.ctx, rs.runID, run.ResumePauseHandoff.ID, cp)
+		changed, err := bank.ReplaceResumePauseHandoff(pauseCtx, rs.runID, run.ResumePauseHandoff.ID, cp)
 		if err != nil {
-			return fmt.Errorf("runtime: replace resume pause handoff: %w", err)
+			return modelContinuationError(pauseCtx, fmt.Errorf("runtime: replace resume pause handoff: %w", err))
 		}
 		if !changed {
 			return store.ErrRunConflict
@@ -4523,9 +4611,9 @@ func (e *Engine) doPause(rs *runState, nodeID string, questions map[string]any, 
 	}
 	if info.ApprovalClaim != nil {
 		spender := store.AsToolApprovalSpender(e.store)
-		won, err := spender.CommitToolApprovalContinuation(rs.ctx, rs.runID, *info.ApprovalClaim, cp)
+		won, err := spender.CommitToolApprovalContinuation(pauseCtx, rs.runID, *info.ApprovalClaim, cp)
 		if err != nil {
-			return fmt.Errorf("runtime: commit approval pause: %w", err)
+			return modelContinuationError(pauseCtx, fmt.Errorf("runtime: commit approval pause: %w", err))
 		}
 		if !won {
 			return fmt.Errorf("%w: approval pause lost its resume claim", ErrResumeSuperseded)
@@ -4533,8 +4621,8 @@ func (e *Engine) doPause(rs *runState, nodeID string, questions map[string]any, 
 		paused = true
 	}
 	if !paused {
-		if err := e.store.PauseRun(rs.ctx, rs.runID, cp); err != nil {
-			return fmt.Errorf("runtime: pause run: %w", err)
+		if err := e.store.PauseRun(pauseCtx, rs.runID, cp); err != nil {
+			return modelContinuationError(pauseCtx, fmt.Errorf("runtime: pause run: %w", err))
 		}
 	}
 	// Persisted: a warm-eligible pause's sandbox is offered to the warm

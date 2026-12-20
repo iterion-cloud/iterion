@@ -75,6 +75,10 @@ func WriterFenceRows() []WriterFenceRow {
 			_, err := s.AddWatchedIssues(ctx, FenceRun, []string{"issue"})
 			return err
 		}),
+		row("ArmModelEffectIf", func(ctx context.Context, s store.ModelEffectStore) error {
+			_, err := s.ArmModelEffectIf(ctx, FenceRun, authority, "effect")
+			return err
+		}),
 		row("AnswerInteractionCAS", func(ctx context.Context, s store.InteractionAnswerCAS) error {
 			_, err := s.AnswerInteractionCAS(ctx, FenceRun, "interaction", map[string]any{"a": "b"})
 			return err

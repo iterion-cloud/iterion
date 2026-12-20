@@ -35,6 +35,11 @@ func (s *FilesystemRunStore) RecordPreEngineRefusal(ctx context.Context, id stri
 	if tenant, ok := TenantFromContext(ctx); ok && run.TenantID != "" && tenant != run.TenantID {
 		return PreEngineRefusalResult{}, fmt.Errorf("store: pre-engine refusal: %w", ErrRunNotFound)
 	}
+	// A different owner can reserve a decision after pickup, while this
+	// delivery is still loading the workflow. It owns the outcome.
+	if len(run.PendingModelEffects) != 0 {
+		return PreEngineRefusalResult{}, nil
+	}
 	if !slices.Contains(PreEngineRefusalFromStatuses(q), run.Status) || !MatchesExactQueuedAt(run.QueuedAt, q.ExactQueuedAt) || (q.ExactQueuedAt.IsZero() && run.QueuedAt != nil && (q.PublishedAt.IsZero() || run.QueuedAt.After(q.PublishedAt))) {
 		return PreEngineRefusalResult{}, nil
 	}

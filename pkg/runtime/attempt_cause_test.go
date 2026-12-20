@@ -752,17 +752,19 @@ func TestAttemptCause_aClaimConsumesAFanOutsPendingPauseTime(t *testing.T) {
 	}
 	for _, claim := range []struct {
 		name    string
-		consume func(r *store.Run, cp *store.Checkpoint)
+		consume func(context.Context, *store.Run, *store.Checkpoint) error
 	}{
-		{"the failure claim", func(r *store.Run, cp *store.Checkpoint) { e.consumePauseTime(ctx, r, cp) }},
-		{"the pause claim", func(r *store.Run, cp *store.Checkpoint) { e.consumePausePointer(ctx, r, cp) }},
+		{"the failure claim", e.consumePauseTime},
+		{"the pause claim", e.consumePausePointer},
 	} {
 		runID := "run-cause-fanout-" + strings.ReplaceAll(claim.name, " ", "-")
 		seedRunningResume(t, s, runID)
 		cp := pending()
 		original := cp.Parallel
 		r := mustLoadRun(t, s, runID)
-		claim.consume(r, cp)
+		if err := claim.consume(ctx, r, cp); err != nil {
+			t.Fatal(err)
+		}
 		persisted := mustLoadRun(t, s, runID).Checkpoint
 		if persisted.PausedAt != nil || persisted.Parallel == nil || persisted.Parallel.PendingPausedAt != nil {
 			t.Fatalf("%s: the persisted checkpoint keeps a closed pause's time: %v / %+v", claim.name, persisted.PausedAt, persisted.Parallel)

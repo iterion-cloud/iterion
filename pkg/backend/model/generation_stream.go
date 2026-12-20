@@ -272,6 +272,13 @@ func aggregateStreamWithIdleWatchdog(ctx context.Context, ch <-chan api.StreamEv
 
 			switch event.Type {
 			case api.EventMessageStart:
+				// A buffered provider can already have a final bill before we
+				// validate block sizes. Keep it even if we reject a later block.
+				if event.Usage.Reported {
+					res.usage.OutputTokens = event.Usage.OutputTokens
+					res.usage.ReasoningTokens = event.Usage.OutputTokensDetails.ThinkingTokens
+					res.usage.UnreportedCalls = 0
+				}
 				res.usage.InputTokens = event.InputTokens
 				res.usage.CacheReadTokens = event.CacheReadInputTokens
 				res.usage.CacheWriteTokens = event.CacheCreationInputTokens

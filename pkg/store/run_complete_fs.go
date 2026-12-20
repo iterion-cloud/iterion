@@ -50,6 +50,11 @@ func (s *FilesystemRunStore) writeLaunchCompletion(ctx context.Context, id strin
 	if current.CASVersion != version {
 		return fmt.Errorf("store: complete run %s read at version %d, now at %d: %w", id, version, current.CASVersion, ErrRunConflict)
 	}
+	// A launch completion replaces the whole document. Even a current
+	// projection may omit the store's outstanding reservations.
+	if len(current.PendingModelEffects) != 0 {
+		return fmt.Errorf("store: complete run %s with pending model effects: %w", id, ErrRunConflict)
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}

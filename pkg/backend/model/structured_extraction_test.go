@@ -15,9 +15,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iterion-cloud/iterion/pkg/backend/cost"
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 	"github.com/iterion-cloud/iterion/pkg/backend/secretguard"
 	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/errtrack"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
@@ -29,6 +31,36 @@ func TestStructuredExtractionSettlement(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "")
 	t.Setenv("CLAW_DISABLE_LIVE_REGISTRY", "1")
 	t.Setenv("ITERION_MODEL_SPECS", "off")
+	t.Run("ACP keeps its provider", func(t *testing.T) {
+		e := NewClawExecutor(NewRegistry(), verdictWorkflow(), WithLogger(iterlog.Nop()))
+		defer func() { _ = e.Close() }()
+		spec := e.detectorSuggestedModel()
+		if spec == "" {
+			t.Fatal("missing detector control")
+		}
+		e.registry.Register(strings.SplitN(spec, "/", 2)[0], func(string) (api.APIClient, error) {
+			t.Error("an ACP rejection entered a different provider")
+			return nil, errors.New("unexpected recovery")
+		})
+		schema := e.schemas["verdict_schema"]
+		wire, err := SchemaToJSON(schema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := delegate.Result{Output: map[string]any{"text": "ordinary prose"}, Tokens: 13, ParseFallback: true, BackendName: delegate.BackendClaw}
+		for _, route := range []string{relaySpec, "acp/gpt-5.4"} {
+			for _, legacy := range []bool{false, true} {
+				extract := e.extractStructuredCorrection
+				if legacy {
+					extract = e.extractStructuredViaClaw
+				}
+				_, spent, ok, err := extract(t.Context(), "judge", &delegate.Task{Model: route, OutputSchema: wire}, result, delegate.Result{}, schema, delegate.BackendClaw)
+				if ok || err != nil || spent.Tokens != 0 {
+					t.Fatal("unexpected vendor extraction")
+				}
+			}
+		}
+	})
 	for _, tc := range []struct {
 		name, mode    string
 		calls, tokens int
@@ -292,6 +324,7 @@ func TestStructuredExtractionUnknownUsagePerTurn(t *testing.T) {
 		total, expected int
 	}{
 		{"cancel before entry", 0, ResponseInfo{Error: context.Canceled}, 0, 0},
+		{"cancel before complete stream entry", 0, ResponseInfo{Error: context.Canceled, Usage: Usage{UnreportedCalls: 1}}, 1, 0},
 		{"cancel after entry", 1, ResponseInfo{Error: context.Canceled}, 0, 1},
 		{"deadline after entry", 1, ResponseInfo{Error: context.DeadlineExceeded}, 0, 1},
 		{"cancelled stream already unknown", 1, ResponseInfo{Error: context.Canceled, Usage: Usage{UnreportedCalls: 1}}, 1, 1},
@@ -484,5 +517,68 @@ func TestExtractionCredentialIdentity(t *testing.T) {
 				t.Fatalf("settlement identities %+v", infos)
 			}
 		})
+	}
+}
+
+func TestAmbiguousEffectStopsSchemaExtraction(t *testing.T) {
+	t.Setenv(EnvOutputCorrectionBudget, "2")
+	t.Setenv("ZAI_API_KEY", "scripted-test-key")
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Setenv("ANTHROPIC_BASE_URL", "")
+	t.Setenv("OPENAI_API_KEY", "")
+	e := NewClawExecutor(NewRegistry(), verdictWorkflow(), WithRetryPolicy(RetryPolicy{MaxAttempts: 2, BackoffBase: time.Millisecond}))
+	spec := e.detectorSuggestedModel()
+	if spec == "" {
+		t.Fatal("missing scripted extraction route")
+	}
+	mock := &streamThenErrorClient{
+		first: mockStreamEvents("free form answer", "end_turn"),
+		err:   errors.Join(&delegate.ErrAuthFailed{Provider: "extractor"}, correctionAmbiguous(false), errtrack.ErrAmbiguousEffect),
+	}
+	e.registry.Register(strings.SplitN(spec, "/", 2)[0], func(string) (api.APIClient, error) { return mock, nil })
+	schema := e.schemas["verdict_schema"]
+	wire, err := SchemaToJSON(schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := delegate.Result{Output: map[string]any{"text": "finished"}, ParseFallback: true, Tokens: 10, CostUSD: 3}
+	task := delegate.Task{NodeID: "judge", Model: "test/test-model", OutputSchema: wire}
+	calls := 0
+	backend := persistentRouteBackend(func(context.Context, delegate.Task) (delegate.Result, error) {
+		calls++
+		return delegate.Result{Tokens: 7, CostUSD: 2, UnreportedCalls: 1}, errors.Join(correctionAmbiguous(false), errtrack.ErrAmbiguousEffect)
+	})
+	got, err := e.validateAndRetry(context.Background(), backendFields{id: "judge"}, "test", backend, &task, first, schema)
+	if !errtrack.IsAmbiguousEffect(err) || calls != 1 || mock.calls != 0 {
+		t.Fatalf("correction %v, re-asks=%d, extractions=%d", err, calls, mock.calls)
+	}
+	if got.Tokens != 17 || got.CostUSD != 5 || cost.UnreportedCalls(got.Output) != 1 {
+		t.Fatalf("correction spend lost: %d tokens, %g USD, %d unreported", got.Tokens, got.CostUSD, cost.UnreportedCalls(got.Output))
+	}
+	// An ordinary re-ask failure permits extraction. If its own second
+	// request is undecided, a simultaneous budget failure in the receipt
+	// must not bring the ordinary re-ask error back to the foreground.
+	policy := OutputCorrectionPolicy{
+		Before: func(context.Context, map[string]any, error) error { return nil },
+		After: func(_ context.Context, _ map[string]any, cause error) error {
+			if errtrack.IsAmbiguousEffect(cause) {
+				return &OutputSchemaError{Cause: errors.New("receipt failure")}
+			}
+			return nil
+		},
+	}
+	backend = persistentRouteBackend(func(context.Context, delegate.Task) (delegate.Result, error) {
+		calls++
+		return delegate.Result{Tokens: 7, CostUSD: 2}, errors.New("ordinary re-ask failure")
+	})
+	ctx := WithOutputCorrectionPolicy(context.Background(), policy)
+	got, err = e.validateAndRetry(ctx, backendFields{id: "judge"}, "test", backend, &task, first, schema)
+	var exhausted *OutputSchemaError
+	if !errtrack.IsAmbiguousEffect(err) || !errors.As(err, &exhausted) || calls != 2 || mock.calls != 2 || got.Tokens != 167 {
+		t.Fatalf("extraction %v, re-asks=%d, extraction requests=%d, tokens=%d", err, calls, mock.calls, got.Tokens)
+	}
+	var auth *delegate.ErrAuthFailed
+	if errors.As(err, &auth) {
+		t.Fatal("auxiliary authentication failure attributed to the serving provider")
 	}
 }

@@ -144,3 +144,33 @@ func (p *Publisher) previewLent(ctx context.Context, req credpool.Request) (out 
 	}
 	return out, served, nil
 }
+
+// previewAttached mirrors acquireFromAttachedPools's per-slot requests. The
+// broker chooses one grant per request, including in its read-only view.
+// Keep the original order and the full set of slots served before the
+// audience check so the wait verdict sees the same candidates.
+func (p *Publisher) previewAttached(ctx context.Context, req credpool.Request) (credpool.Preview, map[credpool.Credential]bool, error) {
+	var out credpool.Preview
+	all := map[credpool.Credential]bool{}
+	for i, want := range req.Wants {
+		single := req
+		single.Wants = []credpool.Credential{want}
+		preview, served, err := p.previewLent(ctx, single)
+		if err != nil {
+			return credpool.Preview{}, nil, err
+		}
+		if i == 0 {
+			out.ObservedAt, out.Reason = preview.ObservedAt, preview.Reason
+		}
+		for k := range served {
+			all[k] = true
+		}
+		for _, c := range preview.Candidates {
+			if c.Selected {
+				out.Reason = ""
+			}
+			out.Candidates = append(out.Candidates, c)
+		}
+	}
+	return out, all, nil
+}

@@ -32,6 +32,9 @@ func TestAdmit_eachRunStateAndMessageShape(t *testing.T) {
 		{"rewound for an explicit resume", store.Run{Status: store.RunStatusPausedOperator, ResumeRequiresExplicit: true}, Admission{Drop: DropExplicitResumeRequired}, Admission{}},
 		{"queued with a checkpoint", store.Run{Status: store.RunStatusQueued, Checkpoint: &store.Checkpoint{NodeID: "a"}}, Admission{AsResume: true}, Admission{}},
 		{"queued first attempt", store.Run{Status: store.RunStatusQueued}, Admission{}, Admission{}},
+		{"queued with pending effect", store.Run{Status: store.RunStatusQueued, PendingModelEffects: map[string]bool{"a": true}}, Admission{Drop: DropPendingModelEffect}, Admission{Drop: DropPendingModelEffect}},
+		{"running with pending effect", store.Run{Status: store.RunStatusRunning, PendingModelEffects: map[string]bool{"a": true}}, Admission{Drop: DropPendingModelEffect}, Admission{Drop: DropPendingModelEffect}},
+		{"orphan with pending effect", store.Run{Status: store.RunStatusFailedResumable, FailureCode: store.FailureProcessOrphaned, PendingModelEffects: map[string]bool{"a": true}}, Admission{Drop: DropPendingModelEffect}, Admission{Drop: DropPendingModelEffect}},
 		{"running", store.Run{Status: store.RunStatusRunning}, Admission{}, Admission{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

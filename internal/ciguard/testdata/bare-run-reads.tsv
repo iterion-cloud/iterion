@@ -92,8 +92,6 @@ pkg/runtime/output_correction_invocation.go	(*Engine).reconcileExecutionAccounts
 pkg/runtime/prepared_entry.go	stopPreparedSnapshot	LoadRunWithValueFormat	1	P5e: an API or background reader
 pkg/runtime/prepared_queued_start.go	(*Engine).acquirePreparedQueuedStart	LoadRunWithValueFormat	1	P5e: an API or background reader
 pkg/runtime/resume.go	(*Engine).ResumeWithHostInputs	LoadRunWithValueFormat	1	P5e: an API or background reader
-pkg/runtime/resume.go	(*Engine).casResumeClaim	casSpecializedResumeClaim	2	P5e: an API or background reader, through (*Engine).casSpecializedResumeClaim (pkg/runtime/resume.go)
-pkg/runtime/resume.go	(*Engine).casSpecializedResumeClaim	LoadRunWithValueFormat	1	P5e: an API or background reader
 pkg/runtime/resume.go	(*Engine).clearForkSuppliedInputs	LoadRunWithValueFormat	1	P5e: an API or background reader
 pkg/runtime/resume.go	(*Engine).lostQueuedMove	LoadRunWithValueFormat	1	P5e: an API or background reader
 pkg/runtime/resume.go	(*Engine).parkResumeSandboxFailure	LoadRunWithValueFormat	1	P5e: an API or background reader

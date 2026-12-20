@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -27,7 +28,10 @@ func (e *Engine) pauseOperatorWithCheckpoint(rs *runState, nodeID, reason, detai
 	// reads back is the one the pause wrote.
 	pausedAt := time.Now().UTC().Truncate(time.Millisecond)
 	cp.PausedAt = &pausedAt
-	if err := e.store.SaveCheckpoint(storeCtx, rs.runID, cp); err != nil {
+	if err := e.saveOwnedCheckpoint(storeCtx, rs.runID, cp); err != nil {
+		if errors.Is(err, errCorrectionOwnershipLost) {
+			return err
+		}
 		e.logger.Error("failed to save checkpoint on %s pause: %v", reason, err)
 	}
 	if err := e.store.UpdateRunStatus(storeCtx, rs.runID, store.RunStatusPausedOperator, ""); err != nil {

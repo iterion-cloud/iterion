@@ -43,6 +43,9 @@ type clawResolution struct {
 	spend credroute.Spend
 	// client is the client an in-process call sends with.
 	client api.APIClient
+	// relay is the run-bound client the launcher will serve over the
+	// sandbox channel. No provider environment crosses in this placement.
+	relay sandboxTurnProvider
 	// env is what the crossing hands the container for a sandboxed call, and
 	// facts what it refused and what each credential it carries is.
 	env   map[string]string
@@ -92,6 +95,9 @@ func resolveClawCall(ctx context.Context, reg *Registry, call credroute.Call) (c
 			return res, clawRefusal(call, &errNoClawCredential{Spec: spec})
 		}
 		return res, nil
+	}
+	if modelroute.Parse(spec).Provider == modelroute.ACP {
+		return resolveModelRelay(ctx, reg, call)
 	}
 	env, facts, err := forwardableProviderEnv(ctx, spec, hint)
 	if err != nil {

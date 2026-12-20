@@ -367,7 +367,7 @@ func (e *Engine) preparePersistSlot(ctx context.Context, rs *runState, node ir.N
 	}
 	if !deferCheckpoint {
 		cp := buildCheckpoint(rs, node.NodeID())
-		if err := e.store.SaveCheckpoint(ctx, rs.runID, cp); err != nil {
+		if err := e.saveOwnedCheckpoint(ctx, rs.runID, cp); err != nil {
 			if e.logger != nil {
 				e.logger.Error("persist: required checkpoint after slot failed: %v", err)
 			}
@@ -388,7 +388,7 @@ func (e *Engine) emitPersistDegraded(rs *runState, nodeID, reason string) {
 
 func (e *Engine) checkpointPersistDeletion(ctx context.Context, rs *runState, nodeID string) error {
 	cp := buildCheckpoint(rs, nodeID)
-	if err := e.store.SaveCheckpoint(ctx, rs.runID, cp); err != nil {
+	if err := e.saveOwnedCheckpoint(ctx, rs.runID, cp); err != nil {
 		if e.logger != nil {
 			e.logger.Error("persist: required checkpoint of slot deletion failed: %v", err)
 		}
@@ -401,7 +401,7 @@ func (e *Engine) clearPauseRefAfterSuccess(ctx context.Context, rs *runState, no
 	ref := rs.pauseSessionRef
 	rs.pauseSessionRef = ""
 	cp := buildCheckpoint(rs, nodeID)
-	if err := e.store.SaveCheckpoint(ctx, rs.runID, cp); err != nil && e.logger != nil {
+	if err := e.saveOwnedCheckpoint(ctx, rs.runID, cp); err != nil && e.logger != nil {
 		e.logger.Error("persist: clear pause ref checkpoint: %v", err)
 	}
 	e.deleteSessionBlob(ctx, rs.runID, ref)

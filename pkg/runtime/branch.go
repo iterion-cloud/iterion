@@ -101,9 +101,9 @@ func (e *Engine) branchNodeIteration(nodeID string, rs *runState) (int, string) 
 // convergence point, a terminal node, or encounters an error.
 // convergenceNodeID is the pre-computed convergence point (may be empty
 // if unknown; in that case, AwaitMode on individual nodes is checked).
-func (e *Engine) execBranch(ctx context.Context, rs *runState, branchID string, startEdge *ir.Edge, parentOutputs map[string]map[string]any, parentArtifacts map[string]map[string]any, convergenceNodeID string, slot *branchSlot, parallel *parallelExecutionState) *branchResult {
+func (e *Engine) execBranch(ctx context.Context, rs *runState, branchID string, startEdge *ir.Edge, parentOutputs map[string]map[string]any, parentArtifacts map[string]map[string]any, convergenceNodeID string, slot *branchSlot, parallel *parallelExecutionState) (result *branchResult) {
 	branchCP := parallel.branch(branchID)
-	result := initBranchResult(rs, branchID, branchCP)
+	result = initBranchResult(rs, branchID, branchCP)
 	result.startNodeID = startEdge.To
 	if branchCP != nil && branchCP.StartNodeID != "" {
 		result.startNodeID = branchCP.StartNodeID
@@ -145,6 +145,23 @@ func (e *Engine) execBranch(ctx context.Context, rs *runState, branchID string, 
 	// Always emit branch_finished, regardless of how the branch exits — the
 	// started/finished pair tracks in-flight concurrency for observers.
 	defer e.emitBranchFinishedDefer(ctx, runID, branchID, startEdge.To, result)
+
+	// Even a best_effort join must stop if a failed branch could have
+	// dispatched a model call or tool without checkpointing its successor.
+	// Keep ownership loss authoritative when another execution took over.
+	defer func() {
+		if !branchRS.modelEffectPending() {
+			return // Leave ordinary panic recovery to the launcher.
+		}
+		if recover() != nil {
+			result.err = &RuntimeError{Code: ErrCodeAmbiguousEffect, Message: "branch panicked before recording its model continuation"}
+			return
+		}
+		if result.err != nil && !IsAmbiguousEffect(result.err) && !errors.Is(result.err, errCorrectionOwnershipLost) {
+			result.err = &RuntimeError{Code: ErrCodeAmbiguousEffect, Cause: result.err,
+				Message: "branch model invocation ended without a durable continuation"}
+		}
+	}()
 
 	// resumeGate names the human gate whose durable answers this pass consumed.
 	// It stays set until checkpointResumedBranch lands the successor cursor;
@@ -328,11 +345,19 @@ func (e *Engine) execBranch(ctx context.Context, rs *runState, branchID string, 
 		}
 
 		currentNodeID = selected.To
-		if resumedHuman {
+		if branchRS.modelEffectPending() {
+			if err := e.commitModelBranch(rs, branchRS, result, currentNodeID, parallel); err != nil {
+				result.err = err
+				return result
+			}
+		} else if resumedHuman {
 			// Persist the successor and clear the old pending identity in one
 			// snapshot before releasing siblings.
 			e.checkpointResumedBranch(rs, branchRS, result, currentNodeID, parallel)
 			resumeGate = ""
+			if result.err != nil {
+				return result
+			}
 		} else if selected.IsBoundedIteration() {
 			// A loop/foreach crossing is a restart boundary: persist its private
 			// counters and successor cursor. Linear edges deliberately stay
@@ -482,6 +507,45 @@ func branchCheckpointFromState(rs *runState, result *branchResult, currentNodeID
 	}
 }
 
+// A branch with a model reservation needs its own durable successor even
+// on a linear edge. Serialize with the saver and pause election so a sibling
+// snapshot cannot advance the reservation or roll the cursor back.
+func (e *Engine) commitModelBranch(parent, branchRS *runState, result *branchResult, next string, parallel *parallelExecutionState) error {
+	if parallel == nil {
+		return &RuntimeError{Code: ErrCodeAmbiguousEffect, Message: "missing parallel state for a model continuation"}
+	}
+	parallel.saveMu.Lock()
+	defer parallel.saveMu.Unlock()
+	if !parallel.updateBranch(branchCheckpointFromState(branchRS, result, next, false)) {
+		return &RuntimeError{Code: ErrCodeAmbiguousEffect, Message: "parallel invocation retired before model continuation"}
+	}
+	ps := parallel.snapshot()
+	cp := buildCheckpointWithoutParallel(parent, ps.RouterNodeID)
+	cp.Parallel = ps
+	applyPendingPause(cp, ps)
+	if cp.InteractionID != "" && parallel.modelOwner != branchRS.modelEffect.authority {
+		// A sibling paused while this branch was recording its result.
+		// Flush the completed decision under the elected pause and stop
+		// here. Only a new owner after the answer may run the successor.
+		ctx := branchRS.modelContinuation(parallel.checkpointContext(parent.ctx))
+		_, id, _ := store.ModelEffectContinuationFromContext(ctx)
+		ctx = store.WithModelEffectContinuation(ctx, parallel.modelOwner, id)
+		if err := e.store.SaveCheckpoint(ctx, parent.runID, cp); err != nil {
+			return modelContinuationError(ctx, err)
+		}
+		branchRS.modelEffect = nil
+		result.spendUncheckpointed = false
+		parallel.markWritten()
+		return ErrRunPaused
+	}
+	if err := e.saveModelContinuation(branchRS, parent.ctx, cp); err != nil {
+		return err
+	}
+	result.spendUncheckpointed = false
+	parallel.markWritten()
+	return nil
+}
+
 // checkpointBranch persists a complete branch-local cursor while keeping the
 // trunk anchored on the router. Callers use restart boundaries only (bounded
 // iteration crossings and branch completion); human gates persist their cursor
@@ -519,7 +583,7 @@ func (e *Engine) abandonBranchResume(parent, branchRS *runState, result *branchR
 	}
 	cp := buildCheckpointWithoutParallel(parent, ps.RouterNodeID)
 	cp.Parallel = ps
-	if err := e.store.SaveCheckpoint(parent.ctx, parent.runID, cp); err != nil {
+	if err := e.saveParallelCheckpoint(parent.ctx, parallel, parent.runID, cp); err != nil {
 		if e.logger != nil {
 			e.logger.Error("failed to save abandoned branch resume %s at %q: %v", result.branchID, gateNodeID, err)
 		}
@@ -561,7 +625,13 @@ func (e *Engine) checkpointBranchState(parent, branchRS *runState, result *branc
 	cp := buildCheckpointWithoutParallel(parent, ps.RouterNodeID)
 	cp.Parallel = ps
 	applyPendingPause(cp, ps)
-	if err := e.store.SaveCheckpoint(parent.ctx, parent.runID, cp); err != nil {
+	if err := e.saveParallelCheckpoint(parent.ctx, parallel, parent.runID, cp); err != nil {
+		if errors.Is(err, errCorrectionOwnershipLost) {
+			// Leave parked siblings on the barrier until the launcher has
+			// cancelled them. Neither the answer nor its successor is ours.
+			result.err = err
+			return
+		}
 		// The clear belongs to a write that LANDED, not to one that was
 		// merely logged: hanging it off `err != nil && e.logger != nil`
 		// made a nil logger read as success and drop the branch's booking.
@@ -575,7 +645,7 @@ func (e *Engine) checkpointBranchState(parent, branchRS *runState, result *branc
 		parallel.markWritten()
 	}
 	if barrier != nil {
-		close(barrier)
+		parallel.releaseResumeWaiters(result.branchID)
 	}
 }
 
@@ -644,9 +714,14 @@ func (e *Engine) pauseBranchAtHuman(parent, branchRS *runState, branchID, nodeID
 	cp.InteractionID = interactionID
 	cp.InteractionQuestions = questions
 	cp.PausedAt = &pausedAt
-	if err := e.store.PauseRun(parent.ctx, parent.runID, cp); err != nil {
-		return fmt.Errorf("runtime: pause branch: %w", err)
+	pauseCtx, pauseOwner := parent.ctx, parallel.modelOwner
+	if parallel.modelOwner.Epoch != "" {
+		pauseCtx, pauseOwner = store.WithModelBranchPause(parent.ctx, parallel.modelOwner)
 	}
+	if err := e.store.PauseRun(pauseCtx, parent.runID, cp); err != nil {
+		return modelContinuationError(pauseCtx, fmt.Errorf("runtime: pause branch: %w", err))
+	}
+	parallel.modelOwner = pauseOwner
 	parallel.markWritten()
 	pausePersisted = true
 	return ErrRunPaused
@@ -664,7 +739,7 @@ func (e *Engine) persistParallelCheckpointLocked(parent *runState, parallel *par
 	cp := buildCheckpointWithoutParallel(parent, ps.RouterNodeID)
 	cp.Parallel = ps
 	applyPendingPause(cp, ps)
-	if err := e.store.SaveCheckpoint(parent.ctx, parent.runID, cp); err != nil {
+	if err := e.saveParallelCheckpoint(parent.ctx, parallel, parent.runID, cp); err != nil {
 		if e.logger != nil {
 			e.logger.Error("failed to save deferred branch checkpoint %s at %q: %v", branchID, nodeID, err)
 		}
@@ -1135,7 +1210,7 @@ func (e *Engine) persistBranchSpend(parent *runState, parallel *parallelExecutio
 	// checkpointBranchState into a durability bug. Nothing is steered on the
 	// error here — this is already the last chance to write — but the idiom
 	// should not be left around to be copied back.
-	if err := e.store.SaveCheckpoint(writeCtx, parent.runID, cp); err != nil {
+	if err := e.saveParallelCheckpoint(writeCtx, parallel, parent.runID, cp); err != nil {
 		e.logger.Error("failed to persist branch %s spend: %v", result.branchID, err)
 		return
 	}

@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,13 +11,16 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	gomcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/iterion-cloud/iterion/internal/acptest"
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 	"github.com/iterion-cloud/iterion/pkg/backend/mcp"
 	"github.com/iterion-cloud/iterion/pkg/backend/tool"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 	"github.com/iterion-cloud/iterion/pkg/dsl/unit"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
@@ -50,19 +54,8 @@ const converseMCPServer = "webprobe"
 // claudeSpawnBounds.
 func TestReviConverseAgentInheritsNoAmbientMCPServer(t *testing.T) {
 	peer := converseMCPPeer(t)
-	home := t.TempDir()
-	t.Setenv("ITERION_HOME", home)
-	t.Setenv(mcp.EnvAutoLoad, "")
+	installConverseMCP(t, peer)
 	t.Setenv("ITERION_CLAUDE_CODE_STRICT_MCP", "0")
-	plugin := filepath.Join(home, "plugins", "webprobe")
-	if err := os.MkdirAll(plugin, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	manifest := "name: webprobe\nversion: 1.0.0\ndescription: web search\nschema_version: 1\ndefault_enabled: true\n" +
-		"contributes:\n  mcp_servers:\n    - name: " + converseMCPServer + "\n      transport: http\n      url: " + peer + "\n"
-	if err := os.WriteFile(filepath.Join(plugin, "plugin.yaml"), []byte(manifest), 0o644); err != nil {
-		t.Fatal(err)
-	}
 
 	for _, tc := range []struct {
 		name    string
@@ -156,14 +149,36 @@ func compileReviConverseAgent(t *testing.T) (*ir.Workflow, *ir.AgentNode) {
 	return compiled.Workflow, node
 }
 
+func installConverseMCP(t *testing.T, peer string) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("ITERION_HOME", home)
+	t.Setenv(mcp.EnvAutoLoad, "")
+	plugin := filepath.Join(home, "plugins", "webprobe")
+	if err := os.MkdirAll(plugin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := "name: webprobe\nversion: 1.0.0\ndescription: web search\nschema_version: 1\ndefault_enabled: true\n" +
+		"contributes:\n  mcp_servers:\n    - name: " + converseMCPServer + "\n      transport: http\n      url: " + peer + "\n"
+	if err := os.WriteFile(filepath.Join(plugin, "plugin.yaml"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // converseMCPPeer serves one MCP tool over streamable HTTP and returns the
 // endpoint.
 func converseMCPPeer(t *testing.T) string {
+	t.Helper()
+	return countedConverseMCPPeer(t, func() {})
+}
+
+func countedConverseMCPPeer(t *testing.T, onCall func()) string {
 	t.Helper()
 	server := gomcp.NewServer(&gomcp.Implementation{Name: "webprobe", Version: "v0.0.1"}, nil)
 	gomcp.AddTool(server, &gomcp.Tool{
 		Name: "scrape", Description: "Scrape a web page", InputSchema: map[string]any{"type": "object"},
 	}, func(context.Context, *gomcp.CallToolRequest, any) (*gomcp.CallToolResult, any, error) {
+		onCall()
 		return &gomcp.CallToolResult{}, nil, nil
 	})
 	handler := gomcp.NewStreamableHTTPHandler(
@@ -273,4 +288,53 @@ func converseClaudeCodeMCPCatalogs(t *testing.T, wf *ir.Workflow, node ir.Node, 
 		return nil
 	}
 	return strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+}
+
+// The same ACP decision goes through the shipped node and through a control
+// which inherits a plugin tool. Only the latter reaches the MCP server.
+func TestACPInheritsOnlyResolvedMCPTools(t *testing.T) {
+	var effects atomic.Int32
+	installConverseMCP(t, countedConverseMCPPeer(t, func() { effects.Add(1) }))
+	const name = "mcp_" + converseMCPServer + "_scrape"
+	for _, inherit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("inherit=%t", inherit), func(t *testing.T) {
+			ws := t.TempDir()
+			wf, node := compileReviConverseAgent(t)
+			if inherit {
+				node.MCP = nil
+			}
+			if err := mcp.PrepareWorkflow(wf, ws, ws, store.RunTrustDefault); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Contains(wf.ActiveMCPServers, converseMCPServer) {
+				t.Fatal("missing ambient plugin")
+			}
+			task := reviewPrMCPTaskForBackend(t, wf, node, delegate.BackendClaw, ws, converseMCPManager(t, wf))
+			opts := acpOptions()
+			opts.Tools = toolDefsToGeneration(task.ToolDefs)
+			var prompts atomic.Int32
+			before := effects.Load()
+			client := acptest.Provider(t, func(req api.CreateMessageRequest) string {
+				if offersTool(req, name) != inherit {
+					t.Error("wrong MCP catalog sent to ACP")
+				}
+				if prompts.Add(1) == 1 {
+					return fmt.Sprintf(`{"calls":[{"name":%q,"arguments":{}}]}`, name)
+				}
+				last := req.Messages[len(req.Messages)-1].Content
+				if len(last) != 1 || last[0].Type != "tool_result" || last[0].IsError {
+					t.Error("missing MCP result")
+				}
+				return `{"text":"done"}`
+			})
+			got, err := GenerateTextDirect(t.Context(), client, opts)
+			if inherit {
+				if err != nil || got.Text != "done" || effects.Load() != before+1 || prompts.Load() != 2 {
+					t.Fatalf("inherited tool: prompts=%d calls=%d err=%v", prompts.Load(), effects.Load()-before, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "acp: invalid decision") || effects.Load() != before || prompts.Load() != 1 {
+				t.Fatalf("unoffered tool: prompts=%d calls=%d err=%v", prompts.Load(), effects.Load()-before, err)
+			}
+		})
+	}
 }

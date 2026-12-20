@@ -7,9 +7,12 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 	"github.com/iterion-cloud/iterion/pkg/backend/permission"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/errtrack"
 )
 
 // The launcher handler decision table: what servePermissionAsk answers
@@ -48,6 +51,55 @@ func approvalTask(t *testing.T, mode permission.Mode, allowRule bool) delegate.T
 		t.Fatal(err)
 	}
 	return delegate.Task{NodeID: "node-1", Model: "anthropic/claude-opus-5", Permission: pol}
+}
+
+func TestServePermissionAskStopsOnIndeterminateEffect(t *testing.T) {
+	t.Parallel()
+	const name = "mcp_srv_greet"
+	const detail = "private-fixture"
+	ctx := WithRunID(WithNodeID(t.Context(), "node-1"), "run-1")
+	for _, claim := range []bool{false, true} {
+		calls := 0
+		tools := map[string]delegate.ToolDef{name: {Name: name, Execute: func(context.Context, json.RawMessage) (string, error) {
+			calls++
+			return detail, errors.Join(errtrack.ErrAmbiguousEffect, errors.New(detail))
+		}}}
+		crossing := newCrossingApprovalState()
+		callCtx := ctx
+		if claim {
+			callCtx = WithExactClawApproval(ctx, "run-1", "node-1", name, json.RawMessage("{}"), func(context.Context) (bool, error) { return true, nil })
+		}
+		b := NewClawBackend(NewRegistry(), EventHooks{}, RetryPolicy{})
+		res, err := b.servePermissionAsk(callCtx, approvalTask(t, permission.ModeAsk, !claim), tools, []string{name}, crossing, approvalAsk(name, "{}"))
+		if !errtrack.IsAmbiguousEffect(err) || strings.Contains(err.Error(), detail) || res.Decision != "" || res.Output != "" || res.Error != "" || calls != 1 || crossing.spent.Load() != claim {
+			t.Errorf("indeterminate outcome converted to a tool result, claim=%t", claim)
+		}
+	}
+}
+
+func TestServePermissionAskInterruptedAfterConsumption(t *testing.T) {
+	t.Parallel()
+	const name = "mcp_srv_greet"
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded, &delegate.ErrAskUser{Question: "fixture"}} {
+		for _, claim := range []bool{false, true} {
+			ctx := WithRunID(WithNodeID(t.Context(), "node-1"), "run-1")
+			if claim {
+				ctx = WithExactClawApproval(ctx, "run-1", "node-1", name, json.RawMessage("{}"), func(context.Context) (bool, error) { return true, nil })
+			}
+			tools := map[string]delegate.ToolDef{name: {Name: name, Execute: func(context.Context, json.RawMessage) (string, error) {
+				return "", errors.Join(errors.New("private-fixture"), cause)
+			}}}
+			b := NewClawBackend(NewRegistry(), EventHooks{}, RetryPolicy{})
+			res, err := b.servePermissionAsk(ctx, approvalTask(t, permission.ModeAsk, !claim), tools, []string{name}, newCrossingApprovalState(), approvalAsk(name, "{}"))
+			if claim {
+				if !errtrack.IsAmbiguousEffect(err) || res.Decision != "" || res.Error != "" || strings.Contains(err.Error(), "private-fixture") {
+					t.Errorf("a spent grant returned an ordinary tool outcome for %T", cause)
+				}
+			} else if err != nil || res.Decision != delegate.PermissionDecisionAllow || res.Error == "" {
+				t.Errorf("a policy-allowed call lost its normal error handling for %T", cause)
+			}
+		}
+	}
 }
 
 func TestServePermissionAskDecisionTable(t *testing.T) {
@@ -268,5 +320,75 @@ func TestCrossingBindsARelayedPauseToItsDeferredAsk(t *testing.T) {
 	}
 	if err := crossing.bindRelayedPause(&res2); err == nil || !strings.Contains(err.Error(), "no permission_ask") {
 		t.Fatalf("an unrecorded input must refuse the pause, got %v", err)
+	}
+}
+
+// A runner can ask for the approved call before its first model request.
+// Neither a clean EOF nor an incompatible result after that dispatch is
+// safe to retry, even though no inference receipt exists.
+func TestClawSandboxLosesResultAfterApprovalBeforeInference(t *testing.T) {
+	t.Parallel()
+	const toolName = "mcp_srv_greet"
+	const input = `{"x":1}`
+	const script = `while IFS= read -r line; do
+  case "$line" in *'"type":"task"'*) break;; esac
+done
+printf '%s\n' "$1"
+IFS= read -r reply || exit 11
+case "$reply" in
+  *'"type":"permission_decision"'*'"id":"p1"'*'"decision":"allow"'*'"output":"greeted"'*) ;;
+  *) exit 12;;
+esac
+if [ "$2" = unannounced ]; then
+  printf '%s\n' '{"type":"result","data":{"output":{"text":"unconfirmed"}}}'
+fi
+exit 0
+`
+	ask, err := delegate.NewPermissionAskEnvelope("p1", approvalAsk(toolName, input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := json.Marshal(ask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ending := range []string{"eof", "unannounced"} {
+		t.Run(ending, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			ctx = WithRunID(WithNodeID(ctx, "node-1"), "run-1")
+			var spends, calls int
+			ctx = WithExactClawApproval(ctx, "run-1", "node-1", toolName, json.RawMessage(input), func(context.Context) (bool, error) {
+				spends++
+				return true, nil
+			})
+			client := &relayStub{limit: 1}
+			reg := NewRegistry()
+			reg.Register("acp", func(string) (api.APIClient, error) { return client, nil })
+			b := NewClawBackend(reg, EventHooks{}, RetryPolicy{})
+			box := &scriptedSandbox{script: script, args: []string{string(request), ending}}
+			task := approvalTask(t, permission.ModeAsk, false)
+			task.Model, task.WorkDir, task.Sandbox = relaySpec, t.TempDir(), box
+			task.Values = delegate.ExactValueContract()
+			task.ToolDefs = []delegate.ToolDef{{Name: toolName, Execute: func(_ context.Context, raw json.RawMessage) (string, error) {
+				if spends != 1 || string(raw) != input {
+					t.Error("tool ran without the exact grant")
+				}
+				calls++
+				return "greeted", nil
+			}}}
+			res, err := b.Execute(ctx, task)
+			if spends != 1 || calls != 1 || client.calls != 0 || box.spawned.Load() != 1 {
+				t.Fatalf("spends=%d tools=%d decisions=%d runners=%d err=%v", spends, calls, client.calls, box.spawned.Load(), err)
+			}
+			var unsupported *delegate.ErrCapabilityUnsupported
+			if ending == "eof" && (err == nil || !strings.Contains(err.Error(), "without sending result")) ||
+				ending == "unannounced" && (!errors.As(err, &unsupported) || !strings.Contains(unsupported.Capability, delegate.CapabilityExactValues)) {
+				t.Fatalf("unexpected crossing failure after the approval: %v", err)
+			}
+			if !errtrack.IsAmbiguousEffect(err) || res.Output["text"] != nil {
+				t.Fatalf("lost the spent approval before the first decision: %v", err)
+			}
+		})
 	}
 }

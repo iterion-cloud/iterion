@@ -100,6 +100,9 @@ func (e *Engine) execLoop(ctx context.Context, rs *runState, startNodeID string)
 			// take a real capture instead of aliasing a state that predates
 			// that work. A wrong anchor is worse than an extra walk: it
 			// makes a later rewind delete files whose outputs it keeps.
+			if err := e.commitModelSuccessor(rs, next); err != nil {
+				return err
+			}
 			rs.lastSnapshotCommit = ""
 			rs.lastWorkspaceSnapshot = ""
 			currentNodeID = next
@@ -509,20 +512,12 @@ func (e *Engine) execLoopRunNode(ctx context.Context, rs *runState, currentNodeI
 		// Check if the delegate needs user interaction.
 		var needsInput *model.ErrNeedsInteraction
 		if errors.As(execErr, &needsInput) {
-			// NOT booked: the paused call resumes where it stopped, and its
-			// spend is the resumed call's to report.
-			//
-			// This interaction path assumes a resumed session's report
-			// includes the parked call's spend.
-			// claw never reads SessionID (it replays from the run's own
-			// store), and kimi/grok resume is not wired — on those the
-			// parked call's spend is DROPPED rather than deferred. The rule
-			// is the same conservative one: these totals are ENFORCEMENT, so
-			// an under-count is the safe error and a double-bill kills runs
-			// that still had budget. Booking here would double-bill every
-			// backend that does resume, which is the common case.
-			// TestFailedReInvocationBooksTheWholeSession pins the deferral's
-			// other half — that the resumed call books the whole session.
+			// Do not book the output a second time here. The execution
+			// collector has already observed claw's incremental bill for
+			// this pause. A cumulative backend instead defers its spend
+			// to the session total reported on resume.
+			// TestFailedReInvocationBooksTheWholeSession pins deferral,
+			// TestACPAsyncAskAwaitResume pins incremental settlement.
 			ierr := e.handleNeedsInteraction(ctx, rs, currentNodeID, node, needsInput, 0)
 			if ierr == nil {
 				// interaction: llm / llm_or_human auto-answered and
@@ -585,6 +580,15 @@ func (e *Engine) execLoopRunNode(ctx context.Context, rs *runState, currentNodeI
 					exceeded: true, dimension: "duration", used: used, limit: limit,
 				})
 			}
+		}
+		if rs.modelEffectPending() {
+			// A retry recipe would re-enter a node that can already have
+			// dispatched a tool. An interaction above has its own continuation.
+			e.recordFailedNodeSpend(rs, currentNodeID, output)
+			return nil, false, e.failRunErrWithCheckpoint(rs, currentNodeID, &RuntimeError{
+				Code: ErrCodeAmbiguousEffect, NodeID: currentNodeID, Cause: execErr,
+				Message: "model invocation ended without a durable continuation",
+			})
 		}
 		// Recovery dispatch (when wired via WithRecoveryDispatch):
 		// classify the error, look up a recipe, and either retry,
@@ -758,8 +762,13 @@ func (e *Engine) execLoopAfterExec(ctx context.Context, rs *runState, currentNod
 	}
 
 	// Best-effort checkpoint for resume-from-failed.
-	if err := e.store.SaveCheckpoint(rs.ctx, rs.runID, buildCheckpoint(rs, currentNodeID)); err != nil {
-		e.logger.Error("failed to save checkpoint after node %q: %v", currentNodeID, err)
+	if !rs.modelEffectPending() {
+		if err := e.saveOwnedCheckpoint(rs.ctx, rs.runID, buildCheckpoint(rs, currentNodeID)); err != nil {
+			if errors.Is(err, errCorrectionOwnershipLost) {
+				return "", err
+			}
+			e.logger.Error("failed to save checkpoint after node %q: %v", currentNodeID, err)
+		}
 	}
 
 	// Phase 2: snapshot the worktree at this node boundary so the
@@ -770,6 +779,11 @@ func (e *Engine) execLoopAfterExec(ctx context.Context, rs *runState, currentNod
 	e.snapshotAtNodeBoundary(rs, currentNodeID)
 
 	nextNodeID, edgeErr := e.selectEdgeRS(rs, currentNodeID, output)
+	if edgeErr == nil {
+		if err := e.commitModelSuccessor(rs, nextNodeID); err != nil {
+			return "", err
+		}
+	}
 
 	// A hard overrun measured after THIS node ends the run here, one edge
 	// later than the measurement — anchored on the node that has NOT run,

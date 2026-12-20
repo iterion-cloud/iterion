@@ -25,6 +25,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/backend/tool"
 	"github.com/iterion-cloud/iterion/pkg/backend/toolcatalog"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/errtrack"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/secrets"
 	"github.com/iterion-cloud/iterion/pkg/store"
@@ -1177,6 +1178,12 @@ func (e *ClawExecutor) validateAndRetry(
 		}
 		afterErr := policy.After(callCtx, result.Output, outcome)
 		cancelCall()
+		// The receipt above includes the correction's spend. Extracting an
+		// answer from earlier prose could hide its undecided effect, even
+		// when recording the receipt also failed.
+		if errtrack.IsAmbiguousEffect(retryErr) {
+			return result, schemaReaskFailure(f.subject(), validationErr, reask, errors.Join(retryErr, afterErr))
+		}
 		if afterErr != nil {
 			return result, afterErr
 		}
@@ -1196,7 +1203,7 @@ func (e *ClawExecutor) validateAndRetry(
 			e.emitExtractionOutcome(f.id, task.Model, spent, extractionErr)
 			if recoveryErr != nil {
 				var exhausted *OutputSchemaError
-				if retryErr != nil && errors.As(recoveryErr, &exhausted) {
+				if retryErr != nil && !errtrack.IsAmbiguousEffect(recoveryErr) && errors.As(recoveryErr, &exhausted) {
 					return foldSpend(spent, result, false), schemaReaskFailure(f.subject(), validationErr, reask, retryErr)
 				}
 				return foldSpend(spent, result, false), recoveryErr
@@ -1303,7 +1310,12 @@ func (e *ClawExecutor) extractStructuredViaClaw(
 	// deployment never asked for: the detector picks a vendor default,
 	// silently crossing the gateway node's spend to another provider — the
 	// leak #2028 exists to close. Skip, named.
-	if modelroute.Parse(task.Model).Gateway() {
+	route := modelroute.Parse(task.Model)
+	if route.Provider == modelroute.ACP {
+		e.logger.Warn("[%s] structured-output recovery skipped: the detector cannot authorize a different provider for an ACP turn", nodeID)
+		return delegate.Result{}, delegate.Result{}, false, nil
+	}
+	if route.Gateway() {
 		e.logger.Warn("[%s] structured-output recovery skipped: the node is served by the OpenAI-compatible gateway, and the recovery would spend a vendor default", nodeID)
 		return delegate.Result{}, delegate.Result{}, false, nil
 	}
@@ -1358,6 +1370,11 @@ func (e *ClawExecutor) extractStructuredViaClaw(
 		e.logger.Warn("[%s] structured-output recovery via claw (%s) failed: %v", nodeID, modelSpec, err)
 		spent := bill(objectUsage(obj))
 		persistErr := policy.After(callCtx, foldSpend(spent, primary, false).Output, err)
+		if errtrack.IsAmbiguousEffect(err) {
+			// Preserve the stop without assigning an auxiliary provider's
+			// credential or usage-window failure to the serving route.
+			return delegate.Result{}, spent, false, errors.Join(auxiliaryCorrectionStop(callCtx, err), persistErr)
+		}
 		return delegate.Result{}, spent, false, persistErr
 	}
 	out = primary

@@ -555,6 +555,7 @@ func NewFromRecipe(r *recipe.RecipeSpec, wf *ir.Workflow, s store.RunStore, exec
 //     collector returns. TestFanOutAbandonedBranchDoesNotRaceRunState
 //     exercises that window under -race.
 type runState struct {
+	modelEffect          *modelEffect
 	correctionAccounts   *correctionAccounts
 	correctionInvocation *correctionInvocation
 	// ctx is the per-run context. Stored on runState (despite the

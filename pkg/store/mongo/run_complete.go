@@ -69,7 +69,10 @@ func (s *Store) writeLaunchCompletion(ctx context.Context, id string, version in
 	if arming != nil {
 		pipeline = append(pipeline, arming)
 	}
-	res, err := s.updateRunMetadata(ctx, id, bson.M{"version": version}, pipeline)
+	// The sealed document cannot carry reservations from an active owner.
+	filter := bson.M{"version": version}
+	requireNoModelEffects(filter)
+	res, err := s.updateRunMetadata(ctx, id, filter, pipeline)
 	if err != nil {
 		return fmt.Errorf("store/mongo: complete run %s: %w", id, err)
 	}

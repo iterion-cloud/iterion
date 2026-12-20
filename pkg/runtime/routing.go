@@ -332,8 +332,6 @@ func (e *Engine) execLLMRouterMulti(ctx context.Context, rs *runState, routerNod
 	if err != nil {
 		return "", err
 	}
-	branchCtx, cancelBranches := context.WithCancel(ctx)
-	defer cancelBranches()
 	starts := make(map[string]string, len(plan.edges))
 	for _, edge := range plan.edges {
 		starts[fmt.Sprintf("branch_%s_%s", routerNodeID, edge.To)] = edge.To
@@ -342,9 +340,13 @@ func (e *Engine) execLLMRouterMulti(ctx context.Context, rs *runState, routerNod
 	if err != nil {
 		return "", err
 	}
+	branchCtx, cancelBranches := parallel.branchContext(ctx)
+	defer cancelBranches()
 	resultsCh := e.launchBranches(branchCtx, cancelBranches, rs, routerNodeID, plan, parallel)
 	results, ctxErr := e.collectBranches(ctx, branchCtx, cancelBranches, resultsCh, plan.branchIDs(routerNodeID), rs, routerNodeID, "llm_router_multi")
-	parallel.retire()
+	if parallel.retire() {
+		return "", errCorrectionOwnershipLost
+	}
 	if ctxErr != nil {
 		return "", e.wrapContextErr(ctxErr)
 	}

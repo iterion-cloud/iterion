@@ -598,6 +598,7 @@ func (s *Store) saveRun(ctx context.Context, r *store.Run, park *store.CapacityP
 	delete(doc, resumePauseHandoffField)
 	delete(doc, "error")
 	delete(doc, "routing_policy")
+	delete(doc, pendingModelEffectsField)
 	delete(doc, "spent_tool_approvals")
 	delete(doc, "unresolved_tool_approval")
 	delete(doc, "tool_approval_claim")
@@ -672,6 +673,7 @@ func (s *Store) saveRun(ctx context.Context, r *store.Run, park *store.CapacityP
 		// The private bank is carried directly from the live document,
 		// never through this ordinary saver or its public Run projection.
 		codemodeScratchField:       bson.M{"$ifNull": bson.A{"$" + codemodeScratchField, "$$REMOVE"}},
+		pendingModelEffectsField:   bson.M{"$ifNull": bson.A{"$" + pendingModelEffectsField, "$$REMOVE"}},
 		"spent_tool_approvals":     bson.M{"$ifNull": bson.A{"$spent_tool_approvals", "$$REMOVE"}},
 		"unresolved_tool_approval": bson.M{"$ifNull": bson.A{"$unresolved_tool_approval", "$$REMOVE"}},
 		"tool_approval_claim":      bson.M{"$cond": bson.A{bson.M{"$and": bson.A{bson.M{"$eq": bson.A{"$status", store.RunStatusRunning}}, r.Status == store.RunStatusRunning}}, bson.M{"$ifNull": bson.A{"$tool_approval_claim", "$$REMOVE"}}, "$$REMOVE"}},
@@ -1835,10 +1837,15 @@ func (s *Store) ClaimResumeWithCodemodeQuota(ctx context.Context, id string, cla
 		patch["storebytes"] = quota.Bytes
 	}
 	filter := notDeleted(withTenantFilter(ctx, bson.M{"_id": id, "status": claim.ExpectedStatus}))
+	requireNoModelEffects(filter)
 	if !claim.QueuedAt.IsZero() {
 		filter["queued_at"] = claim.QueuedAt
 	}
 	set := statusTransitionSet(store.RunStatusRunning, "", store.RunOutcomeMeta{}, time.Now().UTC())
+	if claim.PauseHandoff == nil {
+		// A durable handoff is already replayable until delegate dispatch.
+		reserveModelResume(ctx, set)
+	}
 	if fenced {
 		filter["$and"] = bson.A{correctionVersionFilter(claim.ExpectedVersion), correctionEpochFilter(execution.ExpectedEpoch)}
 		set["execution_epoch"] = bson.M{"$literal": execution.NextEpoch}
@@ -2102,6 +2109,7 @@ func (s *Store) flipToQueued(ctx context.Context, id string, from store.RunStatu
 	// pipeline stage.
 	set["cred_admission_pending"] = true
 	filter := notDeleted(withTenantFilter(ctx, bson.M{"_id": id, "status": from, "unresolved_tool_approval": bson.M{"$exists": false}}))
+	requireNoModelEffects(filter)
 	if acknowledged {
 		delete(filter, "unresolved_tool_approval")
 	}
@@ -2227,6 +2235,9 @@ func (s *Store) transitionQueuedAttempt(ctx context.Context, id string, to store
 	if !applyExactQueuedAt(filter, meta.ExactQueuedAt) {
 		return false, nil
 	}
+	if to == store.RunStatusRunning {
+		requireNoModelEffects(filter)
+	}
 	// The filter pins status=queued, so the transition-gated episode
 	// increment fires on a terminal target; meta rides the same write as
 	// the flip.
@@ -2260,7 +2271,19 @@ func (s *Store) SaveCheckpoint(ctx context.Context, id string, cp *store.Checkpo
 		if !p.Status.CarriesPausePointer() {
 			value = consumed
 		}
-		return mongoutil.UpdateOneChecked(sc, s.runs, notDeletedAfterRead(sc, withTenantFilter(sc, bson.M{"_id": id})), versionRunUpdate(bson.M{"$set": bson.M{"checkpoint": value, "updated_at": time.Now().UTC()}}), store.ErrRunNotFound, "store/mongo: save checkpoint")
+		filter := notDeletedAfterRead(sc, withTenantFilter(sc, bson.M{"_id": id}))
+		update := bson.M{"$set": bson.M{"checkpoint": value, "updated_at": time.Now().UTC()}}
+		miss := store.ErrRunNotFound
+		if _, guarded := store.ModelCheckpointOwner(sc); guarded {
+			miss = store.ErrRunConflict
+		}
+		if key, ok := fenceModelEffect(sc, id, cp, filter); !ok {
+			return store.ErrRunConflict
+		} else if key != "" {
+			update["$unset"] = bson.M{key: ""}
+			miss = store.ErrRunConflict
+		}
+		return mongoutil.UpdateOneChecked(sc, s.runs, filter, versionRunUpdate(update), miss, "store/mongo: save checkpoint")
 	})
 }
 
@@ -2294,9 +2317,21 @@ func (s *Store) PauseRun(ctx context.Context, id string, cp *store.Checkpoint) e
 			// field being absent.
 			set["unresolved_tool_approval"] = "$$REMOVE"
 		}
-		update := statusTransitionPipeline(set)
-		return mongoutil.UpdateOneChecked(ctx, s.runs, notDeletedAfterRead(ctx, withTenantFilter(ctx, bson.M{"_id": id})), update,
-			fmt.Errorf("store/mongo: run %s not found", id), fmt.Sprintf("store/mongo: pause %s", id))
+		filter := notDeletedAfterRead(ctx, withTenantFilter(ctx, bson.M{"_id": id}))
+		if next := store.ModelBranchPauseEpoch(ctx); next != "" {
+			set["execution_epoch"] = bson.M{"$literal": next}
+		}
+		miss := fmt.Errorf("store/mongo: run %s not found", id)
+		if _, guarded := store.ModelCheckpointOwner(ctx); guarded {
+			miss = store.ErrRunConflict
+		}
+		if key, ok := fenceModelEffect(ctx, id, cp, filter); !ok {
+			return store.ErrRunConflict
+		} else if key != "" {
+			set[key] = "$$REMOVE"
+			miss = store.ErrRunConflict
+		}
+		return mongoutil.UpdateOneChecked(ctx, s.runs, filter, statusTransitionPipeline(set), miss, fmt.Sprintf("store/mongo: pause %s", id))
 	})
 }
 

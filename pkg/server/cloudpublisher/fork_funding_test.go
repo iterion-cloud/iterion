@@ -543,14 +543,14 @@ func TestFundingReaders_AForfaitFundsNoUntrustedRun(t *testing.T) {
 	}
 	untrusted := unfundedPosture{Untrusted: true}
 	for name, got := range map[string]map[string]bool{
-		"bundle":   bundleFunding(bundle, untrusted),
-		"metadata": metadataFunding(x, untrusted),
+		"bundle":   bundleFunding(bundle, untrusted).providers,
+		"metadata": metadataFunding(x, untrusted).providers,
 	} {
 		if got["anthropic"] || !got["zai"] || len(got) != 1 {
 			t.Errorf("%s funding under the untrusted posture = %v, want the key alone (zai) — a forfait cannot cross the sandbox", name, got)
 		}
 	}
-	if got := bundleFunding(bundle, unfundedPosture{}); !got["anthropic"] {
+	if got := bundleFunding(bundle, unfundedPosture{}).providers; !got["anthropic"] {
 		t.Errorf("trusted control: bundle funding = %v, want the forfait's anthropic", got)
 	}
 }

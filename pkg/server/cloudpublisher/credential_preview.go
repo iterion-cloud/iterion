@@ -182,6 +182,7 @@ func (p *Publisher) previewCredentials(ctx context.Context, spec runview.Credent
 		gatewayProbe{lists: x.policy, allowed: x.allowed, repoUnknown: secrets.LaunchRepoFromContext(x.ctx) == "", attachment: spec.PoolAttachment, botID: spec.Context.BotID, boundary: prog.boundary})
 	previewView, envFunded := gateway.view, gateway.envFunded
 	x.policy = x.policy.withGatewaySlot(gateway.sealable)
+	x.policy.acpKeyNeeded = attributedRoutes(previewView).requiredACPKeys()
 	if sovereignPreview && !envFunded {
 		x.warn("The team runs with llm_fallback=none: the shared tiers (org, pool, platform) are not consulted, and a route nothing of the team's own funds refuses the launch.")
 	}
@@ -231,9 +232,13 @@ func (p *Publisher) previewCredentials(ctx context.Context, spec runview.Credent
 		x.policy.runNative = orNative(orNative(x.natives["tenant"], x.natives["org"]), x.natives["platform"])
 	}
 	wants, routes := wantsFor(previewView)
-	for _, w := range wants {
-		x.out.Pool.Wants = append(x.out.Pool.Wants, string(w.Source)+":"+w.Ref)
+	setPoolWants := func(wants []credpool.Credential) {
+		x.out.Pool.Wants = nil
+		for _, w := range wants {
+			x.out.Pool.Wants = append(x.out.Pool.Wants, string(w.Source)+":"+w.Ref)
+		}
 	}
+	setPoolWants(wants)
 	if !routes.NarrowSafe {
 		x.out.Warnings = append(x.out.Warnings, "Some model routes are unresolved; the live resolver uses the full pool preference order.")
 	}
@@ -310,29 +315,25 @@ func (p *Publisher) previewCredentials(ctx context.Context, spec runview.Credent
 				// read as one it might.
 				asked := make([]credpool.Credential, 0, len(attachedWants))
 				for _, w := range attachedWants {
-					_, filled := false, false
+					var filled bool
 					switch w.Source {
 					case credpool.SourceOAuth:
 						_, filled = x.oauth[w.Ref]
 					case credpool.SourceAPIKey:
 						_, filled = x.api[secrets.Provider(w.Ref)]
+						if !filled {
+							_, filled = x.pinnedAPI[secrets.Provider(w.Ref)]
+						}
 					}
 					if filled {
 						continue
 					}
-					slot := ""
-					switch w.Source {
-					case credpool.SourceOAuth:
-						slot = slotOfKind(w.Ref)
-					case credpool.SourceAPIKey:
-						slot = slotOfProvider(secrets.Provider(w.Ref))
-					}
-					if x.policy.sealableSlot(slot) {
+					if x.policy.sealableSlot(slotOfWant(w)) {
 						asked = append(asked, w)
 					}
 				}
 				x.out.Pool.Considered = active
-				pool, served, err := p.previewLent(ctx, p.attachedPoolRequest(ctx, x.orgID, spec.Context.TeamID, spec.OwnerID, spec.Context.BotID, spec.PoolAttachment, asked))
+				pool, served, err := p.previewAttached(ctx, p.attachedPoolRequest(ctx, x.orgID, spec.Context.TeamID, spec.OwnerID, spec.Context.BotID, spec.PoolAttachment, asked))
 				if err != nil {
 					x.out.Pool.Reason = "unknown"
 					x.conditional("Attached pool metadata unavailable; selection is conditional.")
@@ -368,10 +369,16 @@ func (p *Publisher) previewCredentials(ctx context.Context, spec runview.Credent
 			}
 			// The live walk's own filter: a provider a key sealed for its
 			// routes already funds is not asked of the pool.
-			poolWants := withoutFundedProviders(wants, func(prov string) bool {
-				_, funded := x.pinnedAPI[secrets.Provider(prov)]
-				return funded
-			})
+			_, held := x.api[secrets.ProviderOpenAICompatible]
+			_, pinned := x.pinnedAPI[secrets.ProviderOpenAICompatible]
+			funded := func(prov string) bool { _, ok := x.pinnedAPI[secrets.Provider(prov)]; return ok }
+			wants = legacyPoolWants(wants, routes, prog.boundary.poolTeamGateway(previewView, held || pinned), funded, x.policy)
+			setPoolWants(wants)
+			if len(wants) == 0 && len(routes.ACPSites) > 0 {
+				x.out.Pool.Reason = "no_matching_credential"
+				break
+			}
+			poolWants := withoutFundedProviders(wants, funded)
 			if active && len(wants) > 0 && len(poolWants) == 0 {
 				x.out.Pool.Reason = "routes_funded"
 				break
@@ -450,7 +457,12 @@ func (p *Publisher) previewCredentials(ctx context.Context, spec runview.Credent
 						outcome := sealDefault
 						if tier == restoreTierTenant {
 							if x.taken(string(provider)) {
-								break
+								_, defaultHeld := x.api[provider]
+								_, pinnedHeld := x.pinnedAPI[provider]
+								if !x.policy.acpKeyNeeded[string(provider)] || defaultHeld || pinnedHeld {
+									break
+								}
+								outcome = sealPinnedOnly
 							}
 							if _, held := x.pinnedAPI[provider]; held {
 								deferredTenantKeys = append(deferredTenantKeys, deferredPreviewKey{prov: provider, i: i})
@@ -571,7 +583,8 @@ func (p *Publisher) previewCredentials(ctx context.Context, spec runview.Credent
 		previewRoutes = previewRoutes.gatewayToEnvironment()
 	}
 	posture := p.unfundedPostureFor(wf, sovereignPreview, previewTeamGateway, envFunded, spec.Launch.Trust, runnerPool)
-	refusal := unfundedRefusalFor(spec.Context.TeamID, previewRoutes, metadataFunding(x, posture), !metadataHoldsDefault(x), posture, gateway, x.busy)
+	funding := metadataFunding(x, posture)
+	refusal := unfundedRefusalFor(spec.Context.TeamID, previewRoutes, funding, !metadataHoldsDefault(x), posture, gateway, x.busy)
 	for _, prov := range previewRoutes.providers {
 		x.out.Providers = append(x.out.Providers, strings.ToLower(prov))
 	}
@@ -580,10 +593,11 @@ func (p *Publisher) previewCredentials(ctx context.Context, spec runview.Credent
 		// The set the unfunded decision judges, on the same attribution and
 		// the same funding reading (unfundedRefusalArm): whether or not an
 		// armed posture refuses for it.
-		x.out.Unfunded = unfundedAmong(previewRoutes.providers, metadataFunding(x, posture))
+		_, eligible, _ := previewRoutes.applyFunding(funding, posture)
+		x.out.Unfunded = unfundedAmong(previewRoutes.providers, eligible)
 	}
 	if refusal == nil && posture.TeamGateway {
-		if tolerated, why := teamGatewayTolerated(previewRoutes.providers, previewRoutes.pins, previewRoutes.primary, metadataFunding(x, posture)); tolerated != "" {
+		if tolerated, why := previewRoutes.tolerated(funding, posture); tolerated != "" {
 			x.warn("The run is held to its team's gateway (team_gateway) and no credential it carries funds " + tolerated + " — " + why + ".")
 		}
 	}
@@ -596,6 +610,9 @@ func (p *Publisher) previewCredentials(ctx context.Context, spec runview.Credent
 		c.Selected = true
 		c.Selection = "selected"
 		c.FundsProvider = fundsProvider(oauth, ref, posture)
+		if (oauth || posture.Untrusted) && previewRoutes.acpOnly[c.FundsProvider] {
+			c.FundsProvider = ""
+		}
 		wires[c.Wire] = append(wires[c.Wire], c.ID)
 	}
 	for _, provider := range allKnownProviders {
@@ -756,7 +773,7 @@ func metadataHoldsDefault(x *credentialPreview) bool {
 // separates the two surfaces is the funding they can SEE (a sealed bundle
 // against predicted candidates, the doorServes / doorServesMetadata motif),
 // never a second reading of what funded means.
-func metadataFunding(x *credentialPreview, posture unfundedPosture) map[string]bool {
+func metadataFunding(x *credentialPreview, posture unfundedPosture) providerFunding {
 	slots := make([]secrets.Provider, 0, len(x.api)+len(x.pinnedAPI))
 	for prov := range x.api {
 		slots = append(slots, prov)

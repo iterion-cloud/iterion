@@ -371,12 +371,13 @@ func RedactRunForOutput(r *Run) *Run {
 		return nil
 	}
 	checkpoint := RedactCheckpoint(r.Checkpoint)
-	if r.ToolApprovalClaim == nil && checkpoint == r.Checkpoint && !HasServerMintedSecret(r.Inputs) {
+	if r.ToolApprovalClaim == nil && len(r.PendingModelEffects) == 0 && checkpoint == r.Checkpoint && !HasServerMintedSecret(r.Inputs) {
 		return r
 	}
 	out := *r
 	out.Inputs = RedactLaunchVars(r.Inputs)
 	out.Checkpoint = checkpoint
 	out.ToolApprovalClaim = nil
+	out.PendingModelEffects = nil
 	return &out
 }

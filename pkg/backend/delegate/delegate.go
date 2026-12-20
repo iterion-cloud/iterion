@@ -2323,6 +2323,12 @@ type Result struct {
 	// attempt.
 	ToolTurnsAnchor *string
 
+	// ToolExecuted reports whether a tool body actually ran during this
+	// invocation (a call the permission gate refused or validation rejected
+	// never reaches it). Nil when the invocation does not track it: a
+	// non-ACP model, or a runner that predates the report.
+	ToolExecuted *bool
+
 	// GatewaySpec is the invocation's catalog provenance on an
 	// OpenAI-compatible gateway route (ADR-122 §resolution): which table
 	// answered and what it said, as compact JSON. Harness-recorded — the

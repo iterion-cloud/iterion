@@ -8453,6 +8453,7 @@ export interface components {
             backend_command_narrowing?: string;
             /** Format: byte */
             backend_conversation?: string;
+            backend_model_effect?: boolean;
             backend_name?: string;
             backend_pending_tool_use_id?: string;
             /** Format: byte */

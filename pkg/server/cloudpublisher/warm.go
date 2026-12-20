@@ -76,6 +76,9 @@ func (p *Publisher) tryWarmResume(ctx context.Context, spec runview.ResumeSpec) 
 	if err != nil || !prior.WarmHoldLive(time.Now()) {
 		return false, nil, nil
 	}
+	if err := runtime.CheckModelEffectReplay(prior); err != nil {
+		return true, nil, err
+	}
 	identity := store.LeaseIdentity{TenantID: prior.TenantID, Pool: prior.RunnerPool}
 	exact, interaction := false, ""
 	if cp := prior.Checkpoint; cp != nil {

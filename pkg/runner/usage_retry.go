@@ -723,6 +723,11 @@ func (r *Runner) armUsageWindowRetry(
 		logger.Warn("runner: run %s: cannot read retry policy (%v) — falling back to redelivery", runID, err)
 		return usageRetryNotApplicable
 	}
+	// Even a dated usage-window error can accompany an invocation
+	// with no durable continuation. Never schedule its replay.
+	if runtime.CheckModelEffectReplay(runMeta) != nil {
+		return usageRetryNotApplicable
+	}
 	pol := runRetryPolicy(runMeta)
 
 	var skipped time.Time

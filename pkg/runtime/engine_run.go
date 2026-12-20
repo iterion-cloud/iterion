@@ -425,6 +425,15 @@ func (e *Engine) runResolveDoc(ctx context.Context, runID string, inputs map[str
 	bound, existing, loadErr := store.LoadRunWithValueFormat(ctx, e.store, runID)
 	if loadErr == nil {
 		ctx = bound
+		if err := CheckModelEffectReplay(existing); err != nil {
+			return nil, nil, err
+		}
+		// Run starts at the entry. A lost checkpoint reply can leave an
+		// apparently running row with a committed successor and no pending
+		// effect. Only Resume after reconciliation may consume that cursor.
+		if existing.Status.CanStartExecution() && existing.Checkpoint != nil && existing.Checkpoint.NodeID != "" {
+			return nil, nil, fmt.Errorf("%w, use resume for %q", ErrStartHasCheckpoint, runID)
+		}
 		// A prepared queued birth must still enter through its own acquisition.
 		// A peer already running must not select the historical running path.
 		if start, _ := ctx.Value(preparedQueuedStartKey{}).(*preparedQueuedStart); start != nil && existing.Status != start.original.Status {

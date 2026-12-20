@@ -699,7 +699,10 @@ func (m *metricsEmitter) observe(evt store.Event) {
 		m.runOutputTokens += int64(outputT)
 		var costDelta float64
 		cacheT := toFloat(evt.Data["cache_read_tokens"])
-		if modelName != "unknown" && cacheT > 0 && modelroute.Parse(modelName).ChatCompletionsUsage() {
+		if route := modelroute.Parse(modelName); route.ACPProvider() != "" {
+			costDelta, _ = cost.EstimateUsageKnownInEnv(m.priceCtx, modelName, int(inputT), int(outputT), int(cacheT), int(toFloat(evt.Data["cache_write_tokens"])))
+			m.runCostUSD += costDelta
+		} else if modelName != "unknown" && cacheT > 0 && route.ChatCompletionsUsage() {
 			// Chat Completions usage: input_tokens already includes the
 			// cached share, which prices at the catalog's cache-read rate
 			// (the input rate when none is published) — the run meter's
