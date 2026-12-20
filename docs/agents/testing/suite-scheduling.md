@@ -91,6 +91,24 @@ references in the current tree. A script can change while the step
 invoking it stays identical. Repeat with `CGO_ENABLED=1 CIGUARD_RACE_FULL=1`
 and `-race` to exercise every case against the shared caches.
 
+## Starting long packages early
+
+Go 1.26 starts package tests in argument order and can run several at
+once. On the unit shards, `scripts/ci/testshards -longest-first` keeps
+the order used for placement by descending weight, with ties broken by
+import path. It requires `-weights`. The same packages run in the same
+shards. Without the flag, including on the race shards, output stays
+in path order.
+
+For [#4523](https://github.com/iterion-cloud/iterion/issues/4523),
+`pkg/server` was package 116 of 130 on unit shard 1 in path order.
+Starting it first lets other packages run alongside it. Compare the
+same unit command with and without `-longest-first`. Sort the two lists
+to check membership before comparing their timings. Use `go test -json`
+with `-count=1` to compare package start and finish times. Check all
+three jobs on CI as well. A long first package can delay printed
+results for later packages, and more overlap can increase contention.
+
 ## Where the live compile runs
 
 The three unit shards divide packages by weight. Job times also include

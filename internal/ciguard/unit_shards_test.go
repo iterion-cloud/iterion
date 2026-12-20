@@ -47,7 +47,8 @@ func TestUnitShardsRunEveryIndexAndPropagateSelectionFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const chosen = "example.com/chosen/a example.com/chosen/b"
+	// The weighted order must reach go test even when it differs from path order.
+	const chosen = "example.com/chosen/b example.com/chosen/a"
 	for _, index := range indices {
 		for _, selectionExit := range []int{0, 7} {
 			t.Run(fmt.Sprintf("shard%d/selection%d", index, selectionExit), func(t *testing.T) {
@@ -116,13 +117,16 @@ esac
 				}
 				// native_exec_runner_test.go holds the Bubblewrap-driven
 				// packages out of this partition and into test-native-exec.
+				if !slices.Contains(selection, "-longest-first") {
+					t.Fatal("the unit splitter must start long packages first")
+				}
 				weights := flagValue(selection, "-weights")
 				if _, err := os.Stat(filepath.Join("..", "..", weights)); err != nil {
 					t.Fatalf("the unit weights table %s is not committed: %v", weights, err)
 				}
 				pkgs := strings.Fields(chosen)
-				if !slices.Equal(execution[len(execution)-len(pkgs):], pkgs) {
-					t.Fatalf("go test did not receive the selected packages: %v", execution)
+				if len(execution) < len(pkgs) || !slices.Equal(execution[len(execution)-len(pkgs):], pkgs) {
+					t.Fatalf("go test did not receive the selected packages in order: %v", execution)
 				}
 				if !slices.Contains(execution, "-count=1") || flagValue(execution, "-timeout") != "1500s" {
 					t.Fatalf("execution reused cached results or lost its package budget: %v", execution)

@@ -124,26 +124,33 @@ func TestShardByWeightsBalancesLoads(t *testing.T) {
 	}
 }
 
-func TestShardByWeightsIsDeterministicAcrossInputOrder(t *testing.T) {
-	pkgs := fixture(40)
-	table := map[string]float64{"example.com/m/pkg07": 999}
-	want := shardByWeights(pkgs, 3, table)
-
-	shuffled := append([]string(nil), pkgs...)
-	rng := rand.New(rand.NewSource(7))
-	rng.Shuffle(len(shuffled), func(a, b int) { shuffled[a], shuffled[b] = shuffled[b], shuffled[a] })
-	got := shardByWeights(shuffled, 3, table)
-
-	for i := range want {
-		if strings.Join(want[i], ",") != strings.Join(got[i], ",") {
-			t.Fatalf("shard %d changed with input order:\nwant %v\ngot  %v", i, want[i], got[i])
+// The same partition must serve both orders. Weights tie across and within
+// shards, a and b are unlisted (weight 1), and c and d weigh less than 1.
+func TestEmitLongestFirstPreservesThePartition(t *testing.T) {
+	pkgs := []string{"q", "b", "p", "z", "a", "m", "d", "x", "n", "c"}
+	table := map[string]float64{"z": 8, "x": 8, "p": 3, "q": 3, "m": 3, "n": 3, "c": 0.25, "d": 0.25}
+	for _, tc := range []struct {
+		view packageView
+		want [2]string
+	}{
+		{packageView{}, [2]string{"a c m p x", "b d n q z"}},
+		{packageView{longestFirst: true}, [2]string{"x m p a c", "z n q b d"}},
+	} {
+		for i, want := range tc.want {
+			var out bytes.Buffer
+			if err := emit(len(tc.want), i, tc.view, pkgs, table, &out); err != nil {
+				t.Fatal(err)
+			}
+			if got := out.String(); got != want+"\n" {
+				t.Errorf("shard %d (longest-first=%t) printed %q, want %q", i, tc.view.longestFirst, got, want)
+			}
 		}
 	}
 }
 
 func TestEmitPrintsOneShardSpaceJoined(t *testing.T) {
 	var out bytes.Buffer
-	err := emit(3, 1, false, fixture(9), nil, &out)
+	err := emit(3, 1, packageView{}, fixture(9), nil, &out)
 	if err != nil {
 		t.Fatalf("emit: %v", err)
 	}
@@ -156,7 +163,7 @@ func TestEmitPrintsOneShardSpaceJoined(t *testing.T) {
 
 func TestEmitRefusesAnEmptyShardLoudly(t *testing.T) {
 	var out bytes.Buffer
-	err := emit(3, 2, false, []string{"only/one/pkg"}, nil, &out)
+	err := emit(3, 2, packageView{}, []string{"only/one/pkg"}, nil, &out)
 	if err == nil {
 		t.Fatal("want an error for an empty shard, got nil")
 	}
@@ -168,7 +175,7 @@ func TestEmitRefusesAnEmptyShardLoudly(t *testing.T) {
 
 func TestEmitOutOfRangeIndexIsUsageError(t *testing.T) {
 	var out bytes.Buffer
-	err := emit(3, 3, false, fixture(9), nil, &out)
+	err := emit(3, 3, packageView{}, fixture(9), nil, &out)
 	var e *exitError
 	if !errors.As(err, &e) || e.code != 2 {
 		t.Fatalf("want exitError code 2, got %v", err)
@@ -247,7 +254,7 @@ func TestLoadWeights(t *testing.T) {
 
 func TestEmitSingleShardIsOneNewlineTerminatedLine(t *testing.T) {
 	var out bytes.Buffer
-	if err := emit(3, 0, false, fixture(9), nil, &out); err != nil {
+	if err := emit(3, 0, packageView{}, fixture(9), nil, &out); err != nil {
 		t.Fatal(err)
 	}
 	got := out.String()

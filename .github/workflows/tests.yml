@@ -394,6 +394,8 @@ jobs:
     # pkg/sandbox/kubernetes (each proved by its own leg), partitioned by
     # scripts/ci/testshards with the UNIT weights table, a pure function of the
     # commit, so the three legs of one entry pick complementary sets.
+    # Go starts package tests in argument order. Keep the longest packages
+    # first within each unit shard so a late start does not delay the job.
     # Shard 2 checks freshness, gofmt and vet and takes the capability census.
     # Shard 0 had the shortest unit job on 28 of 30 hosted runs sampled in
     # #4518. It takes the live compile after its tests, keeping that work
@@ -661,7 +663,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          pkgs=$(go run -mod=vendor ./scripts/ci/testshards -n 3 -i ${{ matrix.shard }} -skip '^github\.com/iterion-cloud/iterion/(e2e|pkg/sandbox/kubernetes)$' -weights scripts/ci/test-shards-unit-weights.tsv)
+          pkgs=$(go run -mod=vendor ./scripts/ci/testshards -n 3 -i ${{ matrix.shard }} -skip '^github\.com/iterion-cloud/iterion/(e2e|pkg/sandbox/kubernetes)$' -weights scripts/ci/test-shards-unit-weights.tsv -longest-first)
           quarantine=$(go run -mod=vendor ./scripts/ci/testquarantine -list scripts/ci/test-quarantine.tsv -skip)
           echo "shard ${{ matrix.shard }} runs $(echo "$pkgs" | wc -w) packages"
           go test -mod=vendor -count=1 -timeout 1500s -skip "$quarantine" $pkgs
