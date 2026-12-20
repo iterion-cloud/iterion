@@ -77,6 +77,7 @@ func armCloudRunner(cfg iterconfig.Config, drivers map[string]sandbox.DriverCons
 }
 
 var runnerConfigPath string
+var runnerACP runnerACPOptions
 
 var runnerCmd = &cobra.Command{
 	Use:   "runner",
@@ -93,6 +94,7 @@ wins) so an operator can layer overrides on top of a baseline.`,
 
 func init() {
 	runnerCmd.Flags().StringVar(&runnerConfigPath, "config", "", "path to YAML config (env vars take precedence)")
+	runnerACP.flags(runnerCmd)
 	rootCmd.AddCommand(runnerCmd)
 }
 
@@ -133,6 +135,11 @@ func runRunner(cmd *cobra.Command, _ []string) error {
 
 	rootCtx, cancel := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
+
+	acpHost, err := runnerACP.host(rootCtx)
+	if err != nil {
+		return fmt.Errorf("runner: ACP placement: %w", err)
+	}
 
 	traceShutdown, err := tracing.Init(rootCtx, "iterion-runner", logger)
 	if err != nil {
@@ -410,6 +417,7 @@ func runRunner(cmd *cobra.Command, _ []string) error {
 
 	// 5. Runner loop.
 	r, err := runner.New(rootCtx, runner.Config{
+		ACPHost:              acpHost,
 		NATS:                 natsConn,
 		Presence:             presence,
 		RunnerPool:           cfg.Runner.Pool,

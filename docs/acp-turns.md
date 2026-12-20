@@ -119,6 +119,15 @@ d'approbation. Les reçus du lanceur font foi pour la dépense, même si
 le runner s'arrête après une lecture. Une issue incertaine d'outil ou
 d'inférence interrompt la suite des demandes et empêche le rejeu automatique.
 
+Une erreur transitoire après un tour d'outil terminé ne rejoue pas ce tour.
+L'invocation ACP garde en mémoire la dernière conversation complète de ses
+tentatives dans le processus, et le lanceur rejoue la capture miroir de
+l'hôte vers un conteneur neuf. Quand un outil a réellement exécuté un effet
+et qu'aucun historique rejouable ne subsiste, le repli et la relance
+s'arrêtent sans requalifier l'erreur du fournisseur : une fenêtre de
+forfait, une limite de débit ou une authentification refusée gardent leur
+classe dans l'erreur rendue par le délégué.
+
 ### Perte du lanceur avant le checkpoint
 
 Dans le moteur, le [premier appel ACP](../pkg/backend/acp/turn.go) d'une

@@ -427,17 +427,60 @@ tasks:
       - task: test:clilive:acp:isolated
         vars: { PLACEMENT: handoff }
 
+  build:acp:guest:
+    desc: Package the pinned ACP pairs in a local guest image from reviewed release trees (see docs/acp-runner.md)
+    cmds:
+      - bash scripts/build-acp-guest.sh
+
+  test:clilive:acp:worker:
+    desc: Exercise both pinned ACP pairs in disposable local guests with a scripted vendor and real tools ($0 spend)
+    cmds:
+      - task: test:clilive:acp:isolated
+        vars: { PLACEMENT: worker }
+
+  test:clilive:acp:kind:
+    desc: Exercise both pinned ACP pairs on a dedicated local kind cluster with a scripted vendor and real tools ($0 spend)
+    cmds:
+      - task: test:clilive:acp:isolated
+        vars: { PLACEMENT: kind }
+
+  test:clilive:acp:kind-handoff:
+    desc: Exercise ACP admission, networking and handoff across two launch pods on a disposable local kind cluster ($0 spend)
+    cmds:
+      - bash scripts/test-acp-kind.sh
+
+  test:clilive:acp:worker-handoff:
+    desc: Transfer a funded run across Docker runners and fresh ACP guests (test Mongo replica set and NATS required, $0 spend)
+    preconditions:
+      - sh: '[ -n "$ITERION_TEST_MONGO_URI" ] && [ -n "$ITERION_TEST_NATS_URI" ]'
+        msg: "Set ITERION_TEST_MONGO_URI and ITERION_TEST_NATS_URI for the two local test services."
+    cmds:
+      - task: test:clilive:acp:isolated
+        vars: { PLACEMENT: worker-handoff }
+
   test:clilive:acp:isolated:
     internal: true
     cmds:
-      - test -n "$ITERION_ACP_CLAUDE_ADAPTER" && test -n "$ITERION_ACP_CLAUDE_CLI" && test -n "$ITERION_ACP_CODEX_ADAPTER" && test -n "$ITERION_ACP_CODEX_CLI"
       - |
         set -eu
+        {{if eq .PLACEMENT "kind"}}
+        test -n "$ITERION_ACP_TEST_KIND" && test -n "$ITERION_ACP_TEST_KUBECONFIG" && test -n "$ITERION_ACP_TEST_KUBE_IMAGE"
+        {{else if or (eq .PLACEMENT "worker") (eq .PLACEMENT "worker-handoff")}}
+        test -n "$ITERION_ACP_TEST_IMAGE"
+        {{else}}
+        test -n "$ITERION_ACP_CLAUDE_ADAPTER" && test -n "$ITERION_ACP_CLAUDE_CLI" && test -n "$ITERION_ACP_CODEX_ADAPTER" && test -n "$ITERION_ACP_CODEX_CLI"
+        {{end}}
         tmp=$(mktemp -d)
         trap 'rm -f "$tmp/iterion" && rmdir "$tmp"' EXIT
         export ITERION_ACP_RUNNER="$tmp/iterion"
         CGO_ENABLED=0 GOOS=linux go build -mod=vendor -o "$ITERION_ACP_RUNNER" ./cmd/iterion
-        {{if eq .PLACEMENT "handoff"}}
+        {{if eq .PLACEMENT "kind"}}
+        go test -mod=vendor -race -tags clilive -count=1 -run '^TestACPKubernetesWorker$' -v ./pkg/backend/acp/isolated
+        {{else if eq .PLACEMENT "worker"}}
+        go test -mod=vendor -race -tags clilive -count=1 -run '^TestACPWorker(Pickup)?$' -v ./pkg/backend/acp/isolated ./pkg/runner
+        {{else if eq .PLACEMENT "worker-handoff"}}
+        go test -mod=vendor -race -tags clilive -count=1 -run '^TestACPWorkerHandoff$' -v ./pkg/store/mongo
+        {{else if eq .PLACEMENT "handoff"}}
         go test -mod=vendor -race -tags clilive -count=1 -run '^TestACPIsolated(CLIHandoff|Resume)$' -v ./pkg/store/mongo
         {{else}}
         go test -mod=vendor -tags clilive -count=1 -run '^TestACPIsolatedRunner$' -v ./pkg/backend/acp

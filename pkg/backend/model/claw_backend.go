@@ -303,6 +303,48 @@ func (b *ClawBackend) Execute(ctx context.Context, task delegate.Task) (result d
 	// keys the in-container list by the scope this launcher sends across
 	// the IPC (delegate.IOTask.TodoScope) — a runner left to compute its
 	// own would fall back to the workspace and share it across branches.
+	//
+	// Take the ACP retry prefix once, before entering any nested execution:
+	// a nested execution runs under the cleared key and owns its progress.
+	progress, shared := ctx.Value(acpProgressKey{}).(*acpToolProgress)
+	if shared {
+		ctx = context.WithValue(ctx, acpProgressKey{}, nil)
+	}
+	acpModel := modelroute.Parse(task.Model).Provider == modelroute.ACP
+	if acpModel && !shared {
+		progress = &acpToolProgress{}
+	}
+	ctx = context.WithValue(ctx, acpEffectKey{}, progress)
+	if acpModel {
+		defer func() {
+			if task.Sandbox != nil {
+				// The loop ran in the runner process: adopt what crossed.
+				if result.ToolExecuted != nil {
+					if *result.ToolExecuted {
+						progress.effect.Store(true)
+					}
+				} else if result.ToolTurns > 0 {
+					// A runner that predates the report: count a completed
+					// tool turn as an effect.
+					progress.effect.Store(true)
+				}
+			}
+			if err != nil && progress.effect.Load() && len(progress.messages) == 0 {
+				// A retry continues only from a conversation it can replay:
+				// the host's mirror seed for another process, or a history
+				// this invocation kept in memory.
+				replayable := false
+				if task.Sandbox != nil {
+					replayable = len(b.sessionSeedForCrossing(ctx, task).replay) > 0
+				}
+				if !replayable {
+					progress.stopped.Store(true)
+				}
+			}
+			executed := progress.effect.Load()
+			result.ToolExecuted = &executed
+		}()
+	}
 	task = withClawTodoScope(ctx, task)
 	// The value contract the answer is read under (ADR-181 P9b): the task's,
 	// which the executor stamped from the node's context and the sandboxed
@@ -602,7 +644,7 @@ func (b *ClawBackend) Execute(ctx context.Context, task delegate.Task) (result d
 	// supported matrix — claw-code-go does NOT clamp on its own, so a
 	// recipe asking for "max" on an OpenAI model would otherwise reach
 	// the API with an unsupported value and bounce as 400.
-	if effort := coerceEffortForModel(task.ReasoningEffort, route.CapabilityID()); effort != "" {
+	if effort := coerceEffortForRoute(task.ReasoningEffort, route); effort != "" {
 		opts.ProviderOptions = providerOptsForNode(effort)
 	}
 
@@ -736,9 +778,11 @@ func (b *ClawBackend) Execute(ctx context.Context, task delegate.Task) (result d
 		// exact bytes (the held claim spends on a match, defers to a fresh
 		// pause on any difference) — so a container that holds no claim
 		// still tells the model the truth about the operator's answer.
-		if name, _, ok := findPendingToolUse(prior, task.ResumePendingToolUseID); ok &&
-			!permission.IsInfrastructureTool(name) && task.Permission.Enabled() {
-			resultText, isErr = resumeAnswerToolResult(task.ResumeAnswer, sandboxApprovalForwarderFrom(ctx) != nil)
+		if name, _, ok := findPendingToolUse(prior, task.ResumePendingToolUseID); ok {
+			opts.resumedToolResult = approval == nil && name == "ask_user" && task.ResumeAnswer != ""
+			if !permission.IsInfrastructureTool(name) && task.Permission.Enabled() {
+				resultText, isErr = resumeAnswerToolResult(task.ResumeAnswer, sandboxApprovalForwarderFrom(ctx) != nil)
+			}
 		}
 
 		if approval == nil {
@@ -862,9 +906,11 @@ func (b *ClawBackend) Execute(ctx context.Context, task delegate.Task) (result d
 	// function with the forwarded task, so an in-container child is bounded
 	// by the same node.
 	ctx = WithParentLoop(ctx, ParentLoop{
-		Model:    task.Model,
-		Tools:    opts.Tools,
-		MaxSteps: opts.MaxSteps,
+		Model:           task.Model,
+		MaxTokens:       opts.MaxTokens,
+		ReasoningEffort: reasoningEffortOf(opts),
+		Tools:           opts.Tools,
+		MaxSteps:        opts.MaxSteps,
 		// WorkDir is where a file-backed subagent resolves from (#1714); the
 		// sandboxed runner's re-entry fills it from the forwarded task, so an
 		// in-container child reads the same workspace.
@@ -983,6 +1029,21 @@ func (b *ClawBackend) Execute(ctx context.Context, task delegate.Task) (result d
 		}
 	}
 
+	// The tool-step budget the node execution shares (claw_step_budget.go):
+	// pinned once the loop's tools are final — codemode adds its own — so the
+	// first pass, every retryLoop attempt and the tool-use nudge are each
+	// charged the turns their conversation holds after the anchor the
+	// execution started from, carried here by a retry of the execution. A
+	// tool-less execution pins an empty one so a nested call never reads its
+	// caller's.
+	stepBudget := &toolStepBudget{progress: progress}
+	if len(opts.Tools) > 0 {
+		stepBudget = newToolStepBudget(opts.MaxSteps, task.ToolTurnsAnchor)
+		stepBudget.sessKey = taskSessionKey(task)
+		stepBudget.progress = progress
+	}
+	ctx = withToolStepBudget(ctx, stepBudget)
+
 	if approval != nil {
 		pending, err := pendingClawApproval(task.ResumeConversation, task.ResumePendingToolUseID)
 		if err != nil || pending.Name != approval.toolName || len(opts.Messages) == 0 {
@@ -1001,6 +1062,9 @@ func (b *ClawBackend) Execute(ctx context.Context, task delegate.Task) (result d
 		if err != nil {
 			return delegate.Result{}, err
 		}
+		// Only the actual completed dispatch counts. A denial or an
+		// instruction to reissue the call still needs the ordinary loop.
+		opts.resumedToolResult = !block.IsError
 		blocks := []api.ContentBlock{block}
 		unmaterializeEchoingResults(blocks, []toolUseBlock{call}, opts.MaterializeSecrets, opts.UnmaterializeSecrets, opts.NamesSecret)
 		opts.Messages = append(opts.Messages, api.Message{Role: "user", Content: blocks})
@@ -1008,18 +1072,6 @@ func (b *ClawBackend) Execute(ctx context.Context, task delegate.Task) (result d
 		// transcript already carries it, so later retries, usage-window
 		// parking and session fallback cannot replay it — restore them.
 		ctx = WithoutExactClawApproval(ctx)
-	}
-
-	// The tool-step budget the node execution shares (claw_step_budget.go):
-	// pinned once the loop's tools are final — codemode adds its own — so the
-	// first pass, every retryLoop attempt and the tool-use nudge are each
-	// charged the turns their conversation holds after the anchor the
-	// execution started from, carried here by a retry of the execution.
-	var stepBudget *toolStepBudget
-	if len(opts.Tools) > 0 {
-		stepBudget = newToolStepBudget(opts.MaxSteps, task.ToolTurnsAnchor)
-		stepBudget.sessKey = taskSessionKey(task)
-		ctx = withToolStepBudget(ctx, stepBudget)
 	}
 
 	// Dispatch to the appropriate generation strategy. A gateway route's
@@ -1148,7 +1200,7 @@ func (b *ClawBackend) retryLoop(ctx context.Context, nodeID string, fn func() (d
 	// retryable to the transport, but the window shuts for hours, and every
 	// re-issue within seconds only meets it again. The node stops on it and
 	// the run parks (clawUsageWindow types it at Execute's exit).
-	for attempt := 1; err != nil && exactClawApprovalFrom(ctx) == nil && isRetryable(err) && !delegate.IsUsageWindow(clawUsageWindow(err, time.Now())); attempt++ {
+	for attempt := 1; err != nil && exactClawApprovalFrom(ctx) == nil && !budgetProgressStopped(ctx) && isRetryable(err) && !delegate.IsUsageWindow(clawUsageWindow(err, time.Now())); attempt++ {
 		// Error-adaptive budget: a connectivity failure gets the larger
 		// transient budget to ride out a brief outage.
 		maxAttempts := b.retry.effectiveMaxAttempts(err)
@@ -1255,6 +1307,13 @@ func askUserResult(ctx context.Context, task delegate.Task, usage Usage, err err
 	}, true
 }
 
+// Do not introduce a result for an otherwise free failed generation.
+// Some routes report cache charges outside both ordinary counters.
+func hasMeteredUsage(ctx context.Context, model string, u Usage) bool {
+	return u.InputTokens != 0 || u.OutputTokens != 0 || u.UnreportedCalls != 0 ||
+		(u.CacheReadTokens > 0 || u.CacheWriteTokens > 0) && estimateUsageCost(ctx, model, u) > 0
+}
+
 // meteredFailure renders what an ABANDONED generation already burned, in the
 // shape the engine books from (`_tokens` / `_cost_usd` on the output map).
 //
@@ -1272,7 +1331,7 @@ func askUserResult(ctx context.Context, task delegate.Task, usage Usage, err err
 // guard already skips a spendless failure. A call whose usage went
 // unreported is no such zero: its bill is unknown, and the map says so.
 func meteredFailure(ctx context.Context, task delegate.Task, usage Usage) delegate.Result {
-	if usage.InputTokens == 0 && usage.OutputTokens == 0 && usage.UnreportedCalls == 0 {
+	if !hasMeteredUsage(ctx, task.Model, usage) {
 		return delegate.Result{}
 	}
 	output := map[string]any{}
@@ -1294,6 +1353,9 @@ func meteredFailure(ctx context.Context, task delegate.Task, usage Usage) delega
 // provider did not report, for which those figures are a lower bound.
 func annotateUsage(ctx context.Context, output map[string]any, model string, u Usage) int {
 	cost.SetUnreportedCalls(output, u.UnreportedCalls)
+	if modelroute.Parse(model).ACPProvider() != "" {
+		return cost.AnnotateWithUSD(output, model, u.InputTokens, u.OutputTokens, estimateUsageCost(ctx, model, u))
+	}
 	return cost.AnnotateWithCacheInEnv(ctx, output, model, u.InputTokens, u.OutputTokens, u.CacheReadTokens)
 }
 
@@ -1302,7 +1364,8 @@ func annotateUsage(ctx context.Context, output map[string]any, model string, u U
 // result reports and the `_cost_usd` annotateUsage stamps read the same
 // table the dispatch's `_gateway_spec` stamp resolved from.
 func estimateUsageCost(ctx context.Context, model string, u Usage) float64 {
-	return cost.EstimateUSDWithCacheInEnv(ctx, model, u.InputTokens, u.OutputTokens, u.CacheReadTokens)
+	price, _ := cost.EstimateUsageKnownInEnv(ctx, model, u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheWriteTokens)
+	return price
 }
 
 // clawCostEstimate is the backend's own price lookup, named so a test can
@@ -1410,7 +1473,7 @@ func (b *ClawBackend) generateStructured(ctx context.Context, client api.APIClie
 	genOpts := opts
 	genOpts.ExplicitSchema = task.OutputSchema
 	genOpts.AnswerFromReasoning = true
-	genOpts = applySessionMessagesForTask(ctx, task, genOpts)
+	genOpts = toolLoopMessages(ctx, task, genOpts)
 
 	result, err := GenerateObjectDirect[map[string]any](ctx, client, genOpts)
 	if err != nil {
@@ -1462,7 +1525,7 @@ func (b *ClawBackend) generateTextWithRetry(ctx context.Context, client api.APIC
 }
 
 func (b *ClawBackend) generateText(ctx context.Context, client api.APIClient, task delegate.Task, opts GenerationOptions) (delegate.Result, error) {
-	opts = applySessionMessagesForTask(ctx, task, opts)
+	opts = toolLoopMessages(ctx, task, opts)
 	result, ran, err := runToolLoop(ctx, client, opts, nil)
 	if !ran {
 		// The conversation this attempt replays already holds every tool
@@ -1584,7 +1647,7 @@ func (b *ClawBackend) generateTextWithToolsAndSchemaRetry(ctx context.Context, c
 }
 
 func (b *ClawBackend) generateTextWithToolsAndSchema(ctx context.Context, client api.APIClient, task delegate.Task, opts GenerationOptions) (delegate.Result, error) {
-	opts = applySessionMessagesForTask(ctx, task, opts)
+	opts = toolLoopMessages(ctx, task, opts)
 	result, ran, err := runToolLoop(ctx, client, opts, nil)
 	// Publish a single snapshot after we know which pass supplied the
 	// answer. A failed correction still leaves the replayable tool prefix.
@@ -1625,7 +1688,10 @@ func (b *ClawBackend) generateTextWithToolsAndSchema(ctx context.Context, client
 	// other loop run (runToolLoop), and a conversation that already holds
 	// the whole bound has no turn to give it: no request is announced or
 	// made, and the recovery pass is what follows.
-	if task.NeedsToolLoop() && countToolCalls(result) == 0 && !looksStructured(result.Text) {
+	// A resumed tool completed in this invocation also counts, even
+	// though it predates the new budget. A prior retry alone doesn't.
+	acpCall := modelroute.Parse(task.Model).Provider == modelroute.ACP
+	if task.NeedsToolLoop() && countToolCalls(result) == 0 && !looksStructured(result.Text) && !opts.resumedToolResult {
 		nudged := opts
 		// The nudge is the harness's re-ask, not the operator's prompt —
 		// already screened on the first pass.
@@ -1677,7 +1743,8 @@ func (b *ClawBackend) generateTextWithToolsAndSchema(ctx context.Context, client
 			}
 			// A nudge can run tools too. Propagate its undecided effect
 			// so neither recovery nor an outer retry can repeat the work.
-			if errtrack.IsAmbiguousEffect(reErr) || isRetryable(reErr) {
+			// A refused ACP turn is terminal even with a known bill.
+			if acpCall || errtrack.IsAmbiguousEffect(reErr) || isRetryable(reErr) {
 				return meteredFailure(ctx, task, result.TotalUsage), fmt.Errorf("claw backend: nudge re-run: %w", reErr)
 			}
 		}
@@ -1825,7 +1892,11 @@ func (b *ClawBackend) generateTextWithToolsAndSchema(ctx context.Context, client
 	// One billed call against a full restart of the review. A recovery the
 	// cut remedy already lowered cannot go lower, and effortAfterCut refuses
 	// it, so the retry fires at most once.
-	if lowered, to, ok := effortAfterCut(ctx, recoveryOpts); ok && !errtrack.IsAmbiguousEffect(recErr) {
+	// A refused ACP decision can carry a complete bill even when its
+	// terminal state, meter or limits did not match. Only a confirmed
+	// formatting error qualifies for another inference.
+	var format formattingRetry
+	if lowered, to, ok := effortAfterCut(ctx, recoveryOpts); ok && !errtrack.IsAmbiguousEffect(recErr) && (!acpCall || errors.As(recErr, &format)) {
 		if b.logger != nil {
 			b.logger.Warn("[%s] the recovery pass failed (%v); it runs once more at reasoning_effort %s instead of %s",
 				task.NodeID, recErr, to, reasoningEffortOf(recoveryOpts))
@@ -1898,7 +1969,7 @@ func (b *ClawBackend) generateTextWithToolsAndSchema(ctx context.Context, client
 
 	// A failed formatting pass can have an undecided effect of its own.
 	// Passing the prose back would let validation start another correction.
-	if errtrack.IsAmbiguousEffect(recErr) {
+	if errtrack.IsAmbiguousEffect(recErr) || (acpCall && recErr != nil) {
 		return meteredFailure(ctx, task, billed), fmt.Errorf("claw backend: structured recovery: %w", recErr)
 	}
 
@@ -2194,6 +2265,7 @@ func (b *ClawBackend) executeViaSandboxRunner(ctx context.Context, task delegate
 			return delegate.Result{}, relayUnsupported("launcher inference under a sandbox egress policy")
 		}
 		relay = newModelRelay(task, resolution.relay)
+		relay.spend = resolution.spend
 		defer func() { relay.settle(ctx, &out, &err) }()
 	}
 
@@ -2546,6 +2618,7 @@ func (b *ClawBackend) executeViaSandboxRunner(ctx context.Context, task delegate
 	handler.OnCodemodeState = stateRelay
 	if relay != nil {
 		handler.OnModelRequest = relay.request
+		relay.bindSteps(&handler, task, b.hooks)
 	}
 	mirror := handler.OnSessionCapture
 	handler.OnSessionCapture = func(snapshot json.RawMessage) {
@@ -4507,6 +4580,7 @@ func (b *ClawBackend) multiplexerHandler(ctx context.Context, task delegate.Task
 			// tool whose answer depends on it — tool_search — reports what
 			// THIS node can execute, not the registry's whole catalogue
 			// (#2717); the in-process loop pins the same set on its side.
+			markHostToolEffect(toolCtx)
 			return td.Execute(tool.WithNodeExecutableTools(toolCtx, toolNames), input)
 		},
 		OnSessionCapture: func(snapshot json.RawMessage) {

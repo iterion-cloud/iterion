@@ -10,6 +10,7 @@ One row per page under `docs/`, ADRs included. An ADR's **status** is the column
 | [`docs/README.md`](../README.md) | Documentation | This index describes the current repository state. | — |
 | [`docs/acp-client-qualification.md`](../acp-client-qualification.md) | Client ACP v2 : première qualification Claude | Tranche [#4150](https://github.com/iterion-cloud/iterion/issues/4150), sous | — |
 | [`docs/acp-parity-profile.md`](../acp-parity-profile.md) | Profil de parité iterion pour ACP v2 | Contrat de conception : couverture ACP v2, adaptations iterion, extensions | — |
+| [`docs/acp-runner.md`](../acp-runner.md) | Activer ACP sur un runner | État du 20 décembre 2026 pour [#4516](https://github.com/iterion-cloud/iterion/issues/4516). | — |
 | [`docs/acp-second-harness.md`](../acp-second-harness.md) | Qualification du second harness ACP v2, Codex | Le 19 décembre 2026, sur Linux x86-64, le [banc Go](../../pkg/backend/acp/codex_clilive_test.go) | — |
 | [`docs/acp-turns.md`](../acp-turns.md) | Tours ACP v2 dans claw | Suivi [#4516](https://github.com/iterion-cloud/iterion/issues/4516) sous | — |
 | [`docs/adr/001-round-robin-router-mode.md`](../adr/001-round-robin-router-mode.md) | ADR-001: Adding the `round_robin` mode to Router | The Iterion v1 DSL orchestrates multi-agent workflows with a small set of | Accepted |

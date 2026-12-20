@@ -3,6 +3,7 @@ package acp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"sync"
@@ -31,6 +32,10 @@ type ModelReply struct {
 // independent, final provider receipt. It must not retry or follow links.
 type Infer func(ctx context.Context, w http.ResponseWriter, input ModelInput) (ModelReply, error)
 
+// Only the built-in host can certify a refusal before RoundTrip.
+// An arbitrary Infer error may have been returned after submission.
+var errBeforeDispatch = errors.New("acp: local refusal before dispatch")
+
 // turnGateway belongs to one sandbox, reachable only by the pinned process.
 // No inference before negotiation, no second request even during a stream,
 // and no later tool release after an attempted auxiliary request.
@@ -40,9 +45,9 @@ type turnGateway struct {
 	maxBytes int64
 	infer    Infer
 
-	mu                                       sync.Mutex
-	armed, started, settled, refused, closed bool
-	reply                                    ModelReply
+	mu                                                sync.Mutex
+	armed, started, settled, refused, closed, skipped bool
+	reply                                             ModelReply
 }
 
 func (g *turnGateway) arm() bool {
@@ -57,6 +62,12 @@ func (g *turnGateway) disarm() bool {
 	defer g.mu.Unlock()
 	g.armed, g.closed = false, true
 	return g.started
+}
+
+func (g *turnGateway) notDispatched() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.closed && (!g.started || g.skipped)
 }
 
 func (g *turnGateway) confirms(text string) bool {
@@ -108,6 +119,7 @@ func (g *turnGateway) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	reply, err := g.infer(req.Context(), w, input)
 	g.mu.Lock()
 	g.reply, g.settled = reply, err == nil
+	g.skipped = errors.Is(err, errBeforeDispatch)
 	g.mu.Unlock()
 }
 

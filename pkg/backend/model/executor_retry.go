@@ -349,7 +349,7 @@ func (c *toolTurnsAnchorCarry) observe(res delegate.Result) {
 // named, which is why the fold asks the results too (see foldSameSession).
 func (e *ClawExecutor) retryDelegateLoopChain(ctx context.Context, nodeID string, backendName string, sharedSession bool, fallbackAccepts func(error) bool, fn func() (delegate.Result, error), reask string, carryForward ...func(delegate.Result)) (delegate.Result, error) {
 	result, err := fn()
-	for attempt := 1; err != nil && exactClawApprovalFrom(ctx) == nil && shouldRetryInPlace(err, fallbackAccepts); attempt++ {
+	for attempt := 1; err != nil && exactClawApprovalFrom(ctx) == nil && !acpProgressStopped(ctx) && shouldRetryInPlace(err, fallbackAccepts); attempt++ {
 		maxAttempts := e.retry.effectiveMaxAttempts(err)
 		if attempt >= maxAttempts {
 			break
@@ -581,8 +581,8 @@ func providerLabel(p string) string {
 func servingProvider(backendName string, task *delegate.Task) string {
 	switch backendName {
 	case delegate.BackendClaw:
-		if p := clawPinnedProvider(task.Model); p.Valid() {
-			return string(p)
+		if p := clawSpecProvider(task.Model); p != "" {
+			return p
 		}
 	case delegate.BackendCodex:
 		return string(secrets.ProviderOpenAI)
@@ -596,6 +596,11 @@ func servingProvider(backendName string, task *delegate.Task) string {
 // answer for a task that names no hint, so the step events those loops
 // emit carry the same word a node's own loop stamps.
 func clawSpecProvider(spec string) string {
+	// The launcher owns this key. Keep it out of clawPinnedProvider,
+	// which also decides which credentials cross into the container.
+	if slot := modelroute.Parse(spec).ACPProvider(); slot != "" {
+		return slot
+	}
 	if p := clawPinnedProvider(spec); p.Valid() {
 		return string(p)
 	}
@@ -1518,8 +1523,14 @@ func (e *ClawExecutor) dispatchChain(
 		// The anchor of this element's attempts, from the one kept beside
 		// the session, and never written to the CACHED task.
 		turnsAnchor := newToolTurnsAnchorCarry(ctx, task)
-		result, err = e.retryDelegateLoopChain(ctx, nodeID, backendName, sharesSession(task), accepts, func() (delegate.Result, error) {
-			res, err := e.executeDelegate(withExecutionUsageBackend(ctx, backendName), backendName, backend, turnsAnchor.attempt(*task))
+		runCtx := ctx
+		var progress *acpToolProgress
+		if backendName == delegate.BackendClaw && modelroute.Parse(task.Model).Provider == modelroute.ACP {
+			progress = &acpToolProgress{}
+			runCtx = context.WithValue(ctx, acpProgressKey{}, progress)
+		}
+		result, err = e.retryDelegateLoopChain(runCtx, nodeID, backendName, sharesSession(task), accepts, func() (delegate.Result, error) {
+			res, err := e.executeDelegate(withExecutionUsageBackend(runCtx, backendName), backendName, backend, turnsAnchor.attempt(*task))
 			turnsAnchor.observe(res)
 			return res, err
 		}, "", func(prev delegate.Result) {
@@ -1663,7 +1674,7 @@ func (e *ClawExecutor) dispatchChain(
 		})
 		noteSpend(backendName, task, result)
 
-		if ctx.Err() != nil || errtrack.IsAmbiguousEffect(err) {
+		if ctx.Err() != nil || errtrack.IsAmbiguousEffect(err) || acpProgressEffected(progress) {
 			return stop(err)
 		}
 		cat := delegate.ClassifyFallback(err, isDelegateRetryable(err))

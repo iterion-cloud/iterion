@@ -916,6 +916,7 @@ func (p *Publisher) resolveAndSealCredentials(ctx context.Context, runID, orgID,
 	// ADR-131 §5: the gateway slot seals only for a run that may ride a
 	// gateway route — every tier that could fill it asks this gate.
 	policy = policy.withGatewaySlot(gateway.sealable)
+	policy.acpKeyNeeded = attributedRoutes(view).requiredACPKeys()
 	// The probes stay unread for an env-funded run: no tier is consulted.
 	var tenantNative, orgNative, platformNative *tierNative
 	if envFunded {
@@ -1298,7 +1299,9 @@ func (p *Publisher) resolveAndSealCredentials(ctx context.Context, runID, orgID,
 				//    reading: a gateway key funds the gateway routes alone, so it
 				//    leaves a vendor route the pool may still serve.
 				if poolAttachment == nil && !holdsDefaultLLMCredential(bundle) {
-					grant, released := p.acquireFromPool(ctx, runID, orgID, tenantID, ownerID, botID, view, bundle.PinnedAPIKeys, res.busy)
+					holdsGateway, _ := sealedGatewayKey(bundle)
+					strict := boundary.poolTeamGateway(view, holdsGateway)
+					grant, released := p.acquireFromPool(ctx, runID, orgID, tenantID, ownerID, botID, view, bundle.PinnedAPIKeys, res.busy, strict, policy)
 					if released != nil {
 						// Released for its lent key's audience: the acquisition
 						// superseded a previous lease all the same, so the
@@ -1476,7 +1479,10 @@ func (p *Publisher) resolveAndSealCredentials(ctx context.Context, runID, orgID,
 								outcome := sealDefault
 								if tier == restoreTierTenant {
 									if taken[secrets.WireFamily(string(prov))] {
-										break
+										if !policy.acpKeyNeeded[string(prov)] || bundle.APIKeys[prov] != "" || bundle.PinnedAPIKeys[prov] != "" {
+											break
+										}
+										outcome = sealPinnedOnly
 									}
 									if bundle.PinnedAPIKeys[prov] != "" {
 										deferredTenantKeys = append(deferredTenantKeys, deferredTenantKey{prov: prov, sk: sk})
@@ -1721,7 +1727,7 @@ func (p *Publisher) resolveAndSealCredentials(ctx context.Context, runID, orgID,
 		}
 	}
 	for kind, fp := range bundle.OAuthFingerprints {
-		if fp != "" && !seen[fp] && spend.allows(providerOfOAuthKind(kind)) {
+		if fp != "" && !seen[fp] && spend.spendsSubscription(kind) {
 			seen[fp] = true
 			res.fingerprints = append(res.fingerprints, fp)
 		}
@@ -1760,7 +1766,7 @@ func (p *Publisher) resolveAndSealCredentials(ctx context.Context, runID, orgID,
 		}
 	}
 	for kind := range bundle.OAuthCredentials {
-		if spend.allows(providerOfOAuthKind(kind)) {
+		if spend.spendsSubscription(kind) {
 			tiers[credentialTierForSlot(bundle, res.poolLease(), kind, credpool.SourceOAuth, store.CredentialTierOAuthForfait)] = true
 		}
 	}
@@ -1862,7 +1868,7 @@ func (p *Publisher) resolveAndSealCredentials(ctx context.Context, runID, orgID,
 	// a rescue route, an undecided route or a supervisor names, which nothing
 	// the run carries funds.
 	if posture.TeamGateway && p.logger != nil {
-		if tolerated, why := teamGatewayTolerated(attributed.providers, attributed.pins, attributed.primary, bundleFunding(bundle, posture)); tolerated != "" {
+		if tolerated, why := attributed.tolerated(bundleFunding(bundle, posture), posture); tolerated != "" {
 			p.logger.Warn("cloudpublisher: run %s is held to its team's gateway (team_gateway) and no credential it carries funds %s — %s", runID, tolerated, why)
 		}
 	}
@@ -2114,7 +2120,8 @@ func (c credResolution) applyTo(r *store.Run) {
 // (no pin, an explicit auto, a hint nobody knows, a model-answering node
 // with no LLMFields), and such a route takes whatever the process holds.
 type spendable struct {
-	pinned map[string]bool
+	pinned  map[string]bool
+	acpOnly map[string]bool
 	// forfaitFirst are the providers whose every route runs on a consumer
 	// that spends the provider's forfait before a key pinned for the route
 	// (model.ProviderResolution.ForfaitFirst). Empty when the walk is not
@@ -2152,6 +2159,11 @@ func (s spendable) spendsKey(bundle secrets.RunBundle, prov secrets.Provider) bo
 	return true
 }
 
+func (s spendable) spendsSubscription(kind string) bool {
+	provider := providerOfOAuthKind(kind)
+	return !s.acpOnly[provider] && s.allows(provider)
+}
+
 func (s spendable) allows(provider string) bool {
 	if s.pinned == nil || provider == "" {
 		return true
@@ -2180,7 +2192,7 @@ func spendableProviders(view model.RouteView) spendable {
 	for _, p := range res.ForfaitFirst {
 		forfaitFirst[p] = true
 	}
-	return spendable{pinned: pinned, forfaitFirst: forfaitFirst}
+	return spendable{pinned: pinned, forfaitFirst: forfaitFirst, acpOnly: acpOnlyProviders(res)}
 }
 
 // pinnedProviderSet is the launch-frozen pinned set in the form the fill
@@ -3524,18 +3536,17 @@ func wantsFor(view model.RouteView) ([]credpool.Credential, model.ProviderResolu
 	if res.OnlyEnvFunded() {
 		return nil, res
 	}
-	if !res.NarrowSafe || len(res.Providers) == 0 {
-		return poolWantOrder, res
-	}
-	pinned := make(map[string]bool, len(res.Providers))
-	for _, p := range res.Providers {
-		pinned[p] = true
-	}
+	narrow := res.NarrowSafe && len(res.Providers) > 0
+	only := acpOnlyProviders(res)
 	out := make([]credpool.Credential, 0, len(poolWantOrder))
+	// The attached pool fills per slot. Preserve the published order
+	// for every slot the route can spend, including a mixed provider.
 	for _, w := range poolWantOrder {
-		if prov := providerOfWant(w); prov != "" && pinned[prov] {
-			out = append(out, w)
+		prov := providerOfWant(w)
+		if (narrow && !slices.Contains(res.Providers, prov)) || (w.Source == credpool.SourceOAuth && only[prov]) {
+			continue
 		}
+		out = append(out, w)
 	}
 	return out, res
 }
@@ -3574,6 +3585,45 @@ func withoutFundedProviders(wants []credpool.Credential, funded func(provider st
 	return out
 }
 
+// The legacy pool lends exactly one slot. A subscription cannot free
+// a mandatory primary ACP site, even when it could serve another site
+// of that provider. Keep the key's wait visible while it is occupied.
+func legacyPoolWants(wants []credpool.Credential, res model.ProviderResolution, strict bool, funded func(string) bool, policy sharedTierPolicy) []credpool.Credential {
+	if len(res.ACPSites) == 0 {
+		return wants
+	}
+	needed := map[string]bool{}
+	if strict {
+		for prov, sites := range res.ACPSites {
+			if !funded(prov) && hasACPPrimary(sites, res.DecidedPrimary[prov]) {
+				needed[prov] = true
+			}
+		}
+	}
+	var first, later []credpool.Credential
+	for _, w := range wants {
+		// A non-sealable slot would take the single loan and then
+		// disappear at fill, hiding a slot the operator did allow.
+		if !policy.sealableSlot(slotOfWant(w)) {
+			continue
+		}
+		prov := providerOfWant(w)
+		// Taking the only grant for an optional fallback would hide an
+		// available primary key, or turn a temporary wait into a refusal.
+		if len(needed) > 0 && len(res.DecidedPrimary[prov]) == 0 {
+			continue
+		}
+		if w.Source == credpool.SourceOAuth && len(res.ACPSites[prov]) > 0 && (!strict || needed[prov]) {
+			if !needed[prov] {
+				later = append(later, w)
+			}
+			continue
+		}
+		first = append(first, w)
+	}
+	return append(first, later...)
+}
+
 // acquireFromPool asks the credential pool for a donor. Returns nil when no
 // pool is wired, none serves this requester, or every donor is currently
 // unavailable — all ordinary outcomes that must let the launch proceed
@@ -3582,7 +3632,7 @@ func withoutFundedProviders(wants []credpool.Credential, funded func(provider st
 // credential (platform tier) or fail at the LLM call, both worth a line an
 // operator can grep instead of half a day of investigation on a path that
 // decides who pays (#654).
-func (p *Publisher) acquireFromPool(ctx context.Context, runID, orgID, tenantID, ownerID, botID string, view model.RouteView, pinned map[secrets.Provider]string, busy busyProviders) (granted, released *credpool.Grant) {
+func (p *Publisher) acquireFromPool(ctx context.Context, runID, orgID, tenantID, ownerID, botID string, view model.RouteView, pinned map[secrets.Provider]string, busy busyProviders, strict bool, policy sharedTierPolicy) (granted, released *credpool.Grant) {
 	if p.credPool == nil {
 		// No pool at all — a static configuration fact. Debug, not Warn:
 		// pkg/log forwards Warn to the error tracker's breadcrumbs, and a
@@ -3596,6 +3646,8 @@ func (p *Publisher) acquireFromPool(ctx context.Context, runID, orgID, tenantID,
 	// One walk per launch: the wants, the diagnostics and the consulted
 	// line all read the same resolution.
 	wants, res := wantsFor(view)
+	funded := func(prov string) bool { return pinned[secrets.Provider(prov)] != "" }
+	wants = legacyPoolWants(wants, res, strict, funded, policy)
 	// Deliberately NOT widened by a pinned family: this tier is the
 	// MUTUALISED pool, and it grants ONE credential (want-major, the first
 	// that admits). Widening it here is useless when the pool also holds
@@ -3612,7 +3664,7 @@ func (p *Publisher) acquireFromPool(ctx context.Context, runID, orgID, tenantID,
 			runID, strings.Join(res.Unknown, ","), providersSummary(res.Providers))
 	}
 	if asked := len(wants); asked > 0 {
-		wants = withoutFundedProviders(wants, func(prov string) bool { return pinned[secrets.Provider(prov)] != "" })
+		wants = withoutFundedProviders(wants, funded)
 		if len(wants) == 0 {
 			p.logger.Info("cloudpublisher: credential pool NOT CONSULTED for run %s — every provider it would lend is already funded by a key sealed for the routes that name it (%s)",
 				runID, providersSummary(res.Providers))
@@ -6503,13 +6555,7 @@ func (p *Publisher) acquireFromAttachedPools(ctx context.Context, runID, orgID, 
 	// ReportAttempt), never another attempt's leases of the same run.
 	attemptID := uuid.NewString()
 	for _, want := range wantList {
-		var slot string
-		switch want.Source {
-		case credpool.SourceOAuth:
-			slot = slotOfKind(want.Ref)
-		case credpool.SourceAPIKey:
-			slot = slotOfProvider(secrets.Provider(want.Ref))
-		}
+		slot := slotOfWant(want)
 		// Law 1: the pool fills only EMPTY slots. A slot tiers 1–4 sealed
 		// (or the routing whitelist holds out) is passed over — never
 		// displaced, never duplicated.
@@ -6667,7 +6713,7 @@ func slotFilled(bundle *secrets.RunBundle, want credpool.Credential) bool {
 	case credpool.SourceOAuth:
 		return len(bundle.OAuthCredentials[want.Ref]) > 0
 	case credpool.SourceAPIKey:
-		return bundle.APIKeys[secrets.Provider(want.Ref)] != ""
+		return bundle.APIKeys[secrets.Provider(want.Ref)] != "" || bundle.PinnedAPIKeys[secrets.Provider(want.Ref)] != ""
 	}
 	return false
 }

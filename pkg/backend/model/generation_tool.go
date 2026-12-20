@@ -116,6 +116,11 @@ type GenerationOptions struct {
 	// tool in the conversation instead and fails the generation if none ran.
 	ForceInitialToolUse bool
 
+	// resumedToolResult marks the result completed by this invocation
+	// at resume (answered ask_user or successful exact dispatch). It
+	// predates the new step budget but satisfies its grounding rule.
+	resumedToolResult bool
+
 	// SkipUserPromptSubmit suppresses the UserPromptSubmit hook fire for
 	// this call. Set by the claw backend on the harness's OWN re-ask
 	// passes (the tool-use nudge and the schema-recovery formatting pass):

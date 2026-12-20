@@ -31,6 +31,36 @@ func TestStructuredExtractionSettlement(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "")
 	t.Setenv("CLAW_DISABLE_LIVE_REGISTRY", "1")
 	t.Setenv("ITERION_MODEL_SPECS", "off")
+	t.Run("ACP keeps its provider", func(t *testing.T) {
+		e := NewClawExecutor(NewRegistry(), verdictWorkflow(), WithLogger(iterlog.Nop()))
+		defer func() { _ = e.Close() }()
+		spec := e.detectorSuggestedModel()
+		if spec == "" {
+			t.Fatal("missing detector control")
+		}
+		e.registry.Register(strings.SplitN(spec, "/", 2)[0], func(string) (api.APIClient, error) {
+			t.Error("an ACP rejection entered a different provider")
+			return nil, errors.New("unexpected recovery")
+		})
+		schema := e.schemas["verdict_schema"]
+		wire, err := SchemaToJSON(schema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := delegate.Result{Output: map[string]any{"text": "ordinary prose"}, Tokens: 13, ParseFallback: true, BackendName: delegate.BackendClaw}
+		for _, route := range []string{relaySpec, "acp/gpt-5.4"} {
+			for _, legacy := range []bool{false, true} {
+				extract := e.extractStructuredCorrection
+				if legacy {
+					extract = e.extractStructuredViaClaw
+				}
+				_, spent, ok, err := extract(t.Context(), "judge", &delegate.Task{Model: route, OutputSchema: wire}, result, delegate.Result{}, schema, delegate.BackendClaw)
+				if ok || err != nil || spent.Tokens != 0 {
+					t.Fatal("unexpected vendor extraction")
+				}
+			}
+		}
+	})
 	for _, tc := range []struct {
 		name, mode    string
 		calls, tokens int

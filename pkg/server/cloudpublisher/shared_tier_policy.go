@@ -43,6 +43,9 @@ type sharedTierPolicy struct {
 	// it pinned-only and those routes park on the key's own refusal with a
 	// durable retry.
 	refusedPinned string
+	// A required ACP route has no subscription alternative, even if a
+	// different site of the same provider could spend a subscription.
+	acpKeyNeeded map[string]bool
 	// refusals is the record ADR-131 §5 owes: the slots this run's FROZEN
 	// pair order refused for a credential the walk HELD, said once at the
 	// walk's end. nil records nothing — the preview has no walk to report
@@ -138,6 +141,17 @@ func wantForSlot(slot string) (credpool.Credential, bool) {
 		}
 	}
 	return credpool.Credential{}, false
+}
+
+// slotOfWant is the same whitelist lookup for both pool modes.
+func slotOfWant(want credpool.Credential) string {
+	switch want.Source {
+	case credpool.SourceOAuth:
+		return slotOfKind(want.Ref)
+	case credpool.SourceAPIKey:
+		return slotOfProvider(secrets.Provider(want.Ref))
+	}
+	return ""
 }
 
 // providerOfSlot is the provider hint whose credential the policy slot
@@ -356,7 +370,7 @@ func isFacadeProvider(prov secrets.Provider) bool {
 // forfait alternative, so it is out of the knob's scope ENTIRELY — it
 // always comes back, in either pinned-only shape.
 func (pol sharedTierPolicy) restoreRefusedKey(prov secrets.Provider, familyTaken bool) bool {
-	return pol.refusedPinned == llmroute.RefusedPinnedForfait &&
+	return !pol.acpKeyNeeded[string(prov)] && pol.refusedPinned == llmroute.RefusedPinnedForfait &&
 		familyTaken &&
 		!isFacadeProvider(prov)
 }

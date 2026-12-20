@@ -1078,6 +1078,14 @@ func (r *Registry) resolveSpend(ctx context.Context, spec string) (api.APIClient
 	if err != nil {
 		return nil, credroute.Spend{}, err
 	}
+	if providerName == modelroute.ACP {
+		if binding, ok := ctx.Value(acpHostKey{}).(*acpBinding); ok {
+			if r.forwardedEnv {
+				return nil, credroute.Spend{}, relayUnsupported("launcher funding in the tool container")
+			}
+			return binding.resolve(ctx, modelroute.Parse(spec))
+		}
+	}
 	// `provider: "anthropic"` forces Anthropic-direct: the z.ai synthesis
 	// both factories below would apply from ZAI_API_KEY is skipped, so the
 	// node's spend cannot land on a vendor the hint excluded (#1718). The

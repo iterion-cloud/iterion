@@ -606,6 +606,7 @@ func runToolExecution(ctx context.Context, gt *GenerationTool, tu toolUseBlock, 
 	var output string
 	err := ctx.Err()
 	if err == nil {
+		markToolEffect(ctx)
 		output, err = gt.Execute(ctx, execInput)
 	}
 	dur := time.Since(start)

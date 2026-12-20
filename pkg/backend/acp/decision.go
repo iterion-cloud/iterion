@@ -126,7 +126,13 @@ func (r Receipt) valid() bool {
 	return r.Thinking >= 0 && r.Thinking <= r.Output
 }
 
-func (r Receipt) matches(ctx context.Context, raw json.RawMessage) bool {
+// Even an all-reasoning or cache-only failure can be billed. An answer
+// requires input and at least one output token outside reasoning.
+func (r Receipt) supportsText() bool {
+	return r.Output > r.Thinking && (r.Input > 0 || r.CacheRead > 0 || r.CacheWrite > 0)
+}
+
+func (r Receipt) matches(ctx context.Context, raw json.RawMessage, bundledThinking bool) bool {
 	u, ok, err := delegate.ExactValueContract().DecodeObject(ctx, raw)
 	if err != nil || !ok {
 		return false
@@ -136,7 +142,7 @@ func (r Receipt) matches(ctx context.Context, raw json.RawMessage) bool {
 		"cachedReadTokens": r.CacheRead, "cachedWriteTokens": r.CacheWrite,
 		"totalTokens": r.Input + r.Output + r.CacheRead + r.CacheWrite,
 	}
-	if _, present := u["thoughtTokens"]; present || r.Thinking != 0 {
+	if _, present := u["thoughtTokens"]; present || r.Thinking != 0 && !bundledThinking {
 		expected["thoughtTokens"] = r.Thinking
 	}
 	for name, tokens := range expected {

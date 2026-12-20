@@ -230,6 +230,9 @@ const gatewayWire = "openai_compatible"
 // hint is the route's provider hint where its caller carries one (the
 // pre-flight); "" reads the hint-less walk.
 func credentialSlotForRoute(creds secrets.Credentials, backend, modelName, hint string) string {
+	if slot := modelroute.Parse(modelName).ACPProvider(); backend == delegate.BackendClaw && slot != "" {
+		return heldForRoute(creds, slot)
+	}
 	// A gateway-served route is env-funded: the deployment's
 	// OPENAI_COMPATIBLE_* pair, no credential slot — booking it on a held
 	// key would charge a credential that never served it.
@@ -398,6 +401,9 @@ func slotOfSource(source string) (slot string, named bool) {
 // (`gpt-5`) that names no prefix — the same word the executor stamps for a
 // codex element (servingProvider).
 func planProviderFor(route routeKey) string {
+	if slot := modelroute.Parse(route.model).ACPProvider(); route.backend == delegate.BackendClaw && slot != "" {
+		return slot
+	}
 	if route.backend == delegate.BackendClaudeCode {
 		if slot, named := slotOfSource(route.source); named && slot != "" {
 			if p := model.OAuthProvider(slot); p != "" {

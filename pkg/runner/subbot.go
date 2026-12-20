@@ -576,7 +576,7 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 		invocation, err := lease.PrepareInvocation(lease.Context, r.cfg.Store, childLaunch)
 		childValueCtx := ctx
 		if invocation.Context != nil {
-			childValueCtx = invocation.Context
+			childValueCtx = r.withACPHost(invocation.Context, &child, invocation.Run)
 		}
 		if err != nil {
 			return nil, runtime.RetirePreparedRun(childValueCtx, r.cfg.Store, invocation, err)

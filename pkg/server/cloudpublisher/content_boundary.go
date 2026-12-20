@@ -80,6 +80,16 @@ func teamGatewayBoundary(view model.RouteView, holdsGatewayKey bool) bool {
 	return slices.Contains(attributedRoutes(view).providers, string(secrets.ProviderOpenAICompatible))
 }
 
+// A legacy loan cannot include a gateway key, and a grant skips the
+// platform tier. Thus only an already selected gateway can make this
+// loan strict at launch. A replay always carries its frozen boundary.
+func (s boundarySource) poolTeamGateway(view model.RouteView, held bool) bool {
+	if s.replay {
+		return s.frozen.TeamGateway()
+	}
+	return teamGatewayBoundary(view, held)
+}
+
 // sealedGatewayKey reports whether the bundle holds a gateway key, in either
 // channel, and the canonical base URL it was sealed for.
 func sealedGatewayKey(bundle secrets.RunBundle) (held bool, baseURL string) {

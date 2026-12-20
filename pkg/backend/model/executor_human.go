@@ -16,7 +16,7 @@ import (
 // Keeping this map separate from answers lets interaction callers strip the
 // reserved namespace without losing the bill. Unreported usage is not zero.
 func meteredHumanFailure(ctx context.Context, modelSpec string, result *ObjectResult[map[string]any]) map[string]any {
-	if result == nil || (result.TotalUsage.InputTokens == 0 && result.TotalUsage.OutputTokens == 0 && result.TotalUsage.UnreportedCalls == 0) {
+	if result == nil || !hasMeteredUsage(ctx, modelSpec, result.TotalUsage) {
 		return nil
 	}
 	output := map[string]any{}
@@ -76,7 +76,7 @@ func (e *ClawExecutor) executeHumanLLMWithSpend(ctx context.Context, node *ir.Hu
 	// Coerce against the model's supported matrix so a recipe asking for "max"
 	// on an OpenAI model is silently clamped rather than rejected at the API.
 	if _, _, perr := ParseModelSpec(modelSpec); perr == nil {
-		if effort, _ := e.routeReasoningEffort(ctx, node.ID, modelSpec, coerceEffortForModel(e.effortForNode(node, "", input), modelroute.Parse(modelSpec).CapabilityID())); effort != "" {
+		if effort, _ := e.routeReasoningEffort(ctx, node.ID, modelSpec, coerceEffortForRoute(e.effortForNode(node, "", input), modelroute.Parse(modelSpec))); effort != "" {
 			genOpts.ProviderOptions = providerOptsForNode(effort)
 		}
 	}

@@ -45,7 +45,8 @@ import (
 
 // busyEntry is one busy pool entry, named for the sentence.
 type busyEntry struct {
-	name string
+	name   string
+	apiKey bool
 	// oneGrant marks an entry of a pool that lends one credential per run.
 	oneGrant bool
 }
@@ -126,7 +127,7 @@ func (p *Publisher) noteBusySkips(ctx context.Context, busy busyProviders, pool 
 		if !p.waitsOn(ctx, s.PledgeID, s.Credential.Source, s.Status, s.Refuses, botID) {
 			continue
 		}
-		busy.note(providerOfPoolCredential(s.Credential), busyEntry{name: fmt.Sprintf("%s entry %s (%s)", pool, s.PledgeID, s.Status), oneGrant: oneGrant})
+		busy.note(providerOfPoolCredential(s.Credential), busyEntry{name: fmt.Sprintf("%s entry %s (%s)", pool, s.PledgeID, s.Status), apiKey: s.Credential.Source == credpool.SourceAPIKey, oneGrant: oneGrant})
 	}
 }
 
@@ -148,7 +149,7 @@ func (p *Publisher) noteBusyCandidates(ctx context.Context, busy busyProviders, 
 		if !p.waitsOn(ctx, c.PledgeID, c.Source, c.Status, c.Refuses, botID) {
 			continue
 		}
-		busy.note(providerOfPoolCredential(want), busyEntry{name: fmt.Sprintf("%s entry %s (%s)", pool, c.PledgeID, c.Status), oneGrant: oneGrant})
+		busy.note(providerOfPoolCredential(want), busyEntry{name: fmt.Sprintf("%s entry %s (%s)", pool, c.PledgeID, c.Status), apiKey: c.Source == credpool.SourceAPIKey, oneGrant: oneGrant})
 	}
 }
 
@@ -157,20 +158,26 @@ func (p *Publisher) noteBusyCandidates(ctx context.Context, busy busyProviders, 
 // providers among them only entries of a pool lending one credential per run
 // hold, when there are two or more: that pool funds one of them, whatever
 // frees.
-func (b busyProviders) busyFor(provs []string) (named map[string][]string, oneGrant []string) {
+func (b busyProviders) busyFor(provs []string, serves func(string, busyEntry) bool) (named map[string][]string, oneGrant []string) {
 	for _, prov := range provs {
 		entries := b[strings.ToLower(prov)]
 		if len(entries) == 0 {
 			continue
 		}
-		if named == nil {
-			named = map[string][]string{}
-		}
 		names := make([]string, 0, len(entries))
 		only := true
 		for _, e := range entries {
+			if !serves(prov, e) {
+				continue
+			}
 			names = append(names, e.name)
 			only = only && e.oneGrant
+		}
+		if len(names) == 0 {
+			continue
+		}
+		if named == nil {
+			named = map[string][]string{}
 		}
 		sort.Strings(names)
 		named[prov] = names

@@ -39,7 +39,8 @@ func TestTurnThroughClawRejectsStaleDecisionsAndRetainsSpend(t *testing.T) {
 		{fault: "different_title"},
 		{fault: "guard_refused"},
 		{fault: "guard_lost", prompts: 1, effects: 1, billed: 1},
-		{fault: "gateway_late", prompts: 1, unknown: 1, ambiguous: true},
+		{fault: "gateway_late", prompts: 1, ambiguous: true},
+		{fault: "gateway_lost", prompts: 1, unknown: 1, ambiguous: true},
 		{fault: "gateway_replaced", prompts: 1, billed: 1, ambiguous: true},
 		{fault: "gateway_aux", prompts: 1, billed: 1, ambiguous: true},
 		{fault: "retracted_decision", prompts: 1, billed: 1, ambiguous: true},
@@ -142,6 +143,15 @@ func TestTurnThroughClawRejectsStaleDecisionsAndRetainsSpend(t *testing.T) {
 			if probe.prompts.Load() != tc.prompts || effects.Load() != tc.effects {
 				t.Errorf("prompts/effects=%d/%d, want %d/%d", probe.prompts.Load(), effects.Load(), tc.prompts, tc.effects)
 			}
+			if strings.HasPrefix(tc.fault, "gateway_") {
+				want := int32(1)
+				if tc.fault == "gateway_late" {
+					want = 0
+				}
+				if got := probe.inferences.Load(); got != want {
+					t.Errorf("inferences=%d want %d", got, want)
+				}
+			}
 			rate := cost.EstimateUSD(probeModel, 10, 3)
 			wantCost := rate * float64(tc.billed)
 			if rate <= 0 || result.Tokens != 13*tc.billed || result.UnreportedCalls != tc.unknown || math.Abs(result.CostUSD-wantCost) > 1e-12 {
@@ -154,9 +164,9 @@ func TestTurnThroughClawRejectsStaleDecisionsAndRetainsSpend(t *testing.T) {
 const probeModel = "claude-sonnet-4-6"
 
 type turnProbe struct {
-	fault, cwd string
-	prompts    atomic.Int32
-	cancel     context.CancelFunc
+	fault, cwd          string
+	prompts, inferences atomic.Int32
+	cancel              context.CancelFunc
 }
 
 func (p *turnProbe) open(_ context.Context, _ Limits) (TurnLaunch, error) {
@@ -165,6 +175,10 @@ func (p *turnProbe) open(_ context.Context, _ Limits) (TurnLaunch, error) {
 	if strings.HasPrefix(p.fault, "gateway_") {
 		gate = &turnGateway{path: "/v1/messages", limits: Limits{Model: "pinned"},
 			infer: func(context.Context, http.ResponseWriter, ModelInput) (ModelReply, error) {
+				p.inferences.Add(1)
+				if p.fault == "gateway_lost" {
+					return ModelReply{}, ErrIndeterminate
+				}
 				answer := `{"calls":[{"name":"probe","arguments":{"value":"fixture"}}]}`
 				if p.fault == "gateway_replaced" {
 					answer = `{"text":"no effect"}`

@@ -35,6 +35,10 @@ type Usage struct {
 	UnreportedCalls int
 }
 
+func (u Usage) hasCharge() bool {
+	return u.InputTokens != 0 || u.OutputTokens != 0 || u.CacheReadTokens != 0 || u.CacheWriteTokens != 0 || u.UnreportedCalls != 0
+}
+
 // ToolCall represents the model's request to invoke a tool.
 type ToolCall struct {
 	// ID is a unique identifier for this tool call.

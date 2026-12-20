@@ -14,6 +14,7 @@ import (
 	"github.com/iterion-cloud/iterion/internal/acptest"
 	"github.com/iterion-cloud/iterion/pkg/backend/acp"
 	"github.com/iterion-cloud/iterion/pkg/backend/cost"
+	"github.com/iterion-cloud/iterion/pkg/backend/credroute"
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 	"github.com/iterion-cloud/iterion/pkg/backend/model"
 	"github.com/iterion-cloud/iterion/pkg/backend/tool"
@@ -67,7 +68,20 @@ type acpOwnerLoss struct {
 	ttl        time.Duration
 }
 
+// acpHandoffPhase normally spans both lease owners. The kind witness
+// runs each half in its own launcher pod, sharing only Mongo and JetStream.
+type acpHandoffPhase int
+
+const (
+	acpBoth acpHandoffPhase = iota
+	acpPause
+	acpResume
+)
+
 type acpPlacement struct {
+	owned  *ir.SandboxSpec
+	phase  acpHandoffPhase
+	funded func(context.Context, string, func(api.CreateMessageRequest) string) (context.Context, credroute.Spend)
 	runner func(*testing.T, string, string, string) sandbox.Run
 	// A real CLI pair can replace the in-memory peer without changing
 	// the assertions on the transcript, lease, tools or checkpoints.
@@ -112,7 +126,7 @@ func testACPLeaseHandoff(t *testing.T, loseOwner bool, place *acpPlacement) {
 func testACPResume(t *testing.T, ctx context.Context, first, next store.RunStore, loss *acpOwnerLoss, place *acpPlacement) {
 	const id = "acp-resume"
 	receipt := acp.Receipt{Model: "claude-sonnet-4-6", Input: 10, Output: 3}
-	if place != nil && place.cli != nil {
+	if place != nil && (place.cli != nil || place.funded != nil) {
 		receipt = place.receipt
 	}
 	var reads, questions, turns atomic.Int32
@@ -149,7 +163,33 @@ workflow w:
 			path, content = "decision", "confirmed"
 		}
 		placement := runtime.WithSandboxOverride("none")
-		if place != nil {
+		if place != nil && place.owned != nil {
+			// A top-level Kubernetes run has to own its copy of the workspace.
+			// An inherited copy cannot legally park for a human interaction.
+			// The recorded absolute WorkDir survives a handoff. Mirror a
+			// pool's fixed mount path in each launcher's private emptyDir.
+			workspace = filepath.Join(os.TempDir(), "acp-work-"+receipt.Model)
+			if err := os.Mkdir(workspace, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if pending != "" {
+				if err := os.WriteFile(filepath.Join(workspace, "resuming"), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cr.Workflow.Sandbox = place.owned
+			var active atomic.Bool
+			placement = runtime.WithSandboxRunObserver(func(run sandbox.Run) {
+				if run != nil && run.Driver() == "kubernetes" {
+					active.Store(true)
+				}
+			})
+			defer func() {
+				if !active.Load() {
+					t.Error("expected an engine-owned Kubernetes tool pod")
+				}
+			}()
+		} else if place != nil {
 			// This file must be readable only in the new runner. Neither
 			// the launcher nor the other runner has a copy in its cwd.
 			placement = runtime.WithSharedSandbox(&runtime.SharedSandbox{
@@ -179,18 +219,20 @@ workflow w:
 			turns.Add(1)
 			return acpResumeReply(t, req, pending)
 		}
-		var client *acp.TurnProvider
-		if place != nil && place.cli != nil {
-			client = place.cli(decide)
-		} else {
-			client = acptest.Provider(t, decide)
-			client.Model = receipt.Model
-		}
-		if place != nil {
-			client.RelayMaxCalls = 2
-		}
 		reg := model.NewRegistry()
-		reg.Register("acp", func(string) (api.APIClient, error) { return client, nil })
+		if place == nil || place.funded == nil {
+			var client *acp.TurnProvider
+			if place != nil && place.cli != nil {
+				client = place.cli(decide)
+			} else {
+				client = acptest.Provider(t, decide)
+				client.Model = receipt.Model
+			}
+			if place != nil {
+				client.RelayMaxCalls = 2
+			}
+			reg.Register("acp", func(string) (api.APIClient, error) { return client, nil })
+		}
 		rp := model.RetryPolicy{MaxAttempts: 1, MaxAttemptsTransient: 1, BackoffBase: time.Millisecond}
 		br := delegate.NewRegistry()
 		hooks := model.EventHooks{OnToolStarted: func(_ string, info model.LLMToolStartedInfo) {
@@ -201,6 +243,22 @@ workflow w:
 				questions.Add(1)
 			}
 		}}
+		var spend credroute.Spend
+		if place != nil && place.funded != nil {
+			var steps atomic.Int32
+			hooks.OnLLMStepFinish = func(_ string, step model.LLMStepInfo) {
+				if step.Credential != spend || step.Provider != spend.Slot || step.InputTokens != receipt.Input || step.CacheReadTokens != receipt.CacheRead ||
+					step.CacheWriteTokens != receipt.CacheWrite || step.OutputTokens != receipt.Output {
+					t.Error("wrong account or counters on metered step")
+				}
+				steps.Add(1)
+			}
+			defer func() {
+				if steps.Load() != 2 {
+					t.Errorf("want two metered steps, got %d", steps.Load())
+				}
+			}()
+		}
 		br.Register(delegate.BackendClaw, model.NewClawBackend(reg, hooks, rp))
 		exec := model.NewClawExecutor(reg, cr.Workflow, model.WithBackendRegistry(br), model.WithToolRegistry(tr),
 			model.WithWorkDir(workspace), model.WithLogger(iterlog.Nop()), model.WithRetryPolicy(rp))
@@ -212,6 +270,9 @@ workflow w:
 			runCtx, release = acpRunnerLease(t, ctx, id, s, peer, loss, pending != "")
 			defer release()
 		}
+		if place != nil && place.funded != nil {
+			runCtx, spend = place.funded(runCtx, id, decide)
+		}
 		engine := runtime.New(cr.Workflow, s, exec, runtime.WithWorkDir(workspace), runtime.WithLogger(iterlog.Nop()),
 			placement, runtime.WithRunnerPool(identity.Pool))
 		if pending == "" {
@@ -220,8 +281,17 @@ workflow w:
 		return engine.Resume(runCtx, id, map[string]any{delegate.AskUserQuestionKey: "continue-now"})
 	}
 
-	if err := run(first, next, ""); !errors.Is(err, runtime.ErrRunPaused) {
-		t.Fatalf("expected a human pause, got %v", err)
+	phase := acpBoth
+	if place != nil {
+		phase = place.phase
+	}
+	if phase != acpResume {
+		if err := run(first, next, ""); !errors.Is(err, runtime.ErrRunPaused) {
+			t.Fatalf("expected a human pause, got %v", err)
+		}
+		if reads.Load() != 1 || questions.Load() != 1 || turns.Load() != 2 {
+			t.Fatalf("before pause got %d reads, %d questions and %d prompts, want 1, 1, 2", reads.Load(), questions.Load(), turns.Load())
+		}
 	}
 	paused, err := next.LoadRun(ctx, id)
 	if err != nil {
@@ -236,21 +306,25 @@ workflow w:
 		if cp == nil {
 			t.Fatalf("no checkpoint for %d decisions", calls)
 		}
-		wantUSD := float64(calls) * cost.EstimateUSDWithCache(receipt.Model, receipt.Input, receipt.Output, receipt.CacheRead)
+		perCall, _ := cost.EstimateUsageKnownInEnv(ctx, "acp/"+receipt.Model, receipt.Input, receipt.Output, receipt.CacheRead, receipt.CacheWrite)
+		wantUSD := float64(calls) * perCall
 		wantTokens := (receipt.Input + receipt.Output) * calls
 		if wantUSD <= 0 || cp.BudgetTokensUsed != wantTokens || cp.BudgetUnreportedCalls != 0 || math.Abs(cp.BudgetCostUSD-wantUSD) > 1e-12 {
 			t.Errorf("%d decisions cost %d tokens, %g USD, %d unknown, want %d/%g/0", calls, cp.BudgetTokensUsed, cp.BudgetCostUSD, cp.BudgetUnreportedCalls, wantTokens, wantUSD)
 		}
 	}
 	checkBill(cp, 2)
-	if reads.Load() != 1 || questions.Load() != 1 || turns.Load() != 2 {
-		t.Fatalf("before pause got %d reads, %d questions and %d prompts, want 1, 1, 2", reads.Load(), questions.Load(), turns.Load())
+	if phase == acpPause {
+		return
 	}
+	reads.Store(0)
+	questions.Store(0)
+	turns.Store(0)
 	if err := run(next, first, cp.BackendPendingToolUseID); err != nil {
 		t.Fatalf("resume on fresh runner: %v", err)
 	}
-	if reads.Load() != 2 || questions.Load() != 1 || turns.Load() != 4 {
-		t.Fatalf("after resume got %d reads, %d questions and %d prompts, want 2, 1, 4", reads.Load(), questions.Load(), turns.Load())
+	if reads.Load() != 1 || questions.Load() != 0 || turns.Load() != 2 {
+		t.Fatalf("resume alone got %d reads, %d questions and %d prompts, want 1, 0, 2", reads.Load(), questions.Load(), turns.Load())
 	}
 	observer := first
 	if loss != nil {

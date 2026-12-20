@@ -1,6 +1,7 @@
 package model
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,13 @@ import (
 type sandboxTurnProvider interface {
 	SandboxCallLimit() int
 	RelayTurn(ctx context.Context, data json.RawMessage, maxTokens int, effort string) (json.RawMessage, delegate.RelayUsage, error)
+}
+
+// Only a reconciled refusal of the single forced output tool may be
+// retried. The relay needs both an exact next request and the corresponding
+// client notification. The direct client uses the error classification.
+type formattingRetry interface {
+	LowEffortRetry() (request, refusal json.RawMessage)
 }
 
 type relayBinding struct {
@@ -58,7 +66,7 @@ func resolveModelRelay(ctx context.Context, reg *Registry, call credroute.Call) 
 	}
 	// Use the ordinary credential walk, including its sealed-run refusal.
 	// Never populate the sandbox environment from the launcher's providers.
-	client, _, err := reg.resolveSpend(ctx, call.Spec)
+	client, spend, err := reg.resolveSpend(ctx, call.Spec)
 	if err != nil {
 		var ambient *ErrAmbientCredentialRefused
 		if !errors.As(err, &ambient) {
@@ -70,13 +78,16 @@ func resolveModelRelay(ctx context.Context, reg *Registry, call credroute.Call) 
 	if !ok || provider.SandboxCallLimit() <= 0 {
 		return clawResolution{}, clawRefusal(call, relayUnsupported("sandbox inference allowance"))
 	}
-	return clawResolution{relay: provider, env: map[string]string{}}, nil
+	return clawResolution{relay: provider, spend: spend, env: map[string]string{}}, nil
 }
 
 // The multiplexer has one worker, which it joins on every exit. The
 // launcher settles the receipt ledger only after that join. A reply
 // lost on the way back to the container still carries a charge.
 type modelRelay struct {
+	formatRetry             json.RawMessage
+	meter                   *relayMeter
+	spend                   credroute.Spend
 	provider                sandboxTurnProvider
 	spec, effort            string
 	screen                  func(string) string
@@ -92,7 +103,7 @@ func newModelRelay(task delegate.Task, provider sandboxTurnProvider) *modelRelay
 		ceiling = defaultMaxTokens
 	}
 	return &modelRelay{provider: provider, spec: task.Model, limit: provider.SandboxCallLimit(), maxTokens: ceiling,
-		effort: coerceEffortForModel(task.ReasoningEffort, modelroute.Parse(task.Model).CapabilityID()), screen: task.ScreenModelText}
+		effort: coerceEffortForRoute(task.ReasoningEffort, modelroute.Parse(task.Model)), screen: task.ScreenModelText}
 }
 
 // Refuse the whole payload if the runner included a known secret. A raw
@@ -138,15 +149,38 @@ func (r *modelRelay) request(ctx context.Context, data json.RawMessage) (json.Ra
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	effort := r.effort
+	retrying := r.formatRetry != nil
+	if retrying {
+		// Exactly one formatting pass may follow the refused result. Neither
+		// new messages, other tools nor another change of effort are allowed.
+		if !bytes.Equal(data, r.formatRetry) {
+			r.cause = relayUnsupported("changed formatting retry")
+			return nil, r.cause
+		}
+		r.formatRetry = nil
+		effort = "low"
+	}
 	r.calls++
-	reply, bill, err := r.provider.RelayTurn(ctx, data, r.maxTokens, r.effort)
+	reply, bill, err := r.provider.RelayTurn(ctx, data, r.maxTokens, effort)
 	if !r.record(bill) {
+		r.meter.record(r.calls, delegate.RelayUsage{UnreportedCalls: 1})
 		r.cause = errors.Join(errtrack.ErrAmbiguousEffect, errors.New("claw: invalid sandbox inference accounting"))
 		return nil, r.cause
 	}
+	r.meter.record(r.calls, bill)
 	if err != nil {
-		// Retain the classification, never provider diagnostics. Even a
-		// well-formed error reply is terminal for this relay.
+		// Claw can lower the effort of a settled formatting miss once.
+		// Reserve only the exact replacement approved by the launcher.
+		var format formattingRetry
+		if !retrying && ctx.Err() == nil && r.calls < r.limit && effortRank(effort) > effortRank("low") &&
+			len(reply) > 0 && bill.UnreportedCalls == 0 && !errtrack.IsAmbiguousEffect(err) && errors.As(err, &format) {
+			if next, offer := format.LowEffortRetry(); len(next) > 0 && len(offer) > 0 {
+				r.formatRetry = next
+				return offer, nil
+			}
+		}
+		// All other refusals remain terminal. Retain the classification only.
 		var unsupported *delegate.ErrCapabilityUnsupported
 		r.cause = errors.New("claw: sandbox model decision refused")
 		if errors.As(err, &unsupported) {
@@ -187,6 +221,10 @@ func (r *modelRelay) record(b delegate.RelayUsage) bool {
 }
 
 func (r *modelRelay) settle(ctx context.Context, out *delegate.Result, verdict *error) {
+	r.meter.drain()
+	if r.formatRetry != nil && r.cause == nil {
+		r.cause = relayUnsupported("unfinished formatting retry")
+	}
 	if r.cause != nil {
 		*verdict = errors.Join(*verdict, r.cause)
 	}
@@ -204,7 +242,7 @@ func (r *modelRelay) settle(ctx context.Context, out *delegate.Result, verdict *
 	out.CostUSD = estimateUsageCost(ctx, r.spec, r.usage)
 	out.CostIsSessionTotal = false
 	out.UnreportedCalls = r.usage.UnreportedCalls
-	out.Credential = credroute.Spend{}
+	out.Credential = r.spend
 	out.EffectiveModel = r.spec
 	if *verdict != nil {
 		discardCrossingAnswer(out)

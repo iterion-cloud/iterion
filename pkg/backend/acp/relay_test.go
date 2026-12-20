@@ -230,3 +230,28 @@ func TestRelayInvalidDeliveryIsAmbiguous(t *testing.T) {
 		})
 	}
 }
+
+func TestRelayCancellationAfterSettlement(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	probe := turnProbe{fault: "success", cwd: t.TempDir()}
+	p := relayFixture(func(ctx context.Context, l Limits) (TurnLaunch, error) {
+		launch, err := probe.open(ctx, l)
+		launch.Release = cancel
+		return launch, err
+	})
+	req := api.CreateMessageRequest{Model: probeModel, MaxTokens: 5, Tools: []api.Tool{{Name: "probe", InputSchema: api.InputSchema{Raw: json.RawMessage(`{"type":"object","properties":{"value":{"type":"string"}},"required":["value"]}`)}}}}
+	client := NewRelayClient(probeModel, func(_ context.Context, b json.RawMessage) (json.RawMessage, error) {
+		reply, bill, err := p.RelayTurn(ctx, b, 5, "")
+		if err == nil || bill.Input != 10 || bill.Output != 3 || bill.UnreportedCalls != 0 {
+			t.Error("cancellation lost its receipt or released a decision")
+		}
+		return reply, nil
+	})
+	// The tool process has not observed the launcher cancellation yet.
+	ch, err := client.StreamResponse(t.Context(), req)
+	var failed *failedTurn
+	if ch != nil || !errors.As(err, &failed) || failed.receipt.Output != 3 {
+		t.Error("cancelled decision passed through the relay")
+	}
+}

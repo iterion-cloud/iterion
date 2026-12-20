@@ -1310,7 +1310,12 @@ func (e *ClawExecutor) extractStructuredViaClaw(
 	// deployment never asked for: the detector picks a vendor default,
 	// silently crossing the gateway node's spend to another provider — the
 	// leak #2028 exists to close. Skip, named.
-	if modelroute.Parse(task.Model).Gateway() {
+	route := modelroute.Parse(task.Model)
+	if route.Provider == modelroute.ACP {
+		e.logger.Warn("[%s] structured-output recovery skipped: the detector cannot authorize a different provider for an ACP turn", nodeID)
+		return delegate.Result{}, delegate.Result{}, false, nil
+	}
+	if route.Gateway() {
 		e.logger.Warn("[%s] structured-output recovery skipped: the node is served by the OpenAI-compatible gateway, and the recovery would spend a vendor default", nodeID)
 		return delegate.Result{}, delegate.Result{}, false, nil
 	}

@@ -26,6 +26,16 @@ import (
 // Core generation: text
 // ---------------------------------------------------------------------------
 
+// Every paid complete turn has a step even when its answer is refused.
+// The runner counts steps in preference to the aggregate. Expose only
+// the bill to that observer, never an answer, tool or checkpoint.
+func observeFailedTurn(client api.APIClient, o GenerationOptions, number int, agg *aggregatedResponse) {
+	u := agg.usage
+	if o.OnStepFinish != nil && u.hasCharge() && returnsCompleteStream(client) {
+		o.OnStepFinish(StepResult{Number: number, FinishReason: FinishError, Usage: u, ReasoningEffort: agg.effort, MaxTokens: agg.maxTokens})
+	}
+}
+
 // GenerateTextDirect generates text using api.APIClient.StreamResponse directly.
 // It runs a tool loop: call model → execute tools → append results → repeat,
 // up to MaxSteps iterations.
@@ -211,6 +221,7 @@ func GenerateTextDirect(ctx context.Context, client api.APIClient, opts Generati
 			// the same turn, asked without a grammar, can succeed.
 			if agg != nil {
 				accumulateUsage(&totalUsage, agg.usage)
+				observeFailedTurn(client, opts, step, agg)
 			}
 			requireToolByInstruction()
 			if opts.OnForcedToolChoiceRefused != nil {
@@ -224,6 +235,7 @@ func GenerateTextDirect(ctx context.Context, client api.APIClient, opts Generati
 			// path meters.
 			if agg != nil {
 				accumulateUsage(&totalUsage, agg.usage)
+				observeFailedTurn(client, opts, step, agg)
 			}
 			return result(), err
 		}
@@ -603,23 +615,28 @@ func buildOperatorMessage(texts []string) api.Message {
 	}
 }
 
-// assistantToolUseMessage builds the assistant turn that contains text (if any)
-// followed by tool_use content blocks.
-// findPendingToolUse scans a rehydrated conversation for the tool_use
-// content block with the given id, returning its tool name and input.
-// Used on resume to tell whether a paused tool_use was the ask_user
-// infra tool or a real action the permission gate suspended.
+// A provider may reuse call IDs across decisions. Only the outstanding
+// call from the latest assistant turn identifies this pause.
 func findPendingToolUse(msgs []api.Message, id string) (name string, input map[string]any, ok bool) {
-	for _, m := range msgs {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := msgs[i]
 		for _, b := range m.Content {
-			if b.Type == "tool_use" && b.ID == id {
+			if b.Type == "tool_result" && b.ToolUseID == id {
+				return "", nil, false
+			}
+			if m.Role == "assistant" && b.Type == "tool_use" && b.ID == id {
 				return b.Name, b.Input, true
 			}
+		}
+		if m.Role == "assistant" {
+			break
 		}
 	}
 	return "", nil, false
 }
 
+// assistantToolUseMessage builds the assistant turn that contains text (if any)
+// followed by tool_use content blocks.
 func assistantToolUseMessage(text string, toolUses []toolUseBlock) api.Message {
 	content := make([]api.ContentBlock, 0, len(toolUses)+1)
 	if text != "" {
@@ -824,6 +841,7 @@ func GenerateObjectDirect[T any](ctx context.Context, client api.APIClient, opts
 		}
 		accumulateUsage(&totalUsage, agg.usage)
 		if agg.err != nil {
+			observeFailedTurn(client, o, number, agg)
 			return agg, StepResult{}, used, true, agg.err
 		}
 		step = StepResult{

@@ -1764,6 +1764,9 @@ type Config struct {
 	// have installed.
 	SandboxDrivers map[string]sandbox.DriverConstructor
 
+	// ACPHost enables only the pinned pairs paid by the run's vendor
+	// API keys. Disabled unless the operator supplies isolated placement.
+	ACPHost *acp.Host
 	// ACPProvidersFor supplies the qualified, lazy ACP launchers of one
 	// run. Called at first ACP dispatch on each executor, including
 	// resume, with the verified tenant and run IDs only. Return no providers
@@ -1935,6 +1938,13 @@ func (r *Runner) DrainMode() string { return r.cfg.DrainMode }
 // New builds a runner from the supplied dependencies and creates the
 // JetStream consumer. The actual loop starts via Run.
 func New(ctx context.Context, cfg Config) (*Runner, error) {
+	if cfg.ACPHost != nil {
+		if cfg.ACPProvidersFor != nil || cfg.ACPHost.Provision == nil || cfg.ACPHost.RelayMaxCalls <= 0 {
+			return nil, errors.New("runner: ACP requires one host with isolated placement and a positive call allowance")
+		}
+		host := *cfg.ACPHost
+		cfg.ACPHost = &host
+	}
 	if cfg.NATS == nil {
 		return nil, fmt.Errorf("runner: NATS connection is required")
 	}
@@ -3187,6 +3197,8 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 		return r.refuseBeforeEngine(ctx, msg, "credentials", fmt.Errorf("runner: credentials inject %s: %w", msg.RunID, credErr))
 	}
 
+	ctx = r.withACPHost(ctx, msg, invocation.Run)
+
 	// Usage cap, pre-flight. Placed after the credentials (which name the
 	// subscription this run would draw on) and before the clone and the
 	// container: at this point the run has cost nothing yet, so a capped
@@ -4162,11 +4174,7 @@ func (r *Runner) buildExecutor(ctx context.Context, msg *queue.RunMessage, wf *i
 	if resolve := r.cfg.ACPProvidersFor; resolve != nil {
 		// Freeze the admitted identity now. Never retain the delivery,
 		// run document or credential-bearing context in the resolver.
-		tenant, scoped := store.TenantFromContext(ctx)
-		lease, admitted := store.LeaseIdentityFromContext(ctx)
-		runID := run.ID
-		verified := scoped && admitted && strings.TrimSpace(tenant) != "" && strings.TrimSpace(runID) != "" &&
-			runID == msg.RunID && tenant == msg.TenantID && tenant == lease.TenantID && tenant == run.TenantID
+		tenant, runID, verified := acpIdentity(ctx, msg, run)
 		spec.ResolveACPProviders = func() ([]acp.TurnProvider, error) {
 			if !verified {
 				return nil, errors.New("runner: missing or inconsistent ACP run identity")

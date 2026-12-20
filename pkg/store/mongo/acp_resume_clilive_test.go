@@ -3,15 +3,23 @@
 package mongo
 
 import (
+	"context"
 	"encoding/json"
+	"net/http"
 	"os"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/iterion-cloud/iterion/internal/acprunnertest"
 	"github.com/iterion-cloud/iterion/internal/acptest"
 	"github.com/iterion-cloud/iterion/pkg/backend/acp"
+	"github.com/iterion-cloud/iterion/pkg/backend/acp/isolated"
+	"github.com/iterion-cloud/iterion/pkg/backend/credroute"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
 	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
@@ -98,4 +106,73 @@ func acpEmbeddedTurn(input acp.ModelInput) (api.CreateMessageRequest, bool) {
 		}
 	}
 	return req, found == 1
+}
+
+// TestACPWorkerHandoff exercises the sealed funding arm, a separate
+// networkless pair for every prompt, and the real tool runner on each side
+// of JetStream lease expiry. The HTTP transport is the only model double.
+func TestACPWorkerHandoff(t *testing.T) {
+	image := os.Getenv("ITERION_ACP_TEST_IMAGE")
+	if image == "" {
+		t.Skip("requires the local ACP worker image")
+	}
+	d := isolated.Docker{Image: image, ControlTimeout: 30 * time.Second}
+	testFundedACPHandoff(t, acpBoth, acprunnertest.NewIsolatedRunner, d.Provisioner,
+		func(t *testing.T, place *acpPlacement) { testACPLeaseHandoff(t, true, place) })
+}
+
+func testFundedACPHandoff(t *testing.T, phase acpHandoffPhase, runner func(*testing.T, string, string, string) sandbox.Run,
+	provisioner func(context.Context) (acp.Provision, error), run func(*testing.T, *acpPlacement)) {
+	t.Helper()
+	for _, tc := range []struct {
+		slot    secrets.Provider
+		receipt acp.Receipt
+	}{
+		{secrets.ProviderAnthropic, acp.Receipt{Model: acprunnertest.ClaudeModel, Input: 10, Output: 3, CacheRead: 2, CacheWrite: 1}},
+		{secrets.ProviderOpenAI, acp.Receipt{Model: acprunnertest.CodexModel, Input: 9, Output: 5, CacheRead: 2, Thinking: 1}},
+	} {
+		t.Run(tc.receipt.Model, func(t *testing.T) {
+			var owners atomic.Int32
+			run(t, &acpPlacement{
+				phase: phase, runner: runner, receipt: tc.receipt,
+				funded: func(ctx context.Context, id string, decide func(api.CreateMessageRequest) string) (context.Context, credroute.Spend) {
+					provision, err := provisioner(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					owner := owners.Add(1)
+					tenant, _ := store.TenantFromContext(ctx)
+					key := "synthetic-run-key"
+					creds := secrets.Credentials{AmbientRefused: true, APIKeys: map[secrets.Provider]string{tc.slot: key}, Fingerprints: map[string]string{string(tc.slot): "run-account"}}
+					host := acp.Host{Provision: provision, RelayMaxCalls: 2,
+						Transport: acprunnertest.Transport(func(r *http.Request) (*http.Response, error) {
+							if owner != owners.Load() || (tc.slot == secrets.ProviderAnthropic && r.Header.Get("X-Api-Key") != key) ||
+								(tc.slot == secrets.ProviderOpenAI && r.Header.Get("Authorization") != "Bearer "+key) {
+								t.Error("incorrect launcher or vendor funding")
+							}
+							var payload struct{ Input, Messages json.RawMessage }
+							if json.NewDecoder(r.Body).Decode(&payload) != nil {
+								t.Error("invalid vendor payload")
+							}
+							if tc.slot == secrets.ProviderOpenAI {
+								payload.Messages = payload.Input
+							}
+							req, ok := acpEmbeddedTurn(acp.ModelInput{Messages: payload.Messages})
+							if !ok {
+								t.Error("missing embedded conversation")
+							}
+							return acprunnertest.Response(200, acprunnertest.VendorResponse(tc.receipt.Model, decide(req))), nil
+						})}
+					return model.WithACPHost(secrets.WithCredentials(ctx, creds), tenant, id, host), credroute.KeySpend(creds, tc.slot)
+				},
+			})
+			want := int32(2)
+			if phase != acpBoth {
+				want = 1
+			}
+			if owners.Load() != want {
+				t.Fatal("expected a fresh host on the second runner")
+			}
+		})
+	}
 }

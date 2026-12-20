@@ -183,6 +183,7 @@ func (b *ClawBackend) executeApprovedForwardedCall(ctx context.Context, consumed
 	if td.Execute == nil {
 		return permissionDecisionDeny("tool %q has no Execute closure (engine misconfiguration)", td.Name), nil
 	}
+	markHostToolEffect(ctx)
 	output, err := td.Execute(tool.WithNodeExecutableTools(ctx, toolNames), ask.Input)
 	if errtrack.IsAmbiguousEffect(err) || (consumed && approvedCallInterrupted(ctx, err)) {
 		// A normal error result would let the model repeat the same effect.

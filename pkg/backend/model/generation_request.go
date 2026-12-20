@@ -11,6 +11,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 
 	"github.com/iterion-cloud/iterion/pkg/backend/compatgw"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 	"github.com/iterion-cloud/iterion/pkg/backend/modelroute"
 	"github.com/iterion-cloud/iterion/pkg/backend/thinktokens"
 	"github.com/iterion-cloud/iterion/pkg/errtrack"
@@ -458,6 +459,12 @@ func returnsCompleteStream(client api.APIClient) bool {
 	return ok && provider.ReturnsCompleteStream()
 }
 
+func settledUsage(ctx context.Context) (Usage, bool) {
+	r, ok := delegate.ModelReceipt(ctx)
+	return Usage{InputTokens: r.Input, OutputTokens: r.Output, TotalTokens: r.Input + r.Output,
+		CacheReadTokens: r.CacheRead, CacheWriteTokens: r.CacheWrite, ReasoningTokens: r.Thinking}, ok
+}
+
 // callAndAggregate calls StreamResponse, aggregates the stream, fires the
 // OnResponse hook, and returns the aggregated result. On StreamResponse
 // failure it fires OnResponse with the error and returns nil, err.
@@ -472,6 +479,16 @@ func callAndAggregate(
 	req api.CreateMessageRequest,
 	opts GenerationOptions,
 ) (*aggregatedResponse, error) {
+	// A cancellation delivered by a tool or a child can precede
+	// the next turn. No provider has seen this call, so there is no
+	// missing receipt to charge to the child or to its parent.
+	complete := returnsCompleteStream(client)
+	if err := ctx.Err(); complete && err != nil {
+		if opts.OnResponse != nil {
+			opts.OnResponse(ResponseInfo{Error: err})
+		}
+		return nil, err
+	}
 	// Independent transaction, never a child: this runs on a context
 	// derived from the LAUNCH request, whose transaction finished long
 	// ago — a child of it would be silently dropped by the SDK.
@@ -486,6 +503,9 @@ func callAndAggregate(
 	capture := compatgw.NewReasoningCapture()
 	requestCtx, cancelRequest := context.WithCancel(compatgw.WithReasoningCapture(ctx, capture))
 	defer cancelRequest()
+	if complete {
+		requestCtx = delegate.WithModelReceipt(requestCtx)
+	}
 	coldTimeout := resolveClawStreamColdTimeout()
 	idleTimeout := resolveClawStreamIdleTimeout()
 	ch, err := startStreamWithColdWatchdog(ctx, requestCtx, client, req, coldTimeout)
@@ -495,7 +515,6 @@ func callAndAggregate(
 	// remaining time into aggregation instead of accidentally granting a
 	// second full cold window to a provider that returned a stream late.
 	coldRemaining := coldTimeout
-	complete := returnsCompleteStream(client)
 	if complete {
 		coldRemaining, idleTimeout = 0, 0
 	} else if err == nil && coldTimeout > 0 {
@@ -506,7 +525,10 @@ func callAndAggregate(
 	}
 	// A transport can finish a whole agent turn before opening its stream.
 	// On that path a cold timeout cannot establish non-insertion.
-	if complete && errors.As(err, new(*StreamIdleError)) {
+	// Only a provider still negotiating can relinquish admission. This
+	// also prevents a delayed setup from starting after the watchdog.
+	unserved := complete && !opened && delegate.WithdrawModelSetup(requestCtx)
+	if complete && !unserved && errors.As(err, new(*StreamIdleError)) {
 		err = errors.Join(errtrack.ErrAmbiguousEffect, err)
 	}
 	err = streamVerdict(ctx, err)
@@ -525,28 +547,43 @@ func callAndAggregate(
 		var report interface {
 			FailedCallUsage() (input, output, cacheRead, cacheWrite, thinking int)
 		}
-		if errors.As(err, &report) {
+		if usage, ok := settledUsage(requestCtx); complete && ok {
+			booked = &aggregatedResponse{err: err, usage: usage}
+		} else if errors.As(err, &report) {
 			// A completed turn can fail validation before exposing a stream.
 			// Its known bill survives even a definitive, non-ambiguous refusal.
 			in, out, read, write, thinking := report.FailedCallUsage()
 			booked = &aggregatedResponse{err: err, usage: Usage{InputTokens: in, OutputTokens: out, TotalTokens: in + out, CacheReadTokens: read, CacheWriteTokens: write, ReasoningTokens: thinking}}
-		} else if opened || errors.As(err, new(*StreamIdleError)) || errtrack.IsAmbiguousEffect(err) ||
-			(complete && ctx.Err() != nil) {
+		} else if !unserved && (opened || errors.As(err, new(*StreamIdleError)) || errtrack.IsAmbiguousEffect(err) ||
+			(complete && ctx.Err() != nil)) {
 			booked = abandonedCall(err)
 		}
 		if opts.OnResponse != nil {
-			info := ResponseInfo{Latency: time.Since(start), Error: err}
+			info := ResponseInfo{Latency: time.Since(start), Error: err, unserved: unserved}
 			if booked != nil {
 				info.Usage = booked.usage
 			}
 			opts.OnResponse(info)
 		}
 		if booked != nil {
+			booked.maxTokens = req.MaxTokens
+			booked.effort = wireReasoningEffort(client, req)
 			return booked, nil
 		}
 		return nil, err
 	}
 	agg := aggregateStreamWithIdleWatchdog(ctx, ch, coldRemaining, idleTimeout)
+	if complete {
+		// Once the full bill exists, cancellation can still withhold
+		// the decision, but it cannot turn that bill into an unknown
+		// or erase a cache-only charge on an early decoding error.
+		if u, ok := settledUsage(requestCtx); ok {
+			agg.usage = u
+		}
+		if err := ctx.Err(); err != nil {
+			agg = aggregatedResponse{usage: agg.usage, err: err}
+		}
+	}
 	agg.err = streamVerdict(ctx, agg.err)
 	// aggregate receives the remaining cold allowance so its timer is exact,
 	// while callers and operators need the configured policy duration in the

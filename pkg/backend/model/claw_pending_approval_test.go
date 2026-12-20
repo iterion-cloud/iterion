@@ -118,6 +118,9 @@ func TestClawBackendDispatchesExactApprovalOnce(t *testing.T) {
 	if calls != 1 || len(captured.requests) != 1 {
 		t.Fatalf("tool calls = %d, model requests = %d, want one each", calls, len(captured.requests))
 	}
+	if choice := captured.requests[0].ToolChoice; choice != nil && choice.Type == "any" {
+		t.Fatal("already dispatched the approved call, unexpectedly required another tool")
+	}
 	messages := captured.requests[0].Messages
 	blocks := messages[len(messages)-1].Content
 	if len(blocks) != 1 || blocks[0].Type != "tool_result" || blocks[0].ToolUseID != "choice" || len(blocks[0].Content) != 1 || blocks[0].Content[0].Text != "label selected" {

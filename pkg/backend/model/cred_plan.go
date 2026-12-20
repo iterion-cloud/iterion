@@ -1,6 +1,7 @@
 package model
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
@@ -109,6 +110,20 @@ func CredentialPlan(res ProviderResolution, bundle secrets.RunBundle) map[string
 			}
 		}
 		for _, p := range provs {
+			// The pinned ACP profiles consume an API key even beside
+			// a subscription. A mixed set retains the conservative rule.
+			if sites := res.ACPSites[p]; len(sites) > 0 {
+				slot := secrets.Provider(p)
+				if bundle.APIKeys[slot] == "" && bundle.PinnedAPIKeys[slot] == "" {
+					return nil
+				}
+				if slices.Equal(sites, res.Pins[p]) {
+					if fp := sealedFingerprint(bundle, p, false); fp != "" {
+						plan[node+PlanKeySep+p] = fp
+					}
+					continue
+				}
+			}
 			if twiceFunded(bundle, p) && !forfaitFirst[p] {
 				return nil
 			}

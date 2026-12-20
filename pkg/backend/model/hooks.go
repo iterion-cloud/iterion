@@ -727,7 +727,10 @@ func (h *storeHooks) usageSampleLocked(st *usageProgressState) map[string]any {
 	totalTokens := st.in + st.out + st.cacheRead + st.cacheWrite
 	var used float64
 	if st.model != "" {
-		if modelroute.Parse(st.model).ChatCompletionsUsage() {
+		if route := modelroute.Parse(st.model); route.ACPProvider() != "" {
+			totalTokens = st.in + st.out
+			used, _ = cost.EstimateUsageKnownInEnv(h.ctx, st.model, st.in, st.out, st.cacheRead, st.cacheWrite)
+		} else if route.ChatCompletionsUsage() {
 			// Chat Completions accounting (Revi R7402a3, R2ae8f4): the
 			// wire's prompt count ALREADY includes the cached share —
 			// cached_tokens is a subset of prompt_tokens, on the gateway

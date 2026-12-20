@@ -361,3 +361,85 @@ func TestACPSessionRecordsVerdictAfterTools(t *testing.T) {
 		})
 	}
 }
+
+func TestACPSubagentReserveIncludesSeparateCache(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		model       string
+		read, write int
+		consumed    int64
+	}{
+		{"acp/gpt-5.4", 10, 0, 23},
+		{"acp/claude-sonnet-4-6", 7, 3, 23},
+		{"openai/gpt-5.4", 10, 0, 13},
+	} {
+		for _, delta := range []int64{-1, 0} {
+			var s SubagentSpend
+			s.ArmReserve(&scripthost.SubagentReserve{Tokens: tc.consumed + 13 + delta, TokensPerAgent: 13, Concurrent: 1})
+			first, err := s.ReserveSubagent()
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.Record(t.Context(), tc.model, Usage{InputTokens: 10, OutputTokens: 3, CacheReadTokens: tc.read, CacheWriteTokens: tc.write})
+			first.Release()
+			next, err := s.ReserveSubagent()
+			if (err == nil) != (delta == 0) {
+				t.Fatalf("%s delta=%d admitted=%t", tc.model, delta, err == nil)
+			}
+			next.Release()
+			usage, _ := s.Total()
+			if usage.TotalTokens != 13 || usage.CacheReadTokens != tc.read || usage.CacheWriteTokens != tc.write {
+				t.Error("receipt counters changed")
+			}
+		}
+	}
+}
+
+func TestACPRelayChildInheritsGenerationLimits(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		spec, effort string
+		cap          int
+	}{
+		{relaySpec, "high", 200},
+		{"acp/gpt-5.4", "xhigh", 160},
+		{"acp/gpt-5.4", "none", 0},
+		{relaySpec, "", 212},
+	} {
+		t.Run(tc.spec+"/"+tc.effort, func(t *testing.T) {
+			var turns, children atomic.Int32
+			provider := acptest.Provider(t, func(r api.CreateMessageRequest) string {
+				if turns.Add(1) == 1 {
+					return `{"calls":[{"name":"agent","arguments":{"description":"check","prompt":"child-only"}}]}`
+				}
+				if lastUserMessageText(r.Messages) == "child-only" {
+					children.Add(1)
+					return `{"text":"child done"}`
+				}
+				return `{"text":"parent done"}`
+			})
+			provider.Model = strings.TrimPrefix(tc.spec, "acp/")
+			provider.RelayMaxCalls = 3
+			task := delegate.Task{NodeID: "work", Model: tc.spec, UserPrompt: "test", ReasoningEffort: tc.effort, MaxTokens: tc.cap, HasTools: true, ToolMaxSteps: 3}
+			wire := newModelRelay(task, provider)
+			client := acp.NewRelayClient(provider.Model, func(ctx context.Context, b json.RawMessage) (json.RawMessage, error) {
+				var r api.CreateMessageRequest
+				if json.Unmarshal(b, &r) != nil || r.MaxTokens != wire.maxTokens || r.ReasoningEffort != tc.effort {
+					t.Error("lost generation limits")
+				}
+				return wire.request(ctx, b)
+			})
+			reg := NewSandboxRunnerRegistry(nil)
+			if err := reg.BindModelRelay(tc.spec, client); err != nil {
+				t.Fatal(err)
+			}
+			runner := NewSubagentRunner(reg, tool.NewRegistry(), EventHooks{}, nil, "")
+			task.ToolDefs = []delegate.ToolDef{agentToolDefFor(t, runner)}
+			backend := NewClawBackend(reg, EventHooks{}, RetryPolicy{MaxAttempts: 1, MaxAttemptsTransient: 1})
+			r, err := backend.Execute(t.Context(), task)
+			if err != nil || r.Tokens != 39 || turns.Load() != 3 || children.Load() != 1 || r.Output["text"] != "parent done" {
+				t.Errorf("error=%T turns=%d children=%d tokens=%d", err, turns.Load(), children.Load(), r.Tokens)
+			}
+		})
+	}
+}

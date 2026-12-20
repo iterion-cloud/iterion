@@ -260,7 +260,7 @@ func TestTheCommittedListsAreReadable(t *testing.T) {
 // accepts any line a reviewer lets through, so growing the ratchet is held
 // here: a prune lowers this pin with the file, and raising it is the one
 // edit the ratchet forbids, made visible in the diff of this test.
-const committedBaselineEntries = 59
+const committedBaselineEntries = 58
 
 func TestTheCommittedBaselineLengthIsPinned(t *testing.T) {
 	base, err := readBaseline("baseline.tsv")

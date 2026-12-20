@@ -74,6 +74,10 @@ var _ api.APIClient = (*TurnProvider)(nil)
 // runs during StreamResponse. A successful return is buffered and closed.
 func (TurnProvider) ReturnsCompleteStream() bool { return true }
 
+func (r Receipt) bill() delegate.RelayUsage {
+	return delegate.RelayUsage{Input: r.Input, Output: r.Output, CacheRead: r.CacheRead, CacheWrite: r.CacheWrite, Thinking: r.Thinking}
+}
+
 type failedTurn struct {
 	cause   error
 	receipt Receipt
@@ -98,6 +102,12 @@ func (p TurnProvider) StreamResponse(ctx context.Context, req api.CreateMessageR
 	if err != nil {
 		return nil, err
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, &failedTurn{cause: err, receipt: d.receipt}
+	}
+	if d.invalidFormat && forcedFormatting(req) {
+		return nil, &failedTurn{cause: &formattingRefusal{}, receipt: d.receipt}
+	}
 	if d.failure != "" {
 		return d.receipt.failure(d.failure), nil
 	}
@@ -107,12 +117,14 @@ func (p TurnProvider) StreamResponse(ctx context.Context, req api.CreateMessageR
 // Share the entire admission path with the relay. Only a qualified decision
 // retains its answer. A rejected one can still carry a billable receipt.
 type turnDecision struct {
+	invalidFormat   bool
 	receipt         Receipt
 	answer, failure string
 	blocks          []decisionBlock
 }
 
 func (p TurnProvider) decide(ctx context.Context, req api.CreateMessageRequest) (*turnDecision, error) {
+	delegate.BeginModelSetup(ctx)
 	if p.Model == "" || req.Model != p.Model || p.Agent.Name == "" || p.Agent.Version == "" || p.Open == nil {
 		return nil, p.unsupported("pinned model and adapter")
 	}
@@ -151,11 +163,14 @@ func (p TurnProvider) decide(ctx context.Context, req api.CreateMessageRequest) 
 	}
 	instructions, _ := json.Marshal(map[string]any{"mode": "append", "content": []map[string]string{{"type": "text", "text": system + "\n\n" + instruction}}})
 	launch, err := p.Open(ctx, Limits{Model: req.Model, MaxTokens: req.MaxTokens, ReasoningEffort: req.ReasoningEffort, Thinking: req.Thinking})
-	if err != nil {
-		return nil, err
-	}
 	if launch.Release != nil {
 		defer launch.Release()
+	}
+	if err != nil {
+		if launch.Stream != nil {
+			_ = launch.Stream.Close()
+		}
+		return nil, err
 	}
 	if launch.Stream == nil {
 		return nil, p.unsupported("isolated stream")
@@ -174,12 +189,19 @@ func (p TurnProvider) decide(ctx context.Context, req api.CreateMessageRequest) 
 		}
 		return nil, runErr
 	}
-	receipt, err := launch.Report()
-	if launch.gateway != nil && errors.Is(err, ErrProtocol) && receipt.Model == req.Model && receipt.valid() {
-		return nil, &failedTurn{cause: errors.Join(errtrack.ErrAmbiguousEffect, runErr, ErrProtocol), receipt: receipt}
+	// A refused guest can leave the ACP session indeterminate even
+	// when the closed gateway proves there was no upstream attempt.
+	if launch.gateway != nil && launch.gateway.notDispatched() {
+		return nil, &failedTurn{cause: errors.Join(runErr, errtrack.ErrAmbiguousEffect, ErrProtocol), receipt: Receipt{Model: p.Model}}
 	}
-	if err != nil || receipt.Model != req.Model || !receipt.valid() {
+	receipt, err := launch.Report()
+	refused := launch.gateway != nil && errors.Is(err, ErrProtocol)
+	if (err != nil && !refused) || receipt.Model != req.Model || !receipt.valid() {
 		return nil, errors.Join(runErr, errtrack.ErrAmbiguousEffect, errors.New("acp: missing or inconsistent provider receipt"))
+	}
+	delegate.ReportModelReceipt(ctx, receipt.bill())
+	if refused {
+		return nil, &failedTurn{cause: errors.Join(errtrack.ErrAmbiguousEffect, runErr, ErrProtocol), receipt: receipt}
 	}
 	if runErr != nil {
 		return nil, &failedTurn{cause: runErr, receipt: receipt}
@@ -192,12 +214,16 @@ func (p TurnProvider) decide(ctx context.Context, req api.CreateMessageRequest) 
 	if req.MaxTokens > 0 && receipt.Output > req.MaxTokens {
 		return nil, &failedTurn{cause: p.unsupported("provider output above the requested token limit"), receipt: receipt}
 	}
-	if result.StopReason != "end_turn" || len(snap.Tools) != 0 || !receipt.matches(ctx, snap.StateReport["usage"]) {
+	// Claude ACP 0.115.0 reports thinking inside outputTokens without
+	// the optional breakdown. A reported breakdown must always agree.
+	claude := ClaudeProvider(nil)
+	bundled := launch.gateway != nil && p.Model == claude.Model && p.Agent == claude.Agent
+	if !receipt.supportsText() || result.StopReason != "end_turn" || len(snap.Tools) != 0 || !receipt.matches(ctx, snap.StateReport["usage"], bundled) {
 		return &turnDecision{receipt: receipt, failure: "acp: unqualified terminal state, native tool or usage"}, nil
 	}
 	blocks, err := turnBlocks(ctx, req, result.Text)
 	if err != nil {
-		return &turnDecision{receipt: receipt, failure: "acp: invalid decision"}, nil
+		return &turnDecision{receipt: receipt, failure: "acp: invalid decision", invalidFormat: true}, nil
 	}
 	return &turnDecision{receipt: receipt, answer: result.Text, blocks: blocks}, nil
 }
@@ -245,6 +271,9 @@ func (p TurnProvider) run(ctx context.Context, launch TurnLaunch, system json.Ra
 	// disappear with a paid call or a tool in flight, before the next cursor.
 	if err := delegate.ArmModelEffect(ctx); err != nil {
 		return Candidate{}, Snapshot{}, err
+	}
+	if !delegate.AdmitModelCall(ctx) {
+		return Candidate{}, Snapshot{}, context.Canceled
 	}
 	if launch.gateway != nil && !launch.gateway.arm() {
 		return Candidate{}, Snapshot{}, p.unsupported("inference during setup")

@@ -63,18 +63,22 @@ func (p TurnProvider) imageReferences(blocks []api.ContentBlock, inResult bool, 
 		if src == nil || src.Type != "base64" || src.URL != "" {
 			return nil, p.unsupported("inline image required (no URLs)")
 		}
-		w, h, format, ok := tool.ImageHeader(src)
-		if !ok || w <= 0 || h <= 0 || src.MediaType != "image/"+format {
-			return nil, p.unsupported("image format or MIME type")
-		}
-		// Header inspection alone cannot detect malformed base64 after the
-		// first bytes. Stream the full encoding without allocating pixels.
-		decoder := base64.NewDecoder(base64.StdEncoding.Strict(), strings.NewReader(src.Data))
-		if _, err := io.Copy(io.Discard, decoder); err != nil || strings.ContainsAny(src.Data, "\r\n") {
-			return nil, p.unsupported("malformed image data")
+		if !validInlineImage(src) {
+			return nil, p.unsupported("image format, MIME type or malformed image data")
 		}
 		*images = append(*images, promptImage{Type: "image", MIMEType: src.MediaType, Data: src.Data})
 		out[i] = api.ContentBlock{Type: "image_reference", ID: strconv.Itoa(len(*images))}
 	}
 	return out, nil
+}
+
+func validInlineImage(src *api.ImageSource) bool {
+	w, h, format, ok := tool.ImageHeader(src)
+	if !ok || w <= 0 || h <= 0 || src.MediaType != "image/"+format {
+		return false
+	}
+	// Check the full encoding without allocating pixels.
+	decoder := base64.NewDecoder(base64.StdEncoding.Strict(), strings.NewReader(src.Data))
+	_, err := io.Copy(io.Discard, decoder)
+	return err == nil && !strings.ContainsAny(src.Data, "\r\n")
 }

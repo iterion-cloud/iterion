@@ -58,6 +58,10 @@ type toolStepBudget struct {
 	// sessKey is the session store key of the task (taskSessionKey) the
 	// loops capture their completed tool rounds under.
 	sessKey string
+	// progress carries the latest complete conversation of an ACP
+	// invocation's tool turns across the attempts of its execution
+	// (acp_progress.go); nil for native claw models.
+	progress *acpToolProgress
 }
 
 // newToolStepBudget returns the budget of an invocation whose loop applies
@@ -258,7 +262,7 @@ func runToolLoop(ctx context.Context, client api.APIClient, opts GenerationOptio
 			return nil, false, nil
 		}
 		opts.MaxSteps = left
-		if charged > 0 && executedToolAfter(opts.Messages, budget.anchor) {
+		if opts.resumedToolResult || charged > 0 && executedToolAfter(opts.Messages, budget.anchor) {
 			opts.ForceInitialToolUse = false
 		}
 		opts.OnTurnCapture = captureToolRounds(ctx, budget.sessKey, opts.OnTurnCapture)
@@ -268,7 +272,11 @@ func runToolLoop(ctx context.Context, client api.APIClient, opts GenerationOptio
 	}
 	result, err = GenerateTextDirect(ctx, client, opts)
 	if budget != nil && len(opts.Tools) > 0 {
-		budget.ran += completedToolTurns(result)
+		rounds := completedToolTurns(result)
+		budget.ran += rounds
+		if budget.progress != nil && rounds > 0 {
+			budget.progress.remember(result)
+		}
 	}
 	return result, true, err
 }

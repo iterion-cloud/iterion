@@ -37,7 +37,13 @@ import (
 func GatewayCrossingRefusal(backend, hint, model string) error {
 	h := strings.ToLower(strings.TrimSpace(hint))
 	hintGateway := clawPairsGatewayHint(h)
-	gateway := modelroute.Parse(model).Gateway()
+	route := modelroute.Parse(model)
+	// The decided ACP override and the dispatch chain share the same
+	// wire check. A provider hint would replace the profile's binding.
+	if route.Provider == modelroute.ACP && h != "" && h != "auto" {
+		return &GatewayCrossingError{msg: "ACP profiles select their own provider. Remove the provider hint or choose a native provider model", Hint: true, Model: true}
+	}
+	gateway := route.Gateway()
 	switch {
 	case gateway && h != "" && h != "auto" && !hintGateway:
 		return &GatewayCrossingError{

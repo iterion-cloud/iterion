@@ -72,6 +72,9 @@ func sandboxApprovalAskOutcome(ctx context.Context, fwd SandboxApprovalForwarder
 	}
 	switch decision.Decision {
 	case delegate.PermissionDecisionAllow:
+		// The launcher ran the call: the effect happened in the runner's
+		// invocation even though this side never executed its body.
+		markToolEffect(ctx)
 		content, isErr := decision.Output, decision.Error != ""
 		if isErr {
 			content = decision.Error

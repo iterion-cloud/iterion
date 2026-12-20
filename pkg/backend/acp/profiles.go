@@ -6,10 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
 	"path/filepath"
+
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelroute"
 )
 
 // Pair names the exact programs the runner must attest before starting either
@@ -37,6 +41,7 @@ type Sandbox struct {
 	Start              func(context.Context, Program) (io.ReadWriteCloser, error)
 	Infer              Infer
 	MaxRequestBytes    int64
+	MaxFrameBytes      int
 	Release            func()
 }
 
@@ -49,7 +54,7 @@ type Program struct {
 // ClaudeProvider binds the Claude pair and model exercised by the v2 suite.
 func ClaudeProvider(provision Provision) TurnProvider {
 	pair := Pair{Adapter: Implementation{Name: "@agentclientprotocol/claude-agent-acp", Version: "0.115.0"}, CLI: Implementation{Name: "claude", Version: "2.1.282"}}
-	return pinnedProvider(pair, "claude-sonnet-4-6", "/v1/messages", provision, func(s Sandbox, model string, cmd *Program, launch *TurnLaunch) {
+	return pinnedProvider(pair, modelroute.ACPClaudeModel, "/v1/messages", provision, func(s Sandbox, model string, cmd *Program, launch *TurnLaunch) {
 		// The CLI requires a non-empty key. The only reachable endpoint
 		// is the sandbox-local gateway and the key is an inert placeholder.
 		cmd.Env = append(cmd.Env,
@@ -79,7 +84,7 @@ func ClaudeProvider(provision Provision) TurnProvider {
 // CodexProvider binds the Codex pair and model exercised by the v2 suite.
 func CodexProvider(provision Provision) TurnProvider {
 	pair := Pair{Adapter: Implementation{Name: "@agentclientprotocol/codex-acp", Version: "2.16.1"}, CLI: Implementation{Name: "codex", Version: "0.178.0"}}
-	return pinnedProvider(pair, "gpt-5.4", "/v1/responses", provision, func(s Sandbox, model string, cmd *Program, _ *TurnLaunch) {
+	return pinnedProvider(pair, modelroute.ACPCodexModel, "/v1/responses", provision, func(s Sandbox, model string, cmd *Program, _ *TurnLaunch) {
 		cmd.Env = append(cmd.Env, "CODEX_HOME="+filepath.Join(s.Home, ".codex"), "CODEX_PATH="+s.CLI, "MODEL_PROVIDER=iterion", "CODEX_ACP_PROMPT_SUGGESTIONS=false")
 		cmd.Config = codexSettings(model, s.Gateway, false)
 	})
@@ -96,6 +101,9 @@ func pinnedProvider(pair Pair, model, path string, provision Provision, configur
 		}
 		s, err := provision(ctx, pair, limits)
 		if err != nil {
+			if s.Release != nil {
+				s.Release()
+			}
 			return TurnLaunch{}, err
 		}
 		if s.Release == nil {
@@ -105,12 +113,22 @@ func pinnedProvider(pair Pair, model, path string, provision Provision, configur
 			s.Release()
 			return TurnLaunch{}, p.unsupported("isolated process and one-request loopback gateway")
 		}
-		gate := &turnGateway{path: path, limits: limits, maxBytes: s.MaxRequestBytes, infer: s.Infer}
-		launch := TurnLaunch{Cwd: s.Work, Report: gate.report, gateway: gate, Release: s.Release}
+		gate := &turnGateway{path: path, limits: limits, maxBytes: s.MaxRequestBytes,
+			infer: func(call context.Context, w http.ResponseWriter, input ModelInput) (ModelReply, error) {
+				reply, err := s.Infer(call, w, input)
+				if err == nil && reply.Model == model && reply.valid() {
+					delegate.ReportModelReceipt(ctx, reply.bill())
+				}
+				return reply, err
+			}}
+		launch := TurnLaunch{Cwd: s.Work, MaxFrameBytes: s.MaxFrameBytes, Report: gate.report, gateway: gate, Release: s.Release}
 		cmd := Program{Handler: gate, Command: Command{Path: s.Node, Args: []string{s.Adapter}, Dir: s.Work, Env: []string{"PATH=/usr/bin:/bin", "HOME=" + s.Home, "TMPDIR=" + s.Temp, "NO_PROXY=127.0.0.1,localhost"}}}
 		configure(s, model, &cmd, &launch)
 		launch.Stream, err = s.Start(ctx, cmd)
 		if err != nil {
+			if launch.Stream != nil {
+				_ = launch.Stream.Close()
+			}
 			s.Release()
 			return TurnLaunch{}, err
 		}
@@ -120,7 +138,7 @@ func pinnedProvider(pair Pair, model, path string, provision Provision, configur
 }
 
 func (s Sandbox) valid() bool {
-	if s.Start == nil || s.Infer == nil || s.Home == s.Work || s.Home == s.Temp || s.Work == s.Temp {
+	if s.MaxFrameBytes < 0 || s.MaxFrameBytes == math.MaxInt || s.MaxRequestBytes < 0 || s.Start == nil || s.Infer == nil || s.Home == s.Work || s.Home == s.Temp || s.Work == s.Temp {
 		return false
 	}
 	for _, path := range []string{s.Node, s.Adapter, s.CLI, s.Home, s.Work, s.Temp} {

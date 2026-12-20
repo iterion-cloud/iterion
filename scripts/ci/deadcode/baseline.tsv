@@ -3,7 +3,6 @@
 # The list only shrinks: delete the function, then its line (task deadcode:prune).
 # A new dead function is never added here.
 github.com/iterion-cloud/iterion/internal/clawfold	RewriteFile
-github.com/iterion-cloud/iterion/pkg/backend/cost	EstimateUSDWithKnown
 github.com/iterion-cloud/iterion/pkg/backend/credroute	Carries
 github.com/iterion-cloud/iterion/pkg/backend/model	SlashCommandMaxBytes
 github.com/iterion-cloud/iterion/pkg/backend/tool	HostCapabilitiesFrom
