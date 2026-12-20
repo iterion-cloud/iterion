@@ -2,7 +2,7 @@
 
 Suivi [#4516](https://github.com/iterion-cloud/iterion/issues/4516) sous
 [#4149](https://github.com/iterion-cloud/iterion/issues/4149).
-État au 20 décembre 2026 pour le [profil iterion-acp/1](acp-parity-profile.md).
+État au 21 décembre 2026 pour le [profil iterion-acp/1](acp-parity-profile.md).
 Les tests utilisent des fournisseurs locaux scriptés. Dépense modèle de 0 $.
 
 ## Contrat et activation
@@ -205,23 +205,23 @@ refus volontaire. Ces résultats ne valent pas admission en production.
 | P01 | `served` v2, identité des deux paires, corrélation des messages, fermeture du groupe de processus | `unknown` attestation de l'image déployée |
 | P02 | `adapted` activité après écho, fond vide, réponse unique et stable jusqu'à la fermeture. [Régressions](../pkg/backend/acp/turn_regression_test.go) sur rétractation, trame ambiguë, appel tardif et coupure | `unknown` arrêt forcé du pod en vol |
 | P03 | `adapted` instructions et deux [PNG](../pkg/backend/acp/image_clilive_test.go) réels par CLI, utilisateur et résultat d'outil, sans base64 dans le texte | `unsupported` URL distante. `unknown` priorité effective des instructions, autres formats sur les CLI |
-| P04 | `adapted` modèle vérifié et [liaison par run](../pkg/runview/acp_test.go), modèle unique dans le conteneur | `unknown` cascade DB et financement par tenant. `unsupported` réglages de génération sans traduction |
+| P04 | `adapted` modèle vérifié, [liaison par run](../pkg/runview/acp_test.go), modèle unique dans le conteneur, et financement par tenant résolu après surcharges (clé, pool, effort) : [hôte](../pkg/backend/model/acp_funding_test.go), [aperçu](../pkg/server/cloudpublisher/acp_funding_test.go), [pools](../pkg/server/cloudpublisher/acp_pool_test.go) | `unknown` qualification en production. `unsupported` réglages de génération sans traduction |
 | P05 | `adapted` outils offerts, [validation du lot](../pkg/backend/acp/decision_test.go) avant tout effet et absence d'outils natifs dans les deux requêtes, lecture en conteneur. [Héritage MCP](../pkg/backend/model/revi_converse_mcp_test.go) vérifié avec un pair ACP simulé et un serveur HTTP local | `unknown` héritage MCP dans le placement cloud |
 | P06 | `adapted` refus avant effet et [approbation exacte](../pkg/runtime/acp_exact_approval_test.go) entre deux reprises concurrentes | `unsupported` exécution native par le harness |
 | P07 | `adapted` [matérialisation tardive](../pkg/backend/model/acp_turn_test.go) d'un canari dans le dispatcher, contrôle des callbacks, des captures de tour et du JSON échappé sur le relais | `unknown` toutes les projections des historiques persistés |
 | P08 | `adapted` sortie structurée valide ou refus avec dépense, schéma et entiers exacts | `unknown` correction par modèle distant |
 | P09 | `adapted` [appel unique](../pkg/backend/acp/gateway_test.go), concurrence, budget Codemode et plafond de requêtes par invocation isolée | `unknown` plafond monétaire effectif chez le fournisseur |
-| P10 | `adapted` rapprochement du relevé par appel, appels inconnus, dépenses à la pause et après coupure du runner, vérification des prix estimés aux checkpoints | `unknown` facture réelle, tarifs de cache et fenêtres de forfait |
-| P11 | `adapted` `ask_user` avec reprise sur un nouvel exécuteur et une seule question | `unknown` disparition physique du runner en cours d'interaction |
+| P10 | `adapted` rapprochement du relevé par appel, appels inconnus, dépenses à la pause et après coupure du runner, vérification des prix estimés aux checkpoints et coût avec lectures en cache ([règlement](../pkg/backend/model/acp_settlement_test.go), [relais](../pkg/backend/model/model_relay_meter_test.go), [runner](../pkg/runner/acp_meter_test.go)) | `unknown` facture réelle et fenêtres de forfait |
+| P11 | `adapted` `ask_user` avec reprise sur un nouvel exécuteur et une seule question ; [handoff Kubernetes](../pkg/store/mongo/acp_kubernetes_clilive_test.go) après suppression du pod lanceur, le checkpoint Mongo portant seul la question | `unknown` en production |
 | P12 | `adapted` [question asynchrone et attente](../pkg/runtime/acp_async_ask_test.go), réponse non liée refusée, message opérateur tardif livré avant clôture | `unknown` livraison pendant une partition réseau |
-| P13 | `adapted` [Reprise sur disque avec les deux CLI](../pkg/backend/acp/resume_clilive_test.go) et [reprise Mongo](../pkg/store/mongo/acp_resume_test.go) avec pair ACP simulé. Mongo 8.0.40 et JetStream 2.14.6 locaux, deux propriétaires, exclusion mutuelle du bail et espaces distincts. Reprise après libération explicite ou après expiration du bail, y compris [entre deux conteneurs avec les deux CLI](../pkg/store/mongo/acp_resume_clilive_test.go). [Transfert Codex](acp-second-harness.md) inactif | `unknown` changement de pod en production |
+| P13 | `adapted` [Reprise sur disque avec les deux CLI](../pkg/backend/acp/resume_clilive_test.go) et [reprise Mongo](../pkg/store/mongo/acp_resume_test.go) avec pair ACP simulé. Mongo 8.0.40 et JetStream 2.14.6 locaux, deux propriétaires, exclusion mutuelle du bail et espaces distincts. Reprise après libération explicite ou après expiration du bail, y compris [entre deux conteneurs avec les deux CLI](../pkg/store/mongo/acp_resume_clilive_test.go) et [entre deux pods de lancement](../pkg/store/mongo/acp_kubernetes_clilive_test.go) sur le cluster kind jetable de `test:clilive:acp:kind-handoff`. [Transfert Codex](acp-second-harness.md) inactif | `unknown` changement de pod en production |
 | P14 | `adapted` [copie isolée des sessions claw en texte libre et sortie structurée](../pkg/backend/model/acp_subagent_test.go) | `unknown` fork natif ACP et handoff intégral |
 | P15 | `adapted` sous-agents du dispatcher, filiation, annulation et réserves de 13 et 26 jetons | `unsupported` enfants natifs autonomes |
-| P16 | `adapted` sous-appels Codemode via le même dispatcher et plafond du parent | `unknown` confinement en cluster |
+| P16 | `adapted` sous-appels Codemode via le même dispatcher et plafond du parent ; [isolation réseau et nettoyage](../scripts/test-acp-kind.sh) vérifiés sur le cluster kind jetable | `unknown` confinement en production |
 | P17 | `adapted` répertoires et environnements de qualification vierges | `unknown` mémoire, skills et isolation complète par tenant |
-| P18 | `adapted` [runner local sans réseau](../internal/acprunnertest/isolated_runner.go), montages en lecture seule | `unknown` isolation du lanceur et du réseau multi-tenant dans le placement cible |
-| P19 | `adapted` refus typés et [pas de relance sur effet ambigu](../pkg/backend/model/ambiguous_recovery_test.go), y compris après perte du lanceur avant checkpoint sur disque et Mongo | `unknown` classification complète des erreurs natives |
-| P20 | `adapted` événements claw et compteurs de l'exécuteur indépendants du texte | `unknown` provenance du financeur et projections Studio |
+| P18 | `adapted` [runner local sans réseau](../internal/acprunnertest/isolated_runner.go), montages en lecture seule, et [témoin réseau](../pkg/backend/acp/isolated/kubernetes_clilive_test.go) entre pods du cluster kind : sortie et entrée bloquées dans le namespace invité, identité 65534, aucun jeton de compte de service ni volume partagé | `unknown` isolation multi-tenant dans le placement de production |
+| P19 | `adapted` refus typés et [pas de relance sur effet ambigu](../pkg/backend/model/ambiguous_recovery_test.go), y compris après perte du lanceur avant checkpoint sur disque et Mongo ; [progression d'outil ACP](../pkg/backend/model/acp_retry_progress_test.go) conservée entre relances et arrêt sans requalification de la classe fournisseur ([classification](../pkg/backend/model/acp_runtime_classification_test.go)) | `unknown` classification complète des erreurs natives |
+| P20 | `adapted` événements claw et compteurs de l'exécuteur indépendants du texte ; provenance du financeur (clé de run ou partagée) portée par les événements et le règlement ([métrage](../pkg/runner/acp_meter_test.go), [financement](../pkg/backend/model/acp_funding_test.go)) | `unknown` projections Studio |
 
 Dans le test MCP, le même appel est proposé au nœud de `revi-converse`
 avec et sans sa directive `mcp: inherit: false`. Le serveur du plugin
@@ -297,7 +297,16 @@ devbox run -- go test -mod=vendor -race -run 'TestACP|TestModelRelay|TestClawRun
 devbox run -- task test:clilive:acp
 devbox run -- task test:clilive:acp:codex
 devbox run -- task test:clilive:acp:runner
+devbox run -- task test:clilive:acp:worker
+devbox run -- task test:clilive:acp:worker-handoff
+devbox run -- task test:clilive:acp:kind-handoff
 ```
+
+Les essais `worker`, `worker-handoff` et `kind-handoff` utilisent l'image
+invité construite par `task build:acp:guest` et décrite dans [le guide du
+runner](acp-runner.md) ; `worker-handoff` exige une réplique Mongo et
+JetStream jetables (`ITERION_TEST_MONGO_URI`, `ITERION_TEST_NATS_URI`),
+`kind-handoff` crée et détruit son propre cluster kind.
 
 Les commandes `test:clilive` utilisent les chemins absolus indiqués dans
 les dossiers Claude et Codex. La dernière exige les deux paires, le socket

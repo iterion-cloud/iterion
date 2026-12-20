@@ -5,7 +5,7 @@ Execution contracts:
 | Leaf | Read it when |
 |---|---|
 | [backend-selection.md](backend-selection.md) | Wrong backend; leaving a bridge. |
-| [ACP](../../acp-turns.md) | v2 through claw, launcher relay, Claude and Codex proofs, checkpoint handoff and crash recovery. |
+| [ACP](../../acp-turns.md) | v2 through claw, launcher relay, isolated Docker/Kubernetes guests, tenant funding, Claude and Codex proofs, checkpoint handoff and crash recovery. |
 | [Capabilities](../../backend-capability-registry.md) | Facts, proofs and registry guards. |
 | [gateway.md](gateway.md) | Serving `openai_compatible/…`: catalog, price feed seats (platform/org/team), declarations, accepted efforts, refusals, images; [image-acceptance](image-acceptance.md). |
 | [key-pools.md](key-pools.md) | Named credential pools attached per scope, the fallback strategy, an entry that never serves, debugging the margins (ADR-164). |
