@@ -9,10 +9,13 @@ import (
 type RunOutcomeExpectation struct {
 	Version int64
 	Epoch   string
+	// ExpectMissingEpoch explicitly matches a legacy record observed without
+	// an epoch. A zero-value expectation still grants no permission to write.
+	ExpectMissingEpoch bool
 }
 
 func (e RunOutcomeExpectation) Validate() error {
-	if e.Version < 0 || e.Epoch == "" {
+	if e.Version < 0 || (e.Epoch == "") != e.ExpectMissingEpoch {
 		return fmt.Errorf("invalid outcome preimage")
 	}
 	return nil

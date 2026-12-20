@@ -169,6 +169,13 @@ workflow w:
 			t.Fatal(err)
 		}
 		decide := func(req api.CreateMessageRequest) string {
+			// Check during inference, including when a real CLI is reached
+			// through a fresh runner. An unguarded relay could otherwise pass
+			// every successful handoff without ever reserving an effect.
+			doc, err := s.LoadRun(ctx, id)
+			if err != nil || len(doc.PendingModelEffects) != 1 {
+				t.Errorf("missing model reservation during inference: %v", err)
+			}
 			turns.Add(1)
 			return acpResumeReply(t, req, pending)
 		}
@@ -221,7 +228,7 @@ workflow w:
 		t.Fatal(err)
 	}
 	cp := paused.Checkpoint
-	if paused.Status != store.RunStatusPausedWaitingHuman || cp == nil || cp.InteractionID == "" || cp.BackendPendingToolUseID == "" || len(cp.BackendConversation) == 0 {
+	if paused.Status != store.RunStatusPausedWaitingHuman || len(paused.PendingModelEffects) != 0 || cp == nil || cp.InteractionID == "" || cp.BackendPendingToolUseID == "" || len(cp.BackendConversation) == 0 {
 		t.Fatalf("missing durable ask_user checkpoint, status %s", paused.Status)
 	}
 	checkBill := func(cp *store.Checkpoint, calls int) {
@@ -251,7 +258,7 @@ workflow w:
 		observer = next
 	}
 	done, err := observer.LoadRun(ctx, id)
-	if err != nil || done.Status != store.RunStatusFinished {
+	if err != nil || done.Status != store.RunStatusFinished || len(done.PendingModelEffects) != 0 {
 		t.Fatalf("run did not finish: %v", err)
 	}
 	checkBill(done.Checkpoint, 4)

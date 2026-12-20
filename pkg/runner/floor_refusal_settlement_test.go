@@ -371,19 +371,19 @@ func (s *floorReadFailingStore) LoadRun(ctx context.Context, id string) (*store.
 	}
 }
 
-// casFailingStore fails the next UpdateRunOutcome with a store error: the
+// casFailingStore fails the next UpdateRunOutcomeIf with a store error: the
 // adoption's promote CAS meeting an outage.
 type casFailingStore struct {
 	*store.FilesystemRunStore
 	fail bool
 }
 
-func (s *casFailingStore) UpdateRunOutcome(ctx context.Context, id string, status store.RunStatus, runErr string, meta store.RunOutcomeMeta, expectedFrom []store.RunStatus) (bool, error) {
+func (s *casFailingStore) UpdateRunOutcomeIf(ctx context.Context, id string, expected store.RunOutcomeExpectation, status store.RunStatus, runErr string, meta store.RunOutcomeMeta, expectedFrom []store.RunStatus) (bool, error) {
 	if s.fail {
 		s.fail = false
 		return false, errors.New("injected: store outage on the adoption's promote")
 	}
-	return s.FilesystemRunStore.UpdateRunOutcome(ctx, id, status, runErr, meta, expectedFrom)
+	return s.FilesystemRunStore.UpdateRunOutcomeIf(ctx, id, expected, status, runErr, meta, expectedFrom)
 }
 
 // TestFloorRefusal_keepsAnOrphanResumableWhenItsAdoptionWriteFails drives a

@@ -1631,6 +1631,9 @@ type Run struct {
 	// UnresolvedToolApproval survives attempt loss until a durable continuation
 	// proves the approved invocation does not need to be replayed.
 	UnresolvedToolApproval string `json:"unresolved_tool_approval,omitempty" bson:"unresolved_tool_approval,omitempty"`
+	// PendingModelEffects records opaque, independent reservations for model
+	// work without a durable continuation. Only the store may mutate this set.
+	PendingModelEffects map[string]bool `json:"pending_model_effects,omitempty" bson:"pending_model_effects,omitempty"`
 	// RetryPolicy is the retry contract RESOLVED AT LAUNCH from every
 	// layer that can own one (per-run override → launch surface → bot
 	// manifest → machine default, then clamped by the platform ceiling).
@@ -2686,6 +2689,9 @@ type Checkpoint struct {
 	// and appends a tool_result block answering BackendPendingToolUseID,
 	// avoiding a stateless restart from system+user prompts.
 	BackendConversation json.RawMessage `json:"backend_conversation,omitempty" bson:"backend_conversation,omitempty"`
+	// BackendModelEffect identifies a guarded conversation. Claiming its
+	// pause must reserve the next invocation before spending an approval.
+	BackendModelEffect bool `json:"backend_model_effect,omitempty" bson:"backend_model_effect,omitempty"`
 	// BackendPermissionInput carries the validated argument object from the gate.
 	BackendPermissionInput json.RawMessage `json:"backend_permission_input,omitempty" bson:"backend_permission_input,omitempty"`
 	// BackendPendingToolUseID is the ID of the tool_use block awaiting

@@ -241,6 +241,11 @@ func (p TurnProvider) run(ctx context.Context, launch TurnLaunch, system json.Ra
 	if attempted.Load() {
 		return Candidate{}, Snapshot{}, p.unsupported("agent-initiated requests")
 	}
+	// Negotiation cannot dispatch an inference. From here the launcher can
+	// disappear with a paid call or a tool in flight, before the next cursor.
+	if err := delegate.ArmModelEffect(ctx); err != nil {
+		return Candidate{}, Snapshot{}, err
+	}
 	if launch.gateway != nil && !launch.gateway.arm() {
 		return Candidate{}, Snapshot{}, p.unsupported("inference during setup")
 	}

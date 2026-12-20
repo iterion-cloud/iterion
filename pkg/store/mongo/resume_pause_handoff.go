@@ -50,6 +50,7 @@ func (s *Store) ReclaimResumePauseHandoff(ctx context.Context, runID, oldID, new
 		return false, err
 	}
 	filter := resumePauseHandoffFilter(runID, oldID, expectedStatus)
+	requireNoModelEffects(filter)
 	filter["version"] = expectedVersion
 	if expectedStatus == store.RunStatusQueued {
 		filter["queued_at"] = queuedAt
@@ -92,7 +93,16 @@ func (s *Store) updateResumePauseHandoff(ctx context.Context, op string, filter,
 	if s.afterRunMetadataPrepare != nil {
 		s.afterRunMetadataPrepare(id)
 	}
-	res, err := s.runs.UpdateOne(ctx, guard.filter(ctx, filter), versionRunUpdate(statusTransitionPipeline(set)))
+	runs := s.runs
+	if op == "finish" || op == "replace" {
+		if key, ok := fenceModelEffect(ctx, id, cp, filter); !ok {
+			return false, nil
+		} else if key != "" {
+			set[key] = "$$REMOVE"
+			runs = s.majorityRuns()
+		}
+	}
+	res, err := runs.UpdateOne(ctx, guard.filter(ctx, filter), versionRunUpdate(statusTransitionPipeline(set)))
 	if err != nil {
 		return false, fmt.Errorf("store/mongo: %s resume pause handoff for run %s: %w", op, filter["_id"], err)
 	}

@@ -352,6 +352,17 @@ func (r *Runner) observePickup(ctx context.Context, id string) (store.RunDataBin
 	return observed, run, nil
 }
 
+func pendingModelEffectDrop(id string) preconditionOutcome {
+	return preconditionOutcome{
+		finalStatus: "pending_model_effect",
+		op:          "ack-pending-model-effect",
+		action:      actionAck,
+		level:       logWarn,
+		logFmt:      "runner: run %s has an unresolved model effect (AMBIGUOUS_EFFECT) — dropping the delivery without replay",
+		logArgs:     []any{id},
+	}
+}
+
 // dispositionForStatus is the status switch of the admission gauntlet,
 // shared by the pre-lock pass and by the under-lock re-read of a running
 // doc: the same status must mean the same thing wherever it is read. The
@@ -377,6 +388,13 @@ func dispositionForStatus(msg *queue.RunMessage, run *store.Run) preconditionOut
 	switch admission.Drop {
 	case queue.DropSupersededAttempt:
 		return supersededOutcome(msg, run)
+	case queue.DropPendingModelEffect:
+		// A running owner can still commit its continuation. Proceed only
+		// to the lease check and orphan settlement, never to a replay.
+		if run.Status == store.RunStatusRunning {
+			return preconditionOutcome{proceed: true, preRun: run}
+		}
+		return pendingModelEffectDrop(msg.RunID)
 	case queue.DropExplicitResumeRequired:
 		// A successful rewind deliberately parks at paused_operator, but an
 		// old launch delivery must not turn that visible pause into a silent
@@ -683,6 +701,9 @@ func (r *Runner) supersededUnderLock(ctx context.Context, msg *queue.RunMessage,
 		logger.Warn("runner: run %s: re-reading the run under its lock to tell a newer attempt failed (%v) — the steps that follow read it again", msg.RunID, err)
 		return preconditionOutcome{}, false
 	}
+	if len(run.PendingModelEffects) != 0 && run.Status != store.RunStatusRunning && !queue.Superseded(msg, run) {
+		return pendingModelEffectDrop(msg.RunID), true
+	}
 	return supersededAttempt(msg, run)
 }
 
@@ -812,6 +833,9 @@ func (r *Runner) maxDeliver() int {
 // (rebirthOutcome), and the promote never lands on it.
 func (r *Runner) adoptRunningUnderLock(ctx context.Context, msg *queue.RunMessage, preRun *store.Run, delivery jsDelivery, now time.Time) preconditionOutcome {
 	if !r.lockProvesLiveness() {
+		if len(preRun.PendingModelEffects) != 0 {
+			return pendingModelEffectDrop(msg.RunID)
+		}
 		return preconditionOutcome{
 			proceed: true,
 			preRun:  preRun,
@@ -900,15 +924,18 @@ func (r *Runner) adoptRunningUnderLock(ctx context.Context, msg *queue.RunMessag
 		originalCtx,
 		5*time.Second)
 	defer casCancel()
-	changed, cerr := r.cfg.Store.UpdateRunOutcome(casCtx, msg.RunID,
+	changed, cerr := runview.RecordOrphan(casCtx, r.cfg.Store, run,
 		store.RunStatusFailedResumable,
 		fmt.Sprintf("promoted from running under the delivery's lock: no lease holder, last doc write %s ago (admission-time orphan)", age.Round(time.Second)),
-		store.RunOutcomeMeta{Code: store.FailureProcessOrphaned, Continuation: store.ContinuationRedeliveryPending, ContinuationUntil: r.transitUntil(now), ExactQueuedAt: codemodeQuotaQueuedAt(msg)},
-		[]store.RunStatus{store.RunStatusRunning})
+		store.RunOutcomeMeta{Code: store.FailureProcessOrphaned, Continuation: store.ContinuationRedeliveryPending, ContinuationUntil: r.transitUntil(now), ExactQueuedAt: codemodeQuotaQueuedAt(msg)})
 	if cerr != nil {
+		if len(run.PendingModelEffects) != 0 {
+			return preconditionOutcome{finalStatus: "store_write_transient", op: "nak-orphan-cas", action: actionNak, level: logWarn,
+				logFmt: "runner: run %s: cannot park an unresolved model effect — re-offering without execution", logArgs: []any{msg.RunID}}
+		}
 		// The CAS itself failed (store outage). Fall through unchanged:
-		// the engine refuses a running doc, the delivery naks, the next
-		// one re-decides — loud, and no worse than before.
+		// preflight can still settle an engine-floor refusal. If the
+		// launch reaches a saved cursor, stoppedAttemptOutcome reoffers it.
 		return preconditionOutcome{
 			proceed: true,
 			preRun:  run,
@@ -938,7 +965,16 @@ func (r *Runner) adoptRunningUnderLock(ctx context.Context, msg *queue.RunMessag
 				logArgs:     []any{msg.RunID, merr},
 			}
 		}
+		if moved.Status == store.RunStatusRunning && !queue.Superseded(msg, moved) {
+			// A same-status write can open or settle an effect. The next
+			// delivery must prove the new observation is stale again.
+			return preconditionOutcome{finalStatus: "running_changed", op: "nak-orphan-changed", action: actionNakDelayed, delay: runningAdoptionFloor, level: logInfo,
+				logFmt: "runner: run %s changed during orphan adoption — deferring to a fresh lease check", logArgs: []any{msg.RunID}}
+		}
 		return dispositionForStatus(msg, moved)
+	}
+	if len(run.PendingModelEffects) != 0 {
+		return pendingModelEffectDrop(msg.RunID)
 	}
 	// The runner that executed the run was lost: a recovery, whatever the
 	// message's trigger was — that trigger's attempt is the one it lost.
@@ -2433,8 +2469,8 @@ func (r *Runner) processOne(parent context.Context, delivery *natsq.Delivery) {
 		}
 	}
 	// An attempt stopped before execution does not report, release, park,
-	// promote or announce an outcome. Only a queued supersession retains the
-	// existing rollback/reoffer window; a status-only stop acknowledges.
+	// promote or announce an outcome. A supersession or an unadopted
+	// checkpoint can require another delivery.
 	if stoppedAttempt(err) {
 		out := r.stoppedAttemptOutcome(runCtx, msg, err, delivery.NumDelivered())
 		logAt(logger, out.level, out.logFmt, out.logArgs...)
@@ -3064,6 +3100,9 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 		return r.refuseUnpreparedInvocation(ctx, msg, err)
 	}
 	ctx = invocation.Context
+	if err := runtime.CheckModelEffectReplay(invocation.Run); err != nil {
+		return r.refuseBeforeEngine(ctx, msg, "model_effect", err)
+	}
 	// Honour a per-run wall-clock budget the message carries
 	// (queue.RunMessage.TimeoutSec). No producer sets it today: the
 	// field is the runner's side of an operator-level deadline, and a
@@ -4587,13 +4626,22 @@ func (r *Runner) recordTrustRefusal(ctx context.Context, msg *queue.RunMessage, 
 // stoppedAttemptOutcome is the disposition of a delivery whose attempt
 // stopped (stoppedAttempt): a read refused as another incarnation is judged
 // by rebirthOutcome, a superseded resume by supersededAfterEngine on its
-// delivered-th delivery, and any other stop is acknowledged.
+// delivered-th delivery. A saved cursor can require fresh orphan adoption.
 func (r *Runner) stoppedAttemptOutcome(ctx context.Context, msg *queue.RunMessage, err error, delivered int) preconditionOutcome {
 	switch {
 	case identityRefused(err):
 		return r.rebirthOutcome(ctx, msg, err)
 	case errors.Is(err, runtime.ErrResumeSuperseded):
 		return r.lastDeliveryDisposition(r.supersededAfterEngine(ctx, msg, err), delivered)
+	case errors.Is(err, runtime.ErrStartHasCheckpoint) && r.lockProvesLiveness():
+		// A transient promotion failure left the launch unconverted. A
+		// redelivery rechecks the lease and cursor before it can resume.
+		// On the last delivery the orphan sweeper owns recovery.
+		if max := r.maxDeliver(); max <= 0 || delivered < max {
+			return preconditionOutcome{finalStatus: "checkpoint_pending_adoption", op: "nak-checkpoint-adoption",
+				action: actionNakDelayed, delay: runningAdoptionFloor, level: logWarn,
+				logFmt: "runner: run %s has a checkpoint, deferring to a fresh lease and adoption check", logArgs: []any{msg.RunID}}
+		}
 	}
 	return preconditionOutcome{finalStatus: "admission_stopped", op: "ack-admission-stopped", action: actionAck, level: logWarn, logFmt: "runner: run %s admission stopped (%v)", logArgs: []any{msg.RunID, err}}
 }

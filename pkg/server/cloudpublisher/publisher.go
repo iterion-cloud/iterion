@@ -5106,6 +5106,9 @@ func (p *Publisher) SubmitResume(ctx context.Context, spec runview.ResumeSpec, w
 			return fmt.Errorf("cloudpublisher: resume raced for %s — %v, while its warm holder was asked; reload the run before answering again", spec.RunID, why)
 		}
 	}
+	if err := runtime.CheckModelEffectReplay(prior); err != nil {
+		return err
+	}
 	if err := runtime.CheckApprovalReplay(prior); err != nil && !spec.Force {
 		return err
 	}
@@ -5215,7 +5218,7 @@ func (p *Publisher) SubmitResume(ctx context.Context, spec runview.ResumeSpec, w
 			// never past it.
 			for retry := 0; retry < warmFlipRetries && claimErr == nil && !claimed && judged != nil; retry++ {
 				_, cur, rerr := store.ObserveRun(ctx, p.store, spec.RunID)
-				if rerr != nil || cur.BirthID != prior.BirthID || p.leftJudgedPause(ctx, cur, judged) != nil {
+				if rerr != nil || cur.BirthID != prior.BirthID || p.leftJudgedPause(ctx, cur, judged) != nil || runtime.CheckModelEffectReplay(cur) != nil {
 					break
 				}
 				flip, claimed, claimErr = bound.FlipRevisionToQueued(claimCtx, spec.RunID, priorStatus, time.Now(), cur.CASVersion)

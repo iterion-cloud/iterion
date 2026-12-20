@@ -206,6 +206,9 @@ func (e *Engine) gateResolveAndRun(ctx context.Context, r *store.Run, rs *runSta
 	if err != nil {
 		return err
 	}
+	if err := e.commitModelSuccessor(rs, next); err != nil {
+		return err
+	}
 	loopErr := e.execLoop(ctx, rs, next)
 	e.evictRunSessions(rs.runID, loopErr)
 	// Run-end finalize: the gate-merge already created the storage branch +
@@ -460,7 +463,7 @@ func (e *Engine) runReviewCompanion(ctx context.Context, rs *runState, hn *ir.Hu
 	}
 	userMessage := e.buildCompanionMessage(rs, hn, turns)
 
-	out, err := rc.ExecuteReviewCompanion(ctx, hn, systemText, userMessage)
+	out, err := rc.ExecuteReviewCompanion(rs.withModelEffect(ctx), hn, systemText, userMessage)
 	if err != nil {
 		if e.logger != nil {
 			e.logger.Warn("runtime: review gate %q: companion failed: %v — pausing for human", nodeID, err)

@@ -100,6 +100,9 @@ func (e *Engine) execLoop(ctx context.Context, rs *runState, startNodeID string)
 			// take a real capture instead of aliasing a state that predates
 			// that work. A wrong anchor is worse than an extra walk: it
 			// makes a later rewind delete files whose outputs it keeps.
+			if err := e.commitModelSuccessor(rs, next); err != nil {
+				return err
+			}
 			rs.lastSnapshotCommit = ""
 			rs.lastWorkspaceSnapshot = ""
 			currentNodeID = next
@@ -578,6 +581,15 @@ func (e *Engine) execLoopRunNode(ctx context.Context, rs *runState, currentNodeI
 				})
 			}
 		}
+		if rs.modelEffectPending() {
+			// A retry recipe would re-enter a node that can already have
+			// dispatched a tool. An interaction above has its own continuation.
+			e.recordFailedNodeSpend(rs, currentNodeID, output)
+			return nil, false, e.failRunErrWithCheckpoint(rs, currentNodeID, &RuntimeError{
+				Code: ErrCodeAmbiguousEffect, NodeID: currentNodeID, Cause: execErr,
+				Message: "model invocation ended without a durable continuation",
+			})
+		}
 		// Recovery dispatch (when wired via WithRecoveryDispatch):
 		// classify the error, look up a recipe, and either retry,
 		// pause, or fail terminally. Without a dispatcher, every
@@ -750,8 +762,13 @@ func (e *Engine) execLoopAfterExec(ctx context.Context, rs *runState, currentNod
 	}
 
 	// Best-effort checkpoint for resume-from-failed.
-	if err := e.store.SaveCheckpoint(rs.ctx, rs.runID, buildCheckpoint(rs, currentNodeID)); err != nil {
-		e.logger.Error("failed to save checkpoint after node %q: %v", currentNodeID, err)
+	if !rs.modelEffectPending() {
+		if err := e.saveOwnedCheckpoint(rs.ctx, rs.runID, buildCheckpoint(rs, currentNodeID)); err != nil {
+			if errors.Is(err, errCorrectionOwnershipLost) {
+				return "", err
+			}
+			e.logger.Error("failed to save checkpoint after node %q: %v", currentNodeID, err)
+		}
 	}
 
 	// Phase 2: snapshot the worktree at this node boundary so the
@@ -762,6 +779,11 @@ func (e *Engine) execLoopAfterExec(ctx context.Context, rs *runState, currentNod
 	e.snapshotAtNodeBoundary(rs, currentNodeID)
 
 	nextNodeID, edgeErr := e.selectEdgeRS(rs, currentNodeID, output)
+	if edgeErr == nil {
+		if err := e.commitModelSuccessor(rs, nextNodeID); err != nil {
+			return "", err
+		}
+	}
 
 	// A hard overrun measured after THIS node ends the run here, one edge
 	// later than the measurement — anchored on the node that has NOT run,

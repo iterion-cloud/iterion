@@ -124,9 +124,9 @@ func (e *Engine) correctGenericOutput(ctx context.Context, rs *runState, nodeID,
 		var usage store.OutputCorrectionUsage
 		var callErr error
 		if corrector, ok := e.executor.(OutputCorrectorWithUsage); ok {
-			candidate, usage, callErr = corrector.CorrectOutputWithUsage(c, node, current, invalid)
+			candidate, usage, callErr = corrector.CorrectOutputWithUsage(rs.withModelEffect(c), node, current, invalid)
 		} else {
-			candidate, callErr = e.executor.(OutputCorrector).CorrectOutput(c, node, current, invalid)
+			candidate, callErr = e.executor.(OutputCorrector).CorrectOutput(rs.withModelEffect(c), node, current, invalid)
 		}
 		latest = model.ExecutionUsage{CollectionID: invocation.genericCollectionID, Tokens: usage.Tokens, OtherCostUSD: usage.CostUSD, UnreportedCalls: usage.UnreportedCalls}
 		if usage.CostUSD == 0 {

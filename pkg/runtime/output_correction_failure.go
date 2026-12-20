@@ -79,7 +79,7 @@ func (e *Engine) correctFailedExecution(ctx context.Context, rs *runState, nodeI
 			}
 			defer scope.gate.sem.Release(1)
 		}
-		candidate, usage, err := corrector.CorrectOutputWithUsage(model.WithOutputCorrectionHandle(roundCtx, h), node, out, validation)
+		candidate, usage, err := corrector.CorrectOutputWithUsage(model.WithOutputCorrectionHandle(rs.withModelEffect(roundCtx), h), node, out, validation)
 		if candidate == nil {
 			candidate = h.Output()
 		}

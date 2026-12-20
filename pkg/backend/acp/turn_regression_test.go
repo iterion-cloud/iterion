@@ -37,6 +37,8 @@ func TestTurnThroughClawRejectsStaleDecisionsAndRetainsSpend(t *testing.T) {
 		{fault: "success", prompts: 2, effects: 1, billed: 2},
 		{fault: "over_budget", prompts: 1, billed: 1},
 		{fault: "different_title"},
+		{fault: "guard_refused"},
+		{fault: "guard_lost", prompts: 1, effects: 1, billed: 1},
 		{fault: "gateway_late", prompts: 1, unknown: 1, ambiguous: true},
 		{fault: "gateway_replaced", prompts: 1, billed: 1, ambiguous: true},
 		{fault: "gateway_aux", prompts: 1, billed: 1, ambiguous: true},
@@ -77,6 +79,15 @@ func TestTurnThroughClawRejectsStaleDecisionsAndRetainsSpend(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 1*time.Minute)
 			defer cancel()
+			var reservations atomic.Int32
+			denied := errors.New("owner unavailable")
+			ctx = delegate.WithModelEffectGuard(ctx, func(context.Context) error {
+				n := reservations.Add(1)
+				if tc.fault == "guard_refused" || tc.fault == "guard_lost" && n > 1 {
+					return denied
+				}
+				return nil
+			})
 			probe := &turnProbe{fault: tc.fault, cwd: t.TempDir(), cancel: cancel}
 			p := &TurnProvider{Agent: Implementation{Name: "fixture", Version: "1"}, Model: probeModel, Open: probe.open}
 			reg := model.NewRegistry()
@@ -111,6 +122,12 @@ func TestTurnThroughClawRejectsStaleDecisionsAndRetainsSpend(t *testing.T) {
 				}
 			} else if (err == nil) != (tc.fault == "success" || tc.fault == "complete_stream") || (err == nil && result.Output["text"] != "done") || ctx.Err() != nil {
 				t.Errorf("unexpected terminal state: err=%v ctx=%v", err, ctx.Err())
+			}
+			if tc.fault == "different_title" && reservations.Load() != 0 {
+				t.Error("reservation before successful negotiation")
+			}
+			if (tc.fault == "guard_refused" || tc.fault == "guard_lost") && !errors.Is(err, denied) {
+				t.Errorf("missing guard refusal: %v", err)
 			}
 			var unsupported *delegate.ErrCapabilityUnsupported
 			if tc.fault == "over_budget" && !errors.As(err, &unsupported) {

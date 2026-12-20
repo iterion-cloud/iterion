@@ -118,11 +118,56 @@ dans le conteneur. Un outil placé côté lanceur conserve son contrôle
 d'approbation. Les reçus du lanceur font foi pour la dépense, même si
 le runner s'arrête après une lecture. Une issue incertaine d'outil ou
 d'inférence interrompt la suite des demandes et empêche le rejeu automatique.
-Cette garantie dépend d'un lanceur vivant pour enregistrer le résultat.
-Si **le lanceur lui-même** disparaît entre l'envoi d'une requête ou un
-effet et le prochain checkpoint, on ne dispose pas encore d'une réservation
-durable couvrant chaque appel ACP. Un nouveau propriétaire peut alors
-reprendre depuis un état antérieur à cet effet.
+
+### Perte du lanceur avant le checkpoint
+
+Dans le moteur, le [premier appel ACP](../pkg/backend/acp/turn.go) d'une
+invocation réserve un [effet](../pkg/runtime/model_effect.go) sur le run
+après négociation et avant d'ouvrir l'inférence. Chaque tour revérifie le
+droit d'exécution obtenu au démarrage ou à la reprise. La réservation
+couvre aussi les outils et les sous-agents du nœud. Un nouvel appel dans
+une autre branche dispose de sa propre réservation. Le stockage sur
+[disque](../pkg/store/model_effect.go) et [Mongo](../pkg/store/mongo/model_effect.go)
+acquitte cette réservation dans la même écriture que le successeur, la
+sélection durable du routeur ou la pause qui conserve la conversation.
+Un reçu comptable seul ne suffit pas.
+
+Une réponse à une pause du délégué peut déclencher un outil approuvé
+avant le premier prompt. La prise en charge de la pause réserve donc la
+nouvelle invocation dans la même écriture. Si un transfert de reprise
+conserve déjà la question et la réponse pendant la préparation, la
+réservation intervient juste avant de relancer le délégué. Les écritures
+des checkpoints, y compris celles qui précèdent le premier appel ACP,
+restent liées au propriétaire de leur exécution. Une branche peut encore
+enregistrer sa progression pendant la pause d’une autre branche si elle
+conserve la même interaction et le droit d’écriture issu de cette pause.
+Le [test de réponse tardive](../pkg/runtime/acp_late_test.go) fait
+terminer le workflow par un second propriétaire avant de libérer
+l’écriture du premier ou de lui restituer la réponse du stockage.
+Le [test de pause](../pkg/runtime/acp_quota_handoff_test.go) interrompt
+le lanceur après l’enregistrement de la question. La reprise conserve la
+conversation même quand le lanceur n’a pas reçu la confirmation.
+
+Le [test de perte du lanceur](../pkg/store/mongo/acp_crash_test.go) arrête
+le processus pendant l'inférence, juste après une écriture d'outil ou après
+les deux reçus, avant le checkpoint. Sur disque et après expiration du bail
+JetStream, le propriétaire suivant constate `AMBIGUOUS_EFFECT`. La file
+écarte la livraison et le moteur refuse la reprise, y compris avec `--force`,
+qui peut provenir d'une demande antérieure. Le test utilise un pair ACP
+simulé. Les [tests du curseur](../pkg/runtime/acp_effect_test.go) couvrent
+aussi une réponse de stockage perdue après validation et deux branches
+simultanées. Une exécution dotée d'un curseur ne peut pas redémarrer à
+l'entrée via `Run`. La reprise lit le successeur sauvegardé. Une branche
+sans continuation interrompt également une jonction `best_effort`.
+
+Cette protection privilégie l'arrêt en cas de doute. Une interruption
+entre la réservation et l'envoi, ou la pause d'une branche pendant
+l'appel d'une autre, peut aussi bloquer la reprise. Il faut alors vérifier
+les effets et la facture avant toute nouvelle exécution. Il n'existe pas
+encore de résolution automatique de l'effet ni de récupération d'un reçu
+perdu. Tous les propriétaires susceptibles de reprendre le run doivent
+connaître ce protocole. Les clients autonomes hors moteur ne disposent
+d'aucun checkpoint.
 
 ## Preuves et limites
 
@@ -152,7 +197,7 @@ refus volontaire. Ces résultats ne valent pas admission en production.
 | P02 | `adapted` activité après écho, fond vide, réponse unique et stable jusqu'à la fermeture. [Régressions](../pkg/backend/acp/turn_regression_test.go) sur rétractation, trame ambiguë, appel tardif et coupure | `unknown` arrêt forcé du pod en vol |
 | P03 | `adapted` instructions et deux [PNG](../pkg/backend/acp/image_clilive_test.go) réels par CLI, utilisateur et résultat d'outil, sans base64 dans le texte | `unsupported` URL distante. `unknown` priorité effective des instructions, autres formats sur les CLI |
 | P04 | `adapted` modèle vérifié et [liaison par run](../pkg/runview/acp_test.go), modèle unique dans le conteneur | `unknown` cascade DB et financement par tenant. `unsupported` réglages de génération sans traduction |
-| P05 | `adapted` outils offerts, [validation du lot](../pkg/backend/acp/decision_test.go) avant tout effet et absence d'outils natifs dans les deux requêtes, lecture en conteneur | `unknown` couverture des outils MCP hérités |
+| P05 | `adapted` outils offerts, [validation du lot](../pkg/backend/acp/decision_test.go) avant tout effet et absence d'outils natifs dans les deux requêtes, lecture en conteneur. [Héritage MCP](../pkg/backend/model/revi_converse_mcp_test.go) vérifié avec un pair ACP simulé et un serveur HTTP local | `unknown` héritage MCP dans le placement cloud |
 | P06 | `adapted` refus avant effet et [approbation exacte](../pkg/runtime/acp_exact_approval_test.go) entre deux reprises concurrentes | `unsupported` exécution native par le harness |
 | P07 | `adapted` [matérialisation tardive](../pkg/backend/model/acp_turn_test.go) d'un canari dans le dispatcher, contrôle des callbacks, des captures de tour et du JSON échappé sur le relais | `unknown` toutes les projections des historiques persistés |
 | P08 | `adapted` sortie structurée valide ou refus avec dépense, schéma et entiers exacts | `unknown` correction par modèle distant |
@@ -166,8 +211,14 @@ refus volontaire. Ces résultats ne valent pas admission en production.
 | P16 | `adapted` sous-appels Codemode via le même dispatcher et plafond du parent | `unknown` confinement en cluster |
 | P17 | `adapted` répertoires et environnements de qualification vierges | `unknown` mémoire, skills et isolation complète par tenant |
 | P18 | `adapted` [runner local sans réseau](../internal/acprunnertest/isolated_runner.go), montages en lecture seule | `unknown` isolation du lanceur et du réseau multi-tenant dans le placement cible |
-| P19 | `adapted` refus typés et [pas de relance sur effet ambigu](../pkg/backend/model/ambiguous_recovery_test.go), y compris pour un outil du lanceur | `unknown` classification complète des erreurs natives |
+| P19 | `adapted` refus typés et [pas de relance sur effet ambigu](../pkg/backend/model/ambiguous_recovery_test.go), y compris après perte du lanceur avant checkpoint sur disque et Mongo | `unknown` classification complète des erreurs natives |
 | P20 | `adapted` événements claw et compteurs de l'exécuteur indépendants du texte | `unknown` provenance du financeur et projections Studio |
+
+Dans le test MCP, le même appel est proposé au nœud de `revi-converse`
+avec et sans sa directive `mcp: inherit: false`. Le serveur du plugin
+reçoit un appel dans la variante qui hérite de son outil. Dans la version
+livrée, l’outil reste absent du catalogue envoyé au pair ACP et la
+décision est rejetée avant tout appel au serveur.
 
 Le test de reprise asynchrone vérifie 26 jetons au checkpoint et 52 à la
 fin pour quatre tours de 13 jetons. L'approbation d'un outil en attente
@@ -253,5 +304,6 @@ variables et les deux paires. Elle exécute la reprise avec un pair simulé
 puis avec les deux CLI face à un modèle local scripté. Dépense modèle de 0 $.
 
 ```sh
+devbox run -- go test -mod=vendor -race -count=1 -run '^TestACPCrashBeforeCheckpoint$' -v ./pkg/store/mongo
 devbox run -- task test:clilive:acp:handoff
 ```

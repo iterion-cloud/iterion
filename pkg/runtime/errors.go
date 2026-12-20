@@ -384,8 +384,12 @@ var ErrResumeSuperseded = errors.New("runtime: resume superseded — the run was
 // ErrAdmissionStopped means a concurrent execution-state change invalidated
 // this admission before it could save a verdict. The invocation executed
 // nothing and must not overwrite, finalize or account for the replacement row.
-// Unlike ErrResumeSuperseded, this stop does not reoffer a queued publication.
+// A plain admission stop acknowledges the delivery.
 var ErrAdmissionStopped = errors.New("runtime: admission stopped by a concurrent execution-state change")
+
+// ErrStartHasCheckpoint stops a launch that would replay a saved cursor
+// from the entry. A queue delivery can retry adoption under a fresh lease.
+var ErrStartHasCheckpoint = fmt.Errorf("%w: run already has a checkpoint", ErrAdmissionStopped)
 
 // RemedyOf is the remedy err carries: its RuntimeError's hint, else the one
 // that error's code names (CodeRemedy). Zero when err carries no RuntimeError.

@@ -160,6 +160,7 @@ var runFieldPhases = map[string]runFieldPhase{
 	"SpentToolApprovals":            executionField,
 	"ToolApprovalClaim":             executionField,
 	"UnresolvedToolApproval":        executionField,
+	"PendingModelEffects":           executionField,
 	"RetryState":                    executionField,
 	"RunPolicy":                     launchField,
 	"OutputCorrections":             executionField,

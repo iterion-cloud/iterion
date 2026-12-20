@@ -16,6 +16,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/platformcfg"
 	"github.com/iterion-cloud/iterion/pkg/queue"
 	natsq "github.com/iterion-cloud/iterion/pkg/queue/nats"
+	"github.com/iterion-cloud/iterion/pkg/runview"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
@@ -325,10 +326,18 @@ func (s *Server) sweepOrphanRuns(ctx context.Context, lister staleRunLister, lea
 				continue // in flight
 			}
 			runCtx := store.WithIdentity(ctx, ref.TenantID, "sweeper")
-			changed, err := s.cfg.Store.UpdateRunOutcome(runCtx, ref.ID, store.RunStatusFailedResumable,
-				"orphaned by a runner crash or exhausted redelivery — resume to retry",
-				store.RunOutcomeMeta{Code: store.FailureProcessOrphaned, Continuation: store.ContinuationFinal},
-				p.statuses)
+			// The listing carries neither the execution epoch nor its effects.
+			// Bind the actual record and recheck age before the revision CAS.
+			runCtx, run, err := store.ObserveRun(runCtx, s.cfg.Store, ref.ID)
+			if err == nil && (run.Status != p.statuses[0] || !run.UpdatedAt.Before(p.before)) {
+				continue
+			}
+			var changed bool
+			if err == nil {
+				changed, err = runview.RecordOrphan(runCtx, s.cfg.Store, run, store.RunStatusFailedResumable,
+					"orphaned by a runner crash or exhausted redelivery — resume to retry",
+					store.RunOutcomeMeta{Code: store.FailureProcessOrphaned, Continuation: store.ContinuationFinal})
+			}
 			if err != nil {
 				countErr("flip", err)
 				flipErrs++
@@ -676,6 +685,8 @@ func dlqReplayRefusal(drop queue.Drop, run *store.Run, msg *queue.RunMessage, se
 		return fmt.Sprintf("run %s was rewound and waits for an explicit resume — a runner drops a replayed launch on admission; resume the run instead, %s", run.ID, discard)
 	case queue.DropCancelled:
 		return fmt.Sprintf("run %s is cancelled — a runner drops the redelivery on admission (the cancel wins over the message); resume the run explicitly instead, which re-queues it, %s", run.ID, discard)
+	case queue.DropPendingModelEffect:
+		return fmt.Sprintf("run %s has a pending model effect (AMBIGUOUS_EFFECT) — replay could repeat it", run.ID)
 	case queue.DropDeliberateFailure:
 		return fmt.Sprintf("run %s is %s on the code %q — a runner drops the redelivery on admission (the same message would fail identically); resume the run instead, which re-queues it as a new attempt, %s", run.ID, run.Status, run.FailureCode, discard)
 	case queue.DropOperatorPausedHoldsCapacity:

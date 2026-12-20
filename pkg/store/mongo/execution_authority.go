@@ -40,7 +40,11 @@ func (s *Store) AcquireRunExecutionIf(ctx context.Context, id string, expected s
 		conditions = append(conditions, bson.M{"$or": bson.A{bson.M{"queued_at": nil}, bson.M{"queued_at": bson.M{"$lte": expected.PublishedAt}}}})
 	}
 	filter := notDeleted(withTenantFilter(ctx, bson.M{"_id": id, "status": expected.Status, "queued_at": expected.QueuedAt, "$and": conditions}))
+	requireNoModelEffects(filter)
 	set := statusTransitionSet(store.RunStatusRunning, "", store.RunOutcomeMeta{}, time.Now().UTC())
+	if intent == store.ExecutionResume {
+		reserveModelResume(ctx, set)
+	}
 	// Explicit acquisition renews even a precreated running run.
 	set["execution_epoch"] = bson.M{"$literal": store.NewExecutionEpoch()}
 	var after struct {

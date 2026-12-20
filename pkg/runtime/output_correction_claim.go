@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 	"github.com/iterion-cloud/iterion/pkg/backend/model"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
@@ -24,6 +25,8 @@ type correctionEntry struct {
 type correctionEntryKey struct{}
 
 func (e *Engine) beginCorrectionEntry(ctx context.Context, r *store.Run) context.Context {
+	// A child engine must not arm a reservation on its parent's run.
+	ctx = delegate.WithModelEffectGuard(ctx, missingModelAuthority)
 	ctx = context.WithValue(ctx, correctionExecutionKey{}, (*correctionExecution)(nil))
 	ctx = model.WithoutOutputCorrectionOwnership(ctx)
 	ctx = model.WithExecutionUsageCollector(ctx, nil)

@@ -479,7 +479,7 @@ func (e *Engine) handleContextDoneWithDetail(rs *runState, nodeID string, ctxErr
 		}
 		// A missing checkpoint remains best-effort for operator cancellation, but
 		// an authority refusal prevents every subsequent callback in this sequence.
-		if err := writes.Do(func(c context.Context) error { return e.store.SaveCheckpoint(c, rs.runID, cp) }); err != nil {
+		if err := writes.Do(func(c context.Context) error { return e.saveOwnedCheckpoint(c, rs.runID, cp) }); err != nil {
 			e.logger.Error("failed to save checkpoint on cancellation: %v", err)
 		}
 		cancellable := []store.RunStatus{store.RunStatusRunning, store.RunStatusPausedWaitingHuman, store.RunStatusPausedOperator, store.RunStatusFailedResumable}

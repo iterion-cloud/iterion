@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/iterion-cloud/iterion/internal/acptest"
+	"github.com/iterion-cloud/iterion/pkg/backend/acp"
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 	"github.com/iterion-cloud/iterion/pkg/backend/model"
 	"github.com/iterion-cloud/iterion/pkg/backend/permission"
@@ -24,11 +25,17 @@ import (
 // capacity must leave it untouched. Of two admitted runners only one may
 // spend the approval, even when both reached the claim with a valid answer.
 func TestACPQueuedApprovalChecksGuardAndElectsOneRunner(t *testing.T) {
-	t.Run("one_approval", func(t *testing.T) { checkACPApprovalResume(t, false) })
-	t.Run("two_approvals", func(t *testing.T) { checkACPApprovalResume(t, true) })
+	t.Run("one_approval", func(t *testing.T) { checkACPApprovalResume(t, false, false) })
+	t.Run("two_approvals", func(t *testing.T) { checkACPApprovalResume(t, true, false) })
 }
 
-func checkACPApprovalResume(t *testing.T, repeat bool) {
+// A tool that was allowed in the batch preceding the approval must not
+// repeat if the next launcher fails before it can even submit a prompt.
+func TestACPApprovedToolBeforeNextPrompt(t *testing.T) {
+	checkACPApprovalResume(t, false, true)
+}
+
+func checkACPApprovalResume(t *testing.T, repeat, cutAfterApproval bool) {
 	const id = "approval"
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
@@ -90,6 +97,9 @@ workflow w:
 		}
 		client := acptest.Provider(t, func(req api.CreateMessageRequest) string {
 			n := prompts.Add(1)
+			if cutAfterApproval {
+				return `{"calls":[{"name":"read_file","arguments":{"path":"check.txt"}},{"name":"read_file","arguments":{"path":"labels.json"}}]}`
+			}
 			if n == 1 {
 				return `{"calls":[{"name":"read_file","arguments":{"path":"labels.json"}}]}`
 			}
@@ -112,6 +122,15 @@ workflow w:
 			t.Errorf("unexpected ACP turn %d", n)
 			return `{"text":"unexpected"}`
 		})
+		if cutAfterApproval && approved.Load() == 0 {
+			provision := client.Open
+			client.Open = func(ctx context.Context, limits acp.Limits) (acp.TurnLaunch, error) {
+				if approved.Load() != 0 {
+					return acp.TurnLaunch{}, errors.New("launcher closed after approval")
+				}
+				return provision(ctx, limits)
+			}
+		}
 		reg := model.NewRegistry()
 		reg.Register("acp", func(string) (api.APIClient, error) { return client, nil })
 		br := delegate.NewRegistry()
@@ -121,8 +140,9 @@ workflow w:
 		exec := model.NewClawExecutor(reg, wf, model.WithToolRegistry(tr), model.WithBackendRegistry(br),
 			model.WithWorkDir(work), model.WithLogger(iterlog.Nop()), model.WithRetryPolicy(retry))
 		t.Cleanup(func() { _ = exec.Close() })
-		return runtime.New(wf, open(), exec, append(options, runtime.WithWorkDir(work), runtime.WithLogger(iterlog.Nop()),
-			runtime.WithOnResumeClaimed(func() { claimed.Add(1) }))...)
+		defaults := []runtime.EngineOption{runtime.WithWorkDir(work), runtime.WithLogger(iterlog.Nop()),
+			runtime.WithOnResumeClaimed(func() { claimed.Add(1) })}
+		return runtime.New(wf, open(), exec, append(defaults, options...)...)
 	}
 	if err := engine().Run(ctx, id, nil); !errors.Is(err, runtime.ErrRunPaused) || approved.Load() != 0 {
 		t.Fatalf("want a pause before dispatch: %v", err)
@@ -138,6 +158,29 @@ workflow w:
 	interaction := paused.Checkpoint.InteractionID
 	answers := func() map[string]any {
 		return map[string]any{delegate.AskUserQuestionKey: "allow", permission.ApprovalInteractionKey: interaction}
+	}
+	if cutAfterApproval {
+		if !paused.Checkpoint.BackendModelEffect || checks.Load() != 1 {
+			t.Fatal("missing protected batch prefix")
+		}
+		var checkedClaim atomic.Bool
+		atClaim := runtime.WithOnResumeClaimed(func() {
+			checkedClaim.Store(true)
+			r, err := s.LoadRun(ctx, id)
+			if err != nil || len(r.PendingModelEffects) != 1 || approved.Load() != 0 {
+				t.Errorf("approval claim failed to reserve the effect: %v", err)
+			}
+		})
+		if err := engine(atClaim).Resume(ctx, id, answers()); !runtime.IsAmbiguousEffect(err) {
+			t.Fatalf("approval exit: %v", err)
+		}
+		if err := engine(runtime.WithForceResume(true)).Resume(ctx, id, nil); !runtime.IsAmbiguousEffect(err) {
+			t.Fatalf("forced replay: %v", err)
+		}
+		if !checkedClaim.Load() || approved.Load() != 1 || prompts.Load() != 1 || checks.Load() != 1 {
+			t.Fatalf("approved calls = %d, prompts = %d, prefix = %d", approved.Load(), prompts.Load(), checks.Load())
+		}
+		return
 	}
 	flip, ok, err := s.FlipToQueued(ctx, id, store.RunStatusPausedWaitingHuman, time.Now())
 	if err != nil || !ok {
@@ -199,7 +242,7 @@ workflow w:
 			t.Fatalf("expected a second approval request: %v", b)
 		}
 		waiting, err := s.LoadRun(ctx, id)
-		if err != nil || waiting.Status != store.RunStatusPausedWaitingHuman || waiting.Checkpoint == nil ||
+		if err != nil || waiting.Status != store.RunStatusPausedWaitingHuman || len(waiting.PendingModelEffects) != 0 || waiting.Checkpoint == nil ||
 			waiting.Checkpoint.InteractionID == "" || waiting.Checkpoint.InteractionID == first ||
 			approved.Load() != 1 || second.Load() != 0 || prompts.Load() != 2 {
 			t.Fatalf("missing second approval: %v", err)
@@ -214,7 +257,7 @@ workflow w:
 		t.Fatalf("resume: %v", b)
 	}
 	done, err := s.LoadRun(ctx, id)
-	if err != nil || done.Status != store.RunStatusFinished || done.ToolApprovalClaim != nil || done.UnresolvedToolApproval != "" ||
+	if err != nil || done.Status != store.RunStatusFinished || len(done.PendingModelEffects) != 0 || done.ToolApprovalClaim != nil || done.UnresolvedToolApproval != "" ||
 		len(done.SpentToolApprovals) != 1+int(wantSecond) || done.SpentToolApprovals[0] != first || done.SpentToolApprovals[wantSecond] != interaction ||
 		claimed.Load() != 1+wantSecond || approved.Load() != 1 || second.Load() != wantSecond || checks.Load() != 1 || prompts.Load() != wantTurns {
 		t.Fatalf("claims=%d approved=%d checks=%d prompts=%d err=%v", claimed.Load(), approved.Load(), checks.Load(), prompts.Load(), err)

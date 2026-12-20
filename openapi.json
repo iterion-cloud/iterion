@@ -1119,6 +1119,9 @@
             "format": "byte",
             "type": "string"
           },
+          "backend_model_effect": {
+            "type": "boolean"
+          },
           "backend_name": {
             "type": "string"
           },

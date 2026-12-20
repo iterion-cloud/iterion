@@ -208,6 +208,7 @@ func (e *Engine) executeWithResources(ctx context.Context, rs *runState, node ir
 		return nil, err
 	}
 	defer cancel()
+	ctx = rs.withModelEffect(ctx)
 	execute := func() (map[string]any, error) {
 		output, err := e.executor.Execute(ctx, node, input)
 		if _, tool := node.(*ir.ToolNode); tool && err != nil {
