@@ -225,6 +225,26 @@ func ExecuteBash(callerCtx context.Context, input map[string]any, mode permissio
 	return ExecuteBashWithEnv(callerCtx, input, mode, workspace, nil)
 }
 
+// bashCommandContext applies the resolved per-call or deployment timeout
+// and records whether it wins over the caller's own deadline.
+func bashCommandContext(callerCtx context.Context, limit time.Duration) (context.Context, context.CancelFunc, bool) {
+	// A non-positive budget means EXACTLY what it says: this function installs
+	// no bound, and the caller's context becomes the only one. It is reachable
+	// only through the env dial — an explicit timeout_seconds is at least 1.
+	// With context.Background a wedged command could then wait forever.
+	// os/exec only arms the group kill when ctx.Done() is non-nil and
+	// sends it if cancellation arrives before Wait collects the result.
+	if limit <= 0 {
+		return callerCtx, func() {}, false
+	}
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(callerCtx, limit)
+	// Decide before starting the command. The caller's deadline may expire
+	// while cmd.Run drains the pipes after the command timeout.
+	callerDL, ok := callerCtx.Deadline()
+	return ctx, cancel, !ok || !callerDL.Before(start.Add(limit))
+}
+
 // ExecuteBashWithEnv runs a bash command with extra environment
 // variables appended to the inherited process environment. Each
 // extraEnv entry uses the standard "KEY=value" format; later entries
@@ -250,7 +270,7 @@ func ExecuteBashWithEnv(callerCtx context.Context, input map[string]any, mode pe
 	if !ok || command == "" {
 		return "", fmt.Errorf("bash: 'command' input is required and must be a string")
 	}
-	timeout, err := bashCommandTimeout(input)
+	limit, err := bashCommandTimeout(input)
 	if err != nil {
 		return "", err
 	}
@@ -271,38 +291,9 @@ func ExecuteBashWithEnv(callerCtx context.Context, input map[string]any, mode pe
 	if callerCtx == nil {
 		callerCtx = context.Background()
 	}
-	start := time.Now()
 	_, explicitTimeout := input["timeout_seconds"]
-	// The caller's own `timeout_seconds` when it asked for one (bounded 1 to
-	// maxBashTimeoutSeconds by bashCommandTimeout), otherwise the deployment
-	// default CLAW_BASH_TIMEOUT resolves. Two dials, one budget: the per-call
-	// one is the model asking for room on a build or a test suite, the env one
-	// is the operator setting the floor everything else runs at.
-	limit := timeout
-	// A non-positive budget means EXACTLY what it says: this function installs
-	// no bound, and the caller's context becomes the only one. It is reachable
-	// only through the env dial — an explicit timeout_seconds is at least 1.
-	// Read the consequence before setting it: with a caller context that never
-	// cancels (the Background this function documents as its no-cancellation
-	// case) a wedged command never returns at all, and its process group is
-	// never reaped. os/exec runs the kill(-pgid) only from the goroutine it
-	// starts while ctx.Done() is non-nil, and only if that Done fires BEFORE
-	// Wait collects the result — so there is no arrangement here that reaps a
-	// tree nothing ever cancelled. 0 is an escape hatch for a caller that owns
-	// its own deadline, not a longer timeout.
-	ctx, cancel := callerCtx, context.CancelFunc(func() {})
-	if limit > 0 {
-		ctx, cancel = context.WithTimeout(callerCtx, limit)
-	}
+	ctx, cancel, knobDecided := bashCommandContext(callerCtx, limit)
 	defer cancel()
-	// Frozen at the gesture, not read at the conclusion: cmd.Run can spend up
-	// to WaitDelay after the kill, so a caller deadline landing inside that
-	// window would otherwise be blamed for a timeout the budget decided.
-	knobDecided := false
-	if limit > 0 {
-		callerDL, ok := callerCtx.Deadline()
-		knobDecided = !ok || !callerDL.Before(start.Add(limit))
-	}
 
 	cmd := exec.CommandContext(ctx, "bash", "-c", command)
 	if len(extraEnv) > 0 {

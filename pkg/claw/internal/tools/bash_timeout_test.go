@@ -2,45 +2,46 @@ package tools
 
 import (
 	"context"
+	"errors"
+	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/claw/internal/permissions"
 )
 
-// TestExecuteBashKillsOrphanGrandchild guards against the hang where a
-// grandchild process inherits stdout/stderr, outlives its bash parent
-// after the timeout SIGKILL, and keeps the pipes open — wedging
-// cmd.Wait() forever. The Setpgid + cmd.Cancel + WaitDelay combo must
-// bring ExecuteBash back well under the 32s budget.
-//
-// The command spawns a bash that backgrounds a long-sleeping child
-// inheriting stdout, then sleeps long enough to outlast the 30s bash
-// timeout if the orphan held the pipe open. Without the fix this test
-// would hang past `time` 60s. With the fix it returns inside ~32s
-// (30s ctx timeout + 2s WaitDelay) with a typed timeout error.
+// A background process inherits the output pipe. Prove the child started,
+// then wait for the deployment timeout to stop the command. On Unix,
+// disable the drain fallback so it cannot hide a surviving descendant.
 func TestExecuteBashKillsOrphanGrandchild(t *testing.T) {
-	// Pinned: this test asserts against the DEFAULT budget, so an ambient
-	// CLAW_BASH_TIMEOUT must not reach it.
-	t.Setenv("CLAW_BASH_TIMEOUT", "")
+	t.Setenv("CLAW_BASH_TIMEOUT", "2s")
+	if runtime.GOOS == "windows" {
+		t.Setenv("CLAW_PROC_WAIT_DELAY", "") // No process groups. Keep the pipe deadline.
+	} else {
+		t.Setenv("CLAW_PROC_WAIT_DELAY", "0")
+	}
 	start := time.Now()
 	out, err := ExecuteBash(
 		context.Background(),
-		map[string]any{"command": "sleep 120 & sleep 120"},
+		map[string]any{"command": "(printf child-started; exec sleep 30) & wait"},
 		permissions.ModeAllow, "",
 	)
 	elapsed := time.Since(start)
-
-	if err == nil {
-		t.Fatalf("expected timeout error, got nil (output=%q)", out)
+	if !strings.Contains(out, "child-started") {
+		t.Fatalf("the child never reported holding the output pipe (error %v)", err)
 	}
-	if !strings.Contains(err.Error(), "timed out") {
-		t.Errorf("expected 'timed out' in error, got: %v", err)
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("expected a timeout error, got %v", err)
 	}
-	// 30s timeout + 2s WaitDelay = ceiling 32s; give some slack for CI.
-	if elapsed > 40*time.Second {
-		t.Errorf("ExecuteBash hung past WaitDelay: took %s", elapsed)
+	if !strings.Contains(err.Error(), "CLAW_BASH_TIMEOUT") {
+		t.Errorf("timeout did not name the deployment setting: %v", err)
+	}
+	// Include scheduling slack and the Windows drain bound. A surviving
+	// Unix child would keep the pipe open for 30s.
+	if elapsed < 2*time.Second || elapsed > 10*time.Second {
+		t.Errorf("ExecuteBash took %s with a 2s timeout", elapsed)
 	}
 }
 
@@ -80,6 +81,25 @@ func TestExecuteBashHonorsCallerCancel(t *testing.T) {
 // default rather than on zero, since zero means "no bound here" and a typo
 // must never silently remove the bound.
 func TestBashTimeoutResolvesTheKnob(t *testing.T) {
+	t.Setenv("CLAW_BASH_TIMEOUT", "")
+	// Exercise the actual command deadline on a virtual clock. The real
+	// process test above uses a shorter deployment timeout.
+	synctest.Test(t, func(t *testing.T) {
+		limit, err := bashCommandTimeout(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		ctx, cancel, own := bashCommandContext(context.Background(), limit)
+		defer cancel()
+		if !own || ctx.Done() == nil {
+			t.Fatal("unconfigured bash command has no timeout")
+		}
+		<-ctx.Done()
+		if elapsed := time.Since(start); elapsed != 30*time.Second || ctx.Err() != context.DeadlineExceeded {
+			t.Errorf("unconfigured bash command stopped after %s with %v, want deadline at 30s", elapsed, ctx.Err())
+		}
+	})
 	for _, tc := range []struct {
 		name string
 		env  string
@@ -101,40 +121,10 @@ func TestBashTimeoutResolvesTheKnob(t *testing.T) {
 	}
 }
 
-// TestExecuteBashHonorsTheConfiguredTimeout proves the knob reaches the call
-// and not only the resolver. The budget is deliberately SHORTER than
-// DefaultBashTimeout: a test that raised it would pass just as well with the
-// env ignored, since the command would finish either way.
-func TestExecuteBashHonorsTheConfiguredTimeout(t *testing.T) {
-	t.Setenv("CLAW_BASH_TIMEOUT", "1s")
-
-	start := time.Now()
-	_, err := ExecuteBash(
-		context.Background(),
-		map[string]any{"command": "sleep 20"},
-		permissions.ModeAllow, "",
-	)
-	elapsed := time.Since(start)
-
-	if err == nil {
-		t.Fatal("expected a timeout error")
-	}
-	if !strings.Contains(err.Error(), "timed out") {
-		t.Errorf("error = %v, want a timeout", err)
-	}
-	if !strings.Contains(err.Error(), "CLAW_BASH_TIMEOUT") {
-		t.Errorf("error = %v, want it to name the way out — a bound that does not say how to raise it sends the reader to the wrong place", err)
-	}
-	// 1s budget + 2s WaitDelay; anything near 30s means the env was ignored.
-	if elapsed > 10*time.Second {
-		t.Errorf("took %s — the configured budget was not applied", elapsed)
-	}
-}
-
 // TestAZeroBudgetLeavesTheCallersContextAsTheOnlyBound pins the one thing a
 // zero budget must do: step aside. It must NOT be installed as a deadline of
-// zero — mutating the `limit > 0` branch to `true` does exactly that, and left
-// the whole suite green while every bash call died instantly with empty output.
+// zero. Removing this guard in a mutation test once left the entire suite
+// green while every bash call died instantly with empty output.
 //
 // It deliberately claims NOTHING about reaping the process group. An earlier
 // version of this test did, and was inert: it passed a caller context WITH a

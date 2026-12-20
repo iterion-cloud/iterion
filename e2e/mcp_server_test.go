@@ -111,14 +111,9 @@ func TestMCPServer_DetachedRunSurvivesServerExit(t *testing.T) {
 		t.Skip("detached runs are unix-only")
 	}
 
-	// Build the real binary, named `iterion` so the runner-binary
-	// sibling resolution finds it.
-	binPath := filepath.Join(t.TempDir(), "iterion")
-	buildCmd := exec.Command("go", "build", "-o", binPath, "./cmd/iterion")
-	buildCmd.Dir = ".."
-	if out, err := buildCmd.CombinedOutput(); err != nil {
-		t.Fatalf("build iterion: %v\n%s", err, out)
-	}
+	// Share the CGO_ENABLED=0 CLI build with the server tests. Both MCP processes
+	// and the detached runner use this binary with their own test workspace.
+	binPath := iterionBinary(t)
 
 	workDir := t.TempDir()
 	storeDir := filepath.Join(workDir, ".iterion")

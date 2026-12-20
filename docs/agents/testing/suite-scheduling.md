@@ -18,6 +18,27 @@ extending the helpers. The existing E2E pool cap still governs concurrency;
 the change removes no scenario, seed, assertion or timeout. A complete gate
 must qualify the result; a small timing probe alone does not close it.
 
+## Reusing builds and shortening waits
+
+In [#4521](https://github.com/iterion-cloud/iterion/issues/4521) the MCP and
+busy-port tests ran on the same e2e shard. Both use `iterionBinary(t)`,
+a single read-only build of the CLI with `CGO_ENABLED=0` per test process.
+Even under `go test -race` the child CLI uses that build. Keep workspaces,
+stores and subprocesses local to each test. The binary lives until
+`TestMain` cleans up the process scratch directory.
+
+Use `testing/synctest` for simulated storage delays. Create the operation
+deadlines and the probe's timers inside the same bubble. Check the
+persisted result as well as elapsed time. An absent branch can mean that
+a push failed or that the runner correctly refused a cancelled run.
+
+Real process tests still need real time. Once the only writer has died,
+check its markers immediately. Give a surviving writer its full window.
+When testing Unix process group teardown, disable the pipe drain fallback
+for that case so it cannot hide a live descendant. The default Bash
+deadline can expire on a virtual clock independently of the shorter
+end-to-end timeout used for the real command.
+
 ## A package past its `-race` budget — trim what the detector cannot read
 
 `race-shard` gives each package 2400 s under `-race` on a shared four-core
