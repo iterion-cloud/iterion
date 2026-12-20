@@ -54,6 +54,9 @@ func (c *AdminClient) CreateRepo(ctx context.Context, spec forge.RepoCreateSpec)
 	if o := strings.TrimSpace(spec.Owner); o != "" {
 		path = "/orgs/" + url.PathEscape(o) + "/repos"
 	}
+	if err := spec.Recheck(ctx); err != nil {
+		return forge.RepoSummary{}, err
+	}
 	var out createRepoResp
 	code, err := c.do(ctx, http.MethodPost, path, createRepoReq{
 		Name:        name,
@@ -94,5 +97,15 @@ func (a *AppClient) CreateRepo(ctx context.Context, spec forge.RepoCreateSpec) (
 	if err != nil {
 		return forge.RepoSummary{}, err
 	}
-	return a.tokenClient(tok).CreateRepo(ctx, spec)
+	summary, err := a.tokenClient(tok).CreateRepo(ctx, spec)
+	if err != nil {
+		// The per-call administration token has no further use: revoke it
+		// so no live admin credential outlives a cancelled creation. The
+		// primary failure is what the caller answers.
+		if rerr := RevokeInstallationToken(context.WithoutCancel(ctx), a.HTTP, a.apiBase(), tok); rerr != nil {
+			return forge.RepoSummary{}, fmt.Errorf("%w (revoking the per-call installation token: %v)", err, rerr)
+		}
+		return forge.RepoSummary{}, err
+	}
+	return summary, nil
 }

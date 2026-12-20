@@ -75,6 +75,13 @@ func TestBotCredentialFacts_EachCredentialFieldIsAFact(t *testing.T) {
 		files      map[string]string
 	}{
 		{"routing", "routing", credBundle(credBotMain, credBotManifest+"routing:\n  strict: true\n")},
+		{"enabled", "enabled", credBundle(credBotMain, credBotManifest+"enabled: false\n")},
+		{"invocations", "invocations", credBundle(credBotMain, credBotManifest+"invocations:\n  - kind: forge\n    forge:\n      event: issue_labeled\n")},
+		{"forge.events", "forge.events", credBundle(credBotMain, credBotManifest+"  events: [issue_labeled]\n")},
+		{"forge.labels", "forge.labels", credBundle(credBotMain, credBotManifest+"  events: [issue_labeled]\n  labels: [fix]\n")},
+		{"forge.webhook", "forge.webhook", credBundle(credBotMain, credBotManifest+"  webhook:\n    author_allowlist: [maintainer]\n")},
+		{"forge.push", "forge.push", credBundle(credBotMain, credBotManifest+"  token_scopes:\n    repository: write\n  push: branches\n")},
+		{"action", ".action", credBundle(credBotMain+"\ntool comment:\n  action: forgejo.issue.comment\n  connection: forge_main\n  output: out\n", credBotManifest)},
 		{"forge.secret", "forge.secret", credBundle(credBotMain, credBotManifest+"  secret: my_token\n")},
 		{"forge.token_scopes", "forge.token_scopes", credBundle(credBotMain, credBotManifest+"  token_scopes:\n    issues: write\n")},
 		{"forge.review_bots", "forge.review_bots", credBundle(credBotMain, credBotManifest+"  review_bots: [review-pr]\n")},
@@ -122,6 +129,7 @@ func TestBotCredentialFacts_EachCredentialFieldIsAFact(t *testing.T) {
 			before, after map[string]string
 		}{
 			{"a prompt's text", base, credBundle(reworded, credBotManifest)},
+			{"the explicit default", base, credBundle(credBotMain, credBotManifest+"enabled: true\n")},
 			{"the description", base, credBundle(credBotMain, credBotManifest+"description: new\n")},
 			{"a comment", credBundle(withAgentLine("  model: \"openai/gpt-5.5\"\n"), credBotManifest), credBundle(commented, credBotManifest)},
 			{"the order of declarations", credBundle(withAgentLine("  model: \"openai/gpt-5.5\"\n"), credBotManifest), credBundle(reordered, credBotManifest)},
@@ -357,7 +365,7 @@ func TestAuthoringCommit_APersonalAccessTokenChangesNoCredentialFact(t *testing.
 		}}
 		r := httptest.NewRequest(http.MethodPost, "/api/v1/assistant/authoring/commit", nil).WithContext(auth.WithIdentity(context.Background(), id))
 		w := httptest.NewRecorder()
-		_, _, _, err := f.s.commitAuthoring(r, target, previews, nil)
+		_, _, _, err := f.s.commitAuthoring(w, r, botSourceIntent{tenant: "ta", slug: "credbot", operation: "bot-source-authoring"}, target, previews, nil)
 		if err != nil {
 			f.s.authoringError(w, r, err)
 		}

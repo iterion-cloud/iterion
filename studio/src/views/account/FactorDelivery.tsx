@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useLocation, useSearch } from "wouter";
+import { currentHeldIdentity } from "@/api/signOutMachine";
 import { currentSessionGeneration } from "@/api/client";
 import type { FactorResult } from "@/api/mfa";
 import { useAuth } from "@/auth/AuthContext";
@@ -50,6 +51,7 @@ export function FactorDeliveryProvider({ children }: { children: ReactNode }) {
     // The presence of restricted, including false, means new cookies.
     // sessionDelivered advances the generation before the identity read.
     const replaced = !result.replayed && result.restricted !== undefined;
+    const previousRoot = currentHeldIdentity().lineage ?? sessionLineage;
     const reading = replaced ? completeSignIn(undefined, "delivery") : null;
     const generation = currentSessionGeneration();
     await (reading ?? reloadIdentity());
@@ -62,7 +64,7 @@ export function FactorDeliveryProvider({ children }: { children: ReactNode }) {
       setDelivery({
         owner,
         generation,
-        previousRoot: sessionLineage,
+        previousRoot,
         replaced,
         codes: result.codes,
         legacy: result.legacy,

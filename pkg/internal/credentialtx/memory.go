@@ -19,6 +19,7 @@ type staging struct {
 	owner   *Memory
 	views   map[any]any
 	publish []func()
+	file    func() error
 }
 
 var ErrNested = errors.New("credential transaction already active")
@@ -53,10 +54,29 @@ func (m *Memory) Run(ctx context.Context, fn func(context.Context) error) error 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// One atomic rename may precede the infallible in-memory publication.
+	// Once the rename succeeds there is no further cancel point.
+	if s.file != nil {
+		if err := s.file(); err != nil {
+			return err
+		}
+	}
 	for _, commit := range s.publish {
 		commit()
 	}
 	committed = reports
+	return nil
+}
+
+// StageFile reserves the sole fallible publish operation of a memory
+// transaction. write must atomically replace a single local file and leave
+// it unchanged on error. Committing two files would require a journal.
+func StageFile(ctx context.Context, write func() error) error {
+	s, _ := ctx.Value(transactionKey{}).(*staging)
+	if s == nil || s.owner == nil || s.file != nil || write == nil {
+		return errors.New("credentialtx: cannot stage file")
+	}
+	s.file = write
 	return nil
 }
 

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/bundle"
 	"github.com/iterion-cloud/iterion/pkg/credpool"
 	"github.com/iterion-cloud/iterion/pkg/forge"
@@ -167,6 +168,12 @@ func (s *Server) handleEnableForgeRepoBots(w http.ResponseWriter, r *http.Reques
 		httpError(w, http.StatusBadRequest, "%s", perr.Error())
 		return
 	}
+	req.Repo = strings.TrimSpace(req.Repo)
+	base, err := s.provisionBase(r.Context(), teamID, req.ConnectionID, req.Repo)
+	if err != nil {
+		httpError(w, http.StatusServiceUnavailable, "provisioning snapshot unavailable")
+		return
+	}
 	if routingSpoke || poolSpoke {
 		var storedRouting *llmroute.Policy
 		var storedPool *credpool.Binding
@@ -236,13 +243,17 @@ func (s *Server) handleEnableForgeRepoBots(w http.ResponseWriter, r *http.Reques
 			drawsShared = true
 		}
 	}
-	orgID, gerr := s.provisionOrgRequiringApproval(r.Context(), id, teamID, drawsShared)
+	orgID, grant, gerr := s.provisionDecision(r.Context(), id, teamID, drawsShared)
 	if gerr != nil {
 		httpError(w, http.StatusServiceUnavailable, "provision-approval gate unavailable: %v", gerr)
 		return
 	}
+	public := append([]string{req.Repo}, provisionIntent(req.Expected, req.BotIDs, req.ScheduleCrons, req.LaunchVars, req.LaunchVarsReplace, req.Overlap, req.AutoFixOnGateFailure, req.HoldLabels, req.LabelAllowlist, req.BotTriggers, routing, routingSpoke, pool, poolSpoke)...)
+	start, ok := s.prepareTeamDoor(w, r, teamID, grant, "forge-enable", conn.ID, public)
+	if !ok {
+		return
+	}
 	if orgID != "" {
-		req.Repo = strings.TrimSpace(req.Repo)
 		// This endpoint is ALSO the add-bots path for an already-connected
 		// repo (Provision merges when the integration exists). Record which
 		// case this request is — id + bot set snapshot — or the approve-time
@@ -264,11 +275,11 @@ func (s *Server) handleEnableForgeRepoBots(w http.ResponseWriter, r *http.Reques
 				return
 			}
 		}
-		s.parkProvisionRequest(w, r, id, orgID, teamID, req, integrationID, false, baseBots, baseHolds, baseAllow, routing, routingSpoke, pool, poolSpoke)
+		s.parkProvisionRequest(w, r, start, public, conn, base, id, orgID, teamID, req, integrationID, false, baseBots, baseHolds, baseAllow, routing, routingSpoke, pool, poolSpoke)
 		return
 	}
 	ctx := store.WithTenant(r.Context(), teamID)
-	res, err := s.forgeOrchestrator.Provision(ctx, forge.ProvisionRequest{
+	res, err, answered := s.applyProvision(w, r, start, public, forge.ProvisionRequest{
 		Expected:          req.Expected,
 		TenantID:          teamID,
 		ConnectionID:      req.ConnectionID,
@@ -287,7 +298,10 @@ func (s *Server) handleEnableForgeRepoBots(w http.ResponseWriter, r *http.Reques
 		Pool:              pool,
 		PoolSet:           poolSpoke,
 		ActorID:           id.UserID,
-	})
+	}, conn, base, true, drawsShared, nil)
+	if answered {
+		return
+	}
 	if err != nil {
 		s.writeForgeProvisionError(w, r, err)
 		return
@@ -380,21 +394,7 @@ func (s *Server) handleUpdateForgeRepoBots(w http.ResponseWriter, r *http.Reques
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	if req.Expected != nil && (req.Expected.IntegrationID != ri.ID || req.Expected.Version != ri.Version || req.Expected.WebhookID != ri.WebhookID) {
-		httpError(w, http.StatusConflict, "reviewed installation changed; reload and review again")
-		return
-	}
-	if req.Expected != nil {
-		if s.webhookConfigs == nil {
-			httpError(w, http.StatusServiceUnavailable, "webhook unavailable")
-			return
-		}
-		cfg, err := s.readWebhookForTenant(r.Context(), teamID, ri.WebhookID)
-		if err != nil || cfg.ID != req.Expected.WebhookID || cfg.Version != req.Expected.WebhookVersion {
-			httpError(w, http.StatusConflict, "reviewed webhook changed; reload and review again")
-			return
-		}
-	}
+	requestedBots := req.BotIDs
 	if req.BotIDs == nil {
 		// Absent means "leave the bot set alone" — a launch-vars-only patch
 		// (the gate switch) must not have to echo it. An explicit empty list
@@ -416,6 +416,7 @@ func (s *Server) handleUpdateForgeRepoBots(w http.ResponseWriter, r *http.Reques
 		httpError(w, http.StatusBadRequest, "%s", perr.Error())
 		return
 	}
+	public := provisionIntent(req.Expected, requestedBots, req.ScheduleCrons, req.LaunchVars, req.LaunchVarsReplace, req.Overlap, req.AutoFixOnGateFailure, req.HoldLabels, req.LabelAllowlist, req.BotTriggers, routing, routingSpoke, pool, poolSpoke)
 	if !s.integrationCredentialAimAdmitted(w, r, id, routingSpoke, routing, ri.Routing, poolSpoke, pool, ri.Pool) {
 		return
 	}
@@ -433,21 +434,45 @@ func (s *Server) handleUpdateForgeRepoBots(w http.ResponseWriter, r *http.Reques
 	if poolSpoke {
 		effective = pool
 	}
-	uOrgID, ugerr := s.provisionOrgRequiringApproval(r.Context(), id, teamID, effective != nil && effective.Enabled)
+	uOrgID, grant, ugerr := s.provisionDecision(r.Context(), id, teamID, effective != nil && effective.Enabled)
 	if ugerr != nil {
 		httpError(w, http.StatusServiceUnavailable, "provision-approval gate unavailable: %v", ugerr)
 		return
 	}
-	expands := false
-	if uOrgID != "" {
-		var xerr error
-		if expands, xerr = s.updateExpandsSurface(r.Context(), ri, req); xerr != nil {
-			httpError(w, http.StatusServiceUnavailable, "provision-approval gate unavailable: %v", xerr)
+	expands, xerr := s.updateExpandsSurface(r.Context(), ri, req)
+	if xerr != nil {
+		httpError(w, http.StatusServiceUnavailable, "provision-approval gate unavailable: %v", xerr)
+		return
+	}
+	if !expands {
+		grant = mfa.Manage
+	}
+	start, ok := s.prepareTeamDoor(w, r, teamID, grant, "forge-update", integrationID, public)
+	if !ok {
+		return
+	}
+	if req.Expected != nil && (req.Expected.IntegrationID != ri.ID || req.Expected.Version != ri.Version || req.Expected.WebhookID != ri.WebhookID) {
+		httpError(w, http.StatusConflict, "reviewed installation changed; reload and review again")
+		return
+	}
+	if req.Expected != nil {
+		if s.webhookConfigs == nil {
+			httpError(w, http.StatusServiceUnavailable, "webhook unavailable")
+			return
+		}
+		cfg, err := s.readWebhookForTenant(r.Context(), teamID, ri.WebhookID)
+		if err != nil || cfg.ID != req.Expected.WebhookID || cfg.Version != req.Expected.WebhookVersion {
+			httpError(w, http.StatusConflict, "reviewed webhook changed; reload and review again")
 			return
 		}
 	}
+
+	conn, ok := s.forgeConnForTenant(w, r, teamID, ri.ConnectionID)
+	if !ok {
+		return
+	}
 	if orgID := uOrgID; orgID != "" && expands {
-		s.parkProvisionRequest(w, r, id, orgID, teamID, forgeEnableReq{
+		s.parkProvisionRequest(w, r, start, public, conn, ri, id, orgID, teamID, forgeEnableReq{
 			Expected:             req.Expected,
 			ConnectionID:         ri.ConnectionID,
 			Repo:                 ri.RepoFullName,
@@ -466,7 +491,7 @@ func (s *Server) handleUpdateForgeRepoBots(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	ctx := store.WithTenant(r.Context(), teamID)
-	res, err := s.forgeOrchestrator.Provision(ctx, forge.ProvisionRequest{
+	res, err, answered := s.applyProvision(w, r, start, public, forge.ProvisionRequest{
 		Expected:          req.Expected,
 		TenantID:          teamID,
 		ConnectionID:      ri.ConnectionID,
@@ -486,7 +511,10 @@ func (s *Server) handleUpdateForgeRepoBots(w http.ResponseWriter, r *http.Reques
 		PoolSet:           poolSpoke,
 		ActorID:           id.UserID,
 		Replace:           true,
-	})
+	}, conn, ri, expands, effective != nil && effective.Enabled, nil)
+	if answered {
+		return
+	}
 	if err != nil {
 		s.writeForgeProvisionError(w, r, err)
 		return
@@ -505,8 +533,9 @@ func (s *Server) handleDisableForgeRepoBots(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	integrationID := r.PathValue("integration_id")
-	ctx := store.WithTenant(r.Context(), teamID)
-	if err := s.forgeOrchestrator.Deprovision(ctx, teamID, integrationID); err != nil {
+	if err, answered := s.retireForge(w, r, teamID, "", integrationID); answered {
+		return
+	} else if err != nil {
 		if errors.Is(err, forge.ErrIntegrationNotFound) {
 			httpError(w, http.StatusNotFound, "integration not found")
 			return

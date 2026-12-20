@@ -93,6 +93,11 @@ func TestEnforcementObserver(t *testing.T) {
 		poll(t, e, splitLedger{local: &enf}, false)
 		status(http.StatusServiceUnavailable)
 		poll(t, e, splitLedger{committed: &enf}, false)
+		// The fallback armed both arms, but a local fallback makes no pod
+		// known: the records arm still owes its own committed read.
+		assert(t, read, true, false)
+		status(http.StatusServiceUnavailable)
+		poll(t, r, splitLedger{committed: &rec}, false)
 		assert(t, read, true, true)
 		status(http.StatusOK)
 	})
@@ -138,10 +143,13 @@ func TestEnforcementObserver(t *testing.T) {
 					poll(t, e, splitLedger{local: &enf}, false)
 					assert(t, read, true, i < 3)
 				}
+				// Each arm owes its own committed read to recover.
+				poll(t, r, dormant, false)
 				poll(t, e, dormant, false)
 				assert(t, read, true, true)
 				clock = clock.Add(3*period + time.Nanosecond)
 				assert(t, read, true, false)
+				poll(t, r, dormant, false)
 				poll(t, e, splitLedger{committed: &enf}, false)
 				assert(t, read, true, true)
 			})

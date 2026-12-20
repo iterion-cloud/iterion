@@ -7,7 +7,7 @@ import { memoryLocation } from "wouter/memory-location";
 
 import { expectNoViolationsStrict, setupMatchMedia } from "@/__tests__/a11y/axeHelpers";
 import { ApiError as AuthError, listProviders, revokeAllMySessions } from "@/api/auth";
-import { ApiError, currentSessionGeneration } from "@/api/client";
+import { ApiError, currentFormGeneration, currentSessionGeneration } from "@/api/client";
 import { listMyTokens, purgeMyToken } from "@/api/pats";
 import {
   beginTOTP, finishTOTP, listFactors, regenerateRecovery, removeFactor,
@@ -23,6 +23,7 @@ const auth = {
   mfaRecordsArmed: true as boolean | undefined,
   mfaRestricted: false,
   sessionLineage: "before",
+  formLineage: undefined as string | undefined,
   treeStale: false,
   completeSignIn: vi.fn(),
   reloadIdentity: vi.fn(),
@@ -35,7 +36,7 @@ vi.mock("@/api/mfa", () => ({
   beginTOTP: vi.fn(), listFactors: vi.fn(), finishTOTP: vi.fn(), regenerateRecovery: vi.fn(), removeFactor: vi.fn(),
 }));
 vi.mock("@/api/client", async original => ({
-  ...await original<typeof import("@/api/client")>(), currentSessionGeneration: vi.fn(),
+  ...await original<typeof import("@/api/client")>(), currentSessionGeneration: vi.fn(), currentFormGeneration: vi.fn(),
 }));
 vi.mock("@/api/auth", async original => ({
   ...await original<typeof import("@/api/auth")>(), listProviders: vi.fn(), revokeAllMySessions: vi.fn(),
@@ -57,9 +58,11 @@ const pending = (): Enrollment => ({
 
 beforeEach(() => {
   vi.resetAllMocks();
+  auth.formLineage = undefined;
   Object.assign(auth, { mfaRestricted: false, mfaRecordsArmed: true, sessionLineage: "before", treeStale: false });
   Object.assign(auth.user, { id: "owner", recovery_pending: false });
   vi.mocked(currentSessionGeneration).mockReturnValue(10);
+  vi.mocked(currentFormGeneration).mockImplementation(() => currentSessionGeneration());
   vi.mocked(listFactors).mockResolvedValue([]);
   vi.mocked(beginTOTP).mockResolvedValue(pending());
   auth.completeSignIn.mockImplementation(async () => {
@@ -217,6 +220,18 @@ describe("account security", () => {
     if (reason === "generation") vi.mocked(currentSessionGeneration).mockReturnValue(11);
     await act(async () => finish(pending()));
     expect(!!screen.queryByLabelText("Authenticator code")).toBe(false);
+  });
+
+  it("retires a setup key when an in-place proof replaces its lineage", async () => {
+    auth.mfaRestricted = true;
+    auth.formLineage = "before";
+    const { refresh } = mount();
+    await press("Add authenticator");
+    expect(await screen.findByLabelText("Authenticator code")).toBeTruthy();
+    auth.sessionLineage = "successor";
+    refresh();
+    expect(screen.queryByLabelText("Authenticator code")).toBeNull();
+    expect(finishTOTP).not.toHaveBeenCalled();
   });
 
   it.each(["expired", "invalid"])("rejects an %s setup response before rendering", async reason => {

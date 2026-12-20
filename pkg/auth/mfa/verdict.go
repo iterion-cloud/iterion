@@ -22,12 +22,22 @@ type Verdict struct {
 	scope         Scope
 	category      Category
 	restricted    bool
+	only          Operation
 	assurance     Assurance
 	authority     Authority
+	action        Action
 }
 
 func (v Verdict) ValidFor(accountID, root string, use Use, scope Scope) bool {
 	return v.account != "" && v.account == accountID && v.root == root && v.use == use && v.scope == scope
+}
+
+// ValidAction additionally binds the exact operation and destination.
+// Consumers also check the presenting account, root and generation.
+func (v Verdict) ValidAction(a Action) bool {
+	return v.account != "" && a.Operation != "" && a.Target != "" &&
+		v.scope == a.Scope && v.category == a.Category && v.act == a.Act &&
+		v.use == a.Use && v.action.Equal(a)
 }
 
 func (v Verdict) Restricted() bool     { return v.account == "" || v.restricted }
@@ -57,7 +67,7 @@ const (
 // Allows applies the restricted allow-list after binding validation. A
 // general sign-out that also unlinks a provider is not RevokeAccess.
 func (v Verdict) Allows(op Operation) bool {
-	if v.account == "" || op == RelinkIdentity && v.restricted {
+	if v.account == "" || v.only != "" && v.only != op || op == RelinkIdentity && v.restricted {
 		return false
 	}
 	if !v.restricted {

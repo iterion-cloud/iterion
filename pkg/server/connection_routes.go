@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/connection"
 	"github.com/iterion-cloud/iterion/pkg/connector/spec"
 	"github.com/iterion-cloud/iterion/pkg/secrets"
@@ -326,7 +328,13 @@ func (s *Server) handleCreateConnection(w http.ResponseWriter, r *http.Request) 
 		// same third state).
 		ScopesKnown: false,
 	}
-	if err := s.connectionStore.Create(r.Context(), conn); err != nil {
+	// The receipt names the request as sent, its credential values aside:
+	// a retry that changed any other input is another intent.
+	intent := req
+	intent.Token, intent.Password = "", ""
+	if err, answered := s.teamDoor(w, r, teamID, "create-connection", conn.Connector, []string{conn.Connector, conn.Alias, conn.DisplayName, conn.BaseURL, conn.SchemeID, rosterInput(conn.Capabilities), string(conn.Status), rosterInput(intent)}, func(tx context.Context) error { return s.connectionStore.Create(tx, conn) }); answered {
+		return
+	} else if err != nil {
 		if errors.Is(err, connection.ErrExists) {
 			httpError(w, http.StatusConflict, "a %q connection named %q already exists — revoke or rename it first", connectorID, alias)
 			return
@@ -347,12 +355,24 @@ func (s *Server) handlePatchConnection(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "admin or owner required")
 		return
 	}
-	conn, ok := s.connectionForTenant(w, r, teamID, r.PathValue("conn_id"))
-	if !ok {
-		return
-	}
 	var req connectionPatchReq
 	if !decodeJSON(w, r, &req) {
+		return
+	}
+	// The receipt names the patch as sent, its credential aside, never the
+	// row it was merged into. It is asked before the row is read, so the
+	// retry of a committed edit is answered even when the row has since
+	// gone.
+	intent := req
+	intent.Token, intent.Username, intent.Password = nil, nil, nil
+	connID := r.PathValue("conn_id")
+	receipt := []string{rosterInput(intent)}
+	starter, prepared := s.prepareTeamDoor(w, r, teamID, mfa.Manage, "update-connection", connID, receipt)
+	if !prepared {
+		return
+	}
+	conn, ok := s.connectionForTenant(w, r, teamID, connID)
+	if !ok {
 		return
 	}
 	if req.DisplayName != nil {
@@ -418,7 +438,9 @@ func (s *Server) handlePatchConnection(w http.ResponseWriter, r *http.Request) {
 		}
 		conn.SealedPayload = sealed
 	}
-	if err := s.connectionStore.Update(r.Context(), conn); err != nil {
+	if err, answered := s.commitDoor(w, r, starter, receipt, func(tx context.Context) error { return s.connectionStore.Update(tx, conn) }); answered {
+		return
+	} else if err != nil {
 		if errors.Is(err, connection.ErrExists) {
 			httpError(w, http.StatusConflict, "%s", err.Error())
 			return
@@ -462,7 +484,9 @@ func (s *Server) handleDeleteConnection(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	connID := r.PathValue("conn_id")
-	if err := s.connectionStore.Delete(r.Context(), teamID, connID); err != nil {
+	if err, answered := s.teamDoor(w, r, teamID, "delete-connection", connID, nil, func(tx context.Context) error { return s.connectionStore.Delete(tx, teamID, connID) }); answered {
+		return
+	} else if err != nil {
 		if errors.Is(err, connection.ErrNotFound) {
 			httpError(w, http.StatusNotFound, "connection not found")
 			return

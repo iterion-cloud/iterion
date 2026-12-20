@@ -10,7 +10,7 @@ import {
 } from "@/lib/lostRuns";
 import { ACT_HEADER, inspectSessionResult, newActID } from "./actID";
 import { leaveActContext, reconcileSession } from "./actNotices";
-import { adoptTeam, changingRoot, prepareRequest, requestTeam, type PreparedRequest } from "./credentialAct";
+import { adoptTeam, changingRoot, invalidatePreviousProof, prepareRequest, requestTeam, type PreparedRequest } from "./credentialAct";
 import { apiBase, isScopedPane } from "@/lib/scope";
 import { isWorkflowFile } from "@/lib/workflowFile";
 import {
@@ -152,6 +152,12 @@ export function publishExplicitTeam(teamID: string | null): void {
 }
 
 let sessionGeneration = 0;
+// Only an authenticated in-place proof can preserve the originating form.
+// All other deliveries and sign-outs invalidate its completion callbacks.
+let formGeneration = 0;
+export function currentFormGeneration() {
+  return formGeneration;
+}
 
 export function currentSessionGeneration(): number {
   return sessionGeneration;
@@ -181,6 +187,7 @@ export function signOutOfServer(source: "click" | "storage" = "click"): Promise<
   if (signOutRun) return signOutRun;
   leaveActContext();
   sessionGeneration++;
+  formGeneration++;
   // An inherited request already has a scope and a reference. A second
   // ID would make the first tab's confirmation obsolete.
   if (source === "click") signOutRequested();
@@ -247,15 +254,17 @@ export async function beforeSignIn(): Promise<SignOutResult | "none"> {
 // the delivery (a sign-in the user chose, or a credential change) BEFORE the
 // new identity is read, so the read is not blocked by a record whose session
 // is already gone from the jar.
-export function sessionDelivered(): void {
-  sessionReplaced();
+export function sessionDelivered(verifiedStep = false): void {
+  sessionReplaced(verifiedStep);
   recordRenewal();
 }
 
 // An identity read can discover cookies another tab replaced. Discard
 // the previous session's attempts, including retries, without publishing
 // a local renewal stamp. Navigating inside the same session does neither.
-export function sessionReplaced(): void {
+export function sessionReplaced(verifiedStep = false): void {
+  if (verifiedStep) invalidatePreviousProof();
+  else formGeneration++;
   leaveActContext();
   sessionGeneration++;
   cancelScheduledRefresh();

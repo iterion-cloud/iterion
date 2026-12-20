@@ -42,16 +42,17 @@ type Requirement struct {
 // value is optional with a challenge on every login. No age override can
 // weaken the defaults for an always-required step-up.
 type Policy struct {
-	local      map[Scope]PolicySpec
-	asOf       time.Time
-	awards     []Award
-	broken     []Class
-	enrolment  []Acceptance
-	Platform   Acceptance
-	Levels     map[Scope]Acceptance
-	Binding    []Requirement
-	Minimum    Level
-	MaximumAge time.Duration
+	local       map[Scope]PolicySpec
+	asOf        time.Time
+	awards      []Award
+	broken      []Class
+	enrolment   []Acceptance
+	Platform    Acceptance
+	Levels      map[Scope]Acceptance
+	Binding     []Requirement
+	Minimum     Level
+	MaximumAge  time.Duration
+	ageCategory Category // Only a resolved category may lift a compiled age.
 }
 
 func (e evaluation) accepted(p Proof, level Scope) bool {

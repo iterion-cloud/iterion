@@ -24,6 +24,7 @@ type actRecord struct {
 	Kind      string          `bson:"kind"`
 	KeyID     string          `bson:"kid"`
 	Binding   []byte          `bson:"binding"`
+	Removal   *RemovalScope   `bson:"removal,omitempty"`
 	Dispatch  *dispatchRecord `bson:"dispatch,omitempty"`
 	ExpiresAt time.Time       `bson:"expires_at,omitempty"`
 }

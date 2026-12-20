@@ -23,10 +23,14 @@ func meLanding(method, path string) string {
 			return "owner-or-retry-team"
 		}
 		return "owner-team"
+	case "/api/me/mfa/step-up/verify":
+		return "starter"
+	case "/api/me/pool/entries/{pledge}":
+		return "pledge-org"
 	case "/api/me/pool":
 		return "pledge-org"
 	case "/api/me/pool/{source}/{ref}":
-		if method == "PUT" {
+		if method == "PUT" || method == "DELETE" {
 			return "pledge-org"
 		}
 	case "/api/me/tokens":

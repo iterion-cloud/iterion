@@ -10,9 +10,9 @@ import { runPluginLifecycle } from "../plugins";
 import { disableMyToken } from "../pats";
 import { present, readRecord, SIGN_OUT_PENDING_KEY, signOutRequested, stopLoop } from "../signOutMachine";
 import { ACT_HEADER } from "../actID";
-import { announceActLifetime, changingRoot } from "../credentialAct";
+import { announceActLifetime, changingRoot, prepareRequest } from "../credentialAct";
 import {
-  currentActNotice, dismissNotice, leaveActContext, subscribeActNotices, subscribeRestriction,
+  answerProof, currentActNotice, dismissNotice, leaveActContext, subscribeActNotices, subscribeRestriction,
 } from "../actNotices";
 
 const actor = "X-Iterion-Expected-Actor";
@@ -788,5 +788,209 @@ describe("MFA policy receipts", () => {
     await answerRetry();
     await result;
     expect(calls.filter(({ id }) => !!id)).toHaveLength(1);
+  });
+});
+
+describe("step-up on an authenticated action", () => {
+  const target = "/api/me/tokens";
+  const verify = "/api/me/mfa/step-up/verify";
+  const successor = { ...me, session_lineage: "successor" };
+  function refusal(id: string, method = "password", lifetime = 60_000) {
+    return {
+      act_id: id, error_code: "step_up_required", category: "credentials", minimum: "aal2",
+      scope: { kind: "team", team_id: "one" }, proof_kind: "held", maximum_age_seconds: 900,
+      challenge: {
+        ticket: "private proof", methods: [method], factors: [{ kind: method, id: method }],
+        expires_at: new Date(Date.now() + lifetime).toISOString(),
+      },
+    };
+  }
+  async function prompt() {
+    await vi.waitFor(() => expect(currentActNotice()?.kind).toBe("proof"));
+    const notice = currentActNotice();
+    if (notice?.kind !== "proof") throw new Error();
+    expect(notice.detail).toContain("team one");
+    expect(notice.detail).toContain("AAL2");
+    expect(JSON.stringify(notice)).not.toContain("private");
+    return notice;
+  }
+  const adopt = async () => {
+    sessionDelivered(true);
+    recordSessionIdentity({ account: me.user.id, lineage: successor.session_lineage });
+    return true;
+  };
+
+  it.each(["submit", "decline", "navigation", "wrong profile", "different lineage", "caller cancelled"])(
+    "asks again only after proof and binds an exact replay for %s", async outcome => {
+      const controller = new AbortController();
+      let act = "";
+      let proofs = 0;
+      const calls = server(({ id, path }) => {
+        if (path === verify) return ++proofs === 1
+          ? json(refusal(act, "totp"), 403, { [ACT_HEADER]: id }) : json({ ...successor, act_id: id });
+        if (path.endsWith("/auth/me")) return json(outcome === "wrong profile" ? { ...successor, user: { id: "other" } } :
+          outcome === "different lineage" ? me : successor);
+        if (!act) {
+          act = id;
+          return json(refusal(id), 403);
+        }
+        return json({ act_id: id });
+      });
+      const result = request("/me/tokens", { method: "POST", signal: controller.signal, body: "private body" })
+        .then(() => true, () => false);
+      const first = await prompt();
+      await answerProof(first, 0, "private password", adopt);
+      const second = await prompt();
+      expect(second.factors[0]?.kind).toBe("totp");
+      await answerProof(second, 0, "private code", adopt);
+      await vi.waitFor(() => expect(currentActNotice()?.kind).toBe("resume"));
+      const notice = currentActNotice();
+      if (notice?.kind !== "resume") throw new Error("Missing confirmation");
+      expect(calls.filter(s => s.path === target)).toHaveLength(1);
+      expect(JSON.stringify([notice, history.state, localStorage, sessionStorage])).not.toContain("private");
+      if (outcome === "navigation") leaveActContext();
+      if (outcome === "caller cancelled") controller.abort();
+      dismissNotice(notice, outcome !== "decline");
+      expect(await result).toBe(outcome === "submit");
+      const writes = calls.filter(s => s.path === target);
+      expect(writes.length).toBe(outcome === "submit" ? 2 : 1);
+      if (outcome === "submit") {
+        expect(writes[1]?.headers.get(root)).toBe("successor");
+        expect(writes[1]?.headers.get(actor)).toBe("alice");
+        expect(writes[1]?.id === writes[0]?.id && writes[1]?.body === writes[0]?.body).toBe(true);
+      }
+      expect(calls.filter(s => s.path === verify).every(s => s.headers.get(root) === "first" && s.id !== act)).toBe(true);
+    });
+
+  it.each(["cancel", "different actor", "logout", "stale session", "lost reply", "unmatched act", "receipt", "replayed",
+    "wrong continuation", "wrong header", "truncated", "durability unknown", "late"])(
+    "cannot accept %s, duplicate a proof or expose a ticket", async outcome => {
+      let release!: () => void;
+      const paused = new Promise<void>(resolve => { release = resolve; });
+      const calls = server(async ({ id, path }) => {
+        if (path !== verify) return json(refusal(id), 403);
+        await paused;
+        if (outcome === "lost reply") throw new TypeError();
+        if (outcome === "late") vi.spyOn(Date, "now").mockReturnValue(Date.now() + 120_000);
+        if (outcome === "wrong header") return json({ ...successor, act_id: id }, 200, { [ACT_HEADER]: "other" });
+        if (outcome === "truncated") return new Response("{", { status: 200 });
+        if (outcome === "durability unknown") return json({ error_code: "credential_not_durable" }, 503);
+        if (outcome === "receipt") return json({ ...successor, done: true, act_id: id });
+        if (outcome === "replayed") return json({ ...successor, replayed: true, act_id: id });
+        if (outcome === "wrong continuation") return json(refusal("other"), 403, { [ACT_HEADER]: id });
+        return json({
+          ...successor, act_id: outcome === "unmatched act" ? "other" : id,
+          user: outcome === "different actor" ? { id: "other" } : me.user,
+          session_lineage: outcome === "stale session" ? me.session_lineage : successor.session_lineage,
+        });
+      });
+      const delivered = vi.fn(adopt);
+      const result = sendAuth("/me/tokens", { method: "POST", body: "{}" }).catch(err => err);
+      const notice = await prompt();
+      const pending = answerProof(notice, 0, "private code", delivered);
+      const duplicate = answerProof(notice, 0, "private code", delivered);
+      if (outcome === "cancel") dismissNotice(notice);
+      if (outcome === "logout") leaveActContext();
+      release();
+      await Promise.all([pending, duplicate]);
+      await vi.waitFor(() => expect(changingRoot() && !currentActNotice()).toBe(false));
+      expect(currentActNotice()?.kind).not.toBe("resume");
+      if (["lost reply", "truncated", "durability unknown"].includes(outcome)) {
+        expect(currentActNotice()).toMatchObject({ kind: "warning", actID: calls[1]?.id });
+      }
+      const error = await result;
+      expect(error).toMatchObject({ status: 403 });
+      expect(error).not.toHaveProperty("body.challenge");
+      expect(delivered).not.toHaveBeenCalled();
+      expect(calls.map(s => s.path)).toEqual([target, verify]);
+      expect(changingRoot()).toBe(false);
+    });
+
+  it.each(["expired", "invalid age", "unsupported", "missing scope"])("does not offer an %s challenge", async variant => {
+    const calls = server(({ id }) => {
+      const body = refusal(id, variant === "unsupported" ? "unknown" : "totp", variant === "expired" ? -100 : 60_000);
+      if (variant === "invalid age") body.maximum_age_seconds = -1;
+      if (variant === "missing scope") body.scope.team_id = "";
+      return json(body, 403);
+    });
+    const sending = request("/me/tokens", { method: "POST" }).catch(e => e);
+    await vi.waitFor(() => expect(currentActNotice()?.kind).toBe("step-up"));
+    expect(await sending).toMatchObject({ status: 403 });
+    expect(calls).toHaveLength(1);
+  });
+
+  it.each(["/me/mfa/totp/finish", "/admin/llm/oauth/example/authorize/complete"])(
+    "starts over on a root-bound handoff for %s", async path => {
+      const calls = server(({ id, path }) => path === verify ? json({ ...successor, act_id: id }) : json(refusal(id), 403));
+      const sending = request(path, { method: "POST", body: "{}" }).catch(e => e);
+      await answerProof(await prompt(), 0, "private code", adopt);
+      await vi.waitFor(() => expect(currentActNotice()?.kind).toBe("warning"));
+      expect(await sending).toMatchObject({ message: expect.stringContaining("Start this operation again") });
+      expect(calls.map(s => s.path)).toEqual(["/api" + path, verify]);
+    });
+
+  it("retires prepared requests and late responses when a new proof arrives", async () => {
+    let release!: () => void;
+    const paused = new Promise<void>(resolve => { release = resolve; });
+    const calls = server(async () => { await paused; return json(me); });
+    const old = prepareRequest(target, { method: "POST" });
+    const pending = prepareRequest(target, {})();
+    await adopt();
+    release();
+    await expect(pending).rejects.toThrow("session was replaced");
+    await expect(old()).rejects.toThrow("session was replaced");
+    expect(calls).toHaveLength(1);
+  });
+
+  it("does not resume a request after the act lifetime expires", async () => {
+    const calls = server(({ path, id }) => path === verify ? json({ ...successor, act_id: id }) : json(refusal(id), 403));
+    const sending = request("/me/tokens", { method: "POST" }).catch(e => e);
+    const notice = await prompt();
+    announceActLifetime(0, true);
+    await answerProof(notice, 0, "private code", adopt);
+    await vi.waitFor(() => expect(currentActNotice()?.kind).toBe("warning"));
+    expect(await sending).toMatchObject({ message: expect.stringContaining("Start this operation again") });
+    expect(calls.map(s => s.path)).toEqual([target, verify]);
+  });
+
+  it("does not turn a receipt check into a new authorized write", async () => {
+    let count = 0;
+    const calls = server(({ path, id }) => {
+      if (path.endsWith("/auth/me")) return json(me);
+      if (path.endsWith("/server/info")) return json(info);
+      if (++count === 1) throw new TypeError();
+      return json(refusal(id), 403);
+    });
+    const sending = request("/me/tokens", { method: "POST" }).catch(e => e);
+    await answerRetry();
+    await vi.waitFor(() => expect(currentActNotice()?.kind).toBe("warning"));
+    expect(await sending).toMatchObject({ message: expect.stringContaining("Result unknown") });
+    expect(currentActNotice()?.kind).toBe("warning");
+    expect(calls.filter(s => s.path === verify)).toHaveLength(0);
+  });
+});
+
+describe("human dispatch receipts", () => {
+  it.each([
+    "/runs", "/runs/run/resume", "/v1/triggers/emit", "/v1/pipeline-board/tasks/task/launch",
+    "/teams/one/config-editor/shares/share/editorial", "/teams/one/forge/repos", "/teams/one/forge/connections/forge/avatar",
+  ])("rejects a receipt as the original result, never repeats a lost reply on %s", async path => {
+    const calls = server(({ id }) => {
+      if (calls.length === 1) return json({ act_id: id, dispatch: "complete" });
+      throw new TypeError("disconnected");
+    });
+    await expect(request(path, { method: "POST" })).rejects.toThrow("original result is unavailable");
+    await expect(request(path, { method: "POST" })).rejects.toThrow("Do not repeat");
+    expect(calls).toHaveLength(2);
+  });
+});
+
+describe("manual renewal across credential owners", () => {
+  it.each(["me", "teams/one", "orgs/org", "admin/llm"])("does not repeat an ambiguous exchange for %s", async owner => {
+    const calls = server(({ id }) => json({ request_accepted: true, replayed: true, act_id: id }, 202));
+    await expect(request("/" + owner + "/oauth/provider/refresh?rank=1", { method: "POST" }))
+      .rejects.toThrow("Rotation is unconfirmed");
+    expect(currentActNotice()?.title).toBe("Request accepted");
+    expect(calls).toHaveLength(1);
   });
 });

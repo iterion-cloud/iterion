@@ -1,3 +1,5 @@
+import { newActID } from "@/api/actID";
+import { useSocketSession } from "@/api/socketSession";
 // Run WebSocket client — the composition shell. The separable concerns
 // live under ./runWs/ (url derivation, connection policy, wire
 // protocol builders, microtask event coalescing, inbound message
@@ -102,7 +104,9 @@ export function useRunWebSocket(runId: string | null): RunWsHandle {
   // navigates away and back.
   const prevRunIdRef = useRef<string | null>(null);
 
+  const session = useSocketSession();
   useEffect(() => {
+    if (session === null) return;
     if (!runId) return;
     aliveRef.current = true;
     let retired = false;
@@ -437,7 +441,7 @@ export function useRunWebSocket(runId: string | null): RunWsHandle {
       // "closed" and hydrate whatever run holds the ID now.
       runStoreRef.current.getState().setWsState(lost() ? "lost" : "closed");
     };
-  }, [runId, reconnectToken]);
+  }, [session, runId, reconnectToken]);
 
   // Stable handle: every callback closes over refs only (no props/state), so
   // useCallback([]) keeps their identity constant across renders, and useMemo
@@ -448,6 +452,9 @@ export function useRunWebSocket(runId: string | null): RunWsHandle {
   const send = useCallback((env: WsEnvelope) => {
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
+      if (env.type === "answer" && env.payload && typeof env.payload === "object" && !("act_id" in env.payload)) {
+        env = { ...env, payload: { ...env.payload, act_id: newActID() } };
+      }
       ws.send(JSON.stringify(env));
     }
   }, []);

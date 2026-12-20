@@ -15,6 +15,8 @@ import (
 type GrantChange struct {
 	OrgID, TeamID, MemberID, InvitationID, Role   string
 	Kind                                          string
+	Provider                                      string
+	InvitationOrgRole                             identity.OrgRole
 	BindingFields                                 []string
 	OrgOnly, PlatformOnly, Accept, Remove, Demote bool
 }
@@ -34,6 +36,112 @@ func (a admission) grantsFor(org, team string) identity.GrantVersions {
 	return (identity.User{GrantVersions: a.grants}).Grants(org, team)
 }
 
+// The HTTP rank checks can rely on a platform override even when a
+// local manager could perform a smaller edit. Resolve both ranks on the
+// transaction snapshot so the proof check uses the authority that covers
+// this edit, including the target's current rank on removal or demotion.
+func (s *Service) rosterAuthority(ctx context.Context, actor, org string, c GrantChange, grant string) (string, mfa.Anchors, error) {
+	if grant == mfa.RequirePlatform {
+		return grant, nil, nil
+	}
+	var teamRole identity.Role
+	var orgRole identity.OrgRole
+	switch c.Kind {
+	case "delete_team":
+		// Compare every membership against the actor's current parent
+		// role below, including on the transaction's fresh snapshot.
+	case "mint_invitation":
+		teamRole = identity.Role(c.Role)
+		orgRole = identity.InvitationOrgRole(teamRole, c.InvitationOrgRole)
+		if orgRole == "" {
+			return grant, nil, nil
+		}
+	case "write_team_member", "remove_team_member", "write_org_member", "remove_org_member":
+		if c.TeamID != "" {
+			teamRole = identity.Role(c.Role)
+			current, err := s.store.GetMembership(ctx, c.MemberID, c.TeamID)
+			if err != nil && !errors.Is(err, identity.ErrNotFound) {
+				return "", nil, err
+			}
+			if errors.Is(err, identity.ErrNotFound) && c.Remove {
+				return grant, nil, nil
+			}
+			if current.Role.AtLeast(identity.RoleViewer) && !teamRole.AtLeast(current.Role) {
+				teamRole = current.Role
+			}
+		} else {
+			orgRole = identity.OrgRole(c.Role)
+		}
+		if org != "" {
+			current, err := s.store.GetOrgMembership(ctx, c.MemberID, org)
+			if err != nil && !errors.Is(err, identity.ErrNotFound) {
+				return "", nil, err
+			}
+			if current.Role.Valid() && !orgRole.AtLeast(current.Role) {
+				orgRole = current.Role
+			}
+		}
+	default:
+		return grant, nil, nil
+	}
+	var parent identity.OrgMembership
+	if org != "" {
+		row, err := s.store.GetOrgMembership(ctx, actor, org)
+		if err != nil && !errors.Is(err, identity.ErrNotFound) {
+			return "", nil, err
+		}
+		parent = row
+		if orgRole.Valid() && !parent.Role.AtLeast(orgRole) {
+			return mfa.RequirePlatform, nil, nil
+		}
+	}
+	if c.Kind == "delete_team" && org != "" {
+		members, err := s.store.ListMembershipsByTeam(ctx, c.TeamID)
+		if err != nil {
+			return "", nil, err
+		}
+		for _, member := range members {
+			row, err := s.store.GetOrgMembership(ctx, member.UserID, org)
+			if errors.Is(err, identity.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return "", nil, err
+			}
+			if !parent.Role.AtLeast(row.Role) {
+				return mfa.RequirePlatform, nil, nil
+			}
+		}
+	}
+	if grant == mfa.ManageOrg || c.TeamID == "" {
+		return grant, nil, nil
+	}
+	// Manage already requires at least admin, so only a rank above it
+	// can require a different team authority.
+	if teamRole.AtLeast(identity.RoleViewer) && !identity.RoleAdmin.AtLeast(teamRole) {
+		team, err := s.store.GetMembership(ctx, actor, c.TeamID)
+		if err != nil && !errors.Is(err, identity.ErrNotFound) {
+			return "", nil, err
+		}
+		if !team.Role.AtLeast(teamRole) {
+			if parent.Role.AtLeast(identity.OrgRoleAdmin) {
+				return mfa.ManageOrg, nil, nil
+			}
+			return mfa.RequirePlatform, nil, nil
+		}
+	}
+	// The team's own grant covers local management. It does not by itself
+	// authorize the parent role awarded or the org rank being edited.
+	if orgRole.Valid() && parent.Role.Valid() {
+		writers, err := s.writerEpoch()
+		if err != nil {
+			return "", nil, err
+		}
+		return grant, writers.grant(parent.Provenance).Resolve(string(parent.Role), nil), nil
+	}
+	return grant, nil, nil
+}
+
 func (s *Service) grantAuthority(ctx context.Context, actor Identity, change GrantChange) (context.Context, error) {
 	org, team := change.OrgID, change.TeamID
 	if team != "" {
@@ -46,82 +154,75 @@ func (s *Service) grantAuthority(ctx context.Context, actor Identity, change Gra
 		}
 		org = row.OrgID
 	}
-	if team != "" && actor.PinRefusesTeam(team) || org != "" && actor.PinRefusesOrg(org) {
-		return nil, ErrNotDerivable
+	target := change.MemberID
+	if target == "" {
+		target = change.InvitationID
 	}
-	scope := landing(org, team)
-	if !change.Accept && actor.IsSuperAdmin {
-		granted := false
-		if !change.PlatformOnly && org != "" {
-			g, err := s.store.GetOrgMembership(ctx, actor.UserID, org)
-			if err != nil && !errors.Is(err, identity.ErrNotFound) {
-				return nil, err
-			}
-			granted = err == nil && g.Role.AtLeast(identity.OrgRoleAdmin)
+	if target == "" {
+		target = team
+	}
+	if target == "" {
+		target = org
+	}
+	if target == "" {
+		target = actor.UserID
+	}
+	a := mfa.Action{Operation: change.Kind, Target: target, Scope: landing(org, team), Category: mfa.Members, Grant: mfa.Manage}
+	if change.OrgOnly {
+		a.Grant = mfa.ManageOrg
+	}
+	switch change.Kind {
+	case "create_provider", "update_provider", "delete_provider", "create_domain", "update_domain", "delete_domain":
+		a.Category = mfa.SignInConfig
+		a.Scope = mfa.ScopeForOrg(org)
+		if change.Provider != "" {
+			a.Target = change.Provider
+			a.ExcludeProviders = []string{change.Provider}
+			a.ExcludeAnchors = mfa.Anchors{mfa.ProviderAnchor(org, change.Provider)}
 		}
-		if !change.PlatformOnly && !change.OrgOnly && team != "" && !granted {
-			g, err := s.store.GetMembership(ctx, actor.UserID, team)
-			if err != nil && !errors.Is(err, identity.ErrNotFound) {
-				return nil, err
-			}
-			granted = err == nil && g.Role.AtLeast(identity.RoleAdmin)
-		}
-		if !granted {
-			scope = mfa.PlatformScope()
+	case "patch_org":
+		a.Category = mfa.OrgSettings
+	}
+	if change.PlatformOnly {
+		a.Grant = mfa.RequirePlatform
+		if org == "" && team == "" {
+			a.Scope = mfa.PlatformScope()
+			a.Category = mfa.Platform
 		}
 	}
-	u, v, err := s.presentation(ctx, actor, scope, mfa.Check)
+	if change.Accept {
+		if actor.Credential != CredentialAccessToken || actor.UserID != change.MemberID {
+			return nil, ErrNotDerivable
+		}
+		a.Grant = mfa.AcceptInvitation
+	}
+	var proofs mfa.Anchors
+	err := s.policyRead(ctx, func(tx context.Context) error {
+		selected, parent, err := s.rosterAuthority(tx, actor.UserID, org, change, a.Grant)
+		if err != nil {
+			return err
+		}
+		resolved := a
+		resolved.Grant = selected
+		u, r, _, anchors, err := s.actionRequest(tx, actor, resolved)
+		if err != nil {
+			return err
+		}
+		if before, ok := ctx.Value(admissionKey{}).(admission); !change.Accept && r.Scope != mfa.PlatformScope() &&
+			(!ok || before.id != u.ID || before.grantsFor(org, team) != u.Grants(org, team)) {
+			return ErrNotDerivable
+		}
+		v, err := evaluateAction(r)
+		if err != nil {
+			return err
+		}
+		proofs = mfa.Union(parent, anchors, mfa.ProofAnchors(v.Authority().Proofs))
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	if v.Restricted() {
-		return nil, ErrRestricted
-	}
-	ctx = withGrantProofs(ctx, mfa.ProofAnchors(v.Assurance().Proofs))
-	if change.Accept {
-		if actor.Credential != CredentialAccessToken || u.ID != change.MemberID {
-			return nil, ErrNotDerivable
-		}
-		return ctx, nil
-	}
-	if scope == mfa.PlatformScope() {
-		if !actor.IsSuperAdmin || !u.IsSuperAdmin {
-			return nil, ErrNotDerivable
-		}
-		return ctx, nil
-	}
-	if change.PlatformOnly {
-		return nil, ErrNotDerivable
-	}
-	a, ok := ctx.Value(admissionKey{}).(admission)
-	if !ok || a.id != u.ID || a.grantsFor(org, team) != u.Grants(org, team) {
-		return nil, ErrNotDerivable
-	}
-	allowed := false
-	if org != "" {
-		grant, err := s.store.GetOrgMembership(ctx, u.ID, org)
-		if err != nil && !errors.Is(err, identity.ErrNotFound) {
-			return nil, err
-		}
-		if err == nil {
-			allowed = grant.Role.AtLeast(identity.OrgRoleAdmin)
-			ctx = withGrantProofs(ctx, grant.Provenance.Resolve(string(grant.Role), nil))
-		}
-	}
-	if !change.OrgOnly && team != "" {
-		grant, err := s.store.GetMembership(ctx, u.ID, team)
-		if err != nil && !errors.Is(err, identity.ErrNotFound) {
-			return nil, err
-		}
-		if err == nil {
-			allowed = allowed || grant.Role.AtLeast(identity.RoleAdmin)
-			ctx = withGrantProofs(ctx, grant.Provenance.Resolve(string(grant.Role), nil))
-		}
-	}
-	if !allowed {
-		return nil, ErrNotDerivable
-	}
-	return ctx, nil
+	return withGrantProofs(ctx, proofs), nil
 }
 
 // A changed target admission is permanent for this request. Reserve
@@ -181,6 +282,13 @@ func (s *Service) GrantMutation(ctx context.Context, actor Identity, change Gran
 				// admission. Never write on this target again.
 				targetChanged = true
 				return ErrCredentialConflict
+			}
+			// A promotion can be the first access to a legacy grant. The
+			// store must see its prior provenance before binding the new role.
+			if err == nil && (change.Kind == "write_team_member" || change.Kind == "write_org_member") {
+				if _, _, err = s.facts(tx, u); err != nil {
+					return err
+				}
 			}
 		}
 		// The receipt belongs to the access it ends. An invitation

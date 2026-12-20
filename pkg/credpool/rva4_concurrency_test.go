@@ -283,8 +283,8 @@ func r4ConcurrentRound(t *testing.T, seed int64, fineOnly, withRollbacks bool) i
 }
 
 func (s *MemoryLeaseStore) snapshotForTest() []Lease {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s, release := s.actionView(context.Background())
+	defer release()
 	out := make([]Lease, 0, len(s.m))
 	for _, l := range s.m {
 		out = append(out, l)

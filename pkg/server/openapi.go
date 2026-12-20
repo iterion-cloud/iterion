@@ -154,6 +154,11 @@ func (s *Server) buildOpenAPI() map[string]any {
 						responses["422"] = map[string]any{"description": "idempotency_key_mismatch"}
 						responses["503"] = map[string]any{"description": "credential_not_durable or password_hashing_busy. Retry with the same id and body."}
 					}
+					if m == "POST" && rt.Pattern == "/api/me/mfa/step-up/verify" {
+						responses["503"] = map[string]any{"description": "No confirmed session replacement. Check the current session before starting a fresh challenge."}
+						responses["403"] = map[string]any{"description": "A further proof is needed or access was refused",
+							"content": map[string]any{"application/json": map[string]any{"schema": gen.schema(stepUpResponse{})}}}
+					}
 					if rs.challenge {
 						responses["403"] = map[string]any{"description": "mfa_required with a challenge, or access refused",
 							"content": map[string]any{"application/json": map[string]any{"schema": gen.schema(challengeResponse{})}}}

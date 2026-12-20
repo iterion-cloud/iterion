@@ -241,7 +241,7 @@ func upsertFields(e Entry) (set, setOnInsert bson.M) {
 }
 
 // UpsertGuarded writes e in one update whose match carries g's rule
-// (WriteGuard.admits): the slug, the effective kind, and an owner g names.
+// (WriteGuard.Check): the slug, the effective kind, and an owner g names.
 // A stored entry the match misses makes the upsert insert under an _id
 // that exists, which the unique _id refuses; the refusal is then named by
 // reading the stored entry. Owner fields and the creation time are set on
@@ -269,7 +269,7 @@ func (s *MongoStore) UpsertGuarded(ctx context.Context, e Entry, g WriteGuard) e
 		return fmt.Errorf("marketplace: guarded upsert of %q refused, and reading the stored entry failed: %w", e.Slug, gerr)
 	}
 	if ok {
-		if aerr := g.admits(*stored, e); aerr != nil {
+		if aerr := g.Check(*stored, e); aerr != nil {
 			return aerr
 		}
 	}

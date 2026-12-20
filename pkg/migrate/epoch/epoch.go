@@ -25,6 +25,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/migrate/steps/dslv8"
 	"github.com/iterion-cloud/iterion/pkg/migrate/steps/mfaenforcement"
 	"github.com/iterion-cloud/iterion/pkg/migrate/steps/mfarecords"
+	"github.com/iterion-cloud/iterion/pkg/migrate/steps/mfastepup"
 	"github.com/iterion-cloud/iterion/pkg/migrate/steps/pairorder"
 )
 
@@ -35,11 +36,13 @@ const (
 	RecordsCapability     = mfarecords.Capability
 	EnforcementStepID     = mfaenforcement.StepID
 	EnforcementCapability = mfaenforcement.Capability
+	StepUpStepID          = mfastepup.StepID
+	StepUpCapability      = mfastepup.Capability
 )
 
 // stepIDs are the ids of steps(), named apart so the sealing step can be
 // told them without building the list it belongs to.
-var stepIDs = []string{dslv8.StepID, passwordseal.StepID, pairorder.StepID, RecordsStepID, EnforcementStepID}
+var stepIDs = []string{dslv8.StepID, passwordseal.StepID, pairorder.StepID, RecordsStepID, EnforcementStepID, StepUpStepID}
 
 // steps returns the epoch's steps in apply order. A step joins by being
 // appended here; its id never changes once shipped.
@@ -57,6 +60,7 @@ func steps() []migrate.Step {
 		// Explicit-only, including in --census and --verify (ADR-191).
 		mfarecords.New(auth.Backfill{}),
 		mfaenforcement.Step{},
+		mfastepup.Step{},
 	}
 }
 
@@ -67,7 +71,7 @@ func censusItems() []migrate.CensusItem {
 
 // capabilities returns the capabilities this binary compiles in.
 func capabilities() []string {
-	return []string{passwordseal.Capability, RecordsCapability, EnforcementCapability}
+	return []string{passwordseal.Capability, RecordsCapability, EnforcementCapability, StepUpCapability}
 }
 
 // Registry returns the epoch's validated registry: its steps and its

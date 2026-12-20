@@ -47,7 +47,7 @@ func admissionPolicy(method, path string) requestPolicy {
 		p.operation = mfa.RevokeAccess
 	case "POST /api/me/mfa/totp/begin", "POST /api/me/mfa/totp/finish":
 		p.operation = mfa.EnrollFactor
-	case "POST /api/auth/mfa/verify", "GET /api/me/sso/{provider}/link/start":
+	case "POST /api/me/mfa/step-up/verify", "POST /api/auth/mfa/verify", "GET /api/me/sso/{provider}/link/start":
 		p.operation = mfa.ProveHeldFactor
 	case "POST /api/auth/logout":
 		p.operation = mfa.SignOutCurrent
@@ -103,14 +103,117 @@ func admissionPolicy(method, path string) requestPolicy {
 	if !p.write {
 		return p
 	}
+	switch method + " " + path {
+	case "PUT /api/teams/{id}/bot-sources/{slug}",
+		"DELETE /api/teams/{id}/bot-sources/{slug}",
+		"PUT /api/teams/{id}/bot-sources/{slug}/files/{path...}",
+		"DELETE /api/teams/{id}/bot-sources/{slug}/files/{path...}",
+		"POST /api/teams/{id}/bot-sources/{slug}/fork",
+		"POST /api/teams/{id}/bot-sources/{slug}/import",
+		"POST /api/v1/bots",
+		"POST /api/v1/assistant/authoring/commit",
+		"POST /api/teams/{id}/forge/repo-bots",
+		"PATCH /api/teams/{id}/forge/repo-bots/{integration_id}",
+		"DELETE /api/teams/{id}/forge/repo-bots/{integration_id}",
+		"PUT /api/teams/{id}/forge/repo-bots/{integration_id}/routing",
+		"POST /api/teams/{id}/forge/repo-bots/{integration_id}/subscriptions/sync",
+		"POST /api/orgs/{id}/provision-approvals/{approval_id}/approve",
+		"POST /api/orgs/{id}/provision-approvals/{approval_id}/reject",
+		"POST /api/teams/{id}/forge/connections/{conn_id}/refresh",
+		"POST /api/teams/{id}/forge/oauth-apps",
+		"DELETE /api/teams/{id}/forge/oauth-apps/{app_id}",
+		"PATCH /api/orgs/{id}/credential-audience",
+		"POST /api/teams/{id}/forge/connections",
+		"POST /api/teams/{id}/forge/connections/{conn_id}/reauthorize",
+		"PATCH /api/teams/{id}/forge/connections/{conn_id}",
+		"DELETE /api/teams/{id}/forge/connections/{conn_id}",
+		"POST /api/teams/{id}/forge/oauth-apps/github-manifest",
+		"DELETE /api/me/pool/entries/{pledge}",
+		"DELETE /api/me/pool/{source}/{ref}",
+		"DELETE /api/orgs/{id}/pool-attachment",
+		"DELETE /api/pools/{id}",
+		"DELETE /api/pools/{id}/entries/{pledge}",
+		"DELETE /api/teams/{id}/bots/{bot}/pool-attachment",
+		"DELETE /api/teams/{id}/pool-attachment",
+		"POST /api/me/pools",
+		"POST /api/orgs/{id}/pools",
+		"POST /api/pools/{id}/entries/import",
+		"POST /api/pools/{id}/entries/{pledge}/reset",
+		"PUT /api/me/pool/{source}/{ref}",
+		"PUT /api/orgs/{id}/pool-attachment",
+		"PUT /api/pools/{id}",
+		"PUT /api/pools/{id}/entries",
+		"PUT /api/teams/{id}/bots/{bot}/pool-attachment",
+		"PUT /api/teams/{id}/pool",
+		"PUT /api/teams/{id}/pool-attachment",
+		"POST /api/teams/{id}/schedules",
+		"PATCH /api/teams/{id}/schedules/{sid}",
+		"DELETE /api/teams/{id}/schedules/{sid}",
+		"PATCH /api/teams/{id}/config-editor/shares/{sid}/schedule",
+		"POST /api/teams/{id}/triggers",
+		"PUT /api/teams/{id}/triggers/{sub}",
+		"DELETE /api/teams/{id}/triggers/{sub}",
+		"POST /api/teams/{id}/bots/{name}/triggers/from-invocation",
+		"POST /api/v1/triggers",
+		"PUT /api/v1/triggers/{id}",
+		"DELETE /api/v1/triggers/{id}",
+		"POST /api/v1/bots/{name}/triggers/from-invocation",
+		"DELETE /api/teams/{id}/board-binding",
+		"DELETE /api/teams/{id}/bots/{bot_id}/bindings/{binding_id}",
+		"DELETE /api/teams/{id}/config-shares/{sid}",
+		"DELETE /api/teams/{id}/connections/{conn_id}",
+		"DELETE /api/teams/{id}/plugin-sources/{source_id}",
+		"DELETE /api/teams/{id}/webhooks/{webhook_id}",
+		"PATCH /api/teams/{id}/bots/{bot_id}/bindings/{binding_id}",
+		"PATCH /api/teams/{id}/connections/{conn_id}",
+		"PATCH /api/teams/{id}/plugin-sources/{source_id}",
+		"PATCH /api/teams/{id}/webhooks/{webhook_id}",
+		"POST /api/teams/{id}/bots/{bot_id}/bindings",
+		"POST /api/teams/{id}/config-shares",
+		"POST /api/teams/{id}/config-shares/{sid}/rotate",
+		"POST /api/teams/{id}/connections",
+		"POST /api/teams/{id}/plugin-sources",
+		"POST /api/teams/{id}/webhooks",
+		"POST /api/teams/{id}/webhooks/{webhook_id}/rotate",
+		"PUT /api/orgs/{id}/routing-policy",
+		"PUT /api/teams/{id}/board-binding",
+		"PUT /api/teams/{id}/routing-policy":
+		p.category = mfa.Credentials
+	}
 	switch {
+	case path == "/api/me/mfa/step-up/verify" || p.operation == mfa.RevokeAccess && path != "/api/me/sessions/revoke-all":
+		p.category = ""
+	case path == "/api/teams/{id}" && method == "DELETE" || path == "/api/teams" || path == "/api/orgs/{id}/teams":
+		p.category = mfa.Members
+	case path == "/api/teams/{id}" && method == "PATCH" || path == "/api/teams/{id}/status" && method == "POST" ||
+		path == "/api/teams/{id}/run-visibility" && method == "PUT" || path == "/api/orgs/{id}/teams/{team_id}/caps" && method == "PATCH":
+		p.category = mfa.Members
+	case path == "/api/teams/{id}/forge/integrations/{iid}" && method == "PATCH":
+		p.category = mfa.Credentials
+	case method == "PUT" && (path == "/api/orgs/{id}/run-policy" || path == "/api/teams/{id}/run-policy" || path == "/api/teams/{id}/bots/{bot}/run-policy"):
+		p.category = mfa.Platform // only on an override
+	case path == "/api/orgs/{id}/settings" && method == "PATCH":
+		p.category = mfa.OrgSettings
+	case strings.HasPrefix(path, "/api/me/oauth/") || strings.HasPrefix(path, "/api/teams/{id}/oauth/") || strings.HasPrefix(path, "/api/orgs/{id}/oauth/"):
+		p.category = mfa.Credentials
+	case strings.HasPrefix(path, "/api/me/api-keys") || strings.HasPrefix(path, "/api/me/secrets") || strings.HasPrefix(path, "/api/teams/{id}/api-keys") || strings.HasPrefix(path, "/api/teams/{id}/secrets") || strings.HasPrefix(path, "/api/orgs/{id}/api-keys"):
+		p.category = mfa.Credentials
+	case path == "/api/teams/{id}/config-editor/shares/{sid}/config" || path == "/api/teams/{id}/config-editor/shares/{sid}/editorial/{turn}/approve":
+		p.category = mfa.Platform // only on an override
+	case path == "/api/orgs/{id}/price-feeds" || path == "/api/teams/{id}/price-feeds" || path == "/api/orgs/{id}/price-feeds/sync" || path == "/api/teams/{id}/price-feeds/sync":
+		if p.write {
+			p.category = mfa.Platform
+		}
+	case path == "/api/v1/marketplace/submit" || path == "/api/v1/marketplace/moderation/{slug}/approve" || path == "/api/v1/marketplace/moderation/{slug}/reject":
+		// The listing determines whether a platform override is needed.
+		p.category = mfa.Platform
 	case path == "/api/admin/users/{id}" || path == "/api/admin/users/{id}/reset-password" || path == "/api/admin/users/{id}/erase" || path == "/api/admin/users/{id}/sessions/revoke-all":
 		p.landing, p.category = mfa.ScopePlatform, mfa.Platform
 		p.target = "id"
 	case path == "/api/teams/{id}/members/{user_id}" || path == "/api/orgs/{id}/members/{user_id}":
 		p.target = "user_id"
 		p.category = mfa.Members
-	case strings.Contains(path, "/invitations"):
+	case method != "GET" && strings.Contains(path, "/invitations"):
 		p.category = mfa.Members
 	case strings.HasPrefix(path, "/api/orgs/{id}/sso/"):
 		p.category = mfa.SignInConfig

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/platformcfg"
 	"github.com/iterion-cloud/iterion/pkg/runpolicy"
 )
@@ -218,6 +219,32 @@ func (s *Server) putRunPolicy(w http.ResponseWriter, r *http.Request, sc runPoli
 		s.httpErrorFor(w, r, http.StatusBadRequest, "policy is required (an object to replace, null to clear)")
 		return
 	}
+	cleared := string(bytes.TrimSpace(req.Policy)) == "null"
+	var p runpolicy.Policy
+	if !cleared {
+		dec := json.NewDecoder(bytes.NewReader(req.Policy))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&p); err != nil {
+			s.httpErrorFor(w, r, http.StatusBadRequest, "invalid policy: %v", err)
+			return
+		}
+		if err := p.Validate(); err != nil {
+			s.httpErrorFor(w, r, http.StatusBadRequest, "%v", err)
+			return
+		}
+	}
+	a := mfa.Action{Operation: "run-policy.put", Target: sc.scopeID, Scope: mfa.PlatformScope(), Category: mfa.Platform}
+	switch sc.kind {
+	case runpolicy.SourceOrg:
+		a.Scope, a.Category, a.Grant, a.Use = mfa.ScopeForOrg(sc.orgID), "", mfa.ManageOrg, mfa.Check
+	case runpolicy.SourceTeam, runpolicy.SourceBot:
+		a.Scope, a.Category, a.Grant, a.Use = mfa.ScopeForTeam(sc.orgID, sc.teamID), "", mfa.Manage, mfa.Check
+	}
+	inputs := []string{sc.kind, sc.botID, rosterInput(cleared), rosterInput(p), rosterInput(req.ExpectedUpdatedAt)}
+	start, ok := s.prepareDoor(w, r, a, inputs)
+	if !ok {
+		return
+	}
 	st := s.runPolicyStoreFor(sc.scopeID)
 	prev := time.Time{}
 	old, err := st.Get(r.Context())
@@ -232,7 +259,7 @@ func (s *Server) putRunPolicy(w http.ResponseWriter, r *http.Request, sc runPoli
 		s.httpErrorFor(w, r, http.StatusConflict, "run policy changed concurrently — re-read and retry")
 		return
 	}
-	cleared := string(bytes.TrimSpace(req.Policy)) == "null"
+	var write func(context.Context) (bool, error)
 	meta := map[string]any{"cleared": cleared, "had_policy": old != nil}
 	if cleared {
 		del, ok := st.(platformcfg.CASDeleter)
@@ -240,30 +267,8 @@ func (s *Server) putRunPolicy(w http.ResponseWriter, r *http.Request, sc runPoli
 			s.httpErrorFor(w, r, http.StatusInternalServerError, "run-policy store cannot clear")
 			return
 		}
-		wrote, err, answered := s.platformCAS(w, r, sc.kind == runpolicy.SourcePlatform, "platform-run-policy", req, func(tx context.Context) (bool, error) { return del.DeleteIfUnchanged(tx, prev) })
-		if answered {
-			return
-		}
-		if err != nil {
-			s.httpErrorFor(w, r, http.StatusInternalServerError, "%v", err)
-			return
-		}
-		if !wrote {
-			s.httpErrorFor(w, r, http.StatusConflict, "run policy changed concurrently — re-read and retry")
-			return
-		}
+		write = func(tx context.Context) (bool, error) { return del.DeleteIfUnchanged(tx, prev) }
 	} else {
-		dec := json.NewDecoder(bytes.NewReader(req.Policy))
-		dec.DisallowUnknownFields()
-		var p runpolicy.Policy
-		if err := dec.Decode(&p); err != nil {
-			s.httpErrorFor(w, r, http.StatusBadRequest, "invalid policy: %v", err)
-			return
-		}
-		if err := p.Validate(); err != nil {
-			s.httpErrorFor(w, r, http.StatusBadRequest, "%v", err)
-			return
-		}
 		if p.HumanPauseWarm != nil {
 			meta[runpolicy.FieldHumanPauseWarm] = *p.HumanPauseWarm
 		}
@@ -273,18 +278,28 @@ func (s *Server) putRunPolicy(w http.ResponseWriter, r *http.Request, sc runPoli
 			s.httpErrorFor(w, r, http.StatusInternalServerError, "run-policy store cannot compare-and-set")
 			return
 		}
-		wrote, err, answered := s.platformCAS(w, r, sc.kind == runpolicy.SourcePlatform, "platform-run-policy", req, func(tx context.Context) (bool, error) { return cas.PutIfUnchanged(tx, rec, prev) })
-		if answered {
-			return
-		}
+		write = func(tx context.Context) (bool, error) { return cas.PutIfUnchanged(tx, rec, prev) }
+	}
+	err, answered := s.commitDoor(w, r, start, inputs, func(tx context.Context) error {
+		wrote, err := write(tx)
 		if err != nil {
-			s.httpErrorFor(w, r, http.StatusInternalServerError, "%v", err)
-			return
+			return err
 		}
 		if !wrote {
-			s.httpErrorFor(w, r, http.StatusConflict, "run policy changed concurrently — re-read and retry")
-			return
+			return errPlatformCAS
 		}
+		return nil
+	})
+	if answered {
+		return
+	}
+	if err == errPlatformCAS {
+		s.httpErrorFor(w, r, http.StatusConflict, "run policy changed concurrently — re-read and retry")
+		return
+	}
+	if err != nil {
+		s.httpErrorFor(w, r, http.StatusInternalServerError, "run policy write failed")
+		return
 	}
 	switch sc.kind {
 	case runpolicy.SourcePlatform:

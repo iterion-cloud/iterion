@@ -125,6 +125,14 @@ func (s *BotSource) Manifest() *bundle.Manifest {
 
 // Store persists bot sources. Mongo-backed in cloud, memory in tests/local.
 type Store interface {
+	// FencePublication orders changes to all spellings and tiers of a
+	// launch name, even if a lower tier has no row yet.
+	FencePublication(context.Context, string) error
+	// LaunchSpellings returns one tenant's stored spellings of a normalized
+	// launch name, ordered by creation time as in ListByTenant.
+	LaunchSpellings(context.Context, string) ([]BotSource, error)
+	// RunLocal coordinates a single-user publication without actor records.
+	RunLocal(context.Context, func(context.Context) error) error
 	Create(ctx context.Context, s BotSource) (BotSource, error)
 	Get(ctx context.Context, id string) (BotSource, error)
 	GetBySlug(ctx context.Context, tenantID, slug string) (BotSource, error)

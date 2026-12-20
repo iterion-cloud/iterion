@@ -43,40 +43,53 @@ func (s *Service) patProof(row PATSnapshot, user, id string) mfa.Assurance {
 }
 
 func (s *Service) presentation(ctx context.Context, id Identity, scope mfa.Scope, use mfa.Use) (identity.User, mfa.Verdict, error) {
+	return s.presentOperation(ctx, id, scope, use, "")
+}
+
+func (s *Service) presentOperation(ctx context.Context, id Identity, scope mfa.Scope, use mfa.Use, op mfa.Operation) (identity.User, mfa.Verdict, error) {
 	var u identity.User
 	var v mfa.Verdict
 	err := s.policyRead(ctx, func(tx context.Context) error {
+		var r mfa.Request
 		var err error
-		u, v, err = s.presentIn(tx, id, scope, use)
+		u, r, err = s.presentationRequest(tx, id, scope, use)
+		if err != nil {
+			return err
+		}
+		r.CheckOnly = op
+		v, err = s.evaluatePresentation(tx, u, r)
 		return err
 	})
 	return u, v, err
 }
-func (s *Service) presentIn(ctx context.Context, id Identity, scope mfa.Scope, use mfa.Use) (identity.User, mfa.Verdict, error) {
+
+// presentationRequest authenticates the exact row, independently of
+// whether its assurance already meets the destination's policy.
+func (s *Service) presentationRequest(ctx context.Context, id Identity, scope mfa.Scope, use mfa.Use) (identity.User, mfa.Request, error) {
 	if !s.MFAAvailable() {
-		return identity.User{}, mfa.Verdict{}, ErrMFAUnknown
+		return identity.User{}, mfa.Request{}, ErrMFAUnknown
 	}
 	if id.Credential == CredentialWSTicket {
 		id.Credential = id.MintedBy
 		id.MintedBy = ""
 	}
 	if id.Credential != CredentialAccessToken && id.Credential != CredentialPAT {
-		return identity.User{}, mfa.Verdict{}, ErrTokenInvalid
+		return identity.User{}, mfa.Request{}, ErrTokenInvalid
 	}
 	u, err := s.standing(ctx, id)
 	if err != nil {
-		return identity.User{}, mfa.Verdict{}, err
+		return identity.User{}, mfa.Request{}, err
 	}
 	u, a, err := s.facts(ctx, u)
 	if err != nil {
-		return identity.User{}, mfa.Verdict{}, err
+		return identity.User{}, mfa.Request{}, err
 	}
 	if err = sessionRefusal(u); err != nil {
-		return identity.User{}, mfa.Verdict{}, err
+		return identity.User{}, mfa.Request{}, err
 	}
 	id.IsSuperAdmin = id.IsSuperAdmin && u.IsSuperAdmin
 	if scope.Kind == mfa.ScopeTeam && id.PinRefusesTeam(scope.TeamID) || scope.Kind == mfa.ScopeOrg && id.PinRefusesOrg(scope.OrgID) {
-		return identity.User{}, mfa.Verdict{}, ErrNotDerivable
+		return identity.User{}, mfa.Request{}, ErrNotDerivable
 	}
 	carried := mfa.LegacyAssurance(nil)
 	root := SessionRoot{ID: id.SessionLineage, Generation: id.SessionGeneration}
@@ -86,27 +99,41 @@ func (s *Service) presentIn(ctx context.Context, id Identity, scope mfa.Scope, u
 		if s.readPAT != nil {
 			row, err := s.readPAT(ctx, id.CredentialID, s.now().UTC())
 			if err != nil {
-				return identity.User{}, mfa.Verdict{}, err
+				return identity.User{}, mfa.Request{}, err
 			}
-			if !row.stands(u) || !u.IsSuperAdmin && row.TeamID != "" && scope.Kind == mfa.ScopeTeam && row.TeamID != scope.TeamID {
-				return identity.User{}, mfa.Verdict{}, ErrTokenRevoked
+			if !row.stands(u) || row.ID != id.CredentialID || row.TeamID != id.TeamPin || id.TeamPin == "" && id.OrgPin != "" {
+				return identity.User{}, mfa.Request{}, ErrTokenRevoked
+			}
+			if row.TeamID != "" {
+				team, err := s.store.GetTeam(ctx, row.TeamID)
+				if err != nil {
+					return identity.User{}, mfa.Request{}, err
+				}
+				if team.OrgID != id.OrgPin {
+					return identity.User{}, mfa.Request{}, ErrTokenRevoked
+				}
+				if _, err := s.store.GetMembership(ctx, u.ID, row.TeamID); err != nil {
+					return identity.User{}, mfa.Request{}, err
+				}
+			}
+			if !u.IsSuperAdmin && row.TeamID != "" && scope.Kind == mfa.ScopeTeam && row.TeamID != scope.TeamID {
+				return identity.User{}, mfa.Request{}, ErrTokenRevoked
 			}
 			carried = s.patProof(row, u.ID, id.CredentialID)
 		} else if s.records != nil {
-			return identity.User{}, mfa.Verdict{}, ErrTokenInvalid
+			return identity.User{}, mfa.Request{}, ErrTokenInvalid
 		}
 	} else if s.records != nil {
-		live, found, err := s.sessions.LiveLineageSession(ctx, u.ID, id.SessionLineage)
+		live, state, err := s.sessions.StandingSession(ctx, u.ID, id.SessionLineage, s.rotationStandingWindow())
 		if err != nil {
-			return identity.User{}, mfa.Verdict{}, err
+			return identity.User{}, mfa.Request{}, err
 		}
-		if !found || live.Generation != root.Generation {
-			return identity.User{}, mfa.Verdict{}, ErrSessionRevoked
+		if state == LineageDead || live.Generation != root.Generation {
+			return identity.User{}, mfa.Request{}, ErrSessionRevoked
 		}
 		carried = s.carriedSession(live)
 	}
-	v, err := s.carry(ctx, u, a, root, carried, use, scope, pat)
-	return u, v, err
+	return u, mfa.Request{AccountID: u.ID, Root: root.ID, Generation: root.Generation, Use: use, Scope: scope, Account: a, Carried: carried, Now: s.now().UTC(), RecordsArmed: s.records.Armed(), PAT: pat}, nil
 }
 
 func (s *Service) StandingFor(ctx context.Context, id Identity, op mfa.Operation) (identity.User, mfa.Verdict, error) {
@@ -169,6 +196,11 @@ func (w Write) Account() identity.User   { return w.actor }
 func (w Write) Assurance() mfa.Assurance { return w.verdict.Assurance() }
 
 func (s *Service) touch(ctx context.Context, id Identity, w identity.CredentialWrite) error {
+	// All actor touches run in the write transaction. The pod can lose
+	// its view of the arms while a caller is staging the mutation.
+	if !s.MFAAvailable() {
+		return ErrMFAUnknown
+	}
 	if _, err := s.store.WriteCredential(ctx, id.UserID, w); err != nil {
 		return err
 	}
@@ -194,7 +226,7 @@ func (s *Service) standingWrite(ctx context.Context, actor Identity, kind string
 		if !actor.IsSuperAdmin {
 			return b, nil, ErrNotDerivable
 		}
-		u, v, err := s.presentation(attempt, actor, mfa.PlatformScope(), mfa.Check)
+		u, v, err := s.platformAction(attempt, actor, kind, actor.UserID)
 		if err != nil {
 			return b, nil, err
 		}
@@ -203,14 +235,14 @@ func (s *Service) standingWrite(ctx context.Context, actor Identity, kind string
 		}
 		return b, func(context.Context) (func(context.Context) error, error) {
 			return func(tx context.Context) error {
-				u, v, err := s.presentation(tx, actor, mfa.PlatformScope(), mfa.Check)
+				u, v, err := s.platformAction(tx, actor, kind, actor.UserID)
 				if err != nil {
 					return err
 				}
 				if !u.IsSuperAdmin || v.Restricted() {
 					return ErrNotDerivable
 				}
-				if err = fn(Write{ctx: withGrantProofs(tx, mfa.ProofAnchors(v.Assurance().Proofs)), actor: u, verdict: v}); err != nil {
+				if err = fn(Write{ctx: withGrantProofs(tx, mfa.ProofAnchors(v.Authority().Proofs)), actor: u, verdict: v}); err != nil {
 					return err
 				}
 				if !actor.ExpiresAt.IsZero() && !s.now().Before(actor.ExpiresAt) {
@@ -272,7 +304,7 @@ func (s *Service) PlatformReplay(ctx context.Context, actor Identity, kind strin
 	}
 	ctx, cancel := s.records.acts.bounded(ctx)
 	defer cancel()
-	u, v, err := s.presentation(ctx, actor, mfa.PlatformScope(), mfa.Check)
+	u, v, err := s.platformAction(ctx, actor, kind, actor.UserID)
 	if err != nil {
 		return false, err
 	}

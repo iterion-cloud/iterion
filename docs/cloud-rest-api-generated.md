@@ -381,6 +381,7 @@ by `board_cloud_routes.go`, `board_forge.go`, `local_secrets_routes.go`, `mcp_bo
 | `DELETE` | `/api/me/mfa/factors/{id}` | session | yes |
 | `GET` | `/api/me/mfa/policy` | session | yes |
 | `POST` | `/api/me/mfa/recovery` | session | yes |
+| `POST` | `/api/me/mfa/step-up/verify` | session | yes |
 | `POST` | `/api/me/mfa/totp/begin` | session | yes |
 | `POST` | `/api/me/mfa/totp/finish` | session | yes |
 | `GET` | `/api/me/oauth/connections` | session | yes |

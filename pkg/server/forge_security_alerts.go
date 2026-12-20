@@ -990,7 +990,6 @@ func (s *Server) securityAlertsGranted(ctx context.Context, conn forge.Connectio
 	if err != nil {
 		return fmt.Errorf("forge security alerts: the installation's live grant could not be read, and an unread grant is not a grant: %w", err)
 	}
-	s.syncGrantedPermissions(ctx, conn, inst.Permissions, inst.Login)
 	if len(inst.Permissions) == 0 {
 		return fmt.Errorf("%w: the installation of connection %s reports no permissions, so the security-alert grant is unknown: approve 'Code scanning alerts' and 'Dependabot alerts' on the installation, then retry (docs/forge-security-alerts.md)", forge.ErrPermissionsNotGranted, conn.ID)
 	}

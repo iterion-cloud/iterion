@@ -189,6 +189,7 @@ func (m *MemoryStore) UpdateUser(ctx context.Context, u User) error {
 		m.held[a] = u.ID
 	}
 	u.Email = newEmail
+	u.preserveAuthority(cur)
 	m.users[u.ID] = u.snapshot()
 	return nil
 }
@@ -232,6 +233,7 @@ func (m *MemoryStore) PatchUser(ctx context.Context, id string, p UserPatch) (Us
 	}
 	if p.Status != nil || p.IsSuperAdmin != nil {
 		cur.StandingStamp++
+		cur.AuthorityVersion++
 	}
 	if p.Name != nil {
 		cur.Name = *p.Name
@@ -294,6 +296,8 @@ func (m *MemoryStore) MarkUserErased(ctx context.Context, id string) (User, erro
 		return cur.snapshot(), nil
 	}
 	cur.Status = UserStatusErased
+	cur.StandingStamp++
+	cur.AuthorityVersion++
 	cur.UpdatedAt = time.Now().UTC()
 	m.users[id] = cur.snapshot()
 	return cur.snapshot(), nil
@@ -1428,4 +1432,13 @@ func (m *MemoryStore) publish(v *MemoryStore) {
 	m.invHash = v.invHash
 	m.oidc = v.oidc
 	m.oidcByUser = v.oidcByUser
+}
+
+func (u *User) preserveAuthority(cur User) {
+	u.AuthorityVersion = cur.AuthorityVersion
+	u.StandingStamp = max(u.StandingStamp, cur.StandingStamp)
+	if u.Status != cur.Status || u.IsSuperAdmin != cur.IsSuperAdmin {
+		u.AuthorityVersion++
+		u.StandingStamp++
+	}
 }

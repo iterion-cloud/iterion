@@ -165,7 +165,9 @@ func TestGenericConnector_VerifiesIDToken(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(jwkSet{Keys: []jwk{rsaJWK("k1", &key.PublicKey)}})
 	})
 	mux.HandleFunc("/token", func(w http.ResponseWriter, _ *http.Request) {
-		idt := signRS256(t, key, "k1", idClaims(base, "client", "kc-sub", time.Now().Add(time.Hour)))
+		claims := idClaims(base, "client", "kc-sub", time.Now().Add(time.Hour))
+		claims.AuthTime = json.RawMessage("1700000000")
+		idt := signRS256(t, key, "k1", claims)
 		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "at", "token_type": "Bearer", "id_token": idt})
 	})
 	mux.HandleFunc("/userinfo", func(w http.ResponseWriter, _ *http.Request) {
@@ -185,8 +187,8 @@ func TestGenericConnector_VerifiesIDToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExchangeCode: %v", err)
 	}
-	if ext.Subject != "kc-sub" || ext.Email != "u@acme.example" {
-		t.Errorf("ext = %+v", ext)
+	if ext.Subject != "kc-sub" || ext.Email != "u@acme.example" || !ext.AuthTime.Equal(time.Unix(1700000000, 0)) {
+		t.Error("verified subject or authentication time missing")
 	}
 }
 

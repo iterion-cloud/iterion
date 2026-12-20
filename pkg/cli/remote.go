@@ -95,6 +95,8 @@ type RemoteClient struct {
 	// gate caches the instance's version for the major gate (checkMajor).
 	gate           majorGate
 	respond        MFAResponder
+	confirmStep    func() error
+	step           *sessionStep // private to one interactive command
 	openLink       func(string) error
 	mfaWarnings    *Printer
 	reauthenticate func() (string, error)

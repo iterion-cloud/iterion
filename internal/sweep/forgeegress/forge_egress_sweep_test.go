@@ -89,7 +89,9 @@ var plaintextReaders = map[string][]string{
 	modulePath + "/pkg/connection.ForgeAdminToken": {
 		"pkg/server/forge_clients.go:forgeAdminFor",
 		"pkg/server/forge_oauth_app_routes.go:autoCreateForgeOAuthApp",
-		"pkg/server/org_sso_routes.go:teamControlsGitHubOrg",
+		// gitHubControl returns the proof for teamControlsGitHubOrg and
+		// the transaction fence. It keeps the token bound to this installation.
+		"pkg/server/org_sso_routes.go:gitHubControl",
 	},
 }
 

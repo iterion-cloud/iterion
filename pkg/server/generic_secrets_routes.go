@@ -151,8 +151,9 @@ func (s *Server) handleCreateGenericSecret(w http.ResponseWriter, r *http.Reques
 	}
 	// The row must land in the team it is CREATED FOR, not in the caller's
 	// active one (#997) — see teamPathTenantCtx.
-	if err := s.genericSecrets.Create(teamTenantCtx(r.Context(), teamID), rec); err != nil {
-		httpError(w, http.StatusInternalServerError, "%s", err.Error())
+	if !s.writeStored(w, r, storedTarget{teamID, userID, teamID}, "generic-create", name, func(tx secrets.StoredWrite) error {
+		return tx.CreateGeneric(rec)
+	}) {
 		return
 	}
 	s.auditTenant(r, teamID, "secret.created", "secret", secretID, map[string]any{"name": name, "user_scoped": userID != ""})
@@ -176,7 +177,7 @@ func (s *Server) handleUpdateGenericSecret(w http.ResponseWriter, r *http.Reques
 		httpError(w, http.StatusForbidden, "cannot mutate this secret")
 		return
 	}
-	nameBefore := rec.Name
+	before := rec
 	var req updateGenericSecretReq
 	if !decodeJSON(w, r, &req) {
 		return
@@ -233,15 +234,21 @@ func (s *Server) handleUpdateGenericSecret(w http.ResponseWriter, r *http.Reques
 		rec.Fingerprint = secrets.FingerprintSHA256(*req.Secret)
 		rec.ForgeTokenProof = nil
 	}
-	if err := s.genericSecrets.Update(ctx, rec); err != nil {
-		httpError(w, http.StatusInternalServerError, "%s", err.Error())
+	if !s.writeStored(w, r, storedTarget{rec.ScopeTeamID, rec.ScopeUserID, rec.ID}, "generic-update", []any{req.Name, rewrite}, func(tx secrets.StoredWrite) error {
+		if rename || rewrite {
+			if err := s.refuseManagedSecretGesture(tx.Context(), before, "renamed nor rewritten"); err != nil {
+				return err
+			}
+		}
+		return tx.UpdateGeneric(before, rec)
+	}) {
 		return
 	}
 	// The name is what a lane resolves the secret by (forge_token is the
 	// tier-3 pin): a rename re-aims the secret, so the line keeps the old one.
 	updateMeta := map[string]any{"name": rec.Name, "rotated": req.Secret != nil && *req.Secret != ""}
-	if rec.Name != nameBefore {
-		updateMeta["name_before"] = nameBefore
+	if rec.Name != before.Name {
+		updateMeta["name_before"] = before.Name
 	}
 	s.auditTenant(r, rec.ScopeTeamID, "secret.updated", "secret", rec.ID, updateMeta)
 	writeJSON(w, toGenericSecretView(rec, s.credentialDescriptorsFor(r.Context(), id, rec.ScopeTeamID)))
@@ -251,6 +258,9 @@ func (s *Server) handleDeleteGenericSecret(w http.ResponseWriter, r *http.Reques
 	id, _ := auth.FromContext(r.Context())
 	secretID := r.PathValue("secret_id")
 	ctx := teamPathTenantCtx(r)
+	if s.replayStoredDelete(w, r, pinSweepTenant(ctx), secretID, "generic") {
+		return
+	}
 	rec, err := s.genericSecrets.Get(ctx, secretID)
 	if err != nil {
 		if errors.Is(err, secrets.ErrGenericSecretNotFound) {
@@ -262,9 +272,8 @@ func (s *Server) handleDeleteGenericSecret(w http.ResponseWriter, r *http.Reques
 			// retryCredentialPinSweep — before the 404 answers, never
 			// answer 404 over pins that may still stand.
 			tenantID := pinSweepTenant(ctx)
-			healed, healErr := s.retryCredentialPinSweep(r, tenantID, secretID)
-			if healErr != nil {
-				httpError(w, http.StatusInternalServerError, "secret %s is deleted, but clearing the pins that name it still fails: %v — a surviving pin keeps its workflow secret unfilled until it is cleared", secretID, healErr)
+			healed, ok := s.sweepMissingStored(w, r, storedTarget{tenantID, "", secretID}, false)
+			if !ok {
 				return
 			}
 			if len(healed) > 0 {
@@ -299,17 +308,15 @@ func (s *Server) handleDeleteGenericSecret(w http.ResponseWriter, r *http.Reques
 		httpError(w, managedSecretGestureStatus(err), "%s", err.Error())
 		return
 	}
-	if err := s.genericSecrets.Delete(ctx, rec.ID); err != nil {
-		httpError(w, http.StatusInternalServerError, "%s", err.Error())
+	swept, sweepErr, ok := s.deleteStored(w, r, storedTarget{rec.ScopeTeamID, rec.ScopeUserID, rec.ID}, "generic-delete", func(tx secrets.StoredWrite) error {
+		if err := s.refuseManagedSecretGesture(tx.Context(), rec, "deleted"); err != nil {
+			return err
+		}
+		return tx.DeleteGeneric(rec)
+	})
+	if !ok {
 		return
 	}
-	// The chokepoint's half of the pin guards (see handleDeleteApiKeyIn):
-	// a secret_overrides pin naming this record would outlive it and leave
-	// the workflow secret unfilled in silence — on every fire, forever, on
-	// a cron subscription. The sweep outlives the request (pinGuardCtx).
-	sweepCtx, sweepCancel := pinGuardCtx(r)
-	defer sweepCancel()
-	swept, sweepErr := s.sweepCredentialPins(sweepCtx, pinSweepTenant(ctx), rec.ID)
 	meta := map[string]any{"name": rec.Name}
 	if len(swept) > 0 {
 		meta["pins_cleared"] = swept

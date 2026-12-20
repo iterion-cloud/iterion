@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Router } from "wouter";
 import { memoryLocation } from "wouter/memory-location";
-import { currentSessionGeneration, request } from "@/api/client";
+import { currentFormGeneration, request } from "@/api/client";
 import { listAdminUsers, updateAdminUser } from "@/api/admin";
 import { useServerInfoStore } from "@/store/serverInfo";
 import type { ServerInfo } from "@/api/types";
@@ -20,7 +20,7 @@ const auth = {
 
 vi.mock("@/auth/AuthContext", () => ({ useAuth: () => auth }));
 vi.mock("@/api/client", async original => ({
-  ...await original<typeof import("@/api/client")>(), request: vi.fn(), currentSessionGeneration: vi.fn(),
+  ...await original<typeof import("@/api/client")>(), request: vi.fn(), currentFormGeneration: vi.fn(),
 }));
 vi.mock("@/api/admin", async original => ({
   ...await original<typeof import("@/api/admin")>(), listAdminUsers: vi.fn(), updateAdminUser: vi.fn(),
@@ -30,7 +30,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   Object.assign(auth, { mfaRecordsArmed: true, sessionLineage: "root" });
   useServerInfoStore.setState({ info: { mode: "cloud", auth_required: true } as ServerInfo });
-  vi.mocked(currentSessionGeneration).mockReturnValue(3);
+  vi.mocked(currentFormGeneration).mockReturnValue(3);
   vi.mocked(listAdminUsers).mockResolvedValue({
     offset: 0, limit: 50,
     users: [{
@@ -123,7 +123,7 @@ describe("admin account reset", () => {
     submit();
     if (event === "pagehide") fireEvent(window, new Event("pagehide"));
     if (event === "lineage") auth.sessionLineage = "other";
-    if (event === "generation") vi.mocked(currentSessionGeneration).mockReturnValue(4);
+    if (event === "generation") vi.mocked(currentFormGeneration).mockReturnValue(4);
     refresh();
     await act(async () => finish({ temp_password: "late-example" }));
     expect(!!screen.queryByText("late-example")).toBe(false);

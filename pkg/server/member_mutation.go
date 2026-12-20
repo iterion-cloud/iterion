@@ -12,7 +12,7 @@ import (
 )
 
 func isGrantRefusal(err error) bool {
-	return errors.Is(err, auth.ErrCredentialConflict) || errors.Is(err, auth.ErrCredentialNotDurable) || errors.Is(err, auth.ErrIdempotencyKeyMismatch) || errors.Is(err, auth.ErrNotDerivable) || errors.Is(err, auth.ErrRestricted) || errors.Is(err, auth.ErrTokenExpired) || errors.Is(err, auth.ErrSessionRevoked) || errors.Is(err, auth.ErrTokenRevoked)
+	return errors.Is(err, auth.ErrStepUp) || errors.Is(err, auth.ErrPATPolicy) || errors.Is(err, auth.ErrMFAUnknown) || errors.Is(err, auth.ErrCredentialConflict) || errors.Is(err, auth.ErrCredentialNotDurable) || errors.Is(err, auth.ErrIdempotencyKeyMismatch) || errors.Is(err, auth.ErrNotDerivable) || errors.Is(err, auth.ErrRestricted) || errors.Is(err, auth.ErrTokenExpired) || errors.Is(err, auth.ErrSessionRevoked) || errors.Is(err, auth.ErrTokenRevoked)
 }
 
 // Use only for public, typed roster and quota settings. In particular a
@@ -35,7 +35,7 @@ func (s *Server) memberMutation(ctx context.Context, change auth.GrantChange, wr
 	}
 	// GrantMutation resolves the concrete org or team grant before
 	// falling back to platform power, including in its transaction.
-	if actor.IsSuperAdmin && change.PlatformOnly && !change.Demote && !change.Remove && change.MemberID == "" {
+	if actor.IsSuperAdmin && change.Provider == "" && change.Kind != "create_provider" && change.PlatformOnly && !change.Demote && !change.Remove && change.MemberID == "" {
 		public := append([]string{change.OrgID, change.TeamID, change.InvitationID}, change.BindingFields...)
 		return s.platformMutation(ctx, change.Kind, public, write)
 	}

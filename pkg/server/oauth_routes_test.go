@@ -645,14 +645,18 @@ func seedPending(t *testing.T, srv *Server, ownerKey string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	state, err := secrets.NewOAuthState()
+	if err != nil {
+		t.Fatal("state generation failed")
+	}
 	now := time.Now().UTC()
 	if err := srv.oauthPending.Put(t.Context(), secrets.OAuthPending{
 		OwnerKey: ownerKey, Kind: secrets.OAuthKindClaudeCode, SealedVerifier: sealedVerifier,
-		State: "state-x", RedirectURI: "https://example.invalid/cb", CreatedAt: now, ExpiresAt: now.Add(time.Minute),
+		State: state, RedirectURI: "https://example.invalid/cb", CreatedAt: now, ExpiresAt: now.Add(time.Minute),
 	}); err != nil {
 		t.Fatal(err)
 	}
-	return "state-x"
+	return state
 }
 
 // The browser flow builds the blob itself: BuildAnthropicCredentials

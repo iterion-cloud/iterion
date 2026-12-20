@@ -194,7 +194,11 @@ func (s *Service) resolvePolicy(tx context.Context, u identity.User, r *mfa.Requ
 		return mfa.Guidance{}, err
 	}
 	var info mfa.Guidance
+	r.StepUpArmed = s.StepUpArmed()
 	r.Policy, info = st.snapshot.ResolveFor(&st.current, st.facts, r.Scope, r.Category, st.now, st.armedAt)
+	if !r.StepUpArmed || r.Use == mfa.Enroll {
+		r.Policy.Minimum = ""
+	}
 	if len(info.Warnings) > 0 && s.listPAT != nil {
 		for _, w := range info.Warnings {
 			if slices.ContainsFunc(st.current.Warnings, func(n mfa.Notice) bool { return n.Scope == w.Scope && n.Deadline.Equal(w.Deadline) }) {

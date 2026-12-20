@@ -56,7 +56,7 @@ func TestW199_W214_BindingSurvivesOnlyAMatchedRewrite(t *testing.T) {
 			old, current := twoKeyRing(t)
 			serversHold(t, db, "fleet", current)
 			at := time.Now().UTC().Truncate(time.Millisecond).Add(-time.Hour)
-			for _, id := range []string{"valid", "mismatch", "missing", "concurrent"} {
+			for _, id := range []string{"valid", "substitution", "mismatch", "missing", "concurrent"} {
 				hash := mustUnsealed(t, "pw")
 				if !migration {
 					var err error
@@ -73,7 +73,11 @@ func TestW199_W214_BindingSurvivesOnlyAMatchedRewrite(t *testing.T) {
 						bound = "formerly-bound"
 					}
 					p.SetPassword(bound, mfa.Credential{ID: "pw", Method: mfa.KindPassword, Version: 3, Designated: true, Anchors: mfa.Anchors{mfa.Mail}}, at)
-					p.PasswordStamp.Steps = append(p.PasswordStamp.Steps, "another-step")
+					if id == "substitution" {
+						p.PasswordStamp.Steps = []string{mfa.RecordsStep, mfa.EnforcementStep, "another-step"}
+					} else {
+						p.PasswordStamp.Steps = append(p.PasswordStamp.Steps, "another-step")
+					}
 					doc["provenance"] = p
 				}
 				if _, err := db.Collection(usersCollection).InsertOne(ctx, doc); err != nil {
@@ -92,15 +96,15 @@ func TestW199_W214_BindingSurvivesOnlyAMatchedRewrite(t *testing.T) {
 			if migration {
 				step := New()
 				step.beforeSeal = hook
-				changed, err := step.Apply(ctx, migrate.Target{Backend: migrate.BackendMongo, Mongo: db, Sealer: current}, 4)
-				if err != nil || changed != 3 {
+				changed, err := step.Apply(ctx, migrate.Target{Backend: migrate.BackendMongo, Mongo: db, Sealer: current}, 5)
+				if err != nil || changed != 4 {
 					t.Fatalf("migration changed %d: %v", changed, err)
 				}
 			} else {
 				resealBeforeWrite = hook
 				defer func() { resealBeforeWrite = nil }()
 				rep, err := Reseal(ctx, db, current, ResealOptions{Apply: true})
-				if err != nil || rep.Moved != 1 || rep.Resealed != 3 {
+				if err != nil || rep.Moved != 1 || rep.Resealed != 4 {
 					t.Fatalf("rewrite count wrong: %v", err)
 				}
 			}
@@ -113,6 +117,11 @@ func TestW199_W214_BindingSurvivesOnlyAMatchedRewrite(t *testing.T) {
 				!p.PasswordStamp.At.Equal(at) || !slices.Equal(p.PasswordStamp.Steps, wantSteps) ||
 				!p.Password.Designated || !p.Marked || !p.Password.Anchors.Equal(mfa.Anchors{mfa.Mail}) {
 				t.Error("valid password lost binding, original writer, anchors or designation")
+			}
+			sub := retirementUser(t, db, "substitution")
+			if !sub.Provenance.PasswordStamp.Matches("password", sub.PasswordHash) || !sub.Provenance.PasswordStamp.At.Equal(at) ||
+				!slices.Equal(sub.Provenance.PasswordStamp.Steps, []string{mfa.RecordsStep, mfa.EnforcementStep, "another-step"}) {
+				t.Error("same-length previous writer was silently upgraded")
 			}
 			stale := retirementUser(t, db, "mismatch")
 			if !stale.Provenance.PasswordStamp.Matches("password", "formerly-bound") || stale.Provenance.PasswordStamp.Matches("password", stale.PasswordHash) {

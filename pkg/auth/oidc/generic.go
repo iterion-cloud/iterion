@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -21,11 +22,8 @@ import (
 // long-lived deployment connector refreshes endpoints/keys instead of
 // caching them forever across an IdP rotation).
 //
-// We do not validate the ID token signature here: the userinfo
-// endpoint is authenticated with the just-minted access token, and
-// the token endpoint already authenticated the request via
-// client_secret_basic. JWKS-backed ID-token verification is a planned
-// hardening (the prerequisite for safe auto-link) — see docs/cloud-admin.md.
+// Authentication time comes only from the verified ID token. A
+// userinfo-only exchange can still identify a user for sign-in.
 //
 // SSRF: when constructed for a per-org (org-admin-supplied) issuer, the
 // connector is handed an httpdial.SafeClient whose transport pins every dial
@@ -203,6 +201,56 @@ func (c *GenericConnector) AuthorizeURL(ctx context.Context, redirectURI, state,
 	return doc.AuthorizeURL + sep + q.Encode(), nil
 }
 
+func (c *GenericConnector) AuthorizeFreshURL(ctx context.Context, redirectURI, state, verifier string, maximumAge time.Duration) (string, error) {
+	if maximumAge <= 0 {
+		return "", fmt.Errorf("oidc/generic: invalid proof age")
+	}
+	raw, err := c.AuthorizeURL(ctx, redirectURI, state, verifier)
+	if err != nil {
+		return "", err
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("oidc/generic: invalid authorization endpoint")
+	}
+	q := u.Query()
+	q.Set("max_age", strconv.FormatInt(int64(maximumAge/time.Second), 10))
+	q.Set("prompt", "login")
+	u.RawQuery = q.Encode()
+	return u.String(), nil
+}
+
+// OIDC auth_time is an integer number of seconds since the Unix epoch.
+// Check the range before converting and retain absence as a distinct value.
+func authenticationTime(raw json.RawMessage, now time.Time) (time.Time, error) {
+	if len(raw) == 0 {
+		return time.Time{}, nil
+	}
+	var seconds int64
+	if err := json.Unmarshal(raw, &seconds); err != nil || seconds <= 0 || seconds > now.Unix() {
+		return time.Time{}, fmt.Errorf("oidc/generic: invalid authentication time")
+	}
+	return time.Unix(seconds, 0).UTC(), nil
+}
+
+// exchangeAuthTime reads the verified claim during an exchange. A
+// well-formed time in our future is unusable as an assertion: the
+// identity provider's clock runs ahead of ours. The sign-in proceeds
+// without an asserted time, as for a provider that asserts none, so a
+// timed action still refuses the proof; the claim never grants freshness.
+// A malformed value still refuses the exchange.
+func exchangeAuthTime(raw json.RawMessage, now time.Time) (time.Time, error) {
+	at, err := authenticationTime(raw, now)
+	if err == nil || len(raw) == 0 {
+		return at, err
+	}
+	var seconds int64
+	if json.Unmarshal(raw, &seconds) == nil && seconds > 0 && seconds > now.Unix() {
+		return time.Time{}, nil
+	}
+	return time.Time{}, err
+}
+
 func (c *GenericConnector) ExchangeCode(ctx context.Context, code, redirectURI, codeVerifier string) (ExternalUser, error) {
 	doc, err := c.discover(ctx)
 	if err != nil {
@@ -250,6 +298,7 @@ func (c *GenericConnector) ExchangeCode(ctx context.Context, code, redirectURI, 
 	// discovery-issuer-match guards). Required in strict mode (org-admin-
 	// supplied issuers); best-effort (verify-if-present) otherwise.
 	var verifiedSub string
+	var authenticated time.Time
 	if tok.IDToken != "" && doc.JWKSURL != "" {
 		c.docMu.Lock()
 		if c.jwks == nil {
@@ -266,6 +315,10 @@ func (c *GenericConnector) ExchangeCode(ctx context.Context, code, redirectURI, 
 			return ExternalUser{}, verr
 		}
 		verifiedSub = claims.Subject
+		authenticated, err = exchangeAuthTime(claims.AuthTime, time.Now())
+		if err != nil {
+			return ExternalUser{}, err
+		}
 	} else if c.strict {
 		return ExternalUser{}, fmt.Errorf("oidc/generic: issuer returned no id_token")
 	}
@@ -316,6 +369,7 @@ func (c *GenericConnector) ExchangeCode(ctx context.Context, code, redirectURI, 
 	return ExternalUser{
 		Provider: c.Name(),
 		Subject:  info.Sub,
+		AuthTime: authenticated,
 		Email:    info.Email,
 		Name:     name,
 	}, nil

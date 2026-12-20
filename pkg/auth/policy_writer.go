@@ -13,11 +13,14 @@ import (
 type writerEpoch map[string]time.Time
 
 func (s *Service) writerEpoch() (writerEpoch, error) {
-	claim, _, err := s.enforcementState()
+	arms, err := s.observedArms()
 	if err != nil {
 		return nil, err
 	}
-	return writerEpoch{mfa.EnforcementStep: claim}, nil
+	return writerEpoch{
+		mfa.EnforcementStep: arms.enforcementClaim,
+		mfa.StepUpStep:      arms.stepUpClaim,
+	}, nil
 }
 
 func (e writerEpoch) known(at time.Time, steps []string) bool {

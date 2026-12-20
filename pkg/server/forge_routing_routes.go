@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/forge"
 	"github.com/iterion-cloud/iterion/pkg/forgetrigger"
 	"github.com/iterion-cloud/iterion/pkg/store"
@@ -59,12 +61,15 @@ func (s *Server) handleSetForgeRouting(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	if forge.RoutingSwitchExpandsSurface(ri.ForgeRouting, req.Lane, req.Mode) {
-		orgID, gerr := s.provisionOrgRequiringApproval(r.Context(), id, teamID, ri.Pool != nil && ri.Pool.Enabled)
+	review := forge.RoutingSwitchExpandsSurface(ri.ForgeRouting, req.Lane, req.Mode)
+	grant := mfa.Manage
+	if review {
+		orgID, selected, gerr := s.provisionDecision(r.Context(), id, teamID, ri.Pool != nil && ri.Pool.Enabled)
 		if gerr != nil {
 			httpError(w, http.StatusServiceUnavailable, "provision-approval gate unavailable: %v", gerr)
 			return
 		}
+		grant = selected
 		if orgID != "" {
 			writeJSONStatus(w, http.StatusConflict, map[string]string{
 				"error":  "approval_required",
@@ -75,9 +80,16 @@ func (s *Server) handleSetForgeRouting(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	ctx := store.WithTenant(r.Context(), teamID)
-	res, err := s.forgeOrchestrator.SetForgeRouting(ctx, teamID, integrationID, req.Lane, req.Mode, req.Force)
+	public := []string{req.Lane, req.Mode, strconv.FormatBool(req.Force)}
+	project, ok := s.projectionWriter(w, r, ri, grant, "forge-routing", public, review)
+	if !ok {
+		return
+	}
+	res, err := s.forgeOrchestrator.SetRoutingWith(ctx, teamID, integrationID, req.Lane, req.Mode, req.Force, project)
 	if err != nil {
-		s.writeForgeRoutingError(w, r, err)
+		if !errors.Is(err, errProjectionAnswered) {
+			s.writeForgeRoutingError(w, r, err)
+		}
 		return
 	}
 	s.auditTenant(r, teamID, "forge.integration.routing_set", "forge_integration", integrationID,
@@ -118,9 +130,15 @@ func (s *Server) handleSyncForgeSubscriptions(w http.ResponseWriter, r *http.Req
 		return
 	}
 	ctx := store.WithTenant(r.Context(), teamID)
-	report, err := s.forgeOrchestrator.SyncSubscriptions(ctx, teamID, integrationID)
+	project, ok := s.projectionWriter(w, r, ri, mfa.Manage, "forge-sync", nil, false)
+	if !ok {
+		return
+	}
+	report, err := s.forgeOrchestrator.SyncSubscriptionsWith(ctx, teamID, integrationID, project)
 	if err != nil {
-		s.writeForgeRoutingError(w, r, err)
+		if !errors.Is(err, errProjectionAnswered) {
+			s.writeForgeRoutingError(w, r, err)
+		}
 		return
 	}
 	s.auditTenant(r, teamID, "forge.integration.subscriptions_synced", "forge_integration", integrationID, nil)
@@ -178,4 +196,30 @@ func (s *Server) forgeSubscriptionProjector(st trigger.SubscriptionStore) forge.
 func (s *Server) forgeRoleBots() forgetrigger.RoleBots {
 	roles := s.roleBots()
 	return forgetrigger.RoleBots{Implementer: roles.Implementer, Reviewer: roles.Reviewer}
+}
+
+var errProjectionAnswered = errors.New("forge: projection request answered")
+
+func (s *Server) projectionWriter(w http.ResponseWriter, r *http.Request, before forge.RepoIntegration, grant, op string, public []string, review bool) (forge.ProjectionWrite, bool) {
+	start, ok := s.prepareTeamDoor(w, r, before.TenantID, grant, op, before.ID, public)
+	if !ok {
+		return nil, false
+	}
+	return func(ctx context.Context, ri forge.RepoIntegration, write func(context.Context) error) error {
+		err, answered := s.commitDoor(w, r.WithContext(ctx), start, public, func(tx context.Context) error {
+			if ri.TenantID != before.TenantID || ri.ID != before.ID || ri.Version != before.Version || ri.WebhookID != before.WebhookID {
+				return errPlatformCAS
+			}
+			if review && start.Version != 0 {
+				if e := s.checkProvisionGrant(tx, start, ri.Pool != nil && ri.Pool.Enabled); e != nil {
+					return e
+				}
+			}
+			return s.forgeIntegrations.WithProvisionVersion(tx, ri.ID, ri.Version, false, write)
+		})
+		if answered {
+			return errProjectionAnswered
+		}
+		return err
+	}, true
 }

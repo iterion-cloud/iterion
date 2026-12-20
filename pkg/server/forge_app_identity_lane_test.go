@@ -125,3 +125,42 @@ func TestAppConnectionMintsOncePerProfileAcrossDeliveries(t *testing.T) {
 		t.Fatalf("mints after the second delivery = %d, want %d — every lane rebuilt the client and minted its tokens again", got, afterFirst)
 	}
 }
+
+func TestAppSlugOnlyFollowsItsOwnClient(t *testing.T) {
+	s, _, _, _ := appConnWorldNoSlug(t)
+	ctx := t.Context()
+	read := func() forge.Connection {
+		c, err := s.forgeConnections.Get(ctx, "t1", "c-app")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	load := func(c forge.Connection) *cachedForgeAppClient {
+		if _, err := s.githubAppClientFor(ctx, c); err != nil {
+			t.Fatal("client unavailable")
+		}
+		return s.forgeAppClients[c.ID]
+	}
+	c := read()
+	old := load(c)
+	next := c
+	next.InstallationID++
+	if err := s.forgeConnections.Update(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	current := load(read())
+	old.client.OnSlugResolved("obsolete")
+	if read().AppSlug != "" || current.cfg.AppSlug != "" {
+		t.Fatal("old client modified the new installation")
+	}
+	s.forgetForgeAppClient(c.ID)
+	replaced := load(read())
+	current.client.OnSlugResolved("current")
+	if read().AppSlug != "current" || replaced.cfg.AppSlug != "" {
+		t.Fatal("callback mutated another cache entry")
+	}
+	if load(read()) == replaced {
+		t.Fatal("stale client survived discovery")
+	}
+}

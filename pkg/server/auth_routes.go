@@ -84,6 +84,7 @@ func (s *Server) registerAuthRoutes() {
 			return ""
 		},
 	)
+	s.mux.Handle("POST /api/me/mfa/step-up/verify", s.requireAuth(passwordProofLimit(s.handleVerifyStepUp)))
 	s.mux.Handle("GET /api/me/mfa", s.requireAuth(http.HandlerFunc(s.handleListFactors)))
 	s.mux.Handle("POST /api/me/mfa/totp/begin", s.requireAuth(passwordProofLimit(s.handleBeginTOTP)))
 	s.mux.Handle("POST /api/me/mfa/totp/finish", s.requireAuth(passwordProofLimit(s.handleFinishTOTP)))

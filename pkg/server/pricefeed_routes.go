@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/pricefeed"
 	"github.com/iterion-cloud/iterion/pkg/textclip"
 )
@@ -327,6 +329,23 @@ func execFeedsAllowedForCaller(platform bool, feeds json.RawMessage) bool {
 	return true
 }
 
+func priceFeedAction(r *http.Request, docID, operation string, exec bool) mfa.Action {
+	a := mfa.Action{Operation: operation, Target: docID, Use: mfa.Check}
+	id := r.PathValue("id")
+	switch docID {
+	case pricefeed.OrgConfigDocID(id):
+		a.Scope, a.Grant = mfa.ScopeForOrg(id), mfa.ManageOrg
+	case pricefeed.TeamConfigDocID(id):
+		a.Scope, a.Grant = mfa.ScopeForTeam("", id), mfa.Manage
+	default:
+		a.Scope = mfa.PlatformScope()
+	}
+	if exec || a.Scope == mfa.PlatformScope() {
+		a.Use, a.Category, a.Grant = mfa.StepUp, mfa.Platform, mfa.RequirePlatform
+	}
+	return a
+}
+
 // putPriceFeeds validates and stores (or clears) one scope's feed list —
 // the document docID — then records the write through audit, the
 // scope's own log.
@@ -347,76 +366,82 @@ func (s *Server) putPriceFeeds(w http.ResponseWriter, r *http.Request, scope, do
 		s.httpErrorFor(w, r, http.StatusBadRequest, "feeds is required (a list to replace, null to clear the record)")
 		return
 	}
-	prevUpdatedAt := time.Time{}
-	if rec, err := s.priceFeedConfigs.Get(r.Context(), docID); err != nil {
-		s.httpErrorFor(w, r, http.StatusInternalServerError, "%v", err)
-		return
-	} else if rec != nil {
-		prevUpdatedAt = rec.UpdatedAt
-	}
-	if req.ExpectedUpdatedAt != nil && !req.ExpectedUpdatedAt.Equal(prevUpdatedAt) {
-		s.httpErrorFor(w, r, http.StatusConflict, "price feeds changed concurrently — re-read and retry")
-		return
-	}
-
-	// The exec source type is the platform operator's capability (a
-	// command that runs ON THE SERVER): a tenant admin must not buy
-	// command execution with a feed list. Super-admin may configure one;
-	// the execution-side hatch (priceFeedExecEnv) is the second layer.
-	actor, _ := auth.FromContext(r.Context())
-	platform, err := s.platformBranch(r.Context(), actor)
-	if err != nil {
-		s.authError(w, r, err)
-		return
-	}
-	if !execFeedsAllowedForCaller(platform || s.cfg.DisableAuth, req.Feeds) {
-		s.httpErrorFor(w, r, http.StatusForbidden, "exec price feeds are the platform operator's — super-admin only, and the deployment must export %s=1", priceFeedExecEnv)
-		return
-	}
-
 	cleared := string(bytes.TrimSpace(req.Feeds)) == "null"
 	auditMeta := map[string]any{"cleared": cleared}
-	if cleared {
-		wrote, err, answered := s.platformCAS(w, r, scope == "platform" || platform, "platform-price-feeds", []any{docID, req}, func(tx context.Context) (bool, error) {
-			return s.priceFeedConfigs.DeleteIfUnchanged(tx, docID, prevUpdatedAt)
-		})
-		if answered {
+	rec := &pricefeed.ConfigRecord{UpdatedBy: s.requestUserID(r)}
+	exec := !execFeedsAllowedForCaller(false, req.Feeds)
+	if exec && !s.cfg.DisableAuth {
+		actor, _ := auth.FromContext(r.Context())
+		if !actor.IsSuperAdmin {
+			s.httpErrorFor(w, r, http.StatusForbidden, "exec price feeds are the platform operator's — super-admin only, and the deployment must export %s=1", priceFeedExecEnv)
 			return
 		}
-		if err != nil {
-			s.httpErrorFor(w, r, http.StatusInternalServerError, "%v", err)
+		if !s.platformAuthority(w, r) {
 			return
 		}
-		if !wrote {
-			s.httpErrorFor(w, r, http.StatusConflict, "price feeds changed concurrently — re-read and retry")
-			return
-		}
-	} else {
-		var feeds []pricefeed.FeedConfig
-		if err := json.Unmarshal(req.Feeds, &feeds); err != nil {
+	}
+	if !cleared {
+		if err := json.Unmarshal(req.Feeds, &rec.Feeds); err != nil {
 			s.httpErrorFor(w, r, http.StatusBadRequest, "feeds must be a list (or null to clear): %v", err)
 			return
 		}
-		rec := &pricefeed.ConfigRecord{Feeds: feeds, UpdatedBy: s.requestUserID(r)}
 		if err := pricefeed.ValidateConfig(rec); err != nil {
 			s.httpErrorFor(w, r, http.StatusBadRequest, "%v", err)
 			return
 		}
-		auditMeta["feeds"] = len(feeds)
-		wrote, err, answered := s.platformCAS(w, r, scope == "platform" || platform, "platform-price-feeds", []any{docID, req}, func(tx context.Context) (bool, error) {
-			return s.priceFeedConfigs.PutIfUnchanged(tx, docID, rec, prevUpdatedAt)
-		})
-		if answered {
-			return
+		auditMeta["feeds"] = len(rec.Feeds)
+	}
+	// Params may contain credentials. Bind only the public declaration,
+	// never the source command, URL or the raw PUT body.
+	inputs := []string{docID, rosterInput(req.ExpectedUpdatedAt), rosterInput(cleared)}
+	for _, feed := range rec.Feeds {
+		feed.Params = nil
+		inputs = append(inputs, rosterInput(feed))
+	}
+	a := priceFeedAction(r, docID, "price-feeds.put", exec)
+	start, ok := s.prepareDoor(w, r, a, inputs)
+	if !ok {
+		return
+	}
+	old, err := s.priceFeedConfigs.Get(r.Context(), docID)
+	if err != nil {
+		s.httpErrorFor(w, r, http.StatusInternalServerError, "price feeds unavailable")
+		return
+	}
+	var revision time.Time
+	if old != nil {
+		revision = old.UpdatedAt
+	}
+	if req.ExpectedUpdatedAt != nil && !req.ExpectedUpdatedAt.Equal(revision) {
+		s.httpErrorFor(w, r, http.StatusConflict, "price feeds changed concurrently — re-read and retry")
+		return
+	}
+	err, answered := s.commitDoor(w, r, start, inputs, func(tx context.Context) error {
+		var wrote bool
+		var err error
+		if cleared {
+			wrote, err = s.priceFeedConfigs.DeleteIfUnchanged(tx, docID, revision)
+		} else {
+			wrote, err = s.priceFeedConfigs.PutIfUnchanged(tx, docID, rec, revision)
 		}
 		if err != nil {
-			s.httpErrorFor(w, r, http.StatusInternalServerError, "%v", err)
-			return
+			return err
 		}
 		if !wrote {
-			s.httpErrorFor(w, r, http.StatusConflict, "price feeds changed concurrently — re-read and retry")
-			return
+			return errPlatformCAS
 		}
+		return nil
+	})
+	if answered {
+		return
+	}
+	if errors.Is(err, errPlatformCAS) {
+		s.httpErrorFor(w, r, http.StatusConflict, "price feeds changed concurrently — re-read and retry")
+		return
+	}
+	if err != nil {
+		s.httpErrorFor(w, r, http.StatusInternalServerError, "price feed write failed")
+		return
 	}
 	audit(auditMeta)
 	s.writePriceFeedsView(w, r, scope, docID)
@@ -454,12 +479,7 @@ func (s *Server) syncPriceFeeds(w http.ResponseWriter, r *http.Request, docID st
 	// states through the platform write together. The elected reconciler
 	// still writes directly. A retry in the transaction makes no network call.
 	actor, _ := auth.FromContext(r.Context())
-	platform, err := s.platformBranch(r.Context(), actor)
-	if err != nil {
-		s.authError(w, r, err)
-		return
-	}
-	protected := s.authSvc.RecordsEnabled() && (platform || docID == pricefeed.PlatformConfigDocID)
+	protected := s.authSvc.RecordsEnabled()
 	type observation struct {
 		id    string
 		state pricefeed.StateRecord
@@ -497,8 +517,6 @@ func (s *Server) syncPriceFeeds(w http.ResponseWriter, r *http.Request, docID st
 			s.httpErrorFor(w, r, http.StatusForbidden, "tenant management required for a tenant exec sync")
 			return
 		}
-		protected = false
-		save = s.priceFeedStates.Put
 	}
 	check := func(tx context.Context) error {
 		current, err := s.priceFeedConfigs.Get(tx, docID)
@@ -531,7 +549,7 @@ func (s *Server) syncPriceFeeds(w http.ResponseWriter, r *http.Request, docID st
 
 	}
 	var outcomes []pricefeed.SyncOutcome
-	if protected && exec {
+	if protected && exec && docID == pricefeed.PlatformConfigDocID {
 		op := auth.PriceFeedDispatch(req.Name, rec.UpdatedAt)
 		work := auth.DispatchWork{Check: check, Book: book, Send: func(ctx context.Context) auth.DispatchPhase {
 			attempted := false
@@ -557,6 +575,16 @@ func (s *Server) syncPriceFeeds(w http.ResponseWriter, r *http.Request, docID st
 			return
 		}
 	} else {
+		action := priceFeedAction(r, docID, "price-feeds.sync", false)
+		inputs := []string{docID, req.Name, rosterInput(rec.UpdatedAt)}
+		start, ok := s.prepareDoor(w, r, action, inputs)
+		if !ok {
+			return
+		}
+		if exec && start.Action.Authority == "platform" {
+			s.authError(w, r, auth.ErrNotDerivable)
+			return
+		}
 		for _, feed := range selected {
 			outcome, e := s.prepareFeed(r.Context(), docID, feed, save)
 			if e != nil {
@@ -565,8 +593,13 @@ func (s *Server) syncPriceFeeds(w http.ResponseWriter, r *http.Request, docID st
 			}
 			outcomes = append(outcomes, outcome)
 		}
-		if protected && !s.platformWrite(w, r, "platform-price-feeds-sync", []string{docID, req.Name}, book) {
-			return
+		if protected {
+			if err, answered := s.commitDoor(w, r, start, inputs, book); answered {
+				return
+			} else if err != nil {
+				s.httpErrorFor(w, r, http.StatusInternalServerError, "price feed sync not confirmed")
+				return
+			}
 		}
 	}
 	s.writeJSONFor(w, r, priceFeedsSyncResponse{Results: outcomes})

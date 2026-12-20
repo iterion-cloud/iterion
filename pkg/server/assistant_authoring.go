@@ -424,6 +424,19 @@ func (s *Server) handleAuthoringChange(w http.ResponseWriter, r *http.Request, c
 		}
 		defer release()
 	}
+	var intent botSourceIntent
+	if editor := strings.TrimSpace(req.EditorPath); commit && strings.HasPrefix(editor, botSourceEditorScheme) {
+		team, slug, _, err := parseBotSourceEditorPathServer(editor)
+		if err != nil {
+			s.authoringError(w, r, err)
+			return
+		}
+		var ok bool
+		intent, ok = s.beginBotSource(w, r, team, slug, "bot-source-authoring", req)
+		if !ok {
+			return
+		}
+	}
 	target, err := s.resolveAuthoringTarget(r, req.EditorPath)
 	if err != nil {
 		s.authoringError(w, r, err)
@@ -454,12 +467,8 @@ func (s *Server) handleAuthoringChange(w http.ResponseWriter, r *http.Request, c
 		writeJSON(w, authoringChangeResponse{Files: previews, Version: target.version, Saved: false, Validation: validation})
 		return
 	}
-	version, recovery, warnings, err := s.commitAuthoring(r, target, previews, resolved)
+	version, recovery, warnings, err := s.commitAuthoring(w, r, intent, target, previews, resolved)
 	if err != nil {
-		if s.answeredPlatformWrite(w, r, err) {
-			return
-		}
-
 		// A typed refusal of the write (the engine floor the edit's syntax
 		// asks for) carries its code, like a refusal of the preview: the
 		// client acts on the code, not on the sentence.
@@ -1094,7 +1103,7 @@ func validateChangedAuthoringManifest(files map[string]string, previews []author
 	return nil
 }
 
-func (s *Server) commitAuthoring(r *http.Request, target *authoringTarget, previews []authoringPreviewFile, resolved []resolvedAuthoringFile) (int, []authoringRecovery, []string, error) {
+func (s *Server) commitAuthoring(w http.ResponseWriter, r *http.Request, intent botSourceIntent, target *authoringTarget, previews []authoringPreviewFile, resolved []resolvedAuthoringFile) (int, []authoringRecovery, []string, error) {
 	if target.files != nil {
 		for _, preview := range previews {
 			if preview.Operation == "create" {
@@ -1154,7 +1163,7 @@ func (s *Server) commitAuthoring(r *http.Request, target *authoringTarget, previ
 		for _, p := range previews {
 			presented[p.Path] = p.presented
 		}
-		out, _, err := s.storeBotSource(r.Context(), target.teamID, target.userID, bs, presented, "")
+		out, _, err := s.storeBotSource(w, r, intent, target.userID, bs, presented, "")
 		if err != nil {
 			return 0, nil, nil, err
 		}

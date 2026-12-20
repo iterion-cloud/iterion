@@ -1,10 +1,12 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/forge"
 	forgegithub "github.com/iterion-cloud/iterion/pkg/forge/github"
 )
@@ -37,6 +39,10 @@ func (s *Server) handleForgeConnectionRefresh(w http.ResponseWriter, r *http.Req
 		httpError(w, http.StatusBadRequest, "refresh applies to GitHub-App connections only")
 		return
 	}
+	starter, ok := s.prepareTeamDoor(w, r, teamID, mfa.View, "forge-reprobe", conn.ID, nil)
+	if !ok {
+		return
+	}
 	cfg, _, appErr := s.githubAppConfigForConnection(r.Context(), conn)
 	if appErr != nil {
 		// Never 502 here: resolving the App reads iterion's own store and
@@ -53,7 +59,14 @@ func (s *Server) handleForgeConnectionRefresh(w http.ResponseWriter, r *http.Req
 	}
 	// Re-sync the stored grant AND the installation account with the live
 	// ones (the mint reads the first, the security-read key the second).
-	s.syncGrantedPermissions(r.Context(), conn, inst.Permissions, inst.Login)
+	if err, answered := s.commitDoor(w, r, starter, nil, func(tx context.Context) error {
+		return s.syncGrantedPermissions(tx, conn, inst.Permissions, inst.Login)
+	}); answered {
+		return
+	} else if err != nil {
+		httpError(w, http.StatusInternalServerError, "could not record the installation grants")
+		return
+	}
 
 	out := forgeConnectionHealth{
 		Status:               string(conn.Status),
@@ -81,6 +94,12 @@ func (s *Server) handleForgeConnectionRefresh(w http.ResponseWriter, r *http.Req
 	if tokenPerms, ok := forgegithub.LastMintedPermissions(conn.InstallationID); ok {
 		out.TokenPermissions = tokenPerms
 		out.TokenMissingPermissions = missingDeliveryFor(conn, tokenPerms)
+	}
+	if starter.Version != 0 {
+		if _, err := s.authSvc.CheckStarter(r.Context(), starter); err != nil {
+			s.authError(w, r, err)
+			return
+		}
 	}
 	writeJSON(w, out)
 }

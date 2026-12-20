@@ -300,7 +300,7 @@ function identityIndependentDoor(location: string, serverInfo: ServerInfo | null
 // "anonymous" state and dispatches to the matching public view.
 function AuthGate() {
   const attempt = useSyncExternalStore(subscribeSignIn, currentSignIn);
-  const { status, signOut, isRestricted, mfaRestricted, mfaStateUnknown, sessionLineage, activeRole, retryConnection, retryKeychainUnlock, signOutUnconfirmed } = useAuth();
+  const { status, signOut, isRestricted, mfaRestricted, mfaStateUnknown, sessionLineage, formLineage, activeRole, retryConnection, retryKeychainUnlock, signOutUnconfirmed } = useAuth();
   const [location] = useLocation();
   const serverInfo = useServerInfoStore((s) => s.info);
 
@@ -311,7 +311,7 @@ function AuthGate() {
     return () => setUnauthorizedHandler(null);
   }, [signOut]);
 
-  if (attempt && status !== "signing_out") {
+  if (attempt && status !== "signing_out" && (!attempt.step || status !== "loading")) {
     return <VerifySignIn key={attempt.version} attempt={attempt} />;
   }
   if (status === "loading") {
@@ -536,7 +536,7 @@ function AuthGate() {
   // /x/<id>/studio/… with nothing else to change.
   return (
     <Router base={STUDIO_BASE}>
-      <StudioShell key={sessionLineage} activeRole={activeRole} isRestricted={isRestricted} />
+      <StudioShell key={formLineage ?? sessionLineage} activeRole={activeRole} isRestricted={isRestricted} />
     </Router>
   );
 }

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/iterion-cloud/iterion/pkg/auth"
 	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/auth/passwordseal"
 	"github.com/iterion-cloud/iterion/pkg/identity"
@@ -23,6 +24,7 @@ type resetPolicy struct {
 	seal              bool
 	records           migrate.Entry
 	claim, activation time.Time
+	stepUpClaim       time.Time
 	assumed           bool
 }
 
@@ -78,7 +80,7 @@ func checkResetPolicy(ctx context.Context, ledger resetLedger, fleet migrate.Fle
 		applied[e.StepID] = true
 	}
 	var policy resetPolicy
-	for _, id := range []string{passwordseal.StepID, identity.RecordsStep, mfa.EnforcementStep} {
+	for _, id := range []string{passwordseal.StepID, identity.RecordsStep, mfa.EnforcementStep, mfa.StepUpStep} {
 		observation, err := readMigration(ctx, ledger, id, func(string, ...any) {})
 		if err != nil {
 			return resetPolicy{}, errUnreadableResetLedger
@@ -94,6 +96,13 @@ func checkResetPolicy(ctx context.Context, ledger resetLedger, fleet migrate.Fle
 		}
 		if id == passwordseal.StepID {
 			policy.seal = true
+			continue
+		}
+		if id == mfa.StepUpStep {
+			policy.stepUpClaim = observation.entry.FirstApplyAt()
+			if policy.activation.IsZero() || policy.stepUpClaim.IsZero() {
+				return resetPolicy{}, errors.New("incomplete MFA step-up claim")
+			}
 			continue
 		}
 		if id == mfa.EnforcementStep {
@@ -122,6 +131,15 @@ func checkResetPolicy(ctx context.Context, ledger resetLedger, fleet migrate.Fle
 	return policy, nil
 }
 
+// Bind only dates established by the ledger. The audited outage override
+// runs solely in the offline service and cannot fabricate a grace clock.
+func (p resetPolicy) bindObservers(svc *auth.Service) {
+	if !p.assumed {
+		svc.SetEnforcementObserver(func() (time.Time, time.Time, bool) { return p.claim, p.activation, true })
+		svc.SetStepUpObserver(func() (time.Time, time.Time, bool) { return p.stepUpClaim, p.stepUpClaim, true })
+	}
+}
+
 // Recheck the ledger and fleet after opening the recovery service. A new
 // claim can change the required snapshot, key agreement or policy dates.
 func (p resetPolicy) recheck(ctx context.Context, ledger resetLedger, fleet migrate.FleetReader, names []string) error {
@@ -130,7 +148,8 @@ func (p resetPolicy) recheck(ctx context.Context, ledger resetLedger, fleet migr
 		return err
 	}
 	if p.seal != latest.seal || p.records.ClaimSnapshot != latest.records.ClaimSnapshot ||
-		!p.records.FirstApplyAt().Equal(latest.records.FirstApplyAt()) || !p.claim.Equal(latest.claim) || !p.activation.Equal(latest.activation) {
+		!p.records.FirstApplyAt().Equal(latest.records.FirstApplyAt()) || !p.claim.Equal(latest.claim) || !p.activation.Equal(latest.activation) ||
+		!p.stepUpClaim.Equal(latest.stepUpClaim) {
 		return errors.New("migration state changed while preparing offline recovery, retry the operation")
 	}
 	return nil

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useLocation } from "wouter";
 import { ApiError, sendAuth, type AuthSession } from "@/api/auth";
+import { answerStep, requirements, validRequirements } from "@/api/stepUp";
 import { reconcileSession } from "@/api/actNotices";
 import { signOutInProgress } from "@/api/client";
 import { Button } from "@/components/ui/Button";
@@ -9,7 +10,7 @@ import { useAuth } from "./AuthContext";
 import {
   continueChallenge, currentSignIn, endSignIn, failSignIn, safeDestination, type SignInAttempt,
 } from "./signInAttempt";
-import { consumeProofReturn } from "./freshProof";
+import { consumeProofReturn, matchesProofReturn } from "./freshProof";
 
 export function ProofReturn() {
   const { user } = useAuth();
@@ -34,7 +35,7 @@ type Reply = AuthSession | { authorize_url: string } | { done: true };
 
 export default function VerifySignIn({ attempt }: { attempt: SignInAttempt }) {
   const [, navigate] = useLocation();
-  const { completeSignIn, credentialSignedOut } = useAuth();
+  const { completeSignIn, credentialSignedOut, user, sessionLineage, adoptStepUp } = useAuth();
   const [message, setMessage] = useState("");
   const { prompt, changed, next, abort } = attempt;
 
@@ -69,6 +70,19 @@ export default function VerifySignIn({ attempt }: { attempt: SignInAttempt }) {
     setMessage("");
     const link = factor.kind === "link";
     try {
+      if (attempt.step) {
+        const id = attempt.step.act_id;
+        if (!validRequirements(attempt.step) || typeof id !== "string" || !user?.id || !sessionLineage ||
+            !matchesProofReturn(user.id, next)) throw new Error();
+        const reply = await answerStep(id, prompt, choice, code, user.id, sessionLineage, abort.signal);
+        if (!("session" in reply) || currentSignIn() !== attempt ||
+            !await adoptStepUp(reply.session, abort.signal) || currentSignIn() !== attempt) throw new Error();
+        // Browser navigation discarded the original form. Return to its
+        // review screen without sending anything on the user's behalf.
+        navigate(safeDestination(next), { replace: true });
+        endSignIn();
+        return;
+      }
       const result = await sendAuth<Reply>("/auth/mfa/verify", {
         method: "POST",
         signal: abort.signal,
@@ -100,6 +114,11 @@ export default function VerifySignIn({ attempt }: { attempt: SignInAttempt }) {
       endSignIn();
     } catch (error) {
       if (currentSignIn() !== attempt) return;
+      if (attempt.step) {
+        reconcileSession();
+        failSignIn("Verification not confirmed. Review the action again.");
+        return;
+      }
       if (continueChallenge(error, next, changed)) return;
       if (error instanceof ApiError && error.status === 401) {
         setMessage("Invalid or expired proof. Try a new code or restart sign-in.");
@@ -112,7 +131,8 @@ export default function VerifySignIn({ attempt }: { attempt: SignInAttempt }) {
   return (
     <main className="min-h-screen flex items-center justify-center bg-surface-0 text-fg-default p-4">
       <section className="w-full max-w-md rounded-lg border border-border-subtle bg-surface-1 p-6">
-        <h1 className="text-headline font-semibold mb-4">Verify your sign-in</h1>
+        <h1 className="text-headline font-semibold mb-4">{attempt.step ? "Fresh proof required for " + attempt.step.category : "Verify your sign-in"}</h1>
+        {attempt.step && <p className="mb-4">{requirements(attempt.step)}</p>}
         {changed && <p className="mb-4">Your new password is in effect. Finish verification to sign in.</p>}
         {message && <p className="mb-3" role="alert">{message}</p>}
         {prompt ? (

@@ -164,8 +164,19 @@ func TestSecurityReadPatch_RollsBackWhenThePersistFails(t *testing.T) {
 		return "ghs_minted", time.Time{}, nil
 	}
 	s.forgeConnections = failingUpdateConnStore{s.forgeConnections}
+	revocations := 0
+	s.forgeHTTPClient().Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method != http.MethodDelete || r.URL.Host != "api.github.com" || r.URL.Path != "/installation/token" {
+			t.Fatal("unexpected cleanup request")
+		}
+		revocations++
+		return &http.Response{Request: r, StatusCode: http.StatusNoContent, Body: http.NoBody}, nil
+	})
 
 	w := patchSecurityRead(t, s, "c1", true)
+	if revocations != 1 {
+		t.Fatal("failed persistence did not revoke the unused grant exactly once")
+	}
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("code=%d, want 500", w.Code)
 	}

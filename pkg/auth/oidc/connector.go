@@ -45,11 +45,21 @@ type Connector interface {
 	SupportsPKCE() bool
 }
 
+// FreshConnector can request a new authentication and verify its time.
+// Userinfo-only connectors are ineligible for timed proofs.
+type FreshConnector interface {
+	Connector
+	AuthorizeFreshURL(ctx context.Context, redirectURI, state, codeVerifier string, maximumAge time.Duration) (string, error)
+}
+
 // ExternalUser is the post-exchange identity returned by every
 // connector. The Subject is the provider's stable per-account
 // identifier; we never use Email as a key because providers let
 // users change their email.
 type ExternalUser struct {
+	// AuthTime is present only for a verified ID token whose subject
+	// matches the profile. A callback timestamp is never asserted time.
+	AuthTime time.Time
 	Provider string
 	Subject  string
 	Email    string
@@ -82,11 +92,26 @@ var (
 
 // LinkAnswer binds a browser state to a server-side MFA challenge.
 // The opaque digest is never accepted at a public endpoint.
-type LinkAnswer struct{ Challenge, Factor, Provider string }
+type LinkAnswer struct {
+	Challenge, Factor, Provider string
+	// Only a step-up has a provider request clock. Opening answers are
+	// deliberately unable to consume a challenge with this binding.
+	StartedAt  time.Time
+	MaximumAge time.Duration
+}
 
 // PendingAuth captures the per-flow state held server-side between
 // /start and /callback. Stored in a StateStore (memory by default).
+// LinkStart distinguishes a generation-zero link from an older writer's
+// incomplete state. It contains no copy of the initiating credential.
+type LinkStart struct {
+	Version       int
+	StandingStamp int64
+	AccessExpires time.Time
+}
+
 type PendingAuth struct {
+	LinkStart    LinkStart
 	Answer       *LinkAnswer
 	Provider     string
 	State        string
@@ -166,6 +191,10 @@ func NewMemoryStateStore(ttl time.Duration) *MemoryStateStore {
 func (s *MemoryStateStore) Put(_ context.Context, p PendingAuth) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if p.Answer != nil {
+		answer := *p.Answer
+		p.Answer = &answer
+	}
 	s.m[p.State] = p
 	return nil
 }

@@ -534,10 +534,7 @@ func ResolveBotPath(name string, paths []string) (string, error) {
 // ResolveBotPath and the dispatcher's RoutingRunner so a ticket's
 // bot/assignee need not match the catalogue's exact spelling.
 func NormalizeName(s string) string {
-	s = strings.ToLower(strings.TrimSpace(s))
-	s = strings.ReplaceAll(s, "_", "-")
-	s = strings.ReplaceAll(s, " ", "-")
-	return s
+	return bundle.NormalizeBotName(s)
 }
 
 // BotsDirName is the conventional committable bot directory at a

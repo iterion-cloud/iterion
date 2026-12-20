@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/iterion-cloud/iterion/pkg/dsl/unit"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -21,6 +20,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/dsl/canon"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 	"github.com/iterion-cloud/iterion/pkg/dsl/parser"
+	"github.com/iterion-cloud/iterion/pkg/dsl/unit"
 	"github.com/iterion-cloud/iterion/pkg/dsl/workflowfile"
 	"github.com/iterion-cloud/iterion/pkg/runview"
 	"github.com/iterion-cloud/iterion/pkg/store"
@@ -239,7 +239,10 @@ func (s *Server) putBotSourceFor(w http.ResponseWriter, r *http.Request, tenantI
 		s.httpErrorFor(w, r, http.StatusBadRequest, "invalid body: %v", err)
 		return
 	}
-	s.putBotSourceBundle(w, r, tenantID, userID, slug, req)
+	intent, ok := s.beginBotSource(w, r, tenantID, slug, "bot-source-put", req)
+	if ok {
+		s.putBotSourceBundle(w, r, intent, userID, req)
+	}
 }
 
 // putBotSourceBundle writes a whole bundle to the team bot store: Validate
@@ -247,7 +250,8 @@ func (s *Server) putBotSourceFor(w http.ResponseWriter, r *http.Request, tenantI
 // compile, the engine floor and the version pin. It is the one write path of
 // a whole bundle, shared by the JSON PUT and the archive import. notices are
 // the caller's own warnings, answered with the write's.
-func (s *Server) putBotSourceBundle(w http.ResponseWriter, r *http.Request, tenantID, userID, slug string, req botSourcePutReq, notices ...string) {
+func (s *Server) putBotSourceBundle(w http.ResponseWriter, r *http.Request, intent botSourceIntent, userID string, req botSourcePutReq, notices ...string) {
+	tenantID, slug := intent.tenant, intent.slug
 	bs := botsource.BotSource{TenantID: tenantID, Slug: slug, Files: req.Files, Version: req.Version, ID: req.ID}
 	if req.Version != 0 && req.ID == "" {
 		s.httpErrorFor(w, r, http.StatusConflict, "bot source %q carries no identity: an update presents the id its read answered (the bundle response's), and none came — reload the bot and redo the edit", slug)
@@ -318,7 +322,7 @@ func (s *Server) putBotSourceBundle(w http.ResponseWriter, r *http.Request, tena
 	for path, digest := range req.StoredSHA256 {
 		presented[path] = digest
 	}
-	s.writeBotSource(w, r, tenantID, userID, bs, presented, "", warnings...)
+	s.writeBotSource(w, r, intent, userID, bs, presented, "", warnings...)
 }
 
 // platformPushWarnings surfaces the known gaps a platform push does NOT
@@ -397,12 +401,6 @@ func (s *Server) handlePutBotSourceFile(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) putBotSourceFileFor(w http.ResponseWriter, r *http.Request, tenantID, userID, slug string) {
-	ctx := store.WithTenant(r.Context(), tenantID)
-	bs, err := s.botSources.GetBySlug(ctx, tenantID, slug)
-	if err != nil {
-		s.botSourceError(w, r, err)
-		return
-	}
 	var body botSourceFilePutReq
 	r.Body = http.MaxBytesReader(w, r.Body, maxBotSourceBody)
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -410,12 +408,18 @@ func (s *Server) putBotSourceFileFor(w http.ResponseWriter, r *http.Request, ten
 		return
 	}
 	path := strings.TrimSpace(r.PathValue("path"))
-	// Clone before mutating: the store may hand out its live map (memory
-	// store), and a write that Validate then REJECTS must not have already
-	// poisoned the stored row — one rejected traversal key otherwise bricks
-	// the bot (unwritable and unlaunchable) and races concurrent launches.
-	// The bundle as read is kept beside it: the engine-floor guard judges the
-	// resulting state against what the write was decided on.
+	intent, ok := s.beginBotSource(w, r, tenantID, slug, "bot-source-file-put", path, body)
+	if !ok {
+		return
+	}
+	ctx := store.WithTenant(r.Context(), tenantID)
+	bs, err := s.botSources.GetBySlug(ctx, tenantID, slug)
+	if err != nil {
+		s.botSourceError(w, r, err)
+		return
+	}
+	// Keep the read alongside the proposed write. The engine floor
+	// compares the two even when both were read from detached maps.
 	storedBundle := &botsource.BotSource{Slug: bs.Slug, Files: bs.Files}
 	files := make(map[string]string, len(bs.Files)+1)
 	for k, v := range bs.Files {
@@ -493,7 +497,7 @@ func (s *Server) putBotSourceFileFor(w http.ResponseWriter, r *http.Request, ten
 	if body.StoredSHA256 != "" {
 		presented = map[string]string{path: body.StoredSHA256}
 	}
-	s.writeBotSource(w, r, tenantID, userID, bs, presented, "", append(engineWarnings, foldWarnings...)...)
+	s.writeBotSource(w, r, intent, userID, bs, presented, "", append(engineWarnings, foldWarnings...)...)
 }
 
 func (s *Server) handleDeleteBotSourceFile(w http.ResponseWriter, r *http.Request) {
@@ -508,12 +512,6 @@ func (s *Server) handleDeleteBotSourceFile(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) deleteBotSourceFileFor(w http.ResponseWriter, r *http.Request, tenantID, userID, slug string) {
-	ctx := store.WithTenant(r.Context(), tenantID)
-	bs, err := s.botSources.GetBySlug(ctx, tenantID, slug)
-	if err != nil {
-		s.botSourceError(w, r, err)
-		return
-	}
 	path := strings.TrimSpace(r.PathValue("path"))
 	if path == botsource.MainBotFile {
 		s.httpErrorFor(w, r, http.StatusBadRequest, "cannot delete %s (the bundle entry)", botsource.MainBotFile)
@@ -542,6 +540,16 @@ func (s *Server) deleteBotSourceFileFor(w http.ResponseWriter, r *http.Request, 
 	if !ok {
 		return
 	}
+	intent, ok := s.beginBotSource(w, r, tenantID, slug, "bot-source-file-delete", path, botID, version)
+	if !ok {
+		return
+	}
+	ctx := store.WithTenant(r.Context(), tenantID)
+	bs, err := s.botSources.GetBySlug(ctx, tenantID, slug)
+	if err != nil {
+		s.botSourceError(w, r, err)
+		return
+	}
 	if version != 0 && botID == "" {
 		s.httpErrorFor(w, r, http.StatusConflict, "bot source %q carries no identity: a delete pinned to a version presents the id its read answered (the bundle response's), and none came — reload the bot and redo the edit", slug)
 		return
@@ -549,9 +557,7 @@ func (s *Server) deleteBotSourceFileFor(w http.ResponseWriter, r *http.Request, 
 	if botID != "" {
 		bs.ID = botID
 	}
-	// Clone before mutating — same aliasing hazard as the file put above. The
-	// bundle as read is kept beside it: the engine-floor guard judges the
-	// resulting state against what the write was decided on.
+	// Keep the read alongside the proposed write, as in file PUT.
 	storedBundle := &botsource.BotSource{Slug: bs.Slug, Files: bs.Files}
 	files := make(map[string]string, len(bs.Files))
 	for k, v := range bs.Files {
@@ -600,19 +606,17 @@ func (s *Server) deleteBotSourceFileFor(w http.ResponseWriter, r *http.Request, 
 	// The file is removed by name: a knowing removal, which no reading of
 	// it decided (storeBotSource). The presented id rides bs.ID: the store
 	// write's identity guard judges it against its own re-read.
-	s.writeBotSource(w, r, tenantID, userID, bs, nil, path, engineWarnings...)
+	s.writeBotSource(w, r, intent, userID, bs, nil, path, engineWarnings...)
 }
 
 // writeBotSource persists a create-or-update: an existing slug updates in place
 // (preserving the id), a new slug creates. warnings ride the response so a
 // push learns its known gaps immediately (see platformPushWarnings).
 // presented and removedByName are storeBotSource's.
-func (s *Server) writeBotSource(w http.ResponseWriter, r *http.Request, tenantID, userID string, bs botsource.BotSource, presented map[string]string, removedByName string, warnings ...string) {
-	out, created, err := s.storeBotSource(r.Context(), tenantID, userID, bs, presented, removedByName)
+func (s *Server) writeBotSource(w http.ResponseWriter, r *http.Request, intent botSourceIntent, userID string, bs botsource.BotSource, presented map[string]string, removedByName string, warnings ...string) {
+	tenantID := intent.tenant
+	out, created, err := s.storeBotSource(w, r, intent, userID, bs, presented, removedByName)
 	if err != nil {
-		if s.answeredPlatformWrite(w, r, err) {
-			return
-		}
 		var deleted botSourceDeletedError
 		switch {
 		case s.writeStoredFileRefusal(w, r, err):
@@ -662,32 +666,20 @@ func (e botSourceDeletedError) Error() string {
 // store's conflict (ErrVersionConflict, 409), checked here before the files
 // are, so no file is judged at a version the write would not land on; a bot
 // created since its absence was read is a 409 too. A write that changes the
-// bundle's credential facts asks the derivation chokepoint first
-// (botCredentialWriteAdmitted), a creation judged against no bundle at all.
+// bundle's credential facts asks the derivation chokepoint first.
+// A creation checks both its own grants and any lower tier it hides.
 // created reports a creation.
-func (s *Server) storeBotSource(ctx context.Context, tenantID, userID string, bs botsource.BotSource, presented map[string]string, removedByName string) (out botsource.BotSource, created bool, err error) {
-	if !botsource.IsPlatform(tenantID) || !s.authSvc.RecordsEnabled() {
-		return s.persistBotSource(ctx, tenantID, userID, bs, presented, removedByName)
+func (s *Server) storeBotSource(w http.ResponseWriter, r *http.Request, intent botSourceIntent, userID string, bs botsource.BotSource, presented map[string]string, removedByName string) (out botsource.BotSource, created bool, err error) {
+	if bs.TenantID != intent.tenant || bs.Slug != intent.slug {
+		return out, false, botsource.ErrPublication
 	}
-	inputs := []string{tenantID, bs.Slug, bs.ID, strconv.Itoa(bs.Version), botsource.Digest(bs.Files), removedByName}
-	var storeErr error
-	replay, err := s.platformMutation(ctx, "platform-bot-write", inputs, func(tx context.Context) error {
-		out, created, storeErr = s.persistBotSource(tx, tenantID, userID, bs, presented, removedByName)
-		return storeErr
-	})
-	if replay || err != nil && (storeErr == nil || !errors.Is(err, storeErr)) {
-		return botsource.BotSource{}, false, platformWriteResult{err}
-	}
-	return out, created, err
-}
-
-func (s *Server) persistBotSource(ctx context.Context, tenantID, userID string, bs botsource.BotSource, presented map[string]string, removedByName string) (out botsource.BotSource, created bool, err error) {
+	tenantID := intent.tenant
 	// The sandbox image the bundle names is the operator's image policy's to
 	// admit, here where every update and creation of a bot's files lands.
 	if err := s.refuseBundleSandboxImages(bs.Files); err != nil {
 		return botsource.BotSource{}, false, err
 	}
-	ctx = store.WithTenant(ctx, tenantID)
+	ctx := store.WithTenant(r.Context(), tenantID)
 	existing, err := s.botSources.GetBySlug(ctx, tenantID, bs.Slug)
 	switch {
 	case err == nil:
@@ -708,12 +700,13 @@ func (s *Server) persistBotSource(ctx context.Context, tenantID, userID string, 
 		if err := checkStoredBotFiles(existing.Files, bs.Files, presented, removedByName); err != nil {
 			return botsource.BotSource{}, false, err
 		}
-		if err := s.botCredentialWriteAdmitted(ctx, bs.Slug, existing.Files, bs.Files); err != nil {
-			return botsource.BotSource{}, false, err
-		}
-		bs.ID = existing.ID
+		changed := botCredentialFacts(bs.Files).changedFrom(botCredentialFacts(existing.Files))
 		bs.UpdatedBy = userID
-		out, err = s.botSources.Update(ctx, bs)
+		err = s.publishBotSource(w, r, intent, changed, func(_ context.Context, p botsource.Publication) error {
+			var err error
+			out, err = p.Update(bs)
+			return err
+		})
 		return out, false, err
 	case errors.Is(err, botsource.ErrNotFound):
 		// An if-match token names a row the caller READ. Falling through to
@@ -723,11 +716,8 @@ func (s *Server) persistBotSource(ctx context.Context, tenantID, userID string, 
 		if bs.Version != 0 {
 			return botsource.BotSource{}, false, botSourceDeletedError{bs.Slug, bs.Version}
 		}
-		if err := s.botCredentialWriteAdmitted(ctx, bs.Slug, nil, bs.Files); err != nil {
-			return botsource.BotSource{}, false, err
-		}
 		bs.CreatedBy = userID
-		out, err = s.botSources.Create(ctx, bs)
+		out, err = s.createBotSource(w, r, intent, bs)
 		return out, true, err
 	default:
 		return botsource.BotSource{}, false, err
@@ -746,12 +736,6 @@ func (s *Server) handleDeleteBotSource(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteBotSourceFor(w http.ResponseWriter, r *http.Request, tenantID, slug string) {
-	ctx := store.WithTenant(r.Context(), tenantID)
-	bs, err := s.botSources.GetBySlug(ctx, tenantID, slug)
-	if err != nil {
-		s.botSourceError(w, r, err)
-		return
-	}
 	// The if-match token and the identity the per-file DELETE beside this one
 	// takes, on the same query tokens and the same contract: removing a WHOLE
 	// bot is the heaviest write of the family, so it is held to no less than
@@ -774,6 +758,16 @@ func (s *Server) deleteBotSourceFor(w http.ResponseWriter, r *http.Request, tena
 	if !ok {
 		return
 	}
+	intent, ok := s.beginBotSource(w, r, tenantID, slug, "bot-source-delete", botID, version)
+	if !ok {
+		return
+	}
+	ctx := store.WithTenant(r.Context(), tenantID)
+	bs, err := s.botSources.GetBySlug(ctx, tenantID, slug)
+	if err != nil {
+		s.botSourceError(w, r, err)
+		return
+	}
 	if version != 0 && botID == "" {
 		s.httpErrorFor(w, r, http.StatusConflict, "bot source %q carries no identity: a delete pinned to a version presents the id its read answered (the bundle response's), and none came — reload the bot and redo the delete", slug)
 		return
@@ -786,23 +780,28 @@ func (s *Server) deleteBotSourceFor(w http.ResponseWriter, r *http.Request, tena
 	// run the bundle of the tier below, so the delete is judged as a write
 	// of that bundle over this one. A slug nothing answers below leaves the
 	// lanes no bot to run, and its delete chooses no credential.
-	below, err := s.botFallThroughFiles(r.Context(), tenantID, bs.Slug)
-	if err != nil {
-		s.httpErrorFor(w, r, http.StatusServiceUnavailable, "%v", err)
+	if version != 0 && version != bs.Version {
+		s.botSourceError(w, r, botsource.ErrVersionConflict)
 		return
 	}
-	if below != nil {
-		if err := s.botCredentialWriteAdmitted(ctx, bs.Slug, bs.Files, below); err != nil {
-			s.writeBotCredentialRefusal(w, r, err)
-			return
-		}
+	below, err := s.botFallback(r.Context(), tenantID, bs.Slug)
+	if err != nil {
+		s.httpErrorFor(w, r, http.StatusServiceUnavailable, "bot source fallback unavailable")
+		return
 	}
-	if botsource.IsPlatform(tenantID) && s.authSvc.RecordsEnabled() {
-		if !s.platformWrite(w, r.WithContext(ctx), "platform-bot-delete", []any{tenantID, bs.ID, version}, func(tx context.Context) error { return s.botSources.Delete(tx, bs.ID, version) }) {
-			return
+	changed := below.changedFrom(botCredentialFacts(bs.Files))
+	err = s.publishBotSource(w, r, intent, changed, func(tx context.Context, p botsource.Publication) error {
+		if err := s.checkBotFallback(tx, intent, below); err != nil {
+			return err
 		}
-	} else if err := s.botSources.Delete(ctx, bs.ID, version); err != nil {
-		s.botSourceError(w, r, err)
+		// Even without a client if-match, never delete a version other
+		// than the one the credential decision compared.
+		return p.Delete(bs)
+	})
+	if err != nil {
+		if !s.writeBotCredentialRefusal(w, r, err) {
+			s.botSourceError(w, r, err)
+		}
 		return
 	}
 	s.auditBotSource(r, tenantID, "deleted", bs)
@@ -858,6 +857,10 @@ func (s *Server) forkBotSourceFor(w http.ResponseWriter, r *http.Request, tenant
 		s.httpErrorFor(w, r, http.StatusBadRequest, "invalid body: %v", err)
 		return
 	}
+	intent, ok := s.beginBotSource(w, r, tenantID, slug, "bot-source-fork", req)
+	if !ok {
+		return
+	}
 	files, resolvedID, err := s.catalogBundleFiles(req.From)
 	if err != nil {
 		s.httpErrorFor(w, r, http.StatusBadRequest, "%v", err)
@@ -878,30 +881,15 @@ func (s *Server) forkBotSourceFor(w http.ResponseWriter, r *http.Request, tenant
 		s.botSourceError(w, r, err)
 		return
 	}
-	// A fork is a creation: the catalogue bot's credential facts become the
-	// team's own, judged against no bundle at all.
-	if err := s.botCredentialWriteAdmitted(r.Context(), slug, nil, bs.Files); err != nil {
-		s.writeBotCredentialRefusal(w, r, err)
-		return
-	}
 	if err := s.refuseBundleSandboxImages(bs.Files); err != nil {
 		s.botSourceError(w, r, err)
 		return
 	}
-	var out botsource.BotSource
-	if botsource.IsPlatform(tenantID) && s.authSvc.RecordsEnabled() {
-		if !s.platformWrite(w, r, "platform-bot-fork", []string{tenantID, slug}, func(tx context.Context) error {
-			var e error
-			out, e = s.botSources.Create(store.WithTenant(tx, tenantID), bs)
-			return e
-		}) {
-			return
-		}
-	} else {
-		out, err = s.botSources.Create(store.WithTenant(r.Context(), tenantID), bs)
-	}
+	out, err := s.createBotSource(w, r, intent, bs)
 	if err != nil {
-		s.botSourceError(w, r, err)
+		if !s.writeBotCredentialRefusal(w, r, err) {
+			s.botSourceError(w, r, err)
+		}
 		return
 	}
 	s.auditBotSource(r, tenantID, "forked", out)

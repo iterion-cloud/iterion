@@ -162,8 +162,8 @@ func (w *r4World) req(run string, kind int, attemptID string, side bool, prefer 
 
 func (w *r4World) snapLeases() map[string]Lease {
 	s := w.h.leases
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s, release := s.actionView(context.Background())
+	defer release()
 	out := make(map[string]Lease, len(s.m))
 	for k, v := range s.m {
 		out[k] = v

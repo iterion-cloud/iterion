@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
+	"github.com/iterion-cloud/iterion/pkg/internal/storekit"
 	"sort"
 	"strings"
-	"sync"
+
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -513,7 +515,6 @@ func ResolveGenericWithBindingsReport(
 // ---- in-memory store (tests / local) ----
 
 type MemoryBotSecretBindingStore struct {
-	mu       sync.RWMutex
 	bindings map[string]BotSecretBinding
 }
 
@@ -525,8 +526,8 @@ func NewMemoryBotSecretBindingStore() *MemoryBotSecretBindingStore {
 // write, filter on read) — see stampTenant / visibleToTenant in generic.go
 // for why a permissive double hides a whole class of bugs (#997).
 func (m *MemoryBotSecretBindingStore) Create(ctx context.Context, b BotSecretBinding) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, release := m.actionView(ctx)
+	defer release()
 	b.TenantID = stampTenant(ctx, b.TenantID)
 	if err := m.refuseNameConflict(b); err != nil {
 		return err
@@ -549,8 +550,8 @@ func (m *MemoryBotSecretBindingStore) refuseNameConflict(candidate BotSecretBind
 }
 
 func (m *MemoryBotSecretBindingStore) Get(ctx context.Context, id string) (BotSecretBinding, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	m, release := m.actionView(ctx)
+	defer release()
 	b, ok := m.bindings[id]
 	if !ok || !visibleToTenant(ctx, b.TenantID) {
 		return BotSecretBinding{}, ErrBindingNotFound
@@ -559,8 +560,8 @@ func (m *MemoryBotSecretBindingStore) Get(ctx context.Context, id string) (BotSe
 }
 
 func (m *MemoryBotSecretBindingStore) Update(ctx context.Context, b BotSecretBinding) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, release := m.actionView(ctx)
+	defer release()
 	cur, ok := m.bindings[b.ID]
 	if !ok || !visibleToTenant(ctx, cur.TenantID) {
 		return ErrBindingNotFound
@@ -585,9 +586,9 @@ func (m *MemoryBotSecretBindingStore) Update(ctx context.Context, b BotSecretBin
 	return nil
 }
 
-func (m *MemoryBotSecretBindingStore) MarkDegraded(_ context.Context, tenantID, id, reason string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryBotSecretBindingStore) MarkDegraded(ctx context.Context, tenantID, id, reason string) error {
+	m, release := m.actionView(ctx)
+	defer release()
 	b, ok := m.bindings[id]
 	if !ok || b.TenantID != tenantID {
 		return ErrBindingNotFound
@@ -598,9 +599,9 @@ func (m *MemoryBotSecretBindingStore) MarkDegraded(_ context.Context, tenantID, 
 	return nil
 }
 
-func (m *MemoryBotSecretBindingStore) ClearDegraded(_ context.Context, tenantID, id string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryBotSecretBindingStore) ClearDegraded(ctx context.Context, tenantID, id string) error {
+	m, release := m.actionView(ctx)
+	defer release()
 	b, ok := m.bindings[id]
 	if !ok || b.TenantID != tenantID {
 		return ErrBindingNotFound
@@ -611,8 +612,8 @@ func (m *MemoryBotSecretBindingStore) ClearDegraded(_ context.Context, tenantID,
 }
 
 func (m *MemoryBotSecretBindingStore) Delete(ctx context.Context, id string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, release := m.actionView(ctx)
+	defer release()
 	b, ok := m.bindings[id]
 	if !ok || !visibleToTenant(ctx, b.TenantID) {
 		return ErrBindingNotFound
@@ -621,9 +622,9 @@ func (m *MemoryBotSecretBindingStore) Delete(ctx context.Context, id string) err
 	return nil
 }
 
-func (m *MemoryBotSecretBindingStore) ListByTenantBot(_ context.Context, tenantID, botID string) ([]BotSecretBinding, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryBotSecretBindingStore) ListByTenantBot(ctx context.Context, tenantID, botID string) ([]BotSecretBinding, error) {
+	m, release := m.actionView(ctx)
+	defer release()
 	var out []BotSecretBinding
 	for _, b := range m.bindings {
 		if b.TenantID == tenantID && b.BotID == botID {
@@ -634,9 +635,9 @@ func (m *MemoryBotSecretBindingStore) ListByTenantBot(_ context.Context, tenantI
 	return out, nil
 }
 
-func (m *MemoryBotSecretBindingStore) ListByTenant(_ context.Context, tenantID string) ([]BotSecretBinding, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryBotSecretBindingStore) ListByTenant(ctx context.Context, tenantID string) ([]BotSecretBinding, error) {
+	m, release := m.actionView(ctx)
+	defer release()
 	var out []BotSecretBinding
 	for _, b := range m.bindings {
 		if b.TenantID == tenantID {
@@ -804,4 +805,10 @@ func (s *MongoBotSecretBindingStore) ListByTenant(ctx context.Context, tenantID 
 func (s *MongoBotSecretBindingStore) list(ctx context.Context, filter bson.M) ([]BotSecretBinding, error) {
 	return mongoutil.FindAllSorted[BotSecretBinding](ctx, s.coll, filter, "created_at",
 		"secrets: list bot bindings", "secrets: decode bot bindings")
+}
+
+func (m *MemoryBotSecretBindingStore) actionView(ctx context.Context) (*MemoryBotSecretBindingStore, func()) {
+	return credentialtx.View(ctx, credentialtx.SharedMemory(), m, func() *MemoryBotSecretBindingStore {
+		return &MemoryBotSecretBindingStore{bindings: storekit.Snapshot(m.bindings)}
+	}, func(v *MemoryBotSecretBindingStore) { m.bindings = v.bindings })
 }

@@ -219,7 +219,19 @@ func (s *MongoStore) GetUsersByIDs(ctx context.Context, ids []string) (map[strin
 
 func (s *MongoStore) UpdateUser(ctx context.Context, u User) error {
 	u.Email = NormalizeEmail(u.Email)
-	return mongoutil.ReplaceOneChecked(ctx, s.users, bson.M{"_id": u.ID}, u, ErrEmailAlreadyTaken, ErrNotFound, "identity: update user")
+	cur, err := s.GetUser(ctx, u.ID)
+	if err != nil {
+		return err
+	}
+	u.preserveAuthority(cur)
+	filter := bson.M{"_id": u.ID}
+	for key, value := range map[string]int64{"authority_version": cur.AuthorityVersion, "standing_stamp": cur.StandingStamp, "touch": cur.Touch} {
+		filter[key] = value
+		if value == 0 {
+			filter[key] = bson.M{"$in": bson.A{nil, int64(0)}}
+		}
+	}
+	return mongoutil.ReplaceOneChecked(ctx, s.users, filter, u, ErrEmailAlreadyTaken, ErrNotFound, "identity: update user")
 }
 
 // PatchUser $sets only the named fields, under the patch's precondition as a
@@ -264,7 +276,7 @@ func (s *MongoStore) PatchUser(ctx context.Context, id string, p UserPatch) (Use
 func userPatchUpdate(p UserPatch, at time.Time) bson.M {
 	update := bson.M{"$set": userPatchSet(p, at)}
 	if p.Status != nil || p.IsSuperAdmin != nil {
-		update["$inc"] = bson.M{"standing_stamp": int64(1)}
+		update["$inc"] = bson.M{"standing_stamp": int64(1), "authority_version": int64(1)}
 	}
 	if to, from, ok := p.newEmail(); ok {
 		update["$addToSet"] = bson.M{"email_history": bson.M{"$each": []string{from, to}}}
@@ -279,7 +291,7 @@ func (s *MongoStore) MarkUserErased(ctx context.Context, id string) (User, error
 	var out User
 	err := s.users.FindOneAndUpdate(ctx,
 		bson.M{"_id": id, "status": bson.M{"$ne": string(UserStatusErased)}},
-		bson.M{"$set": bson.M{"status": string(UserStatusErased), "updated_at": time.Now().UTC()}},
+		bson.M{"$inc": bson.M{"standing_stamp": int64(1), "authority_version": int64(1)}, "$set": bson.M{"status": string(UserStatusErased), "updated_at": time.Now().UTC()}},
 		options.FindOneAndUpdate().SetReturnDocument(options.After)).Decode(&out)
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		// Gone, or erased already: the row by _id alone tells the two apart.
@@ -336,6 +348,7 @@ func eraseUserUpdate(id string, at time.Time) bson.M {
 			"grant_versions":           "",
 			"credential_version":       "",
 			"standing_stamp":           "",
+			"authority_version":        "",
 			"protection_version":       "",
 			"token_floor":              "",
 			"token_revocation_floor":   "",

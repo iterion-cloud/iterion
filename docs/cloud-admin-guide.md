@@ -236,7 +236,7 @@ Enforcement is independent of delivery.
 
 Ship compatible clients and follow the [activation procedure](#activate-mfa-policy-enforcement)
 for `mfa-enforcement-armed` after `mfa-records-armed`. This step governs
-role requirements. General category step-ups have a separate rollout.
+role requirements. [Category step-ups](#activate-action-step-ups) follow separately.
 An authenticated request that reports `503 mfa_state_unknown` needs a
 fresh committed ledger observation. Check the registry and database
 majority, then retry with the same operation id when appropriate. Keep
@@ -248,7 +248,7 @@ Only an operator arms MFA after a complete rollout. Run the
 [migration command](agents/ops/migration-runner.md#running-it) in the
 target server pod with `ITERION_MODE=cloud`. Name the step explicitly
 on each census, apply, resume and verification. An unnamed invocation
-omits both MFA steps. First verify `mfa-records-armed`, which establishes
+omits every MFA step. First verify `mfa-records-armed`, which establishes
 provenance and voluntary enrolment. Once every server and runner supports
 enforcement, run the census below. Check that the report names the
 intended database and the `mongo` backend before proceeding to apply.
@@ -264,7 +264,8 @@ store can return success with `not-applicable` and leave MFA dormant.
 The runner checks for a majority-visible records apply at enforcement
 census and again before the enforcement claim. Each step needs at least
 one live server and its own capability on every live server and runner
-(`mfa-records-v1` for records, `mfa-v1` for enforcement).
+(`mfa-records-v1` for records, `mfa-v1` for enforcement and
+`mfa-step-up-v1` for action step-ups).
 
 A failed fleet watch before the claim leaves the ledger unchanged.
 The watch lasts twice the clock-skew bound. The first claim raises the
@@ -273,7 +274,7 @@ After an interruption, wait for the previous process to stop before using
 `--resume --step mfa-enforcement-armed`. An acknowledged claim requires
 one blocking fleet check before the write. Otherwise the watch repeats.
 Read any `fleet after claim` notes. They report the subsequent observation
-and cannot undo the claim. Neither step supports abort.
+and cannot undo the claim. No MFA step supports abort.
 
 The first claim on the store clock dates writer compatibility. A separate
 activation time governs withdrawal holds. The first acknowledgement or an
@@ -286,6 +287,48 @@ when the last committed read is older than three periods. This applies
 before the enforcement step and with the floor override. A primary-only
 fallback can latch an acknowledged arm and cannot renew freshness. A
 committed read restores availability once prerequisites are ready.
+
+#### Activate action step-ups
+
+First verify `mfa-enforcement-armed`. Roll out compatible servers, runners
+and clients, including independently managed runner pools. Check the
+`migrate_epoch` capabilities reported by `iterion contracts`. Review
+automation that uses personal access tokens. A token cannot answer a
+challenge. Even a new token cannot perform an action with a maximum proof
+age. Lifting that age still leaves the proof kind, minimum level, scope,
+grant and permanent token restrictions in force. Arrange an interactive
+session for operations that require one. Finish pending external connections
+before activation or restart them with the updated client. A callback
+without a verifiable starter can no longer complete after activation.
+
+In the same cloud environment, run the census and confirm the intended
+Mongo database. This step changes no account data. Its census and its
+pre-claim check both require a committed enforcement claim. The fleet
+watch needs ten uninterrupted minutes of compatibility before the claim.
+
+```
+iterion migrate epoch --census --step mfa-step-up-armed
+iterion migrate epoch --apply --step mfa-step-up-armed
+iterion migrate epoch --verify --step mfa-step-up-armed
+```
+
+Require `verified` on `mongo`. Review `fleet after claim` and server
+reports for late arrivals. Update or drain any incompatible members.
+The first apply claim raises the boot floor immediately. Rollback to an
+incompatible binary is unsupported. If acknowledgement was lost, restore
+the database majority, confirm the prior process has stopped and run
+`iterion migrate epoch --resume --step mfa-step-up-armed`, then verify
+again. A claim without acknowledgement repeats the full watch. Preserve
+the original ledger. Repeated census or resume keeps the first claim
+time, and step-up leaves the enforcement grace clock unchanged.
+
+Servers follow this step on the same poller as enforcement. Each needs
+its own recent majority observation, even when dormant. A local fallback
+can latch a previously acknowledged claim but cannot restore authenticated
+service. On `503 mfa_state_unknown`, check majority reads for both steps.
+The floor override cannot restore freshness. Use the existing
+[offline recovery procedure](cloud-cli.md#recover-platform-mfa-policy)
+only for the account or policy recovery it authorizes.
 
 #### When an operator command loses its response
 

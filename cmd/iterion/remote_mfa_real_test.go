@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -47,6 +48,12 @@ func testAuthenticator(t *testing.T, uri string, at time.Time) string {
 // terminal is the only substitute: answers never appear on argv or in logs.
 func remoteMFAService(t *testing.T) (*auth.Service, *server.Server, time.Time, identity.Store, mfa.Store) {
 	t.Helper()
+	svc, s, now, users, store, _ := remoteMFAWithSessions(t)
+	return svc, s, now, users, store
+}
+
+func remoteMFAWithSessions(t *testing.T) (*auth.Service, *server.Server, time.Time, identity.Store, mfa.Store, *auth.MemorySessionStore) {
+	t.Helper()
 	var k, j [32]byte
 	rand.Read(k[:])
 	rand.Read(j[:])
@@ -71,7 +78,7 @@ func remoteMFAService(t *testing.T) (*auth.Service, *server.Server, time.Time, i
 	}
 	svc.SetPATReader(nil, pats)
 	s := server.New(server.Config{WorkDir: t.TempDir(), Bind: "127.0.0.1", SkipProjectRegistration: true, AuthService: svc, AuthSigner: signer, PATs: pats}, iterlog.New(iterlog.LevelError, nil))
-	return svc, s, now, users, store
+	return svc, s, now, users, store, sessions
 }
 
 func TestRemoteMFAEndToEnd(t *testing.T) {
@@ -133,5 +140,76 @@ func TestRemoteMFAEndToEnd(t *testing.T) {
 	enrolled, err := store.Factors(ctx, u.ID)
 	if err != nil || len(enrolled) != 2 {
 		t.Fatal("expected a second authenticator")
+	}
+}
+
+func TestRemoteStepUpEndToEnd(t *testing.T) {
+	ctx := t.Context()
+	svc, srv, now, _, _, sessions := remoteMFAWithSessions(t)
+	const email, password = "client@example.test", "synthetic fixture only"
+	owner, err := svc.Register(ctx, email, password, "Fixture", "", "test", "ip")
+	if err != nil || svc.ArmRecords(ctx, now, map[string]bool{}) != nil {
+		t.Fatal("account fixture")
+	}
+	var calls, verifications atomic.Int32
+	var confirmed atomic.Bool
+	var original atomic.Value
+	handler := srv.Handler()
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/me/mfa/totp/begin":
+			id := r.Header.Get("Idempotency-Key")
+			if calls.Add(1) == 1 {
+				original.Store(id)
+				rows, err := sessions.ProofRecords(r.Context(), owner.User.ID)
+				if err != nil || len(rows) == 0 {
+					t.Error("no session records")
+					return
+				}
+				for _, row := range rows {
+					if row.Assurance == nil {
+						continue
+					}
+					aged := row.Assurance.Clone()
+					for n := range aged.Proofs {
+						aged.Proofs[n].At = aged.Proofs[n].At.Add(-time.Hour)
+					}
+					if sessions.AnnotateProof(r.Context(), row, aged, row.ProofStamp) != nil {
+						t.Error("proof history")
+						return
+					}
+				}
+			} else if !confirmed.Load() || id == "" || original.Load() != id {
+				t.Error("unconfirmed or unrelated repetition")
+			}
+		case "/api/me/mfa/step-up/verify":
+			verifications.Add(1)
+			if original.Load() == r.Header.Get("Idempotency-Key") {
+				t.Error("proof reused action id")
+			}
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(hs.Close)
+	client := cli.NewRemoteClientFor(cli.RemoteConfig{BaseURL: hs.URL})
+	if status, _, _ := client.API(ctx, http.MethodGet, "/api/me/mfa", nil); status != http.StatusUnauthorized {
+		t.Fatal("anonymous client could reach account MFA")
+	}
+	client.SetMFAResponder(func(f []cli.MFAFactor) (int, string, error) {
+		if len(f) != 1 || f[0].Kind != "password" {
+			t.Fatal("missing primary method")
+		}
+		return 0, password, nil
+	})
+	client.SetStepUpConfirmation(func() error {
+		if calls.Load() != 1 || verifications.Load() != 1 {
+			t.Fatal("wrong confirmation order")
+		}
+		confirmed.Store(true)
+		return nil
+	})
+	codes, err := client.EnrollTOTP(ctx, email, password, func(uri string) (string, error) { return testAuthenticator(t, uri, now), nil })
+	if err != nil || len(codes) != 10 || !confirmed.Load() || calls.Load() != 2 || verifications.Load() != 1 {
+		t.Fatalf("enrollment failed, requests=%d verifications=%d confirmed=%v", calls.Load(), verifications.Load(), confirmed.Load())
 	}
 }

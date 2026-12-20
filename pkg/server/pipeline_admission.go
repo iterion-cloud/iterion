@@ -665,6 +665,15 @@ func (s *Server) refuseLiveClaim(id string, cur *native.Issue, board native.Boar
 }
 
 func (s *Server) launchTicketNow(ctx context.Context, teamID string, from launchOrigin, runs *runview.Service, board native.BoardStore, iss *native.Issue) (string, error) {
+	return s.launchTicket(ctx, teamID, from, runs, board, iss, nil)
+}
+
+// The operator lane commits one dispatch after resolving the bot and
+// preparing its grant. The autonomous admission loop needs no human
+// authority. Keep all external preparation outside retried transactions.
+type ticketDispatch func(*launchBot, func() (string, error)) (string, error)
+
+func (s *Server) launchTicket(ctx context.Context, teamID string, from launchOrigin, runs *runview.Service, board native.BoardStore, iss *native.Issue, dispatch ticketDispatch) (string, error) {
 	// A ticket held under a LIVE claim already has a launcher — the
 	// dispatcher wins with the CLAIM, and its move out of Ready is
 	// offloaded, so the state alone cannot say the ticket is free. This is
@@ -840,116 +849,131 @@ func (s *Server) launchTicketNow(ctx context.Context, teamID string, from launch
 			return "", err
 		}
 	}
-	// Leave the launch column BEFORE launching so the next tick won't
-	// re-pick this ticket while Launch is in flight. StateInProgress is not
-	// StateReady, so admitReadyPipelines skips it; the run's status then
-	// drives the column.
-	//
-	// The CAS is anchored on the state this call READ (cur), never on a
-	// hardcoded Ready: this endpoint deliberately has NO ready precondition
-	// — it is the operator's relaunch of a needs-attention card, which the
-	// Opened lane folds inbox/waiting_deps into — so a Ready-anchored CAS
-	// was a SILENT no-op (SetStateFrom returns changed=false, nil on drift)
-	// for every non-Ready launch. The run then started while the card sat
-	// where it was: reconcileFinishedTickets only files a ticket that is
-	// in_progress, so it was never filed done, and BlockerSatisfied accepts
-	// only done — its dependents parked in waiting_deps for ever.
-	//
-	// changed==false is a REFUSAL the caller surfaces, not something to
-	// walk past: the ticket moved between the read and the write, and
-	// whoever moved it may already be launching it. A terminal source is
-	// refused too — SetStateFrom raises ErrTerminalStateExit rather than
-	// resurrecting a closed card behind the operator's back; reopening is
-	// their explicit gesture, not a launch's side effect.
-	sourceState := cur.State
-	if sourceState != native.StateInProgress {
-		_, changed, err := board.SetStateFrom(iss.ID, sourceState, native.StateInProgress)
-		if err != nil {
-			s.revokeUnlaunchedGrant(minted)
-			s.logger.Warn("pipeline admission: claim ticket %s: %v", iss.ID, err)
-			return "", fmt.Errorf("claim ticket: %w", err)
-		}
-		if !changed {
-			s.revokeUnlaunchedGrant(minted)
-			return "", fmt.Errorf("ticket %s moved out of %q while it was being launched — nothing was started; re-read the board and retry", iss.ID, sourceState)
-		}
-	}
-	spec := runview.LaunchSpec{
-		Vars:            launchVars,
-		TrustedVarNames: trustedVars,
-		// The dispatcher's shipped contract: an unknown bot_arg is warned
-		// about (pkg/dispatcher/loop.go) and the launch proceeds — the
-		// #1757 refusal would turn a typo'd card into a failed launch.
-		AllowUnknownInputs:           true,
-		RefuseUndecidedRoutingFields: true,
-		// Stamp the ticket onto the run IMMEDIATELY. Without this the run is
-		// undiscoverable from its ticket until SetLastRun lands below — and
-		// between the SetState above and that stamp sit compileForLaunch,
-		// BuildExecutor and worktree creation, i.e. seconds during which a
-		// live run is invisible to close, reset AND delete. issueRunRoots
-		// already looks for Source.IssueID; nothing was ever setting it here.
+	send := func() (string, error) {
+		// Leave the launch column BEFORE launching so the next tick won't
+		// re-pick this ticket while Launch is in flight. StateInProgress is not
+		// StateReady, so admitReadyPipelines skips it; the run's status then
+		// drives the column.
 		//
-		// Kind is deliberately LEFT EMPTY. deriveSourceKind
-		// (pkg/runview/service_runs.go) returns Source.Kind verbatim when set,
-		// so stamping RunSourceKindDispatcher here would relabel every
-		// studio-launched ticket run as "dispatcher" in the run list's
-		// grouping and filtering. It is a studio launch; only the issue link
-		// is new information.
-		SourceRef: &store.RunSource{IssueID: iss.ID},
-		// Consumed by the concurrency gate: a needs-attention ticket holds a
-		// reserved slot, and this is what lets its own relaunch spend that
-		// reservation instead of being refused by it.
-		PipelineTicketID: iss.ID,
-		RetryPolicy:      retryPolicy,
-		LLMRoutePolicy:   routePolicy,
-		PoolAttachment:   poolAttachment,
-	}
-	// The resolved bundle carries the source, the compile dir, the runner
-	// ref and the tier that served it — so a run says which tier it came
-	// from here exactly as on the other launch surfaces.
-	bot.Launch.Stamp(&spec)
-	// The launch must not ride a bare Background: with no store tenant
-	// stamp the cloud run doc inherits an empty tenant
-	// (cloudpublisher reads store.TenantFromContext) and every team-keyed
-	// launch-time materialisation — the operator-bound contexts of
-	// ADR-147 — silently skips. Detach cancellation instead (a client
-	// disconnect must not abort the run; the runs_launch.go precedent)
-	// while keeping the request's values, and stamp the identity of the
-	// team this launch is FOR: the board's own, carried by the teamID
-	// parameter — the admission loop passes "" on a local board, where
-	// the stamp correctly no-ops. The actor is the lane's MACHINE one,
-	// never the clicking operator: their user id in the owner slot would
-	// make their personal credentials spendable by a run they did not
-	// fund — the very tier this lane never consulted before (Background
-	// carries no owner).
-	launchCtx := store.WithIdentity(context.WithoutCancel(ctx), teamID, pipelineBoardLaunchActor)
-	res, err := s.launchRunWith(launchCtx, runs, from.pushing(gitPushLanePipeline, bot.Launch.Manifest), spec)
-	if err != nil {
-		if !runview.RunMayHaveStarted(err) {
-			s.revokeUnlaunchedGrant(minted)
-		}
-		s.logger.Warn("pipeline admission: launch ticket %s: %v", iss.ID, err)
-		// Put the ticket back where it came FROM, not in a fixed column: a
-		// card launched from blocked/waiting_deps that failed to start is
-		// not a backlog item, and dumping it in Backlog silently moved it
-		// somewhere its operator never put it. The one exception is Ready,
-		// which the admission loop re-picks every tick — parking it in
-		// Backlog is what breaks that relaunch loop, and is why the fixed
-		// target was there.
-		revertTo := sourceState
-		if revertTo == native.StateReady {
-			revertTo = native.StateInbox
-		}
-		if revertTo != native.StateInProgress {
-			if _, _, rErr := board.SetStateFrom(iss.ID, native.StateInProgress, revertTo); rErr != nil {
-				s.logger.Warn("pipeline admission: revert ticket %s: %v", iss.ID, rErr)
+		// The CAS is anchored on the state this call READ (cur), never on a
+		// hardcoded Ready: this endpoint deliberately has NO ready precondition
+		// — it is the operator's relaunch of a needs-attention card, which the
+		// Opened lane folds inbox/waiting_deps into — so a Ready-anchored CAS
+		// was a SILENT no-op (SetStateFrom returns changed=false, nil on drift)
+		// for every non-Ready launch. The run then started while the card sat
+		// where it was: reconcileFinishedTickets only files a ticket that is
+		// in_progress, so it was never filed done, and BlockerSatisfied accepts
+		// only done — its dependents parked in waiting_deps for ever.
+		//
+		// changed==false is a REFUSAL the caller surfaces, not something to
+		// walk past: the ticket moved between the read and the write, and
+		// whoever moved it may already be launching it. A terminal source is
+		// refused too — SetStateFrom raises ErrTerminalStateExit rather than
+		// resurrecting a closed card behind the operator's back; reopening is
+		// their explicit gesture, not a launch's side effect.
+		sourceState := cur.State
+		if sourceState != native.StateInProgress {
+			_, changed, err := board.SetStateFrom(iss.ID, sourceState, native.StateInProgress)
+			if err != nil {
+				s.revokeUnlaunchedGrant(minted)
+				s.logger.Warn("pipeline admission: claim ticket %s: %v", iss.ID, err)
+				return "", fmt.Errorf("claim ticket: %w", err)
+			}
+			if !changed {
+				s.revokeUnlaunchedGrant(minted)
+				return "", fmt.Errorf("ticket %s moved out of %q while it was being launched — nothing was started; re-read the board and retry", iss.ID, sourceState)
 			}
 		}
-		return "", fmt.Errorf("launch: %w", err)
+		spec := runview.LaunchSpec{
+			Vars:            launchVars,
+			TrustedVarNames: trustedVars,
+			// The dispatcher's shipped contract: an unknown bot_arg is warned
+			// about (pkg/dispatcher/loop.go) and the launch proceeds — the
+			// #1757 refusal would turn a typo'd card into a failed launch.
+			AllowUnknownInputs:           true,
+			RefuseUndecidedRoutingFields: true,
+			// Stamp the ticket onto the run IMMEDIATELY. Without this the run is
+			// undiscoverable from its ticket until SetLastRun lands below — and
+			// between the SetState above and that stamp sit compileForLaunch,
+			// BuildExecutor and worktree creation, i.e. seconds during which a
+			// live run is invisible to close, reset AND delete. issueRunRoots
+			// already looks for Source.IssueID; nothing was ever setting it here.
+			//
+			// Kind is deliberately LEFT EMPTY. deriveSourceKind
+			// (pkg/runview/service_runs.go) returns Source.Kind verbatim when set,
+			// so stamping RunSourceKindDispatcher here would relabel every
+			// studio-launched ticket run as "dispatcher" in the run list's
+			// grouping and filtering. It is a studio launch; only the issue link
+			// is new information.
+			SourceRef: &store.RunSource{IssueID: iss.ID},
+			// Consumed by the concurrency gate: a needs-attention ticket holds a
+			// reserved slot, and this is what lets its own relaunch spend that
+			// reservation instead of being refused by it.
+			PipelineTicketID: iss.ID,
+			RetryPolicy:      retryPolicy,
+			LLMRoutePolicy:   routePolicy,
+			PoolAttachment:   poolAttachment,
+		}
+		// The resolved bundle carries the source, the compile dir, the runner
+		// ref and the tier that served it — so a run says which tier it came
+		// from here exactly as on the other launch surfaces.
+		bot.Launch.Stamp(&spec)
+		// The launch must not ride a bare Background: with no store tenant
+		// stamp the cloud run doc inherits an empty tenant
+		// (cloudpublisher reads store.TenantFromContext) and every team-keyed
+		// launch-time materialisation — the operator-bound contexts of
+		// ADR-147 — silently skips. Detach cancellation instead (a client
+		// disconnect must not abort the run; the runs_launch.go precedent)
+		// while keeping the request's values, and stamp the identity of the
+		// team this launch is FOR: the board's own, carried by the teamID
+		// parameter — the admission loop passes "" on a local board, where
+		// the stamp correctly no-ops. The actor is the lane's MACHINE one,
+		// never the clicking operator: their user id in the owner slot would
+		// make their personal credentials spendable by a run they did not
+		// fund — the very tier this lane never consulted before (Background
+		// carries no owner).
+		launchCtx := store.WithIdentity(context.WithoutCancel(ctx), teamID, pipelineBoardLaunchActor)
+		res, err := s.launchRunWith(launchCtx, runs, from.pushing(gitPushLanePipeline, bot.Launch.Manifest), spec)
+		if err != nil {
+			if !runview.RunMayHaveStarted(err) {
+				s.revokeUnlaunchedGrant(minted)
+			}
+			s.logger.Warn("pipeline admission: launch ticket %s: %v", iss.ID, err)
+			// Put the ticket back where it came FROM, not in a fixed column: a
+			// card launched from blocked/waiting_deps that failed to start is
+			// not a backlog item, and dumping it in Backlog silently moved it
+			// somewhere its operator never put it. The one exception is Ready,
+			// which the admission loop re-picks every tick — parking it in
+			// Backlog is what breaks that relaunch loop, and is why the fixed
+			// target was there.
+			revertTo := sourceState
+			if revertTo == native.StateReady {
+				revertTo = native.StateInbox
+			}
+			if revertTo != native.StateInProgress {
+				if _, _, rErr := board.SetStateFrom(iss.ID, native.StateInProgress, revertTo); rErr != nil {
+					s.logger.Warn("pipeline admission: revert ticket %s: %v", iss.ID, rErr)
+				}
+			}
+			return "", fmt.Errorf("launch: %w", err)
+		}
+		if err := board.SetLastRun(iss.ID, res.RunID, ""); err != nil {
+			s.logger.Warn("pipeline admission: link run %s to ticket %s: %v", res.RunID, iss.ID, err)
+		}
+		s.logger.Info("pipeline admission: started ticket %s as run %s (bot %s, %s tier)", iss.ID, res.RunID, bot.Name, bot.Launch.Tier())
+		return res.RunID, nil
 	}
-	if err := board.SetLastRun(iss.ID, res.RunID, ""); err != nil {
-		s.logger.Warn("pipeline admission: link run %s to ticket %s: %v", res.RunID, iss.ID, err)
+	if dispatch == nil {
+		return send()
 	}
-	s.logger.Info("pipeline admission: started ticket %s as run %s (bot %s, %s tier)", iss.ID, res.RunID, bot.Name, bot.Launch.Tier())
-	return res.RunID, nil
+	sent := false
+	defer func() {
+		if !sent {
+			s.revokeUnlaunchedGrant(minted)
+		}
+	}()
+	return dispatch(bot.Launch, func() (string, error) {
+		sent = true
+		return send()
+	})
 }

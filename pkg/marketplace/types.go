@@ -89,10 +89,10 @@ type WriteGuard struct {
 	Any    bool
 }
 
-// admits reports whether stored admits a write of e under g: the same
+// Check reports whether stored admits a write of e under g: the same
 // effective kind, and an owner g names. It is the rule both store twins
 // apply inside their atomic write.
-func (g WriteGuard) admits(stored, e Entry) error {
+func (g WriteGuard) Check(stored, e Entry) error {
 	if EffectiveKind(stored) != EffectiveKind(e) {
 		return &KindConflictError{Slug: e.Slug, Existing: EffectiveKind(stored)}
 	}

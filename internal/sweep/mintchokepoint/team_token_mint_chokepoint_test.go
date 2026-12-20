@@ -20,11 +20,12 @@ import (
 // The class the derivation chokepoint closes is no longer defined by a shape
 // a handler may hide a mint behind: the verdict travels in the request's
 // context, and the MINT PRIMITIVES demand it. A team-scoped self-
-// authenticating token exists because one of three primitives fabricated it —
-// webhooks.MintToken, configshare.MintToken, auth.Service.CreateInvitation —
+// authenticating token exists because one of four primitives fabricated it —
+// webhooks.MintToken, configshare.MintToken, auth.Service.CreateInvitation or
+// auth.Service.CreateEmailedInvitation —
 // and the forge's hook-identity reservation reaches the first of them. Each
 // primitive refuses, fail closed, a call whose context carries no derivation
-// verdict for auth.MintTeamToken (auth.RequireMintVerdict in its own body):
+// verdict for its mint kind (auth.RequireMintVerdict in its own body):
 // whatever calls it — a handler, a branch arm, a value alias, a local
 // binding, a helper — the mint answers to the chokepoint, because the gate
 // stamped the verdict (gateDerivation, and the forge orchestrator's
@@ -156,6 +157,7 @@ var teamTokenMintVerbs = []mintVerb{
 	{call: "webhooks.MintToken", home: "pkg/webhooks", bare: "MintToken", pkgPath: "github.com/iterion-cloud/iterion/pkg/webhooks"},
 	{call: "configshare.MintToken", home: "pkg/configshare", bare: "MintToken", pkgPath: "github.com/iterion-cloud/iterion/pkg/configshare"},
 	{call: "CreateInvitation"},
+	{call: "CreateEmailedInvitation"},
 }
 
 // importAliases answers the local name each import is reachable by.
@@ -281,6 +283,72 @@ func parseNonTestFiles(t *testing.T, root, dir string) []parsedFile {
 	return out
 }
 
+// A use anywhere in the function is insufficient. All four primitives
+// start with the denial, on the caller's context. An emailed invitation
+// has its own mint kind even though both invitations gate membership.
+func demandsMint(fn *ast.FuncDecl, p mintPrimitive, imports map[string]string) bool {
+	if len(fn.Body.List) == 0 || len(fn.Type.Params.List[0].Names) != 1 {
+		return false
+	}
+	guard, ok := fn.Body.List[0].(*ast.IfStmt)
+	if !ok || len(guard.Body.List) != 1 {
+		return false
+	}
+	init, ok := guard.Init.(*ast.AssignStmt)
+	if !ok || len(init.Rhs) != 1 || len(init.Lhs) != 2 || init.Tok != token.DEFINE {
+		return false
+	}
+	call, ok := init.Rhs[0].(*ast.CallExpr)
+	if !ok || len(call.Args) != 3 || astexpr.Text(call.Args[0]) != fn.Type.Params.List[0].Names[0].Name {
+		return false
+	}
+	kind := "MintTeamToken"
+	if p.name == "CreateEmailedInvitation" {
+		kind = "MintEmailedInvitation"
+	}
+	prefix := ""
+	if p.dir != "pkg/auth" {
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || imports[astexpr.Text(sel.X)] != modulePath+"/pkg/auth" {
+			return false
+		}
+		prefix = astexpr.Text(sel.X) + "."
+	}
+	if astexpr.Text(call.Fun) != prefix+requireMintVerdict || astexpr.Text(call.Args[1]) != prefix+kind {
+		return false
+	}
+	refusal := astexpr.Text(init.Lhs[1])
+	cond, ok := guard.Cond.(*ast.BinaryExpr)
+	if !ok || cond.Op != token.NEQ || refusal == "" || refusal == "_" || astexpr.Text(cond.X) != refusal || astexpr.Text(cond.Y) != "nil" {
+		return false
+	}
+	ret, ok := guard.Body.List[0].(*ast.ReturnStmt)
+	return ok && len(ret.Results) > 0 && astexpr.Text(ret.Results[len(ret.Results)-1]) == refusal
+}
+
+func TestMintDemandRejectsAnotherContract(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, ctx, result string
+		want                    bool
+	}{
+		{"emailed", "MintEmailedInvitation", "ctx", "err", true},
+		{"wrong_mint", "MintTeamToken", "ctx", "err", false},
+		{"substituted_context", "MintEmailedInvitation", "other", "err", false},
+		{"ignored_refusal", "MintEmailedInvitation", "ctx", "nil", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, err := parser.ParseFile(token.NewFileSet(), "fixture.go", "package auth; func demand(ctx context.Context) error { if _, err := RequireMintVerdict("+tc.ctx+", "+tc.kind+", reason); err != nil {return "+tc.result+"}; return nil }", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			prim := mintPrimitive{dir: "pkg/auth", name: "CreateEmailedInvitation"}
+			if demandsMint(f.Decls[0].(*ast.FuncDecl), prim, nil) != tc.want {
+				t.Fatal("incorrect mint demand")
+			}
+		})
+	}
+}
+
 // TestEveryTeamTokenMintPrimitiveDemandsTheVerdict reads the class from its
 // demanding side: every primitive of the table above takes a context and
 // carries the demand in its own body — a call to auth.RequireMintVerdict —
@@ -310,24 +378,8 @@ func TestEveryTeamTokenMintPrimitiveDemandsTheVerdict(t *testing.T) {
 					t.Errorf("%s does not take a context.Context first: the verdict travels in the context, so there is nothing to demand", p.verb)
 					continue
 				}
-				demands := false
-				ast.Inspect(fn.Body, func(n ast.Node) bool {
-					call, ok := n.(*ast.CallExpr)
-					if !ok {
-						return true
-					}
-					if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == requireMintVerdict {
-						demands = true
-						return false
-					}
-					if id, ok := call.Fun.(*ast.Ident); ok && id.Name == requireMintVerdict {
-						demands = true
-						return false
-					}
-					return true
-				})
-				if !demands {
-					t.Errorf("%s mints without demanding the derivation verdict: its body must call auth.%s and refuse on its error — a call whose context carries no verdict for auth.MintTeamToken is the class, fail closed", p.verb, requireMintVerdict)
+				if !demandsMint(fn, p, importAliases(pf.file)) {
+					t.Errorf("%s must first demand its own mint verdict on the incoming context and return the refusal", p.verb)
 				}
 			}
 		}

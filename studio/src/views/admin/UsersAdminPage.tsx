@@ -1,6 +1,6 @@
 import { errorMessage } from "@/lib/errorHints";
 import { useEffect, useRef, useState } from "react";
-import { currentSessionGeneration } from "@/api/client";
+import { currentFormGeneration } from "@/api/client";
 import { Dialog } from "@/components/ui/Dialog";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeftIcon, ChevronRightIcon } from "@radix-ui/react-icons";
@@ -33,8 +33,8 @@ import UserDrawer from "./users/UserDrawer";
 const PAGE = 50;
 
 export default function UsersAdminPage() {
-  const { user, sessionLineage } = useAuth();
-  return <UsersConsole key={JSON.stringify([user?.id, user?.is_super_admin, sessionLineage])} />;
+  const { user, sessionLineage, formLineage } = useAuth();
+  return <UsersConsole key={JSON.stringify([user?.id, user?.is_super_admin, formLineage ?? sessionLineage])} />;
 }
 
 function UsersConsole() {
@@ -152,8 +152,8 @@ function UsersConsole() {
   const runAction = async () => {
     if (!confirm || mutBusy) return;
     const id = ++attempt.current;
-    const generation = currentSessionGeneration();
-    const current = () => id === attempt.current && generation === currentSessionGeneration();
+    const generation = currentFormGeneration();
+    const current = () => id === attempt.current && generation === currentFormGeneration();
     setConfirm(null);
     setResetReceipt(false);
     const target = confirm.user;

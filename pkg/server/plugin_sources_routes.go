@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 
 	"github.com/iterion-cloud/iterion/pkg/pluginsource"
 	"github.com/iterion-cloud/iterion/pkg/store"
@@ -149,7 +150,9 @@ func (s *Server) handleCreatePluginSource(w http.ResponseWriter, r *http.Request
 	if !s.verifyPluginSource(ctx, w, r, ps) {
 		return
 	}
-	if err := s.pluginSources.Create(ctx, ps); err != nil {
+	if err, answered := s.teamDoor(w, r, teamID, "create-plugin-source", teamID, []string{ps.Name, ps.GitURL, ps.Ref, ps.SecretID, rosterInput(ps.Enabled)}, func(tx context.Context) error { return s.pluginSources.Create(store.WithTenant(tx, teamID), ps) }); answered {
+		return
+	} else if err != nil {
 		s.pluginSourceError(w, r, err)
 		return
 	}
@@ -176,7 +179,16 @@ func (s *Server) handleUpdatePluginSource(w http.ResponseWriter, r *http.Request
 		return
 	}
 	ctx := store.WithTenant(r.Context(), teamID)
-	ps, err := s.pluginSources.Get(ctx, r.PathValue("source_id"))
+	// The receipt names the patch as sent, never the row it was merged
+	// into. It is asked before the row is read, so the retry of a committed
+	// edit is answered even when the row has since gone.
+	sourceID := r.PathValue("source_id")
+	receipt := []string{rosterInput(req)}
+	starter, prepared := s.prepareTeamDoor(w, r, teamID, mfa.Manage, "update-plugin-source", sourceID, receipt)
+	if !prepared {
+		return
+	}
+	ps, err := s.pluginSources.Get(ctx, sourceID)
 	if err != nil {
 		s.pluginSourceError(w, r, err)
 		return
@@ -202,7 +214,17 @@ func (s *Server) handleUpdatePluginSource(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
-	if err := s.pluginSources.Update(ctx, ps); err != nil {
+	if err, answered := s.commitDoor(w, r, starter, receipt, func(tx context.Context) error {
+		if err := s.pluginSources.Update(store.WithTenant(tx, teamID), ps); err != nil {
+			return err
+		}
+		if reverify && ps.Degraded() {
+			return s.pluginSources.ClearDegraded(store.WithTenant(tx, teamID), teamID, ps.ID)
+		}
+		return nil
+	}); answered {
+		return
+	} else if err != nil {
 		s.pluginSourceError(w, r, err)
 		return
 	}
@@ -210,10 +232,6 @@ func (s *Server) handleUpdatePluginSource(w http.ResponseWriter, r *http.Request
 	pluginSourcePinAudit(ps).put(updateMeta, pinsBefore)
 	s.auditTenant(r, teamID, "plugin_source.updated", "plugin_source", ps.ID, updateMeta)
 	if reverify && ps.Degraded() {
-		if err := s.pluginSources.ClearDegraded(ctx, teamID, ps.ID); err != nil {
-			s.httpErrorFor(w, r, http.StatusInternalServerError, "plugin source %q verified but its degraded flag could not be cleared: %v", ps.Name, err)
-			return
-		}
 		ps.DegradedReason, ps.DegradedAt = "", nil
 	}
 	s.writeJSONFor(w, r, toPluginSourceView(ps))
@@ -224,8 +242,18 @@ func (s *Server) handleDeletePluginSource(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	ctx := store.WithTenant(r.Context(), teamID)
-	if err := s.pluginSources.Delete(ctx, r.PathValue("source_id")); err != nil {
+	if err, answered := s.teamDoor(w, r, teamID, "delete-plugin-source", r.PathValue("source_id"), nil, func(tx context.Context) error {
+		row, e := s.pluginSources.Get(store.WithTenant(tx, teamID), r.PathValue("source_id"))
+		if e != nil {
+			return e
+		}
+		if row.TenantID != teamID {
+			return errPlatformCAS
+		}
+		return s.pluginSources.Delete(store.WithTenant(tx, teamID), r.PathValue("source_id"))
+	}); answered {
+		return
+	} else if err != nil {
 		s.pluginSourceError(w, r, err)
 		return
 	}

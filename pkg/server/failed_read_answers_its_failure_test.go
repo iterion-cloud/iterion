@@ -446,12 +446,14 @@ func TestGitHubOrgsStart_aConnectorThatIsNotThereKeepsItsRefusal(t *testing.T) {
 //     the route's own word.
 //   - "ErrProviderUnavailable" — handleOIDCCallback, which answers a banner
 //     redirect and splits a third case (ErrProviderDisabled) the API routes
-//     have no word for, so it names the sentinel itself.
+//     have no word for, so it names the sentinel itself. stepLinkAvailable
+//     also distinguishes a temporarily failed read from an absent choice.
 var resolveConnectorConsumers = map[string]string{
 	"beginOIDCFlow":            "refuseConnector",
 	"handleStartGitHubOrgs":    "refuseConnector",
 	"handleGitHubOrgsCallback": "refuseConnector",
 	"handleOIDCCallback":       "ErrProviderUnavailable",
+	"stepLinkAvailable":        "ErrProviderUnavailable",
 }
 
 // resolveConnectorSite is one call of the resolver found in the package's

@@ -67,68 +67,7 @@ func TestPolicyRequests(t *testing.T) {
 			f.Fatal("unexpected enforcement")
 		}
 	})
-	policyWitness(t, "W23/PinAndDefault/SSO", func(f *policyFixture) {
-		ctx := f.Context()
-		if err := f.providers.Create(ctx, orgsso.OrgSSOProvider{ID: "q", TenantID: "tx", Kind: orgsso.KindOIDC, Enabled: true, IssuerURL: "https://sso.example.test", ClientID: "iterion", DefaultRole: identity.RoleMember, CreatedAt: time.Now()}); err != nil {
-			f.Fatal(err)
-		}
-		f.evidence.Catalog = []auth.ProviderFact{{ID: "q", TeamID: "tx", Kind: orgsso.KindOIDC, DefaultRole: identity.RoleMember}}
-		ext := oidc.ExternalUser{Provider: "oidc-org-q", Subject: "external", Name: "external", Email: "sso-only@example.test"}
-		member, err := f.a.authSvc.LoginWithExternalForOrg(ctx, ext, "tx", "q", "ua", "ip")
-		if err != nil {
-			f.Fatal(err)
-		}
-		seedTeamGrant(f.T, f.a, member.User.ID, "ty", identity.RoleMember)
-		seedOrgRow(f.T, f.a, member.User.ID, "oy", identity.OrgRoleMember)
-		member, answers := f.firstEnrollment(f.b, member, false)
-		time.Sleep(time.Minute)
-		initial, err := f.a.authSvc.LoginWithExternalForOrg(ctx, ext, "tx", "q", "ua", "ip")
-		confirmed := f.answer(initial, err, mfa.KindTOTP, answers.totp())
-		if confirmed.Restricted || confirmed.User.ID != member.User.ID || confirmed.ActiveTeamID != "tx" {
-			f.Fatal("the SSO-only login with its TOTP did not land fully in X")
-		}
-		member = confirmed
-		f.put(policyPlatform, `{"grace_seconds":0,"roles":{"super_admin":{"required":false}}}`)
-		f.put(policyX, policyRequire)
-		f.put(policyY, policyRequire)
-		f.arm()
-		key := f.mint(member.AccessToken, "tx")
-		f.access(key.Token, policyReadX, 200)
-		f.do(f.b, key.Token, "GET", policyReadY, "", 403)
-		f.do(f.b, member.AccessToken, "POST", "/api/me/tokens", `{"name":"declined","team_id":"ty"}`, 403)
-	})
-	policyWitness(t, "W23/PinAndDefault/Platform", func(f *policyFixture) {
-		f.do(f.a, f.admin.AccessToken, "POST", "/api/auth/me/team/tx", "", 200)
-		admin, answers := f.firstEnrollment(f.b, f.admin, true)
-		time.Sleep(time.Minute)
-		initial, err := f.a.authSvc.Login(f.Context(), fixtureEmail, fixturePassword, "ua", "ip")
-		f.admin = f.answer(initial, err, mfa.KindTOTP, answers.totp())
-		if f.admin.Restricted || f.admin.User.ID != admin.User.ID || f.admin.ActiveTeamID != "tx" {
-			f.Fatal("the initial administrator login did not land fully in the optional team")
-		}
-		f.put(policyPlatform, `{"grace_seconds":2}`)
-		f.put(policyOrg, `{"roles":{"org:admin":{"required":true,"minimum":"aal2"}},"classes":["symmetric","pq","interim"]}`)
-		key := f.mint(f.admin.AccessToken, "")
-		before, err := f.a.pats.Get(f.Context(), key.PAT.ID)
-		if err != nil || before.Assurance == nil {
-			f.Fatal("missing proof")
-		}
-		f.access(key.Token, "/api/me/api-keys", 200)
-		f.do(f.b, f.admin.AccessToken, "POST", "/api/auth/me/team/ty", "", 200)
-		f.access(key.Token, "/api/me/api-keys", 200)
-		f.arm()
-		f.access(key.Token, "/api/me/api-keys", 200)
-		time.Sleep(2 * time.Second)
-		f.access(key.Token, "/api/me/api-keys", 403)
-		// The same unpinned PAT follows its default back to the optional
-		// team. Neither the clock nor its frozen proof changes here.
-		f.do(f.b, f.admin.AccessToken, "POST", "/api/auth/me/team/tx", "", 200)
-		f.access(key.Token, "/api/me/api-keys", 200)
-		after, err := f.a.pats.Get(f.Context(), key.PAT.ID)
-		if err != nil || !reflect.DeepEqual(before.Assurance, after.Assurance) || after.TeamID != "" {
-			f.Fatal("default switch changed PAT proof or pin")
-		}
-	})
+	pinAndDefault(t, false)
 	policyWitness(t, "W48/BreakRechecksEveryUse", func(f *policyFixture) {
 		f.selectTeam("tx")
 		answers := f.enroll(true)
@@ -711,4 +650,75 @@ func TestPolicyRequests(t *testing.T) {
 		})
 	}
 
+}
+
+func pinAndDefault(t *testing.T, armed bool) {
+	policyWitness(t, "W23/PinAndDefault/SSO", func(f *policyFixture) {
+		ctx := f.Context()
+		if err := f.providers.Create(ctx, orgsso.OrgSSOProvider{ID: "q", TenantID: "tx", Kind: orgsso.KindOIDC, Enabled: true, IssuerURL: "https://sso.example.test", ClientID: "iterion", DefaultRole: identity.RoleMember, CreatedAt: time.Now()}); err != nil {
+			f.Fatal(err)
+		}
+		f.evidence.Catalog = []auth.ProviderFact{{ID: "q", TeamID: "tx", Kind: orgsso.KindOIDC, DefaultRole: identity.RoleMember}}
+		ext := oidc.ExternalUser{Provider: "oidc-org-q", Subject: "external", Name: "external", Email: "sso-only@example.test"}
+		member, err := f.a.authSvc.LoginWithExternalForOrg(ctx, ext, "tx", "q", "ua", "ip")
+		if err != nil {
+			f.Fatal(err)
+		}
+		seedTeamGrant(f.T, f.a, member.User.ID, "ty", identity.RoleMember)
+		seedOrgRow(f.T, f.a, member.User.ID, "oy", identity.OrgRoleMember)
+		member, answers := f.firstEnrollment(f.b, member, false)
+		time.Sleep(time.Minute)
+		initial, err := f.a.authSvc.LoginWithExternalForOrg(ctx, ext, "tx", "q", "ua", "ip")
+		confirmed := f.answer(initial, err, mfa.KindTOTP, answers.totp())
+		if confirmed.Restricted || confirmed.User.ID != member.User.ID || confirmed.ActiveTeamID != "tx" {
+			f.Fatal("the SSO-only login with its TOTP did not land fully in X")
+		}
+		member = confirmed
+		f.put(policyPlatform, `{"grace_seconds":0,"roles":{"super_admin":{"required":false}}}`)
+		f.put(policyX, policyRequire)
+		f.put(policyY, policyRequire)
+		f.arm()
+		if armed {
+			armStoredRoutes(f)
+		}
+		key := f.mint(member.AccessToken, "tx")
+		f.access(key.Token, policyReadX, 200)
+		f.do(f.b, key.Token, "GET", policyReadY, "", 403)
+		f.do(f.b, member.AccessToken, "POST", "/api/me/tokens", `{"name":"declined","team_id":"ty"}`, 403)
+	})
+	policyWitness(t, "W23/PinAndDefault/Platform", func(f *policyFixture) {
+		f.do(f.a, f.admin.AccessToken, "POST", "/api/auth/me/team/tx", "", 200)
+		admin, answers := f.firstEnrollment(f.b, f.admin, true)
+		time.Sleep(time.Minute)
+		initial, err := f.a.authSvc.Login(f.Context(), fixtureEmail, fixturePassword, "ua", "ip")
+		f.admin = f.answer(initial, err, mfa.KindTOTP, answers.totp())
+		if f.admin.Restricted || f.admin.User.ID != admin.User.ID || f.admin.ActiveTeamID != "tx" {
+			f.Fatal("the initial administrator login did not land fully in the optional team")
+		}
+		f.put(policyPlatform, `{"grace_seconds":2}`)
+		f.put(policyOrg, `{"roles":{"org:admin":{"required":true,"minimum":"aal2"}},"classes":["symmetric","pq","interim"]}`)
+		key := f.mint(f.admin.AccessToken, "")
+		before, err := f.a.pats.Get(f.Context(), key.PAT.ID)
+		if err != nil || before.Assurance == nil {
+			f.Fatal("missing proof")
+		}
+		f.access(key.Token, "/api/me/api-keys", 200)
+		f.do(f.b, f.admin.AccessToken, "POST", "/api/auth/me/team/ty", "", 200)
+		f.access(key.Token, "/api/me/api-keys", 200)
+		f.arm()
+		if armed {
+			armStoredRoutes(f)
+		}
+		f.access(key.Token, "/api/me/api-keys", 200)
+		time.Sleep(2 * time.Second)
+		f.access(key.Token, "/api/me/api-keys", 403)
+		// The same unpinned PAT follows its default back to the optional
+		// team. Neither the clock nor its frozen proof changes here.
+		f.do(f.b, f.admin.AccessToken, "POST", "/api/auth/me/team/tx", "", 200)
+		f.access(key.Token, "/api/me/api-keys", 200)
+		after, err := f.a.pats.Get(f.Context(), key.PAT.ID)
+		if err != nil || !reflect.DeepEqual(before.Assurance, after.Assurance) || after.TeamID != "" {
+			f.Fatal("default switch changed PAT proof or pin")
+		}
+	})
 }

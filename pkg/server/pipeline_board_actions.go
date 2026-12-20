@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
 	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
@@ -725,8 +726,33 @@ func (s *Server) handlePipelineBoardTaskLaunch(w http.ResponseWriter, r *http.Re
 	// proves nothing started: launchTicketNow wraps the launch error, and
 	// the fact travels on it (RunPersistedError / a publish that landed),
 	// never inferred from err != nil here.
+	var handled bool
+	var dispatch ticketDispatch
+	if s.privilegedLaunch(caller) {
+		plan := humanEffect{kind: auth.LaunchRun, team: caller.TeamID, target: "board"}
+		if _, err := s.authSvc.PlanAction(r.Context(), caller, plan.action()); err != nil {
+			s.authError(w, r, err)
+			return
+		}
+		dispatch = func(bot *launchBot, send func() (string, error)) (string, error) {
+			var runID string
+			effect := boardLaunchEffect(caller.TeamID, boardStore, issue, bot, &runID)
+			var err error
+			err, handled = s.launchEffect(w, r, effect, func() error {
+				var launchErr error
+				runID, launchErr = send()
+				return launchErr
+			})
+			return runID, err
+		}
+	} else if s.refuseTakenEffect(w, r, auth.LaunchRun) {
+		return
+	}
 	runMayExist = true
-	runID, err := s.launchTicketNow(r.Context(), caller.TeamID, requestLaunch(r), runs, boardStore, issue)
+	runID, err := s.launchTicket(r.Context(), caller.TeamID, requestLaunch(r), runs, boardStore, issue, dispatch)
+	if handled {
+		return
+	}
 	if err != nil {
 		if !runview.RunMayHaveStarted(err) {
 			runMayExist = false
@@ -748,4 +774,40 @@ func (s *Server) handlePipelineBoardTaskLaunch(w http.ResponseWriter, r *http.Re
 		s.logger.Info("pipeline board: ticket %s launched on operator demand as run %s (queue bypassed)", id, runID)
 	}
 	writeJSONStatus(w, http.StatusAccepted, map[string]string{"task_id": id, "run_id": runID})
+}
+
+// A card's arguments are part of the launch, including the integration
+// selection. A timestamp alone can alias two edits in the same millisecond.
+// The launch itself may advance the state and link its own run.
+func boardLaunchEffect(team string, board native.BoardStore, issue *native.Issue, bot *launchBot, runID *string) humanEffect {
+	// A claim or a lease renewal can leave the column unchanged. Do
+	// not let the standing checks widen the window after the live-claim
+	// check in launchTicket.
+	claim := func(card *native.Issue) string {
+		return dispatchIntent([]any{card.Claim, card.ClaimEpoch, card.ClaimLeaseUntil.UTC()})
+	}
+	lease, args := claim(issue), dispatchIntent(issue.BotArgs)
+	h := humanEffect{
+		kind: auth.LaunchRun, team: team, target: "board", version: issue.UpdatedAt.UTC().Format(time.RFC3339Nano), bot: bot,
+		inputs: []string{issue.ID, issue.CreatedAt.UTC().Format(time.RFC3339Nano), issue.State, issue.LastRunID, issue.Bot,
+			lease, args, bot.BotID, bot.Tier(), dispatchIntent(bot.Source)},
+	}
+	check := func(before bool) error {
+		live, err := board.Get(issue.ID)
+		if err != nil || live == nil || live.ID != issue.ID || !live.CreatedAt.Equal(issue.CreatedAt) ||
+			live.Bot != issue.Bot || dispatchIntent(live.BotArgs) != args {
+			return errPlatformCAS
+		}
+		if before && (!live.UpdatedAt.Equal(issue.UpdatedAt) || live.State != issue.State ||
+			live.LastRunID != issue.LastRunID || claim(live) != lease) {
+			return errPlatformCAS
+		}
+		if !before && *runID != "" && live.LastRunID != *runID {
+			return errPlatformCAS
+		}
+		return nil
+	}
+	h.check = func(context.Context) error { return check(true) }
+	h.disclose = func(context.Context) error { return check(false) }
+	return h
 }

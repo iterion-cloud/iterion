@@ -1,11 +1,13 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/bundle"
 	"github.com/iterion-cloud/iterion/pkg/cloudsched"
 	"github.com/iterion-cloud/iterion/pkg/configshare"
@@ -225,7 +227,11 @@ func (s *Server) handleConfigEditorPatch(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	msg := "chore(config-share): edit " + sh.ConfigPath + " via config-editor"
-	s.applyShareEditAndRespond(w, r, sh, req, msg)
+	edit, ok := s.prepareConfigEdit(w, r, sh, req)
+	if !ok {
+		return
+	}
+	s.applyShareEditAndRespond(w, r, sh, req, msg, edit)
 }
 
 // findCategorySchedule locates the recurring schedule bound to a share's
@@ -321,12 +327,24 @@ func (s *Server) handleConfigEditorPatchSchedule(w http.ResponseWriter, r *http.
 		httpError(w, http.StatusBadRequest, "%s", err.Error())
 		return
 	}
-	updated, err := s.cfg.ScheduledBots.Update(r.Context(), sb.ID, cloudsched.SchedulePatch{
-		UpdatedAt:  now,
-		Cron:       &cronExpr,
-		NextFireAt: &next,
-	})
-	if err != nil {
+	var updated cloudsched.ScheduledBot
+	action := mfa.Action{Operation: "edit-category-schedule", Target: sb.ID, Category: mfa.Credentials, Grant: mfa.EditConfig, Scope: mfa.ScopeForTeam("", sh.TenantID)}
+	if err, answered := s.doorMutation(w, r, action, []string{sh.ID, sh.BotID, sh.Category, cronExpr}, func(tx context.Context) error {
+		if err := s.matchShare(tx, sh); err != nil {
+			return err
+		}
+		if err := s.checkScheduleRevision(tx, sb); err != nil {
+			return err
+		}
+		if err := s.configShares.Touch(tx, sh.ID, now); err != nil {
+			return err
+		}
+		var err error
+		updated, err = s.cfg.ScheduledBots.Update(tx, sb.ID, cloudsched.SchedulePatch{UpdatedAt: now, Cron: &cronExpr, NextFireAt: &next})
+		return err
+	}); answered {
+		return
+	} else if err != nil {
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}

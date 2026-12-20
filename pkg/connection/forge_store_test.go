@@ -199,3 +199,52 @@ func forgeExpiringBeforeContract(t *testing.T, st ForgeStore) {
 		}
 	}
 }
+
+func TestForgeStoreRecordAppSlug(t *testing.T) {
+	t.Run("memory", func(t *testing.T) { forgeStoreSlugContract(t, NewMemoryForgeStore()) })
+	t.Run("mongo", func(t *testing.T) { forgeStoreSlugContract(t, newTestMongoForgeStore(t)) })
+}
+func forgeStoreSlugContract(t *testing.T, s ForgeStore) {
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := ForgeConnection{ID: "c", TenantID: "t", Kind: KindGitHubApp, Provider: ProviderGitHub, Status: StatusActive,
+		InstallationID: 1, CreatedAt: now, UpdatedAt: now, AccountLogin: "[bot]"}
+	must(s.Create(ctx, c))
+	reject := func(source ForgeConnection) {
+		t.Helper()
+		if _, err := s.RecordAppSlug(ctx, source, "old", now); !errors.Is(err, ErrForgeConnectionNotFound) {
+			t.Fatal("accepted a stale identity")
+		}
+	}
+	wrong := c
+	wrong.TenantID = "other"
+	reject(wrong)
+	wrong = c
+	wrong.InstallationID++
+	reject(wrong)
+	must(s.Update(ctx, c)) // replacement at the same instant
+	reject(c)
+	current, err := s.Get(ctx, "t", "c")
+	must(err)
+	must(s.MarkUsed(ctx, "t", "c", now))
+	got, err := s.RecordAppSlug(ctx, current, "new", now)
+	must(err)
+	if got.AppSlug != "new" || got.AccountLogin != "new[bot]" || got.WriteID == current.WriteID || got.LastUsedAt == nil || !got.LastUsedAt.Equal(now) {
+		t.Fatal("identity publication lost independent state")
+	}
+	reject(got)
+	c.ID = "legacy"
+	c.AccountLogin = "owner"
+	must(s.Create(ctx, c))
+	got, err = s.RecordAppSlug(ctx, c, "known", now)
+	must(err)
+	if got.AccountLogin != "owner" || got.AppSlug != "known" {
+		t.Fatal("overwrote a real login")
+	}
+}

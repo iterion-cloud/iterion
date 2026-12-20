@@ -3,8 +3,9 @@ package trigger
 import (
 	"context"
 	"fmt"
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
 	"sort"
-	"sync"
+
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/internal/storekit"
@@ -23,7 +24,6 @@ import (
 // that delete into Go's unrecoverable concurrent map iteration and map
 // write (#2644).
 type MemorySubscriptionStore struct {
-	mu         sync.RWMutex
 	items      map[string]Subscription
 	tombstones map[string]Tombstone
 }
@@ -32,15 +32,15 @@ func NewMemorySubscriptionStore() *MemorySubscriptionStore {
 	return &MemorySubscriptionStore{items: make(map[string]Subscription), tombstones: make(map[string]Tombstone)}
 }
 
-func (m *MemorySubscriptionStore) EnsureDerived(_ context.Context, s Subscription) (bool, error) {
+func (m *MemorySubscriptionStore) EnsureDerived(ctx context.Context, s Subscription) (bool, error) {
 	if !IsDerivedID(s.ID) {
 		return false, fmt.Errorf("trigger: %q is not a derived subscription id", s.ID)
 	}
 	if err := s.normalize(); err != nil {
 		return false, err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, release := m.actionView(ctx)
+	defer release()
 	// A tombstone outranks a standing row: an operator's delete may have
 	// died between its tombstone and the row's delete — the next
 	// EnsureDerived finishes it.
@@ -55,31 +55,31 @@ func (m *MemorySubscriptionStore) EnsureDerived(_ context.Context, s Subscriptio
 	return true, nil
 }
 
-func (m *MemorySubscriptionStore) Tombstone(_ context.Context, t Tombstone) error {
+func (m *MemorySubscriptionStore) Tombstone(ctx context.Context, t Tombstone) error {
 	if !IsDerivedID(t.ID) {
 		return fmt.Errorf("trigger: %q is not a derived subscription id", t.ID)
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, release := m.actionView(ctx)
+	defer release()
 	m.tombstones[t.ID] = t
 	return nil
 }
 
-func (m *MemorySubscriptionStore) ClearTombstone(_ context.Context, tenantID, id string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemorySubscriptionStore) ClearTombstone(ctx context.Context, tenantID, id string) error {
+	m, release := m.actionView(ctx)
+	defer release()
 	if t, ok := m.tombstones[id]; ok && t.TenantID == tenantID {
 		delete(m.tombstones, id)
 	}
 	return nil
 }
 
-func (m *MemorySubscriptionStore) Create(_ context.Context, s Subscription) error {
+func (m *MemorySubscriptionStore) Create(ctx context.Context, s Subscription) error {
 	if err := s.normalize(); err != nil {
 		return err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, release := m.actionView(ctx)
+	defer release()
 	// One binding, one row (ErrDuplicateConnectorBinding): the scan and the
 	// insert share this lock, so two concurrent creates cannot both land.
 	if s.ConnectorKey != "" {
@@ -96,9 +96,9 @@ func (m *MemorySubscriptionStore) Create(_ context.Context, s Subscription) erro
 	return nil
 }
 
-func (m *MemorySubscriptionStore) Get(_ context.Context, id string) (Subscription, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemorySubscriptionStore) Get(ctx context.Context, id string) (Subscription, error) {
+	m, release := m.actionView(ctx)
+	defer release()
 	s, ok := m.items[id]
 	if !ok {
 		return Subscription{}, ErrSubscriptionNotFound
@@ -106,12 +106,12 @@ func (m *MemorySubscriptionStore) Get(_ context.Context, id string) (Subscriptio
 	return storekit.Snapshot(s), nil
 }
 
-func (m *MemorySubscriptionStore) Update(_ context.Context, s Subscription) error {
+func (m *MemorySubscriptionStore) Update(ctx context.Context, s Subscription) error {
 	if err := s.normalize(); err != nil {
 		return err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, release := m.actionView(ctx)
+	defer release()
 	cur, ok := m.items[s.ID]
 	if !ok {
 		return ErrSubscriptionNotFound
@@ -132,9 +132,9 @@ func (m *MemorySubscriptionStore) Update(_ context.Context, s Subscription) erro
 	return nil
 }
 
-func (m *MemorySubscriptionStore) MarkLaunchError(_ context.Context, id, lastError string, at time.Time) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemorySubscriptionStore) MarkLaunchError(ctx context.Context, id, lastError string, at time.Time) error {
+	m, release := m.actionView(ctx)
+	defer release()
 	s, ok := m.items[id]
 	if !ok {
 		return ErrSubscriptionNotFound
@@ -149,9 +149,9 @@ func (m *MemorySubscriptionStore) MarkLaunchError(_ context.Context, id, lastErr
 	return nil
 }
 
-func (m *MemorySubscriptionStore) MarkRunOutcome(_ context.Context, id, runID, status, errMsg, errCode string, at time.Time) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemorySubscriptionStore) MarkRunOutcome(ctx context.Context, id, runID, status, errMsg, errCode string, at time.Time) error {
+	m, release := m.actionView(ctx)
+	defer release()
 	s, ok := m.items[id]
 	if !ok {
 		return ErrSubscriptionNotFound
@@ -180,9 +180,9 @@ func (m *MemorySubscriptionStore) MarkRunOutcome(_ context.Context, id, runID, s
 // never spares the second its judgment. Each real removal bumps the row's
 // version, so a full-document editor holding a pre-sweep snapshot conflicts
 // instead of writing the swept pin back.
-func (m *MemorySubscriptionStore) ClearCredentialPins(_ context.Context, id, recordID string) (bool, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemorySubscriptionStore) ClearCredentialPins(ctx context.Context, id, recordID string) (bool, error) {
+	m, release := m.actionView(ctx)
+	defer release()
 	s, ok := m.items[id]
 	if !ok {
 		return false, ErrSubscriptionNotFound
@@ -197,9 +197,9 @@ func (m *MemorySubscriptionStore) ClearCredentialPins(_ context.Context, id, rec
 	return cleared, nil
 }
 
-func (m *MemorySubscriptionStore) Delete(_ context.Context, id string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemorySubscriptionStore) Delete(ctx context.Context, id string) error {
+	m, release := m.actionView(ctx)
+	defer release()
 	if _, ok := m.items[id]; !ok {
 		return ErrSubscriptionNotFound
 	}
@@ -207,49 +207,49 @@ func (m *MemorySubscriptionStore) Delete(_ context.Context, id string) error {
 	return nil
 }
 
-func (m *MemorySubscriptionStore) ListByTenant(_ context.Context, tenantID string) ([]Subscription, error) {
-	return m.filter(func(s Subscription) bool { return s.TenantID == tenantID }), nil
+func (m *MemorySubscriptionStore) ListByTenant(ctx context.Context, tenantID string) ([]Subscription, error) {
+	return m.filter(ctx, func(s Subscription) bool { return s.TenantID == tenantID }), nil
 }
 
-func (m *MemorySubscriptionStore) ListByRepo(_ context.Context, tenantID, repo string) ([]Subscription, error) {
-	return m.filter(func(s Subscription) bool {
+func (m *MemorySubscriptionStore) ListByRepo(ctx context.Context, tenantID, repo string) ([]Subscription, error) {
+	return m.filter(ctx, func(s Subscription) bool {
 		return s.TenantID == tenantID && (s.Repo == repo || s.Repo == "")
 	}), nil
 }
 
-func (m *MemorySubscriptionStore) ListByBot(_ context.Context, tenantID, botID string) ([]Subscription, error) {
-	return m.filter(func(s Subscription) bool {
+func (m *MemorySubscriptionStore) ListByBot(ctx context.Context, tenantID, botID string) ([]Subscription, error) {
+	return m.filter(ctx, func(s Subscription) bool {
 		return s.TenantID == tenantID && s.BotID == botID
 	}), nil
 }
 
-func (m *MemorySubscriptionStore) ListByOrigin(_ context.Context, tenantID, origin string) ([]Subscription, error) {
-	return m.filter(func(s Subscription) bool {
+func (m *MemorySubscriptionStore) ListByOrigin(ctx context.Context, tenantID, origin string) ([]Subscription, error) {
+	return m.filter(ctx, func(s Subscription) bool {
 		return s.TenantID == tenantID && s.Origin == origin
 	}), nil
 }
 
-func (m *MemorySubscriptionStore) ListCandidates(_ context.Context, ev Event) ([]Subscription, error) {
+func (m *MemorySubscriptionStore) ListCandidates(ctx context.Context, ev Event) ([]Subscription, error) {
 	if ev.Source == SourceConnector {
 		key := ConnectorKey(ev.ConnectionID, ev.Kind)
-		out := m.filter(func(s Subscription) bool {
+		out := m.filter(ctx, func(s Subscription) bool {
 			return s.Enabled && s.TenantID == ev.TenantID && key != "" && s.ConnectorKey == key && s.Poller == ev.PollerID &&
 				s.ForgeBinding == ""
 		})
 		sortByID(out)
 		return out, nil
 	}
-	return m.filter(func(s Subscription) bool {
+	return m.filter(ctx, func(s Subscription) bool {
 		return s.Enabled && s.TenantID == ev.TenantID && (s.Repo == ev.Repo || s.Repo == "") && s.ConnectorKey == "" &&
 			s.ForgeBinding == ""
 	}), nil
 }
 
-func (m *MemorySubscriptionStore) ListByForgeBinding(_ context.Context, tenantID, binding string) ([]Subscription, error) {
+func (m *MemorySubscriptionStore) ListByForgeBinding(ctx context.Context, tenantID, binding string) ([]Subscription, error) {
 	if binding == "" {
 		return nil, ErrEmptyForgeBinding
 	}
-	out := m.filter(func(s Subscription) bool {
+	out := m.filter(ctx, func(s Subscription) bool {
 		return s.TenantID == tenantID && s.ForgeBinding == binding
 	})
 	sortByID(out)
@@ -263,9 +263,9 @@ func sortByID(subs []Subscription) {
 	sort.Slice(subs, func(i, j int) bool { return subs[i].ID < subs[j].ID })
 }
 
-func (m *MemorySubscriptionStore) filter(keep func(Subscription) bool) []Subscription {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemorySubscriptionStore) filter(ctx context.Context, keep func(Subscription) bool) []Subscription {
+	m, release := m.actionView(ctx)
+	defer release()
 	var out []Subscription
 	for _, s := range m.items {
 		if keep(s) {
@@ -274,4 +274,13 @@ func (m *MemorySubscriptionStore) filter(keep func(Subscription) bool) []Subscri
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
 	return storekit.Snapshot(out)
+}
+
+func (m *MemorySubscriptionStore) actionView(ctx context.Context) (*MemorySubscriptionStore, func()) {
+	return credentialtx.View(ctx, credentialtx.SharedMemory(), m, func() *MemorySubscriptionStore {
+		return &MemorySubscriptionStore{items: storekit.Snapshot(m.items), tombstones: storekit.Snapshot(m.tombstones)}
+	}, func(v *MemorySubscriptionStore) {
+		m.items = v.items
+		m.tombstones = v.tombstones
+	})
 }

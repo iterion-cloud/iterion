@@ -620,26 +620,113 @@ test("the administrator no longer sees a usable reset or address after erasure",
   expect(await erased.getByRole("button", { name: "Reset password" }).count()).toBe(0);
 });
 
-test("an older proof asks for sign-in and never silently repeats the write", async ({ server, page }) => {
-  // The issuer's MFA proof has its own clock. Start one minute beyond
-  // account security's 15-minute window and finish on the current clock.
-  const age = 16 * 60;
-  await page.clock.setFixedTime(new Date(Date.now() - age * 1000));
-  await server.command("advance", { seconds: -age });
+const stepVerify = "/api/me/mfa/step-up/verify";
+const resume = "Submit same request";
+
+async function enterAuthenticator(page: Page, server: Server, uri: string) {
+  const dialog = page.getByRole("dialog", { name: /Fresh proof required/ });
+  await dialog.waitFor();
+  const method = dialog.getByLabel("Verification method");
+  if (await method.isVisible()) {
+    const option = method.getByRole("option", { name: /^Authenticator/ }).first();
+    await method.selectOption({ value: (await option.getAttribute("value"))! });
+  }
+  await dialog.getByLabel("Authenticator code").fill(await server.command("code", { uri }));
+}
+
+test("timed proof replaces only its initiator and waits for explicit resumption", async ({ server, page, playwright }) => {
+  await server.command("advance", { seconds: -30 });
   const { uri } = await enroll(page, server);
-  await server.command("advance", { seconds: age });
-  await page.clock.setFixedTime(new Date());
-  let sends = 0;
-  page.on("request", r => { if (new URL(r.url()).pathname === begin) sends++; });
-  const response = await submit(page, "Add authenticator", begin, 403);
-  expect((await response.json()).error_code === "step_up_required").toBe(true);
-  await page.getByRole("dialog", { name: /Fresh proof required/ }).getByRole("button", { name: "Sign in again" }).click();
-  await credentials(page, server.password, "member", 403);
-  await page.getByText("Verify your sign-in", { exact: true }).waitFor();
-  await answer(page, await server.command("code", { uri }));
-  await button(page, "Add authenticator").waitFor();
-  expect(sends).toBe(1);
+  await server.command("advance", { seconds: 30 });
+  await server.command("enforce");
+  await server.command("step");
+  const before = await profile(page, server);
+  const old = await playwright.request.newContext({ storageState: await page.context().storageState() });
+  try {
+    let sockets = 0;
+    page.on("websocket", ws => { if (new URL(ws.url()).pathname === "/api/ws") sockets++; });
+    await openSecurity(page, server);
+    await expect.poll(() => sockets > 0).toBe(true);
+    const sent: Request[] = [];
+    page.on("request", r => { if (new URL(r.url()).pathname === begin) sent.push(r); });
+    const refusal = await submit(page, "Add authenticator", begin, 403);
+    const body = await refusal.json();
+    expect(body.error_code === "step_up_required" && body.category === "account_security" &&
+      body.maximum_age_seconds === 900 && body.scope.kind === "account" && !!body.challenge?.ticket).toBe(true);
+    await enterAuthenticator(page, server, uri);
+    const proof = await submit(page, "Verify", stepVerify);
+    await button(page, resume).waitFor();
+    expect(sent.length).toBe(1);
+    expect((await old.get(server.origin + inventory)).status()).toBe(401);
+    const after = await profile(page, server);
+    expect(after.session_lineage !== before.session_lineage && after.session_lineage === (await proof.json()).session_lineage).toBe(true);
+    await expect.poll(() => sockets > 1).toBe(true);
+    const exposed = await page.evaluate(ticket => [location.href, JSON.stringify(history.state), JSON.stringify(localStorage),
+      JSON.stringify(sessionStorage)].some(item => item?.includes(ticket)), body.challenge.ticket);
+    expect(exposed).toBe(false);
+    await submit(page, resume, begin);
+    await page.getByLabel("Authenticator setup QR code").waitFor();
+    expect(sent.length === 2 && sent[0]!.headers()["idempotency-key"] === body.act_id &&
+      sent[1]!.headers()["idempotency-key"] === body.act_id &&
+      sent[1]!.headers()["x-iterion-expected-lineage"] === after.session_lineage).toBe(true);
+  } finally { await old.dispose(); }
 });
+
+for (const outcome of ["cancel", "reload", "changed actor", "lost reply", "lost body", "revoked"]) {
+  test("interrupted step-up does not resend after " + outcome, async ({ server, page, context, playwright }) => {
+    await server.command("arm");
+    await login(page, server);
+    await server.command("enforce");
+    await server.command("step");
+    await openSecurity(page, server);
+    let writes = 0;
+    page.on("request", r => { if (new URL(r.url()).pathname === begin) writes++; });
+    await submit(page, "Add authenticator", begin, 403);
+    const dialog = page.getByRole("dialog", { name: /Fresh proof required/ });
+    await dialog.getByLabel("Account password").fill(server.password);
+    if (outcome === "cancel") {
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+      await dialog.waitFor({ state: "hidden" });
+      await expect(button(page, "Add authenticator")).toBeFocused();
+    } else if (outcome === "reload") {
+      await page.reload();
+      await button(page, "Add authenticator").waitFor();
+    } else if (outcome === "lost reply" || outcome === "lost body") {
+      const before = await profile(page, server);
+      const relay = await playwright.request.newContext({ storageState: await context.storageState() });
+      try {
+        let committed = false;
+        await page.route(server.origin + stepVerify, async route => {
+          const response = await relay.fetch(route.request(), { maxRedirects: 0 });
+          committed = response.status() === 200;
+          if (outcome === "lost body") await route.fulfill({ response, body: "{" });
+          else await route.abort();
+        });
+        await button(page, "Verify").click();
+        await page.getByText("Verification not confirmed").waitFor();
+        expect(committed).toBe(true);
+        if (outcome === "lost body") {
+          expect((await profile(page, server)).session_lineage !== before.session_lineage).toBe(true);
+        } else {
+          expect((await page.request.get(server.origin + inventory)).status()).toBe(401);
+        }
+      } finally { await relay.dispose(); }
+    } else {
+      if (outcome === "changed actor") {
+        const tab = await context.newPage();
+        await tab.goto(server.origin + "/login?reauth=1");
+        await credentials(tab, server.adminPassword, "manager");
+        await tab.close();
+      } else {
+        await server.command("revoke");
+      }
+      await submit(page, "Verify", stepVerify, outcome === "changed actor" ? 409 : 401);
+      await page.getByText("Verification not confirmed").waitFor();
+    }
+    expect(writes).toBe(1);
+    expect(await button(page, resume).count()).toBe(0);
+  });
+}
 
 test("a late renewal from another tab cannot restore a signed-out root", async ({ server, page, context, playwright }) => {
   await server.command("arm");
@@ -761,31 +848,111 @@ test("MFA policy availability pauses access and recovers the same session", asyn
   expect((await profile(page, server)).session_lineage === before.session_lineage).toBe(true);
 });
 
-test("MFA policy relaxation returns to a clean review after fresh proof", async ({ server, page }) => {
-  const offset = 11 * 60;
-  await page.clock.setFixedTime(new Date(Date.now() - offset * 1000));
-  await server.command("advance", { seconds: -offset });
-  await manager(page, server, true);
-  await openSecurity(page, server);
-  const uri = await setup(page, server);
-  await save(page, await submit(page, "Verify and add", finish));
-  await server.command("advance", { seconds: offset });
-  await page.clock.setFixedTime(new Date());
-  await openPolicy(page, server);
-  let writes = 0;
-  page.on("request", r => {
-    if (r.method() === "PUT" && new URL(r.url()).pathname === policyPath) writes++;
+for (const loseReply of [false, true]) {
+  test("MFA policy relaxation needs confirmation" + (loseReply ? " and recovers a lost reply" : ""), async ({ server, page }) => {
+    await server.command("advance", { seconds: -30 });
+    await manager(page, server, true);
+    await openSecurity(page, server);
+    const uri = await setup(page, server);
+    await save(page, await submit(page, "Verify and add", finish));
+    await server.command("advance", { seconds: 30 });
+    await server.command("enforce");
+    await server.command("stepManager");
+    await openPolicy(page, server);
+    const writes: Request[] = [];
+    page.on("request", r => {
+      if (r.method() === "PUT" && new URL(r.url()).pathname === policyPath) writes.push(r);
+    });
+    await page.getByLabel("super_admin requirement").selectOption("false");
+    await button(page, "Review changes").click();
+    const response = await submit(page, "Acknowledge and save", policyPath, 403);
+    const refusal = await response.json();
+    expect(refusal.error_code === "step_up_required").toBe(true);
+    expect(!!refusal.challenge).toBe(true);
+    expect(refusal.challenge.methods.includes("totp")).toBe(true);
+    await enterAuthenticator(page, server, uri);
+    await submit(page, "Verify", stepVerify);
+    await button(page, resume).waitFor();
+    expect(writes.length).toBe(1);
+    if (loseReply) {
+      let committed = false;
+      await page.route(server.origin + policyPath, async route => {
+        if (route.request().method() !== "PUT") return route.continue();
+        const effect = await route.fetch({ maxRedirects: 0 });
+        committed = effect.status() === 200;
+        await route.abort();
+      }, { times: 1 });
+      await button(page, resume).click();
+      await button(page, "Retry same request").waitFor();
+      expect(committed && writes.length === 2).toBe(true);
+      const replay = await submit(page, "Retry same request", policyPath);
+      const current = await replay.json();
+      const previous = JSON.parse(writes[0]!.postData()!).revision;
+      // A policy receipt returns the current view. An exact replay
+      // confirms one revision and cannot apply the relaxation twice.
+      expect(replay.headers()["idempotency-key"] === refusal.act_id &&
+        current.revision === previous + 1 && current.scope === "platform" &&
+        current.policy?.roles?.super_admin?.required === false).toBe(true);
+    } else {
+      await submit(page, resume, policyPath);
+    }
+    await page.getByText(/Change confirmed/).waitFor();
+    expect(writes.length).toBe(loseReply ? 3 : 2);
+    expect(writes.every(r => r.postData() === writes[0]!.postData() &&
+      r.headers()["idempotency-key"] === refusal.act_id)).toBe(true);
   });
-  await page.getByLabel("super_admin requirement").selectOption("false");
-  await button(page, "Review changes").click();
-  const response = await submit(page, "Acknowledge and save", policyPath, 403);
-  expect((await response.json()).error_code === "step_up_required").toBe(true);
-  await page.getByRole("dialog", { name: /Fresh proof required/ }).getByRole("button", { name: "Sign in again" }).click();
-  await credentials(page, server.adminPassword, "manager", 403);
-  await page.getByText("Verify your sign-in", { exact: true }).waitFor();
-  await answer(page, await server.command("code", { uri }));
-  await page.waitForURL(url => url.pathname === policyScreen);
-  expect(await page.getByLabel("super_admin requirement").inputValue()).toBe("");
-  expect(await button(page, "Review changes").isDisabled()).toBe(true);
-  expect(writes).toBe(1);
+}
+
+test("an armed account refuses a PAT without issuing a challenge", async ({ server, page, playwright }) => {
+  await server.command("arm");
+  await login(page, server);
+  const minted = await page.request.post(server.origin + "/api/me/tokens", { data: { name: "test" } });
+  expect(minted.status()).toBe(201);
+  const value = (await minted.json()).token;
+  expect(typeof value === "string" && !!value).toBe(true);
+  const pat = await playwright.request.newContext({ extraHTTPHeaders: { Authorization: "Bearer " + value } });
+  try {
+    expect((await pat.get(server.origin + "/api/auth/me")).status()).toBe(200);
+    await server.command("enforce");
+    await server.command("step");
+    const refused = await pat.post(server.origin + "/api/me/sessions/revoke-all", { data: {}, maxRedirects: 0 });
+    expect(refused.status()).toBe(403);
+    const body = await refused.json();
+    expect(body.error_code === "mfa_pat_refused" && !body.challenge && !refused.headers()["set-cookie"]).toBe(true);
+    expect((await pat.get(server.origin + "/api/auth/me")).status()).toBe(200);
+    await profile(page, server);
+  } finally { await pat.dispose(); }
+});
+
+test("the scoped desktop pane verifies and resumes within its connection", async ({ server, page }) => {
+  await server.command("arm");
+  await login(page, server);
+  await server.command("enforce");
+  await server.command("step");
+  // Exercise the real scoped Studio bundle and HTTP handlers. Here only
+  // demux routing is simulated. The native jar is tested in Go.
+  const scope = "/x/cloud";
+  await page.addInitScript(prefix => Object.assign(window, { __ITERION_SCOPE__: prefix }), scope);
+  let scopedAnswers = 0;
+  let scopedBegins = 0;
+  await page.route(server.origin + scope + "/**", async route => {
+    const url = new URL(route.request().url());
+    const path = url.pathname.slice(scope.length);
+    if (path === "/_ws/info") {
+      await route.fulfill({ json: { ws_base: server.origin.replace(/^http/, "ws"), needs_ticket: false } });
+      return;
+    }
+    if (path === stepVerify) scopedAnswers++;
+    if (path === begin) scopedBegins++;
+    await route.continue({ url: server.origin + path + url.search });
+  });
+  await page.goto(server.origin + scope + security);
+  await button(page, "Add authenticator").click();
+  await page.getByLabel("Account password").fill(server.password);
+  await button(page, "Verify").click();
+  await button(page, resume).waitFor();
+  expect(scopedAnswers === 1 && scopedBegins === 1).toBe(true);
+  await button(page, resume).click();
+  await page.getByLabel("Authenticator setup QR code").waitFor();
+  expect(scopedBegins).toBe(2);
 });

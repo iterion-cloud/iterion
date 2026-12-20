@@ -187,8 +187,8 @@ func TestEnforcementStep(t *testing.T) {
 		if _, err := selected[1].Apply(ctx, migrate.Target{}, 1); err == nil {
 			t.Fatal("accepted nonzero data migration")
 		}
-		if epoch.StepIDs()[len(epoch.StepIDs())-1] != epoch.EnforcementStepID {
-			t.Fatal("later step registered")
+		if epoch.StepIDs()[3] != epoch.RecordsStepID || epoch.StepIDs()[4] != epoch.EnforcementStepID {
+			t.Fatal("records and enforcement out of order")
 		}
 		r, _, l := setup(t, false)
 		for _, state := range []migrate.State{"", migrate.StateCensused} {
@@ -273,7 +273,7 @@ func TestEnforcementStep(t *testing.T) {
 		r, f, l := setup(t, true)
 		census(t, r)
 		steps := reg.Steps()
-		prior, err := migrate.NewRegistry(steps[:len(steps)-1]...)
+		prior, err := migrate.NewRegistry(steps[:slices.Index(epoch.StepIDs(), epoch.EnforcementStepID)]...)
 		if err != nil {
 			t.Fatal(err)
 		}

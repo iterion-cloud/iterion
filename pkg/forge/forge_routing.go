@@ -132,6 +132,18 @@ func RoutingSwitchExpandsSurface(stored webhooks.ForgeRouting, lane, mode string
 //
 // An unknown lane or mode is a *RoutingInvalidError.
 func (o *Orchestrator) SetForgeRouting(ctx context.Context, tenantID, integrationID, lane, mode string, force bool) (RoutingResult, error) {
+	return o.SetRoutingWith(ctx, tenantID, integrationID, lane, mode, force, o.projectAtVersion)
+}
+
+// ProjectionWrite encloses only the local projection, after the lease and
+// manifest reads. Its callback must run under the captured version.
+type ProjectionWrite func(context.Context, RepoIntegration, func(context.Context) error) error
+
+func (o *Orchestrator) projectAtVersion(ctx context.Context, ri RepoIntegration, write func(context.Context) error) error {
+	return o.Integrations.WithProvisionVersion(ctx, ri.ID, ri.Version, false, write)
+}
+
+func (o *Orchestrator) SetRoutingWith(ctx context.Context, tenantID, integrationID, lane, mode string, force bool, project ProjectionWrite) (RoutingResult, error) {
 	// force is the escape hatch of the shadow-parity gate, which this switch
 	// does not hold; nothing it refuses today reads it.
 	_ = force
@@ -178,7 +190,7 @@ func (o *Orchestrator) SetForgeRouting(ctx context.Context, tenantID, integratio
 	}
 
 	var report SubscriptionReport
-	err = o.Integrations.WithProvisionVersion(ctx, ri.ID, ri.Version, false, func(ctx context.Context) error {
+	err = project(ctx, ri, func(ctx context.Context) error {
 		if o.Subscriptions != nil {
 			var perr error
 			if report, _, perr = o.projectSubscriptions(ctx, in, toSpine); perr != nil {

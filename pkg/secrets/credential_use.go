@@ -90,6 +90,13 @@ type UseLedger struct {
 	logger  *iterlog.Logger
 	now     func() time.Time
 
+	throttle UseThrottle
+}
+
+// UseThrottle is the ledger's per-process write limit. Its zero value is
+// ready for use. A second instance keeps the runner's fingerprint stamps
+// independent of the opener's per-row stamps.
+type UseThrottle struct {
 	mu   sync.Mutex
 	last map[CredentialUse]time.Time
 }
@@ -108,7 +115,7 @@ func NewUseLedger(logger *iterlog.Logger, markers map[CredentialKind]UseMarker) 
 			m[k] = v
 		}
 	}
-	return &UseLedger{markers: m, logger: logger, now: time.Now, last: map[CredentialUse]time.Time{}}
+	return &UseLedger{markers: m, logger: logger, now: time.Now}
 }
 
 // SetClock replaces the ledger's clock (tests).
@@ -121,10 +128,34 @@ func (l *UseLedger) SetClock(now func() time.Time) { l.now = now }
 func (l *UseLedger) RecordUse(ctx context.Context, use CredentialUse) {
 	key := CredentialUse{Kind: use.Kind, ID: use.ID}
 	now := l.now().UTC()
+	err := l.throttle.Record(key, now, func() error {
+		mark, ok := l.markers[use.Kind]
+		if !ok {
+			return errUnknownMarker
+		}
+		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), credentialUseWriteTimeout)
+		defer cancel()
+		return mark(wctx, use, now)
+	})
+	if errors.Is(err, errUnknownMarker) {
+		l.logger.Error("secrets: no last_used_at marker wired for credential kind %q (id %s): its use is not recorded", use.Kind, use.ID)
+	} else if err != nil {
+		l.logger.Warn("secrets: record last_used_at of %s %s (tenant %q): %v", use.Kind, use.ID, use.TenantID, err)
+	}
+}
+
+var errUnknownMarker = errors.New("unknown credential use marker")
+
+// Record reserves the interval before the write, so concurrent uses cannot
+// race through. An out-of-order attempt cannot backdate a newer stamp.
+func (l *UseThrottle) Record(key CredentialUse, now time.Time, mark func() error) error {
 	l.mu.Lock()
-	if prev, ok := l.last[key]; ok && now.Sub(prev) < CredentialUseThrottle && !now.Before(prev) {
+	if prev, ok := l.last[key]; ok && now.Sub(prev) < CredentialUseThrottle {
 		l.mu.Unlock()
-		return
+		return nil
+	}
+	if l.last == nil {
+		l.last = make(map[CredentialUse]time.Time)
 	}
 	l.last[key] = now
 	if len(l.last) > credentialUsePruneAt {
@@ -135,30 +166,16 @@ func (l *UseLedger) RecordUse(ctx context.Context, use CredentialUse) {
 		}
 	}
 	l.mu.Unlock()
-
-	mark, ok := l.markers[use.Kind]
-	if !ok {
-		l.forget(key, now)
-		l.logger.Error("secrets: no last_used_at marker wired for credential kind %q (id %s): its use is not recorded", use.Kind, use.ID)
-		return
+	err := mark()
+	if err != nil {
+		// Retry on the next use unless a later writer took over.
+		l.mu.Lock()
+		if t, ok := l.last[key]; ok && t.Equal(now) {
+			delete(l.last, key)
+		}
+		l.mu.Unlock()
 	}
-	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), credentialUseWriteTimeout)
-	defer cancel()
-	if err := mark(wctx, use, now); err != nil {
-		// The next reader retries rather than waiting out the throttle.
-		l.forget(key, now)
-		l.logger.Warn("secrets: record last_used_at of %s %s (tenant %q): %v", use.Kind, use.ID, use.TenantID, err)
-	}
-}
-
-// forget drops the throttle entry written at now, unless a later write
-// replaced it.
-func (l *UseLedger) forget(key CredentialUse, now time.Time) {
-	l.mu.Lock()
-	if t, ok := l.last[key]; ok && t.Equal(now) {
-		delete(l.last, key)
-	}
-	l.mu.Unlock()
+	return err
 }
 
 // NewSecretStoresUseLedger is a ledger over this package's stores — the

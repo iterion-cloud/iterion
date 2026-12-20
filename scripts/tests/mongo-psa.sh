@@ -59,9 +59,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
-healthy_tests='^(TestPinsOnAPSASetWithoutItsSecondary|TestSchemaMigrations_ASwapNoMajorityAcknowledgesIsRefusedInTime|TestASealingApplyWithoutAMajorityArmsNoServer|TestW701RoleSnapshotMustReachAMajority|TestW2402PolicyOnPSA|TestW2403AccessRemovalsOnPSA|TestW2801RosterRemovalsOnPSA|TestW2804ScopedRoleWriteDuringAdminAct|TestW146W2600PinnedInvitationUsesTheWholeProofAndCurrentRow|TestW237W404W502W803W901W1201RolesDuringInterruptedRollout)$'
+healthy_tests='^(TestPinsOnAPSASetWithoutItsSecondary|TestSchemaMigrations_ASwapNoMajorityAcknowledgesIsRefusedInTime|TestASealingApplyWithoutAMajorityArmsNoServer|TestW701RoleSnapshotMustReachAMajority|TestStepUpOnPSA|TestW2402PolicyOnPSA|TestW2403AccessRemovalsOnPSA|TestW2801RosterRemovalsOnPSA|TestW2804ScopedRoleWriteDuringAdminAct|TestW146W2600PinnedInvitationUsesTheWholeProofAndCurrentRow|TestW237W404W502W803W901W1201RolesDuringInterruptedRollout)$'
 degraded_tests='^(TestAPinnedBootOnADegradedPSASetAnswers|TestTheReportAnswersOnADegradedPSASet|TestAnArmedFleetArmsOnAPrimaryWithoutItsMajority)$'
-pkgs=(./pkg/secrets/keyagreement ./pkg/store/mongo ./pkg/auth/passwordseal ./cmd/iterion)
+pkgs=(./pkg/secrets/keyagreement ./pkg/store/mongo ./pkg/server ./pkg/auth/passwordseal ./cmd/iterion)
 
 for pkg in "${pkgs[@]}"; do
 	(cd "$root" && CGO_ENABLED=0 go test -mod=vendor -c -o "$work/$(basename "$pkg").test" "$pkg")

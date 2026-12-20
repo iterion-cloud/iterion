@@ -110,6 +110,23 @@ func replaySelector[T any](w http.ResponseWriter, r *http.Request, dst *T) bool 
 func (s *Server) requestLanding(w http.ResponseWriter, r *http.Request, id auth.Identity, pattern string, p requestPolicy) (mfa.Scope, bool) {
 	ctx := r.Context()
 	switch pattern {
+	case "POST /api/v1/assistant/authoring/commit":
+		if s.botSources != nil {
+			var req struct {
+				EditorPath string `json:"editor_path"`
+			}
+			if !replaySelector(w, r, &req) {
+				return mfa.Scope{}, false
+			}
+			if path := strings.TrimSpace(req.EditorPath); strings.HasPrefix(path, botSourceEditorScheme) {
+				team, _, _, err := parseBotSourceEditorPathServer(path)
+				if err != nil {
+					httpError(w, http.StatusBadRequest, "invalid botsource editor path")
+					return mfa.Scope{}, false
+				}
+				return s.teamLanding(w, r, team)
+			}
+		}
 	case "POST /api/me/tokens":
 		var req createPATReq
 		if !replaySelector(w, r, &req) {
@@ -166,6 +183,11 @@ func (s *Server) requestLanding(w http.ResponseWriter, r *http.Request, id auth.
 	case "PATCH /api/me/api-keys/{key_id}", "DELETE /api/me/api-keys/{key_id}":
 		row, err := s.apiKeys.Get(ctx, extractRunID(r.URL.EscapedPath(), 3))
 		if errors.Is(err, secrets.ErrApiKeyNotFound) {
+			if r.Method == http.MethodDelete {
+				// An absent key and a key hidden by the tenant filter take
+				// the same path. Only an authorized receipt can confirm removal.
+				return s.teamLanding(w, r, id.TeamID)
+			}
 			httpError(w, http.StatusNotFound, "key not found")
 			return mfa.Scope{}, false
 		}
@@ -197,7 +219,10 @@ func (s *Server) requestLanding(w http.ResponseWriter, r *http.Request, id auth.
 		return mfa.AccountScope(), true
 	case mfa.ScopeTeam:
 		if teamIDRoutePattern(pattern) {
-			if r.Pattern == "" {
+			// A tracing middleware stamps Pattern before dispatch without
+			// the mux's path values, so an empty wildcard — not Pattern
+			// alone — tells whether the match still has to be read.
+			if r.Pattern == "" || r.PathValue("id") == "" {
 				// Before dispatch use the mux's matched wildcard position,
 				// preserving escaped slashes and the normal slug lookup.
 				r = r.Clone(ctx)

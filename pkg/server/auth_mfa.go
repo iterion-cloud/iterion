@@ -4,8 +4,12 @@ import (
 	"errors"
 	"net/http"
 
+	"context"
+	"time"
+
 	"github.com/iterion-cloud/iterion/pkg/auth"
 	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
+	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
 )
 
 type ActReceipt struct {
@@ -60,6 +64,35 @@ func (s *Server) factorFailure(w http.ResponseWriter, r *http.Request, err error
 }
 
 func (s *Server) handleVerifyFactor(w http.ResponseWriter, r *http.Request) {
+	s.verifyProof(w, r, nil)
+}
+
+func (s *Server) handleVerifyStepUp(w http.ResponseWriter, r *http.Request) {
+	actor, ok := auth.FromContext(r.Context())
+	if !ok || actor.Credential != auth.CredentialAccessToken {
+		s.authError(w, r, auth.ErrNotDerivable)
+		return
+	}
+	s.verifyProof(w, r, &actor)
+}
+
+func (s *Server) stepLinkAvailable(ctx context.Context, provider string, maximumAge time.Duration) (bool, error) {
+	c, _, _, err := s.resolveConnector(ctx, provider)
+	if err != nil {
+		switch {
+		case errors.Is(err, oidc.ErrProviderUnavailable):
+			return false, err
+		case errors.Is(err, oidc.ErrUnknownProvider), errors.Is(err, oidc.ErrProviderDisabled):
+			return false, nil
+		default:
+			return false, err
+		}
+	}
+	_, timed := c.(oidc.FreshConnector)
+	return maximumAge == 0 || timed, nil
+}
+
+func (s *Server) verifyProof(w http.ResponseWriter, r *http.Request, actor *auth.Identity) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !s.requireSafeOrigin(w, r) {
 		return
@@ -73,7 +106,13 @@ func (s *Server) handleVerifyFactor(w http.ResponseWriter, r *http.Request) {
 			httpError(w, http.StatusBadRequest, "a link answer requires only ticket and factor_id")
 			return
 		}
-		pending, err := s.authSvc.BeginLinkAnswer(r.Context(), form.Ticket, form.FactorID)
+		var pending oidc.LinkAnswer
+		var err error
+		if actor != nil {
+			pending, err = s.authSvc.BeginStepUpLink(r.Context(), *actor, form.Ticket, form.FactorID)
+		} else {
+			pending, err = s.authSvc.BeginLinkAnswer(r.Context(), form.Ticket, form.FactorID)
+		}
 		if err != nil {
 			s.factorFailure(w, r, err)
 			return
@@ -85,10 +124,17 @@ func (s *Server) handleVerifyFactor(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "ticket and code required")
 		return
 	}
-	result, err := s.authSvc.VerifySecondFactor(r.Context(), form.Ticket, form.Method, form.FactorID, form.Code, r.UserAgent(), s.clientIP(r))
+	var result auth.LoginResult
+	var err error
 	attempt := loginAttempt{method: "mfa"}
+	if actor != nil {
+		attempt.account = actor.UserID
+		result, err = s.authSvc.VerifyStepUp(r.Context(), *actor, form.Ticket, form.Method, form.FactorID, form.Code, r.UserAgent(), s.clientIP(r))
+	} else {
+		result, err = s.authSvc.VerifySecondFactor(r.Context(), form.Ticket, form.Method, form.FactorID, form.Code, r.UserAgent(), s.clientIP(r))
+	}
 	if err != nil {
-		if !errors.Is(err, auth.ErrSecondFactor) {
+		if !errors.Is(err, auth.ErrSecondFactor) && !errors.Is(err, auth.ErrStepUp) {
 			s.auditLoginFailed(r, attempt, err)
 		}
 		s.factorFailure(w, r, err)
@@ -98,8 +144,12 @@ func (s *Server) handleVerifyFactor(w http.ResponseWriter, r *http.Request) {
 		actDone(w, r)
 		return
 	}
-	s.auditLoginSucceeded(r, attempt, result)
-	s.markLogin("success")
+	if actor != nil {
+		s.auditPlatform(r, "", "mfa.step_up_completed", "user", actor.UserID, nil)
+	} else {
+		s.auditLoginSucceeded(r, attempt, result)
+		s.markLogin("success")
+	}
 	s.writeSession(w, r, loginSession(result))
 }
 

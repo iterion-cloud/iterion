@@ -77,14 +77,43 @@ type Binding struct {
 	Primary    Proof  `bson:"primary"`
 	// A designated password can be required beside an SSO proof before
 	// the gate asks for a held factor. Only a verified continuation sets it.
-	Password *Proof   `bson:"password,omitempty"`
-	Use      Use      `bson:"use"`
-	Scope    Scope    `bson:"scope"`
-	Category Category `bson:"category"`
-	Act      Act      `bson:"act"`
+	Password *Proof       `bson:"password,omitempty"`
+	Use      Use          `bson:"use"`
+	Scope    Scope        `bson:"scope"`
+	Category Category     `bson:"category"`
+	Act      Act          `bson:"act"`
+	Step     *StepBinding `bson:"step,omitempty"`
+}
+
+// StepBinding distinguishes an authenticated proof challenge from an
+// enrollment ticket and an opening exchange. The presence of this record
+// is significant even at the initial generation (zero).
+type StepBinding struct {
+	Action        Action        `bson:"action"`
+	MaximumAge    time.Duration `bson:"maximum_age"`
+	AccessExpires time.Time     `bson:"access_expires"`
+	TeamID        string        `bson:"team_id"`
+	OrgID         string        `bson:"org_id"`
+	Admin         bool          `bson:"admin"`
+	ActID         string        `bson:"act_id,omitempty"`
+	First         *Proof        `bson:"first,omitempty"`
+}
+
+func (b Binding) stepAnswer() bool {
+	return b.Step != nil && (b.Use == StepUp || b.Use == Enroll)
 }
 
 func (b Binding) clone() Binding {
+	if b.Step != nil {
+		step := *b.Step
+		step.Action = step.Action.Clone()
+		if step.First != nil {
+			first := step.First.Clone()
+			step.First = &first
+		}
+		step.AccessExpires = step.AccessExpires.UTC().Truncate(time.Millisecond)
+		b.Step = &step
+	}
 	if b.Password != nil {
 		proof := b.Password.Clone()
 		proof.At = proof.At.UTC().Truncate(time.Millisecond)
@@ -107,12 +136,25 @@ func (b Binding) valid() bool {
 	if p := b.Password; p != nil && (b.Use != Open || b.Primary.Method != KindLink || p.Method != KindPassword || p.FactorID != "password" || p.FactorVersion < 1 || p.At.IsZero() || p.Replaced) {
 		return false
 	}
+	if b.Step != nil {
+		if p := b.Step.First; p != nil && (p.Method != KindPassword && p.Method != KindLink || p.FactorID == "" || p.FactorVersion < 1 || p.At.IsZero() || p.Replaced) {
+			return false
+		}
+		a := b.Step.Action
+		if !b.stepAnswer() || b.Step.MaximumAge < 0 || b.Step.AccessExpires.IsZero() ||
+			a.Operation == "" || a.Target == "" || a.Use != b.Use || a.Scope != b.Scope || a.Category != b.Category || a.Act != b.Act {
+			return false
+		}
+	}
 	switch b.Use {
 	case Open:
 		return b.Primary.Method != KindStandIn && b.Category == "" && b.Act == ""
 	case Enroll:
 		return b.Scope == AccountScope() && b.Category == AccountSecurity && b.Act == ""
 	case StepUp:
+		if b.Step != nil && b.Step.Action.Operation == MeetBinding {
+			return b.Category == "" && b.Act == ""
+		}
 		_, ok := b.Category.MaximumAge()
 		return ok
 	}
@@ -120,10 +162,13 @@ func (b Binding) valid() bool {
 }
 func sameProof(got, want Proof) bool {
 	return got.FactorID == want.FactorID && got.FactorVersion == want.FactorVersion && got.Method == want.Method &&
-		got.At.UTC().Truncate(time.Millisecond).Equal(want.At.UTC().Truncate(time.Millisecond))
+		got.AssertedTime == want.AssertedTime && got.At.UTC().Truncate(time.Millisecond).Equal(want.At.UTC().Truncate(time.Millisecond))
 }
 func (b Binding) authorized(v Verdict) bool {
 	if !b.valid() || !v.ValidFor(b.UserID, b.Root, b.Use, b.Scope) || !v.ValidGeneration(b.Generation) || v.Category() != b.Category || v.Act() != b.Act {
+		return false
+	}
+	if b.Step != nil && (!v.ValidAction(b.Step.Action) || b.Category != "" && !v.Authority().Met) {
 		return false
 	}
 	if len(v.assurance.Proofs) == 0 || !sameProof(v.assurance.Proofs[0], b.Primary) {
@@ -195,9 +240,9 @@ func (s *Service) issue(ctx context.Context, b Binding, candidates []Credential,
 		var err error
 		if method, ok := s.methods[c.Method]; ok {
 			prompt, err = method.Challenge(request)
-		} else if c.Method == KindPassword && c.ID == "password" && b.Use == Open && b.Primary.Method == KindLink && b.Password == nil {
+		} else if c.Method == KindPassword && c.ID == "password" && (b.stepAnswer() || b.Use == Open && b.Primary.Method == KindLink && b.Password == nil) {
 			prompt, err = request.prompt(KindPassword)
-		} else if c.Method == KindLink && b.Use == Open && b.Primary.Anchors.Contains(Mail) && c.ID != b.Primary.FactorID && c.Provider != "" {
+		} else if c.Method == KindLink && c.Provider != "" && (b.stepAnswer() || b.Use == Open && b.Primary.Anchors.Contains(Mail) && c.ID != b.Primary.FactorID) {
 			prompt, err = request.prompt(KindLink)
 		} else {
 			continue
@@ -216,6 +261,9 @@ func (s *Service) issue(ctx context.Context, b Binding, candidates []Credential,
 	result.Ticket = rand.Text() + "." + rand.Text()
 	now := s.now()
 	result.ExpiresAt = now.Add(s.opts.ChallengeTTL).Truncate(time.Millisecond)
+	if b.stepAnswer() && (deadline.IsZero() || b.Step.AccessExpires.Before(deadline)) {
+		deadline = b.Step.AccessExpires.UTC().Truncate(time.Millisecond)
+	}
 	if !deadline.IsZero() && result.ExpiresAt.After(deadline) {
 		result.ExpiresAt = deadline
 		if !now.Before(deadline) {
@@ -284,14 +332,33 @@ func (s *Service) LinkChallenge(ctx context.Context, ticket, factorID string) (s
 // LinkAnswerBinding resolves the reference retained in server-side OIDC
 // state. A native callback defers PrepareLink and consumption to redemption.
 func (s *Service) LinkAnswerBinding(ctx context.Context, digest, factorID string) (Binding, Choice, error) {
-	f, choice, err := s.linkChoice(ctx, digest, factorID, false)
+	f, choice, err := s.linkChoice(ctx, digest, factorID, false, false)
 	if err != nil {
 		return Binding{}, Choice{}, err
 	}
 	return f.Binding.clone(), choice, nil
 }
 
-func (s *Service) linkChoice(ctx context.Context, id, factorID string, attempt bool) (flow, Choice, error) {
+// StepLinkChallenge returns an opaque reference only to the authenticated
+// branch. An opening ticket cannot enter this exchange or vice versa.
+func (s *Service) StepLinkChallenge(ctx context.Context, ticket, factorID string) (string, Binding, Choice, error) {
+	id := ticketDigest(ticket)
+	b, choice, err := s.StepLinkBinding(ctx, id, factorID)
+	if err != nil {
+		return "", Binding{}, Choice{}, err
+	}
+	return id, b, choice, nil
+}
+
+func (s *Service) StepLinkBinding(ctx context.Context, id, factorID string) (Binding, Choice, error) {
+	f, choice, err := s.linkChoice(ctx, id, factorID, false, true)
+	if err != nil {
+		return Binding{}, Choice{}, err
+	}
+	return f.Binding.clone(), choice, nil
+}
+
+func (s *Service) linkChoice(ctx context.Context, id, factorID string, attempt, step bool) (flow, Choice, error) {
 	if id == "" || factorID == "" || credentialtx.InTransaction(ctx) {
 		return flow{}, Choice{}, ErrExpiredChallenge
 	}
@@ -299,7 +366,7 @@ func (s *Service) linkChoice(ctx context.Context, id, factorID string, attempt b
 	if err != nil {
 		return flow{}, Choice{}, err
 	}
-	if !f.Binding.valid() || f.Binding.Use != Open || !f.Binding.Primary.Anchors.Contains(Mail) {
+	if !f.Binding.valid() || step != f.Binding.stepAnswer() || !step && (f.Binding.Use != Open || !f.Binding.Primary.Anchors.Contains(Mail)) {
 		return flow{}, Choice{}, ErrExpiredChallenge
 	}
 	choice, err := f.choice(KindLink, factorID)
@@ -310,7 +377,20 @@ func (s *Service) linkChoice(ctx context.Context, id, factorID string, attempt b
 // The service resolves the subject to the same live credential again in the
 // transaction. An identity provider supplies a primary proof here, never AMR.
 func (s *Service) PrepareLink(ctx context.Context, id, factorID string, verify func(Binding, Choice) (Proof, error)) (*PreparedVerification, error) {
-	f, choice, err := s.linkChoice(ctx, id, factorID, true)
+	return s.prepareLink(ctx, id, factorID, time.Time{}, verify)
+}
+
+// PrepareStepLink keeps the provider request clock separate from both
+// the signed authentication time and the time of the eventual action.
+func (s *Service) PrepareStepLink(ctx context.Context, id, factorID string, started time.Time, verify func(Binding, Choice) (Proof, error)) (*PreparedVerification, error) {
+	if started.IsZero() || started.After(s.now()) {
+		return nil, ErrExpiredChallenge
+	}
+	return s.prepareLink(ctx, id, factorID, started, verify)
+}
+
+func (s *Service) prepareLink(ctx context.Context, id, factorID string, started time.Time, verify func(Binding, Choice) (Proof, error)) (*PreparedVerification, error) {
+	f, choice, err := s.linkChoice(ctx, id, factorID, true, !started.IsZero())
 	if err != nil {
 		return nil, err
 	}
@@ -321,7 +401,11 @@ func (s *Service) PrepareLink(ctx context.Context, id, factorID string, verify f
 	if err != nil {
 		return nil, err
 	}
-	if p.Method != KindLink || p.FactorID != choice.ID || p.FactorVersion != choice.Version || p.At.IsZero() || p.Replaced || p.AssertedTime {
+	if p.Method != KindLink || p.FactorID != choice.ID || p.FactorVersion != choice.Version || p.At.IsZero() || p.Replaced ||
+		p.At.After(s.now()) {
+		return nil, ErrBadCode
+	}
+	if step := f.Binding.Step; step != nil && step.MaximumAge > 0 && (!p.AssertedTime || p.At.Before(started.Add(-step.MaximumAge))) {
 		return nil, ErrBadCode
 	}
 	return &PreparedVerification{service: s, f: f, candidate: Verification{Proof: p.Clone()}}, nil
@@ -387,7 +471,7 @@ func (s *Service) PreparePassword(ctx context.Context, ticket, factorID string, 
 		return nil, err
 	}
 	choice, err := f.choice(KindPassword, factorID)
-	if err != nil || choice.ID != "password" || f.Binding.Use != Open || f.Binding.Primary.Method != KindLink || f.Binding.Password != nil || verify == nil {
+	if err != nil || choice.ID != "password" || !f.Binding.stepAnswer() && (f.Binding.Use != Open || f.Binding.Primary.Method != KindLink || f.Binding.Password != nil) || verify == nil {
 		return nil, ErrBadCode
 	}
 	proof, err := verify(f.Binding.clone(), choice)
@@ -407,13 +491,32 @@ func (p *PreparedVerification) Continue(ctx context.Context, current Binding, ca
 		return Prompt{}, err
 	}
 	proof := p.Proof()
-	if proof.Method != KindPassword || !p.f.Binding.equal(current) || current.Password != nil {
+	if current.Use != Open || proof.Method != KindPassword || !p.f.Binding.equal(current) || current.Password != nil {
 		return Prompt{}, ErrExpiredChallenge
 	}
 	if err := p.service.store.consumeFlow(ctx, p.f, p.service.now()); err != nil {
 		return Prompt{}, err
 	}
 	current.Password = &proof
+	return p.service.issue(ctx, current, candidates, p.f.ExpiresAt)
+}
+
+// ContinueStep replaces a verified primary with a held-factor challenge
+// under the same deadline. No carried proof can supply that primary.
+func (p *PreparedVerification) ContinueStep(ctx context.Context, current Binding, candidates []Credential) (Prompt, error) {
+	if err := inAct(ctx); err != nil {
+		return Prompt{}, err
+	}
+	proof := p.Proof()
+	if !current.stepAnswer() || current.Step.First != nil || !p.f.Binding.equal(current) ||
+		(proof.Method != KindLink && proof.Method != KindPassword) || slices.ContainsFunc(candidates, func(c Credential) bool { return c.Method.primary() }) {
+		return Prompt{}, ErrExpiredChallenge
+	}
+	if err := p.service.store.consumeFlow(ctx, p.f, p.service.now()); err != nil {
+		return Prompt{}, err
+	}
+	current = current.clone()
+	current.Step.First = &proof
 	return p.service.issue(ctx, current, candidates, p.f.ExpiresAt)
 }
 
@@ -426,6 +529,10 @@ func (p *PreparedVerification) Commit(ctx context.Context, current Binding, v Ve
 		return err
 	}
 	proof := p.candidate.Proof
+	if current.stepAnswer() && current.Step.First != nil &&
+		!slices.ContainsFunc(v.assurance.Latest(), func(q Proof) bool { return sameProof(q, *current.Step.First) }) {
+		return ErrExpiredChallenge
+	}
 	if !p.f.Binding.equal(current) || !current.authorized(v) ||
 		!slices.ContainsFunc(v.assurance.Latest(), func(q Proof) bool { return sameProof(q, proof) }) {
 		return ErrExpiredChallenge

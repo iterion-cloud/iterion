@@ -6,19 +6,21 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
-	"sync"
+
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
 
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // jsonStoreFile is the on-disk filename inside the configured dir. The
 // file holds the full array of entries; mutations are serialised
-// through a single RWMutex and written atomically via
+// through the shared memory coordinator and written atomically via
 // store.WriteFileAtomic, mirroring how pkg/dispatcher/native writes
 // board.json.
 const jsonStoreFile = "marketplace.json"
@@ -36,7 +38,6 @@ const (
 type JSONStore struct {
 	dir string
 
-	mu      sync.RWMutex
 	entries map[string]Entry // slug -> entry
 }
 
@@ -79,13 +80,33 @@ func (s *JSONStore) load() error {
 		if e.Slug == "" {
 			continue
 		}
-		s.entries[e.Slug] = e
+		s.entries[e.Slug] = cloneEntry(e)
 	}
 	return nil
 }
 
-// writeLocked serialises the in-memory map to disk atomically. Caller
-// must hold s.mu in exclusive mode.
+func (s *JSONStore) view(ctx context.Context) (*JSONStore, func(), error) {
+	return credentialtx.ViewContext(ctx, credentialtx.SharedMemory(), s, func() *JSONStore {
+		return &JSONStore{dir: s.dir, entries: maps.Clone(s.entries)}
+	}, func(v *JSONStore) { s.entries = v.entries })
+}
+
+func (s *JSONStore) update(ctx context.Context, change func(*JSONStore) error) error {
+	if !credentialtx.InTransaction(ctx) {
+		return credentialtx.SharedMemory().Run(ctx, func(tx context.Context) error { return s.update(tx, change) })
+	}
+	v, release, err := s.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err := change(v); err != nil {
+		return err
+	}
+	return credentialtx.StageFile(ctx, v.writeLocked)
+}
+
+// writeLocked publishes the staged map after all guards have passed.
 func (s *JSONStore) writeLocked() error {
 	arr := make([]Entry, 0, len(s.entries))
 	for _, e := range s.entries {
@@ -105,12 +126,15 @@ func (s *JSONStore) writeLocked() error {
 // List returns every entry matching q, ordered per q.Sort (default:
 // Installs desc), with Slug asc as the tie-break for deterministic
 // output. A zero-value Query returns every entry.
-func (s *JSONStore) List(_ context.Context, q Query) ([]Entry, error) {
+func (s *JSONStore) List(ctx context.Context, q Query) ([]Entry, error) {
 	if err := ValidateSort(q.Sort); err != nil {
 		return nil, err
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s, release, err := s.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	text := strings.ToLower(strings.TrimSpace(q.Text))
 	tag := strings.ToLower(strings.TrimSpace(q.Tag))
 	out := make([]Entry, 0, len(s.entries))
@@ -165,9 +189,12 @@ func sortNameOf(e Entry) string {
 	return strings.ToLower(n)
 }
 
-func (s *JSONStore) Get(_ context.Context, slug string) (*Entry, bool, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+func (s *JSONStore) Get(ctx context.Context, slug string) (*Entry, bool, error) {
+	s, release, err := s.view(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	defer release()
 	e, ok := s.entries[slug]
 	if !ok {
 		return nil, false, nil
@@ -179,57 +206,57 @@ func (s *JSONStore) Get(_ context.Context, slug string) (*Entry, bool, error) {
 // Upsert inserts or replaces an entry keyed by Slug. Install counts on
 // a re-submitted entry are preserved when the caller's Installs is 0
 // (the common submit-form case), so a refresh doesn't reset popularity.
-func (s *JSONStore) Upsert(_ context.Context, e Entry) error {
+func (s *JSONStore) Upsert(ctx context.Context, e Entry) error {
 	if strings.TrimSpace(e.Slug) == "" {
 		return errors.New("marketplace: slug required")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if prev, ok := s.entries[e.Slug]; ok {
-		if e.Installs == 0 {
-			e.Installs = prev.Installs
+	return s.update(ctx, func(s *JSONStore) error {
+		if prev, ok := s.entries[e.Slug]; ok {
+			if e.Installs == 0 {
+				e.Installs = prev.Installs
+			}
+			if e.CreatedAt == "" {
+				e.CreatedAt = prev.CreatedAt
+			}
 		}
-		if e.CreatedAt == "" {
-			e.CreatedAt = prev.CreatedAt
-		}
-	}
-	s.entries[e.Slug] = e
-	return s.writeLocked()
+		s.entries[e.Slug] = cloneEntry(e)
+		return nil
+	})
 }
 
-// UpsertGuarded writes e under s.mu: the stored entry, if any, is judged by
+// UpsertGuarded writes e under the shared lock: the stored entry, if any, is judged by
 // g and replaced in the same critical section (see Store.UpsertGuarded).
-func (s *JSONStore) UpsertGuarded(_ context.Context, e Entry, g WriteGuard) error {
+func (s *JSONStore) UpsertGuarded(ctx context.Context, e Entry, g WriteGuard) error {
 	if strings.TrimSpace(e.Slug) == "" {
 		return errors.New("marketplace: slug required")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if prev, ok := s.entries[e.Slug]; ok {
-		if err := g.admits(prev, e); err != nil {
-			return err
+	return s.update(ctx, func(s *JSONStore) error {
+		if prev, ok := s.entries[e.Slug]; ok {
+			if err := g.Check(prev, e); err != nil {
+				return err
+			}
+			e.SubmittedBy, e.OrgID, e.CreatedAt = prev.SubmittedBy, prev.OrgID, prev.CreatedAt
+			if e.Installs == 0 {
+				e.Installs = prev.Installs
+			}
 		}
-		e.SubmittedBy, e.OrgID, e.CreatedAt = prev.SubmittedBy, prev.OrgID, prev.CreatedAt
-		if e.Installs == 0 {
-			e.Installs = prev.Installs
-		}
-	}
-	s.entries[e.Slug] = e
-	return s.writeLocked()
+		s.entries[e.Slug] = cloneEntry(e)
+		return nil
+	})
 }
 
 // IncrementInstalls bumps the install counter for slug. Missing slug
 // returns an error.
-func (s *JSONStore) IncrementInstalls(_ context.Context, slug string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	e, ok := s.entries[slug]
-	if !ok {
-		return fmt.Errorf("marketplace: entry %q not found", slug)
-	}
-	e.Installs++
-	s.entries[slug] = e
-	return s.writeLocked()
+func (s *JSONStore) IncrementInstalls(ctx context.Context, slug string) error {
+	return s.update(ctx, func(s *JSONStore) error {
+		e, ok := s.entries[slug]
+		if !ok {
+			return fmt.Errorf("marketplace: entry %q not found", slug)
+		}
+		e.Installs++
+		s.entries[slug] = e
+		return nil
+	})
 }
 
 // SetStatus transitions slug's moderation status, optionally guarded by
@@ -237,34 +264,37 @@ func (s *JSONStore) IncrementInstalls(_ context.Context, slug string) error {
 // single-tenant mode the moderation handlers don't call this (submits
 // auto-approve), but the method is here so the interface is satisfied
 // and tests can exercise it.
-func (s *JSONStore) SetStatus(_ context.Context, slug string, expect, next Status, review Review) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	e, ok := s.entries[slug]
-	if !ok {
-		return fmt.Errorf("marketplace: entry %q not found", slug)
-	}
-	if expect != "" && EffectiveStatus(e) != expect {
-		return ErrStatusConflict
-	}
-	e.Status = next
-	e.ReviewedBy = review.By
-	e.ReviewedAt = review.At
-	if next == StatusRejected {
-		e.RejectReason = review.Reason
-	} else {
-		e.RejectReason = ""
-	}
-	s.entries[slug] = e
-	return s.writeLocked()
+func (s *JSONStore) SetStatus(ctx context.Context, slug string, expect, next Status, review Review) error {
+	return s.update(ctx, func(s *JSONStore) error {
+		e, ok := s.entries[slug]
+		if !ok {
+			return fmt.Errorf("marketplace: entry %q not found", slug)
+		}
+		if expect != "" && EffectiveStatus(e) != expect {
+			return ErrStatusConflict
+		}
+		e.Status = next
+		e.ReviewedBy = review.By
+		e.ReviewedAt = review.At
+		if next == StatusRejected {
+			e.RejectReason = review.Reason
+		} else {
+			e.RejectReason = ""
+		}
+		s.entries[slug] = e
+		return nil
+	})
 }
 
 // ListForModeration returns entries in the requested moderation states
 // (default {StatusPending}), scoped to q.OrgIDs unless q.All is set.
 // Results are sorted by CreatedAt asc (oldest pending first) then Slug.
-func (s *JSONStore) ListForModeration(_ context.Context, q ModerationQuery) ([]Entry, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+func (s *JSONStore) ListForModeration(ctx context.Context, q ModerationQuery) ([]Entry, error) {
+	s, release, err := s.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	statuses := q.Statuses
 	if len(statuses) == 0 {
 		statuses = []Status{StatusPending}
@@ -293,14 +323,14 @@ func (s *JSONStore) ListForModeration(_ context.Context, q ModerationQuery) ([]E
 }
 
 // Delete removes slug. A missing slug is a no-op (not an error).
-func (s *JSONStore) Delete(_ context.Context, slug string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.entries[slug]; !ok {
+func (s *JSONStore) Delete(ctx context.Context, slug string) error {
+	return s.update(ctx, func(s *JSONStore) error {
+		if _, ok := s.entries[slug]; !ok {
+			return nil
+		}
+		delete(s.entries, slug)
 		return nil
-	}
-	delete(s.entries, slug)
-	return s.writeLocked()
+	})
 }
 
 // orgInSet reports whether org is one of ids. An empty org never matches

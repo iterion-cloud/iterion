@@ -116,6 +116,9 @@ func runRemoteLogin(cmd *cobra.Command, args []string) error {
 		client.SetMFAResponder(interactiveMFA)
 		client.SetMFALinkOpener(browserOpener)
 		client.SetReauthentication(reauthenticateAct)
+		if !jsonOutput {
+			client.SetStepUpConfirmation(confirmStepUp)
+		}
 		minted, pinned, err := client.LoginWithPassword(cmd.Context(), remoteEmail, pw, cliTokenName(), team)
 		if err != nil {
 			return err

@@ -68,6 +68,7 @@ func newEraseFixtureWithConfig(t *testing.T, shares configshare.Store, extra fun
 		c.Audit = f.audit
 		c.PushSubscriptions = f.push
 		c.OAuthForfait = f.oauth
+		c.OAuthPending = secrets.NewMemoryOAuthPendingStore()
 		c.CredPoolPledges = f.pledges
 		c.ApiKeys = f.keys
 		c.GenericSecrets = f.gens
@@ -177,6 +178,9 @@ func TestAdminEraseUser(t *testing.T) {
 	// credential and a pool pledge of it, a personal API key and secret, a
 	// config-editor edit, a run note it wrote — and, beside them, what is
 	// not the person's and stays: an org's credential, a team-wide key.
+	if err := f.s.oauthPending.Put(ctx, secrets.OAuthPending{StarterID: userID, OwnerKey: secrets.OrgOwnerKey("o1"), Kind: secrets.OAuthKindClaudeCode, State: "fixture", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
 	teamCtx := store.WithTenant(ctx, "ta")
 	for _, rec := range []secrets.OAuthRecord{
 		{UserID: userID, Kind: secrets.OAuthKindClaudeCode, AccountEmail: fixtureEmail, AccountLabel: fixtureEmail},
@@ -299,6 +303,9 @@ func TestAdminEraseUser(t *testing.T) {
 		// theirs could be sealed with; the org's and the team's stay.
 		if out.OAuthCredentialsRemoved != 1 || out.PoolPledgesRemoved != 1 || out.APIKeysRemoved != 1 || out.SecretsRemoved != 1 {
 			t.Fatalf("credentials removed: oauth %d, pledges %d, api keys %d, secrets %d — want 1 each", out.OAuthCredentialsRemoved, out.PoolPledgesRemoved, out.APIKeysRemoved, out.SecretsRemoved)
+		}
+		if _, err := f.s.oauthPending.Inspect(ctx, secrets.OrgOwnerKey("o1"), secrets.OAuthKindClaudeCode); !errors.Is(err, secrets.ErrOAuthPendingNotFound) {
+			t.Fatal("subscription authorization of erased actor survived")
 		}
 		if recs, err := f.oauth.ListByUser(ctx, userID); err != nil || len(recs) != 0 {
 			t.Fatalf("subscription credentials of the erased account left: %+v (%v)", recs, err)

@@ -2,9 +2,12 @@ package marketplace
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
 )
 
 func newTestStore(t *testing.T) *JSONStore {
@@ -270,4 +273,61 @@ func TestJSONStore_DefensiveCopies(t *testing.T) {
 	if got2.Presets[0].Skills[0] != "s1" {
 		t.Errorf("mutation leaked into store: skills = %v", got2.Presets[0].Skills)
 	}
+}
+
+func TestModerationPublication(t *testing.T) {
+	s := newTestStore(t)
+	ctx := t.Context()
+	entry := Entry{Slug: "sample", Status: StatusPending}
+	if err := s.Upsert(ctx, entry); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want Status) {
+		t.Helper()
+		reopened, err := NewJSONStore(s.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, read := range []*JSONStore{s, reopened} {
+			e, ok, err := read.Get(ctx, entry.Slug)
+			if err != nil || !ok || e.Status != want {
+				t.Fatal("unexpected moderation status")
+			}
+		}
+	}
+	abort := errors.New("standing lost")
+	moderate := func(tx context.Context) error {
+		return s.SetStatus(tx, entry.Slug, StatusPending, StatusApproved, Review{})
+	}
+	run := credentialtx.SharedMemory().Run
+	err := run(ctx, func(tx context.Context) error {
+		if err := moderate(tx); err != nil {
+			return err
+		}
+		e, ok, err := s.Get(tx, entry.Slug)
+		if err != nil || !ok || e.Status != StatusApproved {
+			t.Fatal("did not see staged listing")
+		}
+		return abort
+	})
+	if !errors.Is(err, abort) {
+		t.Fatal("unexpected result")
+	}
+	check(StatusPending)
+	badPath := filepath.Join(s.dir, "file")
+	if err := os.WriteFile(badPath, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	good := s.dir
+	s.dir = badPath
+	err = run(ctx, moderate)
+	s.dir = good
+	if err == nil {
+		t.Fatal("published despite disk failure")
+	}
+	check(StatusPending)
+	if err := run(ctx, moderate); err != nil {
+		t.Fatal(err)
+	}
+	check(StatusApproved)
 }

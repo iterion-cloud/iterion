@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { useSyncExternalStore } from "react";
+import { recordSessionIdentity } from "@/api/signOutMachine";
 import { ApiError } from "@/api/auth";
 import { expectNoViolationsStrict, setupMatchMedia } from "@/__tests__/a11y/axeHelpers";
 import { continueChallenge, consumeStudioChallenge, currentSignIn, forgetSignIn, subscribeSignIn, safeDestination } from "./signInAttempt";
@@ -9,12 +10,13 @@ import { consumeProofReturn, freshLoginURL } from "./freshProof";
 import VerifySignIn from "./VerifySignIn";
 
 const deps = vi.hoisted(() => ({
-  send: vi.fn(), signIn: vi.fn(), signedOut: vi.fn(), navigate: vi.fn(),
+  adopt: vi.fn(), send: vi.fn(), signIn: vi.fn(), signedOut: vi.fn(), navigate: vi.fn(),
 }));
 
 vi.mock("@/api/auth", async (original) => ({ ...await original<object>(), sendAuth: deps.send }));
 vi.mock("./AuthContext", () => ({
-  useAuth: () => ({ completeSignIn: deps.signIn, credentialSignedOut: deps.signedOut }),
+  useAuth: () => ({ completeSignIn: deps.signIn, credentialSignedOut: deps.signedOut,
+    user: { id: "owner" }, sessionLineage: "first", adoptStepUp: deps.adopt }),
 }));
 vi.mock("wouter", () => ({ useLocation: () => ["/login", deps.navigate] }));
 setupMatchMedia();
@@ -22,6 +24,7 @@ afterEach(() => {
   cleanup();
   forgetSignIn();
   sessionStorage.clear();
+  vi.unstubAllGlobals();
   history.replaceState(null, "", "/");
   vi.useRealTimers();
   vi.resetAllMocks();
@@ -180,4 +183,41 @@ it.each([
   expect(JSON.stringify(sessionStorage)).not.toContain("discard");
   expect(consumeProofReturn("actor", destination.search)).toEqual(expected);
   expect(consumeProofReturn("actor", destination.search)).toBeNull();
+});
+
+it.each(["owner", "other"])("continues a linked step-up only in its original tab for %s", async actor => {
+  const login = new URL(freshLoginURL(actor, "/studio/admin/users"), location.origin);
+  const next = login.searchParams.get("next");
+  const script = document.createElement("script");
+  script.id = "iterion-sign-in";
+  script.type = "application/json";
+  script.textContent = JSON.stringify({ challenge: prompt(), next, step_up: {
+    act_id: "a".repeat(32), category: "account_security", scope: { kind: "account" }, proof_kind: "held",
+    maximum_age_seconds: 900, minimum: "aal2",
+  } });
+  document.head.append(script);
+  consumeStudioChallenge();
+  recordSessionIdentity({ account: "owner", lineage: "first" });
+  deps.adopt.mockResolvedValue(true);
+  const verify = vi.fn(async (path: string, init: RequestInit) => {
+    expect(path).toBe("/api/me/mfa/step-up/verify");
+    const id = new Headers(init.headers).get("Idempotency-Key");
+    return Response.json({ act_id: id, user: { id: "owner" }, session_lineage: "second" });
+  });
+  vi.stubGlobal("fetch", verify);
+  render(<Gate />);
+  submit("Authenticator code", "fixture");
+  if (actor === "owner") {
+    await waitFor(() => expect(deps.navigate).toHaveBeenCalledWith(next, { replace: true }));
+    expect(deps.adopt).toHaveBeenCalledOnce();
+    expect(verify).toHaveBeenCalledOnce();
+    expect(consumeProofReturn(actor, new URL(next ?? "", location.origin).search)).toBe("/studio/admin/users");
+  } else {
+    await screen.findByText(/Verification not confirmed/);
+    expect(verify).not.toHaveBeenCalled();
+    expect(deps.adopt).not.toHaveBeenCalled();
+    expect(deps.navigate).not.toHaveBeenCalled();
+  }
+  expect(deps.send).not.toHaveBeenCalled();
+  expect(deps.signIn).not.toHaveBeenCalled();
 });

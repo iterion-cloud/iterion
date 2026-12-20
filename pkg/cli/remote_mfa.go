@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -17,9 +18,11 @@ import (
 var (
 	ErrMFARequired       = errors.New("mfa_required: sign in from an interactive terminal to complete verification")
 	ErrRestricted        = errors.New("restricted session: use iterion remote mfa enroll to finish setting up your account")
+	ErrPATRefused        = errors.New("mfa_pat_refused: a personal access token cannot answer a challenge")
 	ErrStepUp            = errors.New("step_up_required: sign in again interactively with the required factor")
 	ErrNotDurable        = errors.New("credential_not_durable: the outcome is unknown")
 	ErrRemovalNotDurable = errors.New("durable: false — access removed on the primary only; contact the operator for replay")
+	ErrDispatchReceipt   = errors.New("dispatch receipt only. Check the original operation before continuing")
 	ErrActMismatch       = errors.New("idempotency_key_mismatch: this id belongs to a different operation")
 )
 
@@ -59,7 +62,7 @@ func (e *endedAct) Error() string {
 // resumed here. The authentication itself gets new ids. Its response is
 // used solely to retry the exact original path and body, once.
 func (c *RemoteClient) sessionAct(ctx context.Context, email, path string, body []byte, bearer string) (int, []byte, error) {
-	status, data, err := c.do(ctx, http.MethodPost, path, body, bearer)
+	status, data, _, err := c.sessionPost(ctx, path, body, bearer)
 	var ended *endedAct
 	if c.reauthenticate == nil || !errors.As(err, &ended) {
 		return status, data, err
@@ -76,7 +79,14 @@ func (c *RemoteClient) sessionAct(ctx context.Context, email, path string, body 
 	return retry.do(ctx, http.MethodPost, path, body, fresh)
 }
 
+// These routes can return only the phase of a previous dispatch. Its
+// receipt cannot stand in for the one-time launch or provider response.
+var humanDispatch = regexp.MustCompile(`/api/(?:runs(?:/[^/]+/resume)?|v1/triggers/emit|v1/pipeline-board/tasks/[^/]+/launch|teams/[^/]+/(?:config-editor/shares/[^/]+/editorial|forge/(?:repos|connections/[^/]+/avatar)))$`)
+var oauthExchange = regexp.MustCompile(`/api/(?:admin/llm|me|(?:orgs|teams)/[^/]+)/oauth/[^/]+/refresh$`)
+
 type actResponse struct {
+	Dispatch  string `json:"dispatch"`
+	Accepted  bool   `json:"request_accepted"`
 	ID        string `json:"act_id"`
 	ErrorCode string `json:"error_code"`
 	Durable   *bool  `json:"durable"`
@@ -87,6 +97,10 @@ func (c *RemoteClient) sendAct(req *http.Request, body []byte) (int, []byte, err
 		req.Header.Set(mfaclient.ActHeader, c.resumeAct)
 	}
 	id := mfaclient.Stamp(req)
+	if c.step != nil && c.step.verifying && id != "" {
+		// Keep the reference even if no complete reply is delivered.
+		c.step.id = id
+	}
 	// Idempotency-Key can enable implicit transport retries. Keep explicit
 	// control of request bodies, including across redirect responses.
 	if id != "" {
@@ -119,7 +133,48 @@ func (c *RemoteClient) sendAct(req *http.Request, body []byte) (int, []byte, err
 			return status, nil, &endedAct{id: id}
 		}
 		var a actResponse
-		if id == "" || json.Unmarshal(data, &a) != nil {
+		if json.Unmarshal(data, &a) != nil {
+			return status, data, nil
+		}
+		if c.step != nil && id != "" {
+			for _, key := range []string{mfaclient.ActHeader, "act_id"} {
+				if echo := resp.Header.Get(key); echo != "" && echo != id {
+					return status, nil, ErrActMismatch
+				}
+			}
+		}
+		if status == http.StatusForbidden && a.ErrorCode == "mfa_pat_refused" {
+			return status, nil, fmt.Errorf("%w. This action requires an interactive session", ErrPATRefused)
+		}
+		if status == http.StatusForbidden && a.ErrorCode == "step_up_required" {
+			if attempt > 0 {
+				return status, nil, fmt.Errorf("%w (act_id=%s)", ErrNotDurable, id)
+			}
+			if c.step != nil && id != "" {
+				c.step.id = id
+				return status, data, nil
+			}
+			if c.cfg.Token == "" {
+				return status, nil, ErrStepUp
+			}
+			return status, nil, fmt.Errorf("%w. A personal access token cannot answer a challenge", ErrStepUp)
+		}
+		if id == "" {
+			return status, data, nil
+		}
+		if req.Method == http.MethodPost && ((humanDispatch.MatchString(req.URL.Path) && a.Dispatch != "") ||
+			(oauthExchange.MatchString(req.URL.Path) && status == http.StatusAccepted && a.Accepted)) {
+			if a.ID != id {
+				return status, nil, ErrActMismatch
+			}
+			return status, nil, fmt.Errorf("%w (act_id=%s)", ErrDispatchReceipt, id)
+		}
+		if c.step != nil && c.step.verifying {
+			// A refused or lost proof may have already consumed a code.
+			// Never present it again or install a receipt as a session.
+			if a.ErrorCode == "credential_not_durable" {
+				return status, nil, fmt.Errorf("%w (act_id=%s)", ErrNotDurable, id)
+			}
 			return status, data, nil
 		}
 		switch {
@@ -130,6 +185,9 @@ func (c *RemoteClient) sendAct(req *http.Request, body []byte) (int, []byte, err
 			// A replay confirms this specific operation only.
 			return status, nil, fmt.Errorf("%w (act_id=%s)", ErrNotDurable, id)
 		case status == http.StatusServiceUnavailable && (a.ErrorCode == "credential_not_durable" || a.ErrorCode == "password_hashing_busy"):
+			if req.Method == http.MethodPost && (humanDispatch.MatchString(req.URL.Path) || oauthExchange.MatchString(req.URL.Path)) {
+				return status, nil, fmt.Errorf("%w (act_id=%s)", ErrNotDurable, id)
+			}
 			// Only the server's explicit retry answers authorize the second send.
 			// In particular a lost answer on an older instance is never a reason
 			// to repeat an arbitrary mutation.
@@ -144,12 +202,8 @@ func (c *RemoteClient) sendAct(req *http.Request, body []byte) (int, []byte, err
 			return status, nil, ErrActMismatch
 		case status == http.StatusForbidden && a.ErrorCode == "restricted_session":
 			return status, nil, ErrRestricted
-		case status == http.StatusForbidden && (a.ErrorCode == "step_up_required" || a.ErrorCode == "mfa_required" && strings.Contains(req.URL.Path, "/admin/")):
-			if strings.Contains(req.URL.Path, "/admin/") {
-				return status, nil, errors.New("step_up_required: a personal access token cannot perform this action; use an interactive platform session or the operator's offline reset")
-			}
-			return status, nil, ErrStepUp
-
+		case status == http.StatusForbidden && a.ErrorCode == "mfa_required" && strings.Contains(req.URL.Path, "/admin/"):
+			return status, nil, fmt.Errorf("%w. Use an interactive platform session or the operator's offline reset", ErrStepUp)
 		}
 		return status, data, nil
 	}
@@ -227,7 +281,7 @@ func (c *RemoteClient) EnrollTOTP(ctx context.Context, email, password string, c
 	if err != nil {
 		return nil, err
 	}
-	status, body, err := c.do(ctx, http.MethodPost, "/api/me/mfa/totp/begin", []byte("{}"), bearer)
+	status, body, bearer, err := c.sessionPost(ctx, "/api/me/mfa/totp/begin", []byte("{}"), bearer)
 	if err != nil {
 		return nil, err
 	}

@@ -19,7 +19,7 @@ export default function MfaPolicySection({ level }: { level: PolicyLevel }) {
   const auth = useMaybeAuth();
   if (!auth?.user || !auth.sessionLineage) return null;
   const actor = { account: auth.user.id, lineage: auth.sessionLineage, team: auth.activeTeamID };
-  return <Editor key={JSON.stringify([actor, level])} actor={actor} level={level} />;
+  return <Editor key={JSON.stringify([{ ...actor, lineage: auth.formLineage ?? actor.lineage }, level])} actor={actor} level={level} />;
 }
 
 function Editor({ actor, level }: Props) {

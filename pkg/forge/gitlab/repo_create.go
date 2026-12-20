@@ -44,6 +44,9 @@ func (c *AdminClient) CreateRepo(ctx context.Context, spec forge.RepoCreateSpec)
 		}
 		body["namespace_id"] = grp.ID
 	}
+	if err := spec.Recheck(ctx); err != nil {
+		return forge.RepoSummary{}, err
+	}
 	var out struct {
 		PathWithNamespace string `json:"path_with_namespace"`
 		Description       string `json:"description"`

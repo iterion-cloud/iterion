@@ -70,7 +70,7 @@ func (s *valkeyForgeStateStore) take(state string) (forgePending, bool) {
 		return forgePending{}, false
 	}
 	var p forgePending
-	if json.Unmarshal(b, &p) != nil {
+	if json.Unmarshal(b, &p) != nil || p.State != state || !p.live(s.ttl) {
 		return forgePending{}, false
 	}
 	return p, true

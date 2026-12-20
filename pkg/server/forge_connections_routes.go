@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/connection"
 	"github.com/iterion-cloud/iterion/pkg/forge"
 	forgegithub "github.com/iterion-cloud/iterion/pkg/forge/github"
@@ -272,33 +273,27 @@ type forgeConnectionHealth struct {
 	MissingCIPermissions []string `json:"missing_ci_permissions,omitempty"`
 }
 
-// syncGrantedPermissions persists the installation's live grant onto the
-// connection when it moved. Best-effort: the health view is already correct
-// from the live probe, and the stored copy only optimises the mint — a failed
-// write must not fail the endpoint.
-func (s *Server) syncGrantedPermissions(ctx context.Context, conn forge.Connection, live map[string]string, installAccount string) {
-	sameAccount := installAccount == "" || conn.InstallationAccount == installAccount
-	if s.forgeConnections == nil || (sameAccount && (len(live) == 0 || samePermissions(conn.GrantedPermissions, live))) {
-		return
+// Only the explicit re-probe writes an observed grant. Health checks and
+// pre-mint probes consult it without turning reads into credential writes.
+func (s *Server) syncGrantedPermissions(ctx context.Context, conn forge.Connection, live map[string]string, installAccount string) error {
+	current, err := s.currentForgeTarget(ctx, conn)
+	if err != nil {
+		return err
 	}
-	if len(live) > 0 {
-		conn.GrantedPermissions = live
+	if live != nil {
+		current.GrantedPermissions = live
 	}
-	// Also the repair path for connections created before the field existed:
-	// without it their security-read token could never be keyed by org.
 	if installAccount != "" {
-		conn.InstallationAccount = installAccount
+		current.InstallationAccount = installAccount
 	}
-	conn.UpdatedAt = time.Now().UTC()
-	if err := s.forgeConnections.Update(store.WithTenant(ctx, conn.TenantID), conn); err != nil && s.logger != nil {
-		s.logger.Warn("forge: persist granted permissions for connection %s: %v", conn.ID, err)
-	}
+	current.UpdatedAt = time.Now().UTC()
+	return s.forgeConnections.Update(store.WithTenant(ctx, conn.TenantID), current)
 }
 
 // installationGrants is the pre-mint check of a dedicated token profile:
 // whether conn's installation grants what holds asks of a permission set. The
 // stored grant answers when it already holds; otherwise the installation's
-// LIVE grant is re-read and synced onto the connection first. An owner
+// LIVE grant is re-read first. An owner
 // approves a permission on the forge long after the install, and the stored
 // copy moves only when something reads the installation live — a refusal
 // read from it alone would name, as the fix, a step already taken.
@@ -319,7 +314,6 @@ func (s *Server) installationGrants(ctx context.Context, conn forge.Connection, 
 	if err != nil {
 		return false, fmt.Errorf("forge: the stored grant of connection %s lacks the permission and the installation's live grant could not be re-read: %w", conn.ID, err)
 	}
-	s.syncGrantedPermissions(ctx, conn, inst.Permissions, inst.Login)
 	return len(inst.Permissions) == 0 || holds(inst.Permissions), nil
 }
 
@@ -346,18 +340,6 @@ func missingCIFor(conn forge.Connection, granted map[string]string) []string {
 		return nil
 	}
 	return forgegithub.MissingCIPermissions(granted)
-}
-
-func samePermissions(a, b map[string]string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for k, v := range a {
-		if b[k] != v {
-			return false
-		}
-	}
-	return true
 }
 
 func (s *Server) handleForgeConnectionHealth(w http.ResponseWriter, r *http.Request) {
@@ -421,10 +403,7 @@ func (s *Server) handleForgeConnectionHealth(w http.ResponseWriter, r *http.Requ
 				h.MissingPermissions = missingDeliveryFor(conn, inst.Permissions)
 				h.MissingSecurityPermissions = forgegithub.MissingSecurityPermissions(inst.Permissions)
 				h.MissingCIPermissions = missingCIFor(conn, inst.Permissions)
-				// Keep the stored grant in step with the live one: the mint
-				// reads it, and an owner may approve (or revoke) a permission
-				// long after the install.
-				s.syncGrantedPermissions(r.Context(), conn, inst.Permissions, inst.Login)
+
 			}
 			// What the installation GRANTED and what a token CARRIES are two
 			// different things, and reading the first as the second cost a full
@@ -510,16 +489,36 @@ func (s *Server) handleCreateForgeRepo(w http.ResponseWriter, r *http.Request) {
 	if req.Private != nil {
 		private = *req.Private
 	}
-	sum, err := creator.CreateRepo(r.Context(), forge.RepoCreateSpec{
-		Owner:         req.Owner,
-		Name:          req.Name,
-		Description:   req.Description,
-		Private:       private,
-		DefaultBranch: req.DefaultBranch,
-		InitReadme:    req.InitReadme,
-	})
+	effect, ok := s.planForgeEffect(w, r, auth.CreateRepository, conn, []string{req.Owner, req.Name, req.Description, req.DefaultBranch, strconv.FormatBool(private), strconv.FormatBool(req.InitReadme)}, nil)
+	if !ok {
+		return
+	}
+	// Creation has no inverse. The provider prepares inside the send (a
+	// namespace lookup, a per-call token mint), and that can outlast the
+	// authority that admitted the request: it is read again immediately
+	// before the creation request itself.
+	var sum forge.RepoSummary
+	err = s.sendForgeEffect(r.Context(), effect, func(ctx context.Context) error {
+		var e error
+		sum, e = creator.CreateRepo(ctx, forge.RepoCreateSpec{
+			Owner:         req.Owner,
+			Name:          req.Name,
+			Description:   req.Description,
+			Private:       private,
+			DefaultBranch: req.DefaultBranch,
+			InitReadme:    req.InitReadme,
+			BeforeCreate:  s.repoCreateGuard(effect, id, conn, teamID),
+		})
+		return e
+	}, nil)
+	if s.answeredEffect(w, r, err) {
+		return
+	}
 	if err != nil {
 		switch {
+		case errors.Is(err, forge.ErrRepoCreateRefused):
+			// Nothing reached the forge. The cause is the authority read.
+			s.writeDispatchRefusal(w, r, auth.CreateRepository, conn.ID, forge.RepoCreateCause(err))
 		case errors.Is(err, forge.ErrRepoExists):
 			httpError(w, http.StatusConflict, "%v", err)
 		case errors.Is(err, forge.ErrPermissionsNotGranted):
@@ -547,8 +546,9 @@ func (s *Server) handleDeleteForgeConnection(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	connID := r.PathValue("conn_id")
-	ctx := store.WithTenant(r.Context(), teamID)
-	if err := s.forgeOrchestrator.DeprovisionConnection(ctx, teamID, connID); err != nil {
+	if err, answered := s.retireForge(w, r, teamID, connID, ""); answered {
+		return
+	} else if err != nil {
 		if errors.Is(err, forge.ErrConnectionNotFound) {
 			httpError(w, http.StatusNotFound, "connection not found")
 			return
@@ -680,10 +680,18 @@ func (s *Server) handlePatchForgeConnection(w http.ResponseWriter, r *http.Reque
 		if u, perr := url.Parse(base); perr == nil && u.Scheme == "http" && !httpdial.IsLoopbackBind(u.Hostname()) && s.logger != nil {
 			s.logger.Warn("forge: connection %s pins a plaintext webhook base (%s) — the forge will deliver payloads and the signature header unencrypted", conn.ID, base)
 		}
+		before := conn
 		pinsBefore := forgeConnectionPinAudit(conn)
 		conn.WebhookBaseURL = base
 		conn.UpdatedAt = time.Now().UTC()
-		if err := s.forgeConnections.Update(ctx, conn); err != nil {
+		if err, answered := s.teamDoor(w, r, teamID, "forge-webhook-base", conn.ID, []string{base}, func(tx context.Context) error {
+			if _, e := s.currentForgeTarget(tx, before); e != nil {
+				return e
+			}
+			return s.forgeConnections.Update(store.WithTenant(tx, teamID), conn)
+		}); answered {
+			return
+		} else if err != nil {
 			httpError(w, http.StatusInternalServerError, "persist connection: %v", err)
 			return
 		}
@@ -694,6 +702,11 @@ func (s *Server) handlePatchForgeConnection(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	enable := *req.SecurityReadEnabled
+	public := []string{strconv.FormatBool(enable)}
+	before := conn
+	var minted string
+	var until time.Time
+	var starter auth.Starter
 	if enable {
 		// Switching security-read on mints an org-wide security-read
 		// installation token into the team's dependabot_tokens map, which
@@ -730,6 +743,10 @@ func (s *Server) handlePatchForgeConnection(w http.ResponseWriter, r *http.Reque
 			return
 		} else if other != "" {
 			httpError(w, http.StatusConflict, "connection %s (host %s) already holds the security-read token for org %q; the token map is keyed by org, so both cannot be enabled — disable that one first", other, conn.Host(), securityReadOrgOf(conn))
+			return
+		}
+		starter, ok = s.prepareTeamDoor(w, r, teamID, mfa.Manage, "forge-security-read", conn.ID, public)
+		if !ok {
 			return
 		}
 		mint := s.forgeSecurityMint
@@ -770,47 +787,65 @@ func (s *Server) handlePatchForgeConnection(w http.ResponseWriter, r *http.Reque
 		// of ExpiringBefore's window for ~55 minutes and let a runtime token
 		// that was near expiry die unrenewed — every bot on it 401ing, with
 		// nothing to explain it.
-		if !mintedUntil.IsZero() && conn.IsSecurityReadOnly() {
-			exp := mintedUntil
-			conn.AccessTokenExpiresAt = &exp
-		}
-		if err := forge.UpsertSecurityReadToken(ctx, s.genericSecrets, s.sealer, &conn, tok, time.Now().UTC()); err != nil {
-			status := http.StatusInternalServerError
-			if errors.Is(err, forge.ErrSecurityReadForeign) {
-				status = http.StatusConflict
-			}
-			httpError(w, status, "%v", err)
-			return
-		}
-	} else if conn.Kind == forge.KindGitHubApp {
-		// Unconditional for an App connection (the only kind that can hold a
-		// minted entry): the stored flag and the secret map can disagree —
-		// a failed persist after a successful mint — and gating the
-		// withdrawal on the flag would answer 200 while leaving the org
-		// token in place. RemoveSecurityReadToken is idempotent on absence.
-		//
-		// Scoped to that kind, though: a pat/oauth connection can never have
-		// minted anything, and its AccountLogin IS an org name — withdrawing
-		// on it would delete that org's entry from the operator's own
-		// hand-set map, which is the documented non-App path.
-		if err := forge.RemoveSecurityReadToken(ctx, s.genericSecrets, s.sealer, &conn); err != nil {
-			httpError(w, http.StatusInternalServerError, "%v", err)
+		minted, until = tok, mintedUntil
+	} else {
+		starter, ok = s.prepareTeamDoor(w, r, teamID, mfa.Manage, "forge-security-read", conn.ID, public)
+		if !ok {
 			return
 		}
 	}
-	conn.SecurityReadEnabled = enable
-	conn.UpdatedAt = time.Now().UTC()
-	if err := s.forgeConnections.Update(ctx, conn); err != nil {
-		// The token is already in the map but the flag says otherwise, so no
-		// lifecycle owns it: the worker skips it, the withdrawal skips it,
-		// deprovision skips it — it dies in ~1h and the hourly bot then
-		// fails on a 401 with no trail. Roll it back.
+	cleanup := s.installationGrantCleanup(ctx, teamID, before.BaseURL(), before.InstallationID, minted)
+	err, answered := s.commitDoorWithOutcome(w, r, starter, public, func(tx context.Context) error {
+		tx = store.WithTenant(tx, teamID)
+		live, e := s.currentForgeTarget(tx, before)
+		if e != nil {
+			return e
+		}
 		if enable {
-			if rerr := forge.RemoveSecurityReadToken(ctx, s.genericSecrets, s.sealer, &conn); rerr != nil && s.logger != nil {
-				s.logger.Warn("forge: could not roll back the security-read token for %s after a failed persist: %v", conn.ID, rerr)
+			if _, clash, e := s.securityReadNameClash(tx, teamID); e != nil {
+				return e
+			} else if clash {
+				return errPlatformCAS
+			}
+			if other, e := s.securityReadOrgCollision(tx, live); e != nil {
+				return e
+			} else if other != "" {
+				return errPlatformCAS
+			}
+			if !until.IsZero() && live.IsSecurityReadOnly() {
+				live.AccessTokenExpiresAt = &until
+			}
+			if e := forge.UpsertSecurityReadToken(tx, s.genericSecrets, s.sealer, &live, minted, time.Now().UTC()); e != nil {
+				return e
+			}
+		} else if live.Kind == forge.KindGitHubApp {
+			if e := forge.RemoveSecurityReadToken(tx, s.genericSecrets, s.sealer, &live); e != nil {
+				return e
 			}
 		}
-		httpError(w, http.StatusInternalServerError, "persist connection: %v", err)
+		live.SecurityReadEnabled = enable
+		live.UpdatedAt = time.Now().UTC()
+		if e := s.forgeConnections.Update(tx, live); e != nil {
+			// Legacy embedded servers have no cross-store transaction.
+			if enable && starter.Version == 0 {
+				if rollbackErr := forge.RemoveSecurityReadToken(tx, s.genericSecrets, s.sealer, &live); rollbackErr != nil && s.logger != nil {
+					s.logger.Warn("forge: rollback failed for connection %s", live.ID)
+				}
+			}
+			return e
+		}
+		conn = live
+		return nil
+	}, cleanup)
+	if answered {
+		return
+	}
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, forge.ErrSecurityReadForeign) {
+			status = http.StatusConflict
+		}
+		httpError(w, status, "persist connection: %v", err)
 		return
 	}
 	s.auditTenant(r, teamID, "forge.connection.security_read", "forge_connection", conn.ID, map[string]any{
@@ -840,6 +875,12 @@ func (s *Server) patchForgeConnectionPAT(w http.ResponseWriter, r *http.Request,
 	}
 	if err := pastedTokenPrefixRefusal(conn.Provider, token); err != nil {
 		httpError(w, http.StatusBadRequest, "%v", err)
+		return
+	}
+	before := conn
+	public := []string{strconv.FormatBool(req.AllowAccountChange)}
+	starter, ok := s.prepareTeamDoor(w, r, teamID, mfa.Manage, "forge-pat-replace", conn.ID, public)
+	if !ok {
 		return
 	}
 	admin, err := s.forgeAdminForToken(conn.Provider, conn.BaseURL(), token)
@@ -877,7 +918,6 @@ func (s *Server) patchForgeConnectionPAT(w http.ResponseWriter, r *http.Request,
 		httpError(w, http.StatusInternalServerError, "seal token: %v", err)
 		return
 	}
-	ctx := store.WithTenant(r.Context(), teamID)
 	now := time.Now().UTC()
 	conn.SealedPayload = sealed
 	// The WhoAmI just proved the credential live: a connection the old
@@ -897,19 +937,23 @@ func (s *Server) patchForgeConnectionPAT(w http.ResponseWriter, r *http.Request,
 		conn.AccountKind = ident.Kind
 	}
 	conn.UpdatedAt = now
-	if err := s.forgeConnections.Update(ctx, conn); err != nil {
-		httpError(w, http.StatusInternalServerError, "persist connection: %v", err)
-		return
-	}
-	// The second of the two writes: a PAT connection is never swept by the
-	// refresh worker, so a managed secret still holding the OLD token would
-	// stay dead forever — and this handler is idempotent, so a failure here
-	// is repaired by re-sending the same token.
-	if conn.ManagedSecretID != "" {
-		if err := forge.RewriteManagedSecret(ctx, s.genericSecrets, s.sealer, conn.ManagedSecretID, token, nil, forge.ForgeTokenEgressHosts(&conn)); err != nil {
-			httpError(w, http.StatusInternalServerError, "the token is replaced on the connection but its managed secret could not be rewritten: %v — retry with the same token", err)
-			return
+	if err, answered := s.commitDoor(w, r, starter, public, func(tx context.Context) error {
+		tx = store.WithTenant(tx, teamID)
+		if _, e := s.currentForgeTarget(tx, before); e != nil {
+			return e
 		}
+		if e := s.forgeConnections.Update(tx, conn); e != nil {
+			return e
+		}
+		if conn.ManagedSecretID != "" {
+			return forge.RewriteManagedSecret(tx, s.genericSecrets, s.sealer, conn.ManagedSecretID, token, nil, forge.ForgeTokenEgressHosts(&conn))
+		}
+		return nil
+	}); answered {
+		return
+	} else if err != nil {
+		httpError(w, http.StatusInternalServerError, "persist connection and managed credential: %v", err)
+		return
 	}
 	s.auditTenant(r, teamID, "forge.connection.token_replaced", "forge_connection", conn.ID, map[string]any{
 		"provider": conn.Provider, "account": ident.Login, "account_changed": accountChange,

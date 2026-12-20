@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
 	"github.com/iterion-cloud/iterion/pkg/auth/orgsso"
 	"github.com/iterion-cloud/iterion/pkg/deeplink"
@@ -286,7 +287,17 @@ func (s *Server) beginOIDCFlow(w http.ResponseWriter, r *http.Request, name stri
 			next = safeNext(answerNext)
 		}
 	}
-	authURL, err := c.AuthorizeURL(r.Context(), redirectURI, state, verifier)
+	var authURL string
+	if answer != nil && answer.MaximumAge > 0 {
+		fresh, ok := c.(oidc.FreshConnector)
+		if !ok || answer.StartedAt.IsZero() {
+			s.factorFailure(w, r, mfa.ErrExpiredChallenge)
+			return
+		}
+		authURL, err = fresh.AuthorizeFreshURL(r.Context(), redirectURI, state, verifier, answer.MaximumAge)
+	} else {
+		authURL, err = c.AuthorizeURL(r.Context(), redirectURI, state, verifier)
+	}
 	if err != nil {
 		s.identityFailure(w, r, fmt.Errorf("build authorize URL: %w", err))
 		return
@@ -306,7 +317,16 @@ func (s *Server) beginOIDCFlow(w http.ResponseWriter, r *http.Request, name stri
 			return
 		}
 	}
+	var linkStart oidc.LinkStart
+	if linkUserID != "" && s.authSvc.RecordsEnabled() {
+		linkStart, err = s.authSvc.StartLink(r.Context(), link, name)
+		if err != nil {
+			s.authError(w, r, err)
+			return
+		}
+	}
 	if err := s.oidcStates.Put(r.Context(), oidc.PendingAuth{
+		LinkStart:             linkStart,
 		Provider:              name,
 		Answer:                answer,
 		State:                 state,
@@ -507,6 +527,46 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if pending.LinkUserID != "" && s.authSvc.RecordsEnabled() {
+		if pending.TenantID != tenant || pending.OrgProviderID != provider {
+			redirectCallbackError(w, r, pending, ssoErrStateExpired, provQ)
+			return
+		}
+		ctx, linkErr := s.authSvc.ResumeLink(r.Context(), pending)
+		if linkErr != nil {
+			if errors.Is(linkErr, auth.ErrMFAUnknown) {
+				s.authError(w, r, linkErr)
+				return
+			}
+			redirectCallbackError(w, r, pending, ssoErrStateExpired, provQ)
+			return
+		}
+		r = r.WithContext(ctx)
+	}
+	var proving *auth.Identity
+	if pending.Answer != nil && !pending.Answer.StartedAt.IsZero() {
+		w.Header().Set("Cache-Control", "no-store")
+		if !pending.Desktop {
+			if s.signer == nil {
+				redirectSSOError(w, r, ssoErrStateExpired, provQ)
+				return
+			}
+			actor, verifyErr := s.signer.Verify(s.sessionCookie(r, authCookieName))
+			if verifyErr != nil {
+				redirectSSOError(w, r, ssoErrStateExpired, provQ)
+				return
+			}
+			proving = &actor
+		}
+		if err = s.authSvc.CheckStepUpLink(r.Context(), *pending.Answer, proving); err != nil {
+			if errors.Is(err, auth.ErrMFAUnknown) {
+				s.authError(w, r, err)
+				return
+			}
+			redirectCallbackError(w, r, pending, ssoErrStateExpired, provQ)
+			return
+		}
+	}
 	ext, err := c.ExchangeCode(r.Context(), code, pending.RedirectURI, pending.CodeVerifier)
 	if err != nil {
 		if s.logger != nil {
@@ -527,13 +587,14 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	if pending.LinkUserID != "" {
 		// The session that started the link must still be live: a sign-out,
 		// "sign out everywhere", a password change or a disable landing during
-		// the IdP round trip refuses the link. The access token that started it
-		// may have expired meanwhile; its session is what is asked.
+		// the IdP round trip refuses the link. Keep the initiating expiry even
+		// if the same lineage was refreshed meanwhile.
 		started := auth.Identity{
 			UserID:            pending.LinkUserID,
 			Credential:        auth.CredentialAccessToken,
 			SessionLineage:    pending.LinkSessionLineage,
 			SessionGeneration: pending.LinkSessionGeneration,
+			ExpiresAt:         pending.LinkStart.AccessExpires,
 		}
 		if _, err := s.checkDerivation(r.Context(), started, auth.MintSSOLink); err != nil && (!errors.Is(err, auth.ErrRestricted) || !s.authSvc.MayProveRemovedLink(r.Context(), started, name)) {
 			if s.logger != nil {
@@ -611,6 +672,10 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		}
 		if err != nil {
 			s.auditLoginFailed(r, attempt, err)
+			if errors.Is(err, auth.ErrMFAUnknown) {
+				s.authError(w, r, err)
+				return
+			}
 			// The refusal reaches the desktop that is waiting for it:
 			// redirectCallbackError sends a desktop flow's sso_error to the
 			// loopback listener, so an account pending a password change (or
@@ -646,7 +711,22 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	// another tenant's policy.
 	attempt := loginAttempt{method: ssoLoginMethod(name, pending.TenantID != ""), provider: name, subject: ext.Email}
 	var res auth.LoginResult
-	if pending.Answer != nil {
+	if proving != nil {
+		res, err = s.authSvc.FinishStepUpLink(r.Context(), *proving, *pending.Answer, ext, r.UserAgent(), s.clientIP(r))
+		var next *auth.StepContinuation
+		if errors.As(err, &next) && next.Prompt.Challenge != nil && studioNavigation(r) {
+			prompt := next.Prompt
+			challenge := *prompt.Challenge
+			prompt.Challenge = nil
+			s.auditPlatform(r, "", "mfa.challenge_issued", "user", proving.UserID, nil)
+			serveChallengePage(w, s.studioAssets, challenge, safeNext(pending.NextURL), &prompt)
+			return
+		}
+		if errors.Is(err, auth.ErrMFAUnknown) || errors.Is(err, auth.ErrStepUp) {
+			s.authError(w, r, err)
+			return
+		}
+	} else if pending.Answer != nil {
 		res, err = s.authSvc.FinishLinkAnswer(r.Context(), *pending.Answer, ext, r.UserAgent(), s.clientIP(r))
 	} else if pending.TenantID != "" {
 		res, err = s.authSvc.LoginWithExternalForOrg(r.Context(), ext, pending.TenantID, pending.OrgProviderID, r.UserAgent(), s.clientIP(r))
@@ -672,7 +752,11 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		redirectSSOError(w, r, ssoErrorForAuth(err), provQ)
 		return
 	}
-	s.auditLoginSucceeded(r, attempt, res)
+	if proving != nil {
+		s.auditPlatform(r, "", "mfa.step_up_completed", "user", proving.UserID, nil)
+	} else {
+		s.auditLoginSucceeded(r, attempt, res)
+	}
 	s.setAuthCookies(w, res.AccessToken, res.AccessExpires, res.RefreshToken, res.RefreshExpires)
 	target := pending.NextURL
 	if target == "" {

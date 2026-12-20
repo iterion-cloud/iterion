@@ -83,6 +83,7 @@ func patOpenedSocket(t *testing.T, pats pat.Store) (*Server, string, *websocket.
 		Credential:   auth.CredentialPAT,
 		CredentialID: row.ID,
 		TeamPin:      "tenant-A",
+		OrgPin:       "org-1",
 	}
 	conn := dialWithTicket(t, srv, ts, "/api/ws/runs/run-1", id)
 	if err := conn.WriteJSON(runWSEnvelope{Type: wsTypeSubscribe, AckID: "s1"}); err != nil {

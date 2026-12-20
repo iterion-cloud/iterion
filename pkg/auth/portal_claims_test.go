@@ -212,7 +212,7 @@ func claimWitnesses(t *testing.T) {
 		}
 		now := s.now()
 		s.readPAT = func(context.Context, string, time.Time) (PATSnapshot, error) {
-			return PATSnapshot{Usable: true, UserID: u.ID, Floor: u.TokenFloor, RevocationFloor: u.TokenRevocationFloor, Assurance: &a, Stamp: identity.StampProvenance(now, "pat", u.ID, "earlier")}, nil
+			return PATSnapshot{ID: "earlier", Usable: true, UserID: u.ID, Floor: u.TokenFloor, RevocationFloor: u.TokenRevocationFloor, Assurance: &a, Stamp: identity.StampProvenance(now, "pat", u.ID, "earlier")}, nil
 		}
 		actor.Credential = CredentialPAT
 		actor.CredentialID = "earlier"
@@ -294,7 +294,7 @@ func steppedGrant(t *testing.T) {
 	}
 	writer := &witnessPAT{}
 	s.SetPATReader(func(context.Context, string, time.Time) (PATSnapshot, error) {
-		return PATSnapshot{Usable: true, UserID: u.ID, Floor: u.TokenFloor, RevocationFloor: u.TokenRevocationFloor, Assurance: &minted, Stamp: identity.StampProvenance(f.now, "pat", u.ID, "grant")}, nil
+		return PATSnapshot{ID: "grant", TeamID: "T", Usable: true, UserID: u.ID, Floor: u.TokenFloor, RevocationFloor: u.TokenRevocationFloor, Assurance: &minted, Stamp: identity.StampProvenance(f.now, "pat", u.ID, "grant")}, nil
 	}, writer)
 	owner := Identity{UserID: u.ID, Credential: CredentialPAT, CredentialID: "grant", TeamPin: "T", OrgPin: "X", TeamID: "T", OrgID: "X"}
 	ctx = WithAdmission(WithIdentity(ctx, owner), u)

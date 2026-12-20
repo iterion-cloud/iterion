@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/forge"
 	forgegithub "github.com/iterion-cloud/iterion/pkg/forge/github"
 	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
@@ -119,11 +122,23 @@ func (s *Server) handleCreateOrgSSOProvider(w http.ResponseWriter, r *http.Reque
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
-	if err := s.applyOrgSSOReq(r.Context(), &row, req, true, s.mayExercisePlatform(r.Context(), id)); err != nil {
+	if err := s.applyOrgSSOReq(&row, req, true); err != nil {
 		httpError(w, http.StatusBadRequest, "%v", err)
 		return
 	}
-	replayed, err := s.memberMutation(r.Context(), auth.GrantChange{Kind: "create_provider", OrgID: orgID, OrgOnly: true, TeamID: teamID, BindingFields: req.publicInputs("")}, func(tx context.Context) error { return s.orgSSO.Create(store.WithTenant(tx, teamID), row) })
+	proofs, override, err := s.prepareSSOGrants(r.Context(), id, &row)
+	if err != nil {
+		s.authError(w, r, err)
+		return
+	}
+	replayed, err := s.memberMutation(r.Context(), auth.GrantChange{Kind: "create_provider", Provider: createProviderExclusion(row), PlatformOnly: override, OrgID: orgID, OrgOnly: true, TeamID: teamID, BindingFields: req.publicInputs("")}, func(tx context.Context) error {
+		tx = store.WithTenant(tx, teamID)
+
+		if err := s.checkSSOProofs(tx, teamID, proofs); err != nil {
+			return err
+		}
+		return s.orgSSO.Create(tx, row)
+	})
 	if replayed && err == nil {
 		actDone(w, r)
 		return
@@ -165,13 +180,28 @@ func (s *Server) handleUpdateOrgSSOProvider(w http.ResponseWriter, r *http.Reque
 	}
 	// Kind is immutable; ignore any kind in the body.
 	req.Kind = string(row.Kind)
+	before := row
 	row.Enabled = req.Enabled
 	row.UpdatedAt = time.Now().UTC()
-	if err := s.applyOrgSSOReq(r.Context(), &row, req, false, s.mayExercisePlatform(r.Context(), id)); err != nil {
+	if err := s.applyOrgSSOReq(&row, req, false); err != nil {
 		httpError(w, http.StatusBadRequest, "%v", err)
 		return
 	}
-	replayed, err := s.memberMutation(r.Context(), auth.GrantChange{Kind: "update_provider", OrgID: orgID, OrgOnly: true, TeamID: teamID, BindingFields: req.publicInputs(providerID)}, func(tx context.Context) error { return s.orgSSO.Update(store.WithTenant(tx, teamID), row) })
+	proofs, override, err := s.prepareSSOGrants(r.Context(), id, &row)
+	if err != nil {
+		s.authError(w, r, err)
+		return
+	}
+	replayed, err := s.memberMutation(r.Context(), auth.GrantChange{Kind: "update_provider", PlatformOnly: override, Provider: providerSlug(row), OrgID: orgID, OrgOnly: true, TeamID: teamID, BindingFields: req.publicInputs(providerID)}, func(tx context.Context) error {
+		tx = store.WithTenant(tx, teamID)
+		if err := s.matchSSO(tx, before); err != nil {
+			return err
+		}
+		if err := s.checkSSOProofs(tx, teamID, proofs); err != nil {
+			return err
+		}
+		return s.orgSSO.Update(tx, row)
+	})
 	if replayed && err == nil {
 		actDone(w, r)
 		return
@@ -207,7 +237,13 @@ func (s *Server) handleDeleteOrgSSOProvider(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	replayed, err := s.memberMutation(r.Context(), auth.GrantChange{Kind: "delete_provider", OrgID: orgID, OrgOnly: true, TeamID: teamID, BindingFields: []string{providerID}}, func(tx context.Context) error { return s.orgSSO.Delete(store.WithTenant(tx, teamID), providerID) })
+	replayed, err := s.memberMutation(r.Context(), auth.GrantChange{Kind: "delete_provider", Provider: providerSlug(row), OrgID: orgID, OrgOnly: true, TeamID: teamID, BindingFields: []string{providerID}}, func(tx context.Context) error {
+		tx = store.WithTenant(tx, teamID)
+		if err := s.matchSSO(tx, row); err != nil {
+			return err
+		}
+		return s.orgSSO.Delete(tx, providerID)
+	})
 	if replayed && err == nil {
 		actDone(w, r)
 		return
@@ -266,14 +302,7 @@ func (s *Server) handleTestOrgSSOProvider(w http.ResponseWriter, r *http.Request
 // empty client_secret preserves the stored one. The role ceiling is enforced
 // by orgsso.Validate (which rejects owner) — anyone reaching here passed
 // canManageTeam (admin/owner), whose SSO grant ceiling is exactly "admin".
-//
-// bypassControlProof skips the GitHub proof-of-control check (forge connection
-// proving the configurer admins the GitHub org). It is set for platform
-// super-admins: the proof gate (H-8) exists to stop a NON-super org admin from
-// allow-listing a GitHub org they don't control; a super-admin is the trusted
-// platform operator, and login still gates on each user's real GitHub-team
-// membership (read from their own login token, not the forge app's).
-func (s *Server) applyOrgSSOReq(ctx context.Context, row *orgsso.OrgSSOProvider, req orgSSOProviderReq, create, bypassControlProof bool) error {
+func (s *Server) applyOrgSSOReq(row *orgsso.OrgSSOProvider, req orgSSOProviderReq, create bool) error {
 	row.DisplayName = req.DisplayName
 	switch orgsso.Kind(req.Kind) {
 	case orgsso.KindOIDC:
@@ -296,13 +325,10 @@ func (s *Server) applyOrgSSOReq(ctx context.Context, row *orgsso.OrgSSOProvider,
 	case orgsso.KindGitHub:
 		row.Kind = orgsso.KindGitHub
 		row.AutoProvision = req.AutoProvision
-		row.Grants = req.Grants
-		// Proof-of-control: a grant is honoured at login only once the team has
-		// proven it controls (admins) the GitHub org via a verified forge
-		// connection. Mark each grant; unverified grants are stored but inert
-		// (FlattenGitHubTeamKeys / RoleForGroups skip them).
+		row.Grants = slices.Clone(req.Grants)
+		// Only the server can grant control. Ignore self-asserted evidence.
 		for i := range row.Grants {
-			row.Grants[i].Verified = bypassControlProof || s.teamControlsGitHubOrg(ctx, row.TenantID, row.Grants[i].GitHubOrg)
+			row.Grants[i].Verified = false
 		}
 	default:
 		return orgsso.ErrInvalid
@@ -337,12 +363,22 @@ var githubSSOOrigin = forgeOrigin{scheme: "https", host: "github.com"}
 // of the same name. Returns false when forge isn't wired or no connection
 // proves control.
 func (s *Server) teamControlsGitHubOrg(ctx context.Context, teamID, org string) bool {
+	_, ok := s.gitHubControl(ctx, teamID, org)
+	return ok
+}
+
+type controlProof struct {
+	id, write        string
+	created, updated time.Time
+}
+
+func (s *Server) gitHubControl(ctx context.Context, teamID, org string) (controlProof, bool) {
 	if s.forgeConnections == nil || s.sealer == nil || org == "" {
-		return false
+		return controlProof{}, false
 	}
 	conns, err := s.forgeConnections.ListByTenant(store.WithTenant(ctx, teamID), teamID)
 	if err != nil {
-		return false
+		return controlProof{}, false
 	}
 	for _, conn := range conns {
 		if conn.Provider != forge.ProviderGitHub || conn.Status != forge.StatusActive {
@@ -363,14 +399,16 @@ func (s *Server) teamControlsGitHubOrg(ctx context.Context, teamID, org string) 
 		cred := forgeCredentialForConnection(conn, token, s.outboundStrict())
 		role, active, err := forgegithub.New(forge.InstallationClient(s.forgeEgressClient(cred), installation), conn.BaseURL(), cred.token).OrgMembershipRole(ctx, org)
 		if err == nil && active && role == "admin" {
-			return true
+			return controlProof{conn.ID, conn.WriteID, conn.CreatedAt, conn.UpdatedAt}, true
 		}
 	}
-	return false
+	return controlProof{}, false
 }
 
 func (s *Server) writeOrgSSOError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, errPlatformCAS):
+		httpError(w, http.StatusConflict, "provider or control proof changed")
 	case errors.Is(err, orgsso.ErrExists):
 		httpError(w, http.StatusConflict, "a github provider already exists for this org")
 	case errors.Is(err, orgsso.ErrInvalid) || errors.Is(err, orgsso.ErrOwnerNotGrant):
@@ -378,4 +416,82 @@ func (s *Server) writeOrgSSOError(w http.ResponseWriter, err error) {
 	default:
 		httpError(w, http.StatusInternalServerError, "%v", err)
 	}
+}
+
+func providerSlug(row orgsso.OrgSSOProvider) string {
+	if row.Kind == orgsso.KindGitHub {
+		return "github"
+	}
+	return row.OIDCSlug()
+}
+
+// A GitHub gate operates on the existing deployment connector. A new
+// per-org OIDC connector has no proofs before it is first published.
+func createProviderExclusion(row orgsso.OrgSSOProvider) string {
+	if row.Kind == orgsso.KindGitHub {
+		return providerSlug(row)
+	}
+	return ""
+}
+
+// Prefer independently established control. Only a grant that would
+// otherwise remain inert calls for the platform override. All network
+// requests finish before the standing transaction starts.
+func (s *Server) prepareSSOGrants(ctx context.Context, id auth.Identity, row *orgsso.OrgSSOProvider) ([]controlProof, bool, error) {
+	var proofs []controlProof
+	override := false
+	for i, grant := range row.Grants {
+		if proof, ok := s.gitHubControl(ctx, row.TenantID, grant.GitHubOrg); ok {
+			row.Grants[i].Verified = true
+			proofs = append(proofs, proof)
+			continue
+		}
+		if id.IsSuperAdmin {
+			if !override {
+				allowed, err := s.platformBranch(ctx, id)
+				if err != nil {
+					return nil, false, err
+				}
+				if !allowed {
+					return nil, false, auth.ErrNotDerivable
+				}
+				override = true
+			}
+			row.Grants[i].Verified = true
+		}
+	}
+	row.Normalize()
+	return proofs, override, nil
+}
+
+func (s *Server) checkSSOProofs(tx context.Context, team string, proofs []controlProof) error {
+	for _, proof := range proofs {
+		c, err := s.forgeConnections.Get(tx, team, proof.id)
+		if err != nil {
+			return errPlatformCAS
+		}
+		if c.WriteID != proof.write || c.Status != forge.StatusActive || c.Provider != forge.ProviderGitHub || !c.CreatedAt.Equal(proof.created) || !c.UpdatedAt.Equal(proof.updated) {
+			return errPlatformCAS
+		}
+		if credentialtx.InTransaction(tx) {
+			if err := s.forgeConnections.FenceProvision(tx, team, c.ID); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// An omitted client credential keeps the version that the caller saw.
+// A last-use stamp alone must not invalidate an edit.
+func (s *Server) matchSSO(tx context.Context, before orgsso.OrgSSOProvider) error {
+	row, err := s.orgSSO.Get(tx, before.ID)
+	if err != nil {
+		return err
+	}
+	before.LastUsedAt = row.LastUsedAt
+	if !reflect.DeepEqual(row, before) {
+		return errPlatformCAS
+	}
+	return nil
 }

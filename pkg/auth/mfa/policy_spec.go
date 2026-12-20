@@ -8,9 +8,10 @@ import (
 const (
 	RecordsStep     = "mfa-records-armed"
 	EnforcementStep = "mfa-enforcement-armed"
+	StepUpStep      = "mfa-step-up-armed"
 )
 
-func WriterSteps() []string { return []string{RecordsStep, EnforcementStep} }
+func WriterSteps() []string { return []string{RecordsStep, EnforcementStep, StepUpStep} }
 
 // PolicySpec is the editable level. Null inherits. An explicitly empty
 // list allows nothing, so list fields must survive JSON and BSON round trips.

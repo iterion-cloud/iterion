@@ -31,6 +31,9 @@ func (c *AdminClient) CreateRepo(ctx context.Context, spec forge.RepoCreateSpec)
 	if b := strings.TrimSpace(spec.DefaultBranch); b != "" {
 		body["default_branch"] = b
 	}
+	if err := spec.Recheck(ctx); err != nil {
+		return forge.RepoSummary{}, err
+	}
 	var out struct {
 		FullName      string `json:"full_name"`
 		Description   string `json:"description"`
