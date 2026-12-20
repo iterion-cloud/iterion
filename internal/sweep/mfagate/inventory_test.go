@@ -49,17 +49,24 @@ func TestAuthorityInventory(t *testing.T) {
 		if p.ImportPath == server {
 			routes(p, r)
 			scopeReads(p, r)
+		}
+		if p.ImportPath == server || p.ImportPath == module+"pkg/forge" {
 			c.check(p)
 		}
 	}
 	for _, p := range m.Packages {
 		c.otherCalls(p)
 	}
+	others := refs{}
+	for _, p := range m.Packages {
+		c.otherWriters(p, others)
+	}
 	for _, v := range c.violations {
 		t.Error(v)
 	}
 	served(t, m, r)
 	compare(t, decisions, r.lines())
+	compare(t, otherWrites, others.lines())
 }
 
 // This allow-list is independent of the full inventory. There is no
@@ -139,6 +146,9 @@ func TestWriteMustUseItsOwnContext(t *testing.T) {
 	}{
 		{"bound", "return store(tx)", true},
 		{"outer", "return store(outer)", false},
+		{"alias", "local:=tx;return store(local)", true},
+		{"alias-replaced", "local:=tx;local=outer;return store(local)", false},
+		{"escaped", "ptr:=&tx; *ptr=outer;return store(tx)", false},
 		{"background", "return store(context.Background())", false},
 		{"reassign", "tx = outer; return store(tx)", false},
 		{"shadow", "{tx:=outer; return store(tx)}", false},

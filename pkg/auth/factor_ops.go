@@ -50,7 +50,7 @@ func (s *Service) FactorDisplay(ctx context.Context, id Identity) ([]mfa.Credent
 	return s.factorView().FactorDisplay(ctx, id.UserID)
 }
 
-func (s *Service) factorAuthority(ctx context.Context, id Identity, act mfa.Act) (factorAdmission, error) {
+func (s *Service) factorAuthority(ctx context.Context, id Identity, act mfa.Act, targets ...string) (factorAdmission, error) {
 	var f factorAdmission
 	if s.records == nil || (!s.records.Armed() && act != mfa.RemoveFactor) {
 		return f, mfa.ErrRecordsDormant
@@ -58,34 +58,31 @@ func (s *Service) factorAuthority(ctx context.Context, id Identity, act mfa.Act)
 	if id.Credential != CredentialAccessToken {
 		return f, ErrNotDerivable
 	}
-	u, v, err := s.presentation(ctx, id, mfa.AccountScope(), mfa.Check)
-	if err != nil {
-		return f, err
-	}
-	if v.Restricted() && act != "" {
-		return f, ErrRestricted
-	}
-	u, a, err := s.facts(ctx, u)
-	if err != nil {
-		return f, err
-	}
-	carried := v.Assurance()
-	if len(carried.Proofs) == 0 {
-		return f, ErrStepUp
-	}
-	use := mfa.StepUp
+	use, kind := mfa.StepUp, string(act)
 	if act == "" {
-		use = mfa.Enroll
+		use, kind = mfa.Enroll, "enroll-totp"
 	}
-	r := mfa.Request{AccountID: id.UserID, Root: id.SessionLineage, Generation: id.SessionGeneration, Scope: mfa.AccountScope(), Carried: carried, Account: a, Use: use, Category: mfa.AccountSecurity, Act: act, RecordsArmed: s.records.Armed(), Now: s.now()}
-	d, err := s.policyDecision(ctx, u, &r)
-	if err != nil {
-		return f, err
+	target := id.UserID
+	if len(targets) > 0 {
+		target = targets[0]
 	}
-	if !d.Verdict.ValidFor(u.ID, r.Root, use, r.Scope) || !d.Verdict.ValidGeneration(r.Generation) || !d.Verdict.Authority().Met {
-		return f, ErrStepUp
-	}
-	return factorAdmission{policy: r.Policy, user: u, account: a, verdict: d.Verdict, binding: mfa.Binding{UserID: u.ID, Root: r.Root, Generation: r.Generation, Primary: carried.Proofs[0], Scope: r.Scope, Use: r.Use, Category: r.Category, Act: r.Act}}, nil
+	action := mfa.Action{Operation: kind, Target: target, Scope: mfa.AccountScope(), Category: mfa.AccountSecurity, Use: use, Act: act}
+	err := s.policyRead(ctx, func(tx context.Context) error {
+		u, r, _, _, err := s.actionRequest(tx, id, action)
+		if err != nil {
+			return err
+		}
+		if len(r.Carried.Proofs) == 0 {
+			return ErrStepUp
+		}
+		v, err := evaluateAction(r)
+		if err != nil {
+			return err
+		}
+		f = factorAdmission{policy: r.Policy, user: u, account: r.Account, verdict: v, binding: mfa.Binding{UserID: u.ID, Root: r.Root, Generation: r.Generation, Primary: r.Carried.Proofs[0], Scope: r.Scope, Use: r.Use, Category: r.Category, Act: r.Act}}
+		return nil
+	})
+	return f, err
 }
 
 func (s *Service) BeginTOTP(ctx context.Context, actor Identity, transport mfa.Transport) (mfa.Enrollment, error) {
@@ -140,7 +137,11 @@ func (s *Service) changeFactor(ctx context.Context, id Identity, m factorMutatio
 	initial, fromRequest := ctx.Value(admissionKey{}).(admission)
 	replayed, err := s.records.acts.run(ctx, func(attempt context.Context) (actBinding, prepareAct, error) {
 		b := actBinding{actor: id.UserID, target: id.UserID, kind: m.kind, inputs: m.inputs}
-		u, _, err := s.StandingFor(attempt, id, mfa.EnrollFactor)
+		var operation mfa.Operation
+		if m.act == "" {
+			operation = mfa.EnrollFactor
+		}
+		u, _, err := s.StandingFor(attempt, id, operation)
 		if err != nil {
 			return b, nil, err
 		}
@@ -153,7 +154,7 @@ func (s *Service) changeFactor(ctx context.Context, id Identity, m factorMutatio
 			version = initial.version
 		}
 		return b, func(pre context.Context) (func(context.Context) error, error) {
-			f, err := s.factorAuthority(pre, id, m.act)
+			f, err := s.factorAuthority(pre, id, m.act, m.inputs...)
 			if err != nil {
 				return nil, err
 			}
@@ -165,7 +166,7 @@ func (s *Service) changeFactor(ctx context.Context, id Identity, m factorMutatio
 				return nil, err
 			}
 			return func(tx context.Context) error {
-				live, err := s.factorAuthority(tx, id, m.act)
+				live, err := s.factorAuthority(tx, id, m.act, m.inputs...)
 				if err != nil {
 					return err
 				}

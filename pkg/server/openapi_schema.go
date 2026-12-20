@@ -107,6 +107,10 @@ func routeSchemas() map[string]routeOp {
 			description: "Answer an offered challenge using its ticket, method and factor_id. For link, omit code and open authorize_url in the same browser. An optional local next path resumes the browser sign-in. Native clients set desktop=1 and a loopback next URL, open authorize_url in the system browser and redeem the returned ticket at /api/auth/desktop/exchange. A further challenge issues no session. A replay of the final recovery code can return a receipt only.",
 			errors:      factorErrors,
 		},
+		"POST /api/me/mfa/step-up/verify": {
+			request: verifyFactorRequest{}, response: AuthSessionResponse{}, linkAnswer: true, credentialAct: true, replayReceipt: true, errors: factorErrors,
+			description: "Verify an offered proof on the initiating session. A link returns an authorization URL. A further challenge replaces the ticket. Success replaces the session without executing the original action. Review it before resubmitting. Never automatically repeat a lost answer.",
+		},
 		"GET /api/me/mfa/policy":                     {response: mfa.Guidance{}, errors: policyErrors, description: "Read personal MFA requirements, registration options and deadlines, including on a restricted session."},
 		"GET /api/admin/mfa/policy":                  readPolicy,
 		"PUT /api/admin/mfa/policy":                  writePolicy,

@@ -20,6 +20,8 @@ const forgeAgentBindingCookie = "iterion_forge_agent"
 // forge base URL, because the callback (a public IdP redirect) resolves
 // the team from the signed state, not from a path or JWT.
 type forgePending struct {
+	Purpose      string
+	Origin       *forgeFlowOrigin
 	State        string
 	CodeVerifier string
 	Provider     forge.Provider
@@ -80,10 +82,15 @@ func newForgeStateStore(ttl time.Duration) *forgeStateStore {
 	return &forgeStateStore{m: make(map[string]forgePending), ttl: ttl}
 }
 
+func (p forgePending) live(ttl time.Duration) bool {
+	age := time.Since(p.IssuedAt)
+	return !p.IssuedAt.IsZero() && age >= 0 && age < ttl
+}
+
 func (s *forgeStateStore) put(p forgePending) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.m[p.State] = p
+	s.m[p.State] = p.clone()
 	return nil
 }
 
@@ -95,7 +102,7 @@ func (s *forgeStateStore) take(state string) (forgePending, bool) {
 		return forgePending{}, false
 	}
 	delete(s.m, state)
-	if time.Since(p.IssuedAt) > s.ttl {
+	if p.State != state || !p.live(s.ttl) {
 		return forgePending{}, false
 	}
 	return p, true

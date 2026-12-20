@@ -214,6 +214,7 @@ func TestRequestBodyRestrictedOperationsAreExact(t *testing.T) {
 		"POST /api/me/sessions/revoke-all":       mfa.RevokeAccess,
 		"POST /api/auth/logout":                  mfa.SignOutCurrent,
 		"POST /api/auth/mfa/verify":              mfa.ProveHeldFactor,
+		"POST /api/me/mfa/step-up/verify":        mfa.ProveHeldFactor,
 		"POST /api/me/mfa/totp/begin":            mfa.EnrollFactor,
 		"POST /api/me/mfa/totp/finish":           mfa.EnrollFactor,
 		"POST /api/me/tokens/{token_id}/disable": mfa.RevokeAccess,

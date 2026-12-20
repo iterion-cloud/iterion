@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/subtle"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
 	"github.com/iterion-cloud/iterion/pkg/brand"
 	"github.com/iterion-cloud/iterion/pkg/connection"
@@ -116,17 +118,14 @@ func (s *Server) connectForgeGitHubApp(w http.ResponseWriter, r *http.Request, t
 		httpError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	if err := s.forgeStates.put(forgePending{
+	if !s.startForgeFlow(w, r, &state, forgeInstall, forgePending{
 		State: state, Provider: forge.ProviderGitHub, ForgeBaseURL: forge.DefaultBaseURL(forge.ProviderGitHub),
 		TenantID: teamID, UserID: userID, AgentBinding: binding,
 		NextURL: safeNext(req.Next), OAuthAppID: appID, IssuedAt: time.Now().UTC(),
-	}); err != nil {
-		if s.logger != nil {
-			s.logger.Error("forge connect: %v", err)
-		}
-		httpError(w, http.StatusBadGateway, "could not persist OAuth state — try again")
+	}, forge.ForgeOAuthApp{}, forge.Connection{}) {
 		return
 	}
+
 	s.setForgeAgentBindingCookie(w, binding)
 	installURL := "https://github.com/apps/" + url.PathEscape(cfg.AppSlug) + "/installations/new?state=" + url.QueryEscape(state)
 	writeJSON(w, forgeConnectResp{InstallURL: installURL})
@@ -145,6 +144,16 @@ func (s *Server) connectForgePAT(w http.ResponseWriter, r *http.Request, teamID,
 	if err := pastedTokenPrefixRefusal(provider, token); err != nil {
 		httpError(w, http.StatusBadRequest, "%v", err)
 		return
+	}
+	var creation auth.Starter
+	actor, _ := auth.FromContext(r.Context())
+	if s.storedStanding(r.Context()) {
+		var e error
+		creation, e = s.authSvc.PlanAction(r.Context(), actor, mfa.Action{Operation: "create-forge-connection", Target: string(provider), Grant: mfa.Manage, Category: mfa.Credentials, Scope: mfa.ScopeForTeam("", teamID)})
+		if e != nil {
+			s.authError(w, r, e)
+			return
+		}
 	}
 	admin, err := s.forgeAdminForToken(provider, baseURL, token)
 	if err != nil {
@@ -181,7 +190,9 @@ func (s *Server) connectForgePAT(w http.ResponseWriter, r *http.Request, teamID,
 		httpError(w, http.StatusInternalServerError, "seal token: %v", err)
 		return
 	}
-	now := time.Now().UTC()
+	// Automatic branding compares this exact target with the persisted
+	// connection. Construct both from the same BSON-precision timestamp.
+	now := time.Now().UTC().Truncate(time.Millisecond)
 	conn := forge.Connection{
 		ID: connID, TenantID: teamID, Provider: provider, Kind: forge.KindPAT,
 		DisplayName: strutil.FirstNonBlank(req.DisplayName, ident.Login), ForgeBaseURL: baseURL,
@@ -189,7 +200,11 @@ func (s *Server) connectForgePAT(w http.ResponseWriter, r *http.Request, teamID,
 		Status: forge.StatusActive, SealedPayload: sealed,
 		CreatedBy: userID, CreatedAt: now, UpdatedAt: now,
 	}
-	if err := s.forgeConnections.Create(store.WithTenant(r.Context(), teamID), conn); err != nil {
+	if err, answered := s.commitDoor(w, r, creation, []string{conn.ForgeBaseURL, conn.DisplayName, conn.AccountID, conn.AccountLogin}, func(tx context.Context) error {
+		return s.forgeConnections.Create(store.WithTenant(tx, teamID), conn)
+	}); answered {
+		return
+	} else if err != nil {
 		httpError(w, http.StatusInternalServerError, "persist connection: %v", err)
 		return
 	}
@@ -204,7 +219,21 @@ func (s *Server) connectForgePAT(w http.ResponseWriter, r *http.Request, teamID,
 		// connect — the studio names it and offers a retry. The apply owns
 		// bounded contexts of its own, so a slow forge cannot hold the connect
 		// past the apply budget plus the record's (20 s + 10 s).
-		updated, _, err := s.applyBotAvatarMode(r.Context(), conn, brand.VariantPlain, false, true)
+		effect, ok := s.planForgeEffect(w, r, auth.ConnectAvatar, conn, []string{string(brand.VariantPlain)}, &creation)
+		if !ok {
+			return
+		}
+		avatarCtx := r.Context()
+		if effect != nil {
+			avatarCtx = effect.request.Context()
+		}
+		updated, _, err := s.applyBotAvatarEffect(avatarCtx, conn, brand.VariantPlain, false, true, effect)
+		if creation.Version > 0 {
+			if _, checkErr := s.authSvc.CheckStarter(r.Context(), creation); checkErr != nil {
+				s.authError(w, r, checkErr)
+				return
+			}
+		}
 		if err != nil && s.logger != nil {
 			s.logger.Warn("forge connect: iterion-bot avatar not applied on @%s (%s): %v", conn.AccountLogin, conn.Host(), err)
 		}
@@ -266,18 +295,15 @@ func (s *Server) connectForgeOAuth(w http.ResponseWriter, r *http.Request, teamI
 		httpError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	if err := s.forgeStates.put(forgePending{
+	if !s.startForgeFlow(w, r, &state, forgeAuthorize, forgePending{
 		State: state, CodeVerifier: verifier, Provider: provider, ForgeBaseURL: baseURL,
 		TenantID: teamID, UserID: userID, AgentBinding: binding,
 		NextURL: safeNext(req.Next), OAuthAppID: record.ID, BotIdentity: botIdentity,
 		IssuedAt: time.Now().UTC(),
-	}); err != nil {
-		if s.logger != nil {
-			s.logger.Error("forge connect: %v", err)
-		}
-		httpError(w, http.StatusBadGateway, "could not persist OAuth state — try again")
+	}, record, forge.Connection{}) {
 		return
 	}
+
 	s.setForgeAgentBindingCookie(w, binding)
 	authURL := app.AuthorizeURL(s.forgeOAuthRedirectURI(), state, challenge, nil)
 	writeJSON(w, forgeConnectResp{AuthorizeURL: authURL})
@@ -358,18 +384,15 @@ func (s *Server) handleReauthorizeForgeConnection(w http.ResponseWriter, r *http
 		httpError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	if err := s.forgeStates.put(forgePending{
+	if !s.startForgeFlow(w, r, &state, forgeReauthorize, forgePending{
 		State: state, CodeVerifier: verifier, Provider: conn.Provider, ForgeBaseURL: conn.BaseURL(),
 		TenantID: teamID, UserID: id.UserID, AgentBinding: binding,
 		NextURL: safeNext(req.Next), OAuthAppID: record.ID, ConnectionID: conn.ID,
 		IssuedAt: time.Now().UTC(),
-	}); err != nil {
-		if s.logger != nil {
-			s.logger.Error("forge reauthorize: %v", err)
-		}
-		httpError(w, http.StatusBadGateway, "could not persist OAuth state — try again")
+	}, record, conn) {
 		return
 	}
+
 	s.setForgeAgentBindingCookie(w, binding)
 	authURL := app.AuthorizeURL(s.forgeOAuthRedirectURI(), state, challenge, nil)
 	writeJSON(w, forgeConnectResp{AuthorizeURL: authURL})
@@ -383,7 +406,7 @@ func (s *Server) handleReauthorizeForgeConnection(w http.ResponseWriter, r *http
 // hooks hang off the first account's grant, so an identity swap would leave
 // the connection holding a credential that cannot administer them.
 func (s *Server) completeForgeReauthorize(w http.ResponseWriter, r *http.Request, pending forgePending, record forge.ForgeOAuthApp, tok forge.RefreshedToken, ident forge.Identity) {
-	conn, err := s.forgeConnections.Get(r.Context(), pending.TenantID, pending.ConnectionID)
+	conn, err := s.forgeConnections.Get(store.WithTenant(r.Context(), pending.TenantID), pending.TenantID, pending.ConnectionID)
 	if err != nil || conn.Kind != forge.KindOAuthApp {
 		httpError(w, http.StatusBadRequest, "the connection this re-authorisation was started for no longer exists — connect anew")
 		return
@@ -399,7 +422,12 @@ func (s *Server) completeForgeReauthorize(w http.ResponseWriter, r *http.Request
 		httpError(w, http.StatusInternalServerError, "seal token: %v", err)
 		return
 	}
-	ctx := store.WithTenant(r.Context(), conn.TenantID)
+	before := conn
+	// Older connections resolved by host. A fresh grant has a known
+	// issuer, which both refresh and application deletion must now see.
+	if conn.OAuthAppID == "" {
+		conn.OAuthAppID = record.ID
+	}
 	now := time.Now().UTC()
 	conn.SealedPayload = sealed
 	conn.Status = forge.StatusActive
@@ -416,21 +444,26 @@ func (s *Server) completeForgeReauthorize(w http.ResponseWriter, r *http.Request
 		conn.Scopes = tok.Scopes
 	}
 	conn.UpdatedAt = now
-	if err := s.forgeConnections.Update(ctx, conn); err != nil {
-		httpError(w, http.StatusInternalServerError, "persist connection: %v", err)
-		return
-	}
-	// The second of the two writes (blob first, secret second — the refresh
-	// worker's ordering): bot runs read the managed secret, which still holds
-	// the dead token. A PAT connection is never swept, but an OAuth one is —
-	// still, the next refresh may be a full token lifetime out, so rewrite
-	// now. A failure leaves the row fixed and the secret stale: the operator
-	// retries the gesture, which is idempotent.
-	if conn.ManagedSecretID != "" {
-		if err := forge.RewriteManagedSecret(ctx, s.genericSecrets, s.sealer, conn.ManagedSecretID, tok.AccessToken, nil, forge.ForgeTokenEgressHosts(&conn)); err != nil {
-			httpError(w, http.StatusInternalServerError, "the connection is re-authorised but its managed secret could not be rewritten: %v — retry the re-authorise", err)
-			return
+	// The stored connection and the managed credential are one publication.
+	if !s.completeForgeFlow(w, r, pending, conn, func(tx context.Context) error {
+		if pending.Origin != nil {
+			live, e := s.currentForgeTarget(tx, before)
+			if e != nil {
+				return e
+			}
+			if live.ManagedSecretID != conn.ManagedSecretID {
+				return errPlatformCAS
+			}
 		}
+		if e := s.forgeConnections.Update(tx, conn); e != nil {
+			return e
+		}
+		if conn.ManagedSecretID != "" {
+			return forge.RewriteManagedSecret(tx, s.genericSecrets, s.sealer, conn.ManagedSecretID, tok.AccessToken, nil, forge.ForgeTokenEgressHosts(&conn))
+		}
+		return nil
+	}) {
+		return
 	}
 	s.auditTenant(r, pending.TenantID, "forge.connection.reauthorized", "forge_connection", conn.ID, map[string]any{
 		"provider": pending.Provider, "kind": "oauth_app", "oauth_app_id": record.ID,
@@ -482,6 +515,14 @@ func (s *Server) handleForgeOAuthCallback(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
+	purpose := forgeAuthorize
+	if pending.ConnectionID != "" {
+		purpose = forgeReauthorize
+	}
+	r, ok = s.resumeForgeFlow(w, r, pending, purpose)
+	if !ok {
+		return
+	}
 	// A pending flow that creates a connection is judged again here, before
 	// its code is redeemed: the refusal holds for a flow started before it.
 	// A re-authorisation keeps an existing connection's row, not a new one.
@@ -517,6 +558,10 @@ func (s *Server) handleForgeOAuthCallback(w http.ResponseWriter, r *http.Request
 	app, ok := s.forgeOAuthClientFromRecord(r.Context(), record)
 	if !ok {
 		httpError(w, http.StatusInternalServerError, "the OAuth app this flow started with cannot be opened — re-register it and reconnect")
+		return
+	}
+	if o := pending.Origin; o != nil && (record.ID != pending.OAuthAppID || o.AppClient != record.ClientID || record.WriteID != o.AppWrite || record.UpdatedAt.UnixMilli() != o.AppUpdated || o.AppOwner != record.TenantID) {
+		httpError(w, http.StatusConflict, "OAuth application changed — start again")
 		return
 	}
 	tok, err := app.Exchange(r.Context(), code, s.forgeOAuthRedirectURI(), pending.CodeVerifier)
@@ -567,8 +612,7 @@ func (s *Server) handleForgeOAuthCallback(w http.ResponseWriter, r *http.Request
 		exp := tok.ExpiresAt
 		conn.AccessTokenExpiresAt = &exp
 	}
-	if err := s.forgeConnections.Create(store.WithTenant(r.Context(), pending.TenantID), conn); err != nil {
-		httpError(w, http.StatusInternalServerError, "persist connection: %v", err)
+	if !s.completeForgeFlow(w, r, pending, conn, func(tx context.Context) error { return s.forgeConnections.Create(tx, conn) }) {
 		return
 	}
 	oauthMeta := map[string]any{
@@ -621,8 +665,12 @@ func (s *Server) handleForgeGitHubAppCallback(w http.ResponseWriter, r *http.Req
 			return
 		}
 	}
+	r, ok = s.resumeForgeFlow(w, r, pending, forgeInstall)
+	if !ok {
+		return
+	}
 	installationID, err := strconv.ParseInt(instStr, 10, 64)
-	if err != nil {
+	if err != nil || installationID <= 0 {
 		httpError(w, http.StatusBadRequest, "invalid installation_id")
 		return
 	}
@@ -637,6 +685,16 @@ func (s *Server) handleForgeGitHubAppCallback(w http.ResponseWriter, r *http.Req
 		return
 	case err != nil:
 		httpError(w, http.StatusInternalServerError, "cannot resolve the GitHub App for this install: %v", err)
+		return
+	}
+	if o := pending.Origin; o != nil && (shared != o.Shared || appRecordID != pending.OAuthAppID || strconv.FormatInt(cfg.AppID, 10) != o.AppProviderID || shared && cfg.ClientID != o.AppClient) {
+		httpError(w, http.StatusConflict, "GitHub application changed — start again")
+		return
+	}
+	// Only the shared App config carries OAuth credentials. A team App's
+	// client id and row version are checked against the selected record.
+	if err := s.checkForgeFlow(r.Context(), pending, forgeInstall); err != nil {
+		httpError(w, http.StatusForbidden, "this installation request is no longer authorized")
 		return
 	}
 	base := forge.DefaultBaseURL(forge.ProviderGitHub)
@@ -728,18 +786,23 @@ func (s *Server) handleForgeGitHubAppCallback(w http.ResponseWriter, r *http.Req
 	if watchOnly {
 		runtimePerms = forgegithub.SecurityReadInstallationPermissions()
 	}
+	if err := s.checkForgeFlow(r.Context(), pending, forgeInstall); err != nil {
+		httpError(w, http.StatusForbidden, "this installation request is no longer authorized")
+		return
+	}
 	tok, exp, err := forgegithub.MintInstallationToken(r.Context(), appHTTP, forgegithub.APIBaseFor(base), cfg, installationID, now,
 		&forgegithub.InstallationTokenOptions{Permissions: runtimePerms})
 	if err != nil {
 		httpError(w, http.StatusBadGateway, "could not mint installation token: %v", err)
 		return
 	}
-	forgegithub.RecordRuntimePermissions(installationID, runtimePerms)
+	cleanup := s.installationGrantCleanup(r.Context(), pending.TenantID, base, installationID, tok)
 	connID := uuid.NewString()
 	// Seal the installation token like an OAuth access token (no refresh
 	// token — the refresh worker re-mints from the App private key).
 	sealed, err := connection.SealForgeOAuthTokens(s.sealer, connID, tok, "", exp)
 	if err != nil {
+		cleanup(false, err)
 		httpError(w, http.StatusInternalServerError, "seal token: %v", err)
 		return
 	}
@@ -757,10 +820,12 @@ func (s *Server) handleForgeGitHubAppCallback(w http.ResponseWriter, r *http.Req
 		Status:  forge.StatusActive, SealedPayload: sealed, AccessTokenExpiresAt: &exp,
 		CreatedBy: pending.UserID, CreatedAt: now, UpdatedAt: now,
 	}
-	if err := s.forgeConnections.Create(store.WithTenant(r.Context(), pending.TenantID), conn); err != nil {
-		httpError(w, http.StatusInternalServerError, "persist connection: %v", err)
+	replay, err := s.writeForgeConnection(r, pending, conn, func(tx context.Context) error { return s.forgeConnections.Create(tx, conn) })
+	cleanup(replay, err)
+	if !s.forgeFlowCommitted(w, r, pending, replay, err) {
 		return
 	}
+	forgegithub.RecordRuntimePermissions(installationID, runtimePerms)
 	appMeta := map[string]any{"provider": "github", "kind": "github_app"}
 	forgeConnectionPinAudit(conn).put(appMeta, nil)
 	s.auditTenant(r, pending.TenantID, "forge.connection.created", "forge_connection", connID, appMeta)
@@ -769,6 +834,22 @@ func (s *Server) handleForgeGitHubAppCallback(w http.ResponseWriter, r *http.Req
 		target = deeplink.Path("/teams/" + pending.TenantID)
 	}
 	http.Redirect(w, r, appendQueryParam(target, "connected", connID), http.StatusFound)
+}
+
+// Revoke this request's fresh grant on a definitive refusal or if a
+// concurrent request published its own grant. An uncertain commit may
+// still own this grant, even if the caller never receives its response.
+func (s *Server) installationGrantCleanup(ctx context.Context, teamID, base string, installationID int64, token string) func(bool, error) {
+	return func(replay bool, err error) {
+		if token == "" || errors.Is(err, auth.ErrCredentialNotDurable) || !replay && err == nil {
+			return
+		}
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if err := s.revokeRunCloneValue(cleanup, teamID, base, token); err != nil && s.logger != nil {
+			s.logger.Warn("forge: installation grant cleanup was not confirmed for installation %d", installationID)
+		}
+	}
 }
 
 // purposeForApp maps a watch-only App to the connection role that keeps it out

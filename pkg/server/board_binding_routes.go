@@ -96,7 +96,9 @@ func (s *Server) handlePutBoardBinding(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "%s", err.Error())
 		return
 	}
-	if err := s.boardBindings.Upsert(r.Context(), bind); err != nil {
+	if err, answered := s.teamDoor(w, r, teamID, "set-board-binding", teamID, []string{rosterInput(req)}, func(tx context.Context) error { return s.boardBindings.Upsert(tx, bind) }); answered {
+		return
+	} else if err != nil {
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}
@@ -115,7 +117,9 @@ func (s *Server) handleDeleteBoardBinding(w http.ResponseWriter, r *http.Request
 		httpError(w, http.StatusForbidden, "admin or owner required")
 		return
 	}
-	if err := s.boardBindings.Delete(r.Context(), teamID); err != nil {
+	if err, answered := s.teamDoor(w, r, teamID, "delete-board-binding", teamID, nil, func(tx context.Context) error { return s.boardBindings.Delete(tx, teamID) }); answered {
+		return
+	} else if err != nil {
 		if errors.Is(err, forge.ErrBoardBindingNotFound) {
 			httpError(w, http.StatusNotFound, "no project board bound to this team")
 			return

@@ -305,11 +305,14 @@ export async function unlinkSSO(
   );
 }
 
-// ssoLinkStartURL is the top-level navigation that begins connecting a new SSO
-// identity to the signed-in account (the exit from the 409 link-required
-// dead-end). It's a GET redirect, so the caller assigns window.location.
-export function ssoLinkStartURL(provider: string): string {
-  return `${BASE}/me/sso/${encodeURIComponent(provider)}/link/start`;
+// Request the redirect as data so a step-up stays in the account form.
+export async function beginSSOLink(provider: string) {
+  const reply = await send<{ authorize_url: string }>(
+    `/me/sso/${encodeURIComponent(provider)}/link/start?format=json`,
+  );
+  const target = new URL(reply.authorize_url);
+  if (!["https:", "http:"].includes(target.protocol) || target.username || target.password) throw new Error();
+  window.location.assign(target.href);
 }
 
 export interface InvitationLookup {

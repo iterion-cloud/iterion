@@ -216,7 +216,7 @@ func (s *Service) endLineage(ctx context.Context, session Session, reuse bool) e
 
 // Resolve the difference inside the transaction. A passwordless account
 // keeps its oldest required sign-in link and no removal is recorded for it.
-func (s *Service) removeSessionLinks(tx context.Context, u identity.User, lineage string, at time.Time) (int64, error) {
+func (s *Service) removeSessionLinks(tx context.Context, u identity.User, lineage string, at time.Time, actions ...*mfa.Request) (int64, error) {
 	// Resolve every older credential while its last provider link is
 	// still visible. The actor check may already have staged annotations
 	// in this transaction, so keep its fresh account image for the CAS.
@@ -247,19 +247,43 @@ func (s *Service) removeSessionLinks(tx context.Context, u identity.User, lineag
 	for _, l := range remaining {
 		kept[[2]string{l.Provider, l.ProviderUserID}] = true
 	}
-	p := u.Provenance.Clone()
-	if p == nil {
-		p = &identity.AccountProvenance{}
+	var action *mfa.Request
+	if len(actions) > 0 {
+		action = actions[0]
 	}
+	var removed []identity.OIDCLink
 	for _, l := range before {
 		if kept[[2]string{l.Provider, l.ProviderUserID}] {
 			continue
 		}
-		p.RemoveLink(l.Provider, l.ProviderUserID, false, at)
+		removed = append(removed, l)
+		if action != nil {
+			excludeLink(&action.Action, account, l.Provider)
+		}
+	}
+	authorized := false
+	cause := mfa.UnprovedRemoval
+	if action != nil {
+		action.ExcludeProviders, action.ExcludeAnchors = action.Action.ExcludeProviders, action.Action.ExcludeAnchors
+		v, err := evaluateAction(*action)
+		if err != nil {
+			return 0, err
+		}
+		authorized = v.Authority().Met
+		if authorized {
+			cause = mfa.ProvedRemoval
+		}
+	}
+	p := u.Provenance.Clone()
+	if p == nil {
+		p = &identity.AccountProvenance{}
+	}
+	for _, l := range removed {
+		p.RemoveLink(l.Provider, l.ProviderUserID, authorized, at)
 	}
 	_, err = s.store.PatchUser(tx, u.ID, identity.UserPatch{Provenance: p, IfProvenance: &u.Provenance})
 	if err == nil {
-		err = s.afterChange(tx, prior, mfa.UnprovedRemoval)
+		err = s.afterChange(tx, prior, cause)
 	}
 	if err == nil {
 		err = s.reportRecovery(tx, u, account)
@@ -286,13 +310,30 @@ func (s *Service) endAccountAccess(ctx context.Context, id string, pats PATRevok
 		if actor.UserID != id && (!acting.IsSuperAdmin || !actor.IsSuperAdmin || v.Restricted()) {
 			return ErrNotDerivable
 		}
+		// Keep the pre-removal inventory. The store decides which link must
+		// survive. Only the exact difference asks for proof, in this transaction.
+		var request *mfa.Request
+		if actor.Credential == CredentialPAT && s.StepUpArmed() {
+			return ErrPATPolicy
+		}
+		if actor.UserID == id && s.StepUpArmed() {
+			_, r, _, _, err := s.actionRequest(tx, actor, accountAction("sign-out-everywhere", id))
+			if err != nil {
+				return err
+			}
+			request = &r
+		} else if actor.UserID != id {
+			if _, _, err = s.platformAction(tx, actor, "end-account-access", id); err != nil {
+				return err
+			}
+		}
 		if _, err = s.store.WriteCredential(tx, id, identity.CredentialWrite{RevokeTokens: true}); err != nil {
 			return err
 		}
 		if _, err = s.raiseInTransaction(tx, id, true); err != nil {
 			return err
 		}
-		if end.SSOLinks, err = s.removeSessionLinks(tx, u, "", at); err != nil {
+		if end.SSOLinks, err = s.removeSessionLinks(tx, u, "", at, request); err != nil {
 			return err
 		}
 		if v.Restricted() && end.SSOLinks != 0 {

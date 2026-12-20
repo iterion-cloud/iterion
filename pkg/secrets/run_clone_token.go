@@ -72,9 +72,9 @@ var (
 
 // ListRunCloneTokens lists the per-run forge token records, tenant-blind like
 // the Mongo twin.
-func (m *MemoryGenericSecretStore) ListRunCloneTokens(_ context.Context, runID string) ([]GenericSecret, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryGenericSecretStore) ListRunCloneTokens(ctx context.Context, runID string) ([]GenericSecret, error) {
+	m, unlock := m.view(ctx)
+	defer unlock()
 	var out []GenericSecret
 	for _, s := range m.secrets {
 		if s.ScopeTeamID != RunCloneScopeTeam || s.RunClone == nil {

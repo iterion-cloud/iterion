@@ -246,6 +246,10 @@ func (s *Server) githubAppClientFor(ctx context.Context, conn forge.Connection) 
 		cfg.AppSlug = conn.AppSlug
 	}
 	fp := forgeAppClientFingerprint(conn, cfg)
+	// A slugless client's discovery callback is bound to the row it read.
+	if cfg.AppSlug == "" {
+		fp += "|" + conn.WriteID
+	}
 	s.forgeAppClientsMu.Lock()
 	defer s.forgeAppClientsMu.Unlock()
 	if e, ok := s.forgeAppClients[conn.ID]; ok && e.fp == fp {
@@ -262,7 +266,7 @@ func (s *Server) githubAppClientFor(ctx context.Context, conn forge.Connection) 
 		Granted: conn.GrantedPermissions,
 	}
 	if cfg.AppSlug == "" {
-		client.OnSlugResolved = func(slug string) { s.recordForgeAppSlug(conn, slug) }
+		client.OnSlugResolved = func(slug string) { s.recordForgeAppSlug(conn, client, slug) }
 	}
 	if s.forgeAppClients == nil {
 		s.forgeAppClients = map[string]*cachedForgeAppClient{}
@@ -301,34 +305,21 @@ func (s *Server) forgetForgeAppClient(connID string) {
 // answers with the slug; the record is what the OTHER guards read. The cache
 // entry's fingerprint follows the record, so the record as it now reads
 // still maps to the same client.
-func (s *Server) recordForgeAppSlug(conn forge.Connection, slug string) {
+func (s *Server) recordForgeAppSlug(conn forge.Connection, client *forgegithub.AppClient, slug string) {
 	if s.forgeConnections == nil || slug == "" {
 		return
 	}
 	ctx := store.WithTenant(context.Background(), conn.TenantID)
-	fresh, err := s.forgeConnections.Get(ctx, conn.TenantID, conn.ID)
+	fresh, err := s.forgeConnections.RecordAppSlug(ctx, conn, slug, time.Now().UTC())
 	if err != nil {
 		if s.logger != nil {
-			s.logger.Warn("forge: record app slug %q for connection %s: %v", slug, conn.ID, err)
+			s.logger.Warn("forge: unable to persist app identity for connection %s", conn.ID)
 		}
 		return
 	}
-	if fresh.AppSlug != slug {
-		fresh.AppSlug = slug
-		if fresh.AccountLogin == "" || fresh.AccountLogin == "[bot]" {
-			fresh.AccountLogin = slug + "[bot]"
-		}
-		fresh.UpdatedAt = time.Now().UTC()
-		if err := s.forgeConnections.Update(ctx, fresh); err != nil {
-			if s.logger != nil {
-				s.logger.Warn("forge: persist app slug %q for connection %s: %v", slug, conn.ID, err)
-			}
-			return
-		}
-	}
 	s.forgeAppClientsMu.Lock()
 	defer s.forgeAppClientsMu.Unlock()
-	if e, ok := s.forgeAppClients[conn.ID]; ok {
+	if e, ok := s.forgeAppClients[conn.ID]; ok && e.client == client {
 		e.cfg.AppSlug = slug
 		e.fp = forgeAppClientFingerprint(fresh, e.cfg)
 	}

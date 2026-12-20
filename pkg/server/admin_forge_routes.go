@@ -101,13 +101,7 @@ func (s *Server) handleAdminRegisterForgeOAuthApp(w http.ResponseWriter, r *http
 	}
 	app, err := s.createForgeOAuthApp(r, secrets.PlatformTenantID, id.UserID, provider, req.ForgeBaseURL, clientID, clientSecret, "", false, "manual", githubAppFacts{WebhookBaseURL: webhookBase})
 	if err != nil {
-		var write platformWriteResult
-		if errors.As(err, &write) {
-			if write.cause != nil {
-				s.authError(w, r, write.cause)
-			} else {
-				actDone(w, r)
-			}
+		if s.answeredPlatformWrite(w, r, err) {
 			return
 		}
 		s.writeForgeOAuthAppError(w, err)

@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -14,6 +12,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
 	"github.com/iterion-cloud/iterion/pkg/credpool"
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
 	"github.com/iterion-cloud/iterion/pkg/internal/mongoutil"
 	"github.com/iterion-cloud/iterion/pkg/internal/storekit"
 	"github.com/iterion-cloud/iterion/pkg/llmroute"
@@ -320,7 +319,6 @@ func integrationVisible(ri RepoIntegration) bool {
 // ---- in-memory store (tests / local) ----
 
 type MemoryRepoIntegrationStore struct {
-	mu    sync.RWMutex
 	items map[string]RepoIntegration
 }
 
@@ -328,46 +326,19 @@ func NewMemoryRepoIntegrationStore() *MemoryRepoIntegrationStore {
 	return &MemoryRepoIntegrationStore{items: make(map[string]RepoIntegration)}
 }
 
-// memoryFence is what WithProvisionVersion places in the context it hands its
-// callback. The store's write lock is held for the whole callback, so a call
-// of the same store carrying that context runs under that lock instead of
-// taking it — the memory twin of a Mongo call joining the fence's transaction.
-// open is false once the fence has returned: a context kept past it takes the
-// lock like any other.
-type memoryFence struct {
-	store *MemoryRepoIntegrationStore
-	open  atomic.Bool
-}
-
-type memoryFenceKey struct{}
-
-func (m *MemoryRepoIntegrationStore) inFence(ctx context.Context) bool {
-	f, ok := ctx.Value(memoryFenceKey{}).(*memoryFence)
-	return ok && f.store == m && f.open.Load()
-}
-
-// lock takes the write lock, unless ctx is the context of a fence this store
-// is running, and returns the matching release.
-func (m *MemoryRepoIntegrationStore) lock(ctx context.Context) func() {
-	if m.inFence(ctx) {
-		return func() {}
-	}
-	m.mu.Lock()
-	return m.mu.Unlock
-}
-
-// rlock is lock for a read.
-func (m *MemoryRepoIntegrationStore) rlock(ctx context.Context) func() {
-	if m.inFence(ctx) {
-		return func() {}
-	}
-	m.mu.RLock()
-	return m.mu.RUnlock
+// Every caller participates in the shared memory lock. A projection within
+// the standing write uses the same private snapshot as its integration,
+// approval, webhook, schedules and subscriptions.
+func (m *MemoryRepoIntegrationStore) view(ctx context.Context) (*MemoryRepoIntegrationStore, func()) {
+	return credentialtx.View(ctx, credentialtx.SharedMemory(), m, func() *MemoryRepoIntegrationStore {
+		return &MemoryRepoIntegrationStore{items: storekit.Snapshot(m.items)}
+	}, func(v *MemoryRepoIntegrationStore) { m.items = v.items })
 }
 
 func (m *MemoryRepoIntegrationStore) Create(ctx context.Context, ri RepoIntegration) error {
 	ri = storekit.Snapshot(ri)
-	defer m.lock(ctx)()
+	m, release := m.view(ctx)
+	defer release()
 	for _, ex := range m.items {
 		if ex.ID == ri.ID || ex.TenantID == ri.TenantID && ex.ConnectionID == ri.ConnectionID && ex.RepoFullName == ri.RepoFullName {
 			return ErrIntegrationConflict
@@ -386,7 +357,8 @@ func (m *MemoryRepoIntegrationStore) Get(ctx context.Context, id string) (RepoIn
 }
 
 func (m *MemoryRepoIntegrationStore) GetProvision(ctx context.Context, id string) (RepoIntegration, error) {
-	defer m.rlock(ctx)()
+	m, release := m.view(ctx)
+	defer release()
 	ri, ok := m.items[id]
 	if !ok {
 		return RepoIntegration{}, ErrIntegrationNotFound
@@ -396,7 +368,8 @@ func (m *MemoryRepoIntegrationStore) GetProvision(ctx context.Context, id string
 
 func (m *MemoryRepoIntegrationStore) Update(ctx context.Context, ri RepoIntegration) error {
 	ri = storekit.Snapshot(ri)
-	defer m.lock(ctx)()
+	m, release := m.view(ctx)
+	defer release()
 	cur, ok := m.items[ri.ID]
 	if !ok {
 		return ErrIntegrationNotFound
@@ -411,7 +384,8 @@ func (m *MemoryRepoIntegrationStore) Update(ctx context.Context, ri RepoIntegrat
 }
 
 func (m *MemoryRepoIntegrationStore) StampSynced(ctx context.Context, id string, at time.Time) error {
-	defer m.lock(ctx)()
+	m, release := m.view(ctx)
+	defer release()
 	ri, ok := m.items[id]
 	if !ok {
 		return ErrIntegrationNotFound
@@ -426,35 +400,28 @@ func (m *MemoryRepoIntegrationStore) StampSynced(ctx context.Context, id string,
 // sees the version the fence leaves. A callback that fails or panics restores
 // the integration as the fence found it.
 func (m *MemoryRepoIntegrationStore) WithProvisionVersion(ctx context.Context, id string, version int64, retired bool, write func(context.Context) error) error {
-	defer m.lock(ctx)()
-	before, ok := m.items[id]
+	if !credentialtx.InTransaction(ctx) {
+		return credentialtx.SharedMemory().Run(ctx, func(tx context.Context) error {
+			return m.WithProvisionVersion(tx, id, version, retired, write)
+		})
+	}
+	view, release := m.view(ctx)
+	defer release()
+	before, ok := view.items[id]
 	if !ok {
 		return ErrIntegrationNotFound
 	}
 	if before.Version != version || before.Retired != retired {
 		return ErrIntegrationConflict
 	}
-	advanced := before
-	advanced.Version++
-	m.items[id] = advanced
-	fence := &memoryFence{store: m}
-	fence.open.Store(true)
-	committed := false
-	defer func() {
-		fence.open.Store(false)
-		if !committed {
-			m.items[id] = before
-		}
-	}()
-	if err := write(context.WithValue(ctx, memoryFenceKey{}, fence)); err != nil {
-		return err
-	}
-	committed = true
-	return nil
+	before.Version++
+	view.items[id] = before
+	return write(ctx)
 }
 
 func (m *MemoryRepoIntegrationStore) StampSubscriptionSync(ctx context.Context, id string, pins map[string]BotTrigger, syncedAt time.Time, syncErr string) error {
-	defer m.lock(ctx)()
+	m, release := m.view(ctx)
+	defer release()
 	ri, ok := m.items[id]
 	if !ok {
 		return ErrIntegrationNotFound
@@ -483,7 +450,8 @@ func (m *MemoryRepoIntegrationStore) StampSubscriptionSync(ctx context.Context, 
 }
 
 func (m *MemoryRepoIntegrationStore) StampForgeRouting(ctx context.Context, id, lane, mode string, at time.Time) error {
-	defer m.lock(ctx)()
+	m, release := m.view(ctx)
+	defer release()
 	ri, ok := m.items[id]
 	if !ok {
 		return ErrIntegrationNotFound
@@ -501,7 +469,8 @@ func (m *MemoryRepoIntegrationStore) StampForgeRouting(ctx context.Context, id, 
 }
 
 func (m *MemoryRepoIntegrationStore) RecordProjectBot(ctx context.Context, id, secretID, tokenID string, bot *ProjectBot, at time.Time) error {
-	defer m.lock(ctx)()
+	m, release := m.view(ctx)
+	defer release()
 	ri, ok := m.items[id]
 	if !ok || !integrationVisible(ri) {
 		return ErrIntegrationNotFound
@@ -517,7 +486,8 @@ func (m *MemoryRepoIntegrationStore) RecordProjectBot(ctx context.Context, id, s
 }
 
 func (m *MemoryRepoIntegrationStore) Delete(ctx context.Context, id string) error {
-	defer m.lock(ctx)()
+	m, release := m.view(ctx)
+	defer release()
 	if _, ok := m.items[id]; !ok {
 		return ErrIntegrationNotFound
 	}
@@ -534,7 +504,8 @@ func (m *MemoryRepoIntegrationStore) GetByConnRepo(ctx context.Context, tenantID
 }
 
 func (m *MemoryRepoIntegrationStore) GetProvisionByConnRepo(ctx context.Context, tenantID, connID, repo string) (RepoIntegration, error) {
-	defer m.rlock(ctx)()
+	m, release := m.view(ctx)
+	defer release()
 	for _, ri := range m.items {
 		if ri.TenantID == tenantID && ri.ConnectionID == connID && ri.RepoFullName == repo {
 			return storekit.Snapshot(ri), nil
@@ -554,7 +525,8 @@ func (m *MemoryRepoIntegrationStore) ListByConnection(ctx context.Context, tenan
 }
 
 func (m *MemoryRepoIntegrationStore) ListProvisionsByConnection(ctx context.Context, tenantID, connID string) ([]RepoIntegration, error) {
-	defer m.rlock(ctx)()
+	m, release := m.view(ctx)
+	defer release()
 	var out []RepoIntegration
 	for _, ri := range m.items {
 		if ri.TenantID == tenantID && ri.ConnectionID == connID {
@@ -587,7 +559,8 @@ func (m *MemoryRepoIntegrationStore) ListByWebhook(ctx context.Context, tenantID
 }
 
 func (m *MemoryRepoIntegrationStore) filter(ctx context.Context, keep func(RepoIntegration) bool) []RepoIntegration {
-	defer m.rlock(ctx)()
+	m, release := m.view(ctx)
+	defer release()
 	var out []RepoIntegration
 	for _, ri := range m.items {
 		if integrationVisible(ri) && keep(ri) {
@@ -728,12 +701,7 @@ func (s *MongoRepoIntegrationStore) StampForgeRouting(ctx context.Context, id, l
 }
 
 func (s *MongoRepoIntegrationStore) WithProvisionVersion(ctx context.Context, id string, version int64, retired bool, write func(context.Context) error) error {
-	session, err := s.coll.Database().Client().StartSession()
-	if err != nil {
-		return err
-	}
-	defer session.EndSession(context.WithoutCancel(ctx))
-	_, err = session.WithTransaction(ctx, func(ctx context.Context) (any, error) {
+	fenced := func(ctx context.Context) (any, error) {
 		filter := bson.M{"_id": id, "retired": bson.M{"$ne": true}, "version": version}
 		if retired {
 			filter["retired"] = true
@@ -751,7 +719,17 @@ func (s *MongoRepoIntegrationStore) WithProvisionVersion(ctx context.Context, id
 			return nil, ErrIntegrationConflict
 		}
 		return nil, write(ctx)
-	})
+	}
+	if credentialtx.InTransaction(ctx) {
+		_, err := fenced(ctx)
+		return err
+	}
+	session, err := s.coll.Database().Client().StartSession()
+	if err != nil {
+		return err
+	}
+	defer session.EndSession(context.WithoutCancel(ctx))
+	_, err = session.WithTransaction(ctx, fenced)
 	return err
 }
 

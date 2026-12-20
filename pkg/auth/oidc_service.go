@@ -11,6 +11,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
 	"github.com/iterion-cloud/iterion/pkg/auth/orgsso"
 	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
 )
 
 // LoginWithExternal completes an OIDC/OAuth flow. It either:
@@ -90,7 +91,7 @@ func (s *Service) loginWithExternal(ctx context.Context, ext oidc.ExternalUser, 
 		if errors.Is(err, ErrAccountDisabled) {
 			return LoginResult{}, err
 		}
-		return s.finishExternalLogin(ctx, u, root, "", userAgent, ip, desktop, identity.LinkCredentialID(ext.Provider, ext.Subject))
+		return s.finishExternalLogin(ctx, u, root, "", userAgent, ip, desktop, identity.LinkCredentialID(ext.Provider, ext.Subject), ext.AuthTime)
 	}
 	if !errors.Is(err, identity.ErrNotFound) {
 		return LoginResult{}, err
@@ -145,7 +146,7 @@ func (s *Service) loginWithExternal(ctx context.Context, ext oidc.ExternalUser, 
 		if errors.Is(err, ErrAccountDisabled) {
 			return LoginResult{}, err
 		}
-		return s.finishExternalLogin(ctx, u, root, "", userAgent, ip, desktop, identity.LinkCredentialID(ext.Provider, ext.Subject))
+		return s.finishExternalLogin(ctx, u, root, "", userAgent, ip, desktop, identity.LinkCredentialID(ext.Provider, ext.Subject), ext.AuthTime)
 	}
 	if !errors.Is(err, identity.ErrNotFound) {
 		return LoginResult{}, err
@@ -229,7 +230,7 @@ func (s *Service) loginWithExternal(ctx context.Context, ext oidc.ExternalUser, 
 	// be retried — the second attempt finds the email taken and, under the
 	// default config, answers 409 link_required forever (patchBestEffort).
 	u = s.patchBestEffort(ctx, u, patch, "the landing defaults of the new SSO account")
-	return s.finishExternalLogin(ctx, u, NewAccountRoot(), preferredTeam, userAgent, ip, desktop, identity.LinkCredentialID(ext.Provider, ext.Subject))
+	return s.finishExternalLogin(ctx, u, NewAccountRoot(), preferredTeam, userAgent, ip, desktop, identity.LinkCredentialID(ext.Provider, ext.Subject), ext.AuthTime)
 }
 
 // provisionSubmitter creates a teamless account for a GitHub login that is
@@ -262,7 +263,7 @@ func (s *Service) provisionSubmitter(ctx context.Context, ext oidc.ExternalUser,
 	// are already written (patchBestEffort).
 	u = s.patchBestEffort(ctx, u, identity.UserPatch{LastLoginAt: &now}, "the sign-in stamp of the new submitter account")
 	// No team: the login lands with an empty active team.
-	return s.finishExternalLogin(ctx, u, NewAccountRoot(), "", userAgent, ip, desktop, identity.LinkCredentialID(ext.Provider, ext.Subject))
+	return s.finishExternalLogin(ctx, u, NewAccountRoot(), "", userAgent, ip, desktop, identity.LinkCredentialID(ext.Provider, ext.Subject), ext.AuthTime)
 }
 
 // LoginWithExternalForOrg completes a per-org OIDC flow (a tenant's own
@@ -346,7 +347,7 @@ func (s *Service) loginWithExternalForOrg(ctx context.Context, ext oidc.External
 		if errors.Is(err, ErrAccountDisabled) {
 			return LoginResult{}, err
 		}
-		return s.finishExternalLogin(ctx, u, root, tenantID, userAgent, ip, desktop, identity.LinkCredentialID(ext.Provider, ext.Subject))
+		return s.finishExternalLogin(ctx, u, root, tenantID, userAgent, ip, desktop, identity.LinkCredentialID(ext.Provider, ext.Subject), ext.AuthTime)
 	}
 	if !errors.Is(err, identity.ErrNotFound) {
 		return LoginResult{}, err
@@ -402,7 +403,7 @@ func (s *Service) loginWithExternalForOrg(ctx context.Context, ext oidc.External
 		if errors.Is(err, ErrAccountDisabled) {
 			return LoginResult{}, err
 		}
-		return s.finishExternalLogin(ctx, existing, root, tenantID, userAgent, ip, desktop, identity.LinkCredentialID(ext.Provider, ext.Subject))
+		return s.finishExternalLogin(ctx, existing, root, tenantID, userAgent, ip, desktop, identity.LinkCredentialID(ext.Provider, ext.Subject), ext.AuthTime)
 	} else if !errors.Is(err, identity.ErrNotFound) {
 		return LoginResult{}, err
 	}
@@ -446,7 +447,7 @@ func (s *Service) loginWithExternalForOrg(ctx context.Context, ext oidc.External
 	// through the one tolerant writer, so the cause reaches the log instead
 	// of nothing at all (patchBestEffort).
 	u = s.patchBestEffort(ctx, u, identity.UserPatch{LastLoginAt: &now}, "the sign-in stamp of the new org SSO account")
-	return s.finishExternalLogin(ctx, u, NewAccountRoot(), tenantID, userAgent, ip, desktop, identity.LinkCredentialID(ext.Provider, ext.Subject))
+	return s.finishExternalLogin(ctx, u, NewAccountRoot(), tenantID, userAgent, ip, desktop, identity.LinkCredentialID(ext.Provider, ext.Subject), ext.AuthTime)
 }
 
 // LinkExternalToUser attaches a freshly-authenticated external identity to an
@@ -890,6 +891,16 @@ func (s *Service) RemoveFlowSSOLink(ctx context.Context, userID, provider, subje
 // existing membership at an equal-or-higher role is left untouched (never
 // downgrade a manually-promoted user); a lower one is upgraded.
 func (s *Service) grantMembership(ctx context.Context, userID, teamID string, role identity.Role, source string, now time.Time) error {
+	// The team and its mirror must use one snapshot. A concurrent org
+	// promotion must never be replaced by an old member row.
+	if s.RecordsEnabled() && !credentialtx.InTransaction(ctx) {
+		acts := s.records.acts
+		return credentialtx.Retry(ctx, acts.timeout, func(attempt context.Context) error {
+			return acts.runner.Run(attempt, func(tx context.Context) error {
+				return s.grantMembership(tx, userID, teamID, role, source, now)
+			})
+		})
+	}
 	if source == identity.MembershipSourceGitHubSSO {
 		var err error
 		ctx, err = s.providerGrant(ctx, teamID, "github")
@@ -897,20 +908,32 @@ func (s *Service) grantMembership(ctx context.Context, userID, teamID string, ro
 			return err
 		}
 	}
-	// Mirror the team grant up to an org membership so an SSO-granted user
-	// is a first-class member of the team's parent org.
-	if _, err := s.grantOrgMembershipForTeam(ctx, userID, teamID, role, now); err != nil {
-		return err
+	// The first grant after a rolling upgrade can itself be the first
+	// reader of an unannotated invitation. Resolve its sponsor before
+	// constructing either replacement row.
+	if s.RecordsEnabled() {
+		u, err := s.store.GetUser(ctx, userID)
+		if err != nil {
+			return err
+		}
+		if _, _, err = s.facts(ctx, u); err != nil {
+			return err
+		}
 	}
 	existing, err := s.store.GetMembership(ctx, userID, teamID)
-	if errors.Is(err, identity.ErrNotFound) {
-		return s.store.UpsertMembership(ctx, identity.Membership{UserID: userID, TeamID: teamID, Role: role, Source: source, JoinedAt: now})
-	}
-	if err != nil {
+	missing := errors.Is(err, identity.ErrNotFound)
+	if err != nil && !missing {
 		return err
 	}
-	if existing.Role.AtLeast(role) {
-		return nil
+	changed := missing || !existing.Role.AtLeast(role)
+	if changed && !missing && s.RecordsEnabled() {
+		ctx = withGrantProofs(ctx, existing.Provenance.Resolve(string(existing.Role), nil))
+	}
+	if _, err := s.grantOrgMembershipForTeam(ctx, userID, teamID, role, changed, now); err != nil || !changed {
+		return err
+	}
+	if missing {
+		return s.store.UpsertMembership(ctx, identity.Membership{UserID: userID, TeamID: teamID, Role: role, Source: source, JoinedAt: now})
 	}
 	// Upgrade the role but PRESERVE the existing Source: a membership a human
 	// created (invitation/manual) must not become SSO-revocable just because an

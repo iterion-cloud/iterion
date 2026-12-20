@@ -41,14 +41,15 @@ func TestContracts(t *testing.T) {
 	if got.Queue.Schema != queue.SchemaVersion || got.Queue.Min != queue.MinSchemaVersion || got.Store.Format != store.RunFormatVersion || got.Store.Mongo != mongostore.SchemaVersion || got.Skew == "" {
 		t.Fatalf("contracts: %+v", got)
 	}
-	sealing, records, enforcement := false, false, false
+	var sealing, records, enforcement, stepUp bool
 	for _, st := range got.Epoch.Steps {
+		stepUp = stepUp || (st.ID == "mfa-step-up-armed" && slices.Equal(st.Capabilities, []string{"mfa-step-up-v1"}))
 		enforcement = enforcement || (st.ID == "mfa-enforcement-armed" && slices.Equal(st.Capabilities, []string{"mfa-v1"}))
 		records = records || (st.ID == "mfa-records-armed" && len(st.Capabilities) == 1 && st.Capabilities[0] == "mfa-records-v1")
 		sealing = sealing || (st.ID == "password-hash-sealing" && len(st.Capabilities) == 1 && st.Capabilities[0] == "password-hash-sealing")
 	}
-	if !sealing || !records || !enforcement || !slices.Equal(got.Epoch.Capabilities, []string{"mfa-records-v1", "mfa-v1", "password-hash-sealing"}) {
-		t.Fatalf("contracts migrate_epoch = %+v, want password sealing, MFA records and enforcement with their capabilities", got.Epoch)
+	if !sealing || !records || !enforcement || !stepUp || !slices.Equal(got.Epoch.Capabilities, []string{"mfa-records-v1", "mfa-step-up-v1", "mfa-v1", "password-hash-sealing"}) {
+		t.Fatalf("contracts migrate_epoch = %+v, want password sealing, MFA records, enforcement and step-up with their capabilities", got.Epoch)
 	}
 	args := os.Args
 	t.Cleanup(func() { os.Args = args })

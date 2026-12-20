@@ -263,7 +263,7 @@ One row per page under `docs/`, ADRs included. An ADR's **status** is the column
 | [`docs/agents/ops/README.md`](../agents/ops/README.md) | Ops — the domain | — | — |
 | [`docs/agents/ops/dependency-surface.md`](../agents/ops/dependency-surface.md) | Dependency surface — measure it before arguing about it | cutting a dependency — or judging "how much third-party code do we actually | — |
 | [`docs/agents/ops/migration-ledger-majority.md`](../agents/ops/migration-ledger-majority.md) | Migration ledger — its twins, and what needs a majority | Both pass `migratetest.LedgerContract`; the runner contract and the kill | — |
-| [`docs/agents/ops/migration-runner.md`](../agents/ops/migration-runner.md) | Migration runner — `iterion migrate epoch` and the boot floor | Each migration registers a [step](../../pkg/migrate/migrate.go). | — |
+| [`docs/agents/ops/migration-runner.md`](../agents/ops/migration-runner.md) | Migration runner — `iterion migrate epoch` and the boot floor | The ledger tracks counts, apply and verification for each [step](../../pkg/migrate/migrate.go) in | — |
 | [`docs/agents/ops/mongo-psa-harness.md`](../agents/ops/mongo-psa-harness.md) | The PSA harness — majority-dependent tests (`task test:mongo:psa`) | set missing its majority: the key-id pins, the migration ledger's majority | — |
 | [`docs/agents/ops/runbooks.md`](../agents/ops/runbooks.md) | Operational runbook index — capture what a session cost you to discover | The discovery entry point for "how do I configure / operate / debug X on | — |
 | [`docs/agents/ops/security-selfaudit.md`](../agents/ops/security-selfaudit.md) | Security self-audit — running iterion's own security bots on iterion | How this repo audits itself: the scanner toolchain, the sec sandbox image, the | — |

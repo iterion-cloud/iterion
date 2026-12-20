@@ -1,20 +1,19 @@
 # Migration runner — `iterion migrate epoch` and the boot floor
 
-**Read it when** you add or run a migration, check the v8 census or diagnose a boot refusal.
+**Read it for** migrations, the v8 census and boot refusals.
 
-Each migration registers a [step](../../../pkg/migrate/migrate.go).
-A ledger records counts, application and verification for each step.
-In v7.x no [step](../../../pkg/migrate/epoch/epoch.go) is `Boot`. An empty
-or absent ledger passes. Only an operator's `iterion migrate epoch` runs
-a step. Steps live in `pkg/migrate/steps/<name>`:
+The ledger tracks counts, apply and verification for each [step](../../../pkg/migrate/migrate.go) in
+`pkg/migrate/steps/<name>`. In v7.x no [step](../../../pkg/migrate/epoch/epoch.go)
+is `Boot`. An empty or missing ledger passes. Operators run `iterion migrate epoch`.
 
 | Step | Store | Changes |
 |---|---|---|
-| `bot-sources-dsl-v8` | Mongo | the stored bot sources, by `iterion fix --to v8` ([report](../../migrations/v8.md#stored-bot-sources-in-iterioncloud)) |
+| `bot-sources-dsl-v8` | Mongo | bot sources via `iterion fix --to v8` ([report](../../migrations/v8.md#stored-bot-sources-in-iterioncloud)) |
 | `password-hash-sealing` | Mongo | every bare password hash, sealed (a capability, not `Boot`: [rollout](../../cloud-admin.md#2-required-secrets-at-boot)) |
-| `pair-order` | Mongo | the stored routing pair orders, codex → claw (its report kinds: the package doc) |
+| `pair-order` | Mongo | routing pairs, codex → claw (see package docs) |
 | `mfa-records-armed` | Mongo | [Rollout](../../cloud-admin-guide.md#delivery-and-activation-of-second-factors) and first-claim snapshot |
 | `mfa-enforcement-armed` | Mongo | [Activation](../../cloud-admin-guide.md#activate-mfa-policy-enforcement) after records |
+| `mfa-step-up-armed` | Mongo | [Action step-ups](../../cloud-admin-guide.md#activate-action-step-ups) after enforcement |
 
 ## The step contract
 

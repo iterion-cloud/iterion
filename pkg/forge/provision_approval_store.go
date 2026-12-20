@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"sync"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -13,7 +12,9 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
 	"github.com/iterion-cloud/iterion/pkg/credpool"
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
 	"github.com/iterion-cloud/iterion/pkg/internal/mongoutil"
+	"github.com/iterion-cloud/iterion/pkg/internal/storekit"
 	"github.com/iterion-cloud/iterion/pkg/llmroute"
 )
 
@@ -131,7 +132,6 @@ var ErrProvisionApprovalNotFound = errors.New("forge: provision approval not fou
 // ---- in-memory store (tests / local) ----
 
 type MemoryProvisionApprovalStore struct {
-	mu    sync.RWMutex
 	items map[string]ProvisionApproval
 }
 
@@ -139,31 +139,37 @@ func NewMemoryProvisionApprovalStore() *MemoryProvisionApprovalStore {
 	return &MemoryProvisionApprovalStore{items: make(map[string]ProvisionApproval)}
 }
 
-func (m *MemoryProvisionApprovalStore) Create(_ context.Context, a ProvisionApproval) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryProvisionApprovalStore) view(ctx context.Context) (*MemoryProvisionApprovalStore, func()) {
+	return credentialtx.View(ctx, credentialtx.SharedMemory(), m, func() *MemoryProvisionApprovalStore {
+		return &MemoryProvisionApprovalStore{items: storekit.Snapshot(m.items)}
+	}, func(v *MemoryProvisionApprovalStore) { m.items = v.items })
+}
+
+func (m *MemoryProvisionApprovalStore) Create(ctx context.Context, a ProvisionApproval) error {
+	m, release := m.view(ctx)
+	defer release()
 	for _, ex := range m.items {
 		if ex.TenantID == a.TenantID && ex.ConnectionID == a.ConnectionID && ex.RepoFullName == a.RepoFullName {
 			return fmt.Errorf("forge: a provisioning request for %s is already pending approval", a.RepoFullName)
 		}
 	}
-	m.items[a.ID] = a
+	m.items[a.ID] = storekit.Snapshot(a)
 	return nil
 }
 
-func (m *MemoryProvisionApprovalStore) Get(_ context.Context, id string) (ProvisionApproval, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryProvisionApprovalStore) Get(ctx context.Context, id string) (ProvisionApproval, error) {
+	m, release := m.view(ctx)
+	defer release()
 	a, ok := m.items[id]
 	if !ok {
 		return ProvisionApproval{}, ErrProvisionApprovalNotFound
 	}
-	return a, nil
+	return storekit.Snapshot(a), nil
 }
 
-func (m *MemoryProvisionApprovalStore) Delete(_ context.Context, id string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryProvisionApprovalStore) Delete(ctx context.Context, id string) error {
+	m, release := m.view(ctx)
+	defer release()
 	if _, ok := m.items[id]; !ok {
 		return ErrProvisionApprovalNotFound
 	}
@@ -171,17 +177,17 @@ func (m *MemoryProvisionApprovalStore) Delete(_ context.Context, id string) erro
 	return nil
 }
 
-func (m *MemoryProvisionApprovalStore) ListByOrg(_ context.Context, orgID string) ([]ProvisionApproval, error) {
-	return m.filter(func(a ProvisionApproval) bool { return a.OrgID == orgID }), nil
+func (m *MemoryProvisionApprovalStore) ListByOrg(ctx context.Context, orgID string) ([]ProvisionApproval, error) {
+	return m.filter(ctx, func(a ProvisionApproval) bool { return a.OrgID == orgID }), nil
 }
 
-func (m *MemoryProvisionApprovalStore) ListByTenant(_ context.Context, tenantID string) ([]ProvisionApproval, error) {
-	return m.filter(func(a ProvisionApproval) bool { return a.TenantID == tenantID }), nil
+func (m *MemoryProvisionApprovalStore) ListByTenant(ctx context.Context, tenantID string) ([]ProvisionApproval, error) {
+	return m.filter(ctx, func(a ProvisionApproval) bool { return a.TenantID == tenantID }), nil
 }
 
-func (m *MemoryProvisionApprovalStore) filter(keep func(ProvisionApproval) bool) []ProvisionApproval {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryProvisionApprovalStore) filter(ctx context.Context, keep func(ProvisionApproval) bool) []ProvisionApproval {
+	m, release := m.view(ctx)
+	defer release()
 	var out []ProvisionApproval
 	for _, a := range m.items {
 		if keep(a) {
@@ -189,7 +195,7 @@ func (m *MemoryProvisionApprovalStore) filter(keep func(ProvisionApproval) bool)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
-	return out
+	return storekit.Snapshot(out)
 }
 
 // ---- Mongo store ----

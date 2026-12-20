@@ -3,6 +3,7 @@ package credpool
 import (
 	"context"
 	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
+	"github.com/iterion-cloud/iterion/pkg/internal/storekit"
 	"maps"
 	"sort"
 	"sync"
@@ -220,15 +221,14 @@ func (s *MemoryPledgeStore) Delete(ctx context.Context, id string) error {
 // ---------------------------------------------------------------------------
 
 type MemoryLeaseStore struct {
-	mu sync.Mutex
-	m  map[string]Lease
+	m map[string]Lease
 }
 
 func NewMemoryLeaseStore() *MemoryLeaseStore { return &MemoryLeaseStore{m: map[string]Lease{}} }
 
-func (s *MemoryLeaseStore) Put(_ context.Context, l Lease) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryLeaseStore) Put(ctx context.Context, l Lease) error {
+	s, release := s.actionView(ctx)
+	defer release()
 	if l.ID == "" {
 		return ErrNotFound
 	}
@@ -236,9 +236,9 @@ func (s *MemoryLeaseStore) Put(_ context.Context, l Lease) error {
 	return nil
 }
 
-func (s *MemoryLeaseStore) Get(_ context.Context, leaseID string) (Lease, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryLeaseStore) Get(ctx context.Context, leaseID string) (Lease, error) {
+	s, release := s.actionView(ctx)
+	defer release()
 	l, ok := s.m[leaseID]
 	if !ok {
 		return Lease{}, ErrNotFound
@@ -257,9 +257,9 @@ func (s *MemoryLeaseStore) GetOpenByRun(ctx context.Context, runID string) (Leas
 	return open[0], nil // newest first
 }
 
-func (s *MemoryLeaseStore) ListOpenByRun(_ context.Context, runID string) ([]Lease, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryLeaseStore) ListOpenByRun(ctx context.Context, runID string) ([]Lease, error) {
+	s, release := s.actionView(ctx)
+	defer release()
 	var out []Lease
 	for _, l := range s.m {
 		if l.RunID == runID && !l.Closed {
@@ -272,9 +272,9 @@ func (s *MemoryLeaseStore) ListOpenByRun(_ context.Context, runID string) ([]Lea
 	return out, nil
 }
 
-func (s *MemoryLeaseStore) HasServedAttempt(_ context.Context, runID, pledgeID string) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryLeaseStore) HasServedAttempt(ctx context.Context, runID, pledgeID string) (bool, error) {
+	s, release := s.actionView(ctx)
+	defer release()
 	for _, l := range s.m {
 		if l.RunID == runID && l.PledgeID == pledgeID && !isNonAdmission(l.Outcome) {
 			return true, nil
@@ -283,9 +283,9 @@ func (s *MemoryLeaseStore) HasServedAttempt(_ context.Context, runID, pledgeID s
 	return false, nil
 }
 
-func (s *MemoryLeaseStore) Close(_ context.Context, leaseID string, costUSD float64, outcome string, when time.Time) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryLeaseStore) Close(ctx context.Context, leaseID string, costUSD float64, outcome string, when time.Time) (bool, error) {
+	s, release := s.actionView(ctx)
+	defer release()
 	l, ok := s.m[leaseID]
 	if !ok {
 		return false, ErrNotFound
@@ -304,9 +304,9 @@ func (s *MemoryLeaseStore) Close(_ context.Context, leaseID string, costUSD floa
 	return true, nil
 }
 
-func (s *MemoryLeaseStore) Reopen(_ context.Context, leaseID string, supersededAt time.Time) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryLeaseStore) Reopen(ctx context.Context, leaseID string, supersededAt time.Time) (bool, error) {
+	s, release := s.actionView(ctx)
+	defer release()
 	l, ok := s.m[leaseID]
 	if !ok {
 		return false, ErrNotFound
@@ -323,9 +323,9 @@ func (s *MemoryLeaseStore) Reopen(_ context.Context, leaseID string, supersededA
 
 // ClearHeld lifts the reset_hold mark from every lease of the entry — see
 // LeaseStore.ClearHeld.
-func (s *MemoryLeaseStore) ClearHeld(_ context.Context, pledgeID string) (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryLeaseStore) ClearHeld(ctx context.Context, pledgeID string) (int, error) {
+	s, release := s.actionView(ctx)
+	defer release()
 	n := 0
 	for id, l := range s.m {
 		if l.PledgeID == pledgeID && l.Held {
@@ -339,9 +339,9 @@ func (s *MemoryLeaseStore) ClearHeld(_ context.Context, pledgeID string) (int, e
 
 // ListByRun returns every lease of a run, any state, newest acquired
 // first — see LeaseStore.ListByRun.
-func (s *MemoryLeaseStore) ListByRun(_ context.Context, runID string) ([]Lease, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryLeaseStore) ListByRun(ctx context.Context, runID string) ([]Lease, error) {
+	s, release := s.actionView(ctx)
+	defer release()
 	var out []Lease
 	for _, l := range s.m {
 		if l.RunID == runID {
@@ -362,9 +362,9 @@ func (s *MemoryLeaseStore) ListByRun(_ context.Context, runID string) ([]Lease, 
 
 // StampSupersededReport marks a superseded lease as reported by its own
 // attempt — see LeaseStore.StampSupersededReport.
-func (s *MemoryLeaseStore) StampSupersededReport(_ context.Context, leaseID string, costUSD float64, when time.Time) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryLeaseStore) StampSupersededReport(ctx context.Context, leaseID string, costUSD float64, when time.Time) (bool, error) {
+	s, release := s.actionView(ctx)
+	defer release()
 	l, ok := s.m[leaseID]
 	if !ok {
 		return false, ErrNotFound
@@ -382,9 +382,9 @@ func (s *MemoryLeaseStore) StampSupersededReport(_ context.Context, leaseID stri
 
 // SetSupersededByPublication records the publication a grantless takeover
 // was published at — see LeaseStore.SetSupersededByPublication.
-func (s *MemoryLeaseStore) SetSupersededByPublication(_ context.Context, leaseID string, publishedAt time.Time) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryLeaseStore) SetSupersededByPublication(ctx context.Context, leaseID string, publishedAt time.Time) error {
+	s, release := s.actionView(ctx)
+	defer release()
 	l, ok := s.m[leaseID]
 	if !ok {
 		return ErrNotFound
@@ -395,9 +395,9 @@ func (s *MemoryLeaseStore) SetSupersededByPublication(_ context.Context, leaseID
 	return nil
 }
 
-func (s *MemoryLeaseStore) AddCost(_ context.Context, leaseID string, costUSD float64) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryLeaseStore) AddCost(ctx context.Context, leaseID string, costUSD float64) (bool, error) {
+	s, release := s.actionView(ctx)
+	defer release()
 	l, ok := s.m[leaseID]
 	if !ok {
 		return false, ErrNotFound
@@ -410,9 +410,9 @@ func (s *MemoryLeaseStore) AddCost(_ context.Context, leaseID string, costUSD fl
 	return true, nil
 }
 
-func (s *MemoryLeaseStore) LiveCommitment(_ context.Context, pledgeID, excludeRunID string, now time.Time) (int, float64, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryLeaseStore) LiveCommitment(ctx context.Context, pledgeID, excludeRunID string, now time.Time) (int, float64, error) {
+	s, release := s.actionView(ctx)
+	defer release()
 	n, committed := 0, 0.0
 	for _, l := range s.m {
 		if excludeRunID != "" && l.RunID == excludeRunID {
@@ -426,9 +426,9 @@ func (s *MemoryLeaseStore) LiveCommitment(_ context.Context, pledgeID, excludeRu
 	return n, committed, nil
 }
 
-func (s *MemoryLeaseStore) ListExpired(_ context.Context, now time.Time, limit int) ([]Lease, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryLeaseStore) ListExpired(ctx context.Context, now time.Time, limit int) ([]Lease, error) {
+	s, release := s.actionView(ctx)
+	defer release()
 	var out []Lease
 	for _, l := range s.m {
 		if !l.Closed && !now.Before(l.ExpiresAt) {
@@ -442,9 +442,9 @@ func (s *MemoryLeaseStore) ListExpired(_ context.Context, now time.Time, limit i
 	return out, nil
 }
 
-func (s *MemoryLeaseStore) ListByDonor(_ context.Context, donorID string, limit int) ([]Lease, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryLeaseStore) ListByDonor(ctx context.Context, donorID string, limit int) ([]Lease, error) {
+	s, release := s.actionView(ctx)
+	defer release()
 	var out []Lease
 	for _, l := range s.m {
 		if l.DonorID == donorID {
@@ -742,9 +742,9 @@ func (s *MemoryAttachmentStore) List(ctx context.Context) ([]Attachment, error) 
 // LiveCommitmentByAttachment reports what ONE ATTACHMENT currently has at
 // stake across its open leases — the attachment-level twin of the pledge
 // LiveCommitment. Same "the asking run excludes itself" rule.
-func (s *MemoryLeaseStore) LiveCommitmentByAttachment(_ context.Context, attachmentScopeID, excludeRunID string, now time.Time) (int, float64, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryLeaseStore) LiveCommitmentByAttachment(ctx context.Context, attachmentScopeID, excludeRunID string, now time.Time) (int, float64, error) {
+	s, release := s.actionView(ctx)
+	defer release()
 	runs, committed := 0, 0.0
 	for _, l := range s.m {
 		if l.AttachmentID != attachmentScopeID || l.Closed || !l.ExpiresAt.After(now) {
@@ -775,4 +775,10 @@ func (m *MemoryPledgeStore) view(ctx context.Context) (*MemoryPledgeStore, func(
 	return credentialtx.ViewContext(ctx, credentialtx.SharedMemory(), m, func() *MemoryPledgeStore {
 		return &MemoryPledgeStore{m: maps.Clone(m.m)}
 	}, func(v *MemoryPledgeStore) { m.m = v.m })
+}
+
+func (m *MemoryLeaseStore) actionView(ctx context.Context) (*MemoryLeaseStore, func()) {
+	return credentialtx.View(ctx, credentialtx.SharedMemory(), m, func() *MemoryLeaseStore {
+		return &MemoryLeaseStore{m: storekit.Snapshot(m.m)}
+	}, func(v *MemoryLeaseStore) { m.m = v.m })
 }

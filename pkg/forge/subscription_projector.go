@@ -310,6 +310,11 @@ func absentConfigRefusal(in SubscriptionInput) error {
 // (SubscriptionsSyncError); on one that does, the fence rolls back and the
 // stored rows stand.
 func (o *Orchestrator) SyncSubscriptions(ctx context.Context, tenantID, integrationID string) (SubscriptionReport, error) {
+	return o.SyncSubscriptionsWith(ctx, tenantID, integrationID, o.projectAtVersion)
+}
+
+// SyncSubscriptionsWith admits the projection under a request's standing.
+func (o *Orchestrator) SyncSubscriptionsWith(ctx context.Context, tenantID, integrationID string, project ProjectionWrite) (SubscriptionReport, error) {
 	ri, err := o.Integrations.Get(ctx, integrationID)
 	if err != nil {
 		return SubscriptionReport{}, err
@@ -331,7 +336,7 @@ func (o *Orchestrator) SyncSubscriptions(ctx context.Context, tenantID, integrat
 	}
 	var report SubscriptionReport
 	var refused error
-	err = o.Integrations.WithProvisionVersion(ctx, in.Integration.ID, in.Integration.Version, false, func(ctx context.Context) error {
+	err = project(ctx, in.Integration, func(ctx context.Context) error {
 		var perr error
 		report, refused, perr = o.projectSubscriptions(ctx, in, AnyLaneRoutesSpine(in.Integration.ForgeRouting))
 		return perr

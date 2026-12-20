@@ -1,11 +1,14 @@
 package server
 
 import (
+	"context"
 	"net/http"
+	"reflect"
 	"strings"
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/identity"
 	"github.com/iterion-cloud/iterion/pkg/marketplace"
 )
@@ -246,7 +249,32 @@ func (s *Server) marketplaceModerate(w http.ResponseWriter, r *http.Request, nex
 		At:     time.Now().UTC().Format(time.RFC3339),
 		Reason: reason,
 	}
-	if err := s.marketplace.SetStatus(r.Context(), slug, "", next, review); err != nil {
+	op := mfa.Action{Operation: "marketplace.moderate", Target: slug, Scope: mfa.PlatformScope(), Category: mfa.Platform}
+	if marketplace.EffectiveScope(*entry) == marketplace.ScopeOrg {
+		op.Scope, op.Grant, op.Category, op.Use = mfa.ScopeForTeam("", entry.OrgID), mfa.Manage, "", mfa.Check
+	}
+	var refreshed *marketplace.Entry
+	err, answered := s.doorMutation(w, r, op, []string{slug, entry.OrgID, string(next)}, func(tx context.Context) error {
+		if err := s.matchListing(tx, slug, entry); err != nil {
+			return err
+		}
+		if err := s.marketplace.SetStatus(tx, slug, marketplace.EffectiveStatus(*entry), next, review); err != nil {
+			return err
+		}
+		current, found, err := s.marketplace.Get(tx, slug)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return errPlatformCAS
+		}
+		refreshed = current
+		return nil
+	})
+	if answered {
+		return
+	}
+	if err != nil {
 		s.httpErrorFor(w, r, http.StatusInternalServerError, "marketplace: set status: %v", err)
 		return
 	}
@@ -260,11 +288,31 @@ func (s *Server) marketplaceModerate(w http.ResponseWriter, r *http.Request, nex
 	} else {
 		s.auditPlatform(r, entry.OrgID, action, "marketplace", slug, meta)
 	}
-	refreshed, _, _ := s.marketplace.Get(r.Context(), slug)
-	if refreshed == nil {
-		refreshed = entry
-	}
 	// The moderator who just decided reads the whole entry, review
 	// trail included (no ForViewer).
 	s.writeJSONFor(w, r, refreshed)
+}
+
+// matchListing holds the listing seen by the reviewer through the decision.
+// An unrelated install counter increment does not change the submission.
+func (s *Server) matchListing(ctx context.Context, slug string, before *marketplace.Entry) error {
+	current, found, err := s.marketplace.Get(ctx, slug)
+	if err != nil {
+		return err
+	}
+	if !found {
+		if before == nil {
+			return nil
+		}
+		return errPlatformCAS
+	}
+	if before == nil {
+		return errPlatformCAS
+	}
+	expected := *before
+	expected.Installs = current.Installs
+	if !reflect.DeepEqual(expected, *current) {
+		return errPlatformCAS
+	}
+	return nil
 }

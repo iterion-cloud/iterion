@@ -98,6 +98,10 @@ func (s *Server) handleImportBotSource(w http.ResponseWriter, r *http.Request) {
 		s.httpErrorFor(w, r, http.StatusBadRequest, "invalid bot upload: %s", redactAbsolutePathsInText(err.Error()))
 		return
 	}
+	intent, ok := s.beginBotSource(w, r, teamID, slug, "bot-source-import", files, replace, ifMatch.id, ifMatch.version)
+	if !ok {
+		return
+	}
 	req := botSourcePutReq{Files: files}
 	stored, err := s.botSources.GetBySlug(store.WithTenant(r.Context(), teamID), teamID, slug)
 	switch {
@@ -133,7 +137,7 @@ func (s *Server) handleImportBotSource(w http.ResponseWriter, r *http.Request) {
 	if m := imported.Manifest(); m != nil && m.Name != "" && m.Name != slug {
 		notices = append(notices, fmt.Sprintf("the manifest names the bot %q, imported as %q: it is listed, launched and bound as %q, and if another team bot's manifest also names %q, the bot list shows only one of the two until one is renamed", m.Name, slug, slug, m.Name))
 	}
-	s.putBotSourceBundle(w, r, teamID, id.UserID, slug, req, notices...)
+	s.putBotSourceBundle(w, r, intent, id.UserID, req, notices...)
 }
 
 // botImportIf is the stored row an import's caller read: its version and

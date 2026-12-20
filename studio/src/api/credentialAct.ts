@@ -2,6 +2,7 @@ import { apiBase } from "@/lib/scope";
 import { assertRunReachable } from "@/lib/lostRuns";
 import { ACT_HEADER, asActID, checkActID, newActID, removalWarning } from "./actID";
 import { attemptSignal, confirmRetry, leaveActContext, reconcileSession, showNotice } from "./actNotices";
+import { confirmResumption, requestStepUp, requirements, stepPath, validRequirements } from "./stepUp";
 import { currentHeldIdentity, signOutInProgress } from "./signOutMachine";
 
 const BASE = apiBase().replace(/\/$/, "");
@@ -13,6 +14,12 @@ const DAY = 24 * 60 * 60 * 1000;
 type Envelope = Record<string, unknown>;
 type Answer = { res: Response; renew: boolean };
 export type PreparedRequest = (afterRenewal?: boolean) => Promise<Answer>;
+
+// A verified step keeps the form and retires every earlier network reply.
+let proofGeneration = 0;
+export function invalidatePreviousProof() {
+  proofGeneration++;
+}
 
 let explicitTeam: string | null = null;
 export function requestTeam(): string | null {
@@ -60,10 +67,10 @@ export function announceActLifetime(ms: unknown, shortenOnly = false): void {
   for (const shorten of liveWindows) shorten(announced);
 }
 
-function receiptWindow(signal: AbortSignal) {
+function receiptWindow(signal: AbortSignal, limit?: number) {
   const started = Date.now();
   const monotonic = performance.now();
-  let shortest = announced;
+  let shortest = Math.min(announced, limit ?? announced);
   const expiry = new AbortController();
   const checks = AbortSignal.any([signal, expiry.signal]);
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -96,7 +103,7 @@ function receiptWindow(signal: AbortSignal) {
     clearTimeout(timer);
     timer = undefined;
   }
-  return { arm, shorten, watch, stop, checks, expired: () => expiry.signal.aborted || remaining() <= 0 };
+  return { arm, shorten, watch, stop, checks, remaining, expired: () => expiry.signal.aborted || remaining() <= 0 };
 }
 
 // The registered write surfaces from request_body.go and middleware.go.
@@ -115,8 +122,15 @@ function changesRoot(key: string) {
     /^DELETE \/me\/mfa\/factors\/[^/]+$/.test(key);
 }
 
-function dispatchKind(key: string): "exchange" | "dispatch" | undefined {
-  if (/^POST \/admin\/llm\/oauth\/[^/]+\/refresh$/.test(key)) return "exchange";
+function dispatchKind(key: string): "exchange" | "dispatch" | "human" | undefined {
+  // D7 is decided by the server's actual authority branch. These paths
+  // can receive a dispatch receipt instead of a run or forge result.
+  if (key === "POST /runs" || key === "POST /v1/triggers/emit" ||
+      /^POST \/runs\/[^/]+\/resume$/.test(key) ||
+      /^POST \/v1\/pipeline-board\/tasks\/[^/]+\/launch$/.test(key) ||
+      /^POST \/teams\/[^/]+\/config-editor\/shares\/[^/]+\/editorial$/.test(key) ||
+      /^POST \/teams\/[^/]+\/forge\/(?:repos|connections\/[^/]+\/avatar)$/.test(key)) return "human";
+  if (/^POST \/(?:admin\/llm|me|(?:orgs|teams)\/[^/]+)\/oauth\/[^/]+\/refresh$/.test(key)) return "exchange";
   if (/^POST \/admin\/dlq\/\d+\/replay$|^DELETE \/admin\/dlq\/\d+$|^POST \/webhooks\/deliveries\/[^/]+\/retry$/.test(key) ||
       key === "POST /admin/price-feeds/sync") return "dispatch";
 }
@@ -128,7 +142,7 @@ function policyWrite(key: string) {
 
 // A correlation header alone promises no idempotency. Only routes backed
 // by an act transaction are eligible after loss. In particular no login,
-// enrollment start, provider redirect, plugin lifecycle or D4/D5 dispatch.
+// enrollment start, provider redirect, plugin lifecycle or external dispatch.
 function hasReceipt(key: string, url: string): boolean {
   return changesRoot(key) || policyWrite(key) ||
     /^POST \/auth\/(?:mfa\/verify|password\/(?:change|reset\/confirm)|email\/confirm|invitations\/accept)$/.test(key) ||
@@ -181,7 +195,8 @@ function handleRefusal(r: Response, body: Envelope | undefined, key: string, wor
     const category = typeof body.category === "string" ? " for " + body.category : "";
     const proof = typeof body.required_proof === "string" ? body.required_proof : "Sign in again to continue.";
     const age = typeof body.maximum_age_seconds === "number" ? " Maximum age: " + body.maximum_age_seconds + " seconds." : "";
-    showNotice({ kind: "step-up", title: "Fresh proof required" + category, detail: proof + age + " Repeat the action after signing in." });
+    const guidance = validRequirements(body) ? requirements(body) + " " + proof : proof + age;
+    showNotice({ kind: "step-up", title: "Fresh proof required" + category, detail: guidance + " Repeat the action after signing in." });
   }
 }
 
@@ -208,7 +223,7 @@ function classify(key: string, id: string, r: Response, body: Envelope | undefin
     report(id, accepted ? "Request accepted" : "Renewal outcome unknown",
       "Rotation is unconfirmed. Check the connection and reconnect if necessary. Do not repeat this exchange.");
   }
-  if (operation === "dispatch" && body && "dispatch" in body) {
+  if ((operation === "dispatch" || operation === "human") && body && "dispatch" in body) {
     const phase = body.dispatch;
     if (correlated && typeof phase === "string" && Object.prototype.hasOwnProperty.call(phases, phase) &&
         r.status === (phase === "complete" ? 200 : 409)) {
@@ -270,7 +285,7 @@ function proofMethod(body: BodyInit | null | undefined): string | undefined {
 // A 200 liveness probe or a renewal timestamp cannot identify the cookie
 // owner. Read the actual profile without rotating anything. The headers
 // below also let the server refuse a swap *after* this check.
-async function verifyOwner(headers: Headers, signal: AbortSignal, recovering?: string): Promise<boolean> {
+async function verifyOwner(headers: Headers, signal: AbortSignal, recovering?: string, allowRestricted = false): Promise<boolean> {
   const account = headers.get(ACTOR);
   const root = headers.get(ROOT);
   const team = headers.get(TEAM);
@@ -283,7 +298,7 @@ async function verifyOwner(headers: Headers, signal: AbortSignal, recovering?: s
   const profile = res.ok ? await checkedBody(res, signal) : null;
   signal.throwIfAborted();
   if (profile?.user?.id !== account || typeof profile.session_lineage !== "string" || !profile.session_lineage ||
-      (recovering !== "POST /me/mfa/totp/finish" && (profile.restricted ?? false) !== false) ||
+      (recovering !== "POST /me/mfa/totp/finish" && (profile.restricted ?? false) !== allowRestricted) ||
       (!recovering && (profile.session_lineage !== root || (team && profile.active_team_id !== team))) ||
       signOutInProgress()) {
     reconcileSession();
@@ -294,6 +309,14 @@ async function verifyOwner(headers: Headers, signal: AbortSignal, recovering?: s
 }
 
 export function prepareRequest(url: string, init: RequestInit): PreparedRequest {
+  return prepare(url, init);
+}
+
+function prepare(url: string, init: RequestInit, resumed?: { remaining: number }): PreparedRequest {
+  const generation = proofGeneration;
+  const checkGeneration = () => {
+    if (generation !== proofGeneration) throw new Error("The session was replaced. Review the current state.");
+  };
   const path = routeOf(url);
   const method = init.method?.toUpperCase() ?? "GET";
   const isPublic = !!path && path.startsWith("/auth/") && path !== "/auth/me" &&
@@ -301,14 +324,18 @@ export function prepareRequest(url: string, init: RequestInit): PreparedRequest 
   // GET /auth/me handles its own errors. Private context switches
   // and invitation acceptance must close the workspace on a typed 503.
   const workspace = !isPublic && !(method === "GET" && path === "/auth/me");
-  const write = /^(POST|PUT|PATCH|DELETE)$/.test(method);
+  const write = /^(POST|PUT|PATCH|DELETE)$/.test(method) ||
+    (method === "GET" && !!path && /^\/me\/sso\/[^/]+\/link\/start$/.test(path));
   const context = attemptSignal(false);
   if (!path || !write) {
     return async () => {
+      if (workspace) checkGeneration();
       assertRunReachable(url);
       const res = await fetch(url, init);
+      if (workspace) checkGeneration();
       if (path && !context.aborted && (res.status === 403 || res.status === 409 || res.status === 503)) {
         const body = await inspect(res);
+        if (workspace) checkGeneration();
         if (!context.aborted && !init.signal?.aborted) handleRefusal(res, body, method + " " + path, workspace);
       }
       return { res, renew: !!path && !isPublic };
@@ -333,10 +360,12 @@ export function prepareRequest(url: string, init: RequestInit): PreparedRequest 
     if (explicitTeam && !accountOnly && !headers.has(TEAM)) headers.set(TEAM, explicitTeam);
   }
   const scope = attemptSignal(accountOnly);
-  const signal = init.signal ? AbortSignal.any([scope, init.signal]) : scope;
-  const window = receiptWindow(signal);
+  const caller = init.signal;
+  const signal = caller ? AbortSignal.any([scope, caller]) : scope;
+  const window = receiptWindow(signal, resumed?.remaining);
   const expired = () => new Error("The receipt has expired. Check the operation with the operator. Reference " + id);
   const dispatch = dispatchKind(key);
+  const canRenew = !dispatch || dispatch === "human";
   const repeatable = init.body == null || typeof init.body === "string" || init.body instanceof Blob;
   // A link answer starts a provider navigation. It has no replay receipt.
   const verifying = key === "POST /auth/mfa/verify";
@@ -345,12 +374,37 @@ export function prepareRequest(url: string, init: RequestInit): PreparedRequest 
   const retryable = repeatable && !dispatch && !linkAnswer && (isPublic || (headers.has(ACTOR) && headers.has(ROOT)));
   // Only the final recovery code can commit a receipt on this route.
   const recoverable = retryable && (!verifying || methodOfProof === "recovery") && hasReceipt(key, url);
-  const frozen = { ...init, method, signal: recoverable ? signal : init.signal };
+  const frozen = { ...init, method, signal: recoverable ? signal : caller };
+  const verifyAndResume = async (body: Envelope, actor: string, root: string): Promise<Answer | undefined> => {
+    const marker = {};
+    rootChanges.add(marker);
+    try {
+      const session = await requestStepUp(body, id, actor, root, AbortSignal.any([signal, context]));
+      if (!session) return;
+      // A code or handoff minted on the retired lineage is no longer
+      // usable. The corresponding flow must start anew.
+      if (!repeatable || path.endsWith("/authorize/complete") || path === "/me/mfa/totp/finish" || window.expired()) {
+        report(id, "Verification complete", "Start this operation again. The earlier request cannot be reused.");
+      }
+      if (!await confirmResumption(session, id, requirements(body), window.remaining(), caller)) return;
+      const active = caller ? AbortSignal.any([attemptSignal(false), caller]) : attemptSignal(false);
+      const fresh = new Headers(headers);
+      fresh.set(ROOT, session.lineage);
+      await verifyOwner(fresh, active, undefined, session.restricted);
+      active.throwIfAborted();
+      if (window.expired()) throw expired();
+      const held = currentHeldIdentity();
+      if (held.account !== actor || held.lineage !== session.lineage) return;
+      return prepare(url, { ...frozen, headers, signal: caller }, { remaining: window.remaining() })();
+    } finally {
+      rootChanges.delete(marker);
+    }
+  };
 
   const submit: PreparedRequest = async (afterRenewal = false) => {
     if (afterRenewal) {
       signal.throwIfAborted();
-      if (!repeatable || isPublic || dispatch) throw new Error("This request cannot be repeated.");
+      if (!repeatable || isPublic || !canRenew) throw new Error("This request cannot be repeated.");
       await verifyOwner(headers, signal);
       signal.throwIfAborted();
     }
@@ -390,6 +444,7 @@ export function prepareRequest(url: string, init: RequestInit): PreparedRequest 
       }
       // Scope can be lost while renewal or a replay check is pending.
       // Refuse at the last synchronous point before every dispatch.
+      if (workspace) checkGeneration();
       assertRunReachable(url);
       let res: Response | undefined;
       try {
@@ -400,6 +455,7 @@ export function prepareRequest(url: string, init: RequestInit): PreparedRequest 
       }
       const stream = res?.ok && /^POST \/v1\/plugins\/[^/]+\/lifecycle\//.test(key);
       const body = res && !stream ? await inspect(res) : undefined;
+      if (workspace) checkGeneration();
       const correlated = res ? checkActID(id, res, body) : false;
       const code = body?.error_code;
       // A refused enrollment proof and an expired access credential
@@ -409,6 +465,19 @@ export function prepareRequest(url: string, init: RequestInit): PreparedRequest 
       }
       const stale = retry && accountOnly && res?.status === 401 && code !== "mfa_invalid";
       if (res) {
+        if (res.status === 403 && code === "step_up_required" && body?.challenge) {
+          // A receipt check may follow a committed act. Never substitute
+          // an elevated grant or a different actor for the original one.
+          if (retry) report(id, "Result unknown", "Check the original operation before continuing.");
+          const actor = headers.get(ACTOR);
+          const root = headers.get(ROOT);
+          if (!signal.aborted && workspace && !resumed && correlated && actor && root && path !== stepPath) {
+            const answer = await verifyAndResume(body, actor, root);
+            if (answer) return answer;
+          }
+          // No caller (including the auth decoder) receives a ticket.
+          return { res: Response.json({ error_code: code, error: "Request not repeated. Review the action again." }, { status: 403 }), renew: false };
+        }
         if (!signal.aborted) handleRefusal(res, body, key, workspace);
         if (retry && res.ok && !correlated) report(id, "Unconfirmed receipt", "Check the operation with the operator.");
         classify(key, id, res, body, correlated);
@@ -434,7 +503,7 @@ export function prepareRequest(url: string, init: RequestInit): PreparedRequest 
         if (window.expired() && !res && announced > 0) throw expired();
       }
       if (!res || (recoverable && lost && res.ok)) throw new Error("Result unknown. Check the operation with the operator. Reference " + id);
-      return { res, renew: !isPublic && !dispatch && !retry && !stale && !signal.aborted && code !== "mfa_invalid" };
+      return { res, renew: !resumed && !isPublic && canRenew && !retry && !stale && !signal.aborted && code !== "mfa_invalid" };
     }
   };
   const send: PreparedRequest = (renewed) => {

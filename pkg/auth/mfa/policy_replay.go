@@ -250,7 +250,9 @@ func (s Snapshot) ResolveFor(t *Timeline, f Facts, dest Scope, cat Category, now
 	}
 	info.RequirePQTransport = len(info.AllowedTOTP) > 0 && len(info.AllowedTOTP) == len(info.TOTPRequiresPQ)
 	if cat != "" {
+		p.ageCategory = cat
 		rule := s.Category(f, dest, cat)
+		p.Minimum = rule.Minimum
 		if rule.MaxAgeSeconds != nil {
 			p.MaximumAge = time.Duration(*rule.MaxAgeSeconds) * time.Second
 		}

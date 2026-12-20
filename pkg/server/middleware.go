@@ -167,7 +167,7 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 		// outstanding write to the identity that prepared it, even if a
 		// different session arrived after its last profile read. Neither
 		// precondition can supply an identity or relax admission.
-		if (isStateChangingMethod(r.Method) || s.requestPolicy(r).policyEndpoint) && (!matchesExpectation(r.Header, expectedActorHeader, id.UserID) ||
+		if policy := s.requestPolicy(r); (policy.write || policy.policyEndpoint) && (!matchesExpectation(r.Header, expectedActorHeader, id.UserID) ||
 			!matchesExpectation(r.Header, expectedLineageHeader, id.SessionLineage)) {
 			s.credentialError(w, r, http.StatusConflict, "session_changed", "The active session changed. Review the action again.")
 			return
@@ -251,11 +251,7 @@ type verifiedAccessToken struct {
 // handlePutOrgMember states for its own 404/200 split). Read routes never
 // come here — they keep the ghost semantics #1931 preserved deliberately.
 //
-// Accepted residual: GET /api/teams/{id}/forge/connections/{conn_id}/health
-// is a READ route (never refused here) whose syncGrantedPermissions can
-// still UPDATE a legacy pre-#2046 row already keyed by a ghost spelling —
-// in place, under the same tenant. It creates no new split, so it is left
-// as is; new ghost-keyed rows are what this refusal exists to prevent.
+// The health view reads live grants. Only an explicit refresh publishes them.
 func ghostTeamMutatingRefusal(w http.ResponseWriter, r *http.Request) {
 	httpError(w, http.StatusNotFound,
 		"unknown team %q — no team has this id or slug; the mutating call was refused rather than keyed by a spelling no reader resolves", r.PathValue("id"))

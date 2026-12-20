@@ -1541,10 +1541,21 @@ func (s *Server) firstTeamInOrg(ctx context.Context, orgID string) (string, erro
 	if len(teams) == 0 {
 		return "", nil
 	}
-	for _, t := range teams {
-		if !t.Personal {
-			return t.ID, nil
+	// Resolve simultaneous creations identically on every instance.
+	// Mongo stores dates to millisecond precision. A tie must not change
+	// which provider's landing we authorize between admission and commit.
+	first := teams[0]
+	for _, t := range teams[1:] {
+		if t.Personal != first.Personal {
+			if !t.Personal {
+				first = t
+			}
+			continue
+		}
+		a, b := t.CreatedAt.UnixMilli(), first.CreatedAt.UnixMilli()
+		if a < b || a == b && t.ID < first.ID {
+			first = t
 		}
 	}
-	return teams[0].ID, nil
+	return first.ID, nil
 }

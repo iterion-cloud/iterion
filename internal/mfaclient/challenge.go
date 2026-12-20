@@ -14,6 +14,7 @@ import (
 )
 
 const VerifyPath = "/api/auth/mfa/verify"
+const StepUpPath = "/api/me/mfa/step-up/verify"
 
 type Factor struct {
 	ID   string `json:"id"`
@@ -46,8 +47,27 @@ func Required(status int, body []byte) (*Challenge, error) {
 	if json.Unmarshal(body, &response) != nil || response.ErrorCode != "mfa_required" {
 		return nil, nil
 	}
+	return decodeChallenge(response.Challenge, false)
+}
+
+// StepUp decodes only an authenticated challenge for the original operation.
+// A linked answer needs the initiating browser's cookies at the callback.
+// Native sessions can still choose any other offered method.
+func StepUp(body []byte, id string) (*Challenge, error) {
+	var reply struct {
+		Code      string          `json:"error_code"`
+		ID        string          `json:"act_id"`
+		Challenge json.RawMessage `json:"challenge"`
+	}
+	if id == "" || json.Unmarshal(body, &reply) != nil || reply.Code != "step_up_required" || reply.ID != id {
+		return nil, ErrChallenge
+	}
+	return decodeChallenge(reply.Challenge, true)
+}
+
+func decodeChallenge(raw json.RawMessage, localOnly bool) (*Challenge, error) {
 	var c Challenge
-	if json.Unmarshal(response.Challenge, &c) != nil || c.Ticket == "" || !time.Now().Before(c.ExpiresAt) {
+	if json.Unmarshal(raw, &c) != nil || c.Ticket == "" || !time.Now().Before(c.ExpiresAt) {
 		return nil, ErrChallenge
 	}
 	c.Factors = slices.DeleteFunc(c.Factors, func(f Factor) bool {
@@ -55,7 +75,9 @@ func Required(status int, body []byte) (*Challenge, error) {
 			return true
 		}
 		switch f.Kind {
-		case "totp", "recovery", "link":
+		case "link":
+			return localOnly
+		case "totp", "recovery":
 			return false
 		case "password":
 			return f.ID != "password"

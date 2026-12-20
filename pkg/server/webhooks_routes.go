@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/internal/storekit"
 	"github.com/iterion-cloud/iterion/pkg/queue"
 	"github.com/iterion-cloud/iterion/pkg/schedgate"
@@ -508,7 +509,13 @@ func (s *Server) handleCreateWebhook(w http.ResponseWriter, r *http.Request) {
 		httpError(w, secretOverrideStatus(err), "%s", err.Error())
 		return
 	}
-	if err := s.webhookConfigs.Create(r.Context(), cfg); err != nil {
+	// The receipt names the request as sent, its secret aside: a retry
+	// that changed any other input is another intent, not this one.
+	intent := req
+	intent.VendorSecret = nil
+	if err, answered := s.teamDoor(w, r, teamID, "create-webhook", teamID, append([]string{cfg.Name, string(cfg.Provider), rosterInput(cfg.Enabled), rosterInput(cfg.BotIDs), rosterInput(cfg.WildcardBots), cfg.DefaultBotID, rosterInput(cfg.KeyOverrides), rosterInput(cfg.SecretOverrides), cfg.ForgeBaseURL, cfg.ConnectorConnectionID}, rosterInput(intent)), func(tx context.Context) error { return s.webhookConfigs.Create(tx, cfg) }); answered {
+		return
+	} else if err != nil {
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}
@@ -702,15 +709,26 @@ func (s *Server) handleUpdateWebhook(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "admin or owner required")
 		return
 	}
+	var req webhookConfigReq
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	// The receipt names the patch as sent, never the row it was merged
+	// into: a later editor's change is not a change of this intent. It is
+	// asked before the row is read, so the retry of a committed edit is
+	// answered even when the row has since gone.
+	intent := req
+	intent.VendorSecret = nil
+	receipt := []string{rosterInput(intent)}
+	starter, prepared := s.prepareTeamDoor(w, r, teamID, mfa.Manage, "update-webhook", r.PathValue("webhook_id"), receipt)
+	if !prepared {
+		return
+	}
 	cfg, ok := s.webhookForTenant(w, r, teamID, r.PathValue("webhook_id"))
 	if !ok {
 		return
 	}
 	pinsBefore := webhookPinAudit(cfg)
-	var req webhookConfigReq
-	if !decodeJSON(w, r, &req) {
-		return
-	}
 	// The lane KIND is immutable on an existing config (ADR-162 decision
 	// 1). A flip would re-read every parked debounce target of the other
 	// kind through the disjointness gate — silently terminally, since the
@@ -941,7 +959,9 @@ func (s *Server) handleUpdateWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	cfg.UpdatedAt = time.Now().UTC()
-	if err := s.webhookConfigs.Update(r.Context(), cfg); err != nil {
+	if err, answered := s.commitDoor(w, r, starter, receipt, func(tx context.Context) error { return s.webhookConfigs.Update(tx, cfg) }); answered {
+		return
+	} else if err != nil {
 		if errors.Is(err, webhooks.ErrConflict) {
 			httpError(w, http.StatusConflict, "%v", err)
 			return
@@ -989,7 +1009,14 @@ func (s *Server) handleDeleteWebhook(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "admin or owner required")
 		return
 	}
-	cfg, ok := s.webhookForTenant(w, r, teamID, r.PathValue("webhook_id"))
+	// The receipt is asked before the row is read: the retry of a committed
+	// deletion is answered, although the row is gone.
+	webhookID := r.PathValue("webhook_id")
+	starter, prepared := s.prepareTeamDoor(w, r, teamID, mfa.Manage, "delete-webhook", webhookID, nil)
+	if !prepared {
+		return
+	}
+	cfg, ok := s.webhookForTenant(w, r, teamID, webhookID)
 	if !ok {
 		return
 	}
@@ -997,7 +1024,18 @@ func (s *Server) handleDeleteWebhook(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusConflict, "this webhook is managed by a forge integration — disable it from the Integrations tab instead")
 		return
 	}
-	if err := s.webhookConfigs.Delete(r.Context(), r.PathValue("webhook_id")); err != nil {
+	if err, answered := s.commitDoor(w, r, starter, nil, func(tx context.Context) error {
+		live, e := s.readWebhookForTenant(tx, teamID, cfg.ID)
+		if e != nil {
+			return e
+		}
+		if live.Version != cfg.Version || live.ProvisionedBy != "" {
+			return errPlatformCAS
+		}
+		return s.webhookConfigs.Delete(tx, r.PathValue("webhook_id"))
+	}); answered {
+		return
+	} else if err != nil {
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}
@@ -1014,7 +1052,13 @@ func (s *Server) handleRotateWebhook(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "admin or owner required")
 		return
 	}
-	cfg, ok := s.webhookForTenant(w, r, teamID, r.PathValue("webhook_id"))
+	// The receipt is asked before the row is read, as for a deletion.
+	webhookID := r.PathValue("webhook_id")
+	starter, prepared := s.prepareTeamDoor(w, r, teamID, mfa.Manage, "rotate-webhook", webhookID, nil)
+	if !prepared {
+		return
+	}
+	cfg, ok := s.webhookForTenant(w, r, teamID, webhookID)
 	if !ok {
 		return
 	}
@@ -1069,7 +1113,9 @@ func (s *Server) handleRotateWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 		cfg.HMACSecretSealed = sealed
 	}
-	if err := s.webhookConfigs.Update(r.Context(), cfg); err != nil {
+	if err, answered := s.commitDoor(w, r, starter, nil, func(tx context.Context) error { return s.webhookConfigs.Update(tx, cfg) }); answered {
+		return
+	} else if err != nil {
 		if errors.Is(err, webhooks.ErrConflict) {
 			httpError(w, http.StatusConflict, "%v", err)
 			return

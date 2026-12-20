@@ -96,8 +96,10 @@ func group(fn *types.Func) string {
 			return "write"
 		case "HasRole", "HasOrgRole", "GetMembership", "GetOrgMembership", "ListOrgMembershipsByOrg", "ListOrgMembershipsByUser", "ListMembershipsByUser", "ListMembershipsByTeam":
 			return "scope"
+		case "PlanAction", "CheckStarter", "CheckStarterTarget", "WriteStarter", "writeStarter", "StarterReplay", "selectAuthority", "bindAction", "actionRequest", "readStarter", "checkStarter", "evaluateAction", "authorizeAction", "platformAction", "grantAuthority", "authorizePolicyWrite", "StandingSession", "StandingOfOpenSocket", "StepUpArmed", "IssueStepUp", "VerifyStepUp", "commitStep", "replaceProvingSession", "stepSnapshot", "BeginStepUpLink", "CheckStepUpLink", "FinishStepUpLink", "deferStepUpLink", "redeemStepUpLink", "DispatchEffect", "ReserveOAuthRefresh", "CompleteOAuthRefresh", "OAuthRefreshReplay":
+			return "action"
 		case "verifyLanding", "PurgeTeamPolicy", "RunMFAWarnings", "SetPATLister", "StandingAt", "AdmissionStanding", "WithLanding", "MFAAvailable", "policyAuthority", "policyRead", "policyDecision", "resolvePolicy", "policyAct", "PutMFAPolicy", "GetMFAPolicy", "MyMFAPolicy", "GetMFAExemption", "PutMFAExemption", "OfflineMFAPolicy",
-			"StandingWrite", "GrantMutation", "PlatformReplay", "DispatchPlatform", "dispatchStanding", "dispatchBegin", "dispatchFinish", "DispatchStatus", "standingWrite", "PATWrite", "RemovePAT", "Rescope", "StandingFor", "CheckStanding", "CheckDerivation", "CheckPlatform", "CheckScope", "RedeemDesktopLogin", "VerifySecondFactor", "PlatformAuthority", "ExercisePlatformAuthority", "presentation", "carry", "rescope", "opening", "raiseInTransaction", "adminAct", "replaceSession", "touch", "RemoveFlowSSOLink", "RemoveSessionSSOLinks", "removeReusedSSOLinks", "UnlinkExternal", "LinkExternalToUser", "ResetAccount", "ChangeAccount", "OfflineReset", "PurgeOrg", "EndOtherSessions", "adminAuthority", "factorAuthority":
+			"StandingWrite", "GrantMutation", "PlatformReplay", "CheckPlatformDispatch", "DispatchPlatform", "dispatchStanding", "dispatchBegin", "dispatchFinish", "DispatchStatus", "standingWrite", "PATWrite", "RemovePAT", "Rescope", "StandingFor", "CheckStanding", "CheckDerivation", "CheckPlatform", "CheckScope", "RedeemDesktopLogin", "VerifySecondFactor", "PlatformAuthority", "ExercisePlatformAuthority", "presentation", "presentOperation", "presentationRequest", "carry", "rescope", "opening", "raiseInTransaction", "adminAct", "replaceSession", "touch", "RemoveFlowSSOLink", "RemoveSessionSSOLinks", "removeReusedSSOLinks", "UnlinkExternal", "LinkExternalToUser", "ResetAccount", "ChangeAccount", "OfflineReset", "PurgeOrg", "EndOtherSessions", "adminAuthority", "factorAuthority":
 			return "admit"
 		}
 		if strings.HasPrefix(name, "IssueAccess") {
@@ -111,8 +113,16 @@ func group(fn *types.Func) string {
 		}
 	case server:
 		switch name {
+		case "attachmentWrite", "saveTrigger", "doorMutation", "commitDoor", "commitDoorWithOutcome", "teamDoor", "prepareDoor", "prepareTeamDoor", "writeStored", "deleteStored", "storedAction", "sweepMissingStored", "beginBotSource", "publishBotSource", "prepareConfigEdit", "privilegedLaunch", "dispatchIntent", "sendLaunchEffect", "launchEffect", "planForgeEffect", "sendForgeEffect", "retireForge", "applyProvision":
+			return "action"
+		case "startForgeFlow", "commitForgeFlow", "resumeForgeFlow", "completeForgeFlow", "writeForgeConnection", "forgeFlowCommitted", "checkForgeFlow", "checkForgeResource", "validStart", "oauthMutation", "oauthStarter", "oauthAdmit", "bindOAuthStart", "openOAuthStart", "checkOAuthStart", "checkOAuthRevision", "oauthStands", "oauthCommitted", "refreshOAuthConnection":
+			return "flow"
 		case "platformAuthority", "platformAuthorityStands", "requireSuperAdmin", "platformWrite", "platformCAS", "poolWrite", "mayExercisePlatform", "isSuperAdmin", "platformBranch", "platformMutation", "memberWrite", "memberMutation", "withdrawInvitation", "writeMembership", "removeMembership", "patchTeam":
 			return "platform"
+		case "put", "take":
+			if strings.Contains(symbol(fn), "forgeState") || strings.Contains(symbol(fn), "ForgeState") {
+				return "flow"
+			}
 		case "landingTeam", "requestLanding", "teamLanding", "requestedTeam", "teamGrantFor", "resourceGrant", "socketGrant", "resolveTenantScope", "canViewTeam", "canViewTeamOrFail", "canEditConfigShares", "canEditConfiguration", "canEditBots", "canManageTeam", "canManageTeamOrFail", "teamRoleOrFail", "orgAdminOfTeam", "orgAdminOfTeamOrFail", "canViewOrg", "canManageOrg", "canManageOrgOrFail", "requireRankToInvite", "confirmTeamGrantAfterMint", "confirmOrgStandingAfterMint", "requireOrgStandingToWriteOrgRole", "ownOrgStanding", "readOwnOrgStanding", "requireRankOverMember", "requireRankOverTeamMembers", "readTeamGrantRole", "applyExplicitTeamScope":
 			return "resolve"
 		case "admitPledges", "admitLanding", "runSocketAdmission", "admissionPolicy", "prepareRequest", "readRequestBody", "pluginChange", "readRequestBodyBeforeStanding", "targetAdmission", "requireAuth", "authMiddleware", "isPublicPath", "isPublicMarketplaceRead", "requestPolicy", "accessTokenAdmission", "record", "gateDerivation", "accessTokenStanding":
@@ -122,8 +132,30 @@ func group(fn *types.Func) string {
 		switch name {
 		case "CommitPolicy", "FencePolicy", "SaveTimeline", "EraseTimeline", "PurgePolicies", "PolicySnapshot", "ReadTimeline":
 			return "policy"
-		case "putFactor", "putRecovery", "RemoveRecovery", "DeleteByUser", "Invalidate", "consumeFlow", "Decide", "Evaluate", "Valid", "ValidFor", "ValidGeneration", "Allows", "Authority", "Restricted", "Authorize", "Verify", "Enroll", "InsertFactor", "UpdateFactor", "DeleteFactor", "ReplaceRecoveryCodes", "IssueRecoveryCodes", "RemoveFactor", "RemoveFactors", "PurgeAccount", "RevokeAll":
+		case "putFactor", "putRecovery", "RemoveRecovery", "DeleteByUser", "Invalidate", "consumeFlow", "Decide", "Evaluate", "Valid", "ValidFor", "ValidAction", "ValidGeneration", "Allows", "Authority", "Restricted", "Authorize", "Verify", "Enroll", "InsertFactor", "UpdateFactor", "DeleteFactor", "ReplaceRecoveryCodes", "IssueRecoveryCodes", "RemoveFactor", "RemoveFactors", "PurgeAccount", "RevokeAll":
 			return "factor"
+		}
+	case module + "pkg/forge":
+		switch name {
+		case "ProvisionAuthorized", "Provision", "reserveHookIdentity", "applyProjectAvatar", "undoLostProvision", "SetRoutingWith", "Retire", "Disconnect", "FinishRetirement", "SetAvatar":
+			return "forge"
+		}
+		if strings.HasPrefix(symbol(fn), "pkg/forge.provisionGuard.") || strings.HasPrefix(symbol(fn), "pkg/forge.ProvisionAuthority.") {
+			return "forge"
+		}
+		if name == "FencePublication" {
+			return "transaction"
+		}
+	case auth + "/oidc":
+		if name == "Put" || name == "Take" {
+			return "flow"
+		}
+	case module + "pkg/secrets", module + "pkg/botsource":
+		switch name {
+		case "InStoredWrite", "InOAuthWrite", "InPublication", "FencePublication", "RunLocal":
+			return "transaction"
+		case "ClaimRefreshRecord", "CommitClaimedRefresh":
+			return "flow"
 		}
 	case module + "pkg/internal/credentialtx":
 		switch name {
@@ -186,6 +218,12 @@ func inventory(p *modtypes.Package, r refs) {
 		ast.Inspect(body, func(n ast.Node) bool {
 			switch e := n.(type) {
 			case *ast.Ident:
+				if obj, ok := p.Info.Uses[e].(*types.Const); ok && obj.Pkg() != nil && (p.ImportPath == server || p.ImportPath == auth) {
+					if obj.Pkg().Path() == mfa && (typeName(obj.Type()) == mfa+".Category" || obj.Name() == "RequirePlatform") ||
+						obj.Pkg().Path() == auth && (typeName(obj.Type()) == auth+".Effect" || obj.Name() == "ExercisePlatformAuthority") {
+						r.add("branch", from, obj.Name())
+					}
+				}
 				if fn, ok := p.Info.Uses[e].(*types.Func); ok {
 					r.add(group(fn), from, symbol(fn))
 				}
@@ -205,8 +243,12 @@ func inventory(p *modtypes.Package, r refs) {
 					if len(e.Elts) > 0 {
 						r.add("factor", from, "construct-verdict")
 					}
-				case auth + ".Write":
-					r.add("transaction", from, "construct")
+				case auth + ".Write", module + "pkg/secrets.StoredWrite", module + "pkg/secrets.OAuthWrite", module + "pkg/botsource.Publication":
+					r.add("transaction", from, "construct-"+strings.TrimPrefix(owner, module))
+				case mfa + ".Action", auth + ".Starter", auth + ".GrantChange":
+					if len(e.Elts) > 0 {
+						r.add("action", from, "construct-"+strings.TrimPrefix(owner, module))
+					}
 				}
 				for _, field := range e.Elts {
 					kv, ok := field.(*ast.KeyValueExpr)

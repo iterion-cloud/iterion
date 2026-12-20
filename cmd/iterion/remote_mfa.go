@@ -49,6 +49,19 @@ func activeMFATerminal() (*mfaTerminal, error) {
 	}}, nil
 }
 
+func confirmStepUp() error {
+	t, err := activeMFATerminal()
+	if err != nil || jsonOutput {
+		return cli.ErrStepUp
+	}
+	t.printer.Line("Verified. Submit the same request now? Type yes to continue (hidden input).")
+	confirmation, err := t.read()
+	if err != nil || confirmation != "yes" {
+		return errors.New("request cancelled")
+	}
+	return nil
+}
+
 func reauthenticateAct() (string, error) {
 	terminal, err := activeMFATerminal()
 	if err != nil {
@@ -137,6 +150,7 @@ func runRemoteMFA(cmd *cobra.Command, args []string) error {
 	client.SetMFALinkOpener(browserOpener)
 	client.SetMFAWarnings(terminal.printer)
 	client.SetReauthentication(reauthenticateAct)
+	client.SetStepUpConfirmation(confirmStepUp)
 	terminal.printer.Line("Account password (hidden input)")
 	password, err := terminal.read()
 	if err != nil {

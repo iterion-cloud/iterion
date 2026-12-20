@@ -1888,6 +1888,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/me/mfa/step-up/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/me/mfa/step-up/verify
+         * @description Verify an offered proof on the initiating session. A link returns an authorization URL. A further challenge replaces the ticket. Success replaces the session without executing the original action. Review it before resubmitting. Never automatically repeat a lost answer.
+         */
+        post: operations["postMeMfaStepUpVerify"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/me/mfa/totp/begin": {
         parameters: {
             query?: never;
@@ -8134,6 +8154,7 @@ export interface components {
             active_team_id?: string;
             expires_at?: string;
             restricted?: boolean;
+            session_lineage?: string;
             user: components["schemas"]["UserView"];
         };
         AuthoringEditableFile: {
@@ -9829,6 +9850,11 @@ export interface components {
             updated_at: string;
             updated_by?: string;
         };
+        Scope: {
+            kind: string;
+            org_id?: string;
+            team_id?: string;
+        };
         SecretsStep: {
             bound: components["schemas"]["SetupBoundSecret"][];
             dangling: string[];
@@ -11359,6 +11385,18 @@ export interface components {
             provider: string;
             provider_user_id: string;
             session_linked: boolean;
+        };
+        stepUpResponse: {
+            act_id: string;
+            category: string;
+            challenge?: components["schemas"]["Prompt"];
+            error: string;
+            error_code: string;
+            maximum_age_seconds: number;
+            minimum: string;
+            proof_kind: string;
+            required_proof: string;
+            scope: components["schemas"]["Scope"];
         };
         teamSummaryView: {
             created_at?: string;
@@ -15956,6 +15994,81 @@ export interface operations {
                 content?: never;
             };
             /** @description credential_not_durable or password_hashing_busy. Retry with the same id and body. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    postMeMfaStepUpVerify: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one. */
+                "Idempotency-Key"?: string;
+                /** @description Refuse a write if its authenticated session changed after the caller prepared it (409 session_changed). */
+                "X-Iterion-Expected-Actor"?: string;
+                /** @description Refuse a write if its authenticated session changed after the caller prepared it (409 session_changed). */
+                "X-Iterion-Expected-Lineage"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["verifyFactorRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthSessionResponse"] | components["schemas"]["ActReceipt"] | components["schemas"]["linkAuthorization"];
+                };
+            };
+            /** @description Authentication required or mfa_invalid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A further proof is needed or access was refused */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["stepUpResponse"];
+                };
+            };
+            /** @description mfa_ambiguous_code or credential_change_busy */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description idempotency_key_mismatch */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Throttled like a sign-in */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No confirmed session replacement. Check the current session before starting a fresh challenge. */
             503: {
                 headers: {
                     [name: string]: unknown;

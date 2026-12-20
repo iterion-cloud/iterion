@@ -242,33 +242,7 @@ func portalActs(t *testing.T) {
 			}
 		}
 	})
-	t.Run("W275/Admin", func(t *testing.T) {
-		s, other := passwordFixture(t, false)
-		ctx := t.Context()
-		ext := oidc.ExternalUser{Provider: "google", Subject: "external", Name: "external", Email: "external@example.org"}
-		created, err := s.LoginWithExternal(ctx, ext, "ua", "ip")
-		checkRecord(t, err)
-		u, err := s.store.GetUser(ctx, created.User.ID)
-		checkRecord(t, err)
-		promote := true
-		u.Provenance.SetPlatformRole(true, s.now())
-		u, err = s.store.PatchUser(ctx, u.ID, identity.UserPatch{IsSuperAdmin: &promote, Provenance: u.Provenance})
-		checkRecord(t, err)
-		login, err := s.LoginWithExternal(ctx, ext, "ua", "ip")
-		checkRecord(t, err)
-		id, err := s.signer.Verify(login.AccessToken)
-		checkRecord(t, err)
-		if _, _, err = s.ChangeAccount(ctx, id, other, identity.UserPatch{IsSuperAdmin: &promote}); !errors.Is(err, ErrStepUp) {
-			t.Fatalf("untimed assertion authorized a grant: %v", err)
-		}
-		askReset(t, s, u)
-		result, err := s.ConfirmPasswordReset(ctx, "synthetic", replacementPassword, "ua", "ip")
-		checkRecord(t, err)
-		actor, err := s.signer.Verify(result.AccessToken)
-		checkRecord(t, err)
-		_, _, err = s.ChangeAccount(ctx, actor, other, identity.UserPatch{IsSuperAdmin: &promote})
-		checkRecord(t, err)
-	})
+	t.Run("W275/Admin", permanentRoleBeforeRecords)
 	for _, test := range []string{"W809", "W1300", "W1002"} {
 		t.Run(test+"/Admin", func(t *testing.T) {
 			s, u := passwordFixture(t, false)
@@ -390,4 +364,32 @@ func portalGrants(t *testing.T) {
 			t.Fatal("old refresh accepted after reset")
 		}
 	})
+}
+
+func permanentRoleBeforeRecords(t *testing.T) {
+	s, other := passwordFixture(t, false)
+	ctx := t.Context()
+	ext := oidc.ExternalUser{Provider: "google", Subject: "external", Name: "external", Email: "external@example.org"}
+	created, err := s.LoginWithExternal(ctx, ext, "ua", "ip")
+	checkRecord(t, err)
+	u, err := s.store.GetUser(ctx, created.User.ID)
+	checkRecord(t, err)
+	promote := true
+	u.Provenance.SetPlatformRole(true, s.now())
+	u, err = s.store.PatchUser(ctx, u.ID, identity.UserPatch{IsSuperAdmin: &promote, Provenance: u.Provenance})
+	checkRecord(t, err)
+	login, err := s.LoginWithExternal(ctx, ext, "ua", "ip")
+	checkRecord(t, err)
+	id, err := s.signer.Verify(login.AccessToken)
+	checkRecord(t, err)
+	if _, _, err = s.ChangeAccount(ctx, id, other, identity.UserPatch{IsSuperAdmin: &promote}); !errors.Is(err, ErrStepUp) {
+		t.Fatalf("untimed assertion authorized a grant: %v", err)
+	}
+	askReset(t, s, u)
+	result, err := s.ConfirmPasswordReset(ctx, "synthetic", replacementPassword, "ua", "ip")
+	checkRecord(t, err)
+	actor, err := s.signer.Verify(result.AccessToken)
+	checkRecord(t, err)
+	_, _, err = s.ChangeAccount(ctx, actor, other, identity.UserPatch{IsSuperAdmin: &promote})
+	checkRecord(t, err)
 }

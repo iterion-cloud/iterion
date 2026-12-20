@@ -173,6 +173,10 @@ var forgeSentinelFamilies = map[string]forgeSentinelFamily{
 		err: forge.ErrRepoExists, wantStatus: 0,
 		why: "a create-time name collision the connections route answers 409 itself",
 	},
+	"forge.ErrRepoCreateRefused": {
+		err: forge.ErrRepoCreateRefused, wantStatus: 0,
+		why: "the creation guard refused before the provider request, so the forge answered nothing; the route unwraps the cause through RepoCreateCause (ErrPlatformCAS 409, standing 401/403), never forgeUpstreamStatus",
+	},
 	"forge.ErrTokenNotInspectable": {
 		err: forge.ErrTokenNotInspectable, wantStatus: 0,
 		why: "the forge cannot describe a pasted token; the pat routes answer 400 with the remedy themselves",

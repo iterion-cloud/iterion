@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/botregistry"
 	"github.com/iterion-cloud/iterion/pkg/bundle"
 	"github.com/iterion-cloud/iterion/pkg/configshare"
@@ -258,7 +259,11 @@ func (s *Server) handleCreateConfigShare(w http.ResponseWriter, r *http.Request)
 		TokenHash: hash, TokenLast4: last4, Fingerprint: fp,
 		Enabled: true, CreatedBy: id.UserID, CreatedAt: now, ExpiresAt: expiresAt,
 	}
-	if err := s.configShares.Create(r.Context(), sh); err != nil {
+	// The receipt names the request as sent: its lifetime and schema are
+	// part of the grant, not only the paths derived from it.
+	if err, answered := s.teamDoor(w, r, teamID, "create-share", sh.BotID, []string{sh.Label, sh.RepoURL, sh.RepoRef, sh.ConfigPath, sh.Category, rosterInput(sh.AllowedPaths), rosterInput(sh.VisiblePaths), rosterInput(sh.ReadOnly), rosterInput(req)}, func(tx context.Context) error { return s.configShares.Create(tx, sh) }); answered {
+		return
+	} else if err != nil {
 		httpError(w, http.StatusInternalServerError, "create failed")
 		return
 	}
@@ -316,6 +321,11 @@ func (s *Server) loadTeamShare(w http.ResponseWriter, r *http.Request, manage bo
 }
 
 func (s *Server) handleRotateConfigShare(w http.ResponseWriter, r *http.Request) {
+	// The receipt is asked before the share is read, as for a deletion.
+	starter, prepared := s.prepareTeamDoor(w, r, r.PathValue("id"), mfa.Manage, "rotate-share", r.PathValue("sid"), nil)
+	if !prepared {
+		return
+	}
 	sh, ok := s.loadTeamShare(w, r, true)
 	if !ok {
 		return
@@ -325,8 +335,21 @@ func (s *Server) handleRotateConfigShare(w http.ResponseWriter, r *http.Request)
 		httpError(w, http.StatusInternalServerError, "mint failed")
 		return
 	}
-	sh.TokenHash, sh.TokenLast4, sh.Fingerprint = hash, last4, fp
-	if err := s.configShares.Update(r.Context(), sh); err != nil {
+	before := *sh
+	if err, answered := s.commitDoor(w, r, starter, nil, func(tx context.Context) error {
+		live, e := s.configShares.GetByID(tx, sh.ID)
+		if e != nil {
+			return e
+		}
+		if live.TenantID != before.TenantID || live.TokenHash != before.TokenHash {
+			return errPlatformCAS
+		}
+		live.TokenHash, live.TokenLast4, live.Fingerprint = hash, last4, fp
+		sh = live
+		return s.configShares.Update(tx, live)
+	}); answered {
+		return
+	} else if err != nil {
 		httpError(w, http.StatusInternalServerError, "rotate failed")
 		return
 	}
@@ -339,11 +362,28 @@ func (s *Server) handleRotateConfigShare(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleDeleteConfigShare(w http.ResponseWriter, r *http.Request) {
+	// The receipt is asked before the share is read: the retry of a
+	// committed deletion is answered, although the share is gone.
+	starter, prepared := s.prepareTeamDoor(w, r, r.PathValue("id"), mfa.Manage, "delete-share", r.PathValue("sid"), nil)
+	if !prepared {
+		return
+	}
 	sh, ok := s.loadTeamShare(w, r, true)
 	if !ok {
 		return
 	}
-	if err := s.configShares.Delete(r.Context(), sh.ID); err != nil {
+	if err, answered := s.commitDoor(w, r, starter, nil, func(tx context.Context) error {
+		live, e := s.configShares.GetByID(tx, sh.ID)
+		if e != nil {
+			return e
+		}
+		if live.TenantID != sh.TenantID || live.TokenHash != sh.TokenHash {
+			return errPlatformCAS
+		}
+		return s.configShares.Delete(tx, sh.ID)
+	}); answered {
+		return
+	} else if err != nil {
 		httpError(w, http.StatusInternalServerError, "delete failed")
 		return
 	}

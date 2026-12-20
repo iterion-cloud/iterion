@@ -4,78 +4,135 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
 	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
-var errPlatformRefreshBusy = errors.New("platform OAuth refresh is already claimed or the connection has changed")
+type oauthExchange func(context.Context, *secrets.OAuthRecord) error
 
-// A rotating issuer may have consumed the predecessor even when we lost
-// the response. The normal worker must not spend that predecessor again.
-// Only a matching completion or a deliberate reconnect clears the fence.
-var awaitingPlatformRotation = time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
-
-type platformExchange func(context.Context, *secrets.OAuthRecord) error
-
-func (s *Server) refreshPlatformConnection(w http.ResponseWriter, r *http.Request, rec secrets.OAuthRecord, exchange platformExchange) {
+func (s *Server) refreshOAuthConnection(w http.ResponseWriter, r *http.Request, slot oauthSlot, exchange oauthExchange) {
 	ctx := r.Context()
+	w.Header().Set("Cache-Control", "no-store")
+	starter, err := s.oauthStarter(ctx, slot, auth.OAuthRefreshOperation)
+	if err != nil {
+		s.authError(w, r, err)
+		return
+	}
+	accepted := func() {
+		writeJSONStatus(w, http.StatusAccepted, map[string]any{"act_id": auth.ActID(ctx), "request_accepted": true, "replayed": true})
+	}
+	if s.storedStanding(ctx) {
+		replay, err := s.authSvc.OAuthRefreshReplay(ctx, starter)
+		if err != nil {
+			s.authError(w, r, err)
+			return
+		}
+		if replay {
+			accepted()
+			return
+		}
+	}
+	rec, err := s.resolveOAuthRecord(ctx, slot.Owner, slot.Kind, slot.Rank)
+	if errors.Is(err, secrets.ErrOAuthNotFound) {
+		httpError(w, http.StatusNotFound, "no %s connection at rank %d", slot.Kind, slot.Rank)
+		return
+	}
+	if err != nil {
+		s.authError(w, r, err)
+		return
+	}
+	if !slot.matches(rec) {
+		s.authError(w, r, auth.ErrCredentialConflict)
+		return
+	}
 	owner, err := secrets.NewRefreshClaimOwner()
 	if err != nil {
 		s.authError(w, r, err)
 		return
 	}
-	inputs := []string{secrets.PlatformOwnerKey, rec.ID, string(rec.Kind), strconv.Itoa(rec.Rank)}
-	replay, err := s.platformMutation(ctx, "platform-oauth-refresh", inputs, func(tx context.Context) error {
-		claimed, err := secrets.ClaimRefreshRecord(tx, s.oauthStore, rec, owner, time.Now().UTC(), awaitingPlatformRotation)
-		if err != nil {
-			return err
+
+	if s.storedStanding(ctx) {
+		var replay bool
+		replay, err = s.authSvc.ReserveOAuthRefresh(ctx, starter, s.oauthStore, rec, owner)
+		if replay && err == nil {
+			accepted()
+			return
 		}
-		if !claimed {
-			return errPlatformRefreshBusy
+	} else {
+		var claimed bool
+		claimed, err = secrets.ClaimRefreshRecord(ctx, s.oauthStore, rec, owner, time.Now().UTC(), secrets.ManualRefreshFence())
+		if !claimed && err == nil {
+			err = auth.ErrOAuthRefreshBusy
 		}
-		return nil
-	})
-	if errors.Is(err, errPlatformRefreshBusy) {
-		s.credentialError(w, r, http.StatusConflict, "refresh_claimed", "Check the renewal status before retrying. Reconnect if the exchange outcome is unknown.")
+	}
+	if errors.Is(err, auth.ErrOAuthRefreshBusy) {
+		if s.oauthStands(w, r, starter) {
+			s.credentialError(w, r, http.StatusConflict, "refresh_claimed", s.refreshClaimRefusal(ctx, slot.Owner, slot.Kind, slot.Rank))
+		}
 		return
 	}
 	if err != nil {
 		s.authError(w, r, err)
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
-	if replay {
-		writeJSONStatus(w, http.StatusAccepted, map[string]any{"act_id": auth.ActID(ctx), "request_accepted": true, "replayed": true})
-		return
-	}
 
-	// D4. This point is past a majority commit. No transaction retry,
-	// disconnect or later actor revocation can re-issue this exchange.
+	// D4/D6. Past majority acknowledgement the service can spend only
+	// this reservation. Never exchange inside a retryable transaction.
 	run, cancel := context.WithTimeout(context.WithoutCancel(ctx), secrets.RefreshClaimTTL)
 	defer cancel()
+	unsent := func() {
+		// The receipt remains spent. A fresh request may try again only if
+		// the service could release this exact, demonstrably unused claim.
+		var releaseErr error
+		if s.storedStanding(ctx) {
+			releaseErr = s.authSvc.ReleaseUnsentOAuthRefresh(run, s.oauthStore, rec, owner)
+		} else {
+			releaseErr = s.oauthStore.ReleaseRefreshClaim(run, rec.ID, owner, nil)
+		}
+		if !s.oauthStands(w, r, starter) {
+			return
+		}
+		if releaseErr != nil {
+			s.credentialError(w, r, http.StatusServiceUnavailable, "renewal_unavailable", "Renewal could not start. Check the reservation before retrying.")
+			return
+		}
+		s.credentialError(w, r, http.StatusServiceUnavailable, "renewal_unavailable", "Renewal could not start. Check the connection and server configuration.")
+	}
 	current, err := s.oauthStore.GetByID(run, rec.ID)
-	if err != nil || current.RefreshClaimOwner != owner || current.UserID != secrets.PlatformOwnerKey || current.Kind != rec.Kind || current.Rank != rec.Rank {
+	if err != nil && !errors.Is(err, secrets.ErrOAuthNotFound) {
+		unsent()
+		return
+	}
+	if err != nil || !current.ManuallyReservedBy(owner) || !rec.SameCredential(current) {
 		s.credentialError(w, r, http.StatusConflict, "refresh_claim_lost", "The requested connection is no longer claimed.")
 		return
 	}
 	err = exchange(run, &current)
-	if errors.Is(err, secrets.ErrNotRefreshable) {
-		if e := s.authSvc.CompletePlatformRefresh(run, s.oauthStore, current.ID, secrets.OAuthTokenUpdate{NotRefreshable: true}.WithClaim(owner)); e != nil {
-			s.uncertainRotation(w, r)
-			return
-		}
-		s.credentialError(w, r, http.StatusConflict, "not_refreshable", "Reconnect this connection to renew it.")
+	local := secrets.OAuthRefreshNotSent(err)
+	missing := local && errors.Is(err, secrets.ErrNotRefreshable)
+	if local && !missing {
+		unsent()
 		return
 	}
-	if err != nil {
+	if err != nil && !missing {
 		s.uncertainRotation(w, r)
 		return
 	}
-	// This final store update retries only the local fenced write.
-	err = s.authSvc.CompletePlatformRefresh(run, s.oauthStore, current.ID, secrets.OAuthTokenUpdateFrom(current).WithClaim(owner))
+	update := secrets.OAuthTokenUpdateFrom(current)
+	if missing {
+		update = secrets.OAuthTokenUpdate{NotRefreshable: true}
+	}
+	var fresh secrets.OAuthRecord
+	if s.storedStanding(ctx) {
+		fresh, err = s.authSvc.CompleteOAuthRefresh(run, s.oauthStore, rec, update.WithClaim(owner))
+	} else {
+		err = s.oauthStore.UpdateTokens(run, rec.ID, update.WithClaim(owner))
+		if err == nil {
+			fresh, err = s.oauthStore.GetByID(run, rec.ID)
+		}
+	}
 	if errors.Is(err, secrets.ErrRefreshClaimLost) {
 		s.credentialError(w, r, http.StatusConflict, "refresh_claim_lost", "The connection changed during the exchange.")
 		return
@@ -84,20 +141,19 @@ func (s *Server) refreshPlatformConnection(w http.ResponseWriter, r *http.Reques
 		s.uncertainRotation(w, r)
 		return
 	}
-	fresh, err := s.oauthStore.GetByID(ctx, rec.ID)
-	if err != nil {
-		s.authError(w, r, err)
+	if !s.oauthStands(w, r, starter) {
 		return
 	}
-	if !s.platformAuthorityStands(w, r) {
+	if missing {
+		s.credentialError(w, r, http.StatusConflict, "not_refreshable", "Reconnect this connection to renew it.")
 		return
 	}
-	writeJSON(w, toOAuthView(fresh, s.oauthDescriptors(r, secrets.PlatformOwnerKey)))
+	writeJSON(w, toOAuthView(fresh, s.oauthDescriptors(r, slot.Owner)))
 }
 
 func (s *Server) uncertainRotation(w http.ResponseWriter, r *http.Request) {
 	if s.logger != nil {
-		s.logger.Error("platform OAuth renewal outcome unknown act=%s; operator reconnection may be required", auth.ActID(r.Context()))
+		s.logger.Error("OAuth renewal outcome unknown act=%s. Reconnection may be required", auth.ActID(r.Context()))
 	}
 	s.credentialError(w, r, http.StatusServiceUnavailable, "renewal_unknown", "Check the connection and reconnect if renewal was interrupted. The exchange will not be retried.")
 }

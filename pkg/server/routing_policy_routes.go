@@ -2,7 +2,10 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"net/http"
 	"time"
 
@@ -144,6 +147,18 @@ func (s *Server) putRoutingPolicy(w http.ResponseWriter, r *http.Request, scope,
 	docID := s.tenantRoutingDocID(scope, tenantID)
 	st := s.routingPolicyStoreFor(docID)
 
+	action := mfa.Action{Operation: "set-routing-policy", Target: docID, Scope: mfa.ScopeForTeam("", tenantID), Grant: mfa.Manage, Category: mfa.Credentials}
+	if scope == "org" {
+		action.Scope = mfa.ScopeForOrg(tenantID)
+	}
+	// The receipt is asked before the revision precondition: the retry of
+	// a committed write carries the stamp that write has since moved.
+	receipt := []string{rosterInput(req)}
+	starter, prepared := s.prepareDoor(w, r, action, receipt)
+	if !prepared {
+		return
+	}
+
 	prevUpdatedAt := time.Time{}
 	var old *platformcfg.RoutingPolicyRecord
 	if rec, err := st.Get(r.Context()); err != nil {
@@ -160,6 +175,30 @@ func (s *Server) putRoutingPolicy(w http.ResponseWriter, r *http.Request, scope,
 
 	cleared := string(bytes.TrimSpace(req.Routing)) == "null"
 	auditMeta := map[string]any{"cleared": cleared, "had_policy": old != nil}
+	write := func(commit func(context.Context) (bool, error)) bool {
+		err, answered := s.commitDoor(w, r, starter, receipt, func(tx context.Context) error {
+			won, err := commit(tx)
+			if err != nil {
+				return err
+			}
+			if !won {
+				return errPlatformCAS
+			}
+			return nil
+		})
+		if answered {
+			return false
+		}
+		if err != nil {
+			if errors.Is(err, errPlatformCAS) {
+				s.httpErrorFor(w, r, http.StatusConflict, "routing policy changed concurrently — re-read and retry")
+			} else {
+				s.httpErrorFor(w, r, http.StatusInternalServerError, "%v", err)
+			}
+			return false
+		}
+		return true
+	}
 	if cleared {
 		// The clear CASses like the replace: a null-write racing a
 		// concurrent editor must lose as a 409, never destroy the
@@ -169,13 +208,7 @@ func (s *Server) putRoutingPolicy(w http.ResponseWriter, r *http.Request, scope,
 			s.httpErrorFor(w, r, http.StatusInternalServerError, "tenant routing-policy store cannot clear")
 			return
 		}
-		wrote, err := del.DeleteIfUnchanged(r.Context(), prevUpdatedAt)
-		if err != nil {
-			s.httpErrorFor(w, r, http.StatusInternalServerError, "%v", err)
-			return
-		}
-		if !wrote {
-			s.httpErrorFor(w, r, http.StatusConflict, "routing policy changed concurrently — re-read and retry")
+		if !write(func(tx context.Context) (bool, error) { return del.DeleteIfUnchanged(tx, prevUpdatedAt) }) {
 			return
 		}
 	} else {
@@ -192,18 +225,12 @@ func (s *Server) putRoutingPolicy(w http.ResponseWriter, r *http.Request, scope,
 			return
 		}
 		rec := platformcfg.RoutingPolicyRecord{Policy: policy, UpdatedBy: s.requestUserID(r)}
-		if cas, ok := st.(platformcfg.CASStore[platformcfg.RoutingPolicyRecord]); ok {
-			wrote, err := cas.PutIfUnchanged(r.Context(), rec, prevUpdatedAt)
-			if err != nil {
-				s.httpErrorFor(w, r, http.StatusInternalServerError, "%v", err)
-				return
+		if !write(func(tx context.Context) (bool, error) {
+			if cas, ok := st.(platformcfg.CASStore[platformcfg.RoutingPolicyRecord]); ok {
+				return cas.PutIfUnchanged(tx, rec, prevUpdatedAt)
 			}
-			if !wrote {
-				s.httpErrorFor(w, r, http.StatusConflict, "routing policy changed concurrently — re-read and retry")
-				return
-			}
-		} else if err := st.Put(r.Context(), rec); err != nil {
-			s.httpErrorFor(w, r, http.StatusInternalServerError, "%v", err)
+			return true, st.Put(tx, rec)
+		}) {
 			return
 		}
 	}

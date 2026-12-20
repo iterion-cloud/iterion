@@ -103,22 +103,27 @@ func secretSlug(s string) string {
 	return out
 }
 
-// mintProjectBot creates the repository's bot credential with the
-// connection's admin grant, reads the bot's own identity with the minted
-// token, seals the token as the integration's own generic secret and
-// (best-effort) gives the bot the iterion-bot face. Everything after the mint
-// is compensated: a credential this call cannot record is revoked before the
-// error is returned, so a failed enable leaves no token that only the forge
-// knows about. accessLevel is the role asked for (projectBotAccessLevel); a
-// token the forge answers at another role is revoked and refused.
-func (o *Orchestrator) mintProjectBot(ctx context.Context, conn Connection, repo, actor string, accessLevel int) (*ProjectBot, string, error) {
+// A mint is a remote effect. Store its sealed credential with the immutable
+// reservation, and only use the original client for an optional avatar after
+// the activation is durable. A retry reusing the reserved bot has no client.
+type projectBotMint struct {
+	bot    *ProjectBot
+	secret secrets.GenericSecret
+	setter AvatarSetter
+	revoke func(context.Context)
+}
+
+func (o *Orchestrator) mintProjectBot(ctx context.Context, conn Connection, repo, actor string, accessLevel int, check func() error) (*projectBotMint, error) {
 	admin, err := o.AdminFor(ctx, conn)
 	if err != nil {
-		return nil, "", fmt.Errorf("forge: build admin client: %w", err)
+		return nil, fmt.Errorf("forge: build admin client: %w", err)
 	}
 	minter, ok := admin.(ProjectBotMinter)
 	if !ok || o.AdminForToken == nil {
-		return nil, "", fmt.Errorf("%w: connection %s (%s) asks for a per-repository bot", ErrProjectBotUnsupported, conn.ID, conn.Provider)
+		return nil, fmt.Errorf("%w: connection %s (%s) asks for a per-repository bot", ErrProjectBotUnsupported, conn.ID, conn.Provider)
+	}
+	if err := check(); err != nil {
+		return nil, err
 	}
 	cred, err := minter.MintProjectBot(ctx, repo, ProjectBotSpec{
 		Name: ProjectBotName, AccessLevel: accessLevel, Scopes: ProjectBotScopes,
@@ -127,35 +132,40 @@ func (o *Orchestrator) mintProjectBot(ctx context.Context, conn Connection, repo
 		ExpiresAt: o.clock().UTC().Truncate(24 * time.Hour).Add(o.projectBotLifetimeBound()),
 	})
 	if err != nil {
-		return nil, "", fmt.Errorf("forge: mint project bot on %s: %w", repo, err)
+		return nil, fmt.Errorf("forge: mint project bot on %s: %w", repo, err)
 	}
 	undo := func(cause error) error {
-		if rerr := minter.RevokeProjectBot(ctx, repo, cred.TokenID); rerr != nil && !errors.Is(rerr, ErrNotFound) {
+		repair, cancel := repairContext(ctx)
+		defer cancel()
+		if rerr := minter.RevokeProjectBot(repair, repo, cred.TokenID); rerr != nil && !errors.Is(rerr, ErrNotFound) {
 			return fmt.Errorf("%w (and revoking the minted token %s failed, revoke it on the forge: %v)", cause, cred.TokenID, rerr)
 		}
 		return cause
 	}
+	if err := check(); err != nil {
+		return nil, undo(err)
+	}
 	// GitLab answers the role it granted: a token at any other role than the
 	// one asked for is not the bot this repository was decided to get.
 	if cred.AccessLevel != 0 && cred.AccessLevel != accessLevel {
-		return nil, "", undo(fmt.Errorf("forge: mint project bot on %s: the forge granted access level %d, the mint asked for %d — refusing the token", repo, cred.AccessLevel, accessLevel))
+		return nil, undo(fmt.Errorf("forge: mint project bot on %s: the forge granted access level %d, the mint asked for %d — refusing the token", repo, cred.AccessLevel, accessLevel))
 	}
 	bot, err := o.AdminForToken(conn.Provider, conn.BaseURL(), cred.Token)
 	if err != nil {
-		return nil, "", undo(fmt.Errorf("forge: build the project bot client: %w", err))
+		return nil, undo(fmt.Errorf("forge: build the project bot client: %w", err))
 	}
 	// The minted token answers WhoAmI as the bot user: its login is what the
 	// actor guard must recognise, and a token that cannot say who it is was
 	// not worth storing.
 	ident, err := bot.WhoAmI(ctx)
 	if err != nil {
-		return nil, "", undo(fmt.Errorf("forge: read the minted bot's identity: %w", err))
+		return nil, undo(fmt.Errorf("forge: read the minted bot's identity: %w", err))
 	}
 	now := o.clock()
 	secID := secrets.NewGenericSecretID()
 	sealed, err := secrets.SealGenericSecret(o.Sealer, secID, []byte(cred.Token))
 	if err != nil {
-		return nil, "", undo(fmt.Errorf("forge: seal project bot token: %w", err))
+		return nil, undo(fmt.Errorf("forge: seal project bot token: %w", err))
 	}
 	gs := secrets.GenericSecret{
 		ID:           secID,
@@ -168,9 +178,6 @@ func (o *Orchestrator) mintProjectBot(ctx context.Context, conn Connection, repo
 		AllowedHosts: ForgeTokenEgressHosts(&conn), // egress lock, see ForgeTokenEgressHosts
 		CreatedBy:    actor,
 		CreatedAt:    now,
-	}
-	if err := o.Secrets.Create(ctx, gs); err != nil {
-		return nil, "", undo(fmt.Errorf("forge: create project bot secret: %w", err))
 	}
 	pb := &ProjectBot{
 		TokenID:     cred.TokenID,
@@ -187,19 +194,13 @@ func (o *Orchestrator) mintProjectBot(ctx context.Context, conn Connection, repo
 		exp := cred.ExpiresAt
 		pb.ExpiresAt = &exp
 	}
-	// A fresh bot user has no avatar of its own, so there is nothing to
-	// preserve: the rebrand is unconditional, and a refusal is recorded on the
-	// bot rather than failing the enable over a picture.
-	if len(o.BotAvatar) > 0 {
-		if setter, ok := bot.(AvatarSetter); ok {
-			if _, aerr := setter.SetAvatar(ctx, o.BotAvatar); aerr != nil {
-				pb.AvatarError = aerr.Error()
-			} else {
-				pb.AvatarAppliedAt = &now
-			}
+	setter, _ := bot.(AvatarSetter)
+	revoke := func(ctx context.Context) {
+		if err := minter.RevokeProjectBot(ctx, repo, pb.TokenID); err != nil && !errors.Is(err, ErrNotFound) && o.LogWarn != nil {
+			o.LogWarn("forge: inspect uncommitted project bot on %s after failed revocation", repo)
 		}
 	}
-	return pb, secID, nil
+	return &projectBotMint{bot: pb, secret: gs, setter: setter, revoke: revoke}, nil
 }
 
 // undoProjectBot compensates a mint that nothing committed: the token is
@@ -216,15 +217,6 @@ func (o *Orchestrator) undoProjectBot(ctx context.Context, conn Connection, repo
 	if err := o.Secrets.Delete(ctx, secretID); err != nil && !errors.Is(err, secrets.ErrGenericSecretNotFound) && o.LogWarn != nil {
 		o.LogWarn("forge: connection %s: the project bot secret %s minted for %s could not be deleted after the provision failed: %v", conn.ID, secretID, repo, err)
 	}
-}
-
-// revokeProjectBot revokes an integration's minted credential on the forge.
-func (o *Orchestrator) revokeProjectBot(ctx context.Context, ri RepoIntegration) error {
-	conn, err := o.Connections.Get(ctx, ri.TenantID, ri.ConnectionID)
-	if err != nil {
-		return err
-	}
-	return o.revokeProjectBotFor(ctx, conn, ri)
 }
 
 // revokeProjectBotFor revokes the credential first AS the bot (the token

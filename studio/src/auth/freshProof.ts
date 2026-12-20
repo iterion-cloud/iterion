@@ -27,15 +27,19 @@ function reviewScreen(path: string): string {
   return /^\/studio\/admin(?:\/[a-z-]+)?$/.test(pathname) ? pathname : fallback;
 }
 
-export function freshLoginURL(user: string, returnTo: string): string {
+export function freshReturnURL(user: string, returnTo: string): string {
   try {
     const id = newActID();
     const target = reviewScreen(returnTo.replace(/^~/, ""));
     sessionStorage.setItem(KEY, JSON.stringify({ id, user, target, expires: Date.now() + 10 * 60_000 }));
-    return "/login?" + new URLSearchParams({ reauth: "1", next: proofReturn + "?id=" + id });
+    return proofReturn + "?id=" + id;
   } catch {
-    return "/login?reauth=1&next=" + encodeURIComponent(proofReturn);
+    return proofReturn;
   }
+}
+
+export function freshLoginURL(user: string, returnTo: string): string {
+  return "/login?" + new URLSearchParams({ reauth: "1", next: freshReturnURL(user, returnTo) });
 }
 
 export function reauthenticate(user: string, returnTo: string) {
@@ -47,10 +51,10 @@ export function reauthenticate(user: string, returnTo: string) {
   window.location.assign(freshLoginURL(user, returnTo));
 }
 
-export function consumeProofReturn(user: string | undefined, search: string): string | null {
+function proofTarget(user: string | undefined, search: string, consume: boolean): string | null {
   try {
     const raw = sessionStorage.getItem(KEY);
-    sessionStorage.removeItem(KEY);
+    if (consume) sessionStorage.removeItem(KEY);
     const record = JSON.parse(raw ?? "null");
     if (user && record?.user === user && record.expires > Date.now() &&
         typeof record.id === "string" && record.id === new URLSearchParams(search).get("id") &&
@@ -59,4 +63,14 @@ export function consumeProofReturn(user: string | undefined, search: string): st
     // A disabled or corrupt tab store cannot vouch for a return.
   }
   return null;
+}
+
+export function consumeProofReturn(user: string | undefined, search: string): string | null {
+  return proofTarget(user, search, true);
+}
+
+export function matchesProofReturn(user: string, next: unknown): boolean {
+  if (typeof next !== "string" || !isLocalPath(next)) return false;
+  const url = new URL(next, window.location.origin);
+  return url.pathname === proofReturn && !!proofTarget(user, url.search, false);
 }

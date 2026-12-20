@@ -12,7 +12,6 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/botregistry"
 	"github.com/iterion-cloud/iterion/pkg/botscaffold"
 	"github.com/iterion-cloud/iterion/pkg/botsource"
-	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // handleBotTemplates serves the builder's "start from a template"
@@ -127,6 +126,10 @@ func (s *Server) handleBotCreateCloud(w http.ResponseWriter, r *http.Request) {
 		s.httpErrorFor(w, r, http.StatusBadRequest, "%v", err)
 		return
 	}
+	intent, ok := s.beginBotSource(w, r, teamID, spec.Slug, "bot-source-scaffold", spec)
+	if !ok {
+		return
+	}
 	tmp, err := os.MkdirTemp("", "iterion-bot-create-*")
 	if err != nil {
 		s.httpErrorFor(w, r, http.StatusInternalServerError, "bots: scaffold: %v", err)
@@ -144,14 +147,10 @@ func (s *Server) handleBotCreateCloud(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	bs := botsource.BotSource{TenantID: teamID, Slug: spec.Slug, Files: files, CreatedBy: id.UserID}
-	// The scaffold's credential facts (its model, backend, secrets) are a
-	// creation's, judged against no bundle at all.
-	if err := s.botCredentialWriteAdmitted(r.Context(), spec.Slug, nil, bs.Files); err != nil {
-		s.writeBotCredentialRefusal(w, r, err)
-		return
-	}
-	if _, err := s.botSources.Create(store.WithTenant(r.Context(), teamID), bs); err != nil {
-		s.botSourceError(w, r, err)
+	if _, err := s.createBotSource(w, r, intent, bs); err != nil {
+		if !s.writeBotCredentialRefusal(w, r, err) {
+			s.botSourceError(w, r, err)
+		}
 		return
 	}
 	// Return the discovered entry (metadata + schema), marked editable, so the

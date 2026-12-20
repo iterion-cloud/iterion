@@ -36,8 +36,14 @@ type Request struct {
 	Verified     []Proof
 	Now          time.Time
 	RecordsArmed bool
-	Revoked      bool
-	PAT          bool
+	StepUpArmed  bool
+	// CheckOnly identifies preliminary admission or the restricted
+	// account replacement after an enrollment proof. Enrollment itself
+	// still requires its own verdict.
+	CheckOnly Operation
+	Action    Action
+	Revoked   bool
+	PAT       bool
 
 	Category         Category
 	Act              Act
@@ -72,7 +78,11 @@ func (g Gate) Evaluate(r Request) Decision {
 	if !e.prepare() {
 		return Decision{Outcome: Refused}
 	}
-	return e.decide()
+	d := e.decide()
+	if d.Outcome == StepUpRequired && !r.PAT && r.Action.Operation != "" && (r.Use == StepUp || r.Use == Enroll) {
+		d.Candidates = g.interactiveCandidates(r)
+	}
+	return d
 }
 
 func (e *evaluation) prepare() bool {
@@ -87,7 +97,7 @@ func (e *evaluation) prepare() bool {
 			return false
 		}
 	}
-	if e.PAT && (e.Use == Open || e.Use == Renew || e.Use == StepUp || e.Use == Enroll || len(e.Verified) > 0) {
+	if e.PAT && (e.Use == Open || e.Use == Renew || e.Use == Enroll || len(e.Verified) > 0) {
 		return false
 	}
 	switch e.Use {
@@ -104,7 +114,10 @@ func (e *evaluation) prepare() bool {
 	default:
 		return false
 	}
-	if !e.prepareCategory() {
+	if !e.prepareCategory() || (e.Action.Operation != "" && !e.Action.matches(e.Request)) {
+		return false
+	}
+	if e.PAT && e.Use == StepUp && (!e.StepUpArmed || e.Act != "" || e.StepUpAge() != 0 || !e.Action.matches(e.Request)) {
 		return false
 	}
 	if e.Use != Open && !e.storedValid() {
@@ -165,6 +178,9 @@ func (e *evaluation) prepareCategory() bool {
 	}
 	switch e.Act {
 	case "":
+		if e.Action.Operation == MeetBinding {
+			return e.Category == "" && !e.PAT && len(e.Policy.Binding) > 0
+		}
 		if _, ok := e.Category.MaximumAge(); !ok {
 			return false
 		}
@@ -254,6 +270,9 @@ func (e evaluation) decide() Decision {
 		if e.Category != "" {
 			authority, ok := e.authorize(a)
 			if !ok {
+				if e.PAT {
+					return Decision{Outcome: Refused}
+				}
 				return Decision{Outcome: StepUpRequired, Candidates: e.stepCandidates()}
 			}
 			// Enrollment is itself allowed through a restricted bearer.
@@ -262,6 +281,15 @@ func (e evaluation) decide() Decision {
 		}
 	}
 	if outcome == StepUpRequired {
+		if e.Scope == AccountScope() && (e.Use == Check && (e.CheckOnly == EnrollFactor || e.CheckOnly == ProveHeldFactor) ||
+			e.Use == Replace && e.CheckOnly == EnrollFactor) {
+			// Enrollment owes the second condition alone (ADR-191 §4).
+			// Preserve a pending binding across the restricted account
+			// replacement that carries the newly verified proof.
+			d := e.grant(a, true, Authority{}, nil, nil)
+			d.Verdict.only = e.CheckOnly
+			return d
+		}
 		if e.Use == Open {
 			outcome = ChallengeRequired
 		}
@@ -279,7 +307,7 @@ func (e evaluation) grant(a Assurance, restricted bool, auth Authority, changes 
 		Outcome: Full, Changes: changes, ReplaceRoot: e.Use != Open && len(fresh) > 0,
 		ClearSticky: e.Account.Sticky && !e.Account.Enrolled() && !e.Account.Marked && e.Category == AccountSecurity && auth.Untainted(),
 		Verdict: Verdict{account: e.AccountID, root: e.Root, use: e.Use, scope: e.Scope, category: e.Category, generation: e.Generation, act: e.Act,
-			restricted: restricted, assurance: a, authority: auth},
+			restricted: restricted, assurance: a, authority: auth, action: e.Action.Clone()},
 	}
 	if restricted {
 		d.Outcome = Restricted
@@ -402,7 +430,11 @@ func (e evaluation) owed(p Proof) bool {
 	if !e.Account.Enrolled() {
 		return p.Method.primary() && p.Method != KindStandIn
 	}
-	return !p.Method.primary() && (p.Method != KindRecovery || e.Category == AccountSecurity)
+	if p.Method == KindRecovery {
+		// A consumed code may no longer be present in the inventory.
+		return e.Category == AccountSecurity
+	}
+	return !p.Method.primary() && e.heldProof(p)
 }
 
 func (e evaluation) stepCandidates() []string {
@@ -423,10 +455,7 @@ func (e evaluation) authorize(a Assurance) (Authority, bool) {
 			}
 		}
 	}
-	age, _ := e.Category.MaximumAge()
-	if e.Policy.MaximumAge > 0 && (age == 0 || e.Policy.MaximumAge < age) {
-		age = e.Policy.MaximumAge
-	}
+	age := e.StepUpAge()
 	var challenge int64
 	for _, p := range proofs {
 		if c, ok := e.Account.find(p.FactorID); ok && c.Version == p.FactorVersion && c.Unproven {
@@ -450,6 +479,9 @@ func (e evaluation) authorize(a Assurance) (Authority, bool) {
 	}
 	if challenge == 0 {
 		return Authority{}, false
+	}
+	if e.PAT {
+		return Authority{Met: true, Proofs: a.Proofs}, true
 	}
 	return Authority{Met: true, Proofs: challengeProofs(proofs, challenge)}, true
 }

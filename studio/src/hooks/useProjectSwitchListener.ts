@@ -1,3 +1,4 @@
+import { useSocketSession } from "@/api/socketSession";
 import { useEffect } from "react";
 import { useLocation } from "wouter";
 
@@ -29,7 +30,9 @@ import { useUIStore } from "@/store/ui";
 // Mount once in AuthedApp so the listener is global to the session.
 export function useProjectSwitchListener(): void {
   const [, setLocation] = useLocation();
+  const session = useSocketSession();
   useEffect(() => {
+    if (session === null) return;
     fileWatcher.connect();
     const off = fileWatcher.subscribe((event) => {
       if (event.type !== "project_switched") return;
@@ -53,5 +56,5 @@ export function useProjectSwitchListener(): void {
       // leaks a +1 and the singleton WS never tears down.
       fileWatcher.disconnect();
     };
-  }, [setLocation]);
+  }, [session, setLocation]);
 }

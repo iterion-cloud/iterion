@@ -12,7 +12,14 @@ import (
 
 func linkFixture(t *testing.T, s *Service, id Identity, ext oidc.ExternalUser) LinkWrite {
 	t.Helper()
-	w, err := s.ConnectExternal(t.Context(), ext, id.UserID, id.SessionLineage, id.SessionGeneration)
+	ctx := t.Context()
+	if s.StepUpArmed() {
+		p := pendingAccountLink(t, s, id, ext.Provider)
+		var err error
+		ctx, err = s.ResumeLink(ctx, p)
+		checkRecord(t, err)
+	}
+	w, err := s.ConnectExternal(ctx, ext, id.UserID, id.SessionLineage, id.SessionGeneration)
 	if err != nil || !w.Created {
 		t.Fatalf("link: %v", err)
 	}
@@ -83,13 +90,17 @@ func TestRecordedLinkRelink_W260(t *testing.T) {
 }
 
 func TestRecordedLinkUnlink_W2101_W2009(t *testing.T) {
+	parallelUnlink(t, memoryActPods)
+}
+
+func parallelUnlink(t *testing.T, pods atomicPods) {
 	for _, expire := range []bool{false, true} {
 		name := "W2101"
 		if expire {
 			name = "W2009"
 		}
 		t.Run(name, func(t *testing.T) {
-			a, b, _, _ := memoryActPods(t)
+			a, b, _, _ := pods(t)
 			ctx := t.Context()
 			first := oidc.ExternalUser{Provider: "google", Subject: "one", Email: "oidc-only@example.org"}
 			second := oidc.ExternalUser{Provider: "github", Subject: "two", Email: first.Email}

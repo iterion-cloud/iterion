@@ -2,7 +2,6 @@ package auth
 
 import (
 	"context"
-	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
@@ -15,6 +14,9 @@ import (
 func (s *Service) DeferLinkAnswer(ctx context.Context, pending oidc.LinkAnswer, ext oidc.ExternalUser) (DesktopLogin, error) {
 	if s.records == nil || pending.Provider == "" || pending.Provider != ext.Provider || ext.Subject == "" {
 		return DesktopLogin{}, mfa.ErrExpiredChallenge
+	}
+	if !pending.StartedAt.IsZero() {
+		return s.deferStepUpLink(ctx, pending, ext)
 	}
 	if pending.Factor != identity.LinkCredentialID(ext.Provider, ext.Subject) {
 		return DesktopLogin{}, mfa.ErrBadCode
@@ -31,7 +33,10 @@ func (s *Service) DeferLinkAnswer(ctx context.Context, pending oidc.LinkAnswer, 
 	if err != nil || credential.Provider != ext.Provider || credential.Unusable || credential.Version != choice.Version || credential.Method != mfa.KindLink {
 		return DesktopLogin{}, mfa.ErrExpiredChallenge
 	}
-	proof := credential.Proof(s.now().UTC().Truncate(time.Millisecond))
+	proof, err := verifiedLinkProof(credential, ext, s.now())
+	if err != nil {
+		return DesktopLogin{}, err
+	}
 	return DesktopLogin{
 		UserID: b.UserID, Root: SessionRoot{ID: b.Root, Generation: b.Generation},
 		Provider: credential.Provider, PreferredTeamID: b.Scope.TeamID,
@@ -44,6 +49,9 @@ func (s *Service) DeferLinkAnswer(ctx context.Context, pending oidc.LinkAnswer, 
 func (s *Service) redeemLinkAnswer(ctx context.Context, d DesktopLogin, ua, ip string) (LoginResult, error) {
 	if s.records == nil || d.Primary == nil || d.Provider == "" || d.Primary.Provider != d.Provider {
 		return LoginResult{}, mfa.ErrExpiredChallenge
+	}
+	if !d.StepStartedAt.IsZero() {
+		return s.redeemStepUpLink(ctx, d, ua, ip)
 	}
 	prepared, err := s.records.factors.PrepareLink(ctx, d.LinkChallengeDigest, d.Primary.FactorID, func(b mfa.Binding, _ mfa.Choice) (mfa.Proof, error) {
 		if b.UserID != d.UserID || b.Scope.TeamID != d.PreferredTeamID || d.Root.ID != b.Root || d.Root.Generation != b.Generation {

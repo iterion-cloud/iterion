@@ -213,6 +213,32 @@ func (t *cloudRoundTripper) sendPane(req *http.Request, epoch uint64, access str
 			refreshCleared = refreshCleared || c.MaxAge < 0
 		}
 	}
+	if strings.HasSuffix(req.URL.Path, mfaclient.StepUpPath) && resp.StatusCode/100 == 2 {
+		var result struct {
+			ID       string `json:"act_id"`
+			Lineage  string `json:"session_lineage"`
+			Done     bool   `json:"done"`
+			Replayed bool   `json:"replayed"`
+			Access   string `json:"access_token"`
+			Refresh  string `json:"refresh_token"`
+			User     struct {
+				ID string `json:"id"`
+			} `json:"user"`
+		}
+		// Native panes have no browser cookie jar for a provider handoff.
+		// Only adopt a complete delivery for the actor named by this pane.
+		if !delivery || resp.StatusCode != http.StatusOK || rotated == "" || refresh == "" || accessCleared || refreshCleared ||
+			!readPaneEnvelope(resp, &result) || result.Done || result.Replayed || result.Access != "" || result.Refresh != "" ||
+			result.User.ID == "" || req.Header.Get("X-Iterion-Expected-Lineage") == "" ||
+			result.User.ID != req.Header.Get("X-Iterion-Expected-Actor") ||
+			result.Lineage == "" || result.Lineage == req.Header.Get("X-Iterion-Expected-Lineage") ||
+			result.ID != req.Header.Get(mfaclient.ActHeader) ||
+			(resp.Header.Get(mfaclient.ActHeader) != "" && result.ID != resp.Header.Get(mfaclient.ActHeader)) ||
+			(resp.Header.Get("act_id") != "" && result.ID != resp.Header.Get("act_id")) {
+			resp.Body.Close()
+			return paneChanged(req), nil
+		}
+	}
 	var proofUntil time.Time
 	ended := accessCleared && refreshCleared
 	if delivery && (resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusServiceUnavailable) {
@@ -222,7 +248,7 @@ func (t *cloudRoundTripper) sendPane(req *http.Request, epoch uint64, access str
 				ExpiresAt time.Time `json:"expires_at"`
 			} `json:"challenge"`
 		}
-		if readPaneFailure(resp, &answer) {
+		if readPaneEnvelope(resp, &answer) {
 			switch {
 			case answer.Code == "mfa_required" && strings.HasSuffix(req.URL.Path, "/api/me/password"):
 				ended, proofUntil = true, answer.Challenge.ExpiresAt
@@ -270,7 +296,7 @@ func paneReplacesRoot(r *http.Request) bool {
 	path := r.URL.Path
 	switch r.Method {
 	case http.MethodPost:
-		return strings.HasSuffix(path, "/api/me/mfa/totp/finish") || strings.HasSuffix(path, "/api/me/password") || strings.HasSuffix(path, "/api/me/sessions/revoke-all")
+		return strings.HasSuffix(path, mfaclient.StepUpPath) || strings.HasSuffix(path, "/api/me/mfa/totp/finish") || strings.HasSuffix(path, "/api/me/password") || strings.HasSuffix(path, "/api/me/sessions/revoke-all")
 	case http.MethodDelete:
 		return strings.Contains(path, "/api/me/mfa/factors/")
 	}
@@ -280,7 +306,7 @@ func paneReplacesRoot(r *http.Request) bool {
 // A rejected proof must reach its form once. Only inspect the small
 // error envelope on protected factor routes and restore the stream.
 func proofRefused(req *http.Request, resp *http.Response) bool {
-	if strings.HasSuffix(req.URL.Path, "/api/auth/mfa/verify") {
+	if strings.HasSuffix(req.URL.Path, mfaclient.StepUpPath) || strings.HasSuffix(req.URL.Path, mfaclient.VerifyPath) {
 		return true
 	}
 	if !strings.Contains(req.URL.Path, "/api/me/mfa/") {
@@ -289,10 +315,10 @@ func proofRefused(req *http.Request, resp *http.Response) bool {
 	var failure struct {
 		Code string `json:"error_code"`
 	}
-	return !readPaneFailure(resp, &failure) || failure.Code == "mfa_invalid"
+	return !readPaneEnvelope(resp, &failure) || failure.Code == "mfa_invalid"
 }
 
-func readPaneFailure(resp *http.Response, target any) bool {
+func readPaneEnvelope(resp *http.Response, target any) bool {
 	body := resp.Body
 	buf, err := io.ReadAll(io.LimitReader(body, 16<<10))
 	resp.Body = struct {

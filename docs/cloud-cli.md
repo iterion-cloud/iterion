@@ -106,9 +106,35 @@ This invalidates the previous batch. Both MFA commands use a fresh session
 and leave the stored personal access token alone. `remote me password` also
 prompts for the second factor when needed.
 
+### Verify an action in progress
+
+An interactive command using a fresh session can receive `step_up_required`
+when the proof is too old or the action requires another method. Enter the
+requested password, authenticator code or eligible recovery code at the hidden
+prompt. A successful answer replaces only this session. Type `yes` to send
+the same request with its original operation ID. The server checks your
+permissions again. If a grant was withdrawn, verification cannot restore it.
+Restart an enrolment that was already waiting for confirmation with a new
+setup key. Use Studio for verification through a linked provider.
+
+If the connection drops during verification, a code may already have been
+used. Check the account before starting over. An operation reference helps
+the operator reconcile a lost response. A dispatch receipt alone cannot
+supply the original run or prove that a provider token was refreshed.
+Check its status before issuing a new command.
+
+Non-interactive commands stop on `step_up_required`. Personal access tokens
+cannot answer a challenge. A policy refusal returns `mfa_pat_refused`.
+Even a newly minted token cannot meet a maximum age.
+If policy removes the age, the token must still meet the category minimum
+and proof requirements with its original proofs. Removing the age grants
+no new permissions and cannot lift a session-only restriction. Examples
+include minting credentials, changing a password or address, managing factors
+and signing out everywhere once step-up is armed.
+
 ### Recover an account as an operator
 
-A personal access token cannot satisfy a platform step-up. Use an interactive
+A personal access token cannot perform an administrator factor reset. Use an interactive
 platform session or have the deployment operator run the following in a
 private terminal with the cloud configuration, database, fleet registry and
 key ring available.

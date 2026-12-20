@@ -196,6 +196,11 @@ func (s *Server) eraseAccountHoldings(ctx context.Context, u identity.User, out 
 			out.PoolPledgesRemoved++
 		}
 	}
+	if s.oauthPending != nil {
+		if err := s.oauthPending.DeleteByUser(ctx, u.ID); err != nil {
+			return fmt.Errorf("erase pending subscription authorizations: %w", err)
+		}
+	}
 	if s.oauthStore != nil {
 		recs, err := s.oauthStore.ListByUser(ctx, u.ID)
 		if err != nil {

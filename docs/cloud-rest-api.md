@@ -124,7 +124,7 @@ JWT layer.
 | `POST` | `/api/auth/password/change` | public (legacy) | First-login password rotation for `pending_password_change` users (`409` below) |
 | `POST` | `/api/auth/password/reset/request` | public | Mint + email a reset token (always 200, no enumeration) |
 | `POST` | `/api/auth/password/reset/confirm` | public | Redeem `iar_…`, set new password, issue fresh session (`409` below) |
-| `POST` | `/api/auth/email/confirm` | public | Redeem the `iae_…` link `POST /api/me/email` sent: the account moves to the address the link reached (`200 {"email"}`); opens no session. The personal organization and team follow where their slug or name is still the one derived from the old address (the `user.email_changed` audit line names them, `personal_space_renamed`, or what failed, `personal_space_error`; the change stands either way). `400 email_change_link_invalid` (unknown, used, expired, or the account's address or status moved since), `409 email_taken` |
+| `POST` | `/api/auth/email/confirm` | public | Redeem the `iae_…` link `POST /api/me/email` sent: the account moves to the address the link reached (`200 {"email"}`); opens no session. The personal organization and team follow where their slug or name is still the one derived from the old address (the `user.email_changed` audit line names them, `personal_space_renamed`, or what failed, `personal_space_error`; the change stands either way). `400 email_change_link_invalid` (unknown, used, expired, account changed, or the originating session no longer meets the security policy). Once step-up is armed, confirmation also checks that session and the freshness of its proof. If the check fails, the address stays unchanged. Verify again in account settings and request a new link. Another account holding the address returns `409 email_taken`. |
 | `GET` | `/api/auth/providers` | public | List configured OIDC connectors + `signup_mode` |
 | `GET` | `/api/auth/oidc/{provider}/start` | public | Start OIDC dance |
 | `GET` | `/api/auth/oidc/{provider}/callback` | public | OIDC redirect target |
@@ -134,17 +134,35 @@ JWT layer.
 | `POST` | `/api/auth/me/team/{team_id}` | member, session access token (a PAT answers `403`) | Switch active team |
 | `POST` | `/api/auth/me/org/{org_id}` | member, session access token (a PAT answers `403`) | Switch active org (re-issues the JWT; validates org then team) |
 | `GET` | `/api/me/mfa` | authenticated | List factor identifiers, methods, algorithms and unusable records |
+| `POST` | `/api/me/mfa/step-up/verify` | initiating session | Answer a proof request on this session and receive its replacement or the next challenge |
 | `POST` | `/api/me/mfa/totp/begin` | fresh enrollment proof | Display the provisioning URI once and retain `id` and `ticket` until `expires_at` |
 | `POST` | `/api/me/mfa/totp/finish` | same enrollment session | Confirm with `id`, `ticket` and `code`. First enrollment replaces the session and returns `codes` once |
 | `POST` | `/api/me/mfa/recovery` | fresh account security proof | Replace all previous recovery codes and return the new `codes` once |
 | `DELETE` | `/api/me/mfa/factors/{id}` | fresh account security proof | Remove the named factor. Removing the last one replaces the session |
 | `POST` | `/api/me/password` | member, a live session (below); a personal access token answers `403` | Self-service password change (`409` below); personal access tokens and connected SSO identities are kept. The current-password proof is throttled like the sign-in (`429`) and feeds the account's lockout |
-| `POST` | `/api/me/email` | member, a live session (below); a personal access token answers `403` | Ask to move the account to `new_email`, proven by `current_password` (throttled like the sign-in, `429`, and feeding the lockout): `202 {"pending_email","expires_at"}` and a single-use link valid 60 minutes is mailed to the **new** address; nothing changes until `POST /api/auth/email/confirm`, and a new request replaces the pending one; every account revocation (password change or reset, sign out everywhere, disable, erasure) ends it. Sessions are kept. `400 invalid_email`/`email_unchanged`, `409 email_taken` (another account holds the address, now or in its history), `password_required` (an SSO-only account sets a password first), `email_delivery_unavailable` (no mailer), `email_declared_by_operator` (the `ITERION_BOOTSTRAP_ADMIN_EMAIL` account). An address an account held stays its own until its erasure ([ADR-185](adr/185-an-account-email-changes-only-on-proof-of-the-new-mailbox.md)) |
+| `POST` | `/api/me/email` | member, a live session (below); a personal access token answers `403` | Ask to move the account to `new_email`, proven by `current_password` (throttled like the sign-in, `429`, and feeding the lockout): `202 {"pending_email","expires_at"}` and a single-use link valid for at most 60 minutes is mailed to the **new** address; nothing changes until `POST /api/auth/email/confirm`, and a new request replaces the pending one; every account revocation (password change or reset, sign out everywhere, disable, erasure) ends it. Sessions are kept. `400 invalid_email`/`email_unchanged`, `409 email_taken` (another account holds the address, now or in its history), `password_required` (an SSO-only account sets a password first), `email_delivery_unavailable` (no mailer), `email_declared_by_operator` (the `ITERION_BOOTSTRAP_ADMIN_EMAIL` account). An address an account held stays its own until its erasure ([ADR-185](adr/185-an-account-email-changes-only-on-proof-of-the-new-mailbox.md)) |
 | `POST` | `/api/me/sessions/revoke-all` | member, a live session (below) | Sign out every device, revoke every personal access token of the account and remove every SSO identity a signed-in session connected (the one the account was created or first signed in with stays; a password-less account whose every remaining identity was session-written keeps its oldest). The invitations those tokens emailed stay listed but are refused at lookup and accept (**410**, ADR-174) — an admin disable leaves them the same way. A cleanup step failing after the record answers `503 signout_cleanup_failed` — sign in again and repeat |
 
 Source: [pkg/server/auth_routes.go](../pkg/server/auth_routes.go) +
 [pkg/server/password_routes.go](../pkg/server/password_routes.go) +
 [pkg/server/email_change_routes.go](../pkg/server/email_change_routes.go).
+
+A `403 step_up_required` response describes the destination `scope`, the
+`category` when applicable and the required proof. If `challenge` is present,
+send its `ticket` and one offered `factor_id`, `method` and `code` to
+`POST /api/me/mfa/step-up/verify` using the initiating session. For an
+offered link, omit the code and open `authorize_url` as for sign-in below.
+Only an offered method can satisfy this request. A further challenge
+supersedes the previous ticket. If no method is available, sign in again
+with an eligible credential. A personal access token cannot answer a
+challenge.
+
+Success replaces the session and retires the previous lineage. It leaves
+the original operation unexecuted. Check `session_lineage` and the current
+account before reviewing and explicitly resubmitting that operation. Use
+a separate request id for verification. If the response was lost, check
+`/api/auth/me` before continuing. Never automatically resend a proof or a
+protected write. Restart pending forge connections after session replacement.
 
 A `403 mfa_required` response contains an expiring `challenge` and opens no
 session. Select an entry from `challenge.factors` and post its `id` as
@@ -222,7 +240,7 @@ and session that opened the editor, send `X-Iterion-Expected-Actor` and
 `X-Iterion-Expected-Lineage` from the personal policy response. Reload after
 `409 session_changed` or `409 mfa_policy_conflict`. Correct malformed settings
 on `400 mfa_policy_invalid` and infeasible settings on `403 mfa_policy_not_met`.
-After `403 step_up_required`, authenticate again and review the edit before
+After `403 step_up_required`, complete the offered proof and review the edit before
 submitting. A personal access token whose frozen proof fails the destination’s
 policy receives `403 mfa_pat_refused`. A server that cannot establish the
 enforcement state refuses authenticated service with `503 mfa_state_unknown`.

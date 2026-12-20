@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
-	"github.com/iterion-cloud/iterion/pkg/botsource"
 	"github.com/iterion-cloud/iterion/pkg/bundle"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ast"
 	"github.com/iterion-cloud/iterion/pkg/dsl/parser"
@@ -48,7 +47,9 @@ var botCredentialFactKeys = map[string]bool{
 	// Host capabilities act with a server-held credential (board, the
 	// tenant's connectors, run operations).
 	"capabilities": true,
-	// The stored connection a connector action authenticates with.
+	// A connector can retain a stored connection but change the
+	// operation that is authorized to use it.
+	"action":     true,
 	"connection": true,
 }
 
@@ -60,7 +61,16 @@ var botCredentialFactKeys = map[string]bool{
 // credential-deciding properties of each workflow file (botCredentialFactKeys).
 // Two bundles with equal fact sets spend the same credentials the same way.
 type botCredentialFactSet struct {
-	Routing          *bundle.RoutingSpec        `json:"routing,omitempty"`
+	Routing *bundle.RoutingSpec `json:"routing,omitempty"`
+	// Invocation rules, legacy forge grants and label visibility all
+	// decide which live routes can use a bot. An omitted enabled flag
+	// has the same effect as explicit true.
+	Disabled         bool                       `json:"disabled,omitempty"`
+	Invocations      []bundle.Invocation        `json:"invocations,omitempty"`
+	ForgeEvents      []string                   `json:"forge.events,omitempty"`
+	ForgeLabels      []string                   `json:"forge.labels,omitempty"`
+	ForgeWebhook     *bundle.ForgeWebhookHints  `json:"forge.webhook,omitempty"`
+	ForgePush        string                     `json:"forge.push,omitempty"`
 	ForgeSecret      string                     `json:"forge.secret,omitempty"`
 	ForgeTokenScopes map[string]string          `json:"forge.token_scopes,omitempty"`
 	ForgeReviewBots  []string                   `json:"forge.review_bots,omitempty"`
@@ -104,7 +114,21 @@ func botCredentialFacts(files map[string]string) botCredentialFactSet {
 		if m.Routing != nil {
 			f.Routing = m.Routing
 		}
+		f.Disabled = !m.IsEnabled()
+		if len(m.Invocations) != 0 {
+			f.Invocations = m.Invocations
+		}
 		if m.Forge != nil {
+			if len(m.Forge.Events) != 0 {
+				f.ForgeEvents = m.Forge.Events
+			}
+			if len(m.Forge.Labels) != 0 {
+				f.ForgeLabels = m.Forge.Labels
+			}
+			f.ForgeWebhook = m.Forge.Webhook
+			if mode := m.Forge.PushMode(); mode != bundle.ForgePushNone {
+				f.ForgePush = mode
+			}
 			f.ForgeSecret = m.Forge.SecretName()
 			if len(m.Forge.TokenScopes) > 0 {
 				f.ForgeTokenScopes = m.Forge.TokenScopes
@@ -211,6 +235,24 @@ func (f botCredentialFactSet) changedFrom(before botCredentialFactSet) []string 
 	if !same(f.Routing, before.Routing) {
 		changed = append(changed, "routing")
 	}
+	if f.Disabled != before.Disabled {
+		changed = append(changed, "enabled")
+	}
+	if !same(f.Invocations, before.Invocations) {
+		changed = append(changed, "invocations")
+	}
+	if !same(f.ForgeEvents, before.ForgeEvents) {
+		changed = append(changed, "forge.events")
+	}
+	if !same(f.ForgeLabels, before.ForgeLabels) {
+		changed = append(changed, "forge.labels")
+	}
+	if !same(f.ForgeWebhook, before.ForgeWebhook) {
+		changed = append(changed, "forge.webhook")
+	}
+	if f.ForgePush != before.ForgePush {
+		changed = append(changed, "forge.push")
+	}
 	if f.ForgeSecret != before.ForgeSecret {
 		changed = append(changed, "forge.secret")
 	}
@@ -256,12 +298,10 @@ func (e botCredentialWriteRefusal) Unwrap() error { return e.err }
 // the bot spends, and outlive the credential writing them, so they ask what
 // a webhook's update asks (auth.MintTeamToken): a personal access token
 // changes none (403), the access token of a revoked session neither (401).
-// A write that leaves every fact as stored stays open to any credential. A
-// nil stored bundle is a creation, judged against the empty set: a new bot
-// naming any credential fact is a change. A refusal is a
-// botCredentialWriteRefusal.
-func (s *Server) botCredentialWriteAdmitted(ctx context.Context, slug string, stored, next map[string]string) error {
-	changed := botCredentialFacts(next).changedFrom(botCredentialFacts(stored))
+// An unchanged projection needs only its ordinary grant. A creation
+// considers both the facts it introduces and those it may shadow.
+// A refusal is a botCredentialWriteRefusal.
+func (s *Server) botCredentialWriteAdmitted(ctx context.Context, slug string, changed []string) error {
 	if len(changed) == 0 {
 		return nil
 	}
@@ -275,35 +315,13 @@ func (s *Server) botCredentialWriteAdmitted(ctx context.Context, slug string, st
 // writeBotCredentialRefusal answers a botCredentialWriteRefusal as the
 // chokepoint's refusal it carries, and reports whether err was one.
 func (s *Server) writeBotCredentialRefusal(w http.ResponseWriter, r *http.Request, err error) bool {
+	if errors.Is(err, errBotAnswered) {
+		return true
+	}
 	var refused botCredentialWriteRefusal
 	if !errors.As(err, &refused) {
 		return false
 	}
 	s.derivationError(w, r, refused.err)
 	return true
-}
-
-// botFallThroughFiles is the bundle the lanes naming slug run once the
-// tenant's row of it is gone: for a team row, the platform row or the baked
-// catalogue bot of that slug (resolveBotTier without the team tier); for a
-// platform row, the baked catalogue bot. Nil when nothing would answer —
-// the lanes then run no bot at all.
-func (s *Server) botFallThroughFiles(ctx context.Context, tenantID, slug string) (map[string]string, error) {
-	if !botsource.IsPlatform(tenantID) {
-		hit, found, err := s.resolveBotTier(ctx, "", slug, "")
-		if err != nil {
-			return nil, fmt.Errorf("resolve the bot %q the lanes fall through to: %w", slug, err)
-		}
-		if !found {
-			return nil, nil
-		}
-		if hit.origin == "platform" {
-			return hit.row.Files, nil
-		}
-	}
-	files, _, err := s.catalogBundleFiles(slug)
-	if err != nil {
-		return nil, fmt.Errorf("read the catalogue bot %q the lanes fall through to: %w", slug, err)
-	}
-	return files, nil
 }

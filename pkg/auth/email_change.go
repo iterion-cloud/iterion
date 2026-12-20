@@ -32,7 +32,9 @@ const noticeSendTimeout = 30 * time.Second
 // EmailChange is the one pending address change of an account at rest:
 // its _id is the account's, so a new request replaces the previous one and
 // the link it carried. The plaintext token travels only in the email; only
-// its hash is persisted.
+// its hash is persisted. The door lives as long as the link: it is judged
+// on the requesting lineage's standing, never on the expiry of the access
+// token that asked for it.
 type EmailChange struct {
 	Lineage       string `bson:"lineage,omitempty"`
 	StandingStamp int64  `bson:"standing_stamp,omitempty"`

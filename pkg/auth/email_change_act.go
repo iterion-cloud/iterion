@@ -7,7 +7,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/identity"
 	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
 )
@@ -25,7 +24,7 @@ func (s *Service) putEmailAct(ctx context.Context, before identity.User, rec Ema
 	rec.StandingStamp = before.StandingStamp
 	return credentialtx.Retry(ctx, s.records.acts.timeout, func(attempt context.Context) error {
 		return s.records.acts.runner.Run(attempt, func(tx context.Context) error {
-			u, v, err := s.presentation(tx, id, mfa.AccountScope(), mfa.Check)
+			u, v, err := s.authorizeAction(tx, id, accountAction("change-email", id.UserID))
 			if err != nil {
 				return err
 			}
@@ -51,7 +50,10 @@ func (s *Service) putEmailAct(ctx context.Context, before identity.User, rec Ema
 }
 
 // The one-time mailbox proof authenticates the link. It does not replace
-// the original session's standing, and no new session is minted.
+// the original session's standing, and no new session is minted. The door
+// outlives the access token that asked for it: the confirmation is judged
+// on the requesting lineage's standing until the link's own expiry, and
+// once step-ups are armed on the current account_security policy (D8).
 func (s *Service) confirmEmailAct(ctx context.Context, rec EmailChange) (EmailChangeResult, error) {
 	if rec.Lineage == "" || rec.RequestID == "" {
 		return EmailChangeResult{}, ErrEmailChangeLinkInvalid
@@ -103,8 +105,14 @@ func (s *Service) commitEmailAct(ctx context.Context, actor Identity, version in
 		live.Generation != rec.Generation || live.UserID != rec.UserID || live.StandingStamp != rec.StandingStamp || live.ConsumedAt != nil {
 		return identity.User{}, ErrEmailChangeLinkInvalid
 	}
-	u, v, err := s.presentation(ctx, actor, mfa.AccountScope(), mfa.Check)
-	if errors.Is(err, ErrSessionRevoked) || errors.Is(err, ErrSessionNotFound) || errors.Is(err, ErrAccountDisabled) || errors.Is(err, ErrPasswordChangeRequired) {
+	// The link names the requesting lineage. Recheck that lineage's
+	// current account policy before consuming the link. A public caller
+	// cannot answer a challenge on the requester's behalf.
+	u, v, err := s.authorizeAction(ctx, actor, accountAction("change-email", actor.UserID))
+	if errors.Is(err, ErrStepUp) || errors.Is(err, ErrRestricted) || errors.Is(err, ErrNotDerivable) {
+		return identity.User{}, ErrEmailChangeLinkInvalid
+	}
+	if errors.Is(err, ErrTokenExpired) || errors.Is(err, ErrSessionRevoked) || errors.Is(err, ErrSessionNotFound) || errors.Is(err, ErrAccountDisabled) || errors.Is(err, ErrPasswordChangeRequired) {
 		return identity.User{}, ErrEmailChangeLinkInvalid
 	}
 	if err != nil {

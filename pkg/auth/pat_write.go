@@ -14,26 +14,31 @@ func (s *Service) PATWrite(ctx context.Context, actor Identity, team, kind strin
 	if !s.RecordsEnabled() || actor.Credential != CredentialAccessToken {
 		return false, ErrNotDerivable
 	}
+	a := mfa.Action{Operation: kind, Target: actor.UserID, Scope: mfa.PlatformScope(), Category: mfa.Platform}
+	if team != "" {
+		a.Scope = mfa.ScopeForTeam("", team)
+		a.Category = mfa.Credentials
+		a.Grant = mfa.PinnedMember
+		a.Target = team
+	}
+	if kind == "enable-pat" && len(inputs) > 0 {
+		a.Target = inputs[0]
+	}
+	if len(inputs) > 1 && inputs[1] != "" {
+		a.Target = inputs[1]
+	}
+	starter, err := s.PlanAction(ctx, actor, a)
+	if err != nil {
+		return false, err
+	}
 	check := func(ctx context.Context) (Write, error) {
-		scope := mfa.PlatformScope()
-		if team != "" {
-			t, err := s.store.GetTeam(ctx, team)
-			if err != nil {
-				return Write{}, err
-			}
-			if _, err = s.store.GetMembership(ctx, actor.UserID, t.ID); err != nil {
-				return Write{}, err
-			}
-			scope = landing(t.OrgID, t.ID)
-		}
-		u, v, err := s.presentation(ctx, actor, scope, mfa.Rescope)
-		if err != nil {
-			return Write{}, err
-		}
-		if v.Restricted() || (team == "" && (!u.IsSuperAdmin || !actor.IsSuperAdmin)) {
-			return Write{}, ErrNotDerivable
-		}
-		return Write{ctx: ctx, actor: u, verdict: v}, nil
+		var w Write
+		err := s.policyRead(ctx, func(tx context.Context) error {
+			u, v, err := s.checkStarter(tx, starter)
+			w = Write{ctx: tx, actor: u, verdict: v}
+			return err
+		})
+		return w, err
 	}
 	b := actBinding{actor: actor.UserID, target: actor.UserID, kind: kind, inputs: append([]string{team}, inputs...)}
 	return s.records.acts.run(ctx, func(attempt context.Context) (actBinding, prepareAct, error) {
@@ -53,9 +58,6 @@ func (s *Service) PATWrite(ctx context.Context, actor Identity, team, kind strin
 					if err = s.reviewPATDeadline(tx, w.actor, team); err != nil {
 						return err
 					}
-				}
-				if !s.MFAAvailable() {
-					return ErrMFAUnknown
 				}
 				if !actor.ExpiresAt.IsZero() && !s.now().Before(actor.ExpiresAt) {
 					return ErrTokenExpired

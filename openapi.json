@@ -204,6 +204,9 @@
           "restricted": {
             "type": "boolean"
           },
+          "session_lineage": {
+            "type": "string"
+          },
           "user": {
             "$ref": "#/components/schemas/UserView"
           }
@@ -5743,6 +5746,23 @@
         ],
         "type": "object"
       },
+      "Scope": {
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "team_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
       "SecretsStep": {
         "properties": {
           "bound": {
@@ -11064,6 +11084,52 @@
         ],
         "type": "object"
       },
+      "stepUpResponse": {
+        "properties": {
+          "act_id": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string"
+          },
+          "challenge": {
+            "$ref": "#/components/schemas/Prompt"
+          },
+          "error": {
+            "type": "string"
+          },
+          "error_code": {
+            "type": "string"
+          },
+          "maximum_age_seconds": {
+            "type": "integer"
+          },
+          "minimum": {
+            "type": "string"
+          },
+          "proof_kind": {
+            "type": "string"
+          },
+          "required_proof": {
+            "type": "string"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/Scope"
+          }
+        },
+        "required": [
+          "act_id",
+          "category",
+          "scope",
+          "minimum",
+          "proof_kind",
+          "maximum_age_seconds",
+          "error_code",
+          "error",
+          "required_proof"
+        ],
+        "type": "object"
+      },
       "teamSummaryView": {
         "properties": {
           "created_at": {
@@ -15776,6 +15842,103 @@
           }
         },
         "summary": "POST /api/me/mfa/recovery",
+        "tags": [
+          "me"
+        ]
+      }
+    },
+    "/api/me/mfa/step-up/verify": {
+      "post": {
+        "description": "Verify an offered proof on the initiating session. A link returns an authorization URL. A further challenge replaces the ticket. Success replaces the session without executing the original action. Review it before resubmitting. Never automatically repeat a lost answer.",
+        "operationId": "postMeMfaStepUpVerify",
+        "parameters": [
+          {
+            "description": "Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Fa-f0-9]{32}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Refuse a write if its authenticated session changed after the caller prepared it (409 session_changed).",
+            "in": "header",
+            "name": "X-Iterion-Expected-Actor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Refuse a write if its authenticated session changed after the caller prepared it (409 session_changed).",
+            "in": "header",
+            "name": "X-Iterion-Expected-Lineage",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/verifyFactorRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/AuthSessionResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ActReceipt"
+                    },
+                    {
+                      "$ref": "#/components/schemas/linkAuthorization"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "description": "Authentication required or mfa_invalid"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/stepUpResponse"
+                }
+              }
+            },
+            "description": "A further proof is needed or access was refused"
+          },
+          "409": {
+            "description": "mfa_ambiguous_code or credential_change_busy"
+          },
+          "422": {
+            "description": "idempotency_key_mismatch"
+          },
+          "429": {
+            "description": "Throttled like a sign-in"
+          },
+          "503": {
+            "description": "No confirmed session replacement. Check the current session before starting a fresh challenge."
+          }
+        },
+        "summary": "POST /api/me/mfa/step-up/verify",
         "tags": [
           "me"
         ]

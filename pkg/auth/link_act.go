@@ -85,6 +85,14 @@ func (s *Service) autoLink(ctx context.Context, l identity.OIDCLink) error {
 }
 
 func (s *Service) connect(ctx context.Context, ext oidc.ExternalUser, actor Identity) (LinkWrite, error) {
+	if start, ok := ctx.Value(linkStartKey{}).(resumedLink); ok {
+		if start.user != actor.UserID || start.root != actor.SessionLineage || start.generation != actor.SessionGeneration || start.provider != ext.Provider {
+			return LinkWrite{}, ErrNotDerivable
+		}
+		actor.ExpiresAt = start.AccessExpires
+	} else if s.StepUpArmed() {
+		return LinkWrite{}, ErrNotDerivable
+	}
 	if actor.SessionLineage == "" || actor.UserID == "" {
 		return LinkWrite{}, ErrTokenInvalid
 	}
@@ -131,6 +139,13 @@ func (s *Service) linkAct(ctx context.Context, actor Identity, l identity.OIDCLi
 		if err != nil {
 			return identity.User{}, v, err
 		}
+		start, started := ctx.Value(linkStartKey{}).(resumedLink)
+		if !unlink && !started && s.StepUpArmed() {
+			return identity.User{}, v, ErrNotDerivable
+		}
+		if started && u.StandingStamp != start.StandingStamp {
+			return identity.User{}, v, ErrSessionRevoked
+		}
 		if v.Restricted() {
 			proof := mfa.RemovedIdentity{Provider: l.Provider, Subject: l.ProviderUserID}
 			if unlink || u.Provenance == nil || !slices.ContainsFunc(u.Provenance.Removed, func(e identity.LinkEntry) bool {
@@ -138,6 +153,17 @@ func (s *Service) linkAct(ctx context.Context, actor Identity, l identity.OIDCLi
 			}) {
 				return identity.User{}, v, ErrRestricted
 			}
+		}
+		if !v.Restricted() {
+			action := accountAction(kind, l.Provider)
+			if unlink {
+				_, a, err := s.facts(ctx, u)
+				if err != nil {
+					return identity.User{}, mfa.Verdict{}, err
+				}
+				excludeLink(&action, a, l.Provider)
+			}
+			return s.authorizeAction(ctx, actor, action)
 		}
 		return u, v, nil
 	}
@@ -179,7 +205,7 @@ func (s *Service) linkAct(ctx context.Context, actor Identity, l identity.OIDCLi
 					if err = s.unlink(tx, id, l.Provider, l.ProviderUserID); err != nil {
 						return err
 					}
-					p.RemoveLink(l.Provider, l.ProviderUserID, false, s.now())
+					p.RemoveLink(l.Provider, l.ProviderUserID, v.Authority().Met, s.now())
 				} else {
 					changed, err = s.recordLink(tx, live, a, p, l, v, auto, flow)
 					if err != nil || !changed {
@@ -192,7 +218,11 @@ func (s *Service) linkAct(ctx context.Context, actor Identity, l identity.OIDCLi
 				if !actor.ExpiresAt.IsZero() && !s.now().Before(actor.ExpiresAt) {
 					return ErrTokenExpired
 				}
-				if err = s.afterChange(tx, prior, mfa.UnprovedRemoval); err != nil {
+				cause := mfa.UnprovedRemoval
+				if unlink && v.Authority().Met {
+					cause = mfa.ProvedRemoval
+				}
+				if err = s.afterChange(tx, prior, cause); err != nil {
 					return err
 				}
 				if err := s.reportRecovery(tx, live, a); err != nil {
@@ -240,7 +270,8 @@ func (s *Service) recordLink(ctx context.Context, u identity.User, a mfa.Account
 	}
 	c := mfa.AutoLink(identity.LinkCredentialID(l.Provider, l.ProviderUserID), l.Provider, anchor, u.CredentialVersion+1)
 	if !auto {
-		c = a.SessionPrimary(c, v.Assurance().Latest(), false)
+		authority := v.Authority()
+		c = a.SessionPrimary(c, authority.Proofs, authority.Met)
 	}
 	l.Provenance = l.BindLink(c, s.now())
 	if flow != nil {
@@ -331,4 +362,60 @@ func (s *Service) MayProveRemovedLink(ctx context.Context, id Identity, provider
 	u, v, err := s.StandingFor(ctx, id, mfa.ProveHeldFactor)
 	return err == nil && v.Restricted() && u.Provenance != nil &&
 		slices.ContainsFunc(u.Provenance.Removed, func(e identity.LinkEntry) bool { return e.Provider == provider && e.Subject != "" })
+}
+
+type linkStartKey struct{}
+
+// The provider must answer for the exact account and lineage admitted
+// before the browser handoff. No bearer value is persisted here.
+type resumedLink struct {
+	oidc.LinkStart
+	user, root, provider string
+	generation           int64
+}
+
+// StartLink checks the affected account before handing off to the provider.
+// The restricted exception only permits proof of a previously removed link.
+func (s *Service) StartLink(ctx context.Context, id Identity, provider string) (oidc.LinkStart, error) {
+	if id.Credential != CredentialAccessToken || provider == "" || id.ExpiresAt.IsZero() {
+		return oidc.LinkStart{}, ErrNotDerivable
+	}
+	var start oidc.LinkStart
+	err := s.policyRead(ctx, func(tx context.Context) error {
+		u, v, err := s.presentation(tx, id, mfa.AccountScope(), mfa.Check)
+		if err != nil {
+			return err
+		}
+		if v.Restricted() {
+			if !s.MayProveRemovedLink(tx, id, provider) {
+				return ErrRestricted
+			}
+		} else if _, _, err = s.authorizeAction(tx, id, accountAction("sso-link", provider)); err != nil {
+			return err
+		}
+		start = oidc.LinkStart{Version: 1, StandingStamp: u.StandingStamp, AccessExpires: id.ExpiresAt}
+		return nil
+	})
+	return start, err
+}
+
+// ResumeLink authenticates pending state before provider exchange. The
+// write checks this same session and stamp under the transaction.
+func (s *Service) ResumeLink(ctx context.Context, p oidc.PendingAuth) (context.Context, error) {
+	start := p.LinkStart
+	if start == (oidc.LinkStart{}) && !s.StepUpArmed() {
+		return ctx, nil
+	}
+	if start.Version != 1 || start.AccessExpires.IsZero() {
+		return ctx, ErrNotDerivable
+	}
+	actor := Identity{UserID: p.LinkUserID, Credential: CredentialAccessToken, ExpiresAt: start.AccessExpires, SessionLineage: p.LinkSessionLineage, SessionGeneration: p.LinkSessionGeneration}
+	live, err := s.StartLink(ctx, actor, p.Provider)
+	if err != nil {
+		return ctx, err
+	}
+	if live.StandingStamp != start.StandingStamp {
+		return ctx, ErrSessionRevoked
+	}
+	return context.WithValue(ctx, linkStartKey{}, resumedLink{LinkStart: start, user: actor.UserID, root: actor.SessionLineage, generation: actor.SessionGeneration, provider: p.Provider}), nil
 }
