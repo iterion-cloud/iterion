@@ -39,10 +39,11 @@ const (
 // are validated by the jwt parser via RegisteredClaims; the rest are read after
 // the signature + standard-claim checks pass.
 type idTokenClaims struct {
-	Subject       string `json:"sub"`
-	Email         string `json:"email"`
-	EmailVerified bool   `json:"email_verified"`
-	Name          string `json:"name"`
+	AuthTime      json.RawMessage `json:"auth_time,omitempty"`
+	Subject       string          `json:"sub"`
+	Email         string          `json:"email"`
+	EmailVerified bool            `json:"email_verified"`
+	Name          string          `json:"name"`
 	jwt.RegisteredClaims
 }
 

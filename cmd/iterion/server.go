@@ -555,9 +555,8 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		return migrate.LoadRoles(ctx, st.DB(), snapshotID)
 	})
 	migrationLedger := mongostore.NewSchemaMigrations(st.DB())
-	enforcement, observe := enforcementArm(&records, cfg.Auth.PasswordHash.ArmPoll, migrationLedger)
-	authStack.authSvc.SetEnforcementObserver(observe)
-	if _, err := startPasswordSealingArming(rootCtx, migrationLedger, sealingArmed, cfg.Auth.PasswordHash.ArmPoll, logger, keyChecks.divergent, records, enforcement); err != nil {
+	arms := mfaObservers(authStack.authSvc, records, cfg.Auth.PasswordHash.ArmPoll, migrationLedger)
+	if _, err := startPasswordSealingArming(rootCtx, migrationLedger, sealingArmed, cfg.Auth.PasswordHash.ArmPoll, logger, keyChecks.divergent, arms...); err != nil {
 		return fmt.Errorf("server: %w", err)
 	}
 

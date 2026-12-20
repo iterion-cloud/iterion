@@ -11,6 +11,7 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { pauseSockets } from "@/api/socketSession";
 import { forgetLostRunsForTest } from "@/lib/lostRuns";
 import { createRunStore, RunStoreProvider } from "@/store/run";
 
@@ -85,6 +86,30 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+it("retires the old transport, stamps answers and reconnects only subscriptions after proof", async () => {
+  const store = createRunStore();
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(RunStoreProvider, { store, children });
+  const { result } = renderHook(() => useRunWebSocket("run-a"), { wrapper });
+  await flushMicrotasks();
+  const old = FakeWebSocket.instances[0];
+  if (!old) throw new Error("Missing first socket");
+  act(() => old.open());
+  result.current.subscribeLogs();
+  result.current.send({ type: "answer", payload: { answers: {} } });
+  expect(JSON.parse(old.sent[2] ?? "{}").payload.act_id).toMatch(/^[a-f0-9]{32}$/);
+  let resume!: () => void;
+  act(() => { resume = pauseSockets(); });
+  expect(old.readyState).toBe(FakeWebSocket.CLOSED);
+  expect(old.onclose).toBeNull();
+  act(resume);
+  await flushMicrotasks();
+  const replacement = FakeWebSocket.instances[1];
+  if (!replacement) throw new Error("Missing replacement socket");
+  act(() => replacement.open());
+  expect(replacement.sent.map(item => JSON.parse(item).type)).toEqual(["subscribe", "subscribe_logs"]);
 });
 
 describe("the run socket's close", () => {

@@ -3,11 +3,12 @@ package secrets
 import (
 	"bytes"
 	"context"
+	"crypto/sha512"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
 	"maps"
 	"net/url"
 	"os"
@@ -22,6 +23,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
 	"github.com/iterion-cloud/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
 	"github.com/iterion-cloud/iterion/pkg/internal/mongoutil"
 	"github.com/iterion-cloud/iterion/pkg/secure/hostfold"
 	"github.com/iterion-cloud/iterion/pkg/store"
@@ -212,6 +214,31 @@ type OAuthRecord struct {
 	LastUsedAt *time.Time `bson:"last_used_at" json:"last_used_at,omitempty"`
 }
 
+// CredentialVersion identifies the exact ciphertext, including its random
+// nonce. An earlier writer also replaces it on reconnect or renewal, even
+// within the same Mongo millisecond. Usage and label writes leave it alone.
+// Never put the ciphertext itself in a pending flow or an act receipt.
+func (r OAuthRecord) CredentialVersion() string {
+	digest := sha512.Sum384(r.SealedPayload)
+	return "sha384:" + hex.EncodeToString(digest[:])
+}
+
+// SameCredential includes the owner and rank, even when a legacy id
+// is not derived from those fields.
+func (r OAuthRecord) SameCredential(other OAuthRecord) bool {
+	return r.ID == other.ID && r.UserID == other.UserID && r.Kind == other.Kind &&
+		r.Rank == other.Rank && bytes.Equal(r.SealedPayload, other.SealedPayload)
+}
+
+// ManualRefreshFence is deliberately never reclaimed by the worker.
+func ManualRefreshFence() time.Time { return time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC) }
+
+// ManuallyReservedBy distinguishes D4/D6 from a scheduled worker lease.
+// The same fence has to survive until the final token-only write.
+func (r OAuthRecord) ManuallyReservedBy(owner string) bool {
+	return owner != "" && r.RefreshClaimOwner == owner && r.RefreshNotBefore != nil && r.RefreshNotBefore.Equal(ManualRefreshFence())
+}
+
 // OAuthStore is the persistence interface for sealed OAuth records.
 type OAuthStore interface {
 	Upsert(ctx context.Context, rec OAuthRecord) error
@@ -314,7 +341,7 @@ func ClaimRefreshRecord(ctx context.Context, store OAuthStore, rec OAuthRecord, 
 	rows, err := store.ListByUser(ctx, rec.UserID)
 	if err == nil {
 		for _, current := range rows {
-			if current.ID == rec.ID && current.RefreshClaimOwner == owner && bytes.Equal(current.SealedPayload, rec.SealedPayload) {
+			if current.SameCredential(rec) && current.RefreshClaimOwner == owner {
 				return true, nil
 			}
 		}

@@ -11,6 +11,7 @@ export interface SignInAttempt {
   changed: boolean;
   abort: AbortController;
   error?: string;
+  step?: Record<string, unknown>;
 }
 
 const supported = new Set(["totp", "password", "link", "recovery"]);
@@ -19,7 +20,7 @@ function nonempty(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
 }
 
-function readPrompt(raw: unknown): Prompt | null {
+export function readPrompt(raw: unknown): Prompt | null {
   const p = raw as Partial<Prompt> | null;
   if (!nonempty(p?.ticket) || !nonempty(p.expires_at) || !(Date.parse(p.expires_at) > Date.now()) ||
       !Array.isArray(p.methods) || !p.methods.every(nonempty) || !Array.isArray(p.factors)) return null;
@@ -59,9 +60,9 @@ export function failSignIn(message: string) {
   if (attempt) replace({ ...attempt, prompt: null, error: message, abort: new AbortController() });
 }
 
-function start(raw: unknown, next: Destination, changed: boolean) {
+function start(raw: unknown, next: Destination, changed: boolean, step?: Record<string, unknown>) {
   const prompt = readPrompt(raw);
-  replace({ version: ++version, prompt, next, changed, abort: new AbortController(),
+  replace({ version: ++version, prompt, next, changed, step, abort: new AbortController(),
     error: prompt ? undefined : "This challenge expired or needs a different verification method. Restart sign-in or ask your administrator for help." });
 }
 
@@ -87,7 +88,8 @@ export function consumeStudioChallenge() {
   history.replaceState(null, "", "/login?reauth=1");
   try {
     const payload = JSON.parse(node.textContent ?? "");
-    start(payload.challenge, safeDestination(payload.next), false);
+    if (payload && "step_up" in payload && !payload.step_up?.act_id) throw new Error();
+    start(payload.challenge, safeDestination(payload.next), false, payload.step_up);
   } catch {
     start(null, defaultReturnTo(), false);
   }

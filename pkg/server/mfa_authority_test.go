@@ -52,6 +52,13 @@ func TestPlatformMutationStanding(t *testing.T) {
 	for _, kind := range []string{"platformMutation", "platformWrite", "platformCAS", "poolWrite"} {
 		t.Run(kind, func(t *testing.T) {
 			a, b, admin, demote := platformReplicas(t)
+			if kind == "poolWrite" {
+				a.credPoolPools = credpool.NewMemoryPoolStore()
+				b.credPoolPools = a.credPoolPools
+				if err := a.credPoolPools.Upsert(t.Context(), credpool.Pool{ID: "pool", OwnerType: credpool.PoolOwnerPlatform}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			ctx, err := auth.WithActID(auth.WithIdentity(t.Context(), admin), "")
 			if err != nil {
 				t.Fatal(err)
@@ -77,7 +84,11 @@ func TestPlatformMutationStanding(t *testing.T) {
 					ok, err, answered := s.platformCAS(w, req, true, kind, nil, func(tx context.Context) (bool, error) { return true, write(tx) })
 					return ok && !answered && err == nil
 				case "poolWrite":
-					return s.poolWrite(w, req, credpool.Pool{ID: "pool", OwnerType: credpool.PoolOwnerPlatform}, kind, nil, write)
+					pool, err := s.credPoolPools.Get(ctx, "pool")
+					if err != nil {
+						t.Fatal(err)
+					}
+					return s.poolWrite(w, req, pool, kind, nil, write)
 				default:
 					replay, err := s.platformMutation(ctx, kind, nil, write)
 					return err == nil && !replay

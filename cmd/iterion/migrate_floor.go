@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/iterion-cloud/iterion/pkg/auth"
 	"github.com/iterion-cloud/iterion/pkg/auth/passwordseal"
 	iterconfig "github.com/iterion-cloud/iterion/pkg/config"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
@@ -283,8 +284,9 @@ func (a *sealingArming) observe(o migrationObservation) bool {
 	// A primary-only acknowledgement proves the claim, but its own
 	// activation write may roll back. After failover the committed
 	// original claim may still be awaiting its shared timestamp.
-	retry := o.started && o.committed && !a.activation.IsZero() && (o.entry.Activation == nil ||
-		!a.activation.Equal(o.entry.Activation.At) || !a.claim.Equal(o.entry.FirstApplyAt()))
+	claimChanged := !a.claim.IsZero() && !a.claim.Equal(o.entry.FirstApplyAt())
+	activationChanged := !a.activation.IsZero() && (o.entry.Activation == nil || !a.activation.Equal(o.entry.Activation.At))
+	retry := o.started && o.committed && (claimChanged || activationChanged)
 	if (o.started && !a.armed) || retry {
 		a.pending = true
 	}
@@ -450,18 +452,58 @@ func enforcementArm(records *migrationArm, period time.Duration, ledger migrate.
 			return nil
 		},
 	}
-	// Once records are armed, their first claim and snapshot are immutable.
-	// Before then, a pending marking or an unknown records observation must
-	// never produce a known dormant verdict. Enforcement always needs its own
-	// recent committed read, even after the one-way latch closes.
+	// Each arm needs its own observation and freshness, before and after
+	// its one-way latch closes: a local fallback arms records without a
+	// committed read and makes no pod known, and three missed periods on
+	// either arm close authenticated service while the arm stays armed
+	// (ADR-191 §9; W168). A pending marking or an unknown records
+	// observation never produces a known dormant verdict either.
 	return arm, func() (time.Time, time.Time, bool) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		ready := r.armed || (!s.armed && !r.pending && r.missed < 3 && r.recentLocked())
+		ready := !r.pending && r.missed < 3 && r.recentLocked()
 		return s.claim, s.activation, ready && !s.pending && s.missed < 3 && s.recentLocked()
 	}
+}
+
+// stepUpArm uses the same polling loop but owns its own freshness lease.
+// Unlike enforcement, it needs no activation write or grace calculation.
+func stepUpArm(fleet migrate.FleetReader, period time.Duration) (migrationArm, func() (time.Time, time.Time, bool)) {
+	s := newSealingArming(period)
+	arm := migrationArm{
+		stepID: epoch.StepUpStepID, capability: epoch.StepUpCapability,
+		state: s, fleet: fleet,
+		arm: func(_ context.Context, e migrate.Entry) error {
+			claim := e.FirstApplyAt()
+			if e.StepID != epoch.StepUpStepID || claim.IsZero() || e.Apply == nil {
+				return fmt.Errorf("incomplete step-up claim")
+			}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if !s.claim.IsZero() && !claim.Equal(s.claim) {
+				return fmt.Errorf("step-up claim changed after arming")
+			}
+			s.claim = claim
+			return nil
+		},
+	}
+	return arm, func() (time.Time, time.Time, bool) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.claim, s.claim, !s.pending && s.missed < 3 && s.recentLocked()
+	}
+}
+
+// Install all MFA observers before any boot read. The single ticker polls
+// prerequisites first, with an independent committed-read lease per arm.
+func mfaObservers(svc *auth.Service, records migrationArm, period time.Duration, ledger migrate.ActivationObserver) []migrationArm {
+	enforcement, observe := enforcementArm(&records, period, ledger)
+	svc.SetEnforcementObserver(observe)
+	stepUp, observeStepUp := stepUpArm(records.fleet, period)
+	svc.SetStepUpObserver(observeStepUp)
+	return []migrationArm{records, enforcement, stepUp}
 }
 
 // startPasswordSealingArming keeps the sealing API while observing all

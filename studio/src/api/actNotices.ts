@@ -7,6 +7,8 @@ type Message = {
 };
 export type ActNotice = Message & (
   | { kind: "warning" | "step-up" }
+  | { kind: "proof"; factors: { id: string; kind: string }[] }
+  | { kind: "resume" }
   | { kind: "retry"; reauthenticate: boolean; retryAt: number }
 );
 
@@ -82,8 +84,39 @@ export function showNotice(notice: ActNotice): void {
   notify();
 }
 
+export type StepSession = { account: string; previous: string; lineage: string; restricted: boolean };
+export type AdoptStep = (reply: StepSession, signal: AbortSignal) => Promise<boolean>;
+type ProofNotice = Extract<ActNotice, { kind: "proof" }>;
+type AnswerProof = (choice: number, code: string, adopt: AdoptStep, signal: AbortSignal) => Promise<void>;
+const answers = new WeakMap<ProofNotice, OmitSignal>();
+type OmitSignal = (choice: number, code: string, adopt: AdoptStep) => Promise<void>;
+
+export async function answerProof(notice: ProofNotice, choice: number, code: string, adopt: AdoptStep) {
+  if (currentActNotice() === notice) await answers.get(notice)?.(choice, code, adopt);
+}
+
+export function askProof(notice: ProofNotice, signal: AbortSignal, remaining: number, answer: AnswerProof) {
+  const request = new AbortController();
+  const active = AbortSignal.any([signal, request.signal]);
+  let sent = false;
+  answers.set(notice, async (choice, code, adopt) => {
+    if (sent || active.aborted) return;
+    sent = true;
+    try {
+      await answer(choice, code, adopt, active);
+      dismissNotice(notice, true);
+    } catch {
+      dismissNotice(notice);
+    }
+  });
+  return confirmRetry(notice, signal, remaining).finally(() => {
+    answers.delete(notice);
+    request.abort();
+  });
+}
+
 export function confirmRetry(
-  notice: Extract<ActNotice, { kind: "retry" }>,
+  notice: Extract<ActNotice, { kind: "retry" | "proof" | "resume" }>,
   signal: AbortSignal,
   remaining: number,
 ): Promise<boolean> {
@@ -95,7 +128,7 @@ export function confirmRetry(
     pending.set(notice, (retry) => {
       clearTimeout(expiry);
       signal.removeEventListener("abort", cancel);
-      resolve(retry && Date.now() >= notice.retryAt);
+      resolve(retry && (notice.kind !== "retry" || Date.now() >= notice.retryAt));
     });
     notify();
   });

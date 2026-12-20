@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
@@ -239,7 +241,9 @@ func (s *Server) handleCreateBotBinding(w http.ResponseWriter, r *http.Request) 
 	// The binding must land in the team it is created FOR — a binding
 	// stamped with the caller's active tenant is invisible to that team's
 	// runs, so the bot silently runs without the credential (#997).
-	if err := s.botBindings.Create(teamPathTenantCtx(r), b); err != nil {
+	if err, answered := s.teamDoor(w, r, teamID, "create-bot-binding", botID, []string{botID, b.EffectiveKind(), b.SecretID, b.SecretNameForWorkflow, rosterInput(b.AllowedHosts), rosterInput(b.Context)}, func(tx context.Context) error { return s.botBindings.Create(teamPathTenantCtx(r.WithContext(tx)), b) }); answered {
+		return
+	} else if err != nil {
 		bindingStoreError(w, err)
 		return
 	}
@@ -257,15 +261,24 @@ func (s *Server) handleUpdateBotBinding(w http.ResponseWriter, r *http.Request) 
 		httpError(w, http.StatusForbidden, "admin or owner required")
 		return
 	}
-	b, ok := s.bindingForTenantBot(w, r, teamID, botID, r.PathValue("binding_id"))
-	if !ok {
-		return
-	}
-	pinsBefore := bindingPinAudit(b)
 	var req botBindingReq
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	// The receipt names the patch as sent, never the row it was merged
+	// into. It is asked before the row is read, so the retry of a committed
+	// edit is answered even when the row has since gone.
+	bindingID := r.PathValue("binding_id")
+	receipt := []string{rosterInput(req)}
+	starter, prepared := s.prepareTeamDoor(w, r, teamID, mfa.Manage, "update-bot-binding", bindingID, receipt)
+	if !prepared {
+		return
+	}
+	b, ok := s.bindingForTenantBot(w, r, teamID, botID, bindingID)
+	if !ok {
+		return
+	}
+	pinsBefore := bindingPinAudit(b)
 	if req.SecretID != nil && *req.SecretID != "" {
 		if !s.validateBindingSecret(r, teamID, *req.SecretID) {
 			httpError(w, http.StatusBadRequest, "secret_id is not a team-scoped secret in this org")
@@ -300,7 +313,9 @@ func (s *Server) handleUpdateBotBinding(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	b.UpdatedAt = time.Now().UTC()
-	if err := s.botBindings.Update(teamPathTenantCtx(r), b); err != nil {
+	if err, answered := s.commitDoor(w, r, starter, receipt, func(tx context.Context) error { return s.botBindings.Update(teamPathTenantCtx(r.WithContext(tx)), b) }); answered {
+		return
+	} else if err != nil {
 		bindingStoreError(w, err)
 		return
 	}
@@ -317,11 +332,22 @@ func (s *Server) handleDeleteBotBinding(w http.ResponseWriter, r *http.Request) 
 		httpError(w, http.StatusForbidden, "admin or owner required")
 		return
 	}
-	b, ok := s.bindingForTenantBot(w, r, teamID, botID, r.PathValue("binding_id"))
+	// The receipt is asked before the row is read: the retry of a committed
+	// deletion is answered, although the row is gone.
+	bindingID := r.PathValue("binding_id")
+	starter, prepared := s.prepareTeamDoor(w, r, teamID, mfa.Manage, "delete-bot-binding", bindingID, []string{botID})
+	if !prepared {
+		return
+	}
+	b, ok := s.bindingForTenantBot(w, r, teamID, botID, bindingID)
 	if !ok {
 		return
 	}
-	if err := s.botBindings.Delete(teamPathTenantCtx(r), r.PathValue("binding_id")); err != nil {
+	if err, answered := s.commitDoor(w, r, starter, []string{botID}, func(tx context.Context) error {
+		return s.botBindings.Delete(teamPathTenantCtx(r.WithContext(tx)), bindingID)
+	}); answered {
+		return
+	} else if err != nil {
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}

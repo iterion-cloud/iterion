@@ -83,7 +83,7 @@ func (s *Server) mintInvitation(w http.ResponseWriter, r *http.Request, id auth.
 		inv     identity.Invitation
 		deliver func()
 	)
-	change := auth.GrantChange{Kind: "mint_invitation", OrgID: c.orgID, TeamID: c.req.TeamID, OrgOnly: r.Pattern == "POST /api/orgs/{id}/invitations",
+	change := auth.GrantChange{Kind: "mint_invitation", Role: string(c.req.Role), InvitationOrgRole: c.req.OrgRole, OrgID: c.orgID, TeamID: c.req.TeamID, OrgOnly: r.Pattern == "POST /api/orgs/{id}/invitations",
 		BindingFields: []string{identity.NormalizeEmail(c.req.Email), string(c.req.Role), string(c.req.OrgRole), string(invitationMint(id)), id.CredentialID}}
 	if !s.memberWrite(w, r, change, func(tx context.Context) error {
 		if invitationMint(id) == auth.MintEmailedInvitation {

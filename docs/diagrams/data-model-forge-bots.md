@@ -147,8 +147,17 @@ erDiagram
 
 ## Block 3 — bot-definition tiers and team extensions
 
+Publishing or removing a bot touches a shared counter in the same transaction.
+Team and platform writes for the same normalized name must contend even when
+the other tier has no row yet. Unrelated names can share a bucket safely.
+The counter stores neither a name nor a tenant identifier.
+
 ```mermaid
 erDiagram
+    bot_source_publication_fences {
+        long _id PK "bucket shared by normalized names across tiers"
+        long touch "incremented in the publication transaction"
+    }
     bot_sources {
         string _id PK
         string tenant_id FK "a team id, or the platform: sentinel"
@@ -268,6 +277,7 @@ erDiagram
 | `webhook_deliveries` | `pkg/webhooks` | `Delivery` | `tenant_id` — a team id | `idempotency_unique` on the key ALONE; TTL `deliveries_ttl` on `received_at`, 90 days | `none (cloud-only)` |
 | `webhook_deferred_launches` | `pkg/webhooks` | `DeferredLaunch` | `tenant_id`, and the first `_id` segment — a team id | none unique; `deferred_fire_at`; TTL `deferred_ttl` on `created_at`, 7 days | `none (cloud-only)` |
 | `webhook_quotas` | `pkg/webhooks` | none — `MongoCounter` writes `{_id, count}` | none — the team is an `_id` segment | none declared, no TTL | `none (cloud-only)` |
+| `bot_source_publication_fences` | `pkg/botsource` | BSON counter | shared across tenants | `_id` only | memory transaction lock |
 | `bot_sources` | `pkg/botsource` | `BotSource` | `tenant_id` — a team id, or `platform:` | `tenant_slug_unique` on `(tenant_id, slug)` | `memory-only` |
 | `bot_source_versions` | `pkg/botsource` | `BotSource`, `_id` rewritten to `<row id>:<version>` | `tenant_id` — a team id, or `platform:` | none unique; TTL `created_at_ttl`, 30 days | `memory-only` |
 | `plugin_sources` | `pkg/pluginsource` | `PluginSource` | `tenant_id` — a team id | `tenant_name_unique` on `(tenant_id, name)`; `tenant_enabled` | `none (cloud-only)` |

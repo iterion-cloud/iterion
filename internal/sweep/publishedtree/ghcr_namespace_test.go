@@ -139,6 +139,11 @@ func ghcrExcluded(list []ghcrExclusion, rel string) bool {
 // namesOldGHCRNamespace reports whether one line names the old namespace or a
 // name derived from it.
 func namesOldGHCRNamespace(line string) bool {
+	// Only the prefix is plain ASCII in every spelling. Leave separators,
+	// Unicode case folding of the owner and boundaries to the regexp.
+	if !strings.Contains(strings.ToLower(line), "ghcr") {
+		return false
+	}
 	for _, loc := range ghcrOldNamespaceRe.FindAllStringIndex(line, -1) {
 		if loc[1] == len(line) {
 			return true

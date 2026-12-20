@@ -135,6 +135,7 @@ type Service struct {
 	bootstrapAdminPassword string
 	records                *Records
 	enforcement            atomic.Pointer[enforcementObserver]
+	stepUpObserver         atomic.Pointer[enforcementObserver]
 	removalCounter         func(string)
 	store                  identity.Store
 	sessions               SessionStore
@@ -419,19 +420,21 @@ func (s *Service) PublicURL() string { return s.publicURL }
 // successful login or refresh. The HTTP layer translates these into
 // cookies / JSON.
 type LoginResult struct {
-	Replayed       bool
-	Restricted     bool
-	User           identity.User
-	ActiveOrgID    string
-	ActiveOrgRole  identity.OrgRole
-	ActiveTeamID   string
-	ActiveRole     identity.Role
-	AccessToken    string
-	AccessExpires  time.Time
-	RefreshToken   string
-	RefreshExpires time.Time
-	Memberships    []identity.Membership
-	OrgMemberships []identity.OrgMembership
+	// ReplacementLineage is set only when a step-up replaces a live session.
+	ReplacementLineage string
+	Replayed           bool
+	Restricted         bool
+	User               identity.User
+	ActiveOrgID        string
+	ActiveOrgRole      identity.OrgRole
+	ActiveTeamID       string
+	ActiveRole         identity.Role
+	AccessToken        string
+	AccessExpires      time.Time
+	RefreshToken       string
+	RefreshExpires     time.Time
+	Memberships        []identity.Membership
+	OrgMemberships     []identity.OrgMembership
 }
 
 // DesktopLogin is what a desktop SSO login defers from the IdP callback to
@@ -448,6 +451,7 @@ type LoginResult struct {
 type DesktopLogin struct {
 	// LinkChallengeDigest refers to the original challenge only when a linked
 	// identity answers another primary. Never persist the challenge ticket.
+	StepStartedAt       time.Time  `bson:"step_started_at,omitempty" json:"-"`
 	LinkChallengeDigest string     `bson:"link_challenge_digest,omitempty" json:"-"`
 	Primary             *mfa.Proof `bson:"primary,omitempty" json:"-"`
 	UserID              string     `bson:"user_id" json:"user_id"`
@@ -1112,9 +1116,10 @@ func (s *Service) commitLogin(ctx context.Context, lc loginContext, u identity.U
 	return lc.result(refresh, sess.ExpiresAt), nil
 }
 
-// finishExternalLogin binds the exact external identity and callback
-// time to the prospective root. A desktop callback stores the proof only.
-func (s *Service) finishExternalLogin(ctx context.Context, u identity.User, root SessionRoot, preferredTeamID, userAgent, ip string, desktop *DesktopLogin, credentialID string) (LoginResult, error) {
+// finishExternalLogin binds the exact external identity and verified
+// authentication time, falling back to callback time only in its absence.
+// A desktop callback stores the proof only.
+func (s *Service) finishExternalLogin(ctx context.Context, u identity.User, root SessionRoot, preferredTeamID, userAgent, ip string, desktop *DesktopLogin, credentialID string, authenticated time.Time) (LoginResult, error) {
 	lc, err := s.prepareLogin(ctx, u, preferredTeamID)
 	if err != nil {
 		return LoginResult{}, err
@@ -1122,6 +1127,9 @@ func (s *Service) finishExternalLogin(ctx context.Context, u identity.User, root
 	primary, err := s.primary(ctx, u, credentialID)
 	if err != nil {
 		return LoginResult{}, err
+	}
+	if !authenticated.IsZero() {
+		primary.At, primary.AssertedTime = authenticated.UTC().Truncate(time.Millisecond), true
 	}
 	if desktop != nil {
 		if !s.MFAAvailable() {
@@ -2529,15 +2537,25 @@ func (s *Service) claimInvitation(ctx context.Context, inv identity.Invitation, 
 // mirrors (identity.OrgRoleForTeamRole: member, whatever the team rank —
 // never downgrades an existing higher org-role). Returns the resolved orgID
 // (empty if the team has no parent org yet).
-func (s *Service) grantOrgMembershipForTeam(ctx context.Context, userID, teamID string, teamRole identity.Role, now time.Time) (string, error) {
+func (s *Service) grantOrgMembershipForTeam(ctx context.Context, userID, teamID string, teamRole identity.Role, teamChanged bool, now time.Time) (string, error) {
 	grant, err := s.planOrgGrantForTeam(ctx, userID, teamID, identity.OrgRoleForTeamRole(teamRole), now)
 	if err != nil {
 		return "", err
 	}
-	if err := s.applyOrgGrant(ctx, grant); err != nil {
-		return "", err
+	return grant.orgID, s.applyTeamMirror(ctx, grant, teamChanged)
+}
+
+// A login or invitation may upgrade the team alone (W139). Bind its
+// member mirror to the new authority without rewriting a higher org role
+// or touching a grant on every subsequent login.
+func (s *Service) applyTeamMirror(ctx context.Context, grant orgGrant, teamChanged bool) error {
+	if current := grant.current; teamChanged && current != nil && current.Role == identity.OrgRoleMember && len(grantProofs(ctx)) != 0 {
+		prev := current.Provenance.Resolve(string(current.Role), nil)
+		if !prev.Equal(mfa.Union(prev, grantProofs(ctx))) {
+			grant.write = current
+		}
 	}
-	return grant.orgID, nil
+	return s.applyOrgGrant(ctx, grant)
 }
 
 // orgGrant is the org membership a team grant is mirrored up to, decided
@@ -2545,8 +2563,9 @@ func (s *Service) grantOrgMembershipForTeam(ctx context.Context, userID, teamID 
 // (empty when it has none), write the membership row to write there — nil
 // when there is nothing to write.
 type orgGrant struct {
-	orgID string
-	write *identity.OrgMembership
+	orgID   string
+	current *identity.OrgMembership // a row that already meets the requested role
+	write   *identity.OrgMembership
 }
 
 // planOrgGrantForTeam reads what writing the org membership want in the
@@ -2574,7 +2593,7 @@ func (s *Service) planOrgGrantForTeam(ctx context.Context, userID, teamID string
 	existing, err := s.store.GetOrgMembership(ctx, userID, t.OrgID)
 	switch {
 	case err == nil && existing.Role.AtLeast(want):
-		return orgGrant{orgID: t.OrgID}, nil
+		return orgGrant{orgID: t.OrgID, current: &existing}, nil
 	case err != nil && !errors.Is(err, identity.ErrNotFound):
 		return orgGrant{}, fmt.Errorf("auth: read org membership of user %s in org %s: %w", userID, t.OrgID, err)
 	}
@@ -2733,7 +2752,11 @@ func (s *Service) acceptInvitation(ctx context.Context, userID, token string) (i
 	if err != nil {
 		return identity.Membership{}, err
 	}
-	if err := s.applyOrgGrant(ctx, grant); err != nil {
+	mirror := ctx
+	if s.RecordsEnabled() && existing.Role != "" && inv.OrgRoleOnAccept() == identity.OrgRoleMember {
+		mirror = withGrantProofs(ctx, existing.Provenance.Resolve(string(existing.Role), nil))
+	}
+	if err := s.applyTeamMirror(mirror, grant, true); err != nil {
 		return identity.Membership{}, err
 	}
 	if err := s.store.UpsertMembership(ctx, mb); err != nil {
@@ -3216,7 +3239,27 @@ func (s *Service) mintingCredentialStands(ctx context.Context, inv identity.Invi
 		}
 		scope = landing(team.OrgID, team.ID)
 	}
-	_, _, err := s.StandingAt(ctx, Identity{UserID: inv.InvitedBy, Credential: CredentialPAT, CredentialID: inv.MintedWith}, scope, "")
+	// This check runs both at delivery and at acceptance, when the
+	// bearer belongs to somebody else. Reconstruct the minter's pin from
+	// the named row and its own parent, never from that bearer.
+	id := Identity{UserID: inv.InvitedBy, Credential: CredentialPAT, CredentialID: inv.MintedWith}
+	if s.readPAT != nil {
+		row, err := s.readPAT(ctx, inv.MintedWith, s.now().UTC())
+		if err != nil {
+			return err
+		}
+		if row.TeamID != "" {
+			team, err := s.store.GetTeam(ctx, row.TeamID)
+			if errors.Is(err, identity.ErrNotFound) {
+				return ErrInvitationCredentialGone
+			}
+			if err != nil {
+				return err
+			}
+			id.TeamPin, id.OrgPin = row.TeamID, team.OrgID
+		}
+	}
+	_, _, err := s.StandingAt(ctx, id, scope, "")
 	switch {
 	case err == nil:
 		return nil

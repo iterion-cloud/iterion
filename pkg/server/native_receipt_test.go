@@ -52,6 +52,10 @@ func TestNativeLinkAnswerReceipt(t *testing.T) {
 			if err != nil {
 				t.Fatal("mint")
 			}
+			// The proof was built on the auth service's real clock, after the
+			// frozen MFA clock of this fixture was captured: keep the MFA
+			// clock at or ahead of it so the proof is not judged as future.
+			now = time.Now().Add(time.Second)
 			switch step {
 			case "expired":
 				now = c.Prompt.ExpiresAt.Add(time.Millisecond)

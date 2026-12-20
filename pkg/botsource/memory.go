@@ -3,14 +3,13 @@ package botsource
 import (
 	"context"
 	"fmt"
-	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
 	"maps"
 	"sort"
-
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
@@ -38,6 +37,14 @@ func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{byID: make(map[string]BotSource), history: make(map[botSourceVersionKey]BotSource)}
 }
 
+// A stored file map is immutable. No caller receives or supplies a map
+// shared with either the live row or a historical version. Transaction
+// views may therefore copy rows without duplicating unrelated bundles.
+func detached(s BotSource) BotSource {
+	s.Files = maps.Clone(s.Files)
+	return s
+}
+
 func (m *MemoryStore) Create(ctx context.Context, s BotSource) (BotSource, error) {
 	if err := s.Validate(); err != nil {
 		return BotSource{}, err
@@ -63,9 +70,10 @@ func (m *MemoryStore) Create(ctx context.Context, s BotSource) (BotSource, error
 	if s.Origin == "" {
 		s.Origin = "tenant"
 	}
+	s = detached(s)
 	m.byID[s.ID] = s
 	m.history[botSourceVersionKey{s.TenantID, s.ID, s.Version}] = s
-	return s, nil
+	return detached(s), nil
 }
 
 func (m *MemoryStore) Get(ctx context.Context, id string) (BotSource, error) {
@@ -85,7 +93,7 @@ func (m *MemoryStore) Get(ctx context.Context, id string) (BotSource, error) {
 	if !ok || s.TenantID != ctxTenant {
 		return BotSource{}, ErrNotFound
 	}
-	return s, nil
+	return detached(s), nil
 }
 
 func (m *MemoryStore) GetBySlug(ctx context.Context, tenantID, slug string) (BotSource, error) {
@@ -104,7 +112,7 @@ func (m *MemoryStore) GetBySlug(ctx context.Context, tenantID, slug string) (Bot
 	defer unlock()
 	for _, s := range m.byID {
 		if s.TenantID == tenantID && s.Slug == slug {
-			return s, nil
+			return detached(s), nil
 		}
 	}
 	return BotSource{}, ErrNotFound
@@ -123,7 +131,7 @@ func (m *MemoryStore) Update(ctx context.Context, s BotSource) (BotSource, error
 	}
 	defer unlock()
 	prev, ok := m.byID[s.ID]
-	if !ok {
+	if !ok || prev.TenantID != s.TenantID {
 		return BotSource{}, ErrNotFound
 	}
 	if s.Version != 0 && s.Version != prev.Version {
@@ -141,6 +149,7 @@ func (m *MemoryStore) Update(ctx context.Context, s BotSource) (BotSource, error
 	}
 	s.Version = prev.Version + 1
 	s.UpdatedAt = time.Now().UTC()
+	s = detached(s)
 	m.byID[s.ID] = s
 	// The snapshot's created_at is the WRITE time — the TTL semantics
 	// (#1517): the row's own created_at stays its creation, and a snapshot
@@ -148,7 +157,7 @@ func (m *MemoryStore) Update(ctx context.Context, s BotSource) (BotSource, error
 	hist := s
 	hist.CreatedAt = s.UpdatedAt
 	m.history[botSourceVersionKey{s.TenantID, s.ID, s.Version}] = hist
-	return s, nil
+	return detached(s), nil
 }
 
 // GetByVersion reads one PAST version of one row from the history the
@@ -173,7 +182,7 @@ func (m *MemoryStore) GetByVersion(ctx context.Context, tenantID, id string, ver
 	if !ok {
 		return BotSource{}, ErrNotFound
 	}
-	return s, nil
+	return detached(s), nil
 }
 
 // GetVersionAtOrBefore is the memory twin of the mongo one: the newest
@@ -199,7 +208,7 @@ func (m *MemoryStore) GetVersionAtOrBefore(ctx context.Context, tenantID, id str
 	if bestV == 0 {
 		return BotSource{}, ErrNotFound
 	}
-	return best, nil
+	return detached(best), nil
 }
 
 // PurgeHistory removes every snapshot of (tenant, id), the live row
@@ -241,7 +250,8 @@ func (m *MemoryStore) Delete(ctx context.Context, id string, version int) error 
 	}
 	defer unlock()
 	stored, ok := m.byID[id]
-	if !ok {
+	tenant, _ := store.TenantFromContext(ctx)
+	if !ok || tenant != "" && stored.TenantID != tenant {
 		return ErrNotFound
 	}
 	if version != 0 && version != stored.Version {
@@ -266,7 +276,7 @@ func (m *MemoryStore) ListByTenant(ctx context.Context, tenantID string) ([]BotS
 	var out []BotSource
 	for _, s := range m.byID {
 		if s.TenantID == tenantID {
-			out = append(out, s)
+			out = append(out, detached(s))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })

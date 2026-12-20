@@ -43,6 +43,7 @@ var sentinelStatus = map[string]struct {
 	err    error
 	status int
 }{
+	"auth.ErrOAuthRefreshBusy":         {auth.ErrOAuthRefreshBusy, http.StatusConflict},
 	"auth.ErrDispatchHeld":             {auth.ErrDispatchHeld, http.StatusConflict},
 	"auth.ErrCredentialConflict":       {auth.ErrCredentialConflict, http.StatusConflict},
 	"auth.ErrCredentialNotDurable":     {auth.ErrCredentialNotDurable, http.StatusServiceUnavailable},

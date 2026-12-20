@@ -165,12 +165,19 @@ func (r *Runner) markCredFingerprintsUsed(ctx context.Context, msg *queue.RunMes
 	bg, cancel := context.WithTimeout(context.Background(), spendWriteTimeout)
 	defer cancel()
 	for _, fp := range fps {
+		// Tenant-scoped writes reach independent rows, even when two
+		// customers have the same provider key. A cross-tenant stamp
+		// has its own identity and still reaches a lending tenant.
+		use := secrets.CredentialUse{Kind: secrets.CredentialAPIKey, ID: fp}
 		bctx := bg
 		if !crossTenant[fp] && msg.TenantID != "" {
+			use.TenantID = msg.TenantID
 			bctx = store.WithTenant(bg, msg.TenantID)
 		}
-		if err := r.cfg.ApiKeys.MarkFingerprintUsed(bctx, fp, at); err != nil {
-			r.cfg.Logger.Warn("runner: mark api-key fingerprint used (run %s fp=%s): %v", msg.RunID, fp, err)
+		if err := r.fingerprintUses.Record(use, at, func() error {
+			return r.cfg.ApiKeys.MarkFingerprintUsed(bctx, fp, at)
+		}); err != nil {
+			r.cfg.Logger.Warn("runner: could not mark API key used (run %s)", msg.RunID)
 		}
 	}
 }

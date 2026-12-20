@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/iterion-cloud/iterion/internal/gittest"
@@ -1280,15 +1281,26 @@ func TestParkDocCancelGuardSurvivesASlowStore(t *testing.T) {
 		t.Fatalf("flip to cancelled: %v", err)
 	}
 	probe := &parkIOProbeStore{RunStore: r.cfg.Store,
-		loadWindow: make(chan time.Duration, 1), loadDelay: parkDocReadTimeout * 7 / 10}
+		loadWindow: make(chan time.Duration, 1), loadDelay: 7 * time.Second}
 	r.cfg.Store = probe
 	gitOut(t, work, "commit", "--allow-empty", "-m", "refused work")
 	head := gitOut(t, work, "rev-parse", "HEAD")
 
-	r.bankIfBankable(context.Background(), msg, work, base, runtime.WorkspaceIntegrity{}, runtime.ErrRunPaused)
+	// Advance the simulated store latency and the read deadline together.
+	synctest.Test(t, func(t *testing.T) {
+		r.bankIfBankable(context.Background(), msg, work, base, runtime.WorkspaceIntegrity{}, runtime.ErrRunPaused)
+	})
 
 	if _, ok := attemptRefAt(t, origin, msg.RunID, head); ok {
 		t.Fatal("a slow store defeated the doc-cancel guard: the refused work was pushed anyway")
+	}
+	// A failed push would also leave no ref. Verify why the runner stopped.
+	ev := findEvent(t, r, msg.RunID, store.EventRunBankAttempt)
+	if ev == nil || ev.Data["head"] != head {
+		t.Fatal("missing bank attempt for the refused commit")
+	}
+	if reason, _ := ev.Data["error"].(string); !strings.Contains(reason, "cancelled") {
+		t.Errorf("bank attempt did not report the cancelled run: %q", reason)
 	}
 }
 
@@ -1345,7 +1357,10 @@ func TestStorageBankSaveGetsItsOwnWindow(t *testing.T) {
 	gitOut(t, work, "commit", "--allow-empty", "-m", "the run's work")
 	head := gitOut(t, work, "rev-parse", "HEAD")
 
-	r.bankRepoWorkspace(context.Background(), msg, work, base, runtime.WorkspaceIntegrity{}, "finished")
+	// Both operation deadlines and the probe's load delay use the same clock.
+	synctest.Test(t, func(t *testing.T) {
+		r.bankRepoWorkspace(context.Background(), msg, work, base, runtime.WorkspaceIntegrity{}, "finished")
+	})
 
 	if got, ok := bankedBranch(t, origin, msg.RunID); !ok || got != head {
 		t.Fatalf("nominal bank broken: %q (present=%v)", got, ok)
@@ -1355,7 +1370,11 @@ func TestStorageBankSaveGetsItsOwnWindow(t *testing.T) {
 	if run, err := probe.RunStore.LoadRun(store.WithIdentity(context.Background(), msg.TenantID, ""), msg.RunID); err != nil || run.FinalBranch == "" {
 		t.Fatalf("the doc pair was not recorded (err=%v)", err)
 	}
-	<-probe.loadWindow
+	select {
+	case <-probe.loadWindow:
+	default:
+		t.Fatal("the bank never loaded the doc")
+	}
 	select {
 	case w := <-probe.saveWindow:
 		if w < bankDocOpTimeout-1500*time.Millisecond {

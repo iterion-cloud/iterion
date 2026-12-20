@@ -1,3 +1,4 @@
+import { useSocketSession } from "@/api/socketSession";
 import { clickableRowProps } from "@/lib/a11y";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation } from "wouter";
@@ -73,7 +74,9 @@ export default function DispatcherView() {
     setLoading(false);
   }, [actionRun]);
 
+  const session = useSocketSession();
   useEffect(() => {
+    if (session === null) return;
     void reload();
     // Only the running/paused manager serves the WS; skip it while idle so
     // we don't loop on 503s. The 2s status poll re-runs this effect once
@@ -150,7 +153,7 @@ export default function DispatcherView() {
         ws.close();
       }
     };
-  }, [reload, dispatcherAttached, setActionError]);
+  }, [session, reload, dispatcherAttached, setActionError]);
 
   useEffect(() => {
     let cancelled = false;

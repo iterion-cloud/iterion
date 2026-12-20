@@ -57,7 +57,7 @@ func partialPersonalRow(t *testing.T, s *Service, actor Identity) Identity {
 	_, err := s.PATWrite(t.Context(), actor, actor.TeamID, "partial-issue", nil, func(w Write) error {
 		a := w.Assurance()
 		u := w.Account()
-		p.row = PATSnapshot{UserID: u.ID, Usable: true, Floor: u.TokenFloor, RevocationFloor: u.TokenRevocationFloor, Assurance: &a, Stamp: identity.StampProvenance(s.now(), "pat", u.ID, "grant")}
+		p.row = PATSnapshot{ID: "grant", TeamID: actor.TeamID, UserID: u.ID, Usable: true, Floor: u.TokenFloor, RevocationFloor: u.TokenRevocationFloor, Assurance: &a, Stamp: identity.StampProvenance(s.now(), "pat", u.ID, "grant")}
 		return nil
 	})
 	checkRecord(t, err)

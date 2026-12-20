@@ -65,7 +65,7 @@ func offlineEditor(t *testing.T, policy resetPolicy, initial mfa.PolicySpec) (*a
 			t.Fatal(err)
 		}
 	} else {
-		svc.SetEnforcementObserver(func() (time.Time, time.Time, bool) { return policy.claim, policy.activation, true })
+		policy.bindObservers(svc)
 	}
 	return svc, store
 }
@@ -143,7 +143,7 @@ func TestOfflineMFAPolicy(t *testing.T) {
 			{"readable", resetFixture{servers: fleet}, "", false},
 			{"registry", resetFixture{down: true, registryDown: true}, "", false},
 			{"no-server", resetFixture{down: true, servers: []queue.FleetMember{{Role: queue.FleetRoleRunner, Capabilities: epoch.CapabilityNames()}}}, "", false},
-			{"known", outage, epoch.RecordsStepID + ", " + epoch.EnforcementStepID, true},
+			{"known", outage, epoch.RecordsStepID + ", " + epoch.EnforcementStepID + ", " + epoch.StepUpStepID, true},
 			{"empty", outage, "", true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {

@@ -134,6 +134,16 @@ func KnownBotCategorySlugs() string {
 	return strings.Join(slugs, ", ")
 }
 
+// NormalizeBotName returns the launch name shared by catalog lookup and
+// publication fences. Both "Feature Dev" and "feature_dev" normalize
+// to "feature-dev".
+func NormalizeBotName(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	s = strings.ReplaceAll(s, "_", "-")
+	s = strings.ReplaceAll(s, " ", "-")
+	return s
+}
+
 // NormalizeBotTagList is normalizeBotTagList exported for filter values;
 // its dedupe is harmless on filter input (a repeated --tag narrows the
 // same way).

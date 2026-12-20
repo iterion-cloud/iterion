@@ -155,6 +155,9 @@ func TestPurgeOrg_Mongo(t *testing.T) {
 	// of the tenant.
 	ins("api_keys", bson.M{"_id": "k-tier-a", "tenant_id": secrets.OrgTierTenantID(orgA), "scope_team": secrets.OrgTierTenantID(orgA)})
 	ins("api_keys", bson.M{"_id": "k-tier-b", "tenant_id": secrets.OrgTierTenantID(orgB), "scope_team": secrets.OrgTierTenantID(orgB)})
+	for _, owner := range []string{secrets.OrgOwnerKey(teamA), secrets.OrgTierOwnerKey(orgA), secrets.OrgOwnerKey(teamB), secrets.OrgTierOwnerKey(orgB), "user-in-org-a"} {
+		ins(secrets.OAuthPendingCollectionName, bson.M{"_id": owner, "owner_key": owner})
+	}
 	ins(secrets.OAuthCollectionName, bson.M{"_id": "oa-team-a", "user_id": secrets.OrgOwnerKey(teamA)})
 	ins(secrets.OAuthCollectionName, bson.M{"_id": "oa-team-b", "user_id": secrets.OrgOwnerKey(teamB)})
 	ins(secrets.OAuthCollectionName, bson.M{"_id": "oa-tier-a", "user_id": secrets.OrgTierOwnerKey(orgA)})
@@ -248,6 +251,16 @@ func TestPurgeOrg_Mongo(t *testing.T) {
 	}
 	if n := count("api_keys", bson.M{"tenant_id": secrets.OrgTierTenantID(orgA)}); n != 0 {
 		t.Errorf("org-tier api_keys for org A: got %d, want 0 — the org's own sealed key survived its purge", n)
+	}
+	for _, owner := range []string{secrets.OrgOwnerKey(teamA), secrets.OrgTierOwnerKey(orgA)} {
+		if n := count(secrets.OAuthPendingCollectionName, bson.M{"owner_key": owner}); n != 0 {
+			t.Error("pending authorization survived org purge")
+		}
+	}
+	for _, owner := range []string{secrets.OrgOwnerKey(teamB), secrets.OrgTierOwnerKey(orgB), "user-in-org-a"} {
+		if n := count(secrets.OAuthPendingCollectionName, bson.M{"owner_key": owner}); n != 1 {
+			t.Error("unrelated pending authorization removed")
+		}
 	}
 	if n := count(secrets.OAuthCollectionName, bson.M{"user_id": secrets.OrgOwnerKey(teamA)}); n != 0 {
 		t.Errorf("team forfait for team A: got %d, want 0 — a sealed subscription survived the purge", n)

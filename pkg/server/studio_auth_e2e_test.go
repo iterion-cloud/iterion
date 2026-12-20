@@ -119,9 +119,11 @@ func TestStudioAuthenticationServer(t *testing.T) {
 	signer, err := auth.NewJWTSigner(base64.RawStdEncoding.EncodeToString(signing[:]), 15*time.Minute)
 	must(err)
 	users, sessions, pats := identity.NewMemoryStore(), auth.NewMemorySessionStore(), pat.NewMemoryStore()
-	var millis atomic.Int64
-	millis.Store(time.Now().UnixMilli())
-	now := func() time.Time { return time.UnixMilli(millis.Load()).UTC() }
+	// The fixture's clock follows wall time and shifts only when a command
+	// advances it: the auth service stamps a link proof on the wall clock,
+	// and the MFA store judges its freshness on this one.
+	var offset atomic.Int64
+	now := func() time.Time { return time.Now().UTC().Add(time.Duration(offset.Load()) * time.Millisecond) }
 	records, err := auth.NewRecords(mfa.NewMemoryStore(), ring, auth.NewMemoryCredentialActs(nil, ring, 0, 0), auth.Backfill{Sessions: sessions}, mfa.Options{Now: now})
 	must(err)
 	mailbox := new(studioMail)
@@ -132,8 +134,14 @@ func TestStudioAuthenticationServer(t *testing.T) {
 	})
 	must(err)
 	svc.SetPATReader(nil, pats)
-	var enforced atomic.Pointer[time.Time]
+	var enforced, step atomic.Pointer[time.Time]
 	var unknown atomic.Bool
+	svc.SetStepUpObserver(func() (time.Time, time.Time, bool) {
+		if at := step.Load(); at != nil {
+			return *at, *at, !unknown.Load()
+		}
+		return time.Time{}, time.Time{}, !unknown.Load()
+	})
 	svc.SetEnforcementObserver(func() (time.Time, time.Time, bool) {
 		if at := enforced.Load(); at != nil {
 			return *at, *at, !unknown.Load()
@@ -180,12 +188,33 @@ func TestStudioAuthenticationServer(t *testing.T) {
 		case "enforce":
 			at := now()
 			enforced.Store(&at)
+		case "step", "stepManager":
+			// Start with an already old proof under a still valid access
+			// credential. Do not advance the browser or authenticator clock.
+			id := member.User.ID
+			if command.Op == "stepManager" {
+				id = owner.ID
+			}
+			rows, err := sessions.ProofRecords(ctx, id)
+			must(err)
+			for _, row := range rows {
+				if row.Assurance == nil {
+					continue
+				}
+				aged := row.Assurance.Clone()
+				for i := range aged.Proofs {
+					aged.Proofs[i].At = aged.Proofs[i].At.Add(-20 * time.Minute)
+				}
+				must(sessions.AnnotateProof(ctx, row, aged, row.ProofStamp))
+			}
+			at := now()
+			step.CompareAndSwap(nil, &at)
 		case "unknown":
 			unknown.Store(true)
 		case "known":
 			unknown.Store(false)
 		case "advance":
-			millis.Add(command.Seconds * 1000)
+			offset.Add(command.Seconds * 1000)
 		case "invalid":
 			// Exclude the whole default acceptance window for both algorithms.
 			accepted := make(map[string]bool)

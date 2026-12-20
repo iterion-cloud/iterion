@@ -75,6 +75,9 @@ type OAuthExchanger interface {
 // bootstrap, not a per-connection runtime op. Returns ErrForbidden when the
 // credential lacks the rights (e.g. GitLab needs an instance admin).
 type OAuthAppProvisioner interface {
+	// DeleteOAuthApp compensates a creation on this instance with the
+	// original provisioner. Only a provider-returned numeric id is valid.
+	DeleteOAuthApp(ctx context.Context, providerAppID int64) error
 	CreateOAuthApp(ctx context.Context, spec OAuthAppSpec) (OAuthAppCredentials, error)
 }
 

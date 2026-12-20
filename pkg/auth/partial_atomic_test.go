@@ -285,7 +285,7 @@ func TestPartialW195NoEnforcementAtRecordsClaim(t *testing.T) {
 	personal := Identity{UserID: actor.UserID, Credential: CredentialPAT, CredentialID: "frozen", TeamID: actor.TeamID, OrgID: actor.OrgID}
 	frozen := row.Assurance.Clone()
 	s.SetPATReader(func(context.Context, string, time.Time) (PATSnapshot, error) {
-		return PATSnapshot{UserID: account.ID, Usable: true, Floor: account.TokenFloor, RevocationFloor: account.TokenRevocationFloor, Assurance: &frozen, Stamp: identity.StampProvenance(row.IssuedAt, "pat", account.ID, personal.CredentialID)}, nil
+		return PATSnapshot{ID: personal.CredentialID, UserID: account.ID, Usable: true, Floor: account.TokenFloor, RevocationFloor: account.TokenRevocationFloor, Assurance: &frozen, Stamp: identity.StampProvenance(row.IssuedAt, "pat", account.ID, personal.CredentialID)}, nil
 	}, nil)
 	for _, armed := range []bool{false, true} {
 		if armed {

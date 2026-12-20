@@ -192,8 +192,11 @@ type SessionStore interface {
 	// and a nil error, when none is live; a read that failed is the error
 	// it is.
 	LiveLineageSession(ctx context.Context, userID, lineageID string) (sess Session, found bool, err error)
+	// StandingSession returns the exact row which establishes standing,
+	// including a retired predecessor while refresh can still finish.
+	StandingSession(ctx context.Context, userID, lineageID string, rotationWindow time.Duration) (Session, LineageState, error)
 	// LineageStanding answers whether the lineage lineageID of userID still
-	// holds a credential, on the store's own clock (lineageStateOf states
+	// holds a credential, on the store's own clock (standingRow states
 	// the predicate): LineageLive when a row of it is unrevoked and
 	// unexpired — a root written before lineages included, which must be
 	// unrevoked too; LineageRotating when none is, but a row of it was
@@ -288,7 +291,7 @@ func (st LineageState) String() string {
 	}
 }
 
-// lineageStateOf is the standing predicate both stores answer
+// standingRow returns the standing row and the verdict both stores answer
 // LineageStanding with, over rows: every row of the lineage that is
 // unrevoked, or was revoked at most rotationWindow ago (a store may pass
 // more, never fewer). A row stands only before its expires_at — a zero
@@ -305,26 +308,32 @@ func (st LineageState) String() string {
 //     (RevokeLineageSessions, RevokeAccountSessions) leave a retired row as
 //     it is, so a lineage signed out mid-rotation can still read rotating
 //     here: its revocation record (SessionRevoked) is what refuses it.
-func lineageStateOf(rows []Session, now time.Time, rotationWindow time.Duration) LineageState {
+func standingRow(rows []Session, now time.Time, rotationWindow time.Duration) (Session, LineageState) {
 	written := make(map[string]bool, len(rows))
 	for _, r := range rows {
 		if r.RotatedFromID != "" {
 			written[r.RotatedFromID] = true
 		}
 	}
+	var best Session
 	state := LineageDead
 	for _, r := range rows {
 		if !now.Before(r.ExpiresAt) {
 			continue
 		}
-		if r.RevokedAt == nil {
-			return LineageLive
+		candidate := LineageLive
+		if r.RevokedAt != nil {
+			if rotationWindow <= 0 || r.SuccessorHash == "" || written[r.ID] || now.After(r.RevokedAt.Add(rotationWindow)) {
+				continue
+			}
+			candidate = LineageRotating
 		}
-		if rotationWindow > 0 && r.SuccessorHash != "" && !written[r.ID] && !now.After(r.RevokedAt.Add(rotationWindow)) {
-			state = LineageRotating
+		if state == LineageDead || candidate == LineageLive && state != LineageLive ||
+			candidate == state && (r.IssuedAt.After(best.IssuedAt) || r.IssuedAt.Equal(best.IssuedAt) && r.ID > best.ID) {
+			best, state = r, candidate
 		}
 	}
-	return state
+	return best.snapshot(), state
 }
 
 // Rotation is what a refresh records on the session it retires: the nonce
@@ -724,15 +733,20 @@ func (m *MemorySessionStore) LiveLineageSession(ctx context.Context, userID, lin
 	return best.snapshot(), true, nil
 }
 
-// LineageStanding answers lineageStateOf over every row of the user's
+// LineageStanding answers standingRow over every row of the user's
 // lineage, on the store's clock.
 func (m *MemorySessionStore) LineageStanding(ctx context.Context, userID, lineageID string, rotationWindow time.Duration) (LineageState, error) {
+	_, state, err := m.StandingSession(ctx, userID, lineageID, rotationWindow)
+	return state, err
+}
+
+func (m *MemorySessionStore) StandingSession(ctx context.Context, userID, lineageID string, rotationWindow time.Duration) (Session, LineageState, error) {
 	if lineageID == "" {
-		return LineageDead, errors.New("auth: read the standing of a lineage: no lineage id")
+		return Session{}, LineageDead, errors.New("auth: read the standing of a lineage: no lineage id")
 	}
 	m, unlock, err := m.view(ctx)
 	if err != nil {
-		return LineageDead, err
+		return Session{}, LineageDead, err
 	}
 	defer unlock()
 	var rows []Session
@@ -741,7 +755,8 @@ func (m *MemorySessionStore) LineageStanding(ctx context.Context, userID, lineag
 			rows = append(rows, s)
 		}
 	}
-	return lineageStateOf(rows, m.storeNow(), rotationWindow), nil
+	row, state := standingRow(rows, m.storeNow(), rotationWindow)
+	return row, state, nil
 }
 
 func (m *MemorySessionStore) RecordAccountRevocation(ctx context.Context, userID string, _ time.Time, floorLinks bool) (int64, error) {
@@ -1128,11 +1143,16 @@ type lineageStandingRow struct {
 // the rows revoked within the rotation window through the
 // user_lineage_live index — its cost follows the rows that can still
 // answer something, never the lineage's history — and stamps the store's
-// clock ($$NOW) on them in the same read, so lineageStateOf decides on the
+// clock ($$NOW) on them in the same read, so standingRow decides on the
 // clock RotateSession stamped revoked_at with.
 func (s *MongoSessionStore) LineageStanding(ctx context.Context, userID, lineageID string, rotationWindow time.Duration) (LineageState, error) {
+	_, state, err := s.StandingSession(ctx, userID, lineageID, rotationWindow)
+	return state, err
+}
+
+func (s *MongoSessionStore) StandingSession(ctx context.Context, userID, lineageID string, rotationWindow time.Duration) (Session, LineageState, error) {
 	if lineageID == "" {
-		return LineageDead, errors.New("auth: read the standing of a lineage: no lineage id")
+		return Session{}, LineageDead, errors.New("auth: read the standing of a lineage: no lineage id")
 	}
 	match := bson.A{
 		bson.M{"user_id": userID, "lineage": lineageID, "revoked_at": nil},
@@ -1147,23 +1167,24 @@ func (s *MongoSessionStore) LineageStanding(ctx context.Context, userID, lineage
 		{{Key: "$addFields", Value: bson.M{"standing_now": "$$NOW"}}},
 	})
 	if err != nil {
-		return LineageDead, fmt.Errorf("auth: read the standing of lineage %s: %w", lineageID, err)
+		return Session{}, LineageDead, fmt.Errorf("auth: read the standing of lineage %s: %w", lineageID, err)
 	}
 	var got []lineageStandingRow
 	if err := cur.All(ctx, &got); err != nil {
-		return LineageDead, fmt.Errorf("auth: decode the standing of lineage %s: %w", lineageID, err)
+		return Session{}, LineageDead, fmt.Errorf("auth: decode the standing of lineage %s: %w", lineageID, err)
 	}
 	if len(got) == 0 {
-		return LineageDead, nil
+		return Session{}, LineageDead, nil
 	}
 	rows := make([]Session, len(got))
 	for i, r := range got {
 		if r.StoreNow.IsZero() {
-			return LineageDead, fmt.Errorf("auth: read the standing of lineage %s: the store's clock answered no instant", lineageID)
+			return Session{}, LineageDead, fmt.Errorf("auth: read the standing of lineage %s: the store's clock answered no instant", lineageID)
 		}
 		rows[i] = r.Session
 	}
-	return lineageStateOf(rows, got[0].StoreNow.UTC(), rotationWindow), nil
+	row, state := standingRow(rows, got[0].StoreNow.UTC(), rotationWindow)
+	return row, state, nil
 }
 
 func (s *MongoSessionStore) RecordAccountRevocation(ctx context.Context, userID string, at time.Time, floorLinks bool) (int64, error) {

@@ -329,17 +329,25 @@ func (s *Service) carriedSession(session Session) mfa.Assurance {
 }
 
 func (s *Service) carry(ctx context.Context, u identity.User, a mfa.Account, root SessionRoot, carried mfa.Assurance, use mfa.Use, scope mfa.Scope, pat bool) (mfa.Verdict, error) {
-	d, err := s.policyDecision(ctx, u, &mfa.Request{AccountID: u.ID, Root: root.ID, Generation: root.Generation, Use: use, Scope: scope, Account: a, Carried: carried, Now: s.now().UTC(), RecordsArmed: s.records.Armed(), PAT: pat})
+	return s.evaluatePresentation(ctx, u, mfa.Request{AccountID: u.ID, Root: root.ID, Generation: root.Generation, Use: use, Scope: scope, Account: a, Carried: carried, Now: s.now().UTC(), RecordsArmed: s.records.Armed(), PAT: pat})
+}
+
+func (s *Service) evaluatePresentation(ctx context.Context, u identity.User, r mfa.Request) (mfa.Verdict, error) {
+	d, err := s.policyDecision(ctx, u, &r)
 	if err != nil {
 		return mfa.Verdict{}, err
 	}
-	if pat && d.Outcome == mfa.Refused {
+	if r.PAT && d.Outcome == mfa.Refused {
 		return mfa.Verdict{}, ErrPATPolicy
 	}
 	if d.Outcome == mfa.StepUpRequired {
+		if !r.PAT && (r.Use == mfa.Check || r.Use == mfa.Rescope) {
+			g := u.Grants(r.Scope.OrgID, r.Scope.TeamID)
+			return mfa.Verdict{}, proofNeeded{mfa.Action{Operation: mfa.MeetBinding, Target: u.ID, Scope: r.Scope, Destination: r.Scope, Authority: "use", Use: mfa.StepUp, AuthorityVersion: u.AuthorityVersion, TeamVersion: g.Team, OrgVersion: g.Org}}
+		}
 		return mfa.Verdict{}, ErrStepUp
 	}
-	if !d.Verdict.ValidFor(u.ID, root.ID, use, scope) || !d.Verdict.ValidGeneration(root.Generation) {
+	if !d.Verdict.ValidFor(u.ID, r.Root, r.Use, r.Scope) || !d.Verdict.ValidGeneration(r.Generation) {
 		return mfa.Verdict{}, ErrTokenRevoked
 	}
 	return d.Verdict, nil

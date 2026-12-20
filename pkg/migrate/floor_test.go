@@ -48,8 +48,8 @@ func TestTheEpochFloorPassesAnEmptyOrMissingLedger(t *testing.T) {
 			t.Fatalf("step %s requires %v, which this binary does not compile in", s.ID(), missing)
 		}
 	}
-	if fmt.Sprint(ids) != "[bot-sources-dsl-v8 password-hash-sealing pair-order mfa-records-armed mfa-enforcement-armed]" {
-		t.Fatalf("the epoch registers %v, want [bot-sources-dsl-v8 password-hash-sealing pair-order mfa-records-armed mfa-enforcement-armed]", ids)
+	if fmt.Sprint(ids) != "[bot-sources-dsl-v8 password-hash-sealing pair-order mfa-records-armed mfa-enforcement-armed mfa-step-up-armed]" {
+		t.Fatalf("the epoch registers %v, want [bot-sources-dsl-v8 password-hash-sealing pair-order mfa-records-armed mfa-enforcement-armed mfa-step-up-armed]", ids)
 	}
 	l := migrate.NewFSLedger(t.TempDir())
 	if err := migrate.EnforceFloor(context.Background(), l, reg, epoch.Capabilities(), false, nil); err != nil {

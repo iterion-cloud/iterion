@@ -26,7 +26,7 @@ import {
   listProviders,
   listSSOLinks,
   passwordChangedSignIn,
-  ssoLinkStartURL,
+  beginSSOLink,
   unlinkSSO,
   type ProvidersResponse,
   type SSOLink,
@@ -288,7 +288,7 @@ function ConnectedSSOSection({ userEmail }: { userEmail?: string }) {
                   variant="secondary"
                   size="sm"
                   onClick={() => {
-                    window.location.href = ssoLinkStartURL(p.name);
+                    void beginSSOLink(p.name).catch(() => setMutErr("Could not start the connection. Review the action again."));
                   }}
                 >
                   Connect {p.display}

@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/bundle"
 	"github.com/iterion-cloud/iterion/pkg/cloudsched"
 	"github.com/iterion-cloud/iterion/pkg/credpool"
@@ -319,7 +320,18 @@ func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sb.NextFireAt = next
-	if err := s.cfg.ScheduledBots.Create(r.Context(), sb); err != nil {
+	// The receipt names the request as sent, not only the cron it carries.
+	if err, answered := s.teamDoor(w, r, teamID, "create-schedule", botID, []string{sb.Cron, rosterInput(req)}, func(tx context.Context) error {
+		if err := s.validateScheduleKeyPins(tx, teamID, botID, sb.KeyOverrides); err != nil {
+			return err
+		}
+		if err := s.validatePoolBindingWrite(tx, teamID, sb.Pool); err != nil {
+			return err
+		}
+		return s.cfg.ScheduledBots.Create(tx, sb)
+	}); answered {
+		return
+	} else if err != nil {
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}
@@ -475,12 +487,20 @@ func (s *Server) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	scheduleID := r.PathValue("sid")
-	cur, ok := s.scheduleForTeam(w, r, teamID, scheduleID)
-	if !ok {
-		return
-	}
 	var req updateScheduleReq
 	if !decodeJSON(w, r, &req) {
+		return
+	}
+	// The receipt names the patch as sent. It is asked before the row is
+	// read, so the retry of a committed edit is answered even when the row
+	// has since gone.
+	receipt := []string{rosterInput(req)}
+	starter, prepared := s.prepareTeamDoor(w, r, teamID, mfa.Manage, "update-schedule", scheduleID, receipt)
+	if !prepared {
+		return
+	}
+	cur, ok := s.scheduleForTeam(w, r, teamID, scheduleID)
+	if !ok {
 		return
 	}
 	// Validate the MERGED policy (current row + patch) so a partial
@@ -678,8 +698,25 @@ func (s *Server) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 	if req.Disabled != nil {
 		patch.Disabled = req.Disabled
 	}
-	updated, err := s.cfg.ScheduledBots.Update(r.Context(), scheduleID, patch)
-	if err != nil {
+	var updated cloudsched.ScheduledBot
+	if err, answered := s.commitDoor(w, r, starter, receipt, func(tx context.Context) error {
+		if err := s.checkScheduleRevision(tx, cur); err != nil {
+			return err
+		}
+		if keyPinsSpoke {
+			if err := s.validateScheduleKeyPins(tx, teamID, cur.BotID, patchKeyPins); err != nil {
+				return err
+			}
+		}
+		if err := s.validatePoolBindingWrite(tx, teamID, patchPool); err != nil {
+			return err
+		}
+		var err error
+		updated, err = s.cfg.ScheduledBots.Update(tx, scheduleID, patch)
+		return err
+	}); answered {
+		return
+	} else if err != nil {
 		if errors.Is(err, cloudsched.ErrNotFound) {
 			httpError(w, http.StatusNotFound, "schedule not found")
 			return
@@ -705,11 +742,24 @@ func (s *Server) handleDeleteSchedule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	scheduleID := r.PathValue("sid")
+	// The receipt is asked before the row is read: the retry of a committed
+	// deletion is answered, although the row is gone.
+	starter, prepared := s.prepareTeamDoor(w, r, teamID, mfa.Manage, "delete-schedule", scheduleID, nil)
+	if !prepared {
+		return
+	}
 	sb, ok := s.scheduleForTeam(w, r, teamID, scheduleID)
 	if !ok {
 		return
 	}
-	if err := s.cfg.ScheduledBots.Delete(r.Context(), scheduleID); err != nil {
+	if err, answered := s.commitDoor(w, r, starter, nil, func(tx context.Context) error {
+		if err := s.checkScheduleRevision(tx, sb); err != nil {
+			return err
+		}
+		return s.cfg.ScheduledBots.Delete(tx, scheduleID)
+	}); answered {
+		return
+	} else if err != nil {
 		if errors.Is(err, cloudsched.ErrNotFound) {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -746,4 +796,17 @@ func (s *Server) schedulePoolBindingAdmitted(w http.ResponseWriter, r *http.Requ
 		return false
 	}
 	return true
+}
+
+// checkScheduleRevision keeps an edit judged against one launch and its
+// pins from being applied to a replacement. A tick does not edit the config.
+func (s *Server) checkScheduleRevision(tx context.Context, before cloudsched.ScheduledBot) error {
+	cur, err := s.cfg.ScheduledBots.Get(tx, before.ID)
+	if err != nil {
+		return err
+	}
+	if cur.TenantID != before.TenantID || cur.BotID != before.BotID || cur.Vars["category"] != before.Vars["category"] || !cur.UpdatedAt.Equal(before.UpdatedAt) || !maps.Equal(cur.KeyOverrides, before.KeyOverrides) || !cur.Pool.Equal(before.Pool) {
+		return errPlatformCAS
+	}
+	return nil
 }

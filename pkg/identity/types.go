@@ -207,8 +207,11 @@ func IsErasedEmail(email string) bool {
 // User is a person account.
 type User struct {
 	Provenance *AccountProvenance `bson:"provenance,omitempty" json:"-"`
-	// CredentialVersion moves only for credential acts. StandingStamp is a write conflict point for raises, never an admission predicate.
-	CredentialVersion    int64            `bson:"credential_version,omitempty" json:"-"`
+	// CredentialVersion moves only for credential acts. StandingStamp invalidates pending session flows on a raise.
+	CredentialVersion int64 `bson:"credential_version,omitempty" json:"-"`
+	// AuthorityVersion moves on status and platform role writes, even
+	// when the same value is written. PAT flows survive other raises.
+	AuthorityVersion     int64            `bson:"authority_version,omitempty" json:"-"`
 	StandingStamp        int64            `bson:"standing_stamp,omitempty" json:"-"`
 	ProtectionVersion    int64            `bson:"protection_version,omitempty" json:"-"`
 	Touch                int64            `bson:"touch,omitempty" json:"-"`

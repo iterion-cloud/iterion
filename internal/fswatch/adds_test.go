@@ -79,7 +79,8 @@ func TestEveryRawWatcherAddGoesThroughFswatch(t *testing.T) {
 	// other packages share its CPUs. It gets the test binary's own budget.
 	ctx, cancel := inventoryContext(t.Deadline())
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "go", "list", "-e", "-test", "-export", "-deps", "-json", "./...")
+	cmd := exec.CommandContext(ctx, "go", "list", "-e", "-test", "-export", "-deps",
+		"-json=ImportPath,Dir,Export,GoFiles,CgoFiles,ImportMap,Incomplete", "./...")
 	cmd.Dir = root
 	// The inventory is go list's STDOUT; its stderr is where the toolchain
 	// reports what the environment decided — a read-only module cache, a
@@ -134,9 +135,12 @@ func TestEveryRawWatcherAddGoesThroughFswatch(t *testing.T) {
 		}
 		return os.Open(export) // #nosec G304 -- the build cache path go list just named
 	}
+	// The checks run serially against one export table. Decode common
+	// dependencies once, keeping remapped test variants isolated below.
+	shared := importer.ForCompiler(impFset, "gc", lookup)
 	importerFor := func(importMap map[string]string) types.Importer {
 		if len(importMap) == 0 {
-			return importer.ForCompiler(impFset, "gc", lookup)
+			return shared
 		}
 		// A package whose imports were remapped — vendored paths, test
 		// variants — resolves through its own map first.
@@ -171,7 +175,7 @@ func TestEveryRawWatcherAddGoesThroughFswatch(t *testing.T) {
 		asts := make([]*ast.File, 0, len(files))
 		parsed := true
 		for _, name := range files {
-			f, perr := parser.ParseFile(fset, filepath.Join(p.Dir, name), nil, 0)
+			f, perr := parser.ParseFile(fset, filepath.Join(p.Dir, name), nil, parser.SkipObjectResolution)
 			if perr != nil {
 				t.Errorf("%s could not be parsed, so package %s was NOT inventoried for raw watcher Add calls: %v", name, p.ImportPath, perr)
 				parsed = false

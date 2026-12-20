@@ -47,7 +47,8 @@ func TestUnitShardsRunEveryIndexAndPropagateSelectionFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const chosen = "example.com/chosen/a example.com/chosen/b"
+	// The weighted order must reach go test even when it differs from path order.
+	const chosen = "example.com/chosen/b example.com/chosen/a"
 	for _, index := range indices {
 		for _, selectionExit := range []int{0, 7} {
 			t.Run(fmt.Sprintf("shard%d/selection%d", index, selectionExit), func(t *testing.T) {
@@ -116,13 +117,16 @@ esac
 				}
 				// native_exec_runner_test.go holds the Bubblewrap-driven
 				// packages out of this partition and into test-native-exec.
+				if !slices.Contains(selection, "-longest-first") {
+					t.Fatal("the unit splitter must start long packages first")
+				}
 				weights := flagValue(selection, "-weights")
 				if _, err := os.Stat(filepath.Join("..", "..", weights)); err != nil {
 					t.Fatalf("the unit weights table %s is not committed: %v", weights, err)
 				}
 				pkgs := strings.Fields(chosen)
-				if !slices.Equal(execution[len(execution)-len(pkgs):], pkgs) {
-					t.Fatalf("go test did not receive the selected packages: %v", execution)
+				if len(execution) < len(pkgs) || !slices.Equal(execution[len(execution)-len(pkgs):], pkgs) {
+					t.Fatalf("go test did not receive the selected packages in order: %v", execution)
 				}
 				if !slices.Contains(execution, "-count=1") || flagValue(execution, "-timeout") != "1500s" {
 					t.Fatalf("execution reused cached results or lost its package budget: %v", execution)
@@ -159,8 +163,19 @@ func TestUnitOneTimeStepsRunOnAShardThatExists(t *testing.T) {
 		if !slices.Contains(indices, n) {
 			t.Errorf("step %q runs on shard %d, which the matrix %v does not have: it runs nowhere", step.Name, n, indices)
 		}
-		if _, ok := oneTime[step.Name]; ok {
+		if seen, tracked := oneTime[step.Name]; tracked {
+			if seen {
+				t.Errorf("one-time step %q appears more than once", step.Name)
+			}
 			oneTime[step.Name] = true
+		}
+		// The live compile covers every package and runs no tests. The
+		// quarantine exemption for this step depends on the empty selection.
+		if step.Name == "Live e2e compile check" {
+			const compile = `go test -mod=vendor -tags live -count=1 -run '^$' ./...`
+			if strings.TrimSpace(step.Run) != compile || step.WorkingDirectory != "" || step.Shell != "" {
+				t.Errorf("step %q must run %q with the default shell and working directory", step.Name, compile)
+			}
 		}
 	}
 	for name, found := range oneTime {
@@ -235,9 +250,11 @@ type unitJobShape struct {
 		Matrix   map[string][]int `yaml:"matrix"`
 	} `yaml:"strategy"`
 	Steps []struct {
-		Name string `yaml:"name"`
-		If   string `yaml:"if"`
-		Run  string `yaml:"run"`
+		Name             string `yaml:"name"`
+		If               string `yaml:"if"`
+		Run              string `yaml:"run"`
+		WorkingDirectory string `yaml:"working-directory"`
+		Shell            string `yaml:"shell"`
 	} `yaml:"steps"`
 }
 

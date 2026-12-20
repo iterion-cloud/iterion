@@ -88,15 +88,15 @@ type challengeResponse struct {
 // Go types of its request/response bodies. Seeded with the high-value,
 // CLI-driven surface; extend it route-by-route as schemas are needed.
 func routeSchemas() map[string]routeOp {
-	factorErrors := map[int]string{401: "Authentication required or mfa_invalid", 403: "mfa_not_armed, step_up_required or restricted_session", 409: "mfa_ambiguous_code or credential_change_busy", 429: "Throttled like a sign-in"}
-	policyErrors := map[int]string{400: "mfa_policy_invalid", 401: "Authentication required", 403: "Insufficient permissions, restricted_session, step_up_required or mfa_policy_not_met", 409: "session_changed, mfa_policy_conflict or credential_change_busy", 422: "idempotency_key_mismatch", 503: "mfa_state_unknown or credential_not_durable"}
+	factorErrors := map[int]string{401: "Authentication required or mfa_invalid", 403: "mfa_not_armed, step_up_required (the stepUpResponse shape) or restricted_session", 409: "mfa_ambiguous_code or credential_change_busy", 429: "Throttled like a sign-in"}
+	policyErrors := map[int]string{400: "mfa_policy_invalid", 401: "Authentication required", 403: "Insufficient permissions, restricted_session, step_up_required (the stepUpResponse shape) or mfa_policy_not_met", 409: "session_changed, mfa_policy_conflict or credential_change_busy", 422: "idempotency_key_mismatch", 503: "mfa_state_unknown or credential_not_durable"}
 	readPolicy := routeOp{response: mfa.PolicyView{}, errors: policyErrors, description: "Read this level, effective policy, sources and time-limited holds."}
 	writePolicy := routeOp{request: mfa.PolicyChange{}, response: mfa.PolicyView{}, errors: policyErrors, credentialAct: true, description: "Replace this level at its current revision. Supply an empty policy object to inherit."}
 	return map[string]routeOp{
 		"POST /api/webhooks/deliveries/{id}/retry": {
 			response: webhookAcceptedResponse{}, responseStatus: 202,
 			description: "Super-admin only. Claims a launch_error delivery for retry under its original tenant and idempotency key. Bypasses the scheduled delay, never the attempt limit or a prior run.",
-			errors:      map[int]string{401: "Authentication required", 403: "Super-admin required", 404: "delivery_not_found", 409: "delivery_not_retryable; status names the stored delivery state", 500: "Delivery store unavailable", 503: "server_draining or webhooks unavailable"},
+			errors:      map[int]string{401: "Authentication required", 403: "Super-admin required; a missing or stale proof answers step_up_required in the stepUpResponse shape", 404: "delivery_not_found", 409: "delivery_not_retryable; status names the stored delivery state", 500: "Delivery store unavailable", 503: "server_draining or webhooks unavailable"},
 		},
 		// Auth + identity. Every route that mints a credential answers the
 		// session alone (AuthSessionResponse); the identity view with its
@@ -104,8 +104,12 @@ func routeSchemas() map[string]routeOp {
 		"POST /api/auth/login": {request: loginReq{}, response: AuthSessionResponse{}, challenge: true},
 		"POST /api/auth/mfa/verify": {
 			request: verifyFactorRequest{}, linkAnswer: true, response: AuthSessionResponse{}, credentialAct: true, replayReceipt: true, challenge: true,
-			description: "Answer an offered challenge using its ticket, method and factor_id. For link, omit code and open authorize_url in the same browser. An optional local next path resumes the browser sign-in. Native clients set desktop=1 and a loopback next URL, open authorize_url in the system browser and redeem the returned ticket at /api/auth/desktop/exchange. A further challenge issues no session. A replay of the final recovery code can return a receipt only.",
+			description: "Answer an offered challenge using its ticket, method and factor_id. code is required unless method is link, where it must be omitted: for link, omit code and open authorize_url in the same browser. An optional local next path resumes the browser sign-in. Native clients set desktop=1 and a loopback next URL, open authorize_url in the system browser and redeem the returned ticket at /api/auth/desktop/exchange. A further challenge issues no session. A replay of the final recovery code can return a receipt only.",
 			errors:      factorErrors,
+		},
+		"POST /api/me/mfa/step-up/verify": {
+			request: verifyFactorRequest{}, response: AuthSessionResponse{}, linkAnswer: true, credentialAct: true, replayReceipt: true, errors: factorErrors,
+			description: "Verify an offered proof on the initiating session. code is required unless method is link, where it must be omitted. A link returns an authorization URL. A further challenge replaces the ticket. Success replaces the session without executing the original action. Review it before resubmitting. Never automatically repeat a lost answer.",
 		},
 		"GET /api/me/mfa/policy":                     {response: mfa.Guidance{}, errors: policyErrors, description: "Read personal MFA requirements, registration options and deadlines, including on a restricted session."},
 		"GET /api/admin/mfa/policy":                  readPolicy,
@@ -988,7 +992,10 @@ func (g *schemaGen) collectFields(t reflect.Type, props map[string]any, required
 		}
 		props[name] = g.schemaForType(f.Type)
 		// Required = no omitempty and not a pointer (pointers are optional).
-		if !strings.Contains(opts, "omitempty") && f.Type.Kind() != reflect.Pointer {
+		// A field tagged openapi:"optional" is optional in the generated
+		// schema alone: the wire type keeps emitting it on the answers that
+		// resolve it, and omits it only on the refusals that cannot.
+		if !strings.Contains(opts, "omitempty") && f.Type.Kind() != reflect.Pointer && f.Tag.Get("openapi") != "optional" {
 			*required = append(*required, name)
 		}
 	}

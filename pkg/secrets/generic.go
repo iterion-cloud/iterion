@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,6 +15,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
 	"github.com/iterion-cloud/iterion/pkg/dsl/secrethost"
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
 	"github.com/iterion-cloud/iterion/pkg/internal/mongoutil"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/store"
@@ -303,12 +304,19 @@ func NewGenericSecretID() string {
 }
 
 type MemoryGenericSecretStore struct {
-	mu      sync.Mutex
 	secrets map[string]GenericSecret
 }
 
 func NewMemoryGenericSecretStore() *MemoryGenericSecretStore {
 	return &MemoryGenericSecretStore{secrets: make(map[string]GenericSecret)}
+}
+
+// View publishes writes only after the account transaction succeeds.
+// Values are replaced as a whole. No method edits a slice in place.
+func (m *MemoryGenericSecretStore) view(ctx context.Context) (*MemoryGenericSecretStore, func()) {
+	return credentialtx.View(ctx, credentialtx.SharedMemory(), m, func() *MemoryGenericSecretStore {
+		return &MemoryGenericSecretStore{secrets: maps.Clone(m.secrets)}
+	}, func(v *MemoryGenericSecretStore) { m.secrets = v.secrets })
 }
 
 // stampTenant mirrors the Mongo store's write behaviour: the row's
@@ -338,16 +346,16 @@ func visibleToTenant(ctx context.Context, rowTenant string) bool {
 }
 
 func (m *MemoryGenericSecretStore) Create(ctx context.Context, s GenericSecret) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock := m.view(ctx)
+	defer unlock()
 	s.TenantID = stampTenant(ctx, s.TenantID)
 	m.secrets[s.ID] = s
 	return nil
 }
 
 func (m *MemoryGenericSecretStore) Get(ctx context.Context, id string) (GenericSecret, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock := m.view(ctx)
+	defer unlock()
 	s, ok := m.secrets[id]
 	if !ok || !visibleToTenant(ctx, s.TenantID) {
 		return GenericSecret{}, ErrGenericSecretNotFound
@@ -356,8 +364,8 @@ func (m *MemoryGenericSecretStore) Get(ctx context.Context, id string) (GenericS
 }
 
 func (m *MemoryGenericSecretStore) Update(ctx context.Context, s GenericSecret) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock := m.view(ctx)
+	defer unlock()
 	cur, ok := m.secrets[s.ID]
 	if !ok || !visibleToTenant(ctx, cur.TenantID) {
 		return ErrGenericSecretNotFound
@@ -371,9 +379,9 @@ func (m *MemoryGenericSecretStore) Update(ctx context.Context, s GenericSecret) 
 // unlike ListByTeam, which is the resolution view of one user. Callers that
 // must reason about NAME COLLISIONS across scopes (a personal secret
 // outranks the team one at resolution) need this whole-team view.
-func (m *MemoryGenericSecretStore) ListAllInTeam(_ context.Context, teamID string) ([]GenericSecret, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryGenericSecretStore) ListAllInTeam(ctx context.Context, teamID string) ([]GenericSecret, error) {
+	m, unlock := m.view(ctx)
+	defer unlock()
 	var out []GenericSecret
 	for _, s := range m.secrets {
 		if s.ScopeTeamID == teamID {
@@ -387,9 +395,9 @@ func (m *MemoryGenericSecretStore) ListAllInTeam(_ context.Context, teamID strin
 // (the forge security-read map is rewritten by every replica's refresh
 // worker): the replace only lands when the stored fingerprint still matches
 // what the caller read, else ErrGenericSecretConflict.
-func (m *MemoryGenericSecretStore) UpdateIfFingerprint(_ context.Context, s GenericSecret, expected string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryGenericSecretStore) UpdateIfFingerprint(ctx context.Context, s GenericSecret, expected string) error {
+	m, unlock := m.view(ctx)
+	defer unlock()
 	cur, ok := m.secrets[s.ID]
 	if !ok {
 		return ErrGenericSecretNotFound
@@ -402,8 +410,8 @@ func (m *MemoryGenericSecretStore) UpdateIfFingerprint(_ context.Context, s Gene
 }
 
 func (m *MemoryGenericSecretStore) Delete(ctx context.Context, id string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock := m.view(ctx)
+	defer unlock()
 	s, ok := m.secrets[id]
 	if !ok || !visibleToTenant(ctx, s.TenantID) {
 		return ErrGenericSecretNotFound
@@ -412,12 +420,12 @@ func (m *MemoryGenericSecretStore) Delete(ctx context.Context, id string) error 
 	return nil
 }
 
-func (m *MemoryGenericSecretStore) DeleteByScopeUser(_ context.Context, userID string) (int64, error) {
+func (m *MemoryGenericSecretStore) DeleteByScopeUser(ctx context.Context, userID string) (int64, error) {
 	if userID == "" {
 		return 0, errScopeUserRequired
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock := m.view(ctx)
+	defer unlock()
 	var n int64
 	for id, sec := range m.secrets {
 		if sec.ScopeUserID == userID {
@@ -428,9 +436,9 @@ func (m *MemoryGenericSecretStore) DeleteByScopeUser(_ context.Context, userID s
 	return n, nil
 }
 
-func (m *MemoryGenericSecretStore) ListByTeam(_ context.Context, teamID, userID string) ([]GenericSecret, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryGenericSecretStore) ListByTeam(ctx context.Context, teamID, userID string) ([]GenericSecret, error) {
+	m, unlock := m.view(ctx)
+	defer unlock()
 	var out []GenericSecret
 	for _, s := range m.secrets {
 		if s.ScopeTeamID != teamID {
@@ -444,9 +452,9 @@ func (m *MemoryGenericSecretStore) ListByTeam(_ context.Context, teamID, userID 
 	return out, nil
 }
 
-func (m *MemoryGenericSecretStore) ListByUser(_ context.Context, teamID, userID string) ([]GenericSecret, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryGenericSecretStore) ListByUser(ctx context.Context, teamID, userID string) ([]GenericSecret, error) {
+	m, unlock := m.view(ctx)
+	defer unlock()
 	var out []GenericSecret
 	for _, s := range m.secrets {
 		if s.ScopeTeamID == teamID && s.ScopeUserID == userID {
@@ -456,9 +464,9 @@ func (m *MemoryGenericSecretStore) ListByUser(_ context.Context, teamID, userID 
 	return out, nil
 }
 
-func (m *MemoryGenericSecretStore) MarkUsed(_ context.Context, id string, at time.Time) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryGenericSecretStore) MarkUsed(ctx context.Context, id string, at time.Time) error {
+	m, unlock := m.view(ctx)
+	defer unlock()
 	s, ok := m.secrets[id]
 	if !ok {
 		return ErrGenericSecretNotFound

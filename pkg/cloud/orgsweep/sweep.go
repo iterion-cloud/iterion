@@ -141,6 +141,7 @@ var purgedByBespokeFilter = map[string]string{
 	mfa.PolicyFencesCollection: "MFA scope fences by exact key, leaving global coordination rows",
 	mfa.TimelinesCollection:    "remove only this org's deadlines, holds and notices from each surviving account",
 	"run_data_v1_seq":          "tenant encoded in _id.tenant_id, including retired/orphan births",
+	"oauth_pending":            "pending authorizations purged by the team and org owner keys alongside oauth_credentials",
 	"oauth_credentials":        "keyed by an owner in its own namespace (secrets.OrgOwnerKey / OrgTierOwnerKey), not by a tenant id",
 	"llm_routing_policies":     "composite _id (\"team:<id>\" / \"org:<id>\"), ADR-121 delivery 2",
 	"price_feeds":              "composite _id (\"platform\" / \"org:<id>\" / \"team:<id>\"), ADR-163 — the platform doc is NOT an org row and stays",
@@ -189,17 +190,17 @@ var notPurged = map[string]string{
 	"oidc_states":          "in-flight OIDC states, TTL-reaped, carry no tenant",
 	"ws_tickets":           "single-use WebSocket tickets, TTL-reaped",
 	"desktop_sso_tickets":  "single-use desktop SSO tickets, TTL-reaped",
-	"oauth_pending":        "in-flight OAuth authorizations, TTL-reaped; the sealed result lands in oauth_credentials, which IS purged",
 	// Deployment-wide records with no tenant dimension.
-	"leases":             "deployment-wide coordination leases keyed by resource name, expiry-reaped",
-	"usage_windows":      "per-credential provider readings keyed by the credential, not the tenant; the credential itself is purged",
-	"cred_slots":         "the hard run-admission ledger, one row per credential fingerprint or shared capacity subject (gw:<host>, ADR-167), shared across tenants; a deleted org's runs leave its holders as the reconcile pulls a holder whose run document is gone",
-	"ir_copies":          "the platform-wide IR copy ledger keyed by content id (ADR-186), carries no tenant; a deleted org's runs lose their IR objects with the run (DeleteRunIR), and the reaper forgets their records once due",
-	"platform_settings":  "the deployment's own settings record",
-	"sent_notifications": "idempotency claims keyed by notification key, TTL-reaped, carry no tenant",
-	"schema_migrations":  "the platform-wide data-migration ledger, one row per migration step (pkg/migrate), carries no tenant",
-	"secrets_key_checks": "the live servers' key-ring check values, one row per server process, TTL-reaped; carries no tenant (pkg/secrets/keyagreement)",
-	"secrets_key_pins":   "the key id pins, one row per secrets key id, never deleted; carries no tenant (pkg/secrets/keyagreement)",
+	"bot_source_publication_fences": "cross-tier publication counters shared by normalized names. Buckets contain no tenant or bot records",
+	"leases":                        "deployment-wide coordination leases keyed by resource name, expiry-reaped",
+	"usage_windows":                 "per-credential provider readings keyed by the credential, not the tenant; the credential itself is purged",
+	"cred_slots":                    "the hard run-admission ledger, one row per credential fingerprint or shared capacity subject (gw:<host>, ADR-167), shared across tenants; a deleted org's runs leave its holders as the reconcile pulls a holder whose run document is gone",
+	"ir_copies":                     "the platform-wide IR copy ledger keyed by content id (ADR-186), carries no tenant; a deleted org's runs lose their IR objects with the run (DeleteRunIR), and the reaper forgets their records once due",
+	"platform_settings":             "the deployment's own settings record",
+	"sent_notifications":            "idempotency claims keyed by notification key, TTL-reaped, carry no tenant",
+	"schema_migrations":             "the platform-wide data-migration ledger, one row per migration step (pkg/migrate), carries no tenant",
+	"secrets_key_checks":            "the live servers' key-ring check values, one row per server process, TTL-reaped; carries no tenant (pkg/secrets/keyagreement)",
+	"secrets_key_pins":              "the key id pins, one row per secrets key id, never deleted; carries no tenant (pkg/secrets/keyagreement)",
 	// Uploads a launch form staged and no run claimed yet: the staging sweep
 	// of every replica removes the bytes THEN the record within the TTL. A
 	// tenant-filtered purge of the records would orphan the bytes under
@@ -415,6 +416,7 @@ func (p *Purger) PurgeOrg(ctx context.Context, orgID string) (int64, error) {
 	for _, t := range teams {
 		deleted += deleteRows(ctx, secrets.OAuthCollectionName,
 			bson.M{"user_id": secrets.OrgOwnerKey(t.ID)})
+		deleted += deleteRows(ctx, secrets.OAuthPendingCollectionName, bson.M{"owner_key": secrets.OrgOwnerKey(t.ID)})
 	}
 	// The tenant routing policies (ADR-121 delivery 2) are keyed by
 	// COMPOSITE _id ("team:<id>" / "org:<id>"), not by a tenant_id field —
@@ -479,6 +481,7 @@ func (p *Purger) PurgeOrg(ctx context.Context, orgID string) (int64, error) {
 		bson.M{"$or": bson.A{bson.M{"tenant_id": orgTier}, bson.M{"scope_team": orgTier}}})
 	deleted += deleteRows(ctx, secrets.OAuthCollectionName,
 		bson.M{"user_id": secrets.OrgTierOwnerKey(orgID)})
+	deleted += deleteRows(ctx, secrets.OAuthPendingCollectionName, bson.M{"owner_key": secrets.OrgTierOwnerKey(orgID)})
 
 	orgFilter := bson.M{"$or": bson.A{bson.M{"org_id": orgID}, bson.M{"tenant_id": orgID}}}
 	for _, coll := range orgScopedCollections {

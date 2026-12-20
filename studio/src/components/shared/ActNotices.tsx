@@ -1,6 +1,7 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useLocation, useSearch } from "wouter";
 import {
+  answerProof,
   currentActNotice,
   dismissNotice,
   hasPendingRetry,
@@ -8,6 +9,7 @@ import {
   showNotice,
   subscribeActNotices,
 } from "@/api/actNotices";
+import MFAProofForm from "./MFAProofForm";
 import { useAuth } from "@/auth/AuthContext";
 import { needsSeparateSignIn, openSignInTab } from "@/auth/freshProof";
 import { Button } from "@/components/ui/Button";
@@ -64,10 +66,25 @@ function RetryButton({ retryAt, onClick }: { retryAt: number; onClick: () => voi
 // A confirmation dialog remains actionable over an existing account modal.
 export default function ActNotices() {
   const notice = useSyncExternalStore(subscribeActNotices, currentActNotice);
-  const { reauthenticate, mfaRestricted } = useAuth();
+  const { reauthenticate, mfaRestricted, adoptStepUp } = useAuth();
+  // A busy button can blur before its HTTP response opens the dialog.
+  // Remember the last focus outside our dialogs, including keyboard use.
+  const source = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    const remember = (event: FocusEvent) => {
+      if (!currentActNotice() && event.target instanceof HTMLElement && event.target !== document.body) {
+        source.current = event.target;
+      }
+    };
+    document.addEventListener("focusin", remember);
+    return () => document.removeEventListener("focusin", remember);
+  }, []);
   const [path] = useLocation();
   const search = useSearch();
-  useEffect(() => () => leaveActContext(), [path, search]);
+  useEffect(() => () => {
+    source.current = null;
+    leaveActContext();
+  }, [path, search]);
   useEffect(() => {
     checkInterrupted();
     window.addEventListener("pagehide", pageLeft);
@@ -89,19 +106,32 @@ export default function ActNotices() {
       stack="confirm"
       open
       onOpenChange={(open) => { if (!open) close(); }}
+      onCloseAutoFocus={(event) => {
+        if (notice.kind !== "proof" && notice.kind !== "resume") return;
+        event.preventDefault();
+        // Wait for the initiating form to re-enable its controls. Do not
+        // steal focus if the user moved on or another notice took over.
+        const target = source.current;
+        globalThis.requestAnimationFrame?.(() => {
+          if (target?.isConnected && !currentActNotice() && document.activeElement === document.body) target.focus();
+        });
+      }}
       title={notice.title}
       description={notice.detail}
-      footer={
+      footer={notice.kind !== "proof" && (
         <>
-          <Button onClick={close}>{notice.kind === "retry" ? "Abandon" : "Close"}</Button>
+          <Button onClick={close}>{notice.kind === "retry" ? "Abandon" : notice.kind === "resume" ? "Cancel" : "Close"}</Button>
           {notice.kind === "retry" && (
             <RetryButton key={notice.actID} retryAt={notice.retryAt} onClick={() => dismissNotice(notice, true)} />
           )}
+          {notice.kind === "resume" && <Button variant="primary" onClick={() => dismissNotice(notice, true)}>Submit same request</Button>}
           {notice.kind === "step-up" && <Button variant="primary" onClick={stepUp}>Sign in again</Button>}
         </>
-      }
+      )}
       hideClose
     >
+      {notice.kind === "proof" && <MFAProofForm key={notice.actID} factors={notice.factors} onCancel={close}
+        onAnswer={(choice, code) => answerProof(notice, choice, code, adoptStepUp)} />}
       {notice.kind === "retry" && notice.reauthenticate && (
         <p className="mb-3 text-sm">
           If your previous session ended,{" "}

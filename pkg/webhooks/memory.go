@@ -20,18 +20,24 @@ func NewMemoryConfigStore() *MemoryConfigStore {
 	return &MemoryConfigStore{kit: storekit.NewMemory[Config](ErrNotFound)}
 }
 
-func (s *MemoryConfigStore) Create(_ context.Context, c Config) error {
-	return s.kit.Insert(c.ID, storekit.Snapshot(c), ErrDuplicate)
+func (s *MemoryConfigStore) Create(ctx context.Context, c Config) error {
+	kit, release := s.kit.TransactionView(ctx)
+	defer release()
+	return kit.Insert(c.ID, storekit.Snapshot(c), ErrDuplicate)
 }
 
-func (s *MemoryConfigStore) Get(_ context.Context, id string) (Config, error) {
-	c, err := s.kit.Get(id)
+func (s *MemoryConfigStore) Get(ctx context.Context, id string) (Config, error) {
+	kit, release := s.kit.TransactionView(ctx)
+	defer release()
+	c, err := kit.Get(id)
 	return storekit.Snapshot(c), err
 }
 
-func (s *MemoryConfigStore) Update(_ context.Context, c Config) error {
+func (s *MemoryConfigStore) Update(ctx context.Context, c Config) error {
+	kit, release := s.kit.TransactionView(ctx)
+	defer release()
 	c = storekit.Snapshot(c)
-	ok, err := s.kit.Mutate(c.ID, func(cur *Config) bool {
+	ok, err := kit.Mutate(c.ID, func(cur *Config) bool {
 		if cur.Version != c.Version || cur.ProvisionFrozen {
 			return false
 		}
@@ -57,8 +63,10 @@ func (s *MemoryConfigStore) Update(_ context.Context, c Config) error {
 	return nil
 }
 
-func (s *MemoryConfigStore) DisableProvision(_ context.Context, id, integrationID string) error {
-	ok, err := s.kit.Mutate(id, func(c *Config) bool {
+func (s *MemoryConfigStore) DisableProvision(ctx context.Context, id, integrationID string) error {
+	kit, release := s.kit.TransactionView(ctx)
+	defer release()
+	ok, err := kit.Mutate(id, func(c *Config) bool {
 		if c.ProvisionIntegrationID != integrationID {
 			return false
 		}
@@ -81,9 +89,11 @@ func (s *MemoryConfigStore) DisableProvision(_ context.Context, id, integrationI
 // untouched. Both maps are scanned unconditionally — the contract removes
 // every entry naming the record, so the first map's drop never spares the
 // second its judgment.
-func (s *MemoryConfigStore) ClearCredentialPins(_ context.Context, id, recordID string) (bool, error) {
+func (s *MemoryConfigStore) ClearCredentialPins(ctx context.Context, id, recordID string) (bool, error) {
+	kit, release := s.kit.TransactionView(ctx)
+	defer release()
 	cleared := false
-	_, err := s.kit.Mutate(id, func(c *Config) bool {
+	_, err := kit.Mutate(id, func(c *Config) bool {
 		droppedKeys := storekit.DropStringMapValues(&c.KeyOverrides, recordID)
 		droppedSecrets := storekit.DropStringMapValues(&c.SecretOverrides, recordID)
 		cleared = droppedKeys || droppedSecrets
@@ -99,18 +109,24 @@ func (s *MemoryConfigStore) ClearCredentialPins(_ context.Context, id, recordID 
 	return cleared, nil
 }
 
-func (s *MemoryConfigStore) Delete(_ context.Context, id string) error {
-	return s.kit.Delete(id)
+func (s *MemoryConfigStore) Delete(ctx context.Context, id string) error {
+	kit, release := s.kit.TransactionView(ctx)
+	defer release()
+	return kit.Delete(id)
 }
 
-func (s *MemoryConfigStore) ListByTenant(_ context.Context, tenantID string) ([]Config, error) {
-	out := s.kit.List(func(c Config) bool { return c.TenantID == tenantID })
+func (s *MemoryConfigStore) ListByTenant(ctx context.Context, tenantID string) ([]Config, error) {
+	kit, release := s.kit.TransactionView(ctx)
+	defer release()
+	out := kit.List(func(c Config) bool { return c.TenantID == tenantID })
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
 	return storekit.Snapshot(out), nil
 }
 
-func (s *MemoryConfigStore) MarkUsed(_ context.Context, id string, t time.Time) error {
-	_, err := s.kit.Mutate(id, func(c *Config) bool {
+func (s *MemoryConfigStore) MarkUsed(ctx context.Context, id string, t time.Time) error {
+	kit, release := s.kit.TransactionView(ctx)
+	defer release()
+	_, err := kit.Mutate(id, func(c *Config) bool {
 		c.LastUsedAt = &t
 		return true
 	})

@@ -1,3 +1,4 @@
+import { useSocketSession } from "@/api/socketSession";
 import { useEffect, useRef, useState } from "react";
 
 import { Drawer } from "@/components/ui";
@@ -28,7 +29,9 @@ export function RunShellPanel({ open, onOpenChange, runId }: RunShellPanelProps)
   // drawer's status names its cause once the shell has ended.
   const [lastError, setLastError] = useState<string | null>(null);
 
+  const session = useSocketSession();
   useEffect(() => {
+    if (session === null) return;
     if (!open) return;
     const host = hostRef.current;
     if (!host) return;
@@ -159,7 +162,7 @@ export function RunShellPanel({ open, onOpenChange, runId }: RunShellPanelProps)
       setStatus("connecting");
       setLastError(null);
     };
-  }, [open, runId]);
+  }, [session, open, runId]);
 
   const ended = status === "closed" || status === "error";
   return (

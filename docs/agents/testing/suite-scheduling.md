@@ -18,6 +18,27 @@ extending the helpers. The existing E2E pool cap still governs concurrency;
 the change removes no scenario, seed, assertion or timeout. A complete gate
 must qualify the result; a small timing probe alone does not close it.
 
+## Reusing builds and shortening waits
+
+In [#4521](https://github.com/iterion-cloud/iterion/issues/4521) the MCP and
+busy-port tests ran on the same e2e shard. Both use `iterionBinary(t)`,
+a single read-only build of the CLI with `CGO_ENABLED=0` per test process.
+Even under `go test -race` the child CLI uses that build. Keep workspaces,
+stores and subprocesses local to each test. The binary lives until
+`TestMain` cleans up the process scratch directory.
+
+Use `testing/synctest` for simulated storage delays. Create the operation
+deadlines and the probe's timers inside the same bubble. Check the
+persisted result as well as elapsed time. An absent branch can mean that
+a push failed or that the runner correctly refused a cancelled run.
+
+Real process tests still need real time. Once the only writer has died,
+check its markers immediately. Give a surviving writer its full window.
+When testing Unix process group teardown, disable the pipe drain fallback
+for that case so it cannot hide a live descendant. The default Bash
+deadline can expire on a virtual clock independently of the shorter
+end-to-end timeout used for the real command.
+
 ## A package past its `-race` budget — trim what the detector cannot read
 
 `race-shard` gives each package 2400 s under `-race` on a shared four-core
@@ -42,3 +63,76 @@ concurrently, so the state the cases share stays under the detector
 `CIGUARD_RACE_FULL=1` runs them under `-race` too. The same four-core
 measure fell from 878 s to 172 s. Never drop the package from the race
 partition: its in-process code keeps the detector.
+
+## Repeated scans in mutation tests
+
+In [#4515](https://github.com/iterion-cloud/iterion/issues/4515), the slowest
+job on four green PRs was `test-unit (1)`. The Exact source guard spent
+about 80% of its CPU time in the regexp engine. The same 153 mutations
+ran in 68 s before reuse and 8 s after it in one local profiling run.
+These are timings of the selection below. Other packages run concurrently
+in CI, so the job can save less.
+
+Run from the module root in Devbox with a fresh process for each sample.
+Compare the sorted passing test names as well as package elapsed time.
+
+```sh
+set -o pipefail
+CGO_ENABLED=0 GOMAXPROCS=4 go test -mod=vendor -count=1 -json \
+  -run '^(TestExactSourceGuard.*|TestNoReleaseShipsUnprobed|TestTheGuardReadsWhatAGoRunExecutes)$' \
+  ./internal/ciguard |
+  jq -r 'select(.Action == "pass") | .Test // ("package seconds " + (.Elapsed | tostring))' |
+  sort
+```
+
+Each mutation runs on its own tree. The guard shares regexp matches
+and parsed references keyed by their full inputs. Always follow those
+references in the current tree. A script can change while the step
+invoking it stays identical. Repeat with `CGO_ENABLED=1 CIGUARD_RACE_FULL=1`
+and `-race` to exercise every case against the shared caches.
+
+## Starting long packages early
+
+Go 1.26 starts package tests in argument order and can run several at
+once. On the unit shards, `scripts/ci/testshards -longest-first` starts
+each shard with its heaviest package, breaking ties by import path.
+All other packages stay in path order. The option requires `-weights`
+and preserves shard membership. Without the flag, including on the race
+shards, all packages stay in path order.
+
+For [#4523](https://github.com/iterion-cloud/iterion/issues/4523),
+`pkg/server` was package 116 of 130 on unit shard 1 in path order.
+Starting it first lets other packages run alongside it. Putting *all*
+packages in descending weight order delayed `internal/ciguard` until
+481 s after the first package started in a four-core run with an empty
+Go build cache. Its own tests also compile packages. Check with an
+empty cache as well as a warm one when changing the order.
+
+Compare the same unit command with and without `-longest-first`. Sort the lists
+to check membership before comparing their timings. Use `go test -json`
+with `-count=1` to compare package start and finish times. Check all
+three jobs on CI as well. A long first package can delay printed
+results for later packages, and more overlap can increase contention.
+
+## Where the live compile runs
+
+The three unit shards divide packages by weight. Job times also include
+steps that run just once. Shard 2 runs `go vet` and the freshness checks.
+Shard 0 compiles the full live suite after its unit tests with `-run '^$'`.
+This keeps the check on a required job without running a live test.
+
+For [#4518](https://github.com/iterion-cloud/iterion/issues/4518), the live
+compile took a median 165 s across 30 successful hosted runs (16 pull
+requests and 14 pushes). Compare job durations within each attempt. In
+[the PR run](https://github.com/iterion-cloud/iterion/actions/runs/50550580110/attempts/3)
+shard 2 took 1,209 s including 210 s of live compilation. Shard 0 took
+710 s and shard 1 took 1,171 s. At equal compile cost the longest job
+would have shortened by just 38 s.
+
+To reassess placement, read `started_at` and `completed_at` from the
+Actions jobs and steps for the same attempt. Add the compile time to the
+destination, subtract it from the source and compare the maximum of all
+three jobs before and after. On those 30 runs this estimate improved 6,
+left 22 unchanged and slowed 2. Verify on the runners as well. Each shard
+warms a different Go build cache, and a shorter job only helps the whole
+workflow when it delays the final result.

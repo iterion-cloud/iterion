@@ -1793,7 +1793,8 @@ type Runner struct {
 
 	// usesDefault is the recorder of a runner whose Config names none,
 	// built once by credentialUses.
-	usesDefault secrets.UseRecorder
+	usesDefault     secrets.UseRecorder
+	fingerprintUses secrets.UseThrottle
 
 	// completionNotifier POSTs a run-completion webhook when a run
 	// carrying a callback URL reaches a terminal state. Built in New;

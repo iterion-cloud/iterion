@@ -39,7 +39,7 @@ func userPatchSeed() User {
 	login := patchSeedTime.Add(2 * time.Hour)
 	return User{
 		ID:         "patch-keys",
-		Provenance: &AccountProvenance{Sticky: true}, CredentialVersion: 11, StandingStamp: 12, ProtectionVersion: 13, Touch: 14, TokenFloor: 15, TokenRevocationFloor: 16, GrantVersions: map[string]int64{"team-1": 17},
+		Provenance: &AccountProvenance{Sticky: true}, CredentialVersion: 11, StandingStamp: 12, AuthorityVersion: 18, ProtectionVersion: 13, Touch: 14, TokenFloor: 15, TokenRevocationFloor: 16, GrantVersions: map[string]int64{"team-1": 17},
 		Email:                  "patch-keys@example.org",
 		Name:                   "Seed Name",
 		PasswordHash:           "seed-hash",

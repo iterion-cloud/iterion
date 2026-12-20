@@ -4,7 +4,7 @@ import { QRCodeSVG } from "@rc-component/qrcode";
 import { KeyRound, ShieldCheck, Smartphone } from "lucide-react";
 
 import { errorCodeOf } from "@/api/auth";
-import { ApiError, currentSessionGeneration } from "@/api/client";
+import { ApiError, currentFormGeneration } from "@/api/client";
 import {
   beginTOTP, finishTOTP, listFactors, regenerateRecovery, removeFactor,
   type Enrollment, type FactorResult, type FactorView,
@@ -18,6 +18,7 @@ import { CopyButton } from "@/components/ui/CopyButton";
 import { InlineBanner } from "@/components/ui/InlineBanner";
 import { Input } from "@/components/ui/Input";
 import { useConfirm } from "@/hooks/useConfirm";
+import { currentHeldIdentity } from "@/api/signOutMachine";
 import { studioRoute } from "@/lib/scope";
 import { needsSeparateSignIn, openSignInTab } from "@/auth/freshProof";
 import { FactorDelivery, type FactorChange } from "./factorDeliveryContext";
@@ -37,7 +38,7 @@ function describeFailure(error: unknown): string {
     case "mfa_invalid": return "This code is invalid or expired. Try another code or start setup again.";
     case "mfa_ambiguous_code": return "Wait for the next code in your authenticator and enter it here.";
     case "mfa_not_armed": return "This server has not enabled setup or recovery code generation yet. Try again later.";
-    case "step_up_required": return "Sign in again with a fresh proof, then review this action.";
+    case "step_up_required": return "This request was not repeated. Review the action before trying again.";
     case "restricted_session": return "This action needs full access. Check your sign-in method or contact an administrator.";
     case "credential_change_busy": return "Another change is in progress. Try again when it finishes.";
     case "idempotency_key_mismatch": return "The server could not match this action to the original request. Check the account before trying again.";
@@ -56,20 +57,22 @@ function factorLabel(factor: FactorView): string {
 }
 
 export default function SecurityPanel({ restricted = false }: { restricted?: boolean }) {
-  const { user, sessionLineage, mfaRestricted } = useAuth();
+  const { user, sessionLineage, formLineage, mfaRestricted } = useAuth();
   const limited = restricted || mfaRestricted;
   // Never reuse a pending enrollment or confirmation on another identity.
-  const owner = JSON.stringify([user?.id, sessionLineage, limited]);
+  const owner = JSON.stringify([user?.id, formLineage ?? sessionLineage, limited]);
   return <FactorManager key={owner} owner={owner} restricted={limited} />;
 }
 
 function FactorManager({ restricted, owner }: { restricted: boolean; owner: string }) {
-  const { user, mfaRecordsArmed, reauthenticate } = useAuth();
+  const { user, mfaRecordsArmed, reauthenticate, sessionLineage } = useAuth();
   const policy = useMyPolicy();
   const deliver = useContext(FactorDelivery);
   const { confirm, dialog, dismiss } = useConfirm();
   const [notice, setNotice] = useState<Notice>();
-  const [pending, setPending] = useState<Enrollment>();
+  // Setup keys belong to the lineage that began enrolment.
+  const [setup, setPending] = useState<(Enrollment & { lineage?: string })>();
+  const pending = setup?.lineage === sessionLineage ? setup : undefined;
   const [busy, setBusy] = useState<Action>();
   const active = useRef<AbortController | null>(null);
   const startButton = useRef<HTMLButtonElement>(null);
@@ -111,19 +114,19 @@ function FactorManager({ restricted, owner }: { restricted: boolean; owner: stri
   async function run(action: Action, request: (signal: AbortSignal) => Promise<Enrollment | FactorResult>) {
     if (active.current || !deliver || !user) return;
     const controller = new AbortController();
-    const generation = currentSessionGeneration();
+    const generation = currentFormGeneration();
     active.current = controller;
     setBusy(action);
     setNotice(undefined);
     try {
       const result = await request(controller.signal);
-      if (controller.signal.aborted || generation !== currentSessionGeneration()) return;
+      if (controller.signal.aborted || generation !== currentFormGeneration()) return;
       if ("uri" in result) {
         if (expired(result) || !manualSetup(result.uri)) {
           setNotice({ tone: "danger", text: "This setup key is unavailable or expired. Start setup again." });
           return;
         }
-        setPending(result);
+        setPending({ ...result, lineage: currentHeldIdentity().lineage ?? sessionLineage });
         return;
       }
       setPending(undefined);
@@ -135,11 +138,11 @@ function FactorManager({ restricted, owner }: { restricted: boolean; owner: stri
       }
       // A replacement mounts a new owner view, possibly restricted.
       // Only a surviving, unchanged session can refresh this inventory.
-      if (!restricted && !controller.signal.aborted && generation === currentSessionGeneration()) {
+      if (!restricted && !controller.signal.aborted && generation === currentFormGeneration()) {
         await factors.refetch();
       }
     } catch (error) {
-      if (!controller.signal.aborted && generation === currentSessionGeneration()) {
+      if (!controller.signal.aborted && generation === currentFormGeneration()) {
         setNotice({ tone: "danger", text: describeFailure(error) });
       }
     } finally {

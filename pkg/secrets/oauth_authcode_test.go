@@ -1,9 +1,11 @@
 package secrets
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"io"
 	"net/http"
 	"net/url"
 	"sync/atomic"
@@ -156,10 +158,10 @@ type capturingTransport struct {
 
 func (t *capturingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.Body != nil && t.capture != nil {
-		if b, err := req.GetBody(); err == nil {
-			buf := make([]byte, 4096)
-			n, _ := b.Read(buf)
-			vals, _ := url.ParseQuery(string(buf[:n]))
+		if buf, err := io.ReadAll(req.Body); err == nil {
+			_ = req.Body.Close()
+			req.Body = io.NopCloser(bytes.NewReader(buf))
+			vals, _ := url.ParseQuery(string(buf))
 			m := map[string]string{}
 			for k := range vals {
 				m[k] = vals.Get(k)

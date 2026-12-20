@@ -428,6 +428,15 @@ func (s *Server) handleLaunchRun(w http.ResponseWriter, r *http.Request) {
 		span.SetStatus(codes.Error, "invalid request")
 		return
 	}
+	actor, _ := auth.FromContext(r.Context())
+	var intent string
+	if s.privilegedLaunch(actor) {
+		intent = dispatchIntent(req)
+		if intent == "" {
+			s.httpErrorFor(w, r, http.StatusBadRequest, "invalid launch inputs")
+			return
+		}
+	}
 	dropMaskedGrant(req.Vars)
 	runSource, err := validateLaunchRunSource(req.RunSource)
 	if err != nil {
@@ -561,6 +570,7 @@ func (s *Server) handleLaunchRun(w http.ResponseWriter, r *http.Request) {
 	// request naming a source pays them — the order a resume takes, whose
 	// subject comes from a run document too. A source that cannot be read
 	// refuses the launch here with the answer the run service gave it before.
+	var sources []launchSource
 	var sourceAdm runview.GateAdmission
 	if s.runs != nil {
 		var serr error
@@ -579,6 +589,35 @@ func (s *Server) handleLaunchRun(w http.ResponseWriter, r *http.Request) {
 		s.writeLaunchDenial(w, r, d)
 		span.SetStatus(codes.Error, "launch denied")
 		return
+	}
+	// Check the platform override before preparing a delegation, upload,
+	// or forge grant. Dispatch checks it again with the resolved target.
+	effect := humanEffect{kind: auth.LaunchRun, team: actor.TeamID, target: "manual"}
+	if s.privilegedLaunch(actor) {
+		if _, err := s.authSvc.PlanAction(r.Context(), actor, effect.action()); err != nil {
+			s.authError(w, r, err)
+			return
+		}
+		if s.runs != nil {
+			for _, id := range []string{req.ParentRunID, strings.TrimSpace(req.SourceRunID)} {
+				if strings.TrimSpace(id) == "" {
+					continue
+				}
+				meta, err := s.runs.LoadRunCtx(r.Context(), id)
+				if err != nil {
+					s.httpErrorFor(w, r, http.StatusBadRequest, "launch source unavailable")
+					return
+				}
+				// Capture only the trusted source the gate allows on this
+				// branch. Check it again before handoff and disclosure.
+				src, err := captureLaunchSource(meta)
+				if err != nil {
+					s.httpErrorFor(w, r, http.StatusConflict, "launch source changed")
+					return
+				}
+				sources = append(sources, src)
+			}
+		}
 	}
 	// The quota increment IS the metering, so every return between here and
 	// the call into the run service abandons an admitted launch and has to
@@ -814,6 +853,7 @@ func (s *Server) handleLaunchRun(w http.ResponseWriter, r *http.Request) {
 	// forge context on the request ctx (auth identity) BEFORE detaching.
 	// It pins the connection's forge token as repoLaunchSecretName.
 	var repoProjectPath string
+	var admittedConnection forge.Connection
 	var repoSecretOverrides map[string]string
 	var repoForgeProvider string
 	if req.RepoURL != "" || req.ConnectionID != "" {
@@ -836,6 +876,7 @@ func (s *Server) handleLaunchRun(w http.ResponseWriter, r *http.Request) {
 			span.SetStatus(codes.Error, "connection not found")
 			return
 		}
+		admittedConnection = conn
 		// A watch-only connection cannot clone or push. The orchestrator
 		// refuses it too, but only once the launch is under way — say it here,
 		// where the operator picked it, instead of failing in the pod.
@@ -1092,14 +1133,59 @@ func (s *Server) handleLaunchRun(w http.ResponseWriter, r *http.Request) {
 	// two failure modes are made of: keep every error and a repeatable launch
 	// failure charges per attempt; release every error and a run that started
 	// gets refunded.
-	runMayExist = true
 	// A launch of a file that resolved no bot declares no forge.push: it
 	// pushes nothing.
 	var launchManifest *bundle.Manifest
 	if launchLB != nil {
 		launchManifest = launchLB.Manifest
 	}
-	res, err := s.launchRun(ctx, requestLaunch(r).pushing(gitPushLaneManual, launchManifest), spec)
+	var res *runview.LaunchResult
+	effect.inputs = []string{intent, spec.RunID, spec.BotID, spec.FilePath, req.ConnectionID, req.RepoRef, req.ParentRunID, repoProjectPath}
+	if spec.BotOrigin != nil {
+		effect.inputs = append(effect.inputs, spec.BotOrigin.ProjectID, spec.BotOrigin.Commit, spec.BotOrigin.TreeHash, spec.BotOrigin.WorkflowPath)
+	}
+	if s.privilegedLaunch(actor) {
+		effect.bot = launchLB
+		if req.ConnectionID != "" {
+			// A newly created connection may have no write id, even
+			// when it replaces a connection with the same public id.
+			c := admittedConnection
+			effect.inputs = append(effect.inputs, dispatchIntent([]any{
+				c.WriteID, c.CreatedAt.UTC(), c.BaseURL(), c.Provider, c.Kind, c.AccountID,
+				c.AccountLogin, c.Namespace, c.OAuthAppID, c.InstallationID, c.InstallationAccount,
+			}))
+		}
+		effect.inputs = append(effect.inputs, spec.BotSourceTier, dispatchIntent(spec.Source))
+		for _, source := range sources {
+			effect.inputs = append(effect.inputs, source.binding)
+		}
+		effect.check = func(tx context.Context) error {
+			for _, source := range sources {
+				if _, err := source.load(tx, s.runs); err != nil {
+					return err
+				}
+			}
+			if req.ConnectionID == "" {
+				return nil
+			}
+			if s.forgeConnections == nil || admittedConnection.TenantID != retryTeamID || admittedConnection.ID != req.ConnectionID {
+				return errPlatformCAS
+			}
+			_, e := s.currentForgeTarget(tx, admittedConnection)
+			return e
+		}
+		effect.disclose = effect.check
+	}
+	err, handled := s.launchEffect(w, r, effect, func() error {
+		runMayExist = true
+		var launchErr error
+		res, launchErr = s.launchRun(ctx, requestLaunch(r).pushing(gitPushLaneManual, launchManifest), spec)
+		runMayExist = launchErr == nil || runview.RunMayHaveStarted(launchErr)
+		return launchErr
+	})
+	if handled {
+		return
+	}
 	if err != nil {
 		// The callee reports whether anything durable happened; the caller no
 		// longer infers it. Absent that marker nothing was persisted and no
@@ -1349,7 +1435,6 @@ func (s *Server) handleResumeRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer resumeLB.Cleanup()
-	req.Source = resolvedSource
 	timeout, err := parseTimeout(req.Timeout)
 	if err != nil {
 		s.httpErrorFor(w, r, http.StatusBadRequest, "invalid timeout: %v", err)
@@ -1388,6 +1473,7 @@ func (s *Server) handleResumeRun(w http.ResponseWriter, r *http.Request) {
 	// operator's problem to fix and retry — 400, run untouched, staging
 	// intact.
 	answers := req.Answers
+	var promote func(runview.ActionOrigin) (map[string]any, error)
 	if len(req.Attachments) > 0 || hasUploadEnvelope(answers) {
 		// Promotion consumes the staging, so a resume that Resume is
 		// going to reject anyway must not get that far: the studio's
@@ -1397,7 +1483,7 @@ func (s *Server) handleResumeRun(w http.ResponseWriter, r *http.Request) {
 		pfSpec := runview.ResumeSpec{
 			RunID:             id,
 			FilePath:          absPath,
-			Source:            req.Source,
+			Source:            resolvedSource,
 			Answers:           answers,
 			Force:             req.Force,
 			AcceptScratchLoss: req.AcceptScratchLoss,
@@ -1426,24 +1512,21 @@ func (s *Server) handleResumeRun(w http.ResponseWriter, r *http.Request) {
 			span.SetStatus(codes.Error, "scope unavailable")
 			return
 		}
-		promoted, promoteErr := s.promoteAnswerUploads(promoteCtx, id, pausedNode, answers, req.Attachments)
-		if promoteErr != nil {
-			span.RecordError(promoteErr)
-			if s.writeActionFailure(w, r, origin, promoteErr) {
-				span.SetStatus(codes.Error, "run origin lost")
-				return
+		// Promotion consumes staging. Only the winning dispatch may
+		// promote, and it must write to the same run the gate admitted.
+		promote = func(admitted runview.ActionOrigin) (map[string]any, error) {
+			bound, err := admitted.Bind(promoteCtx, s.runs.RunStore())
+			if err != nil {
+				return nil, err
 			}
-			s.httpErrorFor(w, r, http.StatusBadRequest, "attach upload: %v", promoteErr)
-			span.SetStatus(codes.Error, "attach upload failed")
-			return
+			return s.promoteAnswerUploads(bound, id, pausedNode, answers, req.Attachments)
 		}
-		answers = promoted
 	}
 
 	resumeSpec := runview.ResumeSpec{
 		RunID:             id,
 		FilePath:          absPath,
-		Source:            req.Source,
+		Source:            resolvedSource,
 		Answers:           answers,
 		Force:             req.Force,
 		AcceptScratchLoss: req.AcceptScratchLoss,
@@ -1475,8 +1558,37 @@ func (s *Server) handleResumeRun(w http.ResponseWriter, r *http.Request) {
 	// otherwise — see handleLaunchRun. A resume publish can report an error
 	// after the runner already claimed the revision it published, and that is
 	// one of the cases the callee reports.
-	runMayExist = true
-	res, err := s.runs.Resume(ctx, resumeSpec)
+	var res *runview.LaunchResult
+	actor, _ := auth.FromContext(r.Context())
+	var promoteErr error
+	effect := s.resumeEffect(actor, runMeta, &resumeSpec, req)
+	effect.bot = resumeLB
+	err, handled := s.launchEffect(w, r, effect, func() error {
+		if promote != nil {
+			resumeSpec.Answers, promoteErr = promote(resumeSpec.ExpectOrigin)
+			if promoteErr != nil {
+				return promoteErr
+			}
+		}
+		runMayExist = true
+		var resumeErr error
+		res, resumeErr = s.runs.Resume(ctx, resumeSpec)
+		runMayExist = resumeErr == nil || runview.RunMayHaveStarted(resumeErr)
+		return resumeErr
+	})
+	if handled {
+		return
+	}
+	if promoteErr != nil {
+		span.RecordError(promoteErr)
+		if s.writeActionFailure(w, r, origin, promoteErr) {
+			span.SetStatus(codes.Error, "run origin lost")
+			return
+		}
+		s.httpErrorFor(w, r, http.StatusBadRequest, "attach upload: %v", promoteErr)
+		span.SetStatus(codes.Error, "attach upload failed")
+		return
+	}
 	if err != nil {
 		// Same rule as the launch arm, and it subsumes the lost-resume race:
 		// ErrRunNotResumable comes only from validateResumable, ahead of any

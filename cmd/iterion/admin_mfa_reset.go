@@ -192,9 +192,7 @@ func openResetService(ctx context.Context, cfg iterconfig.Config, db *mongo.Data
 			return nil, err
 		}
 	}
-	if !policy.assumed {
-		svc.SetEnforcementObserver(func() (time.Time, time.Time, bool) { return policy.claim, policy.activation, true })
-	}
+	policy.bindObservers(svc)
 	return svc, nil
 }
 

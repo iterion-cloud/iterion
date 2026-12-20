@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/credpool"
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
 	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
@@ -233,6 +235,7 @@ func (s *Server) handlePutMyPledge(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}
+	prior := p
 	p.ID, p.PoolID, p.UserID, p.Credential = pledgeID, poolID, id.UserID, cred
 	// Stored EXACTLY as the donor sent them. A fold here would be half a fold:
 	// `credpool.Pledge.servesBot` compares against the launch bot id raw, and
@@ -271,7 +274,41 @@ func (s *Server) handlePutMyPledge(w http.ResponseWriter, r *http.Request) {
 			"set a daily or weekly spend ceiling: this key is billed per token, so sharing it without one is an open invoice on your account")
 		return
 	}
-	if err := s.credPoolPledges.Upsert(r.Context(), p); err != nil {
+	orgID := id.OrgID
+	if orgID == "" {
+		orgID = s.orgIDOfTeam(r.Context(), id.TeamID)
+	}
+	action := mfa.Action{Operation: "pledge", Target: p.ID, Scope: mfa.ScopeForOrg(orgID), Grant: mfa.Participate, Category: mfa.Credentials}
+	terms, err := json.Marshal(req)
+	if err != nil {
+		s.authError(w, r, err)
+		return
+	}
+	if err, answered := s.doorMutation(w, r, action, []string{poolID, string(terms)}, func(tx context.Context) error {
+		if credentialtx.InTransaction(tx) {
+			live, err := s.credPoolPools.GetByOrg(tx, orgID)
+			if err != nil {
+				return err
+			}
+			if live.ID != poolID || live.OrgID != orgID {
+				return errPlatformCAS
+			}
+			row, err := s.credPoolPledges.Get(tx, p.ID)
+			if err != nil && !errors.Is(err, credpool.ErrNotFound) {
+				return err
+			}
+			if row.ID != prior.ID || row.ID != "" && (row.UserID != id.UserID || row.PoolID != poolID || !row.UpdatedAt.Equal(prior.UpdatedAt)) {
+				return errPlatformCAS
+			}
+			held, fault := s.verifyLendable(r.WithContext(tx), id.UserID, cred)
+			if fault != nil || !held.CreatedAt.Equal(rec.CreatedAt) || held.ID != rec.ID {
+				return errPlatformCAS
+			}
+		}
+		return s.credPoolPledges.Upsert(tx, p)
+	}); answered {
+		return
+	} else if err != nil {
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}
@@ -389,84 +426,161 @@ func enabledVerb(enabled bool) string {
 // would confirm that the id exists, which is exactly what a stranger
 // probing ids must not learn.
 func (s *Server) handleDeleteMyPledgeByID(w http.ResponseWriter, r *http.Request) {
-	id, _ := auth.FromContext(r.Context())
-	pledgeID := r.PathValue("pledge")
-	p, err := s.credPoolPledges.Get(r.Context(), pledgeID)
-	if err != nil {
-		if errors.Is(err, credpool.ErrNotFound) {
-			notFoundPledge(w)
-			return
-		}
-		httpError(w, http.StatusInternalServerError, "%s", err.Error())
-		return
-	}
-	if p.UserID != id.UserID {
-		notFoundPledge(w)
-		return
-	}
-	s.withdrawPledge(w, r, id.UserID, p.ID)
+	s.withdrawPledge(w, r, withdrawal{ID: r.PathValue("pledge")})
 }
 
 func notFoundPledge(w http.ResponseWriter) {
 	httpError(w, http.StatusNotFound, "no such contribution of yours")
 }
 
-// withdrawPledge deletes one of the caller's own pledges. A row already
-// gone is still a success: withdrawing twice is the same intention, and the
-// client's retry after a dropped response must not read as a failure.
-func (s *Server) withdrawPledge(w http.ResponseWriter, r *http.Request, userID, pledgeID string) {
-	if err := s.credPoolPledges.Delete(r.Context(), pledgeID); err != nil {
-		if !errors.Is(err, credpool.ErrNotFound) {
-			httpError(w, http.StatusInternalServerError, "%s", err.Error())
-			return
-		}
-	}
-	s.logger.Info("credential pool: %s withdrew contribution %s", userID, pledgeID)
-	w.WriteHeader(http.StatusNoContent)
-}
-
-// handleDeleteMyPledge is the (source, ref) address, kept one release as a
-// shim for clients that have not moved to the pledge id.
-//
-// An oauth pledge is still identified by its pair — one connection per kind
-// — so that branch is exact. An api_key pledge is identified by its key as
-// well, so the pair is ambiguous the moment a donor lends two keys of one
-// provider: ?key_id= names one, and without it a single match is taken
-// while several refuse rather than guess which half of a donation to
-// withdraw.
+// The paired address is kept for clients that have not moved to pledge
+// IDs. For API keys its selector may be omitted only for a unique match.
 func (s *Server) handleDeleteMyPledge(w http.ResponseWriter, r *http.Request) {
-	id, _ := auth.FromContext(r.Context())
 	src := credpool.CredentialSource(r.PathValue("source"))
-	ref := r.PathValue("ref")
 	if !src.Valid() {
 		httpError(w, http.StatusBadRequest, "unknown credential source %q (want oauth|api_key)", src)
 		return
 	}
-	keyID := strings.TrimSpace(r.URL.Query().Get("key_id"))
-	if src == credpool.SourceOAuth || keyID != "" {
-		s.withdrawPledge(w, r, id.UserID, credpool.PledgeID(id.UserID, src, ref, keyID))
-		return
+	s.withdrawPledge(w, r, withdrawal{Source: src, Ref: r.PathValue("ref"), KeyID: strings.TrimSpace(r.URL.Query().Get("key_id"))})
+}
+
+type withdrawal struct {
+	ID         string
+	Source     credpool.CredentialSource
+	Ref, KeyID string
+}
+
+// Resolve the address again in the standing transaction. In particular
+// an absent pair must still be absent, and a unique pair still unique.
+func (a withdrawal) resolve(ctx context.Context, store credpool.PledgeStore, user string) (credpool.Pledge, int, error) {
+	if a.Source == credpool.SourceAPIKey && a.KeyID == "" {
+		rows, err := store.ListByUser(ctx, user)
+		if err != nil {
+			return credpool.Pledge{}, 0, err
+		}
+		var match credpool.Pledge
+		count := 0
+		for _, row := range rows {
+			if row.UserID == user && row.Source == a.Source && row.Ref == a.Ref {
+				match = row
+				count++
+			}
+		}
+		return match, count, nil
 	}
-	pledges, err := s.credPoolPledges.ListByUser(r.Context(), id.UserID)
+	id := a.ID
+	if id == "" {
+		id = credpool.PledgeID(user, a.Source, a.Ref, a.KeyID)
+	}
+	p, err := store.Get(ctx, id)
+	if errors.Is(err, credpool.ErrNotFound) {
+		return credpool.Pledge{}, 0, nil
+	}
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "%s", err.Error())
+		return credpool.Pledge{}, 0, err
+	}
+	if p.UserID != user || p.ID != id || a.ID == "" && (p.Source != a.Source || p.Ref != a.Ref || a.Source == credpool.SourceAPIKey && p.KeyID != a.KeyID) {
+		return credpool.Pledge{}, 0, credpool.ErrNotFound
+	}
+	return p, 1, nil
+}
+
+func withdrawalAction(target string, scope mfa.Scope) mfa.Action {
+	a := mfa.Action{Operation: "withdraw-pledge", Target: target, Scope: scope, Category: mfa.Credentials}
+	if scope.Kind == mfa.ScopeOrg {
+		a.Grant = mfa.Participate
+	}
+	return a
+}
+
+// Bind both the request's original address (including an omitted selector)
+// and the resolved row. Recover the exact authority before re-selecting any
+// pledges. A successful no-op also commits a receipt.
+func (s *Server) withdrawPledge(w http.ResponseWriter, r *http.Request, address withdrawal) {
+	ctx := r.Context()
+	actor, _ := auth.FromContext(ctx)
+	selector, err := json.Marshal(address)
+	if err != nil {
+		s.authError(w, r, err)
 		return
 	}
-	matches := make([]credpool.Pledge, 0, 1)
-	for _, p := range pledges {
-		if p.Source == src && p.Ref == ref {
-			matches = append(matches, p)
+	inputs := func(poolID string) []string { return []string{poolID, string(selector)} }
+	standing := s.storedStanding(ctx)
+	if standing {
+		done, err := s.authSvc.ReplayRemoval(ctx, actor, []string{"withdraw-pledge"}, func(ctx context.Context, _ string, scope auth.RemovalScope) (auth.Starter, []string, error) {
+			starter, err := s.authSvc.PlanAction(ctx, actor, withdrawalAction(scope.PledgeID, scope.Destination))
+			return starter, inputs(scope.PoolID), err
+		})
+		if err != nil {
+			s.authError(w, r, err)
+			return
+		}
+		if done {
+			actDone(w, r)
+			return
 		}
 	}
-	switch len(matches) {
-	case 0:
-		w.WriteHeader(http.StatusNoContent)
-	case 1:
-		s.withdrawPledge(w, r, id.UserID, matches[0].ID)
-	default:
-		httpError(w, http.StatusBadRequest,
-			"you lend %d %s/%s keys — name the one to withdraw with ?key_id= (or address it by its pledge id)", len(matches), src, ref)
+	p, count, err := address.resolve(ctx, s.credPoolPledges, actor.UserID)
+	switch {
+	case errors.Is(err, credpool.ErrNotFound), err == nil && count == 0 && address.ID != "":
+		notFoundPledge(w)
+		return
+	case err != nil:
+		httpError(w, http.StatusInternalServerError, "could not read contributions")
+		return
+	case count > 1:
+		httpError(w, http.StatusBadRequest, "you lend %d %s/%s keys — name the one to withdraw with ?key_id= (or address it by its pledge id)", count, address.Source, address.Ref)
+		return
 	}
+	target := p.ID
+	scope := mfa.AccountScope()
+	if count == 0 {
+		// Do not retain an arbitrary client-supplied ref for an absent
+		// row. The binding already covers its exact address.
+		target = actor.UserID
+	} else if standing {
+		pool, err := s.credPoolPools.Get(ctx, p.PoolID)
+		if err != nil {
+			s.authError(w, r, err)
+			return
+		}
+		if pool.OrgID != "" {
+			scope = mfa.ScopeForOrg(pool.OrgID)
+		}
+	}
+	if err, answered := s.doorMutation(w, r, withdrawalAction(target, scope), inputs(p.PoolID), func(tx context.Context) error {
+		if credentialtx.InTransaction(tx) {
+			current, n, err := address.resolve(tx, s.credPoolPledges, actor.UserID)
+			if err != nil {
+				return err
+			}
+			if n != count || current.ID != p.ID || current.PoolID != p.PoolID || !current.UpdatedAt.Equal(p.UpdatedAt) {
+				return errPlatformCAS
+			}
+			if count != 0 {
+				pool, err := s.credPoolPools.Get(tx, p.PoolID)
+				if err != nil {
+					return err
+				}
+				if pool.OrgID != scope.OrgID {
+					return errPlatformCAS
+				}
+			}
+		}
+		if count == 0 {
+			return nil
+		}
+		return s.credPoolPledges.Delete(tx, p.ID)
+	}); answered {
+		return
+	} else if err != nil && (standing || !errors.Is(err, credpool.ErrNotFound)) {
+		httpError(w, http.StatusInternalServerError, "could not withdraw contribution")
+		return
+	}
+	if count != 0 {
+		s.logger.Info("credential pool: %s withdrew contribution %s", actor.UserID, p.ID)
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // handleMyPoolHistory answers "what did my quota actually run". Without
@@ -724,6 +838,7 @@ func (s *Server) handlePutTeamPool(w http.ResponseWriter, r *http.Request) {
 		}
 		pool = credpool.Pool{ID: orgID, OrgID: orgID}
 	}
+	before := pool
 	if req.Name != nil {
 		pool.Name = strings.TrimSpace(*req.Name)
 	}
@@ -733,7 +848,29 @@ func (s *Server) handlePutTeamPool(w http.ResponseWriter, r *http.Request) {
 	if req.Audience != nil {
 		pool.Audience = *req.Audience
 	}
-	if err := s.credPoolPools.Upsert(r.Context(), pool); err != nil {
+	action := mfa.Action{Operation: "update-org-pool", Target: pool.ID, Scope: mfa.ScopeForOrg(orgID), Grant: mfa.ManageOrg, Category: mfa.Credentials}
+	terms, err := json.Marshal(req)
+	if err != nil {
+		s.authError(w, r, err)
+		return
+	}
+	if err, answered := s.doorMutation(w, r, action, []string{teamID, string(terms)}, func(tx context.Context) error {
+		if credentialtx.InTransaction(tx) {
+			if s.orgIDOfTeam(tx, teamID) != orgID {
+				return errPlatformCAS
+			}
+			row, err := s.credPoolPools.GetByOrg(tx, orgID)
+			if err != nil && !errors.Is(err, credpool.ErrNotFound) {
+				return err
+			}
+			if row.ID != "" && (row.ID != before.ID || row.OrgID != orgID || !row.UpdatedAt.Equal(before.UpdatedAt)) || row.ID == "" && !before.UpdatedAt.IsZero() {
+				return errPlatformCAS
+			}
+		}
+		return s.credPoolPools.Upsert(tx, pool)
+	}); answered {
+		return
+	} else if err != nil {
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}

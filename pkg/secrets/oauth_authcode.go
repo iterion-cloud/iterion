@@ -93,13 +93,25 @@ func NewPKCE() (verifier, challenge string, err error) {
 	return verifier, challenge, nil
 }
 
+const oauthStateBytes = 24
+
 // NewOAuthState returns a random URL-safe state token for CSRF binding.
 func NewOAuthState() (string, error) {
-	buf := make([]byte, 24)
+	buf := make([]byte, oauthStateBytes)
 	if _, err := rand.Read(buf); err != nil {
 		return "", fmt.Errorf("secrets: state rand: %w", err)
 	}
 	return base64.RawURLEncoding.EncodeToString(buf), nil
+}
+
+// IsOAuthState recognizes the exact wire shape NewOAuthState has always
+// emitted. A malformed or unknown version marker is never a legacy state.
+func IsOAuthState(state string) bool {
+	if len(state) != base64.RawURLEncoding.EncodedLen(oauthStateBytes) {
+		return false
+	}
+	b, err := base64.RawURLEncoding.Strict().DecodeString(state)
+	return err == nil && len(b) == oauthStateBytes
 }
 
 // SplitAnthropicCode splits the `code#state` string Anthropic's headless
@@ -116,8 +128,7 @@ func SplitAnthropicCode(pasted string) (code, state string) {
 
 // ExchangeAnthropicCode trades an authorization code for tokens against
 // the Anthropic OAuth token endpoint (grant_type=authorization_code).
-// It mirrors RefreshAnthropic's request/response handling and reuses the
-// same retry + validation primitives. redirectURI must match the one
+// Never resend a code, including after a lost response. redirectURI must match the one
 // used to obtain the code; state is sent when non-empty.
 func ExchangeAnthropicCode(ctx context.Context, hc *http.Client, clientID, code, verifier, redirectURI, state string) (RefreshResult, error) {
 	if hc == nil {
@@ -144,7 +155,7 @@ func ExchangeAnthropicCode(ctx context.Context, hc *http.Client, clientID, code,
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
-	resp, err := doWithRetry(hc, req, "anthropic code exchange")
+	resp, err := doOnce(hc, req, "anthropic code exchange")
 	if err != nil {
 		return RefreshResult{}, err
 	}

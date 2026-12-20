@@ -393,11 +393,13 @@ jobs:
     # merge queue. Every package still runs: `./...` minus e2e and
     # pkg/sandbox/kubernetes (each proved by its own leg), partitioned by
     # scripts/ci/testshards with the UNIT weights table, a pure function of the
-    # commit, so the three legs of one entry pick complementary sets. LPT seats
-    # the heaviest row (`bots`) on shard 0; the one-time steps — the freshness
-    # gate, gofmt, vet, the census and the live compile, ~5 min together — run
-    # on the LAST shard, away from it. Should the weights ever put them
-    # together, that shard still fits the ceiling.
+    # commit, so the three legs of one entry pick complementary sets.
+    # Go starts package tests in argument order. Start the heaviest package
+    # on each unit shard first and leave the rest in path order.
+    # Shard 2 checks freshness, gofmt and vet and takes the capability census.
+    # Shard 0 had the shortest unit job on 28 of 30 hosted runs sampled in
+    # #4518. It takes the live compile after its tests, keeping that work
+    # off the same runner as vet without delaying the start of any tests.
     # A Homebrew tap update skips this leg: the header says why, and `brand` verifies it.
     if: "${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) && !startsWith(github.event.pull_request.title, 'chore(brew): update tap to ') }}"
     # On the scale set: the namespace-bound package (pkg/sandbox/kubernetes,
@@ -661,13 +663,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          pkgs=$(go run -mod=vendor ./scripts/ci/testshards -n 3 -i ${{ matrix.shard }} -skip '^github\.com/iterion-cloud/iterion/(e2e|pkg/sandbox/kubernetes)$' -weights scripts/ci/test-shards-unit-weights.tsv)
+          pkgs=$(go run -mod=vendor ./scripts/ci/testshards -n 3 -i ${{ matrix.shard }} -skip '^github\.com/iterion-cloud/iterion/(e2e|pkg/sandbox/kubernetes)$' -weights scripts/ci/test-shards-unit-weights.tsv -longest-first)
           quarantine=$(go run -mod=vendor ./scripts/ci/testquarantine -list scripts/ci/test-quarantine.tsv -skip)
           echo "shard ${{ matrix.shard }} runs $(echo "$pkgs" | wc -w) packages"
           go test -mod=vendor -count=1 -timeout 1500s -skip "$quarantine" $pkgs
 
       - name: Live e2e compile check
-        if: matrix.shard == 2
+        if: matrix.shard == 0
         # Builds every -tags=live test in the repo and runs NONE of them
         # (`-run '^$'`). No credentials, no model call, no network — pure
         # compilation. The paid live layer would otherwise bit-rot green

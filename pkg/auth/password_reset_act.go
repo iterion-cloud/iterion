@@ -170,7 +170,7 @@ func (s *Service) commitPasswordAct(ctx context.Context, p passwordAct, before i
 	var carried mfa.Verdict
 	var err error
 	if p.kind == sessionPassword {
-		_, carried, err = s.StandingFor(ctx, p.actor, "")
+		_, carried, err = s.authorizeAction(ctx, p.actor, accountAction("change-password", p.user))
 		if err != nil {
 			return LoginResult{}, err
 		}

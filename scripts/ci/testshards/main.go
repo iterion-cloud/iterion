@@ -27,7 +27,9 @@
 // the total order (weight desc, path asc), ties to the lowest shard index —
 // deterministic without a timestamp or network anywhere. A package missing
 // from the table weighs 1; a table row matching no package draws a stderr
-// warning.
+// warning. By default each shard prints its packages in path order.
+// With -longest-first, the heaviest package in each shard goes first
+// and all other packages stay in path order.
 //
 // Exit status: 0 when the requested shard printed; nonzero otherwise (1 when
 // the requested shard would be empty — a matrix leg must fail loudly, not run
@@ -53,25 +55,33 @@ import (
 	"time"
 )
 
+type packageView struct {
+	all          bool
+	longestFirst bool
+}
+
 func main() {
 	n := flag.Int("n", 3, "number of shards")
 	i := flag.Int("i", -1, "print only this shard's packages (negative with no -all: dump every shard)")
 	all := flag.Bool("all", false, "dump every shard with counts and weights")
 	skip := flag.String("skip", "", "regexp of import paths to exclude from the partition")
+	longestFirst := flag.Bool("longest-first", false, "start each shard with its heaviest package, then use path order (requires -weights)")
 	weights := flag.String("weights", "", "TSV file of import-path TAB seconds to balance by duration (LPT) instead of hashing")
 	tests := flag.String("tests", "", "partition the top-level Test/Example/Fuzz names in one package; print a go test -run pattern")
 	listTimeout := flag.Duration("list-timeout", 5*time.Minute, "deadline for -tests discovery, including compilation and TestMain (0 disables)")
 	flag.Parse()
 
 	var err error
-	if *tests != "" {
+	if *longestFirst && *weights == "" {
+		err = fail(2, "-longest-first requires -weights")
+	} else if *tests != "" {
 		if *skip != "" || *weights != "" {
 			err = fail(2, "-tests cannot be combined with package -skip or -weights")
 		} else {
 			err = runTests(*n, *i, *all, *tests, *listTimeout, os.Stdout)
 		}
 	} else {
-		err = run(*n, *i, *all, *skip, *weights)
+		err = run(*n, *i, packageView{all: *all, longestFirst: *longestFirst}, *skip, *weights)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "testshards:", err)
@@ -96,7 +106,7 @@ func fail(code int, format string, a ...any) error {
 	return &exitError{code: code, msg: fmt.Sprintf(format, a...)}
 }
 
-func run(n, i int, all bool, skip, weightsPath string) error {
+func run(n, i int, view packageView, skip, weightsPath string) error {
 	if n < 1 {
 		return fail(2, "-n must be >= 1, got %d", n)
 	}
@@ -121,13 +131,13 @@ func run(n, i int, all bool, skip, weightsPath string) error {
 		return err
 	}
 	warnUnknownWeights(table, pkgs)
-	return emit(n, i, all, exclude(pkgs, filter), table, os.Stdout)
+	return emit(n, i, view, exclude(pkgs, filter), table, os.Stdout)
 }
 
 // emit partitions pkgs and prints the requested view. Split from run so the
 // empty-shard refusal and both output modes are testable without exec'ing
 // `go list`.
-func emit(n, i int, all bool, pkgs []string, table map[string]float64, out io.Writer) error {
+func emit(n, i int, view packageView, pkgs []string, table map[string]float64, out io.Writer) error {
 	if i >= n {
 		return fail(2, "-i %d out of range [0,%d)", i, n)
 	}
@@ -136,9 +146,17 @@ func emit(n, i int, all bool, pkgs []string, table map[string]float64, out io.Wr
 		shards = shardByHash(pkgs, n)
 	} else {
 		shards = shardByWeights(pkgs, n, table)
+		for _, shard := range shards {
+			// LPT placed the heaviest package first. Leave it there without
+			// making the other expensive builds all start at once.
+			if view.longestFirst && len(shard) > 0 {
+				shard = shard[1:]
+			}
+			sort.Strings(shard)
+		}
 	}
 
-	if all || i < 0 {
+	if view.all || i < 0 {
 		return dump(shards, table, out)
 	}
 	if len(shards[i]) == 0 {
@@ -283,9 +301,7 @@ func shardByWeights(pkgs []string, n int, table map[string]float64) [][]string {
 		shards[min] = append(shards[min], it.path)
 		loads[min] += it.weight
 	}
-	for _, shard := range shards {
-		sort.Strings(shard)
-	}
+	// Preserve placement order. Only the output view may reorder a shard.
 	return shards
 }
 

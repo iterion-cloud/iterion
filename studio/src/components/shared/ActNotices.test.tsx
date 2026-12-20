@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { attemptSignal, confirmRetry, leaveActContext, showNotice } from "@/api/actNotices";
+import { askProof, attemptSignal, confirmRetry, leaveActContext, showNotice } from "@/api/actNotices";
 import { removalWarning } from "@/api/actID";
 import ActNotices from "./ActNotices";
 
@@ -16,6 +16,7 @@ afterEach(() => {
   cleanup();
   leaveActContext();
   vi.useRealTimers();
+  vi.unstubAllGlobals();
   vi.clearAllMocks();
   sessionStorage.clear();
 });
@@ -98,4 +99,26 @@ it("forgets a pending request when the owner navigates away", async () => {
   act(() => window.history.pushState(null, "", "/studio/admin"));
   await expect(result).resolves.toBe(false);
   expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it.each(["proof", "resume"] as const)("restores focus to a re-enabled action after cancelling %s", async kind => {
+  vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) => setTimeout(() => fn(performance.now()), 1));
+  render(<><button>Start a change</button><ActNotices /></>);
+  const source = screen.getByRole<HTMLButtonElement>("button", { name: "Start a change" });
+  source.focus();
+  source.disabled = true;
+  source.blur();
+  const status = { title: "Verify", detail: "Check action", actID: "a".repeat(32) };
+  let result = Promise.resolve(true);
+  act(() => {
+    result = kind === "proof"
+      ? askProof({ ...status, kind, factors: [{ kind: "password", id: "password" }] }, attemptSignal(false), 60_000, vi.fn())
+      : confirmRetry({ ...status, kind }, attemptSignal(false), 60_000);
+  });
+  const cancel = screen.getByRole("button", { name: "Cancel" });
+  cancel.focus();
+  fireEvent.click(cancel);
+  await expect(result).resolves.toBe(false);
+  source.disabled = false;
+  await waitFor(() => expect(document.activeElement === source).toBe(true));
 });

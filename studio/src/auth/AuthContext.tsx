@@ -11,7 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import { QueryClientContext } from "@tanstack/react-query";
-import { subscribeRestriction, leaveActContext, reconcileSession } from "@/api/actNotices";
+import { type AdoptStep, subscribeRestriction, leaveActContext, reconcileSession } from "@/api/actNotices";
 import { continueChallenge, forgetSignIn, safeDestination } from "./signInAttempt";
 import { reauthenticate } from "./freshProof";
 import { apiBase } from "@/lib/scope";
@@ -74,6 +74,8 @@ interface AuthState {
   mfaRestricted: boolean;
   mfaRecordsArmed?: boolean;
   sessionLineage?: string;
+  // React mount identity only. Network requests always bind sessionLineage.
+  formLineage?: string;
   mfaStateUnknown?: boolean;
   // "unreachable" = the server itself can't be reached (network error /
   // 5xx on the public /server/info probe) — distinct from "anonymous"
@@ -122,6 +124,7 @@ interface PrimaryOptions {
 }
 
 interface AuthCtx extends AuthState {
+  adoptStepUp: AdoptStep;
   resumeRestricted: (signal: AbortSignal) => Promise<boolean>;
   continuePasswordChange: (error: unknown, returnTo: string) => boolean;
   reauthenticate: (returnTo: string) => void;
@@ -297,11 +300,12 @@ const localIdentity: AuthState = {
 // applyIdentity makes a /auth/me answer the auth state: the account, its
 // tree, and the active context. The tree it carries is the server's current
 // one, so it clears any staleness mark.
-function applyIdentity(prev: AuthState, me: AuthIdentity): AuthState {
+function applyIdentity(prev: AuthState, me: AuthIdentity, step = false): AuthState {
   const sameRoot = prev.user?.id === me.user?.id && prev.sessionLineage === me.session_lineage;
   return withActiveContext({
     ...(sameRoot ? prev : initial),
     sessionLineage: me.session_lineage,
+    formLineage: step || sameRoot ? prev.formLineage : me.session_lineage,
     mfaRecordsArmed: me.mfa_records_armed,
   }, me, me.orgs ?? [], false);
 }
@@ -317,6 +321,7 @@ function applySession(prev: AuthState, s: AuthSession): AuthState {
 function withActiveContext(prev: AuthState, res: AuthIdentity | AuthSession, orgs: OrgTreeView[], treeStale: boolean): AuthState {
   const security = {
     sessionLineage: prev.sessionLineage,
+    formLineage: prev.formLineage,
     mfaRecordsArmed: prev.mfaRecordsArmed,
     mfaRestricted: res.restricted === true,
   };
@@ -568,7 +573,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // It is also where an answer from an earlier send is dropped (sentSeq): the
   // one gate every /auth/me answer passes, so a late answer cannot overwrite a
   // fresher tree whichever load site produced it.
-  const adoptIdentity = useCallback((read: IdentityOK) => {
+  const adoptIdentity = useCallback((read: IdentityOK, step = false) => {
     if (read.sentSeq < adoptedSeq.current) return;
     adoptedSeq.current = read.sentSeq;
     const res = read.me;
@@ -585,7 +590,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // the sign-in's own session answer gave.
     const previous = currentHeldIdentity();
     const nextID = res.user?.id ?? null;
-    if (previous.account && nextID &&
+    if (!step && previous.account && nextID &&
         (previous.account !== nextID || previous.lineage !== res.session_lineage)) {
       sessionReplaced();
     }
@@ -596,7 +601,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     });
     const replaced = scopedToRoot.current !== res.session_lineage;
     scopedToRoot.current = res.session_lineage;
-    if (scopedToUserID.current !== null && nextID !== null &&
+    if (!step && scopedToUserID.current !== null && nextID !== null &&
         (scopedToUserID.current !== nextID || replaced || res.restricted)) {
       leaveActContext();
       queries?.clear();
@@ -610,7 +615,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (nextID !== null) {
       scopedToUserID.current = nextID;
     }
-    setState((prev) => applyIdentity(prev, res));
+    setState((prev) => applyIdentity(prev, res, step));
   }, [cancelTreeReread, queries]);
 
   // sessionRefused is the state for a session the server refused on renewal
@@ -922,6 +927,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     switchAborts.current.clear();
   }, []);
 
+  const adoptStepUp = useCallback<AdoptStep>(async (reply, signal) => {
+    const current = () => !signal.aborted && !signOutInProgress() &&
+      state.user?.id === reply.account && state.sessionLineage === reply.previous;
+    if (!current()) return false;
+    abortSwitches();
+    const got = await readIdentityUnder(beginIdentityChange());
+    if (!current() || got?.kind !== "ok" || got.sentSeq < adoptedSeq.current ||
+        got.me.user?.id !== reply.account || got.me.session_lineage !== reply.lineage ||
+        !!got.me.restricted !== reply.restricted || reply.restricted !== state.mfaRestricted ||
+        (got.me.active_team_id ?? "") !== state.activeTeamID ||
+        got.me.user.is_super_admin !== state.user?.is_super_admin) return false;
+    sessionDelivered(true);
+    resolveDelivered("delivery");
+    adoptIdentity(got, true);
+    void queries?.cancelQueries();
+    void queries?.invalidateQueries();
+    return true;
+  }, [state, abortSwitches, adoptIdentity, beginIdentityChange, readIdentityUnder, queries]);
+
   // The sign-out is a window — from the click until the logout settled — and
   // nothing may put the account back inside it. It opens here: the identity
   // generation moves (every read in flight is dropped), the switches in
@@ -1196,12 +1220,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       selectTeam,
       reloadIdentity,
       completeSignIn: establishIdentity,
+      adoptStepUp,
       continuePasswordChange,
       resumeRestricted,
       reauthenticate: (returnTo) => reauthenticate(state.user?.id ?? "", returnTo),
       retryConnection: bootstrap,
     };
-  }, [state, signOutRecord, signIn, signUp, signOut, retrySignOut, credentialSignedOut, retryKeychainUnlock, selectOrg, selectTeam, reloadIdentity, establishIdentity, continuePasswordChange, resumeRestricted, bootstrap]);
+  }, [state, signOutRecord, signIn, signUp, signOut, retrySignOut, credentialSignedOut, retryKeychainUnlock, selectOrg, selectTeam, reloadIdentity, establishIdentity, continuePasswordChange, resumeRestricted, adoptStepUp, bootstrap]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

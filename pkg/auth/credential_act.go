@@ -33,18 +33,19 @@ const (
 )
 
 type admission struct {
-	id      string
-	version int64
-	status  identity.UserStatus
-	admin   bool
-	grants  map[string]int64
+	id        string
+	version   int64
+	authority int64
+	status    identity.UserStatus
+	admin     bool
+	grants    map[string]int64
 }
 type admissionKey struct{}
 type targetKey struct{}
 type actIDKey struct{}
 
 func admitted(u identity.User) admission {
-	return admission{id: u.ID, version: u.CredentialVersion, status: u.Status, admin: u.IsSuperAdmin, grants: maps.Clone(u.GrantVersions)}
+	return admission{id: u.ID, authority: u.AuthorityVersion, version: u.CredentialVersion, status: u.Status, admin: u.IsSuperAdmin, grants: maps.Clone(u.GrantVersions)}
 }
 func WithAdmission(ctx context.Context, u identity.User) context.Context {
 	return context.WithValue(ctx, admissionKey{}, admitted(u))
@@ -120,6 +121,7 @@ type actBinding struct {
 	inputs              []string
 	recheck             func(context.Context) error
 	dispatch            *dispatchRecord
+	removal             *RemovalScope
 }
 
 func (a *CredentialActs) digest(b actBinding, id, kid string) ([]byte, error) {
@@ -150,6 +152,13 @@ func (a *CredentialActs) validateBinding(r actRecord, id string, b actBinding) e
 }
 
 func (a *CredentialActs) prior(ctx context.Context, b actBinding) (bool, error) {
+	return a.priorBound(ctx, func(actRecord) (actBinding, error) { return b, nil })
+}
+
+// Most acts already have a binding. When the original act removed the
+// resource, reconstruct it from the request and its recorded destination.
+// Both paths use the same validation, recheck and majority decision.
+func (a *CredentialActs) priorBound(ctx context.Context, bind func(actRecord) (actBinding, error)) (bool, error) {
 	id := ActID(ctx)
 	for _, majority := range []bool{true, false} {
 		r, found, err := a.history.lookup(ctx, id, majority)
@@ -158,6 +167,10 @@ func (a *CredentialActs) prior(ctx context.Context, b actBinding) (bool, error) 
 		}
 		if !found {
 			continue
+		}
+		b, err := bind(r)
+		if err != nil {
+			return false, err
 		}
 		if err := a.validateBinding(r, id, b); err != nil {
 			return false, err
@@ -225,7 +238,7 @@ func (a *CredentialActs) run(ctx context.Context, admit admitAct) (replayed bool
 			replayed = true
 			return nil
 		}
-		r := actRecord{Dispatch: b.dispatch, ID: ActID(attempt), UserID: b.target, Actor: b.actor, Kind: b.kind, KeyID: a.ring.CurrentKeyID()}
+		r := actRecord{Removal: b.removal, Dispatch: b.dispatch, ID: ActID(attempt), UserID: b.target, Actor: b.actor, Kind: b.kind, KeyID: a.ring.CurrentKeyID()}
 		r.Binding, err = a.digest(b, r.ID, r.KeyID)
 		if err != nil {
 			return err

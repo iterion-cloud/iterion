@@ -13,7 +13,7 @@ export default function MfaExemption({ userID, email }: Target) {
   const auth = useMaybeAuth();
   if (!auth?.user?.is_super_admin || auth.user.id === userID || !auth.sessionLineage) return null;
   const actor = { account: auth.user.id, lineage: auth.sessionLineage, team: auth.activeTeamID };
-  return <Editor key={JSON.stringify([actor, userID])} userID={userID} email={email} actor={actor} />;
+  return <Editor key={JSON.stringify([{ ...actor, lineage: auth.formLineage ?? actor.lineage }, userID])} userID={userID} email={email} actor={actor} />;
 }
 
 function Editor(props: Props) {

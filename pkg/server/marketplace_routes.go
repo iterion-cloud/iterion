@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/botinstall"
 	"github.com/iterion-cloud/iterion/pkg/botregistry"
 	"github.com/iterion-cloud/iterion/pkg/marketplace"
@@ -256,22 +257,60 @@ func (s *Server) handleMarketplaceSubmit(w http.ResponseWriter, r *http.Request)
 	// org-scoped entry, or by a super-admin; a replace keeps the entry's
 	// submitter and owning team. The local host's sole operator writes any
 	// entry of the same kind.
-	guard := marketplace.WriteGuard{Any: true}
+	var stored *marketplace.Entry
 	if cloud {
-		guard = marketplace.WriteGuard{UserID: submitter.UserID, TeamID: submitter.TeamID, Any: s.mayExercisePlatform(r.Context(), submitter)}
-	}
-	write := func(ctx context.Context) error { return s.marketplace.UpsertGuarded(ctx, entry, guard) }
-	privileged := cloud && guard.Any && s.authSvc.RecordsEnabled()
-	if privileged {
+		guard := marketplace.WriteGuard{UserID: submitter.UserID, TeamID: submitter.TeamID}
+		before, _, readErr := s.marketplace.Get(r.Context(), slug)
+		if readErr != nil {
+			s.httpErrorFor(w, r, http.StatusInternalServerError, "marketplace: read failed")
+			return
+		}
+		op := mfa.Action{Operation: "marketplace.submit", Target: slug, Use: mfa.Check, Scope: mfa.AccountScope()}
+		if submitter.TeamID != "" {
+			op.Scope, op.Grant = mfa.ScopeForTeam("", submitter.TeamID), mfa.PinnedMember
+		}
+		if before != nil && errors.Is(guard.Check(*before, entry), marketplace.ErrNotOwner) && submitter.IsSuperAdmin {
+			// A stale platform claim cannot take over a listing. Preserve
+			// the ordinary ownership conflict for a demoted submitter.
+			elevated, err := s.platformBranch(r.Context(), submitter)
+			if err != nil {
+				s.derivationError(w, r, err)
+				return
+			}
+			if elevated {
+				op.Scope, op.Category, op.Grant, op.Use = mfa.PlatformScope(), mfa.Platform, "", mfa.StepUp
+				guard.Any = true
+			}
+		}
 		inputs := []string{slug, entry.OrgID, string(entry.Kind), string(entry.Scope), pluginSourceIdentity(entry.RepoURL), entry.Ref, entry.Subpath, entry.Icon}
-		var replay bool
-		replay, err = s.platformMutation(r.Context(), "marketplace.submit", append(inputs, entry.Tags...), write)
-		if replay && err == nil {
-			actDone(w, r)
+		var answered bool
+		err, answered = s.doorMutation(w, r, op, append(inputs, entry.Tags...), func(tx context.Context) error {
+			if err := s.matchListing(tx, slug, before); err != nil {
+				return err
+			}
+			if before != nil {
+				if err := guard.Check(*before, entry); err != nil {
+					return err
+				}
+			}
+			if err := s.marketplace.UpsertGuarded(tx, entry, guard); err != nil {
+				return err
+			}
+			current, found, err := s.marketplace.Get(tx, slug)
+			if err != nil {
+				return err
+			}
+			if !found {
+				return errPlatformCAS
+			}
+			stored = current
+			return nil
+		})
+		if answered {
 			return
 		}
 	} else {
-		err = write(r.Context())
+		err = s.marketplace.UpsertGuarded(r.Context(), entry, marketplace.WriteGuard{Any: true})
 	}
 	if err != nil {
 		var kindErr *marketplace.KindConflictError
@@ -280,24 +319,20 @@ func (s *Server) handleMarketplaceSubmit(w http.ResponseWriter, r *http.Request)
 			s.httpErrorFor(w, r, http.StatusConflict, "%v", kindErr)
 		case errors.Is(err, marketplace.ErrNotOwner):
 			s.httpErrorFor(w, r, http.StatusConflict, "marketplace: slug %q belongs to another submitter", slug)
-		case privileged:
-			s.authError(w, r, err)
 		default:
 			s.httpErrorFor(w, r, http.StatusInternalServerError, "marketplace: upsert: %v", err)
 		}
 		return
 	}
-	// Re-read so the response carries the canonical persisted entry
-	// (the upsert may have preserved a prior install count).
-	stored, ok, err := s.marketplace.Get(r.Context(), slug)
-	if err != nil {
-		s.httpErrorFor(w, r, http.StatusInternalServerError, "marketplace: re-read: %v", err)
-		return
-	}
-	if !ok {
-		// Should be impossible right after a successful upsert; fall
-		// back to the entry we wrote so the client still sees something.
-		stored = &entry
+	if !cloud {
+		stored, _, err = s.marketplace.Get(r.Context(), slug)
+		if err != nil {
+			s.httpErrorFor(w, r, http.StatusInternalServerError, "marketplace: re-read: %v", err)
+			return
+		}
+		if stored == nil {
+			stored = &entry
+		}
 	}
 	// The submitter is the viewer here, so the projection keeps the
 	// entry whole; routing through ForViewer keeps every browse-facing

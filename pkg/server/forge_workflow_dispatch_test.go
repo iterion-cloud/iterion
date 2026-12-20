@@ -778,9 +778,7 @@ func TestWorkflowDispatch_AKnownNarrowGrantFailsBeforeTheMintNamingThePermission
 }
 
 // An owner approving Actions on the forge AFTER the install is honoured at the
-// next dispatch: the stored grant lacking it is re-read live and synced, not
-// answered "add the permission" for a step already taken (#3130's own
-// sequence). The connection record carries the live grant afterwards.
+// next dispatch. Reading the live grant does not publish an administrative change.
 //
 // Mutation witnessed: installationGrants answering from the stored grant
 // alone (no live re-read) → 403 workflow_dispatch_permission_missing → red.
@@ -802,8 +800,8 @@ func TestWorkflowDispatch_AnApprovalAfterTheInstallIsReadLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !grantsActionsWrite(got.GrantedPermissions) {
-		t.Fatalf("the connection's stored grant after the live read = %v, want it synced to carry actions:write", got.GrantedPermissions)
+	if !maps.Equal(got.GrantedPermissions, stale) {
+		t.Fatal("pre-mint probe wrote to the connection")
 	}
 }
 

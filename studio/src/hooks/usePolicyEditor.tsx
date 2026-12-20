@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 
-import { ApiError, currentRequestTeamGeneration, currentSessionGeneration } from "@/api/client";
+import { ApiError, currentRequestTeamGeneration, currentFormGeneration } from "@/api/client";
 import type { PolicyActor } from "@/api/mfaPolicy";
 import { Button } from "@/components/ui/Button";
 import { InlineBanner } from "@/components/ui/InlineBanner";
@@ -12,7 +12,7 @@ function explain(error: unknown, write: boolean) {
   if (error instanceof ApiError) {
     switch (error.errorCode) {
       case "mfa_state_unknown": return "MFA status is unavailable. Try again when the server can check your sign-in requirements.";
-      case "step_up_required": return "Sign in again, review the latest values and submit a new change.";
+      case "step_up_required": return "This request was not repeated. Reload the latest values and review the change again.";
       case "session_changed": return "Your session changed. Reload this page before continuing.";
       case "mfa_policy_not_met": return "This change would leave an account without a required sign-in option. Keep a usable primary and a method that meets the super-admin minimum.";
       case "mfa_policy_invalid": return "Change refused. Check inherited limits, allowed methods and expiry. Preserve a usable sign-in path for every super-admin.";
@@ -63,7 +63,7 @@ export function usePolicyEditor<T>(actor: PolicyActor, target: string, load: (si
 
   const review: ReviewChange = async (options, submit) => {
     if (active.current || failure?.reload || query.isFetching) return;
-    const generation = currentSessionGeneration();
+    const generation = currentFormGeneration();
     const team = currentRequestTeamGeneration();
     const controller = new AbortController();
     const { signal } = controller;
@@ -73,11 +73,11 @@ export function usePolicyEditor<T>(actor: PolicyActor, target: string, load: (si
     setFailure(undefined);
     try {
       if (!await confirm(options) || signal.aborted) return;
-      if (generation !== currentSessionGeneration() || team !== currentRequestTeamGeneration()) {
+      if (generation !== currentFormGeneration() || team !== currentRequestTeamGeneration()) {
         throw new ApiError(409, "Session changed.", "session_changed");
       }
       await submit(signal);
-      if (signal.aborted || generation !== currentSessionGeneration() || team !== currentRequestTeamGeneration()) return;
+      if (signal.aborted || generation !== currentFormGeneration() || team !== currentRequestTeamGeneration()) return;
       setSaved(true);
       void client.invalidateQueries({ queryKey: ["my-mfa-policy"] });
       await query.refetch();

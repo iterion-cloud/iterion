@@ -135,11 +135,19 @@ func editorialProjection(run *store.Run) (editorialTurn, error) {
 	return turn, nil
 }
 
-func (s *Server) editorialTurn(r *http.Request, sh *configshare.Share, id string) (editorialTurn, error) {
+func (s *Server) editorialRun(r *http.Request, sh *configshare.Share, id string) (*store.Run, error) {
 	caller, _ := auth.FromContext(r.Context())
 	_, run, err := store.ObserveRun(store.WithIdentity(r.Context(), sh.TenantID, caller.UserID), s.runs.RunStore(), id)
 	if err != nil || !editorialRunMatches(run, sh, caller.UserID) {
-		return editorialTurn{}, fmt.Errorf("turn unavailable")
+		return nil, fmt.Errorf("turn unavailable")
+	}
+	return run, nil
+}
+
+func (s *Server) editorialTurn(r *http.Request, sh *configshare.Share, id string) (editorialTurn, error) {
+	run, err := s.editorialRun(r, sh, id)
+	if err != nil {
+		return editorialTurn{}, err
 	}
 	return editorialProjection(run)
 }
@@ -238,9 +246,29 @@ func (s *Server) handleEditorialStart(w http.ResponseWriter, r *http.Request) {
 		httpError(w, 400, "editorial field unavailable")
 		return
 	}
+	caller, _ := auth.FromContext(r.Context())
+	privileged := s.privilegedLaunch(caller)
+	// The ordinary path answers a retry from the submission receipt. An act
+	// id that belongs to a dispatch gets neither that nor a new launch.
+	if !privileged && s.refuseTakenEffect(w, r, auth.LaunchRun) {
+		return
+	}
 	data := editorialContext{editorialInput: req, Baseline: baseline}
+	var source launchSource
 	if req.ParentID != "" {
-		parent, err := s.editorialTurn(r, sh, req.ParentID)
+		run, err := s.editorialRun(r, sh, req.ParentID)
+		if err != nil {
+			httpError(w, 400, "previous response unavailable")
+			return
+		}
+		if privileged {
+			source, err = captureLaunchSource(run)
+			if err != nil {
+				httpError(w, 409, "previous response unavailable")
+				return
+			}
+		}
+		parent, err := editorialProjection(run)
 		if err != nil || parent.Result == nil {
 			httpError(w, 400, "previous response unavailable")
 			return
@@ -248,7 +276,6 @@ func (s *Server) handleEditorialStart(w http.ResponseWriter, r *http.Request) {
 		data.Previous = parent.Result
 	}
 	payload, _ := json.Marshal(data)
-	caller, _ := auth.FromContext(r.Context())
 	ctx := store.WithIdentity(r.Context(), sh.TenantID, caller.UserID)
 	// Admission must meter the same team as the share, even for an administrator
 	// opening it from another active workspace.
@@ -272,7 +299,9 @@ func (s *Server) handleEditorialStart(w http.ResponseWriter, r *http.Request) {
 		httpError(w, 503, "submission unavailable")
 		return
 	}
-	if prior != nil {
+	// A privileged retry must first pass standing and the D7 receipt
+	// comparison, even if the run store already knows this submission.
+	if prior != nil && !privileged {
 		writeJSON(w, map[string]any{"id": prior.RunID})
 		return
 	}
@@ -291,7 +320,37 @@ func (s *Server) handleEditorialStart(w http.ResponseWriter, r *http.Request) {
 		s.writeLaunchDenial(w, r, deny)
 		return
 	}
-	result, err := s.launchRun(ctx, requestLaunch(r).pushing(gitPushLaneEditorial, nil), spec)
+	effect := humanEffect{kind: auth.LaunchRun, team: sh.TenantID, target: "editorial", version: sha}
+	if privileged {
+		// The derived run id also commits to the projected baseline,
+		// previous turn, sealed program and complete decoded request.
+		scope := editorialScope(sh)
+		effect.inputs = []string{sh.ID, sh.BotID, sh.CreatedAt.UTC().Format(time.RFC3339Nano), scope, spec.RunID, source.binding, dispatchIntent(req)}
+		effect.check = func(tx context.Context) error {
+			live, err := s.configShares.GetByID(tx, sh.ID)
+			if err != nil || !hasEditorialScope(live) || live.ReadOnly || live.TenantID != sh.TenantID ||
+				live.BotID != sh.BotID || !live.CreatedAt.Equal(sh.CreatedAt) || editorialScope(live) != scope {
+				return errPlatformCAS
+			}
+			if req.ParentID != "" {
+				run, err := source.load(store.WithIdentity(tx, sh.TenantID, caller.UserID), s.runs)
+				if err != nil || !editorialRunMatches(run, sh, caller.UserID) {
+					return errPlatformCAS
+				}
+			}
+			return nil
+		}
+		effect.disclose = effect.check
+	}
+	var result *runview.LaunchResult
+	err, handled := s.launchEffect(w, r, effect, func() error {
+		var launchErr error
+		result, launchErr = s.launchRun(ctx, requestLaunch(r).pushing(gitPushLaneEditorial, nil), spec)
+		return launchErr
+	})
+	if handled {
+		return
+	}
 	if err != nil {
 		if !runview.RunMayHaveStarted(err) {
 			adm.rollback(s.logger)
@@ -318,5 +377,9 @@ func (s *Server) handleEditorialApprove(w http.ResponseWriter, r *http.Request) 
 	}
 	req := configSharePatchReq{SHA: turn.Context.SHA, interactionID: turn.ID,
 		Patch: map[string]any{"categories": map[string]any{sh.Category: map[string]any{"editorial": turn.Context.Draft}}}}
-	s.applyShareEditAndRespond(w, r, sh, req, "chore(config-share): approve editorial proposal via config-editor")
+	edit, ok := s.prepareConfigEdit(w, r, sh, req)
+	if !ok {
+		return
+	}
+	s.applyShareEditAndRespond(w, r, sh, req, "chore(config-share): approve editorial proposal via config-editor", edit)
 }

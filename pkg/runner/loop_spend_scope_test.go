@@ -2,6 +2,8 @@ package runner
 
 import (
 	"context"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -67,4 +69,60 @@ func TestMarkCredFingerprintsUsed_ScopesByTier(t *testing.T) {
 	if got := spy.scopes["fp-tenant-own"]; got != "" {
 		t.Fatalf("a tenant-less message scoped the bump to %q", got)
 	}
+}
+
+func TestFingerprintThrottle(t *testing.T) {
+	spy := &stampCounter{ApiKeyStore: secrets.NewMemoryApiKeyStore()}
+	msg := &queue.RunMessage{TenantID: "team-a"}
+	ctx := secrets.WithCredentials(t.Context(), secrets.Credentials{
+		Fingerprints: map[string]string{
+			string(secrets.ProviderAnthropic): "a",
+			string(secrets.ProviderOpenAI):    "b",
+			string(secrets.ProviderXAI):       "a",
+		},
+	})
+	newRunner := func() *Runner { return &Runner{cfg: Config{ApiKeys: spy, Logger: iterlog.Nop()}} }
+	r := newRunner()
+	check := func(want int32) {
+		t.Helper()
+		if got := spy.calls.Load(); got != want {
+			t.Fatalf("fingerprint stamps = %d, want %d", got, want)
+		}
+	}
+	var start time.Time
+	var g sync.WaitGroup
+	for range 24 {
+		g.Go(func() { r.markCredFingerprintsUsed(ctx, msg, start) })
+	}
+	g.Wait()
+	check(2)
+	r.markCredFingerprintsUsed(ctx, msg, start.Add(time.Minute-time.Nanosecond))
+	check(2)
+	r.markCredFingerprintsUsed(ctx, msg, start.Add(time.Minute))
+	check(4)
+	r.markCredFingerprintsUsed(ctx, msg, start)
+	check(4)
+	r.markCredFingerprintsUsed(ctx, &queue.RunMessage{TenantID: "team-b"}, start)
+	check(6)
+	newRunner().markCredFingerprintsUsed(ctx, msg, start)
+	check(8)
+	spy.fail.Store(true)
+	r.markCredFingerprintsUsed(ctx, msg, start.Add(2*time.Minute))
+	check(10)
+	r.markCredFingerprintsUsed(ctx, msg, start.Add(2*time.Minute))
+	check(11)
+}
+
+type stampCounter struct {
+	secrets.ApiKeyStore
+	calls atomic.Int32
+	fail  atomic.Bool
+}
+
+func (s *stampCounter) MarkFingerprintUsed(ctx context.Context, fp string, at time.Time) error {
+	s.calls.Add(1)
+	if s.fail.Swap(false) {
+		return context.DeadlineExceeded
+	}
+	return s.ApiKeyStore.MarkFingerprintUsed(ctx, fp, at)
 }
