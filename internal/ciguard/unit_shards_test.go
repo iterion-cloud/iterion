@@ -159,8 +159,19 @@ func TestUnitOneTimeStepsRunOnAShardThatExists(t *testing.T) {
 		if !slices.Contains(indices, n) {
 			t.Errorf("step %q runs on shard %d, which the matrix %v does not have: it runs nowhere", step.Name, n, indices)
 		}
-		if _, ok := oneTime[step.Name]; ok {
+		if seen, tracked := oneTime[step.Name]; tracked {
+			if seen {
+				t.Errorf("one-time step %q appears more than once", step.Name)
+			}
 			oneTime[step.Name] = true
+		}
+		// The live compile covers every package and runs no tests. The
+		// quarantine exemption for this step depends on the empty selection.
+		if step.Name == "Live e2e compile check" {
+			const compile = `go test -mod=vendor -tags live -count=1 -run '^$' ./...`
+			if strings.TrimSpace(step.Run) != compile || step.WorkingDirectory != "" || step.Shell != "" {
+				t.Errorf("step %q must run %q with the default shell and working directory", step.Name, compile)
+			}
 		}
 	}
 	for name, found := range oneTime {
@@ -235,9 +246,11 @@ type unitJobShape struct {
 		Matrix   map[string][]int `yaml:"matrix"`
 	} `yaml:"strategy"`
 	Steps []struct {
-		Name string `yaml:"name"`
-		If   string `yaml:"if"`
-		Run  string `yaml:"run"`
+		Name             string `yaml:"name"`
+		If               string `yaml:"if"`
+		Run              string `yaml:"run"`
+		WorkingDirectory string `yaml:"working-directory"`
+		Shell            string `yaml:"shell"`
 	} `yaml:"steps"`
 }
 

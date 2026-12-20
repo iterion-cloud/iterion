@@ -116,11 +116,12 @@ jobs:
       '^github\.com/iterion-cloud/iterion/(e2e|pkg/sandbox/kubernetes)$' -weights
       scripts/ci/test-shards-unit-weights.tsv`, skips the flake quarantine
       (`go test -skip` built by scripts/ci/testquarantine from
-      scripts/ci/test-quarantine.tsv, which `task test` does not apply) and runs
-      its one-time steps (freshness, gofmt, vet, the census, the live compile)
-      on the last shard only; one local `task test` covers the union of the
-      three shards but exercises neither the splitter nor its empty-shard
-      refusal (internal/ciguard's unit_shards_test.go does). CI runs
+      scripts/ci/test-quarantine.tsv, which `task test` does not apply).
+      Shard 0 compiles the live suite after its unit tests. Shard 2 checks
+      freshness, gofmt and vet and takes the capability census. One local
+      `task test` covers the union of the three shards but exercises neither
+      the splitter nor its empty-shard refusal (internal/ciguard's
+      unit_shards_test.go does). CI runs
       `-count=1` under `CGO_ENABLED=0` at `-timeout 1500s` over
       everything but `./e2e` and `./pkg/sandbox/kubernetes` (test-native-exec's),
       while `task test` sets no `-count` and no CGO and

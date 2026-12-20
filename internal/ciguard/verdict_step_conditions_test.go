@@ -17,8 +17,8 @@ import (
 // ran — the job-level trap of TestEveryJobPicksASide, one level down, and
 // worse: the job reads `success`, not `skipped`, so no forgiveness rule is
 // even consulted. The conditions pinned here pick a shard (the freshness gate,
-// gofmt, vet, the live compile and the capability census run once, on shard
-// 2), check a pull request's own diff on a pull request alone, install a
+// gofmt, vet and the capability census run on shard 2, the live compile
+// on shard 0), check a pull request's own diff on a pull request alone, install a
 // tool for the one event its check uses it on, note the runner, or collect
 // diagnostics after a failure; none skips a verdict's work on an event where
 // that work applies.
@@ -33,7 +33,7 @@ var verdictStepIfs = map[string]map[string]string{
 		"A reader change names itself":                                          "matrix.shard == 2 && github.event_name == 'pull_request'",
 		"Test capability census":                                                "always() && matrix.shard == 2",
 		"Publish test capabilities":                                             "always() && matrix.shard == 2",
-		"Live e2e compile check":                                                "matrix.shard == 2",
+		"Live e2e compile check":                                                "matrix.shard == 0",
 	},
 	"test-e2e": {
 		"Go came from the runner image": "runner.environment == 'self-hosted'",

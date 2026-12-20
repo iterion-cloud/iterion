@@ -69,3 +69,26 @@ and parsed references keyed by their full inputs. Always follow those
 references in the current tree. A script can change while the step
 invoking it stays identical. Repeat with `CGO_ENABLED=1 CIGUARD_RACE_FULL=1`
 and `-race` to exercise every case against the shared caches.
+
+## Where the live compile runs
+
+The three unit shards divide packages by weight. Job times also include
+steps that run just once. Shard 2 runs `go vet` and the freshness checks.
+Shard 0 compiles the full live suite after its unit tests with `-run '^$'`.
+This keeps the check on a required job without running a live test.
+
+For [#4518](https://github.com/iterion-cloud/iterion/issues/4518), the live
+compile took a median 165 s across 30 successful hosted runs (16 pull
+requests and 14 pushes). Compare job durations within each attempt. In
+[the PR run](https://github.com/iterion-cloud/iterion/actions/runs/50550580110/attempts/3)
+shard 2 took 1,209 s including 210 s of live compilation. Shard 0 took
+710 s and shard 1 took 1,171 s. At equal compile cost the longest job
+would have shortened by just 38 s.
+
+To reassess placement, read `started_at` and `completed_at` from the
+Actions jobs and steps for the same attempt. Add the compile time to the
+destination, subtract it from the source and compare the maximum of all
+three jobs before and after. On those 30 runs this estimate improved 6,
+left 22 unchanged and slowed 2. Verify on the runners as well. Each shard
+warms a different Go build cache, and a shorter job only helps the whole
+workflow when it delays the final result.
