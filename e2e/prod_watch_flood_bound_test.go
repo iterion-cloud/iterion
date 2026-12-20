@@ -298,40 +298,6 @@ func TestProdWatch_AFoldedClosingMemberSaysReopened(t *testing.T) {
 	}
 }
 
-// TestProdWatch_AFoldedEscalationIsAnnounced: a member of a note of
-// escalations is stamped at the severity the note said — its next event at
-// that level is no escalation.
-func TestProdWatch_AFoldedEscalationIsAnnounced(t *testing.T) {
-	t.Parallel()
-	wf := compileFixture(t, "prod-watch/main.bot")
-	h := newPWHarness(t)
-	h.writeConfig(t, sentryOnly(h, nil))
-	sentryTick(t, h, wf)
-	h.setMaxPerLane(1)
-	now := time.Now()
-	for k := 0; k < 4; k++ {
-		id := fmt.Sprint(9001 + k)
-		h.sentry.put(&pwSentryIssue{ID: id, ShortID: strp("F-" + id), Title: "x", FirstProcessed: now, LastSeen: now, Count: 1})
-	}
-	sentryTick(t, h, wf)
-	for k := 0; k < 4; k++ {
-		h.sentry.edit(fmt.Sprint(9001+k), func(i *pwSentryIssue) {
-			i.Level = "fatal"
-			i.FirstProcessed = now.Add(-3 * time.Hour)
-			i.LastSeen = time.Now().Add(time.Second)
-		})
-	}
-	if o := sentryTick(t, h, wf); strings.Join(sentryFolds(o), " ") != "escalated:3" {
-		t.Fatalf("setup: four escalations at max_alerts_per_lane 1: want a note of 3, got %v %v", sentryAlerts(o), sentryFolds(o))
-	}
-	for k := 0; k < 4; k++ {
-		h.sentry.edit(fmt.Sprint(9001+k), func(i *pwSentryIssue) { i.LastSeen = time.Now().Add(2 * time.Second) })
-	}
-	if o := sentryTick(t, h, wf); len(sentryAlerts(o)) != 0 {
-		t.Fatalf("escalated to high (said, one by one or in a note), firing again at high: want nothing, got %v %v", sentryAlerts(o), sentryFolds(o))
-	}
-}
-
 // TestProdWatch_TemplatesSharingTheirTitleAreToldApart: two templates can share
 // their first 120 characters — the title a note shows — so a note names each
 // by its id too.

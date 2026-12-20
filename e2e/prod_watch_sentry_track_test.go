@@ -17,13 +17,15 @@ func TestProdWatch_SentryATrackedCutHidesNoLaterLoss(t *testing.T) {
 	h.writeConfig(t, sentryOnly(h, func(s map[string]any) { s["max_tracked"] = 1 }))
 	sentryTick(t, h, wf)
 	now := time.Now()
-	for _, id := range []string{"21", "22"} {
-		h.sentry.put(&pwSentryIssue{ID: id, ShortID: strp("P-" + id), Title: "x", FirstProcessed: now, LastSeen: now, Count: 1})
+	for count, id := range []string{"21", "22"} {
+		h.sentry.put(&pwSentryIssue{ID: id, ShortID: strp("P-" + id), Title: "x", FirstProcessed: now, LastSeen: now, Count: count})
 	}
-	sentryTick(t, h, wf)
+	if got := sentryAlerts(sentryTick(t, h, wf)); len(got) != 2 {
+		t.Fatalf("want two new issues before the tracked cut, got %v", got)
+	}
 	n := len(h.bodies())
 	sentryTick(t, h, wf)
-	if body := strings.Join(h.bodies()[n:], "\n"); !strings.Contains(body, "tracked issues for max_tracked 1") {
+	if body := strings.Join(h.bodies()[n:], "\n"); !strings.Contains(body, "2 tracked issues for max_tracked 1 reads a tick") {
 		t.Fatalf("setup: the tracked cut was not said:\n%s", body)
 	}
 	h.sentry.mu.Lock()
@@ -38,29 +40,6 @@ func TestProdWatch_SentryATrackedCutHidesNoLaterLoss(t *testing.T) {
 	if body := strings.Join(h.bodies()[n:], "\n"); !strings.Contains(body, "stopped at max_issues") {
 		t.Fatalf("the new-issue list stopped at max_issues after a tracked cut, and no coverage note says it (partial %v):\n%s",
 			o["poll_sentry"]["walk"].(map[string]any)["partial"], body)
-	}
-}
-
-// TestProdWatch_SentryATrackedSetOverMaxTrackedIsAPartialWalk: more followed
-// issues than max_tracked reads a tick take turns, and the walk says it is
-// partial — the coverage note names the cause — never a silent delay.
-func TestProdWatch_SentryATrackedSetOverMaxTrackedIsAPartialWalk(t *testing.T) {
-	t.Parallel()
-	wf := compileFixture(t, "prod-watch/main.bot")
-	h := newPWHarness(t)
-	h.writeConfig(t, sentryOnly(h, func(s map[string]any) { s["max_tracked"] = 1 }))
-	sentryTick(t, h, wf)
-	now := time.Now()
-	for _, id := range []string{"21", "22"} {
-		h.sentry.put(&pwSentryIssue{ID: id, ShortID: strp("P-" + id), Title: "x", FirstProcessed: now, LastSeen: now})
-	}
-	if got := sentryAlerts(sentryTick(t, h, wf)); len(got) != 2 {
-		t.Fatalf("setup: %v", got)
-	}
-	n := len(h.bodies())
-	sentryTick(t, h, wf)
-	if body := strings.Join(h.bodies()[n:], "\n"); !strings.Contains(body, "2 tracked issues for max_tracked 1 reads a tick") {
-		t.Fatalf("two followed issues, max_tracked 1: the partial walk is not said:\n%s", body)
 	}
 }
 

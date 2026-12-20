@@ -4,7 +4,7 @@
 |---|---|
 | [testing.md](testing.md) | Studio authentication, test layers, capability census, leaks, process-stream captures and sweep roots. |
 | [flakes.md](flakes.md), [corrected](flakes-corrected.md) | A result depends on the machine: evidence, disposition, dated re-checks; a fix proved by mutation moves its row to the corrected page. |
-| [suite-scheduling.md](suite-scheduling.md) | Package timeouts: scheduling evidence, isolated fixtures, what `-race` cannot read. |
+| [suite-scheduling.md](suite-scheduling.md) | Package timeouts, isolated fixtures, repeated scans in mutation tests and race coverage. |
 | [host-shaped-witnesses.md](host-shaped-witnesses.md) | Re-auditing the seven host-sensitive packages: signals, wall-clock bounds, the Kubernetes pod-mount witness. |
 | [deployment-posture-bench.md](deployment-posture-bench.md) | Testing the shipped image's securityContext: Landlock results and seccomp mode versus profile. |
 | [posture-bench-remote.md](posture-bench-remote.md) | The posture bench on a cluster this host does not own, runner or sandbox pod: the bench image built from the deployment's own digest, the kubectl driver, the runtime it attributes, the control it does not earn (`task bench:codemode-bench-image`, `bench:codemode-remote`). |

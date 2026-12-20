@@ -522,6 +522,24 @@ func exactUsesAny(uses string, actions []string) bool {
 	return false
 }
 
+// The mutation cases scan independent copies of the same files. Share
+// only the matches for identical text and regexp. Callers read the slices
+// in order, and each tree still builds its own findings and coverage.
+var exactMatchCache sync.Map
+
+func exactMatches(re *regexp.Regexp, text string) []string {
+	key := struct {
+		re   *regexp.Regexp
+		text string
+	}{re, text}
+	if v, ok := exactMatchCache.Load(key); ok {
+		return v.([]string)
+	}
+	matches := re.FindAllString(text, -1)
+	exactMatchCache.Store(key, matches)
+	return matches
+}
+
 // stepShipMarkers lists what makes one step ship, read from the step itself:
 // a ship action, an opaque action, a ship command in its run script or in
 // one of its string inputs.
@@ -537,7 +555,7 @@ func stepShipMarkers(step exactStep) []string {
 		markers = append(markers, "uses "+step.Uses+", whose steps this guard cannot read")
 	}
 	for _, line := range exactCodeAll(step.Run) {
-		for _, m := range exactShipCommand.FindAllString(line, -1) {
+		for _, m := range exactMatches(exactShipCommand, line) {
 			markers = append(markers, "runs "+strings.TrimSpace(m))
 		}
 		if exactImageBuild.MatchString(line) && exactBuildPushes.MatchString(line) {
@@ -550,7 +568,7 @@ func stepShipMarkers(step exactStep) []string {
 			continue
 		}
 		for _, line := range exactCodeAll(input) {
-			for _, m := range exactShipCommand.FindAllString(line, -1) {
+			for _, m := range exactMatches(exactShipCommand, line) {
 				markers = append(markers, fmt.Sprintf("hands its %s input %s", key, strings.TrimSpace(m)))
 			}
 		}
@@ -1160,11 +1178,30 @@ var exactSelfDir = func() *regexp.Regexp {
 	return regexp.MustCompile(`"` + sub + `"|` + sub)
 }()
 
-// exactCodeRefs reads what code run in dir names and executes; self is the
+// Resolving references is pure only up to the point where enqueue
+// follows them in the current tree. Keep every input to that resolution
+// in the key, including the directory and how the script was invoked.
+// The returned slices are read-only.
+var exactRefsCache sync.Map
+
+func exactCodeRefs(code, dir, self string, shell bool) exactRunRefs {
+	key := struct {
+		code, dir, self string
+		shell           bool
+	}{code, dir, self, shell}
+	if v, ok := exactRefsCache.Load(key); ok {
+		return v.(exactRunRefs)
+	}
+	refs := exactParseRefs(code, dir, self, shell)
+	exactRefsCache.Store(key, refs)
+	return refs
+}
+
+// exactParseRefs reads what code run in dir names and executes; self is the
 // repository file the code is, if any, whose `$(dirname "$0")` is its own
 // directory. Shell code is read command by command; other code only for the
 // scripts it names.
-func exactCodeRefs(code, dir, self string, shell bool) exactRunRefs {
+func exactParseRefs(code, dir, self string, shell bool) exactRunRefs {
 	var refs exactRunRefs
 	if self != "" {
 		if rel, err := filepath.Rel(cmp.Or(dir, "."), path.Dir(self)); err == nil {
@@ -1391,7 +1428,7 @@ func (tree exactTree) exactScriptShipMarkers(step exactStep, dir string, strict,
 	}
 	shipMarkers := func(via, text string) {
 		for _, line := range exactCodeAll(text) {
-			for _, m := range exactShipCommand.FindAllString(line, -1) {
+			for _, m := range exactMatches(exactShipCommand, line) {
 				markers = append(markers, fmt.Sprintf("%sruns %s", via, strings.TrimSpace(m)))
 			}
 			if exactImageBuild.MatchString(line) {
@@ -1492,7 +1529,7 @@ func (tree exactTree) exactGoRunMarkers(r exactGoRun) []string {
 				continue
 			}
 			for _, line := range strings.Split(exactShippingLines([]byte(exactGoCode(text))), "\n") {
-				for _, m := range exactShipCommand.FindAllString(line, -1) {
+				for _, m := range exactMatches(exactShipCommand, line) {
 					markers = append(markers, fmt.Sprintf("executes go run %s, whose %s runs %s", r.pkg, file, m))
 				}
 			}
@@ -1608,7 +1645,7 @@ func (tree exactTree) readGoPackage(dir string, markers *[]string, shipMarkers f
 			}
 			code := exactGoCode(text)
 			shipMarkers("builds "+rel+", which ", exactShippingLines([]byte(code)))
-			for _, m := range exactMetadataTripwire.FindAllString(code, -1) {
+			for _, m := range exactMatches(exactMetadataTripwire, code) {
 				*markers = append(*markers, fmt.Sprintf("builds %s, which names %s", rel, m))
 			}
 		}
@@ -1831,7 +1868,7 @@ func exactClassName(name string) string {
 // one re matches; an image build that pushes passes only when pushes is set.
 func exactRunShipsOnly(run string, re *regexp.Regexp, pushes bool) bool {
 	for _, line := range exactCodeAll(run) {
-		for _, m := range exactShipCommand.FindAllString(line, -1) {
+		for _, m := range exactMatches(exactShipCommand, line) {
 			if !re.MatchString(m) {
 				return false
 			}
