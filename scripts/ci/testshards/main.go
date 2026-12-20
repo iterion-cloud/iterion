@@ -27,9 +27,9 @@
 // the total order (weight desc, path asc), ties to the lowest shard index —
 // deterministic without a timestamp or network anywhere. A package missing
 // from the table weighs 1; a table row matching no package draws a stderr
-// warning. With -longest-first, each shard keeps that same weight order so
-// go test can start the longest packages early. By default the packages
-// within each shard are printed in path order.
+// warning. By default each shard prints its packages in path order.
+// With -longest-first, the heaviest package in each shard goes first
+// and all other packages stay in path order.
 //
 // Exit status: 0 when the requested shard printed; nonzero otherwise (1 when
 // the requested shard would be empty — a matrix leg must fail loudly, not run
@@ -65,7 +65,7 @@ func main() {
 	i := flag.Int("i", -1, "print only this shard's packages (negative with no -all: dump every shard)")
 	all := flag.Bool("all", false, "dump every shard with counts and weights")
 	skip := flag.String("skip", "", "regexp of import paths to exclude from the partition")
-	longestFirst := flag.Bool("longest-first", false, "print packages by descending weight within each shard (requires -weights)")
+	longestFirst := flag.Bool("longest-first", false, "start each shard with its heaviest package, then use path order (requires -weights)")
 	weights := flag.String("weights", "", "TSV file of import-path TAB seconds to balance by duration (LPT) instead of hashing")
 	tests := flag.String("tests", "", "partition the top-level Test/Example/Fuzz names in one package; print a go test -run pattern")
 	listTimeout := flag.Duration("list-timeout", 5*time.Minute, "deadline for -tests discovery, including compilation and TestMain (0 disables)")
@@ -146,10 +146,13 @@ func emit(n, i int, view packageView, pkgs []string, table map[string]float64, o
 		shards = shardByHash(pkgs, n)
 	} else {
 		shards = shardByWeights(pkgs, n, table)
-		if !view.longestFirst {
-			for _, shard := range shards {
-				sort.Strings(shard)
+		for _, shard := range shards {
+			// LPT placed the heaviest package first. Leave it there without
+			// making the other expensive builds all start at once.
+			if view.longestFirst && len(shard) > 0 {
+				shard = shard[1:]
 			}
+			sort.Strings(shard)
 		}
 	}
 

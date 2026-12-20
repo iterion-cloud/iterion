@@ -394,8 +394,8 @@ jobs:
     # pkg/sandbox/kubernetes (each proved by its own leg), partitioned by
     # scripts/ci/testshards with the UNIT weights table, a pure function of the
     # commit, so the three legs of one entry pick complementary sets.
-    # Go starts package tests in argument order. Keep the longest packages
-    # first within each unit shard so a late start does not delay the job.
+    # Go starts package tests in argument order. Start the heaviest package
+    # on each unit shard first and leave the rest in path order.
     # Shard 2 checks freshness, gofmt and vet and takes the capability census.
     # Shard 0 had the shortest unit job on 28 of 30 hosted runs sampled in
     # #4518. It takes the live compile after its tests, keeping that work

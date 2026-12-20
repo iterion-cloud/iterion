@@ -134,7 +134,7 @@ func TestEmitLongestFirstPreservesThePartition(t *testing.T) {
 		want [2]string
 	}{
 		{packageView{}, [2]string{"a c m p x", "b d n q z"}},
-		{packageView{longestFirst: true}, [2]string{"x m p a c", "z n q b d"}},
+		{packageView{longestFirst: true}, [2]string{"x a c m p", "z b d n q"}},
 	} {
 		for i, want := range tc.want {
 			var out bytes.Buffer
@@ -162,14 +162,17 @@ func TestEmitPrintsOneShardSpaceJoined(t *testing.T) {
 }
 
 func TestEmitRefusesAnEmptyShardLoudly(t *testing.T) {
-	var out bytes.Buffer
-	err := emit(3, 2, packageView{}, []string{"only/one/pkg"}, nil, &out)
-	if err == nil {
-		t.Fatal("want an error for an empty shard, got nil")
-	}
-	var e *exitError
-	if !errors.As(err, &e) || e.code != 1 {
-		t.Fatalf("want exitError code 1, got %v", err)
+	for _, longestFirst := range []bool{false, true} {
+		var table map[string]float64
+		if longestFirst {
+			table = map[string]float64{"only/one/pkg": 5}
+		}
+		var out bytes.Buffer
+		err := emit(3, 2, packageView{longestFirst: longestFirst}, []string{"only/one/pkg"}, table, &out)
+		var e *exitError
+		if !errors.As(err, &e) || e.code != 1 || out.Len() != 0 {
+			t.Fatalf("longest-first=%t: want exit code 1 and no packages, got %v and %q", longestFirst, err, out.String())
+		}
 	}
 }
 

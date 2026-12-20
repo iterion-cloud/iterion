@@ -239,7 +239,7 @@ func seedConflictedRun(t *testing.T, storeDir, repoDir, runID, msg string) {
 
 // stalledConflictsGET sends GET /merge/conflicts on a socket with a tiny
 // receive buffer and never reads the answer.
-func stalledConflictsGET(t *testing.T, addr, runID string, team ...string) net.Conn {
+func stalledConflictsGET(t *testing.T, addr, runID, team, org string) net.Conn {
 	t.Helper()
 	d := net.Dialer{Control: func(network, address string, c syscall.RawConn) error {
 		var serr error
@@ -256,8 +256,11 @@ func stalledConflictsGET(t *testing.T, addr, runID string, team ...string) net.C
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	header := ""
-	if len(team) > 0 && team[0] != "" {
-		header = teamHeader + ": " + team[0] + "\r\n"
+	if team != "" {
+		header = teamHeader + ": " + team + "\r\n"
+	}
+	if org != "" {
+		header += orgHeader + ": " + org + "\r\n"
 	}
 	fmt.Fprintf(conn, "GET /api/runs/%s/merge/conflicts HTTP/1.1\r\nHost: %s\r\n%s\r\n", runID, addr, header)
 	return conn
@@ -312,7 +315,7 @@ func TestConflictListingAdmission_StalledClientsLeaveDSLReadsServed(t *testing.T
 	srv, hs, runID := stalledListingServer(t)
 	addr := strings.TrimPrefix(hs.URL, "http://")
 	for range 4 {
-		stalledConflictsGET(t, addr, runID)
+		stalledConflictsGET(t, addr, runID, "", "")
 	}
 	deadline := time.Now().Add(10 * time.Second)
 	for gateFree(srv.conflictAdmission) {
@@ -329,7 +332,7 @@ func TestConflictListingAdmission_StalledClientsLeaveDSLReadsServed(t *testing.T
 	}
 }
 
-// A client that requests a listing and never reads it holds, while its
+// A client that reads only the start of the status line holds, while its
 // response is written, the body only — no more than the listing's 32 MiB
 // of files JSON and its pending fields, never the weight it was admitted
 // for (about 90 MiB) — and only until the write deadline: past it, the
@@ -338,22 +341,22 @@ func TestConflictListingAdmission_AStalledClientReleasesAtTheWriteDeadline(t *te
 	t.Setenv(EnvConflictWriteTimeout, "2s")
 	srv, hs, runID := stalledListingServer(t)
 	g := srv.conflictAdmission
-	stalledConflictsGET(t, strings.TrimPrefix(hs.URL, "http://"), runID)
-	held := time.Now().Add(10 * time.Second)
-	for gateFree(g) {
-		if time.Now().After(held) {
-			t.Fatal("the stalled listing never held the listings' ceiling")
-		}
-		time.Sleep(10 * time.Millisecond)
+	// Admission precedes encoding. The 200 response starts only after the
+	// handler has resized its hold to the body. Leave the body unread.
+	_, code := stalledConflictsGETAs(t, strings.TrimPrefix(hs.URL, "http://"), runID, "", "", 10*time.Second)
+	if code != http.StatusOK {
+		t.Fatalf("stalled listing status = %d, want 200", code)
 	}
-	time.Sleep(500 * time.Millisecond)
 	if rest := g.capacity - 34<<20; !g.sem.TryAcquire(rest) {
 		t.Fatal("the stalled listing holds more than its body while its response is written")
 	} else {
 		g.sem.Release(rest)
 	}
+	if gateFree(g) {
+		t.Fatal("the stalled listing no longer holds its body during the write")
+	}
 	since := time.Now()
-	for !gateFree(srv.conflictAdmission) {
+	for !gateFree(g) {
 		if time.Since(since) > 5*time.Second {
 			t.Fatalf("the stalled listing still holds the ceiling %s after its 2s write deadline", time.Since(since).Round(time.Millisecond))
 		}
@@ -588,21 +591,7 @@ func TestConflictListingAdmission_RefusesAnOrgPastItsShare(t *testing.T) {
 // (0 when none does within wait).
 func stalledConflictsGETAs(t *testing.T, addr, runID, team, org string, wait time.Duration) (net.Conn, int) {
 	t.Helper()
-	d := net.Dialer{Control: func(network, address string, c syscall.RawConn) error {
-		var serr error
-		if err := c.Control(func(fd uintptr) {
-			serr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, 4096)
-		}); err != nil {
-			return err
-		}
-		return serr
-	}}
-	conn, err := d.Dial("tcp", addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	fmt.Fprintf(conn, "GET /api/runs/%s/merge/conflicts HTTP/1.1\r\nHost: %s\r\n%s: %s\r\n%s: %s\r\n\r\n", runID, addr, teamHeader, team, orgHeader, org)
+	conn := stalledConflictsGET(t, addr, runID, team, org)
 	_ = conn.SetReadDeadline(time.Now().Add(wait))
 	head := make([]byte, 16)
 	n, _ := io.ReadFull(conn, head)
