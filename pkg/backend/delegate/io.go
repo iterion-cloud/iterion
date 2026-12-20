@@ -353,6 +353,9 @@ type IOResult struct {
 	// call that named none.
 	Credential *credroute.Spend `json:"credential,omitempty"`
 	Error      string           `json:"error,omitempty"`
+	// AmbiguousEffect prevents a retry after an indeterminate side effect.
+	// A diagnostic string cannot carry this classification.
+	AmbiguousEffect bool `json:"ambiguous_effect,omitempty"`
 	// ProviderError carries a typed provider refusal across the runner. Error
 	// remains the human-readable wrapper; it is never parsed for HTTP status.
 	ProviderError *api.APIError `json:"provider_error,omitempty"`

@@ -3,23 +3,28 @@ package mongo
 import (
 	"context"
 	"errors"
+	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/iterion-cloud/iterion/internal/acptest"
+	"github.com/iterion-cloud/iterion/pkg/backend/acp"
+	"github.com/iterion-cloud/iterion/pkg/backend/cost"
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 	"github.com/iterion-cloud/iterion/pkg/backend/model"
 	"github.com/iterion-cloud/iterion/pkg/backend/tool"
 	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 	"github.com/iterion-cloud/iterion/pkg/dsl/parser/parsertest"
-	"github.com/iterion-cloud/iterion/pkg/internal/acptest"
 	"github.com/iterion-cloud/iterion/pkg/internal/mongotest"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	natsqueue "github.com/iterion-cloud/iterion/pkg/queue/nats"
 	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
@@ -37,7 +42,7 @@ func TestACPResumeAcrossRunners(t *testing.T) {
 			}
 			return s
 		}
-		testACPResume(t, ctx, open(), open(), nil)
+		testACPResume(t, ctx, open(), open(), nil, nil)
 	})
 	t.Run("mongo", func(t *testing.T) {
 		first, next := preparedMongo(t)
@@ -47,11 +52,11 @@ func TestACPResumeAcrossRunners(t *testing.T) {
 		}
 		first.lockProv = serviceFixtureLocks{runs: locks}
 		next.lockProv = serviceFixtureLocks{runs: locks}
-		testACPResume(t, ctx, first, next, nil)
+		testACPResume(t, ctx, first, next, nil, nil)
 	})
 	t.Run("mongo-jetstream", func(t *testing.T) {
-		t.Run("explicit_release", func(t *testing.T) { testACPLeaseHandoff(t, false) })
-		t.Run("owner_loss", func(t *testing.T) { testACPLeaseHandoff(t, true) })
+		t.Run("explicit_release", func(t *testing.T) { testACPLeaseHandoff(t, false, nil) })
+		t.Run("owner_loss", func(t *testing.T) { testACPLeaseHandoff(t, true, nil) })
 	})
 }
 
@@ -62,7 +67,15 @@ type acpOwnerLoss struct {
 	ttl        time.Duration
 }
 
-func testACPLeaseHandoff(t *testing.T, loseOwner bool) {
+type acpPlacement struct {
+	runner func(*testing.T, string, string, string) sandbox.Run
+	// A real CLI pair can replace the in-memory peer without changing
+	// the assertions on the transcript, lease, tools or checkpoints.
+	cli     func(func(api.CreateMessageRequest) string) *acp.TurnProvider
+	receipt acp.Receipt
+}
+
+func testACPLeaseHandoff(t *testing.T, loseOwner bool, place *acpPlacement) {
 	base, cancel := mongotest.Ctx(t)
 	defer cancel()
 	blobs := newInMemoryBlob()
@@ -93,19 +106,23 @@ func testACPLeaseHandoff(t *testing.T, loseOwner bool) {
 	if loseOwner {
 		loss = &acpOwnerLoss{disconnect: owner.Close, ttl: cfg.LockTTL}
 	}
-	testACPResume(t, store.WithOwner(admitted, "operator"), first, next, loss)
+	testACPResume(t, store.WithOwner(admitted, "operator"), first, next, loss, place)
 }
 
-func testACPResume(t *testing.T, ctx context.Context, first, next store.RunStore, loss *acpOwnerLoss) {
+func testACPResume(t *testing.T, ctx context.Context, first, next store.RunStore, loss *acpOwnerLoss, place *acpPlacement) {
 	const id = "acp-resume"
+	receipt := acp.Receipt{Model: "claude-sonnet-4-6", Input: 10, Output: 3}
+	if place != nil && place.cli != nil {
+		receipt = place.receipt
+	}
 	var reads, questions, turns atomic.Int32
 	run := func(s, peer store.RunStore, pending string) error {
 		t.Helper()
-		pr := parsertest.Parse("acp.bot", `prompt p:
+		pr := parsertest.Parse("acp.bot", fmt.Sprintf(`prompt p:
   Read the file, then ask for confirmation.
 agent judge:
   backend: claw
-  model: "acp/test-model"
+  model: "acp/%s"
   system: p
   user: p
   tools: [read_file]
@@ -115,8 +132,10 @@ agent judge:
 workflow w:
   entry: judge
   worktree: none
+  budget:
+    max_tokens: 1000
   judge -> done
-`)
+`, receipt.Model))
 		if len(pr.Diagnostics) != 0 {
 			t.Fatal(pr.Diagnostics)
 		}
@@ -129,7 +148,14 @@ workflow w:
 		if pending != "" {
 			path, content = "decision", "confirmed"
 		}
-		if err := os.WriteFile(filepath.Join(workspace, path), []byte(content), 0o600); err != nil {
+		placement := runtime.WithSandboxOverride("none")
+		if place != nil {
+			// This file must be readable only in the new runner. Neither
+			// the launcher nor the other runner has a copy in its cwd.
+			placement = runtime.WithSharedSandbox(&runtime.SharedSandbox{
+				Run: place.runner(t, os.Getenv("ITERION_ACP_RUNNER"), path, content), WorkspaceFolder: "/workspace",
+			})
+		} else if err := os.WriteFile(filepath.Join(workspace, path), []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		tr := tool.NewRegistry()
@@ -142,10 +168,20 @@ workflow w:
 		if err := tool.RegisterAskUser(tr, nil); err != nil {
 			t.Fatal(err)
 		}
-		client := acptest.Provider(t, func(req api.CreateMessageRequest) string {
+		decide := func(req api.CreateMessageRequest) string {
 			turns.Add(1)
 			return acpResumeReply(t, req, pending)
-		})
+		}
+		var client *acp.TurnProvider
+		if place != nil && place.cli != nil {
+			client = place.cli(decide)
+		} else {
+			client = acptest.Provider(t, decide)
+			client.Model = receipt.Model
+		}
+		if place != nil {
+			client.RelayMaxCalls = 2
+		}
 		reg := model.NewRegistry()
 		reg.Register("acp", func(string) (api.APIClient, error) { return client, nil })
 		rp := model.RetryPolicy{MaxAttempts: 1, MaxAttemptsTransient: 1, BackoffBase: time.Millisecond}
@@ -170,7 +206,7 @@ workflow w:
 			defer release()
 		}
 		engine := runtime.New(cr.Workflow, s, exec, runtime.WithWorkDir(workspace), runtime.WithLogger(iterlog.Nop()),
-			runtime.WithSandboxOverride("none"), runtime.WithRunnerPool(identity.Pool))
+			placement, runtime.WithRunnerPool(identity.Pool))
 		if pending == "" {
 			return engine.Run(runCtx, id, nil)
 		}
@@ -188,6 +224,18 @@ workflow w:
 	if paused.Status != store.RunStatusPausedWaitingHuman || cp == nil || cp.InteractionID == "" || cp.BackendPendingToolUseID == "" || len(cp.BackendConversation) == 0 {
 		t.Fatalf("missing durable ask_user checkpoint, status %s", paused.Status)
 	}
+	checkBill := func(cp *store.Checkpoint, calls int) {
+		t.Helper()
+		if cp == nil {
+			t.Fatalf("no checkpoint for %d decisions", calls)
+		}
+		wantUSD := float64(calls) * cost.EstimateUSDWithCache(receipt.Model, receipt.Input, receipt.Output, receipt.CacheRead)
+		wantTokens := (receipt.Input + receipt.Output) * calls
+		if wantUSD <= 0 || cp.BudgetTokensUsed != wantTokens || cp.BudgetUnreportedCalls != 0 || math.Abs(cp.BudgetCostUSD-wantUSD) > 1e-12 {
+			t.Errorf("%d decisions cost %d tokens, %g USD, %d unknown, want %d/%g/0", calls, cp.BudgetTokensUsed, cp.BudgetCostUSD, cp.BudgetUnreportedCalls, wantTokens, wantUSD)
+		}
+	}
+	checkBill(cp, 2)
 	if reads.Load() != 1 || questions.Load() != 1 || turns.Load() != 2 {
 		t.Fatalf("before pause got %d reads, %d questions and %d prompts, want 1, 1, 2", reads.Load(), questions.Load(), turns.Load())
 	}
@@ -206,6 +254,7 @@ workflow w:
 	if err != nil || done.Status != store.RunStatusFinished {
 		t.Fatalf("run did not finish: %v", err)
 	}
+	checkBill(done.Checkpoint, 4)
 	ids, err := observer.ListInteractions(ctx, id)
 	if err != nil || len(ids) != 1 || ids[0] != cp.InteractionID {
 		t.Fatalf("want just the original question, got %d interactions: %v", len(ids), err)

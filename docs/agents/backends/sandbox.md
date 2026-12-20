@@ -21,6 +21,16 @@ V2-6 wires `sandbox.build:` via `docker buildx build` on the local docker driver
 
 **The launch-time forecast.** Before the engine starts anything, two launch-side consumers predict this decision through `runtime.RunWillBeSandboxed` — the in-pod file-secret gate and the fallback screen that refuses a `codex` crossing on a run that will be sandboxed (#1564). The forecast is only as good as the repository it reads: it resolves `runtime.EngineRepoRoot` of the directory the **engine** will receive, which can differ from the executor's own workspace (notably a resumed run's recorded repository precedence), so that directory travels in `runview.ExecutorSpec.SandboxProbeWorkDir` — read by the probe alone, never by Claw's file tools. The runner, non-isolated subbots and the CLI also set `WorkDir` when their engine and file tools share that directory, keeping relative reads and writes in the run tree; two guards keep the probe honest: `TestEveryExecutorConstructionNamesTheRunsRepository` makes every construction site answer, and `TestEveryEngineWorkDirReachesItsOwnScreen` reads the source of the six surfaces that decide both in one function and requires the SAME expression — and, for the seven that answer one frame away (the runner's spec assembly and the frame that forwards into it, `iterion run` and its executor factory, both resumes, the studio launch), the expression recorded on `probeRootDecidedElsewhere`, so a thirteenth answering function cannot appear unbound. An answer counts wherever a site names it: a key of the spec's literal, an assignment on that spec below it, a factory's forwarded argument. Where no surface names a directory, the probe resolves the repository of the process cwd — what an engine given none roots itself at — never the cwd itself. A wrong root is **silent**: any non-empty root resolves an active auto spec (the default image is never empty) and driver selection reads the mode alone, so only an empty root could flip the verdict today. The day activeness depends on the repository's `devcontainer.json`, a surface reading the process cwd would screen the operator's crossing against a repository the run never touches.
 
+## ACP decisions in a sandbox
+
+A run-scoped [ACP provider](../../acp-turns.md) may grant a trusted
+`__claw-runner` a positive `RelayMaxCalls`. The launcher owns the model
+connection and its receipts. The runner's existing tool and permission
+dispatch remains in force. A sealed credential policy, an untrusted
+workspace or an egress proxy refuses this placement. The relay sends no
+provider environment. Independently, the sandbox's mounts and general
+environment still need an appropriate isolation policy.
+
 ## Tests never reach the operator's machine
 
 Two seams keep unit tests hermetic where the sandbox boundary meets the test suite — each seam asserts it was the one consulted, so a host default turns the test red:

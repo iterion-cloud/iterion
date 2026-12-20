@@ -21,11 +21,18 @@ import (
 type TurnProvider struct {
 	Agent Implementation
 	Model string
+	// RelayMaxCalls grants a sandbox invocation this many model calls across
+	// its entire generation loop, independently of tool_max_steps. Only a
+	// positive value opts into sandbox relay. Direct turns are unaffected.
+	RelayMaxCalls int
 	// Open must provision a fresh, isolated agent with native tools, automatic
 	// retries, other models and ambient sources disabled. It enforces Limits
 	// before inference or refuses. No command comes from the workflow.
 	Open func(context.Context, Limits) (TurnLaunch, error)
 }
+
+// SandboxCallLimit is enforced by the launcher across all calls in one invocation.
+func (p TurnProvider) SandboxCallLimit() int { return p.RelayMaxCalls }
 
 // Limits describes the requested inference, without its user data.
 type Limits struct {
@@ -87,6 +94,25 @@ func (p TurnProvider) unsupported(capability string) error {
 const turnInstruction = `You are the decision maker for an Iterion workflow. The input JSON contains the conversation, tools and optional tool_choice. Consider the last user message and prior tool results. Return exactly one JSON object. For a final answer return {"text":"your answer"}. To request tools return {"calls":[{"name":"exact advertised name","arguments":{}}]}. Use only the listed tools. Honour tool_choice: any requires a call, tool requires that exact name. Never execute tools yourself. Iterion will execute permitted calls and supply the results in the next conversation.`
 
 func (p TurnProvider) StreamResponse(ctx context.Context, req api.CreateMessageRequest) (<-chan api.StreamEvent, error) {
+	d, err := p.decide(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	if d.failure != "" {
+		return d.receipt.failure(d.failure), nil
+	}
+	return d.receipt.events(d.blocks), nil
+}
+
+// Share the entire admission path with the relay. Only a qualified decision
+// retains its answer. A rejected one can still carry a billable receipt.
+type turnDecision struct {
+	receipt         Receipt
+	answer, failure string
+	blocks          []decisionBlock
+}
+
+func (p TurnProvider) decide(ctx context.Context, req api.CreateMessageRequest) (*turnDecision, error) {
 	if p.Model == "" || req.Model != p.Model || p.Agent.Name == "" || p.Agent.Version == "" || p.Open == nil {
 		return nil, p.unsupported("pinned model and adapter")
 	}
@@ -167,13 +193,13 @@ func (p TurnProvider) StreamResponse(ctx context.Context, req api.CreateMessageR
 		return nil, &failedTurn{cause: p.unsupported("provider output above the requested token limit"), receipt: receipt}
 	}
 	if result.StopReason != "end_turn" || len(snap.Tools) != 0 || !receipt.matches(ctx, snap.StateReport["usage"]) {
-		return receipt.failure("acp: unqualified terminal state, native tool or usage"), nil
+		return &turnDecision{receipt: receipt, failure: "acp: unqualified terminal state, native tool or usage"}, nil
 	}
 	blocks, err := turnBlocks(ctx, req, result.Text)
 	if err != nil {
-		return receipt.failure("acp: invalid decision"), nil
+		return &turnDecision{receipt: receipt, failure: "acp: invalid decision"}, nil
 	}
-	return receipt.events(blocks), nil
+	return &turnDecision{receipt: receipt, answer: result.Text, blocks: blocks}, nil
 }
 
 func (p TurnProvider) run(ctx context.Context, launch TurnLaunch, system json.RawMessage, input string, images []promptImage) (Candidate, Snapshot, error) {

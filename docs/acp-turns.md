@@ -2,7 +2,7 @@
 
 Suivi [#4516](https://github.com/iterion-cloud/iterion/issues/4516) sous
 [#4149](https://github.com/iterion-cloud/iterion/issues/4149).
-État au 19 décembre 2026 pour le [profil iterion-acp/1](acp-parity-profile.md).
+État au 20 décembre 2026 pour le [profil iterion-acp/1](acp-parity-profile.md).
 Les tests utilisent des fournisseurs locaux scriptés. Dépense modèle de 0 $.
 
 ## Contrat et activation
@@ -11,7 +11,7 @@ Le moteur délègue à `ClawBackend`. Le client de génération
 [TurnProvider](../pkg/backend/acp/turn.go) demande une décision par session
 ACP v2. Claw garde la conversation de référence, y compris les résultats des
 outils, le budget de tours, la correction de sortie et les interactions.
-Le runner ouvre un processus vierge par décision. Un modèle conserve ainsi
+Le lanceur ouvre un processus vierge par décision. Un modèle conserve ainsi
 le contexte que le moteur a persisté, sans restauration implicite de réglages
 ou de permissions du processus précédent. L'état interne natif reste distinct.
 
@@ -48,10 +48,11 @@ runner qui fournit `provision` de type `acp.Provision`. Ce callback est
 propre au run, à son tenant et à son placement.
 
 ```go
-spec.ACPProviders = []acp.TurnProvider{
-    acp.ClaudeProvider(provision), // acp/claude-sonnet-4-6
-    acp.CodexProvider(provision),  // acp/gpt-5.4
-}
+claude := acp.ClaudeProvider(provision) // acp/claude-sonnet-4-6
+codex := acp.CodexProvider(provision)   // acp/gpt-5.4
+// Exemple de plafond par invocation du runner isolé.
+claude.RelayMaxCalls, codex.RelayMaxCalls = 6, 6
+spec.ACPProviders = []acp.TurnProvider{claude, codex}
 ```
 
 - Le runner atteste la paire et fournit des répertoires neufs ainsi
@@ -75,9 +76,8 @@ spec.ACPProviders = []acp.TurnProvider{
   Ce contrôle après réception ne peut pas empêcher une dépense déjà engagée.
   En cas d'incertitude, aucun outil n'est libéré.
   Ce callback reste une intégration de l'hôte. Les tests injectent un
-  fournisseur synthétique. Le registre ne transmet pas ces callbacks
-  Go à un processus `__claw-runner` distinct. Une politique de financement
-  scellée continue de refuser une route non reconnue.
+  fournisseur synthétique. Ces callbacks restent sur le lanceur. Une
+  politique de financement scellée continue de refuser une route non reconnue.
 - L'adaptateur annonce `session.title` et confirme `session/set_title` avant
   le premier prompt. Cette capacité est postérieure au schéma épinglé.
   Le modèle renvoie du texte JSON, soit `{"text":"…"}`, soit
@@ -91,12 +91,54 @@ spec.ACPProviders = []acp.TurnProvider{
   Un relevé récupéré après coupure conserve sa valeur. Sans relevé fiable,
   le compteur d'appels non renseignés signale l'incertitude.
 
+## Exécution dans un conteneur
+
+Pour une tâche sandboxée, le [lanceur](../pkg/backend/model/model_relay.go)
+exige un `RelayMaxCalls` positif. Zéro désactive le relais. Ce plafond
+couvre les requêtes du nœud et de ses sous-agents dans une invocation de
+`__claw-runner`. Une nouvelle invocation a sa propre allocation. Le budget
+du run et `tool_max_steps` restent distincts. Le plafond ne s'applique
+pas au client en processus. Une surcharge de fournisseur, un espace de
+travail non fiable ou un proxy de sortie interdisent ce placement.
+
+Le lanceur annonce `model_relay_v1` avant la tâche. Le runner lie son
+registre à un seul modèle, y compris pour ses enfants. Le [multiplexeur
+NDJSON](../pkg/backend/delegate/multiplexer.go) sérialise chaque
+`model_request` avec les opérations d'outils et d'approbation. Il corrèle
+chaque `model_reply` par numéro de demande. La limite existante de 4 Mio
+par ligne s'applique à l'enveloppe entière. Les [deux extrémités](../pkg/backend/acp/relay.go)
+vérifient le modèle et la décision. Le lanceur vérifie le plafond de sortie,
+l'effort et, si fourni, le filtre du run sur les champs JSON décodés.
+Aucun environnement de fournisseur n'est transmis par le relais.
+L'isolation des montages, des autres variables du conteneur et de la
+paire de CLI reste à la charge de l'hôte.
+
+Claw garde le placement de chaque outil. La lecture de fichier se fait
+dans le conteneur. Un outil placé côté lanceur conserve son contrôle
+d'approbation. Les reçus du lanceur font foi pour la dépense, même si
+le runner s'arrête après une lecture. Une issue incertaine d'outil ou
+d'inférence interrompt la suite des demandes et empêche le rejeu automatique.
+Cette garantie dépend d'un lanceur vivant pour enregistrer le résultat.
+Si **le lanceur lui-même** disparaît entre l'envoi d'une requête ou un
+effet et le prochain checkpoint, on ne dispose pas encore d'une réservation
+durable couvrant chaque appel ACP. Un nouveau propriétaire peut alors
+reprendre depuis un état antérieur à cet effet.
+
 ## Preuves et limites
 
 Les deux CLI réels ont exécuté [le scénario à deux tours](../pkg/backend/acp/turn_clilive_test.go).
 Le premier demande un outil. Le second reçoit le résultat après exécution
 unique. Le fournisseur contrôlé impose la réponse du modèle. La capacité
 d'un modèle distant à respecter cette convention reste à mesurer.
+
+Le [test Docker](../pkg/backend/acp/runner_clilive_test.go) exécute les
+deux paires côté lanceur. Le processus `__claw-runner` est seul dans un
+conteneur sans réseau en lecture seule, avec son binaire et le fichier
+témoin montés. Les deux CLI reçoivent le contenu une seule fois. Le
+[test de coupure](../cmd/iterion/claw_runner_acp_crossing_test.go)
+réexécute le runner avec un pair ACP simulé. Il vérifie en modes legacy
+et exact l'arrêt après lecture, l'écriture d'issue incertaine, les plafonds
+de zéro et un appel et les jetons connus à chaque sortie.
 
 Le tableau porte sur les deux profils dans le banc local. `adapted`
 signifie que le mécanisme iterion indiqué a été exercé. `served` porte sur
@@ -109,22 +151,22 @@ refus volontaire. Ces résultats ne valent pas admission en production.
 | P01 | `served` v2, identité des deux paires, corrélation des messages, fermeture du groupe de processus | `unknown` attestation de l'image déployée |
 | P02 | `adapted` activité après écho, fond vide, réponse unique et stable jusqu'à la fermeture. [Régressions](../pkg/backend/acp/turn_regression_test.go) sur rétractation, trame ambiguë, appel tardif et coupure | `unknown` arrêt forcé du pod en vol |
 | P03 | `adapted` instructions et deux [PNG](../pkg/backend/acp/image_clilive_test.go) réels par CLI, utilisateur et résultat d'outil, sans base64 dans le texte | `unsupported` URL distante. `unknown` priorité effective des instructions, autres formats sur les CLI |
-| P04 | `adapted` modèle vérifié et [liaison par run](../pkg/runview/acp_test.go) | `unknown` cascade DB et financement par tenant. `unsupported` réglages de génération sans traduction |
-| P05 | `adapted` outils offerts, [validation du lot](../pkg/backend/acp/decision_test.go) avant tout effet et absence d'outils natifs dans les deux requêtes | `unknown` couverture des outils MCP hérités |
+| P04 | `adapted` modèle vérifié et [liaison par run](../pkg/runview/acp_test.go), modèle unique dans le conteneur | `unknown` cascade DB et financement par tenant. `unsupported` réglages de génération sans traduction |
+| P05 | `adapted` outils offerts, [validation du lot](../pkg/backend/acp/decision_test.go) avant tout effet et absence d'outils natifs dans les deux requêtes, lecture en conteneur | `unknown` couverture des outils MCP hérités |
 | P06 | `adapted` refus avant effet et [approbation exacte](../pkg/runtime/acp_exact_approval_test.go) entre deux reprises concurrentes | `unsupported` exécution native par le harness |
-| P07 | `adapted` [matérialisation tardive](../pkg/backend/model/acp_turn_test.go) d'un canari dans le dispatcher, contrôle des callbacks et des captures de tour | `unknown` toutes les projections des historiques persistés |
+| P07 | `adapted` [matérialisation tardive](../pkg/backend/model/acp_turn_test.go) d'un canari dans le dispatcher, contrôle des callbacks, des captures de tour et du JSON échappé sur le relais | `unknown` toutes les projections des historiques persistés |
 | P08 | `adapted` sortie structurée valide ou refus avec dépense, schéma et entiers exacts | `unknown` correction par modèle distant |
-| P09 | `adapted` [appel unique](../pkg/backend/acp/gateway_test.go), concurrence et budget Codemode | `unknown` plafond monétaire effectif chez le fournisseur |
-| P10 | `adapted` rapprochement du relevé par appel, appels inconnus, dépenses à la pause et après coupure | `unknown` facture réelle, tarifs de cache et fenêtres de forfait |
+| P09 | `adapted` [appel unique](../pkg/backend/acp/gateway_test.go), concurrence, budget Codemode et plafond de requêtes par invocation isolée | `unknown` plafond monétaire effectif chez le fournisseur |
+| P10 | `adapted` rapprochement du relevé par appel, appels inconnus, dépenses à la pause et après coupure du runner, vérification des prix estimés aux checkpoints | `unknown` facture réelle, tarifs de cache et fenêtres de forfait |
 | P11 | `adapted` `ask_user` avec reprise sur un nouvel exécuteur et une seule question | `unknown` disparition physique du runner en cours d'interaction |
 | P12 | `adapted` [question asynchrone et attente](../pkg/runtime/acp_async_ask_test.go), réponse non liée refusée, message opérateur tardif livré avant clôture | `unknown` livraison pendant une partition réseau |
-| P13 | `adapted` [Reprise sur disque avec les deux CLI](../pkg/backend/acp/resume_clilive_test.go) et [reprise Mongo](../pkg/store/mongo/acp_resume_test.go) avec pair ACP simulé. Mongo 8.0.40 et JetStream 2.14.6 locaux, deux propriétaires, exclusion mutuelle du bail et espaces distincts. Reprise après libération explicite ou après expiration du bail. [Transfert Codex](acp-second-harness.md) inactif | `unknown` changement de pod en production |
+| P13 | `adapted` [Reprise sur disque avec les deux CLI](../pkg/backend/acp/resume_clilive_test.go) et [reprise Mongo](../pkg/store/mongo/acp_resume_test.go) avec pair ACP simulé. Mongo 8.0.40 et JetStream 2.14.6 locaux, deux propriétaires, exclusion mutuelle du bail et espaces distincts. Reprise après libération explicite ou après expiration du bail, y compris [entre deux conteneurs avec les deux CLI](../pkg/store/mongo/acp_resume_clilive_test.go). [Transfert Codex](acp-second-harness.md) inactif | `unknown` changement de pod en production |
 | P14 | `adapted` [copie isolée des sessions claw en texte libre et sortie structurée](../pkg/backend/model/acp_subagent_test.go) | `unknown` fork natif ACP et handoff intégral |
 | P15 | `adapted` sous-agents du dispatcher, filiation, annulation et réserves de 13 et 26 jetons | `unsupported` enfants natifs autonomes |
 | P16 | `adapted` sous-appels Codemode via le même dispatcher et plafond du parent | `unknown` confinement en cluster |
 | P17 | `adapted` répertoires et environnements de qualification vierges | `unknown` mémoire, skills et isolation complète par tenant |
-| P18 | `unknown` réseau et mounts multi-tenant à vérifier dans le placement cible | Aucun déploiement activé |
-| P19 | `adapted` refus typés et [pas de relance sur effet ambigu](../pkg/backend/model/ambiguous_recovery_test.go) | `unknown` classification complète des erreurs natives |
+| P18 | `adapted` [runner local sans réseau](../internal/acprunnertest/isolated_runner.go), montages en lecture seule | `unknown` isolation du lanceur et du réseau multi-tenant dans le placement cible |
+| P19 | `adapted` refus typés et [pas de relance sur effet ambigu](../pkg/backend/model/ambiguous_recovery_test.go), y compris pour un outil du lanceur | `unknown` classification complète des erreurs natives |
 | P20 | `adapted` événements claw et compteurs de l'exécuteur indépendants du texte | `unknown` provenance du financeur et projections Studio |
 
 Le test de reprise asynchrone vérifie 26 jetons au checkpoint et 52 à la
@@ -140,6 +182,10 @@ Une perte de relevé chez un sous-agent interrompt aussi son parent, y
 compris dans un programme Codemode.
 
 Les essais sur disque lancent chaque CLI dans trois processus successifs.
+Ils passent en processus et avec deux conteneurs distincts pour le runner.
+Le workflow de test laisse le sandbox à l'hôte. Une déclaration explicite
+`sandbox: none` empêcherait l'adoption du conteneur partagé et ferait lire
+le fichier sur l'hôte.
 Une lecture et une question arrivent dans le même lot. À la reprise, seul
 le checkpoint peut fournir le premier contenu et la réponse humaine. Le
 second fichier existe uniquement dans le nouvel espace de travail. Le test
@@ -150,7 +196,16 @@ La suite de conformité Mongo en CI inclut la reprise ACP dans son étape
 à deux services. Dans le scénario de perte du propriétaire, le premier
 client NATS se déconnecte sans libérer le bail après le checkpoint. Le
 successeur reçoit `ErrLockHeld`, attend l'expiration puis acquiert le bail.
-Les données binaires de ce témoin restent en mémoire. Ce test n'interrompt
+La variante Docker ajoute un conteneur neuf par invocation. Le premier
+lit `brief` et pose une question. Le second ne peut lire que `decision`.
+Le scénario `TestACPIsolatedCLIHandoff` utilise successivement les deux
+paires épinglées. Le [fournisseur local](../internal/acptest/cli.go)
+répond à la requête native de chaque CLI après contrôle du transcript.
+Le banc vérifie les identifiants des appels et des résultats, une seule
+interaction et quatre libérations de processus. Les checkpoints rapportent
+26 puis 52 jetons hors cache pour Claude et 28 puis 56 pour Codex.
+Le coût estimé tient compte de la lecture en cache. Les données binaires
+du run restent dans un stockage partagé en mémoire. Ce test n'interrompt
 ni un pod ni un appel au fournisseur en cours.
 
 Le témoin Codex fournit 16 jetons bruts, dont 2 lus en cache. Claw rapporte
@@ -178,13 +233,25 @@ auxiliaire sans titre et une seconde inférence possible après refus d'outil.
 
 ```sh
 devbox run -- go test -mod=vendor -race ./pkg/backend/acp
-devbox run -- go test -mod=vendor -race -run 'TestACP|TestRunnerACP|TestBuildExecutor_ACP|TestAmbiguousEffect|TestClawBackend_NudgeRetryKeepsCompletedToolRound' ./pkg/backend/model ./pkg/runview ./pkg/runner ./pkg/runtime ./pkg/store/mongo
+devbox run -- go test -mod=vendor -race -run 'TestACP|TestModelRelay|TestClawRunnerACP|TestRunnerACP|TestBuildExecutor_ACP|TestAmbiguousEffect|TestClawBackend_NudgeRetryKeepsCompletedToolRound' ./cmd/iterion ./pkg/backend/delegate ./pkg/backend/model ./pkg/runview ./pkg/runner ./pkg/runtime ./pkg/store/mongo
 devbox run -- task test:clilive:acp
 devbox run -- task test:clilive:acp:codex
+devbox run -- task test:clilive:acp:runner
 ```
 
-La variante Mongo requiert `ITERION_TEST_MONGO_URI` vers une replica set
-de test. La variante `mongo-jetstream` requiert aussi `ITERION_TEST_NATS_URI`
-avec JetStream actif. Les deux dernières commandes exigent les chemins absolus indiqués
-dans les dossiers Claude et Codex. Ces deux campagnes coûtent 0 $ et
-n'utilisent aucun credential réel.
+Les commandes `test:clilive` utilisent les chemins absolus indiqués dans
+les dossiers Claude et Codex. La dernière exige les deux paires, le socket
+Docker local `/var/run/docker.sock` et l'image `alpine:latest` déjà
+présente. Elle construit le binaire Linux, vérifie les deux CLI et reprend
+un checkpoint sur disque pour chacun dans un conteneur neuf.
+
+Pour l'essai combiné, configurer aussi [les deux services de
+test](agents/engine/exact-qualification-lane.md) via
+`ITERION_TEST_MONGO_URI` pour le replica set Mongo et
+`ITERION_TEST_NATS_URI` avec JetStream actif. La commande exige ces deux
+variables et les deux paires. Elle exécute la reprise avec un pair simulé
+puis avec les deux CLI face à un modèle local scripté. Dépense modèle de 0 $.
+
+```sh
+devbox run -- task test:clilive:acp:handoff
+```

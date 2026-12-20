@@ -17,10 +17,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iterion-cloud/iterion/internal/acprunnertest"
 	"github.com/iterion-cloud/iterion/pkg/backend/sessionpack"
 )
 
-const codexFixtureModel = "gpt-5.4"
+const codexFixtureModel = acprunnertest.CodexModel
 
 // codexCommand gives each adapter invocation fresh native state by default.
 // Only the two explicit executables come from the operator.
@@ -31,17 +32,7 @@ func codexCommand(t *testing.T, serverURL string) Command {
 
 func codexFixtureCommand(t *testing.T, serverURL, codex string, control bool) Command {
 	t.Helper()
-	adapter, cli := os.Getenv("ITERION_ACP_CODEX_ADAPTER"), os.Getenv("ITERION_ACP_CODEX_CLI")
-	if adapter == "" && cli == "" {
-		t.Skip("set ITERION_ACP_CODEX_ADAPTER and ITERION_ACP_CODEX_CLI for the pinned qualification pair")
-	}
-	if !filepath.IsAbs(adapter) || !filepath.IsAbs(cli) {
-		t.Fatal("absolute paths required")
-	}
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Fatal(err)
-	}
+	node, adapter, cli := acprunnertest.Binaries(t, os.Getenv("ITERION_ACP_CODEX_ADAPTER"), os.Getenv("ITERION_ACP_CODEX_CLI"))
 
 	home, work := t.TempDir(), t.TempDir()
 	settings := codexSettings(codexFixtureModel, serverURL, control)
@@ -65,24 +56,6 @@ func codexFixtureCommand(t *testing.T, serverURL, codex string, control bool) Co
 	}
 
 	return Command{Path: node, Args: []string{adapter}, Dir: work, Env: env}
-}
-
-// Use distinct item IDs for each stream. A duplicate assistant ID is a patch,
-// not a new message attributable to the next prompt.
-func codexReply(w http.ResponseWriter, n int, text string) {
-	w.Header().Set("Content-Type", "text/event-stream")
-	quoted, _ := json.Marshal(text)
-	events := []string{
-		`{"type":"response.created","response":{"id":"resp_#","status":"in_progress"}}`,
-		`{"type":"response.output_item.added","output_index":0,"item":{"id":"msg_#","type":"message","role":"assistant","content":[],"phase":"final_answer"}}`,
-		`{"type":"response.output_text.delta","item_id":"msg_#","output_index":0,"content_index":0,"delta":$}`,
-		`{"type":"response.output_item.done","output_index":0,"item":{"id":"msg_#","type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":$}]}}`,
-		`{"type":"response.completed","response":{"id":"resp_#","status":"completed","usage":{"input_tokens":11,"output_tokens":5,"total_tokens":16,"input_tokens_details":{"cached_tokens":2},"output_tokens_details":{"reasoning_tokens":1}}}}`,
-	}
-	expand := strings.NewReplacer("#", fmt.Sprint(n), "$", string(quoted))
-	for _, e := range events {
-		_, _ = fmt.Fprintf(w, "data: %s\n\n", expand.Replace(e))
-	}
 }
 
 func launchCodex(t *testing.T, ctx context.Context, command Command) *Client {
@@ -142,7 +115,7 @@ func qualifyCodex(t *testing.T, mode codexScenario) {
 			return
 		}
 		if req.Model == "gpt-5.6-luna" && mode == autoTitle && titles.Add(1) == 1 {
-			codexReply(w, 0, `{"title":"Local qualification"}`)
+			acprunnertest.CodexReply(w, 0, `{"title":"Local qualification"}`)
 			close(titleDone)
 			return
 		}
@@ -182,7 +155,7 @@ data: {"type":"response.completed","response":{"id":"resp_tool","status":"comple
 		} else if n == 2 && (!strings.Contains(input, "acp-codex-1") || !strings.Contains(input, "Continue fixture")) {
 			t.Error("provider lost first response or new input on restored turn")
 		}
-		codexReply(w, n, fmt.Sprintf("acp-codex-%d", n))
+		acprunnertest.CodexReply(w, n, fmt.Sprintf("acp-codex-%d", n))
 	}))
 	defer server.Close()
 	root := t.TempDir()

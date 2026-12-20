@@ -2176,6 +2176,27 @@ func (b *ClawBackend) executeViaSandboxRunner(ctx context.Context, task delegate
 		return delegate.Result{}, err
 	}
 
+	// Settle an approval after all other exit handlers, including the
+	// receipt ledger. A clean EOF, pipe timeout or protocol skew after
+	// spending a claim is just as uncertain as an abnormal exit.
+	crossing := newCrossingApprovalState()
+	defer func() {
+		if err != nil && crossing.spent.Load() {
+			err = crossingFailureAfterSpend(err, &crossing.spent)
+			discardCrossingAnswer(&out)
+			stampDelegateOutputMeta(out.Output, out, delegate.BackendClaw)
+		}
+	}()
+
+	var relay *modelRelay
+	if resolution.relay != nil {
+		if proxy, ok := run.(sandbox.ProxiedRun); ok && proxy.ProxyEndpoint() != "" {
+			return delegate.Result{}, relayUnsupported("launcher inference under a sandbox egress policy")
+		}
+		relay = newModelRelay(task, resolution.relay)
+		defer func() { relay.settle(ctx, &out, &err) }()
+	}
+
 	// V2-4: the host's copy of this task's session crosses BEFORE the task
 	// envelope — the runner stashes it, then loads it into its local store
 	// once the task arrives, so applySessionMessages prepends the replayed
@@ -2519,15 +2540,13 @@ func (b *ClawBackend) executeViaSandboxRunner(ctx context.Context, task delegate
 			iterlog.BlockPreviewRendered(diag, maxFieldSize))
 	}()
 
-	// approvalSpent records that this crossing's launcher consumed an
-	// approval claim: a crossing that fails afterwards has an unknown
-	// outcome for the approved call, and the failure is typed ambiguous
-	// below so no retry replays it. The same state carries the deferred
-	// asks, which a returned pause must bind to before it checkpoints.
-	crossing := newCrossingApprovalState()
-	approvalSpent := &crossing.spent
+	// The same crossing tracks deferred asks so that a returned pause
+	// must bind to this launcher's question before it checkpoints.
 	handler, stranded := b.multiplexerHandler(ctx, task, seed, crossing)
 	handler.OnCodemodeState = stateRelay
+	if relay != nil {
+		handler.OnModelRequest = relay.request
+	}
 	mirror := handler.OnSessionCapture
 	handler.OnSessionCapture = func(snapshot json.RawMessage) {
 		turns.observe(snapshot)
@@ -2588,6 +2607,15 @@ func (b *ClawBackend) executeViaSandboxRunner(ctx context.Context, task delegate
 				_ = wait()
 				return delegate.Result{}, fmt.Errorf("claw backend: send approval_channel: %w", err)
 			}
+		}
+	}
+
+	// A runner predating model relay must fail before reading this task.
+	if relay != nil {
+		if err := mux.Send(delegate.Envelope{Type: delegate.EnvelopeModelRelayV1}); err != nil {
+			_ = cmd.Process.Kill()
+			_ = wait()
+			return delegate.Result{}, fmt.Errorf("claw backend: announce model relay: %w", err)
 		}
 	}
 
@@ -2676,20 +2704,20 @@ func (b *ClawBackend) executeViaSandboxRunner(ctx context.Context, task delegate
 	// the cause reachable either way.
 	runnerError := redactedFarSide(task, ioRes.Error)
 
-	if runErr != nil && !errors.Is(runErr, io.EOF) {
+	if runErr != nil && (!errors.Is(runErr, io.EOF) || errtrack.IsAmbiguousEffect(runErr)) {
 		// A pipe operation that ended at the reaper's close is this
 		// dispatch's own drain bound acting, not a pipe bug: name the bound
 		// and the operation, and let the retry classify it — but only on a
 		// live context, so a cancelled or timed-out crossing keeps the
 		// plain (terminal) error.
-		if pipesReaped.Load() && ctx.Err() == nil && errors.Is(runErr, os.ErrClosed) {
+		if pipesReaped.Load() && ctx.Err() == nil && errors.Is(runErr, os.ErrClosed) && !errtrack.IsAmbiguousEffect(runErr) {
 			return delegate.Result{}, &errDrainBoundCut{
 				cause:  redactedThrough(task.RedactSecrets, runErr),
 				stderr: runnerStderr(),
 			}
 		}
-		return delegate.Result{}, crossingFailureAfterSpend(fmt.Errorf("claw backend: multiplexer: %w (stderr: %s)",
-			redactedThrough(task.RedactSecrets, runErr), runnerStderr()), approvalSpent)
+		return delegate.Result{}, fmt.Errorf("claw backend: multiplexer: %w (stderr: %s)",
+			redactedThrough(task.RedactSecrets, runErr), runnerStderr())
 	}
 	if errors.Is(runErr, io.EOF) && ioRes.Error == "" && waitErr == nil {
 		// Runner closed stdout without sending a result envelope and
@@ -2699,8 +2727,8 @@ func (b *ClawBackend) executeViaSandboxRunner(ctx context.Context, task delegate
 		return delegate.Result{}, fmt.Errorf("claw backend: runner exited without sending result envelope (stderr: %s)", runnerStderr())
 	}
 
-	if waitErr != nil && ioRes.Error == "" {
-		return delegate.Result{}, crossingFailureAfterSpend(fmt.Errorf("claw backend: runner exited with error: %w (stderr: %s)", waitErr, runnerStderr()), approvalSpent)
+	if waitErr != nil && ioRes.Error == "" && !ioRes.AmbiguousEffect {
+		return delegate.Result{}, fmt.Errorf("claw backend: runner exited with error: %w (stderr: %s)", waitErr, runnerStderr())
 	}
 	// An exact task crossed in the exact task frame, and a runner that read
 	// it announces so on every result its backend returns. No announcement
@@ -2708,13 +2736,27 @@ func (b *ClawBackend) executeViaSandboxRunner(ctx context.Context, task delegate
 	// runner predates the frame refuses to decode it before any model call —
 	// so the crossing is refused, typed, and nothing it returned is read.
 	if task.Values.Exact() && !ioRes.AnnouncesExactValues() {
-		return delegate.Result{}, unannouncedExactCrossing(task, runnerError)
+		refusal := unannouncedExactCrossing(task, runnerError)
+		if ioRes.AmbiguousEffect {
+			return delegate.Result{}, errors.Join(errtrack.ErrAmbiguousEffect, refusal, waitErr)
+		}
+		return delegate.Result{}, refusal
 	}
 	// What the container's call spent rides the result as the runner's own
 	// walk named it through the crossing's record (ADR-161 decision 8: the
 	// keys are written by the process that built the call): relayed
 	// verbatim, never stamped here.
+	if relay != nil {
+		relay.completed = runErr == nil && (waitErr == nil || ioRes.Error != "")
+	}
 	res := delegate.FromIOResult(ioRes)
+	if ioRes.AmbiguousEffect {
+		// The child lost the acknowledgement of a model or tool call.
+		// Preserve the classification even on a readable final envelope.
+		discardCrossingAnswer(&res)
+		stampDelegateOutputMeta(res.Output, res, delegate.BackendClaw)
+		return res, errors.Join(errtrack.ErrAmbiguousEffect, fmt.Errorf("claw backend: runner reported an indeterminate effect: %s", runnerError), waitErr)
+	}
 	// A runner that reports no tool turn while its own captures show some
 	// predates the shared tool-step bound: it reads no anchor from the task,
 	// so each crossing's loop runs under the node's whole bound again.
@@ -2756,9 +2798,8 @@ func (b *ClawBackend) executeViaSandboxRunner(ctx context.Context, task delegate
 		}
 	}
 	if ioRes.Error != "" {
-		wrappedErr := crossingFailureAfterSpend(fmt.Errorf("claw backend: runner: %s", runnerError), approvalSpent)
-		if _, ambiguous := wrappedErr.(*approvedDispatchInterrupted); ambiguous {
-			return res, wrappedErr
+		if crossing.spent.Load() {
+			return res, fmt.Errorf("claw backend: runner: %s", runnerError)
 		}
 		if ioRes.ProviderError != nil {
 			provider := *ioRes.ProviderError
@@ -4647,4 +4688,15 @@ func resumeAnswerToolResult(answer string, channelLive bool) (string, bool) {
 		isErr = true
 	}
 	return text, isErr
+}
+
+// A failed or indeterminate crossing may report a charge, but cannot
+// publish an answer or start an interaction on this run.
+func discardCrossingAnswer(out *delegate.Result) {
+	out.Output = map[string]any{}
+	out.PendingConversation = nil
+	out.PendingToolUseID = ""
+	out.PendingPermissionInput = nil
+	out.PendingCommandNarrowing = nil
+	out.SessionStranded = false
 }

@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iterion-cloud/iterion/internal/acptest"
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 	"github.com/iterion-cloud/iterion/pkg/errtrack"
-	"github.com/iterion-cloud/iterion/pkg/internal/acptest"
 )
 
 // A single model step can run a tool, pause for input and leave more

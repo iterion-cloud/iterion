@@ -19,27 +19,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iterion-cloud/iterion/internal/acprunnertest"
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate/claudesdk"
 	"github.com/iterion-cloud/iterion/pkg/internal/proc"
 )
 
-const mainClaudeModel = "claude-sonnet-4-6"
+const mainClaudeModel = acprunnertest.ClaudeModel
 const titleClaudeModel = "claude-haiku-4-5-20251001"
 
 func claudeBinaries(t *testing.T) (string, string, string) {
 	t.Helper()
-	adapter, cli := os.Getenv("ITERION_ACP_CLAUDE_ADAPTER"), os.Getenv("ITERION_ACP_CLAUDE_CLI")
-	if adapter == "" || cli == "" {
-		t.Skip("set absolute ITERION_ACP_CLAUDE_ADAPTER and ITERION_ACP_CLAUDE_CLI for the pinned qualification pair")
-	}
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !filepath.IsAbs(adapter) || !filepath.IsAbs(cli) {
-		t.Fatal("qualification requires absolute paths")
-	}
-	return node, adapter, cli
+	return acprunnertest.Binaries(t, os.Getenv("ITERION_ACP_CLAUDE_ADAPTER"), os.Getenv("ITERION_ACP_CLAUDE_CLI"))
 }
 
 func claudeEnv(t *testing.T, server, cli string) []string {

@@ -8,6 +8,10 @@ package modelroute
 
 import "strings"
 
+// ACP is a run-bound provider. Its client is installed by the launcher
+// for an individual run and is never resolved from vendor defaults.
+const ACP = "acp"
+
 // OpenAICompatible is the routing prefix of a model served by an
 // OpenAI-compatible gateway ("openai_compatible/<gateway model id>").
 const OpenAICompatible = "openai_compatible"

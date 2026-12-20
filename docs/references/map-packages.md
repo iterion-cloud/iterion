@@ -32,6 +32,8 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `e2e/fixtures/review-pr-mix/storage` | reads/writes job payloads from a directory tree. | — |
 | `e2e/fixtures/review-pr-mix/worker` | pulls jobs off a queue.Queue and runs them. | — |
 | `examples/mcp_test_server` | Tiny MCP stdio server used by the live tests. | — |
+| `internal/acprunnertest` | hosts the networkless Docker runner for ACP tests. | — |
+| `internal/acptest` | supplies an in-memory v2 peer for end-to-end workflow tests. | — |
 | `internal/adr191model` | holds the executable model of ADR-191 (a session carries its assurance and every session mint passes the second-factor gate) as a frozen… | — |
 | `internal/astexpr` | reads the few go/ast expression shapes the source sweeps compare by spelling: the dotted text of a qualified name and the name a call resolves to by… | — |
 | `internal/automaintguard` | holds the acceptance witness of scripts/auto-maintenance-check.sh — the preflight that decides whether a repository's dependency loop is safe to… | — |
@@ -276,7 +278,6 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `pkg/gitgateway` | the per-run git smart-HTTP gateway: the one door through which a run's agent reaches its bound forge repository over git. | — |
 | `pkg/hostmcp` | serves the host-owned MCP HTTP transports a SANDBOXED run reaches over the per-run gateway listener (C082): the board tools (/api/v1/mcp/board) and… | `RouteMux`, `TokenStore` |
 | `pkg/identity` | owns the multitenant user/team/membership domain. | `ProvenanceStore`, `Store` |
-| `pkg/internal/acptest` | supplies an in-memory v2 peer for end-to-end workflow tests. | — |
 | `pkg/internal/appinfo` | — | — |
 | `pkg/internal/clilocate` | centralises the host-side probe used by backends that shell out to a CLI binary (claude, codex, …). | — |
 | `pkg/internal/credentialtx` | coordinates the stores participating in an account change. | `Runner` |

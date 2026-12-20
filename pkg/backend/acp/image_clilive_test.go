@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iterion-cloud/iterion/internal/acprunnertest"
 	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 )
 
@@ -93,9 +94,9 @@ func testTurnImages(t *testing.T, agent Implementation, receipt Receipt, command
 			}
 		}
 		if claude {
-			scriptedDecision(w, `{"text":"done"}`)
+			acprunnertest.ScriptedDecision(w, `{"text":"done"}`)
 		} else {
-			codexReply(w, 1, `{"text":"done"}`)
+			acprunnertest.CodexReply(w, 1, `{"text":"done"}`)
 		}
 	}))
 	defer server.Close()

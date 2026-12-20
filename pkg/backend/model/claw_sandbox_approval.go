@@ -11,6 +11,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 	"github.com/iterion-cloud/iterion/pkg/backend/permission"
 	"github.com/iterion-cloud/iterion/pkg/backend/tool"
+	"github.com/iterion-cloud/iterion/pkg/errtrack"
 )
 
 // The launcher side of the approval channel (#3513): the handler behind
@@ -125,7 +126,7 @@ func (b *ClawBackend) servePermissionAsk(ctx context.Context, task delegate.Task
 	dec, rule, spelling := evaluateForwardedCall(task.Permission, forwardedToolSpellings(td), args)
 	switch dec {
 	case permission.Allow:
-		return b.executeApprovedForwardedCall(ctx, task, td, toolNames, ask)
+		return b.executeApprovedForwardedCall(ctx, false, td, toolNames, ask)
 	case permission.Deny:
 		return permissionDecisionDeny("%s", permission.DenyMessage(spelling, args, rule)), nil
 	}
@@ -157,7 +158,7 @@ func (b *ClawBackend) servePermissionAsk(ctx context.Context, task delegate.Task
 	// failure as AmbiguousEffect (the in-process path's
 	// approvedDispatchInterrupted semantics).
 	crossing.spent.Store(true)
-	return b.executeApprovedForwardedCall(ctx, task, td, toolNames, ask)
+	return b.executeApprovedForwardedCall(ctx, true, td, toolNames, ask)
 }
 
 // crossingFailureAfterSpend types the failure of a crossing whose launcher
@@ -178,11 +179,16 @@ func crossingFailureAfterSpend(runErr error, spent *atomic.Bool) error {
 // the real result - an execution failure is an allow whose deny slot
 // carries the error (the tool RAN and failed; the model reads the error
 // result either way).
-func (b *ClawBackend) executeApprovedForwardedCall(ctx context.Context, task delegate.Task, td delegate.ToolDef, toolNames []string, ask delegate.PermissionAskData) (delegate.PermissionDecisionData, error) {
+func (b *ClawBackend) executeApprovedForwardedCall(ctx context.Context, consumed bool, td delegate.ToolDef, toolNames []string, ask delegate.PermissionAskData) (delegate.PermissionDecisionData, error) {
 	if td.Execute == nil {
 		return permissionDecisionDeny("tool %q has no Execute closure (engine misconfiguration)", td.Name), nil
 	}
 	output, err := td.Execute(tool.WithNodeExecutableTools(ctx, toolNames), ask.Input)
+	if errtrack.IsAmbiguousEffect(err) || (consumed && approvedCallInterrupted(ctx, err)) {
+		// A normal error result would let the model repeat the same effect.
+		// Stop the crossing without forwarding the tool's diagnostics.
+		return delegate.PermissionDecisionData{}, errtrack.ErrAmbiguousEffect
+	}
 	if err != nil {
 		return delegate.PermissionDecisionData{Decision: delegate.PermissionDecisionAllow, Error: err.Error()}, nil
 	}

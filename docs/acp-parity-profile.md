@@ -3,7 +3,7 @@
 Contrat de conception : couverture ACP v2, adaptations iterion, extensions
 des harnesses et preuves exigées pour une substitution de claw.
 
-- **Statut du 19 décembre 2026.** [Tours ACP via claw](acp-turns.md), [Claude](acp-client-qualification.md) et [Codex](acp-second-harness.md) en qualification. Parité intégrale encore ouverte.
+- **Statut du 20 décembre 2026.** [Tours ACP via claw](acp-turns.md), [Claude](acp-client-qualification.md) et [Codex](acp-second-harness.md) en qualification. Parité intégrale encore ouverte.
 - **Décision opérateur, 2026-12-06 :** utiliser ACP v2 dès maintenant lorsque
   ses garanties satisfont le besoin ; son statut Preview ne bloque pas le travail.
 - **Profil proposé :** `iterion-acp/1`, cible `protocolVersion: 2`.
@@ -37,7 +37,7 @@ raisonnement identique, ni transfert de l'état interne entre deux harnesses.
 Le pont Claude historique est un témoin de comparaison, pas le plafond :
 Codemode, déjà servi sur claw et refusé sur le pont, fait partie de la cible.
 
-La [qualification du 19 décembre](acp-turns.md) réutilise l'implémentation
+La [qualification du 20 décembre](acp-turns.md) réutilise l'implémentation
 `ClawBackend` de [`delegate.Backend`](../pkg/backend/delegate/delegate.go).
 Le client ACP intervient à chaque décision du modèle, via `api.APIClient`.
 Les outils, le DAG, les worktrees, les retries, les fallbacks, le stockage,

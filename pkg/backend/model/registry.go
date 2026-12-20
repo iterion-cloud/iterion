@@ -79,6 +79,9 @@ type Registry struct {
 	// wrote into that env (crossingFacts.funds): a sandbox runner's walk
 	// names what its calls spend through it (envSpend).
 	crossing crossingRecord
+	// relay binds a sandbox registry to one launcher-owned model. Installed
+	// before the runner builds any tools, immutable thereafter.
+	relay *relayBinding
 }
 
 // NewRegistry creates a model registry pre-loaded with built-in providers.
@@ -654,6 +657,9 @@ func (r *Registry) Register(providerName string, factory ProviderFactory) {
 // factory runs exactly once; concurrent calls for different specs run their
 // factories in parallel.
 func (r *Registry) Resolve(spec string) (api.APIClient, error) {
+	if r.relay != nil {
+		return r.relay.resolve(spec)
+	}
 	providerName, modelID, err := ParseModelSpec(spec)
 	if err != nil {
 		return nil, err
@@ -1064,6 +1070,10 @@ func (r *Registry) ResolveWithContext(ctx context.Context, spec string) (api.API
 // factory on an empty environment — comes back with the zero Spend: the arm
 // reads that as no credential.
 func (r *Registry) resolveSpend(ctx context.Context, spec string) (api.APIClient, credroute.Spend, error) {
+	if r.relay != nil {
+		client, err := r.relay.resolve(spec)
+		return client, credroute.Spend{}, err
+	}
 	providerName, modelID, err := ParseModelSpec(spec)
 	if err != nil {
 		return nil, credroute.Spend{}, err

@@ -6,13 +6,13 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/iterion-cloud/iterion/internal/acptest"
 	"github.com/iterion-cloud/iterion/pkg/backend/acp"
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 	"github.com/iterion-cloud/iterion/pkg/backend/model"
 	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 	"github.com/iterion-cloud/iterion/pkg/dsl/parser/parsertest"
-	"github.com/iterion-cloud/iterion/pkg/internal/acptest"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 

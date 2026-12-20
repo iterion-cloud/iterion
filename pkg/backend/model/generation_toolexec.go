@@ -406,17 +406,18 @@ func executeOneToolWithApproval(
 	output, err := runToolExecution(ctx, gt, tu, materialize, onToolStarted, onToolCall)
 	// For an approved call, cancellation and suspension interrupt the
 	// dispatch even without an explicit ambiguous-effect marker.
-	if approval != nil && err != nil {
-		interrupted := ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
-		var ask *delegate.ErrAskUser
-		if errors.As(err, &ask) {
-			interrupted = true
-		}
-		if interrupted {
-			return api.ContentBlock{}, &approvedDispatchInterrupted{cause: err}
-		}
+	if approval != nil && approvedCallInterrupted(ctx, err) {
+		return api.ContentBlock{}, &approvedDispatchInterrupted{cause: err}
 	}
 	return shapeToolOutcome(ctx, runner, tu, hookInput, output, err, gt.imageResult, images)
+}
+
+// Both the in-process gate and the launcher must stop if an approved
+// operation is suspended or interrupted after spending its one-use grant.
+func approvedCallInterrupted(ctx context.Context, err error) bool {
+	var ask *delegate.ErrAskUser
+	return err != nil && (ctx.Err() != nil || errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded) || errors.As(err, &ask))
 }
 
 // lookupGenerationTool resolves a tool_use name against the tool map. A

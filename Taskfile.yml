@@ -412,6 +412,38 @@ tasks:
       - test -n "$ITERION_ACP_CODEX_ADAPTER" && test -n "$ITERION_ACP_CODEX_CLI"
       - go test -mod=vendor -tags clilive -count=1 -run TestCodexACP -v ./pkg/backend/acp
 
+  test:clilive:acp:runner:
+    desc: Exercise both pinned ACP pairs and filesystem resume in networkless Docker runners (local Alpine image and both CLI pairs required, $0 spend)
+    cmds:
+      - task: test:clilive:acp:isolated
+        vars: { PLACEMENT: disk }
+
+  test:clilive:acp:handoff:
+    desc: Resume both pinned ACP pairs across Docker runners after JetStream lease expiry (test Mongo replica set and NATS required, $0 spend)
+    preconditions:
+      - sh: '[ -n "$ITERION_TEST_MONGO_URI" ] && [ -n "$ITERION_TEST_NATS_URI" ]'
+        msg: "Set ITERION_TEST_MONGO_URI and ITERION_TEST_NATS_URI for the two local test services."
+    cmds:
+      - task: test:clilive:acp:isolated
+        vars: { PLACEMENT: handoff }
+
+  test:clilive:acp:isolated:
+    internal: true
+    cmds:
+      - test -n "$ITERION_ACP_CLAUDE_ADAPTER" && test -n "$ITERION_ACP_CLAUDE_CLI" && test -n "$ITERION_ACP_CODEX_ADAPTER" && test -n "$ITERION_ACP_CODEX_CLI"
+      - |
+        set -eu
+        tmp=$(mktemp -d)
+        trap 'rm -f "$tmp/iterion" && rmdir "$tmp"' EXIT
+        export ITERION_ACP_RUNNER="$tmp/iterion"
+        CGO_ENABLED=0 GOOS=linux go build -mod=vendor -o "$ITERION_ACP_RUNNER" ./cmd/iterion
+        {{if eq .PLACEMENT "handoff"}}
+        go test -mod=vendor -race -tags clilive -count=1 -run '^TestACPIsolated(CLIHandoff|Resume)$' -v ./pkg/store/mongo
+        {{else}}
+        go test -mod=vendor -tags clilive -count=1 -run '^TestACPIsolatedRunner$' -v ./pkg/backend/acp
+        go test -mod=vendor -tags clilive -count=1 -run '^TestACPIsolatedResume$/^filesystem$' -v ./pkg/store/mongo
+        {{end}}
+
   test:clilive:compile:
     desc: Compile every -tags=clilive test without running anything, so the real-CLI proofs cannot bit-rot unseen
     cmds:
