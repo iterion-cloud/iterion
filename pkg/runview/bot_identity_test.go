@@ -152,6 +152,10 @@ func executorSpecMissesFields(file *ast.File, fields []string) (missing, unread 
 	// type-check there — the only way out would be an exempt entry about a
 	// file that has nothing to do with the rule.
 	bare := file.Name.Name == "runview" || pkgNames["."]
+	// Neither the bare nor the qualified form can match isExecutorSpecType.
+	if !bare && len(pkgNames) == 0 {
+		return false, false
+	}
 
 	// Shape 1 — `ExecutorSpec{…}` / `runview.ExecutorSpec{…}`, including the
 	// ELIDED form Go allows inside a container literal: in
