@@ -101,6 +101,11 @@ renders and runs its own program. For tests that edit a bot, change
 compiler settings or mutate the workflow, call
 `catalogtest.CompileBotFile` directly for a fresh copy.
 
+In [#4543](https://github.com/iterion-cloud/iterion/issues/4543), running
+the newest-run, ordering and pagination tables once per distinct Python
+program cut launches from 106 to 36. Compare the exact source, including
+the transport. Check queries and server answers on every node.
+
 In [#4536](https://github.com/iterion-cloud/iterion/issues/4536),
 seven cases in `TestGoldenMasterSyncHarnessBotGateAndCommit` started
 with the same sync and full Python selftest. Run that step once. Keep
