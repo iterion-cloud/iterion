@@ -2920,6 +2920,9 @@
           "lineage": {
             "type": "string"
           },
+          "mode": {
+            "type": "string"
+          },
           "reason": {
             "type": "string"
           },

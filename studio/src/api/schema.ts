@@ -9051,6 +9051,7 @@ export interface components {
             allowed_totp: string[];
             armed: boolean;
             lineage: string;
+            mode?: string;
             reason?: string;
             require_pq_transport: boolean;
             totp_requires_pq?: string[];
