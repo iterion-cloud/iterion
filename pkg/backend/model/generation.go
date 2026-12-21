@@ -842,7 +842,10 @@ func GenerateObjectDirect[T any](ctx context.Context, client api.APIClient, opts
 		accumulateUsage(&totalUsage, agg.usage)
 		if agg.err != nil {
 			observeFailedTurn(client, o, number, agg)
-			return agg, StepResult{}, used, true, agg.err
+			return agg, StepResult{
+				Number: number, FinishReason: FinishError, Usage: agg.usage,
+				ReasoningEffort: agg.effort, MaxTokens: agg.maxTokens,
+			}, used, true, agg.err
 		}
 		step = StepResult{
 			Number:          number,
@@ -950,7 +953,43 @@ func GenerateObjectDirect[T any](ctx context.Context, client api.APIClient, opts
 			// The stream never opened — nothing was served, nothing is owed.
 			return nil, err
 		}
-		return partial(), err
+		var format formattingRetry
+		lowered, canLower := loweredFormattingEffort(ctx, opts)
+		if errtrack.IsAmbiguousEffect(err) || !errors.As(err, &format) || !canLower {
+			return partial(), err
+		}
+		// ACP refuses a malformed forced structured_output call before
+		// releasing a decision, while billing the call. Retry the same
+		// forced request once at the literal low effort the formatting pass
+		// reserves; the receipts of both turns stay on the bill.
+		failure := &StructuredOutputError{
+			Schema:   schemaName,
+			Attempts: []StructuredAttempt{describe(firstLabel, opts, agg, step, "the forced structured output call was malformed")},
+			Cause:    err,
+		}
+		retryAgg, retryStep, retryMessages, _, retryErr := turn(lowered, messages, toolChoice, 2)
+		if retryErr != nil {
+			if errtrack.IsAmbiguousEffect(retryErr) || (isContextEnd(retryErr) && ctx.Err() != nil) {
+				return partial(), fmt.Errorf("structured output formatting retry: %w", retryErr)
+			}
+			attempt := StructuredAttempt{Label: "lowered formatting retry", Effort: reasoningEffortOf(lowered), CallError: callFailureKind(retryErr)}
+			var retryFormat formattingRetry
+			if errors.As(retryErr, &retryFormat) && retryAgg != nil {
+				attempt = describe("lowered formatting retry", lowered, retryAgg, retryStep, "the forced structured output call was malformed")
+			}
+			failure.Attempts = append(failure.Attempts, attempt)
+			failure.Cause = retryErr
+			return partial(), failure
+		}
+		obj, raw, recovered, ok, problem, refusal := read(retryAgg, retryStep)
+		if refusal != nil {
+			return partial(), fmt.Errorf("structured output formatting retry: %w", refusal)
+		}
+		if ok {
+			return answer(obj, raw, retryMessages, retryAgg, retryStep, recovered), nil
+		}
+		failure.Attempts = append(failure.Attempts, describe("lowered formatting retry", lowered, retryAgg, retryStep, problem))
+		return partial(), failure
 	}
 	obj, raw, recovered, ok, problem, refusal := read(agg, step)
 	if refusal != nil {

@@ -186,6 +186,29 @@ func effortAfterCut(ctx context.Context, opts GenerationOptions) (lowered Genera
 	return opts, to, true
 }
 
+// loweredFormattingEffort returns opts with its reasoning effort set to the
+// literal "low" a formatting retry reserves, when the current effort ranks
+// above it. The relay's formatting offer names "low" verbatim and compares
+// the retried request byte for byte, so this must not run model coercion;
+// gatewayReasoningEffort leaves a non-gateway ACP route's "low" unchanged.
+func loweredFormattingEffort(ctx context.Context, opts GenerationOptions) (GenerationOptions, bool) {
+	from := wireEffort(reasoningEffortOf(opts))
+	if from == "" || effortRank(from) <= effortRank("low") {
+		return opts, false
+	}
+	target, _ := gatewayReasoningEffort(ctx, opts.Model, "low", iterlog.NewFromEnv(os.Stderr).Warn)
+	if target == "" {
+		return opts, false
+	}
+	po := make(map[string]any, len(opts.ProviderOptions))
+	for k, v := range opts.ProviderOptions {
+		po[k] = v
+	}
+	po["reasoning_effort"] = target
+	opts.ProviderOptions = po
+	return opts, true
+}
+
 // budgetRemedy is the advice a failure carries when a turn was cut at
 // max_tokens before it produced an answer. Lowering the reasoning effort is
 // advice only when the budget went to reasoning.
@@ -303,7 +326,8 @@ func describeTurn(finish FinishReason, outputTokens, maxTokens, textLen, reasoni
 type StructuredOutputError struct {
 	Schema   string
 	Attempts []StructuredAttempt
-	// Cause is the re-ask's call error, nil when every turn answered.
+	// Cause is the error from the latest refused or failed turn, nil when
+	// every turn answered.
 	Cause error
 }
 
@@ -544,6 +568,9 @@ func describeFinalTurn(final StepResult, maxTokens int, recErr error) string {
 func logReaskCallFailure(logger *iterlog.Logger, nodeID string, err error) {
 	var structured *StructuredOutputError
 	if logger == nil || !errors.As(err, &structured) || structured.Cause == nil {
+		return
+	}
+	if n := len(structured.Attempts); n == 0 || structured.Attempts[n-1].CallError == "" {
 		return
 	}
 	logger.Warn("[%s] the structured-output re-ask's call failed (not retried): %v", nodeID, structured.Cause)
