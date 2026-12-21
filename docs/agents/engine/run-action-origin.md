@@ -160,6 +160,10 @@ message is added: older studios, runners and CLIs see the same wire.
   beside a planter's sweep runs to its next keeping (a minute) past the
   planter's completion. A prune that reaps the tombstone meanwhile exposes a
   successor born under the ID to that sweep.
+- With auth on, `scopeRunByID` answers 404 to a run its read finds deleted,
+  before `handleDeleteRun` runs: a retried `DELETE /api/runs/{id}` leaves a
+  stopped deletion as it stood. The handler's decided finish (204, or 409 on
+  a held cleanup) is met under DisableAuth.
 - Effects outside the run store — git between the bound load and the CAS, the
   workspace file write, model calls, forge pushes: the bound load guarantees
   the record they derive from, not the files they touch.
