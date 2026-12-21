@@ -54,12 +54,19 @@ func policyWitness(t *testing.T, name string, run func(*policyFixture)) {
 
 func policyScenario(t *testing.T, name string, records bool, declared string, run func(*policyFixture), configure ...func(*auth.Config)) {
 	t.Helper()
+	policyScenarioOn(t, name, records, declared, nil, run, configure...)
+}
+
+// policyScenarioOn is policyScenario over a factor store the caller wraps,
+// for scenarios that inject store failures.
+func policyScenarioOn(t *testing.T, name string, records bool, declared string, factors func(*mfa.MemoryStore) mfa.Store, run func(*policyFixture), configure ...func(*auth.Config)) {
+	t.Helper()
 	t.Run(name, func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			f := &policyFixture{T: t, users: identity.NewMemoryStore(), known: true, providers: orgsso.NewMemoryStore(), audit: audit.NewMemoryStore()}
 			var id auth.Identity
 			pats := pat.NewMemoryStore()
-			f.a, f.b, id, _ = platformTestPods(t, declared, pats, platformTestConfig{users: f.users, authOnly: true, providers: f.providers, evidence: &f.evidence, configure: configure})
+			f.a, f.b, id, _ = platformTestPods(t, declared, pats, platformTestConfig{users: f.users, authOnly: true, providers: f.providers, evidence: &f.evidence, configure: configure, factors: factors})
 			var err error
 			ctx := t.Context()
 			f.member, err = f.a.authSvc.Register(ctx, policyMemberEmail, fixturePassword, "Member", "", "ua", "ip")

@@ -36,6 +36,9 @@ type platformTestConfig struct {
 	now       func() time.Time
 	sessions  *exchangeSessionStore
 	configure []func(*auth.Config)
+	// factors wraps the shared memory factor store, to inject store
+	// failures under the real auth service.
+	factors func(*mfa.MemoryStore) mfa.Store
 }
 
 func platformTestPods(t *testing.T, declaredEmail string, pats auth.ProofStore, options platformTestConfig) (a, b *Server, admin auth.Identity, demote func()) {
@@ -57,7 +60,11 @@ func platformTestPods(t *testing.T, declaredEmail string, pats auth.ProofStore, 
 		hook.ActKeyRing = ring
 		bindings = hook
 	}
-	factors, acts := mfa.NewMemoryStore(), auth.NewMemoryCredentialActs(nil, bindings, 0, 0)
+	memory, acts := mfa.NewMemoryStore(), auth.NewMemoryCredentialActs(nil, bindings, 0, 0)
+	var factors mfa.Store = memory
+	if options.factors != nil {
+		factors = options.factors(memory)
+	}
 	signer := mustSigner(t)
 	pod := func(bootstrapEmail string) *Server {
 		rec, err := auth.NewRecords(factors, ring, acts, auth.Backfill{Sessions: sessions, PATs: pats, Evidence: options.evidence}, mfa.Options{Now: options.now})

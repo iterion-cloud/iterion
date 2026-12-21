@@ -272,9 +272,10 @@ func switchSession(sw auth.SwitchResult) mintedSession {
 
 // writeSession delivers a minted credential as an AuthSessionResponse: the
 // cookies, then the body, whose access token only a non-browser client
-// receives — a browser holds it in the HttpOnly cookie. Nothing here reads
-// the store: the operation that minted the credential has committed, and
-// its answer cannot fail after it.
+// receives — a browser holds it in the HttpOnly cookie. The operation that
+// minted the credential has committed, and its answer cannot fail after it:
+// remembering the device and the new-device notice are best effort, their
+// store failures logged, never returned.
 func (s *Server) writeSession(w http.ResponseWriter, r *http.Request, m mintedSession) {
 	s.setAuthCookies(w, m.access, m.accessExpires, m.refresh, m.refreshExpires)
 	if m.refresh != "" && s.authSvc != nil {
@@ -283,8 +284,10 @@ func (s *Server) writeSession(w http.ResponseWriter, r *http.Request, m mintedSe
 		}
 		if !m.renewed {
 			now := time.Now().UTC()
-			if !s.authSvc.KnownDevice(r.Context(), m.user.ID, s.deviceCookie(r), now) {
-				ctx := context.WithoutCancel(r.Context())
+			// The session is minted: a client that disconnects now must not
+			// turn a known browser into a new-device notice.
+			ctx := context.WithoutCancel(r.Context())
+			if !s.authSvc.KnownDevice(ctx, m.user.ID, s.deviceCookie(r), now) {
 				client, network := clientSummary(r.UserAgent()), s.clientIP(r)
 				s.goSafe("new-device-notice", func() {
 					s.authSvc.SendNewDeviceNotice(ctx, m.user.ID, client, network, now)
