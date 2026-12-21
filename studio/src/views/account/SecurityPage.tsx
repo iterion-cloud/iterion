@@ -13,6 +13,7 @@ import { isScopedPane, STUDIO_BASE, studioRoute } from "@/lib/scope";
 import { LegalLinks } from "@/views/Legal/LegalLinks";
 import SecurityPanel from "./SecurityPanel";
 import SignOutEverywhereSection from "./SignOutEverywhereSection";
+import RecognisedDevices from "./RecognisedDevices";
 
 // Mounted outside the normal account tabs. A limited role may still have
 // full access to its own account. A restricted session cannot list factors,
@@ -63,6 +64,7 @@ export default function SecurityPage({ restricted = false }: { restricted?: bool
           </div>
         )}
         <SignOutEverywhereSection restricted={limited} />
+        {!limited && <RecognisedDevices />}
         <LegalLinks />
       </div>
     </main>

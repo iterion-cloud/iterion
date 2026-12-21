@@ -8,7 +8,8 @@ export type Assurance = "aal1" | "aal2" | "phishing_resistant";
 
 export interface PolicySpec {
   roles?: Record<string, { required?: boolean; minimum?: Assurance }>;
-  mode?: "every_login";
+  mode?: "every_login" | "on_risk";
+  risk_rules?: string[] | null;
   primaries?: string[] | null;
   methods?: string[] | null;
   classes?: string[] | null;
