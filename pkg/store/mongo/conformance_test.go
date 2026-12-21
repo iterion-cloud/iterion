@@ -64,6 +64,9 @@ func TestConformance_Mongo(t *testing.T) {
 		// A delete that stopped after its tombstone transaction: its
 		// attachment sweep refused once, its cleanup left pending.
 		StageStoppedDeletion: stageStoppedMongoDeletion,
+		// A decided delete that meets the cleanup another one claimed
+		// answers the held cleanup.
+		DecidedDeleteHeld: true,
 	})
 }
 

@@ -3,6 +3,8 @@ package storetest
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,8 +21,9 @@ import (
 // nothing to do, and a birth under the ID stays refused. Once the prune reaped
 // the tombstone the deletion is no longer decided: refused again, and the ID
 // is free.
-func testDecidedDelete(t *testing.T, s store.RunStore, stageStopped func(ctx context.Context, t *testing.T, s store.RunStore, id string)) {
+func testDecidedDelete(t *testing.T, s store.RunStore, opts Opts) {
 	t.Helper()
+	stageStopped := opts.StageStoppedDeletion
 	ctx := testCtx()
 	deleter := store.AsDecidedRunDeleter(s)
 	if deleter == nil {
@@ -94,7 +97,7 @@ func testDecidedDelete(t *testing.T, s store.RunStore, stageStopped func(ctx con
 	if _, err := s.CreateRun(ctx, stopped, "zombie", nil); !errors.Is(err, store.ErrRunDeleted) {
 		t.Fatalf("CreateRun under the finished deletion's ID = %v, want ErrRunDeleted", err)
 	}
-	testConcurrentDecidedDelete(t, s, deleter, stageStopped)
+	testConcurrentDecidedDelete(t, s, deleter, stageStopped, opts.DecidedDeleteHeld)
 
 	// Reaped, the tombstone decides nothing any more.
 	reaped, err := s.PruneDeletionMarkers(ctx, time.Now().Add(time.Hour))
@@ -116,12 +119,13 @@ func testDecidedDelete(t *testing.T, s store.RunStore, stageStopped func(ctx con
 const concurrentDecidedDeletes = 8
 
 // testConcurrentDecidedDelete is the conformance row of decided deletes
-// meeting at one stopped deletion: the removal is reported once. A call
-// that meets the cleanup another call is finishing, or the tombstone that
-// call completed, reports nothing, and none is refused as undecided while
-// the tombstone stands. Afterwards the deletion is complete: a further call
-// has nothing to do.
-func testConcurrentDecidedDelete(t *testing.T, s store.RunStore, deleter store.DecidedRunDeleter, stageStopped func(ctx context.Context, t *testing.T, s store.RunStore, id string)) {
+// meeting at one stopped deletion: the removal is reported once. Every other
+// call answers that it had nothing to finish, (false, nil) — or, where the
+// backend declares it (held), store.ErrRunDeletionHeld for the cleanup
+// another call claimed. Any other answer fails the row: a refusal as
+// undecided while the tombstone stands, or an error. Afterwards the deletion
+// is complete: a further call has nothing to do.
+func testConcurrentDecidedDelete(t *testing.T, s store.RunStore, deleter store.DecidedRunDeleter, stageStopped func(ctx context.Context, t *testing.T, s store.RunStore, id string), held bool) {
 	t.Helper()
 	ctx := testCtx()
 	const racing = "decided-delete-racing"
@@ -146,18 +150,27 @@ func testConcurrentDecidedDelete(t *testing.T, s store.RunStore, deleter store.D
 			answers <- answer{finished: finished, err: err}
 		}()
 	}
-	reported, refused := 0, 0
+	got := make([]answer, 0, concurrentDecidedDeletes)
 	for range concurrentDecidedDeletes {
-		a := <-answers
+		got = append(got, <-answers)
+	}
+	reported := 0
+	var wrong []string
+	for _, a := range got {
 		switch {
 		case a.finished && a.err == nil:
 			reported++
-		case errors.Is(a.err, store.ErrRunNotFound):
-			refused++
+		case !a.finished && a.err == nil:
+		case !a.finished && held && errors.Is(a.err, store.ErrRunDeletionHeld):
+		default:
+			wrong = append(wrong, fmt.Sprintf("(%v, %v)", a.finished, a.err))
 		}
 	}
-	if reported != 1 || refused != 0 {
-		t.Fatalf("%d concurrent decided deletes of the stopped deletion %s report %d finished and %d refused as undecided, want 1 and 0", concurrentDecidedDeletes, racing, reported, refused)
+	if len(wrong) != 0 {
+		t.Fatalf("%d concurrent decided deletes of the stopped deletion %s: %d answered neither the finish (true, nil) nor nothing to finish (false, nil) (held cleanup accepted: %v): %s", concurrentDecidedDeletes, racing, len(wrong), held, strings.Join(wrong, "; "))
+	}
+	if reported != 1 {
+		t.Fatalf("%d concurrent decided deletes of the stopped deletion %s report %d finished, want 1", concurrentDecidedDeletes, racing, reported)
 	}
 	if _, _, err := store.ObserveRun(ctx, s, racing); !errors.Is(err, store.ErrRunDeleted) {
 		t.Fatalf("the read door after the concurrent decided deletes answers %v on %s, want the tombstone's %v", err, racing, store.ErrRunDeleted)
