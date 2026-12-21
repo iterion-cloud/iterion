@@ -50,12 +50,16 @@ var symbolicPinName = regexp.MustCompile(`\bnext\b`)
 
 // symbolicFloorLiteral reads decoded Go strings, including escaped YAML and
 // raw literals. Comments and identifiers named next are not floor literals.
-func symbolicFloorLiteral(body string) bool {
+func symbolicFloorLiteral(body string, hasPin bool) bool {
+	// Escapes can encode any letter of next, and Go strips carriage
+	// returns inside raw strings. Keep scanning both forms.
+	if !strings.Contains(body, "next") && !strings.ContainsAny(body, "\\\r") {
+		return false
+	}
 	var scan scanner.Scanner
 	fset := token.NewFileSet()
 	scan.Init(fset.AddFile("probe.go", -1, len(body)), []byte(body), nil, 0)
 	lastIdent := ""
-	hasPin := pinReference.MatchString(body)
 	for {
 		_, tok, lit := scan.Scan()
 		if tok == token.EOF {
@@ -68,8 +72,11 @@ func symbolicFloorLiteral(body string) bool {
 			continue
 		}
 		value, err := strconv.Unquote(lit)
+		if err != nil || !strings.Contains(value, "next") {
+			continue
+		}
 		floorContext := hasPin || lastIdent == "Iterion" || strings.HasSuffix(strings.ToLower(lastIdent), "floor")
-		if err == nil && ((value == "next" && floorContext) || symbolicConstraint.MatchString(value)) {
+		if (value == "next" && floorContext) || symbolicConstraint.MatchString(value) {
 			return true
 		}
 	}
@@ -94,9 +101,15 @@ var (
 // exemptedPins are the pins the exemption marker lines of a file name.
 func exemptedPins(body string) map[string]bool {
 	out := map[string]bool{}
-	for _, line := range strings.Split(body, "\n") {
+	if !strings.Contains(body, exemptMarker) {
+		return out
+	}
+	for line := range strings.SplitSeq(body, "\n") {
 		if !strings.Contains(line, exemptMarker) {
 			continue
+		}
+		if symbolicPinName.MatchString(line) {
+			out["next"] = true
 		}
 		for _, pin := range matched(pinReference, line) {
 			out[pin] = true
@@ -126,17 +139,17 @@ func exemptedPins(body string) map[string]bool {
 // pin it rests on, with its reason.
 func floorPinComplaints(body string) []string {
 	exempt := exemptedPins(body)
-	var out []string
-	symbolicExempt := false
-	for _, line := range strings.Split(body, "\n") {
-		if strings.Contains(line, exemptMarker) && symbolicPinName.MatchString(line) {
-			symbolicExempt = true
-		}
+	// Only a file containing a pin name can match pinReference. Keep
+	// the regexp for boundaries, including on the symbolic path.
+	var named []string
+	if slices.ContainsFunc(pinNames, func(pin string) bool { return strings.Contains(body, pin) }) {
+		named = matched(pinReference, body)
 	}
-	if !symbolicExempt && symbolicFloorLiteral(body) {
+	var out []string
+	if !exempt["next"] && symbolicFloorLiteral(body, len(named) != 0) {
 		out = append(out, "spells a symbolic floor as next; derive the below-floor probe with floortest.Below, or exempt next with its reason")
 	}
-	if named := matched(pinReference, body); len(named) > 1 {
+	if len(named) > 1 {
 		var uncovered []string
 		for _, pin := range matched(pinSplicedIn, body) {
 			if !exempt[pin] {
@@ -147,7 +160,7 @@ func floorPinComplaints(body string) []string {
 			out = append(out, "builds a string from "+strings.Join(uncovered, ", ")+", and names "+strings.Join(named, ", "))
 		}
 	}
-	if eachPinOrderCall.MatchString(body) && profilePinByIndex.MatchString(body) && !exempt["ProfileSince"] {
+	if strings.Contains(body, "ProfileSince[") && eachPinOrderCall.MatchString(body) && profilePinByIndex.MatchString(body) && !exempt["ProfileSince"] {
 		out = append(out, "runs a case under EachPinOrder while reading "+profilePinByIndex.FindString(body)+", not the pin the collapse moves (parser.ProfileSince[parser.MaxProfile])")
 	}
 	return out
@@ -268,6 +281,10 @@ func TestTheSweepRefusesSymbolicFloorLiterals(t *testing.T) {
 		"m := `requires: {iterion: \">= next\"}`",
 		`m := "requires:\n  iterion: \">= next\"\n"`,
 		`floor := "next"`,
+		`floor := "n\x65xt"`,
+		"floor := `ne\rxt`",
+		`version := "\u003e= ne\170t"`,
+		`pin := parser.ImportSince; cursor := "next"`,
 	} {
 		if got := floorPinComplaints(body); len(got) != 1 || !strings.Contains(got[0], "symbolic floor") {
 			t.Fatalf("symbolic floor escaped: %s: %v", body, got)
@@ -279,7 +296,7 @@ func TestTheSweepRefusesSymbolicFloorLiterals(t *testing.T) {
 			t.Fatalf("explicit symbolic exemption was ignored: %v", got)
 		}
 	}
-	for _, body := range []string{`// floor := "next"`, `next := floortest.Below(t, floor)`, `cursor := "next"`} {
+	for _, body := range []string{`// floor := "next"`, `next := floortest.Below(t, floor)`, `cursor := "next"`, `notImportSince := "next"`} {
 		if got := floorPinComplaints(body); len(got) != 0 {
 			t.Fatalf("non-floor literal was refused: %s: %v", body, got)
 		}
