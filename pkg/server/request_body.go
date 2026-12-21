@@ -229,6 +229,7 @@ func admissionPolicy(method, path string) requestPolicy {
 	case strings.HasPrefix(path, "/api/me/tokens"):
 		p.landing, p.category = mfa.ScopeAccount, mfa.Credentials
 	case strings.HasPrefix(path, "/api/me/sso/") || path == "/api/me/password" || path == "/api/me/email" || path == "/api/me/sessions/revoke-all" ||
+		strings.HasPrefix(path, "/api/me/devices") ||
 		path == "/api/auth/password/change" || path == "/api/auth/password/reset/confirm" || path == "/api/auth/email/confirm":
 		p.landing, p.category = mfa.ScopeAccount, mfa.AccountSecurity
 	}
@@ -274,6 +275,12 @@ func (s *Server) prepareRequest(w http.ResponseWriter, r *http.Request) (*http.R
 		return r, done, true
 	}
 	policy := s.requestPolicy(r)
+	// Every API request carries its sign-in observations for the adaptive
+	// risk seam: the remember-device cookie, client network, user agent and
+	// the TLS key-exchange class measured by the server.
+	r = r.WithContext(auth.WithRiskInputs(r.Context(), auth.RiskInputs{
+		DeviceToken: s.deviceCookie(r), Network: s.clientIP(r), UserAgent: r.UserAgent(), Transport: s.factorTransport(r),
+	}))
 	r = r.WithContext(context.WithValue(r.Context(), bodyPreparedKey{}, true))
 	if r.Body != nil && r.Body != http.NoBody {
 		finish, ok := s.readRequestBody(w, r, policy)

@@ -1749,6 +1749,52 @@ export interface paths {
         patch: operations["patchMeApiKeysByKeyId"];
         trace?: never;
     };
+    "/api/me/devices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/me/devices
+         * @description List the account's remembered devices: public id, created, last-seen and expiry times, and the last network and user agent. Expired records are omitted; the cookie token is never returned.
+         */
+        get: operations["getMeDevices"];
+        put?: never;
+        post?: never;
+        /**
+         * DELETE /api/me/devices
+         * @description Revoke every remembered device of the account. The presented browser cookie is forgotten; a later full sign-in that proves a held factor remembers its device again.
+         */
+        delete: operations["deleteMeDevices"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/me/devices/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * DELETE /api/me/devices/{id}
+         * @description Revoke one remembered device of the account by its public id.
+         */
+        delete: operations["deleteMeDevicesById"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/me/email": {
         parameters: {
             query?: never;
@@ -10729,6 +10775,20 @@ export interface components {
         desktopExchangeReq: {
             ticket: string;
         };
+        deviceListResponse: {
+            devices: components["schemas"]["deviceView"][];
+        };
+        deviceView: {
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            expires_at: string;
+            id: string;
+            /** Format: date-time */
+            last_seen_at: string;
+            network?: string;
+            user_agent?: string;
+        };
         effectiveBotRoles: {
             brancher: string;
             implementer: string;
@@ -15657,6 +15717,78 @@ export interface operations {
             };
             /** @description The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route. A write refused for a missing or stale second-factor proof answers step_up_required in the stepUpResponse shape (act_id, category, minimum, scope, proof_kind, required_proof, maximum_age_seconds and, when a challenge is issued, the offered choices); a fallback that issues no challenge omits scope, minimum and proof_kind. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getMeDevices: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["deviceListResponse"];
+                };
+            };
+        };
+    };
+    deleteMeDevices: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    deleteMeDevicesById: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

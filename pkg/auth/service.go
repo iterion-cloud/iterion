@@ -436,17 +436,21 @@ type LoginResult struct {
 	ReplacementLineage string
 	Replayed           bool
 	Restricted         bool
-	User               identity.User
-	ActiveOrgID        string
-	ActiveOrgRole      identity.OrgRole
-	ActiveTeamID       string
-	ActiveRole         identity.Role
-	AccessToken        string
-	AccessExpires      time.Time
-	RefreshToken       string
-	RefreshExpires     time.Time
-	Memberships        []identity.Membership
-	OrgMemberships     []identity.OrgMembership
+	// StrongProof reports that this sign-in verified a held second factor
+	// (or another non-primary strong proof) rather than skipping it under
+	// on_risk. Only such a sign-in may remember its device.
+	StrongProof    bool
+	User           identity.User
+	ActiveOrgID    string
+	ActiveOrgRole  identity.OrgRole
+	ActiveTeamID   string
+	ActiveRole     identity.Role
+	AccessToken    string
+	AccessExpires  time.Time
+	RefreshToken   string
+	RefreshExpires time.Time
+	Memberships    []identity.Membership
+	OrgMemberships []identity.OrgMembership
 }
 
 // DesktopLogin is what a desktop SSO login defers from the IdP callback to
@@ -1319,6 +1323,7 @@ func (lc loginContext) result(refresh string, refreshExpires time.Time) LoginRes
 	return LoginResult{
 		User:           lc.user,
 		Restricted:     lc.verdict.Restricted(),
+		StrongProof:    strongProofAssurance(lc.verdict.Assurance()),
 		ActiveOrgID:    lc.orgID,
 		ActiveOrgRole:  lc.orgRole,
 		ActiveTeamID:   lc.teamID,

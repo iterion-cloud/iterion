@@ -16,6 +16,78 @@ import (
 // strong proof raises stale_strong_proof.
 const StrongProofMaxAge = 30 * 24 * time.Hour
 
+// strongProofAssurance reports whether the assurance carries a held factor
+// proof (non-primary, not risk-skipped).
+func strongProofAssurance(a mfa.Assurance) bool {
+	for _, p := range a.Proofs {
+		if p.Method != mfa.KindPassword && p.Method != mfa.KindLink && p.Method != mfa.KindStandIn && !p.RiskSkipped {
+			return true
+		}
+	}
+	return false
+}
+
+// RememberDuration is the account's effective remember-device duration;
+// zero disables remembered devices.
+func (s *Service) RememberDuration(ctx context.Context) (time.Duration, error) {
+	if s.records == nil {
+		return 0, nil
+	}
+	var d time.Duration
+	err := s.policyRead(ctx, func(tx context.Context) error {
+		snap, err := s.records.store.PolicySnapshot(tx, nil, -1)
+		if err != nil {
+			return err
+		}
+		eff := snap.Effective(mfa.AccountScope())
+		if eff.Mode == "" {
+			eff.Mode = "every_login"
+		}
+		if eff.RememberSeconds != nil && *eff.RememberSeconds > 0 {
+			d = time.Duration(*eff.RememberSeconds) * time.Second
+		}
+		return nil
+	})
+	return d, err
+}
+
+// RememberDevice returns the device cookie token to present after a full
+// sign-in that proved a held factor: the presented token when it still names
+// a live remembered device (touched), else a fresh one stored under its
+// keyed digest. known reports an existing device. Zero ttl disables it.
+func (s *Service) RememberDevice(ctx context.Context, userID, presented, network, userAgent string, now time.Time) (token string, known bool, err error) {
+	ttl, err := s.RememberDuration(ctx)
+	if err != nil || ttl <= 0 {
+		return "", false, err
+	}
+	ds, err := s.deviceStore()
+	if err != nil {
+		return "", false, err
+	}
+	u, err := s.store.GetUser(ctx, userID)
+	if err != nil {
+		return "", false, err
+	}
+	if presented != "" {
+		if kid, digest, derr := s.records.factors.DeviceDigest(presented); derr == nil {
+			if d, found, e := ds.DeviceByDigest(ctx, userID, kid, digest); e == nil && found &&
+				now.Before(d.ExpiresAt) && d.CredentialVersion == u.CredentialVersion &&
+				d.StandingStamp == u.StandingStamp && u.Status == identity.UserStatusActive {
+				_ = ds.TouchDevice(ctx, userID, d.ID, now.UTC(), network, userAgent)
+				return presented, true, nil
+			}
+		}
+	}
+	tok, err := NewDeviceToken()
+	if err != nil {
+		return "", false, err
+	}
+	if _, err = s.IssueRememberedDevice(ctx, userID, tok, network, userAgent, now, ttl); err != nil {
+		return "", false, err
+	}
+	return tok, false, nil
+}
+
 // Signals is the built-in RiskEvaluator: it reads the remembered device,
 // the account row, the clone-warning mark, the last strong proof and the
 // transport class. A read failure returns every signal (fail closed) and

@@ -329,6 +329,20 @@ func routeSchemas() map[string]routeOp {
 				schemaType:  "boolean",
 			}},
 		},
+		"GET /api/me/devices": {
+			response:    deviceListResponse{},
+			description: "List the account's remembered devices: public id, created, last-seen and expiry times, and the last network and user agent. Expired records are omitted; the cookie token is never returned.",
+		},
+		"DELETE /api/me/devices": {
+			responseStatus: http.StatusNoContent,
+			description:    "Revoke every remembered device of the account. The presented browser cookie is forgotten; a later full sign-in that proves a held factor remembers its device again.",
+			errors:         map[int]string{401: "Authentication required"},
+		},
+		"DELETE /api/me/devices/{id}": {
+			responseStatus: http.StatusNoContent,
+			description:    "Revoke one remembered device of the account by its public id.",
+			errors:         map[int]string{401: "Authentication required"},
+		},
 		"DELETE /api/me/tokens/{token_id}": {
 			response:    patRevokedView{},
 			description: "Revoke a token. 204 when the revoke ended nothing; 200 naming the pending invitations the token had emailed (ADR-174), now revoked, with invitations_error when the sweep could not take every one out — re-issuing the revoke finishes it.",

@@ -8805,6 +8805,52 @@
         ],
         "type": "object"
       },
+      "deviceListResponse": {
+        "properties": {
+          "devices": {
+            "items": {
+              "$ref": "#/components/schemas/deviceView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "devices"
+        ],
+        "type": "object"
+      },
+      "deviceView": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_seen_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "network": {
+            "type": "string"
+          },
+          "user_agent": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "created_at",
+          "last_seen_at",
+          "expires_at"
+        ],
+        "type": "object"
+      },
       "effectiveBotRoles": {
         "properties": {
           "brancher": {
@@ -15548,6 +15594,72 @@
           "me"
         ]
       }
+    },
+    "/api/me/devices": {
+      "delete": {
+        "description": "Revoke every remembered device of the account. The presented browser cookie is forgotten; a later full sign-in that proves a held factor remembers its device again.",
+        "operationId": "deleteMeDevices",
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "summary": "DELETE /api/me/devices",
+        "tags": [
+          "me"
+        ]
+      },
+      "get": {
+        "description": "List the account's remembered devices: public id, created, last-seen and expiry times, and the last network and user agent. Expired records are omitted; the cookie token is never returned.",
+        "operationId": "getMeDevices",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/deviceListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "GET /api/me/devices",
+        "tags": [
+          "me"
+        ]
+      }
+    },
+    "/api/me/devices/{id}": {
+      "delete": {
+        "description": "Revoke one remembered device of the account by its public id.",
+        "operationId": "deleteMeDevicesById",
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "summary": "DELETE /api/me/devices/{id}",
+        "tags": [
+          "me"
+        ]
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
     },
     "/api/me/email": {
       "post": {

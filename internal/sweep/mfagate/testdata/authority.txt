@@ -400,6 +400,7 @@ admission pkg/server.Server.registerConnectorIconRoutes pkg/server.Server.requir
 admission pkg/server.Server.registerCredPoolRoutes pkg/server.Server.requireAuth 7
 admission pkg/server.Server.registerCredUsageRoutes pkg/server.Server.requireAuth 1
 admission pkg/server.Server.registerCredentialPreviewRoutes pkg/server.Server.requireAuth 1
+admission pkg/server.Server.registerDeviceRoutes pkg/server.Server.requireAuth 3
 admission pkg/server.Server.registerEditorialRoutes pkg/server.Server.requireAuth 3
 admission pkg/server.Server.registerForgeApprovalRoutes pkg/server.Server.requireAuth 4
 admission pkg/server.Server.registerForgeGitHubManifestRoutes pkg/server.Server.requireAuth 1
@@ -493,6 +494,7 @@ admit pkg/auth.Service.PutMFAExemption pkg/auth.Service.GetMFAExemption 1
 admit pkg/auth.Service.PutMFAExemption pkg/auth.Service.policyAct 1
 admit pkg/auth.Service.PutMFAExemption pkg/auth.Service.policyAuthority 1
 admit pkg/auth.Service.RedeemDesktopLogin pkg/auth.Service.opening 1
+admit pkg/auth.Service.RememberDuration pkg/auth.Service.policyRead 1
 admit pkg/auth.Service.RemoveFactor pkg/auth.Service.replaceSession 1
 admit pkg/auth.Service.RemovePAT pkg/auth.Service.StandingFor 1
 admit pkg/auth.Service.RemovePAT pkg/auth.Service.adminAuthority 1
@@ -1563,6 +1565,8 @@ landing pkg/server.Server.handleRegeneratePAT TeamID 3
 landing pkg/server.Server.handleResumeRun TeamID 1
 landing pkg/server.Server.handleResumeRun pkg/store.WithTenant 1
 landing pkg/server.Server.handleRevokeAllSessions TeamID 1
+landing pkg/server.Server.handleRevokeDevice TeamID 1
+landing pkg/server.Server.handleRevokeDevices TeamID 1
 landing pkg/server.Server.handleRevokePAT TeamID 1
 landing pkg/server.Server.handleRunWebSocket pkg/store.TenantFromContext 1
 landing pkg/server.Server.handleSetForgeRouting pkg/store.WithTenant 1
@@ -1867,6 +1871,7 @@ policy pkg/auth.Service.PurgeTeamPolicy pkg/auth/mfa.PolicyStore.FencePolicy 1
 policy pkg/auth.Service.PurgeTeamPolicy pkg/auth/mfa.PolicyStore.PurgePolicies 1
 policy pkg/auth.Service.PutMFAExemption pkg/auth/mfa.PolicyStore.ReadTimeline 1
 policy pkg/auth.Service.PutMFAExemption pkg/auth/mfa.PolicyStore.SaveTimeline 1
+policy pkg/auth.Service.RememberDuration pkg/auth/mfa.PolicyStore.PolicySnapshot 1
 policy pkg/auth.Service.adminAct pkg/auth/mfa.PolicyStore.FencePolicy 1
 policy pkg/auth.Service.adminPrimaries pkg/auth/mfa.PolicyStore.FencePolicy 1
 policy pkg/auth.Service.afterChange pkg/auth/mfa.PolicyStore.ReadTimeline 1
@@ -2143,6 +2148,8 @@ route DELETE /api/assistant-watches/{watchID} pkg/server.Server.handleStopAssist
 route DELETE /api/local/secrets/{secret_id} pkg/server.Server.handleDeleteLocalSecret 1
 route DELETE /api/local/skills/{name} pkg/server.Server.handleDeleteLocalSkill 1
 route DELETE /api/me/api-keys/{key_id} pkg/server.Server.requireAuth,pkg/server.Server.handleDeleteApiKey 1
+route DELETE /api/me/devices pkg/server.Server.requireAuth,pkg/server.Server.handleRevokeDevices 1
+route DELETE /api/me/devices/{id} pkg/server.Server.requireAuth,pkg/server.Server.handleRevokeDevice 1
 route DELETE /api/me/mfa/factors/{id} pkg/server.Server.requireAuth,pkg/server.Server.handleRemoveFactor 1
 route DELETE /api/me/oauth/{kind} pkg/server.Server.requireAuth,pkg/server.Server.handleDeleteOAuth 1
 route DELETE /api/me/pool/entries/{pledge} pkg/server.Server.requireAuth,pkg/server.Server.handleDeleteMyPledgeByID 1
@@ -2248,6 +2255,7 @@ route GET /api/local/secrets pkg/server.Server.handleListLocalSecrets 1
 route GET /api/local/skills pkg/server.Server.handleListLocalSkills 1
 route GET /api/local/skills/{name} pkg/server.Server.handleGetLocalSkill 1
 route GET /api/me/api-keys pkg/server.Server.requireAuth,pkg/server.Server.handleListMyApiKeys 1
+route GET /api/me/devices pkg/server.Server.requireAuth,pkg/server.Server.handleListDevices 1
 route GET /api/me/github-orgs pkg/server.Server.requireAuth,pkg/server.Server.handleListMyGitHubOrgs 1
 route GET /api/me/maintenance pkg/server.Server.requireAuth,pkg/server.Server.handleGetMaintenanceNotice 1
 route GET /api/me/mfa pkg/server.Server.requireAuth,pkg/server.Server.handleListFactors 1
@@ -2796,6 +2804,8 @@ scope pkg/server.Server.writeMembership pkg/identity.Store.GetOrgMembership 2
 scope pkg/server.identityInTeamOn pkg/identity.Store.GetMembership 1
 scope pkg/server.identityInTeamOn pkg/identity.Store.GetOrgMembership 2
 served DELETE /api/me/api-keys/{key_id} owner-team 1
+served DELETE /api/me/devices account 1
+served DELETE /api/me/devices/{id} account 1
 served DELETE /api/me/mfa/factors/{id} account 1
 served DELETE /api/me/oauth/{kind} account 1
 served DELETE /api/me/pool/entries/{pledge} pledge-org 1
@@ -2809,6 +2819,7 @@ served DELETE /api/v1/native/board/views/{name} dispatcher 1
 served DELETE /api/v1/native/issues/{id} dispatcher 1
 served DELETE /api/v1/native/labels/{label} dispatcher 1
 served GET /api/me/api-keys selected-team 1
+served GET /api/me/devices account 1
 served GET /api/me/github-orgs account 1
 served GET /api/me/maintenance account 1
 served GET /api/me/mfa account 1

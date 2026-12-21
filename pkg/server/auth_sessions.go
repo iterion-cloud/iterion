@@ -149,6 +149,7 @@ func (s *Server) clearAuthCookies(w http.ResponseWriter) {
 		{refreshCookieName, "/api/auth"},
 		{hostCookiePrefix + authCookieName, "/"},
 		{hostCookiePrefix + refreshCookieName, "/"},
+		{deviceCookieName, "/"},
 	}
 	for _, t := range targets {
 		domain := s.cfg.CookieDomain
