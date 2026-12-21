@@ -864,6 +864,7 @@ func utcAgo(d time.Duration) string {
 // carry_max_age_h=0 renewing); leave gated_verdict out of the already_gated
 // answer (the two already-gated cases).
 func TestDepUpdateGuardContinuityDecides(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 not on PATH")
 	}
