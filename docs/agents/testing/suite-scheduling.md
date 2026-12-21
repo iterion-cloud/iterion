@@ -162,6 +162,25 @@ with `-count=1` to compare package start and finish times. Check all
 three jobs on CI as well. A long first package can delay printed
 results for later packages, and more overlap can increase contention.
 
+## Mongo conformance
+
+In [#4538](https://github.com/iterion-cloud/iterion/issues/4538),
+the Mongo job ran the entire server suite even though the unit job
+already covered the ordinary cases. Keep `cloudpublisher` and `projects`
+in the first invocation and `pkg/store/mongo` alone on its replica set.
+The separate `./pkg/server/` invocation runs the cloud coordinator once
+and covers the other Mongo cases. Its filter also retains the two cases
+excluded from the unit job by #3675 and #4237.
+
+When adding a Mongo test, check the top-level name even if a helper
+chooses the backend. `TestMongoServerSelection` follows identifier references
+in the server package's test files back from the literal
+`ITERION_TEST_MONGO_URI`. It counts same-named helpers conservatively.
+It cannot follow a gate hidden in another package. Keep that decision in
+the test package and update the job's `-run` when needed. Use the
+[local conformance task](../../development.md#running-the-mongo-conformance-harness-locally)
+to run the exact filters with a real replica set and JetStream.
+
 ## Where the live compile runs
 
 The three unit shards divide packages by weight. Job times also include

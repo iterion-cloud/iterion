@@ -244,38 +244,69 @@ Reproduce a compile check from Linux: `GOOS=windows CGO_ENABLED=0 go vet
 
 ## Running the Mongo conformance harness locally
 
-Every suite gated on `ITERION_TEST_MONGO_URI` skips under a plain `go test
-./...`; CI's `mongo-conformance` job is what enforces the contract, over the
-package trees listed in its `go test` line — and `TestMongoGatedPackagesAreInTheCIJob`
-(`pkg/store/mongo/ci_mongo_gate_test.go`) fails the build when a package whose
-tests actually READ the variable is missing from that list (a package that
-merely names it in a comment does not count). A change to a store twin or a
-conformance row is therefore unverified until it ran against a real replica
-set. The recipe below mirrors the job (`mongo:8.0`, one-member replica set for
-change streams and transactions) and was run verbatim on 2026-09-06: every
-listed tree green in 95 s.
+Use the same test commands and filters as CI. A package list alone
+misses targeted invocations, including the Mongo tests in `pkg/server`.
+The task reads the commands from `.github/workflows/tests.yml` and starts
+a one-member `mongo:8.0` replica set for transactions and change streams.
+Provide a disposable NATS server with JetStream for the last invocation.
+The local task receives NATS for all invocations, so the store suite
+also exercises its dual-service cases before the final targeted run.
+CI starts NATS only for that final run.
 
 ```bash
-# mongod listens on 27018 INSIDE the container too (--port), so the member
-# it advertises resolves to itself; 27017 is left to a studio's own Mongo.
-docker run --rm -d --name iterion-mongo-conf --ulimit nofile=131072:131072 \
-  -p 127.0.0.1:27018:27018 mongo:8.0 --replSet rs0 --bind_ip_all --port 27018 \
-  --setParameter enableTestCommands=1
-docker exec iterion-mongo-conf mongosh --port 27018 --quiet \
-  --eval 'rs.initiate({ _id: "rs0", members: [{ _id: 0, host: "localhost:27018" }] })'
-# wait for the election — a single status read is not a wait:
-for i in $(seq 1 30); do
-  st=$(docker exec iterion-mongo-conf mongosh --port 27018 --quiet \
-        --eval 'try { print(rs.status().members[0].stateStr) } catch (e) { print("NOTREADY") }' | tail -1)
-  [ "$st" = "PRIMARY" ] && break; sleep 2
-done; [ "$st" = "PRIMARY" ] || { echo "replica set never became PRIMARY"; exit 1; }
-
-# the same trees the CI job runs, read from the job itself:
-pkgs=$(sed -n '/^  mongo-conformance:/,/^  [a-z-]*:$/p' .github/workflows/tests.yml | grep -oE '\./pkg/[a-z/]+/\.\.\.' | tr '\n' ' ')
-ITERION_TEST_MONGO_URI='mongodb://localhost:27018/?replicaSet=rs0' \
-  devbox run -- go test -count=1 $pkgs
-docker rm -f iterion-mongo-conf
+(
+  set -eu
+  cid=$(docker run --rm -d -p 127.0.0.1::4222 nats:2.14-alpine -js)
+  trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+  endpoint=$(docker port "$cid" 4222/tcp)
+  test -n "$endpoint"
+  export ITERION_TEST_NATS_URI="nats://$endpoint"
+  devbox run -- task ci:mongo-conformance
+)
 ```
+
+A plain `go test ./...` skips Mongo cases without `ITERION_TEST_MONGO_URI`.
+A store twin or conformance change needs a run on the real replica set.
+`TestMongoGatedPackagesAreInTheCIJob` checks the package list and
+`TestMongoServerSelection` checks the [server filter](agents/testing/suite-scheduling.md#mongo-conformance).
+
+For individual tests and the exact qualification lane, keep a replica
+set running between commands. This example needs port `27018` free.
+The member advertises the same port inside and outside the container.
+
+```bash
+start_iterion_test_replica() {
+  local id state i
+  id=$(docker run --rm -d --ulimit nofile=131072:131072 \
+    -p 127.0.0.1:27018:27018 mongo:8.0 --replSet rs0 --bind_ip_all --port 27018 \
+    --setParameter enableTestCommands=1) || return 1
+  for i in $(seq 1 30); do
+    docker exec "$id" mongosh --port 27018 --quiet \
+      --eval 'db.runCommand({ping:1})' >/dev/null 2>&1 && break
+    sleep 2
+  done
+  if docker exec "$id" mongosh --port 27018 --quiet \
+    --eval 'rs.initiate({ _id: "rs0", members: [{ _id: 0, host: "localhost:27018" }] })'; then
+    for i in $(seq 1 30); do
+      state=$(docker exec "$id" mongosh --port 27018 --quiet \
+        --eval 'try { print(rs.status().members[0].stateStr) } catch (e) { print("NOTREADY") }' | tail -1) || state=""
+      if [ "$state" = PRIMARY ]; then
+        iterion_test_mongo_id=$id
+        export ITERION_TEST_MONGO_URI='mongodb://localhost:27018/?replicaSet=rs0'
+        return 0
+      fi
+      sleep 2
+    done
+  fi
+  docker rm -f "$id" >/dev/null
+  return 1
+}
+start_iterion_test_replica
+```
+
+After a successful start, run your tests in the same shell. When finished,
+run `docker rm -f "$iterion_test_mongo_id"` and
+`unset ITERION_TEST_MONGO_URI iterion_test_mongo_id`.
 
 The owned test containers enable Mongo test commands for the commit-failure
 probe, which filters its failpoint by a unique client application name. Keep

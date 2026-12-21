@@ -10,11 +10,9 @@
 # mode is the worst one: a suite nobody runs locally, green by absence. The
 # job's own header says the same thing about itself.
 #
-# Every `go test` invocation of the job runs, not just the first. The recipe in
-# docs/development.md extracts `\./pkg/[a-z/]+/\.\.\.`, which cannot see a
-# targeted line such as `./pkg/server/ -run '^TestRound3CloudCoordinatorBusHoldRecovery$'`,
-# the public cloud coordinator against the durable outbox. A member that ran
-# only the first would report a verdict for a job it had not finished.
+# Read every invocation, including the filters. Extracting only the /...
+# patterns would drop the ./pkg/server/ selection, including the public
+# cloud coordinator against the durable outbox.
 #
 # Exit codes: 0 every invocation green · 1 at least one red (named, with its
 # log) · 2 a precondition refused, and the list is longer than it looks — each
@@ -65,8 +63,7 @@ mkdir -p "$EVIDENCE"
 # refused there — correctly, loudly, and uselessly. yq is pinned by devbox AND
 # installed by digest inside the very jobs that run these guards, for exactly
 # this reason. The two forms were compared line for line on this workflow
-# before the swap: byte-identical, both invocations, including the second one
-# that docs/development.md's regex cannot see.
+# before the swap and returned byte-identical invocations.
 command -v yq > /dev/null 2>&1 || {
 	say "mongo-conformance: yq is not on PATH, and the invocations are READ from the job rather"
 	say "than restated here. devbox pins yq-go 4.53.3, the version the workflow installs by"

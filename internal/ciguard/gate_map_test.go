@@ -1125,9 +1125,7 @@ func TestTheMongoMemberRefusesAJobItCannotDerive(t *testing.T) {
 		// mutant that never derives anything left the package green. This one
 		// runs the repository's REAL tests.yml against a docker whose daemon
 		// is dead, so it holds three things at once: the derivation succeeds,
-		// it finds BOTH `go test` lines (the second is the one
-		// docs/development.md's regex cannot see, which is why the member
-		// parses the block at all), and the refusal that follows is docker's
+		// it finds multiple `go test` lines, and the refusal that follows is docker's
 		// — which is what proves the derivation runs first.
 		{
 			name:   "the real workflow, with a dead docker daemon",
@@ -1217,8 +1215,8 @@ func TestTheMongoMemberRefusesAJobItCannotDerive(t *testing.T) {
 					t.Fatalf("unreadable derived count %q: %v", m[1], err)
 				}
 				if n < 2 {
-					t.Errorf("the member derived %d invocation(s) from the real workflow: the job runs two "+
-						"`go test` lines and the second is the one a line-oriented scan loses\n%s", n, buf.String())
+					t.Errorf("the member derived %d invocation(s) from the real workflow: the job runs multiple "+
+						"`go test` lines, including targeted invocations\n%s", n, buf.String())
 				}
 			}
 		})

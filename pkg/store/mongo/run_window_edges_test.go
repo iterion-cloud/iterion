@@ -66,47 +66,52 @@ func TestObserveRunWindow_ContinuationEdgesKeepEveryRun(t *testing.T) {
 		name string
 		ctx  context.Context
 	}{{"team", store.WithIdentity(ctx, "team", "owner")}, {"blind", store.TeamBlind(ctx)}} {
-		full, _, err := runWindowRecords(scope.ctx, s, store.RunWindow{})
-		if err != nil {
-			t.Fatalf("%s: full stream: %v", scope.name, err)
-		}
-		if len(full) != runs+dollars {
-			t.Fatalf("%s: the full stream holds %d runs, want %d", scope.name, len(full), runs+dollars)
-		}
-		if !slices.IsSortedFunc(full, func(a, b *store.Run) int {
-			if c := b.CreatedAt.Compare(a.CreatedAt); c != 0 {
-				return c
+		// The collection is fully seeded. Both scopes only read it, and
+		// the parent owns the client until both subtests have finished.
+		t.Run(scope.name, func(t *testing.T) {
+			t.Parallel()
+			full, _, err := runWindowRecords(scope.ctx, s, store.RunWindow{})
+			if err != nil {
+				t.Fatalf("%s: full stream: %v", scope.name, err)
 			}
-			return strings.Compare(b.ID, a.ID)
-		}) {
-			t.Fatalf("%s: the full stream is not newest first, ids descending", scope.name)
-		}
-		failures := 0
-		for p := -1; p < len(full) && failures < 5; p++ {
-			var before store.RunKey
-			if p >= 0 {
-				before = store.RunKey{CreatedAt: full[p].CreatedAt, ID: full[p].ID}
+			if len(full) != runs+dollars {
+				t.Fatalf("%s: the full stream holds %d runs, want %d", scope.name, len(full), runs+dollars)
 			}
-			rest := full[p+1:]
-			for _, limit := range []int{1, 2, 3, 4, 99, 100, 101, 102, 150} {
-				want := rest[:min(limit, len(rest))]
-				for _, w := range []store.RunWindow{{Before: before, Limit: limit}, {Before: before, Limit: limit, Since: since}} {
-					got, _, err := runWindowRecords(scope.ctx, s, w)
-					if err != nil {
-						t.Fatalf("%s %+v: %v", scope.name, w, err)
-					}
-					if !slices.Equal(windowIDs(got), windowIDs(want)) {
-						failures++
-						g, wt := windowIDs(got), windowIDs(want)
-						at := 0
-						for at < min(len(g), len(wt)) && g[at] == wt[at] {
-							at++
+			if !slices.IsSortedFunc(full, func(a, b *store.Run) int {
+				if c := b.CreatedAt.Compare(a.CreatedAt); c != 0 {
+					return c
+				}
+				return strings.Compare(b.ID, a.ID)
+			}) {
+				t.Fatalf("%s: the full stream is not newest first, ids descending", scope.name)
+			}
+			failures := 0
+			for p := -1; p < len(full) && failures < 5; p++ {
+				var before store.RunKey
+				if p >= 0 {
+					before = store.RunKey{CreatedAt: full[p].CreatedAt, ID: full[p].ID}
+				}
+				rest := full[p+1:]
+				for _, limit := range []int{1, 2, 3, 4, 99, 100, 101, 102, 150} {
+					want := rest[:min(limit, len(rest))]
+					for _, w := range []store.RunWindow{{Before: before, Limit: limit}, {Before: before, Limit: limit, Since: since}} {
+						got, _, err := runWindowRecords(scope.ctx, s, w)
+						if err != nil {
+							t.Fatalf("%s %+v: %v", scope.name, w, err)
 						}
-						t.Errorf("%s after position %d, limit %d, since %v: listed %d runs, want %d; from index %d got %v, want %v", scope.name, p, limit, !w.Since.IsZero(), len(g), len(wt), at, g[at:min(len(g), at+4)], wt[at:min(len(wt), at+4)])
+						if !slices.Equal(windowIDs(got), windowIDs(want)) {
+							failures++
+							g, wt := windowIDs(got), windowIDs(want)
+							at := 0
+							for at < min(len(g), len(wt)) && g[at] == wt[at] {
+								at++
+							}
+							t.Errorf("%s after position %d, limit %d, since %v: listed %d runs, want %d; from index %d got %v, want %v", scope.name, p, limit, !w.Since.IsZero(), len(g), len(wt), at, g[at:min(len(g), at+4)], wt[at:min(len(wt), at+4)])
+						}
 					}
 				}
 			}
-		}
+		})
 	}
 }
 

@@ -1220,7 +1220,7 @@ jobs:
     needs: [heavy-gate]
     if: "${{ !cancelled() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) && ((github.event_name != 'pull_request' && (github.event_name != 'push' || needs.heavy-gate.outputs.heavy != 'false')) || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}"
     runs-on: ${{ (vars.CI_SELF_HOSTED == 'off' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || endsWith(github.event.pull_request.user.login, 'renovate[bot]') || github.event.pull_request.user.login == 'dependabot[bot]'))) && 'ubuntu-latest' || vars.CI_HEAVY_RUNNER || 'arc-runners' }}
-    # The sum of the inner `go test -timeout`s (20m + 15m + 5m + 5m + 3m + 5m,
+    # The sum of the inner `go test -timeout`s (15m + 15m + 10m + 5m + 3m + 5m,
     # and the subbot step's 5m) plus setup: a hang is named by go test's own
     # timeout, and
     # this ceiling only backstops the steps around it. At 15 it cut a green
@@ -1296,11 +1296,9 @@ jobs:
         env:
           ITERION_TEST_MONGO_URI: mongodb://localhost:27017/?replicaSet=rs0
         run: |
-          # This includes the complete server suite, which already exceeds
-          # five minutes without Mongo and reached the old 10m package budget
-          # with it under queue load (600.6s, #3390). The budget stays below
-          # the job's ceiling without shortening any test coverage.
-          go test -mod=vendor -count=1 -v -timeout 20m \
+          # Keep the server subpackages here. The root server package
+          # has its own Mongo selection below (#4538).
+          go test -mod=vendor -count=1 -v -timeout 15m \
             ./pkg/internal/storekit/... ./pkg/audit/... ./pkg/pat/... \
             ./pkg/connection/... \
             ./pkg/cloudsched/... ./pkg/auth/... \
@@ -1309,16 +1307,17 @@ jobs:
             ./pkg/runview/runstream/... ./pkg/cloud/orgsweep/... \
             ./pkg/usagecap/... ./pkg/dispatcher/boardmongo/... ./pkg/identity/... ./pkg/usernotify/... ./pkg/configshare/... \
             ./pkg/pluginsource/... ./pkg/assistantmission/... ./pkg/runwatch/... ./pkg/webhooks/... ./pkg/server/cloudpublisher/... \
-            ./pkg/forge/... ./pkg/trigger/... ./pkg/lease/... ./pkg/platformcfg/... ./pkg/server/... \
+            ./pkg/forge/... ./pkg/trigger/... ./pkg/lease/... ./pkg/platformcfg/... ./pkg/server/projects/... \
             ./pkg/connector/intake/... ./pkg/connector/poller/... ./pkg/migrate/...
           # The store harness runs alone on the replica set: its transactions
           # and change streams saturate a shared mongod, which starves the
           # suites beside it, so it carries its own budget.
           go test -mod=vendor -count=1 -v -timeout 15m ./pkg/store/mongo/...
-          # Exercise the public cloud coordinator against the durable outbox,
-          # including tenants that only subscribe to custom/run events.
-          go test -mod=vendor -count=1 -v -timeout 5m ./pkg/server/ \
-            -run '^TestRound3CloudCoordinatorBusHoldRecovery$'
+          # test-unit runs the full server suite with the quarantine filter.
+          # Keep the two quarantined witnesses here too. TestMongoServerSelection
+          # follows references through test helpers to catch new Mongo cases.
+          go test -mod=vendor -count=1 -v -timeout 10m ./pkg/server/ \
+            -run '^Test(.*Mongo.*|BotPublicationStanding|Dispatch(Regrant|TakenAct).*|Forge(Effect|Reauth|RepoCreate|SecurityRead).*|HumanLaunch.*|OAuth.*|Round3CloudCoordinatorBusHoldRecovery|ScopedRemovalConformance|SignOutEverywhere.*|StepUp.*|AssistantWatchSweep_K3HandoverThroughRetryDeliveries|RunWS_LegacyParkErrorInTheSnapshot)$'
           # BuildSnapshot's run-origin matrix, the merge doors' expected
           # birth and the run listings' indexed window against the native
           # Mongo store. The `/...` form keeps pkg/runview visible to
@@ -1344,7 +1343,7 @@ jobs:
           go test -mod=vendor -count=1 -v -timeout 5m ./cmd/iterion/... \
             -run '^(TestADeclaredAddressHeldInAnAccountsHistoryKeepsTheBoot|TestAnEarlierGrantsLateClearLeavesALaterGrantsMark|TestAKeyReplacedOutrightUnderARolloutKeepsTheDeclaredAdmin|TestAKeyReplacedOutrightWithARecreateRolloutLosesNoNewPassword|TestAMistypedKeyIDIsRecoveredWithTheDocumentedRing|TestAPendingAdminWithNoPasswordIsReissuedOnEveryStore|TestAPodThatLostTheCreationReconcilesTheAdmin|TestAPodThatLostTheTemporaryCreationReissuesWithoutLogging|TestAReissueAtBootClearsTheLockout|TestARotationAppliesWhateverInstantASignInLands|TestARotationRacingASignInsRewriteApplies|TestReplacingALostKeyTakesANewID|TestTheBootstrapReconcileRevokesWhatAClaimedAccountMinted|TestTheDocumentedRotationEndsTheIntrudersSSOLinks|TestTheHistoryHeldAddressRecoverySequence|TestTheLostKeyIsReadBackFromARunningPodFirst|TestTheReconcileLeavesNoPasswordlessAccountWithoutItsSignUpIdentity|TestTwoPodsCreatingTheDeclaredAdminAtOnceBothBoot)$'
 
-      - name: Subbot lease and ACP resume with Mongo and NATS
+      - name: Run birth, subbot lease and ACP recovery with Mongo and NATS
         env:
           ITERION_TEST_MONGO_URI: mongodb://localhost:27017/?replicaSet=rs0
           ITERION_TEST_NATS_URI: nats://localhost:4222
@@ -1369,8 +1368,10 @@ jobs:
             echo 'Owned NATS fixture failed to start' >&2
             exit 1
           fi
+          # The store suite already ran the filesystem and Mongo-only
+          # ACP cases. Select just the JetStream subtests for those roots.
           go test -mod=vendor -count=1 -v -timeout 5m ./pkg/store/mongo \
-            -run '^(TestSubbotLeaseMongoNATS|TestACPResumeAcrossRunners)$'
+            -run '^(TestSubbotLeaseMongoNATS|TestRunBirthMongoNATS)$|^(TestACPResumeAcrossRunners|TestACPCrashBeforeCheckpoint)$/^mongo-jetstream$'
 
       - name: Mongo diagnostics on failure
         # A harness failure that reads "ReplicaSetNoPrimary" AFTER the

@@ -27,8 +27,8 @@ import (
 // (runstream.NewMongoResolved, as cmd/iterion/server.go builds it) behind the
 // matrix hook source, served through Server.Handler on the DisableAuth path,
 // whose synthetic "dev" tenant scopes the rows. Gated on
-// ITERION_TEST_MONGO_URI: CI's mongo-conformance job runs ./pkg/server/...
-// whole, so every test here is collected there.
+// ITERION_TEST_MONGO_URI. TestMongoServerSelection checks these tests
+// against the mongo-conformance job's ./pkg/server/ filter.
 
 // matrixMongoTenant is the tenant the DisableAuth upgrade scopes the rows to.
 const matrixMongoTenant = "dev"
