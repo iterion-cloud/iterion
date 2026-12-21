@@ -268,3 +268,26 @@ func (s *HookedDeleteStore) DeleteRun(ctx context.Context, id string) error {
 	s.hook()
 	return s.FilesystemRunStore.DeleteRun(ctx, id)
 }
+
+// DeleteWindow is the window between the read door's refusal and the next
+// delete a delete authority asks, for a store wrapper over another store
+// than the filesystem one (HookedDeleteStore holds that one): the wrapper
+// calls Enter before each delete it forwards, and the hook Arm set runs
+// once, before the first. A test has the prune reap the tombstone there,
+// and a run born under the ID again.
+type DeleteWindow struct {
+	hook func()
+}
+
+// Arm sets the hook the next Enter runs.
+func (w *DeleteWindow) Arm(hook func()) {
+	w.hook = hook
+}
+
+// Enter runs the armed hook, once.
+func (w *DeleteWindow) Enter() {
+	if hook := w.hook; hook != nil {
+		w.hook = nil
+		hook()
+	}
+}

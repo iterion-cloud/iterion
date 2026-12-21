@@ -168,31 +168,21 @@ func (b *decidedStoppedBlob) DeleteRunAttachments(ctx context.Context, runID str
 // delete, or a DeleteRun it must not make — counting each.
 type decidedHookMongoStore struct {
 	*mongostore.Store
-	hook    func()
+	window  storetest.DeleteWindow
 	decided int
 	deletes int
 }
 
 func (s *decidedHookMongoStore) DeleteDecidedRun(ctx context.Context, id string) (bool, error) {
 	s.decided++
-	s.beforeDelete()
+	s.window.Enter()
 	return s.Store.DeleteDecidedRun(ctx, id)
 }
 
 func (s *decidedHookMongoStore) DeleteRun(ctx context.Context, id string) error {
 	s.deletes++
-	s.beforeDelete()
+	s.window.Enter()
 	return s.Store.DeleteRun(ctx, id)
-}
-
-// beforeDelete runs the hook, once, before the first delete the service asks
-// after the door's refusal.
-func (s *decidedHookMongoStore) beforeDelete() {
-	if s.hook != nil {
-		hook := s.hook
-		s.hook = nil
-		hook()
-	}
 }
 
 // decidedMongoFixture serves DELETE /api/runs/{id} on the server's dev-mode
@@ -329,7 +319,7 @@ func TestHandleDeleteRun_MongoRemovesNoSuccessorBornAfterTheDoorsRefusal(t *test
 	if err := fx.ms.DeleteRun(fx.ctx, "r"); err != nil {
 		t.Fatal(err)
 	}
-	hooked.hook = func() {
+	hooked.window.Arm(func() {
 		if reaped, err := fx.ms.PruneDeletionMarkers(fx.ctx, time.Now().Add(time.Hour)); err != nil || reaped != 1 {
 			t.Fatalf("fixture: PruneDeletionMarkers = (%d, %v), want the one tombstone reaped", reaped, err)
 		}
@@ -342,7 +332,7 @@ func TestHandleDeleteRun_MongoRemovesNoSuccessorBornAfterTheDoorsRefusal(t *test
 		if _, err := fx.ms.AppendEvent(fx.ctx, "r", store.Event{Type: store.EventNodeStarted, Timestamp: time.Now().UTC()}); err != nil {
 			t.Fatal(err)
 		}
-	}
+	})
 
 	if code := fx.deleteRun(t); code != http.StatusNotFound {
 		t.Fatalf("the DELETE over a successor born after the door's refusal answered %d, want 404", code)

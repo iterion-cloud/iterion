@@ -115,31 +115,21 @@ func TestPurgeStepRemovesNoSuccessorBornAfterTheDoorsRefusal(t *testing.T) {
 // delete, or a DeleteRun it must not make — counting each.
 type decidedHookMongoStore struct {
 	*mongostore.Store
-	hook    func()
+	window  storetest.DeleteWindow
 	Decided int
 	Deletes int
 }
 
 func (s *decidedHookMongoStore) DeleteDecidedRun(ctx context.Context, id string) (bool, error) {
 	s.Decided++
-	s.beforeDelete()
+	s.window.Enter()
 	return s.Store.DeleteDecidedRun(ctx, id)
 }
 
 func (s *decidedHookMongoStore) DeleteRun(ctx context.Context, id string) error {
 	s.Deletes++
-	s.beforeDelete()
+	s.window.Enter()
 	return s.Store.DeleteRun(ctx, id)
-}
-
-// beforeDelete runs the hook, once: before the first delete the step asks
-// after the door's refusal.
-func (s *decidedHookMongoStore) beforeDelete() {
-	if s.hook != nil {
-		hook := s.hook
-		s.hook = nil
-		hook()
-	}
 }
 
 // cleanupPending reads the tombstone's cleanup state as the store records it.
@@ -215,7 +205,7 @@ func TestPurgeStep_Mongo_RemovesNoSuccessorBornAfterTheDoorsRefusal(t *testing.T
 		t.Fatal(err)
 	}
 	runs := &decidedHookMongoStore{Store: o.runs}
-	runs.hook = func() {
+	runs.window.Arm(func() {
 		if reaped, err := o.runs.PruneDeletionMarkers(tctx, time.Now().Add(time.Hour)); err != nil || reaped != 1 {
 			t.Fatalf("fixture: PruneDeletionMarkers = (%d, %v), want the one tombstone reaped", reaped, err)
 		}
@@ -228,7 +218,7 @@ func TestPurgeStep_Mongo_RemovesNoSuccessorBornAfterTheDoorsRefusal(t *testing.T
 		if _, err := o.runs.AppendEvent(tctx, id, store.Event{Type: store.EventNodeStarted, Timestamp: time.Now().UTC()}); err != nil {
 			t.Fatal(err)
 		}
-	}
+	})
 	p := &Purger{Runs: runs}
 
 	gone, derr := p.deleteRun(tctx, id)
