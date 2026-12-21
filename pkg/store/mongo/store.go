@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sync"
+	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -154,6 +155,10 @@ type Store struct {
 	// write's prepared format guard and the conditional write itself
 	// (run_metadata_format.go). Nil in production.
 	afterRunMetadataPrepare func(runID string)
+	// valueCleanupRenewEvery is how often a decided-only delete renews the
+	// cleanup claim it holds while it sweeps (value_delete.go). Zero means
+	// valueCleanupClaimLease / 5; tests shorten it.
+	valueCleanupRenewEvery time.Duration
 }
 
 // Registry returns the BSON codec registry the store's Mongo client is

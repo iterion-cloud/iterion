@@ -4,18 +4,62 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
+	"time"
+
 	"github.com/iterion-cloud/iterion/pkg/store"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
-	"time"
 )
 
 type valueDeletion struct {
 	Format store.ValueFormat
 	At     time.Time
+	// ClaimedAt is the identity of the cleanup claim this call holds on the
+	// pending tombstone it sweeps (valueCleanupClaimedAtField). It is zero
+	// for a call that planted the tombstone: that pending cleanup is its
+	// own. The planting call is a plain DeleteRun, which gives no claim back
+	// when its sweep fails: a claim it kept would hold the retry of the
+	// deletion it stopped for the lease.
+	ClaimedAt time.Time
 }
 
 const valueCleanupPendingField = "value_cleanup_pending"
+
+// valueCleanupClaimedAtField and valueCleanupRenewedAtField record on a
+// tombstone whose cleanup is pending the claim the call sweeping that
+// cleanup holds: when it took the cleanup — the claim's identity — and when
+// it last kept it. They stand together or not at all. A sweep that stops
+// leaves the tombstone pending, and the blob namespaces a legacy sweep
+// empties are keyed by run ID alone: two sweeps of one pending tombstone
+// leave one that outlives the other's completion, free to empty the objects
+// of a successor born under the ID once the prune reaped the tombstone
+// (#4479). The cleanup is therefore claimed one call at a time, in the
+// transaction that decides it (beginValueDeletion), and the completion is
+// written under that claim (completeValueDeletion). The call that plants the
+// tombstone claims nothing (valueDeletion.ClaimedAt): its completion clears
+// a claim taken beside its sweep.
+const (
+	valueCleanupClaimedAtField = "value_cleanup_claimed_at"
+	valueCleanupRenewedAtField = "value_cleanup_renewed_at"
+)
+
+// valueCleanupClaimLease is how long a claim holds a pending cleanup since
+// it was last kept. The decided-only delete keeps the claim it holds for as
+// long as it sweeps (keepValueCleanupClaim), so a holder still sweeping is
+// never taken over. A claim no call keeps — its holder's process is gone,
+// or a plain DeleteRun took it and failed on it — is taken over by the next
+// call once it is this old. The decided-only delete gives its claim back as
+// soon as its sweep fails (releaseValueCleanupClaim); the lease bounds what
+// cannot be given back. Each instant is its writer's clock, read against
+// the reader's: a claim whose last keeping reads older than the lease is
+// taken over.
+const valueCleanupClaimLease = 5 * time.Minute
+
+// valueCleanupReleaseTimeout bounds the write that gives a claim back: it
+// runs under the caller's identity without the caller's cancellation, so it
+// carries a deadline of its own.
+const valueCleanupReleaseTimeout = 10 * time.Second
 
 // boundDeletionAbsence answers a delete bound to a run whose ID no document
 // holds what a bound load of a run that is not stored answers:
@@ -64,6 +108,98 @@ func errDecidedDeletionGone(id string) error {
 	return fmt.Errorf("store/mongo: delete run %s: its deletion is no longer decided, the tombstone is gone: %w", id, store.ErrRunNotFound)
 }
 
+// errDecidedDeletionHeld answers a decided deletion whose pending cleanup
+// another call holds: a claim kept more recently than valueCleanupClaimLease.
+// This call swept nothing; the holder completes, or its claim ages and a
+// later call takes the cleanup over. It carries store.ErrRunDeletionHeld.
+func errDecidedDeletionHeldSince(id string, since time.Time) error {
+	return fmt.Errorf("store/mongo: delete run %s: the cleanup of the decided deletion is held by another call since %s: %w", id, since.UTC().Format(time.RFC3339), store.ErrRunDeletionHeld)
+}
+
+// valueCleanupClaim is the cleanup claim a pending tombstone records: At,
+// the instant its holder took it (the claim's identity), Kept, the instant
+// it was last kept, and whether the claim is live at now — kept less than
+// valueCleanupClaimLease ago.
+type valueCleanupClaim struct {
+	At   time.Time
+	Kept time.Time
+	Live bool
+}
+
+// valueCleanupClaimOf reads the claim raw records under
+// valueCleanupClaimedAtField and valueCleanupRenewedAtField, as a
+// runFormatMetadataProjection read shows the record. A claim that does not
+// stand whole, each of its two instants a date, is refused, named: no call
+// takes a cleanup whose claim it cannot read.
+func valueCleanupClaimOf(raw bson.Raw, now time.Time) (valueCleanupClaim, error) {
+	takenField, keptField := raw.Lookup(valueCleanupClaimedAtField), raw.Lookup(valueCleanupRenewedAtField)
+	if takenField.Type == 0 && keptField.Type == 0 {
+		return valueCleanupClaim{}, nil
+	}
+	taken, hasTaken := takenField.TimeOK()
+	kept, hasKept := keptField.TimeOK()
+	if !hasTaken || !hasKept {
+		return valueCleanupClaim{}, fmt.Errorf("store/mongo: invalid cleanup claim (%s, %s): both instants stand together or not at all", valueCleanupClaimedAtField, valueCleanupRenewedAtField)
+	}
+	return valueCleanupClaim{At: taken, Kept: kept, Live: kept.After(now.Add(-valueCleanupClaimLease))}, nil
+}
+
+// valueCleanupHolder receives the claim a decided-only delete's transaction
+// took, for DeleteDecidedRun to keep it while the delete sweeps and to give
+// it back when the sweep fails. beginValueDeletion is the one writer of the
+// claim it holds; the keeper reads it from its own goroutine, and
+// completeValueDeletion records under the same lock that it wrote the
+// completion, so every access takes mu.
+type valueCleanupHolder struct {
+	mu        sync.Mutex
+	target    valueDeletion
+	lost      bool
+	completed bool
+}
+
+type valueCleanupHolderKey struct{}
+
+// take records the claim target (ClaimedAt set) this call's transaction took.
+func (h *valueCleanupHolder) take(target valueDeletion) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.target = target
+}
+
+// claimed answers the tombstone whose cleanup this call holds the claim of,
+// and whether it holds one.
+func (h *valueCleanupHolder) claimed() (valueDeletion, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.target, !h.target.ClaimedAt.IsZero()
+}
+
+// markLost records that the claim this call held is another call's now.
+func (h *valueCleanupHolder) markLost() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.lost = true
+}
+
+func (h *valueCleanupHolder) lostClaim() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.lost
+}
+
+// markCompleted records that this call's completion wrote under its claim.
+func (h *valueCleanupHolder) markCompleted() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.completed = true
+}
+
+func (h *valueCleanupHolder) isCompleted() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.completed
+}
+
 // The original format and deleted_at identify this cleanup. Pending tombstones
 // cannot be pruned. A tombstone's cleanup state is read by
 // valueCleanupPending. Under a decided-only context (withDecidedOnly) the
@@ -71,6 +207,13 @@ func errDecidedDeletionGone(id string) error {
 // run is refused (errDecidedDeletionGone) before any write, a tombstone whose
 // cleanup completed is nothing to finish (errDecidedDeletionComplete), and
 // only a tombstone whose cleanup is pending goes on to its sweep.
+//
+// A pending cleanup the call did not plant is claimed in that same
+// transaction (claimValueCleanup): the call that takes the claim sweeps, a
+// call that meets a live one sweeps nothing. The decided-only delete answers
+// store.ErrRunDeletionHeld; a plain DeleteRun answers as a gone run's (nil,
+// nothing pending for it): the tombstone stands and its holder finishes the
+// cleanup.
 func (s *Store) beginValueDeletion(ctx context.Context, id string) (valueDeletion, bool, error) {
 	var target valueDeletion
 	pending := false
@@ -115,7 +258,7 @@ func (s *Store) beginValueDeletion(ctx context.Context, id string) (valueDeletio
 			if _, e := store.CheckRunFormatReplacement(sc, r, r); e != nil {
 				return nil, e
 			}
-			target = valueDeletion{store.LegacyValueFormat, time.Now().UTC().Truncate(time.Millisecond)}
+			target = valueDeletion{Format: store.LegacyValueFormat, At: time.Now().UTC().Truncate(time.Millisecond)}
 			pending = true
 			doc := bson.M{"_id": id, "format_version": 1, "version": 1, "deleted_at": target.At, "status": "deleted", "updated_at": target.At, valueCleanupPendingField: true}
 			if tenant, ok := store.TenantFromContext(sc); ok {
@@ -147,7 +290,24 @@ func (s *Store) beginValueDeletion(ctx context.Context, id string) (valueDeletio
 			if err == nil && decided && !pending {
 				return nil, errDecidedDeletionComplete
 			}
-			return nil, err
+			if err != nil || !pending {
+				return nil, err
+			}
+			claim, taken, err := s.claimValueCleanup(sc, id, target, raw)
+			if err != nil {
+				return nil, err
+			}
+			if !taken {
+				if decided {
+					return nil, errDecidedDeletionHeldSince(id, claim.At)
+				}
+				// Nothing is pending for this call: DeleteRun answers as a
+				// gone run's and sweeps nothing.
+				pending = false
+				return nil, nil
+			}
+			target.ClaimedAt = claim.At
+			return nil, nil
 		}
 		shown, err := runRecordMetadataEntries(raw.Lookup("data_headers"))
 		if err != nil {
@@ -178,7 +338,55 @@ func (s *Store) beginValueDeletion(ctx context.Context, id string) (valueDeletio
 		}
 		return nil, nil
 	})
+	if err == nil && !target.ClaimedAt.IsZero() {
+		if holder, ok := ctx.Value(valueCleanupHolderKey{}).(*valueCleanupHolder); ok {
+			holder.take(target)
+		}
+	}
 	return target, pending, err
+}
+
+// claimValueCleanup takes, for the call whose transaction ctx is, the
+// cleanup of the pending tombstone target describes, as raw (the
+// transaction's own read) shows its claim: no claim, or one no call kept for
+// valueCleanupClaimLease, is taken by a conditional write inside the
+// transaction, under the tombstone's own deleted_at and format; a claim a
+// call keeps stays with its holder. It answers the claim that stood and
+// whether this call holds the cleanup now.
+func (s *Store) claimValueCleanup(ctx context.Context, id string, target valueDeletion, raw bson.Raw) (valueCleanupClaim, bool, error) {
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	claim, err := valueCleanupClaimOf(raw, now)
+	if err != nil {
+		return claim, false, err
+	}
+	if claim.Live {
+		return claim, false, nil
+	}
+	filter := valueDeletionFilter(id, target)
+	filter["$or"] = bson.A{
+		bson.M{valueCleanupClaimedAtField: bson.M{"$exists": false}},
+		bson.M{valueCleanupRenewedAtField: bson.M{"$lte": now.Add(-valueCleanupClaimLease)}},
+	}
+	taken, err := s.runs.UpdateOne(ctx, withTenantFilter(ctx, filter), bson.M{"$set": bson.M{valueCleanupClaimedAtField: now, valueCleanupRenewedAtField: now}})
+	if err != nil {
+		return claim, false, err
+	}
+	if taken.MatchedCount != 1 {
+		return claim, false, store.ErrRunConflict
+	}
+	return valueCleanupClaim{At: now, Kept: now, Live: true}, true, nil
+}
+
+// renewValueCleanupClaim keeps the cleanup claim target holds: it moves to
+// now the instant the tombstone records as last kept, under that claim. It
+// answers whether the tombstone still stood pending under the claim; a
+// renewal the store refuses is an error, not the claim's end.
+func (s *Store) renewValueCleanupClaim(ctx context.Context, id string, target valueDeletion) (bool, error) {
+	kept, err := s.runs.UpdateOne(ctx, withTenantFilter(ctx, valueDeletionFilter(id, target)), bson.M{"$set": bson.M{valueCleanupRenewedAtField: time.Now().UTC().Truncate(time.Millisecond)}})
+	if err != nil {
+		return false, err
+	}
+	return kept.MatchedCount == 1, nil
 }
 
 // clearRunDeletionMark removes from a record LoadRun reads as not deleted
@@ -245,9 +453,28 @@ func valueCleanupPending(raw bson.Raw, r *store.Run) (bool, error) {
 	return pending, nil
 }
 
+// valueDeletionFilter matches the tombstone target describes while its
+// cleanup is still pending and, when the call claimed that cleanup, while
+// the claim is still this call's — its identity, not the instant it was last
+// kept: a claim another call took over matches nothing.
 func valueDeletionFilter(id string, target valueDeletion) bson.M {
-	return bson.M{"_id": id, "deleted_at": target.At, "$and": bson.A{valueFormatPredicate(target.Format)}, valueCleanupPendingField: true}
+	filter := bson.M{"_id": id, "deleted_at": target.At, "$and": bson.A{valueFormatPredicate(target.Format)}, valueCleanupPendingField: true}
+	if !target.ClaimedAt.IsZero() {
+		filter[valueCleanupClaimedAtField] = target.ClaimedAt
+	}
+	return filter
 }
+
+// releaseValueCleanupClaim gives back the cleanup claim a decided-only
+// delete took on id's pending tombstone: the sweep it preceded failed and
+// this call sweeps no more, so the next call takes the cleanup at once
+// instead of after the lease. A claim another call holds or took over
+// matches nothing; a completed tombstone keeps none.
+func (s *Store) releaseValueCleanupClaim(ctx context.Context, id string, target valueDeletion) error {
+	_, err := s.runs.UpdateOne(ctx, withTenantFilter(ctx, valueDeletionFilter(id, target)), bson.M{"$unset": bson.M{valueCleanupClaimedAtField: "", valueCleanupRenewedAtField: ""}})
+	return err
+}
+
 func (s *Store) completeValueDeletion(ctx context.Context, id string, target valueDeletion, cleanup func(context.Context) error) error {
 	session, err := s.client.StartSession()
 	if err != nil {
@@ -255,7 +482,7 @@ func (s *Store) completeValueDeletion(ctx context.Context, id string, target val
 	}
 	defer session.EndSession(ctx)
 	_, err = session.WithTransaction(ctx, func(sc context.Context) (any, error) {
-		changed, err := s.runs.UpdateOne(sc, withTenantFilter(sc, valueDeletionFilter(id, target)), versionRunUpdate(bson.M{"$set": bson.M{valueCleanupPendingField: false}}))
+		changed, err := s.runs.UpdateOne(sc, withTenantFilter(sc, valueDeletionFilter(id, target)), versionRunUpdate(bson.M{"$set": bson.M{valueCleanupPendingField: false}, "$unset": bson.M{valueCleanupClaimedAtField: "", valueCleanupRenewedAtField: ""}}))
 		if err != nil {
 			return nil, err
 		}
@@ -270,6 +497,11 @@ func (s *Store) completeValueDeletion(ctx context.Context, id string, target val
 				return nil, nil
 			}
 			return nil, store.ErrRunConflict
+		}
+		if holder, ok := ctx.Value(valueCleanupHolderKey{}).(*valueCleanupHolder); ok {
+			// Written under the claim: the keeper that meets the completed
+			// tombstone has nothing left to keep, and stops.
+			holder.markCompleted()
 		}
 		return nil, cleanup(sc)
 	})

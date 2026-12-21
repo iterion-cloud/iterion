@@ -94,6 +94,7 @@ func testDecidedDelete(t *testing.T, s store.RunStore, stageStopped func(ctx con
 	if _, err := s.CreateRun(ctx, stopped, "zombie", nil); !errors.Is(err, store.ErrRunDeleted) {
 		t.Fatalf("CreateRun under the finished deletion's ID = %v, want ErrRunDeleted", err)
 	}
+	testConcurrentDecidedDelete(t, s, deleter, stageStopped)
 
 	// Reaped, the tombstone decides nothing any more.
 	reaped, err := s.PruneDeletionMarkers(ctx, time.Now().Add(time.Hour))
@@ -107,6 +108,63 @@ func testDecidedDelete(t *testing.T, s store.RunStore, stageStopped func(ctx con
 	}
 	if _, err := s.CreateRun(ctx, stopped, "demo", nil); err != nil {
 		t.Fatalf("CreateRun under the reaped ID after the refused decided delete: %v", err)
+	}
+}
+
+// concurrentDecidedDeletes is how many decided deletes the conformance row
+// launches at one stopped deletion.
+const concurrentDecidedDeletes = 8
+
+// testConcurrentDecidedDelete is the conformance row of decided deletes
+// meeting at one stopped deletion: the removal is reported once. A call
+// that meets the cleanup another call is finishing, or the tombstone that
+// call completed, reports nothing, and none is refused as undecided while
+// the tombstone stands. Afterwards the deletion is complete: a further call
+// has nothing to do.
+func testConcurrentDecidedDelete(t *testing.T, s store.RunStore, deleter store.DecidedRunDeleter, stageStopped func(ctx context.Context, t *testing.T, s store.RunStore, id string)) {
+	t.Helper()
+	ctx := testCtx()
+	const racing = "decided-delete-racing"
+	if _, err := s.CreateRun(ctx, racing, "demo", nil); err != nil {
+		t.Fatalf("CreateRun %s: %v", racing, err)
+	}
+	if _, err := s.AppendEvent(ctx, racing, store.Event{Type: store.EventNodeStarted, Timestamp: time.Now().UTC()}); err != nil {
+		t.Fatalf("AppendEvent %s: %v", racing, err)
+	}
+	if err := s.UpdateRunStatus(ctx, racing, store.RunStatusFinished, ""); err != nil {
+		t.Fatalf("UpdateRunStatus %s: %v", racing, err)
+	}
+	stageStopped(ctx, t, s, racing)
+	type answer struct {
+		finished bool
+		err      error
+	}
+	answers := make(chan answer, concurrentDecidedDeletes)
+	for range concurrentDecidedDeletes {
+		go func() {
+			finished, err := deleter.DeleteDecidedRun(ctx, racing)
+			answers <- answer{finished: finished, err: err}
+		}()
+	}
+	reported, refused := 0, 0
+	for range concurrentDecidedDeletes {
+		a := <-answers
+		switch {
+		case a.finished && a.err == nil:
+			reported++
+		case errors.Is(a.err, store.ErrRunNotFound):
+			refused++
+		}
+	}
+	if reported != 1 || refused != 0 {
+		t.Fatalf("%d concurrent decided deletes of the stopped deletion %s report %d finished and %d refused as undecided, want 1 and 0", concurrentDecidedDeletes, racing, reported, refused)
+	}
+	if _, _, err := store.ObserveRun(ctx, s, racing); !errors.Is(err, store.ErrRunDeleted) {
+		t.Fatalf("the read door after the concurrent decided deletes answers %v on %s, want the tombstone's %v", err, racing, store.ErrRunDeleted)
+	}
+	finished, err := deleter.DeleteDecidedRun(ctx, racing)
+	if err != nil || finished {
+		t.Fatalf("DeleteDecidedRun on %s after the concurrent decided deletes = (%v, %v), want (false, nil): nothing left to finish", racing, finished, err)
 	}
 }
 

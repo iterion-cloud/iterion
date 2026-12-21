@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 )
 
@@ -26,11 +27,20 @@ type DecidedRunDeleter interface {
 	//   - (false, err): ErrRunNotFound when the deletion is no longer decided
 	//     (its marker is gone: reaped, and maybe another run holds the ID
 	//     now) and nothing was written; the removal's own error when it was
-	//     refused again.
+	//     refused again; ErrRunDeletionHeld while another call holds the
+	//     cleanup of the still-pending tombstone, this call having swept
+	//     nothing.
 	//
 	// A caller reports a deletion only on finished.
 	DeleteDecidedRun(ctx context.Context, id string) (finished bool, err error)
 }
+
+// ErrRunDeletionHeld answers a decided-only delete that met the cleanup of
+// the still-pending tombstone in another call's hands: this call swept
+// nothing. That call finishes the deletion, or stopped and its claim ages
+// out for a later call to take the cleanup over. A caller answers it as a
+// conflict to retry, never as a run that does not exist.
+var ErrRunDeletionHeld = errors.New("store: the cleanup of the decided deletion is held by another call")
 
 // AsDecidedRunDeleter returns s as a DecidedRunDeleter, or nil for a store
 // that finishes no decided deletion.

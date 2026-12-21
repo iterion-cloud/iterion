@@ -68,10 +68,12 @@ func valueFormatExpr(format store.ValueFormat) any {
 // runFormatMetadataProjection preserves duplicate header cardinality before
 // projecting ordinary metadata. The schema version and the deletion mark are
 // read from data_headers, every spelling of their keys, as LoadRun's decode
-// reads them (decodeRunFormatRecord).
+// reads them (decodeRunFormatRecord). The cleanup state and the cleanup
+// claim of a tombstone ride along, both of its instants: a deletion's
+// transaction reads them on its own read of the record (beginValueDeletion).
 func runFormatMetadataProjection() bson.M {
 	return bson.M{"_id": 1, "version": 1, "status": 1, "tenant_id": 1,
-		valueCleanupPendingField: 1, "value_format_headers": valueFormatHeaderEntries(),
+		valueCleanupPendingField: 1, valueCleanupClaimedAtField: 1, valueCleanupRenewedAtField: 1, "value_format_headers": valueFormatHeaderEntries(),
 		"data_headers": runDataHeaderProjection()["data_headers"]}
 }
 
