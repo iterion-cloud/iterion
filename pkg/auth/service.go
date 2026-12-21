@@ -386,6 +386,11 @@ func NewService(cfg Config) (*Service, error) {
 		bootstrapAdminEmail:      identity.NormalizeEmail(cfg.BootstrapAdminEmail),
 		bootstrapAdminPassword:   strings.TrimSpace(cfg.BootstrapAdminPassword),
 	}
+	if service.riskEval == nil {
+		// The built-in evaluator reads the device, failure, clone and proof
+		// stores; a nil Config.Risk selects it.
+		service.riskEval = service
+	}
 	if hooks, ok := cfg.Store.(interface {
 		SetGrantTransition(identity.GrantTransition)
 	}); ok && cfg.Records != nil {

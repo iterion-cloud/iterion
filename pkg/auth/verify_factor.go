@@ -176,6 +176,12 @@ func (s *Service) finishAnswer(ctx context.Context, answer signInAnswer) (LoginR
 	if answer.next != nil {
 		return LoginResult{}, answer.next
 	}
+	// A full sign-in that proved a held factor clears the clone warning.
+	if answer.proof != nil && !answer.result.Restricted {
+		if m := answer.proof.Proof().Method; m != mfa.KindPassword && m != mfa.KindLink && m != mfa.KindStandIn {
+			s.ClearCloneWarning(ctx, answer.proof.Binding().UserID)
+		}
+	}
 	return answer.result, nil
 }
 

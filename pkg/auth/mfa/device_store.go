@@ -39,6 +39,10 @@ type RememberedDevice struct {
 	ExpiresAt time.Time `bson:"expires_at" json:"expires_at"`
 	Network   string    `bson:"network,omitempty" json:"-"`
 	UserAgent string    `bson:"user_agent,omitempty" json:"-"`
+	// The account's credential version and standing stamp at issuance: a
+	// later change retires the device.
+	CredentialVersion int64 `bson:"credential_version,omitempty" json:"-"`
+	StandingStamp     int64 `bson:"standing_stamp,omitempty" json:"-"`
 }
 
 func (d RememberedDevice) Clone() RememberedDevice {

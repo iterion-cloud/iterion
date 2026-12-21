@@ -1,0 +1,263 @@
+package auth
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"errors"
+	"time"
+
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/mail"
+)
+
+// StrongProofMaxAge is the compiled age past which the account's latest
+// strong proof raises stale_strong_proof.
+const StrongProofMaxAge = 30 * 24 * time.Hour
+
+// Signals is the built-in RiskEvaluator: it reads the remembered device,
+// the account row, the clone-warning mark, the last strong proof and the
+// transport class. A read failure returns every signal (fail closed) and
+// the error; the caller treats it as a risk signal.
+func (s *Service) Signals(ctx context.Context, in RiskInputs) (mfa.RiskSignals, error) {
+	if in.AccountID == "" {
+		return 0, nil
+	}
+	if in.Now.IsZero() {
+		in.Now = s.now()
+	}
+	var out mfa.RiskSignals
+	var u identity.User
+	var err error
+	if s.store != nil {
+		u, err = s.store.GetUser(ctx, in.AccountID)
+		if err != nil {
+			return mfa.AllSignals(), err
+		}
+		if u.FailedLogins > 0 || u.LockedUntil != nil && u.LockedUntil.After(in.Now) {
+			out |= mfa.SignalRecentFailures
+		}
+	}
+	known := false
+	if s.records != nil && in.DeviceToken != "" {
+		devices, ok := s.records.store.(mfa.DeviceStore)
+		if !ok {
+			return mfa.AllSignals(), errors.New("auth: device store unavailable")
+		}
+		kid, digest, err := s.records.factors.DeviceDigest(in.DeviceToken)
+		if err != nil {
+			return mfa.AllSignals(), err
+		}
+		d, found, err := devices.DeviceByDigest(ctx, in.AccountID, kid, digest)
+		if err != nil {
+			return mfa.AllSignals(), err
+		}
+		// A credential change or standing raise (password change or reset,
+		// sign-out everywhere, disable) retires the device: its versions no
+		// longer match the live account row.
+		valid := found && in.Now.Before(d.ExpiresAt) && u.Status == identity.UserStatusActive &&
+			d.CredentialVersion == u.CredentialVersion && d.StandingStamp == u.StandingStamp
+		if found && !valid {
+			_ = devices.DeleteDevice(ctx, in.AccountID, d.ID)
+		}
+		if valid {
+			known = true
+			if d.Network != "" && in.Network != "" && d.Network != in.Network {
+				out |= mfa.SignalNewNetwork
+			}
+			if d.UserAgent != "" && in.UserAgent != "" && d.UserAgent != in.UserAgent {
+				out |= mfa.SignalNewUserAgent
+			}
+		}
+	}
+	if !known {
+		out |= mfa.SignalNewDevice
+	}
+	if s.records != nil {
+		if marks, ok := s.records.store.(mfa.RiskStore); ok {
+			at, raised, err := marks.CloneWarningAt(ctx, in.AccountID)
+			if err != nil {
+				return mfa.AllSignals(), err
+			}
+			if raised && !in.Now.After(at.Add(mfa.CloneWarningWindow)) {
+				out |= mfa.SignalCloneWarning
+			}
+		}
+	}
+	if s.sessions != nil {
+		if proofs, ok := s.sessions.(ProofStore); ok {
+			rows, err := proofs.ProofRecords(ctx, in.AccountID)
+			if err != nil {
+				return mfa.AllSignals(), err
+			}
+			var latest time.Time
+			for _, r := range rows {
+				if r.Assurance == nil {
+					continue
+				}
+				for _, p := range r.Assurance.Proofs {
+					strong := p.Method != mfa.KindPassword && p.Method != mfa.KindLink && p.Method != mfa.KindStandIn
+					if strong && p.At.After(latest) {
+						latest = p.At
+					}
+				}
+			}
+			if latest.IsZero() || in.Now.Sub(latest) > StrongProofMaxAge {
+				out |= mfa.SignalStaleStrongProof
+			}
+		}
+	}
+	if in.Transport != mfa.TransportPQ {
+		out |= mfa.SignalClassicalTransport
+	}
+	return out, nil
+}
+
+func (s *Service) deviceStore() (mfa.DeviceStore, error) {
+	if s.records == nil {
+		return nil, errors.New("auth: records unavailable")
+	}
+	ds, ok := s.records.store.(mfa.DeviceStore)
+	if !ok {
+		return nil, errors.New("auth: device store unavailable")
+	}
+	return ds, nil
+}
+
+func (s *Service) riskStore() (mfa.RiskStore, error) {
+	if s.records == nil {
+		return nil, errors.New("auth: records unavailable")
+	}
+	rs, ok := s.records.store.(mfa.RiskStore)
+	if !ok {
+		return nil, errors.New("auth: risk store unavailable")
+	}
+	return rs, nil
+}
+
+// IssueRememberedDevice stores a recognised device for the account under
+// the keyed digest of token (the raw token lives only in the cookie). The
+// caller issues it only after a full sign-in with a proven held factor.
+func (s *Service) IssueRememberedDevice(ctx context.Context, userID, token, network, userAgent string, now time.Time, ttl time.Duration) (mfa.RememberedDevice, error) {
+	ds, err := s.deviceStore()
+	if err != nil {
+		return mfa.RememberedDevice{}, err
+	}
+	if ttl <= 0 || token == "" {
+		return mfa.RememberedDevice{}, errors.New("auth: invalid remember-device request")
+	}
+	kid, digest, err := s.records.factors.DeviceDigest(token)
+	if err != nil {
+		return mfa.RememberedDevice{}, err
+	}
+	u, err := s.store.GetUser(ctx, userID)
+	if err != nil {
+		return mfa.RememberedDevice{}, err
+	}
+	var raw [16]byte
+	if _, err = rand.Read(raw[:]); err != nil {
+		return mfa.RememberedDevice{}, err
+	}
+	d := mfa.RememberedDevice{
+		ID: base64.RawURLEncoding.EncodeToString(raw[:]), UserID: userID, KeyID: kid, Digest: digest,
+		CreatedAt: now.UTC(), LastSeen: now.UTC(), ExpiresAt: now.UTC().Add(ttl),
+		Network: network, UserAgent: userAgent,
+		CredentialVersion: u.CredentialVersion, StandingStamp: u.StandingStamp,
+	}
+	if err = ds.PutDevice(ctx, d); err != nil {
+		return mfa.RememberedDevice{}, err
+	}
+	return d, nil
+}
+
+// NewDeviceToken draws a fresh cookie token.
+func NewDeviceToken() (string, error) {
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(raw[:]), nil
+}
+
+func (s *Service) ListDevices(ctx context.Context, userID string) ([]mfa.RememberedDevice, error) {
+	ds, err := s.deviceStore()
+	if err != nil {
+		return nil, err
+	}
+	return ds.DevicesByUser(ctx, userID)
+}
+
+func (s *Service) RevokeDevice(ctx context.Context, userID, id string) error {
+	ds, err := s.deviceStore()
+	if err != nil {
+		return err
+	}
+	return ds.DeleteDevice(ctx, userID, id)
+}
+
+func (s *Service) RevokeDevices(ctx context.Context, userID string) error {
+	ds, err := s.deviceStore()
+	if err != nil {
+		return err
+	}
+	return ds.DeleteDevices(ctx, userID)
+}
+
+func (s *Service) TouchDevice(ctx context.Context, userID, token, network, userAgent string, now time.Time) {
+	if token == "" || s.records == nil {
+		return
+	}
+	ds, err := s.deviceStore()
+	if err != nil {
+		return
+	}
+	kid, digest, err := s.records.factors.DeviceDigest(token)
+	if err != nil {
+		return
+	}
+	d, found, err := ds.DeviceByDigest(ctx, userID, kid, digest)
+	if err == nil && found && now.Sub(d.LastSeen) >= time.Minute {
+		_ = ds.TouchDevice(ctx, userID, d.ID, now.UTC(), network, userAgent)
+	}
+}
+
+func (s *Service) RaiseCloneWarning(ctx context.Context, userID string, at time.Time) {
+	if rs, err := s.riskStore(); err == nil {
+		_ = rs.RaiseCloneWarning(ctx, userID, at.UTC())
+	}
+}
+
+func (s *Service) ClearCloneWarning(ctx context.Context, userID string) {
+	if rs, err := s.riskStore(); err == nil {
+		_ = rs.ClearCloneWarning(ctx, userID)
+	}
+}
+
+// ClaimDeviceNotice reports whether a new-device mail may be sent for the
+// account now (one notice per DeviceNoticeWindow).
+func (s *Service) ClaimDeviceNotice(ctx context.Context, userID string, at time.Time) bool {
+	rs, err := s.riskStore()
+	if err != nil {
+		return false
+	}
+	ok, err := rs.ClaimDeviceNotice(ctx, userID, at.UTC(), at.UTC().Add(-mfa.DeviceNoticeWindow))
+	return err == nil && ok
+}
+
+// SendNewDeviceNotice mails the account about a sign-in from an
+// unrecognised device when the mailer is enabled and the throttle allows.
+func (s *Service) SendNewDeviceNotice(ctx context.Context, userID, client, network string, at time.Time) {
+	if s.mailer == nil || !s.mailer.Enabled() || s.store == nil {
+		return
+	}
+	u, err := s.store.GetUser(ctx, userID)
+	if err != nil || u.Email == "" || !s.ClaimDeviceNotice(ctx, userID, at) {
+		return
+	}
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if err := s.mailer.Send(sctx, mail.RenderNewDeviceSignIn(u.Email, mail.NewDeviceData{At: at.UTC(), Client: client, Network: network})); err != nil && s.logger != nil {
+		s.logger.Warn("mfa: new-device notice not sent: %v", err)
+	}
+}

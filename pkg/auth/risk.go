@@ -27,6 +27,13 @@ type RiskEvaluator interface {
 	Signals(ctx context.Context, in RiskInputs) (mfa.RiskSignals, error)
 }
 
+// RiskFunc adapts a function to RiskEvaluator (fixtures and tests).
+type RiskFunc func(context.Context, RiskInputs) (mfa.RiskSignals, error)
+
+func (f RiskFunc) Signals(ctx context.Context, in RiskInputs) (mfa.RiskSignals, error) {
+	return f(ctx, in)
+}
+
 type riskInputsKey struct{}
 
 // WithRiskInputs attaches the request's sign-in observations to ctx.
