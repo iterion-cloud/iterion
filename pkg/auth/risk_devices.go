@@ -71,7 +71,7 @@ func (s *Service) RememberDevice(ctx context.Context, userID, presented, network
 	if presented != "" {
 		if kid, digest, derr := s.records.factors.DeviceDigest(presented); derr == nil {
 			if d, found, e := ds.DeviceByDigest(ctx, userID, kid, digest); e == nil && found &&
-				now.Before(d.ExpiresAt) && d.CredentialVersion == u.CredentialVersion &&
+				now.Before(d.ExpiresAt) && now.Before(d.CreatedAt.Add(ttl)) && d.CredentialVersion == u.CredentialVersion &&
 				d.StandingStamp == u.StandingStamp && u.Status == identity.UserStatusActive {
 				_ = ds.TouchDevice(ctx, userID, d.ID, now.UTC(), network, userAgent)
 				return presented, true, nil
@@ -127,8 +127,14 @@ func (s *Service) Signals(ctx context.Context, in RiskInputs) (mfa.RiskSignals, 
 		}
 		// A credential change or standing raise (password change or reset,
 		// sign-out everywhere, disable) retires the device: its versions no
-		// longer match the live account row.
-		valid := found && in.Now.Before(d.ExpiresAt) && u.Status == identity.UserStatusActive &&
+		// longer match the live account row. The effective remember duration
+		// bounds it too, so shortening the policy retires longer-lived records.
+		ttl, ttlErr := s.RememberDuration(ctx)
+		if ttlErr != nil {
+			return mfa.AllSignals(), ttlErr
+		}
+		valid := found && in.Now.Before(d.ExpiresAt) && ttl > 0 && in.Now.Before(d.CreatedAt.Add(ttl)) &&
+			u.Status == identity.UserStatusActive &&
 			d.CredentialVersion == u.CredentialVersion && d.StandingStamp == u.StandingStamp
 		if found && !valid {
 			_ = devices.DeleteDevice(ctx, in.AccountID, d.ID)
