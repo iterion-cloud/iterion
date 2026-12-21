@@ -245,7 +245,7 @@ func (m *MemoryStore) ClearCloneWarning(ctx context.Context, userID string) erro
 }
 
 func (m *MongoStore) PutDevice(ctx context.Context, d RememberedDevice) error {
-	_, err := m.devices.InsertOne(ctx, d.Clone())
+	_, err := m.devices.ReplaceOne(ctx, bson.M{"_id": d.ID}, d.Clone(), options.Replace().SetUpsert(true))
 	return err
 }
 
