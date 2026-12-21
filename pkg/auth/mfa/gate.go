@@ -37,6 +37,11 @@ type Request struct {
 	Now          time.Time
 	RecordsArmed bool
 	StepUpArmed  bool
+	// Signals are the risk signals the deployment observed for this opening;
+	// Risk is set from them and the effective rules when the policy is
+	// resolved (resolvePolicy), or directly by a gate caller.
+	Signals RiskSignals
+	Risk    bool
 	// CheckOnly identifies preliminary admission or the restricted
 	// account replacement after an enrollment proof. Enrollment itself
 	// still requires its own verdict.
@@ -236,9 +241,13 @@ func (e evaluation) decide() Decision {
 	}
 	var changes []Change
 	var fresh []Proof
+	skipped := false
 	if e.Use == Open {
 		a = Assurance{Version: AssuranceVersion}
-		if d, done := e.opening(&a); done {
+		var d Decision
+		var done bool
+		skipped, d, done = e.opening(&a)
+		if done {
 			return d
 		}
 	}
@@ -252,6 +261,11 @@ func (e evaluation) decide() Decision {
 						break
 					}
 				}
+			}
+		}
+		if skipped {
+			for i := range fresh {
+				fresh[i].RiskSkipped = true
 			}
 		}
 		a.Proofs = append(a.Proofs, fresh...)
@@ -322,16 +336,19 @@ func (e evaluation) grant(a Assurance, restricted bool, auth Authority, changes 
 
 // opening checks Rule 11 before considering re-anchoring. A pending
 // challenge always returns an empty verdict. Where no answer exists, only
-// the primary proof reaches the restricted credential.
-func (e evaluation) opening(a *Assurance) (Decision, bool) {
-	restrictOrAsk := func(match func(Credential) bool, marked bool) (Decision, bool) {
+// the primary proof reaches the restricted credential. Under on_risk with no
+// risk signal and a primary proof that counts at the account level, the
+// challenge is skipped and the proofs are marked RiskSkipped (first return
+// value): the debt is owed before landing where a level holds a requirement.
+func (e evaluation) opening(a *Assurance) (bool, Decision, bool) {
+	restrictOrAsk := func(match func(Credential) bool, marked bool) (bool, Decision, bool) {
 		ids := e.matching(match)
 		if len(ids) > 0 {
-			return Decision{Outcome: ChallengeRequired, Candidates: ids}, true
+			return false, Decision{Outcome: ChallengeRequired, Candidates: ids}, true
 		}
 		a.Proofs = cloneProofs(e.Verified[:1])
 		a.MarkedRestricted = marked
-		return e.grant(*a, true, Authority{}, nil, nil), true
+		return false, e.grant(*a, true, Authority{}, nil, nil), true
 	}
 	if e.Account.Marked && !e.designated(e.Verified) {
 		return restrictOrAsk(func(c Credential) bool {
@@ -341,6 +358,9 @@ func (e evaluation) opening(a *Assurance) (Decision, bool) {
 		}, true)
 	}
 	if e.Account.Enrolled() && !slices.ContainsFunc(e.Verified, e.heldProof) {
+		if e.canSkipOpening() {
+			return true, Decision{}, false
+		}
 		return restrictOrAsk(e.held, false)
 	}
 	primary := e.Verified[0]
@@ -353,7 +373,25 @@ func (e evaluation) opening(a *Assurance) (Decision, bool) {
 			return restrictOrAsk(clean, false)
 		}
 	}
-	return Decision{}, false
+	return false, Decision{}, false
+}
+
+// canSkipOpening reports whether Rule 11's held-factor challenge may be
+// skipped under on_risk: a risk signal, a primary proof that does not count
+// at the account level, an unproven link or a credential that wrote no
+// proof each keeps the challenge (ADR-191 §2 Rule 11, §4).
+func (e evaluation) canSkipOpening() bool {
+	if !e.Policy.OnRisk || e.Risk || len(e.Verified) == 0 {
+		return false
+	}
+	primary := e.Verified[0]
+	if !primary.Method.primary() || primary.Method == KindStandIn || primary.Unproven {
+		return false
+	}
+	if c, ok := e.Account.find(primary.FactorID); ok && (c.Unproven || c.Unusable) {
+		return false
+	}
+	return e.counts(primary, AccountScope())
 }
 
 func (e evaluation) matching(match func(Credential) bool) []string {
@@ -391,6 +429,12 @@ func (e evaluation) landing(a Assurance) (Outcome, []string) {
 	if a.PostClaim || e.marked(a) || (e.Account.Enrolled() && !slices.ContainsFunc(e.Account.Credentials, e.held)) {
 		return Restricted, nil
 	}
+	// A lineage that skipped the held factor under on_risk owes it before
+	// it lands where a level holds the account to a requirement, until a
+	// proof of that lineage proves a held factor (ADR-191 §4).
+	if e.riskDebt(a.Proofs) && len(e.Policy.Binding) > 0 {
+		return StepUpRequired, e.matching(e.held)
+	}
 	if e.Account.Protected() && !slices.ContainsFunc(a.Proofs, func(p Proof) bool {
 		return p.Method.primary() && !p.Anchors.Contains(Mail) || e.heldProof(p)
 	}) {
@@ -412,6 +456,21 @@ func (e evaluation) landing(a Assurance) (Outcome, []string) {
 		return StepUpRequired, slices.Compact(offers)
 	}
 	return Full, nil
+}
+
+// riskDebt reports a skipped-factor opening proof with no held proof
+// beside it in the carried assurance.
+func (e evaluation) riskDebt(proofs []Proof) bool {
+	skipped := false
+	for _, p := range proofs {
+		if e.heldProof(p) {
+			return false
+		}
+		if p.RiskSkipped {
+			skipped = true
+		}
+	}
+	return skipped
 }
 
 func (e evaluation) excluded(p Proof) bool {

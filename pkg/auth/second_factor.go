@@ -179,6 +179,22 @@ func (s *Service) opening(ctx context.Context, lc loginContext, root SessionRoot
 	var req mfa.Request
 	var decision mfa.Decision
 	original := lc
+	// The adaptive signals are read once per attempt, outside the posting
+	// transaction; a failed read counts every signal (fail closed).
+	signals := mfa.RiskSignals(0)
+	if s.riskEval != nil {
+		in := riskInputsFrom(ctx)
+		in.AccountID = lc.user.ID
+		if in.Now.IsZero() {
+			in.Now = s.now()
+		}
+		got, err := s.riskEval.Signals(ctx, in)
+		if err != nil {
+			signals = mfa.AllSignals()
+		} else {
+			signals = got
+		}
+	}
 	err := s.policyRead(ctx, func(ctx context.Context) error {
 		lc = original
 		row, a, err := s.facts(ctx, lc.user)
@@ -199,7 +215,7 @@ func (s *Service) opening(ctx context.Context, lc loginContext, root SessionRoot
 			lc = resolved
 		}
 		lc.user = row
-		req = mfa.Request{AccountID: row.ID, Root: root.ID, Generation: root.Generation, Use: mfa.Open, Scope: lc.scope(), Account: a, Verified: []mfa.Proof{primary}, Now: s.now().UTC(), RecordsArmed: s.records.Armed()}
+		req = mfa.Request{AccountID: row.ID, Root: root.ID, Generation: root.Generation, Use: mfa.Open, Scope: lc.scope(), Account: a, Verified: []mfa.Proof{primary}, Now: s.now().UTC(), RecordsArmed: s.records.Armed(), Signals: signals}
 		decision, err = s.policyDecision(ctx, row, &req)
 		return err
 	})

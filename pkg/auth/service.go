@@ -154,6 +154,9 @@ type Service struct {
 	// after a rotation the token it retired still receives its successor.
 	// Zero disables the window.
 	refreshReuseGrace time.Duration
+	// riskEval observes the signals of a sign-in attempt. Nil keeps
+	// every signal absent.
+	riskEval RiskEvaluator
 	// trustedAutoLinkProviders names the OIDC providers whose verified
 	// email may be used to link a fresh external identity onto an
 	// existing password-account user without an explicit "link this
@@ -301,6 +304,9 @@ type Config struct {
 	// sealing is armed (iterion_password_hash_unsealed_after_arming_total);
 	// nil counts nothing.
 	PasswordUnsealedAfterArming prometheus.Counter
+	// Risk observes the adaptive signals of a sign-in attempt. Nil keeps
+	// every signal absent; the server wires the built-in evaluator.
+	Risk RiskEvaluator
 }
 
 // NewService validates the config and returns a wired Service.
@@ -367,6 +373,7 @@ func NewService(cfg Config) (*Service, error) {
 		githubUngrantedPolicy:    cfg.GitHubUngrantedPolicy,
 		refreshTTL:               cfg.RefreshTTL,
 		refreshReuseGrace:        reuseGrace,
+		riskEval:                 cfg.Risk,
 		now:                      time.Now,
 		trustedAutoLinkProviders: trusted,
 		orgSSO:                   cfg.OrgSSO,

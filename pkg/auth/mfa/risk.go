@@ -28,6 +28,16 @@ func AllRiskRules() []RiskRule {
 
 func validRiskRule(r RiskRule) bool { return slices.Contains(AllRiskRules(), r) }
 
+// AllSignals marks every signal as present: the fail-closed answer when a
+// risk read cannot be completed.
+func AllSignals() RiskSignals {
+	var s RiskSignals
+	for _, rule := range AllRiskRules() {
+		s |= s.bit(rule)
+	}
+	return s
+}
+
 // RiskSignals is the set of signals one sign-in attempt presented. The
 // built-in evaluator fills it; the gate only asks whether the effective
 // policy's rules match it.

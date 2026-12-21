@@ -221,7 +221,16 @@ func TestPolicyChanges(t *testing.T) {
 				f.put(policyY, policyRequire)
 			}
 			f.arm()
-			f.challenge()
+			if w.want == 200 {
+				// Under on_risk with no risk signal and no requirement at the
+				// landing scope, the password alone completes (W30, W166).
+				res, err := f.b.authSvc.Login(f.Context(), policyMemberEmail, fixturePassword, "ua", "ip")
+				if err != nil || res.AccessToken == "" {
+					f.Fatalf("on_risk without a signal did not complete: %v", err)
+				}
+			} else {
+				f.challenge()
+			}
 			f.do(f.b, f.member.AccessToken, "GET", policyReadY, "", 200)
 			if w.name == "W115/RequiredAlwaysChallenges" {
 				// Even when a held TOTP cannot satisfy the new binding

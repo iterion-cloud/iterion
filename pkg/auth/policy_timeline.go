@@ -196,6 +196,7 @@ func (s *Service) resolvePolicy(tx context.Context, u identity.User, r *mfa.Requ
 	var info mfa.Guidance
 	r.StepUpArmed = s.StepUpArmed()
 	r.Policy, info = st.snapshot.ResolveFor(&st.current, st.facts, r.Scope, r.Category, st.now, st.armedAt)
+	r.Risk = r.Signals.Matches(r.Policy.RiskRules)
 	if !r.StepUpArmed || r.Use == mfa.Enroll {
 		r.Policy.Minimum = ""
 	}
