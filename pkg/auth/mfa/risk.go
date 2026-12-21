@@ -26,8 +26,6 @@ func AllRiskRules() []RiskRule {
 	}
 }
 
-func validRiskRule(r RiskRule) bool { return slices.Contains(AllRiskRules(), r) }
-
 // AllSignals marks every signal as present: the fail-closed answer when a
 // risk read cannot be completed.
 func AllSignals() RiskSignals {
