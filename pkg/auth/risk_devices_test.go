@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -127,23 +128,30 @@ func TestRememberDeviceLifecycle(t *testing.T) {
 	if d, _ := deviceRow(t, a, u.ID, tok); d.Network != "10.0.0.9" || d.UserAgent != "ua-b" {
 		t.Fatalf("touch did not update: %+v", d)
 	}
-	// Shortening the effective duration retires the device on read: the
-	// signal evaluator reports a new device and drops the stale row.
+	// Shortening the effective duration stops remembering the device (the
+	// new_device signal fires and the list is empty), while the structurally
+	// live row stays so the browser is still recognised for the notice.
 	putRemember(t, a, admin, mfa.PlatformScope(), 60)
 	sig, err := a.Signals(ctx, RiskInputs{AccountID: u.ID, DeviceToken: tok, Network: "10.0.0.9", UserAgent: "ua-b", Transport: mfa.TransportPQ, Now: *now})
 	if err != nil || sig&mfa.SignalNewDevice == 0 {
-		t.Fatalf("shortened duration kept the device: sig=%v err=%v", sig, err)
+		t.Fatalf("shortened duration kept the device remembered: sig=%v err=%v", sig, err)
 	}
-	if _, found := deviceRow(t, a, u.ID, tok); found {
-		t.Fatal("stale device row survived the read")
+	if _, found := deviceRow(t, a, u.ID, tok); !found {
+		t.Fatal("recognised device row dropped on shortened duration")
+	}
+	if !a.KnownDevice(ctx, u.ID, tok, *now) {
+		t.Fatal("browser no longer recognised after shortening")
 	}
 	if live, err := a.validDevices(ctx, u.ID); err != nil || len(live) != 0 {
 		t.Fatalf("shortened duration still listed %d devices, %v", len(live), err)
 	}
-	// Reuse of the retired token issues a fresh token instead.
+	// Reuse of the policy-expired token issues a fresh token instead.
 	fresh, known, err := a.RememberDevice(ctx, u.ID, tok, "10.0.0.9", "ua-b", *now)
 	if err != nil || fresh == "" || fresh == tok || known {
-		t.Fatalf("reuse after retirement: fresh=%q known=%v err=%v", fresh, known, err)
+		t.Fatalf("reuse after shortening: fresh=%q known=%v err=%v", fresh, known, err)
+	}
+	if _, found := deviceRow(t, a, u.ID, tok); !found {
+		t.Fatal("recognition row deleted by reuse")
 	}
 }
 
@@ -248,9 +256,9 @@ func TestKnownDeviceAndNotice(t *testing.T) {
 	if live, err := a.validDevices(ctx, u.ID); err != nil || len(live) != 0 {
 		t.Fatalf("disabled remember duration still listed %d devices, %v", len(live), err)
 	}
-	// Listing sweeps the stale row instead of leaving it in the store.
-	if _, found := deviceRow(t, a, u.ID, tok); found {
-		t.Fatal("disabled remember duration left the stale device row behind")
+	// The structurally live row survives so the notice still recognises it.
+	if _, found := deviceRow(t, a, u.ID, tok); !found || !a.KnownDevice(ctx, u.ID, tok, *now) {
+		t.Fatal("disabled remember duration dropped browser recognition")
 	}
 	// The notice is throttled per account window, and mail is rendered.
 	mailer := &captureMailer{}
@@ -336,5 +344,97 @@ func TestRememberedDevicesAuthorization(t *testing.T) {
 	}
 	if rows, _ = b.RememberedDevices(ctx, strong); len(rows) != 0 {
 		t.Fatal("revoke all left devices")
+	}
+}
+
+type failingDeviceStore struct {
+	*mfa.MemoryStore
+	err error
+}
+
+func (f failingDeviceStore) DeviceByDigest(context.Context, string, string, []byte) (mfa.RememberedDevice, bool, error) {
+	return mfa.RememberedDevice{}, false, f.err
+}
+
+type storeWithoutRisk struct{ mfa.Store }
+
+type sessionsWithoutProof struct{ SessionStore }
+
+// A failed device read does not silently rotate the browser onto a fresh
+// cookie and row.
+func TestDeviceStoreReadErrorDoesNotRotate(t *testing.T) {
+	a, _, admin, u := memoryActPods(t)
+	now := proofClock(t, a, a)
+	ctx := t.Context()
+	putRemember(t, a, admin, mfa.PlatformScope(), 3600)
+	tok, _, err := a.RememberDevice(ctx, u.ID, "", "10.0.0.1", "ua-a", *now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig := a.records.store
+	base, ok := orig.(*mfa.MemoryStore)
+	if !ok {
+		t.Fatalf("unexpected store type %T", orig)
+	}
+	injected := errors.New("device read failed")
+	a.records.store = failingDeviceStore{base, injected}
+	defer func() { a.records.store = orig }()
+	if _, _, err := a.RememberDevice(ctx, u.ID, tok, "10.0.0.1", "ua-a", *now); !errors.Is(err, injected) {
+		t.Fatalf("device read error: got %v, want %v", err, injected)
+	}
+	rows, err := base.DevicesByUser(ctx, u.ID)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("failed read rotated the device: %d rows, %v", len(rows), err)
+	}
+}
+
+// Missing optional risk or proof store interfaces fail closed instead of
+// silently dropping the clone-warning and stale-proof signals.
+func TestSignalsFailClosedWithoutRiskOrProofStores(t *testing.T) {
+	a, _, _, u := memoryActPods(t)
+	now := proofClock(t, a, a)
+	ctx := t.Context()
+	origStore, origSessions := a.records.store, a.sessions
+	a.records.store = storeWithoutRisk{origStore}
+	sig, err := a.Signals(ctx, RiskInputs{AccountID: u.ID, Transport: mfa.TransportPQ, Now: *now})
+	if err == nil || sig != mfa.AllSignals() {
+		t.Fatalf("missing risk store: sig=%v err=%v; want all signals and error", sig.Rules(), err)
+	}
+	a.records.store = origStore
+	a.sessions = sessionsWithoutProof{origSessions}
+	sig, err = a.Signals(ctx, RiskInputs{AccountID: u.ID, Transport: mfa.TransportPQ, Now: *now})
+	if err == nil || sig != mfa.AllSignals() {
+		t.Fatalf("missing proof store: sig=%v err=%v; want all signals and error", sig.Rules(), err)
+	}
+	a.sessions = origSessions
+}
+
+// Listing only sweeps rows that are structurally dead; a policy-shortened
+// device stays recognised until its own expiry.
+func TestDeviceSweepOnlyStructural(t *testing.T) {
+	a, _, admin, u := memoryActPods(t)
+	now := proofClock(t, a, a)
+	ctx := t.Context()
+	putRemember(t, a, admin, mfa.PlatformScope(), 3600)
+	tok, _, err := a.RememberDevice(ctx, u.ID, "", "10.0.0.1", "ua-a", *now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	putRemember(t, a, admin, mfa.PlatformScope(), 0)
+	if live, err := a.validDevices(ctx, u.ID); err != nil || len(live) != 0 {
+		t.Fatalf("disabled duration listed %d devices, %v", len(live), err)
+	}
+	if _, found := deviceRow(t, a, u.ID, tok); !found {
+		t.Fatal("disabled duration swept a structurally live row")
+	}
+	*now = now.Add(2 * time.Hour)
+	if live, err := a.validDevices(ctx, u.ID); err != nil || len(live) != 0 {
+		t.Fatalf("expired device listed %d, %v", len(live), err)
+	}
+	if _, found := deviceRow(t, a, u.ID, tok); found {
+		t.Fatal("structurally expired row not swept by the list")
+	}
+	if a.KnownDevice(ctx, u.ID, tok, *now) {
+		t.Fatal("expired device still recognised")
 	}
 }

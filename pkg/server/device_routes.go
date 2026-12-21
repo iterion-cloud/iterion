@@ -67,7 +67,13 @@ func (s *Server) rememberDevice(w http.ResponseWriter, r *http.Request, userID s
 		return
 	}
 	token, _, err := s.authSvc.RememberDevice(r.Context(), userID, s.deviceCookie(r), s.clientIP(r), r.UserAgent(), now)
-	if err != nil || token == "" {
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Warn("server: remember-device cookie not set: %v", err)
+		}
+		return
+	}
+	if token == "" {
 		return
 	}
 	s.setDeviceCookie(w, token, now.Add(ttl))

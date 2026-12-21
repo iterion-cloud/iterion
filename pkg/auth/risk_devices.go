@@ -96,7 +96,14 @@ func (s *Service) RememberDevice(ctx context.Context, userID, presented, network
 	}
 	if presented != "" {
 		if kid, digest, derr := s.records.factors.DeviceDigest(presented); derr == nil {
-			if d, found, e := ds.DeviceByDigest(ctx, userID, kid, digest); e == nil && found {
+			d, found, e := ds.DeviceByDigest(ctx, userID, kid, digest)
+			if e != nil {
+				if s.logger != nil {
+					s.logger.Warn("auth: read remembered device: %v", e)
+				}
+				return "", false, e
+			}
+			if found {
 				if deviceValid(d, u, now, ttl) {
 					if now.Sub(d.LastSeen) >= time.Minute {
 						if err := ds.TouchDevice(ctx, userID, d.ID, now.UTC(), network, userAgent); err != nil && s.logger != nil {
@@ -105,8 +112,10 @@ func (s *Service) RememberDevice(ctx context.Context, userID, presented, network
 					}
 					return presented, true, nil
 				}
-				if err := ds.DeleteDevice(ctx, userID, d.ID); err != nil && s.logger != nil {
-					s.logger.Warn("auth: retire remembered device %s: %v", d.ID, err)
+				if !deviceStructural(d, u, now) {
+					if err := ds.DeleteDevice(ctx, userID, d.ID); err != nil && s.logger != nil {
+						s.logger.Warn("auth: retire remembered device %s: %v", d.ID, err)
+					}
 				}
 			}
 		}
@@ -167,7 +176,7 @@ func (s *Service) Signals(ctx context.Context, in RiskInputs) (mfa.RiskSignals, 
 			return mfa.AllSignals(), ttlErr
 		}
 		valid := found && deviceValid(d, u, in.Now, ttl)
-		if found && !valid {
+		if found && !deviceStructural(d, u, in.Now) {
 			if err := devices.DeleteDevice(ctx, in.AccountID, d.ID); err != nil && s.logger != nil {
 				s.logger.Warn("auth: retire stale remembered device %s: %v", d.ID, err)
 			}
@@ -186,37 +195,41 @@ func (s *Service) Signals(ctx context.Context, in RiskInputs) (mfa.RiskSignals, 
 		out |= mfa.SignalNewDevice
 	}
 	if s.records != nil {
-		if marks, ok := s.records.store.(mfa.RiskStore); ok {
-			at, raised, err := marks.CloneWarningAt(ctx, in.AccountID)
-			if err != nil {
-				return mfa.AllSignals(), err
-			}
-			if raised && !in.Now.After(at.Add(mfa.CloneWarningWindow)) {
-				out |= mfa.SignalCloneWarning
-			}
+		marks, ok := s.records.store.(mfa.RiskStore)
+		if !ok {
+			return mfa.AllSignals(), errors.New("auth: risk store unavailable")
+		}
+		at, raised, err := marks.CloneWarningAt(ctx, in.AccountID)
+		if err != nil {
+			return mfa.AllSignals(), err
+		}
+		if raised && !in.Now.After(at.Add(mfa.CloneWarningWindow)) {
+			out |= mfa.SignalCloneWarning
 		}
 	}
 	if s.sessions != nil {
-		if proofs, ok := s.sessions.(ProofStore); ok {
-			rows, err := proofs.ProofRecords(ctx, in.AccountID)
-			if err != nil {
-				return mfa.AllSignals(), err
+		proofs, ok := s.sessions.(ProofStore)
+		if !ok {
+			return mfa.AllSignals(), errors.New("auth: proof store unavailable")
+		}
+		rows, err := proofs.ProofRecords(ctx, in.AccountID)
+		if err != nil {
+			return mfa.AllSignals(), err
+		}
+		var latest time.Time
+		for _, r := range rows {
+			if r.Assurance == nil {
+				continue
 			}
-			var latest time.Time
-			for _, r := range rows {
-				if r.Assurance == nil {
-					continue
+			for _, p := range r.Assurance.Proofs {
+				strong := p.Method != mfa.KindPassword && p.Method != mfa.KindLink && p.Method != mfa.KindStandIn
+				if strong && p.At.After(latest) {
+					latest = p.At
 				}
-				for _, p := range r.Assurance.Proofs {
-					strong := p.Method != mfa.KindPassword && p.Method != mfa.KindLink && p.Method != mfa.KindStandIn
-					if strong && p.At.After(latest) {
-						latest = p.At
-					}
-				}
 			}
-			if latest.IsZero() || in.Now.Sub(latest) > StrongProofMaxAge {
-				out |= mfa.SignalStaleStrongProof
-			}
+		}
+		if latest.IsZero() || in.Now.Sub(latest) > StrongProofMaxAge {
+			out |= mfa.SignalStaleStrongProof
 		}
 	}
 	if in.Transport != mfa.TransportPQ {
@@ -291,10 +304,21 @@ func NewDeviceToken() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(raw[:]), nil
 }
 
-func deviceValid(d mfa.RememberedDevice, u identity.User, now time.Time, ttl time.Duration) bool {
-	return now.Before(d.ExpiresAt) && ttl > 0 && now.Before(d.CreatedAt.Add(ttl)) &&
-		u.Status == identity.UserStatusActive &&
+// deviceStructural reports whether the stored device is still bound to the
+// live credential state (not expired, active account, same credential
+// version and standing stamp). It ignores the effective remember duration so
+// a browser stays recognised for the new-device notice when the duration is
+// shortened or disabled.
+func deviceStructural(d mfa.RememberedDevice, u identity.User, now time.Time) bool {
+	return now.Before(d.ExpiresAt) && u.Status == identity.UserStatusActive &&
 		d.CredentialVersion == u.CredentialVersion && d.StandingStamp == u.StandingStamp
+}
+
+// deviceValid reports whether the device is structurally live and still
+// within the effective remember duration; only such a device clears the
+// new-device signal and is reused.
+func deviceValid(d mfa.RememberedDevice, u identity.User, now time.Time, ttl time.Duration) bool {
+	return deviceStructural(d, u, now) && ttl > 0 && now.Before(d.CreatedAt.Add(ttl))
 }
 
 func (s *Service) validDevices(ctx context.Context, userID string) ([]mfa.RememberedDevice, error) {
@@ -321,8 +345,10 @@ func (s *Service) validDevices(ctx context.Context, userID string) ([]mfa.Rememb
 			out = append(out, d)
 			continue
 		}
-		if err := ds.DeleteDevice(ctx, userID, d.ID); err != nil && s.logger != nil {
-			s.logger.Warn("auth: sweep stale remembered device %s: %v", d.ID, err)
+		if !deviceStructural(d, u, now) {
+			if err := ds.DeleteDevice(ctx, userID, d.ID); err != nil && s.logger != nil {
+				s.logger.Warn("auth: sweep stale remembered device %s: %v", d.ID, err)
+			}
 		}
 	}
 	return out, nil
@@ -390,8 +416,7 @@ func (s *Service) KnownDevice(ctx context.Context, userID, token string, now tim
 	if err != nil {
 		return false
 	}
-	return now.Before(d.ExpiresAt) && u.Status == identity.UserStatusActive &&
-		d.CredentialVersion == u.CredentialVersion && d.StandingStamp == u.StandingStamp
+	return deviceStructural(d, u, now)
 }
 
 func (s *Service) RaiseCloneWarning(ctx context.Context, userID string, at time.Time) {
