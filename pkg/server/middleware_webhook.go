@@ -330,7 +330,8 @@ func (s *Server) webhookActing(r *http.Request, cfg webhooks.Config, team *ident
 // serialised behind a Mongo round-trip.
 func (s *Server) markWebhookUsed(cfg webhooks.Config) {
 	uses, use := s.credentialUses(), webhooks.WebhookUse(cfg)
+	ctx := detachedUseContext(use.Kind, webhookUseMarker(s.webhookConfigs))
 	s.goSafe("webhook-markused", func() {
-		uses.RecordUse(context.Background(), use)
+		uses.RecordUse(ctx, use)
 	})
 }
