@@ -3,6 +3,42 @@
 Generated from Conventional Commits at each release. Older majors are archived
 under [docs/changelog/](https://github.com/iterion-cloud/iterion/tree/main/docs/changelog).
 
+## [7.59.0](https://github.com/iterion-cloud/iterion/compare/v7.58.0...v7.59.0) (2026-12-21)
+
+### Features
+
+* **acp:** provision isolated guests and fund run turns per tenant ([#4528](https://github.com/iterion-cloud/iterion/issues/4528)) ([f3d802d](https://github.com/iterion-cloud/iterion/commit/f3d802d0004ef616375649ec497ae37b42e6c31a)), references [#4145](https://github.com/iterion-cloud/iterion/issues/4145) [#4150](https://github.com/iterion-cloud/iterion/issues/4150) [#4149](https://github.com/iterion-cloud/iterion/issues/4149) [#4151](https://github.com/iterion-cloud/iterion/issues/4151) [#4153](https://github.com/iterion-cloud/iterion/issues/4153) [#4516](https://github.com/iterion-cloud/iterion/issues/4516)
+
+    <details><summary>why</summary>
+
+    Record the operator's v2 Preview choice and separate standard primitives, iterion adaptations and guarantees required from a harness or adapter. Specify admission, completion, tool ownership, durable state and accounting, with 20 requirements and 14 qualification scenarios. No backend is enabled.
+
+    </details>
+* **auth:** step-up by action, standing at writes and bound callbacks (ADR-191 slice 4) ([#4520](https://github.com/iterion-cloud/iterion/issues/4520)) ([6331fbd](https://github.com/iterion-cloud/iterion/commit/6331fbdca80efe2bbe7144c54d92e12c75f9403f)), references [#4340](https://github.com/iterion-cloud/iterion/issues/4340) [#4334](https://github.com/iterion-cloud/iterion/issues/4334)
+
+    <details><summary>why</summary>
+
+    Amend ADR-191 §3 with the three decisions approved on 19 December 2026. D6 generalizes the platform manual-renewal reservation to an existing personal, team or organization OAuth subscription. D7 closes four further irreversible dispatches — repository creation, supported bot avatar upload, custom trigger event and one run launch or resume through the platform override — and the automatic avatar applications under the authority that admitted the creation. D8 requires the original lineage's…
+
+    </details>
+
+### Bug Fixes
+
+* **auth:** close the slice-4 residuals in the API contract, trigger replay and route census ([#4525](https://github.com/iterion-cloud/iterion/issues/4525)) ([85887f9](https://github.com/iterion-cloud/iterion/commit/85887f91ea3d14567f9ebe4484cee1bddfb82e49)), references [#4340](https://github.com/iterion-cloud/iterion/issues/4340) [#4520](https://github.com/iterion-cloud/iterion/issues/4520) [#4334](https://github.com/iterion-cloud/iterion/issues/4334)
+
+    <details><summary>why</summary>
+
+    Sister PR to ADR-191 slice 4 (#4340, merged in #4520) closing the findings deferred from its review, on a new branch above b9907e572.
+
+    </details>
+* **studio:** attribute ACP costs to the paying vendor and show credential provenance ([#4531](https://github.com/iterion-cloud/iterion/issues/4531)) ([57255c7](https://github.com/iterion-cloud/iterion/commit/57255c72f5a0bd2cb463071e1e8003daa0f3b32e)), references [#4516](https://github.com/iterion-cloud/iterion/issues/4516) [#4149](https://github.com/iterion-cloud/iterion/issues/4149)
+
+    <details><summary>why</summary>
+
+    The run report grouped `acp/...` models under the route prefix "acp" instead of the vendor key the qualified pair spends. Mirror modelroute.Parse and Route.ACPProvider exactly for claude-sonnet-4-6 (anthropic) and gpt-5.4 (openai); unqualified ACP specs and trailing-slash prefixes keep their existing prefix bucket.
+
+    </details>
+
 ## [7.58.0](https://github.com/iterion-cloud/iterion/compare/v7.57.5...v7.58.0) (2026-12-19)
 
 ### Features
