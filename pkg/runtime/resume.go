@@ -3588,7 +3588,7 @@ func (e *Engine) execAutoOrPauseHuman(ctx context.Context, rs *runState, nodeID 
 
 	if needsHuman {
 		if err := e.recordAndCheckBudget(rs, nodeID, output); err != nil {
-			return false, err
+			return false, e.endOnRefusedSpend(rs, nodeID, err)
 		}
 		if err := e.persistPause(rs, nodeID); err != nil {
 			return false, err
@@ -3602,7 +3602,7 @@ func (e *Engine) execAutoOrPauseHuman(ctx context.Context, rs *runState, nodeID 
 	validatedOutput, validationErr := e.correctAndValidateNodeOutput(ctx, rs, nodeID, node, output)
 	output = validatedOutput
 	if err := e.recordAndCheckBudget(rs, nodeID, output); err != nil {
-		return false, err
+		return false, e.endOnRefusedSpend(rs, nodeID, err)
 	}
 	if validationErr != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(validationErr, ctxErr) {
@@ -4404,7 +4404,7 @@ func (e *Engine) reInvokeBackend(ctx context.Context, rs *runState, nodeID strin
 			return fail(err)
 		}
 	} else if err := e.recordBudget(rs, nodeID, output, pending); err != nil {
-		return err
+		return e.endOnRefusedSpend(rs, nodeID, err)
 	}
 	if pending {
 		tokens, cost, iterations, elapsed, unpricedTokens, unpricedNodes, unreportedCalls := rs.budget.Snapshot()

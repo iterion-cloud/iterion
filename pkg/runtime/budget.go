@@ -3,6 +3,8 @@ package runtime
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -984,7 +986,13 @@ func (e *Engine) recordUnsettledNodeSpend(rs *runState, nodeID string, output ma
 }
 
 func (e *Engine) recordUnsettledAttemptSpend(rs *runState, nodeID string, output map[string]any, countIteration bool) {
-	spend := extractSpend(output)
+	spend, err := extractSpend(output)
+	if err != nil {
+		// Accounting only, so the refusal is no verdict either: the node's
+		// own failure ends the run, and the figure it declared is not booked.
+		e.logger.Warn("budget: node %q's spend after its failure is not booked: %v", nodeID, err)
+		return
+	}
 	if spend.empty() {
 		return
 	}
@@ -1077,14 +1085,19 @@ func (e *Engine) recordBudgetOn(ctx context.Context, rs *runState, nodeID string
 }
 
 func (e *Engine) recordUnsettledBudgetOn(ctx context.Context, rs *runState, nodeID string, output map[string]any, deferExceeded, countIteration bool) error {
-	spend := unbookedNodeSpend(rs, nodeID, output)
+	// A refused booking is returned before anything moves — no reading, no
+	// ledger entry, no budget counter — and unsettled: the caller owning the
+	// node's exit ends the run with it (endOnRefusedSpend).
+	spend, reported, err := unbookedNodeSpend(rs, nodeID, output)
+	if err != nil {
+		return refusedSpend(nodeID, err)
+	}
 	if readings := rs.retrySessionCosts[nodeID]; readings != nil {
 		if key, isTotal := retrySessionCost(output); isTotal {
-			_, reportedUSD := extractUsage(output)
-			readings[key] = max(readings[key], reportedUSD)
+			readings[key] = max(readings[key], reported.costUSD)
 			if parent, _ := output["_session_forked_from"].(string); parent != "" {
 				parentKey := retrySessionCostKey{backend: key.backend, session: parent}
-				readings[parentKey] = max(readings[parentKey], reportedUSD)
+				readings[parentKey] = max(readings[parentKey], reported.costUSD)
 			}
 		}
 	}
@@ -1096,7 +1109,7 @@ func (e *Engine) recordUnsettledBudgetOn(ctx context.Context, rs *runState, node
 	// checkpoint at a not-yet-executed node.
 	if rs.correctionAccounts != nil {
 		if err := rs.correctionAccounts.book(rs.runID, store.OutputCorrectionUsage{Tokens: spend.tokens, CostUSD: spend.costUSD, UnreportedCalls: spend.unreportedCalls}, countIteration); err != nil {
-			return err
+			return refusedSpend(nodeID, err)
 		}
 		if err := rs.correctionAccounts.flushDaily(ctx, e.dailyCap); err != nil {
 			return err
@@ -1164,14 +1177,24 @@ func retrySessionCost(output map[string]any) (retrySessionCostKey, bool) {
 // unbookedNodeSpend gives preflight checks and booking the same cost delta.
 // Only session-total costs with matching identities overlap across retries;
 // per-call costs and tokens always add. Reading never advances the baseline
-// or changes the provider reading kept in output for events.
-func unbookedNodeSpend(rs *runState, nodeID string, output map[string]any) nodeSpend {
-	spend := extractSpend(output)
+// or changes the provider reading kept in output for events. reported is the
+// output's spend as extractSpend reads it, before the delta; an error is a
+// figure extractSpend refuses, in output or in the parent session's booked
+// reading.
+func unbookedNodeSpend(rs *runState, nodeID string, output map[string]any) (unbooked, reported nodeSpend, err error) {
+	reported, err = extractSpend(output)
+	if err != nil {
+		return nodeSpend{}, nodeSpend{}, err
+	}
+	spend := reported
 	if key, isTotal := retrySessionCost(output); isTotal && rs != nil {
 		baseline := rs.retrySessionCosts[nodeID][key]
 		if parent, _ := output["_session_forked_from"].(string); parent != "" {
 			parentKey := retrySessionCostKey{backend: key.backend, session: parent}
-			parentTotal, found := bookedSessionReading(rs, parentKey)
+			parentTotal, found, err := bookedSessionReading(rs, parentKey)
+			if err != nil {
+				return nodeSpend{}, nodeSpend{}, err
+			}
 			if !found {
 				parentTotal = rs.retrySessionCosts[nodeID][parentKey]
 			}
@@ -1179,7 +1202,7 @@ func unbookedNodeSpend(rs *runState, nodeID string, output map[string]any) nodeS
 		}
 		spend.costUSD = max(0, spend.costUSD-baseline)
 	}
-	return spend
+	return spend, reported, nil
 }
 
 // graceOrFailBudget decides what a hard overrun does at a node boundary:
@@ -1274,15 +1297,19 @@ func (e *Engine) newRunBudget() *SharedBudget {
 // bookedSessionReading finds the restored parent total in committed node
 // outputs, which checkpoints also restore. Unknown external parents use the
 // retry sequence's high-water mark, without charging that total on each fork.
-func bookedSessionReading(rs *runState, wanted retrySessionCostKey) (float64, bool) {
+func bookedSessionReading(rs *runState, wanted retrySessionCostKey) (float64, bool, error) {
 	var total float64
 	found := false
-	for _, output := range rs.outputs {
+	for _, nodeID := range slices.Sorted(maps.Keys(rs.outputs)) {
+		output := rs.outputs[nodeID]
 		if key, ok := retrySessionCost(output); ok && key == wanted {
-			_, usd := extractUsage(output)
+			_, usd, err := extractUsage(output)
+			if err != nil {
+				return 0, false, fmt.Errorf("session %q's reading booked by node %q: %w", wanted.session, nodeID, err)
+			}
 			total = max(total, usd)
 			found = true
 		}
 	}
-	return total, found
+	return total, found, nil
 }

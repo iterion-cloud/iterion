@@ -97,7 +97,11 @@ func (e *Engine) executeCorrectionInvocation(ctx context.Context, rs *runState, 
 	usage, usageErr := invocation.collector.Snapshot()
 	if generic {
 		invocation.genericOrdinal++
-		usage = genericExecutionUsage(output, invocation.genericCollectionID, invocation.genericOrdinal)
+		var genericErr error
+		usage, genericErr = genericExecutionUsage(output, invocation.genericCollectionID, invocation.genericOrdinal)
+		if genericErr != nil {
+			usageErr = errors.Join(usageErr, refusedSpend(nodeID, genericErr))
+		}
 	}
 	settleCtx, cancel := detachedBookingCtx(ctx)
 	defer cancel()

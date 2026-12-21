@@ -26,8 +26,14 @@ func (e *Engine) genericCorrectionCapable() bool {
 func (e *Engine) correctionProtocolCapable() bool {
 	return e.correctionAccountingCapable() || e.genericCorrectionCapable()
 }
-func genericExecutionUsage(output map[string]any, collectionID string, ordinal uint64) model.ExecutionUsage {
-	s := extractSpend(output)
+
+// genericExecutionUsage reads a generic executor's reported spend into the
+// usage its receipt records; a figure extractSpend refuses is never recorded.
+func genericExecutionUsage(output map[string]any, collectionID string, ordinal uint64) (model.ExecutionUsage, error) {
+	s, err := extractSpend(output)
+	if err != nil {
+		return model.ExecutionUsage{}, err
+	}
 	u := model.ExecutionUsage{CollectionID: collectionID, Tokens: s.tokens, OtherCostUSD: s.costUSD, UnreportedCalls: s.unreportedCalls}
 	if s.costUSD == 0 {
 		u.UnpricedTokens = s.tokens
@@ -40,7 +46,7 @@ func genericExecutionUsage(output map[string]any, collectionID string, ordinal u
 		u.Sessions = []model.OutputCorrectionSessionCost{{Backend: key.backend, SessionID: key.session, Fingerprint: fingerprint, CostUSD: s.costUSD}}
 		u.OtherCostUSD = 0
 	}
-	return u
+	return u, nil
 }
 
 // reserveGenericOriginal covers internally executed pure nodes reaching the
@@ -50,6 +56,12 @@ func (e *Engine) reserveGenericOriginal(ctx context.Context, rs *runState, nodeI
 	x := correctionExecutionFromContext(ctx)
 	if x == nil || x.authority.RunID != rs.runID {
 		return errCorrectionOwnershipLost
+	}
+	// Read before reserving: a refused spend leaves no reservation behind.
+	collectionID := store.NewUsageCollectionID()
+	usage, err := genericExecutionUsage(output, collectionID, 1)
+	if err != nil {
+		return refusedSpend(nodeID, err)
 	}
 	origin, err := usageOriginForRun(ctx, rs.runID)
 	if err != nil {
@@ -69,8 +81,7 @@ func (e *Engine) reserveGenericOriginal(ctx context.Context, rs *runState, nodeI
 	if !ok {
 		return errCorrectionOwnershipLost
 	}
-	rs.correctionInvocation = &correctionInvocation{nodeID: nodeID, initial: res, generic: true, genericOrdinal: 1, genericCollectionID: store.NewUsageCollectionID()}
-	usage := genericExecutionUsage(output, rs.correctionInvocation.genericCollectionID, 1)
+	rs.correctionInvocation = &correctionInvocation{nodeID: nodeID, initial: res, generic: true, genericOrdinal: 1, genericCollectionID: collectionID}
 	if _, err = ledger.RecordOutputCorrectionReceipt(ctx, rs.runID, store.InitialUsageTarget(res), store.OutputCorrectionReceipt{Observation: correctionObservation(usage, true)}); err != nil {
 		return err
 	}
@@ -137,7 +148,11 @@ func (e *Engine) correctGenericOutput(ctx context.Context, rs *runState, nodeID,
 		if candidate == nil {
 			return nil, usage, callErr
 		}
-		return preserveCorrectionMetadata(current, candidate, usage), usage, callErr
+		preserved, err := preserveCorrectionMetadata(current, candidate, usage)
+		if err != nil {
+			return nil, usage, errors.Join(callErr, refusedSpend(nodeID, err))
+		}
+		return preserved, usage, callErr
 	}
 	result, err := x.correct(bounded, q)
 	if budgetDeadline && ctx.Err() == nil && errors.Is(bounded.Err(), context.DeadlineExceeded) {

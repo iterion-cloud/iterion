@@ -1058,12 +1058,16 @@ func (e *Engine) recordBranchSpend(ctx context.Context, rs *runState, runID, bra
 		result.spendUncheckpointed = true
 		return findExceeded(rs.budget.Check())
 	}
-	spend := extractSpend(output)
+	spend, err := extractSpend(output)
+	if err != nil {
+		result.err = refusedSpend(currentNodeID, err)
+		return nil
+	}
 	costUSD := spend.costUSD
 
 	if rs.correctionAccounts != nil {
 		if err := rs.correctionAccounts.book(ledgerKey, store.OutputCorrectionUsage{Tokens: spend.tokens, CostUSD: spend.costUSD, UnreportedCalls: spend.unreportedCalls}, true); err != nil {
-			result.err = err
+			result.err = refusedSpend(currentNodeID, err)
 			return nil
 		}
 		if err := rs.correctionAccounts.flushDaily(ctx, e.dailyCap); err != nil {
@@ -1132,7 +1136,13 @@ func (e *Engine) recordFailedBranchSpend(ctx context.Context, rs *runState, runI
 		result.spendUncheckpointed = true
 		return
 	}
-	spend := extractSpend(output)
+	spend, err := extractSpend(output)
+	if err != nil {
+		// Accounting only: the branch's own cause stays its verdict, and the
+		// figure its failed node declared is not booked.
+		e.logger.Warn("branch %s: node %q's spend after its failure is not booked: %v", branchID, currentNodeID, err)
+		return
+	}
 	if spend.empty() {
 		return
 	}

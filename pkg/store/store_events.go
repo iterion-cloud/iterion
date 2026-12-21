@@ -232,9 +232,16 @@ func (s *FilesystemRunStore) AppendEvent(ctx context.Context, runID string, evt 
 // filter) or paginating a window can short-circuit without paying the
 // O(file) memory of LoadEvents.
 //
-// Errors decoding a single line are skipped (consistent with
-// LoadEvents). The returned error reflects file-open / scanner-buffer
-// failures, not per-line parse errors.
+// A legacy line that does not decode is skipped (consistent with
+// LoadEvents) and counted against the corruption threshold: a torn write
+// at process kill is the line that tolerance exists for. A legacy line
+// that is a whole record — one decodeStreamEventJSON, the streamed
+// reader, delivers — but holds a number beyond the float64 range this
+// reader decodes into is no torn write: it is never tolerated. The scan
+// still visits every other event, then returns ErrEventsCorrupted naming
+// the first such line, so a caller never reads the trail as complete
+// with that event silently missing. An Exact line keeps its lexemes, and
+// any Exact decode failure stops the scan.
 //
 // runID is sanitised before path-joining (see LoadRun for rationale).
 func (s *FilesystemRunStore) ScanEvents(ctx context.Context, runID string, visit func(*Event) bool) error {
@@ -252,8 +259,10 @@ func (s *FilesystemRunStore) ScanEvents(ctx context.Context, runID string, visit
 
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 0, 64*1024), maxEventLineSize)
-	var skipped, valid int
+	var skipped, valid, beyondFloat64, lineNo int
+	var firstBeyondFloat64 error
 	for scanner.Scan() {
+		lineNo++
 		line := scanner.Bytes()
 		if len(line) == 0 {
 			continue
@@ -262,6 +271,16 @@ func (s *FilesystemRunStore) ScanEvents(ctx context.Context, runID string, visit
 		if err := DecodeValueRecordJSON(ctx, format, ExactEvent, line, evt); err != nil {
 			if format == ExactValueFormat || ctx.Err() != nil {
 				return fmt.Errorf("store: decode exact event: %w", err)
+			}
+			// Both readers decode the same record; only a number inside the
+			// data, which the streamed one keeps as written and this one
+			// parses into a float64, can fail here and not there.
+			if decodeStreamEventJSON(ctx, format, line, &Event{}) == nil {
+				if beyondFloat64 == 0 {
+					firstBeyondFloat64 = fmt.Errorf("line %d: %w", lineNo, err)
+				}
+				beyondFloat64++
+				continue
 			}
 			skipped++
 			continue
@@ -276,6 +295,9 @@ func (s *FilesystemRunStore) ScanEvents(ctx context.Context, runID string, visit
 	}
 	if skipped > 0 && s.logger != nil {
 		s.logger.Warn("skipped %d corrupt event line(s) in run %s (valid=%d)", skipped, runID, valid)
+	}
+	if beyondFloat64 > 0 {
+		return fmt.Errorf("%w: run %s, %d event line(s) hold a number beyond the float64 range, the first at %w (skipped=%d valid=%d)", ErrEventsCorrupted, runID, beyondFloat64, firstBeyondFloat64, skipped, valid)
 	}
 	if eventsCorruptionExceeded(skipped, valid) {
 		return fmt.Errorf("%w: run %s, skipped=%d valid=%d", ErrEventsCorrupted, runID, skipped, valid)

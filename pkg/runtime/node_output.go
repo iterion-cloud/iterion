@@ -95,9 +95,12 @@ func (e *Engine) outputCorrectionSpendError(rs *runState, nodeID string, output 
 	if rs == nil || rs.budget == nil {
 		return nil
 	}
-	spend := unbookedNodeSpend(rs, nodeID, output)
-	if accountedInvocation(rs, nodeID) {
-		spend = nodeSpend{}
+	var spend nodeSpend
+	if !accountedInvocation(rs, nodeID) {
+		var err error
+		if spend, _, err = unbookedNodeSpend(rs, nodeID, output); err != nil {
+			return refusedSpend(nodeID, err)
+		}
 	}
 	status := rs.budget.Status()
 	type axis struct {
@@ -141,10 +144,11 @@ func (e *Engine) emitOutputCorrectionEvent(rs *runState, nodeID string, episode 
 // original node call onto a corrected payload. A corrector can override a
 // field deliberately; absent fields are inherited. When usage is reported,
 // the correction call is added to the original totals before normal budget
-// accounting runs.
-func preserveCorrectionMetadata(original, candidate map[string]any, usage OutputCorrectionUsage) map[string]any {
+// accounting runs — through extractUsage, so an original total no booking can
+// hold is refused rather than summed.
+func preserveCorrectionMetadata(original, candidate map[string]any, usage OutputCorrectionUsage) (map[string]any, error) {
 	if candidate == nil {
-		return nil
+		return nil, nil
 	}
 	out := make(map[string]any, len(candidate)+4)
 	for key, value := range candidate {
@@ -158,15 +162,20 @@ func preserveCorrectionMetadata(original, candidate map[string]any, usage Output
 			out[key] = value
 		}
 	}
+	if usage.Tokens <= 0 && usage.CostUSD <= 0 {
+		return out, nil
+	}
+	previousTokens, previousCostUSD, err := extractUsage(original)
+	if err != nil {
+		return nil, err
+	}
 	if usage.Tokens > 0 {
-		previous, _ := extractUsage(original)
-		out["_tokens"] = previous + usage.Tokens
+		out["_tokens"] = previousTokens + usage.Tokens
 	}
 	if usage.CostUSD > 0 {
-		_, previous := extractUsage(original)
-		out["_cost_usd"] = previous + usage.CostUSD
+		out["_cost_usd"] = previousCostUSD + usage.CostUSD
 	}
-	return out
+	return out, nil
 }
 
 // correctionSemanticFingerprint ignores runtime metadata. Accounting fields
@@ -462,6 +471,16 @@ func NumericInt(v any) (int, bool) {
 	return 0, false
 }
 
+// errSpendRefused marks a node spend the engine refuses to book: a figure its
+// output declares that no booking can hold, or one the accounting carrier
+// refuses. Every booking door raises it — the trunk, a fan-out branch, the
+// generic corrector — and refusedSpend turns it into the node's failure.
+var errSpendRefused = errors.New("spend refused")
+
+// tokensCeiling is the first token count past the int range: 2^63 on a 64-bit
+// build. A float64 at or above it has no int conversion the spec defines.
+const tokensCeiling = -float64(math.MinInt)
+
 // extractUsage reads conventional _tokens and _cost_usd keys from a node
 // output. Returns zeros if absent.
 //
@@ -469,19 +488,117 @@ func NumericInt(v any) (int, bool) {
 // result, a tool node's stdout, a checkpoint's outputs — as its json.Number
 // lexeme (ADR-181), where a legacy run's holds a float64: both are its spend,
 // read the way the float64 is.
-func extractUsage(output map[string]any) (tokens int, costUSD float64) {
+//
+// A figure no booking can hold is refused with errSpendRefused naming the key
+// and its value: a negative count or cost, a cost that is not finite, a count
+// past the int range, a lexeme past the float64 range. Converting one would
+// book a sign-flipped or wrapped figure, and a zero in its place would hide
+// what the node declared. Every executor's output reaches the budget through
+// here, so the refusal is the same whichever executor ran the node.
+func extractUsage(output map[string]any) (tokens int, costUSD float64, err error) {
 	if v, ok := output["_tokens"]; ok {
-		tokens, _ = NumericInt(v)
+		if tokens, err = spendTokens(v); err != nil {
+			return 0, 0, err
+		}
 	}
 	if v, ok := output["_cost_usd"]; ok {
-		costUSD, _ = NumericFloat(v)
+		if costUSD, err = spendCostUSD(v); err != nil {
+			return 0, 0, err
+		}
 	}
 	// `cost.Annotate` writes `_cost_usd` only when a price was resolved, so
 	// an absent (or zero) key means "no cost data", never "this call was
 	// free" — the cost package says so in as many words and tells callers
 	// not to record a $0 sample. A zero returned here is therefore "unknown";
 	// SharedBudget.RecordUsage is what keeps it out of the enforced axis.
-	return
+	return tokens, costUSD, nil
+}
+
+// spendTokens reads a `_tokens` value as NumericInt does — a fractional
+// count truncates, a value of another type or a lexeme holding no number is
+// no reading — once unbookableTokens has refused what that reading would turn
+// into a wrapped figure or into nothing.
+func spendTokens(v any) (int, error) {
+	if err := unbookableTokens(v); err != nil {
+		return 0, err
+	}
+	if n, ok := NumericInt(v); ok {
+		return n, nil
+	}
+	return 0, nil
+}
+
+// unbookableTokens refuses a `_tokens` value no booking can hold: a negative
+// count, a float64 that is not finite or is past the int range, a lexeme past
+// the int or the float64 range.
+func unbookableTokens(v any) error {
+	switch t := v.(type) {
+	case int:
+		if t < 0 {
+			return fmt.Errorf("%w: _tokens %d is negative", errSpendRefused, t)
+		}
+	case int64:
+		if t < 0 {
+			return fmt.Errorf("%w: _tokens %d is negative", errSpendRefused, t)
+		}
+		if int64(int(t)) != t {
+			return fmt.Errorf("%w: _tokens %d is beyond the int range", errSpendRefused, t)
+		}
+	case float64:
+		return unbookableTokenFloat(t, t)
+	case json.Number:
+		n, err := t.Int64()
+		if err == nil {
+			return unbookableTokens(n)
+		}
+		if errors.Is(err, strconv.ErrRange) {
+			return fmt.Errorf("%w: _tokens %s is beyond the int range", errSpendRefused, t)
+		}
+		f, err := t.Float64()
+		if errors.Is(err, strconv.ErrRange) {
+			return fmt.Errorf("%w: _tokens %s is beyond the float64 range", errSpendRefused, t)
+		}
+		if err == nil {
+			return unbookableTokenFloat(f, t)
+		}
+	}
+	return nil
+}
+
+// unbookableTokenFloat refuses a float64 token count with no int value;
+// shown is the value as the output holds it, for the refusal.
+func unbookableTokenFloat(f float64, shown any) error {
+	switch {
+	case math.IsNaN(f) || math.IsInf(f, 0):
+		return fmt.Errorf("%w: _tokens %v is not a finite number", errSpendRefused, shown)
+	case f < 0:
+		return fmt.Errorf("%w: _tokens %v is negative", errSpendRefused, shown)
+	case f >= tokensCeiling:
+		return fmt.Errorf("%w: _tokens %v is beyond the int range", errSpendRefused, shown)
+	}
+	return nil
+}
+
+// spendCostUSD reads a `_cost_usd` value as NumericFloat does — a value of
+// another type or a lexeme holding no number is no reading — refusing a
+// lexeme past the float64 range, which that reading turns into nothing, and a
+// cost that is negative or not finite.
+func spendCostUSD(v any) (float64, error) {
+	if n, isLexeme := v.(json.Number); isLexeme {
+		if _, err := n.Float64(); errors.Is(err, strconv.ErrRange) {
+			return 0, fmt.Errorf("%w: _cost_usd %s is beyond the float64 range", errSpendRefused, n)
+		}
+	}
+	f, ok := NumericFloat(v)
+	switch {
+	case !ok:
+		return 0, nil
+	case math.IsNaN(f) || math.IsInf(f, 0):
+		return 0, fmt.Errorf("%w: _cost_usd %v is not a finite number", errSpendRefused, v)
+	case f < 0:
+		return 0, fmt.Errorf("%w: _cost_usd %v is negative", errSpendRefused, v)
+	}
+	return f, nil
 }
 
 // nodeSpend is what a node output says it spent: tokens, cost, and how many
@@ -507,10 +624,14 @@ func (s nodeSpend) onlyUnreported() bool {
 }
 
 // extractSpend reads a node output's spend: the `_tokens` / `_cost_usd` keys
-// extractUsage reads, and the count of calls whose usage went unreported.
-func extractSpend(output map[string]any) nodeSpend {
-	tokens, costUSD := extractUsage(output)
-	return nodeSpend{tokens: tokens, costUSD: costUSD, unreportedCalls: unreportedCalls(output)}
+// extractUsage reads — refusing, as it does, a figure no booking can hold —
+// and the count of calls whose usage went unreported.
+func extractSpend(output map[string]any) (nodeSpend, error) {
+	tokens, costUSD, err := extractUsage(output)
+	if err != nil {
+		return nodeSpend{}, err
+	}
+	return nodeSpend{tokens: tokens, costUSD: costUSD, unreportedCalls: unreportedCalls(output)}, nil
 }
 
 // unreportedCalls reads the count of calls whose usage the provider did not
@@ -534,6 +655,37 @@ func unreportedCalls(output map[string]any) int {
 		return cost.UnreportedCalls(map[string]any{cost.UnreportedCallsKey: f})
 	}
 	return 0
+}
+
+// refusedSpend is the node failure a refused booking raises: err carries
+// errSpendRefused — the reading's own refusal, or the accounting carrier's
+// (an overflow) wrapped here. EXECUTION_FAILED, the code a failing node's
+// error takes, so the run ends as any failing node ends it.
+func refusedSpend(nodeID string, err error) error {
+	if !errors.Is(err, errSpendRefused) {
+		err = fmt.Errorf("%w: %w", errSpendRefused, err)
+	}
+	return &RuntimeError{
+		Code:    ErrCodeExecutionFailed,
+		NodeID:  nodeID,
+		Message: fmt.Sprintf("node %q: %v", nodeID, err),
+		Cause:   err,
+	}
+}
+
+// endOnRefusedSpend ends the run on a refused booking, exactly as a node
+// whose output fails validation ends it: failed_resumable, run_failed,
+// checkpoint anchored on the node. The booking doors return the refusal
+// unsettled, because a claimed resume settles a failure through its own
+// writer; every other caller that owns the node's exit passes the door's
+// error through here. Any other error passes unchanged: a budget verdict the
+// immediate door already settled, a store error.
+func (e *Engine) endOnRefusedSpend(rs *runState, nodeID string, err error) error {
+	var settled *terminationSettledError
+	if !errors.Is(err, errSpendRefused) || errors.As(err, &settled) && settled.owner == rs {
+		return err
+	}
+	return e.failRunErrWithCheckpoint(rs, nodeID, err)
 }
 
 // buildNodeFinishedData builds the data payload for a node_finished event,

@@ -729,9 +729,10 @@ func (e *Engine) execLoopAfterExec(ctx context.Context, rs *runState, currentNod
 	output = validatedOutput
 	// Model spend is real even when validation/correction ultimately fails.
 	// Charge it before taking the failure path; the checkpoint then carries
-	// the consumed budget into any resume.
+	// the consumed budget into any resume. A spend the booking refuses ends
+	// the run here, as an output failing validation does just below.
 	if err := e.recordAndDeferBudget(rs, currentNodeID, output); err != nil {
-		return "", err
+		return "", e.endOnRefusedSpend(rs, currentNodeID, err)
 	}
 	if validationErr != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(validationErr, ctxErr) {
