@@ -152,7 +152,7 @@ func (fx *cloudMongoFixture) submitResume(checked bool) error {
 }
 
 // The cloud flips on the native Mongo store, gated on ITERION_TEST_MONGO_URI
-// (run by the mongo-conformance line over ./pkg/server/...).
+// (selected by the mongo-conformance job's ./pkg/server/ filter).
 //
 //   - W8b Mongo twin: a checked SubmitResume (i) refuses typed a document
 //     replaced before its load, (ii) refuses typed a successor recreated

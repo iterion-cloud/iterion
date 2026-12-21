@@ -239,8 +239,10 @@ jobs:
     equivalence: >-
       the same mongo:8.0 one-member replica set, and the job's `go test` lines
       READ FROM the job rather than restated — every one of them, including
-      the targeted lines `docs/development.md`'s regex cannot see. Needs docker, and
-      refuses with exit 2 where this process cannot reach the published port.
+      the targeted server and dual-service filters. Needs Docker and an
+      operator-provided JetStream endpoint for the dual-service tests. The
+      endpoint is available throughout the local run. The member refuses
+      with exit 2 where this process cannot reach the published Mongo port.
       The job is heavy (#3691): it skips a pull request without `ci:full` (#3738: labelling it starts the run) and a push to
       `main` that heavy-gate decides light (#3737), and is out of the
       ruleset until the experimental
