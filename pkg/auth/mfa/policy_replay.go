@@ -239,6 +239,12 @@ func (s Snapshot) ResolveFor(t *Timeline, f Facts, dest Scope, cat Category, now
 	p := s.at(f, *t, now)
 	p.asOf = now
 	p.enrolment = s.Enrolment(f, *t, now)
+	eff := s.Effective(dest)
+	p.OnRisk = eff.Mode == "on_risk"
+	p.RiskRules = slices.Clone(eff.RiskRules)
+	if eff.RememberSeconds != nil {
+		p.Remember = time.Duration(*eff.RememberSeconds) * time.Second
+	}
 	info := Guidance{UserID: t.UserID, Armed: !armedAt.IsZero(), AllowedTOTP: []string{}}
 	for _, alg := range []string{SHA512, SHA1} {
 		if p.TOTPAllowed(alg, TransportPQ) {

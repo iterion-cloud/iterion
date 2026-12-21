@@ -42,6 +42,7 @@ func (s Scope) PolicyPath() []Scope {
 func Defaults() PolicySpec {
 	p := PolicySpec{
 		Roles: map[string]RoleRule{}, Categories: map[Category]CategoryRule{}, Mode: "every_login",
+		RiskRules: AllRiskRules(),
 		Primaries: []Kind{KindPassword, KindLink}, Methods: []Kind{KindTOTP, KindRecovery},
 		Classes: slices.Clone(secondClasses), Algorithms: slices.Clone(secondAlgorithms), TOTPAlgorithms: []string{SHA512, SHA1},
 		PasswordlessClasses: []Class{"pq", "interim"}, PasswordlessAlgorithms: slices.Clone(publicAlgorithms), Broken: []Class{},
@@ -87,7 +88,7 @@ func (p PolicySpec) Validate(scope Scope, parent PolicySpec) error {
 	if !platform && (p.GraceSeconds != nil || p.FloorSeconds != nil || p.Mode != "" || p.Primaries != nil || p.Broken != nil) {
 		return fmt.Errorf("platform field at tenant level")
 	}
-	if p.Mode != "" && p.Mode != "every_login" {
+	if p.Mode != "" && p.Mode != "every_login" && p.Mode != "on_risk" {
 		return fmt.Errorf("unsupported challenge mode")
 	}
 	if !validSeconds(p.GraceSeconds) || !validSeconds(p.FloorSeconds) || !validSeconds(p.RememberSeconds) {
@@ -96,13 +97,15 @@ func (p PolicySpec) Validate(scope Scope, parent PolicySpec) error {
 	classes := slices.Concat([]Class{Symmetric, SymmetricLegacy}, publicClasses)
 	if !validSet(p.Primaries, []Kind{KindPassword, KindLink}) || !validSet(p.Methods, []Kind{KindTOTP, KindRecovery}) ||
 		!validSet(p.Classes, classes) || !validSet(p.Broken, classes) || !validSet(p.PasswordlessClasses, publicClasses) ||
-		!validSet(p.Algorithms, secondAlgorithms) || !validSet(p.PasswordlessAlgorithms, publicAlgorithms) || !validSet(p.TOTPAlgorithms, []string{SHA512, SHA1}) {
+		!validSet(p.Algorithms, secondAlgorithms) || !validSet(p.PasswordlessAlgorithms, publicAlgorithms) || !validSet(p.TOTPAlgorithms, []string{SHA512, SHA1}) ||
+		!validSet(p.RiskRules, AllRiskRules()) {
 		return fmt.Errorf("invalid or duplicate policy choice")
 	}
 	if !platform && (!subset(p.Methods, parent.Methods) || !subset(p.Classes, parent.Classes) || !subset(p.Algorithms, parent.Algorithms) ||
 		!subset(p.TOTPAlgorithms, parent.TOTPAlgorithms) || !subset(p.PasswordlessClasses, parent.PasswordlessClasses) || !subset(p.PasswordlessAlgorithms, parent.PasswordlessAlgorithms) ||
 		(p.RequirePQTransport != nil && !*p.RequirePQTransport && *parent.RequirePQTransport) ||
-		(p.RememberSeconds != nil && parent.RememberSeconds != nil && *p.RememberSeconds > *parent.RememberSeconds)) {
+		(p.RememberSeconds != nil && parent.RememberSeconds != nil && *p.RememberSeconds > *parent.RememberSeconds) ||
+		(p.RiskRules != nil && !subset(parent.RiskRules, p.RiskRules))) {
 		return fmt.Errorf("policy would override parent")
 	}
 	for k, r := range p.Roles {
@@ -173,6 +176,10 @@ func Resolve(path []Layer) PolicyView {
 				p.Mode = r.Mode
 				set("mode")
 			}
+			if r.RiskRules != nil {
+				p.RiskRules = slices.Clone(r.RiskRules)
+				set("risk_rules")
+			}
 			if r.GraceSeconds != nil {
 				p.GraceSeconds = r.GraceSeconds
 				set("grace_seconds")
@@ -183,6 +190,10 @@ func Resolve(path []Layer) PolicyView {
 			}
 			overlay(r.Primaries, &p.Primaries, true, key, "primaries", v.Sources)
 			overlay(r.Broken, &p.Broken, true, key, "broken", v.Sources)
+		}
+		if !platform && r.RiskRules != nil {
+			p.RiskRules = unionRiskRules(p.RiskRules, r.RiskRules)
+			set("risk_rules")
 		}
 		overlay(r.Methods, &p.Methods, platform, key, "methods", v.Sources)
 		overlay(r.Classes, &p.Classes, platform, key, "classes", v.Sources)

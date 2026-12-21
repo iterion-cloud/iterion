@@ -9466,6 +9466,7 @@ export interface components {
             primaries: string[];
             remember_seconds?: number;
             require_pq_transport?: boolean;
+            risk_rules: string[];
             roles?: {
                 [key: string]: components["schemas"]["RoleRule"];
             };

@@ -4465,6 +4465,12 @@
           "require_pq_transport": {
             "type": "boolean"
           },
+          "risk_rules": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "roles": {
             "additionalProperties": {
               "$ref": "#/components/schemas/RoleRule"
@@ -4479,6 +4485,7 @@
           }
         },
         "required": [
+          "risk_rules",
           "primaries",
           "methods",
           "classes",

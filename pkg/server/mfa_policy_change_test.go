@@ -190,14 +190,21 @@ func TestPolicyChanges(t *testing.T) {
 		f.do(f.a, f.member.AccessToken, "GET", policyReadY, "", 200)
 		f.signIn("ty", mfa.KindTOTP, answers.totp(), false)
 	})
-	for _, w := range []struct{ name, path string }{
-		{"W30/VoluntaryChallenge", policyPlatform}, {"W115/RequiredAlwaysChallenges", policyY},
-		{"W136/RiskFieldScope", policyOrg}, {"W166/RiskNotShipped", policyPlatform},
+	for _, w := range []struct {
+		name, path string
+		want       int
+	}{
+		{"W30/VoluntaryChallenge", policyPlatform, 200}, {"W115/RequiredAlwaysChallenges", policyY, 400},
+		{"W136/RiskFieldScope", policyOrg, 400}, {"W166/RiskNotShipped", policyPlatform, 200},
 	} {
 		policyWitness(t, w.name, func(f *policyFixture) {
 			f.enroll(false)
-			f.do(f.a, f.admin.AccessToken, "PUT", w.path, policyBody(0, `{"mode":"on_risk"}`), 400)
-			if f.get(w.path).Effective.Mode != "every_login" {
+			f.do(f.a, f.admin.AccessToken, "PUT", w.path, policyBody(0, `{"mode":"on_risk"}`), w.want)
+			wantMode := "every_login"
+			if w.want == 200 {
+				wantMode = "on_risk"
+			}
+			if f.get(w.path).Effective.Mode != wantMode {
 				f.Fatal("unexpected mode")
 			}
 			if w.name == "W115/RequiredAlwaysChallenges" {
