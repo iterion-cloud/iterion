@@ -259,9 +259,12 @@ password changes, resets, sign-out everywhere, shortening or disabling the
 duration, and a rotation of the active sealing key retire it. Sign-ins from
 unrecognised devices send at most one notice per account per day when mail
 is enabled, whatever the remember duration or outcome. Accounts can review
-and revoke devices in Studio under a fresh account-security proof; the list
-shows the client and a coarsened network. Personal access tokens never
-carry a device cookie.
+remembered devices in Studio; revoking one or all requires a fresh
+account-security proof. The list shows the client and a coarsened network.
+The `classical_transport` rule also fires when the transport class cannot
+be observed (plain HTTP or a TLS-terminating trusted proxy), so such a
+deployment removes that rule or terminates TLS at the server. Personal
+access tokens never carry a device cookie.
 
 #### Activate MFA policy enforcement
 

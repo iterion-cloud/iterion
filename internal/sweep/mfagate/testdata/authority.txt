@@ -45,7 +45,6 @@ action pkg/auth.Service.PlanAction construct-pkg/auth.Starter 1
 action pkg/auth.Service.PlanAction pkg/auth.Service.actionRequest 1
 action pkg/auth.Service.PlanAction pkg/auth.evaluateAction 1
 action pkg/auth.Service.PlatformReplay pkg/auth.Service.platformAction 1
-action pkg/auth.Service.RememberedDevices pkg/auth.Service.authorizeAction 1
 action pkg/auth.Service.ReplayRemoval pkg/auth.Service.CheckStarter 1
 action pkg/auth.Service.RevokeRememberedDevice pkg/auth.Service.authorizeAction 1
 action pkg/auth.Service.RevokeRememberedDevices pkg/auth.Service.authorizeAction 1
@@ -498,6 +497,7 @@ admit pkg/auth.Service.PutMFAExemption pkg/auth.Service.policyAct 1
 admit pkg/auth.Service.PutMFAExemption pkg/auth.Service.policyAuthority 1
 admit pkg/auth.Service.RedeemDesktopLogin pkg/auth.Service.opening 1
 admit pkg/auth.Service.RememberDuration pkg/auth.Service.policyRead 1
+admit pkg/auth.Service.RememberedDevices pkg/auth.Service.StandingFor 1
 admit pkg/auth.Service.RemoveFactor pkg/auth.Service.replaceSession 1
 admit pkg/auth.Service.RemovePAT pkg/auth.Service.StandingFor 1
 admit pkg/auth.Service.RemovePAT pkg/auth.Service.adminAuthority 1

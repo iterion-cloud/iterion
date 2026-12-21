@@ -77,12 +77,16 @@ type Binding struct {
 	Primary    Proof  `bson:"primary"`
 	// A designated password can be required beside an SSO proof before
 	// the gate asks for a held factor. Only a verified continuation sets it.
-	Password *Proof       `bson:"password,omitempty"`
-	Use      Use          `bson:"use"`
-	Scope    Scope        `bson:"scope"`
-	Category Category     `bson:"category"`
-	Act      Act          `bson:"act"`
-	Step     *StepBinding `bson:"step,omitempty"`
+	Password *Proof   `bson:"password,omitempty"`
+	Use      Use      `bson:"use"`
+	Scope    Scope    `bson:"scope"`
+	Category Category `bson:"category"`
+	Act      Act      `bson:"act"`
+	// Risk and RiskKnown pin the opening's resolved risk verdict so
+	// verifying a held-factor challenge re-evaluates the same decision.
+	Risk      bool         `bson:"risk,omitempty"`
+	RiskKnown bool         `bson:"risk_known,omitempty"`
+	Step      *StepBinding `bson:"step,omitempty"`
 }
 
 // StepBinding distinguishes an authenticated proof challenge from an

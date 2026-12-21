@@ -10,6 +10,7 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	"unicode/utf8"
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
 	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
@@ -34,10 +35,8 @@ func refreshCookieSet(w *httptest.ResponseRecorder) *http.Cookie {
 	return nil
 }
 
-func verifyCodeLogin(f *policyFixture, answers policyAnswers, cookie string) *httptest.ResponseRecorder {
+func answerChallenge(f *policyFixture, answers policyAnswers, login *httptest.ResponseRecorder, cookie string) *httptest.ResponseRecorder {
 	f.Helper()
-	login := f.do(f.a, "", "POST", "/api/auth/login",
-		`{"email":"`+policyMemberEmail+`","password":"`+fixturePassword+`"}`, 403, "Content-Type", "application/json")
 	var challenge struct {
 		Challenge struct {
 			Ticket  string `json:"ticket"`
@@ -56,6 +55,28 @@ func verifyCodeLogin(f *policyFixture, answers policyAnswers, cookie string) *ht
 	return f.do(f.a, "", "POST", "/api/auth/mfa/verify",
 		`{"ticket":"`+challenge.Challenge.Ticket+`","method":"totp","factor_id":"`+challenge.Challenge.Factors[0].ID+`","code":"`+answers.totp()+`"}`,
 		200, headers...)
+}
+
+func verifyCodeLogin(f *policyFixture, answers policyAnswers, cookie string) *httptest.ResponseRecorder {
+	f.Helper()
+	headers := []string{"Content-Type", "application/json"}
+	if cookie != "" {
+		headers = append(headers, "Cookie", deviceCookieName+"="+cookie)
+	}
+	login := f.do(f.a, "", "POST", "/api/auth/login",
+		`{"email":"`+policyMemberEmail+`","password":"`+fixturePassword+`"}`, 403, headers...)
+	return answerChallenge(f, answers, login, cookie)
+}
+
+func accessTokenOf(f *policyFixture, w *httptest.ResponseRecorder) string {
+	f.Helper()
+	var body struct {
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.AccessToken == "" {
+		f.Fatalf("session response without an access token: %s", w.Body.String())
+	}
+	return body.AccessToken
 }
 
 // A full sign-in that proves a held factor remembers its device when the
@@ -282,9 +303,9 @@ func TestDeviceRoutesStepUp(t *testing.T) {
 		if err != nil {
 			f.Fatal(err)
 		}
-		w := f.do(f.a, skippedBody.AccessToken, "GET", "/api/me/devices", "", 403)
-		if !strings.Contains(w.Body.String(), "step_up_required") {
-			f.Fatalf("skipped session listed devices: %s", w.Body.String())
+		w := f.do(f.a, skippedBody.AccessToken, "GET", "/api/me/devices", "", 200)
+		if !strings.Contains(w.Body.String(), device.ID) {
+			f.Fatalf("skipped session could not read its own devices: %s", w.Body.String())
 		}
 		w = f.do(f.a, skippedBody.AccessToken, "DELETE", "/api/me/devices/"+device.ID, "", 403)
 		if !strings.Contains(w.Body.String(), "step_up_required") {
@@ -321,16 +342,150 @@ func TestDeviceRoutesStepUp(t *testing.T) {
 func TestRiskEvaluatorFailureFailsClosed(t *testing.T) {
 	policyScenario(t, "risk-evaluator-error", true, "", func(f *policyFixture) {
 		f.put(policyPlatform, `{"mode":"on_risk","risk_rules":[]}`)
-		_ = f.enroll(false)
+		answers := f.enroll(false)
 		time.Sleep(31 * time.Second)
 		w := f.do(f.a, "", "POST", "/api/auth/login",
 			`{"email":"`+policyMemberEmail+`","password":"`+fixturePassword+`"}`, 403, "Content-Type", "application/json")
 		if !strings.Contains(w.Body.String(), "mfa_required") {
 			f.Fatalf("failed evaluator skipped the challenge: %s", w.Body.String())
 		}
+		verified := answerChallenge(f, answers, w, "")
+		if accessTokenOf(f, verified) == "" {
+			f.Fatal("verified risk-failed challenge produced no session")
+		}
 	}, func(c *auth.Config) {
 		c.Risk = auth.RiskFunc(func(context.Context, auth.RiskInputs) (mfa.RiskSignals, error) {
 			return 0, errors.New("risk evaluator unavailable")
 		})
 	})
+}
+
+// A risk signal under on_risk raises the held-factor challenge; the valid
+// answer completes the strong sign-in and remembers the device.
+func TestOnRiskSignalChallengeVerifies(t *testing.T) {
+	policyScenario(t, "on-risk-signal-challenge", true, "", func(f *policyFixture) {
+		f.put(policyPlatform, `{"mode":"on_risk","remember_seconds":3600}`)
+		answers := f.enroll(false)
+		time.Sleep(31 * time.Second)
+		login := f.do(f.a, "", "POST", "/api/auth/login",
+			`{"email":"`+policyMemberEmail+`","password":"`+fixturePassword+`"}`, 403, "Content-Type", "application/json")
+		if !strings.Contains(login.Body.String(), "mfa_required") {
+			f.Fatalf("risk signal did not raise the challenge: %s", login.Body.String())
+		}
+		verified := answerChallenge(f, answers, login, "")
+		if accessTokenOf(f, verified) == "" {
+			f.Fatal("verified risk challenge produced no session")
+		}
+		if c := deviceCookieSet(verified); c == nil || c.Value == "" {
+			f.Fatal("strong sign-in completing a risk challenge did not remember the device")
+		}
+	}, func(c *auth.Config) { c.Risk = nil })
+}
+
+// Password change is a session replacement, not a sign-in: it neither
+// remembers the browser nor sends the new-device notice.
+func TestSessionReplacementIgnoresDeviceAndNotice(t *testing.T) {
+	const noticeSubject = "New sign-in to your iterion account"
+	mailer := &recordingMailer{}
+	notices := func() int {
+		n := 0
+		for _, m := range mailer.messages() {
+			if m.Subject == noticeSubject {
+				n++
+			}
+		}
+		return n
+	}
+	policyScenario(t, "session-replacement-device", true, "", func(f *policyFixture) {
+		f.put(policyPlatform, `{"remember_seconds":100000}`)
+		answers := f.enroll(false)
+		time.Sleep(31 * time.Second)
+		first := verifyCodeLogin(f, answers, "")
+		firstCookie := deviceCookieSet(first)
+		if firstCookie == nil || firstCookie.Value == "" {
+			f.Fatal("first full sign-in issued no device cookie")
+		}
+		synctest.Wait()
+		if n := notices(); n != 1 {
+			f.Fatalf("first unknown sign-in sent %d notices, want 1", n)
+		}
+		// Past the notice window, sign in from the recognised browser.
+		time.Sleep(mfa.DeviceNoticeWindow + time.Minute)
+		second := verifyCodeLogin(f, answers, firstCookie.Value)
+		token := accessTokenOf(f, second)
+		synctest.Wait()
+		before := notices()
+		if before != 1 {
+			f.Fatalf("known device sign-in sent a notice: %d", before)
+		}
+		changed := f.do(f.a, token, "POST", "/api/me/password",
+			`{"current_password":"`+fixturePassword+`","new_password":"synthetic-next-password-1"}`,
+			200, "Content-Type", "application/json")
+		synctest.Wait()
+		if c := deviceCookieSet(changed); c != nil {
+			f.Fatalf("password change minted a remember-device cookie: %+v", c)
+		}
+		if n := notices(); n != before {
+			f.Fatalf("password change sent a new-device notice: %d -> %d", before, n)
+		}
+	}, func(c *auth.Config) {
+		c.Mailer = mailer
+		c.PublicURL = "https://iterion.example"
+	})
+}
+
+// The remember-device cookie follows the session cookie naming and domain
+// rules, and clears under the same terms in both modes.
+func TestDeviceCookieAttrsFollowSessionRules(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		secure     bool
+		domain     string
+		writeName  string
+		wantDomain string
+	}{
+		{"host prefix", true, "", hostCookiePrefix + deviceCookieName, ""},
+		{"explicit domain", true, "studio.example", deviceCookieName, "studio.example"},
+		{"plaintext", false, "", deviceCookieName, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newAuthCookieServer(tc.secure, tc.domain)
+			w := httptest.NewRecorder()
+			s.setDeviceCookie(w, "tok", time.Now().Add(time.Hour))
+			c := findCookie(t, w.Result().Cookies(), tc.writeName)
+			if c.Domain != tc.wantDomain || c.Path != "/" || !c.HttpOnly || c.Secure != tc.secure || c.SameSite != http.SameSiteLaxMode {
+				t.Fatalf("device cookie attributes: %+v", c)
+			}
+			r := httptest.NewRequest("GET", "/", nil)
+			r.AddCookie(&http.Cookie{Name: tc.writeName, Value: "tok"})
+			if got := s.deviceCookie(r); got != "tok" {
+				t.Fatalf("deviceCookie read %q from %s", got, tc.writeName)
+			}
+			if tc.writeName != deviceCookieName {
+				stale := httptest.NewRequest("GET", "/", nil)
+				stale.AddCookie(&http.Cookie{Name: deviceCookieName, Value: "tok"})
+				if got := s.deviceCookie(stale); got != "" {
+					t.Fatalf("bare device cookie accepted under the host prefix: %q", got)
+				}
+			}
+			cw := httptest.NewRecorder()
+			s.clearAuthCookies(cw)
+			del := findCookie(t, cw.Result().Cookies(), tc.writeName)
+			if del.MaxAge >= 0 || del.Domain != tc.wantDomain || del.Path != "/" {
+				t.Fatalf("device cookie deletion: %+v", del)
+			}
+		})
+	}
+}
+
+// clientSummary truncates on a rune boundary and never emits invalid UTF-8.
+func TestClientSummaryTruncatesOnRuneBoundary(t *testing.T) {
+	in := "a" + strings.Repeat("€", 40)
+	out := clientSummary(in)
+	if len(out) > 120 || !utf8.ValidString(out) || !strings.HasPrefix(in, out) {
+		t.Fatalf("clientSummary(%d bytes) -> %d bytes valid=%v", len(in), len(out), utf8.ValidString(out))
+	}
+	if short := clientSummary("plain-agent"); short != "plain-agent" {
+		t.Fatalf("short user agent changed: %q", short)
+	}
 }

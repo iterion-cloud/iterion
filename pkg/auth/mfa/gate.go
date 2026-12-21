@@ -42,8 +42,10 @@ type Request struct {
 	// resolved (resolvePolicy), or directly by a gate caller.
 	Signals RiskSignals
 	// RiskFailed marks that the evaluator could not answer; Risk is then
-	// true whatever the configured rules.
+	// true whatever the configured rules. RiskFixed pins a risk verdict
+	// resolved at opening (for challenge verification); Risk is kept as is.
 	RiskFailed bool
+	RiskFixed  bool
 	Risk       bool
 	// CheckOnly identifies preliminary admission or the restricted
 	// account replacement after an enrollment proof. Enrollment itself

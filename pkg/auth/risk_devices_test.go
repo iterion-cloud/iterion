@@ -78,6 +78,17 @@ func TestRememberDurationScopes(t *testing.T) {
 	if d, err := a.RememberDuration(ctx, u.ID); err != nil || d != 30*time.Second {
 		t.Fatalf("team remember duration = %v, %v; want 30s", d, err)
 	}
+	// A standalone team (no parent org) can shorten the duration too.
+	if _, err := a.store.CreateTeam(ctx, identity.Team{ID: "t-alone", Name: "Alone", Slug: "alone"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.store.UpsertMembership(ctx, identity.Membership{UserID: u.ID, TeamID: "t-alone", Role: identity.RoleMember, JoinedAt: *now}); err != nil {
+		t.Fatal(err)
+	}
+	putRemember(t, a, admin, mfa.ScopeForTeam("", "t-alone"), 15)
+	if d, err := a.RememberDuration(ctx, u.ID); err != nil || d != 15*time.Second {
+		t.Fatalf("standalone team remember duration = %v, %v; want 15s", d, err)
+	}
 }
 
 // A remembered device is reused while it stands, its touch is throttled,
@@ -147,6 +158,9 @@ func TestBuiltInRiskSignals(t *testing.T) {
 	sig, err := a.Signals(ctx, RiskInputs{AccountID: u.ID, Transport: mfa.TransportClassical, Now: *now})
 	if err != nil || sig&mfa.SignalNewDevice == 0 || sig&mfa.SignalClassicalTransport == 0 || sig&mfa.SignalStaleStrongProof == 0 {
 		t.Fatalf("fresh baseline signals = %v, %v", sig.Rules(), err)
+	}
+	if unknown, err := a.Signals(ctx, RiskInputs{AccountID: u.ID, Transport: mfa.TransportUnknown, Now: *now}); err != nil || unknown&mfa.SignalClassicalTransport == 0 {
+		t.Fatalf("unknown transport did not fail closed to classical: %v, %v", unknown.Rules(), err)
 	}
 	// Completing a held-factor enrollment records a strong proof: the stale
 	// signal clears.
@@ -234,6 +248,10 @@ func TestKnownDeviceAndNotice(t *testing.T) {
 	if live, err := a.validDevices(ctx, u.ID); err != nil || len(live) != 0 {
 		t.Fatalf("disabled remember duration still listed %d devices, %v", len(live), err)
 	}
+	// Listing sweeps the stale row instead of leaving it in the store.
+	if _, found := deviceRow(t, a, u.ID, tok); found {
+		t.Fatal("disabled remember duration left the stale device row behind")
+	}
 	// The notice is throttled per account window, and mail is rendered.
 	mailer := &captureMailer{}
 	a.mailer = mailer
@@ -258,9 +276,9 @@ func TestKnownDeviceAndNotice(t *testing.T) {
 	}
 }
 
-// Remembered device management is an account-security action: a session
-// that skipped the held factor under on_risk is refused once step-ups are
-// armed, and a forged actor identity cannot touch another account.
+// Listing remembered devices is an ordinary read; revoking is an
+// account-security action, refused for a risk-skipped session once
+// step-ups are armed, and a forged actor identity cannot touch devices.
 func TestRememberedDevicesAuthorization(t *testing.T) {
 	a, b, admin, u := memoryActPods(t)
 	now := proofClock(t, a, b)
@@ -293,8 +311,8 @@ func TestRememberedDevicesAuthorization(t *testing.T) {
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("strong session list: %d rows, %v", len(rows), err)
 	}
-	if _, err := b.RememberedDevices(ctx, skipped); !errors.Is(err, ErrStepUp) {
-		t.Fatalf("risk-skipped session listed devices: %v", err)
+	if rows, err := b.RememberedDevices(ctx, skipped); err != nil || len(rows) != 1 {
+		t.Fatalf("risk-skipped session could not list its own devices: %d rows, %v", len(rows), err)
 	}
 	if err := b.RevokeRememberedDevices(ctx, skipped); !errors.Is(err, ErrStepUp) {
 		t.Fatalf("risk-skipped session revoked devices: %v", err)

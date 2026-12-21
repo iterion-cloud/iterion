@@ -767,8 +767,8 @@ func TestHandleRefresh_DeadCredentialIs401AndClearsTheCookies(t *testing.T) {
 			cleared++
 		}
 	}
-	if cleared != 5 {
-		t.Fatalf("a dead refresh token cleared %d cookies, want both spellings of both session cookies plus the remembered-device cookie (5)", cleared)
+	if cleared != 6 {
+		t.Fatalf("a dead refresh token cleared %d cookies, want both spellings of the session and remembered-device cookies (6)", cleared)
 	}
 }
 

@@ -1321,6 +1321,7 @@ func (s *Service) signLogin(lc loginContext, root SessionRoot, v mfa.Verdict, us
 	}
 	lc.root = root
 	lc.access, lc.accessExpires = access, exp
+	lc.renewed = use == mfa.Renew || use == mfa.Replace
 	return lc, nil
 }
 

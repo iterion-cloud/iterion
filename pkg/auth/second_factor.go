@@ -284,7 +284,7 @@ func (s *Service) challenge(ctx context.Context, r mfa.Request, d mfa.Decision) 
 				candidates = append(candidates, c)
 			}
 		}
-		b := mfa.Binding{UserID: r.AccountID, Root: r.Root, Generation: r.Generation, Primary: r.Verified[0], Use: r.Use, Scope: r.Scope, Category: r.Category, Act: r.Act}
+		b := mfa.Binding{UserID: r.AccountID, Root: r.Root, Generation: r.Generation, Primary: r.Verified[0], Use: r.Use, Scope: r.Scope, Category: r.Category, Act: r.Act, Risk: r.Risk, RiskKnown: true}
 		prompt, err = s.records.factors.Challenge(tx, b, candidates)
 		if err != nil {
 			return err
@@ -337,12 +337,7 @@ func (s *Service) renewIn(ctx context.Context, lc loginContext, prev Session) (l
 		return loginContext{}, err
 	}
 	lc.user = row
-	lc, err = s.signLogin(lc, prev.root(), v, mfa.Renew)
-	if err != nil {
-		return loginContext{}, err
-	}
-	lc.renewed = true
-	return lc, nil
+	return s.signLogin(lc, prev.root(), v, mfa.Renew)
 }
 func (s *Service) carriedSession(session Session) mfa.Assurance {
 	if sessionProof(session).valid("session") && s.trustedStamp(session.ProofStamp) {

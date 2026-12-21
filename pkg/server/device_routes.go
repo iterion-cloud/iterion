@@ -4,27 +4,25 @@ import (
 	"net"
 	"net/http"
 	"time"
+	"unicode/utf8"
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
 )
 
 const deviceCookieName = "iterion_device"
 
-// deviceCookie returns the presented remember-device token, empty when the
-// request carries none.
+// deviceCookie returns the presented remember-device token under the same
+// prefix rules as the session cookies, empty when the request carries none.
 func (s *Server) deviceCookie(r *http.Request) string {
-	c, err := r.Cookie(deviceCookieName)
-	if err != nil || c == nil {
-		return ""
-	}
-	return c.Value
+	return s.sessionCookie(r, deviceCookieName)
 }
 
 func (s *Server) setDeviceCookie(w http.ResponseWriter, token string, expires time.Time) {
 	http.SetCookie(w, &http.Cookie{
-		Name:     deviceCookieName,
+		Name:     s.authCookieWriteName(deviceCookieName),
 		Value:    token,
 		Path:     "/",
+		Domain:   s.cfg.CookieDomain,
 		HttpOnly: true,
 		Secure:   s.cfg.CookieSecure,
 		SameSite: http.SameSiteLaxMode,
@@ -33,13 +31,17 @@ func (s *Server) setDeviceCookie(w http.ResponseWriter, token string, expires ti
 }
 
 // clientSummary is the short client description a new-device notice names:
-// the user agent, bounded and never a token or session.
+// the user agent, bounded on a rune boundary and never a token or session.
 func clientSummary(ua string) string {
 	const max = 120
-	if len(ua) > max {
-		return ua[:max]
+	if len(ua) <= max {
+		return ua
 	}
-	return ua
+	cut := max
+	for cut > 0 && !utf8.RuneStart(ua[cut]) {
+		cut--
+	}
+	return ua[:cut]
 }
 
 // coarseNetwork narrows a client IP to its network prefix for display: /24

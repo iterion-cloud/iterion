@@ -47,9 +47,7 @@ func (s *Service) RememberDuration(ctx context.Context, userID string) (time.Dur
 		if err != nil {
 			return 0, err
 		}
-		if t.OrgID != "" {
-			scopes = append(scopes, mfa.ScopeForTeam(t.OrgID, m.TeamID))
-		}
+		scopes = append(scopes, mfa.ScopeForTeam(t.OrgID, m.TeamID))
 	}
 	orgs, err := s.store.ListOrgMembershipsByUser(ctx, userID)
 	if err != nil {
@@ -98,13 +96,18 @@ func (s *Service) RememberDevice(ctx context.Context, userID, presented, network
 	}
 	if presented != "" {
 		if kid, digest, derr := s.records.factors.DeviceDigest(presented); derr == nil {
-			if d, found, e := ds.DeviceByDigest(ctx, userID, kid, digest); e == nil && found &&
-				now.Before(d.ExpiresAt) && now.Before(d.CreatedAt.Add(ttl)) && d.CredentialVersion == u.CredentialVersion &&
-				d.StandingStamp == u.StandingStamp && u.Status == identity.UserStatusActive {
-				if now.Sub(d.LastSeen) >= time.Minute {
-					_ = ds.TouchDevice(ctx, userID, d.ID, now.UTC(), network, userAgent)
+			if d, found, e := ds.DeviceByDigest(ctx, userID, kid, digest); e == nil && found {
+				if deviceValid(d, u, now, ttl) {
+					if now.Sub(d.LastSeen) >= time.Minute {
+						if err := ds.TouchDevice(ctx, userID, d.ID, now.UTC(), network, userAgent); err != nil && s.logger != nil {
+							s.logger.Warn("auth: touch remembered device %s: %v", d.ID, err)
+						}
+					}
+					return presented, true, nil
 				}
-				return presented, true, nil
+				if err := ds.DeleteDevice(ctx, userID, d.ID); err != nil && s.logger != nil {
+					s.logger.Warn("auth: retire remembered device %s: %v", d.ID, err)
+				}
 			}
 		}
 	}
@@ -163,11 +166,11 @@ func (s *Service) Signals(ctx context.Context, in RiskInputs) (mfa.RiskSignals, 
 		if ttlErr != nil {
 			return mfa.AllSignals(), ttlErr
 		}
-		valid := found && in.Now.Before(d.ExpiresAt) && ttl > 0 && in.Now.Before(d.CreatedAt.Add(ttl)) &&
-			u.Status == identity.UserStatusActive &&
-			d.CredentialVersion == u.CredentialVersion && d.StandingStamp == u.StandingStamp
+		valid := found && deviceValid(d, u, in.Now, ttl)
 		if found && !valid {
-			_ = devices.DeleteDevice(ctx, in.AccountID, d.ID)
+			if err := devices.DeleteDevice(ctx, in.AccountID, d.ID); err != nil && s.logger != nil {
+				s.logger.Warn("auth: retire stale remembered device %s: %v", d.ID, err)
+			}
 		}
 		if valid {
 			known = true
@@ -288,7 +291,7 @@ func NewDeviceToken() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(raw[:]), nil
 }
 
-func deviceLive(u identity.User, d mfa.RememberedDevice, now time.Time, ttl time.Duration) bool {
+func deviceValid(d mfa.RememberedDevice, u identity.User, now time.Time, ttl time.Duration) bool {
 	return now.Before(d.ExpiresAt) && ttl > 0 && now.Before(d.CreatedAt.Add(ttl)) &&
 		u.Status == identity.UserStatusActive &&
 		d.CredentialVersion == u.CredentialVersion && d.StandingStamp == u.StandingStamp
@@ -312,19 +315,24 @@ func (s *Service) validDevices(ctx context.Context, userID string) ([]mfa.Rememb
 		return nil, err
 	}
 	now := s.now().UTC()
-	out := rows[:0]
+	out := make([]mfa.RememberedDevice, 0, len(rows))
 	for _, d := range rows {
-		if deviceLive(u, d, now, ttl) {
+		if deviceValid(d, u, now, ttl) {
 			out = append(out, d)
+			continue
+		}
+		if err := ds.DeleteDevice(ctx, userID, d.ID); err != nil && s.logger != nil {
+			s.logger.Warn("auth: sweep stale remembered device %s: %v", d.ID, err)
 		}
 	}
 	return out, nil
 }
 
-// RememberedDevices lists the caller's live remembered devices under the
-// account-security action (a restricted or stale session is refused).
+// RememberedDevices lists the caller's live remembered devices as an
+// ordinary account read; revoking them requires a fresh account-security
+// proof.
 func (s *Service) RememberedDevices(ctx context.Context, actor Identity) ([]mfa.RememberedDevice, error) {
-	if _, _, err := s.authorizeAction(ctx, actor, accountAction("list-remembered-devices", actor.UserID)); err != nil {
+	if _, _, err := s.StandingFor(ctx, actor, mfa.ReadOwnProfile); err != nil {
 		return nil, err
 	}
 	return s.validDevices(ctx, actor.UserID)
@@ -387,14 +395,28 @@ func (s *Service) KnownDevice(ctx context.Context, userID, token string, now tim
 }
 
 func (s *Service) RaiseCloneWarning(ctx context.Context, userID string, at time.Time) {
-	if rs, err := s.riskStore(); err == nil {
-		_ = rs.RaiseCloneWarning(ctx, userID, at.UTC())
+	rs, err := s.riskStore()
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Warn("auth: raise clone warning: %v", err)
+		}
+		return
+	}
+	if err := rs.RaiseCloneWarning(ctx, userID, at.UTC()); err != nil && s.logger != nil {
+		s.logger.Warn("auth: raise clone warning for %s: %v", userID, err)
 	}
 }
 
 func (s *Service) ClearCloneWarning(ctx context.Context, userID string) {
-	if rs, err := s.riskStore(); err == nil {
-		_ = rs.ClearCloneWarning(ctx, userID)
+	rs, err := s.riskStore()
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Warn("auth: clear clone warning: %v", err)
+		}
+		return
+	}
+	if err := rs.ClearCloneWarning(ctx, userID); err != nil && s.logger != nil {
+		s.logger.Warn("auth: clear clone warning for %s: %v", userID, err)
 	}
 }
 
@@ -403,10 +425,19 @@ func (s *Service) ClearCloneWarning(ctx context.Context, userID string) {
 func (s *Service) ClaimDeviceNotice(ctx context.Context, userID string, at time.Time) bool {
 	rs, err := s.riskStore()
 	if err != nil {
+		if s.logger != nil {
+			s.logger.Warn("auth: claim new-device notice: %v", err)
+		}
 		return false
 	}
 	ok, err := rs.ClaimDeviceNotice(ctx, userID, at.UTC(), at.UTC().Add(-mfa.DeviceNoticeWindow))
-	return err == nil && ok
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Warn("auth: claim new-device notice for %s: %v", userID, err)
+		}
+		return false
+	}
+	return ok
 }
 
 // SendNewDeviceNotice mails the account about a sign-in from an
