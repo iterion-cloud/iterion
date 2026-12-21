@@ -133,6 +133,21 @@ Measure with a fresh process for each sample. Compare the package time
 and test results together, since the first test to use a shared input
 pays for it. A faster package shortens CI only if it delays completion.
 
+## Testing a wire limit after compaction
+
+In [#4541](https://github.com/iterion-cloud/iterion/issues/4541) the
+sandbox replay and capture tests each built 40,000 short turns to put
+the summary over the 4 MiB channel limit. The limit counts encoded
+bytes. Both fixtures now build 5,200 distinct turns. Each summary line
+keeps 140 ampersands, which Go encodes as six bytes each in JSON.
+Even with eight turns set aside, that accounts for 4,361,280 bytes.
+
+Check the reason for refusal in each test. A snapshot that fails to
+decode or has nothing to summarize would miss the path under test.
+Keep the cases where compaction makes the snapshot fit, too. When
+measuring the five affected tests locally, include the quarantined
+seed case from #3512.
+
 ## Starting long packages early
 
 Go 1.26 starts package tests in argument order and can run several at

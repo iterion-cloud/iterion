@@ -35,19 +35,28 @@ func oversizeSlotConversation(n int) []api.Message {
 	return msgs
 }
 
-// unshrinkableSlotConversation is a session no compaction brings under the
-// budget: tens of thousands of short turns, so even the one-line-per-message
-// summary of ALL of them is over it and no recent window helps. The
-// deliverable shape is oversizeSlotConversation — few messages, each huge.
+// unshrinkableSlotConversation stays over the wire budget even when
+// every turn is summarized. The first 160 runes retain all 140 ampersands
+// per turn. json.Marshal writes each as six bytes (\u0026), so even the
+// summary of 5,200 turns minus the eight most recent exceeds 4 MiB.
 func unshrinkableSlotConversation() []api.Message {
-	msgs := make([]api.Message, 0, 40_000)
-	for i := range 40_000 {
+	const turns = 5_200
+	padding := strings.Repeat("&", 140) + strings.Repeat("z", 60)
+	msgs := make([]api.Message, 0, turns)
+	for i := range turns {
 		msgs = append(msgs, api.Message{
 			Role:    "user",
-			Content: []api.ContentBlock{{Type: "text", Text: fmt.Sprintf("turn-%d:", i) + strings.Repeat("z", 200)}},
+			Content: []api.ContentBlock{{Type: "text", Text: fmt.Sprintf("turn-%d:", i) + padding}},
 		})
 	}
 	return msgs
+}
+
+func requireOversizeSummary(t *testing.T, raw []byte) {
+	t.Helper()
+	if _, _, err := constrainSessionSnapshotForWire(raw); err == nil || !strings.Contains(err.Error(), "once compacted") {
+		t.Fatalf("want the %d-byte fixture to exceed the budget after compaction, got %v", len(raw), err)
+	}
 }
 
 // The pre-spawn seed reads the SESSION KEY, so for a shared session_slot it
@@ -205,9 +214,7 @@ func TestSandboxSeed_AnUnboundableSessionIsLeftBehindNotFailed(t *testing.T) {
 	store := newNodeSessionStore()
 	store.save(runID, "assistant_conversation", unshrinkableSlotConversation())
 	raw := store.LoadSnapshot(runID, "assistant_conversation")
-	if _, _, err := constrainSessionSnapshotForWire(raw); err == nil {
-		t.Fatalf("the %d-byte fixture is deliverable once compacted — it drives no refusal", len(raw))
-	}
+	requireOversizeSummary(t, raw)
 
 	ctx := withRuntimeContext(context.Background(), runID, store)
 	var logs strings.Builder
@@ -361,10 +368,7 @@ func TestSandboxMirror_ARefusedSeedKeepsTheSessionsConversation(t *testing.T) {
 	store := newNodeSessionStore()
 	store.save(runID, "assistant_conversation", unshrinkableSlotConversation())
 	before := len(store.load(runID, "assistant_conversation"))
-	raw := store.LoadSnapshot(runID, "assistant_conversation")
-	if _, _, err := constrainSessionSnapshotForWire(raw); err == nil {
-		t.Fatalf("the %d-byte fixture is deliverable once compacted — it drives no refusal", len(raw))
-	}
+	requireOversizeSummary(t, store.LoadSnapshot(runID, "assistant_conversation"))
 
 	capture, err := json.Marshal([]api.Message{{
 		Role:    "user",
@@ -620,9 +624,7 @@ func TestSandboxSeed_ATaskCarryingItsHistoryIsSeededNothingAndStillMirrors(t *te
 		store := newNodeSessionStore()
 		store.save(runID, "assistant_conversation", unshrinkableSlotConversation())
 		before := len(store.load(runID, "assistant_conversation"))
-		if _, _, err := constrainSessionSnapshotForWire(store.LoadSnapshot(runID, "assistant_conversation")); err == nil {
-			t.Fatal("the fixture is deliverable: the seed would not refuse it and no crossing would be blind")
-		}
+		requireOversizeSummary(t, store.LoadSnapshot(runID, "assistant_conversation"))
 		script, says := envelopeScript(t, 1,
 			delegate.NewSessionCaptureEnvelope(mustMarshalMessages(t, []api.Message{{
 				Role:    "user",
