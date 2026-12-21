@@ -527,7 +527,7 @@ func TestLiveEventsStopJoinsABlockedDelivery(t *testing.T) {
 // not join keeps its registration and the Service FileSource stays open; a
 // later stop finishes the cleanup and closes the source.
 func TestLiveEventsExpiredStopCancelsAndKeepsUnjoinedState(t *testing.T) {
-	svc, _ := newStreamTestService(t)
+	svc, _, _ := newLiveEventsService(t)
 	seedStreamRun(t, svc, "r", 1)
 	hold, held := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(hold) })
@@ -542,6 +542,9 @@ func TestLiveEventsExpiredStopCancelsAndKeepsUnjoinedState(t *testing.T) {
 	defer sub.Close()
 	// Runs first on a failed assertion: Close joins the held merge.
 	defer release()
+	// Let the only replay batch reach the consumer. Cancelling during
+	// Ship can end the merge directly, bypassing the finish hook we hold.
+	awaitEvents(t, sub, 5*time.Second, func(evs []*store.Event) bool { return len(evs) >= 1 })
 	expired, cancel := context.WithCancel(t.Context())
 	cancel()
 	if err := svc.liveEvents.stop(expired); err == nil {

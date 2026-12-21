@@ -1141,6 +1141,7 @@ func TestAlertSubscriptionWaitsForTheRegistration(t *testing.T) {
 	if _, err := svc.manager.Register(ctx, "r"); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { svc.manager.Deregister("r") })
 	opened := make(chan error, 1)
 	go func() {
 		sub, err := runstream.SubscribeEventsCursor(ctx, svc.StreamSource(), "r", runstream.EventCursor{Seq: 0, After: true})
@@ -1151,7 +1152,9 @@ func TestAlertSubscriptionWaitsForTheRegistration(t *testing.T) {
 		defer sub.Close()
 		opened <- nil
 	}()
-	time.Sleep(300 * time.Millisecond) // the fetch is now parked in the wait
+	awaitCondition(t, 2*time.Second, "subscription waiting for registration", func() bool {
+		return alertWaiters(svc, "r") == 1
+	})
 	select {
 	case err := <-opened:
 		t.Fatalf("the subscribe returned before the registration existed (M16): %v", err)
@@ -1364,6 +1367,7 @@ func TestAlertSubscriptionBoundedWhenNoRegistrationComes(t *testing.T) {
 	if _, err := svc.manager.Register(ctx, "r"); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { svc.manager.Deregister("r") })
 	waitCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	started := time.Now()
@@ -1373,8 +1377,9 @@ func TestAlertSubscriptionBoundedWhenNoRegistrationComes(t *testing.T) {
 	}
 	defer sub.Close()
 	t.Logf("subscribe completed in %s", time.Since(started))
-	if elapsed := time.Since(started); elapsed > 5*time.Second {
-		t.Fatalf("the fetch took %s, want the bounded wait", elapsed)
+	// Keep the full registration window even when no producer registers.
+	if elapsed := time.Since(started); elapsed < 2*time.Second || elapsed > 5*time.Second {
+		t.Fatalf("the fetch took %s, want the 2s registration wait within 5s", elapsed)
 	}
 	// The subscription works: a persisted event still reaches it.
 	persisted, err := native.AppendEvent(valueCtx(t, native, "r"), "r", store.Event{Type: store.EventNodeFinished, NodeID: "live"})
@@ -1486,84 +1491,28 @@ func TestHumanWaitWithRootPinsTheValidatedRow(t *testing.T) {
 	}
 }
 
-// H3 (witness): one alert, one frame across an epoch end that races the
-// alert's delivery. The merge parks INSIDE its Ship — a stalled consumer
-// fills the pipe, the dispatch publishes both carriers of one alert, then
-// the epoch ends — so the epoch's end lands while the merge still holds both
-// copies. Without the park's drain-under-dedup the same alert ships twice on
-// the wire; with it, once. Mutation: removing the drain re-reddens this test
-// on its own assertion (verified with the reviewer's overlay harness).
+// H3: hold the merge in Ship while a single alert queues on both lanes.
+// Serve the closing registry lane first. Without the dedup drain at close,
+// the broker copy then reaches the consumer ahead of the fence as well.
 func TestAlertEpochEndDoesNotDoubleDeliver(t *testing.T) {
-	for trial := 0; trial < 10; trial++ {
-		doubleDeliveryTrial(t, trial)
-	}
-}
+	h := holdALaneMerge(t)
+	h.svc.alertManager.Observe(store.Event{
+		RunID: "r", Type: store.EventBudgetWarning, NodeID: "n",
+		Timestamp: time.Now(), Data: map[string]any{"dimension": "ax"},
+	})
+	h.svc.alertManager.ReleaseRun("r")
+	h.svc.broker.Publish(store.Event{RunID: "r", Type: store.EventAlert, NodeID: "fence"})
 
-func doubleDeliveryTrial(t *testing.T, trial int) {
-	svc, native, _ := newLiveEventsService(t, WithAlerts(AlertSettings{}))
-	ctx := t.Context()
-	if err := seedOriginRun(ctx, native, "r", "A", store.LegacyValueFormat, store.RunStatusRunning, 1); err != nil {
-		t.Fatal(err)
-	}
-	bound := boundOriginCtx(t, svc, "r")
-	merge, err := runstream.SubscribeEventsCursor(bound, svc.StreamSource(), "r", runstream.EventCursor{Seq: 0, After: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer merge.Close()
-	time.Sleep(300 * time.Millisecond)
-
-	// Stall: 12 rows, 15ms apart, nobody reading the merge output.
-	r, err := native.LoadRun(ctx, "r")
-	if err != nil {
-		t.Fatal(err)
-	}
-	boundApp, err := store.BindRunValueFormat(ctx, r)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for k := 0; k < 12; k++ {
-		if _, err := native.AppendEvent(boundApp, "r", store.Event{Type: store.EventNodeStarted, NodeID: "k"}); err != nil {
-			t.Fatal(err)
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	time.Sleep(150 * time.Millisecond)
-
-	// Synchronous dispatch while blocked, then the epoch ends.
-	svc.alertManager.Observe(store.Event{RunID: "r", Type: store.EventBudgetWarning, NodeID: "n", Timestamp: time.Now(), Data: map[string]any{"dimension": "ax"}})
-	svc.alertManager.ReleaseRun("r")
-	time.Sleep(400 * time.Millisecond)
-
-	// Unblock and count on the wire.
-	alerts := 0
-	deadline := time.After(3 * time.Second)
-	events := merge.Events()
-	errs := merge.Errors()
-reading:
-	for {
-		select {
-		case batch, ok := <-events:
-			if !ok {
-				break reading
-			}
-			for _, ev := range batch {
-				if ev.Type == store.EventAlert {
-					alerts++
-				}
-			}
-		case err, ok := <-errs:
-			if !ok {
-				errs = nil
-				continue
-			}
-			_ = err
-		case <-deadline:
-			break reading
+	r := &streamReader{sub: h.sub}
+	r.until(t, 10*time.Second, "the fence", func(r *streamReader) bool { return hasNodeID(r.alerts, "fence") })
+	var delivered int
+	for _, ev := range r.alerts {
+		if ev.NodeID != "fence" && !strings.HasPrefix(ev.NodeID, "fill-") {
+			delivered++
 		}
 	}
-	if alerts >= 2 {
-		t.Errorf("trial %d: DOUBLE DELIVERY: %d alert frames for one alert", trial, alerts)
+	if delivered != 1 || !withAxis(r.alerts, store.EventAlert, "ax") {
+		t.Fatalf("got %v, want exactly one budget alert on ax besides the fillers and fence", describe(r.alerts))
 	}
 }
 
