@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/dsl/parser/parsertest"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
@@ -133,6 +135,70 @@ func TestRunnerACPRequiresAdmittedTenant(t *testing.T) {
 				t.Fatalf("unverified ACP identity: %v", err)
 			}
 		})
+	}
+}
+
+// Q12: two tenants of one runner keep separate resolved launchers and
+// replies; each delivery resolves only its own tenant/run pair.
+func TestQ12ACPTwoTenantsKeepSeparateLaunchers(t *testing.T) {
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var providerA, providerB, resolutions atomic.Int32
+	r := &Runner{cfg: Config{Store: st, WorkDir: t.TempDir(), Logger: iterlog.Nop(),
+		ACPProvidersFor: func(tenantID, runID string) ([]acp.TurnProvider, error) {
+			resolutions.Add(1)
+			switch {
+			case tenantID == "team-a" && runID == "run-a":
+				p := acptest.Provider(t, func(api.CreateMessageRequest) string {
+					providerA.Add(1)
+					return `{"text":"tenant-a"}`
+				})
+				return []acp.TurnProvider{*p}, nil
+			case tenantID == "team-b" && runID == "run-b":
+				p := acptest.Provider(t, func(api.CreateMessageRequest) string {
+					providerB.Add(1)
+					return `{"text":"tenant-b"}`
+				})
+				return []acp.TurnProvider{*p}, nil
+			default:
+				t.Errorf("resolver called for unexpected tenant/run %q/%q", tenantID, runID)
+				return nil, nil
+			}
+		}}}
+	wf := runnerACPWorkflow(t)
+	build := func(tenant, runID string) (context.Context, runtime.NodeExecutor) {
+		t.Helper()
+		ctx := preparedRunnerFixture(t, store.WithTenant(t.Context(), tenant), r, runID)
+		ctx = store.WithLeaseIdentity(ctx, tenant, "")
+		msg := &queue.RunMessage{RunID: runID, TenantID: tenant, WorkflowName: "wf"}
+		exec, _, err := r.buildExecutor(ctx, msg, wf, t.TempDir(), iterlog.Nop(), nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { closeExecutor(exec) })
+		return ctx, exec
+	}
+	ctxA, execA := build("team-a", "run-a")
+	ctxB, execB := build("team-b", "run-b")
+	if resolutions.Load() != 0 || providerA.Load() != 0 || providerB.Load() != 0 {
+		t.Fatalf("resolution started before dispatch: res=%d a=%d b=%d", resolutions.Load(), providerA.Load(), providerB.Load())
+	}
+	outA, err := execA.Execute(ctxA, wf.Nodes["work"], nil)
+	if err != nil || outA["text"] != "tenant-a" {
+		t.Fatalf("tenant A: out=%v err=%v", outA, err)
+	}
+	outB, err := execB.Execute(ctxB, wf.Nodes["work"], nil)
+	if err != nil || outB["text"] != "tenant-b" {
+		t.Fatalf("tenant B: out=%v err=%v", outB, err)
+	}
+	outA2, err := execA.Execute(ctxA, wf.Nodes["work"], nil)
+	if err != nil || outA2["text"] != "tenant-a" {
+		t.Fatalf("tenant A repeat: out=%v err=%v", outA2, err)
+	}
+	if resolutions.Load() != 2 || providerA.Load() != 2 || providerB.Load() != 1 {
+		t.Fatalf("res=%d a=%d b=%d, want 2/2/1", resolutions.Load(), providerA.Load(), providerB.Load())
 	}
 }
 
