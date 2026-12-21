@@ -121,11 +121,11 @@ pays for it. A faster package shortens CI only if it delays completion.
 ## Starting long packages early
 
 Go 1.26 starts package tests in argument order and can run several at
-once. On the unit shards, `scripts/ci/testshards -longest-first` starts
+once. On unit and race shards, `scripts/ci/testshards -longest-first` starts
 each shard with its heaviest package, breaking ties by import path.
 All other packages stay in path order. The option requires `-weights`
-and preserves shard membership. Without the flag, including on the race
-shards, all packages stay in path order.
+and preserves shard membership. Without the flag all packages stay in
+path order.
 
 For [#4523](https://github.com/iterion-cloud/iterion/issues/4523),
 `pkg/server` was package 116 of 130 on unit shard 1 in path order.
@@ -135,7 +135,13 @@ packages in descending weight order delayed `internal/ciguard` until
 Go build cache. Its own tests also compile packages. Check with an
 empty cache as well as a warm one when changing the order.
 
-Compare the same unit command with and without `-longest-first`. Sort the lists
+For [#4530](https://github.com/iterion-cloud/iterion/issues/4530), the
+race partition also put `pkg/server` at 116 of 130. In a four-core run
+it started 684 s after the first package. The flag moved it to the front
+of shard 1 and `pkg/runtime` to the front of shard 2. Shard 0 already
+started with `bots`. Keep the separate measured weights for each suite.
+
+Compare the same command with and without `-longest-first`. Sort the lists
 to check membership before comparing their timings. Use `go test -json`
 with `-count=1` to compare package start and finish times. Check all
 three jobs on CI as well. A long first package can delay printed

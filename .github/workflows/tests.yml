@@ -1023,11 +1023,10 @@ jobs:
     # `$( )`: inline substitution loses the splitter's exit code, and an
     # empty-shard refusal would degrade into `go test` with no package
     # arguments. The weights table carries measured -race package durations;
-    # LPT packs the three shards to near-equal weight, and the three heaviest
-    # rows (bots, pkg/server, internal/fswatch) each lead one shard. The leg's
-    # wall is the larger of its heaviest package (bots, one sequential test
-    # binary) and its shard's load spread over the runner's parallel test
-    # slots; LPT balances the second, only splitting bots lowers the first.
+    # LPT balances the total weight. As in test-unit, start the heaviest
+    # package of each shard first so the runner can overlap its tests with
+    # the rest. Keep the others in path order so early build-heavy packages
+    # such as internal/ciguard still start promptly (#4530).
     #
     # -race REQUIRES cgo, so this leg overrides the repo-wide CGO_ENABLED=0;
     # the scale set's image (ci/arc-runner) and ubuntu-latest both ship gcc.
@@ -1122,7 +1121,7 @@ jobs:
         # (scripts/ci/test-quarantine.tsv) are skipped here and run nightly.
         run: |
           set -euo pipefail
-          pkgs=$(go run -mod=vendor ./scripts/ci/testshards -n 3 -i ${{ matrix.shard }} -skip '^github\.com/iterion-cloud/iterion/(e2e|pkg/sandbox/kubernetes)$' -weights scripts/ci/test-shards-weights.tsv)
+          pkgs=$(go run -mod=vendor ./scripts/ci/testshards -n 3 -i ${{ matrix.shard }} -skip '^github\.com/iterion-cloud/iterion/(e2e|pkg/sandbox/kubernetes)$' -weights scripts/ci/test-shards-weights.tsv -longest-first)
           quarantine=$(go run -mod=vendor ./scripts/ci/testquarantine -list scripts/ci/test-quarantine.tsv -skip)
           echo "shard ${{ matrix.shard }} runs $(echo "$pkgs" | wc -w) packages"
           go test -race -mod=vendor -count=1 -timeout 2400s -skip "$quarantine" $pkgs

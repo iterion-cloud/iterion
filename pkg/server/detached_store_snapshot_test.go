@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/pat"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
 // markUsedSignal is a PAT store that reports each MarkUsed it receives.
@@ -40,5 +42,43 @@ func TestPATMarkUsedGoesToTheStoreThatAuthenticated(t *testing.T) {
 	case <-sig.called:
 	case <-time.After(10 * time.Second):
 		t.Fatal("the detached last_used_at write never reached the store that authenticated the token")
+	}
+}
+
+// Hold the write until the request has returned and the store has changed.
+// This exercises the default ledger even when the worker runs immediately.
+type pendingUse chan func(secrets.UseRecorder)
+
+func (p pendingUse) RecordUse(ctx context.Context, use secrets.CredentialUse) {
+	p <- func(r secrets.UseRecorder) { r.RecordUse(ctx, use) }
+}
+
+type webhookMarks struct {
+	webhooks.ConfigStore
+	id string
+}
+
+func (m *webhookMarks) MarkUsed(_ context.Context, id string, _ time.Time) error {
+	m.id = id
+	return nil
+}
+
+func TestWebhookMarkUsedGoesToTheRequestStore(t *testing.T) {
+	s := &Server{}
+	ledger := s.credentialUses()
+	writes := make(pendingUse, 1)
+	s.credUses = writes
+	original := &webhookMarks{}
+	s.webhookConfigs = original
+	s.markWebhookUsed(webhooks.Config{ID: "hook", TenantID: "team"})
+	s.webhookConfigs = nil
+	select {
+	case write := <-writes:
+		write(ledger)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the webhook use was never recorded")
+	}
+	if original.id != "hook" {
+		t.Fatalf("the request store marked %q, want hook", original.id)
 	}
 }
