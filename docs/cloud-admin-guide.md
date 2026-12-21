@@ -255,10 +255,13 @@ relaxations that ask fresh proof. A session that skipped the held factor
 owes it before landing where a role requires enrolment. `remember_seconds`
 bounds the hashed, revocable remember-device cookie issued after a full
 sign-in that proved a held factor: it clears signals, never a proof, and
-password changes, resets and sign-out everywhere retire it. Sign-ins from
-unrecognised devices send at most one notice per account per day when
-mail is enabled. Accounts can review and revoke devices in Studio;
-personal access tokens never carry a device cookie.
+password changes, resets, sign-out everywhere, shortening or disabling the
+duration, and a rotation of the active sealing key retire it. Sign-ins from
+unrecognised devices send at most one notice per account per day when mail
+is enabled, whatever the remember duration or outcome. Accounts can review
+and revoke devices in Studio under a fresh account-security proof; the list
+shows the client and a coarsened network. Personal access tokens never
+carry a device cookie.
 
 #### Activate MFA policy enforcement
 

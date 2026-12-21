@@ -27,24 +27,52 @@ func strongProofAssurance(a mfa.Assurance) bool {
 	return false
 }
 
-// RememberDuration is the account's effective remember-device duration;
-// zero disables remembered devices.
-func (s *Service) RememberDuration(ctx context.Context) (time.Duration, error) {
-	if s.records == nil {
+// RememberDuration is the account's effective remember-device duration:
+// the shortest non-nil value along the account's own scopes (platform, its
+// orgs and its teams). Zero disables remembered devices.
+func (s *Service) RememberDuration(ctx context.Context, userID string) (time.Duration, error) {
+	if s.records == nil || userID == "" {
 		return 0, nil
 	}
+	scopes := []mfa.Scope{mfa.AccountScope()}
+	memberships, err := s.store.ListMembershipsByUser(ctx, userID)
+	if err != nil {
+		return 0, err
+	}
+	for _, m := range memberships {
+		t, err := s.store.GetTeam(ctx, m.TeamID)
+		if errors.Is(err, identity.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		if t.OrgID != "" {
+			scopes = append(scopes, mfa.ScopeForTeam(t.OrgID, m.TeamID))
+		}
+	}
+	orgs, err := s.store.ListOrgMembershipsByUser(ctx, userID)
+	if err != nil {
+		return 0, err
+	}
+	for _, o := range orgs {
+		scopes = append(scopes, mfa.ScopeForOrg(o.OrgID))
+	}
 	var d time.Duration
-	err := s.policyRead(ctx, func(tx context.Context) error {
+	var shortest int64
+	err = s.policyRead(ctx, func(tx context.Context) error {
 		snap, err := s.records.store.PolicySnapshot(tx, nil, -1)
 		if err != nil {
 			return err
 		}
-		eff := snap.Effective(mfa.AccountScope())
-		if eff.Mode == "" {
-			eff.Mode = "every_login"
+		for _, scope := range scopes {
+			eff := snap.Effective(scope)
+			if eff.RememberSeconds != nil && *eff.RememberSeconds >= 0 && (shortest == 0 || *eff.RememberSeconds < shortest) {
+				shortest = *eff.RememberSeconds
+			}
 		}
-		if eff.RememberSeconds != nil && *eff.RememberSeconds > 0 {
-			d = time.Duration(*eff.RememberSeconds) * time.Second
+		if shortest > 0 {
+			d = time.Duration(shortest) * time.Second
 		}
 		return nil
 	})
@@ -56,7 +84,7 @@ func (s *Service) RememberDuration(ctx context.Context) (time.Duration, error) {
 // a live remembered device (touched), else a fresh one stored under its
 // keyed digest. known reports an existing device. Zero ttl disables it.
 func (s *Service) RememberDevice(ctx context.Context, userID, presented, network, userAgent string, now time.Time) (token string, known bool, err error) {
-	ttl, err := s.RememberDuration(ctx)
+	ttl, err := s.RememberDuration(ctx, userID)
 	if err != nil || ttl <= 0 {
 		return "", false, err
 	}
@@ -73,7 +101,9 @@ func (s *Service) RememberDevice(ctx context.Context, userID, presented, network
 			if d, found, e := ds.DeviceByDigest(ctx, userID, kid, digest); e == nil && found &&
 				now.Before(d.ExpiresAt) && now.Before(d.CreatedAt.Add(ttl)) && d.CredentialVersion == u.CredentialVersion &&
 				d.StandingStamp == u.StandingStamp && u.Status == identity.UserStatusActive {
-				_ = ds.TouchDevice(ctx, userID, d.ID, now.UTC(), network, userAgent)
+				if now.Sub(d.LastSeen) >= time.Minute {
+					_ = ds.TouchDevice(ctx, userID, d.ID, now.UTC(), network, userAgent)
+				}
 				return presented, true, nil
 			}
 		}
@@ -129,7 +159,7 @@ func (s *Service) Signals(ctx context.Context, in RiskInputs) (mfa.RiskSignals, 
 		// sign-out everywhere, disable) retires the device: its versions no
 		// longer match the live account row. The effective remember duration
 		// bounds it too, so shortening the policy retires longer-lived records.
-		ttl, ttlErr := s.RememberDuration(ctx)
+		ttl, ttlErr := s.RememberDuration(ctx, in.AccountID)
 		if ttlErr != nil {
 			return mfa.AllSignals(), ttlErr
 		}
@@ -258,28 +288,102 @@ func NewDeviceToken() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(raw[:]), nil
 }
 
-func (s *Service) ListDevices(ctx context.Context, userID string) ([]mfa.RememberedDevice, error) {
+func deviceLive(u identity.User, d mfa.RememberedDevice, now time.Time, ttl time.Duration) bool {
+	return now.Before(d.ExpiresAt) && ttl > 0 && now.Before(d.CreatedAt.Add(ttl)) &&
+		u.Status == identity.UserStatusActive &&
+		d.CredentialVersion == u.CredentialVersion && d.StandingStamp == u.StandingStamp
+}
+
+func (s *Service) validDevices(ctx context.Context, userID string) ([]mfa.RememberedDevice, error) {
 	ds, err := s.deviceStore()
 	if err != nil {
 		return nil, err
 	}
-	return ds.DevicesByUser(ctx, userID)
+	u, err := s.store.GetUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	ttl, err := s.RememberDuration(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := ds.DevicesByUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	now := s.now().UTC()
+	out := rows[:0]
+	for _, d := range rows {
+		if deviceLive(u, d, now, ttl) {
+			out = append(out, d)
+		}
+	}
+	return out, nil
 }
 
-func (s *Service) RevokeDevice(ctx context.Context, userID, id string) error {
+// RememberedDevices lists the caller's live remembered devices under the
+// account-security action (a restricted or stale session is refused).
+func (s *Service) RememberedDevices(ctx context.Context, actor Identity) ([]mfa.RememberedDevice, error) {
+	if _, _, err := s.authorizeAction(ctx, actor, accountAction("list-remembered-devices", actor.UserID)); err != nil {
+		return nil, err
+	}
+	return s.validDevices(ctx, actor.UserID)
+}
+
+// RevokeRememberedDevice deletes one of the caller's own devices under the
+// account-security action.
+func (s *Service) RevokeRememberedDevice(ctx context.Context, actor Identity, id string) error {
+	if _, _, err := s.authorizeAction(ctx, actor, accountAction("revoke-remembered-device", actor.UserID)); err != nil {
+		return err
+	}
 	ds, err := s.deviceStore()
 	if err != nil {
 		return err
 	}
-	return ds.DeleteDevice(ctx, userID, id)
+	return ds.DeleteDevice(ctx, actor.UserID, id)
 }
 
-func (s *Service) RevokeDevices(ctx context.Context, userID string) error {
+// RevokeRememberedDevices deletes all of the caller's own devices under the
+// account-security action.
+func (s *Service) RevokeRememberedDevices(ctx context.Context, actor Identity) error {
+	if _, _, err := s.authorizeAction(ctx, actor, accountAction("revoke-remembered-devices", actor.UserID)); err != nil {
+		return err
+	}
 	ds, err := s.deviceStore()
 	if err != nil {
 		return err
 	}
-	return ds.DeleteDevices(ctx, userID)
+	return ds.DeleteDevices(ctx, actor.UserID)
+}
+
+// KnownDevice reports whether token names a stored device of the account
+// that is still bound to the live credential state (for the new-device
+// notice and throttled touch). Unlike a remembered device it stays
+// recognised when the remember duration is disabled or shortened: the
+// notice asks whether the browser is known, not whether it may skip a
+// factor.
+func (s *Service) KnownDevice(ctx context.Context, userID, token string, now time.Time) bool {
+	if token == "" || s.records == nil || userID == "" {
+		return false
+	}
+	ds, err := s.deviceStore()
+	if err != nil {
+		return false
+	}
+	kid, digest, err := s.records.factors.DeviceDigest(token)
+	if err != nil {
+		return false
+	}
+	d, found, err := ds.DeviceByDigest(ctx, userID, kid, digest)
+	if err != nil || !found {
+		return false
+	}
+	u, err := s.store.GetUser(ctx, userID)
+	if err != nil {
+		return false
+	}
+	return now.Before(d.ExpiresAt) && u.Status == identity.UserStatusActive &&
+		d.CredentialVersion == u.CredentialVersion && d.StandingStamp == u.StandingStamp
 }
 
 func (s *Service) TouchDevice(ctx context.Context, userID, token, network, userAgent string, now time.Time) {

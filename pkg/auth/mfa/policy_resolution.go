@@ -104,7 +104,7 @@ func (p PolicySpec) Validate(scope Scope, parent PolicySpec) error {
 	if !platform && (!subset(p.Methods, parent.Methods) || !subset(p.Classes, parent.Classes) || !subset(p.Algorithms, parent.Algorithms) ||
 		!subset(p.TOTPAlgorithms, parent.TOTPAlgorithms) || !subset(p.PasswordlessClasses, parent.PasswordlessClasses) || !subset(p.PasswordlessAlgorithms, parent.PasswordlessAlgorithms) ||
 		(p.RequirePQTransport != nil && !*p.RequirePQTransport && *parent.RequirePQTransport) ||
-		(p.RememberSeconds != nil && parent.RememberSeconds != nil && *p.RememberSeconds > *parent.RememberSeconds) ||
+		(p.RememberSeconds != nil && (parent.RememberSeconds == nil || *p.RememberSeconds > *parent.RememberSeconds)) ||
 		(p.RiskRules != nil && !subset(parent.RiskRules, p.RiskRules))) {
 		return fmt.Errorf("policy would override parent")
 	}

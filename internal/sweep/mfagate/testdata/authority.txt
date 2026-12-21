@@ -45,7 +45,10 @@ action pkg/auth.Service.PlanAction construct-pkg/auth.Starter 1
 action pkg/auth.Service.PlanAction pkg/auth.Service.actionRequest 1
 action pkg/auth.Service.PlanAction pkg/auth.evaluateAction 1
 action pkg/auth.Service.PlatformReplay pkg/auth.Service.platformAction 1
+action pkg/auth.Service.RememberedDevices pkg/auth.Service.authorizeAction 1
 action pkg/auth.Service.ReplayRemoval pkg/auth.Service.CheckStarter 1
+action pkg/auth.Service.RevokeRememberedDevice pkg/auth.Service.authorizeAction 1
+action pkg/auth.Service.RevokeRememberedDevices pkg/auth.Service.authorizeAction 1
 action pkg/auth.Service.ReserveOAuthRefresh pkg/auth.Service.OAuthRefreshReplay 1
 action pkg/auth.Service.ReserveOAuthRefresh pkg/auth.Service.writeStarter 1
 action pkg/auth.Service.ResumeLink pkg/auth.Service.StepUpArmed 1
@@ -2732,6 +2735,8 @@ scope pkg/auth.Service.CreateUserAndPersonalTeam pkg/identity.Store.ListMembersh
 scope pkg/auth.Service.DeleteOrgCascade pkg/identity.Store.ListMembershipsByTeam 1
 scope pkg/auth.Service.DeleteOrgCascade pkg/identity.Store.ListOrgMembershipsByOrg 1
 scope pkg/auth.Service.EraseUser pkg/identity.Store.ListOrgMembershipsByUser 1
+scope pkg/auth.Service.RememberDuration pkg/identity.Store.ListMembershipsByUser 1
+scope pkg/auth.Service.RememberDuration pkg/identity.Store.ListOrgMembershipsByUser 1
 scope pkg/auth.Service.FollowAddressInPersonalSpace pkg/identity.Store.ListMembershipsByUser 1
 scope pkg/auth.Service.FollowAddressInPersonalSpace pkg/identity.Store.ListOrgMembershipsByUser 1
 scope pkg/auth.Service.GrantOfOwnAcceptedInvitation pkg/identity.Store.GetMembership 1

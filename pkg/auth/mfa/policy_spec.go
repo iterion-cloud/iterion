@@ -89,6 +89,7 @@ type Guidance struct {
 	UserID             string    `json:"user_id"`
 	Lineage            string    `json:"lineage"`
 	Armed              bool      `json:"armed"`
+	Mode               string    `json:"mode,omitempty"`
 	Warnings           []Warning `json:"warnings,omitempty"`
 	Reason             string    `json:"reason,omitempty"`
 	TOTPRequiresPQ     []string  `json:"totp_requires_pq,omitempty"`

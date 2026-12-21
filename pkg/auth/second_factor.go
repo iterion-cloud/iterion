@@ -182,6 +182,7 @@ func (s *Service) opening(ctx context.Context, lc loginContext, root SessionRoot
 	// The adaptive signals are read once per attempt, outside the posting
 	// transaction; a failed read counts every signal (fail closed).
 	signals := mfa.RiskSignals(0)
+	riskFailed := false
 	if s.riskEval != nil {
 		in := riskInputsFrom(ctx)
 		in.AccountID = lc.user.ID
@@ -191,6 +192,10 @@ func (s *Service) opening(ctx context.Context, lc loginContext, root SessionRoot
 		got, err := s.riskEval.Signals(ctx, in)
 		if err != nil {
 			signals = mfa.AllSignals()
+			riskFailed = true
+			if s.logger != nil {
+				s.logger.Warn("auth: risk signals for account %s unavailable, keeping the held-factor challenge: %v", lc.user.ID, err)
+			}
 		} else {
 			signals = got
 		}
@@ -215,7 +220,7 @@ func (s *Service) opening(ctx context.Context, lc loginContext, root SessionRoot
 			lc = resolved
 		}
 		lc.user = row
-		req = mfa.Request{AccountID: row.ID, Root: root.ID, Generation: root.Generation, Use: mfa.Open, Scope: lc.scope(), Account: a, Verified: []mfa.Proof{primary}, Now: s.now().UTC(), RecordsArmed: s.records.Armed(), Signals: signals}
+		req = mfa.Request{AccountID: row.ID, Root: root.ID, Generation: root.Generation, Use: mfa.Open, Scope: lc.scope(), Account: a, Verified: []mfa.Proof{primary}, Now: s.now().UTC(), RecordsArmed: s.records.Armed(), Signals: signals, RiskFailed: riskFailed}
 		decision, err = s.policyDecision(ctx, row, &req)
 		return err
 	})
@@ -332,7 +337,12 @@ func (s *Service) renewIn(ctx context.Context, lc loginContext, prev Session) (l
 		return loginContext{}, err
 	}
 	lc.user = row
-	return s.signLogin(lc, prev.root(), v, mfa.Renew)
+	lc, err = s.signLogin(lc, prev.root(), v, mfa.Renew)
+	if err != nil {
+		return loginContext{}, err
+	}
+	lc.renewed = true
+	return lc, nil
 }
 func (s *Service) carriedSession(session Session) mfa.Assurance {
 	if sessionProof(session).valid("session") && s.trustedStamp(session.ProofStamp) {

@@ -281,7 +281,7 @@ func TestPolicyChanges(t *testing.T) {
 		f.put(policyPlatform, `{"remember_seconds":120}`)
 		time.Sleep(11 * time.Minute)
 		for _, raw := range []string{
-			`{}`, `{"roles":{"super_admin":{"required":false}}}`,
+			`{"roles":{"super_admin":{"required":false}}}`,
 			`{"remember_seconds":121}`, `{"remember_seconds":120,"categories":{"credentials":{"max_age_seconds":0}}}`,
 			`{"remember_seconds":120,"broken":["symmetric_legacy"]}`,
 		} {
@@ -290,6 +290,12 @@ func TestPolicyChanges(t *testing.T) {
 		v := f.put(policyPlatform, `{"remember_seconds":60}`)
 		if !slices.Contains(v.Effective.Methods, mfa.KindTOTP) {
 			f.Fatal("tighter policy lost an inherited method")
+		}
+		// Disabling remember_seconds is a tightening: the stale editor may
+		// write it without a fresh proof.
+		disabled := f.put(policyPlatform, `{}`)
+		if disabled.Effective.RememberSeconds != nil {
+			f.Fatal("disabling remember_seconds kept the previous duration")
 		}
 	})
 

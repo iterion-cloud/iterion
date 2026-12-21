@@ -27,7 +27,7 @@ func Compare(old, next PolicySpec) (rises []string, proof bool) {
 	}
 	proof = proof || !subset(old.RiskRules, next.RiskRules)
 	if (old.RememberSeconds == nil && next.RememberSeconds != nil && *next.RememberSeconds > 0) ||
-		(old.RememberSeconds != nil && (next.RememberSeconds == nil || *next.RememberSeconds > *old.RememberSeconds)) {
+		(old.RememberSeconds != nil && next.RememberSeconds != nil && *next.RememberSeconds > *old.RememberSeconds) {
 		proof = true
 	}
 	for k, rule := range next.Roles {

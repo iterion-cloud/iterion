@@ -30,7 +30,7 @@ const (
 // RememberedDevice is a recognised device of one account. Only the keyed
 // digest of its cookie is stored; the raw token exists only in the cookie.
 type RememberedDevice struct {
-	ID        string    `bson:"id" json:"id"`
+	ID        string    `bson:"_id" json:"id"`
 	UserID    string    `bson:"user_id" json:"-"`
 	KeyID     string    `bson:"key_id" json:"-"`
 	Digest    []byte    `bson:"digest" json:"-"`

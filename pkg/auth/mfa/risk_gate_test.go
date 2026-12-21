@@ -60,7 +60,9 @@ func TestRiskGateWitnesses(t *testing.T) {
 	})
 	t.Run("W115/BindingInGrace", func(t *testing.T) {
 		// A skipped opening landing where a level holds a requirement owes
-		// the held factor even while the account's grace runs.
+		// the held factor even while the account's grace runs. A role that
+		// requires enrolment but whose floor is still empty in grace sets
+		// LandingRequired without a binding requirement.
 		f := gateFixture()
 		r := enrolled(f, onRisk(f, f.open(f.password)))
 		r.Policy.Binding = []Requirement{{Scope: f.y, Minimum: AAL2}}
@@ -68,6 +70,24 @@ func TestRiskGateWitnesses(t *testing.T) {
 		if d := expectGate(t, r, ChallengeRequired); !slices.Equal(d.Candidates, []string{"T"}) {
 			t.Fatalf("required landing did not ask the held factor: %v", d.Candidates)
 		}
+		inGrace := enrolled(f, onRisk(f, f.open(f.password)))
+		inGrace.Policy.Binding = nil
+		inGrace.Policy.LandingRequired = true
+		inGrace.Scope = ScopeForTeam("Y", "TY")
+		if d := expectGate(t, inGrace, ChallengeRequired); !slices.Equal(d.Candidates, []string{"T"}) {
+			t.Fatalf("landing required in grace without a floor did not ask the held factor: %v", d.Candidates)
+		}
+		plain := enrolled(f, onRisk(f, f.open(f.password)))
+		plain.Scope = ScopeForTeam("X", "TX")
+		expectGate(t, plain, Full)
+	})
+	t.Run("RiskEvaluatorFailed", func(t *testing.T) {
+		f := gateFixture()
+		r := enrolled(f, onRisk(f, f.open(f.password)))
+		r.Policy.RiskRules = nil
+		r.RiskFailed = true
+		r.Risk = r.RiskFailed || r.Signals.Matches(r.Policy.RiskRules)
+		expectGate(t, r, ChallengeRequired)
 	})
 	t.Run("W136/LandingDebt", func(t *testing.T) {
 		f := gateFixture()

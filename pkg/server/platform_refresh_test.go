@@ -66,12 +66,12 @@ func platformTestPods(t *testing.T, declaredEmail string, pats auth.ProofStore, 
 		}
 		cfg := auth.Config{OrgSSO: options.providers, BootstrapAdminEmail: bootstrapEmail, Store: users, Sessions: sessions, Signer: signer, SignupMode: auth.SignupOpen, Records: rec, RefreshTTL: time.Hour,
 			Risk: auth.RiskFunc(func(context.Context, auth.RiskInputs) (mfa.RiskSignals, error) { return 0, nil })}
-		for _, apply := range options.configure {
-			apply(&cfg)
-		}
 		if options.authOnly && options.users != nil {
 			cfg.Mailer = &recordingMailer{}
 			cfg.PublicURL = "https://iterion.example"
+		}
+		for _, apply := range options.configure {
+			apply(&cfg)
 		}
 		svc, err := auth.NewService(cfg)
 		if err != nil {

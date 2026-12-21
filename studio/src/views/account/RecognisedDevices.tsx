@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { errorCodeOf } from "@/api/auth";
 import { Button } from "@/components/ui/Button";
 import { InlineBanner } from "@/components/ui/InlineBanner";
 import { useConfirm } from "@/hooks/useConfirm";
@@ -11,6 +12,14 @@ async function revoke(id: string | null) {
   await (id ? revokeRememberedDevice(id) : revokeRememberedDevices());
 }
 
+function describeDeviceError(error: unknown): string {
+  switch (errorCodeOf(error)) {
+    case "step_up_required": return "Confirm a fresh second-factor proof to manage recognised devices.";
+    case "restricted_session": return "This action needs full access to your account.";
+    default: return "The request could not be completed. Try again.";
+  }
+}
+
 export default function RecognisedDevices() {
   const { confirm, dialog } = useConfirm();
   const [busy, setBusy] = useState<string | null>(null);
@@ -20,7 +29,7 @@ export default function RecognisedDevices() {
   const act = async (id: string | null) => {
     const ok = await confirm({
       title: id ? "Revoke this device?" : "Revoke all remembered devices?",
-      message: "The next sign-in from a revoked device is treated as a new device and may ask for a fresh proof when on risk rules apply.",
+      message: "The next sign-in from a revoked device is treated as a new device and may ask for the held-factor challenge when risk rules apply.",
       confirmLabel: id ? "Revoke device" : "Revoke all",
       confirmVariant: "danger",
     });
@@ -31,7 +40,7 @@ export default function RecognisedDevices() {
       await revoke(id);
       await devices.refetch();
     } catch (e) {
-      setErr(e instanceof Error ? e.message : "The device could not be revoked.");
+      setErr(describeDeviceError(e));
     } finally {
       setBusy(null);
     }
@@ -47,7 +56,7 @@ export default function RecognisedDevices() {
         </p>
       </div>
       {err && <InlineBanner tone="danger" layout="inline">{err}</InlineBanner>}
-      {devices.isError ? <InlineBanner tone="danger" layout="inline">Devices are unavailable.</InlineBanner>
+      {devices.isError ? <InlineBanner tone="danger" layout="inline">{describeDeviceError(devices.error)}</InlineBanner>
         : devices.isPending ? <p className="text-xs text-fg-muted">Loading devices…</p>
         : !devices.data.length ? <p className="text-xs text-fg-muted">No remembered devices.</p>
         : <>

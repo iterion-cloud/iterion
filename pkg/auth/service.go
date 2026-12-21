@@ -439,7 +439,11 @@ type LoginResult struct {
 	// StrongProof reports that this sign-in verified a held second factor
 	// (or another non-primary strong proof) rather than skipping it under
 	// on_risk. Only such a sign-in may remember its device.
-	StrongProof    bool
+	StrongProof bool
+	// Renewed reports that the credential continues an existing session
+	// rather than opening one: neither a remembered device nor a new-device
+	// notice follows it.
+	Renewed        bool
 	User           identity.User
 	ActiveOrgID    string
 	ActiveOrgRole  identity.OrgRole
@@ -1220,6 +1224,8 @@ type loginContext struct {
 	root           SessionRoot
 	access         string
 	accessExpires  time.Time
+	// renewed marks a context continued by Refresh rather than a sign-in.
+	renewed bool
 }
 
 // prepareLogin builds a login's context from reads alone, so a caller can
@@ -1323,7 +1329,8 @@ func (lc loginContext) result(refresh string, refreshExpires time.Time) LoginRes
 	return LoginResult{
 		User:           lc.user,
 		Restricted:     lc.verdict.Restricted(),
-		StrongProof:    strongProofAssurance(lc.verdict.Assurance()),
+		StrongProof:    !lc.renewed && strongProofAssurance(lc.verdict.Assurance()),
+		Renewed:        lc.renewed,
 		ActiveOrgID:    lc.orgID,
 		ActiveOrgRole:  lc.orgRole,
 		ActiveTeamID:   lc.teamID,

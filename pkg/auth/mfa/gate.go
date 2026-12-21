@@ -41,7 +41,10 @@ type Request struct {
 	// Risk is set from them and the effective rules when the policy is
 	// resolved (resolvePolicy), or directly by a gate caller.
 	Signals RiskSignals
-	Risk    bool
+	// RiskFailed marks that the evaluator could not answer; Risk is then
+	// true whatever the configured rules.
+	RiskFailed bool
+	Risk       bool
 	// CheckOnly identifies preliminary admission or the restricted
 	// account replacement after an enrollment proof. Enrollment itself
 	// still requires its own verdict.
@@ -432,7 +435,7 @@ func (e evaluation) landing(a Assurance) (Outcome, []string) {
 	// A lineage that skipped the held factor under on_risk owes it before
 	// it lands where a level holds the account to a requirement, until a
 	// proof of that lineage proves a held factor (ADR-191 §4).
-	if e.riskDebt(a.Proofs) && len(e.Policy.Binding) > 0 {
+	if e.riskDebt(a.Proofs) && (e.Policy.LandingRequired || len(e.Policy.Binding) > 0) {
 		return StepUpRequired, e.matching(e.held)
 	}
 	if e.Account.Protected() && !slices.ContainsFunc(a.Proofs, func(p Proof) bool {

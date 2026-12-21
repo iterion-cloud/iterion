@@ -245,7 +245,10 @@ func (s Snapshot) ResolveFor(t *Timeline, f Facts, dest Scope, cat Category, now
 	if eff.RememberSeconds != nil {
 		p.Remember = time.Duration(*eff.RememberSeconds) * time.Second
 	}
-	info := Guidance{UserID: t.UserID, Armed: !armedAt.IsZero(), AllowedTOTP: []string{}}
+	info := Guidance{UserID: t.UserID, Armed: !armedAt.IsZero(), Mode: eff.Mode, AllowedTOTP: []string{}}
+	if info.Mode == "" {
+		info.Mode = "every_login"
+	}
 	for _, alg := range []string{SHA512, SHA1} {
 		if p.TOTPAllowed(alg, TransportPQ) {
 			info.AllowedTOTP = append(info.AllowedTOTP, alg)
@@ -263,10 +266,16 @@ func (s Snapshot) ResolveFor(t *Timeline, f Facts, dest Scope, cat Category, now
 			p.MaximumAge = time.Duration(*rule.MaxAgeSeconds) * time.Second
 		}
 	}
+	rules := s.assignments(f)
+	for _, r := range rules {
+		if r.applies(dest) {
+			p.LandingRequired = true
+			break
+		}
+	}
 	if armedAt.IsZero() {
 		return p, info
 	}
-	rules := s.assignments(f)
 	all := requirements(rules)
 	floors := map[Scope]Level{}
 	for _, r := range rules {

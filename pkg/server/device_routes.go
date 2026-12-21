@@ -1,7 +1,7 @@
 package server
 
 import (
-	"context"
+	"net"
 	"net/http"
 	"time"
 
@@ -42,25 +42,33 @@ func clientSummary(ua string) string {
 	return ua
 }
 
+// coarseNetwork narrows a client IP to its network prefix for display: /24
+// for IPv4, /64 for IPv6; anything unparseable is omitted.
+func coarseNetwork(ip string) string {
+	parsed := net.ParseIP(ip)
+	if parsed == nil {
+		return ""
+	}
+	if v4 := parsed.To4(); v4 != nil {
+		return v4.Mask(net.CIDRMask(24, 32)).String() + "/24"
+	}
+	return parsed.Mask(net.CIDRMask(64, 128)).String() + "/64"
+}
+
 // rememberDevice issues or refreshes the remember-device cookie after a full
 // sign-in that proved a held factor, bounded by the effective remember
-// duration. An unrecognised device triggers the throttled new-device notice.
+// duration.
 func (s *Server) rememberDevice(w http.ResponseWriter, r *http.Request, userID string) {
 	now := time.Now().UTC()
-	ttl, err := s.authSvc.RememberDuration(r.Context())
+	ttl, err := s.authSvc.RememberDuration(r.Context(), userID)
 	if err != nil || ttl <= 0 {
 		return
 	}
-	token, known, err := s.authSvc.RememberDevice(r.Context(), userID, s.deviceCookie(r), s.clientIP(r), r.UserAgent(), now)
+	token, _, err := s.authSvc.RememberDevice(r.Context(), userID, s.deviceCookie(r), s.clientIP(r), r.UserAgent(), now)
 	if err != nil || token == "" {
 		return
 	}
 	s.setDeviceCookie(w, token, now.Add(ttl))
-	if !known {
-		ctx := context.WithoutCancel(r.Context())
-		client, network := clientSummary(r.UserAgent()), s.clientIP(r)
-		go s.authSvc.SendNewDeviceNotice(ctx, userID, client, network, now)
-	}
 }
 
 type deviceView struct {
@@ -88,18 +96,17 @@ func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 		s.authError(w, r, auth.ErrNotDerivable)
 		return
 	}
-	rows, err := s.authSvc.ListDevices(r.Context(), actor.UserID)
+	rows, err := s.authSvc.RememberedDevices(r.Context(), actor)
 	if err != nil {
-		s.identityFailure(w, r, err)
+		s.authError(w, r, err)
 		return
 	}
-	now := time.Now().UTC()
 	out := deviceListResponse{Devices: []deviceView{}}
 	for _, d := range rows {
-		if !now.Before(d.ExpiresAt) {
-			continue
-		}
-		out.Devices = append(out.Devices, deviceView{ID: d.ID, CreatedAt: d.CreatedAt, LastSeenAt: d.LastSeen, ExpiresAt: d.ExpiresAt, Network: d.Network, UserAgent: d.UserAgent})
+		out.Devices = append(out.Devices, deviceView{
+			ID: d.ID, CreatedAt: d.CreatedAt, LastSeenAt: d.LastSeen, ExpiresAt: d.ExpiresAt,
+			Network: coarseNetwork(d.Network), UserAgent: clientSummary(d.UserAgent),
+		})
 	}
 	s.writeJSONFor(w, r, out)
 }
@@ -115,8 +122,8 @@ func (s *Server) handleRevokeDevice(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "device id required")
 		return
 	}
-	if err := s.authSvc.RevokeDevice(r.Context(), actor.UserID, id); err != nil {
-		s.identityFailure(w, r, err)
+	if err := s.authSvc.RevokeRememberedDevice(r.Context(), actor, id); err != nil {
+		s.authError(w, r, err)
 		return
 	}
 	s.auditTenant(r, actor.TeamID, "mfa.device.revoked", "user", actor.UserID, map[string]any{"device_id": id})
@@ -129,8 +136,8 @@ func (s *Server) handleRevokeDevices(w http.ResponseWriter, r *http.Request) {
 		s.authError(w, r, auth.ErrNotDerivable)
 		return
 	}
-	if err := s.authSvc.RevokeDevices(r.Context(), actor.UserID); err != nil {
-		s.identityFailure(w, r, err)
+	if err := s.authSvc.RevokeRememberedDevices(r.Context(), actor); err != nil {
+		s.authError(w, r, err)
 		return
 	}
 	s.auditTenant(r, actor.TeamID, "mfa.devices.revoked", "user", actor.UserID, nil)
