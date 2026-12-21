@@ -409,3 +409,97 @@ documents ConfigMap: one the chart renders, or an existing one.
 {{- end -}}
 
 {{- define "iterion.legal.mountPath" -}}/etc/iterion/legal{{- end -}}
+
+{{/*
+iterion.runnerACP validates runner.acp and returns "" when it is off. An
+enabled block the runner would refuse at start (the image and namespace
+predicates of pkg/backend/acp/isolated/kubernetes.go, the counts and byte
+limits of cmd/iterion/runner_acp.go), one that no runner would carry, or
+one that would bind the guest-namespace grants to the namespace's
+`default` account fails the render instead of reaching a pod. Durations
+are left to the runner, which refuses them at start.
+*/}}
+{{- define "iterion.runnerACP" -}}
+{{- $acp := .Values.runner.acp | default dict -}}
+{{- $k := $acp.kubernetes | default dict -}}
+{{- range $name, $v := dict "enabled" $acp.enabled "kubernetes.createNamespace" $k.createNamespace -}}
+{{- if not (or (kindIs "bool" $v) (kindIs "invalid" $v)) -}}
+{{- fail (printf "runner.acp.%s must be a boolean, got %v (%s): a string such as \"false\" would read as true" $name $v (kindOf $v)) -}}
+{{- end -}}
+{{- end -}}
+{{- if $acp.enabled -}}
+{{- if not .Values.runner.enabled -}}
+{{- fail "runner.acp.enabled with runner.enabled=false: no runner would carry the placement, while the guest-namespace Role would still bind the shared ServiceAccount the pools mount — enable the shared runner or leave runner.acp off" -}}
+{{- end -}}
+{{- range $name, $v := dict "image" $k.image "namespace" $k.namespace -}}
+{{- if not (or (kindIs "string" $v) (kindIs "invalid" $v)) -}}
+{{- fail (printf "runner.acp.kubernetes.%s must be a string, got %v (%s): quote it, or pass it with --set-string" $name $v (kindOf $v)) -}}
+{{- end -}}
+{{- end -}}
+{{- $image := $k.image | default "" -}}
+{{- $ns := $k.namespace | default "" -}}
+{{- if not (regexMatch "^[a-z0-9][a-z0-9.-]*(:[0-9]+)?(/[a-z0-9][a-z0-9_.-]*)+@sha256:[0-9a-f]{64}$" $image) -}}
+{{- fail (printf "runner.acp.kubernetes.image %q must be a registry/repository@sha256:<64 hex digits> reference when runner.acp.enabled" $image) -}}
+{{- end -}}
+{{- if or (not (regexMatch "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" $ns)) (eq $ns .Release.Namespace) (eq $ns "default") (hasPrefix "kube-" $ns) -}}
+{{- fail (printf "runner.acp.kubernetes.namespace %q must name a dedicated guest namespace: a DNS label, not the release namespace, default or kube-*" $ns) -}}
+{{- end -}}
+{{- range $key, $min := dict "maxCalls" 1 "requestBytes" 1 "responseBytes" 1 "frameBytes" 0 -}}
+{{- if lt (int64 (include "iterion.runnerACPInt" (dict "acp" $acp "key" $key))) (int64 $min) -}}
+{{- fail (printf "runner.acp.%s must be at least %d when runner.acp.enabled" $key $min) -}}
+{{- end -}}
+{{- end -}}
+{{- $command := .Values.runner.command | default list -}}
+{{- $args := .Values.runner.args | default list -}}
+{{- if and (empty $command) (empty $args) -}}
+{{- fail "runner.acp.enabled with empty runner.command and runner.args: the placement flags would replace the image's CMD and reach iterion without its `runner` subcommand — keep the subcommand in runner.args" -}}
+{{- end -}}
+{{- range $name, $list := dict "command" $command "args" $args -}}
+{{- range $arg := $list -}}
+{{- if regexMatch "^--?acp-" (toString $arg) -}}
+{{- fail (printf "runner.%s carries %q while runner.acp.enabled: runner.acp owns the shared runner's --acp-* flags (a duplicate is silently overridden, a second placement stops the runner at start)" $name $arg) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if has "--" $args -}}
+{{- fail "runner.args carries \"--\" while runner.acp.enabled: the placement flags appended after it would reach the runner as positional arguments, and the runner would start without ACP" -}}
+{{- end -}}
+{{- $sa := include "iterion.serviceAccountName" . -}}
+{{- if or (gt (len $sa) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" $sa)) -}}
+{{- fail (printf "runner.acp.enabled: the runner's ServiceAccount name %q is not a Kubernetes object name (lowercase DNS subdomain, no spaces)" $sa) -}}
+{{- end -}}
+{{- if eq $sa "default" -}}
+{{- fail "runner.acp.enabled with the namespace's `default` ServiceAccount (serviceAccount.name default, or serviceAccount.create=false with no name): the guest-namespace Role would bind it, handing its verbs to every pod of the namespace that names no account — name the runner's dedicated account (serviceAccount.name)" -}}
+{{- end -}}
+enabled
+{{- end -}}
+{{- end -}}
+
+{{/*
+iterion.runnerACPInt renders runner.acp.<key> as an integer and fails on
+anything else: sprig's int64 reads "16Mi" as 0, which the runner takes as
+its default for frameBytes. A values file reads every number as a
+float64, exact below 2^53 only; a larger value goes through --set.
+*/}}
+{{- define "iterion.runnerACPInt" -}}
+{{- $v := index .acp .key -}}
+{{- if not (or (kindIs "int64" $v) (kindIs "int" $v) (and (kindIs "float64" $v) (lt $v 9007199254740992.0) (gt $v -9007199254740992.0) (eq $v (float64 (int64 $v))))) -}}
+{{- fail (printf "runner.acp.%s must be an integer, got %v (%s); a values file holds integers exactly below 2^53, pass a larger one with --set" .key $v (kindOf $v)) -}}
+{{- end -}}
+{{- int64 $v -}}
+{{- end -}}
+
+{{/*
+iterion.runnerACPArgs returns the shared runner's ACP placement flags as a
+JSON list ("" when runner.acp is off).
+*/}}
+{{- define "iterion.runnerACPArgs" -}}
+{{- if include "iterion.runnerACP" . -}}
+{{- $acp := .Values.runner.acp -}}
+{{- $args := list (printf "--acp-kubernetes-image=%s" $acp.kubernetes.image) (printf "--acp-kubernetes-namespace=%s" $acp.kubernetes.namespace) (printf "--acp-kubernetes-lifetime=%v" $acp.kubernetes.lifetime) -}}
+{{- range $key, $flag := dict "maxCalls" "max-calls" "requestBytes" "request-bytes" "responseBytes" "response-bytes" "frameBytes" "frame-bytes" -}}
+{{- $args = append $args (printf "--acp-%s=%s" $flag (include "iterion.runnerACPInt" (dict "acp" $acp "key" $key))) -}}
+{{- end -}}
+{{- toJson (append $args (printf "--acp-control-timeout=%v" $acp.controlTimeout)) -}}
+{{- end -}}
+{{- end -}}

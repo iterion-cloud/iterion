@@ -89,6 +89,62 @@ en plus des droits qu'il possède déjà pour ses propres outils.
 | `pods/exec` | `get`, `create` |
 | `networkpolicies.networking.k8s.io` | `list` |
 
+### Avec le chart Helm
+
+Le [chart](../charts/iterion/values.yaml) rend ce placement pour le runner
+**partagé** sous `runner.acp`, désactivé par défaut :
+
+```yaml
+runner:
+  acp:
+    enabled: true
+    kubernetes:
+      image: registry.example/iterion/acp-guest@sha256:<64 hex>
+      namespace: acp-guests
+      createNamespace: true
+    maxCalls: 6
+```
+
+- Le Deployment du runner reçoit les huit options `--acp-*` après
+  `runner.args`. Les autres clés (`lifetime`, `requestBytes`,
+  `responseBytes`, `frameBytes`, `controlTimeout`) reprennent les valeurs
+  par défaut du tableau plus bas.
+- Le compte de service du runner reçoit les verbes du tableau ci-dessus
+  dans le namespace des invités seulement (Role et RoleBinding
+  `<compte>-acp-guest`). Le chart refuse le compte `default` du namespace
+  (`serviceAccount.create: false` sans `serviceAccount.name`, ou ce nom
+  écrit en clair) : tout pod sans compte nommé recevrait ces verbes. Il
+  refuse aussi un nom de compte qui n'est pas un sous-domaine DNS.
+- `createNamespace: true` rend le namespace au niveau `restricted` et la
+  seule `NetworkPolicy` `acp-guest-deny-all`. Sinon, l'opérateur les
+  fournit avant le déploiement : le runner vérifie la politique dès son
+  démarrage et s'arrête sans elle. Le chart ne prouve pas leur
+  application par le CNI.
+- Le rendu échoue sur ce que le runner refuserait au démarrage : image
+  sans dépôt ou sans digest `sha256`, namespace qui n'est pas un label DNS
+  ou qui désigne celui de la release, `default` ou `kube-*`, `maxCalls`,
+  `requestBytes` ou `responseBytes` inférieur à 1, `frameBytes` négatif,
+  valeur non entière (à partir de 2^53, passer par `--set`). Il échoue
+  aussi sur `runner.enabled: false`, sur une option `--acp-*` déjà
+  présente dans `runner.command` ou `runner.args`, sur un `--` dans
+  `runner.args`, sur `runner.command` et `runner.args` tous deux vides
+  (les options remplaceraient la sous-commande `runner`), sur un nom
+  d'image ou de namespace qui n'est pas une chaîne et sur un booléen écrit
+  en chaîne (`"false"` vaudrait vrai). Le runner valide lui-même les
+  durées au démarrage.
+- Repasser `enabled` ou `createNamespace` à `false` retire le namespace
+  rendu par le chart, et avec lui les invités en cours.
+- Les pools `runnerPools[]` ne reçoivent pas ces options : un run ACP
+  routé vers un pool échoue sur une erreur de capacité typée. Un pool qui
+  ne résout aucun sandbox ne monte pas le jeton du compte partagé. Un pool
+  sandboxé le garde, et ces verbes avec, tant que les pools n'ont pas leur
+  propre compte ([#2965](https://github.com/iterion-cloud/iterion/issues/2965)).
+- Avec `networkPolicy.enabled`, la politique de la release ferme la sortie
+  du runner : ajouter l'API server du cluster à
+  `networkPolicy.egress.extraAllow`.
+- Sans `runner.sandbox.enabled`, les runs s'exécutent dans le pod du
+  runner et peuvent lire son jeton, donc ces verbes.
+
 ## Résoudre le financement et les limites
 
 Le runner vérifie le run, la file, le bail et le locataire, puis lie

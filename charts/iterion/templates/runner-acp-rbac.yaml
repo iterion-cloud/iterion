@@ -1,0 +1,70 @@
+{{- if include "iterion.runnerACP" . -}}
+{{- $ns := .Values.runner.acp.kubernetes.namespace | toString -}}
+{{- $sa := include "iterion.serviceAccountName" . -}}
+{{- if .Values.runner.acp.kubernetes.createNamespace }}
+# The dedicated ACP guest namespace (docs/acp-runner.md): the `restricted`
+# Pod Security level, and exactly one default-deny NetworkPolicy, the shape
+# the launcher checks before it creates and before it execs into every
+# guest. The policy only states the intent; a NetworkPolicy-aware CNI
+# enforces it.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $ns | quote }}
+  labels:
+    {{- include "iterion.labels" . | nindent 4 }}
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: acp-guest-deny-all
+  namespace: {{ $ns | quote }}
+  labels:
+    {{- include "iterion.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+{{- end }}
+# The runner's verbs in the guest namespace only, the set the Kubernetes
+# placement uses (pkg/backend/acp/isolated/kubernetes.go): one Job per
+# decision, the admitted pod checked then exec'd, the namespace's
+# NetworkPolicies listed to verify default-deny. No Secret, no log.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ printf "%s-acp-guest" $sa | quote }}
+  namespace: {{ $ns | quote }}
+  labels:
+    {{- include "iterion.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["get", "create"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ printf "%s-acp-guest" $sa | quote }}
+  namespace: {{ $ns | quote }}
+  labels:
+    {{- include "iterion.labels" . | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $sa | quote }}
+    namespace: {{ .Release.Namespace | quote }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ printf "%s-acp-guest" $sa | quote }}
+{{- end -}}

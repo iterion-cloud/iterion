@@ -79,7 +79,11 @@ spec:
             {{- toYaml . | nindent 12 }}
           {{- end }}
           args:
+            {{- with include "iterion.runnerACPArgs" . }}
+            {{- toYaml (concat ($.Values.runner.args | default list) (fromJsonArray .)) | nindent 12 }}
+            {{- else }}
             {{- toYaml .Values.runner.args | nindent 12 }}
+            {{- end }}
           env:
             # Literal PodTemplate values are load-bearing: KEDA/proportional
             # scaling may create a new pod from an old ReplicaSet after the
