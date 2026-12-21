@@ -222,15 +222,20 @@ func isBrowserClient(r *http.Request) bool {
 type mintedSession struct {
 	replacementLineage string
 	restricted         bool
-	user               identity.User
-	orgID              string
-	orgRole            identity.OrgRole
-	teamID             string
-	role               identity.Role
-	access             string
-	accessExpires      time.Time
-	refresh            string
-	refreshExpires     time.Time
+	// strong marks a sign-in that verified a held factor; only it may
+	// remember its device. renewed marks a refresh, which neither remembers
+	// a device nor sends the new-device notice.
+	strong         bool
+	renewed        bool
+	user           identity.User
+	orgID          string
+	orgRole        identity.OrgRole
+	teamID         string
+	role           identity.Role
+	access         string
+	accessExpires  time.Time
+	refresh        string
+	refreshExpires time.Time
 }
 
 func loginSession(res auth.LoginResult) mintedSession {
@@ -238,6 +243,8 @@ func loginSession(res auth.LoginResult) mintedSession {
 		user:               res.User,
 		replacementLineage: res.ReplacementLineage,
 		restricted:         res.Restricted,
+		strong:             res.StrongProof,
+		renewed:            res.Renewed,
 		orgID:              res.ActiveOrgID,
 		orgRole:            res.ActiveOrgRole,
 		teamID:             res.ActiveTeamID,
@@ -270,6 +277,21 @@ func switchSession(sw auth.SwitchResult) mintedSession {
 // its answer cannot fail after it.
 func (s *Server) writeSession(w http.ResponseWriter, r *http.Request, m mintedSession) {
 	s.setAuthCookies(w, m.access, m.accessExpires, m.refresh, m.refreshExpires)
+	if m.refresh != "" && s.authSvc != nil {
+		if m.strong && !m.restricted {
+			s.rememberDevice(w, r, m.user.ID)
+		}
+		if !m.renewed {
+			now := time.Now().UTC()
+			if !s.authSvc.KnownDevice(r.Context(), m.user.ID, s.deviceCookie(r), now) {
+				ctx := context.WithoutCancel(r.Context())
+				client, network := clientSummary(r.UserAgent()), s.clientIP(r)
+				s.goSafe("new-device-notice", func() {
+					s.authSvc.SendNewDeviceNotice(ctx, m.user.ID, client, network, now)
+				})
+			}
+		}
+	}
 	resp := AuthSessionResponse{
 		SessionLineage: m.replacementLineage,
 		ActID:          auth.ActID(r.Context()),

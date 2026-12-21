@@ -145,6 +145,9 @@ func (s *Service) endLineage(ctx context.Context, session Session, reuse bool) e
 	legacy := reuse && session.LineageID == ""
 	if reuse {
 		kind = "reuse"
+		// A refresh-reuse detection raises the clone warning signal for the
+		// account until a full proven sign-in clears it or the window ends.
+		s.RaiseCloneWarning(ctx, id, s.now())
 	}
 	if legacy {
 		kind = "legacy_reuse"

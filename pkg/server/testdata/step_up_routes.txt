@@ -14,6 +14,8 @@ POST /api/me/tokens/{token_id}/disable
 POST /api/me/tokens/{token_id}/purge
 
 [account_security]
+DELETE /api/me/devices
+DELETE /api/me/devices/{id}
 DELETE /api/me/mfa/factors/{id}
 DELETE /api/me/sso/links/{provider}/{subject}
 GET /api/me/sso/{provider}/link/start
@@ -454,6 +456,7 @@ GET /api/local/secrets
 GET /api/local/skills
 GET /api/local/skills/{name}
 GET /api/me/api-keys
+GET /api/me/devices
 GET /api/me/github-orgs
 GET /api/me/maintenance
 GET /api/me/mfa

@@ -53,6 +53,15 @@ type Policy struct {
 	Minimum     Level
 	MaximumAge  time.Duration
 	ageCategory Category // Only a resolved category may lift a compiled age.
+	// OnRisk is the platform's challenge mode; RiskRules are the rules
+	// effective at the landing scope; Remember is the effective
+	// remember-device duration, zero when disabled. LandingRequired marks a
+	// scope where a level holds the account's role to a requirement, even
+	// while its grace runs: on_risk never skips the owed held factor there.
+	OnRisk          bool
+	RiskRules       []RiskRule
+	Remember        time.Duration
+	LandingRequired bool
 }
 
 func (e evaluation) accepted(p Proof, level Scope) bool {

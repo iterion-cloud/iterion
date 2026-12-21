@@ -154,6 +154,9 @@ type Service struct {
 	// after a rotation the token it retired still receives its successor.
 	// Zero disables the window.
 	refreshReuseGrace time.Duration
+	// riskEval observes the signals of a sign-in attempt. Nil keeps
+	// every signal absent.
+	riskEval RiskEvaluator
 	// trustedAutoLinkProviders names the OIDC providers whose verified
 	// email may be used to link a fresh external identity onto an
 	// existing password-account user without an explicit "link this
@@ -301,6 +304,9 @@ type Config struct {
 	// sealing is armed (iterion_password_hash_unsealed_after_arming_total);
 	// nil counts nothing.
 	PasswordUnsealedAfterArming prometheus.Counter
+	// Risk observes the adaptive signals of a sign-in attempt. Nil keeps
+	// every signal absent; the server wires the built-in evaluator.
+	Risk RiskEvaluator
 }
 
 // NewService validates the config and returns a wired Service.
@@ -367,6 +373,7 @@ func NewService(cfg Config) (*Service, error) {
 		githubUngrantedPolicy:    cfg.GitHubUngrantedPolicy,
 		refreshTTL:               cfg.RefreshTTL,
 		refreshReuseGrace:        reuseGrace,
+		riskEval:                 cfg.Risk,
 		now:                      time.Now,
 		trustedAutoLinkProviders: trusted,
 		orgSSO:                   cfg.OrgSSO,
@@ -378,6 +385,11 @@ func NewService(cfg Config) (*Service, error) {
 		emailChanges:             cfg.EmailChanges,
 		bootstrapAdminEmail:      identity.NormalizeEmail(cfg.BootstrapAdminEmail),
 		bootstrapAdminPassword:   strings.TrimSpace(cfg.BootstrapAdminPassword),
+	}
+	if service.riskEval == nil {
+		// The built-in evaluator reads the device, failure, clone and proof
+		// stores; a nil Config.Risk selects it.
+		service.riskEval = service
 	}
 	if hooks, ok := cfg.Store.(interface {
 		SetGrantTransition(identity.GrantTransition)
@@ -424,17 +436,25 @@ type LoginResult struct {
 	ReplacementLineage string
 	Replayed           bool
 	Restricted         bool
-	User               identity.User
-	ActiveOrgID        string
-	ActiveOrgRole      identity.OrgRole
-	ActiveTeamID       string
-	ActiveRole         identity.Role
-	AccessToken        string
-	AccessExpires      time.Time
-	RefreshToken       string
-	RefreshExpires     time.Time
-	Memberships        []identity.Membership
-	OrgMemberships     []identity.OrgMembership
+	// StrongProof reports that this sign-in verified a held second factor
+	// (or another non-primary strong proof) rather than skipping it under
+	// on_risk. Only such a sign-in may remember its device.
+	StrongProof bool
+	// Renewed reports that the credential continues an existing session
+	// rather than opening one: neither a remembered device nor a new-device
+	// notice follows it.
+	Renewed        bool
+	User           identity.User
+	ActiveOrgID    string
+	ActiveOrgRole  identity.OrgRole
+	ActiveTeamID   string
+	ActiveRole     identity.Role
+	AccessToken    string
+	AccessExpires  time.Time
+	RefreshToken   string
+	RefreshExpires time.Time
+	Memberships    []identity.Membership
+	OrgMemberships []identity.OrgMembership
 }
 
 // DesktopLogin is what a desktop SSO login defers from the IdP callback to
@@ -1204,6 +1224,8 @@ type loginContext struct {
 	root           SessionRoot
 	access         string
 	accessExpires  time.Time
+	// renewed marks a context continued by Refresh rather than a sign-in.
+	renewed bool
 }
 
 // prepareLogin builds a login's context from reads alone, so a caller can
@@ -1299,6 +1321,7 @@ func (s *Service) signLogin(lc loginContext, root SessionRoot, v mfa.Verdict, us
 	}
 	lc.root = root
 	lc.access, lc.accessExpires = access, exp
+	lc.renewed = use == mfa.Renew || use == mfa.Replace
 	return lc, nil
 }
 
@@ -1307,6 +1330,8 @@ func (lc loginContext) result(refresh string, refreshExpires time.Time) LoginRes
 	return LoginResult{
 		User:           lc.user,
 		Restricted:     lc.verdict.Restricted(),
+		StrongProof:    !lc.renewed && strongProofAssurance(lc.verdict.Assurance()),
+		Renewed:        lc.renewed,
 		ActiveOrgID:    lc.orgID,
 		ActiveOrgRole:  lc.orgRole,
 		ActiveTeamID:   lc.teamID,

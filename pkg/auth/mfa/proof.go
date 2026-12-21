@@ -67,6 +67,10 @@ type Proof struct {
 	Opening        bool      `bson:"opening,omitempty" json:"opening,omitempty"`
 	Unproven       bool      `bson:"unproven,omitempty" json:"unproven,omitempty"`
 	Replaced       bool      `bson:"replaced,omitempty" json:"replaced,omitempty"`
+	// RiskSkipped marks an opening proof that passed Rule 11 under on_risk
+	// without proving a held factor. The session owes that factor before it
+	// lands in a scope that holds the account to a requirement.
+	RiskSkipped bool `bson:"risk_skipped,omitempty" json:"risk_skipped,omitempty"`
 }
 
 // Proof snapshots a verified credential. At is the verification instant,

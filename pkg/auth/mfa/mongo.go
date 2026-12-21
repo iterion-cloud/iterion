@@ -23,7 +23,11 @@ const (
 type MongoStore struct {
 	policies, revisions, timelines, policyFences *mongo.Collection
 	factors, batches, challenges, enrollments    *mongo.Collection
+	devices, risk                                *mongo.Collection
 }
+
+var _ DeviceStore = (*MongoStore)(nil)
+var _ RiskStore = (*MongoStore)(nil)
 
 var _ Store = (*MongoStore)(nil)
 
@@ -38,6 +42,8 @@ func NewMongoStore(db *mongo.Database) *MongoStore {
 		batches:     db.Collection(RecoveryCollection, opts),
 		challenges:  db.Collection(ChallengesCollection, opts),
 		enrollments: db.Collection(EnrollmentsCollection, opts),
+		devices:     db.Collection(DevicesCollection, opts),
+		risk:        db.Collection(RiskMarksCollection, opts),
 	}
 }
 
@@ -60,6 +66,8 @@ func (m *MongoStore) EnsureSchema(ctx context.Context) error {
 		{m.policyFences, mongo.IndexModel{Keys: bson.D{{Key: "touch", Value: 1}}}},
 		{m.factors, mongo.IndexModel{Keys: bson.D{{Key: "user_id", Value: 1}}}},
 		{m.batches, mongo.IndexModel{Keys: bson.D{{Key: "batch_id", Value: 1}}, Options: options.Index().SetUnique(true)}},
+		{m.devices, mongo.IndexModel{Keys: bson.D{{Key: "user_id", Value: 1}}}},
+		{m.devices, mongo.IndexModel{Keys: bson.D{{Key: "user_id", Value: 1}, {Key: "key_id", Value: 1}, {Key: "digest", Value: 1}}}},
 	} {
 		if _, err := index.coll.Indexes().CreateOne(ctx, index.model); err != nil {
 			return fmt.Errorf("mfa: index %s: %w", index.coll.Name(), err)
@@ -222,7 +230,7 @@ func (m *MongoStore) DeleteByUser(ctx context.Context, userID string) error {
 		coll  *mongo.Collection
 		owner string
 	}{
-		{m.challenges, "binding.user_id"}, {m.enrollments, "binding.user_id"}, {m.factors, "user_id"}, {m.batches, "_id"},
+		{m.challenges, "binding.user_id"}, {m.enrollments, "binding.user_id"}, {m.factors, "user_id"}, {m.batches, "_id"}, {m.devices, "user_id"}, {m.risk, "_id"},
 	} {
 		if _, err := target.coll.DeleteMany(ctx, bson.M{target.owner: userID}); err != nil {
 			return err

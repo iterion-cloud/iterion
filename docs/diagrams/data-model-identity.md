@@ -307,6 +307,24 @@ erDiagram
         int max_attempts
         datetime expires_at
     }
+    mfa_devices {
+        string _id PK "public device id"
+        string user_id FK
+        string key_id "digest derivation key"
+        binary digest "keyed digest of the cookie token"
+        datetime created_at
+        datetime last_seen
+        datetime expires_at
+        string network
+        string user_agent
+        int credential_version
+        int standing_stamp
+    }
+    mfa_risk_marks {
+        string _id PK "users._id"
+        datetime clone_warning_at
+        datetime device_notice_at
+    }
     credential_acts {
         string _id PK "128-bit act id"
         string user_id FK
@@ -419,6 +437,8 @@ identifiers available for the next sweep.
 | `mfa_recovery_batches` | `pkg/auth/mfa` | `RecoveryBatch` | one per account via `_id` | unique `batch_id`, no TTL | memory |
 | `mfa_enrollments` | `pkg/auth/mfa` | `flow` with a pending factor | `binding.user_id` | `{binding.user_id, binding.generation}` and TTL on `expires_at` | memory |
 | `mfa_challenges` | `pkg/auth/mfa` | `flow` with eligible choices | `binding.user_id` | `{binding.user_id, binding.generation}` and TTL on `expires_at` | memory |
+| `mfa_devices` | `pkg/auth/mfa` | `RememberedDevice` | account via `user_id` | `user_id` and `{user_id, key_id, digest}`, no TTL (expiry is judged on read) | memory |
+| `mfa_risk_marks` | `pkg/auth/mfa` | `riskMark` | one per account via `_id` | `_id` only, no TTL | memory |
 | `credential_acts` | `pkg/auth` | `actRecord` | target account via `user_id` | `user_id`, `actor` and TTL on `expires_at` (24 hours by default) | memory |
 | `mfa_provider_trust` | `pkg/auth` | provider history read by `mongoEvidence` | provider anchor | `_id` only | `MemoryEvidence` |
 | `sessions` | `pkg/auth` | `auth.Session` | none — the hash is the credential | `token_hash` unique; TTL `expires_at` at 0s; `{user_id, issued_at}`; `{user_id, lineage}` | none (cloud-only) |

@@ -176,6 +176,12 @@ func (s *Service) finishAnswer(ctx context.Context, answer signInAnswer) (LoginR
 	if answer.next != nil {
 		return LoginResult{}, answer.next
 	}
+	// A full sign-in that proved a held factor clears the clone warning.
+	if answer.proof != nil && !answer.result.Restricted {
+		if m := answer.proof.Proof().Method; m != mfa.KindPassword && m != mfa.KindLink && m != mfa.KindStandIn {
+			s.ClearCloneWarning(ctx, answer.proof.Binding().UserID)
+		}
+	}
 	return answer.result, nil
 }
 
@@ -304,7 +310,7 @@ func (s *Service) commitAnswer(tx context.Context, answer *signInAnswer, final *
 	if lc.scope() != b.Scope {
 		return mfa.ErrExpiredChallenge
 	}
-	req := mfa.Request{AccountID: u.ID, Root: b.Root, Generation: b.Generation, Scope: b.Scope, Use: mfa.Open, Account: a, Verified: []mfa.Proof{b.Primary}, Now: s.now(), RecordsArmed: s.records.Armed()}
+	req := mfa.Request{AccountID: u.ID, Root: b.Root, Generation: b.Generation, Scope: b.Scope, Use: mfa.Open, Account: a, Verified: []mfa.Proof{b.Primary}, Now: s.now(), RecordsArmed: s.records.Armed(), Risk: b.Risk, RiskFixed: b.RiskKnown}
 	if b.Password != nil {
 		req.Verified = append(req.Verified, *b.Password)
 	}

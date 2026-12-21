@@ -32,6 +32,10 @@ type List = keyof typeof choices;
 const timings = {
   grace_seconds: "Enrollment grace", floor_seconds: "Fresh proof age floor", remember_seconds: "Remembered device lifetime",
 };
+const riskRules = [
+  "new_device", "new_network", "new_user_agent", "recent_failures",
+  "clone_warning", "stale_strong_proof", "classical_transport",
+];
 const summaryClass = "cursor-pointer py-2 font-medium";
 const rowClass = "grid items-center gap-2 border-t border-border-subtle py-2 sm:grid-cols-[minmax(0,1.3fr)_1fr_1fr]";
 const hint = "text-xs text-fg-muted break-words";
@@ -158,13 +162,31 @@ export function MfaPolicyFields(props: Props) {
       <summary className={summaryClass}>Challenge and enrollment timing</summary>
       {platform && <>
         <label>Challenge mode
-          <Select value={draft.mode ?? ""} onChange={(e) => update({ ...draft, mode: e.target.value ? "every_login" : undefined })}>
-            <option value="">Inherit</option><option value="every_login">Every login</option>
+          <Select value={draft.mode ?? ""} onChange={(e) => update({ ...draft, mode: (e.target.value || undefined) as PolicySpec["mode"] })}>
+            <option value="">Inherit</option><option value="every_login">Every login</option><option value="on_risk">On risk signals</option>
           </Select>
         </label>
         <Resolved field="mode" view={view} value={view.effective.mode} />
+        <p className={hint}>On risk signals skips the held-factor challenge only when the primary proof counts at the account level and no configured risk rule matched. It applies only where every level of the landing scope leaves enrolment optional.</p>
       </>}
-      <p className={hint}>Enter seconds or leave blank to inherit. Remembering a device is not active yet.</p>
+      <fieldset className="space-y-2 border-t border-border-subtle py-2">
+        <legend className="pr-2 text-xs font-medium">Risk rules under on_risk</legend>
+        <Resolved field="risk_rules" view={view} value={view.effective.risk_rules} />
+        <Checkbox checked={draft.risk_rules != null} label="Set risk rules here"
+          onChange={(e) => update({ ...draft, risk_rules: e.target.checked ? [...(view.effective.risk_rules ?? [])] : undefined })} />
+        {draft.risk_rules != null && <div className="grid gap-2 pl-4 text-xs sm:grid-cols-2">
+          {riskRules.map((rule) => (
+            <Checkbox key={rule} label={rule} aria-label={"Risk rules · " + rule}
+              checked={draft.risk_rules!.includes(rule)}
+              onChange={(e) => update({
+                ...draft,
+                risk_rules: e.target.checked ? [...draft.risk_rules!, rule] : draft.risk_rules!.filter((item) => item !== rule),
+              })} />
+          ))}
+        </div>}
+        <p className={hint}>Below the platform a level can only add a rule the platform removed; removing one is a platform relaxation.</p>
+      </fieldset>
+      <p className={hint}>Enter seconds or leave blank to inherit. A remembered device only clears risk signals; it is never a proof.</p>
       {(Object.keys(timings) as (keyof typeof timings)[]).filter((key) => platform || key === "remember_seconds")
         .map((key) => <div key={key} className={rowClass}>
           <span>{timings[key]}</span>

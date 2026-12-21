@@ -18,6 +18,8 @@ type MemoryStore struct {
 	factors map[string]Factor
 	batches map[string]RecoveryBatch
 	flows   map[string]flow
+	devices map[string]RememberedDevice
+	risk    map[string]riskMark
 }
 
 var _ Store = (*MemoryStore)(nil)
@@ -30,15 +32,19 @@ func NewMemoryStore(coordinators ...*credentialtx.Memory) *MemoryStore {
 	if coord == nil {
 		coord = credentialtx.SharedMemory()
 	}
-	return &MemoryStore{coord: coord, factors: map[string]Factor{}, batches: map[string]RecoveryBatch{}, flows: map[string]flow{}}
+	return &MemoryStore{coord: coord, factors: map[string]Factor{}, batches: map[string]RecoveryBatch{}, flows: map[string]flow{}, devices: map[string]RememberedDevice{}, risk: map[string]riskMark{}}
 }
 
 func (m *MemoryStore) clone() *MemoryStore {
-	return &MemoryStore{coord: m.coord, policy: m.policy.copy(), factors: maps.Clone(m.factors), batches: maps.Clone(m.batches), flows: maps.Clone(m.flows)}
+	devices := make(map[string]RememberedDevice, len(m.devices))
+	for k, v := range m.devices {
+		devices[k] = v.Clone()
+	}
+	return &MemoryStore{coord: m.coord, policy: m.policy.copy(), factors: maps.Clone(m.factors), batches: maps.Clone(m.batches), flows: maps.Clone(m.flows), devices: devices, risk: maps.Clone(m.risk)}
 }
 func (m *MemoryStore) publish(staged *MemoryStore) {
 	m.policy = staged.policy
-	m.factors, m.batches, m.flows = staged.factors, staged.batches, staged.flows
+	m.factors, m.batches, m.flows, m.devices, m.risk = staged.factors, staged.batches, staged.flows, staged.devices, staged.risk
 }
 func (m *MemoryStore) view(ctx context.Context) (*MemoryStore, func(), error) {
 	return credentialtx.ViewContext(ctx, m.coord, m, m.clone, m.publish)
@@ -218,5 +224,11 @@ func (m *MemoryStore) DeleteByUser(ctx context.Context, userID string) error {
 	maps.DeleteFunc(view.flows, func(_ string, f flow) bool { return f.Binding.UserID == userID })
 	maps.DeleteFunc(view.factors, func(_ string, f Factor) bool { return f.UserID == userID })
 	delete(view.batches, userID)
+	for id, d := range view.devices {
+		if d.UserID == userID {
+			delete(view.devices, id)
+		}
+	}
+	delete(view.risk, userID)
 	return nil
 }

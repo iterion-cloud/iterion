@@ -179,6 +179,8 @@ var notPurged = map[string]string{
 	"sessions":             "a user's refresh sessions: the user outlives the org",
 	"credential_acts":      "short-lived account mutation records, removed on account erasure",
 	"mfa_factors":          "account authenticators, removed on account erasure",
+	"mfa_devices":          "account remembered devices, removed on account erasure (DeleteByUser)",
+	"mfa_risk_marks":       "account clone-warning and notice marks, removed on account erasure (DeleteByUser)",
 	"mfa_recovery_batches": "account recovery digests, removed on account erasure",
 	"mfa_enrollments":      "pending account enrolments, consumed or expired",
 	"mfa_challenges":       "pending account proofs, consumed or expired",

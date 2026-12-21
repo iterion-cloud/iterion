@@ -18,6 +18,7 @@ func WriterSteps() []string { return []string{RecordsStep, EnforcementStep, Step
 type PolicySpec struct {
 	Roles                  map[string]RoleRule       `json:"roles,omitempty" bson:"roles,omitempty"`
 	Mode                   string                    `json:"mode,omitempty" bson:"mode,omitempty"`
+	RiskRules              []RiskRule                `json:"risk_rules" bson:"risk_rules"`
 	Primaries              []Kind                    `json:"primaries" bson:"primaries"`
 	Methods                []Kind                    `json:"methods" bson:"methods"`
 	Classes                []Class                   `json:"classes" bson:"classes"`
@@ -88,6 +89,7 @@ type Guidance struct {
 	UserID             string    `json:"user_id"`
 	Lineage            string    `json:"lineage"`
 	Armed              bool      `json:"armed"`
+	Mode               string    `json:"mode,omitempty"`
 	Warnings           []Warning `json:"warnings,omitempty"`
 	Reason             string    `json:"reason,omitempty"`
 	TOTPRequiresPQ     []string  `json:"totp_requires_pq,omitempty"`

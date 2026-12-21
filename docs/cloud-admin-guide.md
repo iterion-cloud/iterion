@@ -242,6 +242,33 @@ fresh committed ledger observation. Check the registry and database
 majority, then retry with the same operation id when appropriate. Keep
 the previous ledger and its original claims intact.
 
+##### Adaptive sign-in signals
+
+The platform policy may set `mode: on_risk`: the held-factor challenge is
+then asked only on a risk signal — a new device, a changed network or
+user agent, recent failed sign-ins, a refresh-reuse clone warning, a
+stale strong proof or a classical TLS transport — and never for a
+primary that does not count at the account level or an unproven link.
+`risk_rules` selects the signals (all by default); lower levels can only
+add a rule, and only the platform removes one or switches `mode`, both
+relaxations that ask fresh proof. A session that skipped the held factor
+owes it before landing where a role requires enrolment. `remember_seconds`
+bounds the hashed, revocable remember-device cookie issued after a full
+sign-in that proved a held factor: it clears signals, never a proof, and
+password changes, resets, sign-out everywhere and a rotation of the active
+sealing key retire it. Shortening or disabling the duration stops
+remembering a device at the next sign-in while the browser stays recognised
+for the new-device notice; a later authorised raise lets a still-live row
+follow the new duration. Sign-ins from
+unrecognised devices send at most one notice per account per day when mail
+is enabled, whatever the remember duration or outcome. Accounts can review
+remembered devices in Studio; revoking one or all requires a fresh
+account-security proof. The list shows the client and a coarsened network.
+The `classical_transport` rule also fires when the transport class cannot
+be observed (plain HTTP or a TLS-terminating trusted proxy), so such a
+deployment removes that rule or terminates TLS at the server. Personal
+access tokens never carry a device cookie.
+
 #### Activate MFA policy enforcement
 
 Only an operator arms MFA after a complete rollout. Run the

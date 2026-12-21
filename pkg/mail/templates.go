@@ -145,3 +145,28 @@ func RenderPolicyWarning(to, user, scope string, due time.Time) Message {
 	body := "A personal access token on your iterion account will stop working on " + due.UTC().Format("2 January 2006 at 15:04:05 UTC") + ". Sign in, complete the required authentication and replace affected tokens before then."
 	return Message{To: to, MessageID: fmt.Sprintf("mfa-%x@iterion.invalid", key), Subject: "Review your iterion personal access tokens", TextBody: body, HTMLBody: "<p>" + body + "</p>"}
 }
+
+// NewDeviceData is what a new-device notice names: when the sign-in
+// completed, a short client description and the network. Never a token,
+// session id or secret.
+type NewDeviceData struct {
+	At      time.Time
+	Client  string
+	Network string
+}
+
+// RenderNewDeviceSignIn tells an account that a sign-in completed from a
+// device it has not recognised before.
+func RenderNewDeviceSignIn(to string, d NewDeviceData) Message {
+	detail := "A sign-in to your iterion account completed"
+	if d.Client != "" {
+		detail += " from " + d.Client
+	}
+	if d.Network != "" {
+		detail += " (network " + d.Network + ")"
+	}
+	body := detail + " on " + d.At.UTC().Format("2 January 2006 at 15:04:05 UTC") +
+		". If this was not you, change your password and revoke your sessions in your account security settings."
+	return Message{To: to, Subject: "New sign-in to your iterion account",
+		TextBody: body, HTMLBody: "<p>" + template.HTMLEscapeString(body) + "</p>"}
+}

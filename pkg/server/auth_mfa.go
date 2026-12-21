@@ -142,6 +142,11 @@ func (s *Server) verifyProof(w http.ResponseWriter, r *http.Request, actor *auth
 		s.factorFailure(w, r, err)
 		return
 	}
+	if actor != nil {
+		// A step-up replaces a live session's proof; it is not a new
+		// sign-in and never remembers the device.
+		result.StrongProof = false
+	}
 	if result.Replayed {
 		actDone(w, r)
 		return

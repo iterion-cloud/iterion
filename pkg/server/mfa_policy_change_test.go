@@ -190,14 +190,21 @@ func TestPolicyChanges(t *testing.T) {
 		f.do(f.a, f.member.AccessToken, "GET", policyReadY, "", 200)
 		f.signIn("ty", mfa.KindTOTP, answers.totp(), false)
 	})
-	for _, w := range []struct{ name, path string }{
-		{"W30/VoluntaryChallenge", policyPlatform}, {"W115/RequiredAlwaysChallenges", policyY},
-		{"W136/RiskFieldScope", policyOrg}, {"W166/RiskNotShipped", policyPlatform},
+	for _, w := range []struct {
+		name, path string
+		want       int
+	}{
+		{"W30/VoluntaryChallenge", policyPlatform, 200}, {"W115/RequiredAlwaysChallenges", policyY, 400},
+		{"W136/RiskFieldScope", policyOrg, 400}, {"W166/RiskNotShipped", policyPlatform, 200},
 	} {
 		policyWitness(t, w.name, func(f *policyFixture) {
 			f.enroll(false)
-			f.do(f.a, f.admin.AccessToken, "PUT", w.path, policyBody(0, `{"mode":"on_risk"}`), 400)
-			if f.get(w.path).Effective.Mode != "every_login" {
+			f.do(f.a, f.admin.AccessToken, "PUT", w.path, policyBody(0, `{"mode":"on_risk"}`), w.want)
+			wantMode := "every_login"
+			if w.want == 200 {
+				wantMode = "on_risk"
+			}
+			if f.get(w.path).Effective.Mode != wantMode {
 				f.Fatal("unexpected mode")
 			}
 			if w.name == "W115/RequiredAlwaysChallenges" {
@@ -214,7 +221,16 @@ func TestPolicyChanges(t *testing.T) {
 				f.put(policyY, policyRequire)
 			}
 			f.arm()
-			f.challenge()
+			if w.want == 200 {
+				// Under on_risk with no risk signal and no requirement at the
+				// landing scope, the password alone completes (W30, W166).
+				res, err := f.b.authSvc.Login(f.Context(), policyMemberEmail, fixturePassword, "ua", "ip")
+				if err != nil || res.AccessToken == "" {
+					f.Fatalf("on_risk without a signal did not complete: %v", err)
+				}
+			} else {
+				f.challenge()
+			}
 			f.do(f.b, f.member.AccessToken, "GET", policyReadY, "", 200)
 			if w.name == "W115/RequiredAlwaysChallenges" {
 				// Even when a held TOTP cannot satisfy the new binding
@@ -265,7 +281,7 @@ func TestPolicyChanges(t *testing.T) {
 		f.put(policyPlatform, `{"remember_seconds":120}`)
 		time.Sleep(11 * time.Minute)
 		for _, raw := range []string{
-			`{}`, `{"roles":{"super_admin":{"required":false}}}`,
+			`{"roles":{"super_admin":{"required":false}}}`,
 			`{"remember_seconds":121}`, `{"remember_seconds":120,"categories":{"credentials":{"max_age_seconds":0}}}`,
 			`{"remember_seconds":120,"broken":["symmetric_legacy"]}`,
 		} {
@@ -274,6 +290,12 @@ func TestPolicyChanges(t *testing.T) {
 		v := f.put(policyPlatform, `{"remember_seconds":60}`)
 		if !slices.Contains(v.Effective.Methods, mfa.KindTOTP) {
 			f.Fatal("tighter policy lost an inherited method")
+		}
+		// Disabling remember_seconds is a tightening: the stale editor may
+		// write it without a fresh proof.
+		disabled := f.put(policyPlatform, `{}`)
+		if disabled.Effective.RememberSeconds != nil {
+			f.Fatal("disabling remember_seconds kept the previous duration")
 		}
 	})
 
