@@ -15,6 +15,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
@@ -176,9 +177,9 @@ func stringField(m map[string]any, key string) string {
 	return ""
 }
 
-// numericField extracts a numeric value (int or float64) and reports
-// whether the conversion succeeded. The bool is false when the key is
-// missing or carries an unsupported type.
+// numericField extracts a numeric value (int, float or a json.Number
+// lexeme) and reports whether the conversion succeeded. The bool is false
+// when the key is missing or carries an unsupported type.
 func numericField(m map[string]any, key string) (float64, bool) {
 	if m == nil {
 		return 0, false
@@ -188,16 +189,10 @@ func numericField(m map[string]any, key string) (float64, bool) {
 		return 0, false
 	}
 	switch t := v.(type) {
-	case float64:
-		return t, true
 	case float32:
-		return float64(t), true
-	case int:
-		return float64(t), true
-	case int64:
 		return float64(t), true
 	case time.Duration:
 		return float64(t), true
 	}
-	return 0, false
+	return runtime.NumericFloat(v)
 }

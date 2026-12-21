@@ -5,17 +5,19 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"sort"
-	"strings"
-	"time"
-
 	"github.com/iterion-cloud/iterion/pkg/backend/cost"
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 	"github.com/iterion-cloud/iterion/pkg/backend/model"
 	"github.com/iterion-cloud/iterion/pkg/backend/tool/privacy"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 	"github.com/iterion-cloud/iterion/pkg/store"
+	"math"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
 )
 
 // ---------------------------------------------------------------------------
@@ -408,6 +410,58 @@ func (e *Engine) persistCorrectionEpisode(ctx context.Context, runID, ledgerKey 
 // Output utilities
 // ---------------------------------------------------------------------------
 
+// NumericFloat reads a numeric field from event or output data as the
+// float64 a legacy run holds: a float64, int or int64, or the json.Number
+// lexeme an Exact run's decoded data keeps (ADR-181). ok is false for
+// anything else, and for a lexeme float64 cannot represent — the refusal a
+// legacy decode gives an overflowing number.
+func NumericFloat(v any) (float64, bool) {
+	switch t := v.(type) {
+	case float64:
+		return t, true
+	case int:
+		return float64(t), true
+	case int64:
+		return float64(t), true
+	case json.Number:
+		if f, err := t.Float64(); err == nil {
+			return f, true
+		}
+	}
+	return 0, false
+}
+
+// NumericInt reads an integral numeric field (a token count) from event or
+// output data: a legacy int, int64 or float64 (truncated toward zero as
+// int(float64) does), or an Exact run's json.Number lexeme. An integer
+// lexeme reads through Int64 so it keeps its digits; a decimal or exponent
+// spelling reads through float64. ok is false for anything else, for a
+// lexeme neither parse accepts, and for a lexeme past int's range: the int
+// such a conversion returns is not a value the lexeme names.
+func NumericInt(v any) (int, bool) {
+	switch t := v.(type) {
+	case int:
+		return t, true
+	case int64:
+		return int(t), true
+	case float64:
+		return int(t), true
+	case json.Number:
+		if n, err := t.Int64(); err == nil {
+			if n < int64(math.MinInt) || n > int64(math.MaxInt) {
+				break
+			}
+			return int(n), true
+		} else if errors.Is(err, strconv.ErrRange) {
+			break
+		}
+		if f, err := t.Float64(); err == nil && f >= float64(math.MinInt) && f < -float64(math.MinInt) {
+			return int(f), true
+		}
+	}
+	return 0, false
+}
+
 // extractUsage reads conventional _tokens and _cost_usd keys from a node
 // output. Returns zeros if absent.
 //
@@ -417,32 +471,10 @@ func (e *Engine) persistCorrectionEpisode(ctx context.Context, runID, ledgerKey 
 // read the way the float64 is.
 func extractUsage(output map[string]any) (tokens int, costUSD float64) {
 	if v, ok := output["_tokens"]; ok {
-		switch t := v.(type) {
-		case int:
-			tokens = t
-		case float64:
-			tokens = int(t)
-		case int64:
-			tokens = int(t)
-		case json.Number:
-			if n, err := t.Int64(); err == nil {
-				tokens = int(n)
-			} else if f, err := t.Float64(); err == nil {
-				tokens = int(f)
-			}
-		}
+		tokens, _ = NumericInt(v)
 	}
 	if v, ok := output["_cost_usd"]; ok {
-		switch t := v.(type) {
-		case float64:
-			costUSD = t
-		case int:
-			costUSD = float64(t)
-		case json.Number:
-			if f, err := t.Float64(); err == nil {
-				costUSD = f
-			}
-		}
+		costUSD, _ = NumericFloat(v)
 	}
 	// `cost.Annotate` writes `_cost_usd` only when a price was resolved, so
 	// an absent (or zero) key means "no cost data", never "this call was
@@ -494,7 +526,11 @@ func unreportedCalls(output map[string]any) int {
 	if n, err := lexeme.Int64(); err == nil {
 		return cost.UnreportedCalls(map[string]any{cost.UnreportedCallsKey: n})
 	}
-	if f, err := lexeme.Float64(); err == nil {
+	f, err := lexeme.Float64()
+	if err == nil || errors.Is(err, strconv.ErrRange) {
+		// On overflow Float64 yields ±Inf and on underflow a value below 1;
+		// cost.UnreportedCalls clamps the former at the bound and floors the
+		// latter at zero, as it does for a float64.
 		return cost.UnreportedCalls(map[string]any{cost.UnreportedCallsKey: f})
 	}
 	return 0

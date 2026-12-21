@@ -1,6 +1,7 @@
 package benchmark
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -72,6 +73,69 @@ func TestExporter_NodeFinishedTokensAndCost(t *testing.T) {
 		if !strings.Contains(body, w) {
 			t.Errorf("metrics missing line %q\n--full--\n%s", w, body)
 		}
+	}
+}
+
+// OnNodeFinished reads _tokens and _cost_usd the way the legacy float64
+// decode reads them, also when an Exact run's decoded event keeps them as
+// json.Number lexemes (ADR-181).
+func TestExporter_NodeFinishedReadsExactDecodedUsage(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		tokens, cost any
+	}{
+		{"legacy int tokens and float64 cost", 1234, float64(0.0012)},
+		{"exact json.Number lexemes", json.Number("1234"), json.Number("0.0012")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			exp := NewPrometheusExporter("run-xyz", nil)
+			hooks := exp.EventHooks()
+			hooks.OnNodeFinished("plan", map[string]any{
+				"_tokens":   tc.tokens,
+				"_model":    "anthropic/claude-sonnet-4-6",
+				"_cost_usd": tc.cost,
+			})
+			body := scrape(t, exp)
+			wants := []string{
+				`iterion_node_tokens_total{model="anthropic/claude-sonnet-4-6",node_id="plan",run_id="run-xyz"} 1234`,
+				`iterion_node_cost_usd_total{node_id="plan",run_id="run-xyz"} 0.0012`,
+			}
+			for _, w := range wants {
+				if !strings.Contains(body, w) {
+					t.Errorf("metrics missing line %q\n--full--\n%s", w, body)
+				}
+			}
+		})
+	}
+}
+
+func TestNumericField_ReadsLegacyAndExactNumbers(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		m    map[string]any
+		want float64
+		ok   bool
+	}{
+		{"legacy int", map[string]any{"v": 1234}, 1234, true},
+		{"legacy float64", map[string]any{"v": float64(0.5)}, 0.5, true},
+		{"legacy float32", map[string]any{"v": float32(0.5)}, 0.5, true},
+		{"legacy int64", map[string]any{"v": int64(7)}, 7, true},
+		{"legacy duration", map[string]any{"v": time.Second}, float64(time.Second), true},
+		{"exact integer lexeme", map[string]any{"v": json.Number("1234")}, 1234, true},
+		{"exact decimal lexeme", map[string]any{"v": json.Number("0.5")}, 0.5, true},
+		{"exact exponent lexeme", map[string]any{"v": json.Number("1e3")}, 1000, true},
+		{"exact unreadable lexeme", map[string]any{"v": json.Number("many")}, 0, false},
+		{"overflowing lexeme is refused", map[string]any{"v": json.Number("1e309")}, 0, false},
+		{"missing key", map[string]any{}, 0, false},
+		{"nil map", nil, 0, false},
+		{"string is not a number", map[string]any{"v": "1"}, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := numericField(tc.m, "v")
+			if got != tc.want || ok != tc.ok {
+				t.Errorf("numericField = (%v, %v), want (%v, %v)", got, ok, tc.want, tc.ok)
+			}
+		})
 	}
 }
 

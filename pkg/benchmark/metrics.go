@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/iterion-cloud/iterion/pkg/runtime"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
@@ -101,15 +102,12 @@ func CollectMetrics(ctx context.Context, s store.RunStore, runID, recipeName str
 // accumulateUsage adds _tokens and _cost_usd from a data map to the metrics.
 func accumulateUsage(m *RunMetrics, data map[string]any) {
 	if v, ok := data["_tokens"]; ok {
-		switch t := v.(type) {
-		case float64:
-			m.TotalTokens += int(t)
-		case int:
+		if t, ok := runtime.NumericInt(v); ok {
 			m.TotalTokens += t
 		}
 	}
 	if v, ok := data["_cost_usd"]; ok {
-		if t, ok := v.(float64); ok {
+		if t, ok := runtime.NumericFloat(v); ok {
 			m.TotalCostUSD += t
 		}
 	}

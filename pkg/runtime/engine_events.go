@@ -156,7 +156,7 @@ func (e *Engine) logEvent(typ store.EventType, nodeID, branchID string, data map
 				tokens = fmt.Sprintf(", %v tokens", t)
 			}
 			if c, ok := data["_cost_usd"]; ok {
-				if f, ok := c.(float64); ok && f > 0 {
+				if f, ok := NumericFloat(c); ok && f > 0 {
 					cost = fmt.Sprintf(", $%.4f", f)
 				}
 			}

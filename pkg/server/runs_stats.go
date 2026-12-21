@@ -30,6 +30,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/iterion-cloud/iterion/pkg/runtime"
 	"github.com/iterion-cloud/iterion/pkg/runview"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
@@ -308,7 +309,7 @@ func sumRunCostByDay(ctx context.Context, svc *runview.Service, runID string, fa
 			return true
 		}
 		if v, ok := e.Data["_cost_usd"]; ok {
-			if f, ok := v.(float64); ok && f > 0 {
+			if f, ok := runtime.NumericFloat(v); ok && f > 0 {
 				ts := e.Timestamp
 				if ts.IsZero() {
 					ts = fallback
