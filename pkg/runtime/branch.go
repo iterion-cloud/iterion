@@ -1032,6 +1032,11 @@ func (e *Engine) executeNodeForBranch(ctx context.Context, rs *runState, runID, 
 // trunk's pre-exec path, branches only contribute spend.
 func (e *Engine) recordBranchUsage(ctx context.Context, rs *runState, runID, branchID, ledgerKey, currentNodeID string, output map[string]any, branchCostUSD *float64, result *branchResult) bool {
 	exc := e.recordBranchSpend(ctx, rs, runID, branchID, ledgerKey, currentNodeID, output, branchCostUSD, result)
+	if result.err != nil {
+		// The booking failed the branch — a refused spend, a ledger write —
+		// so the node ends here: no artifact, no node_finished, no successor.
+		return true
+	}
 	if exc != nil {
 		if err := e.emitBranch(ctx, runID, branchID, store.EventBudgetExceeded, currentNodeID, map[string]any{
 			"dimension": exc.dimension,
@@ -1065,6 +1070,16 @@ func (e *Engine) recordBranchSpend(ctx context.Context, rs *runState, runID, bra
 	}
 	costUSD := spend.costUSD
 
+	// The run budget books before the daily ledger moves, as the accounting
+	// carrier below does: each refuses a sum it cannot hold with nothing
+	// booked.
+	var checks []budgetCheckResult
+	if rs.correctionAccounts == nil && rs.budget != nil {
+		if checks, err = rs.budget.recordUsage(spend, true); err != nil {
+			result.err = refusedSpend(currentNodeID, err)
+			return nil
+		}
+	}
 	if rs.correctionAccounts != nil {
 		if err := rs.correctionAccounts.book(ledgerKey, store.OutputCorrectionUsage{Tokens: spend.tokens, CostUSD: spend.costUSD, UnreportedCalls: spend.unreportedCalls}, true); err != nil {
 			result.err = refusedSpend(currentNodeID, err)
@@ -1091,11 +1106,8 @@ func (e *Engine) recordBranchSpend(ctx context.Context, rs *runState, runID, bra
 	if rs.budget == nil {
 		return nil
 	}
-	var checks []budgetCheckResult
 	if rs.correctionAccounts != nil {
 		checks = rs.budget.Check()
-	} else {
-		checks = rs.budget.RecordUsage(spend)
 	}
 	if !spend.empty() {
 		// The run budget just moved in memory. Every exit of this branch that
@@ -1169,7 +1181,14 @@ func (e *Engine) recordFailedBranchSpend(ctx context.Context, rs *runState, runI
 	// SaveCheckpoint for a failure map that carried nothing either axis
 	// could take: a node whose only spend is unpriceable, on a workflow
 	// with no `budget:` block.
+	cause := result.err
 	_ = e.recordBranchSpend(bookCtx, rs, runID, branchID, ledgerKey, currentNodeID, output, branchCostUSD, result)
+	if result.err != cause {
+		// A booking the counters refuse, or a ledger write that fails, is no
+		// verdict here either: the branch's own cause stays its verdict.
+		e.logger.Warn("branch %s: booking node %q's spend after its failure: %v", branchID, currentNodeID, result.err)
+		result.err = cause
+	}
 }
 
 // persistBranchSpend makes a failing branch's booking durable. The booking

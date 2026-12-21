@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -394,19 +395,6 @@ type budgetCheckResult struct {
 	detail string
 }
 
-// RecordUsage records resource consumption from a node execution and returns
-// check results. tokens and costUSD may be zero if the executor does not
-// report them.
-//
-// A zero costUSD means the price could not be resolved, never that the call
-// was free — `cost.Annotate` omits `_cost_usd` rather than write a 0. Adding
-// that zero would let a run drift past max_cost_usd with the ceiling
-// reporting nothing, so tokens burned at an unknown price are counted apart
-// and surfaced once instead (see checkLocked).
-//
-// Because budget enforcement is soft (pre-check and post-record are not
-// atomic), concurrent branches may push usage past the limit. When overage
-// exceeds 20% of the limit, a warning is logged to aid debugging.
 // noteExceeded records that a completed node took the run past a hard
 // limit. The first overrun wins: it is the one that ends the run, and a
 // later dimension tripping in a parallel branch does not overwrite the
@@ -433,15 +421,39 @@ func (b *SharedBudget) takeExceeded() *budgetCheckResult {
 	return exc
 }
 
-func (b *SharedBudget) RecordUsage(spend nodeSpend) []budgetCheckResult {
-	return b.recordUsage(spend, true)
-}
-
-func (b *SharedBudget) recordUsage(spend nodeSpend, countIteration bool) []budgetCheckResult {
+// recordUsage records resource consumption from a node execution and returns
+// check results. tokens and costUSD may be zero if the executor does not
+// report them.
+//
+// A zero costUSD means the price could not be resolved, never that the call
+// was free — `cost.Annotate` omits `_cost_usd` rather than write a 0. Adding
+// that zero would let a run drift past max_cost_usd with the ceiling
+// reporting nothing, so tokens burned at an unknown price are counted apart
+// and surfaced once instead (see checkLocked).
+//
+// A spend no counter can hold on top of what is booked — a sum past the int
+// range, a cost sum that is not finite — is refused with nothing booked,
+// through the predicate the accounting carrier applies to the same counters:
+// a wrapped counter would read as room under every cap.
+//
+// Because budget enforcement is soft (pre-check and post-record are not
+// atomic), concurrent branches may push usage past the limit. When overage
+// exceeds 20% of the limit, a warning is logged to aid debugging.
+func (b *SharedBudget) recordUsage(spend nodeSpend, countIteration bool) ([]budgetCheckResult, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
 	tokens, costUSD := spend.tokens, spend.costUSD
+	unpriced, unpricedNodes, iterations := 0, 0, 0
+	if costUSD <= 0 && tokens > 0 {
+		unpriced, unpricedNodes = tokens, 1
+	}
+	if countIteration {
+		iterations = 1
+	}
+	if err := checkCorrectionBudgetAddition(b, store.OutputCorrectionUsage{Tokens: tokens, CostUSD: costUSD, UnreportedCalls: spend.unreportedCalls}, unpriced, unpricedNodes, iterations); err != nil {
+		return nil, err
+	}
 	b.unreportedCalls += spend.unreportedCalls
 	if countIteration {
 		b.iterationsUsed++
@@ -477,7 +489,7 @@ func (b *SharedBudget) recordUsage(spend nodeSpend, countIteration bool) []budge
 		}
 	}
 
-	return checks
+	return checks, nil
 }
 
 // noteUnreported counts n calls whose usage went unreported and books
@@ -749,7 +761,7 @@ func (b *SharedBudget) checkLocked() []budgetCheckResult {
 // only exceeded/hard-limited and discards warnings. Since the condition
 // (`unpricedNodes > 0`) stays true once tripped, a Check() would consume the
 // one-shot flag and throw the warning away — and no caller would ever emit
-// it. Only RecordUsage, whose callers emit, may raise it.
+// it. Only recordUsage, whose callers emit, may raise it.
 func (b *SharedBudget) unpricedWarningLocked() (budgetCheckResult, bool) {
 	if b.maxCostUSD <= 0 || b.unpricedNodes == 0 || b.warningsEmitted["cost_usd_unpriced"] {
 		return budgetCheckResult{}, false
@@ -781,7 +793,7 @@ func (b *SharedBudget) unpricedWarningLocked() (budgetCheckResult, bool) {
 // unreportedWarningLocked reports, once per ceiling, that a declared tokens
 // or cost ceiling cannot see all of the run's spend: some LLM calls ended
 // without the provider reporting their usage, so what they consumed reached
-// the counters as a lower bound at most. Advisory, raised from RecordUsage
+// the counters as a lower bound at most. Advisory, raised from recordUsage
 // and noteUnreported, and worded as a floor — for the reasons
 // unpricedWarningLocked gives.
 func (b *SharedBudget) unreportedWarningLocked() (budgetCheckResult, bool) {
@@ -963,38 +975,59 @@ func (e *Engine) recordAndCheckBudget(rs *runState, nodeID string, output map[st
 // booked: it moved no counter an iteration could stand for.
 // It cannot end a run on its own — the deferring variant only NOTES an
 // overrun, and the note is taken at a success boundary no failure exit
-// reaches.
+// reaches. A spend the booking refuses is not booked, and is no verdict
+// either: every caller's exit ends the run on the node's own failure.
 func (e *Engine) recordFailedNodeSpend(rs *runState, nodeID string, output map[string]any) {
-	e.recordAttemptSpend(rs, nodeID, output, true)
+	e.warnUnbookedSpend(nodeID, e.recordAttemptSpend(rs, nodeID, output, true))
+}
+
+// recordPausedNodeSpend books a failed attempt the run parks on instead of
+// ending — a recovery pause, the human half an llm_or_human node falls back
+// to — as recordFailedNodeSpend does. It returns a spend the booking refuses:
+// the node's failure is no verdict on those exits, so the caller ends the run
+// with the refusal rather than let a resume go on past a figure never booked.
+func (e *Engine) recordPausedNodeSpend(rs *runState, nodeID string, output map[string]any) error {
+	return e.recordAttemptSpend(rs, nodeID, output, true)
 }
 
 // recordRetryNodeSpend books a paid retry without advancing the graph's fuel.
-func (e *Engine) recordRetryNodeSpend(rs *runState, nodeID string, output map[string]any) {
-	e.recordAttemptSpend(rs, nodeID, output, false)
+// It returns a spend the booking refuses, for the caller to end the run with
+// instead of retrying past it.
+func (e *Engine) recordRetryNodeSpend(rs *runState, nodeID string, output map[string]any) error {
+	return e.recordAttemptSpend(rs, nodeID, output, false)
 }
 
-func (e *Engine) recordAttemptSpend(rs *runState, nodeID string, output map[string]any, countIteration bool) {
+func (e *Engine) recordAttemptSpend(rs *runState, nodeID string, output map[string]any, countIteration bool) error {
 	if accountedInvocation(rs, nodeID) {
-		return
+		return nil
 	}
-	e.recordUnsettledAttemptSpend(rs, nodeID, output, countIteration)
+	return e.recordUnsettledAttemptSpend(rs, nodeID, output, countIteration)
 }
 
 // recordUnsettledNodeSpend books an auxiliary invocation outside the receipt.
-func (e *Engine) recordUnsettledNodeSpend(rs *runState, nodeID string, output map[string]any) {
-	e.recordUnsettledAttemptSpend(rs, nodeID, output, true)
+// It returns a spend the booking refuses, for the caller to end the run with.
+func (e *Engine) recordUnsettledNodeSpend(rs *runState, nodeID string, output map[string]any) error {
+	return e.recordUnsettledAttemptSpend(rs, nodeID, output, true)
 }
 
-func (e *Engine) recordUnsettledAttemptSpend(rs *runState, nodeID string, output map[string]any, countIteration bool) {
+// warnUnbookedSpend logs a refused spend on an exit whose own failure is the
+// run's verdict: the figure is not booked, and the refusal changes no outcome.
+func (e *Engine) warnUnbookedSpend(nodeID string, err error) {
+	if err != nil {
+		e.logger.Warn("budget: node %q's spend after its failure is not booked: %v", nodeID, err)
+	}
+}
+
+// recordUnsettledAttemptSpend returns a spend the booking refuses
+// (errSpendRefused), with nothing booked; any other booking error is
+// accounting only and stays here.
+func (e *Engine) recordUnsettledAttemptSpend(rs *runState, nodeID string, output map[string]any, countIteration bool) error {
 	spend, err := extractSpend(output)
 	if err != nil {
-		// Accounting only, so the refusal is no verdict either: the node's
-		// own failure ends the run, and the figure it declared is not booked.
-		e.logger.Warn("budget: node %q's spend after its failure is not booked: %v", nodeID, err)
-		return
+		return refusedSpend(nodeID, err)
 	}
 	if spend.empty() {
-		return
+		return nil
 	}
 	// DEFERRING variant, and that is the whole contract: the immediate one
 	// routes an exceeded axis through graceOrFailBudget → failBudgetExceeded,
@@ -1020,11 +1053,15 @@ func (e *Engine) recordUnsettledAttemptSpend(rs *runState, nodeID string, output
 	defer cancel()
 	if spend.onlyUnreported() {
 		e.noteUnreportedCalls(ctx, rs, nodeID, spend.unreportedCalls)
-		return
+		return nil
 	}
 	if err := e.recordUnsettledBudgetOn(ctx, rs, nodeID, output, true, countIteration); err != nil {
+		if errors.Is(err, errSpendRefused) {
+			return err
+		}
 		e.logger.Debug("budget: booking node %q's spend after its failure: %v", nodeID, err)
 	}
+	return nil
 }
 
 // noteUnreportedCalls adds n unreported calls to the run budget and emits the
@@ -1087,10 +1124,22 @@ func (e *Engine) recordBudgetOn(ctx context.Context, rs *runState, nodeID string
 func (e *Engine) recordUnsettledBudgetOn(ctx context.Context, rs *runState, nodeID string, output map[string]any, deferExceeded, countIteration bool) error {
 	// A refused booking is returned before anything moves — no reading, no
 	// ledger entry, no budget counter — and unsettled: the caller owning the
-	// node's exit ends the run with it (endOnRefusedSpend).
+	// node's exit ends the run with it (endOnRefusedSpend). The counters are
+	// booked first, by the accounting carrier or by the run budget, and each
+	// refuses a sum it cannot hold with nothing booked.
 	spend, reported, err := unbookedNodeSpend(rs, nodeID, output)
 	if err != nil {
 		return refusedSpend(nodeID, err)
+	}
+	var checks []budgetCheckResult
+	if rs.correctionAccounts != nil {
+		if err := rs.correctionAccounts.book(rs.runID, store.OutputCorrectionUsage{Tokens: spend.tokens, CostUSD: spend.costUSD, UnreportedCalls: spend.unreportedCalls}, countIteration); err != nil {
+			return refusedSpend(nodeID, err)
+		}
+	} else if rs.budget != nil {
+		if checks, err = rs.budget.recordUsage(spend, countIteration); err != nil {
+			return refusedSpend(nodeID, err)
+		}
 	}
 	if readings := rs.retrySessionCosts[nodeID]; readings != nil {
 		if key, isTotal := retrySessionCost(output); isTotal {
@@ -1108,9 +1157,6 @@ func (e *Engine) recordUnsettledBudgetOn(ctx context.Context, rs *runState, node
 	// pause decision happens on the pre-exec path so we anchor the
 	// checkpoint at a not-yet-executed node.
 	if rs.correctionAccounts != nil {
-		if err := rs.correctionAccounts.book(rs.runID, store.OutputCorrectionUsage{Tokens: spend.tokens, CostUSD: spend.costUSD, UnreportedCalls: spend.unreportedCalls}, countIteration); err != nil {
-			return refusedSpend(nodeID, err)
-		}
 		if err := rs.correctionAccounts.flushDaily(ctx, e.dailyCap); err != nil {
 			return err
 		}
@@ -1124,12 +1170,8 @@ func (e *Engine) recordUnsettledBudgetOn(ctx context.Context, rs *runState, node
 	if rs.budget == nil {
 		return nil
 	}
-
-	var checks []budgetCheckResult
 	if rs.correctionAccounts != nil {
 		checks = rs.budget.Check()
-	} else {
-		checks = rs.budget.recordUsage(spend, countIteration)
 	}
 
 	// Emit warnings.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -11,6 +12,8 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/clock"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
@@ -240,12 +243,21 @@ func runRealToolNode(t *testing.T, s store.RunStore, command string) (endedRun, 
 	return loadEndedRun(t, s, "run"), err
 }
 
-// An llm_or_human node books its llm half's output on both of its exits — the
-// pause it asks for and the answer it gives — and each ends the run on a
-// refused spend instead of returning it unsettled.
+// An llm_or_human node books its llm half's output on each of its exits — the
+// pause it asks for, the answer it gives, the human pause it falls back to
+// when the llm half fails — and each ends the run on a refused spend instead
+// of returning it unsettled or parking the run past it.
 func TestLLMOrHumanNodeEndsTheRunOnARefusedSpend(t *testing.T) {
-	for _, needsHuman := range []bool{false, true} {
-		t.Run(map[bool]string{false: "answered", true: "pausing"}[needsHuman], func(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		needsHuman bool
+		failure    error
+	}{
+		{"answered", false, nil},
+		{"pausing", true, nil},
+		{"falling back to a human", false, errors.New("stream closed mid-answer")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			wf := humanModeWorkflow(ir.InteractionLLMOrHuman)
 			wf.Budget = &ir.Budget{MaxTokens: 1000}
 			exec := newStubExecutor()
@@ -253,7 +265,7 @@ func TestLLMOrHumanNodeEndsTheRunOnARefusedSpend(t *testing.T) {
 				return map[string]any{"summary": "change"}, nil
 			})
 			exec.on("review", func(map[string]any) (map[string]any, error) {
-				return map[string]any{"approved": true, "reason": "fine", "needs_human_input": needsHuman, "_tokens": -5000}, nil
+				return map[string]any{"approved": true, "reason": "fine", "needs_human_input": tc.needsHuman, "_tokens": -5000}, tc.failure
 			})
 			s := tmpStore(t)
 			err := New(wf, s, exec).Run(context.Background(), "run", nil)
@@ -313,5 +325,303 @@ func TestFanOutBranchFailsOnARefusedSpend(t *testing.T) {
 	}
 	if got.checkpoint == nil || got.checkpoint.BudgetTokensUsed < 0 {
 		t.Fatalf("checkpoint budget = %+v, want no negative booking", got.checkpoint)
+	}
+}
+
+// The refusal ends the branch at the refused node, whatever follows it: no
+// node_finished for the node, no successor run — an agent that would book on
+// top, a human pause that would park the branch and let a resume finish the
+// run with the refusal gone.
+func TestFanOutBranchStopsAtARefusedSpend(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		successor ir.Node
+	}{
+		{"before an agent", &ir.AgentNode{BaseNode: ir.BaseNode{ID: "next"}}},
+		{"before a human pause", &ir.HumanNode{BaseNode: ir.BaseNode{ID: "next"}, InteractionFields: ir.InteractionFields{Interaction: ir.InteractionHuman}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wf := budgetFanOutWorkflow(&ir.Budget{MaxTokens: 1000})
+			wf.Nodes["done"] = &ir.DoneNode{BaseNode: ir.BaseNode{ID: "done"}, AwaitMode: ir.AwaitWaitAll}
+			wf.Nodes["next"] = tc.successor
+			for i, edge := range wf.Edges {
+				if edge.From == "a" {
+					wf.Edges[i] = &ir.Edge{From: "a", To: "next"}
+				}
+			}
+			wf.Edges = append(wf.Edges, &ir.Edge{From: "next", To: "done"})
+			nextCalls := 0
+			exec := newStubExecutor()
+			exec.on("a", func(map[string]any) (map[string]any, error) { return map[string]any{"_tokens": -5000}, nil })
+			exec.on("next", func(map[string]any) (map[string]any, error) {
+				nextCalls++
+				return map[string]any{"_tokens": 700}, nil
+			})
+			exec.on("b", func(map[string]any) (map[string]any, error) { return map[string]any{"_tokens": 10}, nil })
+			s := tmpStore(t)
+			err := New(wf, s, exec).Run(context.Background(), "run", nil)
+			got := loadEndedRun(t, s, "run")
+			if err == nil || !strings.Contains(err.Error(), `node "a": spend refused: _tokens -5000 is negative`) || got.status != store.RunStatusFailedResumable {
+				t.Fatalf("Engine.Run = %v, status %s; want the branch's refusal failing the run", err, got.status)
+			}
+			evs, err := s.LoadEvents(context.Background(), "run")
+			if err != nil {
+				t.Fatalf("load events: %v", err)
+			}
+			for _, ev := range evs {
+				if ev.NodeID == "next" || ev.NodeID == "a" && ev.Type == store.EventNodeFinished {
+					t.Fatalf("the branch went on past its refused node: %s for %q", ev.Type, ev.NodeID)
+				}
+			}
+			if nextCalls != 0 {
+				t.Fatalf("the refused node's successor ran %d time(s)", nextCalls)
+			}
+		})
+	}
+}
+
+// A failed attempt the engine retries in place, or parks for recovery, books
+// its spend before the run goes on. A figure no booking can hold ends the run
+// there, as it does when the node succeeds — never a retry or a pause past a
+// cap a smaller, bookable figure trips.
+func TestFailedAttemptTheRunGoesOnFromEndsItOnARefusedSpend(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		action RecoveryActionKind
+		tokens any
+	}{
+		{"retried, negative tokens", RecoveryRetrySameNode, -5000},
+		{"retried, tokens past the int range", RecoveryRetrySameNode, json.Number("1e300")},
+		{"parked for recovery", RecoveryPauseForHuman, -5000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			attempts := 0
+			exec := newStubExecutor()
+			exec.on("a", func(map[string]any) (map[string]any, error) {
+				attempts++
+				if attempts == 1 {
+					return map[string]any{"_tokens": tc.tokens}, errors.New("rate limited")
+				}
+				return map[string]any{"_tokens": 10}, nil
+			})
+			dispatch := RecoveryDispatch(func(context.Context, error, func(ErrorCode) int) (RecoveryAction, ErrorCode) {
+				return RecoveryAction{Kind: tc.action}, ErrCodeRateLimited
+			})
+			s := tmpStore(t)
+			err := New(refusedSpendWorkflow(&ir.AgentNode{BaseNode: ir.BaseNode{ID: "a"}}), s, exec, WithRecoveryDispatch(dispatch)).Run(context.Background(), "run", nil)
+			requireEndedOnRefusedSpend(t, err, loadEndedRun(t, s, "run"))
+			if attempts != 1 {
+				t.Fatalf("the node ran %d time(s); an attempt whose spend is refused is not run again", attempts)
+			}
+		})
+	}
+}
+
+// The interaction model's own generation is booked outside the node's
+// receipt. A usage no booking can hold ends the run where the generation
+// itself succeeded — before the delegate is re-invoked with its answers, or
+// the run parks on its escalation.
+func TestInteractionLLMRefusedSpendEndsTheRun(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		mode     ir.InteractionMode
+		escalate bool
+	}{
+		{"llm", ir.InteractionLLM, false},
+		{"llm_or_human answers", ir.InteractionLLMOrHuman, false},
+		{"llm_or_human escalates", ir.InteractionLLMOrHuman, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wf := interactionWorkflow(tc.mode)
+			wf.Budget = &ir.Budget{MaxTokens: 1000}
+			node := wf.Nodes["worker"].(*ir.AgentNode)
+			node.Backend = "metered_stub"
+			node.InteractionModel = "anthropic/claude-opus-5"
+			reg := model.NewRegistry()
+			reg.Register("anthropic", func(string) (api.APIClient, error) {
+				return &meteredAnswerClient{escalate: tc.escalate, inputTokens: -5000}, nil
+			})
+			backend := &trustedMeteringBackend{asks: true, result: delegate.Result{Output: map[string]any{"answer": "done"}}}
+			delegates := delegate.NewRegistry()
+			delegates.Register("metered_stub", backend)
+			exec := model.NewClawExecutor(reg, wf, model.WithBackendRegistry(delegates), model.WithRetryPolicy(model.RetryPolicy{MaxAttempts: 1}))
+			s := tmpStore(t)
+			err := New(wf, s, exec, WithWorkDir(t.TempDir())).Run(context.Background(), "run", map[string]any{"task": "pick one"})
+			got := loadEndedRun(t, s, "run")
+			if !errors.Is(err, errSpendRefused) || got.status != store.RunStatusFailedResumable || got.runFailed == nil {
+				t.Fatalf("Engine.Run = %v, status %s, events %v; want the refusal ending the run failed_resumable", err, got.status, got.events)
+			}
+			if len(backend.tasks) != 1 {
+				t.Fatalf("delegate calls = %d; the refused generation's answers reached the delegate", len(backend.tasks))
+			}
+		})
+	}
+}
+
+// Two counts the extraction accepts, 5e18 each, sum past the int range. The
+// run budget refuses the sum as the accounting carrier does, before the daily
+// ledger moves, so the second node ends the run with the first one's spend
+// booked alone — never a wrapped, negative counter that reads as room under
+// every cap.
+func TestRunBudgetRefusesASumNoCounterHolds(t *testing.T) {
+	const half = 5_000_000_000_000_000_000
+	for _, tc := range []struct {
+		name         string
+		budget       *ir.Budget
+		output       map[string]any
+		wantUnpriced int
+		wantCostUSD  float64
+	}{
+		{"unpriced counts", &ir.Budget{MaxTokens: 9_000_000_000_000_000_000}, map[string]any{"_tokens": json.Number("5000000000000000000")}, half, 0},
+		{"priced counts", &ir.Budget{MaxCostUSD: 100}, map[string]any{"_tokens": json.Number("5000000000000000000"), "_cost_usd": 0.5}, 0, 0.5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wf := refusedSpendWorkflow(&ir.AgentNode{BaseNode: ir.BaseNode{ID: "a"}})
+			wf.Budget = tc.budget
+			wf.Nodes["b"] = &ir.AgentNode{BaseNode: ir.BaseNode{ID: "b"}}
+			wf.Edges = []*ir.Edge{{From: "a", To: "b"}, {From: "b", To: "done"}}
+			exec := newStubExecutor()
+			for _, id := range []string{"a", "b"} {
+				exec.on(id, func(map[string]any) (map[string]any, error) { return maps.Clone(tc.output), nil })
+			}
+			ledger := newMemSpendStore()
+			s := tmpStore(t)
+			err := New(wf, s, exec, WithDailyCap(NewDailyCapGuard(ledger, clock.Default, DailyCapConfig{MaxCostPerDayUSD: 1_000}))).Run(context.Background(), "run", nil)
+			got := loadEndedRun(t, s, "run")
+			if !errors.Is(err, errSpendRefused) || !strings.Contains(err.Error(), `node "b"`) || got.status != store.RunStatusFailedResumable {
+				t.Fatalf("Engine.Run = %v, status %s; want node b's refused sum ending the run", err, got.status)
+			}
+			cp := got.checkpoint
+			if cp == nil || cp.BudgetTokensUsed != half || cp.BudgetUnpricedTokens != tc.wantUnpriced || cp.BudgetCostUSD != tc.wantCostUSD {
+				t.Fatalf("checkpoint budget = %+v, want node a's spend alone", cp)
+			}
+			if booked := ledger.get(clock.DayKey(clock.Default.Now())).RunsContributed["run"]; booked != tc.wantCostUSD {
+				t.Fatalf("daily ledger holds %v for the run, want node a's %v alone", booked, tc.wantCostUSD)
+			}
+		})
+	}
+}
+
+// A fan-out branch books on the same run budget: a count that takes the sum
+// past the int range fails the branch with the refusal. A branch node that
+// failed on its own keeps its own cause when its spend's sum is refused.
+func TestFanOutBranchRefusesASumNoCounterHolds(t *testing.T) {
+	const half = "5000000000000000000"
+	for _, tc := range []struct {
+		name    string
+		failure error
+		want    string
+	}{
+		{"a succeeding node", nil, `node "a": spend refused: output correction: accounting overflow`},
+		{"a failing node", errors.New("backend exploded"), "backend exploded"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wf := budgetFanOutWorkflow(&ir.Budget{MaxTokens: 9_000_000_000_000_000_000})
+			wf.Nodes["done"] = &ir.DoneNode{BaseNode: ir.BaseNode{ID: "done"}, AwaitMode: ir.AwaitWaitAll}
+			exec := newStubExecutor()
+			exec.on("entry", func(map[string]any) (map[string]any, error) { return map[string]any{"_tokens": json.Number(half)}, nil })
+			exec.on("a", func(map[string]any) (map[string]any, error) {
+				return map[string]any{"_tokens": json.Number(half)}, tc.failure
+			})
+			exec.on("b", func(map[string]any) (map[string]any, error) { return map[string]any{"_tokens": 10}, nil })
+			s := tmpStore(t)
+			err := New(wf, s, exec).Run(context.Background(), "run", nil)
+			got := loadEndedRun(t, s, "run")
+			if err == nil || !strings.Contains(err.Error(), tc.want) || got.status != store.RunStatusFailedResumable {
+				t.Fatalf("Engine.Run = %v, status %s; want the branch failing on %q", err, got.status, tc.want)
+			}
+			if tc.failure != nil && strings.Contains(err.Error(), "spend refused") {
+				t.Fatalf("the refused booking replaced the branch's own cause: %v", err)
+			}
+			if got.checkpoint == nil || got.checkpoint.BudgetTokensUsed < 0 {
+				t.Fatalf("checkpoint budget = %+v, want no wrapped counter", got.checkpoint)
+			}
+		})
+	}
+}
+
+// An LLM router books its spend before its output is committed, as the
+// standard node path does: a refused booking leaves no output of the refused
+// attempt in the checkpoint the failure writes.
+func TestLLMRouterRefusedSpendLeavesNoOutputInTheCheckpoint(t *testing.T) {
+	wf := &ir.Workflow{
+		Name:  "refused_router",
+		Entry: "route",
+		Nodes: map[string]ir.Node{
+			"route": &ir.RouterNode{BaseNode: ir.BaseNode{ID: "route"}, RouterMode: ir.RouterLLM},
+			"a":     &ir.DoneNode{BaseNode: ir.BaseNode{ID: "a"}},
+			"b":     &ir.DoneNode{BaseNode: ir.BaseNode{ID: "b"}},
+		},
+		Edges:   []*ir.Edge{{From: "route", To: "a"}, {From: "route", To: "b"}},
+		Schemas: map[string]*ir.Schema{},
+		Prompts: map[string]*ir.Prompt{},
+		Vars:    map[string]*ir.Var{},
+		Loops:   map[string]*ir.Loop{},
+		Budget:  &ir.Budget{MaxTokens: 1000},
+	}
+	exec := newStubExecutor()
+	exec.on("route", func(map[string]any) (map[string]any, error) {
+		return map[string]any{"selected_route": "a", "reasoning": "x", "_tokens": -5000}, nil
+	})
+	s := tmpStore(t)
+	err := New(wf, s, exec).Run(context.Background(), "run", nil)
+	got := loadEndedRun(t, s, "run")
+	if !errors.Is(err, errSpendRefused) || got.status != store.RunStatusFailedResumable {
+		t.Fatalf("Engine.Run = %v, status %s; want the router's refusal ending the run", err, got.status)
+	}
+	if got.checkpoint == nil {
+		t.Fatal("no failure checkpoint")
+	}
+	if out, ok := got.checkpoint.Outputs["route"]; ok {
+		t.Fatalf("the checkpoint keeps the refused router output %v", out)
+	}
+}
+
+// legacyReadingStore parks every pause with one node's `_cost_usd` replaced:
+// the reading a checkpoint written before the refusal can hold.
+type legacyReadingStore struct {
+	*store.FilesystemRunStore
+	nodeID  string
+	costUSD any
+}
+
+func (s *legacyReadingStore) PauseRun(ctx context.Context, id string, cp *store.Checkpoint) error {
+	parked := *cp
+	parked.Outputs = maps.Clone(cp.Outputs)
+	out := maps.Clone(parked.Outputs[s.nodeID])
+	out["_cost_usd"] = s.costUSD
+	parked.Outputs[s.nodeID] = out
+	return s.FilesystemRunStore.PauseRun(ctx, id, &parked)
+}
+
+// A forked session's cost is booked as a delta over its parent session's
+// booked reading, read from the committed outputs a resume restores. A parent
+// reading no booking can hold is refused, naming the node that booked it,
+// rather than taken as a baseline.
+func TestForkedSessionRefusesAnUnbookableParentReading(t *testing.T) {
+	session := func(id, forkedFrom string, costUSD float64) map[string]any {
+		out := map[string]any{"_cost_is_session_total": true, "_backend": "claw", "_session_id": id, "_cost_usd": costUSD}
+		if forkedFrom != "" {
+			out["_session_forked_from"] = forkedFrom
+		}
+		return out
+	}
+	wf := humanModeWorkflow(ir.InteractionHuman)
+	wf.Budget = &ir.Budget{MaxCostUSD: 100}
+	exec := newStubExecutor()
+	exec.on("analyze", func(map[string]any) (map[string]any, error) { return session("S1", "", 0.5), nil })
+	exec.on("integrate", func(map[string]any) (map[string]any, error) { return session("S2", "S1", 1.0), nil })
+	fs, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("create store: %v", err)
+	}
+	s := &legacyReadingStore{FilesystemRunStore: fs, nodeID: "analyze", costUSD: -0.5}
+	if err := New(wf, s, exec).Run(context.Background(), "run", nil); !errors.Is(err, ErrRunPaused) {
+		t.Fatalf("want the run parked at the human node, got %v", err)
+	}
+	err = New(wf, s, exec).Resume(context.Background(), "run", map[string]any{"approved": true, "reason": "ok"})
+	got := loadEndedRun(t, s, "run")
+	if !errors.Is(err, errSpendRefused) || !strings.Contains(err.Error(), `session "S1"'s reading booked by node "analyze"`) || got.status != store.RunStatusFailedResumable {
+		t.Fatalf("Resume = %v, status %s; want the parent reading's refusal ending the run", err, got.status)
 	}
 }

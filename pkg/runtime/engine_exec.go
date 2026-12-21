@@ -619,7 +619,11 @@ func (e *Engine) execLoopRunNode(ctx context.Context, rs *runState, currentNodeI
 			if rs.retrySessionCosts[currentNodeID] == nil {
 				rs.retrySessionCosts[currentNodeID] = make(map[retrySessionCostKey]float64)
 			}
-			e.recordRetryNodeSpend(rs, currentNodeID, output)
+			// A spend the booking refuses ends the run here: a retry past it
+			// would go on, and finish, past a cap a bookable figure trips.
+			if err := e.recordRetryNodeSpend(rs, currentNodeID, output); err != nil {
+				return nil, false, e.failRunErrWithCheckpoint(rs, currentNodeID, err)
+			}
 			return nil, true, nil
 		}
 		// Fail terminally carrying BOTH the classified code and the

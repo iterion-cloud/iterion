@@ -510,7 +510,7 @@ func extractUsage(output map[string]any) (tokens int, costUSD float64, err error
 	// an absent (or zero) key means "no cost data", never "this call was
 	// free" — the cost package says so in as many words and tells callers
 	// not to record a $0 sample. A zero returned here is therefore "unknown";
-	// SharedBudget.RecordUsage is what keeps it out of the enforced axis.
+	// SharedBudget.recordUsage is what keeps it out of the enforced axis.
 	return tokens, costUSD, nil
 }
 

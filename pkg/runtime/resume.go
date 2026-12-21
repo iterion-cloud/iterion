@@ -3559,10 +3559,15 @@ func (e *Engine) execAutoOrPauseHuman(ctx context.Context, rs *runState, nodeID 
 		// half answers next, and a human reports no tokens — so book before
 		// BOTH exits below write (failRunWithCheckpoint, persistPause):
 		// after either, the checkpoint a resume reads its carry from is
-		// already on disk without this pass.
-		e.recordFailedNodeSpend(rs, nodeID, output)
+		// already on disk without this pass. A spend the booking refuses
+		// ends the run on the pause exit; a cancelled run ends on its cut.
+		spendErr := e.recordPausedNodeSpend(rs, nodeID, output)
 		if ctx.Err() != nil {
+			e.warnUnbookedSpend(nodeID, spendErr)
 			return false, e.failRunErrWithCheckpoint(rs, nodeID, wrapNodeFailure(nodeID, fmt.Sprintf("human node %q auto_or_pause execution failed: %v", nodeID, err), err))
+		}
+		if spendErr != nil {
+			return false, e.failRunErrWithCheckpoint(rs, nodeID, spendErr)
 		}
 		e.logger.Warn("human node %q: llm half failed (%v) — falling back to a human pause", nodeID, err)
 		_ = e.emit(rs.ctx, rs.runID, store.EventNodeRecovery, nodeID, map[string]any{
@@ -4103,11 +4108,17 @@ func (e *Engine) handleInteractionLLM(ctx context.Context, rs *runState, nodeID 
 	fields := interactionFields(node)
 	answers, spend, _, err := clawExec.ExecuteHumanLLMForInteraction(rs.withModelEffect(ctx), nodeID, ni, fields)
 	// This generation ends here on every outcome. Book its independent bill
-	// before re-invoking the delegate or persisting a failure checkpoint.
-	e.recordUnsettledNodeSpend(rs, nodeID, spend)
+	// before re-invoking the delegate or persisting a failure checkpoint. A
+	// spend the booking refuses ends the run where the generation's own
+	// failure does not.
+	spendErr := e.recordUnsettledNodeSpend(rs, nodeID, spend)
 	if err != nil {
+		e.warnUnbookedSpend(nodeID, spendErr)
 		return e.failRunWithCheckpoint(rs, nodeID,
 			fmt.Sprintf("interaction LLM for node %q failed: %v", nodeID, err))
+	}
+	if spendErr != nil {
+		return e.failRunErrWithCheckpoint(rs, nodeID, spendErr)
 	}
 
 	// Re-invoke the backend with the LLM-generated answers.
@@ -4125,11 +4136,17 @@ func (e *Engine) handleInteractionLLMOrHuman(ctx context.Context, rs *runState, 
 
 	fields := interactionFields(node)
 	answers, spend, needsHuman, err := clawExec.ExecuteHumanLLMForInteraction(rs.withModelEffect(ctx), nodeID, ni, fields)
-	// An auto-answer and an escalation both consume a real generation.
-	e.recordUnsettledNodeSpend(rs, nodeID, spend)
+	// An auto-answer and an escalation both consume a real generation. A
+	// spend the booking refuses ends the run where the generation's own
+	// failure does not.
+	spendErr := e.recordUnsettledNodeSpend(rs, nodeID, spend)
 	if err != nil {
+		e.warnUnbookedSpend(nodeID, spendErr)
 		return e.failRunWithCheckpoint(rs, nodeID,
 			fmt.Sprintf("interaction LLM for node %q failed: %v", nodeID, err))
+	}
+	if spendErr != nil {
+		return e.failRunErrWithCheckpoint(rs, nodeID, spendErr)
 	}
 
 	if needsHuman {
@@ -4368,10 +4385,12 @@ func (e *Engine) reInvokeBackend(ctx context.Context, rs *runState, nodeID strin
 				if usageErr != nil {
 					return fail(usageErr)
 				}
-				e.recordRetryNodeSpend(rs, nodeID, map[string]any{
+				if err := e.recordRetryNodeSpend(rs, nodeID, map[string]any{
 					"_tokens": usage.Tokens, "_cost_usd": usage.OtherCostUSD,
 					cost.UnreportedCallsKey: usage.UnreportedCalls,
-				})
+				}); err != nil {
+					return fail(err)
+				}
 				return e.pauseForBackendInteraction(rs, nodeID, needsInput, claim)
 			}
 			return e.handleNeedsInteraction(ctx, rs, nodeID, node, needsInput, depth+1)
