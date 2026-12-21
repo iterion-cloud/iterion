@@ -19,6 +19,13 @@ import (
 func TestMain(m *testing.M) {
 	os.Unsetenv("ZAI_API_KEY")
 	os.Unsetenv("MOONSHOT_API_KEY")
+	// Only the tests that own these capture files should enable them.
+	for _, key := range []string{
+		"FAKE_CLAUDE_SPAWN_LOG", "FAKE_CLAUDE_STDIN_LOG",
+		"ARGV_LOG", "ENV_LOG", "SETTINGS_LOG", "STDIN_DIR",
+	} {
+		os.Unsetenv(key)
+	}
 	restore := pricingtest.Isolate()
 	code := hometest.Isolate(m.Run)
 	restore()

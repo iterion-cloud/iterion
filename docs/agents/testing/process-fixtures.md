@@ -20,6 +20,21 @@ Evidence for the [test-author rules](testing.md#testing-patterns), linked from t
 | `TestGuardFoundRefusesALiveIntruder` (pkg/internal/proc) | Loaded ARC race shard; an exec in progress hides `/proc/<pid>/environ` from a scan for an instant, longer under load | [run 40908455782](https://github.com/iterion-cloud/iterion/actions/runs/40908455782) (`7384a1494`, 2026-10-29): `guardFound accepted a live process this test did not start` | **Corrected, verified 2026-10-29** by `8d51e9dc6`: the verdict reads a scan that provably held the intruder (`afterGuardScan`, `premiseWait`) and must name the pid the helper printed; both mutants redden on their own assertions. Zero re-flakes in the 15 failed main runs since it landed (via T34; measured 2026-11-02) | 2026-11-05, and on the proc scan guard |
 | `TestSweepStopsAProcessThatShowsAfterAnEmptyScan`, `…ANonEmptyScan` (pkg/internal/proc) | Loaded host, crowded PID namespace: a sh-program scan without `grep -z` takes 4.5–8 s | Local, load 45/102: `premise: … [0 1 0 1 0]`; 3/3 under 300 extra processes + 48 busy loops, sibling 2/2, `f5de1b70f` | **Corrected, verified 2026-11-03**: no deadline in a window's phase, waits count scans, empty-scan members must die of TERM; green 3/3 under that load. Drop mutants redden all arms | 2026-11-10, and on the sweep witnesses |
 
+## Delegate CLI fixtures
+
+In [#4545](https://github.com/iterion-cloud/iterion/issues/4545),
+`fakeClaudeScripted` recorded the whole `CLAUDE_CODE_*` family even for
+sessions that never read the file. Only request a capture when testing
+spawn flags. Clear inherited capture paths in TestMain. Record fixed markers for the options and states under test.
+Start with session events unset so the disabled case can detect even an
+empty setting. An unrelated variable must stay out of the capture.
+
+The argument matrix still exercises both passes of each task. Only the
+tests that inspect stdin need the spawn number. For the rendered log
+limit, keep one input below 1 MiB and one above it before indentation.
+Both must exceed the budget once indented. Check the bytes written
+after the header so a shortcut on either side of the raw limit fails.
+
 ## Worked example: an installed binary defeats an empty PATH
 
 `TestLaunchDetached_NamesTheDroppedOverrides` expects a detached launch to

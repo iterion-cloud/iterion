@@ -56,8 +56,15 @@ import (
 // --allowedTools since 2.1), and probing pass 1 pauses an `ask` run before
 // pass 2 exists.
 const fakeClaudeArgv = `#!/bin/sh
-printf '%s' "$*" | tr '\n' ' ' >> "$ARGV_LOG"; printf '\n' >> "$ARGV_LOG"
-spawn=$(wc -l < "$ARGV_LOG" | tr -d ' ')
+newline='
+'
+case "$*" in
+	*"$newline"*) printf '%s' "$*" | tr '\n' ' ' >> "$ARGV_LOG"; printf '\n' >> "$ARGV_LOG" ;;
+	*) printf '%s\n' "$*" >> "$ARGV_LOG" ;;
+esac
+if [ -n "$STDIN_DIR" ]; then
+	spawn=$(wc -l < "$ARGV_LOG" | tr -d ' ')
+fi
 if [ -n "$ENV_LOG" ]; then printf 'bg=[%s] mem=[%s] bdef=[%s] bmax=[%s] rtkdb=[%s] rtkrecall=[%s] sse=[%s] rr=[%s] exitdelay=[%s] bgceil=[%s]\n' "${CLAUDE_CODE_DISABLE_BACKGROUND_TASKS-<unset>}" "${CLAUDE_CODE_DISABLE_AUTO_MEMORY-<unset>}" "${BASH_DEFAULT_TIMEOUT_MS-<unset>}" "${BASH_MAX_TIMEOUT_MS-<unset>}" "${RTK_DB_PATH-<unset>}" "${RTK_RECALL-<unset>}" "${CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS-<unset>}" "${CLAUDE_CODE_BG_TASKS_REPORT_RUNNING-<unset>}" "${CLAUDE_CODE_EXIT_AFTER_STOP_DELAY-<unset>}" "${CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS-<unset>}" >> "$ENV_LOG"; fi
 if [ -n "$SETTINGS_LOG" ]; then
 	settings=; prev=

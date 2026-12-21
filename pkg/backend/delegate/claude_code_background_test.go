@@ -55,9 +55,36 @@ import (
 //     budget is pinned far past the sleep.
 const fakeClaudeScripted = `#!/bin/sh
 log="${FAKE_CLAUDE_STDIN_LOG:-/dev/null}"
+# Record only the flags and signal states the two spawn tests inspect.
 if [ -n "$FAKE_CLAUDE_SPAWN_LOG" ]; then
-  printf 'ARGV %s\n' "$*" > "$FAKE_CLAUDE_SPAWN_LOG"
-  env | grep '^CLAUDE_CODE_' >> "$FAKE_CLAUDE_SPAWN_LOG"
+  {
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --replay-user-messages) echo --replay-user-messages ;;
+        --replay-user-messages=*) echo --replay-user-messages=other ;;
+        --add-dir)
+          if [ -n "$2" ] && [ "$2" = "$FAKE_CLAUDE_EXPECT_DIR" ]; then
+            echo --add-dir=expected
+          else
+            echo --add-dir=unexpected
+          fi ;;
+        --add-dir=*) echo --add-dir=unexpected ;;
+      esac
+      shift
+    done
+    if [ "$CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS" = 1 ]; then
+      echo CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1
+    elif [ "${CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS+x}" ]; then
+      echo CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=other
+    fi
+    case "$CLAUDE_CODE_BG_TASKS_REPORT_RUNNING" in
+      1) echo CLAUDE_CODE_BG_TASKS_REPORT_RUNNING=1 ;;
+      false) echo CLAUDE_CODE_BG_TASKS_REPORT_RUNNING=false ;;
+    esac
+    if [ "$CLAUDE_CODE_EXIT_AFTER_STOP_DELAY" = 300 ]; then
+      echo CLAUDE_CODE_EXIT_AFTER_STOP_DELAY=300
+    fi
+  } > "$FAKE_CLAUDE_SPAWN_LOG"
 fi
 exec 3<&0
 while IFS= read -r line <&3; do
@@ -195,7 +222,6 @@ type bgRun struct {
 	meta   sessionMeta
 	err    error
 	stdin  string
-	spawn  string // the fake CLI's argv and CLAUDE_CODE_* environment
 	events []BackgroundWork
 	// at is when each event of events fired, engine-side, on the same clock
 	// as startedAt — the wall time a scenario's ORDER claims are held to.
@@ -393,8 +419,8 @@ func runBgSessionWithTimer(t *testing.T, script []string, env map[string]string,
 		t.Fatalf("write script: %v", err)
 	}
 	stdinLog := filepath.Join(dir, "stdin.log")
-	spawnLog := filepath.Join(dir, "spawn.log")
 	defaults := map[string]string{
+		"FAKE_CLAUDE_SPAWN_LOG":                         "",
 		"ITERION_CLAUDE_CODE_CLOSE_GRACE":               "100ms",
 		"ITERION_CLAUDE_CODE_CLOSE_TERM":                "100ms",
 		"ITERION_CLAUDE_CODE_BACKGROUND_AUTOTURN_GRACE": "3s",
@@ -441,7 +467,6 @@ func runBgSessionWithTimer(t *testing.T, script []string, env map[string]string,
 		claudesdk.WithCLIPath(fake),
 		claudesdk.WithEnv("FAKE_CLAUDE_SCRIPT", scriptPath),
 		claudesdk.WithEnv("FAKE_CLAUDE_STDIN_LOG", stdinLog),
-		claudesdk.WithEnv("FAKE_CLAUDE_SPAWN_LOG", spawnLog),
 	}
 	// The wedge net is derived from this session's own timing shape (script
 	// sleeps + the waits the merged env configures), not a fixed constant —
@@ -473,10 +498,9 @@ func runBgSessionWithTimer(t *testing.T, script []string, env map[string]string,
 	run.elapsed = time.Since(start)
 	logger.SetHook(nil)
 	raw, _ := os.ReadFile(stdinLog)
-	spawn, _ := os.ReadFile(spawnLog)
 	mu.Lock()
 	defer mu.Unlock()
-	run.rm, run.meta, run.err, run.stdin, run.spawn = rm, meta, err, string(raw), string(spawn)
+	run.rm, run.meta, run.err, run.stdin = rm, meta, err, string(raw)
 	// A session that burned its whole net left its story in the lifecycle's
 	// warns and background events — without them a wedge is indistinguishable
 	// from stretch (#2197: one turn, then 845s of silence).
@@ -2601,24 +2625,53 @@ func TestBackground_TheSpawnAsksForTheCLIsOwnSignals(t *testing.T) {
 	// session ends when iterion settles, not on the CLI's own idle exit.
 	t.Setenv("CLAUDE_CODE_BG_TASKS_REPORT_RUNNING", "false")
 	t.Setenv("CLAUDE_CODE_EXIT_AFTER_STOP_DELAY", "300")
+	t.Setenv("CLAUDE_CODE_UNRELATED_TEST_VALUE", "not-a-signal")
+	// The disabled case must distinguish absence from an empty value. Let
+	// t.Setenv restore the host setting after testing both spawns.
+	const events = "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS"
+	t.Setenv(events, "")
+	if err := os.Unsetenv(events); err != nil {
+		t.Fatal(err)
+	}
 	script := []string{lnInit("2.1.280"), lnAssistant("m1", "", cText("OK")), lnResult(resultSpec{text: "OK", turns: 1}), "@drain"}
-	run := runBgSession(t, script, nil, Task{})
+	capture := func(lifecycle string) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "spawn.log")
+		run := runBgSession(t, script, map[string]string{
+			"ITERION_CLAUDE_CODE_BACKGROUND_LIFECYCLE": lifecycle,
+			"FAKE_CLAUDE_SPAWN_LOG":                    path,
+		}, Task{})
+		if run.err != nil {
+			t.Fatalf("the scripted session failed before the spawn could be checked (%T)", run.err)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		flags := string(raw)
+		if strings.Contains(flags, "not-a-signal") {
+			t.Fatal("the fake CLI copied an unrelated environment value")
+		}
+		return flags
+	}
+	on := capture("")
+	lines := strings.Split(on, "\n")
 	for _, want := range []string{"--replay-user-messages", "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1", "CLAUDE_CODE_BG_TASKS_REPORT_RUNNING=1"} {
-		if !strings.Contains(run.spawn, want) {
-			t.Fatalf("spawn lacks %q:\n%s", want, run.spawn)
+		if !slices.Contains(lines, want) {
+			t.Fatalf("spawn lacks %q", want)
 		}
 	}
-	if strings.Contains(run.spawn, "CLAUDE_CODE_BG_TASKS_REPORT_RUNNING=false") {
-		t.Fatalf("the host's REPORT_RUNNING=false reached the CLI:\n%s", run.spawn)
+	if strings.Contains(on, "CLAUDE_CODE_BG_TASKS_REPORT_RUNNING=false") {
+		t.Fatal("the host's REPORT_RUNNING=false reached the CLI")
 	}
 	// The CLI's own idle exit would end the session a delay after an idle
 	// iterion has not settled on yet.
-	if strings.Contains(run.spawn, "CLAUDE_CODE_EXIT_AFTER_STOP_DELAY=300") {
-		t.Fatalf("the host's EXIT_AFTER_STOP_DELAY reached the CLI:\n%s", run.spawn)
+	if strings.Contains(on, "CLAUDE_CODE_EXIT_AFTER_STOP_DELAY=300") {
+		t.Fatal("the host's EXIT_AFTER_STOP_DELAY reached the CLI")
 	}
-	off := runBgSession(t, script, map[string]string{"ITERION_CLAUDE_CODE_BACKGROUND_LIFECYCLE": "off"}, Task{})
-	if strings.Contains(off.spawn, "--replay-user-messages") || strings.Contains(off.spawn, "EMIT_SESSION_STATE_EVENTS") {
-		t.Fatalf("the kill switch still changed the spawn:\n%s", off.spawn)
+	off := capture("off")
+	if strings.Contains(off, "--replay-user-messages") || strings.Contains(off, "EMIT_SESSION_STATE_EVENTS") {
+		t.Fatal("the kill switch still changed the spawn")
 	}
 }
 
