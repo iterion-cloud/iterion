@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
 	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/mail"
 )
 
@@ -128,6 +130,142 @@ func TestRememberDeviceCookieIssuance(t *testing.T) {
 			f.Fatalf("on_risk skip remembered a device: %+v", c)
 		}
 	})
+}
+
+// toggledDeviceStore fails remembered-device lookups by digest, or policy
+// snapshots, once the matching error is armed, and leaves every other
+// factor-store method to the memory store it wraps.
+type toggledDeviceStore struct {
+	*mfa.MemoryStore
+	err       atomic.Pointer[error]
+	policyErr atomic.Pointer[error]
+}
+
+func (s *toggledDeviceStore) DeviceByDigest(ctx context.Context, userID, keyID string, digest []byte) (mfa.RememberedDevice, bool, error) {
+	if err := s.err.Load(); err != nil {
+		return mfa.RememberedDevice{}, false, *err
+	}
+	return s.MemoryStore.DeviceByDigest(ctx, userID, keyID, digest)
+}
+
+func (s *toggledDeviceStore) PolicySnapshot(ctx context.Context, keys []string, after int64) (mfa.Snapshot, error) {
+	if err := s.policyErr.Load(); err != nil {
+		return mfa.Snapshot{}, *err
+	}
+	return s.MemoryStore.PolicySnapshot(ctx, keys, after)
+}
+
+func toggledFactors(devices *toggledDeviceStore) func(*mfa.MemoryStore) mfa.Store {
+	return func(m *mfa.MemoryStore) mfa.Store {
+		devices.MemoryStore = m
+		return devices
+	}
+}
+
+// A remembered-device read that fails during a full sign-in leaves the
+// browser's cookie alone: the sign-in succeeds, no rotated cookie is set,
+// the stored device survives, and the server logs why.
+func TestRememberDeviceStoreErrorSetsNoCookie(t *testing.T) {
+	devices := &toggledDeviceStore{}
+	policyScenarioOn(t, "remember-device-store-error", true, "", toggledFactors(devices), func(f *policyFixture) {
+		logs := &lockedBuffer{}
+		f.a.logger = iterlog.New(iterlog.LevelWarn, logs)
+		f.put(policyPlatform, `{"remember_seconds":3600}`)
+		answers := f.enroll(false)
+		f.arm()
+		// Let the authenticator step advance past the enrolment code.
+		time.Sleep(31 * time.Second)
+		first := deviceCookieSet(verifyCodeLogin(f, answers, ""))
+		if first == nil || first.Value == "" {
+			f.Fatal("first full sign-in remembered no device")
+		}
+		injected := errors.New("injected device read failure")
+		devices.err.Store(&injected)
+		time.Sleep(31 * time.Second)
+		second := verifyCodeLogin(f, answers, first.Value)
+		accessTokenOf(f, second)
+		if c := deviceCookieSet(second); c != nil {
+			f.Fatalf("failed device read rotated the cookie: %+v", c)
+		}
+		if got := logs.String(); !strings.Contains(got, "remember-device cookie not set") || !strings.Contains(got, injected.Error()) {
+			f.Fatalf("device store failure not logged by the server: %q", got)
+		}
+		rows, err := devices.DevicesByUser(f.Context(), f.member.User.ID)
+		if err != nil || len(rows) != 1 {
+			f.Fatalf("failed device read changed the stored devices: %d rows, %v", len(rows), err)
+		}
+	})
+}
+
+// A remember duration that cannot be read sets no device cookie and is
+// logged. The sign-in's own policy read precedes this one on the same
+// store, so the branch is driven through the server's rememberDevice step
+// after a control call shows the same request does set a cookie.
+func TestRememberDurationErrorSetsNoCookie(t *testing.T) {
+	devices := &toggledDeviceStore{}
+	policyScenarioOn(t, "remember-duration-error", true, "", toggledFactors(devices), func(f *policyFixture) {
+		logs := &lockedBuffer{}
+		f.a.logger = iterlog.New(iterlog.LevelWarn, logs)
+		f.put(policyPlatform, `{"remember_seconds":3600}`)
+		remember := func() *httptest.ResponseRecorder {
+			r := httptest.NewRequestWithContext(f.Context(), "POST", "/api/auth/mfa/verify", nil)
+			r.Header.Set("User-Agent", "fixture-agent")
+			w := httptest.NewRecorder()
+			f.a.rememberDevice(w, r, f.member.User.ID)
+			return w
+		}
+		if c := deviceCookieSet(remember()); c == nil || c.Value == "" {
+			f.Fatal("control: rememberDevice set no cookie with a readable duration")
+		}
+		injected := errors.New("injected policy read failure")
+		devices.policyErr.Store(&injected)
+		if c := deviceCookieSet(remember()); c != nil {
+			f.Fatalf("unreadable remember duration set a device cookie: %+v", c)
+		}
+		if got := logs.String(); !strings.Contains(got, "remember-device duration unavailable") || !strings.Contains(got, injected.Error()) {
+			f.Fatalf("duration failure not logged by the server: %q", got)
+		}
+	})
+}
+
+// A client that disconnects once its session is minted does not turn a known
+// browser into a new-device notice: recognition outlives the request's
+// cancellation. The same disconnected request from an unknown browser still
+// notifies.
+func TestKnownBrowserNoticeIgnoresClientDisconnect(t *testing.T) {
+	mailer := &recordingMailer{}
+	policyScenario(t, "known-browser-disconnect", true, "", func(f *policyFixture) {
+		f.put(policyPlatform, `{"remember_seconds":3600}`)
+		ctx := f.Context()
+		tok, _, err := f.a.authSvc.RememberDevice(ctx, f.member.User.ID, "", "192.0.2.1", "fixture-agent", time.Now().UTC())
+		if err != nil || tok == "" {
+			f.Fatalf("seed remembered device: %q, %v", tok, err)
+		}
+		res, err := f.a.authSvc.Login(ctx, policyMemberEmail, fixturePassword, "fixture-agent", "192.0.2.1")
+		if err != nil {
+			f.Fatalf("login: %v", err)
+		}
+		disconnected, cancel := context.WithCancel(ctx)
+		cancel()
+		write := func(cookie string) {
+			r := httptest.NewRequestWithContext(disconnected, "POST", "/api/auth/login", nil)
+			r.Header.Set("User-Agent", "fixture-agent")
+			if cookie != "" {
+				r.Header.Set("Cookie", deviceCookieName+"="+cookie)
+			}
+			f.a.writeSession(httptest.NewRecorder(), r, loginSession(res))
+			synctest.Wait()
+		}
+		before := len(mailer.messages())
+		write(tok)
+		if n := len(mailer.messages()) - before; n != 0 {
+			f.Fatalf("disconnected known browser got %d new-device notices", n)
+		}
+		write("")
+		if n := len(mailer.messages()) - before; n != 1 {
+			f.Fatalf("control: disconnected unknown browser got %d notices, want 1", n)
+		}
+	}, func(c *auth.Config) { c.Mailer = mailer })
 }
 
 // Remembered devices are listed and revoked for their own account only:

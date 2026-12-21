@@ -1,13 +1,16 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/identity"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 func seconds(v int64) *int64 { return &v }
@@ -397,6 +400,104 @@ func TestDeviceStoreReadErrorDoesNotRotate(t *testing.T) {
 	rows, err := base.DevicesByUser(ctx, u.ID)
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("failed read rotated the device: %d rows, %v", len(rows), err)
+	}
+}
+
+type failingUserRead struct {
+	identity.Store
+	err error
+}
+
+func (f failingUserRead) GetUser(context.Context, string) (identity.User, error) {
+	return identity.User{}, f.err
+}
+
+type brokenDeviceKeyRing struct{ mfa.KeyRing }
+
+func (brokenDeviceKeyRing) DeriveKey(string, string) ([]byte, error) {
+	return nil, errors.New("injected key derivation failure")
+}
+
+// A store or device-key failure during recognition reads as an unknown
+// browser, so the new-device notice still goes out, and each failure source
+// is logged.
+func TestKnownDeviceFailureIsLogged(t *testing.T) {
+	injected := errors.New("injected store failure")
+	cases := []struct {
+		name string
+		fail func(t *testing.T, a *Service, base *mfa.MemoryStore)
+		want string
+	}{
+		{"device store missing", func(_ *testing.T, a *Service, base *mfa.MemoryStore) { a.records.store = storeWithoutRisk{base} }, "device store unavailable"},
+		{"device key", func(t *testing.T, a *Service, base *mfa.MemoryStore) {
+			ring, ok := a.records.acts.ring.(mfa.KeyRing)
+			if !ok {
+				t.Fatalf("act ring %T is not an mfa key ring", a.records.acts.ring)
+			}
+			factors, err := mfa.NewService(base, brokenDeviceKeyRing{ring}, mfa.Options{Now: a.now, RecordsArmed: a.records.Armed})
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.records.factors = factors
+		}, "device key unavailable"},
+		{"device read", func(_ *testing.T, a *Service, base *mfa.MemoryStore) {
+			a.records.store = failingDeviceStore{base, injected}
+		}, injected.Error()},
+		{"account read", func(_ *testing.T, a *Service, _ *mfa.MemoryStore) { a.store = failingUserRead{a.store, injected} }, injected.Error()},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _, admin, u := memoryActPods(t)
+			now := proofClock(t, a, a)
+			ctx := t.Context()
+			putRemember(t, a, admin, mfa.PlatformScope(), 3600)
+			tok, _, err := a.RememberDevice(ctx, u.ID, "", "10.0.0.1", "ua-a", *now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !a.KnownDevice(ctx, u.ID, tok, *now) {
+				t.Fatal("control: issued device not recognised")
+			}
+			base, ok := a.records.store.(*mfa.MemoryStore)
+			if !ok {
+				t.Fatalf("unexpected store type %T", a.records.store)
+			}
+			var logs bytes.Buffer
+			a.logger = iterlog.New(iterlog.LevelWarn, &logs)
+			tc.fail(t, a, base)
+			if a.KnownDevice(ctx, u.ID, tok, *now) {
+				t.Fatal("failed recognition read recognised the browser")
+			}
+			if got := logs.String(); !strings.Contains(got, "device recognition failed") || !strings.Contains(got, tc.want) {
+				t.Fatalf("recognition failure not logged: %q", got)
+			}
+		})
+	}
+}
+
+// A failed account read drops the new-device notice with a log line; the
+// same call with a readable account sends it.
+func TestNewDeviceNoticeAccountReadFailureIsLogged(t *testing.T) {
+	a, _, _, u := memoryActPods(t)
+	now := proofClock(t, a, a)
+	ctx := t.Context()
+	mailer := &captureMailer{}
+	var logs bytes.Buffer
+	orig := a.store
+	a.mailer, a.logger = mailer, iterlog.New(iterlog.LevelWarn, &logs)
+	injected := errors.New("injected account read failure")
+	a.store = failingUserRead{orig, injected}
+	a.SendNewDeviceNotice(ctx, u.ID, "ua-a", "10.0.0.0/24", *now)
+	if n := len(mailer.sent); n != 0 {
+		t.Fatalf("notice sent %d messages without a readable account", n)
+	}
+	if got := logs.String(); !strings.Contains(got, "new-device notice not sent") || !strings.Contains(got, injected.Error()) {
+		t.Fatalf("dropped notice not logged: %q", got)
+	}
+	a.store = orig
+	a.SendNewDeviceNotice(ctx, u.ID, "ua-a", "10.0.0.0/24", *now)
+	if n := len(mailer.sent); n != 1 {
+		t.Fatalf("control: readable account sent %d notices, want 1", n)
 	}
 }
 

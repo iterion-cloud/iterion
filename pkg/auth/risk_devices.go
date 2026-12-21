@@ -395,28 +395,44 @@ func (s *Service) RevokeRememberedDevices(ctx context.Context, actor Identity) e
 // notice and throttled touch). Unlike a remembered device it stays
 // recognised when the remember duration is disabled or shortened: the
 // notice asks whether the browser is known, not whether it may skip a
-// factor.
+// factor. A store or device-key failure is logged and reads as an unknown
+// browser, so the notice errs toward alerting the account holder.
 func (s *Service) KnownDevice(ctx context.Context, userID, token string, now time.Time) bool {
 	if token == "" || s.records == nil || userID == "" {
 		return false
 	}
 	ds, err := s.deviceStore()
 	if err != nil {
+		s.warnUnknownDevice(err)
 		return false
 	}
+	// The digest is an HMAC of any non-empty token: it fails only on a
+	// server-side key-ring fault, never on cookie content.
 	kid, digest, err := s.records.factors.DeviceDigest(token)
 	if err != nil {
+		s.warnUnknownDevice(err)
 		return false
 	}
 	d, found, err := ds.DeviceByDigest(ctx, userID, kid, digest)
-	if err != nil || !found {
+	if err != nil {
+		s.warnUnknownDevice(err)
+		return false
+	}
+	if !found {
 		return false
 	}
 	u, err := s.store.GetUser(ctx, userID)
 	if err != nil {
+		s.warnUnknownDevice(err)
 		return false
 	}
 	return deviceStructural(d, u, now)
+}
+
+func (s *Service) warnUnknownDevice(err error) {
+	if s.logger != nil {
+		s.logger.Warn("auth: device recognition failed, treating the browser as new: %v", err)
+	}
 }
 
 func (s *Service) RaiseCloneWarning(ctx context.Context, userID string, at time.Time) {
@@ -472,7 +488,13 @@ func (s *Service) SendNewDeviceNotice(ctx context.Context, userID, client, netwo
 		return
 	}
 	u, err := s.store.GetUser(ctx, userID)
-	if err != nil || u.Email == "" || !s.ClaimDeviceNotice(ctx, userID, at) {
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Warn("mfa: new-device notice not sent: read account: %v", err)
+		}
+		return
+	}
+	if u.Email == "" || !s.ClaimDeviceNotice(ctx, userID, at) {
 		return
 	}
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
