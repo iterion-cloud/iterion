@@ -50,6 +50,8 @@ var reasoningEffortWriters = map[string]string{
 	"executor_human.go:executeHumanLLMWithSpend": effortMaps + ": the human stand-in's direct generation maps the node's effort before building ProviderOptions",
 	"structured_recovery.go:effortAfterCut": effortMaps + ": the turn after a cut at max_tokens lowers the effort to the model's lowest accepted level, " +
 		"mapped again, on a copy of ProviderOptions",
+	"structured_recovery.go:loweredFormattingEffort": effortMaps + ": the formatting retry lowers to \"low\" through the gateway mapping " +
+		"without model coercion, keeping the relay's literal offer on an ACP route",
 	"executor_build_task.go:buildTask":           effortTask + ": an agent node's task, effort from the node, the launch override or an edge mapping",
 	"executor_router.go:executeLLMRouterUnified": effortTask + ": an llm router's task",
 	"claw_backend.go:Execute": effortCarries + ": the claw backend turns the task's effort, mapped at executeDelegate, into ProviderOptions " +
