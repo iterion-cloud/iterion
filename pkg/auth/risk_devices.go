@@ -386,24 +386,6 @@ func (s *Service) KnownDevice(ctx context.Context, userID, token string, now tim
 		d.CredentialVersion == u.CredentialVersion && d.StandingStamp == u.StandingStamp
 }
 
-func (s *Service) TouchDevice(ctx context.Context, userID, token, network, userAgent string, now time.Time) {
-	if token == "" || s.records == nil {
-		return
-	}
-	ds, err := s.deviceStore()
-	if err != nil {
-		return
-	}
-	kid, digest, err := s.records.factors.DeviceDigest(token)
-	if err != nil {
-		return
-	}
-	d, found, err := ds.DeviceByDigest(ctx, userID, kid, digest)
-	if err == nil && found && now.Sub(d.LastSeen) >= time.Minute {
-		_ = ds.TouchDevice(ctx, userID, d.ID, now.UTC(), network, userAgent)
-	}
-}
-
 func (s *Service) RaiseCloneWarning(ctx context.Context, userID string, at time.Time) {
 	if rs, err := s.riskStore(); err == nil {
 		_ = rs.RaiseCloneWarning(ctx, userID, at.UTC())
