@@ -57,7 +57,7 @@ func (s *Service) RememberDuration(ctx context.Context, userID string) (time.Dur
 		scopes = append(scopes, mfa.ScopeForOrg(o.OrgID))
 	}
 	var d time.Duration
-	var shortest int64
+	shortest := int64(-1)
 	err = s.policyRead(ctx, func(tx context.Context) error {
 		snap, err := s.records.store.PolicySnapshot(tx, nil, -1)
 		if err != nil {
@@ -65,7 +65,7 @@ func (s *Service) RememberDuration(ctx context.Context, userID string) (time.Dur
 		}
 		for _, scope := range scopes {
 			eff := snap.Effective(scope)
-			if eff.RememberSeconds != nil && *eff.RememberSeconds >= 0 && (shortest == 0 || *eff.RememberSeconds < shortest) {
+			if eff.RememberSeconds != nil && *eff.RememberSeconds >= 0 && (shortest < 0 || *eff.RememberSeconds < shortest) {
 				shortest = *eff.RememberSeconds
 			}
 		}

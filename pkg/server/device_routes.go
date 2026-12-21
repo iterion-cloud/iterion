@@ -63,7 +63,13 @@ func coarseNetwork(ip string) string {
 func (s *Server) rememberDevice(w http.ResponseWriter, r *http.Request, userID string) {
 	now := time.Now().UTC()
 	ttl, err := s.authSvc.RememberDuration(r.Context(), userID)
-	if err != nil || ttl <= 0 {
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Warn("server: remember-device duration unavailable: %v", err)
+		}
+		return
+	}
+	if ttl <= 0 {
 		return
 	}
 	token, _, err := s.authSvc.RememberDevice(r.Context(), userID, s.deviceCookie(r), s.clientIP(r), r.UserAgent(), now)

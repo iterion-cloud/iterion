@@ -255,8 +255,11 @@ relaxations that ask fresh proof. A session that skipped the held factor
 owes it before landing where a role requires enrolment. `remember_seconds`
 bounds the hashed, revocable remember-device cookie issued after a full
 sign-in that proved a held factor: it clears signals, never a proof, and
-password changes, resets, sign-out everywhere, shortening or disabling the
-duration, and a rotation of the active sealing key retire it. Sign-ins from
+password changes, resets, sign-out everywhere and a rotation of the active
+sealing key retire it. Shortening or disabling the duration stops
+remembering a device at the next sign-in while the browser stays recognised
+for the new-device notice; a later authorised raise lets a still-live row
+follow the new duration. Sign-ins from
 unrecognised devices send at most one notice per account per day when mail
 is enabled, whatever the remember duration or outcome. Accounts can review
 remembered devices in Studio; revoking one or all requires a fresh

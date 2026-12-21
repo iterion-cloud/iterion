@@ -90,6 +90,18 @@ func TestRememberDurationScopes(t *testing.T) {
 	if d, err := a.RememberDuration(ctx, u.ID); err != nil || d != 15*time.Second {
 		t.Fatalf("standalone team remember duration = %v, %v; want 15s", d, err)
 	}
+	// An explicit zero on one team disables remembering whichever order the
+	// scopes are visited in; a later positive scope cannot override it.
+	if _, err := a.store.CreateTeam(ctx, identity.Team{ID: "t-off", OrgID: "o-rem", Name: "Off", Slug: "off"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.store.UpsertMembership(ctx, identity.Membership{UserID: u.ID, TeamID: "t-off", Role: identity.RoleMember, JoinedAt: *now}); err != nil {
+		t.Fatal(err)
+	}
+	putRemember(t, a, admin, mfa.ScopeForTeam("o-rem", "t-off"), 0)
+	if d, err := a.RememberDuration(ctx, u.ID); err != nil || d != 0 {
+		t.Fatalf("team-disabled remember duration = %v, %v; want disabled", d, err)
+	}
 }
 
 // A remembered device is reused while it stands, its touch is throttled,
