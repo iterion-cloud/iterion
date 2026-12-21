@@ -249,6 +249,40 @@ runner:
     # JetStream account the stream lives in. Required by the KEDA scaler;
     # single-tenant JetStream (no NATS accounts) uses the global default "$G".
     account: "$G"
+  # ACP guest placement for `acp/` models (docs/acp-runner.md § Helm).
+  # Off by default: the runner then launches no guest and refuses an ACP
+  # route with a typed capability error. Enabled, the SHARED runner
+  # Deployment gets the Kubernetes placement flags; runnerPools[] entries
+  # do not (a pool that receives an ACP run refuses it the same way), and
+  # a pool that resolves no sandbox mounts no ServiceAccount token. The
+  # runner's ServiceAccount is bound to the guest-namespace verbs the
+  # placement uses, and nothing else; the chart refuses the namespace's
+  # `default` account. Under networkPolicy.enabled the runner must reach
+  # the API server: add it to networkPolicy.egress.extraAllow.
+  acp:
+    enabled: false
+    kubernetes:
+      # registry/repository@sha256:<64 hex> of the guest image, built by
+      # task build:acp:guest and published by the operator.
+      image: ""
+      # Dedicated guest namespace: not the release's, default or kube-*.
+      # The launcher checks its single default-deny NetworkPolicy before it
+      # creates and before it execs into every guest; the namespace also
+      # needs the `restricted` Pod Security level. createNamespace renders
+      # both; without it the operator provides them.
+      namespace: ""
+      createNamespace: false
+      # Deadline of one guest Job, in whole seconds (runner-validated).
+      lifetime: 15m
+    # Model decisions per tool-runner invocation, subagents included.
+    # Must be at least 1 when enabled.
+    maxCalls: 0
+    requestBytes: 16777216
+    responseBytes: 16777216
+    # ACP line limit; 0 picks the larger of 16 MiB and the two limits above.
+    frameBytes: 0
+    # One placement control operation; 0 disables the timeout.
+    controlTimeout: 30s
   # Sandbox toggle for the runner pod. When enabled, the chart
   # provisions the additional RBAC the runner needs to create per-run
   # sibling pods via the kubernetes sandbox driver (Phase 5 V1).

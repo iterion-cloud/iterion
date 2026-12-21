@@ -100,6 +100,13 @@ spec:
       # it calls the API — the override disables the sandbox driver and its
       # orphan reaper — so the pod mounts no token a run could read.
       automountServiceAccountToken: false
+      {{- else if and (not $sandbox) (include "iterion.runnerACP" $) }}
+      # runner.acp binds the shared ServiceAccount to the ACP guest-namespace
+      # Role (runner-acp-rbac.yaml), and only the shared runner carries the
+      # placement. This pool resolves no sandbox and runs every job in its
+      # own pod: nothing on it calls the API, so it mounts no token a run
+      # could read.
+      automountServiceAccountToken: false
       {{- end }}
       {{- with $.Values.runner.priorityClassName }}
       priorityClassName: {{ . }}
