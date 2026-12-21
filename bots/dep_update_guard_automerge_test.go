@@ -509,6 +509,7 @@ func (f *amForge) gestured(endpoint string) bool {
 //     respect_human_arming, and a newer revision's commitment is not its to
 //     touch.
 func TestDepUpdateGuardArmAutomerge(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 not on PATH")
 	}

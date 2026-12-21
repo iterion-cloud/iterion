@@ -95,6 +95,7 @@ import (
 // The mutants of the production bot that turn each one red are published
 // with the lane (the commit body); each subtest names its own.
 func TestDepUpdateGuardContinuityGuarantee_AdversarialForge(t *testing.T) {
+	t.Parallel()
 	for _, tool := range []string{"python3", "git", "bash"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skip(tool + " not on PATH")
@@ -819,7 +820,7 @@ type gtWorld struct {
 
 func newGtWorld(t *testing.T, required ...string) *gtWorld {
 	t.Helper()
-	w := &gtWorld{t: t, wf: compilePlanPhaseBot(t, "dep-update-guard")}
+	w := &gtWorld{t: t, wf: readOnlyCatalogWorkflow(t, depUpdateGuardBot)}
 	w.f = &gtForge{t: t, required: map[string]bool{}, ci: map[string]map[string]any{},
 		statuses: map[string][]map[string]any{}}
 	w.f.setRequired(required...)

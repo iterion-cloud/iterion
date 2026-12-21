@@ -444,6 +444,7 @@ var rollupNodes = []string{"continuity", "post_feedback", "arm_automerge"}
 // the app). The provider hands on neither the suite nor startedAt, so no
 // ordering by them can exist.
 func TestDepUpdateGuardRollupJudgesTheNewestRun(t *testing.T) {
+	t.Parallel()
 	run := func(name, status, conclusion string, required bool) map[string]any {
 		var c any
 		if conclusion != "" {
@@ -573,6 +574,7 @@ func rollupOrder(nodes []map[string]any) string {
 // required-checks block): require the fields on lone runs; drop any one of
 // the slot checks.
 func TestDepUpdateGuardRollupOrdersOnlySlotsOfSeveralRuns(t *testing.T) {
+	t.Parallel()
 	green := liveCheckRun(map[string]any{"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS", "isRequired": true})
 	canned := func(t *testing.T, node string, rollups [][]map[string]any) []string {
 		t.Helper()
@@ -715,6 +717,7 @@ func split(t *testing.T, nodes []map[string]any, sizes ...int) []rollupPage {
 // comparison: the moved cases redden); in main.bot's block, take the
 // smallest id (the cancelled suite wins).
 func TestDepUpdateGuardRollupReadsEveryPage(t *testing.T) {
+	t.Parallel()
 	live, tests := pr3791Rollup(t)
 	const want = `[["revi/review"], [], ["brand", "golangci", "test", "vendor-check"]]`
 	inTests := map[int64]bool{}

@@ -548,13 +548,33 @@ const syncGateWantsCommittedTree = "sh -c 'test -z \"$(git status --porcelain --
 // leaves the previous harness at HEAD.
 func TestGoldenMasterSyncHarnessBotGateAndCommit(t *testing.T) {
 	t.Parallel()
-	t.Run("commit, green gate on the committed tree, verdict sealed", func(t *testing.T) {
-		ws, git := syncHarnessRepo(t, "\nimport hashlib\n# stale\n")
-		base := git("rev-parse", "HEAD")
-		res, exit := syncHarness(t, ws)
-		if exit != 0 || !res.Changed {
-			t.Fatalf("sync: exit %d %s", exit, res.Notice)
+	// The seven scenarios start from the same uncommitted sync. Run the
+	// real selftest once, keep its checkout for the full green path, and
+	// put only the resulting file into fresh repos for the refusal cases.
+	// Each case owns its Git history, index and working tree.
+	const stale = "\nimport hashlib\n# stale\n"
+	synced, git := syncHarnessRepo(t, stale)
+	base := git("rev-parse", "HEAD")
+	res, exit := syncHarness(t, synced)
+	if exit != 0 || !res.Changed {
+		t.Fatalf("sync: exit %d %s", exit, res.Notice)
+	}
+	harness, err := os.ReadFile(filepath.Join(synced, ".golden-master", "harness.py"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	freshSync := func(t *testing.T) (string, func(...string) string) {
+		t.Helper()
+		ws, git := syncHarnessRepo(t, stale)
+		if err := os.WriteFile(filepath.Join(ws, ".golden-master", "harness.py"), harness, 0o755); err != nil {
+			t.Fatal(err)
 		}
+		return ws, git
+	}
+
+	t.Run("commit, green gate on the committed tree, verdict sealed", func(t *testing.T) {
+		ws := synced
+		git := func(args ...string) string { return gittest.Run(t, ws, args...) }
 		c := syncCommitNode(t, ws, res)
 		if head := git("rev-parse", "HEAD"); head != c.Commit || head == base {
 			t.Fatalf("provisional commit %s is not HEAD (%s)", c.Commit, head)
@@ -596,8 +616,7 @@ func TestGoldenMasterSyncHarnessBotGateAndCommit(t *testing.T) {
 	// the body then stamps it GREEN, a verdict the gate produced for a tree
 	// that did not contain it.
 	t.Run("a staged change is not folded into the sealed commit", func(t *testing.T) {
-		ws, git := syncHarnessRepo(t, "\nimport hashlib\n# stale\n")
-		res, _ := syncHarness(t, ws)
+		ws, git := freshSync(t)
 		c := syncCommitNode(t, ws, res)
 		if err := os.WriteFile(filepath.Join(ws, "README.md"), []byte("staged behind the gate's back\n"), 0o644); err != nil {
 			t.Fatal(err)
@@ -621,9 +640,8 @@ func TestGoldenMasterSyncHarnessBotGateAndCommit(t *testing.T) {
 	})
 
 	t.Run("red gate drops the sync commit, previous harness back at HEAD", func(t *testing.T) {
-		ws, git := syncHarnessRepo(t, "\nimport hashlib\n# stale\n")
+		ws, git := freshSync(t)
 		base := git("rev-parse", "HEAD")
-		res, _ := syncHarness(t, ws)
 		c := syncCommitNode(t, ws, res)
 		out, exit := runSyncNode(t, "gate_replay", ws, map[string]string{"gate_cmd": "sh -c 'echo divergence; exit 3'", "harness_sha256": res.HarnessSHA256, "sync_commit": c.Commit})
 		var gate syncGateOut
@@ -658,8 +676,7 @@ func TestGoldenMasterSyncHarnessBotGateAndCommit(t *testing.T) {
 	// so a silent decline reads as "nothing landed" while the sync commit is
 	// still in the branch's history for whoever owns landings.
 	t.Run("a declined drop leaves the working tree alone, and says so", func(t *testing.T) {
-		ws, git := syncHarnessRepo(t, "\nimport hashlib\n# stale\n")
-		res, _ := syncHarness(t, ws)
+		ws, git := freshSync(t)
 		c := syncCommitNode(t, ws, res)
 		// Another hand commits while the gate runs, so the drop will decline.
 		if err := os.WriteFile(filepath.Join(ws, "README.md"), []byte("moved on\n"), 0o644); err != nil {
@@ -703,8 +720,7 @@ func TestGoldenMasterSyncHarnessBotGateAndCommit(t *testing.T) {
 	// gate itself, doing mutant reverts via `git checkout` — running on the
 	// tree drop_sync_commit is about to reset.
 	t.Run("a gate that outruns the wall is killed with its descendants", func(t *testing.T) {
-		ws, git := syncHarnessRepo(t, "\nimport hashlib\n# stale\n")
-		res, _ := syncHarness(t, ws)
+		ws, git := freshSync(t)
 		c := syncCommitNode(t, ws, res)
 		orphan := filepath.Join(ws, "orphan-outlived-the-wall")
 		// A descendant that would touch the tree well after the wall expires.
@@ -738,8 +754,7 @@ func TestGoldenMasterSyncHarnessBotGateAndCommit(t *testing.T) {
 	// the wall exists to have given up on — past the run's max_duration, with
 	// the sync commit neither dropped nor sealed.
 	t.Run("a descendant that escapes the group kill does not hold the node", func(t *testing.T) {
-		ws, _ := syncHarnessRepo(t, "\nimport hashlib\n# stale\n")
-		res, _ := syncHarness(t, ws)
+		ws, _ := freshSync(t)
 		c := syncCommitNode(t, ws, res)
 		// setsid() from a child of the gate shell: outside the killed group,
 		// stdout still the pipe the node reads.
@@ -771,8 +786,7 @@ func TestGoldenMasterSyncHarnessBotGateAndCommit(t *testing.T) {
 	})
 
 	t.Run("a gate run before the commit is what the real harness refuses — the graph never does it", func(t *testing.T) {
-		ws, _ := syncHarnessRepo(t, "\nimport hashlib\n# stale\n")
-		res, _ := syncHarness(t, ws)
+		ws, _ := freshSync(t)
 		// Not committed: the committed-tree gate stub goes red, exactly like the harness.
 		out, _ := runSyncNode(t, "gate_replay", ws, map[string]string{"gate_cmd": syncGateWantsCommittedTree, "harness_sha256": res.HarnessSHA256, "sync_commit": "0000000000000000000000000000000000000000"})
 		var gate syncGateOut

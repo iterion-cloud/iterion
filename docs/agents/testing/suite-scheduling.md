@@ -101,6 +101,21 @@ renders and runs its own program. For tests that edit a bot, change
 compiler settings or mutate the workflow, call
 `catalogtest.CompileBotFile` directly for a fresh copy.
 
+In [#4536](https://github.com/iterion-cloud/iterion/issues/4536),
+seven cases in `TestGoldenMasterSyncHarnessBotGateAndCommit` started
+with the same sync and full Python selftest. Run that step once. Keep
+the original checkout for the green path. Each refusal case starts
+with its own stale commit and writes the resulting harness bytes over
+the tracked file. This keeps the index, commits and working tree private
+even when running a single subtest. Cases that change the sync inputs
+still need their own sync.
+
+The parallel dependency update tests own their local servers, repositories
+and run state. Keep the sequence within each case intact. Only share the
+compiled workflow for read-only inspection. Each modernize case owns its
+report. The gate evaluates `converged` and `stop` against that report
+with separate expression contexts.
+
 The 260 `TestVerifyProbeNeverReusesAnEmptyGate` cases run in the
 package's bounded parallel pool. Each case creates its own workspace
 and scratch directory. Keep both probes inside the case, in order.
