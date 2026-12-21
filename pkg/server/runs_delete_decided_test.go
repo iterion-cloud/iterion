@@ -3,18 +3,26 @@ package server
 import (
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"go.mongodb.org/mongo-driver/v2/bson"
+
 	"github.com/iterion-cloud/iterion/pkg/audit"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/runview"
 	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store/blob"
+	mongostore "github.com/iterion-cloud/iterion/pkg/store/mongo"
 	"github.com/iterion-cloud/iterion/pkg/store/storetest"
 )
 
@@ -127,5 +135,313 @@ func TestHandleDeleteRun_RetryFinishesAStoppedDeletion_RepeatRecordsNothing(t *t
 	}
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 || entries[0].Name() != ".deleted" {
 		t.Fatalf("the tombstone's entries after the repeat DELETE = %v (%v), want the marker alone", entries, err)
+	}
+}
+
+// decidedStoppedBlob is the Mongo store's blob with its attachment sweep
+// refused while armed: a delete that meets the refusal stops after its
+// tombstone transaction.
+type decidedStoppedBlob struct {
+	wsOriginExactBlob
+	refusing atomic.Bool
+}
+
+func (b *decidedStoppedBlob) RunObjectsForFormat(int) (blob.RunObjects, error) { return b, nil }
+
+func (b *decidedStoppedBlob) RunObjectsForScope(store.IncarnationDataScope) (blob.RunObjects, error) {
+	return b, nil
+}
+
+func (b *decidedStoppedBlob) ArtifactsForScope(store.IncarnationDataScope) (blob.ArtifactObjects, error) {
+	return b, nil
+}
+
+func (b *decidedStoppedBlob) DeleteRunAttachments(ctx context.Context, runID string) error {
+	if b.refusing.CompareAndSwap(true, false) {
+		return errors.New("decidedStoppedBlob: the attachment sweep was refused")
+	}
+	return b.wsOriginExactBlob.DeleteRunAttachments(ctx, runID)
+}
+
+// decidedHookMongoStore is the Mongo store with a hook inside the window
+// between the read door's refusal and the service's next delete — the decided
+// delete, or a DeleteRun it must not make — counting each.
+type decidedHookMongoStore struct {
+	*mongostore.Store
+	hook    func()
+	decided int
+	deletes int
+}
+
+func (s *decidedHookMongoStore) DeleteDecidedRun(ctx context.Context, id string) (bool, error) {
+	s.decided++
+	s.beforeDelete()
+	return s.Store.DeleteDecidedRun(ctx, id)
+}
+
+func (s *decidedHookMongoStore) DeleteRun(ctx context.Context, id string) error {
+	s.deletes++
+	s.beforeDelete()
+	return s.Store.DeleteRun(ctx, id)
+}
+
+// beforeDelete runs the hook, once, before the first delete the service asks
+// after the door's refusal.
+func (s *decidedHookMongoStore) beforeDelete() {
+	if s.hook != nil {
+		hook := s.hook
+		s.hook = nil
+		hook()
+	}
+}
+
+// decidedMongoFixture serves DELETE /api/runs/{id} on the server's dev-mode
+// path (DisableAuth: the synthetic dev tenant, no bearer) over the native
+// Mongo store, with one finished run r. The bearer path stops a run the read
+// door refuses with ErrRunDeleted at its run-scope middleware (scopeRunByID
+// answers 404 before any handler), so a retried DELETE of a stopped deletion
+// reaches handleDeleteRun there on no path: these rows are the HTTP mapping
+// as the handler's caller meets it, and the service rows beside them
+// (pkg/runview, TestDeleteRunCtx_Mongo…) hold the delete itself.
+type decidedMongoFixture struct {
+	srv     *Server
+	hs      *httptest.Server
+	ms      *mongostore.Store
+	ctx     context.Context
+	probe   *auditProbe
+	askedFn func() int
+}
+
+// newDecidedMongoFixture builds the fixture on the blob backend blobs, the
+// runview service holding wrap's answer for the store (nil wrap: the store
+// itself).
+func newDecidedMongoFixture(t *testing.T, blobs blob.Client, wrap func(*mongostore.Store) store.RunStore) *decidedMongoFixture {
+	t.Helper()
+	uri := os.Getenv("ITERION_TEST_MONGO_URI")
+	if uri == "" {
+		t.Skip("ITERION_TEST_MONGO_URI not set; the retried DELETE on the Mongo store is unverified")
+	}
+	ctx := store.WithIdentity(t.Context(), "dev", "dev")
+	ms, err := mongostore.New(ctx, mongostore.Config{URI: uri, Database: "runs_delete_decided_" + bson.NewObjectID().Hex(), Blob: blobs, RunFilesScratchDir: filepath.Join(t.TempDir(), "scratch")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		_ = ms.DB().Drop(c)
+		_ = ms.Close(c)
+	})
+	probe := newAuditProbe()
+	workDir := t.TempDir()
+	srv := New(Config{WorkDir: workDir, StoreDir: filepath.Join(workDir, ".iterion"), SkipProjectRegistration: true, DisableAuth: true, Audit: probe}, iterlog.New(iterlog.LevelError, os.Stderr))
+	srv.runs.Stop(t.Context())
+	var held store.RunStore = ms
+	if wrap != nil {
+		held = wrap(ms)
+	}
+	srv.runs = newTestRunviewService(t, t.TempDir(), runview.WithRecoveryPassive(), runview.WithStore(held))
+	hs := httptest.NewServer(srv.Handler())
+	t.Cleanup(func() {
+		hs.Close()
+		c, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(c)
+	})
+	storetest.FinishedRun(t, ms, ctx, "r", "wf")
+	return &decidedMongoFixture{srv: srv, hs: hs, ms: ms, ctx: ctx, probe: probe, askedFn: func() int { return auditInsertsAsked(srv) }}
+}
+
+// deleteRun sends DELETE /api/runs/r through the route and answers its code.
+func (fx *decidedMongoFixture) deleteRun(t *testing.T) int {
+	t.Helper()
+	code, body := llmDo(t, fx.hs, "DELETE", "/api/runs/r", "", "")
+	if code != http.StatusNoContent && code != http.StatusNotFound && code != http.StatusConflict {
+		t.Fatalf("DELETE /api/runs/r answered %d %s, want 204, 404 or 409", code, body)
+	}
+	return code
+}
+
+// requireNoAuditRowBeyond fails unless exactly want audit inserts were asked
+// since the fixture's count was taken.
+func (fx *decidedMongoFixture) requireAuditInserts(t *testing.T, before, want int, what string) {
+	t.Helper()
+	if n := fx.askedFn() - before; n != want {
+		t.Fatalf("%d audit insert(s) asked %s, want %d", n, what, want)
+	}
+}
+
+// TestHandleDeleteRun_MongoRetryFinishesAStoppedDeletion_RepeatRecordsNothing
+// is the Mongo twin of the filesystem row above. A DELETE whose attachment
+// sweep the blob backend refused stops after its tombstone transaction. The
+// retried DELETE finishes the deletion through the store's decided-only
+// delete and answers 204 with one run.deleted audit row; the run's events
+// are gone. A repeat DELETE of the fully deleted run answers 404 and asks
+// for no audit row. The mongo-conformance job runs this package with the URI.
+func TestHandleDeleteRun_MongoRetryFinishesAStoppedDeletion_RepeatRecordsNothing(t *testing.T) {
+	blobs := &decidedStoppedBlob{}
+	fx := newDecidedMongoFixture(t, blobs, nil)
+
+	blobs.refusing.Store(true)
+	if code := fx.deleteRun(t); code == http.StatusNoContent {
+		t.Fatal("fixture: the DELETE meant to stop part-way answered 204")
+	}
+	if _, _, err := store.ObserveRun(fx.ctx, fx.ms, "r"); !errors.Is(err, store.ErrRunDeleted) {
+		t.Fatalf("fixture premise: the read door answers %v on the stopped deletion, want %v", err, store.ErrRunDeleted)
+	}
+	fx.requireAuditInserts(t, 0, 0, "by the DELETE that stopped part-way")
+	before := fx.askedFn()
+
+	if code := fx.deleteRun(t); code != http.StatusNoContent {
+		t.Fatalf("the retried DELETE of a stopped deletion answered %d, want 204 as a finished delete", code)
+	}
+	select {
+	case e := <-fx.probe.landed:
+		if e.Action != "run.deleted" || e.Target != "run" || e.TargetID != "r" {
+			t.Fatalf("the audit row of the finishing retry = %+v, want run.deleted on run r", e)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the finishing retry recorded no run.deleted audit row")
+	}
+	if n, err := fx.ms.DB().Collection("events").CountDocuments(fx.ctx, bson.M{"run_id": "r"}); err != nil || n != 0 {
+		t.Fatalf("the retried DELETE left %d event(s) of the run (%v), want none", n, err)
+	}
+
+	if code := fx.deleteRun(t); code != http.StatusNotFound {
+		t.Fatalf("a repeat DELETE of the fully deleted run answered %d, want 404", code)
+	}
+	fx.requireAuditInserts(t, before, 1, "in all by the two retries: the repeat DELETE records nothing")
+}
+
+// TestHandleDeleteRun_MongoRemovesNoSuccessorBornAfterTheDoorsRefusal: the
+// door refuses a deleted run, and before the service's next step the prune
+// reaps the tombstone and a running run is born under the ID. The DELETE
+// makes no DeleteRun call — the store delete under the request's context
+// would remove the successor — and is refused with 404 (ErrRunNotFound): the
+// successor keeps its record, its status and its event. Its own delete is
+// refused by the lifecycle guard, as any running run's is.
+func TestHandleDeleteRun_MongoRemovesNoSuccessorBornAfterTheDoorsRefusal(t *testing.T) {
+	var hooked *decidedHookMongoStore
+	fx := newDecidedMongoFixture(t, wsOriginExactBlob{}, func(ms *mongostore.Store) store.RunStore {
+		hooked = &decidedHookMongoStore{Store: ms}
+		return hooked
+	})
+	if err := fx.ms.DeleteRun(fx.ctx, "r"); err != nil {
+		t.Fatal(err)
+	}
+	hooked.hook = func() {
+		if reaped, err := fx.ms.PruneDeletionMarkers(fx.ctx, time.Now().Add(time.Hour)); err != nil || reaped != 1 {
+			t.Fatalf("fixture: PruneDeletionMarkers = (%d, %v), want the one tombstone reaped", reaped, err)
+		}
+		if _, err := fx.ms.CreateRun(fx.ctx, "r", storetest.SuccessorWorkflow, nil); err != nil {
+			t.Fatalf("fixture: the birth under the reaped ID = %v", err)
+		}
+		if err := fx.ms.UpdateRunStatus(fx.ctx, "r", store.RunStatusRunning, ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fx.ms.AppendEvent(fx.ctx, "r", store.Event{Type: store.EventNodeStarted, Timestamp: time.Now().UTC()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if code := fx.deleteRun(t); code != http.StatusNotFound {
+		t.Fatalf("the DELETE over a successor born after the door's refusal answered %d, want 404", code)
+	}
+	if hooked.deletes != 0 {
+		t.Fatalf("the service made %d DeleteRun call(s) after the door's refusal", hooked.deletes)
+	}
+	if hooked.decided != 1 {
+		t.Fatalf("the service made %d decided delete(s), want 1", hooked.decided)
+	}
+	r, err := fx.ms.LoadRun(fx.ctx, "r")
+	if err != nil {
+		t.Fatalf("the successor does not load after the refused DELETE: %v", err)
+	}
+	if r.WorkflowName != storetest.SuccessorWorkflow || r.Status != store.RunStatusRunning {
+		t.Fatalf("run r is %q %s after the refused DELETE, want the running successor", r.WorkflowName, r.Status)
+	}
+	if events, err := fx.ms.LoadEvents(fx.ctx, "r"); err != nil || len(events) != 1 {
+		t.Fatalf("the successor's events after the refused DELETE = %d, %v; want 1, nil", len(events), err)
+	}
+
+	if code := fx.deleteRun(t); code != http.StatusConflict {
+		t.Fatalf("the DELETE of the running successor answered %d, want 409", code)
+	}
+}
+
+// deleteRunExpecting sends DELETE /api/runs/r carrying the birth the request
+// expects, and answers its code and body.
+func (fx *decidedMongoFixture) deleteRunExpecting(t *testing.T, birth string) (int, string) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodDelete, fx.hs.URL+"/api/runs/r", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-Iterion-Expected-Birth", birth)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("DELETE /api/runs/r: %v", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, string(body)
+}
+
+// TestHandleDeleteRun_MongoHeldCleanupAnswers409: the cleanup of a stopped
+// deletion is in another call's hands — the claim a decided delete holds
+// while it sweeps stands on the pending tombstone. The DELETE sweeps
+// nothing, answers 409 (store.ErrRunDeletionHeld; a request checked on the
+// run's birth by its own rule, run_origin_lost) and asks for no audit row:
+// the deletion is an action to retry, not a run that does not exist. The
+// tombstone, its claim and the run's unswept records stand as they were.
+func TestHandleDeleteRun_MongoHeldCleanupAnswers409(t *testing.T) {
+	blobs := &decidedStoppedBlob{}
+	fx := newDecidedMongoFixture(t, blobs, nil)
+	live, err := fx.ms.LoadRun(fx.ctx, "r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	birth := live.BirthID
+	blobs.refusing.Store(true)
+	if code := fx.deleteRun(t); code == http.StatusNoContent {
+		t.Fatal("fixture: the DELETE meant to stop part-way answered 204")
+	}
+	runs := fx.ms.DB().Collection("runs")
+	events := fx.ms.DB().Collection("events")
+	// The claim of a call still sweeping the cleanup, as the Mongo store
+	// records it on the pending tombstone.
+	heldAt := time.Now().UTC().Truncate(time.Millisecond)
+	if _, err := runs.UpdateOne(fx.ctx, bson.M{"_id": "r"}, bson.M{"$set": bson.M{"value_cleanup_claimed_at": heldAt, "value_cleanup_renewed_at": heldAt}}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := events.CountDocuments(fx.ctx, bson.M{"run_id": "r"})
+	if err != nil || before == 0 {
+		t.Fatalf("fixture: the stopped deletion keeps %d event(s) of the run (%v), want at least one", before, err)
+	}
+
+	if code := fx.deleteRun(t); code != http.StatusConflict {
+		t.Fatalf("the DELETE of a stopped deletion whose cleanup another call holds answered %d, want 409", code)
+	}
+	if code, body := fx.deleteRunExpecting(t, birth); code != http.StatusConflict || !strings.Contains(body, wsErrRunOriginLost) {
+		t.Fatalf("the DELETE checked on the run's birth, the cleanup being held, answered %d %s, want 409 %s", code, body, wsErrRunOriginLost)
+	}
+	fx.requireAuditInserts(t, 0, 0, "in all: a held cleanup records no deletion")
+	raw, err := runs.FindOne(fx.ctx, bson.M{"_id": "r"}).Raw()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pending, ok := raw.Lookup("value_cleanup_pending").BooleanOK(); !ok || !pending {
+		t.Fatalf("the DELETE that met the held cleanup records value_cleanup_pending = %v, want the cleanup still pending", raw.Lookup("value_cleanup_pending"))
+	}
+	for field, want := range map[string]time.Time{"value_cleanup_claimed_at": heldAt, "value_cleanup_renewed_at": heldAt} {
+		if got, ok := raw.Lookup(field).TimeOK(); !ok || !got.Equal(heldAt) {
+			t.Fatalf("the DELETE that met the held cleanup left %s = %v, want the holder's %s", field, raw.Lookup(field), want)
+		}
+	}
+	if after, err := events.CountDocuments(fx.ctx, bson.M{"run_id": "r"}); err != nil || after != before {
+		t.Fatalf("the DELETE that met the held cleanup left %d of the run's %d event(s) (%v), want all", after, before, err)
 	}
 }

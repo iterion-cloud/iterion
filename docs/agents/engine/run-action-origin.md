@@ -82,6 +82,20 @@ turned away) finishes a deletion whose marker or tombstone still stands and
 plants none: it refuses a missing marker or a live run with `ErrRunNotFound`
 before any write, so a successor born after a prune survives, reports a
 finished removal, and answers a complete tombstone as nothing to do.
+On Mongo the sweep of a pending cleanup is claimed in the transaction that
+decides it, one call at a time: a call that meets a live claim sweeps
+nothing — the decided-only delete answers the held cleanup
+(`store.ErrRunDeletionHeld`; the handler of `DELETE /api/runs/{id}` answers
+it 409), a plain `DeleteRun` answers as a gone run's — so a second call
+never sweeps beside the holder to outlive its completion and empty a
+successor's objects. The decided-only delete keeps its claim while it
+sweeps and gives it back when the sweep fails or its caller goes away; a
+holder that learns its claim is no longer its own has the context of its
+sweep cancelled and completes nothing. A claim no call kept for five
+minutes is taken over by the next call. The call that plants a tombstone
+claims nothing: a retry beside its sweep claims the cleanup, loses the
+claim at the planter's completion and answers the complete tombstone's
+nothing-to-do.
 
 Mongo compares the binding at each read. `SaveRun`, the child-record
 transactions, the merge doors and `DeleteRun`'s transaction write
@@ -140,6 +154,12 @@ message is added: older studios, runners and CLIs see the same wire.
   credential-slot holders by run ID across tenants (`credSlots.UpdateMany`, by
   design), only under the run's pending tombstone (a bound delete's, or the
   decided-only delete finishing one).
+- Mongo's cleanup claims are leases on each writer's clock: a sweep that goes
+  five minutes without keeping its claim (a plain `DeleteRun` keeps none, a
+  stalled holder cannot) runs beside the call that takes it over, and a retry
+  beside a planter's sweep runs to its next keeping (a minute) past the
+  planter's completion. A prune that reaps the tombstone meanwhile exposes a
+  successor born under the ID to that sweep.
 - Effects outside the run store — git between the bound load and the CAS, the
   workspace file write, model calls, forge pushes: the bound load guarantees
   the record they derive from, not the files they touch.

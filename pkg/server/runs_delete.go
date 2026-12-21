@@ -6,6 +6,7 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
 	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // handleDeleteRun permanently removes a run and ALL of its data — the run
@@ -51,6 +52,15 @@ func (s *Server) handleDeleteRun(w http.ResponseWriter, r *http.Request) {
 		// refusal's own reason. LoadRun-not-found (gone or outside the
 		// caller's tenant) stays 404.
 		if errors.Is(err, runview.ErrRunNotDeletable) {
+			s.httpErrorFor(w, r, http.StatusConflict, "delete run: %v", err)
+			return
+		}
+		// A retried DELETE that meets the cleanup of the stopped deletion in
+		// another call's hands (store.ErrRunDeletionHeld) swept nothing: that
+		// call finishes the deletion, or its claim ages out for a later
+		// retry. The answer is the conflict of an action to retry, not the
+		// 404 of a run that does not exist.
+		if errors.Is(err, store.ErrRunDeletionHeld) {
 			s.httpErrorFor(w, r, http.StatusConflict, "delete run: %v", err)
 			return
 		}

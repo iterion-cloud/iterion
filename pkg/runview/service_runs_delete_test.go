@@ -370,7 +370,10 @@ func mongoCleanupPending(t *testing.T, s *mongostore.Store, ctx context.Context,
 // leaves the cleanup pending, and the door answers ErrRunDeleted. The retry
 // finishes the deletion through the store's decided-only delete: the cleanup
 // completes, the answer is the finished delete's, and the next repeat
-// answers ErrRunDeleted. CI's mongo-conformance job supplies the URI.
+// answers ErrRunDeleted. It needs ITERION_TEST_MONGO_URI, and no CI job
+// selects it or the row below: the mongo-conformance job's runview step
+// names three other rows. The rows that job runs on this path are the
+// handler-level Mongo twins in pkg/server (TestHandleDeleteRun_Mongo…).
 func TestDeleteRunCtx_MongoFinishesAStoppedDeletion(t *testing.T) {
 	uri := os.Getenv("ITERION_TEST_MONGO_URI")
 	if uri == "" {

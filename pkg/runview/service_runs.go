@@ -105,7 +105,9 @@ var ErrRunNotDeletable = store.ErrRunNotDeletable
 // context, which decides again, unbound (#4479). The retry answers as a
 // finished delete when it finished the removal, and the door's ErrRunDeleted
 // when the tombstone was already complete: a run deleted long ago is gone,
-// and its repeat delete reports nothing deleted.
+// and its repeat delete reports nothing deleted. A retry that meets the
+// cleanup in another call's hands sweeps nothing and answers the store's
+// ErrRunDeletionHeld.
 func (s *Service) DeleteRunCtx(ctx context.Context, runID string) error {
 	bound, r, err := store.ObserveRunFrom(ctx, s.store, runID)
 	if err != nil {
