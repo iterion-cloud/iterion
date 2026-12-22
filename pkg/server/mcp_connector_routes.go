@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
 	"github.com/iterion-cloud/iterion/pkg/connection"
 	"github.com/iterion-cloud/iterion/pkg/connector/exec"
 	"github.com/iterion-cloud/iterion/pkg/connector/facade"
@@ -359,6 +360,10 @@ func (h *connectorMCPHandler) execWith(resolver *connection.Resolver) facade.Exe
 			return nil, errors.New("the connection argument is required — it names which of the tenant's connections authenticates the call")
 		}
 		pkg, op, cred, baseURL, err := resolver.ResolveAgent(ctx, opID, alias)
+		if err != nil {
+			return nil, err
+		}
+		params, err = model.NarrowConnectorParams(op, params)
 		if err != nil {
 			return nil, err
 		}

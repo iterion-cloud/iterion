@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"math/rand/v2"
 	"strconv"
@@ -589,7 +590,7 @@ func coerceParam(decl spec.Param, rendered string, typed bool, authored *authore
 		if decl.Type == "" || decl.Type == "string" {
 			text, refusedKey, ok := authored.leafText(rendered)
 			if !ok {
-				return nil, refuseSecretKey(decl.Key, -1, authored.shown(refusedKey))
+				return nil, paramRefusal(decl, refuseSecretKey(decl.Key, -1, authored.shown(refusedKey)))
 			}
 			return text, nil
 		}
@@ -631,6 +632,27 @@ func decodeJSONValue(text string) (any, bool) {
 	return decoded, true
 }
 
+// NarrowConnectorParams applies the action node's conversions to an agent's
+// decoded arguments. Only the resolved operation speaks for their types.
+// The executor still owns unknown keys, defaults and required parameters
+// (including JSON null, which means absent on both paths).
+func NarrowConnectorParams(op spec.Operation, params map[string]any) (map[string]any, error) {
+	out := maps.Clone(params)
+	// All strings come from data. No template was rendered, so even text
+	// spelling a secret reference is literal.
+	var authored authoredSecrets
+	for _, p := range op.Params {
+		if v := params[p.Key]; v != nil {
+			n, err := narrowParam(p, v, &authored)
+			if err != nil {
+				return nil, err
+			}
+			out[p.Key] = n
+		}
+	}
+	return out, nil
+}
+
 // narrowParam converts a value to the type the OPERATION declares for its
 // parameter, and REFUSES what cannot be converted.
 //
@@ -666,7 +688,24 @@ func decodeJSONValue(text string) (any, bool) {
 // `{{secrets.N}}` holding `12345` reaches an integer field over HTTP — and is
 // refused by a native transport, which never holds the value.
 func narrowParam(decl spec.Param, v any, authored *authoredSecrets) (any, error) {
-	return narrowValue(decl.Key, -1, decl.Type, decl.Items, v, authored)
+	out, err := narrowValue(decl.Key, -1, decl.Type, decl.Items, v, authored)
+	return out, paramRefusal(decl, err)
+}
+
+// A package can mark a whole parameter secret independently of any run
+// guard. Keep the error typed, but withhold its text even for an array
+// element: the MCP server sends the message straight back to the model.
+func paramRefusal(decl spec.Param, err error) error {
+	var refused *ActionParamError
+	if decl.Secret && errors.As(err, &refused) {
+		if refused.Text != "" {
+			refused.Text = "[redacted]"
+		}
+		if refused.SecretKey != "" {
+			refused.SecretKey = "[redacted]"
+		}
+	}
+	return err
 }
 
 // narrowValue is narrowParam for one value: the argument itself (item -1) or
