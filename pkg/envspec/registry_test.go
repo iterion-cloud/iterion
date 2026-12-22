@@ -1,10 +1,13 @@
 package envspec
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -113,8 +116,27 @@ func TestOnlyTheRegistryDeclarationSpellsNames(t *testing.T) {
 	if !strings.HasPrefix("registryRows", registryVarPrefix) {
 		t.Fatalf("registryRows does not carry the prefix %q pkg/platformcfg's census blanks", registryVarPrefix)
 	}
-	if got := platformcfgBlankPrefix(t); got != registryVarPrefix {
+	if got := platformcfgClassificationTables(t)[platformcfgRegistryKey]; got != registryVarPrefix {
 		t.Fatalf("pkg/platformcfg's classificationTables blanks %q in registry.go, want %q: its census would read the rows as names the engine reads", got, registryVarPrefix)
+	}
+}
+
+// platformcfgRegistryKey is registry.go as pkg/platformcfg's
+// classificationTables names it, relative to that package's directory.
+const platformcfgRegistryKey = "../../pkg/envspec/registry.go"
+
+// The two censuses blank the same classifications: pkg/platformcfg's table
+// is this census's, each file seen from that package's directory, plus the
+// registry, which this census never reads. A list classified on one side
+// only is read by the other as names the engine spells, and a row the list
+// alone spells is never reported stale.
+func TestBothCensusesBlankTheSameClassifications(t *testing.T) {
+	want := map[string]string{platformcfgRegistryKey: registryVarPrefix}
+	for file, prefix := range classificationTables {
+		want[path.Join(repoRoot, file)] = prefix
+	}
+	if got := platformcfgClassificationTables(t); !maps.Equal(got, want) {
+		t.Fatalf("pkg/platformcfg's classificationTables is\n%v\nwant this census's classificationTables seen from its directory, plus the registry:\n%v", got, want)
 	}
 }
 
@@ -133,45 +155,55 @@ func spellsAName(vs *ast.ValueSpec) bool {
 	return found
 }
 
-// platformcfgBlankPrefix reads the prefix pkg/platformcfg's census blanks in
-// this package's registry.go, from its classificationTables.
-func platformcfgBlankPrefix(t *testing.T) string {
+// platformcfgClassificationTables parses pkg/platformcfg's census's
+// classificationTables: each file it blanks, as that package names it, to
+// the prefix of the declarations blanked there. An entry that is not a pair
+// of string literals is fatal: the comparison would skip it.
+func platformcfgClassificationTables(t *testing.T) map[string]string {
 	t.Helper()
-	const path = "../platformcfg/platformcfg_infra_test.go"
-	file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+	const file = "../platformcfg/platformcfg_infra_test.go"
+	parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.SkipObjectResolution)
 	if err != nil {
 		t.Fatal(err)
 	}
-	prefix := ""
-	ast.Inspect(file, func(n ast.Node) bool {
+	var tables map[string]string
+	ast.Inspect(parsed, func(n ast.Node) bool {
 		vs, ok := n.(*ast.ValueSpec)
 		if !ok || len(vs.Names) != 1 || vs.Names[0].Name != "classificationTables" || len(vs.Values) != 1 {
 			return true
 		}
 		table, ok := vs.Values[0].(*ast.CompositeLit)
 		if !ok {
-			return false
+			t.Fatalf("%s: classificationTables is not a map literal", file)
 		}
+		tables = map[string]string{}
 		for _, elt := range table.Elts {
 			kv, ok := elt.(*ast.KeyValueExpr)
 			if !ok {
-				continue
+				t.Fatalf("%s: classificationTables holds %T, not a key-value pair", file, elt)
 			}
-			key, kok := kv.Key.(*ast.BasicLit)
-			val, vok := kv.Value.(*ast.BasicLit)
-			if !kok || !vok {
-				continue
+			key, kerr := unquoteLit(kv.Key)
+			val, verr := unquoteLit(kv.Value)
+			if kerr != nil || verr != nil {
+				t.Fatalf("%s: a classificationTables entry is not a pair of string literals: %v, %v", file, kerr, verr)
 			}
-			if k, err := strconv.Unquote(key.Value); err == nil && k == "../../pkg/envspec/registry.go" {
-				prefix, _ = strconv.Unquote(val.Value)
-			}
+			tables[key] = val
 		}
 		return false
 	})
-	if prefix == "" {
-		t.Fatalf("%s: classificationTables has no entry for ../../pkg/envspec/registry.go", path)
+	if tables == nil {
+		t.Fatalf("%s declares no classificationTables", file)
 	}
-	return prefix
+	return tables
+}
+
+// unquoteLit is the value of a string literal.
+func unquoteLit(e ast.Expr) (string, error) {
+	lit, ok := e.(*ast.BasicLit)
+	if !ok || lit.Kind != token.STRING {
+		return "", fmt.Errorf("%T is not a string literal", e)
+	}
+	return strconv.Unquote(lit.Value)
 }
 
 func TestAllReturnsACopy(t *testing.T) {

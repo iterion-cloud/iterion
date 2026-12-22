@@ -96,8 +96,17 @@ type Var struct {
 	// Class says who the name binds.
 	Class Class
 	// Type is the shape of the value; a family whose members differ says
-	// so in its Note and is String.
+	// so in its Note and is String. A reader that also takes what the type
+	// does not spell — a word that disables a bound, a unit suffix, a count
+	// in a float's notation — is described in the Note.
 	Type Type
+	// Writable says a stored bot var may set the name today:
+	// internal/envtrust's OperatorGradeRefused, the inventory
+	// pkg/platformcfg's bot-var gate asks, does not refuse it. Class alone
+	// does not give this verdict for a RunSetting: the bot knobs are
+	// writable today; the tenant-tunable ceilings, the launch knobs, the
+	// routing defaults and the usage-cap settings are refused.
+	Writable bool
 	// Fate is what the pruning decides for the name.
 	Fate Fate
 	// Note says what the class alone does not: the reason a stored bot var

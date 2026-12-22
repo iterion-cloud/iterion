@@ -21,12 +21,16 @@ import (
 // spelling may add a credential word the prefix does not carry.
 func TestEachClassAgreesWithEnvtrust(t *testing.T) {
 	perClass := map[envspec.Class]int{}
+	perRunSetting := map[bool]int{}
 	for _, v := range envspec.All() {
 		perClass[v.Class]++
 		credential := envtrust.CredentialShapedName(v.Name)
 		refused := envtrust.OperatorGradeRefused(v.Name)
 		if (v.Class == envspec.Credential) != credential {
 			t.Errorf("%s: class %s, and envtrust.CredentialShapedName answers %v: Credential is exactly the names it reads as one", v.Name, v.Class, credential)
+		}
+		if v.Writable == refused {
+			t.Errorf("%s: Writable is %v, and envtrust.OperatorGradeRefused answers %v: Writable is exactly the names it does not refuse", v.Name, v.Writable, refused)
 		}
 		switch v.Class {
 		case envspec.Guard, envspec.EngineChild, envspec.Process:
@@ -42,10 +46,12 @@ func TestEachClassAgreesWithEnvtrust(t *testing.T) {
 				t.Errorf("%s: class %s, and envtrust.OperatorGradeRefused refuses it", v.Name, v.Class)
 			}
 		case envspec.RunSetting:
-			// No constraint today: ADR-132 §2 splits the class. The bot
-			// knobs are writable, while the tenant-tunable ceilings and the
-			// launch knobs stay refused until L5-07 to L5-09 give them their
-			// records.
+			// The class alone gives no verdict: ADR-132 §2 splits it, and
+			// the row's Writable carries the split, held above. The bot
+			// knobs are writable today; the tenant-tunable ceilings, the
+			// launch knobs, the routing defaults and the usage-cap settings
+			// are refused.
+			perRunSetting[v.Writable]++
 		case envspec.BuildMetadata:
 			// No gate asks: an image bakes the value and the image screen
 			// reports it.
@@ -55,6 +61,9 @@ func TestEachClassAgreesWithEnvtrust(t *testing.T) {
 		if perClass[c] == 0 {
 			t.Errorf("no row has class %s: the agreement over it holds vacuously", c)
 		}
+	}
+	if perRunSetting[true] == 0 || perRunSetting[false] == 0 {
+		t.Errorf("run settings: %d writable, %d refused: the class no longer splits, and Writable over it holds vacuously", perRunSetting[true], perRunSetting[false])
 	}
 }
 
