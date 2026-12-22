@@ -20,7 +20,7 @@ import {
   type WizardStepDef,
 } from "@/views/integrations/wizard/StepIndicator";
 
-import { Field } from "./Field";
+import { Field, FieldGroup } from "./Field";
 
 const PROVIDERS: Array<{ id: WebhookProvider; label: string; available: boolean }> = [
   { id: "gitlab", label: "GitLab", available: true },
@@ -206,7 +206,7 @@ export function CreateWebhookDialog({
               />
             </Field>
 
-            <Field label="Provider">
+            <FieldGroup label="Provider" role="radiogroup">
               <div className="flex flex-wrap gap-2">
                 {PROVIDERS.map((p) => (
                   <label
@@ -229,7 +229,7 @@ export function CreateWebhookDialog({
                   </label>
                 ))}
               </div>
-            </Field>
+            </FieldGroup>
 
             {provider === "gitlab" && (
               <Field label="Forge base URL (optional)">
@@ -249,7 +249,7 @@ export function CreateWebhookDialog({
         )}
 
         {step === "bots" && (
-          <Field label="Bot scope">
+          <FieldGroup label="Bot scope">
             <div className="space-y-2">
               <label className="inline-flex items-center gap-2 text-xs">
                 <Checkbox
@@ -313,7 +313,7 @@ export function CreateWebhookDialog({
                 </div>
               )}
             </div>
-          </Field>
+          </FieldGroup>
         )}
 
         {step === "filters" && (
