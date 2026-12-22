@@ -764,10 +764,13 @@ producing successful runs:
   token>` (`concurrency_cap_exceeded`, `repo_quota_exceeded`, …), not its
   detail: the detail carries a figure measured at the tick (the active-run
   count, a repository's monthly spend) and stays in the tick-audit row, so
-  a refusal that lasts is one episode. A row that already holds that
-  refusal's whole text, as a release that records the detail writes it,
-  keeps it while the same class lasts, so a rolling deploy opens no new
-  episode. Any other refusal records its whole
+  repeated refusals of the same class stay in one episode. During a
+  rolling deploy, a new replica keeps the full text and timestamp an
+  older replica recorded for that class. In the reverse order, an older
+  replica ticking after a new one recorded only the class writes the
+  full text again. This opens a second episode and can trigger another
+  alert even if the active-run count is unchanged. The same applies on
+  rollback. Any other refusal records its whole
   text, and one whose text changes from tick to tick opens a new episode
   at each change. A replica whose run persistence is refused because it
   lost the schedule's lease writes nothing: its successor owns the slot;

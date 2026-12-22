@@ -203,8 +203,8 @@ type Store interface {
 	// no-op on the store's own equality check).
 	MarkRunOutcome(ctx context.Context, id, runID, status, errMsg, errCode string, at time.Time) error
 	// Update applies a partial mutation to an existing schedule. Only the
-	// non-nil fields of patch are written; NextFireAt is recomputed from the
-	// new Cron when Cron is set.
+	// supplied fields are written. A caller changing the cadence supplies
+	// the new NextFireAt alongside it.
 	Update(ctx context.Context, id string, patch SchedulePatch) (ScheduledBot, error)
 	Delete(ctx context.Context, id string) error
 	DeleteByIntegration(ctx context.Context, tenantID, integrationID string) error
@@ -212,8 +212,8 @@ type Store interface {
 
 // SchedulePatch describes the mutable slice of ScheduledBot the manual CRUD
 // endpoint exposes. Nil field = leave untouched. Cron carries the new
-// expression when set (already validated by ValidateCron); the store
-// recomputes NextFireAt through NextFire(cron, now).
+// expression when set (already validated by ValidateCron). The caller
+// computes NextFireAt so that an unrelated edit preserves a claimed slot.
 type SchedulePatch struct {
 	Cron            *string
 	IntervalSeconds *int
