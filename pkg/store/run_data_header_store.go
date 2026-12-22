@@ -70,7 +70,7 @@ func (s *FilesystemRunStore) ObserveRunDataHeader(ctx context.Context, id string
 	if err := ctx.Err(); err != nil {
 		return RunDataHeader{}, err
 	}
-	if err := sanitizePathComponent("run ID", id); err != nil {
+	if err := filesystemRunIDRefusal(id); err != nil {
 		return RunDataHeader{}, err
 	}
 	lock, err := s.acquireRunWriteLock(id)

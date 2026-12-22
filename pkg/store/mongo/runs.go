@@ -120,7 +120,12 @@ func listingRecord(id string, r store.Run) (*store.Run, error) {
 // (Mongo), and every artifact + attachment blob. Tenant-scoped when the
 // ctx carries a tenant, so a tenant can only delete its own runs.
 // Idempotent — a gone run is a no-op. A delete bound to a run no document
-// holds any more is refused instead (boundDeletionAbsence).
+// holds any more is refused instead (boundDeletionAbsence). A delete that
+// meets the pending cleanup of a deletion another call holds sweeps nothing
+// and answers store.ErrRunDeletionHeld (beginValueDeletion): that deletion
+// is not finished yet. A delete that took the claim of a pending cleanup and
+// whose sweep fails gives the claim back (giveBackValueCleanupClaim), so its
+// retry takes the cleanup at once.
 //
 // Order: retain the original format, write its pending tombstone, sweep only
 // its namespaces, then remove child metadata and mark cleanup complete under
@@ -131,7 +136,7 @@ func listingRecord(id string, r store.Run) (*store.Run, error) {
 // 1: the delete then finishes it bound to the tombstone's own header
 // (readDecidedDeletion), so a tombstone reaped meanwhile answers what a
 // delete bound to it answers.
-func (s *Store) DeleteRun(ctx context.Context, id string) error {
+func (s *Store) DeleteRun(ctx context.Context, id string) (err error) {
 	if id == "" {
 		return fmt.Errorf("store/mongo: DeleteRun requires a run id")
 	}
@@ -182,6 +187,16 @@ func (s *Store) DeleteRun(ctx context.Context, id string) error {
 	}
 	if !pending {
 		return nil
+	}
+	if !target.ClaimedAt.IsZero() && !decidedOnly(ctx) {
+		// This call took the claim of the cleanup a stopped deletion left
+		// pending: a sweep that fails gives it back. The decided-only delete
+		// gives its own back once its keeping stopped (DeleteDecidedRun).
+		defer func() {
+			if err != nil {
+				err = s.giveBackValueCleanupClaim(ctx, id, target, err)
+			}
+		}()
 	}
 	if err = s.deleteValueArtifacts(ctx, target.Format, id); err != nil {
 		return fmt.Errorf("store/mongo: artifact cleanup: %w", err)
@@ -1040,18 +1055,43 @@ func (s *Store) listRunIDsBy(ctx context.Context, filter bson.M, what string) ([
 		options.Find().SetProjection(bson.M{"_id": 1}).SetSort(bson.D{{Key: "created_at", Value: 1}}), what)
 }
 
-// ListRunIDsForPurge returns the ids of the live (not deleted) runs of the
-// tenant the context carries, in no particular order — the org purge's
-// question (pkg/cloud/orgsweep), asked once per team of an org past its
-// grace. Unsorted and projected on _id, its tenant_id equality is served by
-// the tenant-prefixed run indexes rather than ListRuns' scan and in-memory
-// sort. A context without a tenant is refused: the unscoped answer would hand
-// every run of every tenant to a delete loop.
+// ListRunIDsForPurge returns, in no particular order, the ids of the runs of
+// the tenant the context carries that the org purge (pkg/cloud/orgsweep)
+// deletes before it sweeps the tenant's rows, asked once per team of an org
+// past its grace: the live (not deleted) runs, and the deletions whose
+// cleanup is not known complete (unfinishedDeletionIDs). A deletion that
+// stopped part-way leaves the run's objects in the bucket under its pending
+// tombstone, and only the runs row names their tenant: listed, it meets the
+// purge's read door as a deleted run, whose decided-only delete finishes the
+// cleanup or fails the pass, so no pass sweeps that row from under them. A
+// tombstone whose cleanup completed is not listed. Unsorted and projected,
+// its tenant_id equality is served by the tenant-prefixed run indexes rather
+// than ListRuns' scan and in-memory sort. A context without a tenant is
+// refused: the unscoped answer would hand every run of every tenant to a
+// delete loop.
 func (s *Store) ListRunIDsForPurge(ctx context.Context) ([]string, error) {
 	if _, ok := store.TenantFromContext(ctx); !ok {
 		return nil, fmt.Errorf("store/mongo: list runs for purge: no tenant in the context — refused, the answer feeds a delete loop")
 	}
-	return s.findRunIDs(ctx, bson.M{}, options.Find().SetProjection(bson.M{"_id": 1}), "list runs for purge")
+	ids, err := s.findRunIDs(ctx, bson.M{}, options.Find().SetProjection(bson.M{"_id": 1}), "list runs for purge")
+	if err != nil {
+		return nil, err
+	}
+	unfinished, err := s.unfinishedDeletionIDs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	listed := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		listed[id] = true
+	}
+	for _, id := range unfinished {
+		if !listed[id] {
+			listed[id] = true
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
 }
 
 // findRunIDs runs a Find over the runs collection with the given

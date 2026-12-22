@@ -218,8 +218,10 @@ var notPurged = map[string]string{
 // invitations, the org). Satisfied by auth.Service.DeleteOrgCascade.
 type Cascade func(ctx context.Context, orgID string) error
 
-// RunStore is what the purge needs of the run store: enumerate the live runs
-// of the tenant the context carries, read one to judge it deletable
+// RunStore is what the purge needs of the run store: enumerate the runs of
+// the tenant the context carries whose objects may still stand — the live
+// runs, and the deletions whose cleanup is not known complete, a deletion
+// stopped part-way included — read one to judge it deletable
 // (store.RunDeletable), and delete one with every blob it owns (the six S3
 // key spaces keyed by run id — artifacts, attachments, tools, IR and its
 // bundle snapshots, sessions, run files — then its Mongo side tables). The
@@ -273,11 +275,13 @@ type Purger struct {
 	// of the org — before it defers the rest to the next sweep
 	// (ErrPurgeDeferred). A run delete is paginated S3 work, so an org of
 	// many thousands of runs is purged over several nights rather than in
-	// one pass with no bound on its length. Each pass re-lists the live runs
-	// of every team of the org, so a small batch multiplies the listings by
-	// the number of nights the org takes to drain. 0 (the default) is no
-	// bound: the escape hatch when the operator wants the org gone in one
-	// pass. Set from RunBatchEnv by the server.
+	// one pass with no bound on its length. Each pass re-lists, for every
+	// team of the org, the live runs and the deletions whose cleanup has not
+	// completed — a pending or unreadable one stays listed until its cleanup
+	// completes, a completed one is not — so a small batch multiplies the
+	// listings by the number of nights the org takes to drain. 0 (the
+	// default) is no bound: the escape hatch when the operator wants the org
+	// gone in one pass. Set from RunBatchEnv by the server.
 	RunBatch int
 	// ForceSweep names the orgs (by id) whose Mongo sweep goes on even
 	// though some of their runs could not be deleted — a run whose delete
@@ -542,8 +546,11 @@ func (p *Purger) PurgeOrg(ctx context.Context, orgID string) (int64, error) {
 // pending until it ends. The org's eligibility is re-read before each run
 // delete, so a restore stops the pass (ErrNoLongerEligible). The batch
 // bound, once reached by the attempts, returns ErrPurgeDeferred — a run
-// already deleted is tombstoned and not listed again, so the next pass
-// resumes with the remaining ones.
+// whose deletion completed is not listed again, so the next pass resumes
+// with the remaining ones. A deletion that stopped part-way is listed again
+// until a pass finishes its cleanup (deleteRun): a cleanup that keeps
+// failing withholds every pass, named, until it succeeds or ForceSweep
+// names the org.
 func (p *Purger) purgeRuns(ctx context.Context, org identity.Org, teams []identity.Team) (int64, error) {
 	var deleted int64
 	var failures []error
@@ -611,13 +618,34 @@ func (p *Purger) purgeRuns(ctx context.Context, org identity.Org, teams []identi
 // through the read door (store.ObserveRunFrom) and deleted under the binding
 // that read observed: the delete removes the run that was judged deletable,
 // and refuses a successor born under the same ID. A run the store reports
-// gone, on either side of the judgment (ErrRunNotFound, ErrRunDeleted), is no
-// failure: the step reports gone=false, nil.
+// gone before the judgment (ErrRunNotFound) is no failure: the step reports
+// gone=false, nil.
+//
+// A run the door reports as deleted (ErrRunDeleted) — a run another
+// authority deleted since the listing, or a deletion the listing names
+// because its cleanup is still pending — is finished by the store's
+// decided-only delete (store.FinishDecidedDeletion), which decides under the
+// store's own locks that the deletion marker still stands: never by
+// DeleteRun under this context, which decides again, unbound and would
+// remove a successor born under the ID (#4479). The step reports a run
+// deleted when it finished a deletion that stopped part-way (the run's
+// objects are gone with it), and nothing when the tombstone was already
+// complete or a prune reaped it meanwhile.
 func (p *Purger) deleteRun(tctx context.Context, id string) (gone bool, err error) {
 	bound, r, err := store.ObserveRunFrom(tctx, p.Runs, id)
 	if err != nil {
-		if errors.Is(err, store.ErrRunNotFound) || errors.Is(err, store.ErrRunDeleted) {
+		if errors.Is(err, store.ErrRunNotFound) {
 			return false, nil
+		}
+		if errors.Is(err, store.ErrRunDeleted) {
+			finished, ferr := store.FinishDecidedDeletion(tctx, p.Runs, id)
+			if ferr != nil {
+				if errors.Is(ferr, store.ErrRunNotFound) {
+					return false, nil
+				}
+				return false, ferr
+			}
+			return finished, nil
 		}
 		return false, fmt.Errorf("load: %w", err)
 	}

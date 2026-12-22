@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -58,7 +59,49 @@ func TestConformance_Mongo(t *testing.T) {
 			_ = s.Close(drop)
 		})
 		return s
-	}, storetest.Opts{InitialStatus: store.RunStatusQueued})
+	}, storetest.Opts{
+		InitialStatus: store.RunStatusQueued,
+		// A delete that stopped after its tombstone transaction: its
+		// attachment sweep refused once, its cleanup left pending.
+		StageStoppedDeletion: stageStoppedMongoDeletion,
+		// A decided delete that meets the cleanup another one claimed
+		// answers the held cleanup.
+		DecidedDeleteHeld: true,
+	})
+}
+
+// stoppedDeletionBlob refuses, while armed, a run's attachment sweep: the
+// delete that meets the refusal stops after its tombstone transaction.
+type stoppedDeletionBlob struct {
+	blob.Client
+	refusing atomic.Bool
+}
+
+func (b *stoppedDeletionBlob) RunObjectsForFormat(int) (blob.RunObjects, error) { return b, nil }
+
+func (b *stoppedDeletionBlob) DeleteRunAttachments(ctx context.Context, runID string) error {
+	if b.refusing.CompareAndSwap(true, false) {
+		return errors.New("stoppedDeletionBlob: the attachment sweep was refused")
+	}
+	return b.Client.DeleteRunAttachments(ctx, runID)
+}
+
+// stageStoppedMongoDeletion stops the delete of the finished run id after
+// its tombstone transaction, through the store's own DeleteRun.
+func stageStoppedMongoDeletion(ctx context.Context, t *testing.T, s store.RunStore, id string) {
+	t.Helper()
+	ms, ok := s.(*Store)
+	if !ok {
+		t.Fatalf("the Mongo conformance store is %T", s)
+	}
+	real := ms.blob
+	stopped := &stoppedDeletionBlob{Client: real}
+	stopped.refusing.Store(true)
+	ms.blob = stopped
+	defer func() { ms.blob = real }()
+	if err := ms.DeleteRun(ctx, id); err == nil {
+		t.Fatal("fixture: the delete meant to stop part-way completed")
+	}
 }
 
 func TestConformance_MongoCodemodeScratch(t *testing.T) {

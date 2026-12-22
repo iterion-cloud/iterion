@@ -12,7 +12,9 @@ import (
 // fakeRunStore stands in for the cloud run store on the methods the purge
 // calls, under the same terms: a call without a tenant in the context is
 // refused (the real listing refuses, the real store panics elsewhere), a
-// listing sees only the tenant's live runs, the header observation and the
+// listing sees the tenant's runs not yet deleted — a run whose delete failed
+// stays listed, as the real listing names a deletion whose cleanup is
+// pending — the header observation and the
 // load answer ErrRunNotFound for a run that is gone or another tenant's, and
 // a delete takes the run's blobs with it — the contract pkg/store/mongo's
 // DeleteRun proves against its own blob fake. The purge reads each run

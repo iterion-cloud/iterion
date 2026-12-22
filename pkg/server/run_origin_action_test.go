@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/iterion-cloud/iterion/internal/gittest"
+	"github.com/iterion-cloud/iterion/internal/httpx"
 	"github.com/iterion-cloud/iterion/pkg/runview"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
@@ -934,8 +935,8 @@ func TestActionOriginLostOnlyForTheAddressedRun(t *testing.T) {
 // (the store removes the entries in name order: "workspace" after
 // "run.json") — deleted the run it expected: the re-read finds that run
 // deleted by this very request, not replaced, so a checked delete answers
-// the store's error exactly as an unchecked one does (404 naming the
-// failure), never run_origin_lost.
+// the store's failure exactly as an unchecked one does (500, the server's
+// failure behind the public body), never run_origin_lost.
 func TestDeleteFailingPartWayAnswersTheStoreError(t *testing.T) {
 	for _, checked := range []bool{false, true} {
 		t.Run(fmt.Sprintf("checked=%t", checked), func(t *testing.T) {
@@ -956,8 +957,8 @@ func TestDeleteFailingPartWayAnswersTheStoreError(t *testing.T) {
 			if !errors.Is(loadErr, store.ErrRunDeleted) {
 				t.Fatalf("fixture: the run reads %v after its partial delete (answer %d %s), want ErrRunDeleted", loadErr, got.status, got.body)
 			}
-			if got.status != http.StatusNotFound || got.code != "" || !strings.Contains(got.body, "delete run:") {
-				t.Fatalf("a delete failing part-way answered %d %s, want the store's error (404 \"delete run: …\")", got.status, got.body)
+			if got.status != http.StatusInternalServerError || got.code != "" || !strings.Contains(got.body, httpx.InternalServerError) {
+				t.Fatalf("a delete failing part-way answered %d %s, want the store's failure (500 %q)", got.status, got.body, httpx.InternalServerError)
 			}
 		})
 	}

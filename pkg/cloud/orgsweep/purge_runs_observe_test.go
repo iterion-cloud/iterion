@@ -122,6 +122,12 @@ func (s *vanishingRunStore) LoadRun(ctx context.Context, id string) (*store.Run,
 	return r, err
 }
 
+// DeleteDecidedRun is the store's decided delete, reached through the
+// witness: the purge finishes a deletion the door refused through it.
+func (s *vanishingRunStore) DeleteDecidedRun(ctx context.Context, id string) (bool, error) {
+	return s.fs.DeleteDecidedRun(ctx, id)
+}
+
 // vanish deletes the run for real, once.
 func (s *vanishingRunStore) vanish() {
 	s.t.Helper()

@@ -437,8 +437,10 @@ const writerFenceNoteAuthor = "alice"
 // TestWriterFenceMongoFinishesADecidedDeletion is the Mongo twin of
 // TestWriterFenceFilesystemFinishesADecidedDeletion. A protocol-1 run whose
 // tombstone already decided its deletion is finished by an unbound DeleteRun
-// (a tombstone whose cleanup is still pending) and reaped by an unbound
-// prune (a tombstone whose cleanup completed) in the iterion_exact build,
+// and by the decided-only delete (DeleteDecidedRun), which is DeleteRun
+// under its decided mark (a tombstone whose cleanup is still pending), and
+// reaped by an unbound prune (a tombstone whose cleanup completed) in the
+// iterion_exact build,
 // which stores protocol 1: no read hands out a binding for a deleted run
 // (ObserveRun answers ErrRunDeleted), so the writer fence holds the
 // capability and the record's identity (decidedDeletion), not a binding. The
@@ -454,10 +456,10 @@ func TestWriterFenceMongoFinishesADecidedDeletion(t *testing.T) {
 		t.Skip("ITERION_TEST_MONGO_URI not set; skipping the Mongo writer fence")
 	}
 	const legacy = "zzz-legacy-tombstone"
-	for _, writer := range []string{"DeleteRun", "PruneDeletionMarkers"} {
+	for _, writer := range []string{"DeleteRun", "DeleteDecidedRun", "PruneDeletionMarkers"} {
 		t.Run(writer, func(t *testing.T) {
 			t.Parallel()
-			pending := writer == "DeleteRun"
+			pending := writer != "PruneDeletionMarkers"
 			if !storetest.ProtocolOneStorage {
 				s, ctx := protocolOneMongoRun(t)
 				stageMongoTombstone(t, ctx, s, storetest.FenceRun, pending)
@@ -539,7 +541,7 @@ func TestWriterFenceMongoFinishesADecidedDeletion(t *testing.T) {
 					t.Fatal(err)
 				}
 				if v, ok := state.Lookup(valueCleanupPendingField).BooleanOK(); !ok || v {
-					t.Fatalf("DeleteRun finishing a decided deletion left %s = %v", valueCleanupPendingField, state.Lookup(valueCleanupPendingField))
+					t.Fatalf("%s finishing a decided deletion left %s = %v", writer, valueCleanupPendingField, state.Lookup(valueCleanupPendingField))
 				}
 				return
 			}
@@ -569,8 +571,15 @@ func stageMongoTombstone(t *testing.T, ctx context.Context, s *Store, id string,
 // finishMongoDeletion calls writer, unbound, on the decided deletion of run
 // id: DeleteRun names it, the prune reaps every aged tombstone.
 func finishMongoDeletion(ctx context.Context, s *Store, writer, id string) (int, error) {
-	if writer == "DeleteRun" {
+	switch writer {
+	case "DeleteRun":
 		return 0, s.DeleteRun(ctx, id)
+	case "DeleteDecidedRun":
+		finished, err := s.DeleteDecidedRun(ctx, id)
+		if err == nil && !finished {
+			return 0, fmt.Errorf("DeleteDecidedRun on a decided protocol-1 deletion removed nothing, want it finished")
+		}
+		return 0, err
 	}
 	return s.PruneDeletionMarkers(ctx, time.Now())
 }

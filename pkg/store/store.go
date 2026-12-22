@@ -205,6 +205,31 @@ func (s *FilesystemRunStore) Root() string { return s.root }
 // Internal helpers
 // ---------------------------------------------------------------------------
 
+// maxFilesystemRunIDBytes is the longest run ID the filesystem store names a
+// run by: the file name bound every platform shares.
+const maxFilesystemRunIDBytes = 255
+
+// errRunIDTooLong refuses a run ID longer than a file name may be, before
+// the OS refuses a path named by it in its own words. It is ErrInvalidRunID.
+func errRunIDTooLong(id string) error {
+	return fmt.Errorf("store: run id is %d bytes, longer than a file name may be (%d): %w", len(id), maxFilesystemRunIDBytes, ErrInvalidRunID)
+}
+
+// filesystemRunIDRefusal refuses, before any file is opened, a run ID the
+// filesystem store cannot name a run by: one SanitizePathComponent refuses,
+// or one longer than a file name may be. Both are ErrInvalidRunID. The read
+// door's observations and LoadRun ask it first, so such an ID is refused at
+// once rather than by a lock retried on a name the OS refuses.
+func filesystemRunIDRefusal(id string) error {
+	if err := sanitizePathComponent(runIDComponent, id); err != nil {
+		return err
+	}
+	if len(id) > maxFilesystemRunIDBytes {
+		return errRunIDTooLong(id)
+	}
+	return nil
+}
+
 func (s *FilesystemRunStore) runDir(runID string) string {
 	return filepath.Join(s.root, "runs", runID)
 }

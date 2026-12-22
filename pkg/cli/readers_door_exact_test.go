@@ -498,10 +498,12 @@ func eventsOf(t *testing.T, raw json.RawMessage) []struct {
 	return got.Events
 }
 
-// purgeableStore is the filesystem store with the purge's listing: the live
-// runs of the tenant the context carries, every run of this one-tenant store.
-// It records whether each delete was made under the binding of an observed
-// header.
+// purgeableStore is the filesystem store with a purge listing of its live
+// runs alone: the ids of this one-tenant store the read door serves. The
+// cloud listing (orgsweep.RunStore) also names the deletions whose cleanup
+// has not completed; no deletion here stops part-way, so the live runs are
+// all it would name. It records whether each delete was made under the
+// binding of an observed header.
 type purgeableStore struct {
 	*store.FilesystemRunStore
 	ids          []string

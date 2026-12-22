@@ -2,6 +2,8 @@ package store_test
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/iterion-cloud/iterion/pkg/store"
@@ -25,7 +27,21 @@ func TestConformance_FilesystemShared(t *testing.T) {
 			t.Fatalf("store.New: %v", err)
 		}
 		return s
-	}, storetest.Opts{InitialStatus: store.RunStatusRunning})
+	}, storetest.Opts{
+		InitialStatus: store.RunStatusRunning,
+		// A deletion that wrote its marker and lost its process before
+		// emptying the directory: the marker beside the record.
+		StageStoppedDeletion: func(_ context.Context, t *testing.T, s store.RunStore, id string) {
+			t.Helper()
+			fs, ok := s.(*store.FilesystemRunStore)
+			if !ok {
+				t.Fatalf("the filesystem conformance store is %T", s)
+			}
+			if err := os.WriteFile(filepath.Join(fs.Root(), "runs", id, ".deleted"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+	})
 }
 
 func TestToolApprovalSpendSurvivesFilesystemReopen(t *testing.T) {

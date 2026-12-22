@@ -302,3 +302,85 @@ func TestSweepReadersPlantNoLockFile(t *testing.T) {
 	}
 	storetest.RequireNoRunWriteLocks(t, dir)
 }
+
+// decidedStore makes the sweep's readers read a hooked store: the real
+// filesystem store holding the run id, whose deletion is complete (its
+// tombstone stands alone), until t ends. It returns the hooked store and the
+// store under it.
+func decidedStore(t *testing.T, id string) (*storetest.HookedDeleteStore, *store.FilesystemRunStore) {
+	t.Helper()
+	base, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	storetest.FinishedRun(t, base, ctx, id, "wf")
+	if err := base.DeleteRun(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	hooked := &storetest.HookedDeleteStore{FilesystemRunStore: base}
+	saved := openReaderStore
+	openReaderStore = func(string) (store.RunStore, error) { return hooked, nil }
+	t.Cleanup(func() { openReaderStore = saved })
+	return hooked, base
+}
+
+// TestDeleteRunRecordRemovesNoSuccessorBornAfterTheDoorsRefusal: the door
+// reports the run deleted, and before the sweep's record delete the prune
+// reaps the tombstone and a running run is born under the ID. The record
+// delete makes no DeleteRun call — unbound, it would remove the successor —
+// and the store's decided delete refuses it: the successor keeps its record,
+// and the sweep is told nothing was deleted and nothing failed.
+func TestDeleteRunRecordRemovesNoSuccessorBornAfterTheDoorsRefusal(t *testing.T) {
+	ctx := context.Background()
+	hooked, base := decidedStore(t, "run-done")
+	hooked.BeforeDelete = func() { storetest.ReapAndBear(t, base, ctx, "run-done") }
+
+	existed, err := deleteRunRecord("any-store-dir", "run-done")
+	storetest.RequireSuccessorIntact(t, base, ctx, "run-done")
+	if err != nil || existed {
+		t.Fatalf("deleteRunRecord over a successor born after the door's refusal = (%v, %v), want (false, nil)", existed, err)
+	}
+	if hooked.Deletes != 0 {
+		t.Fatalf("the record delete made %d DeleteRun call(s) after the door's refusal", hooked.Deletes)
+	}
+	if hooked.Decided != 1 {
+		t.Fatalf("the record delete made %d decided delete(s), want 1", hooked.Decided)
+	}
+}
+
+// TestDeleteRunRecordPlantsNoTombstoneOnAFreedID: the same window on an ID
+// the prune just freed. Nothing is reported, no tombstone stands under the
+// ID, and a birth under it succeeds.
+func TestDeleteRunRecordPlantsNoTombstoneOnAFreedID(t *testing.T) {
+	ctx := context.Background()
+	hooked, base := decidedStore(t, "run-done")
+	reaped := false
+	hooked.BeforeDelete = func() {
+		n, err := base.PruneDeletionMarkers(ctx, time.Now().Add(time.Hour))
+		if err != nil || n != 1 {
+			t.Fatalf("fixture: PruneDeletionMarkers = (%d, %v), want the one tombstone reaped", n, err)
+		}
+		reaped = true
+	}
+
+	existed, err := deleteRunRecord("any-store-dir", "run-done")
+	if !reaped {
+		t.Fatal("fixture: the prune never ran inside the window")
+	}
+	if _, err := os.Stat(filepath.Join(base.Root(), "runs", "run-done", ".deleted")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a tombstone stands for a run whose own was reaped: %v", err)
+	}
+	if _, err := base.CreateRun(ctx, "run-done", "wf", nil); err != nil {
+		t.Fatalf("the birth under the freed ID after the refused record delete: %v", err)
+	}
+	if err != nil || existed {
+		t.Fatalf("deleteRunRecord on an ID the prune just freed = (%v, %v), want (false, nil)", existed, err)
+	}
+	if hooked.Deletes != 0 {
+		t.Fatalf("the record delete made %d DeleteRun call(s) after the door's refusal", hooked.Deletes)
+	}
+	if hooked.Decided != 1 {
+		t.Fatalf("the record delete made %d decided delete(s), want 1", hooked.Decided)
+	}
+}

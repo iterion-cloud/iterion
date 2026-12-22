@@ -60,24 +60,41 @@ func (s *FilesystemRunStore) DeleteRun(ctx context.Context, id string) error {
 	return nil
 }
 
-// deleteRunContent writes the tombstone and removes the run's content under
-// mu, which it takes itself (a *Locked helper is one whose caller holds mu).
-func (s *FilesystemRunStore) deleteRunContent(ctx context.Context, id string) error {
+// lockRunDeletion takes the locks a run's deletion decides and acts under
+// (a *Locked helper is one whose caller holds mu): the scratch stripe before
+// mu, then the stable run metadata lock. The prune and a birth take the same
+// locks, so what the caller reads under them — the marker, the entries beside
+// it — is what it acts on. The returned function releases them.
+func (s *FilesystemRunStore) lockRunDeletion(ctx context.Context, id string) (unlock func(), err error) {
 	if ctx == nil {
-		return ErrInvalidValueFormat
+		return nil, ErrInvalidValueFormat
 	}
 	scratchLock, err := s.lockCodemodeScratch(ctx, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer func() { _ = scratchLock.Unlock() }()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	lock, err := s.acquireRunWriteLock(id)
+	if err != nil {
+		s.mu.Unlock()
+		_ = scratchLock.Unlock()
+		return nil, err
+	}
+	return func() {
+		_ = lock.Unlock()
+		s.mu.Unlock()
+		_ = scratchLock.Unlock()
+	}, nil
+}
+
+// deleteRunContent writes the tombstone and removes the run's content under
+// the deletion's locks (lockRunDeletion).
+func (s *FilesystemRunStore) deleteRunContent(ctx context.Context, id string) error {
+	unlock, err := s.lockRunDeletion(ctx, id)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = lock.Unlock() }()
+	defer unlock()
 	if err := s.checkDeletionHeaderLocked(ctx, id); err != nil {
 		return err
 	}
@@ -124,6 +141,88 @@ func (s *FilesystemRunStore) deleteRunContent(ctx context.Context, id string) er
 		return fmt.Errorf("store: delete run %s: %w", id, err)
 	}
 	return nil
+}
+
+// DeleteDecidedRun is the filesystem's decided-only delete
+// (DecidedRunDeleter): it finishes the deletion whose marker stands under
+// id, and plants none. A deletion that stopped part-way left the marker
+// beside run.json or beside entries it could not remove; this call takes
+// them away and leaves the marker as it stands. The marker gone — a prune
+// reaped the tombstone, and a successor may hold the ID since — answers
+// ErrRunNotFound before anything is read of the run or removed.
+func (s *FilesystemRunStore) DeleteDecidedRun(ctx context.Context, id string) (bool, error) {
+	if id == "" {
+		return false, fmt.Errorf("store: DeleteDecidedRun requires a run id")
+	}
+	if err := sanitizePathComponent("run ID", id); err != nil {
+		return false, err
+	}
+	if ctx == nil {
+		return false, ErrInvalidValueFormat
+	}
+	// The marker is the deletion's only anchor: the binding and the format
+	// intent the context carries belong to a read of another incarnation.
+	finished, err := s.finishRunDeletion(WithoutRunDataBinding(ctx), id)
+	if err != nil {
+		return false, err
+	}
+	if finished {
+		// A deletion that stopped left its credential-slot pull undone:
+		// finishing it frees the run's slot, as any delete does.
+		s.dropCredSlotHolder(id)
+	}
+	return finished, nil
+}
+
+// finishRunDeletion is the decided-only delete under the deletion's locks
+// (lockRunDeletion): the marker is read there, and only what stands beside
+// it is removed. The call finishes the deletion when it removed an entry; a
+// tombstone that kept none but the marker, or none a handle does not still
+// hold, has nothing left and is not this call's removal.
+func (s *FilesystemRunStore) finishRunDeletion(ctx context.Context, id string) (bool, error) {
+	unlock, err := s.lockRunDeletion(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	if !s.runDeleted(id) {
+		return false, fmt.Errorf("store: delete run %s: its deletion marker is gone: %w", id, ErrRunNotFound)
+	}
+	if err := s.checkDeletionHeaderLocked(ctx, id); err != nil {
+		return false, err
+	}
+	dir := s.runDir(id)
+	left, err := runContentLeft(dir)
+	if err != nil {
+		return false, fmt.Errorf("store: delete run %s: %w", id, err)
+	}
+	if len(left) == 0 {
+		return false, nil
+	}
+	if _, err := removeRunEntries(dir); err != nil {
+		return false, fmt.Errorf("store: delete run %s: %w", id, err)
+	}
+	after, err := runContentLeft(dir)
+	if err != nil {
+		return false, fmt.Errorf("store: delete run %s: %w", id, err)
+	}
+	return len(after) < len(left), nil
+}
+
+// runContentLeft lists the entries of a run directory its deletion has not
+// removed: every entry but the deletion marker.
+func runContentLeft(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var left []string
+	for _, e := range entries {
+		if e.Name() != deletionMarkerName {
+			left = append(left, e.Name())
+		}
+	}
+	return left, nil
 }
 
 // errLockFileHeld is a lock file's removal refused by an open handle, as
@@ -239,18 +338,11 @@ func (s *FilesystemRunStore) PruneDeletionMarkers(ctx context.Context, cutoff ti
 // The scan is only a candidate list. Take locks in the same order as deletion:
 // the scratch stripe before mu, then the stable run metadata lock.
 func (s *FilesystemRunStore) pruneDeletionMarker(ctx context.Context, id string, cutoff time.Time) (bool, error) {
-	scratchLock, err := s.lockCodemodeScratch(ctx, id)
+	unlock, err := s.lockRunDeletion(ctx, id)
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = scratchLock.Unlock() }()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	lock, err := s.acquireRunWriteLock(id)
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = lock.Unlock() }()
+	defer unlock()
 	dir := s.runDir(id)
 	info, err := os.Stat(filepath.Join(dir, deletionMarkerName))
 	if errors.Is(err, os.ErrNotExist) {

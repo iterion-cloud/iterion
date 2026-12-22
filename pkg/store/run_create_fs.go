@@ -89,10 +89,10 @@ func (s *FilesystemRunStore) newRunFromSpec(ctx context.Context, p *RunLaunchPre
 	if err := sanitizePathComponent("run ID", p.spec.ID); err != nil {
 		return nil, nil, err
 	}
-	if len(p.spec.ID) > 255 {
+	if len(p.spec.ID) > maxFilesystemRunIDBytes {
 		// The same bound the stream open enforces: a run this store cannot
 		// stream must never be created.
-		return nil, nil, errors.Join(ErrInvalidRunDataIdentity, fmt.Errorf("run id is %d bytes", len(p.spec.ID)))
+		return nil, nil, errors.Join(ErrInvalidRunDataIdentity, errRunIDTooLong(p.spec.ID))
 	}
 	res, err := ResolveLaunchBirth(ctx, s, p, RunStatusRunning)
 	if err != nil {
