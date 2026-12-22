@@ -12,7 +12,7 @@ import (
 
 // pwFullConfig writes the harness's config with every lane on (the default
 // grafana/prometheus/probes plus Sentry) and, when days is non-empty, one
-// session window around now. writeConfig rebuilds the whole file, so a test
+// full-day session window. writeConfig rebuilds the whole file, so a test
 // that needs the Sentry lane beside the session writes both here.
 func pwFullConfig(t *testing.T, h *pwHarness, days []string, probes []map[string]any) {
 	t.Helper()
@@ -23,35 +23,42 @@ func pwFullConfig(t *testing.T, h *pwHarness, days []string, probes []map[string
 		cfg["sentry"] = map[string]any{"base_url": h.srv.URL, "org": "org", "project": "proj", "environment": "preprod",
 			"min_level": "error", "overlap_minutes": 60}
 		if len(days) > 0 {
-			now := time.Now().UTC()
-			nowMin := now.Hour()*60 + now.Minute()
-			from, to := nowMin-120, nowMin+120
-			cfg["session"] = map[string]any{
-				"active_windows": []map[string]any{{"days": days, "from": pwWindowHM(from), "to": pwWindowHM(to), "tz": "UTC"}},
-				"heartbeat":      map[string]any{"metrics": []map[string]any{{"id": "rps", "title": "requests/s", "query": "rps-q", "unit": "req/s"}}},
-			}
+			cfg["session"] = pwSessionWindow(days, 0, 1440)
 		}
 	})
 }
 
-// pwWindowHM spells a minute-of-day count the way the config's windows do;
-// past midnight it clamps to the day's last minute (the window covers now
-// either way).
-func pwWindowHM(mins int) string {
-	if mins < 0 {
-		mins = 0
-	}
-	if mins > 1439 {
-		mins = 1439
-	}
-	return strconv.Itoa(mins/60) + ":" + pad2(mins%60)
+// The plan can run on a different UTC day from the config write (#3502).
+func pwEveryDay() []string {
+	return []string{"mon", "tue", "wed", "thu", "fri", "sat", "sun"}
 }
 
-func pad2(n int) string {
-	if n < 10 {
-		return "0" + strconv.Itoa(n)
+func TestProdWatch_AdoptionWindowAcrossMidnight(t *testing.T) {
+	t.Parallel()
+	wf := compileFixture(t, "prod-watch/main.bot")
+	h := newPWHarness(t)
+	pwFullConfig(t, h, pwEveryDay(), pwRestartsProbe)
+	vars := cursorVars(h, 60, 0, 5000)
+	vars["mode"] = "session"
+	secrets := map[string]string{"grafana_token": h.tokenFile, "webhooks": h.webhooksFile, "sentry_token": h.sentryTokenFile}
+	// Run the compiled plan against the same file on Sunday and Monday,
+	// without committing either tick or modifying the shared workflow.
+	const clock = "datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)"
+	script := pwTool(t, wf, "plan").Script
+	if strings.Count(script, clock) != 1 {
+		t.Fatal("expected one UTC clock in the plan")
 	}
-	return strconv.Itoa(n)
+	for _, instant := range []string{"2026-12-27T23:59:30+00:00", "2026-12-28T00:00:00+00:00"} {
+		at := strings.Replace(script, clock, "datetime.datetime.fromisoformat('"+instant+"')", 1)
+		plan, stderr, err := runPyWhole(t, h.ws, pwSub(t, at, nil, vars, secrets))
+		if err != nil {
+			t.Fatalf("plan at %s: %v: %s", instant, err, stderr)
+		}
+		session, _ := plan["session"].(map[string]any)
+		if session["new"] != true || session["starts_at"] != instant {
+			t.Errorf("expected a session to open at %s, got %v", instant, plan["summary"])
+		}
+	}
 }
 
 // pwReadJSON reads one JSON object from the workspace.
@@ -81,7 +88,7 @@ func TestProdWatch_AWatchTickAdoptsTheSessionsMemory(t *testing.T) {
 	// The watch is established and quiet: cursors armed, state on disk.
 	h.prom.Store(map[string]pwProm{"rps-q": {Value: "12"}, "restarts-q": {Value: "0"}})
 	h.tick(t, wf, false)
-	pwFullConfig(t, h, []string{pwToday()}, pwRestartsProbe)
+	pwFullConfig(t, h, pwEveryDay(), pwRestartsProbe)
 	// The session's window: a breach and a new Sentry issue, announced once.
 	h.prom.Store(map[string]pwProm{"rps-q": {Value: "14"}, "restarts-q": {Value: "3"}})
 	h.sentry.put(&pwSentryIssue{ID: "301", ShortID: strp("PROJ-9"), Title: "TypeError: during the window",
@@ -194,7 +201,7 @@ func TestProdWatch_TheAdoptionKeepsTheSessionsFrontier(t *testing.T) {
 		t.Fatal(err)
 	}
 	wCov -= 600e9
-	pwFullConfig(t, h, []string{pwToday()}, pwRestartsProbe)
+	pwFullConfig(t, h, pwEveryDay(), pwRestartsProbe)
 	h.lines.Store([]pwLine{
 		{TS: wCov + 200e6, Line: "zedflash connection refused for order 41", Container: "app", Q: "errors-q"},
 		{TS: wCov + 300e6, Line: "zedflash connection refused for order 42", Container: "app", Q: "errors-q"},

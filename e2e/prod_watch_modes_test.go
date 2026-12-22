@@ -189,21 +189,20 @@ func pwSessionWindowConfig(t *testing.T, h *pwHarness, days []string, probes []m
 	t.Helper()
 	now := time.Now().UTC()
 	nowMin := now.Hour()*60 + now.Minute()
-	from, to := nowMin+fromMin, nowMin+toMin
-	if from < 0 {
-		from = 0
-	}
-	toText := "24:00"
-	if to < 1440 {
-		toText = fmt.Sprintf("%02d:%02d", to/60, to%60)
-	}
 	h.writeConfig(t, func(cfg map[string]any) {
 		cfg["prometheus"] = map[string]any{"probes": probes}
-		cfg["session"] = map[string]any{
-			"active_windows": []map[string]any{{"days": days, "from": fmt.Sprintf("%02d:%02d", from/60, from%60), "to": toText, "tz": "UTC"}},
-			"heartbeat":      map[string]any{"metrics": []map[string]any{{"id": "rps", "title": "requests/s", "query": "rps-q", "unit": "req/s"}}},
-		}
+		cfg["session"] = pwSessionWindow(days, nowMin+fromMin, nowMin+toMin)
 	})
+}
+
+// pwSessionWindow uses minutes since midnight. The plan excludes the end,
+// so the last minute of a day needs an upper bound of 24:00.
+func pwSessionWindow(days []string, from, to int) map[string]any {
+	hm := func(m int) string { return fmt.Sprintf("%02d:%02d", m/60, m%60) }
+	return map[string]any{
+		"active_windows": []map[string]any{{"days": days, "from": hm(max(0, from)), "to": hm(min(1440, to)), "tz": "UTC"}},
+		"heartbeat":      map[string]any{"metrics": []map[string]any{{"id": "rps", "title": "requests/s", "query": "rps-q", "unit": "req/s"}}},
+	}
 }
 
 func pwToday() string { return strings.ToLower(time.Now().UTC().Weekday().String()[:3]) }
