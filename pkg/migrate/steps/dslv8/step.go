@@ -34,6 +34,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/botsource"
 	"github.com/iterion-cloud/iterion/pkg/dsl/fix"
@@ -85,10 +86,12 @@ type appliedRuns struct {
 }
 
 // rewritten is a source the apply wrote: its bot, as a run of it names it,
-// and the source as the census named it (rowPlan.source).
+// the source as the census named it (rowPlan.source), and the instant its
+// write returned, on the step's clock.
 type rewritten struct {
 	key    botKey
 	source string
+	at     time.Time
 }
 
 // ID implements migrate.Step.
@@ -213,15 +216,34 @@ func (s *Step) apply(ctx context.Context, dst migrate.Target, expected int64, bo
 // noteRuns reads, once the apply has written, the runs of the sources it
 // wrote that the rewrite strands — a run that parked after the census
 // included, which no census names once its source is rewritten — and
-// keeps them for AppliedNotes. A read that fails is kept to be named: the
-// rows are written, so it never fails the apply.
+// keeps them for AppliedNotes. A run created after its source's write
+// returned was launched from the rewritten source, which it resumes
+// under: it is not one the rewrite strands, and is left out. A run created
+// at that instant or before, or that records no creation time, is kept, so
+// a run whose order with the write is unknown is named rather than
+// dropped. The cut compares the run's creation time, on the clock of the
+// process that created it, with the write's, on the step's: a skew between
+// the two clocks moves it by as much. A read that fails is kept to be
+// named: the rows are written, so it never fails the apply.
 func (s *Step) noteRuns(ctx context.Context, runs botsource.Finder, written []rewritten) {
 	keys := make([]botKey, len(written))
 	for i, w := range written {
 		keys[i] = w.key
 	}
-	stranded, err := s.readRuns(ctx, runs, keys)
-	s.applied = appliedRuns{written: written, runs: stranded, err: err}
+	read, err := s.readRuns(ctx, runs, keys)
+	if err != nil {
+		s.applied = appliedRuns{written: written, err: err}
+		return
+	}
+	stranded := map[botKey][]strandedRun{}
+	for _, w := range written {
+		for _, r := range read[w.key] {
+			if !r.createdAt.After(w.at) {
+				stranded[w.key] = append(stranded[w.key], r)
+			}
+		}
+	}
+	s.applied = appliedRuns{written: written, runs: stranded}
 }
 
 // AppliedNotes is what an apply that rewrote sources tells the operator
@@ -318,7 +340,7 @@ func (s *Step) write(ctx context.Context, st botsource.Store, each rowScan, pins
 			return fmt.Errorf("dslv8: write %s: %w", p.source(), err)
 		default:
 			changed++
-			written = append(written, rewritten{key: botKey{tenant: p.row.TenantID, slug: p.row.Slug}, source: p.source()})
+			written = append(written, rewritten{key: botKey{tenant: p.row.TenantID, slug: p.row.Slug}, source: p.source(), at: time.Now().UTC()})
 		}
 		return nil
 	})

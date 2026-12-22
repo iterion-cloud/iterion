@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
@@ -49,6 +50,9 @@ type strandedRun struct {
 	// endedBy is why a cancelled run ended (endedBecause); empty for any
 	// other status, and for a cancelled run that records no reason.
 	endedBy store.RunEndReason
+	// createdAt is when the run was created (store.Run.CreatedAt), zero
+	// when its document records none.
+	createdAt time.Time
 }
 
 // strandingStatuses are the statuses a run is resumed from, the store's
@@ -126,17 +130,18 @@ func strandsLine(src string, runs []strandedRun, advice string) string {
 
 // runDoc is what the step reads of one run document.
 type runDoc struct {
-	ID        string `bson:"_id"`
-	Status    string `bson:"status"`
-	BotID     string `bson:"bot_id"`
-	Tenant    string `bson:"bot_source_tenant"`
-	EndReason string `bson:"end_reason"`
-	Error     string `bson:"error"`
+	ID        string    `bson:"_id"`
+	Status    string    `bson:"status"`
+	BotID     string    `bson:"bot_id"`
+	Tenant    string    `bson:"bot_source_tenant"`
+	EndReason string    `bson:"end_reason"`
+	Error     string    `bson:"error"`
+	CreatedAt time.Time `bson:"created_at"`
 }
 
 // stranded is the run d records, as a strands line names it.
 func (d runDoc) stranded() strandedRun {
-	r := strandedRun{id: d.ID, status: store.RunStatus(d.Status)}
+	r := strandedRun{id: d.ID, status: store.RunStatus(d.Status), createdAt: d.CreatedAt}
 	if r.status == store.RunStatusCancelled {
 		r.endedBy = endedBecause(store.RunEndReason(d.EndReason), d.Error)
 	}
@@ -173,7 +178,7 @@ func strandedRuns(ctx context.Context, runs botsource.Finder, keys []botKey) (ma
 	}
 	nonBlank := bson.D{{Key: "$exists", Value: true}, {Key: "$nin", Value: bson.A{nil, ""}}}
 	opts := options.Find().
-		SetProjection(bson.D{{Key: "_id", Value: 1}, {Key: "status", Value: 1}, {Key: "bot_id", Value: 1}, {Key: "bot_source_tenant", Value: 1}, {Key: "end_reason", Value: 1}, {Key: "error", Value: 1}}).
+		SetProjection(bson.D{{Key: "_id", Value: 1}, {Key: "status", Value: 1}, {Key: "bot_id", Value: 1}, {Key: "bot_source_tenant", Value: 1}, {Key: "end_reason", Value: 1}, {Key: "error", Value: 1}, {Key: "created_at", Value: 1}}).
 		SetSort(bson.D{{Key: "_id", Value: 1}})
 	out := map[botKey][]strandedRun{}
 	for len(bots) > 0 {

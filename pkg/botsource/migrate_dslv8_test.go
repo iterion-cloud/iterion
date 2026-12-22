@@ -559,8 +559,9 @@ func TestDSLV8ApplyWritesOnlyWhatItsCensusReadOnMongo(t *testing.T) {
 
 // The apply names, once it has written, the runs of the sources it wrote
 // that the rewrite strands — a run that parked after the census, which no
-// later census names once its source is rewritten, included — and no run
-// of a source it did not write.
+// later census names once its source is rewritten, included — and neither
+// a run of a source it did not write nor one created after the write,
+// launched from the rewritten source.
 func TestDSLV8ApplyNamesTheRunsItStrandsOnMongo(t *testing.T) {
 	env := newDSLV8Backend(t).New(t)
 	ctx := context.Background()
@@ -574,8 +575,10 @@ func TestDSLV8ApplyNamesTheRunsItStrandsOnMongo(t *testing.T) {
 	if notes := strings.Join(reps[0].Notes, "\n"); strings.Contains(notes, "strands ") || !strings.Contains(notes, "held team-b/loose ("+loose.ID+" v1)") {
 		t.Fatalf("the census before any run parked:\n%s\nwant no strands line and the loose row held", notes)
 	}
-	insertRun(t, env, store.Run{ID: "run-parked-after-census", Status: store.RunStatusPausedWaitingHuman}, "team-a", "every")
-	insertRun(t, env, store.Run{ID: "run-of-the-held-row", Status: store.RunStatusPausedWaitingHuman}, "team-b", "loose")
+	parked := time.Now().UTC().Truncate(time.Millisecond)
+	insertRun(t, env, store.Run{ID: "run-parked-after-census", Status: store.RunStatusPausedWaitingHuman, CreatedAt: parked}, "team-a", "every")
+	insertRun(t, env, store.Run{ID: "run-of-the-held-row", Status: store.RunStatusPausedWaitingHuman, CreatedAt: parked}, "team-b", "loose")
+	insertRun(t, env, store.Run{ID: "run-launched-on-the-rewrite", Status: store.RunStatusPausedWaitingHuman, CreatedAt: parked.Add(time.Hour)}, "team-a", "every")
 
 	reps, err = r.Apply(ctx, nil, migrate.ApplyOptions{})
 	if err != nil || reps[0].Outcome != migrate.OutcomeApplied || reps[0].Count != 1 {
@@ -587,8 +590,8 @@ func TestDSLV8ApplyNamesTheRunsItStrandsOnMongo(t *testing.T) {
 	if len(notes) != 2 || !strings.HasSuffix(notes[0], "1 such run(s) are named below") || notes[1] != want {
 		t.Fatalf("the apply's notes:\n%s\nwant the count line, then:\n%s", strings.Join(notes, "\n"), want)
 	}
-	if joined := strings.Join(notes, "\n"); strings.Contains(joined, "run-of-the-held-row") || strings.Contains(joined, loose.ID) {
-		t.Fatalf("the apply names a run of the row it held:\n%s", joined)
+	if joined := strings.Join(notes, "\n"); strings.Contains(joined, "run-of-the-held-row") || strings.Contains(joined, loose.ID) || strings.Contains(joined, "run-launched-on-the-rewrite") {
+		t.Fatalf("the apply names a run of the row it held, or one launched from the rewritten source:\n%s", joined)
 	}
 }
 

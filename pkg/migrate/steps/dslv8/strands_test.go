@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/botsource"
 	"github.com/iterion-cloud/iterion/pkg/internal/appinfo"
@@ -70,20 +71,27 @@ func TestTheStrandsLineAdvisesOnlyTheRunsThatWaitOnAnAnswer(t *testing.T) {
 // Once it has written, the apply reads the runs of the sources it wrote —
 // and of those alone — that the rewrite strands, and its notes name them
 // after the count line, as the census's strands line does, with the advice
-// that holds once the source is rewritten. A run of a source it did not
-// write is named nowhere, and the next apply starts from nothing.
+// that holds once the source is rewritten: the runs created before the
+// source's write returned, at that instant, or at no recorded instant. A
+// run created after it was launched from the rewritten source and is named
+// nowhere, nor is a run of a source the apply did not write; the next
+// apply starts from nothing.
 func TestTheApplyNotesNameTheRunsOfTheSourcesItWrote(t *testing.T) {
 	ctx := context.Background()
 	every, other := botKey{tenant: "team-a", slug: "every"}, botKey{tenant: "team-b", slug: "loose"}
+	writtenAt := time.Date(2026, 12, 22, 18, 0, 0, 0, time.UTC)
+	fixture := strandedOf(strandedFixture)
+	fixture[0].createdAt = writtenAt
+	fixture[1].createdAt = writtenAt.Add(-time.Hour)
 	var asked [][]botKey
 	s := &Step{runs: func(_ context.Context, keys []botKey) (map[botKey][]strandedRun, error) {
 		asked = append(asked, slices.Clone(keys))
 		return map[botKey][]strandedRun{
-			every: strandedOf(strandedFixture),
+			every: append(slices.Clone(fixture), strandedRun{id: "run-launched-on-the-rewrite", status: store.RunStatusPausedWaitingHuman, createdAt: writtenAt.Add(time.Millisecond)}),
 			other: {{id: "run-of-a-held-row", status: store.RunStatusPausedWaitingHuman}},
 		}, nil
 	}}
-	s.noteRuns(ctx, nil, []rewritten{{key: every, source: "team-a/every (row-every v3)"}})
+	s.noteRuns(ctx, nil, []rewritten{{key: every, source: "team-a/every (row-every v3)", at: writtenAt}})
 	if fmt.Sprint(asked) != fmt.Sprint([][]botKey{{every}}) {
 		t.Fatalf("the apply read the runs of %v, want those of the one source it wrote", asked)
 	}
@@ -95,8 +103,10 @@ func TestTheApplyNotesNameTheRunsOfTheSourcesItWrote(t *testing.T) {
 	if want := strandsLine("team-a/every (row-every v3)", strandedOf(strandedFixture), appliedAdvice); notes[1] != want {
 		t.Fatalf("the apply's strands line:\n got %s\nwant %s", notes[1], want)
 	}
-	if strings.Contains(strings.Join(notes, "\n"), "run-of-a-held-row") {
-		t.Fatalf("the apply names a run of a source it did not write:\n%s", strings.Join(notes, "\n"))
+	for _, unnamed := range []string{"run-of-a-held-row", "run-launched-on-the-rewrite"} {
+		if strings.Contains(strings.Join(notes, "\n"), unnamed) {
+			t.Fatalf("the apply names %s, a run the rewrite does not strand:\n%s", unnamed, strings.Join(notes, "\n"))
+		}
 	}
 	if _, err := s.Apply(ctx, migrate.Target{Backend: migrate.BackendFS}, 1); err == nil {
 		t.Fatal("an apply on a filesystem target succeeded")
