@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -306,6 +307,66 @@ func TestHandleDeleteRun_FilesystemNoRunAnswers404NamingTheRunAlone(t *testing.T
 			}
 			if n := auditInsertsAsked(s); n != 0 {
 				t.Fatalf("%d audit insert(s) asked by the DELETE of a run the store has not, want none", n)
+			}
+		})
+	}
+}
+
+// TestHandleDeleteRun_FilesystemMalformedIDAnswers404AsGetDoes: on the
+// filesystem store with auth off, a DELETE of an ID the store refuses for its
+// form — a traversal, a separator, the parent directory, a control
+// character, more bytes than a file name may hold — answers the 404 a GET of
+// the same ID answers, naming the run alone, never the 500 of a server
+// failure: no run is stored under such an ID. The store's refusal goes to
+// the log, and no audit row is asked.
+func TestHandleDeleteRun_FilesystemMalformedIDAnswers404AsGetDoes(t *testing.T) {
+	for name, id := range map[string]string{
+		"traversal":         "a..b",
+		"backslash":         `a\b`,
+		"slash":             "a/b",
+		"the parent":        ".",
+		"control character": "x\x01",
+		"300 bytes":         strings.Repeat("x", 300),
+	} {
+		t.Run(name, func(t *testing.T) {
+			rs, err := store.New(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var logged bytes.Buffer
+			s := newSweepTestServer()
+			s.logger = iterlog.New(iterlog.LevelDebug, &logged)
+			s.runs = newTestRunviewService(t, "", runview.WithStore(rs))
+			s.auditStore = newAuditProbe()
+			req := httptest.NewRequest(http.MethodDelete, "/api/runs/x", nil)
+			req.SetPathValue("id", id)
+			w := httptest.NewRecorder()
+			s.handleDeleteRun(w, req)
+			get := httptest.NewRequest(http.MethodGet, "/api/runs/x", nil)
+			get.SetPathValue("id", id)
+			gw := httptest.NewRecorder()
+			s.handleGetRun(gw, get)
+			if gw.Code != http.StatusNotFound {
+				t.Fatalf("fixture premise: the GET of %.20q answered %d, want 404", id, gw.Code)
+			}
+			var body struct {
+				Error string `json:"error"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+				t.Fatalf("the DELETE of %.20q answered %d %s: %v", id, w.Code, w.Body.String(), err)
+			}
+			if w.Code != http.StatusNotFound || body.Error != "run not found: "+id {
+				t.Fatalf("the DELETE of %.20q answered %d %s, want the GET's 404, naming the run alone", id, w.Code, w.Body.String())
+			}
+			_, _, refusal := store.ObserveRun(context.Background(), rs, id)
+			if !errors.Is(refusal, store.ErrInvalidRunID) {
+				t.Fatalf("fixture premise: the read door on %.20q answers %v, want %v", id, refusal, store.ErrInvalidRunID)
+			}
+			if !strings.Contains(logged.String(), refusal.Error()) {
+				t.Fatalf("the store's refusal %q is not logged; log:\n%s", refusal, logged.String())
+			}
+			if n := auditInsertsAsked(s); n != 0 {
+				t.Fatalf("%d audit insert(s) asked by the DELETE of a malformed ID, want none", n)
 			}
 		})
 	}

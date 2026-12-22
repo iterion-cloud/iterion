@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -138,10 +137,10 @@ func (s *FilesystemRunStore) OpenFilesystemStream(ctx context.Context, id string
 		// No retry can make an invalid ID valid.
 		return nil, false, errors.Join(ErrInvalidRunDataIdentity, err)
 	}
-	if len(id) > 255 {
+	if len(id) > maxFilesystemRunIDBytes {
 		// The one bound every platform shares: refuse before any syscall, so
 		// a native long-name error cannot become an endless retry.
-		return nil, false, errors.Join(ErrInvalidRunDataIdentity, fmt.Errorf("run id is %d bytes", len(id)))
+		return nil, false, errors.Join(ErrInvalidRunDataIdentity, errRunIDTooLong(id))
 	}
 	if _, err = ValueFormatForWrite(ctx, id); err != nil {
 		return nil, false, err

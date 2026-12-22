@@ -270,7 +270,7 @@ func (s *FilesystemRunStore) PatchRunBudgetOverrides(ctx context.Context, runID 
 // the caller didn't account for (its own follow-up writeRun would
 // then race the persisted state against its own in-memory copy).
 func (s *FilesystemRunStore) loadRunRawContext(ctx context.Context, id string) (*Run, error) {
-	if err := sanitizePathComponent("run ID", id); err != nil {
+	if err := filesystemRunIDRefusal(id); err != nil {
 		return nil, err
 	}
 	p := s.runJSONPath(id)
