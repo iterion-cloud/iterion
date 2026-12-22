@@ -216,8 +216,9 @@ func (s *Step) apply(ctx context.Context, dst migrate.Target, expected int64, bo
 // keeps them for AppliedNotes. The read also meets a run launched from the
 // rewritten source since its write: it is named with the others, and the
 // line says that such a run resumes as it is (appliedLead), since nothing
-// read tells it apart from one launched before. A read that fails is kept
-// to be named: the rows are written, so it never fails the apply.
+// read tells it apart from a run of the source before the rewrite. A read
+// that fails is kept to be named: the rows are written, so it never fails
+// the apply. An apply that stops before the read names none of them.
 func (s *Step) noteRuns(ctx context.Context, runs botsource.Finder, written []rewritten) {
 	keys := make([]botKey, len(written))
 	for i, w := range written {
@@ -234,7 +235,7 @@ func (s *Step) noteRuns(ctx context.Context, runs botsource.Finder, written []re
 // source the apply wrote whose bot has such runs, read once the write was
 // done (noteRuns), or the error that kept them from being read.
 func (s *Step) AppliedNotes(changed int64) []string {
-	head := fmt.Sprintf("%d source(s) rewritten: a run of one of them in a status a resume starts from (%s) is refused on resume once its source is rewritten (the workflow source changed) unless the resume is forced (iterion resume --force)",
+	head := fmt.Sprintf("%d source(s) rewritten: a run of one of them in a status a resume starts from (%s) that runs the workflow of the source before its rewrite is refused on resume (the workflow source changed) unless the resume is forced (iterion remote runs resume <run id> --force)",
 		changed, strandingStatusList())
 	a := s.applied
 	if a.err != nil {

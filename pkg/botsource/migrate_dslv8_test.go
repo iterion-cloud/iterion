@@ -259,8 +259,8 @@ func TestDSLV8StepRewritesTheStoredSourcesOnMongo(t *testing.T) {
 	if err != nil || reps[0].Outcome != migrate.OutcomeApplied || reps[0].Count != 2 {
 		t.Fatalf("apply: %+v %v, want 2 rows rewritten", reps, err)
 	}
-	if want := "strands team-a/every (" + every.ID + " v2): " + strandsOfEvery(appliedLeadText, "answer or resume them, with iterion resume --force for one launched before the rewrite"); len(reps[0].Notes) != 2 ||
-		!strings.HasPrefix(reps[0].Notes[0], "2 source(s) rewritten") || !strings.Contains(reps[0].Notes[0], "unless the resume is forced (iterion resume --force)") ||
+	if want := "strands team-a/every (" + every.ID + " v2): " + strandsOfEvery(appliedLeadText, "answer or resume them (iterion remote runs resume <run id>), adding --force where the resume is refused because the workflow source changed"); len(reps[0].Notes) != 2 ||
+		!strings.HasPrefix(reps[0].Notes[0], "2 source(s) rewritten") || !strings.Contains(reps[0].Notes[0], "unless the resume is forced (iterion remote runs resume <run id> --force)") ||
 		!strings.HasSuffix(reps[0].Notes[0], "6 such run(s) are named below") || reps[0].Notes[1] != want {
 		t.Fatalf("the apply's notes:\n%s\nwant the count line, then the six runs the rewrite of team-a/every strands:\n%s", strings.Join(reps[0].Notes, "\n"), want)
 	}
@@ -312,7 +312,7 @@ func TestDSLV8StepRewritesTheStoredSourcesOnMongo(t *testing.T) {
 // The leads of the census's strands line and of the apply's.
 const (
 	censusLeadText  = "launched from the source as it stands are refused on resume once it is rewritten (the workflow source changed) unless the resume is forced"
-	appliedLeadText = "read once it was rewritten are refused on resume (the workflow source changed) unless the resume is forced, except one launched from the rewritten source, which resumes as it is"
+	appliedLeadText = "read once it was rewritten: each that runs the workflow of the source before the rewrite (launched from it, or forked from a run that was) is refused on resume (the workflow source changed) unless the resume is forced, and one launched from the rewritten source resumes as it is"
 )
 
 // strandsOfEvery is what a strands line says of the runs seedRuns strands
@@ -591,8 +591,8 @@ func TestDSLV8ApplyNamesTheRunsItStrandsOnMongo(t *testing.T) {
 		t.Fatalf("apply: %+v %v, want the one row rewritten", reps, err)
 	}
 	notes := reps[0].Notes
-	want := "strands team-a/every (" + every.ID + " v1): 2 run(s) read once it was rewritten are refused on resume (the workflow source changed) unless the resume is forced, except one launched from the rewritten source, which resumes as it is" +
-		" — waiting on an answer or a resume: run-forked-after-the-write (paused_waiting_human), run-parked-after-census (paused_waiting_human); answer or resume them, with iterion resume --force for one launched before the rewrite"
+	want := "strands team-a/every (" + every.ID + " v1): 2 run(s) read once it was rewritten: each that runs the workflow of the source before the rewrite (launched from it, or forked from a run that was) is refused on resume (the workflow source changed) unless the resume is forced, and one launched from the rewritten source resumes as it is" +
+		" — waiting on an answer or a resume: run-forked-after-the-write (paused_waiting_human), run-parked-after-census (paused_waiting_human); answer or resume them (iterion remote runs resume <run id>), adding --force where the resume is refused because the workflow source changed"
 	if len(notes) != 2 || !strings.HasSuffix(notes[0], "2 such run(s) are named below") || notes[1] != want {
 		t.Fatalf("the apply's notes:\n%s\nwant the count line, then:\n%s", strings.Join(notes, "\n"), want)
 	}

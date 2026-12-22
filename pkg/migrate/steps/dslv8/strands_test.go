@@ -53,8 +53,8 @@ func TestTheStrandsLineAdvisesOnlyTheRunsThatWaitOnAnAnswer(t *testing.T) {
 	const stopped = " — stopped: run-cancelled (cancelled), run-operator (paused_operator), run-operator-cancel (cancelled, operator), run-pr-closed (cancelled, pr_closed), run-pr-prose (cancelled, pr_closed)"
 	census := head + "launched from the source as it stands are refused on resume once it is rewritten (the workflow source changed) unless the resume is forced" +
 		owed + "answer or resume them before --apply" + stopped
-	applied := head + "read once it was rewritten are refused on resume (the workflow source changed) unless the resume is forced, except one launched from the rewritten source, which resumes as it is" +
-		owed + "answer or resume them, with iterion resume --force for one launched before the rewrite" + stopped
+	applied := head + "read once it was rewritten: each that runs the workflow of the source before the rewrite (launched from it, or forked from a run that was) is refused on resume (the workflow source changed) unless the resume is forced, and one launched from the rewritten source resumes as it is" +
+		owed + "answer or resume them (iterion remote runs resume <run id>), adding --force where the resume is refused because the workflow source changed" + stopped
 	if got := strandsLine("team-a/every (row-every v3)", runs, censusLead, censusAdvice); got != census {
 		t.Fatalf("the census's strands line:\n got %s\nwant %s", got, census)
 	}
