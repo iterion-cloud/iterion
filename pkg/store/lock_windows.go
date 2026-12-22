@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/gofrs/flock"
 	"golang.org/x/sys/windows"
@@ -64,4 +65,71 @@ func lockFile(path, label string) (RunLock, error) {
 // violation.
 func lockFileHeld(err error) bool {
 	return errors.Is(err, windows.ERROR_SHARING_VIOLATION)
+}
+
+// shareDeleteLock is the lock lockFileShareDelete takes: LockFileEx on the
+// writers' byte range of a handle that shares delete.
+type shareDeleteLock struct {
+	mu    sync.Mutex
+	h     windows.Handle
+	label string
+}
+
+// Unlock releases the byte range and closes the handle, joining both errors;
+// the handle is closed even when the release fails, and closing it releases
+// the range too. Once unlocked, Unlock returns nil, as gofrs' Unlock does.
+func (l *shareDeleteLock) Unlock() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.h == windows.InvalidHandle {
+		return nil
+	}
+	unlockErr := windows.UnlockFileEx(l.h, 0, streamWriterLockLength, 0, &windows.Overlapped{Offset: streamWriterLockOffset})
+	if unlockErr != nil {
+		unlockErr = fmt.Errorf("store: unlock %s: %w", l.label, unlockErr)
+	}
+	closeErr := windows.CloseHandle(l.h)
+	if closeErr != nil {
+		closeErr = fmt.Errorf("store: close lock file for %s: %w", l.label, closeErr)
+	}
+	l.h = windows.InvalidHandle
+	return errors.Join(unlockErr, closeErr)
+}
+
+// lockFileShareDelete takes lockFile's exclusive lock, through a handle that
+// shares read, write and delete. gofrs opens the lock file with os.OpenFile,
+// which never shares delete: while it holds the file, no other open may ask
+// for the delete access that renaming or removing the file needs. This
+// opener's handle grants it, so the directory holding the lock file can be
+// renamed while the lock is held (lock_share_delete_windows_test.go), and the
+// LockFileEx lock, which belongs to the handle and not to the path, follows
+// it. It locks the writers' byte range (streamWriterLockOffset/Length, gofrs'
+// own), so it conflicts with lockFile, with tryStreamReadLock and with itself.
+// It creates the file and its parent when missing and never removes either.
+//
+// No store path takes this lock. A removal racing it is not refused with the
+// sharing violation lockFileHeld recognizes for a held gofrs lock, so a caller
+// that deletes lock files must account for that before taking it.
+func lockFileShareDelete(path, label string) (RunLock, error) {
+	if err := os.MkdirAll(filepath.Dir(path), dirPerm); err != nil {
+		return nil, fmt.Errorf("store: mkdir for lock: %w", err)
+	}
+	name, err := windows.UTF16PtrFromString(extendedLengthPath(path))
+	if err != nil {
+		return nil, fmt.Errorf("store: open lock file for %s: %w", label, &os.PathError{Op: "open", Path: path, Err: err})
+	}
+	h, err := windows.CreateFile(name, windows.GENERIC_READ|windows.GENERIC_WRITE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_ALWAYS, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		return nil, fmt.Errorf("store: open lock file for %s: %w", label, &os.PathError{Op: "open", Path: path, Err: err})
+	}
+	err = windows.LockFileEx(h, windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, streamWriterLockLength, 0, &windows.Overlapped{Offset: streamWriterLockOffset})
+	if errors.Is(err, windows.ERROR_LOCK_VIOLATION) || errors.Is(err, windows.ERROR_IO_PENDING) {
+		return nil, errors.Join(fmt.Errorf("store: %s is locked by another process", label), windows.CloseHandle(h))
+	}
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("store: lock %s: %w", label, err), windows.CloseHandle(h))
+	}
+	return &shareDeleteLock{h: h, label: label}, nil
 }
