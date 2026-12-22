@@ -2,8 +2,10 @@
 package acptest
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"sync/atomic"
 
@@ -17,12 +19,23 @@ type fixture interface {
 }
 
 func Provider(t fixture, answer func(api.CreateMessageRequest) string) *acp.TurnProvider {
+	return RecordingProvider(t, answer, nil)
+}
+
+// RecordingProvider is Provider whose peer hands record every frame it reads
+// off the wire, raw and in order: each request and notification the client
+// sends, before any decoding. A nil record records nothing.
+func RecordingProvider(t fixture, answer func(api.CreateMessageRequest) string, record func(frame []byte)) *acp.TurnProvider {
 	agent := acp.Implementation{Name: "fixture", Version: "1"}
 	return &acp.TurnProvider{Agent: agent, Model: "test-model", Open: func(_ context.Context, limits acp.Limits) (acp.TurnLaunch, error) {
 		a, b := net.Pipe()
+		var stream io.ReadWriteCloser = b
+		if record != nil {
+			stream = &frameTee{ReadWriteCloser: b, record: record}
+		}
 		var count atomic.Int32
 		ready := make(chan *acp.Conn, 1)
-		peer := acp.NewConn(b, acp.ConnOptions{Request: func(ctx context.Context, method string, params json.RawMessage) (any, *acp.RPCError) {
+		peer := acp.NewConn(stream, acp.ConnOptions{Request: func(ctx context.Context, method string, params json.RawMessage) (any, *acp.RPCError) {
 			switch method {
 			case "initialize":
 				return acp.InitializeResponse{ProtocolVersion: 2, Info: agent, Capabilities: acp.Entity{"session": json.RawMessage(`{"title":{},"systemPrompt":{}}`)}}, nil
@@ -70,4 +83,32 @@ func Provider(t fixture, answer func(api.CreateMessageRequest) string) *acp.Turn
 			return acp.Receipt{Model: limits.Model, Input: 10, Output: 3}, nil
 		}}, nil
 	}}
+}
+
+// frameTee splits what the peer reads into newline-delimited frames, the
+// framing acp.Conn writes, and records each one. Only the peer's reader
+// calls Read, so pending needs no lock.
+type frameTee struct {
+	io.ReadWriteCloser
+	record  func([]byte)
+	pending []byte
+}
+
+func (f *frameTee) Read(p []byte) (int, error) {
+	n, err := f.ReadWriteCloser.Read(p)
+	f.pending = append(f.pending, p[:n]...)
+	for {
+		i := bytes.IndexByte(f.pending, '\n')
+		if i < 0 {
+			break
+		}
+		f.record(append([]byte(nil), f.pending[:i]...))
+		f.pending = f.pending[i+1:]
+	}
+	// A frame cut by the end of the stream is recorded as it arrived.
+	if err != nil && len(f.pending) > 0 {
+		f.record(f.pending)
+		f.pending = nil
+	}
+	return n, err
 }
