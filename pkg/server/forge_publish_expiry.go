@@ -127,7 +127,10 @@ func (s *Server) expireForgePublishGrantForRun(ctx context.Context, runID string
 	if runID == "" || s == nil || s.forgePublishTokens == nil || s.cfg.Store == nil {
 		return nil
 	}
-	run, err := s.cfg.Store.LoadRun(store.WithoutTenantFilter(ctx), runID)
+	// The run is read through the read door (store.ObserveRunFrom), without
+	// its write lock: the eviction shortens a grant and writes nothing to
+	// the run.
+	_, run, err := store.ObserveRunFrom(store.WithoutTenantFilter(ctx), s.cfg.Store, runID, store.LockFreeObservation())
 	if err != nil || run == nil {
 		return nil
 	}

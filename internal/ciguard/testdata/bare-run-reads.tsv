@@ -179,14 +179,6 @@ pkg/server/cloudpublisher/publisher.go	(*Publisher).SubmitLaunch	priorSubmission
 pkg/server/cloudpublisher/publisher.go	(*Publisher).SubmitResume	LoadRun	2	P5e: an API or background reader
 pkg/server/cloudpublisher/publisher.go	(*Publisher).priorSubmission	LoadRun	1	P5e: an API or background reader
 pkg/server/cloudpublisher/steer.go	(*Publisher).SteerRun	LoadRun	1	P5e: an API or background reader
-pkg/server/forge_gate_autofix.go	(*Server).autofixForRunID	LoadRun	1	P5e: an API or background reader
-pkg/server/forge_gate_reconcile.go	(*Server).reconcileGateForRunID	LoadRun	1	P5e: an API or background reader
-pkg/server/forge_gate_relaunch.go	(*Server).gateRunError	LoadRun	1	P5e: an API or background reader
-pkg/server/forge_gate_relaunch.go	(*Server).relaunchStillRunning	LoadRun	1	P5e: an API or background reader
-pkg/server/forge_publish_expiry.go	(*Server).expireForgePublishGrantForRun	LoadRun	1	P5e: an API or background reader
-pkg/server/launch_gate.go	(*Server).gateConcurrency	LoadRun	1	P5e: an API or background reader
-pkg/server/outcome_router.go	(*Server).routeOutcomeOfferBefore	LoadRun	2	P5e: an API or background reader
-pkg/server/outcome_spine.go	(*Server).stampRunOutcome	LoadRun	1	P5e: an API or background reader
 pkg/server/pipeline_admission.go	(*Server).reconcileFinishedTickets	LoadRun	1	P5e: an API or background reader
 pkg/server/pipeline_admission.go	pipelineTicketLaunchable	LoadRun	1	P5e: an API or background reader
 pkg/server/queue_sweeper.go	(*Server).handleDLQReplay	LoadRun	2	P5e: admission and transactional replay recheck by platform staff
@@ -197,8 +189,6 @@ pkg/server/run_delegation.go	(*Server).prepareRunDelegation	LoadRun	1	P5e: an AP
 pkg/server/schedules_gate.go	tenantRunLister.LoadRun	LoadRun	1	P5e: an API or background reader
 pkg/server/server.go	(*Server).boardMCPServiceOption	LoadRun	1	P5e: an API or background reader
 pkg/server/watch_coordinator.go	(*watchCoordinator).fanOut	LoadRun	1	P5e: an API or background reader
-pkg/server/webhooks_common.go	(*Server).runIsStoppable	LoadRun	1	P5e: an API or background reader
-pkg/server/webhooks_handoff.go	(*Server).realWebhookHandoff	LoadRun	1	P5e: an API or background reader
 pkg/store/attempt.go	(*FilesystemRunStore).LoadAttempt	LoadRun	1	store: a store method's own read below the door, under its caller's context
 pkg/store/birth_policy.go	(*LaunchResolution).Verify	ResolveBirth	1	birth: the parent a child birth inherits from, read under the birth's context (ADR-181 D4), re-read inside a sealed birth's insert (ADR-181 D3), through ResolveBirth (pkg/store/birth_policy.go)
 pkg/store/birth_policy.go	ResolveBirth	loadBirthParent	1	birth: the parent a child birth inherits from, read under the birth's context (ADR-181 D4), through loadBirthParent (pkg/store/birth_policy.go)

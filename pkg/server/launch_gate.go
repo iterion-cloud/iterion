@@ -899,6 +899,11 @@ func (s *Server) gateConcurrency(ctx context.Context, t identity.Team, floor gat
 		}
 		maxActive -= held
 	}
+	// The count and the reads of the replaced runs are made from a context
+	// without the caller's run data binding, its tenant kept: a resume
+	// admitted under its own run's binding counts the tenant's runs and
+	// reads runs other than its own, which a bound context refuses.
+	ctx = store.WithoutRunDataBinding(ctx)
 	active, err := counter.CountActiveRunsByTenant(ctx, t.ID)
 	if err != nil {
 		if s.logger != nil {
@@ -907,13 +912,16 @@ func (s *Server) gateConcurrency(ctx context.Context, t identity.Team, floor gat
 		s.countGateFailOpen(gateFailOpenActiveCount)
 		return nil
 	}
+	// Each replaced run is read through the read door (store.ObserveRun),
+	// without its write lock: the gate writes nothing to it. A run the door
+	// refuses is not subtracted, so a refusal can only over-count.
 	seen := map[string]bool{}
 	for _, runID := range subj.ReplacingRunIDs {
 		if seen[runID] {
 			continue
 		}
 		seen[runID] = true
-		run, err := s.cfg.Store.LoadRun(ctx, runID)
+		_, run, err := store.ObserveRun(ctx, s.cfg.Store, runID, store.LockFreeObservation())
 		if err == nil && run != nil && run.TenantID == t.ID && (run.Status == store.RunStatusRunning || run.Status == store.RunStatusQueued) && active > 0 {
 			active--
 		}

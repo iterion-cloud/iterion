@@ -527,11 +527,14 @@ func gateRunRef(base, runID string) string {
 // Reports ok=false when the run is unreadable, missing, or another team's —
 // the caller then drops the id entirely rather than citing a run it cannot
 // vouch for.
+//
+// The run is read through the read door (store.ObserveRunFrom), without its
+// write lock: this reads the run and writes nothing to it.
 func (s *Server) gateRunError(ctx context.Context, teamID, runID string) (string, bool) {
 	if s.cfg.Store == nil {
 		return "", false
 	}
-	r, err := s.cfg.Store.LoadRun(store.WithoutTenantFilter(ctx), runID)
+	_, r, err := store.ObserveRunFrom(store.WithoutTenantFilter(ctx), s.cfg.Store, runID, store.LockFreeObservation())
 	if err != nil || r == nil {
 		return "", false
 	}
@@ -573,12 +576,15 @@ func orNoError(err string) string {
 // moves"), so it must be false only in the direction that stays quiet: an
 // unknown run — never launched, already pruned, unreadable store — is reported
 // as NOT running, which preserves the escalation this branch exists for.
+//
+// The run is read through the read door (store.ObserveRunFrom), without its
+// write lock: this reads the run and writes nothing to it.
 func (s *Server) relaunchStillRunning(ctx context.Context, runID string) (bool, string) {
 	runID = strings.TrimSpace(runID)
 	if runID == "" || s.cfg.Store == nil {
 		return false, "no run named"
 	}
-	run, err := s.cfg.Store.LoadRun(store.WithoutTenantFilter(ctx), runID)
+	_, run, err := store.ObserveRunFrom(store.WithoutTenantFilter(ctx), s.cfg.Store, runID, store.LockFreeObservation())
 	if err != nil || run == nil {
 		return false, "run unreadable"
 	}

@@ -10,8 +10,8 @@ and births. Value formats and writer boundaries are in
 
 ADR-181 D1 and D9. Protocol 1 is compiled in only under the build tag
 `iterion_exact` (`pkg/store/exact_capability_dormant.go` and
-`exact_capability_exact.go`). A build without the tag, which is every release
-build, refuses protocol 1 in `store.RequireRunDataStorage` with
+`exact_capability_exact.go`). A build without the tag (every release build)
+refuses protocol 1 in `store.RequireRunDataStorage` with
 `ErrRunDataCapability`. The tagged build admits protocol-1 storage, reads and
 writes, so the incarnation suites run. Both builds refuse a protocol-1 read or
 write without the run's original binding, at a different gate:
@@ -19,21 +19,21 @@ write without the run's original binding, at a different gate:
 The writer-fence witnesses pin each class through
 `storetest.UnboundProtocolOneRefusal`, chosen by build tag. Its births go through the
 [birth policy](exact-birth-policy.md): the store mints Exact × Incarnation only in a
-test that holds the grant, on a ledger it sets applied. An explicit binding
+test holding the grant, on a ledger it sets applied. An explicit binding
 (format 2 × protocol 0 in every build, protocol 1 under the tag) is honoured
 while the store births legacy.
 
 The capability the ledger, the census and the boot floor compare is the
 versioned token `store.ExactBirthsToken` (`exact-births/1`), not the tag.
 `store.CapabilityTokens` lists the tokens a binary advertises. No build of
-this tree advertises one, the tagged build included; only the flip mints
+this tree, tagged or not, advertises one; only the flip mints
 `exact-births/1`.
 
 **One skip helper.** A test that exercises protocol 1 calls
 `storetest.RequireIncarnation(t)`, or `requireIncarnation(t)` inside
 `pkg/store`, whose internal tests cannot import `storetest`. Both act on
-`store.QualifyIncarnation`. Without the tag the test skips; under the tag it
-runs, and a refusal fails it. A Mongo or NATS fixture whose URI variable is
+`store.QualifyIncarnation`. Without the tag the test skips; with it, it
+runs and a refusal fails it. A Mongo or NATS fixture whose URI variable is
 unset calls `storetest.MissingInfrastructure(t, name)`: it skips without the
 tag and fails under it. `TestNoInlineAdmissionSkip` (`internal/ciguard`)
 refuses, outside these helpers, a skip whose argument or enclosing `if`,
@@ -58,8 +58,8 @@ derives the set and holds both lists' union to it, both ways. It evaluates
 each file's name and `//go:build` line with `go/build` for linux/amd64, with
 and without the tag: a package belongs when the lane's build compiles one of
 its files that calls a lane helper, or a file the default build does not. A
-helper call in a file the lane's build excludes is refused; the one named
-exception is `pkg/store/stream_filesystem_lock_windows_test.go`: the lane runs
+helper call in a file the lane's build excludes is refused, save
+`pkg/store/stream_filesystem_lock_windows_test.go`: the lane runs
 on linux only, and the [Windows lane](../../development.md#the-windows-lane)
 compiles it without the tag, where it skips.
 
@@ -67,7 +67,7 @@ The skip census, `TestExactLaneSkipCensus`, reads the `go test -json` stream.
 It fails on an admission or infrastructure skip, on a test that never ended
 (its package crashed or timed out), and on a listed package that reported
 nothing, has no test files or ran no test to a pass or a fail. A task accepts
-only the census's PASS line, and refuses a `GOFLAGS` holding `-run`, `-skip`,
+only the census's PASS line and refuses a `GOFLAGS` holding `-run`, `-skip`,
 `-short` or `-list`, quoted or not, and an `EXACT_RACE` other than empty or
 `-race`. Both refusals are preconditions, which `task --force` skips; the
 block still renders `EXACT_RACE` as the literal `-race` or nothing.
@@ -88,9 +88,9 @@ docker run --rm -d --name iterion-nats-exact -p 127.0.0.1:4222:4222 nats:2.14-al
 export ITERION_TEST_NATS_URI=nats://127.0.0.1:4222
 ```
 
-A confined shell (a bubblewrap sandbox) has its own loopback and cannot
-reach a port docker publishes. Run the lane from a plain shell, or
-start `mongod` and `nats-server` inside the same confined process tree.
+A confined shell (bubblewrap) has its own loopback and cannot reach a port
+docker publishes: run the lane from a plain shell, or start `mongod` and
+`nats-server` in the same confined process tree.
 
 **Placement and status.** `.github/workflows/tests.yml` is frozen until
 2026-12-08, so the lane lives in the Taskfile. Every Exact PR owes its three
@@ -100,7 +100,7 @@ the lane runs `./pkg/runner`, `./pkg/queue` and `./pkg/queue/nats` tagged,
 `ITERION_TEST_NATS_URI` required.
 A CI job runs the lane afterwards; it is
 **advisory** until green on main. The suites it un-skips were qualified
-on v7.17, and its reds are the stabilization backlog of #3944. A red is fixed,
+on v7.17; its reds are the stabilization backlog of #3944. A red is fixed,
 never skipped. The lane runs the tests `scripts/ci/test-quarantine.tsv`
 quarantines (the rows naming its packages), which CI's gating legs skip: a red
 on one of them is read against its ticket.
@@ -108,10 +108,10 @@ on one of them is read against its ticket.
 ## Compatibility matrix
 
 ADR-181 D10. Each row is a binary. The last column is the boot floor's
-verdict on a store where the `exact-births` step is applied. The floor ships
-with P15 and fences binaries built from P15 on. An older binary is fenced
-only by the window's rotation of the Mongo and S3 credentials. A cell in
-*italics* is the target of a later unit, not the behaviour of this tree.
+verdict on a store with the `exact-births` step applied. The floor ships
+with P15 and fences binaries built from P15 on; an older one, only the
+window's rotation of the Mongo and S3 credentials. An *italic*
+cell is a later unit's target, not this tree's behaviour.
 
 | Binary | Read protocol 0 | Read protocol 1 | Mutate protocol 1 | Birth Exact | Mongo `v` accepted | Boot floor |
 |---|---|---|---|---|---|---|
@@ -124,9 +124,9 @@ only by the window's rotation of the Mongo and S3 credentials. A cell in
 Mongo `v` is the run document's schema version (`store/mongo.SchemaVersion`).
 Every binary refuses a higher value as "upgrade required".
 
-**Rollback.** Once `exact-births` is applied, no v7 binary can open the store.
-Binaries from P15 on are refused by the floor. Older ones lose access with the
-rotated credentials. A rollback target inside the hold is therefore a v8
+**Rollback.** Once `exact-births` is applied, no v7 binary can open the store:
+the floor refuses one from P15 on, an older one loses access with the rotated
+credentials. A rollback target inside the hold is thus a v8
 digest. The flip records this on `docs/migrations/v8.md`.
 
 ## The read door
@@ -134,7 +134,7 @@ digest. The flip records this on `docs/migrations/v8.md`.
 ADR-181 D8. `store.ObserveRun(ctx, st, id)` (`pkg/store/observe_run.go`) is
 the one entry point for a fresh read of a run: it observes the data header,
 binds it and its format to `ctx`, loads the run under that binding and returns
-both. A successor born under the same ID in between is refused by the store's
+both. A successor born under the ID in between is refused by the store's
 own load (`ErrRunDataIdentityChanged`), and the returned run is compared with
 the observed header again. On protocol 0 it returns what `LoadRun` returns,
 refusals included, except under a `ctx` carrying another run's binding or
@@ -150,7 +150,7 @@ is read only through it (a bare `LoadRun` answers `ErrRunDataBindingRequired`).
 A store that cannot observe a header is refused, never read unbound. On FS the
 observation takes the run's write lock: it leaves a lock file even for an
 absent ID, and waits up to 10 s on a held or unwritable lock whatever `ctx`.
-A reader that writes nothing to the run passes `store.LockFreeObservation`:
+A reader writing nothing to the run passes `store.LockFreeObservation`:
 no write lock, no lock file; a later stream, interaction or artifact read
 takes the lock.
 
@@ -184,10 +184,12 @@ its last delivery, never terminated.
 **Small readers (P5e)** read through the door: `iterion inspect`, runops,
 benchmark parsers, notifiers, supervisors, worktree pool, org purge,
 `migrate`, `scan-shards`; runview's `LoadRunCtx`, snapshot, control, merge,
-async answers, launch sources, ids, export. The outcome builder and the
-completion webhook stay unbound
+async answers, launch sources, ids, export; pkg/server's forge gate, outcome
+router and spine, webhook stop and hand-off, launch-gate count. The outcome
+builder and completion webhook stay unbound
 (`TestExpectedMutationExecutionStaysUnbound`). A reader handed its context
 calls `store.ObserveRunFrom` (drops another run's binding, compares this
-run's); one that builds its own calls `store.ObserveRun`. Its next accesses
-use the returned context. Protocol-1 proofs:
-`readers_door_exact_test.go` (`pkg/cli`), `run_readers_observe_exact_test.go`.
+run's), one that builds its own `store.ObserveRun`; its next accesses use
+the returned context. Protocol-1 proofs: `readers_door_exact_test.go`
+(`pkg/cli`), `run_readers_observe_exact_test.go`,
+`readers_door_server_exact_test.go`.

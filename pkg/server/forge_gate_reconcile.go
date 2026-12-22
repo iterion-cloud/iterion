@@ -326,7 +326,12 @@ func (s *Server) reconcileGateForRunID(ctx context.Context, runID, via string) e
 	if runID == "" || s.cfg.Store == nil || s.forgePublishTokens == nil || s.forgeConnections == nil {
 		return nil
 	}
-	run, err := s.cfg.Store.LoadRun(store.WithoutTenantFilter(ctx), runID)
+	// The run is read through the read door (store.ObserveRunFrom), so an
+	// Exact run is judged rather than refused. The repair writes nothing to
+	// the run it reads (its settle marks and grants live beside it): the read
+	// takes no run write lock, and every later step keeps the handler's
+	// context, since the relaunch it may start births another run.
+	_, run, err := store.ObserveRunFrom(store.WithoutTenantFilter(ctx), s.cfg.Store, runID, store.LockFreeObservation())
 	if err != nil || run == nil {
 		// An offer that cannot read its run attempted work and did none of
 		// it, and the cause is the store's — never evidence about the forge
