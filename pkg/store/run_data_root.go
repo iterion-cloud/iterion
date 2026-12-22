@@ -47,7 +47,7 @@ func syncRunPayloadRoot(r *os.Root) error {
 	if e != nil {
 		return e
 	}
-	return errors.Join(f.Sync(), f.Close())
+	return errors.Join(syncOpenDirStrict(f), f.Close())
 }
 func openIncarnationChildRoot(parent *os.Root, name string, create bool) (*os.Root, error) {
 	if create {
