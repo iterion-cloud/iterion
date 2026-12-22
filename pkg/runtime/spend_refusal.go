@@ -23,11 +23,17 @@ const spendRefusedHint = "a node declared, or its provider reported, a spend no 
 // figure, the run budget's sum guard, the accounting carrier's book and
 // reconcile, the execution collector's readings. The run's ENDING is decided
 // at its transition writers, each of which reads the latch first: the
-// failure writers (failRunErrWithCheckpoint, failRunWithCheckpoint,
-// failClaimedApproval), the pause writer (doPause), the drain and timeout
-// teardown (handleContextDoneWithDetail), the trunk's continuation and exits
-// (execLoop), the recovery dispatch, a re-invocation with answers, a fan-out
-// settling its branches and a branch going on to its next node.
+// failure writers (failRunErrWithCheckpoint, failRunWithCheckpoint), the
+// pause writer (doPause, through the claim's own writer on an approval
+// claim), the drain and timeout teardown (handleContextDoneWithDetail), the
+// trunk's continuation and exits (execLoop), the recovery dispatch, a
+// re-invocation with answers, a fan-out settling its branches and a branch
+// going on to its next node.
+//
+// A resume reads no latch from its checkpoint: none carries one. A spend
+// counter a checkpoint holds that no booking could have written is refused
+// when the resume restores it (restoreBudgetAccounting), and the resume's
+// first transition ends the run on it.
 //
 // Nothing of it rides a checkpoint: every writer of a checkpoint the run
 // goes on from — a pause, an interruption, a timeout — reads the latch first
@@ -42,14 +48,29 @@ type spendRefusals struct {
 // refusal, or the accounting carrier's (an overflow) wrapped here — naming the
 // node and the figure.
 func (rs *runState) refuseSpend(nodeID string, err error) error {
+	return rs.refuse(nodeID, fmt.Sprintf("node %q", nodeID), spendRefusedHint, err)
+}
+
+// refuseCheckpointSpend latches the refusal of a spend counter a resumed
+// checkpoint holds (restoreBudgetAccounting): the counter is the refused
+// figure, not the node the checkpoint is anchored on.
+func (rs *runState) refuseCheckpointSpend(nodeID string, err error) {
+	_ = rs.refuse(nodeID, fmt.Sprintf("the checkpoint at node %q", nodeID), checkpointSpendRefusedHint, err)
+}
+
+// checkpointSpendRefusedHint is the remedy of a refused checkpoint counter:
+// the resume restored it as 0, so resuming again goes on.
+const checkpointSpendRefusedHint = "the checkpoint holds a spend counter an earlier engine booked from a figure it should have refused; it now reads 0 — resume the run by hand to go on, without what that figure hid"
+
+func (rs *runState) refuse(nodeID, refused, hint string, err error) error {
 	if !errors.Is(err, errSpendRefused) {
 		err = fmt.Errorf("%w: %w", errSpendRefused, err)
 	}
 	refusal := &RuntimeError{
 		Code:    ErrCodeSpendRefused,
 		NodeID:  nodeID,
-		Message: fmt.Sprintf("node %q: %v", nodeID, err),
-		Hint:    spendRefusedHint,
+		Message: fmt.Sprintf("%s: %v", refused, err),
+		Hint:    hint,
 		Cause:   err,
 	}
 	rs.latchSpendRefusal(rs.correctionScope+"\x00"+nodeID, refusal)

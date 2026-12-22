@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -91,9 +92,9 @@ func TestATeardownEndsTheRunOnARefusedSpend(t *testing.T) {
 }
 
 // A branch whose node runs while a sibling's spend is refused goes on to no
-// further node: b's first node returns once branch a has ended on its refusal
-// — a's branch_finished is on the run's record — and b's next node, which
-// would spend on top of the refusal, never runs.
+// further node: b's first node runs beside a's, returns once branch a has
+// ended on its refusal — a's branch_finished is on the run's record — and b's
+// next node, which would spend on top of the refusal, never runs.
 func TestABranchGoesOnToNoNodeAfterASiblingsRefusal(t *testing.T) {
 	wf := budgetFanOutWorkflow(&ir.Budget{MaxTokens: 1000})
 	wf.Nodes["b2"] = &ir.AgentNode{BaseNode: ir.BaseNode{ID: "b2"}}
@@ -105,10 +106,19 @@ func TestABranchGoesOnToNoNodeAfterASiblingsRefusal(t *testing.T) {
 	wf.Edges = append(wf.Edges, &ir.Edge{From: "b2", To: "done"})
 	s := tmpStore(t)
 	b2Calls := 0
+	both := rendezvous(2)
 	exec := newStubExecutor()
 	exec.on("entry", func(map[string]any) (map[string]any, error) { return map[string]any{"_tokens": 10}, nil })
-	exec.on("a", func(map[string]any) (map[string]any, error) { return map[string]any{"_tokens": -5000}, nil })
+	exec.on("a", func(map[string]any) (map[string]any, error) {
+		if err := both(); err != nil {
+			return nil, err
+		}
+		return map[string]any{"_tokens": -5000}, nil
+	})
 	exec.on("b", func(map[string]any) (map[string]any, error) {
+		if err := both(); err != nil {
+			return nil, err
+		}
 		if err := awaitBranchFinished(s, "run", "branch_router_a"); err != nil {
 			return nil, err
 		}
@@ -125,6 +135,27 @@ func TestABranchGoesOnToNoNodeAfterASiblingsRefusal(t *testing.T) {
 	}
 	if b2Calls != 0 {
 		t.Fatalf("branch b went on to its next node %d time(s) past its sibling's refused spend", b2Calls)
+	}
+}
+
+// rendezvous holds each of n branch nodes until all n run: no branch can end
+// before its siblings' nodes have started, and none waits past ten seconds.
+func rendezvous(n int) func() error {
+	var wg sync.WaitGroup
+	wg.Add(n)
+	all := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(all)
+	}()
+	return func() error {
+		wg.Done()
+		select {
+		case <-all:
+			return nil
+		case <-time.After(10 * time.Second):
+			return errors.New("a sibling branch node never started")
+		}
 	}
 }
 

@@ -1,9 +1,11 @@
 package runtime
 
 import (
+	"fmt"
 	"math"
 	"reflect"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
@@ -342,6 +344,20 @@ func cloneMap[K comparable, V any](m map[K]V) map[K]V {
 // cumulative cost from the checkpoint so the resume continues from what was
 // already spent instead of a fresh allowance. No-op when cp is nil (a
 // from-entry restart) or the checkpoint predates these fields (all zero).
+//
+// A spend counter no booking could have written — negative, or a cost that
+// is not finite — is what an engine that did not refuse an unbookable figure
+// left behind: a node's `_tokens: -5000` went into the sum as is. Restored as
+// is, it read as room under every cap, and the next node's booking was
+// refused on a sum the counter could not hold, blaming that node on every
+// resume. Such a counter is refused here once, naming the counter and its
+// value: the refusal is latched, so the resume ends SPEND_REFUSED at its first
+// transition, before any node runs. It is restored as 0, the one value that
+// is no figure, so the checkpoint that failure writes — and an operator's
+// resume from it — carries a counter every booking can add to; what the
+// refused figure hid is not counted, which the refusal says. The accounting
+// carrier's checkpoint refuses such counters on its own
+// (validateCorrectionCheckpoint).
 func restoreBudgetAccounting(rs *runState, cp *store.Checkpoint) error {
 	if cp == nil {
 		return nil
@@ -356,7 +372,11 @@ func restoreBudgetAccounting(rs *runState, cp *store.Checkpoint) error {
 		}
 		rs.correctionAccounts = restored
 	}
-	rs.budget.Restore(cp.BudgetTokensUsed, cp.BudgetCostUSD, cp.BudgetIterationsUsed, time.Duration(cp.BudgetElapsedNS), cp.BudgetUnpricedTokens, cp.BudgetUnpricedNodes, cp.BudgetUnreportedCalls)
+	counters, unbookable := restoredSpendCounters(cp)
+	if len(unbookable) > 0 {
+		rs.refuseCheckpointSpend(cp.NodeID, fmt.Errorf("%w: %s, booked by an engine that did not refuse an unbookable spend; restored as 0, without what the refused figure hid", errSpendRefused, strings.Join(unbookable, ", ")))
+	}
+	rs.budget.Restore(counters.tokens, counters.costUSD, cp.BudgetIterationsUsed, time.Duration(cp.BudgetElapsedNS), counters.unpricedTokens, counters.unpricedNodes, counters.unreportedCalls)
 	// Keep the run-state clock in step with the budget's, so the two
 	// sources `{{run.elapsed_seconds}}` can read never disagree. Only the
 	// budgeted shape persists an elapsed at all; without a `budget:` block
@@ -364,13 +384,52 @@ func restoreBudgetAccounting(rs *runState, cp *store.Checkpoint) error {
 	if cp.BudgetElapsedNS > 0 {
 		rs.startedAt = time.Now().Add(-time.Duration(cp.BudgetElapsedNS))
 	}
-	rs.costUSDTotal = cp.CostUSDTotal
+	rs.costUSDTotal = counters.costUSDTotal
 	// Consumption is continuous across the pause, so the persisted loop
 	// prices stay comparable to it and the first crossing after a resume
 	// is measured like any other.
 	restoreLoopBudgetMarks(rs, cp.LoopBudgetMarks)
 	restoreLoopBudgetSizes(rs, cp.LoopBudgetSizes)
 	return nil
+}
+
+// restoredCounters is a checkpoint's spend counters as a resume restores them.
+type restoredCounters struct {
+	tokens, unpricedTokens, unpricedNodes, unreportedCalls int
+	costUSD, costUSDTotal                                  float64
+}
+
+// restoredSpendCounters reads cp's spend counters, each one no booking could
+// have written restored as 0 and named, with its value, in unbookable — in a
+// fixed order, so the refusal reads the same on every resume.
+func restoredSpendCounters(cp *store.Checkpoint) (restoredCounters, []string) {
+	var unbookable []string
+	count := func(name string, v int) int {
+		if v < 0 {
+			unbookable = append(unbookable, fmt.Sprintf("%s %d is negative", name, v))
+			return 0
+		}
+		return v
+	}
+	cost := func(name string, v float64) float64 {
+		switch {
+		case math.IsNaN(v) || math.IsInf(v, 0):
+			unbookable = append(unbookable, fmt.Sprintf("%s %v is not a finite number", name, v))
+			return 0
+		case v < 0:
+			unbookable = append(unbookable, fmt.Sprintf("%s %v is negative", name, v))
+			return 0
+		}
+		return v
+	}
+	return restoredCounters{
+		tokens:          count("budget_tokens_used", cp.BudgetTokensUsed),
+		costUSD:         cost("budget_cost_usd", cp.BudgetCostUSD),
+		unpricedTokens:  count("budget_unpriced_tokens", cp.BudgetUnpricedTokens),
+		unpricedNodes:   count("budget_unpriced_nodes", cp.BudgetUnpricedNodes),
+		unreportedCalls: count("budget_unreported_calls", cp.BudgetUnreportedCalls),
+		costUSDTotal:    cost("cost_usd_total", cp.CostUSDTotal),
+	}, unbookable
 }
 
 // serializeNodeAttempts converts the runState's typed-key bucket into a

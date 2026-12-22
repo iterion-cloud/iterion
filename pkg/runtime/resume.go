@@ -4549,11 +4549,13 @@ func (e *Engine) reInvokeBackend(ctx context.Context, rs *runState, nodeID strin
 
 // failClaimedApproval is the failure writer of a run resumed on an approval
 // claim: the run's own writers do not hold the claim, and only this one can
-// write the failure without letting a superseding attempt's state go. A spend
-// refusal latched on the run is what it records, as failRunErrWithCheckpoint
-// does. The result is settled: no exit writes a second failure over it.
+// write the failure without letting a superseding attempt's state go. A
+// refused spend reaches it as the cause itself — from the pause and the
+// re-entry that read the latch, from the booking that refused — and the
+// store records AMBIGUOUS_EFFECT over it whenever the approved call ran
+// without a durable continuation. The result is settled: no exit writes a
+// second failure over it.
 func (e *Engine) failClaimedApproval(rs *runState, nodeID string, claim store.ToolApprovalClaim, cause error) error {
-	cause = rs.withSpendRefusal(nodeID, cause)
 	var rtErr *RuntimeError
 	if errors.As(cause, &rtErr) {
 		copy := *rtErr
