@@ -6,6 +6,8 @@
 import { useMemo } from "react";
 import { useLocation, useSearch } from "wouter";
 
+import { useCardPath } from "@/views/PipelineBoard/cardRoute";
+
 import {
   pageContextSnapshot,
   useRegisteredAssistantPageContext,
@@ -22,17 +24,23 @@ export interface RouteReferenceState {
 
 export function useRouteReference(): RouteReferenceState {
   const [location] = useLocation();
+  const { encodedId } = useCardPath();
+  // The card page reads the original id segment. Give the reference parser
+  // the same input so a literal "%2D" cannot point at a different run.
+  const path = location.startsWith("/pipelines/cards/")
+    ? location.replace(/\/[^/]+(\/?)$/, (_, slash) => `/${encodedId}${slash}`)
+    : location;
   const search = useSearch();
   const contribution = useRegisteredAssistantPageContext();
 
   const routeReference = useMemo(
-    () => referenceForRoute(location, search),
-    [location, search],
+    () => referenceForRoute(path, search),
+    [path, search],
   );
   const reference = contribution?.reference ?? routeReference;
   const page = useMemo(
-    () => pageContextSnapshot(location, reference, contribution),
-    [location, reference, contribution],
+    () => pageContextSnapshot(path, reference, contribution),
+    [path, reference, contribution],
   );
 
   return {

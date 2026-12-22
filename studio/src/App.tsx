@@ -8,6 +8,7 @@ import ServerUnreachable from "@/components/shared/ServerUnreachable";
 import SignedOutNotice from "@/components/shared/SignedOutNotice";
 import WorkspaceBoundary from "@/views/botWorkspace/WorkspaceBoundary";
 import SignOutUnconfirmed from "@/components/shared/SignOutUnconfirmed";
+import { useCardPath } from "@/views/PipelineBoard/cardRoute";
 
 // Routes are React.lazy'd so each view ships its own chunk and the
 // initial download covers only the shell + AuthGate. The eager imports
@@ -597,6 +598,16 @@ function StudioShell({
   );
 }
 
+// Both lookup and crash recovery must distinguish the original paths.
+function PipelineCardRoute() {
+  const { pathname, encodedId } = useCardPath();
+  return (
+    <ErrorBoundary area="Pipeline card view" resetKey={pathname}>
+      <PipelineCardPage encodedId={encodedId} />
+    </ErrorBoundary>
+  );
+}
+
 function AuthedApp() {
   // Host backend information belongs to the confirmed workspace only.
   // Never run the probe while deciding who owns this session.
@@ -905,16 +916,10 @@ function AuthedApp() {
               />
             </Route>
           )}
-          {/* The dedicated card page every "open full page" link and
-              assistant action navigates to (cardRoutePath). The Switch
-              reuses one boundary instance across routes, so resetKey clears
-              a crash (an id segment holding %25 throws a URIError) as soon
-              as the location changes. */}
+          {/* Board links and the assistant's "Open pipeline" action land here. */}
           {serverInfo?.native_tracker_enabled ? (
             <Route path="/pipelines/cards/:kind/:id">
-              <ErrorBoundary area="Pipeline card view" resetKey={location}>
-                <PipelineCardPage />
-              </ErrorBoundary>
+              <PipelineCardRoute />
             </Route>
           ) : (
             <Route path="/pipelines/cards/:kind/:id">
