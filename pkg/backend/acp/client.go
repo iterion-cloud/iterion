@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"path"
 	"path/filepath"
 	"sync"
 	"unicode/utf8"
@@ -149,13 +150,21 @@ func capabilityObject(raw json.RawMessage) bool {
 	var obj Entity
 	return len(raw) > 0 && !isNull(raw) && json.Unmarshal(raw, &obj) == nil && obj != nil
 }
+
+// agentAbs reports whether p is absolute on the agent's side. The session
+// cwd and an MCP stdio command are the agent's paths, not the host's: an
+// isolated guest is Linux, so a POSIX absolute path is one on any host, and
+// a host-absolute path still serves an agent that shares the host's
+// filesystem.
+func agentAbs(p string) bool { return path.IsAbs(p) || filepath.IsAbs(p) }
+
 func (c *Client) validateSession(req SessionRequest) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.initialized {
 		return ErrUnsupported
 	}
-	if !filepath.IsAbs(req.Cwd) {
+	if !agentAbs(req.Cwd) {
 		return errors.New("acp: session cwd must be absolute")
 	}
 	var capabilities Entity
@@ -205,7 +214,7 @@ func (c *Client) validateSession(req SessionRequest) error {
 		if cap := mcp[server.Type]; !capabilityObject(cap) {
 			return ErrUnsupported
 		}
-		if server.Type == "stdio" && !filepath.IsAbs(server.Command) {
+		if server.Type == "stdio" && !agentAbs(server.Command) {
 			return errors.New("acp: MCP command must be absolute")
 		}
 	}
