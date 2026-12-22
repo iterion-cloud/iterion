@@ -3,7 +3,9 @@ package mongo
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 
@@ -36,6 +38,8 @@ func bsonStructFields(typ reflect.Type) map[string]reflect.Type {
 	return fields
 }
 
+// bsonDocument is value as a map of its entries: a map as it is, a bson.D
+// read into one (the last entry of a repeated key wins).
 func bsonDocument(value any) (bson.M, bool) {
 	switch value := value.(type) {
 	case bson.M:
@@ -53,10 +57,37 @@ func bsonDocument(value any) (bson.M, bool) {
 	}
 }
 
+// runPreimageForMerge is a stored run document, raw, as a whole-document
+// write merges it (preserveUnknownBSON): decoded without the public payload
+// registry, so a field this binary does not know keeps its BSON type, and
+// without what the replacement alone decides. LoadRun's decode reads every
+// ASCII case of v and deleted_at as the field the replacement writes
+// (runRecordMetadataKey): another spelling is no unknown field to keep, it
+// would decide the record's schema version or deletion mark in the
+// replacement's place. The codemode scratch bank never goes through a writer
+// of the whole document: the write carries the live one itself.
+func runPreimageForMerge(raw bson.Raw) (bson.M, error) {
+	var stored bson.M
+	if err := bson.Unmarshal(raw, &stored); err != nil {
+		return nil, err
+	}
+	for key := range stored {
+		if runRecordMetadataKey(key) || key == codemodeScratchField {
+			delete(stored, key)
+		}
+	}
+	return stored, nil
+}
+
 // preserveUnknownBSON keeps fields absent from this writer's Go schema.
 // Known fields remain authoritative: omission clears an omitempty field,
 // dropping a map key deletes that entry, and clearing a subtree deletes its
 // extensions too. Maps of arbitrary output/inputs are payload, not schemas.
+// A replacement document that is a bson.D stays one, in its own key order
+// at every depth, the kept unknown keys after its own in key byte order: a
+// replacement merged with a previous document holding nothing unknown
+// encodes to its own bytes, and every merge of the same two documents to the
+// same bytes.
 func preserveUnknownBSON(previous, replacement any, typ reflect.Type) (any, error) {
 	for typ.Kind() == reflect.Pointer {
 		typ = typ.Elem()
@@ -64,8 +95,14 @@ func preserveUnknownBSON(previous, replacement any, typ reflect.Type) (any, erro
 	switch typ.Kind() {
 	case reflect.Struct, reflect.Map:
 		old, oldOK := bsonDocument(previous)
+		if !oldOK {
+			return replacement, nil
+		}
+		if ordered, ok := replacement.(bson.D); ok {
+			return preserveUnknownOrdered(old, ordered, typ)
+		}
 		next, nextOK := bsonDocument(replacement)
-		if !oldOK || !nextOK {
+		if !nextOK {
 			return replacement, nil
 		}
 		if typ.Kind() == reflect.Struct {
@@ -157,6 +194,54 @@ func preserveUnknownBSON(previous, replacement any, typ reflect.Type) (any, erro
 		return next, nil
 	}
 	return replacement, nil
+}
+
+// preserveUnknownOrdered is preserveUnknownBSON of a replacement document
+// that is a bson.D, typ a struct or a map: a new bson.D holding next's
+// entries in next's order, each known one merged with old's entry of its key,
+// then, for a struct, old's keys typ does not know and next does not supply,
+// in key byte order.
+func preserveUnknownOrdered(old bson.M, next bson.D, typ reflect.Type) (bson.D, error) {
+	var fields map[string]reflect.Type
+	if typ.Kind() == reflect.Struct {
+		fields = bsonStructFields(typ)
+	}
+	out := make(bson.D, 0, len(next))
+	supplied := make(map[string]bool, len(next))
+	for _, element := range next {
+		supplied[element.Key] = true
+		oldValue, existed := old[element.Key]
+		if !existed {
+			out = append(out, element)
+			continue
+		}
+		var valueType reflect.Type
+		entry := "map entry"
+		if fields == nil {
+			valueType = typ.Elem()
+		} else {
+			fieldType, known := fields[element.Key]
+			if !known {
+				out = append(out, element)
+				continue
+			}
+			valueType, entry = fieldType, "field"
+		}
+		merged, err := preserveUnknownBSON(oldValue, element.Value, valueType)
+		if err != nil {
+			return nil, fmt.Errorf("%s %s: %w", entry, element.Key, err)
+		}
+		out = append(out, bson.E{Key: element.Key, Value: merged})
+	}
+	if fields == nil {
+		return out, nil
+	}
+	for _, key := range slices.Sorted(maps.Keys(old)) {
+		if _, known := fields[key]; !known && !supplied[key] {
+			out = append(out, bson.E{Key: key, Value: old[key]})
+		}
+	}
+	return out, nil
 }
 
 // knownBSONValue normalizes a record through this binary's actual codec,
