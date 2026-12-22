@@ -94,6 +94,27 @@ func TestAttachmentHTTPFormatsAndOriginalSignedURL(t *testing.T) {
 			if w := get(wrong, signed); w.Code != 409 {
 				t.Fatalf("signed URL replaced caller binding: %d %s", w.Code, w.Body.String())
 			}
+			// A read bound to another birth of the run is an identity change: 409,
+			// on the signed read and on the presign alike.
+			otherBirth, err := store.CaptureRunDataBinding(store.RunDataHeader{RunID: "r", Format: f, BirthID: "another-birth"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			elsewhere, err := store.WithRunDataBinding(context.Background(), otherBirth)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if w := get(elsewhere, signed); w.Code != 409 || strings.Contains(w.Body.String(), "original") {
+				t.Fatalf("signed read bound to another birth: %d %q", w.Code, w.Body.String())
+			}
+			presign := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/runs/r/attachments/doc/url", nil).WithContext(elsewhere)
+			presign.SetPathValue("id", "r")
+			presign.SetPathValue("name", "doc")
+			presigned := httptest.NewRecorder()
+			srv.handlePresignAttachment(presigned, presign)
+			if presigned.Code != 409 {
+				t.Fatalf("presign bound to another birth: %d %s", presigned.Code, presigned.Body.String())
+			}
 			if err := st.DeleteRun(old, "r"); err != nil {
 				t.Fatal(err)
 			}

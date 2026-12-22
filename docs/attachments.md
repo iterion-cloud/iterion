@@ -434,6 +434,8 @@ saw — there is no special-case retry path.
 - Local / desktop: `/api/runs/<id>/attachments/<name>?exp=…&sig=…`,
   HMAC-signed with a per-store random key. Default TTL 10 minutes.
   The signing key lives at `<store>/.attachment-signing-key`.
+  A protocol-1 run's URL also authenticates its birth: once the run ID is
+  born again, the old URL is refused and serves none of the new run's bytes.
 - Cloud: a SigV4-signed S3 GET URL valid for the same TTL.
 
 The bytes endpoint also accepts safe-Origin browser callers (no

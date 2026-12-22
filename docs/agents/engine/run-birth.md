@@ -193,8 +193,8 @@ remain unattributable. Streaming activation still needs its own proofs.
 
 Global note-author erasure walks retained physical roots, including old
 and orphaned births without headers; it refuses namespace-directory links and unknown format roots.
-Complete cleanup, remaining caller propagation, strong references and
-authenticated URL claims remain activation obligations.
+Complete cleanup, remaining caller propagation and strong references remain
+activation obligations.
 
 The optional blob views `IncarnationRunObjects` and `IncarnationArtifacts`
 retain the original scope. S3 refuses other run IDs and uses disjoint keys for
@@ -205,5 +205,6 @@ or format-only fallback.
 
 The separate `IncarnationIR` view binds compiled IR and bundle snapshots to the
 original namespace and refuses foreign or legacy keys. Mongo queue mediation
-and server-signed attachment claims remain unwired. These are staged contracts:
-protocol-one declarations do not make incomplete sidecars incarnation-safe.
+remains unwired; signed attachment URLs are birth-bound. These are staged
+contracts: protocol-one declarations do not make incomplete sidecars
+incarnation-safe.

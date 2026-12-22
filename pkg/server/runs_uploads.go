@@ -317,8 +317,7 @@ func (s *Server) handleServeAttachment(w http.ResponseWriter, r *http.Request) {
 			s.httpErrorFor(w, r, http.StatusForbidden, "invalid or expired signature")
 			return
 		}
-		if errors.Is(err, store.ErrValueFormatChanged) {
-			s.httpErrorFor(w, r, http.StatusConflict, "attachment value format changed")
+		if s.writeAttachmentRunDataFailure(w, r, err) {
 			return
 		}
 		if errors.Is(err, store.ErrAttachmentNotFound) {
@@ -376,6 +375,9 @@ func (s *Server) handlePresignAttachment(w http.ResponseWriter, r *http.Request)
 	}
 	signed, err := s.runs.PresignAttachment(r.Context(), id, name, ttl)
 	if err != nil {
+		if s.writeAttachmentRunDataFailure(w, r, err) {
+			return
+		}
 		if errors.Is(err, store.ErrAttachmentNotFound) {
 			s.httpErrorFor(w, r, http.StatusNotFound, "attachment not found")
 			return
@@ -384,6 +386,30 @@ func (s *Server) handlePresignAttachment(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	s.writeJSONFor(w, r, map[string]string{"url": signed})
+}
+
+// writeAttachmentRunDataFailure answers an attachment read or presign refused
+// for the run data it would reach, and reports whether it wrote:
+//   - 409 when the run is not the one the read was bound to: its value format
+//     changed, or it was born again under its ID (a signed URL verified for
+//     one birth and opened while another took the ID);
+//   - 409 when the run's data is reachable only under its original binding,
+//     which this read did not carry;
+//   - 501 when this build cannot read the run's data protocol.
+func (s *Server) writeAttachmentRunDataFailure(w http.ResponseWriter, r *http.Request, err error) bool {
+	switch {
+	case errors.Is(err, store.ErrValueFormatChanged):
+		s.httpErrorFor(w, r, http.StatusConflict, "attachment value format changed")
+	case errors.Is(err, store.ErrRunDataIdentityChanged):
+		s.httpErrorFor(w, r, http.StatusConflict, "attachment run was replaced: %v", err)
+	case errors.Is(err, store.ErrRunDataBindingRequired):
+		s.httpErrorFor(w, r, http.StatusConflict, "attachment run data requires its original binding: %v", err)
+	case errors.Is(err, store.ErrRunDataCapability):
+		s.httpErrorFor(w, r, http.StatusNotImplemented, "attachment run data is not readable by this build: %v", err)
+	default:
+		return false
+	}
+	return true
 }
 
 // applyUploadDefaults fills in MaxUploadSize / total / per-run when

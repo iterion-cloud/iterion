@@ -312,6 +312,11 @@ func (s *FilesystemRunStore) DeleteRunAttachments(ctx context.Context, runID str
 //
 // Exact URLs additionally carry vf=2, authenticated as a suffix of the MAC
 // plaintext. Legacy URLs keep their historical shape and bind format one.
+// A protocol-1 run's URL authenticates its data protocol and birth as well
+// (attachmentSignature), taken from the header admitted under the run's lock:
+// a binding ctx carries is compared with that header, never replaced, so a
+// protocol-1 run is presigned only under its own binding. The URL carries no
+// birth: the verifier recomputes the MAC from the header it observes.
 // Cloud (S3-backed) stores override this with PresignGetObject; the
 // HMAC scheme is local-only.
 func (s *FilesystemRunStore) PresignAttachment(ctx context.Context, runID, name string, ttl time.Duration) (string, error) {
@@ -321,7 +326,7 @@ func (s *FilesystemRunStore) PresignAttachment(ctx context.Context, runID, name 
 	if err := sanitizePathComponent("attachment name", name); err != nil {
 		return "", err
 	}
-	format, unlock, err := s.lockAttachmentRead(ctx, runID)
+	header, unlock, err := s.lockAttachmentRead(ctx, runID)
 	// Historically URLs may be minted before bytes exist, including after
 	// deletion. Preserve that contract, retaining the original format intent.
 	if err != nil && !errors.Is(err, ErrAttachmentNotFound) {
@@ -338,11 +343,14 @@ func (s *FilesystemRunStore) PresignAttachment(ctx context.Context, runID, name 
 	if err != nil {
 		return "", fmt.Errorf("presign attachment: %w", err)
 	}
-	sig := attachmentSignature(key, runID, name, exp, format)
+	sig, err := attachmentSignature(key, runID, name, exp, header)
+	if err != nil {
+		return "", fmt.Errorf("presign attachment: %w", err)
+	}
 	q := url.Values{}
 	q.Set("exp", strconv.FormatInt(exp, 10))
 	q.Set("sig", sig)
-	if format == ExactValueFormat {
+	if header.Format == ExactValueFormat {
 		q.Set("vf", "2")
 	}
 	if err := ctx.Err(); err != nil {
@@ -357,12 +365,15 @@ func (s *FilesystemRunStore) PresignAttachment(ctx context.Context, runID, name 
 
 // VerifyAttachmentSignature checks an HMAC-signed presign URL against
 // the store's signing key. Returns true when the signature is valid
-// and the expiry has not passed.
+// and the expiry has not passed. It verifies the historical domain only
+// (format 1, protocol 0): an exact or protocol-1 URL never verifies here.
 func (s *FilesystemRunStore) VerifyAttachmentSignature(runID, name, exp, sig string) bool {
-	return s.verifyAttachmentSignature(runID, name, exp, sig, LegacyValueFormat)
+	return s.verifyAttachmentSignature(runID, name, exp, sig, RunDataHeader{RunID: runID, Format: LegacyValueFormat})
 }
 
-func (s *FilesystemRunStore) verifyAttachmentSignature(runID, name, exp, sig string, format ValueFormat) bool {
+// verifyAttachmentSignature checks sig against the MAC of domain, the header a
+// signed read observed (attachmentSignature).
+func (s *FilesystemRunStore) verifyAttachmentSignature(runID, name, exp, sig string, domain RunDataHeader) bool {
 	if exp == "" || sig == "" {
 		return false
 	}
@@ -386,7 +397,10 @@ func (s *FilesystemRunStore) verifyAttachmentSignature(runID, name, exp, sig str
 	if err != nil {
 		return false
 	}
-	want := attachmentSignature(key, runID, name, expN, format)
+	want, err := attachmentSignature(key, runID, name, expN, domain)
+	if err != nil {
+		return false
+	}
 	got, err := hex.DecodeString(sig)
 	if err != nil {
 		return false
@@ -395,15 +409,32 @@ func (s *FilesystemRunStore) verifyAttachmentSignature(runID, name, exp, sig str
 	return hmac.Equal(got, wantBytes)
 }
 
-// attachmentSignature preserves the legacy plaintext byte-for-byte. The exact
-// domain includes the value format; stripping vf cannot produce a legacy MAC.
-func attachmentSignature(key []byte, runID, name string, exp int64, format ValueFormat) string {
+// attachmentSignature MACs `<run_id>\n<name>\n<exp>`, the protocol-0 plaintext
+// kept byte for byte, so URLs minted before the protocol-1 domain existed keep
+// verifying. The exact domain appends the value format; stripping vf cannot
+// produce a legacy MAC. A protocol-1 header appends its data protocol and
+// birth after the format: a URL minted for one birth does not verify against
+// another birth of the same run ID, nor against a protocol-0 incarnation, and
+// a protocol-0 URL does not verify against a protocol-1 one. Protocol 0 has
+// no birth term: a protocol-0 URL keeps verifying against a later protocol-0
+// incarnation of the same format.
+func attachmentSignature(key []byte, runID, name string, exp int64, domain RunDataHeader) (string, error) {
 	mac := hmac.New(sha256.New, key)
 	fmt.Fprintf(mac, "%s\n%s\n%d", runID, name, exp)
-	if format == ExactValueFormat {
+	if domain.Format == ExactValueFormat {
 		fmt.Fprint(mac, "\nvalue-format:2")
 	}
-	return hex.EncodeToString(mac.Sum(nil))
+	switch domain.Protocol {
+	case HistoricalRunData:
+	case IncarnationRunData:
+		if domain.BirthID == "" {
+			return "", fmt.Errorf("%w: a protocol-1 attachment signature requires a birth identity", ErrInvalidRunDataIdentity)
+		}
+		fmt.Fprintf(mac, "\ndata-protocol:1\nbirth:%s", domain.BirthID)
+	default:
+		return "", fmt.Errorf("%w: %d", ErrUnsupportedRunDataProtocol, domain.Protocol)
+	}
+	return hex.EncodeToString(mac.Sum(nil)), nil
 }
 
 // presignKey returns the per-store HMAC signing key. It is derived
