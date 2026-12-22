@@ -708,7 +708,8 @@ var Kinds = append([]Kind{
 		Entries: &Entries{Key: Ident, KeyName: "route", Body: "fallback", SequenceKey: "route", Doc: "One named route per entry, its settings in the indented sub-block; order is the try order"}},
 	{Name: "fallback", Role: Entry, Opener: "fallbacks", Hosts: []string{"fallbacks"}, Doc: "One named route of a fallbacks: chain (ADR-087/ADR-091), tried in declaration order.",
 		Properties: []Property{
-			pBackend, pModel, pProvider,
+			pBackend, pModel,
+			word(prop("provider", String, pProvider.Doc+". A route takes one hint. C359 warns on literal chains or `hint:model` steps. Put the model in `model:` and add further routes under `fallbacks:`")),
 			Property{Name: "on", Form: IdentList, Values: []string{"usage_window", "auth", "unavailable", "transient_exhausted", "any"},
 				Doc: "Failure classes that take this route (default usage_window, unavailable; never any or auth by default)"},
 			prop("metered", Bool, "The route spends a metered API key (credential hint)"),

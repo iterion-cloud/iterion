@@ -759,7 +759,7 @@
             "type": "array"
           },
           "provider": {
-            "description": "Provider hint for credential resolution, e.g. \"anthropic\"; a {{vars.x}} reference resolves (vars only), then ${VAR:-default}",
+            "description": "Provider hint for credential resolution, e.g. \"anthropic\"; a {{vars.x}} reference resolves (vars only), then ${VAR:-default}. A route takes one hint. C359 warns on literal chains or `hint:model` steps. Put the model in `model:` and add further routes under `fallbacks:`",
             "pattern": "^[^\\n\\r\\x85]*$",
             "type": "string"
           },
@@ -3657,7 +3657,7 @@
             "type": "array"
           },
           "provider": {
-            "description": "Provider hint for credential resolution, e.g. \"anthropic\"; a {{vars.x}} reference resolves (vars only), then ${VAR:-default}",
+            "description": "Provider hint for credential resolution, e.g. \"anthropic\"; a {{vars.x}} reference resolves (vars only), then ${VAR:-default}. A route takes one hint. C359 warns on literal chains or `hint:model` steps. Put the model in `model:` and add further routes under `fallbacks:`",
             "pattern": "^[^\\n\\r\\x85]*$",
             "type": "string"
           },

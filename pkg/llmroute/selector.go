@@ -204,32 +204,30 @@ func classFieldRule(parsed Selector, sel, backend, provider, effort string) erro
 	return nil
 }
 
-// routeProviderIsOneHint refuses a route pin whose provider is not one
-// hint. Dispatch sends a `fallbacks:` route's provider whole (the
-// executor's resolveChainUnder): a `,` chain is never walked — the node's
-// `fallbacks:` list is the route chain — and a `hint:model` step is never
-// split, so no harness acts on such a value — a stray `,` included:
-// "zai," reaches dispatch as "zai,", a hint no harness knows and the
-// allowlist drop compares whole. A value carrying a `${…}` or `{{…}}`
-// reference is left to the literal rule of its surface (validateOverride
-// for a cell, ValidateLaunchRow for a row): a `${P:-x}` holds a ':' that is
-// no step.
+// RouteProviderHasChainSyntax reports whether a literal fallbacks: provider
+// contains a chain separator or a hint:model step. Dispatch sends the hint
+// whole, including a stray comma. Leave references to each surface's own
+// rules: the colon in ${P:-x} belongs to the default expression.
+func RouteProviderHasChainSyntax(provider string) bool {
+	return !strings.Contains(provider, "${") && !strings.Contains(provider, "{{") &&
+		strings.ContainsAny(provider, ",:")
+}
+
 func routeProviderIsOneHint(sel, provider string) error {
-	if strings.Contains(provider, "${") || strings.Contains(provider, "{{") {
+	if !RouteProviderHasChainSyntax(provider) {
 		return nil
 	}
 	tokens := providerHintTokens(provider)
 	switch {
-	case len(tokens) > 1 || (len(tokens) == 0 && strings.Contains(provider, ",")):
+	case len(tokens) != 1:
 		return fmt.Errorf("selector %q pins provider %q on a fallbacks: route — a route's provider is one hint, sent whole at dispatch and never walked as a chain (the node's fallbacks: list is the route chain); pin one hint", sel, provider)
-	case len(tokens) == 1 && tokens[0].hasModel && tokens[0].modelRaw != "":
+	case tokens[0].hasModel && tokens[0].modelRaw != "":
 		return fmt.Errorf("selector %q pins provider %q on a fallbacks: route — a route's provider is one hint, sent whole at dispatch and never split into a hint:model step; write \"provider\": %q and \"model\": %q", sel, provider, tokens[0].raw, tokens[0].modelRaw)
-	case len(tokens) == 1 && tokens[0].hasModel:
+	case tokens[0].hasModel:
 		return fmt.Errorf("selector %q pins provider %q on a fallbacks: route — a route's provider is one hint, sent whole at dispatch and never split into a hint:model step; write \"provider\": %q", sel, provider, tokens[0].raw)
-	case len(tokens) == 1 && strings.Contains(provider, ","):
+	default:
 		return fmt.Errorf("selector %q pins provider %q on a fallbacks: route — a route's provider is one hint, sent whole at dispatch, where a ',' is part of the hint and separates nothing; write \"provider\": %q", sel, provider, tokens[0].raw)
 	}
-	return nil
 }
 
 // ValidateLaunchRow judges one of a launch's own override rows (the API

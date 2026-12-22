@@ -1016,6 +1016,13 @@ Routes are **named**, and the name is not decoration: it is the id the
 try order. Both surfaces compose — the `provider:` hints are walked
 first, then each route.
 
+On a named route, dispatch uses the entire `provider:` value as **one
+hint**. For example, write `provider: "anthropic"` and `model: "anthropic/claude-opus-5"` on
+separate lines. Give each additional hint its own route under `fallbacks:`.
+**C359** warns when a literal route provider contains a comma (even a
+trailing one) or a colon. Fields containing `${…}` or `{{…}}` resolve at
+dispatch and skip this check.
+
 ### When a route is taken
 
 `on:` filters which failure may route to an element:
