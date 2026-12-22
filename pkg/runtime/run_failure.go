@@ -323,8 +323,13 @@ func (e *Engine) failRunDeliberate(rs *runState, nodeID string, outcome failNode
 // failRunWithCheckpoint marks a run as failed_resumable with a checkpoint,
 // enabling resume from the last completed node. Without a grant, a failed
 // checkpoint write falls back to a regular (non-resumable) failure. With a
-// grant, a storage error stays retriable and a decline announces nothing.
+// grant, a storage error stays retriable and a decline announces nothing. A
+// spend refusal latched on the run is what it records
+// (failRunErrWithCheckpoint).
 func (e *Engine) failRunWithCheckpoint(rs *runState, nodeID, reason string) error {
+	if rs.spendRefusal() != nil {
+		return e.failRunErrWithCheckpoint(rs, nodeID, errors.New(reason))
+	}
 	return e.withCheckpointFailureWrites(rs, nil, func(writeCtx context.Context) error {
 		return e.publishFailureWithCheckpoint(writeCtx, rs, nodeID, reason)
 	})
@@ -380,6 +385,10 @@ func simpleContextCause(err, target error) bool {
 }
 
 // failRunErrWithCheckpoint is the checkpoint-aware variant of failRunErr.
+// It reads the run's spend-refusal latch first: a failure the run meets
+// after a refused spend records the refusal, SPEND_REFUSED, whatever else
+// ended the node — every other code it could carry is one a resume re-drives
+// past a figure no cap saw (withSpendRefusal).
 func (e *Engine) failRunErrWithCheckpoint(rs *runState, nodeID string, origErr error) error {
 	if errors.Is(origErr, errCorrectionOwnershipLost) {
 		return origErr
@@ -393,6 +402,7 @@ func (e *Engine) failRunErrWithCheckpoint(rs *runState, nodeID string, origErr e
 	if rs.ctx != nil && terminationScope(rs.ctx) == nil && rs.ctx.Err() != nil && simpleContextCause(origErr, rs.ctx.Err()) {
 		return e.handleContextDoneWithDetail(rs, nodeID, rs.ctx.Err(), stopDetail(origErr))
 	}
+	origErr = rs.withSpendRefusal(nodeID, origErr)
 
 	return e.withCheckpointFailureWrites(rs, origErr, func(writeCtx context.Context) error {
 		return e.publishFailureErrWithCheckpoint(writeCtx, rs, nodeID, origErr)
@@ -497,6 +507,14 @@ func (e *Engine) handleContextDoneWithDetail(rs *runState, nodeID string, ctxErr
 			result = &terminationSettledError{cause: result, owner: rs}
 		}
 	}()
+
+	// A drain and a timeout park the run for a resume to go on from: a spend
+	// the run refused to book ends it instead, so the resume — a redelivery,
+	// an auto-resume — never passes it. An operator's cancel stays theirs.
+	operatorCancel := errors.Is(ctxErr, context.Canceled) && !errors.Is(context.Cause(rs.ctx), ErrRunInterrupted)
+	if stop := rs.spendRefusalStop(nodeID); stop != nil && !operatorCancel {
+		return e.failRunErrWithCheckpoint(rs, nodeID, stop)
+	}
 
 	e.captureFailureBoundary(rs, nodeID)
 	writes := e.newTerminationWrites(rs.ctx, ctxErr)

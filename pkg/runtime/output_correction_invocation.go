@@ -99,14 +99,14 @@ func (e *Engine) executeCorrectionInvocation(ctx context.Context, rs *runState, 
 		// The collector books nothing of a usage it refuses — a negative or
 		// wrapped counter, a sum past the int range, a component it cannot
 		// attest — so the invocation's spend is refused.
-		usageErr = refusedSpend(nodeID, usageErr)
+		usageErr = rs.refuseSpend(nodeID, usageErr)
 	}
 	if generic {
 		invocation.genericOrdinal++
 		var genericErr error
 		usage, genericErr = genericExecutionUsage(output, invocation.genericCollectionID, invocation.genericOrdinal)
 		if genericErr != nil {
-			usageErr = errors.Join(usageErr, refusedSpend(nodeID, genericErr))
+			usageErr = errors.Join(usageErr, rs.refuseSpend(nodeID, genericErr))
 		}
 	}
 	settleCtx, cancel := detachedBookingCtx(ctx)
@@ -155,7 +155,7 @@ func (e *Engine) reconcileExecutionAccounts(ctx context.Context, rs *runState, x
 		return errors.New("output correction: absent accounting carrier")
 	}
 	if err = rs.correctionAccounts.reconcile(r); err != nil {
-		return refusedSpend(nodeID, err)
+		return rs.refuseSpend(nodeID, err)
 	}
 	return rs.correctionAccounts.flushDaily(ctx, e.dailyCap)
 }

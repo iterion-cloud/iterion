@@ -59,7 +59,7 @@ func (e *Engine) correctFailedExecution(ctx context.Context, rs *runState, nodeI
 			if err != nil {
 				// A round's usage the collector refuses is booked nowhere:
 				// a refused spend, as the invocation's own is.
-				return nil, refusedSpend(nodeID, err)
+				return nil, rs.refuseSpend(nodeID, err)
 			}
 			return correctionObservation(u, executionUsageSpent(u)), nil
 		}

@@ -163,17 +163,6 @@ func (e *Engine) processConvergence(rs *runState, convergenceNodeID string, resu
 				Cause:   amb,
 			}
 		}
-		// Nor past a spend a branch's node declared and the run refused to
-		// book, whether the refusal ended the branch or its node failed on
-		// its own: the run ends on it, as it does where the trunk refuses one.
-		if refused := firstRefusedSpendBranchErr(ordered); refused != nil {
-			return "", &RuntimeError{
-				Code:    refusedSpendCode,
-				Message: fmt.Sprintf("convergence at %s (best_effort): a branch's spend is refused: %v", convergenceNodeID, refused),
-				NodeID:  convergenceNodeID,
-				Cause:   refused,
-			}
-		}
 	}
 
 	// This settled invocation replaces its region's output view. Otherwise a
@@ -414,24 +403,6 @@ func firstAmbiguousBranchErr(results []*branchResult) error {
 			continue
 		}
 		if IsAmbiguousEffect(r.err) {
-			return r.err
-		}
-	}
-	return nil
-}
-
-// firstRefusedSpendBranchErr returns the first refusal, in branch order, of a
-// spend a branch's node declared — the branch's own verdict, or the refusal a
-// failed node keeps beside its cause (branchResult.spendRefused) — nil when
-// no branch had one. Which branch is not the fact read from it — that one
-// exists is.
-func firstRefusedSpendBranchErr(results []*branchResult) error {
-	for _, r := range results {
-		switch {
-		case r == nil:
-		case r.spendRefused != nil:
-			return r.spendRefused
-		case r.err != nil && errors.Is(r.err, errSpendRefused):
 			return r.err
 		}
 	}

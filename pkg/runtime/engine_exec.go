@@ -43,6 +43,13 @@ func (e *Engine) execLoop(ctx context.Context, rs *runState, startNodeID string)
 			return e.handleContextDoneWithCheckpoint(rs, currentNodeID, ctx.Err())
 		default:
 		}
+		// A spend the run refused to book ends it before the next node runs
+		// — after a retry decided on a refused attempt, after a resume whose
+		// checkpoint carries an unbookable counter — and before a pause a
+		// resume would go on from.
+		if stop := rs.spendRefusalStop(currentNodeID); stop != nil {
+			return e.failRunErrWithCheckpoint(rs, currentNodeID, stop)
+		}
 		// Operator pause: when WithPauseSignal is wired and the channel
 		// is closed, save a checkpoint and return ErrRunPausedOperator.
 		// Checked AFTER ctx.Done() so cancel always wins over pause if
@@ -91,7 +98,7 @@ func (e *Engine) execLoop(ctx context.Context, rs *runState, startNodeID string)
 		if handled {
 			releaseRestartPin(rs, currentNodeID)
 			if terminate {
-				return err
+				return e.settleSpendRefusal(rs, currentNodeID, err)
 			}
 			// A specially-dispatched node (fan-out, round-robin, LLM
 			// router, compute, review gate, subbot) never reaches
@@ -148,7 +155,7 @@ func (e *Engine) settleLoopPhaseError(rs *runState, nodeID string, err error) er
 	if rs.ctx != nil && rs.ctx.Err() != nil && simpleContextCause(err, rs.ctx.Err()) {
 		return e.handleContextDoneWithCheckpoint(rs, nodeID, rs.ctx.Err())
 	}
-	return err
+	return e.settleSpendRefusal(rs, nodeID, err)
 }
 
 // execLoopDispatchSpecial handles terminal (Done/Fail), Human, Router,
@@ -515,10 +522,10 @@ func (e *Engine) execLoopRunNode(ctx context.Context, rs *runState, currentNodeI
 			return nil, false, e.handleContextDoneWithCheckpoint(rs, currentNodeID, ctxErr)
 		}
 		// Check if the delegate needs user interaction. A question whose
-		// spend the run refused to book is not asked: a pause or an answer
-		// would go on past the refusal, which ends the run below.
+		// spend the run refused to book is not asked: the pause, or the
+		// re-invocation with an answer, ends the run on the latched refusal.
 		var needsInput *model.ErrNeedsInteraction
-		if errors.As(execErr, &needsInput) && !errors.Is(execErr, errSpendRefused) {
+		if errors.As(execErr, &needsInput) {
 			// Do not book the output a second time here. The execution
 			// collector has already observed claw's incremental bill for
 			// this pause. A cumulative backend instead defers its spend
@@ -611,14 +618,14 @@ func (e *Engine) execLoopRunNode(ctx context.Context, rs *runState, currentNodeI
 		// budget carry from is already on disk by then, with this pass
 		// missing from it.
 		//
-		// A spend the run refused to book — the accounting carrier's refusal
-		// of the attempt's usage, carried in its error — ends the run here:
-		// a recovery retry or pause would go on past it. An undecided effect
-		// in the chain stays the recorded code (recordedCode).
-		if errors.Is(execErr, errSpendRefused) {
+		// The dispatch reads the latch first: a spend the run already
+		// refused — the accounting carrier's refusal of this attempt's
+		// usage — ends the run here, where a retry or a recovery pause would
+		// go on past it. The failure writer records the refusal.
+		if rs.spendRefusal() != nil {
 			e.recordFailedNodeSpend(rs, currentNodeID, output)
 			return nil, false, e.failRunErrWithCheckpoint(rs, currentNodeID, &RuntimeError{
-				Code:    refusedSpendCode,
+				Code:    nodeFailureCode(execErr),
 				NodeID:  currentNodeID,
 				Cause:   execErr,
 				Message: nodeExecutionFailedMessage(currentNodeID, execErr),
@@ -635,11 +642,9 @@ func (e *Engine) execLoopRunNode(ctx context.Context, rs *runState, currentNodeI
 			if rs.retrySessionCosts[currentNodeID] == nil {
 				rs.retrySessionCosts[currentNodeID] = make(map[retrySessionCostKey]float64)
 			}
-			// A spend the booking refuses ends the run here: a retry past it
-			// would go on, and finish, past a cap a bookable figure trips.
-			if err := e.recordRetryNodeSpend(rs, currentNodeID, output); err != nil {
-				return nil, false, e.failRunErrWithCheckpoint(rs, currentNodeID, err)
-			}
+			// A spend the booking refuses is latched: the retry's re-entry
+			// ends the run on it (execLoop) instead of running the node again.
+			e.recordRetryNodeSpend(rs, currentNodeID, output)
 			return nil, true, nil
 		}
 		// Fail terminally carrying BOTH the classified code and the
@@ -749,10 +754,11 @@ func (e *Engine) execLoopAfterExec(ctx context.Context, rs *runState, currentNod
 	output = validatedOutput
 	// Model spend is real even when validation/correction ultimately fails.
 	// Charge it before taking the failure path; the checkpoint then carries
-	// the consumed budget into any resume. A spend the booking refuses ends
-	// the run here, as an output failing validation does just below.
+	// the consumed budget into any resume. A spend the booking refuses is
+	// latched and returned: the loop's exit ends the run on it
+	// (settleSpendRefusal).
 	if err := e.recordAndDeferBudget(rs, currentNodeID, output); err != nil {
-		return "", e.endOnRefusedSpend(rs, currentNodeID, err)
+		return "", err
 	}
 	if validationErr != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(validationErr, ctxErr) {

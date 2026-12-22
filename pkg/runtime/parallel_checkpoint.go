@@ -465,6 +465,7 @@ func cloneRunStateForBranch(parent *runState) *runState {
 		stopCaptured:                cloneMap(parent.stopCaptured),
 		resumed:                     parent.resumed,
 		budget:                      parent.budget,
+		spendRefusals:               parent.spendRefusals,
 		correctionAccounts:          parent.correctionAccounts,
 		codemodeState:               parent.codemodeState,
 		// The branch is part of the SAME run: it inherits the run's clock,

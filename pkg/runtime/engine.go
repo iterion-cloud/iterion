@@ -733,6 +733,9 @@ type runState struct {
 	// interval a scoped rewind can prove is not the run's own work.
 	resumed bool
 	budget  *SharedBudget // shared across branches, nil if no budget
+	// spendRefusals latches every spend a booking refused; shared across
+	// branches, read by every transition writer (spend_refusal.go).
+	spendRefusals *spendRefusals
 
 	// startedAt is when this run state was built — the fallback clock for
 	// `{{run.elapsed_seconds}}` on a workflow that declares no `budget:`
@@ -1211,6 +1214,7 @@ func (e *Engine) newRunState(runID string, inputs map[string]any) *runState {
 		nodeAttempts:       make(map[string]map[ErrorCode]int),
 		nodeFailureStreaks: make(map[string]store.NodeFailureStreak),
 		budget:             e.newRunBudget(),
+		spendRefusals:      &spendRefusals{},
 		resourceSemaphores: buildResourceSemaphores(e.workflow.Resources, e.workflow.ResourceMembers),
 		events:             newRunEvents(),
 		startedAt:          time.Now(),

@@ -61,7 +61,7 @@ func (e *Engine) reserveGenericOriginal(ctx context.Context, rs *runState, nodeI
 	collectionID := store.NewUsageCollectionID()
 	usage, err := genericExecutionUsage(output, collectionID, 1)
 	if err != nil {
-		return refusedSpend(nodeID, err)
+		return rs.refuseSpend(nodeID, err)
 	}
 	origin, err := usageOriginForRun(ctx, rs.runID)
 	if err != nil {
@@ -150,7 +150,7 @@ func (e *Engine) correctGenericOutput(ctx context.Context, rs *runState, nodeID,
 		}
 		preserved, err := preserveCorrectionMetadata(current, candidate, usage)
 		if err != nil {
-			return nil, usage, errors.Join(callErr, refusedSpend(nodeID, err))
+			return nil, usage, errors.Join(callErr, rs.refuseSpend(nodeID, err))
 		}
 		return preserved, usage, callErr
 	}

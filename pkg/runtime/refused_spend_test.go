@@ -161,8 +161,9 @@ func loadEndedRun(t *testing.T, s store.RunStore, runID string) endedRun {
 
 // requireEndedOnRefusedSpend pins how a refused booking ends a run: the error
 // Engine.Run returns names the refusal, and the store holds what a failing
-// node leaves — failed_resumable, a resumable run_failed — under
-// SPEND_REFUSED, with no node_finished for the node and no spend booked.
+// node leaves — failed_resumable, one resumable run_failed — under
+// SPEND_REFUSED, with no node_finished for the node, no pause written before
+// the failure and no spend booked.
 func requireEndedOnRefusedSpend(t *testing.T, runErr error, got endedRun) {
 	t.Helper()
 	if !errors.Is(runErr, errSpendRefused) {
@@ -171,8 +172,11 @@ func requireEndedOnRefusedSpend(t *testing.T, runErr error, got endedRun) {
 	if got.status != store.RunStatusFailedResumable || got.code != store.FailureSpendRefused {
 		t.Fatalf("persisted status %s (%s), want failed_resumable (SPEND_REFUSED); events %v", got.status, got.code, got.events)
 	}
-	if got.runFailed == nil || got.runFailed["resumable"] != true {
-		t.Fatalf("run_failed = %v, want a resumable run_failed; events %v", got.runFailed, got.events)
+	if got.runFailed == nil || got.runFailed["resumable"] != true || countEvents(got, store.EventRunFailed) != 1 {
+		t.Fatalf("run_failed = %v, want one resumable run_failed; events %v", got.runFailed, got.events)
+	}
+	if slices.Contains(got.events, string(store.EventRunPaused)) {
+		t.Fatalf("the run was paused past the refusal before it failed: %v", got.events)
 	}
 	if slices.Contains(got.events, string(store.EventNodeFinished)) {
 		t.Fatalf("a refused node published node_finished: %v", got.events)
@@ -180,6 +184,17 @@ func requireEndedOnRefusedSpend(t *testing.T, runErr error, got endedRun) {
 	if got.checkpoint == nil || got.checkpoint.BudgetTokensUsed != 0 || got.checkpoint.BudgetCostUSD != 0 {
 		t.Fatalf("checkpoint budget = %+v, want nothing booked", got.checkpoint)
 	}
+}
+
+// countEvents counts the events of type typ the run holds.
+func countEvents(got endedRun, typ store.EventType) int {
+	n := 0
+	for _, ev := range got.events {
+		if ev == string(typ) {
+			n++
+		}
+	}
+	return n
 }
 
 // The stub executor reaches the budget through SharedBudget.RecordUsage, no
@@ -270,8 +285,11 @@ func TestLLMOrHumanNodeEndsTheRunOnARefusedSpend(t *testing.T) {
 			s := tmpStore(t)
 			err := New(wf, s, exec).Run(context.Background(), "run", nil)
 			got := loadEndedRun(t, s, "run")
-			if !errors.Is(err, errSpendRefused) || got.status != store.RunStatusFailedResumable || got.runFailed == nil {
-				t.Fatalf("Engine.Run = %v, status %s, events %v; want the refusal ending the run failed_resumable", err, got.status, got.events)
+			if !errors.Is(err, errSpendRefused) || got.status != store.RunStatusFailedResumable || got.code != store.FailureSpendRefused || got.runFailed == nil {
+				t.Fatalf("Engine.Run = %v, status %s (%s), events %v; want the refusal ending the run failed_resumable (SPEND_REFUSED)", err, got.status, got.code, got.events)
+			}
+			if slices.Contains(got.events, string(store.EventRunPaused)) || countEvents(got, store.EventRunFailed) != 1 {
+				t.Fatalf("want one run_failed and no pause before it, got %v", got.events)
 			}
 		})
 	}
@@ -303,8 +321,8 @@ func TestReInvocationEndsTheRunOnARefusedSpend(t *testing.T) {
 	}
 	err := eng.Resume(context.Background(), "run", map[string]any{delegate.AskUserQuestionKey: "yes"})
 	got := loadEndedRun(t, s, "run")
-	if calls != 2 || !errors.Is(err, errSpendRefused) || got.status != store.RunStatusFailedResumable || got.runFailed == nil {
-		t.Fatalf("Resume = %v after %d calls, status %s, events %v; want the refusal ending the run failed_resumable", err, calls, got.status, got.events)
+	if calls != 2 || !errors.Is(err, errSpendRefused) || got.status != store.RunStatusFailedResumable || got.code != store.FailureSpendRefused || got.runFailed == nil {
+		t.Fatalf("Resume = %v after %d calls, status %s (%s), events %v; want the refusal ending the run failed_resumable (SPEND_REFUSED)", err, calls, got.status, got.code, got.events)
 	}
 }
 
@@ -399,9 +417,14 @@ func bestEffortJoinWorkflow(budget *ir.Budget) *ir.Workflow {
 
 // requireBestEffortJoinEndedOnRefusal pins how a best_effort join ends the run
 // on a branch's refused spend: Engine.Run returns the refusal, the store holds
-// a resumable failure, and the join neither executed nor finished the run.
-func requireBestEffortJoinEndedOnRefusal(t *testing.T, runErr error, got endedRun, joinCalls int) {
+// a resumable failure anchored on the fan-out router — a resume runs the
+// branches again, the refused node included — and the join neither executed
+// nor finished the run.
+func requireBestEffortJoinEndedOnRefusal(t *testing.T, runErr error, got endedRun, joinCalls int, router string) {
 	t.Helper()
+	if got.checkpoint == nil || got.checkpoint.NodeID != router {
+		t.Fatalf("failure checkpoint = %+v, want it anchored on the router %q", got.checkpoint, router)
+	}
 	if !errors.Is(runErr, errSpendRefused) || got.status != store.RunStatusFailedResumable || got.code != store.FailureSpendRefused {
 		t.Fatalf("Engine.Run = %v, status %s (%s), events %v; want the branch's refusal ending the run failed_resumable (SPEND_REFUSED)", runErr, got.status, got.code, got.events)
 	}
@@ -453,7 +476,7 @@ func TestBestEffortJoinEndsTheRunOnABranchsRefusedSpend(t *testing.T) {
 			})
 			s := tmpStore(t)
 			err := New(wf, s, exec).Run(context.Background(), "run", nil)
-			requireBestEffortJoinEndedOnRefusal(t, err, loadEndedRun(t, s, "run"), joinCalls)
+			requireBestEffortJoinEndedOnRefusal(t, err, loadEndedRun(t, s, "run"), joinCalls, "router")
 		})
 	}
 }
@@ -480,13 +503,13 @@ func TestBestEffortFanOutEachJoinEndsTheRunOnAnItemsRefusedSpend(t *testing.T) {
 	})
 	s := tmpStore(t)
 	err := New(wf, s, exec).Run(context.Background(), "run", nil)
-	requireBestEffortJoinEndedOnRefusal(t, err, loadEndedRun(t, s, "run"), collectCalls)
+	requireBestEffortJoinEndedOnRefusal(t, err, loadEndedRun(t, s, "run"), collectCalls, "dispatch")
 }
 
 // Under an output-correcting executor, a node declaring an output schema
 // settles its spend in the correction ledger before the branch sees its
-// output; a refusal there reaches the branch as the node's own error. The
-// best_effort join ends the run on that error too.
+// output; the refusal is latched there, and the best_effort join ends the
+// run on it too.
 func TestBestEffortJoinEndsTheRunOnACorrectionLedgerRefusal(t *testing.T) {
 	wf := bestEffortJoinWorkflow(&ir.Budget{MaxTokens: 1000})
 	wf.Nodes["a"] = &ir.AgentNode{BaseNode: ir.BaseNode{ID: "a"}, SchemaFields: ir.SchemaFields{OutputSchema: "MySchema"}}
@@ -504,10 +527,10 @@ func TestBestEffortJoinEndsTheRunOnACorrectionLedgerRefusal(t *testing.T) {
 	})
 	s := tmpStore(t)
 	err := New(wf, s, exec, WithOutputValidation(true)).Run(context.Background(), "run", nil)
-	if err == nil || !strings.Contains(err.Error(), "settle initial usage") {
+	if err == nil || !strings.Contains(err.Error(), `node "a": spend refused: _tokens -5000 is negative`) {
 		t.Fatalf("Engine.Run = %v; want the correction ledger's refusal", err)
 	}
-	requireBestEffortJoinEndedOnRefusal(t, err, loadEndedRun(t, s, "run"), joinCalls)
+	requireBestEffortJoinEndedOnRefusal(t, err, loadEndedRun(t, s, "run"), joinCalls, "router")
 }
 
 // Under the real ClawExecutor a tool node's stdout is the node output: the
@@ -530,7 +553,7 @@ func TestBestEffortJoinEndsTheRunOnARealBranchsRefusedSpend(t *testing.T) {
 	})
 	s := tmpStore(t)
 	err := New(wf, s, ex, WithWorkDir(work)).Run(context.Background(), "run", nil)
-	requireBestEffortJoinEndedOnRefusal(t, err, loadEndedRun(t, s, "run"), 0)
+	requireBestEffortJoinEndedOnRefusal(t, err, loadEndedRun(t, s, "run"), 0, "router")
 }
 
 // A failed attempt the engine retries in place, or parks for recovery, books
@@ -601,11 +624,14 @@ func TestInteractionLLMRefusedSpendEndsTheRun(t *testing.T) {
 			s := tmpStore(t)
 			err := New(wf, s, exec, WithWorkDir(t.TempDir())).Run(context.Background(), "run", map[string]any{"task": "pick one"})
 			got := loadEndedRun(t, s, "run")
-			if !errors.Is(err, errSpendRefused) || got.status != store.RunStatusFailedResumable || got.runFailed == nil {
-				t.Fatalf("Engine.Run = %v, status %s, events %v; want the refusal ending the run failed_resumable", err, got.status, got.events)
+			if !errors.Is(err, errSpendRefused) || got.status != store.RunStatusFailedResumable || got.code != store.FailureSpendRefused || got.runFailed == nil {
+				t.Fatalf("Engine.Run = %v, status %s (%s), events %v; want the refusal ending the run failed_resumable (SPEND_REFUSED)", err, got.status, got.code, got.events)
 			}
 			if len(backend.tasks) != 1 {
 				t.Fatalf("delegate calls = %d; the refused generation's answers reached the delegate", len(backend.tasks))
+			}
+			if slices.Contains(got.events, string(store.EventRunPaused)) {
+				t.Fatalf("the run was paused on the escalation past the refusal: %v", got.events)
 			}
 		})
 	}
@@ -656,8 +682,8 @@ func TestRunBudgetRefusesASumNoCounterHolds(t *testing.T) {
 }
 
 // A fan-out branch books on the same run budget: a count that takes the sum
-// past the int range fails the branch with the refusal. A branch node that
-// failed on its own keeps its own cause when its spend's sum is refused.
+// past the int range is refused, and the run ends on the refusal — whether it
+// ended the branch or the branch node failed on its own cause first.
 func TestFanOutBranchRefusesASumNoCounterHolds(t *testing.T) {
 	const half = "5000000000000000000"
 	for _, tc := range []struct {
@@ -666,7 +692,7 @@ func TestFanOutBranchRefusesASumNoCounterHolds(t *testing.T) {
 		want    string
 	}{
 		{"a succeeding node", nil, `node "a": spend refused: output correction: accounting overflow`},
-		{"a failing node", errors.New("backend exploded"), "backend exploded"},
+		{"a failing node", errors.New("backend exploded"), `node "a": spend refused: output correction: accounting overflow`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			wf := budgetFanOutWorkflow(&ir.Budget{MaxTokens: 9_000_000_000_000_000_000})
@@ -680,11 +706,8 @@ func TestFanOutBranchRefusesASumNoCounterHolds(t *testing.T) {
 			s := tmpStore(t)
 			err := New(wf, s, exec).Run(context.Background(), "run", nil)
 			got := loadEndedRun(t, s, "run")
-			if err == nil || !strings.Contains(err.Error(), tc.want) || got.status != store.RunStatusFailedResumable {
-				t.Fatalf("Engine.Run = %v, status %s; want the branch failing on %q", err, got.status, tc.want)
-			}
-			if tc.failure != nil && strings.Contains(err.Error(), "spend refused") {
-				t.Fatalf("the refused booking replaced the branch's own cause: %v", err)
+			if err == nil || !strings.Contains(err.Error(), tc.want) || got.status != store.RunStatusFailedResumable || got.code != store.FailureSpendRefused {
+				t.Fatalf("Engine.Run = %v, status %s (%s); want the run ending SPEND_REFUSED on %q", err, got.status, got.code, tc.want)
 			}
 			if got.checkpoint == nil || got.checkpoint.BudgetTokensUsed < 0 {
 				t.Fatalf("checkpoint budget = %+v, want no wrapped counter", got.checkpoint)
@@ -774,7 +797,7 @@ func TestForkedSessionRefusesAnUnbookableParentReading(t *testing.T) {
 	}
 	err = New(wf, s, exec).Resume(context.Background(), "run", map[string]any{"approved": true, "reason": "ok"})
 	got := loadEndedRun(t, s, "run")
-	if !errors.Is(err, errSpendRefused) || !strings.Contains(err.Error(), `session "S1"'s reading booked by node "analyze"`) || got.status != store.RunStatusFailedResumable {
-		t.Fatalf("Resume = %v, status %s; want the parent reading's refusal ending the run", err, got.status)
+	if !errors.Is(err, errSpendRefused) || !strings.Contains(err.Error(), `session "S1"'s reading booked by node "analyze"`) || got.status != store.RunStatusFailedResumable || got.code != store.FailureSpendRefused {
+		t.Fatalf("Resume = %v, status %s (%s); want the parent reading's refusal ending the run SPEND_REFUSED", err, got.status, got.code)
 	}
 }

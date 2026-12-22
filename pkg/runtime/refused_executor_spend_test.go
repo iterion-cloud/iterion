@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"slices"
 	"sync"
 	"testing"
 
@@ -110,7 +111,7 @@ func TestBestEffortJoinEndsTheRunOnAnExecutorLedgerRefusal(t *testing.T) {
 				wf.Nodes["a"] = &ir.AgentNode{BaseNode: ir.BaseNode{ID: "a"}, SchemaFields: ir.SchemaFields{OutputSchema: "MySchema"}}
 			}
 			got, calls, err := runDelegateUsage(t, wf, tc.reply, WithOutputCorrectionBudget(2))
-			requireBestEffortJoinEndedOnRefusal(t, err, got, calls.count("join"))
+			requireBestEffortJoinEndedOnRefusal(t, err, got, calls.count("join"), "router")
 		})
 	}
 }
@@ -192,14 +193,15 @@ workflow w:
 	mock.mu.Lock()
 	collectCalls := len(mock.calls) - 2
 	mock.mu.Unlock()
-	requireBestEffortJoinEndedOnRefusal(t, err, loadEndedRun(t, s, "run"), collectCalls)
+	requireBestEffortJoinEndedOnRefusal(t, err, loadEndedRun(t, s, "run"), collectCalls, "fan")
 }
 
-// An attempt whose spend the accounting carrier refused carries the refusal
-// in its error. A recovery retry or pause would go on past a figure booked
-// nowhere; the run ends on it instead, as it does on the stub's refused
-// figure — under the ClawExecutor's collector and the generic corrector's
-// receipt alike.
+// An attempt whose spend the accounting carrier refused has latched the
+// refusal before the recovery dispatch decides anything. A recovery retry or
+// pause would go on past a figure booked nowhere; the dispatch reads the
+// latch first and the run ends on it — no recovery is announced, the node is
+// not run again — under the ClawExecutor's collector and the generic
+// corrector's receipt alike.
 func TestARefusedExecutorSpendIsNeitherRetriedNorParked(t *testing.T) {
 	for action, name := range map[RecoveryActionKind]string{RecoveryRetrySameNode: "retried", RecoveryPauseForHuman: "parked"} {
 		dispatch := RecoveryDispatch(func(context.Context, error, func(ErrorCode) int) (RecoveryAction, ErrorCode) {
@@ -214,8 +216,8 @@ func TestARefusedExecutorSpendIsNeitherRetriedNorParked(t *testing.T) {
 				return delegate.Result{Output: map[string]any{"x": 1}, Tokens: 10}
 			}, WithRecoveryDispatch(dispatch))
 			requireEndedOnRefusedSpend(t, err, got)
-			if calls.count("a") != 1 {
-				t.Fatalf("the node ran %d time(s); an attempt whose spend is refused is not run again", calls.count("a"))
+			if calls.count("a") != 1 || slices.Contains(got.events, string(store.EventNodeRecovery)) {
+				t.Fatalf("the node ran %d time(s), events %v; an attempt whose spend is refused is neither recovered nor run again", calls.count("a"), got.events)
 			}
 		})
 		t.Run("generic corrector, "+name, func(t *testing.T) {
@@ -232,9 +234,10 @@ func TestARefusedExecutorSpendIsNeitherRetriedNorParked(t *testing.T) {
 			})
 			s := tmpStore(t)
 			err := New(wf, s, exec, WithOutputValidation(true), WithRecoveryDispatch(dispatch)).Run(context.Background(), "run", nil)
-			requireEndedOnRefusedSpend(t, err, loadEndedRun(t, s, "run"))
-			if attempts != 1 {
-				t.Fatalf("the node ran %d time(s); an attempt whose spend is refused is not run again", attempts)
+			got := loadEndedRun(t, s, "run")
+			requireEndedOnRefusedSpend(t, err, got)
+			if attempts != 1 || slices.Contains(got.events, string(store.EventNodeRecovery)) {
+				t.Fatalf("the node ran %d time(s), events %v; an attempt whose spend is refused is neither recovered nor run again", attempts, got.events)
 			}
 		})
 	}
@@ -286,6 +289,9 @@ func TestAQuestionCarryingARefusedSpendEndsTheRun(t *testing.T) {
 		}
 		err := eng.Resume(context.Background(), "run", map[string]any{delegate.AskUserQuestionKey: "yes"})
 		got := loadEndedRun(t, s, "run")
+		if n := countEvents(got, store.EventRunPaused); n != 1 {
+			t.Fatalf("%d run_paused, want the first question's alone: the re-invocation's question is not asked past its refused spend; events %v", n, got.events)
+		}
 		if calls != 2 || !errors.Is(err, errSpendRefused) || got.status != store.RunStatusFailedResumable || got.code != store.FailureSpendRefused || got.runFailed == nil {
 			t.Fatalf("Resume = %v after %d calls, status %s (%s), events %v; want the refusal ending the run failed_resumable (SPEND_REFUSED)", err, calls, got.status, got.code, got.events)
 		}

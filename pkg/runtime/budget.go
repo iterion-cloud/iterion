@@ -975,59 +975,42 @@ func (e *Engine) recordAndCheckBudget(rs *runState, nodeID string, output map[st
 // booked: it moved no counter an iteration could stand for.
 // It cannot end a run on its own — the deferring variant only NOTES an
 // overrun, and the note is taken at a success boundary no failure exit
-// reaches. A spend the booking refuses is not booked, and is no verdict
-// either: every caller's exit ends the run on the node's own failure.
+// reaches. A spend the booking refuses is not booked: the refusal is latched
+// on the run (runState.refuseSpend), and whichever writer the caller's exit
+// reaches next — a failure, a pause, a teardown, the retry's re-entry —
+// ends the run on it.
 func (e *Engine) recordFailedNodeSpend(rs *runState, nodeID string, output map[string]any) {
-	e.warnUnbookedSpend(nodeID, e.recordAttemptSpend(rs, nodeID, output, true))
-}
-
-// recordPausedNodeSpend books a failed attempt the run parks on instead of
-// ending — a recovery pause, the human half an llm_or_human node falls back
-// to — as recordFailedNodeSpend does. It returns a spend the booking refuses:
-// the node's failure is no verdict on those exits, so the caller ends the run
-// with the refusal rather than let a resume go on past a figure never booked.
-func (e *Engine) recordPausedNodeSpend(rs *runState, nodeID string, output map[string]any) error {
-	return e.recordAttemptSpend(rs, nodeID, output, true)
+	e.recordAttemptSpend(rs, nodeID, output, true)
 }
 
 // recordRetryNodeSpend books a paid retry without advancing the graph's fuel.
-// It returns a spend the booking refuses, for the caller to end the run with
-// instead of retrying past it.
-func (e *Engine) recordRetryNodeSpend(rs *runState, nodeID string, output map[string]any) error {
-	return e.recordAttemptSpend(rs, nodeID, output, false)
+func (e *Engine) recordRetryNodeSpend(rs *runState, nodeID string, output map[string]any) {
+	e.recordAttemptSpend(rs, nodeID, output, false)
 }
 
-func (e *Engine) recordAttemptSpend(rs *runState, nodeID string, output map[string]any, countIteration bool) error {
+func (e *Engine) recordAttemptSpend(rs *runState, nodeID string, output map[string]any, countIteration bool) {
 	if accountedInvocation(rs, nodeID) {
-		return nil
+		return
 	}
-	return e.recordUnsettledAttemptSpend(rs, nodeID, output, countIteration)
+	e.recordUnsettledAttemptSpend(rs, nodeID, output, countIteration)
 }
 
 // recordUnsettledNodeSpend books an auxiliary invocation outside the receipt.
-// It returns a spend the booking refuses, for the caller to end the run with.
-func (e *Engine) recordUnsettledNodeSpend(rs *runState, nodeID string, output map[string]any) error {
-	return e.recordUnsettledAttemptSpend(rs, nodeID, output, true)
+func (e *Engine) recordUnsettledNodeSpend(rs *runState, nodeID string, output map[string]any) {
+	e.recordUnsettledAttemptSpend(rs, nodeID, output, true)
 }
 
-// warnUnbookedSpend logs a refused spend on an exit whose own failure is the
-// run's verdict: the figure is not booked, and the refusal changes no outcome.
-func (e *Engine) warnUnbookedSpend(nodeID string, err error) {
-	if err != nil {
-		e.logger.Warn("budget: node %q's spend after its failure is not booked: %v", nodeID, err)
-	}
-}
-
-// recordUnsettledAttemptSpend returns a spend the booking refuses
-// (errSpendRefused), with nothing booked; any other booking error is
-// accounting only and stays here.
-func (e *Engine) recordUnsettledAttemptSpend(rs *runState, nodeID string, output map[string]any, countIteration bool) error {
+// recordUnsettledAttemptSpend books a failed or auxiliary attempt. A spend
+// the booking refuses is latched on the run, with nothing booked; any other
+// booking error is accounting only and stays here.
+func (e *Engine) recordUnsettledAttemptSpend(rs *runState, nodeID string, output map[string]any, countIteration bool) {
 	spend, err := extractSpend(output)
 	if err != nil {
-		return refusedSpend(nodeID, err)
+		_ = rs.refuseSpend(nodeID, err)
+		return
 	}
 	if spend.empty() {
-		return nil
+		return
 	}
 	// DEFERRING variant, and that is the whole contract: the immediate one
 	// routes an exceeded axis through graceOrFailBudget → failBudgetExceeded,
@@ -1053,15 +1036,12 @@ func (e *Engine) recordUnsettledAttemptSpend(rs *runState, nodeID string, output
 	defer cancel()
 	if spend.onlyUnreported() {
 		e.noteUnreportedCalls(ctx, rs, nodeID, spend.unreportedCalls)
-		return nil
+		return
 	}
-	if err := e.recordUnsettledBudgetOn(ctx, rs, nodeID, output, true, countIteration); err != nil {
-		if errors.Is(err, errSpendRefused) {
-			return err
-		}
+	// A refusal is latched by the booking itself.
+	if err := e.recordUnsettledBudgetOn(ctx, rs, nodeID, output, true, countIteration); err != nil && !errors.Is(err, errSpendRefused) {
 		e.logger.Debug("budget: booking node %q's spend after its failure: %v", nodeID, err)
 	}
-	return nil
 }
 
 // noteUnreportedCalls adds n unreported calls to the run budget and emits the
@@ -1122,23 +1102,22 @@ func (e *Engine) recordBudgetOn(ctx context.Context, rs *runState, nodeID string
 }
 
 func (e *Engine) recordUnsettledBudgetOn(ctx context.Context, rs *runState, nodeID string, output map[string]any, deferExceeded, countIteration bool) error {
-	// A refused booking is returned before anything moves — no reading, no
-	// ledger entry, no budget counter — and unsettled: the caller owning the
-	// node's exit ends the run with it (endOnRefusedSpend). The counters are
-	// booked first, by the accounting carrier or by the run budget, and each
+	// A refused booking is latched and returned before anything moves — no
+	// reading, no ledger entry, no budget counter. The counters are booked
+	// first, by the accounting carrier or by the run budget, and each
 	// refuses a sum it cannot hold with nothing booked.
 	spend, reported, err := unbookedNodeSpend(rs, nodeID, output)
 	if err != nil {
-		return refusedSpend(nodeID, err)
+		return rs.refuseSpend(nodeID, err)
 	}
 	var checks []budgetCheckResult
 	if rs.correctionAccounts != nil {
 		if err := rs.correctionAccounts.book(rs.runID, store.OutputCorrectionUsage{Tokens: spend.tokens, CostUSD: spend.costUSD, UnreportedCalls: spend.unreportedCalls}, countIteration); err != nil {
-			return refusedSpend(nodeID, err)
+			return rs.refuseSpend(nodeID, err)
 		}
 	} else if rs.budget != nil {
 		if checks, err = rs.budget.recordUsage(spend, countIteration); err != nil {
-			return refusedSpend(nodeID, err)
+			return rs.refuseSpend(nodeID, err)
 		}
 	}
 	if readings := rs.retrySessionCosts[nodeID]; readings != nil {

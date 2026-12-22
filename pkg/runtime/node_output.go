@@ -99,7 +99,7 @@ func (e *Engine) outputCorrectionSpendError(rs *runState, nodeID string, output 
 	if !accountedInvocation(rs, nodeID) {
 		var err error
 		if spend, _, err = unbookedNodeSpend(rs, nodeID, output); err != nil {
-			return refusedSpend(nodeID, err)
+			return rs.refuseSpend(nodeID, err)
 		}
 	}
 	status := rs.budget.Status()
@@ -474,7 +474,8 @@ func NumericInt(v any) (int, bool) {
 // errSpendRefused marks a node spend the engine refuses to book: a figure its
 // output declares that no booking can hold, or one the accounting carrier
 // refuses. Every booking door raises it — the trunk, a fan-out branch, the
-// generic corrector — and refusedSpend turns it into the node's failure.
+// generic corrector — and runState.refuseSpend latches it on the run and
+// turns it into the node's failure.
 var errSpendRefused = errors.New("spend refused")
 
 // tokensCeiling is the first token count past the int range: 2^63 on a 64-bit
@@ -655,42 +656,6 @@ func unreportedCalls(output map[string]any) int {
 		return cost.UnreportedCalls(map[string]any{cost.UnreportedCallsKey: f})
 	}
 	return 0
-}
-
-// refusedSpendCode is the code a refused booking ends the run with:
-// SPEND_REFUSED, which no automatic resume re-drives — the same output is
-// refused identically on every attempt (retrypolicy). A best_effort join
-// that refuses to go on past a branch's refusal ends it with the same code.
-const refusedSpendCode = ErrCodeSpendRefused
-
-// refusedSpend is the node failure a refused booking raises: err carries
-// errSpendRefused — the reading's own refusal, or the accounting carrier's
-// (an overflow) wrapped here — and the code is refusedSpendCode.
-func refusedSpend(nodeID string, err error) error {
-	if !errors.Is(err, errSpendRefused) {
-		err = fmt.Errorf("%w: %w", errSpendRefused, err)
-	}
-	return &RuntimeError{
-		Code:    refusedSpendCode,
-		NodeID:  nodeID,
-		Message: fmt.Sprintf("node %q: %v", nodeID, err),
-		Cause:   err,
-	}
-}
-
-// endOnRefusedSpend ends the run on a refused booking, exactly as a node
-// whose output fails validation ends it: failed_resumable, run_failed,
-// checkpoint anchored on the node. The booking doors return the refusal
-// unsettled, because a claimed resume settles a failure through its own
-// writer; every other caller that owns the node's exit passes the door's
-// error through here. Any other error passes unchanged: a budget verdict the
-// immediate door already settled, a store error.
-func (e *Engine) endOnRefusedSpend(rs *runState, nodeID string, err error) error {
-	var settled *terminationSettledError
-	if !errors.Is(err, errSpendRefused) || errors.As(err, &settled) && settled.owner == rs {
-		return err
-	}
-	return e.failRunErrWithCheckpoint(rs, nodeID, err)
 }
 
 // buildNodeFinishedData builds the data payload for a node_finished event,
