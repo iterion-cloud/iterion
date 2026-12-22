@@ -723,12 +723,10 @@ type Config struct {
 	// reference a single run. Zero defaults to 20.
 	MaxUploadsPerRun int
 	// AllowedUploadMIMEs is the server-side allowlist applied to
-	// every upload's sniffed MIME. Each entry is a `type/subtype`
-	// pattern with optional `*` wildcards (e.g. `image/*`). Empty
-	// means "use the built-in safe defaults" (image/png, image/jpeg,
-	// image/gif, image/webp, application/pdf, application/json,
-	// text/plain, text/markdown, text/csv, application/yaml,
-	// application/zip, application/gzip, application/x-tar).
+	// every upload's MIME as mimesniff.Detect names it from the bytes.
+	// Each entry is a `type/subtype` pattern with optional `*`
+	// wildcards (e.g. `image/*`). Empty means the built-in defaults,
+	// defaultAllowedMIMEs.
 	AllowedUploadMIMEs []string
 
 	// MaxConcurrentPipelines caps how many ROOT pipelines the run

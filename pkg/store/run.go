@@ -2986,8 +2986,10 @@ type AttachmentRecord struct {
 	// before the server normalised it. Preserved so the resolved
 	// path stays human-readable to agents inspecting the file.
 	OriginalFilename string `json:"original_filename" bson:"original_filename"`
-	// MIME is the validated content type after server-side sniff
-	// (http.DetectContentType on the first 512 bytes).
+	// MIME is the content type mimesniff.Detect reads from the bytes for
+	// an upload, a CLI file answer, a bundle default or a context
+	// binding; a file a tool declares carries its declared or
+	// extension-derived type.
 	MIME string `json:"mime" bson:"mime"`
 	// Size is the byte length of the upload as stored.
 	Size int64 `json:"size" bson:"size"`

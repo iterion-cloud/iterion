@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { uploadAttachment } from "@/api/runs";
 import { expectNoViolationsStrict } from "@/__tests__/a11y/axeHelpers";
 
 import GateFileInput from "./GateFileInput";
@@ -103,6 +104,22 @@ describe("GateFileInput", () => {
     input.addEventListener("click", clicks);
     fireEvent.click(input.closest("label")!);
     expect(clicks).not.toHaveBeenCalled();
+  });
+
+  it("takes a file outside its picker hint — the hint is guessed from the name (#4556)", async () => {
+    // `cover_letter` reads as an image field to acceptForFieldName; the
+    // operator's .docx must still reach the server, which decides.
+    const { container } = render(
+      <GateFileInput label="cover_letter" accept="image/*" value={null} onChange={vi.fn()} />,
+    );
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    expect(input.getAttribute("accept")).toBe("image/*");
+    const letter = new File(["x"], "letter.docx", {
+      type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    });
+    fireEvent.change(input, { target: { files: [letter] } });
+    await waitFor(() => expect(vi.mocked(uploadAttachment)).toHaveBeenCalledWith(letter, expect.anything()));
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("Gate · GateFileInput — axe smoke, incompletes included", async () => {

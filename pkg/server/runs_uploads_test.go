@@ -13,6 +13,8 @@ import (
 	"testing"
 
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/mimesniff"
+	"github.com/iterion-cloud/iterion/pkg/mimesniff/mimesnifftest"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
@@ -253,5 +255,122 @@ func TestPromoteStaged(t *testing.T) {
 	got, _ := io.ReadAll(stored)
 	if string(got) != "hello world" {
 		t.Errorf("body = %q", got)
+	}
+}
+
+// TestUploadAttachment_NamesOfficeDocuments drives the public upload route
+// with each document kind: the answer carries the type the bytes prove,
+// not application/zip, and a .gz is accepted under its IANA name.
+func TestUploadAttachment_NamesOfficeDocuments(t *testing.T) {
+	want := map[string]string{
+		"spec.docx":   mimesniff.DOCX,
+		"budget.xlsx": mimesniff.XLSX,
+		"spec.odt":    mimesniff.ODT,
+		"spec.doc":    mimesniff.DOC,
+		"letter.rtf":  mimesniff.RTF,
+		"book.epub":   mimesniff.EPUB,
+		"logs.gz":     mimesniff.Gzip,
+		"stream.ogg":  mimesniff.Ogg,
+		"voice.opus":  mimesniff.AudioOgg,
+	}
+	for _, f := range mimesnifftest.All(t) {
+		kind, ok := want[f.Filename]
+		if !ok {
+			continue
+		}
+		delete(want, f.Filename)
+		t.Run(f.Filename, func(t *testing.T) {
+			srv := uploadTestServer(t)
+			body, ct := multipartBody(t, f.Filename, "", f.Data)
+			r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/runs/uploads", body)
+			r.Header.Set("Content-Type", ct)
+			w := httptest.NewRecorder()
+			srv.handleUploadAttachment(w, r)
+			if w.Code != http.StatusOK {
+				t.Fatalf("status = %d, body=%s", w.Code, w.Body.String())
+			}
+			var resp stagedUpload
+			if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if resp.MIME != kind {
+				t.Fatalf("mime = %q, want %q", resp.MIME, kind)
+			}
+		})
+	}
+	if len(want) != 0 {
+		t.Fatalf("no fixture for %v", want)
+	}
+}
+
+// TestUploadAttachment_AllowlistTakesEitherName drives the upload route
+// with operator allowlists: an entry matches the document's name or the
+// name its bytes sniff as. A list written for the old labels keeps
+// accepting what it accepted, and a list can now name a document without
+// naming every archive.
+func TestUploadAttachment_AllowlistTakesEitherName(t *testing.T) {
+	fixture := map[string][]byte{}
+	for _, f := range mimesnifftest.All(t) {
+		fixture[f.Filename] = f.Data
+	}
+	cases := []struct {
+		name     string
+		allow    []string
+		filename string
+		want     int
+	}{
+		{"archives still take a docx", []string{"application/zip"}, "spec.docx", http.StatusOK},
+		{"the old gzip name still takes a .gz", []string{"application/x-gzip"}, "logs.gz", http.StatusOK},
+		{"text still takes RTF", []string{"text/*"}, "letter.rtf", http.StatusOK},
+		{"octet-stream still takes a .doc", []string{"application/octet-stream"}, "spec.doc", http.StatusOK},
+		{"a docx without every archive", []string{mimesniff.DOCX}, "spec.docx", http.StatusOK},
+		{"naming docx does not take a zip", []string{mimesniff.DOCX}, "bundle.zip", http.StatusUnsupportedMediaType},
+		{"macro-free types refuse a docm", []string{mimesniff.DOCX, mimesniff.XLSX, mimesniff.PPTX}, "spec.docm", http.StatusUnsupportedMediaType},
+		{"neither name listed", []string{"image/png"}, "spec.docx", http.StatusUnsupportedMediaType},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			data, ok := fixture[c.filename]
+			if !ok {
+				t.Fatalf("no fixture %s", c.filename)
+			}
+			srv := uploadTestServer(t)
+			srv.cfg.AllowedUploadMIMEs = c.allow
+			body, ct := multipartBody(t, c.filename, "", data)
+			r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/runs/uploads", body)
+			r.Header.Set("Content-Type", ct)
+			w := httptest.NewRecorder()
+			srv.handleUploadAttachment(w, r)
+			if w.Code != c.want {
+				t.Fatalf("status = %d, want %d (%s)", w.Code, c.want, w.Body.String())
+			}
+		})
+	}
+}
+
+// TestDefaultMIMEAllowlistMatchesDetect holds the allowlist to Detect's
+// vocabulary both ways: an entry no name Detect reads can match is a
+// promise the server never keeps (application/gzip is one wherever gzip
+// sniffs only as application/x-gzip), and a type Detect names that the
+// defaults refuse is a document the server labels and rejects.
+func TestDefaultMIMEAllowlistMatchesDetect(t *testing.T) {
+	allow := defaultAllowedMIMEs()
+	fixtures := mimesnifftest.All(t)
+	for _, entry := range allow {
+		reached := false
+		for _, f := range fixtures {
+			if mimeAllowed(f.Want, []string{entry}) || mimeAllowed(f.Sniffed, []string{entry}) {
+				reached = true
+				break
+			}
+		}
+		if !reached {
+			t.Errorf("default allowlist entry %q matches no name Detect reads", entry)
+		}
+	}
+	for _, f := range fixtures {
+		if !mimeAllowed(f.Want, allow) {
+			t.Errorf("%s: Detect names %q, which the default allowlist refuses", f.Filename, f.Want)
+		}
 	}
 }

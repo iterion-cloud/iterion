@@ -20,7 +20,10 @@ interface Props {
   label: string;
   value: GateFileValue | null;
   onChange: (next: GateFileValue | null) => void;
-  /** Browser picker hint (e.g. "audio/*"). Advisory only. */
+  /**
+   * Browser picker hint (e.g. "audio/*"), guessed from the field's name.
+   * Advisory only: it filters the picker and never refuses a file.
+   */
   accept?: string;
   /** Extra line under the drop zone (e.g. "MP3 or WAV"). */
   hint?: string;
@@ -67,12 +70,10 @@ export default function GateFileInput({
   const upload = async (file: File) => {
     setError(null);
     // Reuse the launch-path validator by describing this question as an
-    // untyped attachment field: same size/MIME rules, one implementation.
-    const field: AttachmentField = {
-      name: label,
-      type: "file",
-      accept_mime: accept ? [accept] : undefined,
-    };
+    // untyped attachment field: same size rules, one implementation. The
+    // picker hint is not an accept_mime: it is guessed from the field's
+    // name, and a `cover_letter` (image/*) must still take a .docx.
+    const field: AttachmentField = { name: label, type: "file" };
     const check = validateAttachment(file, field, limits);
     if (!check.ok) {
       setError(check.error ?? "invalid file");

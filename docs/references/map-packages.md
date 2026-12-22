@@ -312,6 +312,8 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `pkg/migrate/steps/mfarecords` | implements the explicit provenance backfill and first-claim role snapshot of ADR-191 §2 and §9. | `Backfill` |
 | `pkg/migrate/steps/mfastepup` | arms the action categories of ADR-191 §9. | — |
 | `pkg/migrate/steps/pairorder` | the migration step that rewrites the routing pair orders the cloud store holds from the codex harness to claw, before the codex pairs are refused:… | — |
+| `pkg/mimesniff` | names the content type of an attachment from its bytes. | — |
+| `pkg/mimesniff/mimesnifftest` | builds minimal files of every type mimesniff.Detect names, for the tests of Detect and of the sites that label attachments with it. | — |
 | `pkg/modelcatalog` | crosses the four sources that together answer "which models can I actually use here": 	model.KnownModelSpecs() — what iterion knows about (curated… | — |
 | `pkg/modelprefs` | persists an operator's chosen model/backend/effort for a long-lived surface, so the choice survives the surface rather than being re-made every time… | `Store` |
 | `pkg/notify` | delivers run-completion webhooks — a generic "this run reached a terminal state, here is its final answer" callback POSTed to a URL supplied at… | — |

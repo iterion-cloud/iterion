@@ -57,7 +57,7 @@ C050 and the later declaration is skipped.
 | `<name>`       | yes      | Identifier referenced via `{{attachments.<name>}}`. Must not collide with a `vars:` entry.  |
 | Type           | yes      | `file` or `image`. `image` enables multimodal forwarding to claw.                           |
 | `description`  | optional | Surfaced in the Launch modal under the field label.                                         |
-| `accept_mime`  | optional | List of `type/subtype` patterns (`*` glob allowed). Intersected with the server allowlist.  |
+| `accept_mime`  | optional | List of `type/subtype` patterns (`*` glob allowed), checked by the Launch modal against the type the browser gives the file. The server judges the type it sniffs against its own allowlist ([limits](#limits)). The Launch modal also holds an `image` field to png, jpeg, gif or webp whatever it declares: the types a model's vision input reads. |
 | `required`     | optional | Defaults to false. Required attachments block the Launch button until provided.             |
 
 ### Reference syntax
@@ -67,7 +67,7 @@ C050 and the later declaration is skipped.
 | `{{attachments.<name>}}`            | host filesystem path (default; same as `.path`)                          |
 | `{{attachments.<name>.path}}`       | host filesystem path                                                     |
 | `{{attachments.<name>.url}}`        | presigned URL — HMAC-signed local URL or SigV4 S3 URL depending on mode; not found — the placeholder stays, `validate --exec` names it, the log says why — when no signer is wired or signing fails |
-| `{{attachments.<name>.mime}}`       | sniffed MIME (e.g. `image/png`)                                          |
+| `{{attachments.<name>.mime}}`       | sniffed MIME (e.g. `image/png`; a `.docx` reads as its Word type — [limits](#limits)) |
 | `{{attachments.<name>.size}}`       | byte length as a decimal string                                          |
 | `{{attachments.<name>.sha256}}`     | hex SHA-256 of the upload                                                |
 
@@ -109,7 +109,7 @@ echo "[iterion] attachment=$PWD/exports/final.mp4 name=final_video mime=video/mp
 | ------- | -------- | ------------------------------------------------------------------------ |
 | `<path>` | yes     | Everything up to the first `name=` / `mime=` / `required=` token, so a path may contain spaces. Host-absolute, readable, and at most 50 MB. |
 | `name`  | optional | The handle `/api/runs/{id}/attachments/{name}` serves. Defaults to the file's base name without its extension, sanitised to `[A-Za-z0-9_-]`. A name the run already carries is **never overwritten** — the directive is skipped with a warning, so a tool cannot clobber an operator's upload or an earlier iteration's deliverable. |
-| `mime`  | optional | Stored as-is when well formed; otherwise sniffed from the extension, falling back to `application/octet-stream`. Types the browser would EXECUTE (html, xhtml, svg, xml, javascript) are downgraded to `application/octet-stream`: the serve route replies `Content-Disposition: inline` with no nosniff, and tool stdout is not a trusted channel. |
+| `mime`  | optional | Stored as-is when well formed; otherwise sniffed from the extension, falling back to `application/octet-stream`. Types the browser would EXECUTE (html, xhtml, svg, xml, javascript) are downgraded to `application/octet-stream`: the serve route replies `Content-Disposition: inline`, tool stdout is not a trusted channel, and the studio's `nosniff` and CSP are one switch away (`ITERION_SECURITY_HEADERS=0`). |
 | `required` | optional | `required=true` makes the loss of THIS file the node's failure instead of an event beside its success. Off by default. The usual boolean spellings answer; any other value (`yes`, a typo, an empty value) reads as **true** — the token is only ever typed to ask for the guarantee, so a spelling no parser knows must not quietly cancel it. |
 
 The runtime reads the bytes and persists them through the same
@@ -324,12 +324,73 @@ server configuration defaults unless an embedder wires explicit
 | `--max-uploads-per-run`     | 20                   | 20                |
 | `--allow-upload-mime`       | safe defaults        | safe defaults     |
 
-The default MIME allowlist covers `image/{png,jpeg,gif,webp}`,
-`application/{pdf,json,zip,gzip,x-tar}`, `text/{plain,markdown,csv}`,
-`application/yaml`, and `application/octet-stream` (the fallback for
-files whose type can't be sniffed). The `GET /api/server/info` endpoint returns
-the resolved limits so the SPA can surface them before any byte
-leaves the browser.
+The allowlist is matched against what the server **sniffs from the
+bytes**, never the type the browser declares. An entry matches either of
+two names: the type `mimesniff.Detect` names (`.docx` is
+`application/vnd.openxmlformats-officedocument.wordprocessingml.document`),
+or the type Go's `http.DetectContentType` gives the same bytes
+(`application/zip` for that `.docx`, `application/x-gzip` for a `.gz`,
+`application/octet-stream` for a `.doc`, `text/plain` for an `.rtf`). A
+list naming only those sniffed types accepts the documents they hold, and
+a list can name `.docx` without naming every archive. Each default entry
+matches a name the sniffer reads, which
+`TestDefaultMIMEAllowlistMatchesDetect` holds. The defaults cover:
+
+- images: `image/{png,jpeg,gif,webp}`; `application/pdf`;
+- plain text — markdown, CSV, JSON, YAML, source code, logs — which sniffs
+  as `text/plain`. Text whose first bytes read as HTML or XML (a README
+  opening with `<p align="center">`, a `pom.xml` opening with `<?xml`)
+  sniffs as `text/html` or `text/xml` and is refused;
+- archives: `application/zip`, `application/gzip`, `application/x-tar`
+  (a `.7z` sniffs as `application/octet-stream` and passes under it; a
+  `.rar` sniffs as `application/x-rar-compressed`, which is not listed);
+- media: `audio/*`, `video/*`, `application/ogg`;
+- office documents: Word, Excel and PowerPoint (`.docx`/`.xlsx`/`.pptx`,
+  their macro-enabled `.docm`/`.xlsm`/`.pptm` twins, and the legacy
+  `.doc`/`.xls`/`.ppt`), OpenDocument (`.odt`/`.ods`/`.odp`), RTF and EPUB;
+- `application/octet-stream`, the fallback for bytes no rule names.
+
+`mimesniff.Detect` labels the attachments a person or an author hands a
+run: an upload, a file answered from the CLI (`iterion resume --answer
+field=@path`), a bundle's default and a `context` binding's document. A
+pipe answered from the CLI (`@/dev/stdin`, `@<(cmd)`) is read once and
+never ahead, so it takes the type its name's extension gives. A
+file a tool declares (`[iterion] attachment=`) carries its declared or
+extension-derived type instead (above). Detect starts from
+`http.DetectContentType` and names further:
+
+- a ZIP by its central directory, which is not read past 1 MiB or 4096
+  entries (that file stays `application/zip`): an archive whose first
+  entry is a `mimetype` naming OpenDocument or EPUB takes that name;
+  otherwise an Office Open XML package — a ZIP holding a
+  `[Content_Types].xml` — is named by its main part
+  (`word/document.xml`, `xl/workbook.xml`, `ppt/presentation.xml`), and
+  macro-enabled when its family's folder holds `vbaProject.bin` or its
+  `[Content_Types].xml` mentions a macro-enabled main part, a VBA project
+  or an Excel 4.0 macro sheet. Without that `vbaProject.bin`, a
+  declaration over 64 KiB (compressed or inflated), neither stored nor
+  deflated, or that does not inflate, leaves the file `application/zip`;
+- an OLE2 compound file by its extension, among `.doc`, `.xls` and `.ppt`;
+- an Ogg stream by its first packet's codec: Opus, Vorbis, FLAC and Speex
+  as `audio/ogg`, Theora as `video/ogg`;
+- RTF by its `{\rtf` prefix, a tar by its `ustar` header, and gzip under
+  its IANA name `application/gzip`.
+
+A name says what a file's structure shows; Detect does not validate the
+document, so a crafted file can carry two structures and take either
+name. The macro-enabled names in particular are a hint, not a control: a
+package can hide its macros from them, and a `.doc`, `.xls`, `.ppt` or
+OpenDocument file carries macros under its plain type. No allowlist
+entry reliably separates a document with macros from one without — and iterion
+never runs them: an agent reads the file.
+
+The `GET /api/server/info` endpoint returns the resolved limits. The SPA
+checks the size and an attachment's own `accept_mime` before any byte
+leaves the browser; the allowlist is the server's alone, since the
+browser's `file.type` is a guess from the extension (`text/x-python`,
+`application/x-yaml`, often empty) in another vocabulary than the sniffed
+one. A refused type comes back as the upload's 415, once the file's bytes
+have reached the server.
 
 Errors are mapped to standard codes:
 

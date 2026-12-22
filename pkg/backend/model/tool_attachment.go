@@ -133,8 +133,9 @@ func directiveRequires(value string) bool {
 
 // neutralizeActiveMIME downgrades any type the browser would EXECUTE
 // when `/api/runs/{id}/attachments/{name}` serves it back with
-// `Content-Disposition: inline` — that route sets neither nosniff nor a
-// CSP, and accepts a request carrying no Origin header at all.
+// `Content-Disposition: inline` — that route accepts a request carrying no
+// Origin header at all, and the nosniff and CSP the server adds to every
+// response go away with ITERION_SECURITY_HEADERS=0.
 //
 // A tool's stdout is not a trusted channel: it carries fetched pages,
 // catted files and LLM-written text, any line of which can carry a
