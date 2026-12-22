@@ -15,14 +15,14 @@ function Consumer() {
   return <span data-testid="reference">{state.reference?.ref ?? "none"}</span>;
 }
 
-function renderAt(path: string) {
-  const { hook, navigate } = memoryLocation({ path });
+function renderAt(path: string, base = "") {
+  const { hook, navigate } = memoryLocation({ path: base + path });
   render(
-    <Router hook={hook}>
+    <Router hook={hook} base={base}>
       <Consumer />
     </Router>,
   );
-  return navigate;
+  return (next: string) => navigate(base + next);
 }
 
 describe("useRouteReference", () => {
@@ -38,5 +38,18 @@ describe("useRouteReference", () => {
   it("reports no page pointer on the assistant's own route", () => {
     renderAt("/whats-next");
     expect(screen.getByTestId("reference").textContent).toBe("none");
+  });
+
+  it("never points at another run by decoding a pipeline card id twice", () => {
+    const navigate = renderAt("/pipelines/cards/run/foo%252Dbar", "/x/pane/studio");
+    expect(screen.getByTestId("reference").textContent).toBe("view/pipelines");
+    act(() => navigate("/pipelines/cards/run/foo%2Dbar"));
+    expect(screen.getByTestId("reference").textContent).toBe("run/foo-bar");
+    act(() => navigate("/pipelines/cards/issue/native%253Aabc"));
+    expect(screen.getByTestId("reference").textContent).toBe("view/pipelines");
+    act(() => navigate("/pipelines/cards/issue/native%3Aabc"));
+    expect(screen.getByTestId("reference").textContent).toBe("card/native:abc");
+    act(() => navigate("/%70ipelines/cards/run/foo-bar/"));
+    expect(screen.getByTestId("reference").textContent).toBe("run/foo-bar");
   });
 });

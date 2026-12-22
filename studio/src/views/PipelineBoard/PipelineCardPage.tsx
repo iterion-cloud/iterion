@@ -13,10 +13,10 @@ const POLL_INTERVAL_MS = 3000;
 
 // PipelineCardPage is the GitHub-style dedicated card page at
 // /pipelines/cards/:kind/:id — same content as the board drawer, full width.
-export default function PipelineCardPage() {
-  const params = useParams<{ kind?: string; id?: string }>();
+export default function PipelineCardPage({ encodedId }: { encodedId: string }) {
+  const params = useParams<{ kind?: string }>();
   const [, setLocation] = useLocation();
-  const routeKey = parseCardRoute(params.kind, params.id);
+  const routeKey = parseCardRoute(params.kind, encodedId);
 
   const query = useQuery({
     queryKey: ["pipeline-board"],
