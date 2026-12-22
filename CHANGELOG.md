@@ -3,6 +3,49 @@
 Generated from Conventional Commits at each release. Older majors are archived
 under [docs/changelog/](https://github.com/iterion-cloud/iterion/tree/main/docs/changelog).
 
+## [7.60.0](https://github.com/iterion-cloud/iterion/compare/v7.59.0...v7.60.0) (2026-12-22)
+
+### Features
+
+* **auth:** adaptive sign-in signals (ADR-191 slice 5, [#4342](https://github.com/iterion-cloud/iterion/issues/4342)) ([#4540](https://github.com/iterion-cloud/iterion/issues/4540)) ([e48025a](https://github.com/iterion-cloud/iterion/commit/e48025af13d29e1c30b9621555b1643446604a0e)), references [#4334](https://github.com/iterion-cloud/iterion/issues/4334)
+
+    <details><summary>why</summary>
+
+    Open the platform policy to the on_risk challenge mode and add the closed risk_rules field with its monotone cascade: all seven rules are compiled defaults, a level below the platform may only add a rule the platform removed, and removing one at the platform is a relaxation that asks its proof. Switching every_login to on_risk is a relaxation; switching back, or shortening the remember-device duration, tightens. The resolved Policy carries the landing scope's OnRisk, RiskRules and…
+
+    </details>
+* **chart:** render the ACP Kubernetes guest placement for the shared runner ([#4549](https://github.com/iterion-cloud/iterion/issues/4549)) ([7535bf0](https://github.com/iterion-cloud/iterion/commit/7535bf0e34ce92916c1a1c4dda8ece9942cee94c)), references [#4516](https://github.com/iterion-cloud/iterion/issues/4516)
+
+    <details><summary>why</summary>
+
+    runner.acp (off by default) gives the shared runner Deployment the eight --acp-* placement flags, binds its ServiceAccount to the guest-namespace verbs the launcher uses (jobs.batch create/get/delete, pods get/list, pods/exec get/create, networkpolicies list) and nothing else, and with createNamespace renders the guest namespace at Pod Security `restricted` with its single default-deny NetworkPolicy. runnerPools[] get no flags (an ACP run there keeps its typed capability refusal), and a pool…
+
+    </details>
+
+### Bug Fixes
+
+* **acp:** recover a malformed forced structured decision with one lowered retry ([#4533](https://github.com/iterion-cloud/iterion/issues/4533)) ([e691db9](https://github.com/iterion-cloud/iterion/commit/e691db98dbea19fb62601b28473a118f310d9e4e)), references [#4516](https://github.com/iterion-cloud/iterion/issues/4516) [#4149](https://github.com/iterion-cloud/iterion/issues/4149)
+
+    <details><summary>why</summary>
+
+    ACP rejects a malformed forced structured_output call before releasing a decision while billing the call. GenerateObjectDirect treated that billed formatting refusal as fatal, leaving a pure judge node without the single correction claw already gives. When the refusal is not ambiguous and a lower reasoning effort is available, retry the same forced request once at the literal low effort the formatting pass reserves (matching the relay's byte-exact offer), keep both receipts, and report both…
+
+    </details>
+* **auth:** log device recognition failures and pin the remember-device error branches ([#4550](https://github.com/iterion-cloud/iterion/issues/4550)) ([f9e02ae](https://github.com/iterion-cloud/iterion/commit/f9e02ae673a6c59ef6965bc5b1c73d1fe0216cf4)), references [#4342](https://github.com/iterion-cloud/iterion/issues/4342) [#4334](https://github.com/iterion-cloud/iterion/issues/4334)
+
+    <details><summary>why</summary>
+
+    Close the slice-5 residual left by review round 4 (no server-layer test of the remember-device error branch) and the error paths found while testing it:
+
+    </details>
+* **runtime,server,benchmark,cli:** json.Number spend readers stay exact (P9c follow-ups) ([#4513](https://github.com/iterion-cloud/iterion/issues/4513)) ([5763f4e](https://github.com/iterion-cloud/iterion/commit/5763f4eb81f78d89b5a63970257494868225aa34)), references [#4505](https://github.com/iterion-cloud/iterion/issues/4505) [#4449](https://github.com/iterion-cloud/iterion/issues/4449) [#4503](https://github.com/iterion-cloud/iterion/issues/4503) [#3013](https://github.com/iterion-cloud/iterion/issues/3013)
+
+    <details><summary>why</summary>
+
+    The four leftovers of the Exact P9c review (#4449, #4503): an Exact run's decoded event and output data holds numbers as json.Number lexemes where a legacy run holds float64/int. All four readers ignored that form.
+
+    </details>
+
 ## [7.59.0](https://github.com/iterion-cloud/iterion/compare/v7.58.0...v7.59.0) (2026-12-21)
 
 ### Features
