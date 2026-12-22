@@ -259,7 +259,8 @@ quarantined flakes are skipped as in `tests.yml`.
   `workflow_run` listener's, so its concurrency group never holds a
   `🧪 Tests` run), keeps one daily schedule and a `contents: read` token,
   keeps every job's check name off the required and held contexts, and
-  requires `-count=1` on every `go test` of every workflow.
+  requires `-count=1` on every `go test` of every workflow (a ` # -count=1`
+  comment after the command is no flag of it).
 
 Reproduce the compile check from Linux: `go test -count=1 -run
 TestWindowsTestBinariesCompileForWindows ./internal/ciguard/`, or one

@@ -3,6 +3,7 @@ package ciguard
 import (
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -47,14 +48,49 @@ func TestEveryGoTestInTheWorkflowSkipsTheTestCache(t *testing.T) {
 	}
 }
 
-// shellCommands splits a `run:` script into logical commands: comment lines
-// dropped, a line ending in a backslash joined with the next.
+// TestShellCommandsDropTrailingComments: a comment that ends a line is no
+// part of its command, so ` # -count=1` after a `go test` does not satisfy
+// the -count=1 check, while a `#` bash keeps (quoted, escaped, inside a word)
+// stays in the command.
+func TestShellCommandsDropTrailingComments(t *testing.T) {
+	for _, tc := range []struct {
+		script string
+		want   []string
+	}{
+		{"go test ./x # -count=1", []string{"go test ./x"}},
+		{"go test -count=1 ./x # every package", []string{"go test -count=1 ./x"}},
+		{"go test ./x; # -count=1", []string{"go test ./x;"}},
+		{"# -count=1\ngo test ./x", []string{"go test ./x"}},
+		{"go test ./x # -count=1 \\\n  ./y", []string{"go test ./x", "./y"}},
+		{"go test \\\n  ./x # -count=1", []string{"go test  ./x"}},
+		{"echo '# -count=1' \"#kept\" \\#kept a#kept $# # dropped", []string{"echo '# -count=1' \"#kept\" \\#kept a#kept $#"}},
+		{"echo \"it's # kept\" # dropped", []string{"echo \"it's # kept\""}},
+		{"go test ./x;# -count=1", []string{"go test ./x;"}},
+		{"echo \\ #kept", []string{"echo \\ #kept"}},
+		{"echo ' # kept' # dropped", []string{"echo ' # kept'"}},
+		{"echo \"a \\\" # kept\" # dropped", []string{"echo \"a \\\" # kept\""}},
+	} {
+		if got := shellCommands(tc.script); !slices.Equal(got, tc.want) {
+			t.Errorf("shellCommands(%q) = %q, want %q", tc.script, got, tc.want)
+		}
+	}
+	for _, cmd := range shellCommands("go test ./x # -count=1") {
+		if goTestCommand.MatchString(cmd) && strings.Contains(cmd, "-count=1") {
+			t.Errorf("the -count=1 check reads %q as skipping the test cache: its -count=1 is a comment", cmd)
+		}
+	}
+}
+
+// shellCommands splits a `run:` script into logical commands: comments
+// dropped (a comment line, and the comment that ends a line), a line ending
+// in a backslash joined with the next. A trailing ` # -count=1` is no flag of
+// the command it follows.
 func shellCommands(script string) []string {
 	var cmds []string
 	var cur strings.Builder
 	for _, line := range strings.Split(script, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "#") {
+		trimmed := strings.TrimSpace(stripShellComment(line))
+		if trimmed == "" && cur.Len() == 0 {
 			continue
 		}
 		if strings.HasSuffix(trimmed, `\`) {
@@ -72,4 +108,43 @@ func shellCommands(script string) []string {
 		cmds = append(cmds, s)
 	}
 	return cmds
+}
+
+// stripShellComment drops the comment that ends one line of a script, as
+// bash reads it: a `#` that starts a word outside quotes, at the line's start
+// or after a blank or an operator character, begins a comment that runs to
+// the end of the line. A `#` inside a word (`$#`, `a#b`), inside quotes or
+// after a backslash is part of the command. A backslash inside the comment
+// continues nothing. The line is read alone: a quote left open at its end
+// keeps the rest of it.
+func stripShellComment(line string) string {
+	var quote byte
+	wordStart := true
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		switch {
+		case quote == '\'':
+			if c == '\'' {
+				quote = 0
+			}
+		case quote == '"':
+			switch c {
+			case '\\':
+				i++
+			case '"':
+				quote = 0
+			}
+		case c == '\\':
+			i++
+			wordStart = false
+		case c == '\'' || c == '"':
+			quote = c
+			wordStart = false
+		case c == '#' && wordStart:
+			return line[:i]
+		default:
+			wordStart = strings.IndexByte(" \t;&|()<>", c) >= 0
+		}
+	}
+	return line
 }
