@@ -13,8 +13,8 @@ import (
 // (`changes.labels`). A Forgejo or Gitea hook sends neither: a label change
 // is one `label_updated` event carrying the issue's whole resulting label
 // set. The labels such an event ADDED are the difference between that set
-// and the one the previous issues event of the same issue showed — which
-// has to be remembered, since a payload never repeats itself.
+// and the one the issue carried when the event's second started — which has
+// to be remembered, since a payload never repeats itself.
 
 // IssueLabels is the label set a forge showed on one issue at one issues
 // event, kept for the next event of that issue.
@@ -25,7 +25,8 @@ type IssueLabels struct {
 	WebhookID   string `bson:"webhook_id" json:"webhook_id"`
 	ProjectPath string `bson:"project_path" json:"project_path"`
 	SubjectID   string `bson:"subject_id" json:"subject_id"`
-	// Labels is the set as the forge showed it at the last remembered event,
+	// Labels is the set as the forge showed it at the last remembered event —
+	// within one second, every label an event of that second showed —
 	// normalized: trimmed, sorted, without duplicates. Empty means the issue
 	// carried no label.
 	Labels []string `bson:"labels" json:"labels"`
@@ -40,8 +41,32 @@ type IssueLabels struct {
 	Seen IssueLabelGain `bson:"seen" json:"seen"`
 	// Change is the last label CHANGE judged, kept across the other issues
 	// events remembered after it: a delivery of its own bytes is its replay,
-	// and answers what it answered.
+	// and adds what it added.
 	Change IssueLabelGain `bson:"change" json:"change"`
+	// Second is the memory's bookkeeping for the second of IssueUpdatedAt.
+	Second IssueLabelSecond `bson:"second" json:"second"`
+}
+
+// IssueLabelSecond is what the memory holds about one second of an issue. A
+// forge stamps an issue at second precision and does not keep the delivery
+// order of one second's events, so a label change of a second is read
+// against where the second started — never against the event remembered just
+// before it, which may be older.
+type IssueLabelSecond struct {
+	// Base is the issue's label set as the second started. Meaningless
+	// unless Known.
+	Base []string `bson:"base,omitempty" json:"base,omitempty"`
+	// Known says whether Base could be told: false while the second began
+	// with a first sight and the issue's opening has not come.
+	Known bool `bson:"known" json:"known"`
+	// Credited is the labels the label changes of the second were credited
+	// with, so that none launches twice in one second.
+	Credited []string `bson:"credited,omitempty" json:"credited,omitempty"`
+	// Gone is the labels the second showed absent from the issue, so that
+	// one applied again is read as applied, not as still there.
+	Gone []string `bson:"gone,omitempty" json:"gone,omitempty"`
+	// Opened says the second holds the issue's opening.
+	Opened bool `bson:"opened,omitempty" json:"opened,omitempty"`
 }
 
 // IssueLabelGain is what one issues event made an issue gain.
@@ -97,6 +122,12 @@ func AddedIssueLabels(current, previous []string) []string {
 		}
 	}
 	return added
+}
+
+// UnionIssueLabels is every label of a and b, normalized as the memory
+// keeps them. Two empty sets stay empty.
+func UnionIssueLabels(a, b []string) []string {
+	return NormalizeIssueLabels(append(slices.Clone(a), b...))
 }
 
 // IssueLabelsStale reports whether an INCOMING record is older than the

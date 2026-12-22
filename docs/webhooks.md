@@ -1580,20 +1580,27 @@ GitLab sends the before/after pair (`changes.labels`). A Forgejo or Gitea
 hook sends neither. Its label change — `label_updated`, or `label_cleared`
 when the last label was removed at once — carries the issue's whole
 resulting label set. The labels such an event **added** are the difference
-between that set and the one the previous issues event of the same issue
-showed, which the server remembers
+between that set and the one the issue carried when the event's second
+started, which the server remembers
 ([pkg/server/forge_issue_labels.go](../pkg/server/forge_issue_labels.go),
 [pkg/webhooks/issue_labels.go](../pkg/webhooks/issue_labels.go)):
 
 - **What is remembered.** Per issue under one webhook: the label set as the
   forge showed it, the issue's `updated_at` at that event, what the last
-  event made the issue gain, and the last label change judged — the labels it
-  added and the hash of its body. One small document in
-  `webhook_issue_labels`, keyed on tenant, webhook, project and issue — a few
-  kilobytes at most. A key over 1024 bytes is not a path, and a label set
-  whose names exceed 4096 bytes is no set a forge shows (theirs are capped at
-  50 characters): neither is remembered, and a label change says so. It
-  never expires, and no index serves it beyond `_id`.
+  event made the issue gain, the last label change judged — the labels it
+  added and the hash of its body — and the ledger of the issue's current
+  second (below). One document in `webhook_issue_labels`, keyed on tenant,
+  webhook, project and issue — a few hundred bytes for an issue with a
+  handful of labels. A key over 1024 bytes is not a path, and is not
+  remembered. Nor is a label set weighing over 4096 bytes as stored (its
+  names, and ten bytes per name), alone or with the labels the other events
+  of its second showed: that holds 68 names of the forge's maximum 50
+  characters in ASCII, or 25 in CJK. A label change says so
+  (`…labels are too long to be remembered…`); an instance whose issues carry
+  longer sets raises the bound with `ITERION_WEBHOOK_ISSUE_LABELS_MAX_BYTES`.
+  Every set a record keeps is drawn from one second's labels, so a record
+  weighs at most six times the bound, and its key. It never expires, and no
+  index serves it beyond `_id`.
 - **What feeds it.** Every `issues` delivery of the webhook that carries the
   issue's label set and passes the event and project allowlists — the
   opening, an edit, a close, and each label change. A delivery the webhook
@@ -1608,7 +1615,9 @@ showed, which the server remembers
   further ahead of the server than an hour is not read as a time: taken for
   the truth, a clock gone wrong or a forged delivery would make every later
   change of the issue look older than one already seen. It orders against
-  nothing.
+  nothing. An event that changes no label, delivered after a label change of
+  its own second, moves nothing either: it shows that second's earlier
+  state or a later one, and the change already said what the second added.
 - **A replay takes the lane.** A delivery whose bytes are those of the last
   label change judged adds what that change added — less any of its labels a
   later event showed gone from the issue, which its row names — and the lane
@@ -1617,20 +1626,37 @@ showed, which the server remembers
   — launches, and the replay of one that launched is its duplicate. Forgejo
   and Gitea redeliver nothing by themselves (a task is marked delivered
   before it is sent), so their manual replay is the retry the `503` asks for.
-- **Several events in one second.** An issue's creation notifies its labels,
-  its assignees and its milestone in one go, and an API edit of an issue
-  notifies its title, its assignees and its milestone in one request: several
-  events of one second, whose deliveries need not keep their order. When
-  other events of that second show the change's resulting set first, each
-  gains nothing by itself and the change adds what the first one made the
-  issue gain.
+- **A change is read against where its second started.** `updated_at` has
+  second precision, and several events can share one: an issue's creation
+  notifies its labels, its assignees and its milestone in one go, and an API
+  edit of an issue notifies its title, its assignees and its milestone in one
+  request. Their deliveries need not keep their order, so the event
+  remembered just before a change may be older than it. The memory keeps a
+  ledger of the issue's current second: the set it started from (the labels
+  the previous second ended on), the labels its changes were credited with,
+  and the labels of its start a change showed gone. A label change adds the
+  labels of its set the second did not start with, less those a change of
+  the same second was already credited with: in whatever order a second's
+  changes arrive, each label they applied is credited once, and none they did
+  not apply. Inside one second the memory keeps every label an event of it
+  showed; a label of the second's start that a change showed absent is not
+  on the issue as the next second starts, and applied again then, it
+  launches. It stays gone for the whole second: a change delivered after it
+  may be older and still show the label, and that change's row says so
+  (`…which came last is not told…`). An issue's opening is where its second
+  starts — the issue had no labels before it —; delivered after a label
+  change of its own second, it says where the second started and moves
+  nothing else. A second that begins with a first sight credits nothing
+  until its opening comes.
 - **The label event of a creation is no gesture.** An issue created with the
-  trigger label receives, in the opening's own second, the label change that
-  creation notifies — showing the set the opening showed. Without
-  `auto_implement_on_open` its row says the label was already present at the
-  opening and names the gesture (remove and re-apply); with it the opening is
-  the trigger, and the creation's label event is ordinary traffic: its row
-  says what it was, and nothing is logged.
+  trigger label receives the label change that creation notifies — showing
+  the set the opening showed, stamped in the opening's second or within five
+  seconds of the issue's `created_at` (a second's boundary may fall between
+  the two). Without `auto_implement_on_open` its row says the label was
+  already present at the opening and names the gesture (remove and
+  re-apply); with it the opening is the trigger, and the creation's label
+  event is ordinary traffic: its row says what it was, and nothing is
+  logged.
 - **Never blind.** A label change on an issue no earlier issues event was
   remembered for cannot say which label it added. It launches nothing and
   its row says why (`…previous labels are unknown… remove and re-apply the
@@ -1648,10 +1674,13 @@ showed, which the server remembers
   holds the claim made for these very bytes, the replay of a change that is
   no longer the issue's last one: it then answers that lane's own duplicate
   (on the direct lane) or carded answer (on the board lane). A change that
-  leaves the labels as the last event showed them, a trigger label among
-  them, says what to do (`…a label already present at the opening, or a
-  removal that was never delivered…`). A replay answers what its first
-  delivery answered.
+  leaves the labels as the events seen here showed them, a trigger label
+  among them, says what to do (`…a label already present at the opening, a
+  removal that was never delivered, or one made in the very second the label
+  was applied…`). A replay is judged as its first delivery was — the labels
+  it added still held, its lane's claim — except that the replay of a change
+  whose issue's labels were unknown answers the first sight, whichever event
+  of its second was seen first.
 
 **Assumed limits.**
 
@@ -1659,14 +1688,19 @@ showed, which the server remembers
   ever sees for an issue that predates the hook launches nothing, even when
   it applies the trigger label to a backlog issue: remove and re-apply the
   label. One gesture, once per issue.
-- **Two label changes in one second.** `updated_at` has second precision: a
-  label removed and applied again within one second carries the same stamp
-  and the same bytes as its first application, and is read as its replay —
-  as on GitHub. Two label changes stamped in the same second and delivered
-  out of order are remembered in arrival order: when a non-label event of
-  that second shows their final set before both, the first change adds
-  nothing against that set and its label is not launched — the second
-  launches its own.
+- **Inside one second, which change came last is not told.** A label
+  removed in the very second it was applied in is kept: applied again later,
+  it reads as still there, and the row says to remove and re-apply. A label
+  the second started with, removed and applied again within that second, is
+  not launched by its re-application — its row says which came last is not
+  told — but by the issue's next label change that still shows it, even one
+  that touches another label. A label applied, removed and applied again
+  within one second launches once.
+- **One change adding two trigger labels is one event.** The legacy lane
+  launches once, keyed on the first label the repository gate admits — as
+  one GitLab event adding two labels does, where GitHub sends one `labeled`
+  event per label. The other label's lane stays free for its next
+  application.
 - **A forged stamp within the hour.** A stamp less than an hour ahead of the
   server is read as a time: a forged one makes the issue's real changes look
   older than an event already seen for at most that hour.
@@ -1683,9 +1717,14 @@ showed, which the server remembers
 - **The creation's label change delivered before its opening.** The issue's
   labels are then unknown, and the row says the first sight — under the
   zero-touch lane too: nothing is guessed in either direction.
-- **Two deliveries of one issue handled at once.** When the older one is
-  judged after the newer one is remembered, it adds nothing and is answered
-  as older: by then its label is already gone.
+- **Two deliveries of one issue handled at once** read the same memory.
+  When the older one is judged after the newer one is remembered, it adds
+  nothing and is answered as older: by then its label is already gone. Two of
+  the same second may both be credited one label: the lane keyed on it
+  launches once, as for any two events racing for a free lane.
+- **A set too long to be remembered is logged on each delivery** that shows
+  it, beside the row of a label change: one line per delivery, until
+  `ITERION_WEBHOOK_ISSUE_LABELS_MAX_BYTES` admits the set.
 - **A label renamed on the forge.** Renaming a label into a trigger label's
   name makes the issue's next label change look like it added the trigger.
   On GitHub a rename emits no issue event.

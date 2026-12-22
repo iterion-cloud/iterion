@@ -77,8 +77,15 @@ func TestForgejoIssueLabels_ReadsAgainstTheMemory(t *testing.T) {
 		t.Helper()
 		return readHash(action, labels, stamp, "")
 	}
-	t0 := "2026-12-18T10:15:22+01:00"
-	t1 := "2026-12-18T10:15:23+01:00"
+	// A clock by the second: next moves to the next second, at is the
+	// current one.
+	clock := time.Date(2026, 12, 18, 10, 15, 22, 0, time.UTC)
+	next := func() string {
+		clock = clock.Add(time.Second)
+		return clock.Format(time.RFC3339)
+	}
+	at := func() string { return clock.Format(time.RFC3339) }
+	t0 := next()
 
 	// An opening seeds the memory and adds nothing.
 	if ch := read("opened", []string{}, t0); ch.added != nil || ch.changed || ch.firstSight || ch.stale {
@@ -86,25 +93,25 @@ func TestForgejoIssueLabels_ReadsAgainstTheMemory(t *testing.T) {
 	}
 	// A first sight says so and names nothing.
 	s.webhookIssueLabels = webhooks.NewMemoryIssueLabelStore()
-	if ch := read(prforge.IssueActionLabelUpdated, []string{"implement"}, t1); !ch.firstSight || ch.added != nil {
+	if ch := read(prforge.IssueActionLabelUpdated, []string{"implement"}, next()); !ch.firstSight || ch.added != nil {
 		t.Fatalf("a first sight: %+v, want firstSight and no added label", ch)
 	}
-	// It seeded the memory: the next change is a known difference.
-	if ch := read(prforge.IssueActionLabelUpdated, []string{"implement", "docs"}, t1); ch.firstSight || !slices.Equal(ch.added, []string{"docs"}) {
+	// It seeded the memory: a change of a later second is a known difference.
+	if ch := read(prforge.IssueActionLabelUpdated, []string{"implement", "docs"}, next()); ch.firstSight || !slices.Equal(ch.added, []string{"docs"}) {
 		t.Fatalf("after the first sight: %+v, want docs added", ch)
 	}
 	// A GitHub-shaped payload names its label and is taken at its word, not
 	// diffed: here the set it shows adds nothing against the memory.
 	named, err := prforge.ParseIssues([]byte(strings.Replace(
-		fjIssueBody("labeled", []string{"implement", "docs"}, t1), `"sender":`, `"label": {"name": "bug"}, "sender":`, 1)))
+		fjIssueBody("labeled", []string{"implement", "docs"}, next()), `"sender":`, `"label": {"name": "bug"}, "sender":`, 1)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ch, rerr := s.forgejoIssueLabels(ctx, cfg, named, prforgeIssueMeta(named), knowledge.ChecksumHex([]byte(fjIssueBody("labeled", []string{"implement", "docs"}, t1)+named.LabelName))); rerr != nil || !slices.Equal(ch.added, []string{"bug"}) || ch.changed {
+	if ch, rerr := s.forgejoIssueLabels(ctx, cfg, named, prforgeIssueMeta(named), knowledge.ChecksumHex([]byte(fjIssueBody("labeled", []string{"implement", "docs"}, at())+named.LabelName))); rerr != nil || !slices.Equal(ch.added, []string{"bug"}) || ch.changed {
 		t.Fatalf("a GitHub-shaped labeled: %+v (%v), want [bug] added and no set change", ch, rerr)
 	}
 	// A cleared set is a change that adds nothing, and moves the memory.
-	if ch := read(prforge.IssueActionLabelCleared, []string{}, t1); !ch.changed || len(ch.added) != 0 {
+	if ch := read(prforge.IssueActionLabelCleared, []string{}, next()); !ch.changed || len(ch.added) != 0 {
 		t.Fatalf("a cleared set: %+v, want a change adding nothing", ch)
 	}
 	// The delivery of an older state is stale and adds nothing, though its
@@ -112,15 +119,15 @@ func TestForgejoIssueLabels_ReadsAgainstTheMemory(t *testing.T) {
 	if ch := read(prforge.IssueActionLabelUpdated, []string{"implement"}, t0); !ch.stale || ch.added != nil {
 		t.Fatalf("an older delivery: %+v, want stale and no added label", ch)
 	}
-	if ch := read(prforge.IssueActionLabelUpdated, []string{"implement"}, t1); !slices.Equal(ch.added, []string{"implement"}) {
+	if ch := read(prforge.IssueActionLabelUpdated, []string{"implement"}, next()); !slices.Equal(ch.added, []string{"implement"}) {
 		t.Fatalf("after the older delivery: added = %v, want [implement] — the older one moved nothing", ch.added)
 	}
 	// A payload that names no set is remembered not at all.
-	bare := prforge.ParsedIssue{Action: prforge.IssueActionLabelUpdated, ProjectPath: "acme/widgets", IssueNumber: 42, UpdatedAt: t1}
+	bare := prforge.ParsedIssue{Action: prforge.IssueActionLabelUpdated, ProjectPath: "acme/widgets", IssueNumber: 42, UpdatedAt: at()}
 	if ch, rerr := s.forgejoIssueLabels(ctx, cfg, bare, prforgeIssueMeta(bare), "bare-hash"); rerr != nil || ch.added != nil {
 		t.Fatalf("a label change naming no set: %+v (%v), want nothing added", ch, rerr)
 	}
-	if ch := read(prforge.IssueActionLabelUpdated, []string{"implement", "docs"}, t1); !slices.Equal(ch.added, []string{"docs"}) {
+	if ch := read(prforge.IssueActionLabelUpdated, []string{"implement", "docs"}, next()); !slices.Equal(ch.added, []string{"docs"}) {
 		t.Fatalf("after a change naming no set: added = %v, want [docs] — the memory was left alone", ch.added)
 	}
 }
@@ -201,13 +208,16 @@ func TestForgejoIssueLabels_AReplayAddsWhatTheChangeAdded(t *testing.T) {
 }
 
 // A label change of a LATER second than the event that showed the same set
-// is no twin of it: the set was already there, the change adds nothing.
+// adds nothing: the set was there when that second started. A change is read
+// against where its second started, never against the event remembered just
+// before it: a label the issue carried then is not credited again, whatever
+// an event of the second showed.
 //
-// Mutations: drop the same-second condition of the twin rule → red on "a
-// change one second later"; drop the requirement that the set be the same →
-// red on "a change of another set".
-func TestForgejoIssueLabels_OnlyASameSecondTwinLendsItsGain(t *testing.T) {
-	read, _, _ := fjLabelReader(t)
+// Mutations: read a change against the last event instead of the second's
+// start → red on "a change of another set" (implement credited); start a
+// second from nothing → red on "a change one second later".
+func TestForgejoIssueLabels_AChangeIsReadAgainstTheSecondStart(t *testing.T) {
+	read, _, rec := fjLabelReader(t)
 	t0 := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
 	read("opened", []string{}, t0)
 	read("assigned", []string{"implement"}, t0.Add(time.Minute)) // the set, shown first
@@ -216,8 +226,11 @@ func TestForgejoIssueLabels_OnlyASameSecondTwinLendsItsGain(t *testing.T) {
 	}
 	at := t0.Add(3 * time.Minute)
 	read("assigned", []string{"docs"}, at)
-	if ch := read(prforge.IssueActionLabelUpdated, []string{"implement", "docs"}, at); !slices.Equal(ch.added, []string{"implement"}) {
-		t.Fatalf("a same-second change of another set: added = %v, want [implement] — its own difference", ch.added)
+	if got := rec(); !got.Second.Known || !slices.Equal(got.Second.Base, []string{"implement"}) {
+		t.Fatalf("the second's start: %+v, want known and [implement]", got.Second)
+	}
+	if ch := read(prforge.IssueActionLabelUpdated, []string{"implement", "docs"}, at); !slices.Equal(ch.added, []string{"docs"}) {
+		t.Fatalf("a same-second change of another set: added = %v, want [docs] alone — implement was there when the second started", ch.added)
 	}
 }
 

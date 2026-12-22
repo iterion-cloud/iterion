@@ -605,7 +605,10 @@ func (b *barrierDeliveries) GetByIdempotencyKey(ctx context.Context, key string)
 // both read the free lane before either writes.
 func TestTriggerLane_Direct_TwoFreshLabelsRacingForAFreeLaneLaunchOnce(t *testing.T) {
 	for _, f := range laneForges() {
-		second, third := f.labeled("2026-11-18T11:00:00Z", "implement"), f.labeled("2026-11-18T11:00:01Z", "implement")
+		// Two seconds apart: on Forgejo the removal that precedes the third
+		// label falls one second before it, and a removal made in the second
+		// the label was applied in leaves the label remembered (ADR-192).
+		second, third := f.labeled("2026-11-18T11:00:00Z", "implement"), f.labeled("2026-11-18T11:00:02Z", "implement")
 		orders := map[string][2]string{"in order": {second, third}}
 		if f.name != "forgejo" {
 			// A forge known by its bytes delivers the older event second: a

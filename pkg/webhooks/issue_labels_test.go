@@ -58,6 +58,7 @@ func labelRecord(labels []string, stamped time.Time) IssueLabels {
 		SeenAt:         time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC),
 		Seen:           IssueLabelGain{Added: []string{"implement"}, Known: true},
 		Change:         IssueLabelGain{IsChange: true, Added: []string{"implement"}, Known: true, Hash: "cafef00d"},
+		Second:         IssueLabelSecond{Base: []string{"bug"}, Known: true, Credited: []string{"implement"}, Opened: true},
 	}
 }
 
@@ -91,11 +92,21 @@ func TestIssueLabelStore_RemembersASetAndDistinguishesTheUnseen(t *testing.T) {
 		if got.Change.Hash != "cafef00d" || !got.Change.IsChange || !got.Change.Known || !slices.Equal(got.Change.Added, []string{"implement"}) {
 			t.Fatalf("the remembered change = %+v, want a known change of [implement] with its body hash", got.Change)
 		}
+		if s := got.Second; !slices.Equal(s.Base, []string{"bug"}) || !s.Known || !slices.Equal(s.Credited, []string{"implement"}) || s.Gone != nil || !s.Opened {
+			t.Fatalf("the second = %+v, want started on [bug], known, [implement] credited, nothing gone, the opening's", s)
+		}
+		// What a caller holds is its own: changing it moves nothing remembered.
+		got.Second.Base[0], got.Second.Credited[0], got.Labels[0] = "x", "x", "x"
+		if again, err := st.Get(ctx, IssueLabelsKey("t1", "w1", "acme/widgets", "issue:42")); err != nil ||
+			!slices.Equal(again.Second.Base, []string{"bug"}) || !slices.Equal(again.Second.Credited, []string{"implement"}) || !slices.Equal(again.Labels, []string{"bug", "implement"}) {
+			t.Fatalf("after the caller changed its copy: %+v (%v), want the record as remembered", again, err)
+		}
 		// An update carries what the event gained: a first write inserts the
 		// whole record, only a later one exercises the targeted update.
 		gains := labelRecord([]string{"implement", "bug"}, stamped)
 		gains.Seen = IssueLabelGain{Added: []string{"bug"}, Known: true}
 		gains.Change = IssueLabelGain{IsChange: true, Added: []string{"implement", "bug"}, Known: true, Hash: "deadbeef"}
+		gains.Second = IssueLabelSecond{Base: []string{"bug"}, Known: true, Credited: []string{"bug", "implement"}, Gone: []string{"docs"}}
 		if ok, err := st.Remember(ctx, gains); err != nil || !ok {
 			t.Fatalf("Remember a later event: accepted=%v err=%v, want true and nil", ok, err)
 		}
@@ -106,6 +117,9 @@ func TestIssueLabelStore_RemembersASetAndDistinguishesTheUnseen(t *testing.T) {
 		if !slices.Equal(got.Labels, []string{"bug", "implement"}) || !slices.Equal(got.Seen.Added, []string{"bug"}) ||
 			got.Change.Hash != "deadbeef" || !slices.Equal(got.Change.Added, []string{"implement", "bug"}) || !got.Change.Known {
 			t.Fatalf("after an update: labels=%v seen=%+v change=%+v, want the later event's set and gains", got.Labels, got.Seen, got.Change)
+		}
+		if s := got.Second; !slices.Equal(s.Credited, []string{"bug", "implement"}) || !slices.Equal(s.Gone, []string{"docs"}) || s.Opened {
+			t.Fatalf("the second after an update = %+v, want the later event's: [bug implement] credited, [docs] gone, not the opening's", s)
 		}
 		// The same issue under another webhook is another memory.
 		if ok, err := st.Remember(ctx, labelRecord([]string{"implement"}, stamped)); err != nil || !ok {

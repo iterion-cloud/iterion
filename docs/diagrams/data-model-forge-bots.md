@@ -137,11 +137,12 @@ erDiagram
         string webhook_id FK "webhook_configs._id"
         string project_path
         string subject_id "issue:<n>"
-        array labels "the issue's label set at its last delivery, sorted"
+        array labels "the issue's label set at its last delivery - within one second, every label that second's events showed; sorted"
         datetime issue_updated_at "the FORGE's own stamp of the issue - the ordering key, zero when absent or too far ahead of the server"
         datetime seen_at
         object seen "what the last event made the issue gain - added labels, and whether that could be told"
         object change "the last label change judged - its added labels and the hash of its body, which names its replay"
+        object second "the ledger of issue_updated_at's second - the set it started from and whether that is known, the labels its changes were credited with, those of its start shown gone, whether it holds the opening"
     }
     webhook_configs ||--o{ webhook_deliveries : "webhook_id"
     webhook_configs ||--o{ webhook_deferred_launches : "webhook_id"

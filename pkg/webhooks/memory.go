@@ -385,8 +385,7 @@ func (s *MemoryIssueLabelStore) Get(_ context.Context, key string) (IssueLabels,
 	if !ok {
 		return IssueLabels{}, ErrNotFound
 	}
-	rec.Labels = slices.Clone(rec.Labels)
-	return rec, nil
+	return cloneIssueLabels(rec), nil
 }
 
 func (s *MemoryIssueLabelStore) Remember(_ context.Context, rec IssueLabels) (bool, error) {
@@ -397,9 +396,20 @@ func (s *MemoryIssueLabelStore) Remember(_ context.Context, rec IssueLabels) (bo
 	if prev, ok := s.rows[rec.ID]; ok && IssueLabelsStale(rec.IssueUpdatedAt, prev.IssueUpdatedAt) {
 		return false, nil // a NEWER event is already remembered
 	}
-	rec.Labels = slices.Clone(rec.Labels)
-	s.rows[rec.ID] = rec
+	s.rows[rec.ID] = cloneIssueLabels(rec)
 	return true, nil
+}
+
+// cloneIssueLabels copies every slice of a record, so the store and its
+// caller never share one.
+func cloneIssueLabels(rec IssueLabels) IssueLabels {
+	rec.Labels = slices.Clone(rec.Labels)
+	rec.Second.Base = slices.Clone(rec.Second.Base)
+	rec.Second.Credited = slices.Clone(rec.Second.Credited)
+	rec.Second.Gone = slices.Clone(rec.Second.Gone)
+	rec.Seen.Added = slices.Clone(rec.Seen.Added)
+	rec.Change.Added = slices.Clone(rec.Change.Added)
+	return rec
 }
 
 // MemoryCounter is an in-process monthly Counter. Production uses the

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,8 +19,8 @@ import (
 // label it added, so its lane needs no memory. A Forgejo or Gitea hook
 // reports a label change as the issue's whole resulting set (`label_updated`,
 // `label_cleared`) and never says which labels were added: the added ones
-// are the difference against the set the previous issues event of the same
-// issue showed, which the server remembers (webhooks.IssueLabelStore) as
+// are the difference against the set the issue carried when the change's
+// second started, which the server remembers (webhooks.IssueLabelStore) as
 // each issues delivery arrives.
 
 const (
@@ -35,13 +36,29 @@ const (
 	// webhook, a project path and a subject are a few hundred bytes at most.
 	// A longer key is not a path, and is not remembered.
 	issueLabelKeyMaxBytes = 1024
-	// issueLabelsSetMaxBytes bounds the label names an issue's memory holds.
-	// The memory keeps the set three times over — the set, what the last
-	// event made the issue gain, what the last change added — and a forge's
-	// label names are short (Forgejo and Gitea cap a name at 50 characters).
-	// A set this long is no set a forge shows; it would be a signed delivery
-	// buying durable storage, and is not remembered.
+	// issueLabelsSetMaxBytes bounds the labels an issue's memory holds, as
+	// stored: each name and what its document spends on it
+	// (issueLabelStoredOverhead). Every set the memory keeps is drawn from
+	// the labels of one second, which this bounds — the issue's labels, where
+	// the second started, what its changes were credited with, what it
+	// showed gone, what the last event and the last change added — so a
+	// record stays under six times the bound — 24 KiB, and its key. A
+	// forge's label names are short (Forgejo and Gitea cap a name at 50
+	// characters): this holds 68 such names in ASCII, or 25 of 50 CJK
+	// characters. A longer set is unlikely on an issue and would let a
+	// signed delivery buy durable storage, so it is not remembered — unless
+	// ITERION_WEBHOOK_ISSUE_LABELS_MAX_BYTES raises the bound
+	// (issueLabelsSetMax).
 	issueLabelsSetMaxBytes = 4096
+	// issueLabelStoredOverhead is what a BSON document spends on one string
+	// of an array besides its bytes: the element's type, its index key and
+	// the key's NUL (three digits under a thousand elements), the string's
+	// length and its NUL.
+	issueLabelStoredOverhead = 10
+	// issueLabelCreationSkew is how far after an issue's creation its own
+	// label change may be stamped: the forge notifies both within instants,
+	// and a second's boundary can fall between their stamps.
+	issueLabelCreationSkew = 5 * time.Second
 )
 
 // issueLabelChange is what one Forgejo/Gitea issues delivery says about the
@@ -67,10 +84,11 @@ type issueLabelChange struct {
 	// nothing.
 	stale bool
 	// setUnchanged says the delivery is a label change that left the issue's
-	// labels exactly as its last event showed them: the label event of the
-	// issue's creation, a change between two events iterion never received —
-	// a removal the forge could not deliver — or one that came and went
-	// within the set.
+	// labels exactly as the events seen here showed them: the label event of
+	// the issue's creation, a change between two events iterion never
+	// received — a removal the forge could not deliver — or a removal made in
+	// the second the label was applied in, which the memory keeps the label
+	// through.
 	setUnchanged bool
 	// atOpening says the change is the label event of the issue's creation:
 	// stamped in the second the issue was created in, and showing a set an
@@ -80,6 +98,11 @@ type issueLabelChange struct {
 	// seenGone says the delivery is the replay of a change at least one of
 	// whose labels a later event showed gone from the issue.
 	seenGone bool
+	// unordered names the labels the change shows that another change of the
+	// same second showed removed from where the second started: which of the
+	// two came last is not told. The issue's next label change that still
+	// shows one is credited with it.
+	unordered []string
 	// refused, when set, is the reason the memory could not be used at all;
 	// the delivery answers it and launches nothing.
 	refused string
@@ -91,21 +114,21 @@ type issueLabelChange struct {
 // memory an issue's first label change is diffed against — and a label
 // change is additionally told what it added:
 //
-//   - against the remembered set, normally;
+//   - against the set the issue carried when the change's second started,
+//     less what a change of that second was already credited with. An
+//     issue's creation notifies its labels, its assignees and its milestone
+//     in one go, and an API edit of an issue notifies its title, its
+//     content, its assignees and its milestone in one request: several
+//     events of one second, whose deliveries need not keep their order, so
+//     the event remembered just before a change may be older than it;
 //   - as it added the first time, when its own bytes come back: the forge's
 //     replay of a delivery that failed after the memory moved — less any of
 //     its labels a later event showed gone from the issue. The lane then
-//     decides whether to launch;
-//   - as the gain of a non-label event of the same second that showed the
-//     change's resulting set first. An issue's creation notifies its labels,
-//     its assignees and its milestone in one go, and an API edit of an issue
-//     notifies its title, its content, its assignees and its milestone in one
-//     request: several events of one second, whose deliveries need not keep
-//     their order.
+//     decides whether to launch.
 //
-// An issue's creation notifies its label change in the opening's own second.
-// That change shows the set the opening showed and is no label gesture: its
-// row says the label was present at the opening.
+// An issue's creation notifies its label change within instants of its
+// opening. That change shows the set the opening showed and is no label
+// gesture: its row says the label was present at the opening.
 //
 // A GitHub-shaped payload (an explicit `labeled` action naming its label) is
 // taken at its word: it names what it added, whatever forge sent it.
@@ -138,7 +161,18 @@ func (s *Server) forgejoIssueLabels(ctx context.Context, cfg webhooks.Config, p 
 	// remembered is skipped and said; a label change answers why it launches
 	// nothing. Neither is an error: nothing is retried, and nothing is lost
 	// that a shorter delivery would have kept.
+	notHeld := func(reason, what string, n, bound int) (issueLabelChange, error) {
+		if ch.changed {
+			ch.refused = reason
+		} else {
+			s.warnf("webhooks: %s/%s %s: %s %d bytes, over the %d remembered: this event is not remembered",
+				cfg.Provider, meta.ProjectPath, meta.SubjectID, what, n, bound)
+		}
+		return ch, nil
+	}
 	if len(key) > issueLabelKeyMaxBytes {
+		// The project and the subject are the long part: the log names
+		// neither.
 		if ch.changed {
 			ch.refused = issueLabelsKeyTooLong
 		} else {
@@ -147,14 +181,9 @@ func (s *Server) forgejoIssueLabels(ctx context.Context, cfg webhooks.Config, p 
 		}
 		return ch, nil
 	}
-	if n := issueLabelsBytes(set); n > issueLabelsSetMaxBytes {
-		if ch.changed {
-			ch.refused = issueLabelsSetTooLong
-		} else {
-			s.warnf("webhooks: %s/%s %s: the issue's labels are %d bytes, over the %d remembered: this event is not remembered",
-				cfg.Provider, meta.ProjectPath, meta.SubjectID, n, issueLabelsSetMaxBytes)
-		}
-		return ch, nil
+	setMax := s.issueLabelsSetMax()
+	if n := issueLabelsBytes(set); n > setMax {
+		return notHeld(issueLabelsSetTooLong, "the issue's labels are", n, setMax)
 	}
 	var prev webhooks.IssueLabels
 	err := func() error {
@@ -176,14 +205,33 @@ func (s *Server) forgejoIssueLabels(ctx context.Context, cfg webhooks.Config, p 
 	known := err == nil
 	now := s.gateNow()
 	stamp := forgeIssueStamp(p.UpdatedAt, now)
-	// An issue's creation notifies its label change in the same second as
-	// its opening: a label change stamped in the issue's creation second and
-	// showing a set an event of that second showed is the creation's own.
+	// An issue's creation notifies its label change within instants of its
+	// opening: a label change stamped that close to the creation is the
+	// creation's own.
 	atCreation := false
-	if created := forgeIssueStamp(p.CreatedAt, now); !created.IsZero() && !stamp.IsZero() {
-		atCreation = created.Equal(stamp)
+	if created := forgeIssueStamp(p.CreatedAt, now); !created.IsZero() && !stamp.IsZero() &&
+		!stamp.Before(created) && stamp.Before(created.Add(issueLabelCreationSkew)) {
+		atCreation = true
 	}
-	gain := webhooks.IssueLabelGain{Added: webhooks.AddedIssueLabels(set, prev.Labels), Known: known}
+	// The second, and where it started. A new second starts from the labels
+	// the previous one ended on; an issue never seen before starts unknown.
+	same := known && !stamp.IsZero() && stamp.Equal(prev.IssueUpdatedAt)
+	second := prev.Second
+	if !known {
+		second = webhooks.IssueLabelSecond{}
+	} else if !same {
+		second = webhooks.IssueLabelSecond{Base: webhooks.AddedIssueLabels(prev.Labels, prev.Second.Gone), Known: true}
+	}
+	// Inside one second the memory keeps every label an event of the second
+	// showed: which of them came last is not told.
+	labels := set
+	if same {
+		labels = webhooks.UnionIssueLabels(prev.Labels, set)
+		if n := issueLabelsBytes(labels); n > setMax {
+			return notHeld(issueLabelsSetTooLong, "the labels this second's events showed are", n, setMax)
+		}
+	}
+	gain := webhooks.IssueLabelGain{Added: webhooks.AddedIssueLabels(set, second.Base), Known: known && second.Known}
 	switch {
 	case ch.changed:
 		gain.IsChange = true
@@ -192,11 +240,10 @@ func (s *Server) forgejoIssueLabels(ctx context.Context, cfg webhooks.Config, p 
 			ch.firstSight = true
 		case payloadHash != "" && payloadHash == prev.Change.Hash:
 			// The replay of the last change judged: it added what it added
-			// then. Only a label change would have replaced it, so the set
-			// remembered since is the one it left — unless a later event
-			// showed one of its labels gone, its removal never delivered:
-			// what the memory no longer holds is not added again. Nothing
-			// new is remembered.
+			// then. Only a label change would have replaced it, so the
+			// labels the memory still holds are those it left — a label a
+			// later event showed gone is not added again. Nothing new is
+			// remembered.
 			if !prev.Change.Known {
 				ch.firstSight = true
 			} else {
@@ -210,37 +257,61 @@ func (s *Server) forgejoIssueLabels(ctx context.Context, cfg webhooks.Config, p 
 				ch.setUnchanged = len(ch.added) == 0 && len(set) > 0 && slices.Equal(set, prev.Labels)
 			}
 			return ch, nil
-		case sameSecondTwin(prev, stamp, set):
-			// Another event of the same second showed this change's set
-			// first: what it made the issue gain is what this change added.
-			if !prev.Seen.Known {
-				// Which labels the change added cannot be told — and the
-				// memory keeps that of the change, so its replay says so too.
-				gain.Known = false
+		case !second.Known:
+			// The second began with a first sight and the opening has not
+			// come: which labels a change of it added is not guessed.
+			gain.Known = false
+			if sameSecondTwin(prev, stamp, set) && !prev.Seen.Known {
 				ch.twinUnknown = true
 			} else {
-				ch.added = append(ch.added, prev.Seen.Added...)
-				gain.Added = slices.Clone(prev.Seen.Added)
-				ch.setUnchanged = len(ch.added) == 0 && len(set) > 0
+				ch.firstSight = true
 			}
 		default:
-			ch.added = append(ch.added, gain.Added...)
-			ch.setUnchanged = len(set) > 0 && slices.Equal(set, prev.Labels)
+			// A label change is credited with what the second added, less
+			// what a change of it was already credited with.
+			creditedBefore := second.Credited
+			ch.added = webhooks.AddedIssueLabels(gain.Added, creditedBefore)
+			gain.Added = slices.Clone(ch.added)
+			second.Credited = webhooks.UnionIssueLabels(creditedBefore, ch.added)
+			// Nothing gained: the issue's labels are as the last event showed
+			// them, and a label already there is no gesture.
+			ch.setUnchanged = len(ch.added) == 0 && len(set) > 0 && slices.Equal(set, prev.Labels)
 		}
-		// No label change was judged since the memory was seeded, so the set
-		// an event of the creation second showed is the opening's own.
-		ch.atOpening = ch.setUnchanged && atCreation && !prev.Change.Known
+		// A label the second started with and a change of it showed gone is
+		// not on the issue as the next second starts: applied again then, it
+		// is credited again. It stays gone for the whole second — a change
+		// delivered after it may be older and still show the label. A label
+		// the second itself applied is left alone: a change delivered out of
+		// order may show it absent before the change that applied it was
+		// read, and reading that as gone would launch twice for one
+		// application.
+		second.Gone = webhooks.UnionIssueLabels(second.Gone, webhooks.AddedIssueLabels(second.Base, set))
+		if !ch.firstSight && !ch.twinUnknown {
+			ch.unordered = slices.DeleteFunc(slices.Clone(set), func(l string) bool { return !slices.Contains(second.Gone, l) })
+		}
+		// No label change was judged since the memory was seeded, so a
+		// label the second started with was present at the opening.
+		ch.atOpening = ch.setUnchanged && !prev.Change.Known && (second.Opened || atCreation)
 	case p.IsOpened():
-		// An issue's opening has no labels before it: its labels were present
-		// from the first instant, none was applied. It is known — and the
-		// label change the forge sends in the opening's second shows that
-		// same set, gaining nothing.
-		gain = webhooks.IssueLabelGain{Known: true}
+		// An issue's opening is where its second starts: the issue had no
+		// labels before, so the ones it shows were present from the first
+		// instant, and gained by no gesture.
+		second = webhooks.IssueLabelSecond{Base: set, Known: true, Opened: true}
+		if same && prev.Seen.IsChange {
+			// Delivered after a change of its second: it says where the
+			// second started, and moves nothing else.
+			labels, gain = prev.Labels, prev.Seen
+		} else {
+			gain = webhooks.IssueLabelGain{Known: true}
+		}
+	case same && prev.Seen.IsChange:
+		// An event that changes no label, delivered after the change of its
+		// second, shows that second's earlier state or a later one: either
+		// way the change said what the second added, and it moves nothing.
+		return ch, nil
 	case sameSecondTwin(prev, stamp, set):
-		// A further event of that second shows the same set: it gained
-		// nothing by itself, and the change of that second still adds what
-		// the first one showed the issue gain — kept, not replaced by an
-		// empty difference.
+		// An issue whose second began with a first sight: a further event
+		// of it shows the same set and keeps the first one's word.
 		gain = webhooks.IssueLabelGain{Added: slices.Clone(prev.Seen.Added), Known: prev.Seen.Known}
 	}
 	if !p.HasIssueLabels {
@@ -252,11 +323,12 @@ func (s *Server) forgejoIssueLabels(ctx context.Context, cfg webhooks.Config, p 
 		WebhookID:      cfg.ID,
 		ProjectPath:    meta.ProjectPath,
 		SubjectID:      meta.SubjectID,
-		Labels:         set,
+		Labels:         labels,
 		IssueUpdatedAt: stamp,
 		SeenAt:         s.gateNow().UTC(),
 		Seen:           gain,
 		Change:         prev.Change,
+		Second:         second,
 	}
 	if ch.changed {
 		next.Change = webhooks.IssueLabelGain{IsChange: true, Added: gain.Added, Known: gain.Known, Hash: payloadHash}
@@ -271,18 +343,39 @@ func (s *Server) forgejoIssueLabels(ctx context.Context, cfg webhooks.Config, p 
 		return ch, nil
 	}
 	if !accepted {
-		// The difference was taken against a newer state: it names nothing.
+		// The event carries the issue as it was before one already
+		// remembered: it names nothing.
 		ch.stale = true
-		ch.added, ch.firstSight, ch.twinUnknown, ch.setUnchanged, ch.atOpening, ch.seenGone = nil, false, false, false, false, false
+		ch.added, ch.firstSight, ch.twinUnknown, ch.setUnchanged, ch.atOpening, ch.seenGone, ch.unordered = nil, false, false, false, false, false, nil
 	}
 	return ch, nil
 }
 
-// issueLabelsBytes is the total length of a label set's names.
+// issueLabelsSetMax is the bound on the labels an issue's memory holds:
+// issueLabelsSetMaxBytes, or ITERION_WEBHOOK_ISSUE_LABELS_MAX_BYTES on an
+// instance whose issues carry longer label sets. A record weighs up to six
+// times the bound. A value that is no positive byte count keeps the default,
+// and the log says so.
+func (s *Server) issueLabelsSetMax() int {
+	raw := strings.TrimSpace(envOperator("ITERION_WEBHOOK_ISSUE_LABELS_MAX_BYTES"))
+	if raw == "" {
+		return issueLabelsSetMaxBytes
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 {
+		s.warnf("webhooks: ITERION_WEBHOOK_ISSUE_LABELS_MAX_BYTES=%q is not a positive byte count: the label memory keeps its default bound of %d bytes",
+			raw, issueLabelsSetMaxBytes)
+		return issueLabelsSetMaxBytes
+	}
+	return n
+}
+
+// issueLabelsBytes is what a label set weighs as the memory stores it: its
+// names' total length, and issueLabelStoredOverhead per name.
 func issueLabelsBytes(set []string) int {
 	n := 0
 	for _, l := range set {
-		n += len(l)
+		n += len(l) + issueLabelStoredOverhead
 	}
 	return n
 }
@@ -339,6 +432,8 @@ func (s *Server) answerUnclaimedLabelChange(ctx context.Context, w http.Response
 		reason = issueLabelsStale
 	case change.seenGone && triggerLabel:
 		reason = issueLabelsSeenGone
+	case webhooks.FirstMatchingLabel(cfg.LabelAllowlist, change.unordered) != "":
+		reason = issueLabelsUnordered
 	case change.setUnchanged && triggerLabel:
 		reason = issueLabelsSetUnchanged
 		if cfg.AutoImplementOnOpen && change.atOpening {
@@ -442,10 +537,12 @@ const (
 	// issue whose earlier labels were never seen.
 	issueLabelsTwinUnknown = "label change whose resulting labels an event of the same second showed first, on an issue whose previous labels are unknown: nothing launched — remove and re-apply the label to trigger"
 	// issueLabelsSetUnchanged is the reason of a label change that left the
-	// issue's labels as its last event showed them while they carry a
-	// trigger label: the change that follows an opening with the label, or a
-	// re-application whose removal was never delivered.
-	issueLabelsSetUnchanged = "label change left the issue's labels as its last event seen here — a label already present at the opening, or a removal that was never delivered: remove and re-apply the trigger label to launch"
+	// issue's labels as the events seen here showed them while they carry a
+	// trigger label: the change that follows an opening with the label, a
+	// re-application whose removal was never delivered, or one whose removal
+	// fell in the second the label was applied in — inside one second the
+	// memory does not tell which change came last.
+	issueLabelsSetUnchanged = "label change left the issue's labels as the events seen here showed them — a label already present at the opening, a removal that was never delivered, or one made in the very second the label was applied: remove and re-apply the trigger label to launch"
 	// issueLabelsAtOpening is the reason of the label event of an issue's
 	// creation on a webhook whose zero-touch lane launched the opening: the
 	// label was present when the issue opened, and there is nothing to do.
@@ -453,6 +550,11 @@ const (
 	// issueLabelsSeenGone is the reason of the replay of a label change a
 	// later event showed at least one label gone from the issue.
 	issueLabelsSeenGone = "label change replayed after a later event showed its label gone from the issue (its removal was never delivered): nothing launched"
+	// issueLabelsUnordered is the reason of a label change showing a trigger
+	// label that another change of the same second removed from the issue:
+	// which came last is not told, so the label is credited to the issue's
+	// next label change that still shows it.
+	issueLabelsUnordered = "label change showing a trigger label that another change of the same second removed: which came last is not told — the issue's next label change that still shows the label launches it"
 	// issueLabelsStale is the reason of a label change older than an event
 	// already remembered for its issue.
 	issueLabelsStale = "label change older than an event already seen for this issue: nothing launched"
@@ -461,7 +563,7 @@ const (
 	issueLabelsKeyTooLong = "label change on an issue whose project or number is too long to be remembered: nothing launched"
 	// issueLabelsSetTooLong is the reason of a label change whose label set
 	// is too long to be remembered.
-	issueLabelsSetTooLong = "label change on an issue whose labels are too long to be remembered: nothing launched"
+	issueLabelsSetTooLong = "label change on an issue whose labels are too long to be remembered (ITERION_WEBHOOK_ISSUE_LABELS_MAX_BYTES raises the bound): nothing launched"
 	// issueLabelsUnavailable names a label memory that could not be read or
 	// written, in the retryable refusal's audit row.
 	issueLabelsUnavailable = "label memory unavailable: "

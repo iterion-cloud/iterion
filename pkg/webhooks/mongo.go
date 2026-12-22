@@ -552,6 +552,7 @@ func (s *MongoIssueLabelStore) Remember(ctx context.Context, rec IssueLabels) (b
 		"seen_at":          rec.SeenAt,
 		"seen":             rec.Seen,
 		"change":           rec.Change,
+		"second":           rec.Second,
 	}
 	// Update-then-insert CAS, for the reason the deferred launch store gives:
 	// an upsert whose filter misses the existing (newer) record would answer

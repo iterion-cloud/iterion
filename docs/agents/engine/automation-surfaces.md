@@ -61,7 +61,7 @@ and the forges do not say the same thing. GitHub names the added label
 `labeled` action: a change is one `label_updated` carrying the issue's whole
 resulting set, under the `issue_label` subscription, and their delivery id
 names the delivery task (a replay keeps the bytes under a new id). The added
-labels are diffed against a label memory
+labels are diffed against a label memory of where the change's second began
 ([pkg/server/forge_issue_labels.go](../../../pkg/server/forge_issue_labels.go),
 ADR-192), and a change the memory cannot answer launches nothing. Read a
 forge's own source before trusting a wire shape: `prforge.ParseIssues` had
