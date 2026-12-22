@@ -84,11 +84,11 @@ before any write, so a successor born after a prune survives, reports a
 finished removal, and answers a complete tombstone as nothing to do.
 On Mongo the sweep of a pending cleanup is claimed in the transaction that
 decides it, one call at a time: a call that meets a live claim sweeps
-nothing — the decided-only delete answers the held cleanup
-(`store.ErrRunDeletionHeld`; the handler of `DELETE /api/runs/{id}` answers
-it 409), a plain `DeleteRun` answers as a gone run's — so a second call
-never sweeps beside the holder to outlive its completion and empty a
-successor's objects. The decided-only delete keeps its claim while it
+nothing and answers the held cleanup (`store.ErrRunDeletionHeld`) — the
+decided-only delete and a plain or bound `DeleteRun` alike; the handler of
+`DELETE /api/runs/{id}` answers it 409, the org purge withholds its pass —
+so a second call never sweeps beside the holder to outlive its completion
+and empty a successor's objects, nor reports a deletion whose objects stand. The decided-only delete keeps its claim while it
 sweeps and gives it back when the sweep fails or its caller goes away; a
 holder that learns its claim is no longer its own has the context of its
 sweep cancelled and completes nothing. A claim no call kept for five
@@ -179,8 +179,9 @@ message is added: older studios, runners and CLIs see the same wire.
   socket's origin right after `originHolds`, under DisableAuth's dev identity
   as under a credential: its read door binds only the header it observes.
 - A bound delete racing another delete of its run answers 204 on Mongo (the
-  tombstone keeps the birth: the idempotent success) and 409 on the filesystem
-  (`ErrRunDeleted`); neither reaches another run.
+  tombstone keeps the birth: the idempotent success; 409 while another call
+  holds its cleanup) and 409 on the filesystem (`ErrRunDeleted`); neither
+  reaches another run.
 - An interaction answer's auto-resume sends no answers, which
   `validateResumable` refuses for a run paused on a human: that resume does not
   run, expected or not.

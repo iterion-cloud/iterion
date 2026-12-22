@@ -383,7 +383,9 @@ type RunStore interface {
 	// document, events, seq counter, interactions, queued user-messages,
 	// artifacts and attachments). Backs the DELETE /api/runs/{id} admin
 	// action. Idempotent: deleting an already-gone run is a no-op, not an
-	// error. Tenant-scoped when the ctx carries a tenant.
+	// error. A deletion whose cleanup another call still holds is not gone
+	// yet: a store that claims its cleanups answers ErrRunDeletionHeld and
+	// sweeps nothing. Tenant-scoped when the ctx carries a tenant.
 	DeleteRun(ctx context.Context, id string) error
 
 	// Capabilities — déclarées par chaque impl pour que les

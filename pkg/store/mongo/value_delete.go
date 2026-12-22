@@ -108,10 +108,11 @@ func errDecidedDeletionGone(id string) error {
 	return fmt.Errorf("store/mongo: delete run %s: its deletion is no longer decided, the tombstone is gone: %w", id, store.ErrRunNotFound)
 }
 
-// errDecidedDeletionHeld answers a decided deletion whose pending cleanup
-// another call holds: a claim kept more recently than valueCleanupClaimLease.
-// This call swept nothing; the holder completes, or its claim ages and a
-// later call takes the cleanup over. It carries store.ErrRunDeletionHeld.
+// errDecidedDeletionHeldSince answers a delete — the decided-only delete or
+// DeleteRun — that met the pending cleanup of a decided deletion in another
+// call's hands: a claim kept more recently than valueCleanupClaimLease. This
+// call swept nothing; the holder completes, or its claim ages and a later
+// call takes the cleanup over. It carries store.ErrRunDeletionHeld.
 func errDecidedDeletionHeldSince(id string, since time.Time) error {
 	return fmt.Errorf("store/mongo: delete run %s: the cleanup of the decided deletion is held by another call since %s: %w", id, since.UTC().Format(time.RFC3339), store.ErrRunDeletionHeld)
 }
@@ -210,10 +211,10 @@ func (h *valueCleanupHolder) isCompleted() bool {
 //
 // A pending cleanup the call did not plant is claimed in that same
 // transaction (claimValueCleanup): the call that takes the claim sweeps, a
-// call that meets a live one sweeps nothing. The decided-only delete answers
-// store.ErrRunDeletionHeld; a plain DeleteRun answers as a gone run's (nil,
-// nothing pending for it): the tombstone stands and its holder finishes the
-// cleanup.
+// call that meets a live one sweeps nothing and answers
+// store.ErrRunDeletionHeld — the decided-only delete, a plain or a bound
+// DeleteRun alike: the tombstone stands, its holder finishes the cleanup, and
+// no caller reports a deletion whose objects still stand.
 func (s *Store) beginValueDeletion(ctx context.Context, id string) (valueDeletion, bool, error) {
 	var target valueDeletion
 	pending := false
@@ -298,13 +299,7 @@ func (s *Store) beginValueDeletion(ctx context.Context, id string) (valueDeletio
 				return nil, err
 			}
 			if !taken {
-				if decided {
-					return nil, errDecidedDeletionHeldSince(id, claim.At)
-				}
-				// Nothing is pending for this call: DeleteRun answers as a
-				// gone run's and sweeps nothing.
-				pending = false
-				return nil, nil
+				return nil, errDecidedDeletionHeldSince(id, claim.At)
 			}
 			target.ClaimedAt = claim.At
 			return nil, nil

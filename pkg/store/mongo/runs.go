@@ -120,7 +120,10 @@ func listingRecord(id string, r store.Run) (*store.Run, error) {
 // (Mongo), and every artifact + attachment blob. Tenant-scoped when the
 // ctx carries a tenant, so a tenant can only delete its own runs.
 // Idempotent — a gone run is a no-op. A delete bound to a run no document
-// holds any more is refused instead (boundDeletionAbsence).
+// holds any more is refused instead (boundDeletionAbsence). A delete that
+// meets the pending cleanup of a deletion another call holds sweeps nothing
+// and answers store.ErrRunDeletionHeld (beginValueDeletion): that deletion
+// is not finished yet.
 //
 // Order: retain the original format, write its pending tombstone, sweep only
 // its namespaces, then remove child metadata and mark cleanup complete under

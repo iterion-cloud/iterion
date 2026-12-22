@@ -435,3 +435,62 @@ func TestHandleDeleteRun_MongoHeldCleanupAnswers409(t *testing.T) {
 		t.Fatalf("the DELETE that met the held cleanup left %d of the run's %d event(s) (%v), want all", after, before, err)
 	}
 }
+
+// TestHandleDeleteRun_MongoBoundDeleteUnderAHeldCleanupAnswers409: the read
+// door serves the run live, and before the service's bound DeleteRun another
+// delete plants the tombstone and stops part-way, and a decided retry claims
+// its cleanup and is still sweeping it. The DELETE sweeps nothing and answers
+// 409 (store.ErrRunDeletionHeld), never the 204 of a finished deletion, and
+// asks for no audit row: the tombstone stays pending under the holder's
+// claim, beside the run's events.
+func TestHandleDeleteRun_MongoBoundDeleteUnderAHeldCleanupAnswers409(t *testing.T) {
+	blobs := &decidedStoppedBlob{}
+	var hooked *decidedHookMongoStore
+	fx := newDecidedMongoFixture(t, blobs, func(ms *mongostore.Store) store.RunStore {
+		hooked = &decidedHookMongoStore{Store: ms}
+		return hooked
+	})
+	runs := fx.ms.DB().Collection("runs")
+	events := fx.ms.DB().Collection("events")
+	before, err := events.CountDocuments(fx.ctx, bson.M{"run_id": "r"})
+	if err != nil || before == 0 {
+		t.Fatalf("fixture: run r has %d event(s) (%v), want at least one", before, err)
+	}
+	heldAt := time.Now().UTC().Truncate(time.Millisecond)
+	// The hook runs on the handler's goroutine: it records its failure for
+	// the test to report.
+	var fixtureErr error
+	hooked.window.Arm(func() {
+		blobs.refusing.Store(true)
+		if err := fx.ms.DeleteRun(fx.ctx, "r"); err == nil {
+			fixtureErr = errors.New("the delete meant to stop part-way completed")
+			return
+		}
+		_, fixtureErr = runs.UpdateOne(fx.ctx, bson.M{"_id": "r"}, bson.M{"$set": bson.M{"value_cleanup_claimed_at": heldAt, "value_cleanup_renewed_at": heldAt}})
+	})
+
+	code := fx.deleteRun(t)
+	if fixtureErr != nil {
+		t.Fatalf("fixture: %v", fixtureErr)
+	}
+	if hooked.deletes != 1 || hooked.decided != 0 {
+		t.Fatalf("fixture: the service made %d DeleteRun and %d decided delete call(s), want the bound DeleteRun alone", hooked.deletes, hooked.decided)
+	}
+	if code != http.StatusConflict {
+		t.Fatalf("the bound DELETE whose cleanup another call holds answered %d, want 409: the deletion is not finished", code)
+	}
+	fx.requireAuditInserts(t, 0, 0, "in all: a held cleanup records no deletion")
+	raw, err := runs.FindOne(fx.ctx, bson.M{"_id": "r"}).Raw()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pending, ok := raw.Lookup("value_cleanup_pending").BooleanOK(); !ok || !pending {
+		t.Fatalf("the DELETE that met the held cleanup records value_cleanup_pending = %v, want the cleanup still pending", raw.Lookup("value_cleanup_pending"))
+	}
+	if got, ok := raw.Lookup("value_cleanup_claimed_at").TimeOK(); !ok || !got.Equal(heldAt) {
+		t.Fatalf("the DELETE that met the held cleanup left value_cleanup_claimed_at = %v, want the holder's %s", raw.Lookup("value_cleanup_claimed_at"), heldAt)
+	}
+	if after, err := events.CountDocuments(fx.ctx, bson.M{"run_id": "r"}); err != nil || after != before {
+		t.Fatalf("the DELETE that met the held cleanup left %d of the run's %d event(s) (%v), want all", after, before, err)
+	}
+}

@@ -469,14 +469,21 @@ func TestDecidedDeleteMongoGivesItsClaimBackWhenItsSweepFails(t *testing.T) {
 	requireNoCleanupClaim(t, s, ctx, id)
 }
 
-// TestDeleteRunMongoLeavesAHeldCleanupToItsHolder: a plain DeleteRun that
-// meets a pending cleanup another call holds answers as a gone run's, nil,
-// and sweeps nothing: the claim, the cleanup state and the run's records
-// stand as they were. The holder then completes under its own claim.
+// TestDeleteRunMongoLeavesAHeldCleanupToItsHolder: a DeleteRun that meets a
+// pending cleanup another call holds — plain, or bound to the run as a read
+// door saw it live before the deletion stopped — sweeps nothing and answers
+// store.ErrRunDeletionHeld, never the nil of a finished deletion, which its
+// caller would report while the run's records still stand: the claim, the
+// cleanup state and the run's records stand as they were. The holder then
+// completes under its own claim.
 func TestDeleteRunMongoLeavesAHeldCleanupToItsHolder(t *testing.T) {
 	s, ctx := valueFormatMongo(t, false)
 	const id = "decided-held-plain"
 	finishedMongoRun(t, s, ctx, id)
+	bound, _, err := store.ObserveRun(ctx, s, id)
+	if err != nil {
+		t.Fatalf("fixture: the read door on the live run = %v", err)
+	}
 	stageStoppedMongoDeletion(ctx, t, s, id)
 	real, ok := s.blob.(*inMemoryBlob)
 	if !ok {
@@ -487,8 +494,11 @@ func TestDeleteRunMongoLeavesAHeldCleanupToItsHolder(t *testing.T) {
 	t.Cleanup(func() { s.blob = real })
 	held := stageCleanupClaim(t, s, ctx, id, time.Now())
 
-	if err := s.DeleteRun(ctx, id); err != nil {
-		t.Fatalf("DeleteRun on a pending cleanup another call holds = %v, want nil: a gone run's no-op", err)
+	if err := s.DeleteRun(ctx, id); !errors.Is(err, store.ErrRunDeletionHeld) {
+		t.Fatalf("DeleteRun on a pending cleanup another call holds = %v, want %v: the deletion is not finished", err, store.ErrRunDeletionHeld)
+	}
+	if err := s.DeleteRun(bound, id); !errors.Is(err, store.ErrRunDeletionHeld) {
+		t.Fatalf("the bound DeleteRun on a pending cleanup another call holds = %v, want %v: the deletion is not finished", err, store.ErrRunDeletionHeld)
 	}
 	probe.requireNoSweep(t, "DeleteRun under a held cleanup")
 	requireCleanupState(t, s, ctx, id, true)
@@ -503,7 +513,7 @@ func TestDeleteRunMongoLeavesAHeldCleanupToItsHolder(t *testing.T) {
 		t.Fatalf("fixture: %s records no deleted_at (%v)", id, raw)
 	}
 	target := valueDeletion{Format: store.LegacyValueFormat, At: deletedAt, ClaimedAt: held}
-	err := s.completeValueDeletion(ctx, id, target, func(ctx context.Context) error {
+	err = s.completeValueDeletion(ctx, id, target, func(ctx context.Context) error {
 		_, err := s.events.DeleteMany(ctx, withTenantFilter(ctx, bson.M{"run_id": id}))
 		return err
 	})

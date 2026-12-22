@@ -35,11 +35,13 @@ type DecidedRunDeleter interface {
 	DeleteDecidedRun(ctx context.Context, id string) (finished bool, err error)
 }
 
-// ErrRunDeletionHeld answers a decided-only delete that met the cleanup of
-// the still-pending tombstone in another call's hands: this call swept
-// nothing. That call finishes the deletion, or stopped and its claim ages
-// out for a later call to take the cleanup over. A caller answers it as a
-// conflict to retry, never as a run that does not exist.
+// ErrRunDeletionHeld answers a delete — the decided-only delete, or the
+// DeleteRun of a store that claims its cleanups (Mongo) — that met the
+// cleanup of the still-pending tombstone in another call's hands: this call
+// swept nothing. That call finishes the deletion, or stopped and its claim
+// ages out for a later call to take the cleanup over. A caller answers it as
+// a conflict to retry, never as a run that does not exist nor as a
+// finished deletion.
 var ErrRunDeletionHeld = errors.New("store: the cleanup of the decided deletion is held by another call")
 
 // AsDecidedRunDeleter returns s as a DecidedRunDeleter, or nil for a store

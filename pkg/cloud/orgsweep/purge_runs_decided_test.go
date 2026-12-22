@@ -245,3 +245,69 @@ func TestPurgeStep_Mongo_RemovesNoSuccessorBornAfterTheDoorsRefusal(t *testing.T
 		t.Fatalf("the step made %d decided delete(s), want 1", runs.Decided)
 	}
 }
+
+// TestPurgeOrg_Mongo_AHeldCleanupWithholdsThePass: the door serves the run
+// live, and before the step's bound DeleteRun another delete plants the
+// tombstone and stops part-way, and a decided retry claims its cleanup and is
+// still sweeping it. The step sweeps nothing and fails with
+// store.ErrRunDeletionHeld: the pass is withheld — no deletion counted, no
+// Mongo row swept, no cascade — instead of reporting a run deleted whose
+// objects still stand. Once the holder finished the cleanup, the next pass
+// purges the org: a held cleanup keeps it pending for one pass, not for good.
+func TestPurgeOrg_Mongo_AHeldCleanupWithholdsThePass(t *testing.T) {
+	o := newOddRecordOrg(t)
+	tctx := store.WithTenant(o.ctx, o.team)
+	const id = "r-held"
+	storetest.FinishedRun(t, o.runs, tctx, id, "wf")
+	before := eventCount(t, o, id)
+	if before == 0 {
+		t.Fatalf("fixture: run %s has no event", id)
+	}
+	runs := &decidedHookMongoStore{Store: o.runs}
+	heldAt := time.Now().UTC().Truncate(time.Millisecond)
+	var fixtureErr error
+	runs.window.Arm(func() {
+		o.blobs.refusing.Store(true)
+		if err := o.runs.DeleteRun(tctx, id); err == nil {
+			fixtureErr = errors.New("the delete meant to stop part-way completed")
+			return
+		}
+		_, fixtureErr = o.runs.DB().Collection("runs").UpdateOne(tctx, bson.M{"_id": id}, bson.M{"$set": bson.M{"value_cleanup_claimed_at": heldAt, "value_cleanup_renewed_at": heldAt}})
+	})
+	o.purger.Runs = runs
+
+	deleted, err := o.purger.PurgeOrg(o.ctx, "org-odd")
+	if fixtureErr != nil {
+		t.Fatalf("fixture: %v", fixtureErr)
+	}
+	if runs.Deletes != 1 || runs.Decided != 0 {
+		t.Fatalf("fixture: the pass made %d DeleteRun and %d decided delete call(s), want the bound DeleteRun alone", runs.Deletes, runs.Decided)
+	}
+	if !errors.Is(err, store.ErrRunDeletionHeld) || deleted != 0 {
+		t.Fatalf("the pass whose run delete met a held cleanup = (%d, %v), want (0, %v): the pass is withheld", deleted, err, store.ErrRunDeletionHeld)
+	}
+	if o.cascaded {
+		t.Fatal("the withheld pass ran the identity cascade")
+	}
+	if !cleanupPending(t, o, id) {
+		t.Fatal("the withheld pass left no pending cleanup: the holder's sweep was taken from it")
+	}
+	if n := eventCount(t, o, id); n != before {
+		t.Fatalf("the withheld pass left %d of the run's %d event(s), want all: its Mongo sweep is withheld", n, before)
+	}
+
+	// The holder finishes: its claim is given back and a decided delete
+	// completes the cleanup.
+	if _, err := o.runs.DB().Collection("runs").UpdateOne(tctx, bson.M{"_id": id}, bson.M{"$unset": bson.M{"value_cleanup_claimed_at": "", "value_cleanup_renewed_at": ""}}); err != nil {
+		t.Fatal(err)
+	}
+	if finished, err := o.runs.DeleteDecidedRun(tctx, id); err != nil || !finished {
+		t.Fatalf("fixture: the holder's decided delete = (%v, %v), want the cleanup finished", finished, err)
+	}
+	if _, err := o.purger.PurgeOrg(o.ctx, "org-odd"); err != nil {
+		t.Fatalf("the pass after the holder finished = %v, want the org purged", err)
+	}
+	if !o.cascaded {
+		t.Fatal("the pass after the holder finished did not run the identity cascade")
+	}
+}
