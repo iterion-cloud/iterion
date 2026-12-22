@@ -41,7 +41,7 @@ func checkResetPolicy(ctx context.Context, ledger resetLedger, fleet migrate.Fle
 		return resetPolicy{}, errors.New("cannot read the fleet registry")
 	}
 	epoch := compiledEpoch()
-	have := migrate.NewCapabilities(epoch.Capabilities...)
+	have := migrate.NewCapabilities(advertisedCapabilities()...)
 	if assume {
 		if !slices.ContainsFunc(members, func(m queue.FleetMember) bool { return m.Role == queue.FleetRoleServer }) {
 			return resetPolicy{}, errors.New("the override requires a live server")

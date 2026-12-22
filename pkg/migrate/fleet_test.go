@@ -3,6 +3,7 @@ package migrate_test
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/migrate"
 	"github.com/iterion-cloud/iterion/pkg/migrate/migratetest"
 	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 const recordsCapability = "mfa-records-v1"
@@ -299,5 +301,123 @@ func TestW400ReclaimInterruptedBeforeAcknowledgement(t *testing.T) {
 	after, _, err := l.Entry(ctx, s.ID())
 	if err != nil || after.State != migrate.StateApplying || after.Apply == nil || !after.Apply.ClaimAcknowledgedAt.IsZero() || after.ClaimSnapshot != first.ClaimSnapshot || !after.FirstApplyAt().Equal(first.FirstApplyAt()) {
 		t.Fatal("unacknowledged reclaim did not preserve the prior epoch")
+	}
+}
+
+// exactMember is a live process advertising the epoch's capabilities and,
+// with token, the exact-births token after them, as presence publishes it.
+func exactMember(role, instance string, token bool) queue.FleetMember {
+	caps := []string{recordsCapability}
+	if token {
+		caps = append(caps, store.ExactBirthsToken)
+	}
+	return queue.FleetMember{Role: role, Instance: instance, Capabilities: caps}
+}
+
+// refusalNames requires a refusal that names the member and the token, and
+// no member that carries it.
+func refusalNames(t *testing.T, err error, member string, carriers ...string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("the exact-births barrier accepted a fleet where %s does not advertise %s", member, store.ExactBirthsToken)
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, strconv.Quote(member)) || !strings.Contains(msg, store.ExactBirthsToken) {
+		t.Fatalf("refusal %q does not name %s and %s", msg, member, store.ExactBirthsToken)
+	}
+	for _, c := range carriers {
+		if strings.Contains(msg, strconv.Quote(c)) {
+			t.Fatalf("refusal %q names %s, which advertises %s", msg, c, store.ExactBirthsToken)
+		}
+	}
+}
+
+// W1: a member with the epoch's capabilities but without the token is
+// refused, and named, whatever its role.
+func TestExactBirthsBarrierRefusesAndNamesAMemberWithoutTheToken(t *testing.T) {
+	for _, tc := range []struct {
+		name, missing string
+		members       []queue.FleetMember
+	}{
+		{"runner", "runner-old", []queue.FleetMember{
+			exactMember(queue.FleetRoleServer, "server-new", true),
+			exactMember(queue.FleetRoleRunner, "runner-old", false),
+		}},
+		{"server", "server-old", []queue.FleetMember{
+			exactMember(queue.FleetRoleServer, "server-new", true),
+			exactMember(queue.FleetRoleServer, "server-old", false),
+			exactMember(queue.FleetRoleRunner, "runner-new", true),
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fleetProbe{members: tc.members}
+			refusalNames(t, migrate.CheckExactBirthsFleet(t.Context(), f), tc.missing, "server-new", "runner-new")
+			if f.reads != 1 {
+				t.Fatalf("the barrier read the registry %d times, want once", f.reads)
+			}
+		})
+	}
+}
+
+// W2: an unreadable registry is a refusal that carries the read's error,
+// never a pass, however complete the fleet it would have listed.
+func TestExactBirthsBarrierRefusesAnUnreadableRegistry(t *testing.T) {
+	cause := errors.New("fleet registry unreachable")
+	f := &fleetProbe{err: cause, members: []queue.FleetMember{
+		exactMember(queue.FleetRoleServer, "server-new", true),
+		exactMember(queue.FleetRoleRunner, "runner-new", true),
+	}}
+	err := migrate.CheckExactBirthsFleet(t.Context(), f)
+	if !errors.Is(err, cause) {
+		t.Fatalf("barrier over an unreadable registry = %v, want a refusal wrapping %q", err, cause)
+	}
+	if err := migrate.CheckExactBirthsFleet(t.Context(), nil); err == nil {
+		t.Fatal("the barrier passed without a registry reader")
+	}
+}
+
+// W3: the barrier counts every member the engine floor leaves out: a
+// draining runner and a runner below the publishers' epoch still hold runs.
+func TestExactBirthsBarrierCountsDrainingAndOldEpochMembers(t *testing.T) {
+	server := exactMember(queue.FleetRoleServer, "server-new", true)
+	server.Epoch = 5
+	draining := exactMember(queue.FleetRoleRunner, "runner-draining", false)
+	draining.Epoch, draining.Draining = 5, true
+	fenced := exactMember(queue.FleetRoleRunner, "runner-fenced", false)
+	fenced.Epoch = 4
+	for _, tc := range []struct {
+		name   string
+		member queue.FleetMember
+	}{
+		{"draining runner", draining},
+		{"old-epoch runner", fenced},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fleetProbe{members: []queue.FleetMember{server, tc.member}}
+			refusalNames(t, migrate.CheckExactBirthsFleet(t.Context(), f), tc.member.Instance, server.Instance)
+		})
+	}
+}
+
+// W4: a fleet whose every member advertises the token passes, draining and
+// old-epoch runners included; a fleet with no live server does not.
+func TestExactBirthsBarrierAcceptsAFleetThatAdvertisesTheToken(t *testing.T) {
+	server := exactMember(queue.FleetRoleServer, "server-new", true)
+	server.Epoch = 5
+	runner := exactMember(queue.FleetRoleRunner, "runner-new", true)
+	runner.Epoch = 5
+	draining := exactMember(queue.FleetRoleRunner, "runner-draining", true)
+	draining.Epoch, draining.Draining = 5, true
+	fenced := exactMember(queue.FleetRoleRunner, "runner-fenced", true)
+	fenced.Epoch = 4
+	f := &fleetProbe{members: []queue.FleetMember{server, runner, draining, fenced}}
+	if err := migrate.CheckExactBirthsFleet(t.Context(), f); err != nil {
+		t.Fatalf("the barrier refused a fleet that advertises %s everywhere: %v", store.ExactBirthsToken, err)
+	}
+	for _, members := range [][]queue.FleetMember{{}, {runner, draining}} {
+		err := migrate.CheckExactBirthsFleet(t.Context(), &fleetProbe{members: members})
+		if err == nil || !strings.Contains(err.Error(), "no live server") {
+			t.Fatalf("barrier over %d members and no server = %v, want the no-live-server refusal", len(members), err)
+		}
 	}
 }

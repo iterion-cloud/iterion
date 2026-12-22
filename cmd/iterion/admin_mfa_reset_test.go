@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/migrate"
 	"github.com/iterion-cloud/iterion/pkg/pat"
 	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 type resetFixture struct {
@@ -92,6 +94,34 @@ func TestW262_W276_OfflineResetChecks(t *testing.T) {
 	if err != nil || !got.seal || got.records.FirstApplyAt() != at || got.records.ClaimSnapshot != "snapshot" || got.assumed {
 		t.Fatal("lost ledger state")
 	}
+}
+
+// W7: the offline override's assume path holds the fleet against what this
+// binary advertises. With the exact-births token among its tokens, a fleet
+// whose members advertise the epoch's capabilities and the token is
+// understood, a draining runner included; without it, the same fleet is not.
+func TestOfflineResetUnderstandsTheCapabilityTokensItAdvertises(t *testing.T) {
+	caps := slices.Concat(compiledEpoch().Capabilities, []string{store.ExactBirthsToken})
+	fleet := []queue.FleetMember{
+		{Role: queue.FleetRoleServer, Instance: "server", Capabilities: caps},
+		{Role: queue.FleetRoleRunner, Instance: "runner", Draining: true, Capabilities: caps},
+	}
+	f := resetFixture{down: true, servers: fleet}
+	t.Run("advertised", func(t *testing.T) {
+		withCapabilityTokens(t, store.ExactBirthsToken)
+		policy, err := checkResetPolicy(t.Context(), f, f, true, nil)
+		if err != nil {
+			t.Fatalf("a binary advertising %s refused a fleet that advertises it: %v", store.ExactBirthsToken, err)
+		}
+		if !policy.assumed || !policy.seal {
+			t.Fatalf("override policy = %+v, want every known step assumed", policy)
+		}
+	})
+	t.Run("not advertised", func(t *testing.T) {
+		if _, err := checkResetPolicy(t.Context(), f, f, true, nil); err == nil {
+			t.Fatalf("a binary without %s accepted a fleet that advertises it", store.ExactBirthsToken)
+		}
+	})
 }
 
 func TestW189_W284_OfflineReset(t *testing.T) {

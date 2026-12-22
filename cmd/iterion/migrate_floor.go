@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/migrate"
 	"github.com/iterion-cloud/iterion/pkg/migrate/epoch"
 	"github.com/iterion-cloud/iterion/pkg/secrets/keyagreement"
+	"github.com/iterion-cloud/iterion/pkg/store"
 	mongostore "github.com/iterion-cloud/iterion/pkg/store/mongo"
 )
 
@@ -90,6 +92,29 @@ func applyMajorityTimeouts(cfg iterconfig.Config) error {
 // (passwordseal.Compat).
 func compiledEpoch() passwordseal.Compat {
 	return passwordseal.Compat{Steps: epoch.StepIDs(), Capabilities: epoch.CapabilityNames()}
+}
+
+// capabilityTokens is the seam advertisedCapabilities reads this binary's
+// versioned capability tokens through (store.CapabilityTokens, ADR-181 D1).
+// Only a test swaps it, restoring it in t.Cleanup, and such a test never
+// runs in parallel.
+var capabilityTokens = store.CapabilityTokens
+
+// advertisedCapabilities is what this process advertises in its fleet
+// registry record (queue.FleetMember.Capabilities) and what it holds a
+// member's record against: the epoch's compiled capabilities, then the
+// capability tokens, each once, in that order. migrate.CheckExactBirthsFleet
+// requires store.ExactBirthsToken there of every live process; no build of
+// this tree carries it, so the list is compiledEpoch().Capabilities.
+func advertisedCapabilities() []string {
+	epochCaps, tokens := compiledEpoch().Capabilities, capabilityTokens()
+	caps := make([]string, 0, len(epochCaps)+len(tokens))
+	for _, c := range slices.Concat(epochCaps, tokens) {
+		if !slices.Contains(caps, c) {
+			caps = append(caps, c)
+		}
+	}
+	return caps
 }
 
 // passwordSealingStarted reports whether the ledger records an apply of the

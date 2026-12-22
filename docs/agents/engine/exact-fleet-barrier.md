@@ -1,0 +1,134 @@
+# Exact fleet barrier
+
+A fleet check: every live server and runner advertises `exact-births/1`.
+It is the `exact-births` step's barrier over the fleet registry (ADR-181
+P14), dormant: no build carries the token and no step calls the barrier yet.
+The token and the birth policy:
+[exact birth policy](exact-birth-policy.md); the tagged lane:
+[the qualification lane](exact-qualification-lane.md); the runner and its
+ledger: [migration runner](../ops/migration-runner.md).
+
+## The rule
+
+`migrate.CheckExactBirthsFleet(ctx, reader)` (`pkg/migrate/fleet.go`) is
+`migrate.CheckFleet(ctx, reader, []string{store.ExactBirthsToken})`: one read
+of the fleet registry, every member held to the token, every refusal joined
+in one error.
+
+| Fleet | Answer |
+|---|---|
+| no reader | refused |
+| the registry cannot be read | refused, the read's error wrapped (`errors.Is` finds it) |
+| a member without the token | refused, the member named by role and instance |
+| a member without capabilities (a binary older than the field) | refused |
+| a member of a role this build does not know | refused |
+| no live server | refused |
+| every member advertises the token, draining and old-epoch ones included | nil |
+
+The barrier copies nothing: it is `CheckFleet` and its member check
+(`checkMembers`), the ones a `FleetGuard` step's census and claim run
+(`Runner.censusStep`, `Runner.guardClaim`, `pkg/migrate`) and the server's arm
+poll (`migrationArm.poll`, `cmd/iterion/migrate_floor.go`). A member that
+advertises more than the token passes: the requirement is a subset test.
+
+An unreadable registry is never a pass. The engine floor warns and passes on
+the servers' builds when it cannot read the registry, because a bot push
+must not wait on it; a migration cannot be attested by members nobody saw.
+
+## The tokens in presence
+
+Each server and runner writes its registry record (`queue.FleetMember`, NATS
+KV `iterion-fleet-presence`) through
+`Conn.NewPresence(role, instance, pool, capabilities...)`
+(`pkg/queue/nats/presence.go`), which copies the capabilities into
+`FleetMember.Capabilities`. The two calls, in `runRunner`
+(`cmd/iterion/runner.go`) and `runServer` (`cmd/iterion/server.go`), pass
+`advertisedCapabilities()...` (`cmd/iterion/migrate_floor.go`):
+
+- the epoch's compiled capabilities (`compiledEpoch().Capabilities`), then
+  the capability tokens, each once, in that order;
+- the tokens come from one seam, `var capabilityTokens =
+  store.CapabilityTokens`. Only a test swaps it, restoring it in
+  `t.Cleanup`, and such a test never runs in parallel.
+
+`store.CapabilityTokens` returns nil in every build of this tree, the
+`iterion_exact` qualification build included: only the flip (P17) mints the
+token (ADR-181 D1). Today the advertised list is therefore
+`compiledEpoch().Capabilities`, and the barrier refuses every real fleet. It
+starts passing only once every live process runs a build that mints the
+token.
+
+## Why draining members count
+
+The engine floor (`floorOverFleet`, `pkg/server/engine_floor.go`) answers
+"which builds can take the next launch". It leaves out a draining runner,
+which has stopped fetching, and a runner below the lowest live server's
+epoch, which refuses every message a newer server publishes. The barrier
+answers "which processes can still write the store", and both of those can:
+
+- a draining runner finishes the run it holds: `Runner.Shutdown` cancels the
+  fetch loop, not the in-flight run, and only then marks the record draining;
+- a runner below the epoch can still hold a run it took before the fence.
+
+A binary without the token writes legacy runs only. Left running on a store
+where `exact-births` is applied, it would break the invariant of ADR-181 D5b:
+no legacy run is born or executed on a migrated store. The barrier is
+therefore the inverse of the floor: every member counts, whatever its
+`Draining` and `Epoch`. Reusing the floor's exclusion is the defect its
+witness turns red on.
+
+Presence is evidence, not exclusion: a record expires 60 s after its last
+write and does not stop running work (D6). The barrier witnesses a fleet and
+fences nothing. The fence of the v8 window is the scale to 0 and the
+rotation of the Mongo and S3 credentials.
+
+## Relation to D6: the census wants an empty registry
+
+The `exact-births` census (ADR-181 D6) requires the fleet registry to be
+EMPTY: no server or runner record, draining ones included, because the step
+runs in the window with every workload scaled to 0. The barrier refuses an
+empty registry ("fleet registry lists no live server", from `CheckFleet`).
+The two answer different questions:
+
+- the census: no process is live while the step applies;
+- the barrier: every process that is live carries the token.
+
+A `FleetGuard` step runs `CheckFleet` on its `Requirements.Capabilities`
+before its census and at its claim, so a step that only named the token
+there would refuse the empty registry its own census requires. Composing
+the two is P15's (#3967), with the step itself, its abort and the
+capability-subset boot floor: which moment of the step each one guards, and
+how the barrier's no-live-server rule meets the census's empty-registry
+rule. P14 ships the barrier, the tokens in presence and this page; no
+step's `Requirements` names the token yet.
+
+## The other readers of the capabilities
+
+Answered by grep (`NewPresence(`; `\.Capabilities` under `cmd/iterion`,
+`pkg/migrate` and `pkg/server`):
+
+| Reader | Treatment |
+|---|---|
+| `checkResetPolicy` (`cmd/iterion/admin_mfa_guard.go`), the offline MFA override | holds every member's capabilities, and the ledger's, against `advertisedCapabilities()`: this binary must understand every capability a live process advertises, so a member advertising a token this binary advertises too is understood |
+| `CheckFleet`, `checkMembers` (`pkg/migrate`) | unchanged: a superset of the requirement passes |
+| `GET /api/admin/fleet` (`pkg/server/admin_fleet_routes.go`) | unchanged: it displays the records |
+| the engine floor | unchanged: it reads builds, epochs and the draining mark |
+| the key-check records (`rec.WithCapabilities(compiledEpoch().Capabilities)` in `cmd/iterion/server.go`) and `passwordseal.Compat` | unchanged: they compare the epoch's capabilities and ledger steps, P15's ground |
+| the boot floor (`migrate.EnforceFloor` with `epoch.Capabilities()`) | unchanged: the capability-subset boot floor is P15's |
+| `migrate epoch` (`Runner.Capabilities`, `cmd/iterion/migrate_epoch.go`) and `iterion contracts` (`compiledMigrateEpoch`) | unchanged: a step's requirements held against the epoch's capabilities, and their listing, P15's ground with the step |
+
+## Witnesses
+
+Untagged, so they run in both builds; each was seen red on its own
+assertion under the mutation it names.
+
+| Test | Package | Mutation that turns it red |
+|---|---|---|
+| `TestExactBirthsBarrierRefusesAndNamesAMemberWithoutTheToken` | `pkg/migrate` | the barrier requires nothing |
+| `TestExactBirthsBarrierRefusesAnUnreadableRegistry` | `pkg/migrate` | `CheckFleet` passes an unreadable registry |
+| `TestExactBirthsBarrierCountsDrainingAndOldEpochMembers` | `pkg/migrate` | `checkMembers` skips a draining runner, or a runner below the servers' epoch |
+| `TestExactBirthsBarrierAcceptsAFleetThatAdvertisesTheToken` | `pkg/migrate` | the barrier refuses every fleet |
+| `TestAdvertisedCapabilitiesAreTheEpochsThenTheTokens` | `cmd/iterion` | the tokens dropped |
+| `TestEveryPresenceRecordAdvertisesTheCapabilityTokens` | `cmd/iterion` | `runRunner` or `runServer` back to `compiledEpoch().Capabilities...` (an AST scan) |
+| `TestOfflineResetUnderstandsTheCapabilityTokensItAdvertises` | `cmd/iterion` | the override's `have` back to `compiledEpoch()` |
+| `TestFleetRecordCarriesTheCapabilityTokens` | `pkg/queue/nats` | the token dropped by the write, by `FleetMembers` or by a `WatchFleet` revision's decode; this change adds no code on that path |

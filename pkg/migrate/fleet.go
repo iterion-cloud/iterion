@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // ClockSkew bounds the difference between a writer's clock and the store
@@ -42,6 +43,27 @@ func CheckFleet(ctx context.Context, reader FleetReader, required []string) erro
 		return fmt.Errorf("migrate: read fleet registry: %w", err)
 	}
 	return checkMembers(members, required)
+}
+
+// CheckExactBirthsFleet is the fleet barrier of the exact-births step
+// (ADR-181 P14): every live server and runner of the registry advertises
+// store.ExactBirthsToken. It is CheckFleet with that one requirement, so it
+// refuses what CheckFleet refuses: no reader, an unreadable registry (the
+// read's error wrapped), a member of an unknown role, a member without
+// capabilities, a member without the token (named), and a fleet with no
+// live server.
+//
+// Every member counts, a draining runner and a runner below the publishers'
+// epoch included: the inverse of the engine floor (pkg/server
+// floorOverFleet), which leaves them out because neither takes a new run.
+// A draining runner still finishes the run it holds, and a runner below the
+// epoch may still hold one it took before the fence: both write the store.
+//
+// The census of the exact-births step requires an empty registry instead
+// (ADR-181 D6), which this barrier refuses as having no live server.
+// Composing the two is the step's (P15), not this barrier's.
+func CheckExactBirthsFleet(ctx context.Context, reader FleetReader) error {
+	return CheckFleet(ctx, reader, []string{store.ExactBirthsToken})
 }
 
 func checkMembers(members []queue.FleetMember, required []string) error {

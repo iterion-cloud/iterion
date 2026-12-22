@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 func TestFleetRecordPublishesItsOwnCapabilities(t *testing.T) {
@@ -34,6 +35,73 @@ func TestFleetRecordPublishesItsOwnCapabilities(t *testing.T) {
 	if got := kv.stored(t, p.key).Capabilities; !slices.Equal(got, []string{"mfa-records-v1", "next"}) {
 		t.Fatalf("published capabilities %v, want the original set", got)
 	}
+}
+
+// W8: a record that advertises a capability token keeps it through the
+// write, the registry read and the watch's decode of a revision, draining
+// included: the exact-births barrier (migrate.CheckExactBirthsFleet) reads
+// what presence advertised.
+func TestFleetRecordCarriesTheCapabilityTokens(t *testing.T) {
+	caps := []string{"mfa-records-v1", store.ExactBirthsToken}
+	kv := newMemoryPresenceKV()
+	conn := &Conn{presenceKV: kv, presenceKeys: kv.keys, cfg: applyDefaults(Config{})}
+	p, err := conn.NewPresence(queue.FleetRoleRunner, "runner", "", caps...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Register(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.MarkDraining(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := kv.stored(t, p.key); !slices.Equal(got.Capabilities, caps) || !got.Draining {
+		t.Fatalf("written record = %+v, want draining with %v", got, caps)
+	}
+	members, err := conn.FleetMembers(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(members) != 1 || !slices.Equal(members[0].Capabilities, caps) || !members[0].Draining {
+		t.Fatalf("registry read = %+v, want one draining record with %v", members, caps)
+	}
+
+	entry, err := kv.Get(t.Context(), p.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		registry := newMemoryPresenceKV()
+		server, err := json.Marshal(queue.FleetMember{Role: queue.FleetRoleServer, Instance: "server", Capabilities: caps})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := registry.Put(t.Context(), "server.a", server); err != nil {
+			t.Fatal(err)
+		}
+		stream := &registryLog{current: &jetstream.RawStreamMsg{Data: entry.Value()}}
+		reader := &FleetReader{kv: registry, keys: registry.keys, stream: stream}
+		var revisions []queue.FleetMember
+		err = reader.WatchFleet(t.Context(), time.Minute, func(members []queue.FleetMember) error {
+			for _, m := range members {
+				if m.Role == queue.FleetRoleRunner {
+					revisions = append(revisions, m)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(revisions) == 0 {
+			t.Fatal("the watch decoded no revision of the runner's record")
+		}
+		for _, m := range revisions {
+			if !slices.Equal(m.Capabilities, caps) || !m.Draining {
+				t.Fatalf("decoded revision = %+v, want draining with %v", m, caps)
+			}
+		}
+	})
 }
 
 type registryLog struct {
