@@ -35,23 +35,21 @@ func TestNodeChainCompilesLinearly(t *testing.T) {
 	var before runtime.MemStats
 	runtime.ReadMemStats(&before)
 	start := time.Now()
-	r := compileFile(t, src)
+	w := mustCompile(t, src)
 	el := time.Since(start)
 	var after runtime.MemStats
 	runtime.ReadMemStats(&after)
 	alloc := after.TotalAlloc - before.TotalAlloc
 
-	for _, d := range r.Diagnostics {
-		if d.Severity == SeverityError {
-			t.Fatalf("compile error: %s", d.Error())
-		}
+	// Each compute node has one outgoing edge. The IR also adds done and fail.
+	if len(w.Nodes) != v+2 || len(w.Edges) != v {
+		t.Fatalf("compiled %d nodes and %d edges, want %d and %d", len(w.Nodes), len(w.Edges), v+2, v)
 	}
+	// The allocation budget catches the quadratic predecessor sets (#2776).
+	// Log elapsed time only: loaded race runners exceeded 10 s at 75 MiB (#3689).
 	t.Logf("chain of %d nodes: %s, %d MiB allocated", v, el.Round(time.Millisecond), alloc>>20)
 	if limit := uint64(256 << 20); alloc > limit {
 		t.Errorf("compiling a chain of %d nodes allocated %d MiB, want under %d MiB: predecessor sets are materialised for nodes nobody queries (#2776)", v, alloc>>20, limit>>20)
-	}
-	if limit := 10 * time.Second; el > limit {
-		t.Errorf("compiling a chain of %d nodes took %s, want under %s (#2776)", v, el, limit)
 	}
 }
 
