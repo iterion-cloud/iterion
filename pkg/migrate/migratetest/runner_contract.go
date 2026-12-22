@@ -268,6 +268,159 @@ func RunnerContract(t *testing.T, b Backend) {
 		}
 	})
 
+	// A census-bound step whose own read finds a record moved since the
+	// census, before it changes any, refuses the --apply as a moved
+	// snapshot: that census no longer authorises an apply, so the entry
+	// returns to censused with no apply record, as before the claim — the
+	// floor of a binary that does not know the step does not take the store
+	// for migrated — the census as it was and the failure in its history;
+	// --census, then --apply take the step again.
+	t.Run("ACensusBoundApplyRefusedAsMovedReturnsTheStepToCensused", func(t *testing.T) {
+		env := b.New(t)
+		Seed(t, env, "a", "b", "c")
+		step := func(move string) *BoundRecordsStep {
+			s := &BoundRecordsStep{RecordsStep: RecordsStep{StepID: stepID, Records: env.Records}}
+			if move != "" {
+				s.BeforeApply = func(ctx context.Context, dst migrate.Target) {
+					if err := env.Records.Move(ctx, dst, move, 1, 2); err != nil {
+						t.Errorf("move %s under the apply: %v", move, err)
+					}
+				}
+			}
+			return s
+		}
+		if _, err := mustRunner(t, env, none, step("")).Census(ctx, nil); err != nil {
+			t.Fatal(err)
+		}
+		before := mustEntry(t, env.Ledger, stepID)
+		reps, err := mustRunner(t, env, none, step("a")).Apply(ctx, nil, migrate.ApplyOptions{})
+		if !errors.Is(err, migrate.ErrSnapshotMoved) || !strings.Contains(err.Error(), "run --census, then --apply") {
+			t.Fatalf("apply whose step read a moved record: err = %v, want ErrSnapshotMoved saying run --census, then --apply", err)
+		}
+		if len(reps) != 1 || reps[0].Outcome != migrate.OutcomeFailed || reps[0].State != migrate.StateCensused {
+			t.Fatalf("reports = %+v, want the apply failed and the step censused", reps)
+		}
+		allAt(t, env, 2, "a")
+		allAt(t, env, 1, "b", "c")
+		e := mustEntry(t, env.Ledger, stepID)
+		if e.State != migrate.StateCensused || e.Apply != nil || e.Recorded() != "censused" || fmt.Sprint(kinds(e)) != "[census apply-start apply-failed]" ||
+			e.Census == nil || e.Census.Fingerprint != before.Census.Fingerprint || e.ClaimSnapshot != before.ClaimSnapshot || e.Activation != nil {
+			t.Fatalf("after the refused apply: %s; want censused under the same census, no apply record, history [census apply-start apply-failed]", canon(t, e))
+		}
+		if failed := e.History[len(e.History)-1]; !strings.Contains(failed.Error, "run --census, then --apply") {
+			t.Fatalf("the recorded failure = %q, want it to say run --census, then --apply", failed.Error)
+		}
+		older, err := migrate.NewRegistry()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if vs, err := migrate.CheckFloor(ctx, env.Ledger, older, none); err != nil || len(vs) != 0 {
+			t.Fatalf("the floor of a binary that does not know the step refuses a store the step never changed: %v, %v", vs, err)
+		}
+		if reps, err := mustRunner(t, env, none, step("")).Census(ctx, nil); err != nil || reps[0].Count != 2 || reps[0].State != migrate.StateCensused {
+			t.Fatalf("census after the refused apply: %+v %v, want censused counting 2", reps, err)
+		}
+		reps, err = mustRunner(t, env, none, step("")).Apply(ctx, nil, migrate.ApplyOptions{})
+		if err != nil || reps[0].Outcome != migrate.OutcomeApplied || reps[0].Count != 2 {
+			t.Fatalf("apply after the new census: %+v %v, want applied, 2 changed", reps, err)
+		}
+		allAt(t, env, 2, "a", "b", "c")
+		if e := mustEntry(t, env.Ledger, stepID); e.State != migrate.StateApplied || fmt.Sprint(kinds(e)) != "[census apply-start apply-failed census apply-start apply-done]" {
+			t.Fatalf("after the new census and apply: %s", canon(t, e))
+		}
+	})
+
+	// The same refusal on a step censused again after an apply returns it
+	// to censused with the apply record it held before the claim: the store
+	// was migrated, and the floor still says so.
+	t.Run("ACensusBoundApplyRefusedAsMovedKeepsTheLastApplyRecord", func(t *testing.T) {
+		env := b.New(t)
+		Seed(t, env, "a")
+		plain := &BoundRecordsStep{RecordsStep: RecordsStep{StepID: stepID, Records: env.Records}}
+		if _, err := mustRunner(t, env, none, plain).Census(ctx, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := mustRunner(t, env, none, plain).Apply(ctx, nil, migrate.ApplyOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		Seed(t, env, "b", "c")
+		if _, err := mustRunner(t, env, none, plain).Census(ctx, nil); err != nil {
+			t.Fatal(err)
+		}
+		before := mustEntry(t, env.Ledger, stepID)
+		if before.State != migrate.StateCensused || before.Apply == nil || before.Apply.FinishedAt.IsZero() {
+			t.Fatalf("census of the applied step with records to change again: %s", canon(t, before))
+		}
+		moving := &BoundRecordsStep{RecordsStep: RecordsStep{StepID: stepID, Records: env.Records}, BeforeApply: func(ctx context.Context, dst migrate.Target) {
+			if err := env.Records.Move(ctx, dst, "b", 1, 2); err != nil {
+				t.Errorf("move b under the apply: %v", err)
+			}
+		}}
+		if _, err := mustRunner(t, env, none, moving).Apply(ctx, nil, migrate.ApplyOptions{}); !errors.Is(err, migrate.ErrSnapshotMoved) {
+			t.Fatalf("apply whose step read a moved record: err = %v, want ErrSnapshotMoved", err)
+		}
+		e := mustEntry(t, env.Ledger, stepID)
+		applyOf := func(e migrate.Entry) string { return canon(t, migrate.Entry{StepID: e.StepID, Apply: e.Apply}) }
+		if e.State != migrate.StateCensused || applyOf(e) != applyOf(before) || e.Recorded() != "censused after an apply" ||
+			fmt.Sprint(kinds(e)) != fmt.Sprint(append(kinds(before), migrate.EventApplyStart, migrate.EventApplyFailed)) {
+			t.Fatalf("after the refused apply:\n got %s\nwant censused with the apply record it held before the claim: %s", canon(t, e), canon(t, before))
+		}
+		older, err := migrate.NewRegistry()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if vs, err := migrate.CheckFloor(ctx, env.Ledger, older, none); err != nil || len(vs) != 1 || vs[0].StepID != stepID {
+			t.Fatalf("the floor of a binary that does not know the step returned %v, %v; want the migrated store refused", vs, err)
+		}
+	})
+
+	// On a --resume, the same refusal leaves the entry applying: the
+	// resume runs under its own live census, and the next --resume takes
+	// another. The apply that ends records, in its apply-done, the census it
+	// ran under, not the one the claim was made under.
+	t.Run("ACensusBoundResumeRefusedAsMovedStaysApplying", func(t *testing.T) {
+		env := b.New(t)
+		Seed(t, env, "a", "b", "c")
+		failing := &BoundRecordsStep{RecordsStep: RecordsStep{StepID: stepID, Records: env.Records, FailAfter: 1}}
+		if _, err := mustRunner(t, env, none, failing).Census(ctx, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := mustRunner(t, env, none, failing).Apply(ctx, nil, migrate.ApplyOptions{}); err == nil {
+			t.Fatal("the failing apply reported success")
+		}
+		claimed := mustEntry(t, env.Ledger, stepID)
+		moving := &BoundRecordsStep{RecordsStep: RecordsStep{StepID: stepID, Records: env.Records}, BeforeApply: func(ctx context.Context, dst migrate.Target) {
+			if err := env.Records.Move(ctx, dst, "b", 1, 2); err != nil {
+				t.Errorf("move b under the resume: %v", err)
+			}
+		}}
+		_, err := mustRunner(t, env, none, moving).Apply(ctx, nil, migrate.ApplyOptions{Resume: true})
+		if !errors.Is(err, migrate.ErrSnapshotMoved) || !strings.Contains(err.Error(), "run --resume") {
+			t.Fatalf("resume whose step read a moved record: err = %v, want ErrSnapshotMoved saying run --resume", err)
+		}
+		e := mustEntry(t, env.Ledger, stepID)
+		if e.State != migrate.StateApplying || e.Apply == nil || e.Apply.Fingerprint != claimed.Apply.Fingerprint ||
+			fmt.Sprint(kinds(e)) != "[census apply-start apply-failed resume apply-failed]" {
+			t.Fatalf("after the refused resume: %s; want applying under the claim's apply record", canon(t, e))
+		}
+		allAt(t, env, 2, "a", "b")
+		allAt(t, env, 1, "c")
+		healed := &BoundRecordsStep{RecordsStep: RecordsStep{StepID: stepID, Records: env.Records}}
+		reps, err := mustRunner(t, env, none, healed).Apply(ctx, nil, migrate.ApplyOptions{Resume: true})
+		if err != nil || reps[0].Outcome != migrate.OutcomeApplied || reps[0].Count != 1 {
+			t.Fatalf("resume: %+v %v, want applied, 1 changed", reps, err)
+		}
+		allAt(t, env, 2, "a", "b", "c")
+		e = mustEntry(t, env.Ledger, stepID)
+		h := e.History
+		if e.State != migrate.StateApplied || fmt.Sprint(kinds(e)) != "[census apply-start apply-failed resume apply-failed resume apply-done]" {
+			t.Fatalf("after the resume: %s", canon(t, e))
+		}
+		if done, resumed := h[len(h)-1], h[len(h)-2]; done.Fingerprint == "" || done.Fingerprint != resumed.Fingerprint || done.Fingerprint == h[1].Fingerprint {
+			t.Fatalf("apply-done records %q, the resume it ran under %q, the claim %q: want the resume's census", done.Fingerprint, resumed.Fingerprint, h[1].Fingerprint)
+		}
+	})
+
 	// What a step reports grows with the store it reads, and the ledger
 	// entry that records it is one document (16 MiB at most on Mongo): the
 	// ledger keeps the head of the census notes, within

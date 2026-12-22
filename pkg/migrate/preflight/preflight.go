@@ -16,6 +16,8 @@
 package preflight
 
 import (
+	"go.mongodb.org/mongo-driver/v2/bson"
+
 	"github.com/iterion-cloud/iterion/pkg/migrate"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
@@ -26,6 +28,7 @@ func Items() []migrate.CensusItem {
 	return []migrate.CensusItem{
 		runsToDrain{},
 		humanQueue{},
+		cancelledRuns{},
 		forgeGatedRuns{},
 		dlqParkedRuns{},
 		runReferences{},
@@ -63,18 +66,84 @@ func drains(s store.RunStatus) bool {
 	return !s.IsTerminal() || s == store.RunStatusFailedResumable
 }
 
-// humanQueueStatuses are the statuses of the human queue (plan amendment
-// A5): runs waiting on a person, an answer or an operator resume, which
-// must reach zero, be exported or carry a named exemption before the cut.
-var humanQueueStatuses = []store.RunStatus{store.RunStatusPausedWaitingHuman, store.RunStatusFailedResumable}
+// StrandedAtCut reports whether the cut strands a run in status s: one
+// not terminal, which the cut must drain, or a terminal one a resume still
+// starts from (failed_resumable, cancelled), which the cut's refusal of
+// every pre-epoch resume (L6-14) leaves behind. P15's census of exact
+// births imports it; TierOf names the tier the preflight counts each such
+// run in.
+func StrandedAtCut(s store.RunStatus) bool {
+	return !s.IsTerminal() || s.IsResumable()
+}
 
-func inHumanQueue(s store.RunStatus) bool {
-	for _, h := range humanQueueStatuses {
-		if s == h {
-			return true
+// Tier is where the preflight counts a run the cut strands.
+type Tier string
+
+const (
+	// TierInFlight: a run still moving (running, queued), drained by the
+	// cut (runs-to-drain).
+	TierInFlight Tier = "in-flight"
+	// TierHumanQueue: a run someone owes an answer or a resume
+	// (paused_waiting_human, paused_operator, failed_resumable): the gate
+	// at zero before the cut (human-queue, plan amendment A5 and decision C
+	// on #4375).
+	TierHumanQueue Tier = "human-queue"
+	// TierCancelled: a cancelled run, resumable in v7 and lost at the cut:
+	// counted by why it ended and listed for L6-14 (cancelled-runs), not
+	// gated.
+	TierCancelled Tier = "cancelled"
+	// TierNone: a run the cut does not strand (finished, failed).
+	TierNone Tier = "none"
+)
+
+// TierOf is the tier of a run in status s, and false for a status it does
+// not name: it has no default, so a status the store adds picks a tier here
+// before any tier counts it, and a test ties the tiers to StrandedAtCut over
+// store.AllRunStatuses.
+func TierOf(s store.RunStatus) (Tier, bool) {
+	switch s {
+	case store.RunStatusRunning, store.RunStatusQueued:
+		return TierInFlight, true
+	case store.RunStatusPausedWaitingHuman, store.RunStatusPausedOperator, store.RunStatusFailedResumable:
+		return TierHumanQueue, true
+	case store.RunStatusCancelled:
+		return TierCancelled, true
+	case store.RunStatusFinished, store.RunStatusFailed:
+		return TierNone, true
+	}
+	return "", false
+}
+
+// inTier reports whether a run in status s counts in tier t.
+func inTier(s store.RunStatus, t Tier) bool {
+	got, ok := TierOf(s)
+	return ok && got == t
+}
+
+// statusesIn are the known statuses of tier t: what a Mongo filter narrows
+// a tier's read to.
+func statusesIn(t Tier) bson.A {
+	var out bson.A
+	for _, s := range store.AllRunStatuses {
+		if inTier(s, t) {
+			out = append(out, string(s))
 		}
 	}
-	return false
+	return out
+}
+
+// endReasonKey is the breakdown key of why a cancelled run ended:
+// pr_closed whenever store.EndedBecausePRClosed reads it so — the typed
+// reason, or the message a run cancelled before the reason was typed
+// carries — else its typed reason, "(none)" when it records none.
+func endReasonKey(reason store.RunEndReason, runErr string) string {
+	switch {
+	case store.EndedBecausePRClosed(&store.Run{EndReason: reason, Error: runErr}):
+		return "end_reason:" + string(store.RunEndReasonPRClosed)
+	case reason == "":
+		return "end_reason:(none)"
+	}
+	return "end_reason:" + string(reason)
 }
 
 // notDrainedStatuses are the known statuses drains refuses: what a Mongo

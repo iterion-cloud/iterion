@@ -236,7 +236,7 @@ func TestDSLV8StepRewritesTheStoredSourcesOnMongo(t *testing.T) {
 		"held team-b/loose (" + loose.ID + " v1): ",
 		"left team-b/clean (" + clean.ID + " v1): [tool.permission] remedy: ",
 		"at 1 place(s): main.bot:9 node gen ",
-		"strands team-a/every (" + every.ID + " v2): 4 run(s) launched from the source as it stands — run-cancelled (cancelled), run-operator (paused_operator), run-paused (paused_waiting_human), run-resumable (failed_resumable) — are refused on resume",
+		"strands team-a/every (" + every.ID + " v2): " + strandsOfEvery("answer or resume them before --apply"),
 		"history team-a/every (" + every.ID + "): v1, v2 hold a .bot in profile 1",
 	} {
 		if !strings.Contains(notes, want) {
@@ -251,16 +251,18 @@ func TestDSLV8StepRewritesTheStoredSourcesOnMongo(t *testing.T) {
 			t.Errorf("the census names %s, a run no rewrite strands:\n%s", unnamed, notes)
 		}
 	}
-	if !strings.HasSuffix(reps[0].Notes[0], "; 4 run(s) of a source to rewrite resume only forced once it is") {
-		t.Errorf("summary = %q, want the four stranded runs counted", reps[0].Notes[0])
+	if !strings.HasSuffix(reps[0].Notes[0], "; 6 run(s) of a source to rewrite resume only forced once it is") {
+		t.Errorf("summary = %q, want the six stranded runs counted", reps[0].Notes[0])
 	}
 
 	reps, err = r.Apply(ctx, nil, migrate.ApplyOptions{})
 	if err != nil || reps[0].Outcome != migrate.OutcomeApplied || reps[0].Count != 2 {
 		t.Fatalf("apply: %+v %v, want 2 rows rewritten", reps, err)
 	}
-	if applyNotes := strings.Join(reps[0].Notes, "\n"); !strings.Contains(applyNotes, "2 source(s) rewritten") || !strings.Contains(applyNotes, "unless the resume is forced (iterion resume --force)") {
-		t.Fatalf("the apply's notes = %q, want the stranded runs said to resume only forced", applyNotes)
+	if want := "strands team-a/every (" + every.ID + " v2): " + strandsOfEvery("answer or resume them with iterion resume --force"); len(reps[0].Notes) != 2 ||
+		!strings.HasPrefix(reps[0].Notes[0], "2 source(s) rewritten") || !strings.Contains(reps[0].Notes[0], "unless the resume is forced (iterion resume --force)") ||
+		!strings.HasSuffix(reps[0].Notes[0], "6 such run(s) are named below") || reps[0].Notes[1] != want {
+		t.Fatalf("the apply's notes:\n%s\nwant the count line, then the six runs the rewrite of team-a/every strands:\n%s", strings.Join(reps[0].Notes, "\n"), want)
 	}
 	rows := stored(t, env)
 	st := botsource.NewMongoStore(env.Handles.Target().Mongo)
@@ -307,12 +309,24 @@ func TestDSLV8StepRewritesTheStoredSourcesOnMongo(t *testing.T) {
 	}
 }
 
+// strandsOfEvery is what a strands line says of the runs seedRuns strands
+// under team-a/every, with advice for the two that wait on an answer or a
+// resume: the census's or the apply's.
+func strandsOfEvery(advice string) string {
+	return "6 run(s) launched from the source as it stands are refused on resume once it is rewritten (the workflow source changed) unless the resume is forced" +
+		" — waiting on an answer or a resume: run-paused (paused_waiting_human), run-resumable (failed_resumable); " + advice +
+		" — stopped: run-cancelled (cancelled), run-cancelled-pr (cancelled, pr_closed), run-cancelled-prose (cancelled, pr_closed), run-operator (paused_operator)"
+}
+
 // seedRuns writes run documents as the run store writes them (store.Run
 // and its bson tags) into the database's runs collection: a run of
 // team-a/every in each status the engine resumes (store.RunStatus.
-// IsResumable), each of which a rewrite strands, and runs it does not —
-// deleted, still running, finished, failed, queued, without a workflow hash (they
-// resume on any source), of a same-slug bot of another tenant.
+// IsResumable), each of which a rewrite strands — a cancel with no reason,
+// one whose pull request closed and one that says so by its message alone,
+// as a run cancelled before the reason was typed does — and runs it does
+// not: deleted, still running, finished, failed, queued, without a
+// workflow hash (they resume on any source), of a same-slug bot of another
+// tenant.
 func seedRuns(t *testing.T, env migratetest.Env) {
 	t.Helper()
 	deleted := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
@@ -321,6 +335,8 @@ func seedRuns(t *testing.T, env migratetest.Env) {
 		{ID: "run-resumable", Status: store.RunStatusFailedResumable},
 		{ID: "run-operator", Status: store.RunStatusPausedOperator},
 		{ID: "run-cancelled", Status: store.RunStatusCancelled},
+		{ID: "run-cancelled-pr", Status: store.RunStatusCancelled, EndReason: store.RunEndReasonPRClosed, Error: store.RunEndReasonPRClosed.Message()},
+		{ID: "run-cancelled-prose", Status: store.RunStatusCancelled, Error: store.RunEndReasonPRClosed.Message() + " (was running: review in progress)"},
 		{ID: "run-finished", Status: store.RunStatusFinished},
 		{ID: "run-failed", Status: store.RunStatusFailed},
 		{ID: "run-queued", Status: store.RunStatusQueued},
@@ -334,22 +350,43 @@ func seedRuns(t *testing.T, env migratetest.Env) {
 			t.Fatalf("seedRuns seeds no %s run", st)
 		}
 	}
-	coll := env.Handles.Target().Mongo.Collection("runs")
 	for _, r := range runs {
-		r.WorkflowName, r.BotID, r.BotSourceTenant, r.TenantID, r.WorkflowHash = "stored", "every", "team-a", "team-a", "sha256:launched"
-		switch r.ID {
-		case "run-unhashed":
-			r.WorkflowHash = ""
-		case "run-other-tenant":
-			r.BotSourceTenant, r.TenantID = "team-z", "team-z"
+		tenant := "team-a"
+		if r.ID == "run-other-tenant" {
+			tenant = "team-z"
 		}
-		doc, err := bson.Marshal(r)
-		if err != nil {
-			t.Fatal(err)
+		insertRun(t, env, r, tenant, "every")
+		if r.ID == "run-unhashed" {
+			if _, err := env.Handles.Target().Mongo.Collection("runs").UpdateOne(context.Background(), bson.M{"_id": r.ID}, bson.M{"$unset": bson.M{"workflow_hash": ""}}); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if _, err := coll.InsertOne(context.Background(), bson.Raw(doc)); err != nil {
-			t.Fatalf("seed run %s: %v", r.ID, err)
-		}
+	}
+}
+
+// insertRun writes r as the run store writes it (store.Run and its bson
+// tags) into the database's runs collection: a run launched, under a
+// workflow hash, from the stored bot tenant/slug.
+func insertRun(t *testing.T, env migratetest.Env, r store.Run, tenant, slug string) {
+	t.Helper()
+	r.WorkflowName, r.BotID, r.BotSourceTenant, r.TenantID, r.WorkflowHash = "stored", slug, tenant, tenant, "sha256:launched"
+	doc, err := bson.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.Handles.Target().Mongo.Collection("runs").InsertOne(context.Background(), bson.Raw(doc)); err != nil {
+		t.Fatalf("seed run %s: %v", r.ID, err)
+	}
+}
+
+// authorEdits appends line to the main.bot of the live row id, through the
+// store, as its author would.
+func authorEdits(t *testing.T, env migratetest.Env, id, line string) {
+	t.Helper()
+	live := stored(t, env)[id]
+	live.Files = map[string]string{"main.bot": live.Files["main.bot"] + line, "manifest.yaml": live.Files["manifest.yaml"]}
+	if _, err := botsource.NewMongoStore(env.Handles.Target().Mongo).Update(store.WithTenant(context.Background(), live.TenantID), live); err != nil {
+		t.Fatalf("the author's edit of %s: %v", id, err)
 	}
 }
 
@@ -416,7 +453,7 @@ func TestDSLV8StepNeverOverwritesAConcurrentEditOnMongo(t *testing.T) {
 
 // An apply that rewrites some sources and then fails on another still
 // says, in its report, that the runs of the ones it rewrote resume only
-// forced: --resume no longer censuses them, so no later report names them.
+// forced: once a source is rewritten, no later census names its runs.
 func TestDSLV8AFailedApplyNamesWhatItRewroteOnMongo(t *testing.T) {
 	env := newDSLV8Backend(t).New(t)
 	ctx := context.Background()
@@ -471,9 +508,11 @@ func (e *editsBeforeApply) ApplyCensused(ctx context.Context, dst migrate.Target
 }
 
 // The apply writes only what the census that authorised it read: an
-// author's edit that lands after the runner's fingerprint check and before
-// the step's own read is refused as a moved snapshot, nothing is written,
-// and --resume, whose census reads the edit, rewrites it.
+// author's edit to the source it rewrites that lands after the runner's
+// fingerprint check and before the step's own read is refused as a moved
+// snapshot, nothing is written, and the step returns to censused with no
+// apply record: a --resume still runs under the census the edit moved, and
+// --census, which reads the edit, then --apply rewrite it.
 func TestDSLV8ApplyWritesOnlyWhatItsCensusReadOnMongo(t *testing.T) {
 	env := newDSLV8Backend(t).New(t)
 	ctx := context.Background()
@@ -490,21 +529,138 @@ func TestDSLV8ApplyWritesOnlyWhatItsCensusReadOnMongo(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := dslv8Runner(t, env, step).Apply(ctx, nil, migrate.ApplyOptions{})
-	if !errors.Is(err, migrate.ErrSnapshotMoved) {
-		t.Fatalf("apply over an edit no census read: err = %v, want the moved snapshot refused", err)
+	if !errors.Is(err, migrate.ErrSnapshotMoved) || !strings.Contains(err.Error(), "run --census, then --apply") {
+		t.Fatalf("apply over an edit no census read: err = %v, want the moved snapshot refused, saying run --census, then --apply", err)
 	}
 	got := stored(t, env)[row.ID]
 	if got.Version != 2 || !strings.HasSuffix(got.Files["main.bot"], edit) || inProfile2(got) {
 		t.Fatalf("after the refused apply the row is v%d by %q:\n%s\nwant the author's edit as written", got.Version, got.UpdatedBy, got.Files["main.bot"])
 	}
+	e, ok, err := env.Ledger.Entry(ctx, dslv8.StepID)
+	if err != nil || !ok || e.State != migrate.StateCensused || e.Apply != nil {
+		t.Fatalf("ledger after the refused apply: %+v %v %v, want censused with no apply record", e, ok, err)
+	}
+	if _, err := dslv8Runner(t, env, &dslv8.Step{}).Apply(ctx, nil, migrate.ApplyOptions{Resume: true}); !errors.Is(err, migrate.ErrSnapshotMoved) {
+		t.Fatalf("resume of the censused step: err = %v, want the census the edit moved refused", err)
+	}
 
-	reps, err := dslv8Runner(t, env, &dslv8.Step{}).Apply(ctx, nil, migrate.ApplyOptions{Resume: true})
+	if reps, err := dslv8Runner(t, env, &dslv8.Step{}).Census(ctx, nil); err != nil || reps[0].Count != 1 || reps[0].State != migrate.StateCensused {
+		t.Fatalf("census after the refused apply: %+v %v, want the edited row to rewrite", reps, err)
+	}
+	reps, err := dslv8Runner(t, env, &dslv8.Step{}).Apply(ctx, nil, migrate.ApplyOptions{})
 	if err != nil || reps[0].Outcome != migrate.OutcomeApplied || reps[0].Count != 1 {
-		t.Fatalf("resume: %+v %v, want the edited row rewritten", reps, err)
+		t.Fatalf("apply after the new census: %+v %v, want the edited row rewritten", reps, err)
 	}
 	got = stored(t, env)[row.ID]
 	if got.Version != 3 || !inProfile2(got) || !strings.HasSuffix(got.Files["main.bot"], edit) {
-		t.Fatalf("after the resume the row is v%d:\n%s\nwant the edited version rewritten", got.Version, got.Files["main.bot"])
+		t.Fatalf("after the new census and apply the row is v%d:\n%s\nwant the edited version rewritten", got.Version, got.Files["main.bot"])
+	}
+}
+
+// The apply names, once it has written, the runs of the sources it wrote
+// that the rewrite strands — a run that parked after the census, which no
+// later census names once its source is rewritten, included — and no run
+// of a source it did not write.
+func TestDSLV8ApplyNamesTheRunsItStrandsOnMongo(t *testing.T) {
+	env := newDSLV8Backend(t).New(t)
+	ctx := context.Background()
+	every := seedRow(t, env, "team-a", "every", v7Files())
+	loose := seedRow(t, env, "team-b", "loose", map[string]string{"main.bot": storedV7Bot})
+	r := dslv8Runner(t, env, &dslv8.Step{})
+	reps, err := r.Census(ctx, nil)
+	if err != nil || reps[0].Count != 1 {
+		t.Fatalf("census: %+v %v, want one row to rewrite", reps, err)
+	}
+	if notes := strings.Join(reps[0].Notes, "\n"); strings.Contains(notes, "strands ") || !strings.Contains(notes, "held team-b/loose ("+loose.ID+" v1)") {
+		t.Fatalf("the census before any run parked:\n%s\nwant no strands line and the loose row held", notes)
+	}
+	insertRun(t, env, store.Run{ID: "run-parked-after-census", Status: store.RunStatusPausedWaitingHuman}, "team-a", "every")
+	insertRun(t, env, store.Run{ID: "run-of-the-held-row", Status: store.RunStatusPausedWaitingHuman}, "team-b", "loose")
+
+	reps, err = r.Apply(ctx, nil, migrate.ApplyOptions{})
+	if err != nil || reps[0].Outcome != migrate.OutcomeApplied || reps[0].Count != 1 {
+		t.Fatalf("apply: %+v %v, want the one row rewritten", reps, err)
+	}
+	notes := reps[0].Notes
+	want := "strands team-a/every (" + every.ID + " v1): 1 run(s) launched from the source as it stands are refused on resume once it is rewritten (the workflow source changed) unless the resume is forced" +
+		" — waiting on an answer or a resume: run-parked-after-census (paused_waiting_human); answer or resume them with iterion resume --force"
+	if len(notes) != 2 || !strings.HasSuffix(notes[0], "1 such run(s) are named below") || notes[1] != want {
+		t.Fatalf("the apply's notes:\n%s\nwant the count line, then:\n%s", strings.Join(notes, "\n"), want)
+	}
+	if joined := strings.Join(notes, "\n"); strings.Contains(joined, "run-of-the-held-row") || strings.Contains(joined, loose.ID) {
+		t.Fatalf("the apply names a run of the row it held:\n%s", joined)
+	}
+}
+
+// A --resume is held to the rows it rewrites: an author's edit that lands
+// between the resume's census and the step's own read, to a source the
+// step leaves as it is, does not refuse it, and the source it rewrites is
+// written; the same edit to the source it rewrites is refused as a moved
+// snapshot, the step stays applying, and the next --resume, whose census
+// reads the edit, rewrites it.
+func TestDSLV8ResumeIsHeldToTheRowsItRewritesOnMongo(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		editPinned bool
+	}{
+		{"an edit to a source left as it is", false},
+		{"an edit to the source rewritten", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			env := newDSLV8Backend(t).New(t)
+			ctx := context.Background()
+			pinned := seedRow(t, env, "team-a", "pinned", v7Files())
+			clean := seedRow(t, env, "team-b", "clean", map[string]string{"main.bot": storedCleanBot, "manifest.yaml": "name: clean\nschema_version: 1\n"})
+			// An author's edit between the first apply's read and its write
+			// leaves the step applying, nothing written.
+			racing := &dslv8.Step{Store: func(dst migrate.Target) botsource.Store {
+				return &editsFirst{Store: botsource.NewMongoStore(dst.Mongo), edit: func(_ context.Context, id string) { authorEdits(t, env, id, "## edited under the apply\n") }}
+			}}
+			if _, err := dslv8Runner(t, env, racing).Census(ctx, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := dslv8Runner(t, env, racing).Apply(ctx, nil, migrate.ApplyOptions{}); !errors.Is(err, botsource.ErrVersionConflict) {
+				t.Fatalf("apply over an author's edit: err = %v, want the version conflict reported", err)
+			}
+			if e, ok, err := env.Ledger.Entry(ctx, dslv8.StepID); err != nil || !ok || e.State != migrate.StateApplying {
+				t.Fatalf("ledger after the refused write: %+v %v %v, want applying", e, ok, err)
+			}
+			edited := clean.ID
+			if c.editPinned {
+				edited = pinned.ID
+			}
+			const resumeEdit = "## edited under the resume\n"
+			step := &editsBeforeApply{Step: &dslv8.Step{}, edit: func(context.Context) { authorEdits(t, env, edited, resumeEdit) }}
+			reps, err := dslv8Runner(t, env, step).Apply(ctx, nil, migrate.ApplyOptions{Resume: true})
+			if !c.editPinned {
+				if err != nil || reps[0].Outcome != migrate.OutcomeApplied || reps[0].Count != 1 {
+					t.Fatalf("resume over an edit to a source left as it is: %+v %v, want the pinned source rewritten", reps, err)
+				}
+				if got := stored(t, env)[pinned.ID]; got.Version != 3 || !inProfile2(got) {
+					t.Fatalf("the pinned source after the resume is v%d:\n%s\nwant rewritten", got.Version, got.Files["main.bot"])
+				}
+				if got := stored(t, env)[clean.ID]; got.Version != 2 || !strings.HasSuffix(got.Files["main.bot"], resumeEdit) {
+					t.Fatalf("the clean source after the resume is v%d:\n%s\nwant the author's edit as written", got.Version, got.Files["main.bot"])
+				}
+				return
+			}
+			if !errors.Is(err, migrate.ErrSnapshotMoved) {
+				t.Fatalf("resume over an edit to the source it rewrites: err = %v, want the moved snapshot refused", err)
+			}
+			if e, ok, err := env.Ledger.Entry(ctx, dslv8.StepID); err != nil || !ok || e.State != migrate.StateApplying {
+				t.Fatalf("ledger after the refused resume: %+v %v %v, want applying", e, ok, err)
+			}
+			if got := stored(t, env)[pinned.ID]; got.Version != 3 || inProfile2(got) || !strings.HasSuffix(got.Files["main.bot"], resumeEdit) {
+				t.Fatalf("the pinned source after the refused resume is v%d:\n%s\nwant the author's edits as written", got.Version, got.Files["main.bot"])
+			}
+			reps, err = dslv8Runner(t, env, &dslv8.Step{}).Apply(ctx, nil, migrate.ApplyOptions{Resume: true})
+			if err != nil || reps[0].Outcome != migrate.OutcomeApplied || reps[0].Count != 1 {
+				t.Fatalf("resume after the refused one: %+v %v, want the edited source rewritten", reps, err)
+			}
+			if got := stored(t, env)[pinned.ID]; got.Version != 4 || !inProfile2(got) || !strings.HasSuffix(got.Files["main.bot"], resumeEdit) {
+				t.Fatalf("the pinned source after the resume is v%d:\n%s\nwant the edited version rewritten", got.Version, got.Files["main.bot"])
+			}
+		})
 	}
 }
 

@@ -24,15 +24,23 @@ import (
 )
 
 // fixtureRun is one run of the census fixtures: its status, failure code,
-// whether it holds a forge publish grant on a pull request, and the scratch
-// bank it parks (none, a gzip'd one, or bytes that are not gzip).
+// typed end reason and message, whether it holds a forge publish grant on
+// a pull request, and the scratch bank it parks (none, a gzip'd one, or
+// bytes that are not gzip).
 type fixtureRun struct {
-	id     string
-	status store.RunStatus
-	code   store.FailureCode
-	inputs map[string]any
-	bank   string
+	id      string
+	status  store.RunStatus
+	code    store.FailureCode
+	reason  store.RunEndReason
+	message string
+	inputs  map[string]any
+	bank    string
 }
+
+// prClosedProse is the message a run cancelled because its pull request
+// closed carried before the end reason was typed: the message, wrapped by
+// the cancel path.
+var prClosedProse = store.RunEndReasonPRClosed.Message() + " (was running: review in progress)"
 
 const (
 	bankGzip  = "gzip"
@@ -62,6 +70,9 @@ var censusFixture = []fixtureRun{
 	{id: "r09-finished", status: store.RunStatusFinished, inputs: gatingInputs},
 	{id: "r10-failed", status: store.RunStatusFailed},
 	{id: "r11-cancelled", status: store.RunStatusCancelled},
+	{id: "r22-cancel-operator", status: store.RunStatusCancelled, reason: store.RunEndReasonOperator, message: store.RunEndReasonOperator.Message()},
+	{id: "r23-cancel-pr", status: store.RunStatusCancelled, reason: store.RunEndReasonPRClosed, message: store.RunEndReasonPRClosed.Message()},
+	{id: "r24-cancel-pr-prose", status: store.RunStatusCancelled, message: prClosedProse},
 }
 
 // The counts the fixture must give, per item: a status dropped from the set
@@ -83,8 +94,13 @@ func seedFSFixture(t *testing.T) string {
 		if _, err := s.CreateRun(ctx, r.id, "wf", r.inputs); err != nil {
 			t.Fatalf("create %s: %v", r.id, err)
 		}
-		if err := s.UpdateRunStatusCoded(ctx, r.id, r.status, "", r.code); err != nil {
+		if err := s.UpdateRunStatusCoded(ctx, r.id, r.status, r.message, r.code); err != nil {
 			t.Fatalf("set %s to %s: %v", r.id, r.status, err)
+		}
+		if r.reason != "" {
+			if ok, err := s.UpdateRunOutcome(ctx, r.id, r.status, r.message, store.RunOutcomeMeta{EndReason: r.reason}, nil); err != nil || !ok {
+				t.Fatalf("set %s's end reason to %s: ok %v, %v", r.id, r.reason, ok, err)
+			}
 		}
 		if r.bank != "" {
 			body := []byte("not a gzip stream")
@@ -336,9 +352,12 @@ func assertItem(t *testing.T, rep migrate.CensusReport, id string, count int64, 
 func TestTheFSCensusCountsTheFixtureExactly(t *testing.T) {
 	rep := censusOf(t, seedFSFixture(t))
 	assertItem(t, rep, "runs-to-drain", 8, wantDrain)
-	assertItem(t, rep, "human-queue", 4,
-		map[string]int64{"status:paused_waiting_human": 1, "status:failed_resumable": 3},
-		"r03-human", "r06-resumable", "r07-resumable", "r08-resumable")
+	assertItem(t, rep, "human-queue", 5,
+		map[string]int64{"status:paused_waiting_human": 1, "status:paused_operator": 1, "status:failed_resumable": 3},
+		"r03-human", "r04-operator", "r06-resumable", "r07-resumable", "r08-resumable")
+	assertItem(t, rep, "cancelled-runs", 4,
+		map[string]int64{"end_reason:(none)": 1, "end_reason:operator": 1, "end_reason:pr_closed": 2},
+		"r11-cancelled", "r22-cancel-operator", "r23-cancel-pr", "r24-cancel-pr-prose")
 	assertItem(t, rep, "forge-gated-runs", 2,
 		map[string]int64{"status:running": 1, "status:failed_resumable": 1},
 		"r01-running", "r06-resumable")
@@ -365,7 +384,7 @@ func TestTheFSCensusCountsTheFixtureExactly(t *testing.T) {
 // and merge clones.
 func wantFSRunReferences() map[string]int64 {
 	want := map[string]int64{
-		"run-dirs": 15, "run-dirs:deleted": 3, "run-dirs:deleted-leftover": 1, "run-dirs:no-document": 1,
+		"run-dirs": 18, "run-dirs:deleted": 3, "run-dirs:deleted-leftover": 1, "run-dirs:no-document": 1,
 		// r13-orphan, r20-interrupted, r17-gone-parent, r12-deleted,
 		// r19-gone, r21-gone-data.
 		"dangling-runs": 6,
@@ -460,9 +479,46 @@ func TestTheFSCensusRefusesARootThatIsNotAStore(t *testing.T) {
 	if rep.Fingerprint != "" {
 		t.Fatalf("census of a root that is not a store carries a fingerprint: %+v", rep)
 	}
-	for _, id := range []string{"runs-to-drain", "human-queue", "forge-gated-runs", "dlq-parked-runs", "run-references", "scratch-banks"} {
+	for _, id := range []string{"runs-to-drain", "human-queue", "cancelled-runs", "forge-gated-runs", "dlq-parked-runs", "run-references", "scratch-banks"} {
 		if it := itemOf(t, rep, id); it.Error == "" {
 			t.Errorf("%s on a root that is not a store: %+v, want it failed", id, it)
 		}
+	}
+}
+
+// Every status the store knows picks the tier the cut strands it in, the
+// one named here, and a tier other than none exactly when StrandedAtCut
+// holds — the predicate P15's census of exact births imports. A status
+// the store adds reddens this test until TierOf names its tier: TierOf has
+// no default, and a status it does not name counts in no tier.
+func TestEveryStatusPicksTheTierTheCutStrandsItIn(t *testing.T) {
+	want := map[store.RunStatus]preflight.Tier{
+		store.RunStatusRunning:            preflight.TierInFlight,
+		store.RunStatusQueued:             preflight.TierInFlight,
+		store.RunStatusPausedWaitingHuman: preflight.TierHumanQueue,
+		store.RunStatusPausedOperator:     preflight.TierHumanQueue,
+		store.RunStatusFailedResumable:    preflight.TierHumanQueue,
+		store.RunStatusCancelled:          preflight.TierCancelled,
+		store.RunStatusFinished:           preflight.TierNone,
+		store.RunStatusFailed:             preflight.TierNone,
+	}
+	for _, s := range store.AllRunStatuses {
+		tier, ok := preflight.TierOf(s)
+		if !ok {
+			t.Errorf("status %s picks no tier", s)
+			continue
+		}
+		if w, named := want[s]; !named || tier != w {
+			t.Errorf("status %s is in tier %s, want %q", s, tier, w)
+		}
+		if (tier != preflight.TierNone) != preflight.StrandedAtCut(s) {
+			t.Errorf("status %s is in tier %s, and StrandedAtCut says %v", s, tier, preflight.StrandedAtCut(s))
+		}
+	}
+	if len(want) != len(store.AllRunStatuses) {
+		t.Errorf("%d statuses pinned here, the store knows %d", len(want), len(store.AllRunStatuses))
+	}
+	if tier, ok := preflight.TierOf("archived"); ok {
+		t.Errorf("a status the store does not know picks tier %s", tier)
 	}
 }

@@ -53,7 +53,9 @@ const UpdatedBy = "iterion migrate epoch (" + StepID + ")"
 const notOnFS = "a filesystem store holds no bot sources: a local bot is a file of the working tree, and `iterion fix --to v8 <dir>` rewrites it"
 
 // Step rewrites the stored bot sources toward v8. Its zero value is the
-// step the epoch registers.
+// step the epoch registers. An apply leaves on the value what AppliedNotes
+// reports of it, so a Step serves one runner at a time: the epoch registry
+// builds one per runner.
 type Step struct {
 	// Store opens the store Apply writes through: the bot-source store's
 	// own versioned writer, whose Update matches the row's version as an
@@ -61,9 +63,32 @@ type Step struct {
 	Store func(dst migrate.Target) botsource.Store
 	// fixFile rewrites one file; nil is fix.ToV8.
 	fixFile func(name string, src []byte, opts fix.Options) (*fix.TargetResult, error)
-	// runs reads the runs a rewrite strands; nil reads the run store
-	// through the census's handle.
-	runs func(ctx context.Context, src migrate.Source) (map[botKey][]strandedRun, error)
+	// runs reads the runs a rewrite of the bots keys names strands; nil
+	// reads the run store's runs collection: through the census's
+	// read-only handle in a census, through the target once an apply has
+	// written.
+	runs func(ctx context.Context, keys []botKey) (map[botKey][]strandedRun, error)
+	// applied is what the last apply read, once it had written, of the runs
+	// its rewrites strand: AppliedNotes reports it, and each apply resets
+	// it.
+	applied appliedRuns
+}
+
+// appliedRuns is what an apply read of the runs its rewrites strand.
+type appliedRuns struct {
+	// written are the sources the apply wrote, in the order written.
+	written []rewritten
+	// runs are the runs of their bots a rewrite strands, read once the
+	// write was done; err is why they could not be read.
+	runs map[botKey][]strandedRun
+	err  error
+}
+
+// rewritten is a source the apply wrote: its bot, as a run of it names it,
+// and the source as the census named it (rowPlan.source).
+type rewritten struct {
+	key    botKey
+	source string
 }
 
 // ID implements migrate.Step.
@@ -108,10 +133,12 @@ func (s *Step) store(dst migrate.Target) botsource.Store {
 // writes — with the build that plans them and the floor a rewrite starts
 // from: two builds whose fixers rewrite a row otherwise fingerprint it
 // otherwise, so a census by one does not authorise the other's apply. The
-// count is the rows to rewrite; the notes are the report
-// (docs/migrations/v8.md), with the runs each rewrite strands, read from
-// the run store and never folded into the fingerprint: the apply writes
-// bot sources, never a run.
+// bound folds the same build and floor and, of the rows alone, the ones to
+// rewrite as the apply pins them (id, version, the digest of the files it
+// writes): what an apply that writes only those rows is held to. The count
+// is the rows to rewrite; the notes are the report (docs/migrations/v8.md),
+// with the runs each rewrite strands, read from the run store and never
+// folded into the fingerprint: the apply writes bot sources, never a run.
 func (s *Step) Census(ctx context.Context, src migrate.Source) (migrate.Census, error) {
 	if src.Backend != migrate.BackendMongo || src.Mongo == nil {
 		return migrate.Census{}, fmt.Errorf("dslv8: the census reads the Mongo store, got a %s source", src.Backend)
@@ -127,11 +154,11 @@ func (s *Step) Census(ctx context.Context, src migrate.Source) (migrate.Census, 
 	}); err != nil {
 		return migrate.Census{}, err
 	}
-	stranded, err := s.strandedRuns(ctx, src)
+	stranded, err := s.readRuns(ctx, src.Mongo.Collection(runsCollection), sv.rewriteKeys())
 	if err != nil {
 		return migrate.Census{}, err
 	}
-	return migrate.Census{Fingerprint: sv.fingerprint, Count: sv.count, Notes: sv.report(history, stranded)}, nil
+	return migrate.Census{Fingerprint: sv.fingerprint, Bound: sv.bound, Count: sv.count, Notes: sv.report(history, stranded)}, nil
 }
 
 // Apply implements migrate.Step: it plans every live row again, refuses a
@@ -140,22 +167,28 @@ func (s *Step) Census(ctx context.Context, src migrate.Source) (migrate.Census, 
 // read at, with that version as the if-match. A row written or deleted
 // since it was read is reported and left as it is; the others are still
 // written, and the apply then fails naming them, so --resume reads them
-// again. The runner calls ApplyCensused instead, which also holds the
-// first read to the census's fingerprint.
+// again. Once it has written, it reads the runs of the sources it wrote
+// that the rewrite strands, for AppliedNotes. The runner calls
+// ApplyCensused instead, which also holds the first read to the census's
+// bound.
 func (s *Step) Apply(ctx context.Context, dst migrate.Target, expected int64) (int64, error) {
 	return s.apply(ctx, dst, expected, nil)
 }
 
-// ApplyCensused is the census-bound apply the runner calls: Apply, whose first read
-// must fingerprint as the census that authorised it did — a row edited,
-// added or deleted since that census is refused with
-// migrate.ErrSnapshotMoved before any write — so every row it writes is
-// at the version that census read.
-func (s *Step) ApplyCensused(ctx context.Context, dst migrate.Target, expected int64, fingerprint string) (int64, error) {
-	return s.apply(ctx, dst, expected, &fingerprint)
+// ApplyCensused is the census-bound apply the runner calls: Apply, whose
+// first read must pin the rows to rewrite as the census that authorised it
+// did (Census.Bound) — a row to rewrite edited, added or deleted since that
+// census, or a row edited into one, is refused with migrate.ErrSnapshotMoved
+// before any write — so every row it writes is at the version that census
+// read. An edit to a row it does not rewrite moves the fingerprint and not
+// the bound, so it never refuses the apply: only the runner's comparison
+// of the census fingerprints, before an --apply's claim, does.
+func (s *Step) ApplyCensused(ctx context.Context, dst migrate.Target, expected int64, bound string) (int64, error) {
+	return s.apply(ctx, dst, expected, &bound)
 }
 
-func (s *Step) apply(ctx context.Context, dst migrate.Target, expected int64, fingerprint *string) (int64, error) {
+func (s *Step) apply(ctx context.Context, dst migrate.Target, expected int64, bound *string) (int64, error) {
+	s.applied = appliedRuns{}
 	if dst.Backend != migrate.BackendMongo || dst.Mongo == nil {
 		return 0, fmt.Errorf("dslv8: the apply writes the Mongo store, got a %s target", dst.Backend)
 	}
@@ -164,22 +197,60 @@ func (s *Step) apply(ctx context.Context, dst migrate.Target, expected int64, fi
 	if err != nil {
 		return 0, err
 	}
-	if fingerprint != nil && sv.fingerprint != *fingerprint {
-		return 0, fmt.Errorf("dslv8: the census that authorised this apply recorded %s and the store now reads %s: nothing is written; --resume censuses it again: %w", *fingerprint, sv.fingerprint, migrate.ErrSnapshotMoved)
+	if bound != nil && sv.bound != *bound {
+		return 0, fmt.Errorf("dslv8: the census that authorised this apply pinned the rows to rewrite as %s and the store now pins them as %s: nothing is written: %w", *bound, sv.bound, migrate.ErrSnapshotMoved)
 	}
 	if sv.count != expected {
 		return 0, &migrate.CountMismatchError{StepID: StepID, Expected: expected, Live: sv.count}
 	}
-	return s.write(ctx, s.store(dst), each, sv.pins)
+	changed, written, err := s.write(ctx, s.store(dst), each, sv.pins)
+	if len(written) > 0 {
+		s.noteRuns(ctx, dst.Mongo.Collection(runsCollection), written)
+	}
+	return changed, err
+}
+
+// noteRuns reads, once the apply has written, the runs of the sources it
+// wrote that the rewrite strands — a run that parked after the census
+// included, which no census names once its source is rewritten — and
+// keeps them for AppliedNotes. A read that fails is kept to be named: the
+// rows are written, so it never fails the apply.
+func (s *Step) noteRuns(ctx context.Context, runs botsource.Finder, written []rewritten) {
+	keys := make([]botKey, len(written))
+	for i, w := range written {
+		keys[i] = w.key
+	}
+	stranded, err := s.readRuns(ctx, runs, keys)
+	s.applied = appliedRuns{written: written, runs: stranded, err: err}
 }
 
 // AppliedNotes is what an apply that rewrote sources tells the operator
 // (the runner joins it to the apply's report): a rewrite changes the
 // bot's program, so a run of it in a status that admits a resume resumes
-// only forced.
-func (*Step) AppliedNotes(changed int64) []string {
-	return []string{fmt.Sprintf("%d source(s) rewritten: a run of one of them that was in a status a resume starts from (%s) before the rewrite is refused on resume (the workflow source changed) unless the resume is forced (iterion resume --force); the census names them in its %s lines",
-		changed, strandingStatusList(), strandsKind)}
+// only forced. The count line comes first, then one strands line per
+// source the apply wrote whose bot has such runs, read once the write was
+// done (noteRuns), or the error that kept them from being read.
+func (s *Step) AppliedNotes(changed int64) []string {
+	head := fmt.Sprintf("%d source(s) rewritten: a run of one of them in a status a resume starts from (%s) is refused on resume once its source is rewritten (the workflow source changed) unless the resume is forced (iterion resume --force)",
+		changed, strandingStatusList())
+	a := s.applied
+	if a.err != nil {
+		return []string{head, fmt.Sprintf("%s: the runs of the rewritten sources could not be read once they were written, so none is named here: %v", strandsKind, a.err)}
+	}
+	lines := []string{head}
+	named := 0
+	for _, w := range a.written {
+		if runs := a.runs[w.key]; len(runs) > 0 {
+			named += len(runs)
+			lines = append(lines, strandsLine(w.source, runs, appliedAdvice))
+		}
+	}
+	if named == 0 {
+		lines[0] += "; read once the rewrite was written, no run of them is in such a status"
+	} else {
+		lines[0] += fmt.Sprintf("; read once the rewrite was written, %d such run(s) are named below", named)
+	}
+	return lines
 }
 
 // rowScan visits the live rows in id order, one at a time.
@@ -201,12 +272,14 @@ type pin struct {
 }
 
 // write reads the rows through each and writes every row pins names
-// through st, planned again at the version pinned and under that version.
-// A pinned row read at another version, or not read at all, moved since
-// the survey: it is reported and left as it is.
-func (s *Step) write(ctx context.Context, st botsource.Store, each rowScan, pins map[string]pin) (int64, error) {
+// through st, planned again at the version pinned and under that version,
+// and returns the count and the sources it wrote. A pinned row read at
+// another version, or not read at all, moved since the survey: it is
+// reported and left as it is.
+func (s *Step) write(ctx context.Context, st botsource.Store, each rowScan, pins map[string]pin) (int64, []rewritten, error) {
 	floor := engineFloor()
 	var changed int64
+	var written []rewritten
 	var moved []error
 	seen := map[string]bool{}
 	err := each(ctx, func(row botsource.BotSource) error {
@@ -245,11 +318,12 @@ func (s *Step) write(ctx context.Context, st botsource.Store, each rowScan, pins
 			return fmt.Errorf("dslv8: write %s: %w", p.source(), err)
 		default:
 			changed++
+			written = append(written, rewritten{key: botKey{tenant: p.row.TenantID, slug: p.row.Slug}, source: p.source()})
 		}
 		return nil
 	})
 	if err != nil {
-		return changed, err
+		return changed, written, err
 	}
 	for _, id := range slices.Sorted(maps.Keys(pins)) {
 		if !seen[id] {
@@ -257,9 +331,9 @@ func (s *Step) write(ctx context.Context, st botsource.Store, each rowScan, pins
 		}
 	}
 	if len(moved) > 0 {
-		return changed, fmt.Errorf("dslv8: %d source(s) moved under the apply, none overwritten; --resume reads them again: %w", len(moved), errors.Join(moved...))
+		return changed, written, fmt.Errorf("dslv8: %d source(s) moved under the apply, none overwritten; --resume reads them again: %w", len(moved), errors.Join(moved...))
 	}
-	return changed, nil
+	return changed, written, nil
 }
 
 // Verify implements migrate.Step: the rows still to rewrite.
@@ -282,8 +356,22 @@ type survey struct {
 	plans       []rowPlan
 	count       int64
 	fingerprint string
+	// bound folds the build, the floor and the pins in id order
+	// (Census.Bound): what changes it changes what a write writes.
+	bound string
 	// pins are the rows to rewrite, by id.
 	pins map[string]pin
+}
+
+// rewriteKeys are the bots of the rows to rewrite, in the order read.
+func (sv survey) rewriteKeys() []botKey {
+	var keys []botKey
+	for _, p := range sv.plans {
+		if p.verdict == verdictRewrite {
+			keys = append(keys, botKey{tenant: p.row.TenantID, slug: p.row.Slug})
+		}
+	}
+	return keys
 }
 
 // survey plans each row, in the order read (by id), from the engine
@@ -317,6 +405,14 @@ func (s *Step) survey(ctx context.Context, each rowScan) (survey, error) {
 		return survey{}, err
 	}
 	sv.fingerprint = fp.Sum()
+	bound := migrate.NewFingerprint(StepID)
+	bound.Add("build", appinfo.Version)
+	bound.Add("floor", floor)
+	for _, id := range slices.Sorted(maps.Keys(sv.pins)) {
+		p := sv.pins[id]
+		bound.Add(id, fmt.Sprint(p.version), p.planned)
+	}
+	sv.bound = bound.Sum()
 	return sv, nil
 }
 

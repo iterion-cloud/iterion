@@ -444,7 +444,40 @@ func (r *Runner) applyStep(ctx context.Context, s Step, resume bool) (Report, er
 	if err != nil {
 		return rep, err
 	}
-	return r.run(ctx, s, cur, prev.Census.Count, prev.Census.Fingerprint, prev.Census.Cutoff, rep)
+	return r.run(ctx, s, cur, authority{
+		expected:    prev.Census.Count,
+		fingerprint: prev.Census.Fingerprint,
+		bound:       boundOf(live),
+		cutoff:      prev.Census.Cutoff,
+		firstApply:  true,
+		preClaim:    prev.Clone().Apply,
+	}, rep)
+}
+
+// authority is the census an apply runs under.
+type authority struct {
+	// expected and fingerprint are the census's count and fingerprint: the
+	// recorded census on an --apply, the live one on a --resume.
+	expected    int64
+	fingerprint string
+	// bound is what a census-bound step holds its writes to: the live
+	// census's bound (boundOf) on both paths.
+	bound  string
+	cutoff time.Time
+	// firstApply is set on an --apply's claim, and preClaim is then the
+	// Apply record the entry held before that claim: nil before the step's
+	// first claim, the last apply's after a re-census.
+	firstApply bool
+	preClaim   *ApplyRecord
+}
+
+// boundOf is the digest a census-bound step's apply under c is held to:
+// c.Bound, or c.Fingerprint when the step sets none.
+func boundOf(c Census) string {
+	if c.Bound != "" {
+		return c.Bound
+	}
+	return c.Fingerprint
 }
 
 // preApply runs the step's PreApply, when it has one, before the ledger
@@ -528,7 +561,12 @@ func (r *Runner) resumeStep(ctx context.Context, s Step, prev Entry, rep Report)
 	if err != nil {
 		return rep, err
 	}
-	return r.run(ctx, s, cur, live.Count, live.Fingerprint, censusCutoff(prev), rep)
+	return r.run(ctx, s, cur, authority{
+		expected:    live.Count,
+		fingerprint: live.Fingerprint,
+		bound:       boundOf(live),
+		cutoff:      censusCutoff(prev),
+	}, rep)
 }
 
 // censusCutoff is the cutoff of the census an applying entry was claimed
@@ -599,22 +637,25 @@ func (r *Runner) replayStep(ctx context.Context, s Step, prev Entry, rep Report)
 	return rep, nil
 }
 
-// run applies the step under the apply cur records, the census that
-// authorised it counting expected records and fingerprinted fingerprint,
-// verifies, and records the outcome. A failure leaves the entry applying,
-// so --resume continues it. The notes of a step that changed records
-// join the report whether the apply then fails or not.
-func (r *Runner) run(ctx context.Context, s Step, cur Entry, expected int64, fingerprint string, cutoff time.Time, rep Report) (Report, error) {
+// run applies the step under the apply cur records and the census a
+// authorises it by, verifies, and records the outcome. A failure leaves
+// the entry applying, so --resume continues it, except on an --apply whose
+// census-bound step refused the store as moved before it changed a record
+// (returnToCensus). The notes of a step that changed records join the
+// report whether the apply then fails or not.
+func (r *Runner) run(ctx context.Context, s Step, cur Entry, a authority, rep Report) (Report, error) {
 	var changed int64
 	var err error
 	dst := r.Handles.Target()
 	dst.Claim = cur.Clone()
-	if ac, ok := s.(AsOfCensus); ok && !cutoff.IsZero() {
-		changed, err = ac.ApplyAsOf(ctx, dst, expected, cutoff)
+	bound := false
+	if ac, ok := s.(AsOfCensus); ok && !a.cutoff.IsZero() {
+		changed, err = ac.ApplyAsOf(ctx, dst, a.expected, a.cutoff)
 	} else if cb, ok := s.(censusBound); ok {
-		changed, err = cb.ApplyCensused(ctx, dst, expected, fingerprint)
+		bound = true
+		changed, err = cb.ApplyCensused(ctx, dst, a.expected, a.bound)
 	} else {
-		changed, err = s.Apply(ctx, dst, expected)
+		changed, err = s.Apply(ctx, dst, a.expected)
 	}
 	if n, ok := s.(appliedNoter); ok && changed > 0 {
 		rep.Notes = append(rep.Notes, n.AppliedNotes(changed)...)
@@ -626,7 +667,16 @@ func (r *Runner) run(ctx context.Context, s Step, cur Entry, expected int64, fin
 		if errors.As(err, &mismatch) {
 			mismatch.Applying = true
 		}
-		return rep, r.recordFailure(ctx, cur, fmt.Errorf("migrate: step %s: apply: %w", s.ID(), err))
+		failure := fmt.Errorf("migrate: step %s: apply: %w", s.ID(), err)
+		if errors.Is(err, ErrSnapshotMoved) {
+			if bound && a.firstApply && changed == 0 && !s.Requirements().TrackActivation {
+				state, returned := r.returnToCensus(ctx, cur, a.preClaim, failure)
+				rep.State = state
+				return rep, returned
+			}
+			failure = fmt.Errorf("%w; the step is applying, where a census is refused: run --resume, which censuses it again", failure)
+		}
+		return rep, r.recordFailure(ctx, cur, failure)
 	}
 	remaining, err := s.Verify(ctx, r.Handles.Source())
 	if err != nil {
@@ -648,7 +698,7 @@ func (r *Runner) run(ctx context.Context, s Step, cur Entry, expected int64, fin
 	}
 	next.State = StateApplied
 	next.Apply.FinishedAt = at
-	next.record(Event{Kind: EventApplyDone, At: at, Actor: r.Actor, Count: changed, Fingerprint: cur.Apply.Fingerprint})
+	next.record(Event{Kind: EventApplyDone, At: at, Actor: r.Actor, Count: changed, Fingerprint: a.fingerprint})
 	stored, err := r.swap(ctx, cur, next)
 	switch {
 	case errors.Is(err, ErrLedgerUnacknowledged):
@@ -660,6 +710,33 @@ func (r *Runner) run(ctx context.Context, s Step, cur Entry, expected int64, fin
 	}
 	rep.Outcome, rep.State, rep.Count = OutcomeApplied, stored.State, changed
 	return rep, nil
+}
+
+// returnToCensus records an --apply whose census-bound step refused the
+// store as moved since its census before it changed a record: that census
+// no longer authorises an apply, so the entry swaps from the claim back to
+// censused — its Apply record the one it held before the claim (preClaim:
+// none before the step's first claim, so a store the step never changed
+// does not read as migrated), its activation and claim snapshot as the
+// claim left them — and its history records the failure; --census, then
+// --apply take the step again. It returns the state the ledger records. A
+// swap that fails leaves the entry applying, as far as the runner knows:
+// both errors are returned.
+func (r *Runner) returnToCensus(ctx context.Context, cur Entry, preClaim *ApplyRecord, moved error) (State, error) {
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
+	defer cancel()
+	failure := fmt.Errorf("%w; nothing was changed, and the step is censused again: run --census, then --apply", moved)
+	at := r.now()
+	next := cur.Clone()
+	next.State = StateCensused
+	next.Apply = preClaim
+	next.record(Event{Kind: EventApplyFailed, At: at, Actor: r.Actor, Error: recordedError(failure)})
+	next.UpdatedAt = at
+	stored, err := r.swap(rctx, cur, next)
+	if err != nil {
+		return StateApplying, errors.Join(fmt.Errorf("%w; recording the step's return to censused failed, so the ledger may still record it applying: run --resume, which censuses it again", moved), err)
+	}
+	return stored.State, failure
 }
 
 // recordFailure appends the failure to the entry's history; the entry

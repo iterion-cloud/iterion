@@ -109,10 +109,12 @@ func newCensusStore(t *testing.T) *Store {
 // censusFixtureRun is one run of the fixture: the filesystem census test
 // (pkg/migrate/preflight) seeds the same runs.
 type censusFixtureRun struct {
-	id     string
-	status store.RunStatus
-	code   store.FailureCode
-	inputs map[string]any
+	id      string
+	status  store.RunStatus
+	code    store.FailureCode
+	reason  store.RunEndReason
+	message string
+	inputs  map[string]any
 }
 
 var censusGating = map[string]any{store.ForgePublishTokenVar: "grant", "pr_url": "https://forge.example/o/r/pull/1"}
@@ -129,6 +131,11 @@ var censusFixtureRuns = []censusFixtureRun{
 	{id: "r09-finished", status: store.RunStatusFinished, inputs: censusGating},
 	{id: "r10-failed", status: store.RunStatusFailed},
 	{id: "r11-cancelled", status: store.RunStatusCancelled},
+	{id: "r22-cancel-operator", status: store.RunStatusCancelled, reason: store.RunEndReasonOperator, message: store.RunEndReasonOperator.Message()},
+	{id: "r23-cancel-pr", status: store.RunStatusCancelled, reason: store.RunEndReasonPRClosed, message: store.RunEndReasonPRClosed.Message()},
+	// Cancelled because its pull request closed, before the end reason was
+	// typed: the message, wrapped by the cancel path, says why alone.
+	{id: "r24-cancel-pr-prose", status: store.RunStatusCancelled, message: store.RunEndReasonPRClosed.Message() + " (was running: review in progress)"},
 }
 
 // seedCensusFixture writes the runs through the store, then the records a
@@ -147,8 +154,13 @@ func seedCensusFixture(t *testing.T, s *Store) {
 		if _, err := s.CreateRun(ctx, r.id, "wf", r.inputs); err != nil {
 			t.Fatalf("create %s: %v", r.id, err)
 		}
-		if err := s.UpdateRunStatusCoded(ctx, r.id, r.status, "", r.code); err != nil {
+		if err := s.UpdateRunStatusCoded(ctx, r.id, r.status, r.message, r.code); err != nil {
 			t.Fatalf("set %s to %s: %v", r.id, r.status, err)
+		}
+		if r.reason != "" {
+			if ok, err := s.UpdateRunOutcome(ctx, r.id, r.status, r.message, store.RunOutcomeMeta{EndReason: r.reason}, nil); err != nil || !ok {
+				t.Fatalf("set %s's end reason to %s: ok %v, %v", r.id, r.reason, ok, err)
+			}
 		}
 	}
 	if _, err := s.AppendEvent(ctx, "r01-running", store.Event{Type: store.EventRunStarted, RunID: "r01-running"}); err != nil {
@@ -456,9 +468,12 @@ func TestPreflightCensus_CountsTheFixtureExactly(t *testing.T) {
 		"status:running": 2, "status:paused_waiting_human": 1, "status:paused_operator": 1,
 		"status:queued": 1, "status:failed_resumable": 3,
 	})
-	assertCensusItem(t, rep, "human-queue", 4,
-		map[string]int64{"status:paused_waiting_human": 1, "status:failed_resumable": 3},
-		"r03-human", "r06-resumable", "r07-resumable", "r08-resumable")
+	assertCensusItem(t, rep, "human-queue", 5,
+		map[string]int64{"status:paused_waiting_human": 1, "status:paused_operator": 1, "status:failed_resumable": 3},
+		"r03-human", "r04-operator", "r06-resumable", "r07-resumable", "r08-resumable")
+	assertCensusItem(t, rep, "cancelled-runs", 4,
+		map[string]int64{"end_reason:(none)": 1, "end_reason:operator": 1, "end_reason:pr_closed": 2},
+		"r11-cancelled", "r22-cancel-operator", "r23-cancel-pr", "r24-cancel-pr-prose")
 	assertCensusItem(t, rep, "forge-gated-runs", 2,
 		map[string]int64{"status:running": 1, "status:failed_resumable": 1},
 		"r01-running", "r06-resumable")
@@ -554,7 +569,7 @@ func TestPreflightCensus_RefusesADatabaseThatIsNotAStore(t *testing.T) {
 	if rep.Fingerprint != "" {
 		t.Fatalf("census of a database that is not a store carries a fingerprint: %+v", rep)
 	}
-	for _, id := range []string{"runs-to-drain", "human-queue", "forge-gated-runs", "dlq-parked-runs", "run-references"} {
+	for _, id := range []string{"runs-to-drain", "human-queue", "cancelled-runs", "forge-gated-runs", "dlq-parked-runs", "run-references"} {
 		if it := censusItemOf(t, rep, id); it.Error == "" {
 			t.Errorf("%s on a database that is not a store: %+v, want it failed", id, it)
 		}

@@ -11,8 +11,8 @@ import (
 // report is the census notes: a summary line, then each row's lines in
 // the order the rows were read, then each row's history still in profile
 // 1. Every line opens with its kind; docs/migrations/v8.md documents them.
-// A row to rewrite whose bot has runs waiting on a human or a resume
-// names them (stranded, by bot).
+// A row to rewrite whose bot has runs a rewrite strands (stranded, by bot)
+// names them in a strands line (strandsLine).
 func (sv survey) report(history []snapshot, stranded map[botKey][]strandedRun) []string {
 	var rewrite, held, refused, unchanged, left, profileOne, strands int
 	var lines []string
@@ -27,12 +27,7 @@ func (sv survey) report(history []snapshot, stranded map[botKey][]strandedRun) [
 			}
 			if runs := stranded[botKey{tenant: p.row.TenantID, slug: p.row.Slug}]; len(runs) > 0 {
 				strands += len(runs)
-				names := make([]string, len(runs))
-				for i, r := range runs {
-					names[i] = fmt.Sprintf("%s (%s)", r.id, r.status)
-				}
-				lines = append(lines, fmt.Sprintf("%s %s: %d run(s) launched from the source as it stands — %s — are refused on resume once it is rewritten (the workflow source changed) unless the resume is forced; answer or resume them before --apply",
-					strandsKind, src, len(runs), strings.Join(names, ", ")))
+				lines = append(lines, strandsLine(src, runs, censusAdvice))
 			}
 		case verdictHeld:
 			held++
