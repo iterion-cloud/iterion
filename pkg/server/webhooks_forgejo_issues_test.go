@@ -1399,15 +1399,20 @@ func TestForgejoIssues_ARecordOfAnEarlierIssueOfTheSameNumberIsNotThisIssues(t *
 // earlier change's row says another change of its second was credited with
 // its label, not that it added none.
 //
+// Its replay inside the second answers the same.
+//
 // Mutations: drop the reason → red on "the earlier change, delivered after"
-// (the reason).
+// (the reason); judge the replay without the second's credit → red on "that
+// change replayed".
 func TestForgejoIssues_TwoTriggersByTwoChangesOfOneSecondDeliveredInReverse(t *testing.T) {
 	h := newFjIssues(t)
 	h.opened()
 	at := h.at(time.Minute)
 	wantLaunched(t, h.deliver(fjIssueBody(prforge.IssueActionLabelUpdated, []string{"bug", "implement"}, at)), "the later change, delivered first")
-	wantFilteredReason(t, h.deliver(fjIssueBody(prforge.IssueActionLabelUpdated, []string{"implement"}, at)),
+	earlier := fjIssueBody(prforge.IssueActionLabelUpdated, []string{"implement"}, at)
+	wantFilteredReason(t, h.deliver(earlier, "d-1"),
 		"the earlier change, delivered after", issueLabelsCreditedTwin)
+	wantFilteredReason(t, h.deliver(earlier, "d-2"), "that change replayed", issueLabelsCreditedTwin)
 	if n := h.runs.count(); n != 1 {
 		t.Fatalf("launches = %d, want 1", n)
 	}
