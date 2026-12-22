@@ -2,6 +2,7 @@ package webhooks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -45,6 +46,11 @@ type IssueLabels struct {
 	Change IssueLabelGain `bson:"change" json:"change"`
 	// Second is the memory's bookkeeping for the second of IssueUpdatedAt.
 	Second IssueLabelSecond `bson:"second" json:"second"`
+	// Rev is the record's revision: each write increments it, and a write
+	// names the revision its event was judged against (0: no record was
+	// read). Two deliveries of one issue handled at once cannot both write
+	// what each judged against the same record.
+	Rev int64 `bson:"rev" json:"rev"`
 }
 
 // IssueLabelSecond is what the memory holds about one second of an issue. A
@@ -155,9 +161,17 @@ type IssueLabelStore interface {
 	// event of that issue was ever remembered: the caller then cannot know
 	// which labels a change added, and guesses nothing.
 	Get(ctx context.Context, key string) (IssueLabels, error)
-	// Remember records the set an event showed, keyed by IssueLabels.ID.
+	// Remember records the set an event showed, keyed by IssueLabels.ID, if
+	// the record is still at revision rec.Rev — the one the event was judged
+	// against, 0 when there was none — and stores it at the next revision.
+	// A record that moved since is left untouched and answers
+	// ErrIssueLabelsMoved: the caller reads it again and judges again.
 	// accepted is false — with a nil error — when the remembered set comes
 	// from a NEWER event of the issue (IssueLabelsStale): the memory is left
 	// untouched. Any other failure is returned.
 	Remember(ctx context.Context, rec IssueLabels) (accepted bool, err error)
 }
+
+// ErrIssueLabelsMoved is Remember's answer for a record written by another
+// delivery since it was read.
+var ErrIssueLabelsMoved = errors.New("webhooks: the issue's label memory moved since it was read")

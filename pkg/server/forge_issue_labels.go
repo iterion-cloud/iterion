@@ -55,6 +55,9 @@ const (
 	// the key's NUL (three digits under a thousand elements), the string's
 	// length and its NUL.
 	issueLabelStoredOverhead = 10
+	// issueLabelMemoryAttempts bounds how many times a delivery reads and
+	// judges an issue's record that other deliveries keep writing meanwhile.
+	issueLabelMemoryAttempts = 4
 	// issueLabelCreationSkew is how far after an issue's creation its own
 	// label change may be stamped: the forge notifies both within instants,
 	// and a second's boundary can fall between their stamps.
@@ -103,6 +106,9 @@ type issueLabelChange struct {
 	// two came last is not told. The issue's next label change that still
 	// shows one is credited with it.
 	unordered []string
+	// creditedTwin names the labels the change shows added since its second
+	// started that another change of the second was already credited with.
+	creditedTwin []string
 	// refused, when set, is the reason the memory could not be used at all;
 	// the delivery answers it and launches nothing.
 	refused string
@@ -161,15 +167,6 @@ func (s *Server) forgejoIssueLabels(ctx context.Context, cfg webhooks.Config, p 
 	// remembered is skipped and said; a label change answers why it launches
 	// nothing. Neither is an error: nothing is retried, and nothing is lost
 	// that a shorter delivery would have kept.
-	notHeld := func(reason, what string, n, bound int) (issueLabelChange, error) {
-		if ch.changed {
-			ch.refused = reason
-		} else {
-			s.warnf("webhooks: %s/%s %s: %s %d bytes, over the %d remembered: this event is not remembered",
-				cfg.Provider, meta.ProjectPath, meta.SubjectID, what, n, bound)
-		}
-		return ch, nil
-	}
 	if len(key) > issueLabelKeyMaxBytes {
 		// The project and the subject are the long part: the log names
 		// neither.
@@ -183,8 +180,36 @@ func (s *Server) forgejoIssueLabels(ctx context.Context, cfg webhooks.Config, p 
 	}
 	setMax := s.issueLabelsSetMax()
 	if n := issueLabelsBytes(set); n > setMax {
-		return notHeld(issueLabelsSetTooLong, "the issue's labels are", n, setMax)
+		return s.issueLabelsNotHeld(cfg, meta, ch, issueLabelsSetTooLong, "the issue's labels are", n, setMax)
 	}
+	// Read, judge, write. A record another delivery of the issue wrote since
+	// it was read is read and judged again: two deliveries handled at once
+	// are judged one after the other.
+	for attempt := 1; ; attempt++ {
+		try := ch
+		try.added = slices.Clone(ch.added)
+		got, err := s.judgeIssueLabels(ctx, cfg, p, meta, payloadHash, key, set, setMax, try)
+		if !errors.Is(err, webhooks.ErrIssueLabelsMoved) {
+			return got, err
+		}
+		if attempt == issueLabelMemoryAttempts {
+			if ch.changed {
+				return ch, fmt.Errorf("remember the labels of %s of %s: %w, %d times under concurrent deliveries",
+					meta.SubjectID, meta.ProjectPath, err, attempt)
+			}
+			s.warnf("webhooks: %s/%s %s: the label memory moved under concurrent deliveries %d times, this event is not remembered",
+				cfg.Provider, meta.ProjectPath, meta.SubjectID, attempt)
+			return ch, nil
+		}
+	}
+}
+
+// judgeIssueLabels reads the issue's record, judges the delivery against it
+// and writes what it judged — forgejoIssueLabels' one attempt. It answers
+// webhooks.ErrIssueLabelsMoved when another delivery wrote the record since
+// it was read.
+func (s *Server) judgeIssueLabels(ctx context.Context, cfg webhooks.Config, p prforge.ParsedIssue, meta webhookEventMeta,
+	payloadHash, key string, set []string, setMax int, ch issueLabelChange) (issueLabelChange, error) {
 	var prev webhooks.IssueLabels
 	err := func() error {
 		var gerr error
@@ -205,22 +230,28 @@ func (s *Server) forgejoIssueLabels(ctx context.Context, cfg webhooks.Config, p 
 	known := err == nil
 	now := s.gateNow()
 	stamp := forgeIssueStamp(p.UpdatedAt, now)
+	created := forgeIssueStamp(p.CreatedAt, now)
+	// A record stamped before this issue was created is another issue's that
+	// bore the same number — a project re-created, or a repository renamed
+	// onto its path: nothing it holds is this issue's. Its revision still
+	// orders the write.
+	if known && !created.IsZero() && !prev.IssueUpdatedAt.IsZero() && prev.IssueUpdatedAt.Before(created) {
+		known, prev = false, webhooks.IssueLabels{Rev: prev.Rev}
+	}
 	// An issue's creation notifies its label change within instants of its
 	// opening: a label change stamped that close to the creation is the
 	// creation's own.
-	atCreation := false
-	if created := forgeIssueStamp(p.CreatedAt, now); !created.IsZero() && !stamp.IsZero() &&
-		!stamp.Before(created) && stamp.Before(created.Add(issueLabelCreationSkew)) {
-		atCreation = true
-	}
+	atCreation := !created.IsZero() && !stamp.IsZero() &&
+		!stamp.Before(created) && stamp.Before(created.Add(issueLabelCreationSkew))
 	// The second, and where it started. A new second starts from the labels
-	// the previous one ended on; an issue never seen before starts unknown.
+	// the previous one ended on (issueLabelsCarried); an issue never seen
+	// before starts unknown.
 	same := known && !stamp.IsZero() && stamp.Equal(prev.IssueUpdatedAt)
 	second := prev.Second
 	if !known {
 		second = webhooks.IssueLabelSecond{}
 	} else if !same {
-		second = webhooks.IssueLabelSecond{Base: webhooks.AddedIssueLabels(prev.Labels, prev.Second.Gone), Known: true}
+		second = webhooks.IssueLabelSecond{Base: issueLabelsCarried(prev), Known: true}
 	}
 	// Inside one second the memory keeps every label an event of the second
 	// showed: which of them came last is not told.
@@ -228,7 +259,7 @@ func (s *Server) forgejoIssueLabels(ctx context.Context, cfg webhooks.Config, p 
 	if same {
 		labels = webhooks.UnionIssueLabels(prev.Labels, set)
 		if n := issueLabelsBytes(labels); n > setMax {
-			return notHeld(issueLabelsSetTooLong, "the labels this second's events showed are", n, setMax)
+			return s.issueLabelsNotHeld(cfg, meta, ch, issueLabelsSetTooLong, "the labels this second's events showed are", n, setMax)
 		}
 	}
 	gain := webhooks.IssueLabelGain{Added: webhooks.AddedIssueLabels(set, second.Base), Known: known && second.Known}
@@ -255,6 +286,9 @@ func (s *Server) forgejoIssueLabels(ctx context.Context, cfg webhooks.Config, p 
 					}
 				}
 				ch.setUnchanged = len(ch.added) == 0 && len(set) > 0 && slices.Equal(set, prev.Labels)
+				if same {
+					ch.unordered = issueLabelsAmong(set, prev.Second.Gone)
+				}
 			}
 			return ch, nil
 		case !second.Known:
@@ -271,6 +305,7 @@ func (s *Server) forgejoIssueLabels(ctx context.Context, cfg webhooks.Config, p 
 			// what a change of it was already credited with.
 			creditedBefore := second.Credited
 			ch.added = webhooks.AddedIssueLabels(gain.Added, creditedBefore)
+			ch.creditedTwin = webhooks.AddedIssueLabels(gain.Added, ch.added)
 			gain.Added = slices.Clone(ch.added)
 			second.Credited = webhooks.UnionIssueLabels(creditedBefore, ch.added)
 			// Nothing gained: the issue's labels are as the last event showed
@@ -287,7 +322,7 @@ func (s *Server) forgejoIssueLabels(ctx context.Context, cfg webhooks.Config, p 
 		// application.
 		second.Gone = webhooks.UnionIssueLabels(second.Gone, webhooks.AddedIssueLabels(second.Base, set))
 		if !ch.firstSight && !ch.twinUnknown {
-			ch.unordered = slices.DeleteFunc(slices.Clone(set), func(l string) bool { return !slices.Contains(second.Gone, l) })
+			ch.unordered = issueLabelsAmong(set, second.Gone)
 		}
 		// No label change was judged since the memory was seeded, so a
 		// label the second started with was present at the opening.
@@ -295,8 +330,15 @@ func (s *Server) forgejoIssueLabels(ctx context.Context, cfg webhooks.Config, p 
 	case p.IsOpened():
 		// An issue's opening is where its second starts: the issue had no
 		// labels before, so the ones it shows were present from the first
-		// instant, and gained by no gesture.
-		second = webhooks.IssueLabelSecond{Base: set, Known: true, Opened: true}
+		// instant, and gained by no gesture. Inside its own second — delivered
+		// late, or replayed — it says where the second started and keeps what
+		// the second's changes were credited with.
+		if same {
+			second.Base, second.Known, second.Opened = set, true, true
+			second.Gone = issueLabelsAmong(second.Gone, set)
+		} else {
+			second = webhooks.IssueLabelSecond{Base: set, Known: true, Opened: true}
+		}
 		if same && prev.Seen.IsChange {
 			// Delivered after a change of its second: it says where the
 			// second started, and moves nothing else.
@@ -329,11 +371,15 @@ func (s *Server) forgejoIssueLabels(ctx context.Context, cfg webhooks.Config, p 
 		Seen:           gain,
 		Change:         prev.Change,
 		Second:         second,
+		Rev:            prev.Rev,
 	}
 	if ch.changed {
 		next.Change = webhooks.IssueLabelGain{IsChange: true, Added: gain.Added, Known: gain.Known, Hash: payloadHash}
 	}
 	accepted, rerr := s.webhookIssueLabels.Remember(ctx, next)
+	if errors.Is(rerr, webhooks.ErrIssueLabelsMoved) {
+		return ch, rerr // another delivery wrote the record since it was read
+	}
 	if rerr != nil {
 		if ch.changed {
 			return ch, fmt.Errorf("remember the labels of %s of %s: %w", meta.SubjectID, meta.ProjectPath, rerr)
@@ -346,9 +392,51 @@ func (s *Server) forgejoIssueLabels(ctx context.Context, cfg webhooks.Config, p 
 		// The event carries the issue as it was before one already
 		// remembered: it names nothing.
 		ch.stale = true
-		ch.added, ch.firstSight, ch.twinUnknown, ch.setUnchanged, ch.atOpening, ch.seenGone, ch.unordered = nil, false, false, false, false, false, nil
+		ch.added, ch.firstSight, ch.twinUnknown, ch.setUnchanged, ch.atOpening, ch.seenGone = nil, false, false, false, false, false
+		ch.unordered, ch.creditedTwin = nil, nil
 	}
 	return ch, nil
+}
+
+// issueLabelsNotHeld answers a delivery whose labels the memory is not
+// asked to hold: a label change says why it launches nothing, any other
+// event is skipped and said. Neither is an error: nothing is retried, and
+// nothing is lost that a shorter delivery would have kept.
+func (s *Server) issueLabelsNotHeld(cfg webhooks.Config, meta webhookEventMeta, ch issueLabelChange, reason, what string, n, bound int) (issueLabelChange, error) {
+	if ch.changed {
+		ch.refused = reason
+	} else {
+		s.warnf("webhooks: %s/%s %s: %s %d bytes, over the %d remembered: this event is not remembered",
+			cfg.Provider, meta.ProjectPath, meta.SubjectID, what, n, bound)
+	}
+	return ch, nil
+}
+
+// issueLabelsCarried is the set a new second starts from: the labels the
+// previous second ended on, less those it showed gone. When that second's
+// start was known, a label that appeared in it without a change of it being
+// credited with the label — a re-application answered unordered, a change
+// whose delivery came late or never — is left out too: it is owed a launch,
+// and the issue's next label change that still shows it is credited with
+// it. A second whose start is unknown owes nothing: its labels are taken as
+// there before it.
+func issueLabelsCarried(prev webhooks.IssueLabels) []string {
+	carried := webhooks.AddedIssueLabels(prev.Labels, prev.Second.Gone)
+	if !prev.Second.Known {
+		return carried
+	}
+	return issueLabelsAmong(carried, webhooks.UnionIssueLabels(prev.Second.Base, prev.Second.Credited))
+}
+
+// issueLabelsAmong is the labels of set that among holds, in set's order.
+func issueLabelsAmong(set, among []string) []string {
+	var out []string
+	for _, l := range set {
+		if slices.Contains(among, l) {
+			out = append(out, l)
+		}
+	}
+	return out
 }
 
 // issueLabelsSetMax is the bound on the labels an issue's memory holds:
@@ -434,15 +522,18 @@ func (s *Server) answerUnclaimedLabelChange(ctx context.Context, w http.Response
 		reason = issueLabelsSeenGone
 	case webhooks.FirstMatchingLabel(cfg.LabelAllowlist, change.unordered) != "":
 		reason = issueLabelsUnordered
+	case webhooks.FirstMatchingLabel(cfg.LabelAllowlist, change.creditedTwin) != "":
+		reason = issueLabelsCreditedTwin
 	case change.setUnchanged && triggerLabel:
 		reason = issueLabelsSetUnchanged
 		if cfg.AutoImplementOnOpen && change.atOpening {
 			reason = issueLabelsAtOpening
 		}
 	}
-	// The label event of a creation the opening already launched is ordinary
-	// traffic: its row says what it was, and the log says nothing.
-	if reason != issueLabelsNoTrigger && reason != issueLabelsAtOpening {
+	// The label event of a creation the opening already launched, and a
+	// change whose label another change of its second launched, are ordinary
+	// traffic: the row says what each was, and the log says nothing.
+	if reason != issueLabelsNoTrigger && reason != issueLabelsAtOpening && reason != issueLabelsCreditedTwin {
 		s.warnf("webhooks: %s/%s %s: %s", cfg.Provider, meta.ProjectPath, meta.SubjectID, reason)
 	}
 	s.issueLabelMemoryRefusal(ctx, w, cfg, meta, payloadHash, srcIP, reason)
@@ -555,6 +646,10 @@ const (
 	// which came last is not told, so the label is credited to the issue's
 	// next label change that still shows it.
 	issueLabelsUnordered = "label change showing a trigger label that another change of the same second removed: which came last is not told — the issue's next label change that still shows the label launches it"
+	// issueLabelsCreditedTwin is the reason of a label change whose trigger
+	// label another change of the same second was already credited with: the
+	// label launched there, once.
+	issueLabelsCreditedTwin = "label change whose trigger label another change of the same second was already credited with: launched there, once"
 	// issueLabelsStale is the reason of a label change older than an event
 	// already remembered for its issue.
 	issueLabelsStale = "label change older than an event already seen for this issue: nothing launched"

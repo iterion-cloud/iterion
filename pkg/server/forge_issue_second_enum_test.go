@@ -174,16 +174,31 @@ func secPerms(n int) [][]int {
 // secScene is one history played in one arrival order. family K is an issue
 // the hook has seen before the hot second, C an issue created in it.
 type secScene struct {
-	family, after                    string
+	family, after string
+	// inside replays the hot second's events inside it, before the seconds
+	// after; between delivers an event that changes no label between the
+	// hot second and the next, showing the set the hot second ended on.
+	inside, between                  bool
 	prelude, events, epilogue        []secEvent
 	order                            []int
 	s0                               int
 	firstContact, zeroTouch, replays bool
+	// created and betweenAt stamp the event between the seconds.
+	created, betweenAt string
+}
+
+// final is the set the hot second ended on.
+func (sc secScene) final() int {
+	set := sc.s0
+	for _, ev := range sc.events {
+		set = ev.set
+	}
+	return set
 }
 
 func (sc secScene) describe() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s (%s after) s0=%v hot:", sc.family, sc.after, secSet(sc.s0))
+	fmt.Fprintf(&b, "%s (%s after, inside=%v, between=%v) s0=%v hot:", sc.family, sc.after, sc.inside, sc.between, secSet(sc.s0))
 	for _, i := range sc.order {
 		ev := sc.events[i]
 		fmt.Fprintf(&b, " %s%v", ev.action, secSet(ev.set))
@@ -264,6 +279,15 @@ func secPlay(t *testing.T, rig *secRig, sc secScene, only string) (launches, ges
 	for _, i := range sc.order {
 		deliver(sc.events[i])
 	}
+	if sc.inside {
+		for _, i := range sc.order {
+			deliver(sc.events[i])
+		}
+	}
+	if sc.between {
+		deliver(secEvent{action: "edited", set: sc.final(),
+			body: secBody(sc.created, "edited", sc.final(), sc.betweenAt, 0)})
+	}
 	for _, ev := range sc.epilogue {
 		deliver(ev)
 	}
@@ -287,36 +311,60 @@ func secPlay(t *testing.T, rig *secRig, sc secScene, only string) (launches, ges
 	return launches, gestures, openings
 }
 
-// secLimit names the first stated limit that covers the scene for the
-// trigger `only`: outside them, the memory owes every gesture its launch.
-// Inside one second the memory does not tell which change came last, so a
-// label that second both applied and removed — in either order — may cost
-// a gesture.
-func (sc secScene) secLimit(only string) string {
-	if sc.firstContact {
-		return "a first sight"
+// secExcusable counts the gestures applying `only` that a stated limit may
+// leave unlaunched: outside them, the memory owes every gesture its launch.
+//   - A first sight, or a creation whose label change is delivered before
+//     its opening: the hot second's gestures — and, when the second showed
+//     the label and ended without it, its next application: a second whose
+//     start is unknown tracks no removal, and what it showed reads as still
+//     there.
+//   - Inside one second the memory does not tell which change came last. A
+//     label the second did not start with, applied and removed there, costs
+//     one gesture: its second application in that second, or its next
+//     application, which may read as still there. A label it started with,
+//     removed and applied again there, is owed to the issue's next label
+//     change that still shows it: only when the first change after the
+//     second does not show it is that gesture lost.
+func (sc secScene) secExcusable(only string) int {
+	hot, flips, before := 0, 0, sc.s0
+	for _, ev := range sc.events {
+		if ev.change && secHas(ev.set, only) != secHas(before, only) {
+			flips++
+			if secHas(ev.set, only) {
+				hot++
+			}
+		}
+		before = ev.set
 	}
+	unknown := sc.firstContact
 	if slices.ContainsFunc(sc.events, func(ev secEvent) bool { return ev.opened }) {
 		for _, i := range sc.order {
 			if sc.events[i].opened {
 				break
 			}
 			if sc.events[i].change {
-				return "a creation whose label change is delivered before its opening"
+				unknown = true
+				break
 			}
 		}
 	}
-	flips, before := 0, sc.s0
-	for _, ev := range sc.events {
-		if ev.change && secHas(ev.set, only) != secHas(before, only) {
-			flips++
+	if unknown {
+		shown := slices.ContainsFunc(sc.events, func(ev secEvent) bool { return secHas(ev.set, only) })
+		if shown && !secHas(sc.final(), only) {
+			return hot + 1
 		}
-		before = ev.set
+		return hot
 	}
-	if flips > 1 {
-		return "a label applied and removed within one second"
+	if flips < 2 {
+		return 0
 	}
-	return ""
+	if !secHas(sc.s0, only) {
+		return 1
+	}
+	if secHas(sc.final(), only) && len(sc.epilogue) > 0 && secHas(sc.epilogue[0].set, only) {
+		return 0
+	}
+	return hot
 }
 
 func TestForgejoIssues_SecondsAreJudgedWithoutALaunchNoGestureMade(t *testing.T) {
@@ -333,26 +381,27 @@ func TestForgejoIssues_SecondsAreJudgedWithoutALaunchNoGestureMade(t *testing.T)
 	check := func(t *testing.T, rig *secRig, sc secScene) {
 		played++
 		for _, only := range secTriggers {
-			limit := sc.secLimit(only)
-			if limit != "" {
+			excusable := sc.secExcusable(only)
+			if excusable > 0 {
 				limited++
 			}
 			launches, gestures, openings := secPlay(t, rig, sc, only)
-			what, missed := "", false
+			what := ""
 			switch {
 			case gestures == 0 && launches > 0:
 				what = fmt.Sprintf("launched %d time(s) for %s, which no gesture applied", launches, only)
 			case launches > gestures:
 				what = fmt.Sprintf("launched %d time(s) for %s, %d gesture(s)", launches, only, gestures)
-			case launches < gestures:
-				what, missed = fmt.Sprintf("launched %d time(s) for %s, %d gesture(s)", launches, only, gestures), true
+			case gestures-launches > excusable:
+				// A stated limit may cost a gesture its launch — no more
+				// gestures than it covers. Nothing costs a launch no
+				// gesture made, nor a second one.
+				what = fmt.Sprintf("launched %d time(s) for %s, %d gesture(s), %d of them under a stated limit", launches, only, gestures, excusable)
 			}
 			if what == "" && sc.zeroTouch && openings != 1 {
 				what = fmt.Sprintf("launched the opening %d time(s), want once", openings)
 			}
-			// A stated limit may cost a gesture its launch. Nothing costs
-			// a launch no gesture made, nor a second one.
-			if what == "" || (missed && limit != "") {
+			if what == "" {
 				continue
 			}
 			bad = append(bad, fmt.Sprintf("%s, %s [%s] (the second's events arrived as %v): %s", sc.family, sc.describe(), only, sc.order, what))
@@ -381,24 +430,31 @@ func TestForgejoIssues_SecondsAreJudgedWithoutALaunchNoGestureMade(t *testing.T)
 					// event replayed, then as a first contact with every event
 					// replayed.
 					for _, ao := range secAfterOrders {
-						after := secAfter(at(-3600), final, at, ao.steps)
-						for _, order := range secPerms(k) {
-							for _, replays := range []bool{false, true} {
-								check(t, rig, secScene{family: "K", after: ao.name, prelude: known, s0: s0, order: order, replays: replays,
+						for _, between := range []bool{false, true} {
+							after := secAfter(at(-3600), final, at, ao.steps)
+							for _, order := range secPerms(k) {
+								for _, mode := range []struct{ replays, inside bool }{{false, false}, {true, false}, {false, true}} {
+									check(t, rig, secScene{family: "K", after: ao.name, prelude: known, s0: s0, order: order,
+										replays: mode.replays, inside: mode.inside, between: between, created: at(-3600), betweenAt: at(30),
+										events: secHistory(at(-3600), at(0), false, s0, states), epilogue: after})
+								}
+								check(t, rig, secScene{family: "K", after: ao.name, s0: s0, order: order, replays: true, firstContact: true,
+									between: between, created: at(-3600), betweenAt: at(30),
 									events: secHistory(at(-3600), at(0), false, s0, states), epilogue: after})
 							}
-							check(t, rig, secScene{family: "K", after: ao.name, s0: s0, order: order, replays: true, firstContact: true,
-								events: secHistory(at(-3600), at(0), false, s0, states), epilogue: after})
-						}
-						// The creation is played under the zero-touch lane, with
-						// every event replayed: the label memory reads no lane
-						// setting.
-						creation := secHistory(at(0), at(0), true, s0, states)
-						for _, order := range secPerms(k + 1) {
-							check(t, rig, secScene{family: "C", after: ao.name, s0: s0, order: order, zeroTouch: true, replays: true,
-								events:   creation,
-								epilogue: secAfter(at(0), final, at, ao.steps),
-							})
+							// The creation is played under the zero-touch lane, its
+							// events replayed after the fact or inside their
+							// second: the label memory reads no lane setting.
+							creation := secHistory(at(0), at(0), true, s0, states)
+							for _, order := range secPerms(k + 1) {
+								for _, inside := range []bool{false, true} {
+									check(t, rig, secScene{family: "C", after: ao.name, s0: s0, order: order, zeroTouch: true,
+										replays: !inside, inside: inside, between: between, created: at(0), betweenAt: at(30),
+										events:   creation,
+										epilogue: secAfter(at(0), final, at, ao.steps),
+									})
+								}
+							}
 						}
 					}
 				}

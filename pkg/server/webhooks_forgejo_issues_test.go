@@ -1146,6 +1146,137 @@ func TestForgejoIssues_ALabelShownGoneStaysGoneForItsSecond(t *testing.T) {
 	}
 }
 
+// heldIssueLabels holds the first Get after it is armed until released:
+// the delivery that made it has read the record and judges it while
+// another delivery is handled.
+type heldIssueLabels struct {
+	webhooks.IssueLabelStore
+	mu      sync.Mutex
+	armed   bool
+	read    chan struct{}
+	release chan struct{}
+}
+
+func (h *heldIssueLabels) Get(ctx context.Context, key string) (webhooks.IssueLabels, error) {
+	rec, err := h.IssueLabelStore.Get(ctx, key)
+	h.mu.Lock()
+	armed := h.armed
+	h.armed = false
+	h.mu.Unlock()
+	if armed {
+		close(h.read)
+		<-h.release
+	}
+	return rec, err
+}
+
+// Two deliveries of one second handled at once — the label change, and an
+// older event of its second — are judged one after the other, whichever
+// read the record first: the one whose record moved while it judged reads
+// it again. The memory never ends on the older event's set, and the label
+// launches once.
+//
+// An event of a later second that loses the race is judged again too, and
+// remembered: the memory ends on the newer event.
+//
+// Mutations: let a write ignore the revision it was judged against (either
+// twin) → red on "the memory after the second" (the older event's set)
+// when the older event reads first; skip an event whose record moved
+// instead of judging it again → red on "the newer event, remembered".
+func TestForgejoIssues_TwoDeliveriesOfOneSecondHandledAtOnceAreJudgedInTurn(t *testing.T) {
+	t.Run("an event of the next second read first", func(t *testing.T) {
+		h := newFjIssues(t)
+		held := &heldIssueLabels{IssueLabelStore: h.s.webhookIssueLabels, read: make(chan struct{}), release: make(chan struct{})}
+		h.s.webhookIssueLabels = held
+		h.deliver(fjIssueBody("opened", nil, "2026-12-18T09:00:00Z"))
+		held.mu.Lock()
+		held.armed = true
+		held.mu.Unlock()
+		done := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			done <- h.deliver(fjIssueBody("assigned", []string{"implement"}, "2026-12-18T09:02:00Z"), "d-newer")
+		}()
+		<-held.read
+		wantLaunched(t, h.deliver(fjIssueBody(prforge.IssueActionLabelUpdated, []string{"implement"}, "2026-12-18T09:01:00Z"), "d-change"), "the change")
+		close(held.release)
+		<-done
+		rec, err := h.s.webhookIssueLabels.Get(context.Background(), webhooks.IssueLabelsKey("t1", "fjw", "acme/widgets", "issue:42"))
+		if err != nil || !rec.IssueUpdatedAt.Equal(time.Date(2026, 12, 18, 9, 2, 0, 0, time.UTC)) {
+			t.Fatalf("the newer event, remembered: %+v (%v), want the memory at 09:02", rec, err)
+		}
+	})
+	at := "2026-12-18T09:01:00Z"
+	for _, older := range []struct{ name, body string }{
+		{"an event that changes no label", fjIssueBody("assigned", nil, at)},
+		{"an older label change", fjIssueBody(prforge.IssueActionLabelUpdated, []string{"docs"}, at)},
+	} {
+		change := fjIssueBody(prforge.IssueActionLabelUpdated, []string{"docs", "implement"}, at)
+		for _, first := range []string{"older", "change"} {
+			t.Run(older.name+"/"+first+" read first", func(t *testing.T) {
+				h := newFjIssues(t)
+				held := &heldIssueLabels{IssueLabelStore: h.s.webhookIssueLabels, read: make(chan struct{}), release: make(chan struct{})}
+				h.s.webhookIssueLabels = held
+				h.deliver(fjIssueBody("opened", nil, "2026-12-18T09:00:00Z"))
+				held.mu.Lock()
+				held.armed = true
+				held.mu.Unlock()
+				inFlight, other := older.body, change
+				if first == "change" {
+					inFlight, other = change, older.body
+				}
+				done := make(chan *httptest.ResponseRecorder, 1)
+				go func() { done <- h.deliver(inFlight, "d-in-flight") }()
+				<-held.read
+				h.deliver(other, "d-other")
+				close(held.release)
+				<-done
+				if n := h.runs.count(); n != 1 {
+					t.Fatalf("launches = %d after the second, want 1", n)
+				}
+				rec, err := h.s.webhookIssueLabels.Get(context.Background(), webhooks.IssueLabelsKey("t1", "fjw", "acme/widgets", "issue:42"))
+				if err != nil || !slices.Equal(rec.Labels, []string{"docs", "implement"}) || !slices.Contains(rec.Second.Credited, "implement") {
+					t.Fatalf("the memory after the second: %+v (%v), want the change's labels and its credit", rec, err)
+				}
+				h.runs.end("run-1")
+				wantFilteredReason(t, h.deliver(fjIssueBody(prforge.IssueActionLabelUpdated, []string{"docs", "implement", "ui"}, "2026-12-18T09:05:00Z")),
+					"an unrelated label added later", issueLabelsNoTrigger)
+			})
+		}
+	}
+}
+
+// A record that other deliveries keep writing is read and judged a bounded
+// number of times: then a label change is refused retryably (the forge's
+// replay judges it again), and any other event is skipped and said.
+//
+// Mutations: retry for ever → the test hangs; give up without a word → red
+// on the log line.
+func TestForgejoIssues_ALabelMemoryThatKeepsMovingRefusesRetryably(t *testing.T) {
+	h := newFjIssues(t)
+	h.opened()
+	logs := fjQuiet(h)
+	h.s.webhookIssueLabels = &movingIssueLabels{IssueLabelStore: h.s.webhookIssueLabels}
+	if w := h.change("implement"); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("a label change: code=%d body=%s, want 503", w.Code, w.Body.String())
+	}
+	if w := h.event("assigned", []string{"implement"}, h.at(time.Minute)); w.Code != http.StatusOK {
+		t.Fatalf("an event that changes no label: code=%d body=%s, want 200", w.Code, w.Body.String())
+	}
+	if !strings.Contains(logs.String(), "moved under concurrent deliveries") {
+		t.Fatalf("log = %q, want the skipped event said", logs.String())
+	}
+	if n := h.runs.count(); n != 0 {
+		t.Fatalf("launches = %d, want 0", n)
+	}
+}
+
+// movingIssueLabels is a label memory another delivery always writes first.
+type movingIssueLabels struct{ webhooks.IssueLabelStore }
+
+func (movingIssueLabels) Remember(context.Context, webhooks.IssueLabels) (bool, error) {
+	return false, webhooks.ErrIssueLabelsMoved
+}
+
 // A limit of the label memory (ADR-192): a label the second started with,
 // removed and applied again within that second, is not launched by its
 // re-application — the memory cannot tell it from an older change delivered
@@ -1154,22 +1285,111 @@ func TestForgejoIssues_ALabelShownGoneStaysGoneForItsSecond(t *testing.T) {
 //
 // Mutations: drop the reason → red on "applied again in the second it was
 // removed in" (the reason); carry what is gone into the next second → red on
-// "docs removed" (a second launch for one application).
+// "docs removed" (a second launch for one application); carry every label
+// the previous second ended on → red on "an unrelated label added a minute
+// later" when an event comes between (never launched).
 func TestForgejoIssues_ALabelRemovedAndAppliedAgainWithinASecondLaunchesAtTheNextChange(t *testing.T) {
+	// An event that changes no label may come between: it shows the label,
+	// and the launch is still owed.
+	for _, between := range []string{"", "assigned", "edited", "closed", "milestoned"} {
+		t.Run("between="+between, func(t *testing.T) {
+			h := newFjIssues(t)
+			h.opened()
+			wantLaunched(t, h.change("implement"), "the label applied")
+			h.runs.end("run-1")
+			at := h.at(time.Minute)
+			wantFilteredReason(t, h.deliver(fjIssueBody(prforge.IssueActionLabelCleared, nil, at)), "the label removed", issueLabelsNoTrigger)
+			wantFilteredReason(t, h.deliver(fjIssueBody(prforge.IssueActionLabelUpdated, []string{"implement"}, at)),
+				"applied again in the second it was removed in", issueLabelsUnordered)
+			if between != "" {
+				h.event(between, []string{"implement"}, h.at(time.Minute))
+			}
+			wantLaunched(t, h.change("docs", "implement"), "an unrelated label added a minute later")
+			h.runs.end("run-2")
+			wantFilteredReason(t, h.change("implement"), "docs removed", issueLabelsNoTrigger)
+			if n := h.runs.count(); n != 2 {
+				t.Fatalf("launches = %d, want 2 — one per application", n)
+			}
+		})
+	}
+}
+
+// An issue's opening replayed inside its own second says where the second
+// started and keeps what the second's changes were credited with: a later
+// change of that second does not launch the label again.
+//
+// Mutations: let an opening of the same second rebuild the second's record
+// → red on "a later change of the second, after the replayed opening" (a
+// second launch).
+func TestForgejoIssues_AnOpeningReplayedInItsSecondKeepsTheSecondsCredit(t *testing.T) {
+	h := newFjIssues(t)
+	at, _ := h.created()
+	opening := fjIssueBodyCreated(at, "opened", nil, at)
+	wantLaunched(t, h.deliver(fjIssueBodyCreated(at, prforge.IssueActionLabelUpdated, []string{"implement"}, at), "d-1"), "the label applied in the creation's second")
+	h.runs.end("run-1")
+	h.deliver(opening, "d-2")
+	wantFilteredReason(t, h.deliver(fjIssueBodyCreated(at, prforge.IssueActionLabelUpdated, []string{"docs", "implement"}, at), "d-3"),
+		"a later change of the second, after the replayed opening", issueLabelsCreditedTwin)
+	if n := h.runs.count(); n != 1 {
+		t.Fatalf("launches = %d, want 1", n)
+	}
+}
+
+// A record stamped before the issue was created belongs to another issue
+// that bore the same number — a project re-created under the same path, a
+// repository renamed onto it. The new issue's creation label event,
+// delivered before its opening, is a first sight, as the limit says: the
+// old issue's labels are no start to diff against.
+//
+// Mutations: read such a record as the issue's own → red on "the new
+// issue's creation label event" (a launch).
+func TestForgejoIssues_ARecordOfAnEarlierIssueOfTheSameNumberIsNotThisIssues(t *testing.T) {
+	h := newFjIssues(t)
+	h.opened()
+	h.change() // the old issue #42 ends with no label
+	at := h.at(24 * time.Hour)
+	wantFilteredReason(t, h.deliver(fjIssueBodyCreated(at, prforge.IssueActionLabelUpdated, []string{"implement"}, at)),
+		"the new issue's creation label event", issueLabelsFirstSight)
+	if n := h.runs.count(); n != 0 {
+		t.Fatalf("launches = %d, want 0", n)
+	}
+}
+
+// Two trigger labels applied by two changes of one second, delivered in
+// reverse: the later change shows both, and is credited with both — the
+// legacy lane launches once, for the first label the gate admits. The
+// earlier change's row says another change of its second was credited with
+// its label, not that it added none.
+//
+// Mutations: drop the reason → red on "the earlier change, delivered after"
+// (the reason).
+func TestForgejoIssues_TwoTriggersByTwoChangesOfOneSecondDeliveredInReverse(t *testing.T) {
+	h := newFjIssues(t)
+	h.opened()
+	at := h.at(time.Minute)
+	wantLaunched(t, h.deliver(fjIssueBody(prforge.IssueActionLabelUpdated, []string{"bug", "implement"}, at)), "the later change, delivered first")
+	wantFilteredReason(t, h.deliver(fjIssueBody(prforge.IssueActionLabelUpdated, []string{"implement"}, at)),
+		"the earlier change, delivered after", issueLabelsCreditedTwin)
+	if n := h.runs.count(); n != 1 {
+		t.Fatalf("launches = %d, want 1", n)
+	}
+}
+
+// The replay of a change answered unordered answers it again, inside its
+// second.
+//
+// Mutations: skip the order in the replay → red on "that change replayed"
+// (another reason).
+func TestForgejoIssues_TheReplayOfAnUnorderedChangeAnswersItAgain(t *testing.T) {
 	h := newFjIssues(t)
 	h.opened()
 	wantLaunched(t, h.change("implement"), "the label applied")
 	h.runs.end("run-1")
 	at := h.at(time.Minute)
-	wantFilteredReason(t, h.deliver(fjIssueBody(prforge.IssueActionLabelCleared, nil, at)), "the label removed", issueLabelsNoTrigger)
-	wantFilteredReason(t, h.deliver(fjIssueBody(prforge.IssueActionLabelUpdated, []string{"implement"}, at)),
-		"applied again in the second it was removed in", issueLabelsUnordered)
-	wantLaunched(t, h.change("docs", "implement"), "an unrelated label added a minute later")
-	h.runs.end("run-2")
-	wantFilteredReason(t, h.change("implement"), "docs removed", issueLabelsNoTrigger)
-	if n := h.runs.count(); n != 2 {
-		t.Fatalf("launches = %d, want 2 — one per application", n)
-	}
+	h.deliver(fjIssueBody(prforge.IssueActionLabelCleared, nil, at))
+	again := fjIssueBody(prforge.IssueActionLabelUpdated, []string{"implement"}, at)
+	wantFilteredReason(t, h.deliver(again, "d-1"), "applied again in the second it was removed in", issueLabelsUnordered)
+	wantFilteredReason(t, h.deliver(again, "d-2"), "that change replayed", issueLabelsUnordered)
 }
 
 // A limit of the label memory (ADR-192): a label removed in the very second

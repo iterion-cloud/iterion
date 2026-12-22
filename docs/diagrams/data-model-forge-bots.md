@@ -143,6 +143,7 @@ erDiagram
         object seen "what the last event made the issue gain - added labels, and whether that could be told"
         object change "the last label change judged - its added labels and the hash of its body, which names its replay"
         object second "the ledger of issue_updated_at's second - the set it started from and whether that is known, the labels its changes were credited with, those of its start shown gone, whether it holds the opening"
+        int rev "the record's revision - a write names the one its event was judged against"
     }
     webhook_configs ||--o{ webhook_deliveries : "webhook_id"
     webhook_configs ||--o{ webhook_deferred_launches : "webhook_id"

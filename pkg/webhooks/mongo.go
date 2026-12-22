@@ -542,7 +542,29 @@ func (s *MongoIssueLabelStore) Get(ctx context.Context, key string) (IssueLabels
 }
 
 func (s *MongoIssueLabelStore) Remember(ctx context.Context, rec IssueLabels) (bool, error) {
-	set := bson.M{
+	read := rec.Rev
+	rec.Rev = read + 1
+	if read == 0 {
+		// No record was read: the write is the issue's first, and a record
+		// another delivery inserted meanwhile is the duplicate key.
+		if _, err := s.col.InsertOne(ctx, rec); err == nil {
+			return true, nil
+		} else if mongo.IsDuplicateKeyError(err) {
+			return false, ErrIssueLabelsMoved
+		} else {
+			return false, fmt.Errorf("webhooks: remember the labels of an issue: %w", err)
+		}
+	}
+	filter := bson.M{"_id": rec.ID, "rev": read}
+	if !rec.IssueUpdatedAt.IsZero() {
+		// Mirrors IssueLabelsStale: only a stored stamp that is present
+		// AND strictly newer refuses the write.
+		filter["$or"] = bson.A{
+			bson.M{"issue_updated_at": bson.M{"$exists": false}},
+			bson.M{"issue_updated_at": bson.M{"$lte": rec.IssueUpdatedAt}},
+		}
+	}
+	res, err := s.col.UpdateOne(ctx, filter, bson.M{"$set": bson.M{
 		"tenant_id":        rec.TenantID,
 		"webhook_id":       rec.WebhookID,
 		"project_path":     rec.ProjectPath,
@@ -553,37 +575,27 @@ func (s *MongoIssueLabelStore) Remember(ctx context.Context, rec IssueLabels) (b
 		"seen":             rec.Seen,
 		"change":           rec.Change,
 		"second":           rec.Second,
+		"rev":              rec.Rev,
+	}})
+	if err != nil {
+		return false, fmt.Errorf("webhooks: remember the labels of an issue: %w", err)
 	}
-	// Update-then-insert CAS, for the reason the deferred launch store gives:
-	// an upsert whose filter misses the existing (newer) record would answer
-	// a duplicate key as a store outage, and the caller's outage path
-	// refuses a delivery that needs no refusal. Here the duplicate key is
-	// the ANSWER: a record exists, so the next round's update judges the
-	// predicate against it and either wins or reports the event stale.
-	for round := 0; round < upsertCASRounds; round++ {
-		filter := bson.M{"_id": rec.ID}
-		if !rec.IssueUpdatedAt.IsZero() {
-			// Mirrors IssueLabelsStale: only a stored stamp that is present
-			// AND strictly newer refuses the write.
-			filter["$or"] = bson.A{
-				bson.M{"issue_updated_at": bson.M{"$exists": false}},
-				bson.M{"issue_updated_at": bson.M{"$lte": rec.IssueUpdatedAt}},
-			}
-		}
-		res, err := s.col.UpdateOne(ctx, filter, bson.M{"$set": set})
-		if err != nil {
-			return false, fmt.Errorf("webhooks: remember the labels of an issue: %w", err)
-		}
-		if res.MatchedCount > 0 {
-			return true, nil
-		}
-		// Nothing matched: either no record for this issue, or the remembered
-		// one is strictly newer. The insert tells us which.
-		if _, err := s.col.InsertOne(ctx, rec); err == nil {
-			return true, nil
-		} else if !mongo.IsDuplicateKeyError(err) {
-			return false, fmt.Errorf("webhooks: remember the labels of an issue: %w", err)
-		}
+	if res.MatchedCount > 0 {
+		return true, nil
+	}
+	// Nothing matched: the record moved since it was read, or it holds a
+	// newer event. Its revision tells which.
+	var cur struct {
+		Rev int64 `bson:"rev"`
+	}
+	err = s.col.FindOne(ctx, bson.M{"_id": rec.ID}, options.FindOne().SetProjection(bson.M{"rev": 1})).Decode(&cur)
+	switch {
+	case errors.Is(err, mongo.ErrNoDocuments):
+		return false, ErrIssueLabelsMoved
+	case err != nil:
+		return false, fmt.Errorf("webhooks: remember the labels of an issue: %w", err)
+	case cur.Rev != read:
+		return false, ErrIssueLabelsMoved
 	}
 	return false, nil // a newer event of the issue is remembered
 }

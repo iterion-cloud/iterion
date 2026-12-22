@@ -391,11 +391,16 @@ func (s *MemoryIssueLabelStore) Get(_ context.Context, key string) (IssueLabels,
 func (s *MemoryIssueLabelStore) Remember(_ context.Context, rec IssueLabels) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// The judgment and the write share one lock: two events of one issue
-	// are ordered by their stamps, and only a newer one moves the memory.
-	if prev, ok := s.rows[rec.ID]; ok && IssueLabelsStale(rec.IssueUpdatedAt, prev.IssueUpdatedAt) {
+	// The check and the write share one lock: a record that moved since its
+	// event was judged is not overwritten, and only a newer event moves it.
+	prev, ok := s.rows[rec.ID]
+	if prev.Rev != rec.Rev {
+		return false, ErrIssueLabelsMoved
+	}
+	if ok && IssueLabelsStale(rec.IssueUpdatedAt, prev.IssueUpdatedAt) {
 		return false, nil // a NEWER event is already remembered
 	}
+	rec.Rev++
 	s.rows[rec.ID] = cloneIssueLabels(rec)
 	return true, nil
 }

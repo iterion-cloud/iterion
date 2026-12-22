@@ -1643,11 +1643,26 @@ started, which the server remembers
   on the issue as the next second starts, and applied again then, it
   launches. It stays gone for the whole second: a change delivered after it
   may be older and still show the label, and that change's row says so
-  (`…which came last is not told…`). An issue's opening is where its second
-  starts — the issue had no labels before it —; delivered after a label
-  change of its own second, it says where the second started and moves
-  nothing else. A second that begins with a first sight credits nothing
-  until its opening comes.
+  (`…which came last is not told…`). A label that appeared in a second of
+  known start without a change of it being credited with it — a
+  re-application answered so, a change whose delivery came late or never —
+  is owed: the next second does not start with it, and the issue's next
+  label change that still shows it launches it, whatever event came in
+  between. An issue's opening is where its second starts — the issue had no
+  labels before it —; delivered after a label change of its own second, or
+  replayed inside it, it says where the second started and keeps what the
+  second's changes were credited with. A second that begins with a first
+  sight credits nothing until its opening comes.
+- **One delivery at a time per issue.** Two deliveries of one issue handled
+  at once — two replicas, two forge workers — are judged one after the
+  other: the record carries a revision, a write names the revision its
+  event was judged against, and a delivery whose record another one wrote
+  meanwhile reads it again and judges again. A record other deliveries keep
+  writing is read four times at most: a label change is then refused with
+  `503` (the forge's replay judges it again), and any other event is
+  skipped and logged. A record stamped before the issue's `created_at`
+  belongs to an earlier issue that bore the same number — a project
+  re-created on the path — and is read as no record.
 - **The label event of a creation is no gesture.** An issue created with the
   trigger label receives the label change that creation notifies — showing
   the set the opening showed, stamped in the opening's second or within five
@@ -1677,7 +1692,9 @@ started, which the server remembers
   leaves the labels as the events seen here showed them, a trigger label
   among them, says what to do (`…a label already present at the opening, a
   removal that was never delivered, or one made in the very second the label
-  was applied…`). A replay is judged as its first delivery was — the labels
+  was applied…`). A change whose trigger label another change of its second
+  was already credited with says so, unlogged (`…launched there, once`). A
+  replay is judged as its first delivery was — the labels
   it added still held, its lane's claim — except that the replay of a change
   whose issue's labels were unknown answers the first sight, whichever event
   of its second was seen first.
@@ -1687,10 +1704,14 @@ started, which the server remembers
 - **The first sight of an existing issue.** The first label change iterion
   ever sees for an issue that predates the hook launches nothing, even when
   it applies the trigger label to a backlog issue: remove and re-apply the
-  label. One gesture, once per issue.
+  label. One gesture, once per issue. A second that begins with a first
+  sight tracks no removal: a label it showed and removed may read as still
+  there when applied again in the next second — remove and re-apply it once
+  more.
 - **Inside one second, which change came last is not told.** A label
   removed in the very second it was applied in is kept: applied again later,
-  it reads as still there, and the row says to remove and re-apply. A label
+  it may read as still there — unless an event in between showed it gone —
+  and the row says to remove and re-apply. A label
   the second started with, removed and applied again within that second, is
   not launched by its re-application — its row says which came last is not
   told — but by the issue's next label change that still shows it, even one
@@ -1700,7 +1721,10 @@ started, which the server remembers
   launches once, keyed on the first label the repository gate admits — as
   one GitLab event adding two labels does, where GitHub sends one `labeled`
   event per label. The other label's lane stays free for its next
-  application.
+  application. Two changes of one second that apply one trigger each,
+  delivered in reverse, are credited to the later one, which shows both: it
+  launches once, and the earlier one's row says another change of its
+  second was credited with its label.
 - **A forged stamp within the hour.** A stamp less than an hour ahead of the
   server is read as a time: a forged one makes the issue's real changes look
   older than an event already seen for at most that hour.
@@ -1710,18 +1734,19 @@ started, which the server remembers
   an outage; neither forge redelivers by itself — leaves the memory on an
   older set. A removal lost that way makes the re-application read as no
   change, and the row says to remove and re-apply; a lost opening makes the
-  first label change a first sight. The forge's replay of a lost label
+  first label change a first sight; a lost application whose label a later
+  event shows is launched by the issue's next label change that still shows
+  it. The forge's replay of a lost label
   change launches what that change added when no later event of the issue was
   remembered since; once one was, the replay is older than an event already
   seen, and the gesture is remove and re-apply.
 - **The creation's label change delivered before its opening.** The issue's
   labels are then unknown, and the row says the first sight — under the
   zero-touch lane too: nothing is guessed in either direction.
-- **Two deliveries of one issue handled at once** read the same memory.
-  When the older one is judged after the newer one is remembered, it adds
-  nothing and is answered as older: by then its label is already gone. Two of
-  the same second may both be credited one label: the lane keyed on it
-  launches once, as for any two events racing for a free lane.
+- **Two deliveries of one issue handled at once** are judged one after the
+  other. When the older of two seconds is judged after the newer one is
+  remembered, it adds nothing and is answered as older: by then its label is
+  already gone.
 - **A set too long to be remembered is logged on each delivery** that shows
   it, beside the row of a label change: one line per delivery, until
   `ITERION_WEBHOOK_ISSUE_LABELS_MAX_BYTES` admits the set.

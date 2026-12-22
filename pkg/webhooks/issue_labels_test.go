@@ -72,7 +72,7 @@ func TestIssueLabelStore_RemembersASetAndDistinguishesTheUnseen(t *testing.T) {
 			t.Fatalf("an issue nothing was remembered for: %v, want ErrNotFound", err)
 		}
 		stamped := time.Date(2026, 12, 18, 10, 15, 22, 0, time.UTC)
-		if ok, err := st.Remember(ctx, labelRecord([]string{"implement", "bug"}, stamped)); err != nil || !ok {
+		if ok, err := rememberRead(ctx, st, labelRecord([]string{"implement", "bug"}, stamped)); err != nil || !ok {
 			t.Fatalf("Remember: accepted=%v err=%v, want true and nil", ok, err)
 		}
 		got, err := st.Get(ctx, IssueLabelsKey("t1", "w1", "acme/widgets", "issue:42"))
@@ -107,7 +107,7 @@ func TestIssueLabelStore_RemembersASetAndDistinguishesTheUnseen(t *testing.T) {
 		gains.Seen = IssueLabelGain{Added: []string{"bug"}, Known: true}
 		gains.Change = IssueLabelGain{IsChange: true, Added: []string{"implement", "bug"}, Known: true, Hash: "deadbeef"}
 		gains.Second = IssueLabelSecond{Base: []string{"bug"}, Known: true, Credited: []string{"bug", "implement"}, Gone: []string{"docs"}}
-		if ok, err := st.Remember(ctx, gains); err != nil || !ok {
+		if ok, err := rememberRead(ctx, st, gains); err != nil || !ok {
 			t.Fatalf("Remember a later event: accepted=%v err=%v, want true and nil", ok, err)
 		}
 		got, err = st.Get(ctx, IssueLabelsKey("t1", "w1", "acme/widgets", "issue:42"))
@@ -122,16 +122,80 @@ func TestIssueLabelStore_RemembersASetAndDistinguishesTheUnseen(t *testing.T) {
 			t.Fatalf("the second after an update = %+v, want the later event's: [bug implement] credited, [docs] gone, not the opening's", s)
 		}
 		// The same issue under another webhook is another memory.
-		if ok, err := st.Remember(ctx, labelRecord([]string{"implement"}, stamped)); err != nil || !ok {
+		if ok, err := rememberRead(ctx, st, labelRecord([]string{"implement"}, stamped)); err != nil || !ok {
 			t.Fatalf("second Remember: %v %v", ok, err)
 		}
 		other := labelRecord([]string{"docs"}, stamped)
 		other.WebhookID, other.ID = "w2", IssueLabelsKey("t1", "w2", "acme/widgets", "issue:42")
-		if ok, err := st.Remember(ctx, other); err != nil || !ok {
+		if ok, err := rememberRead(ctx, st, other); err != nil || !ok {
 			t.Fatalf("Remember under w2: %v %v", ok, err)
 		}
 		if got, err = st.Get(ctx, IssueLabelsKey("t1", "w1", "acme/widgets", "issue:42")); err != nil || !slices.Equal(got.Labels, []string{"implement"}) {
 			t.Fatalf("w1's memory = %v (%v), want untouched by w2's", got.Labels, err)
+		}
+	})
+}
+
+// rememberRead writes rec as the label memory's caller does: at the
+// revision it reads, and again over a record another writer moved since.
+func rememberRead(ctx context.Context, st IssueLabelStore, rec IssueLabels) (bool, error) {
+	for range 16 {
+		cur, err := st.Get(ctx, rec.ID)
+		switch {
+		case errors.Is(err, ErrNotFound):
+			rec.Rev = 0
+		case err != nil:
+			return false, err
+		default:
+			rec.Rev = cur.Rev
+		}
+		ok, err := st.Remember(ctx, rec)
+		if !errors.Is(err, ErrIssueLabelsMoved) {
+			return ok, err
+		}
+	}
+	return false, ErrIssueLabelsMoved
+}
+
+// A write names the revision its event was judged against: a record
+// another delivery wrote since is not overwritten, and says so — neither
+// accepted nor refused as older. Its writer reads it again.
+//
+// Mutations: drop the revision from the memory twin's check, or from the
+// Mongo filter → red on "a write judged against an older revision".
+func TestIssueLabelStore_ARecordThatMovedIsNotOverwritten(t *testing.T) {
+	t0 := time.Date(2026, 12, 18, 10, 15, 22, 0, time.UTC)
+	onIssueLabelStoreTwins(t, func(t *testing.T, st IssueLabelStore) {
+		ctx := context.Background()
+		key := IssueLabelsKey("t1", "w1", "acme/widgets", "issue:42")
+		if ok, err := st.Remember(ctx, labelRecord([]string{"implement"}, t0)); err != nil || !ok {
+			t.Fatalf("the first write: %v %v", ok, err)
+		}
+		read, err := st.Get(ctx, key)
+		if err != nil || read.Rev == 0 {
+			t.Fatalf("the record read: %+v (%v), want a revision", read, err)
+		}
+		winner := labelRecord([]string{"bug"}, t0)
+		winner.Rev = read.Rev
+		if ok, err := st.Remember(ctx, winner); err != nil || !ok {
+			t.Fatalf("a write at the revision read: %v %v", ok, err)
+		}
+		loser := labelRecord([]string{"docs"}, t0.Add(time.Second))
+		loser.Rev = read.Rev
+		if ok, err := st.Remember(ctx, loser); ok || !errors.Is(err, ErrIssueLabelsMoved) {
+			t.Fatalf("a write judged against an older revision: accepted=%v err=%v, want ErrIssueLabelsMoved", ok, err)
+		}
+		first := labelRecord([]string{"docs"}, t0.Add(time.Second))
+		if ok, err := st.Remember(ctx, first); ok || !errors.Is(err, ErrIssueLabelsMoved) {
+			t.Fatalf("a first write over a record that exists: accepted=%v err=%v, want ErrIssueLabelsMoved", ok, err)
+		}
+		if got, err := st.Get(ctx, key); err != nil || !slices.Equal(got.Labels, []string{"bug"}) || got.Rev != read.Rev+1 {
+			t.Fatalf("the record: labels %v rev %d (%v), want the winner's [bug] at revision %d", got.Labels, got.Rev, err, read.Rev+1)
+		}
+		older := labelRecord([]string{"docs"}, t0.Add(-time.Second))
+		older.Rev = read.Rev + 1
+		if ok, err := st.Remember(ctx, older); ok || err != nil {
+			t.Fatalf("an older event at the current revision: accepted=%v err=%v, want false and nil", ok, err)
 		}
 	})
 }
@@ -142,7 +206,7 @@ func TestIssueLabelStore_AnEmptySetIsRemembered(t *testing.T) {
 	onIssueLabelStoreTwins(t, func(t *testing.T, st IssueLabelStore) {
 		ctx := context.Background()
 		stamped := time.Date(2026, 12, 18, 10, 15, 22, 0, time.UTC)
-		if ok, err := st.Remember(ctx, labelRecord([]string{}, stamped)); err != nil || !ok {
+		if ok, err := rememberRead(ctx, st, labelRecord([]string{}, stamped)); err != nil || !ok {
 			t.Fatalf("Remember an empty set: %v %v", ok, err)
 		}
 		got, err := st.Get(ctx, IssueLabelsKey("t1", "w1", "acme/widgets", "issue:42"))
@@ -162,22 +226,22 @@ func TestIssueLabelStore_OnlyANewerEventMovesTheMemory(t *testing.T) {
 	onIssueLabelStoreTwins(t, func(t *testing.T, st IssueLabelStore) {
 		ctx := context.Background()
 		key := IssueLabelsKey("t1", "w1", "acme/widgets", "issue:42")
-		if ok, err := st.Remember(ctx, labelRecord([]string{"implement"}, t0)); err != nil || !ok {
+		if ok, err := rememberRead(ctx, st, labelRecord([]string{"implement"}, t0)); err != nil || !ok {
 			t.Fatalf("first: %v %v", ok, err)
 		}
-		if ok, err := st.Remember(ctx, labelRecord([]string{}, t1)); err != nil || !ok {
+		if ok, err := rememberRead(ctx, st, labelRecord([]string{}, t1)); err != nil || !ok {
 			t.Fatalf("newer: %v %v", ok, err)
 		}
-		if ok, err := st.Remember(ctx, labelRecord([]string{"implement"}, t0)); err != nil || ok {
+		if ok, err := rememberRead(ctx, st, labelRecord([]string{"implement"}, t0)); err != nil || ok {
 			t.Fatalf("older: accepted=%v err=%v, want false and nil — a replay never moves the memory backwards", ok, err)
 		}
 		if got, err := st.Get(ctx, key); err != nil || len(got.Labels) != 0 {
 			t.Fatalf("after the older event: labels=%v (%v), want the newer empty set", got.Labels, err)
 		}
-		if ok, err := st.Remember(ctx, labelRecord([]string{"docs"}, t1)); err != nil || !ok {
+		if ok, err := rememberRead(ctx, st, labelRecord([]string{"docs"}, t1)); err != nil || !ok {
 			t.Fatalf("equal stamp: accepted=%v err=%v, want true — equal stamps keep the arrival order", ok, err)
 		}
-		if ok, err := st.Remember(ctx, labelRecord([]string{"bug"}, t2)); err != nil || !ok {
+		if ok, err := rememberRead(ctx, st, labelRecord([]string{"bug"}, t2)); err != nil || !ok {
 			t.Fatalf("newer again: %v %v", ok, err)
 		}
 		if got, err := st.Get(ctx, key); err != nil || !slices.Equal(got.Labels, []string{"bug"}) {
@@ -194,13 +258,13 @@ func TestIssueLabelStore_AnEventWithoutAStampOrdersAgainstNothing(t *testing.T) 
 	onIssueLabelStoreTwins(t, func(t *testing.T, st IssueLabelStore) {
 		ctx := context.Background()
 		key := IssueLabelsKey("t1", "w1", "acme/widgets", "issue:42")
-		if ok, err := st.Remember(ctx, labelRecord([]string{"implement"}, stamped)); err != nil || !ok {
+		if ok, err := rememberRead(ctx, st, labelRecord([]string{"implement"}, stamped)); err != nil || !ok {
 			t.Fatalf("stamped: %v %v", ok, err)
 		}
-		if ok, err := st.Remember(ctx, labelRecord([]string{"docs"}, time.Time{})); err != nil || !ok {
+		if ok, err := rememberRead(ctx, st, labelRecord([]string{"docs"}, time.Time{})); err != nil || !ok {
 			t.Fatalf("unstamped over stamped: accepted=%v err=%v, want true", ok, err)
 		}
-		if ok, err := st.Remember(ctx, labelRecord([]string{"bug"}, stamped)); err != nil || !ok {
+		if ok, err := rememberRead(ctx, st, labelRecord([]string{"bug"}, stamped)); err != nil || !ok {
 			t.Fatalf("stamped over unstamped: accepted=%v err=%v, want true", ok, err)
 		}
 		if got, err := st.Get(ctx, key); err != nil || !slices.Equal(got.Labels, []string{"bug"}) {
@@ -232,7 +296,7 @@ func TestIssueLabelStore_TwoReplicasEndOnTheNewerEvent(t *testing.T) {
 					go func(rec IssueLabels) {
 						defer wg.Done()
 						<-start
-						if _, err := st.Remember(ctx, rec); err != nil {
+						if _, err := rememberRead(ctx, st, rec); err != nil {
 							t.Errorf("Remember: %v", err)
 						}
 					}(rec)

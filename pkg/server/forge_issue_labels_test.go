@@ -207,24 +207,30 @@ func TestForgejoIssueLabels_AReplayAddsWhatTheChangeAdded(t *testing.T) {
 	}
 }
 
-// A label change of a LATER second than the event that showed the same set
-// adds nothing: the set was there when that second started. A change is read
-// against where its second started, never against the event remembered just
-// before it: a label the issue carried then is not credited again, whatever
-// an event of the second showed.
+// A change is read against where its second started, never against the
+// event remembered just before it: a label the issue carried then is not
+// credited again, whatever an event of the second showed. A label that
+// appeared without a change being credited with it — an event that changes
+// no label showed it first, its own change's delivery late or lost — is
+// still owed: the issue's next label change that shows it is credited with
+// it, once.
 //
 // Mutations: read a change against the last event instead of the second's
-// start → red on "a change of another set" (implement credited); start a
-// second from nothing → red on "a change one second later".
+// start → red on "a same-second change of another set" (implement credited
+// again); carry every label the previous second ended on → red on "the next
+// change after an event showed it" (never credited).
 func TestForgejoIssueLabels_AChangeIsReadAgainstTheSecondStart(t *testing.T) {
 	read, _, rec := fjLabelReader(t)
 	t0 := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
 	read("opened", []string{}, t0)
-	read("assigned", []string{"implement"}, t0.Add(time.Minute)) // the set, shown first
-	if ch := read(prforge.IssueActionLabelUpdated, []string{"implement"}, t0.Add(2*time.Minute)); len(ch.added) != 0 {
-		t.Fatalf("a change one second later than the event that showed the set: added = %v, want none", ch.added)
+	read("assigned", []string{"implement"}, t0.Add(time.Minute)) // its change not delivered
+	if ch := read(prforge.IssueActionLabelUpdated, []string{"implement"}, t0.Add(2*time.Minute)); !slices.Equal(ch.added, []string{"implement"}) {
+		t.Fatalf("the next change after an event showed it: added = %v, want [implement] — owed, never credited", ch.added)
 	}
-	at := t0.Add(3 * time.Minute)
+	if ch := read(prforge.IssueActionLabelUpdated, []string{"implement"}, t0.Add(3*time.Minute)); len(ch.added) != 0 {
+		t.Fatalf("the change after that: added = %v, want none — credited once", ch.added)
+	}
+	at := t0.Add(4 * time.Minute)
 	read("assigned", []string{"docs"}, at)
 	if got := rec(); !got.Second.Known || !slices.Equal(got.Second.Base, []string{"implement"}) {
 		t.Fatalf("the second's start: %+v, want known and [implement]", got.Second)
