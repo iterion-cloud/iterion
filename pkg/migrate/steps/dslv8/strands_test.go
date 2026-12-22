@@ -51,10 +51,10 @@ func TestTheStrandsLineAdvisesOnlyTheRunsThatWaitOnAnAnswer(t *testing.T) {
 	const head = "strands team-a/every (row-every v3): 7 run(s) "
 	const owed = " — waiting on an answer or a resume: run-resumable (failed_resumable), run-waiting (paused_waiting_human); "
 	const stopped = " — stopped: run-cancelled (cancelled), run-operator (paused_operator), run-operator-cancel (cancelled, operator), run-pr-closed (cancelled, pr_closed), run-pr-prose (cancelled, pr_closed)"
-	census := head + "launched from the source as it stands are refused on resume once it is rewritten (the workflow source changed) unless the resume is forced" +
+	census := head + "carry a workflow hash, which a resume compares with the stored source's: once the source is rewritten, a resume of any of them is refused (the workflow source changed) unless it is forced, as a resume of one launched from an earlier version of it already is" +
 		owed + "answer or resume them before --apply" + stopped
-	applied := head + "read once it was rewritten: each that runs the workflow of the source before the rewrite (launched from it, or forked from a run that was) is refused on resume (the workflow source changed) unless the resume is forced, and one launched from the rewritten source resumes as it is" +
-		owed + "answer or resume them (iterion remote runs resume <run id>), adding --force where the resume is refused because the workflow source changed" + stopped
+	applied := head + "read once it was rewritten carry a workflow hash, which a resume compares with the stored source's: one launched from the rewritten source since resumes as it is, and a resume of any other is refused (the workflow source changed) unless it is forced" +
+		owed + "answer or resume them, and force a resume refused because the workflow source changed" + stopped
 	if got := strandsLine("team-a/every (row-every v3)", runs, censusLead, censusAdvice); got != census {
 		t.Fatalf("the census's strands line:\n got %s\nwant %s", got, census)
 	}

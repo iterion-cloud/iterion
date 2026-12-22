@@ -24,19 +24,19 @@ const strandsKind = "strands"
 // The lead of a strands line, and the advice it gives the runs that wait
 // on an answer or a resume: before the rewrite, in the census; once it is
 // written, in the apply's notes. A resume is refused when the run's
-// workflow hash is not the stored source's, and the apply's read meets
-// both kinds once the source is rewritten: a run of the source before it —
-// launched from it, or a fork, which copies its parent's hash, whenever it
-// was created — and one launched from the rewritten source since, which
-// resumes as it is. The step reads no hash it could tell them apart by, so
-// its advice is the operator's test: resume, and force only a resume
-// refused for a changed source. The step runs on the cloud store, whose
-// runs `iterion remote runs resume` resumes.
+// workflow hash is not the stored source's, and the step reads no hash, so
+// a line says that rule and claims nothing it cannot read of a run: which
+// version of the source it was launched from (an earlier one, a fork that
+// copied its parent's hash) or, once the source is rewritten, whether it
+// was launched from the rewritten source, which it resumes as it is. Its
+// advice is the operator's test: force only a resume refused for a changed
+// source. It names no command: a run is answered and resumed from the
+// studio, the API or the CLI, and docs/migrations/v8.md names them.
 const (
-	censusLead    = "launched from the source as it stands are refused on resume once it is rewritten (the workflow source changed) unless the resume is forced"
+	censusLead    = "carry a workflow hash, which a resume compares with the stored source's: once the source is rewritten, a resume of any of them is refused (the workflow source changed) unless it is forced, as a resume of one launched from an earlier version of it already is"
 	censusAdvice  = "answer or resume them before --apply"
-	appliedLead   = "read once it was rewritten: each that runs the workflow of the source before the rewrite (launched from it, or forked from a run that was) is refused on resume (the workflow source changed) unless the resume is forced, and one launched from the rewritten source resumes as it is"
-	appliedAdvice = "answer or resume them (iterion remote runs resume <run id>), adding --force where the resume is refused because the workflow source changed"
+	appliedLead   = "read once it was rewritten carry a workflow hash, which a resume compares with the stored source's: one launched from the rewritten source since resumes as it is, and a resume of any other is refused (the workflow source changed) unless it is forced"
+	appliedAdvice = "answer or resume them, and force a resume refused because the workflow source changed"
 )
 
 // keysPerRead bounds the bots one read of the runs collection names, so
