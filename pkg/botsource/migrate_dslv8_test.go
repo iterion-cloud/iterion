@@ -251,7 +251,7 @@ func TestDSLV8StepRewritesTheStoredSourcesOnMongo(t *testing.T) {
 			t.Errorf("the census names %s, a run no rewrite strands:\n%s", unnamed, notes)
 		}
 	}
-	if !strings.HasSuffix(reps[0].Notes[0], "; 6 run(s) of a source to rewrite resume only forced once it is") {
+	if !strings.HasSuffix(reps[0].Notes[0], "; 6 run(s) of a source to rewrite named in strands lines") {
 		t.Errorf("summary = %q, want the six stranded runs counted", reps[0].Notes[0])
 	}
 
@@ -260,7 +260,7 @@ func TestDSLV8StepRewritesTheStoredSourcesOnMongo(t *testing.T) {
 		t.Fatalf("apply: %+v %v, want 2 rows rewritten", reps, err)
 	}
 	if want := "strands team-a/every (" + every.ID + " v2): " + strandsOfEvery(appliedLeadText, "answer or resume them, and force a resume refused because the workflow source changed"); len(reps[0].Notes) != 2 ||
-		!strings.HasPrefix(reps[0].Notes[0], "2 source(s) rewritten") || !strings.Contains(reps[0].Notes[0], "whose workflow hash is not the rewritten source's is refused (the workflow source changed) unless it is forced") ||
+		!strings.HasPrefix(reps[0].Notes[0], "2 source(s) rewritten") || !strings.Contains(reps[0].Notes[0], "whose workflow hash it no longer matches (the workflow source changed) unless the resume is forced") ||
 		!strings.HasSuffix(reps[0].Notes[0], "6 such run(s) are named below") || reps[0].Notes[1] != want {
 		t.Fatalf("the apply's notes:\n%s\nwant the count line, then the six runs the rewrite of team-a/every strands:\n%s", strings.Join(reps[0].Notes, "\n"), want)
 	}
@@ -311,8 +311,8 @@ func TestDSLV8StepRewritesTheStoredSourcesOnMongo(t *testing.T) {
 
 // The leads of the census's strands line and of the apply's.
 const (
-	censusLeadText  = "carry a workflow hash, which a resume compares with the stored source's: once the source is rewritten, a resume of any of them is refused (the workflow source changed) unless it is forced, as a resume of one launched from an earlier version of it already is"
-	appliedLeadText = "read once it was rewritten carry a workflow hash, which a resume compares with the stored source's: one launched from the rewritten source since resumes as it is, and a resume of any other is refused (the workflow source changed) unless it is forced"
+	censusLeadText  = "carry a workflow hash: once the source is rewritten, a resume that re-reads it refuses one whose hash it no longer matches (the workflow source changed) unless the resume is forced"
+	appliedLeadText = "read once it was rewritten carry a workflow hash: a resume that re-reads the source refuses one whose hash it no longer matches (the workflow source changed) unless the resume is forced, so one launched from the rewritten source since resumes as it is"
 )
 
 // strandsOfEvery is what a strands line says of the runs seedRuns strands
@@ -578,7 +578,8 @@ func TestDSLV8ApplyNamesTheRunsItStrandsOnMongo(t *testing.T) {
 	if err != nil || reps[0].Count != 1 {
 		t.Fatalf("census: %+v %v, want one row to rewrite", reps, err)
 	}
-	if notes := strings.Join(reps[0].Notes, "\n"); strings.Contains(notes, "strands ") || !strings.Contains(notes, "held team-b/loose ("+loose.ID+" v1)") {
+	if notes := strings.Join(reps[0].Notes, "\n"); slices.ContainsFunc(reps[0].Notes, func(n string) bool { return strings.HasPrefix(n, "strands ") }) ||
+		!strings.Contains(notes, "held team-b/loose ("+loose.ID+" v1)") {
 		t.Fatalf("the census before any run parked:\n%s\nwant no strands line and the loose row held", notes)
 	}
 	parked := time.Now().UTC().Truncate(time.Millisecond)
@@ -591,7 +592,7 @@ func TestDSLV8ApplyNamesTheRunsItStrandsOnMongo(t *testing.T) {
 		t.Fatalf("apply: %+v %v, want the one row rewritten", reps, err)
 	}
 	notes := reps[0].Notes
-	want := "strands team-a/every (" + every.ID + " v1): 2 run(s) read once it was rewritten carry a workflow hash, which a resume compares with the stored source's: one launched from the rewritten source since resumes as it is, and a resume of any other is refused (the workflow source changed) unless it is forced" +
+	want := "strands team-a/every (" + every.ID + " v1): 2 run(s) read once it was rewritten carry a workflow hash: a resume that re-reads the source refuses one whose hash it no longer matches (the workflow source changed) unless the resume is forced, so one launched from the rewritten source since resumes as it is" +
 		" — waiting on an answer or a resume: run-forked-after-the-write (paused_waiting_human), run-parked-after-census (paused_waiting_human); answer or resume them, and force a resume refused because the workflow source changed"
 	if len(notes) != 2 || !strings.HasSuffix(notes[0], "2 such run(s) are named below") || notes[1] != want {
 		t.Fatalf("the apply's notes:\n%s\nwant the count line, then:\n%s", strings.Join(notes, "\n"), want)

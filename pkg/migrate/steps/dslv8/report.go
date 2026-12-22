@@ -49,7 +49,7 @@ func (sv survey) report(history []snapshot, stranded map[botKey][]strandedRun) [
 		}
 	}
 	past := historyLines(sv.plans, history)
-	summary := fmt.Sprintf("%d source(s): %d to rewrite, %d held, %d refused, %d unchanged; %d construct(s) left to their author; %d source(s) keep a .bot in profile 1; %d past version(s) hold one; %d run(s) of a source to rewrite resume only forced once it is",
+	summary := fmt.Sprintf("%d source(s): %d to rewrite, %d held, %d refused, %d unchanged; %d construct(s) left to their author; %d source(s) keep a .bot in profile 1; %d past version(s) hold one; %d run(s) of a source to rewrite named in strands lines",
 		len(sv.plans), rewrite, held, refused, unchanged, left, profileOne, past.versions, strands)
 	return append(append([]string{summary}, lines...), past.lines...)
 }

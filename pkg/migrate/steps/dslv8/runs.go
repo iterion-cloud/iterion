@@ -23,19 +23,21 @@ const strandsKind = "strands"
 
 // The lead of a strands line, and the advice it gives the runs that wait
 // on an answer or a resume: before the rewrite, in the census; once it is
-// written, in the apply's notes. A resume is refused when the run's
-// workflow hash is not the stored source's, and the step reads no hash, so
-// a line says that rule and claims nothing it cannot read of a run: which
-// version of the source it was launched from (an earlier one, a fork that
-// copied its parent's hash) or, once the source is rewritten, whether it
-// was launched from the rewritten source, which it resumes as it is. Its
-// advice is the operator's test: force only a resume refused for a changed
-// source. It names no command: a run is answered and resumed from the
-// studio, the API or the CLI, and docs/migrations/v8.md names them.
+// written, in the apply's notes. A resume that re-reads the stored source
+// refuses a run whose workflow hash it no longer matches, and the step
+// reads no hash, so a line states that rule and claims no outcome for a
+// run: whether the rewrite moved its hash (it covers some files of the
+// bundle only, and a run may come from an earlier version of the source,
+// a fork copying its parent's hash, or the rewritten source itself), or
+// whether its next resume re-reads the source at all (the retry sweeper
+// re-admits a parked run on a program it froze). Its advice is the
+// operator's test: force only a resume refused for a changed source. It
+// names no command: a run is answered and resumed from the studio, the API
+// or the CLI, and docs/migrations/v8.md names them.
 const (
-	censusLead    = "carry a workflow hash, which a resume compares with the stored source's: once the source is rewritten, a resume of any of them is refused (the workflow source changed) unless it is forced, as a resume of one launched from an earlier version of it already is"
+	censusLead    = "carry a workflow hash: once the source is rewritten, a resume that re-reads it refuses one whose hash it no longer matches (the workflow source changed) unless the resume is forced"
 	censusAdvice  = "answer or resume them before --apply"
-	appliedLead   = "read once it was rewritten carry a workflow hash, which a resume compares with the stored source's: one launched from the rewritten source since resumes as it is, and a resume of any other is refused (the workflow source changed) unless it is forced"
+	appliedLead   = "read once it was rewritten carry a workflow hash: a resume that re-reads the source refuses one whose hash it no longer matches (the workflow source changed) unless the resume is forced, so one launched from the rewritten source since resumes as it is"
 	appliedAdvice = "answer or resume them, and force a resume refused because the workflow source changed"
 )
 

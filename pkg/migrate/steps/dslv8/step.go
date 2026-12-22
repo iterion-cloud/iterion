@@ -235,7 +235,7 @@ func (s *Step) noteRuns(ctx context.Context, runs botsource.Finder, written []re
 // source the apply wrote whose bot has such runs, read once the write was
 // done (noteRuns), or the error that kept them from being read.
 func (s *Step) AppliedNotes(changed int64) []string {
-	head := fmt.Sprintf("%d source(s) rewritten: a resume of a run of one of them in a status a resume starts from (%s) whose workflow hash is not the rewritten source's is refused (the workflow source changed) unless it is forced",
+	head := fmt.Sprintf("%d source(s) rewritten: a resume that re-reads one of them refuses a run in a status a resume starts from (%s) whose workflow hash it no longer matches (the workflow source changed) unless the resume is forced",
 		changed, strandingStatusList())
 	a := s.applied
 	if a.err != nil {

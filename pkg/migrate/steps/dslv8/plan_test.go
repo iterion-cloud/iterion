@@ -540,10 +540,10 @@ func TestTheCensusNamesTheRunsARewriteStrands(t *testing.T) {
 	}
 	notes := sv.report(nil, stranded)
 	joined := strings.Join(notes, "\n")
-	if !strings.HasSuffix(notes[0], "; 2 run(s) of a source to rewrite resume only forced once it is") {
+	if !strings.HasSuffix(notes[0], "; 2 run(s) of a source to rewrite named in strands lines") {
 		t.Fatalf("summary = %q, want the two stranded runs counted", notes[0])
 	}
-	want := "strands team-a/every (row-every v3): 2 run(s) carry a workflow hash, which a resume compares with the stored source's: once the source is rewritten, a resume of any of them is refused (the workflow source changed) unless it is forced, as a resume of one launched from an earlier version of it already is — waiting on an answer or a resume: run-1 (paused_waiting_human), run-2 (failed_resumable); answer or resume them before --apply"
+	want := "strands team-a/every (row-every v3): 2 run(s) carry a workflow hash: once the source is rewritten, a resume that re-reads it refuses one whose hash it no longer matches (the workflow source changed) unless the resume is forced — waiting on an answer or a resume: run-1 (paused_waiting_human), run-2 (failed_resumable); answer or resume them before --apply"
 	if !strings.Contains(joined, want) {
 		t.Fatalf("no %q in:\n%s", want, joined)
 	}

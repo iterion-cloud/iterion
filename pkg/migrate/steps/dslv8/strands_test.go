@@ -51,9 +51,9 @@ func TestTheStrandsLineAdvisesOnlyTheRunsThatWaitOnAnAnswer(t *testing.T) {
 	const head = "strands team-a/every (row-every v3): 7 run(s) "
 	const owed = " — waiting on an answer or a resume: run-resumable (failed_resumable), run-waiting (paused_waiting_human); "
 	const stopped = " — stopped: run-cancelled (cancelled), run-operator (paused_operator), run-operator-cancel (cancelled, operator), run-pr-closed (cancelled, pr_closed), run-pr-prose (cancelled, pr_closed)"
-	census := head + "carry a workflow hash, which a resume compares with the stored source's: once the source is rewritten, a resume of any of them is refused (the workflow source changed) unless it is forced, as a resume of one launched from an earlier version of it already is" +
+	census := head + "carry a workflow hash: once the source is rewritten, a resume that re-reads it refuses one whose hash it no longer matches (the workflow source changed) unless the resume is forced" +
 		owed + "answer or resume them before --apply" + stopped
-	applied := head + "read once it was rewritten carry a workflow hash, which a resume compares with the stored source's: one launched from the rewritten source since resumes as it is, and a resume of any other is refused (the workflow source changed) unless it is forced" +
+	applied := head + "read once it was rewritten carry a workflow hash: a resume that re-reads the source refuses one whose hash it no longer matches (the workflow source changed) unless the resume is forced, so one launched from the rewritten source since resumes as it is" +
 		owed + "answer or resume them, and force a resume refused because the workflow source changed" + stopped
 	if got := strandsLine("team-a/every (row-every v3)", runs, censusLead, censusAdvice); got != census {
 		t.Fatalf("the census's strands line:\n got %s\nwant %s", got, census)
@@ -66,7 +66,7 @@ func TestTheStrandsLineAdvisesOnlyTheRunsThatWaitOnAnAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	notes := sv.report(nil, map[botKey][]strandedRun{{tenant: "team-a", slug: "every"}: runs})
-	if !slices.Contains(notes, census) || !strings.HasSuffix(notes[0], "; 7 run(s) of a source to rewrite resume only forced once it is") {
+	if !slices.Contains(notes, census) || !strings.HasSuffix(notes[0], "; 7 run(s) of a source to rewrite named in strands lines") {
 		t.Fatalf("the census report does not name the seven runs as its strands line does:\n%s", strings.Join(notes, "\n"))
 	}
 }
