@@ -82,7 +82,7 @@ func TestPolicyResolution(t *testing.T) {
 	})
 	t.Run("W246/FeasibleAtSetter", func(t *testing.T) {
 		top := Defaults()
-		if !top.CanMeet(AAL2) || top.CanMeet(PhishingResistant) {
+		if !top.CanMeetAt(PlatformScope(), AAL2) || top.CanMeetAt(PlatformScope(), PhishingResistant) {
 			t.Fatal("unsupported method counted")
 		}
 		for _, field := range []string{"methods", "transport-class", "algorithm", "broken", "seed", "primary"} {
@@ -101,7 +101,7 @@ func TestPolicyResolution(t *testing.T) {
 			case "primary":
 				p.Primaries = []Kind{}
 			}
-			if p.CanMeet(AAL2) {
+			if p.CanMeetAt(PlatformScope(), AAL2) {
 				t.Fatalf("impossible tuple accepted for %s", field)
 			}
 		}
@@ -117,7 +117,7 @@ func TestPolicyResolution(t *testing.T) {
 		a.Classes = []Class{Symmetric}
 		b.Classes = []Class{"pq"}
 		s := build(PolicySpec{}, a, b)
-		if !policy(s, facts, account).TOTPAllowed(SHA512, TransportClassical) || !s.Effective(y).CanMeet(AAL2) || s.Effective(z).CanMeet(AAL2) {
+		if !policy(s, facts, account).TOTPAllowed(SHA512, TransportClassical) || !s.Effective(y).CanMeetAt(y, AAL2) || s.Effective(z).CanMeetAt(z, AAL2) {
 			t.Fatal("mixed acceptance across orgs")
 		}
 	})
@@ -171,7 +171,7 @@ func TestPolicyResolution(t *testing.T) {
 		if !slices.Contains(p.Binding, Requirement{Scope: platform, Minimum: AAL2}) || !slices.Contains(p.Binding, Requirement{Scope: y, Minimum: PhishingResistant}) {
 			t.Fatal("setter minimum collapsed")
 		}
-		if p.inventoryFloor(q, platform, now) != "" || p.inventoryFloor(q, y, now) != AAL2 {
+		if p.inventoryFloor(q, platform, now, AAL2) != "" || p.inventoryFloor(q, y, now, PhishingResistant) != AAL2 {
 			t.Fatal("trust crossed setters")
 		}
 	})

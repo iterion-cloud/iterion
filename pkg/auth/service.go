@@ -136,6 +136,7 @@ type Service struct {
 	records                *Records
 	enforcement            atomic.Pointer[enforcementObserver]
 	stepUpObserver         atomic.Pointer[enforcementObserver]
+	idpTrustObserver       atomic.Pointer[enforcementObserver]
 	removalCounter         func(string)
 	store                  identity.Store
 	sessions               SessionStore

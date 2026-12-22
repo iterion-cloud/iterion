@@ -116,12 +116,14 @@ func (m *MemoryStore) PurgePolicies(ctx context.Context, keys []string) error {
 	}
 	v.policy.history = slices.DeleteFunc(v.policy.history, func(r Revision) bool { return slices.Contains(keys, r.Key) })
 	for id, t := range v.policy.users {
-		before := len(t.Levels) + len(t.Awards) + len(t.Warnings)
+		before := len(t.Levels) + len(t.Awards) + len(t.Ended) + len(t.Warnings)
 		t = t.Clone()
 		t.Levels = slices.DeleteFunc(t.Levels, func(d Deadline) bool { return slices.Contains(keys, d.Key) })
-		t.Awards = slices.DeleteFunc(t.Awards, func(a Award) bool { return slices.Contains(keys, a.At) || slices.Contains(keys, a.Setter) })
+		purged := func(a Award) bool { return slices.Contains(keys, a.At) || slices.Contains(keys, a.Setter) }
+		t.Awards = slices.DeleteFunc(t.Awards, purged)
+		t.Ended = slices.DeleteFunc(t.Ended, purged)
 		t.Warnings = slices.DeleteFunc(t.Warnings, func(n Notice) bool { return slices.Contains(keys, n.Scope) })
-		if before == len(t.Levels)+len(t.Awards)+len(t.Warnings) {
+		if before == len(t.Levels)+len(t.Awards)+len(t.Ended)+len(t.Warnings) {
 			continue
 		}
 		t.Version++

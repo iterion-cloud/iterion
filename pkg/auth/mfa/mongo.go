@@ -62,6 +62,8 @@ func (m *MongoStore) EnsureSchema(ctx context.Context) error {
 		{m.timelines, mongo.IndexModel{Keys: bson.D{{Key: "levels.key", Value: 1}}, Options: options.Index().SetSparse(true)}},
 		{m.timelines, mongo.IndexModel{Keys: bson.D{{Key: "awards.setter", Value: 1}}, Options: options.Index().SetSparse(true)}},
 		{m.timelines, mongo.IndexModel{Keys: bson.D{{Key: "awards.at", Value: 1}}, Options: options.Index().SetSparse(true)}},
+		{m.timelines, mongo.IndexModel{Keys: bson.D{{Key: "ended.setter", Value: 1}}, Options: options.Index().SetSparse(true)}},
+		{m.timelines, mongo.IndexModel{Keys: bson.D{{Key: "ended.at", Value: 1}}, Options: options.Index().SetSparse(true)}},
 		{m.timelines, mongo.IndexModel{Keys: bson.D{{Key: "warnings.scope", Value: 1}}, Options: options.Index().SetSparse(true)}},
 		{m.policyFences, mongo.IndexModel{Keys: bson.D{{Key: "touch", Value: 1}}}},
 		{m.factors, mongo.IndexModel{Keys: bson.D{{Key: "user_id", Value: 1}}}},

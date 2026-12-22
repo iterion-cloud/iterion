@@ -1,6 +1,7 @@
 package mfa
 
 import (
+	"maps"
 	"slices"
 	"time"
 )
@@ -19,13 +20,25 @@ func exclusions[T ~string](out map[choice]bool, field string, allowed, domain []
 		}
 	}
 }
-func (p PolicySpec) excludedChoices(scope Scope) map[choice]bool {
+
+// layerSpec reads a level's own policy as the gate applies it: the
+// platform's stands over the compiled defaults, so an unset list there is
+// the compiled default, which refuses a method outside it (the email OTP).
+// A lower level's unset list inherits and refuses nothing of its own.
+func layerSpec(scope Scope, p PolicySpec) PolicySpec {
 	if scope.Kind == ScopePlatform {
-		p = Resolve([]Layer{{Scope: scope, Spec: p}}).Effective
+		return Resolve([]Layer{{Scope: scope, Spec: p}}).Effective
 	}
+	return p
+}
+
+// excludedChoices lists the choices p refuses at scope; its methods list is
+// judged over methods, the domain its setter can refuse (methodDomain).
+func (p PolicySpec) excludedChoices(scope Scope, methods []Kind) map[choice]bool {
+	p = layerSpec(scope, p)
 	out := map[choice]bool{}
 	exclusions(out, "primaries", p.Primaries, []Kind{KindPassword, KindLink})
-	exclusions(out, "methods", p.Methods, []Kind{KindTOTP, KindRecovery})
+	exclusions(out, "methods", p.Methods, methods)
 	exclusions(out, "classes", p.Classes, slices.Concat(secondClasses, publicClasses))
 	exclusions(out, "algorithms", p.Algorithms, secondAlgorithms)
 	exclusions(out, "totp_algorithms", p.TOTPAlgorithms, []string{SHA512, SHA1})
@@ -37,15 +50,92 @@ func (p PolicySpec) excludedChoices(scope Scope) map[choice]bool {
 	return out
 }
 
+// levelChoice is a choice a level's own policy refuses.
+type levelChoice struct {
+	key string
+	choice
+}
+
+// heldChoice is the hold a rise earned: index is its revision in Changes,
+// until its hold date.
+type heldChoice struct {
+	index int
+	until time.Time
+}
+
+// rises replays s.Changes oldest first, from the state before them, each
+// revision judged under the parent it was written under at its own time
+// (methodDomain), and returns every choice still refused by the rise that
+// refused it, with that rise's hold date. Changes holds every revision of
+// the levels it covers.
+func (s Snapshot) rises() map[levelChoice]heldChoice {
+	work := Snapshot{Current: maps.Clone(s.Current)}
+	for _, r := range slices.Backward(s.Changes) {
+		work.Current[r.Key] = Revision{Key: r.Key, Scope: r.Scope, Revision: r.Revision - 1, Policy: r.Before}
+	}
+	held := map[levelChoice]heldChoice{}
+	for i, r := range s.Changes {
+		domain := work.methodDomain(r.Scope, r.At, held)
+		work.Current[r.Key] = r
+		before, after := r.Before.excludedChoices(r.Scope, domain), r.Policy.excludedChoices(r.Scope, domain)
+		for c := range before {
+			if !after[c] {
+				delete(held, levelChoice{r.Key, c})
+			}
+		}
+		if !r.HoldUntil.After(r.At) {
+			continue
+		}
+		for c := range after {
+			if !before[c] {
+				held[levelChoice{r.Key, c}] = heldChoice{i, r.HoldUntil}
+			}
+		}
+	}
+	return held
+}
+
+// methodDomain is the methods a setter at scope can refuse: every method a
+// policy can name for the platform, whose allowance widens and whose removal
+// rises, and below it what its parent allows, so a list never refuses what
+// its parent does not allow. A method an ancestor refused under a hold still
+// running at `at` still counts there (ADR-191 §2 Rule 7): the parent allows
+// it until that hold date, and a level refusing it meanwhile makes a rise
+// of its own.
+func (s Snapshot) methodDomain(scope Scope, at time.Time, held map[levelChoice]heldChoice) []Kind {
+	if scope.Kind == ScopePlatform {
+		return policyMethods
+	}
+	path := scope.PolicyPath()
+	ancestors := path[:len(path)-1]
+	var out []Kind
+	for _, m := range policyMethods {
+		refused := slices.ContainsFunc(ancestors, func(level Scope) bool {
+			methods := layerSpec(level, s.Current[level.PolicyKey()].Policy).Methods
+			h, holds := held[levelChoice{level.PolicyKey(), choice{"methods", string(m)}}]
+			running := holds && h.until.After(at)
+			return methods != nil && !slices.Contains(methods, m) && !running
+		})
+		if !refused {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
 // CompareAt checks the independent requirement, not just the value
 // displayed after the merge. A local minimum can bind through inherited
-// required=true. Removing it also removes the local trust check.
-func CompareAt(before, after Snapshot, scope Scope) ([]string, bool) {
+// required=true. Removing it also removes the local trust check. Both sides
+// judge their exclusions over one parent, the one the edit lands under at
+// at, the edit's time; after.Changes holds the history of scope's ancestors,
+// whose running holds that parent still allows.
+func CompareAt(before, after Snapshot, scope Scope, at time.Time) ([]string, bool) {
 	prev, next := before.Effective(scope), after.Effective(scope)
-	_, proof := Compare(prev, next)
+	_, proof := Compare(scope, prev, next)
 	old := Layer{Scope: scope, Spec: before.Current[scope.PolicyKey()].Policy}
 	cur := Layer{Scope: scope, Spec: after.Current[scope.PolicyKey()].Policy}
-	prior, now := old.Spec.excludedChoices(scope), cur.Spec.excludedChoices(scope)
+	domain := after.methodDomain(scope, at, after.rises())
+	prior, now := old.Spec.excludedChoices(scope, domain), cur.Spec.excludedChoices(scope, domain)
 	var rises []string
 	for c := range now {
 		if !prior[c] && !slices.Contains(rises, c.field) {
@@ -60,7 +150,7 @@ func CompareAt(before, after Snapshot, scope Scope) ([]string, bool) {
 	}
 	for _, role := range roleKeys {
 		a, b := old.RequirementsAt(prev, role), cur.RequirementsAt(next, role)
-		if b.rank() < a.rank() || b != "" && (a != b || len(rises) > 0) && !next.CanMeet(b) {
+		if b.rank() < a.rank() || b != "" && (a != b || len(rises) > 0) && !next.CanMeetAt(scope, b) {
 			proof = true
 		}
 	}
@@ -69,32 +159,13 @@ func CompareAt(before, after Snapshot, scope Scope) ([]string, bool) {
 
 // ActiveHolds reports the original date for each still excluded choice.
 // A partial reopening may leave a different choice on the same field held.
+// Each revision is judged under the parent it was written under, as
+// CompareAt judged it (rises).
 func (s Snapshot) ActiveHolds(now time.Time) []Hold {
-	type item struct {
-		key string
-		choice
-	}
-	active := map[item]int{}
-	for i, r := range s.Changes {
-		before, after := r.Before.excludedChoices(r.Scope), r.Policy.excludedChoices(r.Scope)
-		for c := range before {
-			if !after[c] {
-				delete(active, item{r.Key, c})
-			}
-		}
-		if !r.HoldUntil.After(now) {
-			continue
-		}
-		for c := range after {
-			if !before[c] {
-				active[item{r.Key, c}] = i
-			}
-		}
-	}
 	fields := map[int][]string{}
-	for it, i := range active {
-		if !slices.Contains(fields[i], it.field) {
-			fields[i] = append(fields[i], it.field)
+	for it, h := range s.rises() {
+		if h.until.After(now) && !slices.Contains(fields[h.index], it.field) {
+			fields[h.index] = append(fields[h.index], it.field)
 		}
 	}
 	var out []Hold

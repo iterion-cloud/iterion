@@ -81,6 +81,83 @@ func TestPolicyFailedRoles(t *testing.T) {
 	})
 }
 
+// A hold whose date passed (Timeline.Ended) dates a deadline a later
+// requirement starts, so its filter's reopening cancels it while the
+// member is away, as it cancels a running hold: the replay loads its setter
+// before the platform advances the shared cursor. Back in org Y, inside a
+// second rise of that filter, the account gets the grace from its return,
+// not the first rise's hold date.
+func TestPolicyDepartureCursorPassedHold(t *testing.T) {
+	a, b, _, u := memoryActPods(t)
+	enrollChallengeFixture(t, a, u)
+	ctx := t.Context()
+	users := b.store.(grantGuard).Store
+	grant := identity.OrgMembership{UserID: u.ID, OrgID: "Y", Role: identity.OrgRoleMember}
+	checkRecord(t, users.UpsertOrgMembership(ctx, grant))
+	now := policyDay(1)
+	a.sessions.(*MemorySessionStore).SetClock(func() time.Time { return now })
+	for _, s := range []*Service{a, b} {
+		s.SetEnforcementObserver(func() (time.Time, time.Time, bool) { return policyDay(0), policyDay(0), true })
+	}
+	edit := func(scope mfa.Scope, n int64, before, after mfa.PolicySpec) {
+		t.Helper()
+		checkRecord(t, a.records.acts.runner.Run(ctx, func(tx context.Context) error {
+			r := mfa.Revision{Key: scope.PolicyKey(), Scope: scope, Revision: n, At: now, Before: before, Policy: after}
+			if after.RequirePQTransport != nil && *after.RequirePQTransport {
+				r.Fields = []string{"require_pq_transport"}
+				r.HoldUntil = now.Add(7 * 24 * time.Hour)
+			}
+			return a.records.store.CommitPolicy(tx, r)
+		}))
+	}
+	read := func() mfa.Timeline {
+		t.Helper()
+		checkRecord(t, b.policyRead(ctx, func(tx context.Context) error {
+			fresh, account, err := b.facts(tx, u)
+			if err != nil {
+				return err
+			}
+			_, err = b.resolvePolicy(tx, fresh, &mfa.Request{Account: account, Scope: mfa.AccountScope()})
+			return err
+		}))
+		line, err := a.records.store.ReadTimeline(ctx, u.ID)
+		checkRecord(t, err)
+		return line
+	}
+	y := mfa.ScopeForOrg("Y")
+	required := policyRequirement("org:member", mfa.AAL2)
+	narrowed := required
+	yes := true
+	narrowed.RequirePQTransport = &yes
+	edit(y, 1, mfa.PolicySpec{}, required)
+	now = policyDay(100)
+	edit(y, 2, required, narrowed)
+	if len(read().Awards) == 0 {
+		t.Fatal("missing the hold")
+	}
+	now = policyDay(102)
+	checkRecord(t, users.DeleteOrgMembership(ctx, u.ID, "Y"))
+	now = policyDay(108)
+	if passed := read(); len(passed.Awards) != 0 || len(passed.Ended) == 0 {
+		t.Fatalf("the hold date passed while away: awards %+v, ended %+v", passed.Awards, passed.Ended)
+	}
+	now = policyDay(109)
+	edit(y, 3, narrowed, required)
+	edit(mfa.PlatformScope(), 1, mfa.PolicySpec{}, mfa.PolicySpec{})
+	if absent := read(); len(absent.Ended) != 0 {
+		t.Fatalf("the cursor skipped the reopening of a passed hold during absence: ended %+v", absent.Ended)
+	}
+	now = policyDay(110)
+	edit(y, 4, required, narrowed)
+	edit(mfa.PlatformScope(), 2, mfa.PolicySpec{}, mfa.PolicySpec{})
+	read()
+	now = policyDay(111)
+	checkRecord(t, users.UpsertOrgMembership(ctx, grant))
+	if back := read(); len(back.Levels) != 1 || !back.Levels[0].Due.Equal(policyDay(118)) {
+		t.Fatalf("back inside the second rise: deadlines %+v, want the grace from the return", back.Levels)
+	}
+}
+
 // Advancing the shared revision cursor via the platform must also
 // consume a lowering at an old setter while the member is away.
 func TestPolicyDepartureCursor(t *testing.T) {

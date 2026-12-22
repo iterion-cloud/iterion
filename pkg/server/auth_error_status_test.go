@@ -52,6 +52,7 @@ var sentinelStatus = map[string]struct {
 	"auth.ErrPolicyInvalid":            {auth.ErrPolicyInvalid, http.StatusBadRequest},
 	"auth.ErrPolicyConflict":           {auth.ErrPolicyConflict, http.StatusConflict},
 	"auth.ErrPolicyNotMet":             {auth.ErrPolicyNotMet, http.StatusForbidden},
+	"auth.ErrEmailOTPNotArmed":         {auth.ErrEmailOTPNotArmed, http.StatusForbidden},
 	"auth.ErrPATPolicy":                {auth.ErrPATPolicy, http.StatusForbidden},
 	"auth.ErrRestricted":               {auth.ErrRestricted, http.StatusForbidden},
 	"auth.ErrStepUp":                   {auth.ErrStepUp, http.StatusForbidden},

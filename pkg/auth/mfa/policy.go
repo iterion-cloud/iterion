@@ -7,6 +7,9 @@ import (
 
 // Acceptance is the resolved method filter, after applicable holds. A nil
 // list inherits the compiled choices. An explicit empty list accepts none.
+// A method outside the compiled choices (the email OTP, off by default)
+// counts only where a list names it. Classes, algorithms and the transport
+// filter a second factor and a recovery code, never a mailed code (Rule 7).
 type Acceptance struct {
 	Primaries          []Kind
 	Methods            []Kind
@@ -19,12 +22,17 @@ func (a Acceptance) accepts(p Proof) bool {
 	if p.Method.primary() && a.Primaries != nil {
 		return p.Method == KindStandIn || slices.Contains(a.Primaries, p.Method)
 	}
-	if a.Methods != nil && !slices.Contains(a.Methods, p.Method) {
+	if a.Methods != nil && !slices.Contains(a.Methods, p.Method) ||
+		a.Methods == nil && !p.Method.primary() && !slices.Contains(compiledMethods, p.Method) && compiled.knows(p.Method) {
 		return false
 	}
-	return p.Method.primary() || ((a.Classes == nil || slices.Contains(a.Classes, p.Class)) &&
-		(a.Algorithms == nil || slices.Contains(a.Algorithms, p.Algorithm)) &&
-		(!a.RequirePQTransport || p.Transport == TransportPQ))
+	// ADR-191 §2 Rule 7 judges class, algorithm and enrolment transport for
+	// a second factor, a recovery code or a passkey only: a mailbox proof is
+	// none of them, so its method's allowance and Rule 6's trust decide it.
+	return p.Method.primary() || compiled.mailAnchored(p.Method) ||
+		((a.Classes == nil || slices.Contains(a.Classes, p.Class)) &&
+			(a.Algorithms == nil || slices.Contains(a.Algorithms, p.Algorithm)) &&
+			(!a.RequirePQTransport || p.Transport == TransportPQ))
 }
 
 // Requirement names the level whose trust binds this landing, after
@@ -72,7 +80,22 @@ func (e evaluation) accepted(p Proof, level Scope) bool {
 }
 
 func (e evaluation) counts(p Proof, level Scope) bool {
-	return e.accepted(p, level) && e.Account.Trusts(level, p.Anchors)
+	return e.accepted(p, level) && e.trustsProof(level, p)
+}
+
+// trustsProof applies Rule 6 to one proof. `mail` is trusted only in a
+// proof of the mailbox, where its profile counts (an org or a team), beside
+// anchors the level trusts; every other proof that carries it counts
+// nowhere (ADR-191 §2).
+func (e evaluation) trustsProof(level Scope, p Proof) bool {
+	if !e.gate.mailAnchored(p.Method) {
+		return e.Account.Trusts(level, p.Anchors)
+	}
+	if !e.gate.countsAt(p.Method, level) {
+		return false
+	}
+	rest := slices.DeleteFunc(slices.Clone(p.Anchors), func(a string) bool { return a == Mail })
+	return e.Account.Trusts(level, rest)
 }
 
 func (e evaluation) countsOnPath(p Proof, step bool) bool {
@@ -92,7 +115,7 @@ func (e evaluation) countsOnPath(p Proof, step bool) bool {
 }
 
 func (e evaluation) held(c Credential) bool {
-	return !c.Method.primary() && !c.Unusable && e.accepted(c.Proof(time.Time{}), PlatformScope())
+	return !c.Method.primary() && !e.gate.notHeld(c.Method) && !c.Unusable && e.accepted(c.Proof(time.Time{}), PlatformScope())
 }
 
 func (e evaluation) heldProof(p Proof) bool {
@@ -108,30 +131,70 @@ func (e evaluation) heldSecond(req Requirement) bool {
 
 func (e evaluation) meets(req Requirement, proofs []Proof) bool {
 	var primary, second bool
-	for _, p := range proofs {
+	for i, p := range proofs {
 		if !e.counts(p, req.Scope) || !e.Policy.acceptedFor(p, req, e.Now) {
 			continue
 		}
 		if p.Method.primary() {
 			primary = true
 		} else if p.Level.rank() >= req.Minimum.rank() &&
-			(p.Method != KindRecovery || e.heldSecond(req)) {
+			(p.Method != KindRecovery || e.heldSecond(req)) &&
+			(!e.gate.mailAnchored(p.Method) || !otherMail(proofs, i)) {
 			second = true
 		}
 	}
 	return primary && second
 }
 
+// otherMail reports a proof of the set other than its i-th that carries
+// `mail`: a mailbox proof never completes a pair with one, a second proof
+// of the mailbox included (ADR-191 §1, Rule 6: "another proof").
+func otherMail(proofs []Proof, i int) bool {
+	for j, o := range proofs {
+		if j != i && o.Anchors.Contains(Mail) {
+			return true
+		}
+	}
+	return false
+}
+
+// offerable reports a credential whose proof Rule 10 may ask for: a held
+// factor, or the mailbox where the requirement's level counts it. pairs
+// asks meets, which counts the proof again: the check here keeps the
+// predicate whole on its own.
+func (e evaluation) offerable(c Credential, req Requirement) bool {
+	if e.held(c) {
+		return true
+	}
+	return !c.Method.primary() && e.gate.notHeld(c.Method) && !c.Unusable && e.counts(c.Proof(e.Now), req.Scope)
+}
+
+// offers lists what Rule 10 asks for req: each primary credential and
+// credential it may ask (offerable) whose fresh pair would meet it.
+func (e evaluation) offers(req Requirement) []string {
+	return e.pairs(req, func(c Credential) bool { return e.offerable(c, req) })
+}
+
+// floorOffers is offers for a floor judged under required, the requirement
+// in force. Below it the level binds at what held factors meet (ADR-191 §2
+// Rule 9): the mailbox counts only toward a requirement it meets in full.
+func (e evaluation) floorOffers(req Requirement, required Level) []string {
+	if req.Minimum.rank() < required.rank() {
+		return e.pairs(req, e.held)
+	}
+	return e.offers(req)
+}
+
 // An offer is useful only if a fresh pair, after re-anchoring together,
 // would meet the requirement. The projection never commits the plan.
-func (e evaluation) offers(req Requirement) []string {
+func (e evaluation) pairs(req Requirement, second func(Credential) bool) []string {
 	var ids []string
 	for _, p := range e.Account.Credentials {
 		if !p.Method.primary() || p.Unusable {
 			continue
 		}
 		for _, f := range e.Account.Credentials {
-			if !e.held(f) {
+			if !second(f) {
 				continue
 			}
 			pair, _ := e.narrow([]Proof{p.Proof(e.Now), f.Proof(e.Now)})

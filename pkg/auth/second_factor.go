@@ -136,6 +136,11 @@ func (s *Service) facts(ctx context.Context, u identity.User) (identity.User, mf
 		return identity.User{}, mfa.Account{}, err
 	}
 	a.Credentials = append(a.Credentials, factors...)
+	if row.Email != "" && s.EmailEnabled() {
+		// The mailbox is read, never stored: the gate counts it only where
+		// a policy allows the email OTP, and no inventory lists it.
+		a.Credentials = append(a.Credentials, mfa.MailboxCredential(row.CredentialVersion))
+	}
 	return row, a, nil
 }
 

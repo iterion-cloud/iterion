@@ -58,6 +58,11 @@ type Timeline struct {
 	ExemptionAct string        `bson:"exemption_act,omitempty"`
 	Warnings     []Notice      `bson:"warnings,omitempty"`
 	NextNotice   time.Time     `bson:"next_notice,omitempty"`
+	// Ended keeps, for each level that made a rise, the holds of its latest
+	// hold date passed since requirements were armed: a requirement entering
+	// force later that they kept met until then has its deadline at that
+	// date (ADR-191 §4).
+	Ended []Award `bson:"ended,omitempty"`
 }
 type Notice struct {
 	Warning    `bson:",inline"`
@@ -84,13 +89,18 @@ type Deadline struct {
 	TakenMinimum Level     `bson:"taken_minimum,omitempty"`
 }
 type Award struct {
-	Field   string    `bson:"field"`
-	Setter  string    `bson:"setter"`
-	At      string    `bson:"at"`
-	ID      string    `bson:"id"`
-	Version int64     `bson:"version"`
-	Minimum Level     `bson:"minimum"`
-	Until   time.Time `bson:"until"`
+	Field   string `bson:"field"`
+	Setter  string `bson:"setter"`
+	At      string `bson:"at"`
+	ID      string `bson:"id"`
+	Version int64  `bson:"version"`
+	Minimum Level  `bson:"minimum"`
+	// Met lists the minimum levels of At's requirements in force at the
+	// rise that the credential met in full, never a floor it met below a
+	// stronger one: once the hold date passed, the hold counts for these
+	// only (ADR-191 §4; the model's rise met set).
+	Met   []Level   `bson:"met,omitempty"`
+	Until time.Time `bson:"until"`
 }
 
 func (t Timeline) Clone() Timeline {
@@ -98,9 +108,18 @@ func (t Timeline) Clone() Timeline {
 	for i := range t.Levels {
 		t.Levels[i].FailedRoles = slices.Clone(t.Levels[i].FailedRoles)
 	}
-	t.Awards = slices.Clone(t.Awards)
+	t.Awards = cloneAwards(t.Awards)
+	t.Ended = cloneAwards(t.Ended)
 	t.Warnings = slices.Clone(t.Warnings)
 	return t
+}
+
+func cloneAwards(awards []Award) []Award {
+	awards = slices.Clone(awards)
+	for i := range awards {
+		awards[i].Met = slices.Clone(awards[i].Met)
+	}
+	return awards
 }
 func (r Revision) clone() Revision {
 	r.Policy = r.Policy.deepCopy()

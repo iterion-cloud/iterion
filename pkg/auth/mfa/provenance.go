@@ -18,8 +18,11 @@ type Account struct {
 	UnknownPrimary bool
 }
 
+// Enrolled reports a second factor or a recovery batch, held or not. The
+// mailbox stands beside the factors without being one, so it enrols nothing;
+// a factor of a kind this binary does not know still does (ADR-191 §9).
 func (a Account) Enrolled() bool {
-	return slices.ContainsFunc(a.Credentials, func(c Credential) bool { return !c.Method.primary() })
+	return slices.ContainsFunc(a.Credentials, func(c Credential) bool { return !c.Method.primary() && !compiled.notHeld(c.Method) })
 }
 
 func (a Account) Protected() bool { return a.Marked || a.Sticky || a.Enrolled() }
@@ -148,13 +151,17 @@ func (ch Change) Apply(c *Credential) bool {
 
 // narrow computes every candidate against the pre-challenge snapshot. In
 // particular, the first edit must not supply a proof for the second edit.
+// A mailbox proof re-anchors nothing, and nothing re-anchors the mailbox.
 func (e evaluation) narrow(fresh []Proof) ([]Proof, []Change) {
 	next := cloneProofs(fresh)
 	var changes []Change
 	for i, c := range fresh {
+		if e.gate.mailAnchored(c.Method) {
+			continue
+		}
 		var candidates []Anchors
 		for _, other := range fresh {
-			if other.FactorID == c.FactorID {
+			if other.FactorID == c.FactorID || e.gate.mailAnchored(other.Method) {
 				continue
 			}
 			held := !other.Method.primary() && e.heldProof(other)

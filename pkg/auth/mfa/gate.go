@@ -445,6 +445,10 @@ func (e evaluation) landing(a Assurance) (Outcome, []string) {
 	}) {
 		return Restricted, nil
 	}
+	// A fresh proof of the mailbox joins the carried set, and beside a
+	// carried proof that carries mail it counts nowhere (Rule 6): the gate
+	// never asks it there, while the rest of its pair stays asked.
+	mailed := slices.ContainsFunc(e.Carried.Proofs, func(p Proof) bool { return p.Anchors.Contains(Mail) })
 	var offers []string
 	for _, req := range e.Policy.Binding {
 		if e.meets(req, a.Proofs) {
@@ -453,6 +457,12 @@ func (e evaluation) landing(a Assurance) (Outcome, []string) {
 		ids := e.offers(req)
 		if len(ids) == 0 {
 			return Restricted, nil
+		}
+		if mailed {
+			ids = slices.DeleteFunc(ids, func(id string) bool {
+				c, _ := e.Account.find(id)
+				return e.gate.mailAnchored(c.Method)
+			})
 		}
 		offers = append(offers, ids...)
 	}

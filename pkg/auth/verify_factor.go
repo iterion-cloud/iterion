@@ -176,13 +176,20 @@ func (s *Service) finishAnswer(ctx context.Context, answer signInAnswer) (LoginR
 	if answer.next != nil {
 		return LoginResult{}, answer.next
 	}
-	// A full sign-in that proved a held factor clears the clone warning.
-	if answer.proof != nil && !answer.result.Restricted {
-		if m := answer.proof.Proof().Method; m != mfa.KindPassword && m != mfa.KindLink && m != mfa.KindStandIn {
-			s.ClearCloneWarning(ctx, answer.proof.Binding().UserID)
-		}
+	if answer.proof != nil {
+		s.settleCloneWarning(ctx, answer.result.Restricted, answer.proof.Proof(), answer.proof.Binding().UserID)
 	}
 	return answer.result, nil
+}
+
+// settleCloneWarning clears the clone warning after a full sign-in that
+// proved a held factor (mfa.StrongProof): never after a restricted one, nor
+// on a primary credential's proof or an email OTP, which stands beside the
+// factors.
+func (s *Service) settleCloneWarning(ctx context.Context, restricted bool, p mfa.Proof, userID string) {
+	if !restricted && mfa.StrongProof(p) {
+		s.ClearCloneWarning(ctx, userID)
+	}
 }
 
 // The receipt binds the account, the ticket, the kind, the factor and

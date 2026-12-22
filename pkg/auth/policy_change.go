@@ -221,11 +221,17 @@ func (s *Service) changePolicy(ctx context.Context, id Identity, scope mfa.Scope
 		if err = change.Policy.Validate(scope, parent); err != nil {
 			return fmt.Errorf("%w: %w", ErrPolicyInvalid, err)
 		}
-		next := mfa.Snapshot{Current: maps.Clone(snap.Current)}
+		// The path's history: a method an ancestor refused under a running
+		// hold still counts below it, so refusing it there is a rise.
+		history, err := s.records.store.PolicySnapshot(tx, scopeKeys(scope), 0)
+		if err != nil {
+			return err
+		}
+		next := mfa.Snapshot{Current: maps.Clone(snap.Current), Changes: history.Changes}
 		r := mfa.Revision{Key: key, Scope: scope, Revision: before.Revision + 1, Before: before.Policy, Policy: *change.Policy, At: now, Act: ActID(tx), Actor: actor}
 		next.Current[key] = r
 		prior, proposed := snap.Effective(scope), next.Effective(scope)
-		r.Fields, r.Relaxation = mfa.CompareAt(snap, next, scope)
+		r.Fields, r.Relaxation = mfa.CompareAt(snap, next, scope, now)
 		if len(r.Fields) > 0 {
 			r.HoldUntil = now.Add(snap.Effective(mfa.PlatformScope()).Grace())
 		}
@@ -242,6 +248,9 @@ func (s *Service) changePolicy(ctx context.Context, id Identity, scope mfa.Scope
 			} else if !proposed.AdminFeasible() {
 				return ErrPolicyNotMet
 			}
+			if err = s.emailOTPAllowance(prior, proposed); err != nil {
+				return err
+			}
 			if !slices.Equal(prior.Primaries, proposed.Primaries) && !mfa.AllowsAll(proposed.Primaries, prior.Primaries) {
 				if err = s.adminPrimaries(tx, proposed); err != nil {
 					return err
@@ -252,7 +261,7 @@ func (s *Service) changePolicy(ctx context.Context, id Identity, scope mfa.Scope
 			if child.Key == key || !slices.Contains(scopeKeys(child.Scope), key) {
 				continue
 			}
-			_, needsProof := mfa.CompareAt(snap, next, child.Scope)
+			_, needsProof := mfa.CompareAt(snap, next, child.Scope, now)
 			r.Relaxation = r.Relaxation || needsProof
 		}
 		if r.Relaxation {

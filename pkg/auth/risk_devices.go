@@ -17,10 +17,10 @@ import (
 const StrongProofMaxAge = 30 * 24 * time.Hour
 
 // strongProofAssurance reports whether the assurance carries a held factor
-// proof (non-primary, not risk-skipped).
+// proof (mfa.StrongProof, not risk-skipped).
 func strongProofAssurance(a mfa.Assurance) bool {
 	for _, p := range a.Proofs {
-		if p.Method != mfa.KindPassword && p.Method != mfa.KindLink && p.Method != mfa.KindStandIn && !p.RiskSkipped {
+		if mfa.StrongProof(p) && !p.RiskSkipped {
 			return true
 		}
 	}
@@ -222,8 +222,7 @@ func (s *Service) Signals(ctx context.Context, in RiskInputs) (mfa.RiskSignals, 
 				continue
 			}
 			for _, p := range r.Assurance.Proofs {
-				strong := p.Method != mfa.KindPassword && p.Method != mfa.KindLink && p.Method != mfa.KindStandIn
-				if strong && p.At.After(latest) {
+				if mfa.StrongProof(p) && p.At.After(latest) {
 					latest = p.At
 				}
 			}

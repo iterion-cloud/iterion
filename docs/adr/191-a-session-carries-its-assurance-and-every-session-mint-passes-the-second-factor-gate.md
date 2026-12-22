@@ -431,7 +431,10 @@ anchors, its writers and its removers.
     an algorithm and an enrolment transport, armed, that can meet it, a class a rise withdrew, and
     a primary credential, a method, an algorithm or a transport it narrowed, counting as refused
     from the rise (§4): the account level counts methods and classes by the platform policy
-    (Rule 7).
+    (Rule 7). The email OTP alone is the exception: an import that its withdrawal, at the setting
+    level or above it, would drop stays while the account's mailbox still counts at the setting
+    level under that withdrawal's hold, for the minimum level it met there before (Rule 7), and
+    goes at the hold date.
 
   A level's requirements bind an account that meets them, and one that fails them once the
   account's deadline at that setting level has passed or, inside a take-back window, for a failure
@@ -2033,7 +2036,8 @@ proof authorized took, on that identity's fresh proof (below).
     `idp_satisfies_mfa`, which makes no proof multi-factor before it.
 
   - one step per later slice that adds a protection source, a factor kind or a primary kind —
-    `mfa-idp-trust-armed` (capability `mfa-idp-trust-v1`) for slice 6, turning a flag on;
+    `mfa-idp-trust-armed` (capability `mfa-idp-trust-v1`) for slice 6, turning a flag on and the
+    platform's allowance of email OTP;
     `mfa-webauthn-armed` (`mfa-webauthn-v1`) for slice 7; `mfa-passkey-armed` (`mfa-passkey-v1`)
     for slice 8 —, each after `mfa-step-up-armed`, under the same fleet check and with the floor at
     its claim: until a pod reads its apply record, the new act is refused, and a binary reads a
