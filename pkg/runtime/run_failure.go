@@ -683,8 +683,8 @@ type SubbotStoppedError struct {
 	Source string
 	// Cause is context.Cause of the parent's context: ErrRunInterrupted for
 	// a drain, context.DeadlineExceeded for a deadline,
-	// errFanOutCancelledBranches for a branch its fan-out cancelled, the
-	// context error itself for a plain cancel.
+	// errFanOutCancelledBranches for a branch its fan-out cancelled while the
+	// run went on, the context error itself for a plain cancel.
 	Cause error
 	Child error
 	// ctxErr is the parent context's Err(), the identity the run-level

@@ -232,7 +232,10 @@ effect (`AMBIGUOUS_EFFECT`) still outranks it, and an operator's cancel stays
 a cancel. The cancel a fan-out sends its other branches — on a sibling's
 failure under `wait_all`, a sibling's pause, a budget trip — is the engine's,
 not an operator's: a subbot child it stops mid-node ends on its refusal, and
-so does its parent. A redelivery would run the node again to be refused
+so does its parent. Once the run itself is cancelled or drained, every cancel
+the fan-out sends carries the run's own cause, even the one it sends as it
+wakes on that end: an operator's cancel ends such a child `CANCELLED`, as it
+ends the parent. A redelivery would run the node again to be refused
 identically, so nothing resumes it automatically: fix the node's output, or
 read the provider's report as a glitch, then resume by hand.
 A checkpoint written by an

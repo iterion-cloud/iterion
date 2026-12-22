@@ -209,19 +209,33 @@ type parallelExecutionState struct {
 
 // errFanOutCancelledBranches is the cause the engine cancels a fan-out's
 // branches with — a sibling's failure under wait_all, a sibling's pause, a
-// budget trip, a lost checkpoint grant, a panic, the collector's return. A
-// branch context the run's own cancel or drain already ended keeps that
-// cause. It wraps context.Canceled, so every reader that matches a
-// cancellation still does; a subbot child whose run context derives from the
-// branch's reads it as the engine's stop, not an operator's cancel
-// (handleContextDoneWithDetail).
+// budget trip, a lost checkpoint grant, a panic, the collector's return —
+// while the context the fan-out runs under is live. It wraps
+// context.Canceled, so every reader that matches a cancellation still does; a
+// subbot child whose run context derives from the branch's reads it as the
+// engine's stop, not an operator's cancel (handleContextDoneWithDetail).
 var errFanOutCancelledBranches = fmt.Errorf("runtime: the fan-out cancelled its branches: %w", context.Canceled)
 
 // branchContext binds all branch workers to the saver before launch. Its
-// cancel carries errFanOutCancelledBranches as the context's cause.
+// cancel carries errFanOutCancelledBranches as the context's cause while the
+// parent context is live. Once the parent is done, the cancel carries the
+// parent's own cause — an operator's cancel, a drain, a deadline — so a
+// branch never reads the engine's stop for the run's. The parent's cause has
+// to be read, not assumed to arrive first: the collector cancels the branches
+// as it wakes on the parent's Done, and Go closes a context's Done before it
+// cancels the context's children, so a cancel stamped from that wake-up can
+// land before the parent's cause does. context.Cause takes the parent's
+// lock, which the parent holds until every child carries its cause.
 func (p *parallelExecutionState) branchContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	parent := ctx
 	ctx, cancelCause := context.WithCancelCause(ctx)
-	cancel := func() { cancelCause(errFanOutCancelledBranches) }
+	cancel := func() {
+		if parent.Err() != nil {
+			cancelCause(context.Cause(parent))
+			return
+		}
+		cancelCause(errFanOutCancelledBranches)
+	}
 	p.saveMu.Lock()
 	p.cancelOnConflict = cancel
 	p.saveMu.Unlock()

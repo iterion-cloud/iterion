@@ -256,34 +256,96 @@ func TestASubbotChildRefusingAsItsFanOutCancelsItEndsTheParentOnTheRefusal(t *te
 			requireEnded(t, s, "child", err, joinCalls, "fan", `subbot "a" (source "child.bot")`)
 		})
 	}
-	t.Run("an operator's cancel", func(t *testing.T) {
-		s := tmpStore(t)
-		in := make(chan struct{})
-		ctx, cancel := context.WithCancelCause(context.Background())
-		defer cancel(nil)
-		refusing := inFlightRefusingChild(s, "child-A", in)
-		runner := func(ctx context.Context, req SubbotRequest) (map[string]any, error) {
-			if req.Vars["ticket"] == "A" {
-				return refusing(ctx, req)
+	// The run context holds no other child, so the cancel reaches the branch
+	// before the collector wakes, or holds as many as a runner's run context
+	// can (its heartbeat, its cancel and steer subscriptions, its observers),
+	// so the collector wakes and cancels the branches while the operator's
+	// cancel is still on its way to them: the fan-out's cancel must carry the
+	// operator's, whichever lands first.
+	for _, others := range []int{0, 2000} {
+		t.Run(fmt.Sprintf("an operator's cancel, %d other children in the run context", others), func(t *testing.T) {
+			const attempts = 4
+			for attempt := range attempts {
+				s := tmpStore(t)
+				in := make(chan struct{})
+				ctx, cancel := context.WithCancelCause(context.Background())
+				release := withOtherChildren(ctx, others)
+				refusing := inFlightRefusingChild(s, "child-A", in)
+				runner := func(ctx context.Context, req SubbotRequest) (map[string]any, error) {
+					if req.Vars["ticket"] == "A" {
+						return refusing(ctx, req)
+					}
+					<-in
+					cancel(nil)
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}
+				joinCalls := 0
+				exec := newStubExecutor()
+				twoItems(exec, &joinCalls)
+				err := New(subbotFanOutWorkflow(true, 2), s, exec, WithSubbotRunner(runner)).Run(ctx, "run", nil)
+				release()
+				cancel(nil)
+				for _, id := range []string{"child-A", "run"} {
+					if got := loadEndedRun(t, s, id); got.status != store.RunStatusCancelled || got.code != store.FailureCancelled {
+						t.Fatalf("attempt %d of %d: %s ended %s (%s): %q; Engine.Run = %v; want the operator's cancel, cancelled (CANCELLED)", attempt+1, attempts, id, got.status, got.code, got.run.Error, err)
+					}
+				}
+				if joinCalls != 0 {
+					t.Fatalf("attempt %d of %d: the join ran %d time(s) after the operator's cancel", attempt+1, attempts, joinCalls)
+				}
 			}
-			<-in
-			cancel(nil)
-			<-ctx.Done()
-			return nil, ctx.Err()
+		})
+	}
+}
+
+// withOtherChildren gives ctx n other children and returns their release. A
+// context cancels its children one by one after it closes its Done, so the
+// more children it holds, the longer a waiter woken on that Done runs before
+// the cancel reaches a given child.
+func withOtherChildren(ctx context.Context, n int) (release func()) {
+	stops := make([]context.CancelFunc, 0, n)
+	for range n {
+		_, stop := context.WithCancel(ctx)
+		stops = append(stops, stop)
+	}
+	return func() {
+		for _, stop := range stops {
+			stop()
 		}
-		joinCalls := 0
-		exec := newStubExecutor()
-		twoItems(exec, &joinCalls)
-		err := New(subbotFanOutWorkflow(true, 2), s, exec, WithSubbotRunner(runner)).Run(ctx, "run", nil)
-		for _, id := range []string{"child-A", "run"} {
-			if got := loadEndedRun(t, s, id); got.status != store.RunStatusCancelled || got.code != store.FailureCancelled {
-				t.Fatalf("%s ended %s (%s): %q; Engine.Run = %v; want the operator's cancel, cancelled (CANCELLED)", id, got.status, got.code, got.run.Error, err)
+	}
+}
+
+// The collector cancels a fan-out's branches as it wakes on the run's Done
+// (collectBranches), and Go closes a context's Done before it cancels the
+// context's children: with the run context holding many children, that
+// cancel runs while the run's own cancel is still on its way to the branch.
+// The branch keeps the run's cause on every attempt — a plain cancel, an
+// operator's, a drain — never the engine's stop, which a subbot child would
+// read as a sibling's failure instead of the run's end.
+func TestAFanOutsBranchCancelSentAsTheRunEndsKeepsTheRunsCause(t *testing.T) {
+	const attempts, others = 200, 2000
+	for _, cause := range []error{nil, ErrRunCancelled, ErrRunInterrupted} {
+		t.Run(fmt.Sprintf("cause %v", cause), func(t *testing.T) {
+			for attempt := range attempts {
+				run, end := context.WithCancelCause(context.Background())
+				release := withOtherChildren(run, others)
+				branchCtx, cancelBranches := (&parallelExecutionState{}).branchContext(run)
+				woke := make(chan struct{})
+				go func() {
+					<-run.Done()
+					cancelBranches()
+					close(woke)
+				}()
+				end(cause)
+				<-woke
+				release()
+				if got, want := context.Cause(branchCtx), context.Cause(run); got != want {
+					t.Fatalf("attempt %d of %d: branch cause = %v; want the run's, %v", attempt+1, attempts, got, want)
+				}
 			}
-		}
-		if joinCalls != 0 {
-			t.Fatalf("the join ran %d time(s) after the operator's cancel", joinCalls)
-		}
-	})
+		})
+	}
 }
 
 // The cancel a fan-out sends its branches carries the engine's cause and
