@@ -311,7 +311,7 @@ var registryRows = []Var{
 	{Name: "ITERION_OPENCODE_ARGV", Class: Process, Type: Bool, Fate: removedIn(removed.V8, "L3-04")},
 	{Name: "ITERION_OPENCODE_BIN", Class: Guard, Type: Path, Fate: removedIn(removed.V8, "L3-04")},
 	{Name: "ITERION_OPENCODE_TRUST_PROJECT", Class: Guard, Type: Bool, Fate: removedIn(removed.V8, "L3-04")},
-	{Name: "ITERION_ORG_DEFAULT_FORK_AUTHOR_COST_CAP_USD", Class: Process, Type: Float, Note: "a dollar amount of at least a millidollar, or unbounded in any case for no cap (0 is refused at boot); " + noteGovernance},
+	{Name: "ITERION_ORG_DEFAULT_FORK_AUTHOR_COST_CAP_USD", Class: Process, Type: Float, Note: "a dollar amount that rounds to at least one millidollar, or unbounded in any case for no cap (0 is refused at boot); " + noteGovernance},
 	{Name: "ITERION_ORG_DEFAULT_FORK_AUTHOR_RUN_QUOTA", Class: Process, Type: Int, Note: "a positive count, or unbounded in any case for no cap (0 is refused at boot); " + noteGovernance},
 	{Name: "ITERION_ORG_DEFAULT_LAUNCH_RATE_PER_MIN", Class: Process, Type: Int, Note: noteGovernance},
 	{Name: "ITERION_ORG_DEFAULT_MAX_CONCURRENT_RUNS", Class: Process, Type: Int, Note: noteGovernance},
