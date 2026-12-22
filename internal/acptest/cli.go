@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -21,6 +22,11 @@ import (
 // loopback endpoint. Only the scripted upstream and counters are shared.
 func ScriptedProvision(t *testing.T, node, adapter, cli string, receipt acp.Receipt, released *atomic.Int32, decide func(acp.ModelInput, int32) string) acp.Provision {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		// acp.Sandbox paths are the Linux guest's; these host directories
+		// would be drive paths, which a POSIX guest layout refuses.
+		t.Skip("the scripted sandbox runs the CLI pair on a POSIX host")
+	}
 	var requests atomic.Int32
 	return func(_ context.Context, pair acp.Pair, limits acp.Limits) (acp.Sandbox, error) {
 		server := httptest.NewUnstartedServer(nil)

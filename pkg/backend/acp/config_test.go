@@ -184,3 +184,34 @@ func TestConfigRequiresArrayReply(t *testing.T) {
 		}
 	}
 }
+
+// The session cwd and an MCP stdio command are the agent's paths, not the
+// host's. A POSIX absolute path is one on any host (an isolated guest is
+// Linux); a relative one never is. On Linux path and filepath agree, so
+// only this package's Windows binary can tell the two semantics apart: no
+// Windows CI lane runs it.
+func TestSessionCwdIsAbsoluteOnTheAgentSide(t *testing.T) {
+	c := &Client{initialized: true, info: InitializeResponse{Capabilities: Entity{"session": json.RawMessage(`{"mcp":{"stdio":{}}}`)}}}
+	for _, cwd := range []string{"/", "/tmp/work"} {
+		if err := c.validateSession(SessionRequest{Cwd: cwd}); err != nil {
+			t.Fatalf("cwd %q refused: %v", cwd, err)
+		}
+	}
+	for _, cwd := range []string{"", "tmp/work", "./work"} {
+		if err := c.validateSession(SessionRequest{Cwd: cwd}); err == nil || err.Error() != "acp: session cwd must be absolute" {
+			t.Fatalf("cwd %q: want the absolute-path refusal, got %v", cwd, err)
+		}
+	}
+	server := func(command string) []json.RawMessage {
+		q, _ := json.Marshal(command)
+		return []json.RawMessage{json.RawMessage(`{"type":"stdio","command":` + string(q) + `}`)}
+	}
+	if err := c.validateSession(SessionRequest{Cwd: "/", MCPServers: server("/usr/bin/x")}); err != nil {
+		t.Fatalf("MCP command /usr/bin/x refused: %v", err)
+	}
+	for _, command := range []string{"", "bin/x"} {
+		if err := c.validateSession(SessionRequest{Cwd: "/", MCPServers: server(command)}); err == nil || err.Error() != "acp: MCP command must be absolute" {
+			t.Fatalf("MCP command %q: want the absolute-path refusal, got %v", command, err)
+		}
+	}
+}

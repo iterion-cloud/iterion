@@ -10,7 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"path/filepath"
+	"path"
 
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 	"github.com/iterion-cloud/iterion/pkg/backend/modelroute"
@@ -34,6 +34,8 @@ type Provision func(ctx context.Context, pair Pair, limits Limits) (Sandbox, err
 // config.toml before launch. Serve Program.Handler at Gateway in the
 // sandbox's private network and drain handlers on Close. The directories
 // must be fresh and disjoint. Release runs last even on setup failure.
+// Its paths are the guest's and POSIX whatever the host: the guest is
+// Linux, and a drive path would be relative there.
 type Sandbox struct {
 	Node, Adapter, CLI string
 	Work, Home, Temp   string
@@ -85,7 +87,7 @@ func ClaudeProvider(provision Provision) TurnProvider {
 func CodexProvider(provision Provision) TurnProvider {
 	pair := Pair{Adapter: Implementation{Name: "@agentclientprotocol/codex-acp", Version: "2.16.1"}, CLI: Implementation{Name: "codex", Version: "0.178.0"}}
 	return pinnedProvider(pair, modelroute.ACPCodexModel, "/v1/responses", provision, func(s Sandbox, model string, cmd *Program, _ *TurnLaunch) {
-		cmd.Env = append(cmd.Env, "CODEX_HOME="+filepath.Join(s.Home, ".codex"), "CODEX_PATH="+s.CLI, "MODEL_PROVIDER=iterion", "CODEX_ACP_PROMPT_SUGGESTIONS=false")
+		cmd.Env = append(cmd.Env, "CODEX_HOME="+path.Join(s.Home, ".codex"), "CODEX_PATH="+s.CLI, "MODEL_PROVIDER=iterion", "CODEX_ACP_PROMPT_SUGGESTIONS=false")
 		cmd.Config = codexSettings(model, s.Gateway, false)
 	})
 }
@@ -141,8 +143,9 @@ func (s Sandbox) valid() bool {
 	if s.MaxFrameBytes < 0 || s.MaxFrameBytes == math.MaxInt || s.MaxRequestBytes < 0 || s.Start == nil || s.Infer == nil || s.Home == s.Work || s.Home == s.Temp || s.Work == s.Temp {
 		return false
 	}
-	for _, path := range []string{s.Node, s.Adapter, s.CLI, s.Home, s.Work, s.Temp} {
-		if !filepath.IsAbs(path) || filepath.Clean(path) != path || path == "/" {
+	// The guest's layout is Linux whatever the host: POSIX paths.
+	for _, p := range []string{s.Node, s.Adapter, s.CLI, s.Home, s.Work, s.Temp} {
+		if !path.IsAbs(p) || path.Clean(p) != p || p == "/" {
 			return false
 		}
 	}
