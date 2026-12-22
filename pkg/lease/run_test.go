@@ -222,27 +222,45 @@ func TestRun_APanickingTermStillReleases(t *testing.T) {
 // holder must stop at its next renewal because the store SAID so — not later,
 // when its own step-down timer runs out.
 func TestRun_ALeaseTakenByAnotherOwnerStopsTheHolder(t *testing.T) {
+	synctest.Test(t, testRunALeaseTakenByAnotherOwnerStopsTheHolder)
+}
+
+func testRunALeaseTakenByAnotherOwnerStopsTheHolder(t *testing.T) {
 	st := NewMemoryStore()
 	log := &logSink{}
-	var tr terms
+	var clock stopClock
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	// Renewal every 1s, step-down 2.5s after the last one: the refused renewal
-	// arrives at least 0.5s before the timer could, whatever the steal's phase.
+	// With the in-memory store and virtual time, election and theft share
+	// an instant. The first renewal is at 1s and the step-down timer at 2.5s.
 	const leaseTTL = 3 * time.Second
+	started := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_ = Run(ctx, st, spec("a", leaseTTL, log), tr.serve("a"))
+		_ = Run(ctx, st, spec("a", leaseTTL, log), clock.serve(started))
 	}()
-	until(t, 5*time.Second, "a to be elected", func() bool { return tr.active.Load() == 1 })
+	select {
+	case <-started:
+	case <-time.After(leaseTTL):
+		t.Fatal("a was never elected")
+	}
 
 	// The thief presents an instant past a's expiry, which is exactly what a
 	// successor sees after a holder stalled beyond its TTL.
-	if ok, err := st.Acquire(context.Background(), "sweeper", "thief", time.Now().Add(2*leaseTTL), time.Hour); err != nil || !ok {
+	stolen := time.Now()
+	if ok, err := st.Acquire(context.Background(), "sweeper", "thief", stolen.Add(2*leaseTTL), time.Hour); err != nil || !ok {
 		t.Fatalf("thief Acquire = %v, %v", ok, err)
 	}
-	until(t, 5*time.Second, "a to stop serving", func() bool { return tr.active.Load() == 0 })
+	until(t, 5*time.Second, "a to stop serving", func() bool { return clock.at.Load() != 0 })
+	if after := clock.stopped().Sub(stolen); after != leaseTTL/3 {
+		t.Errorf("a stopped %s after the theft, want the first renewal at %s", after, leaseTTL/3)
+	}
+
+	// The renewer stops the holder before logging the loss. Join the
+	// campaign so both the renewal and the subsequent release have logged.
+	cancel()
+	<-done
 	if !log.has("lost the lease to another owner") {
 		t.Errorf("a stopped without the store refusing its renewal; log: %v", log.all())
 	}
@@ -252,8 +270,6 @@ func TestRun_ALeaseTakenByAnotherOwnerStopsTheHolder(t *testing.T) {
 	if log.has("had already lost the lease") {
 		t.Errorf("the loss was logged twice; log: %v", log.all())
 	}
-	cancel()
-	<-done
 }
 
 // flakyStore grants the first Acquire, then fails every renewal and every

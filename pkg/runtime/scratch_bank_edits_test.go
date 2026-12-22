@@ -9,10 +9,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/memory"
 	"github.com/iterion-cloud/iterion/pkg/sandbox"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
@@ -62,6 +64,8 @@ func isScratchRefusal(err error) bool {
 // restores it again — a later resume never finds the handover missing, so it
 // is neither refused nor forced into reverting the host directory.
 func TestResume_aHandoverRecordSurvivesAStoreBlip(t *testing.T) {
+	// The comma in the last name reaches t.TempDir. The simulated bind
+	// must preserve the unique suffix that follows it (#3289).
 	for _, tc := range []struct {
 		name  string
 		times int
@@ -84,7 +88,9 @@ func TestResume_aHandoverRecordSurvivesAStoreBlip(t *testing.T) {
 				}
 				return map[string]any{}, os.WriteFile(file(), []byte("v1"), 0o644)
 			})
+			reports := 0
 			x.on("report", func(map[string]any) (map[string]any, error) {
+				reports++
 				b, err := os.ReadFile(file())
 				if err != nil || string(b) != "v1" {
 					return nil, fmt.Errorf("report: read %q, %v", b, err)
@@ -101,7 +107,7 @@ func TestResume_aHandoverRecordSurvivesAStoreBlip(t *testing.T) {
 				return map[string]any{}, nil
 			})
 			eng := func(hostState string) *Engine {
-				e := New(handoverWorkflow(), s, x,
+				return New(handoverWorkflow(), s, x,
 					WithLogger(iterlog.Nop()),
 					WithWorkDir(work),
 					WithSandboxHostStateOverride(hostState),
@@ -109,31 +115,40 @@ func TestResume_aHandoverRecordSurvivesAStoreBlip(t *testing.T) {
 						"docker": func() (sandbox.Driver, error) { return d, nil },
 					}),
 				)
-				e.recordRetryPause = time.Millisecond
-				e.recordWriteLimit = 100 * time.Millisecond
-				return e
 			}
-			if err := eng("none").Run(ctx, runID, nil); !errors.Is(err, ErrRunPaused) {
-				t.Fatalf("Run: want ErrRunPaused, got %v", err)
-			}
-			err := eng("auto").Resume(ctx, runID, map[string]any{"ok": true})
-			if tc.times < 0 {
-				if err == nil || isScratchRefusal(err) || errors.Is(err, ErrRunPaused) {
-					t.Fatalf("the resume whose handover record the store refused: %v, want a failure with no code", err)
+			// Exercise the real record budget. Only the retry waits advance
+			// the clock, so a busy runner cannot spend it on a healthy write.
+			synctest.Test(t, func(t *testing.T) {
+				if err := eng("none").Run(ctx, runID, nil); !errors.Is(err, ErrRunPaused) {
+					t.Fatalf("Run: want ErrRunPaused, got %v", err)
 				}
-				s.heal()
-				err = eng("auto").Resume(ctx, runID, map[string]any{"ok": true})
-			}
-			if !errors.Is(err, ErrRunPaused) {
-				t.Fatalf("the resume into a host scratch: want ErrRunPaused at gate2, got %v", err)
-			}
-			restored := eventsOf(t, base, runID, store.EventSandboxScratchRestored)
-			if len(restored) != 1 || restored[0].Data["host_backed"] != true {
-				t.Fatalf("the handover's record: %v, want one, host-backed", dataOf(restored))
-			}
-			if err := eng("auto").Resume(ctx, runID, map[string]any{"ok": true}); err != nil || final != "v2" {
-				t.Fatalf("a later resume on that host: err=%v final=%q, want it run on the host directory's v2", err, final)
-			}
+				err := eng("auto").Resume(ctx, runID, map[string]any{"ok": true})
+				if got, want := d.scratch(), memory.WorkspaceScratchDir(work); got != want {
+					t.Fatalf("host scratch = %q, want isolated directory %q", got, want)
+				}
+				if tc.times < 0 {
+					if err == nil || isScratchRefusal(err) || errors.Is(err, ErrRunPaused) {
+						t.Fatalf("the resume whose handover record the store refused: %v, want a failure with no code", err)
+					}
+					if s.refused < 2 || reports != 0 {
+						t.Fatalf("before healing: %d refusals, %d reports, want a retry and no report", s.refused, reports)
+					}
+					s.heal()
+					err = eng("auto").Resume(ctx, runID, map[string]any{"ok": true})
+				} else if s.refused != tc.times {
+					t.Fatalf("store refused %d records, want %d", s.refused, tc.times)
+				}
+				if !errors.Is(err, ErrRunPaused) || reports != 1 {
+					t.Fatalf("host resume: err=%v reports=%d, want one report then ErrRunPaused at gate2", err, reports)
+				}
+				restored := eventsOf(t, base, runID, store.EventSandboxScratchRestored)
+				if len(restored) != 1 || restored[0].Data["host_backed"] != true {
+					t.Fatalf("the handover's record: %v, want one, host-backed", dataOf(restored))
+				}
+				if err := eng("auto").Resume(ctx, runID, map[string]any{"ok": true}); err != nil || final != "v2" {
+					t.Fatalf("a later resume on that host: err=%v final=%q, want it run on the host directory's v2", err, final)
+				}
+			})
 		})
 	}
 }

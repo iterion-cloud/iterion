@@ -1256,50 +1256,52 @@ var _ = fmt.Sprintf
 var _ = sort.Strings
 var _ sync.Mutex
 
-func TestFanOutInternalCancellationAbandonsWedgedBranch(t *testing.T) {
+// The failing branch waits for its sibling to wedge. Only the collector's
+// grace timer should advance virtual time before Run returns. The bubble
+// joins the released branch before the outer test removes its store.
+func assertInternalCancellationGrace(t *testing.T, eng *Engine, runID string, release chan struct{}) {
+	t.Helper()
+	const grace = 100 * time.Millisecond
 	oldGrace := branchCancelGracePeriod
-	branchCancelGracePeriod = 100 * time.Millisecond
+	branchCancelGracePeriod = grace
 	defer func() { branchCancelGracePeriod = oldGrace }()
+	defer close(release)
 
-	wf := fanOutWorkflow(ir.AwaitWaitAll)
-	wedgedStarted := make(chan struct{})
-	release := make(chan struct{})
-	var closeOnce sync.Once
-
-	exec := newStubExecutor()
-	exec.on("entry", func(_ map[string]any) (map[string]any, error) {
-		return map[string]any{"summary": "go"}, nil
-	})
-	exec.on("agent_a", func(_ map[string]any) (map[string]any, error) {
-		<-wedgedStarted // ensure sibling is already stuck before failing
-		return nil, errors.New("agent_a failed")
-	})
-	exec.on("agent_b", func(_ map[string]any) (map[string]any, error) {
-		closeOnce.Do(func() { close(wedgedStarted) })
-		<-release // deliberately ignores ctx until the test releases it
-		return map[string]any{}, nil
-	})
-
-	s := tmpStore(t)
-	eng := New(wf, s, exec)
-
-	done := make(chan error, 1)
 	start := time.Now()
-	go func() { done <- eng.Run(context.Background(), "run-internal-cancel-wedged", nil) }()
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Fatal("expected wait_all branch failure")
-		}
-		if elapsed := time.Since(start); elapsed > 2*time.Second {
-			t.Fatalf("fan_out returned too slowly after internal cancellation: %s", elapsed)
-		}
-	case <-time.After(10 * time.Second):
-		close(release)
-		t.Fatal("fan_out hung on a wedged branch after internal cancellation")
+	err := eng.Run(context.Background(), runID, nil)
+	if elapsed := time.Since(start); elapsed != grace {
+		t.Errorf("abandoned after %s of virtual time, want %s", elapsed, grace)
 	}
-	close(release)
-	waitBranchFinished(t, s, "run-internal-cancel-wedged", "branch_router_agent_b")
+	var rt *RuntimeError
+	if !errors.As(err, &rt) || rt.Code != ErrCodeAmbiguousEffect {
+		t.Errorf("abandonment returned %v, want AMBIGUOUS_EFFECT", err)
+	}
+}
+
+func TestFanOutInternalCancellationAbandonsWedgedBranch(t *testing.T) {
+	s := tmpStore(t)
+	synctest.Test(t, func(t *testing.T) {
+		wf := fanOutWorkflow(ir.AwaitWaitAll)
+		wedgedStarted := make(chan struct{})
+		release := make(chan struct{})
+		var closeOnce sync.Once
+
+		exec := newStubExecutor()
+		exec.on("entry", func(_ map[string]any) (map[string]any, error) {
+			return map[string]any{"summary": "go"}, nil
+		})
+		exec.on("agent_a", func(_ map[string]any) (map[string]any, error) {
+			<-wedgedStarted // ensure sibling is already stuck before failing
+			return nil, errors.New("agent_a failed")
+		})
+		exec.on("agent_b", func(_ map[string]any) (map[string]any, error) {
+			closeOnce.Do(func() { close(wedgedStarted) })
+			<-release // deliberately ignores ctx until the test releases it
+			return map[string]any{}, nil
+		})
+
+		assertInternalCancellationGrace(t, New(wf, s, exec), "run-internal-cancel-wedged", release)
+	})
 }
 
 // ---------------------------------------------------------------------------
