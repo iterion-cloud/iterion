@@ -1043,18 +1043,43 @@ func (s *Store) listRunIDsBy(ctx context.Context, filter bson.M, what string) ([
 		options.Find().SetProjection(bson.M{"_id": 1}).SetSort(bson.D{{Key: "created_at", Value: 1}}), what)
 }
 
-// ListRunIDsForPurge returns the ids of the live (not deleted) runs of the
-// tenant the context carries, in no particular order — the org purge's
-// question (pkg/cloud/orgsweep), asked once per team of an org past its
-// grace. Unsorted and projected on _id, its tenant_id equality is served by
-// the tenant-prefixed run indexes rather than ListRuns' scan and in-memory
-// sort. A context without a tenant is refused: the unscoped answer would hand
-// every run of every tenant to a delete loop.
+// ListRunIDsForPurge returns, in no particular order, the ids of the runs of
+// the tenant the context carries that the org purge (pkg/cloud/orgsweep)
+// deletes before it sweeps the tenant's rows, asked once per team of an org
+// past its grace: the live (not deleted) runs, and the deletions whose
+// cleanup is not known complete (unfinishedDeletionIDs). A deletion that
+// stopped part-way leaves the run's objects in the bucket under its pending
+// tombstone, and only the runs row names their tenant: listed, it meets the
+// purge's read door as a deleted run, whose decided-only delete finishes the
+// cleanup or fails the pass, so no pass sweeps that row from under them. A
+// tombstone whose cleanup completed is not listed. Unsorted and projected,
+// its tenant_id equality is served by the tenant-prefixed run indexes rather
+// than ListRuns' scan and in-memory sort. A context without a tenant is
+// refused: the unscoped answer would hand every run of every tenant to a
+// delete loop.
 func (s *Store) ListRunIDsForPurge(ctx context.Context) ([]string, error) {
 	if _, ok := store.TenantFromContext(ctx); !ok {
 		return nil, fmt.Errorf("store/mongo: list runs for purge: no tenant in the context — refused, the answer feeds a delete loop")
 	}
-	return s.findRunIDs(ctx, bson.M{}, options.Find().SetProjection(bson.M{"_id": 1}), "list runs for purge")
+	ids, err := s.findRunIDs(ctx, bson.M{}, options.Find().SetProjection(bson.M{"_id": 1}), "list runs for purge")
+	if err != nil {
+		return nil, err
+	}
+	unfinished, err := s.unfinishedDeletionIDs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	listed := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		listed[id] = true
+	}
+	for _, id := range unfinished {
+		if !listed[id] {
+			listed[id] = true
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
 }
 
 // findRunIDs runs a Find over the runs collection with the given

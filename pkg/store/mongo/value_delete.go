@@ -448,6 +448,55 @@ func valueCleanupPending(raw bson.Raw, r *store.Run) (bool, error) {
 	return pending, nil
 }
 
+// unfinishedDeletionIDs returns the ids of the tombstones of the tenant ctx
+// carries whose cleanup is not known complete, in cursor order: pending, or
+// a state valueCleanupPending refuses, which every delete refuses, named. The
+// candidates are the records that record a cleanup state other than a
+// completed one, and those that record none beside a deletion mark (a
+// protocol-0 tombstone that completed the historical protocol, or a
+// protocol-1 one written blind to it). Each is decoded as the prune decodes
+// it (decidedDeletion for a protocol-1 tombstone): a record LoadRun reads as
+// live is left to the live listing, one whose cleanup completed is not
+// returned, and one the decode refuses is returned, so the delete that
+// follows meets the refusal instead of the record being left out.
+func (s *Store) unfinishedDeletionIDs(ctx context.Context) ([]string, error) {
+	match := withTenantFilter(ctx, bson.M{"$or": bson.A{
+		bson.M{valueCleanupPendingField: bson.M{"$exists": true, "$ne": false}},
+		bson.M{valueCleanupPendingField: bson.M{"$exists": false}, "deleted_at": bson.M{"$exists": true, "$ne": nil}},
+	}})
+	cur, err := s.runs.Aggregate(ctx, mongo.Pipeline{{{Key: "$match", Value: match}}, {{Key: "$project", Value: runFormatMetadataProjection()}}})
+	if err != nil {
+		return nil, fmt.Errorf("store/mongo: list unfinished deletions: %w", err)
+	}
+	defer cur.Close(ctx)
+	ids := []string{}
+	for cur.Next(ctx) {
+		raw := cur.Current
+		id, ok := raw.Lookup("_id").StringValueOK()
+		if !ok {
+			return nil, fmt.Errorf("store/mongo: list unfinished deletions: _id is BSON %s, not a string", raw.Lookup("_id").Type)
+		}
+		r, _, err := decodeRunFormatRecord(ctx, s.runs, raw, false, false)
+		if err != nil {
+			_, r, err = decidedDeletion(ctx, s.runs, raw, err)
+		}
+		if err != nil {
+			ids = append(ids, id)
+			continue
+		}
+		if r == nil || r.DeletedAt == nil {
+			continue
+		}
+		if pending, err := valueCleanupPending(raw, r); err != nil || pending {
+			ids = append(ids, id)
+		}
+	}
+	if err := cur.Err(); err != nil {
+		return nil, fmt.Errorf("store/mongo: list unfinished deletions: %w", err)
+	}
+	return ids, nil
+}
+
 // valueDeletionFilter matches the tombstone target describes while its
 // cleanup is still pending and, when the call claimed that cleanup, while
 // the claim is still this call's — its identity, not the instant it was last
