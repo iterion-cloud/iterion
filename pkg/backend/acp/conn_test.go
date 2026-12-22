@@ -47,12 +47,12 @@ func TestReviewEquivalentStringResponseIDCorrelates(t *testing.T) {
 		_, _ = bufio.NewReader(b).ReadBytes('\n')
 		_, _ = fmt.Fprintln(b, `{"jsonrpc":"2.0","id":"\u0031","result":{"ok":true}}`)
 	}()
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
+	// The deadline bounds a broken correlation, not the round trip: a
+	// loaded Windows runner exceeded 100 ms on a correct one.
 	var result struct {
 		OK bool `json:"ok"`
 	}
-	if err := c.Call(ctx, "fixture", map[string]any{}, &result); err != nil || !result.OK {
+	if err := c.Call(testContext(t), "fixture", map[string]any{}, &result); err != nil || !result.OK {
 		t.Fatalf("escaped response ID is semantically 1 but did not correlate: result=%+v err=%v", result, err)
 	}
 }
