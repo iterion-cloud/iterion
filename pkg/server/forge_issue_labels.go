@@ -288,6 +288,8 @@ func (s *Server) judgeIssueLabels(ctx context.Context, cfg webhooks.Config, p pr
 				ch.setUnchanged = len(ch.added) == 0 && len(set) > 0 && slices.Equal(set, prev.Labels)
 				if same {
 					ch.unordered = issueLabelsAmong(set, prev.Second.Gone)
+					sinceStart := webhooks.AddedIssueLabels(set, prev.Second.Base)
+					ch.creditedTwin = webhooks.AddedIssueLabels(issueLabelsAmong(sinceStart, prev.Second.Credited), ch.added)
 				}
 			}
 			return ch, nil

@@ -13,6 +13,7 @@ import (
 
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
 
 	"github.com/iterion-cloud/iterion/pkg/internal/mongotest"
 )
@@ -198,6 +199,55 @@ func TestIssueLabelStore_ARecordThatMovedIsNotOverwritten(t *testing.T) {
 			t.Fatalf("an older event at the current revision: accepted=%v err=%v, want false and nil", ok, err)
 		}
 	})
+}
+
+// The Mongo twin reads the primary whatever the client prefers: under a
+// preference for a secondary, a record read behind the primary would be
+// judged at a revision already gone, and the revision read after a refused
+// write would take a record that moved for one holding a newer event. A
+// single-node replica set has no secondary, so a read that follows the
+// client's preference finds no server at all.
+//
+// Mutations: open the collection with the client's preference → red on
+// "the first write" or "the record read" (no server).
+func TestIssueLabelStore_TheMongoTwinReadsThePrimary(t *testing.T) {
+	uri := os.Getenv("ITERION_TEST_MONGO_URI")
+	if uri == "" {
+		t.Skip("ITERION_TEST_MONGO_URI not set; skipping the Mongo issue-label suite")
+	}
+	client, err := mongo.Connect(options.Client().ApplyURI(uri).SetReadPreference(readpref.Secondary()).SetServerSelectionTimeout(3 * time.Second))
+	if err != nil {
+		t.Fatalf("mongo connect: %v", err)
+	}
+	nonce := make([]byte, 4)
+	_, _ = rand.Read(nonce)
+	db := client.Database("iterion_webhooks_labels_" + hex.EncodeToString(nonce))
+	t.Cleanup(func() {
+		drop, dropCancel := mongotest.TeardownCtx()
+		defer dropCancel()
+		_ = db.Drop(drop)
+		_ = client.Disconnect(drop)
+	})
+	st := NewMongoStores(db).IssueLabels
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 18, 10, 15, 22, 0, time.UTC)
+	if ok, err := st.Remember(ctx, labelRecord([]string{"implement"}, t0)); err != nil || !ok {
+		t.Fatalf("the first write: %v %v", ok, err)
+	}
+	read, err := st.Get(ctx, IssueLabelsKey("t1", "w1", "acme/widgets", "issue:42"))
+	if err != nil {
+		t.Fatalf("the record read: %v", err)
+	}
+	stale := labelRecord([]string{"docs"}, t0.Add(time.Second))
+	stale.Rev = read.Rev - 1
+	if ok, err := st.Remember(ctx, stale); ok || !errors.Is(err, ErrIssueLabelsMoved) {
+		t.Fatalf("a write judged against an older revision: accepted=%v err=%v, want ErrIssueLabelsMoved", ok, err)
+	}
+	next := labelRecord([]string{"bug"}, t0.Add(time.Second))
+	next.Rev = read.Rev
+	if ok, err := st.Remember(ctx, next); err != nil || !ok {
+		t.Fatalf("a write at the revision read: %v %v", ok, err)
+	}
 }
 
 // `labels: []` is a set — the issue carries no label — and is remembered as

@@ -1695,9 +1695,14 @@ started, which the server remembers
   was applied…`). A change whose trigger label another change of its second
   was already credited with says so, unlogged (`…launched there, once`). A
   replay is judged as its first delivery was — the labels
-  it added still held, its lane's claim — except that the replay of a change
-  whose issue's labels were unknown answers the first sight, whichever event
-  of its second was seen first.
+  it added still held, its lane's claim, and inside its second the same
+  reason — except that the replay of a change whose issue's labels were
+  unknown answers the first sight, whichever event of its second was seen
+  first, and that after an event of a later second the replay of a change
+  answered "which came last is not told" says the labels were left as seen:
+  its label is still owed, and the issue's next label change launches it.
+  The memory reads the primary whatever the deployment's read preference: a
+  record read behind it would be judged at a revision already gone.
 
 **Assumed limits.**
 

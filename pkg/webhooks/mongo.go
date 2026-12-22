@@ -9,6 +9,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
 
 	"github.com/iterion-cloud/iterion/pkg/internal/mongoutil"
 	"github.com/iterion-cloud/iterion/pkg/internal/storekit"
@@ -45,7 +46,7 @@ func NewMongoStores(db *mongo.Database) *MongoStores {
 		Deliveries:  &MongoDeliveryStore{kit: storekit.NewMongo[Delivery](db.Collection(colDeliveries), ErrNotFound, "webhooks")},
 		Counter:     &MongoCounter{col: db.Collection(colQuotas)},
 		Deferred:    &MongoDeferredLaunchStore{col: db.Collection(colDeferred)},
-		IssueLabels: &MongoIssueLabelStore{col: db.Collection(colIssueLabel)},
+		IssueLabels: &MongoIssueLabelStore{col: db.Collection(colIssueLabel, options.Collection().SetReadPreference(readpref.Primary()))},
 	}
 }
 
@@ -525,8 +526,11 @@ func (s *MongoDeferredLaunchStore) DeleteBySubject(ctx context.Context, subjectK
 // index every collection has. Remembering is an insert at revision 1 when no
 // record was read, else one UpdateOne whose filter carries the revision read
 // and the staleness predicate — and, when it matches nothing, a read of the
-// revision to tell a record that moved from one holding a newer event. A
-// record is one small document per
+// revision to tell a record that moved from one holding a newer event. Its
+// reads stay on the primary whatever the URI prefers: read from a lagging
+// secondary, the record would be judged at a revision already gone, and the
+// revision read after a refused write would take a record that moved for one
+// holding a newer event. A record is one small document per
 // issue a webhook has seen. It never expires: the first label change of an
 // issue whose record is gone cannot be told from a label that stayed, and
 // would launch nothing (docs/webhooks.md, the label memory).
