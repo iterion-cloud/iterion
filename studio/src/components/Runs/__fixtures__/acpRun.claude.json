@@ -1,0 +1,196 @@
+{
+  "_generated_by": "ITERION_WRITE_ACP_STUDIO_FIXTURES=1 go test -mod=vendor ./pkg/runner -run TestACPStudioFixtures",
+  "events": [
+    {
+      "data": {
+        "attempt": {
+          "cause": {
+            "kind": "started"
+          },
+          "id": "attempt-1",
+          "started_at": "2026-01-01T00:00:00Z"
+        },
+        "engine_version": "dev"
+      },
+      "run_id": "run-acp",
+      "seq": 0,
+      "timestamp": "2026-01-01T00:00:00Z",
+      "type": "run_started"
+    },
+    {
+      "data": {
+        "iteration": 0,
+        "kind": "agent"
+      },
+      "node_id": "work",
+      "run_id": "run-acp",
+      "seq": 1,
+      "timestamp": "2026-01-01T00:00:01Z",
+      "type": "node_started"
+    },
+    {
+      "data": {
+        "system_prompt": "Check.",
+        "user_message": "Check."
+      },
+      "node_id": "work",
+      "run_id": "run-acp",
+      "seq": 2,
+      "timestamp": "2026-01-01T00:00:02Z",
+      "type": "llm_prompt"
+    },
+    {
+      "data": {
+        "backend": "claw",
+        "declared_model": "acp/claude-sonnet-4-6"
+      },
+      "node_id": "work",
+      "run_id": "run-acp",
+      "seq": 3,
+      "timestamp": "2026-01-01T00:00:03Z",
+      "type": "delegate_started"
+    },
+    {
+      "data": {
+        "message_count": 1,
+        "model": "acp/claude-sonnet-4-6",
+        "reasoning_effort": "high",
+        "tool_count": 0,
+        "wire_model": "claude-sonnet-4-6"
+      },
+      "node_id": "work",
+      "run_id": "run-acp",
+      "seq": 4,
+      "timestamp": "2026-01-01T00:00:04Z",
+      "type": "llm_request"
+    },
+    {
+      "data": {
+        "cache_read_tokens": 2,
+        "cache_write_tokens": 1,
+        "credential_channel": "run key",
+        "credential_fingerprint": "fp-acp-studio-fixture",
+        "credential_slot": "anthropic",
+        "finish_reason": "stop",
+        "input_tokens": 10,
+        "output_tokens": 3,
+        "provider": "anthropic",
+        "response_text": "verified",
+        "step": 1,
+        "tool_calls": 0
+      },
+      "node_id": "work",
+      "run_id": "run-acp",
+      "seq": 5,
+      "timestamp": "2026-01-01T00:00:05Z",
+      "type": "llm_step_finished"
+    },
+    {
+      "data": {
+        "backend": "claw",
+        "cost_usd": 0.00007934999999999999,
+        "credential_channel": "run key",
+        "credential_fingerprint": "fp-acp-studio-fixture",
+        "credential_slot": "anthropic",
+        "declared_model": "acp/claude-sonnet-4-6",
+        "duration_ms": 0,
+        "effective_model": "acp/claude-sonnet-4-6",
+        "exit_code": 0,
+        "formatting_pass_used": false,
+        "parse_fallback": false,
+        "prompt_diverged": false,
+        "provider": "anthropic",
+        "raw_output_len": 0,
+        "route_model": "acp/claude-sonnet-4-6",
+        "tokens": 13
+      },
+      "node_id": "work",
+      "run_id": "run-acp",
+      "seq": 6,
+      "timestamp": "2026-01-01T00:00:06Z",
+      "type": "delegate_finished"
+    },
+    {
+      "data": {
+        "_cost_usd": 0.00007934999999999999,
+        "_in_sandbox": true,
+        "_on_cycle": false,
+        "_tokens": 13,
+        "output": {
+          "_backend": "claw",
+          "_cost_usd": 0.00007934999999999999,
+          "_duration_ms": 0,
+          "_model": "acp/claude-sonnet-4-6",
+          "_provider": "anthropic",
+          "_reasoning_effort_applied": "high",
+          "_reasoning_effort_source": "node",
+          "_tokens": 13,
+          "text": "verified"
+        }
+      },
+      "node_id": "work",
+      "run_id": "run-acp",
+      "seq": 7,
+      "timestamp": "2026-01-01T00:00:07Z",
+      "type": "node_finished"
+    },
+    {
+      "data": {
+        "from": "work",
+        "to": "done"
+      },
+      "run_id": "run-acp",
+      "seq": 8,
+      "timestamp": "2026-01-01T00:00:08Z",
+      "type": "edge_selected"
+    },
+    {
+      "data": {
+        "iteration": 0
+      },
+      "node_id": "done",
+      "run_id": "run-acp",
+      "seq": 9,
+      "timestamp": "2026-01-01T00:00:09Z",
+      "type": "node_started"
+    },
+    {
+      "data": {
+        "_in_sandbox": false,
+        "_on_cycle": false
+      },
+      "node_id": "done",
+      "run_id": "run-acp",
+      "seq": 10,
+      "timestamp": "2026-01-01T00:00:10Z",
+      "type": "node_finished"
+    },
+    {
+      "run_id": "run-acp",
+      "seq": 11,
+      "timestamp": "2026-01-01T00:00:11Z",
+      "type": "run_finished"
+    }
+  ],
+  "run": {
+    "backends_used": [
+      {
+        "backend": "claw",
+        "model": "acp/claude-sonnet-4-6",
+        "node_count": 1
+      }
+    ],
+    "id": "run-acp",
+    "nodes_served": {
+      "work": {
+        "backend": "claw",
+        "declared_model": "acp/claude-sonnet-4-6",
+        "model": "acp/claude-sonnet-4-6",
+        "provider": "anthropic"
+      }
+    },
+    "status": "finished",
+    "workflow_name": "main"
+  },
+  "spec": "acp/claude-sonnet-4-6"
+}

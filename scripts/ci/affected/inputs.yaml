@@ -343,8 +343,8 @@ packages:
     reads: ["e2e/testdata/review_topology_mini.bot"]
     why: "tests read paths named literally in resolve_test.go"
   pkg/runner:
-    reads: ["**/*.go", "cmd/iterion/server.go", "bots/**", ".gitattributes", ".mcp.json"]
-    why: "usage_cap_launch_vars walks every non-test .go file; the pre-engine refusal inventory parses loop.go; loop_pool reads cmd/iterion/server.go; usage_cap_review_pr compiles bots with their imports; plus paths named literally in bank_lfs_test.go, pre_engine_refusal_nats_test.go"
+    reads: ["**/*.go", "cmd/iterion/server.go", "bots/**", ".gitattributes", ".mcp.json", "studio/src/components/Runs/__fixtures__/acpRun.*.json"]
+    why: "usage_cap_launch_vars walks every non-test .go file; the pre-engine refusal inventory parses loop.go; loop_pool reads cmd/iterion/server.go; usage_cap_review_pr compiles bots with their imports; TestACPStudioFixtures reads (and, under ITERION_WRITE_ACP_STUDIO_FIXTURES=1, writes) the Studio ACP run fixtures it holds to the events an ACP run emits; plus paths named literally in bank_lfs_test.go, pre_engine_refusal_nats_test.go"
   pkg/runtime:
     reads: ["pkg/**", "cmd/**/*.go", "internal/**/*.go", "bots/**", "sandbox/**", ".devcontainer/**", ".gitignore", "Dockerfile", "README.md", "SKILL.md", "connectors/jira/connector.yaml", "skills/**"]
     why: "still wide: TestTheInContainerCommandInventoryIsReadFromTheCode walks every non-test .go file under pkg/, cmd/ and internal/ from the go.mod root (it renders the unexported devboxInstallSnippet, so it cannot move); transient_outage_test globs ../../bots/*/*.bot, the owned-skills tests read five bots/*/main.bot, sandbox_image_admission_test lists ../../sandbox and stats each <variant>/Dockerfile; plus fixture names the scan joins to the root in bundle_symlink_test.go, bundle_test.go, catalog_regen_scope_test.go (bots/), sandbox_host_guard_executed_test.go, sandbox_host_state_floor_test.go, sandbox_image_env_dockerlive_test.go, workdir_throwaway_test.go (pkg/), worktree_test.go. The module type-check, the catalogue and the page sweeps live in internal/sweep/{runtimeseams,runtimecatalog,runtimedocs} (#3758)"

@@ -29,6 +29,8 @@ type effortCapabilitiesResponse struct {
 
 	// Source identifies where the data came from, for diagnostics:
 	//   - "claw-registry" : claw-code-go's curated model registry
+	//   - "acp-profile"   : the matrix of a qualified ACP pair
+	//                       (modelroute.Route.ACPEfforts)
 	//   - "codex-cli"     : live response from the Codex CLI ListModels
 	//   - "codex-fallback": Codex CLI unreachable; static SDK constants
 	Source string `json:"source"`
@@ -233,6 +235,21 @@ func (s *Server) handleEffortCapabilities(w http.ResponseWriter, r *http.Request
 
 	switch backend {
 	case "claude_code", "claw":
+		// On claw, a qualified ACP pair is coerced against the profile's own
+		// matrix (modelroute.Route.ACPEfforts, the list coerceEffortForRoute
+		// and the vendor input check accept), never against the registry
+		// entry of its bare wire id. It names no default: with no declared
+		// effort the ACP turn sends none, and the upstream's own setting
+		// applies. claude_code runs no ACP turn and is frozen (ADR-178): it
+		// keeps the registry answer.
+		if route := modelroute.Parse(model); backend == "claw" && route.ACPProvider() != "" {
+			writeJSON(w, effortCapabilitiesResponse{
+				Supported: route.ACPEfforts(),
+				Default:   "",
+				Source:    "acp-profile",
+			})
+			return
+		}
 		// The registry knows vendor ids, never a routing prefix: a node's
 		// spec ("anthropic/claude-opus-5-5") is looked up on its capability
 		// id, the id claw clamps the node's effort on.

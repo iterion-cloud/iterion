@@ -1486,7 +1486,7 @@ export async function getFileDependencyMetadata(
 export interface EffortCapabilities {
   supported: string[] | null;
   default: string;
-  source: "claw-registry" | "codex-cli" | "codex-fallback";
+  source: "claw-registry" | "acp-profile" | "codex-cli" | "codex-fallback";
 }
 
 export async function fetchEffortCapabilities(
