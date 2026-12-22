@@ -296,6 +296,20 @@ func TestUploadAttachment_NamesOfficeDocuments(t *testing.T) {
 			if resp.MIME != kind {
 				t.Fatalf("mime = %q, want %q", resp.MIME, kind)
 			}
+			if resp.Sniffed != f.Sniffed {
+				t.Fatalf("sniffed = %q, want %q", resp.Sniffed, f.Sniffed)
+			}
+			// Promotion carries both names onto the run's record.
+			if _, err := srv.runs.RunStore().CreateRun(r.Context(), "run-"+f.Filename, "wf", nil); err != nil {
+				t.Fatal(err)
+			}
+			promoted, _, err := srv.promoteStaged(r.Context(), "run-"+f.Filename, map[string]string{"doc": resp.UploadID})
+			if err != nil {
+				t.Fatalf("promote: %v", err)
+			}
+			if got := promoted["doc"]; got.MIME != kind || got.Sniffed != f.Sniffed {
+				t.Fatalf("promoted record = %q / %q, want %q / %q", got.MIME, got.Sniffed, kind, f.Sniffed)
+			}
 		})
 	}
 	if len(want) != 0 {
@@ -368,9 +382,11 @@ func TestDefaultMIMEAllowlistMatchesDetect(t *testing.T) {
 			t.Errorf("default allowlist entry %q matches no name Detect reads", entry)
 		}
 	}
+	// The handler accepts a file when either name matches, so a file is
+	// refused by default only when neither does.
 	for _, f := range fixtures {
-		if !mimeAllowed(f.Want, allow) {
-			t.Errorf("%s: Detect names %q, which the default allowlist refuses", f.Filename, f.Want)
+		if !mimeAllowed(f.Want, allow) && !mimeAllowed(f.Sniffed, allow) {
+			t.Errorf("%s: Detect names %q (sniffed %q), which the default allowlist refuses", f.Filename, f.Want, f.Sniffed)
 		}
 	}
 }

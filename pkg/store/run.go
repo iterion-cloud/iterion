@@ -2987,10 +2987,18 @@ type AttachmentRecord struct {
 	// path stays human-readable to agents inspecting the file.
 	OriginalFilename string `json:"original_filename" bson:"original_filename"`
 	// MIME is the content type mimesniff.Detect reads from the bytes for
-	// an upload, a CLI file answer, a bundle default or a context
-	// binding; a file a tool declares carries its declared or
-	// extension-derived type.
+	// an upload, a CLI file answer from a regular file, a bundle default
+	// or a context binding. A CLI answer that is not a regular file takes
+	// its extension's type; a file a tool declares carries its declared
+	// type, else its extension's, else Detect's. The serve route sends an
+	// executable type (mimesniff.IsActive) as a download, whatever this
+	// field says.
 	MIME string `json:"mime" bson:"mime"`
+	// Sniffed is the type http.DetectContentType gives the same bytes, when
+	// mimesniff.Detect named them further (application/zip for a .docx,
+	// text/plain for a .md): an accept_mime written for that name matches
+	// it. Empty when the producer read no bytes.
+	Sniffed string `json:"sniffed,omitempty" bson:"sniffed,omitempty"`
 	// Size is the byte length of the upload as stored.
 	Size int64 `json:"size" bson:"size"`
 	// SHA256 is the hex-encoded SHA-256 of the upload, computed

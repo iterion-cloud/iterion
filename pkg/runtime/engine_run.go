@@ -895,6 +895,13 @@ func (e *Engine) runPromoteAttachments(ctx context.Context, runID string, run *s
 			return nil, setupErrFrom(st, stCode, fmt.Errorf("runtime: promote attachments: %w", err))
 		}
 	}
+	if err := admitAttachmentTypes(ctx, e.store, runID, e.workflow); err != nil {
+		if isRunValueFormatRefusal(err) {
+			return nil, err
+		}
+		st, stCode, err := e.markFailedBestEffort(ctx, runID, "attachment types", err)
+		return nil, setupErrFrom(st, stCode, fmt.Errorf("runtime: %w", err))
+	}
 	if _, reloaded, err := store.LoadRunWithValueFormat(ctx, e.store, runID); err == nil {
 		return reloaded, nil
 	} else if isRunValueFormatRefusal(err) {

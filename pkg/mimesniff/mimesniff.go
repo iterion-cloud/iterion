@@ -4,14 +4,19 @@
 // MIME: an upload, a gate answer given from the CLI, a bundle's default
 // attachment and a `context` binding's document all come through Detect,
 // so the label `{{attachments.<name>.mime}}` reports and the type an upload
-// allowlist judges are one vocabulary. A pipe answered from the CLI is the
-// exception: it is read once, never ahead, and labelled by its extension.
+// allowlist judges are one vocabulary. A CLI answer that is not a regular
+// file is the exception: never read ahead, it takes its extension's type.
+// A file a tool declares falls back on Detect when neither its declaration
+// nor its extension names it.
 //
 // The base is net/http's DetectContentType over the first 512 bytes. A few
 // formats it stops short of are named further, because what they hold is
 // what the operator means: a ZIP may be a Word, Excel, PowerPoint,
 // OpenDocument or EPUB document, an OLE2 compound file is a legacy Office
-// document, an Ogg stream is audio or video. Every read is bounded: a
+// document, an Ogg stream is audio or video, plain text is markdown, CSV,
+// JSON, YAML or TOML by its extension. Result.Sniffed keeps the base name,
+// so an accept_mime or an allowlist written for either name matches. Every
+// read is bounded: a
 // crafted file costs about twice maxDirectoryBytes of memory, and the one
 // entry ever decompressed, an Office package's `[Content_Types].xml`, is
 // capped at maxContentTypesBytes.
@@ -29,6 +34,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -121,6 +127,21 @@ var oleByExtension = map[string]string{
 	".ppt": PPT,
 }
 
+// textByExtension names plain text by its extension: the bytes prove it
+// text, the extension chooses among the text formats an author names in an
+// accept_mime. A closed set, none of them a type a browser executes; any
+// other extension (.xml, .html, .svg among them) leaves it text/plain.
+var textByExtension = map[string]string{
+	".md":       "text/markdown",
+	".markdown": "text/markdown",
+	".csv":      "text/csv",
+	".tsv":      "text/tab-separated-values",
+	".json":     "application/json",
+	".yaml":     "application/yaml",
+	".yml":      "application/yaml",
+	".toml":     "application/toml",
+}
+
 // opendocumentTypes is the closed set a ZIP's `mimetype` entry may name.
 // Any other value leaves the file a plain archive: the entry is the
 // uploader's text, not a type Detect would otherwise produce.
@@ -142,6 +163,34 @@ var oggCodecs = []struct {
 	{"\x7FFLAC", AudioOgg},
 	{"Speex   ", AudioOgg},
 	{"\x80theora", VideoOgg},
+}
+
+// activeTypes are the content types a browser executes when it renders a
+// response of that type: served from the studio's origin, their script
+// would run as the studio's own.
+var activeTypes = map[string]bool{
+	"text/html":                true,
+	"application/xhtml+xml":    true,
+	"image/svg+xml":            true,
+	"text/xml":                 true,
+	"application/xml":          true,
+	"text/javascript":          true,
+	"application/javascript":   true,
+	"application/x-javascript": true,
+}
+
+// IsActive reports whether a browser would execute content of type m,
+// parameters and case aside: HTML, JavaScript, and XML of any kind, since a
+// browser renders every `+xml` type as an XML document and runs the XHTML
+// script it carries. Every attachment a run serves inline is checked
+// against it, whoever produced the file.
+func IsActive(m string) bool {
+	base, _, err := mime.ParseMediaType(m)
+	if err != nil {
+		base, _, _ = strings.Cut(m, ";")
+		base = strings.ToLower(strings.TrimSpace(base))
+	}
+	return activeTypes[base] || strings.HasSuffix(base, "+xml")
 }
 
 // Detect reads the size bytes r holds. filename is read only to choose
@@ -180,8 +229,57 @@ func refine(r io.ReaderAt, size int64, filename string, head []byte, base string
 		return OctetStream, nil
 	case base == OctetStream && len(head) >= 262 && bytes.Equal(head[257:262], tarMagic):
 		return Tar, nil
+	case strings.HasPrefix(base, "text/plain"):
+		return textKind(base, filename), nil
 	}
 	return base, nil
+}
+
+// textKind names plain text by its extension, keeping the charset the
+// sniff read for a text/* type.
+func textKind(base, filename string) string {
+	kind, ok := textByExtension[strings.ToLower(filepath.Ext(filename))]
+	if !ok {
+		return base
+	}
+	if _, params, err := mime.ParseMediaType(base); err == nil && strings.HasPrefix(kind, "text/") {
+		if charset := params["charset"]; charset != "" {
+			return mime.FormatMediaType(kind, map[string]string{"charset": charset})
+		}
+	}
+	return kind
+}
+
+// Match reports whether content type m matches one of patterns, each a
+// `type/subtype` with `*` for a whole segment (`image/*`, `*/*`).
+// Parameters and case are ignored on both sides. It is how an upload
+// allowlist and an attachment's accept_mime judge a name Detect read.
+func Match(m string, patterns []string) bool {
+	typ, sub := splitType(m)
+	if typ == "" {
+		return false
+	}
+	for _, pattern := range patterns {
+		ptyp, psub := splitType(pattern)
+		if ptyp == "" || (ptyp != "*" && ptyp != typ) {
+			continue
+		}
+		if psub == "*" || psub == sub {
+			return true
+		}
+	}
+	return false
+}
+
+// splitType returns the lower-cased type and subtype of m, parameters
+// aside, or two empty strings when m is not `type/subtype`.
+func splitType(m string) (string, string) {
+	base, _, _ := strings.Cut(m, ";")
+	typ, sub, ok := strings.Cut(strings.ToLower(strings.TrimSpace(base)), "/")
+	if !ok || typ == "" || sub == "" {
+		return "", ""
+	}
+	return typ, sub
 }
 
 // oggKind reads the first page: its 27-byte header, then one byte per

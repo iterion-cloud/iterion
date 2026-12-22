@@ -403,3 +403,70 @@ func TestDetectFindsTheOggPacketAfterTheSegmentTable(t *testing.T) {
 		t.Fatalf("Detect = %q, want %q", got, mimesniff.AudioOgg)
 	}
 }
+
+func TestIsActiveNamesWhatABrowserExecutes(t *testing.T) {
+	for _, m := range []string{
+		"text/html", "TEXT/HTML; charset=utf-8", "application/xhtml+xml",
+		"image/svg+xml", "text/xml", "application/xml",
+		"text/javascript", "application/javascript", "application/x-javascript",
+		"application/rss+xml", "application/atom+xml; charset=utf-8",
+		"text/html;;garbage", // unparsable parameters keep their base
+	} {
+		if !mimesniff.IsActive(m) {
+			t.Errorf("IsActive(%q) = false, want true", m)
+		}
+	}
+	for _, m := range []string{
+		"text/plain; charset=utf-8", "application/json", "application/pdf",
+		mimesniff.DOCX, mimesniff.EPUB, "image/png", "application/octet-stream", "",
+	} {
+		if mimesniff.IsActive(m) {
+			t.Errorf("IsActive(%q) = true, want false", m)
+		}
+	}
+}
+
+// Plain text takes the format its extension names from a closed set; an
+// extension outside it, an executable one included, leaves it plain.
+func TestDetectNamesTextByItsExtension(t *testing.T) {
+	text := []byte("plain words\n")
+	for name, want := range map[string]string{
+		"README.MD":  "text/markdown; charset=utf-8",
+		"feed.xml":   "text/plain; charset=utf-8",
+		"page.html":  "text/plain; charset=utf-8",
+		"notes":      "text/plain; charset=utf-8",
+		"build.toml": "application/toml",
+		"rows.tsv":   "text/tab-separated-values; charset=utf-8",
+	} {
+		got := detectResult(t, text, name)
+		if got.MIME != want {
+			t.Errorf("Detect(%s).MIME = %q, want %q", name, got.MIME, want)
+		}
+		if got.Sniffed != "text/plain; charset=utf-8" {
+			t.Errorf("Detect(%s).Sniffed = %q, want text/plain", name, got.Sniffed)
+		}
+	}
+}
+
+func TestMatchReadsTypeAndSubtype(t *testing.T) {
+	cases := []struct {
+		m        string
+		patterns []string
+		want     bool
+	}{
+		{"image/png", []string{"image/*"}, true},
+		{"IMAGE/PNG; q=1", []string{"image/png"}, true},
+		{"text/plain; charset=utf-8", []string{"text/plain; charset=latin1"}, true},
+		{"application/json", []string{"*/*"}, true},
+		{"application/json", []string{"*"}, false},
+		{"application/json", []string{"application/yaml", "text/*"}, false},
+		{"text/csv", []string{"text/*"}, true},
+		{"", []string{"*/*"}, false},
+		{"garbage", []string{"*/*"}, false},
+	}
+	for _, c := range cases {
+		if got := mimesniff.Match(c.m, c.patterns); got != c.want {
+			t.Errorf("Match(%q, %q) = %v, want %v", c.m, c.patterns, got, c.want)
+		}
+	}
+}

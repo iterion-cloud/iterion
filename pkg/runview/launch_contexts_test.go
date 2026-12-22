@@ -97,6 +97,11 @@ func TestComposeBoundContexts_DeliversTheBoundDocumentUnderTheDeclaredName(t *te
 	if held[0].Name != "handbook" || held[0].OriginalFilename != "handbook.md" {
 		t.Errorf("attachment = %+v", held[0])
 	}
+	// Both names the sniff read reach the run's record, so the run can
+	// judge an accept_mime written for either.
+	if held[0].MIME != "text/markdown; charset=utf-8" || held[0].Sniffed != "text/plain; charset=utf-8" {
+		t.Errorf("record = %q / %q, want text/markdown / text/plain", held[0].MIME, held[0].Sniffed)
+	}
 	rc, _, err := svc.store.OpenAttachment(ctx, "run-contexts", "handbook")
 	if err != nil {
 		t.Fatalf("open: %v", err)

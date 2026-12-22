@@ -105,6 +105,7 @@ func (s *Service) composeBoundContexts(ctx context.Context, runID string, spec *
 				Name:             rc.Name,
 				OriginalFilename: rc.Filename,
 				MIME:             rc.MIME,
+				Sniffed:          rc.Sniffed,
 			}
 			if err := s.store.WriteAttachment(promoteCtx, promoteRunID, rec, bytes.NewReader(rc.Content)); err != nil {
 				return fmt.Errorf("runview: write bound context %q: %w", rc.Name, err)
