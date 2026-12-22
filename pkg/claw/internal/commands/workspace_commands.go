@@ -29,8 +29,7 @@ var ErrBodyTooLarge = errors.New("commands: command file exceeds the byte ceilin
 // convention Claude Code reads through `--setting-sources project`.
 //
 // It is the prompt-side view of a command file: the body a caller
-// substitutes into the conversation. The TUI's own registry view lives in
-// LoadDirCommands, which registers printing handlers instead.
+// substitutes into the conversation.
 type WorkspaceCommand struct {
 	// Name is the invocation name without the leading slash. A command in
 	// a subdirectory carries its namespace, colon-separated: `sub:nested`.
@@ -184,8 +183,6 @@ func validCommandName(token string) bool {
 // Resolution is scoped to workDir alone — no walk up the ancestors. A
 // workspace is a checkout of a repository the caller does not control, and
 // an ancestor walk would read command files from directories outside it.
-// LoadDirCommands keeps the ancestor walk for the interactive session,
-// where the ancestors are the operator's own.
 //
 // The read goes through os.Root, so the commands directory is a real
 // containment boundary and not merely a naming convention: a repository

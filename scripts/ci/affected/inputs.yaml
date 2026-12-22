@@ -230,8 +230,8 @@ packages:
     reads: ["pkg/claw/testdata/golden/**", "pkg/claw/testdata/golden/fnv1a_vectors.json", "pkg/claw/testdata/golden/model_aliases.json"]
     why: "tests read paths named literally in prompt_cache_fingerprint_test.go, provider_routing_test.go, telemetry_test.go"
   pkg/claw/internal/commands:
-    reads: ["pkg/claw/**/*.go", ".gitignore", "CLAUDE.md", "package.json", "pkg/claw/**"]
-    why: "TestNothingInClawSendsTheUserToLogin walks pkg/claw and reads every non-test .go file; plus paths named literally in claudemd_loader_test.go, init_test.go, registry_test.go"
+    reads: ["pkg/claw/**/*.go", "pkg/claw/**"]
+    why: "TestNothingInClawSendsTheUserToLogin walks pkg/claw and reads every non-test .go file"
   pkg/claw/internal/runtime:
     reads: ["pkg/claw/testdata/golden/session_jsonl_snapshot.jsonl"]
     why: "tests read paths named literally in session_jsonl_test.go"
