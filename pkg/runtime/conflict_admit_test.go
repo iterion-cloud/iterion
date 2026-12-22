@@ -14,15 +14,11 @@ import (
 	"time"
 )
 
-// allocSink keeps each measured allocation alive past its measurement.
-var allocSink []byte
-
-// allocSize bounds what the allocator takes for one object: its own count
-// (MemStats.TotalAlloc, which adds an object's size class or its whole
-// pages) never exceeds it, for every size up to 4 KiB and, past it, sizes
-// every 17 bytes and each side of every page edge up to 64 KiB. Each size
-// takes the least of three trials: what else the process allocates
-// meanwhile only adds to a trial.
+// A fresh strings.Builder asks bytealg.MakeNoZero for exactly n bytes.
+// On the pinned Go toolchain its capacity exposes the allocator's rounded
+// size for pointer-free storage. Check both kinds of rounding so a change
+// to Grow that hides the allocation size cannot silently weaken this test.
+// TotalAlloc also counts unrelated allocations by other goroutines.
 func TestAllocSize_BoundsTheAllocator(t *testing.T) {
 	var sizes []int
 	for n := 1; n <= 4096; n++ {
@@ -34,22 +30,18 @@ func TestAllocSize_BoundsTheAllocator(t *testing.T) {
 	for k := 1; k <= 8; k++ {
 		sizes = append(sizes, k*8192-1, k*8192, k*8192+1)
 	}
-	var before, after goruntime.MemStats
-	const batch = 16
 	for _, n := range sizes {
-		least := int64(-1)
-		for range 3 {
-			goruntime.ReadMemStats(&before)
-			for range batch {
-				allocSink = make([]byte, n)
-			}
-			goruntime.ReadMemStats(&after)
-			if got := int64(after.TotalAlloc-before.TotalAlloc) / batch; least < 0 || got < least {
-				least = got
-			}
+		var buf strings.Builder
+		buf.Grow(n)
+		got := buf.Cap()
+		if n == 17 && got != 24 || n == 32769 && got != 40960 {
+			t.Fatalf("recheck allocator probe: Grow(%d) returned capacity %d", n, got)
 		}
-		if least > allocSize(int64(n)) {
-			t.Fatalf("an object of %d bytes took %d of the allocator, past allocSize's %d", n, least, allocSize(int64(n)))
+		// The tiny allocator can charge a whole 16-byte block even
+		// when several smaller objects could share it.
+		charged := int64(max(16, got))
+		if bound := allocSize(int64(n)); charged > bound {
+			t.Fatalf("an object of %d bytes took %d of the allocator, past allocSize's %d", n, charged, bound)
 		}
 	}
 }

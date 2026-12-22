@@ -1161,11 +1161,7 @@ func TestReleaseClaim_KeepsJournalOnTransientFailure(t *testing.T) {
 // any ordinary marker, and a CLOUD reaper marker (no pid) must never
 // pass the probe.
 func TestIsStaleLocalMarker_ReaperPrefix(t *testing.T) {
-	// PID 2^22 is above every default pid_max on Linux hosts we ship to;
-	// combined with a real dead-pid probe this is as deterministic as
-	// the platform allows.
-	dead := "4194304"
-	if isStale := isStaleLocalMarker("reaper:myhost-"+dead, "myhost"); !isStale {
+	if isStale := isStaleLocalMarker("reaper:myhost-"+deadMarkerPID, "myhost"); !isStale {
 		t.Fatal("a dead LOCAL reaper's recovery claim must be reclaimable by the boot sweep — the rollback lever strands its cards otherwise")
 	}
 	for _, m := range []string{"reaper:pod-abc", "reaper:myhost", "reaper:"} {
@@ -1173,7 +1169,7 @@ func TestIsStaleLocalMarker_ReaperPrefix(t *testing.T) {
 			t.Fatalf("cloud/pid-less reaper marker %q passed the local pid probe", m)
 		}
 	}
-	if !isStaleLocalMarker("myhost-"+dead, "myhost") {
+	if !isStaleLocalMarker("myhost-"+deadMarkerPID, "myhost") {
 		t.Fatal("plain dead-pid marker must still be stale (the strip must not break the pre-existing form)")
 	}
 }
