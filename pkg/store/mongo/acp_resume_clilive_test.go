@@ -132,6 +132,10 @@ func testFundedACPHandoff(t *testing.T, phase acpHandoffPhase, runner func(*test
 		{secrets.ProviderOpenAI, acp.Receipt{Model: acprunnertest.CodexModel, Input: 9, Output: 5, CacheRead: 2, Thinking: 1}},
 	} {
 		t.Run(tc.receipt.Model, func(t *testing.T) {
+			if phase == acpKill {
+				// Both decisions have to be in flight when the pod dies.
+				t.Parallel()
+			}
 			var owners atomic.Int32
 			run(t, &acpPlacement{
 				phase: phase, runner: runner, receipt: tc.receipt,

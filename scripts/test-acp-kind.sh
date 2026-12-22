@@ -335,8 +335,16 @@ printf 'Replica set ready\n'
 guest=$(cat "$HOME/ref")
 tool=$(cat "$HOME/tools-ref")
 launcher=$(cat "$HOME/launcher-ref")
-launch_acp_phase(){
- local phase="$1" pod="acp-$1"
+# create_acp_launcher starts one launcher pod. With "owned", the pod gets
+# the runner's downward-API identity, as the chart wires it: the engine's
+# tool pod is then owned by the launcher and goes with it.
+create_acp_launcher(){
+ local phase="$1" pod="acp-$1" identity=""
+ if [[ ${2:-} == owned ]]; then
+  identity='
+    - {name: ITERION_RUNNER_POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+    - {name: ITERION_RUNNER_POD_UID, valueFrom: {fieldRef: {fieldPath: metadata.uid}}}'
+ fi
  kube_acp_local -n acp-witness create -f - <<POD
 apiVersion: v1
 kind: Pod
@@ -363,7 +371,7 @@ spec:
     - {name: ITERION_SANDBOX_IMAGE_ALLOW, value: localhost/$cluster/tools}
     - {name: ITERION_ACP_TEST_KIND_PHASE, value: $phase}
     - {name: ITERION_ACP_TEST_KUBE_IMAGE, value: $guest}
-    - {name: ITERION_ACP_TEST_TOOL_IMAGE, value: $tool}
+    - {name: ITERION_ACP_TEST_TOOL_IMAGE, value: $tool}$identity
     securityContext:
       allowPrivilegeEscalation: false
       readOnlyRootFilesystem: true
@@ -371,18 +379,127 @@ spec:
     volumeMounts: [{name: scratch, mountPath: /tmp}]
 POD
  kube_acp_local -n acp-witness wait --timeout=45s --for=condition=Ready "pod/$pod"
+}
+acp_failure_summary(){
+ grep -E '^(--- FAIL|    --- FAIL|=== RUN|FAIL)|acp_kubernetes_clilive_test.go:[0-9]+: (bucket status [0-9]+|bucket unavailable: [*a-zA-Z0-9.]+|create test bucket: [*a-zA-Z0-9.]+)$' "$1" || true
+ # Only test locations and known failure categories, never full pod output.
+ grep -Eo '[a-z_0-9]+_test\.go:[0-9]+:|context deadline exceeded|context canceled|connection refused|not enough free volumes|StatusCode: [0-9]+|operation error S3: [A-Za-z]+|no space left on device|timed out|expected a human pause|resume on fresh runner|access denied|JetStream lease did not expire|did not read the previous pod|missing durable ask_user checkpoint|failed to [a-z]+|missing persisted question and answer|missing resumed output|expected the killed decision still reserved|promote orphan|was not parked as an ambiguous effect|park lost the reservation|must refuse replay|the successor reached the vendor|missing model reservation' "$1" | tail -20 || true
+}
+launch_acp_phase(){
+ local phase="$1" pod="acp-$1"
+ create_acp_launcher "$phase"
  if ! kube_acp_local --request-timeout=270s -n acp-witness exec "pod/$pod" -- /usr/local/bin/mongo.test -test.v -test.timeout=4m -test.run='^TestACPKubernetesHandoff$' >"$HOME/$phase.log" 2>&1; then
-  grep -E '^(--- FAIL|    --- FAIL|=== RUN|FAIL)|acp_kubernetes_clilive_test.go:[0-9]+: (bucket status [0-9]+|bucket unavailable: [*a-zA-Z0-9.]+|create test bucket: [*a-zA-Z0-9.]+)$' "$HOME/$phase.log" || true
-  # Only test locations and known failure categories, never full pod output.
-  grep -Eo '[a-z_0-9]+_test\.go:[0-9]+:|context deadline exceeded|context canceled|connection refused|not enough free volumes|StatusCode: [0-9]+|operation error S3: [A-Za-z]+|no space left on device|timed out|expected a human pause|resume on fresh runner|access denied|JetStream lease did not expire|did not read the previous pod|missing durable ask_user checkpoint|failed to [a-z]+|missing persisted question and answer|missing resumed output' "$HOME/$phase.log" | tail -20 || true
+  acp_failure_summary "$HOME/$phase.log"
   return 1
  fi
  grep -E '^    --- PASS: TestACPKubernetesHandoff/(gpt-5.4|claude-sonnet-4-6) ' "$HOME/$phase.log"
  [ "$(grep -c -E '^    --- PASS: TestACPKubernetesHandoff/' "$HOME/$phase.log")" = 2 ]
  kube_acp_local -n acp-witness delete "pod/$pod" --wait=true --timeout=30s
 }
+# kill_acp_launcher force-stops a launcher while both decisions are in
+# flight: their reservations are armed and each guest waits on a vendor
+# answer the launcher holds. Nothing releases the guests afterwards: each
+# Job's deadline (TestACPKubernetesHandoff's Lifetime, 2 minutes) and its
+# zero TTL alone must remove it, and each model's tool pod must follow
+# its owner.
+guest_lifetime=120
+stop_acp_exec(){
+ kill "$1" 2>/dev/null || true
+ wait "$1" 2>/dev/null || true
+}
+kill_acp_launcher(){
+ local pod=acp-kill held=false tools_gone=false exec_pid jobs tools remaining=pending current job start now before after deadline poll
+ local -A started=() seen=()
+ create_acp_launcher kill owned
+ : >"$HOME/kill.log"
+ # exec replaces the subshell: $! is kubectl itself, and kill reaches it.
+ ( exec kubectl --kubeconfig="$KUBECONFIG" --context="kind-$cluster" --request-timeout=270s -n acp-witness exec "pod/$pod" -- /usr/local/bin/mongo.test -test.v -test.timeout=4m -test.parallel=2 -test.run='^TestACPKubernetesHandoff$' ) >>"$HOME/kill.log" 2>&1 &
+ exec_pid=$!
+ for _ in {1..90}; do
+  grep -Eq -- '--- FAIL|_test\.go:[0-9]+:' "$HOME/kill.log" && break
+  if kube_acp_local -n acp-witness exec "pod/$pod" -- /bin/sh -c 'test -f /tmp/acp-inflight-gpt-5.4 && test -f /tmp/acp-inflight-claude-sonnet-4-6'; then
+   held=true
+   break
+  fi
+  kill -0 "$exec_pid" 2>/dev/null || break
+  sleep 1
+ done
+ if ! "$held"; then
+  stop_acp_exec "$exec_pid"
+  acp_failure_summary "$HOME/kill.log"
+  echo 'No decision held in flight' >&2
+  return 1
+ fi
+ jobs=$(kube_acp_local -n acp-qualification get jobs -o name | sort) || { stop_acp_exec "$exec_pid"; echo 'Could not list the guest Jobs in flight' >&2; return 1; }
+ # Only the killed launcher's tool pods: an earlier phase's may still be
+ # terminating under the same label.
+ current=$(kube_acp_local -n acp-witness get pods -l iterion.io/run-id -o name) || { stop_acp_exec "$exec_pid"; echo 'Could not list the tool pods in flight' >&2; return 1; }
+ tools=$(grep '^pod/iterion-run-acp-kill-' <<<"$current" | sort || true)
+ [[ $(grep -c '^job.batch/iterion-acp-' <<<"$jobs") == 2 ]] || { stop_acp_exec "$exec_pid"; echo "Want two guest Jobs in flight, got: $jobs" >&2; return 1; }
+ [[ $(grep -c '^pod/iterion-run-acp-kill-' <<<"$tools") == 2 ]] || { stop_acp_exec "$exec_pid"; echo "Want two engine-owned tool pods in flight, got: $tools" >&2; return 1; }
+ current=$(kube_acp_local -n acp-qualification get jobs -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.startTime}{"\n"}{end}') || { stop_acp_exec "$exec_pid"; echo 'Could not read the guest Job start times' >&2; return 1; }
+ while read -r job start; do
+  [[ -n $job && -n $start ]] || { stop_acp_exec "$exec_pid"; echo "Guest Job without a start time: $job" >&2; return 1; }
+  started[$job]=$(date -d "$start" +%s)
+ done <<<"$current"
+ [[ ${#started[@]} == 2 ]] || { stop_acp_exec "$exec_pid"; echo 'Want a start time for both guest Jobs' >&2; return 1; }
+ now=$(date +%s)
+ for job in "${!started[@]}"; do
+  # Leave room to see the Jobs survive the kill before any deadline.
+  (( now + 15 < ${started[$job]} + guest_lifetime )) || { stop_acp_exec "$exec_pid"; echo "Decisions held too late for guest $job's deadline" >&2; return 1; }
+ done
+ kube_acp_local -n acp-witness delete "pod/$pod" --grace-period=0 --force --wait=true --timeout=30s
+ stop_acp_exec "$exec_pid"
+ if grep -Eq -- '--- FAIL|_test\.go:[0-9]+:' "$HOME/kill.log"; then
+  acp_failure_summary "$HOME/kill.log"
+  echo 'The killed launcher reported a failure' >&2
+  return 1
+ fi
+ sleep 5
+ before=$(date +%s)
+ current=$(kube_acp_local -n acp-qualification get jobs -o name | sort) || { echo 'Could not list the guest Jobs after the kill' >&2; return 1; }
+ [[ $current == "$jobs" ]] || { echo 'A guest Job went away right after the kill' >&2; return 1; }
+ for job in "${!started[@]}"; do seen[$job]=$before; done
+ # One loop observes both: the tool pods must leave with their owner
+ # within 60 polls, and each Job may leave only at its own deadline. A
+ # Job counts as seen from just before a listing that shows it, and as
+ # gone from just after one that does not; between the two, the deadline
+ # must not fall, or the removal time is unknown and the run says so.
+ for (( poll = 1; poll <= 180; poll++ )); do
+  if ! "$tools_gone" && current=$(kube_acp_local -n acp-witness get pods -l iterion.io/run-id -o name); then
+   [[ -z $(grep -Fxf <(printf '%s\n' "$tools") <<<"$current" || true) ]] && tools_gone=true
+  fi
+  "$tools_gone" || (( poll < 60 )) || { echo "Tool pods outlived their launcher: $tools" >&2; return 1; }
+  if (( ${#started[@]} )); then
+   before=$(date +%s)
+   if current=$(kube_acp_local -n acp-qualification get jobs -o name); then
+    after=$(date +%s)
+    for job in "${!started[@]}"; do
+     if grep -Fxq "job.batch/$job" <<<"$current"; then
+      seen[$job]=$before
+      continue
+     fi
+     deadline=$(( ${started[$job]} + guest_lifetime - 2 ))
+     (( after >= deadline )) || { echo "Guest $job went away before its deadline" >&2; return 1; }
+     (( ${seen[$job]} >= deadline )) || { echo "Guest $job left unobserved across its deadline (last seen $(( deadline - ${seen[$job]} )) s before it)" >&2; return 1; }
+     unset 'started[$job]'
+    done
+   fi
+  fi
+  if "$tools_gone" && (( ${#started[@]} == 0 )); then
+   remaining=$(kube_acp_local -n acp-qualification get jobs,pods -o name) || remaining=pending
+   [[ -z "$remaining" ]] && break
+  fi
+  sleep 1
+ done
+ "$tools_gone" || { echo "Tool pods outlived their launcher: $tools" >&2; return 1; }
+ [[ -z "$remaining" ]] || { echo "Orphaned guest outlived its deadline: ${!started[*]} $remaining" >&2; return 1; }
+ printf 'Forced stop: %s guest Jobs and %s tool pods gone without a launcher\n' "$(wc -l <<<"$jobs")" "$(wc -l <<<"$tools")"
+}
 launch_acp_phase pause
 launch_acp_phase resume
+kill_acp_launcher
+launch_acp_phase successor
 
 for namespace in acp-qualification acp-witness; do
     for _ in {1..30}; do
@@ -392,4 +509,4 @@ for namespace in acp-qualification acp-witness; do
     done
     [[ -z "$remaining" ]] || { echo "Guest or launcher still present in $namespace" >&2; exit 1; }
 done
-printf 'Both handoffs passed, no remaining guests or launchers\n'
+printf 'Both handoffs and the forced stop passed, no remaining guests or launchers\n'

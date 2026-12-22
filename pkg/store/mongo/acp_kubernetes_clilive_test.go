@@ -7,25 +7,35 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/backend/acp/isolated"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 	"github.com/iterion-cloud/iterion/pkg/internal/mongotest"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/queue"
 	natsqueue "github.com/iterion-cloud/iterion/pkg/queue/nats"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/runview"
 	"github.com/iterion-cloud/iterion/pkg/sandbox/kubernetes"
 	"github.com/iterion-cloud/iterion/pkg/store"
 	"github.com/iterion-cloud/iterion/pkg/store/blob"
 )
 
-// TestACPKubernetesHandoff is run twice by the scratch kind harness. There
-// is no shared Go heap, tool pod, guest, disk or live model.
-// The first launcher is deleted before the second starts. The only state
-// that can carry the paused question across is the Mongo checkpoint.
+// TestACPKubernetesHandoff runs once per phase of the scratch kind harness,
+// each in its own launcher pod: no shared Go heap, tool pod, guest, disk or
+// live model. Pause and resume hand a paused question across through the
+// Mongo checkpoint alone. Kill holds both decisions in flight until the
+// harness force-deletes its pod; successor then meets the orphaned
+// reservations the kill left behind.
 func TestACPKubernetesHandoff(t *testing.T) {
 	var phase acpHandoffPhase
 	switch os.Getenv("ITERION_ACP_TEST_KIND_PHASE") {
@@ -35,6 +45,10 @@ func TestACPKubernetesHandoff(t *testing.T) {
 		phase = acpPause
 	case "resume":
 		phase = acpResume
+	case "kill":
+		phase = acpKill
+	case "successor":
+		phase = acpSuccessor
 	default:
 		t.Fatal("unknown handoff phase")
 	}
@@ -61,12 +75,19 @@ func runKindPhase(t *testing.T, place *acpPlacement) {
 	// test service URLs or a production database from the environment.
 	key := strings.ReplaceAll(place.receipt.Model, ".", "_")
 	key = strings.ReplaceAll(key, "-", "_")
-	cfg := natsqueue.Config{URL: "nats://" + state + ":4222", Pool: "acp-" + strings.ReplaceAll(key, "_", "-"), KVBucket: "acp_lock_" + key, RolloutKVBucket: "acp_rollout_" + key, LockTTL: 3 * time.Second, Logger: iterlog.Nop()}
+	// The forced-stop phases use their own database, lease buckets and
+	// object bucket, and per-model run IDs (acpRunID).
+	scope := "acp"
+	if place.phase == acpKill || place.phase == acpSuccessor {
+		scope = "acp_kill"
+	}
+	cfg := natsqueue.Config{URL: "nats://" + state + ":4222", Pool: "acp-" + strings.ReplaceAll(key, "_", "-"), KVBucket: scope + "_lock_" + key, RolloutKVBucket: scope + "_rollout_" + key, LockTTL: 3 * time.Second, Logger: iterlog.Nop()}
 	ctx := store.WithOwner(store.WithLeaseIdentity(store.WithTenant(base, "acp-tenant"), "acp-tenant", cfg.Pool), "operator")
-	// Each model repeats the same run ID in its own database and bucket.
+	// In pause and resume, each model repeats the same run ID in its own
+	// database and bucket.
 	const endpoint = "http://" + state + ":8333"
-	bucket := "acp-" + strings.ReplaceAll(key, "_", "-")
-	if place.phase == acpPause {
+	bucket := strings.ReplaceAll(scope+"-"+key, "_", "-")
+	if place.phase == acpPause || place.phase == acpKill {
 		// The disposable service accepts fixture requests inside the test
 		// namespace. Create exactly one bucket before the first write.
 		req, err := http.NewRequestWithContext(ctx, http.MethodPut, endpoint+"/"+bucket, nil)
@@ -99,7 +120,7 @@ func runKindPhase(t *testing.T, place *acpPlacement) {
 			t.Fatalf("bucket unavailable: %T", err)
 		}
 		objects := &kindObjects{S3Client: client, restored: &restored}
-		s, err := New(ctx, Config{URI: "mongodb://" + state + ":27017/?replicaSet=rs0&directConnection=true", Database: "kind_acp_" + key, Blob: objects,
+		s, err := New(ctx, Config{URI: "mongodb://" + state + ":27017/?replicaSet=rs0&directConnection=true", Database: "kind_" + scope + "_" + key, Blob: objects,
 			LockProvider: natsqueue.NewLockProvider(conn, owner), Logger: iterlog.Nop()})
 		if err != nil {
 			t.Fatalf("open Mongo: %T", err)
@@ -112,6 +133,11 @@ func runKindPhase(t *testing.T, place *acpPlacement) {
 			}
 		})
 		return s, conn
+	}
+	if place.phase == acpSuccessor {
+		next, _ := open("successor")
+		refuseKindOrphan(t, ctx, next, cfg.LockTTL, place)
+		return
 	}
 	first, owner := open("first")
 	next, _ := open("successor")
@@ -164,4 +190,66 @@ func (r *kindReader) Read(buf []byte) (int, error) {
 	n, err := r.ReadCloser.Read(buf)
 	r.restored.Add(int64(n))
 	return n, err
+}
+
+// refuseKindOrphan runs in a fresh launcher pod after the harness
+// force-stopped the previous one while its decision was in flight. The
+// successor takes the expired lease, finds the model reservation still
+// armed, parks the run as an ambiguous effect and refuses to replay it,
+// forced or not, keeping the reservation: the lost decision may have spent
+// and acted, and only the guest knew.
+func refuseKindOrphan(t *testing.T, ctx context.Context, s *Store, ttl time.Duration, place *acpPlacement) {
+	id := acpRunID(place)
+	active, release := acpRunnerLease(t, ctx, id, s, nil, &acpOwnerLoss{ttl: ttl}, true)
+	defer release()
+	doc, err := s.LoadRun(active, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.Status != store.RunStatusRunning || len(doc.PendingModelEffects) != 1 ||
+		(doc.Checkpoint != nil && doc.Checkpoint.Outputs["judge"] != nil) {
+		t.Fatalf("expected the killed decision still reserved, status=%s pending=%d", doc.Status, len(doc.PendingModelEffects))
+	}
+	changed, err := runview.RecordOrphan(active, s, doc, store.RunStatusFailedResumable, "launcher lost",
+		store.RunOutcomeMeta{Code: store.FailureProcessOrphaned, Continuation: store.ContinuationRedeliveryPending})
+	if err != nil || !changed {
+		t.Fatalf("promote orphan: changed=%t err=%v", changed, err)
+	}
+	parked, err := s.LoadRun(active, id)
+	if err != nil || parked.Status != store.RunStatusFailedResumable || parked.FailureCode != store.FailureAmbiguousEffect ||
+		parked.ContinuationState != store.ContinuationFinal {
+		t.Fatalf("the orphan was not parked as an ambiguous effect: %v", err)
+	}
+	// The reservation itself keeps the run off redelivery.
+	if !reflect.DeepEqual(parked.PendingModelEffects, doc.PendingModelEffects) ||
+		queue.Admit(&queue.RunMessage{RunID: id}, parked).Drop != queue.DropPendingModelEffect {
+		t.Fatal("the park lost the reservation that keeps the run off redelivery")
+	}
+	// The same workflow, funded host and guest placement as the killed
+	// launcher. The empty tool registry stops a replay at task build,
+	// before any backend call, so the vendor callback is plumbing: what
+	// this proves is the refusal's class and the kept reservation.
+	wf := acpResumeWorkflow(t, place.receipt.Model)
+	wf.Sandbox = place.owned
+	runCtx, _ := place.funded(active, id, func(api.CreateMessageRequest) string {
+		t.Error("the successor reached the vendor")
+		return `{"text":"done"}`
+	})
+	rp := model.RetryPolicy{MaxAttempts: 1, MaxAttemptsTransient: 1, BackoffBase: time.Millisecond}
+	reg := model.NewRegistry()
+	br := delegate.NewRegistry()
+	br.Register(delegate.BackendClaw, model.NewClawBackend(reg, model.EventHooks{}, rp))
+	work := t.TempDir()
+	exec := model.NewClawExecutor(reg, wf, model.WithBackendRegistry(br), model.WithToolRegistry(tool.NewRegistry()),
+		model.WithWorkDir(work), model.WithLogger(iterlog.Nop()), model.WithRetryPolicy(rp))
+	defer func() { _ = exec.Close() }()
+	identity, _ := store.LeaseIdentityFromContext(ctx)
+	for _, force := range []bool{false, true} {
+		err := runtime.New(wf, s, exec, runtime.WithWorkDir(work), runtime.WithLogger(iterlog.Nop()), runtime.WithRunnerPool(identity.Pool),
+			runtime.WithForceResume(force), runtime.WithResumeCause(store.AttemptRecovered)).Resume(runCtx, id, nil)
+		after, loadErr := s.LoadRun(active, id)
+		if !runtime.IsAmbiguousEffect(err) || loadErr != nil || len(after.PendingModelEffects) != 1 {
+			t.Fatalf("resume force=%t must refuse replay and keep the reservation, got %v", force, err)
+		}
+	}
 }

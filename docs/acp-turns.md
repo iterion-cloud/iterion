@@ -203,7 +203,7 @@ refus volontaire. Ces résultats ne valent pas admission en production.
 | Contrat | Preuve et portée | Limite |
 |---|---|---|
 | P01 | `served` v2, identité des deux paires, corrélation des messages, fermeture du groupe de processus | `unknown` attestation de l'image déployée |
-| P02 | `adapted` activité après écho, fond vide, réponse unique et stable jusqu'à la fermeture. [Régressions](../pkg/backend/acp/turn_regression_test.go) sur rétractation, trame ambiguë, appel tardif et coupure | `unknown` arrêt forcé du pod en vol |
+| P02 | `adapted` activité après écho, fond vide, réponse unique et stable jusqu'à la fermeture. [Régressions](../pkg/backend/acp/turn_regression_test.go) sur rétractation, trame ambiguë, appel tardif et coupure ; [arrêt forcé du pod lanceur](../scripts/test-acp-kind.sh) pendant deux décisions en vol sur le cluster kind jetable : invités orphelins retirés uniquement par leur durée maximale et leur TTL, pods d'outils emportés avec leur lanceur, [successeur](../pkg/store/mongo/acp_kubernetes_clilive_test.go) qui refuse la relance de l'effet ambigu | `unknown` arrêt forcé en production |
 | P03 | `adapted` instructions et deux [PNG](../pkg/backend/acp/image_clilive_test.go) réels par CLI, utilisateur et résultat d'outil, sans base64 dans le texte | `unsupported` URL distante. `unknown` priorité effective des instructions, autres formats sur les CLI |
 | P04 | `adapted` modèle vérifié, [liaison par run](../pkg/runview/acp_test.go), modèle unique dans le conteneur, et financement par tenant résolu après surcharges (clé, pool, effort) : [hôte](../pkg/backend/model/acp_funding_test.go), [aperçu](../pkg/server/cloudpublisher/acp_funding_test.go), [pools](../pkg/server/cloudpublisher/acp_pool_test.go) | `unknown` qualification en production. `unsupported` réglages de génération sans traduction |
 | P05 | `adapted` outils offerts, [validation du lot](../pkg/backend/acp/decision_test.go) avant tout effet et absence d'outils natifs dans les deux requêtes, lecture en conteneur. [Héritage MCP](../pkg/backend/model/revi_converse_mcp_test.go) vérifié avec un pair ACP simulé et un serveur HTTP local | `unknown` héritage MCP dans le placement cloud |
@@ -271,6 +271,18 @@ ni un pod ni un appel au fournisseur en cours.
 Le témoin Codex fournit 16 jetons bruts, dont 2 lus en cache. Claw rapporte
 14 jetons hors cache par appel, soit 28 pour les deux tours. Le raisonnement
 est inclus dans la sortie. Le prix de claw reste une estimation.
+
+Le banc kind interrompt, lui, un pod et un appel en cours. Un lanceur
+retient la réponse du fournisseur pour les deux paires, réservation armée,
+puis le banc supprime le pod du lanceur sans délai de grâce. Les deux Jobs
+invités restent en place et disparaissent chacun au plus tôt à son
+échéance, par sa durée maximale et son TTL nul. Les pods d'outils,
+possédés par le lanceur, disparaissent avec lui. Un nouveau pod prend le
+bail JetStream expiré, trouve la réservation et classe le run en effet
+ambigu. Une reprise, forcée ou non, est refusée comme effet ambigu et la
+réservation reste en place. Quatre mutations font échouer ce témoin : la
+garde de relance retirée, le TTL retiré, les deux durées maximales
+retirées, l'identité du lanceur ignorée par les pods d'outils.
 
 ## Appels auxiliaires de Claude
 
