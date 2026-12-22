@@ -522,8 +522,11 @@ func (s *MongoDeferredLaunchStore) DeleteBySubject(ctx context.Context, subjectK
 
 // MongoIssueLabelStore keeps semantics in lock-step with
 // MemoryIssueLabelStore: _id IS the key, so the uniqueness it needs is the
-// index every collection has, and remembering is one UpdateOne carrying the
-// staleness predicate in its filter. A record is one small document per
+// index every collection has. Remembering is an insert at revision 1 when no
+// record was read, else one UpdateOne whose filter carries the revision read
+// and the staleness predicate — and, when it matches nothing, a read of the
+// revision to tell a record that moved from one holding a newer event. A
+// record is one small document per
 // issue a webhook has seen. It never expires: the first label change of an
 // issue whose record is gone cannot be told from a label that stayed, and
 // would launch nothing (docs/webhooks.md, the label memory).

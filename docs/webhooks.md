@@ -1714,8 +1714,9 @@ started, which the server remembers
   and the row says to remove and re-apply. A label
   the second started with, removed and applied again within that second, is
   not launched by its re-application — its row says which came last is not
-  told — but by the issue's next label change that still shows it, even one
-  that touches another label. A label applied, removed and applied again
+  told, or, when the re-application is delivered before the removal, that
+  the labels were left as seen — but by the issue's next label change that
+  still shows it, even one that touches another label. A label applied, removed and applied again
   within one second launches once.
 - **One change adding two trigger labels is one event.** The legacy lane
   launches once, keyed on the first label the repository gate admits — as
@@ -1739,7 +1740,8 @@ started, which the server remembers
   it. The forge's replay of a lost label
   change launches what that change added when no later event of the issue was
   remembered since; once one was, the replay is older than an event already
-  seen, and the gesture is remove and re-apply.
+  seen — and when a later event showed its label, the issue's next label
+  change that still shows it launches it.
 - **The creation's label change delivered before its opening.** The issue's
   labels are then unknown, and the row says the first sight — under the
   zero-touch lane too: nothing is guessed in either direction.

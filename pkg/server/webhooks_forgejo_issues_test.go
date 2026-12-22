@@ -1146,6 +1146,44 @@ func TestForgejoIssues_ALabelShownGoneStaysGoneForItsSecond(t *testing.T) {
 	}
 }
 
+// A label applied in the creation's second, its change delivered before the
+// opening, is a first sight then; once the opening says where the second
+// started, the label is owed — the issue was not created with it, and no
+// change was credited with it — and the issue's next label change that
+// still shows it launches it, once.
+//
+// Mutations: let a second that holds the opening owe nothing → red on "the
+// next change" (no launch).
+func TestForgejoIssues_ACreationSecondGestureBeforeTheOpeningIsOwed(t *testing.T) {
+	h := newFjIssues(t)
+	at := "2026-12-18T09:00:00Z"
+	wantFilteredReason(t, h.deliver(fjIssueBodyCreated(at, prforge.IssueActionLabelUpdated, []string{"implement"}, at)),
+		"the label applied in the creation's second, delivered before the opening", issueLabelsFirstSight)
+	h.deliver(fjIssueBodyCreated(at, "opened", nil, at))
+	wantLaunched(t, h.deliver(fjIssueBodyCreated(at, prforge.IssueActionLabelUpdated, []string{"docs", "implement"}, "2026-12-18T09:01:00Z")), "the next change")
+	h.runs.end("run-1")
+	wantFilteredReason(t, h.deliver(fjIssueBodyCreated(at, prforge.IssueActionLabelUpdated, []string{"implement"}, "2026-12-18T09:02:00Z")),
+		"docs removed", issueLabelsNoTrigger)
+}
+
+// A label applied and removed in one second may read as still there when
+// applied again — unless an event in between showed it gone: then its next
+// application launches.
+//
+// Mutations: let a second whose events changed no label start from where
+// the previous one started → red on "applied again after an event showed it
+// gone" (no launch).
+func TestForgejoIssues_AnEventShowingALabelGoneLetsItsNextApplicationLaunch(t *testing.T) {
+	h := newFjIssues(t)
+	h.opened()
+	at := h.at(time.Minute)
+	wantLaunched(t, h.deliver(fjIssueBody(prforge.IssueActionLabelUpdated, []string{"implement"}, at)), "the label applied")
+	h.runs.end("run-1")
+	h.deliver(fjIssueBody(prforge.IssueActionLabelCleared, nil, at))
+	h.event("assigned", nil, h.at(time.Minute))
+	wantLaunched(t, h.change("implement"), "applied again after an event showed it gone")
+}
+
 // heldIssueLabels holds the first Get after it is armed until released:
 // the delivery that made it has read the record and judges it while
 // another delivery is handled.

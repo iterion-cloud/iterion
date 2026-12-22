@@ -313,18 +313,22 @@ func secPlay(t *testing.T, rig *secRig, sc secScene, only string) (launches, ges
 
 // secExcusable counts the gestures applying `only` that a stated limit may
 // leave unlaunched: outside them, the memory owes every gesture its launch.
-//   - A first sight, or a creation whose label change is delivered before
-//     its opening: the hot second's gestures — and, when the second showed
-//     the label and ended without it, its next application: a second whose
-//     start is unknown tracks no removal, and what it showed reads as still
-//     there.
+//   - A first sight: the hot second's gestures. A creation whose label
+//     change is delivered before its opening: the same — except that once
+//     the opening says where the second started, a label the issue was not
+//     created with and ends the second carrying is owed, and the first
+//     change after the second that shows it launches it once.
+//   - A second whose start is unknown tracks no removal: when it showed the
+//     label and ended without it, the label's next application may read as
+//     still there — unless an event in between showed it gone.
 //   - Inside one second the memory does not tell which change came last. A
 //     label the second did not start with, applied and removed there, costs
-//     one gesture: its second application in that second, or its next
-//     application, which may read as still there. A label it started with,
-//     removed and applied again there, is owed to the issue's next label
-//     change that still shows it: only when the first change after the
-//     second does not show it is that gesture lost.
+//     one gesture — its second application in that second, or its next
+//     application, which may read as still there unless an event in between
+//     showed it gone. A label it started with, removed and applied again
+//     there, is owed to the issue's next label change that still shows it:
+//     only when the first change after the second does not show it is that
+//     gesture lost.
 func (sc secScene) secExcusable(only string) int {
 	hot, flips, before := 0, 0, sc.s0
 	for _, ev := range sc.events {
@@ -336,32 +340,41 @@ func (sc secScene) secExcusable(only string) int {
 		}
 		before = ev.set
 	}
-	unknown := sc.firstContact
+	final := secHas(sc.final(), only)
+	nextShows := len(sc.epilogue) > 0 && secHas(sc.epilogue[0].set, only)
+	creationFirstSight := false
 	if slices.ContainsFunc(sc.events, func(ev secEvent) bool { return ev.opened }) {
 		for _, i := range sc.order {
 			if sc.events[i].opened {
 				break
 			}
 			if sc.events[i].change {
-				unknown = true
+				creationFirstSight = true
 				break
 			}
 		}
 	}
-	if unknown {
-		shown := slices.ContainsFunc(sc.events, func(ev secEvent) bool { return secHas(ev.set, only) })
-		if shown && !secHas(sc.final(), only) {
-			return hot + 1
+	if sc.firstContact || creationFirstSight {
+		excusable := hot
+		if creationFirstSight && !secHas(sc.s0, only) && final && nextShows && hot > 0 {
+			excusable-- // owed once the opening came
 		}
-		return hot
+		shown := slices.ContainsFunc(sc.events, func(ev secEvent) bool { return secHas(ev.set, only) })
+		if shown && !final && !sc.between {
+			excusable++
+		}
+		return excusable
 	}
 	if flips < 2 {
 		return 0
 	}
 	if !secHas(sc.s0, only) {
+		if !final && sc.between {
+			return 0
+		}
 		return 1
 	}
-	if secHas(sc.final(), only) && len(sc.epilogue) > 0 && secHas(sc.epilogue[0].set, only) {
+	if final && nextShows {
 		return 0
 	}
 	return hot
