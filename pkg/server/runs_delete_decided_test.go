@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -207,12 +208,12 @@ func (s *refusingDeleteStore) DeleteRun(context.Context, string) error { return 
 
 // TestHandleDeleteRun_AnswersEachStoreFailureItsStatus: the store's answer to
 // the delete of a run the read door serves decides the status. A run that is
-// not there answers 404 — gone or outside the tenant, deleted, another run
-// under the ID since the read, or a stored tenant the strict rule refuses,
-// whose 404 names the run alone, as a missing run's does. A held cleanup or a
-// run changed since the read answers 409, an action to retry. Any other
-// failure is the server's: 500 with the public body, the store's message and
-// its host path left to the log.
+// not there — another run under the ID since the read, or a stored tenant the
+// strict rule refuses — answers 404 naming the run alone, as a missing run's
+// does (TestHandleDeleteRun_FilesystemNoRunAnswers404NamingTheRunAlone). A
+// held cleanup or a run changed since the read answers 409, an action to
+// retry. Any other failure is the server's: 500 with the public body, the
+// store's message and its host path left to the log.
 func TestHandleDeleteRun_AnswersEachStoreFailureItsStatus(t *testing.T) {
 	const hostPath = "/var/lib/iterion/runs/r/run.json"
 	for _, c := range []struct {
@@ -221,9 +222,7 @@ func TestHandleDeleteRun_AnswersEachStoreFailureItsStatus(t *testing.T) {
 		status int
 		body   string
 	}{
-		{"not found", store.ErrRunNotFound, http.StatusNotFound, "delete run: "},
-		{"deleted", store.ErrRunDeleted, http.StatusNotFound, "delete run: "},
-		{"another birth", store.ErrRunDataIdentityChanged, http.StatusNotFound, "delete run: "},
+		{"another birth", fmt.Errorf("remove %s: %w", hostPath, store.ErrRunDataIdentityChanged), http.StatusNotFound, `{"error":"run not found: r"}`},
 		{"invalid stored tenant", fmt.Errorf("tenant %q: %w", "bad tenant", store.ErrInvalidRunDataIdentity), http.StatusNotFound, `{"error":"run not found: r"}`},
 		{"held cleanup", store.ErrRunDeletionHeld, http.StatusConflict, "delete run: "},
 		{"changed since the read", store.ErrRunConflict, http.StatusConflict, "delete run: "},
@@ -253,6 +252,60 @@ func TestHandleDeleteRun_AnswersEachStoreFailureItsStatus(t *testing.T) {
 			}
 			if n := auditInsertsAsked(s); n != 0 {
 				t.Fatalf("%d audit insert(s) asked by a refused DELETE, want none", n)
+			}
+		})
+	}
+}
+
+// TestHandleDeleteRun_FilesystemNoRunAnswers404NamingTheRunAlone: on the
+// filesystem store, a DELETE whose read door finds no run under the ID
+// (store.ErrRunNotFound) or a deleted one (store.ErrRunDeleted, a deletion
+// that completed) answers 404 naming the run alone. The store's own error —
+// for a missing run, the file it could not open under the store root — goes
+// to the log, never into the body, and no run.deleted audit row is asked.
+func TestHandleDeleteRun_FilesystemNoRunAnswers404NamingTheRunAlone(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		stage     func(t *testing.T, rs *store.FilesystemRunStore)
+		cause     error
+		namesPath bool
+	}{
+		{"no run under the ID", func(*testing.T, *store.FilesystemRunStore) {}, store.ErrRunNotFound, true},
+		{"a deletion that completed", func(t *testing.T, rs *store.FilesystemRunStore) {
+			storetest.FinishedRun(t, rs, context.Background(), "r", "wf")
+			if err := rs.DeleteRun(context.Background(), "r"); err != nil {
+				t.Fatal(err)
+			}
+		}, store.ErrRunDeleted, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root := t.TempDir()
+			rs, err := store.New(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.stage(t, rs)
+			if _, _, err := store.ObserveRun(context.Background(), rs, "r"); !errors.Is(err, c.cause) || c.namesPath != strings.Contains(err.Error(), root) {
+				t.Fatalf("fixture premise: the read door answers %v, want %v (naming a path under the store root %s: %v)", err, c.cause, root, c.namesPath)
+			}
+			var logged bytes.Buffer
+			s := newSweepTestServer()
+			s.logger = iterlog.New(iterlog.LevelDebug, &logged)
+			s.runs = newTestRunviewService(t, "", runview.WithStore(rs))
+			s.auditStore = newAuditProbe()
+			req := httptest.NewRequest(http.MethodDelete, "/api/runs/r", nil)
+			req.SetPathValue("id", "r")
+			w := httptest.NewRecorder()
+			s.handleDeleteRun(w, req)
+			body := strings.TrimSpace(w.Body.String())
+			if w.Code != http.StatusNotFound || body != `{"error":"run not found: r"}` {
+				t.Fatalf("the DELETE of a run the store has not answered %d %s, want 404 {\"error\":\"run not found: r\"}", w.Code, body)
+			}
+			if out := logged.String(); !strings.Contains(out, c.cause.Error()) || c.namesPath != strings.Contains(out, root) {
+				t.Fatalf("the store's cause is not logged; log:\n%s", out)
+			}
+			if n := auditInsertsAsked(s); n != 0 {
+				t.Fatalf("%d audit insert(s) asked by the DELETE of a run the store has not, want none", n)
 			}
 		})
 	}

@@ -62,9 +62,12 @@ func (s *Server) handleDeleteRun(w http.ResponseWriter, r *http.Request) {
 			s.httpErrorFor(w, r, http.StatusConflict, "delete run: %v", err)
 		// No run to delete: gone or outside the caller's tenant
 		// (ErrRunNotFound), deleted (ErrRunDeleted), or another run under
-		// the ID since the delete's read (ErrRunDataIdentityChanged).
+		// the ID since the delete's read (ErrRunDataIdentityChanged). The
+		// answer names the run alone; the store's cause, which can carry the
+		// host path of the store root, goes to the log.
 		case runOriginLost(err):
-			s.httpErrorFor(w, r, http.StatusNotFound, "delete run: %v", err)
+			s.logDebug("server: delete run %s: no run to delete: %v", id, err)
+			s.httpErrorFor(w, r, http.StatusNotFound, "run not found: %s", id)
 		// A run whose stored tenant the strict rule refuses answers the 404
 		// of a missing run, as scopeRunByID answers it: a distinct status or
 		// message would tell that it exists. The corruption is logged for
