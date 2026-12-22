@@ -8,8 +8,8 @@ import (
 	"net/url"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/lease"
@@ -26,13 +26,29 @@ func unreachableResume() error {
 	return &url.Error{Op: "Post", URL: "http://queue.invalid", Err: &net.DNSError{Err: "no such host", Name: "queue.invalid", IsNotFound: true}}
 }
 
-// deliveryVerdictStore lets one test fail the delivery path's own store
-// writes and reads (the due-episode list, the completion write) while every
+// deliveryVerdictStore lets tests fail the delivery path's own store
+// writes and reads (creation, claim, due list, completion) while every
 // read the scan makes still answers.
 type deliveryVerdictStore struct {
 	runwatch.Store
+	createErr   error
+	claimErr    error
 	listDueErr  error
 	completeErr error
+}
+
+func (s *deliveryVerdictStore) ClaimEpisode(ctx context.Context, id, owner string, now time.Time, leaseFor time.Duration) (runwatch.Episode, bool, error) {
+	if s.claimErr != nil {
+		return runwatch.Episode{}, false, s.claimErr
+	}
+	return s.Store.ClaimEpisode(ctx, id, owner, now, leaseFor)
+}
+
+func (s *deliveryVerdictStore) CreateEpisode(ctx context.Context, ep runwatch.Episode) (bool, error) {
+	if s.createErr != nil {
+		return false, s.createErr
+	}
+	return s.Store.CreateEpisode(ctx, ep)
 }
 
 func (s *deliveryVerdictStore) ListDueEpisodes(ctx context.Context, now time.Time, limit int) ([]runwatch.Episode, error) {
@@ -278,42 +294,6 @@ func TestRecordWatchDelivery_recordsNeitherTheTermsEndNorACancellation(t *testin
 	}
 }
 
-// simClockStore advances the episode store's notion of now by a simulated
-// offset, so a test drives consecutive sweep passes one sweep interval apart
-// without sleeping: attempt and deliverDue read the wall clock, and every
-// time they hand the store is shifted by the offset. createErr and claimErr
-// fail the delivery path's own episode writes while every read answers.
-type simClockStore struct {
-	runwatch.Store
-	offset    atomic.Int64 // nanoseconds
-	createErr error
-	claimErr  error
-}
-
-func (s *simClockStore) off() time.Duration { return time.Duration(s.offset.Load()) }
-
-func (s *simClockStore) ListDueEpisodes(ctx context.Context, now time.Time, limit int) ([]runwatch.Episode, error) {
-	return s.Store.ListDueEpisodes(ctx, now.Add(s.off()), limit)
-}
-
-func (s *simClockStore) ClaimEpisode(ctx context.Context, id, owner string, now time.Time, leaseFor time.Duration) (runwatch.Episode, bool, error) {
-	if s.claimErr != nil {
-		return runwatch.Episode{}, false, s.claimErr
-	}
-	return s.Store.ClaimEpisode(ctx, id, owner, now.Add(s.off()), leaseFor)
-}
-
-func (s *simClockStore) ReleaseEpisode(ctx context.Context, id, owner string, next time.Time, reason string) error {
-	return s.Store.ReleaseEpisode(ctx, id, owner, next.Add(s.off()), reason)
-}
-
-func (s *simClockStore) CreateEpisode(ctx context.Context, ep runwatch.Episode) (bool, error) {
-	if s.createErr != nil {
-		return false, s.createErr
-	}
-	return s.Store.CreateEpisode(ctx, ep)
-}
-
 // queueTimeout is the chain a cloud resume returns when this node's publish
 // to the queue outlives its retries: a QueueUnavailableError over the
 // publish deadline, wrapped by the resume.
@@ -328,28 +308,6 @@ func capacityRefusal(runID string) error {
 		fmt.Errorf("%w: api-key(anthropic) %q holds 2/2 alive runs", cloudpublisher.ErrCredentialAtCapacity, "team-key"))
 }
 
-// runSimPasses drives the production sweep and feeds each verdict to health
-// exactly as sweepLoop does. Passes are paced like time.Ticker: pass i starts
-// at simulated start + (i-1) sweep intervals whatever real time the earlier
-// passes took, and the real time elapsed inside a pass is kept. It answers
-// the pass that handed over (0: none within max) and the verdict sequence,
-// for the failure message.
-func runSimPasses(t *testing.T, f *armFixture, ws *simClockStore, health *lease.Health, max int) (int, string) {
-	t.Helper()
-	var seq []string
-	start := time.Now()
-	for i := 1; i <= max; i++ {
-		ws.offset.Store(int64(time.Duration(i-1)*assistantWatchSweepInterval) - int64(time.Since(start)))
-		v := f.coord.sweep(t.Context())
-		handed := health.Observe(v)
-		seq = append(seq, fmt.Sprintf("p%d(+%ds):%s/fail=%d", i, (i-1)*int(assistantWatchSweepInterval/time.Second), v, health.Snapshot().FailingPasses))
-		if handed {
-			return i, strings.Join(seq, " ")
-		}
-	}
-	return 0, strings.Join(seq, " ")
-}
-
 // A holder whose delivery path reaches nothing hands over through K=3
 // passes, every one after the first delivered by deliverDue's retries: the
 // observer creates an episode once and attempts it in the scan, so passes
@@ -360,57 +318,72 @@ func runSimPasses(t *testing.T, f *armFixture, ws *simClockStore, health *lease.
 // delivery that never started.
 func TestAssistantWatchSweep_K3HandoverThroughRetryDeliveries(t *testing.T) {
 	t.Parallel()
+	fail, idle := lease.VerdictUnreachable, lease.VerdictIdle
+	everyPass := []lease.PassVerdict{fail, fail, fail}
+	afterLease := []lease.PassVerdict{fail, idle, idle, fail, idle, idle, fail}
 	for _, c := range []struct {
 		name      string
 		arm       func(t *testing.T, f *armFixture)
 		resume    func(runID string) error
 		createErr error
 		claimErr  error
-		wantPass  int // the first pass that may hand over
-		maxPass   int // the last pass that may hand over (0: wantPass exactly)
-		minCalls  int
+		interval  time.Duration
+		want      []lease.PassVerdict
+		wantCalls int
 	}{
-		// A released episode falls due 20 s after its claim, which lands
-		// just after the next tick, so one pass in between reads idle.
-		{name: "every resume unreachable", arm: armOne, resume: func(string) error { return unreachableResume() }, wantPass: 4, maxPass: 5, minCalls: 3},
+		// At exactly 20 s the released episode is due. A sweep just
+		// before that boundary must stay idle without clearing the streak.
+		{name: "every resume unreachable", arm: armOne, resume: func(string) error { return unreachableResume() },
+			interval: assistantWatchSweepInterval - time.Millisecond, want: []lease.PassVerdict{fail, idle, fail, idle, fail}, wantCalls: 3},
+		{name: "retry exactly due", arm: armOne, resume: func(string) error { return unreachableResume() },
+			want: everyPass, wantCalls: 3},
 		// A publish timeout leaves its episode claimed for its 45 s
 		// delivery lease, so it is retried every third pass.
-		{name: "a queue timeout alone", arm: armOne, resume: func(string) error { return queueTimeout() }, wantPass: 7, minCalls: 3},
+		{name: "a queue timeout alone", arm: armOne, resume: func(string) error { return queueTimeout() }, want: afterLease, wantCalls: 3},
 		{name: "a queue timeout beside a local capacity refusal", arm: armTwo, resume: func(runID string) error {
 			if strings.HasSuffix(runID, "-b") {
 				return capacityRefusal(runID)
 			}
 			return queueTimeout()
-		}, wantPass: 7, minCalls: 3},
-		{name: "the episode create unreachable", arm: armOne, createErr: unreachableResume(), wantPass: 3},
-		{name: "the episode claim unreachable", arm: armOne, claimErr: unreachableResume(), wantPass: 3},
+		}, want: afterLease, wantCalls: 10},
+		{name: "the episode create unreachable", arm: armOne, createErr: unreachableResume(), want: everyPass},
+		{name: "the episode claim unreachable", arm: armOne, claimErr: unreachableResume(), want: everyPass},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			f := newArmFixture(t, true)
-			c.arm(t, f)
-			var mu sync.Mutex
-			calls := 0
-			f.coord.resumeRun = func(_ context.Context, spec runview.ResumeSpec) (*runview.LaunchResult, error) {
-				mu.Lock()
-				defer mu.Unlock()
-				calls++
-				if c.resume == nil {
-					return &runview.LaunchResult{}, nil
+			synctest.Test(t, func(t *testing.T) {
+				f := newArmFixture(t, true)
+				c.arm(t, f)
+				calls := 0
+				f.coord.resumeRun = func(_ context.Context, spec runview.ResumeSpec) (*runview.LaunchResult, error) {
+					calls++
+					if c.resume == nil {
+						t.Fatalf("unexpected resume of %s", spec.RunID)
+					}
+					return nil, c.resume(spec.RunID)
 				}
-				return nil, c.resume(spec.RunID)
-			}
-			ws := &simClockStore{Store: f.ws, createErr: c.createErr, claimErr: c.claimErr}
-			f.coord.setRuntime(f.srv.runs, ws, f.srv.cfg.Bots.Paths)
-			health := &lease.Health{Passes: 3}
-			at, seq := runSimPasses(t, f, ws, health, 30)
-			mu.Lock()
-			defer mu.Unlock()
-			if at < c.wantPass || at > max(c.wantPass, c.maxPass) {
-				t.Fatalf("handover at pass %d (0: none in 30 passes), want pass %d..%d; %s", at, c.wantPass, max(c.wantPass, c.maxPass), seq)
-			}
-			if calls < c.minCalls {
-				t.Fatalf("the sweeps made %d resumes, want at least %d — the retries under test did not run; %s", calls, c.minCalls, seq)
-			}
+				ws := &deliveryVerdictStore{Store: f.ws, createErr: c.createErr, claimErr: c.claimErr}
+				f.coord.setRuntime(f.srv.runs, ws, f.srv.cfg.Bots.Paths)
+				health := &lease.Health{Passes: 3}
+				interval := c.interval
+				if interval == 0 {
+					interval = assistantWatchSweepInterval
+				}
+				for i, want := range c.want {
+					if i > 0 {
+						time.Sleep(interval)
+					}
+					got := f.coord.sweep(t.Context())
+					if got != want {
+						t.Fatalf("pass %d: verdict = %s, want %s", i+1, got, want)
+					}
+					if handed := health.Observe(got); handed != (i == len(c.want)-1) {
+						t.Fatalf("pass %d: handover = %t, want handover on pass %d only", i+1, handed, len(c.want))
+					}
+				}
+				if calls != c.wantCalls {
+					t.Fatalf("the sweeps made %d resumes, want %d", calls, c.wantCalls)
+				}
+			})
 		})
 	}
 }

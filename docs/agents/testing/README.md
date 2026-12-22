@@ -3,7 +3,7 @@
 | Leaf | Read it when |
 |---|---|
 | [testing.md](testing.md) | Studio authentication, test layers, capability census, leaks, process-stream captures and sweep roots. |
-| [flakes.md](flakes.md), [corrected](flakes-corrected.md) | Machine-dependent failures, evidence and re-checks. Move fixes proved by mutation to the corrected page (stream shutdown, allocator rounding). |
+| [flakes.md](flakes.md), [corrected](flakes-corrected.md) | Machine-dependent failures, evidence and re-checks. Move fixes proved by mutation to the corrected page (K=3 retries, stream shutdown, allocator rounding). |
 | [suite-scheduling.md](suite-scheduling.md) | Timeouts, Mongo, fixtures, Python reuse, wire limits, virtual time, scans and race shards. |
 | [host-shaped-witnesses.md](host-shaped-witnesses.md) | Re-auditing the seven host-sensitive packages: signals, wall-clock bounds, the Kubernetes pod-mount witness. |
 | [deployment-posture-bench.md](deployment-posture-bench.md) | Testing the shipped image's securityContext: Landlock results and seccomp mode versus profile. |
