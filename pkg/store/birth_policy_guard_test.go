@@ -274,12 +274,13 @@ const birthStoreImport = "github.com/iterion-cloud/iterion/pkg/store"
 // Exact one from its launch preimage. Neither do the sub-bot children of the
 // four sub-bot launchers, through the lease seam
 // (pkg/runview/subbot_invocation.go), the pipeline-queued root
-// (pkg/runview/pipeline_scheduler.go), the operator MCP's local run
-// (pkg/operatormcp/tools_local.go) and the dispatcher's heartbeat decorator,
-// which births nothing of its own (Exact P7a). A denied name at any of them is
-// red. The sub-bot birth scenarios the four launchers' tests share
-// (internal/subbottest) birth their fixture parents directly: test support,
-// listed with its arm.
+// (pkg/runview/pipeline_scheduler.go) and the dispatcher's heartbeat
+// decorator, which births nothing of its own (Exact P7a). The operator MCP's
+// local run (pkg/operatormcp/tools_local.go) births nothing either: its
+// detached `iterion run --background` births the run as cli run does
+// (#4418). A denied name at any of them is red. The sub-bot birth scenarios
+// the four launchers' tests share (internal/subbottest) birth their fixture
+// parents directly: test support, listed with its arm.
 var birthSites = map[string]birthSite{
 	"internal/subbottest/birth.go ChildKeepsTheLegacyRecord CreateRunWithValueFormat":                         {count: 1, arm: "test support (no launcher)", policy: "the scenario's legacy parent fixture, born on its throw-away store under a legacy policy; compiled into test binaries only"},
 	"internal/subbottest/birth.go OriginalParentBinding CreateRunWithValueFormat":                             {count: 1, arm: "test support (no launcher)", policy: "the scenario's parent fixture, legacy or Exact by format, born on its throw-away store under a legacy policy; compiled into test binaries only"},

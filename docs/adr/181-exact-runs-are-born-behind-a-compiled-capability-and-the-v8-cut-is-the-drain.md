@@ -236,7 +236,8 @@ Each is denied outside a committed **birth inventory** (site → arm → policy)
 guard checks the inventory both ways.
 
 From P6, the local launchers birth through the port and hold no inventory entry:
-`iterion run`, the dispatcher's engine runner, the runview in-process launch, the
+`iterion run` (with `--background` too, when its `--run-id` names no document),
+the dispatcher's engine runner, the runview in-process launch, the
 dry run, botreplay's record and the engine's own direct birth. Each builds the
 preimage of the engine that runs the run and births it with
 `store.LaunchBirthInvocation` (`store.PersistLaunchBirth`).
@@ -252,7 +253,7 @@ go through the granular writers, never a save of the born document.
 From P7a, these births leave the inventory too:
 - The sub-bot children (D4).
 - A pipeline root parked over the concurrency cap. On a store that births exact, it is born queued from the preimage of the engine its scheduled start builds; that start reads it through the read door. On a store that births legacy, it keeps its queued record, in one insert.
-- The operator MCP's local run, on a store that births legacy. Its run is executed by a detached `iterion run --background` whose engine options that server does not build, so on a store that births exact it is refused, typed (`operatormcp.ErrLocalRunNotBornExact`).
+- The operator MCP's local run. The server births nothing: its detached `iterion run --background --run-id` births the run from its own preimage, under the store's policy, Exact × Incarnation on a store that births exact (#4418).
 - The heartbeat decorator, which no longer forwards a creation of its own. A reservation's preimage publication (`PublishLaunch`) joins the creation paths the store's guard holds.
 
 **(c) Disposable stores.** `dryrun`, `botreplay` and `storetest` follow the real
