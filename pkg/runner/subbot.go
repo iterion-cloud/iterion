@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -401,6 +402,33 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 		if pinned := gatewayPinnedSites(childWf, childRows); len(pinned) > 0 {
 			if creds, _ := secrets.CredentialsFromContext(ctx); creds.APIKeyForRoute(secrets.ProviderOpenAICompatible) == "" {
 				runLogger.Warn("subbot %q (bot %q): the routing fold puts site %s on the OpenAI-compatible gateway, but the launch's credential walk seals no gateway key for a subbot child and the run's sealed credentials hold none — the call rides the runner's environment gateway (a parent route on the gateway, or a runner pool, seals the team's key)", req.Source, childBotID, strings.Join(pinned, ", "))
+			}
+		}
+		// A child that is no bundle's entry — a nested workflow, a
+		// workflows/ export — keys its bot memory on its owning bundle's
+		// manifest name since v5.23.0 (#3176); this lane keyed it on the
+		// child's workflow name before, and whatever the child wrote then
+		// stays under that key, which it no longer reads. Said once per runner for
+		// each tenant and pair of keys, the run's log carrying it to the
+		// tenant; at most maxHeld pairs are held, and a pair past them is
+		// said every time. Read-only: the child runs under childBotID
+		// whatever this finds, and nothing here fails it. A key that cannot
+		// be read goes to the pod's log alone, its error naming paths of
+		// this pod.
+		if legacyID, lerr := runview.LegacySubbotChildMemoryID(childPath, childWf.Name); lerr != nil {
+			r.cfg.Logger.Warn("runner: run %s: subbot %q: the key its child's bot memory had before v5.23.0 cannot be read, so a move of that key goes unsaid: %v", msg.RunID, req.Source, lerr)
+		} else if currentID := cmp.Or(childBotID, childWf.Name); legacyID != currentID {
+			const maxHeld = 1024
+			moves := &r.subbotMemoryKeyMoves
+			move := [3]string{msg.TenantID, legacyID, currentID}
+			_, said := moves.said.Load(move)
+			if !said && moves.held.Load() < maxHeld {
+				if _, said = moves.said.LoadOrStore(move, struct{}{}); !said {
+					moves.held.Add(1)
+				}
+			}
+			if !said {
+				runLogger.Warn("subbot %q: its bot memory is keyed on %q, its bundle's manifest name, since v5.23.0 (#3176), and was keyed on %q, its workflow name, before: any memory written under %q stays there, and this child no longer reads it — remedy: https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#cloud-memory-of-nested-and-exported-subbot-children", req.Source, currentID, legacyID, legacyID)
 			}
 		}
 		childRunID, err := store.GenerateRunID()
