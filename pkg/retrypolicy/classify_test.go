@@ -80,6 +80,9 @@ func TestDispositionsAreDistinct(t *testing.T) {
 		// unlike FailureSchemaValidation two rows above, where a request
 		// was served and the next sample may conform.
 		{store.FailureSchemaUnusable, true, false},
+		// A spend no counter can hold is refused the same way on every
+		// attempt: never re-driven, the operator resumes by hand.
+		{store.FailureSpendRefused, true, false},
 	}
 	for _, c := range cases {
 		if got := IsDeterministic(c.code); got != c.deterministic {

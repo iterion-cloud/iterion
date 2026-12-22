@@ -658,10 +658,10 @@ func unreportedCalls(output map[string]any) int {
 }
 
 // refusedSpendCode is the code a refused booking ends the run with:
-// EXECUTION_FAILED, the code a failing node's error takes, so the run ends as
-// any failing node ends it. A best_effort join that refuses to go on past a
-// branch's refusal ends it with the same code.
-const refusedSpendCode = ErrCodeExecutionFailed
+// SPEND_REFUSED, which no automatic resume re-drives — the same output is
+// refused identically on every attempt (retrypolicy). A best_effort join
+// that refuses to go on past a branch's refusal ends it with the same code.
+const refusedSpendCode = ErrCodeSpendRefused
 
 // refusedSpend is the node failure a refused booking raises: err carries
 // errSpendRefused — the reading's own refusal, or the accounting carrier's

@@ -286,16 +286,16 @@ func TestAQuestionCarryingARefusedSpendEndsTheRun(t *testing.T) {
 		}
 		err := eng.Resume(context.Background(), "run", map[string]any{delegate.AskUserQuestionKey: "yes"})
 		got := loadEndedRun(t, s, "run")
-		if calls != 2 || !errors.Is(err, errSpendRefused) || got.status != store.RunStatusFailedResumable || got.code != store.FailureExecutionFailed || got.runFailed == nil {
-			t.Fatalf("Resume = %v after %d calls, status %s (%s), events %v; want the refusal ending the run failed_resumable (EXECUTION_FAILED)", err, calls, got.status, got.code, got.events)
+		if calls != 2 || !errors.Is(err, errSpendRefused) || got.status != store.RunStatusFailedResumable || got.code != store.FailureSpendRefused || got.runFailed == nil {
+			t.Fatalf("Resume = %v after %d calls, status %s (%s), events %v; want the refusal ending the run failed_resumable (SPEND_REFUSED)", err, calls, got.status, got.code, got.events)
 		}
 	})
 }
 
 // An undecided remote effect keeps its own code when the attempt's spend is
 // refused as well: the refusal ends the run, and the failure it records is
-// the effect's AMBIGUOUS_EFFECT, which no auto-resume re-drives — never an
-// EXECUTION_FAILED, which one would (retrypolicy.AutoResumable).
+// the effect's AMBIGUOUS_EFFECT: only an operator who reconciled the remote
+// state may decide what follows, which the refusal's own code does not say.
 func TestAnUndecidedEffectKeepsItsCodeOverARefusedSpend(t *testing.T) {
 	wf := refusedSpendWorkflow(&ir.AgentNode{BaseNode: ir.BaseNode{ID: "a"}, SchemaFields: ir.SchemaFields{OutputSchema: "MySchema"}})
 	wf.Schemas = validationWorkflow().Schemas

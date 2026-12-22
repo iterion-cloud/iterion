@@ -160,16 +160,16 @@ func loadEndedRun(t *testing.T, s store.RunStore, runID string) endedRun {
 }
 
 // requireEndedOnRefusedSpend pins how a refused booking ends a run: the error
-// Engine.Run returns names the refusal, and the store holds what any failing
-// node leaves — failed_resumable, EXECUTION_FAILED, a resumable run_failed —
-// with no node_finished for the node and no spend booked.
+// Engine.Run returns names the refusal, and the store holds what a failing
+// node leaves — failed_resumable, a resumable run_failed — under
+// SPEND_REFUSED, with no node_finished for the node and no spend booked.
 func requireEndedOnRefusedSpend(t *testing.T, runErr error, got endedRun) {
 	t.Helper()
 	if !errors.Is(runErr, errSpendRefused) {
 		t.Fatalf("Engine.Run returned %v, want the spend refusal", runErr)
 	}
-	if got.status != store.RunStatusFailedResumable || got.code != store.FailureExecutionFailed {
-		t.Fatalf("persisted status %s (%s), want failed_resumable (EXECUTION_FAILED); events %v", got.status, got.code, got.events)
+	if got.status != store.RunStatusFailedResumable || got.code != store.FailureSpendRefused {
+		t.Fatalf("persisted status %s (%s), want failed_resumable (SPEND_REFUSED); events %v", got.status, got.code, got.events)
 	}
 	if got.runFailed == nil || got.runFailed["resumable"] != true {
 		t.Fatalf("run_failed = %v, want a resumable run_failed; events %v", got.runFailed, got.events)
@@ -206,9 +206,9 @@ func TestStubExecutorRunEndsOnARefusedSpend(t *testing.T) {
 
 // With the real ClawExecutor a tool node's stdout is the node output, and its
 // booking goes through the accounting carrier. A shell node printing a
-// negative or past-range `_tokens` ends the run exactly as the same node
-// failing its command does: same persisted status and code, same events, a
-// resumable run_failed — never a run left `running` with no ending.
+// negative or past-range `_tokens` ends the run as the same node failing its
+// command does — same persisted status, same events, a resumable run_failed —
+// under its own code: SPEND_REFUSED, never a run left `running`.
 func TestRealExecutorRunEndsOnARefusedSpendAsAFailingNodeDoes(t *testing.T) {
 	failing, _ := runRealToolNode(t, tmpStore(t), "exit 3")
 	if failing.status != store.RunStatusFailedResumable {
@@ -218,8 +218,8 @@ func TestRealExecutorRunEndsOnARefusedSpendAsAFailingNodeDoes(t *testing.T) {
 		t.Run(stdout, func(t *testing.T) {
 			got, err := runRealToolNode(t, tmpStore(t), "printf '%s' '"+stdout+"'")
 			requireEndedOnRefusedSpend(t, err, got)
-			if got.status != failing.status || got.code != failing.code || !slices.Equal(got.events, failing.events) {
-				t.Fatalf("refused run ended %s (%s) with %v; a failing node ends %s (%s) with %v", got.status, got.code, got.events, failing.status, failing.code, failing.events)
+			if got.status != failing.status || !slices.Equal(got.events, failing.events) {
+				t.Fatalf("refused run ended %s with %v; a failing node ends %s with %v", got.status, got.events, failing.status, failing.events)
 			}
 		})
 	}
@@ -402,8 +402,8 @@ func bestEffortJoinWorkflow(budget *ir.Budget) *ir.Workflow {
 // a resumable failure, and the join neither executed nor finished the run.
 func requireBestEffortJoinEndedOnRefusal(t *testing.T, runErr error, got endedRun, joinCalls int) {
 	t.Helper()
-	if !errors.Is(runErr, errSpendRefused) || got.status != store.RunStatusFailedResumable || got.code != store.FailureExecutionFailed {
-		t.Fatalf("Engine.Run = %v, status %s (%s), events %v; want the branch's refusal ending the run failed_resumable (EXECUTION_FAILED)", runErr, got.status, got.code, got.events)
+	if !errors.Is(runErr, errSpendRefused) || got.status != store.RunStatusFailedResumable || got.code != store.FailureSpendRefused {
+		t.Fatalf("Engine.Run = %v, status %s (%s), events %v; want the branch's refusal ending the run failed_resumable (SPEND_REFUSED)", runErr, got.status, got.code, got.events)
 	}
 	if got.runFailed == nil || got.runFailed["resumable"] != true {
 		t.Fatalf("run_failed = %v, want a resumable run_failed; events %v", got.runFailed, got.events)
