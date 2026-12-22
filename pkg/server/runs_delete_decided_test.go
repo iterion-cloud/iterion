@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 
+	"github.com/iterion-cloud/iterion/internal/httpx"
 	"github.com/iterion-cloud/iterion/pkg/audit"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/runview"
@@ -138,6 +140,124 @@ func TestHandleDeleteRun_RetryFinishesAStoppedDeletion_RepeatRecordsNothing(t *t
 	}
 }
 
+// TestHandleDeleteRun_RetryWhoseFinishTheStoreRefusesAnswers500: a DELETE
+// retried after a delete that stopped part-way, whose decided finish the
+// store refuses (a directory of the run it cannot empty). The run is still
+// there and its deletion unfinished: the answer is the server's failure, 500
+// with the opaque body — neither the store's message nor a host path — never
+// the 404 of a run that does not exist, and no run.deleted audit row is asked.
+func TestHandleDeleteRun_RetryWhoseFinishTheStoreRefusesAnswers500(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	rs, err := store.New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newSweepTestServer()
+	s.runs = newTestRunviewService(t, "", runview.WithStore(rs))
+	s.auditStore = newAuditProbe()
+	storetest.FinishedRun(t, rs, ctx, "r", "wf")
+	dir := filepath.Join(rs.Root(), "runs", "r")
+	locked := filepath.Join(dir, "zz-locked")
+	if err := os.MkdirAll(locked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(locked, "f"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+	if err := os.WriteFile(filepath.Join(dir, ".deleted"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodDelete, "/api/runs/r", nil)
+	req.SetPathValue("id", "r")
+	w := httptest.NewRecorder()
+	s.handleDeleteRun(w, req)
+	if _, err := os.Stat(filepath.Join(locked, "f")); err != nil {
+		t.Fatalf("fixture premise: the store emptied the directory it was meant to fail on (stat = %v)", err)
+	}
+	if _, _, err := store.ObserveRun(ctx, rs, "r"); !errors.Is(err, store.ErrRunDeleted) {
+		t.Fatalf("fixture premise: the read door answers %v after the refused finish, want %v", err, store.ErrRunDeleted)
+	}
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("the retried DELETE whose finish the store refused answered %d %s, want 500: the run is still there", w.Code, w.Body.String())
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, httpx.InternalServerError) || strings.Contains(body, root) || strings.Contains(body, "zz-locked") {
+		t.Fatalf("the 500 body = %s, want the public %q without the store's message or a host path", body, httpx.InternalServerError)
+	}
+	if n := auditInsertsAsked(s); n != 0 {
+		t.Fatalf("%d audit insert(s) asked by the refused finish, want none", n)
+	}
+}
+
+// refusingDeleteStore is the filesystem store whose DeleteRun answers err
+// and removes nothing: the read door serves the run, and the store's delete
+// answers what a test names.
+type refusingDeleteStore struct {
+	*store.FilesystemRunStore
+	err error
+}
+
+func (s *refusingDeleteStore) DeleteRun(context.Context, string) error { return s.err }
+
+// TestHandleDeleteRun_AnswersEachStoreFailureItsStatus: the store's answer to
+// the delete of a run the read door serves decides the status. A run that is
+// not there answers 404 — gone or outside the tenant, deleted, another run
+// under the ID since the read, or a stored tenant the strict rule refuses,
+// whose 404 names the run alone, as a missing run's does. A held cleanup or a
+// run changed since the read answers 409, an action to retry. Any other
+// failure is the server's: 500 with the public body, the store's message and
+// its host path left to the log.
+func TestHandleDeleteRun_AnswersEachStoreFailureItsStatus(t *testing.T) {
+	const hostPath = "/var/lib/iterion/runs/r/run.json"
+	for _, c := range []struct {
+		name   string
+		err    error
+		status int
+		body   string
+	}{
+		{"not found", store.ErrRunNotFound, http.StatusNotFound, "delete run: "},
+		{"deleted", store.ErrRunDeleted, http.StatusNotFound, "delete run: "},
+		{"another birth", store.ErrRunDataIdentityChanged, http.StatusNotFound, "delete run: "},
+		{"invalid stored tenant", fmt.Errorf("tenant %q: %w", "bad tenant", store.ErrInvalidRunDataIdentity), http.StatusNotFound, `{"error":"run not found: r"}`},
+		{"held cleanup", store.ErrRunDeletionHeld, http.StatusConflict, "delete run: "},
+		{"changed since the read", store.ErrRunConflict, http.StatusConflict, "delete run: "},
+		{"format changed since the read", store.ErrValueFormatChanged, http.StatusConflict, "delete run: "},
+		{"removal failed", fmt.Errorf("remove %s: %w", hostPath, fs.ErrPermission), http.StatusInternalServerError, httpx.InternalServerError},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := context.Background()
+			base, err := store.New(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			storetest.FinishedRun(t, base, ctx, "r", "wf")
+			s := newSweepTestServer()
+			s.runs = newTestRunviewService(t, "", runview.WithStore(&refusingDeleteStore{FilesystemRunStore: base, err: c.err}))
+			s.auditStore = newAuditProbe()
+			req := httptest.NewRequest(http.MethodDelete, "/api/runs/r", nil)
+			req.SetPathValue("id", "r")
+			w := httptest.NewRecorder()
+			s.handleDeleteRun(w, req)
+			body := w.Body.String()
+			if w.Code != c.status || !strings.Contains(body, c.body) {
+				t.Fatalf("the DELETE whose store answered %v answered %d %s, want %d with %s", c.err, w.Code, body, c.status, c.body)
+			}
+			if strings.Contains(body, "bad tenant") || strings.Contains(body, hostPath) {
+				t.Fatalf("the DELETE whose store answered %v answered %s, which carries what only the log may hold", c.err, body)
+			}
+			if n := auditInsertsAsked(s); n != 0 {
+				t.Fatalf("%d audit insert(s) asked by a refused DELETE, want none", n)
+			}
+		})
+	}
+}
+
 // decidedStoppedBlob is the Mongo store's blob with its attachment sweep
 // refused while armed: a delete that meets the refusal stops after its
 // tombstone transaction.
@@ -246,8 +366,8 @@ func newDecidedMongoFixture(t *testing.T, blobs blob.Client, wrap func(*mongosto
 func (fx *decidedMongoFixture) deleteRun(t *testing.T) int {
 	t.Helper()
 	code, body := llmDo(t, fx.hs, "DELETE", "/api/runs/r", "", "")
-	if code != http.StatusNoContent && code != http.StatusNotFound && code != http.StatusConflict {
-		t.Fatalf("DELETE /api/runs/r answered %d %s, want 204, 404 or 409", code, body)
+	if code != http.StatusNoContent && code != http.StatusNotFound && code != http.StatusConflict && code != http.StatusInternalServerError {
+		t.Fatalf("DELETE /api/runs/r answered %d %s, want 204, 404, 409 or 500", code, body)
 	}
 	return code
 }
@@ -273,8 +393,8 @@ func TestHandleDeleteRun_MongoRetryFinishesAStoppedDeletion_RepeatRecordsNothing
 	fx := newDecidedMongoFixture(t, blobs, nil)
 
 	blobs.refusing.Store(true)
-	if code := fx.deleteRun(t); code == http.StatusNoContent {
-		t.Fatal("fixture: the DELETE meant to stop part-way answered 204")
+	if code := fx.deleteRun(t); code != http.StatusInternalServerError {
+		t.Fatalf("the DELETE whose attachment sweep the blob backend refused answered %d, want 500: the store failed the removal of a run that exists", code)
 	}
 	if _, _, err := store.ObserveRun(fx.ctx, fx.ms, "r"); !errors.Is(err, store.ErrRunDeleted) {
 		t.Fatalf("fixture premise: the read door answers %v on the stopped deletion, want %v", err, store.ErrRunDeleted)
@@ -396,8 +516,8 @@ func TestHandleDeleteRun_MongoHeldCleanupAnswers409(t *testing.T) {
 	}
 	birth := live.BirthID
 	blobs.refusing.Store(true)
-	if code := fx.deleteRun(t); code == http.StatusNoContent {
-		t.Fatal("fixture: the DELETE meant to stop part-way answered 204")
+	if code := fx.deleteRun(t); code != http.StatusInternalServerError {
+		t.Fatalf("the DELETE whose attachment sweep the blob backend refused answered %d, want 500: the store failed the removal of a run that exists", code)
 	}
 	runs := fx.ms.DB().Collection("runs")
 	events := fx.ms.DB().Collection("events")
