@@ -27,7 +27,7 @@ func (sv survey) report(history []snapshot, stranded map[botKey][]strandedRun) [
 			}
 			if runs := stranded[botKey{tenant: p.row.TenantID, slug: p.row.Slug}]; len(runs) > 0 {
 				strands += len(runs)
-				lines = append(lines, strandsLine(src, runs, censusAdvice))
+				lines = append(lines, strandsLine(src, runs, censusLead, censusAdvice))
 			}
 		case verdictHeld:
 			held++

@@ -5,9 +5,9 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/botsource"
 	"github.com/iterion-cloud/iterion/pkg/bundle"
@@ -275,15 +275,12 @@ func TestTheWriteNeverOverwritesAConcurrentEdit(t *testing.T) {
 	}
 	second := []botsource.BotSource{edited, quiet, bumpedNow}
 
-	before := time.Now().UTC()
 	changed, wrote, err := s.write(ctx, mem, scanSlice(second), sv.pins)
-	after := time.Now().UTC()
 	if !errors.Is(err, botsource.ErrVersionConflict) || !errors.Is(err, botsource.ErrNotFound) || changed != 1 || !strings.Contains(err.Error(), "--resume") || !strings.Contains(err.Error(), "3 source(s) moved") {
 		t.Fatalf("write over concurrent edits: changed %d, err %v; want the untouched row written and the three others reported", changed, err)
 	}
-	if len(wrote) != 1 || wrote[0].key != (botKey{tenant: quiet.TenantID, slug: quiet.Slug}) || wrote[0].source != "team-a/quiet ("+quiet.ID+" v1)" ||
-		wrote[0].at.Before(before) || wrote[0].at.After(after) {
-		t.Fatalf("the write names %+v as written, want the one row it wrote, at the instant it wrote it (between %s and %s)", wrote, before, after)
+	if want := []rewritten{{key: botKey{tenant: quiet.TenantID, slug: quiet.Slug}, source: "team-a/quiet (" + quiet.ID + " v1)"}}; !slices.Equal(wrote, want) {
+		t.Fatalf("the write names %+v as written, want %+v: the one row it wrote", wrote, want)
 	}
 	for _, row := range []botsource.BotSource{edited, bumped} {
 		got, err := mem.Get(tenant, row.ID)

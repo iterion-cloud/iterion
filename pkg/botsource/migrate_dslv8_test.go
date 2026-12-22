@@ -236,7 +236,7 @@ func TestDSLV8StepRewritesTheStoredSourcesOnMongo(t *testing.T) {
 		"held team-b/loose (" + loose.ID + " v1): ",
 		"left team-b/clean (" + clean.ID + " v1): [tool.permission] remedy: ",
 		"at 1 place(s): main.bot:9 node gen ",
-		"strands team-a/every (" + every.ID + " v2): " + strandsOfEvery("answer or resume them before --apply"),
+		"strands team-a/every (" + every.ID + " v2): " + strandsOfEvery(censusLeadText, "answer or resume them before --apply"),
 		"history team-a/every (" + every.ID + "): v1, v2 hold a .bot in profile 1",
 	} {
 		if !strings.Contains(notes, want) {
@@ -259,7 +259,7 @@ func TestDSLV8StepRewritesTheStoredSourcesOnMongo(t *testing.T) {
 	if err != nil || reps[0].Outcome != migrate.OutcomeApplied || reps[0].Count != 2 {
 		t.Fatalf("apply: %+v %v, want 2 rows rewritten", reps, err)
 	}
-	if want := "strands team-a/every (" + every.ID + " v2): " + strandsOfEvery("answer or resume them with iterion resume --force"); len(reps[0].Notes) != 2 ||
+	if want := "strands team-a/every (" + every.ID + " v2): " + strandsOfEvery(appliedLeadText, "answer or resume them, with iterion resume --force for one launched before the rewrite"); len(reps[0].Notes) != 2 ||
 		!strings.HasPrefix(reps[0].Notes[0], "2 source(s) rewritten") || !strings.Contains(reps[0].Notes[0], "unless the resume is forced (iterion resume --force)") ||
 		!strings.HasSuffix(reps[0].Notes[0], "6 such run(s) are named below") || reps[0].Notes[1] != want {
 		t.Fatalf("the apply's notes:\n%s\nwant the count line, then the six runs the rewrite of team-a/every strands:\n%s", strings.Join(reps[0].Notes, "\n"), want)
@@ -309,11 +309,17 @@ func TestDSLV8StepRewritesTheStoredSourcesOnMongo(t *testing.T) {
 	}
 }
 
+// The leads of the census's strands line and of the apply's.
+const (
+	censusLeadText  = "launched from the source as it stands are refused on resume once it is rewritten (the workflow source changed) unless the resume is forced"
+	appliedLeadText = "read once it was rewritten are refused on resume (the workflow source changed) unless the resume is forced, except one launched from the rewritten source, which resumes as it is"
+)
+
 // strandsOfEvery is what a strands line says of the runs seedRuns strands
-// under team-a/every, with advice for the two that wait on an answer or a
-// resume: the census's or the apply's.
-func strandsOfEvery(advice string) string {
-	return "6 run(s) launched from the source as it stands are refused on resume once it is rewritten (the workflow source changed) unless the resume is forced" +
+// under team-a/every, with the lead and the advice for the two that wait on
+// an answer or a resume: the census's or the apply's.
+func strandsOfEvery(lead, advice string) string {
+	return "6 run(s) " + lead +
 		" — waiting on an answer or a resume: run-paused (paused_waiting_human), run-resumable (failed_resumable); " + advice +
 		" — stopped: run-cancelled (cancelled), run-cancelled-pr (cancelled, pr_closed), run-cancelled-prose (cancelled, pr_closed), run-operator (paused_operator)"
 }
@@ -559,9 +565,9 @@ func TestDSLV8ApplyWritesOnlyWhatItsCensusReadOnMongo(t *testing.T) {
 
 // The apply names, once it has written, the runs of the sources it wrote
 // that the rewrite strands — a run that parked after the census, which no
-// later census names once its source is rewritten, included — and neither
-// a run of a source it did not write nor one created after the write,
-// launched from the rewritten source.
+// later census names once its source is rewritten, and a fork created after
+// the write, which keeps its parent's workflow hash, included — and no run
+// of a source it did not write.
 func TestDSLV8ApplyNamesTheRunsItStrandsOnMongo(t *testing.T) {
 	env := newDSLV8Backend(t).New(t)
 	ctx := context.Background()
@@ -578,20 +584,20 @@ func TestDSLV8ApplyNamesTheRunsItStrandsOnMongo(t *testing.T) {
 	parked := time.Now().UTC().Truncate(time.Millisecond)
 	insertRun(t, env, store.Run{ID: "run-parked-after-census", Status: store.RunStatusPausedWaitingHuman, CreatedAt: parked}, "team-a", "every")
 	insertRun(t, env, store.Run{ID: "run-of-the-held-row", Status: store.RunStatusPausedWaitingHuman, CreatedAt: parked}, "team-b", "loose")
-	insertRun(t, env, store.Run{ID: "run-launched-on-the-rewrite", Status: store.RunStatusPausedWaitingHuman, CreatedAt: parked.Add(time.Hour)}, "team-a", "every")
+	insertRun(t, env, store.Run{ID: "run-forked-after-the-write", Status: store.RunStatusPausedWaitingHuman, CreatedAt: parked.Add(time.Hour)}, "team-a", "every")
 
 	reps, err = r.Apply(ctx, nil, migrate.ApplyOptions{})
 	if err != nil || reps[0].Outcome != migrate.OutcomeApplied || reps[0].Count != 1 {
 		t.Fatalf("apply: %+v %v, want the one row rewritten", reps, err)
 	}
 	notes := reps[0].Notes
-	want := "strands team-a/every (" + every.ID + " v1): 1 run(s) launched from the source as it stands are refused on resume once it is rewritten (the workflow source changed) unless the resume is forced" +
-		" — waiting on an answer or a resume: run-parked-after-census (paused_waiting_human); answer or resume them with iterion resume --force"
-	if len(notes) != 2 || !strings.HasSuffix(notes[0], "1 such run(s) are named below") || notes[1] != want {
+	want := "strands team-a/every (" + every.ID + " v1): 2 run(s) read once it was rewritten are refused on resume (the workflow source changed) unless the resume is forced, except one launched from the rewritten source, which resumes as it is" +
+		" — waiting on an answer or a resume: run-forked-after-the-write (paused_waiting_human), run-parked-after-census (paused_waiting_human); answer or resume them, with iterion resume --force for one launched before the rewrite"
+	if len(notes) != 2 || !strings.HasSuffix(notes[0], "2 such run(s) are named below") || notes[1] != want {
 		t.Fatalf("the apply's notes:\n%s\nwant the count line, then:\n%s", strings.Join(notes, "\n"), want)
 	}
-	if joined := strings.Join(notes, "\n"); strings.Contains(joined, "run-of-the-held-row") || strings.Contains(joined, loose.ID) || strings.Contains(joined, "run-launched-on-the-rewrite") {
-		t.Fatalf("the apply names a run of the row it held, or one launched from the rewritten source:\n%s", joined)
+	if joined := strings.Join(notes, "\n"); strings.Contains(joined, "run-of-the-held-row") || strings.Contains(joined, loose.ID) {
+		t.Fatalf("the apply names a run of the row it held:\n%s", joined)
 	}
 }
 

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
@@ -22,12 +21,18 @@ const runsCollection = "runs"
 // census report and in the apply's notes.
 const strandsKind = "strands"
 
-// The advice a strands line gives the runs that wait on an answer or a
-// resume: before the rewrite, in the census; once it is written, in the
-// apply's notes.
+// The lead of a strands line, and the advice it gives the runs that wait
+// on an answer or a resume: before the rewrite, in the census; once it is
+// written, in the apply's notes, whose read also meets a run launched from
+// the rewritten source since — a run whose resume the rewrite does not
+// refuse, and which nothing the step reads tells apart from one launched
+// before: a fork copies its parent's workflow hash, and a launch resolves
+// its source before it stamps its creation time.
 const (
+	censusLead    = "launched from the source as it stands are refused on resume once it is rewritten (the workflow source changed) unless the resume is forced"
 	censusAdvice  = "answer or resume them before --apply"
-	appliedAdvice = "answer or resume them with iterion resume --force"
+	appliedLead   = "read once it was rewritten are refused on resume (the workflow source changed) unless the resume is forced, except one launched from the rewritten source, which resumes as it is"
+	appliedAdvice = "answer or resume them, with iterion resume --force for one launched before the rewrite"
 )
 
 // keysPerRead bounds the bots one read of the runs collection names, so
@@ -50,9 +55,6 @@ type strandedRun struct {
 	// endedBy is why a cancelled run ended (endedBecause); empty for any
 	// other status, and for a cancelled run that records no reason.
 	endedBy store.RunEndReason
-	// createdAt is when the run was created (store.Run.CreatedAt), zero
-	// when its document records none.
-	createdAt time.Time
 }
 
 // strandingStatuses are the statuses a run is resumed from, the store's
@@ -99,12 +101,12 @@ func endedBecause(reason store.RunEndReason, runErr string) store.RunEndReason {
 }
 
 // strandsLine is the line naming the runs a rewrite of src strands, the
-// census's and the apply's alike: how many, then the runs that wait on an
-// answer or a resume (owesResume) with advice, then the others — a
-// paused_operator run, a cancelled one with why it ended — named without
+// census's and the apply's alike: how many and lead, then the runs that
+// wait on an answer or a resume (owesResume) with advice, then the others —
+// a paused_operator run, a cancelled one with why it ended — named without
 // advice. Every run is counted and named; none is dropped. runs are in id
 // order.
-func strandsLine(src string, runs []strandedRun, advice string) string {
+func strandsLine(src string, runs []strandedRun, lead, advice string) string {
 	var owed, stopped []string
 	for _, r := range runs {
 		name := fmt.Sprintf("%s (%s)", r.id, r.status)
@@ -117,8 +119,7 @@ func strandsLine(src string, runs []strandedRun, advice string) string {
 			stopped = append(stopped, name)
 		}
 	}
-	line := fmt.Sprintf("%s %s: %d run(s) launched from the source as it stands are refused on resume once it is rewritten (the workflow source changed) unless the resume is forced",
-		strandsKind, src, len(runs))
+	line := fmt.Sprintf("%s %s: %d run(s) %s", strandsKind, src, len(runs), lead)
 	if len(owed) > 0 {
 		line += fmt.Sprintf(" — waiting on an answer or a resume: %s; %s", strings.Join(owed, ", "), advice)
 	}
@@ -130,18 +131,17 @@ func strandsLine(src string, runs []strandedRun, advice string) string {
 
 // runDoc is what the step reads of one run document.
 type runDoc struct {
-	ID        string    `bson:"_id"`
-	Status    string    `bson:"status"`
-	BotID     string    `bson:"bot_id"`
-	Tenant    string    `bson:"bot_source_tenant"`
-	EndReason string    `bson:"end_reason"`
-	Error     string    `bson:"error"`
-	CreatedAt time.Time `bson:"created_at"`
+	ID        string `bson:"_id"`
+	Status    string `bson:"status"`
+	BotID     string `bson:"bot_id"`
+	Tenant    string `bson:"bot_source_tenant"`
+	EndReason string `bson:"end_reason"`
+	Error     string `bson:"error"`
 }
 
 // stranded is the run d records, as a strands line names it.
 func (d runDoc) stranded() strandedRun {
-	r := strandedRun{id: d.ID, status: store.RunStatus(d.Status), createdAt: d.CreatedAt}
+	r := strandedRun{id: d.ID, status: store.RunStatus(d.Status)}
 	if r.status == store.RunStatusCancelled {
 		r.endedBy = endedBecause(store.RunEndReason(d.EndReason), d.Error)
 	}
@@ -178,7 +178,7 @@ func strandedRuns(ctx context.Context, runs botsource.Finder, keys []botKey) (ma
 	}
 	nonBlank := bson.D{{Key: "$exists", Value: true}, {Key: "$nin", Value: bson.A{nil, ""}}}
 	opts := options.Find().
-		SetProjection(bson.D{{Key: "_id", Value: 1}, {Key: "status", Value: 1}, {Key: "bot_id", Value: 1}, {Key: "bot_source_tenant", Value: 1}, {Key: "end_reason", Value: 1}, {Key: "error", Value: 1}, {Key: "created_at", Value: 1}}).
+		SetProjection(bson.D{{Key: "_id", Value: 1}, {Key: "status", Value: 1}, {Key: "bot_id", Value: 1}, {Key: "bot_source_tenant", Value: 1}, {Key: "end_reason", Value: 1}, {Key: "error", Value: 1}}).
 		SetSort(bson.D{{Key: "_id", Value: 1}})
 	out := map[botKey][]strandedRun{}
 	for len(bots) > 0 {

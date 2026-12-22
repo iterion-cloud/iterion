@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/botsource"
 	"github.com/iterion-cloud/iterion/pkg/internal/appinfo"
@@ -44,54 +43,51 @@ func strandedOf(docs []runDoc) []strandedRun {
 // pull request closed, said by the typed reason or by the message alone,
 // an operator's cancel, a cancel with no reason — are named without
 // advice, a cancelled one with why it ended, and every run is counted. The
-// census's line and the apply's differ by their advice alone.
+// census's line and the apply's differ by their lead and their advice: the
+// apply's read, once the source is rewritten, also meets a run launched
+// from the rewritten source, which resumes as it is.
 func TestTheStrandsLineAdvisesOnlyTheRunsThatWaitOnAnAnswer(t *testing.T) {
 	runs := strandedOf(strandedFixture)
-	const head = "strands team-a/every (row-every v3): 7 run(s) launched from the source as it stands are refused on resume once it is rewritten (the workflow source changed) unless the resume is forced"
+	const head = "strands team-a/every (row-every v3): 7 run(s) "
 	const owed = " — waiting on an answer or a resume: run-resumable (failed_resumable), run-waiting (paused_waiting_human); "
 	const stopped = " — stopped: run-cancelled (cancelled), run-operator (paused_operator), run-operator-cancel (cancelled, operator), run-pr-closed (cancelled, pr_closed), run-pr-prose (cancelled, pr_closed)"
-	for advice, want := range map[string]string{
-		censusAdvice:  head + owed + "answer or resume them before --apply" + stopped,
-		appliedAdvice: head + owed + "answer or resume them with iterion resume --force" + stopped,
-	} {
-		if got := strandsLine("team-a/every (row-every v3)", runs, advice); got != want {
-			t.Fatalf("strands line:\n got %s\nwant %s", got, want)
-		}
+	census := head + "launched from the source as it stands are refused on resume once it is rewritten (the workflow source changed) unless the resume is forced" +
+		owed + "answer or resume them before --apply" + stopped
+	applied := head + "read once it was rewritten are refused on resume (the workflow source changed) unless the resume is forced, except one launched from the rewritten source, which resumes as it is" +
+		owed + "answer or resume them, with iterion resume --force for one launched before the rewrite" + stopped
+	if got := strandsLine("team-a/every (row-every v3)", runs, censusLead, censusAdvice); got != census {
+		t.Fatalf("the census's strands line:\n got %s\nwant %s", got, census)
+	}
+	if got := strandsLine("team-a/every (row-every v3)", runs, appliedLead, appliedAdvice); got != applied {
+		t.Fatalf("the apply's strands line:\n got %s\nwant %s", got, applied)
 	}
 	sv, err := (&Step{}).survey(context.Background(), scanSlice([]botsource.BotSource{everyConstructRow()}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	notes := sv.report(nil, map[botKey][]strandedRun{{tenant: "team-a", slug: "every"}: runs})
-	if !slices.Contains(notes, head+owed+censusAdvice+stopped) || !strings.HasSuffix(notes[0], "; 7 run(s) of a source to rewrite resume only forced once it is") {
+	if !slices.Contains(notes, census) || !strings.HasSuffix(notes[0], "; 7 run(s) of a source to rewrite resume only forced once it is") {
 		t.Fatalf("the census report does not name the seven runs as its strands line does:\n%s", strings.Join(notes, "\n"))
 	}
 }
 
 // Once it has written, the apply reads the runs of the sources it wrote —
-// and of those alone — that the rewrite strands, and its notes name them
-// after the count line, as the census's strands line does, with the advice
-// that holds once the source is rewritten: the runs created before the
-// source's write returned, at that instant, or at no recorded instant. A
-// run created after it was launched from the rewritten source and is named
-// nowhere, nor is a run of a source the apply did not write; the next
-// apply starts from nothing.
+// and of those alone — that the rewrite strands, and its notes name every
+// one of them after the count line, with the lead and the advice that hold
+// once the source is rewritten. A run of a source it did not write is
+// named nowhere, and the next apply starts from nothing.
 func TestTheApplyNotesNameTheRunsOfTheSourcesItWrote(t *testing.T) {
 	ctx := context.Background()
 	every, other := botKey{tenant: "team-a", slug: "every"}, botKey{tenant: "team-b", slug: "loose"}
-	writtenAt := time.Date(2026, 12, 22, 18, 0, 0, 0, time.UTC)
-	fixture := strandedOf(strandedFixture)
-	fixture[0].createdAt = writtenAt
-	fixture[1].createdAt = writtenAt.Add(-time.Hour)
 	var asked [][]botKey
 	s := &Step{runs: func(_ context.Context, keys []botKey) (map[botKey][]strandedRun, error) {
 		asked = append(asked, slices.Clone(keys))
 		return map[botKey][]strandedRun{
-			every: append(slices.Clone(fixture), strandedRun{id: "run-launched-on-the-rewrite", status: store.RunStatusPausedWaitingHuman, createdAt: writtenAt.Add(time.Millisecond)}),
+			every: strandedOf(strandedFixture),
 			other: {{id: "run-of-a-held-row", status: store.RunStatusPausedWaitingHuman}},
 		}, nil
 	}}
-	s.noteRuns(ctx, nil, []rewritten{{key: every, source: "team-a/every (row-every v3)", at: writtenAt}})
+	s.noteRuns(ctx, nil, []rewritten{{key: every, source: "team-a/every (row-every v3)"}})
 	if fmt.Sprint(asked) != fmt.Sprint([][]botKey{{every}}) {
 		t.Fatalf("the apply read the runs of %v, want those of the one source it wrote", asked)
 	}
@@ -100,13 +96,11 @@ func TestTheApplyNotesNameTheRunsOfTheSourcesItWrote(t *testing.T) {
 		strings.Contains(notes[0], "the census names them") {
 		t.Fatalf("the apply's notes:\n%s\nwant the count line naming seven runs, then their strands line", strings.Join(notes, "\n"))
 	}
-	if want := strandsLine("team-a/every (row-every v3)", strandedOf(strandedFixture), appliedAdvice); notes[1] != want {
+	if want := strandsLine("team-a/every (row-every v3)", strandedOf(strandedFixture), appliedLead, appliedAdvice); notes[1] != want {
 		t.Fatalf("the apply's strands line:\n got %s\nwant %s", notes[1], want)
 	}
-	for _, unnamed := range []string{"run-of-a-held-row", "run-launched-on-the-rewrite"} {
-		if strings.Contains(strings.Join(notes, "\n"), unnamed) {
-			t.Fatalf("the apply names %s, a run the rewrite does not strand:\n%s", unnamed, strings.Join(notes, "\n"))
-		}
+	if strings.Contains(strings.Join(notes, "\n"), "run-of-a-held-row") {
+		t.Fatalf("the apply names a run of a source it did not write:\n%s", strings.Join(notes, "\n"))
 	}
 	if _, err := s.Apply(ctx, migrate.Target{Backend: migrate.BackendFS}, 1); err == nil {
 		t.Fatal("an apply on a filesystem target succeeded")
