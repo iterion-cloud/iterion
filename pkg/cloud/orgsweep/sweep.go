@@ -77,6 +77,10 @@ var teamScopedCollections = []string{
 	// inbound webhooks (pkg/webhooks)
 	"webhook_configs", "webhook_deliveries", "webhook_quotas",
 	"webhook_deferred_launches",
+	// the label memory of the issue lane (pkg/webhooks): what the issue's
+	// label set was at its last delivery — tenant data that never expires
+	// on its own, so the purge is what removes it
+	"webhook_issue_labels",
 	// native board (pkg/dispatcher/boardmongo)
 	"board_issues", "board_config", "board_events", "trigger_effects",
 	// cloud schedules (pkg/cloudsched)

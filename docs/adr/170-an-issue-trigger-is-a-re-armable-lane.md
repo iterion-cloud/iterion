@@ -1,7 +1,7 @@
 # ADR-170 — An issue trigger is a re-armable lane: its claims form a sequence, and an event is known by the forge's delivery id
 
 - **Status**: Accepted — the operator decided it on 2026-11-18, after the change that implements it landed (#3373, PR #3389, `e4bdfc52e`).
-- **Amended by**: [ADR-172](172-a-forge-delivery-is-routed-by-the-subscriptions-its-integration-projects.md)
+- **Amended by**: [ADR-172](172-a-forge-delivery-is-routed-by-the-subscriptions-its-integration-projects.md) and [ADR-192](192-a-forge-that-reports-label-changes-as-a-set-joins-the-issue-lane-through-a-label-memory.md)
 - **Date**: 2026-11-18
 - **Deciders**: jo (the decision), Claude (the design and the implementation), codex gpt-6-sol (three adversarial review rounds)
 - **Relates to**: [ADR-034](034-webhook-dual-mode-auth-token-header-vs-body-hmac.md) (webhook authentication) · [ADR-138](138-forge-provisioning-immutable-identities.md) (provisioned hook identities) · [ADR-168](168-an-event-source-is-a-connector-package.md) (its dedup identity for connector deliveries is the signed body; this record states the forge-issue counterpart)
@@ -62,7 +62,7 @@ If the delivery store, the run store or the board cannot be read, the delivery a
 ## Not decided here
 
 - [#3386](https://github.com/iterion-cloud/iterion/issues/3386) — the loser of a takeover race whose read-back fails is answered 200 duplicate and recorded nowhere; the fix (a 5xx) touches the shared launch tail.
-- [#3387](https://github.com/iterion-cloud/iterion/issues/3387) — Forgejo has no issue-label trigger; when it gets one, it joins this lane.
+- [#3387](https://github.com/iterion-cloud/iterion/issues/3387) — Forgejo has no issue-label trigger; when it gets one, it joins this lane. It joined it on 2026-12-18: [ADR-192](192-a-forge-that-reports-label-changes-as-a-set-joins-the-issue-lane-through-a-label-memory.md), which also restates §2 for a forge whose delivery id names the delivery task.
 - `overlap: supersede` on the board lane.
 
 ## Witnesses this record owes

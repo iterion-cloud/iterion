@@ -70,6 +70,15 @@ func (s *Server) handleForgejoWebhook(w http.ResponseWriter, r *http.Request) {
 		// comment. Routes through the command registry to its bot.
 		s.handlePRForgeComment(ctx, w, r, cfg, webhooks.ProviderForgejo, body, payloadHash, srcIP)
 		return
+	case prforge.EventHeaderIssues:
+		// Issue lifecycle path, shared with GitHub (webhooks_github.go): a
+		// label added to an issue — read against the label memory, since a
+		// Forgejo/Gitea hook reports the resulting set — or a zero-touch
+		// open launches an implementer bot that opens a PR back-linked to
+		// the issue. The header value is "issues" for the issue's opening and
+		// for each of its label changes alike.
+		s.handlePRForgeIssues(ctx, w, r, cfg, webhooks.ProviderForgejo, body, payloadHash, srcIP)
+		return
 	case prforge.EventHeaderPullRequest:
 		// fall through to the PR auto-review path below.
 	default:

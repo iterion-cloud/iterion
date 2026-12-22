@@ -1037,6 +1037,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		WebhookDeliveries:           stores.webhooks.Deliveries,
 		WebhookCounter:              stores.webhooks.Counter,
 		WebhookDeferred:             stores.webhooks.Deferred,
+		WebhookIssueLabels:          stores.webhooks.IssueLabels,
 		ConnectorIntakes:            intake.NewMongoStore(st.DB()),
 		ConnectorPollers:            poller.NewMongoStore(st.DB()),
 		ConnectorIntakeRetention:    intakeRetention,

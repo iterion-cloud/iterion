@@ -20,14 +20,14 @@ import (
 const envForgeRoutingDefault = "ITERION_FORGE_ROUTING_DEFAULT"
 
 // forgeIssueDelivery is the provider-normalized issue event the spine router
-// consumes (ADR-172, plan forge_spine_event.go): everything both providers
-// carry on an issues delivery, flattened once so the router and its var
+// consumes (ADR-172, plan forge_spine_event.go): everything a provider
+// carries on an issues delivery, flattened once so the router and its var
 // builders never re-read a provider payload. Added is the added-label list in
 // payload order, filtered to the labels that pass the repository allowlist.
 type forgeIssueDelivery struct {
 	Provider                webhooks.Provider
 	ProjectPath             string
-	ProjectID               int64 // GitLab
+	ProjectID               int64 // GitLab; GitHub and Forgejo/Gitea name the project by its path
 	Number                  int
 	Title, Body, URL, State string
 	// Labels is the issue's current label set; Added is what this event
@@ -35,14 +35,20 @@ type forgeIssueDelivery struct {
 	Labels                    []string
 	Added                     []string
 	CloneURL, RepoRef, Sender string
+	// PayloadHash is the sha256 of the delivery's body — what names the
+	// event when the forge sends no id its redeliveries keep (Forgejo,
+	// Gitea). The handler sets it once the body is verified.
+	PayloadHash string
 }
 
-// githubIssueDelivery flattens a parsed GitHub issues event. The payload
-// carries one added label per event; it joins Added only when it passes the
-// repository allowlist — the same gate the handler ran before routing here.
-func githubIssueDelivery(cfg webhooks.Config, p prforge.ParsedIssue) forgeIssueDelivery {
+// prforgeIssueDelivery flattens a parsed GitHub or Forgejo/Gitea issues
+// event (one wire shape). added is what the event added, as its handler
+// judged it — GitHub's .label, Forgejo's difference against the label
+// memory — and joins Added only when it passes the repository allowlist,
+// the same gate the handler ran before routing here.
+func prforgeIssueDelivery(cfg webhooks.Config, provider webhooks.Provider, p prforge.ParsedIssue, added []string) forgeIssueDelivery {
 	d := forgeIssueDelivery{
-		Provider:    webhooks.ProviderGitHub,
+		Provider:    provider,
 		ProjectPath: p.ProjectPath,
 		Number:      int(p.IssueNumber),
 		Title:       p.IssueTitle,
@@ -53,10 +59,30 @@ func githubIssueDelivery(cfg webhooks.Config, p prforge.ParsedIssue) forgeIssueD
 		CloneURL:    p.CloneURL,
 		Sender:      p.SenderLogin,
 	}
-	if p.LabelName != "" && webhooks.MatchLabel(cfg.LabelAllowlist, p.LabelName) {
-		d.Added = []string{p.LabelName}
+	for _, label := range added {
+		if webhooks.MatchLabel(cfg.LabelAllowlist, label) {
+			d.Added = append(d.Added, label)
+		}
 	}
 	return d
+}
+
+// githubIssueDelivery flattens a parsed GitHub issues event. The payload
+// carries one added label per event, under .label.
+func githubIssueDelivery(cfg webhooks.Config, p prforge.ParsedIssue) forgeIssueDelivery {
+	var added []string
+	if p.LabelName != "" {
+		added = []string{p.LabelName}
+	}
+	return prforgeIssueDelivery(cfg, webhooks.ProviderGitHub, p, added)
+}
+
+// forgejoIssueDelivery flattens a parsed Forgejo/Gitea issues event. A
+// label change carries the issue's whole resulting set and no added label;
+// added is what the handler diffed it down to (forge_issue_labels.go), in
+// the issue's own label order.
+func forgejoIssueDelivery(cfg webhooks.Config, p prforge.ParsedIssue, added []string) forgeIssueDelivery {
+	return prforgeIssueDelivery(cfg, webhooks.ProviderForgejo, p, added)
 }
 
 // gitlabIssueDelivery flattens a parsed GitLab issue hook. One event can add
@@ -93,7 +119,7 @@ func gitlabIssueDelivery(cfg webhooks.Config, p gitlab.ParsedIssue) forgeIssueDe
 // or the body hash when the forge sends none. The ID holds no run id.
 func (d forgeIssueDelivery) event(cfg webhooks.Config, meta webhookEventMeta) trigger.Event {
 	return trigger.Event{
-		ID:       "forge:" + string(d.Provider) + ":" + forgeBindingOf(cfg) + ":" + laneEvent{DeliveryID: meta.DeliveryID}.key(),
+		ID:       "forge:" + string(d.Provider) + ":" + forgeBindingOf(cfg) + ":" + laneEvent{PayloadHash: d.PayloadHash, DeliveryID: meta.DeliveryID}.key(),
 		Source:   trigger.SourceForge,
 		Kind:     bundle.ForgeEventIssueLabeled,
 		Action:   trigger.ForgeIssueAction,
@@ -116,30 +142,30 @@ func (d forgeIssueDelivery) event(cfg webhooks.Config, meta webhookEventMeta) tr
 }
 
 // legacyBaseString renders the legacy idempotency base of one trigger — the
-// exact pre-hash strings webhooks_github.go's and webhooks_gitlab.go's issue
-// lanes key on — so a spine target's bot-scoped chains and a rollback's reads
-// derive from the same bytes legacy hashed. GitHub carries no branch: the
-// ref half of the key is the empty string, as the handler has always written.
+// pre-hash string the provider's legacy issue lane keys on — so a spine
+// target's bot-scoped chains and a rollback's reads derive from the same
+// bytes legacy hashed. GitHub and Forgejo/Gitea name the project by its path
+// and carry no branch: the ref half of the key is the empty string, as the
+// handler has always written; GitLab names the project by its id.
 func (d forgeIssueDelivery) legacyBaseString(cfg webhooks.Config, trigger string) string {
-	if d.Provider == webhooks.ProviderGitLab {
+	switch d.Provider {
+	case webhooks.ProviderGitLab:
 		return fmt.Sprintf("gl|issue|%s|%s|%d|%d|%s", cfg.TenantID, cfg.ID, d.ProjectID, d.Number, trigger)
+	case webhooks.ProviderForgejo:
+		return fmt.Sprintf("fj|issue|%s|%s|%s|%d|%s", cfg.TenantID, cfg.ID, d.ProjectPath, d.Number, trigger)
+	default:
+		return fmt.Sprintf("gh|issue|%s|%s|%s|%d|%s", cfg.TenantID, cfg.ID, d.ProjectPath, d.Number, trigger)
 	}
-	return fmt.Sprintf("gh|issue|%s|%s|%s|%d|%s", cfg.TenantID, cfg.ID, d.ProjectPath, d.Number, trigger)
 }
 
-// legacyTrigger names the trigger legacy used for THIS event: the added
-// label on GitHub (the payload carries one), GitLab's
-// webhooks.FirstMatchingLabel in payload order. It is read only for this
-// event's identity — the smallest matching label, not this, is what a spine
-// target claims its lane under.
+// legacyTrigger names the trigger legacy used for THIS event: the first
+// added label that passes the repository gate. GitLab and Forgejo can add
+// several labels in one event and legacy keyed on the first of them; GitHub
+// adds one, so its first is its only. It is read only for this event's
+// identity — the smallest matching label, not this, is what a spine target
+// claims its lane under.
 func (d forgeIssueDelivery) legacyTrigger(cfg webhooks.Config) string {
-	if d.Provider == webhooks.ProviderGitLab {
-		return webhooks.FirstMatchingLabel(cfg.LabelAllowlist, d.Added)
-	}
-	if len(d.Added) == 0 {
-		return ""
-	}
-	return d.Added[0]
+	return webhooks.FirstMatchingLabel(cfg.LabelAllowlist, d.Added)
 }
 
 // legacyString renders the legacy lane's base, hashed: the chain every

@@ -3,6 +3,7 @@ package webhooks
 import (
 	"context"
 	"errors"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -364,6 +365,56 @@ func (s *MemoryDeferredLaunchStore) DeleteBySubject(_ context.Context, subjectKe
 	defer s.mu.Unlock()
 	delete(s.rows, subjectKey)
 	return nil
+}
+
+// MemoryIssueLabelStore is an in-process IssueLabelStore. Keep its
+// semantics in lock-step with MongoIssueLabelStore.
+type MemoryIssueLabelStore struct {
+	mu   sync.RWMutex
+	rows map[string]IssueLabels // by IssueLabels.ID
+}
+
+func NewMemoryIssueLabelStore() *MemoryIssueLabelStore {
+	return &MemoryIssueLabelStore{rows: make(map[string]IssueLabels)}
+}
+
+func (s *MemoryIssueLabelStore) Get(_ context.Context, key string) (IssueLabels, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rec, ok := s.rows[key]
+	if !ok {
+		return IssueLabels{}, ErrNotFound
+	}
+	return cloneIssueLabels(rec), nil
+}
+
+func (s *MemoryIssueLabelStore) Remember(_ context.Context, rec IssueLabels) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// The check and the write share one lock: a record that moved since its
+	// event was judged is not overwritten, and only a newer event moves it.
+	prev, ok := s.rows[rec.ID]
+	if prev.Rev != rec.Rev {
+		return false, ErrIssueLabelsMoved
+	}
+	if ok && IssueLabelsStale(rec.IssueUpdatedAt, prev.IssueUpdatedAt) {
+		return false, nil // a NEWER event is already remembered
+	}
+	rec.Rev++
+	s.rows[rec.ID] = cloneIssueLabels(rec)
+	return true, nil
+}
+
+// cloneIssueLabels copies every slice of a record, so the store and its
+// caller never share one.
+func cloneIssueLabels(rec IssueLabels) IssueLabels {
+	rec.Labels = slices.Clone(rec.Labels)
+	rec.Second.Base = slices.Clone(rec.Second.Base)
+	rec.Second.Credited = slices.Clone(rec.Second.Credited)
+	rec.Second.Gone = slices.Clone(rec.Second.Gone)
+	rec.Seen.Added = slices.Clone(rec.Seen.Added)
+	rec.Change.Added = slices.Clone(rec.Change.Added)
+	return rec
 }
 
 // MemoryCounter is an in-process monthly Counter. Production uses the

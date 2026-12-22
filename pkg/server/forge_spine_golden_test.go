@@ -20,7 +20,9 @@ import (
 // config that never flipped: the HTTP bodies, the idempotency keys and the
 // card labels the two providers' lanes answered before ADR-172 are pinned
 // here, so the spine cut cannot disturb an integration that never left
-// legacy. The goldens are green by construction — they were recorded on the
+// legacy. The shared handler (handlePRForgeIssues) now serves Forgejo too
+// (#3387): these recorded bytes are the proof that it answers GitHub's and
+// GitLab's deliveries as two separate handlers did. The goldens are green by construction — they were recorded on the
 // legacy path — and only their mutation proves them: routing the issues lane
 // by spine BY DEFAULT (forgeRoutingFor answering spine for a lane the config
 // leaves unset) must red this test, because a never-flipped config would
@@ -108,6 +110,9 @@ func spineCardIDOf(t *testing.T, w *httptest.ResponseRecorder) string {
 
 func TestIssueLabeled_LegacyRouting_ByteIdentical(t *testing.T) {
 	for _, f := range laneForges() {
+		if !f.predatesTheSpine {
+			continue // a lane younger than the router has no recorded bytes
+		}
 		t.Run(f.name, func(t *testing.T) {
 			tokens := map[string]string{}
 			var lines []string

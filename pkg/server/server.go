@@ -264,6 +264,8 @@ type Server struct {
 	oauthPending    secrets.OAuthPendingStore
 	webhookConfigs  webhooks.ConfigStore
 	webhookDeferred webhooks.DeferredLaunchStore
+	// webhookIssueLabels is the label memory of the issue lane (cfg.WebhookIssueLabels).
+	webhookIssueLabels webhooks.IssueLabelStore
 	// syncDebounce is the quiet window a synchronize-lane review launch
 	// waits for (ITERION_WEBHOOK_SYNC_DEBOUNCE; 0 = launch immediately).
 	syncDebounce      time.Duration
@@ -1061,6 +1063,7 @@ func New(cfg Config, logger *iterlog.Logger) *Server {
 		connectorIntakes:     cfg.ConnectorIntakes,
 		connectorPollers:     cfg.ConnectorPollers,
 		webhookDeferred:      cfg.WebhookDeferred,
+		webhookIssueLabels:   cfg.WebhookIssueLabels,
 		syncDebounce:         webhookSyncDebounceFromEnv(),
 		orgUsage:             cfg.OrgUsage,
 		orgDefaults:          cfg.OrgDefaults,
