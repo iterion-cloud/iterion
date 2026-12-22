@@ -224,7 +224,7 @@ func matchSessionFile(backend, root, sessionID, p string, info os.FileInfo) (rel
 		return "", false
 	}
 	base := info.Name()
-	if skipAuthName(base) || isHardlink(info) {
+	if skipAuthName(base) {
 		return "", false
 	}
 	if !sessionFileNameMatches(backend, sessionID, base) {
@@ -251,7 +251,59 @@ func sessionFileNameMatches(backend, sessionID, base string) bool {
 	}
 }
 
-// CollectBySessionID gathers regular files under root for sessionID.
+// fileLinks reads the link count of an open file: linkCount, the platform's
+// reading. Tests replace it to drive an unreadable count.
+var fileLinks = linkCount
+
+// openSessionFile opens a file the walk matched, without following a symlink
+// or reparse point at its name, and holds the handle to the walked regular
+// file with exactly one name. A file with more than one name is a hard link,
+// possibly to a file outside root (a credential under a session file's
+// name), and one with none was removed since the walk: neither is packed
+// (ok false, no error). A link count that cannot be read, or a handle that is
+// no longer the walked regular file, is an error, so no file is packed on a
+// guess. The caller reads the body from the returned handle: nothing opens
+// the name again between the check and the read.
+func openSessionFile(p string, walked os.FileInfo) (f *os.File, ok bool, err error) {
+	f, err = openNoFollow(p)
+	if err != nil {
+		return nil, false, fmt.Errorf("sessionpack: %w", err)
+	}
+	ok, err = singleNamedRegular(f, p, walked)
+	if err != nil || !ok {
+		_ = f.Close()
+		return nil, false, err
+	}
+	return f, true, nil
+}
+
+// singleNamedRegular reports whether the open file f is the walked regular
+// file and has exactly one name. On Unix the walk's FileInfo carries the
+// device and inode it saw, so os.SameFile also refuses a file reached
+// through a parent directory swapped since. On Windows it reads the walked
+// file's ID from the path when compared, so there the regular-file check is
+// what refuses a reparse point put under the name since the walk.
+func singleNamedRegular(f *os.File, p string, walked os.FileInfo) (bool, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return false, fmt.Errorf("sessionpack: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return false, fmt.Errorf("sessionpack: %s is no longer a regular file (mode %v)", p, info.Mode())
+	}
+	if !os.SameFile(walked, info) {
+		return false, fmt.Errorf("sessionpack: %s opens another file than the walk found", p)
+	}
+	links, err := fileLinks(f, info)
+	if err != nil {
+		return false, fmt.Errorf("sessionpack: link count of %s: %w", p, err)
+	}
+	return links == 1, nil
+}
+
+// CollectBySessionID gathers the session files under root for sessionID:
+// regular files with one name, each read from the handle its checks ran on.
+// An error opening, checking or reading a matched file is returned.
 func CollectBySessionID(root, sessionID, backend string) ([]File, error) {
 	var files []File
 	err := filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
@@ -262,9 +314,17 @@ func CollectBySessionID(root, sessionID, backend string) ([]File, error) {
 		if !ok {
 			return nil
 		}
-		body, err := os.ReadFile(p)
-		if err != nil {
+		f, ok, err := openSessionFile(p, info)
+		if err != nil || !ok {
 			return err
+		}
+		body, err := io.ReadAll(f)
+		closeErr := f.Close()
+		if err != nil {
+			return fmt.Errorf("sessionpack: %w", err)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("sessionpack: %w", closeErr)
 		}
 		files = append(files, File{Name: rel, Body: body})
 		return nil
@@ -272,19 +332,25 @@ func CollectBySessionID(root, sessionID, backend string) ([]File, error) {
 	return files, err
 }
 
-// HasFile reports whether a session file exists under root without
-// reading file bodies.
+// HasFile reports whether a session file CollectBySessionID would pack
+// exists under root, without reading file bodies. A matched file whose
+// checks fail is not one.
 func HasFile(root, sessionID, backend string) bool {
 	found := false
 	_ = filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
-		if _, ok := matchSessionFile(backend, root, sessionID, p, info); ok {
-			found = true
-			return filepath.SkipAll
+		if _, ok := matchSessionFile(backend, root, sessionID, p, info); !ok {
+			return nil
 		}
-		return nil
+		f, ok, err := openSessionFile(p, info)
+		if err != nil || !ok {
+			return nil
+		}
+		_ = f.Close()
+		found = true
+		return filepath.SkipAll
 	})
 	return found
 }

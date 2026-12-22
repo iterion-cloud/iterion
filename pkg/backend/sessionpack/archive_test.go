@@ -1,8 +1,10 @@
 package sessionpack
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -67,6 +69,123 @@ func TestCollectSkipsHardlink(t *testing.T) {
 	}
 	if len(files) != 0 {
 		t.Fatalf("hardlinked session file was packed: %+v", files)
+	}
+}
+
+// A link count the platform cannot read packs nothing: the error reaches
+// CollectBySessionID's caller, and HasFile reports no session file.
+func TestCollectRefusesAnUnreadableLinkCount(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "sess-1.jsonl"), []byte("ok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unreadable := errors.New("link count unreadable")
+	saved := fileLinks
+	fileLinks = func(*os.File, os.FileInfo) (uint64, error) { return 0, unreadable }
+	t.Cleanup(func() { fileLinks = saved })
+
+	files, err := CollectBySessionID(root, "sess-1", "claude_code")
+	if !errors.Is(err, unreadable) {
+		t.Fatalf("CollectBySessionID error = %v, want the unreadable link count", err)
+	}
+	if len(files) != 0 {
+		t.Fatalf("packed %+v with an unreadable link count", files)
+	}
+	if HasFile(root, "sess-1", "claude_code") {
+		t.Fatal("HasFile reports a session file whose link count is unreadable")
+	}
+}
+
+// walkedSessionFile writes root/sess-1.jsonl and returns its path and the
+// os.FileInfo a walk of root gives it.
+func walkedSessionFile(t *testing.T) (string, os.FileInfo) {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "sess-1.jsonl")
+	if err := os.WriteFile(p, []byte("session"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	walked, err := os.Lstat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p, walked
+}
+
+// A symlink put under the walked name after the walk is refused by the open
+// itself, even when it leads back to the walked file: the open does not
+// follow a symlink or reparse point at the name.
+func TestOpenSessionFileRefusesASymlinkSwappedInAfterTheWalk(t *testing.T) {
+	p, walked := walkedSessionFile(t)
+	aside := p + ".aside"
+	if err := os.Rename(p, aside); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(aside, p); err != nil {
+		t.Skipf("symlinks not supported: %v", err)
+	}
+	f, ok, err := openSessionFile(p, walked)
+	if err == nil {
+		_ = f.Close()
+		t.Fatalf("opened the symlink swapped in under %s (ok=%v)", p, ok)
+	}
+}
+
+// A regular file renamed over the walked name after the walk is another file
+// than the one the walk found, and is refused: on Unix a parent directory
+// swapped for a symlink reaches a file outside root this way.
+func TestOpenSessionFileRefusesAnotherFileUnderTheWalkedName(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a walked os.FileInfo reads its Windows file ID from the path when compared, so it names what the path holds at the open; the no-follow open guards the name there")
+	}
+	p, walked := walkedSessionFile(t)
+	other := filepath.Join(t.TempDir(), "credential")
+	if err := os.WriteFile(other, []byte("SECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(other, p); err != nil {
+		t.Fatal(err)
+	}
+	f, ok, err := openSessionFile(p, walked)
+	if err == nil {
+		_ = f.Close()
+		t.Fatalf("opened another file than the walked one under %s (ok=%v)", p, ok)
+	}
+}
+
+// A parent directory swapped for a symlink after the walk leads the open to
+// a file outside root with one name of its own: the open follows a symlink
+// above the name, and the identity check refuses the file it reaches.
+func TestOpenSessionFileRefusesAFileReachedThroughASwappedParent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a walked os.FileInfo reads its Windows file ID from the path when compared, so it names what the path holds at the open")
+	}
+	root := t.TempDir()
+	dir := filepath.Join(root, "projects")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, "sess-1.jsonl")
+	if err := os.WriteFile(p, []byte("session"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	walked, err := os.Lstat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "sess-1.jsonl"), []byte("SECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(dir, dir+".aside"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, dir); err != nil {
+		t.Fatal(err)
+	}
+	f, ok, err := openSessionFile(p, walked)
+	if err == nil {
+		_ = f.Close()
+		t.Fatalf("opened %s through the swapped parent (ok=%v)", p, ok)
 	}
 }
 
