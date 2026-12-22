@@ -97,6 +97,9 @@ func checkQ05Mongo(t *testing.T, uri string, fail bool) {
 		exec, err := runview.BuildExecutor(runview.ExecutorSpec{
 			Ctx: runCtx, Workflow: wf, Store: s, Runs: s, RunID: runID, Logger: logger,
 			StoreDir: t.TempDir(), WorkDir: ws, SandboxProbeWorkDir: ws,
+			// The engine below runs with sandbox "none" and the bot is the
+			// witness's own: both questions are decided, not omitted.
+			BotID: wf.Name, SandboxOverride: "none", SandboxTiersKnown: true,
 			ACPProviders: []acp.TurnProvider{*q.Provider()},
 		})
 		if err != nil {
