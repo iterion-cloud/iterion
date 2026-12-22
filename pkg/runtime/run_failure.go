@@ -510,8 +510,11 @@ func (e *Engine) handleContextDoneWithDetail(rs *runState, nodeID string, ctxErr
 
 	// A drain and a timeout park the run for a resume to go on from: a spend
 	// the run refused to book ends it instead, so the resume — a redelivery,
-	// an auto-resume — never passes it. An operator's cancel stays theirs.
-	operatorCancel := errors.Is(ctxErr, context.Canceled) && !errors.Is(context.Cause(rs.ctx), ErrRunInterrupted)
+	// an auto-resume — never passes it. An operator's cancel stays theirs. A
+	// subbot child the parent's fan-out cancelled is stopped by the engine,
+	// not an operator: it ends on its refusal too, which its parent latches.
+	cause := context.Cause(rs.ctx)
+	operatorCancel := errors.Is(ctxErr, context.Canceled) && !errors.Is(cause, ErrRunInterrupted) && !errors.Is(cause, errFanOutCancelledBranches)
 	if stop := rs.spendRefusalStop(nodeID); stop != nil && !operatorCancel {
 		return e.failRunErrWithCheckpoint(rs, nodeID, stop)
 	}
@@ -679,8 +682,9 @@ type SubbotStoppedError struct {
 	NodeID string
 	Source string
 	// Cause is context.Cause of the parent's context: ErrRunInterrupted for
-	// a drain, context.DeadlineExceeded for a deadline, the context error
-	// itself for a plain cancel.
+	// a drain, context.DeadlineExceeded for a deadline,
+	// errFanOutCancelledBranches for a branch its fan-out cancelled, the
+	// context error itself for a plain cancel.
 	Cause error
 	Child error
 	// ctxErr is the parent context's Err(), the identity the run-level

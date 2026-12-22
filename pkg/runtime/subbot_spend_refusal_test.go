@@ -120,3 +120,187 @@ func TestASubbotChildsRefusedSpendEndsTheParentAtTheJoin(t *testing.T) {
 		}
 	}
 }
+
+// inFlightRefusingChild runs a real child engine whose node "a" closes in
+// once it runs, waits until its context ends, then reports a figure no
+// booking can hold beside the context's error: an attempt cut while it was
+// spending, reporting what it spent.
+func inFlightRefusingChild(st store.RunStore, childRunID string, in chan<- struct{}) SubbotRunner {
+	return func(ctx context.Context, req SubbotRequest) (map[string]any, error) {
+		exec := ctxNodeExecutor{stubExecutor: newStubExecutor(), a: func(ctx context.Context) (map[string]any, error) {
+			close(in)
+			<-ctx.Done()
+			return map[string]any{"_tokens": -5000}, ctx.Err()
+		}}
+		inv, err := prepareResourceInvocation(ctx, st, childRunID, req.ParentRunID)
+		if err != nil {
+			return nil, fmt.Errorf("scenario broken: prepare the child's invocation: %w", err)
+		}
+		return nil, New(refusedSpendWorkflow(&ir.AgentNode{BaseNode: ir.BaseNode{ID: "a"}}), st, exec, WithParentRunID(req.ParentRunID)).Run(inv.Context, childRunID, nil)
+	}
+}
+
+// A subbot child whose node is in flight when its parent's fan-out cancels
+// the child's branch — a sibling child's failure under wait_all, a sibling's
+// budget trip under best_effort, a sibling's human pause under either — and
+// whose cut attempt reports a figure no booking can hold refused a spend. The
+// fan-out's cancel is the engine's, not an operator's: the child ends
+// SPEND_REFUSED, never the CANCELLED an operator's cancel records, and its
+// parent ends on the refusal at the fan-out — not on the sibling's
+// EXECUTION_FAILED or BUDGET_EXCEEDED, both of which a retry layer re-drives,
+// nor parked on the sibling's question, whose answer would run the child
+// again — whichever branch runs the child. An operator's cancel reaching the
+// same child stays the operator's, in the child and in the parent.
+func TestASubbotChildRefusingAsItsFanOutCancelsItEndsTheParentOnTheRefusal(t *testing.T) {
+	requireEnded := func(t *testing.T, s store.RunStore, childRunID string, runErr error, joinCalls int, router, subbot string) {
+		t.Helper()
+		child := loadEndedRun(t, s, childRunID)
+		if child.status != store.RunStatusFailedResumable || child.code != store.FailureSpendRefused {
+			t.Fatalf("child %s ended %s (%s): %q; want its refusal, failed_resumable (SPEND_REFUSED)", childRunID, child.status, child.code, child.run.Error)
+		}
+		requireBestEffortJoinEndedOnRefusal(t, runErr, loadEndedRun(t, s, "run"), joinCalls, router)
+		if !strings.Contains(runErr.Error(), subbot) {
+			t.Fatalf("Engine.Run = %v; want the refusal naming the subbot that ran the child, %s", runErr, subbot)
+		}
+	}
+	twoItems := func(exec *stubExecutor, joinCalls *int) {
+		exec.on("entry", func(map[string]any) (map[string]any, error) {
+			return map[string]any{"items": []any{item("A"), item("B")}}, nil
+		})
+		exec.on("collect", func(map[string]any) (map[string]any, error) {
+			*joinCalls++
+			return map[string]any{"done": true}, nil
+		})
+	}
+	for _, refused := range []string{"A", "B"} {
+		t.Run("wait_all, the sibling child fails/item "+refused+" refused", func(t *testing.T) {
+			s := tmpStore(t)
+			in := make(chan struct{})
+			refusing := inFlightRefusingChild(s, "child-"+refused, in)
+			runner := func(ctx context.Context, req SubbotRequest) (map[string]any, error) {
+				if req.Vars["ticket"] == refused {
+					return refusing(ctx, req)
+				}
+				<-in
+				return nil, errors.New("the sibling child exploded")
+			}
+			joinCalls := 0
+			exec := newStubExecutor()
+			twoItems(exec, &joinCalls)
+			err := New(subbotFanOutWorkflow(true, 2), s, exec, WithSubbotRunner(runner)).Run(context.Background(), "run", nil)
+			requireEnded(t, s, "child-"+refused, err, joinCalls, "dispatch", `subbot "run_child" (source "child.bot")`)
+		})
+	}
+	for _, refused := range []string{"a", "b"} {
+		t.Run("best_effort, the sibling trips the budget/branch "+refused+" refused", func(t *testing.T) {
+			wf := bestEffortJoinWorkflow(&ir.Budget{MaxTokens: 1000})
+			wf.Nodes[refused] = &ir.SubbotNode{BaseNode: ir.BaseNode{ID: refused}, Source: "child.bot", Isolated: true}
+			sibling := map[string]string{"a": "b", "b": "a"}[refused]
+			s := tmpStore(t)
+			in := make(chan struct{})
+			joinCalls := 0
+			exec := newStubExecutor()
+			exec.on("entry", func(map[string]any) (map[string]any, error) { return map[string]any{"_tokens": 10}, nil })
+			exec.on(sibling, func(map[string]any) (map[string]any, error) {
+				<-in
+				return map[string]any{"_tokens": 5000}, nil
+			})
+			exec.on("join", func(map[string]any) (map[string]any, error) {
+				joinCalls++
+				return map[string]any{}, nil
+			})
+			err := New(wf, s, exec, WithSubbotRunner(inFlightRefusingChild(s, "child", in))).Run(context.Background(), "run", nil)
+			requireEnded(t, s, "child", err, joinCalls, "router", fmt.Sprintf(`subbot %q (source "child.bot")`, refused))
+		})
+	}
+	for _, await := range []ir.AwaitMode{ir.AwaitWaitAll, ir.AwaitBestEffort} {
+		t.Run(await.String()+", the sibling pauses on a human", func(t *testing.T) {
+			wf := &ir.Workflow{
+				Name:  "pause_sibling_subbot",
+				Entry: "entry",
+				Nodes: map[string]ir.Node{
+					"entry":   &ir.AgentNode{BaseNode: ir.BaseNode{ID: "entry"}},
+					"fan":     &ir.RouterNode{BaseNode: ir.BaseNode{ID: "fan"}, RouterMode: ir.RouterFanOutAll},
+					"a":       &ir.SubbotNode{BaseNode: ir.BaseNode{ID: "a"}, Source: "child.bot", Isolated: true},
+					"barrier": &ir.AgentNode{BaseNode: ir.BaseNode{ID: "barrier"}},
+					"gate":    &ir.HumanNode{BaseNode: ir.BaseNode{ID: "gate"}, InteractionFields: ir.InteractionFields{Interaction: ir.InteractionHuman}},
+					"b":       &ir.AgentNode{BaseNode: ir.BaseNode{ID: "b"}},
+					"merge":   &ir.AgentNode{BaseNode: ir.BaseNode{ID: "merge"}, AwaitMode: await},
+					"done":    &ir.DoneNode{BaseNode: ir.BaseNode{ID: "done"}},
+				},
+				Edges: []*ir.Edge{
+					{From: "entry", To: "fan"},
+					{From: "fan", To: "a"},
+					{From: "fan", To: "barrier"},
+					{From: "barrier", To: "gate"},
+					{From: "gate", To: "b", Condition: "approved"},
+					{From: "a", To: "merge"},
+					{From: "b", To: "merge"},
+					{From: "merge", To: "done"},
+				},
+				Schemas: map[string]*ir.Schema{}, Prompts: map[string]*ir.Prompt{}, Vars: map[string]*ir.Var{}, Loops: map[string]*ir.Loop{},
+			}
+			s := tmpStore(t)
+			in := make(chan struct{})
+			joinCalls := 0
+			exec := newStubExecutor()
+			exec.on("barrier", func(map[string]any) (map[string]any, error) {
+				<-in
+				return map[string]any{}, nil
+			})
+			exec.on("merge", func(map[string]any) (map[string]any, error) {
+				joinCalls++
+				return map[string]any{}, nil
+			})
+			err := New(wf, s, exec, WithSubbotRunner(inFlightRefusingChild(s, "child", in))).Run(context.Background(), "run", nil)
+			requireEnded(t, s, "child", err, joinCalls, "fan", `subbot "a" (source "child.bot")`)
+		})
+	}
+	t.Run("an operator's cancel", func(t *testing.T) {
+		s := tmpStore(t)
+		in := make(chan struct{})
+		ctx, cancel := context.WithCancelCause(context.Background())
+		defer cancel(nil)
+		refusing := inFlightRefusingChild(s, "child-A", in)
+		runner := func(ctx context.Context, req SubbotRequest) (map[string]any, error) {
+			if req.Vars["ticket"] == "A" {
+				return refusing(ctx, req)
+			}
+			<-in
+			cancel(nil)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		joinCalls := 0
+		exec := newStubExecutor()
+		twoItems(exec, &joinCalls)
+		err := New(subbotFanOutWorkflow(true, 2), s, exec, WithSubbotRunner(runner)).Run(ctx, "run", nil)
+		for _, id := range []string{"child-A", "run"} {
+			if got := loadEndedRun(t, s, id); got.status != store.RunStatusCancelled || got.code != store.FailureCancelled {
+				t.Fatalf("%s ended %s (%s): %q; Engine.Run = %v; want the operator's cancel, cancelled (CANCELLED)", id, got.status, got.code, got.run.Error, err)
+			}
+		}
+		if joinCalls != 0 {
+			t.Fatalf("the join ran %d time(s) after the operator's cancel", joinCalls)
+		}
+	})
+}
+
+// The cancel a fan-out sends its branches carries the engine's cause and
+// still reads as a cancellation to every reader that matches one — an
+// executor returning its context's cause, as the delegate multiplexer does.
+// A branch context the run's own drain ended first keeps the drain's cause.
+func TestAFanOutsBranchCancelCarriesTheEnginesCause(t *testing.T) {
+	branchCtx, cancel := (&parallelExecutionState{}).branchContext(context.Background())
+	cancel()
+	if cause := context.Cause(branchCtx); !errors.Is(cause, errFanOutCancelledBranches) || !errors.Is(cause, context.Canceled) || !errors.Is(branchCtx.Err(), context.Canceled) {
+		t.Fatalf("branch cause = %v, Err = %v; want the fan-out's cause, a cancellation", cause, branchCtx.Err())
+	}
+	run, drain := context.WithCancelCause(context.Background())
+	branchCtx, cancel = (&parallelExecutionState{}).branchContext(run)
+	drain(ErrRunInterrupted)
+	cancel()
+	if cause := context.Cause(branchCtx); !errors.Is(cause, ErrRunInterrupted) || errors.Is(cause, errFanOutCancelledBranches) {
+		t.Fatalf("branch cause after the run's drain = %v; want the drain's", cause)
+	}
+}

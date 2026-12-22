@@ -229,9 +229,13 @@ next node, a join (`wait_all` and `best_effort`, the run anchored on the
 fan-out router), a drain, a timeout. A failure the run meets
 after the refusal records it too, its own cause kept in the text. An undecided
 effect (`AMBIGUOUS_EFFECT`) still outranks it, and an operator's cancel stays
-a cancel. A redelivery would run the node again to be refused identically, so
-nothing resumes it automatically: fix the node's output, or read the
-provider's report as a glitch, then resume by hand. A checkpoint written by an
+a cancel. The cancel a fan-out sends its other branches — on a sibling's
+failure under `wait_all`, a sibling's pause, a budget trip — is the engine's,
+not an operator's: a subbot child it stops mid-node ends on its refusal, and
+so does its parent. A redelivery would run the node again to be refused
+identically, so nothing resumes it automatically: fix the node's output, or
+read the provider's report as a glitch, then resume by hand.
+A checkpoint written by an
 engine that booked such a figure as is holds a negative counter; the resume
 refuses that counter once, naming it, before any node runs, and restores it as
 0, so the next resume goes on. Under the accounting carrier (the claw executor
