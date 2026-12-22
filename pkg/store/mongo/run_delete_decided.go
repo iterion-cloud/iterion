@@ -62,18 +62,10 @@ func (s *Store) DeleteDecidedRun(ctx context.Context, id string) (bool, error) {
 	case holder.lostClaim():
 		return s.lostValueCleanupClaim(ctx, id, err)
 	default:
-		// This call claimed the cleanup and stopped short of completing
-		// it. The claim is given back under the caller's identity without
-		// its cancellation: a caller that went away mid-sweep stopped that
-		// sweep, and its retry takes the cleanup at once instead of meeting
-		// a held claim until the lease ages. A write the store refuses is
-		// reported beside the sweep's own error; the lease then ages the
-		// claim out.
-		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), valueCleanupReleaseTimeout)
-		defer cancel()
-		if rerr := s.releaseValueCleanupClaim(rctx, id, target); rerr != nil {
-			err = errors.Join(err, fmt.Errorf("store/mongo: release the cleanup claim of run %s: %w", id, rerr))
-		}
+		// This call claimed the cleanup and stopped short of completing it:
+		// the claim is given back once the keeping stopped, so no renewal
+		// reads the release as a takeover.
+		err = s.giveBackValueCleanupClaim(ctx, id, target, err)
 	}
 	return false, err
 }

@@ -90,15 +90,16 @@ and a plain or bound `DeleteRun` alike; `DELETE /api/runs/{id}` answers
 completion and empty a successor's objects, nor reports a deletion whose
 objects stand. The org purge lists a tombstone whose cleanup is pending
 (`ListRunIDsForPurge`) until a pass finishes it: a held or failing cleanup
-withholds every pass, named, and the runs row that alone attributes the
-objects is never swept from under them (`ForceSweep` passes it, logged).
-The decided-only delete keeps its claim while it sweeps and gives it back
-when the sweep fails or its caller goes away; a holder that learns its
-claim is no longer its own has the context of its sweep cancelled and
-completes nothing. A claim no call kept for five minutes is taken over by
-the next call. The call that plants a tombstone claims nothing: a retry
-beside its sweep claims the cleanup, loses the claim at the planter's
-completion and answers the complete tombstone's nothing-to-do.
+withholds every pass, named (`ForceSweep` passes it, logged), and the runs
+row that alone attributes the objects stays. The decided-only delete keeps
+its claim while it sweeps; a call that took a claim gives it back when its
+sweep fails or its caller goes away, and a holder that learns its claim is
+no longer its own has the context of its sweep cancelled and completes
+nothing. A claim no call kept for five minutes is taken over by the next
+call; the held answer names that instant. The call that plants a tombstone
+claims nothing: a retry beside its sweep claims the cleanup, loses the
+claim at the planter's completion and answers the complete tombstone's
+nothing-to-do.
 
 Mongo compares the binding at each read. `SaveRun`, the child-record
 transactions, the merge doors and `DeleteRun`'s transaction write

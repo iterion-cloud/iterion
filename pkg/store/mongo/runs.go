@@ -123,7 +123,9 @@ func listingRecord(id string, r store.Run) (*store.Run, error) {
 // holds any more is refused instead (boundDeletionAbsence). A delete that
 // meets the pending cleanup of a deletion another call holds sweeps nothing
 // and answers store.ErrRunDeletionHeld (beginValueDeletion): that deletion
-// is not finished yet.
+// is not finished yet. A delete that took the claim of a pending cleanup and
+// whose sweep fails gives the claim back (giveBackValueCleanupClaim), so its
+// retry takes the cleanup at once.
 //
 // Order: retain the original format, write its pending tombstone, sweep only
 // its namespaces, then remove child metadata and mark cleanup complete under
@@ -134,7 +136,7 @@ func listingRecord(id string, r store.Run) (*store.Run, error) {
 // 1: the delete then finishes it bound to the tombstone's own header
 // (readDecidedDeletion), so a tombstone reaped meanwhile answers what a
 // delete bound to it answers.
-func (s *Store) DeleteRun(ctx context.Context, id string) error {
+func (s *Store) DeleteRun(ctx context.Context, id string) (err error) {
 	if id == "" {
 		return fmt.Errorf("store/mongo: DeleteRun requires a run id")
 	}
@@ -185,6 +187,16 @@ func (s *Store) DeleteRun(ctx context.Context, id string) error {
 	}
 	if !pending {
 		return nil
+	}
+	if !target.ClaimedAt.IsZero() && !decidedOnly(ctx) {
+		// This call took the claim of the cleanup a stopped deletion left
+		// pending: a sweep that fails gives it back. The decided-only delete
+		// gives its own back once its keeping stopped (DeleteDecidedRun).
+		defer func() {
+			if err != nil {
+				err = s.giveBackValueCleanupClaim(ctx, id, target, err)
+			}
+		}()
 	}
 	if err = s.deleteValueArtifacts(ctx, target.Format, id); err != nil {
 		return fmt.Errorf("store/mongo: artifact cleanup: %w", err)

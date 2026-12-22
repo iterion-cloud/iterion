@@ -469,61 +469,144 @@ func TestDecidedDeleteMongoGivesItsClaimBackWhenItsSweepFails(t *testing.T) {
 	requireNoCleanupClaim(t, s, ctx, id)
 }
 
+// deleteRunCallers are the two kinds of DeleteRun caller a pending cleanup
+// meets: a plain one, and one bound to the run as a read door saw it live
+// before its deletion stopped. Each row runs once per kind, on a fixture of
+// its own, so a defect in either path reddens its own subtest.
+var deleteRunCallers = []struct {
+	name  string
+	bound bool
+}{{"plain", false}, {"bound", true}}
+
+// stoppedDeletionFor stages, on a fresh store, a finished run whose deletion
+// stopped after its tombstone transaction, its cleanup pending and
+// unclaimed, and answers the context a DeleteRun of the caller kind runs
+// under: the store's own, or bound to the run as the read door saw it live.
+func stoppedDeletionFor(t *testing.T, id string, bound bool) (*Store, context.Context, context.Context) {
+	t.Helper()
+	s, ctx := valueFormatMongo(t, false)
+	finishedMongoRun(t, s, ctx, id)
+	caller := ctx
+	if bound {
+		b, _, err := store.ObserveRun(ctx, s, id)
+		if err != nil {
+			t.Fatalf("fixture: the read door on the live run = %v", err)
+		}
+		caller = b
+	}
+	stageStoppedMongoDeletion(ctx, t, s, id)
+	requireCleanupState(t, s, ctx, id, true)
+	requireNoCleanupClaim(t, s, ctx, id)
+	return s, ctx, caller
+}
+
 // TestDeleteRunMongoLeavesAHeldCleanupToItsHolder: a DeleteRun that meets a
 // pending cleanup another call holds — plain, or bound to the run as a read
 // door saw it live before the deletion stopped — sweeps nothing and answers
 // store.ErrRunDeletionHeld, never the nil of a finished deletion, which its
-// caller would report while the run's records still stand: the claim, the
+// caller would report while the run's records still stand, and names the
+// instant the claim lapses unless its holder keeps it: the claim, the
 // cleanup state and the run's records stand as they were. The holder then
 // completes under its own claim.
 func TestDeleteRunMongoLeavesAHeldCleanupToItsHolder(t *testing.T) {
-	s, ctx := valueFormatMongo(t, false)
-	const id = "decided-held-plain"
-	finishedMongoRun(t, s, ctx, id)
-	bound, _, err := store.ObserveRun(ctx, s, id)
-	if err != nil {
-		t.Fatalf("fixture: the read door on the live run = %v", err)
-	}
-	stageStoppedMongoDeletion(ctx, t, s, id)
-	real, ok := s.blob.(*inMemoryBlob)
-	if !ok {
-		t.Fatalf("fixture: blob is %T, want *inMemoryBlob", s.blob)
-	}
-	probe := newClaimSweepBlob(real)
-	s.blob = probe
-	t.Cleanup(func() { s.blob = real })
-	held := stageCleanupClaim(t, s, ctx, id, time.Now())
+	for _, caller := range deleteRunCallers {
+		t.Run(caller.name, func(t *testing.T) {
+			const id = "decided-held"
+			s, ctx, callerCtx := stoppedDeletionFor(t, id, caller.bound)
+			real, ok := s.blob.(*inMemoryBlob)
+			if !ok {
+				t.Fatalf("fixture: blob is %T, want *inMemoryBlob", s.blob)
+			}
+			probe := newClaimSweepBlob(real)
+			s.blob = probe
+			t.Cleanup(func() { s.blob = real })
+			held := stageCleanupClaim(t, s, ctx, id, time.Now())
 
-	if err := s.DeleteRun(ctx, id); !errors.Is(err, store.ErrRunDeletionHeld) {
-		t.Fatalf("DeleteRun on a pending cleanup another call holds = %v, want %v: the deletion is not finished", err, store.ErrRunDeletionHeld)
-	}
-	if err := s.DeleteRun(bound, id); !errors.Is(err, store.ErrRunDeletionHeld) {
-		t.Fatalf("the bound DeleteRun on a pending cleanup another call holds = %v, want %v: the deletion is not finished", err, store.ErrRunDeletionHeld)
-	}
-	probe.requireNoSweep(t, "DeleteRun under a held cleanup")
-	requireCleanupState(t, s, ctx, id, true)
-	requireCleanupClaim(t, s, ctx, id, held)
-	if n := eventCount(t, s, ctx, id); n != 1 {
-		t.Fatalf("DeleteRun under a held cleanup left %d event(s) of the run, want the one it did not reach", n)
-	}
+			err := s.DeleteRun(callerCtx, id)
+			if !errors.Is(err, store.ErrRunDeletionHeld) {
+				t.Fatalf("the %s DeleteRun on a pending cleanup another call holds = %v, want %v: the deletion is not finished", caller.name, err, store.ErrRunDeletionHeld)
+			}
+			if lapse := held.Add(5 * time.Minute).UTC().Format("2006-01-02T15:04:05.000Z07:00"); !strings.Contains(err.Error(), "lapses at "+lapse) {
+				t.Fatalf("the %s DeleteRun's answer under a held cleanup = %q, want it to name the instant the claim lapses, %s", caller.name, err, lapse)
+			}
+			probe.requireNoSweep(t, "DeleteRun under a held cleanup")
+			requireCleanupState(t, s, ctx, id, true)
+			requireCleanupClaim(t, s, ctx, id, held)
+			if n := eventCount(t, s, ctx, id); n != 1 {
+				t.Fatalf("DeleteRun under a held cleanup left %d event(s) of the run, want the one it did not reach", n)
+			}
 
-	raw := rawRun(t, s, ctx, id)
-	deletedAt, ok := raw.Lookup("deleted_at").TimeOK()
-	if !ok {
-		t.Fatalf("fixture: %s records no deleted_at (%v)", id, raw)
+			raw := rawRun(t, s, ctx, id)
+			deletedAt, ok := raw.Lookup("deleted_at").TimeOK()
+			if !ok {
+				t.Fatalf("fixture: %s records no deleted_at (%v)", id, raw)
+			}
+			target := valueDeletion{Format: store.LegacyValueFormat, At: deletedAt, ClaimedAt: held}
+			err = s.completeValueDeletion(ctx, id, target, func(ctx context.Context) error {
+				_, err := s.events.DeleteMany(ctx, withTenantFilter(ctx, bson.M{"run_id": id}))
+				return err
+			})
+			if err != nil {
+				t.Fatalf("the holder's completion under its own claim = %v", err)
+			}
+			requireCleanupState(t, s, ctx, id, false)
+			requireNoCleanupClaim(t, s, ctx, id)
+			if n := eventCount(t, s, ctx, id); n != 0 {
+				t.Fatalf("the holder's completion left %d event(s) of the run, want none", n)
+			}
+		})
 	}
-	target := valueDeletion{Format: store.LegacyValueFormat, At: deletedAt, ClaimedAt: held}
-	err = s.completeValueDeletion(ctx, id, target, func(ctx context.Context) error {
-		_, err := s.events.DeleteMany(ctx, withTenantFilter(ctx, bson.M{"run_id": id}))
-		return err
-	})
-	if err != nil {
-		t.Fatalf("the holder's completion under its own claim = %v", err)
-	}
-	requireCleanupState(t, s, ctx, id, false)
-	requireNoCleanupClaim(t, s, ctx, id)
-	if n := eventCount(t, s, ctx, id); n != 0 {
-		t.Fatalf("the holder's completion left %d event(s) of the run, want none", n)
+}
+
+// claimedSweepRefusal is the store's blob with a run's attachment sweep
+// refused, every call: at the refusal it reads, through during, the state
+// the sweeping call left the tombstone in.
+type claimedSweepRefusal struct {
+	blob.Client
+	during func()
+}
+
+func (b *claimedSweepRefusal) RunObjectsForFormat(int) (blob.RunObjects, error) { return b, nil }
+
+func (b *claimedSweepRefusal) DeleteRunAttachments(context.Context, string) error {
+	b.during()
+	return errors.New("claimedSweepRefusal: the attachment sweep was refused")
+}
+
+// TestDeleteRunMongoGivesItsClaimBackWhenItsSweepFails: a DeleteRun — plain,
+// or bound to the run as a read door saw it live — that meets the unclaimed
+// pending cleanup of a stopped deletion takes its claim, and its sweep is
+// refused. It answers the refusal and keeps no claim — it keeps none alive
+// either — so its own retry takes the cleanup at once and finishes, instead
+// of meeting a held cleanup for the lease.
+func TestDeleteRunMongoGivesItsClaimBackWhenItsSweepFails(t *testing.T) {
+	for _, caller := range deleteRunCallers {
+		t.Run(caller.name, func(t *testing.T) {
+			const id = "plain-refused-again"
+			s, ctx, callerCtx := stoppedDeletionFor(t, id, caller.bound)
+			claimedWhileSweeping := false
+			refusing := &claimedSweepRefusal{Client: s.blob, during: func() {
+				_, _, claimedWhileSweeping = cleanupClaim(t, s, ctx, id)
+			}}
+			real := s.blob
+			s.blob = refusing
+			err := s.DeleteRun(callerCtx, id)
+			s.blob = real
+			if err == nil || !strings.Contains(err.Error(), "the attachment sweep was refused") {
+				t.Fatalf("the %s DeleteRun whose sweep is refused = %v, want the sweep's refusal", caller.name, err)
+			}
+			if !claimedWhileSweeping {
+				t.Fatalf("fixture: the %s DeleteRun swept the pending cleanup without its claim", caller.name)
+			}
+			requireCleanupState(t, s, ctx, id, true)
+			requireNoCleanupClaim(t, s, ctx, id)
+
+			if err := s.DeleteRun(callerCtx, id); err != nil {
+				t.Fatalf("the %s DeleteRun's own retry after its refused sweep = %v, want the deletion finished", caller.name, err)
+			}
+			requireCleanupState(t, s, ctx, id, false)
+			requireNoCleanupClaim(t, s, ctx, id)
+		})
 	}
 }
 

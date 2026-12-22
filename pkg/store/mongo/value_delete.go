@@ -18,9 +18,9 @@ type valueDeletion struct {
 	// ClaimedAt is the identity of the cleanup claim this call holds on the
 	// pending tombstone it sweeps (valueCleanupClaimedAtField). It is zero
 	// for a call that planted the tombstone: that pending cleanup is its
-	// own. The planting call is a plain DeleteRun, which gives no claim back
-	// when its sweep fails: a claim it kept would hold the retry of the
-	// deletion it stopped for the lease.
+	// own, and a retry beside its sweep claims it and loses the claim at the
+	// planter's completion. A call that holds a claim gives it back when its
+	// sweep fails (giveBackValueCleanupClaim).
 	ClaimedAt time.Time
 }
 
@@ -47,13 +47,13 @@ const (
 // valueCleanupClaimLease is how long a claim holds a pending cleanup since
 // it was last kept. The decided-only delete keeps the claim it holds for as
 // long as it sweeps (keepValueCleanupClaim), so a holder still sweeping is
-// never taken over. A claim no call keeps — its holder's process is gone,
-// or a plain DeleteRun took it and failed on it — is taken over by the next
-// call once it is this old. The decided-only delete gives its claim back as
-// soon as its sweep fails (releaseValueCleanupClaim); the lease bounds what
-// cannot be given back. Each instant is its writer's clock, read against
-// the reader's: a claim whose last keeping reads older than the lease is
-// taken over.
+// never taken over; a plain or bound DeleteRun keeps none. A claim no call
+// keeps — its holder's process is gone, or the write giving it back was
+// refused — is taken over by the next call once it is this old. Every call
+// that took a claim gives it back as soon as its sweep fails
+// (giveBackValueCleanupClaim); the lease bounds what cannot be given back.
+// Each instant is its writer's clock, read against the reader's: a claim
+// whose last keeping reads older than the lease is taken over.
 const valueCleanupClaimLease = 5 * time.Minute
 
 // valueCleanupReleaseTimeout bounds the write that gives a claim back: it
@@ -108,14 +108,21 @@ func errDecidedDeletionGone(id string) error {
 	return fmt.Errorf("store/mongo: delete run %s: its deletion is no longer decided, the tombstone is gone: %w", id, store.ErrRunNotFound)
 }
 
-// errDecidedDeletionHeldSince answers a delete — the decided-only delete or
+// errDecidedDeletionHeld answers a delete — the decided-only delete or
 // DeleteRun — that met the pending cleanup of a decided deletion in another
 // call's hands: a claim kept more recently than valueCleanupClaimLease. This
 // call swept nothing; the holder completes, or its claim ages and a later
-// call takes the cleanup over. It carries store.ErrRunDeletionHeld.
-func errDecidedDeletionHeldSince(id string, since time.Time) error {
-	return fmt.Errorf("store/mongo: delete run %s: the cleanup of the decided deletion is held by another call since %s: %w", id, since.UTC().Format(time.RFC3339), store.ErrRunDeletionHeld)
+// call takes the cleanup over. The message names when the claim was taken
+// and the instant it lapses unless its holder keeps it, the earliest a retry
+// can take the cleanup over. It carries store.ErrRunDeletionHeld.
+func errDecidedDeletionHeld(id string, claim valueCleanupClaim) error {
+	return fmt.Errorf("store/mongo: delete run %s: the cleanup of the decided deletion is held by another call since %s; the claim lapses at %s unless that call keeps it: %w", id, claim.At.UTC().Format(time.RFC3339), claim.Kept.Add(valueCleanupClaimLease).UTC().Format(valueCleanupInstantLayout), store.ErrRunDeletionHeld)
 }
+
+// valueCleanupInstantLayout renders a claim instant to the millisecond the
+// store records it at: a lapse rounded down to the second would name an
+// instant the claim still holds.
+const valueCleanupInstantLayout = "2006-01-02T15:04:05.000Z07:00"
 
 // valueCleanupClaim is the cleanup claim a pending tombstone records: At,
 // the instant its holder took it (the claim's identity), Kept, the instant
@@ -299,7 +306,7 @@ func (s *Store) beginValueDeletion(ctx context.Context, id string) (valueDeletio
 				return nil, err
 			}
 			if !taken {
-				return nil, errDecidedDeletionHeldSince(id, claim.At)
+				return nil, errDecidedDeletionHeld(id, claim)
 			}
 			target.ClaimedAt = claim.At
 			return nil, nil
@@ -509,14 +516,30 @@ func valueDeletionFilter(id string, target valueDeletion) bson.M {
 	return filter
 }
 
-// releaseValueCleanupClaim gives back the cleanup claim a decided-only
-// delete took on id's pending tombstone: the sweep it preceded failed and
-// this call sweeps no more, so the next call takes the cleanup at once
-// instead of after the lease. A claim another call holds or took over
-// matches nothing; a completed tombstone keeps none.
+// releaseValueCleanupClaim gives back the cleanup claim a call took on id's
+// pending tombstone: the sweep it preceded failed and this call sweeps no
+// more, so the next call takes the cleanup at once instead of after the
+// lease. A claim another call holds or took over matches nothing; a
+// completed tombstone keeps none.
 func (s *Store) releaseValueCleanupClaim(ctx context.Context, id string, target valueDeletion) error {
 	_, err := s.runs.UpdateOne(ctx, withTenantFilter(ctx, valueDeletionFilter(id, target)), bson.M{"$unset": bson.M{valueCleanupClaimedAtField: "", valueCleanupRenewedAtField: ""}})
 	return err
+}
+
+// giveBackValueCleanupClaim gives back the cleanup claim target holds
+// (releaseValueCleanupClaim) after the sweep it preceded failed with swept,
+// and answers swept. The write runs under the caller's identity without its
+// cancellation, within valueCleanupReleaseTimeout: a caller that went away
+// stopped its sweep, and its retry takes the cleanup at once instead of
+// meeting a held claim until the lease ages. A write the store refuses is
+// reported beside swept; the lease then ages the claim out.
+func (s *Store) giveBackValueCleanupClaim(ctx context.Context, id string, target valueDeletion, swept error) error {
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), valueCleanupReleaseTimeout)
+	defer cancel()
+	if err := s.releaseValueCleanupClaim(rctx, id, target); err != nil {
+		return errors.Join(swept, fmt.Errorf("store/mongo: release the cleanup claim of run %s: %w", id, err))
+	}
+	return swept
 }
 
 func (s *Store) completeValueDeletion(ctx context.Context, id string, target valueDeletion, cleanup func(context.Context) error) error {
