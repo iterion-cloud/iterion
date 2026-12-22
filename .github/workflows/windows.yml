@@ -64,9 +64,11 @@ on:
       - scripts/ci/test-windows-known.tsv
       - scripts/ci/testquarantine/**
       - cmd/iterion-desktop/**
+      - internal/acptest/**
       - internal/fswatch/**
       - internal/proctest/**
       - pkg/authoringlock/**
+      - pkg/backend/acp/**
       - pkg/backend/delegate/claudesdk/**
       - pkg/backend/delegate/pisdk/**
       - pkg/backend/forfait/**
@@ -101,9 +103,11 @@ on:
       - scripts/ci/test-windows-known.tsv
       - scripts/ci/testquarantine/**
       - cmd/iterion-desktop/**
+      - internal/acptest/**
       - internal/fswatch/**
       - internal/proctest/**
       - pkg/authoringlock/**
+      - pkg/backend/acp/**
       - pkg/backend/delegate/claudesdk/**
       - pkg/backend/delegate/pisdk/**
       - pkg/backend/forfait/**
@@ -195,7 +199,9 @@ jobs:
   windows-code:
     # Every other package that carries Windows-only code and whose Windows
     # suite runs to its end: process groups, spawn, TTY, locks, detach and
-    # no-follow opens. internal/ciguard derives the Windows-only files
+    # no-follow opens. Also pkg/backend/acp, which has none but judges the
+    # agent's POSIX paths on any host: only a Windows run tells its path
+    # semantics from the host's. internal/ciguard derives the Windows-only files
     # from the tree and fails when a package is missing from this job, from
     # internal/ciguard's windowsLaneExempt and windowsLaneNotPorted or from
     # `paths`. The tests that fail
@@ -220,6 +226,7 @@ jobs:
             ./internal/fswatch \
             ./internal/proctest \
             ./pkg/authoringlock \
+            ./pkg/backend/acp \
             ./pkg/backend/delegate/claudesdk \
             ./pkg/backend/delegate/pisdk \
             ./pkg/backend/forfait \
