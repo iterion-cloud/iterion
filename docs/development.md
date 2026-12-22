@@ -176,9 +176,15 @@ quarantined flakes are skipped as in `tests.yml`.
 
 - **When it runs.** A pull request or a push to `main` that touches a package
   of the lane or a package not ported yet, the claw test helper
-  (`pkg/claw/internal/testutil`), `go.mod`/`go.sum`, the workflow itself,
-  either list it skips or `scripts/ci/testquarantine`, plus a nightly
-  witness (02:37 UTC) for the changes that filter does not see. A pull request
+  (`pkg/claw/internal/testutil`), the module's dependencies — `go.mod`,
+  `go.sum`, the vendored code under `vendor/` its `-mod=vendor` build
+  compiles, and each directory `go.mod` replaces a module with
+  (`third_party/codex-agent-sdk-go/`, `third_party/tiktoken-go-tokenizer/`)
+  — the workflow itself, either list it skips or `scripts/ci/testquarantine`,
+  plus a nightly witness (02:37 UTC) for the changes that filter does not
+  see. The repository is public, so its hosted minutes are free (ADR-189):
+  what the lane spends is a share of the organisation's 20 concurrent hosted
+  jobs. A pull request
   asks for it as it asks for the light layer: the `ci:run` (or `ci:full`)
   label — bots' and forks' pull requests run it without one. A newer commit
   cancels the run of the older one on a pull request. On `main` a run in
@@ -193,7 +199,7 @@ quarantined flakes are skipped as in `tests.yml`.
   green job saves that key, every job that restores it skips the save (a
   hit on the primary key), so no job saves again until `go.mod` (the file
   `setup-go` hashes into the key) or the Go version changes the key or the
-  cache is evicted: the other jobs keep compiling their own packages cold.
+  cache is evicted: the other job keeps compiling its own packages cold.
 - **Who reads it.** `main-watch` watches `🧪 Tests` only. The v8 Windows track
   owner reads this lane and files a ticket when a test that passed in the
   previous run on `main` fails (the push witness or the nightly). With the
@@ -211,7 +217,21 @@ quarantined flakes are skipped as in `tests.yml`.
   `pkg/sandbox/kubernetes` (#4307) a test panics or hangs and stops the test
   binary, hiding every test after it (in `pkg/server`, 4,190 of 4,741). A
   port starts with that failure; the package then joins `windows-code` with
-  its remaining failures in the list.
+  its remaining failures in the list. Each entry of `windowsLaneNotPorted`
+  says which of the two holds it — `notPortedBuild` or `notPortedStops` —
+  as a field, not in its reason's words.
+- **The Windows compile check.** `TestWindowsTestBinariesCompileForWindows`
+  (`internal/ciguard/windows_vet_test.go`) runs `go vet -mod=vendor` with
+  `GOOS=windows GOARCH=amd64 CGO_ENABLED=0` over the inherited environment,
+  from Linux, in the required unit tests: the packages of every lane run,
+  with that run's `-tags`; every `notPortedStops` package, whose test binary
+  does compile for Windows; and `pkg/server` once more under `-tags
+  iterion_exact`. A test file that compiles on Unix alone — an `int`
+  descriptor where Windows wants a `syscall.Handle` (#4586), a
+  `syscall.Mkfifo` without a `!windows` constraint — fails there instead of
+  reaching the advisory lane as `[build failed]`, or, in a package the lane
+  does not run yet, nothing at all. The `notPortedBuild` packages are left
+  out until their port.
 - **What holds it.** `internal/ciguard/windows_lane_test.go` keeps its
   pull request predicate byte for byte equal to `tests.yml`'s, fails when a
   package gains a Windows-only file the lane does not test (or does not
@@ -219,7 +239,9 @@ quarantined flakes are skipped as in `tests.yml`.
   package by name with a reason (`e2e`) or names it not ported with its
   ticket, refuses a list row of a package no lane job runs, keeps both
   `paths` filters equal, free of negations, over every package of the lane,
-  both lists and `scripts/ci/testquarantine`, keeps its
+  both lists, `scripts/ci/testquarantine`, `vendor/**` and every directory
+  `go.mod` replaces a module with (read by `go mod edit -json`, so the next
+  local replace joins the requirement by itself), keeps its
   pull request branch filters equal to `tests.yml`'s, pins every step's
   script to one template — `set -euo pipefail`, the skip read in `-skip` mode
   from `scripts/ci/test-quarantine.tsv` and `scripts/ci/test-windows-known.tsv`
@@ -239,8 +261,10 @@ quarantined flakes are skipped as in `tests.yml`.
   keeps every job's check name off the required and held contexts, and
   requires `-count=1` on every `go test` of every workflow.
 
-Reproduce a compile check from Linux: `GOOS=windows CGO_ENABLED=0 go vet
--mod=vendor ./pkg/store/...` (add `-tags desktop` for `./cmd/iterion-desktop/`).
+Reproduce the compile check from Linux: `go test -count=1 -run
+TestWindowsTestBinariesCompileForWindows ./internal/ciguard/`, or one
+package at a time, `GOOS=windows CGO_ENABLED=0 go vet -mod=vendor
+./pkg/store/...` (add `-tags desktop` for `./cmd/iterion-desktop/`).
 
 ## Running the Mongo conformance harness locally
 

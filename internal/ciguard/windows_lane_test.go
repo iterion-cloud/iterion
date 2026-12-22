@@ -3,12 +3,14 @@ package ciguard
 import (
 	"bytes"
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"go/build"
 	"go/build/constraint"
 	"io/fs"
 	"maps"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -55,18 +57,40 @@ var windowsLaneExempt = map[string]string{
 // windows-code with its remaining failures in the ratchet's list. Nothing
 // here proves that a `[build failed]` package still fails to build: the port
 // that makes it compile moves it in the same change. The docs name every
-// package listed here.
-var windowsLaneNotPorted = map[string]string{
-	"pkg/backend/tool":       "#4265: its test binary does not compile for Windows",
-	"pkg/bundle":             "#4265: its test binary does not compile for Windows",
-	"pkg/runview":            "#4265: its test binary does not compile for Windows",
-	"pkg/scripthost":         "#4265: its test binary does not compile for Windows",
-	"pkg/backend/model":      "#4309: a test panics (TestEnvReadsSeesEveryReadForm) and another hangs (TestASelfRepairedShellScriptKeepsItsData)",
-	"pkg/cli":                "#4308: a test panics (TestR3ResumeSurfaceNeedles)",
-	"pkg/dispatcher":         "#4311: tests panic (TestShutdown_SlowRevertDoesNotStarveTheRelease, TestShutdown_DrainDoesNotLeakAgainstASerializingTracker)",
-	"pkg/sandbox/kubernetes": "#4307: a test hangs past the -timeout (TestAnEntryNamedLikeAnOptionIsAnOperandOfTheHostTar)",
-	"pkg/server":             "#4310: tests panic (TestUpsertForgeCard_TrustStamping, TestSetCardAwaitingInput)",
+// package listed here. A package whose test binary compiles for Windows
+// (notPortedStops) is type-checked for Windows by
+// TestWindowsTestBinariesCompileForWindows all the same, so a port starts
+// from a binary that builds.
+var windowsLaneNotPorted = map[string]notPorted{
+	"pkg/backend/tool":       {notPortedBuild, "#4265: its test binary does not compile for Windows"},
+	"pkg/bundle":             {notPortedBuild, "#4265: its test binary does not compile for Windows"},
+	"pkg/runview":            {notPortedBuild, "#4265: its test binary does not compile for Windows"},
+	"pkg/scripthost":         {notPortedBuild, "#4265: its test binary does not compile for Windows"},
+	"pkg/backend/model":      {notPortedStops, "#4309: a test panics (TestEnvReadsSeesEveryReadForm) and another hangs (TestASelfRepairedShellScriptKeepsItsData)"},
+	"pkg/cli":                {notPortedStops, "#4308: a test panics (TestR3ResumeSurfaceNeedles)"},
+	"pkg/dispatcher":         {notPortedStops, "#4311: tests panic (TestShutdown_SlowRevertDoesNotStarveTheRelease, TestShutdown_DrainDoesNotLeakAgainstASerializingTracker)"},
+	"pkg/sandbox/kubernetes": {notPortedStops, "#4307: a test hangs past the -timeout (TestAnEntryNamedLikeAnOptionIsAnOperandOfTheHostTar)"},
+	"pkg/server":             {notPortedStops, "#4310: tests panic (TestUpsertForgeCard_TrustStamping, TestSetCardAwaitingInput)"},
 }
+
+// notPorted is why the lane does not run a package: what keeps its Windows
+// suite from running to its end, and the ticket and detail of it.
+type notPorted struct {
+	kind   notPortedKind
+	reason string
+}
+
+// notPortedKind is what keeps a package's Windows suite from running to its
+// end.
+type notPortedKind int
+
+const (
+	// notPortedBuild: its test binary does not compile for Windows.
+	notPortedBuild notPortedKind = iota + 1
+	// notPortedStops: its test binary compiles, and a test panics or hangs
+	// and stops it.
+	notPortedStops
+)
 
 // windowsKnownList is the ratchet the lane skips beside the flake quarantine:
 // the tests known red on Windows, each area owned by an open ticket (#4265).
@@ -657,15 +681,20 @@ func TestWindowsLaneCompilesEveryWindowsFile(t *testing.T) {
 			}
 		}
 	}
-	for _, m := range []map[string]string{windowsLaneExempt, windowsLaneNotPorted} {
-		for dir, reason := range m {
-			if !exemptSeen[dir] {
-				t.Errorf("windowsLaneExempt or windowsLaneNotPorted names ./%s (%s), which carries no Windows-only code any more", dir, reason)
-			}
-			for _, r := range runs {
-				if r.covers(dir) {
-					t.Errorf("%s job %q tests ./%s, which windowsLaneExempt or windowsLaneNotPorted keeps out of the lane (%s)", windowsWorkflowPath, r.job, dir, reason)
-				}
+	outOfLane := maps.Clone(windowsLaneExempt)
+	for dir, np := range windowsLaneNotPorted {
+		outOfLane[dir] = np.reason
+		if np.kind != notPortedBuild && np.kind != notPortedStops {
+			t.Errorf("windowsLaneNotPorted names ./%s with the kind %d, neither notPortedBuild nor notPortedStops", dir, np.kind)
+		}
+	}
+	for dir, reason := range outOfLane {
+		if !exemptSeen[dir] {
+			t.Errorf("windowsLaneExempt or windowsLaneNotPorted names ./%s (%s), which carries no Windows-only code any more", dir, reason)
+		}
+		for _, r := range runs {
+			if r.covers(dir) {
+				t.Errorf("%s job %q tests ./%s, which windowsLaneExempt or windowsLaneNotPorted keeps out of the lane (%s)", windowsWorkflowPath, r.job, dir, reason)
 			}
 		}
 	}
@@ -711,7 +740,14 @@ func TestWindowsLaneCompilesEveryWindowsFile(t *testing.T) {
 			t.Errorf("%s: the paths filter carries the negation %q, which would keep a change to a package of the lane from running it", windowsWorkflowPath, p)
 		}
 	}
-	for _, want := range []string{".github/workflows/windows.yml", "go.mod", "go.sum", quarantineList, windowsKnownList, "scripts/ci/testquarantine/**"} {
+	// The lane builds with -mod=vendor: the vendored dependencies and every
+	// directory go.mod replaces a module with are code its test binaries
+	// compile.
+	required := []string{".github/workflows/windows.yml", "go.mod", "go.sum", "vendor/**", quarantineList, windowsKnownList, "scripts/ci/testquarantine/**"}
+	for _, dir := range moduleLocalReplaces(t) {
+		required = append(required, dir+"/**")
+	}
+	for _, want := range required {
 		if !slices.Contains(pr, want) {
 			t.Errorf("%s: the paths filter %v omits %s", windowsWorkflowPath, pr, want)
 		}
@@ -735,6 +771,46 @@ func TestWindowsLaneCompilesEveryWindowsFile(t *testing.T) {
 			}
 		}
 	}
+}
+
+// moduleLocalReplaces returns the directories of the repository go.mod
+// replaces a module with (`replace m => ./dir`), slash-separated and relative
+// to the module root, as `go mod edit -json` reads them. A replacement by a
+// directory outside the repository fails: no `paths` entry can hold it.
+func moduleLocalReplaces(t *testing.T) []string {
+	t.Helper()
+	cmd := exec.Command("go", "mod", "edit", "-json", "go.mod")
+	cmd.Dir = repoRoot
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("go mod edit -json go.mod: %v", err)
+	}
+	var mod struct {
+		Replace []struct {
+			Old, New struct{ Path, Version string }
+		}
+	}
+	if err := json.Unmarshal(out, &mod); err != nil {
+		t.Fatalf("decode `go mod edit -json go.mod`: %v", err)
+	}
+	var dirs []string
+	for _, r := range mod.Replace {
+		p := r.New.Path
+		isDir := strings.HasPrefix(p, "./") || strings.HasPrefix(p, "../") || path.IsAbs(p) || filepath.IsAbs(p)
+		if r.New.Version != "" || !isDir {
+			continue // a module path and version, not a directory
+		}
+		dir := path.Clean(filepath.ToSlash(p))
+		if !filepath.IsLocal(dir) {
+			t.Errorf("go.mod replaces %s with %s, outside the repository: no `paths` entry of %s can run the lane on its change", r.Old.Path, p, windowsWorkflowPath)
+			continue
+		}
+		dirs = append(dirs, dir)
+	}
+	if len(dirs) == 0 && bytes.Contains(mustRead(t, filepath.Join(repoRoot, "go.mod")), []byte("=> ./")) {
+		t.Fatalf("go.mod replaces a module with a directory and `go mod edit -json` yielded none — the reading has gone blind")
+	}
+	return dirs
 }
 
 // pathsFilterMatches reports whether one of the filter's patterns matches
@@ -823,9 +899,9 @@ func TestWindowsLaneStaysAdvisoryAndBudgeted(t *testing.T) {
 	if !strings.Contains(section, windowsKnownList) {
 		t.Errorf("%s § The Windows lane does not name %s, the tests the lane skips as known red", windowsLaneDocPath, windowsKnownList)
 	}
-	for dir, reason := range windowsLaneNotPorted {
+	for dir, np := range windowsLaneNotPorted {
 		if !strings.Contains(section, "`"+dir+"`") {
-			t.Errorf("%s § The Windows lane does not name `%s`, which the lane does not run (%s): its Windows code is untested", windowsLaneDocPath, dir, reason)
+			t.Errorf("%s § The Windows lane does not name `%s`, which the lane does not run (%s): its Windows code is untested", windowsLaneDocPath, dir, np.reason)
 		}
 	}
 }
