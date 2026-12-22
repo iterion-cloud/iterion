@@ -208,7 +208,7 @@ refus volontaire. Ces résultats ne valent pas admission en production.
 | P04 | `adapted` modèle vérifié, [liaison par run](../pkg/runview/acp_test.go), modèle unique dans le conteneur, et financement par tenant résolu après surcharges (clé, pool, effort) : [hôte](../pkg/backend/model/acp_funding_test.go), [aperçu](../pkg/server/cloudpublisher/acp_funding_test.go), [pools](../pkg/server/cloudpublisher/acp_pool_test.go) | `unknown` qualification en production. `unsupported` réglages de génération sans traduction |
 | P05 | `adapted` outils offerts, [validation du lot](../pkg/backend/acp/decision_test.go) avant tout effet et absence d'outils natifs dans les deux requêtes, lecture en conteneur. [Héritage MCP](../pkg/backend/model/revi_converse_mcp_test.go) vérifié avec un pair ACP simulé et un serveur HTTP local | `unknown` héritage MCP dans le placement cloud |
 | P06 | `adapted` refus avant effet et [approbation exacte](../pkg/runtime/acp_exact_approval_test.go) entre deux reprises concurrentes | `unsupported` exécution native par le harness |
-| P07 | `adapted` [matérialisation tardive](../pkg/backend/model/acp_turn_test.go) d'un canari dans le dispatcher, contrôle des callbacks, des captures de tour et du JSON échappé sur le relais | `unknown` toutes les projections des historiques persistés |
+| P07 | `adapted` [matérialisation tardive](../pkg/backend/model/acp_turn_test.go) d'un canari dans le dispatcher, contrôle des callbacks, des captures de tour et du JSON échappé sur le relais ; [Q05](../pkg/runner/acp_q05_projection_test.go) sur le store fichier, chaque livraison passant par `executeRun` du runner : canari aléatoire, secret de tenant scellé dans le bundle du run et rescellé pour la reprise, absent de chaque trame lue par le pair ACP, de tout fichier du store et du répertoire de travail du runner, du journal du runner, des routes GET de run de l'API Studio et de la socket de run, à la pause, après une reprise à froid et au second passage ; exécutions autorisées prouvées par empreinte, appels refusés prouvés par le texte du refus et l'absence de leur effet | `unknown` enregistrement d'échec du run, mémoire automatique, disposition de run v8, placement isolé et production, secret porté par une variable de lancement. Hors canari, par contrat claw : effets écrits dans le workspace et valeurs rendues par un outil de lecture brut sans placeholder dans son appel |
 | P08 | `adapted` sortie structurée valide ou refus avec dépense, schéma et entiers exacts, et correction bornée d'un appel structuré mal formé par une seule nouvelle tentative au même effort abaissé, les deux tentatives comptées ([réponse](../pkg/backend/model/acp_turn_test.go), [Q06](../pkg/backend/model/acp_witness_test.go)) | `unknown` correction par modèle distant |
 | P09 | `adapted` [appel unique](../pkg/backend/acp/gateway_test.go), concurrence, budget Codemode et plafond de requêtes par invocation isolée | `unknown` plafond monétaire effectif chez le fournisseur |
 | P10 | `adapted` rapprochement du relevé par appel, appels inconnus, dépenses à la pause et après coupure du runner, vérification des prix estimés aux checkpoints et coût avec lectures en cache ([règlement](../pkg/backend/model/acp_settlement_test.go), [relais](../pkg/backend/model/model_relay_meter_test.go), [runner](../pkg/runner/acp_meter_test.go), [instantané cumulé et session neuve](../pkg/backend/acp/cost_witness_test.go)) | `unknown` facture réelle et fenêtres de forfait |
@@ -222,6 +222,55 @@ refus volontaire. Ces résultats ne valent pas admission en production.
 | P18 | `adapted` [runner local sans réseau](../internal/acprunnertest/isolated_runner.go), montages en lecture seule, et [témoin réseau](../pkg/backend/acp/isolated/kubernetes_clilive_test.go) entre pods du cluster kind : sortie et entrée bloquées dans le namespace invité, identité 65534, aucun jeton de compte de service ni volume partagé ; [rendu Helm](../charts/iterion/acp_test.go) du namespace invité, des seuls verbes du runner et des refus de configuration | `unknown` isolation multi-tenant dans le placement de production |
 | P19 | `adapted` refus typés et [pas de relance sur effet ambigu](../pkg/backend/model/ambiguous_recovery_test.go), y compris après perte du lanceur avant checkpoint sur disque et Mongo ; [progression d'outil ACP](../pkg/backend/model/acp_retry_progress_test.go) conservée entre relances et arrêt sans requalification de la classe fournisseur ([classification](../pkg/backend/model/acp_runtime_classification_test.go)) | `unknown` classification complète des erreurs natives |
 | P20 | `adapted` événements claw et compteurs de l'exécuteur indépendants du texte ; provenance du financeur (clé de run ou partagée) portée par les événements et le règlement ([métrage](../pkg/runner/acp_meter_test.go), [financement](../pkg/backend/model/acp_funding_test.go)) ; le rapport de coût Studio groupe les modèles `acp/` épinglés sous le fournisseur que leur paire dépense et l'aperçu d'événement montre canal, emplacement et empreinte abrégée de clé lorsque l'API les sert ([rapport](../studio/src/hooks/useRunReport.test.ts), [aperçu](../studio/src/components/Runs/eventLog/eventModel.test.ts)) | `unknown` autres projections Studio |
+
+À la pause et à la fin, Q05 lit tout fichier du store, chaque route GET
+de `/api/routes` dont un segment de chemin est `runs` (les routes d'un run
+sous tout préfixe et les collections de runs) et la socket de run. Celle-ci
+est ouverte avec rejeu de l'historique et abonnement au journal, et chaque
+trame est lue jusqu'à l'instantané, tous les événements stockés et tout le
+journal. Une route de run dont un paramètre ne peut être rempli, ou une
+autre socket sous `/api/ws/` dont un segment de chemin est `runs`, fait
+échouer le test ; une socket sans segment `runs` n'est pas contrôlée. Les routes de
+fichiers, de diff, de commits, de navigateur et de shell servent l'effet
+lui-même et ne sont pas lues, ni `/api/admin/runs`, en échec sur ce banc
+pour une cause extérieure au témoin. Une route absente de `/api/routes`,
+ou qui sert un run sans segment `runs`, échappe au balayage. À la fin, Q05
+lit aussi chaque trame que le pair ACP a reçue (initialize, session/new
+avec le prompt système, qui nomme le secret et porte son placeholder,
+titre, prompt, fermeture), le répertoire de travail du runner, hors
+fichiers de preuve lus pour leur contenu exact, et le journal du runner.
+`iterion report` est lu aussi, mais il ne rend que le résumé des artefacts
+et l'erreur du run, qu'aucune variante ne produit : cette lecture ne peut
+pas échouer.
+
+Le tour qui suspend le run lit avec `read_file` un fichier nommé par six
+fois le placeholder, ce qui est autorisé. Sous forme de placeholder ce nom
+est valide (126 octets) ; matérialisé, il dépasse la limite de 255 octets
+d'un composant de chemin. La lecture échoue donc avec « file name too
+long » seulement si elle a reçu la valeur, et le témoin exige que l'erreur
+que reçoit le pair porte ce texte et les six placeholders. Une lecture sous
+`denied/` et une écriture du fichier `denied-proof` sont refusées : le pair
+reçoit le texte exact du refus, et `denied-proof` n'existe pas.
+
+Les mutations de Q05 montrent deux couches. Si l'exécuteur ne remet plus
+les valeurs en placeholder, ou si un outil de lecture brut garde son
+résultat alors que son appel portait le placeholder, le canari atteint les
+requêtes du pair, la conversation du checkpoint, les sessions persistées,
+la route du run et l'instantané de sa socket dans les deux variantes, et
+quand la sonde réussit, les sorties du checkpoint, l'interaction et les
+artefacts : cette remise seule les protège. Si seul un résultat en erreur
+n'est plus remis en placeholder, l'erreur de lecture porte le canari
+jusqu'aux requêtes du pair, à la conversation du checkpoint, aux sessions
+persistées, à la route du run et à l'instantané. Les événements,
+les tours, les blobs d'outils et run.log restent propres sous ces
+mutations. Si le refus laisse passer l'appel, ou si la politique n'atteint
+plus la tâche, les appels refusés s'exécutent et `denied-proof` est écrit.
+Dans la variante en échec, la sortie de la commande n'entre pas dans la
+conversation, et le run se termine sans échec : l'enregistrement d'échec du
+run n'est pas exercé. Le [jumeau Mongo](../pkg/store/mongo/acp_q05_projection_test.go)
+rejoue le scénario sur le store Mongo, chaque document et chaque blob lus ;
+il passe contre un replica set réel, et rougit dans les deux variantes
+quand l'exécuteur ne remet plus les valeurs en placeholder.
 
 Dans le test MCP, le même appel est proposé au nœud de `revi-converse`
 avec et sans sa directive `mcp: inherit: false`. Le serveur du plugin
