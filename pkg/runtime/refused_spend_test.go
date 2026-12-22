@@ -380,6 +380,159 @@ func TestFanOutBranchStopsAtARefusedSpend(t *testing.T) {
 	}
 }
 
+// bestEffortJoinWorkflow is budgetFanOutWorkflow with an agent join, awaiting
+// best_effort, between the branches and done.
+func bestEffortJoinWorkflow(budget *ir.Budget) *ir.Workflow {
+	wf := budgetFanOutWorkflow(budget)
+	wf.Nodes["join"] = &ir.AgentNode{BaseNode: ir.BaseNode{ID: "join"}, AwaitMode: ir.AwaitBestEffort}
+	wf.Nodes["done"] = &ir.DoneNode{BaseNode: ir.BaseNode{ID: "done"}}
+	wf.Edges = []*ir.Edge{
+		{From: "entry", To: "router"},
+		{From: "router", To: "a"},
+		{From: "router", To: "b"},
+		{From: "a", To: "join"},
+		{From: "b", To: "join"},
+		{From: "join", To: "done"},
+	}
+	return wf
+}
+
+// requireBestEffortJoinEndedOnRefusal pins how a best_effort join ends the run
+// on a branch's refused spend: Engine.Run returns the refusal, the store holds
+// a resumable failure, and the join neither executed nor finished the run.
+func requireBestEffortJoinEndedOnRefusal(t *testing.T, runErr error, got endedRun, joinCalls int) {
+	t.Helper()
+	if !errors.Is(runErr, errSpendRefused) || got.status != store.RunStatusFailedResumable || got.code != store.FailureExecutionFailed {
+		t.Fatalf("Engine.Run = %v, status %s (%s), events %v; want the branch's refusal ending the run failed_resumable (EXECUTION_FAILED)", runErr, got.status, got.code, got.events)
+	}
+	if got.runFailed == nil || got.runFailed["resumable"] != true {
+		t.Fatalf("run_failed = %v, want a resumable run_failed; events %v", got.runFailed, got.events)
+	}
+	if joinCalls != 0 || slices.Contains(got.events, string(store.EventRunFinished)) {
+		t.Fatalf("the run went on past the refusal: join executed %d time(s), events %v", joinCalls, got.events)
+	}
+	if got.checkpoint == nil || got.checkpoint.BudgetTokensUsed < 0 {
+		t.Fatalf("checkpoint budget = %+v, want no negative or wrapped counter", got.checkpoint)
+	}
+}
+
+// A best_effort join goes on past a failed branch, never past a spend a
+// branch's node declared and the run refused to book: booked nowhere, no
+// budget check would see it. The join ends the run on it, whether the refusal
+// ended the branch or the node failed on its own cause, and whatever the join
+// node is.
+func TestBestEffortJoinEndsTheRunOnABranchsRefusedSpend(t *testing.T) {
+	const half = "5000000000000000000"
+	for _, tc := range []struct {
+		name     string
+		doneJoin bool
+		budget   *ir.Budget
+		entry    any
+		tokens   any
+		failure  error
+	}{
+		{"the refusal ends the branch", false, &ir.Budget{MaxTokens: 1000}, 10, -5000, nil},
+		{"a count past the int range", false, &ir.Budget{MaxTokens: 1000}, 10, json.Number("1e300"), nil},
+		{"a done join", true, &ir.Budget{MaxTokens: 1000}, 10, -5000, nil},
+		{"a failed node's unbookable figure", false, &ir.Budget{MaxTokens: 1000}, 10, -5000, errors.New("stream closed mid-answer")},
+		{"a failed node's sum no counter holds", false, &ir.Budget{MaxTokens: 9_000_000_000_000_000_000}, json.Number(half), json.Number(half), errors.New("stream closed mid-answer")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wf := bestEffortJoinWorkflow(tc.budget)
+			if tc.doneJoin {
+				wf = budgetFanOutWorkflow(tc.budget)
+			}
+			joinCalls := 0
+			exec := newStubExecutor()
+			exec.on("entry", func(map[string]any) (map[string]any, error) { return map[string]any{"_tokens": tc.entry}, nil })
+			exec.on("a", func(map[string]any) (map[string]any, error) { return map[string]any{"_tokens": tc.tokens}, tc.failure })
+			exec.on("b", func(map[string]any) (map[string]any, error) { return map[string]any{"_tokens": 10}, nil })
+			exec.on("join", func(map[string]any) (map[string]any, error) {
+				joinCalls++
+				return map[string]any{"_tokens": 10}, nil
+			})
+			s := tmpStore(t)
+			err := New(wf, s, exec).Run(context.Background(), "run", nil)
+			requireBestEffortJoinEndedOnRefusal(t, err, loadEndedRun(t, s, "run"), joinCalls)
+		})
+	}
+}
+
+// A fan_out_each collector awaiting best_effort converges through the same
+// join: one item's refused spend ends the run there too.
+func TestBestEffortFanOutEachJoinEndsTheRunOnAnItemsRefusedSpend(t *testing.T) {
+	wf := fanOutEachWorkflow(false, ir.AwaitBestEffort, 0)
+	wf.Budget = &ir.Budget{MaxTokens: 1000}
+	collectCalls := 0
+	exec := newStubExecutor()
+	exec.on("entry", func(map[string]any) (map[string]any, error) {
+		return map[string]any{"items": []any{item("A"), item("B")}, "_tokens": 10}, nil
+	})
+	exec.on("handle", func(input map[string]any) (map[string]any, error) {
+		if input["id"] == "A" {
+			return map[string]any{"_tokens": -5000}, nil
+		}
+		return map[string]any{"_tokens": 10}, nil
+	})
+	exec.on("collect", func(map[string]any) (map[string]any, error) {
+		collectCalls++
+		return map[string]any{"_tokens": 10}, nil
+	})
+	s := tmpStore(t)
+	err := New(wf, s, exec).Run(context.Background(), "run", nil)
+	requireBestEffortJoinEndedOnRefusal(t, err, loadEndedRun(t, s, "run"), collectCalls)
+}
+
+// Under an output-correcting executor, a node declaring an output schema
+// settles its spend in the correction ledger before the branch sees its
+// output; a refusal there reaches the branch as the node's own error. The
+// best_effort join ends the run on that error too.
+func TestBestEffortJoinEndsTheRunOnACorrectionLedgerRefusal(t *testing.T) {
+	wf := bestEffortJoinWorkflow(&ir.Budget{MaxTokens: 1000})
+	wf.Nodes["a"] = &ir.AgentNode{BaseNode: ir.BaseNode{ID: "a"}, SchemaFields: ir.SchemaFields{OutputSchema: "MySchema"}}
+	wf.Schemas = validationWorkflow().Schemas
+	joinCalls := 0
+	exec := &correctingExecutor{stubExecutor: newStubExecutor()}
+	exec.on("entry", func(map[string]any) (map[string]any, error) { return map[string]any{"_tokens": 10}, nil })
+	exec.on("a", func(map[string]any) (map[string]any, error) {
+		return map[string]any{"summary": "fine", "score": 1, "_tokens": -5000}, nil
+	})
+	exec.on("b", func(map[string]any) (map[string]any, error) { return map[string]any{"_tokens": 10}, nil })
+	exec.on("join", func(map[string]any) (map[string]any, error) {
+		joinCalls++
+		return map[string]any{"_tokens": 10}, nil
+	})
+	s := tmpStore(t)
+	err := New(wf, s, exec, WithOutputValidation(true)).Run(context.Background(), "run", nil)
+	if err == nil || !strings.Contains(err.Error(), "settle initial usage") {
+		t.Fatalf("Engine.Run = %v; want the correction ledger's refusal", err)
+	}
+	requireBestEffortJoinEndedOnRefusal(t, err, loadEndedRun(t, s, "run"), joinCalls)
+}
+
+// Under the real ClawExecutor a tool node's stdout is the node output: the
+// branch refuses its spend, and the best_effort join ends the run on it as it
+// does under the stub.
+func TestBestEffortJoinEndsTheRunOnARealBranchsRefusedSpend(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("TMPDIR", t.TempDir())
+	work := t.TempDir()
+	wf := budgetFanOutWorkflow(&ir.Budget{MaxTokens: 1000})
+	wf.Nodes["entry"] = &ir.ToolNode{BaseNode: ir.BaseNode{ID: "entry"}, Command: "printf '%s' '{}'"}
+	wf.Nodes["a"] = &ir.ToolNode{BaseNode: ir.BaseNode{ID: "a"}, Command: `printf '%s' '{"_tokens": -5000}'`}
+	// One mutating branch at most (validateWorkspaceSafety): b computes.
+	wf.Nodes["b"] = &ir.ComputeNode{BaseNode: ir.BaseNode{ID: "b"}}
+	ex := model.NewClawExecutor(model.NewRegistry(), wf, model.WithWorkDir(work))
+	t.Cleanup(func() {
+		if err := ex.Close(); err != nil {
+			t.Errorf("close executor: %v", err)
+		}
+	})
+	s := tmpStore(t)
+	err := New(wf, s, ex, WithWorkDir(work)).Run(context.Background(), "run", nil)
+	requireBestEffortJoinEndedOnRefusal(t, err, loadEndedRun(t, s, "run"), 0)
+}
+
 // A failed attempt the engine retries in place, or parks for recovery, books
 // its spend before the run goes on. A figure no booking can hold ends the run
 // there, as it does when the node succeeds — never a retry or a pause past a
