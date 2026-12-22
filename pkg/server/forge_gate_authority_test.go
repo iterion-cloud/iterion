@@ -220,54 +220,57 @@ func TestPublishReviewGate_RefusesARePublicationOfAnotherBotsVerdict(t *testing.
 	}
 }
 
-// A re-publication of the same bot's green, on the server's record, posts
-// and arms; one of its red, or of a verdict the server never recorded, is
-// refused.
+// A re-publication posts and arms only for a newer decision derived from
+// the same bot's recorded green. The decision store compares milliseconds
+// strictly, so two requests in the same millisecond tie (#4262, #4457).
 func TestPublishReviewGate_ReRepublishesOnlyTheSameBotsRecordedGreen(t *testing.T) {
-	republish := func(s *Server, gc *fakeGateClient) publishReviewResponse {
-		registerBareGrant(t, s, "tok-vetty-2", gatingGrant("dep-update-guard", "vetty/deps", publishCapMerge))
-		return publishGate(t, s, "tok-vetty-2", map[string]any{"pr_url": "https://github.com/o/r/pull/42", "summary": "re-published",
-			"gate": greenGate("vetty/deps", authorityHeadX, map[string]any{"derived_from": authorityHeadX}), "verdict": armVerdict(authorityHeadX)})
+	green := greenGate("vetty/deps", authorityHeadX, nil)
+	red := greenGate("vetty/deps", authorityHeadX, map[string]any{"blocking_count": 1})
+	for _, tc := range []struct {
+		name        string
+		audit       map[string]any
+		offset      time.Duration
+		disposition string
+		wantError   string
+	}{
+		{"its own green", green, time.Millisecond, "posted", ""},
+		{"same millisecond", green, time.Millisecond - time.Nanosecond, "superseded", ""},
+		{"older decision", green, -time.Millisecond, "superseded", ""},
+		{"its own red", red, time.Millisecond, "refused", "is failure, not success"},
+		{"no record", nil, time.Millisecond, "refused", "holds no record"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := newForgePublishTestServer(t)
+			now := time.Unix(1_800_000_000, 0).UTC()
+			s.gateClock = func() time.Time { return now }
+			gc := &fakeGateClient{headSHA: authorityHeadX}
+			ops := &fakeMergeOps{}
+			wireVerdict(t, s, gc, ops)
+			if tc.audit != nil {
+				registerBareGrant(t, s, "tok-vetty-1", gatingGrant("dep-update-guard", "vetty/deps"))
+				res := publishGate(t, s, "tok-vetty-1", map[string]any{"pr_url": "https://github.com/o/r/pull/42", "summary": "audited", "gate": tc.audit})
+				if !res.GatePosted || gc.setCalls != 1 {
+					t.Fatalf("audit posted %d status(es), answer %+v", gc.setCalls, res)
+				}
+			}
+
+			before := gc.setCalls
+			now = now.Add(tc.offset)
+			registerBareGrant(t, s, "tok-vetty-2", gatingGrant("dep-update-guard", "vetty/deps", publishCapMerge))
+			res := publishGate(t, s, "tok-vetty-2", map[string]any{"pr_url": "https://github.com/o/r/pull/42", "summary": "re-published",
+				"gate": greenGate("vetty/deps", authorityHeadX, map[string]any{"derived_from": authorityHeadX}), "verdict": armVerdict(authorityHeadX)})
+			if res.GateDisposition != tc.disposition || !strings.Contains(res.GateError, tc.wantError) {
+				t.Fatalf("gate %q %q, want %q with %q", res.GateDisposition, res.GateError, tc.disposition, tc.wantError)
+			}
+			if tc.disposition == "posted" {
+				if !res.GatePosted || gc.setCalls != before+1 || ops.armCalls != 1 || res.Verdict == nil || !res.Verdict.MergeArmed {
+					t.Fatalf("re-publication posted %d status(es), arm calls %d, answer %+v", gc.setCalls-before, ops.armCalls, res)
+				}
+			} else if res.GatePosted || gc.setCalls != before || ops.armCalls != 0 || (res.Verdict != nil && res.Verdict.MergeArmed) {
+				t.Fatalf("%s re-publication posted %d status(es), arm calls %d, answer %+v", tc.disposition, gc.setCalls-before, ops.armCalls, res)
+			}
+		})
 	}
-	t.Run("its own green", func(t *testing.T) {
-		s, _ := newForgePublishTestServer(t)
-		registerBareGrant(t, s, "tok-vetty-1", gatingGrant("dep-update-guard", "vetty/deps"))
-		gc := &fakeGateClient{headSHA: authorityHeadX}
-		ops := &fakeMergeOps{}
-		wireVerdict(t, s, gc, ops)
-		if res := publishGate(t, s, "tok-vetty-1", map[string]any{"pr_url": "https://github.com/o/r/pull/42", "summary": "audited", "gate": greenGate("vetty/deps", authorityHeadX, nil)}); !res.GatePosted {
-			t.Fatalf("control: the audit's green did not post: %+v", res)
-		}
-		res := republish(s, gc)
-		if !res.GatePosted || ops.armCalls != 1 || res.Verdict == nil || !res.Verdict.MergeArmed {
-			t.Fatalf("the same bot's re-publication: gate %v %q, arm calls %d", res.GatePosted, res.GateError, ops.armCalls)
-		}
-	})
-	t.Run("its own red", func(t *testing.T) {
-		s, _ := newForgePublishTestServer(t)
-		registerBareGrant(t, s, "tok-vetty-1", gatingGrant("dep-update-guard", "vetty/deps"))
-		gc := &fakeGateClient{headSHA: authorityHeadX}
-		ops := &fakeMergeOps{}
-		wireVerdict(t, s, gc, ops)
-		red := map[string]any{"enabled": true, "context": "vetty/deps", "blocking_count": 1, "audited_sha": authorityHeadX}
-		if res := publishGate(t, s, "tok-vetty-1", map[string]any{"pr_url": "https://github.com/o/r/pull/42", "summary": "held", "gate": red}); !res.GatePosted {
-			t.Fatalf("control: the audit's red did not post: %+v", res)
-		}
-		res := republish(s, gc)
-		if res.GatePosted || ops.armCalls != 0 || !strings.Contains(res.GateError, "is failure, not success") {
-			t.Fatalf("a green derived from a red: gate %v %q, arm calls %d", res.GatePosted, res.GateError, ops.armCalls)
-		}
-	})
-	t.Run("no record", func(t *testing.T) {
-		s, _ := newForgePublishTestServer(t)
-		gc := &fakeGateClient{headSHA: authorityHeadX}
-		ops := &fakeMergeOps{}
-		wireVerdict(t, s, gc, ops)
-		res := republish(s, gc)
-		if res.GatePosted || ops.armCalls != 0 || !strings.Contains(res.GateError, "holds no record") {
-			t.Fatalf("a green derived from nothing recorded: gate %v %q, arm calls %d", res.GatePosted, res.GateError, ops.armCalls)
-		}
-	})
 }
 
 // The gate-history read reports, per check of the commit, the bot and run
