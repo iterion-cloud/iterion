@@ -10,7 +10,7 @@ import (
 // The OpenAI-compatible gateway diagnostics. An `openai_compatible/<id>`
 // model is a claw-only route: the executor refuses the crossing per chain
 // element at build time (GatewayCrossingRefusal,
-// pkg/backend/model/gateway_routing.go). C184 is that rule's compile-time
+// pkg/backend/model/gateway_routing.go). C186 is that rule's compile-time
 // mirror for the routes whose text is decidable as written.
 const (
 	DiagGatewayCrossing DiagCode = "C186" // a literal `openai_compatible/…` model on a route whose backend or provider hint explicitly names a non-claw wire (warning)
@@ -29,7 +29,7 @@ const (
 //
 // It is a WARNING, not the runtime's refusal: a bot that compiles today
 // must keep compiling, and the executor already fails the element loud at
-// dispatch (the route walks the chain like any unresolvable one) — C184
+// dispatch (the route walks the chain like any unresolvable one) — C186
 // only moves the sentence from the first run to `iterion validate`. An
 // element a launch's routing cells compose is the launch's to judge, with
 // the runtime's own rule (runview's gateway crossing check).
@@ -47,39 +47,39 @@ func (c *compiler) validateGatewayRoutes(w *Workflow) {
 		switch nn := n.(type) {
 		case LLMNode:
 			f := nn.GetLLMFields()
-			c.checkGatewayRoute(nn.NodeID(), nn.NodeKind().String(), "", f.Model,
+			c.checkGatewayRoute(nn.NodeID(), nn.NodeKind().String(), nil, f.Model,
 				effectiveNodeBackend(f.Backend, w.DefaultBackend), f.Provider)
 			for _, fb := range nn.GetFallbacks() {
 				be, decided := routeGatewayBackend(fb.Backend, f.Backend, w.DefaultBackend)
 				if !decided {
 					continue
 				}
-				c.checkGatewayRoute(nn.NodeID(), nn.NodeKind().String(), fb.Name, fb.Model, be, fb.Provider)
+				c.checkGatewayRoute(nn.NodeID(), nn.NodeKind().String(), &fb, fb.Model, be, fb.Provider)
 			}
 		case *RouterNode:
 			if nn.RouterMode != RouterLLM {
 				continue
 			}
-			c.checkGatewayRoute(nn.NodeID(), "router", "", nn.Model,
+			c.checkGatewayRoute(nn.NodeID(), "router", nil, nn.Model,
 				effectiveNodeBackend(nn.Backend, w.DefaultBackend), nn.Provider)
 		}
 	}
 }
 
-// checkGatewayRoute emits C184 for one route element, in the order the
+// checkGatewayRoute emits C186 for one route element, in the order the
 // runtime refuses it: a provider hint naming another wire first, then a
 // backend that cannot serve a gateway route.
-func (c *compiler) checkGatewayRoute(nodeID, kind, routeName, model, backend, provider string) {
+func (c *compiler) checkGatewayRoute(nodeID, kind string, fallback *Fallback, model, backend, provider string) {
 	if !isLiteralGatewayModel(model) {
 		return
 	}
 	where := fmt.Sprintf("%s %q", kind, nodeID)
-	if routeName != "" {
-		where += fmt.Sprintf(", fallback route %q", routeName)
+	if fallback != nil {
+		where += ", fallback route " + fallbackLabel(*fallback)
 	}
-	if hint, conflict := gatewayHintConflict(provider); conflict {
+	if hint, conflict := gatewayHintConflict(provider, fallback != nil); conflict {
 		c.warnfAt(DiagGatewayCrossing, nodeID, "",
-			"%s: model %q is served by an OpenAI-compatible gateway, but an element of provider %q names another wire — a gateway model borrows no vendor's wire; the refusing element walks the chain like any unresolvable route (drop that element, or route the node to claw, which serves gateway routes)",
+			"%s: model %q is served by an OpenAI-compatible gateway, but provider hint %q names another wire. Drop the hint and use the claw backend for this route",
 			where, model, hint)
 		return
 	}
@@ -101,20 +101,21 @@ func isLiteralGatewayModel(model string) bool {
 	return modelroute.Parse(model).Gateway()
 }
 
-// gatewayHintConflict mirrors the hint arm of GatewayCrossingRefusal: a
-// gateway model beside a provider hint that names a vendor wire is two
-// wires on one element. The field is read as the chain reads it — split
-// into elements (splitProviderChain), each possibly `hint:model`
-// (SplitProviderStep) — and any element whose hint is not auto/empty and
-// not the gateway prefix conflicts; the offending hint is returned for the
-// message. A field carrying a reference is skipped wholesale, as
-// validateProviders skips it: its text is not the resolved value.
-func gatewayHintConflict(provider string) (string, bool) {
+// gatewayHintConflict mirrors the hint arm of GatewayCrossingRefusal.
+// Dispatch splits only the primary provider chain. A fallback
+// supplies one whole hint, even when its spelling also triggers C359.
+func gatewayHintConflict(provider string, fallback bool) (string, bool) {
 	if provider == "" || strings.Contains(provider, "${") || strings.Contains(provider, "{{") {
 		return "", false
 	}
-	for _, tok := range splitProviderChain(provider) {
-		hint, _, _ := SplitProviderStep(tok)
+	hints := []string{provider}
+	if !fallback {
+		hints = splitProviderChain(provider)
+		for i, step := range hints {
+			hints[i], _, _ = SplitProviderStep(step)
+		}
+	}
+	for _, hint := range hints {
 		switch strings.ToLower(strings.TrimSpace(hint)) {
 		case "", "auto", modelroute.OpenAICompatible:
 			continue

@@ -759,7 +759,7 @@ An entry opened by `fallbacks:` inside `fallbacks`.
 |---|---|---|
 | `backend` | string | Execution backend: claw, claude_code, codex, pi, kimi, grok or opencode; a {{vars.x}} reference resolves (vars only), then ${VAR:-default} |
 | `model` | string | Model id the backend serves, e.g. "anthropic/claude-opus-5"; empty takes the backend's default; a {{vars.x}} reference resolves (vars only), then ${VAR:-default} |
-| `provider` | string | Provider hint for credential resolution, e.g. "anthropic"; a {{vars.x}} reference resolves (vars only), then ${VAR:-default} |
+| `provider` | string | Provider hint for credential resolution, e.g. "anthropic"; a {{vars.x}} reference resolves (vars only), then ${VAR:-default}. A route takes one hint. C359 warns on literal chains or `hint:model` steps. Put the model in `model:` and add further routes under `fallbacks:` |
 | `on` | ident list over `usage_window`, `auth`, `unavailable`, `transient_exhausted`, `any` | Failure classes that take this route (default usage_window, unavailable; never any or auth by default) |
 | `metered` | bool | The route spends a metered API key (credential hint) |
 | `action` | string\|ident — `skip` | skip: complete the node with a zero-value output stamped _skipped instead of failing |

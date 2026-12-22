@@ -10,6 +10,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/backend/backendcaps"
 	"github.com/iterion-cloud/iterion/pkg/backend/toolcatalog"
 	"github.com/iterion-cloud/iterion/pkg/dsl/expr"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
 )
 
 // `fallbacks:` diagnostics (ADR-087).
@@ -333,6 +334,11 @@ func (c *compiler) checkFallbackShape(kind, id string, fb Fallback, seen map[str
 				kind, id, fb.Name)
 		}
 		seen[fb.Name] = true
+	}
+	if llmroute.RouteProviderHasChainSyntax(fb.Provider) {
+		c.warnfAt(DiagFallbackProviderShape, id, "",
+			"%s %q: fallback %s sends provider %q as one hint. Put the model from a hint:model step in model: and give each additional hint its own route under fallbacks:",
+			kind, id, label, fb.Provider)
 	}
 	// A backend change with an inherited model cannot work: the
 	// model-spec forms are mutually incompatible across backends.
