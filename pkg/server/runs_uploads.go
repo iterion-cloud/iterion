@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/iterion-cloud/iterion/pkg/mimesniff"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
@@ -94,10 +95,10 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// One pass over the part measures it — the size, the SHA-256 and the
-	// sniffed type, never the declared one — and the stager reads it again
-	// from the start: the part is seekable, spooled by the multipart parser.
-	written, sniffed, sha256Hex, err := measureUpload(file, s.cfg.MaxUploadSize)
+	// One pass over the part measures it — the size and the SHA-256 — and
+	// the stager reads it again from the start: the part is seekable,
+	// spooled by the multipart parser.
+	written, sha256Hex, err := measureUpload(file, s.cfg.MaxUploadSize)
 	if err != nil {
 		s.httpErrorFor(w, r, http.StatusInternalServerError, "read upload: %v", err)
 		return
@@ -111,9 +112,19 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 		s.httpErrorFor(w, r, http.StatusBadRequest, "empty upload")
 		return
 	}
-	if !mimeAllowed(sniffed, s.cfg.AllowedUploadMIMEs) {
+	// The type is read from the bytes, never the declared one: the part is
+	// a ReaderAt, so a ZIP's directory names the office document it holds.
+	// The allowlist takes either name, the document's or the one its bytes
+	// sniff as (application/zip for a .docx): an operator's list naming
+	// only the sniffed labels accepts the documents they hold.
+	sniffed, err := mimesniff.Detect(file, written, filename)
+	if err != nil {
+		s.httpErrorFor(w, r, http.StatusInternalServerError, "sniff upload: %v", err)
+		return
+	}
+	if !mimeAllowed(sniffed.MIME, s.cfg.AllowedUploadMIMEs) && !mimeAllowed(sniffed.Sniffed, s.cfg.AllowedUploadMIMEs) {
 		s.httpErrorFor(w, r, http.StatusUnsupportedMediaType,
-			"file type %q not in allowlist; declared was %q", sniffed, declaredMIME)
+			"file type %q (sniffed as %q) not in allowlist; declared was %q", sniffed.MIME, sniffed.Sniffed, declaredMIME)
 		return
 	}
 
@@ -125,7 +136,7 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 	rec := stagedUpload{
 		UploadID:         uploadID,
 		OriginalFilename: filename,
-		MIME:             sniffed,
+		MIME:             sniffed.MIME,
 		Size:             written,
 		SHA256:           sha256Hex,
 		CreatedAt:        time.Now().UTC(),
@@ -146,30 +157,14 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 }
 
 // measureUpload reads the part once: the byte count (bounded at max+1, so
-// an oversize part is known without being read whole), the SHA-256, and
-// the content type sniffed from the first 512 bytes.
-func measureUpload(part io.Reader, max int64) (size int64, ctype, sha256Hex string, err error) {
+// an oversize part is known without being read whole) and the SHA-256.
+func measureUpload(part io.Reader, max int64) (size int64, sha256Hex string, err error) {
 	h := sha256.New()
-	head := make([]byte, 0, 512)
-	limited := io.LimitReader(part, max+1)
-	buf := make([]byte, 32<<10)
-	for {
-		n, rerr := limited.Read(buf)
-		if n > 0 {
-			size += int64(n)
-			h.Write(buf[:n])
-			if room := 512 - len(head); room > 0 {
-				head = append(head, buf[:min(n, room)]...)
-			}
-		}
-		if rerr == io.EOF {
-			break
-		}
-		if rerr != nil {
-			return 0, "", "", rerr
-		}
+	size, err = io.Copy(h, io.LimitReader(part, max+1))
+	if err != nil {
+		return 0, "", err
 	}
-	return size, http.DetectContentType(head), hex.EncodeToString(h.Sum(nil)), nil
+	return size, hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // promoteStaged moves uploads from staging into a run-scoped
@@ -404,13 +399,18 @@ func applyUploadDefaults(cfg Config) Config {
 	return cfg
 }
 
+// defaultAllowedMIMEs is the upload allowlist a server starts with. Each
+// entry is matched against the names mimesniff.Detect reads from the
+// bytes, so each is one Detect produces (TestDefaultMIMEAllowlistMatchesDetect).
+// Plain text — markdown, CSV, JSON, YAML, source — sniffs as text/plain;
+// text whose first bytes read as HTML or XML sniffs as text/html or
+// text/xml, which stay refused.
 func defaultAllowedMIMEs() []string {
-	return []string{
+	allow := []string{
 		"image/png", "image/jpeg", "image/gif", "image/webp",
 		"application/pdf",
-		"application/json", "application/yaml",
 		"application/zip", "application/gzip", "application/x-tar",
-		"text/plain", "text/markdown", "text/csv",
+		"text/plain",
 		// Media. Human gates collect these directly from the operator
 		// (a soundtrack handed to a video-editing workflow, a screen
 		// recording attached to a bug report), which was impossible
@@ -421,9 +421,18 @@ func defaultAllowedMIMEs() []string {
 		// ogg, wav, webm, quicktime, x-m4a…) is not worth enumerating,
 		// and MIME here is SNIFFED server-side, never trusted from the
 		// client.
-		"audio/*", "video/*",
+		// An Ogg stream whose codec Detect does not name stays
+		// application/ogg.
+		"audio/*", "video/*", "application/ogg",
 		"application/octet-stream",
 	}
+	// Office documents: Word, Excel, PowerPoint (macro-enabled included —
+	// an agent reads the file, it never runs it, and the macro-enabled
+	// name is a hint, not a control), OpenDocument, RTF and
+	// EPUB. Their bytes alone sniff as application/zip,
+	// application/octet-stream or text/plain (RTF), all listed above, so
+	// listing them accepts nothing those entries do not.
+	return append(allow, mimesniff.OfficeTypes...)
 }
 
 // mimeAllowed checks `mime` against an allowlist of `type/subtype`

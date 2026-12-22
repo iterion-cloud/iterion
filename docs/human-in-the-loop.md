@@ -313,8 +313,8 @@ care which surface answered the gate.
 ### Limits
 
 Uploads pass the same gate as launch-time attachments: server-sniffed
-MIME against the allowlist (images, audio, video, pdf, text, json, yaml,
-archives), `--max-upload-size` per file (50 MB web, 1 GB desktop) and
+MIME against the allowlist (images, audio, video, pdf, plain text,
+zip/gzip/tar archives, office documents — [the list](attachments.md#limits)), `--max-upload-size` per file (50 MB web, 1 GB desktop) and
 `--max-total-upload-size` per submission. `--max-uploads-per-run` is
 counted against the run's existing attachments plus the batch being
 promoted, so a gate answered repeatedly (a loop) cannot grow the run's

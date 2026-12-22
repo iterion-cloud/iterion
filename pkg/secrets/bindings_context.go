@@ -1,15 +1,16 @@
 package secrets
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path"
 	"strings"
 
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/mimesniff"
 )
 
 // DefaultMaxContextBytes bounds what one bound context document may weigh
@@ -125,11 +126,14 @@ func materialiseContextBinding(ctx context.Context, fetch ContextFetchFunc, b Bo
 	if err != nil {
 		return ResolvedContext{}, err
 	}
-	mime := http.DetectContentType(content)
+	sniffed, err := mimesniff.Detect(bytes.NewReader(content), int64(len(content)), b.Context.Path)
+	if err != nil {
+		return ResolvedContext{}, fmt.Errorf("sniff the pinned file: %w", err)
+	}
 	return ResolvedContext{
 		Name:     name,
 		Filename: path.Base(path.Clean(b.Context.Path)),
-		MIME:     mime,
+		MIME:     sniffed.MIME,
 		Content:  content,
 	}, nil
 }

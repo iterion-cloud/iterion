@@ -11,6 +11,8 @@ import (
 	"time"
 
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/mimesniff"
+	"github.com/iterion-cloud/iterion/pkg/mimesniff/mimesnifftest"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
@@ -483,5 +485,27 @@ func TestAdv2_UndeclaredNameNeverFetches(t *testing.T) {
 	}
 	if fetches != 0 {
 		t.Errorf("an undeclared name triggered %d fetch(es) — the declaration gate must run before the network", fetches)
+	}
+}
+
+// A context document is labelled by mimesniff like an upload: an operator
+// binding a docx hands the run a Word document, not an archive.
+func TestResolveContextBindings_NamesAnOfficeDocument(t *testing.T) {
+	bindings := NewMemoryBotSecretBindingStore()
+	ctx := store.WithTenant(context.Background(), "team-1")
+	if err := bindings.Create(ctx, contextBindingFor("b1", "handbook", "docs/handbook.docx")); err != nil {
+		t.Fatal(err)
+	}
+	docx := string(mimesnifftest.OOXML(t, "word/document.xml", false))
+	fetch := checkoutFunc(t, map[string]string{"docs/handbook.docx": docx}, nil)
+	resolved, _, err := resolveOne(t, bindings, fetch, map[string]bool{"handbook": true}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resolved) != 1 {
+		t.Fatalf("resolved = %+v, want one", resolved)
+	}
+	if resolved[0].MIME != mimesniff.DOCX {
+		t.Fatalf("MIME = %q, want %q", resolved[0].MIME, mimesniff.DOCX)
 	}
 }
