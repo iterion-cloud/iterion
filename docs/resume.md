@@ -221,11 +221,12 @@ can hold: a negative `_tokens` or `_cost_usd`, a count past the int range or a
 lexeme past float64's, a cost that is not finite, a sum that would wrap a
 counter. Booked as zero it would hide what the node spent from every cap;
 booked as is it would read as room under them. The engine books nothing of it
-and latches the refusal on the run, on the trunk or in any fan-out branch, and
-every transition that would go on past it ends the run `failed_resumable` with
-this code instead: the next node, a retry, a recovery pause, a question to a
-human, a branch's next node, a join (`wait_all` and `best_effort`, the run
-anchored on the fan-out router), a drain, a timeout. A failure the run meets
+and latches the refusal on the run, on the trunk or in any fan-out branch — a
+subbot child's refusal latched on its parent too — and every transition that
+would go on past it ends the run `failed_resumable` with this code instead:
+the next node, a retry, a recovery pause, a question to a human, a branch's
+next node, a join (`wait_all` and `best_effort`, the run anchored on the
+fan-out router), a drain, a timeout. A failure the run meets
 after the refusal records it too, its own cause kept in the text. An undecided
 effect (`AMBIGUOUS_EFFECT`) still outranks it, and an operator's cancel stays
 a cancel. A redelivery would run the node again to be refused identically, so
@@ -233,7 +234,11 @@ nothing resumes it automatically: fix the node's output, or read the
 provider's report as a glitch, then resume by hand. A checkpoint written by an
 engine that booked such a figure as is holds a negative counter; the resume
 refuses that counter once, naming it, before any node runs, and restores it as
-0, so the next resume goes on.
+0, so the next resume goes on. Under the accounting carrier (the claw executor
+over a store with the accounting protocol, the filesystem store included) the
+resume is refused before it claims the run, with `output correction: invalid
+checkpoint accounting`, and the run stays parked: no resume under the carrier
+repairs the counter.
 
 The bar for *deterministic* is deliberately high: a resume **re-executes
 the failing node** on freshly resolved inputs, so anything an LLM decided

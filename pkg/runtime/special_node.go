@@ -316,6 +316,13 @@ func (e *Engine) runSubbotNode(ctx context.Context, rs *runState, nodeID string,
 			(childStopped(err) || !retrypolicy.IsDeterministic(nodeFailureCode(err))) {
 			return nil, &SubbotStoppedError{NodeID: nodeID, Source: sn.Source, Cause: context.Cause(ctx), Child: err, ctxErr: ctxErr}
 		}
+		// A child that refused a spend ran on a figure no counter held, the
+		// parent's included: the refusal is latched on this run, as a node's
+		// own is, because the joins, the fan-out settles and the transition
+		// writers read the latch, not the code a child's error carries.
+		if nodeFailureCode(err) == ErrCodeSpendRefused {
+			return nil, rs.refuseSpend(nodeID, fmt.Errorf("subbot %q (source %q): %w", nodeID, sn.Source, err))
+		}
 		hint := ""
 		if nodeFailureCode(err) == ErrCodeBudgetExceeded {
 			hint = fmt.Sprintf("increase the CHILD bot %q budget, then resume; raising the parent budget does not change the child cap", sn.Source)

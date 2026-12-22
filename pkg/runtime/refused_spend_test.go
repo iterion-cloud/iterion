@@ -506,6 +506,31 @@ func TestBestEffortFanOutEachJoinEndsTheRunOnAnItemsRefusedSpend(t *testing.T) {
 	requireBestEffortJoinEndedOnRefusal(t, err, loadEndedRun(t, s, "run"), collectCalls, "dispatch")
 }
 
+// An LLM router fanning out to the routes it selected settles its branches as
+// a fan_out_all router does: a branch's refused spend ends the run on the
+// router, before the best_effort join merges what the branches left and
+// before a failure checkpoint on the join could resume past the refused node.
+func TestBestEffortJoinAfterAnLLMMultiRouterEndsTheRunOnABranchsRefusedSpend(t *testing.T) {
+	wf := bestEffortJoinWorkflow(&ir.Budget{MaxTokens: 1000})
+	r := wf.Nodes["router"].(*ir.RouterNode)
+	r.RouterMode, r.RouterMulti, r.Model = ir.RouterLLM, true, "test-model"
+	joinCalls := 0
+	exec := newStubExecutor()
+	exec.on("entry", func(map[string]any) (map[string]any, error) { return map[string]any{"_tokens": 10}, nil })
+	exec.on("router", func(map[string]any) (map[string]any, error) {
+		return map[string]any{"selected_routes": []any{"a", "b"}, "reasoning": "both"}, nil
+	})
+	exec.on("a", func(map[string]any) (map[string]any, error) { return map[string]any{"_tokens": -5000}, nil })
+	exec.on("b", func(map[string]any) (map[string]any, error) { return map[string]any{"_tokens": 10}, nil })
+	exec.on("join", func(map[string]any) (map[string]any, error) {
+		joinCalls++
+		return map[string]any{"_tokens": 10}, nil
+	})
+	s := tmpStore(t)
+	err := New(wf, s, exec).Run(context.Background(), "run", nil)
+	requireBestEffortJoinEndedOnRefusal(t, err, loadEndedRun(t, s, "run"), joinCalls, "router")
+}
+
 // Under an output-correcting executor, a node declaring an output schema
 // settles its spend in the correction ledger before the branch sees its
 // output; the refusal is latched there, and the best_effort join ends the

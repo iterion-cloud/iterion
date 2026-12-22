@@ -21,19 +21,22 @@ const spendRefusedHint = "a node declared, or its provider reported, a spend no 
 // The refusal is DETECTED at one door, runState.refuseSpend, which every
 // booking that refuses goes through — the extraction of a node's declared
 // figure, the run budget's sum guard, the accounting carrier's book and
-// reconcile, the execution collector's readings. The run's ENDING is decided
-// at its transition writers, each of which reads the latch first: the
-// failure writers (failRunErrWithCheckpoint, failRunWithCheckpoint), the
+// reconcile, the execution collector's readings — and a subbot child's
+// SPEND_REFUSED, which runSubbotNode latches as its node's. The run's ENDING
+// is decided at its transition writers, each of which reads the latch first:
+// the failure writers (failRunErrWithCheckpoint, failRunWithCheckpoint), the
 // pause writer (doPause, through the claim's own writer on an approval
 // claim), the drain and timeout teardown (handleContextDoneWithDetail), the
 // trunk's continuation and exits (execLoop), the recovery dispatch, a
-// re-invocation with answers, a fan-out settling its branches and a branch
-// going on to its next node.
+// re-invocation with answers, a fan-out settling its branches (execFanOut,
+// execFanOutEach, execLLMRouterMulti) and a branch going on to its next node.
 //
 // A resume reads no latch from its checkpoint: none carries one. A spend
 // counter a checkpoint holds that no booking could have written is refused
 // when the resume restores it (restoreBudgetAccounting), and the resume's
-// first transition ends the run on it.
+// first transition ends the run on it. Under the accounting carrier the
+// resume is refused before its claim instead (prepareCorrectionAccounting),
+// and the run stays parked.
 //
 // Nothing of it rides a checkpoint: every writer of a checkpoint the run
 // goes on from — a pause, an interruption, a timeout — reads the latch first

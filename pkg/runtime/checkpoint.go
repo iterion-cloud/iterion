@@ -355,9 +355,10 @@ func cloneMap[K comparable, V any](m map[K]V) map[K]V {
 // transition, before any node runs. It is restored as 0, the one value that
 // is no figure, so the checkpoint that failure writes — and an operator's
 // resume from it — carries a counter every booking can add to; what the
-// refused figure hid is not counted, which the refusal says. The accounting
-// carrier's checkpoint refuses such counters on its own
-// (validateCorrectionCheckpoint).
+// refused figure hid is not counted, which the refusal says. Under the
+// accounting carrier a resume refuses such a checkpoint before its claim
+// (prepareCorrectionAccounting, through validateCorrectionCheckpoint), with
+// no repair: the run stays parked.
 func restoreBudgetAccounting(rs *runState, cp *store.Checkpoint) error {
 	if cp == nil {
 		return nil

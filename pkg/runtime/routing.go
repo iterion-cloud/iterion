@@ -352,6 +352,11 @@ func (e *Engine) execLLMRouterMulti(ctx context.Context, rs *runState, routerNod
 	if ctxErr != nil {
 		return "", e.wrapContextErr(ctxErr)
 	}
+	// As execFanOut: a spend refused in any selected branch ends the run on
+	// the router.
+	if stop := rs.spendRefusalStop(routerNodeID); stop != nil {
+		return "", stop
+	}
 	if err := pausedBranchError(results); err != nil {
 		return "", err
 	}
