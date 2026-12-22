@@ -275,11 +275,13 @@ type Purger struct {
 	// of the org — before it defers the rest to the next sweep
 	// (ErrPurgeDeferred). A run delete is paginated S3 work, so an org of
 	// many thousands of runs is purged over several nights rather than in
-	// one pass with no bound on its length. Each pass re-lists the live runs
-	// of every team of the org, so a small batch multiplies the listings by
-	// the number of nights the org takes to drain. 0 (the default) is no
-	// bound: the escape hatch when the operator wants the org gone in one
-	// pass. Set from RunBatchEnv by the server.
+	// one pass with no bound on its length. Each pass re-lists, for every
+	// team of the org, the live runs and the deletions whose cleanup has not
+	// completed — a pending or unreadable one stays listed until its cleanup
+	// completes, a completed one is not — so a small batch multiplies the
+	// listings by the number of nights the org takes to drain. 0 (the
+	// default) is no bound: the escape hatch when the operator wants the org
+	// gone in one pass. Set from RunBatchEnv by the server.
 	RunBatch int
 	// ForceSweep names the orgs (by id) whose Mongo sweep goes on even
 	// though some of their runs could not be deleted — a run whose delete

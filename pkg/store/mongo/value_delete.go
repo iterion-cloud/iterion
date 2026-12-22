@@ -457,15 +457,20 @@ func valueCleanupPending(raw bson.Raw, r *store.Run) (bool, error) {
 
 // unfinishedDeletionIDs returns the ids of the tombstones of the tenant ctx
 // carries whose cleanup is not known complete, in cursor order: pending, or
-// a state valueCleanupPending refuses, which every delete refuses, named. The
-// candidates are the records that record a cleanup state other than a
-// completed one, and those that record none beside a deletion mark (a
-// protocol-0 tombstone that completed the historical protocol, or a
-// protocol-1 one written blind to it). Each is decoded as the prune decodes
-// it (decidedDeletion for a protocol-1 tombstone): a record LoadRun reads as
-// live is left to the live listing, one whose cleanup completed is not
-// returned, and one the decode refuses is returned, so the delete that
-// follows meets the refusal instead of the record being left out.
+// a state valueCleanupPending refuses, which every delete refuses, named.
+// The query inspects two kinds of record only: one whose cleanup state
+// (valueCleanupPendingField) is present and anything but false, and one
+// that records no cleanup state beside a canonical deleted_at that is
+// present and not null, of any BSON type (a protocol-0 tombstone that
+// completed the historical protocol, or a protocol-1 one written blind to
+// it). A record that marks its deletion only under another spelling of
+// deleted_at, or beside a null one, and records no cleanup state, is not
+// inspected, so it is never returned, even when LoadRun refuses its mark.
+// Each inspected record is decoded as the prune decodes it (decidedDeletion
+// for a protocol-1 tombstone): a record LoadRun reads as live is left to the
+// live listing, one whose cleanup completed is not returned, and one the
+// decode refuses is returned, so the delete that follows meets the refusal
+// instead of the record being left out.
 func (s *Store) unfinishedDeletionIDs(ctx context.Context) ([]string, error) {
 	match := withTenantFilter(ctx, bson.M{"$or": bson.A{
 		bson.M{valueCleanupPendingField: bson.M{"$exists": true, "$ne": false}},

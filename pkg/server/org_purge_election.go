@@ -24,7 +24,8 @@ func (s *Server) orgPurgeStarts() bool {
 
 // runElectedOrgPurge runs the nightly org purge on the ONE replica holding its
 // lease, and campaigns for it on every other. The purge is idempotent — a
-// deleted run is tombstoned and not listed again, a gone org is a no-op — but
+// run whose deletion completed is not listed again (a pending or unreadable
+// deletion is, until its cleanup completes), a gone org is a no-op — but
 // its cost is not: every pass lists and deletes the S3 objects of each run of
 // every org past its grace, and the run batch (ITERION_ORG_PURGE_RUN_BATCH)
 // bounds one pass, not N replicas running it at once. Each term opens with a
