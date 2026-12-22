@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import type { BotEntryWithSchema } from "@/api/bots";
@@ -112,10 +112,19 @@ function renderPanel() {
 
 const checked = (el: HTMLElement) => (el as HTMLInputElement).checked;
 
+// The mount effect loads repos into local state. Await its actual request
+// and flush the render before looking for the option, even on a busy runner.
+async function selectRepo() {
+  const load = reposMock.mock.results[0];
+  if (load?.type !== "return") throw new Error("expected a repo list request on mount");
+  await act(async () => { await load.value; });
+  screen.getByRole("option", { name: /org\/api/ });
+  fireEvent.change(screen.getByLabelText("Repository"), { target: { value: "org/api" } });
+}
+
 /** Pick the repo and the bot — what makes the panel ask for a preview. */
 async function selectRepoAndBot() {
-  await screen.findByRole("option", { name: /org\/api/ });
-  fireEvent.change(screen.getByLabelText("Repository"), { target: { value: "org/api" } });
+  await selectRepo();
   fireEvent.click(screen.getByRole("checkbox"));
   await waitFor(() => expect(previewMock).toHaveBeenCalled());
 }
@@ -277,8 +286,7 @@ describe("RepoBotsSettings — when the posture is a choice at all", () => {
         />
       </QueryClientProvider>,
     );
-    await screen.findByRole("option", { name: /org\/api/ });
-    fireEvent.change(screen.getByLabelText("Repository"), { target: { value: "org/api" } });
+    await selectRepo();
     fireEvent.click(screen.getByRole("checkbox", { name: /review-pr/ }));
     fireEvent.click(await screen.findByRole("radio", { name: /Advisory only/ }));
 
@@ -587,8 +595,7 @@ describe("RepoBotsSettings — a kept preview commits to nothing", () => {
         />
       </QueryClientProvider>,
     );
-    await screen.findByRole("option", { name: /org\/api/ });
-    fireEvent.change(screen.getByLabelText("Repository"), { target: { value: "org/api" } });
+    await selectRepo();
     fireEvent.click(screen.getByRole("checkbox", { name: /review-pr/ }));
     fireEvent.click(await screen.findByRole("radio", { name: /Advisory only/ }));
 
