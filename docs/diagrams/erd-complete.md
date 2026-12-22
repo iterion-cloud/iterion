@@ -14,4 +14,16 @@ on `sessions` and `runs`. Dagre in Mermaid can reuse the same edge identifier
 for several loops on one node. The current rendering gives each loop its
 own edge identifier so that all six labels remain visible.
 
+How: mermaid-cli (`mmdc`, 11.17.1 for the current SVG) with the system Chrome
+(a puppeteer config naming its `executablePath`, `PUPPETEER_SKIP_DOWNLOAD=1`).
+Stock Mermaid names the two special nodes and the three edges it draws for a
+self-loop after the node alone (`nodeId + "---" + nodeId + "---1"`,
+`nodeId + "-cyclic-special-1"`), so every loop of one node shares them and
+all but one vanish. In a copy of the installed `mermaid/dist/mermaid.js`,
+put the loop's edge id in their place (`nodeId + "---" + edge.id + "---1"`,
+`edge.id + "-cyclic-special-1"`, and the same for `---2`, `-mid` and the
+three `setEdge` names). The rendering must then hold six loop edges
+(`my-svg-id_entity-sessions-…` twice, `my-svg-id_entity-runs-…` four times)
+and their six labels.
+
 The [overview, conventions and glossary](README.md) explain the notation.
