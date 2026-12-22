@@ -85,7 +85,7 @@ func (e *Engine) reserveGenericOriginal(ctx context.Context, rs *runState, nodeI
 	if _, err = ledger.RecordOutputCorrectionReceipt(ctx, rs.runID, store.InitialUsageTarget(res), store.OutputCorrectionReceipt{Observation: correctionObservation(usage, true)}); err != nil {
 		return err
 	}
-	return e.reconcileExecutionAccounts(ctx, rs, x)
+	return e.reconcileExecutionAccounts(ctx, rs, x, nodeID)
 }
 func (e *Engine) correctGenericOutput(ctx context.Context, rs *runState, nodeID, scope string, node ir.Node, output map[string]any, validation error) (map[string]any, error) {
 	if !e.genericCorrectionCapable() {
@@ -114,7 +114,7 @@ func (e *Engine) correctGenericOutput(ctx context.Context, rs *runState, nodeID,
 		Validate:        func(candidate map[string]any) error { return e.validateNodeOutput(rs, nodeID, node, candidate) },
 		BeforeRound:     func(candidate map[string]any) error { return e.outputCorrectionSpendError(rs, nodeID, candidate) },
 		Scrub:           func(err error) string { return e.recordedFailureText(err.Error()) },
-		ReceiptRecorded: func(c context.Context) error { return e.reconcileExecutionAccounts(c, rs, x) },
+		ReceiptRecorded: func(c context.Context) error { return e.reconcileExecutionAccounts(c, rs, x, nodeID) },
 	}
 	q.Announce = func(ep store.OutputCorrectionEpisode, phase string) {
 		e.emitOutputCorrectionEvent(rs, nodeID, ep, phase)

@@ -514,9 +514,11 @@ func (e *Engine) execLoopRunNode(ctx context.Context, rs *runState, currentNodeI
 			e.recordFailedNodeSpend(rs, currentNodeID, output)
 			return nil, false, e.handleContextDoneWithCheckpoint(rs, currentNodeID, ctxErr)
 		}
-		// Check if the delegate needs user interaction.
+		// Check if the delegate needs user interaction. A question whose
+		// spend the run refused to book is not asked: a pause or an answer
+		// would go on past the refusal, which ends the run below.
 		var needsInput *model.ErrNeedsInteraction
-		if errors.As(execErr, &needsInput) {
+		if errors.As(execErr, &needsInput) && !errors.Is(execErr, errSpendRefused) {
 			// Do not book the output a second time here. The execution
 			// collector has already observed claw's incremental bill for
 			// this pause. A cumulative backend instead defers its spend
@@ -608,6 +610,20 @@ func (e *Engine) execLoopRunNode(ctx context.Context, rs *runState, currentNodeI
 		// the way out would be too late — the checkpoint a resume reads its
 		// budget carry from is already on disk by then, with this pass
 		// missing from it.
+		//
+		// A spend the run refused to book — the accounting carrier's refusal
+		// of the attempt's usage, carried in its error — ends the run here:
+		// a recovery retry or pause would go on past it. An undecided effect
+		// in the chain stays the recorded code (recordedCode).
+		if errors.Is(execErr, errSpendRefused) {
+			e.recordFailedNodeSpend(rs, currentNodeID, output)
+			return nil, false, e.failRunErrWithCheckpoint(rs, currentNodeID, &RuntimeError{
+				Code:    refusedSpendCode,
+				NodeID:  currentNodeID,
+				Cause:   execErr,
+				Message: nodeExecutionFailedMessage(currentNodeID, execErr),
+			})
+		}
 		retry, code, recoveryErr := e.handleNodeFailure(execCtx, rs, currentNodeID, execErr, output)
 		if recoveryErr != nil {
 			return nil, false, recoveryErr

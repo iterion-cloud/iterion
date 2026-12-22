@@ -4375,9 +4375,10 @@ func (e *Engine) reInvokeBackend(ctx context.Context, rs *runState, nodeID strin
 		// Check for another interaction request (recursive). depth+1
 		// so the maxInteractionDepth guard in handleNeedsInteraction
 		// fires before a runaway LLM chains escalations to budget
-		// exhaustion.
+		// exhaustion. A question whose spend the run refused to book is not
+		// asked: it ends the run below, as any failed re-invocation does.
 		var needsInput *model.ErrNeedsInteraction
-		if errors.As(err, &needsInput) {
+		if errors.As(err, &needsInput) && !errors.Is(err, errSpendRefused) {
 			if claim != nil {
 				// Claw only reports usage since the last resume. The next
 				// approval starts from this checkpoint with a fresh bill.
