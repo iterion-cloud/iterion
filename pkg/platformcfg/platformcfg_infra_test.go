@@ -233,6 +233,7 @@ var buildOutputs = []string{"../../pkg/cli/templates/dispatch_bots", "../../pkg/
 var classificationTables = map[string]string{
 	"../../internal/envtrust/operator.go":                "operatorInfra",
 	"../../pkg/sandbox/devcontainer/image_env_engine.go": "engineEnv",
+	"../../pkg/envspec/registry.go":                      "registry",
 }
 
 // engineEnvNames maps every ITERION_ name the engine spells to the files that
