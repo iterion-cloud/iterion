@@ -30,11 +30,7 @@ func newLiveEventsService(t *testing.T, opts ...ServiceOption) (*Service, *store
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		svc.Stop(ctx)
-	})
+	t.Cleanup(func() { stopService(t, svc) })
 	native, ok := svc.store.(*store.FilesystemRunStore)
 	if !ok {
 		t.Fatalf("store is %T, want the native filesystem store", svc.store)
@@ -508,13 +504,7 @@ func TestLiveEventsStopJoinsABlockedDelivery(t *testing.T) {
 	}
 	defer sub.Close()
 	// Forty one-event batches cannot fit the pipes: the merge blocks in Ship.
-	deadline := time.Now().Add(5 * time.Second)
-	for len(sub.Events()) < cap(sub.Events()) {
-		if time.Now().After(deadline) {
-			t.Fatal("the delivery buffer never filled")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	awaitCondition(t, runWaitDuration(t), "full delivery buffer", func() bool { return len(sub.Events()) == cap(sub.Events()) })
 	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
 	defer cancel()
 	if err := svc.liveEvents.stop(ctx); err != nil {
@@ -544,17 +534,13 @@ func TestLiveEventsExpiredStopCancelsAndKeepsUnjoinedState(t *testing.T) {
 	defer release()
 	// Let the only replay batch reach the consumer. Cancelling during
 	// Ship can end the merge directly, bypassing the finish hook we hold.
-	awaitEvents(t, sub, 5*time.Second, func(evs []*store.Event) bool { return len(evs) >= 1 })
+	awaitEvents(t, sub, runWaitDuration(t), func(evs []*store.Event) bool { return len(evs) >= 1 })
 	expired, cancel := context.WithCancel(t.Context())
 	cancel()
 	if err := svc.liveEvents.stop(expired); err == nil {
 		t.Fatal("an expired stop reported a join it could not observe")
 	}
-	select {
-	case <-held:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the expired stop did not cancel the stream")
-	}
+	awaitRunCompletion(t, held, "the expired stop did not cancel the stream")
 	if n := liveRegistered(svc); n != 1 {
 		t.Fatalf("unjoined streams registered = %d, want 1", n)
 	}

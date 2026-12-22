@@ -69,8 +69,8 @@ func TestSubbotCrashProcessHelper(t *testing.T) {
 }
 func awaitCrashWitnessFile(t *testing.T, path string) string {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
+	ctx := runWaitContext(t)
+	for ctx.Err() == nil {
 		b, e := os.ReadFile(path)
 		if e == nil && len(b) > 0 {
 			return string(b)
@@ -152,7 +152,7 @@ func TestSubbotCrashBeforeHandoffResumesWithNewChild(t *testing.T) {
 	if dead.Status != store.RunStatusFailed {
 		t.Fatalf("crashed preparation not reaped: %s", dead.Status)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithCancel(runWaitContext(t))
 	defer cancel()
 	res, e := peer.Resume(ctx, ResumeSpec{RunID: parentID, FilePath: filepath.Join(dir, "parent.bot")})
 	if e != nil {
@@ -238,22 +238,12 @@ func TestSubbotLeaseReleasePrecedesManagerHandoff(t *testing.T) {
 	if e = svc.Pause(child); e != nil {
 		t.Fatal(e)
 	}
-	select {
-	case <-barrier.entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("unlock never reached")
-	}
+	awaitRunCompletion(t, barrier.entered, "unlock never reached")
 	if !svc.manager.Active(child) {
 		t.Fatal("manager released before lease unlock completed")
 	}
 	release.Do(func() { close(barrier.release) })
-	deadline := time.Now().Add(5 * time.Second)
-	for svc.manager.Active(child) && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	if svc.manager.Active(child) {
-		t.Fatal("manager not released")
-	}
+	awaitCondition(t, runWaitDuration(t), "manager release", func() bool { return !svc.manager.Active(child) })
 	p, e := svc.store.LoadRun(t.Context(), res.RunID)
 	if e != nil {
 		t.Fatal(e)

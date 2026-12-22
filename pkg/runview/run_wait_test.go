@@ -2,6 +2,7 @@ package runview
 
 import (
 	"context"
+	"math"
 	"testing"
 	"time"
 
@@ -43,6 +44,18 @@ func runWaitTimeout(deadline time.Time, hasDeadline bool, now time.Time) (time.D
 		return 0, false
 	}
 	return min(runWaitCeiling, deadline.Sub(now)-waitDeadlineMargin), true
+}
+
+// runWaitDuration gives duration-based test helpers the same budget as
+// runWaitContext. For -timeout=0 use the longest representable timer.
+func runWaitDuration(t *testing.T) time.Duration {
+	t.Helper()
+	deadline, ok := t.Deadline()
+	within, bounded := runWaitTimeout(deadline, ok, time.Now())
+	if !bounded {
+		return math.MaxInt64
+	}
+	return within
 }
 
 // runWaitContext bounds each real-process wait by the operation ceiling and
