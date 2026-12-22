@@ -445,7 +445,7 @@ tasks:
         vars: { PLACEMENT: kind }
 
   test:clilive:acp:kind-handoff:
-    desc: Exercise ACP admission, networking and handoff across two launch pods on a disposable local kind cluster ($0 spend)
+    desc: Exercise ACP admission, networking, handoff across launch pods and a forced launcher stop mid-decision on a disposable local kind cluster ($0 spend)
     cmds:
       - bash scripts/test-acp-kind.sh
 

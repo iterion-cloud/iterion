@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -76,6 +77,11 @@ const (
 	acpBoth acpHandoffPhase = iota
 	acpPause
 	acpResume
+	// acpKill holds the first decision in flight, reservation armed,
+	// until the harness force-stops the launcher pod. acpSuccessor then
+	// runs in a fresh pod against the orphan the kill left behind.
+	acpKill
+	acpSuccessor
 )
 
 type acpPlacement struct {
@@ -124,39 +130,19 @@ func testACPLeaseHandoff(t *testing.T, loseOwner bool, place *acpPlacement) {
 }
 
 func testACPResume(t *testing.T, ctx context.Context, first, next store.RunStore, loss *acpOwnerLoss, place *acpPlacement) {
-	const id = "acp-resume"
+	id := acpRunID(place)
 	receipt := acp.Receipt{Model: "claude-sonnet-4-6", Input: 10, Output: 3}
 	if place != nil && (place.cli != nil || place.funded != nil) {
 		receipt = place.receipt
 	}
+	phase := acpBoth
+	if place != nil {
+		phase = place.phase
+	}
 	var reads, questions, turns atomic.Int32
 	run := func(s, peer store.RunStore, pending string) error {
 		t.Helper()
-		pr := parsertest.Parse("acp.bot", fmt.Sprintf(`prompt p:
-  Read the file, then ask for confirmation.
-agent judge:
-  backend: claw
-  model: "acp/%s"
-  system: p
-  user: p
-  tools: [read_file]
-  tool_max_steps: 4
-  interaction: human
-  publish: verdict
-workflow w:
-  entry: judge
-  worktree: none
-  budget:
-    max_tokens: 1000
-  judge -> done
-`, receipt.Model))
-		if len(pr.Diagnostics) != 0 {
-			t.Fatal(pr.Diagnostics)
-		}
-		cr := ir.Compile(pr.File)
-		if cr.HasErrors() {
-			t.Fatal(cr.Diagnostics)
-		}
+		wf := acpResumeWorkflow(t, receipt.Model)
 		workspace := t.TempDir()
 		path, content := "brief", "observed"
 		if pending != "" {
@@ -177,7 +163,7 @@ workflow w:
 					t.Fatal(err)
 				}
 			}
-			cr.Workflow.Sandbox = place.owned
+			wf.Sandbox = place.owned
 			var active atomic.Bool
 			placement = runtime.WithSandboxRunObserver(func(run sandbox.Run) {
 				if run != nil && run.Driver() == "kubernetes" {
@@ -213,10 +199,14 @@ workflow w:
 			// through a fresh runner. An unguarded relay could otherwise pass
 			// every successful handoff without ever reserving an effect.
 			doc, err := s.LoadRun(ctx, id)
-			if err != nil || len(doc.PendingModelEffects) != 1 {
+			armed := err == nil && len(doc.PendingModelEffects) == 1
+			if !armed {
 				t.Errorf("missing model reservation during inference: %v", err)
 			}
 			turns.Add(1)
+			if phase == acpKill && armed {
+				holdACPDecision(t, receipt.Model)
+			}
 			return acpResumeReply(t, req, pending)
 		}
 		reg := model.NewRegistry()
@@ -260,7 +250,7 @@ workflow w:
 			}()
 		}
 		br.Register(delegate.BackendClaw, model.NewClawBackend(reg, hooks, rp))
-		exec := model.NewClawExecutor(reg, cr.Workflow, model.WithBackendRegistry(br), model.WithToolRegistry(tr),
+		exec := model.NewClawExecutor(reg, wf, model.WithBackendRegistry(br), model.WithToolRegistry(tr),
 			model.WithWorkDir(workspace), model.WithLogger(iterlog.Nop()), model.WithRetryPolicy(rp))
 		defer func() { _ = exec.Close() }()
 		runCtx := ctx
@@ -273,7 +263,7 @@ workflow w:
 		if place != nil && place.funded != nil {
 			runCtx, spend = place.funded(runCtx, id, decide)
 		}
-		engine := runtime.New(cr.Workflow, s, exec, runtime.WithWorkDir(workspace), runtime.WithLogger(iterlog.Nop()),
+		engine := runtime.New(wf, s, exec, runtime.WithWorkDir(workspace), runtime.WithLogger(iterlog.Nop()),
 			placement, runtime.WithRunnerPool(identity.Pool))
 		if pending == "" {
 			return engine.Run(runCtx, id, nil)
@@ -281,10 +271,6 @@ workflow w:
 		return engine.Resume(runCtx, id, map[string]any{delegate.AskUserQuestionKey: "continue-now"})
 	}
 
-	phase := acpBoth
-	if place != nil {
-		phase = place.phase
-	}
 	if phase != acpResume {
 		if err := run(first, next, ""); !errors.Is(err, runtime.ErrRunPaused) {
 			t.Fatalf("expected a human pause, got %v", err)
@@ -348,6 +334,60 @@ workflow w:
 	if err != nil || out.Data["text"] != "done" {
 		t.Fatalf("missing resumed output: %v", err)
 	}
+}
+
+// acpRunID names the witness run. The forced-stop phases run both models
+// at once, and the engine-owned tool pod is named after the run: each
+// model needs its own run ID there.
+func acpRunID(place *acpPlacement) string {
+	if place != nil && (place.phase == acpKill || place.phase == acpSuccessor) {
+		return "acp-kill-" + strings.ReplaceAll(place.receipt.Model, ".", "-")
+	}
+	return "acp-resume"
+}
+
+// acpResumeWorkflow is the one-node workflow of the resume witnesses: read
+// a file, ask the human, then read the answer's file.
+func acpResumeWorkflow(t *testing.T, model string) *ir.Workflow {
+	t.Helper()
+	pr := parsertest.Parse("acp.bot", fmt.Sprintf(`prompt p:
+  Read the file, then ask for confirmation.
+agent judge:
+  backend: claw
+  model: "acp/%s"
+  system: p
+  user: p
+  tools: [read_file]
+  tool_max_steps: 4
+  interaction: human
+  publish: verdict
+workflow w:
+  entry: judge
+  worktree: none
+  budget:
+    max_tokens: 1000
+  judge -> done
+`, model))
+	if len(pr.Diagnostics) != 0 {
+		t.Fatal(pr.Diagnostics)
+	}
+	cr := ir.Compile(pr.File)
+	if cr.HasErrors() {
+		t.Fatal(cr.Diagnostics)
+	}
+	return cr.Workflow
+}
+
+// holdACPDecision keeps a vendor request in flight for good. It is called
+// only once the model reservation is armed, so the marker tells the harness
+// that the guest waits on an answer under a live reservation; only the
+// forced stop of this pod ends the wait.
+func holdACPDecision(t *testing.T, model string) {
+	if err := os.WriteFile(filepath.Join(os.TempDir(), "acp-inflight-"+model), nil, 0o600); err != nil {
+		t.Error(err)
+		return
+	}
+	select {}
 }
 
 // Decide only from the wire transcript. The agent has no cross-turn memory.

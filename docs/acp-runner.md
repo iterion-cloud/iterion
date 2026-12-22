@@ -68,7 +68,8 @@ Le workspace des outils et les clés du fournisseur restent à l'extérieur.
   Le lanceur contrôle le pod admis avant `exec -i`. Il demande la
   suppression du Job à la libération. En cas de perte du lanceur, la
   durée maximale du Job et son TTL bornent sa présence sous réserve du
-  fonctionnement des contrôleurs.
+  fonctionnement des contrôleurs ; le banc `kind-handoff` le vérifie
+  après l'arrêt forcé d'un lanceur.
 
 Dans le namespace des invités, appliquer le niveau `restricted` et une
 unique `NetworkPolicy` avec `podSelector: {}`, `policyTypes: [Ingress, Egress]`
@@ -215,7 +216,10 @@ devbox run -- task test:clilive:acp:kind-handoff
   humaine persistée. Deux lanceurs distincts utilisent Mongo, JetStream et
   un stockage compatible S3. Le second doit lire les données du premier
   depuis ce stockage, terminer avec une seule interaction et rapprocher
-  les deux relevés de dépense.
+  les deux relevés de dépense. Un troisième lanceur est ensuite supprimé
+  de force pendant deux décisions en vol. Ses invités doivent disparaître
+  seuls à leur échéance et ses pods d'outils avec lui. Un quatrième doit
+  refuser la relance de ces décisions.
 
 Les résultats portent sur ce banc local. Ils ne qualifient ni un cluster
 de production, ni l'acceptation des requêtes par les services commerciaux.
