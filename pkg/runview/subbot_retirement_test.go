@@ -109,8 +109,7 @@ func testServiceResumeAfterChildSetupFailure(t *testing.T, acknowledgementFailur
 	if child.Status != store.RunStatusFailed || !strings.Contains(child.Error, expectedCause) || svc.manager.Active(childID) {
 		t.Fatalf("setup failure not retired accurately: %+v", child)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
+	ctx := runWaitContext(t)
 	resumed, e := svc.Resume(ctx, ResumeSpec{RunID: first.RunID, FilePath: parent})
 	if e != nil {
 		t.Fatal(e)

@@ -185,7 +185,6 @@ retry:
 	if err != nil {
 		lane.Cancel()
 		cancelWatch()
-		close(entry.done)
 		l.forgetLog(id)
 		return closedCauseOr(c, err)
 	}
@@ -204,7 +203,6 @@ retry:
 		if m.lane != nil {
 			m.lane.Cancel()
 		}
-		close(entry.done)
 		l.forgetLog(id)
 		return closedCauseOr(c, err)
 	}
@@ -217,11 +215,14 @@ retry:
 	return nil
 }
 
-// forgetLog drops a registration that never reached its merge.
+// forgetLog drops a registration that never reached its merge. As on the
+// merge path, stop joins on done, so unregistration must precede the close.
 func (l *liveEventStreams) forgetLog(id uint64) {
 	l.mu.Lock()
+	entry := l.logActive[id]
 	delete(l.logActive, id)
 	l.mu.Unlock()
+	close(entry.done)
 }
 
 // pendingLogAdmission is a bound log subscription still retrying its
