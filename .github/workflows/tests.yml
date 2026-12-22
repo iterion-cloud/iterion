@@ -1314,10 +1314,10 @@ jobs:
           # suites beside it, so it carries its own budget.
           go test -mod=vendor -count=1 -v -timeout 15m ./pkg/store/mongo/...
           # test-unit runs the full server suite with the quarantine filter.
-          # Keep the two quarantined witnesses here too. TestMongoServerSelection
+          # Keep the quarantined RunWS case here too (#4237). TestMongoServerSelection
           # follows references through test helpers to catch new Mongo cases.
           go test -mod=vendor -count=1 -v -timeout 10m ./pkg/server/ \
-            -run '^Test(.*Mongo.*|BotPublicationStanding|Dispatch(Regrant|TakenAct).*|Forge(Effect|Reauth|RepoCreate|SecurityRead).*|HumanLaunch.*|OAuth.*|Round3CloudCoordinatorBusHoldRecovery|ScopedRemovalConformance|SignOutEverywhere.*|StepUp.*|AssistantWatchSweep_K3HandoverThroughRetryDeliveries|RunWS_LegacyParkErrorInTheSnapshot)$'
+            -run '^Test(.*Mongo.*|BotPublicationStanding|Dispatch(Regrant|TakenAct).*|Forge(Effect|Reauth|RepoCreate|SecurityRead).*|HumanLaunch.*|OAuth.*|Round3CloudCoordinatorBusHoldRecovery|ScopedRemovalConformance|SignOutEverywhere.*|StepUp.*|RunWS_LegacyParkErrorInTheSnapshot)$'
           # BuildSnapshot's run-origin matrix, the merge doors' expected
           # birth and the run listings' indexed window against the native
           # Mongo store. The `/...` form keeps pkg/runview visible to

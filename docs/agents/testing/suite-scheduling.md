@@ -184,13 +184,12 @@ results for later packages, and more overlap can increase contention.
 
 ## Mongo conformance
 
-In [#4538](https://github.com/iterion-cloud/iterion/issues/4538),
-the Mongo job ran the entire server suite even though the unit job
-already covered the ordinary cases. Keep `cloudpublisher` and `projects`
-in the first invocation and `pkg/store/mongo` alone on its replica set.
-The separate `./pkg/server/` invocation runs the cloud coordinator once
-and covers the other Mongo cases. Its filter also retains the two cases
-excluded from the unit job by #3675 and #4237.
+Since [#4538](https://github.com/iterion-cloud/iterion/issues/4538),
+the Mongo job runs `cloudpublisher` and `projects` in the first group
+and `pkg/store/mongo` alone. Its `./pkg/server/` filter keeps the cloud
+coordinator, the other Mongo cases and the quarantined RunWS case
+(#4237). The filesystem-only K=3 test (#3675) now runs in the unit
+and race jobs.
 
 When adding a Mongo test, check the top-level name even if a helper
 chooses the backend. `TestMongoServerSelection` follows identifier references
