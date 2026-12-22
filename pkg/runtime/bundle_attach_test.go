@@ -236,7 +236,7 @@ func TestPromoteBundleAttachmentDefaults_NamesAnOfficeDocument(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := r.Attachments["spec"].MIME; got != mimesniff.DOCX {
-		t.Fatalf("MIME = %q, want %q", got, mimesniff.DOCX)
+	if got := r.Attachments["spec"]; got.MIME != mimesniff.DOCX || got.Sniffed != mimesniff.Zip {
+		t.Fatalf("record = %q / %q, want %q / %q", got.MIME, got.Sniffed, mimesniff.DOCX, mimesniff.Zip)
 	}
 }

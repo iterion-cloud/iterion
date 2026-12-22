@@ -197,3 +197,32 @@ func TestAttachmentHTTPRejectsMalformedQueryInsteadOfIgnoringIt(t *testing.T) {
 		}
 	}
 }
+
+// An attachment stored under a type the browser executes is served as a
+// download, whoever wrote it; any other type stays inline.
+func TestServeAttachmentDownloadsAnActiveType(t *testing.T) {
+	srv, st := attachmentFormatServer(t)
+	ctx := attachmentHTTPBirth(t, st, "r", 2, "plain")
+	for _, c := range []struct {
+		mime, wantType, wantDisposition string
+	}{
+		{"text/html; charset=utf-8", "application/octet-stream", "attachment"},
+		{"image/svg+xml", "application/octet-stream", "attachment"},
+		{"application/rss+xml", "application/octet-stream", "attachment"},
+		{"text/plain; charset=utf-8", "text/plain; charset=utf-8", "inline"},
+	} {
+		if err := st.WriteAttachment(ctx, "r", store.AttachmentRecord{Name: "doc", OriginalFilename: "page.txt", MIME: c.mime}, strings.NewReader("<html><script>x</script></html>")); err != nil {
+			t.Fatal(err)
+		}
+		w := attachmentHTTPGet(srv, context.Background(), "http://127.0.0.1/api/runs/r/attachments/doc", "r")
+		if w.Code != 200 {
+			t.Fatalf("%s: status %d %s", c.mime, w.Code, w.Body.String())
+		}
+		if got := w.Header().Get("Content-Type"); got != c.wantType {
+			t.Errorf("%s: Content-Type = %q, want %q", c.mime, got, c.wantType)
+		}
+		if got := w.Header().Get("Content-Disposition"); !strings.HasPrefix(got, c.wantDisposition+";") {
+			t.Errorf("%s: Content-Disposition = %q, want %s", c.mime, got, c.wantDisposition)
+		}
+	}
+}

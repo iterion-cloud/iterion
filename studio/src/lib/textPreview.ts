@@ -8,9 +8,10 @@ const JSON_EXTS = new Set(["json", "jsonl", "ndjson"]);
 const MARKDOWN_EXTS = new Set(["md", "mdx", "markdown"]);
 const TEXT_EXTS = new Set(["yml", "yaml", "txt", "csv", "tsv", "toml", "log"]);
 
-// Keep in lockstep with neutralizeActiveMIME (pkg/backend/model/tool_attachment.go).
-// Those types are stored as application/octet-stream so the attachment
-// route will not serve them as a preview. Matching by extension or the
+// Keep in lockstep with mimesniff.IsActive (pkg/mimesniff/mimesniff.go),
+// which also counts every +xml type. The attachment route serves those
+// types as a download, never inline, and a tool's declaration of one is
+// stored as application/octet-stream. Matching by extension or the
 // catch-all text/* prefix must not undo that.
 const ACTIVE_MIMES = new Set([
   "text/html",
@@ -41,7 +42,7 @@ export function textPreviewKind(mime: string, filename = ""): TextPreviewKind | 
   const m = mimeType(mime);
   const ext = extension(filename);
 
-  if (ACTIVE_MIMES.has(m) || ACTIVE_EXTS.has(ext)) return null;
+  if (ACTIVE_MIMES.has(m) || m.endsWith("+xml") || ACTIVE_EXTS.has(ext)) return null;
 
   if (m === "application/json" || JSON_EXTS.has(ext)) return "json";
   if (m === "text/markdown" || m === "text/x-markdown" || MARKDOWN_EXTS.has(ext)) {

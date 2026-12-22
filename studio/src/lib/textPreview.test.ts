@@ -29,7 +29,7 @@ describe("textPreviewKind", () => {
     expect(textPreviewKind("", "Makefile")).toBeNull();
   });
 
-  it("does not re-preview types neutralizeActiveMIME downgrades", () => {
+  it("does not re-preview the types mimesniff.IsActive serves as downloads", () => {
     expect(textPreviewKind("application/octet-stream", "data.xml")).toBeNull();
     expect(textPreviewKind("application/octet-stream", "page.html")).toBeNull();
     expect(textPreviewKind("application/octet-stream", "icon.svg")).toBeNull();
@@ -41,6 +41,7 @@ describe("textPreviewKind", () => {
     expect(textPreviewKind("text/html", "page.html")).toBeNull();
     expect(textPreviewKind("image/svg+xml", "icon.svg")).toBeNull();
     expect(textPreviewKind("text/javascript", "app.js")).toBeNull();
+    expect(textPreviewKind("application/rss+xml", "feed.txt")).toBeNull();
     expect(textPreviewKind("application/octet-stream", "notes.txt")).toBe("text");
     expect(textPreviewKind("text/plain", "notes.txt")).toBe("text");
   });

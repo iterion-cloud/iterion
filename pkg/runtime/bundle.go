@@ -1341,6 +1341,12 @@ func promoteBundleAttachmentDefaults(
 	for _, name := range promotable {
 		relPath := b.Manifest.Attachments[name]
 		srcPath := filepath.Join(b.AttachmentsDir, relPath)
+		// A default is a file the bundle ships: a pipe or a device at that
+		// path has no size to label it by, and opening a pipe would wait for
+		// a writer.
+		if st, err := os.Stat(srcPath); err == nil && !st.Mode().IsRegular() {
+			return fmt.Errorf("runtime/bundle: attachment %s is not a regular file (%s)", srcPath, st.Mode().Type())
+		}
 		f, err := os.Open(srcPath)
 		if err != nil {
 			return fmt.Errorf("runtime/bundle: open attachment %s: %w", srcPath, err)
@@ -1362,6 +1368,7 @@ func promoteBundleAttachmentDefaults(
 			Name:             name,
 			OriginalFilename: filepath.Base(relPath),
 			MIME:             mime,
+			Sniffed:          sniffed.Sniffed,
 		}
 		writeErr := s.WriteAttachment(ctx, runID, rec, f)
 		f.Close()

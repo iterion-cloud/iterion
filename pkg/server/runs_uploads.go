@@ -137,6 +137,7 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 		UploadID:         uploadID,
 		OriginalFilename: filename,
 		MIME:             sniffed.MIME,
+		Sniffed:          sniffed.Sniffed,
 		Size:             written,
 		SHA256:           sha256Hex,
 		CreatedAt:        time.Now().UTC(),
@@ -233,6 +234,7 @@ func (s *Server) promoteStaged(ctx context.Context, runID string, mapping map[st
 			Name:             name,
 			OriginalFilename: meta.OriginalFilename,
 			MIME:             meta.MIME,
+			Sniffed:          meta.Sniffed,
 			Size:             meta.Size,
 			SHA256:           meta.SHA256,
 		}
@@ -328,7 +330,16 @@ func (s *Server) handleServeAttachment(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rc.Close()
 
-	w.Header().Set("Content-Type", rec.MIME)
+	// A type the browser would execute is served as a download, whatever
+	// produced it — an upload, a CLI answer, a bundle default, a context
+	// binding, a tool: inline, its script would run in the studio's origin,
+	// held back only by the nosniff and CSP ITERION_SECURITY_HEADERS=0
+	// removes.
+	contentType, disposition := rec.MIME, "inline"
+	if mimesniff.IsActive(contentType) {
+		contentType, disposition = mimesniff.OctetStream, "attachment"
+	}
+	w.Header().Set("Content-Type", contentType)
 	if rec.Size > 0 {
 		w.Header().Set("Content-Length", fmt.Sprintf("%d", rec.Size))
 	}
@@ -337,7 +348,7 @@ func (s *Server) handleServeAttachment(w http.ResponseWriter, r *http.Request) {
 	// semicolons would otherwise be parsed as multiple disposition
 	// parameters by strict consumers.
 	w.Header().Set("Content-Disposition",
-		mime.FormatMediaType("inline", map[string]string{"filename": rec.OriginalFilename}),
+		mime.FormatMediaType(disposition, map[string]string{"filename": rec.OriginalFilename}),
 	)
 	if _, err := io.Copy(w, rc); err != nil {
 		s.logger.Warn("serve attachment %s/%s: %v", id, name, err)
@@ -436,34 +447,9 @@ func defaultAllowedMIMEs() []string {
 }
 
 // mimeAllowed checks `mime` against an allowlist of `type/subtype`
-// patterns. `*` is a wildcard segment (e.g. `image/*`).
+// patterns, `*` a wildcard segment (e.g. `image/*`).
 func mimeAllowed(mime string, allow []string) bool {
-	mime = strings.ToLower(strings.TrimSpace(mime))
-	if i := strings.Index(mime, ";"); i >= 0 {
-		mime = strings.TrimSpace(mime[:i])
-	}
-	mt, sub := splitMIME(mime)
-	if mt == "" {
-		return false
-	}
-	for _, pat := range allow {
-		pmt, psub := splitMIME(strings.ToLower(strings.TrimSpace(pat)))
-		if pmt != "*" && pmt != mt {
-			continue
-		}
-		if psub == "*" || psub == sub {
-			return true
-		}
-	}
-	return false
-}
-
-func splitMIME(m string) (string, string) {
-	i := strings.Index(m, "/")
-	if i <= 0 {
-		return "", ""
-	}
-	return m[:i], m[i+1:]
+	return mimesniff.Match(mime, allow)
 }
 
 // validUploadFilename returns true when filename is acceptable as the

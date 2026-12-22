@@ -505,7 +505,7 @@ func TestResolveContextBindings_NamesAnOfficeDocument(t *testing.T) {
 	if len(resolved) != 1 {
 		t.Fatalf("resolved = %+v, want one", resolved)
 	}
-	if resolved[0].MIME != mimesniff.DOCX {
-		t.Fatalf("MIME = %q, want %q", resolved[0].MIME, mimesniff.DOCX)
+	if resolved[0].MIME != mimesniff.DOCX || resolved[0].Sniffed != mimesniff.Zip {
+		t.Fatalf("resolved = %q / %q, want %q / %q", resolved[0].MIME, resolved[0].Sniffed, mimesniff.DOCX, mimesniff.Zip)
 	}
 }

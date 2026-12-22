@@ -38,7 +38,10 @@ type ResolvedContext struct {
 	// attachment's resolved path stays human-readable to the agent.
 	Filename string
 	MIME     string
-	Content  []byte
+	// Sniffed is http.DetectContentType's name for the same bytes
+	// (mimesniff.Result.Sniffed), carried to the attachment record.
+	Sniffed string
+	Content []byte
 }
 
 // SkippedContext names a context binding a launch proceeded WITHOUT, and
@@ -134,6 +137,7 @@ func materialiseContextBinding(ctx context.Context, fetch ContextFetchFunc, b Bo
 		Name:     name,
 		Filename: path.Base(path.Clean(b.Context.Path)),
 		MIME:     sniffed.MIME,
+		Sniffed:  sniffed.Sniffed,
 		Content:  content,
 	}, nil
 }

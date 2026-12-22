@@ -214,4 +214,8 @@ func TestResolveFileAnswerFlags_LabelsFromTheBytes(t *testing.T) {
 	if desc["mime"] != mimesniff.DOCX {
 		t.Fatalf("mime = %v, want %s", desc["mime"], mimesniff.DOCX)
 	}
+	list, err := s.ListAttachments(ctx, "cli-run")
+	if err != nil || len(list) != 1 || list[0].Sniffed != mimesniff.Zip {
+		t.Fatalf("records = %+v (%v), want one carrying sniffed %s", list, err, mimesniff.Zip)
+	}
 }

@@ -146,14 +146,15 @@ func attachAnswerFile(
 
 	filename := filepath.Base(path)
 	// No allowlist applies: the CLI caller chose the file.
-	mimeType, err := answerFileMIME(f, info)
+	label, err := answerFileType(f, info)
 	if err != nil {
 		return nil, fmt.Errorf("--answer %s: sniff %s: %w", field, path, err)
 	}
 	rec := store.AttachmentRecord{
 		Name:             name,
 		OriginalFilename: filename,
-		MIME:             mimeType,
+		MIME:             label.MIME,
+		Sniffed:          label.Sniffed,
 	}
 	if err := s.WriteAttachment(ctx, runID, rec, f); err != nil {
 		return nil, fmt.Errorf("--answer %s: attach %s: %w", field, path, err)
@@ -173,22 +174,21 @@ func attachAnswerFile(
 	return written.AnswerDescriptor(), nil
 }
 
-// answerFileMIME labels the file an answer names. A regular file is read
+// answerFileType labels the file an answer names. A regular file is read
 // from its bytes like an upload, so a gate answered here and one answered
 // in the studio carry the same label; Detect reads through ReadAt, which
 // leaves the offset at zero for WriteAttachment. A pipe — `@/dev/stdin`,
 // `@<(cmd)`, a FIFO — can be read only once and is not read ahead: a
 // terminal reports its end of input once, and a second read would wait
 // for another. It takes the type its name's extension gives.
-func answerFileMIME(f *os.File, info os.FileInfo) (string, error) {
+func answerFileType(f *os.File, info os.FileInfo) (mimesniff.Result, error) {
 	if info.Mode().IsRegular() {
-		sniffed, err := mimesniff.Detect(f, info.Size(), f.Name())
-		return sniffed.MIME, err
+		return mimesniff.Detect(f, info.Size(), f.Name())
 	}
 	if byExt := mime.TypeByExtension(filepath.Ext(f.Name())); byExt != "" {
-		return byExt, nil
+		return mimesniff.Result{MIME: byExt}, nil
 	}
-	return mimesniff.OctetStream, nil
+	return mimesniff.Result{MIME: mimesniff.OctetStream}, nil
 }
 
 // cliAttachmentName mirrors the HTTP layer's naming so a gate answered

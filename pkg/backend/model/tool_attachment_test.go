@@ -1,6 +1,7 @@
 package model
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -10,6 +11,8 @@ import (
 	"testing"
 
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/mimesniff"
+	"github.com/iterion-cloud/iterion/pkg/mimesniff/mimesnifftest"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
@@ -169,12 +172,12 @@ func TestSplitAttachmentTailKeepsSpacesInThePath(t *testing.T) {
 
 func TestActiveMIMEIsNeutralisedBeforeStorage(t *testing.T) {
 	t.Parallel()
-	// The serve route replies `Content-Disposition: inline` with no
-	// nosniff and no CSP, so an executable type would run in the
-	// studio's own origin. Tool stdout is not a trusted channel.
+	// An executable type served from the studio's origin would run as the
+	// studio's own script, and tool stdout is not a trusted channel.
 	for _, declared := range []string{
 		"text/html", "image/svg+xml", "application/xhtml+xml",
 		"text/javascript", "application/javascript", "TEXT/HTML",
+		"application/rss+xml",
 	} {
 		got := attachmentMIME(AttachmentDirective{Path: "/tmp/x.bin", MIME: declared})
 		if got != "application/octet-stream" {
@@ -486,4 +489,33 @@ func TestScreenshotDirectiveLossIsRecordedToo(t *testing.T) {
 			t.Error("a refused write must not also announce a capture")
 		}
 	})
+}
+
+// A file whose name says nothing is labelled from its bytes, and an
+// executable type read that way is downgraded like a declared one.
+func TestPublishToolAttachmentReadsAnUnknownExtensionFromTheBytes(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	logger := iterlog.New(iterlog.LevelError, os.Stderr)
+	for name, c := range map[string]struct {
+		data []byte
+		want string
+	}{
+		"report.bin": {mimesnifftest.OOXML(t, "word/document.xml", false), mimesniff.DOCX},
+		"page.bin":   {[]byte("<html><script>alert(1)</script></html>"), mimesniff.OctetStream},
+	} {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, c.data, 0o600); err != nil {
+			t.Fatalf("write fixture: %v", err)
+		}
+		sink := &recordingSink{}
+		publishToolAttachment(context.Background(), sink, nopEmitter{}, "run-1", "export",
+			AttachmentDirective{Path: path}, logger)
+		if sink.rec.MIME != c.want {
+			t.Errorf("%s: MIME = %q, want %q", name, sink.rec.MIME, c.want)
+		}
+		if !bytes.Equal(sink.body, c.data) {
+			t.Errorf("%s: stored %d bytes, want %d", name, len(sink.body), len(c.data))
+		}
+	}
 }

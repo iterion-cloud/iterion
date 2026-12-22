@@ -262,8 +262,9 @@ attachment store: a tool node prints
 `[iterion] attachment=<path> name=<n>` on stdout, the runtime persists
 the file, and the gate's inbound payload previews it: images, audio and
 video as media; JSON, markdown and other text inline (folded when long).
-`.xml` / `.html` / `.svg` / `.js` stay a download (`neutralizeActiveMIME`
-downgrades them; the studio keeps the same carve-out). Anything else
+`.xml` / `.html` / `.svg` / `.js` stay a download (the attachment route
+serves every type a browser executes as a download, `mimesniff.IsActive`;
+the studio keeps the same carve-out). Anything else
 stays a download. See
 [attachments.md](attachments.md#a-tool-node-hands-over-a-file-it-produced).
 

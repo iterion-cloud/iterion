@@ -57,7 +57,7 @@ C050 and the later declaration is skipped.
 | `<name>`       | yes      | Identifier referenced via `{{attachments.<name>}}`. Must not collide with a `vars:` entry.  |
 | Type           | yes      | `file` or `image`. `image` enables multimodal forwarding to claw.                           |
 | `description`  | optional | Surfaced in the Launch modal under the field label.                                         |
-| `accept_mime`  | optional | List of `type/subtype` patterns (`*` glob allowed), checked by the Launch modal against the type the browser gives the file. The server judges the type it sniffs against its own allowlist ([limits](#limits)). The Launch modal also holds an `image` field to png, jpeg, gif or webp whatever it declares: the types a model's vision input reads. |
+| `accept_mime`  | optional | List of `type/subtype` patterns (`*` glob allowed), checked by the Launch modal against the type the browser gives the file. The server judges the type it sniffs against its own allowlist ([limits](#limits)). The Launch modal also holds an `image` field to png, jpeg, gif or webp whatever it declares: the types a model's vision input reads. The run checks it again when it starts, against the two names the server read ([limits](#limits)) — a `.md` matches `text/markdown` or `text/plain`, a `.docx` its Word type or `application/zip` — and fails, naming the attachment, when neither matches, whoever supplied the file: an upload through the API, a bundle default, a context binding. |
 | `required`     | optional | Defaults to false. Required attachments block the Launch button until provided.             |
 
 ### Reference syntax
@@ -109,7 +109,7 @@ echo "[iterion] attachment=$PWD/exports/final.mp4 name=final_video mime=video/mp
 | ------- | -------- | ------------------------------------------------------------------------ |
 | `<path>` | yes     | Everything up to the first `name=` / `mime=` / `required=` token, so a path may contain spaces. Host-absolute, readable, and at most 50 MB. |
 | `name`  | optional | The handle `/api/runs/{id}/attachments/{name}` serves. Defaults to the file's base name without its extension, sanitised to `[A-Za-z0-9_-]`. A name the run already carries is **never overwritten** — the directive is skipped with a warning, so a tool cannot clobber an operator's upload or an earlier iteration's deliverable. |
-| `mime`  | optional | Stored as-is when well formed; otherwise sniffed from the extension, falling back to `application/octet-stream`. Types the browser would EXECUTE (html, xhtml, svg, xml, javascript) are downgraded to `application/octet-stream`: the serve route replies `Content-Disposition: inline`, tool stdout is not a trusted channel, and the studio's `nosniff` and CSP are one switch away (`ITERION_SECURITY_HEADERS=0`). |
+| `mime`  | optional | Stored as-is when well formed; otherwise the extension's type, else the type `mimesniff.Detect` reads from the file's bytes (a `.docx` on a host with no `mime.types` entry for it), else `application/octet-stream`. Types the browser would EXECUTE (`mimesniff.IsActive`: html, xhtml, svg, xml and any `+xml`, javascript) are stored as `application/octet-stream`: tool stdout is not a trusted channel. |
 | `required` | optional | `required=true` makes the loss of THIS file the node's failure instead of an event beside its success. Off by default. The usual boolean spellings answer; any other value (`yes`, a typo, an empty value) reads as **true** — the token is only ever typed to ask for the guarantee, so a spelling no parser knows must not quietly cancel it. |
 
 The runtime reads the bytes and persists them through the same
@@ -217,9 +217,11 @@ The gate's inbound payload renderer previews any value carrying an
 `attachment` name plus one corroborating field. Images, audio and video
 play inline; JSON, markdown and other text (`.txt`, `.csv`, `.yaml`,
 `.log`, …) are shown in the gate (long bodies start folded). `.xml`,
-`.html`, `.svg` and `.js` stay a download: `neutralizeActiveMIME`
-downgrades them so the attachment route cannot serve executable bytes
-inline, and the studio preview classifier matches that set. A zip or
+`.html`, `.svg` and `.js` stay a download: the attachment route serves
+every type a browser executes (`mimesniff.IsActive`) as
+`application/octet-stream` with `Content-Disposition: attachment`,
+whoever stored it — an upload, a CLI answer, a bundle default, a context
+binding or a tool — and the studio preview classifier matches that set. A zip or
 other binary stays a download. Declaring
 the field as `file` in the gate's input schema sharpens the reading
 order; it is not required.
@@ -279,6 +281,7 @@ Content-Type: multipart/form-data; boundary=...
   "upload_id": "up_1717169012_aabbccdd",
   "original_filename": "logo.png",
   "mime": "image/png",
+  "sniffed": "image/png",
   "size": 42184,
   "sha256": "…"
 }
@@ -338,7 +341,8 @@ matches a name the sniffer reads, which
 
 - images: `image/{png,jpeg,gif,webp}`; `application/pdf`;
 - plain text — markdown, CSV, JSON, YAML, source code, logs — which sniffs
-  as `text/plain`. Text whose first bytes read as HTML or XML (a README
+  as `text/plain`, and is named by its extension where a closed list knows
+  it (below). Text whose first bytes read as HTML or XML (a README
   opening with `<p align="center">`, a `pom.xml` opening with `<?xml`)
   sniffs as `text/html` or `text/xml` and is refused;
 - archives: `application/zip`, `application/gzip`, `application/x-tar`
@@ -353,10 +357,12 @@ matches a name the sniffer reads, which
 `mimesniff.Detect` labels the attachments a person or an author hands a
 run: an upload, a file answered from the CLI (`iterion resume --answer
 field=@path`), a bundle's default and a `context` binding's document. A
-pipe answered from the CLI (`@/dev/stdin`, `@<(cmd)`) is read once and
-never ahead, so it takes the type its name's extension gives. A
-file a tool declares (`[iterion] attachment=`) carries its declared or
-extension-derived type instead (above). Detect starts from
+CLI answer that is not a regular file — a pipe, a terminal, a device
+(`@/dev/stdin`, `@<(cmd)`) — is never read ahead: it takes its name's
+extension type, `application/octet-stream` without one; a bundle default
+that is not a regular file is refused. A file a tool declares
+(`[iterion] attachment=`) carries its declared type, else its
+extension's, and only then the type Detect reads (above). Detect starts from
 `http.DetectContentType` and names further:
 
 - a ZIP by its central directory, which is not read past 1 MiB or 4096
@@ -373,6 +379,12 @@ extension-derived type instead (above). Detect starts from
 - an OLE2 compound file by its extension, among `.doc`, `.xls` and `.ppt`;
 - an Ogg stream by its first packet's codec: Opus, Vorbis, FLAC and Speex
   as `audio/ogg`, Theora as `video/ogg`;
+- plain text by its extension, from a closed list holding no type a
+  browser executes: `.md`/`.markdown` as `text/markdown`, `.csv` as
+  `text/csv`, `.tsv` as `text/tab-separated-values`, `.json` as
+  `application/json`, `.yaml`/`.yml` as `application/yaml`, `.toml` as
+  `application/toml` (charset kept for the `text/` ones); any other
+  extension leaves it `text/plain`;
 - RTF by its `{\rtf` prefix, a tar by its `ustar` header, and gzip under
   its IANA name `application/gzip`.
 
@@ -409,8 +421,9 @@ Errors are mapped to standard codes:
 | Cloud (S3-compatible store) | `attachments/<run_id>/<name>/<filename>` (S3 key); metadata reflected in the runs collection |
 
 The metadata struct (`AttachmentRecord`) carries `name`,
-`original_filename`, `mime`, `size`, `sha256`, `created_at`, and a
-`storage_ref` pointing at the canonical key. It is persisted on
+`original_filename`, `mime`, `sniffed` (the name `http.DetectContentType`
+gives the same bytes, empty when the producer read none), `size`,
+`sha256`, `created_at`, and a `storage_ref` pointing at the canonical key. It is persisted on
 `Run.Attachments` so resume reads the same data the original launch
 saw — there is no special-case retry path.
 
