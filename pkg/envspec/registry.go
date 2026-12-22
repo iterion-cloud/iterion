@@ -169,7 +169,7 @@ var registryRows = []Var{
 	{Name: "ITERION_DSL_READ_BUDGET", Class: Guard, Type: Int},
 	{Name: "ITERION_ENGINE_BIN", Class: EngineChild, Type: Path},
 	{Name: "ITERION_ENGINE_CHILD", Class: EngineChild, Type: Bool},
-	{Name: "ITERION_ENV_FILE", Class: Guard, Type: Path, Note: "the explicit .env a lane loads, the form L5-14 keeps explicit. Fate uncertain: the plan does not decide it yet (ADR-132 §4 retires the env spelling of what a record carries)"},
+	{Name: "ITERION_ENV_FILE", Class: Guard, Type: Path, Note: "the explicit .env a lane loads: the form L5-14 keeps, with --env-file, when it makes loading a .env explicit (D14)"},
 	{Name: "ITERION_EVENTS", Class: NotEnv, Type: String, Writable: true, Note: noteNotEnv},
 	{Name: "ITERION_EXECENV_WIRE_", Family: true, Class: EngineChild, Type: String, Note: "the private host-relay envelope the engine writes for its child"},
 	{Name: "ITERION_EXECUTION_CONTEXT_POLICY", Class: Process, Type: Enum, Fate: removedIn(removed.V8, "L6-07"), Note: "the rollout lever the reliability mode generalises"},
