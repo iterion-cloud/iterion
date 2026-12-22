@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
 	"github.com/iterion-cloud/iterion/pkg/connection"
 	"github.com/iterion-cloud/iterion/pkg/connector/spec"
 	"github.com/iterion-cloud/iterion/pkg/secrets"
@@ -60,7 +62,12 @@ func facadePkg(baseURL string) *spec.Package {
 				// operator curated.
 				ID: "probe.issue.close", Resource: "issue", Verb: "close",
 				Summary: "Close an issue", Effect: spec.EffectUpdate, Maturity: spec.MaturityExperimental, MCP: true, Deterministic: true,
-				HTTP:    spec.HTTPBinding{Method: "POST", Path: "/issues", RequestBody: spec.BodyJSON},
+				HTTP: spec.HTTPBinding{Method: "POST", Path: "/issues", RequestBody: spec.BodyJSON},
+				Params: []spec.Param{
+					{Key: "ids", Name: "ids", In: "body", Type: "array", Items: "integer"},
+					{Key: "notify", Name: "notify", In: "body", Type: "boolean"},
+					{Key: "note", Name: "note", In: "body", Type: "string"},
+				},
 				Results: []spec.ResultCase{{Status: 201}},
 				Security: []spec.SecurityRequirement{
 					{Terms: []spec.SecurityTerm{{SchemeID: "token"}}},
@@ -80,6 +87,8 @@ type facadeTestRig struct {
 	// gotAuth records what the vendor saw, so the test proves the SERVER
 	// placed the credential.
 	gotAuth chan string
+	gotBody chan string
+	deps    ConnectorMCPDeps
 }
 
 func newFacadeTestRig(t *testing.T, caps []string, trust store.RunTrust, trustStated bool, connCaps []connection.Capability) *facadeTestRig {
@@ -88,7 +97,7 @@ func newFacadeTestRig(t *testing.T, caps []string, trust store.RunTrust, trustSt
 	// greppable way out, and a test's vendor IS loopback.
 	t.Setenv("ITERION_CONNECTOR_ALLOW_PRIVATE", "1")
 
-	rig := &facadeTestRig{gotAuth: make(chan string, 8)}
+	rig := &facadeTestRig{gotAuth: make(chan string, 8), gotBody: make(chan string, 8)}
 	rig.vendor = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rig.gotAuth <- r.Header.Get("Authorization")
 		w.Header().Set("Content-Type", "application/json")
@@ -96,6 +105,11 @@ func newFacadeTestRig(t *testing.T, caps []string, trust store.RunTrust, trustSt
 			_, _ = w.Write([]byte(`[{"number":1,"title":"hello"}]`))
 			return
 		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read vendor request: %v", err)
+		}
+		rig.gotBody <- string(body)
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{"number":2}`))
 	}))
@@ -129,12 +143,13 @@ func newFacadeTestRig(t *testing.T, caps []string, trust store.RunTrust, trustSt
 	}
 
 	mux := http.NewServeMux()
-	RegisterConnectorMCPRoutes(mux, "/api/v1/mcp/connectors", ConnectorMCPDeps{
+	rig.deps = ConnectorMCPDeps{
 		Store:   st,
 		Catalog: connection.NewMemoryCatalog(facadePkg(rig.vendor.URL)),
 		Sealer:  sealer,
 		Client:  connection.LocalHTTPClient(),
-	}, rig.reg)
+	}
+	RegisterConnectorMCPRoutes(mux, "/api/v1/mcp/connectors", rig.deps, rig.reg)
 	rig.server = httptest.NewServer(mux)
 	t.Cleanup(rig.server.Close)
 	return rig
@@ -278,6 +293,55 @@ func TestConnectorFacadeServesAnAgentWithACredentialItNeverHolds(t *testing.T) {
 	text, isError = rpcText(t, out)
 	if isError || !strings.Contains(text, "probe.issue.create") {
 		t.Errorf("search must find the long tail: isError=%v %s", isError, text)
+	}
+}
+
+func TestConnectorFacadeNarrowsOperationParams(t *testing.T) {
+	rig := newFacadeTestRig(t, []string{connection.CapConnectors}, store.RunTrustDefault, true, []connection.Capability{connection.CapAgent})
+	// The direct call below needs the same recorder the route installs.
+	rig.deps.Uses = NewCredentialUseLedger(nil, CredentialUseStores{Connections: rig.deps.Store})
+	h := &connectorMCPHandler{deps: rig.deps}
+	grant, ok := rig.reg.Lookup("run-token")
+	if !ok {
+		t.Fatal("missing test grant")
+	}
+	for _, tool := range []string{"probe_issue_close", "call_operation"} {
+		t.Run(tool, func(t *testing.T) {
+			args := func(ids string) json.RawMessage {
+				fields := `"ids":` + ids + `,"notify":"true","note":"{{secrets.NAME}}"`
+				if tool == "call_operation" {
+					return json.RawMessage(`{"connection":"main","operation":"probe.issue.close","arguments":{` + fields + `}}`)
+				}
+				return json.RawMessage(`{"connection":"main",` + fields + `}`)
+			}
+			// Inspect the actual request: a rounded number still looks like an integer.
+			_, out := rig.rpc(t, "run-token", "tools/call", map[string]any{
+				"name": tool, "arguments": args(`[9007199254740993,"42"]`),
+			})
+			if text, failed := rpcText(t, out); failed {
+				t.Fatalf("valid arguments refused: %s", text)
+			}
+			select {
+			case body := <-rig.gotBody:
+				if body != `{"ids":[9007199254740993,42],"note":"{{secrets.NAME}}","notify":true}` {
+					t.Errorf("vendor received %s", body)
+				}
+			default:
+				t.Fatal("vendor never received the request")
+			}
+			// Before JSON-RPC converts the refusal to the tool's text answer,
+			// both entry points must return the action node's typed error.
+			_, err := h.call(t.Context(), tool, args(`[1,2.5]`), grant)
+			var refused *model.ActionParamError
+			if !errors.As(err, &refused) || refused.Key != "ids" || refused.Item != 1 || refused.Declared != "integer" {
+				t.Errorf("want an integer refusal at ids[1], got %v", err)
+			}
+			select {
+			case <-rig.gotBody:
+				t.Error("invalid arguments reached the vendor")
+			default:
+			}
+		})
 	}
 }
 

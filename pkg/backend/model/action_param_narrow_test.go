@@ -14,6 +14,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/backend/model"
 	"github.com/iterion-cloud/iterion/pkg/backend/secretguard"
 	"github.com/iterion-cloud/iterion/pkg/connector/exec"
+	"github.com/iterion-cloud/iterion/pkg/connector/spec"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
@@ -144,6 +145,9 @@ func TestAValueTheDeclarationCannotDescribeIsATypedRefusal(t *testing.T) {
 		unsupported     bool
 	}{
 		{name: "a comma list is not a JSON array", declared: "array", value: "a11y,rgaa", wantItem: -1, wantDeclared: "array"},
+		// More reports false at a closing delimiter too. Only EOF ends a value.
+		{name: "an extra closing delimiter", declared: "array", value: `[1]]`, wantItem: -1, wantDeclared: "array"},
+		{name: "a second value", declared: "array", value: `[1] 2`, wantItem: -1, wantDeclared: "array"},
 		{name: "a number is not an array", declared: "array", value: "{{input.n}}", input: map[string]any{"n": 3}, wantItem: -1, wantDeclared: "array"},
 		{name: "an element that is not an integer", declared: "array", items: "integer", value: `[1,"x"]`, wantItem: 1, wantDeclared: "integer"},
 		{name: "an element that is not an object", declared: "array", items: "object", value: `[{"a":1},"b"]`, wantItem: 1, wantDeclared: "object"},
@@ -446,5 +450,29 @@ func TestARefusalQuotesABoundedText(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "…") {
 		t.Errorf("a cut quote must say it is cut: %v", err)
+	}
+}
+
+// The server may show the type and the location, never the contents of
+// an argument the operation marks secret, even without a run guard.
+func TestConnectorParamRefusalHonoursTheOperationsSecretFlag(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		kind, items string
+		value       any
+		index       int
+	}{
+		{"integer", "", "blue", -1},
+		{"array", "integer", []any{json.Number("1"), "blue"}, 1},
+	} {
+		op := spec.Operation{Params: []spec.Param{{Key: "count", Type: tc.kind, Items: tc.items, Secret: true}}}
+		_, err := model.NarrowConnectorParams(op, map[string]any{"count": tc.value})
+		var refused *model.ActionParamError
+		if !errors.As(err, &refused) || refused.Key != "count" || refused.Item != tc.index || refused.Declared != "integer" {
+			t.Fatalf("%s: lost typed refusal", tc.kind)
+		}
+		if strings.Contains(refused.Text, "blue") || strings.Contains(err.Error(), "blue") {
+			t.Errorf("%s: private argument in refusal", tc.kind)
+		}
 	}
 }

@@ -190,6 +190,7 @@ func TestFacadeCallRefusesWhatItCannotServe(t *testing.T) {
 		{"an unknown tool", "probe_issue_nope", `{}`, "no tool"},
 		{"an unknown operation", facade.CallTool, `{"operation":"probe.nope.x","connection":"main"}`, "no operation"},
 		{"a non-string connection", "probe_issue_list", `{"connection":42}`, "string"},
+		{"a trailing delimiter", "probe_issue_list", `{"connection":"main"}}`, "object"},
 		{"arguments that are not an object", facade.CallTool, `{"operation":"probe.issue.list","connection":"main","arguments":[1]}`, "object"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
