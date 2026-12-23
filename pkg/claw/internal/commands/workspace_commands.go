@@ -35,7 +35,8 @@ type WorkspaceCommand struct {
 	// a subdirectory carries its namespace, colon-separated: `sub:nested`.
 	Name string
 	// Description is the frontmatter `description:` when present, else the
-	// first non-empty body line, capped for help display.
+	// first non-empty body line. A description longer than 120 runes keeps
+	// its first 117 and ends in "...".
 	Description string
 	// Body is the command's prompt text, frontmatter stripped.
 	Body string
