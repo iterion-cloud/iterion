@@ -193,21 +193,26 @@ func TestEngineRun_SetupDrainLeavesTheRunResumable(t *testing.T) {
 // #2862 — one decision for the recorded status and the returned error.
 
 // Scenario A: fetchFailure typed the unfetchable error under a LIVE ctx,
-// then the run's deadline fired before the record was written. The record
-// reads terminal failed; the typed re-offer must not ride the returned
-// error — the runner would re-offer a finished run after its two-minute
-// delay. The message survives the strip.
+// then the run's deadline fired before the record was written. The
+// deadline decides, as the node loop decides it: failed_resumable with
+// TIMEOUT, and the returned error reads TIMEOUT first, not the unfetchable
+// re-offer the live read typed. A terminal record still drops that re-offer
+// from the returned error — the runner would re-offer a finished run after
+// its two-minute delay — and the message survives the strip.
 func TestSetupErrFrom_TerminalRecordDropsTheReoffer(t *testing.T) {
 	deadlined, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
 	cause := attachmentsUnfetchable("run-x", "fetch attachment spec", errors.New("the bucket is unreachable"))
 
 	st, _, code := setupFailureStatus(deadlined, "sandbox start", cause)
-	if st != store.RunStatusFailed || code != store.FailureAttachmentsUnfetchable {
-		t.Fatalf("decision = %s / %s, want failed / %s", st, code, store.FailureAttachmentsUnfetchable)
+	if st != store.RunStatusFailedResumable || code != ErrCodeTimeout {
+		t.Fatalf("decision = %s / %s, want failed_resumable / %s", st, code, ErrCodeTimeout)
 	}
-	mapped := setupErrFrom(st, code, fmt.Errorf("runtime: sandbox: %w", cause))
 	var rt *RuntimeError
+	if timedOut := setupErrFrom(st, code, fmt.Errorf("runtime: sandbox: %w", cause)); !errors.As(timedOut, &rt) || rt.Code != ErrCodeTimeout {
+		t.Fatalf("the deadline's error = %v, want TIMEOUT read first", timedOut)
+	}
+	mapped := setupErrFrom(store.RunStatusFailed, store.FailureAttachmentsUnfetchable, fmt.Errorf("runtime: sandbox: %w", cause))
 	if errors.As(mapped, &rt) {
 		t.Fatalf("the typed re-offer %s rides a terminal record: the runner would re-offer a finished run", rt.Code)
 	}

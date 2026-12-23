@@ -102,6 +102,9 @@ func (e *Engine) acquireEntryExecution(ctx context.Context, r *store.Run, intent
 		return nil, errors.New("output correction: incomplete execution store")
 	}
 	a, ok, err := ledger.AcquireRunExecutionIf(ctx, r.ID, expected, intent)
+	if intent == store.ExecutionResume {
+		ok, err = e.landResumeClaim(ok, err)
+	}
 	if err != nil {
 		return nil, err
 	}

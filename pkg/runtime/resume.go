@@ -118,6 +118,8 @@ func (e *Engine) ResumeWithHostInputs(ctx context.Context, runID string, answers
 	// consent is: an engine resumed again — the auto-resume loop's next
 	// re-drive — was not triggered by it (ADR-184).
 	defer func() { e.resumeCause = "" }()
+	// No claim of this attempt has landed yet (landResumeClaim).
+	e.resumeClaimLanded = false
 	// A resume is a new entry and cannot inherit a prepared birth acquisition.
 	ctx = e.withPreparedQueuedStart(ctx, nil)
 	ctx, r, err := store.LoadRunWithValueFormat(ctx, e.store, runID)
@@ -312,6 +314,11 @@ func (e *Engine) ResumeWithHostInputs(ctx context.Context, runID string, answers
 			resultErr = errors.Join(cleanupErr, resultErr)
 		}
 	}()
+	// Every claim below is made by one of the arms this function returns
+	// from, and every arm returns here: a stop that reached the attempt after
+	// its claim is recorded on the way out, while the workspace's resources
+	// are still held (recordResumeStop).
+	defer func() { resultErr = e.recordResumeStop(ctx, runID, resultErr) }()
 	if r.ResumePauseHandoff != nil && r.Status.CanReclaimResumePauseHandoff() {
 		if err := restoreResumePauseHandoff(r); err != nil {
 			return err
@@ -2080,20 +2087,35 @@ func (e *Engine) casResumeClaim(ctx context.Context, run *store.Run, allowed []s
 		return e.acquireResumeEntry(ctx, runID, allowed)
 	}
 	if e.queuedAttempt.IsZero() || !slices.Contains(allowed, store.RunStatusQueued) {
-		return e.store.UpdateRunStatusIf(ctx, runID, store.RunStatusRunning, "", allowed)
+		return e.landResumeClaim(e.store.UpdateRunStatusIf(ctx, runID, store.RunStatusRunning, "", allowed))
 	}
 	claimer := store.AsQueuedAttemptClaimer(e.store)
 	if claimer == nil {
 		return false, errors.New("this store cannot claim a queued run for one attempt")
 	}
-	if claimed, err := claimer.ClaimQueuedRunIfAttempt(ctx, runID, e.queuedAttempt); err != nil || claimed {
+	if claimed, err := e.landResumeClaim(claimer.ClaimQueuedRunIfAttempt(ctx, runID, e.queuedAttempt)); err != nil || claimed {
 		return claimed, err
 	}
 	others := slices.DeleteFunc(slices.Clone(allowed), func(s store.RunStatus) bool { return s == store.RunStatusQueued })
 	if len(others) == 0 {
 		return false, nil
 	}
-	return e.store.UpdateRunStatusIf(ctx, runID, store.RunStatusRunning, "", others)
+	return e.landResumeClaim(e.store.UpdateRunStatusIf(ctx, runID, store.RunStatusRunning, "", others))
+}
+
+// landResumeClaim notes that a resume claim's compare-and-set moved the run
+// to running for this attempt, when claimed, and hands its arguments back
+// unchanged. Every write that claims a run for a resume reports through it —
+// the plain and per-attempt CAS here, the specialized ones
+// (casSpecializedResumeClaim), the execution acquisition
+// (acquireEntryExecution) — so a step that fails after the CAS, even inside
+// the claim's own helper, leaves the note set: from then on a stop is this
+// attempt's to record (recordResumeStop).
+func (e *Engine) landResumeClaim(claimed bool, err error) (bool, error) {
+	if claimed {
+		e.resumeClaimLanded = true
+	}
+	return claimed, err
 }
 
 // casSpecializedResumeClaim gives the quota and handoff CAS the entry's
@@ -2104,7 +2126,7 @@ func (e *Engine) casSpecializedResumeClaim(ctx context.Context, run *store.Run, 
 		return false, nil
 	}
 	if !e.correctionProtocolCapable() {
-		return claim(ctx, run)
+		return e.landResumeClaim(claim(ctx, run))
 	}
 	entry, _ := ctx.Value(correctionEntryKey{}).(*correctionEntry)
 	if entry == nil {
@@ -2120,7 +2142,7 @@ func (e *Engine) casSpecializedResumeClaim(ctx context.Context, run *store.Run, 
 	}
 	a := store.RunExecutionAuthority{RunID: run.ID, Epoch: store.NewExecutionEpoch()}
 	claimCtx := store.WithResumeExecutionClaim(ctx, store.ResumeExecutionClaim{ExpectedEpoch: expected.Epoch, NextEpoch: a.Epoch})
-	claimed, err := claim(claimCtx, run)
+	claimed, err := e.landResumeClaim(claim(claimCtx, run))
 	if !claimed || err != nil {
 		return claimed, err
 	}
@@ -2490,7 +2512,7 @@ func (e *Engine) resumeRebuildState(ctx context.Context, r *store.Run, cp *store
 	rs, err := e.startRunState(ctx, r, r.Inputs)
 	if err != nil {
 		sandboxCleanup()
-		return nil, nil, err
+		return nil, nil, resumeStep("read the run's vars", err)
 	}
 	rs.codemodeState = e.bindCodemodeState(ctx, r)
 	// Attachments are otherwise loaded only by runInitState, on the LAUNCH
@@ -2569,29 +2591,48 @@ func (e *Engine) resumeRebuildState(ctx context.Context, r *store.Run, cp *store
 // exactly as a launched one: a sandbox phase timeout lands as
 // SANDBOX_SETUP_TIMEOUT (a redelivery to a fresh pod routinely clears
 // the stall), a pod the cluster had no room for as SANDBOX_CAPACITY, a
-// drain as INTERRUPTED. An operator cancel is honoured as
-// `cancelled` with the checkpoint kept — the same CAS shape the node
-// loop uses, so a reason the publisher already recorded is never
-// overwritten. Every write is loud on failure: a park that does not
-// land leaves the run `running` until the orphan reconcile catches it,
-// and that must be said, not swallowed.
+// drain as INTERRUPTED, the run's deadline as TIMEOUT. Every write is
+// loud on failure: a park that does not land leaves the run `running`
+// until the orphan reconcile catches it, and that must be said, not
+// swallowed.
 //
-// The writes ride a DETACHED, bounded context: on the cancel and drain
-// arms the run ctx is the very ctx that was just cancelled, and a store
-// that honours it (Mongo) would refuse every write — the run would read
-// `running` forever with the park logged as "context canceled". Same
-// convention as the node loop's handleContextDoneWithCheckpoint and the
-// launch path's markFailedBestEffort.
+// A STOP — the run's context ended: an operator's cancel, a drain, the
+// deadline — is recorded as the status alone, compare-and-set from
+// `running`, the node loop's shape for a cancel: the claim and the pause
+// consumption already persisted the checkpoint, and a document another
+// writer moved since (the publisher's cancel with the operator's reason, a
+// drain's verdict, a run queued again) keeps what that writer recorded. A
+// cancel also saves cp first. When the CAS declines, the error handed back
+// is the one the DOCUMENT's outcome maps to (setupErrFrom), as the launch
+// path's markFailedBestEffort returns it. A live-context failure is the
+// sandbox's own: parked failed_resumable with cp, whatever the document
+// says.
+//
+// ONE read of the run's context decides the arm. A failure read under a
+// live context is classified on a context that can no longer end
+// (context.WithoutCancel), so a stop that lands after that read leaves it
+// the sandbox's own and takes the live park, never the stop arm with an
+// outcome decided live — a terminal `failed` compare-and-set over a run the
+// park keeps resumable. A stop seen at that read is classified on the ended
+// context, whose Err and Cause no longer change.
+//
+// The writes ride a DETACHED, bounded context: on the stop arms the run
+// ctx is the very ctx that was just cancelled, and a store that honours
+// it (Mongo) would refuse every write — the run would read `running`
+// forever with the park logged as "context canceled". Same convention as
+// the node loop's handleContextDoneWithCheckpoint and the launch path's
+// markFailedBestEffort.
 //
 // The returned error is what the runner classifies, so it carries the
 // same sentinel the status carries — ErrRunCancelled for an operator
 // cancel (acked, never redelivered), ErrRunInterrupted for a drain
-// (naked, exempt from the DLQ park), the driver's own
-// sandbox.ErrPhaseTimeout for a stall and sandbox.ErrCapacity for a pod
-// that never got placed (both naked with a delay) — the same mapping
-// setupErrFrom applies to markFailedBestEffort's decision on the launch
-// path. A bare wrap would read as a generic failure: an operator cancel
-// burning a delivery, a drain parked on the DLQ.
+// (naked, exempt from the DLQ park), TIMEOUT for the deadline, the
+// driver's own sandbox.ErrPhaseTimeout for a stall and
+// sandbox.ErrCapacity for a pod that never got placed (both naked with a
+// delay) — the same mapping setupErrFrom applies to markFailedBestEffort's
+// decision on the launch path. A bare wrap would read as a generic
+// failure: an operator cancel burning a delivery, a drain parked on the
+// DLQ.
 func (e *Engine) parkResumeSandboxFailure(ctx context.Context, runID string, cp *store.Checkpoint, fallbackNode string, sbErr error) error {
 	if isRunValueFormatRefusal(sbErr) || errors.Is(sbErr, errCorrectionOwnershipLost) {
 		return sbErr
@@ -2599,57 +2640,77 @@ func (e *Engine) parkResumeSandboxFailure(ctx context.Context, runID string, cp 
 	if cp == nil {
 		cp = &store.Checkpoint{NodeID: fallbackNode}
 	}
-	status, msg, code := setupFailureStatus(ctx, "sandbox start", sbErr)
+	stopped := ctx.Err() != nil
+	classificationCtx := ctx
+	if !stopped {
+		classificationCtx = context.WithoutCancel(ctx)
+	}
+	status, msg, code := setupFailureStatus(classificationCtx, "sandbox start", sbErr)
 	// The failure's remedy goes on the document and on run_failed — for the
 	// scratch's refusal, which only the restore finds, the consent that
 	// clears it.
 	remedy := setupFailureRemedy(sbErr, code)
 	writeCtx, cancelWrite := context.WithTimeout(context.WithoutCancel(ctx), resumeParkWriteBudget)
 	defer cancelWrite()
-	if status == store.RunStatusCancelled {
-		if err := e.saveOwnedCheckpoint(writeCtx, runID, cp); err != nil {
-			if isRunValueFormatRefusal(err) || errors.Is(err, errCorrectionOwnershipLost) {
-				return err
-			}
-			if e.logger != nil {
-				e.logger.Warn("runtime: resume: save checkpoint on cancel during sandbox start for run %s: %v", runID, err)
+	returned := sandboxStartErr(status, code, sbErr)
+	if stopped {
+		if status == store.RunStatusCancelled {
+			if err := e.saveOwnedCheckpoint(writeCtx, runID, cp); err != nil {
+				if isRunValueFormatRefusal(err) || errors.Is(err, errCorrectionOwnershipLost) {
+					return err
+				}
+				if e.logger != nil {
+					e.logger.Warn("runtime: resume: save checkpoint on cancel during sandbox start for run %s: %v", runID, err)
+				}
 			}
 		}
-		changed, err := e.recordFailureStatusIf(writeCtx, runID, store.RunStatusCancelled, msg, code,
+		changed, err := e.recordFailureStatusIf(writeCtx, runID, status, remedy.Annotate(msg), code,
 			[]store.RunStatus{store.RunStatusRunning})
 		if isRunValueFormatRefusal(err) || errors.Is(err, errCorrectionOwnershipLost) {
 			return err
 		}
-		if changed {
+		switch {
+		case err != nil:
+			if e.logger != nil {
+				e.logger.Warn("runtime: resume: could not record the stop during sandbox start for run %s as %s: %v — run left non-terminal", runID, status, err)
+			}
+			return returned
+		case changed:
 			// Only when THIS write landed: a declined CAS means a peer
-			// already recorded the stop and emitted for it.
-			e.emitSetupFailure(writeCtx, runID, "sandbox start", store.RunStatusCancelled, msg, code, remedy)
+			// already recorded the stop and emitted for it. The event
+			// first: the hook shares this write budget.
+			e.emitSetupFailure(writeCtx, runID, "sandbox start", status, msg, code, remedy)
+			if status == store.RunStatusFailedResumable {
+				e.resumablePark(writeCtx, code, returned)
+			}
+			return returned
+		}
+		// The nominal cloud cancel: the publisher CASes the doc to
+		// `cancelled` with the operator's reason BEFORE the cancel subject
+		// reaches this engine, so the decline is expected and the recorded
+		// reason stands. Anything else that moved the doc off `running` is
+		// worth a look.
+		_, cur, lerr := store.LoadRunWithValueFormat(writeCtx, e.store, runID)
+		if isRunValueFormatRefusal(lerr) || errors.Is(lerr, errCorrectionOwnershipLost) {
+			return lerr
 		}
 		switch {
-		case err != nil && e.logger != nil:
-			e.logger.Warn("runtime: resume: could not record the cancel during sandbox start for run %s: %v — run left non-terminal", runID, err)
-		case !changed && e.logger != nil:
-			// The nominal cloud shape: the publisher CASes the doc to
-			// `cancelled` with the operator's reason BEFORE the cancel
-			// subject reaches this engine, so the decline is expected and
-			// the recorded reason stands. Anything else that moved the doc
-			// off `running` is worth a look.
-			_, cur, lerr := store.LoadRunWithValueFormat(writeCtx, e.store, runID)
-			if isRunValueFormatRefusal(lerr) || errors.Is(lerr, errCorrectionOwnershipLost) {
-				return lerr
+		case lerr != nil || cur == nil:
+			if e.logger != nil {
+				e.logger.Warn("runtime: resume: stop during sandbox start for run %s not recorded — the doc had already left `running`, and re-reading it failed (%v)", runID, lerr)
 			}
-			switch {
-			case lerr == nil && cur != nil && cur.Status == store.RunStatusCancelled:
-				e.logger.Info("runtime: resume: cancel during sandbox start for run %s already recorded (%q) — keeping that reason", runID, cur.Error)
-			case lerr == nil && cur != nil:
-				e.logger.Warn("runtime: resume: cancel during sandbox start for run %s not recorded — the doc had already left `running` for %s (a peer wrote its terminal status first; that status stands)", runID, cur.Status)
-			default:
-				e.logger.Warn("runtime: resume: cancel during sandbox start for run %s not recorded — the doc had already left `running`, and re-reading it failed (%v)", runID, lerr)
+			return returned
+		case cur.Status == status:
+			if e.logger != nil {
+				e.logger.Info("runtime: resume: stop during sandbox start for run %s already recorded as %s (%q) — keeping that reason", runID, cur.Status, cur.Error)
+			}
+		default:
+			if e.logger != nil {
+				e.logger.Warn("runtime: resume: stop during sandbox start for run %s not recorded as %s — the doc had already left `running` for %s (another writer recorded first; that status stands)", runID, status, cur.Status)
 			}
 		}
-		return fmt.Errorf("%w: sandbox start: %v", ErrRunCancelled, sbErr)
+		return setupErrFrom(cur.Status, cur.FailureCode, fmt.Errorf("sandbox start: %w", sbErr))
 	}
-	returned := sandboxStartErr(code, sbErr)
 	if err := e.writeResumablePark(writeCtx, runID, cp, remedy.Annotate(msg), code); err != nil {
 		if isRunValueFormatRefusal(err) || errors.Is(err, errCorrectionOwnershipLost) {
 			return err
@@ -2684,18 +2745,139 @@ func (e *Engine) parkResumeSandboxFailure(ctx context.Context, runID string, cp 
 		cancelFb()
 	} else {
 		// The event first: the hook shares this write budget, and a slow
-		// hold must not cost the run its run_failed event.
-		e.emitSetupFailure(writeCtx, runID, "sandbox start", status, msg, code, remedy)
+		// hold must not cost the run its run_failed event. It names the
+		// status the park wrote, failed_resumable, whatever the
+		// classification would have called the cause on a launch.
+		e.emitSetupFailure(writeCtx, runID, "sandbox start", store.RunStatusFailedResumable, msg, code, remedy)
 		e.resumablePark(writeCtx, code, returned)
 	}
 	return returned
 }
 
+// recordResumeStop is the one place a resume records a stop that reached it
+// after its claim and that no step recorded: ResumeWithHostInputs hands it
+// the result every resume arm returns. The stop is recorded when err is
+// non-nil, the resume's context has ended, and this attempt's claim landed
+// (landResumeClaim) — before the claim the run is not this attempt's to
+// write, and another attempt may hold it `running`. A live-context failure
+// is the step's own to report: the runner's redelivery adopts a `running`
+// document, a terminal record here would end a run it could recover.
+//
+// The record is the status alone, compare-and-set from `running`: the claim
+// and the pause consumption already persisted the checkpoint, and an outcome
+// the node loop, a park (parkResumeSandboxFailure, the pause handoff's) or a
+// peer (the publisher's cancel, a drain's verdict, a run queued again)
+// recorded first stands. The outcome is setupFailureStatus's, the launch
+// setup's: an operator's cancel ends the run cancelled, a drain
+// failed_resumable INTERRUPTED, the deadline failed_resumable TIMEOUT —
+// resumable, so the next resume restarts where the checkpoint points. The
+// phase is the step's (resumeStep), else "resume". The writes ride a
+// detached, bounded context, three tries as markFailedBestEffort makes.
+//
+// The error handed back is the recorded outcome's (setupErrFrom). On a
+// declined CAS an error that is the stop's bare context failure
+// (simpleContextCause) — nothing classified it — takes the outcome the
+// DOCUMENT records, as markFailedBestEffort hands it back on the launch
+// path; any other error is what its recorder returned and stays as is.
+func (e *Engine) recordResumeStop(ctx context.Context, runID string, err error) error {
+	claimed := e.resumeClaimLanded
+	e.resumeClaimLanded = false
+	if err == nil || ctx.Err() == nil || !claimed {
+		return err
+	}
+	if errors.Is(err, errCorrectionOwnershipLost) || store.IsValueFormatRefusal(err) {
+		return err
+	}
+	phase := "resume"
+	var step *resumeStepError
+	if errors.As(err, &step) {
+		phase = step.phase
+	}
+	status, msg, code := setupFailureStatus(ctx, phase, err)
+	remedy := setupFailureRemedy(err, code)
+	returned := setupErrFrom(status, code, err)
+	var werr error
+	for attempt, delay := 0, 500*time.Millisecond; attempt < 3; attempt, delay = attempt+1, delay*4 {
+		if attempt > 0 {
+			time.Sleep(delay)
+		}
+		if out, done := e.writeResumeStop(ctx, runID, phase, status, msg, code, remedy, err, returned, &werr); done {
+			return out
+		}
+		if isRunValueFormatRefusal(werr) || errors.Is(werr, errCorrectionOwnershipLost) {
+			return werr
+		}
+	}
+	if e.logger != nil {
+		e.logger.Warn("runtime: resume: could not record the stop of run %s as %s during %s after 3 attempts: %v (cause: %v) — the run stays running until the orphan reconcile catches it", runID, status, phase, werr, err)
+	}
+	return returned
+}
+
+// writeResumeStop is one try of recordResumeStop's write, on its own
+// detached budget. done reports that the try settled the outcome — the CAS
+// landed or declined — and out is the error to return; *werr holds the
+// store's error of a try that did not settle.
+func (e *Engine) writeResumeStop(ctx context.Context, runID, phase string, status store.RunStatus, msg string, code store.FailureCode, remedy Remedy, cause, returned error, werr *error) (out error, done bool) {
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), resumeParkWriteBudget)
+	defer cancel()
+	changed, err := e.recordFailureStatusIf(writeCtx, runID, status, remedy.Annotate(msg), code,
+		[]store.RunStatus{store.RunStatusRunning})
+	if err != nil {
+		*werr = err
+		return nil, false
+	}
+	if changed {
+		// The event first: the hook shares this write budget.
+		e.emitSetupFailure(writeCtx, runID, phase, status, msg, code, remedy)
+		if status == store.RunStatusFailedResumable {
+			e.resumablePark(writeCtx, code, returned)
+		}
+		return returned, true
+	}
+	if !simpleContextCause(cause, ctx.Err()) {
+		return cause, true
+	}
+	_, cur, lerr := store.LoadRunWithValueFormat(writeCtx, e.store, runID)
+	if isRunValueFormatRefusal(lerr) || errors.Is(lerr, errCorrectionOwnershipLost) {
+		return lerr, true
+	}
+	if lerr != nil || cur == nil {
+		return cause, true
+	}
+	return setupErrFrom(cur.Status, cur.FailureCode, cause), true
+}
+
+// resumeStepError names the step of a resume an error came from: the phase
+// recordResumeStop records a stop under. It reads as the step's own error —
+// Error and Unwrap are err's.
+type resumeStepError struct {
+	phase string
+	err   error
+}
+
+func (s *resumeStepError) Error() string { return s.err.Error() }
+func (s *resumeStepError) Unwrap() error { return s.err }
+
+// resumeStep names phase as the step err came from (resumeStepError); nil
+// stays nil.
+func resumeStep(phase string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return &resumeStepError{phase: phase, err: err}
+}
+
 // sandboxStartErr is the error a resume returns for a sandbox that did not
-// start, by the code its park recorded.
-func sandboxStartErr(code store.FailureCode, sbErr error) error {
-	if code == store.FailureInterrupted {
+// start, by the outcome its park decided.
+func sandboxStartErr(status store.RunStatus, code store.FailureCode, sbErr error) error {
+	switch {
+	case status == store.RunStatusCancelled:
+		return fmt.Errorf("%w: sandbox start: %v", ErrRunCancelled, sbErr)
+	case code == store.FailureInterrupted:
 		return fmt.Errorf("%w: sandbox start: %v", ErrRunInterrupted, sbErr)
+	case code == ErrCodeTimeout:
+		return setupTimeoutErr(fmt.Errorf("sandbox start: %w", sbErr))
 	}
 	return fmt.Errorf("runtime: sandbox: %w", sbErr)
 }
@@ -2797,7 +2979,7 @@ func (e *Engine) resumeFromFailure(ctx context.Context, r *store.Run, prepared .
 	e.resourcesReady()
 	rs, err := e.startRunState(ctx, r, r.Inputs)
 	if err != nil {
-		return err
+		return resumeStep("read the run's vars", err)
 	}
 	rs.codemodeState = e.bindCodemodeState(ctx, r)
 	// Same reason as the paused-resume path above: without this every
