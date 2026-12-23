@@ -170,7 +170,14 @@ func (s *Server) handleAdminListRuns(w http.ResponseWriter, r *http.Request) {
 	// answers an empty page, never the org alone — a filter set, not a
 	// fallback chain (#1419 was exactly the silent drop).
 	if orgID != "" {
-		if _, err := s.authStore().GetOrg(r.Context(), orgID); err != nil {
+		// An org's teams live in the identity directory: a server without
+		// one (dev mode without the auth service) refuses the filter
+		// (authStoreOrFail's 500, its cause logged under the request id).
+		st, ok := s.authStoreOrFail(w)
+		if !ok {
+			return
+		}
+		if _, err := st.GetOrg(r.Context(), orgID); err != nil {
 			if errors.Is(err, identity.ErrNotFound) {
 				s.httpErrorFor(w, r, http.StatusNotFound, "org not found: %s", orgID)
 				return
@@ -178,7 +185,7 @@ func (s *Server) handleAdminListRuns(w http.ResponseWriter, r *http.Request) {
 			s.httpErrorFor(w, r, http.StatusInternalServerError, "read org %s: %v", orgID, err)
 			return
 		}
-		teams, err := s.authStore().ListTeamsByOrg(r.Context(), orgID)
+		teams, err := st.ListTeamsByOrg(r.Context(), orgID)
 		if err != nil {
 			s.httpErrorFor(w, r, http.StatusInternalServerError, "list org %s teams: %v", orgID, err)
 			return
@@ -218,7 +225,9 @@ func (s *Server) handleAdminListRuns(w http.ResponseWriter, r *http.Request) {
 // GetOrgsByIDs for their distinct orgs — never a lookup per row. A
 // team or org deleted since the run launched leaves its name empty
 // while the row stays: the run still exists and its id is still the
-// truth.
+// truth. A server without an identity directory (dev mode without the
+// auth service, whose runs carry the synthetic "dev" tenant) names
+// nothing: no directory holds a name to resolve.
 func (s *Server) nameAdminRunRows(r *http.Request, summaries []runview.RunSummary) ([]adminRunRow, error) {
 	st := s.authStore()
 	teamIDs := make([]string, 0, len(summaries))
@@ -231,7 +240,7 @@ func (s *Server) nameAdminRunRows(r *http.Request, summaries []runview.RunSummar
 		teamIDs = append(teamIDs, su.TenantID)
 	}
 	teams := map[string]identity.Team{}
-	if len(teamIDs) > 0 {
+	if len(teamIDs) > 0 && st != nil {
 		byID, err := st.GetTeamsByIDs(r.Context(), teamIDs)
 		if err != nil {
 			return nil, err
