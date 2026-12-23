@@ -1476,8 +1476,9 @@ func (e *ClawExecutor) settleSandboxedRun(ctx context.Context, nodeID string, co
 // went unproven — about what recovery spends retrying a network outage
 // before it gives up: an exec path down that long leaves the command's state
 // to a human. A cancelled node's run is ending: its sweep is tried briefly.
-// Neither cuts a sweep whose program proved it runs in the container: that
-// one runs to its end within sandbox.SweepAttemptBound (sandbox.Completion.Sweep).
+// Neither cuts a sweep whose program proved it runs in the container.
+// Completion.Sweep still applies the per-attempt timeout, which defaults
+// to sandbox.SweepAttemptBound.
 const (
 	toolSweepBudget         = 3 * time.Minute
 	toolSweepBudgetOnCancel = 10 * time.Second

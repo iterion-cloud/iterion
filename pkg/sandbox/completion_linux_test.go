@@ -180,6 +180,7 @@ func (r *laggingStdoutRun) Cleanup(context.Context) error { return nil }
 // grace, proves the command stopped: the late line lifts the cut, and the
 // program's report arrives whole (#4321).
 func TestSweepWithALaggingStdoutProvesTheCommandStopped(t *testing.T) {
+	t.Setenv(SweepAttemptTimeoutEnv, "")
 	requireSetsid(t)
 	c := NewCompletion("t")
 	wrapped := c.Wrap([]string{"sleep", "30"})

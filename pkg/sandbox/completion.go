@@ -5,13 +5,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/iterion-cloud/iterion/internal/envtrust"
 	"github.com/iterion-cloud/iterion/pkg/internal/proc"
 	"github.com/iterion-cloud/iterion/pkg/internal/shellquote"
 )
@@ -226,18 +229,30 @@ func (o SweepOutcome) Stopped() bool { return o.Ran && len(o.Report.Survivors) =
 // that has proven it runs — its running line arrived, so its exec reached the
 // container — is never cut by budget: cutting it is the one way left to lose
 // what it already signalled, and its phases are bounded by their own
-// deadlines. It runs to its end within SweepAttemptBound, however crowded the
-// container and loaded the machine make its scans. The proof is the line's
+// deadlines. Its exec is still bounded by the per-attempt timeout
+// ([SweepAttemptBound] by default). The proof is the line's
 // arrival, not the program's start: a program whose line takes longer than
 // sweepLineGrace past the budget to reach the client is cut all the same.
 func (c *Completion) Sweep(run Run, budget time.Duration) SweepOutcome {
-	return c.sweep(run, budget, SweepAttemptBound)
+	return c.sweep(run, budget, resolveSweepAttemptTimeout(&sweepAttemptWarnOnce, os.Stderr))
 }
 
-// SweepAttemptBound bounds one attempt of a sweep from its start: the TERM
+// SweepAttemptBound is the default timeout for one sweep attempt. The TERM
 // and KILL phases of its program are bounded, but each runs one scan of the
 // container's /proc past its bound, which a crowded container makes long.
 const SweepAttemptBound = 60 * time.Second
+
+// SweepAttemptTimeoutEnv overrides [SweepAttemptBound] on the host. Read
+// once per sweep so every retry gets the same timeout from its own start.
+const SweepAttemptTimeoutEnv = "ITERION_SANDBOX_SWEEP_ATTEMPT_TIMEOUT"
+
+var sweepAttemptWarnOnce sync.Once
+
+func resolveSweepAttemptTimeout(once *sync.Once, stderr io.Writer) time.Duration {
+	return resolveTimeoutOverride(envtrust.Inherited(SweepAttemptTimeoutEnv), SweepAttemptBound, once, func(string) {
+		fmt.Fprintf(stderr, "iterion: %s requires a positive Go duration, using the default %s\n", SweepAttemptTimeoutEnv, SweepAttemptBound)
+	})
+}
 
 // sweepRunningLine is the line a sweep's program prints first: its arrival
 // proves the exec reached the container and the program runs.

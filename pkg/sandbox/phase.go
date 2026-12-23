@@ -55,18 +55,24 @@ func ResolvePostCreateTimeout() time.Duration {
 // default. One resolver for every phase, so a knob added later cannot
 // come with different failure semantics.
 func ResolvePhaseTimeout(envKey string, def time.Duration, warnOnce *sync.Once) time.Duration {
-	raw := strings.TrimSpace(os.Getenv(envKey))
+	return resolveTimeoutOverride(os.Getenv(envKey), def, warnOnce, func(raw string) {
+		// Stderr, not a logger: a leaf helper with none in reach.
+		fmt.Fprintf(os.Stderr,
+			"iterion: %s=%q is not a positive Go duration (use e.g. 5m, 15m, 2h) — using the default %s\n",
+			envKey, raw, def)
+	})
+}
+
+// Setup and cleanup share the duration grammar. Each caller chooses the
+// source of its override and what to report for an invalid value.
+func resolveTimeoutOverride(raw string, def time.Duration, warnOnce *sync.Once, warn func(string)) time.Duration {
+	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return def
 	}
 	d, err := time.ParseDuration(raw)
 	if err != nil || d <= 0 {
-		warnOnce.Do(func() {
-			// Stderr, not a logger: a leaf helper with none in reach.
-			fmt.Fprintf(os.Stderr,
-				"iterion: %s=%q is not a positive Go duration (use e.g. 5m, 15m, 2h) — using the default %s\n",
-				envKey, raw, def)
-		})
+		warnOnce.Do(func() { warn(raw) })
 		return def
 	}
 	return d

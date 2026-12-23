@@ -816,9 +816,9 @@ func (s *Server) startOperatorAlerts() {
 // after the cancel is therefore two thirds of ITERION_SHUTDOWN_TEARDOWN:
 // a sandboxed node command's sweep that outlasts it leaves the run
 // AMBIGUOUS_EFFECT (runview's markDrained). A teardown of two minutes lets a
-// sweep that starts on the cancelled node, 74 s at the default
-// ITERION_PROC_WAIT_DELAY, record its own verdict; a sweep a live node
-// started before the cancel keeps its three-minute budget (ADR-127).
+// tool sweep that starts on the cancelled node record its own verdict
+// (74 s at the default attempt timeout and client wait delay). A sweep a
+// live node started before the cancel keeps its three-minute budget (ADR-127).
 const drainBudgetShare = 2.0 / 3.0
 
 // drainBudget derives a context holding drainBudgetShare of ctx's

@@ -485,6 +485,7 @@ var registryRows = []Var{
 	{Name: "ITERION_SANDBOX_PULL_TIMEOUT", Class: Process, Type: Duration},
 	{Name: "ITERION_SANDBOX_READBACK_CAP", Class: Guard, Type: String, Note: "a byte quantity"},
 	{Name: "ITERION_SANDBOX_REAP_INTERVAL", Class: Process, Type: Duration},
+	{Name: "ITERION_SANDBOX_SWEEP_ATTEMPT_TIMEOUT", Class: Process, Type: Duration},
 	{Name: "ITERION_SANDBOX_TLS_INSPECT", Class: Guard, Type: Bool},
 	{Name: "ITERION_SANDBOX_WORKSPACE_COPY_TIMEOUT", Class: Process, Type: Duration},
 	{Name: "ITERION_SCHEDULE", Class: EngineChild, Type: String},
