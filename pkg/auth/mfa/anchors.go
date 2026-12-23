@@ -66,6 +66,7 @@ func (a Account) AccountTrust() Anchors {
 			trust = trust.intersect(set)
 		}
 	}
+	visited(len(a.Credentials))
 	for _, c := range a.Credentials {
 		if c.Method.primary() {
 			add(c.CountedFor())
@@ -87,7 +88,11 @@ func orgAnchor(s string) bool {
 
 // Trusts does not confer membership. Providers lists current provider
 // anchors for the account and its destinations, resolved on the primary.
-func (a Account) Trusts(s Scope, anchors Anchors) bool {
+func (a Account) Trusts(s Scope, anchors Anchors) bool { return a.trusts(s, anchors, a.AccountTrust) }
+
+// trusts is Trusts reading the account trust through accountTrust, called
+// only at the account level and for a non-empty set.
+func (a Account) trusts(s Scope, anchors Anchors, accountTrust func() Anchors) bool {
 	if !s.Valid() {
 		return false
 	}
@@ -103,7 +108,7 @@ func (a Account) Trusts(s Scope, anchors Anchors) bool {
 		}
 		return true
 	case ScopeAccount:
-		return anchors.SubsetOf(a.AccountTrust())
+		return anchors.SubsetOf(accountTrust())
 	}
 	return false
 }

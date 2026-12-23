@@ -105,6 +105,10 @@ var sentinelStatus = map[string]struct {
 	"auth.ErrPasswordSealRefused": {auth.ErrPasswordSealRefused, http.StatusInternalServerError},
 	// An SSO sign-in whose link was removed under it: a credential refusal.
 	"auth.ErrSSOLinkRemoved": {auth.ErrSSOLinkRemoved, http.StatusUnauthorized},
+	// An account at its cap of second factors and SSO links: a TOTP
+	// enrolment or an SSO connection refused (authError adds
+	// credential_limit_reached).
+	"auth.ErrCredentialLimit": {auth.ErrCredentialLimit, http.StatusConflict},
 
 	"identity.ErrNotFound":             {identity.ErrNotFound, http.StatusNotFound},
 	"identity.ErrInvalidRole":          {identity.ErrInvalidRole, http.StatusBadRequest},

@@ -14,7 +14,10 @@ func TestProfileHoldsEveryFieldAndRelation(t *testing.T) {
 	now := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
 	base := Credential{ID: "T0", Version: 1, Method: KindTOTP, Class: Symmetric, Algorithm: SHA512, Transport: TransportPQ, Level: AAL2, Anchors: Anchors{}}
 	r := Request{Now: now, Account: Account{Credentials: []Credential{base}}}
-	key := func(r Request, c Credential, primary string) string { return credentialProfile(r, c, primary) }
+	key := func(r Request, c Credential, primary string) string {
+		r.Account.Credentials = []Credential{c}
+		return newProfiles(r, primary).byID[c.ID]
+	}
 	want := key(r, base, "")
 
 	typ := reflect.TypeFor[Credential]()

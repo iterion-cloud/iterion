@@ -226,7 +226,7 @@ func TestSearchesMatchTheOracleAlongCeremonyWalks(t *testing.T) {
 		for step := 0; step < 5; step++ {
 			r.Verified = b.Verified()
 			states++
-			if got, want := Evaluate(r), oracleEvaluate(r, oracleFurther); got.Outcome != want.Outcome || !slices.Equal(got.Candidates, want.Candidates) {
+			if got, want := offerEvaluate(r), oracleEvaluate(r, oracleFurther); got.Outcome != want.Outcome || !slices.Equal(got.Candidates, want.Candidates) {
 				mismatches++
 				t.Errorf("%s step %d: verified %v: Evaluate %s %v, oracle %s %v", w.name, step, proofIDs(r.Verified), got.Outcome, got.Candidates, want.Outcome, want.Candidates)
 			}
@@ -333,7 +333,7 @@ func TestSearchesMatchTheOracleOnStricterTeams(t *testing.T) {
 	asked, three, mismatches := 0, 0, 0
 	for i := range n {
 		w := biasedTeamWorld(rand.New(rand.NewPCG(uint64(i), 0xb1a5)), uint64(i))
-		got, want := Evaluate(w.r), oracleEvaluate(w.r, oracleFurther)
+		got, want := offerEvaluate(w.r), oracleEvaluate(w.r, oracleFurther)
 		if got.Outcome == StepUpRequired {
 			asked++
 		}
@@ -417,7 +417,7 @@ func TestOfferSearchResidualBeyondTheLength(t *testing.T) {
 	if q := fresh("password", "T", "R1", "R2"); !completes(q, compiled.decision(q)) {
 		t.Fatal("fixture: the four answers do not complete")
 	}
-	if d := Evaluate(r); d.Outcome != StepUpRequired || len(d.Candidates) != 0 {
+	if d := offerEvaluate(r); d.Outcome != StepUpRequired || len(d.Candidates) != 0 {
 		t.Fatalf("the gate answers %s %v, want step_up_required with no candidate", d.Outcome, d.Candidates)
 	}
 	svc := answerService(t)
@@ -432,5 +432,87 @@ func TestOfferSearchResidualBeyondTheLength(t *testing.T) {
 	}
 	if d := oracleEvaluate(r, 4); !slices.Equal(d.Candidates, []string{"password"}) {
 		t.Fatalf("fixture: the oracle allowed four answers offers %v, want the password", d.Candidates)
+	}
+}
+
+// signInResidualWorld is a sign-in at team TY through an SSO link that
+// carries mail. The platform requires aal2 of team members, TY requires
+// aal2 and a PQ enrolment transport. Beside the password (anchored at org
+// Y's github) the account holds Fp (a classical TOTP, no anchor: counts at
+// the platform, not at TY), Ft (a PQ TOTP anchored at org Y's gitlab:
+// counts at TY, not at the platform) and Tq (a TOTP enrolled under org Q's
+// provider: held, counts at neither). Rule 11 asks every held factor.
+func signInResidualWorld() (Request, Binding) {
+	now := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	y, ty := ScopeForOrg("Y"), ScopeForTeam("Y", "TY")
+	snap := Snapshot{Current: map[string]Revision{
+		"platform":     {Key: "platform", Scope: PlatformScope(), Policy: PolicySpec{Roles: memberRule("team:member")}},
+		y.PolicyKey():  {Key: y.PolicyKey(), Scope: y, Policy: PolicySpec{}},
+		ty.PolicyKey(): {Key: ty.PolicyKey(), Scope: ty, Policy: PolicySpec{Roles: memberRule("team:member"), RequirePQTransport: ptr(true)}},
+	}}
+	m := Credential{ID: "M", Version: 1, Method: KindLink, Level: AAL1, Provider: "gitlab", ProviderAnchor: "org:Y/gitlab", Anchors: Union(Anchors{Mail, "org:Y/gitlab"})}
+	pw := Credential{ID: "password", Version: 1, Method: KindPassword, Level: AAL1, Anchors: Anchors{"org:Y/github"}}
+	fp := Credential{ID: "Fp", Version: 1, Method: KindTOTP, Level: AAL2, Class: Symmetric, Algorithm: SHA512, Transport: TransportClassical, Anchors: Anchors{}}
+	ft := Credential{ID: "Ft", Version: 1, Method: KindTOTP, Level: AAL2, Class: Symmetric, Algorithm: SHA512, Transport: TransportPQ, Anchors: Anchors{"org:Y/gitlab"}}
+	tq := Credential{ID: "Tq", Version: 1, Method: KindTOTP, Level: AAL2, Class: Symmetric, Algorithm: SHA512, Transport: TransportClassical, Anchors: Anchors{"org:Q/github"}}
+	f := Facts{Account: Account{Credentials: []Credential{m, pw, fp, ft, tq}, Providers: Anchors{"org:Y/github", "org:Y/gitlab"}},
+		Memberships: []Membership{{ty, "team:member"}, {y, "org:member"}}}
+	proof := m.Proof(now)
+	proof.AssertedTime = true
+	r := Request{AccountID: "A", Root: "lineage", Use: Open, Scope: ty, Account: f.Account, Policy: resolved(snap, f, ty, "", now), RecordsArmed: true, Now: now, Verified: []Proof{proof}}
+	return r, Binding{UserID: "A", Root: "lineage", Use: Open, Scope: ty, Primary: proof}
+}
+
+// The residual at a sign-in: the first ticket withholds Tq, a held factor
+// the evaluator itself asks, because every ceremony that starts with it
+// needs four answers (Tq, the password, Fp and Ft), one past
+// MaxFurtherAnswers; Fp and Ft, from which three answers complete, stay
+// offered, so the sign-in is not locked out. The ticket that carries Tq
+// accepts the rest. The oracle restricted to three agrees; allowed four,
+// it accepts Tq too.
+func TestSignInResidualWithholdsTheAnswerThatNeedsFourMore(t *testing.T) {
+	r, b := signInResidualWorld()
+	with := func(ids ...string) Request {
+		q := r
+		q.Verified = []Proof{b.Primary}
+		for _, id := range ids {
+			c, _ := r.Account.find(id)
+			p := c.Proof(r.Now)
+			p.AssertedTime = c.Method == KindLink
+			q.Verified = append(q.Verified, p)
+		}
+		return q
+	}
+	for _, set := range [][]string{{"Tq", "Fp", "Ft"}, {"Tq", "password", "Fp"}, {"Tq", "password", "Ft"}} {
+		if q := with(set...); completes(q, compiled.decision(q)) {
+			t.Fatalf("fixture: %v completes beside the link", set)
+		}
+	}
+	if q := with("Tq", "password", "Fp", "Ft"); !completes(q, compiled.decision(q)) {
+		t.Fatal("fixture: Tq, the password, Fp and Ft do not complete beside the link")
+	}
+	if q := with("Fp", "password", "Ft"); !completes(q, compiled.decision(q)) {
+		t.Fatal("fixture: Fp, the password and Ft do not complete beside the link")
+	}
+	if d := compiled.decision(with()); d.Outcome != ChallengeRequired || !slices.Equal(d.Candidates, []string{"Fp", "Ft", "Tq"}) {
+		t.Fatalf("fixture: the sign-in asks %s %v, want the three held factors", d.Outcome, d.Candidates)
+	}
+	svc := answerService(t)
+	if ids, asks := svc.Answerable(b, r); !asks || !slices.Equal(ids, []string{"Fp", "Ft"}) {
+		t.Fatalf("the first ticket accepts %v (asks %t), want [Fp Ft]: Tq needs four answers", ids, asks)
+	}
+	tq, _ := r.Account.find("Tq")
+	carried, ok := b.With(tq.Proof(r.Now))
+	if !ok {
+		t.Fatal("no continuation carries Tq")
+	}
+	if ids, _ := svc.Answerable(carried, r); !slices.Equal(ids, []string{"Fp", "Ft", "password"}) {
+		t.Fatalf("the ticket that carries Tq accepts %v, want [Fp Ft password]", ids)
+	}
+	if ids, _ := oracleAnswerable(svc, b, r, oracleFurther); !slices.Equal(ids, []string{"Fp", "Ft"}) {
+		t.Fatalf("the oracle restricted to %d accepts %v", oracleFurther, ids)
+	}
+	if ids, _ := oracleAnswerable(svc, b, r, 4); !slices.Equal(ids, []string{"Fp", "Ft", "Tq"}) {
+		t.Fatalf("fixture: the oracle allowed four answers accepts %v, want Tq too", ids)
 	}
 }

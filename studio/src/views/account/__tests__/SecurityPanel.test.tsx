@@ -256,6 +256,14 @@ describe("account security", () => {
     expect(screen.queryByLabelText("Authenticator code")).toBeNull();
   });
 
+  it("explains an enrolment refused at the account's credential cap", async () => {
+    vi.mocked(beginTOTP).mockRejectedValue(new ApiError(409, "", "credential_limit_reached"));
+    mount();
+    await press("Add authenticator");
+    expect(await screen.findByText(/already holds as many authenticators and connected SSO identities/)).toBeTruthy();
+    expect(screen.queryByLabelText("Authenticator code")).toBeNull();
+  });
+
   it("lets a wrong code be retried without retaining the submitted proof or echoing transport text", async () => {
     vi.mocked(finishTOTP).mockRejectedValue(new ApiError(401, "untrusted diagnostic", "mfa_invalid"));
     mount();

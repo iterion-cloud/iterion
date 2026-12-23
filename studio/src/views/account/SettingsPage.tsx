@@ -184,7 +184,9 @@ function ConnectedSSOSection({ userEmail }: { userEmail?: string }) {
       tone: "danger",
       text: error === "already_linked"
         ? "That SSO identity is already connected to a different account."
-        : "Couldn't connect that SSO identity. Please try again.",
+        : error === "credential_limit"
+          ? "This account already holds as many authenticators and connected SSO identities as it may. Remove one before connecting another."
+          : "Couldn't connect that SSO identity. Please try again.",
     };
   });
   const { confirm, dialog } = useConfirm();

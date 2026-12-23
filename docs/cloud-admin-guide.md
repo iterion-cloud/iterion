@@ -186,6 +186,17 @@ repeat that removal after restoring the majority. Verify memberships and
 accepted invitations created in the interval before the replay. A later
 removal cannot undo work already accepted by a different primary.
 
+An account holds at most 14 second factors and SSO links together
+(`ITERION_AUTH_MAX_ACCOUNT_CREDENTIALS`, 0 keeps the default; a negative value
+is refused at boot, and above 14 the server warns at boot). Past the cap, a
+TOTP enrollment and an SSO connection are refused with 409
+`credential_limit_reached`, and the SSO link callback returns to the account
+settings with `sso_link_error=credential_limit`. Every request of a session
+that owes a step-up runs an offer search whose cost grows with the cube of the
+account's distinct credentials, which is what the cap bounds. An account
+already above it keeps every credential it holds and can add none until it
+removes some.
+
 #### Plan and verify MFA policy
 
 Use Studio's platform settings for the defaults, the organization's

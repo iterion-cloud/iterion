@@ -2363,7 +2363,10 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** GET /api/me/sso/{provider}/link/start */
+        /**
+         * GET /api/me/sso/{provider}/link/start
+         * @description Start connecting an SSO identity to this account: redirects to the provider, whose callback returns to the account settings with sso_linked, or sso_link_error (already_linked, credential_limit, failed).
+         */
         get: operations["getMeSsoByProviderLinkStart"];
         put?: never;
         post?: never;
@@ -16418,7 +16421,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description mfa_ambiguous_code or credential_change_busy */
+            /** @description mfa_ambiguous_code, credential_limit_reached: the account already holds its cap of second factors and SSO links together (ITERION_AUTH_MAX_ACCOUNT_CREDENTIALS, 14 by default); remove one before adding another, or credential_change_busy */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -16477,7 +16480,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description mfa_ambiguous_code or credential_change_busy */
+            /** @description mfa_ambiguous_code, credential_limit_reached: the account already holds its cap of second factors and SSO links together (ITERION_AUTH_MAX_ACCOUNT_CREDENTIALS, 14 by default); remove one before adding another, or credential_change_busy */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -17070,6 +17073,13 @@ export interface operations {
             };
             /** @description The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route. A write refused for a missing or stale second-factor proof answers step_up_required in the stepUpResponse shape (act_id, category, minimum, scope, proof_kind, required_proof, maximum_age_seconds and, when a challenge is issued, the offered choices); a fallback that issues no challenge omits scope, minimum and proof_kind. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description credential_limit_reached: the account already holds its cap of second factors and SSO links together (ITERION_AUTH_MAX_ACCOUNT_CREDENTIALS, 14 by default); remove one before adding another */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

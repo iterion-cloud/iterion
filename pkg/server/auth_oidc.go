@@ -239,6 +239,13 @@ func (s *Server) handleOIDCLinkStart(w http.ResponseWriter, r *http.Request) {
 		s.derivationError(w, r, err)
 		return
 	}
+	// An account at its cap of second factors and SSO links connects no
+	// other identity: refused here, before the identity provider, and again
+	// by the callback's write.
+	if err := s.authSvc.CheckCredentialRoom(r.Context(), id.UserID); err != nil {
+		s.authError(w, r, err)
+		return
+	}
 	s.beginOIDCFlow(w, r, r.PathValue("provider"), id, nil, "")
 }
 
@@ -769,8 +776,11 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 
 // linkErrorCode maps a link-flow error to the SPA settings banner code.
 func linkErrorCode(err error) string {
-	if errors.Is(err, auth.ErrLinkAlreadyOwned) {
+	switch {
+	case errors.Is(err, auth.ErrLinkAlreadyOwned):
 		return "already_linked"
+	case errors.Is(err, auth.ErrCredentialLimit):
+		return "credential_limit"
 	}
 	return "failed"
 }

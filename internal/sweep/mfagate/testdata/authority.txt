@@ -1294,13 +1294,15 @@ factor pkg/auth.evaluateAction pkg/auth/mfa.Verdict.ValidGeneration 1
 factor pkg/auth.loginContext.result pkg/auth/mfa.Verdict.Restricted 1
 factor pkg/auth.resolveActionTarget pkg/auth/mfa.Scope.Valid 1
 factor pkg/auth.sessionVerdictForTest pkg/auth/mfa.Evaluate 1
-factor pkg/auth/mfa.Account.Trusts pkg/auth/mfa.Scope.Valid 1
+factor pkg/auth/mfa.Account.trusts pkg/auth/mfa.Scope.Valid 1
 factor pkg/auth/mfa.Binding.authorized pkg/auth/mfa.Verdict.Authority 1
 factor pkg/auth/mfa.Binding.authorized pkg/auth/mfa.Verdict.ValidAction 1
 factor pkg/auth/mfa.Binding.authorized pkg/auth/mfa.Verdict.ValidFor 1
 factor pkg/auth/mfa.Binding.authorized pkg/auth/mfa.Verdict.ValidGeneration 1
 factor pkg/auth/mfa.Binding.valid pkg/auth/mfa.Scope.Valid 1
 factor pkg/auth/mfa.Evaluate pkg/auth/mfa.Gate.Evaluate 1
+factor pkg/auth/mfa.Gate.Evaluate pkg/auth/mfa.Gate.judge 1
+factor pkg/auth/mfa.Gate.decision pkg/auth/mfa.Gate.judge 1
 factor pkg/auth/mfa.Policy.AtRisk pkg/auth/mfa.Evaluate 1
 factor pkg/auth/mfa.PolicySpec.Validate pkg/auth/mfa.Scope.Valid 1
 factor pkg/auth/mfa.PreparedEnrollment.Commit pkg/auth/mfa.Store.consumeFlow 1
@@ -1324,8 +1326,8 @@ factor pkg/auth/mfa.Service.Reseal pkg/auth/mfa.Store.putFactor 1
 factor pkg/auth/mfa.completes pkg/auth/mfa.Verdict.Authority 1
 factor pkg/auth/mfa.evaluation.grant construct-verdict 1
 factor pkg/auth/mfa.evaluation.prepare pkg/auth/mfa.Scope.Valid 2
-factor pkg/auth/mfa.search.completes pkg/auth/mfa.Gate.decision 1
-factor pkg/auth/mfa.search.evaluate pkg/auth/mfa.Gate.decision 1
+factor pkg/auth/mfa.search.completes pkg/auth/mfa.Gate.judge 1
+factor pkg/auth/mfa.search.evaluate pkg/auth/mfa.Gate.judge 1
 factor pkg/server.Server.admitLanding pkg/auth/mfa.Verdict.Restricted 1
 factor pkg/server.Server.handleCreateOrgInvitation pkg/auth/mfa.Scope.Valid 1
 factor pkg/server.Server.handleMFAPolicy pkg/auth/mfa.Scope.Valid 1

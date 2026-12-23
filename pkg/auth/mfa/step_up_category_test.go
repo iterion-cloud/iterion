@@ -275,13 +275,13 @@ func TestStepUpCategory(t *testing.T) {
 		r.Carried.Proofs = r.Carried.Proofs[:1]
 		r.ExcludeProviders = []string{"q"}
 		r.Action.ExcludeProviders = r.ExcludeProviders
-		d := expectGate(t, r, StepUpRequired)
-		if !slices.Equal(d.Candidates, []string{"P", "T"}) {
+		expectGate(t, r, StepUpRequired)
+		if !slices.Equal(offerEvaluate(r).Candidates, []string{"P", "T"}) {
 			t.Fatal("offered excluded provider or recovery")
 		}
 		r.Verified = []Proof{f.password.Proof(r.Now)}
-		d = expectGate(t, r, StepUpRequired)
-		if !slices.Equal(d.Candidates, []string{"T"}) {
+		expectGate(t, r, StepUpRequired)
+		if !slices.Equal(offerEvaluate(r).Candidates, []string{"T"}) {
 			t.Fatal("ineligible completion")
 		}
 	})

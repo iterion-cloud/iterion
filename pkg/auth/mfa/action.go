@@ -113,6 +113,7 @@ func (s *search) candidates(r Request) []string {
 		}
 		s.reached[key] = false // a search never re-enters its own set
 		explored := map[string]bool{}
+		visited(len(pool))
 		for _, c := range pool {
 			if answered(proofs, c) || explored[s.profiles.byID[c.ID]] {
 				continue

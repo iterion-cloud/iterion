@@ -76,7 +76,13 @@ func (e evaluation) accepted(p Proof, level Scope) bool {
 	if p.Method == KindPassword && e.Account.Marked && e.designatedVersion(p) {
 		return e.gate.supports(p)
 	}
-	return e.gate.supports(p) && e.Policy.acceptedAt(p, level, "", e.Now)
+	return e.gate.supports(p) && e.acceptedFor(p, Requirement{Scope: level})
+}
+
+// acceptedFor is Policy.acceptedFor over the holds naming the proof's
+// credential.
+func (e evaluation) acceptedFor(p Proof, req Requirement) bool {
+	return e.Policy.acceptedAmong(p, req, e.Now, e.awardsOf(p.FactorID))
 }
 
 func (e evaluation) counts(p Proof, level Scope) bool {
@@ -89,13 +95,13 @@ func (e evaluation) counts(p Proof, level Scope) bool {
 // nowhere (ADR-191 §2).
 func (e evaluation) trustsProof(level Scope, p Proof) bool {
 	if !e.gate.mailAnchored(p.Method) {
-		return e.Account.Trusts(level, p.Anchors)
+		return e.Account.trusts(level, p.Anchors, e.accountTrust)
 	}
 	if !e.gate.countsAt(p.Method, level) {
 		return false
 	}
 	rest := slices.DeleteFunc(slices.Clone(p.Anchors), func(a string) bool { return a == Mail })
-	return e.Account.Trusts(level, rest)
+	return e.Account.trusts(level, rest, e.accountTrust)
 }
 
 func (e evaluation) countsOnPath(p Proof, step bool) bool {
@@ -119,20 +125,33 @@ func (e evaluation) held(c Credential) bool {
 }
 
 func (e evaluation) heldProof(p Proof) bool {
-	c, ok := e.Account.find(p.FactorID)
+	c, ok := e.find(p.FactorID)
 	return ok && c.Version == p.FactorVersion && c.Method == p.Method && e.held(c)
 }
 
 func (e evaluation) heldSecond(req Requirement) bool {
-	return slices.ContainsFunc(e.Account.Credentials, func(c Credential) bool {
-		return c.Method != KindRecovery && e.held(c) && e.Policy.acceptedFor(c.Proof(e.Now), req, e.Now)
+	if e.memo != nil {
+		if held, ok := e.memo.heldSecond[req]; ok {
+			return held
+		}
+	}
+	visited(len(e.Account.Credentials))
+	held := slices.ContainsFunc(e.Account.Credentials, func(c Credential) bool {
+		return c.Method != KindRecovery && e.held(c) && e.acceptedFor(c.Proof(e.Now), req)
 	})
+	if e.memo != nil {
+		if e.memo.heldSecond == nil {
+			e.memo.heldSecond = map[Requirement]bool{}
+		}
+		e.memo.heldSecond[req] = held
+	}
+	return held
 }
 
 func (e evaluation) meets(req Requirement, proofs []Proof) bool {
 	var primary, second bool
 	for i, p := range proofs {
-		if !e.counts(p, req.Scope) || !e.Policy.acceptedFor(p, req, e.Now) {
+		if !e.counts(p, req.Scope) || !e.acceptedFor(p, req) {
 			continue
 		}
 		if p.Method.primary() {
@@ -175,6 +194,17 @@ func (e evaluation) offers(req Requirement) []string {
 	return e.pairs(req, func(c Credential) bool { return e.offerable(c, req) })
 }
 
+// offersAny reports whether offers(req) lists anything, stopping at the
+// first pair that meets req.
+func (e evaluation) offersAny(req Requirement) bool {
+	found := false
+	e.eachPair(req, func(c Credential) bool { return e.offerable(c, req) }, func(_, _ string) bool {
+		found = true
+		return false
+	})
+	return found
+}
+
 // floorOffers is offers for a floor judged under required, the requirement
 // in force. Below it the level binds at what held factors meet (ADR-191 §2
 // Rule 9): the mailbox counts only toward a requirement it meets in full.
@@ -189,19 +219,29 @@ func (e evaluation) floorOffers(req Requirement, required Level) []string {
 // would meet the requirement. The projection never commits the plan.
 func (e evaluation) pairs(req Requirement, second func(Credential) bool) []string {
 	var ids []string
+	e.eachPair(req, second, func(primary, factor string) bool {
+		ids = append(ids, primary, factor)
+		return true
+	})
+	return ids
+}
+
+// eachPair calls found with each primary and second credential whose fresh
+// pair meets req, in the account's order, until found returns false.
+func (e evaluation) eachPair(req Requirement, second func(Credential) bool, found func(primary, factor string) bool) {
 	for _, p := range e.Account.Credentials {
 		if !p.Method.primary() || p.Unusable {
 			continue
 		}
+		visited(len(e.Account.Credentials))
 		for _, f := range e.Account.Credentials {
 			if !second(f) {
 				continue
 			}
 			pair, _ := e.narrow([]Proof{p.Proof(e.Now), f.Proof(e.Now)})
-			if e.meets(req, pair) {
-				ids = append(ids, p.ID, f.ID)
+			if e.meets(req, pair) && !found(p.ID, f.ID) {
+				return
 			}
 		}
 	}
-	return ids
 }

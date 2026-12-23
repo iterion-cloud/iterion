@@ -327,6 +327,17 @@ replayed within it receives the same successor the legitimate holder
 received — both then hold the same lineage, and the first rotated token
 either of them presents outside its window revokes that lineage.
 
+`ITERION_AUTH_MAX_ACCOUNT_CREDENTIALS` (an integer, default `0`, read as 14)
+caps the second factors and SSO links one account holds together. A TOTP
+enrollment or an SSO connection past the cap is refused with 409
+`credential_limit_reached`; an account already above it keeps every
+credential it holds. Every request of a session that owes a step-up runs an
+offer search whose cost grows with the cube of the account's distinct
+credentials; at 14, each of the step-up issue, the verify commit, the mailed
+code's send and a sign-in stayed under 250 ms of wall time on a loaded
+machine. A negative value is refused at boot, and one above 14 is logged as a
+warning.
+
 The Argon2id cost of account passwords is configurable:
 `ITERION_PASSWORD_ARGON2_MEMORY_KIB` (YAML
 `auth.password_hash.memory_kib`, default `65536`, 64 MiB),

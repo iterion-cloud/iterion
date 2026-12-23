@@ -183,6 +183,12 @@ func (p Policy) admits(proof Proof, scope Scope) bool {
 }
 
 func (p Policy) acceptedFor(proof Proof, req Requirement, now time.Time) bool {
+	return p.acceptedAmong(proof, req, now, p.awards)
+}
+
+// acceptedAmong is acceptedFor where awards holds at least every hold of
+// the policy naming the proof's credential.
+func (p Policy) acceptedAmong(proof Proof, req Requirement, now time.Time, awards []Award) bool {
 	if brokenClass(p.broken, proof.Method, proof.Class) {
 		return false
 	}
@@ -197,14 +203,15 @@ func (p Policy) acceptedFor(proof Proof, req Requirement, now time.Time) bool {
 	if p.admits(proof, scope) {
 		return true
 	}
-	if len(p.awards) == 0 || p.local == nil {
+	if len(awards) == 0 || p.local == nil {
 		return false
 	}
 	denied := false
 	for _, level := range scope.PolicyPath() {
 		for _, field := range p.local[level].excluded(proof) {
 			denied = true
-			if !slices.ContainsFunc(p.awards, func(a Award) bool {
+			visited(len(awards))
+			if !slices.ContainsFunc(awards, func(a Award) bool {
 				return a.Setter == level.PolicyKey() && a.Field == field && a.At == origin.PolicyKey() && a.names(proof.FactorID, proof.FactorVersion, proof.Method) && req.Minimum.rank() <= a.Minimum.rank() && now.Before(a.Until)
 			}) {
 				return false

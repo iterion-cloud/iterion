@@ -210,6 +210,9 @@ func loadEnv(cfg *Config) error {
 	if v, ok := lookup("ITERION_AUTH_TRUSTED_PROXY_CIDRS"); ok {
 		cfg.Auth.TrustedProxyCIDRs = splitCSV(v)
 	}
+	if err := lookupInt("ITERION_AUTH_MAX_ACCOUNT_CREDENTIALS", &cfg.Auth.MaxAccountCredentials); err != nil {
+		return err
+	}
 	if err := lookupInt("ITERION_AUTH_TRUSTED_PROXY_HOPS", &cfg.Auth.TrustedProxyHops); err != nil {
 		return err
 	}

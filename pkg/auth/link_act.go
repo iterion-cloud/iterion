@@ -257,6 +257,8 @@ func (s *Service) recordLink(ctx context.Context, u identity.User, a mfa.Account
 		}
 	} else if !errors.Is(err, identity.ErrNotFound) {
 		return false, err
+	} else if err := s.credentialRoom(a); err != nil {
+		return false, err
 	}
 	if a.Marked && !a.Enrolled() && s.records.Armed() && !v.Restricted() {
 		return false, ErrLinkRequiresConsent

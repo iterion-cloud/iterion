@@ -406,7 +406,7 @@ func (s *Service) answerable(b Binding, r Request, sr *search, first bool) ([]st
 	}
 	var ids []string
 	for _, id := range d.Candidates {
-		c, ok := r.Account.find(id)
+		c, ok := sr.profiles.find(id)
 		if !ok {
 			continue
 		}

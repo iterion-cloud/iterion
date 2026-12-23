@@ -22,6 +22,7 @@ type Account struct {
 // mailbox stands beside the factors without being one, so it enrols nothing;
 // a factor of a kind this binary does not know still does (ADR-191 §9).
 func (a Account) Enrolled() bool {
+	visited(len(a.Credentials))
 	return slices.ContainsFunc(a.Credentials, func(c Credential) bool { return !c.Method.primary() && !compiled.notHeld(c.Method) })
 }
 
@@ -34,11 +35,13 @@ func (a Account) RecoveryPending() bool {
 }
 
 func (a Account) find(id string) (Credential, bool) {
-	for _, c := range a.Credentials {
+	for i, c := range a.Credentials {
 		if c.ID == id {
+			visited(i + 1)
 			return c, true
 		}
 	}
+	visited(len(a.Credentials))
 	return Credential{}, false
 }
 

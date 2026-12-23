@@ -4,6 +4,7 @@ import (
 	"maps"
 	"net/http"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
@@ -95,6 +96,11 @@ func routeSchemas() map[string]routeOp {
 	// the ceremony: refused by name and not spent.
 	verifyErrors := maps.Clone(factorErrors)
 	verifyErrors[409] = "mfa_ambiguous_code, mfa_last_code_cannot_continue (the last recovery code cannot complete this challenge and was not spent: answer with another method) or credential_change_busy"
+	// An enrolment also answers an account at its credential cap.
+	credentialLimit := "credential_limit_reached: the account already holds its cap of second factors and SSO links together (ITERION_AUTH_MAX_ACCOUNT_CREDENTIALS, " +
+		strconv.Itoa(auth.DefaultMaxAccountCredentials) + " by default); remove one before adding another"
+	enrolErrors := maps.Clone(factorErrors)
+	enrolErrors[409] = "mfa_ambiguous_code, " + credentialLimit + ", or credential_change_busy"
 	emailOTPErrors := map[int]string{
 		400: "ticket required or a malformed body",
 		403: "email_otp_not_offered: the challenge does not offer the mailbox (none does while the platform policy does not allow email_otp, which waits for the migration step mfa-idp-trust-armed); or a refused origin",
@@ -152,11 +158,15 @@ func routeSchemas() map[string]routeOp {
 		},
 		"GET /api/me/mfa": {response: factorListResponse{}, description: "List enrolled factors and unusable records. A readable recovery batch protected by an earlier key requests regeneration. No seeds, key identifiers or codes are returned."},
 		"POST /api/me/mfa/totp/begin": {
-			response: beginFactorResponse{}, errors: factorErrors, description: "Begin TOTP enrollment with a fresh session proof. Display the URI once. Keep the id and ticket for confirmation before expiry. A classical TLS key exchange adds transport_warning.",
+			response: beginFactorResponse{}, errors: enrolErrors, description: "Begin TOTP enrollment with a fresh session proof. Display the URI once. Keep the id and ticket for confirmation before expiry. A classical TLS key exchange adds transport_warning.",
 		},
 		"POST /api/me/mfa/totp/finish": {
-			request: enrollFactorRequest{}, response: factorResponse{}, credentialAct: true, errors: factorErrors,
+			request: enrollFactorRequest{}, response: factorResponse{}, credentialAct: true, errors: enrolErrors,
 			description: "Confirm the enrollment by id, ticket and code. First enrollment replaces the session and issues recovery codes once, with transport_warning over classical TLS. A replay returns a receipt only.",
+		},
+		"GET /api/me/sso/{provider}/link/start": {
+			errors:      map[int]string{http.StatusConflict: credentialLimit},
+			description: "Start connecting an SSO identity to this account: redirects to the provider, whose callback returns to the account settings with sso_linked, or sso_link_error (already_linked, credential_limit, failed).",
 		},
 		"POST /api/me/mfa/recovery": {
 			response: factorResponse{}, credentialAct: true, errors: factorErrors, description: "Invalidate the previous recovery batch and display the replacement codes once, with transport_warning over classical TLS.",

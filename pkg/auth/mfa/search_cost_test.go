@@ -14,13 +14,13 @@ type errSearchBudget struct{ limit int }
 // fails the test as soon as f exceeds limit.
 func evaluations(t *testing.T, limit int, f func()) (n int) {
 	t.Helper()
-	countEvaluation = func() {
+	restore := CountEvaluationsForTest(func() {
 		if n++; n > limit {
 			panic(errSearchBudget{limit})
 		}
-	}
+	})
 	defer func() {
-		countEvaluation = nil
+		restore()
 		if v := recover(); v != nil {
 			if _, ok := v.(errSearchBudget); !ok {
 				panic(v)
@@ -152,8 +152,8 @@ func searchBudget(n int) int { return 100 * n }
 
 // The offer search of the gate and Answerable's continuation search cost a
 // number of evaluations linear in the number of held factors of a few
-// profiles: an account enrols TOTPs without limit, and the server runs both
-// for every request refused with step_up_required.
+// profiles: the server runs Answerable's for every request refused with
+// step_up_required.
 func TestOfferSearchCostIsPolynomial(t *testing.T) {
 	svc := answerService(t)
 	for _, tc := range costCases() {
@@ -162,7 +162,7 @@ func TestOfferSearchCostIsPolynomial(t *testing.T) {
 			for i, n := range []int{10, 20} {
 				r, b := tc.make(n)
 				var d Decision
-				gate[i] = evaluations(t, searchBudget(n), func() { d = Evaluate(r) })
+				gate[i] = evaluations(t, searchBudget(n), func() { d = offerEvaluate(r) })
 				if d.Outcome != StepUpRequired || len(d.Candidates) == 0 {
 					t.Fatalf("fixture n=%d: %s %v, want a step-up with offers", n, d.Outcome, d.Candidates)
 				}
@@ -359,6 +359,44 @@ func signInCostWorld(t *testing.T, p int) (Request, Binding) {
 	return r, Binding{UserID: "A", Root: "lineage", Use: Open, Scope: ty, Primary: proof}
 }
 
+// accountSignInCostWorld is a sign-in at the account level through the
+// account's SSO link, for a member of three teams that each require aal2,
+// as the platform does (four requirements the account level imports). The
+// platform accepts SHA-512 TOTPs only, and holds (awards) keep each SHA-1
+// TOTP counting; every TOTP carries the SSO provider's anchor, so the
+// account trust judges it. Rule 11 asks a held factor, and the landing then
+// pairs each primary with each TOTP at the account level.
+func accountSignInCostWorld(t *testing.T, p int) (Request, Binding) {
+	const anchor = "org:X/github"
+	now := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	current := map[string]Revision{
+		"platform": {Key: "platform", Scope: PlatformScope(), Policy: PolicySpec{Roles: memberRule("team:member"), TOTPAlgorithms: []string{SHA512}}},
+	}
+	var memberships []Membership
+	for i := range 3 {
+		team := ScopeForTeam("Y", fmt.Sprintf("TY%d", i))
+		current[team.PolicyKey()] = Revision{Key: team.PolicyKey(), Scope: team, Policy: PolicySpec{Roles: memberRule("team:member")}}
+		memberships = append(memberships, Membership{team, "team:member"})
+	}
+	g := Credential{ID: "G", Version: 1, Method: KindLink, Level: AAL1, Provider: "github", ProviderAnchor: anchor, Anchors: Anchors{anchor}}
+	pw := Credential{ID: "password", Version: 1, Method: KindPassword, Level: AAL1, Anchors: Anchors{}}
+	totps, _ := profileTOTPs(p, Anchors{anchor}, []Anchors{{}, {"org:Z/github"}}, now)
+	f := Facts{Account: Account{Credentials: append([]Credential{pw, g}, totps...), Providers: Anchors{anchor}}, Memberships: memberships}
+	policy := resolved(Snapshot{Current: current}, f, AccountScope(), "", now)
+	if len(policy.Binding) < 4 {
+		t.Fatalf("fixture: %d binding requirements, want four: %+v", len(policy.Binding), policy.Binding)
+	}
+	for i, c := range totps {
+		if c.Algorithm == SHA1 {
+			policy.awards = append(policy.awards, Award{Field: "totp_algorithms", Setter: "platform", At: "platform", ID: c.ID, Version: c.Version, Minimum: AAL2, Until: now.Add(time.Duration(i+1) * time.Hour)})
+		}
+	}
+	proof := g.Proof(now)
+	proof.AssertedTime = true
+	r := Request{AccountID: "A", Root: "lineage", Use: Open, Scope: AccountScope(), Account: f.Account, Policy: policy, RecordsArmed: true, Now: now, Verified: []Proof{proof}}
+	return r, Binding{UserID: "A", Root: "lineage", Use: Open, Scope: AccountScope(), Primary: proof}
+}
+
 // cubicBudget is the evaluation budget of one search over p distinct
 // profiles: the sets of at most MaxFurtherAnswers further answers number
 // O(p^3), where a search whose depth grows with the requirements costs an
@@ -409,7 +447,7 @@ func TestOfferSearchCostIsCubicInProfiles(t *testing.T) {
 					t.Fatalf("fixture p=%d: %d distinct TOTP profiles", p, len(distinct))
 				}
 				var d Decision
-				gate[i] = evaluations(t, tc.budget(p), func() { d = Evaluate(r) })
+				gate[i] = evaluations(t, tc.budget(p), func() { d = offerEvaluate(r) })
 				if d.Outcome != tc.ask {
 					t.Fatalf("fixture p=%d: %s %v, want %s", p, d.Outcome, d.Candidates, tc.ask)
 				}
@@ -423,6 +461,123 @@ func TestOfferSearchCostIsCubicInProfiles(t *testing.T) {
 			const slack = 1.2
 			if float64(gate[1]) > 8*slack*float64(max(gate[0], 1)) || float64(answer[1]) > 8*slack*float64(max(answer[0], 1)) {
 				t.Fatalf("cost grows faster than cubically from 12 to 24 profiles: Evaluate %d -> %d, Answerable %d -> %d", gate[0], gate[1], answer[0], answer[1])
+			}
+		})
+	}
+}
+
+// visits runs f and returns the number of credentials and holds the walks
+// of its evaluations and searches visit.
+func visits(f func()) (n int) {
+	visitHook = func(k int) { n += k }
+	defer func() { visitHook = nil }()
+	f()
+	return n
+}
+
+// copies returns r with k copies of each TOTP: a copy has its original's
+// profile (every field, and the holds naming it), so the account grows
+// while its distinct profiles stay.
+func copies(r Request, k int) Request {
+	var creds []Credential
+	var awards []Award
+	for _, c := range r.Account.Credentials {
+		creds = append(creds, c)
+		if c.Method != KindTOTP {
+			continue
+		}
+		for j := 1; j < k; j++ {
+			d := c.Clone()
+			d.ID = fmt.Sprintf("%s_%02d", c.ID, j)
+			creds = append(creds, d)
+			for _, a := range r.Policy.awards {
+				if a.ID == c.ID {
+					a.ID = d.ID
+					awards = append(awards, a)
+				}
+			}
+		}
+	}
+	r.Account.Credentials = creds
+	r.Policy.awards = append(cloneAwards(r.Policy.awards), awards...)
+	return r
+}
+
+// The public Evaluate runs one evaluation and names no candidate on an
+// interactive step-up or enrolment that asks: only Answerable's search
+// reads the candidates, and a caller that reads the outcome (a refused
+// action, the step-up issue, the commit, the mailed code's send) pays no
+// search. The search on the same request runs many.
+func TestEvaluateRunsNoOfferSearch(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		make func(t *testing.T, p int) (Request, Binding)
+	}{
+		{"MeetBinding/team", teamCostWorld},
+		{"Category/account", func(t *testing.T, p int) (Request, Binding) { return accountCostWorld(t, p, false) }},
+		{"Enrol/account", func(t *testing.T, p int) (Request, Binding) { return accountCostWorld(t, p, true) }},
+		{"MeetBinding/otp-risk", otpRiskCostWorld},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, _ := tc.make(t, 12)
+			var d Decision
+			evaluations(t, 1, func() { d = Evaluate(r) })
+			if d.Outcome != StepUpRequired || d.Candidates != nil {
+				t.Fatalf("Evaluate answers %s %v, want step_up_required with no candidate", d.Outcome, d.Candidates)
+			}
+			if n := evaluations(t, cubicBudget(12), func() { offerEvaluate(r) }); n < 2 {
+				t.Fatalf("fixture: the offer search runs %d evaluation", n)
+			}
+		})
+	}
+}
+
+// The work of the offer searches is linear in the number of credentials at
+// a fixed number of distinct profiles: copying each TOTP eight times
+// leaves the sets the searches explore (their evaluations) about as they
+// are, and multiplies the credentials each evaluation visits by the size
+// of the account at most, with slack for the evaluations copies add; an
+// evaluation that walks the account once per pair or per counted proof
+// visits it a quadratic number of times. Each evaluation visits at most
+// perEvaluation credentials or holds per credential of the account: a
+// step-up search judges each set for its outcome alone, and walks the
+// account a bounded number of times; a sign-in's evaluation also pairs
+// each of the account's two primaries with each credential, at each
+// requirement.
+func TestOfferSearchWorkIsLinearInCredentials(t *testing.T) {
+	svc := answerService(t)
+	const p = 12
+	for _, tc := range []struct {
+		name          string
+		make          func(t *testing.T, p int) (Request, Binding)
+		budget        func(int) int
+		perEvaluation int
+	}{
+		{"SignIn/team", signInCostWorld, quadraticBudget, 25},
+		{"SignIn/account", accountSignInCostWorld, quadraticBudget, 25},
+		{"MeetBinding/team", teamCostWorld, cubicBudget, 10},
+		{"Category/account", func(t *testing.T, p int) (Request, Binding) { return accountCostWorld(t, p, false) }, cubicBudget, 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var work, size [2]int
+			for i, k := range []int{1, 8} {
+				r, b := tc.make(t, p)
+				r = copies(r, k)
+				size[i] = len(r.Account.Credentials)
+				var ids []string
+				var evals int
+				work[i] = visits(func() { evals = evaluations(t, tc.budget(p), func() { ids, _ = svc.Answerable(b, r) }) })
+				if len(ids) == 0 {
+					t.Fatalf("fixture n=%d: Answerable accepts nothing", size[i])
+				}
+				t.Logf("n=%d: Answerable %d evaluations, %d visits", size[i], evals, work[i])
+				if limit := tc.perEvaluation * size[i] * evals; work[i] > limit {
+					t.Fatalf("n=%d: Answerable visits %d credentials or holds in %d evaluations, beyond %d", size[i], work[i], evals, limit)
+				}
+			}
+			const slack = 1.5
+			if float64(work[1]) > slack*float64(size[1])/float64(size[0])*float64(work[0]) {
+				t.Fatalf("work grows faster than the account: %d credentials -> %d, %d visits -> %d", size[0], size[1], work[0], work[1])
 			}
 		})
 	}

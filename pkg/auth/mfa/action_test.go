@@ -20,7 +20,7 @@ func TestStepUpUnboundChoices(t *testing.T) {
 	choices := func(q Request, want ...string) {
 		t.Helper()
 		d := expectGate(t, q, StepUpRequired)
-		if !slices.Equal(d.Candidates, want) || len(d.Changes) != 0 || len(d.Consume) != 0 || d.ReplaceRoot {
+		if !slices.Equal(offerEvaluate(q).Candidates, want) || len(d.Changes) != 0 || len(d.Consume) != 0 || d.ReplaceRoot {
 			t.Fatal("incorrect projection or premature change")
 		}
 	}

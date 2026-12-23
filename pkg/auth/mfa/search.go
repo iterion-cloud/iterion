@@ -4,12 +4,38 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 )
 
-// countEvaluation, when set, runs at the start of every evaluation the gate
+// evaluationHook, when set, runs at the start of every evaluation the gate
 // prepares. Tests set it to count the evaluations a search costs; it stays
 // nil in production.
-var countEvaluation func()
+var evaluationHook atomic.Pointer[func()]
+
+func countEvaluation() {
+	if f := evaluationHook.Load(); f != nil {
+		(*f)()
+	}
+}
+
+// CountEvaluationsForTest runs f at the start of every evaluation the gate
+// prepares, in this process, until the returned restore runs. A test of
+// another package counts with it the evaluations a request costs.
+func CountEvaluationsForTest(f func()) (restore func()) {
+	old := evaluationHook.Swap(&f)
+	return func() { evaluationHook.Store(old) }
+}
+
+// visitHook, when set, receives the number of credentials, or of holds, each
+// walk of an evaluation or a search visits. Tests set it to measure the
+// work an evaluation does; it stays nil in production.
+var visitHook func(int)
+
+func visited(n int) {
+	if visitHook != nil {
+		visitHook(n)
+	}
+}
 
 // MaxFurtherAnswers is the length of a ceremony the offer searches explore:
 // the gate offers an answer, and a ticket accepts one, when the evaluation
@@ -57,7 +83,8 @@ func newSearch(g Gate, r Request, primary string) *search {
 }
 
 // completes reports whether r's evaluation beside exactly proofs ends the
-// ceremony (see completes); each set is evaluated once per search.
+// ceremony (see completes); each set is evaluated once per search, for
+// its outcome alone.
 func (s *search) completes(r Request, proofs []Proof) bool {
 	key := s.profiles.set(proofs, "")
 	if done, ok := s.done[key]; ok {
@@ -65,7 +92,7 @@ func (s *search) completes(r Request, proofs []Proof) bool {
 	}
 	trial := r
 	trial.Verified = proofs
-	done := completes(trial, s.gate.decision(trial))
+	done := completes(trial, s.gate.judge(trial, true))
 	s.done[key] = done
 	return done
 }
@@ -73,8 +100,8 @@ func (s *search) completes(r Request, proofs []Proof) bool {
 // evaluate is the gate's Evaluate, its interactive candidates searched
 // through s.
 func (s *search) evaluate(r Request) Decision {
-	d := s.gate.decision(r)
-	if d.Outcome == StepUpRequired && !r.PAT && r.Action.Operation != "" && (r.Use == StepUp || r.Use == Enroll) {
+	d := s.gate.judge(r, interactive(r))
+	if interactive(r) && d.Outcome == StepUpRequired {
 		d.Candidates = s.candidates(r)
 	}
 	return d
@@ -93,31 +120,51 @@ func (s *search) evaluate(r Request) Decision {
 type profiles struct {
 	account Account
 	byID    map[string]string
+	index   map[string]int
 }
 
 func newProfiles(r Request, primary string) profiles {
-	ps := profiles{account: r.Account, byID: make(map[string]string, len(r.Account.Credentials))}
-	for _, c := range r.Account.Credentials {
-		ps.byID[c.ID] = credentialProfile(r, c, primary)
+	n := len(r.Account.Credentials)
+	ps := profiles{account: r.Account, byID: make(map[string]string, n), index: make(map[string]int, n)}
+	awards := make(map[string][]Award, len(r.Policy.awards))
+	for _, a := range r.Policy.awards {
+		awards[a.ID] = append(awards[a.ID], a)
+	}
+	visited(n)
+	for i, c := range r.Account.Credentials {
+		ps.byID[c.ID] = credentialProfile(r, c, primary, awards[c.ID])
+		if _, ok := ps.index[c.ID]; !ok {
+			ps.index[c.ID] = i
+		}
 	}
 	return ps
 }
 
-func credentialProfile(r Request, c Credential, primary string) string {
+// find is Account.find through the index.
+func (ps profiles) find(id string) (Credential, bool) {
+	visited(1)
+	i, ok := ps.index[id]
+	if !ok {
+		return Credential{}, false
+	}
+	return ps.account.Credentials[i], true
+}
+
+// credentialProfile is c's profile in r; awards are the holds of r's
+// policy naming c's ID.
+func credentialProfile(r Request, c Credential, primary string, awards []Award) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%d|%q|%q|%q|%q|%q|%#v|%q|%q|%#v|%#v|%t|%t|%t|%t",
 		c.Version, c.Method, c.Class, c.Algorithm, c.Transport, c.Level, c.Anchors, c.Provider, c.ProviderAnchor,
 		c.AccountCap, c.StandsFor, c.Designated, c.SessionWritten, c.Unproven, c.Unusable)
 	fmt.Fprintf(&b, "|%t|%t|%t", c.ID == "password", c.ID == MailboxID, c.ID == primary)
-	var awards []string
-	for _, a := range r.Policy.awards {
-		if a.ID == c.ID {
-			a.ID = ""
-			awards = append(awards, fmt.Sprintf("%#v", a))
-		}
+	var held []string
+	for _, a := range awards {
+		a.ID = ""
+		held = append(held, fmt.Sprintf("%#v", a))
 	}
-	slices.Sort(awards)
-	fmt.Fprintf(&b, "|%q", awards)
+	slices.Sort(held)
+	fmt.Fprintf(&b, "|%q", held)
 	for i, p := range r.Carried.Proofs {
 		if p.FactorID == c.ID {
 			p.FactorID = ""
@@ -131,7 +178,7 @@ func credentialProfile(r Request, c Credential, primary string) string {
 // prepare takes from the proof itself (its time, asserted time and
 // replacement) or checks against the credential.
 func (ps profiles) proof(p Proof) string {
-	c, ok := ps.account.find(p.FactorID)
+	c, ok := ps.find(p.FactorID)
 	if !ok {
 		p.FactorID = ""
 		return fmt.Sprintf("unknown|%#v", p)

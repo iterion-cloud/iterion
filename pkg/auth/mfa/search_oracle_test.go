@@ -123,7 +123,12 @@ func oracleCandidates(g Gate, r Request, limit int) []string {
 	return slices.Compact(choices)
 }
 
-// oracleEvaluate is Evaluate with the oracle's candidates, beside the
+// offerEvaluate is the gate's evaluation with the candidates its offer
+// search computes: Evaluate leaves them to Answerable, whose search alone
+// reads them.
+func offerEvaluate(r Request) Decision { return newSearch(compiled, r, "").evaluate(r) }
+
+// oracleEvaluate is the evaluation with the oracle's candidates, beside the
 // proofs r verified and at most further more.
 func oracleEvaluate(r Request, further int) Decision {
 	return oracleEvaluateTo(r, len(r.Verified)+further)

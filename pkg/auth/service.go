@@ -47,7 +47,24 @@ var (
 	ErrOrgNotFound            = errors.New("auth: org not found")
 	ErrNotAnOrgMember         = errors.New("auth: user is not a member of the org")
 	ErrNoTeamInOrg            = errors.New("auth: user has no team in the org")
+	// ErrCredentialLimit refuses a TOTP enrolment or an SSO connection on
+	// an account that already holds its cap of second factors and SSO
+	// links together (Config.MaxAccountCredentials).
+	ErrCredentialLimit = errors.New("auth: the account holds the most second factors and SSO links it may; remove one before adding another")
 )
+
+// DefaultMaxAccountCredentials is the number of second factors and SSO
+// links one account holds together unless Config.MaxAccountCredentials
+// overrides it (ITERION_AUTH_MAX_ACCOUNT_CREDENTIALS). Every request of a
+// session that owes a step-up runs the offer search of the ticket it
+// issues (mfa.Service.Answerable), whose evaluations grow with the cube of
+// the account's distinct credentials. At 14 TOTPs of distinct profiles
+// (beside the password, the recovery batch and the mailbox), the step-up
+// issue, the verify commit (two searches), the mailed code's send and a
+// sign-in each took at most 153 ms of wall time over five runs on a machine
+// at load 34 to 58; at 16 the verify commit reached 341 ms. Fourteen still
+// leaves ten second factors to an account with four SSO links.
+const DefaultMaxAccountCredentials = 14
 
 // LockoutThreshold is the number of consecutive failed password
 // attempts that triggers a temporary account lockout. The counter
@@ -155,6 +172,8 @@ type Service struct {
 	// after a rotation the token it retired still receives its successor.
 	// Zero disables the window.
 	refreshReuseGrace time.Duration
+	// maxCredentials is the account credential cap (Config.MaxAccountCredentials).
+	maxCredentials int
 	// riskEval observes the signals of a sign-in attempt. Nil keeps
 	// every signal absent.
 	riskEval RiskEvaluator
@@ -308,6 +327,12 @@ type Config struct {
 	// Risk observes the adaptive signals of a sign-in attempt. Nil keeps
 	// every signal absent; the server wires the built-in evaluator.
 	Risk RiskEvaluator
+	// MaxAccountCredentials caps the second factors and SSO links one
+	// account holds together (ErrCredentialLimit). 0 takes
+	// DefaultMaxAccountCredentials; a negative value is refused. Above the
+	// default NewService warns: each request of a session that owes a
+	// step-up then costs more on an account at the cap.
+	MaxAccountCredentials int
 }
 
 // NewService validates the config and returns a wired Service.
@@ -330,6 +355,15 @@ func NewService(cfg Config) (*Service, error) {
 	}
 	if err := checkRefreshReuseGrace(reuseGrace, cfg.RefreshTTL); err != nil {
 		return nil, err
+	}
+	maxCredentials := cfg.MaxAccountCredentials
+	switch {
+	case maxCredentials < 0:
+		return nil, fmt.Errorf("auth: invalid account credential cap %d (want >= 0, 0 takes %d)", maxCredentials, DefaultMaxAccountCredentials)
+	case maxCredentials == 0:
+		maxCredentials = DefaultMaxAccountCredentials
+	case maxCredentials > DefaultMaxAccountCredentials && cfg.Logger != nil:
+		cfg.Logger.Warn("auth: account credential cap %d is above %d: a request of a session that owes a step-up runs an offer search whose cost grows with the cube of the account's credentials (ITERION_AUTH_MAX_ACCOUNT_CREDENTIALS)", maxCredentials, DefaultMaxAccountCredentials)
 	}
 	if reuseGrace > LongRefreshReuseGrace && cfg.Logger != nil {
 		cfg.Logger.Warn("auth: refresh reuse grace %s is above %s: a refresh token a rotation retired keeps receiving its successor that long, while the retries the window exists for land within seconds (check the unit of ITERION_REFRESH_REUSE_GRACE)", reuseGrace, LongRefreshReuseGrace)
@@ -374,6 +408,7 @@ func NewService(cfg Config) (*Service, error) {
 		githubUngrantedPolicy:    cfg.GitHubUngrantedPolicy,
 		refreshTTL:               cfg.RefreshTTL,
 		refreshReuseGrace:        reuseGrace,
+		maxCredentials:           maxCredentials,
 		riskEval:                 cfg.Risk,
 		now:                      time.Now,
 		trustedAutoLinkProviders: trusted,

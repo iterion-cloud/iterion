@@ -79,26 +79,138 @@ type Decision struct {
 type evaluation struct {
 	Request
 	gate Gate
+	// memo holds what the evaluation reads of its account, computed once
+	// per account state (see memo); nil before prepare.
+	memo *memo
+	// outcomeOnly marks an evaluation whose caller reads its outcome and
+	// verdict, never the candidates of a decision that asks: the landing
+	// then judges whether it asks without listing Rule 10's offers (see
+	// landingNeed).
+	outcomeOnly bool
 }
 
+// Evaluate judges r. An interactive step-up or enrolment that asks for an
+// answer (step_up_required with an operation) carries no candidates: what a
+// ticket accepts is Answerable's to list, and only its offer search reads
+// them. Every other decision carries the candidates the evaluation names.
 func Evaluate(r Request) Decision { return compiled.Evaluate(r) }
 
-func (g Gate) Evaluate(r Request) Decision { return newSearch(g, r, "").evaluate(r) }
+func (g Gate) Evaluate(r Request) Decision {
+	d := g.judge(r, interactive(r))
+	if interactive(r) && d.Outcome == StepUpRequired {
+		d.Candidates = nil
+	}
+	return d
+}
 
-// decision is Evaluate without the candidates of an interactive step-up:
-// for a caller that reads only the outcome and the verdict.
-func (g Gate) decision(r Request) Decision {
-	e := evaluation{Request: r, gate: g}
+// interactive reports a request whose asking decision carries the
+// candidates of the offer search (search.evaluate), never the evaluation's
+// own: an interactive step-up or enrolment.
+func interactive(r Request) bool {
+	return !r.PAT && r.Action.Operation != "" && (r.Use == StepUp || r.Use == Enroll)
+}
+
+// decision is the evaluation of r: its outcome, its verdict, and the
+// candidates the evaluation itself names, before any offer search.
+func (g Gate) decision(r Request) Decision { return g.judge(r, false) }
+
+// judge evaluates r; outcomeOnly drops the candidates of a decision that
+// asks, which the caller never reads, and keeps its outcome and verdict.
+func (g Gate) judge(r Request, outcomeOnly bool) Decision {
+	e := evaluation{Request: r, gate: g, outcomeOnly: outcomeOnly}
 	if !e.prepare() {
 		return Decision{Outcome: Refused}
 	}
+	e.memo = &memo{}
 	return e.decide()
 }
 
-func (e *evaluation) prepare() bool {
-	if countEvaluation != nil {
-		countEvaluation()
+// memo is what an evaluation reads of its account, each computed at most
+// once for one account state: the credential index, the account trust (a
+// walk of every primary), whether the account is enrolled, whether it holds
+// a second factor a requirement accepts, and the holds (awards) naming each
+// credential. Each depends on the evaluation's account, policy and time
+// alone; decide starts a new memo when it applies the re-anchoring changes,
+// so every read after that sees the changed credentials. One evaluation
+// thus walks its account a bounded number of times, where each counted
+// proof or pair otherwise walks it again.
+type memo struct {
+	index      map[string]int
+	trust      Anchors
+	trustRead  bool
+	enrolled   int8
+	heldSecond map[Requirement]bool
+	awards     map[string][]Award
+}
+
+// find is Account.find through the memo's index.
+func (e evaluation) find(id string) (Credential, bool) {
+	if e.memo == nil {
+		return e.Account.find(id)
 	}
+	if e.memo.index == nil {
+		visited(len(e.Account.Credentials))
+		e.memo.index = make(map[string]int, len(e.Account.Credentials))
+		for i, c := range e.Account.Credentials {
+			if _, ok := e.memo.index[c.ID]; !ok {
+				e.memo.index[c.ID] = i
+			}
+		}
+	}
+	visited(1)
+	i, ok := e.memo.index[id]
+	if !ok {
+		return Credential{}, false
+	}
+	return e.Account.Credentials[i], true
+}
+
+// accountTrust is Account.AccountTrust, read once per account state.
+func (e evaluation) accountTrust() Anchors {
+	if e.memo == nil {
+		return e.Account.AccountTrust()
+	}
+	if !e.memo.trustRead {
+		e.memo.trust, e.memo.trustRead = e.Account.AccountTrust(), true
+	}
+	return e.memo.trust
+}
+
+// enrolled is Account.Enrolled, read once per account state.
+func (e evaluation) enrolled() bool {
+	if e.memo == nil {
+		return e.Account.Enrolled()
+	}
+	if e.memo.enrolled == 0 {
+		e.memo.enrolled = 1
+		if e.Account.Enrolled() {
+			e.memo.enrolled = 2
+		}
+	}
+	return e.memo.enrolled == 2
+}
+
+// protected is Account.Protected through the memo.
+func (e evaluation) protected() bool { return e.Account.Marked || e.Account.Sticky || e.enrolled() }
+
+// awardsOf lists the holds of the policy naming the credential id: an award
+// names only the credential of its ID (Award.names), so a proof's holds
+// are among them.
+func (e evaluation) awardsOf(id string) []Award {
+	if e.memo == nil {
+		return e.Policy.awards
+	}
+	if e.memo.awards == nil {
+		e.memo.awards = make(map[string][]Award, len(e.Policy.awards))
+		for _, a := range e.Policy.awards {
+			e.memo.awards[a.ID] = append(e.memo.awards[a.ID], a)
+		}
+	}
+	return e.memo.awards[id]
+}
+
+func (e *evaluation) prepare() bool {
+	countEvaluation()
 	if e.Generation < 0 || e.AccountID == "" || e.Root == "" || !e.Scope.Valid() || e.Now.IsZero() || e.Account.Disabled || e.Revoked {
 		return false
 	}
@@ -141,6 +253,7 @@ func (e *evaluation) prepare() bool {
 	}
 
 	ids := make(map[string]bool, len(e.Account.Credentials))
+	visited(len(e.Account.Credentials))
 	for _, c := range e.Account.Credentials {
 		if c.ID == "" || ids[c.ID] || c.Method == KindStandIn {
 			return false
@@ -152,7 +265,7 @@ func (e *evaluation) prepare() bool {
 			return false
 		}
 		delete(ids, p.FactorID)
-		c, _ := e.Account.find(p.FactorID)
+		c, _ := e.find(p.FactorID)
 		if c.Unusable || c.Version != p.FactorVersion || c.Method != p.Method || !p.Anchors.Equal(c.Anchors) ||
 			(c.ProviderAnchor != "" && !c.Anchors.Contains(c.ProviderAnchor)) {
 			return false
@@ -198,7 +311,7 @@ func (e *evaluation) prepareCategory() bool {
 			return false
 		}
 	case IssueRecoveryCodes, RemoveFactor:
-		if !e.Account.Enrolled() || (e.Act == IssueRecoveryCodes && !e.RecordsArmed) || e.Scope != AccountScope() {
+		if !e.enrolled() || (e.Act == IssueRecoveryCodes && !e.RecordsArmed) || e.Scope != AccountScope() {
 			return false
 		}
 		e.Category = AccountSecurity
@@ -270,6 +383,7 @@ func (e evaluation) decide() Decision {
 					}
 				}
 			}
+			e.memo = &memo{}
 		}
 		if skipped {
 			for i := range fresh {
@@ -278,7 +392,7 @@ func (e evaluation) decide() Decision {
 		}
 		a.Proofs = append(a.Proofs, fresh...)
 	}
-	outcome, offers := e.landing(a)
+	outcome, offers := e.landing(a, e.landingNeed())
 	if e.PAT && outcome != Full {
 		return Decision{Outcome: Refused}
 	}
@@ -294,6 +408,9 @@ func (e evaluation) decide() Decision {
 			if !ok {
 				if e.PAT {
 					return Decision{Outcome: Refused}
+				}
+				if e.outcomeOnly {
+					return Decision{Outcome: StepUpRequired}
 				}
 				return Decision{Outcome: StepUpRequired, Candidates: e.stepCandidates()}
 			}
@@ -327,7 +444,7 @@ func (e evaluation) decide() Decision {
 func (e evaluation) grant(a Assurance, restricted bool, auth Authority, changes []Change, fresh []Proof) Decision {
 	d := Decision{
 		Outcome: Full, Changes: changes, ReplaceRoot: e.Use != Open && len(fresh) > 0,
-		ClearSticky: e.Account.Sticky && !e.Account.Enrolled() && !e.Account.Marked && e.Category == AccountSecurity && auth.Untainted(),
+		ClearSticky: e.Account.Sticky && !e.enrolled() && !e.Account.Marked && e.Category == AccountSecurity && auth.Untainted(),
 		Verdict: Verdict{account: e.AccountID, root: e.Root, use: e.Use, scope: e.Scope, category: e.Category, generation: e.Generation, act: e.Act,
 			restricted: restricted, assurance: a, authority: auth, action: e.Action.Clone()},
 	}
@@ -365,19 +482,19 @@ func (e evaluation) opening(a *Assurance) (bool, Decision, bool) {
 			})
 		}, true)
 	}
-	if e.Account.Enrolled() && !slices.ContainsFunc(e.Verified, e.heldProof) {
+	if e.enrolled() && !slices.ContainsFunc(e.Verified, e.heldProof) {
 		if e.canSkipOpening() {
 			return true, Decision{}, false
 		}
 		return restrictOrAsk(e.held, false)
 	}
 	primary := e.Verified[0]
-	if e.Account.Protected() && primary.Anchors.Contains(Mail) {
+	if e.protected() && primary.Anchors.Contains(Mail) {
 		clean := func(c Credential) bool {
 			return !c.Unusable && c.ID != primary.FactorID && (e.held(c) ||
 				c.Method.primary() && e.counts(c.Proof(e.Now), AccountScope()))
 		}
-		if !slices.ContainsFunc(e.Verified[1:], func(p Proof) bool { c, _ := e.Account.find(p.FactorID); return clean(c) }) {
+		if !slices.ContainsFunc(e.Verified[1:], func(p Proof) bool { c, _ := e.find(p.FactorID); return clean(c) }) {
 			return restrictOrAsk(clean, false)
 		}
 	}
@@ -396,7 +513,7 @@ func (e evaluation) canSkipOpening() bool {
 	if !primary.Method.primary() || primary.Method == KindStandIn || primary.Unproven {
 		return false
 	}
-	if c, ok := e.Account.find(primary.FactorID); ok && (c.Unproven || c.Unusable) {
+	if c, ok := e.find(primary.FactorID); ok && (c.Unproven || c.Unusable) {
 		return false
 	}
 	return e.counts(primary, AccountScope())
@@ -404,6 +521,7 @@ func (e evaluation) canSkipOpening() bool {
 
 func (e evaluation) matching(match func(Credential) bool) []string {
 	var ids []string
+	visited(len(e.Account.Credentials))
 	for _, c := range e.Account.Credentials {
 		if match(c) {
 			ids = append(ids, c.ID)
@@ -417,7 +535,7 @@ func (e evaluation) designatedVersion(p Proof) bool {
 	if p.Method != KindPassword {
 		return false
 	}
-	c, ok := e.Account.find(p.FactorID)
+	c, ok := e.find(p.FactorID)
 	return ok && c.Method == KindPassword && c.Version == p.FactorVersion && c.Designated && !c.Unusable
 }
 
@@ -433,17 +551,48 @@ func (e evaluation) marked(a Assurance) bool {
 	return a.MarkedRestricted || e.Account.Marked && !slices.ContainsFunc(a.Proofs, e.designatedVersion)
 }
 
-func (e evaluation) landing(a Assurance) (Outcome, []string) {
-	if a.PostClaim || e.marked(a) || (e.Account.Enrolled() && !slices.ContainsFunc(e.Account.Credentials, e.held)) {
+// landingNeed is what decide reads of the landing. A step-up or an
+// enrolment reads only whether it is full (decide asks again, or restricts
+// the enrolment's verdict, on any other outcome); every other use tells a
+// landing that asks from a restricted one. An evaluation whose caller
+// reads the candidates needs Rule 10's offers listed.
+func (e evaluation) landingNeed() landingNeed {
+	switch {
+	case !e.outcomeOnly:
+		return needOffers
+	case e.Use == StepUp || e.Use == Enroll:
+		return needFull
+	}
+	return needAsks
+}
+
+// landingNeed is how much of the landing an evaluation computes.
+type landingNeed int
+
+const (
+	// needOffers lists Rule 10's offers of a landing that asks.
+	needOffers landingNeed = iota
+	// needAsks tells a landing that asks from a restricted one (an unmet
+	// requirement no fresh pair meets) without listing the offers.
+	needAsks
+	// needFull tells only a full landing from any other.
+	needFull
+)
+
+func (e evaluation) landing(a Assurance, need landingNeed) (Outcome, []string) {
+	if a.PostClaim || e.marked(a) || (e.enrolled() && !slices.ContainsFunc(e.Account.Credentials, e.held)) {
 		return Restricted, nil
 	}
 	// A lineage that skipped the held factor under on_risk owes it before
 	// it lands where a level holds the account to a requirement, until a
 	// proof of that lineage proves a held factor (ADR-191 §4).
 	if e.riskDebt(a.Proofs) && (e.Policy.LandingRequired || len(e.Policy.Binding) > 0) {
+		if need != needOffers {
+			return StepUpRequired, nil
+		}
 		return StepUpRequired, e.matching(e.held)
 	}
-	if e.Account.Protected() && !slices.ContainsFunc(a.Proofs, func(p Proof) bool {
+	if e.protected() && !slices.ContainsFunc(a.Proofs, func(p Proof) bool {
 		return p.Method.primary() && !p.Anchors.Contains(Mail) || e.heldProof(p)
 	}) {
 		return Restricted, nil
@@ -453,8 +602,22 @@ func (e evaluation) landing(a Assurance) (Outcome, []string) {
 	// never asks it there, while the rest of its pair stays asked.
 	mailed := slices.ContainsFunc(e.Carried.Proofs, func(p Proof) bool { return p.Anchors.Contains(Mail) })
 	var offers []string
+	asks := false
 	for _, req := range e.Policy.Binding {
 		if e.meets(req, a.Proofs) {
+			continue
+		}
+		switch need {
+		case needFull:
+			return StepUpRequired, nil
+		case needAsks:
+			// Each offer names its pair's primary, which the mailbox
+			// filter below never drops: a requirement with an offer keeps
+			// the landing asking.
+			if !e.offersAny(req) {
+				return Restricted, nil
+			}
+			asks = true
 			continue
 		}
 		ids := e.offers(req)
@@ -463,11 +626,14 @@ func (e evaluation) landing(a Assurance) (Outcome, []string) {
 		}
 		if mailed {
 			ids = slices.DeleteFunc(ids, func(id string) bool {
-				c, _ := e.Account.find(id)
+				c, _ := e.find(id)
 				return e.gate.mailAnchored(c.Method)
 			})
 		}
 		offers = append(offers, ids...)
+	}
+	if asks {
+		return StepUpRequired, nil
 	}
 	if len(offers) > 0 {
 		slices.Sort(offers)
@@ -504,7 +670,7 @@ func (e evaluation) excluded(p Proof) bool {
 }
 
 func (e evaluation) owed(p Proof) bool {
-	if !e.Account.Enrolled() {
+	if !e.enrolled() {
 		return p.Method.primary() && p.Method != KindStandIn
 	}
 	if p.Method == KindRecovery {
@@ -535,7 +701,7 @@ func (e evaluation) authorize(a Assurance) (Authority, bool) {
 	age := e.StepUpAge()
 	var challenge int64
 	for _, p := range proofs {
-		if c, ok := e.Account.find(p.FactorID); ok && c.Version == p.FactorVersion && c.Unproven {
+		if c, ok := e.find(p.FactorID); ok && c.Version == p.FactorVersion && c.Unproven {
 			continue
 		}
 		if p.Challenge <= challenge || !e.owed(p) || p.Unproven || p.Replaced ||
@@ -546,7 +712,7 @@ func (e evaluation) authorize(a Assurance) (Authority, bool) {
 			continue
 		}
 		if age > 0 && p.Method == KindLink && !p.AssertedTime &&
-			(e.Use != Enroll || e.Account.Enrolled() || !p.Opening) {
+			(e.Use != Enroll || e.enrolled() || !p.Opening) {
 			continue
 		}
 		if e.Account.Marked && !e.designated([]Proof{p}) {

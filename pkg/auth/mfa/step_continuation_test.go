@@ -128,7 +128,7 @@ func TestStepUpOffersASequenceOfThreeAnswers(t *testing.T) {
 		t.Helper()
 		q := r
 		q.Verified = verified
-		d := Evaluate(q)
+		d := offerEvaluate(q)
 		if d.Outcome != StepUpRequired || !slices.Equal(d.Candidates, want) {
 			t.Fatalf("beside %d answers the gate asks %s %v, want %v", len(verified), d.Outcome, d.Candidates, want)
 		}

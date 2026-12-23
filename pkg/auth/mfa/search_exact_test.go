@@ -3,6 +3,7 @@ package mfa
 import (
 	"fmt"
 	"math/rand/v2"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -236,7 +237,7 @@ func TestSearchesMatchTheOracle(t *testing.T) {
 	worlds := exactWorlds(3000)
 	searched, offered, mismatches, twins := 0, 0, 0, 0
 	for _, w := range worlds {
-		got, want := Evaluate(w.r), oracleEvaluate(w.r, oracleFurther)
+		got, want := offerEvaluate(w.r), oracleEvaluate(w.r, oracleFurther)
 		if slices.ContainsFunc(w.b.Verified(), func(p Proof) bool { return p.FactorID == "T0" }) && slices.Contains(want.Candidates, "T0") &&
 			slices.ContainsFunc(w.r.Account.Credentials, func(c Credential) bool { return c.ID == "T1" }) {
 			twins++
@@ -307,10 +308,47 @@ func TestContinuationOffersAFactorThatCompletesAlone(t *testing.T) {
 		t.Fatalf("fixture: the password then T2 evaluates %s, want a met authority", d.Outcome)
 	}
 	q.Verified = next.Verified()
-	if d := Evaluate(q); !slices.Contains(d.Candidates, "T2") {
+	if d := offerEvaluate(q); !slices.Contains(d.Candidates, "T2") {
 		t.Fatalf("beside the verified password the gate asks %s %v, want T2 among them", d.Outcome, d.Candidates)
 	}
 	if ids, _ := svc.Answerable(next, r); !slices.Contains(ids, "T2") {
 		t.Fatalf("the continuation accepts %v, want T2 among them", ids)
 	}
+}
+
+// An evaluation for its outcome alone (the search's trials, the public
+// Evaluate of an interactive step-up) decides what the full evaluation
+// decides: the same outcome, verdict, changes and consumption, only
+// without the candidates of a decision that asks. Checked on every world
+// of the grid beside its verified proofs, one more answer and two more.
+func TestOutcomeOnlyEvaluationKeepsTheDecision(t *testing.T) {
+	checked, asking := 0, 0
+	for _, w := range exactWorlds(3000) {
+		base := w.b.Verified()
+		trials := [][]Proof{base}
+		for i, c := range w.r.Account.Credentials {
+			one := append(slices.Clone(base), c.Proof(w.r.Now))
+			trials = append(trials, one)
+			for _, d := range w.r.Account.Credentials[i+1:] {
+				trials = append(trials, append(slices.Clone(one), d.Proof(w.r.Now)))
+			}
+		}
+		for _, proofs := range trials {
+			q := w.r
+			q.Verified = proofs
+			full, alone := compiled.decision(q), compiled.judge(q, true)
+			if full.Outcome == asked(q.Use) {
+				asking++
+			}
+			full.Candidates, alone.Candidates = nil, nil
+			if !reflect.DeepEqual(full, alone) {
+				t.Fatalf("%s verified=%v: the outcome-only evaluation decides %s, the full one %s", w.name, proofIDs(proofs), alone.Outcome, full.Outcome)
+			}
+			checked++
+		}
+	}
+	if asking == 0 || asking == checked {
+		t.Fatalf("fixture: %d of %d evaluations ask", asking, checked)
+	}
+	t.Logf("%d evaluations, %d ask", checked, asking)
 }
