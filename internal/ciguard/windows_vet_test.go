@@ -1,6 +1,7 @@
 package ciguard
 
 import (
+	"errors"
 	"maps"
 	"os"
 	"os/exec"
@@ -52,7 +53,45 @@ func TestWindowsTestBinariesCompileForWindows(t *testing.T) {
 		cmd.Dir = repoRoot
 		cmd.Env = append(os.Environ(), windowsVetEnv...)
 		if out, err := cmd.CombinedOutput(); err != nil {
+			if killedBySignal(err) {
+				t.Errorf("%s go %s: %v — killed before it concluded, which says nothing of the Windows compile: rerun it:\n%s", strings.Join(windowsVetEnv, " "), strings.Join(args, " "), err, out)
+				continue
+			}
 			t.Errorf("%s go %s: %v — a test file of these packages does not compile for Windows; port it (a `//go:build unix` file and its `_windows_test.go` twin) or constrain it (`//go:build !windows`):\n%s", strings.Join(windowsVetEnv, " "), strings.Join(args, " "), err, out)
 		}
+	}
+}
+
+// killedBySignal reports whether err is the exit of a process a signal
+// ended (an OOM killer's SIGTERM, a timeout's SIGKILL): ExitCode is -1 for a
+// process that exited that way.
+func killedBySignal(err error) bool {
+	var ee *exec.ExitError
+	return errors.As(err, &ee) && ee.ExitCode() == -1
+}
+
+// TestKilledBySignalTellsAKillFromAnExit: a child ended by a signal is a
+// killed run, one that exits non-zero is not, so the compile check reports
+// an environment kill as a kill and a compile error as a compile error.
+func TestKilledBySignalTellsAKillFromAnExit(t *testing.T) {
+	exited := exec.Command("sh", "-c", "exit 1").Run()
+	if exited == nil || killedBySignal(exited) {
+		t.Errorf("killedBySignal(%v) = true for a child that exited 1", exited)
+	}
+	child := exec.Command("sh", "-c", "read -r line")
+	stdin, err := child.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	killed := child.Wait()
+	_ = stdin.Close()
+	if !killedBySignal(killed) {
+		t.Errorf("killedBySignal(%v) = false for a child a SIGKILL ended", killed)
 	}
 }
