@@ -22,7 +22,7 @@ type valueDeletion struct {
 	// for a call that planted the tombstone: that pending cleanup is its
 	// own, and a retry beside its sweep claims it and loses the claim at the
 	// planter's completion. A call that holds a claim gives it back when its
-	// sweep fails (giveBackValueCleanupClaim).
+	// sweep fails or panics (giveBackValueCleanupClaim).
 	ClaimedAt time.Time
 }
 
@@ -52,7 +52,7 @@ const (
 // never taken over; a plain or bound DeleteRun keeps none. A claim no call
 // keeps — its holder's process is gone, or the write giving it back was
 // refused — is taken over by the next call once it is this old. Every call
-// that took a claim gives it back as soon as its sweep fails
+// that took a claim gives it back as soon as its sweep fails or panics
 // (giveBackValueCleanupClaim); the lease bounds what cannot be given back.
 // Each instant is its writer's clock, read against the reader's: a claim
 // whose last keeping reads older than the lease is taken over.
@@ -841,6 +841,16 @@ func (s *Store) giveBackValueCleanupClaim(ctx context.Context, id string, target
 		return errors.Join(swept, fmt.Errorf("store/mongo: release the cleanup claim of run %s: %w", id, err))
 	}
 	return swept
+}
+
+// giveBackPanickedClaim gives back the cleanup claim target holds when the
+// sweep it preceded panicked with p (giveBackValueCleanupClaim): the panic
+// goes on and carries no error, so a give-back the store refuses is logged,
+// naming the run and the panic; the lease then ages the claim out.
+func (s *Store) giveBackPanickedClaim(ctx context.Context, id string, target valueDeletion, p any) {
+	if err := s.giveBackValueCleanupClaim(ctx, id, target, nil); err != nil && s.logger != nil {
+		s.logger.Warn("store/mongo: delete run %s panicked (%v) and its cleanup claim was not given back: %v — the claim lapses %s after it was last kept", id, p, err, valueCleanupClaimLease)
+	}
 }
 
 func (s *Store) completeValueDeletion(ctx context.Context, id string, target valueDeletion, cleanup func(context.Context) error) error {

@@ -124,8 +124,8 @@ func listingRecord(id string, r store.Run) (*store.Run, error) {
 // meets the pending cleanup of a deletion another call holds sweeps nothing
 // and answers store.ErrRunDeletionHeld (beginValueDeletion): that deletion
 // is not finished yet. A delete that took the claim of a pending cleanup and
-// whose sweep fails gives the claim back (giveBackValueCleanupClaim), so its
-// retry takes the cleanup at once.
+// whose sweep fails or panics gives the claim back (giveBackValueCleanupClaim),
+// so its retry takes the cleanup at once.
 //
 // Order: retain the original format, write its pending tombstone, sweep only
 // its namespaces, then remove child metadata and mark cleanup complete under
@@ -188,12 +188,21 @@ func (s *Store) DeleteRun(ctx context.Context, id string) (err error) {
 	if !pending {
 		return nil
 	}
-	if !target.ClaimedAt.IsZero() && !decidedOnly(ctx) {
+	if !target.ClaimedAt.IsZero() {
 		// This call took the claim of the cleanup a stopped deletion left
-		// pending: a sweep that fails gives it back. The decided-only delete
-		// gives its own back once its keeping stopped (DeleteDecidedRun).
+		// pending: a sweep that fails gives it back, and so does one that
+		// panics, before the panic goes on — the caller that recovers it
+		// retries into a cleanup it takes at once, not one held until the
+		// lease ages. The decided-only delete gives its own back after a
+		// failure once its keeping stopped (DeleteDecidedRun); its panic is
+		// given back here, the keeping's renewals matching no claim since.
+		decided := decidedOnly(ctx)
 		defer func() {
-			if err != nil {
+			if p := recover(); p != nil {
+				s.giveBackPanickedClaim(ctx, id, target, p)
+				panic(p)
+			}
+			if err != nil && !decided {
 				err = s.giveBackValueCleanupClaim(ctx, id, target, err)
 			}
 		}()
