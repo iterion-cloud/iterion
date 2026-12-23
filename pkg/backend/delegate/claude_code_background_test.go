@@ -760,6 +760,36 @@ func TestBackground_NoAutoTurnGetsOneNudgeThenTheDeliveringTurn(t *testing.T) {
 	}
 }
 
+// Count consumed ticks, not resets. Stream input can re-arm the same
+// grace any number of times before the select loop takes its tick.
+type nudgeTimer struct {
+	*time.Timer
+	armed      bool
+	ticks      int
+	afterNudge time.Duration
+}
+
+func (n *nudgeTimer) Reset(d time.Duration) bool {
+	if n.ticks > 0 {
+		n.afterNudge = max(n.afterNudge, d)
+	}
+	n.armed = true
+	return n.Timer.Reset(d)
+}
+
+func (n *nudgeTimer) Stop() {
+	if !n.Timer.Stop() && n.armed {
+		select {
+		case <-n.C: // expired but another select arm won
+		default:
+			n.ticks++
+		}
+	}
+	n.armed = false
+}
+
+func (n *nudgeTimer) Ticks() <-chan time.Time { return n.C }
+
 // A nudge's answer has its own budget, not the grace that decides when to
 // nudge: one grace has to cover the CLI's replay of the message AND the first
 // assistant message of the turn that took it, and a provider backoff in
@@ -774,9 +804,44 @@ func TestBackground_ANudgeAnsweredSlowerThanTheGraceIsStillDelivered(t *testing.
 		lnTaskNotif("t1", "tuA"),
 		`@wait "type":"user"`,
 	)
-	// Slower than the grace to replay and answer, well inside the answer
-	// budget: the delivered report is the node's answer.
-	delivered := append(append([]string{}, nudged...),
+	// Drive the grace ticks on the same prefix with the session's pinned
+	// config. The first unanswered tick starts the answer budget. Only
+	// later ticks can exhaust it, even when the CLI is slow to replay.
+	const grace = 250 * time.Millisecond
+	checkBudget := func(want time.Duration) {
+		t.Helper()
+		h := backgroundBeforeEnd(t, nudged, `@wait "type":"user"`)
+		tick := func() (bool, string, error) {
+			t.Helper()
+			d, kind, _ := h.l.timer(h.at, false, false)
+			if kind != bgTimerAutoTurn || d != grace {
+				t.Fatalf("waiting for a nudge or its answer armed timer %v for %v, want the %v grace", kind, d, grace)
+			}
+			h.at = h.at.Add(d)
+			return h.l.autoTurnExpired(h.at)
+		}
+		if done, msg, err := tick(); done || msg != backgroundAutoTurnNudge || err != nil {
+			t.Fatalf("first grace: done=%t msg=%q err=%v, want the nudge", done, msg, err)
+		}
+		h.tr.sent("nudge")
+		if done, msg, err := tick(); done || msg != "" || err != nil {
+			t.Fatalf("first unanswered grace: done=%t msg=%q err=%v, want to wait", done, msg, err)
+		}
+		if got := h.l.answerDeadline.Sub(h.at); got != want {
+			t.Fatalf("answer budget = %v, want %v", got, want)
+		}
+		done, msg, err := tick()
+		if want <= grace {
+			if !done || msg != "" || err == nil || !strings.Contains(err.Error(), "took no turn to answer") {
+				t.Fatalf("past the answer budget: done=%t msg=%q err=%v, want undelivered work", done, msg, err)
+			}
+		} else if done || msg != "" || err != nil {
+			t.Fatalf("one grace into the answer budget: done=%t msg=%q err=%v, want to wait", done, msg, err)
+		}
+	}
+
+	// Keep the slow replay and delivery through the real session loop.
+	delivered := append(slices.Clone(nudged),
 		"@sleep 2",
 		lnInit("2.1.280"),
 		"@replay",
@@ -786,33 +851,33 @@ func TestBackground_ANudgeAnsweredSlowerThanTheGraceIsStillDelivered(t *testing.
 		"@drain",
 	)
 	run := runBgSession(t, delivered, map[string]string{
-		// A grace far shorter than the answer: with one grace of 1s the
-		// answer lands around the deadline a mutant that reuses the grace
-		// would set, and the witness stops biting (measured: it survived 4
-		// runs in 6).
-		"ITERION_CLAUDE_CODE_BACKGROUND_AUTOTURN_GRACE": "250ms",
+		"ITERION_CLAUDE_CODE_BACKGROUND_AUTOTURN_GRACE": grace.String(),
 		"ITERION_CLAUDE_CODE_BACKGROUND_ANSWER_WAIT":    "30s",
 	}, Task{})
 	if run.err != nil {
-		t.Fatalf("a 2s answer under a 1s grace: %v (the answer window must not be the grace)", run.err)
+		t.Fatalf("answering the nudge after the grace: %v", run.err)
 	}
 	if got := run.resultText(); got != "GOT AFTER NUDGE" {
 		t.Fatalf("final text = %q, want the answer the nudge delivered", got)
 	}
+	checkBudget(30 * time.Second)
 
-	// The same stream, with a budget far shorter than the answer takes: the
-	// delivery is given up on, so the budget bounds it and does not merely
-	// postpone the verdict. The budget is read on a grace tick, so the grace
-	// is short enough here for a tick to fall inside the 2 s answer.
-	run = runBgSession(t, delivered, map[string]string{
-		"ITERION_CLAUDE_CODE_BACKGROUND_AUTOTURN_GRACE": "500ms",
-		// Far under five graces, so the budget read is this one and not the
-		// default derived from the grace.
-		"ITERION_CLAUDE_CODE_BACKGROUND_ANSWER_WAIT": "10ms",
-	}, Task{})
+	// Leave the CLI waiting for stdin to close. A late tick can no longer
+	// race a successful replay (#3993). Check the expiry tick separately so
+	// falling back to five graces cannot pass by eventually failing.
+	timer := &nudgeTimer{Timer: time.NewTimer(time.Hour)}
+	run = runBgSessionWithTimer(t, append(nudged, "@drain"), map[string]string{
+		"ITERION_CLAUDE_CODE_BACKGROUND_AUTOTURN_GRACE": grace.String(),
+		"ITERION_CLAUDE_CODE_BACKGROUND_ANSWER_WAIT":    "10ms",
+	}, Task{}, func(context.Context, string, func() bool) backgroundSessionTimer { return timer })
 	if run.err == nil || !strings.Contains(run.err.Error(), "took no turn to answer") {
 		t.Fatalf("an answer slower than its budget: err = %v, want the undelivered-work error", run.err)
 	}
+	// The select loop arms the remainder of the grace, possibly zero.
+	if timer.ticks != 3 || timer.afterNudge > grace {
+		t.Fatalf("got %d ticks, longest delay after nudge %v, want nudge, arm and expiry with delay at most %v", timer.ticks, timer.afterNudge, grace)
+	}
+	checkBudget(10 * time.Millisecond)
 }
 
 // A second nudge is judged on its own answer budget, not on the first one's:

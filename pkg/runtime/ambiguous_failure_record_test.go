@@ -342,9 +342,13 @@ func TestARaiseIsDrainedWhenAnUndecidedEndMeetsTheBudgetDeadline(t *testing.T) {
 		}}
 		s := tmpStore(t)
 		runErr := New(wf, s, x, WithOverrideChannel(ch)).Run(context.Background(), "r", nil)
-		ack, err := raise.Await(context.Background(), 200*time.Millisecond)
-		if err != nil {
-			t.Fatalf("the raise posted during the node was never acknowledged: %v (run: %v)", err, runErr)
+		// Allow a delayed acknowledgement without a second deadline. If no
+		// sender remains, synctest detects the deadlock before test cleanup.
+		var ack OverrideResult
+		select {
+		case ack = <-raise.ack:
+		case <-t.Context().Done():
+			t.Fatalf("the raise posted during the node was never acknowledged: %v (run: %v)", t.Context().Err(), runErr)
 		}
 		const want = "1h0m0s"
 		if ack.Err != nil || ack.Noop || ack.Applied["max_duration"] != "1h" || ack.Effective["max_duration"] != want {
