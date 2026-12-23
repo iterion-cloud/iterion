@@ -3,6 +3,7 @@ package platformcfg
 import (
 	"go/ast"
 	"go/parser"
+	"go/scanner"
 	"go/token"
 	"io/fs"
 	"maps"
@@ -11,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -236,15 +238,85 @@ var classificationTables = map[string]string{
 	"../../pkg/envspec/registry.go":                      "registry",
 }
 
+var (
+	envNameHead   = regexp.MustCompile(`^(ITERION_[A-Z0-9_]+)(=|$)`)
+	quotedEnvName = regexp.MustCompile(`"(ITERION_[A-Z0-9_]+)["=]`)
+)
+
+// goEnvNames reads raw and interpreted strings, skipping comments. A script
+// inside a literal can itself quote a name or an assignment.
+func goEnvNames(t *testing.T, path, src string) []string {
+	t.Helper()
+	var sc scanner.Scanner
+	file := token.NewFileSet().AddFile(path, -1, len(src))
+	sc.Init(file, []byte(src), func(pos token.Position, msg string) {
+		t.Fatalf("scan %s: %s", pos, msg)
+	}, 0)
+	var names []string
+	for {
+		pos, tok, lit := sc.Scan()
+		if tok == token.EOF {
+			return names
+		}
+		if tok != token.STRING {
+			continue
+		}
+		text, err := strconv.Unquote(lit)
+		if err != nil {
+			t.Fatalf("unquote %s: %v", file.Position(pos), err)
+		}
+		if m := envNameHead.FindStringSubmatch(text); m != nil {
+			names = append(names, m[1])
+		}
+		// Match embedded quotes in the source, as in pkg/envspec. Decoding
+		// first would turn escaped quotes in Go prose into extra names.
+		for _, m := range quotedEnvName.FindAllStringSubmatch(lit[1:len(lit)-1], -1) {
+			names = append(names, m[1])
+		}
+	}
+}
+
+func TestGoEnvNamesReadsRawAndInterpretedLiterals(t *testing.T) {
+	src := strings.Join([]string{
+		"package fixture",
+		"var _ = `ITERION_RAW`",
+		"var _ = `ITERION_RAW_ASSIGN=%d`",
+		`var _ = "ITERION_PLAIN"`,
+		`var _ = "ITERION_\x45SCAPED"`,
+		`var _ = "ITERION_ASSIGN=1"`,
+		"var _ = `process.env[\"ITERION_INDEX\"]`",
+		`var _ = "--env=\"ITERION_NESTED=1\""`,
+		"// `ITERION_RAW_COMMENT` and \"ITERION_COMMENT\"",
+		"var _ = `mentions ITERION_PROSE`",
+		`var _ = "Do not set \"ITERION_PROSE\" here."`,
+		`var _ = "ITERION_PREFIX followed by prose"`,
+	}, "\n")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "fixture.go")
+	if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for name, files := range engineEnvNames(t, dir) {
+		if slices.Contains(files, filepath.ToSlash(path)) {
+			got = append(got, name)
+		}
+	}
+	sort.Strings(got)
+	want := []string{"ITERION_ASSIGN", "ITERION_ESCAPED", "ITERION_INDEX", "ITERION_NESTED", "ITERION_PLAIN", "ITERION_RAW", "ITERION_RAW_ASSIGN"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("Go literal inventory = %v, want %v", got, want)
+	}
+}
+
 // engineEnvNames maps every ITERION_ name the engine spells to the files that
 // spell it: the string literals of its Go source, the claw runtime under
 // pkg/claw included — a name, or the head of an assignment such as "ITERION_SHARD_INDEX=%d"
 // — and every name written in the manifests and scripts it embeds under pkg
 // (plugin manifests, the pi extension). The classification tables themselves
 // are cut out first, wherever they live ([classificationTables]).
-func engineEnvNames(t *testing.T) map[string][]string {
+func engineEnvNames(t *testing.T, fixtureDirs ...string) map[string][]string {
 	t.Helper()
-	literal := regexp.MustCompile(`"(ITERION_[A-Z0-9_]+)["=]`)
 	bare := regexp.MustCompile(`\bITERION_[A-Z0-9_]*[A-Z0-9]\b`)
 	seen := map[string][]string{}
 	note := func(name, path string) {
@@ -276,7 +348,8 @@ func engineEnvNames(t *testing.T) map[string][]string {
 		}
 	}
 	blanked := map[string]int{}
-	for _, dir := range []string{"../../pkg", "../../cmd", "../../internal"} {
+	dirs := append([]string{"../../pkg", "../../cmd", "../../internal"}, fixtureDirs...)
+	for _, dir := range dirs {
 		walk(dir, []string{".go"}, func(path, src string) {
 			slash := filepath.ToSlash(path)
 			if prefix, classifies := classificationTables[slash]; classifies {
@@ -284,8 +357,8 @@ func engineEnvNames(t *testing.T) map[string][]string {
 				src, cut = withoutDenyLists(t, path, src, prefix)
 				blanked[slash] += cut
 			}
-			for _, m := range literal.FindAllStringSubmatch(src, -1) {
-				note(m[1], path)
+			for _, name := range goEnvNames(t, path, src) {
+				note(name, path)
 			}
 		})
 	}
