@@ -104,8 +104,11 @@ type Var struct {
 	// internal/envtrust's OperatorGradeRefused, the inventory
 	// pkg/platformcfg's bot-var gate asks, does not refuse it. Class alone
 	// does not give this verdict for a RunSetting: the bot knobs are
-	// writable today; the tenant-tunable ceilings, the launch knobs, the
-	// routing defaults and the usage-cap settings are refused.
+	// writable today, and so is ITERION_COMPRESS, the one launch knob that
+	// is a run-behaviour default; the tenant-tunable ceilings, the three
+	// other launch knobs (ITERION_AMBIENT_CONTEXT, ITERION_AUTO_MEMORY,
+	// ITERION_PERMISSION), the routing defaults and the usage-cap settings
+	// are refused.
 	Writable bool
 	// Fate is what the pruning decides for the name.
 	Fate Fate
