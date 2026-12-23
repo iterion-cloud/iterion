@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
@@ -317,29 +318,50 @@ func TestASiblingsPauseDoesNotDropAnUndecidedBranch(t *testing.T) {
 // A raise posted while a node ran is applied, recorded and acknowledged when
 // the node ends undecided at the budget deadline, as on any end there.
 func TestARaiseIsDrainedWhenAnUndecidedEndMeetsTheBudgetDeadline(t *testing.T) {
-	wf := oneNodeWorkflow(&ir.AgentNode{BaseNode: ir.BaseNode{ID: "a"}})
-	wf.Budget = &ir.Budget{MaxDuration: "300ms"}
-	ch := make(chan *OverrideMsg, 1)
-	raise := NewRaiseBudgetOverride(ir.BudgetOverrides{MaxDuration: "1h"}, "operator")
-	x := ctxNodeExecutor{stubExecutor: newStubExecutor(), a: func(ctx context.Context) (map[string]any, error) {
-		ch <- raise
-		<-ctx.Done()
-		return nil, fmt.Errorf("model: tool node %q: shell command failed: %w", "a", errors.Join(
-			fmt.Errorf("the node ended before its command's end was proven: %w", ctx.Err()),
-			&sandbox.ExecStatusUnknownError{Swept: false, Detail: "the sweep could not finish"}))
-	}}
-	s := tmpStore(t)
-	_ = New(wf, s, x, WithOverrideChannel(ch)).Run(context.Background(), "r", nil)
-	if _, err := raise.Await(context.Background(), 200*time.Millisecond); err != nil {
-		t.Fatalf("the raise posted during the node was never applied: %v", err)
-	}
-	r, err := s.LoadRun(context.Background(), "r")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if r.BudgetRaises == nil || r.FailureCode != ErrCodeAmbiguousEffect {
-		t.Fatalf("recorded %s / %q with raises %v, want %q and the raise recorded", r.Status, r.FailureCode, r.BudgetRaises, ErrCodeAmbiguousEffect)
-	}
+	// Setup cannot spend the run budget. The node posts the raise first,
+	// then blocking on its context advances time to the original deadline.
+	synctest.Test(t, func(t *testing.T) {
+		const limit = 300 * time.Millisecond
+		wf := oneNodeWorkflow(&ir.AgentNode{BaseNode: ir.BaseNode{ID: "a"}})
+		wf.Budget = &ir.Budget{MaxDuration: limit.String()}
+		ch := make(chan *OverrideMsg, 1)
+		raise := NewRaiseBudgetOverride(ir.BudgetOverrides{MaxDuration: "1h"}, "operator")
+		x := ctxNodeExecutor{stubExecutor: newStubExecutor(), a: func(ctx context.Context) (map[string]any, error) {
+			if _, err := requireBudgetDeadline(ctx, "a"); err != nil {
+				return nil, err
+			}
+			ch <- raise
+			posted := time.Now()
+			<-ctx.Done()
+			if elapsed := time.Since(posted); elapsed != limit || !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				t.Errorf("node stopped %s after the raise with %v, want the original %s deadline", elapsed, ctx.Err(), limit)
+			}
+			return nil, fmt.Errorf("model: tool node %q: shell command failed: %w", "a", errors.Join(
+				fmt.Errorf("the node ended before its command's end was proven: %w", ctx.Err()),
+				&sandbox.ExecStatusUnknownError{Swept: false, Detail: "the sweep could not finish"}))
+		}}
+		s := tmpStore(t)
+		runErr := New(wf, s, x, WithOverrideChannel(ch)).Run(context.Background(), "r", nil)
+		ack, err := raise.Await(context.Background(), 200*time.Millisecond)
+		if err != nil {
+			t.Fatalf("the raise posted during the node was never acknowledged: %v (run: %v)", err, runErr)
+		}
+		const want = "1h0m0s"
+		if ack.Err != nil || ack.Noop || ack.Applied["max_duration"] != "1h" || ack.Effective["max_duration"] != want {
+			t.Fatalf("raise acknowledgement = %+v, want %s applied", ack, want)
+		}
+		r, err := s.LoadRun(context.Background(), "r")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.BudgetRaises == nil || r.BudgetRaises.MaxDuration != want || r.FailureCode != ErrCodeAmbiguousEffect {
+			t.Fatalf("recorded %s / %q with raises %v, want %q and %s", r.Status, r.FailureCode, r.BudgetRaises, ErrCodeAmbiguousEffect, want)
+		}
+		var rt *RuntimeError
+		if !errors.As(runErr, &rt) || rt.Code != ErrCodeAmbiguousEffect {
+			t.Fatalf("run returned %v, want %q", runErr, ErrCodeAmbiguousEffect)
+		}
+	})
 }
 
 // A branch's event carries the code the run records for its end: an
