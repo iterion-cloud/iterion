@@ -128,8 +128,11 @@ func localRun(ctx context.Context, t *testing.T, s *Server, args map[string]any)
 // awaitRunnerEnd waits until the runner local_run answered a about ended:
 // its .pid is gone (a born runner removes it as it ends, the reaper once it
 // reaped the runner) and, where this platform probes processes, the process
-// is gone. The runner's files are then released before the test's
-// directories go.
+// is gone, its files released. Windows probes none (pidAlive reports every
+// process gone there): a born runner removes its .pid before it releases its
+// run's lock and closes run.log, and it holds its stderr file until it exits,
+// so a step that needs the runner's files closed waits for them itself
+// (renameReleasedStore).
 func awaitRunnerEnd(t *testing.T, storeDir string, a localRunAnswer) {
 	t.Helper()
 	pidS := store.AsPIDStore(store.Open(storeDir))
@@ -147,6 +150,28 @@ func awaitRunnerEnd(t *testing.T, storeDir string, a localRunAnswer) {
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("the runner of run %s (pid %d) has not ended: .pid records %d; its stderr ends with:\n%s", a.RunID, a.RunnerPID, recorded, runnerStderrTail(a.RunnerStderr))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// renameReleasedStore renames the store directory from to to once the runner
+// of run a, which awaitRunnerEnd waited for, closed its files under from.
+// Windows refuses to rename a directory while a handle is open on a file
+// beneath it, and there awaitRunnerEnd returns as soon as the .pid is gone,
+// possibly before the runner exits: the rename is retried on Windows until it
+// succeeds or a minute passes. Elsewhere the runner is gone once
+// awaitRunnerEnd returns, and a failed rename fails the test at once.
+func renameReleasedStore(t *testing.T, from, to string, a localRunAnswer) {
+	t.Helper()
+	deadline := time.Now().Add(time.Minute)
+	for {
+		err := os.Rename(from, to)
+		if err == nil {
+			return
+		}
+		if goruntime.GOOS != "windows" || time.Now().After(deadline) {
+			t.Fatalf("rename the store %s to %s once the runner of run %s (pid %d) ended: %v; its stderr ends with:\n%s", from, to, a.RunID, a.RunnerPID, err, runnerStderrTail(a.RunnerStderr))
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -244,9 +269,7 @@ func TestLocalRunWaitsForItsRunner(t *testing.T) {
 			t.Fatalf("the run reads status %s format %d birth budget %+v, want a finished legacy run", got.Status, got.FormatVersion, got.BirthBudget)
 		}
 
-		if err := os.Rename(f.storeDir, f.storeDir+"-mcp"); err != nil {
-			t.Fatal(err)
-		}
+		renameReleasedStore(t, f.storeDir, f.storeDir+"-mcp", a)
 		terminalLaunch(t, f, a.RunID)
 		storetest.RequireSameRunRecord(t, observeLaunched(t, f.storeDir, a.RunID), observeLaunched(t, f.storeDir+"-mcp", a.RunID))
 	})

@@ -62,9 +62,7 @@ func TestLocalRunIsBornExactByItsRunner(t *testing.T) {
 		t.Fatalf("the run reads status %s, want finished", got.Status)
 	}
 
-	if err := os.Rename(f.storeDir, f.storeDir+"-mcp"); err != nil {
-		t.Fatal(err)
-	}
+	renameReleasedStore(t, f.storeDir, f.storeDir+"-mcp", a)
 	terminalLaunch(t, f, a.RunID)
 	storetest.RequireSameRunRecord(t, observeLaunched(t, f.storeDir, a.RunID), observeLaunched(t, f.storeDir+"-mcp", a.RunID))
 }
