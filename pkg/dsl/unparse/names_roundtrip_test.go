@@ -107,7 +107,25 @@ func parserWords(t *testing.T) []string {
 	return out
 }
 
-// treeBots is the name seeds (nameSeeds), then every bot under examples/
+// The smallest bots in the tree with a session slot or an MCP server
+// declaration are large. Give these fields a small example so each name
+// in the corpus can round-trip without rewriting those bots every time.
+const sessionAndServerSeed = `dsl: 2
+
+mcp_server local:
+  transport: stdio
+  command: "tool"
+
+agent review:
+  session: persist
+  session_slot: conversation
+
+workflow main:
+  entry: review
+  review -> done
+`
+
+// treeBots starts with the name seeds, then every bot under examples/
 // and bots/ that parses clean and that the writer holds as it is, smallest
 // first.
 func treeBots(t *testing.T) []*ast.File {
@@ -130,7 +148,7 @@ func treeBots(t *testing.T) []*ast.File {
 	}
 	sort.Slice(paths, func(i, j int) bool { return paths[i].size < paths[j].size })
 	var out []*ast.File
-	for i, src := range nameSeeds {
+	for i, src := range append(nameSeeds, sessionAndServerSeed) {
 		res, err := parser.Parse(fmt.Sprintf("seed%d.bot", i), src)
 		if err != nil || res.File == nil || hasParseError(res.Diagnostics) {
 			t.Fatalf("name seed %d does not parse: %v %v", i, err, res.Diagnostics)
