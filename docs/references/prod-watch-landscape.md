@@ -383,12 +383,10 @@ the integration lands.
 
 ## Sources
 
-- [HolmesGPT](https://github.com/HolmesGPT/holmesgpt) and the [CNCF write-up, April 2026](https://www.cncf.io/blog/2026/04/21/auto-diagnosing-kubernetes-alerts-with-holmesgpt-and-cncf-tools/)
-- [CrowdSec Loki data source](https://docs.crowdsec.net/docs/log_processor/data_sources/loki/) and a [2026 report of its outage handling](https://github.com/member87/home-ops/pull/471)
+- [HolmesGPT](https://github.com/HolmesGPT/holmesgpt)
+- [CrowdSec Loki data source documentation](https://github.com/crowdsecurity/crowdsec-docs/blob/main/crowdsec-docs/docs/log_processor/data_sources/loki.md), [its acquisition module](https://github.com/crowdsecurity/crowdsec/tree/master/pkg/acquisition/modules/loki), and a [2026 report of its outage handling](https://github.com/member87/home-ops/pull/471)
 - [AiSOC](https://github.com/beenuar/AiSOC)
 - [Community Wazuh MCP server](https://github.com/gensecaihq/Wazuh-MCP-Server)
 - [Tracecat — Open Source vs Enterprise](https://github.com/TracecatHQ/tracecat#open-source-vs-enterprise)
-- [Aurora's comparison of open-source AI SRE agents](https://www.aurorasre.ai/blog/open-source-ai-sre-agents-compared) (a competing vendor)
-- [Grafana — O11y-1 Flash](https://grafana.com/blog/introducing-grafana-o11y-1-flash/), an open-weight (Apache-2.0) observability model, a candidate sovereign model for the triage and investigation steps
-- [Elastic acquires Keep](https://www.elastic.co/blog/elastic-and-keep-join-forces)
+- [Grafana's O11y-1 Flash weights](https://huggingface.co/grafanalabs/o11y-1-flash): an open-weight (Apache-2.0) observability model, a candidate sovereign model for the triage and investigation steps
 - In this repository: [the Argus bundle](../../bots/prod-watch/README.md), [the error-watch sentinel intent](../sentry-feedback-loop.md), [state of the art](../state-of-the-art.md)
