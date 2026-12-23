@@ -131,3 +131,16 @@ event only surfaces checkpoint interaction evidence on a PAUSED status.
 - Cross-layer agreement is executable: predicate truth tables + relation
   invariants in store, event-collapse documentation in supervise,
   ExecStatus divergence in runview.
+
+## Addendum (2026-12-23) — `RESUME_INVALID` has persisting writers
+
+`RESUME_INVALID` is no longer reserved. The engine persists it on a run
+fork's child whose replay the claw backend refused
+(`model.ForkReplayRefusal`: the pinned conversation does not replay as is,
+the node holds the `command` tool, or its session is `persist`); the child
+parks `failed_resumable`, and no recipe, automatic resume or fallback route
+re-drives it ([resume](../resume.md)). The runner persists it on a queued
+resume whose codemode quota change it did not apply, and on a resume the
+engine refused before its claim (`Runner.releaseRefusedResume`).
+`LOOP_EXHAUSTED` is persisted by the engine on a loop spent with no exit;
+`JOIN_FAILED` alone stays reserved.

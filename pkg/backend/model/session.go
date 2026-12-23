@@ -40,6 +40,15 @@ func sanitizeClawPersistResume(task *delegate.Task) error {
 		return fmt.Errorf("claw persisted resume: decode conversation: %w", err)
 	}
 	pending := task.ResumePendingToolUseID
+	// A conversation with no pending call is a run fork's pin: the engine
+	// hands a pause's conversation on only beside its pending call
+	// (runtime's pinBackendRehydration). A persisted session cannot resume
+	// on it, and the refusal is the resume spec's (ForkReplayRefusal). A
+	// pending call the conversation does not hold as one unanswered call,
+	// below, is a malformed pause, not a fork's: it stays untyped.
+	if pending == "" {
+		return &ForkReplayRefusal{Kind: ForkReplayPersistedSession, Err: fmt.Errorf("claw persisted resume: node %q: the conversation names no pending tool call, and a persisted session resumes only on one: the replay is refused", task.NodeID)}
+	}
 	uses, results := 0, 0
 	for _, message := range messages {
 		for _, block := range message.Content {
@@ -54,7 +63,7 @@ func sanitizeClawPersistResume(task *delegate.Task) error {
 			}
 		}
 	}
-	if pending == "" || uses != 1 || results != 0 {
+	if uses != 1 || results != 0 {
 		return fmt.Errorf("claw persisted resume: expected exactly one unanswered pending tool call")
 	}
 	messages, _ = sanitizeToolPairs(messages, map[string]struct{}{pending: {}}, true)

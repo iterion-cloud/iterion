@@ -43,6 +43,15 @@ func ClassifyError(err error) ErrorCode {
 	if errors.As(err, &rerr) {
 		return rerr.Code
 	}
+	// A run fork's replay the backend refused (model.ForkReplayRefusal),
+	// read by type before every needle: the pinned conversation is the
+	// problem, and any re-execution either meets the same refusal or, the
+	// pin being consumed by the first execution, runs the node from its
+	// prompt and redoes the parent's work before the fork point. The resume
+	// spec itself is the problem, so nothing automatic re-drives it.
+	if model.IsForkReplayRefusal(err) {
+		return ErrCodeResumeInvalid
+	}
 	// A refused GRANT, read by interface before the tool-failure arm below
 	// and before every needle: a native action's denial reaches here wrapped
 	// as a tool node's failure, and the same IR meets the same

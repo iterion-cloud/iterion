@@ -3012,16 +3012,34 @@ func (e *Engine) restoreCheckpointState(rs *runState, cp *store.Checkpoint, arti
 // cp.NodeID injects them into the input map (fork rehydration). Cleared
 // after the first injection so downstream nodes don't accidentally
 // rehydrate.
+//
+// The conversation is pinned only when it awaits no answer: a run fork's,
+// which carries no BackendPendingToolUseID and which claw replays as it
+// stands. A pause's conversation ends on the call awaiting the operator's
+// answer, and only the pause path answers it (resumeFromPause, which hands
+// claw the pending ID). A failure resume meets one when the pause was
+// cancelled, parked or orphaned: the interaction is gone with the status
+// (store.RunStatus.CarriesPausePointer), and the conversation handed on
+// without its pending call is one claw refuses, typed as a run fork's
+// refusal (RESUME_INVALID). Unpinned, the node runs again from its prompt
+// and asks again. The command narrowing and the stranding fact qualify the
+// conversation and are dropped with it: a run from the prompt is a fresh
+// crossing whose captures join the session. The session id stands on its own.
 func pinBackendRehydration(rs *runState, cp *store.Checkpoint) {
-	if len(cp.BackendConversation) == 0 && cp.BackendSessionID == "" {
+	conversation, narrowing := cp.BackendConversation, cp.BackendCommandNarrowing
+	if cp.BackendPendingToolUseID != "" {
+		conversation, narrowing = nil, nil
+	}
+	stranded := cp.BackendSessionStranded && len(conversation) > 0
+	if len(conversation) == 0 && cp.BackendSessionID == "" {
 		return
 	}
 	rs.resumeBackend = resumeBackendState{
 		nodeID:           cp.NodeID,
-		conversation:     cp.BackendConversation,
-		commandNarrowing: cp.BackendCommandNarrowing,
+		conversation:     conversation,
+		commandNarrowing: narrowing,
 		sessionID:        cp.BackendSessionID,
-		sessionStranded:  cp.BackendSessionStranded,
+		sessionStranded:  stranded,
 	}
 }
 

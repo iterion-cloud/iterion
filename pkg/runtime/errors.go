@@ -392,7 +392,10 @@ var ErrAdmissionStopped = errors.New("runtime: admission stopped by a concurrent
 var ErrStartHasCheckpoint = fmt.Errorf("%w: run already has a checkpoint", ErrAdmissionStopped)
 
 // RemedyOf is the remedy err carries: its RuntimeError's hint, else the one
-// that error's code names (CodeRemedy). Zero when err carries no RuntimeError.
+// its chain's typed refusal names under that error's code (a provider's, a
+// run fork replay's), else the one that code names (CodeRemedy). Every record
+// of a failure reads it: the run document, run_failed, and the runner's
+// run_retry_skipped. Zero when err carries no RuntimeError.
 func RemedyOf(err error) Remedy {
 	var rt *RuntimeError
 	if !errors.As(err, &rt) || rt == nil {
@@ -404,6 +407,11 @@ func RemedyOf(err error) Remedy {
 		}
 		if rt.Code == ErrCodeProviderRequestInvalid {
 			return Remedy{Hint: ProviderRequestRemedy(err)}
+		}
+		if rt.Code == ErrCodeResumeInvalid {
+			if hint := ForkReplayRemedy(err); hint != "" {
+				return Remedy{Hint: hint}
+			}
 		}
 		return CodeRemedy(rt.Code)
 	}
@@ -546,6 +554,28 @@ func CeilingReason(reason string) bool {
 
 // Ceiling says the decline was the run's circumstances' (CeilingReason).
 func (d *LoopDeclined) Ceiling() bool { return CeilingReason(d.Reason) }
+
+// ForkReplayRemedy is the remedy of the run fork replay refusal err's chain
+// carries (model.ForkReplayRefusal), by what was refused; "" when it carries
+// none. The node's first execution spent the pinned conversation, so any
+// later execution runs the node from its prompt and redoes the parent's work
+// before the fork point: an operator's choice, never iterion's.
+func ForkReplayRemedy(err error) string {
+	if !model.IsForkReplayRefusal(err) {
+		return ""
+	}
+	const byHand = "or resume this run by hand to run the node again from its prompt, redoing the parent's work before the fork point — iterion will not retry this by itself"
+	switch model.ForkReplayRefusalKindOf(err) {
+	case model.ForkReplayConversation:
+		return "the conversation the run fork pins at this turn does not replay as is: fork the parent again at another turn of the node, " + byHand
+	case model.ForkReplayCommandTool:
+		return "a run fork cannot carry the workspace command narrowing of a node that holds the `command` tool, at any of its turns: fork the parent at another node, " + byHand
+	case model.ForkReplayPersistedSession:
+		return "a `session: persist` node resumes only on a pending call, which a run fork's conversation never holds, at any of its turns: fork the parent at another node, " + byHand
+	default:
+		return "the run fork's replay was refused: fork the parent again elsewhere, " + byHand
+	}
+}
 
 // ProviderRequestRemedy keeps the provider's explanation available to an
 // operator changing the request, bounded before reaching persisted hints.

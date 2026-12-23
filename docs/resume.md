@@ -192,6 +192,26 @@ auto-resume list. The downgrade fires only on a cause that PROVES nothing was
 sent; an unrecognised failure stays ambiguous, because guessing in that
 direction is what duplicates a mutation.
 
+**A refused run fork replay is `RESUME_INVALID`.** A run fork's child
+resumes its node from the conversation the fork pins; when claw refuses to
+replay it (the conversation does not replay as is, the node holds the
+`command` tool, or the node's session is `persist`,
+[backends](backends.md)), the refusal is the resume spec's, and the node's
+first execution has spent the pin. The child parks `failed_resumable` under
+`RESUME_INVALID`: no recipe retries it in the run
+([`ResumeInvalidRecipe`](../pkg/runtime/recovery/recovery.go)), no automatic
+resume re-drives it, and the node's fallback chain does not walk, since any
+of those would run the node from its prompt and redo the parent's work
+before the fork point. A manual resume does exactly that, on purpose. The
+run's error carries the remedy for what was refused
+([`ForkReplayRemedy`](../pkg/runtime/errors.go)): a refused conversation
+may replay from another turn of the node, while a `command` or `session:
+persist` node is refused at every turn.
+
+A cancelled or parked claw pause is not a fork: its failure resume does not
+hand claw the pause's conversation without its pending call, so the node runs
+again from its prompt and asks again.
+
 The bar for *deterministic* is deliberately high: a resume **re-executes
 the failing node** on freshly resolved inputs, so anything an LLM decided
 — a `SCHEMA_VALIDATION` on an agent's output, a `NO_OUTGOING_EDGE` chosen

@@ -1674,7 +1674,11 @@ func (e *ClawExecutor) dispatchChain(
 		})
 		noteSpend(backendName, task, result)
 
-		if ctx.Err() != nil || errtrack.IsAmbiguousEffect(err) || acpProgressEffected(progress) {
+		// A refused run fork replay is the resume spec's failure, not this
+		// route's: a later route is handed the same pinned conversation, or
+		// none and then runs the node from its prompt, redoing the parent's
+		// work before the fork point. No later route may serve it.
+		if ctx.Err() != nil || errtrack.IsAmbiguousEffect(err) || acpProgressEffected(progress) || IsForkReplayRefusal(err) {
 			return stop(err)
 		}
 		cat := delegate.ClassifyFallback(err, isDelegateRetryable(err))

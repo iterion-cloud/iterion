@@ -577,13 +577,16 @@ func emitFatal(dispatcher *proxyDispatcher, stderr io.Writer, task *delegate.IOT
 	return err
 }
 
-// clawRunnerResult preserves the provider cause beside the diagnostic string.
-// Older launchers still read Error; newer ones never infer a refusal from it.
+// clawRunnerResult preserves the typed causes the launcher reads — an
+// undecided effect, a refused run fork replay, a provider refusal — beside the
+// diagnostic string. Older launchers still read Error; newer ones never infer
+// a refusal from it.
 func clawRunnerResult(result delegate.Result, err error) delegate.IOResult {
 	ioRes := delegate.ToIOResult(result)
 	if err != nil {
 		ioRes.Error = err.Error()
 		ioRes.AmbiguousEffect = errtrack.IsAmbiguousEffect(err)
+		ioRes.ForkReplayRefusal = string(model.ForkReplayRefusalKindOf(err))
 		var provider *api.APIError
 		if errors.As(err, &provider) {
 			ioRes.ProviderError = provider
