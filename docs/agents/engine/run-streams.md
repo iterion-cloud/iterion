@@ -16,6 +16,7 @@ original identity, format, namespace, parent presence and authorization.
 Reconnects revalidate that observation; they never select a successor's codec,
 collection or tenant. A privileged caller still selects the parent's canonical
 tenant. Returned filters cannot mutate the retained selection.
+Protocol one reads `run_data_v1_*` by birth `data_namespace`.
 
 A present historical header with an empty birth differs from an absent parent.
 Neither becomes an invented format-one binding. Headerless opaque logs preserve
