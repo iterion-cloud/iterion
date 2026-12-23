@@ -734,7 +734,7 @@ func withheldSweep(org identity.Org, failures []error) error {
 		shown = failures[:withheldFailuresShown]
 		more = fmt.Sprintf(" (the first %d shown, %d more in the per-run warnings)", withheldFailuresShown, len(failures)-withheldFailuresShown)
 	}
-	return fmt.Errorf("orgsweep: purge org %s: %d run(s) could not be deleted, the Mongo sweep is withheld until they are%s: %w", org.ID, len(failures), more, errors.Join(shown...))
+	return fmt.Errorf("orgsweep: purge org %s: %d run(s) could not be deleted, the Mongo sweep is withheld until they are%s (a refusal no retry changes needs the record repaired, or the org named in %s to sweep past it, its objects abandoned in the bucket): %w", org.ID, len(failures), more, ForceSweepEnv, errors.Join(shown...))
 }
 
 func (p *Purger) deleteMany(ctx context.Context, coll string, filter bson.M) (int64, error) {

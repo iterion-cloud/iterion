@@ -376,9 +376,70 @@ func (s *Store) claimValueCleanup(ctx context.Context, id string, target valueDe
 		return claim, false, err
 	}
 	if taken.MatchedCount != 1 {
-		return claim, false, store.ErrRunConflict
+		return claim, false, s.unclaimableCleanup(ctx, id, target)
 	}
 	return valueCleanupClaim{At: now, Kept: now, Live: true}, true, nil
+}
+
+// unclaimableCleanup answers a claim (claimValueCleanup) that matched no
+// record, in the transaction ctx whose own read decided the claim could be
+// taken. The claim is written under the tombstone's canonical deleted_at
+// (valueDeletionFilter); a record that, read again in the same transaction,
+// does not hold there the deletion instant its decode reads (target.At) —
+// its deletion marked under another spelling of the key, under a repeated
+// key, or as another BSON type — is matched by no claim, on this pass or the
+// next: the refusal says so, naming the run and what the record holds,
+// rather than reading like a race a retry outlives. It stays
+// store.ErrRunConflict, the answer every delete gives a record that no longer
+// matches its read.
+func (s *Store) unclaimableCleanup(ctx context.Context, id string, target valueDeletion) error {
+	raw, err := s.runs.FindOne(ctx, withTenantFilter(ctx, bson.M{"_id": id}), options.FindOne().SetProjection(bson.M{"data_headers": runDeletionEntriesExpr()})).Raw()
+	if err != nil {
+		return fmt.Errorf("store/mongo: delete run %s: its pending tombstone matched no cleanup claim, and reading it again failed: %w: %w", id, err, store.ErrRunConflict)
+	}
+	holds := canonicalDeletionInstant(raw.Lookup("data_headers"), target.At)
+	if holds == "" {
+		return fmt.Errorf("store/mongo: delete run %s: its pending tombstone holds its deletion instant under the canonical deleted_at, yet matched no cleanup claim: %w", id, store.ErrRunConflict)
+	}
+	return fmt.Errorf("store/mongo: delete run %s: its pending tombstone does not hold its canonical deleted_at (%s), so no delete can claim its cleanup: this refusal is permanent until the record is repaired, not a race to retry: %w", id, holds, store.ErrRunConflict)
+}
+
+// canonicalDeletionInstant says how entries — a record's deletion mark
+// entries as runDeletionEntriesExpr shows them — fail to hold at under the
+// canonical deleted_at key, and "" when they hold it there.
+func canonicalDeletionInstant(entries bson.RawValue, at time.Time) string {
+	values, err := entries.Array().Values()
+	if err != nil {
+		return fmt.Sprintf("its deletion mark entries do not read: %v", err)
+	}
+	var canonical []bson.RawValue
+	var others []string
+	for _, entry := range values {
+		document, ok := entry.DocumentOK()
+		if !ok {
+			return "its deletion mark entries do not read"
+		}
+		key, _ := document.Lookup("k").StringValueOK()
+		if key == "deleted_at" {
+			canonical = append(canonical, document.Lookup("v"))
+		} else {
+			others = append(others, key)
+		}
+	}
+	switch {
+	case len(canonical) == 0:
+		return fmt.Sprintf("its deletion is marked under %s alone", strings.Join(others, ", "))
+	case len(canonical) > 1:
+		return fmt.Sprintf("deleted_at is repeated %d times", len(canonical))
+	}
+	stored, ok := canonical[0].TimeOK()
+	switch {
+	case !ok:
+		return fmt.Sprintf("deleted_at is BSON %s, not the date %s its decode reads", canonical[0].Type, at.UTC().Format(valueCleanupInstantLayout))
+	case !stored.Equal(at):
+		return fmt.Sprintf("deleted_at is %s, not the instant %s its decode reads", stored.UTC().Format(valueCleanupInstantLayout), at.UTC().Format(valueCleanupInstantLayout))
+	}
+	return ""
 }
 
 // renewValueCleanupClaim keeps the cleanup claim target holds: it moves to
@@ -441,7 +502,9 @@ func (s *Store) clearRunDeletionMark(ctx context.Context, guard bson.M, shown ru
 // (beginValueDeletion), so a protocol-1 tombstone without it was written by a
 // binary blind to the data header, whose cleanup swept the legacy namespaces
 // only: it is refused, named, and no delete takes its cleanup as complete nor
-// prune reaps it.
+// prune reaps it. A state that is not a boolean is refused the same way, the
+// refusal naming the run, the field and its BSON type: it is
+// store.ErrRunMetadataUndecodable, final — no retry reads it otherwise.
 func valueCleanupPending(raw bson.Raw, r *store.Run) (bool, error) {
 	v := raw.Lookup(valueCleanupPendingField)
 	if v.Type == 0 {
@@ -452,7 +515,7 @@ func valueCleanupPending(raw bson.Raw, r *store.Run) (bool, error) {
 	}
 	pending, ok := v.BooleanOK()
 	if !ok {
-		return false, fmt.Errorf("store/mongo: invalid cleanup state")
+		return false, fmt.Errorf("store/mongo: run %s: invalid cleanup state: %s is BSON %s, not a boolean; no delete finishes this tombstone and no prune reaps it until the record is repaired: %w", r.ID, valueCleanupPendingField, v.Type, store.ErrRunMetadataUndecodable)
 	}
 	return pending, nil
 }
