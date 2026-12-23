@@ -108,7 +108,8 @@ func (claimAfterListing) Entries(context.Context) ([]migrate.Entry, error) { ret
 // sealing and MFA step, read again after the listing. With the exact-births
 // token among its tokens, a fleet (a draining runner included) and applies
 // that carry the epoch's capabilities and the token are understood; without
-// it, each site refuses them.
+// it, each site refuses them. Each arm sets the token seam itself, so the
+// test holds whatever store.CapabilityTokens answers.
 func TestOfflineResetUnderstandsTheCapabilityTokensItAdvertises(t *testing.T) {
 	caps := slices.Concat(compiledEpoch().Capabilities, []string{store.ExactBirthsToken})
 	fleet := []queue.FleetMember{
@@ -141,6 +142,7 @@ func TestOfflineResetUnderstandsTheCapabilityTokensItAdvertises(t *testing.T) {
 				}
 			})
 			t.Run("not advertised", func(t *testing.T) {
+				withCapabilityTokens(t)
 				_, err := checkResetPolicy(t.Context(), tc.ledger, tc.ledger, tc.assume, nil)
 				if err == nil || !strings.Contains(err.Error(), tc.refusal) {
 					t.Fatalf("a binary without %s answered %v, want the refusal %q", store.ExactBirthsToken, err, tc.refusal)
