@@ -27,6 +27,7 @@ For the architectural trade-off against prompt-only orchestration, read [why-not
 - [Iterion feature inventory](comparisons/feature-inventory.md) — 140 criteria across 16 categories.
 - [Methodology and sources](comparisons/methodology.md) — capability scope and proposed integrations.
 - [Live agents — OpenMausBot, mapped onto iterion](references/live-agents-openmausbot.md) — what an always-on personal-agent product does that a parked run does not, the gap, and what is not pursued. Read it before proposing a long-lived agent or a crew.
+- [Argus (prod-watch) — the production-watch landscape](references/prod-watch-landscape.md) — the ambition (every production problem of one application, cyberattacks first) against the open-source detectors, SIEMs and AI SRE/SOC agents, what could replace Argus, what to integrate into it, and the recommendation. Read it before extending Argus or challenging its usefulness.
 
 ## Author `.bot` workflows
 
