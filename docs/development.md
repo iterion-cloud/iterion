@@ -227,8 +227,9 @@ quarantined flakes are skipped as in `tests.yml`.
   `GOOS=windows GOARCH=amd64 CGO_ENABLED=0` over the inherited environment,
   from Linux, in the required unit tests: the packages of every lane run,
   with that run's `-tags`; every `notPortedStops` package, whose test binary
-  does compile for Windows; and each of those it vets without tags once more
-  under `-tags iterion_exact`, the tag of the Exact test files. A test file
+  does compile for Windows; and each of those once more with
+  `iterion_exact`, the tag of the Exact test files, added to its tags
+  (`-tags desktop,iterion_exact` for the desktop). A test file
   that compiles on Unix alone — an `int` descriptor where Windows wants a
   `syscall.Handle` (#4586), a `syscall.Mkfifo` without a `!windows`
   constraint — fails there instead of reaching the advisory lane as

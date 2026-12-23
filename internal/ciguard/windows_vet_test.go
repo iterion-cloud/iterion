@@ -19,9 +19,9 @@ var windowsVetEnv = []string{"GOOS=windows", "GOARCH=amd64", "CGO_ENABLED=0"}
 // TestWindowsTestBinariesCompileForWindows type-checks for Windows, from
 // Linux, the test binaries of every package the lane runs (with each run's
 // build tags) and of every package windowsLaneNotPorted keeps out of the
-// lane whose test binary compiles there (notPortedStops), each package it
-// vets without tags once more under `-tags iterion_exact`, the tag of the
-// Exact test files: `go vet -mod=vendor` with GOOS=windows and
+// lane whose test binary compiles there (notPortedStops), each package once
+// more with `iterion_exact`, the tag of the Exact test files, added to its
+// tags (withExactPass): `go vet -mod=vendor` with GOOS=windows and
 // CGO_ENABLED=0. A test file that compiles on Unix alone — an int
 // descriptor where Windows wants a syscall.Handle, a syscall.Mkfifo without a
 // `!windows` constraint — fails here, in the required unit tests, instead of
@@ -42,7 +42,7 @@ func TestWindowsTestBinariesCompileForWindows(t *testing.T) {
 			byTags[""] = append(byTags[""], "./"+dir)
 		}
 	}
-	byTags["iterion_exact"] = append(byTags["iterion_exact"], byTags[""]...)
+	withExactPass(byTags)
 
 	for _, tags := range slices.Sorted(maps.Keys(byTags)) {
 		args := []string{"vet", "-mod=vendor"}
@@ -60,6 +60,43 @@ func TestWindowsTestBinariesCompileForWindows(t *testing.T) {
 			}
 			t.Errorf("%s go %s: %v — a test file of these packages does not compile for Windows; port it (a `//go:build unix` file and its `_windows_test.go` twin) or constrain it (`//go:build !windows`):\n%s", strings.Join(windowsVetEnv, " "), strings.Join(args, " "), err, out)
 		}
+	}
+}
+
+// withExactPass adds to byTags, for each tag set it holds, the same packages
+// under that set plus iterion_exact: "" gives "iterion_exact", "desktop"
+// gives "desktop,iterion_exact". A set that already holds iterion_exact
+// adds nothing.
+func withExactPass(byTags map[string][]string) {
+	for _, key := range slices.Sorted(maps.Keys(byTags)) {
+		if slices.Contains(strings.Split(key, ","), "iterion_exact") {
+			continue
+		}
+		exact := strings.TrimPrefix(key+",iterion_exact", ",")
+		byTags[exact] = append(byTags[exact], byTags[key]...)
+	}
+}
+
+// TestWithExactPassCoversEveryTagSet: the Exact pass vets the packages of
+// every tag set once more with iterion_exact added, so a desktop Exact test
+// file (`//go:build desktop && iterion_exact`) is type-checked for Windows
+// as an untagged package's is, and a set that holds the tag already is not
+// vetted twice.
+func TestWithExactPassCoversEveryTagSet(t *testing.T) {
+	byTags := map[string][]string{
+		"":              {"./pkg/a"},
+		"desktop":       {"./cmd/b/..."},
+		"iterion_exact": {"./pkg/c"},
+	}
+	withExactPass(byTags)
+	want := map[string][]string{
+		"":                      {"./pkg/a"},
+		"desktop":               {"./cmd/b/..."},
+		"iterion_exact":         {"./pkg/c", "./pkg/a"},
+		"desktop,iterion_exact": {"./cmd/b/..."},
+	}
+	if !maps.EqualFunc(byTags, want, slices.Equal) {
+		t.Errorf("withExactPass gives %v, want %v", byTags, want)
 	}
 }
 
