@@ -23,9 +23,11 @@ Read [the production-watch landscape study](../../docs/references/prod-watch-lan
 first. It sets the ambition — every production problem of one application,
 suspicious activity and cyberattacks first — against the open-source tools
 that already exist. It says what could replace Argus, which detectors to
-integrate rather than rewrite (CrowdSec, Sigma rules, Alertmanager), where
-HolmesGPT fits, and what only Argus builds (per-application correlation, LLM
-triage that can never silence an alert, user-data leak detection). It ends
+integrate rather than rewrite (CrowdSec, Sigma rules as Grafana-managed
+alerts, a standalone Alertmanager through a new lane), where HolmesGPT fits,
+and what only Argus would build (per-application correlation, LLM triage that
+can never silence a detector's alert — an invariant the study proposes —,
+user-data leak detection). It ends
 with the conditions that would reopen the question.
 
 ## Shape

@@ -38,7 +38,8 @@ adopts the recommendation, the choice lands as an ADR that links this page.
   - HolmesGPT `8b4a82dc1`: toolsets, operator docs, safety docs, eval fixture
     names, no redaction code;
   - CrowdSec `78e6de2a6`;
-  - AiSOC `7b23cccb2`: licence, contributors, README, agent threat model;
+  - AiSOC `7b23cccb2`: licence, contributors, README, agent threat model,
+    closure policy (`services/agents/app/closure/`);
   - Tracecat `f13a55c9a`: README, *Enterprise Edition* and *Open Source vs
     Enterprise*;
   - pySigma-backend-loki `85fd0a789`: licence and output formats.
@@ -153,7 +154,7 @@ Excluded as not genuinely open source:
 
 | Project | What it is | Caveats |
 |---|---|---|
-| AiSOC (AGPL-3.0) | A complete AI SOC: alert fusion, 3,368 executable rules (its README), agent triage and investigation, a replayable ledger of every agent step, a local model by default. Injection-hardened: evidence fenced by a per-run nonce, a prompt-injection guard, personal data pseudonymized before the model, the output re-validated against a schema, injection evals on every PR. | Created in May 2026. One main maintainer (about 1,570 of the visible commits), backed by Cyble (no gated modules, per its README). Relicensed from MIT to AGPL midway. About 16 containers and 8 GB. Security only, and its triage may auto-close alerts. Watch it, do not adopt it. |
+| AiSOC (AGPL-3.0) | A complete AI SOC: alert fusion, 3,368 executable rules (its README), agent triage and investigation, a replayable ledger of every agent step, a local model by default. Injection-hardened: evidence fenced by a per-run nonce, a prompt-injection guard, personal data pseudonymized before the model, the output re-validated against a schema, injection evals on every PR. | Created in May 2026. One main maintainer (about 1,570 of the visible commits), backed by Cyble (no gated modules, per its README). Relicensed from MIT to AGPL midway. About 16 containers and 8 GB. Security only. Its triage auto-closes alerts only where a tenant has enabled a closure policy — off by default, with a kill switch. Watch it, do not adopt it. |
 | Community Wazuh MCP servers (MIT) | About sixty (61 in the README of the one read) triage, hunting and response tools over Wazuh for any agent; redact credentials before the model | They presuppose Wazuh, and redaction covers credentials, not personal data |
 | HolmesGPT (Apache-2.0, CNCF Sandbox) | Operations investigation | **No attack-detection scope**: none of its 294 eval scenarios is about detecting an attack (the ten that touch security test HolmesGPT's own secret handling and injection resistance); its only security-flavoured toolsets observe the node level (Cilium/Hubble security events, Inspektor Gadget traces) |
 
@@ -219,13 +220,14 @@ Its gaps for Argus's purpose:
 | Replacement | Covers | Does not cover | For whom |
 |---|---|---|---|
 | Wazuh, Prometheus/Alertmanager and HolmesGPT, plus an agent on a Wazuh MCP server | Everything, at organisation scale | No per-application view. Four platforms to operate. No protection of user data from the model. No leak detection. | An organisation building a SOC — a platform or security-office decision, not a product team's |
-| AiSOC | Security, with injection-hardened LLM triage and an auditable ledger | Resources, failures, class-based leak detection (NIR, IBAN). Its triage may auto-close alerts. Very young, single main maintainer. | A security team willing to bet on an emerging project |
+| AiSOC | Security, with injection-hardened LLM triage and an auditable ledger | Resources, failures, class-based leak detection (NIR, IBAN). Its triage auto-closes alerts wherever a tenant opts in (off by default). Very young, single main maintainer. | A security team willing to bet on an emerging project |
 | CrowdSec, Alertmanager, error tracking and HolmesGPT, without Argus | Detection in all three domains, cheaply | Three separate alert streams, no correlation, no LLM security triage, no leak detection, no unified proof of life | A team content with siloed alerts and human triage |
 
 None of them keeps what Argus is for:
 
 - one view per application;
-- LLM triage that can never silence a detector's alert;
+- LLM triage that can never silence a detector's alert (the invariant this
+  study proposes);
 - user-data leak detection.
 
 ---
@@ -272,7 +274,9 @@ What it requires writing:
 - the security triage node and its eval scenarios, prompt-injection attempts
   included;
 - the CrowdSec lane;
-- the halt-on-leak policy.
+- the halt-on-leak policy;
+- a lane for a standalone Alertmanager, if the target's rules run in
+  Prometheus or a Loki ruler rather than in Grafana.
 
 ### Embedding HolmesGPT
 
@@ -292,7 +296,7 @@ Python SDK.
 |---|---|
 | As an iterion agent backend next to claw | **Excluded** by [ADR-178](../adr/178-claw-is-the-only-harness.md): claw is the only harness. Every delegate re-implements credentials, metering, the permission gate, session resume, MCP and events. |
 | A Helm-deployed service, called by an Argus tool node on a new incident | Works and stays simple. But it is one more system to operate, and its model configuration lives outside the database cascade. |
-| An ephemeral CLI inside the run, in a workflow sandbox image that carries HolmesGPT | **Preferred.** iterion runs a workflow in a declared image (`sandbox: { mode: inline, image: … }`, see the [sandbox page](../agents/backends/sandbox.md)). The run stays the unit, nothing runs between incidents, and a masking proxy can run in the same run in front of HolmesGPT's sources. Its bash toolset must be off, since the run's secrets are mounted as files (see its gaps above). **Feasibility not tested.** |
+| An ephemeral CLI inside the run, in a workflow sandbox image that carries HolmesGPT | **Preferred.** iterion runs a workflow in a declared image (`sandbox: { mode: inline, image: … }`, see the [sandbox page](../agents/backends/sandbox.md)). The run stays the unit, nothing runs between incidents, and a masking proxy can run in the same run in front of HolmesGPT's sources. It needs its bash toolset off, or no secret mounted where it runs, since the run's secrets are mounted as files (see its gaps above). **Feasibility not tested.** |
 | The same packaged as a catalog "investigator" bot | Reusable by Argus and by other bots |
 | Rebuild investigation as a claw node with open MCP tools (mcp-grafana) | Fully native, but loses HolmesGPT's toolsets (the open-source HolmesGPT consumes MCP; it does not serve its toolsets over MCP) and its evals |
 
@@ -332,10 +336,11 @@ second point. Resolve both before the integration lands.
     server-controlled links).
   - AiSOC fences evidence with a per-run nonce, pseudonymizes personal data
     before the model, re-validates the output against a schema and gates
-    every PR on prompt-injection evals — but its triage may auto-close alerts.
-  - No open project found combines deterministic detection, a fenced input, a
-    verified output and a no-silencing rule. AiSOC comes closest; the
-    no-silencing rule is what it lacks.
+    every PR on prompt-injection evals, and keeps automatic closure off until
+    a tenant enables it (kill switch included).
+  - No open project found makes "the LLM never silences a detector's alert" a
+    rule that cannot be overridden. AiSOC comes closest, with a default-deny
+    an operator can lift.
 - **"The LLM never silences or downgrades a detector's alert" should become an
   Argus invariant**, held by a test. It is not written in the epic's design
   today; adopting it is a design change. It is what makes an LLM acceptable inside
@@ -367,7 +372,9 @@ second point. Resolve both before the integration lands.
    - CrowdSec in detect-only mode reading the target's logs from Loki, with
      the community web scenarios;
    - a handful of Sigma web rules converted with the `grafana_alerting`
-     output into Grafana-managed alerts.
+     output into Grafana-managed alerts, with `noDataState` and
+     `execErrState` changed from the generated `OK` (to `Alerting` and
+     `Error`), so a failing rule never reads as quiet.
 
    Measure the alert volume, the noise share, and what deserved a reaction.
 3. **A CrowdSec lane in Argus**, and a first level of per-application
@@ -403,8 +410,8 @@ second point. Resolve both before the integration lands.
 - A **mature** open-source project covers security, operations and errors per
   application with LLM triage. Watch AiSOC's trajectory and HolmesGPT's
   scope.
-- HolmesGPT gains masking before the model and output verification, or a
-  security scope.
+- HolmesGPT gains masking before the model and output verification, or an
+  attack-detection scope.
 - The platform or the security office deploys a SOC. Argus then becomes a
   feeder and a per-app view, and its own security triage may shrink.
 - The target's ingress logs turn out to be unreachable by the team. Web-attack
