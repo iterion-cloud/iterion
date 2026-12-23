@@ -100,12 +100,14 @@ func (l *shareDeleteLock) Unlock() error {
 // shares read, write and delete. gofrs opens the lock file with os.OpenFile,
 // which never shares delete: while it holds the file, no other open may ask
 // for the delete access that renaming or removing the file needs. This
-// opener's handle grants it, so the directory holding the lock file can be
-// renamed while the lock is held (lock_share_delete_windows_test.go), and the
-// LockFileEx lock, which belongs to the handle and not to the path, follows
-// it. It locks the writers' byte range (streamWriterLockOffset/Length, gofrs'
-// own), so it conflicts with lockFile, with tryStreamReadLock and with itself.
-// It creates the file and its parent when missing and never removes either.
+// opener's handle grants that access to the lock file itself
+// (lock_share_delete_windows_test.go). It does not make the directory holding
+// the lock file renamable: Microsoft's FILE_RENAME_INFORMATION reference says
+// a directory cannot be renamed while a file inside it has open handles, and
+// names no exception for a handle that shares delete. It locks the writers'
+// byte range (streamWriterLockOffset/Length, gofrs' own), so it conflicts with
+// lockFile, with tryStreamReadLock and with itself. It creates the file and
+// its parent when missing and never removes either.
 //
 // No store path takes this lock. A removal racing it is not refused with the
 // sharing violation lockFileHeld recognizes for a held gofrs lock, so a caller

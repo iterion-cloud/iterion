@@ -89,9 +89,8 @@ const objectAttributesLength = 6 * (4 << (^uintptr(0) >> 63))
 
 // reopenDirForSync opens a second handle, with FILE_WRITE_DATA, on the
 // directory f holds: NtCreateFile with f's handle as RootDirectory and an empty
-// ObjectName. The handle shares read, write and delete, as os.Root's do, so it
-// never makes a concurrent open, rename or removal fail, and it is not
-// inherited by child processes. The caller closes it.
+// ObjectName. The handle shares read, write and delete, as os.Root's do, and
+// it is not inherited by child processes. The caller closes it.
 func reopenDirForSync(f *os.File) (windows.Handle, error) {
 	name, err := windows.NewNTUnicodeString("")
 	if err != nil {
