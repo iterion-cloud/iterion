@@ -262,6 +262,69 @@ func TestClawCommand_AllowedToolsNarrowsTheGenerationScope(t *testing.T) {
 	}
 }
 
+// A command file's encoding does not change what its `allowed-tools:`
+// does to the generation: saved with CRLF endings, a UTF-8 byte order mark,
+// or both, it narrows the scope exactly as its LF twin does, and its answer
+// carries the body without the YAML header. Read as body instead, the
+// header leaves the scope inactive — every tool of the node stays
+// available — and reaches the model as prompt text. The declared-empty row
+// narrows to the always-allowed trio, so a file that says "no tools" never
+// means "all tools".
+//
+// Mutation: drop the byte-order-mark TrimPrefix in the commands package's
+// stripFrontmatter and the two mark rows leave the scope inactive
+// (Allows("bash") true) with the header in the answer; drop the CRLF fold
+// and the two CRLF rows do.
+func TestClawCommand_EncodedFrontmatterNarrowsTheScopeLikeItsLFTwin(t *testing.T) {
+	for _, tc := range []struct {
+		name, content string
+		readAllowed   bool
+	}{
+		{"lf", "---\nallowed-tools: [Read]\n---\nShip it.\n", true},
+		{"crlf", "---\r\nallowed-tools: [Read]\r\n---\r\nShip it.\r\n", true},
+		{"bom", "\ufeff---\nallowed-tools: [Read]\n---\nShip it.\n", true},
+		{"bom-crlf", "\ufeff---\r\nallowed-tools: [Read]\r\n---\r\nShip it.\r\n", true},
+		{"bom-empty", "\ufeff---\nallowed-tools: []\n---\nShip it.\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := writeCommandFile(t, tc.name, tc.content)
+			reg := NewRegistry()
+			if err := RegisterClawCommand(reg, ws, 0); err != nil {
+				t.Fatalf("RegisterClawCommand: %v", err)
+			}
+			scope := &CommandScope{}
+			raw, err := json.Marshal(map[string]any{"name": tc.name})
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			out, err := mustCommandTool(t, reg).Execute(WithCommandScope(context.Background(), scope), raw)
+			if err != nil {
+				t.Fatalf("execute: %v", err)
+			}
+			if !scope.Active() {
+				t.Errorf("scope inactive after /%s: its allowed-tools was read as absent, the node keeps every tool", tc.name)
+			}
+			if scope.Allows("bash") {
+				t.Errorf("Allows(bash) = true after /%s, want bash narrowed away", tc.name)
+			}
+			if got := scope.Allows("read_file"); got != tc.readAllowed {
+				t.Errorf("Allows(read_file) = %v after /%s, want %v", got, tc.name, tc.readAllowed)
+			}
+			if !strings.Contains(out, "narrowed your tool surface") {
+				t.Errorf("answer = %q, want the narrowing notice", out)
+			}
+			for _, leaked := range []string{"allowed-tools", "---", "\ufeff", "\r"} {
+				if strings.Contains(out, leaked) {
+					t.Errorf("answer = %q carries %q: the header and the encoding stay out of the prompt", out, leaked)
+				}
+			}
+			if !strings.HasSuffix(out, "Ship it.") {
+				t.Errorf("answer = %q, want it to end with the body", out)
+			}
+		})
+	}
+}
+
 // writeCommandFileAt plants a second command in an existing workspace (the
 // helper writeCommandFile builds a fresh one).
 func writeCommandFileAt(t *testing.T, ws, name, body string) {
