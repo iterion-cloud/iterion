@@ -31,9 +31,9 @@
 // classification tables blanked — a test holds the two tables equal — plus
 // the chart and the Dockerfiles; it never reads this package, so the
 // registry cannot certify itself. internal/envtrust's claude_code freeze
-// test skips only envtrust's own inventory, so registry.go keeps every
-// frozen knob spelled for it: the stale-row check here is what reports a
-// knob whose last reader left.
+// test skips registry.go as it skips envtrust's own inventory, so a frozen
+// knob whose last reader left is reported there as well as by the stale-row
+// check here.
 //
 // The agreement test holds each class to the gates of internal/envtrust —
 // Credential exactly where CredentialShapedName answers, Guard, EngineChild
