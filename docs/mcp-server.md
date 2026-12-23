@@ -135,6 +135,19 @@ birth the run has no document: `local_run_get` answers *not found*
 `local_run_cancel` cannot reach the run by its ID — wait for the birth,
 or stop the runner by the `runner_pid` the answer gives.
 
+The stdio server answers one request at a time: while `local_run`
+waits, it answers no other request, `tools/list` included, and a
+client's `notifications/cancelled` does not end the wait. Keep
+`start_timeout` short when other calls must not stall: `starting` is a
+normal answer, and `local_run_get` follows the run from there.
+
+A runner whose exit reaches the wait with the birth (it births the run,
+then ends, before the wait reads the run) is answered born; a non-zero
+exit status adds a warning naming it and the stderr file: no process
+executes the run any more, whatever status it reads. A runner that ends
+before the birth leaves no run directory behind: its reaper removes the
+`.pid` and the empty `runs/<run_id>/` the `.pid` created.
+
 Once the runner is spawned, every answer names the file its stderr goes
 to — `runner_stderr` in a result, the path in an error's text:
 `<store>/.operatormcp-runners/<run_id>.stderr`, outside `runs/`, created

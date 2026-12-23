@@ -1,13 +1,17 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 	"github.com/iterion-cloud/iterion/pkg/store"
 	"github.com/iterion-cloud/iterion/pkg/store/storetest"
 )
@@ -104,5 +108,121 @@ func TestBackgroundRunBirthsNoRunADeletionRemoved(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(state, "runs", "bg", "run.json")); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("the refused background run wrote a record beside the deleted run's tombstone: %v", err)
+	}
+}
+
+// backgroundCancelSource is a bot of one agent node: its executor decides
+// how long the node runs.
+const backgroundCancelSource = `prompt work_prompt:
+  Work.
+
+schema worked:
+  ok: bool
+
+agent work:
+  model: "test-model"
+  output: worked
+  user: work_prompt
+
+workflow cancel_probe:
+  worktree: none
+  sandbox: none
+  entry: work
+  work -> done
+`
+
+// blockingExecutor runs every node until its context ends, and closes
+// started once the first node runs.
+type blockingExecutor struct {
+	started chan struct{}
+	once    sync.Once
+}
+
+func (e *blockingExecutor) Execute(ctx context.Context, _ ir.Node, _ map[string]any) (map[string]any, error) {
+	e.once.Do(func() { close(e.started) })
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// cancelWhileExecuting runs launch under a context it cancels once the
+// launch's node runs on executor, and waits for the launch to end.
+func cancelWhileExecuting(t *testing.T, executor *blockingExecutor, launch func(context.Context) error) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- launch(ctx) }()
+	select {
+	case <-executor.started:
+	case err := <-done:
+		t.Fatalf("the launch ended before its node ran: %v", err)
+	case <-time.After(time.Minute):
+		t.Fatal("the launch's node did not start within a minute")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Minute):
+		t.Fatal("the cancelled launch did not end within a minute")
+	}
+}
+
+// TestCancelledBackgroundRunRemovesTheSpawnersPID (#4418): a managed runner
+// whose context ends while its run executes (the SIGTERM local_run_cancel
+// sends, a --timeout) still removes, as it ends, the .pid its spawner wrote
+// before the birth: the removal runs under the run's binding, past the
+// context's cancellation.
+func TestCancelledBackgroundRunRemovesTheSpawnersPID(t *testing.T) {
+	opts, state := backgroundBirthLaunch(t)
+	writeFile(t, opts.File, backgroundCancelSource)
+	opts.Vars = nil
+	pids := store.AsPIDStore(store.Open(state))
+	if err := pids.WritePIDFile("bg", 4242); err != nil {
+		t.Fatal(err)
+	}
+	executor := &blockingExecutor{started: make(chan struct{})}
+	opts.Executor = executor
+	cancelWhileExecuting(t, executor, func(ctx context.Context) error {
+		return RunRun(ctx, opts, &Printer{W: io.Discard, Format: OutputJSON})
+	})
+	if got := observeStoreRun(t, state, "bg"); got.Status != store.RunStatusCancelled {
+		t.Fatalf("the cancelled background run reads status %s, want cancelled", got.Status)
+	}
+	if pid, err := pids.ReadPIDFile("bg"); err != nil || pid != 0 {
+		t.Fatalf("the cancelled background run left its spawner's .pid: pid=%d err=%v", pid, err)
+	}
+}
+
+// TestCancelledBackgroundResumeRemovesTheSpawnersPID (#4418): a managed
+// resume (`iterion resume --background`, spawned by the studio or the
+// operator MCP's local_resume) whose context ends while the run executes
+// still removes, as it ends, the .pid its spawner wrote: the removal runs
+// under the run's binding, past the context's cancellation.
+func TestCancelledBackgroundResumeRemovesTheSpawnersPID(t *testing.T) {
+	opts, state := backgroundBirthLaunch(t)
+	writeFile(t, opts.File, backgroundCancelSource)
+	opts.Vars = nil
+	opts.Background = false
+	first := &blockingExecutor{started: make(chan struct{})}
+	opts.Executor = first
+	cancelWhileExecuting(t, first, func(ctx context.Context) error {
+		return RunRun(ctx, opts, &Printer{W: io.Discard, Format: OutputJSON})
+	})
+	if got := observeStoreRun(t, state, "bg"); got.Status != store.RunStatusCancelled {
+		t.Fatalf("fixture: the cancelled run reads status %s, want cancelled", got.Status)
+	}
+	pids := store.AsPIDStore(store.Open(state))
+	if err := pids.WritePIDFile("bg", 4245); err != nil {
+		t.Fatal(err)
+	}
+	resumed := &blockingExecutor{started: make(chan struct{})}
+	cancelWhileExecuting(t, resumed, func(ctx context.Context) error {
+		return RunResumeWithFile(ctx, opts.File, ResumeOptions{RunID: "bg", StoreDir: state, Background: true, Executor: resumed}, &Printer{W: io.Discard, Format: OutputJSON})
+	})
+	if got := observeStoreRun(t, state, "bg"); got.Status != store.RunStatusCancelled {
+		t.Fatalf("the cancelled background resume reads status %s, want cancelled", got.Status)
+	}
+	if pid, err := pids.ReadPIDFile("bg"); err != nil || pid != 0 {
+		t.Fatalf("the cancelled background resume left its spawner's .pid: pid=%d err=%v", pid, err)
 	}
 }

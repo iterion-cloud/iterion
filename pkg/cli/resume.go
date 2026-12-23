@@ -49,8 +49,10 @@ type ResumeOptions struct {
 	ForceStale bool
 	Executor   runtime.NodeExecutor
 	// Background marks this invocation as a managed-runner subprocess
-	// spawned by the studio server. The CLI writes a .pid file so the
-	// server can detect liveness across its own restart.
+	// spawned by a detached launcher (the studio server, the operator
+	// MCP's local_resume). Its spawner writes the run's .pid; the CLI
+	// removes it as the resume ends, under the run's binding
+	// (removeManagedRunnerPID).
 	Background bool
 	// Automatic marks a resume the platform scheduled once capacity came
 	// back (the studio server's detached runner, runview.ResumeSpec's
@@ -498,11 +500,13 @@ func RunResumeWithFile(ctx context.Context, iterFile string, opts ResumeOptions,
 	defer func() { _ = lock.Unlock() }()
 	defer closeExecutor() // close while the run lock still excludes successors
 
-	// Managed-runner mode: the studio server writes the .pid file on
-	// our behalf at spawn time, so we only need to remove it on exit.
+	// Managed-runner mode: the spawner (the studio server, the operator
+	// MCP) writes the .pid file on our behalf at spawn time, so we only
+	// need to remove it on exit, under the run's binding.
 	if opts.Background {
+		bound := ctx
 		defer func() {
-			if rmErr := s.RemovePIDFile(opts.RunID); rmErr != nil {
+			if rmErr := removeManagedRunnerPID(bound, s, opts.RunID); rmErr != nil {
 				logger.Warn("background: remove .pid: %v", rmErr)
 			}
 		}()

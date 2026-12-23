@@ -58,9 +58,12 @@ type RunOptions struct {
 	NoInteractive      bool                 // disable interactive TTY prompting on human pause
 	Executor           runtime.NodeExecutor // pluggable executor (nil = stub)
 	// Background marks this invocation as a managed-runner subprocess
-	// spawned by the studio server. The CLI writes a .pid file so the
-	// server can detect liveness across its own restart, and forces
-	// NoInteractive (no TTY in the spawned process).
+	// spawned by a detached launcher (the studio server, the operator
+	// MCP's local_run). Its spawner writes the run's .pid; the CLI
+	// removes it as the run ends, under the run's binding
+	// (removeManagedRunnerPID). It claims the document --run-id names,
+	// or births the run when none exists, and forces NoInteractive (no
+	// TTY in the spawned process).
 	Background bool
 	// MergeInto controls the worktree-finalization fast-forward target
 	// for `worktree: auto` runs. "" or "current" → FF the user's
@@ -593,13 +596,15 @@ func RunRun(ctx context.Context, opts RunOptions, p *Printer) (retErr error) {
 	defer func() { _ = lock.Unlock() }()
 	defer closeExecutor() // close while the run lock still excludes successors
 
-	// Managed-runner mode: the studio server writes the .pid file on
-	// our behalf at spawn time, so we only need to remove it on exit.
-	// The server's reconciler then flips this run to a terminal status
-	// without waiting for the next reconcile sweep.
+	// Managed-runner mode: the spawner (the studio server, the operator
+	// MCP) writes the .pid file on our behalf at spawn time, so we only
+	// need to remove it on exit. The studio's reconciler then flips this
+	// run to a terminal status without waiting for the next reconcile
+	// sweep.
 	if opts.Background {
+		bound := ctx
 		defer func() {
-			if rmErr := s.RemovePIDFile(runID); rmErr != nil {
+			if rmErr := removeManagedRunnerPID(bound, s, runID); rmErr != nil {
 				logger.Warn("background: remove .pid: %v", rmErr)
 			}
 		}()
@@ -656,6 +661,16 @@ func RunRun(ctx context.Context, opts RunOptions, p *Printer) (retErr error) {
 		"store":    storeDir,
 	}
 	return reportRunOutcome(p, s, runID, storeDir, opts.File, err, runResult)
+}
+
+// removeManagedRunnerPID removes the .pid a managed runner's spawner wrote
+// for run runID, under the binding of the run ctx carries
+// (store.ContextPIDStore): an Exact × Incarnation run's metadata refuses an
+// unbound writer. The removal outlives ctx's cancellation
+// (context.WithoutCancel): a runner that SIGTERM cancelled, or that its
+// --timeout ended, removes its .pid as it ends.
+func removeManagedRunnerPID(ctx context.Context, s *store.FilesystemRunStore, runID string) error {
+	return s.RemovePIDFileContext(context.WithoutCancel(ctx), runID)
 }
 
 // startCLISupervisors spawns a supervise.Coordinator for every

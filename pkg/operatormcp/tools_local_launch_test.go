@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	goruntime "runtime"
 	"strings"
@@ -253,7 +254,8 @@ func TestLocalRunWaitsForItsRunner(t *testing.T) {
 	// exited before its birth: a runner that writes "boom" to its stderr
 	// and exits 3 is answered at its exit, long before start_timeout, with
 	// an error that carries the exit status and the stderr, and the store
-	// holds no run and no .pid of it.
+	// holds no run, no .pid and no run directory of it: a directory with no
+	// document would be a dangling run to the store's readers.
 	t.Run("exited before its birth", func(t *testing.T) {
 		f := newLaunchFixture(t)
 		useTestBinaryAsRunner(t, runnerChildBoom)
@@ -284,6 +286,9 @@ func TestLocalRunWaitsForItsRunner(t *testing.T) {
 		}
 		if pid, err := store.AsPIDStore(st).ReadPIDFile(runID); err != nil || pid != 0 {
 			t.Fatalf("run %s keeps a .pid %d (%v) after its runner was reaped", runID, pid, err)
+		}
+		if _, err := os.Lstat(filepath.Join(st.Root(), "runs", runID)); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("run %s of a runner that exited unborn keeps its run directory (%v)", runID, err)
 		}
 	})
 
@@ -407,16 +412,19 @@ func unbornRun(id string) error {
 // and end before local_run's wait reads the store. Whichever the wait meets
 // first, the birth or the exit, the run is answered born: read before the
 // exit, or read once more once the exit is taken, never answered unborn on
-// the exit alone.
+// the exit alone; and the exit, already received, travels with the birth.
 func TestLocalRunAnswersABirthItsRunnerOutlived(t *testing.T) {
 	observe, id := launchObservation(t)
 
 	t.Run("the birth first", func(t *testing.T) {
 		exited := make(chan runnerExit, 1)
-		exited <- runnerExit{}
-		r, err := awaitRunnerBirth(t.Context(), observe, exited, time.Minute)
-		if err != nil || r == nil || r.ID != id || r.Status != store.RunStatusFinished {
-			t.Fatalf("a run born and finished before the wait: %+v, %v, want it answered born", r, err)
+		exited <- runnerExit{err: errors.New("exit status 1")}
+		outcome, err := awaitRunnerBirth(t.Context(), observe, exited, time.Minute)
+		if r := outcome.run; err != nil || r == nil || r.ID != id || r.Status != store.RunStatusFinished {
+			t.Fatalf("a run born and finished before the wait: %+v, %v, want it answered born", outcome, err)
+		}
+		if outcome.exit == nil || outcome.exit.String() != "exit status 1" {
+			t.Fatalf("the exit pending at the birth's observation: %+v, want it with the birth", outcome.exit)
 		}
 	})
 
@@ -431,36 +439,37 @@ func TestLocalRunAnswersABirthItsRunnerOutlived(t *testing.T) {
 			}
 			return observe(ctx)
 		}
-		r, err := awaitRunnerBirth(t.Context(), observeAfterExit, exited, time.Minute)
-		if err != nil || r == nil || r.ID != id {
-			t.Fatalf("a run whose runner's exit is met before its birth: %+v, %v, want it answered born", r, err)
+		outcome, err := awaitRunnerBirth(t.Context(), observeAfterExit, exited, time.Minute)
+		if err != nil || outcome.run == nil || outcome.run.ID != id || outcome.exit == nil {
+			t.Fatalf("a run whose runner's exit is met before its birth: %+v, %v, want it answered born, with the exit", outcome, err)
 		}
 	})
 }
 
 // TestLocalRunWaitAnswersEachEvent holds the wait's other answers: an exit
-// with no birth is the runner's exit status, with the .pid its reaper could
-// not remove, as is an exit pending at the deadline; the deadline with a live runner and no birth is no run and no
-// error; an observation that is not the store's pure not-found is returned
-// at once, a not-found joined with another cause included; the request's
-// context ends the wait with its error.
+// with no birth is the runner's exit status, with the cleanup its reaper
+// could not finish, as is an exit pending at the deadline; the deadline with
+// a live runner and no birth is no run and no error; an observation that is
+// not the store's pure not-found is returned at once, a not-found joined
+// with another cause included; the request's context ends the wait with its
+// error.
 func TestLocalRunWaitAnswersEachEvent(t *testing.T) {
 	unborn := func(context.Context) (*store.Run, error) { return nil, unbornRun("unborn") }
 
 	exited := make(chan runnerExit, 1)
 	exited <- runnerExit{err: errors.New("exit status 3")}
-	if r, err := awaitRunnerBirth(t.Context(), unborn, exited, time.Minute); r != nil || !errors.Is(err, errRunnerExitedBeforeBirth) || !strings.Contains(err.Error(), "exit status 3") || strings.Contains(err.Error(), ".pid") {
-		t.Fatalf("an exit before any birth: %+v, %v, want errRunnerExitedBeforeBirth with the exit status", r, err)
+	if outcome, err := awaitRunnerBirth(t.Context(), unborn, exited, time.Minute); outcome.run != nil || !errors.Is(err, errRunnerExitedBeforeBirth) || !strings.Contains(err.Error(), "exit status 3") || strings.Contains(err.Error(), "cleanup") {
+		t.Fatalf("an exit before any birth: %+v, %v, want errRunnerExitedBeforeBirth with the exit status", outcome, err)
 	}
 	pidLeft := errors.New("store: pid file: remove: permission denied")
-	exited <- runnerExit{err: errors.New("exit status 3"), pid: pidLeft}
-	if r, err := awaitRunnerBirth(t.Context(), unborn, exited, time.Minute); r != nil || !errors.Is(err, errRunnerExitedBeforeBirth) || !errors.Is(err, pidLeft) {
-		t.Fatalf("an exit whose reaper left the .pid: %+v, %v, want errRunnerExitedBeforeBirth naming the .pid left behind", r, err)
+	exited <- runnerExit{err: errors.New("exit status 3"), cleanup: pidLeft}
+	if outcome, err := awaitRunnerBirth(t.Context(), unborn, exited, time.Minute); outcome.run != nil || !errors.Is(err, errRunnerExitedBeforeBirth) || !errors.Is(err, pidLeft) {
+		t.Fatalf("an exit whose reaper left the .pid: %+v, %v, want errRunnerExitedBeforeBirth naming the cleanup that failed", outcome, err)
 	}
 
 	start := time.Now()
-	if r, err := awaitRunnerBirth(t.Context(), unborn, make(chan runnerExit, 1), 150*time.Millisecond); r != nil || err != nil {
-		t.Fatalf("the deadline with a live runner: %+v, %v, want no run and no error", r, err)
+	if outcome, err := awaitRunnerBirth(t.Context(), unborn, make(chan runnerExit, 1), 150*time.Millisecond); outcome.run != nil || outcome.exit != nil || err != nil {
+		t.Fatalf("the deadline with a live runner: %+v, %v, want no run and no error", outcome, err)
 	}
 	if elapsed := time.Since(start); elapsed < 150*time.Millisecond {
 		t.Fatalf("the deadline answered after %s, before its 150ms", elapsed)
@@ -474,8 +483,8 @@ func TestLocalRunWaitAnswersEachEvent(t *testing.T) {
 	for round := range 32 {
 		pending := make(chan runnerExit, 1)
 		pending <- runnerExit{err: errors.New("signal: killed")}
-		if r, err := awaitRunnerBirth(t.Context(), unborn, pending, 0); r != nil || !errors.Is(err, errRunnerExitedBeforeBirth) {
-			t.Fatalf("round %d: an exit pending at the deadline: %+v, %v, want errRunnerExitedBeforeBirth", round, r, err)
+		if outcome, err := awaitRunnerBirth(t.Context(), unborn, pending, 0); outcome.run != nil || !errors.Is(err, errRunnerExitedBeforeBirth) {
+			t.Fatalf("round %d: an exit pending at the deadline: %+v, %v, want errRunnerExitedBeforeBirth", round, outcome, err)
 		}
 	}
 
@@ -486,14 +495,166 @@ func TestLocalRunWaitAnswersEachEvent(t *testing.T) {
 		// The refusal is answered at once: a wait that took it for "not yet"
 		// answers no run and no error at its deadline.
 		refused := func(context.Context) (*store.Run, error) { return nil, refusal }
-		if r, err := awaitRunnerBirth(t.Context(), refused, make(chan runnerExit, 1), 2*time.Second); r != nil || !errors.Is(err, refusal) {
-			t.Fatalf("%s: an observation refused with %v: %+v, %v, want the refusal at once", name, refusal, r, err)
+		if outcome, err := awaitRunnerBirth(t.Context(), refused, make(chan runnerExit, 1), 2*time.Second); outcome.run != nil || !errors.Is(err, refusal) {
+			t.Fatalf("%s: an observation refused with %v: %+v, %v, want the refusal at once", name, refusal, outcome, err)
 		}
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if r, err := awaitRunnerBirth(ctx, unborn, make(chan runnerExit, 1), time.Hour); r != nil || !errors.Is(err, context.Canceled) {
-		t.Fatalf("a cancelled request: %+v, %v, want context.Canceled", r, err)
+	if outcome, err := awaitRunnerBirth(ctx, unborn, make(chan runnerExit, 1), time.Hour); outcome.run != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("a cancelled request: %+v, %v, want context.Canceled", outcome, err)
+	}
+}
+
+// boomExit runs this test binary as a runner child in mode boom and returns
+// how it ended, as a reaper sees it: exit status 3.
+func boomExit(t *testing.T) runnerExit {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe)
+	cmd.Env = append(os.Environ(), runnerChildEnv+"="+runnerChildBoom)
+	exit := runnerExit{err: cmd.Run()}
+	if exit.String() != "exit status 3" {
+		t.Fatalf("the boom child ended with %s, want exit status 3", exit)
+	}
+	return exit
+}
+
+// TestLocalRunWarnsOfARunnerThatEndedAfterTheBirth: local_run's answer about
+// a runner whose exit reached its wait with the birth is born, with a
+// warning when the runner ended with a non-zero status (no process executes
+// the run any more, whatever status it reads) or its reaper could not remove
+// its .pid, beside what the spawn warned of; a zero exit status with the
+// .pid removed, or a live runner, warns of nothing; an unborn run is warned
+// of as starting, never as ended.
+func TestLocalRunWarnsOfARunnerThatEndedAfterTheBirth(t *testing.T) {
+	runner := launchedRunner{runID: "born", pid: 77, stderrPath: "/store/.operatormcp-runners/born.stderr"}
+	run := &store.Run{ID: "born", Status: store.RunStatusRunning}
+	failed := boomExit(t)
+	answer := launchAnswer(runner, launchOutcome{run: run, exit: &failed}, time.Minute, []string{"the spawn's warning"})
+	warning, _ := answer["warning"].(string)
+	if answer["born"] != true || answer["status"] != string(store.RunStatusRunning) {
+		t.Fatalf("the answer about a born run whose runner ended: %v, want born with the run's status", answer)
+	}
+	for _, want := range []string{"the spawn's warning", "pid 77", "exit status 3", runner.stderrPath, "no process executes the run"} {
+		if !strings.Contains(warning, want) {
+			t.Fatalf("a runner that ended with exit status 3 after the birth warns %q, want %q in it", warning, want)
+		}
+	}
+	pidLeft := runnerExit{cleanup: errors.New("store: pid file: remove: permission denied")}
+	if warning, _ := launchAnswer(runner, launchOutcome{run: run, exit: &pidLeft}, time.Minute, nil)["warning"].(string); !strings.Contains(warning, "permission denied") || strings.Contains(warning, "no process executes") {
+		t.Fatalf("a reaper that left the .pid of a born run, its runner ended 0, warns %q, want the cleanup that failed alone", warning)
+	}
+	for name, outcome := range map[string]launchOutcome{
+		"a zero exit status": {run: run, exit: &runnerExit{}},
+		"a live runner":      {run: run},
+	} {
+		if answer := launchAnswer(runner, outcome, time.Minute, nil); answer["born"] != true || answer["warning"] != nil {
+			t.Fatalf("%s: the answer %v, want born and no warning", name, answer)
+		}
+	}
+	unborn := launchAnswer(runner, launchOutcome{exit: &failed}, time.Minute, nil)
+	if warning, _ := unborn["warning"].(string); unborn["born"] != false || unborn["status"] != localRunStarting || !strings.Contains(warning, "start_timeout (1m0s)") || strings.Contains(warning, "no process executes") {
+		t.Fatalf("the answer about an unborn run: %v, want starting, warned of start_timeout alone", unborn)
+	}
+}
+
+// TestRunnerReaperRemovesTheEmptyRunDirectoryOfAnUnbornRun: the reaper of a
+// runner that ended before the birth removes the orphan .pid of that runner
+// and the run directory the orphan write created, which no document names.
+// A directory something else wrote into stays, as does the .pid of another
+// runner, and a missing directory is no error.
+func TestRunnerReaperRemovesTheEmptyRunDirectoryOfAnUnbornRun(t *testing.T) {
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pids := store.AsPIDStore(st)
+	dir := func(id string) string { return filepath.Join(st.Root(), "runs", id) }
+
+	if err := pids.WritePIDFile("alone", 41); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeRunnerPID(st, "alone", 41); err != nil {
+		t.Fatalf("reaping the unborn run's only runner: %v", err)
+	}
+	if _, err := os.Lstat(dir("alone")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the reaper left the empty run directory of an unborn run: %v", err)
+	}
+
+	if err := pids.WritePIDFile("shared", 41); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(dir("shared"), "other")
+	if err := os.WriteFile(other, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeRunnerPID(st, "shared", 41); err != nil {
+		t.Fatalf("reaping a runner whose run directory holds another file: %v", err)
+	}
+	if pid, err := pids.ReadPIDFile("shared"); err != nil || pid != 0 {
+		t.Fatalf("the runner's .pid reads %d (%v), want removed", pid, err)
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Fatalf("the reaper removed a file it did not write: %v", err)
+	}
+
+	if err := pids.WritePIDFile("sibling", 42); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeRunnerPID(st, "sibling", 41); err != nil {
+		t.Fatalf("reaping a runner whose sibling's .pid is recorded: %v", err)
+	}
+	if pid, err := pids.ReadPIDFile("sibling"); err != nil || pid != 42 {
+		t.Fatalf("the sibling's .pid reads %d (%v), want 42 kept", pid, err)
+	}
+
+	if err := removeRunnerPID(st, "never", 41); err != nil {
+		t.Fatalf("reaping a runner that wrote no .pid and no directory: %v", err)
+	}
+
+	// The directory goes only as the run directory it is: a run ID of more
+	// than one path component is refused, and so is a link, which stays,
+	// its target untouched.
+	if err := removeUnbornRunDir(pids, filepath.Join("..", "escape")); err == nil {
+		t.Fatal("the reaper accepted a run ID of more than one path component")
+	}
+	if goruntime.GOOS != "windows" {
+		target := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(st.Root(), "runs"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, dir("linked")); err != nil {
+			t.Fatal(err)
+		}
+		if err := removeUnbornRunDir(pids, "linked"); err == nil || !strings.Contains(err.Error(), "not a directory") {
+			t.Fatalf("the reaper of a run directory that is a link: %v, want it refused", err)
+		}
+		if info, err := os.Lstat(dir("linked")); err != nil || info.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("the link the reaper refused reads %v (%v), want it kept", info, err)
+		}
+		if _, err := os.Stat(target); err != nil {
+			t.Fatalf("the link's target: %v, want it kept", err)
+		}
+	}
+}
+
+// TestRunnerPIDBeforeTheBirthIsAnOrphanSidecar: while no run of the ID
+// exists, the spawner writes the runner's .pid as an orphan sidecar, which
+// the runner's reaper later removes.
+func TestRunnerPIDBeforeTheBirthIsAnOrphanSidecar(t *testing.T) {
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeRunnerPID(st, "unborn", 43, observeRunBinding(st, "unborn")); err != nil {
+		t.Fatalf("writing the .pid of an unborn run: %v", err)
+	}
+	if pid, err := store.AsPIDStore(st).ReadPIDFile("unborn"); err != nil || pid != 43 {
+		t.Fatalf("the unborn run's .pid reads %d (%v), want 43", pid, err)
 	}
 }

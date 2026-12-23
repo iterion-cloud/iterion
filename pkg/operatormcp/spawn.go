@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -168,12 +169,13 @@ func openRunnerStderr(storeRoot, runID string) (*os.File, string, error) {
 
 // runnerExit is how a detached runner's process ended, as its reaper saw
 // it. err is cmd.Wait's: nil on a zero exit status, an *exec.ExitError for a
-// non-zero status or a signal, any other error for a wait that failed. pid is
-// why the reaper left the runner's .pid behind, nil when it removed it or had
-// none to remove.
+// non-zero status or a signal, any other error for a wait that failed.
+// cleanup is why the reaper left the runner's .pid, or the empty run
+// directory of a runner that ended before the birth, behind; nil when it
+// left neither.
 type runnerExit struct {
-	err error
-	pid error
+	err     error
+	cleanup error
 }
 
 // String names the exit the way an *exec.ExitError does ("exit status 3",
@@ -228,16 +230,89 @@ func spawnDetachedRunner(st *store.FilesystemRunStore, spec runnerSpec, stderr *
 	// Spawner-side .pid write, mirroring the studio server: the
 	// --background runner only removes the file on exit, it never
 	// writes it.
-	if pidS := store.AsPIDStore(st); pidS != nil {
-		if werr := pidS.WritePIDFile(spec.RunID, pid); werr != nil {
-			go reapRunner(cmd, nil, spec.RunID, done)
-			return pid, done, fmt.Sprintf("runner started (pid %d) but writing its .pid failed: %v — cancel/liveness tracking is degraded for this run", pid, werr), nil
-		}
-		go reapRunner(cmd, st, spec.RunID, done)
-		return pid, done, "", nil
+	if werr := writeSpawnedRunnerPID(st, spec, pid); werr != nil {
+		go reapRunner(cmd, nil, spec.RunID, done)
+		return pid, done, fmt.Sprintf("runner started (pid %d) but writing its .pid failed: %v — cancel/liveness tracking is degraded for this run", pid, werr), nil
 	}
-	go reapRunner(cmd, nil, spec.RunID, done)
+	go reapRunner(cmd, st, spec.RunID, done)
 	return pid, done, "", nil
+}
+
+// writeSpawnedRunnerPID records pid, the runner spawned for spec, as the
+// .pid of its run. A local_run runner (runnerCommandRun) births the run
+// itself, possibly before this write: writeRunnerPID writes under the run's
+// binding once it is born, as an orphan sidecar before. A local_resume
+// runner's .pid goes through the unbound PIDStore, which an Exact ×
+// Incarnation run's metadata refuses: local_resume then answers with the
+// degraded-tracking warning.
+func writeSpawnedRunnerPID(st *store.FilesystemRunStore, spec runnerSpec, pid int) error {
+	if spec.Command == runnerCommandRun {
+		return writeRunnerPID(st, spec.RunID, pid, observeRunBinding(st, spec.RunID))
+	}
+	pids := store.AsPIDStore(st)
+	if pids == nil {
+		return fmt.Errorf("store %T keeps no .pid", st)
+	}
+	return pids.WritePIDFile(spec.RunID, pid)
+}
+
+// runBinding reads a run through the read door and returns the context
+// bound to the run it read, or the read's error.
+type runBinding func() (context.Context, error)
+
+// observeRunBinding reads run runID of st through the read door, without the
+// run's write lock (store.LockFreeObservation): the .pid writes and removals
+// that follow take the run's metadata lock themselves.
+func observeRunBinding(st store.RunStore, runID string) runBinding {
+	return func() (context.Context, error) {
+		bound, _, err := store.ObserveRunFrom(context.Background(), st, runID, store.LockFreeObservation())
+		return bound, err
+	}
+}
+
+// writeRunnerPID records pid as run runID's .pid in st, for a runner that
+// births the run itself. A born run's .pid is written under the binding of
+// the run observe reads (store.ContextPIDStore): an Exact run's metadata
+// refuses an unbound writer, and the runner may have birthed the run before
+// this write. While no run of that ID exists (the runner before its birth),
+// the .pid is an orphan sidecar the unbound PIDStore writes. A runner that
+// births the run between that read and the orphan write makes the write
+// refuse an Exact run: the run is read once more, and a run born by then is
+// written under its binding.
+func writeRunnerPID(st store.RunStore, runID string, pid int, observe runBinding) error {
+	bound, err := observe()
+	switch {
+	case err == nil:
+		return writeBoundRunnerPID(st, bound, runID, pid)
+	case !runNotBorn(err):
+		return err
+	}
+	pids := store.AsPIDStore(st)
+	if pids == nil {
+		return fmt.Errorf("store %T keeps no .pid", st)
+	}
+	orphanErr := pids.WritePIDFile(runID, pid)
+	if orphanErr == nil {
+		return nil
+	}
+	bound, err = observe()
+	switch {
+	case err == nil:
+		return writeBoundRunnerPID(st, bound, runID, pid)
+	case runNotBorn(err):
+		return orphanErr
+	default:
+		return fmt.Errorf("%w (reading run %s again: %w)", orphanErr, runID, err)
+	}
+}
+
+// writeBoundRunnerPID writes run runID's .pid under bound, the run's binding.
+func writeBoundRunnerPID(st store.RunStore, bound context.Context, runID string, pid int) error {
+	pids := store.AsContextPIDStore(st)
+	if pids == nil {
+		return fmt.Errorf("store %T keeps no .pid under a run's binding", st)
+	}
+	return pids.WritePIDFileContext(bound, runID, pid)
 }
 
 // reapRunner waits on the child so it never lingers as a zombie while
@@ -245,15 +320,15 @@ func spawnDetachedRunner(st *store.FilesystemRunStore, spec runnerSpec, stderr *
 // (nil when it wrote none) in case the runner ended before its own deferred
 // cleanup ran or that cleanup failed, and only then delivers the child's exit
 // on exited: a reader told of the exit finds no .pid of this child left, or
-// is told why (runnerExit.pid). The removal is compare-and-delete
+// is told why (runnerExit.cleanup). The removal is compare-and-delete
 // (removeRunnerPID). exited must have room for the one exit it is sent.
 func reapRunner(cmd *exec.Cmd, st store.RunStore, runID string, exited chan<- runnerExit) {
 	err := cmd.Wait()
-	var pidErr error
+	var cleanupErr error
 	if st != nil {
-		pidErr = removeRunnerPID(st, runID, cmd.Process.Pid)
+		cleanupErr = removeRunnerPID(st, runID, cmd.Process.Pid)
 	}
-	exited <- runnerExit{err: err, pid: pidErr}
+	exited <- runnerExit{err: err, cleanup: cleanupErr}
 }
 
 // removeRunnerPID removes run runID's .pid from st if it still records pid:
@@ -264,9 +339,10 @@ func reapRunner(cmd *exec.Cmd, st store.RunStore, runID string, exited chan<- ru
 // one metadata lock (store.ContextPIDStore): an Exact run's metadata refuses
 // an unbound writer. While no run of that ID exists (a runner that ended
 // before the birth), the .pid is an orphan sidecar and the unbound PIDStore
-// removes it.
+// removes it, then the run directory the orphan write created
+// (removeUnbornRunDir).
 func removeRunnerPID(st store.RunStore, runID string, pid int) error {
-	bound, _, err := store.ObserveRunFrom(context.Background(), st, runID, store.LockFreeObservation())
+	bound, err := observeRunBinding(st, runID)()
 	switch {
 	case err == nil:
 		pids := store.AsContextPIDStore(st)
@@ -281,13 +357,52 @@ func removeRunnerPID(st store.RunStore, runID string, pid int) error {
 			return fmt.Errorf("store %T keeps no .pid", st)
 		}
 		recorded, err := pids.ReadPIDFile(runID)
-		if err != nil || recorded != pid {
+		switch {
+		case err != nil:
 			return err
+		case recorded == pid:
+			if err := pids.RemovePIDFile(runID); err != nil {
+				return err
+			}
+		case recorded != 0:
+			// Another runner's .pid: its run directory is not ours.
+			return nil
 		}
-		return pids.RemovePIDFile(runID)
+		return removeUnbornRunDir(pids, runID)
 	default:
 		return err
 	}
+}
+
+// removeUnbornRunDir removes the directory of run runID, which no run
+// document names, once the orphan .pid that created it is gone: a run
+// directory with no document is a dangling run to the store's readers (the v8
+// preflight's run-references census counts it). The removal is
+// non-recursive: a directory something else wrote into stays, and a
+// missing one is no error. runID must be one path component, and the
+// directory a real directory: a link is refused, never followed.
+func removeUnbornRunDir(pids store.PIDStore, runID string) error {
+	if err := store.SanitizePathComponent("run ID", runID); err != nil {
+		return err
+	}
+	dir := filepath.Dir(pids.PIDFilePath(runID))
+	info, err := os.Lstat(dir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return fmt.Errorf("read the run directory %s of a runner that ended unborn: %w", dir, err)
+	case !info.IsDir():
+		return fmt.Errorf("the run directory %s of a runner that ended unborn is a %s, not a directory", dir, info.Mode().Type())
+	}
+	err = os.Remove(dir)
+	if err == nil || errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if entries, readErr := os.ReadDir(dir); readErr == nil && len(entries) > 0 {
+		return nil
+	}
+	return fmt.Errorf("remove the empty run directory %s of a runner that ended unborn: %w", dir, err)
 }
 
 func sortedKeys(m map[string]string) []string {

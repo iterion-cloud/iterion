@@ -414,7 +414,7 @@ under a named code mutation and runs the D9 lane, tagged and untagged.
 | P5d | Listings capture per-record observations | P5b |
 | P5e | API and background readers, by census, one package group per PR | P5b |
 | P6 | Local launchers through the port | P5 |
-| P7a | Sub-bots, pipeline, operatormcp, heartbeat through the port. The operator MCP's detached local run is refused, typed, on an exact store | P6, L5-16 |
+| P7a | Sub-bots, pipeline, operatormcp, heartbeat through the port. The operator MCP's detached local run is born by its runner, `iterion run --background`, Exact on an exact store (#4418) | P6, L5-16 |
 | P7b | Fork: Exact parent → Exact child; legacy parent → typed refusal (D5b) | P6 |
 | P7c | `migrate to-cloud` import port (D5b) | P15a |
 | P8a | Publisher exclusive birth (`PersistLaunchBirth`) | P4 |
