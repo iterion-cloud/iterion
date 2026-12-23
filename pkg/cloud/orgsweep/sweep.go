@@ -657,6 +657,13 @@ func (p *Purger) purgeRuns(ctx context.Context, org identity.Org, teams []identi
 // deleted when it finished a deletion that stopped part-way (the run's
 // objects are gone with it), and nothing when the tombstone was already
 // complete or a prune reaped it meanwhile.
+//
+// A run the door refuses otherwise — a record whose metadata it cannot
+// decode, say — may still be a deletion the store decided, which the decided
+// delete reads with fewer demands than the door: it is asked too
+// (finishRefusedRun), and refuses an absent or live record with
+// ErrRunNotFound before any write. The door's refusal stands as the step's
+// failure unless that delete finished the deletion or found it complete.
 func (p *Purger) deleteRun(tctx context.Context, id string) (gone bool, err error) {
 	bound, r, err := store.ObserveRunFrom(tctx, p.Runs, id)
 	if err != nil {
@@ -673,7 +680,7 @@ func (p *Purger) deleteRun(tctx context.Context, id string) (gone bool, err erro
 			}
 			return finished, nil
 		}
-		return false, fmt.Errorf("load: %w", err)
+		return p.finishRefusedRun(tctx, id, err)
 	}
 	if err := store.RunDeletable(r); err != nil {
 		return false, err
@@ -685,6 +692,29 @@ func (p *Purger) deleteRun(tctx context.Context, id string) (gone bool, err erro
 		return false, err
 	}
 	return true, nil
+}
+
+// finishRefusedRun is deleteRun's step for a run whose read the door refused
+// with refusal, neither ErrRunNotFound nor ErrRunDeleted: the decided delete
+// finishes it when it is a deletion the store decided (gone=true), or reads
+// its cleanup complete (gone=false, nil). A record that is no decided
+// deletion — absent, or live — it refuses with ErrRunNotFound before any
+// write, and the door's refusal is the step's failure; a refusal of the
+// decided delete's own is joined to it. A refusal by a context that ended is
+// returned as it is.
+func (p *Purger) finishRefusedRun(tctx context.Context, id string, refusal error) (bool, error) {
+	if tctx.Err() != nil {
+		return false, fmt.Errorf("load: %w", refusal)
+	}
+	finished, ferr := store.FinishDecidedDeletion(tctx, p.Runs, id)
+	switch {
+	case ferr == nil:
+		return finished, nil
+	case errors.Is(ferr, store.ErrRunNotFound):
+		return false, fmt.Errorf("load: %w", refusal)
+	default:
+		return false, errors.Join(fmt.Errorf("load: %w", refusal), fmt.Errorf("finish as a decided deletion: %w", ferr))
+	}
 }
 
 // withheldFailuresShown is how many failed runs the withheld-sweep error
