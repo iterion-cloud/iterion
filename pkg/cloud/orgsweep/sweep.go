@@ -229,9 +229,23 @@ type Cascade func(ctx context.Context, orgID string) error
 // (store.RunStore: it observes the header before the load), so the purge's
 // listing is all the slice adds. Satisfied by the cloud store
 // (pkg/store/mongo); every call is made under store.WithTenant.
+//
+// ListRunIDsForPurge may answer, beside a listing that is complete
+// otherwise, an error that names rows no delete can take (unnamedRunRows):
+// the purge counts them as runs it could not delete. Any other error comes
+// with no listing and stops the pass.
 type RunStore interface {
 	ListRunIDsForPurge(ctx context.Context) ([]string, error)
 	store.RunStore
+}
+
+// unnamedRunRows is the refusal a RunStore's listing answers beside the ids
+// it lists when rows of the tenant that the purge would delete or finish name
+// no run a delete can take — on the cloud store, rows whose _id is not a
+// string (pkg/store/mongo.UnnamedRunRowsError). UnnamedRunRows names each.
+type unnamedRunRows interface {
+	error
+	UnnamedRunRows() []string
 }
 
 // RunBatchEnv names the operator dial behind Purger.RunBatch.
@@ -285,7 +299,8 @@ type Purger struct {
 	RunBatch int
 	// ForceSweep names the orgs (by id) whose Mongo sweep goes on even
 	// though some of their runs could not be deleted — a run whose delete
-	// keeps failing, or one that is not terminal. Each abandoned run is named
+	// keeps failing, one that is not terminal, or a row no delete can name
+	// (unnamedRunRows). Each abandoned run is named
 	// in a warning; its objects stay in the bucket, unattributed. A forced
 	// org is purged in one pass: RunBatch does not apply to it, so a run that
 	// keeps failing cannot hold the batch on every pass. The operator's
@@ -550,7 +565,8 @@ func (p *Purger) PurgeOrg(ctx context.Context, orgID string) (int64, error) {
 // with the remaining ones. A deletion that stopped part-way is listed again
 // until a pass finishes its cleanup (deleteRun): a cleanup that keeps
 // failing withholds every pass, named, until it succeeds or ForceSweep
-// names the org.
+// names the org. Rows a team's listing names as taken by no delete
+// (unnamedRunRows) count as one failure of that team, the same way.
 func (p *Purger) purgeRuns(ctx context.Context, org identity.Org, teams []identity.Team) (int64, error) {
 	var deleted int64
 	var failures []error
@@ -562,7 +578,17 @@ func (p *Purger) purgeRuns(ctx context.Context, org identity.Org, teams []identi
 		}
 		ids, err := p.Runs.ListRunIDsForPurge(tctx)
 		if err != nil {
-			return deleted, fmt.Errorf("orgsweep: list runs of team %s: %w", t.ID, err)
+			var unnamed unnamedRunRows
+			if !errors.As(err, &unnamed) {
+				return deleted, fmt.Errorf("orgsweep: list runs of team %s: %w", t.ID, err)
+			}
+			// Rows no delete can take: each withholds the pass as a run
+			// whose delete failed, and ForceSweep sweeps past them. The
+			// listing beside them is complete and goes on.
+			if p.Logger != nil {
+				p.Logger.Warn("orgsweep: list runs of team %s: %v", t.ID, err)
+			}
+			failures = append(failures, fmt.Errorf("team %s: %d row(s) name no run a delete can take: %w", t.ID, len(unnamed.UnnamedRunRows()), err))
 		}
 		for i, id := range ids {
 			if err := ctx.Err(); err != nil {

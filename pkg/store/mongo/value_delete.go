@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/store"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 type valueDeletion struct {
@@ -455,58 +457,289 @@ func valueCleanupPending(raw bson.Raw, r *store.Run) (bool, error) {
 	return pending, nil
 }
 
-// unfinishedDeletionIDs returns the ids of the tombstones of the tenant ctx
-// carries whose cleanup is not known complete, in cursor order: pending, or
-// a state valueCleanupPending refuses, which every delete refuses, named.
-// The query inspects two kinds of record only: one whose cleanup state
-// (valueCleanupPendingField) is present and anything but false, and one
-// that records no cleanup state beside a canonical deleted_at that is
-// present and not null, of any BSON type (a protocol-0 tombstone that
-// completed the historical protocol, or a protocol-1 one written blind to
-// it). A record that marks its deletion only under another spelling of
-// deleted_at, or beside a null one, and records no cleanup state, is not
-// inspected, so it is never returned, even when LoadRun refuses its mark.
-// Each inspected record is decoded as the prune decodes it (decidedDeletion
-// for a protocol-1 tombstone): a record LoadRun reads as live is left to the
-// live listing, one whose cleanup completed is not returned, and one the
-// decode refuses is returned, so the delete that follows meets the refusal
-// instead of the record being left out.
-func (s *Store) unfinishedDeletionIDs(ctx context.Context) ([]string, error) {
-	match := withTenantFilter(ctx, bson.M{"$or": bson.A{
-		bson.M{valueCleanupPendingField: bson.M{"$exists": true, "$ne": false}},
-		bson.M{valueCleanupPendingField: bson.M{"$exists": false}, "deleted_at": bson.M{"$exists": true, "$ne": nil}},
-	}})
-	cur, err := s.runs.Aggregate(ctx, mongo.Pipeline{{{Key: "$match", Value: match}}, {{Key: "$project", Value: runFormatMetadataProjection()}}})
+// valueCleanupPendingIndex is the partial index of the runs collection that
+// holds the tombstones whose cleanup is pending (valueCleanupPendingField
+// true) and nothing else, keyed by tenant (EnsureSchema). The purge listing
+// reads a tenant's pending deletions through it (pendingDeletionsFilter): a
+// read of those tombstones, not of the tenant.
+const valueCleanupPendingIndex = "tenant_value_cleanup_pending"
+
+// purgeLiveCandidateField carries, on each record the purge listing's scan of
+// a tenant returns (purgeScanQuery), whether the record passed the live
+// listing's clause (notDeletedCandidates): the scan also returns the
+// tombstones of an unreadable cleanup state, which that clause leaves out.
+const purgeLiveCandidateField = "purge_live_candidate"
+
+// purgeListing gathers the answer of ListRunIDsForPurge: the ids it lists,
+// each once, and the rows that name no run by a string _id (unnamedRow).
+type purgeListing struct {
+	ids     []string
+	listed  map[string]bool
+	unnamed []string
+}
+
+func (l *purgeListing) add(id string) {
+	if l.listed == nil {
+		l.listed = map[string]bool{}
+	}
+	if !l.listed[id] {
+		l.listed[id] = true
+		l.ids = append(l.ids, id)
+	}
+}
+
+// addUnnamed records a row of the tenant the purge would delete or finish,
+// were its _id the string a run is named by (raw, its own _id).
+func (l *purgeListing) addUnnamed(raw bson.Raw) {
+	id := raw.Lookup("_id")
+	l.unnamed = append(l.unnamed, fmt.Sprintf("_id %s (BSON %s)", id.String(), id.Type))
+}
+
+// answer is the listing, and the refusal of the rows it could not name
+// (UnnamedRunRowsError) beside it.
+func (l *purgeListing) answer() ([]string, error) {
+	ids := l.ids
+	if ids == nil {
+		ids = []string{}
+	}
+	if len(l.unnamed) > 0 {
+		return ids, &UnnamedRunRowsError{Rows: l.unnamed}
+	}
+	return ids, nil
+}
+
+// UnnamedRunRowsError is what ListRunIDsForPurge answers beside a listing
+// that is otherwise complete, when rows of the tenant that the purge would
+// delete or finish carry an _id that is not a string: a live row, or a
+// tombstone whose cleanup is pending or whose cleanup state no delete reads.
+// No delete names such a row (a run is named by a string), so its objects, if
+// any, can be removed by no pass; the purge treats each as a run it could not
+// delete: the pass is withheld, named, unless the operator forces the sweep
+// past it. A tombstone whose cleanup completed — the historical protocol's,
+// recording no state — is skipped, as under a string _id. Rows names each
+// row's _id and its BSON type. It is store.ErrRunMetadataUndecodable: reading
+// the rows again answers the same.
+type UnnamedRunRowsError struct {
+	Rows []string
+}
+
+func (e *UnnamedRunRowsError) Error() string {
+	return fmt.Sprintf("store/mongo: list runs for purge: %d row(s) the purge would delete or finish name no run, their _id not a string (no delete can name them): %s: %v", len(e.Rows), strings.Join(e.Rows, ", "), store.ErrRunMetadataUndecodable)
+}
+
+func (e *UnnamedRunRowsError) Unwrap() error { return store.ErrRunMetadataUndecodable }
+
+// UnnamedRunRows names the rows, each by its _id and the _id's BSON type.
+func (e *UnnamedRunRowsError) UnnamedRunRows() []string { return e.Rows }
+
+// unfinishedStateFilter and unfinishedNoStateFilter are the two branches of
+// the deletions whose cleanup is not known complete that the pending index
+// does not hold: a cleanup state present and neither true nor false — no
+// delete reads it (valueCleanupPending) — and no cleanup state beside a
+// canonical deleted_at that is present and not null, of any BSON type (a
+// protocol-0 tombstone that completed the historical protocol, or a
+// protocol-1 one written blind to it). A record that marks its deletion only
+// under another spelling of deleted_at, or beside a null one, and records no
+// cleanup state, matches neither, so it is never returned, even when LoadRun
+// refuses its mark.
+func unfinishedStateFilter() bson.M {
+	return bson.M{valueCleanupPendingField: bson.M{"$exists": true, "$nin": bson.A{true, false}}}
+}
+
+func unfinishedNoStateFilter() bson.M {
+	return bson.M{valueCleanupPendingField: bson.M{"$exists": false}, "deleted_at": bson.M{"$exists": true, "$ne": nil}}
+}
+
+// pendingDeletionsFilter is the query of the tombstones of the tenant ctx
+// carries whose cleanup is pending: the partial index
+// valueCleanupPendingIndex holds them alone, so its read costs the pending
+// tombstones, not the tenant.
+func pendingDeletionsFilter(ctx context.Context) bson.M {
+	return withTenantFilter(ctx, bson.M{valueCleanupPendingField: true})
+}
+
+// purgeScanQuery is the one scan of the tenant ctx carries that the purge
+// listing makes: the records the live listing reads (notDeletedCandidates),
+// and the tombstones of the two branches the pending index does not hold
+// (unfinishedStateFilter, unfinishedNoStateFilter), which no index serves —
+// they are rare, a corrupted state or a tombstone of the historical
+// protocol — so they ride the scan the live listing makes anyway. Each record
+// carries whether it passed the live listing's clause
+// (purgeLiveCandidateField), and what the live verdict (servedRunMarks) and
+// the deletion verdict (unfinishedDeletionListed) read.
+func purgeScanQuery(ctx context.Context) (bson.M, bson.M) {
+	live := notDeletedCandidates(bson.M{})["$expr"]
+	filter := withTenantFilter(ctx, bson.M{"$or": bson.A{bson.M{"$expr": live}, unfinishedStateFilter(), unfinishedNoStateFilter()}})
+	projection := withRunMarks(runFormatMetadataProjection())
+	projection[purgeLiveCandidateField] = live
+	return filter, projection
+}
+
+// listRunsForPurge lists, for ListRunIDsForPurge, the runs of the tenant ctx
+// carries whose objects may still stand: the live runs, and the deletions
+// whose cleanup is not known complete — pending, or a state
+// valueCleanupPending refuses, which every delete refuses, named. It reads
+// the tenant once (purgeScanQuery) and the pending tombstones through their
+// partial index (pendingDeletionsFilter), so a pass costs one read of the
+// tenant, as the live listing alone did, plus the pending tombstones.
+//
+// A tombstone is decoded as the prune decodes it (unfinishedDeletionListed):
+// one LoadRun reads as live is left to the live verdict, one whose cleanup
+// completed is not listed, and one the decode refuses is listed, so the
+// delete that follows meets the refusal instead of the record being left
+// out. A row whose _id is not a string is never listed: the rows among them
+// the purge would delete or finish are named in an UnnamedRunRowsError beside
+// the listing.
+func (s *Store) listRunsForPurge(ctx context.Context) ([]string, error) {
+	var l purgeListing
+	filter, projection := purgeScanQuery(ctx)
+	cur, err := s.runs.Find(ctx, filter, options.Find().SetProjection(projection))
 	if err != nil {
-		return nil, fmt.Errorf("store/mongo: list unfinished deletions: %w", err)
+		return nil, fmt.Errorf("store/mongo: list runs for purge: %w", err)
 	}
 	defer cur.Close(ctx)
-	ids := []string{}
+	for cur.Next(ctx) {
+		raw := cur.Current
+		candidate, _ := raw.Lookup(purgeLiveCandidateField).BooleanOK()
+		// A record outside the live listing's clause matched one of the
+		// unfinished branches; one inside it is judged as a deletion too when
+		// it may match one of them (unfinishedShaped).
+		unfinished := !candidate || unfinishedShaped(raw)
+		id, ok := raw.Lookup("_id").StringValueOK()
+		if !ok {
+			if candidate || (unfinished && unnamedRowUnfinished(raw)) {
+				l.addUnnamed(raw)
+			}
+			continue
+		}
+		if candidate {
+			served, err := servedRunMarks(ctx, s.runs, id, raw)
+			if err != nil {
+				return nil, fmt.Errorf("store/mongo: list runs for purge: %w", err)
+			}
+			if served {
+				l.add(id)
+			}
+		}
+		if unfinished && s.unfinishedDeletionListed(ctx, raw) {
+			l.add(id)
+		}
+	}
+	if err := cur.Err(); err != nil {
+		return nil, fmt.Errorf("store/mongo: list runs for purge: %w", err)
+	}
+	if err := s.listPendingDeletions(ctx, &l); err != nil {
+		return nil, err
+	}
+	return l.answer()
+}
+
+// listPendingDeletions adds to l the tombstones of the tenant ctx carries
+// whose cleanup is pending (pendingDeletionsFilter) and that the deletion
+// verdict lists (unfinishedDeletionListed). One whose _id is not a string is
+// named instead: its cleanup is pending and no delete can finish it.
+func (s *Store) listPendingDeletions(ctx context.Context, l *purgeListing) error {
+	cur, err := s.runs.Find(ctx, pendingDeletionsFilter(ctx), options.Find().SetProjection(runFormatMetadataProjection()))
+	if err != nil {
+		return fmt.Errorf("store/mongo: list pending deletions: %w", err)
+	}
+	defer cur.Close(ctx)
 	for cur.Next(ctx) {
 		raw := cur.Current
 		id, ok := raw.Lookup("_id").StringValueOK()
 		if !ok {
-			return nil, fmt.Errorf("store/mongo: list unfinished deletions: _id is BSON %s, not a string", raw.Lookup("_id").Type)
-		}
-		r, _, err := decodeRunFormatRecord(ctx, s.runs, raw, false, false)
-		if err != nil {
-			_, r, err = decidedDeletion(ctx, s.runs, raw, err)
-		}
-		if err != nil {
-			ids = append(ids, id)
+			l.addUnnamed(raw)
 			continue
 		}
-		if r == nil || r.DeletedAt == nil {
-			continue
-		}
-		if pending, err := valueCleanupPending(raw, r); err != nil || pending {
-			ids = append(ids, id)
+		if s.unfinishedDeletionListed(ctx, raw) {
+			l.add(id)
 		}
 	}
 	if err := cur.Err(); err != nil {
-		return nil, fmt.Errorf("store/mongo: list unfinished deletions: %w", err)
+		return fmt.Errorf("store/mongo: list pending deletions: %w", err)
 	}
-	return ids, nil
+	return nil
+}
+
+// unfinishedDeletionListed is the deletion verdict on one record raw, as a
+// runFormatMetadataProjection read shows it: it is listed unless LoadRun
+// reads it as live or its cleanup completed. The record is decoded as the
+// prune decodes it (decidedDeletion for a protocol-1 tombstone), and one the
+// decode refuses is listed.
+func (s *Store) unfinishedDeletionListed(ctx context.Context, raw bson.Raw) bool {
+	r, _, err := decodeRunFormatRecord(ctx, s.runs, raw, false, false)
+	if err != nil {
+		_, r, err = decidedDeletion(ctx, s.runs, raw, err)
+	}
+	if err != nil {
+		return true
+	}
+	if r == nil || r.DeletedAt == nil {
+		return false
+	}
+	pending, err := valueCleanupPending(raw, r)
+	return err != nil || pending
+}
+
+// unfinishedShaped reports whether raw, a record of the purge listing's scan,
+// may match one of the unfinished branches (unfinishedStateFilter,
+// unfinishedNoStateFilter): a cleanup state present and not a boolean, or no
+// cleanup state beside a canonical deleted_at entry that is not null. It
+// errs on the side of a match — the deletion verdict leaves a live record to
+// the live verdict — so no record of those branches goes unjudged.
+func unfinishedShaped(raw bson.Raw) bool {
+	if state := raw.Lookup(valueCleanupPendingField); state.Type != 0 {
+		return state.Type != bson.TypeBoolean
+	}
+	return canonicalDeletionMarked(raw)
+}
+
+// canonicalDeletionMarked reports whether raw's deletion mark entries, as
+// its data_headers projection shows them, hold a canonical deleted_at that is
+// not null.
+func canonicalDeletionMarked(raw bson.Raw) bool {
+	entries, err := raw.Lookup("data_headers").Array().Values()
+	if err != nil {
+		return true
+	}
+	for _, entry := range entries {
+		document, ok := entry.DocumentOK()
+		if !ok {
+			return true
+		}
+		if key, _ := document.Lookup("k").StringValueOK(); key == "deleted_at" && document.Lookup("v").Type != bson.TypeNull {
+			return true
+		}
+	}
+	return false
+}
+
+// unnamedRowUnfinished is the deletion verdict on a tombstone of the
+// unfinished branches whose _id is not a string, which the decode cannot
+// read (the data header names a run by a string): its cleanup is pending or
+// unreadable when it records a cleanup state at all — the scan returns no
+// complete one — and, recording none, complete under the historical protocol
+// unless its data header names protocol 1, whose tombstones record their
+// state (valueCleanupPending).
+func unnamedRowUnfinished(raw bson.Raw) bool {
+	if raw.Lookup(valueCleanupPendingField).Type != 0 {
+		return true
+	}
+	entries, err := raw.Lookup("data_headers").Array().Values()
+	if err != nil {
+		return true
+	}
+	for _, entry := range entries {
+		document, ok := entry.DocumentOK()
+		if !ok {
+			return true
+		}
+		if key, _ := document.Lookup("k").StringValueOK(); strings.EqualFold(key, "data_protocol") {
+			protocol, ok := document.Lookup("v").AsInt64OK()
+			return !ok || protocol != int64(store.HistoricalRunData)
+		}
+	}
+	return false
 }
 
 // valueDeletionFilter matches the tombstone target describes while its
