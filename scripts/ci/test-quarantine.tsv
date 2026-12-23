@@ -18,8 +18,6 @@
 # and fails on a closed or missing one.
 github.com/iterion-cloud/iterion/pkg/backend/model	TestSandboxSeed_AnUnboundableSessionIsLeftBehindNotFailed	#3512
 github.com/iterion-cloud/iterion/pkg/backend/model	TestSandboxRelay_AnUnshrinkablePayloadIsRefusedAndReported	#3512
-github.com/iterion-cloud/iterion/pkg/runview	TestSubbotLeaseRefreshesDuringPreparation	#3899
-github.com/iterion-cloud/iterion/pkg/runtime	TestARaiseIsDrainedWhenAnUndecidedEndMeetsTheBudgetDeadline	#3903
 github.com/iterion-cloud/iterion/pkg/dispatcher	TestShutdown_DrainIsBoundedByOneCardsBudgets	#3907
 github.com/iterion-cloud/iterion/pkg/backend/model	TestVerifiedToolNodeStopsOnAnAmbiguousPostcondition	#4061
 github.com/iterion-cloud/iterion/scripts/ci/train	TestLandDisarmsAutoMergeOnTheLot	#4062
