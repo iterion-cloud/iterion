@@ -150,12 +150,14 @@ func TestPreparedAbortCAS(t *testing.T) {
 				wantStatus = store.RunStatusRunning
 				wantWrites = 0
 			case "deadline":
+				// The deadline parks the run as the node loop parks one:
+				// failed_resumable, the error a TIMEOUT (checked below).
 				var c context.CancelFunc
 				ctx, c = context.WithDeadline(p.Context, time.Now().Add(-time.Second))
 				defer c()
 				cause = context.DeadlineExceeded
-				wantStatus = store.RunStatusFailed
-				wantErr = context.DeadlineExceeded
+				wantStatus = store.RunStatusFailedResumable
+				wantErr = nil
 			case "drain":
 				var c context.CancelCauseFunc
 				ctx, c = context.WithCancelCause(p.Context)

@@ -223,7 +223,7 @@ func (e *Engine) runPreparedEntry(ctx context.Context, runID string, inputs map[
 	}
 
 	if err := e.prepareCorrectionAccounting(ctx, run); err != nil {
-		return err
+		return e.recordStoppedSetup(ctx, runID, "correction accounting", err)
 	}
 	if e.correctionProtocolCapable() {
 		if err := e.failSpentBudgetBeforeResume(ctx, run); err != nil {
@@ -391,7 +391,7 @@ func (e *Engine) runPreparedEntry(ctx context.Context, runID string, inputs map[
 	}
 
 	if err := e.prepareCorrectionAccounting(ctx, run); err != nil {
-		return err
+		return e.recordStoppedSetup(ctx, runID, "correction accounting", err)
 	}
 	rs, initErr := e.runInitState(ctx, run, inputs)
 	if initErr != nil {
@@ -1474,7 +1474,7 @@ func (e *Engine) runInitState(ctx context.Context, run *store.Run, inputs map[st
 			st, stCode, ferr := e.markFailedBestEffort(ctx, runID, "read the run's vars", err)
 			return nil, setupErrFrom(st, stCode, ferr)
 		}
-		return nil, err
+		return nil, e.recordStoppedSetup(ctx, runID, "read the run's vars", err)
 	}
 	rs.codemodeState = e.bindCodemodeState(ctx, run)
 	rs.attachments = e.loadAttachmentInfos(ctx, runID)

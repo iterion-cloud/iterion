@@ -244,6 +244,7 @@ type Engine struct {
 	parkResume               bool                                 // this resume re-drives the run's park (ResumePark): its code names the cause
 	pendingAttemptCause      *store.AttemptCause                  // the cause of the attempt the event being emitted opens (markResumed), before any scrubbing
 	onResumeClaimed          func()                               // called once when a resume claims the run (WithOnResumeClaimed)
+	resumeClaimLanded        bool                                 // this resume's claim moved the run to running for this attempt (landResumeClaim); read and cleared by recordResumeStop
 	onResumeAdmitted         func()                               // called once when a resume is past its refusals (WithOnResumeAdmitted)
 	queuedAttempt            time.Time                            // the publication of the delivery a queued resume claims for (WithQueuedAttempt)
 	legacyDigestAccepted     bool                                 // the run recorded the bare digest of its bundle's main.bot from before the promotion; accepted, with the artifacts it published under that revision
@@ -888,6 +889,27 @@ func (e *Engine) markFailedBestEffort(ctx context.Context, runID, phase string, 
 	return status, code, cause
 }
 
+// recordStoppedSetup is what a launch setup step that records nothing of its
+// own returns for err: the correction accounting and the read of the run's
+// vars (runInitState). Once the run's context has ended, err is that step's
+// context-bound call refusing the ended context — store.ValueFormatForWrite
+// answers ctx.Err() when the vars are read, a SpendStore that honours its
+// context refuses the daily-spend read — and returned as is it leaves the
+// run `running` with no owner: an operator's cancel lost until the orphan
+// reconcile reaps the run as failed. The stop is recorded through
+// markFailedBestEffort, as the sandbox start and run_started's emit record
+// theirs, and the error handed back is that record's (setupErrFrom). With
+// the context ended every outcome setupFailureStatus decides is
+// compare-and-set from `running`, so an outcome a peer recorded first stands.
+// Under a live context err is returned unchanged.
+func (e *Engine) recordStoppedSetup(ctx context.Context, runID, phase string, err error) error {
+	if err == nil || ctx.Err() == nil {
+		return err
+	}
+	st, code, ferr := e.markFailedBestEffort(ctx, runID, phase, err)
+	return setupErrFrom(st, code, ferr)
+}
+
 // recordSetupOutcome writes the setup phase's verdict on the run and reports
 // whether THIS call is the one that recorded it.
 //
@@ -973,7 +995,10 @@ func (e *Engine) emitSetupFailure(ctx context.Context, runID, phase string, stat
 //     the ordinary retry puts it on a healthy pod;
 //   - the run ctx cancelled by an operator: cancelled, which is resumable
 //     too and says who stopped it;
-//   - anything else — a real setup error: failed, as before.
+//   - the run ctx past its deadline: failed_resumable with TIMEOUT, as the
+//     node loop records a deadline (handleContextDoneWithDetail) — no node
+//     of the attempt ran, and a resume restarts where the checkpoint points;
+//   - anything else — a real setup error: failed.
 //
 // It reads the CTX, not just the error: a drain kills the work by
 // cancelling, so what surfaces is whatever the interrupted step returned
@@ -1025,6 +1050,9 @@ func setupFailureStatus(ctx context.Context, phase string, cause error) (store.R
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return store.RunStatusCancelled, fmt.Sprintf("%s cancelled before the first node: %v", phase, cause), store.FailureCancelled
 	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return store.RunStatusFailedResumable, fmt.Sprintf("%s timed out before the first node (resumable): %v", phase, cause), ErrCodeTimeout
+	}
 	return store.RunStatusFailed, fmt.Sprintf("%s: %v", phase, cause), setupFailureCode(cause)
 }
 
@@ -1065,16 +1093,20 @@ func setupFailureCode(cause error) store.FailureCode {
 //   - cancelled → ErrRunCancelled, wrapped with %v so the failure's own
 //     typed code does not ride along: the runner acks the cancelled run.
 //   - failed_resumable + INTERRUPTED (a drain) → ErrRunInterrupted.
+//   - failed_resumable + TIMEOUT (the run's deadline) → a TIMEOUT
+//     RuntimeError carrying the error (setupTimeoutErr), the code the node
+//     loop returns for its own deadline.
 //   - failed_resumable otherwise (a sandbox phase timeout, an unplaced
 //     pod, unfetchable attachments) → the error as passed: its sentinel
 //     (sandbox.ErrPhaseTimeout / sandbox.ErrCapacity) or typed code IS the
 //     runner's re-offer signal, and the record agrees — resumable.
 //   - terminal failed → the error as passed, minus the one re-offer
-//     signal a terminal decision can carry: ATTACHMENTS_UNFETCHABLE, typed
-//     by fetchFailure under a live ctx the deadline then took. On a
-//     terminal record that code must not reach the runner — it would
-//     re-offer a finished run — so the code is stripped while the message
-//     stays intact.
+//     signal a terminal decision can carry: ATTACHMENTS_UNFETCHABLE, on a
+//     cause fetchFailure typed while the document — re-read after a
+//     declined compare-and-set — records a terminal failure. On a terminal
+//     record that code must not reach the runner — it would re-offer a
+//     finished run — so the code is stripped while the message stays
+//     intact.
 //
 // A setup site that returns without this mapping keeps the runner's
 // generic reading.
@@ -1087,6 +1119,8 @@ func setupErrFrom(status store.RunStatus, code store.FailureCode, err error) err
 		return fmt.Errorf("%w: %v", ErrRunCancelled, err)
 	case status == store.RunStatusFailedResumable && code == store.FailureInterrupted:
 		return fmt.Errorf("%w: %v", ErrRunInterrupted, err)
+	case status == store.RunStatusFailedResumable && code == ErrCodeTimeout:
+		return setupTimeoutErr(err)
 	case status == store.RunStatusFailedResumable:
 		return err
 	default:
@@ -1095,6 +1129,16 @@ func setupErrFrom(status store.RunStatus, code store.FailureCode, err error) err
 		}
 		return err
 	}
+}
+
+// setupTimeoutErr is the error a stop at the run's deadline before the first
+// node returns: TIMEOUT, as the node loop's deadline returns it, with err as
+// its cause. An error already carrying TIMEOUT is returned as is.
+func setupTimeoutErr(err error) error {
+	if setupFailureCode(err) == ErrCodeTimeout {
+		return err
+	}
+	return &RuntimeError{Code: ErrCodeTimeout, Message: "timed out before the first node", Cause: err}
 }
 
 // startRunState builds the runState one execution of run walks its graph
