@@ -42,10 +42,11 @@ name: 🪟 Windows
 #     pkg/claw/internal/tools's TestMain exits through, the lists it skips
 #     and their tool, the module's dependencies (go.mod, go.sum, the
 #     vendored code under vendor/ the -mod=vendor build compiles, and each
-#     directory of third_party/ that go.mod replaces a module with), or this
-#     file. internal/ciguard (windows_lane_test.go) holds every package of
-#     the lane, vendor/ and each local replace of go.mod under the filter,
-#     and both filters equal.
+#     directory of third_party/ that go.mod replaces a module with: the
+#     build compiles its vendor/ copy, which the required vendor-check holds
+#     equal to it), or this file. internal/ciguard (windows_lane_test.go)
+#     holds every package of the lane, vendor/ and each local replace of
+#     go.mod under the filter, and both filters equal.
 #   - pull request CI on demand (#3738): a job runs on a pull request only
 #     when tests.yml's light layer would — labelled `ci:run` or `ci:full`,
 #     opened by a bot, or from a fork. The `if:` below is tests.yml's literal,

@@ -179,14 +179,15 @@ quarantined flakes are skipped as in `tests.yml`.
   (`pkg/claw/internal/testutil`), the module's dependencies — `go.mod`,
   `go.sum`, the vendored code under `vendor/` its `-mod=vendor` build
   compiles, and each directory `go.mod` replaces a module with
-  (`third_party/codex-agent-sdk-go/`, `third_party/tiktoken-go-tokenizer/`)
-  — the workflow itself, either list it skips or `scripts/ci/testquarantine`,
-  plus a nightly witness (02:37 UTC) for the changes that filter does not
-  see. The repository is public, so its hosted minutes are free (ADR-189):
-  what the lane spends is a share of the organisation's 20 concurrent hosted
-  jobs. A pull request
-  asks for it as it asks for the light layer: the `ci:run` (or `ci:full`)
-  label — bots' and forks' pull requests run it without one. A newer commit
+  (`third_party/codex-agent-sdk-go/`, `third_party/tiktoken-go-tokenizer/`),
+  which the build compiles through its `vendor/` copy, held equal to it by
+  the required `vendor-check` — the workflow itself, either list it skips
+  or `scripts/ci/testquarantine`, plus a nightly witness (02:37 UTC) for the
+  changes that filter does not see. The repository is public, so its hosted
+  minutes are free (ADR-189): what the lane spends is a share of the
+  organisation's 20 concurrent hosted jobs. A pull request asks for it as it
+  asks for the light layer: the `ci:run` (or `ci:full`) label — bots' and
+  forks' pull requests run it without one. A newer commit
   cancels the run of the older one on a pull request. On `main` a run in
   progress always concludes; at most one run per event waits behind it, and
   a newer push replaces the waiting one.

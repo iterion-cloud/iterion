@@ -740,9 +740,10 @@ func TestWindowsLaneCompilesEveryWindowsFile(t *testing.T) {
 			t.Errorf("%s: the paths filter carries the negation %q, which would keep a change to a package of the lane from running it", windowsWorkflowPath, p)
 		}
 	}
-	// The lane builds with -mod=vendor: the vendored dependencies and every
-	// directory go.mod replaces a module with are code its test binaries
-	// compile.
+	// The lane builds with -mod=vendor: the vendored dependencies are code
+	// its test binaries compile. A directory go.mod replaces a module with
+	// is compiled through its vendor/ copy, which the required vendor-check
+	// holds equal to it; the filter names it beside vendor/**.
 	required := []string{".github/workflows/windows.yml", "go.mod", "go.sum", "vendor/**", quarantineList, windowsKnownList, "scripts/ci/testquarantine/**"}
 	for _, dir := range moduleLocalReplaces(t) {
 		required = append(required, dir+"/**")
