@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
@@ -285,7 +286,10 @@ func TestClawAndClaudeSchemaExhaustionHaveSameLifecycle(t *testing.T) {
 	for _, name := range []string{delegate.BackendClaw, delegate.BackendClaudeCode} {
 		t.Run(name, func(t *testing.T) {
 			reg := model.NewRegistry()
-			mock := &rvaScriptClient{scripts: [][]api.StreamEvent{rvaToolUse("a", `{"verdict":tru`), rvaToolUse("b", `{"verdict":tru`), rvaToolUse("c", `{"verdict":tru`), rvaToolUse("d", `{"verdict":tru`)}}
+			const malformed = `{"verdict":tru`
+			mock := &rvaScriptClient{scripts: [][]api.StreamEvent{
+				rvaToolUse("a", malformed), rvaToolUse("b", malformed),
+			}}
 			reg.Register("test", func(string) (api.APIClient, error) { return mock, nil })
 			extraction := &rvaScriptClient{scripts: [][]api.StreamEvent{rvaToolUse("ex", `{"verdict":true,"reason":"fabricated from diagnostics"}`)}}
 			reg.Register("anthropic", func(string) (api.APIClient, error) {
@@ -297,6 +301,7 @@ func TestClawAndClaudeSchemaExhaustionHaveSameLifecycle(t *testing.T) {
 			backends := delegate.NewRegistry()
 			prose := &rvaProseBackend{}
 			if name == delegate.BackendClaw {
+				mock.scripts = append(mock.scripts, rvaToolUse("c", malformed), rvaToolUse("d", malformed))
 				backends.Register(name, model.NewClawBackend(reg, model.EventHooks{}, model.RetryPolicy{MaxAttempts: 1}))
 			} else {
 				backends.Register(name, prose)
@@ -313,7 +318,13 @@ func TestClawAndClaudeSchemaExhaustionHaveSameLifecycle(t *testing.T) {
 				}
 			}}))
 			eng := runtime.New(wf, st, exec, runtime.WithRecoveryDispatch(Dispatch(DefaultRecipes())))
-			runErr := eng.Run(context.Background(), "schema-exhaustion", nil)
+			// A slow host can exhaust the correction receipt's 5 s deadline
+			// and trigger NETWORK_TRANSIENT recovery of the whole node (#4387).
+			// Keep the real deadlines and dispatcher on a virtual clock.
+			var runErr error
+			synctest.Test(t, func(t *testing.T) {
+				runErr = eng.Run(t.Context(), "schema-exhaustion", nil)
+			})
 			var typed *model.OutputSchemaError
 			if !errors.As(runErr, &typed) || Classify(runErr) != runtime.ErrCodeSchemaValidation || retries != 1 {
 				t.Fatalf("schema exhaustion bypasses correction: err=%v retries=%d", runErr, retries)
@@ -342,10 +353,33 @@ func TestClawAndClaudeSchemaExhaustionHaveSameLifecycle(t *testing.T) {
 				want = "attempt,attempt,unchanged"
 				wantAttempts = 2
 				if len(prose.tasks) != 2 || len(mock.calls) != 2 {
-					t.Errorf("claude calls: business/reask=%d extraction=%d", len(prose.tasks), len(mock.calls))
+					t.Fatalf("claude calls: business/reask=%d extraction=%d", len(prose.tasks), len(mock.calls))
 				}
-			} else if len(extraction.calls) != 0 {
-				t.Errorf("diagnostic extraction calls=%d", len(extraction.calls))
+				first, retry := prose.tasks[0], prose.tasks[1]
+				if !strings.Contains(first.UserPrompt, rvaPrompt) || strings.Contains(first.UserPrompt, rvaFeedbackMarker) {
+					t.Error("claude must start with the business prompt")
+				}
+				if retry.SessionID != "s1" || strings.Contains(retry.UserPrompt, rvaPrompt) || !strings.Contains(retry.UserPrompt, rvaFeedbackMarker) {
+					t.Error("claude correction must resume the first session with feedback alone")
+				}
+			} else {
+				// Both the business call and its schema correction get a forced
+				// structured turn followed by one unforced re-ask.
+				if len(mock.calls) != 4 || len(extraction.calls) != 0 {
+					t.Fatalf("claw calls=%d extraction=%d, want 4 and 0", len(mock.calls), len(extraction.calls))
+				}
+				for i, req := range mock.calls {
+					user := lastUser(req)
+					forced := req.ToolChoice != nil && req.ToolChoice.Type == "tool" && req.ToolChoice.Name == "structured_output"
+					business := strings.Contains(user, rvaPrompt)
+					feedback := strings.Contains(user, rvaFeedbackMarker)
+					if (i%2 == 0 && !forced) || (i%2 == 1 && req.ToolChoice != nil) {
+						t.Errorf("claw call %d: want forced structured_output followed by an unforced re-ask", i+1)
+					}
+					if business != (i < 2) || feedback != (i >= 2) || (feedback && !strings.Contains(user, "malformed JSON")) {
+						t.Errorf("claw call %d: business=%v feedback=%v, want the business pair followed by parse feedback", i+1, business, feedback)
+					}
+				}
 			}
 			if got != want {
 				t.Fatalf("%s lifecycle=%s want=%s", name, got, want)
@@ -358,10 +392,6 @@ func TestClawAndClaudeSchemaExhaustionHaveSameLifecycle(t *testing.T) {
 			}
 			if attempts != wantAttempts {
 				t.Fatalf("%s attempts=%d want=%d", name, attempts, wantAttempts)
-			}
-
-			if name == delegate.BackendClaw && (len(mock.calls) != 4 || !strings.Contains(lastUser(mock.calls[2]), "malformed JSON")) {
-				t.Fatalf("parse feedback missing: calls=%d", len(mock.calls))
 			}
 		})
 	}

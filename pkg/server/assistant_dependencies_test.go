@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/iterion-cloud/iterion/internal/gittest"
 	"github.com/iterion-cloud/iterion/pkg/botlock"
 	"github.com/iterion-cloud/iterion/pkg/bundle"
 )
@@ -369,8 +370,30 @@ func assistantDependencyCall(t *testing.T, s *Server, payload assistantDependenc
 	return rec
 }
 
+func TestAssistantDependencyLocalizeFixtureKeepsGitConfigLocal(t *testing.T) {
+	redirect := filepath.Join(t.TempDir(), "redirect.config")
+	t.Setenv("GIT_CONFIG", redirect)
+	_, root, _ := assistantDependencyLocalizeFixture(t)
+	if _, err := os.Stat(redirect); !os.IsNotExist(err) {
+		t.Fatalf("fixture must leave the external Git config absent, stat error: %v", err)
+	}
+	// Query through the same command that commits the localized files.
+	// A gittest command would supply both values itself.
+	for _, setting := range [][2]string{{"maintenance.auto", "false"}, {"gc.auto", "0"}} {
+		got, err := assistantDependencyGit(t.Context(), root, "config", "--local", "--get", setting[0])
+		if err != nil || strings.TrimSpace(got) != setting[1] {
+			t.Errorf("consumer repository needs %s=%s, query error: %v", setting[0], setting[1], err)
+		}
+	}
+}
+
 func assistantDependencyLocalizeFixture(t *testing.T) (*Server, string, string) {
 	t.Helper()
+	// An inherited GIT_CONFIG redirects even the fixture's identity writes.
+	t.Setenv("GIT_CONFIG", "") // restore the caller's value on cleanup
+	if err := os.Unsetenv("GIT_CONFIG"); err != nil {
+		t.Fatal(err)
+	}
 	sourceRoot := t.TempDir()
 	sourceBundle := filepath.Join(sourceRoot, "shared-planner")
 	writeAssistantDependencyBundle(t, sourceBundle, "0.1.0", "workflow shared {}\n")
@@ -404,6 +427,11 @@ func assistantDependencyLocalizeFixture(t *testing.T) (*Server, string, string) 
 		t.Fatal(err)
 	}
 	initAuthoringGit(t, root)
+	// Localize makes two commits via assistantDependencyGit. They do not
+	// inherit initAuthoringGit's per-command flags, so disable maintenance
+	// in this repository so no detached writer outlives the test (#4389).
+	gittest.Run(t, root, "config", "maintenance.auto", "false")
+	gittest.Run(t, root, "config", "gc.auto", "0")
 	if err := copyDependencyLocalizationTree(sourceBundle, filepath.Join(root, ".botz", "shared-planner")); err != nil {
 		t.Fatal(err)
 	}
