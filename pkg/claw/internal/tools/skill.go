@@ -332,17 +332,22 @@ func splitSkillName(name string) (plugin, skill string, namespaced bool) {
 }
 
 // parseSkill extracts the YAML frontmatter (if present) and returns the body.
-// If the file does not begin with "---\n", the entire content is treated as
-// the body and the returned frontmatter is the zero value.
+// If the file does not begin with "---\n" (or "---\r\n"), past a leading
+// UTF-8 byte order mark, the entire content is treated as the body and the
+// returned frontmatter is the zero value. The mark is the file's encoding,
+// not its text: read as text, a SKILL.md saved with one loses its
+// `disable-model-invocation:` guard and hands its header to the model as
+// prompt.
 // On malformed YAML, it silently falls back to the legacy mode.
 func parseSkill(content []byte) (SkillFrontmatter, string, bool) {
 	text := string(content)
-	hasMarker := strings.HasPrefix(text, "---\n") || strings.HasPrefix(text, "---\r\n")
+	unmarked := strings.TrimPrefix(text, "\ufeff")
+	hasMarker := strings.HasPrefix(unmarked, "---\n") || strings.HasPrefix(unmarked, "---\r\n")
 	if !hasMarker {
 		return SkillFrontmatter{}, text, false
 	}
 
-	rest := text[strings.Index(text, "\n")+1:]
+	rest := unmarked[strings.Index(unmarked, "\n")+1:]
 	// Find a "\n---" sequence where the closing marker is followed by
 	// end-of-line or end-of-file — a literal "---" on its own line, not
 	// "---foo" or "----".

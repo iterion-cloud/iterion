@@ -144,6 +144,66 @@ Body.`)
 	}
 }
 
+// A SKILL.md saved with a UTF-8 byte order mark, alone or before CRLF
+// endings, keeps its frontmatter like its plain twin. Read as body, the
+// header loses `disable-model-invocation: true` — the model invokes a skill
+// its author reserved to the user — and reaches the model inside the
+// prompt, its `allowed-tools:` with it. The walked and the pinned
+// resolutions share the parse, so both are driven.
+//
+// Mutation: drop the mark's TrimPrefix in parseSkill and the two mark rows
+// serve the model-invoked call, the header in the prompt.
+func TestExecuteSkill_EncodedFrontmatterKeepsItsGuard(t *testing.T) {
+	for _, tc := range []struct{ name, content string }{
+		{"lf", "---\ndescription: user-only\ndisable-model-invocation: true\nallowed-tools: [Read]\n---\nBody.\n"},
+		{"crlf", "---\r\ndescription: user-only\r\ndisable-model-invocation: true\r\nallowed-tools: [Read]\r\n---\r\nBody.\r\n"},
+		{"bom", "\ufeff---\ndescription: user-only\ndisable-model-invocation: true\nallowed-tools: [Read]\n---\nBody.\n"},
+		{"bom-crlf", "\ufeff---\r\ndescription: user-only\r\ndisable-model-invocation: true\r\nallowed-tools: [Read]\r\n---\r\nBody.\r\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			t.Setenv("HOME", t.TempDir())
+			skillFile := filepath.Join(tmp, ".claude", "skills", "guarded", "SKILL.md")
+			if err := os.MkdirAll(filepath.Dir(skillFile), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(skillFile, []byte(tc.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			input := map[string]any{"skill": "guarded"}
+
+			if out, err := ExecuteSkill(input, tmp); err == nil {
+				t.Errorf("model-invoked ExecuteSkill served a disable-model-invocation skill: %s", out)
+			}
+			if out, err := ExecuteSkillPinned(input, map[string]string{"guarded": skillFile}); err == nil {
+				t.Errorf("model-invoked ExecuteSkillPinned served a disable-model-invocation skill: %s", out)
+			}
+
+			out, err := ExecuteSkillUserInvoked(input, tmp)
+			if err != nil {
+				t.Fatalf("user-invoked ExecuteSkill: %v", err)
+			}
+			var payload struct {
+				Description  string   `json:"description"`
+				AllowedTools []string `json:"allowed_tools"`
+				Prompt       string   `json:"prompt"`
+			}
+			if err := json.Unmarshal([]byte(out), &payload); err != nil {
+				t.Fatalf("payload is not JSON: %v", err)
+			}
+			if payload.Description != "user-only" {
+				t.Errorf("description = %q, want the frontmatter's", payload.Description)
+			}
+			if len(payload.AllowedTools) != 1 || payload.AllowedTools[0] != "Read" {
+				t.Errorf("allowed_tools = %#v, want [Read]", payload.AllowedTools)
+			}
+			if strings.Contains(payload.Prompt, "---") || strings.Contains(payload.Prompt, "disable-model-invocation") || !strings.HasPrefix(payload.Prompt, "Body.") {
+				t.Errorf("prompt = %q, want the body alone, the header kept out", payload.Prompt)
+			}
+		})
+	}
+}
+
 func TestResolveSkill_Namespaced(t *testing.T) {
 	tmp := t.TempDir()
 	skillDir := filepath.Join(tmp, ".claude", "skills", "myplugin", "skills", "myskill")
