@@ -118,6 +118,7 @@ export default function CloudReloginModal({ connId, onClose }: Props) {
           Email
           <Input
             type="email"
+            autoComplete="username"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             size="md"
@@ -129,6 +130,7 @@ export default function CloudReloginModal({ connId, onClose }: Props) {
           <Input
             autoFocus
             type="password"
+            autoComplete="current-password"
             placeholder="••••••••"
             value={password}
             onChange={(e) => setPassword(e.target.value)}

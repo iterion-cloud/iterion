@@ -347,6 +347,7 @@ function OIDCFields({
             id={`${idPrefix}-client`}
             value={draft.client_id}
             onChange={(e) => setDraft((d) => ({ ...d, client_id: e.target.value }))}
+            autoComplete="off"
             required
           />
         </div>

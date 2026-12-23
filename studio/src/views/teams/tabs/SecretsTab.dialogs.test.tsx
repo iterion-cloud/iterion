@@ -4,7 +4,7 @@
 // operator: a name field that reports an error only once it was given a chance
 // to be filled, and inputs a browser does not take for a login form.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GenericSecretView } from "@/api/secrets";
@@ -87,6 +87,46 @@ describe("Add team secret — the name field", () => {
     expect(dialog.textContent).toContain("name required");
     expect(name.getAttribute("aria-invalid")).toBe("true");
     expect(create.disabled).toBe(true);
+  });
+
+  it.each(["Close", "Cancel"])("stays quiet while %s is pressed", async (label) => {
+    const { dialog, name } = await openAddTeamSecret();
+    const button = screen.getByRole("button", { name: label });
+    // jsdom needs an explicit focus transfer. Check before click unmounts the dialog.
+    fireEvent.mouseDown(button);
+    act(() => button.focus());
+    expect(document.activeElement).toBe(button);
+    expect(dialog.textContent).not.toContain("name required");
+    expect(name.getAttribute("aria-invalid")).toBeNull();
+    fireEvent.click(button);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("validates when returning to another field via the dismissal controls", async () => {
+    const { dialog, name, secret } = await openAddTeamSecret();
+    act(() => screen.getByRole("button", { name: "Close" }).focus());
+    act(() => screen.getByRole("button", { name: "Cancel" }).focus());
+    expect(dialog.textContent).not.toContain("name required");
+    act(() => secret.focus());
+    expect(name.getAttribute("aria-invalid")).toBe("true");
+    expect(dialog.textContent).toContain("name required");
+  });
+
+  it("waits for a field change when the operator leaves the window to copy a value", async () => {
+    const { dialog, name, secret, create } = await openAddTeamSecret();
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    try {
+      fireEvent.blur(name);
+      expect(dialog.textContent).not.toContain("name required");
+      expect(name.getAttribute("aria-invalid")).toBeNull();
+      expect(create.disabled).toBe(true);
+    } finally {
+      focus.mockRestore();
+    }
+
+    act(() => secret.focus());
+    expect(dialog.textContent).toContain("name required");
+    expect(name.getAttribute("aria-invalid")).toBe("true");
   });
 
   it("reports a malformed name as it is typed, without waiting for a blur", async () => {

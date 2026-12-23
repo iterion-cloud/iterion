@@ -7,6 +7,7 @@ import { Badge, Card, InlineBanner, Skeleton } from "@/components/ui";
 import { forgeLabel } from "@/lib/forge";
 import { hookBaseProblem, hookDeliveryAddress } from "@/lib/hookBase";
 import { humanizeCron } from "@/lib/humanizeCron";
+import { formatLabelFilter } from "@/lib/labelFilter";
 import { hasSchedule } from "@/lib/triggers";
 import { ProjectBotIdentity } from "@/views/teams/tabs/integrations/ProjectBotIdentity";
 
@@ -55,6 +56,7 @@ function usePlanFor(p: RepoCardProps): RepoEnablePlan {
     bots: p.bots,
     selectedBots: p.botIDs,
     draft: p.draft,
+    onDraftChange: p.onDraftChange,
   });
   const { onPlan, planKey } = p;
   // The plan is a fresh object every render; what it decides is its
@@ -148,8 +150,8 @@ export function RepoReviewCard(p: RepoCardProps) {
         {labels !== undefined && (
           <li>
             Issue-label filter:{" "}
-            <span className="font-mono text-fg-default">
-              {labels.length === 0 ? "removed — any declared label starts the bots" : labels.join(", ")}
+            <span className="font-mono text-fg-default [overflow-wrap:anywhere]">
+              {labels.length === 0 ? "removed — any declared label starts the bots" : formatLabelFilter(labels)}
             </span>
           </li>
         )}
@@ -238,7 +240,7 @@ function PreviewPanel({ model, provider }: { model: EnablePreviewModel; provider
       {model.hookBaseUrl !== null && (
         <PreviewSection title="Will deliver to:">
           {hookBaseIssue === null ? (
-            <span className="font-mono text-fg-default">
+            <span className="font-mono text-fg-default [overflow-wrap:anywhere]">
               {hookDeliveryAddress(model.hookBaseUrl, provider)}
             </span>
           ) : (

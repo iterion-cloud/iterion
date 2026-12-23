@@ -59,11 +59,12 @@ export interface ForgeIntegration {
    *  alike. Hand-typed: the repo-bots routes carry no request/response
    *  schema in openapi.json, so this field regenerates nothing. */
   routing?: Record<string, unknown> | null;
-  /** The repo's issue-label filter (pkg/forge.RepoIntegration.LabelAllowlist):
-   *  only these freshly applied issue labels dispatch the repo's bots. Absent
-   *  when the repo narrows nothing — the server omits an empty list. Read it
-   *  through lib/labelFilter. Hand-typed for the same reason as `routing`. */
+  /** Effective webhook filter on issue-label events. Empty lists are omitted. */
   label_allowlist?: string[];
+  /** Only when enabling would restore an integration pin absent from a legacy webhook. */
+  label_allowlist_on_enable?: string[];
+  /** GitHub's separate trigger for newly opened issues. */
+  auto_implement_on_open?: boolean;
   /** The per-repository bot iterion minted for this repo (a GitLab project
    *  access token) on a connection that posts as project bots: its login,
    *  its token's expiry and the last rotation refusal. Absent otherwise. */

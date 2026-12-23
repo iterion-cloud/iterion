@@ -45,10 +45,12 @@ The forge account itself is plumbing, under **Integrations → Repositories**
    [merge-gate.md](merge-gate.md#disabling-the-gate-per-repo--first-review-only-re-review-on-demand))
    — offered only for a repo not yet enabled on this connection; an enabled
    repo changes it on the repo page — optionally name the issue labels that
-   start the bots (**`Start only on these issue labels`**, the integration's
-   `label_allowlist`: empty lets every label a bot reacts to through, and on
-   an enabled repo an untouched field keeps the stored list) and click
-   Enable. The preview says
+   start the bots (**`Start only on these issue labels`**) and click Enable.
+   An empty list or a bare `*` admits any label the bot reacts to. You can
+   paste labels separated by commas, tabs or line breaks. Removing all chips
+   clears a stored filter. Once the saved list is known, restoring it in
+   the editor leaves the filter out of the request so a concurrent change
+   survives. The preview says
    `Will deliver to:` and the hook URL about to be registered; the
    connection's **`Webhook delivery`** row above it pins another base for a
    forge that cannot reach this deployment's public URL
@@ -874,7 +876,7 @@ authenticated by signed state + an agent-binding cookie:
 | POST | `/connections/{conn_id}/refresh` | GitHub App only: re-probe installation grants, persist them, and mint a fresh token |
 | GET | `/connections/{conn_id}/repos?search=&page=` | repo picker (admin-capable only) |
 | GET | `/api/forge/oauth/callback` | **public** OAuth redirect target |
-| GET | `/repo-bots` | list active integrations |
+| GET | `/repo-bots` | list active integrations with the effective issue-label filter and the webhook’s `auto_implement_on_open` setting |
 | GET | `/repo-bots/preview?connection_id=&bots=` | events + scopes + conflicts + the merge-gate posture (`gates_merges`) and the hook base (`hook_base_url`), no writes |
 | POST | `/repo-bots` | enable `{connection_id, repo, bot_ids}` → `ProvisionResult`, or `202 {pending_approval, approval_id}` when the org requires an org admin's approval — nothing is created forge-side until then. The approval replays the request's bots, routing and pool, so it takes the approver's live session whatever the request stands for (a personal access token is refused `403`); the queue (`GET /api/orgs/{id}/provision-approvals`) names those choices on each record (`credential_choices`) |
 | PATCH | `/repo-bots/{integration_id}` | update an integration — bot set and/or operator settings |
@@ -896,8 +898,15 @@ reason). When the integration and the config disagree on one of these fields
 adopt resolves it the same way every time: **the config wins** — it is the
 only out-of-band write surface and, with enforcement-first ordering, never
 the stale half — and the provision converges the integration to it.
-`label_allowlist` is the one that decides which freshly-applied issue label
-dispatches the implementer (empty = any label does). On the PATCH, `bot_ids`
+`label_allowlist` on the linked webhook determines which freshly applied
+issue labels can trigger bots. It has no effect on a separate issue-open
+trigger. GET reports this active list, omitting it when empty. When a legacy
+webhook has no value and the integration still has a saved list, GET also
+reports `label_allowlist_on_enable`. Studio shows that list for editing
+because Enable would restore it. An explicit `[]` on the webhook keeps the
+filter cleared across Enable.
+
+On the PATCH, `bot_ids`
 itself is optional — absent keeps the stored bot set, an *empty* list is a
 400 (removing the last bot is the DELETE).
 

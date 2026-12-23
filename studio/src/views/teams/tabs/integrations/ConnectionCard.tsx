@@ -28,7 +28,7 @@ import { InlineBanner } from "@/components/ui/InlineBanner";
 import { Input } from "@/components/ui/Input";
 import { useAsyncAction } from "@/hooks/useAsyncAction";
 import { formatDate } from "@/lib/format";
-import { storedLabelFilter } from "@/lib/labelFilter";
+import { filtersIssueLabels, formatLabelFilter, storedLabelFilter } from "@/lib/labelFilter";
 import { addToRepoHref } from "@/views/addToRepo/model";
 import { RepoBotsSettings } from "@/views/addToRepo/RepoBotsSettings";
 import { repoDetailPath } from "@/views/RepoDetail/repoKey";
@@ -592,17 +592,22 @@ function RepoRow({
             {integration.repo_full_name}
           </Link>{" "}
           <span className="text-fg-muted">· {integration.bot_ids.join(", ")}</span>
-          {labelFilter.length > 0 && (
+          {filtersIssueLabels(labelFilter) && (
             // The filter narrows which issue label starts the bots named just
             // before it: a repo whose bots stay silent on a label is read
             // here, without opening the Enable panel.
             <span
               className="text-fg-muted"
-              title="Only these freshly applied issue labels start this repo's bots — pull requests and commands are not filtered"
+              title="This filter applies to newly added issue labels. It does not filter pull requests, commands or issue openings."
             >
               {" "}
-              · starts only on issue labels:{" "}
-              <span className="font-mono">{labelFilter.join(", ")}</span>
+              · issue label filter:{" "}
+              <span className="font-mono [overflow-wrap:anywhere]">{formatLabelFilter(labelFilter)}</span>
+            </span>
+          )}
+          {integration.provider !== "gitlab" && integration.auto_implement_on_open && (
+            <span className="text-fg-muted">
+              {" "}· implementer can start on issue open without a matching label
             </span>
           )}
           {integration.project_bot?.login && (
