@@ -24,7 +24,7 @@ first. It sets the ambition — every production problem of one application,
 suspicious activity and cyberattacks first — against the open-source tools
 that already exist. It says what could replace Argus, which detectors to
 integrate rather than rewrite (CrowdSec, Sigma rules as Grafana-managed
-alerts, a standalone Alertmanager through a new lane), where HolmesGPT fits,
+alerts), where HolmesGPT fits,
 and what only Argus would build (per-application correlation, LLM triage that
 can never silence a detector's alert — an invariant the study proposes —,
 user-data leak detection). It ends
