@@ -337,6 +337,12 @@ func (s *Service) ChangeAccount(ctx context.Context, actor Identity, target iden
 				if err != nil {
 					return err
 				}
+				// A code mailed to the address left is dead; a hold on the
+				// mailbox and a carried mailbox proof are not (ADR-191 §2,
+				// "whichever address the account holds").
+				if err = s.endMailedCodes(tx, u.ID); err != nil {
+					return err
+				}
 				q.Email, q.IfEmail = moved.Email, moved.IfEmail
 			}
 			if patch.IsSuperAdmin != nil {

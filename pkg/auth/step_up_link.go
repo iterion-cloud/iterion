@@ -33,10 +33,11 @@ func (s *Service) offeredLink(ctx context.Context, actor Identity, b mfa.Binding
 	if err != nil {
 		return mfa.Credential{}, err
 	}
-	d := mfa.Evaluate(req)
+	// The ticket still accepts this link as the commit will judge it.
+	ids, _ := s.records.factors.Answerable(b, req)
 	c, err := findCredential(req.Account, choice.ID)
 	if err != nil || c.Method != mfa.KindLink || c.Provider == "" || c.Unusable || c.Version != choice.Version ||
-		d.Outcome != mfa.StepUpRequired || !slices.Contains(d.Candidates, choice.ID) {
+		!slices.Contains(ids, choice.ID) {
 		return mfa.Credential{}, mfa.ErrExpiredChallenge
 	}
 	return c, nil

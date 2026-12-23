@@ -23,7 +23,7 @@ func meLanding(method, path string) string {
 			return "owner-or-retry-team"
 		}
 		return "owner-team"
-	case "/api/me/mfa/step-up/verify":
+	case "/api/me/mfa/step-up/verify", "/api/me/mfa/step-up/email-otp":
 		return "starter"
 	case "/api/me/pool/entries/{pledge}":
 		return "pledge-org"

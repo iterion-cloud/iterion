@@ -111,7 +111,7 @@ func (p *PreparedEnrollment) Commit(ctx context.Context, current Binding, v Verd
 	if p.first == enrolled {
 		return ErrFactorChanged
 	}
-	if err := s.store.consumeFlow(ctx, p.f, s.now()); err != nil {
+	if err := s.store.consumeFlow(ctx, p.f, s.now(), false); err != nil {
 		return err
 	}
 	if err := s.store.putFactor(ctx, nil, p.factor); err != nil {

@@ -42,6 +42,9 @@ type signInAnswer struct {
 	next          *ChallengeError
 	actor         *Identity
 	stepNext      *StepContinuation
+	// verified are the proofs the committing evaluation counted for the
+	// session it published: every answer the ticket verified, then this one.
+	verified []mfa.Proof
 }
 
 func (s *Service) VerifySecondFactor(ctx context.Context, ticket string, kind mfa.Kind, factorID, code, ua, ip string) (LoginResult, error) {
@@ -79,7 +82,8 @@ func (s *Service) verifyAnswer(ctx context.Context, actor *Identity, ticket stri
 		return LoginResult{}, err
 	}
 	answer := signInAnswer{original: u, actor: actor, userAgent: ua, ip: ip}
-	if kind == mfa.KindPassword {
+	switch kind {
+	case mfa.KindPassword:
 		answer.proof, err = factors.PreparePassword(ctx, ticket, factorID, func(bound mfa.Binding, choice mfa.Choice) (mfa.Proof, error) {
 			c, err := findCredential(a, choice.ID)
 			if err != nil || c.Version != choice.Version || c.Method != mfa.KindPassword || c.Unusable || !reflect.DeepEqual(bound, b) {
@@ -96,7 +100,12 @@ func (s *Service) verifyAnswer(ctx context.Context, actor *Identity, ticket stri
 			}
 			return c.Proof(s.now().UTC().Truncate(time.Millisecond)), nil
 		})
-	} else {
+	case mfa.KindEmailOTP:
+		// Checked against the mailbox this read sees: an absent one still
+		// spends the attempt and refuses the answer.
+		box, _ := mailboxOf(u, a)
+		answer.proof, err = factors.PrepareMailedCode(ctx, ticket, factorID, code, box)
+	default:
 		answer.proof, err = factors.PrepareVerify(ctx, ticket, kind, factorID, code)
 	}
 	if err != nil {
@@ -177,17 +186,18 @@ func (s *Service) finishAnswer(ctx context.Context, answer signInAnswer) (LoginR
 		return LoginResult{}, answer.next
 	}
 	if answer.proof != nil {
-		s.settleCloneWarning(ctx, answer.result.Restricted, answer.proof.Proof(), answer.proof.Binding().UserID)
+		s.settleCloneWarning(ctx, answer.result.Restricted, answer.verified, answer.proof.Binding().UserID)
 	}
 	return answer.result, nil
 }
 
 // settleCloneWarning clears the clone warning after a full sign-in that
-// proved a held factor (mfa.StrongProof): never after a restricted one, nor
-// on a primary credential's proof or an email OTP, which stands beside the
+// proved a held factor (mfa.StrongProof) among the proofs it verified,
+// whichever answer it was: never after a restricted one, nor on primary
+// credentials' proofs or an email OTP alone, which stands beside the
 // factors.
-func (s *Service) settleCloneWarning(ctx context.Context, restricted bool, p mfa.Proof, userID string) {
-	if !restricted && mfa.StrongProof(p) {
+func (s *Service) settleCloneWarning(ctx context.Context, restricted bool, verified []mfa.Proof, userID string) {
+	if !restricted && slices.ContainsFunc(verified, mfa.StrongProof) {
 		s.ClearCloneWarning(ctx, userID)
 	}
 }
@@ -285,11 +295,12 @@ func (s *Service) consumeFinalCode(ctx context.Context, answer *signInAnswer, ti
 	if err != nil || replayed {
 		return LoginResult{Replayed: replayed}, err
 	}
+	s.settleCloneWarning(ctx, answer.result.Restricted, answer.verified, b.UserID)
 	return answer.result, nil
 }
 
 func (s *Service) commitAnswer(tx context.Context, answer *signInAnswer, final *finalCodeAdmission) error {
-	answer.result, answer.next, answer.stepNext = LoginResult{}, nil, nil
+	answer.result, answer.next, answer.stepNext, answer.verified = LoginResult{}, nil, nil, nil
 	p := answer.proof
 	b := p.Binding()
 	u, a, step, err := s.readAnswer(tx, answer.actor, b)
@@ -317,27 +328,21 @@ func (s *Service) commitAnswer(tx context.Context, answer *signInAnswer, final *
 	if lc.scope() != b.Scope {
 		return mfa.ErrExpiredChallenge
 	}
-	req := mfa.Request{AccountID: u.ID, Root: b.Root, Generation: b.Generation, Scope: b.Scope, Use: mfa.Open, Account: a, Verified: []mfa.Proof{b.Primary}, Now: s.now(), RecordsArmed: s.records.Armed(), Risk: b.Risk, RiskFixed: b.RiskKnown}
-	if b.Password != nil {
-		req.Verified = append(req.Verified, *b.Password)
-	}
-	offered, err := s.policyDecision(tx, u, &req)
-	if err != nil {
+	req := signInRequest(u, a, b, s.now(), s.records.Armed())
+	if _, err := s.policyDecision(tx, u, &req); err != nil {
 		return err
 	}
-	if offered.Outcome != mfa.ChallengeRequired || !slices.Contains(offered.Candidates, proof.FactorID) {
+	// A ticket whose evaluation no longer asks accepts nothing (no ids).
+	if ids, _ := s.records.factors.Answerable(b, req); !slices.Contains(ids, proof.FactorID) {
 		return mfa.ErrExpiredChallenge
 	}
 	req.Verified = append(req.Verified, proof)
 	d := mfa.Evaluate(req)
-	if d.Outcome == mfa.ChallengeRequired && proof.Method == mfa.KindPassword {
-		var candidates []mfa.Credential
-		for _, c := range a.Credentials {
-			if slices.Contains(d.Candidates, c.ID) {
-				candidates = append(candidates, c)
-			}
-		}
-		next, err := p.Continue(tx, b, candidates)
+	if d.Outcome == mfa.ChallengeRequired {
+		// The answer is one the ticket accepts and the gate still asks for
+		// more: the sign-in continues on a ticket that carries it (ADR-191
+		// Rule 10, a challenge at sign-in; Rule 11, the held factor first).
+		next, err := p.Continue(tx, b, req)
 		if err != nil {
 			return err
 		}
@@ -357,6 +362,7 @@ func (s *Service) commitAnswer(tx context.Context, answer *signInAnswer, final *
 		if err != nil {
 			return err
 		}
+		answer.verified = slices.Clone(req.Verified)
 		// Consumption can leave the declared account without any factor
 		// and mark it in this transaction. Report what the first use sees.
 		if p.LastCode() {
@@ -374,6 +380,14 @@ func (s *Service) commitAnswer(tx context.Context, answer *signInAnswer, final *
 	}
 	_, err = s.store.WriteCredential(tx, u.ID, identity.CredentialWrite{IfVersion: &u.CredentialVersion, Advance: p.LastCode(), Protection: p.LastCode()})
 	return err
+}
+
+// signInRequest is the committing evaluation's request for a sign-in
+// ticket: its pinned root, generation, scope and risk, beside every proof
+// the ticket verified.
+func signInRequest(u identity.User, a mfa.Account, b mfa.Binding, now time.Time, armed bool) mfa.Request {
+	return mfa.Request{AccountID: u.ID, Root: b.Root, Generation: b.Generation, Scope: b.Scope, Use: mfa.Open, Account: a,
+		Verified: b.Verified(), Now: now, RecordsArmed: armed, Risk: b.Risk, RiskFixed: b.RiskKnown}
 }
 
 func (s *Service) applyProofChanges(tx context.Context, u identity.User, a mfa.Account, decision mfa.Decision, prepared *mfa.PreparedVerification, final *finalCodeAdmission) error {

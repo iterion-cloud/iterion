@@ -83,19 +83,22 @@ type evaluation struct {
 
 func Evaluate(r Request) Decision { return compiled.Evaluate(r) }
 
-func (g Gate) Evaluate(r Request) Decision {
+func (g Gate) Evaluate(r Request) Decision { return newSearch(g, r, "").evaluate(r) }
+
+// decision is Evaluate without the candidates of an interactive step-up:
+// for a caller that reads only the outcome and the verdict.
+func (g Gate) decision(r Request) Decision {
 	e := evaluation{Request: r, gate: g}
 	if !e.prepare() {
 		return Decision{Outcome: Refused}
 	}
-	d := e.decide()
-	if d.Outcome == StepUpRequired && !r.PAT && r.Action.Operation != "" && (r.Use == StepUp || r.Use == Enroll) {
-		d.Candidates = g.interactiveCandidates(r)
-	}
-	return d
+	return e.decide()
 }
 
 func (e *evaluation) prepare() bool {
+	if countEvaluation != nil {
+		countEvaluation()
+	}
 	if e.Generation < 0 || e.AccountID == "" || e.Root == "" || !e.Scope.Valid() || e.Now.IsZero() || e.Account.Disabled || e.Revoked {
 		return false
 	}

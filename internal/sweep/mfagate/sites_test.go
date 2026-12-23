@@ -132,7 +132,7 @@ func group(fn *types.Func) string {
 		switch name {
 		case "CommitPolicy", "FencePolicy", "SaveTimeline", "EraseTimeline", "PurgePolicies", "PolicySnapshot", "ReadTimeline":
 			return "policy"
-		case "putFactor", "putRecovery", "RemoveRecovery", "DeleteByUser", "Invalidate", "consumeFlow", "Decide", "Evaluate", "Valid", "ValidFor", "ValidAction", "ValidGeneration", "Allows", "Authority", "Restricted", "Authorize", "Verify", "Enroll", "InsertFactor", "UpdateFactor", "DeleteFactor", "ReplaceRecoveryCodes", "IssueRecoveryCodes", "RemoveFactor", "RemoveFactors", "PurgeAccount", "RevokeAll":
+		case "putFactor", "putRecovery", "RemoveRecovery", "DeleteByUser", "Invalidate", "consumeFlow", "Decide", "Evaluate", "decision", "Valid", "ValidFor", "ValidAction", "ValidGeneration", "Allows", "Authority", "Restricted", "Authorize", "Verify", "Enroll", "InsertFactor", "UpdateFactor", "DeleteFactor", "ReplaceRecoveryCodes", "IssueRecoveryCodes", "RemoveFactor", "RemoveFactors", "PurgeAccount", "RevokeAll":
 			return "factor"
 		}
 	case module + "pkg/forge":

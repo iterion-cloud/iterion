@@ -19,7 +19,7 @@ var protectedStores = map[string]struct{ writes, other string }{
 		"GrantHasRole AccessGone DurableErasure AccountDisabled GetUser GetUserByEmail GetUserHoldingEmail GetUsersByIDs ListUsers UserCount RecordFailedLogin GetOrg GetOrgBySlug GetOrgsByIDs ListOrgs ListOrgsPendingPurge GetTeam GetTeamBySlug GetTeamByRunnerPool GetTeamsByIDs ListTeams ListTeamsByOrg GetOrgMembership ListOrgMembershipsByUser ListOrgMembershipsByOrg GetMembership ListMembershipsByUser ListMembershipsByTeam GetInvitation GetInvitationByTokenHash ListInvitationsByTeam ListPendingInvitationsMintedWith GetOIDCLink ListOIDCLinksByUser"},
 	"identity.ProvenanceStore":      {"AnnotateMembership AnnotateOrgMembership AnnotateInvitation AnnotateOIDCLink", "MembershipsGrantedBy PendingByInviter"},
 	"auth/mfa.PolicyStore":          {"CommitPolicy FencePolicy SaveTimeline EraseTimeline PurgePolicies", "PolicySnapshot ReadTimeline DueWarnings"},
-	"auth/mfa.Store":                {"RemoveFactor RemoveRecovery Invalidate DeleteByUser putFactor putRecovery putFlow consumeFlow", "Factors Recovery Visit getFlow"},
+	"auth/mfa.Store":                {"RemoveFactor RemoveRecovery Invalidate DeleteByUser putFactor putRecovery putFlow consumeFlow putMailed endMailed claimMailedCode", "Factors Recovery Visit getFlow"},
 	"auth/orgsso.Store":             {"Create Update Delete", "Get ListByTenant ListByTenantKind FindGitHubGrantingOrgs GitHubGatingActive MarkUsed"},
 	"auth/orgsso.DomainStore":       {"Create Update Delete", "Get ListByTenant IsVerifiedForTenant TenantsForDomain"},
 	"auth.PATRemover":               {"Revoke Disable EndAccess", "AccessEnded"},

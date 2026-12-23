@@ -51,10 +51,13 @@ func stepPrompt(r mfa.Request) StepUpPrompt {
 // and request the required authentication time. It does no provider exchange.
 type LinkCapabilities func(context.Context, string, time.Duration) (bool, error)
 
-func offeredFactors(ctx context.Context, r mfa.Request, d mfa.Decision, canOffer LinkCapabilities) ([]mfa.Credential, error) {
+// offeredFactors are the credentials among ids (mfa.Answerable) this
+// deployment can ask: a link whose connector can request the age, never a
+// password beside a verified first answer.
+func offeredFactors(ctx context.Context, r mfa.Request, ids []string, canOffer LinkCapabilities) ([]mfa.Credential, error) {
 	var candidates []mfa.Credential
 	for _, c := range r.Account.Credentials {
-		if !slices.Contains(d.Candidates, c.ID) {
+		if !slices.Contains(ids, c.ID) {
 			continue
 		}
 		if c.Method == mfa.KindLink {
@@ -94,14 +97,15 @@ func (s *Service) IssueStepUp(ctx context.Context, id Identity, action mfa.Actio
 			if d.Outcome != mfa.StepUpRequired || len(r.Carried.Proofs) == 0 {
 				return nil
 			}
-			candidates, err := offeredFactors(tx, r, d, canOffer)
-			if err != nil || len(candidates) == 0 {
-				return err
-			}
 			b := mfa.Binding{UserID: id.UserID, Root: id.SessionLineage, Generation: id.SessionGeneration,
 				Use: r.Use, Scope: r.Scope, Category: r.Category, Act: r.Act, Primary: r.Carried.Proofs[0],
 				Step: &mfa.StepBinding{Action: r.Action.Clone(), MaximumAge: r.StepUpAge(),
 					AccessExpires: id.ExpiresAt, TeamID: id.TeamID, OrgID: id.OrgID, Admin: id.IsSuperAdmin, ActID: out.ActID}}
+			ids, _ := s.records.factors.Answerable(b, r)
+			candidates, err := offeredFactors(tx, r, ids, canOffer)
+			if err != nil || len(candidates) == 0 {
+				return err
+			}
 			prompt, err := s.records.factors.Challenge(tx, b, candidates)
 			if err != nil {
 				return err
@@ -149,17 +153,23 @@ func (s *Service) stepSnapshot(ctx context.Context, actor Identity, b mfa.Bindin
 func (s *Service) commitStep(tx context.Context, answer *signInAnswer, final *finalCodeAdmission, u identity.User, r mfa.Request) error {
 	p := answer.proof
 	b, proof := p.Binding(), p.Proof()
-	if first := b.Step.First; first != nil {
-		r.Verified = []mfa.Proof{first.Clone()}
-	}
-	offered := mfa.Evaluate(r)
-	if offered.Outcome != mfa.StepUpRequired || !slices.Contains(offered.Candidates, proof.FactorID) {
+	// A ticket whose evaluation no longer asks accepts nothing (no ids).
+	if ids, _ := s.records.factors.Answerable(b, r); !slices.Contains(ids, proof.FactorID) {
 		return mfa.ErrExpiredChallenge
 	}
-	r.Verified = append(r.Verified, proof)
+	r.Verified = append(b.Verified(), proof)
 	d := mfa.Evaluate(r)
-	if d.Outcome == mfa.StepUpRequired && (proof.Method == mfa.KindPassword || proof.Method == mfa.KindLink) {
-		candidates, err := offeredFactors(tx, r, d, nil)
+	if d.Outcome == mfa.StepUpRequired {
+		// The answer is one the ticket accepts and the step-up is still
+		// owed: it continues on a ticket that carries the answer, its single
+		// use spent in this transaction (ADR-191 Rule 10, step_up_required
+		// afterwards; Rule 11, the held factor beside the mailbox).
+		carried, ok := b.With(proof)
+		if !ok {
+			return mfa.ErrExpiredChallenge
+		}
+		ids, _ := s.records.factors.Answerable(carried, r)
+		candidates, err := offeredFactors(tx, r, ids, nil)
 		if err != nil || len(candidates) == 0 {
 			return mfa.ErrExpiredChallenge
 		}
@@ -188,6 +198,7 @@ func (s *Service) commitStep(tx context.Context, answer *signInAnswer, final *fi
 		return ErrTokenExpired
 	}
 	answer.result = next
+	answer.verified = slices.Clone(r.Verified)
 	// All standing writers touch this same account document. A concurrent
 	// transaction that read the old root must retry before it can commit.
 	return s.touch(tx, *answer.actor, identity.CredentialWrite{IfVersion: &u.CredentialVersion, Advance: p.LastCode(), Protection: p.LastCode()})

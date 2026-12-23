@@ -170,3 +170,29 @@ func RenderNewDeviceSignIn(to string, d NewDeviceData) Message {
 	return Message{To: to, Subject: "New sign-in to your iterion account",
 		TextBody: body, HTMLBody: "<p>" + template.HTMLEscapeString(body) + "</p>"}
 }
+
+// EmailOTPData parameterises a mailed one-time code: the code, when it
+// stops being valid, and the key naming this send (its message id).
+type EmailOTPData struct {
+	Code      string
+	ExpiresAt time.Time
+	Key       string
+}
+
+// RenderEmailOTP builds the mail carrying a one-time sign-in code. The
+// message is confidential: the log fallback never writes its body. Its id
+// is derived from the send's key, never from the code.
+func RenderEmailOTP(to string, d EmailOTPData) Message {
+	key := sha512.Sum384([]byte(d.Key))
+	expires := d.ExpiresAt.UTC().Format("15:04 UTC")
+	text := fmt.Sprintf(`Your iterion verification code is %s.
+
+It expires at %s and can be used once. If you did not try to sign in,
+someone may know your password: change it in your account security
+settings.`, d.Code, expires)
+	html := fmt.Sprintf(`<p>Your iterion verification code is <b>%s</b>.</p>
+<p>It expires at %s and can be used once. If you did not try to sign in, someone may know your password: change it in your account security settings.</p>`,
+		template.HTMLEscapeString(d.Code), template.HTMLEscapeString(expires))
+	return Message{To: to, MessageID: fmt.Sprintf("email-otp-%x@iterion.invalid", key), Subject: "Your iterion verification code",
+		TextBody: text, HTMLBody: html, Confidential: true}
+}

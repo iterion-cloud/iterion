@@ -338,6 +338,7 @@ var launchGateFailOpenArms = []string{
 var rateLimitBuckets = []string{
 	"login",
 	"mfa",
+	"mfa-mail",
 	"register",
 	"refresh",
 	"pwproof",

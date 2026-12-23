@@ -182,18 +182,79 @@ func (m *MemoryStore) getFlow(ctx context.Context, id string, enrollment, attemp
 	}
 	return f.clone(), nil
 }
-func (m *MemoryStore) consumeFlow(ctx context.Context, f flow, now time.Time) error {
+func (m *MemoryStore) consumeFlow(ctx context.Context, f flow, now time.Time, mailed bool) error {
 	view, unlock, err := m.view(ctx)
 	if err != nil {
 		return err
 	}
 	defer unlock()
 	current, ok := view.flows[f.ID]
-	if !ok || !now.Before(current.ExpiresAt) || !current.Binding.equal(f.Binding) || (current.Pending != nil) != (f.Pending != nil) {
+	if !ok || !now.Before(current.ExpiresAt) || !current.Binding.equal(f.Binding) || (current.Pending != nil) != (f.Pending != nil) ||
+		mailed && (f.Mailed == nil || current.Mailed.revision() != f.Mailed.Revision) {
 		return ErrExpiredChallenge
 	}
 	delete(view.flows, f.ID)
 	return nil
+}
+func (m *MemoryStore) putMailed(ctx context.Context, f flow, next mailedCode, expires, now time.Time) error {
+	if err := inAct(ctx); err != nil {
+		return err
+	}
+	view, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	current, ok := view.flows[f.ID]
+	if !ok || !now.Before(current.ExpiresAt) || !current.Binding.equal(f.Binding) || current.Pending != nil {
+		return ErrExpiredChallenge
+	}
+	if current.Mailed.revision() != f.Mailed.revision() {
+		return credentialtx.ErrConflict
+	}
+	current = current.clone()
+	mailed := next.clone()
+	current.Mailed, current.ExpiresAt = &mailed, expires
+	view.flows[f.ID] = current
+	return nil
+}
+func (m *MemoryStore) endMailed(ctx context.Context, userID string) error {
+	if err := inAct(ctx); err != nil {
+		return err
+	}
+	view, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	for id, f := range view.flows {
+		if f.Binding.UserID != userID || f.Mailed == nil || len(f.Mailed.Digest) == 0 {
+			continue
+		}
+		f = f.clone()
+		cleared := f.Mailed.cleared()
+		f.Mailed = &cleared
+		view.flows[id] = f
+	}
+	return nil
+}
+func (m *MemoryStore) claimMailedCode(ctx context.Context, userID string, now time.Time) (time.Duration, error) {
+	if err := inAct(ctx); err != nil {
+		return 0, err
+	}
+	view, unlock, err := m.view(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	r := view.risk[userID]
+	kept, wait := mailedWindow(r.MailedCodes, now)
+	if wait > 0 {
+		return wait, nil
+	}
+	r.UserID, r.MailedCodes = userID, append(kept, now)
+	view.risk[userID] = r
+	return 0, nil
 }
 
 // Invalidate removes older generations, preserving challenges started under

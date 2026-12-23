@@ -1,4 +1,4 @@
-# ADR-191, slices 1 through 4. Production go/types symbols. Last column is the
+# ADR-191, slices 1 through 4 and slice 6a. Production go/types symbols. Last column is the
 # number of references, including method values. Deleting a call matters.
 # A review updates only rows whose authority, scope and transaction were
 # checked. No update mode or generated baseline in the regression suite.
@@ -84,6 +84,7 @@ action pkg/auth.Service.grantAuthority pkg/auth.evaluateAction 1
 action pkg/auth.Service.linkAct pkg/auth.Service.StepUpArmed 1
 action pkg/auth.Service.linkAct pkg/auth.Service.authorizeAction 1
 action pkg/auth.Service.offeredLink pkg/auth.Service.stepSnapshot 1
+action pkg/auth.Service.mailOffer pkg/auth.Service.stepSnapshot 1
 action pkg/auth.Service.platformAction construct-pkg/auth/mfa.Action 1
 action pkg/auth.Service.platformAction pkg/auth.Service.authorizeAction 1
 action pkg/auth.Service.policyAct pkg/auth.Service.authorizePolicyWrite 2
@@ -385,7 +386,7 @@ admission pkg/server.Server.registerAdminSettingsFamilyRoutes pkg/server.Server.
 admission pkg/server.Server.registerAdminTeamRoutes pkg/server.Server.gateDerivation 1
 admission pkg/server.Server.registerAuditRoutes pkg/server.Server.requireAuth 2
 admission pkg/server.Server.registerAuthRoutes pkg/server.Server.gateDerivation 4
-admission pkg/server.Server.registerAuthRoutes pkg/server.Server.requireAuth 24
+admission pkg/server.Server.registerAuthRoutes pkg/server.Server.requireAuth 25
 admission pkg/server.Server.registerBYOKRoutes pkg/server.Server.requireAuth 8
 admission pkg/server.Server.registerBoardBindingRoutes pkg/server.Server.gateDerivation 1
 admission pkg/server.Server.registerBoardBindingRoutes pkg/server.Server.requireAuth 3
@@ -536,6 +537,7 @@ admit pkg/auth.Service.changePolicy pkg/auth.Service.policyRead 1
 admit pkg/auth.Service.checkDispatch pkg/auth.Service.CheckPlatformDispatch 1
 admit pkg/auth.Service.commitAnswer pkg/auth.Service.carry 1
 admit pkg/auth.Service.commitAnswer pkg/auth.Service.policyDecision 1
+admit pkg/auth.Service.mailOffer pkg/auth.Service.policyDecision 1
 admit pkg/auth.Service.commitEmailAct pkg/auth.Service.touch 1
 admit pkg/auth.Service.commitLogin pkg/auth.Service.MFAAvailable 2
 admit pkg/auth.Service.commitPasswordAct pkg/auth.Service.opening 1
@@ -1252,7 +1254,7 @@ factor pkg/auth.Service.commitAnswer pkg/auth/mfa.Verdict.Restricted 1
 factor pkg/auth.Service.commitAnswer pkg/auth/mfa.Verdict.ValidFor 1
 factor pkg/auth.Service.commitEmailAct pkg/auth/mfa.Verdict.Restricted 1
 factor pkg/auth.Service.commitPasswordAct pkg/auth/mfa.Verdict.Authority 1
-factor pkg/auth.Service.commitStep pkg/auth/mfa.Evaluate 2
+factor pkg/auth.Service.commitStep pkg/auth/mfa.Evaluate 1
 factor pkg/auth.Service.commitStep pkg/auth/mfa.Verdict.Restricted 1
 factor pkg/auth.Service.commitStep pkg/auth/mfa.Verdict.ValidAction 1
 factor pkg/auth.Service.endAccountAccess pkg/auth/mfa.Verdict.Restricted 2
@@ -1262,7 +1264,6 @@ factor pkg/auth.Service.finishErasure pkg/auth/mfa.Store.DeleteByUser 1
 factor pkg/auth.Service.grantAuthority pkg/auth/mfa.Verdict.Authority 1
 factor pkg/auth.Service.linkAct pkg/auth/mfa.Verdict.Authority 2
 factor pkg/auth.Service.linkAct pkg/auth/mfa.Verdict.Restricted 2
-factor pkg/auth.Service.offeredLink pkg/auth/mfa.Evaluate 1
 factor pkg/auth.Service.policyAuthority pkg/auth/mfa.Scope.Valid 1
 factor pkg/auth.Service.policyDecision pkg/auth/mfa.Evaluate 1
 factor pkg/auth.Service.putEmailAct pkg/auth/mfa.Verdict.Restricted 1
@@ -1300,30 +1301,31 @@ factor pkg/auth/mfa.Binding.authorized pkg/auth/mfa.Verdict.ValidFor 1
 factor pkg/auth/mfa.Binding.authorized pkg/auth/mfa.Verdict.ValidGeneration 1
 factor pkg/auth/mfa.Binding.valid pkg/auth/mfa.Scope.Valid 1
 factor pkg/auth/mfa.Evaluate pkg/auth/mfa.Gate.Evaluate 1
-factor pkg/auth/mfa.Gate.interactiveCandidates pkg/auth/mfa.Verdict.Authority 1
 factor pkg/auth/mfa.Policy.AtRisk pkg/auth/mfa.Evaluate 1
 factor pkg/auth/mfa.PolicySpec.Validate pkg/auth/mfa.Scope.Valid 1
 factor pkg/auth/mfa.PreparedEnrollment.Commit pkg/auth/mfa.Store.consumeFlow 1
 factor pkg/auth/mfa.PreparedEnrollment.Commit pkg/auth/mfa.Store.putFactor 1
 factor pkg/auth/mfa.PreparedEnrollment.Commit pkg/auth/mfa.Store.putRecovery 1
 factor pkg/auth/mfa.PreparedRecovery.Commit pkg/auth/mfa.Store.putRecovery 1
-factor pkg/auth/mfa.PreparedVerification.Commit pkg/auth/mfa.Store.consumeFlow 1
-factor pkg/auth/mfa.PreparedVerification.Commit pkg/auth/mfa.Store.putFactor 1
-factor pkg/auth/mfa.PreparedVerification.Continue pkg/auth/mfa.Store.consumeFlow 1
-factor pkg/auth/mfa.PreparedVerification.ContinueStep pkg/auth/mfa.Store.consumeFlow 1
 factor pkg/auth/mfa.PreparedVerification.consumeCode pkg/auth/mfa.Store.RemoveRecovery 1
 factor pkg/auth/mfa.PreparedVerification.consumeCode pkg/auth/mfa.Store.putRecovery 1
+factor pkg/auth/mfa.PreparedVerification.spend pkg/auth/mfa.Store.consumeFlow 1
+factor pkg/auth/mfa.PreparedVerification.spend pkg/auth/mfa.Store.putFactor 1
 factor pkg/auth/mfa.Service.BeginEnroll pkg/auth/mfa.Method.Enroll 1
 factor pkg/auth/mfa.Service.BeginEnroll pkg/auth/mfa.Verdict.Authority 1
 factor pkg/auth/mfa.Service.PrepareEnroll pkg/auth/mfa.Method.Enroll 1
 factor pkg/auth/mfa.Service.PrepareEnroll pkg/auth/mfa.Method.Verify 1
 factor pkg/auth/mfa.Service.PrepareRecovery pkg/auth/mfa.Method.Enroll 1
 factor pkg/auth/mfa.Service.PrepareVerify pkg/auth/mfa.Method.Verify 1
+factor pkg/auth/mfa.Service.PrepareMailedCode pkg/auth/mfa.Method.Verify 1
 factor pkg/auth/mfa.Service.Reanchor pkg/auth/mfa.Store.putFactor 1
 factor pkg/auth/mfa.Service.Reanchor pkg/auth/mfa.Store.putRecovery 1
 factor pkg/auth/mfa.Service.Reseal pkg/auth/mfa.Store.putFactor 1
+factor pkg/auth/mfa.completes pkg/auth/mfa.Verdict.Authority 1
 factor pkg/auth/mfa.evaluation.grant construct-verdict 1
 factor pkg/auth/mfa.evaluation.prepare pkg/auth/mfa.Scope.Valid 2
+factor pkg/auth/mfa.search.completes pkg/auth/mfa.Gate.decision 1
+factor pkg/auth/mfa.search.evaluate pkg/auth/mfa.Gate.decision 1
 factor pkg/server.Server.admitLanding pkg/auth/mfa.Verdict.Restricted 1
 factor pkg/server.Server.handleCreateOrgInvitation pkg/auth/mfa.Scope.Valid 1
 factor pkg/server.Server.handleMFAPolicy pkg/auth/mfa.Scope.Valid 1
@@ -1881,7 +1883,7 @@ policy pkg/auth.Service.afterChange pkg/auth/mfa.PolicyStore.ReadTimeline 1
 policy pkg/auth.Service.beforeFactsChange pkg/auth/mfa.PolicyStore.FencePolicy 1
 policy pkg/auth.Service.beginErasure pkg/auth/mfa.PolicyStore.EraseTimeline 1
 policy pkg/auth.Service.changePolicy pkg/auth/mfa.PolicyStore.CommitPolicy 1
-policy pkg/auth.Service.changePolicy pkg/auth/mfa.PolicyStore.PolicySnapshot 1
+policy pkg/auth.Service.changePolicy pkg/auth/mfa.PolicyStore.PolicySnapshot 2
 policy pkg/auth.Service.createBootstrap pkg/auth/mfa.PolicyStore.FencePolicy 1
 policy pkg/auth.Service.deliverWarning pkg/auth/mfa.PolicyStore.ReadTimeline 1
 policy pkg/auth.Service.deliverWarning pkg/auth/mfa.PolicyStore.SaveTimeline 1
@@ -2496,6 +2498,7 @@ route POST /api/auth/logout pkg/server.Server.handleLogout 1
 route POST /api/auth/me/org/{org_id} pkg/server.Server.requireAuth,pkg/server.Server.handleSwitchOrg 1
 route POST /api/auth/me/team/{team_id} pkg/server.Server.requireAuth,pkg/server.Server.handleSwitchTeam 1
 route POST /api/auth/mfa/verify pkg/server.Server.limitRoute,pkg/server.Server.handleVerifyFactor 1
+route POST /api/auth/mfa/email-otp pkg/server.Server.limitRoute,pkg/server.Server.handleSendEmailOTP 1
 route POST /api/auth/password/change pkg/server.Server.handleChangePassword 1
 route POST /api/auth/password/reset/confirm pkg/server.Server.handlePasswordResetConfirm 1
 route POST /api/auth/password/reset/request pkg/server.Server.handlePasswordResetRequest 1
@@ -2510,6 +2513,7 @@ route POST /api/me/api-keys pkg/server.Server.requireAuth,pkg/server.Server.hand
 route POST /api/me/email pkg/server.Server.requireAuth,pkg/server.Server.gateDerivation,pkg/server.refusePATProof,pkg/server.Server.handleRequestMyEmailChange 1
 route POST /api/me/mfa/recovery pkg/server.Server.requireAuth,pkg/server.Server.handleRegenerateRecovery 1
 route POST /api/me/mfa/step-up/verify pkg/server.Server.requireAuth,pkg/server.Server.handleVerifyStepUp 1
+route POST /api/me/mfa/step-up/email-otp pkg/server.Server.requireAuth,pkg/server.Server.handleSendStepUpEmailOTP 1
 route POST /api/me/mfa/totp/begin pkg/server.Server.requireAuth,pkg/server.Server.handleBeginTOTP 1
 route POST /api/me/mfa/totp/finish pkg/server.Server.requireAuth,pkg/server.Server.handleFinishTOTP 1
 route POST /api/me/oauth/{kind}/authorize/complete pkg/server.Server.requireAuth,pkg/server.Server.handleCompleteOAuthAuthorize 1
@@ -2856,6 +2860,7 @@ served POST /api/me/api-keys selected-team 1
 served POST /api/me/email account 1
 served POST /api/me/mfa/recovery account 1
 served POST /api/me/mfa/step-up/verify starter 1
+served POST /api/me/mfa/step-up/email-otp starter 1
 served POST /api/me/mfa/totp/begin account 1
 served POST /api/me/mfa/totp/finish account 1
 served POST /api/me/oauth/{kind}/authorize/complete account-audit 1
@@ -3641,6 +3646,7 @@ transaction pkg/auth.Service.adminAct pkg/auth.CredentialActs.run 1
 transaction pkg/auth.Service.armAdmin pkg/auth.CredentialActs.run 1
 transaction pkg/auth.Service.challenge pkg/internal/credentialtx.InTransaction 1
 transaction pkg/auth.Service.challenge pkg/internal/credentialtx.Runner.Run 1
+transaction pkg/auth.Service.sendMailedCode pkg/internal/credentialtx.Runner.Run 1
 transaction pkg/auth.Service.changeFactor pkg/auth.CredentialActs.run 1
 transaction pkg/auth.Service.confirmEmailAct pkg/auth.CredentialActs.run 1
 transaction pkg/auth.Service.consumeFinalCode pkg/auth.CredentialActs.run 1
@@ -3799,6 +3805,7 @@ transition pkg/auth.Service.writeBootstrap set-pkg/identity.CredentialWrite.IfVe
 transition pkg/auth.Service.writeBootstrap set-pkg/identity.CredentialWrite.Protection 1
 transition pkg/auth.Service.writeBootstrap set-pkg/identity.CredentialWrite.RevokeTokens 1
 transition pkg/auth.Service.writeBootstrap set-pkg/identity.CredentialWrite.Standing 1
+transition pkg/auth.Service.sendMailedCode set-pkg/identity.CredentialWrite.IfVersion 1
 transition pkg/identity.CredentialWrite.valid pkg/identity.CredentialWrite.Advance 1
 transition pkg/identity.CredentialWrite.valid pkg/identity.CredentialWrite.IfVersion 1
 transition pkg/identity.MemoryStore.WriteCredential pkg/identity.CredentialWrite.Advance 1
@@ -3860,6 +3867,7 @@ write pkg/auth.Service.beginErasure pkg/identity.Store.DeleteOrgMembership 1
 write pkg/auth.Service.beginErasure pkg/identity.Store.MarkUserErased 1
 write pkg/auth.Service.beginErasure pkg/identity.Store.PatchUser 1
 write pkg/auth.Service.challenge pkg/identity.Store.WriteCredential 1
+write pkg/auth.Service.sendMailedCode pkg/identity.Store.WriteCredential 1
 write pkg/auth.Service.claimInvitation pkg/identity.Store.UpdateInvitation 1
 write pkg/auth.Service.claimProof pkg/identity.Store.PatchUser 1
 write pkg/auth.Service.commitAnswer pkg/identity.Store.WriteCredential 1

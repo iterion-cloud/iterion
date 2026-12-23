@@ -283,13 +283,16 @@ func (s *Service) challenge(ctx context.Context, r mfa.Request, d mfa.Decision) 
 		if fresh.Outcome != d.Outcome {
 			return ErrCredentialConflict
 		}
+		b := mfa.Binding{UserID: r.AccountID, Root: r.Root, Generation: r.Generation, Primary: r.Verified[0], Use: r.Use, Scope: r.Scope, Category: r.Category, Act: r.Act, Risk: r.Risk, RiskKnown: true}
+		// The ticket offers what it would accept: an answer that completes
+		// the sign-in or continues it (mfa.Answerable).
+		ids, _ := s.records.factors.Answerable(b, r)
 		var candidates []mfa.Credential
 		for _, c := range current.Credentials {
-			if slices.Contains(fresh.Candidates, c.ID) {
+			if slices.Contains(ids, c.ID) {
 				candidates = append(candidates, c)
 			}
 		}
-		b := mfa.Binding{UserID: r.AccountID, Root: r.Root, Generation: r.Generation, Primary: r.Verified[0], Use: r.Use, Scope: r.Scope, Category: r.Category, Act: r.Act, Risk: r.Risk, RiskKnown: true}
 		prompt, err = s.records.factors.Challenge(tx, b, candidates)
 		if err != nil {
 			return err

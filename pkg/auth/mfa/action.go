@@ -2,6 +2,7 @@ package mfa
 
 import (
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -72,40 +73,78 @@ func (r Request) StepUpAge() time.Duration {
 	return age
 }
 
-// interactiveCandidates projects the actual gate on an independent copy.
-// A primary can also start a fresh pair. Once one was verified, only the
-// completing factor is offered. No projection applies a change or use.
-func (g Gate) interactiveCandidates(r Request) []string {
-	if len(r.Verified) > 1 || len(r.Verified) == 1 && !r.Verified[0].Method.primary() {
-		return nil
-	}
-	e := evaluation{Request: r, gate: g}
+// candidates are the interactive candidates of the gate, projected on an
+// independent copy. A primary can start a fresh sequence, and only as its
+// first answer. A factor is offered that completes the answers verified so
+// far, or leads to completion through further factors, which a
+// continuation asks in turn; no set explored verifies more than s.limit
+// proofs (MaxFurtherAnswers beside the verified ones). No projection
+// applies a change or use.
+func (s *search) candidates(r Request) []string {
+	e := evaluation{Request: r, gate: s.gate}
 	allowed := func(c Credential) bool {
 		return !c.Unusable && !c.Unproven && !e.excluded(c.Proof(r.Now)) &&
 			(c.Method != KindRecovery || r.Category == AccountSecurity) && c.Method != KindStandIn
 	}
-	project := func(proofs ...Proof) bool {
-		trial := r
-		trial.Verified = proofs
-		test := evaluation{Request: trial, gate: g}
-		if !test.prepare() {
+	project := func(proofs ...Proof) bool { return s.completes(r, proofs) }
+	answered := func(proofs []Proof, c Credential) bool {
+		return slices.ContainsFunc(proofs, func(p Proof) bool { return p.FactorID == c.ID })
+	}
+	// reaches reports whether further factors beside proofs complete in a
+	// set that needs the answer need: without it the set would not
+	// complete, so a continuation never asks an answer another one makes
+	// superfluous. It explores one credential of each profile at each
+	// step: credentials of one profile are interchangeable, so sets with
+	// the same profiles reach alike and each is searched once per search.
+	// The pool is sorted by ID, so the credential explored for a profile is
+	// its first unanswered one.
+	pool := slices.DeleteFunc(slices.Clone(r.Account.Credentials), func(c Credential) bool {
+		return !allowed(c) || c.Method.primary()
+	})
+	slices.SortFunc(pool, func(a, b Credential) int { return strings.Compare(a.ID, b.ID) })
+	var reaches func(proofs []Proof, need string) bool
+	reaches = func(proofs []Proof, need string) bool {
+		if len(proofs) >= s.limit {
 			return false
 		}
-		d := test.decide()
-		return d.Outcome == Full || r.Use == Enroll && d.Outcome == Restricted && d.Verdict.Authority().Met
+		key := s.profiles.set(proofs, need)
+		if found, ok := s.reached[key]; ok {
+			return found
+		}
+		s.reached[key] = false // a search never re-enters its own set
+		explored := map[string]bool{}
+		for _, c := range pool {
+			if answered(proofs, c) || explored[s.profiles.byID[c.ID]] {
+				continue
+			}
+			explored[s.profiles.byID[c.ID]] = true
+			next := append(slices.Clone(proofs), c.Proof(r.Now))
+			if project(next...) {
+				if !project(slices.DeleteFunc(slices.Clone(next), func(p Proof) bool { return p.FactorID == need })...) {
+					s.reached[key] = true
+					return true
+				}
+				continue
+			}
+			if reaches(next, need) {
+				s.reached[key] = true
+				return true
+			}
+		}
+		return false
 	}
 	var choices []string
 	var starts, completions []Proof
 	for _, c := range r.Account.Credentials {
+		// A credential already verified is never offered again: every trial
+		// that names it twice fails prepare, which takes each proof once.
 		if !allowed(c) || len(r.Verified) > 0 && c.Method.primary() {
 			continue
 		}
 		proof := c.Proof(r.Now)
 		proof.AssertedTime = c.Method == KindLink
-		if project(proof) {
-			if len(r.Verified) == 0 {
-				choices = append(choices, c.ID)
-			}
+		if len(r.Verified) == 0 && project(proof) {
+			choices = append(choices, c.ID)
 			// When no binding applies, a factor that works alone needs no
 			// primary. A different factor may still need Rule 5.
 			if c.Method.primary() || r.Use == Enroll || len(r.Policy.Binding) == 0 {
@@ -117,18 +156,26 @@ func (g Gate) interactiveCandidates(r Request) []string {
 			starts = append(starts, proof)
 		case len(r.Verified) == 0:
 			completions = append(completions, proof)
-		case project(r.Verified[0], proof):
-			choices = append(choices, c.ID)
+			if reaches([]Proof{proof}, c.ID) {
+				choices = append(choices, c.ID)
+			}
+		default:
+			// Beside answers already verified, the factor is judged with
+			// them.
+			next := append(slices.Clone(r.Verified), proof)
+			if project(next...) || reaches(next, c.ID) {
+				choices = append(choices, c.ID)
+			}
 		}
 	}
 	for _, primary := range starts {
 		for _, factor := range completions {
-			if project(primary, factor) {
+			if project(primary, factor) || reaches([]Proof{primary, factor}, primary.FactorID) {
 				choices = append(choices, primary.FactorID)
 				break
 			}
 		}
 	}
 	slices.Sort(choices)
-	return choices
+	return slices.Compact(choices)
 }

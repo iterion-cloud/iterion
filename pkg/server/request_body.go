@@ -47,7 +47,8 @@ func admissionPolicy(method, path string) requestPolicy {
 		p.operation = mfa.RevokeAccess
 	case "POST /api/me/mfa/totp/begin", "POST /api/me/mfa/totp/finish":
 		p.operation = mfa.EnrollFactor
-	case "POST /api/me/mfa/step-up/verify", "POST /api/auth/mfa/verify", "GET /api/me/sso/{provider}/link/start":
+	case "POST /api/me/mfa/step-up/verify", "POST /api/auth/mfa/verify", "GET /api/me/sso/{provider}/link/start",
+		"POST /api/me/mfa/step-up/email-otp", "POST /api/auth/mfa/email-otp":
 		p.operation = mfa.ProveHeldFactor
 	case "POST /api/auth/logout":
 		p.operation = mfa.SignOutCurrent
@@ -86,7 +87,7 @@ func admissionPolicy(method, path string) requestPolicy {
 		p.write = true
 	}
 	switch {
-	case path == "/api/me/mfa" || strings.HasPrefix(path, "/api/me/mfa/") || path == "/api/auth/mfa/verify":
+	case path == "/api/me/mfa" || strings.HasPrefix(path, "/api/me/mfa/") || path == "/api/auth/mfa/verify" || path == "/api/auth/mfa/email-otp":
 		p.landing, p.category = mfa.ScopeAccount, mfa.AccountSecurity
 	case path == "/api/auth/invitations/accept":
 		p.public = false
@@ -190,7 +191,7 @@ func admissionPolicy(method, path string) requestPolicy {
 		p.category = mfa.Credentials
 	}
 	switch {
-	case path == "/api/me/mfa/step-up/verify" || p.operation == mfa.RevokeAccess && path != "/api/me/sessions/revoke-all":
+	case path == "/api/me/mfa/step-up/verify" || path == "/api/me/mfa/step-up/email-otp" || p.operation == mfa.RevokeAccess && path != "/api/me/sessions/revoke-all":
 		p.category = ""
 	case path == "/api/teams/{id}" && method == "DELETE" || path == "/api/teams" || path == "/api/orgs/{id}/teams":
 		p.category = mfa.Members

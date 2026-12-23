@@ -61,3 +61,36 @@ func TestDeclaredAccountLastCodeView(t *testing.T) {
 		}
 	}
 }
+
+// A full sign-in through the batch's last recovery code proves a held
+// factor: it clears the clone warning as any held factor's sign-in does.
+func TestLastRecoveryCodeFullSignInClearsTheCloneWarning(t *testing.T) {
+	ctx := t.Context()
+	s, u := passwordFixture(t, true)
+	id := signInForAct(t, s, u, initialPassword)
+	enrollment, err := s.BeginTOTP(ctx, id, mfa.TransportPQ)
+	checkRecord(t, err)
+	result, err := s.FinishTOTP(ctx, id, enrollment.ID, enrollment.Ticket, confirmBootEnrollment(t, enrollment.URI, s.now()), mfa.TransportPQ, "ua", "ip")
+	checkRecord(t, err)
+	for i, code := range result.Codes {
+		last := i == len(result.Codes)-1
+		if last {
+			s.RaiseCloneWarning(ctx, u.ID, s.now())
+		}
+		login, err := s.Login(ctx, u.Email, initialPassword, "ua", "ip")
+		prompt := mustChallengeOnly(t, login, err, mfa.KindRecovery)
+		login, err = s.VerifySecondFactor(ctx, prompt.Ticket, mfa.KindRecovery, "", code, "ua", "ip")
+		checkRecord(t, err)
+		if login.Restricted {
+			t.Fatalf("answer %d opened a restricted session beside the enrolled TOTP", i+1)
+		}
+		if !last {
+			continue
+		}
+		sig, err := s.Signals(ctx, RiskInputs{AccountID: u.ID, Transport: mfa.TransportPQ, Now: s.now()})
+		checkRecord(t, err)
+		if sig&mfa.SignalCloneWarning != 0 {
+			t.Fatal("a full sign-in through the last recovery code left the clone warning")
+		}
+	}
+}

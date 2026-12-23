@@ -276,12 +276,11 @@ func TestEmailOTPOrgMethodsListRecordsNoSpuriousRise(t *testing.T) {
 
 // Only a full sign-in that proved a held factor clears the clone warning
 // (settleCloneWarning, mfa.StrongProof): an email OTP stands beside the
-// factors. The effect is read back from the risk store. No U1 path brings
-// an email OTP answer to finishAnswer, which holds no predicate of its own:
-// the end-to-end sign-in answered by an email OTP belongs to U2. Sign-ins
-// answered by the held TOTP go through finishAnswer here: a full one clears
-// the warning, a restricted one (the org refusing the TOTP's class, no
-// grace) leaves it.
+// factors. The effect is read back from the risk store. The end-to-end
+// sign-in answered by an email OTP is TestEmailOTPSignInLeavesTheCloneWarning.
+// Sign-ins answered by the held TOTP go through finishAnswer here: a full
+// one clears the warning, a restricted one (the org refusing the TOTP's
+// class, no grace) leaves it.
 //
 // Memory only: which proof clears the warning is decided before the store
 // (settleCloneWarning), and the restricted sign-in needs the memory session
@@ -304,19 +303,20 @@ func TestEmailOTPNeverClearsTheCloneWarning(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		restricted bool
-		proof      mfa.Proof
+		proofs     []mfa.Proof
 	}{
-		{"EmailOTP", false, mfa.MailboxCredential(0).Proof(*now)},
-		{"Password", false, password},
-		{"RestrictedTOTP", true, totp},
+		{"EmailOTP", false, []mfa.Proof{mfa.MailboxCredential(0).Proof(*now)}},
+		{"Password", false, []mfa.Proof{password}},
+		{"PasswordThenEmailOTP", false, []mfa.Proof{password, mfa.MailboxCredential(0).Proof(*now)}},
+		{"RestrictedTOTP", true, []mfa.Proof{password, totp}},
 	} {
 		a.RaiseCloneWarning(ctx, u.ID, *now)
-		a.settleCloneWarning(ctx, tc.restricted, tc.proof, u.ID)
+		a.settleCloneWarning(ctx, tc.restricted, tc.proofs, u.ID)
 		if !warned() {
 			t.Fatalf("%s cleared the clone warning", tc.name)
 		}
 	}
-	a.settleCloneWarning(ctx, false, totp, u.ID)
+	a.settleCloneWarning(ctx, false, []mfa.Proof{password, totp, mfa.MailboxCredential(0).Proof(*now)}, u.ID)
 	if warned() {
 		t.Fatal("control: a full sign-in's TOTP proof left the clone warning")
 	}

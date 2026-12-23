@@ -61,7 +61,7 @@ func NewService(store Store, ring KeyRing, opts Options) (*Service, error) {
 		return nil, errors.New("mfa: invalid challenge limits")
 	}
 	return &Service{store: store, ring: ring, opts: opts, methods: map[Kind]Method{
-		KindTOTP: totp{ring: ring, window: window}, KindRecovery: recovery{ring: ring},
+		KindTOTP: totp{ring: ring, window: window}, KindRecovery: recovery{ring: ring}, KindEmailOTP: emailOTP{ring: ring},
 	}}, nil
 }
 
@@ -77,7 +77,12 @@ type Binding struct {
 	Primary    Proof  `bson:"primary"`
 	// A designated password can be required beside an SSO proof before
 	// the gate asks for a held factor. Only a verified continuation sets it.
-	Password *Proof   `bson:"password,omitempty"`
+	Password *Proof `bson:"password,omitempty"`
+	// Answers are the other verified answers of a sign-in or a step-up
+	// whose evaluation still asked for more (a held factor, a recovery code,
+	// the mailbox, at a sign-in a link), in answer order. Only a verified
+	// continuation sets them, after committing each answer's single use.
+	Answers  []Proof  `bson:"answers,omitempty"`
 	Use      Use      `bson:"use"`
 	Scope    Scope    `bson:"scope"`
 	Category Category `bson:"category"`
@@ -113,6 +118,8 @@ func (b Binding) clone() Binding {
 		step.Action = step.Action.Clone()
 		if step.First != nil {
 			first := step.First.Clone()
+			first.At = first.At.UTC().Truncate(time.Millisecond)
+			first.Anchors = Union(first.Anchors)
 			step.First = &first
 		}
 		step.AccessExpires = step.AccessExpires.UTC().Truncate(time.Millisecond)
@@ -123,6 +130,15 @@ func (b Binding) clone() Binding {
 		proof.At = proof.At.UTC().Truncate(time.Millisecond)
 		proof.Anchors = Union(proof.Anchors)
 		b.Password = &proof
+	}
+	if b.Answers != nil {
+		answers := make([]Proof, len(b.Answers))
+		for i, p := range b.Answers {
+			answers[i] = p.Clone()
+			answers[i].At = answers[i].At.UTC().Truncate(time.Millisecond)
+			answers[i].Anchors = Union(answers[i].Anchors)
+		}
+		b.Answers = answers
 	}
 	b.Primary = b.Primary.Clone()
 	b.Primary.At = b.Primary.At.UTC().Truncate(time.Millisecond)
@@ -139,6 +155,14 @@ func (b Binding) valid() bool {
 	}
 	if p := b.Password; p != nil && (b.Use != Open || b.Primary.Method != KindLink || p.Method != KindPassword || p.FactorID != "password" || p.FactorVersion < 1 || p.At.IsZero() || p.Replaced) {
 		return false
+	}
+	for i, p := range b.Answers {
+		if b.Use != Open && !b.stepAnswer() || b.Step != nil && (!b.stepAnswer() || p.Method.primary()) ||
+			p.Method == KindPassword || p.Method == KindStandIn || p.Method == "" ||
+			p.FactorID == "" || p.FactorVersion < 1 || p.At.IsZero() || p.Replaced || p.FactorID == b.Primary.FactorID ||
+			slices.ContainsFunc(b.Answers[:i], func(q Proof) bool { return q.FactorID == p.FactorID }) {
+			return false
+		}
 	}
 	if b.Step != nil {
 		if p := b.Step.First; p != nil && (p.Method != KindPassword && p.Method != KindLink || p.FactorID == "" || p.FactorVersion < 1 || p.At.IsZero() || p.Replaced) {
@@ -175,10 +199,69 @@ func (b Binding) authorized(v Verdict) bool {
 	if b.Step != nil && (!v.ValidAction(b.Step.Action) || b.Category != "" && !v.Authority().Met) {
 		return false
 	}
-	if len(v.assurance.Proofs) == 0 || !sameProof(v.assurance.Proofs[0], b.Primary) {
+	if b.Step != nil {
+		return len(v.assurance.Proofs) > 0 && sameProof(v.assurance.Proofs[0], b.Primary)
+	}
+	// A sign-in's verdict starts with every proof the ticket verified, in the
+	// order Verified lists them.
+	verified := b.Verified()
+	if len(v.assurance.Proofs) < len(verified) {
 		return false
 	}
-	return b.Password == nil || len(v.assurance.Proofs) > 1 && sameProof(v.assurance.Proofs[1], *b.Password)
+	for i, p := range verified {
+		if !sameProof(v.assurance.Proofs[i], p) {
+			return false
+		}
+	}
+	return true
+}
+
+// Verified lists the proofs this ticket verified that the committing
+// evaluation counts beside the answer, in answer order: a sign-in's
+// primary, its designated password and its other answers; a step-up's
+// first answer and its other answers. A step-up's primary comes from the
+// session, so it is not among them.
+func (b Binding) Verified() []Proof {
+	var out []Proof
+	if b.Step != nil {
+		if b.Step.First != nil {
+			out = append(out, b.Step.First.Clone())
+		}
+	} else {
+		out = append(out, b.Primary.Clone())
+		if b.Password != nil {
+			out = append(out, b.Password.Clone())
+		}
+	}
+	for _, p := range b.Answers {
+		out = append(out, p.Clone())
+	}
+	return out
+}
+
+// With is the binding a continuation issues once p is verified: a step-up's
+// first answer (a primary, before any other), a sign-in's designated
+// password, or another answer of either. It reports false where no
+// continuation may carry p.
+func (b Binding) With(p Proof) (Binding, bool) {
+	b = b.clone()
+	p = p.Clone()
+	switch {
+	case b.Step != nil && p.Method.primary():
+		if !b.stepAnswer() || b.Step.First != nil || len(b.Answers) > 0 || p.Method != KindLink && p.Method != KindPassword {
+			return Binding{}, false
+		}
+		b.Step.First = &p
+	case p.Method == KindPassword:
+		if b.Use != Open || b.Primary.Method != KindLink || b.Password != nil {
+			return Binding{}, false
+		}
+		b.Password = &p
+	default:
+		b.Answers = append(b.Answers, p)
+	}
+	b = b.clone()
+	return b, b.valid()
 }
 
 // Choice contains no account or credential material. Version stays internal
@@ -239,19 +322,8 @@ func (s *Service) issue(ctx context.Context, b Binding, candidates []Credential,
 	}
 	var result Prompt
 	for _, c := range candidates {
-		request := ChallengeRequest{Binding: b, Credential: c}
-		var prompt Prompt
-		var err error
-		if method, ok := s.methods[c.Method]; ok {
-			prompt, err = method.Challenge(request)
-		} else if c.Method == KindPassword && c.ID == "password" && (b.stepAnswer() || b.Use == Open && b.Primary.Method == KindLink && b.Password == nil) {
-			prompt, err = request.prompt(KindPassword)
-		} else if c.Method == KindLink && c.Provider != "" && (b.stepAnswer() || b.Use == Open && b.Primary.Anchors.Contains(Mail) && c.ID != b.Primary.FactorID) {
-			prompt, err = request.prompt(KindLink)
-		} else {
-			continue
-		}
-		if err != nil {
+		prompt, ok := s.offer(b, c)
+		if !ok {
 			continue
 		}
 		result.Factors = append(result.Factors, prompt.Factors...)
@@ -279,6 +351,118 @@ func (s *Service) issue(ctx context.Context, b Binding, candidates []Credential,
 		return Prompt{}, err
 	}
 	return result, nil
+}
+
+// offer is the choice a ticket bound to b lists for the candidate c, or
+// false where b cannot ask c.
+func (s *Service) offer(b Binding, c Credential) (Prompt, bool) {
+	request := ChallengeRequest{Binding: b, Credential: c}
+	var prompt Prompt
+	var err error
+	if method, ok := s.methods[c.Method]; ok {
+		prompt, err = method.Challenge(request)
+	} else if c.Method == KindPassword && c.ID == "password" && (b.stepAnswer() || b.Use == Open && b.Primary.Method == KindLink && b.Password == nil) {
+		prompt, err = request.prompt(KindPassword)
+	} else if c.Method == KindLink && c.Provider != "" && (b.stepAnswer() || b.Use == Open && b.Primary.Anchors.Contains(Mail) && c.ID != b.Primary.FactorID) {
+		prompt, err = request.prompt(KindLink)
+	} else {
+		return Prompt{}, false
+	}
+	return prompt, err == nil
+}
+
+// Answerable lists the candidates the evaluator asks of a ticket bound to b
+// whose answer that ticket accepts: r is the ticket's request with its
+// policy resolved, evaluated beside the proofs b verified (Verified). An
+// answer is accepted when the evaluation with it beside those proofs
+// completes (a session, restricted at a sign-in; a full step-up, or an
+// enrolment's met authority), or asks again and the continuation that
+// carries it has an answer accepted in turn. The evaluator alone judges
+// each step, so the offer at issue, the send of a mailed code and the
+// commit agree, and no candidate offered is a dead end. The second result
+// reports whether the evaluation beside b's proofs still asks for an
+// answer at all.
+//
+// An answer is accepted when the ceremony completes with it and at most
+// MaxFurtherAnswers-1 further answers, each one the gate asks of the
+// continuation before it (see MaxFurtherAnswers for the residual). One
+// search serves every continuation: each set of proofs is evaluated once
+// and judged once by its profiles, so answers of interchangeable
+// credentials (one profile) are judged once, and a continuation stops at
+// the first answer it accepts.
+func (s *Service) Answerable(b Binding, r Request) ([]string, bool) {
+	r.Verified = b.Verified()
+	return s.answerable(b, r, newSearch(compiled, r, b.Primary.FactorID), false)
+}
+
+// answerable lists the answers a ticket bound to b accepts, through the
+// search sr; first stops it at the first one, for a continuation whose
+// caller asks only whether it accepts any.
+func (s *Service) answerable(b Binding, r Request, sr *search, first bool) ([]string, bool) {
+	r.Verified = b.Verified()
+	d := sr.evaluate(r)
+	if d.Outcome != asked(r.Use) {
+		return nil, false
+	}
+	var ids []string
+	for _, id := range d.Candidates {
+		c, ok := r.Account.find(id)
+		if !ok {
+			continue
+		}
+		if _, ok := s.offer(b, c); !ok {
+			continue
+		}
+		p := c.Proof(r.Now)
+		p.AssertedTime = c.Method == KindLink
+		trial := append(b.Verified(), p)
+		if !sr.completes(r, trial) {
+			if len(trial) >= sr.limit {
+				continue
+			}
+			next, ok := b.With(p)
+			if !ok {
+				continue
+			}
+			key := sr.profiles.set(trial, "")
+			more, seen := sr.open[key]
+			if !seen {
+				sr.open[key] = false // a continuation never re-enters its own set
+				ids, _ := s.answerable(next, r, sr, true)
+				more = len(ids) > 0
+				sr.open[key] = more
+			}
+			if !more {
+				continue
+			}
+		}
+		ids = append(ids, id)
+		if first {
+			break
+		}
+	}
+	return ids, true
+}
+
+// asked is the outcome by which the evaluator asks for another answer.
+func asked(use Use) Outcome {
+	if use == Open {
+		return ChallengeRequired
+	}
+	return StepUpRequired
+}
+
+// completes reports an evaluation that ends the ceremony: a sign-in's
+// session, restricted or not; a step-up's full verdict; an enrolment's
+// verdict whose authority is met.
+func completes(r Request, d Decision) bool {
+	switch d.Outcome {
+	case Full:
+		return true
+	case Restricted:
+		return r.Use == Open || r.Use == Enroll && d.Verdict.Authority().Met
+	}
+	return false
 }
 
 // BindingFor allows the caller to validate ownership before spending an
@@ -427,6 +611,9 @@ func (p *PreparedVerification) Proof() Proof     { return p.candidate.Proof.Clon
 func (p *PreparedVerification) LastCode() bool   { return p.count == 1 }
 
 func (s *Service) PrepareVerify(ctx context.Context, ticket string, kind Kind, factorID, code string) (*PreparedVerification, error) {
+	if kind == KindEmailOTP {
+		return nil, ErrBadCode // checked against the account's mailbox: PrepareMailedCode
+	}
 	f, err := s.attempt(ctx, ticket, false)
 	if err != nil {
 		return nil, err
@@ -488,40 +675,62 @@ func (s *Service) PreparePassword(ctx context.Context, ticket, factorID string, 
 	return &PreparedVerification{service: s, f: f, candidate: Verification{Proof: proof.Clone()}}, nil
 }
 
-// Continue replaces a challenge in the caller's transaction. No credential
-// was issued. The new ticket cannot outlive the first challenge.
-func (p *PreparedVerification) Continue(ctx context.Context, current Binding, candidates []Credential) (Prompt, error) {
+// Continue replaces a sign-in challenge in the caller's transaction once
+// its verified answer leaves the evaluation asking for more: it commits the
+// answer's single use as Commit does (a TOTP step, a recovery code, the
+// mailed code's revision), then issues a ticket that carries the answer
+// beside the proofs the first one verified. No credential was issued. The
+// new ticket cannot outlive the first challenge, and offers what it would
+// accept (Answerable), r being the committing request with its policy
+// resolved. A last recovery code never continues: spending it removes the
+// credential its proof names.
+func (p *PreparedVerification) Continue(ctx context.Context, current Binding, r Request) (Prompt, error) {
 	if err := inAct(ctx); err != nil {
 		return Prompt{}, err
 	}
+	if p.LastCode() {
+		return Prompt{}, ErrLastCodeLeavesChallenge
+	}
 	proof := p.Proof()
-	if current.Use != Open || proof.Method != KindPassword || !p.f.Binding.equal(current) || current.Password != nil {
+	next, ok := current.With(proof)
+	if current.Use != Open || current.Step != nil || !ok || !p.f.Binding.equal(current) {
 		return Prompt{}, ErrExpiredChallenge
 	}
-	if err := p.service.store.consumeFlow(ctx, p.f, p.service.now()); err != nil {
+	ids, _ := p.service.Answerable(next, r)
+	var candidates []Credential
+	for _, c := range r.Account.Credentials {
+		if slices.Contains(ids, c.ID) {
+			candidates = append(candidates, c)
+		}
+	}
+	if err := p.spend(ctx, current); err != nil {
 		return Prompt{}, err
 	}
-	current.Password = &proof
-	return p.service.issue(ctx, current, candidates, p.f.ExpiresAt)
+	return p.service.issue(ctx, next, candidates, p.f.ExpiresAt)
 }
 
-// ContinueStep replaces a verified primary with a held-factor challenge
-// under the same deadline. No carried proof can supply that primary.
+// ContinueStep replaces a step-up challenge in the caller's transaction
+// once its verified answer leaves the step-up owed: it commits the
+// answer's single use as Commit does, then issues, under the same
+// deadline, a ticket that carries the answer and asks candidates (the
+// caller's Answerable selection), never a primary: no carried proof can
+// supply one. A last recovery code never continues, as at a sign-in.
 func (p *PreparedVerification) ContinueStep(ctx context.Context, current Binding, candidates []Credential) (Prompt, error) {
 	if err := inAct(ctx); err != nil {
 		return Prompt{}, err
 	}
-	proof := p.Proof()
-	if !current.stepAnswer() || current.Step.First != nil || !p.f.Binding.equal(current) ||
-		(proof.Method != KindLink && proof.Method != KindPassword) || slices.ContainsFunc(candidates, func(c Credential) bool { return c.Method.primary() }) {
+	if p.LastCode() {
+		return Prompt{}, ErrLastCodeLeavesChallenge
+	}
+	next, ok := current.With(p.Proof())
+	if !ok || current.Step == nil || !p.f.Binding.equal(current) ||
+		slices.ContainsFunc(candidates, func(c Credential) bool { return c.Method.primary() }) {
 		return Prompt{}, ErrExpiredChallenge
 	}
-	if err := p.service.store.consumeFlow(ctx, p.f, p.service.now()); err != nil {
+	if err := p.spend(ctx, current); err != nil {
 		return Prompt{}, err
 	}
-	current = current.clone()
-	current.Step.First = &proof
-	return p.service.issue(ctx, current, candidates, p.f.ExpiresAt)
+	return p.service.issue(ctx, next, candidates, p.f.ExpiresAt)
 }
 
 // Commit requires a fresh verdict containing the verified answer, not a
@@ -533,20 +742,36 @@ func (p *PreparedVerification) Commit(ctx context.Context, current Binding, v Ve
 		return err
 	}
 	proof := p.candidate.Proof
-	if current.stepAnswer() && current.Step.First != nil &&
-		!slices.ContainsFunc(v.assurance.Latest(), func(q Proof) bool { return sameProof(q, *current.Step.First) }) {
+	// A step-up's verdict carries every answer its ticket verified in the
+	// challenge it adds; a sign-in's (authorized) starts with them.
+	if current.stepAnswer() && slices.ContainsFunc(current.Verified(), func(want Proof) bool {
+		return !slices.ContainsFunc(v.assurance.Latest(), func(q Proof) bool { return sameProof(q, want) })
+	}) {
 		return ErrExpiredChallenge
 	}
 	if !p.f.Binding.equal(current) || !current.authorized(v) ||
 		!slices.ContainsFunc(v.assurance.Latest(), func(q Proof) bool { return sameProof(q, proof) }) {
 		return ErrExpiredChallenge
 	}
+	return p.spend(ctx, current)
+}
+
+// spend consumes the challenge and the answer's single use in the caller's
+// transaction.
+func (p *PreparedVerification) spend(ctx context.Context, current Binding) error {
+	proof := p.candidate.Proof
 	s := p.service
-	if err := s.store.consumeFlow(ctx, p.f, s.now()); err != nil {
+	// A mailed code consumes the challenge only under the code revision it
+	// was checked against, and within its lifetime.
+	mailed := proof.Method == KindEmailOTP
+	if mailed && (p.f.Mailed == nil || !s.now().Before(p.f.Mailed.SentAt.Add(EmailOTPLifetime))) {
+		return ErrExpiredChallenge
+	}
+	if err := s.store.consumeFlow(ctx, p.f, s.now(), mailed); err != nil {
 		return err
 	}
-	if proof.Method == KindPassword || proof.Method == KindLink {
-		return nil // The verifier and the gate checked the same primary credential version.
+	if proof.Method == KindPassword || proof.Method == KindLink || mailed {
+		return nil // The verifier and the gate checked the same credential version.
 	}
 	if proof.Method == KindRecovery {
 		return p.consumeCode(ctx)

@@ -80,6 +80,7 @@ writer pkg/auth.Service.armAdmin via tx pkg/identity.Store.WriteCredential 1
 writer pkg/auth.Service.autoLink via ctx pkg/identity.Store.UpsertOIDCLink 1
 writer pkg/auth.Service.beforeFactsChange via tx pkg/auth/mfa.PolicyStore.FencePolicy 1
 writer pkg/auth.Service.challenge via tx pkg/identity.Store.WriteCredential 1
+writer pkg/auth.Service.sendMailedCode via tx pkg/identity.Store.WriteCredential 1
 writer pkg/auth.Service.changePolicy via tx pkg/auth/mfa.PolicyStore.CommitPolicy 1
 writer pkg/auth.Service.claimInvitation via ctx pkg/identity.Store.UpdateInvitation 1
 writer pkg/auth.Service.claimProof via ctx pkg/identity.Store.PatchUser 1
@@ -174,13 +175,14 @@ writer pkg/auth/mfa.PreparedEnrollment.Commit via ctx pkg/auth/mfa.Store.consume
 writer pkg/auth/mfa.PreparedEnrollment.Commit via ctx pkg/auth/mfa.Store.putFactor 1
 writer pkg/auth/mfa.PreparedEnrollment.Commit via ctx pkg/auth/mfa.Store.putRecovery 1
 writer pkg/auth/mfa.PreparedRecovery.Commit via ctx pkg/auth/mfa.Store.putRecovery 1
-writer pkg/auth/mfa.PreparedVerification.Commit via ctx pkg/auth/mfa.Store.consumeFlow 1
-writer pkg/auth/mfa.PreparedVerification.Commit via ctx pkg/auth/mfa.Store.putFactor 1
-writer pkg/auth/mfa.PreparedVerification.Continue via ctx pkg/auth/mfa.Store.consumeFlow 1
-writer pkg/auth/mfa.PreparedVerification.ContinueStep via ctx pkg/auth/mfa.Store.consumeFlow 1
 writer pkg/auth/mfa.PreparedVerification.consumeCode via ctx pkg/auth/mfa.Store.RemoveRecovery 1
 writer pkg/auth/mfa.PreparedVerification.consumeCode via ctx pkg/auth/mfa.Store.putRecovery 1
+writer pkg/auth/mfa.PreparedVerification.spend via ctx pkg/auth/mfa.Store.consumeFlow 1
+writer pkg/auth/mfa.PreparedVerification.spend via ctx pkg/auth/mfa.Store.putFactor 1
 writer pkg/auth/mfa.Service.BeginEnroll via ctx pkg/auth/mfa.Store.putFlow 1
+writer pkg/auth/mfa.Service.EndMailedCodes via ctx pkg/auth/mfa.Store.endMailed 1
+writer pkg/auth/mfa.Service.MailCode via ctx pkg/auth/mfa.Store.claimMailedCode 1
+writer pkg/auth/mfa.Service.MailCode via ctx pkg/auth/mfa.Store.putMailed 1
 writer pkg/auth/mfa.Service.Reanchor via ctx pkg/auth/mfa.Store.putFactor 1
 writer pkg/auth/mfa.Service.Reanchor via ctx pkg/auth/mfa.Store.putRecovery 1
 writer pkg/auth/mfa.Service.Reseal via ctx pkg/auth/mfa.Store.putFactor 1

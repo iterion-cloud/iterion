@@ -54,6 +54,8 @@ type riskMark struct {
 	UserID         string     `bson:"_id"`
 	CloneWarningAt *time.Time `bson:"clone_warning_at,omitempty"`
 	DeviceNoticeAt *time.Time `bson:"device_notice_at,omitempty"`
+	// MailedCodes are the account's email OTP sends of the rolling window.
+	MailedCodes []time.Time `bson:"mailed_codes,omitempty"`
 }
 
 // DeviceStore keeps the account's remembered devices (memory and Mongo).

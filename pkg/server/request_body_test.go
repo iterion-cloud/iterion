@@ -215,6 +215,8 @@ func TestRequestBodyRestrictedOperationsAreExact(t *testing.T) {
 		"POST /api/auth/logout":                  mfa.SignOutCurrent,
 		"POST /api/auth/mfa/verify":              mfa.ProveHeldFactor,
 		"POST /api/me/mfa/step-up/verify":        mfa.ProveHeldFactor,
+		"POST /api/auth/mfa/email-otp":           mfa.ProveHeldFactor,
+		"POST /api/me/mfa/step-up/email-otp":     mfa.ProveHeldFactor,
 		"POST /api/me/mfa/totp/begin":            mfa.EnrollFactor,
 		"POST /api/me/mfa/totp/finish":           mfa.EnrollFactor,
 		"POST /api/me/tokens/{token_id}/disable": mfa.RevokeAccess,
@@ -224,7 +226,7 @@ func TestRequestBodyRestrictedOperationsAreExact(t *testing.T) {
 	for key, want := range allowed {
 		method, path := splitRoutePattern(key)
 		p := admissionPolicy(method, path)
-		if p.operation != want || p.public != (path == "/api/auth/logout" || path == "/api/auth/mfa/verify") {
+		if p.operation != want || p.public != (path == "/api/auth/logout" || path == "/api/auth/mfa/verify" || path == "/api/auth/mfa/email-otp") {
 			t.Errorf("%s: %+v", key, p)
 		}
 		if admissionPolicy(method, path+"/other").operation != "" {

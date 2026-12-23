@@ -38,7 +38,7 @@ the generation rather than print a wrong rung):
 **Spec** marks whether the published [`openapi.json`](../openapi.json) carries the
 route. `no` names a served route a client generated from the spec will not
 know, with the key of the reason it stays out. Those rows are registered
-by `board_cloud_routes.go`, `board_forge.go`, `local_secrets_routes.go`, `mcp_board_handler.go`, `notifications_routes.go`, `queue_sweeper.go`, `schedules_routes.go`, `server_routes.go`. The keys:
+by `auth_routes.go`, `board_cloud_routes.go`, `board_forge.go`, `local_secrets_routes.go`, `mcp_board_handler.go`, `notifications_routes.go`, `queue_sweeper.go`, `schedules_routes.go`, `server_routes.go`. The keys:
 
 - `run-token-mcp` — BY DESIGN. The host-MCP endpoints a sandboxed run calls (board, runs, connector facade): JSON-RPC over Streamable HTTP, authenticated by the run's `X-Iterion-Run` token the host mints per node — the operator-JWT gate lets them through (isPublicPath) and the handler refuses a missing or unknown token; a `GET` is the transport's 405 probe. The board and runs endpoints mount on the main mux and on the dedicated host-MCP gateway listener (hostMCPMux), the connector facade on the gateway listener only; an operator session cannot call them, so a generated client has no use for them.
 - `run-token-forge` — BY DESIGN. The deterministic forge delivery seam a run's tail calls (publish a review, read the pull request, preflight a delivery, dispatch a workflow, read and dismiss the repository's security alerts, launch a reviewing bot on a pull request the run opened, read the issues, the pull-request thread and the gate history the run decides on, comment on an issue or pull request, reply in the pull request's thread, upsert the bot's own issue, open a pull request from a branch the run pushed, merge the run's pull request now, enqueue or dequeue it, disarm its auto-merge): authenticated by the per-launch `X-Iterion-Run` grant injectForgePublishVars mints, registered on the raw mux and past the operator-JWT gate (isPublicPath); not a client API.
@@ -49,6 +49,7 @@ by `board_cloud_routes.go`, `board_forge.go`, `local_secrets_routes.go`, `mcp_bo
 - `dlq-unwired` — PUBLICATION OWED. The super-admin DLQ inspection and replay the studio's DLQ page calls (api/dlq.ts). They mount only with the run queue (Config.Queue, the NATS backend), which the offline spec build leaves nil; publishing them is a queue stub in specConfig, then `task openapi:gen`.
 - `ir-copies-unwired` — PUBLICATION OWED. The super-admin one-shot adoption of the IR copies written before the ledger (ADR-186), called with `iterion remote api` after the deployment that ships the ledger. It mounts with the run queue, like the DLQ routes, which the offline spec build leaves nil; publishing it is a queue stub in specConfig, then `task openapi:gen`.
 - `web-push-unwired` — PUBLICATION OWED. The browser push subscriptions, notification preferences and test push the studio calls (api/notifications.ts). They mount only with a push subscription store and a VAPID keypair (webPushEnabled), which the offline spec build leaves unset; publishing them is a stub store and keypair in specConfig, then `task openapi:gen`.
+- `email-otp-send` — PUBLICATION OWED. The email OTP send routes of ADR-191 slice 6a (sign-in and requirement step-up): mounted with the challenge store that holds the mailed code, published with the method's schema and studio forms by `task openapi:gen`, which then refuses this entry.
 - `schedules-unwired` — PUBLICATION OWED. The team-scoped recurring bot schedules the studio calls (api/schedules.ts). They mount only with the cloud schedule store (Config.ScheduledBots), which the offline spec build leaves nil; publishing them is a memory schedule store in specConfig, then `task openapi:gen`.
 
 ## `/api/admin` family
@@ -178,6 +179,7 @@ by `board_cloud_routes.go`, `board_forge.go`, `local_secrets_routes.go`, `mcp_bo
 | `GET` | `/api/auth/me` | session | yes |
 | `POST` | `/api/auth/me/org/{org_id}` | session | yes |
 | `POST` | `/api/auth/me/team/{team_id}` | session | yes |
+| `POST` | `/api/auth/mfa/email-otp` | open | no (`email-otp-send`) |
 | `POST` | `/api/auth/mfa/verify` | open | yes |
 | `GET` | `/api/auth/oidc/github/callback/orgs` | open | yes |
 | `GET` | `/api/auth/oidc/{provider}/callback` | open | yes |
@@ -384,6 +386,7 @@ by `board_cloud_routes.go`, `board_forge.go`, `local_secrets_routes.go`, `mcp_bo
 | `DELETE` | `/api/me/mfa/factors/{id}` | session | yes |
 | `GET` | `/api/me/mfa/policy` | session | yes |
 | `POST` | `/api/me/mfa/recovery` | session | yes |
+| `POST` | `/api/me/mfa/step-up/email-otp` | session | no (`email-otp-send`) |
 | `POST` | `/api/me/mfa/step-up/verify` | session | yes |
 | `POST` | `/api/me/mfa/totp/begin` | session | yes |
 | `POST` | `/api/me/mfa/totp/finish` | session | yes |

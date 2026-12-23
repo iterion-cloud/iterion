@@ -28,6 +28,10 @@ type Message struct {
 	Subject   string
 	TextBody  string
 	HTMLBody  string
+	// Confidential marks a body that must never be written anywhere but
+	// the recipient's mailbox (a one-time code): the log fallback withholds
+	// it.
+	Confidential bool
 }
 
 // Mailer sends transactional email.

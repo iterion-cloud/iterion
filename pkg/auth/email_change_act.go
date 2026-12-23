@@ -138,6 +138,9 @@ func (s *Service) commitEmailAct(ctx context.Context, actor Identity, version in
 	if err = s.endPasswordResets(ctx, u.ID); err != nil {
 		return identity.User{}, err
 	}
+	if err = s.endMailedCodes(ctx, u.ID); err != nil {
+		return identity.User{}, err
+	}
 	if err = s.touch(ctx, actor, identity.CredentialWrite{IfVersion: &version, Advance: true}); err != nil {
 		return identity.User{}, err
 	}
