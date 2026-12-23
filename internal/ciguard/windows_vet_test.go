@@ -18,10 +18,11 @@ var windowsVetEnv = []string{"GOOS=windows", "GOARCH=amd64", "CGO_ENABLED=0"}
 
 // TestWindowsTestBinariesCompileForWindows type-checks for Windows, from
 // Linux, the test binaries of every package the lane runs (with each run's
-// build tags), of every package windowsLaneNotPorted keeps out of the lane
-// whose test binary compiles there (notPortedStops), and of pkg/server once
-// more under `-tags iterion_exact`: `go vet -mod=vendor` with GOOS=windows
-// and CGO_ENABLED=0. A test file that compiles on Unix alone — an int
+// build tags) and of every package windowsLaneNotPorted keeps out of the
+// lane whose test binary compiles there (notPortedStops), each package it
+// vets without tags once more under `-tags iterion_exact`, the tag of the
+// Exact test files: `go vet -mod=vendor` with GOOS=windows and
+// CGO_ENABLED=0. A test file that compiles on Unix alone — an int
 // descriptor where Windows wants a syscall.Handle, a syscall.Mkfifo without a
 // `!windows` constraint — fails here, in the required unit tests, instead of
 // reaching the advisory lane as `[build failed]` or, in a package the lane
@@ -41,7 +42,7 @@ func TestWindowsTestBinariesCompileForWindows(t *testing.T) {
 			byTags[""] = append(byTags[""], "./"+dir)
 		}
 	}
-	byTags["iterion_exact"] = append(byTags["iterion_exact"], "./pkg/server")
+	byTags["iterion_exact"] = append(byTags["iterion_exact"], byTags[""]...)
 
 	for _, tags := range slices.Sorted(maps.Keys(byTags)) {
 		args := []string{"vet", "-mod=vendor"}

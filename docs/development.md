@@ -226,13 +226,14 @@ quarantined flakes are skipped as in `tests.yml`.
   `GOOS=windows GOARCH=amd64 CGO_ENABLED=0` over the inherited environment,
   from Linux, in the required unit tests: the packages of every lane run,
   with that run's `-tags`; every `notPortedStops` package, whose test binary
-  does compile for Windows; and `pkg/server` once more under `-tags
-  iterion_exact`. A test file that compiles on Unix alone — an `int`
-  descriptor where Windows wants a `syscall.Handle` (#4586), a
-  `syscall.Mkfifo` without a `!windows` constraint — fails there instead of
-  reaching the advisory lane as `[build failed]`, or, in a package the lane
-  does not run yet, nothing at all. The `notPortedBuild` packages are left
-  out until their port.
+  does compile for Windows; and each of those it vets without tags once more
+  under `-tags iterion_exact`, the tag of the Exact test files. A test file
+  that compiles on Unix alone — an `int` descriptor where Windows wants a
+  `syscall.Handle` (#4586), a `syscall.Mkfifo` without a `!windows`
+  constraint — fails there instead of reaching the advisory lane as
+  `[build failed]`, or, in a package the lane does not run yet, nothing at
+  all. A `go vet` a signal ends is reported as killed, with no verdict on
+  the compile. The `notPortedBuild` packages are left out until their port.
 - **What holds it.** `internal/ciguard/windows_lane_test.go` keeps its
   pull request predicate byte for byte equal to `tests.yml`'s, fails when a
   package gains a Windows-only file the lane does not test (or does not
