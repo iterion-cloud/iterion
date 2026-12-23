@@ -39,7 +39,8 @@ adopts the recommendation, the choice lands as an ADR that links this page.
     names, no redaction code;
   - CrowdSec `78e6de2a6`;
   - AiSOC `7b23cccb2`: licence, contributors, README, agent threat model,
-    closure policy (`services/agents/app/closure/`);
+    closure policy (`services/agents/app/closure/`), SIEM writeback
+    (`services/api/app/services/siem_writeback.py`);
   - Tracecat `f13a55c9a`: README, *Enterprise Edition* and *Open Source vs
     Enterprise*;
   - pySigma-backend-loki `85fd0a789`: licence and output formats.
@@ -154,7 +155,7 @@ Excluded as not genuinely open source:
 
 | Project | What it is | Caveats |
 |---|---|---|
-| AiSOC (AGPL-3.0) | A complete AI SOC: alert fusion, 3,368 executable rules (its README), agent triage and investigation, a replayable ledger of every agent step, a local model by default. Injection-hardened: evidence fenced by a per-run nonce, a prompt-injection guard, personal data pseudonymized before the model, the output re-validated against a schema, injection evals on every PR. | Created in May 2026. One main maintainer (about 1,570 of the visible commits), backed by Cyble (no gated modules, per its README). Relicensed from MIT to AGPL midway. About 16 containers and 8 GB. Security only. Its automatic closures are off by default and behind a kill switch. Watch it, do not adopt it. |
+| AiSOC (AGPL-3.0) | A complete AI SOC: alert fusion, 3,368 executable rules (its README), agent triage and investigation, a replayable ledger of every agent step, a local model by default. Injection-hardened: evidence fenced by a per-run nonce, a prompt-injection guard, personal data pseudonymized before the model, the output re-validated against a schema, injection evals on every PR. | Created in May 2026. One main maintainer (about 1,570 of the visible commits), backed by Cyble (no gated modules, per its README). Relicensed from MIT to AGPL midway. About 16 containers and 8 GB. Security only. Its automatic closures are off by default. Watch it, do not adopt it. |
 | Community Wazuh MCP servers (MIT) | About sixty (61 in the README of the one read) triage, hunting and response tools over Wazuh for any agent; redact credentials before the model | They presuppose Wazuh, and redaction covers credentials, not personal data |
 | HolmesGPT (Apache-2.0, CNCF Sandbox) | Operations investigation | **No attack-detection scope**: none of its 294 eval scenarios is about detecting an attack (the ten that touch security test HolmesGPT's own secret handling and injection resistance); its only security-flavoured toolsets observe the node level (Cilium/Hubble security events, Inspektor Gadget traces) |
 
@@ -336,11 +337,7 @@ second point. Resolve both before the integration lands.
   - AiSOC fences evidence with a per-run nonce, pseudonymizes personal data
     before the model, re-validates the output against a schema and gates
     every PR on prompt-injection evals; its automatic closures are off by
-    default and behind a kill switch.
-  - No open project found makes "the LLM never silences a detector's alert"
-    structural: a triage step whose output has no field that can close or
-    lower a detector's alert. AiSOC comes closest: its automatic closures stay
-    off until an operator enables them.
+    default.
 - **"The LLM never silences or downgrades a detector's alert" should become an
   Argus invariant**, held by a test. It is not written in the epic's design
   today; adopting it is a design change. It is what makes an LLM acceptable inside
