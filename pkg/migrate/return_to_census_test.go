@@ -52,7 +52,7 @@ func TestAReturnToCensusTheLedgerRefusesLeavesTheStepApplying(t *testing.T) {
 		}
 	}}
 	reps, err := runner(refusesReturn{env.Ledger}, moving).Apply(ctx, nil, migrate.ApplyOptions{})
-	if !errors.Is(err, migrate.ErrSnapshotMoved) || !errors.Is(err, errReturnRefused) || !strings.Contains(err.Error(), "run --resume") ||
+	if !errors.Is(err, migrate.ErrSnapshotMoved) || !errors.Is(err, errReturnRefused) || !strings.Contains(err.Error(), recensusAdvice) ||
 		strings.Contains(err.Error(), "run --census, then --apply") {
 		t.Fatalf("apply whose return to censused the ledger refused: err = %v, want the moved snapshot and the refusal, pointing at --resume", err)
 	}
@@ -150,11 +150,21 @@ func (s *movesUnderApply) Apply(ctx context.Context, dst migrate.Target, expecte
 	return s.RecordsStep.Apply(ctx, dst, expected)
 }
 
-// An apply a moved snapshot leaves applying says to run --resume, which
-// censuses the step again, only where the resume does: a StableCohort
-// step's resume holds the store to the claim's census and refuses the
-// moved cohort, so its error names no such resume.
-func TestAnApplyLeftApplyingByAMovedSnapshotPointsAtAResumeThatRecensuses(t *testing.T) {
+// restoreCensusAdvice and recensusAdvice are what an apply a moved
+// snapshot leaves applying tells the operator: to a StableCohort step,
+// whose resume holds the store to the claim's census, and to any other,
+// whose resume censuses it again.
+const (
+	restoreCensusAdvice = "restore the census population, then run --resume"
+	recensusAdvice      = "run --resume, which censuses it again"
+)
+
+// An apply a moved snapshot leaves applying names the resume that
+// finishes it: --resume, which censuses the step again, or, for a
+// StableCohort step, whose resume holds the store to the claim's census
+// and refuses the moved cohort, restoring that census population first.
+// Each advice is followed here and the step ends applied.
+func TestAnApplyLeftApplyingByAMovedSnapshotNamesTheResumeThatFinishesIt(t *testing.T) {
 	for _, stable := range []bool{false, true} {
 		t.Run(fmt.Sprintf("stable=%v", stable), func(t *testing.T) {
 			ctx := context.Background()
@@ -174,22 +184,37 @@ func TestAnApplyLeftApplyingByAMovedSnapshotPointsAtAResumeThatRecensuses(t *tes
 			if _, err := runner.Census(ctx, nil); err != nil {
 				t.Fatal(err)
 			}
-			_, err = runner.Apply(ctx, nil, migrate.ApplyOptions{})
-			if !errors.Is(err, migrate.ErrSnapshotMoved) || strings.Contains(err.Error(), "censuses it again") != !stable {
-				t.Fatalf("apply refused as moved: err = %v, want ErrSnapshotMoved, naming a resume that censuses again only for a step whose resume does", err)
+			want, other := recensusAdvice, restoreCensusAdvice
+			if stable {
+				want, other = other, want
 			}
-			_, err = runner.Apply(ctx, nil, migrate.ApplyOptions{Resume: true})
-			if stable != errors.Is(err, migrate.ErrSnapshotMoved) || (err != nil && !stable) {
-				t.Fatalf("resume: err = %v, want it refused as moved only for the stable cohort", err)
+			_, err = runner.Apply(ctx, nil, migrate.ApplyOptions{})
+			if !errors.Is(err, migrate.ErrSnapshotMoved) || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), other) {
+				t.Fatalf("apply refused as moved: err = %v, want ErrSnapshotMoved saying %q", err, want)
+			}
+			if stable {
+				if _, err := runner.Apply(ctx, nil, migrate.ApplyOptions{Resume: true}); !errors.Is(err, migrate.ErrSnapshotMoved) {
+					t.Fatalf("resume of the moved stable cohort: err = %v, want it refused as moved", err)
+				}
+				if err := env.Records.Move(ctx, env.Handles.Target(), "a", 2, 1); err != nil {
+					t.Fatalf("restore a: %v", err)
+				}
+			}
+			if reps, err := runner.Apply(ctx, nil, migrate.ApplyOptions{Resume: true}); err != nil || reps[0].Outcome != migrate.OutcomeApplied {
+				t.Fatalf("resume as the advice says: %+v %v, want applied", reps, err)
+			}
+			if vs := migratetest.Versions(t, env); fmt.Sprint(vs) != "map[a:2 b:2]" {
+				t.Fatalf("records after the resume: %v, want both at v2", vs)
 			}
 		})
 	}
 }
 
 // The same holds for a census-bound StableCohort step whose return to
-// censused the ledger refuses: the step stays applying, and the error
-// names no resume that censuses it again.
-func TestAStableCohortReturnTheLedgerRefusesNamesNoRecensusingResume(t *testing.T) {
+// censused the ledger refuses: the step stays applying, its error says to
+// restore the census population, then run --resume, and that resume
+// finishes it.
+func TestAStableCohortReturnTheLedgerRefusesNamesTheRestoreBeforeTheResume(t *testing.T) {
 	ctx := context.Background()
 	env := migratetest.FSBackend{}.New(t)
 	migratetest.Seed(t, env, "a", "b")
@@ -211,14 +236,23 @@ func TestAStableCohortReturnTheLedgerRefusesNamesNoRecensusingResume(t *testing.
 		}
 	}
 	_, err = runner(refusesReturn{env.Ledger}).Apply(ctx, nil, migrate.ApplyOptions{})
-	if !errors.Is(err, migrate.ErrSnapshotMoved) || !errors.Is(err, errReturnRefused) || strings.Contains(err.Error(), "censuses it again") {
-		t.Fatalf("apply whose return to censused the ledger refused: err = %v, want the moved snapshot and the refusal, naming no resume that censuses again", err)
+	if !errors.Is(err, migrate.ErrSnapshotMoved) || !errors.Is(err, errReturnRefused) || !strings.Contains(err.Error(), restoreCensusAdvice) || strings.Contains(err.Error(), recensusAdvice) {
+		t.Fatalf("apply whose return to censused the ledger refused: err = %v, want the moved snapshot and the refusal, saying %q", err, restoreCensusAdvice)
 	}
 	if e, ok, err := env.Ledger.Entry(ctx, id); err != nil || !ok || e.State != migrate.StateApplying {
 		t.Fatalf("after the refused return: %+v %v %v, want applying", e, ok, err)
 	}
 	if _, err := runner(env.Ledger).Apply(ctx, nil, migrate.ApplyOptions{Resume: true}); !errors.Is(err, migrate.ErrSnapshotMoved) {
 		t.Fatalf("resume of the moved stable cohort: err = %v, want it refused as moved", err)
+	}
+	if err := env.Records.Move(ctx, env.Handles.Target(), "a", 2, 1); err != nil {
+		t.Fatalf("restore a: %v", err)
+	}
+	if reps, err := runner(env.Ledger).Apply(ctx, nil, migrate.ApplyOptions{Resume: true}); err != nil || reps[0].Outcome != migrate.OutcomeApplied {
+		t.Fatalf("resume after the restore: %+v %v, want applied", reps, err)
+	}
+	if vs := migratetest.Versions(t, env); fmt.Sprint(vs) != "map[a:2 b:2]" {
+		t.Fatalf("records after the resume: %v, want both at v2", vs)
 	}
 }
 

@@ -88,22 +88,28 @@ type Entry struct {
 	Verify *VerifyRecord `json:"verify,omitempty" bson:"verify,omitempty"`
 	// History lists the actions taken on the step, oldest first: every
 	// one but the failed applies older than the last HistoryFailuresKept,
-	// which FailuresDropped counts.
+	// which FailuresDropped counts, and a step's first claim that the
+	// runner undid on a moved snapshot (it returns the entry to censused
+	// as before the claim), which the apply-failed event that follows
+	// records.
 	History []Event `json:"history,omitempty" bson:"history,omitempty"`
 	// FailuresDropped counts the failed applies History no longer lists.
 	FailuresDropped int64 `json:"failures_dropped,omitempty" bson:"failures_dropped,omitempty"`
 	// ClaimSnapshot is the opaque id the step's PreApply answered for what
 	// it wrote before the step's FIRST claim (PreApplier): set by that
 	// claim's compare-and-set, in the same write — a claim that loses the
-	// swap records nothing, and a failover that rolls the claim back rolls
-	// it back too — and never replaced afterwards: not by a later claim
-	// after a re-census, a --resume or a --verify. Empty: none.
+	// swap records nothing, and a failover that rolls the claim back, or
+	// the runner undoing it on a moved snapshot, rolls it back too — and
+	// never replaced afterwards: not by a later claim after a re-census, a
+	// --resume or a --verify. Empty: none.
 	ClaimSnapshot string    `json:"claim_snapshot,omitempty" bson:"claim_snapshot,omitempty"`
 	UpdatedAt     time.Time `json:"updated_at" bson:"updated_at"`
 }
 
 // FirstApplyAt is the original claim on the store clock, even after a
-// re-census and re-apply. No claim has been made when the result is zero.
+// re-census and re-apply. No claim stands when the result is zero: none
+// was made, or the first was undone, by a failover that rolled it back or
+// by the runner on a moved snapshot.
 func (e Entry) FirstApplyAt() time.Time {
 	for _, ev := range e.History {
 		if ev.Kind == EventApplyStart {

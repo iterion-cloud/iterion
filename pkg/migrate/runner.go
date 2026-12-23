@@ -674,9 +674,7 @@ func (r *Runner) run(ctx context.Context, s Step, cur Entry, a authority, rep Re
 				rep.State = state
 				return rep, returned
 			}
-			if advice := resumeAdvice(s); advice != "" {
-				failure = fmt.Errorf("%w; the step is applying, where a census is refused: %s", failure, advice)
-			}
+			failure = fmt.Errorf("%w; the step is applying, where a census is refused: %s", failure, resumeAdvice(s))
 		}
 		return rep, r.recordFailure(ctx, cur, failure)
 	}
@@ -715,13 +713,13 @@ func (r *Runner) run(ctx context.Context, s Step, cur Entry, a authority, rep Re
 }
 
 // resumeAdvice is what an apply refused as a moved snapshot, and left
-// applying, tells the operator to run: a --resume takes a live census and
-// applies under it. A StableCohort step gets none: its resume holds the
-// store to the claim's census (checkCohort) and refuses a moved cohort,
-// saying what to do.
+// applying, tells the operator to run. A --resume takes a live census and
+// applies under it, except for a StableCohort step: its resume holds the
+// store to the claim's census (checkCohort) and refuses a moved cohort
+// until the store reads that census again.
 func resumeAdvice(s Step) string {
 	if s.Requirements().StableCohort {
-		return ""
+		return "restore the census population, then run --resume"
 	}
 	return "run --resume, which censuses it again"
 }
@@ -757,11 +755,7 @@ func (r *Runner) returnToCensus(ctx context.Context, s Step, cur Entry, preClaim
 	next.UpdatedAt = at
 	stored, err := r.swap(rctx, cur, next)
 	if err != nil {
-		refused := fmt.Errorf("%w; recording the step's return to censused failed, so the ledger may still record it applying", moved)
-		if advice := resumeAdvice(s); advice != "" {
-			refused = fmt.Errorf("%w: %s", refused, advice)
-		}
-		return StateApplying, errors.Join(refused, err)
+		return StateApplying, errors.Join(fmt.Errorf("%w; recording the step's return to censused failed, so the ledger may still record it applying: %s", moved, resumeAdvice(s)), err)
 	}
 	return stored.State, failure
 }
