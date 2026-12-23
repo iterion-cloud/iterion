@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -633,6 +634,61 @@ func findPendingToolUse(msgs []api.Message, id string) (name string, input map[s
 		}
 	}
 	return "", nil, false
+}
+
+// checkForkReplayConversation says why msgs cannot be replayed as the request
+// the next model call is made from, nil when it can: the model's turn is next
+// (the last message is the user's, and says something), every tool call is
+// answered by the message after it, the last message closes a tool round (it
+// carries results for the tool calls of the message right before it), and
+// the pairing every request applies (sanitizeToolPairs, in
+// callWithContextRetry) leaves it unchanged. That is the snapshot a captured
+// tool round holds (captureToolRoundTurn): the round's calls and their
+// results end it, since the compaction and the operator inbox drain that may
+// follow run after the capture. A run fork pins it with no pending tool_use
+// ID.
+//
+// A pause conversation ends on a call awaiting its answer, and a terminal one
+// on the model's own text: neither replays as is. Nor does the schema
+// recovery pass's turn, whose conversation ends on the finalize reminder
+// after the last round: replayed, it would run a tool loop where the parent
+// was offered only its structured output. A terminal turn that produced no
+// text holds the conversation its request was made from, and is judged like
+// any other: it replays when that conversation closes a round, and is
+// refused when it does not (the prompt alone, or a message the loop added
+// after the round, such as an operator's).
+func checkForkReplayConversation(msgs []api.Message) error {
+	if len(msgs) == 0 {
+		return errors.New("the conversation is empty")
+	}
+	last := msgs[len(msgs)-1]
+	if last.Role != "user" {
+		return fmt.Errorf("it ends on a %q message, not on the user turn the next model call answers", last.Role)
+	}
+	if len(last.Content) == 0 {
+		return errors.New("its last user message is empty")
+	}
+	for i, m := range msgs {
+		if m.Role != "assistant" {
+			continue
+		}
+		var answered []string
+		if i+1 < len(msgs) {
+			answered = answeredCalls(m, msgs[i+1])
+		}
+		for _, b := range m.Content {
+			if b.Type == "tool_use" && !slices.Contains(answered, b.ID) {
+				return fmt.Errorf("tool call %q has no result in the message after it", b.ID)
+			}
+		}
+	}
+	if n := len(msgs); n < 2 || len(answeredCalls(msgs[n-2], msgs[n-1])) == 0 {
+		return errors.New("its last message closes no tool round: it carries no result for a tool call of the message before it")
+	}
+	if _, healed := sanitizeToolPairs(msgs, nil, false); healed.removedBlocks() > 0 {
+		return fmt.Errorf("the request would drop %d tool call(s) and %d tool result(s) that do not pair", healed.ToolUsesRemoved, healed.ToolResultsRemoved)
+	}
+	return nil
 }
 
 // assistantToolUseMessage builds the assistant turn that contains text (if any)

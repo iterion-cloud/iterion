@@ -183,12 +183,20 @@ func (e *ClawExecutor) completedClawConversation(ctx context.Context, task *dele
 	if runID != "" && sessions != nil {
 		messages = sessions.load(runID, taskSessionKey(*task))
 	}
-	if len(messages) == 0 && len(task.ResumeConversation) > 0 && task.ResumePendingToolUseID != "" {
+	// Nothing captured: the re-ask continues from the conversation the task
+	// carried — an answered pause with its answer appended, or a run fork's
+	// replay as it was pinned, which awaits none — without the rounds the
+	// invocation ran after it. An approximation, as for the pause: the
+	// answer under correction is put back below, the tool work that led to
+	// it is not.
+	if len(messages) == 0 && len(task.ResumeConversation) > 0 {
 		if err := json.Unmarshal(task.ResumeConversation, &messages); err != nil {
-			e.logger.Warn("[%s] schema re-ask: decode answered pause: %v", task.NodeID, err)
+			e.logger.Warn("[%s] schema re-ask: decode carried conversation: %v", task.NodeID, err)
 			return nil
 		}
-		messages = append(messages, api.Message{Role: "user", Content: []api.ContentBlock{api.ToolResult{ToolUseID: task.ResumePendingToolUseID, Content: task.ResumeAnswer}.ToContentBlock()}})
+		if task.ResumePendingToolUseID != "" {
+			messages = append(messages, api.Message{Role: "user", Content: []api.ContentBlock{api.ToolResult{ToolUseID: task.ResumePendingToolUseID, Content: task.ResumeAnswer}.ToContentBlock()}})
+		}
 	}
 	if len(messages) == 0 {
 		return nil

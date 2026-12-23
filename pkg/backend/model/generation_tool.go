@@ -117,7 +117,8 @@ type GenerationOptions struct {
 	ForceInitialToolUse bool
 
 	// resumedToolResult marks the result completed by this invocation
-	// at resume (answered ask_user or successful exact dispatch). It
+	// at resume (answered ask_user or successful exact dispatch), or the
+	// completed tool rounds of the conversation a run fork replays. It
 	// predates the new step budget but satisfies its grounding rule.
 	resumedToolResult bool
 

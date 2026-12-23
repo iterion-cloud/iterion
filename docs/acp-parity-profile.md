@@ -3,7 +3,7 @@
 Contrat de conception : couverture ACP v2, adaptations iterion, extensions
 des harnesses et preuves exigées pour une substitution de claw.
 
-- **Statut du 22 décembre 2026.** [Tours ACP via claw](acp-turns.md) fusionnés sur `main` : Claude et Codex épinglés, outils via claw, placement isolé Docker et Kubernetes, financement par tenant, reprise entre runners et progression des tours d'outils. La qualification production/cloud, les factures et quotas fournisseurs réels et les projections Studio que le flux d'un run ACP réel n'exerce pas (puces `fp` et « paid by » de l'en-tête, tranches `folded_spend`, `FallbacksUsedRow`, agrégats cloud) restent `unknown` ; la parité intégrale reste ouverte.
+- **Statut du 23 décembre 2026.** [Tours ACP via claw](acp-turns.md) fusionnés sur `main` : Claude et Codex épinglés, outils via claw, placement isolé Docker et Kubernetes, financement par tenant, reprise entre runners, progression des tours d'outils et fork de run (l'enfant reprend au tour d'outils épinglé). La qualification production/cloud, les factures et quotas fournisseurs réels et les projections Studio que le flux d'un run ACP réel n'exerce pas (puces `fp` et « paid by » de l'en-tête, tranches `folded_spend`, `FallbacksUsedRow`, agrégats cloud) restent `unknown` ; la parité intégrale reste ouverte.
 - **Décision opérateur, 2026-12-06 :** utiliser ACP v2 dès maintenant lorsque
   ses garanties satisfont le besoin ; son statut Preview ne bloque pas le travail.
 - **Profil proposé :** `iterion-acp/1`, cible `protocolVersion: 2`.
