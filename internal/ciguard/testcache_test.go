@@ -69,6 +69,8 @@ func TestShellCommandsDropTrailingComments(t *testing.T) {
 		{"echo \\ #kept", []string{"echo \\ #kept"}},
 		{"echo ' # kept' # dropped", []string{"echo ' # kept'"}},
 		{"echo \"a \\\" # kept\" # dropped", []string{"echo \"a \\\" # kept\""}},
+		{"msg=\"first line\nsecond # line\" go test ./x", []string{"msg=\"first line", "second # line\" go test ./x"}},
+		{"msg='first line\n# second line' go test ./x # dropped", []string{"msg='first line", "# second line' go test ./x"}},
 	} {
 		if got := shellCommands(tc.script); !slices.Equal(got, tc.want) {
 			t.Errorf("shellCommands(%q) = %q, want %q", tc.script, got, tc.want)
@@ -84,12 +86,16 @@ func TestShellCommandsDropTrailingComments(t *testing.T) {
 // shellCommands splits a `run:` script into logical commands: comments
 // dropped (a comment line, and the comment that ends a line), a line ending
 // in a backslash joined with the next. A trailing ` # -count=1` is no flag of
-// the command it follows.
+// the command it follows. A quote left open at the end of a line is still
+// open at the start of the next, so a `#` it holds starts no comment there.
 func shellCommands(script string) []string {
 	var cmds []string
 	var cur strings.Builder
+	var quote byte
 	for _, line := range strings.Split(script, "\n") {
-		trimmed := strings.TrimSpace(stripShellComment(line))
+		var code string
+		code, quote = stripShellComment(line, quote)
+		trimmed := strings.TrimSpace(code)
 		if trimmed == "" && cur.Len() == 0 {
 			continue
 		}
@@ -115,11 +121,10 @@ func shellCommands(script string) []string {
 // or after a blank or an operator character, begins a comment that runs to
 // the end of the line. A `#` inside a word (`$#`, `a#b`), inside quotes or
 // after a backslash is part of the command. A backslash inside the comment
-// continues nothing. The line is read alone: a quote left open at its end
-// keeps the rest of it.
-func stripShellComment(line string) string {
-	var quote byte
-	wordStart := true
+// continues nothing. quote is the quote character the previous line left
+// open (0 for none); the second result is the one this line leaves open.
+func stripShellComment(line string, quote byte) (string, byte) {
+	wordStart := quote == 0
 	for i := 0; i < len(line); i++ {
 		c := line[i]
 		switch {
@@ -141,10 +146,10 @@ func stripShellComment(line string) string {
 			quote = c
 			wordStart = false
 		case c == '#' && wordStart:
-			return line[:i]
+			return line[:i], 0
 		default:
 			wordStart = strings.IndexByte(" \t;&|()<>", c) >= 0
 		}
 	}
-	return line
+	return line, quote
 }
