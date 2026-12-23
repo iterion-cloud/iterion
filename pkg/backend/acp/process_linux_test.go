@@ -2,10 +2,12 @@ package acp
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -49,11 +51,16 @@ func TestReviewExitedParentDoesNotLeaveChildHoldingStdout(t *testing.T) {
 	// its zombie state. Keep the same overall deadline for both observations.
 	for {
 		stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
-		if os.IsNotExist(err) || strings.Contains(string(stat), ") Z ") {
+		// Reaping before open removes the entry. Reaping between
+		// open and read can instead make procfs report ESRCH.
+		if os.IsNotExist(err) || errors.Is(err, syscall.ESRCH) {
 			return
 		}
 		if err != nil {
 			t.Fatal(err)
+		}
+		if strings.Contains(string(stat), ") Z ") {
+			return
 		}
 		select {
 		case <-ctx.Done():
