@@ -81,7 +81,8 @@ func TestSubbotChildBotIdentity(t *testing.T) {
 // workflow's name. A nested workflow and a workflows/ export are no
 // bundle's entry, so they read the workflow's name where
 // SubbotChildBotIdentity reads their owning bundle's manifest name; an entry
-// of a bundle reads that bundle's name on both.
+// of a bundle reads that bundle's name on both. A nested main.bot spelled in
+// another case reads its directory's name, not the workflow's.
 func TestLegacySubbotChildMemoryID(t *testing.T) {
 	dir := t.TempDir()
 	write := func(rel, body string) string {
@@ -109,6 +110,10 @@ func TestLegacySubbotChildMemoryID(t *testing.T) {
 	renamed := write("cdir/main.bot", bot)
 	plain := write("plain/main.bot", bot)
 	loose := write("loose/child.bot", bot)
+	write("nc/manifest.yaml", "name: ncbot\n")
+	write("nc/main.bot", bot)
+	nestedCapital := write("nc/sub/Main.bot", bot)
+	exportCapital := write("nc/workflows/Main.bot", bot)
 	for _, tc := range []struct {
 		name, path, want string
 	}{
@@ -118,6 +123,8 @@ func TestLegacySubbotChildMemoryID(t *testing.T) {
 		{"main.bot its manifest renames", renamed, "childbot"},
 		{"main.bot without a manifest", plain, "plain"},
 		{"a loose file", loose, "w"},
+		{"nested Main.bot", nestedCapital, "sub"},
+		{"workflows export Main.bot", exportCapital, "workflows"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := LegacySubbotChildMemoryID(tc.path, "w")

@@ -179,7 +179,10 @@ func SubbotChildBotIdentity(childPath string, compiled *bundle.Bundle) (memoryID
 // the executor keys on when the run carries no bot id. A nested workflow or
 // a workflows/ export is no bundle's entry, so that reading keys it on its
 // workflow name, where SubbotChildBotIdentity keys it on its owning
-// bundle's manifest name.
+// bundle's manifest name. One nested file reads otherwise: a main.bot
+// spelled in another case (sub/Main.bot) is keyed on its directory's name,
+// BotIDForPath matching that file name in any case where the bundle probe
+// matches it exactly.
 //
 // It is diagnostic only: nothing keys memory on it, and the cloud runner
 // compares it with the child's memoryID to say that the key moved. A

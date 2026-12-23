@@ -1863,9 +1863,10 @@ type Runner struct {
 	ssrfPinUnavailableOnce sync.Once
 
 	// subbotMemoryKeyMoves holds the moved subbot-child memory keys this
-	// runner has warned about, each a (tenant, key before v5.23.0, key now)
-	// triple, so that each is said once per process (subbotRunnerUnder);
-	// held counts them and bounds the set.
+	// runner has warned about, each the SHA-384 digest of a (tenant, key
+	// before v5.23.0, key now) triple, so that each is said once per process
+	// (subbotRunnerUnder) and an entry holds none of the keys' bytes; held
+	// counts them and bounds the set.
 	subbotMemoryKeyMoves struct {
 		said sync.Map
 		held atomic.Int32

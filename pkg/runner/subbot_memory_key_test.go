@@ -3,6 +3,7 @@ package runner
 import (
 	"bytes"
 	"context"
+	"crypto/sha512"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -23,10 +24,10 @@ import (
 
 // A cloud subbot child that is no bundle's entry — a nested workflow, a
 // workflows/ export — keys its bot memory on its owning bundle's manifest
-// name since v5.23.0, where this lane keyed it on the child's workflow name
-// before. The runner says so in the run's log, once per process for each
-// tenant and pair of keys, and changes nothing: the child still runs under
-// the manifest name.
+// name since v5.23.0, where this lane keyed it before on the child's
+// workflow name as a rule. The runner says so in the run's log, once per
+// process for each tenant and pair of keys, and changes nothing: the child
+// still runs under the manifest name.
 
 // memoryKeyMoveMark is what every memory-key-move warning says.
 const memoryKeyMoveMark = "since v5.23.0 (#3176)"
@@ -53,8 +54,20 @@ func moreChildLayouts() []childLayout {
 	}
 }
 
+// The key a moved child had is the workflow's name ("child", agentChildBot's)
+// as a rule; a nested main.bot spelled in another case had its directory's
+// name, which the warning names without calling it the workflow's.
 func TestSubbotChildWhoseMemoryKeyMovedIsWarnedWithBothKeys(t *testing.T) {
-	for _, lay := range childLayouts()[:2] {
+	nestedCapital := childLayout{"nested Main.bot", "../nc/sub/Main.bot", "nc", "ncbot", map[string]string{"nc/manifest.yaml": "name: ncbot\n", "nc/main.bot": "", "nc/sub/Main.bot": ""}}
+	for _, tc := range []struct {
+		lay    childLayout
+		legacy string
+	}{
+		{childLayouts()[0], "child"},
+		{childLayouts()[1], "child"},
+		{nestedCapital, "sub"},
+	} {
+		lay := tc.lay
 		t.Run(lay.name, func(t *testing.T) {
 			var buf bytes.Buffer
 			_ = runSubbotLayoutFixture(t, lay, nil, iterlog.New(iterlog.LevelWarn, &buf))
@@ -64,9 +77,9 @@ func TestSubbotChildWhoseMemoryKeyMovedIsWarnedWithBothKeys(t *testing.T) {
 			}
 			for _, want := range []string{
 				`subbot "` + lay.source + `"`,
-				`keyed on "` + lay.manifest + `"`,
-				`keyed on "child"`,
-				`written under "child" stays there`,
+				`keyed on "` + lay.manifest + `", its bundle's manifest name`,
+				`was keyed on "` + tc.legacy + `" before:`,
+				`written under "` + tc.legacy + `" stays there`,
 				"docs/migrations/v8.md#cloud-memory-of-nested-and-exported-subbot-children",
 			} {
 				if !strings.Contains(got[0], want) {
@@ -177,6 +190,56 @@ func TestSubbotChildMemoryKeyMovePastTheBoundIsWarnedEachTime(t *testing.T) {
 	r.subbotMemoryKeyMoves.said.Range(func(any, any) bool { held++; return true })
 	if held != 0 {
 		t.Fatalf("the runner holds %d moves past its bound, want none", held)
+	}
+}
+
+// A held move costs a fixed-size digest whatever the length of its keys: a
+// manifest name of 64 KiB is said whole in the warning, and held as a
+// SHA-384 digest that keeps none of its bytes.
+func TestSubbotChildMemoryKeyMoveIsHeldAsADigest(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "")
+	long := strings.Repeat("m", 64<<10)
+	lay := childLayout{"nested workflow of a long manifest name", "../long/sub/x.bot", "long", long, map[string]string{"long/manifest.yaml": "name: " + long + "\n", "long/main.bot": "", "long/sub/x.bot": ""}}
+	r, st := subbotTestRunner(t)
+	dir, parentDir := layoutTree(t, lay, agentChildBot(""))
+	var buf bytes.Buffer
+	_ = spawnChild(t, r, st, dir, parentDir, lay.source, "run-1", "t1", iterlog.New(iterlog.LevelWarn, &buf))
+	if got := memoryKeyMoveWarnings(buf.String()); len(got) != 1 || !strings.Contains(got[0], `keyed on "`+long+`"`) {
+		t.Fatalf("precondition: one memory-key-move warning naming the long manifest name, got %d", len(got))
+	}
+	held := 0
+	r.subbotMemoryKeyMoves.said.Range(func(key, _ any) bool {
+		held++
+		if _, ok := key.([sha512.Size384]byte); !ok {
+			t.Fatalf("the runner holds a move as a %T, want a SHA-384 digest that keeps none of the keys' bytes", key)
+		}
+		return true
+	})
+	if held != 1 {
+		t.Fatalf("the runner holds %d moves, want 1", held)
+	}
+}
+
+// Two moves whose keys run together alike — ("child", "libbot") and
+// ("chil", "dlibbot"), of one tenant — are two moves, each said.
+func TestSubbotChildMemoryKeyMovesWhoseKeysRunTogetherAlikeAreEachWarned(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "")
+	lay := childLayout{"two bundles", "../lib/sub/x.bot", "lib", "libbot", map[string]string{
+		"lib/manifest.yaml": "name: libbot\n", "lib/main.bot": "", "lib/sub/x.bot": "",
+		"lid/manifest.yaml": "name: dlibbot\n", "lid/main.bot": "", "lid/sub/x.bot": strings.Replace(agentChildBot(""), "workflow child:", "workflow chil:", 1),
+	}}
+	r, st := subbotTestRunner(t)
+	dir, parentDir := layoutTree(t, lay, agentChildBot(""))
+	var buf bytes.Buffer
+	logger := iterlog.New(iterlog.LevelWarn, &buf)
+	_ = spawnChild(t, r, st, dir, parentDir, "../lib/sub/x.bot", "run-1", "t1", logger)
+	_ = spawnChild(t, r, st, dir, parentDir, "../lid/sub/x.bot", "run-2", "t1", logger)
+	got := memoryKeyMoveWarnings(buf.String())
+	if len(got) != 2 {
+		t.Fatalf("memory-key-move warnings = %q, want one for each move", got)
+	}
+	if !strings.Contains(got[1], `keyed on "dlibbot"`) || !strings.Contains(got[1], `was keyed on "chil" before:`) {
+		t.Fatalf("second warning %q does not name the move (chil, dlibbot)", got[1])
 	}
 }
 

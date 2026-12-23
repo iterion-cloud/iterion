@@ -3,6 +3,7 @@ package runner
 import (
 	"cmp"
 	"context"
+	"crypto/sha512"
 	"errors"
 	"fmt"
 	"io"
@@ -406,21 +407,29 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 		}
 		// A child that is no bundle's entry — a nested workflow, a
 		// workflows/ export — keys its bot memory on its owning bundle's
-		// manifest name since v5.23.0 (#3176); this lane keyed it on the
-		// child's workflow name before, and whatever the child wrote then
-		// stays under that key, which it no longer reads. Said once per runner for
-		// each tenant and pair of keys, the run's log carrying it to the
-		// tenant; at most maxHeld pairs are held, and a pair past them is
-		// said every time. Read-only: the child runs under childBotID
-		// whatever this finds, and nothing here fails it. A key that cannot
-		// be read goes to the pod's log alone, its error naming paths of
-		// this pod.
+		// manifest name since v5.23.0 (#3176); this lane keyed it before on
+		// what LegacySubbotChildMemoryID reads, as a rule the child's
+		// workflow name, and whatever the child wrote then stays under that
+		// key, which it does not read. Said once per runner for each tenant
+		// and pair of keys, the run's log carrying it to the tenant; at most
+		// maxHeld of them are held, and one past them is said every time.
+		// Each is held as the SHA-384 digest of the tenant and its two keys,
+		// each prefixed with its length: an entry's key is 48 bytes whatever
+		// the length of the names a tenant's bundle declares. Read-only: the
+		// child runs under childBotID whatever this finds, and nothing here
+		// fails it. A key that cannot be read goes to the pod's log alone,
+		// its error naming paths of this pod.
 		if legacyID, lerr := runview.LegacySubbotChildMemoryID(childPath, childWf.Name); lerr != nil {
 			r.cfg.Logger.Warn("runner: run %s: subbot %q: the key its child's bot memory had before v5.23.0 cannot be read, so a move of that key goes unsaid: %v", msg.RunID, req.Source, lerr)
 		} else if currentID := cmp.Or(childBotID, childWf.Name); legacyID != currentID {
 			const maxHeld = 1024
 			moves := &r.subbotMemoryKeyMoves
-			move := [3]string{msg.TenantID, legacyID, currentID}
+			digest := sha512.New384()
+			for _, key := range [...]string{msg.TenantID, legacyID, currentID} {
+				fmt.Fprintf(digest, "%d:%s", len(key), key)
+			}
+			var move [sha512.Size384]byte
+			digest.Sum(move[:0])
 			_, said := moves.said.Load(move)
 			if !said && moves.held.Load() < maxHeld {
 				if _, said = moves.said.LoadOrStore(move, struct{}{}); !said {
@@ -428,7 +437,7 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 				}
 			}
 			if !said {
-				runLogger.Warn("subbot %q: its bot memory is keyed on %q, its bundle's manifest name, since v5.23.0 (#3176), and was keyed on %q, its workflow name, before: any memory written under %q stays there, and this child no longer reads it — remedy: https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#cloud-memory-of-nested-and-exported-subbot-children", req.Source, currentID, legacyID, legacyID)
+				runLogger.Warn("subbot %q: its bot memory is keyed on %q, its bundle's manifest name, since v5.23.0 (#3176), and was keyed on %q before: any memory written under %q stays there, and this child does not read it — remedy: https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#cloud-memory-of-nested-and-exported-subbot-children", req.Source, currentID, legacyID, legacyID)
 			}
 		}
 		childRunID, err := store.GenerateRunID()
