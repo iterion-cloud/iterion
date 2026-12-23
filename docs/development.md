@@ -180,8 +180,9 @@ quarantined flakes are skipped as in `tests.yml`.
   `go.sum`, the vendored code under `vendor/` its `-mod=vendor` build
   compiles, and each directory `go.mod` replaces a module with
   (`third_party/codex-agent-sdk-go/`, `third_party/tiktoken-go-tokenizer/`),
-  which the build compiles through its `vendor/` copy, held equal to it by
-  the required `vendor-check` — the workflow itself, either list it skips
+  which the build compiles through its `vendor/` copy, held equal to what
+  `go mod vendor` copies from it by the required `vendor-check` — the
+  workflow itself, either list it skips
   or `scripts/ci/testquarantine`, plus a nightly witness (02:37 UTC) for the
   changes that filter does not see. The repository is public, so its hosted
   minutes are free (ADR-189): what the lane spends is a share of the

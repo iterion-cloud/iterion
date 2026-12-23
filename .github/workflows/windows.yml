@@ -44,7 +44,8 @@ name: 🪟 Windows
 #     vendored code under vendor/ the -mod=vendor build compiles, and each
 #     directory of third_party/ that go.mod replaces a module with: the
 #     build compiles its vendor/ copy, which the required vendor-check holds
-#     equal to it), or this file. internal/ciguard (windows_lane_test.go)
+#     equal to what `go mod vendor` copies from it), or this file.
+#     internal/ciguard (windows_lane_test.go)
 #     holds every package of the lane, vendor/ and each local replace of
 #     go.mod under the filter, and both filters equal.
 #   - pull request CI on demand (#3738): a job runs on a pull request only
