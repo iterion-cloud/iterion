@@ -94,6 +94,13 @@ func TestVerifyFactorRequestSchemaMatchesLinkAnswer(t *testing.T) {
 	}
 }
 
+// answersNoStepUp lists the non-public writes that belong to a step-up
+// ceremony: the gate asks them no fresh proof (admission category empty)
+// and their 403 is never step_up_required.
+var answersNoStepUp = map[string]bool{
+	"POST /api/me/mfa/step-up/email-otp": true,
+}
+
 // Every non-public write route that declares a 403 names the step-up refusal
 // and points at the stepUpResponse shape: a gated write's 403 may be that
 // refusal, not only an authentication or permission error.
@@ -107,7 +114,7 @@ func TestGatedWriteForbiddenNamesStepUpResponse(t *testing.T) {
 			continue
 		}
 		p := s.mux.policies[rt.Method+" "+rt.Pattern]
-		if !p.write || p.public {
+		if !p.write || p.public || answersNoStepUp[rt.Method+" "+rt.Pattern] {
 			continue
 		}
 		item, _ := paths[toOpenAPIPath(rt.Pattern)].(map[string]any)
@@ -125,6 +132,11 @@ func TestGatedWriteForbiddenNamesStepUpResponse(t *testing.T) {
 	}
 	if checked == 0 {
 		t.Fatal("no non-public write 403 route was checked")
+	}
+	for key := range answersNoStepUp {
+		if p, ok := s.mux.policies[key]; !ok || !p.write || p.public || p.category != "" {
+			t.Errorf("%s is exempt as a step-up ceremony write, but its admission policy is %+v", key, p)
+		}
 	}
 	stepUp := paths["/api/me/mfa/step-up/verify"].(map[string]any)["post"].(map[string]any)
 	verify403 := stepUp["responses"].(map[string]any)["403"].(map[string]any)

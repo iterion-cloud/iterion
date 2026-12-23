@@ -16,6 +16,7 @@ function explain(error: unknown, write: boolean) {
       case "session_changed": return "Your session changed. Reload this page before continuing.";
       case "mfa_policy_not_met": return "This change would leave an account without a required sign-in option. Keep a usable primary and a method that meets the super-admin minimum.";
       case "mfa_policy_invalid": return "Change refused. Check inherited limits, allowed methods and expiry. Preserve a usable sign-in path for every super-admin.";
+      case "email_otp_not_armed": return "Emailed codes cannot be allowed yet. The server allows them once the migration step mfa-idp-trust-armed is armed.";
       case "mfa_policy_conflict": return "Another change landed. Reload the latest values, review and submit again.";
       case "credential_change_busy": return "Another change is in progress. Reload when it finishes.";
       case "restricted_session": return "This action needs full access. Check your sign-in method first.";

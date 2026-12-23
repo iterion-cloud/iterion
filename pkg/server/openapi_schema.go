@@ -1,11 +1,13 @@
 package server
 
 import (
+	"maps"
 	"net/http"
 	"reflect"
 	"strings"
 	"time"
 
+	"github.com/iterion-cloud/iterion/pkg/auth"
 	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/backend/detect"
 	"github.com/iterion-cloud/iterion/pkg/botsetup"
@@ -89,6 +91,21 @@ type challengeResponse struct {
 // CLI-driven surface; extend it route-by-route as schemas are needed.
 func routeSchemas() map[string]routeOp {
 	factorErrors := map[int]string{401: "Authentication required or mfa_invalid", 403: "mfa_not_armed, step_up_required (the stepUpResponse shape) or restricted_session", 409: "mfa_ambiguous_code or credential_change_busy", 429: "Throttled like a sign-in"}
+	// A verification also answers the last recovery code that cannot finish
+	// the ceremony: refused by name and not spent.
+	verifyErrors := maps.Clone(factorErrors)
+	verifyErrors[409] = "mfa_ambiguous_code, mfa_last_code_cannot_continue (the last recovery code cannot complete this challenge and was not spent: answer with another method) or credential_change_busy"
+	emailOTPErrors := map[int]string{
+		400: "ticket required or a malformed body",
+		403: "email_otp_not_offered: the challenge does not offer the mailbox (none does while the platform policy does not allow email_otp, which waits for the migration step mfa-idp-trust-armed); or a refused origin",
+		410: "mfa_challenge_gone: the ticket is unknown, expired or used, or no longer names the account's mailbox",
+		429: "email_otp_throttled with Retry-After in whole seconds, rounded up (the 60-second resend spacing, the per-account hourly limit or the ticket's request bucket); email_otp_sends_exhausted without Retry-After: the challenge mailed its last code, which still answers until it expires; or the route's client bucket, with Retry-After and no error_code",
+		503: "email_otp_unavailable: the code was counted but could not be emailed; or mfa_state_unknown",
+	}
+	stepEmailOTPErrors := maps.Clone(emailOTPErrors)
+	stepEmailOTPErrors[401] = "Authentication required"
+	stepEmailOTPErrors[403] = "email_otp_not_offered, a refused origin, or a credential other than an interactive session's access token (a personal access token)"
+	stepEmailOTPErrors[410] = "mfa_challenge_gone: the ticket is unknown, expired or used, is not this session's requirement step-up, or no longer names the account's mailbox"
 	policyErrors := map[int]string{400: "mfa_policy_invalid", 401: "Authentication required", 403: "Insufficient permissions, restricted_session, step_up_required (the stepUpResponse shape) or mfa_policy_not_met", 409: "session_changed, mfa_policy_conflict or credential_change_busy", 422: "idempotency_key_mismatch", 503: "mfa_state_unknown or credential_not_durable"}
 	readPolicy := routeOp{response: mfa.PolicyView{}, errors: policyErrors, description: "Read this level, effective policy, sources and time-limited holds."}
 	writePolicy := routeOp{request: mfa.PolicyChange{}, response: mfa.PolicyView{}, errors: policyErrors, credentialAct: true, description: "Replace this level at its current revision. Supply an empty policy object to inherit."}
@@ -105,10 +122,18 @@ func routeSchemas() map[string]routeOp {
 		"POST /api/auth/mfa/verify": {
 			request: verifyFactorRequest{}, linkAnswer: true, response: AuthSessionResponse{}, credentialAct: true, replayReceipt: true, challenge: true,
 			description: "Answer an offered challenge using its ticket, method and factor_id. code is required unless method is link, where it must be omitted: for link, omit code and open authorize_url in the same browser. An optional local next path resumes the browser sign-in. Native clients set desktop=1 and a loopback next URL, open authorize_url in the system browser and redeem the returned ticket at /api/auth/desktop/exchange. A further challenge issues no session. A replay of the final recovery code can return a receipt only.",
-			errors:      factorErrors,
+			errors:      verifyErrors,
+		},
+		"POST /api/auth/mfa/email-otp": {
+			request: emailOTPRequest{}, response: auth.EmailOTPSent{}, responseStatus: http.StatusAccepted, errors: emailOTPErrors,
+			description: "Email a code for a sign-in challenge that offers the mailbox (method email_otp, factor_id mailbox); the ticket is the credential. Answer it at /api/auth/mfa/verify with method email_otp. A code has 8 digits and lives 10 minutes, never past its challenge. A challenge emails at most 3 codes at least 60 seconds apart and an account at most 10 per hour; a new code replaces the previous one. resend_after is when another code may be asked for, absent when this was the challenge's last code or no other could be asked for before this one expires. Wrong answers spend the challenge's attempts like every method's.",
+		},
+		"POST /api/me/mfa/step-up/email-otp": {
+			request: emailOTPRequest{}, response: auth.EmailOTPSent{}, responseStatus: http.StatusAccepted, errors: stepEmailOTPErrors,
+			description: "Email a code for this session's requirement step-up whose challenge offers the mailbox; answer it at /api/me/mfa/step-up/verify with method email_otp. Only an interactive session's access token may ask. Limits and resend_after as for /api/auth/mfa/email-otp.",
 		},
 		"POST /api/me/mfa/step-up/verify": {
-			request: verifyFactorRequest{}, response: AuthSessionResponse{}, linkAnswer: true, credentialAct: true, replayReceipt: true, errors: factorErrors,
+			request: verifyFactorRequest{}, response: AuthSessionResponse{}, linkAnswer: true, credentialAct: true, replayReceipt: true, errors: verifyErrors,
 			description: "Verify an offered proof on the initiating session. code is required unless method is link, where it must be omitted. A link returns an authorization URL. A further challenge replaces the ticket. Success replaces the session without executing the original action. Review it before resubmitting. Never automatically repeat a lost answer.",
 		},
 		"GET /api/me/mfa/policy":                     {response: mfa.Guidance{}, errors: policyErrors, description: "Read personal MFA requirements, registration options and deadlines, including on a restricted session."},

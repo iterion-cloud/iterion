@@ -221,3 +221,33 @@ it.each(["owner", "other"])("continues a linked step-up only in its original tab
   expect(deps.send).not.toHaveBeenCalled();
   expect(deps.signIn).not.toHaveBeenCalled();
 });
+
+it("emails a code for a sign-in challenge, keeps it past the first expiry and answers with it", async () => {
+  vi.useFakeTimers();
+  continueChallenge(required("email_otp"), "/studio");
+  const mail = vi.fn(async (_path: string, _init: RequestInit) =>
+    Response.json({ expires_at: new Date(Date.now() + 600_000).toISOString() }, { status: 202 }));
+  vi.stubGlobal("fetch", mail);
+  deps.send.mockResolvedValueOnce({ user: { id: "owner" } });
+  render(<Gate />);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Send code" })); });
+  expect(mail).toHaveBeenCalledOnce();
+  expect(mail.mock.calls[0]![0]).toBe("/api/auth/mfa/email-otp");
+  expect(JSON.parse(mail.mock.calls[0]![1].body as string)).toEqual({ ticket: "one" });
+  act(() => vi.advanceTimersByTime(61_000));
+  expect(currentSignIn()?.prompt).not.toBeNull();
+  fireEvent.change(screen.getByLabelText("Emailed code"), { target: { value: "12345678" } });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Verify" })); });
+  expect(JSON.parse(sent(0).body)).toEqual({ ticket: "one", method: "email_otp", factor_id: "first", code: "12345678" });
+  expect(deps.signIn).toHaveBeenCalledOnce();
+});
+
+it("keeps the challenge open when the last recovery code cannot complete it", async () => {
+  continueChallenge(required("recovery"), "/studio");
+  deps.send.mockRejectedValueOnce(new ApiError("refused", 409, { error_code: "mfa_last_code_cannot_continue" }));
+  render(<Gate />);
+  submit("One-time recovery code", "last-code");
+  await screen.findByText("Your last recovery code cannot complete this sign-in and was not used. Choose another method.");
+  expect(currentSignIn()?.prompt).not.toBeNull();
+  expect(deps.signIn).not.toHaveBeenCalled();
+});

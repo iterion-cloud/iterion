@@ -1,23 +1,79 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button, Input, Select } from "@/components/ui";
+import type { EmailOTPOutcome } from "@/api/emailOTP";
+import { formatDateTime } from "@/lib/format";
 
 interface ProofProps {
   factors: { id: string; kind: string }[];
   onCancel: () => void;
   onAnswer: (choice: number, answer: string) => Promise<void>;
+  // Emails a code for the chosen mailbox. Without it the form cannot ask
+  // for one and the emailed-code method is shown as unavailable here.
+  onSendCode?: (choice: number) => Promise<EmailOTPOutcome>;
 }
 
-export default function MFAProofForm({ factors, onCancel, onAnswer }: ProofProps) {
+const emailedCode = /^[0-9]{8}$/;
+
+function factorLabel(factor: { id: string; kind: string }, factors: { kind: string }[]) {
+  switch (factor.kind) {
+    case "link": return factors.filter(f => f.kind === "link").length > 1 ? `Linked SSO identity (${factor.id})` : "Linked SSO identity";
+    case "password": return "Account password";
+    case "recovery": return "Recovery code";
+    case "email_otp": return "Emailed code";
+    default: return `Authenticator (${factor.id})`;
+  }
+}
+
+// Seconds left until at, rounded up, while a wait is pending.
+function useCountdown(at: number | undefined) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (at === undefined || at <= Date.now()) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [at]);
+  return at === undefined || at <= now ? 0 : Math.ceil((at - now) / 1000);
+}
+
+function sendNotice(outcome: EmailOTPOutcome | "failed" | undefined, wait: number) {
+  if (!outcome) return "We email an 8-digit code to your account address. It is valid for 10 minutes.";
+  if (outcome === "failed") return "Could not send a code. Try again or choose another method.";
+  switch (outcome.kind) {
+    case "sent": return `Code sent. It is valid until ${formatDateTime(new Date(outcome.expiresAt).toISOString())}.` +
+      (outcome.resendAt === undefined ? " No other code can be sent for this verification." : "");
+    case "throttled": return wait > 0 ? `Too many codes requested. Try again in ${wait} s.` : "You can request a code again.";
+    case "exhausted": return "The last code for this verification was already sent. Enter it, or restart sign-in for a new one.";
+    case "unavailable": return "The code could not be emailed. Try again later or choose another method.";
+    case "not_offered": return "Emailed codes are not available for this verification. Choose another method.";
+    case "gone": return "This verification expired or was already used. Restart sign-in.";
+  }
+}
+
+export default function MFAProofForm({ factors, onCancel, onAnswer, onSendCode }: ProofProps) {
   const sending = useRef(false);
+  const mailing = useRef(false);
   const [choice, setChoice] = useState(0);
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
+  const [mailBusy, setMailBusy] = useState(false);
+  const [mail, setMail] = useState<EmailOTPOutcome | "failed">();
+  const [mailed, setMailed] = useState(false);
   const kind = factors[choice]?.kind;
   const recovery = kind === "recovery";
   const password = kind === "password";
   const link = kind === "link";
+  const email = kind === "email_otp";
   const answer = link ? "" : password ? code : code.trim();
-  const canSubmit = !busy && !!kind && (link || !!answer);
+  const waitUntil = mail && mail !== "failed"
+    ? mail.kind === "sent" ? mail.resendAt : mail.kind === "throttled" ? mail.retryAt : undefined
+    : undefined;
+  const wait = useCountdown(waitUntil);
+  const closed = mail !== undefined && mail !== "failed" &&
+    (mail.kind === "exhausted" || mail.kind === "not_offered" || mail.kind === "gone" ||
+      (mail.kind === "sent" && mail.resendAt === undefined));
+  const canMail = !!onSendCode && email && !busy && !mailBusy && !closed && wait === 0;
+  const canSubmit = !busy && !!kind && (link || (email ? mailed && emailedCode.test(answer) : !!answer));
   const submit = async () => {
     if (!canSubmit) return;
     if (sending.current) return;
@@ -29,6 +85,21 @@ export default function MFAProofForm({ factors, onCancel, onAnswer }: ProofProps
     } finally {
       sending.current = false;
       setBusy(false);
+    }
+  };
+  const sendCode = async () => {
+    if (!canMail || !onSendCode || mailing.current) return;
+    mailing.current = true;
+    setMailBusy(true);
+    try {
+      const outcome = await onSendCode(choice);
+      setMail(outcome);
+      if (outcome.kind === "sent" || outcome.kind === "exhausted") setMailed(true);
+    } catch {
+      setMail("failed");
+    } finally {
+      mailing.current = false;
+      setMailBusy(false);
     }
   };
 
@@ -50,32 +121,44 @@ export default function MFAProofForm({ factors, onCancel, onAnswer }: ProofProps
               }}
             >
               {factors.map((factor, index) => (
-                <option key={index} value={index}>
-                  {factor.kind === "link" ? (factors.filter(f => f.kind === "link").length > 1 ? `Linked SSO identity (${factor.id})` : "Linked SSO identity")
-                    : factor.kind === "password" ? "Account password"
-                    : factor.kind === "recovery" ? "Recovery code"
-                    : `Authenticator (${factor.id})`}
-                </option>
+                <option key={index} value={index}>{factorLabel(factor, factors)}</option>
               ))}
             </Select>
           </label>
         )}
         {link ? (
           <p className="text-sm">Confirm your linked SSO identity in your browser, then return to Iterion.</p>
+        ) : email && !onSendCode ? (
+          <p className="text-sm">Emailed codes cannot be requested here. Choose another method or sign in from a browser.</p>
         ) : (
-          <label className="flex flex-col gap-1 text-xs font-medium">
-            {password ? "Account password" : recovery ? "One-time recovery code" : "Authenticator code"}
-            <Input
-              autoFocus
-              type="password"
-              autoComplete={password ? "current-password" : "one-time-code"}
-              inputMode={password || recovery ? "text" : "numeric"}
-              value={code}
-              onChange={(event) => setCode(event.target.value)}
-              disabled={busy}
-              size="md"
-            />
-          </label>
+          <>
+            {email && (
+              <div className="flex flex-col gap-2">
+                <p className="text-sm" role="status">{mailBusy ? "Sending a code…" : sendNotice(mail, wait)}</p>
+                <div>
+                  <Button type="button" variant="secondary" size="sm" disabled={!canMail} onClick={() => void sendCode()}>
+                    {wait > 0 ? `Resend code in ${wait} s` : mailed ? "Resend code" : "Send code"}
+                  </Button>
+                </div>
+              </div>
+            )}
+            {(!email || mailed) && (
+              <label className="flex flex-col gap-1 text-xs font-medium">
+                {password ? "Account password" : recovery ? "One-time recovery code" : email ? "Emailed code" : "Authenticator code"}
+                <Input
+                  autoFocus
+                  type="password"
+                  autoComplete={password ? "current-password" : "one-time-code"}
+                  inputMode={password || recovery ? "text" : "numeric"}
+                  maxLength={email ? 8 : undefined}
+                  value={code}
+                  onChange={(event) => setCode(event.target.value)}
+                  disabled={busy}
+                  size="md"
+                />
+              </label>
+            )}
+          </>
         )}
         <div className="flex justify-end gap-2 pt-1">
           <Button type="button" variant="ghost" size="sm" onClick={onCancel}>

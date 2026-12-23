@@ -178,14 +178,6 @@ var unpublishedAPIRoutes = []unpublishedFamily{
 		},
 	},
 	{
-		Key:    "email-otp-send",
-		Reason: "PUBLICATION OWED. The email OTP send routes of ADR-191 slice 6a (sign-in and requirement step-up): mounted with the challenge store that holds the mailed code, published with the method's schema and studio forms by `task openapi:gen`, which then refuses this entry.",
-		Routes: []string{
-			"POST /api/auth/mfa/email-otp",
-			"POST /api/me/mfa/step-up/email-otp",
-		},
-	},
-	{
 		Key:    "schedules-unwired",
 		Reason: "PUBLICATION OWED. The team-scoped recurring bot schedules the studio calls (api/schedules.ts). They mount only with the cloud schedule store (Config.ScheduledBots), which the offline spec build leaves nil; publishing them is a memory schedule store in specConfig, then `task openapi:gen`.",
 		Routes: []string{

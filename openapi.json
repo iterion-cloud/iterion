@@ -2111,6 +2111,22 @@
         ],
         "type": "object"
       },
+      "EmailOTPSent": {
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "resend_after": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expires_at"
+        ],
+        "type": "object"
+      },
       "Entry": {
         "properties": {
           "backends": {
@@ -8903,6 +8919,17 @@
         ],
         "type": "object"
       },
+      "emailOTPRequest": {
+        "properties": {
+          "ticket": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ticket"
+        ],
+        "type": "object"
+      },
       "enrollFactorRequest": {
         "properties": {
           "code": {
@@ -14806,6 +14833,53 @@
         ]
       }
     },
+    "/api/auth/mfa/email-otp": {
+      "post": {
+        "description": "Email a code for a sign-in challenge that offers the mailbox (method email_otp, factor_id mailbox); the ticket is the credential. Answer it at /api/auth/mfa/verify with method email_otp. A code has 8 digits and lives 10 minutes, never past its challenge. A challenge emails at most 3 codes at least 60 seconds apart and an account at most 10 per hour; a new code replaces the previous one. resend_after is when another code may be asked for, absent when this was the challenge's last code or no other could be asked for before this one expires. Wrong answers spend the challenge's attempts like every method's.",
+        "operationId": "postAuthMfaEmailOtp",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/emailOTPRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailOTPSent"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "ticket required or a malformed body"
+          },
+          "403": {
+            "description": "email_otp_not_offered: the challenge does not offer the mailbox (none does while the platform policy does not allow email_otp, which waits for the migration step mfa-idp-trust-armed); or a refused origin"
+          },
+          "410": {
+            "description": "mfa_challenge_gone: the ticket is unknown, expired or used, or no longer names the account's mailbox"
+          },
+          "429": {
+            "description": "email_otp_throttled with Retry-After in whole seconds, rounded up (the 60-second resend spacing, the per-account hourly limit or the ticket's request bucket); email_otp_sends_exhausted without Retry-After: the challenge mailed its last code, which still answers until it expires; or the route's client bucket, with Retry-After and no error_code"
+          },
+          "503": {
+            "description": "email_otp_unavailable: the code was counted but could not be emailed; or mfa_state_unknown"
+          }
+        },
+        "summary": "POST /api/auth/mfa/email-otp",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
     "/api/auth/mfa/verify": {
       "post": {
         "description": "Answer an offered challenge using its ticket, method and factor_id. code is required unless method is link, where it must be omitted: for link, omit code and open authorize_url in the same browser. An optional local next path resumes the browser sign-in. Native clients set desktop=1 and a loopback next URL, open authorize_url in the system browser and redeem the returned ticket at /api/auth/desktop/exchange. A further challenge issues no session. A replay of the final recovery code can return a receipt only.",
@@ -14867,7 +14941,7 @@
             "description": "mfa_required with a challenge, or access refused"
           },
           "409": {
-            "description": "mfa_ambiguous_code or credential_change_busy"
+            "description": "mfa_ambiguous_code, mfa_last_code_cannot_continue (the last recovery code cannot complete this challenge and was not spent: answer with another method) or credential_change_busy"
           },
           "422": {
             "description": "idempotency_key_mismatch"
@@ -15968,6 +16042,56 @@
         ]
       }
     },
+    "/api/me/mfa/step-up/email-otp": {
+      "post": {
+        "description": "Email a code for this session's requirement step-up whose challenge offers the mailbox; answer it at /api/me/mfa/step-up/verify with method email_otp. Only an interactive session's access token may ask. Limits and resend_after as for /api/auth/mfa/email-otp.",
+        "operationId": "postMeMfaStepUpEmailOtp",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/emailOTPRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailOTPSent"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "ticket required or a malformed body"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "email_otp_not_offered, a refused origin, or a credential other than an interactive session's access token (a personal access token)"
+          },
+          "410": {
+            "description": "mfa_challenge_gone: the ticket is unknown, expired or used, is not this session's requirement step-up, or no longer names the account's mailbox"
+          },
+          "429": {
+            "description": "email_otp_throttled with Retry-After in whole seconds, rounded up (the 60-second resend spacing, the per-account hourly limit or the ticket's request bucket); email_otp_sends_exhausted without Retry-After: the challenge mailed its last code, which still answers until it expires; or the route's client bucket, with Retry-After and no error_code"
+          },
+          "503": {
+            "description": "email_otp_unavailable: the code was counted but could not be emailed; or mfa_state_unknown"
+          }
+        },
+        "summary": "POST /api/me/mfa/step-up/email-otp",
+        "tags": [
+          "me"
+        ]
+      }
+    },
     "/api/me/mfa/step-up/verify": {
       "post": {
         "description": "Verify an offered proof on the initiating session. code is required unless method is link, where it must be omitted. A link returns an authorization URL. A further challenge replaces the ticket. Success replaces the session without executing the original action. Review it before resubmitting. Never automatically repeat a lost answer.",
@@ -16047,7 +16171,7 @@
             "description": "A further proof is needed (step_up_required, the stepUpResponse shape) or access was refused"
           },
           "409": {
-            "description": "mfa_ambiguous_code or credential_change_busy"
+            "description": "mfa_ambiguous_code, mfa_last_code_cannot_continue (the last recovery code cannot complete this challenge and was not spent: answer with another method) or credential_change_busy"
           },
           "422": {
             "description": "idempotency_key_mismatch"

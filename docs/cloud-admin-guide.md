@@ -242,6 +242,65 @@ fresh committed ledger observation. Check the registry and database
 majority, then retry with the same operation id when appropriate. Keep
 the previous ledger and its original claims intact.
 
+##### Emailed codes (email OTP)
+
+An emailed code is a one-time code sent to the account's address
+([ADR-191](adr/191-a-session-carries-its-assurance-and-every-session-mint-passes-the-second-factor-gate.md) §1).
+It is level `aal1`, needs no enrollment and is never a held factor. It
+counts only where an organization or a team requires `aal1`, never for a
+platform requirement or a step-up category, and never beside another proof
+that carries mail (a password set through a mailed reset, for instance).
+Only the platform can allow it, by adding `email_otp` to the platform's
+second methods; an organization or a team can only refuse it again.
+
+The method is dormant in this release. A platform policy that starts
+allowing `email_otp` answers `403 email_otp_not_armed` until the migration
+step `mfa-idp-trust-armed` is read armed, and that step ships with the
+next slice: its fleet check guarantees that no server of an earlier
+release, which does not know the method, still serves. Until then no
+challenge offers the mailbox.
+
+Once allowed, Studio's sign-in form offers "Emailed code" with a
+"Send code" button (`POST /api/auth/mfa/email-otp`, the requirement
+step-up uses `POST /api/me/mfa/step-up/email-otp`). The limits are fixed:
+
+- a code has 8 digits and is valid 10 minutes, never past its challenge;
+- every challenge allows 5 wrong answers in total, shared by every method
+  and never refunded;
+- a challenge emails at most 3 codes, at least 60 seconds apart, and each
+  new code replaces the previous one; once the last is sent the route
+  answers `429 email_otp_sends_exhausted` without `Retry-After`, and that
+  code still answers until it expires;
+- an account receives at most 10 codes per rolling hour, whatever the
+  challenge; an early request answers `429 email_otp_throttled` with
+  `Retry-After`.
+
+A send counts before the mail leaves: a mailer failure answers
+`503 email_otp_unavailable` and refunds nothing. Check
+[SMTP](#19-smtp-configuration) before allowing the method; the code is
+never written by the log mailer.
+
+Codes in flight end when the address changes, by the user or by an
+administrator, and when an administrator reset or an erasure removes the
+account's credentials. An administrator's address change is audited
+(`user.email_changed`). It ends the mailed codes, but it ends neither a
+time-limited hold on the mailbox nor an emailed-code proof a session
+already carries: the mailbox counts whichever address the account holds.
+Change an address under a hold only after verifying the owner.
+
+The account's last recovery code is refused by name when the challenge
+would still ask for another answer after it (`409
+mfa_last_code_cannot_continue`): it is not spent, and the user answers
+with another method.
+
+The code and the address are stored only as HMAC-SHA-384 digests keyed
+with a pepper derived from the server key ring (`ITERION_SECRETS_KEY`, or
+the current key of `ITERION_SECRETS_KEYS`) under the label
+`iterion/email-otp/v1`. Nothing new is provisioned: the pepper follows the
+ring's [rotation rules](cloud-deployment.md#auth-bundle-and-access-tokens).
+Keep a retired key in the ring for at least the 10-minute lifetime of a
+code: a code whose key left the ring no longer verifies.
+
 ##### Adaptive sign-in signals
 
 The platform policy may set `mode: on_risk`: the held-factor challenge is

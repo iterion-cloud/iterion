@@ -1211,6 +1211,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/auth/mfa/email-otp": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/auth/mfa/email-otp
+         * @description Email a code for a sign-in challenge that offers the mailbox (method email_otp, factor_id mailbox); the ticket is the credential. Answer it at /api/auth/mfa/verify with method email_otp. A code has 8 digits and lives 10 minutes, never past its challenge. A challenge emails at most 3 codes at least 60 seconds apart and an account at most 10 per hour; a new code replaces the previous one. resend_after is when another code may be asked for, absent when this was the challenge's last code or no other could be asked for before this one expires. Wrong answers spend the challenge's attempts like every method's.
+         */
+        post: operations["postAuthMfaEmailOtp"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/auth/mfa/verify": {
         parameters: {
             query?: never;
@@ -1928,6 +1948,26 @@ export interface paths {
          * @description Invalidate the previous recovery batch and display the replacement codes once, with transport_warning over classical TLS.
          */
         post: operations["postMeMfaRecovery"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/me/mfa/step-up/email-otp": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/me/mfa/step-up/email-otp
+         * @description Email a code for this session's requirement step-up whose challenge offers the mailbox; answer it at /api/me/mfa/step-up/verify with method email_otp. Only an interactive session's access token may ask. Limits and resend_after as for /api/auth/mfa/email-otp.
+         */
+        post: operations["postMeMfaStepUpEmailOtp"];
         delete?: never;
         options?: never;
         head?: never;
@@ -8811,6 +8851,12 @@ export interface components {
             feed: string;
             values: string[];
         };
+        EmailOTPSent: {
+            /** Format: date-time */
+            expires_at: string;
+            /** Format: date-time */
+            resend_after?: string;
+        };
         Entry: {
             backends?: string[];
             context_window: number;
@@ -10802,6 +10848,9 @@ export interface components {
         };
         emailChangedResponse: {
             email: string;
+        };
+        emailOTPRequest: {
+            ticket: string;
         };
         enrollFactorRequest: {
             code: string;
@@ -14896,6 +14945,65 @@ export interface operations {
             };
         };
     };
+    postAuthMfaEmailOtp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["emailOTPRequest"];
+            };
+        };
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmailOTPSent"];
+                };
+            };
+            /** @description ticket required or a malformed body */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description email_otp_not_offered: the challenge does not offer the mailbox (none does while the platform policy does not allow email_otp, which waits for the migration step mfa-idp-trust-armed); or a refused origin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description mfa_challenge_gone: the ticket is unknown, expired or used, or no longer names the account's mailbox */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description email_otp_throttled with Retry-After in whole seconds, rounded up (the 60-second resend spacing, the per-account hourly limit or the ticket's request bucket); email_otp_sends_exhausted without Retry-After: the challenge mailed its last code, which still answers until it expires; or the route's client bucket, with Retry-After and no error_code */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description email_otp_unavailable: the code was counted but could not be emailed; or mfa_state_unknown */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     postAuthMfaVerify: {
         parameters: {
             query?: never;
@@ -14937,7 +15045,7 @@ export interface operations {
                     "application/json": components["schemas"]["challengeResponse"];
                 };
             };
-            /** @description mfa_ambiguous_code or credential_change_busy */
+            /** @description mfa_ambiguous_code, mfa_last_code_cannot_continue (the last recovery code cannot complete this challenge and was not spent: answer with another method) or credential_change_busy */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -16137,6 +16245,72 @@ export interface operations {
             };
         };
     };
+    postMeMfaStepUpEmailOtp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["emailOTPRequest"];
+            };
+        };
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmailOTPSent"];
+                };
+            };
+            /** @description ticket required or a malformed body */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description email_otp_not_offered, a refused origin, or a credential other than an interactive session's access token (a personal access token) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description mfa_challenge_gone: the ticket is unknown, expired or used, is not this session's requirement step-up, or no longer names the account's mailbox */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description email_otp_throttled with Retry-After in whole seconds, rounded up (the 60-second resend spacing, the per-account hourly limit or the ticket's request bucket); email_otp_sends_exhausted without Retry-After: the challenge mailed its last code, which still answers until it expires; or the route's client bucket, with Retry-After and no error_code */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description email_otp_unavailable: the code was counted but could not be emailed; or mfa_state_unknown */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     postMeMfaStepUpVerify: {
         parameters: {
             query?: never;
@@ -16182,7 +16356,7 @@ export interface operations {
                     "application/json": components["schemas"]["stepUpResponse"];
                 };
             };
-            /** @description mfa_ambiguous_code or credential_change_busy */
+            /** @description mfa_ambiguous_code, mfa_last_code_cannot_continue (the last recovery code cannot complete this challenge and was not spent: answer with another method) or credential_change_busy */
             409: {
                 headers: {
                     [name: string]: unknown;

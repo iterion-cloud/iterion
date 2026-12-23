@@ -956,3 +956,51 @@ test("the scoped desktop pane verifies and resumes within its connection", async
   await page.getByLabel("Authenticator setup QR code").waitFor();
   expect(scopedBegins).toBe(2);
 });
+
+const emailOTP = "/api/auth/mfa/email-otp";
+
+test("an anonymous email code request is refused before any challenge exists", async ({ server, page }) => {
+  const empty = await page.request.post(server.origin + emailOTP, { data: {}, maxRedirects: 0 });
+  expect(empty.status()).toBe(400);
+  const forged = await page.request.post(server.origin + emailOTP, { data: { ticket: "forged.ticket" }, maxRedirects: 0 });
+  expect(forged.status()).toBe(410);
+  expect((await forged.json()).error_code).toBe("mfa_challenge_gone");
+  const step = await page.request.post(server.origin + "/api/me/mfa/step-up/email-otp", { data: { ticket: "forged.ticket" }, maxRedirects: 0 });
+  expect(step.status()).toBe(401);
+});
+
+test("emailed codes stay dormant until the server arms them", async ({ server, page }) => {
+  await manager(page, server, true);
+  await openPolicy(page, server);
+  await page.getByText("Sign-in methods and algorithms").click();
+  await page.getByLabel("Set second methods here").check();
+  await page.getByLabel("Second methods · email_otp").check();
+  await button(page, "Review changes").click();
+  const refusal = await submit(page, "Acknowledge and save", policyPath, 403);
+  expect((await refusal.json()).error_code).toBe("email_otp_not_armed");
+  await page.getByText(/Emailed codes cannot be allowed yet/).waitFor();
+});
+
+// fixme: an emailed-code sign-in is full in the team and restricted at the
+// account level (ADR-191 W01); GET /api/auth/me lands at the account scope,
+// so the account-level restriction under W01 hides the org tree. Slice 6b
+// resolves it before arming the method (#4612).
+test.fixme("an emailed code completes a sign-in the team requires", async ({ server, page }) => {
+  await server.command("arm");
+  await server.command("emailOTP");
+  await server.command("enforce");
+  await server.command("step");
+  await challenge(page, server);
+  await page.getByText("We email an 8-digit code to your account address.", { exact: false }).waitFor();
+  expect(await button(page, "Verify").isDisabled()).toBe(true);
+  const sent = await submit(page, "Send code", emailOTP, 202);
+  const body = await sent.json();
+  expect(Date.parse(body.expires_at) > Date.now() && Date.parse(body.resend_after) > Date.now()).toBe(true);
+  await page.getByText(/Code sent/).waitFor();
+  await page.getByRole("button", { name: /Resend code in \d+ s/ }).waitFor();
+  await page.getByLabel("Emailed code").fill(await server.command("otp"));
+  const verified = await submit(page, "Verify", verify);
+  expect((await verified.json()).user?.email).toBe("member@example.test");
+  await page.getByText("Verify your sign-in", { exact: true }).waitFor({ state: "hidden" });
+  await profile(page, server);
+});

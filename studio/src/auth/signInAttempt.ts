@@ -14,7 +14,7 @@ export interface SignInAttempt {
   step?: Record<string, unknown>;
 }
 
-const supported = new Set(["totp", "password", "link", "recovery"]);
+const supported = new Set(["totp", "password", "link", "recovery", "email_otp"]);
 
 function nonempty(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;

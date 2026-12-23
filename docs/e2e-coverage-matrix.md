@@ -82,6 +82,15 @@ case supplies the resolved provider at the pending-state boundary and checks
 the actual callback, provider recheck, grant and team after MFA. External
 provider discovery is outside this fixture.
 
+Emailed codes (ADR-191 slice 6a): an anonymous send is refused first
+(400, 410, and 401 on the step-up route), then the platform's allowance is
+refused in Studio while `mfa-idp-trust-armed` is not armed. The fixture's
+`emailOTP` operation reads that step armed through the service's observer
+seam (the step itself ships with slice 6b) and `otp` returns the captured
+code; the full sign-in row is `test.fixme` until slice 6b resolves how
+`/api/auth/me` presents the account-level restriction ADR-191 W01 gives an
+emailed-code sign-in ([#4612](https://github.com/iterion-cloud/iterion/issues/4612)).
+
 Keep credentials and page content out of assertions and reports. The
 status-only reporter rejects attachments. Keep screenshots, video, traces,
 snapshots and uploads off for authentication. To check the negative control,
