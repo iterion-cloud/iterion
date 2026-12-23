@@ -3,6 +3,112 @@
 Generated from Conventional Commits at each release. Older majors are archived
 under [docs/changelog/](https://github.com/iterion-cloud/iterion/tree/main/docs/changelog).
 
+## [7.61.0](https://github.com/iterion-cloud/iterion/compare/v7.60.0...v7.61.0) (2026-12-23)
+
+### Features
+
+* **uploads:** accept and label office documents ([#4564](https://github.com/iterion-cloud/iterion/issues/4564)) ([d9b5512](https://github.com/iterion-cloud/iterion/commit/d9b5512498a56da99bc0cc33c572403398c57223)), references [#4556](https://github.com/iterion-cloud/iterion/issues/4556)
+
+    <details><summary>why</summary>
+
+    The studio refused a .docx before the server was asked: it compared the browser's file.type, guessed from the extension, with the server's allowlist, written in the vocabulary of the server's content sniffing. The server accepted the file but labelled it application/zip.
+
+    </details>
+* **webhooks:** Forgejo/Gitea label changes trigger the issue lane through a label memory ([#3387](https://github.com/iterion-cloud/iterion/issues/3387)) ([#4565](https://github.com/iterion-cloud/iterion/issues/4565)) ([618e67f](https://github.com/iterion-cloud/iterion/commit/618e67fd569df49d79f84413abf9ffc3d05e8aca))
+
+    <details><summary>why</summary>
+
+    Forgejo and Gitea have no `labeled` action: a label change is one `label_updated` event carrying the issue's whole resulting label set, delivered under the `issue_label` subscription the provisioned hook did not tick. Parse the set and the issue's own updated_at, subscribe both events, and add the store that remembers, per issue under one webhook, the set the forge last showed: the difference a later change is read against. A record is replaced only by an event the forge stamped no earlier, so…
+
+    </details>
+
+### Bug Fixes
+
+* **acp:** answer the profile's effort ladder for ACP routes; witness Studio projections (P20) ([#4588](https://github.com/iterion-cloud/iterion/issues/4588)) ([b08d384](https://github.com/iterion-cloud/iterion/commit/b08d384b732d92149397a2635421d206452c53b3)), references [#4516](https://github.com/iterion-cloud/iterion/issues/4516)
+
+    <details><summary>why</summary>
+
+    /api/effort-capabilities answered a qualified acp/ model with the claw registry entry of its bare wire id (acp/gpt-5.4: [minimal low medium high], default medium), while the runtime coerces against the route's own ladder (modelroute.Route.ACPEfforts): the editor offered `minimal`, silently coerced to `none`, and hid `none` and `xhigh`. Under backend claw a qualified pair now answers its profile matrix with no invented default (source acp-profile); claude_code, frozen, keeps the registry answer.…
+
+    </details>
+* **acp:** validate agent-side paths as the guest's, not the host's ([#4560](https://github.com/iterion-cloud/iterion/issues/4560)) ([5e2ac74](https://github.com/iterion-cloud/iterion/commit/5e2ac7448976c8fcaf6db0576355d0fca619a229)), references [#4528](https://github.com/iterion-cloud/iterion/issues/4528) [#4516](https://github.com/iterion-cloud/iterion/issues/4516)
+
+    <details><summary>why</summary>
+
+    The advisory Windows store lane has been red on main since f3d802d00 (#4528): TestACPCrashBeforeCheckpoint/filesystem and TestACPResumeAcrossRunners/filesystem fail with "acp: session cwd must be absolute". pkg/backend/acp judged paths that belong to the agent with the host's filepath semantics. On Windows the in-memory peer's session cwd "/" and the isolated guest's layout (/tmp/work, a Linux guest) are not filepath-absolute.
+
+    </details>
+* **attachments:** hold accept_mime at run start, serve executable types as downloads ([#4589](https://github.com/iterion-cloud/iterion/issues/4589)) ([630f094](https://github.com/iterion-cloud/iterion/commit/630f0948a6004bfec0aa10697c75edb38ff1c765)), references [#4564](https://github.com/iterion-cloud/iterion/issues/4564) [#4556](https://github.com/iterion-cloud/iterion/issues/4556)
+
+    <details><summary>why</summary>
+
+    Follow-ups of #4564, the defects its review revealed.
+
+    </details>
+* **cloudsched:** preserve claimed slots and outcomes across schedule edits ([#4571](https://github.com/iterion-cloud/iterion/issues/4571)) ([242c000](https://github.com/iterion-cloud/iterion/commit/242c0007e441ab90bf5e5af5a0e0fc1a4f26ff1d)), closes [#3479](https://github.com/iterion-cloud/iterion/issues/3479) [#3826](https://github.com/iterion-cloud/iterion/issues/3826)
+
+    <details><summary>why</summary>
+
+    Apply a field-level Mongo patch and return its post-image. Interleave edits and claims deterministically on two clients and cover explicit clears. Clarify when rolling versions can open a second alert episode.
+
+    </details>
+* **connectors:** narrow MCP arguments and check each documented staging command ([#4587](https://github.com/iterion-cloud/iterion/issues/4587)) ([6eca3c0](https://github.com/iterion-cloud/iterion/commit/6eca3c03457ccd9454043f70274e683372ec2659)), closes [#3088](https://github.com/iterion-cloud/iterion/issues/3088) [#3839](https://github.com/iterion-cloud/iterion/issues/3839)
+
+    <details><summary>why</summary>
+
+    Preserve JSON numbers until the authorized operation is known. Apply the action node's conversions to both connector MCP entry points and redact package-private values in typed refusals.
+
+    </details>
+* **dsl:** warn when a fallback provider contains a chain or model ([#4562](https://github.com/iterion-cloud/iterion/issues/4562)) ([63fa5b5](https://github.com/iterion-cloud/iterion/commit/63fa5b5d12c22d59d7edcf20e9e66e61b5a3fbcd)), closes [#3224](https://github.com/iterion-cloud/iterion/issues/3224)
+
+    <details><summary>why</summary>
+
+    Share the single-hint predicate with routing overrides and explain how to move the model or split routes. Keep reference resolution and primary provider chains unchanged. Read each fallback as one hint for C186, including unnamed AST routes.
+
+    </details>
+* **runview:** unregister failed log streams before stop returns ([#4584](https://github.com/iterion-cloud/iterion/issues/4584)) ([116efff](https://github.com/iterion-cloud/iterion/commit/116efff218b88db46582e1932bce58db85037145)), closes [#4372](https://github.com/iterion-cloud/iterion/issues/4372) [#4379](https://github.com/iterion-cloud/iterion/issues/4379) [#3605](https://github.com/iterion-cloud/iterion/issues/3605) [#3624](https://github.com/iterion-cloud/iterion/issues/3624)
+
+    <details><summary>why</summary>
+
+    Drop a failed setup from logActive before signalling completion on both error paths. Keep StopBackground's immediate postcondition.
+
+    </details>
+* **server:** list platform runs on a server without an identity directory ([#4591](https://github.com/iterion-cloud/iterion/issues/4591)) ([1005dc7](https://github.com/iterion-cloud/iterion/commit/1005dc7cc49e5089ec3670f4e41c4b1fb57fcad0))
+
+    <details><summary>why</summary>
+
+    The local studio and the desktop build run the server in dev mode: DisableAuth, no auth service, so no identity directory, and every run stamped with the synthetic "dev" tenant. GET /api/admin/runs looked the page's tenants up in that absent directory and panicked as soon as one run existed; the org_id filter did the same on its first read.
+
+    </details>
+* **store,runview,worktreepool,orgsweep,server:** a decided-only store delete finishes a stopped deletion and never removes a successor born under the ID ([#4585](https://github.com/iterion-cloud/iterion/issues/4585)) ([aa77f56](https://github.com/iterion-cloud/iterion/commit/aa77f56253ff0b903d3d2410a295242f487e9f3e)), references [#4479](https://github.com/iterion-cloud/iterion/issues/4479) [#3013](https://github.com/iterion-cloud/iterion/issues/3013) [#4551](https://github.com/iterion-cloud/iterion/issues/4551)
+
+    <details><summary>why</summary>
+
+    The read door refuses a run whose deletion marker sits beside its record (ErrRunDeleted). Three delete authorities met that refusal by deciding again, unbound, or by leaving the deletion unfinished: a retry of DELETE /api/runs/{id} answered 404 and left the record on disk; worktreepool called the store's DeleteRun under the caller's context; orgsweep never finished the deletion.
+
+    </details>
+* **studio:** decode pipeline card identifiers once ([#4559](https://github.com/iterion-cloud/iterion/issues/4559)) ([224767d](https://github.com/iterion-cloud/iterion/commit/224767d95b2fd050abede089e88b656c4cc0f9d4)), closes [#4459](https://github.com/iterion-cloud/iterion/issues/4459)
+
+    <details><summary>why</summary>
+
+    Use the raw final path segment for card lookup and assistant context. Reset the error boundary on the original path and show an invalid link for malformed escapes. Cover literal percent signs, encoded-looking IDs and navigation between cards whose decoded paths collide.
+
+    </details>
+* **studio:** the webhook wizard's provider and bot-scope groups are named groups ([#3387](https://github.com/iterion-cloud/iterion/issues/3387)) ([#4576](https://github.com/iterion-cloud/iterion/issues/4576)) ([2be7b7d](https://github.com/iterion-cloud/iterion/commit/2be7b7d0cd68e3add740a78c84c460751cef8ad0))
+
+    <details><summary>why</summary>
+
+    The webhook wizard's `Field` renders a <label>, and the provider radios and the bot-scope controls sat inside one — each radio inside a <label> of its own. Labels nested: the group had no accessible name, and the first radio took the group's caption into its own. Found while #3387 seeded the wizard's Forgejo events; it is debt that review revealed, and closing it balances that chantier (docs/agents/workflow/debt-balance.md).
+
+    </details>
+* **webhooks:** the label memory reads the primary, and a replay inside its second keeps its answer ([#3387](https://github.com/iterion-cloud/iterion/issues/3387)) ([#4573](https://github.com/iterion-cloud/iterion/issues/4573)) ([d5c46d3](https://github.com/iterion-cloud/iterion/commit/d5c46d32d50f206297075ccee19bad3a3dab5403))
+
+    <details><summary>why</summary>
+
+    The findings below high of the fifth bounded review round of #3387, which closed the local loop: the review loop sends them to a follow-up change, reviewed by the CI.
+
+    </details>
+
 ## [7.60.0](https://github.com/iterion-cloud/iterion/compare/v7.59.0...v7.60.0) (2026-12-22)
 
 ### Features
