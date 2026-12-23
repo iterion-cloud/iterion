@@ -76,9 +76,10 @@ func (s *Store) SealRunLaunchCompletion(ctx context.Context, p *store.RunLaunchP
 // save does (preserveUnknownBSON), on the pre-image this call reads on ctx:
 // a guard's replay reads its own attempt's, and with nothing unknown stored
 // it writes raw itself. A run at another version, or none, is merged with
-// nothing, and the guard answers the update. Known fields stay the seal's,
-// under any spelling a reader takes for them (bsonKnownKey): one it omits is
-// cleared. The codemode scratch bank is the live document's.
+// nothing, and the guard answers the update. Known fields stay the seal's:
+// one it omits is cleared, and a stored key that lowercases or case-folds to
+// a field's name is dropped (bsonKnownKey). The codemode scratch bank is the
+// live document's.
 func (s *Store) writeLaunchCompletion(ctx context.Context, id string, version int64, raw, arming bson.Raw) error {
 	doc := raw
 	stored, err := s.primaryRuns().FindOne(ctx, withTenantFilter(ctx, bson.M{"_id": id, "version": version}),

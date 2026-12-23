@@ -43,8 +43,8 @@ func bsonStructFields(typ reflect.Type) map[string]reflect.Type {
 // one, which the driver's struct codec decodes as that field; or a key
 // strings.EqualFold to one, which the exact record codec refuses in a record
 // it plans (a noncanonical structural key). Such a key is no unknown field
-// to keep: kept, it is read in the field's place, or leaves the record
-// undecodable.
+// to keep: the driver reads it in the field's place, or the exact record
+// codec refuses a record holding it.
 func bsonKnownKey(fields map[string]reflect.Type, key string) bool {
 	if _, known := fields[key]; known {
 		return true
