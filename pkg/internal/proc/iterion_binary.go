@@ -3,6 +3,7 @@ package proc
 import (
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 )
 
@@ -115,6 +116,16 @@ func IsVolatileExecutable(p string) bool {
 }
 
 func isExecutableFile(p string) bool {
+	return isExecutableFileOn(goruntime.GOOS, os.Getenv("PATHEXT"), p)
+}
+
+// isExecutableFileOn reports whether p names a file that goos runs as a
+// program. Windows reports no permission bits (every file's os.FileMode is
+// 0666, or 0444 when read-only): there, a regular file is executable when its
+// extension is one pathext lists (the PATHEXT environment variable),
+// case-insensitively, as os/exec's LookPath reads it. Elsewhere a file is
+// executable when some execute bit is set.
+func isExecutableFileOn(goos, pathext, p string) bool {
 	// #nosec G304 G703 — p originates from os.Executable(), the operator-set
 	// ITERION_BIN override, or fixed install-path constants (see
 	// LocateIterionBinary), never raw external request input.
@@ -122,5 +133,38 @@ func isExecutableFile(p string) bool {
 	if err != nil || info.IsDir() {
 		return false
 	}
+	if goos == "windows" {
+		return info.Mode().IsRegular() && hasExecutableExtension(p, pathext)
+	}
 	return info.Mode().Perm()&0o111 != 0
+}
+
+// defaultPathExt is the PATHEXT os/exec's LookPath assumes on Windows when the
+// variable is unset or empty.
+const defaultPathExt = ".COM;.EXE;.BAT;.CMD"
+
+// hasExecutableExtension reports whether p's extension is one of pathext's
+// semicolon-separated extensions (defaultPathExt when pathext is empty),
+// compared case-insensitively; an entry without its leading dot is read with
+// it, as os/exec reads PATHEXT.
+func hasExecutableExtension(p, pathext string) bool {
+	ext := strings.ToLower(filepath.Ext(p))
+	if ext == "" {
+		return false
+	}
+	if pathext == "" {
+		pathext = defaultPathExt
+	}
+	for _, e := range strings.Split(strings.ToLower(pathext), ";") {
+		if e == "" {
+			continue
+		}
+		if e[0] != '.' {
+			e = "." + e
+		}
+		if e == ext {
+			return true
+		}
+	}
+	return false
 }
