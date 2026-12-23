@@ -301,6 +301,9 @@ packages:
   pkg/dsl/workflowfile:
     reads: ["**/*.yaml", "**/*.yml"]
     why: "the YAML bound tests walk the whole repo for .yaml/.yml files"
+  pkg/envspec:
+    reads: ["**/*.go", "cmd/**", "internal/**", "pkg/**", "charts/iterion/templates/**", "**/*ockerfile*", "**/*OCKERFILE*", ".gitignore"]
+    why: "the census walks pkg/cmd/internal sources (whatever their build tags) and pkg config files as pkg/platformcfg's engineEnvNames does, plus the chart's templates and the ENV lines of every tracked Dockerfile from git ls-files, and checks .gitignore holds its skipped build outputs; the agreement test parses pkg/config and the registry test parses pkg/platformcfg's classification tables"
   pkg/forge:
     reads: ["bots/**"]
     why: "TestCatalogCommandsRouteToTheirBot globs ../../bots/*/<name> for bundle.ManifestFile and ManifestFileAlt (manifest.yaml, manifest.yml) and provisions the whole catalogue's invocations; the name is computed, so the scan holds every file under bots/*, which only bots/** covers"
