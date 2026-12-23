@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/migrate"
 	"github.com/iterion-cloud/iterion/pkg/pat"
 	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 type resetFixture struct {
@@ -91,6 +93,62 @@ func TestW262_W276_OfflineResetChecks(t *testing.T) {
 	got, err := checkResetPolicy(t.Context(), f, f, false, nil)
 	if err != nil || !got.seal || got.records.FirstApplyAt() != at || got.records.ClaimSnapshot != "snapshot" || got.assumed {
 		t.Fatal("lost ledger state")
+	}
+}
+
+// claimAfterListing is a ledger whose listing (Entries) predates a step's
+// claim, which the committed read of that step then observes.
+type claimAfterListing struct{ resetFixture }
+
+func (claimAfterListing) Entries(context.Context) ([]migrate.Entry, error) { return nil, nil }
+
+// W7: the offline override holds the capabilities it meets against what this
+// binary advertises, at each of its three sites: every fleet member under
+// --assume-applied, every apply the ledger lists, and the entry of each
+// sealing and MFA step, read again after the listing. With the exact-births
+// token among its tokens, a fleet (a draining runner included) and applies
+// that carry the epoch's capabilities and the token are understood; without
+// it, each site refuses them. Each arm sets the token seam itself, so the
+// test holds whatever store.CapabilityTokens answers.
+func TestOfflineResetUnderstandsTheCapabilityTokensItAdvertises(t *testing.T) {
+	caps := slices.Concat(compiledEpoch().Capabilities, []string{store.ExactBirthsToken})
+	fleet := []queue.FleetMember{
+		{Role: queue.FleetRoleServer, Instance: "server", Capabilities: caps},
+		{Role: queue.FleetRoleRunner, Instance: "runner", Draining: true, Capabilities: caps},
+	}
+	sealed := resetFixture{servers: fleet, entries: []migrate.Entry{{StepID: passwordseal.StepID, Apply: &migrate.ApplyRecord{Capabilities: caps}}}}
+	for _, tc := range []struct {
+		name   string
+		ledger interface {
+			resetLedger
+			migrate.FleetReader
+		}
+		assume  bool
+		refusal string
+	}{
+		{"fleet under the override", resetFixture{down: true, servers: fleet}, true, "understands the entire fleet"},
+		{"apply in the ledger listing", sealed, false, "unknown or incomplete apply"},
+		{"claim after the listing", claimAfterListing{sealed}, false, "unrecognized applied capability"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Run("advertised", func(t *testing.T) {
+				withCapabilityTokens(t, store.ExactBirthsToken)
+				policy, err := checkResetPolicy(t.Context(), tc.ledger, tc.ledger, tc.assume, nil)
+				if err != nil {
+					t.Fatalf("a binary advertising %s refused what advertises it: %v", store.ExactBirthsToken, err)
+				}
+				if policy.assumed != tc.assume || !policy.seal {
+					t.Fatalf("policy = %+v, want sealing on and assumed=%v", policy, tc.assume)
+				}
+			})
+			t.Run("not advertised", func(t *testing.T) {
+				withCapabilityTokens(t)
+				_, err := checkResetPolicy(t.Context(), tc.ledger, tc.ledger, tc.assume, nil)
+				if err == nil || !strings.Contains(err.Error(), tc.refusal) {
+					t.Fatalf("a binary without %s answered %v, want the refusal %q", store.ExactBirthsToken, err, tc.refusal)
+				}
+			})
+		})
 	}
 }
 

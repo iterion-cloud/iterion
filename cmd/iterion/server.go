@@ -489,7 +489,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 	// publishes, so the engine floor counts every live server. Joined in
 	// the claim callback below, left at exit.
 	serverHost, _ := os.Hostname()
-	presence, err := natsConn.NewPresence(queue.FleetRoleServer, serverHost, "", compiledEpoch().Capabilities...)
+	presence, err := natsConn.NewPresence(queue.FleetRoleServer, serverHost, "", advertisedCapabilities()...)
 	if err != nil {
 		return fmt.Errorf("server: %w", err)
 	}

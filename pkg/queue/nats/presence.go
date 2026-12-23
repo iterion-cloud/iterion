@@ -143,7 +143,11 @@ type Presence struct {
 // processes on one host — or a container restarted in the same pod before
 // its predecessor's record expired — from overwriting each other. The build
 // is this binary's own (appinfo.FullVersion, the string a runner stamps on
-// the runs it takes), never a caller's claim about it.
+// the runs it takes), never a caller's claim about it. capabilities are what
+// the process advertises, copied into the record: its compiled migration
+// capabilities and its capability tokens (store.CapabilityTokens), which the
+// migration fleet checks read (migrate.CheckFleet,
+// migrate.CheckExactBirthsFleet).
 func (c *Conn) NewPresence(role, instance, pool string, capabilities ...string) (*Presence, error) {
 	if c == nil || c.presenceKV == nil {
 		return nil, fmt.Errorf("queue/nats: fleet registry is not initialised")

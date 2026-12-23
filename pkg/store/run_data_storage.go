@@ -6,15 +6,20 @@ import (
 	"fmt"
 )
 
-// ExactBirthsToken is the versioned capability the ledger, the census and the
-// boot floor compare (ADR-181 D1). A binary satisfies a store where the
-// exact-births step is applied only when CapabilityTokens lists this token.
-// The flip mints it; no build of this tree does, the iterion_exact
-// qualification build included.
+// ExactBirthsToken is the versioned capability the ledger, the census, the
+// boot floor and the fleet barrier compare (ADR-181 D1). A binary satisfies
+// a store where the exact-births step is applied only when CapabilityTokens
+// lists this token, and the fleet barrier (migrate.CheckExactBirthsFleet)
+// requires it in the presence record of every live server and runner. The
+// flip mints it; no build of this tree does, the iterion_exact qualification
+// build included.
 const ExactBirthsToken = "exact-births/1"
 
 // CapabilityTokens returns the versioned capability tokens this binary
-// advertises. Every build of this tree advertises none.
+// advertises. Presence advertises them: every server and runner publishes
+// them in its fleet registry record, after its compiled migration
+// capabilities (advertisedCapabilities in cmd/iterion). Every build of this
+// tree advertises none.
 func CapabilityTokens() []string {
 	return nil
 }

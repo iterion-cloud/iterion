@@ -19,7 +19,8 @@ type FleetMember struct {
 	Role     string `json:"role"`
 	Instance string `json:"instance"`
 	Build    string `json:"build"`
-	// Capabilities names the binary's compiled migration capabilities.
+	// Capabilities names the binary's migration capabilities and capability
+	// tokens (store.CapabilityTokens, such as exact-births/1).
 	// Older processes omit it and cannot attest a compatible rollout.
 	Capabilities []string `json:"capabilities"`
 	Epoch        uint64   `json:"epoch"`
