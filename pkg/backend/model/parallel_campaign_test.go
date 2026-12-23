@@ -173,7 +173,7 @@ var serialFamily = map[string]string{
 	"model_boundary_injected_turn_test.go":     "via memTest() in memory_tools_test.go",
 	"model_override_test.go":                   "Setenv",
 	"model_route_identity_test.go":             "Setenv",
-	"modelspecs_merge_test.go":                 "SetDefault",
+	"modelspecs_merge_test.go":                 "SetDefault, Unsetenv",
 	"openai_forfait_ctx_test.go":               "SetCredentialsLookup, SetOAuthDirLookup",
 	"openai_stream_usage_test.go":              "SetCredentialsLookup, Setenv",
 	"override_fold_test.go":                    "Setenv",
