@@ -1,6 +1,9 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -138,6 +141,73 @@ func TestParseFrontmatter(t *testing.T) {
 				t.Errorf("body:\ngot:  %q\nwant: %q", string(body), tt.wantBody)
 			}
 		})
+	}
+}
+
+// A CLAUDE.md saved with a UTF-8 byte order mark, CRLF endings, or both
+// reads like its LF twin: its overrides parse and its body comes back
+// without the block. The memory walk injects that body as instructions, so
+// a block read as body puts the file's configuration in the prompt, and
+// LoadFrontmatterForDir loses the overrides — `allowedTools` among them.
+// The body keeps its own line endings: only the block is cut off. A mark
+// on a file with no block is content the caller receives unchanged.
+//
+// Mutation: drop the mark's TrimPrefix in ParseFrontmatter and the two
+// mark rows lose their overrides, the block left in the body; accept only
+// "\n" after a delimiter and the three CRLF rows do; drop only a "\n"
+// after the closing delimiter and the CRLF bodies open with "\r\n".
+func TestParseFrontmatterReadsAnEncodedBlock(t *testing.T) {
+	for _, tc := range []struct {
+		name, input string
+		wantTools   []string
+		wantBody    string
+	}{
+		{"bom", "\ufeff---\nmodel: opus\nallowedTools: [read, grep]\n---\nBody.\nMore.", []string{"read", "grep"}, "Body.\nMore."},
+		{"crlf", "---\r\nmodel: opus\r\nallowedTools:\r\n- read\r\n- grep\r\n---\r\nBody.\r\nMore.", []string{"read", "grep"}, "Body.\r\nMore."},
+		{"bom-crlf", "\ufeff---\r\nmodel: opus\r\nallowedTools: [read, grep]\r\n---\r\nBody.\r\nMore.", []string{"read", "grep"}, "Body.\r\nMore."},
+		{"crlf-at-eof", "---\r\nmodel: opus\r\nallowedTools: [read, grep]\r\n---", []string{"read", "grep"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, body, err := ParseFrontmatter([]byte(tc.input))
+			if err != nil {
+				t.Fatalf("ParseFrontmatter: %v", err)
+			}
+			if cfg.Model == nil || *cfg.Model != "opus" {
+				t.Errorf("Model = %v, want opus: the block's overrides were lost", cfg.Model)
+			}
+			if !slices.Equal(cfg.AllowedTools, tc.wantTools) {
+				t.Errorf("AllowedTools = %#v, want %#v", cfg.AllowedTools, tc.wantTools)
+			}
+			if string(body) != tc.wantBody {
+				t.Errorf("body = %q, want %q: the block stays out of the injected text", body, tc.wantBody)
+			}
+		})
+	}
+
+	plain := "\ufeffNo block here.\r\n"
+	cfg, body, err := ParseFrontmatter([]byte(plain))
+	if err != nil || cfg.HasOverrides() || string(body) != plain {
+		t.Errorf("ParseFrontmatter(%q) = (overrides=%v, %q, %v), want no overrides and the content unchanged", plain, cfg.HasOverrides(), body, err)
+	}
+}
+
+// LoadFrontmatterForDir reads the overrides of a CLAUDE.md saved with a
+// byte order mark and CRLF endings: the reader the config loader calls.
+//
+// Mutation: drop the mark's TrimPrefix in ParseFrontmatter and the loader
+// returns nil — no overrides.
+func TestLoadFrontmatterForDirReadsAnEncodedCLAUDEMd(t *testing.T) {
+	dir := t.TempDir()
+	content := "\ufeff---\r\nallowedTools: [read]\r\n---\r\nInstructions.\r\n"
+	if err := os.WriteFile(filepath.Join(dir, "CLAUDE.md"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fm := LoadFrontmatterForDir(dir)
+	if fm == nil {
+		t.Fatal("LoadFrontmatterForDir = nil, want the allowedTools override")
+	}
+	if !slices.Equal(fm.AllowedTools, []string{"read"}) {
+		t.Errorf("AllowedTools = %#v, want [read]", fm.AllowedTools)
 	}
 }
 

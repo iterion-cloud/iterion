@@ -268,16 +268,19 @@ func clawReadWithin(path, boundaryReal string) ([]byte, bool) {
 
 // clawStripFrontmatter drops a leading YAML frontmatter block — the memory
 // walk strips it from every file it injects, frontmatter being configuration
-// rather than instructions. The accepted shape is the walk's parser's: an
-// opening `---` line and a closing `---` line, one leading newline of the
-// body dropped; anything else, an unterminated block included, is kept
-// verbatim.
+// rather than instructions. The accepted shape is the walk's parser's
+// (config.ParseFrontmatter): past a leading UTF-8 byte order mark, an
+// opening `---` line and a closing `---` that a line break or the end of
+// the file follows, each line break "\n" or "\r\n", one leading line break
+// of the body dropped; anything else, an unterminated block included, is
+// kept verbatim.
 func clawStripFrontmatter(data []byte) string {
-	rest, ok := bytes.CutPrefix(data, []byte("---\n"))
-	if !ok {
+	opening, found := bytes.CutPrefix(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")), []byte("---"))
+	rest, ok := clawCutLineBreak(opening)
+	if !found || !ok {
 		return string(data)
 	}
-	closeIdx := bytes.Index(rest, []byte("---\n"))
+	closeIdx := clawIndexDelimiterLine(rest)
 	if closeIdx < 0 {
 		if bytes.HasSuffix(rest, []byte("---")) {
 			closeIdx = len(rest) - 3
@@ -286,10 +289,35 @@ func clawStripFrontmatter(data []byte) string {
 		}
 	}
 	body := rest[closeIdx+3:]
-	if len(body) > 0 && body[0] == '\n' {
-		body = body[1:]
+	if after, ok := clawCutLineBreak(body); ok {
+		body = after
 	}
 	return string(body)
+}
+
+// clawCutLineBreak reports whether b opens with a line break — "\n" or
+// "\r\n" — and returns what follows it.
+func clawCutLineBreak(b []byte) ([]byte, bool) {
+	if after, ok := bytes.CutPrefix(b, []byte("\n")); ok {
+		return after, true
+	}
+	return bytes.CutPrefix(b, []byte("\r\n"))
+}
+
+// clawIndexDelimiterLine returns the index of the first "---" in b that a
+// line break follows, or -1 — the walk's parser's closing match.
+func clawIndexDelimiterLine(b []byte) int {
+	for off := 0; ; {
+		i := bytes.Index(b[off:], []byte("---"))
+		if i < 0 {
+			return -1
+		}
+		at := off + i
+		if _, ok := clawCutLineBreak(b[at+3:]); ok {
+			return at
+		}
+		off = at + 1
+	}
 }
 
 // clawJoinMemoryParts joins the walk's output and the fallback sections with

@@ -54,19 +54,26 @@ func LoadFrontmatterForDir(dir string) *FrontmatterConfig {
 // inline comma-separated values are supported. Returns the parsed config, the
 // remaining body after the frontmatter block, and any error.
 //
+// A leading UTF-8 byte order mark is skipped and either delimiter may end in
+// "\r\n": they are the file's encoding, and a CLAUDE.md saved with them
+// still opens with a frontmatter block. Missed, the block's overrides are
+// lost and the memory walk injects it as instructions. The body keeps its
+// own line endings.
+//
 // If no frontmatter is present, returns a zero FrontmatterConfig and the full
 // content unchanged.
 func ParseFrontmatter(content []byte) (FrontmatterConfig, []byte, error) {
 	var cfg FrontmatterConfig
 
-	// Must start with "---\n"
-	if !bytes.HasPrefix(content, []byte("---\n")) {
+	// Must start with "---\n" or "---\r\n", past a byte order mark.
+	opening, found := bytes.CutPrefix(bytes.TrimPrefix(content, []byte("\xef\xbb\xbf")), []byte("---"))
+	rest, ok := cutLineBreak(opening)
+	if !found || !ok {
 		return cfg, content, nil
 	}
 
-	// Find closing "---\n" or "---" at EOF (skip the opening delimiter).
-	rest := content[4:]
-	closeIdx := bytes.Index(rest, []byte("---\n"))
+	// Find the closing "---" a line break follows, or "---" at EOF.
+	closeIdx := indexDelimiterLine(rest)
 	if closeIdx < 0 {
 		// Check for "---" at EOF (no trailing newline).
 		if bytes.HasSuffix(rest, []byte("---")) {
@@ -78,8 +85,8 @@ func ParseFrontmatter(content []byte) (FrontmatterConfig, []byte, error) {
 
 	frontmatterBlock := rest[:closeIdx]
 	body := rest[closeIdx+3:] // skip "---"
-	if len(body) > 0 && body[0] == '\n' {
-		body = body[1:]
+	if after, ok := cutLineBreak(body); ok {
+		body = after
 	}
 
 	// Parse simple key: value lines.
@@ -158,6 +165,31 @@ func ParseFrontmatter(content []byte) (FrontmatterConfig, []byte, error) {
 	flushList()
 
 	return cfg, body, nil
+}
+
+// cutLineBreak reports whether b opens with a line break — "\n" or "\r\n"
+// — and returns what follows it.
+func cutLineBreak(b []byte) ([]byte, bool) {
+	if after, ok := bytes.CutPrefix(b, []byte("\n")); ok {
+		return after, true
+	}
+	return bytes.CutPrefix(b, []byte("\r\n"))
+}
+
+// indexDelimiterLine returns the index of the first "---" in b that a line
+// break follows, or -1.
+func indexDelimiterLine(b []byte) int {
+	for off := 0; ; {
+		i := bytes.Index(b[off:], []byte("---"))
+		if i < 0 {
+			return -1
+		}
+		at := off + i
+		if _, ok := cutLineBreak(b[at+3:]); ok {
+			return at
+		}
+		off = at + 1
+	}
 }
 
 // splitInlineList splits an inline YAML-ish list value ("a, b" or "[a, b]")
