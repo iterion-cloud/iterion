@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"path/filepath"
 	"sort"
 	"time"
@@ -374,7 +375,7 @@ func (s *MongoMemoryStore) WriteDocument(ctx context.Context, ref knowledge.Spac
 	// ReplaceOne is conditioned on the revision we read ({_id, revision} filter
 	// + upsert): the writer that lost the race hits an E11000 duplicate-key on
 	// its insert, rolls its own counter bump back, and — unless the caller
-	// pinned ExpectedRev — re-reads the advanced revision and retries. So the
+	// pinned ExpectedRev or requested CreateOnly — re-reads and retries. So the
 	// surviving write is the ONLY one whose counters persist. ensureSpace runs
 	// once above (idempotent); ensureTenant stays in-loop (also idempotent).
 	// No fixed retry cap: each CAS round has exactly one winner, so a writer
@@ -386,8 +387,14 @@ func (s *MongoMemoryStore) WriteDocument(ctx context.Context, ref knowledge.Spac
 	for attempt := 0; ; attempt++ {
 		var existing memDoc
 		var oldSize, prevRev int64
-		if err := s.docs.FindOne(ctx, docFilter(spaceID, in.Path), options.FindOne().SetProjection(bson.M{"size": 1, "revision": 1})).Decode(&existing); err == nil {
+		err := s.docs.FindOne(ctx, docFilter(spaceID, in.Path), options.FindOne().SetProjection(bson.M{"size": 1, "revision": 1})).Decode(&existing)
+		if err == nil {
+			if in.CreateOnly {
+				return knowledge.DocumentMeta{}, fmt.Errorf("memory: create doc %q: %w", in.Path, fs.ErrExist)
+			}
 			oldSize, prevRev = existing.Size, existing.Revision
+		} else if in.CreateOnly && !errors.Is(err, mongo.ErrNoDocuments) {
+			return knowledge.DocumentMeta{}, fmt.Errorf("memory: check doc %q: %w", in.Path, err)
 		}
 		if in.ExpectedRev != 0 && in.ExpectedRev != prevRev {
 			return knowledge.DocumentMeta{}, fmt.Errorf("memory: revision conflict (expected %d, have %d)", in.ExpectedRev, prevRev)
@@ -434,10 +441,8 @@ func (s *MongoMemoryStore) WriteDocument(ctx context.Context, ref knowledge.Spac
 			s.compensate(ctx, spaceID, aggregates, delta, "shrinking write")
 		}
 
-		// 3) compare-and-swap upsert: matches (and replaces) only if the on-disk
-		// revision is still prevRev. A mismatch (a concurrent writer advanced it,
-		// or inserted first) makes the upsert attempt an insert of an
-		// already-present _id => E11000 duplicate-key, which we treat as a lost CAS.
+		// 3) Publish. Only an insert guarantees exclusive creation: a CAS
+		// upsert could replace a revision-zero row that appeared after FindOne.
 		title, desc, tags := knowledge.ParseMarkdownMeta(in.Content)
 		now := time.Now().UTC()
 		doc := memDoc{
@@ -446,16 +451,23 @@ func (s *MongoMemoryStore) WriteDocument(ctx context.Context, ref knowledge.Spac
 			Size: newSize, Checksum: knowledge.ChecksumHex(in.Content), Revision: prevRev + 1,
 			Content: in.Content, UpdatedBy: in.UpdatedBy, UpdatedAt: now,
 		}
-		casFilter := bson.M{"_id": memDocID{SpaceID: spaceID, Path: in.Path}, "revision": prevRev}
-		_, err := s.docs.ReplaceOne(ctx, casFilter, doc, options.Replace().SetUpsert(true))
+		if in.CreateOnly {
+			_, err = s.docs.InsertOne(ctx, doc)
+		} else {
+			casFilter := bson.M{"_id": doc.ID, "revision": prevRev}
+			_, err = s.docs.ReplaceOne(ctx, casFilter, doc, options.Replace().SetUpsert(true))
+		}
 		if err == nil {
 			return metaOf(doc), nil
 		}
 
 		// Failed write — roll this attempt's counter bumps back so a retry (or
 		// the returned error) leaves the counters consistent with what is on disk.
-		s.compensate(ctx, spaceID, aggregates, -delta, "lost CAS write")
+		s.compensate(ctx, spaceID, aggregates, -delta, "failed document write")
 		if mongo.IsDuplicateKeyError(err) {
+			if in.CreateOnly {
+				return knowledge.DocumentMeta{}, fmt.Errorf("memory: create doc %q: %w", in.Path, fs.ErrExist)
+			}
 			// Lost the CAS: another writer advanced the revision between our
 			// FindOne and our ReplaceOne.
 			if in.ExpectedRev != 0 {
