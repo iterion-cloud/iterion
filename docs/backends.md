@@ -408,7 +408,27 @@ The citations, per cell that is not self-evident from the table:
   (`task test:live:feat:permission-ask`). Run fork — a RUN fork, not a
   session fork: `TestLive_Feat_Fork` forks a finished claw run at a
   node/turn through `runview.Service.Fork` (what `iterion fork` drives) and
-  asserts a distinct, resumable child run (`task test:live:feat:fork`).
+  asserts a distinct child run (`task test:live:feat:fork`), without
+  resuming it. The child's resume is witnessed at $0, not live:
+  `TestACPRunForkHandsOffFullConversation` (`pkg/runview`) forks at a tool
+  round and resumes the child, whose first request is the pinned
+  conversation as it stands, under the tool choice the parent's decision
+  had there; `TestACPRunForkAtTheLastToolRoundAnswersAtOnce` forks at the
+  last round, and the child answers at once and finishes. That
+  conversation names no pending tool_use ID; claw replays it only when it
+  closes on a completed tool round, nothing in it waits for a result and
+  the request's tool pairing leaves it unchanged, and frees the child from
+  the forced first tool call (`TestClawBackend_ForkReplay*`). A node that
+  holds the `command` tool is refused, since the fork does not carry the
+  workspace command narrowing
+  (`TestACPRunForkOfANodeHoldingTheCommandToolIsRefused`). A refused
+  replay does not stay refused: it fails under the transient
+  `EXECUTION_FAILED` code and the failure checkpoint keeps no pinned
+  conversation, so the next resume, manual or automatic (`--auto-resume`,
+  the cloud runner's redelivery), re-runs the node from its prompt and
+  repeats the parent's effects before the fork point; a node with
+  `fallbacks:` to another model does so on its first resume, the fallback
+  route taking the refusal as an unclassified error.
   Tool events:
   `TestLive_ClawToolCoverage` (`task test:live:coverage`). Cost: the
   metered figure crosses a $0.0001 cap and fires `budget_exceeded`

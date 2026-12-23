@@ -2687,7 +2687,10 @@ type Checkpoint struct {
 	// conversation captured at the moment of an ask_user pause. On
 	// resume, the backend rehydrates from this blob (claw: []api.Message)
 	// and appends a tool_result block answering BackendPendingToolUseID,
-	// avoiding a stateless restart from system+user prompts.
+	// avoiding a stateless restart from system+user prompts. A run fork
+	// pins here the conversation of the captured tool round it anchors on,
+	// with no BackendPendingToolUseID: nothing in it awaits an answer, and
+	// the child's first call replays it as it stands.
 	BackendConversation json.RawMessage `json:"backend_conversation,omitempty" bson:"backend_conversation,omitempty"`
 	// BackendModelEffect identifies a guarded conversation. Claiming its
 	// pause must reserve the next invocation before spending an approval.
@@ -2696,7 +2699,8 @@ type Checkpoint struct {
 	BackendPermissionInput json.RawMessage `json:"backend_permission_input,omitempty" bson:"backend_permission_input,omitempty"`
 	// BackendPendingToolUseID is the ID of the tool_use block awaiting
 	// an answer in BackendConversation. Required when BackendConversation
-	// is non-nil.
+	// is non-nil, except on a run fork's checkpoint, whose conversation
+	// awaits no answer.
 	BackendPendingToolUseID string `json:"backend_pending_tool_use_id,omitempty" bson:"backend_pending_tool_use_id,omitempty"`
 	// BackendCommandNarrowing is the workspace-command `allowed-tools:`
 	// narrowing the paused generation held (#1717), marshalled

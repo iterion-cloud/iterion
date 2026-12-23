@@ -279,6 +279,13 @@ func NewClawBackend(registry *Registry, hk EventHooks, retry RetryPolicy, opts .
 // `tool_max_steps:`.
 const DefaultClawToolMaxSteps = 5
 
+// ErrForkReplayDropsCommandNarrowing refuses a run fork's replay on a node
+// that holds the `command` tool: the fork does not carry the workspace
+// command narrowing (#1717) the parent may have applied before the fork
+// point, since turn checkpoints do not record the CommandScope. Execute
+// returns it before any model request.
+var ErrForkReplayDropsCommandNarrowing = errors.New("the node holds the `command` tool and a run fork cannot carry the workspace command narrowing its parent may have applied before the fork point: the replay is refused")
+
 // Execute implements delegate.Backend.
 //
 // Tokens and CostUSD cover requests made by this invocation, including its
@@ -756,8 +763,40 @@ func (b *ClawBackend) Execute(ctx context.Context, task delegate.Task) (result d
 		if err := decoder.Decode(&prior); err != nil {
 			return delegate.Result{}, fmt.Errorf("claw backend: decode resume conversation: %w", err)
 		}
+		// A run fork pins the conversation a captured tool round left
+		// (runview's forkCheckpoint): the request the next model call is
+		// made from, with no call awaiting an answer and so no pending
+		// tool_use ID. It is replayed as it stands. Any other conversation
+		// without that ID is refused.
+		//
+		// The fork carries no workspace command narrowing (#1717): turn
+		// checkpoints do not record the CommandScope. A node that holds the
+		// `command` tool may have narrowed its tools before the fork point,
+		// and a replay under the full tool set would hand the child tools
+		// its parent had lost there, so it is refused before any request.
+		//
+		// The child is free to answer: checkForkReplayConversation accepts
+		// only a conversation that closes on a completed tool round, so the
+		// invocation that captured it had called a tool. On a native model
+		// any call frees the loop from the forced first tool call, whatever
+		// its result (GenerateTextDirect counts the calls); forced, the
+		// child would be made to call a tool where the parent was not. On a
+		// route that requires the tool by instruction (an always-thinking
+		// model, or a forced choice the gateway's grammar refused) only a
+		// tool that started frees it (OnToolStarted), and the transcript
+		// cannot tell a tool that ran
+		// and failed from a call that started none, such as one naming an
+		// unknown tool: both are error results. The child is freed in both
+		// cases, so it answers at once where a parent whose only calls
+		// started no tool stayed bound to run one.
 		if task.ResumePendingToolUseID == "" {
-			return delegate.Result{}, fmt.Errorf("claw backend: resume conversation set but pending tool_use ID is empty")
+			if err := checkForkReplayConversation(prior); err != nil {
+				return delegate.Result{}, fmt.Errorf("claw backend: resume conversation names no pending tool_use ID and does not replay as is: %w", err)
+			}
+			if task.ResumeCommandNarrowing == nil && holdsAny(task.ToolDefs, map[string]bool{tool.CommandToolName: true}) {
+				return delegate.Result{}, fmt.Errorf("claw backend: node %q: %w", task.NodeID, ErrForkReplayDropsCommandNarrowing)
+			}
+			opts.resumedToolResult = true
 		}
 
 		resultText := task.ResumeAnswer
@@ -785,7 +824,7 @@ func (b *ClawBackend) Execute(ctx context.Context, task delegate.Task) (result d
 			}
 		}
 
-		if approval == nil {
+		if approval == nil && task.ResumePendingToolUseID != "" {
 			prior = append(prior, api.Message{
 				Role: "user",
 				Content: []api.ContentBlock{api.ToolResult{

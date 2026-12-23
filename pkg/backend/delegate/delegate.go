@@ -1059,14 +1059,22 @@ type Task struct {
 	// the persisted conversation history captured at the previous pause.
 	// The backend appends a tool_result content block (tool_use_id =
 	// ResumePendingToolUseID, content = ResumeAnswer) to answer the
-	// pending ask_user call, then continues the agent loop. The opaque
-	// json.RawMessage shape lets each backend choose its own message
-	// representation (e.g. claw uses []api.Message).
+	// pending ask_user call, then continues the agent loop. The engine's
+	// resume from a failed or cancelled run sets it with no
+	// ResumePendingToolUseID, from the checkpoint's conversation alone: a
+	// run fork's, a captured tool round with nothing awaiting an answer,
+	// which claw replays as the next request unchanged; or the pause
+	// conversation of a run that failed or was cancelled while paused,
+	// which ends on the call awaiting its answer and which claw refuses,
+	// as any other shape. The opaque json.RawMessage shape lets each
+	// backend choose its own message representation (e.g. claw uses
+	// []api.Message).
 	ResumeConversation json.RawMessage
 
 	// ResumePendingToolUseID is the ID of the tool_use block waiting
 	// for an answer in the persisted conversation. Required when
-	// ResumeConversation is set.
+	// ResumeConversation is set, except on a run fork's replay, which
+	// awaits no answer.
 	ResumePendingToolUseID string
 
 	// ResumeAnswer is the human-supplied answer to the captured
