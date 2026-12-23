@@ -17,6 +17,21 @@ export function runErrorCode(run: Pick<RunHeaderType, "failure_code" | "error">)
   return run.failure_code?.trim() || parseErrorCode(run.error ?? "");
 }
 
+// RUN_ERROR_HINT_SEPARATOR mirrors store.RunErrorHintSeparator: a run's
+// error is the failure's text, then this separator and the engine's remedy
+// when the failure names one (runtime.Remedy.Annotate).
+const RUN_ERROR_HINT_SEPARATOR = " — hint: ";
+
+// carriedRemedy is the remedy the engine wrote into a run's error, null when
+// it wrote none.
+export function carriedRemedy(error: string | undefined): string | null {
+  const at = error?.lastIndexOf(RUN_ERROR_HINT_SEPARATOR) ?? -1;
+  if (error === undefined || at < 0) return null;
+  const remedy = error.slice(at + RUN_ERROR_HINT_SEPARATOR.length).trim();
+  if (!remedy) return null;
+  return remedy.charAt(0).toUpperCase() + remedy.slice(1);
+}
+
 export function runErrorHint(code: string, run: Pick<RunHeaderType, "error">): string | null {
   switch (code) {
     case "SANDBOX_DRIVER_UNAVAILABLE":
@@ -44,7 +59,13 @@ export function runErrorHint(code: string, run: Pick<RunHeaderType, "error">): s
     case "SCHEMA_VALIDATION":
       return "The workflow source changed since launch. Open Resume, tick Force (skip hash check), then click Resume — or fix the agent's prompt / relax the schema first.";
     case "RESUME_INVALID":
-      return "The workflow source changed since launch. Open Resume, tick Force (skip hash check), then click Resume.";
+      // Several refusals of the resume spec share this code (a run fork's
+      // replay the backend refused, a quota change not applied, …), each
+      // with its own remedy: the engine writes it into the run's error.
+      return (
+        carriedRemedy(run.error) ??
+        "The resume itself was refused, not a step: read the error for what it rejected. Nothing retries it by itself — fix the cause, then resume by hand."
+      );
     case "NETWORK_TRANSIENT":
       return "Resume to retry the LLM API call — a transient network blip interrupted the request.";
     default:

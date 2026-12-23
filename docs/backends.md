@@ -422,13 +422,19 @@ The citations, per cell that is not self-evident from the table:
   holds the `command` tool is refused, since the fork does not carry the
   workspace command narrowing
   (`TestACPRunForkOfANodeHoldingTheCommandToolIsRefused`). A refused
-  replay does not stay refused: it fails under the transient
-  `EXECUTION_FAILED` code and the failure checkpoint keeps no pinned
-  conversation, so the next resume, manual or automatic (`--auto-resume`,
-  the cloud runner's redelivery), re-runs the node from its prompt and
-  repeats the parent's effects before the fork point; a node with
-  `fallbacks:` to another model does so on its first resume, the fallback
-  route taking the refusal as an unclassified error.
+  replay, a `session: persist` node's included, stays refused
+  (`TestACPRunForkRefusal*`): the refusal is typed
+  (`model.ForkReplayRefusal`, its kind carried across the sandbox runner by
+  `IOResult.ForkReplayRefusal`) and the child ends `failed_resumable` under
+  the deterministic `RESUME_INVALID` code, so no recipe retries it in the
+  run, neither `--auto-resume` nor the cloud runner's redelivery resumes
+  it, and a node's `fallbacks:` chain does not walk: the node's first
+  execution spent the pinned conversation, and any of those would re-run
+  the node from its prompt. One residual: a `session: persist` refusal
+  raised while building a claw fallback route, behind a first route on
+  another backend, still walks the chain. The failure checkpoint keeps no pinned
+  conversation, so a manual resume re-runs the node from its prompt and
+  repeats the parent's effects before the fork point.
   Tool events:
   `TestLive_ClawToolCoverage` (`task test:live:coverage`). Cost: the
   metered figure crosses a $0.0001 cap and fires `budget_exceeded`

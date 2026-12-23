@@ -34,11 +34,15 @@ type FailureCode string
 const (
 	FailureNodeNotFound   FailureCode = "NODE_NOT_FOUND"
 	FailureNoOutgoingEdge FailureCode = "NO_OUTGOING_EDGE"
-	// FailureLoopExhausted, FailureJoinFailed and FailureResumeInvalid
-	// are RESERVED: declared for the event vocabulary but with no
-	// persisting writer today — a run record never carries them until
-	// their sites are classified. Kept so the wire vocabulary and the
-	// runtime aliases stay stable.
+	// FailureJoinFailed is RESERVED: declared for the event vocabulary
+	// but with no persisting writer today — a run record never carries it
+	// until its sites are classified. Kept so the wire vocabulary and the
+	// runtime aliases stay stable. FailureLoopExhausted is persisted by
+	// the engine on a loop spent with no exit. FailureResumeInvalid has
+	// persisting writers: the engine, on a run fork's replay the backend
+	// refused (model.ForkReplayRefusal); the runner, on a queued resume
+	// whose quota change it did not apply, and on a resume the engine
+	// refused before its claim (Runner.releaseRefusedResume).
 	FailureLoopExhausted   FailureCode = "LOOP_EXHAUSTED"
 	FailureBudgetExceeded  FailureCode = "BUDGET_EXCEEDED"
 	FailureExecutionFailed FailureCode = "EXECUTION_FAILED"

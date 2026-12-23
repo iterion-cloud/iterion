@@ -286,6 +286,81 @@ const DefaultClawToolMaxSteps = 5
 // returns it before any model request.
 var ErrForkReplayDropsCommandNarrowing = errors.New("the node holds the `command` tool and a run fork cannot carry the workspace command narrowing its parent may have applied before the fork point: the replay is refused")
 
+// ForkReplayRefusal is a run fork's replay claw refuses before any model
+// request: the conversation the fork pins does not replay as is
+// (checkForkReplayConversation), the node holds the `command` tool
+// (ErrForkReplayDropsCommandNarrowing), or its persisted session is handed no
+// pending call (sanitizeClawPersistResume). The refusal is the resume spec's,
+// not the route's: every route of the node's chain is handed the same pinned
+// conversation or none, and a route handed none runs the node from its
+// prompt and redoes the parent's work before the fork point. So the chain
+// stops on it (dispatchChain), the engine records it as RESUME_INVALID
+// (runtime.ClassifyError) with the remedy its Kind names
+// (runtime.ForkReplayRemedy), and no automatic resume re-drives it. It
+// crosses the sandbox runner typed (delegate.IOResult.ForkReplayRefusal).
+type ForkReplayRefusal struct {
+	// Kind says what was refused, and so whether a fork at another turn of
+	// the node can be replayed.
+	Kind ForkReplayRefusalKind
+	// Err says what was refused: the backend's own words, or the runner's
+	// relayed text on the sandbox path.
+	Err error
+}
+
+// ForkReplayRefusalKind names what a run fork's replay was refused on.
+type ForkReplayRefusalKind string
+
+const (
+	// ForkReplayConversation: the conversation pinned at the fork's turn does
+	// not replay as is. A fork at another turn of the node pins another one.
+	ForkReplayConversation ForkReplayRefusalKind = "conversation"
+	// ForkReplayCommandTool: the node holds the `command` tool. Every turn of
+	// the node is refused.
+	ForkReplayCommandTool ForkReplayRefusalKind = "command_tool"
+	// ForkReplayPersistedSession: the node's session is `persist`. Every turn
+	// of the node is refused, at the task's build, launcher-side.
+	ForkReplayPersistedSession ForkReplayRefusalKind = "persisted_session"
+)
+
+// RaisedByTheBackend reports whether k is a refusal ClawBackend.Execute
+// raises, the only kinds a sandbox runner can relay: the persisted
+// session's is raised at the task's build, before any crossing.
+func (k ForkReplayRefusalKind) RaisedByTheBackend() bool {
+	return k == ForkReplayConversation || k == ForkReplayCommandTool
+}
+
+func (e *ForkReplayRefusal) Error() string {
+	if e.Err == nil {
+		return "run fork replay refused"
+	}
+	return e.Err.Error()
+}
+
+func (e *ForkReplayRefusal) Unwrap() error { return e.Err }
+
+// IsForkReplayRefusal reports whether err's chain carries a ForkReplayRefusal.
+func IsForkReplayRefusal(err error) bool {
+	var refusal *ForkReplayRefusal
+	return errors.As(err, &refusal)
+}
+
+// ForkReplayRefusalKindOf is the Kind of the ForkReplayRefusal err's chain
+// carries, "" when it carries none.
+func ForkReplayRefusalKindOf(err error) ForkReplayRefusalKind {
+	var refusal *ForkReplayRefusal
+	if !errors.As(err, &refusal) {
+		return ""
+	}
+	return refusal.Kind
+}
+
+// carriesForkPin reports whether task replays a run fork's conversation: one
+// with no pending call to answer. Only such a task can meet a
+// ForkReplayRefusal from ClawBackend.Execute.
+func carriesForkPin(task delegate.Task) bool {
+	return len(task.ResumeConversation) > 0 && task.ResumePendingToolUseID == ""
+}
+
 // Execute implements delegate.Backend.
 //
 // Tokens and CostUSD cover requests made by this invocation, including its
@@ -791,10 +866,10 @@ func (b *ClawBackend) Execute(ctx context.Context, task delegate.Task) (result d
 		// started no tool stayed bound to run one.
 		if task.ResumePendingToolUseID == "" {
 			if err := checkForkReplayConversation(prior); err != nil {
-				return delegate.Result{}, fmt.Errorf("claw backend: resume conversation names no pending tool_use ID and does not replay as is: %w", err)
+				return delegate.Result{}, &ForkReplayRefusal{Kind: ForkReplayConversation, Err: fmt.Errorf("claw backend: node %q: resume conversation names no pending tool_use ID and does not replay as is: %w", task.NodeID, err)}
 			}
 			if task.ResumeCommandNarrowing == nil && holdsAny(task.ToolDefs, map[string]bool{tool.CommandToolName: true}) {
-				return delegate.Result{}, fmt.Errorf("claw backend: node %q: %w", task.NodeID, ErrForkReplayDropsCommandNarrowing)
+				return delegate.Result{}, &ForkReplayRefusal{Kind: ForkReplayCommandTool, Err: fmt.Errorf("claw backend: node %q: %w", task.NodeID, ErrForkReplayDropsCommandNarrowing)}
 			}
 			opts.resumedToolResult = true
 		}
@@ -2912,6 +2987,20 @@ func (b *ClawBackend) executeViaSandboxRunner(ctx context.Context, task delegate
 	if ioRes.Error != "" {
 		if crossing.spent.Load() {
 			return res, fmt.Errorf("claw backend: runner: %s", runnerError)
+		}
+		// The in-container backend refused the run fork's replay: the type
+		// is rebuilt from the kind beside the text, so the engine reads the
+		// refusal as it does in process (RESUME_INVALID, no fallback walk).
+		// Only a kind the backend raises, and only on a task that carried a
+		// fork pin, the one input that refusal answers: a runner that says
+		// so of any other task is not believed, and its error stays an
+		// ordinary one.
+		if kind := ForkReplayRefusalKind(ioRes.ForkReplayRefusal); kind.RaisedByTheBackend() && carriesForkPin(task) {
+			refusal := &ForkReplayRefusal{Kind: kind, Err: errors.New(runnerError)}
+			if waitErr != nil {
+				return res, fmt.Errorf("claw backend: runner: %w (exit: %w)", refusal, waitErr)
+			}
+			return res, fmt.Errorf("claw backend: runner: %w", refusal)
 		}
 		if ioRes.ProviderError != nil {
 			provider := *ioRes.ProviderError

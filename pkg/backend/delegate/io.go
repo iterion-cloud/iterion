@@ -359,6 +359,11 @@ type IOResult struct {
 	// AmbiguousEffect prevents a retry after an indeterminate side effect.
 	// A diagnostic string cannot carry this classification.
 	AmbiguousEffect bool `json:"ambiguous_effect,omitempty"`
+	// ForkReplayRefusal says Error is the in-container backend's refusal of
+	// a run fork's replay, and names its kind (model.ForkReplayRefusalKind;
+	// empty: no refusal): the launcher rebuilds the type, which the engine
+	// records as RESUME_INVALID and the fallback chain stops on.
+	ForkReplayRefusal string `json:"fork_replay_refusal,omitempty"`
 	// ProviderError carries a typed provider refusal across the runner. Error
 	// remains the human-readable wrapper; it is never parsed for HTTP status.
 	ProviderError *api.APIError `json:"provider_error,omitempty"`

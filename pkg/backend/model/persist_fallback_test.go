@@ -287,7 +287,30 @@ func TestClawPersistRejectsInvalidPendingResume(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "claw persisted resume:") || calls != 0 {
 				t.Fatalf("invalid resume dispatched: calls=%d error=%v", calls, err)
 			}
+			// A malformed pause names its pending call: it is no run fork's
+			// pin, and typed as one it would park the run RESUME_INVALID
+			// with a fork's remedy.
+			if IsForkReplayRefusal(err) {
+				t.Errorf("a malformed pause is refused as a run fork's replay: %v", err)
+			}
 		})
+	}
+}
+
+// A run fork pins a conversation with no pending call, which a persisted
+// session cannot resume on: the build refuses it typed, as the resume
+// spec's refusal the engine records as RESUME_INVALID, before any dispatch.
+func TestClawPersistRefusesAForkPinTyped(t *testing.T) {
+	t.Parallel()
+	calls := 0
+	e, n := newPersistFallbackExecutor(t, func(context.Context, delegate.Task) (delegate.Result, error) { calls++; return delegate.Result{}, nil })
+	pin, err := json.Marshal(forkRound(api.ToolResult{ToolUseID: "toolu_1", Content: "wrote a.txt"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = e.Execute(WithRunID(context.Background(), "run"), n, map[string]any{delegate.ResumeConversationKey: json.RawMessage(pin)})
+	if ForkReplayRefusalKindOf(err) != ForkReplayPersistedSession || !strings.Contains(err.Error(), "a persisted session resumes only on one") || calls != 0 {
+		t.Fatalf("a fork pin on a persisted session: calls=%d error=%v, want the typed refusal before any dispatch", calls, err)
 	}
 }
 

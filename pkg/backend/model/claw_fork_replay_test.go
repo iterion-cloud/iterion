@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -384,6 +385,9 @@ func TestClawBackend_ForkReplayRefusesAConversationThatDoesNotReplayAsIs(t *test
 			})
 			if err == nil || !strings.Contains(err.Error(), "names no pending tool_use ID") || !strings.Contains(err.Error(), tc.reason) {
 				t.Fatalf("err = %v, want a refusal naming %q", err, tc.reason)
+			}
+			if got := ForkReplayRefusalKindOf(err); got != ForkReplayConversation {
+				t.Errorf("err = %v carries a refusal of kind %q, want %q: untyped, the engine would classify it as a transient failure and re-drive it", err, got, ForkReplayConversation)
 			}
 			if len(capture.requests) != 0 {
 				t.Fatalf("a refused replay sent %d requests", len(capture.requests))
@@ -842,6 +846,9 @@ func TestClawBackend_ForkReplayRefusesANodeHoldingTheCommandTool(t *testing.T) {
 	if !errors.Is(err, ErrForkReplayDropsCommandNarrowing) || !strings.Contains(err.Error(), `node "work"`) {
 		t.Errorf("err = %v, want the typed refusal naming the node", err)
 	}
+	if got := ForkReplayRefusalKindOf(err); got != ForkReplayCommandTool {
+		t.Errorf("err = %v carries a refusal of kind %q, want %q: untyped, the engine would classify it as a transient failure and re-drive it", err, got, ForkReplayCommandTool)
+	}
 	if len(cc.calls) != 0 {
 		t.Errorf("a refused replay sent %d requests", len(cc.calls))
 	}
@@ -962,5 +969,64 @@ func TestSchemaReask_ForkReplayContinuesThePinnedConversation(t *testing.T) {
 	if plan.task.ResumeConversation != nil || plan.task.HasTools || len(plan.task.ToolDefs) != 0 || plan.task.UserPrompt != "FEEDBACK" {
 		t.Errorf("re-ask task: resume %d bytes, tools %v/%d, prompt %q; want no replay, no tools, the feedback",
 			len(plan.task.ResumeConversation), plan.task.HasTools, len(plan.task.ToolDefs), plan.task.UserPrompt)
+	}
+}
+
+// A sandboxed node's fork refusal is made by the runner in the container.
+// The launcher reads it from the kind the result carries beside the text and
+// rebuilds the type, so the engine classifies a sandboxed refusal as it does
+// an in-process one (RESUME_INVALID) and the fallback chain stops on it. It
+// believes the kind only on a task that carried a fork pin, the one input
+// the refusal answers, and only a kind the backend raises: a runner error
+// without the kind is not a refusal, whatever its words, nor is a kind on a
+// task with no pin, or on a pause's conversation, which names its pending
+// call.
+func TestClawBackend_ForkReplayRefusalCrossesTheSandboxRunnerTyped(t *testing.T) {
+	t.Parallel()
+	refused := `claw backend: node "work": ` + ErrForkReplayDropsCommandNarrowing.Error()
+	pin, err := json.Marshal(forkRound(api.ToolResult{ToolUseID: "toolu_1", Content: "wrote a.txt"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		kind    ForkReplayRefusalKind
+		pin     json.RawMessage
+		pending string
+		want    ForkReplayRefusalKind
+	}{
+		{"a conversation refusal on a fork pin", ForkReplayConversation, pin, "", ForkReplayConversation},
+		{"a command tool refusal on a fork pin", ForkReplayCommandTool, pin, "", ForkReplayCommandTool},
+		{"the same words without the kind", "", pin, "", ""},
+		{"the kind on a task with no pin", ForkReplayCommandTool, nil, "", ""},
+		{"the kind on a pause's conversation", ForkReplayCommandTool, pin, "toolu_1", ""},
+		{"a kind the backend never raises", ForkReplayPersistedSession, pin, "", ""},
+		{"an unknown kind", "whatever", pin, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env, err := delegate.NewResultEnvelope(delegate.IOResult{Error: refused, ForkReplayRefusal: string(tc.kind)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			script, reply := envelopeScript(t, 1, env)
+			script = strings.Replace(script, "exit 0", "exit 1", 1)
+			b := NewClawBackend(NewRegistry(), EventHooks{}, RetryPolicy{})
+			_, err = b.Execute(t.Context(), delegate.Task{
+				NodeID: "work", Model: "openai/gpt-5", WorkDir: t.TempDir(),
+				ResumeConversation: tc.pin, ResumePendingToolUseID: tc.pending,
+				Sandbox: &scriptedSandbox{script: script, args: []string{"", reply}},
+			})
+			if err == nil || !strings.Contains(err.Error(), refused) {
+				t.Fatalf("err = %v, want the runner's refusal", err)
+			}
+			if got := ForkReplayRefusalKindOf(err); got != tc.want || IsForkReplayRefusal(err) != (tc.want != "") {
+				t.Errorf("the crossed error carries a refusal of kind %q (typed: %t), want %q (%v)", got, IsForkReplayRefusal(err), tc.want, err)
+			}
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+				t.Errorf("err = %v does not carry the runner's exit status 1", err)
+			}
+		})
 	}
 }

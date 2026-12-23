@@ -372,6 +372,27 @@ func AmbiguousEffectRecipe() Recipe {
 	})
 }
 
+// ResumeInvalidRecipe: never retries. The resume spec itself is the problem
+// — at a node, a run fork's pinned conversation the backend refused to
+// replay (model.ForkReplayRefusal) — and the first execution consumed the
+// pinned state: an in-run retry would run the node from its prompt and redo
+// the work the resume exists to skip. Its reason is the refusal's remedy,
+// which depends on what was refused (runtime.ForkReplayRemedy). Registered
+// rather than left to Dispatch's unregistered-code fall-through, for
+// AmbiguousEffectRecipe's reason.
+func ResumeInvalidRecipe() Recipe {
+	return RecipeFunc(func(_ context.Context, rerr *runtime.RuntimeError, _ int) Action {
+		reason := ""
+		if rerr != nil {
+			reason = runtime.ForkReplayRemedy(rerr)
+		}
+		if reason == "" {
+			reason = "the resume spec cannot be served; fix it, then resume by hand — iterion will not retry this by itself"
+		}
+		return Action{Kind: ActionFailTerminal, Reason: reason}
+	})
+}
+
 // DefaultRecipes maps each well-known error code to its default
 // recipe. Hosts can override individual entries before installing.
 func DefaultRecipes() map[runtime.ErrorCode]Recipe {
@@ -394,6 +415,7 @@ func DefaultRecipes() map[runtime.ErrorCode]Recipe {
 		runtime.ErrCodeCapabilityUnsupported: CapabilityUnsupportedRecipe(),
 		runtime.ErrCodeCapabilityDenied:      CapabilityDeniedRecipe(),
 		runtime.ErrCodeAmbiguousEffect:       AmbiguousEffectRecipe(),
+		runtime.ErrCodeResumeInvalid:         ResumeInvalidRecipe(),
 	}
 }
 
