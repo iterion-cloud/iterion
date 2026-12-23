@@ -364,15 +364,19 @@ type CountMismatchError struct {
 	Expected int64
 	Live     int64
 	// Applying is a refusal met inside an apply the ledger records as
-	// applying: a census is refused on that entry, and --resume counts the
-	// records again and applies under the count it finds.
+	// applying: a census is refused on that entry, and the way out is the
+	// resume resumeAdvice names for the step.
 	Applying bool
+	// StableCohort is the refusal of a StableCohort step, whose resume
+	// holds the store to the claim's census: its advice is to restore that
+	// census population before the resume.
+	StableCohort bool
 }
 
 func (e *CountMismatchError) Error() string {
 	if e.Applying {
-		return fmt.Sprintf("migrate: step %s: %d records to change, the census authorised %d: the data moved since the census; the step is applying, where a census is refused: run --resume, which counts again and applies under what it finds",
-			e.StepID, e.Live, e.Expected)
+		return fmt.Sprintf("migrate: step %s: %d records to change, the census authorised %d: the data moved since the census; the step is applying, where a census is refused: %s",
+			e.StepID, e.Live, e.Expected, resumeAdvice(e.StableCohort))
 	}
 	return fmt.Sprintf("migrate: step %s: %d records to change, the census authorised %d: the data moved since the census; run --census again",
 		e.StepID, e.Live, e.Expected)

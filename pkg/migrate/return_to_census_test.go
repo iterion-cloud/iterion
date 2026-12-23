@@ -264,3 +264,122 @@ type stableBound struct {
 func (*stableBound) Requirements() migrate.Requirements {
 	return migrate.Requirements{StableCohort: true}
 }
+
+// countsUnderApply is a step whose first apply runs first before it does
+// anything else: a first that returns an error ends that apply with it,
+// nothing changed; one that returns nil lets the fixture apply go on, so
+// a record first moved meets its count guard. stable makes it a
+// StableCohort step.
+type countsUnderApply struct {
+	migratetest.RecordsStep
+	stable bool
+	ran    bool
+	first  func(ctx context.Context, dst migrate.Target) error
+}
+
+func (s *countsUnderApply) Requirements() migrate.Requirements {
+	return migrate.Requirements{StableCohort: s.stable}
+}
+
+func (s *countsUnderApply) Apply(ctx context.Context, dst migrate.Target, expected int64) (int64, error) {
+	if !s.ran {
+		s.ran = true
+		if err := s.first(ctx, dst); err != nil {
+			return 0, err
+		}
+	}
+	return s.RecordsStep.Apply(ctx, dst, expected)
+}
+
+// An apply whose step refuses a count the census did not authorise, and
+// which the ledger leaves applying, names the resume that finishes it, the
+// one a moved snapshot names: --resume, which censuses the step again, or,
+// for a StableCohort step, whose resume holds the store to the claim's
+// census and refuses the moved cohort, restoring that census population
+// first. Each advice is followed here and the step ends applied.
+func TestAnApplyCountRefusalLeftApplyingNamesTheResumeThatFinishesIt(t *testing.T) {
+	for _, stable := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stable=%v", stable), func(t *testing.T) {
+			ctx := context.Background()
+			env := migratetest.FSBackend{}.New(t)
+			migratetest.Seed(t, env, "a", "b")
+			step := &countsUnderApply{RecordsStep: migratetest.RecordsStep{StepID: "counts-under-apply", Records: env.Records}, stable: stable}
+			step.first = func(ctx context.Context, dst migrate.Target) error {
+				return env.Records.Move(ctx, dst, "b", 1, 2)
+			}
+			reg, err := migrate.NewRegistry(step)
+			if err != nil {
+				t.Fatal(err)
+			}
+			runner := &migrate.Runner{Registry: reg, Ledger: env.Ledger, Handles: env.Handles, Capabilities: migrate.NewCapabilities(), Actor: "count-advice-test"}
+			if _, err := runner.Census(ctx, nil); err != nil {
+				t.Fatal(err)
+			}
+			want, other := recensusAdvice, restoreCensusAdvice
+			if stable {
+				want, other = other, want
+			}
+			_, err = runner.Apply(ctx, nil, migrate.ApplyOptions{})
+			if !errors.Is(err, migrate.ErrCountMismatch) || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), other) {
+				t.Fatalf("apply refused on its count: err = %v, want ErrCountMismatch saying %q", err, want)
+			}
+			if e, ok, err := env.Ledger.Entry(ctx, step.StepID); err != nil || !ok || e.State != migrate.StateApplying {
+				t.Fatalf("after the count refusal: %+v %v %v, want applying", e, ok, err)
+			}
+			if stable {
+				if _, err := runner.Apply(ctx, nil, migrate.ApplyOptions{Resume: true}); !errors.Is(err, migrate.ErrSnapshotMoved) {
+					t.Fatalf("resume of the moved stable cohort: err = %v, want it refused as moved", err)
+				}
+				if err := env.Records.Move(ctx, env.Handles.Target(), "b", 2, 1); err != nil {
+					t.Fatalf("restore b: %v", err)
+				}
+			}
+			if reps, err := runner.Apply(ctx, nil, migrate.ApplyOptions{Resume: true}); err != nil || reps[0].Outcome != migrate.OutcomeApplied {
+				t.Fatalf("resume as the advice says: %+v %v, want applied", reps, err)
+			}
+			if vs := migratetest.Versions(t, env); fmt.Sprint(vs) != "map[a:2 b:2]" {
+				t.Fatalf("records after the resume: %v, want both at v2", vs)
+			}
+		})
+	}
+}
+
+// A StableCohort resume whose census keeps the claim's fingerprint but not
+// its count is refused on the count, and names the same way out: restore
+// the census population, then run --resume, which then finishes the step.
+func TestAStableCohortResumeCountRefusalNamesTheRestoreBeforeTheResume(t *testing.T) {
+	ctx := context.Background()
+	env := migratetest.FSBackend{}.New(t)
+	migratetest.Seed(t, env, "a", "b")
+	step := &countsUnderApply{RecordsStep: migratetest.RecordsStep{StepID: "stable-count", Records: env.Records, FixedFingerprint: true}, stable: true}
+	step.first = func(context.Context, migrate.Target) error {
+		return errors.New("fixture: interrupted before any record")
+	}
+	reg, err := migrate.NewRegistry(step)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := &migrate.Runner{Registry: reg, Ledger: env.Ledger, Handles: env.Handles, Capabilities: migrate.NewCapabilities(), Actor: "count-advice-test"}
+	if _, err := runner.Census(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runner.Apply(ctx, nil, migrate.ApplyOptions{}); err == nil {
+		t.Fatal("the interrupted apply succeeded")
+	}
+	if err := env.Records.Move(ctx, env.Handles.Target(), "b", 1, 2); err != nil {
+		t.Fatalf("move b: %v", err)
+	}
+	_, err = runner.Apply(ctx, nil, migrate.ApplyOptions{Resume: true})
+	if !errors.Is(err, migrate.ErrCountMismatch) || !strings.Contains(err.Error(), restoreCensusAdvice) || strings.Contains(err.Error(), recensusAdvice) {
+		t.Fatalf("resume of a stable cohort whose count moved: err = %v, want ErrCountMismatch saying %q", err, restoreCensusAdvice)
+	}
+	if err := env.Records.Move(ctx, env.Handles.Target(), "b", 2, 1); err != nil {
+		t.Fatalf("restore b: %v", err)
+	}
+	if reps, err := runner.Apply(ctx, nil, migrate.ApplyOptions{Resume: true}); err != nil || reps[0].Outcome != migrate.OutcomeApplied {
+		t.Fatalf("resume after the restore: %+v %v, want applied", reps, err)
+	}
+	if vs := migratetest.Versions(t, env); fmt.Sprint(vs) != "map[a:2 b:2]" {
+		t.Fatalf("records after the resume: %v, want both at v2", vs)
+	}
+}
