@@ -352,7 +352,9 @@ func buildNodeReport(
 func loadExecEvents(s store.RunStore, runID string, exec *runview.ExecutionState) ([]*store.Event, error) {
 	out := make([]*store.Event, 0, 32)
 	iter := -1
-	err := s.ScanEvents(context.Background(), runID, func(e *store.Event) bool {
+	// The execution's token and cost sums read numbers of its outputs: a
+	// number beyond float64 is refused at the read rather than summed as zero.
+	err := s.ScanEvents(store.WithFloat64EventNumbers(context.Background()), runID, func(e *store.Event) bool {
 		if e == nil {
 			return true
 		}

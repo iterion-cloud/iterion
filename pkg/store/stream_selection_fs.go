@@ -681,7 +681,9 @@ func (n *filesystemStreamSelection) DecodeEvent(ctx context.Context, raw []byte)
 // streamed events are re-encoded for their consumers, never through float64,
 // so an integer past 2^53 stays exact and a number past the float64 range is
 // delivered instead of skipped as undecodable. The exact format has its own
-// codec. Other legacy readers keep DecodeValueRecordJSON's float64 numbers.
+// codec. Other legacy readers keep DecodeValueRecordJSON's float64 numbers;
+// ScanEvents decodes through this one a legacy line that holds a number
+// float64 cannot.
 func decodeStreamEventJSON(ctx context.Context, f ValueFormat, raw []byte, dst *Event) error {
 	f, err := NormalizeValueFormat(int(f))
 	if err != nil {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strconv"
 	"time"
 )
 
@@ -224,6 +225,26 @@ func (s *FilesystemRunStore) AppendEvent(ctx context.Context, runID string, evt 
 	return &evt, nil
 }
 
+type float64EventNumbersKey struct{}
+
+// WithFloat64EventNumbers marks ctx for an event read whose caller turns the
+// numbers of event data into float64 quantities: a sum, a total, a score, or
+// a copy into a store whose legacy encoding holds no other number. Under it
+// the legacy filesystem reader refuses a line holding a number beyond the
+// float64 range (ScanEvents): the caller would read that number as absent
+// or zero, so it gets ErrEventsCorrupted instead. A read without it gets the
+// line with that number kept as written. The Mongo twin holds no such legacy
+// event (its legacy append refuses the number); an Exact event keeps every
+// number as written under any context.
+func WithFloat64EventNumbers(ctx context.Context) context.Context {
+	return context.WithValue(ctx, float64EventNumbersKey{}, true)
+}
+
+func float64EventNumbers(ctx context.Context) bool {
+	marked, _ := ctx.Value(float64EventNumbersKey{}).(bool)
+	return marked
+}
+
 // ScanEvents streams events for a run through visit, in file order, and
 // stops as soon as visit returns false. It allocates one *Event per
 // scanned line (decoded into a fresh struct) so the caller can retain
@@ -237,11 +258,14 @@ func (s *FilesystemRunStore) AppendEvent(ctx context.Context, runID string, evt 
 // at process kill is the line that tolerance exists for. A legacy line
 // that is a whole record — one decodeStreamEventJSON, the streamed
 // reader, delivers — but holds a number beyond the float64 range this
-// reader decodes into is no torn write: it is never tolerated. The scan
-// still visits every other event, then returns ErrEventsCorrupted naming
-// the first such line, so a caller never reads the trail as complete
-// with that event silently missing. An Exact line keeps its lexemes, and
-// any Exact decode failure stops the scan.
+// reader decodes into is no torn write, and is never skipped. It is
+// visited with that number kept as its json.Number lexeme, as the streamed
+// reader and an Exact run deliver it, and every other number of the line
+// read as the float64 any legacy line gives (legacyFloat64Data). Under
+// WithFloat64EventNumbers it is refused instead: the scan still visits
+// every other event, then returns ErrEventsCorrupted naming the first such
+// line. An Exact line keeps its lexemes, and any Exact decode failure stops
+// the scan.
 //
 // runID is sanitised before path-joining (see LoadRun for rationale).
 func (s *FilesystemRunStore) ScanEvents(ctx context.Context, runID string, visit func(*Event) bool) error {
@@ -257,6 +281,7 @@ func (s *FilesystemRunStore) ScanEvents(ctx context.Context, runID string, visit
 	}
 	defer f.Close()
 
+	refuseBeyondFloat64 := float64EventNumbers(ctx)
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 0, 64*1024), maxEventLineSize)
 	var skipped, valid, beyondFloat64, lineNo int
@@ -275,15 +300,18 @@ func (s *FilesystemRunStore) ScanEvents(ctx context.Context, runID string, visit
 			// Both readers decode the same record; only a number inside the
 			// data, which the streamed one keeps as written and this one
 			// parses into a float64, can fail here and not there.
-			if decodeStreamEventJSON(ctx, format, line, &Event{}) == nil {
+			if decodeStreamEventJSON(ctx, format, line, evt) != nil {
+				skipped++
+				continue
+			}
+			if refuseBeyondFloat64 {
 				if beyondFloat64 == 0 {
 					firstBeyondFloat64 = fmt.Errorf("line %d: %w", lineNo, err)
 				}
 				beyondFloat64++
 				continue
 			}
-			skipped++
-			continue
+			legacyFloat64Data(evt.Data)
 		}
 		valid++
 		if !visit(evt) {
@@ -303,6 +331,33 @@ func (s *FilesystemRunStore) ScanEvents(ctx context.Context, runID string, visit
 		return fmt.Errorf("%w: run %s, skipped=%d valid=%d", ErrEventsCorrupted, runID, skipped, valid)
 	}
 	return nil
+}
+
+// legacyFloat64Data rewrites data, decoded with its numbers kept as
+// json.Number, in place: every number gets the float64 a legacy decode reads
+// (encoding/json parses a number into an interface with
+// strconv.ParseFloat(s, 64)), and a number that parse refuses — one beyond
+// the float64 range — keeps its lexeme.
+func legacyFloat64Data(data map[string]any) {
+	for k, v := range data {
+		data[k] = legacyFloat64Value(v)
+	}
+}
+
+func legacyFloat64Value(v any) any {
+	switch t := v.(type) {
+	case json.Number:
+		if f, err := strconv.ParseFloat(string(t), 64); err == nil {
+			return f
+		}
+	case map[string]any:
+		legacyFloat64Data(t)
+	case []any:
+		for i, e := range t {
+			t[i] = legacyFloat64Value(e)
+		}
+	}
+	return v
 }
 
 // LoadEventsRange streams events with seq in [from, to) (to == 0 means

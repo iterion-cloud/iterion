@@ -511,6 +511,14 @@ the whole push service), plus:
 `run_health` is its persisted, replayable counterpart. A single torn JSONL
 tail line is tolerated; widespread corruption returns the typed
 `ErrEventsCorrupted` rather than presenting a partial audit as complete.
+A legacy line whose data holds a number beyond the float64 range (`1e400`)
+is a whole record, not a torn one: every reader delivers it with that number
+kept as written, as the streamed reader and an Exact run do, and every other
+number of the line read as float64. A read whose caller turns event numbers
+into float64 quantities — `iterion report`, the node inspector's spend sums,
+the benchmark metrics and scores, the dashboard's cost by day, `iterion
+migrate to-cloud` — goes through `store.WithFloat64EventNumbers` and gets
+`ErrEventsCorrupted` naming the line instead of reading the number as zero.
 
 `budget_exit_grace` is the audit record of a **deliberate** overspend: the
 node ran on a cap that was already spent, inside the bounded exit grace, so
