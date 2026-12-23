@@ -10,7 +10,7 @@
 // enableForgeRepoBots, the one the client writes as `label_allowlist`.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import type { BotEntryWithSchema } from "@/api/bots";
 import type {
@@ -186,7 +186,7 @@ describe("RepoBotsSettings — the label filter of a repo enabled for the first 
     // GitLab allows 255 characters in a label. The chip input cuts a tag to
     // 64 unless told otherwise, and a cut entry is a filter that never
     // matches its label.
-    const long = `team/${"x".repeat(120)}`;
+    const long = `team/${"x".repeat(4200)}`;
     renderPanel();
     await selectRepoAndBot();
     await addLabel(long);
@@ -222,9 +222,14 @@ describe("RepoBotsSettings — the label filter of a repo enabled for the first 
     await selectRepoAndBot();
     await addLabel("securite");
     expect(chips()).toEqual(["securite"]);
+    // Switch without a blur, leaving text inside the chip input itself.
+    const previous = await field();
+    fireEvent.change(previous, { target: { value: "private" } });
 
     fireEvent.change(screen.getByLabelText("Repository"), { target: { value: "org/web" } });
     await waitFor(() => expect(chips()).toEqual([]));
+    expect(await field()).not.toBe(previous);
+    expect(((await field()) as HTMLInputElement).value).toBe("");
     await waitFor(() => expect(enableButton().disabled).toBe(false));
 
     fireEvent.click(enableButton());
@@ -235,6 +240,20 @@ describe("RepoBotsSettings — the label filter of a repo enabled for the first 
 });
 
 describe("RepoBotsSettings — a list of labels that arrives as one text", () => {
+  it("reads the clipboard before newlines disappear, respecting the text selection", async () => {
+    renderPanel();
+    await selectRepoAndBot();
+    const input = (await field()) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "priority: OLD!" } });
+    input.setSelectionRange(10, 13);
+    const pasted = fireEvent.paste(input, {
+      clipboardData: { getData: (type: string) => type === "text/plain" ? "high\r\nbug\tUI,bug\nops" : "" },
+    });
+    expect(pasted).toBe(false);
+    expect(input.value).toBe("");
+    expect(await enableAndReadFilter()).toEqual(["priority: high", "bug", "UI", "ops!"]);
+  });
+
   // The chip input reads a comma as a separator on the key only: a pasted
   // "bug, security" is committed as ONE chip. Stored as one label it matches
   // neither on the webhook side, so the field reads it as the list it is.
@@ -254,6 +273,20 @@ describe("RepoBotsSettings — a list of labels that arrives as one text", () =>
     await addLabel("Bug,, urgent , ,security");
 
     expect(await enableAndReadFilter()).toEqual(["bug", "urgent", "security"]);
+  });
+
+  it("keeps suffix patterns with different byte lengths even if they fold together", async () => {
+    renderPanel();
+    await selectRepoAndBot();
+    await addLabel("*K, *K, *k");
+    expect(await enableAndReadFilter()).toEqual(["*K", "*K"]);
+  });
+
+  it("keeps distinct suffixes when lowercasing expands a character", async () => {
+    renderPanel();
+    await selectRepoAndBot();
+    await addLabel("*İi\u0307, *i\u0307İ");
+    expect(await enableAndReadFilter()).toEqual(["*İi\u0307", "*i\u0307İ"]);
   });
 
   it("keeps whole a stored label that holds a comma, while new entries are split", async () => {
@@ -282,7 +315,7 @@ describe("RepoBotsSettings — a list of labels that arrives as one text", () =>
   });
 
   it("takes a pasted list longer than one label's length without cutting it", async () => {
-    const labels = Array.from({ length: 40 }, (_, i) => `team/label-number-${i}`);
+    const labels = Array.from({ length: 210 }, (_, i) => `team/label-number-${i}`);
     renderPanel();
     await selectRepoAndBot();
     await addLabel(labels.join(", "));
@@ -302,7 +335,7 @@ describe("RepoBotsSettings — the label filter of a repo already enabled", () =
     await field();
 
     expect(chips()).toEqual(["securite", "bug"]);
-    expect(storedLine()).toBe("Label filter on this repo: securite, bug");
+    expect(storedLine()).toBe("Label filter on this repo: securite, bug — Enable keeps it.");
   });
 
   it("states nothing about the filter when the field is left untouched", async () => {
@@ -312,6 +345,61 @@ describe("RepoBotsSettings — the label filter of a repo already enabled", () =
     expect(chips()).toEqual(["securite", "bug"]);
 
     // An echoed list would be a write: omitted, the server keeps its own.
+    expect(await enableAndReadFilter()).toBeUndefined();
+  });
+
+  it("keeps the button still until click, then sends a long draft once and retains it on error", async () => {
+    enableMock.mockRejectedValueOnce(new Error("retry"));
+    renderPanel();
+    await selectRepoAndBot();
+    const input = (await field()) as HTMLInputElement;
+    const label = "team/" + "x".repeat(115);
+    input.focus();
+    fireEvent.change(input, { target: { value: label } });
+    expect(fireEvent.mouseDown(enableButton())).toBe(false);
+    expect(enableMock).not.toHaveBeenCalled();
+    expect(chips()).toEqual(["securite", "bug"]);
+    fireEvent.mouseUp(enableButton());
+    expect(await enableAndReadFilter()).toEqual(["securite", "bug", label]);
+    expect(chips()).toEqual(["securite", "bug", label]);
+    expect(input.value).toBe("");
+  });
+
+  it("does not remove a stored label on backspace in the empty input", async () => {
+    renderPanel();
+    await selectRepoAndBot();
+    fireEvent.keyDown(await field(), { key: "Backspace" });
+    expect(chips()).toEqual(["securite", "bug"]);
+    expect(await enableAndReadFilter()).toBeUndefined();
+  });
+
+  it("preserves stored blanks, duplicates and comma labels when adding new entries", async () => {
+    const held = ["bug", "Bug", " ", "", "two, words"];
+    integrationsMock.mockResolvedValue([integration({ label_allowlist: held })]);
+    renderPanel();
+    await selectRepoAndBot();
+    await addLabel("Bug, , urgent,URGENT");
+    expect(storedLine()).toContain('bug, Bug, " ", "", "two, words"');
+    expect(await enableAndReadFilter()).toEqual([...held, "urgent"]);
+  });
+
+  it("disables the field and the remove controls during an enable", async () => {
+    enableMock.mockImplementationOnce(() => new Promise(() => {}));
+    renderPanel();
+    await selectRepoAndBot();
+    const input = (await field()) as HTMLInputElement;
+    fireEvent.click(enableButton());
+    await waitFor(() => expect(input.disabled).toBe(true));
+    const remove = screen.getByRole("button", { name: "Remove bug" }) as HTMLButtonElement;
+    expect(remove.disabled).toBe(true);
+  });
+
+  it("releases a restored list even when the API stored duplicate and blank entries", async () => {
+    integrationsMock.mockResolvedValue([integration({ label_allowlist: ["bug", "Bug", ""] })]);
+    renderPanel();
+    await selectRepoAndBot();
+    await addLabel("urgent");
+    fireEvent.click(screen.getByRole("button", { name: "Remove urgent" }));
     expect(await enableAndReadFilter()).toBeUndefined();
   });
 
@@ -348,12 +436,16 @@ describe("RepoBotsSettings — the label filter of a repo already enabled", () =
   });
 
   it("states nothing once an edit is undone back to the stored list", async () => {
-    renderPanel();
+    const client = renderPanel();
     await selectRepoAndBot();
     await addLabel("urgent");
     fireEvent.click(screen.getByRole("button", { name: "Remove urgent" }));
     expect(chips()).toEqual(["securite", "bug"]);
-    expect(storedLine()).toBe("Label filter on this repo: securite, bug");
+    expect(storedLine()).toBe("Label filter on this repo: securite, bug — Enable keeps it.");
+
+    integrationsMock.mockResolvedValue([integration({ label_allowlist: ["other admin"] })]);
+    await client.invalidateQueries({ queryKey: INTEGRATIONS_KEY });
+    await waitFor(() => expect(chips()).toEqual(["other admin"]));
 
     expect(await enableAndReadFilter()).toBeUndefined();
   });
@@ -394,7 +486,7 @@ describe("RepoBotsSettings — a label filter the panel cannot read", () => {
     const client = renderPanel();
     await selectRepoAndBot();
     await field();
-    expect(storedLine()).toBe("Label filter on this repo: securite");
+    expect(storedLine()).toBe("Label filter on this repo: securite — Enable keeps it.");
 
     integrationsMock.mockImplementationOnce(() => new Promise<ForgeIntegration[]>(() => {}));
     void client.invalidateQueries({ queryKey: INTEGRATIONS_KEY });
@@ -422,6 +514,70 @@ describe("RepoBotsSettings — a label filter the panel cannot read", () => {
     expect(chips()).toEqual(["securite"]);
     expect(enableButton().disabled).toBe(false);
     expect(await enableAndReadFilter()).toEqual(["securite"]);
+  });
+
+  it("does not discard an edit equal to a cached list while a new read is pending", async () => {
+    integrationsMock.mockResolvedValue([integration({ label_allowlist: ["bug"] })]);
+    const client = renderPanel();
+    await selectRepoAndBot();
+    await addLabel("urgent");
+    integrationsMock.mockImplementationOnce(() => new Promise(() => {}));
+    void client.invalidateQueries({ queryKey: INTEGRATIONS_KEY });
+    await screen.findByText(CHECKING);
+    fireEvent.click(screen.getByRole("button", { name: "Remove urgent" }));
+    expect(chips()).toEqual(["bug"]);
+    expect(await enableAndReadFilter()).toEqual(["bug"]);
+  });
+
+  it("preserves an edit made while a successful query is paused offline", async () => {
+    integrationsMock.mockResolvedValue([integration({ label_allowlist: ["ops"] })]);
+    const client = renderPanel();
+    await selectRepoAndBot();
+    await addLabel("draft");
+    onlineManager.setOnline(false);
+    try {
+      void client.invalidateQueries({ queryKey: INTEGRATIONS_KEY });
+      await waitFor(() => expect(client.getQueryState(INTEGRATIONS_KEY)?.fetchStatus).toBe("paused"));
+      fireEvent.click(screen.getByRole("button", { name: "Remove draft" }));
+      integrationsMock.mockResolvedValue([integration({ label_allowlist: ["admin"] })]);
+      onlineManager.setOnline(true);
+      await waitFor(() => expect(storedLine()).toMatch(/admin/));
+      expect(chips()).toEqual(["ops"]);
+      expect(await enableAndReadFilter()).toEqual(["ops"]);
+    } finally {
+      onlineManager.setOnline(true);
+    }
+  });
+
+  it("retains uncommitted text during a refetch and applies it to the updated list", async () => {
+    integrationsMock.mockResolvedValue([integration({ label_allowlist: ["bug"] })]);
+    const client = renderPanel();
+    await selectRepoAndBot();
+    await addLabel("draft");
+    fireEvent.click(screen.getByRole("button", { name: "Remove draft" }));
+    const input = (await field()) as HTMLInputElement;
+    input.focus();
+    fireEvent.change(input, { target: { value: "urgent" } });
+    let finish!: (rows: ForgeIntegration[]) => void;
+    integrationsMock.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const refetch = client.invalidateQueries({ queryKey: INTEGRATIONS_KEY });
+    await screen.findByText(CHECKING);
+    expect(screen.queryByLabelText(FIELD)).toBe(input);
+    finish([integration({ label_allowlist: ["other admin"] })]);
+    await refetch;
+    await waitFor(() => expect(chips()).toEqual(["other admin"]));
+    expect(input.value).toBe("urgent");
+    expect(await enableAndReadFilter()).toEqual(["other admin", "urgent"]);
+  });
+
+  it("can explicitly clear the dormant filter Enable would restore for a legacy hook", async () => {
+    integrationsMock.mockResolvedValue([integration({ label_allowlist_on_enable: ["old"] })]);
+    renderPanel();
+    await selectRepoAndBot();
+    await screen.findByText(/No active label filter. Saved filter for Enable:/);
+    expect(chips()).toEqual(["old"]);
+    fireEvent.click(screen.getByRole("button", { name: "Remove old" }));
+    expect(await enableAndReadFilter()).toEqual([]);
   });
 
   it("keeps an edited filter on screen when the re-read fails, and says what Enable does with it", async () => {

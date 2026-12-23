@@ -63,12 +63,52 @@ func (s *Server) handleListForgeRepoBots(w http.ResponseWriter, r *http.Request)
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}
-	if list == nil {
-		list = []forge.RepoIntegration{}
+	// A webhook PATCH can change issue triggers without touching the
+	// integration. Read the team's configs once, keyed by the exact hook
+	// the integration uses. A failed read must not look like no filter.
+	byHook := make(map[string]*webhooks.Config)
+	if slices.ContainsFunc(list, func(ri forge.RepoIntegration) bool { return ri.WebhookID != "" }) {
+		if s.webhookConfigs == nil {
+			httpError(w, http.StatusServiceUnavailable, "webhook settings unavailable")
+			return
+		}
+		configs, err := s.webhookConfigs.ListByTenant(r.Context(), teamID)
+		if err != nil {
+			httpError(w, http.StatusServiceUnavailable, "webhook settings unavailable")
+			return
+		}
+		for i := range configs {
+			cfg := &configs[i]
+			if cfg.TenantID == teamID && cfg.ID != "" {
+				byHook[cfg.ID] = cfg
+			}
+		}
+	}
+	type repoBotView struct {
+		forge.RepoIntegration
+		AutoImplementOnOpen    bool     `json:"auto_implement_on_open,omitempty"`
+		LabelAllowlistOnEnable []string `json:"label_allowlist_on_enable,omitempty"`
+	}
+	rows := make([]repoBotView, len(list))
+	for i, ri := range list {
+		rows[i].RepoIntegration = ri
+		cfg := byHook[ri.WebhookID]
+		if cfg == nil || (cfg.ProvisionIntegrationID != "" && cfg.ProvisionIntegrationID != ri.ID) {
+			continue
+		}
+		// Dispatch reads the config directly. Both a legacy nil and an
+		// explicit [] admit any label, even over a stale integration pin.
+		rows[i].LabelAllowlist = cfg.LabelAllowlist
+		// Provision restores the integration pin for a legacy nil only.
+		// Expose it separately so an operator can explicitly clear it.
+		if cfg.LabelAllowlist == nil {
+			rows[i].LabelAllowlistOnEnable = ri.LabelAllowlist
+		}
+		rows[i].AutoImplementOnOpen = cfg.AutoImplementOnOpen
 	}
 	writeJSON(w, struct {
-		Integrations []forge.RepoIntegration `json:"integrations"`
-	}{Integrations: list})
+		Integrations []repoBotView `json:"integrations"`
+	}{Integrations: rows})
 }
 
 type forgeEnableReq struct {

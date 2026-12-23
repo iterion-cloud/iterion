@@ -33,6 +33,18 @@ function fill(label: string, value: string) {
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 }
 
+it.each(["connect", "relogin"])("identifies the saved login fields for %s", async (flow) => {
+  bindings();
+  if (flow === "connect") {
+    render(<CloudConnectModal open onClose={vi.fn()} onConnected={vi.fn()} />);
+  } else {
+    render(<CloudReloginModal connId="conn" onClose={vi.fn()} />);
+    await screen.findByDisplayValue("u@example.test");
+  }
+  expect(screen.getByLabelText("Email").getAttribute("autocomplete")).toBe("username");
+  expect(screen.getByLabelText("Password").getAttribute("autocomplete")).toBe("current-password");
+});
+
 it("waits for recovery verification after a password challenge", async () => {
   const app = bindings();
   const onConnected = vi.fn();

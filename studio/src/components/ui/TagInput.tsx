@@ -8,6 +8,13 @@ interface Props {
   id?: string;
   placeholder?: string;
   disabled?: boolean;
+  /** Require an explicit removal for lists that control behaviour. */
+  removeOnBackspace?: boolean;
+  /** Control pending text when a submit also needs the uncommitted tag. */
+  pending?: { text: string; onChange: (text: string) => void };
+  /** Parse additions (including pasted lists) against the held tags.
+   *  The parser owns deduplication and length policy for this field. */
+  parseAdditions?: (held: string[], raw: string) => string[];
   /** Optional max length per tag (chars). A longer tag is cut on commit
    *  with nothing said, so a caller sets it for values whose readability is
    *  the point (`labels:`, run tags). A `literalValues` list is exempt from
@@ -39,13 +46,24 @@ export function TagInput({
   id,
   placeholder = "Add tag…",
   disabled = false,
+  removeOnBackspace = true,
+  pending,
+  parseAdditions,
   maxTagLength = 64,
   literalValues = false,
 }: Props) {
-  const [draft, setDraft] = useState("");
+  const [localText, setLocalText] = useState("");
+  const draft = pending?.text ?? localText;
+  const setDraft = pending?.onChange ?? setLocalText;
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   const commit = (raw: string) => {
+    if (parseAdditions) {
+      const additions = parseAdditions(value, raw);
+      if (additions.length) onChange([...value, ...additions]);
+      setDraft("");
+      return;
+    }
     // A literal crosses whole; only a label is cut to length (maxTagLength).
     const trimmed = literalValues ? raw.trim() : raw.trim().slice(0, maxTagLength);
     if (!trimmed) return;
@@ -72,7 +90,7 @@ export function TagInput({
       commit(draft);
       return;
     }
-    if (e.key === "Backspace" && draft === "" && value.length > 0) {
+    if (removeOnBackspace && e.key === "Backspace" && draft === "" && value.length > 0) {
       e.preventDefault();
       remove(value.length - 1);
     }
@@ -87,11 +105,12 @@ export function TagInput({
       {value.map((tag, i) => (
         <span
           key={`${tag}-${i}`}
-          className="inline-flex items-center gap-1 bg-surface-2 text-fg-default rounded-full px-2 py-0.5 text-micro"
+          className="inline-flex max-w-full items-center gap-1 bg-surface-2 text-fg-default rounded-full px-2 py-0.5 text-micro"
         >
-          {tag}
+          <span className="min-w-0 [overflow-wrap:anywhere]">{tag}</span>
           <button
             type="button"
+            disabled={disabled}
             aria-label={`Remove ${tag}`}
             onClick={(e) => {
               e.stopPropagation();
@@ -111,6 +130,17 @@ export function TagInput({
         disabled={disabled}
         placeholder={value.length === 0 ? placeholder : ""}
         onChange={(e) => setDraft(e.target.value)}
+        onPaste={(e) => {
+          if (!parseAdditions || disabled) return;
+          // A single-line input strips line breaks before onChange sees them.
+          const text = e.clipboardData.getData("text/plain");
+          if (!/[,\r\n\t]/.test(text)) return;
+          e.preventDefault();
+          const { selectionStart, selectionEnd } = e.currentTarget;
+          const before = draft.slice(0, selectionStart ?? draft.length);
+          const after = draft.slice(selectionEnd ?? draft.length);
+          commit(before + text + after);
+        }}
         onKeyDown={onKeyDown}
         onBlur={() => commit(draft)}
         className="flex-1 min-w-[6rem] bg-transparent text-xs outline-none placeholder:text-fg-subtle"

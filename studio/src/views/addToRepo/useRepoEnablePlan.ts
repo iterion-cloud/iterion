@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 
 import type { BotEntryWithSchema } from "@/api/bots";
@@ -11,7 +11,7 @@ import {
 } from "@/api/forgeConnections";
 import { errorMessage } from "@/lib/errorHints";
 import { hookBaseProblem } from "@/lib/hookBase";
-import { labelFilterChange, storedLabelFilter } from "@/lib/labelFilter";
+import { labelFilterChange, newLabelEntries, storedLabelFilter } from "@/lib/labelFilter";
 import { hasSchedule, scheduleCronFor } from "@/lib/triggers";
 
 /** What the operator chose for one repo: per-bot crons, the merge-gate
@@ -20,9 +20,15 @@ export interface RepoSettingsDraft {
   crons: Record<string, string>;
   gateOn: boolean;
   labelDraft: string[] | null;
+  labelText: string;
 }
 
-export const FRESH_DRAFT: RepoSettingsDraft = { crons: {}, gateOn: true, labelDraft: null };
+export const FRESH_DRAFT: RepoSettingsDraft = {
+  crons: {},
+  gateOn: true,
+  labelDraft: null,
+  labelText: "",
+};
 
 /** The enable call's settings arguments, in enableForgeRepoBots order. */
 export interface EnableRequest {
@@ -73,6 +79,7 @@ export function useRepoEnablePlan({
   bots,
   selectedBots,
   draft,
+  onDraftChange,
 }: {
   teamID: string;
   conn: Pick<ForgeConnection, "id" | "webhook_base_url">;
@@ -81,6 +88,7 @@ export function useRepoEnablePlan({
   bots: BotEntryWithSchema[];
   selectedBots: string[];
   draft: RepoSettingsDraft;
+  onDraftChange: (update: (d: RepoSettingsDraft) => RepoSettingsDraft) => void;
 }): RepoEnablePlan {
   // The team's integrations, ALWAYS read here, under the Integrations tab's
   // own cache key: whether a list is fresh is a fact about the read, and only
@@ -97,7 +105,8 @@ export function useRepoEnablePlan({
   });
   // Settled, hence a fact: a cache entry in error, or one being refetched, is
   // unknown however much data sits beside it.
-  const integrationsReady = integrationsQuery.isSuccess && !integrationsQuery.isFetching;
+  // A paused offline refetch also has isFetching=false and may carry old data.
+  const integrationsReady = integrationsQuery.isSuccess && integrationsQuery.fetchStatus === "idle";
   const knownIntegrations = integrationsQuery.data;
   const integrationsError = integrationsQuery.isError
     ? errorMessage(integrationsQuery.error)
@@ -185,12 +194,31 @@ export function useRepoEnablePlan({
   // the operator has edited it, the field stays through later reads — an edit
   // that left the screen would either be dropped or hold Enable hostage to a
   // read that may never settle.
-  const offersLabelFilter = repo !== "" && (integrationsReady || draft.labelDraft !== null);
-  const storedLabels = storedLabelFilter(existing);
+  const offersLabelFilter =
+    repo !== "" &&
+    (integrationsReady || draft.labelDraft !== null || draft.labelText !== "");
+  const storedLabels = existing?.label_allowlist_on_enable ?? storedLabelFilter(existing);
   const shownLabels = draft.labelDraft ?? storedLabels;
+  // A click must use the same list as Enter, even before blur commits a chip.
+  const additions = draft.labelText ? newLabelEntries(shownLabels, draft.labelText) : [];
+  const edited = additions.length ? [...shownLabels, ...additions] : draft.labelDraft;
   // What Enable states about the filter: nothing while the list on screen is
   // the stored one — which an untouched field always is, on screen or not.
-  const labelChange = labelFilterChange(storedLabels, shownLabels);
+  const labelChange =
+    edited === null
+      ? undefined
+      : labelFilterChange(integrationsReady ? storedLabels : undefined, edited);
+  // Once an edit cancels out, follow subsequent reads again. Keeping an
+  // equal copy here would overwrite a later edit by a different admin.
+  useEffect(() => {
+    if (
+      draft.labelDraft !== null &&
+      integrationsReady &&
+      labelFilterChange(storedLabels, draft.labelDraft) === undefined
+    ) {
+      onDraftChange((d) => (d.labelDraft === draft.labelDraft ? { ...d, labelDraft: null } : d));
+    }
+  }, [draft.labelDraft, integrationsReady, storedLabels, onDraftChange]);
   // The same statement in the operator's words, said next to the stored list.
   const labelChangeEffect =
     labelChange === undefined
