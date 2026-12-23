@@ -59,6 +59,13 @@ func CheckFleet(ctx context.Context, reader FleetReader, required []string) erro
 // A draining runner still finishes the run it holds, and a runner below the
 // epoch may still hold one it took before the fence: both write the store.
 //
+// It is a point-in-time witness: one read of the registry and never a
+// watch, even when the reader is a FleetWatcher, so a process that
+// registers, or joins and leaves, after that read goes unseen. The first
+// claim of a FleetGuard step watches instead: Runner.guardClaim checks the
+// registry, every intervening registration included, over 2*ClockSkew. A
+// claim-time use goes through that watch, not through this function.
+//
 // The census of the exact-births step requires an empty registry instead
 // (ADR-181 D6), which this barrier refuses as having no live server.
 // Composing the two is the step's (P15), not this barrier's.

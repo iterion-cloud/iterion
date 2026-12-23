@@ -15,6 +15,13 @@ ledger: [migration runner](../ops/migration-runner.md).
 of the fleet registry, every member held to the token, every refusal joined
 in one error.
 
+It is a point-in-time witness: it never watches the registry, even when its
+reader is a `FleetWatcher`, so a process that registers, or joins and
+leaves, after the read goes unseen. The first claim of a `FleetGuard` step
+watches instead: `Runner.guardClaim` runs `checkMembers` over a `WatchFleet`
+window of 2×`ClockSkew`, every intervening registration included. A
+claim-time use goes through that watch, not through this function.
+
 | Fleet | Answer |
 |---|---|
 | no reader | refused |
@@ -93,14 +100,15 @@ The two answer different questions:
 - the census: no process is live while the step applies;
 - the barrier: every process that is live carries the token.
 
-A `FleetGuard` step runs `CheckFleet` on its `Requirements.Capabilities`
-before its census and at its claim, so a step that only named the token
-there would refuse the empty registry its own census requires. Composing
-the two is P15's (#3967), with the step itself, its abort and the
-capability-subset boot floor: which moment of the step each one guards, and
-how the barrier's no-live-server rule meets the census's empty-registry
-rule. P14 ships the barrier, the tokens in presence and this page; no
-step's `Requirements` names the token yet.
+A `FleetGuard` step holds its `Requirements.Capabilities` with `CheckFleet`
+before its census and with `checkMembers` over the `WatchFleet` window at
+its first claim, so a step that only named the token there would refuse the
+empty registry its own census requires. Composing the two is P15's (#3967),
+with the step itself, its abort and the capability-subset boot floor: which
+moment of the step each one guards, and how the barrier's no-live-server
+rule meets the census's empty-registry rule. P14 ships the barrier, the
+tokens in presence and this page; no step's `Requirements` names the token
+yet.
 
 ## The other readers of the capabilities
 
@@ -109,7 +117,7 @@ Answered by grep (`NewPresence(`; `\.Capabilities` under `cmd/iterion`,
 
 | Reader | Treatment |
 |---|---|
-| `checkResetPolicy` (`cmd/iterion/admin_mfa_guard.go`), the offline MFA override | holds every member's capabilities, and the ledger's, against `advertisedCapabilities()`: this binary must understand every capability a live process advertises, so a member advertising a token this binary advertises too is understood |
+| `checkResetPolicy` (`cmd/iterion/admin_mfa_guard.go`), the offline MFA override | holds every member's capabilities (under `--assume-applied`), every apply the ledger lists and each sealing and MFA step's entry against `advertisedCapabilities()`: this binary must understand every capability a live process advertises, so a token this binary advertises too is understood |
 | `CheckFleet`, `checkMembers` (`pkg/migrate`) | unchanged: a superset of the requirement passes |
 | `GET /api/admin/fleet` (`pkg/server/admin_fleet_routes.go`) | unchanged: it displays the records |
 | the engine floor | unchanged: it reads builds, epochs and the draining mark |
@@ -130,5 +138,5 @@ assertion under the mutation it names.
 | `TestExactBirthsBarrierAcceptsAFleetThatAdvertisesTheToken` | `pkg/migrate` | the barrier refuses every fleet |
 | `TestAdvertisedCapabilitiesAreTheEpochsThenTheTokens` | `cmd/iterion` | the tokens dropped |
 | `TestEveryPresenceRecordAdvertisesTheCapabilityTokens` | `cmd/iterion` | `runRunner` or `runServer` back to `compiledEpoch().Capabilities...` (an AST scan) |
-| `TestOfflineResetUnderstandsTheCapabilityTokensItAdvertises` | `cmd/iterion` | the override's `have` back to `compiledEpoch()` |
+| `TestOfflineResetUnderstandsTheCapabilityTokensItAdvertises` | `cmd/iterion` | the override's `have` back to `compiledEpoch().Capabilities` at its fleet check, its ledger listing check or its step entry check, each alone |
 | `TestFleetRecordCarriesTheCapabilityTokens` | `pkg/queue/nats` | the token dropped by the write, by `FleetMembers` or by a `WatchFleet` revision's decode; this change adds no code on that path |
