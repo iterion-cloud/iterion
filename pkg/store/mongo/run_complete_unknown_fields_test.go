@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -320,4 +321,122 @@ func TestMongoLaunchCompletionOfAMovedRunIsTheGuardsAnswer(t *testing.T) {
 	if err := second.Write(ctx); !errors.Is(err, store.ErrRunDataBindingRequired) {
 		t.Fatalf("an unbound completion of a run moved since its read: %v, want the fence's ErrRunDataBindingRequired", err)
 	}
+}
+
+// otherFieldSpellings are keys a reader of this binary takes for a known run
+// field, each with the value a writer this binary does not know stores under
+// it: an ASCII case of error, workflow_name with U+212A KELVIN SIGN, which
+// lowercases to k (the driver decodes both as the field), status with U+017F
+// LATIN SMALL LETTER LONG S, which folds to s (the exact record codec refuses
+// it), and an ASCII case of the execution context's launch_surface.
+var otherFieldSpellings = bson.M{
+	"Error":                            "stored error",
+	"wor\u212Aflow_name":               "wf-stored",
+	"\u017Ftatus":                      "stored status",
+	"execution_context.Launch_Surface": "stored surface",
+}
+
+// injectOtherFieldSpellings writes otherFieldSpellings into run id without
+// moving its version.
+func injectOtherFieldSpellings(t *testing.T, ctx context.Context, s *Store, id string) {
+	t.Helper()
+	if res, err := s.runs.UpdateOne(ctx, bson.M{"_id": id}, bson.M{"$set": otherFieldSpellings}); err != nil || res.ModifiedCount != 1 {
+		t.Fatalf("write other spellings of known fields into %s: %+v, %v", id, res, err)
+	}
+}
+
+// requireNoOtherFieldSpelling fails, one subtest per key, unless the stored
+// document of run id holds no otherFieldSpellings key.
+func requireNoOtherFieldSpelling(t *testing.T, ctx context.Context, s *Store, id, after string) {
+	t.Helper()
+	raw, err := s.runs.FindOne(ctx, bson.M{"_id": id}).Raw()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range slices.Sorted(maps.Keys(otherFieldSpellings)) {
+		t.Run(path, func(t *testing.T) {
+			if got, err := raw.LookupErr(strings.Split(path, ".")...); err == nil {
+				t.Fatalf("%s wrote %s = %v, another spelling of a known field", after, path, got)
+			}
+		})
+	}
+}
+
+// TestMongoLaunchCompletionWritesNoOtherSpellingOfAKnownField: a key the
+// stored document holds that a reader of this binary takes for a known field
+// is that field's, no field to keep. The completion of a legacy record whose
+// decode reads such keys writes none, and the run reads the seal's values. A
+// protocol-1 record that gains them between the seal and its Write reads back
+// after the completion. The whole-document save drops them too, through the
+// same merge (preserveUnknownBSON).
+func TestMongoLaunchCompletionWritesNoOtherSpellingOfAKnownField(t *testing.T) {
+	launch := store.Run{ID: "spelled", WorkflowName: "wf", ExecutionContext: unknownLaunchContext()}
+	t.Run("legacy record", func(t *testing.T) {
+		s, ctx := valueFormatMongo(t, true)
+		if _, err := s.CreateRun(ctx, launch.ID, launch.WorkflowName, nil); err != nil {
+			t.Fatal(err)
+		}
+		injectOtherFieldSpellings(t, ctx, s, launch.ID)
+		bound, born, err := store.ObserveRun(ctx, s, launch.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if born.Error != "stored error" || born.WorkflowName != "wf-stored" || born.ExecutionContext == nil || born.ExecutionContext.LaunchSurface != "stored surface" {
+			t.Fatalf("the legacy record reads error %q, workflow %q, execution context %+v: want the other spellings read as their fields", born.Error, born.WorkflowName, born.ExecutionContext)
+		}
+		if _, err := store.PersistLaunchCompletion(bound, s, mongoKeyedLaunch(t, ctx, launch), born); err != nil {
+			t.Fatalf("the completion of a legacy record: %v", err)
+		}
+		requireNoOtherFieldSpelling(t, ctx, s, launch.ID, "the completion")
+		_, completed, err := store.ObserveRun(ctx, s, launch.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if completed.Error != "" || completed.WorkflowName != "wf" || completed.Status != store.RunStatusQueued || completed.ExecutionContext == nil || completed.ExecutionContext.LaunchSurface != "" {
+			t.Fatalf("the completed run reads error %q, workflow %q, status %s, execution context %+v: want the seal's none, wf, queued, no launch surface", completed.Error, completed.WorkflowName, completed.Status, completed.ExecutionContext)
+		}
+	})
+	t.Run("protocol-1 record", func(t *testing.T) {
+		s, ctx := exactCompletionMongo(t)
+		bound, born := mongoBornKeyed(t, ctx, s, launch)
+		completion, err := s.SealRunLaunchCompletion(ctx, mongoKeyedLaunch(t, ctx, launch), born)
+		if err != nil {
+			t.Fatal(err)
+		}
+		injectOtherFieldSpellings(t, ctx, s, launch.ID)
+		if err := completion.Write(bound); err != nil {
+			t.Fatalf("the completion of a protocol-1 record: %v", err)
+		}
+		requireNoOtherFieldSpelling(t, ctx, s, launch.ID, "the completion")
+		_, completed, err := store.ObserveRun(ctx, s, launch.ID)
+		if err != nil {
+			t.Fatalf("the completed run does not read back: %v", err)
+		}
+		requireMongoCompletionOf(t, completed, born, store.RunStatusQueued)
+		if completed.Error != "" || completed.WorkflowName != "wf" || completed.ExecutionContext == nil || completed.ExecutionContext.LaunchSurface != "" {
+			t.Fatalf("the completed run reads error %q, workflow %q, execution context %+v: want the seal's none, wf, no launch surface", completed.Error, completed.WorkflowName, completed.ExecutionContext)
+		}
+	})
+	t.Run("save", func(t *testing.T) {
+		s, ctx := valueFormatMongo(t, true)
+		if _, err := s.CreateRun(ctx, launch.ID, launch.WorkflowName, nil); err != nil {
+			t.Fatal(err)
+		}
+		injectOtherFieldSpellings(t, ctx, s, launch.ID)
+		bound, r, err := store.ObserveRun(ctx, s, launch.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SaveRun(bound, r); err != nil {
+			t.Fatalf("the save: %v", err)
+		}
+		requireNoOtherFieldSpelling(t, ctx, s, launch.ID, "the save")
+		_, saved, err := store.ObserveRun(ctx, s, launch.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if saved.WorkflowName != "wf-stored" || saved.ExecutionContext == nil || saved.ExecutionContext.LaunchSurface != "stored surface" {
+			t.Fatalf("the saved run reads workflow %q, execution context %+v: want the values the save was given", saved.WorkflowName, saved.ExecutionContext)
+		}
+	})
 }

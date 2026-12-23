@@ -38,6 +38,28 @@ func bsonStructFields(typ reflect.Type) map[string]reflect.Type {
 	return fields
 }
 
+// bsonKnownKey reports whether a stored key spells a field of fields, a
+// struct's bson field names: the name itself; a key whose strings.ToLower is
+// one, which the driver's struct codec decodes as that field; or a key
+// strings.EqualFold to one, which the exact record codec refuses in a record
+// it plans (a noncanonical structural key). Such a key is no unknown field
+// to keep: kept, it is read in the field's place, or leaves the record
+// undecodable.
+func bsonKnownKey(fields map[string]reflect.Type, key string) bool {
+	if _, known := fields[key]; known {
+		return true
+	}
+	if _, known := fields[strings.ToLower(key)]; known {
+		return true
+	}
+	for name := range fields {
+		if strings.EqualFold(key, name) {
+			return true
+		}
+	}
+	return false
+}
+
 // bsonDocument is value as a map of its entries: a map as it is, a bson.D
 // read into one (the last entry of a repeated key wins).
 func bsonDocument(value any) (bson.M, bool) {
@@ -82,7 +104,9 @@ func runPreimageForMerge(raw bson.Raw) (bson.M, error) {
 // preserveUnknownBSON keeps fields absent from this writer's Go schema.
 // Known fields remain authoritative: omission clears an omitempty field,
 // dropping a map key deletes that entry, and clearing a subtree deletes its
-// extensions too. Maps of arbitrary output/inputs are payload, not schemas.
+// extensions too. A previous key that spells a known field another way
+// (bsonKnownKey) is that field's, never kept. Maps of arbitrary
+// output/inputs are payload, not schemas.
 // A replacement document that is a bson.D stays one, in its own key order
 // at every depth, the kept unknown keys after its own in key byte order: a
 // replacement merged with a previous document holding nothing unknown
@@ -108,7 +132,7 @@ func preserveUnknownBSON(previous, replacement any, typ reflect.Type) (any, erro
 		if typ.Kind() == reflect.Struct {
 			fields := bsonStructFields(typ)
 			for key, value := range old {
-				if _, known := fields[key]; !known {
+				if !bsonKnownKey(fields, key) {
 					if _, supplied := next[key]; !supplied {
 						next[key] = value
 					}
@@ -199,8 +223,8 @@ func preserveUnknownBSON(previous, replacement any, typ reflect.Type) (any, erro
 // preserveUnknownOrdered is preserveUnknownBSON of a replacement document
 // that is a bson.D, typ a struct or a map: a new bson.D holding next's
 // entries in next's order, each known one merged with old's entry of its key,
-// then, for a struct, old's keys typ does not know and next does not supply,
-// in key byte order.
+// then, for a struct, old's keys that spell no field of typ (bsonKnownKey)
+// and next does not supply, in key byte order.
 func preserveUnknownOrdered(old bson.M, next bson.D, typ reflect.Type) (bson.D, error) {
 	var fields map[string]reflect.Type
 	if typ.Kind() == reflect.Struct {
@@ -237,7 +261,7 @@ func preserveUnknownOrdered(old bson.M, next bson.D, typ reflect.Type) (bson.D, 
 		return out, nil
 	}
 	for _, key := range slices.Sorted(maps.Keys(old)) {
-		if _, known := fields[key]; !known && !supplied[key] {
+		if !bsonKnownKey(fields, key) && !supplied[key] {
 			out = append(out, bson.E{Key: key, Value: old[key]})
 		}
 	}

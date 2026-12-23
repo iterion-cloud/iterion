@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -236,5 +237,135 @@ func TestRunPreimageForMergeDropsWhatTheReplacementDecides(t *testing.T) {
 		if !reflect.DeepEqual(got[e.Key], e.Value) {
 			t.Errorf("the prepared stored document holds %s = %#v, want %#v", e.Key, got[e.Key], e.Value)
 		}
+	}
+}
+
+// otherSpellings are keys a reader of this binary takes for a known run
+// field, each where the stored document holds it: an ASCII case of the
+// field's name, a name whose strings.ToLower is it (U+212A KELVIN SIGN and
+// U+0130 LATIN CAPITAL LETTER I WITH DOT ABOVE lowercase to k and i), which
+// the driver decodes as the field, and a name strings.EqualFold to it alone
+// (U+017F LATIN SMALL LETTER LONG S folds to s), which the exact record codec
+// refuses. orderedMergeSealed supplies workflow_name, status, launch_surface
+// and the namespace, and omits error and work_dir.
+var otherSpellings = []struct {
+	at, key string
+	value   any
+}{
+	{"", "wor\u212Aflow_name", "wf-stored"},
+	{"", "Error", "stored error"},
+	{"", "work_d\u0130r", "/stored"},
+	{"", "\u017Ftatus", "stored status"},
+	{"execution_context", "Launch_Surface", "stored surface"},
+	// The item keeps its namespace: a list item merges with the stored one
+	// whose known value it equals.
+	{"execution_context.business_stores.1", "Namespace", "two"},
+}
+
+// withOtherSpellings is the document sealed holding every otherSpellings key.
+func withOtherSpellings(t *testing.T, sealed []byte) []byte {
+	t.Helper()
+	var stored bson.D
+	if err := bson.Unmarshal(sealed, &stored); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range otherSpellings {
+		e := bson.E{Key: row.key, Value: row.value}
+		switch row.at {
+		case "":
+			stored = append(stored, e)
+		case "execution_context", "execution_context.business_stores.1":
+			i := slices.IndexFunc(stored, func(e bson.E) bool { return e.Key == "execution_context" })
+			ec := slices.Clone(stored[i].Value.(bson.D))
+			if row.at == "execution_context" {
+				stored[i].Value = append(ec, e)
+				continue
+			}
+			j := slices.IndexFunc(ec, func(e bson.E) bool { return e.Key == "business_stores" })
+			list := slices.Clone(ec[j].Value.(bson.A))
+			list[1] = append(slices.Clone(list[1].(bson.D)), e)
+			ec[j].Value = list
+			stored[i].Value = ec
+		default:
+			t.Fatalf("no document at %q", row.at)
+		}
+	}
+	raw, err := bson.Marshal(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+// TestPreserveUnknownBSONDropsOtherSpellingsOfKnownFields: a stored key a
+// reader of this binary takes for a known field is no unknown field to keep.
+// The merge drops each otherSpellings key, at the root, nested and in a list
+// item, whether the seal supplies the field or omits it: the merged document
+// is the sealed bytes, and it decodes to the seal's values.
+func TestPreserveUnknownBSONDropsOtherSpellingsOfKnownFields(t *testing.T) {
+	for _, f := range orderedMergeFormats {
+		t.Run(f.name, func(t *testing.T) { requireMergeDropsOtherSpellings(t, f.format) })
+	}
+}
+
+// requireMergeDropsOtherSpellings is
+// TestPreserveUnknownBSONDropsOtherSpellingsOfKnownFields in one format.
+func requireMergeDropsOtherSpellings(t *testing.T, format store.ValueFormat) {
+	sealed := orderedMergeSealed(t, format)
+	stored := withOtherSpellings(t, sealed)
+	var read struct {
+		WorkflowName     string `bson:"workflow_name"`
+		Error            string `bson:"error"`
+		WorkDir          string `bson:"work_dir"`
+		Status           string `bson:"status"`
+		ExecutionContext struct {
+			LaunchSurface string `bson:"launch_surface"`
+		} `bson:"execution_context"`
+	}
+	if err := bson.Unmarshal(stored, &read); err != nil {
+		t.Fatal(err)
+	}
+	if read.WorkflowName != "wf-stored" || read.Error != "stored error" || read.WorkDir != "/stored" || read.ExecutionContext.LaunchSurface != "stored surface" || read.Status != string(store.RunStatusQueued) {
+		t.Fatalf("the driver decodes the stored document as %+v: want every lowercasing spelling read as its field, the long s one not", read)
+	}
+	merged := bson.Raw(orderedMerge(t, stored, sealed))
+	for _, row := range otherSpellings {
+		doc := merged
+		if row.at != "" {
+			doc = merged.Lookup(strings.Split(row.at, ".")...).Document()
+		}
+		if _, err := doc.LookupErr(row.key); err == nil {
+			t.Errorf("the merged document holds %q at %q, another spelling of a known field", row.key, row.at)
+		}
+	}
+	if !bytes.Equal(merged, sealed) {
+		t.Errorf("the merged document:\n%s\nwant the sealed bytes:\n%s", merged, bson.Raw(sealed))
+	}
+	var r store.Run
+	if format == store.ExactValueFormat {
+		codec, err := store.ExactRecordCodec(store.ExactRun)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var longS bson.D
+		if err := bson.Unmarshal(sealed, &longS); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := bson.Marshal(append(longS, bson.E{Key: "\u017Ftatus", Value: "stored status"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var refused store.Run
+		if err := codec.DecodeBSON(t.Context(), raw, &refused); err == nil {
+			t.Fatal("the exact record codec decodes a record holding the long s spelling of status, want it refused")
+		}
+		if err := codec.DecodeBSON(t.Context(), merged, &r); err != nil {
+			t.Fatalf("decode the merged exact record: %v", err)
+		}
+	} else if err := bson.Unmarshal(merged, &r); err != nil {
+		t.Fatalf("decode the merged legacy record: %v", err)
+	}
+	if r.WorkflowName != "wf" || r.Error != "" || r.WorkDir != "" || r.Status != store.RunStatusQueued || r.ExecutionContext == nil || r.ExecutionContext.LaunchSurface != "api" {
+		t.Fatalf("the merged record decodes workflow_name %q, error %q, work_dir %q, status %q, execution context %+v: want the seal's wf, none, none, queued, launch surface api", r.WorkflowName, r.Error, r.WorkDir, r.Status, r.ExecutionContext)
 	}
 }
