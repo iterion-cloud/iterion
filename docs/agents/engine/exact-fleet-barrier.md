@@ -17,10 +17,13 @@ in one error.
 
 It is a point-in-time witness: it never watches the registry, even when its
 reader is a `FleetWatcher`, so a process that registers, or joins and
-leaves, after the read goes unseen. The first claim of a `FleetGuard` step
-watches instead: `Runner.guardClaim` runs `checkMembers` over a `WatchFleet`
-window of 2×`ClockSkew`, every intervening registration included. A
-claim-time use goes through that watch, not through this function.
+leaves, after the read goes unseen. The claims of a `FleetGuard` step go
+through `Runner.guardClaim` instead, which refuses them when no registry is
+bound. A claim (the first, a retry from the same census, or one after a
+re-census) and the resume of a claim whose acknowledgement was never
+recorded run `checkMembers` over a `WatchFleet` window of 2×`ClockSkew`,
+every intervening registration included; the resume of an acknowledged
+claim is held against one read (`CheckFleet`).
 
 | Fleet | Answer |
 |---|---|
@@ -101,14 +104,15 @@ The two answer different questions:
 - the barrier: every process that is live carries the token.
 
 A `FleetGuard` step holds its `Requirements.Capabilities` with `CheckFleet`
-before its census and with `checkMembers` over the `WatchFleet` window at
-its first claim, so a step that only named the token there would refuse the
-empty registry its own census requires. Composing the two is P15's (#3967),
-with the step itself, its abort and the capability-subset boot floor: which
-moment of the step each one guards, and how the barrier's no-live-server
-rule meets the census's empty-registry rule. P14 ships the barrier, the
-tokens in presence and this page; no step's `Requirements` names the token
-yet.
+before its census, with `checkMembers` over the `WatchFleet` window at each
+claim and at the resume of an unacknowledged one, and with `CheckFleet` at
+the resume of an acknowledged one, so a step that only named the token there
+would refuse the empty registry its own census requires. Composing the two
+is P15's (#3967), with the step itself, its abort and the capability-subset
+boot floor: which moment of the step each one guards, and how the barrier's
+no-live-server rule meets the census's empty-registry rule. P14 ships the
+barrier, the tokens in presence and this page; no step's `Requirements`
+names the token yet.
 
 ## The other readers of the capabilities
 
@@ -135,8 +139,8 @@ assertion under the mutation it names.
 | `TestExactBirthsBarrierRefusesAndNamesAMemberWithoutTheToken` | `pkg/migrate` | the barrier requires nothing |
 | `TestExactBirthsBarrierRefusesAnUnreadableRegistry` | `pkg/migrate` | `CheckFleet` passes an unreadable registry |
 | `TestExactBirthsBarrierCountsDrainingAndOldEpochMembers` | `pkg/migrate` | `checkMembers` skips a draining runner, or a runner below the servers' epoch |
-| `TestExactBirthsBarrierAcceptsAFleetThatAdvertisesTheToken` | `pkg/migrate` | the barrier refuses every fleet |
+| `TestExactBirthsBarrierAcceptsAFleetThatAdvertisesTheToken` | `pkg/migrate` | the barrier refuses every fleet, or also watches a `FleetWatcher` after its read |
 | `TestAdvertisedCapabilitiesAreTheEpochsThenTheTokens` | `cmd/iterion` | the tokens dropped |
 | `TestEveryPresenceRecordAdvertisesTheCapabilityTokens` | `cmd/iterion` | `runRunner` or `runServer` back to `compiledEpoch().Capabilities...` (an AST scan) |
-| `TestOfflineResetUnderstandsTheCapabilityTokensItAdvertises` | `cmd/iterion` | the override's `have` back to `compiledEpoch().Capabilities` at its fleet check, its ledger listing check or its step entry check, each alone |
+| `TestOfflineResetUnderstandsTheCapabilityTokensItAdvertises` | `cmd/iterion` | the override's `have` back to `compiledEpoch().Capabilities` at its fleet check, its ledger listing check or its step entry check, each alone; `have` holding the token whatever the seam answers, each "not advertised" arm emptying the seam |
 | `TestFleetRecordCarriesTheCapabilityTokens` | `pkg/queue/nats` | the token dropped by the write, by `FleetMembers` or by a `WatchFleet` revision's decode; this change adds no code on that path |

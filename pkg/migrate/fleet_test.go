@@ -400,7 +400,8 @@ func TestExactBirthsBarrierCountsDrainingAndOldEpochMembers(t *testing.T) {
 }
 
 // W4: a fleet whose every member advertises the token passes, draining and
-// old-epoch runners included; a fleet with no live server does not.
+// old-epoch runners included, from one read of a registry that could also be
+// watched and is not; a fleet with no live server does not.
 func TestExactBirthsBarrierAcceptsAFleetThatAdvertisesTheToken(t *testing.T) {
 	server := exactMember(queue.FleetRoleServer, "server-new", true)
 	server.Epoch = 5
@@ -413,6 +414,9 @@ func TestExactBirthsBarrierAcceptsAFleetThatAdvertisesTheToken(t *testing.T) {
 	f := &fleetProbe{members: []queue.FleetMember{server, runner, draining, fenced}}
 	if err := migrate.CheckExactBirthsFleet(t.Context(), f); err != nil {
 		t.Fatalf("the barrier refused a fleet that advertises %s everywhere: %v", store.ExactBirthsToken, err)
+	}
+	if f.reads != 1 || f.watches != 0 {
+		t.Fatalf("the barrier read the registry %d times and watched it %d times, want one read and no watch", f.reads, f.watches)
 	}
 	for _, members := range [][]queue.FleetMember{{}, {runner, draining}} {
 		err := migrate.CheckExactBirthsFleet(t.Context(), &fleetProbe{members: members})

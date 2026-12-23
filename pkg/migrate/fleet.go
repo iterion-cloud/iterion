@@ -61,10 +61,13 @@ func CheckFleet(ctx context.Context, reader FleetReader, required []string) erro
 //
 // It is a point-in-time witness: one read of the registry and never a
 // watch, even when the reader is a FleetWatcher, so a process that
-// registers, or joins and leaves, after that read goes unseen. The first
-// claim of a FleetGuard step watches instead: Runner.guardClaim checks the
-// registry, every intervening registration included, over 2*ClockSkew. A
-// claim-time use goes through that watch, not through this function.
+// registers, or joins and leaves, after that read goes unseen. The claims
+// of a FleetGuard step go through Runner.guardClaim instead, which refuses
+// them when no registry is bound. A claim (the first, a retry from the same
+// census, or one after a re-census) and the resume of a claim whose
+// acknowledgement was never recorded watch the registry over 2*ClockSkew,
+// every intervening registration included; the resume of an acknowledged
+// claim is held against one read (CheckFleet).
 //
 // The census of the exact-births step requires an empty registry instead
 // (ADR-181 D6), which this barrier refuses as having no live server.
