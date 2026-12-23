@@ -436,6 +436,12 @@ saw — there is no special-case retry path.
   The signing key lives at `<store>/.attachment-signing-key`.
   A protocol-1 run's URL also authenticates its birth: once the run ID is
   born again, the old URL is refused and serves none of the new run's bytes.
+  A URL minted through `/url` after the run's deletion carries no birth, as
+  the tombstone records none: like one minted for an absent ID, it opens a
+  later protocol-0 run of format 1.
+  An expired or malformed URL is refused before the run is read; for a
+  well-formed one, only the run's header is parsed before its signature
+  is checked.
 - Cloud: a SigV4-signed S3 GET URL valid for the same TTL.
 
 The bytes endpoint also accepts safe-Origin browser callers (no

@@ -129,8 +129,38 @@ func TestAttachmentHTTPFormatsAndOriginalSignedURL(t *testing.T) {
 			if w := get(next, fresh); w.Code != 200 || w.Body.String() != "successor" {
 				t.Fatalf("successor control %d %q", w.Code, w.Body.String())
 			}
-			if err := os.WriteFile(filepath.Join(st.Root(), "runs", "r", "run.json"), []byte(`{"id":"r","format_version":99}`), 0600); err != nil {
+			// A signature is checked before the run's record is decoded, and an
+			// expired or malformed one before run.json is read at all: a forged
+			// URL answers 403 on a record whose body does not decode, and an
+			// expired or malformed one on a header that does not parse.
+			freshURL, err := url.Parse(fresh)
+			if err != nil {
 				t.Fatal(err)
+			}
+			forge := func(key, value string) string {
+				q := freshURL.Query()
+				q.Set(key, value)
+				return freshURL.Path + "?" + q.Encode()
+			}
+			runJSON := filepath.Join(st.Root(), "runs", "r", "run.json")
+			raw, err := os.ReadFile(runJSON)
+			if err != nil {
+				t.Fatal(err)
+			}
+			undecodable := string(raw[:strings.LastIndex(string(raw), "}")]) + `,"status":12}`
+			if err := os.WriteFile(runJSON, []byte(undecodable), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if w := get(context.Background(), forge("sig", strings.Repeat("0", 64))); w.Code != 403 || strings.Contains(w.Body.String(), "successor") {
+				t.Fatalf("forged signature on an undecodable record: %d %q", w.Code, w.Body.String())
+			}
+			if err := os.WriteFile(runJSON, []byte(`{"id":"r","format_version":99}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			for _, unread := range []string{forge("exp", "1000000000"), forge("sig", "00")} {
+				if w := get(context.Background(), unread); w.Code != 403 || strings.Contains(w.Body.String(), "successor") {
+					t.Fatalf("expired or malformed URL on a header that does not parse: %s: %d %q", unread, w.Code, w.Body.String())
+				}
 			}
 			if w := get(context.Background(), fresh); w.Code != 500 || strings.Contains(w.Body.String(), "successor") {
 				t.Fatalf("future header exposed bytes: %d %q", w.Code, w.Body.String())

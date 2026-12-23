@@ -104,6 +104,13 @@ func attachmentRunHeader(id string, format ValueFormat, run *Run) (RunDataHeader
 // run data binding ctx carries, the run the caller meant, compared with the
 // format intent ctx carries beside it; or, under a context without a binding,
 // the original format at protocol 0.
+//
+// The dead birth is therefore kept only for a caller that still holds its
+// binding. The tombstone records no birth, so a caller without one, such as
+// the /url route once the run is deleted (runview passes the caller's context
+// for a deleted run), mints a protocol-0 URL of the original format, the URL
+// it would mint for an absent ID: a later protocol-0 run of that format
+// verifies it, as protocol 0 keeps no same-format ABA protection.
 func deletedAttachmentHeader(ctx context.Context, id string, original ValueFormat) (RunDataHeader, error) {
 	b, bound := RunDataBindingFrom(ctx)
 	if !bound {
@@ -133,6 +140,11 @@ func deletedAttachmentHeader(ctx context.Context, id string, original ValueForma
 // none of its bytes are served. A protocol-0 URL keeps its historical domain
 // and its format-only binding.
 //
+// An expired or malformed URL is refused before any read
+// (parseAttachmentSignature). A well-formed one costs one read of run.json,
+// parsed for its header only (RunDataHeaderFromJSON), before its MAC is
+// checked: the run's record is decoded only for a URL that verifies.
+//
 // Caller bindings are cumulative: a signed URL cannot replace a conflicting
 // binding, format or run data binding (bindSignedAttachment).
 func (s *FilesystemRunStore) OpenPresignedAttachment(ctx context.Context, runID, name, exp, sig, valueFormat string) (io.ReadCloser, AttachmentRecord, error) {
@@ -147,7 +159,10 @@ func (s *FilesystemRunStore) OpenPresignedAttachment(ctx context.Context, runID,
 	default:
 		return nil, AttachmentRecord{}, ErrAttachmentSignature
 	}
-	if err := sanitizePathComponent("run ID", runID); err != nil {
+	// The header the MAC is checked against is read only for a URL whose
+	// expiry and signature shape could verify: an expired or malformed URL is
+	// refused before any read.
+	if _, _, ok := parseAttachmentSignature(runID, name, exp, sig); !ok {
 		return nil, AttachmentRecord{}, ErrAttachmentSignature
 	}
 	domain, err := s.signedAttachmentHeader(ctx, runID, format)

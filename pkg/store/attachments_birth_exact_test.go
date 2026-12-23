@@ -71,9 +71,9 @@ func openSignedAttachment(ctx context.Context, s *FilesystemRunStore, id string,
 // TestExactSignedAttachmentURLIsBoundToItsBirth (ADR-181 P10): a protocol-1
 // URL authenticates the birth it was minted for. Once the run is born again
 // under its ID, the old URL is refused with ErrAttachmentSignature and serves
-// none of the successor's bytes, whether the read observes the run itself or
-// carries the successor's binding as runview does; the successor's own URL
-// serves its bytes. Neither a protocol-0 MAC nor a stripped vf moves a URL
+// none of the successor's bytes, whether the read observes the run itself (as
+// runview's signed read does) or carries the successor's binding; the
+// successor's own URL serves its bytes. Neither a protocol-0 MAC nor a stripped vf moves a URL
 // into the protocol-1 domain.
 func TestExactSignedAttachmentURLIsBoundToItsBirth(t *testing.T) {
 	s := newTestStore(t)
@@ -137,6 +137,12 @@ func TestExactSignedAttachmentURLIsBoundToItsBirth(t *testing.T) {
 // birth's binding it is signed for that birth, never in the historical
 // domain: once the ID holds a protocol-0 run of the same value format, the
 // URL is refused and serves none of its bytes.
+//
+// The birth is kept only for a caller bound to the dead birth. The tombstone
+// records none, so a mint without that binding (the /url route: runview passes
+// the caller's context for a deleted run) is the historical URL, format 1 at
+// protocol 0, as for an absent ID, which a later protocol-0 run of format 1
+// verifies: the protocol-0 residual, pinned here.
 func TestExactAttachmentURLMintedAfterDeletionKeepsItsBirth(t *testing.T) {
 	s := newTestStore(t)
 	grantExactBirths(t)
@@ -156,6 +162,19 @@ func TestExactAttachmentURLMintedAfterDeletionKeepsItsBirth(t *testing.T) {
 	u, err := url.Parse(signed)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, id := range []string{"r", "never-born"} {
+		unbound, err := s.PresignAttachment(t.Context(), id, "doc", time.Minute)
+		if err != nil {
+			t.Fatalf("%s: a URL minted without a binding: %v", id, err)
+		}
+		uu, err := url.Parse(unbound)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if q := uu.Query(); q.Has("vf") || !s.VerifyAttachmentSignature(id, "doc", q.Get("exp"), q.Get("sig")) {
+			t.Errorf("%s: a URL minted without a binding = %s; want the historical URL, format 1 at protocol 0", id, unbound)
+		}
 	}
 	if n, err := s.PruneDeletionMarkers(t.Context(), time.Now().Add(time.Hour)); err != nil || n != 1 {
 		t.Fatalf("prune %d %v", n, err)

@@ -372,25 +372,11 @@ func (s *FilesystemRunStore) VerifyAttachmentSignature(runID, name, exp, sig str
 }
 
 // verifyAttachmentSignature checks sig against the MAC of domain, the header a
-// signed read observed (attachmentSignature).
+// signed read observed (attachmentSignature), once parseAttachmentSignature
+// admits the URL's shape.
 func (s *FilesystemRunStore) verifyAttachmentSignature(runID, name, exp, sig string, domain RunDataHeader) bool {
-	if exp == "" || sig == "" {
-		return false
-	}
-	// The HMAC plaintext joins runID and name with newlines; if either
-	// component carries a newline (or any control char), the issuer
-	// and the verifier could disagree on which delimiter is real,
-	// making one valid signature match a different (runID, name) pair.
-	// Reject the same shapes PresignAttachment rejects so the contract
-	// matches on both sides.
-	if err := sanitizePathComponent("run ID", runID); err != nil {
-		return false
-	}
-	if err := sanitizePathComponent("attachment name", name); err != nil {
-		return false
-	}
-	expN, err := strconv.ParseInt(exp, 10, 64)
-	if err != nil || expN < time.Now().Unix() {
+	expN, got, ok := parseAttachmentSignature(runID, name, exp, sig)
+	if !ok {
 		return false
 	}
 	key, err := s.presignKey()
@@ -401,12 +387,41 @@ func (s *FilesystemRunStore) verifyAttachmentSignature(runID, name, exp, sig str
 	if err != nil {
 		return false
 	}
-	got, err := hex.DecodeString(sig)
-	if err != nil {
-		return false
-	}
 	wantBytes, _ := hex.DecodeString(want)
 	return hmac.Equal(got, wantBytes)
+}
+
+// parseAttachmentSignature checks what a signed URL claims that needs neither
+// the store nor its key: the run ID and name, an expiry that has not passed,
+// and a signature that is a hex HMAC-SHA256. It returns the expiry and the
+// signature bytes. A URL it refuses verifies in no domain, so a signed read
+// calls it before reading the header its MAC is checked against
+// (OpenPresignedAttachment): an expired or malformed URL costs no read.
+func parseAttachmentSignature(runID, name, exp, sig string) (int64, []byte, bool) {
+	if exp == "" || sig == "" {
+		return 0, nil, false
+	}
+	// The HMAC plaintext joins runID and name with newlines; if either
+	// component carries a newline (or any control char), the issuer
+	// and the verifier could disagree on which delimiter is real,
+	// making one valid signature match a different (runID, name) pair.
+	// Reject the same shapes PresignAttachment rejects so the contract
+	// matches on both sides.
+	if err := sanitizePathComponent("run ID", runID); err != nil {
+		return 0, nil, false
+	}
+	if err := sanitizePathComponent("attachment name", name); err != nil {
+		return 0, nil, false
+	}
+	expN, err := strconv.ParseInt(exp, 10, 64)
+	if err != nil || expN < time.Now().Unix() {
+		return 0, nil, false
+	}
+	got, err := hex.DecodeString(sig)
+	if err != nil || len(got) != sha256.Size {
+		return 0, nil, false
+	}
+	return expN, got, true
 }
 
 // attachmentSignature MACs `<run_id>\n<name>\n<exp>`, the protocol-0 plaintext
