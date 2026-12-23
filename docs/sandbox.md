@@ -2872,7 +2872,9 @@ Running claw's own MCP servers inside the container — parity with
 | `noop`       | always constructible, isolates nothing. Never selected FOR an active mode — `DriverForSpec` refuses instead, and the runtime then degrades `auto` / parks `inline`. Its role is to be the always-available last entry of the preference walk, which is how "this host cannot isolate" is detected; a run reaches it only from a caller that pins it (`FactoryOptions.PreferredDriver`). The spec's seeded env (`ITERION_TREE_NOISE` pathspecs, the default locale) is folded into its commands like a real driver's, so an engine-compiled script pinned to `noop` still reads what the compiler seeded — key by key, the host passthrough keeps a non-empty value the operator's own environment already carries (an empty ambient export is not a claim — the seed fills the gaps) | ✅ |
 
 `iterion sandbox doctor` reports which driver is selected on the
-current host and what capabilities it advertises.
+current host and what capabilities it advertises, and the host
+`iterion` binary a claw run would bind-mount — with a `not mounted`
+line when that file is not an ELF executable the container can exec.
 
 ### Strict pre-flight (`--strict`)
 
@@ -3527,11 +3529,15 @@ Sandboxed `claw` calls are executed by running the hidden
 `iterion __claw-runner` command inside the container. The runtime emits
 `sandbox_claw_routed_via_runner` when this path is used and, on local
 hosts, tries to bind-mount a discovered host `iterion` binary at
-`/usr/local/bin/iterion`. If the container still cannot find `iterion`,
+`/usr/local/bin/iterion`. Only an ELF file is mounted: a host binary the
+Linux container cannot exec (a Windows `iterion.exe`, a macOS Mach-O) or
+cannot read is skipped with a warning naming its path, and the image's
+own `iterion` runs — `iterion sandbox doctor` prints the same reason on
+its `not mounted` line. If the container still cannot find `iterion`,
 use an iterion sandbox image that includes the binary, add it to your
-custom image, set `ITERION_BIN` so the host can mount it, or add an
-explicit read-only mount that places a compatible `iterion` binary on
-the container PATH.
+custom image, set `ITERION_BIN` to a Linux build so the host can mount
+it, or add an explicit read-only mount that places a compatible
+`iterion` binary on the container PATH.
 
 The bind and the `sandbox_claw_routed_via_runner` event are decided on
 the backend DISPATCH resolves, launch overrides included — so a workflow

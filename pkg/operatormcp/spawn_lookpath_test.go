@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
+	"strings"
 	"testing"
 
 	"github.com/iterion-cloud/iterion/internal/envtrust"
@@ -45,5 +47,48 @@ func TestOperatorMCPRunnerBinaryRefusesAPlantedPATH(t *testing.T) {
 	envtrust.MarkPlanted("PATH")
 	if got, err := runnerBinary(); !errors.Is(err, exec.ErrNotFound) {
 		t.Errorf("under a planted PATH runnerBinary = %q, %v, want a loud ErrNotFound — the repository does not choose the spawned iterion", got, err)
+	}
+}
+
+// On Windows the PATH fallback of runnerBinary spawns only a binary image:
+// os/exec's LookPath also answers a .bat or .cmd (both in the default
+// PATHEXT), which runs through cmd.exe and re-parses the MCP client's run
+// arguments by its own quoting rules. The refusal names the resolved path.
+// Red when resolveRunnerBinary drops its IsWindowsBinaryImage guard: the
+// script resolves and is returned as the runner binary.
+func TestOperatorMCPRunnerBinaryRefusesAWindowsScriptOnPATH(t *testing.T) {
+	restore := proc.SetInstallPathCandidates(func() []string { return nil })
+	t.Cleanup(restore)
+	t.Setenv("ITERION_BIN", "")
+	envtrust.ResetForTest()
+	t.Cleanup(envtrust.ResetForTest)
+	t.Setenv(envtrust.EnvPlantedNames, "")
+
+	// The host's own LookPath must find the script: an extensionless
+	// "iterion" with an execute bit off Windows, "iterion.cmd" through
+	// PATHEXT on it. Neither is a Windows binary image.
+	dir := t.TempDir()
+	name := "iterion"
+	if goruntime.GOOS == "windows" {
+		name = "iterion.cmd"
+	}
+	script := filepath.Join(dir, name)
+	if err := os.WriteFile(script, []byte("@echo off\r\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+
+	got, err := resolveRunnerBinary("windows")
+	if err == nil {
+		t.Fatalf("resolveRunnerBinary(windows) = %q, want a refusal: a script runs through cmd.exe, which re-parses the run's arguments", got)
+	}
+	if !strings.Contains(err.Error(), script) || !strings.Contains(err.Error(), ".exe or .com") {
+		t.Errorf("refusal %q must name the resolved path %s and the accepted extensions", err, script)
+	}
+	if goruntime.GOOS != "windows" {
+		// The same resolution is accepted where the execute bit decides.
+		if got, err := resolveRunnerBinary("linux"); err != nil || got != script {
+			t.Errorf("resolveRunnerBinary(linux) = %q, %v, want %s", got, err, script)
+		}
 	}
 }

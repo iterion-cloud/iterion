@@ -123,7 +123,8 @@ func isExecutableFile(p string) bool {
 // program. Windows reports no permission bits (every file's os.FileMode is
 // 0666, or 0444 when read-only): there, a regular file is executable when its
 // extension is one pathext lists (the PATHEXT environment variable),
-// case-insensitively, as os/exec's LookPath reads it. Elsewhere a file is
+// case-insensitively, as os/exec's LookPath reads it, AND names a binary image
+// (IsWindowsBinaryImage) — never a .bat or .cmd script. Elsewhere a file is
 // executable when some execute bit is set.
 func isExecutableFileOn(goos, pathext, p string) bool {
 	// #nosec G304 G703 — p originates from os.Executable(), the operator-set
@@ -143,15 +144,31 @@ func isExecutableFileOn(goos, pathext, p string) bool {
 // variable is unset or empty.
 const defaultPathExt = ".COM;.EXE;.BAT;.CMD"
 
-// hasExecutableExtension reports whether p's extension is one of pathext's
-// semicolon-separated extensions (defaultPathExt when pathext is empty),
-// compared case-insensitively; an entry without its leading dot is read with
-// it, as os/exec reads PATHEXT.
+// windowsBinaryImageExtensions are the extensions Windows starts as a binary
+// image, with the caller's command line handed to the program as is. A .bat or
+// .cmd file (both in the default PATHEXT) runs through cmd.exe instead, which
+// re-parses the command line by its own quoting rules — os/exec leaves that
+// quoting to the caller, and the iterion binary's callers pass arguments an
+// MCP or studio client chose (--var, --branch-name, …).
+var windowsBinaryImageExtensions = map[string]bool{".exe": true, ".com": true}
+
+// IsWindowsBinaryImage reports whether p's extension, compared
+// case-insensitively, is one Windows starts as a binary image (.exe or .com)
+// rather than through an interpreter (.bat, .cmd, …).
+func IsWindowsBinaryImage(p string) bool {
+	return windowsBinaryImageExtensions[strings.ToLower(filepath.Ext(p))]
+}
+
+// hasExecutableExtension reports whether p names a Windows binary image
+// (IsWindowsBinaryImage) whose extension is one of pathext's semicolon-separated
+// extensions (defaultPathExt when pathext is empty), compared
+// case-insensitively; an entry without its leading dot is read with it, as
+// os/exec reads PATHEXT.
 func hasExecutableExtension(p, pathext string) bool {
-	ext := strings.ToLower(filepath.Ext(p))
-	if ext == "" {
+	if !IsWindowsBinaryImage(p) {
 		return false
 	}
+	ext := strings.ToLower(filepath.Ext(p))
 	if pathext == "" {
 		pathext = defaultPathExt
 	}

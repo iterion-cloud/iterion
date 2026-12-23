@@ -90,7 +90,7 @@ func TestAddClawBinaryMount_MountsUnderTheLaunchBackendOverride(t *testing.T) {
 	o.SetBackend("*", "claw")
 
 	spec := &sandbox.Spec{}
-	addClawBinaryMount(spec, wf, executorWithOverrides(wf, o))
+	addClawBinaryMount(spec, wf, executorWithOverrides(wf, o), nil)
 
 	if !hasIterionBinaryMount(spec.Mounts) {
 		t.Fatalf("mounts = %v, want a bind at /usr/local/bin/iterion — the claw runner has no binary to exec inside the container", spec.Mounts)
@@ -106,13 +106,14 @@ func TestAddClawBinaryMount_MountsUnderTheLaunchBackendOverride(t *testing.T) {
 	t.Fatalf("no mount targets sandbox.EngineBinaryContainerPath (%s): the tool-node env value and the bind target have drifted", sandbox.EngineBinaryContainerPath)
 }
 
-// fakeIterionBinary writes an executable file locateHostIterionBinary can
-// find through ITERION_BIN, so the mount assertion does not depend on the
-// host having iterion installed.
+// fakeIterionBinary writes an executable ELF-headed file
+// locateHostIterionBinary can find through ITERION_BIN and
+// CheckEngineBinaryMountable accepts, so the mount assertion does not
+// depend on the host having iterion installed.
 func fakeIterionBinary(t *testing.T) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "iterion")
-	if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
+	if err := os.WriteFile(p, []byte("\x7fELF\x02\x01\x01\x00stub"), 0o755); err != nil {
 		t.Fatalf("write fake iterion binary: %v", err)
 	}
 	return p

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"sort"
 	"strconv"
 
@@ -120,10 +121,28 @@ func buildRunnerArgs(spec runnerSpec) ([]string, error) {
 // and a PATH a project .env planted must not answer it (#2876, the
 // class #2809 closed site by site).
 func runnerBinary() (string, error) {
+	return resolveRunnerBinary(goruntime.GOOS)
+}
+
+// resolveRunnerBinary is runnerBinary for the platform goos. On Windows
+// the PATH fallback answers what os/exec's LookPath does, a .bat or .cmd
+// included (both are in the default PATHEXT); such a script runs through
+// cmd.exe, which re-parses the MCP client's run arguments (--var,
+// --branch-name, --merge-into, …) by its own quoting rules, so only a
+// binary image is spawned. LocateIterionBinary holds the same rule on
+// its own tiers.
+func resolveRunnerBinary(goos string) (string, error) {
 	if p := proc.LocateIterionBinary(); p != "" {
 		return p, nil
 	}
-	return envtrust.LookPath("iterion")
+	p, err := envtrust.LookPath("iterion")
+	if err != nil {
+		return "", err
+	}
+	if goos == "windows" && !proc.IsWindowsBinaryImage(p) {
+		return "", fmt.Errorf("operatormcp: PATH resolves the iterion binary to %s, which is not a Windows binary image (.exe or .com): a .bat or .cmd runs through cmd.exe, which re-parses the run's arguments — install iterion.exe on PATH or set ITERION_BIN to it", p)
+	}
+	return p, nil
 }
 
 // runnerStderrDir is the store-root directory local_run keeps its runners'
