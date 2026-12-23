@@ -45,6 +45,7 @@ func newOrgTestServer(t *testing.T) *Server {
 		t.Fatalf("seed the fixture super-admin: %v", err)
 	}
 	s := New(Config{}, iterlog.New(iterlog.LevelError, nil))
+	t.Cleanup(s.hub.Stop)
 	s.authSvc = svc
 	return s
 }
