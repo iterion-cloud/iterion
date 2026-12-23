@@ -12,6 +12,7 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/runtime"
 	"github.com/iterion-cloud/iterion/pkg/store"
+	"golang.org/x/term"
 )
 
 // OutputFormat controls how results are rendered.
@@ -26,7 +27,8 @@ const (
 // goes out through write: in human mode the text is made inert for a
 // terminal — what a server, a run or a file relayed may carry escape
 // sequences — and in JSON mode the encoding goes out as is, for a machine.
-// Raw is the one explicit exception: bytes an operator asked for whole.
+// Raw and binary downloads are explicit exceptions for bytes an operator
+// asked for whole.
 type Printer struct {
 	W      io.Writer
 	Format OutputFormat
@@ -64,6 +66,15 @@ func (p *Printer) Blank() { p.write("\n") }
 // Raw writes b as it is, in either mode: bytes an operator asked for whole —
 // a run's log, a workflow's source — shown as their producer wrote them.
 func (p *Printer) Raw(b []byte) { _, _ = p.W.Write(b) }
+
+// binaryOutput is the destination for a download in either mode. A binary
+// stream can carry arbitrary terminal controls. Only send it to a file or pipe.
+func (p *Printer) binaryOutput() (io.Writer, error) {
+	if f, ok := p.W.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
+		return nil, fmt.Errorf("%w: stdout is a terminal, redirect the binary download to a file", ErrUserInput)
+	}
+	return p.W, nil
+}
 
 // write is the Printer's one way out: s made inert for a terminal in human
 // mode (inertText), as it is in JSON mode.

@@ -304,7 +304,15 @@ func (s *FSStore) WriteDocument(ctx context.Context, ref knowledge.SpaceRef, in 
 	// that both stat before acquiring the lock would compute delta off the same
 	// pre-write oldSize and double-count it into the quota counters.
 	var oldSize int64
-	if fi, statErr := os.Stat(abs); statErr == nil {
+	if in.CreateOnly {
+		// Give an occupied name precedence over a quota refusal. The
+		// exclusive write below also covers a creator outside the lock.
+		if _, err := os.Lstat(abs); err == nil {
+			return knowledge.DocumentMeta{}, fmt.Errorf("memory: create doc %q: %w", in.Path, os.ErrExist)
+		} else if !os.IsNotExist(err) {
+			return knowledge.DocumentMeta{}, err
+		}
+	} else if fi, statErr := os.Stat(abs); statErr == nil {
 		oldSize = fi.Size()
 	}
 	delta := newSize - oldSize
@@ -320,7 +328,15 @@ func (s *FSStore) WriteDocument(ctx context.Context, ref knowledge.SpaceRef, in 
 	if err := checkCeilings(ref, space, agg, delta); err != nil {
 		return knowledge.DocumentMeta{}, err
 	}
-	if err := sc.Write(in.Path, in.Content); err != nil {
+	if in.CreateOnly {
+		if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+			return knowledge.DocumentMeta{}, err
+		}
+		err = store.WriteFileAtomicNew(abs, in.Content, 0o600)
+	} else {
+		err = sc.Write(in.Path, in.Content)
+	}
+	if err != nil {
 		return knowledge.DocumentMeta{}, err
 	}
 	if err := commitDelta(base, ref, space, agg, delta); err != nil {

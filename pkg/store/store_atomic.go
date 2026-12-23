@@ -85,11 +85,12 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 // an exclusive create: if path already exists (or a racing creator wins), the
 // destination is left untouched and fs.ErrExist is returned in the error chain.
 func WriteFileAtomicNew(path string, data []byte, perm os.FileMode) error {
-	dir, base := filepath.Split(path)
+	dir, _ := filepath.Split(path)
 	if dir == "" {
 		dir = "."
 	}
-	f, err := os.CreateTemp(dir, "."+base+".create-*")
+	// A legal destination may already fill an entire filename component.
+	f, err := os.CreateTemp(dir, ".create-*")
 	if err != nil {
 		return fmt.Errorf("store: open temp file: %w", err)
 	}

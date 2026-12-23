@@ -2,10 +2,16 @@ package mongo
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"io/fs"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/event"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
@@ -129,5 +135,61 @@ func TestWriteDocumentConcurrent_Mongo(t *testing.T) {
 	}
 	if used != final.Meta.Size {
 		t.Errorf("space usage = %d, want %d (final doc size) — quota counter drifted under concurrency", used, final.Meta.Size)
+	}
+}
+
+func TestWriteDocumentCreateOnly_Mongo(t *testing.T) {
+	base, ctx := valueFormatMongo(t, false)
+	s := NewMongoMemoryStore(base.db)
+	if err := s.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ref := knowledge.SpaceRef{Visibility: knowledge.VisibilityOrg, Name: "notes", TenantID: "acme"}
+	winner := knowledge.DocumentInput{Path: "race.md", Content: []byte("first"), CreateOnly: true}
+	loser := knowledge.DocumentInput{Path: winner.Path, Content: []byte("imported copy"), CreateOnly: true}
+
+	// After the importer reads an absent path, publish a competing document
+	// through a second client. Force revision zero so an upsert matching the
+	// revision seen for an absent document would overwrite it.
+	var reads int
+	var publishErr error
+	monitored := valueMonitoredClient(t, base, &event.CommandMonitor{Succeeded: func(_ context.Context, e *event.CommandSucceededEvent) {
+		if e.CommandName != "find" {
+			return
+		}
+		reads++
+		if reads != 1 {
+			return
+		}
+		if _, publishErr = s.WriteDocument(ctx, ref, winner); publishErr == nil {
+			_, publishErr = s.docs.UpdateOne(ctx, docFilter(ref.ID(), winner.Path), bson.M{"$set": bson.M{"revision": int64(0)}})
+		}
+	}})
+	_, err := NewMongoMemoryStore(monitored.db).WriteDocument(ctx, ref, loser)
+	if publishErr != nil || reads != 1 {
+		t.Fatalf("competing write: %v, importer reads = %d, want one attempt", publishErr, reads)
+	}
+	if !errors.Is(err, fs.ErrExist) || !strings.Contains(err.Error(), winner.Path) {
+		t.Fatalf("lost create race: %v, want path and fs.ErrExist", err)
+	}
+
+	// An already occupied name must be refused before charging quota, even
+	// with no room to reserve the proposed document.
+	want := int64(len(winner.Content))
+	if err := s.SetTenantQuota(ctx, ref.TenantID, want); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.WriteDocument(ctx, ref, loser); !errors.Is(err, fs.ErrExist) || !strings.Contains(err.Error(), winner.Path) {
+		t.Fatalf("occupied path: %v, want path and fs.ErrExist", err)
+	}
+	doc, err := s.ReadDocument(ctx, ref, winner.Path)
+	if err != nil || doc.Meta.Revision != 0 || !bytes.Equal(doc.Content, winner.Content) {
+		t.Fatalf("winner changed: revision = %d, content = %q, err = %v", doc.Meta.Revision, doc.Content, err)
+	}
+	if used, _, err := s.UsageBytes(ctx, ref); err != nil || used != want {
+		t.Errorf("space usage = %d, want %d, err = %v", used, want, err)
+	}
+	if used, err := s.TenantUsedBytes(ctx, ref.TenantID); err != nil || used != want {
+		t.Errorf("tenant usage = %d, want %d, err = %v", used, want, err)
 	}
 }

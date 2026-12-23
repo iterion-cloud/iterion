@@ -159,12 +159,12 @@ func (c *RemoteClient) do(ctx context.Context, method, path string, body []byte,
 	if body != nil {
 		contentType = "application/json"
 	}
-	return c.doRequest(ctx, method, path, body, bearer, contentType)
+	return c.doRequest(ctx, method, path, body, bearer, contentType, nil)
 }
 
 // doWithContentType is do with an explicit Content-Type (multipart uploads).
 func (c *RemoteClient) doWithContentType(ctx context.Context, method, path string, body []byte, contentType string) (int, []byte, error) {
-	return c.doRequest(ctx, method, path, body, "", contentType)
+	return c.doRequest(ctx, method, path, body, "", contentType, nil)
 }
 
 // errPathRetarget names a request whose path the server would rewrite.
@@ -240,7 +240,7 @@ func checkPathIsServed(rawPath string) error {
 	return nil
 }
 
-func (c *RemoteClient) doRequest(ctx context.Context, method, path string, body []byte, bearer, contentType string) (int, []byte, error) {
+func (c *RemoteClient) doRequest(ctx context.Context, method, path string, body []byte, bearer, contentType string, download io.Writer) (int, []byte, error) {
 	u := strings.TrimRight(c.cfg.BaseURL, "/")
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
@@ -276,7 +276,7 @@ func (c *RemoteClient) doRequest(ctx context.Context, method, path string, body 
 			return 0, nil, err
 		}
 	}
-	status, b, err := c.sendAct(req, body)
+	status, b, err := c.sendAct(req, body, download)
 	if err != nil {
 		return status, nil, err
 	}

@@ -92,7 +92,7 @@ type actResponse struct {
 	Durable   *bool  `json:"durable"`
 }
 
-func (c *RemoteClient) sendAct(req *http.Request, body []byte) (int, []byte, error) {
+func (c *RemoteClient) sendAct(req *http.Request, body []byte, download io.Writer) (int, []byte, error) {
 	if c.resumeAct != "" && req.Method == http.MethodPost {
 		req.Header.Set(mfaclient.ActHeader, c.resumeAct)
 	}
@@ -119,6 +119,27 @@ func (c *RemoteClient) sendAct(req *http.Request, body []byte) (int, []byte, err
 				return 0, nil, fmt.Errorf("act_id=%s: %w", id, err)
 			}
 			return 0, nil, err
+		}
+		// Only successful binary GETs bypass the JSON response limit.
+		// A refused download still goes through the normal error handling.
+		if download != nil && req.Method == http.MethodGet && resp.StatusCode/100 == 2 {
+			if len(resp.Header.Values("Content-Range")) != 0 {
+				resp.Body.Close()
+				return resp.StatusCode, nil, errors.New("download: unexpected Content-Range on a full download")
+			}
+			if resp.StatusCode != http.StatusOK {
+				resp.Body.Close()
+				return resp.StatusCode, nil, fmt.Errorf("download: expected a complete response, got HTTP %d", resp.StatusCode)
+			}
+			n, err := io.Copy(download, resp.Body)
+			resp.Body.Close()
+			if err != nil {
+				return resp.StatusCode, nil, fmt.Errorf("download interrupted after %d bytes: %w", n, err)
+			}
+			if n == 0 {
+				return resp.StatusCode, nil, fmt.Errorf("download: empty response: %w", io.ErrUnexpectedEOF)
+			}
+			return resp.StatusCode, nil, nil
 		}
 		data, readErr := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 		resp.Body.Close()
