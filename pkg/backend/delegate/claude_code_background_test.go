@@ -29,7 +29,8 @@ import (
 // fakeClaudeScripted is a stand-in `claude` CLI that plays a script: every
 // line of FAKE_CLAUDE_SCRIPT is a stream-json line to emit, or a directive —
 // `@sleep <seconds>`, `@wait <substring>` (read stdin, logging each line to
-// FAKE_CLAUDE_STDIN_LOG, until one contains the substring), `@drain` (log
+// FAKE_CLAUDE_STDIN_LOG, until one contains the substring), `@await <name>`
+// (wait for a test marker beside that log), `@drain` (log
 // stdin until iterion closes it, then exit). It first consumes stdin up to the
 // prompt (the initialize control request precedes it when hooks are set).
 //
@@ -94,6 +95,8 @@ done
 while IFS= read -r step; do
   case "$step" in
     '@sleep '*) sleep "${step#@sleep }" ;;
+    '@await '*)
+      while [ ! -f "$log.${step#@await }" ]; do sleep 0.01; done ;;
     '@wait '*)
       pat="${step#@wait }"
       while IFS= read -r l <&3; do
@@ -3082,7 +3085,7 @@ func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 // resumedAgentStream: t1 delivered an interim result and the CLI reported
 // idle; then the CLI resumes t1 (its own shell's result woke it) outside its
 // turn loop — task_started and a snapshot, no running — and t1 ends again.
-func resumedAgentStream(afterIdle []string, betweenEndAndRunning string) []string {
+func resumedAgentStream(freshIdle bool) []string {
 	so := func(mid, tu, answer string) []string {
 		return []string{
 			lnAssistant(mid, "", cToolUse(tu, "StructuredOutput", map[string]any{"answer": answer})),
@@ -3092,7 +3095,7 @@ func resumedAgentStream(afterIdle []string, betweenEndAndRunning string) []strin
 	script := append(launchAgent(), so("m2", "tuSO1", "waiting")...)
 	script = append(script,
 		lnResult(resultSpec{text: `{"answer":"waiting"}`, turns: 2, cost: 0.01, structured: map[string]any{"answer": "waiting"}}),
-		"@sleep 0.3",
+		"@await first-wave",
 		lnSnapshot(),
 		lnTaskNotif("t1", "tuA"),
 		lnInit("2.1.280"),
@@ -3101,15 +3104,17 @@ func resumedAgentStream(afterIdle []string, betweenEndAndRunning string) []strin
 	script = append(script,
 		lnResult(resultSpec{text: `{"answer":"t1 interim: UNKNOWN"}`, turns: 1, cost: 0.02, structured: map[string]any{"answer": "t1 interim: UNKNOWN"}}),
 		lnIdle(),
-	)
-	script = append(script, afterIdle...)
-	script = append(script,
+		"@await interim-idle",
 		lnSnapshot("t1"),
 		lnTaskStarted("t1", "tuA", true, false),
-		"@sleep 0.5",
+		"@await resumed-wave",
 		lnSnapshot(),
 		lnTaskNotif("t1", "tuA"),
-		betweenEndAndRunning,
+	)
+	if freshIdle {
+		script = append(script, lnIdle(), "@await fresh-idle")
+	}
+	script = append(script,
 		lnRunning(),
 		lnInit("2.1.280"),
 	)
@@ -3121,19 +3126,98 @@ func resumedAgentStream(afterIdle []string, betweenEndAndRunning string) []strin
 	)
 }
 
+// The SDK reader can run ahead of the session loop, even across a result.
+// Let the CLI advance only once the loop has armed each wave and the interim
+// idle. The loop itself records which StructuredOutput turn it has reached.
+type resumedAgentTimer struct {
+	backgroundSessionTimer
+	t                    *testing.T
+	log                  string
+	cfg                  backgroundLifecycleConfig
+	tool                 string
+	resumed, finalSettle bool
+}
+
+func (timer *resumedAgentTimer) Reset(d time.Duration) bool {
+	armed := timer.backgroundSessionTimer.Reset(d)
+	var marker string
+	switch {
+	case timer.tool == "tuSO1":
+		marker = "first-wave"
+	case timer.tool == "tuSO3" && d == timer.cfg.idleSettle:
+		timer.finalSettle = true
+		return armed
+	case timer.tool == "tuSO2" && d == timer.cfg.idleSettle && timer.resumed:
+		marker = "fresh-idle"
+	case timer.tool == "tuSO2" && d == timer.cfg.idleSettle:
+		marker = "interim-idle"
+	case timer.tool == "tuSO2" && d == timer.cfg.wait:
+		// Held work back outside a turn starts its new budget at this Reset.
+		timer.resumed = true
+		marker = "resumed-wave"
+	default:
+		return armed
+	}
+	if err := os.WriteFile(timer.log+"."+marker, nil, 0o600); err != nil {
+		timer.t.Fatal(err)
+	}
+	return armed
+}
+
+// A late final idle can also lose to the grace timer. Give stream input
+// priority through that idle, then let the real settle timer fire (#3873).
+func (timer *resumedAgentTimer) Ticks() <-chan time.Time {
+	if !timer.finalSettle {
+		return nil
+	}
+	return timer.backgroundSessionTimer.Ticks()
+}
+
+func runResumedAgent(t *testing.T, freshIdle bool) bgRun {
+	t.Helper()
+	task := schemaTask()
+	timer := &resumedAgentTimer{t: t}
+	task.Hooks.OnToolStarted = func(_ string, id string, _ json.RawMessage) { timer.tool = id }
+	run := runBgSessionWithTimer(t, resumedAgentStream(freshIdle), nil, task,
+		func(_ context.Context, log string, _ func() bool) backgroundSessionTimer {
+			timer.backgroundSessionTimer = newBackgroundSessionTimer()
+			timer.log, timer.cfg = log, resolveBackgroundLifecycleConfig()
+			return timer
+		})
+	if !timer.finalSettle {
+		t.Error("the delivery turn did not arm a full settle window")
+	}
+	return run
+}
+
+// The two idle decisions need a clock independent of the CLI's schedule.
+// Replay the same prefix through its interim idle, then keep the resumed
+// work running past the original settle deadline.
+func resumedAgentAtEnd(t *testing.T) *lifecycleAt {
+	t.Helper()
+	script := slices.DeleteFunc(resumedAgentStream(false), func(step string) bool { return step == "@await first-wave" })
+	h := backgroundBeforeEnd(t, script, "@await interim-idle")
+	d, kind, _ := h.l.timer(h.at, false, false)
+	if kind != bgTimerSettle || d != h.l.cfg.idleSettle {
+		t.Fatalf("interim idle armed timer %v for %v, want the settle window", kind, d)
+	}
+	h.feedAt(h.at.Add(d/2), lnSnapshot("t1"), lnTaskStarted("t1", "tuA", true, false))
+	if _, kind, _ := h.l.timer(h.at, false, false); kind != bgTimerWait {
+		t.Fatalf("resumed t1 armed timer %v, want the wave budget", kind)
+	}
+	h.feedAt(h.at.Add(d), lnSnapshot(), lnTaskNotif("t1", "tuA"))
+	h.l.episodeCheck(h.at)
+	return h
+}
+
 func TestBackground_AnIdleFromBeforeAHeldTasksEndIsNotRest(t *testing.T) {
-	// The resumed t1 ends; the CLI's running comes later than the settle
-	// window (its notification waits on a worktree to finalise). The idle on
-	// record predates t1's end: it vouches for nothing after it.
-	// The resume lands an instant after the idle — well inside the 1s settle
-	// window however the two clocks stretch (#2201).
-	script := resumedAgentStream([]string{"@sleep 0.05"}, "@sleep 1.5")
-	run := runBgSession(t, script, map[string]string{
-		"ITERION_CLAUDE_CODE_BACKGROUND_IDLE_SETTLE":    "1s",
-		"ITERION_CLAUDE_CODE_BACKGROUND_AUTOTURN_GRACE": "20s",
-	}, schemaTask())
+	run := runResumedAgent(t, false)
 	if so, _ := run.rm.StructuredOutput.(map[string]any); run.err != nil || so["answer"] != "t1 final: PASS" {
 		t.Fatalf("err = %v, structured = %v: the session ended on an idle from before t1's end", run.err, run.rm.StructuredOutput)
+	}
+	h := resumedAgentAtEnd(t)
+	if _, kind, _ := h.l.timer(h.at, false, false); kind != bgTimerAutoTurn || h.tr.view().settled {
+		t.Fatalf("timer %v after t1 ended, want the grace while the CLI owes a turn", kind)
 	}
 }
 
@@ -3141,21 +3225,14 @@ func TestBackground_TheSettleWindowRestartsAfterHeldWorkCameBack(t *testing.T) {
 	// t1 is resumed within the settle window of the idle before it; after its
 	// end the CLI reports a fresh idle an instant before the turn it re-kicks
 	// (running): the window runs from that idle, not from the stale one.
-	// Same calibration: the resume (0.05s) and the fresh idle's hold (0.02s)
-	// stay well inside the 1s settle window however the clocks stretch (#2201).
-	script := resumedAgentStream([]string{"@sleep 0.05"}, "@sleep 0.2")
-	for i, line := range script {
-		if line == lnRunning() {
-			script = append(script[:i], append([]string{lnIdle(), "@sleep 0.02"}, script[i:]...)...)
-			break
-		}
-	}
-	run := runBgSession(t, script, map[string]string{
-		"ITERION_CLAUDE_CODE_BACKGROUND_IDLE_SETTLE":    "1s",
-		"ITERION_CLAUDE_CODE_BACKGROUND_AUTOTURN_GRACE": "20s",
-	}, schemaTask())
+	run := runResumedAgent(t, true)
 	if so, _ := run.rm.StructuredOutput.(map[string]any); run.err != nil || so["answer"] != "t1 final: PASS" {
 		t.Fatalf("err = %v, structured = %v: the settle window ran from an idle before t1 came back", run.err, run.rm.StructuredOutput)
+	}
+	h := resumedAgentAtEnd(t)
+	h.feed(lnIdle())
+	if d, kind, _ := h.l.timer(h.at, false, false); kind != bgTimerSettle || d != h.l.cfg.idleSettle {
+		t.Fatalf("fresh idle armed timer %v for %v, want a full settle window %v", kind, d, h.l.cfg.idleSettle)
 	}
 }
 
@@ -3810,14 +3887,7 @@ func TestBackground_HeldWorkBackWithoutATurnRestartsTheRestClock(t *testing.T) {
 	// restart itself is pinned directly, close by close with no wall clock,
 	// by the lifecycleAt twin TestBackground_TheRestClockRestartsAtTheDeliverysClose
 	// (#2220); this test keeps the end-to-end shape.
-	script := resumedAgentStream([]string{"@sleep 0.2"}, "@sleep 0.5")
-	// The grace stays out of the resumed wave's way (20s): the half-second
-	// between t1's end and the CLI's re-kick would otherwise race the grace's
-	// nudge — the scenario's clock is the rest clock at the closes (#2201).
-	run := runBgSession(t, script, map[string]string{
-		"ITERION_CLAUDE_CODE_BACKGROUND_IDLE_SETTLE":    "1s",
-		"ITERION_CLAUDE_CODE_BACKGROUND_AUTOTURN_GRACE": "20s",
-	}, schemaTask())
+	run := runResumedAgent(t, false)
 	if so, _ := run.rm.StructuredOutput.(map[string]any); run.err != nil || so["answer"] != "t1 final: PASS" {
 		t.Fatalf("err = %v, structured = %v", run.err, run.rm.StructuredOutput)
 	}
@@ -4415,11 +4485,7 @@ func TestBackground_NoGraceNeverEndsTheRestAtAClose(t *testing.T) {
 // Held work back without a turn (the CLI resumed a finished t1) is a wave of
 // its own: the console is told it waits, then that it settled.
 func TestBackground_HeldWorkBackWithoutATurnIsAWaveOnTheConsole(t *testing.T) {
-	script := resumedAgentStream([]string{"@sleep 0.2"}, "@sleep 0.5")
-	run := runBgSession(t, script, map[string]string{
-		"ITERION_CLAUDE_CODE_BACKGROUND_IDLE_SETTLE":    "1s",
-		"ITERION_CLAUDE_CODE_BACKGROUND_AUTOTURN_GRACE": "20s",
-	}, schemaTask())
+	run := runResumedAgent(t, false)
 	var waiting, settled int
 	for _, p := range run.phases() {
 		switch p {
@@ -6764,9 +6830,8 @@ func (h *lifecycleAt) close(now time.Time, text string) bgCloseAction {
 
 func TestBackground_TheRestClockRestartsAtTheDeliverysClose(t *testing.T) {
 	// The lifecycleAt twin of TestBackground_HeldWorkBackWithoutATurnRestartsTheRestClock
-	// (#2201's scenario; #2220). There the grace is pinned at 20s to keep it
-	// out of a ~1.5s scenario's way — no close then approaches it, so the
-	// named restart is not observable at that level. Here no clock sleeps:
+	// (#2201's scenario; #2220). The CLI run orders input ahead of timer
+	// ticks, so the restart is not observable there. Here no clock sleeps:
 	// the rest clock is read directly at each close, and the grace bounds the
 	// closes that follow the delivery.
 	h := newLifecycleAt(t, backgroundLifecycleConfig{wait: time.Hour, autoTurnGrace: 2 * time.Second, finalizeTimeout: time.Minute, idleSettle: time.Hour}, 0)
