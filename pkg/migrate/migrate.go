@@ -112,9 +112,11 @@ type appliedNoter interface {
 // the census the resume runs under — and the step refuses a store it reads
 // otherwise with ErrSnapshotMoved, before any write. On a first --apply,
 // such a refusal with no record changed returns the entry to censused, its
-// Apply record the one it held before the claim, unless the step tracks its
-// activation (Requirements.TrackActivation): the census no longer
-// authorises an apply, so --census and then --apply take the step again. On
+// Apply record the one it held before the claim (a first claim is undone
+// whole, its apply-start and claim snapshot with it, so the entry reads as
+// never claimed), unless the step tracks its activation
+// (Requirements.TrackActivation): the census no longer authorises an
+// apply, so --census and then --apply take the step again. On
 // a --resume the entry stays applying. A step without one is held, past the
 // runner's own fingerprint check, to the census's count alone.
 type censusBound interface {

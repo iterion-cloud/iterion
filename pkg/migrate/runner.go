@@ -450,7 +450,7 @@ func (r *Runner) applyStep(ctx context.Context, s Step, resume bool) (Report, er
 		bound:       boundOf(live),
 		cutoff:      prev.Census.Cutoff,
 		firstApply:  true,
-		preClaim:    prev.Clone().Apply,
+		preClaim:    prev.Clone(),
 	}, rep)
 }
 
@@ -465,10 +465,10 @@ type authority struct {
 	bound  string
 	cutoff time.Time
 	// firstApply is set on an --apply's claim, and preClaim is then the
-	// Apply record the entry held before that claim: nil before the step's
-	// first claim, the last apply's after a re-census.
+	// entry as it stood before that claim: no Apply record before the
+	// step's first claim, the last apply's after a re-census.
 	firstApply bool
-	preClaim   *ApplyRecord
+	preClaim   Entry
 }
 
 // boundOf is the digest a census-bound step's apply under c is held to:
@@ -670,11 +670,13 @@ func (r *Runner) run(ctx context.Context, s Step, cur Entry, a authority, rep Re
 		failure := fmt.Errorf("migrate: step %s: apply: %w", s.ID(), err)
 		if errors.Is(err, ErrSnapshotMoved) {
 			if bound && a.firstApply && changed == 0 && !s.Requirements().TrackActivation {
-				state, returned := r.returnToCensus(ctx, cur, a.preClaim, failure)
+				state, returned := r.returnToCensus(ctx, s, cur, a.preClaim, failure)
 				rep.State = state
 				return rep, returned
 			}
-			failure = fmt.Errorf("%w; the step is applying, where a census is refused: run --resume, which censuses it again", failure)
+			if advice := resumeAdvice(s); advice != "" {
+				failure = fmt.Errorf("%w; the step is applying, where a census is refused: %s", failure, advice)
+			}
 		}
 		return rep, r.recordFailure(ctx, cur, failure)
 	}
@@ -712,29 +714,54 @@ func (r *Runner) run(ctx context.Context, s Step, cur Entry, a authority, rep Re
 	return rep, nil
 }
 
+// resumeAdvice is what an apply refused as a moved snapshot, and left
+// applying, tells the operator to run: a --resume takes a live census and
+// applies under it. A StableCohort step gets none: its resume holds the
+// store to the claim's census (checkCohort) and refuses a moved cohort,
+// saying what to do.
+func resumeAdvice(s Step) string {
+	if s.Requirements().StableCohort {
+		return ""
+	}
+	return "run --resume, which censuses it again"
+}
+
 // returnToCensus records an --apply whose census-bound step refused the
 // store as moved since its census before it changed a record: that census
 // no longer authorises an apply, so the entry swaps from the claim back to
-// censused — its Apply record the one it held before the claim (preClaim:
-// none before the step's first claim, so a store the step never changed
-// does not read as migrated), its activation and claim snapshot as the
-// claim left them — and its history records the failure; --census, then
-// --apply take the step again. It returns the state the ledger records. A
-// swap that fails leaves the entry applying, as far as the runner knows:
-// both errors are returned.
-func (r *Runner) returnToCensus(ctx context.Context, cur Entry, preClaim *ApplyRecord, moved error) (State, error) {
+// censused, its Apply record the one preClaim held. A step's first claim
+// (preClaim without an Apply record) is undone whole: its history and
+// claim snapshot are preClaim's too, so the entry reads as never claimed
+// — no apply record and no claim time (FirstApplyAt), as a failover that
+// rolls a claim back leaves it — and a store the step never changed reads
+// as unmigrated to the floor and the MFA reset guard alike. A claim after
+// a re-census keeps its apply-start in the history, where an earlier one
+// already dates the step's first claim. The activation stays as the claim
+// left it, and the history records the failure; --census, then --apply
+// take the step again. It returns the state the ledger records. A swap
+// that fails leaves the entry applying, as far as the runner knows: both
+// errors are returned.
+func (r *Runner) returnToCensus(ctx context.Context, s Step, cur Entry, preClaim Entry, moved error) (State, error) {
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
 	defer cancel()
 	failure := fmt.Errorf("%w; nothing was changed, and the step is censused again: run --census, then --apply", moved)
 	at := r.now()
 	next := cur.Clone()
 	next.State = StateCensused
-	next.Apply = preClaim
+	next.Apply = preClaim.Apply
+	if preClaim.Apply == nil {
+		next.History = slices.Clone(preClaim.History)
+		next.ClaimSnapshot = preClaim.ClaimSnapshot
+	}
 	next.record(Event{Kind: EventApplyFailed, At: at, Actor: r.Actor, Error: recordedError(failure)})
 	next.UpdatedAt = at
 	stored, err := r.swap(rctx, cur, next)
 	if err != nil {
-		return StateApplying, errors.Join(fmt.Errorf("%w; recording the step's return to censused failed, so the ledger may still record it applying: run --resume, which censuses it again", moved), err)
+		refused := fmt.Errorf("%w; recording the step's return to censused failed, so the ledger may still record it applying", moved)
+		if advice := resumeAdvice(s); advice != "" {
+			refused = fmt.Errorf("%w: %s", refused, advice)
+		}
+		return StateApplying, errors.Join(refused, err)
 	}
 	return stored.State, failure
 }

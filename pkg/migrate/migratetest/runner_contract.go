@@ -271,10 +271,12 @@ func RunnerContract(t *testing.T, b Backend) {
 	// A census-bound step whose own read finds a record moved since the
 	// census, before it changes any, refuses the --apply as a moved
 	// snapshot: that census no longer authorises an apply, so the entry
-	// returns to censused with no apply record, as before the claim — the
-	// floor of a binary that does not know the step does not take the store
-	// for migrated — the census as it was and the failure in its history;
-	// --census, then --apply take the step again.
+	// returns to censused as it stood before the claim, with no apply record
+	// and no claim in its history (FirstApplyAt zero) — neither the floor of
+	// a binary that does not know the step nor a reader of the claim time
+	// takes the store for migrated — the census as it was and the failure
+	// in its history; --census, then --apply take the step again, under a
+	// claim that is the step's first.
 	t.Run("ACensusBoundApplyRefusedAsMovedReturnsTheStepToCensused", func(t *testing.T) {
 		env := b.New(t)
 		Seed(t, env, "a", "b", "c")
@@ -303,9 +305,9 @@ func RunnerContract(t *testing.T, b Backend) {
 		allAt(t, env, 2, "a")
 		allAt(t, env, 1, "b", "c")
 		e := mustEntry(t, env.Ledger, stepID)
-		if e.State != migrate.StateCensused || e.Apply != nil || e.Recorded() != "censused" || fmt.Sprint(kinds(e)) != "[census apply-start apply-failed]" ||
+		if e.State != migrate.StateCensused || e.Apply != nil || e.Recorded() != "censused" || fmt.Sprint(kinds(e)) != "[census apply-failed]" || !e.FirstApplyAt().IsZero() ||
 			e.Census == nil || e.Census.Fingerprint != before.Census.Fingerprint || e.ClaimSnapshot != before.ClaimSnapshot || e.Activation != nil {
-			t.Fatalf("after the refused apply: %s; want censused under the same census, no apply record, history [census apply-start apply-failed]", canon(t, e))
+			t.Fatalf("after the refused apply: %s; want censused under the same census, no apply record, no claim time, history [census apply-failed]", canon(t, e))
 		}
 		if failed := e.History[len(e.History)-1]; !strings.Contains(failed.Error, "run --census, then --apply") {
 			t.Fatalf("the recorded failure = %q, want it to say run --census, then --apply", failed.Error)
@@ -325,14 +327,15 @@ func RunnerContract(t *testing.T, b Backend) {
 			t.Fatalf("apply after the new census: %+v %v, want applied, 2 changed", reps, err)
 		}
 		allAt(t, env, 2, "a", "b", "c")
-		if e := mustEntry(t, env.Ledger, stepID); e.State != migrate.StateApplied || fmt.Sprint(kinds(e)) != "[census apply-start apply-failed census apply-start apply-done]" {
+		if e := mustEntry(t, env.Ledger, stepID); e.State != migrate.StateApplied || fmt.Sprint(kinds(e)) != "[census apply-failed census apply-start apply-done]" {
 			t.Fatalf("after the new census and apply: %s", canon(t, e))
 		}
 	})
 
 	// The same refusal on a step censused again after an apply returns it
 	// to censused with the apply record it held before the claim: the store
-	// was migrated, and the floor still says so.
+	// was migrated, and the floor still says so. The history keeps the
+	// claim, after the first one, which still dates the step's first claim.
 	t.Run("ACensusBoundApplyRefusedAsMovedKeepsTheLastApplyRecord", func(t *testing.T) {
 		env := b.New(t)
 		Seed(t, env, "a")
@@ -362,7 +365,8 @@ func RunnerContract(t *testing.T, b Backend) {
 		e := mustEntry(t, env.Ledger, stepID)
 		applyOf := func(e migrate.Entry) string { return canon(t, migrate.Entry{StepID: e.StepID, Apply: e.Apply}) }
 		if e.State != migrate.StateCensused || applyOf(e) != applyOf(before) || e.Recorded() != "censused after an apply" ||
-			fmt.Sprint(kinds(e)) != fmt.Sprint(append(kinds(before), migrate.EventApplyStart, migrate.EventApplyFailed)) {
+			fmt.Sprint(kinds(e)) != fmt.Sprint(append(kinds(before), migrate.EventApplyStart, migrate.EventApplyFailed)) ||
+			before.FirstApplyAt().IsZero() || !e.FirstApplyAt().Equal(before.FirstApplyAt()) {
 			t.Fatalf("after the refused apply:\n got %s\nwant censused with the apply record it held before the claim: %s", canon(t, e), canon(t, before))
 		}
 		older, err := migrate.NewRegistry()

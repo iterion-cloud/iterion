@@ -71,3 +71,162 @@ func TestAReturnToCensusTheLedgerRefusesLeavesTheStepApplying(t *testing.T) {
 		t.Fatalf("records after the resume: %v, want both at v2", vs)
 	}
 }
+
+// snapshotBound is the census-bound fixture step with a PreApply that
+// answers a new snapshot id on each call.
+type snapshotBound struct {
+	*migratetest.BoundRecordsStep
+	calls int
+}
+
+func (s *snapshotBound) PreApply(context.Context, migrate.Target) (string, error) {
+	s.calls++
+	return fmt.Sprintf("snapshot-%d", s.calls), nil
+}
+
+// A step's first claim undone by a moved snapshot takes its claim snapshot
+// with it, as its apply-start: the entry reads as never claimed, and the
+// claim that follows the new census is the step's first, recording the
+// snapshot its own PreApply took.
+func TestAFirstClaimReturnedToCensusTakesItsClaimSnapshotWithIt(t *testing.T) {
+	ctx := context.Background()
+	env := migratetest.FSBackend{}.New(t)
+	migratetest.Seed(t, env, "a", "b")
+	const id = "bound-snapshot"
+	step := &snapshotBound{BoundRecordsStep: &migratetest.BoundRecordsStep{RecordsStep: migratetest.RecordsStep{StepID: id, Records: env.Records}}}
+	reg, err := migrate.NewRegistry(step)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := &migrate.Runner{Registry: reg, Ledger: env.Ledger, Handles: env.Handles, Capabilities: migrate.NewCapabilities(), Actor: "return-test"}
+	if _, err := runner.Census(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	step.BeforeApply = func(ctx context.Context, dst migrate.Target) {
+		if err := env.Records.Move(ctx, dst, "a", 1, 2); err != nil {
+			t.Errorf("move a under the apply: %v", err)
+		}
+	}
+	if _, err := runner.Apply(ctx, nil, migrate.ApplyOptions{}); !errors.Is(err, migrate.ErrSnapshotMoved) {
+		t.Fatalf("apply whose step read a moved record: err = %v, want ErrSnapshotMoved", err)
+	}
+	e, ok, err := env.Ledger.Entry(ctx, id)
+	if err != nil || !ok || e.State != migrate.StateCensused || e.Apply != nil || e.ClaimSnapshot != "" || !e.FirstApplyAt().IsZero() {
+		t.Fatalf("after the refused apply: %+v %v %v, want censused with no apply record, no claim snapshot and no claim time", e, ok, err)
+	}
+	if _, err := runner.Census(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runner.Apply(ctx, nil, migrate.ApplyOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	e, _, err = env.Ledger.Entry(ctx, id)
+	if err != nil || e.State != migrate.StateApplied || e.ClaimSnapshot != "snapshot-2" {
+		t.Fatalf("after the new census and apply: %+v %v, want applied under the claim snapshot snapshot-2", e, err)
+	}
+}
+
+// movesUnderApply is a step whose first apply moves record a and refuses
+// the store as moved, with nothing changed: the class of mfa-records,
+// which holds its apply to the claim's census without being census-bound.
+// stable makes it a StableCohort step.
+type movesUnderApply struct {
+	migratetest.RecordsStep
+	stable bool
+	moved  bool
+	move   func(ctx context.Context, dst migrate.Target)
+}
+
+func (s *movesUnderApply) Requirements() migrate.Requirements {
+	return migrate.Requirements{StableCohort: s.stable}
+}
+
+func (s *movesUnderApply) Apply(ctx context.Context, dst migrate.Target, expected int64) (int64, error) {
+	if !s.moved {
+		s.moved = true
+		s.move(ctx, dst)
+		return 0, fmt.Errorf("fixture: a record moved: %w", migrate.ErrSnapshotMoved)
+	}
+	return s.RecordsStep.Apply(ctx, dst, expected)
+}
+
+// An apply a moved snapshot leaves applying says to run --resume, which
+// censuses the step again, only where the resume does: a StableCohort
+// step's resume holds the store to the claim's census and refuses the
+// moved cohort, so its error names no such resume.
+func TestAnApplyLeftApplyingByAMovedSnapshotPointsAtAResumeThatRecensuses(t *testing.T) {
+	for _, stable := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stable=%v", stable), func(t *testing.T) {
+			ctx := context.Background()
+			env := migratetest.FSBackend{}.New(t)
+			migratetest.Seed(t, env, "a", "b")
+			step := &movesUnderApply{RecordsStep: migratetest.RecordsStep{StepID: "moves-under-apply", Records: env.Records}, stable: stable}
+			step.move = func(ctx context.Context, dst migrate.Target) {
+				if err := env.Records.Move(ctx, dst, "a", 1, 2); err != nil {
+					t.Errorf("move a under the apply: %v", err)
+				}
+			}
+			reg, err := migrate.NewRegistry(step)
+			if err != nil {
+				t.Fatal(err)
+			}
+			runner := &migrate.Runner{Registry: reg, Ledger: env.Ledger, Handles: env.Handles, Capabilities: migrate.NewCapabilities(), Actor: "return-test"}
+			if _, err := runner.Census(ctx, nil); err != nil {
+				t.Fatal(err)
+			}
+			_, err = runner.Apply(ctx, nil, migrate.ApplyOptions{})
+			if !errors.Is(err, migrate.ErrSnapshotMoved) || strings.Contains(err.Error(), "censuses it again") != !stable {
+				t.Fatalf("apply refused as moved: err = %v, want ErrSnapshotMoved, naming a resume that censuses again only for a step whose resume does", err)
+			}
+			_, err = runner.Apply(ctx, nil, migrate.ApplyOptions{Resume: true})
+			if stable != errors.Is(err, migrate.ErrSnapshotMoved) || (err != nil && !stable) {
+				t.Fatalf("resume: err = %v, want it refused as moved only for the stable cohort", err)
+			}
+		})
+	}
+}
+
+// The same holds for a census-bound StableCohort step whose return to
+// censused the ledger refuses: the step stays applying, and the error
+// names no resume that censuses it again.
+func TestAStableCohortReturnTheLedgerRefusesNamesNoRecensusingResume(t *testing.T) {
+	ctx := context.Background()
+	env := migratetest.FSBackend{}.New(t)
+	migratetest.Seed(t, env, "a", "b")
+	const id = "stable-bound"
+	step := &stableBound{BoundRecordsStep: &migratetest.BoundRecordsStep{RecordsStep: migratetest.RecordsStep{StepID: id, Records: env.Records}}}
+	reg, err := migrate.NewRegistry(step)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := func(l migrate.Ledger) *migrate.Runner {
+		return &migrate.Runner{Registry: reg, Ledger: l, Handles: env.Handles, Capabilities: migrate.NewCapabilities(), Actor: "return-test"}
+	}
+	if _, err := runner(env.Ledger).Census(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	step.BeforeApply = func(ctx context.Context, dst migrate.Target) {
+		if err := env.Records.Move(ctx, dst, "a", 1, 2); err != nil {
+			t.Errorf("move a under the apply: %v", err)
+		}
+	}
+	_, err = runner(refusesReturn{env.Ledger}).Apply(ctx, nil, migrate.ApplyOptions{})
+	if !errors.Is(err, migrate.ErrSnapshotMoved) || !errors.Is(err, errReturnRefused) || strings.Contains(err.Error(), "censuses it again") {
+		t.Fatalf("apply whose return to censused the ledger refused: err = %v, want the moved snapshot and the refusal, naming no resume that censuses again", err)
+	}
+	if e, ok, err := env.Ledger.Entry(ctx, id); err != nil || !ok || e.State != migrate.StateApplying {
+		t.Fatalf("after the refused return: %+v %v %v, want applying", e, ok, err)
+	}
+	if _, err := runner(env.Ledger).Apply(ctx, nil, migrate.ApplyOptions{Resume: true}); !errors.Is(err, migrate.ErrSnapshotMoved) {
+		t.Fatalf("resume of the moved stable cohort: err = %v, want it refused as moved", err)
+	}
+}
+
+// stableBound is the census-bound fixture step declared StableCohort.
+type stableBound struct {
+	*migratetest.BoundRecordsStep
+}
+
+func (*stableBound) Requirements() migrate.Requirements {
+	return migrate.Requirements{StableCohort: true}
+}
