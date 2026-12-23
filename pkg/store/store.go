@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -50,10 +51,22 @@ const (
 	filePerm os.FileMode = 0o600
 )
 
-// sanitizePathComponent is kept as a private alias so internal call
-// sites within pkg/store don't need to be touched. Prefer the
-// exported name for new code.
-var sanitizePathComponent = SanitizePathComponent
+// sanitizePathComponent is SanitizePathComponent for the filesystem store's
+// own call sites, where a run ID names a file or a directory: a run ID
+// (runIDComponent) longer than a file name may be is refused too
+// (errRunIDTooLong), before any path built from it reaches the OS. Every
+// filesystem site that path-joins a run ID crosses it, the run write lock
+// included (filesystemRunIDRefusal), so such an ID is ErrInvalidRunID at once
+// wherever it arrives, never the OS's own ENAMETOOLONG.
+func sanitizePathComponent(name, component string) error {
+	if err := SanitizePathComponent(name, component); err != nil {
+		return err
+	}
+	if name == runIDComponent && len(component) > maxFilesystemRunIDBytes {
+		return errRunIDTooLong(component)
+	}
+	return nil
+}
 
 // writeFileAtomic is the legacy private alias; new code should call
 // the exported WriteFileAtomic directly.
@@ -206,8 +219,17 @@ func (s *FilesystemRunStore) Root() string { return s.root }
 // ---------------------------------------------------------------------------
 
 // maxFilesystemRunIDBytes is the longest run ID the filesystem store names a
-// run by: the file name bound every platform shares.
+// run by: the file name bound every platform shares. It bounds every read,
+// write and delete of a run, so a run stored under a longer ID than a new
+// one may take (maxNewRunIDBytes) stays readable and deletable.
 const maxFilesystemRunIDBytes = 255
+
+// maxNewRunIDBytes is the longest ID a run is created or born under: a file
+// name (maxFilesystemRunIDBytes) less the ".lock" suffix git writes beside a
+// ref it updates. A run's default storage branch is the ref
+// refs/heads/iterion/run/<id>, whose last component is the run ID, and git
+// locks it as <id>.lock: a longer ID leaves the run without its branch.
+const maxNewRunIDBytes = maxFilesystemRunIDBytes - len(".lock")
 
 // errRunIDTooLong refuses a run ID longer than a file name may be, before
 // the OS refuses a path named by it in its own words. It is ErrInvalidRunID.
@@ -215,19 +237,25 @@ func errRunIDTooLong(id string) error {
 	return fmt.Errorf("store: run id is %d bytes, longer than a file name may be (%d): %w", len(id), maxFilesystemRunIDBytes, ErrInvalidRunID)
 }
 
+// newRunIDRefusal refuses the ID of a run being created or born when it is
+// longer than maxNewRunIDBytes, naming the limit and why. It is
+// ErrInvalidRunID and ErrInvalidRunDataIdentity, as every other refusal of
+// a creation's run ID by its length.
+func newRunIDRefusal(id string) error {
+	if len(id) <= maxNewRunIDBytes {
+		return nil
+	}
+	return errors.Join(ErrInvalidRunDataIdentity, fmt.Errorf("store: run id is %d bytes, longer than a new run's ID may be (%d): its storage branch iterion/run/<id> is locked by git as <id>.lock, a file name of at most %d bytes: %w", len(id), maxNewRunIDBytes, maxFilesystemRunIDBytes, ErrInvalidRunID))
+}
+
 // filesystemRunIDRefusal refuses, before any file is opened, a run ID the
 // filesystem store cannot name a run by: one SanitizePathComponent refuses,
-// or one longer than a file name may be. Both are ErrInvalidRunID. The read
-// door's observations and LoadRun ask it first, so such an ID is refused at
-// once rather than by a lock retried on a name the OS refuses.
+// or one longer than a file name may be (sanitizePathComponent). Both are
+// ErrInvalidRunID. The run write lock asks it before it names its lock file
+// (acquireRunWriteLock), and so do the reads that take no lock: the
+// listing's header observation and LoadRun's raw read.
 func filesystemRunIDRefusal(id string) error {
-	if err := sanitizePathComponent(runIDComponent, id); err != nil {
-		return err
-	}
-	if len(id) > maxFilesystemRunIDBytes {
-		return errRunIDTooLong(id)
-	}
-	return nil
+	return sanitizePathComponent(runIDComponent, id)
 }
 
 func (s *FilesystemRunStore) runDir(runID string) string {
