@@ -124,10 +124,10 @@ func TestLookupWorkspaceReadsABOMFrontmatter(t *testing.T) {
 //
 // Mutation: in restOfLineIsBlank, return false at the end of input and the
 // two end-of-file blocks lose their narrowing; loop while i <= len(s) and
-// both panic; in stripFrontmatter, drop the `i <= 0` skip and both comment
-// files panic; in splitFrontmatter, cut the prefix "" instead of "---\n"
-// and the line above the rule reads as a frontmatter block: it and the rule
-// leave the body.
+// both panic; in yamlKey, drop the `i <= 0` skip and both comment files
+// panic; in splitFrontmatter, search for the closing line from the start of
+// the content, the opening-line check skipped, and the line above the rule
+// reads as a frontmatter block: it and the rule leave the body.
 func TestLookupWorkspaceFrontmatterEdgeShapes(t *testing.T) {
 	ws := t.TempDir()
 	for _, tc := range []struct {
@@ -307,6 +307,256 @@ func TestLookupWorkspaceUnquotesOneMatchingPairInAllowedTools(t *testing.T) {
 		} else if !slices.Equal(ref.AllowedTools, tc.want) {
 			t.Errorf("yaml.v3 reads %q as %#v, the row expects %#v", tc.header, ref.AllowedTools, tc.want)
 		}
+	}
+}
+
+// yamlAllowedTools reads the `allowed-tools:` of a one-header YAML document
+// with yaml.v3 and returns its entries: a string value split on its commas,
+// a list value item by item, each trimmed, empties dropped.
+func yamlAllowedTools(t *testing.T, header string) []string {
+	t.Helper()
+	var doc map[string]any
+	if err := yaml.Unmarshal([]byte(header+"\n"), &doc); err != nil {
+		t.Fatalf("yaml.v3 refuses %q: %v", header, err)
+	}
+	var raw []string
+	switch v := doc["allowed-tools"].(type) {
+	case string:
+		raw = strings.Split(v, ",")
+	case []any:
+		for _, item := range v {
+			raw = append(raw, fmt.Sprint(item))
+		}
+	default:
+		t.Fatalf("yaml.v3 reads `allowed-tools` of %q as %#v, neither a string nor a list", header, v)
+	}
+	out := []string{}
+	for _, entry := range raw {
+		if e := strings.TrimSpace(entry); e != "" {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// A delimiter line may end in blanks, the opening one as the closing one
+// already could: an editor that leaves a space or a tab after the opening
+// `---` still saves a file that opens with a frontmatter block. Read as body
+// instead, the block's `allowed-tools:` reads as absent — the node's whole
+// tool set — and its header reaches the prompt. A `----` line is no
+// delimiter, padded or not.
+//
+// Mutation: in splitFrontmatter, cut the exact prefix "---\n" again and the
+// four padded rows read as body: AllowedTools nil, the header in Body.
+func TestLookupWorkspaceReadsAPaddedDelimiterLine(t *testing.T) {
+	ws := t.TempDir()
+	for _, tc := range []struct {
+		name, content string
+		tools         []string
+		body          string
+	}{
+		{"open-space", "--- \nallowed-tools: [Read]\n---\nShip it.\n", []string{"Read"}, "Ship it."},
+		{"open-tab", "---\t\nallowed-tools: [Read]\n---\nShip it.\n", []string{"Read"}, "Ship it."},
+		{"open-tab-crlf", "---\t\r\nallowed-tools: [Read]\r\n---\r\nShip it.\r\n", []string{"Read"}, "Ship it."},
+		{"bom-both-padded", "\ufeff--- \nallowed-tools: [Read]\n---  \nShip it.\n", []string{"Read"}, "Ship it."},
+		{"four-dashes", "---- \nallowed-tools: [Read]\n---\nShip it.\n", nil, "---- \nallowed-tools: [Read]\n---\nShip it."},
+	} {
+		writeCommand(t, ws, tc.name+".md", tc.content)
+		cmd, ok, err := lookupRecovering(ws, tc.name)
+		if err != nil || !ok {
+			t.Errorf("LookupWorkspace(%q) = (ok=%v, err=%v), want the command found", tc.name, ok, err)
+			continue
+		}
+		if !reflect.DeepEqual(cmd.AllowedTools, tc.tools) {
+			t.Errorf("LookupWorkspace(%q).AllowedTools = %#v (nil=%v), want %#v (nil=%v)", tc.name, cmd.AllowedTools, cmd.AllowedTools == nil, tc.tools, tc.tools == nil)
+		}
+		if cmd.Body != tc.body {
+			t.Errorf("LookupWorkspace(%q).Body = %q, want %q", tc.name, cmd.Body, tc.body)
+		}
+	}
+}
+
+// The spellings YAML reads as the key `allowed-tools` — double-quoted,
+// single-quoted, plain with blanks before its colon — narrow the command
+// like the plain key does, each checked against yaml.v3's reading of the
+// same header. Missed, the key reads as absent and the node keeps every
+// tool; the quoted key was even reported as a key this backend ignores,
+// and the spaced one did not make the block frontmatter at all.
+//
+// Mutation: in yamlKey, drop the quoted-key branch and the two quoted rows
+// lose their narrowing; keep the blanks before the colon in the key and the
+// two spaced rows do, their header left in the body.
+func TestLookupWorkspaceReadsEveryYAMLSpellingOfTheKey(t *testing.T) {
+	ws := t.TempDir()
+	for _, tc := range []struct{ name, header string }{
+		{"double-quoted", `"allowed-tools": [Read]`},
+		{"single-quoted", `'allowed-tools': [Read]`},
+		{"space-before-colon", `allowed-tools : [Read]`},
+		{"tab-before-colon", "allowed-tools\t: [Read]"},
+	} {
+		writeCommand(t, ws, tc.name+".md", "---\n"+tc.header+"\n---\nShip it.\n")
+		cmd, ok, err := lookupRecovering(ws, tc.name)
+		if err != nil || !ok {
+			t.Errorf("LookupWorkspace(%q) = (ok=%v, err=%v), want the command found", tc.name, ok, err)
+			continue
+		}
+		if want := yamlAllowedTools(t, tc.header); !reflect.DeepEqual(cmd.AllowedTools, want) {
+			t.Errorf("LookupWorkspace(%q).AllowedTools = %#v, yaml.v3 reads %#v from %q", tc.name, cmd.AllowedTools, want, tc.header)
+		}
+		if cmd.Body != "Ship it." {
+			t.Errorf("LookupWorkspace(%q).Body = %q, want the header kept out", tc.name, cmd.Body)
+		}
+		if len(cmd.DiscardedFrontmatter) != 0 {
+			t.Errorf("LookupWorkspace(%q).DiscardedFrontmatter = %q, want none: the key is read, not thrown away", tc.name, cmd.DiscardedFrontmatter)
+		}
+	}
+}
+
+// A YAML comment on an `allowed-tools:` line is no part of its value: a
+// comment that names tools the command must NOT get — the way an author
+// writes it — never adds them. Each row is checked against yaml.v3's
+// reading of the same header, in the three value shapes, after a quoted
+// scalar or a list's `]` with no blank between (yaml.v3 reads a comment
+// there too), and on a block-list entry. A `#` inside a quoted entry, or
+// glued to a plain word, is text.
+//
+// Mutation: return the value unchanged from cutYAMLComment and the comment
+// rows name Bash or Write (`Grep  # never Bash`, `Write`); drop the
+// directly-after-a-token case and the glued rows do; let a quote open a
+// quoted scalar only at the start of the value and the quoted-hash row is
+// cut inside its quotes; drop the cut in parseAllowedToolsBlock and the
+// block row reads `Read # not Bash, Write`.
+func TestLookupWorkspaceCutsAYAMLCommentFromAllowedTools(t *testing.T) {
+	ws := t.TempDir()
+	for _, tc := range []struct {
+		name, header string
+		want         []string
+	}{
+		{"bare", "allowed-tools: Read, Grep  # never Bash, Write", []string{"Read", "Grep"}},
+		{"inline", "allowed-tools: [Read] # not Bash, Write", []string{"Read"}},
+		{"quoted", `allowed-tools: "Read" # , Bash`, []string{"Read"}},
+		{"quoted-glued", `allowed-tools: "Read"# , Bash`, []string{"Read"}},
+		{"inline-glued", "allowed-tools: [Read]# , Bash", []string{"Read"}},
+		{"quoted-hash", `allowed-tools: [Read, "Bash(echo # x)"] # , Write`, []string{"Read", "Bash(echo # x)"}},
+		{"plain-hash", "allowed-tools: Bash(echo#1), Read", []string{"Bash(echo#1)", "Read"}},
+		{"block", "allowed-tools:\n  - Read # not Bash, Write\n  - Grep", []string{"Read", "Grep"}},
+	} {
+		writeCommand(t, ws, tc.name+".md", "---\n"+tc.header+"\n---\nShip it.\n")
+		cmd, ok, err := lookupRecovering(ws, tc.name)
+		if err != nil || !ok {
+			t.Errorf("LookupWorkspace(%q) = (ok=%v, err=%v), want the command found", tc.name, ok, err)
+			continue
+		}
+		if !reflect.DeepEqual(cmd.AllowedTools, tc.want) {
+			t.Errorf("LookupWorkspace(%q).AllowedTools = %#v, want %#v for %q", tc.name, cmd.AllowedTools, tc.want, tc.header)
+		}
+		if ref := yamlAllowedTools(t, tc.header); !slices.Equal(ref, tc.want) {
+			t.Errorf("yaml.v3 reads %q as %#v, the row expects %#v", tc.header, ref, tc.want)
+		}
+	}
+}
+
+// A comma inside parentheses belongs to its tool pattern, in every value
+// shape: `Bash(echo a, *, b)` is one Bash pattern, never a `*` entry that
+// opens every tool. A bracket at one end of a value only is text, as YAML
+// reads it: `Read, Bash]` names no Bash. An unclosed parenthesis keeps the
+// rest of the list in its pattern, which narrows rather than widens.
+//
+// Mutation: split on a comma whatever the depth in splitFlowEntries and the
+// parenthesised rows gain `*`; trim a bracket at each end independently in
+// parseAllowedTools and the one-bracket row reads Bash.
+func TestLookupWorkspaceKeepsAParenthesisedPatternWhole(t *testing.T) {
+	ws := t.TempDir()
+	for _, tc := range []struct {
+		name, header string
+		want         []string
+	}{
+		{"bare", "allowed-tools: Bash(echo a, *, b), Read", []string{"Bash(echo a, *, b)", "Read"}},
+		{"quoted-whole", `allowed-tools: "Bash(echo a, *, b)"`, []string{"Bash(echo a, *, b)"}},
+		{"inline", "allowed-tools: [Bash(echo a, *, b), Read]", []string{"Bash(echo a, *, b)", "Read"}},
+		{"unclosed", "allowed-tools: Bash(echo a, Write, Read", []string{"Bash(echo a, Write, Read"}},
+		{"stray-close", "allowed-tools: Read), Grep", []string{"Read)", "Grep"}},
+		{"one-bracket", "allowed-tools: Read, Bash]", []string{"Read", "Bash]"}},
+	} {
+		writeCommand(t, ws, tc.name+".md", "---\n"+tc.header+"\n---\nShip it.\n")
+		cmd, ok, err := lookupRecovering(ws, tc.name)
+		if err != nil || !ok {
+			t.Errorf("LookupWorkspace(%q) = (ok=%v, err=%v), want the command found", tc.name, ok, err)
+			continue
+		}
+		if !reflect.DeepEqual(cmd.AllowedTools, tc.want) {
+			t.Errorf("LookupWorkspace(%q).AllowedTools = %#v, want %#v for %q", tc.name, cmd.AllowedTools, tc.want, tc.header)
+		}
+	}
+}
+
+// The parser never names a tool that yaml.v3's reading of the same
+// `allowed-tools:` line does not name: over every value of up to four
+// tokens drawn from tool names, the wildcard and YAML's punctuation, each
+// entry the parser returns that folds to a known name (`read`, `bash`,
+// `*`) must fold to an entry of yaml.v3's value too. The fold is the one
+// the scope applies: lower case, trimmed, cut at a `(` past the first byte.
+// yaml.v3's string value splits on its commas, each piece losing one
+// matching pair of quotes, the parser's documented reading of a quoted
+// entry; its list value is taken item by item. Values yaml.v3 refuses are
+// skipped: no YAML reading to compare with.
+//
+// Mutation: return the value unchanged from cutYAMLComment and a comment
+// widens the list (`#,Bash`, which yaml.v3 reads as null); trim a bracket
+// at each end independently and a stray `]` does (`Read,Bash]`).
+func TestParseAllowedToolsNeverNamesAToolYAMLDoesNot(t *testing.T) {
+	fold := func(s string) string {
+		n := strings.ToLower(strings.TrimSpace(s))
+		if i := strings.IndexByte(n, '('); i > 0 {
+			n = n[:i]
+		}
+		return n
+	}
+	known := map[string]bool{"read": true, "bash": true, "*": true}
+	tokens := []string{"Read", "Bash", "*", ",", " ", "#", `"`, "'", "[", "]", "(", ")", `\`}
+	checked := 0
+	var value []string
+	var walk func(depth int)
+	walk = func(depth int) {
+		if len(value) > 0 {
+			v := strings.Join(value, "")
+			var doc map[string]any
+			if yaml.Unmarshal([]byte("allowed-tools: "+v+"\n"), &doc) == nil {
+				ref := map[string]bool{}
+				switch y := doc["allowed-tools"].(type) {
+				case string:
+					for _, piece := range strings.Split(y, ",") {
+						ref[fold(unquoteScalar(strings.TrimSpace(piece)))] = true
+					}
+				case []any:
+					for _, item := range y {
+						if s, ok := item.(string); ok {
+							ref[fold(s)] = true
+						}
+					}
+				}
+				checked++
+				_, _, _, got := stripFrontmatter("---\nallowed-tools: " + v + "\n---\nBody\n")
+				for _, entry := range got {
+					if n := fold(entry); known[n] && !ref[n] {
+						t.Errorf("allowed-tools: %s reads %q, naming %q; yaml.v3 reads %#v", v, got, n, doc["allowed-tools"])
+						break
+					}
+				}
+			}
+		}
+		if depth == 0 {
+			return
+		}
+		for _, tok := range tokens {
+			value = append(value, tok)
+			walk(depth - 1)
+			value = value[:len(value)-1]
+		}
+	}
+	walk(4)
+	if checked < 10000 {
+		t.Fatalf("compared %d values with yaml.v3, want the enumeration to reach at least 10000", checked)
 	}
 }
 
