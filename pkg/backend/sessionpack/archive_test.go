@@ -3,9 +3,11 @@ package sessionpack
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 )
 
 func TestPackUnpackRoundTrip(t *testing.T) {
@@ -270,5 +272,201 @@ func TestUnpackHeaderMismatch(t *testing.T) {
 	}
 	if err := Unpack(blob, Header{Backend: "codex", SessionID: "a"}, t.TempDir()); err == nil {
 		t.Fatal("expected header mismatch")
+	}
+}
+
+const unpackedBody = `{"unpacked":true}` + "\n"
+
+// unpackFixture packs projects/x/sess-1.jsonl and makes an empty root with
+// its projects/x directory. It returns the pack, its header, the root and
+// the path Unpack writes the session file at.
+func unpackFixture(t *testing.T) (blob []byte, h Header, dest, at string) {
+	t.Helper()
+	h = Header{Backend: "claude_code", SessionID: "sess-1"}
+	blob, err := Pack(h, []File{{Name: "projects/x/sess-1.jsonl", Body: []byte(unpackedBody)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dest = t.TempDir()
+	at = filepath.Join(dest, "projects", "x", "sess-1.jsonl")
+	if err := os.MkdirAll(filepath.Dir(at), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return blob, h, dest, at
+}
+
+// writeVictim writes ORIGINAL at p and returns p.
+func writeVictim(t *testing.T, p string) string {
+	t.Helper()
+	if err := os.WriteFile(p, []byte("ORIGINAL"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// assertVictimKept fails the test when the file at p no longer holds ORIGINAL.
+func assertVictimKept(t *testing.T, p string) {
+	t.Helper()
+	got, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "ORIGINAL" {
+		t.Fatalf("Unpack wrote through a link into %s: it holds %q", p, got)
+	}
+}
+
+// assertUnpackedFile fails the test unless at is a regular file holding the
+// unpacked session.
+func assertUnpackedFile(t *testing.T, at string) {
+	t.Helper()
+	info, err := os.Lstat(at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.Mode().IsRegular() {
+		t.Fatalf("%s is %v after Unpack, want a regular file", at, info.Mode())
+	}
+	got, err := os.ReadFile(at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != unpackedBody {
+		t.Fatalf("%s holds %q after Unpack, want %q", at, got, unpackedBody)
+	}
+}
+
+// A symlink at the session file's name is replaced by the unpacked file,
+// never written through: the file it names keeps its bytes, outside the root
+// (a host file), above the session directory (the CLI's settings) or beside
+// the session file (another session).
+func TestUnpackReplacesASymlinkAtTheSessionFile(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		victim func(dest string) (path, linkText string)
+	}{
+		{"outside the root", func(string) (string, string) {
+			p := filepath.Join(t.TempDir(), "host-file")
+			return p, p
+		}},
+		{"above the session directory", func(dest string) (string, string) {
+			return filepath.Join(dest, "settings.json"), filepath.Join("..", "..", "settings.json")
+		}},
+		{"beside the session file", func(dest string) (string, string) {
+			return filepath.Join(dest, "projects", "x", "sess-2.jsonl"), "sess-2.jsonl"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			blob, h, dest, at := unpackFixture(t)
+			victim, linkText := tc.victim(dest)
+			writeVictim(t, victim)
+			if err := os.Symlink(linkText, at); err != nil {
+				t.Skipf("symlinks not supported: %v", err)
+			}
+			if err := Unpack(blob, h, dest); err != nil {
+				t.Fatal(err)
+			}
+			assertVictimKept(t, victim)
+			assertUnpackedFile(t, at)
+		})
+	}
+}
+
+// A session file name that is one name of a hard-linked file is replaced by
+// the unpacked file: the other name keeps its bytes.
+func TestUnpackReplacesAHardLinkedSessionFile(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		victim func(dest string) string
+	}{
+		{"outside the root", func(string) string { return filepath.Join(t.TempDir(), "host-file") }},
+		{"inside the root", func(dest string) string { return filepath.Join(dest, ".credentials.json") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			blob, h, dest, at := unpackFixture(t)
+			victim := writeVictim(t, tc.victim(dest))
+			if err := os.Link(victim, at); err != nil {
+				t.Skipf("hardlinks not supported: %v", err)
+			}
+			if err := Unpack(blob, h, dest); err != nil {
+				t.Fatal(err)
+			}
+			assertVictimKept(t, victim)
+			assertUnpackedFile(t, at)
+		})
+	}
+}
+
+// A directory on the session file's path that is a symlink fails the Unpack,
+// and nothing lands where it leads. A link to a sibling directory stays
+// inside the directory openOwnDir opens it from, so the os.Root bound
+// follows it and the identity check alone refuses it; a link above that
+// directory or outside the root is refused by both.
+func TestUnpackRefusesASymlinkedDirectory(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		target func(dest string) (dir, linkText string)
+	}{
+		{"a sibling directory", func(dest string) (string, string) {
+			return filepath.Join(dest, "projects", "elsewhere"), "elsewhere"
+		}},
+		{"above the session directory", func(dest string) (string, string) {
+			return filepath.Join(dest, "elsewhere"), filepath.Join("..", "elsewhere")
+		}},
+		{"outside the root", func(string) (string, string) {
+			d := t.TempDir()
+			return d, d
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			blob, h, dest, at := unpackFixture(t)
+			target, linkText := tc.target(dest)
+			if err := os.MkdirAll(target, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			x := filepath.Dir(at)
+			if err := os.Remove(x); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(linkText, x); err != nil {
+				t.Skipf("symlinks not supported: %v", err)
+			}
+			if err := Unpack(blob, h, dest); err == nil {
+				t.Fatalf("Unpack wrote through the symlinked directory %s", x)
+			}
+			entries, err := os.ReadDir(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 0 {
+				t.Fatalf("Unpack left %v in %s, where the symlinked directory leads", entries, target)
+			}
+		})
+	}
+}
+
+// A FIFO under a directory's name fails the Unpack instead of blocking it:
+// the directory open waits for no writer.
+func TestUnpackRefusesAFIFOWhereADirectoryGoes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows file systems hold no FIFO")
+	}
+	blob, h, dest, at := unpackFixture(t)
+	x := filepath.Dir(at)
+	if err := os.Remove(x); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("mkfifo", x).CombinedOutput(); err != nil {
+		t.Skipf("mkfifo: %v: %s", err, out)
+	}
+	done := make(chan error, 1)
+	go func() { done <- Unpack(blob, h, dest) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatalf("Unpack succeeded with a FIFO at %s", x)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatalf("Unpack still blocks after 30s on the FIFO at %s", x)
 	}
 }

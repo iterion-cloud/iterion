@@ -4,9 +4,12 @@ package sessionpack
 import (
 	"archive/tar"
 	"bytes"
+	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -72,7 +75,8 @@ func Pack(h Header, files []File) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// Unpack extracts a pack into destDir after validating header and paths.
+// Unpack extracts a pack into destDir after validating header and paths. It
+// never writes through a link it finds under destDir (copyTree).
 func Unpack(blob []byte, want Header, destDir string) error {
 	tr := tar.NewReader(bytes.NewReader(blob))
 	var got Header
@@ -186,28 +190,111 @@ func pathClean(name string) string {
 	return strings.Join(out, "/")
 }
 
+// copyTree writes each regular file under src at its relative path under
+// dst, through writeUnder.
 func copyTree(src, dst string) error {
+	root, err := os.OpenRoot(dst)
+	if err != nil {
+		return fmt.Errorf("sessionpack: %w", err)
+	}
+	defer root.Close()
 	return filepath.Walk(src, func(p string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
+		}
+		if info.IsDir() {
+			return nil
 		}
 		rel, err := filepath.Rel(src, p)
 		if err != nil {
 			return err
 		}
-		target := filepath.Join(dst, rel)
-		if info.IsDir() {
-			return os.MkdirAll(target, 0o700)
-		}
 		b, err := os.ReadFile(p)
 		if err != nil {
 			return err
 		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+		return writeUnder(root, filepath.ToSlash(rel), b)
+	})
+}
+
+// writeUnder writes body at the slash-separated rel under root without
+// following a link on the way: each directory is opened by openOwnDir and
+// the file lands by replaceFile. Other processes write in the CLI root too
+// (a sandboxed node has its session directory mounted read-write), so a
+// symlink, a reparse point or a hard link there is refused or replaced,
+// never written through.
+func writeUnder(root *os.Root, rel string, body []byte) error {
+	names := strings.Split(rel, "/")
+	dir := root
+	for _, name := range names[:len(names)-1] {
+		sub, err := openOwnDir(dir, name)
+		if dir != root {
+			_ = dir.Close()
+		}
+		if err != nil {
 			return err
 		}
-		return os.WriteFile(target, b, 0o600)
-	})
+		dir = sub
+	}
+	if dir != root {
+		defer dir.Close()
+	}
+	return replaceFile(dir, names[len(names)-1], body)
+}
+
+// openOwnDir opens the directory parent holds under name, creating it when
+// absent. It returns the directory only when a no-follow stat of name, taken
+// after the open, is the directory the open reached: a symlink or reparse
+// point under the name, or one swapped in or out during the open, is another
+// file, and is refused. Opening `name/.` opens name as a directory on the
+// way to `.`, so a FIFO under the name fails the open instead of blocking it.
+func openOwnDir(parent *os.Root, name string) (*os.Root, error) {
+	if err := parent.Mkdir(name, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return nil, fmt.Errorf("sessionpack: %w", err)
+	}
+	dir, err := parent.OpenRoot(name + "/.")
+	if err != nil {
+		return nil, fmt.Errorf("sessionpack: %w", err)
+	}
+	opened, err := dir.Stat(".")
+	if err == nil {
+		var named os.FileInfo
+		if named, err = parent.Lstat(name); err == nil && !os.SameFile(named, opened) {
+			err = fmt.Errorf("%s in %s is not the directory its open reached (mode %v)", name, parent.Name(), named.Mode())
+		}
+	}
+	if err != nil {
+		_ = dir.Close()
+		return nil, fmt.Errorf("sessionpack: %w", err)
+	}
+	return dir, nil
+}
+
+// replaceFile writes body to a new file in dir and renames it over name. The
+// rename replaces what name holds — a symlink, a reparse point, one name of
+// a hard-linked file — instead of writing through it, and fails on a
+// directory. The new file is created exclusively, so a link under its own
+// name fails the create.
+func replaceFile(dir *os.Root, name string, body []byte) error {
+	tmp := ".iterion-unpack-" + rand.Text()
+	f, err := dir.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("sessionpack: %w", err)
+	}
+	_, err = f.Write(body)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = dir.Rename(tmp, name)
+	}
+	if err != nil {
+		if rmErr := dir.Remove(tmp); rmErr != nil {
+			err = errors.Join(err, rmErr)
+		}
+		return fmt.Errorf("sessionpack: %w", err)
+	}
+	return nil
 }
 
 func skipAuthName(base string) bool {
