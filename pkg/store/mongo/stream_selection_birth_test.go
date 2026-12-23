@@ -44,11 +44,11 @@ func selectionBackfillEvents(ctx context.Context, sel *StreamSelection, pageSize
 }
 
 // selectionBackfillLogs collects what sel.BackfillLogs delivers from offset
-// 0: each chunk's offset and the bytes of every chunk in delivery order.
-func selectionBackfillLogs(ctx context.Context, sel *StreamSelection) ([]int64, string, error) {
+// from: each chunk's offset and the bytes of every chunk in delivery order.
+func selectionBackfillLogs(ctx context.Context, sel *StreamSelection, from int64) ([]int64, string, error) {
 	var offsets []int64
 	var data []byte
-	err := sel.BackfillLogs(ctx, 0, func(offset int64, chunk []byte) bool {
+	err := sel.BackfillLogs(ctx, from, func(offset int64, chunk []byte) bool {
 		offsets = append(offsets, offset)
 		data = append(data, chunk...)
 		return true
@@ -135,7 +135,7 @@ func TestStreamSelectionRawStampedProtocolOne(t *testing.T) {
 				if err != nil || len(events) != 0 {
 					t.Fatalf("%s: the incarnation namespace served events %v, err %v: the historical rows are not its own", caller.name, selectionEventMarkers(events), err)
 				}
-				offsets, data, err := selectionBackfillLogs(caller.ctx, sel)
+				offsets, data, err := selectionBackfillLogs(caller.ctx, sel, 0)
 				if err != nil || len(offsets) != 0 {
 					t.Fatalf("%s: the incarnation namespace served logs %q at %v, err %v", caller.name, data, offsets, err)
 				}

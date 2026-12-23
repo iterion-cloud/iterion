@@ -78,6 +78,33 @@ func namespaceRows(t *testing.T, ctx context.Context, coll *mongo.Collection, na
 	return rows
 }
 
+// insertMovedRow inserts into coll a copy of row, under a fresh _id, with its
+// position field moved to at.
+func insertMovedRow(t *testing.T, ctx context.Context, coll *mongo.Collection, row bson.Raw, position string, at int64) {
+	t.Helper()
+	var doc bson.D
+	if err := bson.Unmarshal(row, &doc); err != nil {
+		t.Fatal(err)
+	}
+	var copied bson.D
+	found := false
+	for _, e := range doc {
+		switch e.Key {
+		case "_id":
+			continue
+		case position:
+			e.Value, found = at, true
+		}
+		copied = append(copied, e)
+	}
+	if !found {
+		t.Fatalf("a row of %s holds no %s", coll.Name(), position)
+	}
+	if _, err := coll.InsertOne(ctx, copied); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestStreamSelectionReadsIncarnationCollections holds a protocol-1
 // selection, resolved unbound and bound alike, to the incarnation
 // collections and to its birth's data namespace and tenant, and its backfill
@@ -146,7 +173,7 @@ func TestStreamSelectionReadsIncarnationCollections(t *testing.T) {
 						}
 					}
 				}
-				offsets, data, err := selectionBackfillLogs(caller.ctx, sel)
+				offsets, data, err := selectionBackfillLogs(caller.ctx, sel, 0)
 				if err != nil || data != "first-second" || !slices.Equal(offsets, []int64{0, 6}) {
 					t.Errorf("%s: backfill logs %q at %v, err %v, want first-second at [0 6]", caller.name, data, offsets, err)
 				}
@@ -165,8 +192,10 @@ func TestStreamSelectionReadsIncarnationCollections(t *testing.T) {
 // the incarnation collections at the positions B writes. That is the cleanup
 // lag window: rows of A that outlive A's deletion beside its successor.
 // DeleteRun purges A's namespace before B can be born, so the test puts A's
-// rows back as they were. The selection of B serves only B's rows; the live
-// half is pkg/runview/runstream TestMongoResolvedServesOnlyItsBirthRows.
+// rows back as they were. The selection of B serves only B's rows, from the
+// start and from a resume point past a chunk of A, and each backfill ends at
+// B's tail as it stood when the backfill began, never at A's. The live half
+// is pkg/runview/runstream TestMongoResolvedServesOnlyItsBirthRows.
 func TestStreamSelectionServesOnlyItsBirthRows(t *testing.T) {
 	storetest.RequireIncarnation(t)
 	for _, f := range []store.ValueFormat{store.LegacyValueFormat, store.ExactValueFormat} {
@@ -224,9 +253,50 @@ func TestStreamSelectionServesOnlyItsBirthRows(t *testing.T) {
 			if markers := selectionEventMarkers(events); err != nil || !slices.Equal(markers, []any{"B0", "B1"}) {
 				t.Errorf("backfill of B served events %v, err %v, want [B0 B1]", markers, err)
 			}
-			offsets, data, err := selectionBackfillLogs(ctx, sel)
+			offsets, data, err := selectionBackfillLogs(ctx, sel, 0)
 			if err != nil || data != "BBBBbbbb" || !slices.Equal(offsets, []int64{0, 4}) {
 				t.Errorf("backfill of B served logs %q at %v, err %v, want BBBBbbbb at [0 4]", data, offsets, err)
+			}
+			// The resume anchor and the tail that bounds each backfill are
+			// queries of their own. Two copies of A's rows now sit past B's
+			// tails: an event at seq 1000, and a log chunk at offset 5,
+			// between B's chunk at 4 and the resume point 6.
+			insertMovedRow(t, ctx, nsA.events, saved[nsA.events][1], "seq", 1000)
+			insertMovedRow(t, ctx, nsA.logs, saved[nsA.logs][1], "offset", 5)
+			offsets, data, err = selectionBackfillLogs(ctx, sel, 6)
+			if err != nil || data != "bbbb" || !slices.Equal(offsets, []int64{4}) {
+				t.Errorf("backfill of B resumed at 6 served logs %q at %v, err %v, want bbbb at [4]", data, offsets, err)
+			}
+			// A backfill ends at B's tail as it stood when the backfill
+			// began, never at A's: a row B appends while the backfill
+			// delivers its first row is not served.
+			var markers []any
+			err = sel.BackfillEvents(ctx, 0, false, 1, func(rows []*store.Event) bool {
+				if len(markers) == 0 {
+					if _, e := s.AppendEvent(cb, b.ID, store.Event{Data: map[string]any{"marker": "B2"}}); e != nil {
+						t.Errorf("append B2 during the backfill: %v", e)
+						return false
+					}
+				}
+				markers = append(markers, selectionEventMarkers(rows)...)
+				return true
+			})
+			if err != nil || !slices.Equal(markers, []any{"B0", "B1"}) {
+				t.Errorf("backfill of B with B2 appended during its first page served events %v, err %v, want [B0 B1]", markers, err)
+			}
+			offsets, data = nil, ""
+			err = sel.BackfillLogs(ctx, 0, func(offset int64, chunk []byte) bool {
+				if len(offsets) == 0 {
+					if e := s.AppendRunLog(cb, b.ID, 8, []byte("late")); e != nil {
+						t.Errorf("append at 8 during the backfill: %v", e)
+						return false
+					}
+				}
+				offsets, data = append(offsets, offset), data+string(chunk)
+				return true
+			})
+			if err != nil || data != "BBBBbbbb" || !slices.Equal(offsets, []int64{0, 4}) {
+				t.Errorf("backfill of B with a chunk appended at 8 during its first row served logs %q at %v, err %v, want BBBBbbbb at [0 4]", data, offsets, err)
 			}
 		})
 	}

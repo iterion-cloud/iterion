@@ -175,8 +175,9 @@ func requireBirthRefusal[T any](t *testing.T, name string, data <-chan T, errs <
 // DeleteRun purges A's namespace before B can be born, so the test puts A's
 // rows back as they were. Neither the replay nor the live tail ships them: a
 // raw row of A's namespace, inserted during the subscription past B's last
-// delivered position, never precedes B's next row. Events and logs are
-// separate subscriptions, each with its own verdict.
+// delivered position, never precedes B's next row, and a log subscription
+// resumed past a chunk of A replays from B's chunk that holds its offset.
+// Events and logs are separate subscriptions, each with its own verdict.
 func TestMongoResolvedServesOnlyItsBirthRows(t *testing.T) {
 	storetest.RequireIncarnation(t)
 	for _, f := range []store.ValueFormat{store.LegacyValueFormat, store.ExactValueFormat} {
@@ -251,6 +252,21 @@ func TestMongoResolvedServesOnlyItsBirthRows(t *testing.T) {
 					t.Fatal(err)
 				}
 				expectBirthLog(t, sub, 4, "bbbb")
+				// A subscription resumed at 6 replays from B's chunk that
+				// holds offset 6, past a chunk of A at offset 5.
+				if _, err = logs.InsertOne(ctx, bson.M{"run_id": b.ID, "tenant_id": "stream-tenant", "data_namespace": nsA, "offset": int64(5), "data": []byte("xxxx"), "ts": time.Now().UTC()}); err != nil {
+					t.Fatal(err)
+				}
+				if err = st.AppendRunLog(cb, b.ID, 8, []byte("late")); err != nil {
+					t.Fatal(err)
+				}
+				resumed, err := src.SubscribeLogs(ctx, b.ID, 6)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer resumed.Close()
+				expectBirthLog(t, resumed, 6, "bb")
+				expectBirthLog(t, resumed, 8, "late")
 			})
 		})
 	}
