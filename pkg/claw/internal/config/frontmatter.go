@@ -47,46 +47,46 @@ func LoadFrontmatterForDir(dir string) *FrontmatterConfig {
 }
 
 // ParseFrontmatter extracts YAML frontmatter from CLAUDE.md content.
-// Frontmatter is delimited by "---\n" at the start and a closing "---\n" (or
-// "---" at EOF). Between the delimiters, simple "key: value" lines are parsed
-// (one level deep, no nesting). For list-valued keys (allowedTools,
-// promptSections, disablePromptSections), YAML list items ("- item") and
-// inline comma-separated values are supported. Returns the parsed config, the
-// remaining body after the frontmatter block, and any error.
+// Frontmatter opens on a first line that is "---" and closes on the next line
+// that is "---", the file's last line included. Between the delimiters,
+// simple "key: value" lines are parsed (one level deep, no nesting). For
+// list-valued keys (allowedTools, promptSections, disablePromptSections),
+// YAML list items ("- item") and inline comma-separated values are
+// supported. Returns the parsed config, the remaining body after the
+// frontmatter block, and any error.
 //
-// A leading UTF-8 byte order mark is skipped and either delimiter may end in
-// "\r\n": they are the file's encoding, and a CLAUDE.md saved with them
+// A leading UTF-8 byte order mark is skipped, and a delimiter line may carry
+// trailing spaces, tabs or a carriage return ("\r\n" endings): they are the
+// file's encoding and an editor's leftovers, and a CLAUDE.md saved with them
 // still opens with a frontmatter block. Missed, the block's overrides are
 // lost and the memory walk injects it as instructions. The body keeps its
 // own line endings.
+//
+// The block must be blank or carry at least one `key:` line (hasKeyLine): a
+// file that opens with a Markdown horizontal rule keeps the text under it
+// instead of losing it, up to the next rule, as a block of configuration.
 //
 // If no frontmatter is present, returns a zero FrontmatterConfig and the full
 // content unchanged.
 func ParseFrontmatter(content []byte) (FrontmatterConfig, []byte, error) {
 	var cfg FrontmatterConfig
 
-	// Must start with "---\n" or "---\r\n", past a byte order mark.
-	opening, found := bytes.CutPrefix(bytes.TrimPrefix(content, []byte("\xef\xbb\xbf")), []byte("---"))
-	rest, ok := cutLineBreak(opening)
-	if !found || !ok {
+	// Must open on a "---" line, past a byte order mark.
+	first, rest, found := bytes.Cut(bytes.TrimPrefix(content, []byte("\xef\xbb\xbf")), []byte("\n"))
+	if !found || !isDelimiterLine(first) {
 		return cfg, content, nil
 	}
 
-	// Find the closing "---" a line break follows, or "---" at EOF.
-	closeIdx := indexDelimiterLine(rest)
+	// Find the closing "---" line.
+	closeIdx, bodyIdx := indexDelimiterLine(rest)
 	if closeIdx < 0 {
-		// Check for "---" at EOF (no trailing newline).
-		if bytes.HasSuffix(rest, []byte("---")) {
-			closeIdx = len(rest) - 3
-		} else {
-			return cfg, nil, fmt.Errorf("frontmatter: no closing delimiter found")
-		}
+		return cfg, nil, fmt.Errorf("frontmatter: no closing delimiter found")
 	}
 
 	frontmatterBlock := rest[:closeIdx]
-	body := rest[closeIdx+3:] // skip "---"
-	if after, ok := cutLineBreak(body); ok {
-		body = after
+	body := rest[bodyIdx:]
+	if len(bytes.TrimSpace(frontmatterBlock)) > 0 && !hasKeyLine(frontmatterBlock) {
+		return cfg, content, nil
 	}
 
 	// Parse simple key: value lines.
@@ -167,29 +167,48 @@ func ParseFrontmatter(content []byte) (FrontmatterConfig, []byte, error) {
 	return cfg, body, nil
 }
 
-// cutLineBreak reports whether b opens with a line break — "\n" or "\r\n"
-// — and returns what follows it.
-func cutLineBreak(b []byte) ([]byte, bool) {
-	if after, ok := bytes.CutPrefix(b, []byte("\n")); ok {
-		return after, true
-	}
-	return bytes.CutPrefix(b, []byte("\r\n"))
+// isDelimiterLine reports whether line, one line without its "\n", is a
+// frontmatter delimiter: "---", then optional spaces, tabs or "\r".
+func isDelimiterLine(line []byte) bool {
+	return string(bytes.TrimRight(line, " \t\r")) == "---"
 }
 
-// indexDelimiterLine returns the index of the first "---" in b that a line
-// break follows, or -1.
-func indexDelimiterLine(b []byte) int {
-	for off := 0; ; {
-		i := bytes.Index(b[off:], []byte("---"))
-		if i < 0 {
-			return -1
+// indexDelimiterLine returns where the first delimiter line of b starts and
+// where the text after its "\n" starts — len(b) for a last line without
+// one — or -1, -1. A delimiter line starts at a line start: a "---" that
+// ends a value (`model: a---`) closes nothing.
+func indexDelimiterLine(b []byte) (start, next int) {
+	for start = 0; start <= len(b); {
+		line, after, found := bytes.Cut(b[start:], []byte("\n"))
+		if isDelimiterLine(line) {
+			return start, len(b) - len(after)
 		}
-		at := off + i
-		if _, ok := cutLineBreak(b[at+3:]); ok {
-			return at
+		if !found {
+			break
 		}
-		off = at + 1
+		start = len(b) - len(after)
 	}
+	return -1, -1
+}
+
+// hasKeyLine reports whether block carries at least one `key:` line: a
+// colon after a key without blanks, or after one pair of quotes, with
+// optional blanks between the key and the colon. It is what separates a
+// frontmatter block from text between two horizontal rules.
+func hasKeyLine(block []byte) bool {
+	for _, line := range strings.Split(string(block), "\n") {
+		line = strings.TrimSpace(line)
+		i := strings.IndexByte(line, ':')
+		if i <= 0 {
+			continue
+		}
+		key := strings.TrimRight(line[:i], " \t")
+		quoted := len(key) >= 2 && (key[0] == '"' || key[0] == '\'') && key[len(key)-1] == key[0]
+		if quoted || !strings.ContainsAny(key, " \t") {
+			return true
+		}
+	}
+	return false
 }
 
 // splitInlineList splits an inline YAML-ish list value ("a, b" or "[a, b]")

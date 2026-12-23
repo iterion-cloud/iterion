@@ -332,25 +332,25 @@ func splitSkillName(name string) (plugin, skill string, namespaced bool) {
 }
 
 // parseSkill extracts the YAML frontmatter (if present) and returns the body.
-// If the file does not begin with "---\n" (or "---\r\n"), past a leading
-// UTF-8 byte order mark, the entire content is treated as the body and the
-// returned frontmatter is the zero value. The mark is the file's encoding,
-// not its text: read as text, a SKILL.md saved with one loses its
-// `disable-model-invocation:` guard and hands its header to the model as
-// prompt.
+// If the file's first line, past a leading UTF-8 byte order mark, is not a
+// delimiter line — "---" then optional spaces, tabs or a carriage return —
+// the entire content is treated as the body and the returned frontmatter is
+// the zero value. The mark and the trailing blanks are the file's encoding
+// and an editor's leftovers, not its text: read as text, a SKILL.md saved
+// with either loses its `disable-model-invocation:` guard and hands its
+// header to the model as prompt.
 // On malformed YAML, it silently falls back to the legacy mode.
 func parseSkill(content []byte) (SkillFrontmatter, string, bool) {
 	text := string(content)
 	unmarked := strings.TrimPrefix(text, "\ufeff")
-	hasMarker := strings.HasPrefix(unmarked, "---\n") || strings.HasPrefix(unmarked, "---\r\n")
-	if !hasMarker {
+	first, rest, found := strings.Cut(unmarked, "\n")
+	if !found || strings.TrimRight(first, " \t\r") != "---" {
 		return SkillFrontmatter{}, text, false
 	}
 
-	rest := unmarked[strings.Index(unmarked, "\n")+1:]
 	// Find a "\n---" sequence where the closing marker is followed by
-	// end-of-line or end-of-file — a literal "---" on its own line, not
-	// "---foo" or "----".
+	// optional blanks then end-of-line or end-of-file — a "---" on its own
+	// line, not "---foo" or "----".
 	endIdx, after := findClosingDelimiter(rest)
 	if endIdx < 0 {
 		return SkillFrontmatter{}, text, false
@@ -367,9 +367,10 @@ func parseSkill(content []byte) (SkillFrontmatter, string, bool) {
 	return front, body, true
 }
 
-// findClosingDelimiter scans rest for the next "---" line. Returns the
-// index where the YAML block ends (exclusive) and the index where the body
-// begins. Returns -1, -1 if no such line exists.
+// findClosingDelimiter scans rest for the next "---" line, which may end
+// in spaces, tabs or a carriage return. Returns the index where the YAML
+// block ends (exclusive) and the index where the body begins, past the
+// line's "\n". Returns -1, -1 if no such line exists.
 func findClosingDelimiter(rest string) (yamlEnd, bodyStart int) {
 	for i := 0; i+4 <= len(rest); {
 		idx := strings.Index(rest[i:], "\n---")
@@ -378,17 +379,12 @@ func findClosingDelimiter(rest string) (yamlEnd, bodyStart int) {
 		}
 		absolute := i + idx
 		tail := absolute + 4 // past "\n---"
-		// Accept end-of-string, "\n" or "\r\n" immediately after the "---".
-		if tail == len(rest) {
-			return absolute, tail
-		}
-		switch rest[tail] {
-		case '\n':
-			return absolute, tail + 1
-		case '\r':
-			if tail+1 < len(rest) && rest[tail+1] == '\n' {
-				return absolute, tail + 2
+		line, next, found := strings.Cut(rest[tail:], "\n")
+		if strings.TrimRight(line, " \t\r") == "" {
+			if !found {
+				return absolute, len(rest)
 			}
+			return absolute, len(rest) - len(next)
 		}
 		i = tail
 	}

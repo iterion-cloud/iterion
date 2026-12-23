@@ -269,55 +269,69 @@ func clawReadWithin(path, boundaryReal string) ([]byte, bool) {
 // clawStripFrontmatter drops a leading YAML frontmatter block — the memory
 // walk strips it from every file it injects, frontmatter being configuration
 // rather than instructions. The accepted shape is the walk's parser's
-// (config.ParseFrontmatter): past a leading UTF-8 byte order mark, an
-// opening `---` line and a closing `---` that a line break or the end of
-// the file follows, each line break "\n" or "\r\n", one leading line break
-// of the body dropped; anything else, an unterminated block included, is
-// kept verbatim.
+// (config.ParseFrontmatter): past a leading UTF-8 byte order mark, a first
+// line that is `---` and the next line that is `---`, each delimiter line
+// allowed trailing spaces, tabs or a carriage return, and between them a
+// blank block or at least one `key:` line; the body starts after the
+// closing line. Anything else, an unterminated block included, is kept
+// verbatim.
 func clawStripFrontmatter(data []byte) string {
-	opening, found := bytes.CutPrefix(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")), []byte("---"))
-	rest, ok := clawCutLineBreak(opening)
-	if !found || !ok {
+	first, rest, found := bytes.Cut(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")), []byte("\n"))
+	if !found || !clawIsDelimiterLine(first) {
 		return string(data)
 	}
-	closeIdx := clawIndexDelimiterLine(rest)
+	closeIdx, bodyIdx := clawIndexDelimiterLine(rest)
 	if closeIdx < 0 {
-		if bytes.HasSuffix(rest, []byte("---")) {
-			closeIdx = len(rest) - 3
-		} else {
-			return string(data)
-		}
+		return string(data)
 	}
-	body := rest[closeIdx+3:]
-	if after, ok := clawCutLineBreak(body); ok {
-		body = after
+	if block := rest[:closeIdx]; len(bytes.TrimSpace(block)) > 0 && !clawHasKeyLine(block) {
+		return string(data)
 	}
-	return string(body)
+	return string(rest[bodyIdx:])
 }
 
-// clawCutLineBreak reports whether b opens with a line break — "\n" or
-// "\r\n" — and returns what follows it.
-func clawCutLineBreak(b []byte) ([]byte, bool) {
-	if after, ok := bytes.CutPrefix(b, []byte("\n")); ok {
-		return after, true
-	}
-	return bytes.CutPrefix(b, []byte("\r\n"))
+// clawIsDelimiterLine reports whether line, one line without its "\n", is a
+// frontmatter delimiter: "---", then optional spaces, tabs or "\r".
+func clawIsDelimiterLine(line []byte) bool {
+	return string(bytes.TrimRight(line, " \t\r")) == "---"
 }
 
-// clawIndexDelimiterLine returns the index of the first "---" in b that a
-// line break follows, or -1 — the walk's parser's closing match.
-func clawIndexDelimiterLine(b []byte) int {
-	for off := 0; ; {
-		i := bytes.Index(b[off:], []byte("---"))
-		if i < 0 {
-			return -1
+// clawIndexDelimiterLine returns where the first delimiter line of b starts
+// and where the text after its "\n" starts — len(b) for a last line without
+// one — or -1, -1: the walk's parser's closing match, tied to a line start.
+func clawIndexDelimiterLine(b []byte) (start, next int) {
+	for start = 0; start <= len(b); {
+		line, after, found := bytes.Cut(b[start:], []byte("\n"))
+		if clawIsDelimiterLine(line) {
+			return start, len(b) - len(after)
 		}
-		at := off + i
-		if _, ok := clawCutLineBreak(b[at+3:]); ok {
-			return at
+		if !found {
+			break
 		}
-		off = at + 1
+		start = len(b) - len(after)
 	}
+	return -1, -1
+}
+
+// clawHasKeyLine reports whether block carries at least one `key:` line —
+// the walk's parser's test that separates a frontmatter block from text
+// between two horizontal rules: a colon after a key without blanks, or
+// after one pair of quotes, with optional blanks between the key and the
+// colon.
+func clawHasKeyLine(block []byte) bool {
+	for _, line := range strings.Split(string(block), "\n") {
+		line = strings.TrimSpace(line)
+		i := strings.IndexByte(line, ':')
+		if i <= 0 {
+			continue
+		}
+		key := strings.TrimRight(line[:i], " \t")
+		quoted := len(key) >= 2 && (key[0] == '"' || key[0] == '\'') && key[len(key)-1] == key[0]
+		if quoted || !strings.ContainsAny(key, " \t") {
+			return true
+		}
+	}
+	return false
 }
 
 // clawJoinMemoryParts joins the walk's output and the fallback sections with

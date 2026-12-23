@@ -490,23 +490,29 @@ func TestClawAmbientBlockInjectsAgentsMdImportFree(t *testing.T) {
 }
 
 // An instruction file saved with a UTF-8 byte order mark, CRLF endings, or
-// both has its frontmatter stripped like its LF twin, on both readers of
-// the block: the walk's own parser for a CLAUDE.md and its mirror,
-// clawStripFrontmatter, for the AGENTS.md fallback. Frontmatter is
-// configuration, not instructions: a block read as body reaches the node as
-// prompt text. The two rows of each reader stay equal, the mirror's
-// contract.
+// both, or with blanks after a `---` delimiter, has its frontmatter stripped
+// like its LF twin, on both readers of the block: the walk's own parser for
+// a CLAUDE.md and its mirror, clawStripFrontmatter, for the AGENTS.md
+// fallback. Frontmatter is configuration, not instructions: a block read as
+// body reaches the node as prompt text. A value ending in `---` closes
+// nothing: the rest of the block stays out too. The two rows of each reader
+// stay equal, the mirror's contract.
 //
 // Mutation: drop the mark's TrimPrefix in config.ParseFrontmatter and the
 // CLAUDE.md mark rows carry the block; drop it in clawStripFrontmatter and
-// the AGENTS.md mark rows do; accept only "\n" after a delimiter in either
-// and its CRLF rows do.
+// the AGENTS.md mark rows do; trim only blanks, not "\r", in either's
+// delimiter-line test and its CRLF rows do; trim only "\r" and its padded
+// rows do; close either at the first "---" a line break follows, at a line
+// start or not, and its value row carries `title:`.
 func TestClawAmbientBlockStripsAnEncodedFrontmatterOnBothReaders(t *testing.T) {
 	for _, tc := range []struct{ name, content string }{
 		{"lf", "---\ntitle: MARKER-CONFIG-R16\n---\nMARKER-BODY-R16"},
 		{"crlf", "---\r\ntitle: MARKER-CONFIG-R16\r\n---\r\nMARKER-BODY-R16"},
 		{"bom", "\ufeff---\ntitle: MARKER-CONFIG-R16\n---\nMARKER-BODY-R16"},
 		{"bom-crlf", "\ufeff---\r\ntitle: MARKER-CONFIG-R16\r\n---\r\nMARKER-BODY-R16"},
+		{"open-space", "--- \ntitle: MARKER-CONFIG-R16\n---\nMARKER-BODY-R16"},
+		{"close-tab-crlf", "---\r\ntitle: MARKER-CONFIG-R16\r\n---\t\r\nMARKER-BODY-R16"},
+		{"value-ends-in-delimiter", "---\nnote: a---\r\ntitle: MARKER-CONFIG-R16\n---\nMARKER-BODY-R16"},
 	} {
 		for _, file := range []string{"CLAUDE.md", "AGENTS.md"} {
 			t.Run(tc.name+"/"+file, func(t *testing.T) {
@@ -520,6 +526,36 @@ func TestClawAmbientBlockStripsAnEncodedFrontmatterOnBothReaders(t *testing.T) {
 				for _, leaked := range []string{"MARKER-CONFIG-R16", "title:", "\ufeff"} {
 					if strings.Contains(block, leaked) {
 						t.Errorf("%s: the block carries %q — the frontmatter reached the prompt:\n%q", file, leaked, block)
+					}
+				}
+			})
+		}
+	}
+}
+
+// An instruction file that opens with a Markdown horizontal rule reaches
+// the node whole, on both readers of the block, whatever its encoding: the
+// text between the rule and the next one holds no `key:` line, so it is not
+// a frontmatter block to strip.
+//
+// Mutation: drop the key-line check in config.ParseFrontmatter and the
+// CLAUDE.md rows lose the rule's text; drop it in clawStripFrontmatter and
+// the AGENTS.md rows do.
+func TestClawAmbientBlockKeepsTheTextUnderAHorizontalRuleOnBothReaders(t *testing.T) {
+	for _, tc := range []struct{ name, content string }{
+		{"lf", "---\n# Rules\nMARKER-RULE-R17\n---\nMARKER-TAIL-R17\n"},
+		{"crlf", "---\r\n# Rules\r\nMARKER-RULE-R17\r\n---\r\nMARKER-TAIL-R17\r\n"},
+		{"bom", "\ufeff---\n# Rules\nMARKER-RULE-R17\n---\nMARKER-TAIL-R17\n"},
+	} {
+		for _, file := range []string{"CLAUDE.md", "AGENTS.md"} {
+			t.Run(tc.name+"/"+file, func(t *testing.T) {
+				repo, work := clawAgentsTree(t)
+				clawWrite(t, filepath.Join(repo, file), tc.content)
+
+				block := clawAmbientBlockOf(t, work, ambient.Workspace)
+				for _, want := range []string{"MARKER-RULE-R17", "MARKER-TAIL-R17"} {
+					if !strings.Contains(block, want) {
+						t.Errorf("%s: the block lacks %q — the text under the rule was cut off as frontmatter:\n%s", file, want, block)
 					}
 				}
 			})

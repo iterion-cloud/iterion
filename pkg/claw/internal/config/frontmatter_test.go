@@ -144,18 +144,23 @@ func TestParseFrontmatter(t *testing.T) {
 	}
 }
 
-// A CLAUDE.md saved with a UTF-8 byte order mark, CRLF endings, or both
-// reads like its LF twin: its overrides parse and its body comes back
-// without the block. The memory walk injects that body as instructions, so
-// a block read as body puts the file's configuration in the prompt, and
-// LoadFrontmatterForDir loses the overrides — `allowedTools` among them.
-// The body keeps its own line endings: only the block is cut off. A mark
-// on a file with no block is content the caller receives unchanged.
+// A CLAUDE.md saved with a UTF-8 byte order mark, CRLF endings, or both,
+// or with blanks after a `---` delimiter, reads like its LF twin: its
+// overrides parse and its body comes back without the block. The memory
+// walk injects that body as instructions, so a block read as body puts the
+// file's configuration in the prompt, and LoadFrontmatterForDir loses the
+// overrides — `allowedTools` among them. The body keeps its own line
+// endings: only the block is cut off. A value that ends in `---` closes
+// nothing, whatever line break follows it: the closing delimiter starts a
+// line. A mark on a file with no block is content the caller receives
+// unchanged.
 //
 // Mutation: drop the mark's TrimPrefix in ParseFrontmatter and the two
-// mark rows lose their overrides, the block left in the body; accept only
-// "\n" after a delimiter and the three CRLF rows do; drop only a "\n"
-// after the closing delimiter and the CRLF bodies open with "\r\n".
+// mark rows lose their overrides, the block left in the body; trim only
+// blanks, not "\r", in isDelimiterLine and the CRLF rows do; trim only
+// "\r" and the padded rows do; close at the first "---" a line break
+// follows, at a line start or not, and the two value rows leave `b: c`
+// and the closing line in the body.
 func TestParseFrontmatterReadsAnEncodedBlock(t *testing.T) {
 	for _, tc := range []struct {
 		name, input string
@@ -166,6 +171,11 @@ func TestParseFrontmatterReadsAnEncodedBlock(t *testing.T) {
 		{"crlf", "---\r\nmodel: opus\r\nallowedTools:\r\n- read\r\n- grep\r\n---\r\nBody.\r\nMore.", []string{"read", "grep"}, "Body.\r\nMore."},
 		{"bom-crlf", "\ufeff---\r\nmodel: opus\r\nallowedTools: [read, grep]\r\n---\r\nBody.\r\nMore.", []string{"read", "grep"}, "Body.\r\nMore."},
 		{"crlf-at-eof", "---\r\nmodel: opus\r\nallowedTools: [read, grep]\r\n---", []string{"read", "grep"}, ""},
+		{"open-space", "--- \nmodel: opus\nallowedTools: [read, grep]\n---\nBody.\nMore.", []string{"read", "grep"}, "Body.\nMore."},
+		{"close-tab", "---\nmodel: opus\nallowedTools: [read, grep]\n---\t\nBody.\nMore.", []string{"read", "grep"}, "Body.\nMore."},
+		{"padded-crlf-at-eof", "---\t\r\nmodel: opus\r\nallowedTools: [read, grep]\r\n--- ", []string{"read", "grep"}, ""},
+		{"value-ends-in-delimiter-crlf", "---\nmodel: opus\nallowedTools: [read, grep]\nnote: a---\r\nb: c\n---\nBody.\nMore.", []string{"read", "grep"}, "Body.\nMore."},
+		{"value-ends-in-delimiter-lf", "---\nmodel: opus\nallowedTools: [read, grep]\nnote: a---\nb: c\n---\nBody.\nMore.", []string{"read", "grep"}, "Body.\nMore."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, body, err := ParseFrontmatter([]byte(tc.input))
@@ -188,6 +198,39 @@ func TestParseFrontmatterReadsAnEncodedBlock(t *testing.T) {
 	cfg, body, err := ParseFrontmatter([]byte(plain))
 	if err != nil || cfg.HasOverrides() || string(body) != plain {
 		t.Errorf("ParseFrontmatter(%q) = (overrides=%v, %q, %v), want no overrides and the content unchanged", plain, cfg.HasOverrides(), body, err)
+	}
+}
+
+// A CLAUDE.md that opens with a Markdown horizontal rule keeps the text
+// under it: a block with no `key:` line is not frontmatter, whatever the
+// file's encoding, and the content comes back unchanged — the memory walk
+// injects all of it. A blank block, a `key :` line and a quoted key with a
+// blank inside still make a frontmatter block, cut off the body.
+//
+// Mutation: drop the hasKeyLine check in ParseFrontmatter and the three
+// rule rows lose "Never push to main." with the block; drop its quoted-key
+// case and the quoted-key row keeps its block in the body.
+func TestParseFrontmatterKeepsTheTextUnderAHorizontalRule(t *testing.T) {
+	for _, tc := range []struct{ name, input, wantBody string }{
+		{"rule-lf", "---\n# Rules\nNever push to main.\n---\nTail.\n", "---\n# Rules\nNever push to main.\n---\nTail.\n"},
+		{"rule-crlf", "---\r\n# Rules\r\nNever push to main.\r\n---\r\nTail.\r\n", "---\r\n# Rules\r\nNever push to main.\r\n---\r\nTail.\r\n"},
+		{"rule-bom", "\ufeff---\n# Rules\nNever push to main.\n---\nTail.\n", "\ufeff---\n# Rules\nNever push to main.\n---\nTail.\n"},
+		{"blank-block", "---\n  \n---\nTail.\n", "Tail.\n"},
+		{"space-before-colon", "---\ntitle : Rules\n---\nTail.\n", "Tail.\n"},
+		{"quoted-key", "---\n\"page title\": Rules\n---\nTail.\n", "Tail.\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, body, err := ParseFrontmatter([]byte(tc.input))
+			if err != nil {
+				t.Fatalf("ParseFrontmatter: %v", err)
+			}
+			if cfg.HasOverrides() {
+				t.Errorf("overrides = %+v, want none", cfg)
+			}
+			if string(body) != tc.wantBody {
+				t.Errorf("body = %q, want %q", body, tc.wantBody)
+			}
+		})
 	}
 }
 

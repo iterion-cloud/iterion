@@ -145,20 +145,28 @@ Body.`)
 }
 
 // A SKILL.md saved with a UTF-8 byte order mark, alone or before CRLF
-// endings, keeps its frontmatter like its plain twin. Read as body, the
-// header loses `disable-model-invocation: true` — the model invokes a skill
-// its author reserved to the user — and reaches the model inside the
-// prompt, its `allowed-tools:` with it. The walked and the pinned
-// resolutions share the parse, so both are driven.
+// endings, or with blanks after a `---` delimiter, opening or closing, keeps
+// its frontmatter like its plain twin. Read as body, the header loses
+// `disable-model-invocation: true` — the model invokes a skill its author
+// reserved to the user — and reaches the model inside the prompt, its
+// `allowed-tools:` with it. The walked and the pinned resolutions share the
+// parse, so both are driven.
 //
 // Mutation: drop the mark's TrimPrefix in parseSkill and the two mark rows
-// serve the model-invoked call, the header in the prompt.
+// serve the model-invoked call, the header in the prompt; compare the first
+// line with "---" exactly, its blanks kept, and the two padded-opening rows
+// do; accept only "\n", "\r\n" or the end of the file right after a
+// closing "---" in findClosingDelimiter and the two padded-closing rows do.
 func TestExecuteSkill_EncodedFrontmatterKeepsItsGuard(t *testing.T) {
 	for _, tc := range []struct{ name, content string }{
 		{"lf", "---\ndescription: user-only\ndisable-model-invocation: true\nallowed-tools: [Read]\n---\nBody.\n"},
 		{"crlf", "---\r\ndescription: user-only\r\ndisable-model-invocation: true\r\nallowed-tools: [Read]\r\n---\r\nBody.\r\n"},
 		{"bom", "\ufeff---\ndescription: user-only\ndisable-model-invocation: true\nallowed-tools: [Read]\n---\nBody.\n"},
 		{"bom-crlf", "\ufeff---\r\ndescription: user-only\r\ndisable-model-invocation: true\r\nallowed-tools: [Read]\r\n---\r\nBody.\r\n"},
+		{"open-space", "--- \ndescription: user-only\ndisable-model-invocation: true\nallowed-tools: [Read]\n---\nBody.\n"},
+		{"open-tab-crlf", "---\t\r\ndescription: user-only\r\ndisable-model-invocation: true\r\nallowed-tools: [Read]\r\n---\r\nBody.\r\n"},
+		{"close-space", "---\ndescription: user-only\ndisable-model-invocation: true\nallowed-tools: [Read]\n--- \nBody.\n"},
+		{"close-tab-crlf", "---\r\ndescription: user-only\r\ndisable-model-invocation: true\r\nallowed-tools: [Read]\r\n---\t\r\nBody.\r\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tmp := t.TempDir()
