@@ -270,7 +270,11 @@ func TestEveryGoTestInEveryWorkflowSkipsTheTestCache(t *testing.T) {
 		}
 		for job, j := range wf.Jobs {
 			for _, st := range j.Steps {
-				for _, cmd := range shellCommands(st.Run) {
+				cmds, err := shellCommands(st.Run)
+				if err != nil {
+					t.Errorf("%s job %q, step %q: %v", path, job, st.Name, err)
+				}
+				for _, cmd := range cmds {
 					if !goTestCommand.MatchString(cmd) {
 						continue
 					}

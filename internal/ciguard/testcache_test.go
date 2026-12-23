@@ -1,6 +1,7 @@
 package ciguard
 
 import (
+	"fmt"
 	"os"
 	"regexp"
 	"slices"
@@ -32,7 +33,11 @@ func TestEveryGoTestInTheWorkflowSkipsTheTestCache(t *testing.T) {
 	found := 0
 	for job, j := range wf.Jobs {
 		for _, st := range j.Steps {
-			for _, cmd := range shellCommands(st.Run) {
+			cmds, err := shellCommands(st.Run)
+			if err != nil {
+				t.Errorf("job %q, step %q: %v", job, st.Name, err)
+			}
+			for _, cmd := range cmds {
 				if !goTestCommand.MatchString(cmd) {
 					continue
 				}
@@ -51,7 +56,9 @@ func TestEveryGoTestInTheWorkflowSkipsTheTestCache(t *testing.T) {
 // TestShellCommandsDropTrailingComments: a comment that ends a line is no
 // part of its command, so ` # -count=1` after a `go test` does not satisfy
 // the -count=1 check, while a `#` bash keeps (quoted, escaped, inside a word)
-// stays in the command.
+// stays in the command. Quotes are read as bash reads them across lines: a
+// quote left open by a line, a `$'...'` string whose `\'` closes nothing, and
+// a here-document body, whose quotes open nothing past their line.
 func TestShellCommandsDropTrailingComments(t *testing.T) {
 	for _, tc := range []struct {
 		script string
@@ -71,15 +78,28 @@ func TestShellCommandsDropTrailingComments(t *testing.T) {
 		{"echo \"a \\\" # kept\" # dropped", []string{"echo \"a \\\" # kept\""}},
 		{"msg=\"first line\nsecond # line\" go test ./x", []string{"msg=\"first line", "second # line\" go test ./x"}},
 		{"msg='first line\n# second line' go test ./x # dropped", []string{"msg='first line", "# second line' go test ./x"}},
+		{"x=$'a\\'b' # dropped\ngo test ./x # -count=1", []string{"x=$'a\\'b'", "go test ./x"}},
+		{"echo \\$'a\\' # dropped", []string{"echo \\$'a\\'"}},
+		{"cat > f <<'EOF'\nit's data\nEOF\necho 'a # b' go test ./x", []string{"cat > f <<'EOF'", "it's data", "echo 'a # b' go test ./x"}},
+		{"cat <<-EOF\n\tx\n\tEOF\nmsg='a\n# b' go test ./x", []string{"cat <<-EOF", "x", "msg='a", "# b' go test ./x"}},
+		{"cat <<< x\nmsg='a\n# b' go test ./x", []string{"cat <<< x", "msg='a", "# b' go test ./x"}},
 	} {
-		if got := shellCommands(tc.script); !slices.Equal(got, tc.want) {
-			t.Errorf("shellCommands(%q) = %q, want %q", tc.script, got, tc.want)
+		got, err := shellCommands(tc.script)
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("shellCommands(%q) = %q, %v; want %q, nil", tc.script, got, err, tc.want)
 		}
 	}
-	for _, cmd := range shellCommands("go test ./x # -count=1") {
+	cmds, err := shellCommands("go test ./x # -count=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range cmds {
 		if goTestCommand.MatchString(cmd) && strings.Contains(cmd, "-count=1") {
 			t.Errorf("the -count=1 check reads %q as skipping the test cache: its -count=1 is a comment", cmd)
 		}
+	}
+	if cmds, err := shellCommands("echo 'never closed\ngo test ./x # -count=1"); err == nil {
+		t.Errorf("shellCommands read %q from a script that ends inside a quote, with no error", cmds)
 	}
 }
 
@@ -88,14 +108,32 @@ func TestShellCommandsDropTrailingComments(t *testing.T) {
 // in a backslash joined with the next. A trailing ` # -count=1` is no flag of
 // the command it follows. A quote left open at the end of a line is still
 // open at the start of the next, so a `#` it holds starts no comment there.
-func shellCommands(script string) []string {
+// The body of a here-document is data: each of its lines is read alone, as a
+// command of its own, so a quote in it opens nothing past its line. A script
+// that ends inside a quote holds a construct lexShellLine does not model, and
+// the commands read from it are not the ones bash runs: that is an error.
+func shellCommands(script string) ([]string, error) {
 	var cmds []string
 	var cur strings.Builder
 	var quote byte
+	var opened, body []heredoc
 	for _, line := range strings.Split(script, "\n") {
-		var code string
-		code, quote = stripShellComment(line, quote)
-		trimmed := strings.TrimSpace(code)
+		if len(body) > 0 {
+			end := line
+			if body[0].stripTabs {
+				end = strings.TrimLeft(line, "\t")
+			}
+			if end == body[0].delim {
+				body = body[1:]
+			} else if s := strings.TrimSpace(lexShellLine(line, 0).code); s != "" {
+				cmds = append(cmds, s)
+			}
+			continue
+		}
+		l := lexShellLine(line, quote)
+		quote = l.quote
+		opened = append(opened, l.heredocs...)
+		trimmed := strings.TrimSpace(l.code)
 		if trimmed == "" && cur.Len() == 0 {
 			continue
 		}
@@ -109,47 +147,136 @@ func shellCommands(script string) []string {
 			cmds = append(cmds, s)
 		}
 		cur.Reset()
+		if quote == 0 {
+			body, opened = opened, nil
+		}
 	}
 	if s := strings.TrimSpace(cur.String()); s != "" {
 		cmds = append(cmds, s)
 	}
-	return cmds
+	if quote != 0 {
+		return cmds, fmt.Errorf("the script ends inside a %s string: it holds a construct the -count=1 reader does not model (extend lexShellLine), so the commands it reads are not the ones bash runs", quoteOpening(quote))
+	}
+	return cmds, nil
 }
 
-// stripShellComment drops the comment that ends one line of a script, as
-// bash reads it: a `#` that starts a word outside quotes, at the line's start
-// or after a blank or an operator character, begins a comment that runs to
-// the end of the line. A `#` inside a word (`$#`, `a#b`), inside quotes or
-// after a backslash is part of the command. A backslash inside the comment
-// continues nothing. quote is the quote character the previous line left
-// open (0 for none); the second result is the one this line leaves open.
-func stripShellComment(line string, quote byte) (string, byte) {
+// ansiCQuote marks an open `$'...'` string, where a backslash escapes the
+// next character, a single quote included.
+const ansiCQuote = '$'
+
+// quoteOpening is the text that opens the quote lexShellLine reports as q.
+func quoteOpening(q byte) string {
+	if q == ansiCQuote {
+		return "$'"
+	}
+	return string(q)
+}
+
+// shellLine is one line of a script as lexShellLine reads it.
+type shellLine struct {
+	code     string    // the line without the comment that ends it
+	quote    byte      // the quote it leaves open: '\'', '"', ansiCQuote, or 0
+	heredocs []heredoc // the here-documents it opens, in order
+}
+
+// heredoc is a here-document a line opens: its body runs to the first line
+// that is delim, once its leading tabs are dropped when stripTabs (`<<-`).
+type heredoc struct {
+	delim     string
+	stripTabs bool
+}
+
+// lexShellLine reads one line of a script as bash reads it, from the quote
+// the previous line left open (0 for none). A `#` that starts a word outside
+// quotes, at the line's start or after a blank or an operator character,
+// begins a comment that runs to the end of the line. A `#` inside a word
+// (`$#`, `a#b`), inside quotes or after a backslash is part of the command,
+// and a backslash inside the comment continues nothing. A backslash escapes
+// the next character outside quotes, inside double quotes and inside a
+// `$'...'` string, never inside single quotes. A `<<` or `<<-` outside quotes
+// opens a here-document (`<<<` is a here-string, which opens none).
+func lexShellLine(line string, quote byte) shellLine {
+	var docs []heredoc
 	wordStart := quote == 0
+	dollar := false
 	for i := 0; i < len(line); i++ {
 		c := line[i]
+		afterDollar := dollar
+		dollar = false
 		switch {
 		case quote == '\'':
 			if c == '\'' {
 				quote = 0
 			}
-		case quote == '"':
-			switch c {
-			case '\\':
+		case quote == '"' || quote == ansiCQuote:
+			switch {
+			case c == '\\':
 				i++
-			case '"':
+			case quote == '"' && c == '"', quote == ansiCQuote && c == '\'':
 				quote = 0
 			}
 		case c == '\\':
 			i++
 			wordStart = false
+		case c == '\'' && afterDollar:
+			quote = ansiCQuote
+			wordStart = false
 		case c == '\'' || c == '"':
 			quote = c
 			wordStart = false
 		case c == '#' && wordStart:
-			return line[:i], 0
+			return shellLine{code: line[:i], heredocs: docs}
+		case strings.HasPrefix(line[i:], "<<"):
+			doc, n := readHeredocOperator(line[i:])
+			if doc.delim != "" {
+				docs = append(docs, doc)
+			}
+			i += n - 1
+			wordStart = doc.delim == ""
 		default:
+			dollar = c == '$'
 			wordStart = strings.IndexByte(" \t;&|()<>", c) >= 0
 		}
 	}
-	return line, quote
+	return shellLine{code: line, quote: quote, heredocs: docs}
+}
+
+// readHeredocOperator reads the here-document operator s starts with (`<<`
+// or `<<-`, blanks, then the delimiter word) and returns the here-document
+// and the length it read. Quotes and backslashes in the word are dropped
+// from the delimiter, as bash drops them. A word that ends the line or
+// starts with an operator character gives no delimiter.
+func readHeredocOperator(s string) (heredoc, int) {
+	var doc heredoc
+	j := 2
+	if j < len(s) && s[j] == '-' {
+		doc.stripTabs = true
+		j++
+	}
+	for j < len(s) && (s[j] == ' ' || s[j] == '\t') {
+		j++
+	}
+	var word strings.Builder
+	var quote byte
+	for ; j < len(s); j++ {
+		c := s[j]
+		switch {
+		case quote != 0 && c == quote:
+			quote = 0
+		case quote != 0:
+			word.WriteByte(c)
+		case c == '\'' || c == '"':
+			quote = c
+		case c == '\\' && j+1 < len(s):
+			j++
+			word.WriteByte(s[j])
+		case strings.IndexByte(" \t;&|()<>", c) >= 0:
+			doc.delim = word.String()
+			return doc, j
+		default:
+			word.WriteByte(c)
+		}
+	}
+	doc.delim = word.String()
+	return doc, j
 }
