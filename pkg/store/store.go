@@ -258,6 +258,30 @@ func filesystemRunIDRefusal(id string) error {
 	return sanitizePathComponent(runIDComponent, id)
 }
 
+// RunIDChecker is a store that refuses, by its form alone and without
+// reading anything, a run ID it can hold no run under: ErrInvalidRunID.
+type RunIDChecker interface {
+	CheckRunID(id string) error
+}
+
+var _ RunIDChecker = (*FilesystemRunStore)(nil)
+
+// CheckRunID is the filesystem store's run-ID refusal
+// (filesystemRunIDRefusal): the same verdict every one of its reads and
+// writes gives the ID before it opens a file.
+func (s *FilesystemRunStore) CheckRunID(id string) error { return filesystemRunIDRefusal(id) }
+
+// CheckRunID answers s's refusal of id for its form (RunIDChecker), nil for
+// a store that refuses no run ID by its form: such a store answers id with
+// its own reads.
+func CheckRunID(s RunStore, id string) error {
+	checker := capability[RunIDChecker](s)
+	if checker == nil {
+		return nil
+	}
+	return checker.CheckRunID(id)
+}
+
 func (s *FilesystemRunStore) runDir(runID string) string {
 	return filepath.Join(s.root, "runs", runID)
 }

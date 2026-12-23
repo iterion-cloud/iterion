@@ -44,7 +44,7 @@ func (s *Server) handleDeleteRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.runs.DeleteRunCtx(ctx, id); err != nil {
-		if s.writeDeleteFailure(w, r, a, err) {
+		if s.writeDeleteFailure(w, r, a, err) || s.writeRefusedRunID(w, r, id, err) {
 			return
 		}
 		switch {
@@ -61,13 +61,13 @@ func (s *Server) handleDeleteRun(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, store.ErrRunDeletionHeld):
 			s.httpErrorFor(w, r, http.StatusConflict, "delete run: %v", err)
 		// No run to delete: gone or outside the caller's tenant
-		// (ErrRunNotFound), deleted (ErrRunDeleted), another run under the
-		// ID since the delete's read (ErrRunDataIdentityChanged), or an ID
-		// the store refuses for its form (ErrInvalidRunID), which no run
-		// holds: the 404 a GET of the same ID answers. The answer names the
-		// run alone; the store's cause, which can carry the host path of the
-		// store root, goes to the log.
-		case runOriginLost(err), errors.Is(err, store.ErrInvalidRunID):
+		// (ErrRunNotFound), deleted (ErrRunDeleted), or another run under
+		// the ID since the delete's read (ErrRunDataIdentityChanged): the 404
+		// a GET of the same ID answers. An ID the store refuses for its form
+		// (ErrInvalidRunID) answered the same 404 above (writeRefusedRunID).
+		// The answer names the run alone; the store's cause, which can carry
+		// the host path of the store root, goes to the log.
+		case runOriginLost(err):
 			s.logDebug("server: delete run %s: no run to delete: %v", id, err)
 			s.httpErrorFor(w, r, http.StatusNotFound, "run not found: %s", id)
 		// A run whose stored tenant the strict rule refuses answers the 404

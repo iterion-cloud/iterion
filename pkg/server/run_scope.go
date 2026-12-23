@@ -413,8 +413,9 @@ func (s *Server) runScopeLadder(r *http.Request, fixedSegments int, role identit
 // run by id are resolved to the RUN's team and stamped with the caller's
 // standing THERE; every other route stamps exactly as before (the original
 // identity, the original team). ok=false means the response is already
-// written: 404 for a run that does not exist, that the caller cannot see or
-// whose stored tenant is invalid (one answer, no existence oracle), 403 for a
+// written: 404 for a run that does not exist, that the caller cannot see,
+// whose stored tenant is invalid or whose ID the store refuses for its form
+// (writeRefusedRunID) — one answer, no existence oracle —, 403 for a
 // caller without the ladder's rung, 500 when the store fails (fail visibly,
 // never a degrade).
 func (s *Server) scopeRunByID(w http.ResponseWriter, r *http.Request, id auth.Identity) (context.Context, bool) {
@@ -434,6 +435,11 @@ func (s *Server) scopeRunByID(w http.ResponseWriter, r *http.Request, id auth.Id
 	}
 	team, err := s.runTenant(r.Context(), runID)
 	if err != nil {
+		// An ID the store refuses for its form holds no run: the 404 of a
+		// missing run, to every caller, never the 500 of a failed store.
+		if s.writeRefusedRunID(w, r, runID, err) {
+			return nil, false
+		}
 		if errors.Is(err, store.ErrRunNotFound) || errors.Is(err, store.ErrRunDeleted) {
 			s.httpErrorFor(w, r, http.StatusNotFound, "run not found: %v", err)
 			return nil, false
