@@ -51,7 +51,10 @@ exit 0
 // quotaRefusalText is the production refusal iterion.cloud logged on
 // 2026-11-18: the ResourceQuota admission plugin's wording, carrying the
 // quota name and the requested/used/limited amounts an operator acts on.
-const quotaRefusalText = `Error from server (Forbidden): error when creating "STDIN": pods "iterion-run-01a0-run" is forbidden: exceeded quota: iterion-quota, requested: requests.memory=4Gi, used: requests.memory=126992Mi, limited: requests.memory=128Gi`
+const (
+	quotaMessage     = `exceeded quota: iterion-quota, requested: requests.memory=4Gi, used: requests.memory=126992Mi, limited: requests.memory=128Gi`
+	quotaRefusalText = `Error from server (Forbidden): error when creating "STDIN": pods "iterion-run-01a0-run" is forbidden: ` + quotaMessage
+)
 
 // quotaDriver builds a Driver over the shim with the default policy, the
 // same construction the other Start tests use.
@@ -73,7 +76,9 @@ func quotaDriver(t *testing.T) *Driver {
 func TestStart_QuotaRefusedPodCarriesTheCapacitySentinel(t *testing.T) {
 	kubectlQuotaShim(t)
 	t.Setenv("ITERION_TEST_REFUSE_KIND", "Pod")
-	t.Setenv("ITERION_TEST_REFUSAL", quotaRefusalText)
+	// kubectl prints warnings on the same stream before the actual denial.
+	const warning = "Warning: Validation failed for ValidatingAdmissionPolicy 'audit.example.com' with binding 'audit-pods': check admission webhook configuration\n"
+	t.Setenv("ITERION_TEST_REFUSAL", warning+quotaRefusalText)
 	d := quotaDriver(t)
 	prepared := &Prepared{spec: sandbox.Spec{Image: "img", User: "1000:1000"}, workspace: "/workspace"}
 	_, startErr := d.Start(context.Background(), prepared, sandbox.RunInfo{RunID: "01a0-run"})
@@ -97,8 +102,10 @@ func TestStart_QuotaRefusedPodCarriesTheCapacitySentinel(t *testing.T) {
 // demanding fields the manifest does not set — is not "no room": carrying
 // ErrCapacity would send every redelivery into the same refusal.
 func TestStart_ForbiddenPodWithoutQuotaEvidenceStaysTerminal(t *testing.T) {
+	const rbac = `Error from server (Forbidden): error when creating "STDIN": pods "iterion-run-01a0-run" is forbidden: User "system:serviceaccount:iterion:iterion-runner" cannot create resource "pods" in API group "" in the namespace "iterion"`
 	cases := []struct{ name, refusal string }{
-		{"rbac", `Error from server (Forbidden): error when creating "STDIN": pods "iterion-run-01a0-run" is forbidden: User "system:serviceaccount:iterion:iterion-runner" cannot create resource "pods" in API group "" in the namespace "iterion"`},
+		{"rbac", rbac},
+		{"quota warning before RBAC", "Warning: " + quotaMessage + "\n" + rbac},
 		{"scoped quota", `Error from server (Forbidden): error when creating "STDIN": pods "iterion-run-01a0-run" is forbidden: failed quota: iterion-quota: must specify requests.cpu,requests.memory`},
 		// An admission webhook echoing the plugin's marker anywhere in its
 		// own denial is not the plugin's refusal: without the requested
@@ -109,6 +116,11 @@ func TestStart_ForbiddenPodWithoutQuotaEvidenceStaysTerminal(t *testing.T) {
 		// "admission webhook … denied the request" phrasing, which the
 		// built-in plugin's own refusal never carries.
 		{"webhook full-line echo", `Error from server (Forbidden): error when creating "STDIN": admission webhook "quota-emulator.example.com" denied the request: pod violates namespace quota policy: exceeded quota: policy-quota, requested: requests.memory=4Gi, used: requests.memory=126992Mi, limited: requests.memory=128Gi`},
+		// The apiserver can include the binding or just the policy. kubectl
+		// renders a policy's default Invalid reason using the status cause.
+		{"policy with binding", `Error from server (Forbidden): error when creating "STDIN": pods "iterion-run-01a0-run" is forbidden: ValidatingAdmissionPolicy 'quota.example.com' with binding 'quota-check' denied request: ` + quotaMessage},
+		{"policy without binding", `The pods "iterion-run-01a0-run" is invalid: : ValidatingAdmissionPolicy 'quota.example.com' denied request: ` + quotaMessage},
+		{"policy warning before RBAC", "Warning: Validation failed for ValidatingAdmissionPolicy 'quota.example.com' with binding 'quota-check': " + quotaMessage + "\n" + rbac},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -120,6 +132,9 @@ func TestStart_ForbiddenPodWithoutQuotaEvidenceStaysTerminal(t *testing.T) {
 			_, startErr := d.Start(context.Background(), prepared, sandbox.RunInfo{RunID: "01a0-run"})
 			if startErr == nil {
 				t.Fatal("Start must fail on a refused pod")
+			}
+			if !strings.Contains(startErr.Error(), tc.refusal) {
+				t.Fatalf("Start must preserve kubectl's refusal, got: %v", startErr)
 			}
 			if errors.Is(startErr, sandbox.ErrCapacity) {
 				t.Fatalf("a %s refusal must stay terminal (no sandbox.ErrCapacity), got: %v", tc.name, startErr)

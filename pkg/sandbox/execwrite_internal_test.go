@@ -176,6 +176,7 @@ const settlingSweepBudget = 3 * time.Minute
 // Only an exec that never reached the container is tried again: it signalled
 // nothing. One that reached it and was cut may have, and its sweep is final.
 func TestSweepRetriesOnlyAnExecThatNeverReachedTheContainer(t *testing.T) {
+	t.Setenv(SweepAttemptTimeoutEnv, "")
 	never := &scriptedRun{steps: []string{"echo 'Unable to connect to the server: dial tcp 10.0.0.1:443: i/o timeout' >&2; exit 1"}}
 	if o := NewCompletion("t").Sweep(never, settlingSweepBudget); !o.Stopped() || never.attempts != 2 {
 		t.Fatalf("an exec that never reached the container: attempts=%d stopped=%v (%v), want a second, settling attempt", never.attempts, o.Stopped(), o.Err)
@@ -189,6 +190,7 @@ func TestSweepRetriesOnlyAnExecThatNeverReachedTheContainer(t *testing.T) {
 // A sweep whose program never proved it runs ends within its budget and the
 // grace its running line gets, however long its exec would hang.
 func TestSweepEndsWithinItsBudget(t *testing.T) {
+	t.Setenv(SweepAttemptTimeoutEnv, "")
 	// The drain bound is pinned short so the limit below measures the cut,
 	// which ADR-127 and docs/sandbox.md state as two seconds past the budget.
 	t.Setenv(proc.WaitDelayEnv, "100ms")
@@ -226,6 +228,7 @@ func (r *slowedRun) Cleanup(context.Context) error { return nil }
 // keep their own bounds. Twice its budget and line grace long, it still
 // settles (#4088).
 func TestSweepLetsARunningProgramOutliveItsBudget(t *testing.T) {
+	t.Setenv(SweepAttemptTimeoutEnv, "")
 	const budget = 2 * time.Second
 	o := NewCompletion("t").Sweep(&slowedRun{delay: 2 * (budget + sweepLineGrace)}, budget)
 	if !o.Stopped() {
@@ -277,6 +280,7 @@ func TestSweepWaitsALateRunningLineOutPastItsBudget(t *testing.T) {
 // kubectl's own word for an API server that refused the connection is an
 // exec that never reached the container: the sweep is tried again.
 func TestSweepRetriesWhenKubectlsServerRefusedTheConnection(t *testing.T) {
+	t.Setenv(SweepAttemptTimeoutEnv, "")
 	refused := &scriptedRun{steps: []string{"echo 'The connection to the server 10.0.0.1:6443 was refused - did you specify the right host or port?' >&2; exit 1"}}
 	if o := NewCompletion("t").Sweep(refused, settlingSweepBudget); !o.Stopped() || refused.attempts != 2 {
 		t.Fatalf("a refused API server: attempts=%d stopped=%v (%v), want a second, settling attempt", refused.attempts, o.Stopped(), o.Err)
@@ -290,6 +294,7 @@ func TestSweepRetriesWhenKubectlsServerRefusedTheConnection(t *testing.T) {
 // timeout) may have run part of the sweep, and stays final. One scenario per
 // pre-start failure: a list that loses one entry turns that one red.
 func TestSweepRetriesAnExecContainerdRefusedBeforeItStarted(t *testing.T) {
+	t.Setenv(SweepAttemptTimeoutEnv, "")
 	const relay = "error: Internal error occurred: Internal error occurred: error executing command in container: failed to exec in container: "
 	for _, cause := range []string{
 		"failed to load task: context deadline exceeded",
