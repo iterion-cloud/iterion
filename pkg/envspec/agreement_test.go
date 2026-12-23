@@ -48,9 +48,10 @@ func TestEachClassAgreesWithEnvtrust(t *testing.T) {
 		case envspec.RunSetting:
 			// The class alone gives no verdict: ADR-132 §2 splits it, and
 			// the row's Writable carries the split, held above. The bot
-			// knobs are writable today; the tenant-tunable ceilings, the
-			// launch knobs, the routing defaults and the usage-cap settings
-			// are refused.
+			// knobs are writable today, and so is ITERION_COMPRESS, a
+			// run-behaviour default and one of L5-09's four launch knobs;
+			// the tenant-tunable ceilings, the other three launch knobs, the
+			// routing defaults and the usage-cap settings are refused.
 			perRunSetting[v.Writable]++
 		case envspec.BuildMetadata:
 			// No gate asks: an image bakes the value and the image screen

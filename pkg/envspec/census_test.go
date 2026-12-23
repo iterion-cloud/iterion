@@ -1,6 +1,7 @@
 package envspec
 
 import (
+	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -29,9 +30,12 @@ import (
 // and the same classification tables blanked — plus the chart's templates
 // and the ENV instructions of the tracked Dockerfiles. Its Go read is Go's
 // own scanner: a string literal, interpreted or raw, that is a name or heads
-// an assignment, where engineEnvNames' pattern over the text also takes a
-// name a comment quotes and misses a raw string. It never reads this
-// package, so the registry cannot certify itself.
+// an assignment, and every name engineEnvNames' pattern finds in a literal's
+// source (`"ITERION_A"`, `"ITERION_A=`, inside a raw string or behind an
+// escaped quote). Outside this package, it reads every name engineEnvNames
+// reads in Go but one only a comment quotes, and also the bare name a raw
+// string holds. It never reads this package, so the registry cannot certify
+// itself.
 
 // repoRoot is the repository root, seen from this package's directory.
 const repoRoot = "../.."
@@ -72,6 +76,9 @@ var (
 	// the head of an assignment ("ITERION_SHARD_INDEX=%d"); a literal
 	// ending in an underscore is a family prefix.
 	literalHead = regexp.MustCompile(`^(ITERION_[A-Z0-9_]+)(=|$)`)
+	// quotedInLiteral is engineEnvNames' pattern, run over a Go string
+	// literal's source: a name quoted whole or as an assignment's head.
+	quotedInLiteral = regexp.MustCompile(`"(ITERION_[A-Z0-9_]+)["=]`)
 	// bareName is a whole name in a manifest, a script or a template.
 	bareName = regexp.MustCompile(`\bITERION_[A-Z0-9_]*[A-Z0-9]\b`)
 	// templateFamily is a template composing names under a prefix
@@ -79,12 +86,15 @@ var (
 	templateFamily = regexp.MustCompile(`"(ITERION_[A-Z0-9_]*_)%`)
 	// dockerDirective is a Dockerfile parser directive (`# escape=``),
 	// dockerBlank the whitespace BuildKit splits an instruction on,
-	// dockerHeredoc a heredoc word (`<<-EOF`), and dockerName a key that
-	// is an ITERION_ name.
-	dockerDirective = regexp.MustCompile(`^#\s*([a-zA-Z][a-zA-Z0-9]*)\s*=\s*(.+?)\s*$`)
-	dockerBlank     = regexp.MustCompile(`[\t\v\f\r ]+`)
-	dockerHeredoc   = regexp.MustCompile(`^\d*<<(-?)\s*([^<]+)$`)
-	dockerName      = regexp.MustCompile(`^ITERION_[A-Z0-9_]+$`)
+	// dockerHeredoc a heredoc word as BuildKit's reHeredoc reads one
+	// (`<<-EOF`, `3<<"EOF"`), dockerHeredocHead a `<<` word BuildKit's
+	// lexer joins to the word after it, and dockerName a key that is an
+	// ITERION_ name.
+	dockerDirective   = regexp.MustCompile(`^#\s*([a-zA-Z][a-zA-Z0-9]*)\s*=\s*(.+?)\s*$`)
+	dockerBlank       = regexp.MustCompile(`[\t\v\f\r ]+`)
+	dockerHeredoc     = regexp.MustCompile(`^\d*<<(-?)\s*([^<]*)$`)
+	dockerHeredocHead = regexp.MustCompile(`^\d*<<$`)
+	dockerName        = regexp.MustCompile(`^ITERION_[A-Z0-9_]+$`)
 )
 
 // spellings maps each name the scan found to the files that spell it, in
@@ -178,16 +188,22 @@ func scan(fsys fs.FS, dockerfiles []string) (spellings, map[string]int, error) {
 		if err != nil {
 			return nil, nil, fmt.Errorf("read %s: %w", file, err)
 		}
-		for _, name := range dockerEnvNames(string(raw)) {
+		names, err := dockerEnvNames(string(raw))
+		if err != nil {
+			return nil, nil, fmt.Errorf("read %s: %w", file, err)
+		}
+		for _, name := range names {
 			seen.note(name, file)
 		}
 	}
 	return seen, blanked, nil
 }
 
-// literalNames returns the name each string literal of a Go source spells,
-// interpreted or raw. Scanned, not pattern-matched over the text, so a name
-// a comment quotes is not read, and a raw string is.
+// literalNames returns the names the string literals of a Go source spell,
+// interpreted or raw: a literal whose text is a name or heads an assignment,
+// and every name quotedInLiteral finds in a literal's source. Scanned, not
+// pattern-matched over the whole text, so a name a comment quotes is not
+// read, and a raw string is.
 func literalNames(file, src string) ([]string, error) {
 	fset := token.NewFileSet()
 	var sc scanner.Scanner
@@ -213,6 +229,9 @@ func literalNames(file, src string) ([]string, error) {
 		if m := literalHead.FindStringSubmatch(text); m != nil {
 			names = append(names, m[1])
 		}
+		for _, m := range quotedInLiteral.FindAllStringSubmatch(lit, -1) {
+			names = append(names, m[1])
+		}
 	}
 }
 
@@ -222,11 +241,11 @@ func literalNames(file, src string) ([]string, error) {
 // directive among the leading directives, CR and LF line ends, a line
 // continued by the escape token joined to the next as written, the comment
 // and empty lines inside a continuation dropped, the body of a RUN, COPY or
-// ADD heredoc skipped, and the arguments split into words with quotes and
-// escapes before the KEY=value form is told from the legacy KEY value one.
-// A heredoc's name is read from whitespace-separated words, where BuildKit
-// runs its shell lexer.
-func dockerEnvNames(src string) []string {
+// ADD heredoc skipped ([dockerHeredocs]), and the arguments split into words
+// with quotes and escapes before the KEY=value form is told from the legacy
+// KEY value one. A heredoc no later line ends is an error, as it is to
+// BuildKit ("unterminated heredoc"): the rest of the file is not dropped.
+func dockerEnvNames(src string) ([]string, error) {
 	lines := strings.SplitAfter(strings.TrimPrefix(src, "\ufeff"), "\n")
 	escape := `\`
 	for _, line := range lines {
@@ -279,29 +298,68 @@ func dockerEnvNames(src string) []string {
 		case "env":
 			names = append(names, dockerEnvKeys(args, rune(escape[0]))...)
 		case "run", "copy", "add":
-			if strings.HasPrefix(args, "[") {
+			// BuildKit's exec form, a JSON array, opens no heredoc; a
+			// shell form starting with a bracket (`RUN [ -f x ] && cat
+			// <<EOF`) may.
+			var exec []any
+			if strings.HasPrefix(args, "[") && json.Unmarshal([]byte(args), &exec) == nil {
 				continue
 			}
-			for _, word := range strings.Fields(args) {
-				m := dockerHeredoc.FindStringSubmatch(word)
-				if m == nil {
-					continue
-				}
-				terminator := strings.Trim(m[2], `'"`)
-				for i+1 < len(lines) {
+			for _, doc := range dockerHeredocs(args) {
+				terminated := false
+				for !terminated && i+1 < len(lines) {
 					i++
 					body := strings.TrimRight(lines[i], "\r\n")
-					if m[1] == "-" {
+					if doc.chomp {
 						body = strings.TrimLeft(body, "\t")
 					}
-					if body == terminator {
-						break
-					}
+					terminated = body == doc.name
+				}
+				if !terminated {
+					return nil, fmt.Errorf("unterminated heredoc: no line after %q is %q", b.String(), doc.name)
 				}
 			}
 		}
 	}
-	return names
+	return names, nil
+}
+
+// heredoc is a heredoc an instruction opens: the line that ends its body,
+// and whether that line's leading tabs are stripped before the compare.
+type heredoc struct {
+	name  string
+	chomp bool
+}
+
+// dockerHeredocs returns the heredocs a RUN, COPY or ADD instruction's
+// arguments open, found as BuildKit's heredocsFromLine finds them: the words
+// split with their quotes kept and the backslash as the escape, whatever the
+// escape directive says, so a quoted `<<` opens none; a `<<` word joined to
+// the word after it, as BuildKit's lexer joins `<<` and the blanks after it;
+// and a word reHeredoc matches with a name, the name's enclosing quotes
+// dropped. An empty name (`<<-`, `<<""`) opens none. Two lines read
+// otherwise: one whose quote is left open (`cat <<EOF it's`), on which
+// BuildKit's lexer fails and opens none, and a name quoted in part
+// (`<<E"O"F`), which BuildKit unquotes whole; here each opens a heredoc
+// named as written.
+func dockerHeredocs(args string) []heredoc {
+	words := dockerWords(args, '\\')
+	var docs []heredoc
+	for j := 0; j < len(words); j++ {
+		word := words[j]
+		if dockerHeredocHead.MatchString(word) && j+1 < len(words) {
+			j++
+			word += " " + words[j]
+		}
+		m := dockerHeredoc.FindStringSubmatch(word)
+		if m == nil {
+			continue
+		}
+		if name := strings.Trim(m[2], `'"`); name != "" {
+			docs = append(docs, heredoc{name: name, chomp: m[1] == "-"})
+		}
+	}
+	return docs
 }
 
 // dockerSplit splits an instruction into its keyword and its arguments.
@@ -564,6 +622,7 @@ func fixtureTree() fstest.MapFS {
 		"pkg/a/exact.go":                     file("//go:build iterion_exact\n\npackage a\n\nvar _ = \"ITERION_FX_TAGGED=%d\"\n"),
 		"pkg/a/a_windows.go":                 file(`package a; var _ = "ITERION_FX_WINDOWS"`),
 		"pkg/a/raw.go":                       file("package a\n\n// A comment quoting \"ITERION_FX_COMMENT\" and `ITERION_FX_COMMENT_RAW`.\nvar _ = `ITERION_FX_RAW`\nvar _ = \"a sentence naming ITERION_FX_PROSE\"\n"),
+		"pkg/a/quoted.go":                    file("package a\n\nvar _ = `export \"ITERION_FX_RAW_QUOTED\"=1`\nvar _ = `process.env[\"ITERION_FX_RAW_INDEX\"]`\nvar _ = \"--env=\\\"ITERION_FX_QUOTE_ESCAPED=1\\\"\"\n"),
 		"pkg/a/a_test.go":                    file(`package a; var _ = "ITERION_FX_TEST"`),
 		"pkg/a/testdata/t.go":                file(`package t; var _ = "ITERION_FX_TESTDATA"`),
 		"pkg/a/manifest.yaml":                file("env: [ITERION_FX_YAML]\n"),
@@ -583,12 +642,20 @@ func fixtureTree() fstest.MapFS {
 			"ENV A=1 `\n# a comment inside the continuation\n    ITERION_FX_COMMENTED=2 `\n\n    ITERION_FX_BLANK=3\n" +
 			"ONBUILD ENV ITERION_FX_ONBUILD=4\n" +
 			"ENV NOTE=\"ITERION_FX_INVALUE=5 x\" ESCAPED=a`\"ITERION_FX_ESCAPED=6\n" +
-			"RUN <<-EOT\n\tENV ITERION_FX_HEREDOC=7\n\tEOT\nENV ITERION_FX_AFTER_HEREDOC=8\n"),
+			"RUN <<-EOT\n\tENV ITERION_FX_HEREDOC=7\n\tEOT\nENV ITERION_FX_AFTER_HEREDOC=8\n" +
+			"RUN echo \\\"x <<EOF\nENV ITERION_FX_IN_BACKSLASH=9\nEOF\n"),
+		"heredoc/Dockerfile": file("FROM scratch\n" +
+			"RUN echo 'a <<EOF b'\nENV ITERION_FX_AFTER_QUOTED=1\n" +
+			"RUN printf '%s\\n' \"x <<END\"\nENV ITERION_FX_AFTER_DQUOTED=2\n" +
+			"RUN echo <<-\nENV ITERION_FX_AFTER_BARE_DASH=3\n" +
+			"RUN cat > /x << EOF\nENV ITERION_FX_IN_SPACED=4\nEOF\n" +
+			"RUN [ -d /x ] || cat <<EOF\nENV ITERION_FX_IN_BRACKET=5\nEOF\n" +
+			"RUN [\"sh\", \"-c\", \"cat <<EOF\"]\nENV ITERION_FX_AFTER_EXEC=6\n"),
 	}
 }
 
 // fixtureDockerfiles are fixtureTree's Dockerfiles.
-var fixtureDockerfiles = []string{"Dockerfile", "crlf/Dockerfile", "escape/Dockerfile"}
+var fixtureDockerfiles = []string{"Dockerfile", "crlf/Dockerfile", "escape/Dockerfile", "heredoc/Dockerfile"}
 
 func TestTheCensusReadsEverySourceAndSkipsTheRest(t *testing.T) {
 	seen, blanked, err := scan(fixtureTree(), fixtureDockerfiles)
@@ -596,27 +663,34 @@ func TestTheCensusReadsEverySourceAndSkipsTheRest(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, file := range map[string]string{
-		"ITERION_FX_PKG":           "pkg/a/a.go",
-		"ITERION_FX_FAMILY_":       "pkg/a/a.go",
-		"ITERION_FX_TAGGED":        "pkg/a/exact.go",
-		"ITERION_FX_WINDOWS":       "pkg/a/a_windows.go",
-		"ITERION_FX_RAW":           "pkg/a/raw.go",
-		"ITERION_FX_YAML":          "pkg/a/manifest.yaml",
-		"ITERION_FX_MJS":           "pkg/a/ext.mjs",
-		"ITERION_FX_CMD":           "cmd/c/c.go",
-		"ITERION_FX_INTERNAL":      "internal/i/i.go",
-		"ITERION_FX_OPERATOR":      "internal/envtrust/operator.go",
-		"ITERION_FX_CHART":         "charts/iterion/templates/d.yaml",
-		"ITERION_FX_POOL_":         "charts/iterion/templates/d.yaml",
-		"ITERION_FX_DOCKER":        "Dockerfile",
-		"ITERION_FX_CONTINUED":     "Dockerfile",
-		"ITERION_FX_LOWER":         "Dockerfile",
-		"ITERION_FX_LEGACY":        "Dockerfile",
-		"ITERION_FX_CRLF":          "crlf/Dockerfile",
-		"ITERION_FX_COMMENTED":     "escape/Dockerfile",
-		"ITERION_FX_BLANK":         "escape/Dockerfile",
-		"ITERION_FX_ONBUILD":       "escape/Dockerfile",
-		"ITERION_FX_AFTER_HEREDOC": "escape/Dockerfile",
+		"ITERION_FX_PKG":             "pkg/a/a.go",
+		"ITERION_FX_FAMILY_":         "pkg/a/a.go",
+		"ITERION_FX_TAGGED":          "pkg/a/exact.go",
+		"ITERION_FX_WINDOWS":         "pkg/a/a_windows.go",
+		"ITERION_FX_RAW":             "pkg/a/raw.go",
+		"ITERION_FX_RAW_QUOTED":      "pkg/a/quoted.go",
+		"ITERION_FX_RAW_INDEX":       "pkg/a/quoted.go",
+		"ITERION_FX_QUOTE_ESCAPED":   "pkg/a/quoted.go",
+		"ITERION_FX_YAML":            "pkg/a/manifest.yaml",
+		"ITERION_FX_MJS":             "pkg/a/ext.mjs",
+		"ITERION_FX_CMD":             "cmd/c/c.go",
+		"ITERION_FX_INTERNAL":        "internal/i/i.go",
+		"ITERION_FX_OPERATOR":        "internal/envtrust/operator.go",
+		"ITERION_FX_CHART":           "charts/iterion/templates/d.yaml",
+		"ITERION_FX_POOL_":           "charts/iterion/templates/d.yaml",
+		"ITERION_FX_DOCKER":          "Dockerfile",
+		"ITERION_FX_CONTINUED":       "Dockerfile",
+		"ITERION_FX_LOWER":           "Dockerfile",
+		"ITERION_FX_LEGACY":          "Dockerfile",
+		"ITERION_FX_CRLF":            "crlf/Dockerfile",
+		"ITERION_FX_COMMENTED":       "escape/Dockerfile",
+		"ITERION_FX_BLANK":           "escape/Dockerfile",
+		"ITERION_FX_ONBUILD":         "escape/Dockerfile",
+		"ITERION_FX_AFTER_HEREDOC":   "escape/Dockerfile",
+		"ITERION_FX_AFTER_QUOTED":    "heredoc/Dockerfile",
+		"ITERION_FX_AFTER_DQUOTED":   "heredoc/Dockerfile",
+		"ITERION_FX_AFTER_BARE_DASH": "heredoc/Dockerfile",
+		"ITERION_FX_AFTER_EXEC":      "heredoc/Dockerfile",
 	} {
 		if !slices.Equal(seen[name], []string{file}) {
 			t.Errorf("%s: spelled by %v, want [%s]", name, seen[name], file)
@@ -627,6 +701,7 @@ func TestTheCensusReadsEverySourceAndSkipsTheRest(t *testing.T) {
 		"ITERION_FX_STATIC", "ITERION_FX_SELF", "ITERION_FX_CLASSIFIED", "ITERION_FX_VALUES",
 		"ITERION_FX_ARG", "ITERION_FX_RUN", "ITERION_FX_COMMENT", "ITERION_FX_COMMENT_RAW", "ITERION_FX_PROSE",
 		"ITERION_FX_GLUED", "ITERION_FX_INVALUE", "ITERION_FX_ESCAPED", "ITERION_FX_HEREDOC",
+		"ITERION_FX_IN_BACKSLASH", "ITERION_FX_IN_SPACED", "ITERION_FX_IN_BRACKET",
 	} {
 		if files, ok := seen[name]; ok {
 			t.Errorf("%s: read from %v, a place the census skips", name, files)
@@ -635,8 +710,52 @@ func TestTheCensusReadsEverySourceAndSkipsTheRest(t *testing.T) {
 	if blanked["internal/envtrust/operator.go"] != 1 {
 		t.Errorf("blanked %d declarations of the fixture's operator.go, want 1", blanked["internal/envtrust/operator.go"])
 	}
-	if len(seen) != 21 {
-		t.Errorf("scanned %d names, want the 21 above: %v", len(seen), slices.Sorted(maps.Keys(seen)))
+	if len(seen) != 28 {
+		t.Errorf("scanned %d names, want the 28 above: %v", len(seen), slices.Sorted(maps.Keys(seen)))
+	}
+}
+
+// dockerHeredocs opens the heredocs BuildKit's parser opens: each row's want
+// is what BuildKit v0.35.1's parser.Parse makes of `RUN <args>`.
+func TestDockerHeredocsOpenWhatBuildKitOpens(t *testing.T) {
+	for _, c := range []struct {
+		args string
+		want []heredoc
+	}{
+		{`echo 'a <<EOF b'`, nil},
+		{`printf '%s\n' "x <<END"`, nil},
+		{`echo <<-`, nil},
+		{`cat <<''`, nil},
+		{`cat <<""`, nil},
+		{`cat << EOF`, []heredoc{{name: "EOF"}}},
+		{`cat <<- EOF`, nil},
+		{`cat << -EOF`, []heredoc{{name: "-EOF"}}},
+		{`<<-EOT sh`, []heredoc{{name: "EOT", chomp: true}}},
+		{`3<<EOF cat`, []heredoc{{name: "EOF"}}},
+		{`cat x<<EOF`, nil},
+		{`echo \'<<EOF`, nil},
+		{`echo \"x <<EOF`, []heredoc{{name: "EOF"}}},
+		{`<<A cat - <<B`, []heredoc{{name: "A"}, {name: "B"}}},
+		{`cat <<"EOF"`, []heredoc{{name: "EOF"}}},
+		{`cat <<'EOF'`, []heredoc{{name: "EOF"}}},
+	} {
+		if got := dockerHeredocs(c.args); !slices.Equal(got, c.want) {
+			t.Errorf("dockerHeredocs(%q) = %v, want %v", c.args, got, c.want)
+		}
+	}
+}
+
+// A heredoc no line ends fails the scan, naming the Dockerfile, rather than
+// dropping the rest of the file.
+func TestAnUnterminatedHeredocFailsTheScan(t *testing.T) {
+	fsys := fixtureTree()
+	fsys["open/Dockerfile"] = &fstest.MapFile{Data: []byte("FROM scratch\nRUN cat <<EOF\nENV ITERION_FX_IN_UNTERMINATED=1\n")}
+	seen, _, err := scan(fsys, append(slices.Clone(fixtureDockerfiles), "open/Dockerfile"))
+	if err == nil {
+		t.Fatalf("scan of a Dockerfile whose heredoc no line ends = %v, nil error", slices.Sorted(maps.Keys(seen)))
+	}
+	if !strings.Contains(err.Error(), "open/Dockerfile") || !strings.Contains(err.Error(), "unterminated heredoc") {
+		t.Fatalf("scan error %q, want an unterminated heredoc in open/Dockerfile", err)
 	}
 }
 
