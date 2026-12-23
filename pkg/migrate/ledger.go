@@ -204,7 +204,9 @@ type Event struct {
 	Fingerprint string    `json:"fingerprint,omitempty" bson:"fingerprint,omitempty"`
 	Error       string    `json:"error,omitempty" bson:"error,omitempty"`
 	// Snapshot is, on an apply-start, the id the claim's PreApply answered
-	// (its audit trail; Entry.ClaimSnapshot keeps the first one).
+	// (its audit trail; Entry.ClaimSnapshot keeps the first one), except a
+	// first claim the runner undoes on a moved snapshot (returnToCensus),
+	// which takes its apply-start and snapshot id with it.
 	Snapshot string `json:"snapshot,omitempty" bson:"snapshot,omitempty"`
 }
 

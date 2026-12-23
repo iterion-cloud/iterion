@@ -159,7 +159,9 @@ func appliesTo(s Step, b Backend) (bool, string) {
 // winner took. Only the step's first claim sets it: a later claim after a
 // re-census, a --resume and a --verify never replace it (a resume records
 // its own only on an entry that holds none); every claim's id is also on
-// its apply-start event. A step whose Apply depends on the check keeps it
+// its apply-start event, except a first claim the runner undoes on a moved
+// snapshot (returnToCensus), which takes its apply-start and snapshot id
+// with it. A step whose Apply depends on the check keeps it
 // in Apply too: PreApply is the gate that keeps the ledger from
 // contracting on a refused apply, not a substitute for the step's own
 // refusal.
