@@ -14,6 +14,12 @@ IO and close refused capabilities. File snapshots stage, sync and rename within
 one retained parent, then synchronize that parent; failures are returned even
 when rename already made new bytes visible.
 
+On Windows `os.Root` opens a directory read-only, which `FlushFileBuffers`
+refuses, so a strict parent sync reopens the retained handle itself with
+`FILE_WRITE_DATA` (`NtCreateFile` relative to it, never by name) and fails
+where a directory cannot be flushed. It stays dormant there, as every retained
+path does, until the run-data capability is enabled on Windows.
+
 The retained clients cover inboxes/counters, tags and Git metadata, diff blobs,
 tool blobs, events/checkpoints, attempts, backend sessions, notes/plans,
 artifacts/interactions, route decisions, logs, attachments, scratch banks, turns
