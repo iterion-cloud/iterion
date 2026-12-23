@@ -320,7 +320,7 @@ func (s *Server) handleServeAttachment(w http.ResponseWriter, r *http.Request) {
 		if s.writeAttachmentRunDataFailure(w, r, err) {
 			return
 		}
-		if errors.Is(err, store.ErrAttachmentNotFound) {
+		if errors.Is(err, store.ErrAttachmentNotFound) || errors.Is(err, store.ErrRunNotFound) {
 			s.httpErrorFor(w, r, http.StatusNotFound, "attachment not found")
 			return
 		}
@@ -378,7 +378,7 @@ func (s *Server) handlePresignAttachment(w http.ResponseWriter, r *http.Request)
 		if s.writeAttachmentRunDataFailure(w, r, err) {
 			return
 		}
-		if errors.Is(err, store.ErrAttachmentNotFound) {
+		if errors.Is(err, store.ErrAttachmentNotFound) || errors.Is(err, store.ErrRunNotFound) {
 			s.httpErrorFor(w, r, http.StatusNotFound, "attachment not found")
 			return
 		}
