@@ -27,7 +27,7 @@ var acceptedTwins = []string{
 	"pkg/benchmark/benchmark_test.go:(*stubExecutor).on == pkg/runtime/engine_test.go:(*stubExecutor).on",
 	"pkg/botregistry/catalog_test.go:separatorPipes == pkg/repomap/botsmap_test.go:separatorPipes",
 	"pkg/botregistry/frontmatter_bound_test.go:allocatedBy == pkg/dsl/author/read_budget_test.go:allocatedBy == pkg/dsl/expr/budget_test.go:allocatedBy == pkg/dsl/ir/expr_budget_test.go:allocatedBy == pkg/dsl/parser/read_budget_test.go:allocatedBy == pkg/dsl/unit/read_budget_test.go:allocatedBy",
-	"pkg/botregistry/registry_test.go:writeFile == pkg/claw/internal/commands/claudemd_loader_test.go:writeFile == pkg/claw/internal/context/memory_test.go:writeFile == pkg/cli/bots_test.go:writeFile",
+	"pkg/botregistry/registry_test.go:writeFile == pkg/claw/internal/context/memory_test.go:writeFile == pkg/cli/bots_test.go:writeFile",
 	"pkg/botscaffold/sweep_provenance_test.go:writeTree == pkg/bundle/author_document_transport_test.go:writeTree",
 	"pkg/botsource/read_guards_test.go:keysOf == pkg/cli/remote_unit_test.go:keysOf == pkg/server/bot_sources_routes_test.go:keysOf",
 	"pkg/claw/internal/api/client_telemetry_test.go:ssePayload == pkg/claw/internal/api/providers/moonshot/provider_test.go:ssePayload == pkg/claw/internal/api/providers/zai/provider_test.go:ssePayload",

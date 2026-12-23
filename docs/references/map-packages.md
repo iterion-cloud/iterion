@@ -177,7 +177,7 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `pkg/claw/internal/apikit` | provides API transport infrastructure: telemetry, error classification, retry logic, context-window preflight checks, proxy support, and prompt… | `TelemetrySink` |
 | `pkg/claw/internal/apikit/telemetry/otlpgrpc` | implements an OTLP/gRPC exporter for apikit.TelemetryEvent using the official OpenTelemetry SDK (sdk/log + otlploggrpc). | — |
 | `pkg/claw/internal/auth` | reads the Codex CLI's credentials for claw's OpenAI provider. | — |
-| `pkg/claw/internal/commands` | — | `ConfigSwitcher`, `PluginManagerProvider`, `SessionDirProvider`, `SessionManager`, `UsageTracker` |
+| `pkg/claw/internal/commands` | — | — |
 | `pkg/claw/internal/config` | — | `DiagnosticKind` |
 | `pkg/claw/internal/context` | — | — |
 | `pkg/claw/internal/hooks` | provides an in-process programmatic hook system for the claw-code-go runtime. | — |
