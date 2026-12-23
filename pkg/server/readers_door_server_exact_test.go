@@ -114,6 +114,70 @@ func TestGateReconcileAnswersAnEndedExactRun(t *testing.T) {
 	}
 }
 
+// TestGateReconcileRelaunchesAnExactRunUnderTheHandlersContext: an Exact
+// gating run that died without its verdict is relaunched once (TestGateRelaunch),
+// and the relaunch is made under the handler's context, which carries no
+// binding of the run that was read: the relaunch is another run.
+func TestGateReconcileRelaunchesAnExactRunUnderTheHandlersContext(t *testing.T) {
+	const (
+		team   = "t1"
+		repo   = "acme/widgets"
+		prURL  = "https://github.com/acme/widgets/pull/7"
+		head   = "cafe1234cafe1234cafe1234cafe1234cafe1234"
+		gateNm = "revi/review"
+		botID  = "dep-update-guard"
+	)
+	ctx := context.Background()
+	s := newWebhookTestServer(t)
+	rs := newExactFSStore(t)
+	s.cfg.Store = rs
+	s.cfg.PublicURL = "https://iterion.test"
+	conns := connection.NewMemoryForgeStore()
+	if err := conns.Create(ctx, forge.Connection{ID: "c1", TenantID: team, Provider: forge.ProviderGitHub}); err != nil {
+		t.Fatal(err)
+	}
+	s.forgeConnections = conns
+	s.forgePublishTokens = NewForgePublishTokenRegistry()
+	if err := s.forgePublishTokens.Register("run-token", ForgePublishGrant{TeamID: team, ConnectionID: "c1", Repo: repo}); err != nil {
+		t.Fatal(err)
+	}
+	ints := forge.NewMemoryRepoIntegrationStore()
+	if err := ints.Create(ctx, forge.RepoIntegration{
+		ID: "i1", TenantID: team, ConnectionID: "c1", RepoFullName: repo,
+		BotIDs: []string{botID}, WebhookID: "w1",
+		LaunchVars: map[string]string{gateContextVar: gateNm},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.forgeIntegrations = ints
+	if err := s.webhookConfigs.Create(ctx, webhooks.Config{ID: "w1", TenantID: team, Enabled: true, BotIDs: []string{botID}}); err != nil {
+		t.Fatal(err)
+	}
+	gc := &listingGateClient{fakeGateClient: fakeGateClient{headSHA: head}}
+	s.forgeGateClientFor = func(context.Context, forge.Connection) (forgeGateClient, error) { return gc, nil }
+	launched := 0
+	var gotCtx context.Context
+	s.webhookLaunchBot = func(ctx context.Context, _ string, _ map[string]string, _, _, _ string, _, _ map[string]string) (string, error) {
+		launched++
+		gotCtx = ctx
+		return "run-relaunched", nil
+	}
+	const runID = "run-gating-dead-exact"
+	exactRunAs(t, ctx, rs, store.Run{ID: runID, WorkflowName: "dep_update_guard", BotID: botID, TenantID: team, Trust: store.RunTrustDefault, Inputs: map[string]any{
+		"pr_url": prURL, "gate_context": gateNm, "head_sha": head, forgePublishVarToken: "run-token",
+	}}, func(r *store.Run) { r.Status, r.Error = store.RunStatusFailed, "boom" })
+
+	if err := s.reconcileGateForRunID(ctx, runID, gateTriggerEvent); err != nil {
+		t.Fatal(err)
+	}
+	if launched != 1 {
+		t.Fatalf("a dead Exact gating run was relaunched %d time(s), want once", launched)
+	}
+	if b, bound := store.RunDataBindingFrom(gotCtx); bound {
+		t.Fatalf("the relaunch is made under a context bound to run %s, the dead run it read: a birth under another run's binding is refused", b.Header().RunID)
+	}
+}
+
 // TestAutofixActsOnAnEndedExactRun: an Exact review that finished red
 // launches the repo's fixer (TestAutofixLaunchesTheFixerOnARedGate), and the
 // launch is made under the handler's context, which carries no binding of the
@@ -379,6 +443,80 @@ func TestOutcomeRouterReadsADeletionBegunUnderTheClaimAsMoved(t *testing.T) {
 	}
 	if head := strings.TrimSpace(gittest.Run(t, repo, "rev-parse", "main")); head != main {
 		t.Fatalf("a run whose deletion began under the claim was merged: main %s -> %s", main, head)
+	}
+}
+
+// successorAfterClaimStore bears the run it claims a routing decision for
+// again under its ID, right after the claim: bear deletes the run and births
+// its successor.
+type successorAfterClaimStore struct {
+	*store.FilesystemRunStore
+	bear func(id string)
+}
+
+func (s successorAfterClaimStore) ClaimRouteDecision(ctx context.Context, rd store.RouteDecision, staleBefore time.Time) (bool, *store.RouteDecision, error) {
+	claimed, existing, err := s.FilesystemRunStore.ClaimRouteDecision(ctx, rd, staleBefore)
+	if err == nil && claimed {
+		s.bear(rd.RunID)
+	}
+	return claimed, existing, err
+}
+
+// TestOutcomeRouterReadsASuccessorBornUnderTheClaimAsMoved: the re-read under
+// the claim is made under tctx, which carries the binding of the run decided
+// on. A successor born under the ID since the decision, finished on the same
+// episode and not merged, matches every field the re-read compares: the
+// binding refuses it (ErrRunDataIdentityChanged), the run moved, and no merge
+// is attempted.
+func TestOutcomeRouterReadsASuccessorBornUnderTheClaimAsMoved(t *testing.T) {
+	h := newRouterHarness(t)
+	exactLedger(t, h.st)
+	ctx := context.Background()
+	const id = "exact-reborn-under-claim"
+	repo := exactBankedRun(t, h, id)
+	boundA, a, err := store.ObserveRun(ctx, h.st, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	main := strings.TrimSpace(gittest.Run(t, repo, "rev-parse", "main"))
+	var b *store.Run
+	h.s.cfg.Store = successorAfterClaimStore{FilesystemRunStore: h.st, bear: func(id string) {
+		if b != nil {
+			t.Fatalf("fixture: run %s was claimed twice", id)
+		}
+		if err := h.st.DeleteRun(boundA, id); err != nil {
+			t.Fatalf("fixture: delete %s: %v", id, err)
+		}
+		if _, err := h.st.PruneDeletionMarkers(ctx, time.Now().Add(time.Hour)); err != nil {
+			t.Fatalf("fixture: prune the deletion marker of %s: %v", id, err)
+		}
+		_, b = exactRunAs(t, ctx, h.st, store.Run{ID: id, WorkflowName: "wf"}, func(r *store.Run) {
+			r.Status = store.RunStatusFinished
+			r.Worktree, r.RepoRoot, r.WorkDir = a.Worktree, a.RepoRoot, a.WorkDir
+			r.FinalBranch, r.FinalCommit = a.FinalBranch, a.FinalCommit
+			r.MergeStrategy, r.AutoMerge = a.MergeStrategy, a.AutoMerge
+		})
+	}}
+	merges := &mergeAttemptStore{FilesystemRunStore: h.st}
+	h.s.runs = newTestRunviewService(t, "", runview.WithLogger(iterlog.Nop()), runview.WithStore(merges))
+
+	h.s.routeOutcomeOffer(ctx, id)
+
+	if b == nil {
+		t.Fatal("fixture: no successor was born under the claim")
+	}
+	if b.BirthID == a.BirthID || b.Status != a.Status || b.OutcomeSeq != a.OutcomeSeq || b.MergeStatus == store.MergeStatusMerged {
+		t.Fatalf("fixture: decided run birth %q %s episode %d; successor birth %q %s episode %d merge_status %q; want another birth, finished on the same episode, not merged",
+			a.BirthID, a.Status, a.OutcomeSeq, b.BirthID, b.Status, b.OutcomeSeq, b.MergeStatus)
+	}
+	if _, _, err := store.ObserveRunFrom(boundA, h.st, id); !errors.Is(err, store.ErrRunDataIdentityChanged) {
+		t.Fatalf("fixture: the door's read of the successor under the decided run's binding = %v, want ErrRunDataIdentityChanged", err)
+	}
+	if n := merges.observed.Load(); n != 0 {
+		t.Fatalf("the router attempted the merge (%d observation(s) of the run) of a successor born under the ID after its decision; want it read as moved", n)
+	}
+	if head := strings.TrimSpace(gittest.Run(t, repo, "rev-parse", "main")); head != main {
+		t.Fatalf("a successor born under the claim was merged: main %s -> %s", main, head)
 	}
 }
 

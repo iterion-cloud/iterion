@@ -185,10 +185,10 @@ its last delivery, never terminated.
 benchmark parsers, notifiers, supervisors, worktree pool, org purge,
 `migrate`, `scan-shards`; runview's `LoadRunCtx`, snapshot, control, merge,
 async answers, launch sources, ids, export; pkg/server's forge gate, outcome
-router and spine, webhook stop and hand-off, launch-gate count. The outcome
-builder and completion webhook stay unbound
+router and spine, webhook stop, hand-off, launch-gate replaced runs. The
+outcome builder and completion webhook stay unbound
 (`TestExpectedMutationExecutionStaysUnbound`). A reader handed its context
-calls `store.ObserveRunFrom` (drops another run's binding, compares this
+calls `store.ObserveRunFrom` (drops another run's binding, checks this
 run's), one that builds its own `store.ObserveRun`; its next accesses use
 the returned context. Protocol-1 proofs: `readers_door_exact_test.go`
 (`pkg/cli`), `run_readers_observe_exact_test.go`,

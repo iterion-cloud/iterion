@@ -899,10 +899,10 @@ func (s *Server) gateConcurrency(ctx context.Context, t identity.Team, floor gat
 		}
 		maxActive -= held
 	}
-	// The count and the reads of the replaced runs are made from a context
-	// without the caller's run data binding, its tenant kept: a resume
-	// admitted under its own run's binding counts the tenant's runs and
-	// reads runs other than its own, which a bound context refuses.
+	// The replaced runs are read from a context without the caller's run
+	// data binding, its tenant kept: the door refuses a fresh read of one run
+	// under a context bound to another. The count is made from the same
+	// context; it takes the tenant as its argument and loads no run.
 	ctx = store.WithoutRunDataBinding(ctx)
 	active, err := counter.CountActiveRunsByTenant(ctx, t.ID)
 	if err != nil {
