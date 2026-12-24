@@ -1,6 +1,7 @@
 package dryrun
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"go/ast"
@@ -450,16 +451,22 @@ type renderSite struct {
 	read bool
 }
 
-// walkModuleGoFiles hands visit every non-test Go file of this module, with
-// its path from the module root and the shared file set its positions read
-// against, and asserts the WALK itself: a floor on the files parsed and a
-// per-directory anchor, so a walk that collapsed — or a skip rule that ate
-// ONE parent of the class — fails here instead of finding no offender and
-// reading exactly like a clean run. Every sweep in this file is module-wide
-// because the classes it holds are reachable from any package, so they share
-// one walk and one set of guarantees about it.
-func walkModuleGoFiles(t *testing.T, visit func(rel string, f *ast.File, fset *token.FileSet)) {
-	t.Helper()
+// The two preview tests inspect the same source tree. Keep just their
+// findings and any walk error so either test can run alone and report its
+// own failures without retaining the module's syntax trees.
+var previewModule = sync.OnceValues(walkModuleGoFiles)
+
+var previewSite = filepath.Join("pkg", "dryrun", "executor.go")
+
+type previewScan struct {
+	sites    []renderSite
+	wrappers []wrapperDecl
+	authored map[string]bool
+	mentions []bracedReadsMention
+}
+
+func walkModuleGoFiles() (*previewScan, error) {
+	scan := &previewScan{}
 	root := filepath.Join("..", "..")
 	skipNames := map[string]bool{"vendor": true, "node_modules": true, "studio": true}
 	parsed := 0
@@ -488,24 +495,45 @@ func walkModuleGoFiles(t *testing.T, visit func(rel string, f *ast.File, fset *t
 		if top := strings.Split(rel, string(filepath.Separator))[0]; top != rel {
 			perDir[top]++
 		}
-		f, perr := parser.ParseFile(fset, path, nil, 0)
-		if perr != nil {
-			return perr
+		src, err := os.ReadFile(path)
+		if err != nil {
+			return err
 		}
-		visit(rel, f, fset)
+		// Both rules inspect syntax only. Still parse every file so syntax
+		// errors and the coverage checks below apply to the entire walk.
+		f, err := parser.ParseFile(fset, path, src, parser.SkipObjectResolution)
+		if err != nil {
+			return err
+		}
+		scan.sites = append(scan.sites, renderSitesIn(fset, f, rel)...)
+		if rel == previewSite {
+			scan.authored = authoredBodiesReadIn(f)
+		}
+		// Go identifiers are spelled literally. Only walk the AST for a
+		// particular name if it could occur, even as a function value.
+		for name := range previewChokepointWrappers {
+			if bytes.Contains(src, []byte(name)) {
+				scan.wrappers = append(scan.wrappers, chokepointWrappersIn(fset, f, rel)...)
+				break
+			}
+		}
+		if filepath.Dir(rel) != bracedReadsOwner && bytes.Contains(src, []byte(bracedReadsName)) {
+			scan.mentions = append(scan.mentions, bracedReadsMentionsIn(fset, f, rel)...)
+		}
 		return nil
 	})
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	if parsed < previewWalkFloor {
-		t.Fatalf("the walk parsed %d non-test Go files of this module, floor %d — the sweep's subject is not the module", parsed, previewWalkFloor)
+		return nil, fmt.Errorf("the walk parsed %d non-test Go files of this module, floor %d — the sweep's subject is not the module", parsed, previewWalkFloor)
 	}
 	for _, dir := range previewAnchorDirs {
 		if perDir[dir] == 0 {
-			t.Fatalf("the walk read no Go file under %s/ — a skip rule ate a parent of the class, which the total above cannot show", dir)
+			return nil, fmt.Errorf("the walk read no Go file under %s/ — a skip rule ate a parent of the class, which the total above cannot show", dir)
 		}
 	}
+	return scan, nil
 }
 
 // TestEveryPreviewOfABodyReadsItsEnvironmentFirst: every call to the model's
@@ -521,19 +549,11 @@ func walkModuleGoFiles(t *testing.T, visit func(rel string, f *ast.File, fset *t
 // expression, a reading handed an environment — is reported, not assumed
 // sound: the shapes it was not written for fall on the side that fails.
 func TestEveryPreviewOfABodyReadsItsEnvironmentFirst(t *testing.T) {
-	previewSite := filepath.Join("pkg", "dryrun", "executor.go")
-	var sites []renderSite
-	var wrappers []wrapperDecl
-	authored := map[string]bool{}
-	walkModuleGoFiles(t, func(rel string, f *ast.File, fset *token.FileSet) {
-		sites = append(sites, renderSitesIn(fset, f, rel)...)
-		wrappers = append(wrappers, chokepointWrappersIn(fset, f, rel)...)
-		if rel == previewSite {
-			for field := range authoredBodiesReadIn(f) {
-				authored[field] = true
-			}
-		}
-	})
+	scan, err := previewModule()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sites := scan.sites
 	if len(sites) == 0 {
 		t.Fatalf("nothing in this module calls %s's exported renderers: the sweep's subject is gone and it proves nothing", modelImportPath)
 	}
@@ -576,7 +596,7 @@ func TestEveryPreviewOfABodyReadsItsEnvironmentFirst(t *testing.T) {
 	// above is a liveness check and three sibling arms can satisfy it with
 	// two readings and one revert; this names the arm that stopped reading.
 	for field, body := range previewAuthoredBodies {
-		if !authored[field] {
+		if !scan.authored[field] {
 			t.Errorf("%s hands %s (n.%s) to no reading of its environment forms — the preview renders the text the author wrote and holds THAT to the interpreter's parser, which is not the text the engine will hand the shell", previewSite, body, field)
 		}
 	}
@@ -584,7 +604,7 @@ func TestEveryPreviewOfABodyReadsItsEnvironmentFirst(t *testing.T) {
 	// list: a helper called bodyEnv that reads nothing would launder every
 	// site it feeds, and so would one spelled as a value.
 	declared := map[string]int{}
-	for _, w := range wrappers {
+	for _, w := range scan.wrappers {
 		declared[w.name]++
 		if !w.read {
 			t.Errorf("%s:%s binds %s, which this sweep reads as the chokepoint's answer, but %s — a wrapper that reads nothing launders every site it feeds; call the chokepoint there, or rename the binding", w.file, w.line, w.name, w.why)
@@ -1048,6 +1068,39 @@ type bracedReadsMention struct {
 	line string
 }
 
+func bracedReadsMentionsIn(fset *token.FileSet, f *ast.File, rel string) []bracedReadsMention {
+	var mentions []bracedReadsMention
+	// A selector's own Sel is visited again as an Ident at the same
+	// position, so the position carries the de-duplication rather than a
+	// pruned walk: pruning would stop the walk from reading whatever the
+	// qualifier itself holds.
+	at := map[token.Pos]bool{}
+	ast.Inspect(f, func(n ast.Node) bool {
+		var pos token.Pos
+		switch v := n.(type) {
+		case *ast.SelectorExpr:
+			if v.Sel == nil || v.Sel.Name != bracedReadsName {
+				return true
+			}
+			pos = v.Sel.Pos()
+		case *ast.Ident:
+			if v.Name != bracedReadsName {
+				return true
+			}
+			pos = v.Pos()
+		default:
+			return true
+		}
+		if at[pos] {
+			return true
+		}
+		at[pos] = true
+		mentions = append(mentions, bracedReadsMention{file: rel, line: strconv.Itoa(fset.Position(pos).Line)})
+		return true
+	})
+	return mentions
+}
+
 // TestOnlyTheChokepointReadsABodysEnvironmentForms: outside the package that
 // owns it, nothing in this module names ir.BracedEnvReads for itself. The
 // sweep is module-wide because a consumer of the reading can live in any
@@ -1066,40 +1119,11 @@ type bracedReadsMention struct {
 // TestADeclinedBodyReportsNoEnvironmentReading: any re-derivation, however
 // spelled, announces reads on a node whose record is empty by contract.
 func TestOnlyTheChokepointReadsABodysEnvironmentForms(t *testing.T) {
-	var mentions []bracedReadsMention
-	walkModuleGoFiles(t, func(rel string, f *ast.File, fset *token.FileSet) {
-		if filepath.Dir(rel) == bracedReadsOwner {
-			return
-		}
-		// A selector's own Sel is visited again as an Ident at the same
-		// position, so the position carries the de-duplication rather than a
-		// pruned walk: pruning would stop the walk from reading whatever the
-		// qualifier itself holds.
-		at := map[token.Pos]bool{}
-		ast.Inspect(f, func(n ast.Node) bool {
-			var pos token.Pos
-			switch v := n.(type) {
-			case *ast.SelectorExpr:
-				if v.Sel == nil || v.Sel.Name != bracedReadsName {
-					return true
-				}
-				pos = v.Sel.Pos()
-			case *ast.Ident:
-				if v.Name != bracedReadsName {
-					return true
-				}
-				pos = v.Pos()
-			default:
-				return true
-			}
-			if at[pos] {
-				return true
-			}
-			at[pos] = true
-			mentions = append(mentions, bracedReadsMention{file: rel, line: strconv.Itoa(fset.Position(pos).Line)})
-			return true
-		})
-	})
+	scan, err := previewModule()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mentions := scan.mentions
 	// The sweep must SEE its subject: a reader renamed, or an import this
 	// walk no longer parses, would report no offender either and read
 	// exactly like a clean module.
