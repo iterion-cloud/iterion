@@ -906,6 +906,37 @@ describe("step-up on an authenticated action", () => {
       expect(changingRoot()).toBe(false);
     });
 
+  it("asks again with another method when the last recovery code cannot continue", async () => {
+    let act = "";
+    let proofs = 0;
+    const calls = server(({ id, path }) => {
+      if (path === verify) return ++proofs === 1
+        ? json({ act_id: id, error_code: "mfa_last_code_cannot_continue", error: "Your last recovery code cannot complete this sign-in" }, 409, { [ACT_HEADER]: id })
+        : json({ ...successor, act_id: id });
+      if (path.endsWith("/auth/me")) return json(successor);
+      if (!act) {
+        act = id;
+        const body = refusal(id, "recovery");
+        body.challenge.methods = ["recovery", "totp"];
+        body.challenge.factors = [{ kind: "recovery", id: "recovery" }, { kind: "totp", id: "totp" }];
+        return json(body, 403);
+      }
+      return json({ act_id: id });
+    });
+    const result = request("/me/tokens", { method: "POST", body: "private body" }).then(() => true, () => false);
+    await answerProof(await prompt(), 0, "private last code", adopt);
+    const again = await prompt();
+    expect(again.detail).toContain("Your last recovery code cannot complete this verification and was not used. Choose another method.");
+    expect(again.factors.map(f => f.kind)).toEqual(["recovery", "totp"]);
+    await answerProof(again, 1, "private code", adopt);
+    await vi.waitFor(() => expect(currentActNotice()?.kind).toBe("resume"));
+    const notice = currentActNotice();
+    if (notice?.kind !== "resume") throw new Error("Missing confirmation");
+    dismissNotice(notice, true);
+    expect(await result).toBe(true);
+    expect(calls.filter(s => s.path === verify)).toHaveLength(2);
+  });
+
   it.each(["expired", "invalid age", "unsupported", "missing scope"])("does not offer an %s challenge", async variant => {
     const calls = server(({ id }) => {
       const body = refusal(id, variant === "unsupported" ? "unknown" : "totp", variant === "expired" ? -100 : 60_000);

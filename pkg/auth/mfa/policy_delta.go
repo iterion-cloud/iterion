@@ -2,9 +2,10 @@ package mfa
 
 import "slices"
 
-// Compare considers a loss of feasibility a relaxation too. Callers check
-// the entire affected subtree while holding the policy edit fence.
-func Compare(old, next PolicySpec) (rises []string, proof bool) {
+// Compare considers a loss of feasibility a relaxation too, judged for a
+// requirement bound at scope. Callers check the entire affected subtree
+// while holding the policy edit fence.
+func Compare(scope Scope, old, next PolicySpec) (rises []string, proof bool) {
 	change := func(field string, narrow, wide bool) {
 		if narrow {
 			rises = append(rises, field)
@@ -33,14 +34,14 @@ func Compare(old, next PolicySpec) (rises []string, proof bool) {
 	for k, rule := range next.Roles {
 		prev := old.Roles[k]
 		if *prev.Required && (!*rule.Required || rule.Minimum.rank() < prev.Minimum.rank()) ||
-			*rule.Required && !next.CanMeet(rule.Minimum) && (len(rises) > 0 || !*prev.Required || prev.Minimum != rule.Minimum) {
+			*rule.Required && !next.CanMeetAt(scope, rule.Minimum) && (len(rises) > 0 || !*prev.Required || prev.Minimum != rule.Minimum) {
 			proof = true
 		}
 	}
 	for k, rule := range next.Categories {
 		prev := old.Categories[k]
 		if *prev.MaxAgeSeconds > 0 && (*rule.MaxAgeSeconds == 0 || *rule.MaxAgeSeconds > *prev.MaxAgeSeconds) ||
-			rule.Minimum.rank() < prev.Minimum.rank() || rule.Minimum != "" && !next.CanMeet(rule.Minimum) && (len(rises) > 0 || rule.Minimum != prev.Minimum) {
+			rule.Minimum.rank() < prev.Minimum.rank() || rule.Minimum != "" && !next.CanMeetAt(scope, rule.Minimum) && (len(rises) > 0 || rule.Minimum != prev.Minimum) {
 			proof = true
 		}
 	}

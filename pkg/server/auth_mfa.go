@@ -60,6 +60,8 @@ func (s *Server) factorFailure(w http.ResponseWriter, r *http.Request, err error
 		s.credentialError(w, r, http.StatusForbidden, "mfa_not_armed", "Enrollment is not active")
 	case errors.Is(err, mfa.ErrAmbiguousCode):
 		s.credentialError(w, r, http.StatusConflict, "mfa_ambiguous_code", "Enter a code from the next time step")
+	case errors.Is(err, mfa.ErrLastCodeLeavesChallenge):
+		s.credentialError(w, r, http.StatusConflict, "mfa_last_code_cannot_continue", "Your last recovery code cannot complete this sign-in; answer with another method")
 	default:
 		s.authError(w, r, err)
 	}

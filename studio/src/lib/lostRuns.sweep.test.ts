@@ -183,6 +183,7 @@ function scanSource(path: string, src: string): Counts {
 const EXPECTED: Record<string, Counts & { why: string }> = {
   "/src/api/stepUp.ts": { unguarded: 1, guarded: 0, src: 0, why: "single-use answer at fixed /me/mfa/step-up/verify with no run path" },
   "/src/api/client.ts": { unguarded: 1, guarded: 0, src: 0, why: "session refresh" },
+  "/src/api/emailOTP.ts": { unguarded: 1, guarded: 0, src: 0, why: "email OTP send at fixed /auth/mfa/email-otp with no run path; never repeated" },
   "/src/api/credentialAct.ts": { unguarded: 1, guarded: 2, src: 0, why: "status checks and guarded read and write dispatch, including retries" },
   "/src/lib/lostRuns.ts": { unguarded: 0, guarded: 1, src: 0, why: "runFetch" },
   "/src/hooks/useRunWebSocket.ts": { unguarded: 0, guarded: 1, src: 0, why: "the run socket" },

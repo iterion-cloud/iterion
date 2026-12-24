@@ -897,6 +897,7 @@ func TestLoginFailureReason_NamesTheRefusalsNoAnnotationCarries(t *testing.T) {
 		{oidc.ErrEmailMissing, "email_missing"},
 		{oidc.ErrUnknownProvider, "provider_unknown"},
 		{errAgentBindingMismatch, "agent_binding"},
+		{fmt.Errorf("%w (14 held, cap 14)", auth.ErrCredentialLimit), "credential_limit"},
 		{fmt.Errorf("%w: %w", auth.ErrPasswordChangedSignIn, annotated), "password_changed_sign_in"},
 		{annotated, string(auth.ReasonUnknownAccount)},
 		{fmt.Errorf("store down"), "error"},

@@ -343,3 +343,32 @@ func TestRemoteMFALinkBeforePAT(t *testing.T) {
 		t.Fatal("no credentials after native proof")
 	}
 }
+
+// An enrolment refused at the account's cap of second factors and SSO links
+// says so, at its begin and at its finish: signing in again does not lift
+// the cap, so the CLI never advises it.
+func TestRemoteMFAEnrolmentAtTheCredentialCap(t *testing.T) {
+	const refusal = `{"error":"auth: the account holds the most second factors and SSO links it may; remove one before adding another","error_code":"credential_limit_reached"}`
+	for _, at := range []string{"begin", "finish"} {
+		t.Run(at, func(t *testing.T) {
+			c := mfaClient(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/auth/login":
+					fmt.Fprint(w, `{"restricted":true,"access_token":"restricted"}`)
+				case "/api/me/mfa/totp/" + at:
+					w.WriteHeader(http.StatusConflict)
+					fmt.Fprint(w, refusal)
+				case "/api/me/mfa/totp/begin":
+					fmt.Fprint(w, `{"id":"enroll","ticket":"pending","uri":"otpauth://totp/test"}`)
+				default:
+					t.Errorf("unexpected %s", r.URL.Path)
+				}
+			})
+			_, err := c.EnrollTOTP(t.Context(), "u", "p", func(string) (string, error) { return "example", nil })
+			if err == nil || !strings.Contains(err.Error(), "remove one before adding another") || strings.Contains(err.Error(), "sign in again") {
+				t.Fatalf("the refusal at the cap reads %v", err)
+			}
+			t.Logf("%s: %v", at, err)
+		})
+	}
+}

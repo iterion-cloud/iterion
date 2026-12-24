@@ -105,7 +105,7 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `pkg/audit` | persists control-plane mutations into a queryable, tenant-scoped log. | `Store` |
 | `pkg/auth` | implements the multitenant authentication core: password hashing, JWT issuance/verification, refresh token rotation, and the per-request Identity… | `ActKeyRing`, `EmailChangeStore`, `JWTDenylist`, `PATRemover`, `PATRevoker`, `PATWriter`, `PasswordResetStore`, `ProofStore`, `ProvenanceEvidence`, `RiskEvaluator`, `SessionStore` |
 | `pkg/auth/desktopsso` | holds the single-use, TTL-bounded ticket store that carries a DEFERRED login between the OIDC callback (which MINTS a ticket for a desktop SSO flow)… | `Store` |
-| `pkg/auth/mfa` | evaluates the assurance of human credentials under ADR-191. | `DeviceStore`, `KeyRing`, `Method`, `PolicyStore`, `RiskStore`, `Store` |
+| `pkg/auth/mfa` | evaluates the assurance of human credentials under ADR-191. | `Beside`, `DeviceStore`, `KeyRing`, `Method`, `PolicyStore`, `RiskStore`, `Store` |
 | `pkg/auth/oidc` | owns the SSO connectors: Google, GitHub, and a generic OIDC discovery-based provider. | `Connector`, `FreshConnector`, `StateStore` |
 | `pkg/auth/orgsso` | owns the per-tenant (per-org) SSO provider configuration: the rows an iterion org admin self-serves to enable login via their own Keycloak (a… | `DomainStore`, `Store` |
 | `pkg/auth/passwordseal` | the password-hash-sealing data migration: every account password hash still stored as a bare Argon2id PHC string is sealed under the secrets key… | — |

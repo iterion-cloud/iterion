@@ -21,6 +21,7 @@ let policy: PolicyView;
 let exemption: Exemption;
 let my: MyPolicy;
 let reject: number;
+let rejectCode: string | undefined;
 const calls: { path: string; method: string; headers: Headers; body?: unknown }[] = [];
 const writes = () => calls.filter(({ method }) => method !== "GET");
 
@@ -38,6 +39,7 @@ beforeEach(() => {
   exemption = { revision: 3, active: false };
   my = { user_id: actor.account, lineage: actor.lineage, armed: true };
   reject = 0;
+  rejectCode = undefined;
   calls.length = 0;
   vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
@@ -45,7 +47,7 @@ beforeEach(() => {
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
     calls.push({ method, headers, body, path });
     if (method !== "GET") {
-      if (reject) return Response.json({ error: "private details" }, { status: reject });
+      if (reject) return Response.json({ error: "private details", ...(rejectCode && { error_code: rejectCode }) }, { status: reject });
       if (path.includes("/exemption")) {
         exemption = { ...body, active: method === "PUT", revision: exemption.revision + 1 };
       } else {
@@ -168,6 +170,46 @@ describe("policy management", () => {
     fireEvent.click(button("Acknowledge and save"));
     await screen.findByText(/session changed/);
     expect(writes()).toHaveLength(0);
+  });
+});
+
+describe("emailed codes", () => {
+  it("are allowed at the platform and explained while the server has not armed them", async () => {
+    mount(platform);
+    await screen.findByText(/from platform/);
+    fireEvent.click(screen.getByText("Sign-in methods and algorithms"));
+    expect(screen.getByText(/refused until the server arms it/)).toBeTruthy();
+    fireEvent.click(screen.getByLabelText("Set second methods here"));
+    fireEvent.click(screen.getByLabelText("Second methods · email_otp"));
+    reject = 403;
+    rejectCode = "email_otp_not_armed";
+    fireEvent.click(button("Review changes"));
+    fireEvent.click(button("Acknowledge and save"));
+    await screen.findByText("Emailed codes cannot be allowed yet. The server allows them once the migration step mfa-idp-trust-armed is armed.");
+    expect(writes()[0]?.body).toMatchObject({ revision: 12, policy: { methods: ["totp", "email_otp"] } });
+  });
+
+  it.each(["org", "team"] as const)("can only be refused at the %s level", async (scope) => {
+    policy.scope = scope + ":id";
+    const level = scope === "org" ? { scope, orgID: "id" } as const : { scope, teamID: "id" } as const;
+    mount(<MfaPolicySection level={level} />);
+    await screen.findByText(/from platform/);
+    fireEvent.click(screen.getByText("Sign-in methods and algorithms"));
+    fireEvent.click(screen.getByLabelText("Set second methods here"));
+    expect(screen.queryByLabelText("Second methods · email_otp")).toBeNull();
+    expect(screen.getByText(/can only be allowed by the platform/)).toBeTruthy();
+    cleanup();
+    policy = { ...policy, effective: { ...policy.effective, methods: ["totp", "email_otp"] } };
+    mount(<MfaPolicySection level={level} />);
+    await screen.findByText(/from platform/);
+    fireEvent.click(screen.getByText("Sign-in methods and algorithms"));
+    fireEvent.click(screen.getByLabelText("Set second methods here"));
+    fireEvent.click(screen.getByLabelText("Second methods · email_otp"));
+    expect(screen.getByLabelText("Second methods · email_otp")).toBeTruthy();
+    fireEvent.click(button("Review changes"));
+    fireEvent.click(button("Acknowledge and save"));
+    await screen.findByText(/Change confirmed/);
+    expect(writes()[0]?.body).toMatchObject({ revision: 12, policy: { methods: ["totp"] } });
   });
 });
 

@@ -89,10 +89,17 @@ func (p Policy) Restriction(a Account) string {
 	if !p.TOTPAllowed(SHA512, TransportPQ) && !p.TOTPAllowed(SHA1, TransportPQ) {
 		return "no_method"
 	}
-	if a.Enrolled() && !slices.ContainsFunc(a.Credentials, func(c Credential) bool {
-		return !c.Method.primary() && !c.Unusable && p.acceptedAt(c.Proof(p.asOf), PlatformScope(), "", p.asOf)
-	}) {
+	// The held predicate of the gate (evaluation.held): the mailbox stands
+	// beside the factors, so it never spares an enrolled account the reset.
+	if a.Enrolled() && !slices.ContainsFunc(a.Credentials, p.usableHeld) {
 		return "admin_reset"
 	}
 	return "enrol"
+}
+
+// usableHeld is the gate's held predicate (evaluation.held) under p: a
+// held factor or recovery batch that can answer and that the platform
+// accepts.
+func (p Policy) usableHeld(c Credential) bool {
+	return !c.Method.primary() && !compiled.notHeld(c.Method) && !c.Unusable && p.acceptedAt(c.Proof(p.asOf), PlatformScope(), "", p.asOf)
 }

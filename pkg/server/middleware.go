@@ -459,6 +459,7 @@ func isPublicPath(path string) bool {
 	case "/healthz", "/readyz",
 		"/api/auth/login",
 		"/api/auth/mfa/verify",
+		"/api/auth/mfa/email-otp",
 		"/api/auth/password/change",
 		"/api/auth/password/reset/request",
 		"/api/auth/password/reset/confirm",

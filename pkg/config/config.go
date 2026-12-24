@@ -233,6 +233,17 @@ type AuthConfig struct {
 	// server warns at startup. 0 disables the window. Default 30s.
 	RefreshReuseGrace time.Duration `yaml:"refresh_reuse_grace"`
 
+	// MaxAccountCredentials caps the second factors and SSO links one
+	// account holds together: a TOTP enrolment or an SSO connection past it
+	// is refused (409 credential_limit_reached), and an account already
+	// above it keeps every credential it holds. Every request of a session
+	// that owes a step-up runs an offer search whose cost grows with the
+	// cube of the account's distinct credentials. 0 (the default) takes
+	// auth.DefaultMaxAccountCredentials; a negative value is refused; above
+	// that default the server warns at startup. Set via
+	// ITERION_AUTH_MAX_ACCOUNT_CREDENTIALS.
+	MaxAccountCredentials int `yaml:"max_account_credentials"`
+
 	// PasswordHash tunes the Argon2id cost of account passwords and the
 	// memory budget every hash and verification of the process shares
 	// (auth.PasswordHashConfig). A zero field takes its default: RFC 9106's
@@ -779,6 +790,9 @@ func (c *Config) Validate() error {
 	// would answer with the proxy's own address on every request and the
 	// auth limiter would hold one bucket for the whole instance — the
 	// outcome the ranges exist to prevent, from a typo.
+	if c.Auth.MaxAccountCredentials < 0 {
+		return fmt.Errorf("ITERION_AUTH_MAX_ACCOUNT_CREDENTIALS %d invalid (want >= 0; 0 takes the default cap of second factors and SSO links)", c.Auth.MaxAccountCredentials)
+	}
 	if c.Auth.TrustedProxyHops < 0 {
 		return fmt.Errorf("ITERION_AUTH_TRUSTED_PROXY_HOPS %d invalid (want >= 0; 0 or 1 is a single appending proxy such as an ingress controller, 2 a CDN edge appending in front of it)", c.Auth.TrustedProxyHops)
 	}

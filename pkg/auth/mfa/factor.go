@@ -24,6 +24,10 @@ var (
 	ErrFactorChanged       = errors.New("mfa: credential changed")
 	ErrTransactionRequired = errors.New("mfa: credential transaction required")
 	ErrRecordsDormant      = errors.New("mfa: enrolment not armed")
+	// ErrLastCodeLeavesChallenge refuses, unspent, a batch's last recovery
+	// code whose sign-in the gate still asks more of: spending it removes
+	// the credential the continuation would carry.
+	ErrLastCodeLeavesChallenge = errors.New("mfa: the last recovery code cannot continue a sign-in that asks for more")
 )
 
 // Factor stores no display material. Version identifies the credential,
@@ -139,6 +143,7 @@ type VerifyRequest struct {
 	Confirm bool
 	Factor  Factor
 	Batch   RecoveryBatch
+	mailed  *mailedAnswer
 }
 
 // Verification is a candidate. Only a successful transaction applying its

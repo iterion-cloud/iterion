@@ -56,7 +56,7 @@ func (w *policyWorld) save(n int, scope mfa.Scope, p mfa.PolicySpec) {
 	w.seq++
 	r := mfa.Revision{Key: k, Scope: scope, Revision: old.Revision + 1, Sequence: w.seq, At: policyDay(n), Before: old.Policy, Policy: p}
 	w.snap.Current[k] = r
-	r.Fields, r.Relaxation = mfa.CompareAt(prev, w.snap, scope)
+	r.Fields, r.Relaxation = mfa.CompareAt(prev, w.snap, scope, r.At)
 	if len(r.Fields) > 0 {
 		r.HoldUntil = r.At.Add(grace)
 	}

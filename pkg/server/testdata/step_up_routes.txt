@@ -434,6 +434,7 @@ GET /api/forge/github/orgs/start
 
 [public-account]
 POST /api/auth/email/confirm
+POST /api/auth/mfa/email-otp
 POST /api/auth/mfa/verify
 POST /api/auth/password/change
 POST /api/auth/password/reset/confirm
@@ -690,6 +691,7 @@ PUT /api/orgs/{id}/mfa/policy
 PUT /api/teams/{id}/mfa/policy
 
 [step-up]
+POST /api/me/mfa/step-up/email-otp
 POST /api/me/mfa/step-up/verify
 
 [webhook]

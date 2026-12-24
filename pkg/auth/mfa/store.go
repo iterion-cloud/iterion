@@ -25,7 +25,17 @@ type Store interface {
 	putRecovery(context.Context, string, RecoveryBatch) error
 	putFlow(context.Context, flow, time.Time) error
 	getFlow(ctx context.Context, id string, enrollment, attempt bool, now time.Time) (flow, error)
-	consumeFlow(context.Context, flow, time.Time) error
+	// consumeFlow deletes the flow under its binding and expiry; mailed
+	// also requires the mailed code's revision the caller read.
+	consumeFlow(ctx context.Context, f flow, now time.Time, mailed bool) error
+	// putMailed replaces the flow's mailed code under the revision the
+	// caller read and sets its expiry; a superseded read is a conflict.
+	putMailed(ctx context.Context, f flow, next mailedCode, expires, now time.Time) error
+	// endMailed clears every mailed code of the account's live flows.
+	endMailed(ctx context.Context, userID string) error
+	// claimMailedCode counts a send against the account's rolling window.
+	// A positive wait refuses it and claims nothing.
+	claimMailedCode(ctx context.Context, userID string, now time.Time) (time.Duration, error)
 }
 
 func inAct(ctx context.Context) error {
@@ -143,6 +153,8 @@ type flow struct {
 	ExpiresAt   time.Time `bson:"expires_at"`
 	Factors     []Choice  `bson:"factors,omitempty"`
 	Pending     *Factor   `bson:"pending,omitempty"`
+	// Mailed is the email OTP the flow last mailed (absent before any send).
+	Mailed *mailedCode `bson:"mailed,omitempty"`
 }
 
 func (f flow) clone() flow {
@@ -152,5 +164,26 @@ func (f flow) clone() flow {
 		pending := f.Pending.clone()
 		f.Pending = &pending
 	}
+	if f.Mailed != nil {
+		mailed := f.Mailed.clone()
+		f.Mailed = &mailed
+	}
 	return f
+}
+
+// mailedWindow keeps the sends of the rolling window ending at now, oldest
+// first, and the wait before another send fits under the cap.
+func mailedWindow(sent []time.Time, now time.Time) ([]time.Time, time.Duration) {
+	since := now.Add(-EmailOTPWindow)
+	kept := make([]time.Time, 0, len(sent)+1)
+	for _, at := range sent {
+		if at.After(since) {
+			kept = append(kept, at)
+		}
+	}
+	slices.SortFunc(kept, func(a, b time.Time) int { return a.Compare(b) })
+	if len(kept) < EmailOTPSendsPerWindow {
+		return kept, 0
+	}
+	return kept, max(kept[len(kept)-EmailOTPSendsPerWindow].Add(EmailOTPWindow).Sub(now), time.Millisecond)
 }

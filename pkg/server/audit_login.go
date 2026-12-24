@@ -219,6 +219,8 @@ func loginFailureReason(err error) string {
 		return "link_required"
 	case errors.Is(err, auth.ErrLinkAlreadyOwned):
 		return "link_owned"
+	case errors.Is(err, auth.ErrCredentialLimit):
+		return "credential_limit"
 	case errors.Is(err, auth.ErrSSOLinkRemoved):
 		return "sso_link_removed"
 	case errors.Is(err, auth.ErrSSORestricted):

@@ -51,6 +51,15 @@ function checkActive(account: string, previous: string, prompt: Prompt, signal: 
       !(Date.parse(prompt.expires_at) > Date.now())) throw new Error("Verification expired.");
 }
 
+// LastCodeCannotContinue is an answer refused because the last recovery
+// code cannot complete the challenge (409 mfa_last_code_cannot_continue):
+// the code was not spent and the challenge still accepts another method.
+export class LastCodeCannotContinue extends Error {
+  constructor() {
+    super("Your last recovery code cannot complete this verification and was not used. Choose another method.");
+  }
+}
+
 // This is a new, single-use act. Do not send it through the ordinary
 // renewal path or treat a receipt as another delivery of the session.
 export async function answerStep(
@@ -79,6 +88,9 @@ export async function answerStep(
   // in the headers. Neither reference may substitute for the other.
   if (factor.kind === "password" && response.status === 403 && result?.error_code === "step_up_required" &&
       result.act_id === id && checkActID(verifyID, response)) return { more: result };
+  if (response.status === 409 && result?.error_code === "mfa_last_code_cannot_continue" && checkActID(verifyID, response)) {
+    throw new LastCodeCannotContinue();
+  }
   if (response.status !== 200 || !result || result.done || result.replayed || !checkActID(verifyID, response, result)) {
     throw new Error("Verification refused.");
   }
@@ -99,6 +111,7 @@ export async function requestStepUp(
   refused: Envelope, id: string, account: string, previous: string, signal: AbortSignal,
 ): Promise<StepSession | undefined> {
   let question = refused;
+  let note = "";
   for (;;) {
     const prompt = readPrompt(question.challenge);
     if (!prompt || question.act_id !== id || !validRequirements(question) ||
@@ -112,19 +125,30 @@ export async function requestStepUp(
       showNotice({ kind: "warning", title: "Verify in a browser", detail: "Open Studio in a browser to verify your linked identity." });
       return;
     }
-    const delivered: { answer?: Awaited<ReturnType<typeof answerStep>>; adopt?: AdoptStep } = {};
+    const delivered: { answer?: Awaited<ReturnType<typeof answerStep>>; adopt?: AdoptStep; unspent?: LastCodeCannotContinue } = {};
     let verification: string | undefined;
     let resumeSockets: (() => void) | undefined;
     const ok = await askProof({
       kind: "proof", actID: id, title: "Fresh proof required for " + question.category,
-      detail: requirements(question), factors: prompt.factors,
+      detail: (note ? note + " " : "") + requirements(question), factors: prompt.factors,
     }, signal, Date.parse(prompt.expires_at) - Date.now(), async (choice, code, adopt, active) => {
       resumeSockets = pauseSockets();
       verification = newActID();
-      delivered.answer = await answerStep(id, prompt, choice, code, account, previous, active, verification);
+      try {
+        delivered.answer = await answerStep(id, prompt, choice, code, account, previous, active, verification);
+      } catch (error) {
+        if (error instanceof LastCodeCannotContinue) delivered.unspent = error;
+        throw error;
+      }
       delivered.adopt = adopt;
     });
     try {
+      // The refused code was not spent and the session did not change: the
+      // same challenge is asked again, with another method to choose.
+      if (delivered.unspent) {
+        note = delivered.unspent.message;
+        continue;
+      }
       if (!ok || !delivered.answer || !delivered.adopt) {
         if (resumeSockets) throw new Error();
         return;

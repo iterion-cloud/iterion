@@ -77,34 +77,34 @@ func TestRiskRulesAndModeCompare(t *testing.T) {
 	tight := Defaults()
 	wide := Defaults()
 	wide.RiskRules = []RiskRule{RiskNewDevice}
-	if _, proof := Compare(tight, wide); !proof {
+	if _, proof := Compare(PlatformScope(), tight, wide); !proof {
 		t.Error("removing a risk rule is not a relaxation")
 	}
-	if _, proof := Compare(wide, tight); proof {
+	if _, proof := Compare(PlatformScope(), wide, tight); proof {
 		t.Error("adding a risk rule asked for a relaxation proof")
 	}
 	risky := Defaults()
 	risky.Mode = "on_risk"
-	if _, proof := Compare(tight, risky); !proof {
+	if _, proof := Compare(PlatformScope(), tight, risky); !proof {
 		t.Error("every_login to on_risk is not a relaxation")
 	}
-	if _, proof := Compare(risky, tight); proof {
+	if _, proof := Compare(PlatformScope(), risky, tight); proof {
 		t.Error("back to every_login asked for a relaxation proof")
 	}
 	longer := Defaults()
 	longer.RememberSeconds = ptr(int64(900))
 	shorter := Defaults()
 	shorter.RememberSeconds = ptr(int64(60))
-	if _, proof := Compare(Defaults(), longer); !proof {
+	if _, proof := Compare(PlatformScope(), Defaults(), longer); !proof {
 		t.Error("enabling remember-device is not a relaxation")
 	}
-	if _, proof := Compare(longer, shorter); proof {
+	if _, proof := Compare(PlatformScope(), longer, shorter); proof {
 		t.Error("shortening remember-device asked for a relaxation proof")
 	}
-	if _, proof := Compare(Defaults(), shorter); !proof {
+	if _, proof := Compare(PlatformScope(), Defaults(), shorter); !proof {
 		t.Error("enabling remember-device under a disabled default did not ask for a relaxation proof")
 	}
-	if _, proof := Compare(longer, Defaults()); proof {
+	if _, proof := Compare(PlatformScope(), longer, Defaults()); proof {
 		t.Error("disabling remember-device asked for a relaxation proof")
 	}
 }

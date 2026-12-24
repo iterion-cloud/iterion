@@ -10,6 +10,11 @@ import (
 
 var roleKeys = []string{"super_admin", "org:owner", "org:admin", "org:member", "team:owner", "team:admin", "team:member", "team:viewer", "team:config_editor", "team:config_curator"}
 var categories = []Category{AccountSecurity, Platform, SignInConfig, Credentials, Members, OrgSettings}
+
+// compiledMethods are the second-factor methods allowed by default. A
+// known method outside them is off until a policy names it.
+var compiledMethods = []Kind{KindTOTP, KindRecovery}
+var policyMethods = []Kind{KindTOTP, KindRecovery, KindEmailOTP}
 var secondClasses = []Class{Symmetric, SymmetricLegacy, "pq", "interim"}
 var publicClasses = []Class{"pq", "interim", "legacy", "classical_256", "eddsa"}
 var publicAlgorithms = []string{"ML-DSA-87", "ML-DSA-65", "ML-DSA-44", "ESP384", "ESP512", "ES384", "ES512", "PS256", "PS384", "PS512", "RS256", "RS384", "RS512", "ES256", "Ed25519", "ES256K", "ESP256", "EdDSA", "Ed448"}
@@ -43,7 +48,7 @@ func Defaults() PolicySpec {
 	p := PolicySpec{
 		Roles: map[string]RoleRule{}, Categories: map[Category]CategoryRule{}, Mode: "every_login",
 		RiskRules: AllRiskRules(),
-		Primaries: []Kind{KindPassword, KindLink}, Methods: []Kind{KindTOTP, KindRecovery},
+		Primaries: []Kind{KindPassword, KindLink}, Methods: slices.Clone(compiledMethods),
 		Classes: slices.Clone(secondClasses), Algorithms: slices.Clone(secondAlgorithms), TOTPAlgorithms: []string{SHA512, SHA1},
 		PasswordlessClasses: []Class{"pq", "interim"}, PasswordlessAlgorithms: slices.Clone(publicAlgorithms), Broken: []Class{},
 		GraceSeconds: ptr(int64(7 * 24 * 60 * 60)), FloorSeconds: ptr(int64(5 * 60)), RequirePQTransport: ptr(false)}
@@ -95,7 +100,7 @@ func (p PolicySpec) Validate(scope Scope, parent PolicySpec) error {
 		return fmt.Errorf("invalid duration")
 	}
 	classes := slices.Concat([]Class{Symmetric, SymmetricLegacy}, publicClasses)
-	if !validSet(p.Primaries, []Kind{KindPassword, KindLink}) || !validSet(p.Methods, []Kind{KindTOTP, KindRecovery}) ||
+	if !validSet(p.Primaries, []Kind{KindPassword, KindLink}) || !validSet(p.Methods, policyMethods) ||
 		!validSet(p.Classes, classes) || !validSet(p.Broken, classes) || !validSet(p.PasswordlessClasses, publicClasses) ||
 		!validSet(p.Algorithms, secondAlgorithms) || !validSet(p.PasswordlessAlgorithms, publicAlgorithms) || !validSet(p.TOTPAlgorithms, []string{SHA512, SHA1}) ||
 		!validSet(p.RiskRules, AllRiskRules()) {
@@ -241,6 +246,10 @@ func Resolve(path []Layer) PolicyView {
 
 // RequirementsAt returns just this setter's rules. Unknown roles fail
 // towards the strongest applicable requirement on the corresponding axis.
+// Below the platform a rule's minimum is the level's own, the resolved one
+// only where the level sets none: an ancestor's stronger minimum binds under
+// the ancestor's trust and deadline, never in the level's place (ADR-191 §4:
+// none is merged into another).
 func (l Layer) RequirementsAt(effective PolicySpec, role string) Level {
 	rules := l.Spec.Roles
 	if l.Scope.Kind == ScopePlatform {
@@ -252,7 +261,11 @@ func (l Layer) RequirementsAt(effective PolicySpec, role string) Level {
 			continue
 		}
 		if r.Required != nil && *r.Required || r.Required == nil && r.Minimum != "" && *effective.Roles[k].Required {
-			out = stronger(out, effective.Roles[k].Minimum)
+			minimum := r.Minimum
+			if l.Scope.Kind == ScopePlatform || minimum == "" {
+				minimum = effective.Roles[k].Minimum
+			}
+			out = stronger(out, minimum)
 		}
 	}
 	return out
@@ -264,7 +277,15 @@ func (p PolicySpec) Acceptance() Acceptance {
 	algs := slices.DeleteFunc(slices.Clone(p.Algorithms), func(a string) bool { return (a == SHA1 || a == SHA512) && !slices.Contains(p.TOTPAlgorithms, a) })
 	return Acceptance{Primaries: p.Primaries, Methods: p.Methods, Classes: accepted, Algorithms: algs, RequirePQTransport: *p.RequirePQTransport}
 }
-func (p PolicySpec) CanMeet(minimum Level) bool {
+
+// CanMeetAt reports whether a method this binary verifies, accepted by the
+// policy, could meet minimum for a requirement its setting level scope sets.
+// The account-level import is judged there too (ADR-191 §2 Rule 9). A
+// mailbox proof counts at an org or a team only, so it never makes a
+// platform requirement feasible (Rule 6). It applies the gate's acceptance
+// (Acceptance.accepts), so feasibility and the gate agree on what a proof
+// of the method needs.
+func (p PolicySpec) CanMeetAt(scope Scope, minimum Level) bool {
 	if len(p.Primaries) == 0 {
 		return false
 	}
@@ -272,15 +293,19 @@ func (p PolicySpec) CanMeet(minimum Level) bool {
 		return true
 	}
 	for _, profile := range compiled.methods {
-		if profile.kind != KindRecovery && profile.level.rank() >= minimum.rank() && p.Acceptance().accepts(Proof{Method: profile.kind, Class: profile.class, Algorithm: profile.algorithm, Transport: TransportPQ}) {
+		if profile.kind != KindRecovery && profile.countsAt(scope) && profile.level.rank() >= minimum.rank() &&
+			p.Acceptance().accepts(Proof{Method: profile.kind, Class: profile.class, Algorithm: profile.algorithm, Transport: TransportPQ}) {
 			return true
 		}
 	}
 	return false
 }
+
+// AdminFeasible judges the super-admin requirement, which binds for the
+// platform.
 func (p PolicySpec) AdminFeasible() bool {
 	r := p.Roles["super_admin"]
-	return !*r.Required || p.CanMeet(r.Minimum)
+	return !*r.Required || p.CanMeetAt(PlatformScope(), r.Minimum)
 }
 func (p PolicySpec) Clone() PolicySpec {
 	p.Categories = maps.Clone(p.Categories)

@@ -52,6 +52,7 @@ var sentinelStatus = map[string]struct {
 	"auth.ErrPolicyInvalid":            {auth.ErrPolicyInvalid, http.StatusBadRequest},
 	"auth.ErrPolicyConflict":           {auth.ErrPolicyConflict, http.StatusConflict},
 	"auth.ErrPolicyNotMet":             {auth.ErrPolicyNotMet, http.StatusForbidden},
+	"auth.ErrEmailOTPNotArmed":         {auth.ErrEmailOTPNotArmed, http.StatusForbidden},
 	"auth.ErrPATPolicy":                {auth.ErrPATPolicy, http.StatusForbidden},
 	"auth.ErrRestricted":               {auth.ErrRestricted, http.StatusForbidden},
 	"auth.ErrStepUp":                   {auth.ErrStepUp, http.StatusForbidden},
@@ -104,6 +105,10 @@ var sentinelStatus = map[string]struct {
 	"auth.ErrPasswordSealRefused": {auth.ErrPasswordSealRefused, http.StatusInternalServerError},
 	// An SSO sign-in whose link was removed under it: a credential refusal.
 	"auth.ErrSSOLinkRemoved": {auth.ErrSSOLinkRemoved, http.StatusUnauthorized},
+	// An account at its cap of second factors and SSO links: a TOTP
+	// enrolment or an SSO connection refused (authError adds
+	// credential_limit_reached).
+	"auth.ErrCredentialLimit": {auth.ErrCredentialLimit, http.StatusConflict},
 
 	"identity.ErrNotFound":             {identity.ErrNotFound, http.StatusNotFound},
 	"identity.ErrInvalidRole":          {identity.ErrInvalidRole, http.StatusBadRequest},
@@ -143,6 +148,11 @@ var sentinelAnsweredElsewhere = map[string]struct {
 	"auth/mfa.ErrFactorChanged":              {mfa.ErrFactorChanged, "factorFailure: 401 mfa_invalid"},
 	"auth/mfa.ErrAmbiguousCode":              {mfa.ErrAmbiguousCode, "factorFailure: 409 mfa_ambiguous_code"},
 	"auth/mfa.ErrRecordsDormant":             {mfa.ErrRecordsDormant, "factorFailure: 403 mfa_not_armed"},
+	"auth/mfa.ErrEmailOTPNotOffered":         {mfa.ErrEmailOTPNotOffered, "emailOTPFailure: 403 email_otp_not_offered"},
+	"auth/mfa.ErrMailThrottled":              {mfa.ErrMailThrottled, "emailOTPFailure (mfa.MailThrottle): 429 email_otp_throttled with Retry-After"},
+	"auth/mfa.ErrMailSendsExhausted":         {mfa.ErrMailSendsExhausted, "emailOTPFailure: 429 email_otp_sends_exhausted, no Retry-After"},
+	"auth/mfa.ErrLastCodeLeavesChallenge":    {mfa.ErrLastCodeLeavesChallenge, "factorFailure: 409 mfa_last_code_cannot_continue"},
+	"auth.ErrEmailOTPUnavailable":            {auth.ErrEmailOTPUnavailable, "emailOTPFailure: 503 email_otp_unavailable"},
 	"identity.ErrProvenanceChanged":          {identity.ErrProvenanceChanged, "a failed compare-and-set while migrating or arming, retried as a credential conflict"},
 	"auth/desktopsso.ErrTicketNotFound":      {desktopsso.ErrTicketNotFound, "handleDesktopExchange: 401 invalid or expired ticket"},
 	"auth/wsticket.ErrTicketNotFound":        {wsticket.ErrTicketNotFound, "wsTicketIdentity: errWSTicketRefused, the 401 of requireAuth's WS-ticket branch"},

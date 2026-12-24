@@ -322,3 +322,21 @@ func TestPolicyChanges(t *testing.T) {
 	})
 
 }
+
+// The platform's allowance of the email OTP waits for mfa-idp-trust-armed:
+// until the pod reads the step armed it answers its own code, and while the
+// step's state is unknown the pod answers the unknown state (ADR-191 §9).
+// It pins the HTTP mapping on the memory fixture; the refusal and that
+// nothing commits are pinned on both stores by pkg/auth's
+// TestEmailOTPAllowanceAwaitsIdPTrustStep (Memory, Mongo).
+func TestPolicyEmailOTPAllowanceAwaitsTheStep(t *testing.T) {
+	const allow = `{"methods":["totp","recovery","email_otp"]}`
+	policyWitness(t, "EmailOTPNotArmed", func(f *policyFixture) {
+		f.code(f.do(f.a, f.admin.AccessToken, "PUT", policyPlatform, policyBody(0, allow), 403), "email_otp_not_armed")
+		f.a.authSvc.SetIdPTrustObserver(func() (time.Time, time.Time, bool) { return time.Time{}, time.Time{}, false })
+		f.code(f.do(f.a, f.admin.AccessToken, "PUT", policyPlatform, policyBody(0, allow), 503), "mfa_state_unknown")
+		if view := f.get(policyPlatform); view.Revision != 0 || slices.Contains(view.Effective.Methods, mfa.KindEmailOTP) {
+			f.Fatal("a refused allowance committed")
+		}
+	})
+}

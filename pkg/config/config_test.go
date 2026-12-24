@@ -1375,3 +1375,23 @@ func TestValidate_RefusesANegativeWebPushBound(t *testing.T) {
 		t.Fatalf("Validate() = %v, want the negative bound refused", err)
 	}
 }
+
+// The account credential cap reaches the config from its variable; unset
+// leaves 0, which the auth service reads as its default; a negative cap is
+// refused at boot under its variable's name.
+func TestLoad_MaxAccountCredentials(t *testing.T) {
+	clearITERION(t)
+	t.Setenv("ITERION_AUTH_MAX_ACCOUNT_CREDENTIALS", "20")
+	cfg, err := Load(LoadOptions{})
+	if err != nil || cfg.Auth.MaxAccountCredentials != 20 {
+		t.Fatalf("ITERION_AUTH_MAX_ACCOUNT_CREDENTIALS=20: got %d (err %v), want 20", cfg.Auth.MaxAccountCredentials, err)
+	}
+	t.Setenv("ITERION_AUTH_MAX_ACCOUNT_CREDENTIALS", "")
+	if cfg, err = Load(LoadOptions{}); err != nil || cfg.Auth.MaxAccountCredentials != 0 {
+		t.Fatalf("unset: got %d (err %v), want 0 (the auth default)", cfg.Auth.MaxAccountCredentials, err)
+	}
+	t.Setenv("ITERION_AUTH_MAX_ACCOUNT_CREDENTIALS", "-1")
+	if _, err := Load(LoadOptions{}); err == nil || !strings.Contains(err.Error(), "ITERION_AUTH_MAX_ACCOUNT_CREDENTIALS") {
+		t.Fatalf("a negative cap: got %v, want it refused", err)
+	}
+}

@@ -175,8 +175,10 @@ func runPolicyStore(t *testing.T, a, b PolicyStore, tx credentialtx.Runner) {
 	later := at.Add(time.Minute)
 	main := Timeline{UserID: "z", Through: 5, Levels: []Deadline{{Key: team.PolicyKey(), Due: later}, {Key: "platform", Due: later}},
 		Exemption: ExemptionView{Revision: 1, ExpiresAt: later, Reason: "fixture"}, ExemptedBy: "actor", ExemptionAct: "operation",
-		Awards:   []Award{{Setter: org.PolicyKey(), At: other.PolicyKey()}, {Setter: "platform", At: team.PolicyKey()}, {Setter: "platform", At: other.PolicyKey()}},
+		Awards:   []Award{{Setter: org.PolicyKey(), At: other.PolicyKey()}, {Setter: "platform", At: team.PolicyKey()}, {Setter: "platform", At: other.PolicyKey(), Met: []Level{AAL2}}},
 		Warnings: []Notice{pending(team.PolicyKey(), at), pending(other.PolicyKey(), later)}, NextNotice: at,
+		Ended: []Award{{Setter: org.PolicyKey(), At: other.PolicyKey(), Until: at}, {Setter: "platform", At: team.PolicyKey(), Until: at},
+			{Setter: "platform", At: other.PolicyKey(), Until: at, Met: []Level{AAL1, AAL2}}},
 	}
 	if err := save(a, main); err != nil {
 		t.Fatal("timeline insert")
@@ -186,8 +188,29 @@ func runPolicyStore(t *testing.T, a, b PolicyStore, tx credentialtx.Runner) {
 	}
 	main.Levels[0].Key = "replaced"
 	before := timeline(b, "z")
-	if before.Version != 1 || before.Levels[0].Key != team.PolicyKey() || before.Exemption.Reason != "fixture" {
+	if before.Version != 1 || before.Levels[0].Key != team.PolicyKey() || before.Exemption.Reason != "fixture" || len(before.Ended) != 3 || !before.Ended[0].Until.Equal(at) ||
+		!slices.Equal(before.Ended[2].Met, []Level{AAL1, AAL2}) || !slices.Equal(before.Awards[2].Met, []Level{AAL2}) || before.Ended[0].Met != nil {
 		t.Fatal("timeline round trip")
+	}
+	// A read must not alias the passed holds, nor the minima a hold met, in
+	// storage.
+	aliased := timeline(b, "z")
+	aliased.Ended[0].At = "aliased"
+	aliased.Ended[2].Met[0] = "aliased"
+	aliased.Awards[2].Met[0] = "aliased"
+	if again := timeline(b, "z"); again.Ended[0].At == "aliased" || again.Ended[2].Met[0] == "aliased" || again.Awards[2].Met[0] == "aliased" {
+		t.Fatal("a timeline read aliased the stored passed holds")
+	}
+	// Rows whose only reference to a purged scope is a passed hold's setter
+	// (es) or landing (ea).
+	onlyEnded := map[string][]Award{
+		"es": {{Setter: org.PolicyKey(), At: other.PolicyKey(), Until: at}, {Setter: "platform", At: other.PolicyKey(), Until: at}},
+		"ea": {{Setter: "platform", At: team.PolicyKey(), Until: at}, {Setter: "platform", At: other.PolicyKey(), Until: at}},
+	}
+	for id, ended := range onlyEnded {
+		if err := save(a, Timeline{UserID: id, Awards: []Award{{Setter: "platform", At: other.PolicyKey()}}, Ended: ended}); err != nil {
+			t.Fatal("passed-hold row insert")
+		}
 	}
 	if err := save(b, before); err != nil {
 		t.Fatal("second timeline writer")
@@ -234,8 +257,16 @@ func runPolicyStore(t *testing.T, a, b PolicyStore, tx credentialtx.Runner) {
 	after := timeline(a, "z")
 	if after.Version != before.Version+1 || len(after.Levels) != 1 || after.Levels[0].Key != "platform" || len(after.Awards) != 1 ||
 		after.Awards[0].At != other.PolicyKey() || after.Awards[0].Setter != "platform" || after.Exemption.Reason != "fixture" ||
-		len(after.Warnings) != 1 || !after.NextNotice.Equal(later) {
+		len(after.Warnings) != 1 || !after.NextNotice.Equal(later) ||
+		len(after.Ended) != 1 || after.Ended[0].At != other.PolicyKey() || after.Ended[0].Setter != "platform" ||
+		!slices.Equal(after.Ended[0].Met, []Level{AAL1, AAL2}) {
 		t.Fatal("purge affected unrelated state or left deleted scope")
+	}
+	for id := range onlyEnded {
+		row := timeline(a, id)
+		if row.Version != 2 || len(row.Ended) != 1 || row.Ended[0].Setter != "platform" || row.Ended[0].At != other.PolicyKey() || len(row.Awards) != 1 {
+			t.Fatalf("purge left a deleted scope in the passed holds of %s (version %d, %d passed holds)", id, row.Version, len(row.Ended))
+		}
 	}
 	if err := save(a, before); !errors.Is(err, credentialtx.ErrConflict) {
 		t.Fatal("stale save restored purged scope")

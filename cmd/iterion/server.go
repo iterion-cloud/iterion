@@ -1586,6 +1586,7 @@ func cloudAuthConfig(cfg iterconfig.Config, a *authStack, stores *cloudStores, m
 		GitHubUngrantedPolicy:    iterauth.GitHubUngrantedPolicy(cfg.Auth.OIDC.GitHubUngrantedPolicy),
 		RefreshTTL:               cfg.Auth.RefreshTTL,
 		RefreshReuseGrace:        &cfg.Auth.RefreshReuseGrace,
+		MaxAccountCredentials:    cfg.Auth.MaxAccountCredentials,
 		Logger:                   logger,
 		Resets:                   a.resetStore,
 		EmailChanges:             a.emailChanges,

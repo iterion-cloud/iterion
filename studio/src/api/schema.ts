@@ -1211,6 +1211,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/auth/mfa/email-otp": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/auth/mfa/email-otp
+         * @description Email a code for a sign-in challenge that offers the mailbox (method email_otp, factor_id mailbox); the ticket is the credential. Answer it at /api/auth/mfa/verify with method email_otp. A code has 8 digits and lives 10 minutes, never past its challenge. A challenge emails at most 3 codes at least 60 seconds apart and an account at most 10 per hour; a new code replaces the previous one. resend_after is when another code may be asked for, absent when this was the challenge's last code or no other could be asked for before this one expires. Wrong answers spend the challenge's attempts like every method's.
+         */
+        post: operations["postAuthMfaEmailOtp"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/auth/mfa/verify": {
         parameters: {
             query?: never;
@@ -1934,6 +1954,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/me/mfa/step-up/email-otp": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/me/mfa/step-up/email-otp
+         * @description Email a code for this session's requirement step-up whose challenge offers the mailbox; answer it at /api/me/mfa/step-up/verify with method email_otp. Only an interactive session's access token may ask. Limits and resend_after as for /api/auth/mfa/email-otp.
+         */
+        post: operations["postMeMfaStepUpEmailOtp"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/me/mfa/step-up/verify": {
         parameters: {
             query?: never;
@@ -2323,7 +2363,10 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** GET /api/me/sso/{provider}/link/start */
+        /**
+         * GET /api/me/sso/{provider}/link/start
+         * @description Start connecting an SSO identity to this account: redirects to the provider, whose callback returns to the account settings with sso_linked, or sso_link_error (already_linked, credential_limit, failed).
+         */
         get: operations["getMeSsoByProviderLinkStart"];
         put?: never;
         post?: never;
@@ -8811,6 +8854,12 @@ export interface components {
             feed: string;
             values: string[];
         };
+        EmailOTPSent: {
+            /** Format: date-time */
+            expires_at: string;
+            /** Format: date-time */
+            resend_after?: string;
+        };
         Entry: {
             backends?: string[];
             context_window: number;
@@ -10802,6 +10851,9 @@ export interface components {
         };
         emailChangedResponse: {
             email: string;
+        };
+        emailOTPRequest: {
+            ticket: string;
         };
         enrollFactorRequest: {
             code: string;
@@ -14896,6 +14948,79 @@ export interface operations {
             };
         };
     };
+    postAuthMfaEmailOtp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["emailOTPRequest"];
+            };
+        };
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmailOTPSent"];
+                };
+            };
+            /** @description ticket required or a malformed body */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description email_otp_not_offered: the challenge does not offer the mailbox (none does while the platform policy does not allow email_otp, which waits for the migration step mfa-idp-trust-armed); or a refused origin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description credential_change_busy: the send's transaction kept conflicting with another write of the account; retry */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description mfa_challenge_gone: the ticket is unknown, expired or used, or no longer names the account's mailbox; or the account had its sessions revoked, was disabled or erased, or must change its password since the challenge was issued */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description email_otp_throttled with Retry-After in whole seconds, rounded up (the 60-second resend spacing, the per-account hourly limit or the ticket's request bucket); email_otp_sends_exhausted without Retry-After: the challenge mailed its last code, which still answers until it expires; or the route's client bucket, with Retry-After and no error_code */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The identity or credential store failed; the cause is logged */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description email_otp_unavailable: the code was counted but could not be emailed; credential_not_durable: the send's write was not confirmed durable; or mfa_state_unknown */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     postAuthMfaVerify: {
         parameters: {
             query?: never;
@@ -14921,7 +15046,14 @@ export interface operations {
                     "application/json": components["schemas"]["AuthSessionResponse"] | components["schemas"]["ActReceipt"] | components["schemas"]["linkAuthorization"];
                 };
             };
-            /** @description Authentication required or mfa_invalid */
+            /** @description A malformed body; ticket and code required; or a link answer that carries a code or lacks ticket or factor_id */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required; mfa_invalid; or, with no error_code, the challenge's account had its sessions revoked, was disabled or erased, or must change its password since the challenge was issued */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -14937,7 +15069,14 @@ export interface operations {
                     "application/json": components["schemas"]["challengeResponse"];
                 };
             };
-            /** @description mfa_ambiguous_code or credential_change_busy */
+            /** @description unknown provider: a link answer whose identity provider is no longer configured */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description mfa_ambiguous_code, mfa_last_code_cannot_continue (the last recovery code cannot complete this challenge and was not spent: answer with another method) or credential_change_busy */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -14953,6 +15092,13 @@ export interface operations {
             };
             /** @description Throttled like a sign-in */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The identity or credential store failed; the cause is logged */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16137,6 +16283,86 @@ export interface operations {
             };
         };
     };
+    postMeMfaStepUpEmailOtp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["emailOTPRequest"];
+            };
+        };
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmailOTPSent"];
+                };
+            };
+            /** @description ticket required or a malformed body */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description email_otp_not_offered, a refused origin, or a credential other than an interactive session's access token (a personal access token) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description credential_change_busy: the send's transaction kept conflicting with another write of the account; retry */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description mfa_challenge_gone: the ticket is unknown, expired or used, is not this session's requirement step-up, or no longer names the account's mailbox */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description email_otp_throttled with Retry-After in whole seconds, rounded up (the 60-second resend spacing, the per-account hourly limit or the ticket's request bucket); email_otp_sends_exhausted without Retry-After: the challenge mailed its last code, which still answers until it expires; or, with Retry-After and no error_code, the client's bucket or the account's bucket (five requests, then one every 12 seconds), which the account's other credential routes share: /api/me/mfa/step-up/verify, /api/me/mfa/totp/begin and /finish, /api/me/mfa/recovery, DELETE /api/me/mfa/factors/{id}, /api/me/password and /api/me/email */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The identity or credential store failed; the cause is logged */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description email_otp_unavailable: the code was counted but could not be emailed; credential_not_durable: the send's write was not confirmed durable; or mfa_state_unknown */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     postMeMfaStepUpVerify: {
         parameters: {
             query?: never;
@@ -16166,7 +16392,14 @@ export interface operations {
                     "application/json": components["schemas"]["AuthSessionResponse"] | components["schemas"]["ActReceipt"] | components["schemas"]["linkAuthorization"];
                 };
             };
-            /** @description Authentication required or mfa_invalid */
+            /** @description A malformed body; ticket and code required; or a link answer that carries a code or lacks ticket or factor_id */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required; mfa_invalid; or, with no error_code, the challenge's account had its sessions revoked, was disabled or erased, or must change its password since the challenge was issued */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -16182,7 +16415,14 @@ export interface operations {
                     "application/json": components["schemas"]["stepUpResponse"];
                 };
             };
-            /** @description mfa_ambiguous_code or credential_change_busy */
+            /** @description unknown provider: a link answer whose identity provider is no longer configured */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description mfa_ambiguous_code, mfa_last_code_cannot_continue (the last recovery code cannot complete this challenge and was not spent: answer with another method) or credential_change_busy */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -16198,6 +16438,13 @@ export interface operations {
             };
             /** @description Throttled like a sign-in */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The identity or credential store failed; the cause is logged */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16244,7 +16491,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description mfa_ambiguous_code or credential_change_busy */
+            /** @description mfa_ambiguous_code, credential_limit_reached: the account already holds its cap of second factors and SSO links together (ITERION_AUTH_MAX_ACCOUNT_CREDENTIALS, 14 by default); remove one before adding another, or credential_change_busy */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -16303,7 +16550,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description mfa_ambiguous_code or credential_change_busy */
+            /** @description mfa_ambiguous_code, credential_limit_reached: the account already holds its cap of second factors and SSO links together (ITERION_AUTH_MAX_ACCOUNT_CREDENTIALS, 14 by default); remove one before adding another, or credential_change_busy */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -16896,6 +17143,13 @@ export interface operations {
             };
             /** @description The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route. A write refused for a missing or stale second-factor proof answers step_up_required in the stepUpResponse shape (act_id, category, minimum, scope, proof_kind, required_proof, maximum_age_seconds and, when a challenge is issued, the offered choices); a fallback that issues no challenge omits scope, minimum and proof_kind. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description credential_limit_reached: the account already holds its cap of second factors and SSO links together (ITERION_AUTH_MAX_ACCOUNT_CREDENTIALS, 14 by default); remove one before adding another */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

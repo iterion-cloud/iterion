@@ -9,6 +9,10 @@ const (
 	RecordsStep     = "mfa-records-armed"
 	EnforcementStep = "mfa-enforcement-armed"
 	StepUpStep      = "mfa-step-up-armed"
+	// IdPTrustStep arms turning a provider's flag on and the platform's
+	// allowance of the email OTP. Slice 6's writer stamps add it once the
+	// step is registered.
+	IdPTrustStep = "mfa-idp-trust-armed"
 )
 
 func WriterSteps() []string { return []string{RecordsStep, EnforcementStep, StepUpStep} }

@@ -20,7 +20,7 @@ func TestStepUpUnboundChoices(t *testing.T) {
 	choices := func(q Request, want ...string) {
 		t.Helper()
 		d := expectGate(t, q, StepUpRequired)
-		if !slices.Equal(d.Candidates, want) || len(d.Changes) != 0 || len(d.Consume) != 0 || d.ReplaceRoot {
+		if !slices.Equal(offerEvaluate(q).Candidates, want) || len(d.Changes) != 0 || len(d.Consume) != 0 || d.ReplaceRoot {
 			t.Fatal("incorrect projection or premature change")
 		}
 	}
@@ -44,13 +44,14 @@ func TestStepUpUnboundChoices(t *testing.T) {
 	choices(r)
 	r.ExcludeAnchors, r.Action.ExcludeAnchors = nil, nil
 	// A second factor usable alone is available immediately. It never
-	// needs to be requested beside an unrelated primary.
+	// needs to be requested beside an unrelated primary, and beside a
+	// verified primary it still completes, so it is still asked.
 	other := f.totp
 	other.ID, other.Anchors = "A", Anchors{}
 	r.Account.Credentials = append(r.Account.Credentials, other)
 	choices(r, other.ID, f.password.ID)
 	r.Verified = []Proof{f.password.Proof(r.Now)}
-	choices(r, f.totp.ID)
+	choices(r, other.ID, f.totp.ID)
 	r.Verified = nil
 	r.Account.Credentials[1].Unusable = true
 	choices(r, other.ID)

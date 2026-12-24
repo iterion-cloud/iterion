@@ -10,9 +10,11 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -79,17 +81,43 @@ func studioLegacyCode(t *testing.T, uri string, now time.Time) string {
 	return fmt.Sprintf("%06d", code%1000000)
 }
 
-type studioMail struct{ reset atomic.Pointer[string] }
+type studioMail struct{ reset, code atomic.Pointer[string] }
 
 func (*studioMail) Enabled() bool { return true }
+
+var studioMailedCode = regexp.MustCompile(`^[0-9]{8}$`)
 
 func (m *studioMail) Send(_ context.Context, msg mail.Message) error {
 	for _, field := range strings.Fields(msg.TextBody) {
 		if strings.Contains(field, "/auth/reset?") {
 			m.reset.Store(&field)
 		}
+		if code := strings.TrimRight(field, "."); msg.Confidential && studioMailedCode.MatchString(code) {
+			m.code.Store(&code)
+		}
 	}
 	return nil
+}
+
+// studioPolicy replaces one MFA policy level through the real routes, as
+// the platform super-admin.
+func studioPolicy(t *testing.T, h http.Handler, access, path, raw string) {
+	t.Helper()
+	call := func(method, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+access)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	read := call("GET", "")
+	var view struct{ Revision int64 }
+	if read.Code != http.StatusOK || json.Unmarshal(read.Body.Bytes(), &view) != nil {
+		t.Fatalf("Studio fixture: GET %s answered %d", path, read.Code)
+	}
+	if w := call("PUT", fmt.Sprintf(`{"revision":%d,"policy":%s}`, view.Revision, raw)); w.Code != http.StatusOK {
+		t.Fatalf("Studio fixture: PUT %s answered %d %s", path, w.Code, w.Body.String())
+	}
 }
 
 // TestStudioAuthenticationServer is run by studio/e2e/auth in a fresh test
@@ -134,8 +162,16 @@ func TestStudioAuthenticationServer(t *testing.T) {
 	})
 	must(err)
 	svc.SetPATReader(nil, pats)
-	var enforced, step atomic.Pointer[time.Time]
+	var enforced, step, idpTrust atomic.Pointer[time.Time]
 	var unknown atomic.Bool
+	// The step mfa-idp-trust-armed ships with slice 6b; the fixture reads
+	// it armed through the service's observer seam, as the route tests do.
+	svc.SetIdPTrustObserver(func() (time.Time, time.Time, bool) {
+		if at := idpTrust.Load(); at != nil {
+			return *at, *at, !unknown.Load()
+		}
+		return time.Time{}, time.Time{}, !unknown.Load()
+	})
 	svc.SetStepUpObserver(func() (time.Time, time.Time, bool) {
 		if at := step.Load(); at != nil {
 			return *at, *at, !unknown.Load()
@@ -268,6 +304,23 @@ func TestStudioAuthenticationServer(t *testing.T) {
 			must(providers.Create(ctx, row))
 			states.orgNext.Store(&row)
 			value = row.TenantID
+		case "emailOTP":
+			// Arm the email OTP's allowance, allow it at the platform with
+			// no enrolment grace and require aal1 of the member's team.
+			at := now()
+			idpTrust.Store(&at)
+			session, err := svc.Login(ctx, owner.Email, adminPassword, "browser", "127.0.0.1")
+			must(err)
+			studioPolicy(t, s.Handler(), session.AccessToken, "/api/admin/mfa/policy",
+				`{"grace_seconds":0,"roles":{"super_admin":{"required":false}},"methods":["totp","recovery","email_otp"]}`)
+			studioPolicy(t, s.Handler(), session.AccessToken, "/api/teams/"+member.ActiveTeamID+"/mfa/policy",
+				`{"roles":{"team:owner":{"required":true,"minimum":"aal1"},"team:member":{"required":true,"minimum":"aal1"}}}`)
+		case "otp":
+			if code := mailbox.code.Swap(nil); code != nil {
+				value = *code
+			} else {
+				t.Fatal("missing email OTP mail")
+			}
 		case "expireSSO":
 			states.expireNext.Store(true)
 		case "invite":

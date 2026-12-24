@@ -65,6 +65,14 @@ function ssoErrorNotice(
         tone: "warning",
         text: `Your administrator requires a password change before your next sign-in. An account that signs in through ${provider} has no password to type here: set one with "Forgot your password?" below — the link is emailed to you — or ask your administrator.`,
       };
+    // The sign-in would connect a new identity to an account that already
+    // holds its cap of authenticators and SSO identities; an identity the
+    // account already holds still signs in (pkg/server ssoErrCredentialLimit).
+    case "credential_limit":
+      return {
+        tone: "warning",
+        text: `This account already holds as many authenticators and connected SSO identities as it may, so this ${provider} identity can't be connected to it. Sign in another way, with your password or an SSO identity already connected, then remove one from Account settings.`,
+      };
     case "state_expired":
       return {
         tone: "warning",

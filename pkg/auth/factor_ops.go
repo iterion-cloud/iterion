@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 
 	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
@@ -85,6 +86,98 @@ func (s *Service) factorAuthority(ctx context.Context, id Identity, act mfa.Act,
 	return f, err
 }
 
+// cappedCredentials counts the credentials of account a that the cap bounds
+// (Config.MaxAccountCredentials): its second factors and its SSO links.
+// The password, the recovery batch and the mailbox, at most one each,
+// stand beside them.
+func cappedCredentials(a mfa.Account) int {
+	n := 0
+	for _, c := range a.Credentials {
+		switch c.Method {
+		case mfa.KindPassword, mfa.KindRecovery, mfa.KindEmailOTP, mfa.KindStandIn:
+		default:
+			n++
+		}
+	}
+	return n
+}
+
+// credentialRoom refuses one more second factor or SSO link on a, which
+// already holds the cap (ErrCredentialLimit). It never removes one: an
+// account above the cap keeps every credential it holds.
+func (s *Service) credentialRoom(a mfa.Account) error {
+	if n := cappedCredentials(a); n >= s.maxCredentials {
+		return fmt.Errorf("%w (%d held, cap %d)", ErrCredentialLimit, n, s.maxCredentials)
+	}
+	return nil
+}
+
+// exemptRoom is credentialRoom for a write the cap exempts: it passes while
+// a holds at most the cap plus over, so the exempt write leaves the account
+// at most over+1 past the cap, however often the exemption's own predicate
+// holds.
+func (s *Service) exemptRoom(a mfa.Account, over int) error {
+	if n := cappedCredentials(a); n > s.maxCredentials+over {
+		return fmt.Errorf("%w (%d held, cap %d)", ErrCredentialLimit, n, s.maxCredentials)
+	}
+	return nil
+}
+
+// enrolmentRoom is credentialRoom for a second-factor enrolment through
+// id's session. A session that may only enrol can neither remove a factor
+// nor disconnect a link, so the cap would leave it no way out: the session
+// is restricted, and Policy.Restriction reads "enrol" under the policy of
+// the scope it lands on, whose requirement restricts it. Its enrolment
+// passes while the account holds at most one past the cap, the one place a
+// restricted relink may already have taken (exemptRoom), so the account
+// passes the cap by two at most.
+func (s *Service) enrolmentRoom(ctx context.Context, id Identity, f factorAdmission) error {
+	capErr := s.credentialRoom(f.account)
+	if capErr == nil {
+		return nil
+	}
+	_, v, err := s.StandingFor(ctx, id, mfa.EnrollFactor)
+	if err != nil {
+		return err
+	}
+	if !v.Restricted() {
+		return capErr
+	}
+	r := mfa.Request{Account: f.account, Scope: resolvedLanding(ctx, id)}
+	if _, err := s.resolvePolicy(ctx, f.user, &r); err != nil {
+		return err
+	}
+	if r.Policy.Restriction(f.account) != "enrol" {
+		return capErr
+	}
+	return s.exemptRoom(f.account, 1)
+}
+
+// CheckCredentialRoom answers ErrCredentialLimit when the account of id
+// already holds its cap of second factors and SSO links: the link start
+// refuses before it sends the browser to the identity provider. The one
+// link a restricted session may start (MayProveRemovedLink) passes while
+// the account holds at most its cap: it restores an identity a removal
+// took, and the callback's write admits it on that identity's proof only
+// (restrictedRelink), under the same bound.
+func (s *Service) CheckCredentialRoom(ctx context.Context, id Identity, provider string) error {
+	if s.records == nil {
+		return nil
+	}
+	u, err := s.store.GetUser(ctx, id.UserID)
+	if err != nil {
+		return err
+	}
+	_, a, err := s.facts(ctx, u)
+	if err != nil {
+		return err
+	}
+	if s.MayProveRemovedLink(ctx, id, provider) {
+		return s.exemptRoom(a, 0)
+	}
+	return s.credentialRoom(a)
+}
+
 func (s *Service) BeginTOTP(ctx context.Context, actor Identity, transport mfa.Transport) (mfa.Enrollment, error) {
 	if s.records == nil || !s.records.Armed() {
 		return mfa.Enrollment{}, mfa.ErrRecordsDormant
@@ -94,6 +187,9 @@ func (s *Service) BeginTOTP(ctx context.Context, actor Identity, transport mfa.T
 		return s.records.acts.runner.Run(attempt, func(tx context.Context) error {
 			f, err := s.factorAuthority(tx, actor, "")
 			if err != nil {
+				return err
+			}
+			if err := s.enrolmentRoom(tx, actor, f); err != nil {
 				return err
 			}
 			if !f.policy.TOTPAllowed(mfa.SHA512, transport) && !f.policy.TOTPAllowed(mfa.SHA1, transport) {
@@ -226,6 +322,9 @@ func (s *Service) FinishTOTP(ctx context.Context, id Identity, pendingID, ticket
 			return nil, mfa.ErrExpiredChallenge
 		}
 		return func(tx context.Context, live factorAdmission) (FactorResult, error) {
+			if err := s.enrolmentRoom(tx, id, live); err != nil {
+				return FactorResult{}, err
+			}
 			if !live.policy.CanEnrol(p.Proof()) || (first && !live.policy.CanEnrol(recoveryProfile(transport))) {
 				return FactorResult{}, ErrPolicyNotMet
 			}

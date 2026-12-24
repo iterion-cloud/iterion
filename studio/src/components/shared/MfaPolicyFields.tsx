@@ -20,7 +20,7 @@ const signatures = [
 const allClasses = ["symmetric", "symmetric_legacy", ...classes];
 const choices = {
   primaries: ["Primary sign-in", ["password", "link"]],
-  methods: ["Second methods", ["totp", "recovery"]],
+  methods: ["Second methods", ["totp", "recovery", "email_otp"]],
   totp_algorithms: ["Authenticator algorithms", ["SHA512", "SHA1"]],
   classes: ["Second-factor classes", allClasses],
   algorithms: ["Second-factor algorithms", ["SHA512", "SHA1", "HMAC-SHA384", ...signatures]],
@@ -80,8 +80,18 @@ interface Props {
   update: (next: PolicySpec) => void;
 }
 
-function Options({ field, draft, view, update }: Props & { field: List }) {
-  const [label, values] = choices[field];
+// Only the platform may allow emailed codes; an organization or a team can
+// only refuse them again, so below the platform the option is listed only
+// while it is inherited or kept here.
+function offered(field: List, value: string, { level, view, draft }: Props) {
+  if (field !== "methods" || value !== "email_otp" || level.scope === "platform") return true;
+  return !!view.effective.methods?.includes(value) || !!draft.methods?.includes(value);
+}
+
+function Options(props: Props & { field: List }) {
+  const { field, draft, view, update, level } = props;
+  const [label, all] = choices[field];
+  const values = all.filter((v) => offered(field, v, props));
   const local = draft[field];
   const set = (next?: string[]) => update({ ...draft, [field]: next });
   return (
@@ -99,6 +109,11 @@ function Options({ field, draft, view, update }: Props & { field: List }) {
         </div>
         {!local.length && <p className={hint}>{field === "broken" ? "No class marked broken." : "None allowed."}</p>}
       </>}
+      {field === "methods" && <p className={hint}>
+        {level.scope === "platform"
+          ? "email_otp: a code emailed to the account address, it counts only toward an AAL1 requirement of an organization or team, never at the platform. Allowing it is refused until the server arms it (migration step mfa-idp-trust-armed)."
+          : "email_otp can only be allowed by the platform. Here it can only be refused; inherit again to restore it."}
+      </p>}
     </fieldset>
   );
 }

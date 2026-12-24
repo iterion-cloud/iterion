@@ -172,7 +172,8 @@ func (m *MongoStore) PurgePolicies(ctx context.Context, keys []string) error {
 	// Drop only the matching setters and landings. Version advancement,
 	// warning deletion and rescheduling are one document update, so a
 	// concurrent writer cannot resurrect a purged scope with a stale CAS.
-	filter := bson.M{"$or": bson.A{bson.M{"levels.key": scopes}, bson.M{"awards.setter": scopes}, bson.M{"awards.at": scopes}, bson.M{"warnings.scope": scopes}}}
+	filter := bson.M{"$or": bson.A{bson.M{"levels.key": scopes}, bson.M{"awards.setter": scopes}, bson.M{"awards.at": scopes},
+		bson.M{"ended.setter": scopes}, bson.M{"ended.at": scopes}, bson.M{"warnings.scope": scopes}}}
 	keep := func(path string, fields ...string) bson.M {
 		var matches bson.A
 		for _, field := range fields {
@@ -188,7 +189,8 @@ func (m *MongoStore) PurgePolicies(ctx context.Context, keys []string) error {
 	_, err := m.timelines.UpdateMany(ctx, filter, mongo.Pipeline{
 		{{Key: "$set", Value: bson.M{
 			"version": bson.M{"$add": bson.A{"$version", 1}},
-			"levels":  keep("$levels", "key"), "awards": keep("$awards", "setter", "at"), "warnings": keep("$warnings", "scope"),
+			"levels":  keep("$levels", "key"), "awards": keep("$awards", "setter", "at"), "ended": keep("$ended", "setter", "at"),
+			"warnings": keep("$warnings", "scope"),
 		}}},
 		{{Key: "$set", Value: bson.M{"next_notice": bson.M{"$ifNull": bson.A{bson.M{"$min": dates}, "$$REMOVE"}}}}},
 	})

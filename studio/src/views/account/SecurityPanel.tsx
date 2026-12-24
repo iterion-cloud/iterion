@@ -41,6 +41,7 @@ function describeFailure(error: unknown): string {
     case "step_up_required": return "This request was not repeated. Review the action before trying again.";
     case "restricted_session": return "This action needs full access. Check your sign-in method or contact an administrator.";
     case "credential_change_busy": return "Another change is in progress. Try again when it finishes.";
+    case "credential_limit_reached": return "This account already holds as many authenticators and connected SSO identities as it may. Remove one before adding another.";
     case "idempotency_key_mismatch": return "The server could not match this action to the original request. Check the account before trying again.";
     case "credential_not_durable": return "The outcome is unknown. A new request would start a separate change.";
     default:

@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
@@ -15,6 +16,10 @@ var (
 	ErrPolicyConflict = errors.New("auth: MFA policy revision changed")
 	ErrPolicyNotMet   = errors.New("auth: MFA policy cannot be met")
 	ErrPATPolicy      = errors.New("auth: this personal access token does not meet the MFA policy")
+	// ErrEmailOTPNotArmed refuses a platform policy write that allows the
+	// email OTP before this pod reads the apply record of the step that
+	// proves every pod of the fleet counts it (ADR-191 §9).
+	ErrEmailOTPNotArmed = errors.New("auth: allowing the email OTP awaits the migration step " + mfa.IdPTrustStep)
 )
 
 type enforcementObserver func() (claim, armedAt time.Time, known bool)
@@ -31,6 +36,33 @@ func (s *Service) SetEnforcementObserver(observe func() (time.Time, time.Time, b
 func (s *Service) SetStepUpObserver(observe func() (time.Time, time.Time, bool)) {
 	f := enforcementObserver(observe)
 	s.stepUpObserver.Store(&f)
+}
+
+// SetIdPTrustObserver supplies the claim and freshness of the step
+// mfa.IdPTrustStep. Until it reads the step's apply record, the platform
+// policy never starts allowing the email OTP; a service with no observer
+// reads the step unarmed.
+func (s *Service) SetIdPTrustObserver(observe func() (time.Time, time.Time, bool)) {
+	f := enforcementObserver(observe)
+	s.idpTrustObserver.Store(&f)
+}
+
+// emailOTPAllowance refuses a platform policy that starts allowing the
+// email OTP while mfa.IdPTrustStep is not read armed: until the step's
+// fleet check passed, a pod of an earlier slice, which does not know the
+// method, may still serve.
+func (s *Service) emailOTPAllowance(prior, proposed mfa.PolicySpec) error {
+	if slices.Contains(prior.Methods, mfa.KindEmailOTP) || !slices.Contains(proposed.Methods, mfa.KindEmailOTP) {
+		return nil
+	}
+	_, armed, known := s.idpTrustObserver.Load().read()
+	if !known {
+		return ErrMFAUnknown
+	}
+	if armed.IsZero() {
+		return ErrEmailOTPNotArmed
+	}
+	return nil
 }
 
 func (f *enforcementObserver) read() (claim, armedAt time.Time, known bool) {

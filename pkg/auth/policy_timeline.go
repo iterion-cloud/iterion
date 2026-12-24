@@ -111,8 +111,9 @@ func (s *Service) loadPolicy(tx context.Context, u identity.User, a mfa.Account,
 	// Departures do not erase a debt. Consume edits on those setters
 	// before advancing the shared revision cursor past their changes.
 	// An earned hold survives departure, but reopening its filter
-	// cancels it even while the member is absent.
-	for _, award := range state.current.Awards {
+	// cancels it even while the member is absent, a hold whose date passed
+	// (Ended) included.
+	for _, award := range slices.Concat(state.current.Awards, state.current.Ended) {
 		if !slices.Contains(keys, award.Setter) {
 			keys = append(keys, award.Setter)
 		}
