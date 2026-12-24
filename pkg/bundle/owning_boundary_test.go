@@ -6,6 +6,40 @@ import (
 	"testing"
 )
 
+func TestOpenForWorkflowWithinIncludesOnlyItsCollection(t *testing.T) {
+	host := t.TempDir()
+	mark := func(dir string) {
+		t.Helper()
+		writeBundleMarker(t, dir, DirSkills)
+		if err := os.WriteFile(filepath.Join(dir, MainBotFile), []byte("workflow kit:\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mark(host)
+	root := filepath.Join(host, "collection")
+	sub := filepath.Join(root, "sub")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(sub, MainBotFile)
+	if err := os.WriteFile(path, []byte("workflow child:\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := OpenForWorkflow(path); err != nil || b == nil || b.Dir != host {
+		t.Fatalf("ordinary walk = %v, %v, want the host bundle", b, err)
+	}
+	if b, err := OpenForWorkflowWithin(path, root); err != nil || b != nil {
+		t.Fatalf("a loose snapshot child inherited an outside bundle: %v, %v", b, err)
+	}
+	mark(root)
+	if b, err := OpenForWorkflowWithin(path, root); err != nil || b == nil || b.Dir != root {
+		t.Fatalf("walk at collection root = %v, %v, want the collection's bundle", b, err)
+	}
+	if b, err := OpenForWorkflowWithin(filepath.Join(host, MainBotFile), root); err == nil || b != nil {
+		t.Fatalf("outside path accepted: %v, %v", b, err)
+	}
+}
+
 // TestOwningDirStopsAtTheRepositoryRoot: the walk-up answers for the tree
 // the file lives in. Past the repository root it would attribute a loose
 // file to whatever a directory of the operator's above the repository

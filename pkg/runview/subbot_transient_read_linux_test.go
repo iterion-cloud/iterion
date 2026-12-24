@@ -262,7 +262,7 @@ const procSelfMem = "/proc/self/mem"
 // IR_UNLOADABLE, of a bundle the probe failed to see. Once the manifest
 // reads cleanly, the same child compiles. The studio's, the CLI's and the
 // dispatcher's runners compile a child through CompileSubbotWorkflow; the
-// cloud runner opens its bundle (OpenWorkflowPathBundle) and compiles it
+// cloud runner opens its bundle (OpenForWorkflowWithin) and compiles it
 // (CompileOpenedWorkflowPath) as two steps.
 func TestSubbotChildRefusal_ATransientErrnoAtTheBundleProbeStaysUntyped(t *testing.T) {
 	if _, err := os.ReadFile(procSelfMem); !errors.Is(err, syscall.EIO) {
@@ -277,7 +277,7 @@ func TestSubbotChildRefusal_ATransientErrnoAtTheBundleProbeStaysUntyped(t *testi
 			return err
 		}},
 		{"cloud runner", func(path, dir string) error {
-			b, err := OpenWorkflowPathBundle(path)
+			b, err := bundle.OpenForWorkflowWithin(path, dir)
 			if err != nil {
 				return err
 			}

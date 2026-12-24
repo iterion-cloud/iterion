@@ -1196,19 +1196,19 @@ func classifyExecResult(execErr error, runID string) execOutcome {
 			logArgs:     []any{runID, execErr},
 		}
 	}
-	// The IR does not load on this runner (a server ahead of the fleet):
+	// The IR or its frozen manifest does not load on this runner:
 	// deterministic here, so Ack — a redelivery reaches the same runner
 	// image and the same verdict, eight times, then the DLQ park overwrites
 	// the diagnosis with DLQ_PARKED. The run is failed_resumable with
-	// IR_UNLOADABLE (failUnloadableIR); the resume after the fleet is
-	// aligned re-compiles on the server.
+	// IR_UNLOADABLE (failUnloadableIR or refuseBeforeEngine). A resume
+	// after the fleet is aligned re-compiles on the server.
 	if errors.Is(execErr, ErrIRUnloadable) {
 		return execOutcome{
 			finalStatus: "ir_unloadable",
 			op:          "ack-ir-unloadable",
 			action:      actionAck,
 			level:       logError,
-			logFmt:      "runner: run %s: the IR the server compiled does not load on this runner (%s) — failed_resumable, NOT redelivered: align the runner with the server, then resume (%v)",
+			logFmt:      "runner: run %s: the program does not load on this runner (%s) — failed_resumable, NOT redelivered: align the runner with the server, then resume (%v)",
 			logArgs:     []any{runID, appinfo.Version, execErr},
 		}
 	}
@@ -2769,7 +2769,10 @@ func (r *Runner) recordRetrySkipped(ctx context.Context, msg *queue.RunMessage, 
 		todo = "fix the cause, or resume with --force"
 	}
 	hint := why + "; " + todo
+	var manifestErr *bundle.ManifestDecodeError
 	switch {
+	case released != "" && code == store.FailureIRUnloadable && errors.As(refusal, &manifestErr):
+		hint = why + ". This runner cannot read the stored bot's manifest. Align the runner with the server or correct the manifest, then resume."
 	case released != "" && code == store.FailureIRUnloadable:
 		hint = why + ": this runner cannot load the IR the server compiled; align the runner with the server, then resume"
 	case released != "" && code == store.FailureBotRequiresNewerEngine && errors.Is(refusal, ErrEngineBuildUnorderable):
@@ -3148,8 +3151,9 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	// A bundle that cannot be resolved has no floor to read, and its refusal
 	// waits for the program: a manifest a newer release wrote (a key the
 	// strict decoder does not know) travels with a program this build may not
-	// load either, and that program's verdict — IR_UNLOADABLE, acked — is the
-	// one a redelivery cannot change, where the bundle's is naked.
+	// load either. Keep the program's own verdict first. With a readable
+	// program, a manifest decode failure is final for this delivery too,
+	// while a failed read of the snapshot can be retried.
 	runBundle, parentBundleDir, snapshotRoot, cleanupBundle, bundleErr := r.resolveRunBundle(ctx, msg)
 	defer cleanupBundle()
 	if bundleErr == nil {
@@ -4031,13 +4035,13 @@ func loadWorkflow(ctx context.Context, msg *queue.RunMessage, blobs store.IRBlob
 	return wf, nil
 }
 
-// ErrIRUnloadable marks a RunMessage whose compiled IR this runner cannot
-// decode or compile — the shape a server ahead of the runner produces. It
+// ErrIRUnloadable marks a RunMessage whose compiled IR or frozen manifest
+// this runner cannot load — the shape a server ahead of the runner produces. It
 // is deterministic for this runner, so the delivery is acked, not naked:
 // redelivering it burns the delivery budget on the same verdict and parks
 // it on the DLQ with the diagnosis overwritten, which is how five runs died
 // mute on a five-release server/runner skew.
-var ErrIRUnloadable = errors.New("the IR does not load on this runner")
+var ErrIRUnloadable = errors.New("the program does not load on this runner")
 
 // ErrIRDigestMismatch marks an out-of-band IR whose stored bytes do not hash
 // to the digest its message carries: it is not the program that message

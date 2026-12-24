@@ -6,11 +6,12 @@ import (
 	"testing"
 
 	"github.com/iterion-cloud/iterion/internal/subbottest"
+	"github.com/iterion-cloud/iterion/pkg/runview"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 func TestCLISubbotBundleResourceScope(t *testing.T) {
-	for _, kind := range []string{"bundle", "member", "bare"} {
+	for _, kind := range subbottest.BundleKinds() {
 		t.Run(kind, func(t *testing.T) {
 			f := subbottest.New(t, kind)
 			t.Chdir(f.Workspace)
@@ -23,7 +24,7 @@ func TestCLISubbotBundleResourceScope(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			f.Assert(t, ctx, st, "parent")
+			f.Assert(t, ctx, st, "parent", runview.CompileBundleWorkflow, runview.SubbotChildBotIdentity)
 		})
 	}
 }
