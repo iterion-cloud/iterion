@@ -6,14 +6,22 @@ import (
 	"errors"
 	"fmt"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/iterion-cloud/iterion/pkg/audit"
 	"github.com/iterion-cloud/iterion/pkg/auth"
 	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
+	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
+	"github.com/iterion-cloud/iterion/pkg/auth/orgsso"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/pat"
 )
 
 const (
@@ -335,5 +343,174 @@ func TestEmailOTPSendRouteBucketIsTheLoginShape(t *testing.T) {
 		if w := askSend(f, f.b, "bucket-x.forged", "198.51.100.7:4242"); w.Code != 429 {
 			f.Fatalf("the sixth ask from one address answered %d, want the route bucket's 429", w.Code)
 		}
+	})
+}
+
+// A sign-in the gate asks a second answer of, where no answer the account
+// holds can be offered at the real bound (mfa.MaxFurtherAnswers): the
+// member's password was written under an untrusted party
+// (org:elsewhere/github), so the gate asks the pair (its trusted link, the
+// mailbox), and no sign-in ticket beside a primary carrying no mail asks a
+// link. The password route refuses it 403 mfa_policy_not_met with no
+// challenge, a status its served document publishes, and mails nothing.
+func TestPasswordSignInWithNothingAnswerableIsRefusedPolicyNotMet(t *testing.T) {
+	emailOTPWitness(t, "NothingAnswerable", func(f *policyFixture, mailer *recordingMailer) {
+		ctx := f.Context()
+		store := f.a.authStore()
+		u, err := store.GetUser(ctx, f.member.User.ID)
+		if err != nil {
+			f.Fatal(err)
+		}
+		link := identity.OIDCLink{UserID: u.ID, Provider: "google", ProviderUserID: "trusted-subject", CreatedAt: time.Now().UTC().Truncate(time.Millisecond)}
+		link.Provenance = link.BindLink(mfa.Credential{Version: 1, Anchors: mfa.Anchors{}}, link.CreatedAt)
+		if err := store.UpsertOIDCLink(ctx, link); err != nil {
+			f.Fatal(err)
+		}
+		p := u.Provenance.Clone()
+		p.RecordLink(link, link.CreatedAt)
+		p.Password.Anchors = mfa.Anchors{mfa.ProviderAnchor("elsewhere", "github")}
+		if _, err := store.PatchUser(ctx, u.ID, identity.UserPatch{Provenance: p}); err != nil {
+			f.Fatal(err)
+		}
+		w := f.do(f.a, "", "POST", "/api/auth/login", `{"email":"`+policyMemberEmail+`","password":"`+fixturePassword+`"}`, 403)
+		f.code(w, "mfa_policy_not_met")
+		var body map[string]any
+		if json.Unmarshal(w.Body.Bytes(), &body) != nil || body["challenge"] != nil || body["ticket"] != nil {
+			f.Fatalf("the refusal carries a challenge: %s", w.Body.String())
+		}
+		if len(mailer.messages()) != 0 {
+			f.Fatal("a code was mailed")
+		}
+		login := f.a.buildOpenAPI()["paths"].(map[string]any)["/api/auth/login"].(map[string]any)["post"].(map[string]any)
+		refusal, _ := login["responses"].(map[string]any)["403"].(map[string]any)
+		if text, _ := refusal["description"].(string); !strings.Contains(text, "mfa_policy_not_met") {
+			f.Fatalf("the served document's 403 of POST /api/auth/login does not name mfa_policy_not_met: %q", text)
+		}
+	})
+}
+
+// The same refusal on the SSO callback: an SSO-only member signs in through
+// a link written under an untrusted party, the gate asks the pair (its
+// trusted link, the mailbox), and no sign-in ticket beside a primary
+// carrying no mail asks a link. The callback lands on
+// sso_error=policy_not_met, opens no session and mails nothing.
+func TestSSOSignInWithNothingAnswerableLandsOnPolicyNotMet(t *testing.T) {
+	emailOTPWitness(t, "SSONothingAnswerable", func(f *policyFixture, mailer *recordingMailer) {
+		ctx := f.Context()
+		store := f.a.authStore()
+		ext := oidc.ExternalUser{Provider: "testsso", Subject: "untrusted-subject", Email: policyMemberEmail}
+		reg := oidc.NewRegistry()
+		reg.Register(stubSSO{ext: ext})
+		states := oidc.NewMemoryStateStore(time.Minute)
+		for _, s := range []*Server{f.a, f.b} {
+			s.oidcRegistry, s.oidcStates = reg, states
+		}
+		u, err := store.GetUser(ctx, f.member.User.ID)
+		if err != nil {
+			f.Fatal(err)
+		}
+		p := u.Provenance.Clone()
+		for _, l := range []struct {
+			provider, subject string
+			anchors           mfa.Anchors
+		}{{"google", "trusted-subject", mfa.Anchors{}}, {ext.Provider, ext.Subject, mfa.Anchors{mfa.ProviderAnchor("elsewhere", "github")}}} {
+			link := identity.OIDCLink{UserID: u.ID, Provider: l.provider, ProviderUserID: l.subject, CreatedAt: time.Now().UTC().Truncate(time.Millisecond)}
+			link.Provenance = link.BindLink(mfa.Credential{Version: 1, Anchors: l.anchors}, link.CreatedAt)
+			if err := store.UpsertOIDCLink(ctx, link); err != nil {
+				f.Fatal(err)
+			}
+			p.RecordLink(link, link.CreatedAt)
+		}
+		none := ""
+		if _, err := store.PatchUser(ctx, u.ID, identity.UserPatch{Provenance: p, PasswordHash: &none}); err != nil {
+			f.Fatal(err)
+		}
+		start := f.do(f.a, "", "GET", "/api/auth/oidc/testsso/start", "", 302)
+		target, err := url.Parse(start.Header().Get("Location"))
+		if err != nil || target.Query().Get("state") == "" {
+			f.Fatalf("the start redirected to %q", start.Header().Get("Location"))
+		}
+		r := httptest.NewRequestWithContext(ctx, "GET", "/api/auth/oidc/testsso/callback?code=synthetic&state="+url.QueryEscape(target.Query().Get("state")), nil)
+		for _, c := range start.Result().Cookies() {
+			r.AddCookie(c)
+		}
+		w := httptest.NewRecorder()
+		f.b.authMiddleware(f.b.mux).ServeHTTP(w, r)
+		landing, err := url.Parse(w.Header().Get("Location"))
+		if w.Code != 302 || err != nil || landing.Query().Get("sso_error") != ssoErrPolicyNotMet {
+			f.Fatalf("the callback answered %d to %q, want sso_error=%s", w.Code, w.Header().Get("Location"), ssoErrPolicyNotMet)
+		}
+		for _, c := range w.Result().Cookies() {
+			if c.Value != "" && c.MaxAge >= 0 && strings.Contains(c.Name, "session") {
+				f.Fatalf("the refused callback set %s", c.Name)
+			}
+		}
+		if len(mailer.messages()) != 0 {
+			f.Fatal("a code was mailed")
+		}
+	})
+}
+
+// An invited registration is a sign-in: the invitation joins the new
+// account to team ty, whose requirement (aal1, the email OTP allowed with
+// IdP trust armed) the fresh account meets with its password and its
+// mailbox. POST /api/auth/register answers 403 mfa_required with a
+// challenge offering the mailbox and opens no session, a status its served
+// document publishes; the mailed code then answers the challenge.
+func TestInvitedRegistrationAnswersTheSignInChallenge(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		mailer := &recordingMailer{}
+		f := &policyFixture{T: t, users: identity.NewMemoryStore(), known: true, providers: orgsso.NewMemoryStore(), audit: audit.NewMemoryStore()}
+		// Pod a stays open, where the fixture registers its administrator;
+		// pod b, which serves the registration, is invite-only.
+		pods := 0
+		f.a, f.b, _, _ = platformTestPods(t, "", pat.NewMemoryStore(), platformTestConfig{users: f.users, authOnly: true, providers: f.providers, evidence: &f.evidence,
+			configure: []func(*auth.Config){func(c *auth.Config) {
+				c.Mailer = mailer
+				if pods++; pods == 2 {
+					c.SignupMode = auth.SignupInviteOnly
+				}
+			}}})
+		ctx := t.Context()
+		var err error
+		f.admin, err = f.b.authSvc.Login(ctx, fixtureEmail, fixturePassword, "ua", "ip")
+		if err != nil {
+			t.Fatal(err)
+		}
+		seedOrg(t, f.a, "oy", "org-y")
+		seedTeamInOrg(t, f.a, "ty", "oy")
+		seedTeamGrant(t, f.a, f.admin.User.ID, "ty", identity.RoleAdmin)
+		seedOrgRow(t, f.a, f.admin.User.ID, "oy", identity.OrgRoleAdmin)
+		for _, s := range []*Server{f.a, f.b} {
+			s.auditStore = f.audit
+			s.authSvc.SetEnforcementObserver(func() (time.Time, time.Time, bool) { return f.claim, f.armed, f.known })
+			s.authSvc.SetIdPTrustObserver(func() (time.Time, time.Time, bool) {
+				at := time.Now().Add(-time.Minute)
+				return at, at, true
+			})
+			f.armRecords(s)
+		}
+		const invitee, token = "invitee@example.test", "invited-registration-token"
+		if err := f.a.authStore().CreateInvitation(ctx, identity.Invitation{ID: "inv-ty", TeamID: "ty", Email: invitee, Role: identity.RoleMember, OrgRole: identity.OrgRoleMember,
+			TokenHash: auth.HashRefreshToken(token), InvitedBy: f.admin.User.ID, CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+		f.put(policyPlatform, policyAllowEmailOTP)
+		f.put(policyY, policyRequireAAL1)
+		armStoredRoutes(f)
+		w := f.do(f.b, "", "POST", "/api/auth/register", `{"email":"`+invitee+`","password":"`+fixturePassword+`","name":"Invitee","invitation":"`+token+`"}`, 403)
+		f.code(w, "mfa_required")
+		reply := policyResult[challengeResponse](t, w)
+		if reply.Challenge == nil || reply.Challenge.Ticket == "" || !slices.Equal(reply.Challenge.Methods, []mfa.Kind{mfa.KindEmailOTP}) || strings.Contains(w.Body.String(), "access_token") {
+			t.Fatalf("the invited registration answered %s", w.Body.String())
+		}
+		register := f.a.buildOpenAPI()["paths"].(map[string]any)["/api/auth/register"].(map[string]any)["post"].(map[string]any)
+		refusal, _ := register["responses"].(map[string]any)["403"].(map[string]any)
+		if text, _ := refusal["description"].(string); !strings.Contains(text, "mfa_required") || refusal["content"] == nil {
+			t.Fatalf("the served document's 403 of POST /api/auth/register does not carry the challenge: %v", refusal)
+		}
+		f.do(f.b, "", "POST", emailOTPSend, sendBody(reply.Challenge.Ticket), 202)
+		code := mailedDigits.FindString(mailer.messages()[len(mailer.messages())-1].TextBody)
+		f.do(f.a, "", "POST", "/api/auth/mfa/verify", `{"ticket":"`+reply.Challenge.Ticket+`","method":"email_otp","factor_id":"mailbox","code":"`+code+`"}`, 200)
 	})
 }

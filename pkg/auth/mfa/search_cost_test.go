@@ -503,6 +503,27 @@ func copies(r Request, k int) Request {
 	return r
 }
 
+// mixedCopies returns r with kt copies of each TOTP (copies) and kl copies
+// of each link: a copy has its original's profile, so the account's
+// primaries and second factors both grow while its distinct profiles stay.
+func mixedCopies(r Request, kt, kl int) Request {
+	r = copies(r, kt)
+	var creds []Credential
+	for _, c := range r.Account.Credentials {
+		creds = append(creds, c)
+		if c.Method != KindLink {
+			continue
+		}
+		for j := 1; j < kl; j++ {
+			d := c.Clone()
+			d.ID = fmt.Sprintf("%s_link%02d", c.ID, j)
+			creds = append(creds, d)
+		}
+	}
+	r.Account.Credentials = creds
+	return r
+}
+
 // The public Evaluate runs one evaluation and names no candidate on an
 // interactive step-up or enrolment that asks: only Answerable's search
 // reads the candidates, and a caller that reads the outcome (a refused
@@ -533,55 +554,142 @@ func TestEvaluateRunsNoOfferSearch(t *testing.T) {
 }
 
 // The work of the offer searches is linear in the number of credentials at
-// a fixed number of distinct profiles: copying each TOTP eight times
+// a fixed number of distinct profiles: copying each TOTP (and, in the
+// mixed worlds, each link: primaries beside second factors) 8 and 32 times
 // leaves the sets the searches explore (their evaluations) about as they
 // are, and multiplies the credentials each evaluation visits by the size
 // of the account at most, with slack for the evaluations copies add; an
 // evaluation that walks the account once per pair or per counted proof
-// visits it a quadratic number of times. Each evaluation visits at most
-// perEvaluation credentials or holds per credential of the account: a
-// step-up search judges each set for its outcome alone, and walks the
-// account a bounded number of times; a sign-in's evaluation also pairs
-// each of the account's two primaries with each credential, at each
-// requirement, and each call of the held predicate is a visit. The test
-// pins the visits the instrumented walks report (visited; every walk over
-// an account's credentials reports, TestEveryCredentialWalkReportsItsVisits),
-// not wall-clock time; each bound sits just above its world's ratio, so a
-// walk that repeats a predicate per pair or per credential crosses it.
+// visits it a quadratic number of times. A mixed world also holds as many
+// links as TOTPs, 7 of each, within the default cap. At each size an
+// evaluation visits at most perEvaluation credentials or holds per
+// credential of the account: a step-up search judges each set for its
+// outcome alone, and walks the account a bounded number of times; a
+// sign-in's evaluation also pairs each primary profile with each second
+// profile, at each requirement, after walking the account to group its
+// credentials by profile, and each call of the held predicate is a visit.
+// The test pins the visits the instrumented walks report (visited;
+// TestEveryCredentialWalkReportsItsVisits), not wall-clock time. Each bound
+// sits just above its size's ratio: a reported walk of the account
+// repeated per credential adds n visits per evaluation and credential,
+// which the bounds refuse; one repeated once per
+// search adds about n/evaluations, which crosses the bounds of the larger
+// sizes; one repeated once per evaluation adds one, which crosses the
+// bound of the smallest size.
 func TestOfferSearchWorkIsLinearInCredentials(t *testing.T) {
 	svc := answerService(t)
-	const p = 12
+	type shape struct {
+		p, totps, links int
+		perEvaluation   float64
+	}
+	sizes := func(bounds ...float64) []shape {
+		return []shape{{12, 1, 1, bounds[0]}, {12, 8, 1, bounds[1]}, {12, 32, 1, bounds[2]}}
+	}
+	mixed := func(bounds ...float64) []shape {
+		return []shape{{7, 1, 7, bounds[0]}, {12, 1, 1, bounds[1]}, {12, 8, 8, bounds[2]}, {12, 32, 32, bounds[3]}}
+	}
 	for _, tc := range []struct {
-		name          string
-		make          func(t *testing.T, p int) (Request, Binding)
-		budget        func(int) int
-		perEvaluation int
+		name   string
+		make   func(t *testing.T, p int) (Request, Binding)
+		budget func(int) int
+		shapes []shape
 	}{
-		{"SignIn/team", signInCostWorld, quadraticBudget, 26},
-		{"SignIn/account", accountSignInCostWorld, quadraticBudget, 32},
-		{"MeetBinding/team", teamCostWorld, cubicBudget, 10},
-		{"Category/account", func(t *testing.T, p int) (Request, Binding) { return accountCostWorld(t, p, false) }, cubicBudget, 10},
+		{"SignIn/team", signInCostWorld, quadraticBudget, sizes(27, 15.5, 14)},
+		{"SignIn/account", accountSignInCostWorld, quadraticBudget, sizes(33, 21.5, 20.2)},
+		{"SignIn/team/mixed", signInCostWorld, quadraticBudget, mixed(22.5, 27, 15.5, 14.2)},
+		{"SignIn/account/mixed", accountSignInCostWorld, quadraticBudget, mixed(28, 33, 21.5, 20.2)},
+		{"MeetBinding/team", teamCostWorld, cubicBudget, sizes(10, 7.5, 7.2)},
+		{"Category/account", func(t *testing.T, p int) (Request, Binding) { return accountCostWorld(t, p, false) }, cubicBudget, sizes(9.5, 7.5, 7)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var work, size [2]int
-			for i, k := range []int{1, 8} {
-				r, b := tc.make(t, p)
-				r = copies(r, k)
-				size[i] = len(r.Account.Credentials)
+			var work, size []int
+			for _, sh := range tc.shapes {
+				r, b := tc.make(t, sh.p)
+				r = mixedCopies(r, sh.totps, sh.links)
+				n := len(r.Account.Credentials)
 				var ids []string
 				var evals int
-				work[i] = visits(func() { evals = evaluations(t, tc.budget(p), func() { ids, _ = svc.Answerable(b, r) }) })
+				w := visits(func() { evals = evaluations(t, tc.budget(sh.p), func() { ids, _ = svc.Answerable(b, r) }) })
 				if len(ids) == 0 {
-					t.Fatalf("fixture n=%d: Answerable accepts nothing", size[i])
+					t.Fatalf("fixture n=%d: Answerable accepts nothing", n)
 				}
-				t.Logf("n=%d: Answerable %d evaluations, %d visits", size[i], evals, work[i])
-				if limit := tc.perEvaluation * size[i] * evals; work[i] > limit {
-					t.Fatalf("n=%d: Answerable visits %d credentials or holds in %d evaluations, beyond %d", size[i], work[i], evals, limit)
+				t.Logf("n=%d: Answerable %d evaluations, %d visits, %.2f per evaluation and credential", n, evals, w, float64(w)/float64(evals*n))
+				if limit := sh.perEvaluation * float64(n*evals); float64(w) > limit {
+					t.Fatalf("n=%d: Answerable visits %d credentials or holds in %d evaluations, beyond %.0f", n, w, evals, limit)
+				}
+				if sh.p == 12 {
+					work, size = append(work, w), append(size, n)
 				}
 			}
 			const slack = 1.5
-			if float64(work[1]) > slack*float64(size[1])/float64(size[0])*float64(work[0]) {
-				t.Fatalf("work grows faster than the account: %d credentials -> %d, %d visits -> %d", size[0], size[1], work[0], work[1])
+			for i := 1; i < len(work); i++ {
+				if float64(work[i]) > slack*float64(size[i])/float64(size[i-1])*float64(work[i-1]) {
+					t.Fatalf("work grows faster than the account: %d credentials -> %d, %d visits -> %d", size[i-1], size[i], work[i-1], work[i])
+				}
+			}
+		})
+	}
+}
+
+// The account's own readings and transitions, and the policy's readings of
+// one account, walk it a bounded number of times: at 1, 8 and 32 copies of
+// each TOTP and link of a sign-in world, beside a recovery batch and the
+// mailbox, each visits at most perCredential times the account's size and
+// grows with it at most linearly (slack as above). heldSecond, which a
+// recovery proof asks of a requirement, is measured through a fresh
+// evaluation each time (its memo would answer the second call).
+// PreparedVerification.Continue is not measured here: it needs a live
+// challenge and a verified answer, and walks the continuation's candidates
+// once.
+func TestAccountReadingsAreLinearInCredentials(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		perCredential float64
+		run           func(r Request)
+	}{
+		{"Policy.Restriction", 7.5, func(r Request) { r.Policy.Restriction(r.Account) }},
+		{"Policy.mailboxHeld", 1.5, func(r Request) {
+			r.Policy.mailboxHeld(Facts{Account: r.Account}, ScopeForOrg("Y"), r.Now, AAL1)
+		}},
+		{"Account.RecoveryPending", 2.5, func(r Request) { r.Account.RecoveryPending() }},
+		{"Account.MailedPassword", 2.5, func(r Request) { r.Account.MailedPassword("password", 2) }},
+		{"Account.AfterRemoval", 1.5, func(r Request) {
+			r.Account.AfterRemoval(r.Account.Credentials[len(r.Account.Credentials)-1], Authority{})
+		}},
+		{"Account.AfterReset", 1.5, func(r Request) {
+			r.Account.AfterReset(Credential{ID: "password", Version: 2, Method: KindPassword, Level: AAL1, Anchors: Anchors{}}, true)
+		}},
+		{"Account.AfterEnrollment", 2.5, func(r Request) {
+			r.Account.AfterEnrollment(Credential{ID: "new", Version: 1, Method: KindTOTP, Level: AAL2, Class: Symmetric, Algorithm: SHA512, Transport: TransportPQ, Anchors: Anchors{}},
+				Credential{ID: "batch", Version: 1, Method: KindRecovery, Level: AAL2, Class: Symmetric, Algorithm: HMACSHA384, Transport: TransportPQ, Anchors: Anchors{}})
+		}},
+		{"evaluation.heldSecond", 4, func(r Request) {
+			for _, req := range r.Policy.Binding {
+				evaluation{Request: r, gate: compiled, memo: &memo{}}.heldSecond(req)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var work, size []int
+			for _, k := range []int{1, 8, 32} {
+				r, _ := signInCostWorld(t, 12)
+				r = mixedCopies(r, k, k)
+				r.Account.Credentials = append(r.Account.Credentials,
+					Credential{ID: "R", Version: 1, Method: KindRecovery, Level: AAL2, Class: Symmetric, Algorithm: HMACSHA384, Transport: TransportPQ, Anchors: Anchors{}},
+					MailboxCredential(0))
+				n := len(r.Account.Credentials)
+				w := visits(func() { tc.run(r) })
+				t.Logf("n=%d: %d visits, %.2f per credential", n, w, float64(w)/float64(n))
+				if limit := tc.perCredential * float64(n); float64(w) > limit {
+					t.Fatalf("n=%d: %d visits, beyond %.0f", n, w, limit)
+				}
+				work, size = append(work, w), append(size, n)
+			}
+			const slack = 1.5
+			for i := 1; i < len(work); i++ {
+				if float64(work[i]) > slack*float64(size[i])/float64(size[i-1])*float64(work[i-1]) {
+					t.Fatalf("work grows faster than the account: %d credentials -> %d, %d visits -> %d", size[i-1], size[i], work[i-1], work[i])
+				}
 			}
 		})
 	}

@@ -321,6 +321,7 @@ func (s *Service) issue(ctx context.Context, b Binding, candidates []Credential,
 		return Prompt{}, ErrExpiredChallenge
 	}
 	var result Prompt
+	visited(len(candidates))
 	for _, c := range candidates {
 		prompt, ok := s.offer(b, c)
 		if !ok {
@@ -724,6 +725,7 @@ func (p *PreparedVerification) ContinueStep(ctx context.Context, current Binding
 		return Prompt{}, ErrLastCodeLeavesChallenge
 	}
 	next, ok := current.With(p.Proof())
+	visited(len(candidates))
 	if !ok || current.Step == nil || !p.f.Binding.equal(current) ||
 		slices.ContainsFunc(candidates, func(c Credential) bool { return c.Method.primary() }) {
 		return Prompt{}, ErrExpiredChallenge

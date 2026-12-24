@@ -66,10 +66,19 @@ func (p Policy) AtRisk(r Request, w Warning, f Facts) bool {
 }
 
 func (p Policy) Restriction(a Account) string {
+	// The account trust is read once: each primary's trust reads it.
+	var trust Anchors
+	read := false
+	accountTrust := func() Anchors {
+		if !read {
+			trust, read = a.AccountTrust(), true
+		}
+		return trust
+	}
 	usable := false
 	visited(len(a.Credentials))
 	for _, c := range a.Credentials {
-		if c.Unusable || !c.Method.primary() || !a.Trusts(AccountScope(), c.Anchors) {
+		if c.Unusable || !c.Method.primary() || !a.trusts(AccountScope(), c.Anchors, accountTrust) {
 			continue
 		}
 		if p.acceptedAt(c.Proof(p.asOf), PlatformScope(), "", p.asOf) || c.Designated {
@@ -81,7 +90,9 @@ func (p Policy) Restriction(a Account) string {
 	}
 	for _, r := range p.Binding {
 		visited(len(a.Credentials))
-		if !slices.ContainsFunc(a.Credentials, func(c Credential) bool { return c.Method.primary() && !c.Unusable && a.Trusts(r.Scope, c.Anchors) }) {
+		if !slices.ContainsFunc(a.Credentials, func(c Credential) bool {
+			return c.Method.primary() && !c.Unusable && a.trusts(r.Scope, c.Anchors, accountTrust)
+		}) {
 			return "primary_untrusted"
 		}
 		if r.Minimum == PhishingResistant {

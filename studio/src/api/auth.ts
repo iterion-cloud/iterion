@@ -113,6 +113,13 @@ interface ApiErrorBody {
   [k: string]: unknown;
 }
 
+// SIGN_IN_POLICY_NOT_MET answers a sign-in the MFA policy asks a further
+// proof of when no method the account holds can be offered after it
+// (403 mfa_policy_not_met): the user signs in another way or asks an
+// administrator.
+export const SIGN_IN_POLICY_NOT_MET =
+  "Your sign-in policy asks for a further proof that none of your sign-in methods can give after this sign-in. Sign in another way, such as with an SSO identity connected to this account, or ask your administrator.";
+
 async function send<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   if (!headers.has("Content-Type")) headers.set("Content-Type", "application/json");
@@ -131,7 +138,9 @@ async function send<T>(path: string, init?: RequestInit): Promise<T> {
     }
     const msg = body?.error_code === "mfa_state_unknown"
       ? "MFA status is unavailable. Try again when the server can check your sign-in requirements."
-      : body?.error ?? body?.message ?? res.statusText;
+      : body?.error_code === "mfa_policy_not_met"
+        ? SIGN_IN_POLICY_NOT_MET
+        : body?.error ?? body?.message ?? res.statusText;
     const err = new ApiError(msg || `HTTP ${res.status}`, res.status, body);
     throw err;
   }

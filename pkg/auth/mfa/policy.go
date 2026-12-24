@@ -1,6 +1,7 @@
 package mfa
 
 import (
+	"fmt"
 	"slices"
 	"time"
 )
@@ -202,12 +203,8 @@ func (e evaluation) offers(req Requirement) []string {
 // offersAny reports whether offers(req) lists anything, stopping at the
 // first pair that meets req.
 func (e evaluation) offersAny(req Requirement) bool {
-	found := false
-	e.eachPair(req, func(c Credential) bool { return e.offerable(c, req) }, func(_, _ string) bool {
-		found = true
-		return false
-	})
-	return found
+	_, any := e.eachPair(req, func(c Credential) bool { return e.offerable(c, req) }, false)
+	return any
 }
 
 // floorOffers is offers for a floor judged under required, the requirement
@@ -223,40 +220,136 @@ func (e evaluation) floorOffers(req Requirement, required Level) []string {
 // An offer is useful only if a fresh pair, after re-anchoring together,
 // would meet the requirement. The projection never commits the plan.
 func (e evaluation) pairs(req Requirement, second func(Credential) bool) []string {
-	var ids []string
-	e.eachPair(req, second, func(primary, factor string) bool {
-		ids = append(ids, primary, factor)
-		return true
-	})
+	ids, _ := e.eachPair(req, second, true)
 	return ids
 }
 
-// eachPair calls found with each primary and second credential whose fresh
-// pair meets req, in the account's order, until found returns false. The
-// second credentials are chosen once, so the work is the account's size
-// plus the primaries times the seconds, not the primaries times the size.
-func (e evaluation) eachPair(req Requirement, second func(Credential) bool, found func(primary, factor string) bool) {
+// eachPair judges the fresh pairs of a primary and a second credential
+// against req: it reports whether one meets req and, when list is set,
+// lists in the account's order each primary and second credential of a
+// pair that meets it. Credentials of one profile (credentialProfile: every
+// field the evaluator reads and every relation of the ID with the
+// request), whose IDs lead find to credentials of one profile, are
+// interchangeable for narrow and meets, so one pair is judged per primary
+// profile and second profile and its verdict extends to every credential
+// of both: the work is linear in the account's size plus the distinct
+// primary profiles times the distinct second profiles. narrow reads two
+// proofs of one ID as one credential, so an account where a primary and a
+// second credential share an ID has every pair judged on its own.
+func (e evaluation) eachPair(req Requirement, second func(Credential) bool, list bool) ([]string, bool) {
+	n := len(e.Account.Credentials)
+	isSecond := make([]bool, n)
+	seconds, sharedID := 0, false
+	primaryIDs, secondIDs := map[string]bool{}, map[string]bool{}
+	first := make(map[string]int, n)
 	visited(len(e.Account.Credentials))
-	var seconds []Credential
-	for _, f := range e.Account.Credentials {
-		if second(f) {
-			seconds = append(seconds, f)
+	for i, c := range e.Account.Credentials {
+		if _, ok := first[c.ID]; !ok {
+			first[c.ID] = i
+		}
+		switch {
+		case second(c):
+			isSecond[i] = true
+			seconds++
+			secondIDs[c.ID] = true
+			sharedID = sharedID || primaryIDs[c.ID]
+		case c.Method.primary() && !c.Unusable:
+			primaryIDs[c.ID] = true
+			sharedID = sharedID || secondIDs[c.ID]
 		}
 	}
-	if len(seconds) == 0 {
-		return
+	if seconds == 0 {
+		return nil, false
 	}
-	visited(len(e.Account.Credentials))
-	for _, p := range e.Account.Credentials {
-		if !p.Method.primary() || p.Unusable {
-			continue
+	meets := func(p, f Credential) bool {
+		pair, _ := e.narrow([]Proof{p.Proof(e.Now), f.Proof(e.Now)})
+		return e.meets(req, pair)
+	}
+	pairable := func(i int) bool {
+		c := e.Account.Credentials[i]
+		return isSecond[i] || c.Method.primary() && !c.Unusable
+	}
+	// group[i] is credential i's profile among the primaries, or among the
+	// second credentials; primaries and secondaries hold one credential of
+	// each profile, the first in the account's order.
+	group := make([]int, n)
+	var primaries, secondaries []Credential
+	if sharedID {
+		// One profile per credential: every pair is judged.
+		visited(len(e.Account.Credentials))
+		for i, c := range e.Account.Credentials {
+			switch {
+			case isSecond[i]:
+				group[i] = len(secondaries)
+				secondaries = append(secondaries, c)
+			case pairable(i):
+				group[i] = len(primaries)
+				primaries = append(primaries, c)
+			}
 		}
-		visited(len(seconds))
-		for _, f := range seconds {
-			pair, _ := e.narrow([]Proof{p.Proof(e.Now), f.Proof(e.Now)})
-			if e.meets(req, pair) && !found(p.ID, f.ID) {
-				return
+	} else {
+		// A credential's key is its profile and, as narrow and meets read
+		// a proof's credential through its ID (find: the account's first
+		// credential of that ID), that credential's profile and whether
+		// the proof matches it.
+		awards := make(map[string][]Award, len(e.Policy.awards))
+		for _, a := range e.Policy.awards {
+			awards[a.ID] = append(awards[a.ID], a)
+		}
+		profile := make([]string, n)
+		profileOf := func(i int) string {
+			if profile[i] == "" {
+				c := e.Account.Credentials[i]
+				profile[i] = credentialProfile(e.Request, c, "", awards[c.ID])
+			}
+			return profile[i]
+		}
+		primaryGroup, secondGroup := map[string]int{}, map[string]int{}
+		visited(len(e.Account.Credentials))
+		for i, c := range e.Account.Credentials {
+			if !pairable(i) {
+				continue
+			}
+			into, groups := &primaries, primaryGroup
+			if isSecond[i] {
+				into, groups = &secondaries, secondGroup
+			}
+			found := e.Account.Credentials[first[c.ID]]
+			key := fmt.Sprintf("%s\x00%s\x00%t", profileOf(i), profileOf(first[c.ID]),
+				found.Version == c.Version && found.Method == c.Method && c.Anchors.Equal(found.Anchors))
+			g, ok := groups[key]
+			if !ok {
+				g = len(*into)
+				groups[key] = g
+				*into = append(*into, c)
+			}
+			group[i] = g
+		}
+	}
+	primaryMet, secondMet := make([]bool, len(primaries)), make([]bool, len(secondaries))
+	any := false
+	visited(len(primaries))
+	for gp, p := range primaries {
+		visited(len(secondaries))
+		for gs, f := range secondaries {
+			if meets(p, f) {
+				if !list {
+					return nil, true
+				}
+				primaryMet[gp], secondMet[gs], any = true, true, true
 			}
 		}
 	}
+	if !list || !any {
+		return nil, any
+	}
+	var ids []string
+	visited(len(e.Account.Credentials))
+	for i, c := range e.Account.Credentials {
+		switch {
+		case isSecond[i] && secondMet[group[i]], !isSecond[i] && pairable(i) && primaryMet[group[i]]:
+			ids = append(ids, c.ID)
+		}
+	}
+	return ids, true
 }

@@ -55,7 +55,10 @@ func visited(n int) {
 // stays refused, neither restricted nor offered an enrolment
 // (TestOfferSearchResidualBeyondTheLength). At a sign-in, the ticket leaves
 // out an answer whose every ceremony is longer and accepts the others
-// (TestSignInResidualWithholdsTheAnswerThatNeedsFourMore). A longer chain
+// (TestSignInResidualWithholdsTheAnswerThatNeedsFourMore); a sign-in left
+// with no answer to offer issues no ticket and is refused
+// auth.ErrPolicyNotMet, 403 mfa_policy_not_met
+// (TestPasswordSignInWithNothingAnswerableIsRefusedPolicyNotMet). A longer chain
 // needs a larger constant, and the cost grows as the number of distinct
 // credential profiles to that power.
 const MaxFurtherAnswers = 3
@@ -133,7 +136,7 @@ func newProfiles(r Request, primary string) profiles {
 	for _, a := range r.Policy.awards {
 		awards[a.ID] = append(awards[a.ID], a)
 	}
-	visited(n)
+	visited(len(r.Account.Credentials))
 	for i, c := range r.Account.Credentials {
 		ps.byID[c.ID] = credentialProfile(r, c, primary, awards[c.ID])
 		if _, ok := ps.index[c.ID]; !ok {

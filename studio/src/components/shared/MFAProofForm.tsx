@@ -14,20 +14,35 @@ interface ProofProps {
 
 const emailedCode = /^[0-9]{8}$/;
 
+// asciiDigits writes every decimal digit (\p{Nd}) of text as its ASCII
+// digit. Unicode assigns decimal digits only in runs of ten code points
+// holding 0 to 9, so a digit's value is the number of decimal digits just
+// before it, modulo ten.
+function asciiDigits(text: string) {
+  return text.replace(/\p{Nd}/gu, (digit) => {
+    const at = digit.codePointAt(0)!;
+    let before = 0;
+    while (/^\p{Nd}$/u.test(String.fromCodePoint(at - before - 1))) before++;
+    return String(before % 10);
+  });
+}
+
 // emailedCodeDigits reads what was typed or pasted (NFKC-normalised, so
-// full-width digits count) as the emailed code. Text made only of digits,
-// spaces, punctuation and invisible format characters, holding at most
-// eight digits, reads as those digits: a code typed so far ("1234 5678").
-// Any other text — a letter, a symbol, a compatibility number such as "⑳"
-// that NFKC turns into digits — reads as its one run of eight digits
-// between non-digits ("is 12345678.", "Tue, 24 Dec 2026, code 12345678"),
-// and with no such run, or several, it stays as it is and the form keeps
-// Verify disabled: a wrong guess would spend one of the challenge's
-// attempts, and a selection from inside the code to the expiry ("5678. It
-// expires at 15:04") holds eight scattered digits. The field carries no
-// maxlength, which a browser applies to a paste before the digits are read.
+// full-width digits count, and every script's decimal digits written as
+// ASCII, so "١٢٣٤" reads "1234") as the emailed code. Text made only of
+// digits, spaces, punctuation and invisible format characters, holding at
+// most eight digits, reads as those digits: a code typed so far
+// ("1234 5678"). Any other text — a letter, a symbol, a compatibility
+// number such as "⑳" that NFKC turns into digits — reads as its one run of
+// eight digits between non-digits ("is 12345678.", "Tue, 24 Dec 2026, code
+// 12345678"), and with no such run, or several, it stays as it is and the
+// form keeps Verify disabled: a wrong guess would spend one of the
+// challenge's attempts, and a selection from inside the code to the expiry
+// ("5678. It expires at 15:04") holds eight scattered digits. The field
+// carries no maxlength, which a browser applies to a paste before the
+// digits are read.
 function emailedCodeDigits(value: string) {
-  const text = value.normalize("NFKC");
+  const text = asciiDigits(value.normalize("NFKC"));
   const digits = text.replace(/[^0-9]/g, "");
   if (digits.length <= 8 && /^[\p{Nd}\p{Z}\p{P}\p{Cf}\s]*$/u.test(value)) return digits;
   const runs = text.match(/(?<![0-9])[0-9]{8}(?![0-9])/g) ?? [];

@@ -102,6 +102,7 @@ func (s *search) candidates(r Request) []string {
 	pool := slices.DeleteFunc(slices.Clone(r.Account.Credentials), func(c Credential) bool {
 		return !allowed(c) || c.Method.primary()
 	})
+	visited(len(pool))
 	slices.SortFunc(pool, func(a, b Credential) int { return strings.Compare(a.ID, b.ID) })
 	var reaches func(proofs []Proof, need string) bool
 	reaches = func(proofs []Proof, need string) bool {

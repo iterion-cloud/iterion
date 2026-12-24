@@ -2284,6 +2284,8 @@ func desktopSSORefusal(code, provider string) string {
 		return "your administrator requires a password change before your next sign-in — set one with the emailed reset link, or ask your administrator"
 	case "credential_limit":
 		return "this account already holds as many authenticators and connected SSO identities as it may, so this " + provider + " identity can't be connected to it — sign in another way, with your password or an SSO identity already connected, then remove one from Account settings"
+	case "policy_not_met":
+		return "your sign-in policy asks for a further proof that none of your sign-in methods can give after signing in with " + provider + " — sign in another way, with your password or another SSO identity connected to this account, or ask your administrator"
 	case "state_expired":
 		return "the sign-in took too long or the link was reused — please start again"
 	case "agent_binding":

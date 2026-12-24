@@ -201,15 +201,23 @@ a factor nor disconnect a link, so the cap would leave it no way out) passes
 while the account holds at most one past the cap, or, whatever it holds,
 while it has no second factor or recovery codes yet. Together they take an
 account at most two past the cap; an account that held more before the cap
-applied enrolls once. Every request of a session that owes a step-up runs an
-offer search whose cost grows with the cube of the account's distinct
-credentials, which is what the cap bounds. The search offers an answer only
-when at most three answers beyond those already verified complete the
-ceremony; a requirement that only a longer chain meets is refused
-`403 step_up_required` with no challenge. An account already above
-it keeps every credential it holds and pays a dearer search: with 28 TOTPs,
-twice the default cap, a requirement step-up's offer search ran 4,001
-evaluations in 240 ms, against 565 in 23 ms with 14.
+applied passes what it held by one at most; it re-enrolls that way after
+removing all its factors. Every request of a session that owes a step-up runs
+an offer search whose cost grows with the cube of the account's distinct
+credentials, which is what the cap bounds; copies of a credential that differ
+in nothing the policy reads add work in proportion to their number only. The
+search offers an answer only when at most three answers beyond those already
+verified complete the ceremony; a requirement that only a longer chain meets
+is refused `403 step_up_required` with no challenge, and a sign-in left with
+no answer to offer is refused `403 mfa_policy_not_met` with no challenge (an
+SSO sign-in returns to the sign-in page with `sso_error=policy_not_met`). An
+account already above the cap, through credentials it held before the cap
+applied or a raised `ITERION_AUTH_MAX_ACCOUNT_CREDENTIALS`, keeps every
+credential it holds and pays a dearer search: with 28 TOTPs, twice the default
+cap, a requirement step-up's offer search runs 4,001 evaluations, against 565
+with 14; a sign-in for an account holding 96 copies of an SSO link and 96
+TOTPs, eight copies each of twelve, runs 140 evaluations, as many as with one
+copy of that link.
 
 #### Plan and verify MFA policy
 

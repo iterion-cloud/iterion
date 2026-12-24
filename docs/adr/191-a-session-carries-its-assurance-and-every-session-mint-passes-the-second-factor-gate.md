@@ -455,7 +455,9 @@ anchors, its writers and its removers.
     mailbox. A requirement that only a longer chain meets gets no offer: afterwards the request
     is refused `step_up_required` with no challenge, and the session is neither restricted nor
     offered an enrolment for it; at sign-in, the challenge leaves out an answer, a held factor
-    included, whose every ceremony is longer, and offers the others;
+    included, whose every ceremony is longer, and offers the others, and a sign-in left with no
+    answer to offer is refused `403 mfa_policy_not_met` with no challenge (an SSO sign-in lands
+    on `sso_error=policy_not_met`);
   - otherwise the request reaches only the restricted credential (§4), and the gate offers the
     enrolment of a factor that would count there, or says why none can: every primary credential
     carries an anchor that level does not trust, or that level accepts no method the account can
