@@ -224,11 +224,20 @@ func (s *FilesystemRunStore) Root() string { return s.root }
 // one may take (maxNewRunIDBytes) stays readable and deletable.
 const maxFilesystemRunIDBytes = 255
 
-// maxNewRunIDBytes is the longest ID a run is created or born under: a file
-// name (maxFilesystemRunIDBytes) less the ".lock" suffix git writes beside a
-// ref it updates. A run's default storage branch is the ref
+// maxNewRunIDBytes is the longest ID the creation port (newRunFromSpec) and a
+// birth reservation (BeginRunBirth) take for a new run: a file name
+// (maxFilesystemRunIDBytes) less the ".lock" suffix git writes beside a ref
+// it updates. A run's default storage branch is the ref
 // refs/heads/iterion/run/<id>, whose last component is the run ID, and git
 // locks it as <id>.lock: a longer ID leaves the run without its branch.
+//
+// It bounds the run ID alone, for that branch lock. A whole-document birth,
+// SaveRun of an ID no run is stored under, is bounded by
+// maxFilesystemRunIDBytes only, as every write is. A name the store derives
+// from the run ID and more is bounded by neither: an interaction's file is
+// named after its ID, <runID>_<node> with an iteration or a loop path
+// appended inside a loop, so a run under either bound can still pause on an
+// interaction no file can be named after.
 const maxNewRunIDBytes = maxFilesystemRunIDBytes - len(".lock")
 
 // errRunIDTooLong refuses a run ID longer than a file name may be, before
@@ -237,10 +246,10 @@ func errRunIDTooLong(id string) error {
 	return fmt.Errorf("store: run id is %d bytes, longer than a file name may be (%d): %w", len(id), maxFilesystemRunIDBytes, ErrInvalidRunID)
 }
 
-// newRunIDRefusal refuses the ID of a run being created or born when it is
-// longer than maxNewRunIDBytes, naming the limit and why. It is
-// ErrInvalidRunID and ErrInvalidRunDataIdentity, as every other refusal of
-// a creation's run ID by its length.
+// newRunIDRefusal refuses the ID of a run the creation port creates or a
+// reservation births when it is longer than maxNewRunIDBytes, naming the
+// limit and why. It is ErrInvalidRunID and ErrInvalidRunDataIdentity, as
+// every other refusal of a creation's run ID by its length.
 func newRunIDRefusal(id string) error {
 	if len(id) <= maxNewRunIDBytes {
 		return nil

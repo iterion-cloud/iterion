@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -27,9 +28,9 @@ func TestCreateRunRefusesAnIDTooLongForItsStreams(t *testing.T) {
 	}
 }
 
-// A new run's ID leaves room for the ".lock" git writes beside the run's
-// storage branch (refs/heads/iterion/run/<id>): 250 bytes are created, 251
-// are refused at creation, typed, the refusal naming the limit and why. A run
+// A run CreateRun creates leaves room for the ".lock" git writes beside the
+// run's storage branch (refs/heads/iterion/run/<id>): 250 bytes are created,
+// 251 are refused at creation, typed, the refusal naming the limit and why. A run
 // already stored under an ID of 251 to 255 bytes — the file name bound, which
 // every read and write keeps — stays readable, writable and deletable.
 func TestCreateRunBoundsANewRunIDBelowItsBranchLockName(t *testing.T) {
@@ -150,5 +151,25 @@ func storedUnder(t *testing.T, s *FilesystemRunStore, id string) {
 	}
 	if err := os.WriteFile(s.runJSONPath(id), raw, filePerm); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The stream open refuses, before any syscall, a run ID longer than a file
+// name may be — single-byte or multi-byte — typed ErrInvalidRunDataIdentity
+// and ErrInvalidRunID and naming the bound, never the OS's ENAMETOOLONG. The
+// refusal is the one every filesystem site shares (sanitizePathComponent).
+func TestOpenFilesystemStreamRefusesAnIDLongerThanAFileName(t *testing.T) {
+	s := tmpStore(t)
+	for _, id := range []string{strings.Repeat("x", maxFilesystemRunIDBytes+1), strings.Repeat("é", 128), strings.Repeat("x", 4096)} {
+		sel, observed, err := s.OpenFilesystemStream(t.Context(), id, FilesystemStreamOpenOptions{})
+		if sel != nil || observed {
+			t.Fatalf("OpenFilesystemStream of a %d-byte ID opened a selection (observed %v)", len(id), observed)
+		}
+		if !errors.Is(err, ErrInvalidRunDataIdentity) || !errors.Is(err, ErrInvalidRunID) || errors.Is(err, syscall.ENAMETOOLONG) {
+			t.Fatalf("OpenFilesystemStream of a %d-byte ID = %v, want ErrInvalidRunDataIdentity and ErrInvalidRunID, not ENAMETOOLONG", len(id), err)
+		}
+		if want := strconv.Itoa(len(id)) + " bytes, longer than a file name may be (" + strconv.Itoa(maxFilesystemRunIDBytes) + ")"; !strings.Contains(err.Error(), want) {
+			t.Fatalf("OpenFilesystemStream of a %d-byte ID says %q, want %q", len(id), err, want)
+		}
 	}
 }

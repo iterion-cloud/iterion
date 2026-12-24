@@ -86,8 +86,8 @@ func (s *FilesystemRunStore) SealRunLaunch(ctx context.Context, p *RunLaunchPrei
 // lock; it re-reads the policy and the parent (LaunchResolution.Verify) under
 // the store lock it publishes in, as a sealed birth's Insert does.
 func (s *FilesystemRunStore) newRunFromSpec(ctx context.Context, p *RunLaunchPreimage) (*Run, *LaunchResolution, error) {
-	// A run this store could not stream, nor hold its storage branch for,
-	// is never created.
+	// This port creates no run this store could not stream, nor hold its
+	// storage branch for.
 	if err := newRunIDRefusal(p.spec.ID); err != nil {
 		return nil, nil, err
 	}
