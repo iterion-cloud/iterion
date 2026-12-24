@@ -115,7 +115,12 @@ func (s *Server) autofixForRunID(ctx context.Context, runID, via string) error {
 		// whose panic has no recover above it.
 		return nil
 	}
-	run, err := s.cfg.Store.LoadRun(store.WithoutTenantFilter(ctx), runID)
+	// The run is read through the read door (store.ObserveRunFrom), so an
+	// Exact run is judged rather than refused. The lane writes nothing to the
+	// run it reads: the read takes no run write lock, and every later step
+	// keeps the handler's context, since the fixer it may launch is another
+	// run.
+	_, run, err := store.ObserveRunFrom(store.WithoutTenantFilter(ctx), s.cfg.Store, runID, store.LockFreeObservation())
 	if err != nil || run == nil {
 		// Same accounting as the reconciler's offer: an unreadable run is an
 		// attempt that did none of its work, and the cause is the store's

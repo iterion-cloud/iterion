@@ -2090,11 +2090,15 @@ func (s *Server) stopRunsForDeadPR(ctx context.Context, cfg webhooks.Config, met
 // Fails OPEN (true) when the run cannot be read: a store blip must not
 // strand a live run on a dead pull request, and both actions are no-ops
 // on a settled run anyway.
+//
+// The run is read through the read door (store.ObserveRunFrom), without its
+// write lock: the judgment writes nothing to the run, and the stop that
+// follows makes its own writes.
 func (s *Server) runIsStoppable(ctx context.Context, runID string) bool {
 	if s.cfg.Store == nil {
 		return true
 	}
-	run, err := s.cfg.Store.LoadRun(store.WithoutTenantFilter(ctx), runID)
+	_, run, err := store.ObserveRunFrom(store.WithoutTenantFilter(ctx), s.cfg.Store, runID, store.LockFreeObservation())
 	if err != nil || run == nil {
 		return true
 	}

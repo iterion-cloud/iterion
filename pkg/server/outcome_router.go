@@ -186,7 +186,12 @@ func (s *Server) routeOutcomeOfferBefore(ctx context.Context, runID string, upda
 	if rds == nil {
 		return
 	}
-	run, err := s.cfg.Store.LoadRun(store.WithoutTenantFilter(ctx), runID)
+	// The run is read through the read door (store.ObserveRunFrom), with its
+	// default observation: the route-decision claim and finish and the merge
+	// write this run, under the binding the door returns (tctx below), and
+	// the re-read under the claim and the merge refuse a successor born
+	// under the ID since.
+	bound, run, err := store.ObserveRunFrom(store.WithoutTenantFilter(ctx), s.cfg.Store, runID)
 	if err != nil {
 		// The only silent exit that would hide a STORE failure, not a
 		// non-candidate — every other refusal below is a judgment on a
@@ -279,7 +284,7 @@ func (s *Server) routeOutcomeOfferBefore(ctx context.Context, runID string, upda
 	}
 
 	// --- One decision per episode: the registry claim. ---
-	tctx := store.WithIdentity(store.WithoutTenantFilter(ctx), run.TenantID, outcomeRouterName)
+	tctx := store.WithIdentity(bound, run.TenantID, outcomeRouterName)
 	staleBefore := time.Now().Add(-store.RouteClaimLease)
 	claimed, existing, err := rds.ClaimRouteDecision(tctx, store.RouteDecision{
 		RunID:      run.ID,
@@ -319,9 +324,11 @@ func (s *Server) routeOutcomeOfferBefore(ctx context.Context, runID string, upda
 	// Re-read the run under the claim before any effect: the claim
 	// serialises DECISIONS, not the run document — an operator resume
 	// or a new episode landing between the guards above and this point
-	// must void the action, not race it.
+	// must void the action, not race it. The re-read goes through the door
+	// under tctx, which carries the binding of the run decided on: a
+	// successor born under the ID, or a deletion begun, reads as moved.
 	if decision == routing.DecisionMerge {
-		fresh, ferr := s.cfg.Store.LoadRun(tctx, run.ID)
+		_, fresh, ferr := store.ObserveRunFrom(tctx, s.cfg.Store, run.ID)
 		if ferr != nil || fresh == nil ||
 			fresh.Status != store.RunStatusFinished ||
 			fresh.OutcomeSeq != run.OutcomeSeq ||
