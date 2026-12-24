@@ -60,6 +60,7 @@ var registryRows = []Var{
 	{Name: "ITERION_ASSISTANT_EDITOR_MAX_SOURCE", Class: Guard, Type: Int},
 	{Name: "ITERION_ASSISTANT_PYTHON", Class: Guard, Type: Path},
 	{Name: "ITERION_AUTH_FORWARDED_HEADER", Class: Credential, Type: String, Note: "the header naming a request's client, read for the audit IP and the auth rate-limit key: the AUTH namespace and the HEADER segment read as a credential"},
+	{Name: "ITERION_AUTH_MAX_ACCOUNT_CREDENTIALS", Class: Credential, Type: Int, Note: "the cap on the second factors and SSO links an account holds together, which bounds the offer search: the AUTH namespace and the CREDENTIALS segment read as a credential"},
 	{Name: "ITERION_AUTH_TRUSTED_AUTO_LINK_PROVIDERS", Class: Credential, Type: CSV, Note: "the OIDC providers trusted to auto-link an account: the AUTH namespace reads as a credential"},
 	{Name: "ITERION_AUTH_TRUSTED_PROXY_CIDRS", Class: Credential, Type: CSV, Note: "the proxies whose forwarded header is trusted: the AUTH namespace reads as a credential"},
 	{Name: "ITERION_AUTH_TRUSTED_PROXY_HOPS", Class: Credential, Type: Int, Note: "how many trusted proxies append to the forwarded header: the AUTH namespace reads as a credential"},
