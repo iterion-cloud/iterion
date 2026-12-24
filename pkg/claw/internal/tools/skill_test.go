@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -207,6 +208,136 @@ func TestExecuteSkill_EncodedFrontmatterKeepsItsGuard(t *testing.T) {
 			}
 			if strings.Contains(payload.Prompt, "---") || strings.Contains(payload.Prompt, "disable-model-invocation") || !strings.HasPrefix(payload.Prompt, "Body.") {
 				t.Errorf("prompt = %q, want the body alone, the header kept out", payload.Prompt)
+			}
+		})
+	}
+}
+
+// A SKILL.md header in each `allowed-tools` shape the Claude Code skill docs
+// publish — a YAML list, or a string of entries separated by commas or
+// blanks — keeps its frontmatter, and so does a header where a value's YAML
+// shape is not its field's (an unquoted `argument-hint: [issue-number]` is a
+// list). Read as body, the header loses `disable-model-invocation: true` —
+// the model invokes a skill its author reserved to the user — and reaches
+// the model inside the prompt; the invocation handed to the conversation
+// loop loses the `allowed-tools` narrowing. The walked and the pinned
+// resolutions share the parse, so both are driven.
+//
+// Mutation: decode the header with yaml.Unmarshal into SkillFrontmatter,
+// any error a fallback, and every string row serves the model-invoked call;
+// drop the allowed-tools rewrite alone and the string rows keep the guard
+// but read allowed_tools nil; refuse a *yaml.TypeError alone and
+// hint-list serves the model-invoked call; split on commas only and the
+// blank rows read one entry; split inside parentheses too and
+// docs-patterns and pattern-comma cut their patterns; drop the alias case
+// and alias reads allowed_tools nil.
+func TestExecuteSkill_DocumentedHeaderShapesKeepTheGuard(t *testing.T) {
+	header := func(open, tools string) string {
+		return open + "\ndescription: user-only\ndisable-model-invocation: true\nallowed-tools: " + tools + "\n---\nBody.\n"
+	}
+	for _, tc := range []struct {
+		name, content string
+		want          []string
+	}{
+		{"list", header("---", "[Read, Grep]"), []string{"Read", "Grep"}},
+		{"comma", header("---", "Read, Grep, Glob"), []string{"Read", "Grep", "Glob"}},
+		{"comma-bom", header("\ufeff---", "Read, Grep, Glob"), []string{"Read", "Grep", "Glob"}},
+		{"comma-open-space", header("--- ", "Read, Grep, Glob"), []string{"Read", "Grep", "Glob"}},
+		{"comma-crlf", strings.ReplaceAll(header("---", "Read, Grep, Glob"), "\n", "\r\n"), []string{"Read", "Grep", "Glob"}},
+		{"blank", header("---", "Read Grep"), []string{"Read", "Grep"}},
+		{"blank-literal-block", header("---", "|\n  Read\n  Grep"), []string{"Read", "Grep"}},
+		{"docs-patterns", header("---", "Bash(git add *) Bash(git commit *) Bash(git status *)"), []string{"Bash(git add *)", "Bash(git commit *)", "Bash(git status *)"}},
+		{"pattern-comma", header("---", "Bash(git add, commit), Read"), []string{"Bash(git add, commit)", "Read"}},
+		{"quoted", header("---", `"Read, Grep"`), []string{"Read", "Grep"}},
+		{"single", header("---", "Bash"), []string{"Bash"}},
+		{"alias", "---\ndescription: user-only\nreadonly: &ro Read, Grep\ndisable-model-invocation: true\nallowed-tools: *ro\n---\nBody.\n", []string{"Read", "Grep"}},
+		{"hint-list", "---\ndescription: user-only\nargument-hint: [issue-number]\ndisable-model-invocation: true\nallowed-tools: [Read]\n---\nBody.\n", []string{"Read"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			t.Setenv("HOME", t.TempDir())
+			skillFile := filepath.Join(tmp, ".claude", "skills", "guarded", "SKILL.md")
+			if err := os.MkdirAll(filepath.Dir(skillFile), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(skillFile, []byte(tc.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			input := map[string]any{"skill": "guarded"}
+
+			if out, err := ExecuteSkill(input, tmp); err == nil {
+				t.Errorf("model-invoked ExecuteSkill served a disable-model-invocation skill: %s", out)
+			}
+			if out, err := ExecuteSkillPinned(input, map[string]string{"guarded": skillFile}); err == nil {
+				t.Errorf("model-invoked ExecuteSkillPinned served a disable-model-invocation skill: %s", out)
+			}
+
+			out, inv, err := ExecuteSkillEx(input, tmp, true)
+			if err != nil {
+				t.Fatalf("user-invoked ExecuteSkillEx: %v", err)
+			}
+			if !slices.Equal(inv.Frontmatter.AllowedTools, tc.want) {
+				t.Errorf("invocation allowed-tools = %#v, want %#v", inv.Frontmatter.AllowedTools, tc.want)
+			}
+			var payload struct {
+				Description  string   `json:"description"`
+				AllowedTools []string `json:"allowed_tools"`
+				Prompt       string   `json:"prompt"`
+			}
+			if err := json.Unmarshal([]byte(out), &payload); err != nil {
+				t.Fatalf("payload is not JSON: %v", err)
+			}
+			if payload.Description != "user-only" {
+				t.Errorf("description = %q, want the frontmatter's", payload.Description)
+			}
+			if !slices.Equal(payload.AllowedTools, tc.want) {
+				t.Errorf("allowed_tools = %#v, want %#v", payload.AllowedTools, tc.want)
+			}
+			if strings.Contains(payload.Prompt, "---") || strings.Contains(payload.Prompt, "disable-model-invocation") || !strings.HasPrefix(payload.Prompt, "Body.") {
+				t.Errorf("prompt = %q, want the body alone, the header kept out", payload.Prompt)
+			}
+		})
+	}
+}
+
+// A block that is blank, null or only a comment is an empty header; a null
+// `allowed-tools` declares no list. A block that YAML reads as a string or a
+// list is no header at all: a SKILL.md opening with a Markdown horizontal
+// rule keeps the text under it.
+//
+// Mutation: report false for a document without content and blank-block
+// and comment-only read as no header; decode a string or list
+// root with its type error accepted and string-block and list-block lose
+// their text; rewrite a null `allowed-tools` as an empty list and null-tools
+// reads []string{}.
+func TestParseSkill_HeaderShapesOtherThanAMapping(t *testing.T) {
+	for _, tc := range []struct {
+		name, content string
+		header        bool
+	}{
+		{"blank-block", "---\n\n---\nBody.\n", true},
+		{"null-block", "---\n~\n---\nBody.\n", true},
+		{"comment-only", "---\n# reserved\n---\nBody.\n", true},
+		{"null-tools", "---\nallowed-tools:\n---\nBody.\n", true},
+		{"string-block", "---\nRead the notes first.\n---\nBody.\n", false},
+		{"list-block", "---\n- Read the notes first.\n---\nBody.\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			front, body, ok := parseSkill([]byte(tc.content))
+			if ok != tc.header {
+				t.Fatalf("parseSkill header = %v, want %v (body %q)", ok, tc.header, body)
+			}
+			if !tc.header {
+				if body != tc.content {
+					t.Errorf("body = %q, want the whole content", body)
+				}
+				return
+			}
+			if body != "Body.\n" {
+				t.Errorf("body = %q, want the text after the block", body)
+			}
+			if front.AllowedTools != nil {
+				t.Errorf("AllowedTools = %#v, want nil (no list declared)", front.AllowedTools)
 			}
 		})
 	}

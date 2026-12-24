@@ -2,6 +2,7 @@ package tools
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -339,7 +340,8 @@ func splitSkillName(name string) (plugin, skill string, namespaced bool) {
 // and an editor's leftovers, not its text: read as text, a SKILL.md saved
 // with either loses its `disable-model-invocation:` guard and hands its
 // header to the model as prompt.
-// On malformed YAML, it silently falls back to the legacy mode.
+// A block decodeSkillHeader does not read as a header — not YAML, or YAML
+// that is a list or a string — leaves the whole content as the body.
 func parseSkill(content []byte) (SkillFrontmatter, string, bool) {
 	text := string(content)
 	unmarked := strings.TrimPrefix(text, "\ufeff")
@@ -360,11 +362,94 @@ func parseSkill(content []byte) (SkillFrontmatter, string, bool) {
 	body := rest[after:]
 	body = strings.TrimPrefix(body, "\n")
 
-	var front SkillFrontmatter
-	if err := yaml.Unmarshal([]byte(yamlBlock), &front); err != nil {
+	front, ok := decodeSkillHeader([]byte(yamlBlock))
+	if !ok {
 		return SkillFrontmatter{}, text, false
 	}
 	return front, body, true
+}
+
+// decodeSkillHeader decodes the YAML between a SKILL.md's delimiters. It
+// reports false when the block is not YAML, or is YAML that is neither
+// empty, null nor a mapping.
+//
+// A mapping is the skill's header even where a value's shape is not its
+// field's: yaml.v3 fills every field it can read before it reports the
+// others (*yaml.TypeError), and the header keeps those fields. An unquoted
+// `argument-hint: [issue-number]` is a YAML list, not the string the field
+// holds; dropping the whole header for it would drop
+// `disable-model-invocation: true` with it and hand the header to the model.
+//
+// `allowed-tools` reads in each shape the Claude Code skill docs publish: a
+// YAML list, or a string of entries separated by commas or blanks
+// (skillToolListNode).
+func decodeSkillHeader(block []byte) (SkillFrontmatter, bool) {
+	var front SkillFrontmatter
+	var doc yaml.Node
+	if err := yaml.Unmarshal(block, &doc); err != nil {
+		return SkillFrontmatter{}, false
+	}
+	if len(doc.Content) == 0 {
+		return front, true
+	}
+	root := doc.Content[0]
+	if root.Kind != yaml.MappingNode {
+		return front, root.Decode(&front) == nil
+	}
+	for i := 1; i < len(root.Content); i += 2 {
+		if root.Content[i-1].Value == "allowed-tools" {
+			root.Content[i] = skillToolListNode(root.Content[i])
+		}
+	}
+	var mismatch *yaml.TypeError
+	if err := root.Decode(&front); err != nil && !errors.As(err, &mismatch) {
+		return SkillFrontmatter{}, false
+	}
+	return front, true
+}
+
+// skillToolListNode returns an `allowed-tools` value as the list it names.
+// A scalar, an alias of one included, becomes one sequence entry per tool
+// (skillToolEntries); a list, a null and any other shape are returned as
+// they are.
+func skillToolListNode(value *yaml.Node) *yaml.Node {
+	scalar := value
+	if scalar.Kind == yaml.AliasNode && scalar.Alias != nil {
+		scalar = scalar.Alias
+	}
+	if scalar.Kind != yaml.ScalarNode || scalar.ShortTag() == "!!null" {
+		return value
+	}
+	list := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Line: scalar.Line, Column: scalar.Column}
+	for _, entry := range skillToolEntries(scalar.Value) {
+		list.Content = append(list.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: entry})
+	}
+	return list
+}
+
+// skillToolEntries splits an `allowed-tools` string on its commas and
+// blanks outside parentheses: `Read, Grep` and `Read Grep` name two tools,
+// and `Bash(git add *)` is one tool pattern. Empty entries are dropped.
+func skillToolEntries(s string) []string {
+	var out []string
+	start, depth := 0, 0
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == '(':
+			depth++
+		case c == ')' && depth > 0:
+			depth--
+		case depth == 0 && (c == ',' || c == ' ' || c == '\t' || c == '\n' || c == '\r'):
+			if start < i {
+				out = append(out, s[start:i])
+			}
+			start = i + 1
+		}
+	}
+	if start < len(s) {
+		out = append(out, s[start:])
+	}
+	return out
 }
 
 // findClosingDelimiter scans rest for the next "---" line, which may end
