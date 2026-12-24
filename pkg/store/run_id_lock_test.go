@@ -118,12 +118,14 @@ func TestFilesystemStoreRefusesARunIDItCannotNameARunByAtEverySite(t *testing.T)
 			}
 			return err
 		},
-		"UpdateRunStatus":   func(id string) error { return s.UpdateRunStatus(ctx, id, RunStatusFinished, "") },
-		"AddWatchedIssues":  func(id string) error { _, err := s.AddWatchedIssues(ctx, id, []string{"c-1"}); return err },
-		"DeleteRun":         func(id string) error { return s.DeleteRun(ctx, id) },
-		"ObserveRun":        func(id string) error { _, _, err := ObserveRun(ctx, s, id); return err },
-		"ObserveRunHeader":  func(id string) error { _, err := s.ObserveRunDataHeader(ctx, id); return err },
-		"WriteAttachmentFS": func(id string) error { return s.WriteAttachment(ctx, id, AttachmentRecord{Name: "n-1", OriginalFilename: "a.txt"}, io.LimitReader(strings.NewReader("x"), 1)) },
+		"UpdateRunStatus":  func(id string) error { return s.UpdateRunStatus(ctx, id, RunStatusFinished, "") },
+		"AddWatchedIssues": func(id string) error { _, err := s.AddWatchedIssues(ctx, id, []string{"c-1"}); return err },
+		"DeleteRun":        func(id string) error { return s.DeleteRun(ctx, id) },
+		"ObserveRun":       func(id string) error { _, _, err := ObserveRun(ctx, s, id); return err },
+		"ObserveRunHeader": func(id string) error { _, err := s.ObserveRunDataHeader(ctx, id); return err },
+		"WriteAttachmentFS": func(id string) error {
+			return s.WriteAttachment(ctx, id, AttachmentRecord{Name: "n-1", OriginalFilename: "a.txt"}, io.LimitReader(strings.NewReader("x"), 1))
+		},
 	}
 	for site, call := range sites {
 		for name, id := range malformedRunIDs {
