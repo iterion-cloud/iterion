@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -356,9 +357,10 @@ func isUnknownTypeAnswer(s ast.Stmt) bool {
 	return ok && lit.Kind == token.STRING && lit.Value == `"unknown_type"`
 }
 
-// packageStringConsts maps every string constant declared in the package's
-// non-test files to its value.
-func packageStringConsts() (map[string]string, error) {
+// packageStringConsts scans the non-test files once per test process.
+// Callers only read the shared map. Each dispatch source, including the
+// planted variants, is still parsed separately by dispatchSwitch.
+var packageStringConsts = sync.OnceValues(func() (map[string]string, error) {
 	entries, err := os.ReadDir(".")
 	if err != nil {
 		return nil, err
@@ -394,7 +396,7 @@ func packageStringConsts() (map[string]string, error) {
 		}
 	}
 	return out, nil
-}
+})
 
 // sweptDispatch parses src as this package's runs_ws.go: the cases and the
 // method each calls.

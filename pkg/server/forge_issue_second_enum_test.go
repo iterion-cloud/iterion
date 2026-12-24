@@ -206,11 +206,8 @@ func (sc secScene) describe() string {
 	return b.String()
 }
 
-// secRig is the one server a subtest plays its scenes on. A server holds
-// goroutines a test never stops, and the enumeration plays up to a third of
-// a million scenes: one server per scene would hold them all to the end.
-// Every scene gets fresh stores instead — the label memory, the claims, the
-// counters, the runs — so none sees another's.
+// Each history reuses one server until the subtest cleans it up.
+// Each scene starts with fresh stores, counters and runs.
 type secRig struct {
 	h    *fjIssues
 	base webhooks.Config
@@ -389,14 +386,17 @@ func TestForgejoIssues_SecondsAreJudgedWithoutALaunchNoGestureMade(t *testing.T)
 	}
 	hot := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
 	at := func(sec int) string { return hot.Add(time.Duration(sec) * time.Second).Format(time.RFC3339) }
-	played, limited := 0, 0
-	var bad []string
-	check := func(t *testing.T, rig *secRig, sc secScene) {
-		played++
+	type result struct {
+		played, limited int
+		bad             []string
+	}
+	var histories []*result
+	check := func(t *testing.T, rig *secRig, res *result, sc secScene) {
+		res.played++
 		for _, only := range secTriggers {
 			excusable := sc.secExcusable(only)
 			if excusable > 0 {
-				limited++
+				res.limited++
 			}
 			launches, gestures, openings := secPlay(t, rig, sc, only)
 			what := ""
@@ -417,15 +417,19 @@ func TestForgejoIssues_SecondsAreJudgedWithoutALaunchNoGestureMade(t *testing.T)
 			if what == "" {
 				continue
 			}
-			bad = append(bad, fmt.Sprintf("%s, %s [%s] (the second's events arrived as %v): %s", sc.family, sc.describe(), only, sc.order, what))
+			res.bad = append(res.bad, fmt.Sprintf("%s, %s [%s] (the second's events arrived as %v): %s", sc.family, sc.describe(), only, sc.order, what))
 		}
 	}
 	var rec func(i int, states []int)
 	rec = func(i int, states []int) {
 		if i == k {
-			// One subtest per history: the servers its scenes build are
-			// released when it ends, not kept to the end of the enumeration.
+			// Each history owns its rig and its results. The recursion can
+			// reuse the backing array while parallel subtests wait to run.
+			states := slices.Clone(states)
+			res := new(result)
+			histories = append(histories, res)
 			t.Run(fmt.Sprintf("states=%v", states), func(t *testing.T) {
+				t.Parallel()
 				rig := newSecRig(t)
 				for s0 := 0; s0 < 1<<len(secLabels); s0++ {
 					// An issue the hook knows.
@@ -447,11 +451,11 @@ func TestForgejoIssues_SecondsAreJudgedWithoutALaunchNoGestureMade(t *testing.T)
 							after := secAfter(at(-3600), final, at, ao.steps)
 							for _, order := range secPerms(k) {
 								for _, mode := range []struct{ replays, inside bool }{{false, false}, {true, false}, {false, true}} {
-									check(t, rig, secScene{family: "K", after: ao.name, prelude: known, s0: s0, order: order,
+									check(t, rig, res, secScene{family: "K", after: ao.name, prelude: known, s0: s0, order: order,
 										replays: mode.replays, inside: mode.inside, between: between, created: at(-3600), betweenAt: at(30),
 										events: secHistory(at(-3600), at(0), false, s0, states), epilogue: after})
 								}
-								check(t, rig, secScene{family: "K", after: ao.name, s0: s0, order: order, replays: true, firstContact: true,
+								check(t, rig, res, secScene{family: "K", after: ao.name, s0: s0, order: order, replays: true, firstContact: true,
 									between: between, created: at(-3600), betweenAt: at(30),
 									events: secHistory(at(-3600), at(0), false, s0, states), epilogue: after})
 							}
@@ -461,7 +465,7 @@ func TestForgejoIssues_SecondsAreJudgedWithoutALaunchNoGestureMade(t *testing.T)
 							creation := secHistory(at(0), at(0), true, s0, states)
 							for _, order := range secPerms(k + 1) {
 								for _, inside := range []bool{false, true} {
-									check(t, rig, secScene{family: "C", after: ao.name, s0: s0, order: order, zeroTouch: true,
+									check(t, rig, res, secScene{family: "C", after: ao.name, s0: s0, order: order, zeroTouch: true,
 										replays: !inside, inside: inside, between: between, created: at(0), betweenAt: at(30),
 										events:   creation,
 										epilogue: secAfter(at(0), final, at, ao.steps),
@@ -478,9 +482,21 @@ func TestForgejoIssues_SecondsAreJudgedWithoutALaunchNoGestureMade(t *testing.T)
 			rec(i+1, append(states, s))
 		}
 	}
+	// Cleanup runs after all parallel subtests. Report failures in
+	// enumeration order, independent of which history finished first.
+	t.Cleanup(func() {
+		played, limited := 0, 0
+		var bad []string
+		for _, res := range histories {
+			played += res.played
+			limited += res.limited
+			bad = append(bad, res.bad...)
+		}
+		if len(bad) > 0 {
+			t.Errorf("%d of %d scenes broke the second's promises (first 8):\n%s", len(bad), played, strings.Join(bad[:min(len(bad), 8)], "\n"))
+			return
+		}
+		t.Logf("%d scenes played, %d trigger readings of them under a stated limit", played, limited)
+	})
 	rec(0, nil)
-	if len(bad) > 0 {
-		t.Fatalf("%d of %d scenes broke the second's promises (first 8):\n%s", len(bad), played, strings.Join(bad[:min(len(bad), 8)], "\n"))
-	}
-	t.Logf("%d scenes played, %d trigger readings of them under a stated limit", played, limited)
 }
