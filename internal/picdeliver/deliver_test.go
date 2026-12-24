@@ -1546,3 +1546,52 @@ func TestTrustLevelNeverDecides(t *testing.T) {
 	res := f.deliver(t, script(t), nil, "--push", "--accept-key", out)
 	res.expect(t, 0)
 }
+
+// gitExitsZeroOnVerify puts a git on the script's PATH whose verify-commit
+// and verify-tag always exit 0, as git 2.55 does on an expired key's
+// signature, so that only the status lines can refuse, on any git.
+func (f *fixture) gitExitsZeroOnVerify(t *testing.T) []string {
+	t.Helper()
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(f.root, "shim")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := "#!/bin/sh\nfor a do case $a in verify-commit|verify-tag) '" + real + "' \"$@\"; exit 0 ;; esac; done\nexec '" + real + "' \"$@\"\n"
+	testfs.WriteExecutable(t, filepath.Join(dir, "git"), []byte(body))
+	return []string{"PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH")}
+}
+
+// An expired accepted key's signature counts only if gpg itself says
+// GOODSIG at the start of a status line: not git's exit code, and not the
+// word GOODSIG elsewhere in the status, here a notation's value.
+func TestGoodsigIsReadAnchored(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	rot := genKey(t, f.gnupg, "rotating signer <rot@iterion.invalid>", "rsa3072")
+	f.accepted = append(f.accepted, rot)
+	c4 := f.git(t, f.src, nil, "rev-parse", "v2^{commit}")
+	msg := filepath.Join(f.root, "msg-notation")
+	if err := os.WriteFile(msg, []byte("subject four\n\n"+trailer+c4+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wrapper := filepath.Join(f.root, "gpg-notation")
+	testfs.WriteExecutable(t, wrapper, []byte("#!/bin/sh\nexec gpg --sig-notation x@iterion.invalid=GOODSIG \"$@\"\n"))
+	forged := f.git(t, f.dev, []string{"GIT_COMMITTER_NAME=iterion test", "GIT_COMMITTER_EMAIL=" + operatorEmail, "GIT_AUTHOR_NAME=Source Author", "GIT_AUTHOR_EMAIL=author@example.invalid", "GIT_AUTHOR_DATE=1700000000 +0100"},
+		"-c", "gpg.program="+wrapper, "commit-tree", c4+"^{tree}", "-p", f.c2, "-p", f.backdoor(t), "-S"+rot, "-F", msg)
+	f.gpg(t, "--quick-set-expire", rot, "seconds=1")
+	time.Sleep(2 * time.Second)
+	f.git(t, f.dev, nil, "push", "-q", "-f", f.pic, forged+":refs/heads/main")
+	before := f.refs(t, f.pic)
+	res := f.deliver(t, script(t), f.gitExitsZeroOnVerify(t), "--push", "--accept-key", rot)
+	res.expect(t, 1)
+	if !strings.Contains(res.stderr, "the signature does not verify now") {
+		t.Errorf("stderr %q, want the expired signature refused", res.stderr)
+	}
+	if got := f.refs(t, f.pic); got != before {
+		t.Errorf("the expired forgery got a delivery on top")
+	}
+}
