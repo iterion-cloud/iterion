@@ -11,15 +11,18 @@
 # recreated there: an annotated tag as an annotated tag signed by the
 # operator, a lightweight tag as a lightweight tag.
 #
-# The target tip is trusted only as an original source commit, or as a replay
-# that passes the same checks and is signed by the delivery key or a key
-# passed with --accept-key. Its signature covers its parents' hashes, so it
-# vouches for the whole target history. The clone records the last tip it
-# delivered (refs/pic-delivery/<remote>/<branch>) and refuses a target tip
-# that does not descend from it, or a GitHub commit pushed there after it.
-# --accept-tip pins one inspected tip: it lifts that record and forgives an
-# accepted key that has since expired or been revoked, nothing else. Every replayed object is checked again from
-# the object database before the push. The push is atomic, never follows
+# The target tip is trusted in one of three forms: the exact commit this
+# clone recorded (refs/pic-delivery/<remote>/<branch>, written after each
+# push, or by the operator), an original source commit, or a replay that
+# passes the same checks and carries a signature that verifies now, over a
+# strong digest, by the delivery key or a key passed with --accept-key. No
+# signature is ever forgiven: a tip whose key has since expired is trusted by
+# its identity with the record, not by its signature. A signature covers its
+# parents' hashes, so a trusted tip vouches for the whole target history.
+# The record also refuses a target tip that does not descend from it, or a
+# GitHub commit pushed after it; --accept-tip <sha> lifts those two refusals
+# for that exact tip, and nothing else. Every replayed object is checked
+# again from the object database before the push. The push is atomic, never follows
 # tags, and leases the target branch on the tip read at the start: a branch
 # that moved since, in any direction, refuses the whole delivery.
 #
@@ -239,6 +242,8 @@ for a in "${accept[@]}"; do
 	fi
 done
 accepted=("$fpr" "${accept[@]}")
+signwith=$fpr
+[[ $key == *'!' ]] && signwith=$key
 
 ident=$(git var GIT_COMMITTER_IDENT)
 committer_email=${ident##*<}
@@ -270,44 +275,50 @@ elif [[ $P != "$mark" && -z $(source_of "$P") ]]; then
 		die "$target_remote/$branch $P is a commit of $source_remote/$branch pushed after the last delivery recorded here ($mark), so its commits would stay unsigned; inspect it, then pass --accept-tip $P"
 	warn "$target_remote/$branch $P is a $source_remote/$branch commit pushed after the last delivery recorded here: accepted as pinned (--accept-tip)"
 fi
+# The record is this clone's own word: the tip it names is trusted by
+# identity, whatever has happened to its signer's key since.
+trust=strict
+[[ -n $mark && $P == "$mark" ]] && trust=identity
 
 # --- Checks shared by the target tip and the new replays ---------------------
 
 failures=()
 fail() { failures+=("$*"); }
 
-# signed_by checks that object $2 of kind $1 (commit|tag) carries one valid
-# OpenPGP signature, by one of the fingerprints after $3. With $3 = pinned, a
-# key that has since expired or been revoked still counts; with strict, the
-# signature must verify now.
+# signed_by checks that object $2 of kind $1 (commit|tag) carries one
+# OpenPGP signature that verifies now, by one of the fingerprints that
+# follow, over a digest other than MD5, SHA-1, RIPEMD-160 and SHA-224.
 signed_by() {
-	local kind=$1 obj=$2 mode=$3 out line f rc=0 ok=false
-	shift 3
+	local kind=$1 obj=$2 out line f rc=0 ok=false sfpr pfpr digest
+	shift 2
 	out=$(gitv "verify-$kind" --raw "$obj" 2>&1) || rc=$?
-	mapfile -t line < <(awk '$2 == "VALIDSIG" { print $3 " " $NF }' <<<"$out")
+	# VALIDSIG <fpr> <date> <ts> <expire> <version> <reserved> <pubkey-algo>
+	# <hash-algo> <class> <primary-fpr>
+	mapfile -t line < <(awk '$2 == "VALIDSIG" { print $3 " " $NF " " $10 }' <<<"$out")
 	if (( ${#line[@]} != 1 )); then
-		fail "$kind $obj: ${#line[@]} valid signatures, want 1 (signature does not verify)"
+		fail "$kind $obj: ${#line[@]} valid signatures, want 1 (the signature does not verify)"
 		return
 	fi
+	read -r sfpr pfpr digest <<<"${line[0]}"
 	for f in "$@"; do
-		[[ " ${line[0]} " == *" $f "* ]] && ok=true
+		[[ $f == "$sfpr" || $f == "$pfpr" ]] && ok=true
 	done
-	$ok || { fail "$kind $obj: signed by ${line[0]}, not by $*"; return; }
+	$ok || { fail "$kind $obj: signed by $sfpr ($pfpr), not by $*"; return; }
 	if (( rc != 0 )); then
-		if [[ $mode == pinned ]]; then
-			warn "$kind $obj: signed by ${line[0]}, whose key has expired or been revoked: accepted as pinned (--accept-tip)"
-		else
-			fail "$kind $obj: signed by ${line[0]}, but the signature does not verify now (expired or revoked key): inspect it, then pass --accept-tip $obj"
-		fi
+		fail "$kind $obj: signed by $pfpr, but the signature does not verify now (an expired or revoked key)"
+		return
 	fi
+	case $digest in
+	1 | 2 | 3 | 11) fail "$kind $obj: signed over a weak digest (OpenPGP hash algorithm $digest)" ;;
+	esac
 }
 
 # check_replay checks that commit $1 is the replay of source commit $2:
 # headers tree, parent..., author, committer, gpgsig and nothing else; the
-# source's tree and author line; the replay message; one valid signature, in
-# signed_by's mode $5, by one of the fingerprints after it. $3 is the
-# expected parent list, or "-" to leave parents unchecked; $4 the expected
-# committer line, or "-".
+# source's tree and author line; the replay message; and, when $5 is strict,
+# signed_by with the fingerprints after it (identity: $1 is the record, its
+# signature is not read). $3 is the expected parent list, or "-" to leave
+# parents unchecked; $4 the expected committer line, or "-".
 check_replay() {
 	local n=$1 c=$2 want_parents=$3 want_committer=$4 mode=$5 nr cr nh ch keys want_keys p parents m got line
 	shift 5
@@ -321,7 +332,7 @@ check_replay() {
 	want_keys="tree "
 	for p in $parents; do want_keys+="parent "; done
 	want_keys+="author committer gpgsig "
-	[[ $keys == "$want_keys" ]] || fail "replay $n of $c: headers are '$keys', want '$want_keys'"
+	[[ $keys == "$want_keys" ]] || fail "replay $n of $c: headers are '$(printable "$keys")', want '$want_keys'"
 	[[ $(grep -m1 '^tree ' <<<"$nh") == "$(grep -m1 '^tree ' <<<"$ch")" ]] || fail "replay $n of $c: tree differs"
 	if [[ $want_parents != - && $parents != "$want_parents" ]]; then
 		fail "replay $n of $c: parents '$parents', want the target counterparts '$want_parents'"
@@ -341,7 +352,7 @@ check_replay() {
 	elif [[ $got != "$m"$'\n'"$line" && $got != "$m"$'\n\n'"$line" ]]; then
 		fail "replay $n of $c: message is not the source message followed by its $trailer line"
 	fi
-	signed_by commit "$n" "$mode" "$@"
+	[[ $mode == identity ]] || signed_by commit "$n" "$@"
 }
 
 # --- The base ------------------------------------------------------------------
@@ -356,11 +367,7 @@ else
 	git cat-file -e "$G0^{commit}" 2>/dev/null || die "$target_remote/$branch $P replays source commit $G0, which this repository lacks"
 	git merge-base --is-ancestor "$G0" "$S" ||
 		die "$G0, the last delivered commit, is not an ancestor of $source_remote/$branch $S: the source history was rewritten"
-	if [[ $accept_tip == "$P" ]]; then
-		check_replay "$P" "$G0" - - pinned "${accepted[@]}"
-	else
-		check_replay "$P" "$G0" - - strict "${accepted[@]}"
-	fi
+	check_replay "$P" "$G0" - - "$trust" "${accepted[@]}"
 	if (( ${#failures[@]} )); then
 		printf 'deliver: %s/%s %s claims to replay %s but is not a verified replay:\n' "$target_remote" "$branch" "$P" "$G0" >&2
 		printf '  %s\n' "${failures[@]}" >&2
@@ -368,6 +375,7 @@ else
 	fi
 fi
 to_target[$G0]=$P
+[[ $trust == strict ]] || printf 'deliver: %s/%s %s is the delivery recorded here: trusted by identity\n' "$target_remote" "$branch" "${P:0:12}"
 
 # counterpart prints the target commit standing for source commit $1: its
 # replay in this run, the target tip for G0, or the commit itself when the
@@ -407,7 +415,7 @@ for c in "${todo[@]}"; do
 	payload+=$(grep -m1 '^author ' <<<"$ch")$'\n'"committer $ident"$'\n\n'
 	payload+=$(replay_message "$(message_of "$cr")" "$c"; printf x)
 	payload=${payload%x}
-	sig=$(printf '%s' "$payload" | "$gpg" -bsau "$fpr") || die "signing the replay of $c failed"
+	sig=$(printf '%s' "$payload" | "$gpg" --digest-algo SHA512 -bsau "$signwith") || die "signing the replay of $c failed"
 	object=${payload%%$'\n\n'*}$'\n'"gpgsig ${sig//$'\n'/$'\n' }"$'\n\n'${payload#*$'\n\n'}
 	n=$(printf '%s' "$object" | git hash-object -t commit -w --stdin) || die "writing the replay of $c failed"
 	to_target[$c]=$n
@@ -491,7 +499,7 @@ while IFS= read -r name; do
 	[[ $tmsg$name != *-----BEGIN* ]] ||
 		warn "tag $(printable "$name"): its name or message holds '-----BEGIN', where GitLab cuts the signature: it may show the tag unverified"
 	payload="object $want"$'\n'"type commit"$'\n'"tag $name"$'\n'"tagger $ident"$'\n\n'"$tmsg"
-	sig=$(printf '%s' "$payload" | "$gpg" -bsau "$fpr") || die "signing tag $(printable "$name") failed"
+	sig=$(printf '%s' "$payload" | "$gpg" --digest-algo SHA512 -bsau "$signwith") || die "signing tag $(printable "$name") failed"
 	tobj=$(printf '%s%s\n' "$payload" "$sig" | git mktag) || die "writing tag $(printable "$name") failed"
 	tag_names+=("$name")
 	tag_objs+=("$tobj")
@@ -520,7 +528,7 @@ for i in "${!tag_names[@]}"; do
 	sm=$(strip_signature "${sm%x}"; printf x)
 	[[ "$(strip_signature "${tm%x}"; printf x)" == "$(tag_message "${sm%x}"; printf x)" ]] ||
 		fail "tag $(printable "$name"): $tobj message is not the source tag's"
-	signed_by tag "$tobj" strict "$fpr"
+	signed_by tag "$tobj" "$fpr"
 done
 if (( ${#failures[@]} )); then
 	printf 'deliver: verification failed, nothing pushed:\n' >&2

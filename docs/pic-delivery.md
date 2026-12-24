@@ -46,12 +46,21 @@ done
 ```
 
 **What the PIC's tip is trusted for.** The script accepts the tip in one of
-two forms. It can be a commit of GitHub's `main` itself, like the first
-mirror. It can also be a replay that passes the checks below and is signed
-by the delivery key, or by a key passed with `--accept-key`. A signature
-covers the hashes of the parents, so a trusted tip vouches for the whole PIC
-history beneath it. Any other commit pushed to the PIC is refused, even one
-that copies a replay exactly but is not signed by an accepted key.
+three forms:
+
+- **the exact commit this clone recorded** as its last delivery (below),
+  trusted by its identity: its signature is not read again, so a key that
+  has expired since never blocks the clone that delivered with it;
+- **a commit of GitHub's `main` itself**, like the first mirror;
+- **a replay** that passes the checks below and carries a signature that
+  verifies now, over a digest other than MD5, SHA-1, RIPEMD-160 and
+  SHA-224, by the delivery key or by a key passed with `--accept-key`.
+
+No signature is ever forgiven, pinned or not: one whose key has expired or
+been revoked counts as no signature. A signature covers the hashes of the
+parents, so a trusted tip vouches for the whole PIC history beneath it. Any
+other commit pushed to the PIC is refused, even one that copies a replay
+exactly but is not signed so.
 
 The clone also records the last tip it delivered, under
 `refs/pic-delivery/pic/main`, after each push (never after a dry run). Two
@@ -62,11 +71,9 @@ would stay unsigned for good. Without a record (a fresh clone), the tip is
 trusted on its own checks and the script warns.
 
 `--accept-tip <sha>` pins one PIC tip the operator has inspected. It lifts
-those two record refusals, and it forgives a signature whose accepted key has
-since expired or been revoked. Nothing else: the tip must still carry a valid
-signature by an accepted key, and every other check runs. A forged tip, or
-one signed by a key nobody accepted, stays refused, pinned or not. The script
-warns about each thing the pin overrode.
+those two record refusals for that exact tip, and nothing else: the tip must
+still be one of the three forms above. The script warns about each refusal
+the pin lifted.
 
 A source tag on a delivered commit that the PIC lacks is recreated on the
 PIC's counterpart, including a tag on a first-mirror commit. An annotated tag keeps its message,
@@ -97,8 +104,11 @@ delivery on any difference:
   tip.
 - **Each tag:** its headers, its message, and its signature.
 
-Git runs with replace refs ignored and in the C locale, and every check
-runs the signing program the script resolved. A repository with grafts, a
+Git runs with replace refs ignored and in the C locale, and every OpenPGP
+check runs the signing program the script resolved; a signature in another
+format yields no OpenPGP signature, and is refused as such. Replays and tags
+are signed over SHA-512 whatever `gpg.conf` says, by the key or the subkey
+`user.signingkey` names (an exact `<subkey>!` included). A repository with grafts, a
 shallow one, a SHA-256 one, and a `pic` remote set as a mirror are refused.
 
 The push is atomic and never follows tags. It leases the PIC branch on the
@@ -121,19 +131,24 @@ since then, in either direction, or if one of the tags appeared on the PIC.
    key and every `--accept-key` alike: the script refuses an Ed25519 or a
    smaller key unless `--allow-weak-key` is passed
    ([pq-crypto](../.agents/skills/pq-crypto/SKILL.md)).
-5. **After a key rotation**, the PIC's tip is signed by the previous key.
-   While that key is neither expired nor revoked, pass it with
-   `--accept-key <previous fingerprint>`. Once it is, its signature no longer
-   verifies now: inspect the tip, then add `--accept-tip <its sha>`. If the
-   expired one was only a signing subkey of your current key, the pin alone
-   does. Inspecting means: `git verify-commit --raw <sha>` shows `EXPKEYSIG`
-   or `REVKEYSIG` and then `VALIDSIG` with the previous key's fingerprint.
-   An `ERRSIG`, a `BADSIG` or no `VALIDSIG` is a forgery: never pin it. Pass
-   the options on each run until a delivery has pushed a new tip.
+5. **After a key rotation.** The clone that delivered last trusts its own
+   record, whatever happened to the key since: nothing to do. Another clone
+   reads the PIC's tip by its signature. While the previous key is neither
+   expired nor revoked, pass it there with `--accept-key <previous
+   fingerprint>`. Once it is, no option makes that signature count: record
+   the tip in that clone instead, after inspecting it (step 6, with
+   `git rev-parse pic/main`). Inspecting means: `git verify-commit --raw
+   <sha>` shows `VALIDSIG` with the previous key's fingerprint and
+   `EXPKEYSIG` (an expiry), no `REVKEYSIG` or `KEYREVOKED` (a revocation:
+   ask why before trusting anything it signed), and the commit's tree is
+   GitHub's (`git diff <sha> <its GitHub-Commit sha>` prints nothing).
 6. **The delivery record**, once per clone, before its first delivery:
-   `git update-ref refs/pic-delivery/pic/main 50268816243bde9fa0f7f8e179503e39bd96e765 ""`
-   (the first mirror push; the empty value refuses to overwrite a record
-   already there), so that even the first run refuses a tip moved back.
+   `git update-ref refs/pic-delivery/pic/main <sha> ""`. The empty value
+   refuses to overwrite a record already there. `<sha>` is
+   `50268816243bde9fa0f7f8e179503e39bd96e765` (the first mirror push) until
+   a delivery has happened; after that, the PIC's tip once inspected
+   (step 5). Seeding a later clone with the first mirror push would let a
+   tip moved back to an earlier delivery pass.
 
 ## Deliver
 
@@ -159,7 +174,7 @@ at different times, so their SHAs may differ: only the pushed ones count.
 | `committer email … is not a user id of key …` | the git identity and the key disagree; deliver with the email the key names. |
 | `key … signs with …: use RSA >= 3072 or ECDSA P-384` | a weak signing key; change keys, or pass `--allow-weak-key` and say so. |
 | `pic/main … is neither a replay nor a commit of origin/main` | someone pushed to the PIC directly. Look at that commit before anything else. |
-| `pic/main … claims to replay … but is not a verified replay` | the PIC's tip carries a `GitHub-Commit:` line but fails a check. `signed by …, not by …` or `0 valid signatures`: a forgery, or a previous key you have not accepted (`--accept-key`). `the signature does not verify now (expired or revoked key)`: step 5. Any other line: a forgery; never pin it. |
+| `pic/main … claims to replay … but is not a verified replay` | the PIC's tip carries a `GitHub-Commit:` line but fails a check. `signed by …, not by …`: a key you have not accepted; if it is a previous key of yours, `--accept-key` (step 5), otherwise a forgery. `0 valid signatures`: unsigned, signed in another format, or by a key missing from your keyring; import the previous key if it is yours, otherwise a forgery. `the signature does not verify now`: an expired or revoked key (step 5). `weak digest`: signed over SHA-1 or weaker; a forgery unless you know who signed it so, then record it after inspecting it (step 6). Any other line: a forgery. |
 | `pic/main … does not descend from the last delivery recorded here` | the PIC branch was moved back or rewritten since this clone's last push. Inspect it; `--accept-tip <sha>` if it is right. |
 | `pic/main … is a commit of origin/main pushed after the last delivery recorded here` | someone pushed GitHub's commits to the PIC directly. Inspect it; `--accept-tip <sha>` delivers on top of it, leaving those commits unsigned. |
 | `--accept-tip … is not pic/main …` | the pin names another commit than the PIC's tip: the branch moved since you inspected it. |
