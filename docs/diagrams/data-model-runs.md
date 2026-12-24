@@ -170,6 +170,7 @@ erDiagram
 - Payload streams name their logical run with a top-level `run_id`. Historical `run_seq` stores the run id inside compound `_id` and has one row per (tenant value, run). Staged `run_data_v1_seq` instead keys its three independent counters by `{tenant_id, data_namespace}`; the namespace retains the format, run and birth, with no top-level `run_id`.
 - `run_data_v1_user_messages` is the staged incarnation inbox; protocol-one admission remains closed. Its namespace also participates in reads, CAS and cleanup. Rows can outlive a published header, so the organization sweep removes all births by tenant, including orphan rows.
 - The five staged `run_data_v1_events`, `run_data_v1_logs`, `run_data_v1_plans`, `run_data_v1_notes` and `run_data_v1_seq` collections isolate stream data and counters by incarnation. Admission remains closed. Their logical relationships are optional because rows can outlive the parent header; tenant cleanup covers orphan births. Notes and counters have no TTL.
+- `run_turns`, `interactions`, `run_tags` (Block 2), `run_gitmeta` (Block 2) and `run_route_decisions` (Block 3) carry no data namespace under either data protocol: their reads key a run's rows by `run_id`, so what keeps a protocol-one successor born under the same run ID from its predecessor's rows is the store's lifecycle, not the read. `store.DeleteRun` purges these five by `run_id` in the transaction that completes the deletion, and the prune keeps the tombstone, and with it the ID, until that cleanup completes. A writer still bound to the deleted birth is refused by the run header read every writer crosses: `ErrRunDeleted` while the tombstone stands, `ErrRunNotFound` once it is reaped, `ErrRunDataIdentityChanged` once a successor is born. An unbound writer of an ID no run holds still leaves an orphan row; a protocol-one birth refuses an ID whose tenant already holds a row in any of the five (`ErrInvalidValueFormat`, naming the collection and its row count), as an exact birth refuses a preexisting `interactions` or `events` row under either protocol. The filesystem twin keeps these domains under the birth's own `.run-data-v1` root and refuses an unbound read of a protocol-one run, so an orphan under `runs/<id>/` is never served and the birth is admitted beside it.
 - A gap in `seq` is normal.
 - `interactions` is the durable question/answer record and `runs.checkpoint.interaction_id` is only a pointer to the pending one.
 - `dev` is a tenant *value*, not a team. A server started with `DisableAuth` stamps the store ctx under the id `dev` for both tenant and owner, so every row written in that ctx — for example `events` — carries `tenant_id: dev`.
@@ -299,6 +300,7 @@ erDiagram
 - `source.schedule_id` may be a cloud `scheduled_bots._id`, a host-cron entry name or a trigger subscription id — polymorphic, hence the dotted edge here, where the automation page draws one solid edge per resolvable value — `scheduled_bots` for a cloud schedule id.
 - Every satellite here is optional.
 - `run_secrets._id` never appears on the run document: the publisher writes it into the queue message.
+- `run_tags` and `run_gitmeta` keep their `run_id` key under data protocol one: Block 1 says why a successor born under the same run ID never reads its predecessor's.
 
 ## Block 3 — assistant supervision and outcomes
 
@@ -384,6 +386,7 @@ erDiagram
 
 - One idempotence motif, three keys: `(run_id, outcome_seq)` settles a routing decision, `(watch_id, outcome_event_id)` settles a watch delivery, `(tenant_id, operator_id, invocation_key)` settles a mission. Each is a unique index.
 - The run locks in NATS KV are the runner's execution lease. They are not the `leases` collection, which is charted on the automation page.
+- `run_route_decisions` keeps its `(run_id, outcome_seq)` key under data protocol one: Block 1 says why a successor born under the same run ID never reads, or is suppressed by, its predecessor's decisions.
 
 ## Where a run's bytes live
 

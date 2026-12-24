@@ -151,14 +151,14 @@ Incarnation-aware runtime callbacks remain an activation obligation.
 
 ## Mongo stream storage
 
-Strict events, logs, counters, plans and notes use `run_data_v1_events`,
-`run_data_v1_logs`, `run_data_v1_seq`, `run_data_v1_plans` and
-`run_data_v1_notes`. `data_namespace` comes from
-`IncarnationDataScope`; tenant authorization is separate. Indexes, counter
-keys, tail seeding, plan deduplication and cleanup share that selection.
-Event/plan/note counters are independent. Historical collections
+Strict streams use `run_data_v1_{events,logs,seq,plans,notes}` under the
+`data_namespace` of `IncarnationDataScope`; tenant authorization is separate.
+Indexes, counter keys, tail seeding, plan deduplication and cleanup share that
+selection. Event/plan/note counters are independent. Historical collections
 and counter-key convergence stay unchanged. Notes have no TTL, even
-with events/logs/plans retention.
+with events/logs/plans retention. Turns, tags, Git metadata, route decisions
+and interactions keep `run_id` keys; a protocol-one birth refuses existing
+rows ([why](../../diagrams/data-model-runs.md)).
 
 Writers select from the parent validated in their transaction.
 Finite readers validate metadata and dependent rows in one snapshot, including
@@ -182,12 +182,12 @@ govern completion. Historical granular cleanup cannot select strict rows.
 Global note-author reattribution covers both collections and retained births;
 [account erasure](account-erasure.md) defines partial counts and retry semantics.
 
-Admission stays closed. [MongoSource](run-streams.md) retains one observation;
+[MongoSource](run-streams.md) retains one observation;
 runtime registries, brokers and HTTP/WS still need scoped integration and proofs.
 Org purge covers strict orphans and nested counter tenant keys. Failed or
 unacknowledged deletes and cancellation block the identity cascade. Errors
 retain known counts; retries resume. Unscoped historical string counter keys
-remain unattributable. Streaming activation still needs its own proofs.
+remain unattributable.
 
 ## Remaining activation gates
 
