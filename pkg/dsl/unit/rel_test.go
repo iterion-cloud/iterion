@@ -2,6 +2,7 @@ package unit
 
 import (
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -75,6 +76,35 @@ func TestARelativeRootIsNotAFilesystemRoot(t *testing.T) {
 		if d.Code == parser.DiagFilesystemRoot {
 			t.Errorf("E048 on a relative root: %v", d)
 		}
+	}
+}
+
+func TestRelTextRootCutsWholeNamesOnly(t *testing.T) {
+	root := filepath.FromSlash("/work")
+	for _, row := range []struct{ in, want string }{
+		{"/work/x: /work/y", "x: y"},
+		{"read:/work/x (/work/y) '/work/z'", "read:x (y) 'z'"},
+		{"read /data/work/x and /work/y", "read /data/work/x and y"},
+		{"/work/lib/work/x", "lib/work/x"},
+		{"/work/work/x", "work/x"},
+		{"/workshop/file /work", "/workshop/file /work"},
+	} {
+		in, want := filepath.FromSlash(row.in), filepath.FromSlash(row.want)
+		if got := RelTextRoot(root, in); got != want {
+			t.Errorf("RelTextRoot(%q, %q) = %q, want %q", root, in, got, want)
+		}
+	}
+}
+
+func TestRelTextRootsKeepsTheRestOfANestedName(t *testing.T) {
+	// A bot:// dependency under both roots reads relative to the parent.
+	// The colon inside the work directory does not introduce a new path.
+	parent := TextRoot{Dir: filepath.FromSlash("/work"), Rel: "."}
+	work := TextRoot{Dir: filepath.FromSlash("/work/archive:/work"), Rel: "."}
+	in := filepath.FromSlash("read /work/archive:/work/bots.lock: open /work/main.bot")
+	want := filepath.FromSlash("read archive:/work/bots.lock: open main.bot")
+	if got := RelTextRoots(in, parent, work); got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
 

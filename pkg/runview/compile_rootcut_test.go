@@ -95,6 +95,34 @@ func TestCompileForLaunchNamesAMissingIncludeWithoutTheHostRoot(t *testing.T) {
 	}
 }
 
+// A shorter root inside another absolute path must leave that name
+// intact for its own cut, including on the two delegated launch paths.
+func TestLaunchRefusalCutsOnlyAtTheStartOfAName(t *testing.T) {
+	root := t.TempDir()
+	outer := t.TempDir()
+	inner := filepath.Join(outer, root[len(filepath.VolumeName(root)):], "nested")
+	file := filepath.Join(inner, "main.bot")
+	refusal := errors.New("open " + file + ": missing")
+	punctuated := filepath.Join(outer, "archive:", root[len(filepath.VolumeName(root)):], "main.bot")
+	other := errors.New("open " + punctuated + ": missing")
+	for _, row := range []struct {
+		name       string
+		got, cause error
+		want       string
+	}{
+		{"unit then file", relLaunchError(file, "", "", &unit.Unit{Root: root}, refusal), refusal, "main.bot"},
+		{"bundle then file", CutLaunchRefusal(file, root, refusal), refusal, "main.bot"},
+		{"file only", CutLaunchRefusal(filepath.Join(root, "parent.bot"), "", refusal), refusal, file},
+		{"colon in directory", CutLaunchRefusal(punctuated, root, other), other, "main.bot"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if !errors.Is(row.got, row.cause) || row.got.Error() != "open "+row.want+": missing" {
+				t.Errorf("got %v, want the original cause and the name %q", row.got, row.want)
+			}
+		})
+	}
+}
+
 // The stored-bundle refusal — `open stored bot bundle: %w` when the
 // snapshot's own manifest does not decode — names the snapshot's
 // directory, which the unit's root never covers (the launch's file path

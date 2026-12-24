@@ -98,7 +98,7 @@ func (u *Unit) RelDiagnostics() {
 	}
 	relOne := func(d parser.Diagnostic) parser.Diagnostic {
 		d.File = filepath.ToSlash(strings.TrimPrefix(d.File, prefix))
-		d.Message = strings.ReplaceAll(d.Message, prefix, "")
+		d.Message = u.RelText(d.Message)
 		return d
 	}
 	for i, d := range u.Diagnostics {
@@ -126,10 +126,74 @@ func (u *Unit) RelText(s string) string {
 // cutting it would do nothing in silence (#2047): the text comes back
 // unchanged, and a unit's RelDiagnostics is what names the case.
 func RelTextRoot(root, s string) string {
-	if root == "" || rootIsFilesystemRoot(root) {
+	return RelTextRoots(s, TextRoot{Dir: root})
+}
+
+// TextRoot describes how a diagnostic names files under Dir. With Rel
+// empty only the prefix of a file name is removed. A bundle walk also
+// names the directory itself, relative to the launched file ("." or an
+// ancestor such as "..").
+type TextRoot struct {
+	Dir string
+	Rel string
+}
+
+// RelTextRoots rewrites the known roots in one pass over the original
+// text. A directory can itself contain a delimiter followed by another
+// root: in /archive:/work/main.bot, /work must not be cut first.
+func RelTextRoots(s string, roots ...TextRoot) string {
+	const openers = " \t\r\n\"'([{<=:`"
+	const closers = " \t\r\n\"')]}>,;:`"
+	var b strings.Builder
+	last := 0
+	for i := 0; i < len(s); i++ {
+		if i != 0 && !strings.ContainsRune(openers, rune(s[i-1])) {
+			continue
+		}
+		name := s[i:]
+		cut, known := 0, 0
+		replacement := ""
+		matchedFile := false
+		for _, root := range roots {
+			if len(root.Dir) <= known || !strings.HasPrefix(name, root.Dir) || rootIsFilesystemRoot(root.Dir) {
+				continue
+			}
+			rest := name[len(root.Dir):]
+			under := len(rest) > 0 && rest[0] == os.PathSeparator
+			bare := root.Rel != "" && (rest == "" || strings.ContainsRune(closers, rune(rest[0])))
+			if !under && !bare {
+				continue
+			}
+			known = len(root.Dir)
+			// A bare directory may start a longer sibling name (/srv/a b).
+			// For a file under several roots, keep the caller's first cut.
+			if matchedFile {
+				continue
+			}
+			cut, replacement = known, root.Rel
+			if under {
+				matchedFile = true
+				cut++
+				replacement = ""
+				if root.Rel != "" && root.Rel != "." {
+					replacement = root.Rel + string(os.PathSeparator)
+				}
+			}
+		}
+		if cut > 0 {
+			b.WriteString(s[last:i])
+			b.WriteString(replacement)
+			last = i + cut
+			// Keep the relative portion of a longer known root verbatim,
+			// even if it includes a delimiter and another root's spelling.
+			i += max(cut, known) - 1
+		}
+	}
+	if last == 0 {
 		return s
 	}
-	return strings.ReplaceAll(s, root+string(os.PathSeparator), "")
+	b.WriteString(s[last:])
+	return b.String()
 }
 
 // RelName is a file name as a client-boundary message cites it: the

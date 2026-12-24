@@ -66,8 +66,13 @@ func ScanFrontmatter(r io.Reader) (name, description string) {
 		blockKey, block = "", nil
 	}
 
-	for scanner.Scan() {
+	// ScanLines already folds CRLF. A UTF-8 BOM is a signature only at
+	// byte zero, before even the blank lines we tolerate.
+	for first := true; scanner.Scan(); first = false {
 		line := strings.TrimRight(scanner.Text(), "\r")
+		if first {
+			line = strings.TrimPrefix(line, "\ufeff")
+		}
 		trimmed := strings.TrimSpace(line)
 		if !opened {
 			if trimmed == "---" {

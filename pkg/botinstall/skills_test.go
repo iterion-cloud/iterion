@@ -140,9 +140,20 @@ func TestResolveSkillsRefusesToShadowAShippedSkill(t *testing.T) {
 // this seam exists to end. Rewriting the bytes is the token substitution
 // ADR-144 leaves undecided, so the refusal names both sides.
 func TestResolveSkillsRefusesADocumentThatAnswersToAnotherName(t *testing.T) {
+	t.Run("LF", func(t *testing.T) {
+		checkRenamedSkillRefusal(t, producerSkillBody)
+	})
+	t.Run("BOM and CRLF", func(t *testing.T) {
+		checkRenamedSkillRefusal(t, "\ufeff"+strings.ReplaceAll(producerSkillBody, "\n", "\r\n"))
+	})
+}
+
+func checkRenamedSkillRefusal(t *testing.T, body string) {
+	t.Helper()
 	workdir := t.TempDir()
 	dest := filepath.Join(workdir, ".botz")
 	writeSkillProducerBundle(t, filepath.Join(dest, "z-lib"), "z-lib")
+	writeInstallTestFile(t, filepath.Join(dest, "z-lib", "skills", "shared-playbook.md"), body)
 	consumer := filepath.Join(dest, "a-bot")
 	// The consumer renames the shared document on the way in: `id` names the
 	// export, `name` is what its own `skills:` lists would spell.

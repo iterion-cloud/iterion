@@ -2,7 +2,11 @@
 
 package runview
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/iterion-cloud/iterion/pkg/dsl/unit"
+)
 
 // TestCutWalkDirIsBounded: the cut rewrites names under the directory the
 // walk met its error at, and nothing else — never at the filesystem root,
@@ -30,8 +34,8 @@ func TestCutWalkDirIsBounded(t *testing.T) {
 		{"a directory that is no ancestor", "/opt/other", "stat /opt/other/manifest.yaml: x", "stat /opt/other/manifest.yaml: x"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if got := cutWalkDir(own, row.dir, row.in); got != row.want {
-				t.Errorf("cutWalkDir(%q, %q, %q) = %q, want %q", own, row.dir, row.in, got, row.want)
+			if got := unit.RelTextRoots(row.in, walkTextRoot(own, row.dir)); got != row.want {
+				t.Errorf("cut from %q at %q in %q = %q, want %q", own, row.dir, row.in, got, row.want)
 			}
 		})
 	}

@@ -78,12 +78,23 @@ func botSourceLayouts(t *testing.T) map[string]func(t *testing.T) botSourceLayou
 		"the parent's directory an inner segment of the work dir": func(t *testing.T) botSourceLayout {
 			root, outer := t.TempDir(), t.TempDir()
 			consumer := filepath.Join(root, "bots", "consumer")
-			workDir := filepath.Join(outer, consumer)
+			// A colon can introduce a file name or end a directory component.
+			workDir := filepath.Join(outer, "archive:", consumer)
 			if err := os.MkdirAll(workDir, 0o755); err != nil {
 				t.Fatal(err)
 			}
 			gittest.InitRepo(t, workDir)
 			return botSourceLayout{consumer: consumer, workDir: workDir, absolute: []string{root, outer}}
+		},
+		"the work dir extends its sibling's name with a space": func(t *testing.T) botSourceLayout {
+			root := t.TempDir()
+			consumer := filepath.Join(root, "consumer")
+			workDir := consumer + " work"
+			if err := os.MkdirAll(workDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			gittest.InitRepo(t, workDir)
+			return botSourceLayout{consumer: consumer, workDir: workDir, absolute: []string{root}}
 		},
 		"the work dir under the parent's directory": func(t *testing.T) botSourceLayout {
 			root := t.TempDir()
