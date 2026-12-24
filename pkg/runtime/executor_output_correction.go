@@ -31,6 +31,7 @@ func (e *Engine) executorCorrectionContext(ctx context.Context, rs *runState, no
 	key, invocation := e.correctionInvocationIdentity(rs, nodeID)
 	var episode store.OutputCorrectionEpisode
 	loaded := false
+	unchangedOnResume := false
 	persist := func(callCtx context.Context, output map[string]any, validationErr error, phase string) error {
 		episode.LastOutputFingerprint = correctionSemanticFingerprint(output)
 		episode.UpdatedAt = time.Now().UTC()
@@ -81,9 +82,14 @@ func (e *Engine) executorCorrectionContext(ctx context.Context, rs *runState, no
 						episode.Status = correctionStatusActive
 					}
 				}
+				// validateAndRetry returns as soon as a correction repeats
+				// an invalid answer. Another Before in this dispatch belongs
+				// to a later route, which still shares the attempt count.
+				// Only a stop loaded from storage binds the whole dispatch.
+				unchangedOnResume = episode.Status == correctionStatusUnchanged
 				loaded = true
 			}
-			if episode.Status == correctionStatusUnchanged {
+			if unchangedOnResume {
 				return &model.OutputSchemaError{Cause: validationErr, Unchanged: true}
 			}
 			if e.outputCorrectionBudget == 0 || episode.Attempts >= episode.Budget {
@@ -128,7 +134,34 @@ func (e *Engine) executorCorrectionContext(ctx context.Context, rs *runState, no
 
 func schemaExecutionError(node ir.Node, err error) error {
 	if ClassifyError(err) == ErrCodeSchemaValidation {
-		return &RuntimeError{Code: ErrCodeSchemaValidation, NodeID: node.NodeID(), Message: err.Error(), Cause: err}
+		message := "output does not match the required schema"
+		if name := ir.NodeOutputSchema(node); name != "" {
+			message = fmt.Sprintf("output does not match schema %q", name)
+		} else if _, router := node.(*ir.RouterNode); router {
+			message = routerSchemaMessage(err)
+		}
+		return &RuntimeError{Code: ErrCodeSchemaValidation, NodeID: node.NodeID(), Message: message, Cause: err}
 	}
 	return err
+}
+
+// Router failures reach the recorder directly. It persists only Message,
+// so retain the stop reason there without quoting the rejected selection.
+func routerSchemaMessage(err error) string {
+	if chain := exhaustedChainToRead(err); chain != nil {
+		// errors.As on the whole chain would report the first route.
+		err = chain.Errs[len(chain.Errs)-1]
+	}
+	var schema *model.OutputSchemaError
+	if !errors.As(err, &schema) {
+		return "router output does not match the selection schema"
+	}
+	switch {
+	case schema.Stopped:
+		return "router output correction stopped"
+	case schema.Unchanged:
+		return "router output unchanged after correction"
+	default:
+		return "router output correction budget exhausted"
+	}
 }
