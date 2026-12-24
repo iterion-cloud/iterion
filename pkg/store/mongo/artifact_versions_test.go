@@ -68,6 +68,57 @@ func checkArtifactTimes(got []store.ArtifactVersionInfo, want map[int]time.Time,
 	return nil
 }
 
+// requireArtifactVersionsReadError puts beside the artifact_written event of
+// node n that run r's stream domain holds (the one its header selects) a copy
+// whose data is no value frame, and holds ListArtifactVersions of r under ctx
+// to the error of that Exact-format read: no versions, never a version with a
+// zero WrittenAt.
+func requireArtifactVersionsReadError(t *testing.T, s *Store, ctx context.Context, r *store.Run) {
+	t.Helper()
+	n, err := s.streamNamespace(ctx, r.ID, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var row bson.D
+	if err = n.events.FindOne(ctx, n.filter(ctx, bson.M{"node_id": "n", "type": store.EventArtifactWritten})).Decode(&row); err != nil {
+		t.Fatalf("fixture: read the artifact_written event of %s: %v", r.ID, err)
+	}
+	corrupt := bson.D{}
+	for _, e := range row {
+		switch e.Key {
+		case "_id":
+		case "seq":
+			corrupt = append(corrupt, bson.E{Key: "seq", Value: int64(1 << 40)})
+		case "data":
+			corrupt = append(corrupt, bson.E{Key: "data", Value: "no value frame"})
+		default:
+			corrupt = append(corrupt, e)
+		}
+	}
+	if _, err = n.events.InsertOne(ctx, corrupt); err != nil {
+		t.Fatalf("fixture: insert the undecodable artifact_written event: %v", err)
+	}
+	got, err := s.ListArtifactVersions(ctx, r.ID, "n")
+	if err == nil {
+		t.Fatalf("ListArtifactVersions beside an undecodable artifact_written event answered %+v and no error, want the read's error", got)
+	}
+	if got != nil {
+		t.Errorf("ListArtifactVersions answered %+v beside its error %v, want no versions", got, err)
+	}
+	t.Logf("ListArtifactVersions beside the undecodable event: %v", err)
+}
+
+// TestArtifactVersionsReturnTheirReadErrorProtocolZero: an Exact-format
+// artifact_written event of a protocol-0 run that does not decode fails the
+// read of the version times, and ListArtifactVersions returns that error.
+func TestArtifactVersionsReturnTheirReadErrorProtocolZero(t *testing.T) {
+	t.Parallel()
+	s, ctx := valueFormatMongo(t, true)
+	r, bound := streamSelectionTestCreate(t, s, ctx, store.ExactValueFormat, store.HistoricalRunData)
+	writeArtifactVersions(t, s, bound, r.ID, "n", 1)
+	requireArtifactVersionsReadError(t, s, bound, r)
+}
+
 // TestArtifactVersionsDateProtocolZeroFromTheEventsCollection holds the
 // protocol-0 answer of ListArtifactVersions, for both value formats and for
 // a bound and an unbound caller alike: every version the blob lists, each

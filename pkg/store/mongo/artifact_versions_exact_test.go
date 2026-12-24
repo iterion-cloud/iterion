@@ -111,6 +111,17 @@ func TestArtifactVersionsDateProtocolOneFromItsBirthNamespace(t *testing.T) {
 	}
 }
 
+// TestArtifactVersionsReturnTheirReadErrorProtocolOne: an Exact-format
+// artifact_written event in a protocol-1 birth's data namespace that does not
+// decode fails the read of the version times, and ListArtifactVersions
+// returns that error.
+func TestArtifactVersionsReturnTheirReadErrorProtocolOne(t *testing.T) {
+	s, ctx := protocolOneMongo(t)
+	r, bound := streamSelectionTestCreate(t, s, ctx, store.ExactValueFormat, store.IncarnationRunData)
+	writeArtifactVersions(t, s, bound, r.ID, "n", 1)
+	requireArtifactVersionsReadError(t, s, bound, r)
+}
+
 // TestArtifactVersionsServeOnlyTheirBirth replaces birth A, which published
 // versions 1 and 2, by its successor B under the same run ID and tenant. B
 // publishes version 1 whole and only the blob of version 2: the PUT
