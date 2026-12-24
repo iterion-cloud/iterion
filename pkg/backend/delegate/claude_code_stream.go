@@ -1500,6 +1500,14 @@ func isRateLimitMessage(text string) bool {
 		return false
 	}
 	lower := strings.ToLower(text)
+	// #4155: Claude Code renders a depleted Anthropic balance as a
+	// successful 25-byte result. Match the complete notice, not a substring:
+	// an agent discussing this error must not bench a healthy credential.
+	// classifyRateLimit already files these as WindowSpend, with no reset.
+	switch strings.TrimSuffix(strings.TrimSpace(lower), ".") {
+	case "credit balance is too low", "your credit balance is too low to access the anthropic api":
+		return true
+	}
 	if len(text) > 200 {
 		return len(text) <= relayedAPIErrorMaxLen &&
 			strings.HasPrefix(lower, relayedAPIErrorPrefix)

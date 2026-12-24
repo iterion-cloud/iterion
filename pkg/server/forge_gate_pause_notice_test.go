@@ -235,6 +235,15 @@ func TestGatePausedNoticePostsOnThePR(t *testing.T) {
 		}
 	})
 
+	t.Run("credit refusal names the spend remedy instead of a schema defect", func(t *testing.T) {
+		s, c := newWorld(t)
+		run := parkedRun(t, s, "claude_code: rate limited: Credit balance is too low", time.Now().UTC().Add(time.Hour))
+		s.noticeGatePausedForRetry(context.Background(), run)
+		if len(c.bodies) != 1 || !strings.Contains(c.bodies[0], "Waiting may not be enough") {
+			t.Fatalf("credit refusal needs a visible spend remedy: %v", c.bodies)
+		}
+	})
+
 	t.Run("a grant for another repo cannot aim the comment", func(t *testing.T) {
 		s, c := newWorld(t)
 		// The grant covers acme/widgets; pr_url — a LAUNCH VAR — points
