@@ -101,11 +101,8 @@ func drawGuaranteePlan(seed int64) guaranteePlan {
 		p.PauseSibling = p.Pause && r.Intn(2) == 0
 	}
 	p.ReuseIDs = r.Intn(3) == 0
-	// A persisted slot's resume refuses a pending call whose id an earlier
-	// call of the conversation bears (sanitizeClawPersistResume), before any
-	// tool step: no world pairs the two.
-	p.Slot = p.Pause && !p.ReuseIDs && r.Intn(2) == 0
-	if r.Intn(2) == 0 && (!p.Pause || !p.ReuseIDs) {
+	p.Slot = p.Pause && r.Intn(2) == 0
+	if r.Intn(2) == 0 {
 		p.Prior = 1 + r.Intn(3)
 	}
 	return p

@@ -94,6 +94,14 @@ func (e *ClawExecutor) UnpackSession(ctx context.Context, backend, sessionID str
 		if runID == "" || e.sessions == nil {
 			return fmt.Errorf("claw persisted session: missing runtime context")
 		}
+		if e.sessions.anchorOf(runID, env.Slot) != nil {
+			// A node execution on this slot is still running — it failed and
+			// the engine re-runs it: the anchor kept beside the session lives
+			// until the node succeeds, pauses or the run ends. The re-run
+			// replays the conversation the dead attempt left, never the slot
+			// as the last success persisted it.
+			return nil
+		}
 		repaired, stats := sanitizeToolPairs(env.Messages, nil, true)
 		if stats.removedBlocks() > 0 && e.logger != nil {
 			e.logger.Warn("persist: repaired claw session slot %q: removed %d orphaned tool block(s), %d provider-specific block(s), and %d empty message(s)",
@@ -109,14 +117,6 @@ func (e *ClawExecutor) UnpackSession(ctx context.Context, backend, sessionID str
 		}
 		if reduced && e.logger != nil {
 			e.logger.Warn("persist: compacted oversized inbound claw replay slot %q (%d -> %d bytes)", env.Slot, before, len(bounded))
-		}
-		if e.sessions.anchorOf(runID, env.Slot) != nil {
-			// A node execution on this slot is still running — it failed and
-			// the engine re-runs it: the anchor kept beside the session lives
-			// until the node succeeds, pauses or the run ends. The re-run
-			// replays the conversation the dead attempt left, never the slot
-			// as the last success persisted it.
-			return nil
 		}
 		e.sessions.save(runID, env.Slot, replay)
 		return nil
