@@ -163,6 +163,7 @@ func TestValidateExecDecidesAFallbackRouteOnlyOnAFullySpecifiedLaunch(t *testing
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			node := tc.node
 			if node == "" {
 				node = "claw"
@@ -409,6 +410,7 @@ func TestTheRefusalsClauseEndsThePessimisticReading(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			clean, reason := admissionVerdict(t, tc.src, nil)
 			if clean {
 				// Read before the clause: "refused with no clause" is what a
@@ -549,6 +551,7 @@ func TestTheRefusalDoesNotMoveWithTheOrderOfTwoEntriesOntoOneBackend(t *testing.
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			asWritten, reason := admissionVerdict(t, twoEntriesOntoOneBackend(tc.vars, tc.node, tc.backend, tc.firstWhen, tc.secondWhen), nil)
 			exchanged, exchangedReason := admissionVerdict(t, twoEntriesOntoOneBackend(tc.vars, tc.node, tc.backend, tc.secondWhen, tc.firstWhen), nil)
 			if asWritten != tc.clean || exchanged != tc.clean {
