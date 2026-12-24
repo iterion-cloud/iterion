@@ -810,15 +810,9 @@ func (e *Engine) emitBranchFinishedDefer(ctx context.Context, runID, branchID, s
 	}
 }
 
-// errorCode is the FailureCode-equivalent an error carries: the
-// RuntimeError.Code when the error is one, `BUDGET_EXCEEDED` when it
-// wraps the ErrBudgetExceeded sentinel (which the trunk's storage layer
-// stamps FailureBudgetExceeded on — checkPreExecBudget writes a plain
-// `%w`-wrapped sentinel, not a typed RuntimeError, and the classifier
-// must read it the same way). Empty when neither. Kept next to the
-// message on branch_finished so a reader knows the death's family
-// without parsing (PR #1491 review Rdabb2b: the branch classifier
-// equals the trunk's ceilingOf).
+// errorCode names the branch's failure on branch_finished. Keep explicit
+// runtime codes, including EXECUTION_FAILED, and recognise a wrapped budget
+// sentinel or a stop. A plain unclassified failure has no event code.
 func errorCode(err error) string {
 	// The code the run records for such an end (recordedCode): an undecided
 	// effect outranks a wrapper's code and a stop.
@@ -827,7 +821,7 @@ func errorCode(err error) string {
 	}
 	var rt *RuntimeError
 	if errors.As(err, &rt) && rt != nil && rt.Code != "" {
-		return string(rt.Code)
+		return string(ClassifyError(err))
 	}
 	if errors.Is(err, ErrBudgetExceeded) {
 		return string(store.FailureBudgetExceeded)
@@ -840,6 +834,9 @@ func errorCode(err error) string {
 		// code falls through to the sentinels, so a stop the typed error
 		// carries still reads.
 		return string(store.FailureCancelled)
+	}
+	if code := ClassifyError(err); code != ErrCodeExecutionFailed {
+		return string(code)
 	}
 	return ""
 }

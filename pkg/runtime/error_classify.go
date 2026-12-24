@@ -332,11 +332,11 @@ var commandNetworkNeedlesSetAside = map[string]bool{
 	"http: eof":                 true,
 }
 
-// goURLErrorStreamCut is Go's net/http url.Error for a stream cut, lowercased:
-// `Post "https://host/path": unexpected EOF`, as gh and the go toolchain
-// print it. The quoted URL tells it apart from a parser's or an archive's
-// `unexpected EOF`, so the command subset keeps reading it.
-var goURLErrorStreamCut = regexp.MustCompile(`"https?://[^"\s]+": (?:[a-z0-9 ]+: )?unexpected eof`)
+// goURLErrorStreamCut matches Go's lowercased url.Error for a stream cut.
+// The quoted URL can precede a bare unexpected EOF, an HTTP prefix or the
+// full `net/http: HTTP/1.x transport connection broken:` wrapper. Parsers
+// also quote URLs, so a generic prefix like `yaml:` is not enough.
+var goURLErrorStreamCut = regexp.MustCompile(`"https?://[^"\s]+": (?:http2?: |net/http: (?:http/1\.x transport connection broken: )?)?unexpected eof`)
 
 // matchesCommandNetworkTransient is the command subset of the shared list:
 // the same walk, minus the set-aside entries, plus Go's url.Error stream cut.

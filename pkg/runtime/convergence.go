@@ -101,16 +101,8 @@ func (e *Engine) processConvergence(rs *runState, convergenceNodeID string, resu
 			// An UNDECIDED remote effect outranks the agreement rule below
 			// and needs no agreement of its own: ONE branch whose mutation
 			// may already have happened is enough to make the aggregate
-			// unreplayable. commonBranchFailureCode structurally cannot
-			// answer for it — it reads a *RuntimeError, and an executor's
-			// typed failure is not one — so the aggregate fell through to
-			// the untyped return below, which flattens the chain to a
-			// string. The classifier then never sees the ambiguity, the run
-			// fails EXECUTION_FAILED, and that code IS on the auto-resume
-			// allow-list: the resume re-enters the router, re-runs every
-			// branch, and re-sends the very call whose outcome was unknown.
-			// One action node under a `fan_out_all`, or a `fan_out_each`
-			// over N items, is the whole recipe.
+			// unreplayable. Waiting for agreement could let a sibling's
+			// different failure put the call back on the auto-resume path.
 			if amb := firstAmbiguousBranchErr(ordered); amb != nil {
 				return "", &RuntimeError{
 					Code:    ErrCodeAmbiguousEffect,
@@ -128,8 +120,7 @@ func (e *Engine) processConvergence(rs *runState, convergenceNodeID string, resu
 			// replay, so a wait_all join can never pass — and the catch-all
 			// below is on the auto-resume allow-list, whose resume re-enters
 			// the router and re-runs every branch's side effects to learn
-			// that again. commonBranchFailureCode cannot answer for it: the
-			// refusal is the executor's typed failure, not a RuntimeError.
+			// that again.
 			// The aggregate quotes THAT branch — not the first that failed
 			// by id, which may be a sibling's unrelated exit status — and
 			// wraps it, so the refusal and its remedy are what the run's
@@ -143,42 +134,20 @@ func (e *Engine) processConvergence(rs *runState, convergenceNodeID string, resu
 					Cause:  refused,
 				}
 			}
-			// When every failed branch carries the SAME typed code, the
-			// aggregate keeps it — a fan-out hitting one deterministic
-			// wall (a ghost node after a source edit) must not launder
-			// NODE_NOT_FOUND into the EXECUTION_FAILED catch-all — the
-			// in-process auto-resume gate retries the latter and
-			// refuses the former.
-			// The cause is what the quoted branch's error carries, not that
-			// error itself: Quotes lets Error() leave the text msg already
-			// prints out of the tail.
+			// A plain error would flatten the classification at the run
+			// boundary. Preserve the verdict even when it is disagreement.
+			code := commonBranchFailureCode(results)
+			if code == "" {
+				code = ErrCodeExecutionFailed
+			}
+			// Keep an agreed loop decline or deliberate refusal. Otherwise
+			// retain the first eligible cause (#1669), including provider
+			// details used by the remedy for a unanimous refusal.
 			cause := branchEndCause(results)
-			if code := commonBranchFailureCode(results); code != "" {
-				return "", &RuntimeError{Code: code, NodeID: convergenceNodeID, Message: msg, Quotes: quoted, Cause: cause}
+			if cause == nil {
+				cause = rootCauseBranchErr(ordered, code)
 			}
-			if cause != nil {
-				// Codes that disagree stay the catch-all; what the branches'
-				// ends agree on — two refusals at two fail nodes, two
-				// ceilings — still travels, for the reader that asks the
-				// chain. Typed, because the trunk keeps a RuntimeError as it
-				// is and flattens a plain error to its text.
-				return "", &RuntimeError{Code: ErrCodeExecutionFailed, NodeID: convergenceNodeID, Message: msg, Quotes: quoted, Cause: cause}
-			}
-			// The branch whose failure stopped its siblings IS the run's
-			// root cause: attach it, so errors.Is on the run's end reaches
-			// it whatever order the branch goroutines delivered their
-			// results in — a flattened message made the sibling's
-			// cancellation the only fact a chain-walker could see (#1669).
-			// Typed for the same reason as above: failRunErrWithCheckpoint
-			// keeps a *RuntimeError's chain and flattens anything else.
-			// Only a failure with no classification of its own is
-			// attachable (rootCauseBranchErr): wrapping a typed code, a
-			// loop decline or a run-level sentinel would let the branch
-			// reclassify the aggregate through the chain.
-			if root := rootCauseBranchErr(ordered); root != nil {
-				return "", &RuntimeError{Code: ErrCodeExecutionFailed, NodeID: convergenceNodeID, Message: msg, Cause: root}
-			}
-			return "", fmt.Errorf("%s", msg)
+			return "", &RuntimeError{Code: code, NodeID: convergenceNodeID, Message: msg, Quotes: quoted, Cause: cause}
 		}
 	case ir.AwaitBestEffort:
 		// Proceed even with failures — failed branch metadata is exposed —
@@ -422,8 +391,6 @@ func deepCopyValue(v any) any {
 	}
 }
 
-// commonBranchFailureCode returns the typed failure code shared by
-// EVERY failed branch result, or "" when they disagree (or none is
 // firstAmbiguousBranchErr returns the first branch failure that declares its
 // remote effect UNDECIDED, or nil.
 //
@@ -541,21 +508,24 @@ func quotedBranchError(ordered []*branchResult) error {
 	return cancelled
 }
 
-// rootCauseBranchErr is the branch failure a wait_all aggregate wraps as its
-// cause: the first by branch id that failed by itself, so the answer does not
-// depend on the order the branches' goroutines finished in. Nil when every
-// failure is a stop (cancellations and deadlines carry no root cause of
-// their own) or when every own-failure carries a classification of its own —
-// see classifiesBranchErr: wrapping one would let the aggregate's chain
-// answer for a branch's typed code, loop decline or run-level sentinel, and
-// a death beside a ceiling would read as the ceiling (the aggregate stays
-// its own classification; the message already quotes that branch).
-func rootCauseBranchErr(ordered []*branchResult) error {
+// rootCauseBranchErr keeps the first independent cause in branch order
+// (#1669). Never attach a branch's own runtime code, loop decline or
+// run-level sentinel: that could let one branch decide a mixed outcome.
+func rootCauseBranchErr(ordered []*branchResult, code ErrorCode) error {
 	for _, r := range ordered {
-		if r.err == nil || stoppedBranch(r.err) || classifiesBranchErr(r.err) {
+		if r.err == nil || stoppedBranch(r.err) {
 			continue
 		}
-		return r.err
+		if !classifiesBranchErr(r.err) {
+			return r.err
+		}
+		// A subbot wraps its provider error in a RuntimeError. Keep just
+		// the provider's explanation when it matches the agreed verdict.
+		if IsProviderRefusalCode(code) || code == ErrCodeUsageLimitBlocked {
+			if provider := providerCauseForCode(r.err, code); provider != nil {
+				return provider
+			}
+		}
 	}
 	return nil
 }
@@ -647,21 +617,23 @@ func sameEndCause(a, b error) bool {
 	return a == b
 }
 
-// typed) — partial agreement stays the catch-all, never a guess. A branch
-// the fan-out stopped is not read: it failed by nothing of its own.
+// commonBranchFailureCode returns a specific code only when every
+// independently failed branch agrees. Classify the whole error as on the
+// trunk: an executor may return a provider error directly, or a chain whose
+// first RuntimeError belongs to just one of its routes.
 func commonBranchFailureCode(results []*branchResult) ErrorCode {
 	var code ErrorCode
 	for _, r := range results {
 		if r == nil || r.err == nil || stoppedBranch(r.err) {
 			continue
 		}
-		var rtErr *RuntimeError
-		if !errors.As(r.err, &rtErr) || rtErr.Code == "" {
+		branchCode := ClassifyError(r.err)
+		if branchCode == "" || branchCode == ErrCodeExecutionFailed {
 			return ""
 		}
 		if code == "" {
-			code = rtErr.Code
-		} else if code != rtErr.Code {
+			code = branchCode
+		} else if code != branchCode {
 			return ""
 		}
 	}

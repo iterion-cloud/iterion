@@ -93,6 +93,10 @@ var outageCorpus = []struct {
 	{"", counted, "a bare non-zero exit"},
 	// deterministic: a parser's EOF, worded like the engine's streaming needle
 	{"SyntaxError: unexpected EOF while parsing", waitedOut, "LOSS: a parser's wording the engine's network list also holds; the command reading sets it aside and the streak never counts it"},
+	{"reading config \"https://x.io/a\": yaml: unexpected EOF", waitedOut, "LOSS: a parser with one prefix also quotes its URL"},
+	{"reading config \"https://x.io/a\": SyntaxError: unexpected EOF while parsing", waitedOut, "LOSS: a syntax error can quote the URL of its input"},
+	{"reading config \"https://x.io/a\": yaml: line 3: SyntaxError: unexpected EOF while parsing", waitedOut, "LOSS: a parser can quote the URL of its input"},
+	{"reading config \"https://x.io/a\": yaml: line 3: unexpected EOF", waitedOut, "LOSS: two parser prefixes after a quoted URL can look like a nested transport error"},
 	{"tar: Unexpected EOF in archive", waitedOut, "LOSS: an archive tool's wording the engine's network list also holds; the command reading sets it aside and the streak never counts it"},
 	// outages: gh
 	{"HTTP 500: Internal Server Error (https://api.github.com/graphql)", waitedOut, "outage"},
@@ -203,6 +207,8 @@ var outageCorpus = []struct {
 	{"Post \"https://api.github.com/graphql\": dial tcp: lookup api.github.com: no such host", backedOff, "the engine's own network classification"},
 	{"Post \"https://api.github.com/graphql\": unexpected EOF", backedOff, "the engine's own network classification: Go's url.Error quotes the URL whose stream was cut"},
 	{"go: github.com/x/y@v1.2.3: Get \"https://proxy.golang.org/github.com/x/y/@v/v1.2.3.zip\": unexpected EOF", backedOff, "the engine's own network classification: Go's url.Error quotes the URL whose stream was cut"},
+	{"Get \"https://proxy.golang.org/x/@v/list\": net/http: HTTP/1.x transport connection broken: unexpected EOF", backedOff, "Go's HTTP/1.x transport wraps the stream cut inside url.Error"},
+	{"Post \"https://api.github.com/graphql\": http2: unexpected EOF", backedOff, "Go's url.Error with a single http2 prefix"},
 	{"Post \"https://api.github.com/graphql\": dial tcp 140.82.121.6:443: i/o timeout", backedOff, "the engine's own network classification"},
 	{"urllib.error.URLError: <urlopen error [Errno -3] Temporary failure in name resolution>", waitedOut, "outage"},
 	{"URLError: <urlopen error [Errno 111] Connection refused>", backedOff, "the engine's own network classification"},
