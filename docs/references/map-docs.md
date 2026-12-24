@@ -494,6 +494,7 @@ One row per page under `docs/`, ADRs included. An ADR's **status** is the column
 | [`docs/permissions.md`](../permissions.md) | Tool-permission gate (anti-prompt-injection) | iterion's permission gate restores Claude Code's default **"ask before | — |
 | [`docs/persisted-formats.md`](../persisted-formats.md) | Persisted formats — V1 reference | This page describes the filesystem run store. | — |
 | [`docs/philosophy.md`](../philosophy.md) | Philosophy | explains **how we decide** when a design question is open — the stance the | — |
+| [`docs/pic-delivery.md`](../pic-delivery.md) | Delivering `main` to the PIC GitLab | Development and landing happen on GitHub. | — |
 | [`docs/platform-bots.md`](../platform-bots.md) | Platform bot overrides — DB-backed bots, no rollout | The bot catalog (`bots/`) is baked into the server and runner images, so | — |
 | [`docs/plugins.md`](../plugins.md) | Plugins | Iterion's plugin ecosystem lets you extend the runtime with **declarative, | — |
 | [`docs/post-mortem-shell.md`](../post-mortem-shell.md) | Post-mortem shell | Open an interactive shell **inside a run's preserved worktree**, from | — |

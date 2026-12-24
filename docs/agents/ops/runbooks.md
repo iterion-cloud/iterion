@@ -33,6 +33,7 @@ in the commands/paths that actually worked.
 
 - [merge-policy](../../merge-policy.md) — how a pull request lands (no merge queue), required checks, admin bypass, main-watch; on "nobody can merge", first try the `CI_SELF_HOSTED=off` repo variable. See also [releases](../../merge-policy.md#releases).
 - [merge-gate](../../merge-gate.md) — the required check's full life; read when a gate looks stuck or a repair posts nothing.
+- [pic-delivery](../../pic-delivery.md) — delivering `main` to the PIC GitLab (`task pic:deliver`), each new commit replayed and re-signed by the operator so GitLab verifies it; read before a delivery, or when the PIC shows a squash merge as "Unverified signature".
 - [revi-rollout](../../revi-rollout.md) — binding Revi to GitHub with an App, proving permissions, reviewer requests and delivery → run → review → gate; read before the first same-repo test PR or enabling a required check.
 - [revi-billy-loop](../../revi-billy-loop.md) — the Revi → Billy loop, **paused on this repo** ([why](../workflow/billy.md)); read before a deliberate pass or a re-arm.
 - [auto-maintenance](../../auto-maintenance.md) — dependency loops nobody watches; read before arming `arm_automerge`, or when a loop "is configured" and merges nothing.

@@ -1948,6 +1948,11 @@ tasks:
     cmds:
       - scripts/board-epics-sync.sh {{if eq .APPLY "1"}}--apply{{end}}
 
+  pic:deliver:
+    desc: "Replay main's new commits onto the PIC GitLab, re-signed with your key (PUSH=1 to push)"
+    cmds:
+      - scripts/pic/deliver.sh {{if eq .PUSH "1"}}--push{{end}}
+
   docker:build:
     desc: Build the iterion container image locally (tagged ghcr.io/iterion-cloud/iterion:dev)
     cmds:

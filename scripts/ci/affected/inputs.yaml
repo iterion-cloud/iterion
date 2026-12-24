@@ -110,6 +110,9 @@ packages:
   internal/orgmove:
     reads: ["**"]
     why: "runs the module-rename and repoint-ghcr scripts, read from their paths relative to the repository root, against scratch repositories; runs step 2 of the recipe page module-rename.md and checks its go vet section names every build tag found in the `//go:build` line of each tracked .go file; runs rename-module.sh --check on the repository itself, which reads every tracked file outside vendor/"
+  internal/picdeliver:
+    reads: ["scripts/pic/deliver.sh"]
+    why: "runs scripts/pic/deliver.sh, read from its path relative to the repository root, and mutants of it against scratch repositories"
   internal/pricingtest:
     reads: ["**/*.go"]
     module: true

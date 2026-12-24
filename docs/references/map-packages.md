@@ -65,6 +65,7 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `internal/mfaclient` | the wire contract shared by the two native clients. | — |
 | `internal/modtypes` | type-checks this module's packages as the compiler sees them, for the guard tests that hold a rule over the whole tree: which code references a door,… | — |
 | `internal/orgmove` | tests scripts/org-move/rename-module.sh, the script that moves the module and repository path to github.com/iterion-cloud/iterion… | — |
+| `internal/picdeliver` | tests scripts/pic/deliver.sh, the script that delivers main to the PIC GitLab with each new commit re-signed by the operator… | — |
 | `internal/pricingtest` | isolates a test binary from the host's live model prices. | — |
 | `internal/proctest` | checks OS resources owned by a test binary. | — |
 | `internal/rendergate` | judges a rendered Kubernetes manifest stream — the output of `helm template`, `kustomize build` or an Argo CD manifest dump — for selectors that… | — |
