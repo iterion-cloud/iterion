@@ -193,6 +193,10 @@ func (e *ClawExecutor) runSchemaCorrectionRound(ctx context.Context, h *OutputCo
 		feedbackValidation = errors.Join(validateStructuredResult(first, h.schema), validation)
 	}
 	reask := e.planSchemaReask(context.WithValue(ctx, correctionConversationKey{}, h.continuation), h.backendName, &task, first, formatSchemaRetryFeedback(feedbackValidation))
+	// As in validateAndRetry, retry N announces model attempt N+1. The
+	// handle spans the separately reserved rounds of this invocation.
+	h.reasks++
+	attempt := h.reasks + 1
 	if e.logger != nil {
 		e.logger.Warn("[%s#%d/%s] structured output validation failed, re-asking the model (%s): %v", h.fields.id, task.Iteration, h.backendName, reask.label(), validation)
 	}
@@ -200,12 +204,12 @@ func (e *ClawExecutor) runSchemaCorrectionRound(ctx context.Context, h *OutputCo
 		di := delegateInfoFromResult(h.backendName, first)
 		di.DeclaredModel = task.Model
 		di.Error = validation
-		di.Attempt = 1
+		di.Attempt = h.reasks
 		di.Reask = reask.mode
 		e.hooks.OnDelegateRetry(h.fields.id, di)
 	}
 	if e.hooks.OnDelegateStarted != nil {
-		e.hooks.OnDelegateStarted(h.fields.id, DelegateInfo{BackendName: h.backendName, DeclaredModel: task.Model, Attempt: 2, Reask: reask.mode, ReaskInChain: h.fields.inChain})
+		e.hooks.OnDelegateStarted(h.fields.id, DelegateInfo{BackendName: h.backendName, DeclaredModel: task.Model, Attempt: attempt, Reask: reask.mode, ReaskInChain: h.fields.inChain})
 	}
 	result, callErr := e.retryDelegateLoopReask(ctx, h.fields.id, h.backendName, sharesSession(&reask.task), reask.mode, func() (delegate.Result, error) {
 		task, err := copyCorrectionTask(reask.task)
@@ -220,7 +224,7 @@ func (e *ClawExecutor) runSchemaCorrectionRound(ctx context.Context, h *OutputCo
 	eventResult := result
 	eventResult.CostUSD = usage.CostUSD
 	eventResult.CostIsSessionTotal = false
-	e.emitReaskOutcome(h.fields.id, h.backendName, task.Model, reask, eventResult, callErr, usage.CostUSD, 2)
+	e.emitReaskOutcome(h.fields.id, h.backendName, task.Model, reask, eventResult, callErr, usage.CostUSD, attempt)
 	h.raw = copyCorrectionResult(result)
 	if result.SessionID == "" {
 		h.raw.SessionID = first.SessionID

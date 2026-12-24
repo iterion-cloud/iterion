@@ -1287,7 +1287,12 @@ before calling the model, and emits `node_recovery` events with
 in-process generic recovery does not repeat the business prompt without
 feedback. Cloud redelivery can still re-execute a failed node within its
 delivery limit; the invocation's persisted correction allowance does not reset.
-An unchanged invalid answer stops the loop early. Malformed budget values emit
+An unchanged invalid answer stops that route's correction loop early.
+When the executor validates inside a fallback chain, a later route can
+still use the remaining allowance. With runtime-owned correction the chain
+has already selected its serving route when correction begins. Resuming
+an unchanged episode requires a budget increase to allow more corrections.
+Malformed budget values emit
 `OUTPUT_CORRECTION_BUDGET_INVALID` before using the default. Each offending
 enum value is capped at 2048 bytes before quoting; escaping can enlarge its
 rendered quotation. Each parse diagnostic is capped at 2048 bytes. These caps
@@ -1298,7 +1303,12 @@ text, including across the sandbox boundary; extraction reads only answer text.
 How the re-ask continues the model's work depends on what the backend can
 continue. The mode rides the `delegate_retry` event (`reask`) and the
 re-ask's own `delegate_started` / `delegate_finished` / `delegate_error`,
-marked with their attempt number (the first re-ask is `attempt: 2`):
+marked with their attempt number. For schema feedback, the first
+`delegate_retry` announces the re-ask at `attempt: 1`. Its start and
+outcome carry `attempt: 2`. The next pairs are 2 and 3, then 3 and 4.
+Transport retries within a turn also carry `reask` and count separately.
+A separate extraction spends allowance without advancing the feedback
+turn number.
 
 | Backend | `reask` | What the model is sent |
 |---|---|---|

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,8 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
 	"github.com/iterion-cloud/iterion/pkg/dispatcher/native/boardops"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The schema re-ask (executor_reask.go) is the one more turn a node gets when
@@ -873,6 +876,86 @@ func TestSchemaReaskCostsAcrossSessionChanges(t *testing.T) {
 			}
 			if tc.want != 3 && out["_cost_is_session_total"] == true {
 				t.Fatalf("mixed-session spend advertised as one total: %v", out)
+			}
+		})
+	}
+}
+
+// The adapter owns a loop inside Execute. Under the runtime protocol each
+// feedback turn is a separate CorrectOutputWithUsage on the same handle.
+// Both announce retry N and report the resulting model turn as attempt N+1.
+func TestSchemaReask_ClawAttemptNumbers(t *testing.T) {
+	t.Setenv(EnvOutputCorrectionBudget, "3")
+	for _, tc := range []struct {
+		name        string
+		owned, fail bool
+	}{
+		{"adapter", false, false},
+		{"adapter_error", false, true},
+		{"owned", true, false},
+		{"owned_error", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			last := toolUseEvents("four", "structured_output", `{"verdict":true,"reason":"done"}`, 30, 10)
+			if tc.fail {
+				last = []api.StreamEvent{{Type: api.EventError, ErrorMessage: "final call refused"}}
+			}
+			mock := newMockClient(
+				toolUseEvents("one", "structured_output", `{"verdict":true}`, 10, 5),
+				toolUseEvents("two", "structured_output", `{"reason":"missing verdict"}`, 20, 5),
+				toolUseEvents("three", "structured_output", `{"verdict":false}`, 25, 5),
+				last,
+			)
+			reg := NewRegistry()
+			reg.Register("test", func(string) (api.APIClient, error) { return mock, nil })
+			events := &lockedEmitter{}
+			hooks := NewStoreEventHooks(context.Background(), events, "producer-run", iterlog.Nop(), nil, nil)
+			exec := newTestClawExecutor(reg, verdictWorkflow(), WithEventHooks(hooks), WithRetryPolicy(RetryPolicy{MaxAttempts: 1}))
+			node := verdictJudge(delegate.BackendClaw)
+			var out map[string]any
+			var err error
+			if tc.owned {
+				failure, ctx := requireProducerFailure(t, exec, producerOwnedContext(), node)
+				out = failure.Output()
+				for range 3 {
+					validation := ValidateOutput(out, exec.schemas[node.OutputSchema])
+					if validation == nil {
+						t.Fatal("expected an invalid answer before each re-ask")
+					}
+					out, _, err = exec.CorrectOutputWithUsage(ctx, node, out, validation)
+					if err != nil {
+						break
+					}
+				}
+			} else {
+				out, err = exec.Execute(WithRunID(context.Background(), "producer-run"), node, nil)
+			}
+			if len(mock.getCalls()) != 4 || (err != nil) != tc.fail || (!tc.fail && out["reason"] != "done") {
+				t.Fatalf("calls=%d err=%v, want four calls with final failure=%t", len(mock.getCalls()), err, tc.fail)
+			}
+
+			type event struct {
+				kind    store.EventType
+				attempt int
+			}
+			outcome := store.EventDelegateFinished
+			if tc.fail {
+				outcome = store.EventDelegateError
+			}
+			want := []event{
+				{store.EventDelegateRetry, 1}, {store.EventDelegateStarted, 2}, {store.EventDelegateFinished, 2},
+				{store.EventDelegateRetry, 2}, {store.EventDelegateStarted, 3}, {store.EventDelegateFinished, 3},
+				{store.EventDelegateRetry, 3}, {store.EventDelegateStarted, 4}, {outcome, 4},
+			}
+			var got []event
+			for _, ev := range events.snapshot() {
+				if ev.Data["reask"] == ReaskContinueConversation {
+					n, _ := ev.Data["attempt"].(int)
+					got = append(got, event{ev.Type, n})
+				}
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("Claw re-asks = %v, want %v", got, want)
 			}
 		})
 	}

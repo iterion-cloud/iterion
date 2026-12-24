@@ -91,6 +91,7 @@ type correctionExtractionStep struct {
 
 type OutputCorrectionHandle struct {
 	pendingExtraction *correctionExtractionStep
+	reasks            int // feedback turns on this invocation, excluding extraction and transport retries
 	continuation      json.RawMessage
 	mu                sync.Mutex
 	executor          *ClawExecutor
