@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -274,9 +275,12 @@ func TestTheWriteNeverOverwritesAConcurrentEdit(t *testing.T) {
 	}
 	second := []botsource.BotSource{edited, quiet, bumpedNow}
 
-	changed, err := s.write(ctx, mem, scanSlice(second), sv.pins)
+	changed, wrote, err := s.write(ctx, mem, scanSlice(second), sv.pins)
 	if !errors.Is(err, botsource.ErrVersionConflict) || !errors.Is(err, botsource.ErrNotFound) || changed != 1 || !strings.Contains(err.Error(), "--resume") || !strings.Contains(err.Error(), "3 source(s) moved") {
 		t.Fatalf("write over concurrent edits: changed %d, err %v; want the untouched row written and the three others reported", changed, err)
+	}
+	if want := []rewritten{{key: botKey{tenant: quiet.TenantID, slug: quiet.Slug}, source: "team-a/quiet (" + quiet.ID + " v1)"}}; !slices.Equal(wrote, want) {
+		t.Fatalf("the write names %+v as written, want %+v: the one row it wrote", wrote, want)
 	}
 	for _, row := range []botsource.BotSource{edited, bumped} {
 		got, err := mem.Get(tenant, row.ID)
@@ -536,10 +540,10 @@ func TestTheCensusNamesTheRunsARewriteStrands(t *testing.T) {
 	}
 	notes := sv.report(nil, stranded)
 	joined := strings.Join(notes, "\n")
-	if !strings.HasSuffix(notes[0], "; 2 run(s) of a source to rewrite resume only forced once it is") {
+	if !strings.HasSuffix(notes[0], "; 2 run(s) of a source to rewrite named in strands lines") {
 		t.Fatalf("summary = %q, want the two stranded runs counted", notes[0])
 	}
-	want := "strands team-a/every (row-every v3): 2 run(s) launched from the source as it stands — run-1 (paused_waiting_human), run-2 (failed_resumable) — are refused on resume once it is rewritten"
+	want := "strands team-a/every (row-every v3): 2 run(s) carry a workflow hash: once the source is rewritten, a resume that re-reads it refuses one whose hash it no longer matches (the workflow source changed) unless the resume is forced — waiting on an answer or a resume: run-1 (paused_waiting_human), run-2 (failed_resumable); answer or resume them before --apply"
 	if !strings.Contains(joined, want) {
 		t.Fatalf("no %q in:\n%s", want, joined)
 	}
@@ -554,9 +558,9 @@ func TestTheCensusNamesTheRunsARewriteStrands(t *testing.T) {
 // failure of that read fails the census rather than reporting no run.
 func TestACensusWhoseRunReadFailsFails(t *testing.T) {
 	boom := errors.New("runs unreadable")
-	s := &Step{runs: func(context.Context, migrate.Source) (map[botKey][]strandedRun, error) { return nil, boom }}
-	if _, err := s.strandedRuns(context.Background(), migrate.Source{Backend: migrate.BackendMongo}); !errors.Is(err, boom) {
-		t.Fatalf("strandedRuns = %v, want the read's failure", err)
+	s := &Step{runs: func(context.Context, []botKey) (map[botKey][]strandedRun, error) { return nil, boom }}
+	if _, err := s.readRuns(context.Background(), nil, []botKey{{tenant: "team-a", slug: "every"}}); !errors.Is(err, boom) {
+		t.Fatalf("readRuns = %v, want the read's failure", err)
 	}
 }
 

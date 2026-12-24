@@ -49,6 +49,11 @@ type runRow struct {
 	id          string
 	status      store.RunStatus
 	failureCode store.FailureCode
+	// endReason and runErr are the run's typed end reason and its message
+	// (end_reason, error): why a cancelled run ended, read together
+	// (endReasonKey).
+	endReason store.RunEndReason
+	runErr    string
 	// links holds the run's links to other runs (runLinks), by field, blank
 	// when the run sets none. Filesystem only: the cloud census groups the
 	// runs collection by them server-side (runReferences).
@@ -166,11 +171,13 @@ func walkFSRuns(ctx context.Context, fsys fs.FS, visit func(fsRunDir) error) err
 
 // fsRunDoc is the part of a run document the census reads.
 type fsRunDoc struct {
-	ID          string            `json:"id"`
-	Status      store.RunStatus   `json:"status"`
-	FailureCode store.FailureCode `json:"failure_code"`
-	ParentRunID string            `json:"parent_run_id"`
-	ForkedFrom  string            `json:"forked_from"`
+	ID          string             `json:"id"`
+	Status      store.RunStatus    `json:"status"`
+	FailureCode store.FailureCode  `json:"failure_code"`
+	EndReason   store.RunEndReason `json:"end_reason"`
+	Error       string             `json:"error"`
+	ParentRunID string             `json:"parent_run_id"`
+	ForkedFrom  string             `json:"forked_from"`
 	Delegation  struct {
 		SourceRunID string `json:"source_run_id"`
 	} `json:"delegation"`
@@ -204,8 +211,8 @@ func decodeFSRun(ctx context.Context, dir string, raw []byte) (runRow, error) {
 	if doc.ID != dir {
 		return runRow{}, fmt.Errorf("run %s: its run document names run %q", dir, doc.ID)
 	}
-	row := runRow{id: dir, status: doc.Status, failureCode: doc.FailureCode, links: doc.links(),
-		incarnation: header.Protocol == store.IncarnationRunData}
+	row := runRow{id: dir, status: doc.Status, failureCode: doc.FailureCode, endReason: doc.EndReason, runErr: doc.Error,
+		links: doc.links(), incarnation: header.Protocol == store.IncarnationRunData}
 	inputs := bytes.TrimSpace(doc.Inputs)
 	switch {
 	case len(inputs) == 0 || bytes.Equal(inputs, []byte("null")):
@@ -226,6 +233,8 @@ type mongoRunDoc struct {
 	ID          string `bson:"_id"`
 	Status      string `bson:"status"`
 	FailureCode string `bson:"failure_code"`
+	EndReason   string `bson:"end_reason"`
+	Error       string `bson:"error"`
 	InputsType  string `bson:"inputs_type"`
 	Token       any    `bson:"token"`
 	PRURL       any    `bson:"pr_url"`
@@ -243,6 +252,8 @@ func readMongoRuns(ctx context.Context, db *migrate.ReadDB, match bson.D, visit 
 		{{Key: "$project", Value: bson.D{
 			{Key: "status", Value: 1},
 			{Key: "failure_code", Value: 1},
+			{Key: "end_reason", Value: 1},
+			{Key: "error", Value: 1},
 			{Key: "inputs_type", Value: bson.D{{Key: "$type", Value: "$inputs"}}},
 			{Key: "token", Value: "$inputs." + store.ForgePublishTokenVar},
 			{Key: "pr_url", Value: "$inputs." + prURLInput},
@@ -257,7 +268,8 @@ func readMongoRuns(ctx context.Context, db *migrate.ReadDB, match bson.D, visit 
 		if err := cur.Decode(&d); err != nil {
 			return fmt.Errorf("decode a %s document: %w", colRuns, err)
 		}
-		row := runRow{id: d.ID, status: store.RunStatus(d.Status), failureCode: store.FailureCode(d.FailureCode)}
+		row := runRow{id: d.ID, status: store.RunStatus(d.Status), failureCode: store.FailureCode(d.FailureCode),
+			endReason: store.RunEndReason(d.EndReason), runErr: d.Error}
 		switch d.InputsType {
 		case "missing", "null":
 			row.inputsRead = true
@@ -330,28 +342,58 @@ func (i runsToDrain) Census(ctx context.Context, src migrate.Source) (migrate.It
 	return t.census(), nil
 }
 
-// humanQueue counts the runs waiting on a person (amendment A5): the
-// queue must be at zero, exported or exempted by name before the cut.
+// humanQueue counts the runs someone owes an answer or a resume
+// (TierHumanQueue: amendment A5, decision C on #4375): the queue must be at
+// zero, exported or exempted by name before the cut, since v8 refuses every
+// pre-epoch resume.
 type humanQueue struct{}
 
 func (humanQueue) ID() string   { return "human-queue" }
-func (humanQueue) Version() int { return 1 }
+func (humanQueue) Version() int { return 2 }
 func (humanQueue) Summary() string {
-	return "runs waiting on a human (paused_waiting_human) or an operator resume (failed_resumable): zero, exported or exempted before the cut"
+	return "runs waiting on a human (paused_waiting_human) or an operator resume (paused_operator, failed_resumable): zero, exported or exempted before the cut"
 }
 
 func (i humanQueue) Census(ctx context.Context, src migrate.Source) (migrate.ItemCensus, error) {
 	t := newRunTally(i.ID())
-	statuses := make(bson.A, len(humanQueueStatuses))
-	for n, s := range humanQueueStatuses {
-		statuses[n] = string(s)
-	}
-	err := eachRun(ctx, src, bson.D{{Key: "status", Value: bson.D{{Key: "$in", Value: statuses}}}}, func(r runRow) error {
-		if !inHumanQueue(r.status) {
+	err := eachRun(ctx, src, bson.D{{Key: "status", Value: bson.D{{Key: "$in", Value: statusesIn(TierHumanQueue)}}}}, func(r runRow) error {
+		if !inTier(r.status, TierHumanQueue) {
 			return nil
 		}
 		t.fp.Add(r.id, string(r.status))
 		t.add(r, true)
+		return nil
+	})
+	if err != nil {
+		return migrate.ItemCensus{}, err
+	}
+	return t.census(), nil
+}
+
+// cancelledRuns counts the cancelled runs (TierCancelled, decision C on
+// #4375) by why they ended: a cancelled run is resumable in v7, and v8
+// refuses every pre-epoch resume (L6-14), so each is a loss the v8
+// migration page names. No one owes it a resume, so it is not gated; its
+// refs list every cancelled run, in id order, for L6-14.
+type cancelledRuns struct{}
+
+func (cancelledRuns) ID() string   { return "cancelled-runs" }
+func (cancelledRuns) Version() int { return 1 }
+func (cancelledRuns) Summary() string {
+	return "cancelled runs by end reason (a pull-request-closed message counts as pr_closed): resumable in v7, lost at the cut; listed for L6-14, not gated"
+}
+
+func (i cancelledRuns) Census(ctx context.Context, src migrate.Source) (migrate.ItemCensus, error) {
+	t := newRunTally(i.ID())
+	err := eachRun(ctx, src, bson.D{{Key: "status", Value: bson.D{{Key: "$in", Value: statusesIn(TierCancelled)}}}}, func(r runRow) error {
+		if !inTier(r.status, TierCancelled) {
+			return nil
+		}
+		key := endReasonKey(r.endReason, r.runErr)
+		t.fp.Add(r.id, string(r.status), key)
+		t.count++
+		t.breakdown[key]++
+		t.refs = append(t.refs, r.id)
 		return nil
 	})
 	if err != nil {

@@ -106,13 +106,21 @@ type appliedNoter interface {
 
 // censusBound is a Step whose apply writes only what the census that
 // authorised it read: the runner calls ApplyCensused in place of Apply,
-// with that census's fingerprint — the one the ledger recorded on an
-// apply, the live census it takes on a --resume — and the step refuses a
-// store it fingerprints otherwise with ErrSnapshotMoved, before any write.
-// A step without one is held, past the runner's own fingerprint check, to
-// the census's count alone.
+// with the bound of the live census it takes before the apply (Census.Bound,
+// the census's Fingerprint when the step sets none) — on an --apply that
+// census fingerprints as the one the ledger recorded, on a --resume it is
+// the census the resume runs under — and the step refuses a store it reads
+// otherwise with ErrSnapshotMoved, before any write. On a first --apply,
+// such a refusal with no record changed returns the entry to censused, its
+// Apply record the one it held before the claim (a first claim is undone
+// whole, its apply-start and claim snapshot with it, so the entry reads as
+// never claimed), unless the step tracks its activation
+// (Requirements.TrackActivation): the census no longer authorises an
+// apply, so --census and then --apply take the step again. On
+// a --resume the entry stays applying. A step without one is held, past the
+// runner's own fingerprint check, to the census's count alone.
 type censusBound interface {
-	ApplyCensused(ctx context.Context, dst Target, expected int64, fingerprint string) (int64, error)
+	ApplyCensused(ctx context.Context, dst Target, expected int64, bound string) (int64, error)
 }
 
 // appliesTo is the runner's reading of Scoped: whether s applies to b, and
@@ -151,7 +159,9 @@ func appliesTo(s Step, b Backend) (bool, string) {
 // winner took. Only the step's first claim sets it: a later claim after a
 // re-census, a --resume and a --verify never replace it (a resume records
 // its own only on an entry that holds none); every claim's id is also on
-// its apply-start event. A step whose Apply depends on the check keeps it
+// its apply-start event, except a first claim the runner undoes on a moved
+// snapshot (returnToCensus), which takes its apply-start and snapshot id
+// with it. A step whose Apply depends on the check keeps it
 // in Apply too: PreApply is the gate that keeps the ledger from
 // contracting on a refused apply, not a substitute for the step's own
 // refusal.
@@ -190,6 +200,13 @@ type Requirements struct {
 type Census struct {
 	// Fingerprint identifies the snapshot the census read. Never empty.
 	Fingerprint string `json:"fingerprint"`
+	// Bound is the digest a census-bound step's apply is held to
+	// (ApplyCensused): the part of the snapshot its writes depend on, so a
+	// change to a record it never writes does not refuse it. Empty means the
+	// Fingerprint. The ledger records the Fingerprint alone: the runner
+	// hands ApplyCensused the Bound of the live census it takes before the
+	// apply, which on an --apply fingerprints as the recorded one.
+	Bound string `json:"bound,omitempty"`
 	// Count is the number of records Apply would change. Never negative.
 	Count int64 `json:"count"`
 	// Notes are signals for the operator: records the step will not
@@ -347,15 +364,19 @@ type CountMismatchError struct {
 	Expected int64
 	Live     int64
 	// Applying is a refusal met inside an apply the ledger records as
-	// applying: a census is refused on that entry, and --resume counts the
-	// records again and applies under the count it finds.
+	// applying: a census is refused on that entry, and the way out is the
+	// resume resumeAdvice names for the step.
 	Applying bool
+	// StableCohort is the refusal of a StableCohort step, whose resume
+	// holds the store to the claim's census: its advice is to restore that
+	// census population before the resume.
+	StableCohort bool
 }
 
 func (e *CountMismatchError) Error() string {
 	if e.Applying {
-		return fmt.Sprintf("migrate: step %s: %d records to change, the census authorised %d: the data moved since the census; the step is applying, where a census is refused: run --resume, which counts again and applies under what it finds",
-			e.StepID, e.Live, e.Expected)
+		return fmt.Sprintf("migrate: step %s: %d records to change, the census authorised %d: the data moved since the census; the step is applying, where a census is refused: %s",
+			e.StepID, e.Live, e.Expected, resumeAdvice(e.StableCohort))
 	}
 	return fmt.Sprintf("migrate: step %s: %d records to change, the census authorised %d: the data moved since the census; run --census again",
 		e.StepID, e.Live, e.Expected)

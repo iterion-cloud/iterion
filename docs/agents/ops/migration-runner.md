@@ -29,8 +29,8 @@ A step implements `migrate.Step`:
 | `PreApply` (optional) | `Target` | before the apply's swap; a refusal leaves ledger and records as they were |
 
 The read-only `Source` carries an `fs.FS` confined to the store root (every
-file opened read-only) or a `ReadDB` that exposes reads only and refuses an
-aggregation ending in `$out`/`$merge` (`ErrReadOnly`). A step that reaches
+file opened read-only) or a `ReadDB` exposing reads only, refusing an
+aggregation ending in `$out`/`$merge` (`ErrReadOnly`). A step reaching
 around its handle is a review defect. Fingerprint with `migrate.NewFingerprint`
 over the records in a stable order. A new handle a step needs (fleet registry,
 queue, blob) is a new field of `Source`/`Target`, wired by the CLI.
@@ -47,31 +47,32 @@ queue, blob) is a new field of `Source`/`Target`, wired by the CLI.
   then refuses (`ErrInterrupted`); `--resume` re-censuses what is left, takes
   the apply over with a new token and finishes it. Witness: a helper process
   killed with SIGKILL mid-apply, on both stores (`KillMidApply`).
+- A census-bound step (`ApplyCensused`) is held to the live census's `Bound`
+  (else `Fingerprint`; `bot-sources-dsl-v8`: the rows it rewrites). Its
+  `ErrSnapshotMoved` with nothing changed on a first `--apply` returns the
+  entry to `censused`, pre-claim `Apply` restored: `--census`, then
+  `--apply`. `apply-done` records the census applied under.
 - Applying an applied step with nothing left is a no-op recorded as
   `apply-noop`; records to change again are refused (`ErrDrift`) until a new
   census.
 - `--resume` does not lease: a previous apply still alive fails its next
-  ledger swap, but both may write meanwhile — steps are idempotent for that.
+  ledger swap, but both may write meanwhile (steps are idempotent).
 - An `applying` entry belongs to its apply, running or interrupted (the
-  ledger cannot tell them apart): its final swap expects the revision it
-  wrote. `--census` refuses it (`ErrInterrupted`) rather than replace the
-  census the apply runs under, and goes on to the next step; `--apply`
-  refuses it too. Both say "wait for it to finish, or run --resume if it
-  stopped": only `--resume` writes it, from its apply record and a live
-  census, so it also finishes an `applying` entry that holds no census.
-  `--census` reads the entry before it counts and swaps from that read:
-  an apply that ends while it counts makes it fail (`ErrLedgerConflict`)
-  and leaves the step `applied`.
-- `--verify` records only on an `applied` step. On a `censused` or
+  ledger cannot tell them apart); its final swap expects the revision it
+  wrote. `--census` (which goes on to the next step) and `--apply` refuse
+  it (`ErrInterrupted`: "wait for it to finish, or run --resume if it
+  stopped"); only `--resume` writes it, from its apply record and a live
+  census, even with no census recorded. `--census` swaps from the entry it
+  read before counting: an apply ending meanwhile makes it fail
+  (`ErrLedgerConflict`) and the step stays `applied`.
+- `--verify` records only on an `applied` step; on a `censused` or
   `applying` one it reports the remaining count, `pending`, and records
-  nothing, so it can watch an `--apply` from its re-census to its last
-  swap. On an `applied` step it records: a verify that lands while
-  `--apply` replays that step makes the replay fail (`ErrLedgerConflict`),
-  and the apply stops there; rerun `--apply`. Witness: a verify run from
-  the apply's re-census and from its first record, a census and a second
-  `--apply` from its first record; the apply still finishes `applied`, on
-  both stores. An apply run to its end inside a census's count leaves the
-  step `applied` with history `[census apply-start apply-done]`.
+  nothing, so it can watch an `--apply` from re-census to last swap. A
+  verify recorded while `--apply` replays an `applied` step makes the
+  replay fail (`ErrLedgerConflict`); rerun `--apply`. Witnessed on both
+  stores from the apply's re-census and first record (a verify, a census,
+  a second `--apply`): the apply still ends `applied`; one run to its end
+  inside a census's count leaves `[census apply-start apply-done]`.
 
 ## The ledger — two twins, one contract
 
@@ -95,8 +96,8 @@ else the filesystem store of the working directory or `--store-dir`.
 (`preflight`: `--census` only, [below](#the-v8-census-preflight)). An
 `unknown` entry is a step the ledger records and this binary does not know;
 `apply_recorded` is true when the ledger records an apply of it, finished or
-not, which the boot floor refuses whatever the entry's state. The text report names such a
-`censused` entry `censused after an apply`, as the floor's refusal does. A
+not, which the boot floor refuses whatever the state; the text report names
+such a `censused` entry `censused after an apply`, as the floor does. A
 cloud census opens the database without the store's `EnsureSchema`.
 
 ## The boot floor
@@ -104,17 +105,15 @@ cloud census opens the database without the store's `EnsureSchema`.
 The cloud server and every runner pod read the ledger right after opening
 the Mongo store (`migrationFloor.enforce`, `cmd/iterion/migrate_floor.go`) —
 after the NATS stream and KV ensure (`natsq.Connect`) and the store's own
-index ensure, before the other Mongo schema ensures, the fleet registry join,
-the rollout epoch claim and, for a runner, the queue consumer bind — and
-refuse to boot when an entry is `applying`/`applied` for a step this binary
-does not know (a newer binary migrated the store), was applied under a
-capability it does not compile in, carries a state it does not know, or when
-a `Boot` step is not applied. A `censused` entry of an unknown step passes —
-a newer binary's census rehearsal must not stop the running fleet — unless
-the ledger records an apply of it: a census that finds records to change
-again on an applied step moves it to `censused` and keeps the apply record,
-so an older binary still refuses it, and a binary whose step is `Boot`
-refuses until the next `--apply`.
+index ensure, before the other schema ensures, the fleet registry join, the
+rollout epoch claim and a runner's queue bind — and refuse to boot when an
+entry is `applying`/`applied` for a step this binary does not know (a newer
+binary migrated the store), was applied under a capability it lacks, has a
+state it does not know, or when a `Boot` step is not applied. A `censused`
+entry of an unknown step passes (a newer binary's rehearsal must not stop
+the fleet) unless it records an apply: a census finding records to change
+again on an applied step keeps the apply record, so an older binary still
+refuses it, and a `Boot` step refuses until the next `--apply`.
 
 The floor guards what the steps change in Mongo. A refused process has
 already ensured its NATS streams and KV buckets (the queue, the rollout
@@ -122,20 +121,19 @@ epoch, the fleet registry) to its own configuration, so a step that changes
 those is not protected by it.
 
 Servers recheck the floor on joining the fleet and poll explicit arms.
-Run `--apply` only once the previous
-generation is drained — no fleet registry member runs a binary that does
-not know the step. The one-shot commands that write records into the cloud
-store, `iterion migrate to-cloud` and `iterion migrate orgs`, do not check
-the floor: run them with a binary that knows every step the ledger records.
+Run `--apply` only once the previous generation is drained — no fleet
+registry member runs a binary that does not know the step. `iterion migrate
+to-cloud` and `iterion migrate orgs` write records into the cloud store
+without checking the floor: run them with a binary that knows every step
+the ledger records.
 
 `password-hash-sealing` applies while servers run: the v8 drain's order is
 in [cloud-admin.md §2](../../cloud-admin.md#2-required-secrets-at-boot).
 
-**Escape hatch:** `--skip-migration-floor`, one flag per process —
-`iterion server --skip-migration-floor`, `iterion runner
---skip-migration-floor` — boots that process anyway and logs each overridden
-refusal at error level (`migration floor skipped`), whatever
-`ITERION_LOG_LEVEL` says; setting it on one leaves the other's floor closed.
+**Escape hatch:** `--skip-migration-floor`, one flag per process (`iterion
+server`, `iterion runner`), boots that process anyway and logs each
+overridden refusal at error level (`migration floor skipped`), whatever
+`ITERION_LOG_LEVEL` says; the other process's floor stays closed.
 Local mode does not check the floor.
 
 ## The v8 census preflight
@@ -145,7 +143,7 @@ Local mode does not check the floor.
 (v8 L6-02): named, versioned counts of what the store holds that the v8 cut
 must drain, answer or carry. They read through the steps' read-only `Source`
 and record nothing, the ledger included; an unchanged store gives the same
-report and fingerprint. `--json` carries them under `preflight`, with `refs`
+report and fingerprint. `--json` carries them under `preflight`, `refs`
 naming the records to act on. An item with nothing to count on a backend
 reports `applies: false` and why, never 0; a source that is not a run store
 (a root without `runs/`, a database without `runs`) fails the census. A new
@@ -155,7 +153,8 @@ item implements `migrate.CensusItem`, joins `preflight.Items()`, and bumps
 | Item | Counts |
 |---|---|
 | `runs-to-drain` | runs not terminal, plus `failed_resumable`, by status |
-| `human-queue` | `paused_waiting_human` + `failed_resumable` (plan A5) |
+| `human-queue` | `paused_waiting_human`, `paused_operator`, `failed_resumable` (A5, decision C of #4375) |
+| `cancelled-runs` | `cancelled` by `end_reason:<reason>` (a legacy message counts `pr_closed`); `refs` for L6-14 |
 | `forge-gated-runs` | runs to drain holding a forge publish grant on a pull request |
 | `dlq-parked-runs` | runs whose failure code is `DLQ_PARKED` |
 | `run-references` | records naming no live run: run-store tables, runs' links (`parent_run_id`, `forked_from`, delegation, lineage root), the platform's pointers by `collection.field` (board cards included); FS: run dirs without `run.json`, deleted ones still holding records, the same links, the pointers' local twins, `.run-data-v1`, `worktrees/` and `merges/` |
@@ -180,18 +179,19 @@ the R1 restored dump first, since it reads every run-keyed collection.
    dump ended.
 3. **Proof of an S3 copy.** List the latest dump and copy at the
    destination (`rclone lsl`), compare object count and a sampled checksum
-   with the source, and keep the listing beside the census report.
+   with the source, keep the listing beside the census report.
 4. **Census.** In a pod with the server's environment:
    `iterion migrate epoch --census --json > census-<date>.json`. Compare
    fingerprints across runs: equal means nothing the items read moved.
 5. **What the census does not reach.** The dead-letter streams, one page
    per call: `iterion remote api GET '/api/admin/dlq?limit=200&cursor=0'`,
-   again with `cursor=<next_cursor>` until it is 0, `&pool=<name>` per
-   dedicated pool, to match `dlq-parked-runs` and export; the fleet
-   registry: `iterion remote api GET /api/admin/fleet`, empty during
-   `--apply`; from the bucket copy, the scratch banks and the run ids of the
-   per-run key spaces, against the live runs. A test runs each named
-   command (`TestMigrateEpochCensusOperatorReadsRunAsWritten`).
+   again with `cursor=<next_cursor>` until 0, `&pool=<name>` per dedicated
+   pool, to match `dlq-parked-runs` and export; the fleet registry:
+   `iterion remote api GET /api/admin/fleet`, empty during `--apply`; from
+   the bucket copy, the scratch banks and the per-run key spaces' run ids,
+   against the live runs. A test runs each named command
+   (`TestMigrateEpochCensusOperatorReadsRunAsWritten`).
 6. **Gate.** `human-queue` at 0, its runs answered, exported or exempted by
    name on the v8 migration page; `forge-gated-runs` at 0; the DLQ exported.
-   Every other count is carried by a step or named as a loss.
+   `cancelled-runs`: a named loss, listed for L6-14, not gated. Every
+   other count is carried by a step or named as a loss.
