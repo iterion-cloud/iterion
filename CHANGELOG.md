@@ -3,6 +3,84 @@
 Generated from Conventional Commits at each release. Older majors are archived
 under [docs/changelog/](https://github.com/iterion-cloud/iterion/tree/main/docs/changelog).
 
+## [7.62.0](https://github.com/iterion-cloud/iterion/compare/v7.61.0...v7.62.0) (2026-12-24)
+
+### Features
+
+* **acp:** pin where instructions land and admit only the expected launch state (P03) ([#4628](https://github.com/iterion-cloud/iterion/issues/4628)) ([d077283](https://github.com/iterion-cloud/iterion/commit/d07728387460d554e8714d6004815f4582a61687)), references [#4516](https://github.com/iterion-cloud/iterion/issues/4516)
+
+    <details><summary>why</summary>
+
+    Witnesses, at $0 against the pinned pairs (Claude ACP 0.115.0 / CLI 2.1.282, codex-acp 2.16.1 / codex-cli 0.178.0) with a scripted loopback vendor, what each CLI sends to the vendor, and makes the profiles enforce iterion's instruction and isolation guarantees.
+
+    </details>
+* **envspec:** classify every ITERION_ name the engine spells in a typed registry ([#4605](https://github.com/iterion-cloud/iterion/issues/4605)) ([5752a83](https://github.com/iterion-cloud/iterion/commit/5752a83a07774d0ce5f9b90d7523b61780e45272)), references [#3571](https://github.com/iterion-cloud/iterion/issues/3571)
+
+    <details><summary>why</summary>
+
+    pkg/envspec holds one row per ITERION_ name the engine spells (505) and one per family prefix it composes names under (9): who the name binds (ADR-132 §1, today's verdict), the shape of its value, and what the v8 pruning decides for it. No reader goes through it yet: part A of L5-06, no behaviour change, the condemned names classified as removed.
+
+    </details>
+* **migrate:** the fleet barrier requires exact-births/1 and presence advertises the capability tokens (Exact P14) ([#4617](https://github.com/iterion-cloud/iterion/issues/4617)) ([342b9f2](https://github.com/iterion-cloud/iterion/commit/342b9f2fcc818c2a0ec604d410bab6815a4d5d79)), references [#3967](https://github.com/iterion-cloud/iterion/issues/3967) [#3966](https://github.com/iterion-cloud/iterion/issues/3966)
+
+    <details><summary>why</summary>
+
+    ADR-181 P14, dormant, v7.x behaviour unchanged: no build carries the token (store.CapabilityTokens still returns nil), so every presence record keeps the epoch's capabilities byte for byte, and no step calls the barrier yet.
+
+    </details>
+
+### Bug Fixes
+
+* **claw,runtime:** a refused fork replay stays refused; a lost pause re-asks ([#4604](https://github.com/iterion-cloud/iterion/issues/4604)) ([f7ecd2d](https://github.com/iterion-cloud/iterion/commit/f7ecd2dd8222694268a63ac0a6e1f72e2802a7a7)), references [#4516](https://github.com/iterion-cloud/iterion/issues/4516)
+
+    <details><summary>why</summary>
+
+    A run fork's child is resumed by claw from a pinned conversation with no pending tool_use ID. Claw refuses three such replays: a conversation that does not replay as is, a node holding the workspace `command` tool, and a fork of a `session: persist` node. Those refusals were plain errors, classified EXECUTION_FAILED (transient), so three paths re-drove the child from its prompt and repeated the parent's effects before the fork point: the in-run ExecutionFailedRecipe retry (which finished the…
+
+    </details>
+* **claw:** resume a run-fork child from the tool round it pins (P14) ([#4594](https://github.com/iterion-cloud/iterion/issues/4594)) ([0182fd3](https://github.com/iterion-cloud/iterion/commit/0182fd3a635d7a9b26dd88538b45559bfd7010c0)), references [#4516](https://github.com/iterion-cloud/iterion/issues/4516)
+
+    <details><summary>why</summary>
+
+    A run fork pins the conversation a captured claw tool round left: the request the next model call is made from, with no call awaiting an answer and so no pending tool_use ID. ClawBackend.Execute refused every resume conversation without that ID, so no fork child anchored at a tool round could ever resume.
+
+    </details>
+* **memory:** stream remote archives intact and preserve every renamed copy ([#4624](https://github.com/iterion-cloud/iterion/issues/4624)) ([3940829](https://github.com/iterion-cloud/iterion/commit/394082972b92ab4258cd224491a0d7a73861c022)), closes [#4621](https://github.com/iterion-cloud/iterion/issues/4621) [#4622](https://github.com/iterion-cloud/iterion/issues/4622)
+
+    <details><summary>why</summary>
+
+    Stream remote memory exports unchanged in both CLI modes. Refuse terminal, empty or partial HTTP responses. Propagate short writes and interrupted transfers.
+
+    </details>
+* **runtime:** record a stop that lands between a run's claim and its first node ([#4609](https://github.com/iterion-cloud/iterion/issues/4609)) ([6e57e1d](https://github.com/iterion-cloud/iterion/commit/6e57e1d0c26f301c37363a6083689151cb6d1689)), references [#4516](https://github.com/iterion-cloud/iterion/issues/4516)
+
+    <details><summary>why</summary>
+
+    A cancel, interrupt or drain that landed after a run was claimed (launch: after run_started; resume: after the resume claim) but before its first node made the engine return a bare context error and write no status. The run stayed `running` with no owner, the operator's cancel was lost, and the orphan sweep later reaped it as failed. TestServiceLaunch_SubbotChild_ CancelMidFlight caught it as a flake: a subbot child cancelled in that window read `running` while its parent finished.
+
+    </details>
+* **sandbox:** distinguish policy denials from quota and configure sweep attempts ([#4618](https://github.com/iterion-cloud/iterion/issues/4618)) ([b061e49](https://github.com/iterion-cloud/iterion/commit/b061e49d9ed9db68af243549ab11fb3d7b05cefe)), closes [#3607](https://github.com/iterion-cloud/iterion/issues/3607) [#3850](https://github.com/iterion-cloud/iterion/issues/3850)
+
+    <details><summary>why</summary>
+
+    Keep webhook and ValidatingAdmissionPolicy denials terminal even when they quote a full ResourceQuota refusal. Ignore kubectl warning lines before classifying a refusal.
+
+    </details>
+* **store:** sync Windows strict directories through a write handle and add a share-delete lock opener ([#4620](https://github.com/iterion-cloud/iterion/issues/4620)) ([00ba0b8](https://github.com/iterion-cloud/iterion/commit/00ba0b8e8eac1c2831b3a7db0e208c966c45a5fb)), references [#3970](https://github.com/iterion-cloud/iterion/issues/3970)
+
+    <details><summary>why</summary>
+
+    syncRunPayloadRoot and the run-files grant flushed a directory through the handle os.Root opens for ".", which is read-only on Windows: FlushFileBuffers refuses it with ERROR_ACCESS_DENIED, so every strict parent sync fails there as soon as the run-data capability is enabled.
+
+    </details>
+* **studio:** preserve effective repo label filters and validate secret forms on interaction ([#4611](https://github.com/iterion-cloud/iterion/issues/4611)) ([5af46c1](https://github.com/iterion-cloud/iterion/commit/5af46c1d30eba190be6c9e82155f203201258853)), closes [#3425](https://github.com/iterion-cloud/iterion/issues/3425) [#3426](https://github.com/iterion-cloud/iterion/issues/3426)
+
+    <details><summary>why</summary>
+
+    Report the webhook filter and the legacy value a silent Enable would restore. Keep label edits through refetches, omit undone changes and preserve existing entries exactly. Include pending text on the first click.
+
+    </details>
+
 ## [7.61.0](https://github.com/iterion-cloud/iterion/compare/v7.60.0...v7.61.0) (2026-12-23)
 
 ### Features
