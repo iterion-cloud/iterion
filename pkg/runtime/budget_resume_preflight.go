@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -63,21 +64,54 @@ func (e *Engine) failSpentBudgetBeforeResume(ctx context.Context, r *store.Run) 
 	return e.finalizeSpentBudgetBeforeResume(ctx, r, check, hard)
 }
 
+// budgetPreflightRunning is what every budget preflight write expects of the
+// run: the `running` the resume claim left (recordStopIf).
+var budgetPreflightRunning = []store.RunStatus{store.RunStatusRunning}
+
+// declinedPreflightErr is declinedStopErr for a budget preflight write that
+// declined, its re-read of the run on a detached, bounded context: the
+// preflight runs on the resume's own context, and a stop that ends it
+// between the decline and the re-read would otherwise fail the read and
+// hand back the preflight's own decision, not the document's.
+func (e *Engine) declinedPreflightErr(ctx context.Context, runID string, status store.RunStatus, cause, returned error) error {
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), resumeParkWriteBudget)
+	defer cancel()
+	return e.declinedStopErr(readCtx, runID, "budget preflight", status, cause, returned)
+}
+
 // pauseSpentBudgetBeforeResume re-parks a policy-pause run whose budget is
 // still over its cap at resume time: the same persisted accounting and cap
 // raises as finalizeSpentBudgetBeforeResume, the pause disposition instead
 // of the failure — status back to paused_operator, checkpoint kept, and
 // the run_paused event re-emitted so the banner stays truthful.
+//
+// The preflight runs between the claim and the first node, so each of its
+// writes is a compare-and-set from `running` and, while the engine holds the
+// run's execution grant, from the grant's epoch (recordStopIf,
+// writeResumableParkIf): a writer that recorded first — the publisher's
+// cancel, a drain's verdict, a successor's execution — keeps its document,
+// and the preflight hands back the outcome that document records
+// (declinedStopErr).
 func (e *Engine) pauseSpentBudgetBeforeResume(ctx context.Context, r *store.Run, check *budgetCheckResult, hardLimit bool) error {
 	nodeID := r.Checkpoint.NodeID
 	if err := e.emit(ctx, r.ID, store.EventBudgetExceeded, nodeID, budgetExceededData(check)); err != nil && e.logger != nil {
 		e.logger.Warn("failed to emit budget_exceeded event: %v", err)
 	}
-	if err := e.store.UpdateRunStatus(ctx, r.ID, store.RunStatusPausedOperator, ""); err != nil {
+	paused := fmt.Errorf("%w: budget %s cap still reached (%.0f/%.0f) — raise the budget and resume again",
+		ErrRunPausedOperator, check.dimension, check.used, check.limit)
+	changed, err := e.recordStopIf(ctx, r.ID, store.RunStatusPausedOperator, "", "", budgetPreflightRunning)
+	if isRunValueFormatRefusal(err) || errors.Is(err, errCorrectionOwnershipLost) {
+		return err
+	}
+	if err != nil {
 		if e.logger != nil {
 			e.logger.Error("failed to persist the re-park status: %v", err)
 		}
 		return e.finalizeSpentBudgetBeforeResume(ctx, r, check, hardLimit)
+	}
+	if !changed {
+		cause := fmt.Errorf("budget %s cap still reached at resume (%.0f/%.0f)", check.dimension, check.used, check.limit)
+		return e.declinedPreflightErr(ctx, r.ID, store.RunStatusPausedOperator, cause, paused)
 	}
 	if err := e.emit(ctx, r.ID, store.EventRunPaused, nodeID, map[string]any{
 		"reason":     "budget_cap_run",
@@ -93,8 +127,7 @@ func (e *Engine) pauseSpentBudgetBeforeResume(ctx context.Context, r *store.Run,
 	// The sentinel aborts the resume with the pause, not a failure: the
 	// status is already back to paused_operator, the checkpoint is the
 	// rich one the park kept.
-	return fmt.Errorf("%w: budget %s cap still reached (%.0f/%.0f) — raise the budget and resume again",
-		ErrRunPausedOperator, check.dimension, check.used, check.limit)
+	return paused
 }
 
 func (e *Engine) finalizeSpentBudgetBeforeResume(ctx context.Context, r *store.Run, check *budgetCheckResult, hardLimit bool) error {
@@ -129,13 +162,21 @@ func (e *Engine) finalizeSpentBudgetBeforeResume(ctx context.Context, r *store.R
 	}
 	// The run was claimed to running immediately before this guard. Restore
 	// its existing rich checkpoint while moving it back to failed_resumable,
-	// exactly like failRunErrWithCheckpoint does after an in-loop budget death.
+	// exactly like failRunErrWithCheckpoint does after an in-loop budget death
+	// — as a compare-and-set (pauseSpentBudgetBeforeResume).
 	remedy := RemedyOf(rtErr)
-	if err := e.recordFailureResumable(ctx, r.ID, r.Checkpoint, remedy.Annotate(rtErr.Message), rtErr.Code, rtErr); err != nil {
+	parked, err := e.writeResumableParkIf(ctx, r.ID, r.Checkpoint, remedy.Annotate(rtErr.Message), rtErr.Code)
+	if isRunValueFormatRefusal(err) || errors.Is(err, errCorrectionOwnershipLost) {
+		return err
+	}
+	switch {
+	case err != nil:
 		if e.logger != nil {
 			e.logger.Error("failed to persist pre-resume budget failure: %v", err)
 		}
-		return e.failRunErr(ctx, r.ID, nodeID, rtErr)
+		return e.failSpentBudgetTerminal(ctx, r.ID, nodeID, rtErr, remedy)
+	case !parked:
+		return e.declinedPreflightErr(ctx, r.ID, store.RunStatusFailedResumable, rtErr, rtErr)
 	}
 	failed := map[string]any{
 		"error":     rtErr.Message,
@@ -144,6 +185,35 @@ func (e *Engine) finalizeSpentBudgetBeforeResume(ctx context.Context, r *store.R
 	}
 	remedy.Record(failed)
 	if err := e.emit(ctx, r.ID, store.EventRunFailed, nodeID, failed); err != nil && e.logger != nil {
+		e.logger.Warn("failed to emit run_failed event: %v", err)
+	}
+	e.resumablePark(ctx, rtErr.Code, rtErr)
+	return rtErr
+}
+
+// failSpentBudgetTerminal is finalizeSpentBudgetBeforeResume's fallback when
+// its park could not be written: a terminal failed, so the run does not
+// linger `running`, compare-and-set like the park (recordStopIf).
+func (e *Engine) failSpentBudgetTerminal(ctx context.Context, runID, nodeID string, rtErr *RuntimeError, remedy Remedy) error {
+	changed, err := e.recordStopIf(ctx, runID, store.RunStatusFailed, remedy.Annotate(rtErr.Message), rtErr.Code, budgetPreflightRunning)
+	if isRunValueFormatRefusal(err) || errors.Is(err, errCorrectionOwnershipLost) {
+		return err
+	}
+	switch {
+	case err != nil:
+		if e.logger != nil {
+			e.logger.Error("failed to persist run failure status: %v", err)
+		}
+		return unpersisted(rtErr, nodeID, rtErr.Message, err)
+	case !changed:
+		return e.declinedPreflightErr(ctx, runID, store.RunStatusFailed, rtErr, rtErr)
+	}
+	data := map[string]any{
+		"error": rtErr.Message,
+		"code":  string(rtErr.Code),
+	}
+	remedy.Record(data)
+	if err := e.emit(ctx, runID, store.EventRunFailed, nodeID, data); err != nil && e.logger != nil {
 		e.logger.Warn("failed to emit run_failed event: %v", err)
 	}
 	return rtErr

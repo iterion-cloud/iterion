@@ -464,11 +464,20 @@ func (e *Engine) handleContextDoneWithDetail(rs *runState, nodeID string, ctxErr
 		if errors.Is(context.Cause(rs.ctx), ErrRunInterrupted) {
 			reason := withDetail(fmt.Sprintf("interrupted at node %s (resumable)", nodeID))
 			returned := fmt.Errorf("%w: at node %s", ErrRunInterrupted, nodeID)
+			var declined error
 			if err := writes.Do(func(c context.Context) error {
-				return e.recordFailureResumable(c, rs.runID, cp, reason, store.FailureInterrupted, returned)
+				var err error
+				declined, err = e.recordContextStopPark(c, rs.runID, cp, reason, store.FailureInterrupted, returned)
+				return err
 			}); err != nil {
-				e.logger.Error("failed to persist resumable interruption: %v", err)
-				return writes.Result(writes.Do(func(c context.Context) error { return e.failRun(c, rs.runID, nodeID, reason) }))
+				if terminationRefusal(err) {
+					return writes.Result(err)
+				}
+				return e.contextStopParkFailed(rs, writes, nodeID, reason, "resumable interruption", returned, err)
+			}
+			if declined != nil {
+				// Another writer recorded the run first: nothing to announce.
+				return writes.Result(declined)
 			}
 			if err := writes.Do(func(c context.Context) error {
 				return e.emit(c, rs.runID, store.EventRunFailed, nodeID, map[string]any{"error": reason, "code": string(store.FailureInterrupted), "resumable": true, "interrupted": true})
@@ -517,11 +526,20 @@ func (e *Engine) handleContextDoneWithDetail(rs *runState, nodeID string, ctxErr
 	}
 	reason := withDetail(fmt.Sprintf("timeout: %s", ctxErr.Error()))
 	returned := &RuntimeError{Code: ErrCodeTimeout, Message: reason, NodeID: nodeID}
+	var declined error
 	if err := writes.Do(func(c context.Context) error {
-		return e.recordFailureResumable(c, rs.runID, cp, reason, ErrCodeTimeout, returned)
+		var err error
+		declined, err = e.recordContextStopPark(c, rs.runID, cp, reason, ErrCodeTimeout, returned)
+		return err
 	}); err != nil {
-		e.logger.Error("failed to persist resumable failure: %v", err)
-		return writes.Result(writes.Do(func(c context.Context) error { return e.failRun(c, rs.runID, nodeID, reason) }))
+		if terminationRefusal(err) {
+			return writes.Result(err)
+		}
+		return e.contextStopParkFailed(rs, writes, nodeID, reason, "resumable failure", returned, err)
+	}
+	if declined != nil {
+		// Another writer recorded the run first: nothing to announce.
+		return writes.Result(declined)
 	}
 	if err := writes.Do(func(c context.Context) error {
 		return e.emit(c, rs.runID, store.EventRunFailed, nodeID, map[string]any{"error": reason, "code": string(ErrCodeTimeout), "resumable": true})
@@ -529,6 +547,23 @@ func (e *Engine) handleContextDoneWithDetail(rs *runState, nodeID string, ctxErr
 		e.logger.Warn("failed to emit run_failed event: %v", err)
 	}
 	return writes.Result(returned)
+}
+
+// contextStopParkFailed is the context-stop handler's answer to a drain's or
+// a deadline's park that failed with an ordinary store error. An engine that
+// holds the run's execution grant hands back the stop's own decision and
+// leaves the run `running` for its redelivery to adopt, as its other fenced
+// stops do (recordStopIf's callers): the terminal fallback, failRun, compares
+// nothing, so it could end a run a successor now holds, and it would record
+// the drain or the deadline as a terminal failure. Without a grant the
+// fallback records the run failed, so it does not linger `running`.
+func (e *Engine) contextStopParkFailed(rs *runState, writes *terminationWrites, nodeID, reason, what string, returned, err error) error {
+	if _, granted := grantEpoch(writes.ctx, rs.runID); granted {
+		e.logger.Error("failed to persist %s: %v — the run stays running for its redelivery to adopt", what, err)
+		return writes.Result(returned)
+	}
+	e.logger.Error("failed to persist %s: %v", what, err)
+	return writes.Result(writes.Do(func(c context.Context) error { return e.failRun(c, rs.runID, nodeID, reason) }))
 }
 
 // wrapContextErr wraps a context error for branch-level reporting. The

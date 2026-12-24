@@ -129,22 +129,22 @@ func TestParkResumeSandboxFailure_DrainLandsOnACtxHonouringStore(t *testing.T) {
 	}
 }
 
-// wedgedStore consumes the whole write budget on FailRunResumable (a store
-// that never answers) and refuses the fallback when the ctx it is handed
-// is already dead — so a fallback sharing the park's budget is dead code
-// on exactly the timeout it exists for.
+// wedgedStore consumes the whole write budget on the park's checkpoint
+// write (a store that never answers) and refuses the fallback when the ctx
+// it is handed is already dead — so a fallback sharing the park's budget is
+// dead code on exactly the timeout it exists for.
 type wedgedStore struct{ store.RunStore }
 
-func (s wedgedStore) FailRunResumable(ctx context.Context, id string, _ *store.Checkpoint, _ string, _ store.FailureCode) error {
+func (s wedgedStore) SaveCheckpoint(ctx context.Context, id string, _ *store.Checkpoint) error {
 	<-ctx.Done()
-	return fmt.Errorf("fail resumable %s: %w", id, ctx.Err())
+	return fmt.Errorf("save checkpoint %s: %w", id, ctx.Err())
 }
 
-func (s wedgedStore) UpdateRunStatusCoded(ctx context.Context, id string, status store.RunStatus, runErr string, code store.FailureCode) error {
+func (s wedgedStore) UpdateRunStatusIfCoded(ctx context.Context, id string, status store.RunStatus, runErr string, code store.FailureCode, from []store.RunStatus) (bool, error) {
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("update status %s: %w", id, err)
+		return false, fmt.Errorf("update status if %s: %w", id, err)
 	}
-	return s.RunStore.UpdateRunStatusCoded(ctx, id, status, runErr, code)
+	return s.RunStore.UpdateRunStatusIfCoded(ctx, id, status, runErr, code, from)
 }
 
 // A timeline write handed a spent budget is refused here before it reaches
@@ -159,9 +159,9 @@ func (s wedgedStore) AppendEvent(ctx context.Context, runID string, evt store.Ev
 
 // When the park's own write times out, the terminal fallback must still
 // get a chance: on its own budget it lands `failed`; on the park's spent
-// budget it is dead code and the run stays `running`. The park writes
-// FailRunResumable for a live-context failure — a stall the driver timed
-// out — a stop records its status alone.
+// budget it is dead code and the run stays `running`. The park writes the
+// checkpoint, then the status, for a live-context failure — a stall the
+// driver timed out — a stop records its status alone.
 func TestParkResumeSandboxFailure_FallbackHasItsOwnBudget(t *testing.T) {
 	prevWrite, prevFb := resumeParkWriteBudget, resumeParkFallbackBudget
 	resumeParkWriteBudget, resumeParkFallbackBudget = 100*time.Millisecond, 500*time.Millisecond

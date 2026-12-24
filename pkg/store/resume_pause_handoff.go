@@ -60,6 +60,9 @@ type ResumePauseHandoffStore interface {
 	ReplaceResumePauseHandoff(ctx context.Context, runID, handoffID string, cp *Checkpoint) (bool, error)
 	// ParkResumePauseHandoff moves a running handoff to failed_resumable while
 	// retaining its identity, checkpoint, and claimed quota. reason is safe to persist.
+	// A context bound to an execution (WithModelCheckpointOwner) also fences
+	// the park on that execution: a successor's acquisition keeps the handoff
+	// and rotates the epoch, so the superseded execution's park declines.
 	ParkResumePauseHandoff(ctx context.Context, runID, handoffID, reason string, budget *ResumePauseBudget) (bool, error)
 	// ReclaimResumePauseHandoff moves an exact parked or queued handoff to
 	// running, without restating its quota, and rotates its fence to newID.
@@ -152,6 +155,9 @@ func (s *FilesystemRunStore) ReplaceResumePauseHandoff(ctx context.Context, runI
 
 func (s *FilesystemRunStore) ParkResumePauseHandoff(ctx context.Context, runID, handoffID, reason string, budget *ResumePauseBudget) (bool, error) {
 	return s.updateResumePauseHandoff(ctx, runID, handoffID, RunStatusRunning, func(r *Run) bool {
+		if owner, fenced := ModelCheckpointOwner(ctx); fenced && !owner.Matches(r) {
+			return false
+		}
 		if budget != nil && r.Checkpoint != nil {
 			budget.apply(r.Checkpoint)
 		}

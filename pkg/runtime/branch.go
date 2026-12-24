@@ -721,6 +721,11 @@ func (e *Engine) pauseBranchAtHuman(parent, branchRS *runState, branchID, nodeID
 	if err := e.store.PauseRun(pauseCtx, parent.runID, cp); err != nil {
 		return modelContinuationError(pauseCtx, fmt.Errorf("runtime: pause branch: %w", err))
 	}
+	if x := correctionExecutionFromContext(parent.ctx); x != nil && x.authority.RunID == parent.runID && pauseOwner.Epoch != parallel.modelOwner.Epoch {
+		// The pause is this execution's own: a stop that finds the run
+		// paused at this epoch hands back the pause (stopOutcomeOf).
+		x.noteBranchPause(pauseOwner.Epoch)
+	}
 	parallel.modelOwner = pauseOwner
 	parallel.markWritten()
 	pausePersisted = true
