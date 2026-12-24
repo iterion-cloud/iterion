@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func writeConfigFile(t *testing.T, content string) string {
@@ -180,6 +181,130 @@ func TestRegisterWithStoreCanClearPinnedEnvFile(t *testing.T) {
 	}
 	if registered.EnvFile != "" {
 		t.Fatalf("env file = %q, want cleared", registered.EnvFile)
+	}
+}
+
+// A clock that reads the same instant at every open, as Windows' does within
+// its granularity: each of the five LastOpened writes (RegisterWithStore's
+// new and known project, AddOrTouch's new and known directory, SetCurrent)
+// still puts the project it opens at the MRU head, ahead of the project
+// opened in the same tick before it, and the order survives a save and load.
+// The frozen instant sits in the future, so a write that bypasses the
+// config's clock stamps an earlier time and loses the head.
+func TestMRUAFrozenClockStillOrdersEveryOpenAcrossARoundTrip(t *testing.T) {
+	frozen := time.Date(2100, 1, 2, 3, 4, 5, 0, time.UTC)
+	cfg := &Config{Version: schemaVersion, path: filepath.Join(t.TempDir(), "config.json")}
+	cfg.now = func() time.Time { return frozen }
+
+	head := func(step, want string) {
+		t.Helper()
+		if got := cfg.RecentProjects[0].ID; got != want {
+			t.Fatalf("after %s: MRU head = %q, want %q (list %+v)", step, got, want, cfg.RecentProjects)
+		}
+		if cfg.CurrentProjectID != want {
+			t.Fatalf("after %s: CurrentProjectID = %q, want %q", step, cfg.CurrentProjectID, want)
+		}
+	}
+	register := func(root, storeDir string) Project {
+		t.Helper()
+		p, _, err := cfg.RegisterWithStore(root, storeDir, nil, "")
+		if err != nil {
+			t.Fatalf("RegisterWithStore(%s): %v", root, err)
+		}
+		return p
+	}
+
+	rootA, storeA := t.TempDir(), t.TempDir()
+	a := register(rootA, storeA)
+	// The first stamp is the frozen instant itself: the open reads the
+	// config's clock, so every step below opens in the same tick.
+	if got := cfg.RecentProjects[0].LastOpened; !got.Equal(frozen) {
+		t.Fatalf("first stamp = %v, want the frozen instant %v", got, frozen)
+	}
+	b := register(t.TempDir(), t.TempDir())
+	head("registering b", b.ID)
+	register(rootA, storeA)
+	head("registering a again", a.ID)
+	c := cfg.AddOrTouch(t.TempDir())
+	head("adding c", c.ID)
+	cfg.AddOrTouch(b.Dir)
+	head("touching b", b.ID)
+	if !cfg.SetCurrent(a.ID) {
+		t.Fatalf("SetCurrent(%q) = false", a.ID)
+	}
+	head("switching to a", a.ID)
+
+	want := []string{a.ID, b.ID, c.ID}
+	if err := cfg.Save(); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	got, err := loadFrom(cfg.path)
+	if err != nil {
+		t.Fatalf("loadFrom: %v", err)
+	}
+	if len(got.RecentProjects) != len(want) {
+		t.Fatalf("reloaded %d projects, want %d: %+v", len(got.RecentProjects), len(want), got.RecentProjects)
+	}
+	for i, id := range want {
+		if got.RecentProjects[i].ID != id {
+			t.Fatalf("reloaded MRU[%d] = %q, want %q", i, got.RecentProjects[i].ID, id)
+		}
+		if i > 0 && !got.RecentProjects[i-1].LastOpened.After(got.RecentProjects[i].LastOpened) {
+			t.Fatalf("reloaded stamps tie or invert at %d: %v then %v; the order would rest on file position",
+				i, got.RecentProjects[i-1].LastOpened, got.RecentProjects[i].LastOpened)
+		}
+	}
+}
+
+// The floor reads every stamp, not the head alone: a config written out of
+// order (by hand, or by the desktop app) keeps its newest stamp elsewhere,
+// and the project opened next still leads.
+func TestMRUTheOpenedProjectLeadsAnOutOfOrderList(t *testing.T) {
+	frozen := time.Date(2100, 1, 2, 3, 4, 5, 0, time.UTC)
+	cfg := &Config{Version: schemaVersion, now: func() time.Time { return frozen }}
+	cfg.RecentProjects = []Project{
+		{ID: "older", Dir: "/x/older", LastOpened: frozen.Add(-time.Hour)},
+		{ID: "newest", Dir: "/x/newest", LastOpened: frozen.Add(time.Hour)},
+		{ID: "opened", Dir: "/x/opened", LastOpened: frozen.Add(-2 * time.Hour)},
+	}
+	if !cfg.SetCurrent("opened") {
+		t.Fatal("SetCurrent(opened) = false")
+	}
+	if got := cfg.RecentProjects[0].ID; got != "opened" {
+		t.Fatalf("MRU head = %q, want opened (the newest stamp sat at index 1)", got)
+	}
+}
+
+// A stamp at the last instant JSON can hold is no floor: following it would
+// stamp year 10000 and every later Save would fail to marshal the config. A
+// loaded stamp in another offset is followed as a UTC instant: one
+// nanosecond past 9999-12-31T23:59:59.999999999+14:00 is still 9999 in UTC,
+// but year 10000 in +14:00.
+func TestMRUAFloorNeverStampsAnUnmarshalableYear(t *testing.T) {
+	cases := []struct {
+		name  string
+		stamp string
+	}{
+		{"a stamp at latestStamp", latestStamp.Format(time.RFC3339Nano)},
+		{"a stamp at the last +14:00 instant", "9999-12-31T23:59:59.999999999+14:00"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			storeDir := t.TempDir()
+			path := writeConfigFile(t, `{"version":1,"recent_projects":[{"id":"stamped","name":"stamped","dir":`+string(mustJSON(t, t.TempDir()))+`,"store_dir":`+string(mustJSON(t, storeDir))+`,"last_opened":"`+tc.stamp+`"}]}`)
+			cfg, err := loadFrom(path)
+			if err != nil {
+				t.Fatalf("loadFrom: %v", err)
+			}
+			cfg.now = func() time.Time { return time.Date(2100, 1, 2, 3, 4, 5, 0, time.UTC) }
+			p := cfg.AddOrTouch(t.TempDir())
+			if y := p.LastOpened.Year(); y > 9999 {
+				t.Fatalf("opened stamp = %v, year %d cannot be marshalled", p.LastOpened, y)
+			}
+			if err := cfg.Save(); err != nil {
+				t.Fatalf("Save after opening past a %s stamp (opened stamp %v): %v", tc.stamp, p.LastOpened, err)
+			}
+		})
 	}
 }
 

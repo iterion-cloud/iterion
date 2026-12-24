@@ -59,6 +59,11 @@ type Config struct {
 
 	// path is the resolved on-disk location (set by Load).
 	path string
+
+	// now is the wall clock behind LastOpened; nil means time.Now. A test
+	// sets a clock that does not move between opens, as Windows' does
+	// within its granularity. Not serialised.
+	now func() time.Time `json:"-"`
 }
 
 var (
@@ -266,7 +271,7 @@ func (c *Config) RegisterWithStore(dir, storeDir string, botsPaths []string, env
 		// An empty value is meaningful: callers importing a legacy `no-env`
 		// project must be able to clear a previously pinned .env file.
 		p.EnvFile = envFile
-		p.LastOpened = time.Now().UTC()
+		p.LastOpened = c.openedNow()
 		c.CurrentProjectID = p.ID
 		result := *p
 		c.sortByMRU()
@@ -280,7 +285,7 @@ func (c *Config) RegisterWithStore(dir, storeDir string, botsPaths []string, env
 		StoreDir:   pinnedStore,
 		BotsPaths:  canonicalBots,
 		EnvFile:    envFile,
-		LastOpened: time.Now().UTC(),
+		LastOpened: c.openedNow(),
 	}
 	c.RecentProjects = append(c.RecentProjects, p)
 	c.CurrentProjectID = p.ID
@@ -365,7 +370,7 @@ func (c *Config) Save() error {
 func (c *Config) AddOrTouch(absDir string) Project {
 	for i := range c.RecentProjects {
 		if c.RecentProjects[i].Dir == absDir {
-			c.RecentProjects[i].LastOpened = time.Now().UTC()
+			c.RecentProjects[i].LastOpened = c.openedNow()
 			c.CurrentProjectID = c.RecentProjects[i].ID
 			c.sortByMRU()
 			return c.RecentProjects[i]
@@ -375,7 +380,7 @@ func (c *Config) AddOrTouch(absDir string) Project {
 		ID:         randomID(),
 		Name:       filepath.Base(absDir),
 		Dir:        absDir,
-		LastOpened: time.Now().UTC(),
+		LastOpened: c.openedNow(),
 	}
 	c.RecentProjects = append(c.RecentProjects, p)
 	c.CurrentProjectID = p.ID
@@ -409,7 +414,7 @@ func (c *Config) Current() *Project {
 func (c *Config) SetCurrent(id string) bool {
 	for i := range c.RecentProjects {
 		if c.RecentProjects[i].ID == id {
-			c.RecentProjects[i].LastOpened = time.Now().UTC()
+			c.RecentProjects[i].LastOpened = c.openedNow()
 			c.CurrentProjectID = id
 			c.sortByMRU()
 			return true
@@ -441,6 +446,35 @@ func (c *Config) Remove(id string) bool {
 	}
 	return true
 }
+
+// openedNow is the LastOpened stamp for the project being opened: now, or
+// just after the newest stamp in the list when the clock has not moved past
+// it. The MRU order is a stable sort on these stamps, and on Windows two
+// opens within the system clock's granularity (milliseconds) read the same
+// time, and the stable sort then keeps the older project first.
+// The floor is a UTC instant: a loaded stamp keeps its offset, and one
+// nanosecond past 9999-12-31T23:59:59.999999999+14:00 is year 10000 in that
+// offset. A stamp at latestStamp is no floor: the next instant is year 10000
+// even in UTC, which time.Time cannot marshal to JSON, so following it would
+// make every Save fail. Such stamps only come from a hand-edited or corrupt
+// config.
+func (c *Config) openedNow() time.Time {
+	clock := c.now
+	if clock == nil {
+		clock = time.Now
+	}
+	now := clock().UTC()
+	for _, p := range c.RecentProjects {
+		if !now.After(p.LastOpened) && p.LastOpened.Before(latestStamp) {
+			now = p.LastOpened.UTC().Add(time.Nanosecond)
+		}
+	}
+	return now
+}
+
+// latestStamp is the last UTC instant time.Time marshals to JSON (RFC 3339
+// allows four-digit years only).
+var latestStamp = time.Date(9999, 12, 31, 23, 59, 59, 999999999, time.UTC)
 
 func (c *Config) sortByMRU() {
 	sort.SliceStable(c.RecentProjects, func(i, j int) bool {
