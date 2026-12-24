@@ -64,7 +64,8 @@ func exactMCPToolOf(t *testing.T, declared *gomcp.Tool, server *exactMCPServer) 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = serverSession.Close() })
-	session, err := gomcp.NewClient(&gomcp.Implementation{Name: "caller", Version: "1"}, nil).Connect(ctx, clientWire, nil)
+	caller := gomcp.NewClient(&gomcp.Implementation{Name: "caller", Version: "1"}, nil)
+	session, err := connectWithToolSchemas(ctx, caller, clientWire)
 	if err != nil {
 		t.Fatal(err)
 	}
