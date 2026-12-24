@@ -117,7 +117,13 @@ func (s *Store) UpdateQueuedMessageStatus(ctx context.Context, runID, msgID stri
 	case store.QueuedMessageStatusCancelled:
 		set["cancelled_at"] = now
 	}
-	return s.withRunMetadataWrite(ctx, runID, func(sc context.Context, parent *store.Run) error {
+	// committing reports the last transaction attempt reached its commit:
+	// every other failure aborted the transaction (or preceded it), so the
+	// row is unchanged and the error says so (store.ErrQueuedWriteNotApplied).
+	// A failed commit may have landed and stays unmarked.
+	committing := false
+	err := s.withRunMetadataWrite(ctx, runID, func(sc context.Context, parent *store.Run) error {
+		committing = false
 		ns, err := s.inboxNamespace(sc, runID, parent)
 		if err != nil {
 			return err
@@ -138,8 +144,13 @@ func (s *Store) UpdateQueuedMessageStatus(ctx context.Context, runID, msgID stri
 			}
 			return fmt.Errorf("%w", store.ErrQueuedMessageStatusConflict)
 		}
+		committing = true
 		return nil
 	})
+	if err != nil && !committing && !errors.Is(err, store.ErrQueuedWriteNotApplied) {
+		return fmt.Errorf("%w: %w", store.ErrQueuedWriteNotApplied, err)
+	}
+	return err
 }
 
 func (s *Store) userMessageExists(ctx context.Context, ns inboxDataNamespace, msgID string) (bool, error) {

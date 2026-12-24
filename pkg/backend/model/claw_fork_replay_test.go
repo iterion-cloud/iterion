@@ -438,12 +438,12 @@ type forkInbox struct {
 }
 
 func (i *forkInbox) Bind(context.Context, string) InboxHook { return i }
-func (i *forkInbox) Consume(context.Context)                {}
-func (i *forkInbox) Drain(context.Context) []string {
+func (i *forkInbox) Consume(context.Context) error          { return nil }
+func (i *forkInbox) Drain(context.Context) ([]string, error) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.drains++
-	return i.queue[i.drains]
+	return i.queue[i.drains], nil
 }
 
 // replaysAsPinned forks at pinned and checks the child's first request is

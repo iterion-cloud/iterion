@@ -63,8 +63,8 @@ func TestInboxRetainsBindTimeIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := (&StoreInboxBinder{Store: s}).Bind(stale, r.ID)
-	if got := h.Drain(t.Context()); len(got) != 0 {
-		t.Fatalf("stale hook delivered %v", got)
+	if got, err := h.Drain(t.Context()); err == nil || len(got) != 0 {
+		t.Fatalf("stale hook delivered %v (err=%v), want a refusal", got, err)
 	}
 	pending, err := s.LoadPendingQueuedMessages(t.Context(), r.ID)
 	if err != nil || len(pending) != 1 {
@@ -77,11 +77,11 @@ func TestInboxRetriesFailedLoadAtSameVersion(t *testing.T) {
 	appendScopeMessage(t, s, r, "retry")
 	wrapper := &scopeInboxFixture{RunStore: s, failLoad: true}
 	h := (&StoreInboxBinder{Store: wrapper}).Bind(t.Context(), r.ID)
-	if got := h.Drain(t.Context()); len(got) != 0 {
-		t.Fatal(got)
+	if got, err := h.Drain(t.Context()); err == nil || len(got) != 0 {
+		t.Fatalf("a failed load must surface: got %v err %v", got, err)
 	}
-	if got := h.Drain(t.Context()); len(got) != 1 || got[0] != "retry" {
-		t.Fatalf("failed load suppressed retry: %v, loads=%d", got, wrapper.loads)
+	if got, err := h.Drain(t.Context()); err != nil || len(got) != 1 || got[0] != "retry" {
+		t.Fatalf("failed load suppressed retry: %v, loads=%d, err=%v", got, wrapper.loads, err)
 	}
 }
 func TestInboxBoundHookBypassesLegacyDoorbell(t *testing.T) {
@@ -89,12 +89,12 @@ func TestInboxBoundHookBypassesLegacyDoorbell(t *testing.T) {
 	s, r, ctx := inboxScopeFixture(t)
 	wrapper := &scopeInboxFixture{RunStore: s}
 	h := (&StoreInboxBinder{Store: wrapper}).Bind(ctx, r.ID)
-	if got := h.Drain(t.Context()); len(got) != 0 {
-		t.Fatal(got)
+	if got, err := h.Drain(t.Context()); err != nil || len(got) != 0 {
+		t.Fatal(got, err)
 	}
 	appendScopeMessage(t, s, r, "arrived")
-	if got := h.Drain(t.Context()); len(got) != 1 || got[0] != "arrived" {
-		t.Fatalf("legacy counter hid bound inbox: %v", got)
+	if got, err := h.Drain(t.Context()); err != nil || len(got) != 1 || got[0] != "arrived" {
+		t.Fatalf("legacy counter hid bound inbox: %v %v", got, err)
 	}
 }
 func TestInboxCancellationDoesNotConsumeDelivery(t *testing.T) {
@@ -102,17 +102,21 @@ func TestInboxCancellationDoesNotConsumeDelivery(t *testing.T) {
 	s, r, ctx := inboxScopeFixture(t)
 	appendScopeMessage(t, s, r, "cancel")
 	h := (&StoreInboxBinder{Store: s}).Bind(ctx, r.ID)
-	if got := h.Drain(t.Context()); len(got) != 1 {
-		t.Fatal(got)
+	if got, err := h.Drain(t.Context()); err != nil || len(got) != 1 {
+		t.Fatal(got, err)
 	}
 	cancelled, cancel := context.WithCancel(t.Context())
 	cancel()
-	h.Consume(cancelled)
+	if err := h.Consume(cancelled); err == nil {
+		t.Fatal("a cancelled acknowledgement must surface")
+	}
 	rows, err := s.ListQueuedMessages(t.Context(), r.ID)
 	if err != nil || len(rows) != 1 || rows[0].Status != store.QueuedMessageStatusDelivered {
 		t.Fatalf("cancel consumed: %v %v", rows, err)
 	}
-	h.Consume(t.Context())
+	if err := h.Consume(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	rows, err = s.ListQueuedMessages(t.Context(), r.ID)
 	if err != nil || len(rows) != 1 || rows[0].Status != store.QueuedMessageStatusConsumed {
 		t.Fatalf("retry consume: %v %v", rows, err)

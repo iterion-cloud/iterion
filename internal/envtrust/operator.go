@@ -287,6 +287,7 @@ var operatorInfraNames = map[string]bool{
 	"ITERION_FORFAIT_CAP_PCT":              true,
 	"ITERION_BUDGET_EXIT_GRACE":            true,
 	"ITERION_BOOKING_WRITE_TIMEOUT":        true,
+	"ITERION_INBOX_FINAL_DRAIN_WINDOW":     true,
 	"ITERION_PLAN_REVIEW":                  true,
 	"ITERION_RETRY_CIRCUIT_THRESHOLD":      true,
 	"ITERION_RETRY_CIRCUIT_COOLDOWN":       true,

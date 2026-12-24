@@ -10,7 +10,9 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"time"
 
+	"github.com/iterion-cloud/iterion/internal/envtrust"
 	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api/hooks"
 	"github.com/iterion-cloud/iterion/pkg/claw/pkg/apikit"
@@ -21,6 +23,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/backend/secretguard"
 	"github.com/iterion-cloud/iterion/pkg/backend/tool"
 	"github.com/iterion-cloud/iterion/pkg/errtrack"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // ---------------------------------------------------------------------------
@@ -262,7 +265,11 @@ func GenerateTextDirect(ctx context.Context, client api.APIClient, opts Generati
 		// model another turn, bounded by maxSteps.
 		if len(agg.toolUses) == 0 || stepResult.FinishReason != FinishToolCalls {
 			if step < maxSteps {
-				if drained, ok := finalDrainInbox(ctx, messages, agg.text, opts); ok {
+				drained, ok, err := finalDrainInbox(ctx, messages, agg.text, opts)
+				if err != nil {
+					return result(), err
+				}
+				if ok {
 					messages = drained
 					continue
 				}
@@ -312,8 +319,19 @@ func GenerateTextDirect(ctx context.Context, client api.APIClient, opts Generati
 
 		captureToolRoundTurn(opts, messages, step, stepResult)
 		messages = compactBetweenIterations(ctx, messages, opts)
-		messages = drainOperatorInbox(ctx, messages, opts)
+		// A row leaves the queue only at a drain whose texts a later model
+		// call of this loop carries. After the last tool round no such call
+		// exists, for a text node as for a structured one (whose post-loop
+		// passes may not run), so the inbox is left alone there.
+		if step < maxSteps {
+			messages = drainOperatorInbox(ctx, messages, opts)
+		}
 	}
+
+	// Rows delivered at an earlier step were carried by a later call of
+	// this loop: acknowledge them whatever ended it (a final answer, the
+	// step bound), before the caller's post-loop passes.
+	flushInboxAcks(ctx, opts)
 
 	if requireExecutedTool && !executedTool.Load() {
 		return result(), fmt.Errorf("model %s returned before executing a required initial tool", opts.Model)
@@ -552,10 +570,17 @@ func compactBetweenIterations(ctx context.Context, messages []api.Message, opts 
 // the operator message, and reports ok=true so the caller loops for one
 // more turn instead of finishing — the claw analog of claude_code's
 // Stop hook with BlockStop.
-func finalDrainInbox(ctx context.Context, messages []api.Message, finalText string, opts GenerationOptions) ([]api.Message, bool) {
-	operatorMsg, ok := consumeAndDrainInbox(ctx, opts)
-	if !ok {
-		return messages, false
+//
+// An unreadable inbox is never taken for an empty one: closing the turn
+// would publish the node's result while an answer is still queued, and a
+// node-scoped answer is then delivered to no other node. The drain is
+// retried (settledFinalDrain); when the inbox stays unreadable the turn
+// ends with an *InboxUndrainedError and the undelivered rows stay queued.
+// A stop of the node during the drain ends it with the stop's own error.
+func finalDrainInbox(ctx context.Context, messages []api.Message, finalText string, opts GenerationOptions) ([]api.Message, bool, error) {
+	operatorMsg, ok, err := settledFinalDrain(ctx, opts)
+	if err != nil || !ok {
+		return messages, false, err
 	}
 	if finalText != "" {
 		messages = append(messages, api.Message{
@@ -563,13 +588,235 @@ func finalDrainInbox(ctx context.Context, messages []api.Message, finalText stri
 			Content: []api.ContentBlock{{Type: "text", Text: finalText}},
 		})
 	}
-	return append(messages, operatorMsg), true
+	return append(messages, operatorMsg), true, nil
+}
+
+// InboxFinalDrainWindowEnv overrides DefaultInboxFinalDrainWindow, the time
+// the end-of-turn drain keeps retrying an unreadable inbox: a Go duration
+// (`45s`, `5m`); `0` retries until the node's own context ends. It is the
+// host's tolerance for an unreachable run store, an operator setting: it is
+// read from the process environment only, never from a bot's vars.
+const InboxFinalDrainWindowEnv = "ITERION_INBOX_FINAL_DRAIN_WINDOW"
+
+// DefaultInboxFinalDrainWindow bounds the end-of-turn drain's retries when
+// InboxFinalDrainWindowEnv is unset. It covers the Mongo driver's own
+// transaction retry horizon (120 s), so the bound never ends a turn a store
+// client would still have served.
+const DefaultInboxFinalDrainWindow = 2 * time.Minute
+
+// Backoff between two end-of-turn drain attempts: it starts at the first
+// value and doubles up to the second.
+const (
+	inboxFinalDrainFirstDelay = 100 * time.Millisecond
+	inboxFinalDrainMaxDelay   = 2 * time.Second
+)
+
+// inboxFinalDrainWindow reads InboxFinalDrainWindowEnv from the process
+// environment (envtrust.Inherited). It is read where the inbox is bound
+// (StoreInboxBinder.Bind), on the host: the sandbox runner's claw backend
+// binds no inbox.
+func inboxFinalDrainWindow() (time.Duration, error) {
+	return parseInboxFinalDrainWindow(envtrust.Inherited(InboxFinalDrainWindowEnv))
+}
+
+// parseInboxFinalDrainWindow is the window v names: the default when v is
+// empty, 0 for unbounded, an error naming the variable otherwise.
+func parseInboxFinalDrainWindow(v string) (time.Duration, error) {
+	if v == "" {
+		return DefaultInboxFinalDrainWindow, nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d < 0 {
+		return 0, fmt.Errorf("%s=%q is not a non-negative Go duration (0 retries until the node ends)", InboxFinalDrainWindowEnv, v)
+	}
+	return d, nil
+}
+
+// inboxDrainWindower is an InboxHook that names its end-of-turn retry
+// window; a hook without it gets DefaultInboxFinalDrainWindow.
+type inboxDrainWindower interface {
+	FinalDrainWindow() (time.Duration, error)
+}
+
+func finalDrainWindowOf(h InboxHook) (time.Duration, error) {
+	if w, ok := h.(inboxDrainWindower); ok {
+		return w.FinalDrainWindow()
+	}
+	return DefaultInboxFinalDrainWindow, nil
+}
+
+// inboxAckRetryBounder is an InboxHook that names how long the loop's exit
+// flush (flushInboxAcks) retries a failed acknowledgement under an
+// unbounded window; a hook without it gets DefaultInboxFinalDrainWindow.
+type inboxAckRetryBounder interface {
+	AckRetryBound() time.Duration
+}
+
+func ackRetryBoundOf(h InboxHook) time.Duration {
+	if b, ok := h.(inboxAckRetryBounder); ok {
+		return b.AckRetryBound()
+	}
+	return DefaultInboxFinalDrainWindow
+}
+
+// InboxUndrainedError ends a turn whose operator inbox could not be read to
+// the end before it closed. The rows the drain could not deliver stay
+// queued, and the model's final answer is not published. It declares an
+// undecided effect (errtrack.AmbiguousEffect): the turn already ran its
+// tools and the model already answered, so neither an in-node retry nor a
+// fallback route may replay it — the engine records the same verdict for
+// the open model reservation (AMBIGUOUS_EFFECT).
+type InboxUndrainedError struct {
+	// Attempts is the number of drains tried.
+	Attempts int
+	// Window is the retry bound; 0 is unbounded (the node's context ended).
+	Window time.Duration
+	// Err is the last drain failure, joined with the context's error when
+	// the node's context ended first.
+	Err error
+}
+
+func (e *InboxUndrainedError) Error() string {
+	return fmt.Sprintf("claw: the operator inbox could not be read before the turn closed (%d attempt(s) within the %s end-of-turn drain window); its undelivered messages stay queued: %v",
+		e.Attempts, e.Window, e.Err)
+}
+
+// AmbiguousEffect implements errtrack.AmbiguousEffect.
+func (e *InboxUndrainedError) AmbiguousEffect() bool { return true }
+
+func (e *InboxUndrainedError) Unwrap() error { return e.Err }
+
+// settledFinalDrain is consumeAndDrainInbox retried until the drain reads
+// the inbox to the end, the drain delivers something, or the window or the
+// node's context ends. Texts a failing drain delivered are injected at once
+// (their rows are delivered); the next end-of-turn drain retries the rest.
+// A failed acknowledgement is only reported here: the loop's exit flush
+// (flushInboxAcks) retries it, until the window's end, or for
+// DefaultInboxFinalDrainWindow under an unbounded window.
+//
+// Each attempt runs under the window's deadline, which bounds the store
+// calls that honour their context. Three do not. A Mongo transaction's
+// commit runs under the driver's own context: cut at the connection, it
+// holds the turn about twice the client's server selection timeout past
+// the window; failing on its write concern (a lost majority, a wtimeout),
+// it is retried up to the driver's 120 s transaction horizon unless the
+// client sets timeoutMS. The filesystem store's run write lock retries for
+// up to 10 s whatever the context. The settle of a delivery write that
+// failed re-reads its row for up to 10 s outside the attempt's deadline and
+// the node's cancellation (store.DrainPendingMessagesForNode).
+//
+// A deterministic read failure (store.ErrQueuedMessagesUnreadable: a row
+// past the reader's line bound) is not retried; a corrupted or torn log is,
+// as a concurrent append can be the cause. A stop
+// of the node (its context ended: a cancel, an interrupt, its deadline)
+// returns the stop's error joined with the drain's, without the undecided
+// marker, so the engine records the stop as it does at any other point of
+// the node.
+func settledFinalDrain(ctx context.Context, opts GenerationOptions) (api.Message, bool, error) {
+	if opts.Inbox == nil {
+		return api.Message{}, false, nil
+	}
+	window, err := finalDrainWindowOf(opts.Inbox)
+	if err != nil {
+		return api.Message{}, false, err
+	}
+	attemptCtx := func() (context.Context, context.CancelFunc) { return ctx, func() {} }
+	var deadline time.Time
+	if window > 0 {
+		deadline = time.Now().Add(window)
+		attemptCtx = func() (context.Context, context.CancelFunc) { return context.WithDeadline(ctx, deadline) }
+	}
+	stopped := func(ctxErr, err error) error {
+		return fmt.Errorf("claw: the end-of-turn inbox drain stopped with the node: %w", errors.Join(ctxErr, err))
+	}
+	delay := inboxFinalDrainFirstDelay
+	for attempt := 1; ; attempt++ {
+		actx, cancel := attemptCtx()
+		msg, ok, ackErr, err := consumeAndDrainInbox(actx, opts)
+		cancel()
+		if ackErr != nil {
+			reportInboxFailure(opts, ackErr)
+		}
+		if err != nil {
+			reportInboxFailure(opts, err)
+		}
+		// The inbox read to the end: a failed acknowledgement is left to
+		// the loop's exit flush (flushInboxAcks), which retries it.
+		if ok || err == nil {
+			return msg, ok, nil
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return api.Message{}, false, stopped(ctxErr, errors.Join(err, ackErr))
+		}
+		if (window > 0 && time.Now().Add(delay).After(deadline)) || errors.Is(err, store.ErrQueuedMessagesUnreadable) {
+			return api.Message{}, false, &InboxUndrainedError{Attempts: attempt, Window: window, Err: err}
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return api.Message{}, false, stopped(ctx.Err(), errors.Join(err, ackErr))
+		case <-timer.C:
+		}
+		delay = min(2*delay, inboxFinalDrainMaxDelay)
+	}
+}
+
+// flushInboxAcks writes the acknowledgements still pending when the loop
+// ends. It only acknowledges, never drains: no call is left to carry a new
+// text. An acknowledgement that fails is retried until the window's end,
+// or for ackRetryBoundOf under an unbounded window or a refused one, then
+// reported and left: its rows stay delivered.
+func flushInboxAcks(ctx context.Context, opts GenerationOptions) {
+	if opts.Inbox == nil {
+		return
+	}
+	bound, err := finalDrainWindowOf(opts.Inbox)
+	if err != nil {
+		reportInboxFailure(opts, err)
+		bound = 0
+	}
+	if bound == 0 {
+		bound = ackRetryBoundOf(opts.Inbox)
+	}
+	deadline := time.Now().Add(bound)
+	delay := inboxFinalDrainFirstDelay
+	for {
+		actx, cancel := context.WithDeadline(ctx, deadline)
+		err := opts.Inbox.Consume(actx)
+		cancel()
+		if err == nil {
+			return
+		}
+		reportInboxFailure(opts, err)
+		if ctx.Err() != nil || time.Now().Add(delay).After(deadline) {
+			return
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		delay = min(2*delay, inboxFinalDrainMaxDelay)
+	}
 }
 
 // drainOperatorInbox drains operator-queued chatbox messages AFTER
-// compaction so they always land in the preserved-recent window.
+// compaction so they always land in the preserved-recent window. A drain
+// failure here does not end the turn: the rows it could not deliver stay
+// queued, and the end-of-turn drain must read the inbox to the end before
+// the turn can close.
 func drainOperatorInbox(ctx context.Context, messages []api.Message, opts GenerationOptions) []api.Message {
-	if operatorMsg, ok := consumeAndDrainInbox(ctx, opts); ok {
+	operatorMsg, ok, ackErr, err := consumeAndDrainInbox(ctx, opts)
+	if ackErr != nil {
+		reportInboxFailure(opts, ackErr)
+	}
+	if err != nil {
+		reportInboxFailure(opts, err)
+	}
+	if ok {
 		messages = append(messages, operatorMsg)
 	}
 	return messages
@@ -578,17 +825,25 @@ func drainOperatorInbox(ctx context.Context, messages []api.Message, opts Genera
 // consumeAndDrainInbox is the shared drain core: Consume runs FIRST so
 // the studio inbox transitions delivered → consumed in lockstep with the
 // next request, then any newly-queued texts are wrapped into one
-// synthetic operator turn.
-func consumeAndDrainInbox(ctx context.Context, opts GenerationOptions) (api.Message, bool) {
+// synthetic operator turn. ok reports texts to inject, which a failing
+// drain can also deliver; ackErr is the acknowledgement's failure, whose
+// IDs the hook keeps for its next Consume; err is the drain's.
+func consumeAndDrainInbox(ctx context.Context, opts GenerationOptions) (msg api.Message, ok bool, ackErr, err error) {
 	if opts.Inbox == nil {
-		return api.Message{}, false
+		return api.Message{}, false, nil, nil
 	}
-	opts.Inbox.Consume(ctx)
-	drained := opts.Inbox.Drain(ctx)
+	ackErr = opts.Inbox.Consume(ctx)
+	drained, err := opts.Inbox.Drain(ctx)
 	if len(drained) == 0 {
-		return api.Message{}, false
+		return api.Message{}, false, ackErr, err
 	}
-	return buildOperatorMessage(drained), true
+	return buildOperatorMessage(drained), true, ackErr, err
+}
+
+func reportInboxFailure(opts GenerationOptions, err error) {
+	if opts.OnInboxFailure != nil {
+		opts.OnInboxFailure(err)
+	}
 }
 
 // buildOperatorMessage wraps any operator-queued chat messages into a

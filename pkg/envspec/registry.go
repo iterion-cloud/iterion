@@ -204,6 +204,7 @@ var registryRows = []Var{
 	{Name: "ITERION_IMAGE_MAX_BASE64_BYTES", Class: Guard, Type: Int},
 	{Name: "ITERION_IMAGE_MAX_DECODE_PIXELS", Class: Guard, Type: Int},
 	{Name: "ITERION_IMAGE_MAX_SIDE", Class: Guard, Type: Int},
+	{Name: "ITERION_INBOX_FINAL_DRAIN_WINDOW", Class: Guard, Type: Duration, Note: "0 retries until the node's context ends"},
 	{Name: "ITERION_INSTANCES_CONFIG", Class: Process, Type: Path},
 	{Name: "ITERION_INSTANCES_STATE", Class: Process, Type: Path},
 	{Name: "ITERION_IR_COPY_REAPER", Class: Process, Type: Bool},

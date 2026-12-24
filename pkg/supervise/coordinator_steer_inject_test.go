@@ -210,7 +210,7 @@ func TestCoordinatorSteersWatchedNodeThroughTheInbox(t *testing.T) {
 	if otherHook == nil {
 		t.Fatal("Bind returned nil hook for a configured binder")
 	}
-	if got := otherHook.Drain(ctx); len(got) != 0 {
+	if got, err := otherHook.Drain(ctx); err != nil || len(got) != 0 {
 		t.Fatalf("a watched-node-scoped steer leaked into another node's drain: %v", got)
 	}
 	stillPending, err := st.LoadPendingQueuedMessages(ctx, runID)
@@ -223,11 +223,14 @@ func TestCoordinatorSteersWatchedNodeThroughTheInbox(t *testing.T) {
 	if hook == nil {
 		t.Fatal("Bind returned nil hook for the watched node")
 	}
-	got := hook.Drain(ctx)
+	got, err := hook.Drain(ctx)
+	if err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
 	if len(got) != 1 || !strings.Contains(got[0], "test binary") {
 		t.Fatalf("watched node's drain = %v, want the steering text", got)
 	}
-	if got := hook.Drain(ctx); len(got) != 0 {
+	if got, err := hook.Drain(ctx); err != nil || len(got) != 0 {
 		t.Fatalf("second drain redelivered %v, want empty", got)
 	}
 	if n := countSteerEvents(published, store.EventUserMessageDelivered); n != 1 {
@@ -235,7 +238,9 @@ func TestCoordinatorSteersWatchedNodeThroughTheInbox(t *testing.T) {
 	}
 
 	// CONSUME — the node's turn closes the inbox lifecycle.
-	hook.Consume(ctx)
+	if err := hook.Consume(ctx); err != nil {
+		t.Fatalf("Consume: %v", err)
+	}
 	if n := countSteerEvents(published, store.EventUserMessageConsumed); n != 1 {
 		t.Fatalf("consumed events = %d, want 1", n)
 	}

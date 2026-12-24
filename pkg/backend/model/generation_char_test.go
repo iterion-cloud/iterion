@@ -372,21 +372,22 @@ type charStubInbox struct {
 	drains int
 }
 
-func (s *charStubInbox) Consume(context.Context) {
+func (s *charStubInbox) Consume(context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.order = append(s.order, "consume")
+	return nil
 }
 
-func (s *charStubInbox) Drain(context.Context) []string {
+func (s *charStubInbox) Drain(context.Context) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.order = append(s.order, "drain")
 	s.drains++
 	if s.drains == 1 {
-		return s.queued
+		return s.queued, nil
 	}
-	return nil
+	return nil, nil
 }
 
 // TestGenerateTextDirect_InboxDrainedBetweenIterations pins the operator
@@ -416,8 +417,9 @@ func TestGenerateTextDirect_InboxDrainedBetweenIterations(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if got := strings.Join(inbox.order, ","); got != "consume,drain,consume,drain" {
-		t.Errorf("inbox call order = %q, want %q (between-iterations + final-drain, consume first each time)", got, "consume,drain,consume,drain")
+	const wantOrder = "consume,drain,consume,drain,consume"
+	if got := strings.Join(inbox.order, ","); got != wantOrder {
+		t.Errorf("inbox call order = %q, want %q (between-iterations + final-drain, consume first each time, then the exit acknowledgement)", got, wantOrder)
 	}
 
 	calls := client.getCalls()

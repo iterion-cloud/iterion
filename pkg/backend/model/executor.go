@@ -1066,8 +1066,13 @@ func (e *ClawExecutor) bindInboxDrain(ctx context.Context) func() []string {
 		// same cadence claw's consumeAndDrainInbox keeps. Without this,
 		// claude_code/pi messages park at "delivered" forever and the
 		// studio chat never shows them consumed.
-		hook.Consume(ctx)
-		return hook.Drain(ctx)
+		// The bridge is frozen (ADR-178) and keeps its contract: a failed
+		// acknowledgement stays pending in the hook for the next call, a
+		// partial drain still returns what it delivered, and a row the
+		// drain could not deliver stays queued for the next hook boundary.
+		_ = hook.Consume(ctx)
+		texts, _ := hook.Drain(ctx)
+		return texts
 	}
 }
 
