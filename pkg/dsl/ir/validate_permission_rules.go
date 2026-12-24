@@ -102,6 +102,7 @@ func (c *compiler) validatePermissionRules(w *Workflow) {
 	c.checkShellClassCoverage(w)
 	c.checkRulesWithoutToolSurface(w)
 	c.checkCodemodeUnderPermissionGate(w)
+	c.checkAllowRulesWhoseScopeClimbs(w)
 
 	// An unresolvable mode makes every reachability verdict below rest on a
 	// run that cannot start. C110 is what the author must fix first; C111
@@ -653,6 +654,53 @@ func (c *compiler) checkCodemodeUnderPermissionGate(w *Workflow) {
 			c.warnfAt(DiagCodemodeRefusedByPermissionGate, nn.NodeID(), "",
 				"%s %q turns codemode on, but its permission gate (%s) asks about the `codemode` tool: every program it writes pauses the run for an approval",
 				nn.NodeKind().String(), nn.NodeID(), mode)
+		}
+	}
+}
+
+// checkAllowRulesWhoseScopeClimbs warns (C362) on an allow rule whose
+// argument scope is a pattern spelling a climb — `Read(../shared/**)`, the
+// same under an absolute root. #2918 fails the gate closed on a climbing
+// spelling: the opening side never rewrites a rule's text and offers a
+// pattern no path spelling that carries a `..` segment, because the text of
+// a climbing spelling names a directory the file it names is not under. Such
+// a row reads as a grant over a tree and cannot open it, silently, under
+// whatever arms the gate — the defect is the row, not the mode (the reach
+// C351 takes; an inert list is C111's verdict, and this row stays broken the
+// day --permission arms it). On a path tool the row opens nothing at all; on
+// a search tool its climb is never read as the root, though a search PATTERN
+// spelling the scope as text can still meet it — which is why the message
+// says the rule cannot open the tree it names, not that it opens nothing.
+// The verdict is the gate's own: every row goes through
+// permission.RuleScopeClimbs, which parses with the rule grammar Evaluate
+// matches with and applies the same readings the opening side withholds
+// spellings with — one re-derived here from rule text would drift from it.
+// A deny or an ask written against the climb itself keeps biting (the
+// closing side reads every spelling), so only allow lists are read; the
+// closing kinds keep their rows. Nor is a row named that can meet no
+// candidate with or without the climb (a quoted scope, a bare scope on an
+// MCP tool): the hint would not be its fix.
+//
+// Warned once per row, at the site that declares it: the message names the
+// rule, and the fix is the author's spelling to choose.
+func (c *compiler) checkAllowRulesWhoseScopeClimbs(w *Workflow) {
+	const why = " — the gate never reads a `..` segment as a path (#2918 offers a pattern no path spelling that carries one), so the rule cannot open the tree it names; write the scope from its own root, with no `..`: `shared/**` under the workspace (`path:shared/**` for a search's root), or `/srv/shared/**` for a tree outside it"
+	for _, raw := range workflowRulesOfKind(w, "allow") {
+		if permission.RuleScopeClimbs(raw) {
+			c.warnfAtProperty(DiagAllowRuleScopeClimbs, "workflow", w.Name, "allow",
+				"workflow %q: allow rule %q spells a climb in its scope"+why, w.Name, raw)
+		}
+	}
+	for _, n := range w.Nodes {
+		nn, ok := n.(LLMNode)
+		if !ok {
+			continue
+		}
+		for _, raw := range nn.GetPermissionAllow() {
+			if permission.RuleScopeClimbs(raw) {
+				c.warnfAtProperty(DiagAllowRuleScopeClimbs, nn.NodeKind().String(), nn.NodeID(), "allow",
+					"%s %q: allow rule %q spells a climb in its scope"+why, nn.NodeKind().String(), nn.NodeID(), raw)
+			}
 		}
 	}
 }
