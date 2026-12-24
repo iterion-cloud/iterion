@@ -332,14 +332,52 @@ func ChainRouteVerdicts(err error) []map[string]any {
 	return out
 }
 
-func providerParameterCause(err error) string {
-	var typed *api.APIError
-	if errors.As(err, &typed) && typed.StatusCode == 400 && invalidProviderParameter(typed.Message) {
-		return typed.Message
+// providerCauseForCode keeps the public refusals behind an agreed code.
+// As in RemedyOf, a general provider refusal takes precedence over a
+// parameter diagnosis, even when both share PROVIDER_REQUEST_INVALID.
+func providerCauseForCode(err error, code ErrorCode) error {
+	var matches []error
+	for _, refusal := range api.RefusalsOf(err) {
+		if ClassifyError(refusal) == code {
+			matches = append(matches, refusal)
+		}
 	}
-	var stream *model.APIError
-	if errors.As(err, &stream) && stream.StatusCode == 400 && invalidProviderParameter(stream.Message) {
-		return stream.Message
+	if len(matches) == 1 {
+		return matches[0]
+	}
+	if len(matches) > 1 {
+		return errors.Join(matches...)
+	}
+	if code == ErrCodeProviderRequestInvalid {
+		return providerParameterError(err)
+	}
+	return nil
+}
+
+// The closed list of invalid HTTP 400 parameters is separate from
+// api.RefusalsOf. Like it, follow only public causes: a redacted error
+// may forward As for classification without exposing the original text.
+func providerParameterError(err error) api.ProviderRefusal {
+	switch e := err.(type) {
+	case api.ProviderRefusal:
+		if e.Refusal() == api.RefusalNone && ClassifyError(e) == ErrCodeProviderRequestInvalid {
+			return e
+		}
+	case interface{ Unwrap() []error }:
+		for _, child := range e.Unwrap() {
+			if found := providerParameterError(child); found != nil {
+				return found
+			}
+		}
+	case interface{ Unwrap() error }:
+		return providerParameterError(e.Unwrap())
+	}
+	return nil
+}
+
+func providerParameterCause(err error) string {
+	if cause := providerParameterError(err); cause != nil {
+		return refusalMessage(cause)
 	}
 	return "request parameter rejected"
 }
