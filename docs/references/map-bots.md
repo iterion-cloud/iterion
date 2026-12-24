@@ -25,7 +25,7 @@ The bundles under `bots/`, then the skills they carry.
 | `evolve` | ♟️ Deep Blue | Strategic / architectural / visionary partner. | 0.2.0 |
 | `feature-dev` | 🛠️ Featurly | Autonomous end-to-end feature development — one capable agent, its natural flow, minimal framing. | 2.8.0 |
 | `feature-gap-fill` | 🧩 Fini | Gap-driven feature completer — one capable agent, its natural flow, minimal framing. | 2.5.0 |
-| `feed-watch` | 🔭 Vigie | Universal feed-watch + digest bot (Huginn-style veille pipeline as a single bot). | 1.9.0 |
+| `feed-watch` | 🔭 Vigie | Universal feed-watch + digest bot (Huginn-style veille pipeline as a single bot). | 1.10.0 |
 | `gitops-warden` | 🛡 Warden | GitOps merge gate. | 0.5.0 |
 | `golden-master` | 🪞 Goldy | Builds a behavioural non-regression net for an EXISTING application, and PROVES it is not blind. | 0.2.0 |
 | `instrument` | 📡 Obsy | Observability instrumentation campaign — one capable agent wires a repo for error tracking and standardized logs, one verified semantic… | 0.3.0 |
@@ -126,7 +126,7 @@ The pair a model sees before it decides to open the file.
 | `feature-gap-fill` | `gap-vs-feature` | When to use Fini (feature-gap-fill) vs Featurly (feature_dev), and the schema of a valid gap spec. |
 | `feature-gap-fill` | `verify-build` | Detect and run a repository's OWN build + test so a deterministic gate can confirm the tree actually compiles and passes before… |
 | `feed-watch` | `feed-config` | feed-watch (Vigie) workspace configuration — the config file format (categories, feeds, editorial, sinks), the state layout,… |
-| `feed-watch` | `notify-webhooks` | feed-watch delivery mechanics — Mattermost/Slack incoming-webhook payloads, the webhooks secret map, dry-run, partial-failure… |
+| `feed-watch` | `notify-webhooks` | feed-watch delivery mechanics — Mattermost/Slack incoming-webhook payloads, Matrix (Tchap) room events, the webhooks secret… |
 | `feed-watch` | `synthesis-scoring` | Editorial rubric for the feed-watch digest agent — how to group, rank, semantically dedup and write a chat digest that respects… |
 | `gitops-warden` | `ci-and-argocd` | The gitops CD layout: apps/<app>-<env>/ wrappers, main/rendered branches, CI components and ArgoCD definitions — the structural… |
 | `gitops-warden` | `context-and-access` | Platform context: what product teams are given self-service, the vocabulary (PIC, ESO, CNPG, XRD), and a known-good gitops shape… |
