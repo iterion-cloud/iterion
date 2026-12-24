@@ -543,7 +543,7 @@ func TestEvaluateRunsNoOfferSearch(t *testing.T) {
 // step-up search judges each set for its outcome alone, and walks the
 // account a bounded number of times; a sign-in's evaluation also pairs
 // each of the account's two primaries with each credential, at each
-// requirement.
+// requirement, and each call of the held predicate is a visit.
 func TestOfferSearchWorkIsLinearInCredentials(t *testing.T) {
 	svc := answerService(t)
 	const p = 12
@@ -553,8 +553,8 @@ func TestOfferSearchWorkIsLinearInCredentials(t *testing.T) {
 		budget        func(int) int
 		perEvaluation int
 	}{
-		{"SignIn/team", signInCostWorld, quadraticBudget, 25},
-		{"SignIn/account", accountSignInCostWorld, quadraticBudget, 25},
+		{"SignIn/team", signInCostWorld, quadraticBudget, 30},
+		{"SignIn/account", accountSignInCostWorld, quadraticBudget, 30},
 		{"MeetBinding/team", teamCostWorld, cubicBudget, 10},
 		{"Category/account", func(t *testing.T, p int) (Request, Binding) { return accountCostWorld(t, p, false) }, cubicBudget, 10},
 	} {

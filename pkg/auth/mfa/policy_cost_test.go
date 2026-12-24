@@ -27,7 +27,8 @@ func linkWorld(links, totps int) (Snapshot, Facts, time.Time) {
 }
 
 // resolutionVisits counts the credentials and holds the replay and the
-// resolution of linkWorld visit; rise first has org Y require the
+// resolution of linkWorld visit, and each call of the held predicate, which
+// eachPair's second credentials ask wherever a walk asks it; rise first has org Y require the
 // post-quantum transport, which the TOTPs lack, an hour before now, so the
 // replay awards them holds.
 func resolutionVisits(t *testing.T, links, totps int, rise bool) int {

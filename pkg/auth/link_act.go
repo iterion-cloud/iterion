@@ -252,10 +252,12 @@ func (s *Service) recordLink(ctx context.Context, u identity.User, a mfa.Account
 		}
 	} else if !errors.Is(err, identity.ErrNotFound) {
 		return false, err
-	} else if !restrictedRelink(u, v, l) {
-		if err := s.credentialRoom(a); err != nil {
+	} else if restrictedRelink(u, v, l) {
+		if err := s.exemptRoom(a, 0); err != nil {
 			return false, err
 		}
+	} else if err := s.credentialRoom(a); err != nil {
+		return false, err
 	}
 	if a.Marked && !a.Enrolled() && s.records.Armed() && !v.Restricted() {
 		return false, ErrLinkRequiresConsent
@@ -354,8 +356,10 @@ func (s *Service) undoRecordedLink(ctx context.Context, w LinkWrite) error {
 
 // restrictedRelink reports the one link a restricted session may write:
 // an identity a removal took, linked again on that identity's fresh proof
-// (ADR-191). It restores what the removal took, so the credential cap does
-// not refuse it.
+// (ADR-191). It restores what the removal took, so the credential cap lets
+// it pass while the account holds at most its cap (exemptRoom): the removed
+// identities only accumulate, and a relink leaves the account one past the
+// cap at most.
 func restrictedRelink(u identity.User, v mfa.Verdict, l identity.OIDCLink) bool {
 	if !v.Restricted() || u.Provenance == nil {
 		return false

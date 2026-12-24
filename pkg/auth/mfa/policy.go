@@ -120,7 +120,12 @@ func (e evaluation) countsOnPath(p Proof, step bool) bool {
 	return e.counts(p, e.Scope)
 }
 
+// held reports a held factor or recovery batch that can answer and that
+// the platform accepts. Each call is one visit (visitHook), so the work of
+// a walk that asks it (eachPair's second credentials, offerable) is
+// measured wherever the walk asks.
 func (e evaluation) held(c Credential) bool {
+	visited(1)
 	return !c.Method.primary() && !e.gate.notHeld(c.Method) && !c.Unusable && e.accepted(c.Proof(time.Time{}), PlatformScope())
 }
 

@@ -60,6 +60,35 @@ it("reads a pasted selection of the mail as its eight digits", async () => {
   }
 });
 
+it("reads a pasted selection by its one eight-digit run, full-width digits included", async () => {
+  const mail = "Your iterion verification code is 12345678.\n\nIt expires at 15:04 UTC and can be used once. If you did not try to sign in,\nsomeone may know your password: change it in your account security\nsettings.";
+  // Exactly eight digits read as the code wherever they stand: the text
+  // offers no other candidate.
+  for (const text of ["Tue, 24 Dec 2026 code 12345678", mail, "12a34b56c78", "\uff11\uff12\uff13\uff14\uff15\uff16\uff17\uff18", "code \uff11\uff12\uff13\uff14 \uff15\uff16\uff17\uff18"]) {
+    const send = vi.fn(async (): Promise<EmailOTPOutcome> => ({ kind: "sent", expiresAt: Date.now() + 600_000, resendAt: Date.now() + 60_000 }));
+    const answer = mount(send);
+    await click("Send code");
+    paste(screen.getByLabelText("Emailed code"), text);
+    expect((button("Verify") as HTMLButtonElement).disabled, JSON.stringify(text)).toBe(false);
+    await click("Verify");
+    expect(answer, JSON.stringify(text)).toHaveBeenCalledWith(1, "12345678");
+    cleanup();
+  }
+});
+
+it("keeps Verify disabled when a paste holds no single eight-digit code", async () => {
+  for (const text of ["24 Dec 2026, code 1234567", "123456789", "codes 12345678 and 87654321", "20261224 12345678", "\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668"]) {
+    const send = vi.fn(async (): Promise<EmailOTPOutcome> => ({ kind: "sent", expiresAt: Date.now() + 600_000, resendAt: Date.now() + 60_000 }));
+    const answer = mount(send);
+    await click("Send code");
+    paste(screen.getByLabelText("Emailed code"), text);
+    expect((button("Verify") as HTMLButtonElement).disabled, JSON.stringify(text)).toBe(true);
+    await act(async () => { fireEvent.submit(button("Verify").closest("form")!); });
+    expect(answer, JSON.stringify(text)).not.toHaveBeenCalled();
+    cleanup();
+  }
+});
+
 it("counts down to the announced resend time before another send", async () => {
   vi.useFakeTimers();
   const send = vi.fn(async (): Promise<EmailOTPOutcome> => ({ kind: "sent", expiresAt: Date.now() + 600_000, resendAt: Date.now() + 60_000 }));

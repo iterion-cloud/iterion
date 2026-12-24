@@ -193,11 +193,13 @@ TOTP enrollment and an SSO connection are refused with 409
 `credential_limit_reached`, the SSO link callback returns to the account
 settings with `sso_link_error=credential_limit`, and an SSO sign-in that would
 connect a new identity returns to the sign-in page with
-`sso_error=credential_limit`. Two additions pass the cap: the TOTP enrollment
-of an account that holds no usable second factor (a restricted session may
-only enroll, so the cap would leave it no way out; holding the factor it
-enrolled, it adds no other), and a restricted session's relink of the identity a
-removal took, which restores it. Every request of a session that owes a
+`sso_error=credential_limit`. Two additions pass the cap, each by a bounded
+amount: a restricted session's relink of an identity a removal took, which
+restores it, passes while the account holds at most the cap; and the TOTP
+enrollment of a restricted session that may only enroll (it can neither remove
+a factor nor disconnect a link, so the cap would leave it no way out) passes
+while the account holds at most one past the cap. Together they take an
+account at most two past the cap. Every request of a session that owes a
 step-up runs an offer search whose cost grows with the cube of the account's
 distinct credentials, which is what the cap bounds. An account already above
 it keeps every credential it holds and pays a dearer search: with 28 TOTPs,

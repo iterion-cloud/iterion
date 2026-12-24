@@ -559,6 +559,8 @@ admit pkg/auth.Service.endAccountAccess pkg/auth.Service.touch 1
 admit pkg/auth.Service.endBootstrap pkg/auth.Service.raiseInTransaction 1
 admit pkg/auth.Service.endLineage pkg/auth.Service.raiseInTransaction 1
 admit pkg/auth.Service.endSessionAccess pkg/auth.Service.raiseInTransaction 1
+admit pkg/auth.Service.enrolmentRoom pkg/auth.Service.StandingFor 1
+admit pkg/auth.Service.enrolmentRoom pkg/auth.Service.resolvePolicy 1
 admit pkg/auth.Service.evaluatePresentation pkg/auth.Service.policyDecision 1
 admit pkg/auth.Service.factorAuthority pkg/auth.Service.policyRead 1
 admit pkg/auth.Service.finishErasure pkg/auth.Service.raiseInTransaction 1
@@ -1258,6 +1260,7 @@ factor pkg/auth.Service.commitStep pkg/auth/mfa.Evaluate 1
 factor pkg/auth.Service.commitStep pkg/auth/mfa.Verdict.Restricted 1
 factor pkg/auth.Service.commitStep pkg/auth/mfa.Verdict.ValidAction 1
 factor pkg/auth.Service.endAccountAccess pkg/auth/mfa.Verdict.Restricted 2
+factor pkg/auth.Service.enrolmentRoom pkg/auth/mfa.Verdict.Restricted 1
 factor pkg/auth.Service.evaluatePresentation pkg/auth/mfa.Verdict.ValidFor 1
 factor pkg/auth.Service.evaluatePresentation pkg/auth/mfa.Verdict.ValidGeneration 1
 factor pkg/auth.Service.finishErasure pkg/auth/mfa.Store.DeleteByUser 1

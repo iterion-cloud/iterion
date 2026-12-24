@@ -14,12 +14,21 @@ interface ProofProps {
 
 const emailedCode = /^[0-9]{8}$/;
 
-// emailedCodeDigits keeps the digits of what was typed or pasted, at most
-// the code's eight: a selection from the mail ("is 12345678.") still reads
-// as its code. The field carries no maxlength, which a browser applies to
-// a paste before the digits are kept.
+// emailedCodeDigits reads what was typed or pasted (NFKC-normalised, so
+// full-width digits count) as the emailed code. Text holding at most eight
+// digits reads as those digits: a selection from the mail ("is
+// 12345678."), or a code typed so far. Text holding more reads as its one
+// run of eight digits between non-digits ("Tue, 24 Dec 2026, code
+// 12345678"), and with no such run, or several, it stays as it is and the
+// form keeps Verify disabled: a wrong guess would spend one of the
+// challenge's attempts. The field carries no maxlength, which a browser
+// applies to a paste before the digits are read.
 function emailedCodeDigits(value: string) {
-  return value.replace(/[^0-9]/g, "").slice(0, 8);
+  const text = value.normalize("NFKC");
+  const digits = text.replace(/[^0-9]/g, "");
+  if (digits.length <= 8) return digits;
+  const runs = text.match(/(?<![0-9])[0-9]{8}(?![0-9])/g) ?? [];
+  return runs.length === 1 ? runs[0] : text;
 }
 
 function factorLabel(factor: { id: string; kind: string }, factors: { kind: string }[]) {

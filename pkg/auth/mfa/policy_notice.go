@@ -103,11 +103,3 @@ func (p Policy) Restriction(a Account) string {
 func (p Policy) usableHeld(c Credential) bool {
 	return !c.Method.primary() && !compiled.notHeld(c.Method) && !c.Unusable && p.acceptedAt(c.Proof(p.asOf), PlatformScope(), "", p.asOf)
 }
-
-// HoldsUsableSecond reports a usable held second factor other than the
-// recovery batch on a. A recovery code meets a requirement only beside such
-// a factor (evaluation.heldSecond), so an account without one holds no
-// factor that meets a requirement.
-func (p Policy) HoldsUsableSecond(a Account) bool {
-	return slices.ContainsFunc(a.Credentials, func(c Credential) bool { return c.Method != KindRecovery && p.usableHeld(c) })
-}
