@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/iterion-cloud/iterion/internal/enginefixture"
 	"github.com/iterion-cloud/iterion/pkg/bundle"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
@@ -109,5 +110,61 @@ func TestMergeBundlePresets_NilSafe(t *testing.T) {
 	MergeBundlePresets(wf, &bundle.Bundle{}, "", nil) // no PresetsDir
 	if len(wf.Presets) != 0 {
 		t.Fatalf("expected no presets, got %d", len(wf.Presets))
+	}
+}
+
+// The parser and YAML reader give the engine different Go integer types.
+// Both presets must take the same compute and edge through the workflow.
+func TestPresetIntegerOperators(t *testing.T) {
+	const src = `vars:
+  count: int = 0
+
+presets:
+  inline:
+    count: 3
+
+schema results:
+  neg: int
+  arithmetic: bool
+  ordering: bool
+  logic: bool
+  indexed: int
+
+compute probe:
+  output: results
+  expr:
+    neg: "-vars.count"
+    arithmetic: "vars.count + 2 == 5 && vars.count - 2 == 1 && vars.count * 2 == 6 && vars.count / 2 == 1 && vars.count % 2 == 1"
+    ordering: "vars.count < 4 && vars.count <= 3 && vars.count > 2 && vars.count >= 3 && vars.count != 0"
+    logic: "!!vars.count && (false || vars.count)"
+    indexed: "[6, 7, 8, 9][vars.count]"
+
+workflow w:
+  worktree: none
+  sandbox: none
+  entry: probe
+  probe -> done when "neg == -3 && arithmetic && ordering && logic && indexed == 9"
+  probe -> fail else
+`
+	dir := t.TempDir()
+	enginefixture.WriteCheckoutFile(t, dir, "main.bot", src)
+	enginefixture.WriteCheckoutFile(t, dir, "presets/external.md", "---\nname: external\nvars:\n  count: 3\n---\n")
+	b, err := bundle.OpenDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"inline", "external"} {
+		t.Run(name, func(t *testing.T) {
+			wf := enginefixture.CompileBotText(t, src)
+			MergeBundlePresets(wf, b, name, nil)
+			values := wf.Presets[name].Values
+			if values["count"] == nil {
+				t.Fatal("preset count was not loaded")
+			}
+			e := New(wf, tmpStore(t), newStubExecutor(), WithPreset(name))
+			if err := e.Run(t.Context(), "numbers", values); err != nil {
+				t.Fatalf("count (%T) failed: %v", values["count"], err)
+			}
+		})
 	}
 }

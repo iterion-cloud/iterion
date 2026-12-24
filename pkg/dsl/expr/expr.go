@@ -1502,8 +1502,10 @@ func evalUnary(n *unaryNode, st *evalState) (any, error) {
 			return st.negateNumber(v)
 		}
 		switch t := v.(type) {
-		case int64:
-			return -t, nil
+		case int, int64:
+			// YAML presets supply int, inline presets int64. Use the same
+			// widening and overflow check as binary subtraction.
+			return arith("-", int64(0), t)
 		case float64:
 			return -t, nil
 		}

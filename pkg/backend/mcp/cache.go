@@ -27,9 +27,17 @@ type ToolCache struct {
 	ttl time.Duration
 }
 
+// Store the schema as text. Marshalling a RawMessage into the cache would
+// compact whitespace and escape HTML, changing the next discovery.
+type cachedTool struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Schema      string `json:"schema,omitempty"`
+}
+
 type cachedTools struct {
-	Tools    []ToolInfo `json:"tools"`
-	CachedAt time.Time  `json:"cached_at"`
+	Tools    []cachedTool `json:"raw_tools"`
+	CachedAt time.Time    `json:"cached_at"`
 }
 
 // NewToolCache creates a cache that stores tool schemas under dir/mcp-cache/.
@@ -55,10 +63,21 @@ func (c *ToolCache) Get(serverName string, cfg *ServerConfig) ([]ToolInfo, bool)
 	if err := json.Unmarshal(data, &cached); err != nil {
 		return nil, false
 	}
-	if time.Since(cached.CachedAt) > c.ttl {
+	// Older discoveries may already have rounded a bound or invented null.
+	if cached.Tools == nil || time.Since(cached.CachedAt) > c.ttl {
 		return nil, false
 	}
-	return cached.Tools, true
+	tools := make([]ToolInfo, len(cached.Tools))
+	for i, t := range cached.Tools {
+		tools[i] = ToolInfo{Name: t.Name, Description: t.Description}
+		if t.Schema != "" {
+			if !json.Valid([]byte(t.Schema)) {
+				return nil, false
+			}
+			tools[i].InputSchema = json.RawMessage(t.Schema)
+		}
+	}
+	return tools, true
 }
 
 // Set persists tool info for the given server.
@@ -68,8 +87,14 @@ func (c *ToolCache) Set(serverName string, cfg *ServerConfig, tools []ToolInfo) 
 		return err
 	}
 	cached := cachedTools{
-		Tools:    tools,
+		Tools:    make([]cachedTool, len(tools)),
 		CachedAt: time.Now(),
+	}
+	for i, t := range tools {
+		if len(t.InputSchema) > 0 && !json.Valid(t.InputSchema) {
+			return fmt.Errorf("mcp: invalid input schema at tool index %d", i)
+		}
+		cached.Tools[i] = cachedTool{Name: t.Name, Description: t.Description, Schema: string(t.InputSchema)}
 	}
 	data, err := json.Marshal(cached)
 	if err != nil {
