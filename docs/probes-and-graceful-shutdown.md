@@ -133,6 +133,16 @@ to the pod, which is a connection-refused — a 502 for a studio user, a
 dropped delivery for a forge webhook. With `server.hpa.enabled` (the
 default) this happens on every scale-down, not just on deploys.
 
+The run console shortens its wait for runs to reserve 5% of the drain
+time for final cleanup. Background scans keep their original deadline.
+With a 30s teardown, that leaves up to 19s for runs, 1s for cleanup and
+the original 10s for HTTP. Recording final verdicts, closing live streams
+and waiting for event tailers and the stall poll to finish their writes
+share the remaining time. If a writer outlasts the deadline, shutdown
+warns and the write may finish later. Embedders can call
+`Service.DrainWithCleanupReserve(ctx, duration)` to choose a different
+reserve, including zero. Without a deadline there is no time to divide.
+
 `/healthz` deliberately stays **200** through the drain: a liveness failure
 would make the kubelet kill the pod in the middle of it.
 

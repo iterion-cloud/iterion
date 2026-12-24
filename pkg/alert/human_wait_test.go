@@ -25,7 +25,7 @@ func TestStallReadsPersistedHumanWaitAndRearms(t *testing.T) {
 		child, err := s.LoadRun(ctx, "child")
 		return err == nil && child.Status.IsPaused()
 	}))
-	defer m.Stop()
+	defer m.SignalStop()
 	m.Observe(store.Event{RunID: "parent", Type: store.EventNodeStarted, NodeID: "subbot", Timestamp: base})
 	if got := m.checkStalls(base.Add(10 * time.Minute)); len(got) != 0 {
 		t.Fatalf("human wait raised a false stall: %+v", got)
@@ -52,7 +52,7 @@ func TestHumanWaitLookupDoesNotBlockObserveOrAlertFromAStaleView(t *testing.T) {
 		}
 		return false
 	}))
-	defer m.Stop()
+	defer m.SignalStop()
 	m.Observe(store.Event{RunID: "r", Type: store.EventNodeStarted, Timestamp: base})
 	done := make(chan []delivery, 1)
 	go func() { done <- m.checkStalls(base.Add(10 * time.Minute)) }()
@@ -66,7 +66,7 @@ func TestHumanWaitLookupDoesNotBlockObserveOrAlertFromAStaleView(t *testing.T) {
 	select {
 	case <-observed:
 	case <-time.After(time.Second):
-		m.Stop()
+		m.SignalStop()
 		t.Fatal("lookup held the observer mutex")
 	}
 	close(release)
@@ -87,7 +87,9 @@ func TestStopCancelsHumanWaitLookup(t *testing.T) {
 	done := make(chan []delivery, 1)
 	go func() { done <- m.checkStalls(base.Add(10 * time.Minute)) }()
 	<-entered
-	m.Stop()
+	if err := m.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	select {
 	case got := <-done:
 		if len(got) != 0 {

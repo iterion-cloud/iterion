@@ -812,11 +812,11 @@ func (s *Server) startOperatorAlerts() {
 
 // drainBudgetShare is the fraction of the caller's shutdown deadline the
 // run-console drain may consume; the remainder is reserved for the HTTP
-// shutdown so in-flight requests keep a real window. The drain's window
-// after the cancel is therefore two thirds of ITERION_SHUTDOWN_TEARDOWN:
-// a sandboxed node command's sweep that outlasts it leaves the run
+// shutdown so in-flight requests keep a real window. The drain gets two
+// thirds of ITERION_SHUTDOWN_TEARDOWN and reserves 5% of that for cleanup.
+// A sandboxed node command's sweep that outlasts the run wait leaves the run
 // AMBIGUOUS_EFFECT (runview's markDrained). A teardown of two minutes lets a
-// tool sweep that starts on the cancelled node record its own verdict
+// tool sweep that starts on the cancelled node record its own verdict in 76 s
 // (74 s at the default attempt timeout and client wait delay). A sweep a
 // live node started before the cancel keeps its three-minute budget (ADR-127).
 const drainBudgetShare = 2.0 / 3.0

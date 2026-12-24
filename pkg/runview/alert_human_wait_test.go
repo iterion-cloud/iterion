@@ -12,6 +12,14 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
+func stopAlertPoll(t *testing.T, m *alert.Manager) {
+	t.Helper()
+	if err := m.Stop(t.Context()); err != nil {
+		t.Errorf("stop alert poll: %v", err)
+	}
+	synctest.Wait()
+}
+
 func TestAlertManagerWiresPersistedHumanWait(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.Background()
@@ -34,7 +42,7 @@ func TestAlertManagerWiresPersistedHumanWait(t *testing.T) {
 		svc := &Service{store: s, logger: iterlog.Nop()}
 		m := svc.buildAlertManager(AlertSettings{StallTimeout: time.Second, DesktopSink: alert.FuncSink(func(_ context.Context, a alert.Alert) { got <- a })})
 		m.Start(ctx)
-		defer func() { m.Stop(); synctest.Wait() }()
+		defer stopAlertPoll(t, m)
 		m.Observe(store.Event{RunID: "parent", Type: store.EventNodeStarted, NodeID: "subbot", Timestamp: time.Now()})
 		// The manager polls at least every five seconds, even with a shorter
 		// stall threshold. Cross that first poll while the child is paused.
@@ -123,7 +131,7 @@ func TestAlertHumanWaitRecoversTenantAndScopesDescendants(t *testing.T) {
 		svc := &Service{store: tenantAlertStore{s}, logger: iterlog.Nop()}
 		m := svc.buildAlertManager(AlertSettings{StallTimeout: time.Second, DesktopSink: alert.FuncSink(func(_ context.Context, a alert.Alert) { got <- a })})
 		m.Start(ctx)
-		defer func() { m.Stop(); synctest.Wait() }()
+		defer stopAlertPoll(t, m)
 		m.Observe(store.Event{RunID: "parent", Type: store.EventNodeStarted, Timestamp: time.Now()})
 		time.Sleep(6 * time.Second)
 		synctest.Wait()

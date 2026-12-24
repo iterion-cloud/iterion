@@ -837,7 +837,7 @@ func TestHumanWaitTiersUnderTheRegistration(t *testing.T) {
 			t.Fatal(err)
 		}
 		m1.Start(ctx)
-		defer func() { m1.Stop(); synctest.Wait() }()
+		defer stopAlertPoll(t, m1)
 		m1.Observe(store.Event{RunID: "parent", Type: store.EventNodeStarted, NodeID: "n", Timestamp: base})
 		time.Sleep(6 * time.Second)
 		synctest.Wait()
@@ -885,7 +885,7 @@ func TestHumanWaitTiersUnderTheRegistration(t *testing.T) {
 			t.Fatal(err)
 		}
 		m2.Start(ctx)
-		defer func() { m2.Stop(); synctest.Wait() }()
+		defer stopAlertPoll(t, m2)
 		m2.Observe(store.Event{RunID: "parent", Type: store.EventNodeStarted, NodeID: "n", Timestamp: base})
 		time.Sleep(6 * time.Second)
 		synctest.Wait()
@@ -927,7 +927,7 @@ func TestHumanWaitTiersUnderTheRegistration(t *testing.T) {
 			t.Fatal(err)
 		}
 		m3.Start(ctx)
-		defer func() { m3.Stop(); synctest.Wait() }()
+		defer stopAlertPoll(t, m3)
 		m3.Observe(store.Event{RunID: "parent", Type: store.EventNodeStarted, NodeID: "n", Timestamp: base})
 		time.Sleep(6 * time.Second)
 		synctest.Wait()
