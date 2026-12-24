@@ -58,9 +58,12 @@ type RunOptions struct {
 	NoInteractive      bool                 // disable interactive TTY prompting on human pause
 	Executor           runtime.NodeExecutor // pluggable executor (nil = stub)
 	// Background marks this invocation as a managed-runner subprocess
-	// spawned by the studio server. The CLI writes a .pid file so the
-	// server can detect liveness across its own restart, and forces
-	// NoInteractive (no TTY in the spawned process).
+	// spawned by a detached launcher (the studio server, the operator
+	// MCP's local_run). Its spawner writes the run's .pid; the CLI
+	// removes it as the run ends, under the run's binding
+	// (removeManagedRunnerPID). It claims the document --run-id names,
+	// or births the run when none exists, and forces NoInteractive (no
+	// TTY in the spawned process).
 	Background bool
 	// MergeInto controls the worktree-finalization fast-forward target
 	// for `worktree: auto` runs. "" or "current" → FF the user's
@@ -391,18 +394,21 @@ func RunRun(ctx context.Context, opts RunOptions, p *Printer) (retErr error) {
 	// only when that is unset (pkg/reliability.ModeFromEnv). Naming just the
 	// alias is what made the documented rollback look inert.
 	launchSpec := runview.LaunchSpec{FilePath: iterFile}
-	if opts.Background {
-		// The detached launcher persists the declaration before handoff.
-		// Keep its policy and business stores when the CLI builds its engine.
-		if bound, prior, loadErr := store.LoadRunWithValueFormat(ctx, s, runID); loadErr == nil {
-			ctx = bound
-			launchSpec.ExecutionContext = prior.ExecutionContext
-			launchSpec.ParentRunID = prior.ParentRunID
-			if prior.ExecutionContext != nil {
-				launchSpec.ParentNodeID = prior.ExecutionContext.Lineage.ParentNodeID
-			}
-		} else {
+	if opts.Background && existingRun {
+		// A detached launcher that persisted the declaration before handoff
+		// (the studio) left its policy and business stores on the document:
+		// the CLI builds its engine with them. A --run-id that names no
+		// document (the operator MCP's local_run) has no launch context to
+		// load: the run is born below, as a fresh `iterion run --run-id` is.
+		bound, prior, loadErr := store.LoadRunWithValueFormat(ctx, s, runID)
+		if loadErr != nil {
 			return fmt.Errorf("load launch context: %w", loadErr)
+		}
+		ctx = bound
+		launchSpec.ExecutionContext = prior.ExecutionContext
+		launchSpec.ParentRunID = prior.ParentRunID
+		if prior.ExecutionContext != nil {
+			launchSpec.ParentNodeID = prior.ExecutionContext.Lineage.ParentNodeID
 		}
 	}
 	cliContext, contextErr := runview.ResolveExecutionContext(ctx, s, runID, launchSpec, wf, wfHash, runview.ExecutionContextPolicyFromEnv(), "")
@@ -443,12 +449,14 @@ func RunRun(ctx context.Context, opts RunOptions, p *Printer) (retErr error) {
 	}
 
 	var preparation store.RunInvocationPreparation = store.ExistingRunInvocation{ID: runID}
-	if !opts.Background && (opts.RunID == "" || !existingRun) {
+	if opts.RunID == "" || !existingRun {
 		// A fresh run is born through the launch preimage of the engine
 		// built for it below (ADR-181 D3): the launch states the run ID and
 		// the inputs, the engine's options the rest. The options added once
 		// the run is born (telemetry, the run log, supervisors, the subbot
-		// runner) are none the run's record carries.
+		// runner) are none the run's record carries. A managed runner
+		// (--background) whose --run-id names no document is born the same
+		// way; one whose document exists claims it.
 		preimage, err := runtime.LaunchPreimageOf(ctx, wf, s, store.Run{ID: runID, Inputs: inputs}, cliEngineOptions(opts, wfHash, iterFile, runName, bundleHandle, engineOpts)...)
 		if err != nil {
 			return fmt.Errorf("launch preimage of run %s: %w", runID, err)
@@ -588,13 +596,15 @@ func RunRun(ctx context.Context, opts RunOptions, p *Printer) (retErr error) {
 	defer func() { _ = lock.Unlock() }()
 	defer closeExecutor() // close while the run lock still excludes successors
 
-	// Managed-runner mode: the studio server writes the .pid file on
-	// our behalf at spawn time, so we only need to remove it on exit.
-	// The server's reconciler then flips this run to a terminal status
-	// without waiting for the next reconcile sweep.
+	// Managed-runner mode: the spawner (the studio server, the operator
+	// MCP) writes the .pid file on our behalf at spawn time, so we only
+	// need to remove it on exit. The studio's reconciler then flips this
+	// run to a terminal status without waiting for the next reconcile
+	// sweep.
 	if opts.Background {
+		bound := ctx
 		defer func() {
-			if rmErr := s.RemovePIDFile(runID); rmErr != nil {
+			if rmErr := removeManagedRunnerPID(bound, s, runID); rmErr != nil {
 				logger.Warn("background: remove .pid: %v", rmErr)
 			}
 		}()
@@ -651,6 +661,16 @@ func RunRun(ctx context.Context, opts RunOptions, p *Printer) (retErr error) {
 		"store":    storeDir,
 	}
 	return reportRunOutcome(p, s, runID, storeDir, opts.File, err, runResult)
+}
+
+// removeManagedRunnerPID removes the .pid a managed runner's spawner wrote
+// for run runID, under the binding of the run ctx carries
+// (store.ContextPIDStore): an Exact × Incarnation run's metadata refuses an
+// unbound writer. The removal outlives ctx's cancellation
+// (context.WithoutCancel): a runner that SIGTERM cancelled, or that its
+// --timeout ended, removes its .pid as it ends.
+func removeManagedRunnerPID(ctx context.Context, s *store.FilesystemRunStore, runID string) error {
+	return s.RemovePIDFileContext(context.WithoutCancel(ctx), runID)
 }
 
 // startCLISupervisors spawns a supervise.Coordinator for every

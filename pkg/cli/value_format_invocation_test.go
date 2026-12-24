@@ -19,7 +19,10 @@ func TestCLIPreparationRefusesBeforeAcquiringExecutor(t *testing.T) {
 		background    bool
 		want          error
 	}{
-		{"missing pickup", 0, 1, true, store.ErrRunNotFound},
+		// A managed runner whose --run-id names no document births the run
+		// as a fresh launch does: a caller context already bound to
+		// that ID refuses the birth, whose binding the store mints.
+		{"missing document under a bound context", 0, 1, true, store.ErrValueFormatChanged},
 		{"legacy pickup exact successor", 2, 1, true, store.ErrValueFormatChanged},
 		{"exact pickup legacy successor", 1, 2, true, store.ErrValueFormatChanged},
 	} {
