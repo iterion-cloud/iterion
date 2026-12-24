@@ -273,8 +273,9 @@ func clawReadWithin(path, boundaryReal string) ([]byte, bool) {
 // line that is `---` and the next line that is `---`, each delimiter line
 // allowed trailing spaces, tabs or a carriage return, and between them a
 // blank block or at least one `key:` line; the body starts after the
-// closing line. Anything else, an unterminated block included, is kept
-// verbatim.
+// closing line. Anything else, an unterminated block or a dash-run line
+// that is not a delimiter (` ---`, `----`) before the closing line
+// included, is kept verbatim.
 func clawStripFrontmatter(data []byte) string {
 	first, rest, found := bytes.Cut(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")), []byte("\n"))
 	if !found || !clawIsDelimiterLine(first) {
@@ -299,11 +300,17 @@ func clawIsDelimiterLine(line []byte) bool {
 // clawIndexDelimiterLine returns where the first delimiter line of b starts
 // and where the text after its "\n" starts — len(b) for a last line without
 // one — or -1, -1: the walk's parser's closing match, tied to a line start.
+// A dash-run line that is not a delimiter met first (clawIsDashRun) stops
+// the search with -1, -1, as the walk's parser refuses it: skipped, the
+// block would run to the body's next `---` rule.
 func clawIndexDelimiterLine(b []byte) (start, next int) {
 	for start = 0; start <= len(b); {
 		line, after, found := bytes.Cut(b[start:], []byte("\n"))
 		if clawIsDelimiterLine(line) {
 			return start, len(b) - len(after)
+		}
+		if clawIsDashRun(line) {
+			return -1, -1
 		}
 		if !found {
 			break
@@ -311,6 +318,13 @@ func clawIndexDelimiterLine(b []byte) (start, next int) {
 		start = len(b) - len(after)
 	}
 	return -1, -1
+}
+
+// clawIsDashRun reports whether line, past blanks on both sides, is a run
+// of three dashes or more — the walk's parser's isDashRun.
+func clawIsDashRun(line []byte) bool {
+	run := bytes.Trim(line, " \t\r")
+	return len(run) >= 3 && len(bytes.Trim(run, "-")) == 0
 }
 
 // clawHasKeyLine reports whether block carries at least one `key:` line —

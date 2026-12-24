@@ -62,6 +62,11 @@ func LoadFrontmatterForDir(dir string) *FrontmatterConfig {
 // lost and the memory walk injects it as instructions. The body keeps its
 // own line endings.
 //
+// A line of dashes that is not a delimiter (` ---`, `----`) before the
+// closing line is an error: the block closes on no later line. Skipped, the
+// block would run to the body's next `---` rule and drop the instructions
+// in between; on the error the walk injects the file verbatim.
+//
 // The block must be blank or carry at least one `key:` line (hasKeyLine): a
 // file that opens with a Markdown horizontal rule keeps the text under it
 // instead of losing it, up to the next rule, as a block of configuration.
@@ -78,7 +83,10 @@ func ParseFrontmatter(content []byte) (FrontmatterConfig, []byte, error) {
 	}
 
 	// Find the closing "---" line.
-	closeIdx, bodyIdx := indexDelimiterLine(rest)
+	closeIdx, bodyIdx, stray := indexDelimiterLine(rest)
+	if stray != nil {
+		return cfg, nil, fmt.Errorf("frontmatter: line %q closes no block: a closing delimiter is \"---\" then optional blanks", stray)
+	}
 	if closeIdx < 0 {
 		return cfg, nil, fmt.Errorf("frontmatter: no closing delimiter found")
 	}
@@ -176,19 +184,32 @@ func isDelimiterLine(line []byte) bool {
 // indexDelimiterLine returns where the first delimiter line of b starts and
 // where the text after its "\n" starts — len(b) for a last line without
 // one — or -1, -1. A delimiter line starts at a line start: a "---" that
-// ends a value (`model: a---`) closes nothing.
-func indexDelimiterLine(b []byte) (start, next int) {
+// ends a value (`model: a---`) closes nothing. A dash-run line that is not
+// a delimiter (isDashRun) met first stops the search: it is returned as
+// stray, with -1, -1.
+func indexDelimiterLine(b []byte) (start, next int, stray []byte) {
 	for start = 0; start <= len(b); {
 		line, after, found := bytes.Cut(b[start:], []byte("\n"))
 		if isDelimiterLine(line) {
-			return start, len(b) - len(after)
+			return start, len(b) - len(after), nil
+		}
+		if isDashRun(line) {
+			return -1, -1, line
 		}
 		if !found {
 			break
 		}
 		start = len(b) - len(after)
 	}
-	return -1, -1
+	return -1, -1, nil
+}
+
+// isDashRun reports whether line, past blanks on both sides, is a run of
+// three dashes or more: a delimiter, or one an editor or a typo shifted
+// (` ---`, `----`).
+func isDashRun(line []byte) bool {
+	run := bytes.Trim(line, " \t\r")
+	return len(run) >= 3 && len(bytes.Trim(run, "-")) == 0
 }
 
 // hasKeyLine reports whether block carries at least one `key:` line: a

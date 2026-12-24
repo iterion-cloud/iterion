@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -229,6 +231,33 @@ func TestParseFrontmatterKeepsTheTextUnderAHorizontalRule(t *testing.T) {
 			}
 			if string(body) != tc.wantBody {
 				t.Errorf("body = %q, want %q", body, tc.wantBody)
+			}
+		})
+	}
+}
+
+// A block whose closing line is a shifted delimiter (` ---`, `----`) is an
+// error naming that line, not a block that runs to the body's next `---`
+// rule: the memory walk then injects the file verbatim.
+//
+// Mutation: drop the dash-run stop in indexDelimiterLine and every row
+// parses, its model override set from a block that swallowed the rules.
+func TestParseFrontmatterRefusesAStrayDashLineBeforeTheClose(t *testing.T) {
+	for _, tc := range []struct{ name, input, stray string }{
+		{"lead-space", "---\nmodel: m\n ---\nNever push.\n\n---\nTail.\n", ` ---`},
+		{"four-dash-crlf", "---\r\nmodel: m\r\n----\r\nNever push.\r\n\r\n---\r\nTail.\r\n", "----\r"},
+		{"indented-bom", "\ufeff---\nmodel: m\n  ---  \nNever push.\n---\nTail.\n", `  ---  `},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, body, err := ParseFrontmatter([]byte(tc.input))
+			if err == nil {
+				t.Fatalf("ParseFrontmatter = (%+v, %q, nil), want an error naming %q", cfg, body, tc.stray)
+			}
+			if want := strconv.Quote(tc.stray); !strings.Contains(err.Error(), want) {
+				t.Errorf("error = %v, want it to name the line %s", err, want)
+			}
+			if body != nil || cfg.HasOverrides() {
+				t.Errorf("got (%+v, %q), want no overrides and no body", cfg, body)
 			}
 		})
 	}

@@ -563,6 +563,39 @@ func TestClawAmbientBlockKeepsTheTextUnderAHorizontalRuleOnBothReaders(t *testin
 	}
 }
 
+// An instruction file whose block "closes" on a line of dashes that is not
+// a delimiter — ` ---`, `----` — reaches the node verbatim, on both readers
+// and in every encoding: the block closes on no later line, so the text
+// between that line and the body's next `---` rule stays instructions.
+//
+// Mutation: drop the dash-run stop in config.indexDelimiterLine and the
+// CLAUDE.md rows lose MARKER-KEEP-F3; drop it in clawIndexDelimiterLine and
+// the AGENTS.md rows do.
+func TestClawAmbientBlockKeepsAFileWhoseBlockClosesOnAStrayDashLine(t *testing.T) {
+	for _, tc := range []struct{ name, content string }{
+		{"lead-space-lf", "---\ntitle: cfg\n ---\n# Rules\nMARKER-KEEP-F3\n\n---\n\nMARKER-TAIL-F3\n"},
+		{"lead-space-crlf", "---\r\ntitle: cfg\r\n ---\r\n# Rules\r\nMARKER-KEEP-F3\r\n\r\n---\r\n\r\nMARKER-TAIL-F3\r\n"},
+		{"lead-space-bom", "\ufeff---\ntitle: cfg\n ---\n# Rules\nMARKER-KEEP-F3\n\n---\n\nMARKER-TAIL-F3\n"},
+		{"four-dash-lf", "---\ntitle: cfg\n----\n# Rules\nMARKER-KEEP-F3\n\n---\n\nMARKER-TAIL-F3\n"},
+		{"four-dash-crlf", "---\r\ntitle: cfg\r\n----\r\n# Rules\r\nMARKER-KEEP-F3\r\n\r\n---\r\n\r\nMARKER-TAIL-F3\r\n"},
+		{"four-dash-bom", "\ufeff---\ntitle: cfg\n----\n# Rules\nMARKER-KEEP-F3\n\n---\n\nMARKER-TAIL-F3\n"},
+	} {
+		for _, file := range []string{"CLAUDE.md", "AGENTS.md"} {
+			t.Run(tc.name+"/"+file, func(t *testing.T) {
+				repo, work := clawAgentsTree(t)
+				clawWrite(t, filepath.Join(repo, file), tc.content)
+
+				block := clawAmbientBlockOf(t, work, ambient.Workspace)
+				for _, want := range []string{"title: cfg", "MARKER-KEEP-F3", "MARKER-TAIL-F3"} {
+					if !strings.Contains(block, want) {
+						t.Errorf("%s: the block lacks %q — the file was not kept verbatim:\n%s", file, want, block)
+					}
+				}
+			})
+		}
+	}
+}
+
 // The section shape parity, down to the leading newline the walk's parser
 // strips: the body starts exactly one blank line under the heading. The
 // heading's path is the WORKSPACE-RELATIVE spelling (#3283 S3): the repo's
