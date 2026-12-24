@@ -14984,7 +14984,14 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description mfa_challenge_gone: the ticket is unknown, expired or used, or no longer names the account's mailbox */
+            /** @description credential_change_busy: the send's transaction kept conflicting with another write of the account; retry */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description mfa_challenge_gone: the ticket is unknown, expired or used, or no longer names the account's mailbox; or the account had its sessions revoked, was disabled or erased, or must change its password since the challenge was issued */
             410: {
                 headers: {
                     [name: string]: unknown;
@@ -14998,7 +15005,14 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description email_otp_unavailable: the code was counted but could not be emailed; or mfa_state_unknown */
+            /** @description The identity or credential store failed; the cause is logged */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description email_otp_unavailable: the code was counted but could not be emailed; credential_not_durable: the send's write was not confirmed durable; or mfa_state_unknown */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -15032,7 +15046,14 @@ export interface operations {
                     "application/json": components["schemas"]["AuthSessionResponse"] | components["schemas"]["ActReceipt"] | components["schemas"]["linkAuthorization"];
                 };
             };
-            /** @description Authentication required or mfa_invalid */
+            /** @description A malformed body; ticket and code required; or a link answer that carries a code or lacks ticket or factor_id */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required; mfa_invalid; or, with no error_code, the challenge's account had its sessions revoked, was disabled or erased, or must change its password since the challenge was issued */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -15047,6 +15068,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["challengeResponse"];
                 };
+            };
+            /** @description unknown provider: a link answer whose identity provider is no longer configured */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description mfa_ambiguous_code, mfa_last_code_cannot_continue (the last recovery code cannot complete this challenge and was not spent: answer with another method) or credential_change_busy */
             409: {
@@ -15064,6 +15092,13 @@ export interface operations {
             };
             /** @description Throttled like a sign-in */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The identity or credential store failed; the cause is logged */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16291,6 +16326,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description credential_change_busy: the send's transaction kept conflicting with another write of the account; retry */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description mfa_challenge_gone: the ticket is unknown, expired or used, is not this session's requirement step-up, or no longer names the account's mailbox */
             410: {
                 headers: {
@@ -16298,14 +16340,21 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description email_otp_throttled with Retry-After in whole seconds, rounded up (the 60-second resend spacing, the per-account hourly limit or the ticket's request bucket); email_otp_sends_exhausted without Retry-After: the challenge mailed its last code, which still answers until it expires; or the route's client bucket, with Retry-After and no error_code */
+            /** @description email_otp_throttled with Retry-After in whole seconds, rounded up (the 60-second resend spacing, the per-account hourly limit or the ticket's request bucket); email_otp_sends_exhausted without Retry-After: the challenge mailed its last code, which still answers until it expires; or, with Retry-After and no error_code, the client's bucket or the account's bucket (five requests, then one every 12 seconds), which the account's other credential routes share: /api/me/mfa/step-up/verify, /api/me/mfa/totp/begin and /finish, /api/me/mfa/recovery, DELETE /api/me/mfa/factors/{id}, /api/me/password and /api/me/email */
             429: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description email_otp_unavailable: the code was counted but could not be emailed; or mfa_state_unknown */
+            /** @description The identity or credential store failed; the cause is logged */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description email_otp_unavailable: the code was counted but could not be emailed; credential_not_durable: the send's write was not confirmed durable; or mfa_state_unknown */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -16343,7 +16392,14 @@ export interface operations {
                     "application/json": components["schemas"]["AuthSessionResponse"] | components["schemas"]["ActReceipt"] | components["schemas"]["linkAuthorization"];
                 };
             };
-            /** @description Authentication required or mfa_invalid */
+            /** @description A malformed body; ticket and code required; or a link answer that carries a code or lacks ticket or factor_id */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required; mfa_invalid; or, with no error_code, the challenge's account had its sessions revoked, was disabled or erased, or must change its password since the challenge was issued */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -16358,6 +16414,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["stepUpResponse"];
                 };
+            };
+            /** @description unknown provider: a link answer whose identity provider is no longer configured */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description mfa_ambiguous_code, mfa_last_code_cannot_continue (the last recovery code cannot complete this challenge and was not spent: answer with another method) or credential_change_busy */
             409: {
@@ -16375,6 +16438,13 @@ export interface operations {
             };
             /** @description Throttled like a sign-in */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The identity or credential store failed; the cause is logged */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };

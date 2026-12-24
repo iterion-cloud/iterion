@@ -95,7 +95,11 @@ func routeSchemas() map[string]routeOp {
 	// A verification also answers the last recovery code that cannot finish
 	// the ceremony: refused by name and not spent.
 	verifyErrors := maps.Clone(factorErrors)
+	verifyErrors[400] = "A malformed body; ticket and code required; or a link answer that carries a code or lacks ticket or factor_id"
+	verifyErrors[401] = "Authentication required; mfa_invalid; or, with no error_code, the challenge's account had its sessions revoked, was disabled or erased, or must change its password since the challenge was issued"
+	verifyErrors[404] = "unknown provider: a link answer whose identity provider is no longer configured"
 	verifyErrors[409] = "mfa_ambiguous_code, mfa_last_code_cannot_continue (the last recovery code cannot complete this challenge and was not spent: answer with another method) or credential_change_busy"
+	verifyErrors[500] = "The identity or credential store failed; the cause is logged"
 	// An enrolment also answers an account at its credential cap.
 	credentialLimit := "credential_limit_reached: the account already holds its cap of second factors and SSO links together (ITERION_AUTH_MAX_ACCOUNT_CREDENTIALS, " +
 		strconv.Itoa(auth.DefaultMaxAccountCredentials) + " by default); remove one before adding another"
@@ -104,14 +108,17 @@ func routeSchemas() map[string]routeOp {
 	emailOTPErrors := map[int]string{
 		400: "ticket required or a malformed body",
 		403: "email_otp_not_offered: the challenge does not offer the mailbox (none does while the platform policy does not allow email_otp, which waits for the migration step mfa-idp-trust-armed); or a refused origin",
-		410: "mfa_challenge_gone: the ticket is unknown, expired or used, or no longer names the account's mailbox",
+		409: "credential_change_busy: the send's transaction kept conflicting with another write of the account; retry",
+		410: "mfa_challenge_gone: the ticket is unknown, expired or used, or no longer names the account's mailbox; or the account had its sessions revoked, was disabled or erased, or must change its password since the challenge was issued",
 		429: "email_otp_throttled with Retry-After in whole seconds, rounded up (the 60-second resend spacing, the per-account hourly limit or the ticket's request bucket); email_otp_sends_exhausted without Retry-After: the challenge mailed its last code, which still answers until it expires; or the route's client bucket, with Retry-After and no error_code",
-		503: "email_otp_unavailable: the code was counted but could not be emailed; or mfa_state_unknown",
+		500: "The identity or credential store failed; the cause is logged",
+		503: "email_otp_unavailable: the code was counted but could not be emailed; credential_not_durable: the send's write was not confirmed durable; or mfa_state_unknown",
 	}
 	stepEmailOTPErrors := maps.Clone(emailOTPErrors)
 	stepEmailOTPErrors[401] = "Authentication required"
 	stepEmailOTPErrors[403] = "email_otp_not_offered, a refused origin, or a credential other than an interactive session's access token (a personal access token)"
 	stepEmailOTPErrors[410] = "mfa_challenge_gone: the ticket is unknown, expired or used, is not this session's requirement step-up, or no longer names the account's mailbox"
+	stepEmailOTPErrors[429] = "email_otp_throttled with Retry-After in whole seconds, rounded up (the 60-second resend spacing, the per-account hourly limit or the ticket's request bucket); email_otp_sends_exhausted without Retry-After: the challenge mailed its last code, which still answers until it expires; or, with Retry-After and no error_code, the client's bucket or the account's bucket (five requests, then one every 12 seconds), which the account's other credential routes share: /api/me/mfa/step-up/verify, /api/me/mfa/totp/begin and /finish, /api/me/mfa/recovery, DELETE /api/me/mfa/factors/{id}, /api/me/password and /api/me/email"
 	policyErrors := map[int]string{400: "mfa_policy_invalid", 401: "Authentication required", 403: "Insufficient permissions, restricted_session, step_up_required (the stepUpResponse shape) or mfa_policy_not_met", 409: "session_changed, mfa_policy_conflict or credential_change_busy", 422: "idempotency_key_mismatch", 503: "mfa_state_unknown or credential_not_durable"}
 	readPolicy := routeOp{response: mfa.PolicyView{}, errors: policyErrors, description: "Read this level, effective policy, sources and time-limited holds."}
 	writePolicy := routeOp{request: mfa.PolicyChange{}, response: mfa.PolicyView{}, errors: policyErrors, credentialAct: true, description: "Replace this level at its current revision. Supply an empty policy object to inherit."}

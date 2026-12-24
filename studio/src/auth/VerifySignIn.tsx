@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useLocation } from "wouter";
 import { ApiError, sendAuth, type AuthSession } from "@/api/auth";
 import { sendEmailOTP } from "@/api/emailOTP";
-import { answerStep, requirements, validRequirements } from "@/api/stepUp";
+import { answerStep, LastCodeCannotContinue, requirements, validRequirements } from "@/api/stepUp";
 import { reconcileSession } from "@/api/actNotices";
 import { signOutInProgress } from "@/api/client";
 import { Button } from "@/components/ui/Button";
@@ -118,6 +118,10 @@ export default function VerifySignIn({ attempt }: { attempt: SignInAttempt }) {
     } catch (error) {
       if (currentSignIn() !== attempt) return;
       if (attempt.step) {
+        if (error instanceof LastCodeCannotContinue) {
+          setMessage(error.message);
+          return;
+        }
         reconcileSession();
         failSignIn("Verification not confirmed. Review the action again.");
         return;

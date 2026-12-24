@@ -20,6 +20,13 @@ function mount(send?: (choice: number) => Promise<EmailOTPOutcome>) {
 
 const button = (name: string | RegExp) => screen.getByRole("button", { name });
 
+// paste delivers text to input as a browser does: a maxlength cuts the
+// pasted text before the input event (jsdom's change event does not).
+function paste(input: HTMLElement, text: string) {
+  const field = input as HTMLInputElement;
+  fireEvent.change(field, { target: { value: field.maxLength >= 0 ? text.slice(0, field.maxLength) : text } });
+}
+
 async function click(name: string | RegExp) {
   await act(async () => { fireEvent.click(button(name)); });
 }
@@ -33,11 +40,24 @@ it("sends a code for the chosen mailbox, then verifies an 8-digit answer", async
   await click("Send code");
   expect(send).toHaveBeenCalledWith(1);
   expect(screen.getByRole("status").textContent).toMatch(/Code sent/);
-  fireEvent.change(screen.getByLabelText("Emailed code"), { target: { value: "1234567" } });
+  paste(screen.getByLabelText("Emailed code"), "1234567");
   expect((button("Verify") as HTMLButtonElement).disabled).toBe(true);
-  fireEvent.change(screen.getByLabelText("Emailed code"), { target: { value: " 12345678 " } });
+  paste(screen.getByLabelText("Emailed code"), " 12345678 ");
   await click("Verify");
   expect(answer).toHaveBeenCalledWith(1, "12345678");
+});
+
+it("reads a pasted selection of the mail as its eight digits", async () => {
+  for (const text of [" 12345678", "\u00a012345678", "is 12345678", "12345678.", "code: 1234 5678"]) {
+    const send = vi.fn(async (): Promise<EmailOTPOutcome> => ({ kind: "sent", expiresAt: Date.now() + 600_000, resendAt: Date.now() + 60_000 }));
+    const answer = mount(send);
+    await click("Send code");
+    paste(screen.getByLabelText("Emailed code"), text);
+    expect((button("Verify") as HTMLButtonElement).disabled, JSON.stringify(text)).toBe(false);
+    await click("Verify");
+    expect(answer).toHaveBeenCalledWith(1, "12345678");
+    cleanup();
+  }
 });
 
 it("counts down to the announced resend time before another send", async () => {

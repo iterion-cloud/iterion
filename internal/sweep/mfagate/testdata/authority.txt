@@ -1293,6 +1293,7 @@ factor pkg/auth.evaluateAction pkg/auth/mfa.Verdict.ValidFor 1
 factor pkg/auth.evaluateAction pkg/auth/mfa.Verdict.ValidGeneration 1
 factor pkg/auth.loginContext.result pkg/auth/mfa.Verdict.Restricted 1
 factor pkg/auth.resolveActionTarget pkg/auth/mfa.Scope.Valid 1
+factor pkg/auth.restrictedRelink pkg/auth/mfa.Verdict.Restricted 1
 factor pkg/auth.sessionVerdictForTest pkg/auth/mfa.Evaluate 1
 factor pkg/auth/mfa.Account.trusts pkg/auth/mfa.Scope.Valid 1
 factor pkg/auth/mfa.Binding.authorized pkg/auth/mfa.Verdict.Authority 1

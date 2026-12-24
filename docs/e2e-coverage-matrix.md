@@ -82,8 +82,9 @@ case supplies the resolved provider at the pending-state boundary and checks
 the actual callback, provider recheck, grant and team after MFA. External
 provider discovery is outside this fixture.
 
-Emailed codes (ADR-191 slice 6a): an anonymous send is refused first
-(400, 410, and 401 on the step-up route), then the platform's allowance is
+Emailed codes (ADR-191 slice 6a): a send with no challenge is refused first
+(400 and 410 on the sign-in route anonymously, and on the step-up route with
+a session, which only that route's handler answers), then the platform's allowance is
 refused in Studio while `mfa-idp-trust-armed` is not armed. The fixture's
 `emailOTP` operation reads that step armed through the service's observer
 seam (the step itself ships with slice 6b) and `otp` returns the captured

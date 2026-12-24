@@ -190,12 +190,19 @@ An account holds at most 14 second factors and SSO links together
 (`ITERION_AUTH_MAX_ACCOUNT_CREDENTIALS`, 0 keeps the default; a negative value
 is refused at boot, and above 14 the server warns at boot). Past the cap, a
 TOTP enrollment and an SSO connection are refused with 409
-`credential_limit_reached`, and the SSO link callback returns to the account
-settings with `sso_link_error=credential_limit`. Every request of a session
-that owes a step-up runs an offer search whose cost grows with the cube of the
-account's distinct credentials, which is what the cap bounds. An account
-already above it keeps every credential it holds and can add none until it
-removes some.
+`credential_limit_reached`, the SSO link callback returns to the account
+settings with `sso_link_error=credential_limit`, and an SSO sign-in that would
+connect a new identity returns to the sign-in page with
+`sso_error=credential_limit`. Two additions pass the cap: the TOTP enrollment
+of an account that holds no usable second factor (a restricted session may
+only enroll, so the cap would leave it no way out; holding the factor it
+enrolled, it adds no other), and a restricted session's relink of the identity a
+removal took, which restores it. Every request of a session that owes a
+step-up runs an offer search whose cost grows with the cube of the account's
+distinct credentials, which is what the cap bounds. An account already above
+it keeps every credential it holds and pays a dearer search: with 28 TOTPs,
+twice the default cap, a requirement step-up's offer search ran 4,001
+evaluations in 240 ms, against 565 in 23 ms with 14.
 
 #### Plan and verify MFA policy
 

@@ -122,7 +122,7 @@ func (p PolicySpec) excluded(proof Proof) []string {
 // full (ADR-191 §4: the factor counts for every minimum level of that
 // setting level it met).
 func (s Snapshot) award(t *Timeline, f Facts, scope Scope, mins []Level, old, next Policy, r Revision) {
-	e := evaluation{Request: Request{Account: f.Account, Policy: old, Now: r.At}, gate: compiled}
+	e := evaluation{Request: Request{Account: f.Account, Policy: old, Now: r.At}, gate: compiled, memo: &memo{}}
 	levels := old.metLevels(f, scope, r.At, mins)
 	offered := map[Level][]string{}
 	for _, l := range slices.Concat(levels, mins) {

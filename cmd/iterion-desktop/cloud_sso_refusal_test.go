@@ -87,6 +87,7 @@ func TestDesktopSSORefusal_MapsTheCodes(t *testing.T) {
 		"restricted":               "allow-listed",
 		"state_expired":            "start again",
 		"login_failed":             "didn't complete",
+		"credential_limit":         "can't be connected",
 	} {
 		if got := desktopSSORefusal(code, ""); !strings.Contains(got, want) {
 			t.Errorf("desktopSSORefusal(%q) = %q, want it to carry %q", code, got, want)

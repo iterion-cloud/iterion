@@ -227,17 +227,26 @@ func (e evaluation) pairs(req Requirement, second func(Credential) bool) []strin
 }
 
 // eachPair calls found with each primary and second credential whose fresh
-// pair meets req, in the account's order, until found returns false.
+// pair meets req, in the account's order, until found returns false. The
+// second credentials are chosen once, so the work is the account's size
+// plus the primaries times the seconds, not the primaries times the size.
 func (e evaluation) eachPair(req Requirement, second func(Credential) bool, found func(primary, factor string) bool) {
+	visited(len(e.Account.Credentials))
+	var seconds []Credential
+	for _, f := range e.Account.Credentials {
+		if second(f) {
+			seconds = append(seconds, f)
+		}
+	}
+	if len(seconds) == 0 {
+		return
+	}
 	for _, p := range e.Account.Credentials {
 		if !p.Method.primary() || p.Unusable {
 			continue
 		}
-		visited(len(e.Account.Credentials))
-		for _, f := range e.Account.Credentials {
-			if !second(f) {
-				continue
-			}
+		visited(len(seconds))
+		for _, f := range seconds {
 			pair, _ := e.narrow([]Proof{p.Proof(e.Now), f.Proof(e.Now)})
 			if e.meets(req, pair) && !found(p.ID, f.ID) {
 				return

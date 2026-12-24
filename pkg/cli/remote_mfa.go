@@ -295,6 +295,21 @@ func (c *RemoteClient) authenticate(ctx context.Context, email, password string,
 	return result.AccessToken, status, nil
 }
 
+// credentialLimitCode is the error_code of an enrolment refused because the
+// account holds its cap of second factors and SSO links: signing in again
+// does not lift it, removing one does.
+const credentialLimitCode = "credential_limit_reached"
+
+// credentialLimit describes a 409 credential_limit_reached answer: the
+// server's message and the HTTP status.
+func credentialLimit(status int, body []byte) (string, bool) {
+	var b errorBody
+	if status != http.StatusConflict || json.Unmarshal(body, &b) != nil || b.ErrorCode != credentialLimitCode {
+		return "", false
+	}
+	return fmt.Sprintf("%s (HTTP %d)", describeErrorBody(body), status), true
+}
+
 // EnrollTOTP uses a fresh interactive session even when a personal access
 // token is configured. The confirmation prompt is the URI's only consumer.
 func (c *RemoteClient) EnrollTOTP(ctx context.Context, email, password string, confirm func(uri string) (string, error)) ([]string, error) {
@@ -311,6 +326,9 @@ func (c *RemoteClient) EnrollTOTP(ctx context.Context, email, password string, c
 		ID      string `json:"id"`
 		Ticket  string `json:"ticket"`
 		URI     string `json:"uri"`
+	}
+	if refusal, ok := credentialLimit(status, body); ok {
+		return nil, fmt.Errorf("could not start enrollment: %s", refusal)
 	}
 	if status/100 != 2 || json.Unmarshal(body, &begin) != nil || begin.ID == "" || begin.Ticket == "" || !strings.HasPrefix(begin.URI, "otpauth://totp/") {
 		return nil, fmt.Errorf("could not start enrollment (HTTP %d)", status)
@@ -339,6 +357,9 @@ func (c *RemoteClient) issueCodes(ctx context.Context, email, path string, data 
 	status, body, err := c.sessionAct(ctx, email, path, data, bearer)
 	if err != nil {
 		return nil, err
+	}
+	if refusal, ok := credentialLimit(status, body); ok {
+		return nil, fmt.Errorf("MFA change refused: %s", refusal)
 	}
 	if status/100 != 2 {
 		return nil, fmt.Errorf("MFA change refused (HTTP %d); sign in again", status)

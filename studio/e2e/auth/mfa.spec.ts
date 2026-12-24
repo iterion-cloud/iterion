@@ -959,14 +959,21 @@ test("the scoped desktop pane verifies and resumes within its connection", async
 
 const emailOTP = "/api/auth/mfa/email-otp";
 
-test("an anonymous email code request is refused before any challenge exists", async ({ server, page }) => {
+test("an email code request is refused before any challenge exists", async ({ server, page }) => {
   const empty = await page.request.post(server.origin + emailOTP, { data: {}, maxRedirects: 0 });
   expect(empty.status()).toBe(400);
   const forged = await page.request.post(server.origin + emailOTP, { data: { ticket: "forged.ticket" }, maxRedirects: 0 });
   expect(forged.status()).toBe(410);
   expect((await forged.json()).error_code).toBe("mfa_challenge_gone");
-  const step = await page.request.post(server.origin + "/api/me/mfa/step-up/email-otp", { data: { ticket: "forged.ticket" }, maxRedirects: 0 });
-  expect(step.status()).toBe(401);
+  // An anonymous ask of any /api/me path answers 401, mounted or not: the
+  // step-up route is asked with a session, which only its handler answers.
+  await login(page, server);
+  const stepSend = server.origin + "/api/me/mfa/step-up/email-otp";
+  const stepEmpty = await page.request.post(stepSend, { data: {}, maxRedirects: 0 });
+  expect(stepEmpty.status()).toBe(400);
+  const stepForged = await page.request.post(stepSend, { data: { ticket: "forged.ticket" }, maxRedirects: 0 });
+  expect(stepForged.status()).toBe(410);
+  expect((await stepForged.json()).error_code).toBe("mfa_challenge_gone");
 });
 
 test("emailed codes stay dormant until the server arms them", async ({ server, page }) => {

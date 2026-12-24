@@ -14,6 +14,14 @@ interface ProofProps {
 
 const emailedCode = /^[0-9]{8}$/;
 
+// emailedCodeDigits keeps the digits of what was typed or pasted, at most
+// the code's eight: a selection from the mail ("is 12345678.") still reads
+// as its code. The field carries no maxlength, which a browser applies to
+// a paste before the digits are kept.
+function emailedCodeDigits(value: string) {
+  return value.replace(/[^0-9]/g, "").slice(0, 8);
+}
+
 function factorLabel(factor: { id: string; kind: string }, factors: { kind: string }[]) {
   switch (factor.kind) {
     case "link": return factors.filter(f => f.kind === "link").length > 1 ? `Linked SSO identity (${factor.id})` : "Linked SSO identity";
@@ -150,9 +158,8 @@ export default function MFAProofForm({ factors, onCancel, onAnswer, onSendCode }
                   type="password"
                   autoComplete={password ? "current-password" : "one-time-code"}
                   inputMode={password || recovery ? "text" : "numeric"}
-                  maxLength={email ? 8 : undefined}
                   value={code}
-                  onChange={(event) => setCode(event.target.value)}
+                  onChange={(event) => setCode(email ? emailedCodeDigits(event.target.value) : event.target.value)}
                   disabled={busy}
                   size="md"
                 />

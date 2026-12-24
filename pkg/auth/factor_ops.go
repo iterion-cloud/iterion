@@ -112,14 +112,29 @@ func (s *Service) credentialRoom(a mfa.Account) error {
 	return nil
 }
 
-// CheckCredentialRoom answers ErrCredentialLimit when the account of
-// userID already holds its cap of second factors and SSO links: the link
-// start refuses before it sends the browser to the identity provider.
-func (s *Service) CheckCredentialRoom(ctx context.Context, userID string) error {
-	if s.records == nil {
+// enrolmentRoom is credentialRoom for a second-factor enrolment, which an
+// account holding no usable second factor (Policy.HoldsUsableSecond) may
+// make at or above the cap: a restricted session may only enrol, so the cap
+// would otherwise leave it no way out. The enrolled factor is usable, so
+// the account passes the cap by at most one.
+func (s *Service) enrolmentRoom(p mfa.Policy, a mfa.Account) error {
+	if !p.HoldsUsableSecond(a) {
 		return nil
 	}
-	u, err := s.store.GetUser(ctx, userID)
+	return s.credentialRoom(a)
+}
+
+// CheckCredentialRoom answers ErrCredentialLimit when the account of id
+// already holds its cap of second factors and SSO links: the link start
+// refuses before it sends the browser to the identity provider. The one
+// link a restricted session may start (MayProveRemovedLink) passes: it
+// restores an identity a removal took, and the callback's write admits it
+// on that identity's proof only (restrictedRelink).
+func (s *Service) CheckCredentialRoom(ctx context.Context, id Identity, provider string) error {
+	if s.records == nil || s.MayProveRemovedLink(ctx, id, provider) {
+		return nil
+	}
+	u, err := s.store.GetUser(ctx, id.UserID)
 	if err != nil {
 		return err
 	}
@@ -141,7 +156,7 @@ func (s *Service) BeginTOTP(ctx context.Context, actor Identity, transport mfa.T
 			if err != nil {
 				return err
 			}
-			if err := s.credentialRoom(f.account); err != nil {
+			if err := s.enrolmentRoom(f.policy, f.account); err != nil {
 				return err
 			}
 			if !f.policy.TOTPAllowed(mfa.SHA512, transport) && !f.policy.TOTPAllowed(mfa.SHA1, transport) {
@@ -274,7 +289,7 @@ func (s *Service) FinishTOTP(ctx context.Context, id Identity, pendingID, ticket
 			return nil, mfa.ErrExpiredChallenge
 		}
 		return func(tx context.Context, live factorAdmission) (FactorResult, error) {
-			if err := s.credentialRoom(live.account); err != nil {
+			if err := s.enrolmentRoom(live.policy, live.account); err != nil {
 				return FactorResult{}, err
 			}
 			if !live.policy.CanEnrol(p.Proof()) || (first && !live.policy.CanEnrol(recoveryProfile(transport))) {

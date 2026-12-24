@@ -58,6 +58,11 @@ const (
 	// administrator set pending a password change: the SPA names the exits
 	// (the forced change, or the emailed reset for an SSO-only account).
 	ssoErrPasswordChangeRequired = "password_change_required"
+	// ssoErrCredentialLimit refuses the SSO sign-in that would link a new
+	// identity (an auto-link) to an account holding its cap of second
+	// factors and SSO links (auth.ErrCredentialLimit): an identity the
+	// account already holds still signs in.
+	ssoErrCredentialLimit = "credential_limit"
 )
 
 // redirectSSOError aborts an OIDC callback by redirecting the browser to the
@@ -119,6 +124,8 @@ func ssoErrorForAuth(err error) string {
 		return ssoErrRestricted
 	case errors.Is(err, auth.ErrPasswordChangeRequired):
 		return ssoErrPasswordChangeRequired
+	case errors.Is(err, auth.ErrCredentialLimit):
+		return ssoErrCredentialLimit
 	default:
 		return ssoErrLoginFailed
 	}
@@ -241,8 +248,9 @@ func (s *Server) handleOIDCLinkStart(w http.ResponseWriter, r *http.Request) {
 	}
 	// An account at its cap of second factors and SSO links connects no
 	// other identity: refused here, before the identity provider, and again
-	// by the callback's write.
-	if err := s.authSvc.CheckCredentialRoom(r.Context(), id.UserID); err != nil {
+	// by the callback's write. A restricted session's relink of an identity
+	// a removal took passes (auth.Service.CheckCredentialRoom).
+	if err := s.authSvc.CheckCredentialRoom(r.Context(), id, r.PathValue("provider")); err != nil {
 		s.authError(w, r, err)
 		return
 	}

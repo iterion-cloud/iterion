@@ -117,11 +117,18 @@ func (g Gate) decision(r Request) Decision { return g.judge(r, false) }
 // judge evaluates r; outcomeOnly drops the candidates of a decision that
 // asks, which the caller never reads, and keeps its outcome and verdict.
 func (g Gate) judge(r Request, outcomeOnly bool) Decision {
+	return g.judgeWith(r, outcomeOnly, &memo{})
+}
+
+// judgeWith is judge reading the account through m, set once prepare is
+// done. A nil m reads the account afresh at every step: the memo never
+// changes a decision, so the two evaluations decide alike.
+func (g Gate) judgeWith(r Request, outcomeOnly bool, m *memo) Decision {
 	e := evaluation{Request: r, gate: g, outcomeOnly: outcomeOnly}
 	if !e.prepare() {
 		return Decision{Outcome: Refused}
 	}
-	e.memo = &memo{}
+	e.memo = m
 	return e.decide()
 }
 
@@ -383,7 +390,11 @@ func (e evaluation) decide() Decision {
 					}
 				}
 			}
-			e.memo = &memo{}
+			// The account trust the memo holds reads the anchors just
+			// changed: the reads after this point start afresh.
+			if e.memo != nil {
+				e.memo = &memo{}
+			}
 		}
 		if skipped {
 			for i := range fresh {

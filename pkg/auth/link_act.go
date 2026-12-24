@@ -146,13 +146,8 @@ func (s *Service) linkAct(ctx context.Context, actor Identity, l identity.OIDCLi
 		if started && u.StandingStamp != start.StandingStamp {
 			return identity.User{}, v, ErrSessionRevoked
 		}
-		if v.Restricted() {
-			proof := mfa.RemovedIdentity{Provider: l.Provider, Subject: l.ProviderUserID}
-			if unlink || u.Provenance == nil || !slices.ContainsFunc(u.Provenance.Removed, func(e identity.LinkEntry) bool {
-				return v.AllowsRelink(mfa.RemovedIdentity{Provider: e.Provider, Subject: e.Subject}, proof, true)
-			}) {
-				return identity.User{}, v, ErrRestricted
-			}
+		if v.Restricted() && (unlink || !restrictedRelink(u, v, l)) {
+			return identity.User{}, v, ErrRestricted
 		}
 		if !v.Restricted() {
 			action := accountAction(kind, l.Provider)
@@ -257,8 +252,10 @@ func (s *Service) recordLink(ctx context.Context, u identity.User, a mfa.Account
 		}
 	} else if !errors.Is(err, identity.ErrNotFound) {
 		return false, err
-	} else if err := s.credentialRoom(a); err != nil {
-		return false, err
+	} else if !restrictedRelink(u, v, l) {
+		if err := s.credentialRoom(a); err != nil {
+			return false, err
+		}
 	}
 	if a.Marked && !a.Enrolled() && s.records.Armed() && !v.Restricted() {
 		return false, ErrLinkRequiresConsent
@@ -352,6 +349,20 @@ func (s *Service) undoRecordedLink(ctx context.Context, w LinkWrite) error {
 			_, err = s.store.WriteCredential(tx, u.ID, identity.CredentialWrite{Advance: true, IfVersion: &u.CredentialVersion, Protection: true})
 			return err
 		})
+	})
+}
+
+// restrictedRelink reports the one link a restricted session may write:
+// an identity a removal took, linked again on that identity's fresh proof
+// (ADR-191). It restores what the removal took, so the credential cap does
+// not refuse it.
+func restrictedRelink(u identity.User, v mfa.Verdict, l identity.OIDCLink) bool {
+	if !v.Restricted() || u.Provenance == nil {
+		return false
+	}
+	proof := mfa.RemovedIdentity{Provider: l.Provider, Subject: l.ProviderUserID}
+	return slices.ContainsFunc(u.Provenance.Removed, func(e identity.LinkEntry) bool {
+		return v.AllowsRelink(mfa.RemovedIdentity{Provider: e.Provider, Subject: e.Subject}, proof, true)
 	})
 }
 

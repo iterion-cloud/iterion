@@ -240,7 +240,7 @@ func (s Snapshot) at(f Facts, t Timeline, now time.Time) Policy {
 // setter's requirement in force: below it only held factors count, so the
 // mailbox never floors a requirement it does not meet in full (Rule 9).
 func (p Policy) inventoryFloor(f Facts, scope Scope, now time.Time, required Level) Level {
-	e := evaluation{Request: Request{Account: f.Account, Policy: p, Now: now}, gate: compiled}
+	e := evaluation{Request: Request{Account: f.Account, Policy: p, Now: now}, gate: compiled, memo: &memo{}}
 	for _, min := range []Level{PhishingResistant, AAL2, AAL1} {
 		if len(e.floorOffers(Requirement{Scope: scope, Minimum: min}, required)) != 0 {
 			return min

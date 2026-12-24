@@ -14864,14 +14864,20 @@
           "403": {
             "description": "email_otp_not_offered: the challenge does not offer the mailbox (none does while the platform policy does not allow email_otp, which waits for the migration step mfa-idp-trust-armed); or a refused origin"
           },
+          "409": {
+            "description": "credential_change_busy: the send's transaction kept conflicting with another write of the account; retry"
+          },
           "410": {
-            "description": "mfa_challenge_gone: the ticket is unknown, expired or used, or no longer names the account's mailbox"
+            "description": "mfa_challenge_gone: the ticket is unknown, expired or used, or no longer names the account's mailbox; or the account had its sessions revoked, was disabled or erased, or must change its password since the challenge was issued"
           },
           "429": {
             "description": "email_otp_throttled with Retry-After in whole seconds, rounded up (the 60-second resend spacing, the per-account hourly limit or the ticket's request bucket); email_otp_sends_exhausted without Retry-After: the challenge mailed its last code, which still answers until it expires; or the route's client bucket, with Retry-After and no error_code"
           },
+          "500": {
+            "description": "The identity or credential store failed; the cause is logged"
+          },
           "503": {
-            "description": "email_otp_unavailable: the code was counted but could not be emailed; or mfa_state_unknown"
+            "description": "email_otp_unavailable: the code was counted but could not be emailed; credential_not_durable: the send's write was not confirmed durable; or mfa_state_unknown"
           }
         },
         "summary": "POST /api/auth/mfa/email-otp",
@@ -14927,8 +14933,11 @@
             },
             "description": "OK"
           },
+          "400": {
+            "description": "A malformed body; ticket and code required; or a link answer that carries a code or lacks ticket or factor_id"
+          },
           "401": {
-            "description": "Authentication required or mfa_invalid"
+            "description": "Authentication required; mfa_invalid; or, with no error_code, the challenge's account had its sessions revoked, was disabled or erased, or must change its password since the challenge was issued"
           },
           "403": {
             "content": {
@@ -14940,6 +14949,9 @@
             },
             "description": "mfa_required with a challenge, or access refused"
           },
+          "404": {
+            "description": "unknown provider: a link answer whose identity provider is no longer configured"
+          },
           "409": {
             "description": "mfa_ambiguous_code, mfa_last_code_cannot_continue (the last recovery code cannot complete this challenge and was not spent: answer with another method) or credential_change_busy"
           },
@@ -14948,6 +14960,9 @@
           },
           "429": {
             "description": "Throttled like a sign-in"
+          },
+          "500": {
+            "description": "The identity or credential store failed; the cause is logged"
           },
           "503": {
             "description": "credential_not_durable or password_hashing_busy. Retry with the same id and body."
@@ -16076,14 +16091,20 @@
           "403": {
             "description": "email_otp_not_offered, a refused origin, or a credential other than an interactive session's access token (a personal access token)"
           },
+          "409": {
+            "description": "credential_change_busy: the send's transaction kept conflicting with another write of the account; retry"
+          },
           "410": {
             "description": "mfa_challenge_gone: the ticket is unknown, expired or used, is not this session's requirement step-up, or no longer names the account's mailbox"
           },
           "429": {
-            "description": "email_otp_throttled with Retry-After in whole seconds, rounded up (the 60-second resend spacing, the per-account hourly limit or the ticket's request bucket); email_otp_sends_exhausted without Retry-After: the challenge mailed its last code, which still answers until it expires; or the route's client bucket, with Retry-After and no error_code"
+            "description": "email_otp_throttled with Retry-After in whole seconds, rounded up (the 60-second resend spacing, the per-account hourly limit or the ticket's request bucket); email_otp_sends_exhausted without Retry-After: the challenge mailed its last code, which still answers until it expires; or, with Retry-After and no error_code, the client's bucket or the account's bucket (five requests, then one every 12 seconds), which the account's other credential routes share: /api/me/mfa/step-up/verify, /api/me/mfa/totp/begin and /finish, /api/me/mfa/recovery, DELETE /api/me/mfa/factors/{id}, /api/me/password and /api/me/email"
+          },
+          "500": {
+            "description": "The identity or credential store failed; the cause is logged"
           },
           "503": {
-            "description": "email_otp_unavailable: the code was counted but could not be emailed; or mfa_state_unknown"
+            "description": "email_otp_unavailable: the code was counted but could not be emailed; credential_not_durable: the send's write was not confirmed durable; or mfa_state_unknown"
           }
         },
         "summary": "POST /api/me/mfa/step-up/email-otp",
@@ -16157,8 +16178,11 @@
             },
             "description": "OK"
           },
+          "400": {
+            "description": "A malformed body; ticket and code required; or a link answer that carries a code or lacks ticket or factor_id"
+          },
           "401": {
-            "description": "Authentication required or mfa_invalid"
+            "description": "Authentication required; mfa_invalid; or, with no error_code, the challenge's account had its sessions revoked, was disabled or erased, or must change its password since the challenge was issued"
           },
           "403": {
             "content": {
@@ -16170,6 +16194,9 @@
             },
             "description": "A further proof is needed (step_up_required, the stepUpResponse shape) or access was refused"
           },
+          "404": {
+            "description": "unknown provider: a link answer whose identity provider is no longer configured"
+          },
           "409": {
             "description": "mfa_ambiguous_code, mfa_last_code_cannot_continue (the last recovery code cannot complete this challenge and was not spent: answer with another method) or credential_change_busy"
           },
@@ -16178,6 +16205,9 @@
           },
           "429": {
             "description": "Throttled like a sign-in"
+          },
+          "500": {
+            "description": "The identity or credential store failed; the cause is logged"
           },
           "503": {
             "description": "No confirmed session replacement. Check the current session before starting a fresh challenge."

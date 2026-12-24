@@ -78,3 +78,16 @@ describe("an SSO sign-in refused because a password change is required", () => {
     expect(notice.textContent).toContain("Acme SSO sign-in didn't complete");
   }, 20000);
 });
+
+describe("an SSO sign-in refused at the credential cap", () => {
+  it("names the cap and the way out, not the catch-all", async () => {
+    window.history.replaceState({}, "", "/login?sso_error=credential_limit&sso_provider=Acme%20SSO");
+    render(<App />);
+    await screen.findByRole("heading", { name: "Sign in to iterion" }, { timeout: 8000 });
+    const notice = await screen.findByText(/as many authenticators/i, {}, { timeout: 8000 });
+    expect(notice.textContent).toContain("this Acme SSO identity can't be connected to it");
+    expect(notice.textContent).toContain("an SSO identity already connected");
+    expect(notice.textContent).toContain("remove one from Account settings");
+    expect(notice.textContent).not.toContain("Please try again, or use your email and password");
+  }, 20000);
+});

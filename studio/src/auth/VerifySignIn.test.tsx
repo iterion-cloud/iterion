@@ -251,3 +251,29 @@ it("keeps the challenge open when the last recovery code cannot complete it", as
   expect(currentSignIn()?.prompt).not.toBeNull();
   expect(deps.signIn).not.toHaveBeenCalled();
 });
+
+it("keeps a step-up open when the last recovery code cannot complete it", async () => {
+  const login = new URL(freshLoginURL("owner", "/studio/admin/users"), location.origin);
+  const script = document.createElement("script");
+  script.id = "iterion-sign-in";
+  script.type = "application/json";
+  script.textContent = JSON.stringify({ challenge: prompt("recovery"), next: login.searchParams.get("next"), step_up: {
+    act_id: "a".repeat(32), category: "account_security", scope: { kind: "account" }, proof_kind: "held",
+    maximum_age_seconds: 900, minimum: "aal2",
+  } });
+  document.head.append(script);
+  consumeStudioChallenge();
+  recordSessionIdentity({ account: "owner", lineage: "first" });
+  const verify = vi.fn(async (_path: string, init: RequestInit) => {
+    const id = new Headers(init.headers).get("Idempotency-Key") ?? "";
+    return Response.json({ act_id: id, error_code: "mfa_last_code_cannot_continue" }, { status: 409, headers: { "Idempotency-Key": id } });
+  });
+  vi.stubGlobal("fetch", verify);
+  render(<Gate />);
+  submit("One-time recovery code", "last-code");
+  await screen.findByText("Your last recovery code cannot complete this verification and was not used. Choose another method.");
+  expect(verify).toHaveBeenCalledOnce();
+  expect(currentSignIn()?.prompt).not.toBeNull();
+  expect(deps.adopt).not.toHaveBeenCalled();
+  expect(deps.navigate).not.toHaveBeenCalled();
+});

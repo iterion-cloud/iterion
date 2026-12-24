@@ -68,9 +68,11 @@ func (s *Server) sendEmailOTP(w http.ResponseWriter, r *http.Request, actor *aut
 
 // emailOTPFailure answers a refused send: 429 past a limit with the wait
 // in Retry-After, 429 without one once the challenge mailed its last code
-// (no wait makes it mail another), 410 for a challenge that is gone or no
-// longer names the account's mailbox, 403 where the challenge never
-// offered the mailbox, 503 when the committed send's mail did not leave.
+// (no wait makes it mail another), 410 for a challenge that is gone, no
+// longer names the account's mailbox, or belongs to an account whose
+// sessions were revoked, that was disabled or erased, or that must change
+// its password since, 403 where the challenge never offered the mailbox,
+// 503 when the committed send's mail did not leave.
 func (s *Server) emailOTPFailure(w http.ResponseWriter, r *http.Request, err error) {
 	var throttle *mfa.MailThrottle
 	switch {
@@ -79,8 +81,9 @@ func (s *Server) emailOTPFailure(w http.ResponseWriter, r *http.Request, err err
 		s.credentialError(w, r, http.StatusTooManyRequests, "email_otp_throttled", "Too many codes requested; retry later")
 	case errors.Is(err, mfa.ErrMailSendsExhausted):
 		s.credentialError(w, r, http.StatusTooManyRequests, "email_otp_sends_exhausted", "This challenge mailed its last code; answer it, or sign in again for more")
-	case errors.Is(err, mfa.ErrExpiredChallenge), errors.Is(err, mfa.ErrFactorChanged):
-		s.credentialError(w, r, http.StatusGone, "mfa_challenge_gone", "The challenge expired, was used or no longer names this mailbox")
+	case errors.Is(err, mfa.ErrExpiredChallenge), errors.Is(err, mfa.ErrFactorChanged),
+		errors.Is(err, auth.ErrSessionRevoked), errors.Is(err, auth.ErrAccountDisabled):
+		s.credentialError(w, r, http.StatusGone, "mfa_challenge_gone", "The challenge is gone: it expired, was used, no longer names this mailbox, or its account's sessions ended")
 	case errors.Is(err, mfa.ErrEmailOTPNotOffered):
 		s.credentialError(w, r, http.StatusForbidden, "email_otp_not_offered", "This challenge does not offer an emailed code")
 	case errors.Is(err, auth.ErrEmailOTPUnavailable):

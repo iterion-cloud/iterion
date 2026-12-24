@@ -28,6 +28,11 @@ func (s *Service) challengeAccount(ctx context.Context, b mfa.Binding) (identity
 		return identity.User{}, mfa.Account{}, ErrSessionRevoked
 	}
 	u, a, err := s.facts(ctx, identity.User{ID: b.UserID})
+	if errors.Is(err, identity.ErrNotFound) {
+		// facts reads an erased account as absent: the account the
+		// challenge names may no longer sign in.
+		return identity.User{}, mfa.Account{}, ErrAccountErased
+	}
 	if err != nil {
 		return identity.User{}, mfa.Account{}, err
 	}

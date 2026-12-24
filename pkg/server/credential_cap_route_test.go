@@ -43,3 +43,36 @@ func TestSSOLinkStartStopsAtTheCredentialCap(t *testing.T) {
 		t.Fatalf("a link start at the cap answered %d %s (Location %q), want 409 credential_limit_reached", code, body, header.Get("Location"))
 	}
 }
+
+// An SSO sign-in that would auto-link a new identity to an account holding
+// its cap lands on sso_error=credential_limit, not the generic
+// login_failed; the identity the account holds still signs in.
+func TestSSOSignInAutoLinkAtTheCredentialCapNamesTheCap(t *testing.T) {
+	var key [32]byte
+	rand.Read(key[:])
+	ring, err := secrets.NewKeyRingSealer(map[string][]byte{"r": key[:]}, "r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &derivationFixture{authRouteFixture: newAuthRouteFixtureWithAuth(t, func(c *auth.Config) {
+		records, err := auth.NewRecords(mfa.NewMemoryStore(), ring, auth.NewMemoryCredentialActs(nil, ring, 0, 0), auth.Backfill{Sessions: c.Sessions.(auth.ProofStore)}, mfa.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Records, c.MaxAccountCredentials, c.TrustedAutoLinkProviders = records, 1, []string{"testsso"}
+	}, nil)}
+	f.srv = httptest.NewServer(f.s.Handler())
+	t.Cleanup(f.srv.Close)
+	f.withStubSSO(oidc.ExternalUser{Provider: "testsso", Subject: "first", Email: fixtureEmail})
+	if target := f.ssoRoundTrip(t, "/api/me/sso/testsso/link/start", f.user.AccessToken, nil); !contains(target, "sso_linked") {
+		t.Fatalf("the first connection landed on %q", target)
+	}
+	f.withStubSSO(oidc.ExternalUser{Provider: "testsso", Subject: "second", Email: fixtureEmail})
+	if target := f.ssoRoundTrip(t, "/api/auth/oidc/testsso/start", "", nil); !contains(target, "sso_error="+ssoErrCredentialLimit) {
+		t.Fatalf("the auto-link at the cap landed on %q, want sso_error=%s", target, ssoErrCredentialLimit)
+	}
+	f.withStubSSO(oidc.ExternalUser{Provider: "testsso", Subject: "first", Email: fixtureEmail})
+	if target := f.ssoRoundTrip(t, "/api/auth/oidc/testsso/start", "", nil); contains(target, "sso_error") {
+		t.Fatalf("the held identity's sign-in landed on %q", target)
+	}
+}
