@@ -2002,9 +2002,10 @@ run to the runner** — the operator table stays the floor.
   travel as a price entry — it can never shadow a priced operator or
   catalog entry with an unpriced one; a declared one answers unpriced
   only where nothing prices the id (below). When a fresh
-  feed and the operator table disagree on price, the sync says so: one
-  line per drifting id per refresh, naming both values; the cache-read
-  price drifts only when both sides state one. A fetched
+  feed and the operator table disagree on price, the sync reports both
+  values once per id per refresh. A feed that changes or omits a cache-read
+  price set by the operator also triggers a warning. A missing rate appears
+  as zero in the warning and cached tokens cost the full input rate. A fetched
   price that is not a finite number — a `litellm` per-token cost
   scaled past what a number holds — fails its refresh, naming the id
   and the field; one a state already holds is left out of the fold,

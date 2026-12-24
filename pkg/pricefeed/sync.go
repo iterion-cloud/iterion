@@ -3,8 +3,10 @@ package pricefeed
 import (
 	"context"
 	"fmt"
+	"math"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -42,8 +44,8 @@ type Drift struct {
 	FeedOut float64
 	OpIn    float64
 	OpOut   float64
-	// FeedCache and OpCache are the cache-read prices per mtok, set when
-	// both sides state one and they disagree; zero otherwise.
+	// When the feed overrides an operator cache-read price, OpCache
+	// names that price and FeedCache is zero if the feed omits it.
 	FeedCache float64
 	OpCache   float64
 }
@@ -217,9 +219,10 @@ func boolPtrEqual(a, b *bool) bool {
 // PRICE disagreement is the one that changes what a run is billed, so
 // that is the one surfaced. An entry without the price pair (a window or
 // an effort list alone) states no price and never answers one (Fold), so
-// it never drifts. The cache-read price drifts only when both sides state
-// one: a side without it states none (the modelsdev feed decodes no cache
-// price), and flagging that absence would flag every such entry.
+// it never drifts. A priced feed entry replaces the whole operator entry.
+// Omitting an operator's cache-read price therefore bills cached tokens at
+// the input rate. Report that omission and any change to a stated rate.
+// A feed-only cache price has no operator rate to compare against.
 func DriftReport(feed string, entries, operatorTable map[string]modelspecs.Spec) []Drift {
 	if len(entries) == 0 || len(operatorTable) == 0 {
 		return nil
@@ -238,8 +241,8 @@ func DriftReport(feed string, entries, operatorTable map[string]modelspecs.Spec)
 	for _, id := range ids {
 		e := entries[id]
 		op := operatorTable[NormalizeID(id)]
-		cacheDrift := e.CacheReadCostPerM > 0 && op.CacheReadCostPerM > 0 && e.CacheReadCostPerM != op.CacheReadCostPerM
-		if e.InputCostPerM == op.InputCostPerM && e.OutputCostPerM == op.OutputCostPerM && !cacheDrift {
+		cacheDrift := op.CacheReadCostPerM > 0 && !samePrice(e.CacheReadCostPerM, op.CacheReadCostPerM)
+		if samePrice(e.InputCostPerM, op.InputCostPerM) && samePrice(e.OutputCostPerM, op.OutputCostPerM) && !cacheDrift {
 			continue
 		}
 		d := Drift{
@@ -255,12 +258,27 @@ func DriftReport(feed string, entries, operatorTable map[string]modelspecs.Spec)
 	return out
 }
 
+// Scaling a per-token price by 1e6 can round to the float next to the
+// operator's per-million price. Allow that one step for drift warnings
+// only. Zero denotes an absent rate and must stay distinct from any price.
+func samePrice(a, b float64) bool {
+	return a == b || (a > 0 && b > 0 && math.Nextafter(a, b) == b)
+}
+
 // FormatDrift renders one drift line for the reconciler's and the manual
 // sync's warning channel.
 func FormatDrift(d Drift) string {
 	if d.FeedCache > 0 || d.OpCache > 0 {
-		return fmt.Sprintf("price feed %s: id %q disagrees with the operator table — feed $%.4f/$%.4f/$%.4f per mtok (in/out/cache read) vs operator $%.4f/$%.4f/$%.4f; the feed answers while fresh",
-			d.Feed, d.ID, d.FeedIn, d.FeedOut, d.FeedCache, d.OpIn, d.OpOut, d.OpCache)
+		// Reserve 0.0000 for an omitted rate, even for very small prices.
+		cachePrice := func(price float64) string {
+			s := fmt.Sprintf("%.4f", price)
+			if price > 0 && s == "0.0000" {
+				return strconv.FormatFloat(price, 'f', -1, 64)
+			}
+			return s
+		}
+		return fmt.Sprintf("price feed %s: id %q disagrees with the operator table — feed $%.4f/$%.4f/$%s per mtok (in/out/cache read) vs operator $%.4f/$%.4f/$%s; the feed answers while fresh",
+			d.Feed, d.ID, d.FeedIn, d.FeedOut, cachePrice(d.FeedCache), d.OpIn, d.OpOut, cachePrice(d.OpCache))
 	}
 	return fmt.Sprintf("price feed %s: id %q disagrees with the operator table — feed $%.4f/$%.4f per mtok (in/out) vs operator $%.4f/$%.4f; the feed answers while fresh",
 		d.Feed, d.ID, d.FeedIn, d.FeedOut, d.OpIn, d.OpOut)

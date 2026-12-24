@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
+	"github.com/iterion-cloud/iterion/pkg/credpool"
 	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/pricefeed"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/event"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -42,7 +44,10 @@ func orgStorageDB(t *testing.T) (*mongo.Database, context.Context) {
 }
 
 func TestOrgStorageDeleteFailureRetainsIdentity(t *testing.T) {
-	for _, coll := range []string{"runs", "run_tags", "run_data_v1_seq", "org_usage"} {
+	for _, coll := range []string{
+		"runs", "run_tags", "run_data_v1_seq", "org_usage",
+		pricefeed.ColConfigs, pricefeed.ColStates, credpool.ColAttachments,
+	} {
 		t.Run(coll, func(t *testing.T) {
 			db, ctx := orgStorageDB(t)
 			// A real Mongo view refuses DeleteMany. No fake delete function or swallowed test error.
@@ -229,32 +234,98 @@ func TestOrgStorageCancellationRetainsIdentity(t *testing.T) {
 	}
 }
 
-func TestOrgStoragePoolAttachments(t *testing.T) {
+// A raw regex would also match orgX+ and teamX+. A missing slash after
+// the quoted scope would reach the longer ids that share its prefix.
+const (
+	scopeOrgA  = "org.+"
+	scopeTeamA = "team.+"
+	scopeOrgB  = "other"
+	scopeTeamB = "foreign"
+)
+
+type scopeRows struct {
+	collection string
+	remove     []string
+	keep       []string
+}
+
+func checkScopePurge(t *testing.T, rows ...scopeRows) {
+	t.Helper()
 	db, ctx := orgStorageDB(t)
 	st := identity.NewMemoryStore()
-	org := pendingOrg(t, st, "purged", "team.+")
-	ids := []string{"team:team.+", "bot:team.+/one", "bot:team.+/two/deep", "team:foreign", "bot:teamX+/one", "bot:team.+other/one", "platform", "org:foreign"}
-	for _, id := range ids {
-		if _, err := db.Collection("pool_attachments").InsertOne(ctx, bson.M{"_id": id}); err != nil {
-			t.Fatal(err)
+	org := pendingOrg(t, st, scopeOrgA, scopeTeamA)
+	pendingOrg(t, st, scopeOrgB, scopeTeamB)
+	var wantDeleted int64
+	for _, r := range rows {
+		wantDeleted += int64(len(r.remove))
+		for _, id := range append(r.remove, r.keep...) {
+			if _, err := db.Collection(r.collection).InsertOne(ctx, bson.M{"_id": id}); err != nil {
+				t.Fatalf("seed %s/%s: %v", r.collection, id, err)
+			}
 		}
 	}
 	cascades := 0
-	p := &Purger{DB: db, Store: st, Runs: newFakeRunStore(), Cascade: func(context.Context, string) error { cascades++; return nil }}
+	p := &Purger{DB: db, Store: st, Runs: newFakeRunStore(), Cascade: func(_ context.Context, id string) error {
+		if id != org.ID {
+			t.Fatalf("cascade for %s, want %s", id, org.ID)
+		}
+		cascades++
+		return nil
+	}}
 	n, err := p.PurgeOrg(ctx, org.ID)
-	if err != nil || n != 3 || cascades != 1 {
-		t.Fatalf("pool purge n=%d want3 err=%v cascades=%d", n, err, cascades)
+	if err != nil || n != wantDeleted || cascades != 1 {
+		t.Errorf("purge n=%d want %d err=%v cascades=%d", n, wantDeleted, err, cascades)
 	}
-	for i, id := range ids {
-		want := int64(1)
-		if i < 3 {
-			want = 0
-		}
-		n, err := db.Collection("pool_attachments").CountDocuments(ctx, bson.M{"_id": id})
-		if err != nil || n != want {
-			t.Fatalf("attachment %s n=%d want%d err=%v", id, n, want, err)
+	for _, r := range rows {
+		for want, ids := range [][]string{r.remove, r.keep} {
+			for _, id := range ids {
+				n, err := db.Collection(r.collection).CountDocuments(ctx, bson.M{"_id": id})
+				if err != nil || n != int64(want) {
+					t.Errorf("%s/%s n=%d want %d err=%v", r.collection, id, n, want, err)
+				}
+			}
 		}
 	}
+}
+
+func TestOrgStoragePoolAttachments(t *testing.T) {
+	checkScopePurge(t, scopeRows{
+		collection: credpool.ColAttachments,
+		remove: []string{
+			credpool.OrgScopeID(scopeOrgA), credpool.TeamScopeID(scopeTeamA),
+			credpool.BotScopeID(scopeTeamA, "one"), credpool.BotScopeID(scopeTeamA, "two/deep"),
+		},
+		keep: []string{
+			credpool.ScopePlatform, credpool.OrgScopeID(scopeOrgB), credpool.TeamScopeID(scopeTeamB),
+			credpool.BotScopeID(scopeTeamB, "one"), credpool.BotScopeID("teamX+", "one"),
+			credpool.OrgScopeID(scopeOrgA + "-suffix"), credpool.TeamScopeID(scopeTeamA + "other"),
+			credpool.BotScopeID(scopeTeamA+"other", "one"),
+		},
+	})
+}
+
+func TestOrgStoragePriceFeeds(t *testing.T) {
+	configs := scopeRows{
+		collection: pricefeed.ColConfigs,
+		remove:     []string{pricefeed.OrgConfigDocID(scopeOrgA), pricefeed.TeamConfigDocID(scopeTeamA)},
+		keep: []string{
+			pricefeed.PlatformConfigDocID, pricefeed.OrgConfigDocID(scopeOrgB), pricefeed.TeamConfigDocID(scopeTeamB),
+			pricefeed.OrgConfigDocID(scopeOrgA + "-suffix"), pricefeed.TeamConfigDocID(scopeTeamA + "x"),
+			pricefeed.OrgConfigDocID("orgX+"), pricefeed.TeamConfigDocID("teamX+"),
+		},
+	}
+	states := func(scopes []string) []string {
+		var ids []string
+		for _, scope := range scopes {
+			ids = append(ids, pricefeed.StateDocID(scope, "f"), pricefeed.StateDocID(scope, "g"))
+		}
+		return ids
+	}
+	checkScopePurge(t, configs, scopeRows{
+		collection: pricefeed.ColStates,
+		remove:     states(configs.remove),
+		keep:       states(configs.keep),
+	})
 }
 
 // The run-policy levels (ADR-183) go with their org: the org doc, each
