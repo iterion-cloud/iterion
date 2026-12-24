@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -214,7 +215,14 @@ func (e *Engine) executeWithResources(ctx context.Context, rs *runState, node ir
 		if _, tool := node.(*ir.ToolNode); tool && err != nil {
 			err = &model.ToolExecutionError{Cause: err}
 		}
-		return output, schemaExecutionError(node, err)
+		// The engine stamps, publishes and checkpoints the map a node hands
+		// back, so it takes its own: the executor's map stays the executor's.
+		// One that answers two calls with one map — a backend replaying a
+		// stored result, a fixture returning a field — would otherwise write
+		// an output the run already published, in a later call, while a
+		// sibling branch's checkpoint encodes it. The top level is enough:
+		// every engine write on a node output is a top-level key.
+		return maps.Clone(output), schemaExecutionError(node, err)
 	}
 	scope := e.resourceScope
 	if scope == nil {

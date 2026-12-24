@@ -104,7 +104,10 @@ var ErrUsageCapped = errors.New("runtime: usage cap reached")
 // plugs in real providers.
 type NodeExecutor interface {
 	// Execute runs the given node with the provided input and returns its
-	// output. For terminal nodes (done/fail) this is never called.
+	// output. For terminal nodes (done/fail) this is never called. The engine
+	// keeps its own copy of the returned map's top level: an implementation
+	// may return the same map again or rewrite its keys later, while the
+	// values under them stay shared with the engine and must not change.
 	Execute(ctx context.Context, node ir.Node, input map[string]any) (map[string]any, error)
 }
 
