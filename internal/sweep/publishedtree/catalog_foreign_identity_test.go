@@ -123,6 +123,7 @@ var catalogHostAllowlist = map[string]string{
 	"buildd.bk.fabrique.social.gouv.fr":                     "this project's own build host, named in its runbooks",
 	"sentry2.fabrique.social.gouv.fr":                       "this project's own error-reporting host, named in its runbooks",
 	"iterion-app-boite-a-idees.ovh.fabrique.social.gouv.fr": "this project's own demo deployment, named in a runbook",
+	"pic.sg.social.gouv.fr":                                 "the organisation's GitLab this project's main is delivered to, named in its delivery runbook",
 	"evil.fabrique.social.gouv.fr":                          "a deliberately hostile URL in a security doc's worked example",
 
 	// Model providers and agent runtimes the bots talk to or document.
