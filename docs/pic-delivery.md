@@ -21,36 +21,65 @@ commits.
 
 [`scripts/pic/deliver.sh`](../scripts/pic/deliver.sh) fetches `origin/main`
 and `pic/main` and reads both tips once. It then replays each `main` commit
-the PIC lacks onto the PIC's tip:
+the PIC lacks onto the PIC's tip. A replay is written byte by byte:
 
-- **Unchanged from the source commit:** the tree, the author, the author date
-  and the message. The message gains one last line,
-  `GitHub-Commit: <source sha>`.
+- **Copied from the source commit:** the tree and the author line, as
+  stored. The message is copied without its trailing blank lines, then gains
+  one last line, `GitHub-Commit: <source sha>`. That line joins a final
+  trailer block, and is a paragraph of its own otherwise.
 - **The committer** is the operator delivering.
 - **The signature** is the operator's OpenPGP key (`user.signingkey`, or
   `--key`).
-- **The parents** are the PIC counterparts of the source parents, so a merge
-  commit replays too.
+- **The parents** are the PIC counterparts of the source parents: the
+  replay made in the same run, or the commit itself when the PIC holds it as
+  is. A merge commit therefore replays too, as long as its parents were
+  delivered in the same run or are on the PIC unchanged.
 
 The last line is how the next delivery finds where the previous one stopped.
 It is also how a reader maps a PIC commit back to GitHub:
 
 ```sh
 git cat-file commit <pic sha> | tail -n1      # → GitHub-Commit: <github sha>
-git log pic/main --format=%H --grep='^GitHub-Commit: <github sha>$'
+git rev-list pic/main | while read -r c; do
+  [ "$(git cat-file commit "$c" | tail -n1)" = "GitHub-Commit: <github sha>" ] && echo "$c"
+done
 ```
 
-A source tag on a delivered commit that the PIC lacks is recreated on the
-PIC's counterpart. An annotated tag keeps its message and becomes a tag
-signed by the operator. A lightweight tag stays lightweight.
+**What the PIC's tip is trusted for.** The script accepts the tip in one of
+two forms. It can be a commit of GitHub's `main` itself, like the first
+mirror. It can also be a replay that passes the checks below and is signed
+by the delivery key, or by a key passed with `--accept-key`. A signature
+covers the hashes of the parents, so a trusted tip vouches for the whole PIC
+history beneath it. A commit pushed to the PIC by anyone else is refused,
+even one that copies a replay exactly but is not signed by an accepted key.
 
-Before pushing, the script reads every object it wrote back from the object
-database and refuses the delivery on any difference. It checks the tree,
-the parents, the author line, the message, the last line, the committer, a
-good signature by the expected key, the new tip's tree against
-`origin/main`'s, and each tag's target, name and signature. The push is
-atomic and never forces: if the PIC branch moved after the fetch, or one of
-the tags appeared there, the whole delivery is refused.
+A source tag on a delivered commit that the PIC lacks is recreated on the
+PIC's counterpart. An annotated tag keeps its message, cut before its own
+signature the way git cuts it (at the last signature block), and becomes a
+tag signed by the operator. A lightweight tag stays lightweight. A tag that
+cannot be placed is reported as a warning and left alone, and never stops
+the commits. That covers four cases: the PIC already holds it on another
+commit, it tags another tag, it is not a tag object, or its commit was
+delivered by an earlier run.
+
+Before pushing, the script reads back every object it wrote and refuses the
+delivery on any difference:
+
+- **Each commit:** exactly the headers `tree`, `parent`…, `author`,
+  `committer` and `gpgsig`; the source's tree and author line; the expected
+  parents; the operator as committer; the message, which must be the
+  source's followed by the `GitHub-Commit:` line; and one good signature by
+  the delivery key.
+- **The new tip:** it holds `origin/main`'s tree and descends from the PIC's
+  tip.
+- **Each tag:** its headers, its message, and its signature.
+
+Git runs with replace refs ignored, and every check runs the signing program
+the script resolved. A repository with grafts, or a shallow one, is refused.
+
+The push is atomic and never follows tags. It leases the PIC branch on the
+tip read at the start, so the whole delivery is refused if the branch moved
+since then, in either direction, or if one of the tags appeared on the PIC.
 
 ## Once per operator
 
@@ -62,9 +91,12 @@ the tags appeared there, the whole delivery is refused.
 3. **The email.** Add the committer email (`git var GIT_COMMITTER_IDENT`) to
    the same account and confirm it. It must also be a user id of the key:
    the script refuses otherwise, since GitLab would not verify the commits.
-4. **The key type.** OpenPGP only (`gpg.format` unset or `openpgp`): RSA ≥
-   3072 or P-384 until GnuPG signs post-quantum, never Ed25519
+4. **The key type.** OpenPGP only (`gpg.format` unset or `openpgp`). Every
+   key able to sign must be RSA ≥ 3072 or ECDSA P-384/P-521: the script
+   refuses an Ed25519 or a smaller key unless `--allow-weak-key` is passed
    ([pq-crypto](../.agents/skills/pq-crypto/SKILL.md)).
+5. **After a key rotation**, the PIC's tip is signed by the previous key:
+   pass it once with `--accept-key <previous fingerprint>`.
 
 ## Deliver
 
@@ -73,25 +105,29 @@ From a checkout of this repository, on the operator's machine. SSH and
 not do.
 
 ```sh
-task pic:deliver            # replays and verifies, pushes nothing
-PUSH=1 task pic:deliver     # the same, then pushes
+task pic:deliver              # replays and verifies, pushes nothing
+task pic:deliver -- --push    # the same, then pushes
 ```
 
 The output names every replay (`replay <github> -> <pic> <subject>`) and every
-tag, then `verified N commits and M tags`. Exit 0 means delivered, verified,
-or nothing to deliver; 1 means refused, and stderr says why; 2 is a usage
-error. A dry run and the push that follows sign at different times, so
-their SHAs may differ: only the pushed ones count.
+tag, then `verified N commits and M tags`. Warnings go to stderr. Exit 0
+means delivered, verified, or nothing to deliver; 1 means refused, and
+stderr says why; 2 is a usage error. A dry run and the push that follows sign
+at different times, so their SHAs may differ: only the pushed ones count.
 
 ## Refusals
 
 | stderr | cause and fix |
 |---|---|
 | `committer email … is not a user id of key …` | the git identity and the key disagree; deliver with the email the key names. |
+| `key … signs with …: use RSA >= 3072 or ECDSA P-384` | a weak signing key; change keys, or pass `--allow-weak-key` and say so. |
 | `pic/main … is neither a replay nor a commit of origin/main` | someone pushed to the PIC directly. Look at that commit before anything else. |
+| `pic/main … claims to replay … but is not a verified replay` | the PIC's tip carries a `GitHub-Commit:` line but fails a check or is not signed by an accepted key: a forged replay, or the previous key after a rotation (`--accept-key`). |
 | `… the source history was rewritten` | GitHub's `main` no longer contains the last delivered commit. |
-| `source commit … already ends with a GitHub-Commit line` | a GitHub message ends like a replay, so the next delivery could not tell them apart. |
-| `tag … is on pic at …, its delivered commit is …` | the PIC holds that tag elsewhere; decide which one is right before deleting either. |
+| `parent … is neither delivered by this run nor on pic/main as is` | a merge whose branch starts at a commit an earlier run delivered; not supported. |
+| `source commit … holds a NUL byte` / `declares a non-UTF-8 encoding` | a message the replay cannot copy exactly. |
+| `shallow repository` / `… rewrites parents` | deliver from a full clone without grafts. |
+| `push to pic refused: nothing was delivered` | the PIC branch moved during the run, or a tag appeared there; run again. |
 | `verification failed, nothing pushed` | the replay is wrong: a bug of the script, never something to push past. |
 
 ## State and limits
@@ -99,9 +135,8 @@ their SHAs may differ: only the pushed ones count.
 - The PIC history holds GitHub's own SHAs up to `50268816` (the first mirror
   push, 2026-12-24), and replays after it. Older commits keep the signatures
   they had on GitHub.
-- A full-history rewrite, re-signing everything, is planned. The parent
-  mapping already handles merges, but a mode that starts
-  from the root and force-replaces the PIC branch does not exist yet.
+- A full-history rewrite, re-signing everything, is planned. A mode that
+  starts from the root and force-replaces the PIC branch does not exist yet.
 - The tests are [`internal/picdeliver`](../internal/picdeliver/doc.go). They
   run the script, and one mutant of it per verification guard, against
-  scratch repositories with a throwaway key.
+  scratch repositories with throwaway keys.

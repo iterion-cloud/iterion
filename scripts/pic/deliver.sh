@@ -1,23 +1,27 @@
 #!/usr/bin/env bash
 # Delivers a branch of the source forge (GitHub) to a downstream forge (the
 # PIC GitLab) with each new commit re-signed by the operator, so the
-# downstream forge can verify it (docs/agents/workflow/pic-delivery.md).
+# downstream forge can verify it (docs/pic-delivery.md).
 #
-# A replayed commit keeps the tree, the author, the author date and the
-# message of its source commit, and ends with the line
-# "GitHub-Commit: <source sha>". Its committer is the operator, and it is
-# signed with the operator's OpenPGP key. Its parents are the target
-# counterparts of the source parents, so merge commits replay too. A source
-# tag on a delivered commit that the target lacks is recreated there: an
-# annotated tag as an annotated tag signed by the operator, a lightweight tag
-# as a lightweight tag.
+# A replay is written byte by byte: the source commit's tree and author line
+# as stored, its message without trailing blank lines followed by the line
+# "GitHub-Commit: <source sha>", the operator as committer, the target
+# counterparts of the source parents, and an OpenPGP signature by the
+# operator's key. A source tag on a delivered commit that the target lacks is
+# recreated there: an annotated tag as an annotated tag signed by the
+# operator, a lightweight tag as a lightweight tag.
 #
-# Every replayed object is checked again from the object database before the
-# push. The push never forces and is atomic: a target branch that moved since
-# the fetch, or a tag that appeared there, refuses the whole delivery.
+# The target tip is trusted only as an original source commit, or as a replay
+# that passes the same checks and is signed by the delivery key or a key
+# passed with --accept-key. Its signature covers its parents' hashes, so it
+# vouches for the whole target history. Every replayed object is checked
+# again from the object database before the push. The push is atomic, never
+# follows tags, and leases the target branch on the tip read at the start: a
+# branch that moved since, in any direction, refuses the whole delivery.
 #
 # Usage: scripts/pic/deliver.sh [--push] [--source-remote NAME]
 #          [--target-remote NAME] [--branch NAME] [--key KEY]
+#          [--accept-key FINGERPRINT]... [--allow-weak-key]
 # Without --push it replays and verifies, and pushes nothing.
 # Exit: 0 delivered, verified or nothing to deliver; 1 refused; 2 usage.
 set -euo pipefail
@@ -26,34 +30,47 @@ set -euo pipefail
 export GIT_NO_REPLACE_OBJECTS=1
 
 readonly trailer=GitHub-Commit
+readonly markers=("-----BEGIN PGP SIGNATURE-----" "-----BEGIN PGP MESSAGE-----" "-----BEGIN SIGNED MESSAGE-----" "-----BEGIN SSH SIGNATURE-----")
 
 die() {
 	printf 'deliver: %s\n' "$*" >&2
 	exit 1
 }
 
+warn() {
+	printf 'deliver: warning: %s\n' "$*" >&2
+}
+
 usage() {
-	printf '%s\n' "usage: scripts/pic/deliver.sh [--push] [--source-remote NAME] [--target-remote NAME] [--branch NAME] [--key KEY]" >&2
+	printf '%s\n' "usage: scripts/pic/deliver.sh [--push] [--source-remote NAME] [--target-remote NAME] [--branch NAME] [--key KEY] [--accept-key FINGERPRINT]... [--allow-weak-key]" >&2
 	exit 2
 }
 
-(( BASH_VERSINFO[0] >= 4 )) || die "bash >= 4 required (associative arrays), found $BASH_VERSION"
+(( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )) ||
+	die "bash >= 4.4 required, found $BASH_VERSION"
 
 push=false
+allow_weak=false
 source_remote=origin
 target_remote=pic
 branch=main
 key=
+accept=()
 while (( $# )); do
 	case $1 in
 	--push) push=true ;;
-	--source-remote | --target-remote | --branch | --key)
+	--allow-weak-key) allow_weak=true ;;
+	--source-remote | --target-remote | --branch | --key | --accept-key)
 		(( $# >= 2 )) || usage
 		case $1 in
 		--source-remote) source_remote=$2 ;;
 		--target-remote) target_remote=$2 ;;
 		--branch) branch=$2 ;;
 		--key) key=$2 ;;
+		--accept-key)
+			[[ $2 =~ ^([0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})$ ]] || die "--accept-key wants a full fingerprint, got '$2'"
+			accept+=("${2^^}")
+			;;
 		esac
 		shift
 		;;
@@ -63,36 +80,92 @@ while (( $# )); do
 done
 
 git rev-parse --git-dir >/dev/null || die "not inside a git repository"
+[[ $(git rev-parse --is-shallow-repository) == false ]] ||
+	die "shallow repository: parents past its boundary are invisible; deliver from a full clone"
+grafts=${GIT_GRAFT_FILE:-$(git rev-parse --git-path info/grafts)}
+[[ ! -s $grafts ]] || die "$grafts rewrites parents: deliver from a repository without grafts"
 
 glog() { git -c log.showSignature=false log "$@"; }
 
-# raw_message prints the message of commit $1 exactly as stored.
-raw_message() {
-	local obj
-	obj=$(git cat-file commit "$1"; printf x)
-	obj=${obj%x}
-	if [[ $obj != *$'\n\n'* ]]; then
-		return 0
+# printable drops the control characters a subject or a tag name could carry
+# to the operator's terminal.
+printable() { LC_ALL=C tr -d '\000-\037\177' <<<"$1"; }
+
+# load sets the variable named $1 to object $3 of kind $2, exactly as
+# stored: a command substitution alone would drop its final newlines.
+load() {
+	local -n _out=$1
+	_out=$(git cat-file "$2" "$3"; printf x)
+	_out=${_out%x}
+}
+
+# has_nul tells whether object $2 of kind $1 holds a NUL byte, which a shell
+# variable cannot carry.
+has_nul() {
+	local n
+	n=$(git cat-file "$1" "$2" | LC_ALL=C tr -dc '\000' | wc -c)
+	(( n > 0 ))
+}
+
+headers_of() { printf '%s' "${1%%$'\n\n'*}"; }
+
+message_of() {
+	if [[ $1 == *$'\n\n'* ]]; then
+		printf '%s' "${1#*$'\n\n'}"
 	fi
-	printf '%s' "${obj#*$'\n\n'}"
 }
 
-# author_line prints the author header of commit $1 exactly as stored.
-author_line() {
-	local obj
-	obj=$(git cat-file commit "$1")
-	obj=${obj%%$'\n\n'*}
-	grep -m1 '^author ' <<<"$obj"
-}
-
-# source_of prints the source sha a replayed commit $1 names on its last
-# line, or nothing for a commit that is not a replay.
+# source_of prints the source sha a replay names on its last line, or
+# nothing.
 source_of() {
-	local m line
-	m=$(raw_message "$1")
+	local obj m line
+	load obj commit "$1"
+	# $(...) drops the trailing newlines: the message without its
+	# trailing blank lines.
+	m=$(message_of "$obj")
 	line=${m##*$'\n'}
 	if [[ $line =~ ^$trailer:\ ([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
 		printf '%s' "${BASH_REMATCH[1]}"
+	fi
+}
+
+# replay_message prints the message of the replay of $2, whose message
+# without trailing blank lines is $1 (as $(message_of ...) gives it): the trailer line joins a final trailer
+# block, and is a paragraph of its own otherwise.
+replay_message() {
+	local m=$1 line="$trailer: $2" para joined=false l
+	if [[ -z $m ]]; then
+		printf '%s\n' "$line"
+		return
+	fi
+	if [[ $m == *$'\n\n'* ]]; then
+		para=${m##*$'\n\n'}
+		joined=true
+		while IFS= read -r l; do
+			[[ $l =~ ^[A-Za-z0-9][A-Za-z0-9-]*:\ . ]] || joined=false
+		done <<<"$para"
+	fi
+	if $joined; then
+		printf '%s\n%s\n' "$m" "$line"
+	else
+		printf '%s\n\n%s\n' "$m" "$line"
+	fi
+}
+
+# strip_signature prints a tag message without its signature: everything
+# before the LAST line that starts a signature block, as git's
+# parse_signed_buffer() cuts it.
+strip_signature() {
+	local m=$1 cut=-1 pfx rest
+	for pfx in "${markers[@]}"; do
+		if [[ $m == "$pfx"* ]] && (( cut < 0 )); then cut=0; fi
+		rest=${m%$'\n'"$pfx"*}
+		if [[ $rest != "$m" ]] && (( ${#rest} + 1 > cut )); then cut=$(( ${#rest} + 1 )); fi
+	done
+	if (( cut < 0 )); then
+		printf '%s' "$m"
+	else
+		printf '%s' "${m:0:cut}"
 	fi
 }
 
@@ -101,6 +174,9 @@ source_of() {
 format=$(git config --get gpg.format || true)
 [[ -z $format || $format == openpgp ]] || die "gpg.format=$format: only OpenPGP signing is supported"
 gpg=$(git config --get gpg.openpgp.program || git config --get gpg.program || printf gpg)
+# Every verification runs the program that signs, whatever order git would
+# read the two settings in.
+gitv() { git -c gpg.format=openpgp -c gpg.program="$gpg" -c gpg.openpgp.program="$gpg" "$@"; }
 key=${key:-$(git config --get user.signingkey || true)}
 [[ -n $key ]] || die "no signing key: pass --key or set user.signingkey"
 
@@ -110,6 +186,16 @@ mapfile -t fprs < <(awk -F: '$1 == "sec" { want = 1; next } $1 == "fpr" && want 
 (( ${#fprs[@]} == 1 )) || die "'$key' matches ${#fprs[@]} secret keys: pass a fingerprint"
 fpr=${fprs[0]}
 mapfile -t emails < <(awk -F: '$1 == "uid" && $2 != "r" { s = $10; sub(/.*</, "", s); sub(/>.*/, "", s); print tolower(s) }' <<<"$listing")
+# Each key able to sign must be RSA >= 3072 or ECDSA on P-384/P-521
+# (.agents/skills/pq-crypto/SKILL.md).
+mapfile -t weak < <(awk -F: '($1 == "sec" || $1 == "ssb") && $12 ~ /s/ && $2 !~ /[erdin]/ {
+	ok = ($4 == 1 && $3 >= 3072) || ($4 == 19 && ($17 == "nistp384" || $17 == "nistp521"))
+	if (!ok) print $5 " (algorithm " $4 ", " $3 " bits" ($17 != "" ? ", " $17 : "") ")"
+}' <<<"$listing")
+if (( ${#weak[@]} )) && ! $allow_weak; then
+	die "key $fpr signs with ${weak[*]}: use RSA >= 3072 or ECDSA P-384, or pass --allow-weak-key"
+fi
+accepted=("$fpr" "${accept[@]}")
 
 ident=$(git var GIT_COMMITTER_IDENT)
 committer_email=${ident##*<}
@@ -129,30 +215,75 @@ git fetch --quiet --no-tags "$target_remote" "+refs/heads/$branch:refs/remotes/$
 S=$(git rev-parse --verify --quiet "refs/remotes/$source_remote/$branch^{commit}") || die "no $source_remote/$branch"
 P=$(git rev-parse --verify --quiet "refs/remotes/$target_remote/$branch^{commit}") || die "no $target_remote/$branch"
 
-# to_target maps a source commit to its counterpart on the target: itself
-# when the target holds the source commit as is, its replay otherwise.
-declare -A to_target=()
-while IFS=$'\t' read -r c src; do
-	if [[ -n $src ]]; then
-		to_target[$src]=$c
-	else
-		to_target[$c]=$c
-	fi
-done < <(glog --format='%H%x1f%B%x1e' "$P" | awk -v RS=$'\x1e' -v FS=$'\x1f' -v key="$trailer: " '
-	{
-		sub(/^\n/, "")
-		if ($1 == "") next
-		n = split($2, lines, "\n")
-		last = ""
-		for (i = n; i > 0; i--) if (lines[i] != "") { last = lines[i]; break }
-		v = ""
-		if (index(last, key) == 1) {
-			v = substr(last, length(key) + 1)
-			if (v !~ /^[0-9a-f]+$/ || (length(v) != 40 && length(v) != 64)) v = ""
-		}
-		print $1 "\t" v
-	}')
+# --- Checks shared by the target tip and the new replays ---------------------
 
+failures=()
+fail() { failures+=("$*"); }
+
+# signed_by checks that object $2 of kind $1 (commit|tag) carries one good
+# OpenPGP signature, by one of the fingerprints that follow.
+signed_by() {
+	local kind=$1 obj=$2 out line f
+	shift 2
+	if ! out=$(gitv "verify-$kind" --raw "$obj" 2>&1); then
+		fail "$kind $obj: signature does not verify"
+		return
+	fi
+	mapfile -t line < <(awk '$2 == "VALIDSIG" { print $3 " " $NF }' <<<"$out")
+	if (( ${#line[@]} != 1 )); then
+		fail "$kind $obj: ${#line[@]} valid signatures, want 1"
+		return
+	fi
+	for f in "$@"; do
+		[[ " ${line[0]} " == *" $f "* ]] && return
+	done
+	fail "$kind $obj: signed by ${line[0]}, not by $*"
+}
+
+# check_replay checks that commit $1 is the replay of source commit $2:
+# headers tree, parent..., author, committer, gpgsig and nothing else; the
+# source's tree and author line; the replay message; one good signature by
+# one of the fingerprints after $4. $3 is the expected parent list, or "-"
+# to leave parents unchecked; $4 the expected committer line, or "-".
+check_replay() {
+	local n=$1 c=$2 want_parents=$3 want_committer=$4 nr cr nh ch keys want_keys p parents m got line
+	shift 4
+	[[ $(git cat-file -t "$n" 2>/dev/null) == commit ]] || { fail "replay $n of $c is not a commit"; return; }
+	load nr commit "$n"
+	load cr commit "$c"
+	nh=$(headers_of "$nr")
+	ch=$(headers_of "$cr")
+	keys=$(awk '!/^ / { printf "%s ", $1 }' <<<"$nh")
+	parents=$(awk '$1 == "parent" && !/^ / { printf "%s ", $2 }' <<<"$nh")
+	want_keys="tree "
+	for p in $parents; do want_keys+="parent "; done
+	want_keys+="author committer gpgsig "
+	[[ $keys == "$want_keys" ]] || fail "replay $n of $c: headers are '$keys', want '$want_keys'"
+	[[ $(grep -m1 '^tree ' <<<"$nh") == "$(grep -m1 '^tree ' <<<"$ch")" ]] || fail "replay $n of $c: tree differs"
+	if [[ $want_parents != - && $parents != "$want_parents" ]]; then
+		fail "replay $n of $c: parents '$parents', want the target counterparts '$want_parents'"
+	fi
+	[[ $(grep -m1 '^author ' <<<"$nh") == "$(grep -m1 '^author ' <<<"$ch")" ]] || fail "replay $n of $c: author line differs"
+	if [[ $want_committer != - && $(grep -m1 '^committer ' <<<"$nh") != "$want_committer" ]]; then
+		fail "replay $n of $c: committer is not $want_committer"
+	fi
+	# Read against the specification, not replay_message: a defect there
+	# would otherwise pass on both sides.
+	m=$(message_of "$cr")
+	got=$(message_of "$nr"; printf x)
+	got=${got%x}
+	line="$trailer: $c"$'\n'
+	if [[ -z $m ]]; then
+		[[ $got == "$line" ]] || fail "replay $n of $c: message is not its $trailer line"
+	elif [[ $got != "$m"$'\n'"$line" && $got != "$m"$'\n\n'"$line" ]]; then
+		fail "replay $n of $c: message is not the source message followed by its $trailer line"
+	fi
+	signed_by commit "$n" "$@"
+}
+
+# --- The base ------------------------------------------------------------------
+
+declare -A to_target=()
 G0=$(source_of "$P")
 if [[ -z $G0 ]]; then
 	G0=$P
@@ -162,54 +293,59 @@ else
 	git cat-file -e "$G0^{commit}" 2>/dev/null || die "$target_remote/$branch $P replays source commit $G0, which this repository lacks"
 	git merge-base --is-ancestor "$G0" "$S" ||
 		die "$G0, the last delivered commit, is not an ancestor of $source_remote/$branch $S: the source history was rewritten"
+	check_replay "$P" "$G0" - - "${accepted[@]}"
+	if (( ${#failures[@]} )); then
+		printf 'deliver: %s/%s %s claims to replay %s but is not a verified replay:\n' "$target_remote" "$branch" "$P" "$G0" >&2
+		printf '  %s\n' "${failures[@]}" >&2
+		exit 1
+	fi
 fi
-[[ $(git rev-parse "$G0^{tree}") == "$(git rev-parse "$P^{tree}")" ]] ||
-	die "$target_remote/$branch $P and the source commit $G0 it stands for hold different trees"
+to_target[$G0]=$P
+
+# counterpart prints the target commit standing for source commit $1: its
+# replay in this run, the target tip for G0, or the commit itself when the
+# target history holds it as is.
+counterpart() {
+	if [[ -n ${to_target[$1]:-} ]]; then
+		printf '%s' "${to_target[$1]}"
+	elif git merge-base --is-ancestor "$1" "$P" 2>/dev/null; then
+		printf '%s' "$1"
+	fi
+}
 
 printf 'deliver: %s/%s %s stands for %s; %s/%s is %s\n' "$target_remote" "$branch" "${P:0:12}" "${G0:0:12}" "$source_remote" "$branch" "${S:0:12}"
 
-# --- Replay ------------------------------------------------------------------
+# --- Replay ----------------------------------------------------------------------
 
 mapfile -t todo < <(git rev-list --reverse --topo-order "$G0..$S")
 src_list=()
 new_list=()
+parent_list=()
 for c in "${todo[@]}"; do
-	[[ -z $(source_of "$c") ]] || die "source commit $c already ends with a $trailer line: its replay would be ambiguous"
-	obj=$(git cat-file commit "$c"; printf x)
-	obj=${obj%x}
-	headers=${obj%%$'\n\n'*}
-	grep -q '^encoding ' <<<"$headers" && die "source commit $c declares a non-UTF-8 encoding"
-	author=$(grep -m1 '^author ' <<<"$headers")
-	author=${author#author }
-	tz=${author##* }
-	rest=${author% *}
-	ts=${rest##* }
-	rest=${rest% *}
-	email=${rest##*<}
-	email=${email%>}
-	name=${rest% <*}
-	pargs=()
-	for p in $(glog -1 --format=%P "$c"); do
-		[[ -n ${to_target[$p]:-} ]] || die "parent $p of $c has no counterpart on $target_remote/$branch"
-		pargs+=(-p "${to_target[$p]}")
+	has_nul commit "$c" && die "source commit $c holds a NUL byte"
+	load cr commit "$c"
+	ch=$(headers_of "$cr")
+	grep -q '^encoding ' <<<"$ch" && die "source commit $c declares a non-UTF-8 encoding"
+	parents=
+	mapfile -t src_parents < <(awk '$1 == "parent" && !/^ / { print $2 }' <<<"$ch")
+	for p in "${src_parents[@]}"; do
+		cp=$(counterpart "$p")
+		[[ -n $cp ]] || die "parent $p of $c is neither delivered by this run nor on $target_remote/$branch as is (a merge across deliveries is not supported)"
+		parents+="$cp "
 	done
-	m=$(raw_message "$c")
-	while [[ $m == *$'\n' ]]; do m=${m%$'\n'}; done
-	last=${m##*$'\n'}
-	if [[ -z $m ]]; then
-		msg="$trailer: $c"$'\n'
-	elif [[ $last =~ ^[A-Za-z0-9-]+:\  ]]; then
-		msg="$m"$'\n'"$trailer: $c"$'\n'
-	else
-		msg="$m"$'\n\n'"$trailer: $c"$'\n'
-	fi
-	tree=$(git rev-parse "$c^{tree}")
-	n=$(printf '%s' "$msg" | GIT_AUTHOR_NAME=$name GIT_AUTHOR_EMAIL=$email GIT_AUTHOR_DATE="$ts $tz" \
-		git commit-tree "$tree" "${pargs[@]}" -S"$key" -F -) || die "commit-tree for $c failed"
+	payload=$(grep -m1 '^tree ' <<<"$ch")$'\n'
+	for p in $parents; do payload+="parent $p"$'\n'; done
+	payload+=$(grep -m1 '^author ' <<<"$ch")$'\n'"committer $ident"$'\n\n'
+	payload+=$(replay_message "$(message_of "$cr")" "$c"; printf x)
+	payload=${payload%x}
+	sig=$(printf '%s' "$payload" | "$gpg" -bsau "$key") || die "signing the replay of $c failed"
+	object=${payload%%$'\n\n'*}$'\n'"gpgsig ${sig//$'\n'/$'\n' }"$'\n\n'${payload#*$'\n\n'}
+	n=$(printf '%s' "$object" | git hash-object -t commit -w --stdin) || die "writing the replay of $c failed"
 	to_target[$c]=$n
 	src_list+=("$c")
 	new_list+=("$n")
-	printf 'deliver: replay %s -> %s %s\n' "${c:0:12}" "${n:0:12}" "$(glog -1 --format=%s "$c")"
+	parent_list+=("$parents")
+	printf 'deliver: replay %s -> %s %s\n' "${c:0:12}" "${n:0:12}" "$(printable "$(glog -1 --format=%s "$c")")"
 done
 tip=${to_target[$S]}
 
@@ -225,105 +361,87 @@ while read -r oid ref; do
 	if [[ $name == *'^{}' ]]; then tgt_peel[${name%'^{}'}]=$oid; else tgt_obj[$name]=$oid; fi
 done < <(git ls-remote --tags "$target_remote")
 
+tr=
+sr=
 tag_names=()
 tag_objs=()
 tag_commits=()
+tag_srcs=()
 skipped=0
 while IFS= read -r name; do
 	[[ -n $name ]] || continue
 	obj=${src_obj[$name]}
 	peel=${src_peel[$name]:-$obj}
-	want=${to_target[$peel]:-}
+	want=$(counterpart "$peel")
 	if [[ -z $want ]]; then
-		skipped=$((skipped + 1))
+		if git merge-base --is-ancestor "$peel" "$G0" 2>/dev/null; then
+			warn "tag $(printable "$name") is on $peel, delivered before this run: not recreated"
+		else
+			skipped=$((skipped + 1))
+		fi
 		continue
 	fi
 	if [[ -n ${tgt_obj[$name]:-} ]]; then
 		have=${tgt_peel[$name]:-${tgt_obj[$name]}}
-		[[ $have == "$want" ]] || die "tag $name is on $target_remote at $have, its delivered commit is $want"
+		[[ $have == "$want" ]] ||
+			warn "tag $(printable "$name") is on $target_remote at $have, its delivered commit is $want: left as is"
 		continue
 	fi
 	if [[ $peel == "$obj" ]]; then
 		tag_names+=("$name")
 		tag_objs+=("$want")
 		tag_commits+=("$want")
-		printf 'deliver: tag %s -> %s (lightweight)\n' "$name" "${want:0:12}"
+		tag_srcs+=("$obj")
+		printf 'deliver: tag %s -> %s (lightweight)\n' "$(printable "$name")" "${want:0:12}"
 		continue
 	fi
-	git cat-file -e "$obj" 2>/dev/null ||
+	if ! git cat-file -e "$obj" 2>/dev/null; then
 		git fetch --quiet --no-tags --no-write-fetch-head "$source_remote" "refs/tags/$name" ||
-		die "fetch tag $name from $source_remote failed"
-	[[ $(git cat-file -t "$obj") == tag ]] || die "tag $name: $obj is not a tag object"
-	raw=$(git cat-file tag "$obj"; printf x)
-	raw=${raw%x}
-	theaders=${raw%%$'\n\n'*}
-	{ grep -qx "object $peel" <<<"$theaders" && grep -qx 'type commit' <<<"$theaders"; } ||
-		die "tag $name does not tag commit $peel directly"
-	tmsg=
-	if [[ $raw == *$'\n\n'* ]]; then
-		tmsg=$(printf '%s' "${raw#*$'\n\n'}" | awk '/^-----BEGIN (PGP SIGNATURE|SSH SIGNATURE|SIGNED MESSAGE)-----$/ { exit } { print }'; printf x)
-		tmsg=${tmsg%x}
+			die "fetch tag $name from $source_remote failed"
 	fi
+	if [[ $(git cat-file -t "$obj") != tag ]] || has_nul tag "$obj"; then
+		warn "tag $(printable "$name"): $obj is not a plain tag object: not recreated"
+		continue
+	fi
+	load tr tag "$obj"
+	th=$(headers_of "$tr")
+	if ! grep -qx "object $peel" <<<"$th" || ! grep -qx 'type commit' <<<"$th"; then
+		warn "tag $(printable "$name") does not tag commit $peel directly: not recreated"
+		continue
+	fi
+	tmsg=$(message_of "$tr"; printf x)
+	tmsg=$(strip_signature "${tmsg%x}"; printf x)
+	tmsg=${tmsg%x}
 	payload="object $want"$'\n'"type commit"$'\n'"tag $name"$'\n'"tagger $ident"$'\n\n'"$tmsg"
 	sig=$(printf '%s' "$payload" | "$gpg" -bsau "$key") || die "signing tag $name failed"
-	tobj=$(printf '%s%s\n' "$payload" "$sig" | git mktag) || die "mktag for tag $name failed"
+	tobj=$(printf '%s%s\n' "$payload" "$sig" | git mktag) || die "writing tag $name failed"
 	tag_names+=("$name")
 	tag_objs+=("$tobj")
 	tag_commits+=("$want")
-	printf 'deliver: tag %s -> %s (signed %s)\n' "$name" "${want:0:12}" "${tobj:0:12}"
+	tag_srcs+=("$obj")
+	printf 'deliver: tag %s -> %s (signed %s)\n' "$(printable "$name")" "${want:0:12}" "${tobj:0:12}"
 done < <(printf '%s\n' "${!src_obj[@]}" | LC_ALL=C sort)
 
 # --- Verify what was written, from the object database -----------------------
 
-failures=()
-fail() { failures+=("$*"); }
-
-# signed_by checks that object $2 of kind $1 (commit|tag) carries a good
-# OpenPGP signature by the delivery key.
-signed_by() {
-	local out line
-	if ! out=$(git "verify-$1" --raw "$2" 2>&1); then
-		fail "$1 $2: signature does not verify"
-		return
-	fi
-	mapfile -t line < <(awk '$2 == "VALIDSIG" { print $3 " " $NF }' <<<"$out")
-	if (( ${#line[@]} != 1 )); then
-		fail "$1 $2: ${#line[@]} valid signatures, want 1"
-		return
-	fi
-	[[ " ${line[0]} " == *" $fpr "* ]] || fail "$1 $2: signed by ${line[0]}, not by $fpr"
-}
-
 for i in "${!src_list[@]}"; do
-	c=${src_list[i]}
-	n=${new_list[i]}
-	[[ $(git cat-file -t "$n") == commit ]] || { fail "replay $n of $c is not a commit"; continue; }
-	[[ $(git rev-parse "$n^{tree}") == "$(git rev-parse "$c^{tree}")" ]] || fail "replay $n of $c: tree differs"
-	want_parents=
-	for p in $(glog -1 --format=%P "$c"); do want_parents+="${to_target[$p]} "; done
-	[[ "$(glog -1 --format=%P "$n") " == "$want_parents" ]] || fail "replay $n of $c: parents are not the target counterparts"
-	[[ $(author_line "$n") == "$(author_line "$c")" ]] ||
-		fail "replay $n of $c: author line differs"
-	[[ $(source_of "$n") == "$c" ]] || fail "replay $n of $c: last line does not name $c"
-	m=$(raw_message "$c")
-	while [[ $m == *$'\n' ]]; do m=${m%$'\n'}; done
-	[[ $(raw_message "$n") == "$m"* ]] || fail "replay $n of $c: message is not the source message"
-	[[ $(glog -1 --format='%ce' "$n") == "$committer_email" ]] || fail "replay $n of $c: committer is not $committer_email"
-	signed_by commit "$n"
+	check_replay "${new_list[i]}" "${src_list[i]}" "${parent_list[i]}" "committer $ident" "$fpr"
 done
-if (( ${#src_list[@]} )); then
-	[[ $(git rev-parse "$tip^{tree}") == "$(git rev-parse "$S^{tree}")" ]] || fail "new tip $tip does not hold $source_remote/$branch's tree"
-	git merge-base --is-ancestor "$P" "$tip" || fail "new tip $tip does not descend from $target_remote/$branch $P"
-fi
+[[ $(git rev-parse "$tip^{tree}") == "$(git rev-parse "$S^{tree}")" ]] || fail "new tip $tip does not hold $source_remote/$branch's tree"
+[[ $tip == "$P" ]] || git merge-base --is-ancestor "$P" "$tip" || fail "new tip $tip does not descend from $target_remote/$branch $P"
 for i in "${!tag_names[@]}"; do
 	name=${tag_names[i]}
 	tobj=${tag_objs[i]}
 	[[ $tobj == "${tag_commits[i]}" ]] && continue
-	raw=$(git cat-file tag "$tobj")
-	theaders=${raw%%$'\n\n'*}
-	grep -qx "object ${tag_commits[i]}" <<<"$theaders" || fail "tag $name: $tobj does not point at ${tag_commits[i]}"
-	grep -qx "tag $name" <<<"$theaders" || fail "tag $name: $tobj carries another name"
-	signed_by tag "$tobj"
+	load tr tag "$tobj"
+	load sr tag "${tag_srcs[i]}"
+	[[ $(headers_of "$tr") == "object ${tag_commits[i]}"$'\n'"type commit"$'\n'"tag $name"$'\n'"tagger $ident" ]] ||
+		fail "tag $name: $tobj headers are not object ${tag_commits[i]}, its name and the operator as tagger"
+	tm=$(message_of "$tr"; printf x)
+	sm=$(message_of "$sr"; printf x)
+	[[ "$(strip_signature "${tm%x}"; printf x)" == "$(strip_signature "${sm%x}"; printf x)" ]] ||
+		fail "tag $name: $tobj message is not the source tag's"
+	signed_by tag "$tobj" "$fpr"
 done
 if (( ${#failures[@]} )); then
 	printf 'deliver: verification failed, nothing pushed:\n' >&2
@@ -334,7 +452,11 @@ fi
 # --- Push ----------------------------------------------------------------------
 
 refspecs=()
-[[ $tip != "$P" ]] && refspecs+=("$tip:refs/heads/$branch")
+lease=()
+if [[ $tip != "$P" ]]; then
+	refspecs+=("$tip:refs/heads/$branch")
+	lease=("--force-with-lease=refs/heads/$branch:$P")
+fi
 for i in "${!tag_names[@]}"; do
 	refspecs+=("${tag_objs[i]}:refs/tags/${tag_names[i]}")
 done
@@ -348,5 +470,6 @@ if ! $push; then
 	printf 'deliver: dry run, nothing pushed (pass --push to deliver)\n'
 	exit 0
 fi
-git push --atomic --quiet "$target_remote" "${refspecs[@]}" || die "push to $target_remote refused"
+git push --atomic --no-follow-tags --quiet "${lease[@]}" "$target_remote" "${refspecs[@]}" ||
+	die "push to $target_remote refused: nothing was delivered"
 printf 'deliver: pushed %s to %s/%s\n' "${tip:0:12}" "$target_remote" "$branch"
