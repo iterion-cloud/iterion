@@ -62,8 +62,10 @@ parents, so a trusted tip vouches for the whole PIC history beneath it. Any
 other commit pushed to the PIC is refused, even one that copies a replay
 exactly but is not signed so.
 
-The clone also records the last tip it delivered, under
-`refs/pic-delivery/pic/main`, after each push (never after a dry run). Two
+The clone also records the last tip it delivered, in its own config
+(`pic-delivery.pic/main.tip`), after each `--push` run: a push, or a run with
+nothing to deliver; never after a dry run. No fetch, refspec or tag can write
+or shadow a config key, as they could a ref. Two
 PIC tips are refused against that record. One that does not descend from it:
 someone moved the branch back, and the next run would replay those commits a
 second time. And a commit of GitHub's `main` pushed after it: its commits
@@ -105,11 +107,13 @@ delivery on any difference:
 - **Each tag:** its headers, its message, and its signature.
 
 Git runs with replace refs ignored and in the C locale, and every OpenPGP
-check runs the signing program the script resolved; a signature in another
+check runs the signing program the script resolved, with no minimum trust
+level (the accepted fingerprints decide, not the keyring's ownertrust); a signature in another
 format yields no OpenPGP signature, and is refused as such. Replays and tags
 are signed over SHA-512 whatever `gpg.conf` says, by the key or the subkey
 `user.signingkey` names (an exact `<subkey>!` included). A repository with grafts, a
-shallow one, a SHA-256 one, and a `pic` remote set as a mirror are refused.
+shallow one, a SHA-256 one, and a `pic` remote set as a push mirror
+(`remote.pic.mirror`) are refused.
 
 The push is atomic and never follows tags. It leases the PIC branch on the
 tip read at the start, so the whole delivery is refused if the branch moved
@@ -136,19 +140,25 @@ since then, in either direction, or if one of the tags appeared on the PIC.
    reads the PIC's tip by its signature. While the previous key is neither
    expired nor revoked, pass it there with `--accept-key <previous
    fingerprint>`. Once it is, no option makes that signature count: record
-   the tip in that clone instead, after inspecting it (step 6, with
-   `git rev-parse pic/main`). Inspecting means: `git verify-commit --raw
-   <sha>` shows `VALIDSIG` with the previous key's fingerprint and
-   `EXPKEYSIG` (an expiry), no `REVKEYSIG` or `KEYREVOKED` (a revocation:
-   ask why before trusting anything it signed), and the commit's tree is
-   GitHub's (`git diff <sha> <its GitHub-Commit sha>` prints nothing).
+   the tip in that clone instead, after inspecting it (step 6), with the
+   exact sha you inspected, the one the refusal names. Never take it from
+   `git rev-parse pic/main`: a tag of that name would shadow the branch.
+   Recording a tip vouches for all the history beneath it, so inspecting
+   means four things. `git verify-commit --raw <sha>` shows `VALIDSIG` with
+   the previous key's fingerprint and `EXPKEYSIG` (an expiry), and no
+   `REVKEYSIG` or `KEYREVOKED` (a revocation: ask why before trusting
+   anything it signed). The commit's tree is GitHub's: `git diff <sha> <its
+   GitHub-Commit sha>` prints nothing. And its parents are the ones you
+   expect: `git cat-file commit <sha>` lists as many `parent` lines as its
+   GitHub commit has, the first being a delivery you already trust.
 6. **The delivery record**, once per clone, before its first delivery:
-   `git update-ref refs/pic-delivery/pic/main <sha> ""`. The empty value
-   refuses to overwrite a record already there. `<sha>` is
+   `git config --local --get pic-delivery.pic/main.tip || git config --local pic-delivery.pic/main.tip <sha>`,
+   which leaves a record already there untouched. `<sha>` is
    `50268816243bde9fa0f7f8e179503e39bd96e765` (the first mirror push) until
    a delivery has happened; after that, the PIC's tip once inspected
    (step 5). Seeding a later clone with the first mirror push would let a
-   tip moved back to an earlier delivery pass.
+   tip moved back to an earlier delivery pass, and no seed can catch a
+   rewind made before it.
 
 ## Deliver
 
@@ -174,7 +184,7 @@ at different times, so their SHAs may differ: only the pushed ones count.
 | `committer email … is not a user id of key …` | the git identity and the key disagree; deliver with the email the key names. |
 | `key … signs with …: use RSA >= 3072 or ECDSA P-384` | a weak signing key; change keys, or pass `--allow-weak-key` and say so. |
 | `pic/main … is neither a replay nor a commit of origin/main` | someone pushed to the PIC directly. Look at that commit before anything else. |
-| `pic/main … claims to replay … but is not a verified replay` | the PIC's tip carries a `GitHub-Commit:` line but fails a check. `signed by …, not by …`: a key you have not accepted; if it is a previous key of yours, `--accept-key` (step 5), otherwise a forgery. `0 valid signatures`: unsigned, signed in another format, or by a key missing from your keyring; import the previous key if it is yours, otherwise a forgery. `the signature does not verify now`: an expired or revoked key (step 5). `weak digest`: signed over SHA-1 or weaker; a forgery unless you know who signed it so, then record it after inspecting it (step 6). Any other line: a forgery. |
+| `pic/main … claims to replay … but is not a verified replay` | the PIC's tip carries a `GitHub-Commit:` line but fails a check. `signed by …, not by …`: a key you have not accepted; if it is a previous key of yours, `--accept-key` (step 5), otherwise a forgery. `0 valid signatures`: unsigned, signed in another format, or by a key missing from your keyring; import the previous key if it is yours, otherwise a forgery. `the signature does not verify now`: an expired or revoked key (step 5). `weak digest`: signed over SHA-1, RIPEMD-160 or SHA-224; a forgery unless you know who signed it so. Then record that exact tip after inspecting it (step 6): it is trusted by its identity from then on, never by that signature. Any other line: a forgery. |
 | `pic/main … does not descend from the last delivery recorded here` | the PIC branch was moved back or rewritten since this clone's last push. Inspect it; `--accept-tip <sha>` if it is right. |
 | `pic/main … is a commit of origin/main pushed after the last delivery recorded here` | someone pushed GitHub's commits to the PIC directly. Inspect it; `--accept-tip <sha>` delivers on top of it, leaving those commits unsigned. |
 | `--accept-tip … is not pic/main …` | the pin names another commit than the PIC's tip: the branch moved since you inspected it. |

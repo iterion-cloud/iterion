@@ -12,8 +12,8 @@
 # operator, a lightweight tag as a lightweight tag.
 #
 # The target tip is trusted in one of three forms: the exact commit this
-# clone recorded (refs/pic-delivery/<remote>/<branch>, written after each
-# push, or by the operator), an original source commit, or a replay that
+# clone recorded (the local config key pic-delivery.<remote>/<branch>.tip,
+# written after each push, or by the operator; no fetch writes there), an original source commit, or a replay that
 # passes the same checks and carries a signature that verifies now, over a
 # strong digest, by the delivery key or a key passed with --accept-key. No
 # signature is ever forgiven: a tip whose key has since expired is trusted by
@@ -105,8 +105,10 @@ grafts=${GIT_GRAFT_FILE:-$(git rev-parse --git-path info/grafts)}
 	die "a SHA-256 repository signs commits under gpgsig-sha256, which this script does not write"
 [[ $(git config --type=bool --get "remote.$target_remote.mirror" || true) != true ]] ||
 	die "remote.$target_remote.mirror is set: a mirror push cannot take the delivery's refspecs; unset it"
-markref=refs/pic-delivery/$target_remote/$branch
-git check-ref-format "$markref" || die "'$target_remote' and '$branch' do not make a valid ref name"
+git check-ref-format "refs/remotes/$target_remote/$branch" || die "'$target_remote' and '$branch' do not make a valid ref name"
+# The record lives in the repository's own config: a ref would be one a
+# fetch, a mirror refspec or a tag of the same name could write or shadow.
+markkey=pic-delivery.$target_remote/$branch.tip
 
 glog() { git -c log.showSignature=false log "$@"; }
 
@@ -210,7 +212,7 @@ format=$(git config --get gpg.format || true)
 gpg=$(git config --get gpg.openpgp.program || git config --get gpg.program || printf gpg)
 # Every verification runs the program that signs, whatever order git would
 # read the two settings in.
-gitv() { git -c gpg.format=openpgp -c gpg.program="$gpg" -c gpg.openpgp.program="$gpg" "$@"; }
+gitv() { git -c gpg.format=openpgp -c gpg.program="$gpg" -c gpg.openpgp.program="$gpg" -c gpg.minTrustLevel=undefined "$@"; }
 key=${key:-$(git config --get user.signingkey || true)}
 [[ -n $key ]] || die "no signing key: pass --key or set user.signingkey"
 
@@ -263,12 +265,20 @@ git fetch --quiet --no-tags "$target_remote" "+refs/heads/$branch:refs/remotes/$
 S=$(git rev-parse --verify --quiet "refs/remotes/$source_remote/$branch^{commit}") || die "no $source_remote/$branch"
 P=$(git rev-parse --verify --quiet "refs/remotes/$target_remote/$branch^{commit}") || die "no $target_remote/$branch"
 [[ -z $accept_tip || $accept_tip == "$P" ]] || die "--accept-tip $accept_tip is not $target_remote/$branch $P"
-mark=$(git rev-parse --verify --quiet "$markref^{commit}" || true)
+mark=$(git config --local --get "$markkey") || {
+	rc=$?
+	(( rc == 1 )) || die "reading $markkey failed (exit $rc): it must hold one commit sha"
+	mark=
+}
+if [[ -n $mark ]]; then
+	[[ $mark =~ ^[0-9a-f]{40}$ ]] || die "$markkey = '$(printable "$mark")' is not a full commit sha"
+	git cat-file -e "$mark^{commit}" 2>/dev/null || die "$markkey names $mark, which this repository lacks: fetch it first"
+fi
 if [[ -z $mark ]]; then
-	warn "no delivery recorded in this clone ($markref): $target_remote/$branch $P is trusted on its own checks"
+	warn "no delivery recorded in this clone ($markkey): $target_remote/$branch $P is trusted on its own checks"
 elif [[ $P != "$mark" ]] && ! git merge-base --is-ancestor "$mark" "$P"; then
 	[[ $accept_tip == "$P" ]] ||
-		die "$target_remote/$branch $P does not descend from the last delivery recorded here ($markref = $mark): someone moved it back or rewrote it; inspect it, then pass --accept-tip $P"
+		die "$target_remote/$branch $P does not descend from the last delivery recorded here ($markkey = $mark): someone moved it back or rewrote it; inspect it, then pass --accept-tip $P"
 	warn "$target_remote/$branch $P does not descend from the last delivery recorded here ($mark): accepted as pinned (--accept-tip)"
 elif [[ $P != "$mark" && -z $(source_of "$P") ]]; then
 	[[ $accept_tip == "$P" ]] ||
@@ -551,7 +561,7 @@ printf 'deliver: verified %d commits and %d tags; %d source tags are not on the 
 	"${#src_list[@]}" "${#tag_names[@]}" "$skipped"
 if (( ${#refspecs[@]} == 0 )); then
 	if $push; then
-		git update-ref "$markref" "$P" || die "recording $P under $markref failed"
+		git config --local "$markkey" "$P" || die "recording $P under $markkey failed"
 	fi
 	printf 'deliver: nothing to deliver\n'
 	exit 0
@@ -562,5 +572,5 @@ if ! $push; then
 fi
 git push --atomic --no-follow-tags --quiet "${lease[@]}" "$target_remote" "${refspecs[@]}" ||
 	die "push to $target_remote refused: nothing was delivered"
-git update-ref "$markref" "$tip" || die "pushed, but recording $tip under $markref failed: record it by hand"
+git config --local "$markkey" "$tip" || die "pushed, but recording $tip under $markkey failed: record it by hand"
 printf 'deliver: pushed %s to %s/%s\n' "${tip:0:12}" "$target_remote" "$branch"
