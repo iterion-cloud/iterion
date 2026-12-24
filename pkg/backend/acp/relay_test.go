@@ -19,7 +19,7 @@ func relayFixture(open func(context.Context, Limits) (TurnLaunch, error)) TurnPr
 }
 
 func TestRelayOneDecision(t *testing.T) {
-	req, images := imageRequest(t, probeModel)
+	req, images := imageRequest(t, probeModel, "png")
 	req.MaxTokens, req.ReasoningEffort = 3, "high"
 	req.System = "unused mirror"
 	req.SystemBlocks = []api.ContentBlock{{Type: "text", Text: "first"}, {Type: "text", Text: "second", CacheControl: api.EphemeralCacheControl()}}

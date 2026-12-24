@@ -25,6 +25,32 @@ type TurnProvider struct {
 	// its entire generation loop, independently of tool_max_steps. Only a
 	// positive value opts into sandbox relay. Direct turns are unaffected.
 	RelayMaxCalls int
+	// SystemPromptMode is the ACP systemPrompt mode of each session: empty
+	// is "append". Another mode must be advertised by the adapter, or the
+	// session is refused before session/new.
+	SystemPromptMode string
+	// ImageFormats lists the inline image formats ("png", "jpeg", ...) the
+	// pair is witnessed to forward to its vendor byte for byte within the
+	// CLI's resampling bound, AnimationBound's values. Past it the CLI
+	// resamples an image it can decode (Claude Code: longest side resized
+	// to 2000 px, an image over 512,000 decoded bytes re-encoded as JPEG;
+	// Codex: resized to 2048 px on the longest side and 2,500 32x32
+	// patches; JPEG and WebP kept in their format, PNG and GIF written as
+	// PNG, possibly larger). An attachment in another format is refused
+	// before launch. Empty admits every format validInlineImage accepts.
+	ImageFormats []string
+	// ImagePixelLimit is the largest width x height the CLI decodes. A
+	// larger attachment, which the CLI could not process, is refused
+	// before launch. Zero bounds nothing.
+	ImagePixelLimit int64
+	// AnimationBound is the CLI's resampling bound, past which it flattens
+	// an animated image (see imageInfo) to a still: such an attachment is
+	// refused before launch, whatever its format. A still image past the
+	// bound is admitted and resampled. An image the CLI cannot process,
+	// within the bound or past it, reaches the vendor as a text note in
+	// place of the image: the gateway refuses that request before any
+	// vendor call.
+	AnimationBound ImageBound
 	// Open must provision a fresh, isolated agent with native tools, automatic
 	// retries, other models and ambient sources disabled. It enforces Limits
 	// before inference or refuses. No command comes from the workflow.
@@ -35,11 +61,14 @@ type TurnProvider struct {
 func (p TurnProvider) SandboxCallLimit() int { return p.RelayMaxCalls }
 
 // Limits describes the requested inference, without its user data.
+// Images is the number of inline images the turn attaches: the CLI's
+// request must carry exactly that many image blocks.
 type Limits struct {
 	Model           string
 	MaxTokens       int
 	ReasoningEffort string
 	Thinking        *api.ThinkingConfig
+	Images          int
 }
 
 // TurnLaunch is owned by one call. The launcher attests the binary, placement
@@ -161,8 +190,12 @@ func (p TurnProvider) decide(ctx context.Context, req api.CreateMessageRequest) 
 	if len(images) != 0 {
 		instruction += " Each image_reference in the conversation identifies an attached image by its 1-based id in attachment order."
 	}
-	instructions, _ := json.Marshal(map[string]any{"mode": "append", "content": []map[string]string{{"type": "text", "text": system + "\n\n" + instruction}}})
-	launch, err := p.Open(ctx, Limits{Model: req.Model, MaxTokens: req.MaxTokens, ReasoningEffort: req.ReasoningEffort, Thinking: req.Thinking})
+	mode := p.SystemPromptMode
+	if mode == "" {
+		mode = "append"
+	}
+	instructions, _ := json.Marshal(map[string]any{"mode": mode, "content": []map[string]string{{"type": "text", "text": system + "\n\n" + instruction}}})
+	launch, err := p.Open(ctx, Limits{Model: req.Model, MaxTokens: req.MaxTokens, ReasoningEffort: req.ReasoningEffort, Thinking: req.Thinking, Images: len(images)})
 	if launch.Release != nil {
 		defer launch.Release()
 	}
@@ -182,6 +215,11 @@ func (p TurnProvider) decide(ctx context.Context, req api.CreateMessageRequest) 
 	result, snap, runErr := p.run(ctx, launch, instructions, string(input), images)
 	if launch.gateway != nil && launch.gateway.disarm() && runErr != nil {
 		runErr = errors.Join(errtrack.ErrAmbiguousEffect, runErr)
+	}
+	// The CLI's reaction to the refused request is a consequence: the
+	// refusal, made before any vendor call, is the turn's outcome.
+	if launch.gateway != nil && launch.gateway.unprocessedImage() {
+		return nil, p.unsupported("image the CLI could not process, forwarded as a note")
 	}
 	if runErr != nil && !errtrack.IsAmbiguousEffect(runErr) {
 		if errors.Is(runErr, ErrUnsupported) {

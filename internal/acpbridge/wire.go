@@ -31,6 +31,14 @@ const (
 
 var errProtocol = errors.New("acp: invalid worker exchange")
 
+// layout is where the guest creates its directories, finds its programs and
+// listens, and where the launch check finds the CLIs' managed directories
+// and ends its walk above the session cwd: the image contract's fixed paths.
+// Only this package's tests relocate it, into a scratch root.
+var layout = struct{ node, work, home, temp, address, opt, etc, root string }{
+	node: Node, work: Work, home: Home, temp: Temp, address: Address, opt: "/opt/iterion", etc: "/etc", root: "/",
+}
+
 // Launch contains only the pinned profile's synthetic environment and
 // configuration. Paths inside the guest are fixed by the image contract.
 type Launch struct {
@@ -40,7 +48,7 @@ type Launch struct {
 	MaxRequestBytes                          int64
 }
 
-func (l Launch) Directory() string { return "/opt/iterion/" + l.CLI }
+func (l Launch) Directory() string { return layout.opt + "/" + l.CLI }
 func (l Launch) Script() string    { return l.Directory() + "/dist/index.js" }
 func (l Launch) Binary() string    { return l.Directory() + "/bin/" + l.CLI }
 

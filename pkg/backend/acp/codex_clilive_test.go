@@ -35,7 +35,7 @@ func codexFixtureCommand(t *testing.T, serverURL, codex string, control bool) Co
 	node, adapter, cli := acprunnertest.Binaries(t, os.Getenv("ITERION_ACP_CODEX_ADAPTER"), os.Getenv("ITERION_ACP_CODEX_CLI"))
 
 	home, work := t.TempDir(), t.TempDir()
-	settings := codexSettings(codexFixtureModel, serverURL, control)
+	settings := codexSettings(codexFixtureModel, serverURL, work, control)
 	if err := os.WriteFile(filepath.Join(codex, "config.toml"), []byte(settings), 0600); err != nil {
 		t.Fatal(err)
 	}

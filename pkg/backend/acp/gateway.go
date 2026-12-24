@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
@@ -47,7 +48,10 @@ type turnGateway struct {
 
 	mu                                                sync.Mutex
 	armed, started, settled, refused, closed, skipped bool
-	reply                                             ModelReply
+	// unprocessed marks a request refused because the CLI did not forward
+	// every attached image as an image block.
+	unprocessed bool
+	reply       ModelReply
 }
 
 func (g *turnGateway) arm() bool {
@@ -68,6 +72,14 @@ func (g *turnGateway) notDispatched() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.closed && (!g.started || g.skipped)
+}
+
+// unprocessedImage reports a closed gateway that refused the CLI's only
+// request for its images, before any vendor call.
+func (g *turnGateway) unprocessedImage() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.closed && !g.started && g.unprocessed
 }
 
 func (g *turnGateway) confirms(text string) bool {
@@ -106,10 +118,11 @@ func (g *turnGateway) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	// Reserve the only slot before reading a potentially slow body.
 	g.armed = false
 	g.mu.Unlock()
-	input, ok := g.decode(w, req)
+	input, err := g.decode(w, req)
 	g.mu.Lock()
-	if !ok || g.refused || g.closed || req.Context().Err() != nil {
+	if err != nil || g.refused || g.closed || req.Context().Err() != nil {
 		g.refused = true
+		g.unprocessed = g.unprocessed || errors.Is(err, errUnprocessedImage)
 		g.mu.Unlock()
 		w.WriteHeader(http.StatusBadRequest)
 		return
@@ -123,37 +136,82 @@ func (g *turnGateway) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	g.mu.Unlock()
 }
 
-func (g *turnGateway) decode(w http.ResponseWriter, req *http.Request) (ModelInput, bool) {
+var (
+	errInvalidRequest   = errors.New("acp: request outside the turn's contract")
+	errUnprocessedImage = errors.New("acp: attached image not forwarded as an image")
+)
+
+func (g *turnGateway) decode(w http.ResponseWriter, req *http.Request) (ModelInput, error) {
 	limit := g.maxBytes
 	if limit <= 0 {
 		limit = 16 << 20
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, req.Body, limit))
 	if err != nil {
-		return ModelInput{}, false
+		return ModelInput{}, errInvalidRequest
 	}
 	obj, ok, err := delegate.ExactValueContract().DecodeObject(req.Context(), body)
 	if err != nil || !ok || obj["model"] != g.limits.Model || obj["stream"] != true {
-		return ModelInput{}, false
+		return ModelInput{}, errInvalidRequest
 	}
 	for _, field := range []string{"tools", "mcp_servers"} {
 		if v, present := obj[field]; present {
 			if list, ok := v.([]any); !ok || len(list) != 0 {
-				return ModelInput{}, false
+				return ModelInput{}, errInvalidRequest
 			}
 		}
 	}
+	responses := g.path == "/v1/responses"
 	system, messages := "system", "messages"
-	if g.path == "/v1/responses" {
+	if responses {
 		system, messages = "instructions", "input"
 	}
-	if turns, ok := obj[messages].([]any); !ok || len(turns) == 0 {
-		return ModelInput{}, false
+	turns, ok := obj[messages].([]any)
+	if !ok || len(turns) == 0 {
+		return ModelInput{}, errInvalidRequest
+	}
+	if images, noted := nativeImages(turns, responses); images != g.limits.Images || noted {
+		return ModelInput{}, errUnprocessedImage
 	}
 	// Preserve the pair's exact numerical values and content representation.
 	var fields Entity
 	if json.Unmarshal(body, &fields) != nil {
-		return ModelInput{}, false
+		return ModelInput{}, errInvalidRequest
 	}
-	return ModelInput{Limits: g.limits, System: fields[system], Messages: fields[messages]}, true
+	return ModelInput{Limits: g.limits, System: fields[system], Messages: fields[messages]}, nil
+}
+
+// nativeImages counts the image blocks at any depth of a native request's
+// turns and reports a text block carrying the note a CLI puts in place of
+// an image it could not process: Claude Code's "[Image could not be
+// processed: ...]" text block, Codex's "image content omitted because ..."
+// input_text item.
+func nativeImages(v any, responses bool) (images int, noted bool) {
+	image, text, note := "image", "text", "[Image could not be processed"
+	if responses {
+		image, text, note = "input_image", "input_text", "image content omitted"
+	}
+	var walk func(any)
+	walk = func(v any) {
+		switch v := v.(type) {
+		case []any:
+			for _, item := range v {
+				walk(item)
+			}
+		case map[string]any:
+			kind, _ := v["type"].(string)
+			body, _ := v["text"].(string)
+			switch {
+			case kind == image:
+				images++
+			case kind == text && strings.HasPrefix(body, note):
+				noted = true
+			}
+			for _, field := range v {
+				walk(field)
+			}
+		}
+	}
+	walk(v)
+	return images, noted
 }

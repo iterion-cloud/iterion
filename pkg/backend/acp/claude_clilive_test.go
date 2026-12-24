@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -34,7 +35,8 @@ func claudeBinaries(t *testing.T) (string, string, string) {
 
 func claudeEnv(t *testing.T, server, cli string) []string {
 	t.Helper()
-	return []string{"PATH=/usr/bin:/bin", "HOME=" + t.TempDir(), "TMPDIR=" + t.TempDir(), "ANTHROPIC_BASE_URL=" + server, "ANTHROPIC_API_KEY=sk-ant-api03-fixture-not-a-secret", "CLAUDE_CODE_EXECUTABLE=" + cli, "CLAUDE_AGENT_ACP_PROTOCOL=v2", "DISABLE_TELEMETRY=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1", "NO_PROXY=127.0.0.1,localhost"}
+	env := []string{"PATH=/usr/bin:/bin", "HOME=" + t.TempDir(), "TMPDIR=" + t.TempDir(), "ANTHROPIC_BASE_URL=" + server, "ANTHROPIC_API_KEY=sk-ant-api03-fixture-not-a-secret", "CLAUDE_CODE_EXECUTABLE=" + cli, "CLAUDE_AGENT_ACP_PROTOCOL=v2", "NO_PROXY=127.0.0.1,localhost"}
+	return append(env, claudeIsolationEnv...)
 }
 
 func startClaude(t *testing.T, ctx context.Context, node, adapter, work string, env []string) *Client {
@@ -135,7 +137,9 @@ func TestClaudeACPAndHouseSDKWithScriptedModel(t *testing.T) {
 	}))
 	defer server.Close()
 	work := t.TempDir()
-	env := claudeEnv(t, server.URL, cli)
+	// Resume reads the session the CLI persisted. The turn profile, whose
+	// sessions are never resumed, disables persistence.
+	env := slices.DeleteFunc(claudeEnv(t, server.URL, cli), func(kv string) bool { return kv == "CLAUDE_CODE_SKIP_PROMPT_HISTORY=1" })
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	launch := func() *Client { return startClaude(t, ctx, node, adapter, work, env) }

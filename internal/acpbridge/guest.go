@@ -26,20 +26,25 @@ func Run(parent context.Context, in io.Reader, out io.Writer) error {
 	}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	for _, dir := range []string{Work, Home, Temp} {
+	for _, dir := range []string{layout.work, layout.home, layout.temp} {
 		if os.Mkdir(dir, 0700) != nil {
 			return errProtocol
 		}
 	}
 	if launch.Config != "" {
-		if os.Mkdir(Home+"/.codex", 0700) != nil || os.WriteFile(Home+"/.codex/config.toml", []byte(launch.Config), 0600) != nil {
+		if os.Mkdir(layout.home+"/.codex", 0700) != nil || os.WriteFile(layout.home+"/.codex/config.toml", []byte(launch.Config), 0600) != nil {
 			return errProtocol
 		}
+	}
+	// The work directory is the process cwd and the session cwd: the host
+	// profile opens its session there.
+	if err := CheckLaunch(launch.CLI, launch.Env, layout.work); err != nil {
+		return err
 	}
 	if !launch.verify(ctx) {
 		return errProtocol
 	}
-	listener, err := net.Listen("tcp4", Address)
+	listener, err := net.Listen("tcp4", layout.address)
 	if err != nil {
 		return errProtocol
 	}
@@ -49,8 +54,8 @@ func Run(parent context.Context, in io.Reader, out io.Writer) error {
 	serving := make(chan error, 1)
 	go func() { serving <- server.Serve(listener) }()
 
-	cmd := exec.CommandContext(ctx, Node, launch.Script())
-	cmd.Env, cmd.Dir, cmd.Stdout = launch.Env, Work, &g.sender
+	cmd := exec.CommandContext(ctx, layout.node, launch.Script())
+	cmd.Env, cmd.Dir, cmd.Stdout = launch.Env, layout.work, &g.sender
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return errProtocol
@@ -81,7 +86,7 @@ func (l Launch) verify(ctx context.Context) bool {
 		return false
 	}
 	cmd := exec.CommandContext(ctx, l.Binary(), "--version")
-	cmd.Dir, cmd.Env = Work, l.Env
+	cmd.Dir, cmd.Env = layout.work, l.Env
 	output, err := cmd.Output()
 	want := "codex-cli " + l.CLIVersion
 	if l.CLI == "claude" {
