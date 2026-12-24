@@ -24,7 +24,10 @@ license: MIT
 
 Body content here.`)
 
-	front, body, ok := parseSkill(content)
+	front, body, ok, err := parseSkill(content)
+	if err != nil {
+		t.Fatalf("parseSkill: %v", err)
+	}
 	if !ok {
 		t.Fatal("expected frontmatter to be detected")
 	}
@@ -56,7 +59,10 @@ Body content here.`)
 
 func TestParseSkill_Legacy(t *testing.T) {
 	content := []byte("# Legacy Skill\n\nNo frontmatter here.")
-	front, body, ok := parseSkill(content)
+	front, body, ok, err := parseSkill(content)
+	if err != nil {
+		t.Fatalf("parseSkill: %v", err)
+	}
 	if ok {
 		t.Fatal("expected no frontmatter")
 	}
@@ -70,7 +76,10 @@ func TestParseSkill_Legacy(t *testing.T) {
 
 func TestParseSkill_MalformedYAML(t *testing.T) {
 	content := []byte("---\nname: foo\n  bad: indent: nope\n---\nbody")
-	_, body, ok := parseSkill(content)
+	_, body, ok, err := parseSkill(content)
+	if err != nil {
+		t.Fatalf("parseSkill: %v", err)
+	}
 	if ok {
 		t.Fatal("malformed YAML should fall through to legacy")
 	}
@@ -82,7 +91,10 @@ func TestParseSkill_MalformedYAML(t *testing.T) {
 func TestParseSkill_DoesNotMatchMalformedClosing(t *testing.T) {
 	// "---foo" inside the YAML block must NOT be treated as a closing marker.
 	content := []byte("---\nname: foo\nargument-hint: \"a----b\"\n---\nbody after.")
-	front, body, ok := parseSkill(content)
+	front, body, ok, err := parseSkill(content)
+	if err != nil {
+		t.Fatalf("parseSkill: %v", err)
+	}
 	if !ok {
 		t.Fatal("expected frontmatter to parse")
 	}
@@ -99,7 +111,10 @@ func TestParseSkill_DoesNotMatchMalformedClosing(t *testing.T) {
 
 func TestParseSkill_NoClosingDelimiter(t *testing.T) {
 	content := []byte("---\nname: foo\nbody without closing")
-	_, body, ok := parseSkill(content)
+	_, body, ok, err := parseSkill(content)
+	if err != nil {
+		t.Fatalf("parseSkill: %v", err)
+	}
 	if ok {
 		t.Fatal("missing closing delimiter should fall back to legacy")
 	}
@@ -300,6 +315,107 @@ func TestExecuteSkill_DocumentedHeaderShapesKeepTheGuard(t *testing.T) {
 	}
 }
 
+// A SKILL.md header that repeats a key is refused, the key named, on every
+// path: yaml.v3 refuses such a mapping before it decodes any field, and
+// accepted, the header reads as one with every field empty — its
+// `disable-model-invocation: true` lost, the skill served to the model.
+// A refused header serves the skill to no one, the user included, so no
+// spelling of the repetition (`true` then `false`) can open the guard.
+//
+// Mutation: skip skillHeaderRepeatedKey and every row is served to the
+// model, walked and pinned; compare keys without resolving an alias and
+// alias-key is; skip the merge sources and merge-source-repeat is.
+func TestExecuteSkill_RepeatedHeaderKeyIsRefusedOnEveryPath(t *testing.T) {
+	for _, tc := range []struct{ name, content, key string }{
+		{"description", "---\nname: x\ndisable-model-invocation: true\nallowed-tools: Read\ndescription: a\ndescription: b\n---\nBody.\n", "description"},
+		{"unknown-key", "---\nmetadata: a\ndisable-model-invocation: true\nallowed-tools: [Read]\nmetadata: b\n---\nBody.\n", "metadata"},
+		{"tools-plain", "---\ndisable-model-invocation: true\nallowed-tools: Read\nallowed-tools: Grep\n---\nBody.\n", "allowed-tools"},
+		{"tools-quoted", "---\ndisable-model-invocation: true\nallowed-tools: \"Read\"\nallowed-tools: \"Grep\"\n---\nBody.\n", "allowed-tools"},
+		{"tools-quoted-key", "---\ndisable-model-invocation: true\n\"allowed-tools\": Read\nallowed-tools: Grep\n---\nBody.\n", "allowed-tools"},
+		{"guard-true-then-false", "---\ndisable-model-invocation: true\ndisable-model-invocation: false\n---\nBody.\n", "disable-model-invocation"},
+		{"guard-crlf", "---\r\ndisable-model-invocation: true\r\ndisable-model-invocation: false\r\n---\r\nBody.\r\n", "disable-model-invocation"},
+		{"alias-key", "---\nlabel: &k disable-model-invocation\n*k : false\ndisable-model-invocation: true\n---\nBody.\n", "disable-model-invocation"},
+		{"merge-source-repeat", "---\nbase: &b {disable-model-invocation: true, note: a, note: b}\n<<: *b\ndescription: d\n---\nBody.\n", "note"},
+		{"merge-key-twice", "---\na: &a {disable-model-invocation: true}\nb: &b {description: d}\n<<: *a\n<<: *b\n---\nBody.\n", "<<"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := `key "` + tc.key + `"`
+			if front, body, ok, err := parseSkill([]byte(tc.content)); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("parseSkill = (%+v, %q, %v, %v), want an error naming %s", front, body, ok, err, want)
+			}
+
+			tmp := t.TempDir()
+			t.Setenv("HOME", t.TempDir())
+			skillFile := filepath.Join(tmp, ".claude", "skills", "guarded", "SKILL.md")
+			if err := os.MkdirAll(filepath.Dir(skillFile), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(skillFile, []byte(tc.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			input := map[string]any{"skill": "guarded"}
+			for path, call := range map[string]func() (string, error){
+				"walked model-invoked": func() (string, error) { return ExecuteSkill(input, tmp) },
+				"pinned model-invoked": func() (string, error) {
+					return ExecuteSkillPinned(input, map[string]string{"guarded": skillFile})
+				},
+				"walked user-invoked": func() (string, error) { return ExecuteSkillUserInvoked(input, tmp) },
+				"pinned user-invoked": func() (string, error) {
+					out, _, err := ExecuteSkillPinnedEx(input, map[string]string{"guarded": skillFile}, true)
+					return out, err
+				},
+				"frontmatter resolver": func() (string, error) {
+					front, _, err := ResolveSkillFrontmatter("guarded", tmp)
+					return front.Description, err
+				},
+			} {
+				if out, err := call(); err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("%s = (%q, %v), want a refusal naming %s", path, out, err, want)
+				}
+			}
+		})
+	}
+}
+
+// A key of the header and the same key brought in by a merge (`<<`) is no
+// repetition: the header's own key wins, before or after the merge, and
+// the merge brings in the rest — here `disable-model-invocation: true`. Two
+// merge sources that share a key are no repetition either: the first wins.
+//
+// Mutation: check a merge source's keys against the header's keys read so
+// far and merge-after is refused as a repetition of `description`.
+func TestParseSkill_MergedKeysYieldToTheHeaderOwn(t *testing.T) {
+	for _, tc := range []struct{ name, content, description string }{
+		{"merge-after", "---\nbase: &b {description: from-merge, disable-model-invocation: true}\ndescription: explicit\n<<: *b\n---\nBody.\n", "explicit"},
+		{"merge-before", "---\nbase: &b {description: from-merge, disable-model-invocation: true}\n<<: *b\ndescription: explicit\n---\nBody.\n", "explicit"},
+		{"merge-list", "---\na: &a {description: first}\nb: &b {description: second, disable-model-invocation: true}\n<<: [*a, *b]\n---\nBody.\n", "first"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			front, body, ok, err := parseSkill([]byte(tc.content))
+			if err != nil || !ok {
+				t.Fatalf("parseSkill = (%v, %v), want the header read", ok, err)
+			}
+			if front.Description != tc.description || !front.DisableModelInvocation || body != "Body.\n" {
+				t.Errorf("parseSkill = (%+v, %q), want description %q, the merged guard and the body", front, body, tc.description)
+			}
+			tmp := t.TempDir()
+			t.Setenv("HOME", t.TempDir())
+			skillFile := filepath.Join(tmp, "SKILL.md")
+			if err := os.WriteFile(skillFile, []byte(tc.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			input := map[string]any{"skill": "guarded"}
+			pinned := map[string]string{"guarded": skillFile}
+			if out, err := ExecuteSkillPinned(input, pinned); err == nil || !strings.Contains(err.Error(), "disable-model-invocation") {
+				t.Errorf("model-invoked = (%q, %v), want the merged guard's refusal", out, err)
+			}
+			if _, _, err := ExecuteSkillPinnedEx(input, pinned, true); err != nil {
+				t.Errorf("user-invoked: %v", err)
+			}
+		})
+	}
+}
+
 // A block that is blank, null or only a comment is an empty header; a null
 // `allowed-tools` declares no list. A block that YAML reads as a string or a
 // list is no header at all: a SKILL.md opening with a Markdown horizontal
@@ -323,7 +439,10 @@ func TestParseSkill_HeaderShapesOtherThanAMapping(t *testing.T) {
 		{"list-block", "---\n- Read the notes first.\n---\nBody.\n", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			front, body, ok := parseSkill([]byte(tc.content))
+			front, body, ok, err := parseSkill([]byte(tc.content))
+			if err != nil {
+				t.Fatalf("parseSkill: %v", err)
+			}
 			if ok != tc.header {
 				t.Fatalf("parseSkill header = %v, want %v (body %q)", ok, tc.header, body)
 			}

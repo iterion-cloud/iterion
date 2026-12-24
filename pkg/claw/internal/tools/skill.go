@@ -152,7 +152,10 @@ func executeSkillResolved(input map[string]any, res SkillResolution, invokedByUs
 		return "", nil, fmt.Errorf("skill: cannot read skill file %s: %v", res.Path, err)
 	}
 
-	front, body, hasFront := parseSkill(content)
+	front, body, hasFront, err := parseSkill(content)
+	if err != nil {
+		return "", nil, fmt.Errorf("skill %q: %s: %w", res.CanonicalName, res.Path, err)
+	}
 
 	description := front.Description
 	if description == "" {
@@ -341,13 +344,16 @@ func splitSkillName(name string) (plugin, skill string, namespaced bool) {
 // with either loses its `disable-model-invocation:` guard and hands its
 // header to the model as prompt.
 // A block decodeSkillHeader does not read as a header — not YAML, or YAML
-// that is a list or a string — leaves the whole content as the body.
-func parseSkill(content []byte) (SkillFrontmatter, string, bool) {
+// that is a list or a string — leaves the whole content as the body. A
+// header it refuses (a repeated key) is an error: the skill is served to
+// no one, so the refusal can never drop a `disable-model-invocation:`
+// guard.
+func parseSkill(content []byte) (SkillFrontmatter, string, bool, error) {
 	text := string(content)
 	unmarked := strings.TrimPrefix(text, "\ufeff")
 	first, rest, found := strings.Cut(unmarked, "\n")
 	if !found || strings.TrimRight(first, " \t\r") != "---" {
-		return SkillFrontmatter{}, text, false
+		return SkillFrontmatter{}, text, false, nil
 	}
 
 	// Find a "\n---" sequence where the closing marker is followed by
@@ -355,46 +361,59 @@ func parseSkill(content []byte) (SkillFrontmatter, string, bool) {
 	// line, not "---foo" or "----".
 	endIdx, after := findClosingDelimiter(rest)
 	if endIdx < 0 {
-		return SkillFrontmatter{}, text, false
+		return SkillFrontmatter{}, text, false, nil
 	}
 
 	yamlBlock := rest[:endIdx]
 	body := rest[after:]
 	body = strings.TrimPrefix(body, "\n")
 
-	front, ok := decodeSkillHeader([]byte(yamlBlock))
-	if !ok {
-		return SkillFrontmatter{}, text, false
+	front, ok, err := decodeSkillHeader([]byte(yamlBlock))
+	if err != nil {
+		return SkillFrontmatter{}, text, false, err
 	}
-	return front, body, true
+	if !ok {
+		return SkillFrontmatter{}, text, false, nil
+	}
+	return front, body, true, nil
 }
 
 // decodeSkillHeader decodes the YAML between a SKILL.md's delimiters. It
 // reports false when the block is not YAML, or is YAML that is neither
-// empty, null nor a mapping.
+// empty, null nor a mapping, and an error when the mapping repeats a key.
 //
 // A mapping is the skill's header even where a value's shape is not its
-// field's: yaml.v3 fills every field it can read before it reports the
-// others (*yaml.TypeError), and the header keeps those fields. An unquoted
-// `argument-hint: [issue-number]` is a YAML list, not the string the field
-// holds; dropping the whole header for it would drop
+// field's: yaml.v3 leaves that field empty, decodes the others and reports
+// the mismatch as a *yaml.TypeError, and the header keeps the fields that
+// decoded. An unquoted `argument-hint: [issue-number]` is a YAML list, not
+// the string the field holds; dropping the whole header for it would drop
 // `disable-model-invocation: true` with it and hand the header to the model.
+//
+// A repeated key is not such a mismatch: yaml.v3 refuses the whole mapping
+// before it decodes any field, with the same *yaml.TypeError, and the
+// header would read as one with every field empty. The header is refused
+// instead, with an error naming the key (skillHeaderRepeatedKey), as the
+// workspace agent reader refuses one: no reading of
+// `disable-model-invocation: true` then `false` is safe to serve.
 //
 // `allowed-tools` reads in each shape the Claude Code skill docs publish: a
 // YAML list, or a string of entries separated by commas or blanks
 // (skillToolListNode).
-func decodeSkillHeader(block []byte) (SkillFrontmatter, bool) {
+func decodeSkillHeader(block []byte) (SkillFrontmatter, bool, error) {
 	var front SkillFrontmatter
 	var doc yaml.Node
 	if err := yaml.Unmarshal(block, &doc); err != nil {
-		return SkillFrontmatter{}, false
+		return SkillFrontmatter{}, false, nil
 	}
 	if len(doc.Content) == 0 {
-		return front, true
+		return front, true, nil
 	}
 	root := doc.Content[0]
 	if root.Kind != yaml.MappingNode {
-		return front, root.Decode(&front) == nil
+		return front, root.Decode(&front) == nil, nil
+	}
+	if err := skillHeaderRepeatedKey(root, map[*yaml.Node]bool{}); err != nil {
+		return SkillFrontmatter{}, false, err
 	}
 	for i := 1; i < len(root.Content); i += 2 {
 		if root.Content[i-1].Value == "allowed-tools" {
@@ -403,9 +422,77 @@ func decodeSkillHeader(block []byte) (SkillFrontmatter, bool) {
 	}
 	var mismatch *yaml.TypeError
 	if err := root.Decode(&front); err != nil && !errors.As(err, &mismatch) {
-		return SkillFrontmatter{}, false
+		return SkillFrontmatter{}, false, nil
 	}
-	return front, true
+	return front, true, nil
+}
+
+// skillHeaderRepeatedKey returns an error naming the first key mapping
+// repeats, or nil. Keys compare by the name they decode to: a scalar's
+// text, an alias's target text (`*k:` repeats the key `k` anchors). The
+// mappings a merge key (`<<`) brings in are checked too, each on its own:
+// a repeated key in one of them makes yaml.v3 drop that whole merge, which
+// would drop a `disable-model-invocation: true` it carries. A key of the
+// mapping and the same key brought in by a merge is not a repetition: the
+// mapping's own key wins, YAML's merge rule. seen marks the mappings
+// already checked, so an anchor merged many times is walked once.
+func skillHeaderRepeatedKey(mapping *yaml.Node, seen map[*yaml.Node]bool) error {
+	if seen[mapping] {
+		return nil
+	}
+	seen[mapping] = true
+	lines := map[string]int{}
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		key := mapping.Content[i]
+		name := key.Value
+		if key.Kind == yaml.AliasNode && key.Alias != nil {
+			name = key.Alias.Value
+		}
+		if line, repeated := lines[name]; repeated {
+			return fmt.Errorf("SKILL.md header: line %d: key %q already defined at line %d", key.Line, name, line)
+		}
+		lines[name] = key.Line
+		if !isSkillMergeKey(key) {
+			continue
+		}
+		for _, source := range skillMergeSources(mapping.Content[i+1]) {
+			if err := skillHeaderRepeatedKey(source, seen); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// isSkillMergeKey reports whether key is a YAML merge key — the test
+// yaml.v3 applies (decode.go isMerge): a `<<` scalar, untagged or tagged
+// `!!merge`. A quoted `"<<"` is a plain key.
+func isSkillMergeKey(key *yaml.Node) bool {
+	return key.Kind == yaml.ScalarNode && key.Value == "<<" &&
+		(key.Tag == "" || key.Tag == "!" || key.ShortTag() == "!!merge")
+}
+
+// skillMergeSources returns the mappings a merge key's value brings in: a
+// mapping, an alias of one, or a list of those. Any other shape brings in
+// none here; yaml.v3 refuses it on decode.
+func skillMergeSources(value *yaml.Node) []*yaml.Node {
+	var out []*yaml.Node
+	add := func(n *yaml.Node) {
+		if n.Kind == yaml.AliasNode && n.Alias != nil {
+			n = n.Alias
+		}
+		if n.Kind == yaml.MappingNode {
+			out = append(out, n)
+		}
+	}
+	if value.Kind == yaml.SequenceNode {
+		for _, n := range value.Content {
+			add(n)
+		}
+		return out
+	}
+	add(value)
+	return out
 }
 
 // skillToolListNode returns an `allowed-tools` value as the list it names.
@@ -567,6 +654,9 @@ func ResolveSkillFrontmatter(name, workDir string) (SkillFrontmatter, SkillResol
 	if err != nil {
 		return SkillFrontmatter{}, res, err
 	}
-	front, _, _ := parseSkill(content)
+	front, _, _, err := parseSkill(content)
+	if err != nil {
+		return SkillFrontmatter{}, res, fmt.Errorf("skill %q: %s: %w", res.CanonicalName, res.Path, err)
+	}
 	return front, res, nil
 }
