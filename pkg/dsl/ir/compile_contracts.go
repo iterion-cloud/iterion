@@ -22,6 +22,7 @@ const (
 	DiagContractCriterion        DiagCode = "C302" // a criterion or a value the contract cannot hold: an unknown port, a type the evaluator does not take, invalid parameters, a default the text cannot write or of another type
 	DiagContractUnknownKind      DiagCode = "C303" // warning: a criterion's kind has no registered evaluator — declared, not evaluated
 	DiagContractOutputOffSuccess DiagCode = "C304" // warning: an output's producer is on no path to done — produced only when the bot fails
+	DiagContractClauseUnchecked  DiagCode = "C360" // warning: execution does not check this criterion, cardinality or file property
 )
 
 // compilePublicContracts binds every contract of the unit to the program —
@@ -182,12 +183,36 @@ func (c *compiler) compilePublicPort(contract, side string, p *ast.PortDecl, see
 		MinItems:    p.MinItems,
 		MaxItems:    p.MaxItems,
 	}
-	if p.FileSpec != nil {
-		pp.File = &PublicFile{MediaType: p.FileSpec.MediaType, MinBytes: p.FileSpec.MinBytes, Schema: p.FileSpec.Schema}
-		if p.FileSpec.Schema != "" {
-			if _, ok := c.schemas[p.FileSpec.Schema]; !ok {
-				c.errorfAtSpan(code, p.Span, "contract %q: %s %q: file schema %q is not a declared schema", contract, side, p.Name, p.FileSpec.Schema)
+	// Declaration presence comes from the AST values. Positions are optional
+	// (the JSON transport omits them), and only locate the warning.
+	unchecked := func(name string, fallback ast.Span) {
+		prop := name
+		sp, ok := p.Properties.Lookup(name)
+		if !ok || sp.Start.Line == 0 {
+			sp, prop = fallback, ""
+		}
+		c.emit(SeverityWarning, DiagContractClauseUnchecked, "", "", sp, prop, "",
+			"contract %q: %s %q: %s is unchecked at execution", contract, side, p.Name, name)
+	}
+	if p.MinItems != nil {
+		unchecked("min_items", p.Span)
+	}
+	if p.MaxItems != nil {
+		unchecked("max_items", p.Span)
+	}
+	if f := p.FileSpec; f != nil {
+		pp.File = &PublicFile{MediaType: f.MediaType, MinBytes: f.MinBytes, Schema: f.Schema}
+		if f.HasMediaType() {
+			unchecked("file.media_type", f.Span)
+		}
+		if f.HasMinBytes() {
+			unchecked("file.min_bytes", f.Span)
+		}
+		if f.Schema != "" {
+			if _, ok := c.schemas[f.Schema]; !ok {
+				c.errorfAtSpan(code, p.Span, "contract %q: %s %q: file schema %q is not a declared schema", contract, side, p.Name, f.Schema)
 			}
+			unchecked("file.schema", f.Span)
 		}
 	}
 	if p.Type == "" {
@@ -553,6 +578,8 @@ func (c *compiler) compilePublicCriterion(contract string, k *ast.CriterionDecl,
 		return pk
 	}
 	pk.Registered = true
+	c.warnfAtSpan(DiagContractClauseUnchecked, k.Span,
+		"contract %q: criterion %q (%s) is unchecked at execution", contract, k.Name, k.Kind)
 	if port != nil {
 		class, is := "string", port.Type
 		switch {

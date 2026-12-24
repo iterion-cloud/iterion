@@ -354,7 +354,7 @@
             "description": "A named deterministic acceptance check, described in its indented sub-block",
             "properties": {
               "kind": {
-                "description": "Registered deterministic validator (see the criteria table; a plugin's may be dotted); an unregistered kind is declared but not evaluated (C303)",
+                "description": "Criterion kind (a plugin's may be dotted). Execution skips every criterion. Registered kinds draw C360 and unregistered kinds draw C303",
                 "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$",
                 "type": "string"
               },
@@ -414,7 +414,7 @@
     },
     "contract.file": {
       "additionalProperties": false,
-      "description": "Verifiable properties of a produced or consumed file.",
+      "description": "Declared properties of a produced or consumed file. Each is unchecked at execution (C360).",
       "properties": {
         "media_type": {
           "description": "Expected media type",
@@ -464,13 +464,13 @@
               },
               "max_items": {
                 "$comment": "an integer literal (`3`, never `3.0`): the .bot refuses a float, JSON Schema cannot tell the two apart — the converter checks the YAML tag",
-                "description": "Maximum array cardinality (C300 on an input, C301 on an output)",
+                "description": "Declared maximum array cardinality (C300 on an input, C301 on an output). Unchecked at execution (C360)",
                 "minimum": 0,
                 "type": "integer"
               },
               "min_items": {
                 "$comment": "an integer literal (`3`, never `3.0`): the .bot refuses a float, JSON Schema cannot tell the two apart — the converter checks the YAML tag",
-                "description": "Minimum array cardinality (C300 on an input, C301 on an output)",
+                "description": "Declared minimum array cardinality (C300 on an input, C301 on an output). Unchecked at execution (C360)",
                 "minimum": 0,
                 "type": "integer"
               },

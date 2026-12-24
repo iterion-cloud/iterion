@@ -48,14 +48,15 @@ type PortDecl struct {
 	// purpose: the JSON key `file` is the provenance key every mirror
 	// carries (the file a declaration came from), and the provenance
 	// writer pairs AST and mirror fields by name.
-	FileSpec *PortFileDecl
-	Span     Span
+	FileSpec   *PortFileDecl
+	Properties PropertySpans // includes nested file properties under file.<name>
+	Span       Span
 }
 
 // IsRequired reports the port's requiredness, true when unset.
 func (p *PortDecl) IsRequired() bool { return p.Required == nil || *p.Required }
 
-// PortFileDecl adds verifiable properties to a file-valued port. File
+// PortFileDecl adds declared properties to a file-valued port. File
 // existence, ownership and immutable publication are the runtime's checks,
 // never an assertion an author can omit.
 type PortFileDecl struct {
@@ -63,7 +64,24 @@ type PortFileDecl struct {
 	MinBytes  int64
 	Schema    string
 	Span      Span
+
+	// Scalar fields keep their existing Go API. Only an explicit zero
+	// needs a presence bit, independent of the optional source positions.
+	emptyMediaType bool
+	zeroMinBytes   bool
 }
+
+// SetMediaType records a declaration, including an explicit empty string.
+func (f *PortFileDecl) SetMediaType(v string) { f.MediaType, f.emptyMediaType = v, v == "" }
+
+// HasMediaType reports whether the port declares a media type.
+func (f *PortFileDecl) HasMediaType() bool { return f.MediaType != "" || f.emptyMediaType }
+
+// SetMinBytes records a declaration, including an explicit zero.
+func (f *PortFileDecl) SetMinBytes(v int64) { f.MinBytes, f.zeroMinBytes = v, v == 0 }
+
+// HasMinBytes reports whether the port declares a minimum file size.
+func (f *PortFileDecl) HasMinBytes() bool { return f.MinBytes != 0 || f.zeroMinBytes }
 
 // CriterionDecl names a deterministic, registry-backed check on a port.
 // Params are data; descriptive prose is never a predicate.
