@@ -26,6 +26,12 @@ import (
 // body, that block would lose its `allowed-tools:` narrowing and reach the
 // model as prompt text.
 //
+// Only the block's top-level keys are read (topLevelKey): a `key:` line
+// indented deeper than the first key line is text of a block scalar or a
+// key of a nested map, and YAML reads neither as a header key. Read as one,
+// an example `allowed-tools: "*"` inside a `description: |` would replace
+// the narrowing the header declares.
+//
 // The block opens on a first line that is `---` and closes on the next line
 // that is `---`, each delimiter line allowed trailing blanks, and the block
 // between must carry at least one `key:` line. Without the closing and key
@@ -37,8 +43,9 @@ func stripFrontmatter(content string) (body, description string, keys []string, 
 	if fm, rest, ok := splitFrontmatter(content); ok {
 		body = rest
 		lines := strings.Split(fm, "\n")
+		top := -1
 		for li := 0; li < len(lines); li++ {
-			key, value, ok := yamlKey(lines[li])
+			key, value, ok := topLevelKey(lines[li], &top)
 			if !ok {
 				continue
 			}
@@ -302,16 +309,37 @@ func restOfLineIsBlank(s string) (rest string, blank bool) {
 	return "", true
 }
 
-// hasYAMLKey reports whether block carries at least one `key:` line
-// (yamlKey), which is what separates a frontmatter block from a horizontal
-// rule.
+// hasYAMLKey reports whether block carries at least one top-level `key:`
+// line (topLevelKey), which is what separates a frontmatter block from a
+// horizontal rule.
 func hasYAMLKey(block string) bool {
+	top := -1
 	for _, line := range strings.Split(block, "\n") {
-		if _, _, ok := yamlKey(line); ok {
+		if _, _, ok := topLevelKey(line, &top); ok {
 			return true
 		}
 	}
 	return false
+}
+
+// topLevelKey reads line as a top-level key line of a frontmatter block: a
+// `key:` line (yamlKey) indented no deeper than the block's first key line.
+// *top carries that first key line's indentation across the block's lines;
+// -1 before it, the first key line sets it. A key line indented deeper is
+// the text of a block scalar (`description: |`) or a key of a nested map,
+// and reports false.
+func topLevelKey(line string, top *int) (key, value string, ok bool) {
+	key, value, ok = yamlKey(line)
+	if !ok {
+		return "", "", false
+	}
+	indent := len(line) - len(strings.TrimLeft(line, " \t"))
+	if *top < 0 {
+		*top = indent
+	} else if indent > *top {
+		return "", "", false
+	}
+	return key, value, true
 }
 
 // yamlKey reads a `key: value` line and returns its key and the raw value

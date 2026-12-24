@@ -397,6 +397,53 @@ func TestClawCommand_FrontmatterSpellingsNarrowTheScopeAsYAMLReadsThem(t *testin
 	}
 }
 
+// TestClawCommand_AnIndentedAllowedToolsKeyLeavesTheHeaderNarrowing pins
+// that only the header's top-level `allowed-tools:` narrows the scope: the
+// same key indented under a block scalar or a nested map is text or a
+// nested key, as YAML reads it, and must not replace the narrowing. Read
+// as a header key, the block-scalar rows narrow to `*` (every tool) and the
+// nested-map row to bash and write_file, read_file gone. The indented-block
+// row keeps a header whose top level is itself indented: its keys still
+// narrow.
+func TestClawCommand_AnIndentedAllowedToolsKeyLeavesTheHeaderNarrowing(t *testing.T) {
+	for _, tc := range []struct{ name, content string }{
+		{"quoted-in-block-scalar", "---\nallowed-tools: [Read]\ndescription: |\n  Example header line:\n  \"allowed-tools\": \"*\"\n---\nShip it.\n"},
+		{"plain-in-block-scalar", "---\nallowed-tools: [Read]\ndescription: |\n  allowed-tools: \"*\"\n---\nShip it.\n"},
+		{"spaced-in-nested-map", "---\nallowed-tools: Read\nexample:\n  allowed-tools : Bash, Write\n---\nShip it.\n"},
+		{"block-scalar-crlf", "---\r\nallowed-tools: [Read]\r\ndescription: >\r\n  allowed-tools: Bash, Write\r\n---\r\nShip it.\r\n"},
+		{"indented-block", "---\n  allowed-tools: [Read]\n  description: Scaffold.\n---\nShip it.\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := writeCommandFile(t, tc.name, tc.content)
+			reg := NewRegistry()
+			if err := RegisterClawCommand(reg, ws, 0); err != nil {
+				t.Fatalf("RegisterClawCommand: %v", err)
+			}
+			scope := &CommandScope{}
+			raw, err := json.Marshal(map[string]any{"name": tc.name})
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			out, err := mustCommandTool(t, reg).Execute(WithCommandScope(context.Background(), scope), raw)
+			if err != nil {
+				t.Fatalf("execute: %v", err)
+			}
+			if !scope.Active() {
+				t.Fatalf("scope inactive after /%s: its allowed-tools was read as absent", tc.name)
+			}
+			for tool, want := range map[string]bool{"read_file": true, "bash": false, "write_file": false} {
+				if got := scope.Allows(tool); got != want {
+					_, allowed, _ := scope.NarrowedBy()
+					t.Errorf("Allows(%s) = %v after /%s, want %v (allowance %v)", tool, got, tc.name, want, allowed)
+				}
+			}
+			if !strings.HasSuffix(out, "Ship it.") || strings.Contains(out, "allowed-tools") {
+				t.Errorf("answer = %q, want the body alone", out)
+			}
+		})
+	}
+}
+
 // writeCommandFileAt plants a second command in an existing workspace (the
 // helper writeCommandFile builds a fresh one).
 func writeCommandFileAt(t *testing.T, ws, name, body string) {
