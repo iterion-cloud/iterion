@@ -40,9 +40,10 @@ var resumableParkExceptions = map[string]string{}
 // firing the hook in its own body: the write a caller takes when it must
 // announce the park (run_failed) before the hook runs. Every call to it is
 // an R1 site, so each of its callers fires the hook itself. An entry that
-// writes no park is an error.
+// writes no park — through the store's FailRunResumable or by handing the
+// status to a write — is an error.
 var resumableParkWriteAlone = map[string]string{
-	"Engine.writeResumablePark": "the park's write alone; its caller announces the park, then fires the hook",
+	"Engine.writeResumableParkIf": "the live resume park's compare-and-set write alone; its caller announces the park, then fires the hook",
 }
 
 // handsResumableStatus reports whether n evaluates to the status as a value
@@ -239,7 +240,7 @@ func auditResumableParks(t *testing.T, fset *token.FileSet, writers map[string]s
 	byCallee := map[string][]*parkFunction{}
 	for _, ref := range functions {
 		name := ref.name
-		if dot := strings.LastIndex(ref.name, "."); dot >= 0 && ref.name != "Engine.writeResumablePark" {
+		if dot := strings.LastIndex(ref.name, "."); dot >= 0 && resumableParkWriteAlone[ref.name] == "" {
 			name = ref.name[dot+1:]
 		}
 		byCallee[name] = append(byCallee[name], ref)
@@ -312,7 +313,7 @@ func auditResumableParks(t *testing.T, fset *token.FileSet, writers map[string]s
 			if resumableParkWriteAlone[fn.name] != "" {
 				// Written alone: its callers are held to the hook by their
 				// own call to it.
-				if what == "parks through the store's FailRunResumable" {
+				if what == "parks through the store's FailRunResumable" || strings.HasPrefix(what, "hands "+resumableStatusName+" to ") {
 					exemptSeen[fn.name] = true
 				}
 				return
@@ -391,7 +392,7 @@ func auditResumableParks(t *testing.T, fset *token.FileSet, writers map[string]s
 		}
 	}
 	// The audit must see the sites it exists for.
-	for what, want := range map[string]int{"FailRunResumable": 1, "FailOwnedToolApproval": 1, "ParkResumePauseHandoff": 1, "writeResumablePark": 2} {
+	for what, want := range map[string]int{"FailRunResumable": 1, "FailOwnedToolApproval": 1, "ParkResumePauseHandoff": 1, "writeResumableParkIf": 3} {
 		if seen["parks through the store's "+what] != want {
 			t.Errorf("the audit saw %d site(s) parking through %s, want %d — it no longer reads this package", seen["parks through the store's "+what], what, want)
 		}
@@ -403,7 +404,7 @@ func auditResumableParks(t *testing.T, fset *token.FileSet, writers map[string]s
 	}
 	for name := range resumableParkWriteAlone {
 		if !exemptSeen[name] {
-			t.Errorf("resumableParkWriteAlone exempts %s, which writes no park through FailRunResumable — drop the entry", name)
+			t.Errorf("resumableParkWriteAlone exempts %s, which writes no park — drop the entry", name)
 		}
 	}
 	sort.Strings(violations)

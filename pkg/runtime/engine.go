@@ -849,7 +849,9 @@ type resumeBackendState struct {
 // (#2862). When the compare-and-set declined — a peer recorded its own
 // outcome first, nominally the publisher's cancel — the returned decision
 // is the DOCUMENT's, re-read: the returned error must agree with what the
-// run actually says, not with this attempt's losing read.
+// run actually says, not with this attempt's losing read. A document a
+// newer execution holds `running` returns no decision and the ownership
+// loss (stopOutcomeOf).
 func (e *Engine) markFailedBestEffort(ctx context.Context, runID, phase string, cause error) (store.RunStatus, store.FailureCode, error) {
 	// Authority/format refusals are not an execution failure of this row.
 	if errors.Is(cause, errCorrectionOwnershipLost) || store.IsValueFormatRefusal(cause) {
@@ -873,6 +875,9 @@ func (e *Engine) markFailedBestEffort(ctx context.Context, runID, phase string, 
 				return status, code, cause
 			}
 			if _, cur, lerr := store.LoadRunWithValueFormat(writeCtx, e.store, runID); lerr == nil && cur != nil {
+				if superseded := stopOutcomeOf(writeCtx, cur, cause); errors.Is(superseded, errCorrectionOwnershipLost) {
+					return "", "", superseded
+				}
 				return cur.Status, cur.FailureCode, cause
 			} else if errors.Is(lerr, errCorrectionOwnershipLost) || store.IsValueFormatRefusal(lerr) {
 				return "", "", lerr
@@ -924,13 +929,17 @@ func (e *Engine) recordStoppedSetup(ctx context.Context, runID, phase string, er
 // A decline is the nominal shape, not an error, so it reports changed=false
 // and the caller stays quiet.
 //
-// A plain FAILED outcome stays an unconditional write: the run is `running`
-// and owned by this engine, nothing competes for it, and the 3-attempt
-// retry above exists precisely because the store may be the thing that just
-// failed.
+// While the engine holds the run's execution grant, every outcome — a plain
+// FAILED included — is also fenced by the grant's epoch (recordStopIf): a
+// successor that acquired the run after this engine's lease lapsed keeps its
+// document. Without a grant a plain FAILED outcome stays an unconditional
+// write: nothing tells this engine's claim from a successor's, and the
+// 3-attempt retry above exists precisely because the store may be the thing
+// that just failed.
 func (e *Engine) recordSetupOutcome(ctx context.Context, runID string, status store.RunStatus, msg string, code store.FailureCode, returned error) (bool, error) {
-	if status.IsTerminalResumable() {
-		changed, err := e.recordFailureStatusIf(ctx, runID, status, msg, code,
+	_, granted := grantEpoch(ctx, runID)
+	if status.IsTerminalResumable() || granted {
+		changed, err := e.recordStopIf(ctx, runID, status, msg, code,
 			[]store.RunStatus{store.RunStatusRunning})
 		if changed && err == nil && status == store.RunStatusFailedResumable {
 			e.resumablePark(ctx, code, returned)

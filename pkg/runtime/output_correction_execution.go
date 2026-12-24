@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/backend/model"
@@ -15,13 +16,38 @@ import (
 var errCorrectionOwnershipLost = fmt.Errorf("%w: output correction execution ownership lost", ErrAdmissionStopped)
 
 // correctionExecution is invocation authority, obtained from the successful
-// atomic claim response. It is immutable, and shared by a run's branches.
-// This carrier is deliberately not installed by Engine yet: the owned claim
-// and checkpoint callsites must be composed before activation.
+// atomic claim response. Its authority is immutable, and it is shared by a
+// run's branches. This carrier is deliberately not installed by Engine yet:
+// the owned claim and checkpoint callsites must be composed before
+// activation.
+//
+// branchPause is the one fact it gathers on the way: the epoch a branch of
+// this execution nominated when it paused the run for a human
+// (pauseBranchAtHuman, store.WithModelBranchPause). A paused run at that
+// epoch is this execution's own pause; at any other it is another's
+// (stopOutcomeOf).
 type correctionExecution struct {
 	runs      store.RunStore
 	ledger    store.OutputCorrectionCASStore
 	authority store.RunExecutionAuthority
+
+	pauseMu     sync.Mutex
+	branchPause string
+}
+
+// noteBranchPause records the epoch a branch of this execution paused the
+// run at.
+func (x *correctionExecution) noteBranchPause(epoch string) {
+	x.pauseMu.Lock()
+	defer x.pauseMu.Unlock()
+	x.branchPause = epoch
+}
+
+// ownBranchPause is the epoch noteBranchPause recorded, "" for none.
+func (x *correctionExecution) ownBranchPause() string {
+	x.pauseMu.Lock()
+	defer x.pauseMu.Unlock()
+	return x.branchPause
 }
 
 func acquireCorrectionExecution(ctx context.Context, runs store.RunStore, observed *store.Run, intent store.RunExecutionIntent, publishedAt time.Time) (*correctionExecution, error) {

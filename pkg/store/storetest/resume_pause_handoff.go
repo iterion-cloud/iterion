@@ -96,7 +96,31 @@ func testResumePauseHandoff(t *testing.T, s store.RunStore) {
 	lost(handoff.ParkResumePauseHandoff(ctx, runID, "wrong", "wrong owner", nil))
 	assertHandoff(load(), store.RunStatusRunning, "first", "gate")
 
-	won(handoff.ParkResumePauseHandoff(ctx, runID, "first", "$operator retry", &store.ResumePauseBudget{BudgetCostUSD: 2, BudgetTokensUsed: 40}))
+	// A successor's acquisition keeps the handoff and rotates the epoch: a
+	// park bound to the superseded execution declines and leaves the
+	// successor's document as it is; one bound to the successor lands.
+	superseded := load()
+	succ, acquired, err := store.AsRunExecutionStore(wrapped).AcquireRunExecutionIf(ctx, runID, executionExpected(superseded), store.ExecutionStart)
+	if err != nil || !acquired || succ.Epoch == superseded.ExecutionEpoch {
+		t.Fatalf("successor acquisition = %+v, %v, %v: want a new epoch", succ, acquired, err)
+	}
+	assertHandoff(load(), store.RunStatusRunning, "first", "gate")
+	supersededOwner := store.WithModelCheckpointOwner(ctx, store.RunExecutionAuthority{RunID: runID, Epoch: superseded.ExecutionEpoch})
+	lost(handoff.ParkResumePauseHandoff(supersededOwner, runID, "first", "superseded owner", nil))
+	lost(handoff.FinishResumePauseHandoff(supersededOwner, runID, "first", cp))
+	// An owner bound to another run, or to no epoch, fences nothing open.
+	otherRun := store.WithModelCheckpointOwner(ctx, store.RunExecutionAuthority{RunID: "another-run", Epoch: succ.Epoch})
+	noEpoch := store.WithModelCheckpointOwner(ctx, store.RunExecutionAuthority{RunID: runID})
+	lost(handoff.ParkResumePauseHandoff(otherRun, runID, "first", "another run's owner", nil))
+	lost(handoff.ParkResumePauseHandoff(noEpoch, runID, "first", "an owner without an epoch", nil))
+	lost(handoff.FinishResumePauseHandoff(otherRun, runID, "first", cp))
+	lost(handoff.FinishResumePauseHandoff(noEpoch, runID, "first", cp))
+	if held := load(); held.Status != store.RunStatusRunning || held.ExecutionEpoch != succ.Epoch {
+		t.Fatalf("a superseded or malformed owner moved the successor's document to %s at epoch %s", held.Status, held.ExecutionEpoch)
+	}
+	assertHandoff(load(), store.RunStatusRunning, "first", "gate")
+	owned := store.WithModelCheckpointOwner(ctx, succ)
+	won(handoff.ParkResumePauseHandoff(owned, runID, "first", "$operator retry", &store.ResumePauseBudget{BudgetCostUSD: 2, BudgetTokensUsed: 40}))
 	parked := load()
 	assertHandoff(parked, store.RunStatusFailedResumable, "first", "gate")
 	if parked.Checkpoint.BudgetCostUSD != 2 || parked.Checkpoint.BudgetTokensUsed != 40 {

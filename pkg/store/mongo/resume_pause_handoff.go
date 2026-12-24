@@ -42,7 +42,14 @@ func (s *Store) ParkResumePauseHandoff(ctx context.Context, runID, handoffID, re
 			cp,
 		}}
 	}
-	return s.updateResumePauseHandoff(ctx, "park", resumePauseHandoffFilter(runID, handoffID, store.RunStatusRunning), set, nil)
+	filter := resumePauseHandoffFilter(runID, handoffID, store.RunStatusRunning)
+	if owner, fenced := store.ModelCheckpointOwner(ctx); fenced {
+		if owner.RunID != runID || owner.Epoch == "" {
+			return false, nil
+		}
+		filter["execution_epoch"] = owner.Epoch
+	}
+	return s.updateResumePauseHandoff(ctx, "park", filter, set, nil)
 }
 
 func (s *Store) ReclaimResumePauseHandoff(ctx context.Context, runID, oldID, newID string, expectedStatus store.RunStatus, expectedVersion int64, queuedAt time.Time) (bool, error) {

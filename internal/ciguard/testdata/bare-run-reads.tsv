@@ -83,6 +83,7 @@ pkg/runtime/engine_run.go	(*Engine).runResolveDoc	runStartQueued	2	P5e: an API o
 pkg/runtime/engine_run.go	(*Engine).runResolveDoc	saveRunOwned	1	P5e: an API or background reader, through (*Engine).saveRunOwned (pkg/runtime/engine_run.go)
 pkg/runtime/engine_run.go	(*Engine).runStartQueued	LoadRunWithValueFormat	1	P5e: an API or background reader
 pkg/runtime/engine_run.go	(*Engine).saveRunOwned	LoadRunWithValueFormat	1	P5e: an API or background reader
+pkg/runtime/failure_record.go	(*Engine).writeResumableParkIf	LoadRunWithValueFormat	1	P5e: an API or background reader: an engine without an execution grant reads through whatever store it was handed
 pkg/runtime/node_output.go	(*Engine).loadCorrectionEpisode	LoadRun	1	P5e: an API or background reader
 pkg/runtime/output_correction_claim.go	(*Engine).acquireEntryExecution	LoadRunWithValueFormat	1	P5e: an API or background reader
 pkg/runtime/output_correction_claim.go	(*Engine).acquireResumeEntry	LoadRunWithValueFormat	1	P5e: an API or background reader
@@ -93,8 +94,8 @@ pkg/runtime/prepared_entry.go	stopPreparedSnapshot	LoadRunWithValueFormat	1	P5e:
 pkg/runtime/prepared_queued_start.go	(*Engine).acquirePreparedQueuedStart	LoadRunWithValueFormat	1	P5e: an API or background reader
 pkg/runtime/resume.go	(*Engine).ResumeWithHostInputs	LoadRunWithValueFormat	1	P5e: an API or background reader
 pkg/runtime/resume.go	(*Engine).clearForkSuppliedInputs	LoadRunWithValueFormat	1	P5e: an API or background reader
+pkg/runtime/resume.go	(*Engine).declinedStopErr	LoadRunWithValueFormat	1	P5e: an API or background reader
 pkg/runtime/resume.go	(*Engine).lostQueuedMove	LoadRunWithValueFormat	1	P5e: an API or background reader
-pkg/runtime/resume.go	(*Engine).parkResumeSandboxFailure	LoadRunWithValueFormat	1	P5e: an API or background reader
 pkg/runtime/resume.go	(*Engine).restampWorkflowSource	LoadRunWithValueFormat	1	P5e: an API or background reader
 pkg/runtime/resume.go	(*Engine).restampWorkflowSource	saveRunOwned	1	P5e: an API or background reader, through (*Engine).saveRunOwned (pkg/runtime/engine_run.go)
 pkg/runtime/resume.go	(*Engine).resumeFromFailure	LoadRunWithValueFormat	1	P5e: an API or background reader
