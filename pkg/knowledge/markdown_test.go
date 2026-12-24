@@ -17,7 +17,13 @@ func TestParseMarkdownMeta(t *testing.T) {
 			"---\ntitle: Brief\ndescription: a note\ntags: [a, b]\n---\nbody",
 			"Brief", "a note", []string{"a", "b"},
 		},
+		{
+			"frontmatter with BOM and CRLF",
+			"\ufeff---\r\ntitle: Brief\r\ndescription: a note\r\ntags: [a, b]\r\n---\r\n# Body",
+			"Brief", "a note", []string{"a", "b"},
+		},
 		{"h1 fallback", "# Heading\n\nbody", "Heading", "", nil},
+		{"h1 with BOM", "\ufeff# Heading\r\n\r\nbody", "Heading", "", nil},
 		{"quoted title", "---\ntitle: \"Quoted X\"\n---\n", "Quoted X", "", nil},
 		{"empty", "", "", "", nil},
 		{"plain body no title", "just text\nmore", "", "", nil},

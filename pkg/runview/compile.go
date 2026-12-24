@@ -355,7 +355,7 @@ func LaunchProgramHash(path, source, bundleDir, bundleEntry string) (string, err
 // bundle walk met its error at (*bundle.WalkError), and openedDir, the
 // directory of the bundle the walk opened for path (its prompts, its
 // includes) — each the file's own directory or an ancestor of it, whose
-// names read relative to the file (cutWalkDir). A text the
+// names read relative to the file (walkTextRoot). A text the
 // cut rewrites keeps its chain (launchCutError), so an OS error under it
 // stays readable by errors.Is; anything else — an inline source's map has
 // no root — comes back as it was.
@@ -363,29 +363,30 @@ func relLaunchError(path, bundleDir, openedDir string, u *unit.Unit, err error) 
 	if err == nil {
 		return nil
 	}
-	text := err.Error()
+	var roots []unit.TextRoot
 	if u != nil {
-		text = u.RelText(text)
+		roots = append(roots, unit.TextRoot{Dir: u.Root})
 	}
 	var short *unit.ShortError
 	if errors.As(err, &short) {
 		// A load cut short hands no unit over: its root rides the refusal.
-		text = unit.RelTextRoot(short.Root(), text)
+		roots = append(roots, unit.TextRoot{Dir: short.Root()})
 	}
 	if bundleDir != "" {
-		text = unit.RelTextRoot(bundleDir, text)
+		roots = append(roots, unit.TextRoot{Dir: bundleDir})
 	}
 	if path != "" {
 		if abs, aerr := filepath.Abs(path); aerr == nil {
 			own := filepath.Dir(abs)
-			text = unit.RelTextRoot(own, text)
+			roots = append(roots, unit.TextRoot{Dir: own})
 			var walk *bundle.WalkError
 			if errors.As(err, &walk) {
-				text = cutWalkDir(own, walk.Dir, text)
+				roots = append(roots, walkTextRoot(own, walk.Dir))
 			}
-			text = cutWalkDir(own, openedDir, text)
+			roots = append(roots, walkTextRoot(own, openedDir))
 		}
 	}
+	text := unit.RelTextRoots(err.Error(), roots...)
 	if text != err.Error() {
 		err = &launchCutError{text: text, err: err}
 	}
@@ -417,30 +418,27 @@ func CutLaunchRefusal(path, bundleDir string, err error) error {
 // `bot://` source, whose refusal names files under two roots: the parent
 // workflow's directory (the consumer bundle, and the directory its walk
 // met an error at) and the work dir the source resolves out of (its
-// bots.lock, its .botz/ tree). The parent's directory is cut first, so a
-// file under both reads relative to the parent, and a parent path that
-// holds the work dir as an inner segment (a short work dir such as /work,
-// a parent under /data/work/...) is cut whole before the work dir's cut
-// runs. Each cut rewrites a name only where it STARTS (cutWalkDir), so a
-// work dir that holds the parent's directory as an inner segment keeps its
-// names whole for its own cut. The text keeps the OS error, the chain
-// keeps err.
+// bots.lock, its .botz/ tree). Files under both read relative to the
+// parent. A sibling that extends the parent's spelling is a separate
+// root even when the next character looks like the end of a name.
+// The text keeps the OS error, the chain keeps err.
 func cutBotSourceRefusal(parentPath, workDir string, err error) error {
 	if err == nil {
 		return nil
 	}
-	text := err.Error()
+	var roots []unit.TextRoot
 	if abs, aerr := filepath.Abs(parentPath); parentPath != "" && aerr == nil {
 		own := filepath.Dir(abs)
-		text = cutWalkDir(own, own, text)
+		roots = append(roots, walkTextRoot(own, own))
 		var walk *bundle.WalkError
 		if errors.As(err, &walk) {
-			text = cutWalkDir(own, walk.Dir, text)
+			roots = append(roots, walkTextRoot(own, walk.Dir))
 		}
 	}
 	if wd := absDir(workDir); wd != "" {
-		text = cutWalkDir(wd, wd, text)
+		roots = append(roots, walkTextRoot(wd, wd))
 	}
+	text := unit.RelTextRoots(err.Error(), roots...)
 	if text == err.Error() {
 		return err
 	}
@@ -473,70 +471,24 @@ func (e *launchCutError) Error() string { return e.text }
 
 func (e *launchCutError) Unwrap() error { return e.err }
 
-// cutWalkDir names, in text, the files under dir — the directory the
-// bundle walk met its error at, or the one of the bundle it opened —
-// relative to own, the launched file's directory: dir is own or an
-// ancestor of it (the walk climbs from own),
-// so `<dir>/manifest.yaml` reads `../manifest.yaml` and dir itself `..`,
-// in the same frame as the launched file's own names, which the
-// RelTextRoot cut at own leaves bare. The cut is bounded the way the walk
-// is: a dir that is the filesystem root, or no ancestor of own, cuts
-// nothing; only a name that STARTS with dir is rewritten — preceded by the
-// text's start, a space or an opening quote or bracket, and followed by a
-// separator or by the name's end — never a sibling sharing its spelling as
-// a prefix (`<dir>2/…`), a path holding it as an inner segment, or any
-// other absolute path the text carries (a tool's, the system's).
-func cutWalkDir(own, dir, text string) string {
+// walkTextRoot makes the walk's directory relative to the launched
+// file. Only own and its ancestors can belong to that walk. The
+// filesystem root is never a directory we cut (#2047).
+func walkTextRoot(own, dir string) unit.TextRoot {
 	if dir == "" || filepath.Dir(dir) == dir {
-		return text
+		return unit.TextRoot{}
 	}
 	up, err := filepath.Rel(own, dir)
 	if err != nil {
-		return text
+		return unit.TextRoot{}
 	}
 	for _, part := range strings.Split(up, string(filepath.Separator)) {
 		if part != ".." && part != "." {
-			return text
+			return unit.TextRoot{}
 		}
 	}
-	sep := string(filepath.Separator)
-	under := up + sep
-	if up == "." {
-		under = ""
-	}
-	// from indexes the original text, so the byte before a match is the
-	// one the text holds there, never the end of a name already rewritten.
-	var b strings.Builder
-	for from := 0; ; {
-		i := strings.Index(text[from:], dir)
-		if i < 0 {
-			b.WriteString(text[from:])
-			return b.String()
-		}
-		i += from
-		head, end := text[from:i], i+len(dir)
-		rest := text[end:]
-		starts := i == 0 || strings.ContainsRune(nameOpeners, rune(text[i-1]))
-		switch {
-		case starts && strings.HasPrefix(rest, sep):
-			b.WriteString(head + under)
-			from = end + len(sep)
-		case starts && (rest == "" || strings.ContainsRune(nameClosers, rune(rest[0]))):
-			b.WriteString(head + up)
-			from = end
-		default:
-			b.WriteString(head + dir)
-			from = end
-		}
-	}
+	return unit.TextRoot{Dir: dir, Rel: up}
 }
-
-// nameOpeners are what may precede a name an error text cites, and
-// nameClosers what may follow one that ends there (cutWalkDir).
-const (
-	nameOpeners = " \t\n\"'([{<="
-	nameClosers = " \t\n\"')]}>,;:"
-)
 
 // insideDir reports whether path lies under dir (both absolute), symlinks
 // resolved on both sides when they can be (bundle.ResolvedPath): a path
