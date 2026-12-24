@@ -27,7 +27,9 @@ var nonStringRunIDs = map[string]func(n int) any{
 // string _id. A pending tombstone, or one whose cleanup state no delete
 // reads, which no delete can finish since a run is named by a string, is
 // named — its _id and the _id's BSON type — in an UnnamedRunRowsError
-// returned beside the listing, which is complete otherwise.
+// returned beside the listing, which is complete otherwise. Each is named
+// once: a tombstone whose cleanup state is an array holding true, which both
+// the tenant scan and the pending read return, is one row.
 func TestListRunIDsForPurge_MongoNamesTheRowsNoDeleteCanTake(t *testing.T) {
 	for kind, newID := range nonStringRunIDs {
 		t.Run(kind, func(t *testing.T) {
@@ -54,8 +56,8 @@ func TestListRunIDsForPurge_MongoNamesTheRowsNoDeleteCanTake(t *testing.T) {
 				t.Fatalf("ListRunIDsForPurge beside complete tombstones under %s _ids = %v (%v), want live and stopped, nothing else", kind, ids, err)
 			}
 
-			pending, unreadable := newID(3), newID(4)
-			if _, err := s.runs.InsertMany(ctx, []any{tombstone(pending, true), tombstone(unreadable, "yes")}); err != nil {
+			pending, unreadable, holdingTrue := newID(3), newID(4), newID(5)
+			if _, err := s.runs.InsertMany(ctx, []any{tombstone(pending, true), tombstone(unreadable, "yes"), tombstone(holdingTrue, bson.A{true})}); err != nil {
 				t.Fatalf("seed the unfinished tombstones: %v", err)
 			}
 			ids, err = s.ListRunIDsForPurge(ctx)
@@ -67,10 +69,10 @@ func TestListRunIDsForPurge_MongoNamesTheRowsNoDeleteCanTake(t *testing.T) {
 			if !errors.As(err, &unnamed) || !errors.Is(err, store.ErrRunMetadataUndecodable) {
 				t.Fatalf("ListRunIDsForPurge beside unfinished tombstones under %s _ids = %v, want an UnnamedRunRowsError (store.ErrRunMetadataUndecodable)", kind, err)
 			}
-			if len(unnamed.UnnamedRunRows()) != 2 {
-				t.Fatalf("the refusal names %d row(s), want the pending and the unreadable tombstone: %v", len(unnamed.UnnamedRunRows()), err)
+			if rows := unnamed.UnnamedRunRows(); len(rows) != 3 {
+				t.Fatalf("the refusal names %d row(s) %q, want the pending, the unreadable and the [true] tombstone, each once: %v", len(rows), rows, err)
 			}
-			for _, id := range []any{pending, unreadable} {
+			for _, id := range []any{pending, unreadable, holdingTrue} {
 				raw, merr := bson.Marshal(bson.D{{Key: "_id", Value: id}})
 				if merr != nil {
 					t.Fatal(merr)
@@ -88,6 +90,110 @@ func TestListRunIDsForPurge_MongoNamesTheRowsNoDeleteCanTake(t *testing.T) {
 				if v := bson.Raw(raw).Lookup("_id"); strings.Contains(err.Error(), v.String()) {
 					t.Fatalf("the refusal %q names the complete tombstone %s", err, v)
 				}
+			}
+		})
+	}
+}
+
+// unnamedRowRaw is a row whose _id is id, as a read of the runs collection
+// returns it.
+func unnamedRowRaw(t *testing.T, id any) bson.Raw {
+	t.Helper()
+	raw, err := bson.Marshal(bson.D{{Key: "_id", Value: id}, {Key: "status", Value: "deleted"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+// TestPurgeListing_NamesEachUnnamedRowOnce: a row the tenant scan and the
+// pending read both return is named once, and rows that differ by their _id
+// or by its BSON type stay apart.
+func TestPurgeListing_NamesEachUnnamedRowOnce(t *testing.T) {
+	oid := bson.NewObjectID()
+	for _, c := range []struct {
+		name string
+		ids  []any
+		want int
+	}{
+		{"one int64 row read twice", []any{int64(77), int64(77)}, 1},
+		{"one objectID row read twice", []any{oid, oid}, 1},
+		{"two int64 rows", []any{int64(77), int64(78), int64(77), int64(78)}, 2},
+		{"an int32 and an int64 row", []any{int32(77), int64(78), int32(77), int64(78)}, 2},
+		{"an int32 and an int64 of one value", []any{int32(77), int64(77)}, 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var l purgeListing
+			for _, id := range c.ids {
+				l.addUnnamed(unnamedRowRaw(t, id))
+			}
+			ids, err := l.answer()
+			var unnamed *UnnamedRunRowsError
+			if len(ids) != 0 || !errors.As(err, &unnamed) {
+				t.Fatalf("answer = %v (%v), want no id and an UnnamedRunRowsError", ids, err)
+			}
+			if rows := unnamed.UnnamedRunRows(); len(rows) != c.want || len(slices.Compact(slices.Sorted(slices.Values(rows)))) != len(rows) {
+				t.Fatalf("the refusal names %q, want %d distinct row(s)", rows, c.want)
+			}
+			if !strings.Contains(err.Error(), fmt.Sprintf(": %d row(s) ", c.want)) {
+				t.Fatalf("the refusal %q does not count %d row(s)", err, c.want)
+			}
+		})
+	}
+}
+
+// TestListRunIDsForPurge_MongoNamesEachUnnamedRowOnce: a row whose _id is not
+// a string is named once whatever its cleanup state, though the tenant scan
+// and the pending read both return a live row whose state is true or an
+// array holding true, and a tombstone whose state is an array holding true.
+// Two rows stay two.
+func TestListRunIDsForPurge_MongoNamesEachUnnamedRowOnce(t *testing.T) {
+	type row struct {
+		id      any
+		state   any
+		deleted bool
+	}
+	oid := bson.NewObjectID()
+	for _, c := range []struct {
+		name string
+		rows []row
+		want int
+	}{
+		{"int64 tombstone [true]", []row{{int64(77), bson.A{true}, true}}, 1},
+		{"int64 tombstone [true false]", []row{{int64(77), bson.A{true, false}, true}}, 1},
+		{"objectID tombstone [true]", []row{{oid, bson.A{true}, true}}, 1},
+		{"int64 tombstone true", []row{{int64(77), true, true}}, 1},
+		{"int64 tombstone [false]", []row{{int64(77), bson.A{false}, true}}, 1},
+		{"int64 tombstone yes", []row{{int64(77), "yes", true}}, 1},
+		{"int64 live true", []row{{int64(77), true, false}}, 1},
+		{"int64 live [true]", []row{{int64(77), bson.A{true}, false}}, 1},
+		{"int64 live no state", []row{{int64(77), nil, false}}, 1},
+		{"two int64 tombstones [true]", []row{{int64(77), bson.A{true}, true}, {int64(78), bson.A{true}, true}}, 2},
+		{"int32 and int64 tombstones [true]", []row{{int32(77), bson.A{true}, true}, {int64(78), bson.A{true}, true}}, 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, ctx := valueFormatMongo(t, false)
+			tenant, _ := store.TenantFromContext(ctx)
+			for _, r := range c.rows {
+				doc := bson.D{{Key: "_id", Value: r.id}, {Key: "tenant_id", Value: tenant}, {Key: "workflow_name", Value: "wf"}, {Key: "status", Value: "finished"}}
+				if r.deleted {
+					doc[3].Value = "deleted"
+					doc = append(doc, bson.E{Key: "deleted_at", Value: time.Now().UTC().Truncate(time.Millisecond)})
+				}
+				if r.state != nil {
+					doc = append(doc, bson.E{Key: valueCleanupPendingField, Value: r.state})
+				}
+				if _, err := s.runs.InsertOne(ctx, doc); err != nil {
+					t.Fatalf("seed %v: %v", r.id, err)
+				}
+			}
+			ids, err := s.ListRunIDsForPurge(ctx)
+			var unnamed *UnnamedRunRowsError
+			if len(ids) != 0 || !errors.As(err, &unnamed) {
+				t.Fatalf("ListRunIDsForPurge = %v (%v), want no id and an UnnamedRunRowsError", ids, err)
+			}
+			if rows := unnamed.UnnamedRunRows(); len(rows) != c.want {
+				t.Fatalf("the refusal names %d row(s) %q, want %d: %v", len(rows), rows, c.want, err)
 			}
 		})
 	}

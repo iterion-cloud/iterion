@@ -534,11 +534,13 @@ const valueCleanupPendingIndex = "tenant_value_cleanup_pending"
 const purgeLiveCandidateField = "purge_live_candidate"
 
 // purgeListing gathers the answer of ListRunIDsForPurge: the ids it lists,
-// each once, and the rows that name no run by a string _id (unnamedRow).
+// each once, and the rows that name no run by a string _id (unnamedRow),
+// each once too: the tenant scan and the pending read can both return a row.
 type purgeListing struct {
 	ids     []string
 	listed  map[string]bool
 	unnamed []string
+	named   map[string]bool
 }
 
 func (l *purgeListing) add(id string) {
@@ -552,10 +554,21 @@ func (l *purgeListing) add(id string) {
 }
 
 // addUnnamed records a row of the tenant the purge would delete or finish,
-// were its _id the string a run is named by (raw, its own _id).
+// were its _id the string a run is named by (raw, its own _id), unless it is
+// already recorded. A row is keyed by its _id and the _id's BSON type, unique
+// in the collection: a live row whose cleanup state is true, or a tombstone
+// whose state is an array holding true, is returned by both the tenant scan
+// and the pending read, and is one row.
 func (l *purgeListing) addUnnamed(raw bson.Raw) {
 	id := raw.Lookup("_id")
-	l.unnamed = append(l.unnamed, fmt.Sprintf("_id %s (BSON %s)", id.String(), id.Type))
+	row := fmt.Sprintf("_id %s (BSON %s)", id.String(), id.Type)
+	if l.named == nil {
+		l.named = map[string]bool{}
+	}
+	if !l.named[row] {
+		l.named[row] = true
+		l.unnamed = append(l.unnamed, row)
+	}
 }
 
 // answer is the listing, and the refusal of the rows it could not name
