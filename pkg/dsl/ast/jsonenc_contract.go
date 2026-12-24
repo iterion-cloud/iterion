@@ -44,9 +44,9 @@ type jsonPortDecl struct {
 }
 
 type jsonPortFileDecl struct {
-	MediaType string `json:"media_type,omitempty"`
-	MinBytes  int64  `json:"min_bytes,omitempty"`
-	Schema    string `json:"schema,omitempty"`
+	MediaType *string `json:"media_type,omitempty"`
+	MinBytes  *int64  `json:"min_bytes,omitempty"`
+	Schema    string  `json:"schema,omitempty"`
 }
 
 type jsonCriterionDecl struct {
@@ -129,8 +129,14 @@ func portToJSON(contract, side string, p *PortDecl) (*jsonPortDecl, error) {
 		MaxItems:    p.MaxItems,
 		From:        p.From,
 	}
-	if p.FileSpec != nil {
-		jp.FileSpec = &jsonPortFileDecl{MediaType: p.FileSpec.MediaType, MinBytes: p.FileSpec.MinBytes, Schema: p.FileSpec.Schema}
+	if f := p.FileSpec; f != nil {
+		jp.FileSpec = &jsonPortFileDecl{Schema: f.Schema}
+		if f.HasMediaType() {
+			jp.FileSpec.MediaType = &f.MediaType
+		}
+		if f.HasMinBytes() {
+			jp.FileSpec.MinBytes = &f.MinBytes
+		}
 	}
 	return jp, nil
 }
@@ -185,8 +191,14 @@ func portFromJSON(contract, side string, jp *jsonPortDecl) (*PortDecl, error) {
 		MaxItems:    jp.MaxItems,
 		From:        jp.From,
 	}
-	if jp.FileSpec != nil {
-		p.FileSpec = &PortFileDecl{MediaType: jp.FileSpec.MediaType, MinBytes: jp.FileSpec.MinBytes, Schema: jp.FileSpec.Schema}
+	if f := jp.FileSpec; f != nil {
+		p.FileSpec = &PortFileDecl{Schema: f.Schema}
+		if f.MediaType != nil {
+			p.FileSpec.SetMediaType(*f.MediaType)
+		}
+		if f.MinBytes != nil {
+			p.FileSpec.SetMinBytes(*f.MinBytes)
+		}
 	}
 	return p, nil
 }

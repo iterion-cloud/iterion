@@ -11,10 +11,13 @@
 ## port and a registered evaluator with its parameters (C302). `iterion
 ## validate` renders the bound contract (and returns it as `public_contract`
 ## with --json), and holds the bundle's other readers to it: the manifest's
-## launch face (C254) and a parent `subbot`'s `with:` (C255). A criterion is
-## declared and held for shape here — nothing evaluates it at run time yet —
-## so the goal check the contract declares is ENFORCED by the deterministic
-## entry gate below. `goal` carries the scaffold's empty default (every var
+## launch face (C254) and a parent `subbot`'s `with:` (C255).
+##
+## Expect four C360 warnings. The two criteria and the file's media type
+## and schema describe expectations that execution leaves unchecked.
+## The entry gate below enforces the goal check explicitly. Add similar
+## checks for the other expectations if a violation must stop the run.
+## `goal` carries the scaffold's empty default (every var
 ## of the form has one), so to the contract it is optional: a parent
 ## `subbot` is not held to pass it (C255 holds required inputs only) and the
 ## gate is what refuses an empty goal. Fill in: the mission, `goal`.

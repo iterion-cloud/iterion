@@ -252,6 +252,7 @@ var Catalog = map[DiagCode]DiagInfo{
 	DiagLoopInExecBranch:        {"Bounded iteration crosses a parallel-branch boundary", "Keep every node of the cycle inside one branch with its own loop name, move the loop to the trunk (wrap the router from the join), or use a `subbot`."},
 	DiagHumanModeInExecBranch:   {"Trunk-only human mode in parallel branch", "Use a plain `interaction: human` gate inside the branch, or move the review / llm_or_human gate after the collector."},
 	DiagImplicitCollectorMove:   {"Implicit fan-out collector execution moved into branches", "Add `await: wait_all` or `await: best_effort` to the intended collector, or keep it unmarked when per-branch execution is intended."},
+	DiagFanOutEachNoConvergence: {"fan_out_each template has no convergence point", "Add an explicit collector with `await: wait_all` or `await: best_effort` to skip the template when the array is empty."},
 	DiagInvalidFailCode:         {"Malformed fail code", "Use an UPPER_SNAKE identifier: `code: PLAN_BUDGET_EXHAUSTED`."},
 	DiagReservedFailCode:        {"Fail code collides with an engine code", "Pick a code of the bot's own (`BUDGET_EXCEEDED`, `TIMEOUT`, `USAGE_LIMIT_BLOCKED`, ... are the engine's)."},
 	DiagDuplicateFanOutTarget:   {"Duplicate fan-out target", "Remove the duplicate edge; use a `fan_out_each` router when the intent is N executions of one node."},
@@ -271,6 +272,7 @@ var Catalog = map[DiagCode]DiagInfo{
 	DiagContractOutput:           {"Contract output not produced", "Write `from: <node>.<field>` naming a declared node and a field of its output schema, of the port's type; `from: <node>` for a file port or a port typed with the node's output schema; an output has no default."},
 	DiagContractCriterion:        {"Contract criterion or value invalid", "Name a declared port as `input.<name>` / `output.<name>`, give the evaluator a port of the type it takes and its parameters (`{min: 2}`); write a default as one JSON value of the port's type — a positive decimal, or a string — and `null` only on a nullable port."},
 	DiagContractUnknownKind:      {"Unregistered criterion kind", "Use a registered kind (`min_length`, `pattern`), or ship the evaluator with the plugin that defines the kind — C303 names a kind that ships no evaluator; no criterion is evaluated at run time, registered or not."},
+	DiagContractClauseUnchecked:  {"Unchecked contract clause", "Execution does not enforce this clause. Add an explicit workflow check if the run must enforce it."},
 	DiagContractOutputOffSuccess: {"Contract output produced only on failure", "Bind the output to a node on a path to `done` — the contract lists what the bot produces on success."},
 
 	// `with:` mapping references and literals (C149–C152). The runtime

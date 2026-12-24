@@ -583,4 +583,6 @@ const (
 	DiagCodemodeRefusedByPermissionGate DiagCode = "C358" // codemode on under a deny/ask permission gate that does not allow the `codemode` tool — every program is refused (deny) or pauses the run (ask) (warning)
 
 	DiagFallbackProviderShape DiagCode = "C359" // a literal fallbacks: provider uses chain or hint:model syntax where dispatch takes one hint (warning)
+
+	DiagFanOutEachNoConvergence DiagCode = "C361" // an empty array executes the template once without an item binding (warning)
 )

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/iterion-cloud/iterion/pkg/botscaffold"
@@ -11,7 +12,7 @@ import (
 
 // TestBotsCreate_EveryTemplateValidates walks the operator's first loop for
 // EVERY gallery template — `iterion bots create <slug> --template <id>` then
-// `iterion validate bots/<slug>` — and requires a clean verdict.
+// `iterion validate bots/<slug>` — and checks the exact verdict.
 //
 // Distinct from botscaffold's own TestGalleryShapes, which compiles the
 // rendered workflow in-process: this is the CLI path, so it also covers the
@@ -49,14 +50,19 @@ func TestBotsCreate_EveryTemplateValidates(t *testing.T) {
 					t.Errorf("validate %s: %v — parse=%v compile=%v bundle=%v",
 						target, err, result.Parse, result.Compile, result.BundleDiags)
 				}
-				// Clean, not merely valid: compile_diagnostics carries the
-				// WARNINGS too, and a canonical shape whose first validate
-				// prints one teaches the pattern the warning exists to stamp
-				// out (a ref inside author-written quotes, C137, shipped
-				// that way once) while training operators to ignore it.
-				if len(result.Compile) != 0 || len(result.Parse) != 0 {
-					t.Errorf("validate %s: a template validates clean; got parse=%v compile=%v",
-						target, result.Parse, result.Compile)
+				// Only the contract tutorial deliberately demonstrates
+				// unchecked clauses. Pin each one so extra warnings still fail.
+				var want []string
+				if tpl.ID == "contract" {
+					want = []string{
+						`warning [C360]: contract "public": output "report": file.media_type is unchecked at execution`,
+						`warning [C360]: contract "public": output "report": file.schema is unchecked at execution`,
+						`warning [C360]: contract "public": criterion "goal_is_not_empty" (min_length) is unchecked at execution`,
+						`warning [C360]: contract "public": criterion "summary_is_not_empty" (min_length) is unchecked at execution`,
+					}
+				}
+				if !slices.Equal(result.Compile, want) || len(result.Parse) != 0 {
+					t.Errorf("validate %s: got parse=%v compile=%v, want only %v", target, result.Parse, result.Compile, want)
 				}
 			}
 		})

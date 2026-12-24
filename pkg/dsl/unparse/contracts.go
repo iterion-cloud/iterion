@@ -100,10 +100,10 @@ func (w *fileWriter) writeContractPorts(key string, ports []*ast.PortDecl) {
 		if p.FileSpec != nil {
 			w.b.WriteString("      file:\n")
 			mark := w.b.Len()
-			if p.FileSpec.MediaType != "" {
+			if p.FileSpec.HasMediaType() {
 				writeStrProp(&w.b, "        ", "media_type", p.FileSpec.MediaType)
 			}
-			if p.FileSpec.MinBytes != 0 {
+			if p.FileSpec.HasMinBytes() {
 				fmt.Fprintf(&w.b, "        min_bytes: %d\n", p.FileSpec.MinBytes)
 			}
 			if p.FileSpec.Schema != "" {

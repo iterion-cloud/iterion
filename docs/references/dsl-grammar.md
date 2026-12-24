@@ -469,8 +469,8 @@ A port (an `inputs:` / `outputs:` entry, `name: type`):
 | `required` | bool | Mandatory port (default true). An input mirrors its var — required exactly when the var has no default — and a written value that disagrees is refused (C300) |
 | `nullable` | bool | Permit an explicit null value (default false); on an input whose var has no default, the one way to be optional — omitted, the var is null (C300) |
 | `default` | json value | Typed default of an optional input: the var's default, read as the launch reads a value of its type (a `string[]` or `json` var's text as a list or an object) — written, it must be the var's (C300); omitted, the var's is the port's. One JSON value on one line — `"text"`, `12`, `true`, `null`, `[...]`, `{key: value}` — with no signed number and no exponent, which the text cannot write and the compiler refuses from a document (C302) |
-| `min_items` | int | Minimum array cardinality (C300 on an input, C301 on an output) |
-| `max_items` | int | Maximum array cardinality (C300 on an input, C301 on an output) |
+| `min_items` | int | Declared minimum array cardinality (C300 on an input, C301 on an output). Unchecked at execution (C360) |
+| `max_items` | int | Declared maximum array cardinality (C300 on an input, C301 on an output). Unchecked at execution (C360) |
 | `from` | dotted ident | Producer of an output: `node.field` for a value, `node` for a file (C301); refused on an input (C300) |
 | `file` | block → [contract.file](dsl-properties.md#contractfile) | Properties of a delivered or consumed file; existence and provenance are the runtime's checks |
 <!-- dsl-spec:end -->
@@ -490,7 +490,7 @@ A criterion (a `criteria:` entry):
 <!-- dsl-spec:begin table contract.criterion -->
 | Property | Value | Meaning |
 |---|---|---|
-| `kind` | dotted ident | Registered deterministic validator (see the criteria table; a plugin's may be dotted); an unregistered kind is declared but not evaluated (C303) |
+| `kind` | dotted ident | Criterion kind (a plugin's may be dotted). Execution skips every criterion. Registered kinds draw C360 and unregistered kinds draw C303 |
 | `port` | dotted ident | Checked port, singular: `input.<name>` or `output.<name>` (C302) |
 | `params` | json value | Parameters validated against the criterion's parameter declaration (C302): one JSON object on one line, e.g. `{min: 2}` |
 <!-- dsl-spec:end -->
