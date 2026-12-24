@@ -885,7 +885,7 @@ func TestSchemaReaskCostsAcrossSessionChanges(t *testing.T) {
 // feedback turn is a separate CorrectOutputWithUsage on the same handle.
 // Both announce retry N and report the resulting model turn as attempt N+1.
 func TestSchemaReask_ClawAttemptNumbers(t *testing.T) {
-	t.Setenv(EnvOutputCorrectionBudget, "3")
+	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		owned, fail bool
@@ -928,7 +928,18 @@ func TestSchemaReask_ClawAttemptNumbers(t *testing.T) {
 					}
 				}
 			} else {
-				out, err = exec.Execute(WithRunID(context.Background(), "producer-run"), node, nil)
+				remaining := 3
+				ctx := WithOutputCorrectionPolicy(WithRunID(context.Background(), "producer-run"), OutputCorrectionPolicy{
+					Before: func(_ context.Context, _ map[string]any, cause error) error {
+						if remaining == 0 {
+							return &OutputSchemaError{Cause: cause}
+						}
+						remaining--
+						return nil
+					},
+					After: func(context.Context, map[string]any, error) error { return nil },
+				})
+				out, err = exec.Execute(ctx, node, nil)
 			}
 			if len(mock.getCalls()) != 4 || (err != nil) != tc.fail || (!tc.fail && out["reason"] != "done") {
 				t.Fatalf("calls=%d err=%v, want four calls with final failure=%t", len(mock.getCalls()), err, tc.fail)
