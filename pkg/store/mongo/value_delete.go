@@ -596,17 +596,21 @@ func (e *UnnamedRunRowsError) Unwrap() error { return store.ErrRunMetadataUndeco
 func (e *UnnamedRunRowsError) UnnamedRunRows() []string { return e.Rows }
 
 // unfinishedStateFilter and unfinishedNoStateFilter are the two branches of
-// the deletions whose cleanup is not known complete that the pending index
-// does not hold: a cleanup state present and neither true nor false — no
-// delete reads it (valueCleanupPending) — and no cleanup state beside a
-// canonical deleted_at that is present and not null, of any BSON type (a
-// protocol-0 tombstone that completed the historical protocol, or a
-// protocol-1 one written blind to it). A record that marks its deletion only
-// under another spelling of deleted_at, or beside a null one, and records no
-// cleanup state, matches neither, so it is never returned, even when LoadRun
-// refuses its mark.
+// the deletions whose cleanup is not known complete that the purge scan
+// carries (purgeScanQuery), beside the pending tombstones the partial index
+// serves (pendingDeletionsFilter): a cleanup state present whose BSON type is
+// not a boolean — a scalar of another type, a document, or an array whatever
+// its elements — which no delete reads (valueCleanupPending), and no cleanup
+// state beside a canonical deleted_at that is present and not null, of any
+// BSON type (a protocol-0 tombstone that completed the historical protocol,
+// or a protocol-1 one written blind to it). The state branch compares the
+// field's $type, not its value: a query on the value reads an array through
+// its elements, so it would leave out an array holding false. A record that
+// marks its deletion only under another spelling of deleted_at, or beside a
+// null one, and records no cleanup state, matches neither, so it is never
+// returned, even when LoadRun refuses its mark.
 func unfinishedStateFilter() bson.M {
-	return bson.M{valueCleanupPendingField: bson.M{"$exists": true, "$nin": bson.A{true, false}}}
+	return bson.M{"$expr": bson.M{"$not": bson.A{bson.M{"$in": bson.A{bson.M{"$type": "$" + valueCleanupPendingField}, bson.A{"bool", "missing"}}}}}}
 }
 
 func unfinishedNoStateFilter() bson.M {
@@ -641,10 +645,13 @@ func purgeScanQuery(ctx context.Context) (bson.M, bson.M) {
 // listRunsForPurge lists, for ListRunIDsForPurge, the runs of the tenant ctx
 // carries whose objects may still stand: the live runs, and the deletions
 // whose cleanup is not known complete — pending, or a state
-// valueCleanupPending refuses, which every delete refuses, named. It reads
-// the tenant once (purgeScanQuery) and the pending tombstones through their
-// partial index (pendingDeletionsFilter), so a pass costs one read of the
-// tenant, as the live listing alone did, plus the pending tombstones.
+// valueCleanupPending refuses (any state that is not a boolean, an array
+// included), which every delete refuses, named, so the org purge withholds
+// the pass that meets it rather than sweep the row from under its objects.
+// It reads the tenant once (purgeScanQuery) and the pending tombstones
+// through their partial index (pendingDeletionsFilter), so a pass costs one
+// read of the tenant, as the live listing alone did, plus the pending
+// tombstones.
 //
 // A tombstone is decoded as the prune decodes it (unfinishedDeletionListed):
 // one LoadRun reads as live is left to the live verdict, one whose cleanup
