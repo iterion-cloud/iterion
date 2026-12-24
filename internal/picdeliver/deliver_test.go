@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/iterion-cloud/iterion/internal/gittest"
 	"github.com/iterion-cloud/iterion/internal/testfs"
@@ -404,23 +405,42 @@ func (f *fixture) checkReplay(t *testing.T, src, replay string, counterpart map[
 	}
 }
 
-// tagMessage returns the message of tag name in repo without its
-// signature, cut by git itself.
+// tagMessage returns the raw message of tag name in repo without the
+// signature git finds in it.
 func (f *fixture) tagMessage(t *testing.T, repo, name string) string {
 	t.Helper()
-	contents, err := gittest.Cmd(repo, "for-each-ref", "--format=%(contents)", "refs/tags/"+name).Output()
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, message := headerAndMessage(f.object(t, repo, "tag", "refs/tags/"+name))
 	signature, err := gittest.Cmd(repo, "for-each-ref", "--format=%(contents:signature)", "refs/tags/"+name).Output()
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, s := strings.TrimSuffix(string(contents), "\n"), strings.TrimSuffix(string(signature), "\n")
-	if !strings.HasSuffix(c, s) {
-		t.Fatalf("tag %s: contents %q do not end with the signature %q", name, c, s)
+	// for-each-ref ends its line with a newline of its own.
+	sig := strings.TrimSuffix(string(signature), "\n")
+	if !strings.HasSuffix(message, sig) {
+		t.Fatalf("tag %s: message %q does not end with the signature %q", name, message, sig)
 	}
-	return strings.TrimSuffix(c, s)
+	return strings.TrimSuffix(message, sig)
+}
+
+func (f *fixture) gpg(t *testing.T, args ...string) {
+	t.Helper()
+	cmd := exec.Command("gpg", append([]string{"--batch", "--pinentry-mode", "loopback", "--passphrase", ""}, args...)...) // #nosec G204 -- a throwaway keyring of this test
+	cmd.Env = append(os.Environ(), "GNUPGHOME="+f.gnupg)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("gpg %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+}
+
+// signerWrapper installs, as the operator's gpg program, a script that runs
+// action the first time a signature is made (after the fetch, before the
+// push), then hands over to gpg.
+func (f *fixture) signerWrapper(t *testing.T, action string) {
+	t.Helper()
+	wrapper := filepath.Join(f.root, "gpg-wrapper")
+	once := filepath.Join(f.root, "gpg-wrapper.done")
+	body := "#!/bin/sh\ncase \" $* \" in *\" -bsau \"*) if [ ! -e '" + once + "' ]; then : > '" + once + "'; " + action + " || exit 1; fi ;; esac\nexec gpg \"$@\"\n"
+	testfs.WriteExecutable(t, wrapper, []byte(body))
+	f.git(t, f.op, nil, "config", "gpg.program", wrapper)
 }
 
 func TestDeliversReSignedReplays(t *testing.T) {
@@ -503,6 +523,8 @@ func TestDeliversHardShapes(t *testing.T) {
 	f.commit(t, "crlf", "windows subject\r\n\r\nbody\r\n")
 	f.commit(t, "empty", "")
 	f.commit(t, "esc", "subject \x1b[2K\x1b[1Arewritten\n")
+	f.commit(t, "csi", "subject \u009b2Kthrough C1\n")
+	latin1 := f.rawCommit(t, "Caf\xe9 Author <cafe@example.invalid> 1700000000 +0100", "", "an author line that is not UTF-8\n")
 	crud := f.rawCommit(t, "Smith, John, <john@example.invalid> 1700000000 -0230", "", "a name git would rewrite\n")
 	// A branch off c1, older than the target tip: its parent is on the
 	// target as is.
@@ -520,12 +542,22 @@ func TestDeliversHardShapes(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.git(t, f.dev, nil, "tag", "-s", "-u", f.other, "-F", msg, "signed-release")
+	// The GitHub API stores a tag message without a final newline.
+	bare := filepath.Join(f.root, "baremsg")
+	if err := os.WriteFile(bare, []byte("v9.9.9"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.git(t, f.dev, nil, "tag", "-a", "--cleanup=verbatim", "-F", bare, "v9.9.9")
 	f.publish(t)
 
-	res := f.deliver(t, script(t), nil, "--push")
+	// The operator's UTF-8 locale must not change how bytes are read.
+	res := f.deliver(t, script(t), []string{"LC_ALL=C.UTF-8", "LANG=C.UTF-8"}, "--push")
 	res.expect(t, 0)
-	if strings.ContainsAny(res.stdout+res.stderr, "\x1b\x1e\x1f") {
+	if strings.ContainsAny(res.stdout+res.stderr, "\x1b\x1e\x1f") || strings.Contains(res.stdout+res.stderr, "\u009b") {
 		t.Errorf("control bytes reached the terminal: %q", res.stdout)
+	}
+	if !strings.Contains(res.stderr, "tag signed-release: its message holds a '-----BEGIN' block") {
+		t.Errorf("stderr %q, want the GitLab warning on signed-release", res.stderr)
 	}
 	counterpart := map[string]string{f.c1: f.c1, f.c2: f.c2}
 	replays := f.checkAll(t, f.c2, counterpart)
@@ -541,6 +573,16 @@ func TestDeliversHardShapes(t *testing.T) {
 	}
 	if got := f.signers(t, f.pic, "tag", "signed-release"); len(got) != 2 || got[1] != f.key {
 		t.Errorf("signed-release signed by %v, want %s", got, f.key)
+	}
+	if got := f.tagMessage(t, f.pic, "v9.9.9"); got != "v9.9.9\n" {
+		t.Errorf("v9.9.9 message %q, want the source's with the newline its signature needs", got)
+	}
+	if got := f.signers(t, f.pic, "tag", "v9.9.9"); len(got) != 2 || got[1] != f.key {
+		t.Errorf("v9.9.9 signed by %v, want %s", got, f.key)
+	}
+	latinHeader, _ := headerAndMessage(f.object(t, f.pic, "commit", replays[latin1]))
+	if got, want := headerLine(latinHeader, "author"), "author Caf\xe9 Author <cafe@example.invalid> 1700000000 +0100"; got != want {
+		t.Errorf("latin-1 author replayed as %q, want %q", got, want)
 	}
 
 	srcTip := f.git(t, f.src, nil, "rev-parse", "main")
@@ -637,6 +679,37 @@ func TestRefusesBeforePushing(t *testing.T) {
 			f.publish(t)
 			return nil
 		}, nil, "declares a non-UTF-8 encoding"},
+		{"mirror-remote", func(t *testing.T, f *fixture) []string {
+			f.git(t, f.op, nil, "config", "remote.pic.mirror", "true")
+			return nil
+		}, nil, "remote.pic.mirror is set"},
+		{"sha256", func(t *testing.T, f *fixture) []string {
+			f.op = filepath.Join(f.root, "op256")
+			f.git(t, f.root, nil, "init", "-q", "--object-format=sha256", "-b", "main", f.op)
+			f.git(t, f.op, nil, "config", "user.signingkey", f.key)
+			return nil
+		}, nil, "a SHA-256 repository"},
+		{"wrong-pin", func(*testing.T, *fixture) []string { return nil },
+			[]string{"--accept-tip", strings.Repeat("c", 40)}, "is not pic/main"},
+		{"tags-lost", func(t *testing.T, f *fixture) []string {
+			f.signerWrapper(t, "mv '"+f.src+"' '"+f.src+".gone'")
+			return nil
+		}, nil, "ls-remote --tags origin failed"},
+		{"moved-back", func(t *testing.T, f *fixture) []string {
+			f.deliver(t, script(t), nil, "--push").expect(t, 0)
+			f.commit(t, "c5", "subject five\n")
+			f.publish(t)
+			f.git(t, f.dev, nil, "push", "-q", "-f", f.pic, f.c2+":refs/heads/main")
+			return nil
+		}, nil, "does not descend from the last delivery recorded here"},
+		{"weak-accepted", func(t *testing.T, f *fixture) []string {
+			weak := genKey(t, f.gnupg, "weak signer <weak@iterion.invalid>", "ed25519")
+			f.deliver(t, script(t), []string{"GIT_COMMITTER_EMAIL=weak@iterion.invalid"}, "--push", "--key", weak, "--allow-weak-key").expect(t, 0)
+			f.commit(t, "c5", "subject five\n")
+			f.publish(t)
+			f.git(t, f.op, nil, "config", "picdeliver.weak", weak)
+			return nil
+		}, []string{"--accept-key", "WEAK"}, "--accept-key"},
 		{"late-merge", func(t *testing.T, f *fixture) []string {
 			f.deliver(t, script(t), nil, "--push").expect(t, 0)
 			c3 := f.git(t, f.src, nil, "rev-parse", "lw")
@@ -653,7 +726,13 @@ func TestRefusesBeforePushing(t *testing.T) {
 			f := newFixture(t)
 			env := c.setup(t, f)
 			before := f.refs(t, f.pic)
-			res := f.deliver(t, script(t), env, append([]string{"--push"}, c.args...)...)
+			args := append([]string{"--push"}, c.args...)
+			for i, a := range args {
+				if a == "WEAK" {
+					args[i] = f.git(t, f.op, nil, "config", "picdeliver.weak")
+				}
+			}
+			res := f.deliver(t, script(t), env, args...)
 			res.expect(t, 1)
 			if !strings.Contains(res.stderr, c.want) {
 				t.Errorf("stderr %q, want %q", res.stderr, c.want)
@@ -763,10 +842,7 @@ func TestPushLeasesTheTargetBranch(t *testing.T) {
 	f := newFixture(t)
 	// The signer runs after the fetch and before the push: it rolls the
 	// target back there, as someone else would.
-	wrapper := filepath.Join(f.root, "gpg-rollback")
-	body := "#!/bin/sh\ncase \" $* \" in *\" -bsau \"*) git --git-dir='" + f.pic + "' update-ref refs/heads/main " + f.c1 + " || exit 1 ;; esac\nexec gpg \"$@\"\n"
-	testfs.WriteExecutable(t, wrapper, []byte(body))
-	f.git(t, f.op, nil, "config", "gpg.program", wrapper)
+	f.signerWrapper(t, "git --git-dir='"+f.pic+"' update-ref refs/heads/main "+f.c1)
 
 	res := f.deliver(t, script(t), nil, "--push")
 	res.expect(t, 1)
@@ -837,5 +913,79 @@ func TestVerifyCatchesMutants(t *testing.T) {
 				t.Errorf("the mutant changed the target:\n%s\nwant\n%s", got, before)
 			}
 		})
+	}
+}
+
+// A tip signed by a key that has since expired no longer verifies, and
+// --accept-key cannot change that: --accept-tip pins the inspected tip, every
+// other check still runs, and the next run trusts the new delivery again.
+func TestAcceptTipAfterKeyExpiry(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	rot := genKey(t, f.gnupg, "rotating signer <rot@iterion.invalid>", "rsa3072")
+	f.deliver(t, script(t), []string{"GIT_COMMITTER_EMAIL=rot@iterion.invalid"}, "--push", "--key", rot).expect(t, 0)
+	tip := f.git(t, f.pic, nil, "rev-parse", "main")
+	f.gpg(t, "--quick-set-expire", rot, "seconds=1")
+	time.Sleep(2 * time.Second)
+	c5 := f.commit(t, "c5", "subject five\n")
+	f.publish(t)
+
+	refused := f.deliver(t, script(t), nil, "--push", "--accept-key", rot)
+	refused.expect(t, 1)
+	if !strings.Contains(refused.stderr, "signature does not verify") {
+		t.Errorf("stderr %q, want the expired signature refused", refused.stderr)
+	}
+	pinned := f.deliver(t, script(t), nil, "--push", "--accept-tip", tip)
+	pinned.expect(t, 0)
+	if !strings.Contains(pinned.stderr, "accepted without checking its signature (--accept-tip)") {
+		t.Errorf("stderr %q, want the pin reported", pinned.stderr)
+	}
+	next := f.replays(t)
+	if got := f.git(t, f.pic, nil, "rev-parse", next[c5]+"^"); got != tip {
+		t.Errorf("c5's replay sits on %s, want the pinned tip %s", got, tip)
+	}
+	c6 := f.commit(t, "c6", "subject six\n")
+	f.publish(t)
+	f.deliver(t, script(t), nil, "--push").expect(t, 0)
+	if f.replays(t)[c6] == "" {
+		t.Errorf("c6 not delivered after the pinned run")
+	}
+}
+
+// The clone records what it delivered; a dry run records nothing, and a
+// tip moved back is refused until the operator pins it.
+func TestDeliveryMark(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.deliver(t, script(t), nil).expect(t, 0)
+	if _, err := f.gitStdin(f.op, "", nil, "rev-parse", "--verify", "--quiet", "refs/pic-delivery/pic/main"); err == nil {
+		t.Fatalf("the dry run recorded a delivery")
+	}
+	f.deliver(t, script(t), nil, "--push").expect(t, 0)
+	if got, want := f.git(t, f.op, nil, "rev-parse", "refs/pic-delivery/pic/main"), f.git(t, f.pic, nil, "rev-parse", "main"); got != want {
+		t.Errorf("mark %s, want the delivered tip %s", got, want)
+	}
+	f.git(t, f.dev, nil, "push", "-q", "-f", f.pic, f.c2+":refs/heads/main")
+	f.deliver(t, script(t), nil, "--push").expect(t, 1)
+	res := f.deliver(t, script(t), nil, "--push", "--accept-tip", f.c2)
+	res.expect(t, 0)
+	f.checkAll(t, f.c2, map[string]string{f.c1: f.c1, f.c2: f.c2})
+}
+
+// --no-tags delivers the commits when the target refuses a tag.
+func TestNoTagsDeliversPastARefusedTag(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	hook := "#!/bin/sh\nwhile read -r old new ref; do case $ref in refs/tags/*) echo \"protected: $ref\" >&2; exit 1 ;; esac; done\n"
+	testfs.WriteExecutable(t, filepath.Join(f.pic, "hooks", "pre-receive"), []byte(hook))
+	before := f.refs(t, f.pic)
+	f.deliver(t, script(t), nil, "--push").expect(t, 1)
+	if got := f.refs(t, f.pic); got != before {
+		t.Fatalf("a refused tag let the commits through:\n%s", got)
+	}
+	f.deliver(t, script(t), nil, "--push", "--no-tags").expect(t, 0)
+	f.checkAll(t, f.c2, map[string]string{f.c1: f.c1, f.c2: f.c2})
+	if tags := f.git(t, f.pic, nil, "for-each-ref", "--format=%(refname:short)", "refs/tags"); tags != "v1" {
+		t.Errorf("target tags %q, want only the mirrored v1", tags)
 	}
 }

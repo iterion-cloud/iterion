@@ -13,21 +13,27 @@
 #
 # The target tip is trusted only as an original source commit, or as a replay
 # that passes the same checks and is signed by the delivery key or a key
-# passed with --accept-key. Its signature covers its parents' hashes, so it
-# vouches for the whole target history. Every replayed object is checked
-# again from the object database before the push. The push is atomic, never
-# follows tags, and leases the target branch on the tip read at the start: a
-# branch that moved since, in any direction, refuses the whole delivery.
+# passed with --accept-key (--accept-tip pins one inspected tip whose
+# signature no longer verifies). Its signature covers its parents' hashes, so
+# it vouches for the whole target history. The clone records the last tip it
+# delivered (refs/pic-delivery/<remote>/<branch>) and refuses a target tip
+# that does not descend from it. Every replayed object is checked again from
+# the object database before the push. The push is atomic, never follows
+# tags, and leases the target branch on the tip read at the start: a branch
+# that moved since, in any direction, refuses the whole delivery.
 #
 # Usage: scripts/pic/deliver.sh [--push] [--source-remote NAME]
 #          [--target-remote NAME] [--branch NAME] [--key KEY]
-#          [--accept-key FINGERPRINT]... [--allow-weak-key]
+#          [--accept-key FINGERPRINT]... [--accept-tip SHA]
+#          [--allow-weak-key] [--no-tags]
 # Without --push it replays and verifies, and pushes nothing.
 # Exit: 0 delivered, verified or nothing to deliver; 1 refused; 2 usage.
 set -euo pipefail
 
 # A replace ref would make every object read below answer for another one.
 export GIT_NO_REPLACE_OBJECTS=1
+# Objects are bytes: a UTF-8 locale makes grep drop a non-UTF-8 line.
+export LC_ALL=C
 
 readonly trailer=GitHub-Commit
 readonly markers=("-----BEGIN PGP SIGNATURE-----" "-----BEGIN PGP MESSAGE-----" "-----BEGIN SIGNED MESSAGE-----" "-----BEGIN SSH SIGNATURE-----")
@@ -42,7 +48,7 @@ warn() {
 }
 
 usage() {
-	printf '%s\n' "usage: scripts/pic/deliver.sh [--push] [--source-remote NAME] [--target-remote NAME] [--branch NAME] [--key KEY] [--accept-key FINGERPRINT]... [--allow-weak-key]" >&2
+	printf '%s\n' "usage: scripts/pic/deliver.sh [--push] [--source-remote NAME] [--target-remote NAME] [--branch NAME] [--key KEY] [--accept-key FINGERPRINT]... [--accept-tip SHA] [--allow-weak-key] [--no-tags]" >&2
 	exit 2
 }
 
@@ -51,6 +57,8 @@ usage() {
 
 push=false
 allow_weak=false
+no_tags=false
+accept_tip=
 source_remote=origin
 target_remote=pic
 branch=main
@@ -60,7 +68,8 @@ while (( $# )); do
 	case $1 in
 	--push) push=true ;;
 	--allow-weak-key) allow_weak=true ;;
-	--source-remote | --target-remote | --branch | --key | --accept-key)
+	--no-tags) no_tags=true ;;
+	--source-remote | --target-remote | --branch | --key | --accept-key | --accept-tip)
 		(( $# >= 2 )) || usage
 		case $1 in
 		--source-remote) source_remote=$2 ;;
@@ -70,6 +79,10 @@ while (( $# )); do
 		--accept-key)
 			[[ $2 =~ ^([0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})$ ]] || die "--accept-key wants a full fingerprint, got '$2'"
 			accept+=("${2^^}")
+			;;
+		--accept-tip)
+			[[ $2 =~ ^[0-9a-f]{40}$ ]] || die "--accept-tip wants a full commit sha, got '$2'"
+			accept_tip=$2
 			;;
 		esac
 		shift
@@ -84,12 +97,18 @@ git rev-parse --git-dir >/dev/null || die "not inside a git repository"
 	die "shallow repository: parents past its boundary are invisible; deliver from a full clone"
 grafts=${GIT_GRAFT_FILE:-$(git rev-parse --git-path info/grafts)}
 [[ ! -s $grafts ]] || die "$grafts rewrites parents: deliver from a repository without grafts"
+[[ $(git rev-parse --show-object-format) == sha1 ]] ||
+	die "a SHA-256 repository signs commits under gpgsig-sha256, which this script does not write"
+[[ $(git config --type=bool --get "remote.$target_remote.mirror" || true) != true ]] ||
+	die "remote.$target_remote.mirror is set: a mirror push cannot take the delivery's refspecs; unset it"
+markref=refs/pic-delivery/$target_remote/$branch
+git check-ref-format "$markref" || die "'$target_remote' and '$branch' do not make a valid ref name"
 
 glog() { git -c log.showSignature=false log "$@"; }
 
 # printable drops the control characters a subject or a tag name could carry
-# to the operator's terminal.
-printable() { LC_ALL=C tr -d '\000-\037\177' <<<"$1"; }
+# to the operator's terminal: C0, DEL, and C1 as UTF-8 encodes it.
+printable() { tr -d '\000-\037\177' <<<"$1" | sed $'s/\xc2[\x80-\x9f]//g'; }
 
 # load sets the variable named $1 to object $3 of kind $2, exactly as
 # stored: a command substitution alone would drop its final newlines.
@@ -124,7 +143,7 @@ source_of() {
 	# trailing blank lines.
 	m=$(message_of "$obj")
 	line=${m##*$'\n'}
-	if [[ $line =~ ^$trailer:\ ([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+	if [[ $line =~ ^$trailer:\ ([0-9a-f]{40})$ ]]; then
 		printf '%s' "${BASH_REMATCH[1]}"
 	fi
 }
@@ -169,6 +188,17 @@ strip_signature() {
 	fi
 }
 
+# tag_message prints the message $1 of a recreated tag: a signature must
+# start a line for git to find it, so a message that does not end with a
+# newline gains one.
+tag_message() {
+	if [[ -n $1 && $1 != *$'\n' ]]; then
+		printf '%s\n' "$1"
+	else
+		printf '%s' "$1"
+	fi
+}
+
 # --- The signer ------------------------------------------------------------
 
 format=$(git config --get gpg.format || true)
@@ -186,15 +216,26 @@ mapfile -t fprs < <(awk -F: '$1 == "sec" { want = 1; next } $1 == "fpr" && want 
 (( ${#fprs[@]} == 1 )) || die "'$key' matches ${#fprs[@]} secret keys: pass a fingerprint"
 fpr=${fprs[0]}
 mapfile -t emails < <(awk -F: '$1 == "uid" && $2 != "r" { s = $10; sub(/.*</, "", s); sub(/>.*/, "", s); print tolower(s) }' <<<"$listing")
-# Each key able to sign must be RSA >= 3072 or ECDSA on P-384/P-521
-# (.agents/skills/pq-crypto/SKILL.md).
-mapfile -t weak < <(awk -F: '($1 == "sec" || $1 == "ssb") && $12 ~ /s/ && $2 !~ /[erdin]/ {
-	ok = ($4 == 1 && $3 >= 3072) || ($4 == 19 && ($17 == "nistp384" || $17 == "nistp521"))
-	if (!ok) print $5 " (algorithm " $4 ", " $3 " bits" ($17 != "" ? ", " $17 : "") ")"
-}' <<<"$listing")
+# weak_keys prints each key of the gpg listing $1 able to sign that is not
+# RSA >= 3072 or ECDSA on P-384/P-521 (.agents/skills/pq-crypto/SKILL.md).
+weak_keys() {
+	awk -F: '($1 == "sec" || $1 == "ssb" || $1 == "pub" || $1 == "sub") && $12 ~ /s/ && $2 !~ /[erdin]/ {
+		ok = ($4 == 1 && $3 >= 3072) || ($4 == 19 && ($17 == "nistp384" || $17 == "nistp521"))
+		if (!ok) print $5 " (algorithm " $4 ", " $3 " bits" ($17 != "" ? ", " $17 : "") ")"
+	}' <<<"$1"
+}
+mapfile -t weak < <(weak_keys "$listing")
 if (( ${#weak[@]} )) && ! $allow_weak; then
 	die "key $fpr signs with ${weak[*]}: use RSA >= 3072 or ECDSA P-384, or pass --allow-weak-key"
 fi
+for a in "${accept[@]}"; do
+	alisting=$("$gpg" --batch --with-colons --fingerprint --list-keys -- "$a" 2>/dev/null) ||
+		die "--accept-key $a: no such key in $gpg's keyring"
+	mapfile -t weak < <(weak_keys "$alisting")
+	if (( ${#weak[@]} )) && ! $allow_weak; then
+		die "--accept-key $a signs with ${weak[*]}: use RSA >= 3072 or ECDSA P-384, or pass --allow-weak-key"
+	fi
+done
 accepted=("$fpr" "${accept[@]}")
 
 ident=$(git var GIT_COMMITTER_IDENT)
@@ -214,6 +255,13 @@ git fetch --quiet --no-tags "$target_remote" "+refs/heads/$branch:refs/remotes/$
 	die "fetch $target_remote $branch failed: the target branch must exist (push the first mirror by hand)"
 S=$(git rev-parse --verify --quiet "refs/remotes/$source_remote/$branch^{commit}") || die "no $source_remote/$branch"
 P=$(git rev-parse --verify --quiet "refs/remotes/$target_remote/$branch^{commit}") || die "no $target_remote/$branch"
+[[ -z $accept_tip || $accept_tip == "$P" ]] || die "--accept-tip $accept_tip is not $target_remote/$branch $P"
+mark=$(git rev-parse --verify --quiet "$markref^{commit}" || true)
+if [[ -z $mark ]]; then
+	warn "no delivery recorded in this clone ($markref): $target_remote/$branch $P is trusted on its own checks"
+elif [[ $P != "$mark" && $accept_tip != "$P" ]] && ! git merge-base --is-ancestor "$mark" "$P"; then
+	die "$target_remote/$branch $P does not descend from the last delivery recorded here ($markref = $mark): someone moved it back or rewrote it; inspect it, then pass --accept-tip $P"
+fi
 
 # --- Checks shared by the target tip and the new replays ---------------------
 
@@ -243,8 +291,9 @@ signed_by() {
 # check_replay checks that commit $1 is the replay of source commit $2:
 # headers tree, parent..., author, committer, gpgsig and nothing else; the
 # source's tree and author line; the replay message; one good signature by
-# one of the fingerprints after $4. $3 is the expected parent list, or "-"
-# to leave parents unchecked; $4 the expected committer line, or "-".
+# one of the fingerprints after $4, or no signature check when they are the
+# single word "-". $3 is the expected parent list, or "-" to leave parents
+# unchecked; $4 the expected committer line, or "-".
 check_replay() {
 	local n=$1 c=$2 want_parents=$3 want_committer=$4 nr cr nh ch keys want_keys p parents m got line
 	shift 4
@@ -278,6 +327,7 @@ check_replay() {
 	elif [[ $got != "$m"$'\n'"$line" && $got != "$m"$'\n\n'"$line" ]]; then
 		fail "replay $n of $c: message is not the source message followed by its $trailer line"
 	fi
+	[[ $# == 1 && $1 == - ]] && return
 	signed_by commit "$n" "$@"
 }
 
@@ -293,7 +343,12 @@ else
 	git cat-file -e "$G0^{commit}" 2>/dev/null || die "$target_remote/$branch $P replays source commit $G0, which this repository lacks"
 	git merge-base --is-ancestor "$G0" "$S" ||
 		die "$G0, the last delivered commit, is not an ancestor of $source_remote/$branch $S: the source history was rewritten"
-	check_replay "$P" "$G0" - - "${accepted[@]}"
+	if [[ $accept_tip == "$P" ]]; then
+		warn "$target_remote/$branch $P is accepted without checking its signature (--accept-tip)"
+		check_replay "$P" "$G0" - - -
+	else
+		check_replay "$P" "$G0" - - "${accepted[@]}"
+	fi
 	if (( ${#failures[@]} )); then
 		printf 'deliver: %s/%s %s claims to replay %s but is not a verified replay:\n' "$target_remote" "$branch" "$P" "$G0" >&2
 		printf '  %s\n' "${failures[@]}" >&2
@@ -317,7 +372,9 @@ printf 'deliver: %s/%s %s stands for %s; %s/%s is %s\n' "$target_remote" "$branc
 
 # --- Replay ----------------------------------------------------------------------
 
-mapfile -t todo < <(git rev-list --reverse --topo-order "$G0..$S")
+todo_out=$(git rev-list --reverse --topo-order "$G0..$S") || die "rev-list $G0..$S failed"
+todo=()
+[[ -z $todo_out ]] || mapfile -t todo <<<"$todo_out"
 src_list=()
 new_list=()
 parent_list=()
@@ -352,14 +409,20 @@ tip=${to_target[$S]}
 # --- Tags --------------------------------------------------------------------
 
 declare -A src_obj=() src_peel=() tgt_obj=() tgt_peel=()
-while read -r oid ref; do
-	name=${ref#refs/tags/}
-	if [[ $name == *'^{}' ]]; then src_peel[${name%'^{}'}]=$oid; else src_obj[$name]=$oid; fi
-done < <(git ls-remote --tags "$source_remote")
-while read -r oid ref; do
-	name=${ref#refs/tags/}
-	if [[ $name == *'^{}' ]]; then tgt_peel[${name%'^{}'}]=$oid; else tgt_obj[$name]=$oid; fi
-done < <(git ls-remote --tags "$target_remote")
+if ! $no_tags; then
+	src_tags=$(git ls-remote --tags "$source_remote") || die "ls-remote --tags $source_remote failed: its tags would be lost"
+	tgt_tags=$(git ls-remote --tags "$target_remote") || die "ls-remote --tags $target_remote failed"
+	while read -r oid ref; do
+		[[ -n $oid ]] || continue
+		name=${ref#refs/tags/}
+		if [[ $name == *'^{}' ]]; then src_peel[${name%'^{}'}]=$oid; else src_obj[$name]=$oid; fi
+	done <<<"$src_tags"
+	while read -r oid ref; do
+		[[ -n $oid ]] || continue
+		name=${ref#refs/tags/}
+		if [[ $name == *'^{}' ]]; then tgt_peel[${name%'^{}'}]=$oid; else tgt_obj[$name]=$oid; fi
+	done <<<"$tgt_tags"
+fi
 
 tr=
 sr=
@@ -411,7 +474,10 @@ while IFS= read -r name; do
 	fi
 	tmsg=$(message_of "$tr"; printf x)
 	tmsg=$(strip_signature "${tmsg%x}"; printf x)
+	tmsg=$(tag_message "${tmsg%x}"; printf x)
 	tmsg=${tmsg%x}
+	[[ $tmsg != *-----BEGIN* ]] ||
+		warn "tag $(printable "$name"): its message holds a '-----BEGIN' block, where GitLab cuts the signature: it may show the tag unverified"
 	payload="object $want"$'\n'"type commit"$'\n'"tag $name"$'\n'"tagger $ident"$'\n\n'"$tmsg"
 	sig=$(printf '%s' "$payload" | "$gpg" -bsau "$key") || die "signing tag $name failed"
 	tobj=$(printf '%s%s\n' "$payload" "$sig" | git mktag) || die "writing tag $name failed"
@@ -439,7 +505,8 @@ for i in "${!tag_names[@]}"; do
 		fail "tag $name: $tobj headers are not object ${tag_commits[i]}, its name and the operator as tagger"
 	tm=$(message_of "$tr"; printf x)
 	sm=$(message_of "$sr"; printf x)
-	[[ "$(strip_signature "${tm%x}"; printf x)" == "$(strip_signature "${sm%x}"; printf x)" ]] ||
+	sm=$(strip_signature "${sm%x}"; printf x)
+	[[ "$(strip_signature "${tm%x}"; printf x)" == "$(tag_message "${sm%x}"; printf x)" ]] ||
 		fail "tag $name: $tobj message is not the source tag's"
 	signed_by tag "$tobj" "$fpr"
 done
@@ -463,6 +530,9 @@ done
 printf 'deliver: verified %d commits and %d tags; %d source tags are not on the delivered history\n' \
 	"${#src_list[@]}" "${#tag_names[@]}" "$skipped"
 if (( ${#refspecs[@]} == 0 )); then
+	if $push; then
+		git update-ref "$markref" "$P" || die "recording $P under $markref failed"
+	fi
 	printf 'deliver: nothing to deliver\n'
 	exit 0
 fi
@@ -472,4 +542,5 @@ if ! $push; then
 fi
 git push --atomic --no-follow-tags --quiet "${lease[@]}" "$target_remote" "${refspecs[@]}" ||
 	die "push to $target_remote refused: nothing was delivered"
+git update-ref "$markref" "$tip" || die "pushed, but recording $tip under $markref failed: record it by hand"
 printf 'deliver: pushed %s to %s/%s\n' "${tip:0:12}" "$target_remote" "$branch"

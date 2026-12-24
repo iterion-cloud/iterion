@@ -50,17 +50,33 @@ two forms. It can be a commit of GitHub's `main` itself, like the first
 mirror. It can also be a replay that passes the checks below and is signed
 by the delivery key, or by a key passed with `--accept-key`. A signature
 covers the hashes of the parents, so a trusted tip vouches for the whole PIC
-history beneath it. A commit pushed to the PIC by anyone else is refused,
-even one that copies a replay exactly but is not signed by an accepted key.
+history beneath it. Any other commit pushed to the PIC is refused, even one
+that copies a replay exactly but is not signed by an accepted key.
+
+The clone also records the last tip it delivered, under
+`refs/pic-delivery/pic/main`, after each push (never after a dry run). A PIC
+tip that does not descend from that record is refused: someone moved the
+branch back, to an older delivery or to a commit of GitHub's `main`, and the
+next run would replay those commits a second time. Without a record (a fresh
+clone), the tip is trusted on its own checks and the script warns.
+`--accept-tip <sha>` pins one PIC tip the operator has inspected: every
+check still runs except its signature and the record, and the script says
+so.
 
 A source tag on a delivered commit that the PIC lacks is recreated on the
-PIC's counterpart. An annotated tag keeps its message, cut before its own
-signature the way git cuts it (at the last signature block), and becomes a
-tag signed by the operator. A lightweight tag stays lightweight. A tag that
-cannot be placed is reported as a warning and left alone, and never stops
-the commits. That covers four cases: the PIC already holds it on another
-commit, it tags another tag, it is not a tag object, or its commit was
-delivered by an earlier run.
+PIC's counterpart, including a tag on a first-mirror commit. An annotated tag keeps its message,
+cut before its own signature the way git cuts it (at the last signature
+block), and becomes a tag signed by the operator. A message that does not
+end with a newline (the GitHub API stores them so) gains one: a signature
+must start a line for git to find it. A message that holds a `-----BEGIN`
+block is delivered with a warning, since GitLab cuts the signature at the
+first such block and may show that tag unverified. A lightweight tag stays
+lightweight. A tag that cannot be placed is reported as a warning and left
+alone. That covers four cases: the PIC already holds it on another commit,
+it tags another tag, it is not a tag object, or its commit was delivered by
+an earlier run. The one tag that does stop the commits is a tag the PIC
+refuses on push (a protected-tag rule), because the push is atomic:
+`--no-tags` delivers the commits without any tag.
 
 Before pushing, the script reads back every object it wrote and refuses the
 delivery on any difference:
@@ -74,8 +90,9 @@ delivery on any difference:
   tip.
 - **Each tag:** its headers, its message, and its signature.
 
-Git runs with replace refs ignored, and every check runs the signing program
-the script resolved. A repository with grafts, or a shallow one, is refused.
+Git runs with replace refs ignored and in the C locale, and every check
+runs the signing program the script resolved. A repository with grafts, a
+shallow one, a SHA-256 one, and a `pic` remote set as a mirror are refused.
 
 The push is atomic and never follows tags. It leases the PIC branch on the
 tip read at the start, so the whole delivery is refused if the branch moved
@@ -92,11 +109,18 @@ since then, in either direction, or if one of the tags appeared on the PIC.
    the same account and confirm it. It must also be a user id of the key:
    the script refuses otherwise, since GitLab would not verify the commits.
 4. **The key type.** OpenPGP only (`gpg.format` unset or `openpgp`). Every
-   key able to sign must be RSA ≥ 3072 or ECDSA P-384/P-521: the script
-   refuses an Ed25519 or a smaller key unless `--allow-weak-key` is passed
+   key able to sign must be RSA ≥ 3072 or ECDSA P-384/P-521, the delivery
+   key and every `--accept-key` alike: the script refuses an Ed25519 or a
+   smaller key unless `--allow-weak-key` is passed
    ([pq-crypto](../.agents/skills/pq-crypto/SKILL.md)).
-5. **After a key rotation**, the PIC's tip is signed by the previous key:
-   pass it once with `--accept-key <previous fingerprint>`.
+5. **After a key rotation**, the PIC's tip is signed by the previous key.
+   While that key is neither expired nor revoked, pass it once with
+   `--accept-key <previous fingerprint>`. Once it is (a signing subkey
+   expiring counts), its signature no longer verifies, and `--accept-key`
+   cannot help: inspect the tip, then pass `--accept-tip <its sha>` once.
+6. **The delivery record**, once per clone: `git update-ref
+   refs/pic-delivery/pic/main 50268816243bde9fa0f7f8e179503e39bd96e765` (the
+   first mirror push), so that even the first run refuses a tip moved back.
 
 ## Deliver
 
@@ -122,12 +146,17 @@ at different times, so their SHAs may differ: only the pushed ones count.
 | `committer email … is not a user id of key …` | the git identity and the key disagree; deliver with the email the key names. |
 | `key … signs with …: use RSA >= 3072 or ECDSA P-384` | a weak signing key; change keys, or pass `--allow-weak-key` and say so. |
 | `pic/main … is neither a replay nor a commit of origin/main` | someone pushed to the PIC directly. Look at that commit before anything else. |
-| `pic/main … claims to replay … but is not a verified replay` | the PIC's tip carries a `GitHub-Commit:` line but fails a check or is not signed by an accepted key: a forged replay, or the previous key after a rotation (`--accept-key`). |
+| `pic/main … claims to replay … but is not a verified replay` | the PIC's tip carries a `GitHub-Commit:` line but fails a check or is not signed by an accepted key: a forged replay, or the previous key after a rotation (`--accept-key` while it is valid, `--accept-tip` once it expired or was revoked). |
+| `pic/main … does not descend from the last delivery recorded here` | the PIC branch was moved back or rewritten since this clone's last push. Inspect it; `--accept-tip <sha>` if it is right. |
+| `--accept-tip … is not pic/main …` | the pin names another commit than the PIC's tip: the branch moved since you inspected it. |
+| `--accept-key … signs with …` | the accepted key is weak; `--allow-weak-key` if you mean it. |
 | `… the source history was rewritten` | GitHub's `main` no longer contains the last delivered commit. |
 | `parent … is neither delivered by this run nor on pic/main as is` | a merge whose branch starts at a commit an earlier run delivered; not supported. |
 | `source commit … holds a NUL byte` / `declares a non-UTF-8 encoding` | a message the replay cannot copy exactly. |
-| `shallow repository` / `… rewrites parents` | deliver from a full clone without grafts. |
-| `push to pic refused: nothing was delivered` | the PIC branch moved during the run, or a tag appeared there; run again. |
+| `shallow repository` / `… rewrites parents` / `a SHA-256 repository` | deliver from a full SHA-1 clone without grafts. |
+| `remote.pic.mirror is set` | unset it: a mirror push cannot take the delivery's refspecs. |
+| `ls-remote --tags … failed` | a forge did not answer when the tags were listed: run again, so that no tag is lost. |
+| `push to pic refused: nothing was delivered` | the PIC branch moved during the run, or a tag appeared there: run again. If the PIC refuses one of the tags (a protected-tag rule), allow it for your account, or deliver with `--no-tags`. |
 | `verification failed, nothing pushed` | the replay is wrong: a bug of the script, never something to push past. |
 
 ## State and limits
