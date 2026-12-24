@@ -698,6 +698,7 @@ func (p *PreparedVerification) Continue(ctx context.Context, current Binding, r 
 	}
 	ids, _ := p.service.Answerable(next, r)
 	var candidates []Credential
+	visited(len(r.Account.Credentials))
 	for _, c := range r.Account.Credentials {
 		if slices.Contains(ids, c.ID) {
 			candidates = append(candidates, c)

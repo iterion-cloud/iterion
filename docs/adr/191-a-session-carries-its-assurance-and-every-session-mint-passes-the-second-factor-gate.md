@@ -449,7 +449,13 @@ anchors, its writers and its removers.
   - if the account holds credentials — its mailbox included, where the level allows the email
     OTP — whose proofs, Rule 5 applied between them, would meet it, the gate asks for them: a
     challenge at sign-in, which opens nothing until answered, and `step_up_required` afterwards;
-    a personal access token is refused;
+    a personal access token is refused. The gate offers an answer only when the ceremony
+    completes with it within `MaxFurtherAnswers` = 3 answers beyond the proofs already
+    verified, the longest chain the methods need: a fresh primary, a held factor and the
+    mailbox. A requirement that only a longer chain meets gets no offer: afterwards the request
+    is refused `step_up_required` with no challenge, and the session is neither restricted nor
+    offered an enrolment for it; at sign-in, the challenge leaves out an answer, a held factor
+    included, whose every ceremony is longer, and offers the others;
   - otherwise the request reaches only the restricted credential (§4), and the gate offers the
     enrolment of a factor that would count there, or says why none can: every primary credential
     carries an anchor that level does not trust, or that level accepts no method the account can

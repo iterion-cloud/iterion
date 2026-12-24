@@ -372,3 +372,54 @@ func TestRemoteMFAEnrolmentAtTheCredentialCap(t *testing.T) {
 		})
 	}
 }
+
+// A rate limit (429) and another credential change in progress (409
+// credential_change_busy) are not lifted by signing in again: at the
+// enrolment's begin and finish, the recovery regeneration and the sign-in's
+// verification, the CLI names the cause and says to retry, never to sign in
+// again.
+func TestRemoteMFARefusalsToRetryNameTheirCause(t *testing.T) {
+	refusals := []struct {
+		name, cause, body string
+		status            int
+	}{
+		{"rate limit", "too many attempts, retry later", `{"error":"rate limit exceeded; retry in 12s"}`, http.StatusTooManyRequests},
+		{"busy", "in progress, retry once it ends", `{"error":"auth: another credential change of this account is in progress: try again in a moment","error_code":"credential_change_busy"}`, http.StatusConflict},
+	}
+	for _, refusal := range refusals {
+		for _, at := range []string{"/api/me/mfa/totp/begin", "/api/me/mfa/totp/finish", "/api/me/mfa/recovery", "/api/auth/mfa/verify"} {
+			t.Run(refusal.name+at, func(t *testing.T) {
+				c := mfaClient(t, func(w http.ResponseWriter, r *http.Request) {
+					switch {
+					case r.URL.Path == at:
+						if refusal.status == http.StatusTooManyRequests {
+							w.Header().Set("Retry-After", "12")
+						}
+						w.WriteHeader(refusal.status)
+						fmt.Fprint(w, refusal.body)
+					case r.URL.Path == "/api/auth/login" && at == "/api/auth/mfa/verify":
+						w.WriteHeader(http.StatusForbidden)
+						fmt.Fprint(w, challengeBody)
+					case r.URL.Path == "/api/auth/login":
+						fmt.Fprint(w, `{"access_token":"session"}`)
+					case r.URL.Path == "/api/me/mfa/totp/begin":
+						fmt.Fprint(w, `{"id":"enroll","ticket":"pending","uri":"otpauth://totp/test"}`)
+					default:
+						t.Errorf("unexpected %s", r.URL.Path)
+					}
+				})
+				c.SetMFAResponder(func([]cli.MFAFactor) (int, string, error) { return 0, "example", nil })
+				var err error
+				if at == "/api/me/mfa/recovery" {
+					_, err = c.RegenerateRecoveryCodes(t.Context(), "u", "p")
+				} else {
+					_, err = c.EnrollTOTP(t.Context(), "u", "p", func(string) (string, error) { return "example", nil })
+				}
+				if err == nil || !strings.Contains(err.Error(), refusal.cause) || !strings.Contains(err.Error(), fmt.Sprintf("HTTP %d", refusal.status)) || strings.Contains(err.Error(), "sign in again") {
+					t.Fatalf("the %s refusal at %s reads %v", refusal.name, at, err)
+				}
+				t.Logf("%s at %s: %v", refusal.name, at, err)
+			})
+		}
+	}
+}

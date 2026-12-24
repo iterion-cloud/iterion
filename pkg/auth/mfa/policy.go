@@ -246,6 +246,7 @@ func (e evaluation) eachPair(req Requirement, second func(Credential) bool, foun
 	if len(seconds) == 0 {
 		return
 	}
+	visited(len(e.Account.Credentials))
 	for _, p := range e.Account.Credentials {
 		if !p.Method.primary() || p.Unusable {
 			continue

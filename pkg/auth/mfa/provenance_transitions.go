@@ -11,6 +11,7 @@ func (a Account) AfterReset(password Credential, recordsArmed bool) Account {
 		Level: AAL1, Anchors: Anchors{}, Designated: recordsArmed,
 	}
 	credentials := []Credential{password}
+	visited(len(a.Credentials))
 	for _, c := range a.Credentials {
 		if c.Method == KindLink {
 			credentials = append(credentials, c.Clone())
@@ -28,8 +29,10 @@ func (a Account) AfterReset(password Credential, recordsArmed bool) Account {
 // PAT floors. A later enrolment does not replace an existing batch.
 func (a Account) AfterEnrollment(factor, batch Credential) Account {
 	first := !a.Enrolled()
+	visited(len(a.Credentials))
 	a.Credentials = slices.Clone(a.Credentials)
 	if first {
+		visited(len(a.Credentials))
 		for i, c := range a.Credentials {
 			if c.Method == KindLink && c.SessionWritten {
 				a.Credentials[i].Unproven = true

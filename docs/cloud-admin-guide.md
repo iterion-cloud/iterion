@@ -198,10 +198,15 @@ amount: a restricted session's relink of an identity a removal took, which
 restores it, passes while the account holds at most the cap; and the TOTP
 enrollment of a restricted session that may only enroll (it can neither remove
 a factor nor disconnect a link, so the cap would leave it no way out) passes
-while the account holds at most one past the cap. Together they take an
-account at most two past the cap. Every request of a session that owes a
-step-up runs an offer search whose cost grows with the cube of the account's
-distinct credentials, which is what the cap bounds. An account already above
+while the account holds at most one past the cap, or, whatever it holds,
+while it has no second factor or recovery codes yet. Together they take an
+account at most two past the cap; an account that held more before the cap
+applied enrolls once. Every request of a session that owes a step-up runs an
+offer search whose cost grows with the cube of the account's distinct
+credentials, which is what the cap bounds. The search offers an answer only
+when at most three answers beyond those already verified complete the
+ceremony; a requirement that only a longer chain meets is refused
+`403 step_up_required` with no challenge. An account already above
 it keeps every credential it holds and pays a dearer search: with 28 TOTPs,
 twice the default cap, a requirement step-up's offer search ran 4,001
 evaluations in 240 ms, against 565 in 23 ms with 14.

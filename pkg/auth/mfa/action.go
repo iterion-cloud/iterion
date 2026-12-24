@@ -98,6 +98,7 @@ func (s *search) candidates(r Request) []string {
 	// the same profiles reach alike and each is searched once per search.
 	// The pool is sorted by ID, so the credential explored for a profile is
 	// its first unanswered one.
+	visited(len(r.Account.Credentials))
 	pool := slices.DeleteFunc(slices.Clone(r.Account.Credentials), func(c Credential) bool {
 		return !allowed(c) || c.Method.primary()
 	})
@@ -136,6 +137,7 @@ func (s *search) candidates(r Request) []string {
 	}
 	var choices []string
 	var starts, completions []Proof
+	visited(len(r.Account.Credentials))
 	for _, c := range r.Account.Credentials {
 		// A credential already verified is never offered again: every trial
 		// that names it twice fails prepare, which takes each proof once.

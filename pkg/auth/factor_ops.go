@@ -130,7 +130,9 @@ func (s *Service) exemptRoom(a mfa.Account, over int) error {
 // the scope it lands on, whose requirement restricts it. Its enrolment
 // passes while the account holds at most one past the cap, the one place a
 // restricted relink may already have taken (exemptRoom), so the account
-// passes the cap by two at most.
+// passes the cap by two at most; and, whatever it holds, while the account
+// is not enrolled. The first enrolment ends that condition, so an account
+// that held more before the cap applied passes what it held by one.
 func (s *Service) enrolmentRoom(ctx context.Context, id Identity, f factorAdmission) error {
 	capErr := s.credentialRoom(f.account)
 	if capErr == nil {
@@ -149,6 +151,9 @@ func (s *Service) enrolmentRoom(ctx context.Context, id Identity, f factorAdmiss
 	}
 	if r.Policy.Restriction(f.account) != "enrol" {
 		return capErr
+	}
+	if !f.account.Enrolled() {
+		return nil
 	}
 	return s.exemptRoom(f.account, 1)
 }

@@ -67,6 +67,7 @@ func (p Policy) AtRisk(r Request, w Warning, f Facts) bool {
 
 func (p Policy) Restriction(a Account) string {
 	usable := false
+	visited(len(a.Credentials))
 	for _, c := range a.Credentials {
 		if c.Unusable || !c.Method.primary() || !a.Trusts(AccountScope(), c.Anchors) {
 			continue
@@ -79,6 +80,7 @@ func (p Policy) Restriction(a Account) string {
 		return "admin_reset"
 	}
 	for _, r := range p.Binding {
+		visited(len(a.Credentials))
 		if !slices.ContainsFunc(a.Credentials, func(c Credential) bool { return c.Method.primary() && !c.Unusable && a.Trusts(r.Scope, c.Anchors) }) {
 			return "primary_untrusted"
 		}
@@ -91,6 +93,7 @@ func (p Policy) Restriction(a Account) string {
 	}
 	// The held predicate of the gate (evaluation.held): the mailbox stands
 	// beside the factors, so it never spares an enrolled account the reset.
+	visited(len(a.Credentials))
 	if a.Enrolled() && !slices.ContainsFunc(a.Credentials, p.usableHeld) {
 		return "admin_reset"
 	}

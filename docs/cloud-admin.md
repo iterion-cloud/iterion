@@ -333,7 +333,8 @@ enrollment or an SSO connection past the cap is refused with 409
 `credential_limit_reached`, except a restricted session's relink of the
 identity a removal took, while the account holds at most the cap, and the
 enrollment of a restricted session that may only enroll, while it holds at
-most one past it; an account already above it keeps every credential it holds. Every request of a session that owes a step-up runs an
+most one past it or has no second factor or recovery codes yet; an account
+already above it keeps every credential it holds. Every request of a session that owes a step-up runs an
 offer search whose cost grows with the cube of the account's distinct
 credentials; at 14, each of the step-up issue, the verify commit, the mailed
 code's send and a sign-in stayed under 250 ms of wall time on a loaded

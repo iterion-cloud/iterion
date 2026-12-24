@@ -382,8 +382,10 @@ func (e evaluation) decide() Decision {
 	if len(e.Verified) > 0 {
 		fresh, changes = e.narrow(e.Verified)
 		if len(changes) > 0 {
+			visited(len(e.Account.Credentials))
 			e.Account.Credentials = slices.Clone(e.Account.Credentials)
 			for _, ch := range changes {
+				visited(len(e.Account.Credentials))
 				for i := range e.Account.Credentials {
 					if ch.Apply(&e.Account.Credentials[i]) {
 						break
