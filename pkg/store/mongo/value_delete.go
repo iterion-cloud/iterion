@@ -599,13 +599,25 @@ type UnnamedRunRowsError struct {
 	Rows []string
 }
 
+// unnamedRowsShown is how many rows UnnamedRunRowsError.Error names; the rest
+// are counted. A tenant can hold any number of such rows and the sweep logs
+// the error on every pass, so the message stays one bounded line while Rows,
+// and UnnamedRunRows, keep every row.
+const unnamedRowsShown = 20
+
 func (e *UnnamedRunRowsError) Error() string {
-	return fmt.Sprintf("store/mongo: list runs for purge: %d row(s) the purge would delete or finish name no run, their _id not a string (no delete can name them): %s: %v", len(e.Rows), strings.Join(e.Rows, ", "), store.ErrRunMetadataUndecodable)
+	shown, more := e.Rows, ""
+	if len(shown) > unnamedRowsShown {
+		shown = shown[:unnamedRowsShown]
+		more = fmt.Sprintf(" (the first %d shown, %d more: each is a row of the tenant in the runs collection whose _id is not a string, and UnnamedRunRows lists every one)", unnamedRowsShown, len(e.Rows)-unnamedRowsShown)
+	}
+	return fmt.Sprintf("store/mongo: list runs for purge: %d row(s) the purge would delete or finish name no run, their _id not a string (no delete can name them): %s%s: %v", len(e.Rows), strings.Join(shown, ", "), more, store.ErrRunMetadataUndecodable)
 }
 
 func (e *UnnamedRunRowsError) Unwrap() error { return store.ErrRunMetadataUndecodable }
 
-// UnnamedRunRows names the rows, each by its _id and the _id's BSON type.
+// UnnamedRunRows names every row, each by its _id and the _id's BSON type,
+// however many the message counts without naming.
 func (e *UnnamedRunRowsError) UnnamedRunRows() []string { return e.Rows }
 
 // unfinishedStateFilter and unfinishedNoStateFilter are the two branches of

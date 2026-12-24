@@ -198,3 +198,43 @@ func TestListRunIDsForPurge_MongoNamesEachUnnamedRowOnce(t *testing.T) {
 		})
 	}
 }
+
+// TestUnnamedRunRowsError_NamesTheFirstRowsAndKeepsEvery: beside 10,000 rows
+// the purge listing cannot name, the message names the first
+// unnamedRowsShown and counts the rest in a bounded line, while
+// UnnamedRunRows keeps every row.
+func TestUnnamedRunRowsError_NamesTheFirstRowsAndKeepsEvery(t *testing.T) {
+	const n = 10000
+	var l purgeListing
+	for range n {
+		l.addUnnamed(unnamedRowRaw(t, bson.NewObjectID()))
+	}
+	_, err := l.answer()
+	var unnamed *UnnamedRunRowsError
+	if !errors.As(err, &unnamed) || !errors.Is(err, store.ErrRunMetadataUndecodable) {
+		t.Fatalf("answer beside %d unnamed rows = %v, want an UnnamedRunRowsError (store.ErrRunMetadataUndecodable)", n, err)
+	}
+	rows := unnamed.UnnamedRunRows()
+	if len(rows) != n {
+		t.Fatalf("UnnamedRunRows holds %d row(s), want all %d", len(rows), n)
+	}
+	msg := err.Error()
+	if len(msg) > 4096 {
+		t.Fatalf("the refusal is %d bytes beside %d rows, want one bounded line: %.300s...", len(msg), n, msg)
+	}
+	for i, row := range rows {
+		if named := strings.Contains(msg, row); named != (i < unnamedRowsShown) {
+			t.Fatalf("row %d %q named in the refusal = %v, want the first %d named and no other: %.300s...", i, row, named, unnamedRowsShown, msg)
+		}
+	}
+	for _, want := range []string{fmt.Sprintf(": %d row(s) ", n), fmt.Sprintf("the first %d shown, %d more", unnamedRowsShown, n-unnamedRowsShown), "UnnamedRunRows lists every one"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("the refusal does not say %q: %.600s", want, msg)
+		}
+	}
+
+	few := (&UnnamedRunRowsError{Rows: rows[:unnamedRowsShown]}).Error()
+	if strings.Contains(few, "more") || !strings.Contains(few, rows[unnamedRowsShown-1]) {
+		t.Fatalf("the refusal beside %d rows = %q, want every row named and none counted", unnamedRowsShown, few)
+	}
+}
