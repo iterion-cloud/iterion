@@ -267,8 +267,53 @@ func TestClawPersistProviderChangeSanitizesWarmSlot(t *testing.T) {
 	}
 }
 
+func TestClawPersistResumesReusedIDWithPermissionPolicy(t *testing.T) {
+	t.Parallel()
+	const id, answer = "call_0", "Use the existing workspace"
+	prior := storedRoundsWithIDs(id, id)
+	prior[2].Role = "tool" // Both per-tool and grouped user results close an occurrence.
+	prior = append(prior, api.Message{Role: "assistant", Content: []api.ContentBlock{
+		{Type: "tool_use", ID: id, Name: "ask_user", Input: map[string]any{"question": "Which workspace?"}},
+	}})
+	conversation, err := json.Marshal(prior)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := permission.NewPolicy(permission.ModeAsk, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := delegate.Task{
+		NodeID: "agent", Model: "test/test-model", Permission: policy,
+		ResumeConversation: conversation, ResumePendingToolUseID: id, ResumeAnswer: answer,
+	}
+	if err := sanitizeClawPersistResume(&task); err != nil {
+		t.Fatal(err)
+	}
+	b, captured := newCapturingBackend()
+	if _, err := b.Execute(t.Context(), task); err != nil {
+		t.Fatal(err)
+	}
+	if len(captured.requests) != 1 {
+		t.Fatalf("got %d requests, want one", len(captured.requests))
+	}
+	messages := captured.requests[0].Messages
+	if err := validateToolPairs(messages); err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != len(prior)+1 {
+		t.Fatalf("got %d messages, want both completed rounds and the answered pause", len(messages))
+	}
+	blocks := messages[len(messages)-1].Content
+	if len(blocks) != 1 || blocks[0].ToolUseID != id || blocks[0].IsError || len(blocks[0].Content) != 1 || blocks[0].Content[0].Text != answer {
+		t.Fatalf("operator answer to ask_user was changed: %+v", blocks)
+	}
+}
+
 func TestClawPersistRejectsInvalidPendingResume(t *testing.T) {
 	t.Parallel()
+	const call = `{"role":"assistant","content":[{"type":"tool_use","id":"pending","name":"ask_user"}]}`
+	const result = `{"role":"user","content":[{"type":"tool_result","tool_use_id":"pending"}]}`
 	for _, conversation := range []string{
 		``,
 		`{`,
@@ -277,6 +322,11 @@ func TestClawPersistRejectsInvalidPendingResume(t *testing.T) {
 		`[{"role":"user","content":[{"type":"tool_use","id":"pending","name":"ask_user"}]}]`,
 		`[{"role":"assistant","content":[{"type":"tool_use","id":"pending","name":"ask_user"},{"type":"tool_use","id":"pending","name":"ask_user"}]}]`,
 		`[{"role":"assistant","content":[{"type":"tool_use","id":"pending","name":"ask_user"}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"pending","content":"already answered"}]}]`,
+		`[` + result + `,` + call + `,` + call + `]`,
+		`[` + call + `,` + call + `,` + result + `]`,
+		`[` + call + `,` + result + `,` + result + `,` + call + `]`,
+		`[` + call + `,{"role":"assistant","content":[{"type":"tool_result","tool_use_id":"pending"}]},` + call + `]`,
+		`[` + call + `,{"role":"assistant","content":[{"type":"text","text":"done"}]}]`,
 	} {
 		t.Run(conversation, func(t *testing.T) {
 			calls := 0
