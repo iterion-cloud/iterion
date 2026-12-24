@@ -9,7 +9,7 @@ import (
 )
 
 func TestServiceSubbotBundleResourceScope(t *testing.T) {
-	for _, kind := range []string{"bundle", "member", "bare"} {
+	for _, kind := range subbottest.BundleKinds() {
 		t.Run(kind, func(t *testing.T) {
 			f := subbottest.New(t, kind)
 			t.Setenv("ITERION_SANDBOX_DEFAULT", "none")
@@ -24,7 +24,7 @@ func TestServiceSubbotBundleResourceScope(t *testing.T) {
 				t.Fatal(err)
 			}
 			awaitRunCompletion(t, res.Done, "parent did not finish")
-			f.Assert(t, ctx, s.store, res.RunID)
+			f.Assert(t, ctx, s.store, res.RunID, CompileBundleWorkflow, SubbotChildBotIdentity)
 		})
 	}
 }

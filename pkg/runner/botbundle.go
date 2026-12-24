@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/iterion-cloud/iterion/pkg/bundle"
@@ -60,6 +61,12 @@ func (r *Runner) materializeBotBundle(ctx context.Context, ref *queue.BotBundleR
 		b, err := bundle.OpenDirEntry(dir, snapshot.EntryPath())
 		if err != nil {
 			cleanup()
+			// A redelivery would bring back the same verified manifest.
+			// Leave I/O failures retryable, including reads of that file.
+			var decode *bundle.ManifestDecodeError
+			if errors.As(err, &decode) {
+				return nil, nil, fmt.Errorf("%w: %w", ErrIRUnloadable, err)
+			}
 			return nil, nil, err
 		}
 		return b, cleanup, nil

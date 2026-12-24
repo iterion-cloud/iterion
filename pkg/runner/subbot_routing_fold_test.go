@@ -391,6 +391,7 @@ func childLayouts() []childLayout {
 		{"nested workflow", "../lib/sub/x.bot", "lib", "libbot", map[string]string{"lib/manifest.yaml": "name: libbot\n", "lib/main.bot": "", "lib/sub/x.bot": ""}},
 		{"workflows export", "../kit/workflows/x.bot", "kit", "kitbot", map[string]string{"kit/manifest.yaml": "name: kitbot\n", "kit/main.bot": "", "kit/workflows/x.bot": ""}},
 		{"main.bot its manifest renames", "../cdir/main.bot", "cdir", "childbot", map[string]string{"cdir/manifest.yaml": "name: childbot\n", "cdir/main.bot": ""}},
+		{"nested main.bot", "../kit/sub/main.bot", "kit", "kitbot", map[string]string{"kit/manifest.yaml": "name: kitbot\n", "kit/main.bot": "", "kit/sub/main.bot": ""}},
 	}
 }
 

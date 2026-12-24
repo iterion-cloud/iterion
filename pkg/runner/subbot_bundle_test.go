@@ -15,7 +15,7 @@ import (
 )
 
 func TestPodSubbotBundleResourceScope(t *testing.T) {
-	for _, kind := range []string{"bundle", "member", "bare"} {
+	for _, kind := range subbottest.BundleKinds() {
 		t.Run(kind, func(t *testing.T) {
 			f := subbottest.New(t, kind)
 			r, st := subbotTestRunner(t)
@@ -31,7 +31,7 @@ func TestPodSubbotBundleResourceScope(t *testing.T) {
 			if err := eng.Run(ctx, msg.RunID, nil); err != nil {
 				t.Fatal(err)
 			}
-			f.Assert(t, ctx, st, msg.RunID)
+			f.Assert(t, ctx, st, msg.RunID, runview.CompileBundleWorkflow, runview.SubbotChildBotIdentity)
 		})
 	}
 }

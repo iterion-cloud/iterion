@@ -673,19 +673,73 @@ func loadableTransportIR(t *testing.T) []byte {
 	return body
 }
 
-// A stored bot whose manifest this build cannot decode — a key a newer
-// release adds, which the strict decoder refuses with the whole manifest —
-// has no floor to read. When its program does not load either, the run
-// settles where the program alone would have sent it: acked as
-// IR_UNLOADABLE, never naked as a bundle failure that redelivers the same
-// verdict to the DLQ. When its program loads, the manifest is the cause, and
-// the run is refused on its bundle.
+func undecodableBotManifests() []struct{ name, body string } {
+	const floor = "name: needy\nversion: 1.6.0\nrequires:\n  iterion: \">= 3.112.14\"\n"
+	return []struct{ name, body string }{
+		{"an unknown top-level key", floor + "future_key: x\n"},
+		{"an unknown repo mode", floor + "repo:\n  mode: future\n"},
+		{"an unknown forge event", floor + "forge:\n  events: [issue_closed_future]\n"},
+		{"a schema version this build does not read", floor + "schema_version: 99\n"},
+		{"an unknown requires key", floor + "  sandbox: \">= 2\"\n"},
+	}
+}
+
+// A transient read of the frozen snapshot can still succeed on redelivery.
+func TestMaterializeBotBundle_SnapshotReadFailureStaysRetryable(t *testing.T) {
+	st := requirementRun(t, "run-fetch")
+	blobs := &fakeIRBlobs{err: context.DeadlineExceeded}
+	r := &Runner{cfg: Config{Store: &snapshotBlobStore{RunStore: st, fakeIRBlobs: blobs}}}
+	ref := &queue.BotBundleRef{SnapshotRef: &queue.IRRef{StorageKey: "ir/frozen.json", Backend: queue.IRBackendS3}}
+	_, _, err := r.materializeBotBundle(t.Context(), ref)
+	if !errors.Is(err, blobs.err) || errors.Is(err, ErrIRUnloadable) || !isNakAction(classifyExecResult(err, "run-fetch").action) {
+		t.Fatalf("snapshot fetch error = %v, want the retryable read failure", err)
+	}
+}
+
+// On a refused resume, the timeline names the unreadable manifest and
+// the run keeps its pending question.
+func TestUndecodableManifestResumeKeepsItsDiagnosis(t *testing.T) {
+	st, msg := queuedResume(t, store.RunStatusPausedWaitingHuman, store.RunStatusPausedWaitingHuman)
+	r := &Runner{cfg: Config{Store: st, WorkDir: t.TempDir(), Logger: iterlog.Nop()}}
+	ctx := store.WithIdentity(t.Context(), msg.TenantID, msg.OwnerID)
+	snap := &bundle.Snapshot{Root: "kit", Files: map[string]bundle.SnapshotFile{
+		"kit/main.bot":     {Content: []byte("workflow main:\n  entry: done\n")},
+		"kit/manifest.yml": {Content: []byte("name: kit\nschema_version: 99\n")},
+	}}
+	body, digest, err := snap.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg.BotBundle = &queue.BotBundleRef{TenantID: msg.TenantID, Slug: "kit", Version: 1, Snapshot: body, SnapshotDigest: digest}
+	msg.IRCompiled = loadableTransportIR(t)
+	err = r.executeRun(ctx, msg, nil, nil)
+	out := classifyExecResult(err, msg.RunID)
+	if !errors.Is(err, ErrIRUnloadable) || out.action != actionAck {
+		t.Fatalf("resume refused with %v (%s), want an acked manifest error", err, out.op)
+	}
+	released := r.releaseRefusedResume(ctx, msg, err, r.cfg.Logger)
+	r.recordDeliveryEnd(ctx, msg, err, out.finalStatus, released)
+	run, err := st.LoadRun(ctx, msg.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if released != store.RunStatusPausedWaitingHuman || run.Status != released || run.Checkpoint == nil || run.Checkpoint.InteractionID == "" {
+		t.Fatalf("lost the pending question: released=%q, status=%q", released, run.Status)
+	}
+	ev := lastEventOf(t, st, msg.RunID, store.EventRunRetrySkipped)
+	if ev == nil {
+		t.Fatal("no run_retry_skipped after the refused resume")
+	}
+	if hint, _ := ev.Data["hint"].(string); !strings.Contains(hint, "manifest") || strings.Contains(hint, "the IR") {
+		t.Fatalf("resume hint %q, want the manifest diagnosis", hint)
+	}
+}
+
+// An undecodable frozen manifest has no readable floor. Its refusal is
+// deterministic, as is an unloadable program's. When both fail the program
+// keeps its own diagnosis, including the workflow_ir phase.
 func TestExecuteRun_AnUndecodableManifestLeavesAnUnloadableProgramItsVerdict(t *testing.T) {
-	for _, manifest := range []struct{ name, extra string }{
-		{"an unknown top-level key", "future_key: x\n"},
-		{"a schema version this build does not read", "schema_version: 99\n"},
-		{"an unknown requires key", "requires:\n  iterion: \">= 3.112.14\"\n  sandbox: \">= 2\"\n"},
-	} {
+	for _, manifest := range undecodableBotManifests() {
 		for _, program := range []struct {
 			name       string
 			unloadable bool
@@ -698,13 +752,9 @@ func TestExecuteRun_AnUndecodableManifestLeavesAnUnloadableProgramItsVerdict(t *
 				t.Setenv(AllowUnorderedBuildEnv, "")
 				st := requirementRun(t, "run-skew")
 				ctx := context.Background()
-				body := "name: needy\nversion: 1.6.0\n"
-				if !strings.Contains(manifest.extra, "requires:") {
-					body += "requires:\n  iterion: \">= 3.112.14\"\n"
-				}
 				snap := &bundle.Snapshot{Root: "needy", Files: map[string]bundle.SnapshotFile{
 					"needy/" + botsource.MainBotFile: {Content: []byte("workflow main:\n  entry: done\n")},
-					"needy/manifest.yaml":            {Content: []byte(body + manifest.extra)},
+					"needy/manifest.yaml":            {Content: []byte(manifest.body)},
 				}}
 				snapBody, snapDigest, err := snap.Encode()
 				if err != nil {
@@ -728,20 +778,21 @@ func TestExecuteRun_AnUndecodableManifestLeavesAnUnloadableProgramItsVerdict(t *
 					t.Fatal(err)
 				}
 				out := classifyExecResult(execErr, msg.RunID)
+				if !errors.Is(execErr, ErrIRUnloadable) || out.action != actionAck || out.finalStatus != "ir_unloadable" {
+					t.Fatalf("executeRun err = %v (%s/%s), want ErrIRUnloadable, acked as ir_unloadable", execErr, out.op, out.finalStatus)
+				}
+				if run.Status != store.RunStatusFailedResumable || run.FailureCode != store.FailureIRUnloadable {
+					t.Fatalf("run = %s/%s (%q), want failed_resumable/IR_UNLOADABLE", run.Status, run.FailureCode, run.Error)
+				}
+				phase := "bundle"
 				if program.unloadable {
-					if !errors.Is(execErr, ErrIRUnloadable) || out.action != actionAck {
-						t.Fatalf("executeRun err = %v (action %v), want ErrIRUnloadable, acked: the bundle's failure hides the program's verdict", execErr, out.action)
-					}
-					if run.Status != store.RunStatusFailedResumable || run.FailureCode != store.FailureIRUnloadable {
-						t.Fatalf("run = %s/%s (%q), want failed_resumable/IR_UNLOADABLE", run.Status, run.FailureCode, run.Error)
-					}
-					return
+					phase = "workflow_ir"
+				} else if !strings.Contains(run.Error, "bot bundle") || !strings.Contains(run.Error, "manifest") ||
+					strings.Contains(run.Error, "the IR does not load") {
+					t.Fatalf("want the manifest diagnosis on the saved run with readable IR, got %q", run.Error)
 				}
-				if errors.Is(execErr, ErrIRUnloadable) || !strings.Contains(fmt.Sprint(execErr), "bot bundle") {
-					t.Fatalf("executeRun err = %v, want the run refused on its bundle", execErr)
-				}
-				if run.FailureCode == store.FailureIRUnloadable {
-					t.Fatalf("run = %s/%s (%q): a loadable program settled as IR_UNLOADABLE", run.Status, run.FailureCode, run.Error)
+				if run.PreEngineRefusal == nil || run.PreEngineRefusal.Phase != phase {
+					t.Fatalf("pre-engine refusal = %+v, want phase %s", run.PreEngineRefusal, phase)
 				}
 			})
 		}

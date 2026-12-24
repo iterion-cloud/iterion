@@ -222,6 +222,10 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 	if runLogger == nil {
 		runLogger = r.cfg.Logger
 	}
+	var collectionDir string
+	if len(snapshotRoot) > 0 {
+		collectionDir = snapshotRoot[0]
+	}
 	return func(ctx context.Context, req runtime.SubbotRequest) (_ map[string]any, retErr error) {
 		depth, _ := ctx.Value(subbotDepthKey{}).(int)
 		if depth >= maxSubbotDepth {
@@ -254,8 +258,8 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 
 		var childPath string
 		var err error
-		if len(snapshotRoot) > 0 && snapshotRoot[0] != "" {
-			childPath, err = bundle.ResolveSnapshotSource(req.Source, parentDir, snapshotRoot[0])
+		if collectionDir != "" {
+			childPath, err = bundle.ResolveSnapshotSource(req.Source, parentDir, collectionDir)
 		} else {
 			childPath, err = resolveSubbotSource(req.Source, parentDir, r.cfg.BotsPaths)
 		}
@@ -272,10 +276,10 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 		if childWorkDir == "" {
 			childWorkDir = workDir
 		}
-		// The child's bundle is opened the way every path opens it (a
-		// bundle's main.bot promoted to its bundle), before anything of the
-		// child is compiled.
-		childBundle, err := runview.OpenWorkflowPathBundle(childPath)
+		// Use CompileSubbotWorkflow's owner walk even for a main.bot in an
+		// unmarked directory. Open once, before the floor check, and pass
+		// that result (including a loose file's nil) to the compile below.
+		childBundle, err := bundle.OpenForWorkflowWithin(childPath, collectionDir)
 		if err != nil {
 			return nil, refuseChild(fmt.Sprintf("compile child %q", req.Source), err)
 		}
@@ -407,9 +411,9 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 		}
 		// A child that is no bundle's entry — a nested workflow, a
 		// workflows/ export — keys its bot memory on its owning bundle's
-		// manifest name since v5.23.0 (#3176); this lane keyed it before on
-		// what LegacySubbotChildMemoryID reads, as a rule the child's
-		// workflow name, and whatever the child wrote then stays under that
+		// manifest name since v5.23.0 (#3176), or #3209 for a nested main.bot.
+		// Its old key is what LegacySubbotChildMemoryID reads, generally
+		// the child's workflow name. What the child wrote stays under that
 		// key, which it does not read. Said once per runner for each tenant
 		// and pair of keys, the run's log carrying it to the tenant; at most
 		// maxHeld of them are held, and one past them is said every time.
@@ -437,7 +441,11 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 				}
 			}
 			if !said {
-				runLogger.Warn("subbot %q: its bot memory is keyed on %q, its bundle's manifest name, since v5.23.0 (#3176), and was keyed on %q before: any memory written under %q stays there, and this child does not read it — remedy: https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#cloud-memory-of-nested-and-exported-subbot-children", req.Source, currentID, legacyID, legacyID)
+				change := "since v5.23.0 (#3176)"
+				if filepath.Base(childPath) == bundle.MainBotFile {
+					change = "for a nested main.bot (#3209)"
+				}
+				runLogger.Warn("subbot %q: its bot memory is keyed on %q, its bundle's manifest name, %s, and was keyed on %q before: any memory written under %q stays there, and this child does not read it — remedy: https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#cloud-memory-of-nested-and-exported-subbot-children", req.Source, currentID, change, legacyID, legacyID)
 			}
 		}
 		childRunID, err := store.GenerateRunID()

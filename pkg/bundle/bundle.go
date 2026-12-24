@@ -525,7 +525,7 @@ func ProbeDirForMainBot(path string) (string, error) {
 // walk's: a transient errno at a bundle's root keeps its workflows/ export
 // from compiling loose.
 func OwningDir(path string) string {
-	dir, _ := owningDir(path)
+	dir, _ := owningDir(path, "")
 	return dir
 }
 
@@ -533,7 +533,7 @@ func OwningDir(path string) string {
 // a stat of a main.bot or a marker that fails for another reason than
 // absence, a manifest that cannot be read (ProbeDirForMainBot) — a
 // *WalkError naming the directory the walk had reached.
-func owningDir(path string) (string, error) {
+func owningDir(path, root string) (string, error) {
 	if path == "" {
 		return "", nil
 	}
@@ -542,6 +542,18 @@ func owningDir(path string) (string, error) {
 		return "", fmt.Errorf("bundle: resolve %s: %w", path, err)
 	}
 	own := filepath.Dir(abs)
+	if root != "" {
+		root, err = filepath.Abs(root)
+		if err != nil {
+			return "", fmt.Errorf("bundle: resolve collection root: %w", err)
+		}
+		rel, err := filepath.Rel(root, own)
+		if err != nil || !filepath.IsLocal(rel) {
+			return "", errors.New("bundle: workflow outside its collection")
+		}
+		// Use the root's spelling even on case-insensitive filesystems.
+		own = filepath.Join(root, rel)
+	}
 	for dir := own; ; dir = filepath.Dir(dir) {
 		main := filepath.Join(dir, MainBotFile)
 		isFile, probeErr := regularFile(main)
@@ -557,7 +569,7 @@ func owningDir(path string) (string, error) {
 		if probeErr != nil && (dir == own || !foreignProbeError(probeErr)) {
 			return "", &WalkError{Dir: dir, Err: probeErr}
 		}
-		if ambient.IsRepoRoot(dir) {
+		if dir == root || ambient.IsRepoRoot(dir) {
 			return "", nil
 		}
 		parent := filepath.Dir(dir)
@@ -726,7 +738,16 @@ func isHex12(s string) bool {
 // error and the found bundle's open error carry the directory the walk met
 // them at (*WalkError), their text unchanged.
 func OpenForWorkflow(path string) (*Bundle, error) {
-	return openForWorkflow(path, false)
+	return OpenForWorkflowWithin(path, "")
+}
+
+// OpenForWorkflowWithin limits the owner search to the collection holding
+// a resolved workflow. A snapshot has no .git to stop the walk. Its root
+// is included, its parents are not. An empty root keeps OpenForWorkflow's
+// ordinary repository boundary. ResolveSnapshotSource checks symlinks
+// before the runner passes the resolved path here.
+func OpenForWorkflowWithin(path, root string) (*Bundle, error) {
+	return openForWorkflow(path, root, false)
 }
 
 // OpenForWorkflowHandedOver is OpenForWorkflow for a workflow file the
@@ -734,10 +755,10 @@ func OpenForWorkflow(path string) (*Bundle, error) {
 // document stands for, written or not: a manifest export naming it is that
 // workflow, never a missing file. Every other export is looked for as ever.
 func OpenForWorkflowHandedOver(path string) (*Bundle, error) {
-	return openForWorkflow(path, true)
+	return openForWorkflow(path, "", true)
 }
 
-func openForWorkflow(path string, handedOver bool) (*Bundle, error) {
+func openForWorkflow(path, root string, handedOver bool) (*Bundle, error) {
 	if path == "" {
 		return nil, nil
 	}
@@ -745,7 +766,7 @@ func openForWorkflow(path string, handedOver bool) (*Bundle, error) {
 	if err != nil {
 		return nil, fmt.Errorf("bundle: resolve workflow %s: %w", path, err)
 	}
-	dir, err := owningDir(path)
+	dir, err := owningDir(abs, root)
 	if err != nil {
 		return nil, fmt.Errorf("bundle: find the bundle of %s: %w", path, err)
 	}

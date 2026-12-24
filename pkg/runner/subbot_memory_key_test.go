@@ -24,13 +24,13 @@ import (
 
 // A cloud subbot child that is no bundle's entry — a nested workflow, a
 // workflows/ export — keys its bot memory on its owning bundle's manifest
-// name since v5.23.0, where this lane keyed it before on the child's
-// workflow name as a rule. The runner says so in the run's log, once per
+// name since v5.23.0, or #3209 for an unmarked nested main.bot.
+// The runner says so in the run's log, once per
 // process for each tenant and pair of keys, and changes nothing: the child
 // still runs under the manifest name.
 
 // memoryKeyMoveMark is what every memory-key-move warning says.
-const memoryKeyMoveMark = "since v5.23.0 (#3176)"
+const memoryKeyMoveMark = "its bot memory is keyed on"
 
 // memoryKeyMoveWarnings is the lines of log that warn of a memory-key move.
 func memoryKeyMoveWarnings(log string) []string {
@@ -55,17 +55,19 @@ func moreChildLayouts() []childLayout {
 }
 
 // The key a moved child had is the workflow's name ("child", agentChildBot's)
-// as a rule; a nested main.bot spelled in another case had its directory's
+// as a rule. A nested main.bot, in any case, had its directory's
 // name, which the warning names without calling it the workflow's.
 func TestSubbotChildWhoseMemoryKeyMovedIsWarnedWithBothKeys(t *testing.T) {
 	nestedCapital := childLayout{"nested Main.bot", "../nc/sub/Main.bot", "nc", "ncbot", map[string]string{"nc/manifest.yaml": "name: ncbot\n", "nc/main.bot": "", "nc/sub/Main.bot": ""}}
 	for _, tc := range []struct {
 		lay    childLayout
 		legacy string
+		change string
 	}{
-		{childLayouts()[0], "child"},
-		{childLayouts()[1], "child"},
-		{nestedCapital, "sub"},
+		{childLayouts()[0], "child", "since v5.23.0 (#3176)"},
+		{childLayouts()[1], "child", "since v5.23.0 (#3176)"},
+		{childLayouts()[3], "sub", "for a nested main.bot (#3209)"},
+		{nestedCapital, "sub", "since v5.23.0 (#3176)"},
 	} {
 		lay := tc.lay
 		t.Run(lay.name, func(t *testing.T) {
@@ -77,7 +79,7 @@ func TestSubbotChildWhoseMemoryKeyMovedIsWarnedWithBothKeys(t *testing.T) {
 			}
 			for _, want := range []string{
 				`subbot "` + lay.source + `"`,
-				`keyed on "` + lay.manifest + `", its bundle's manifest name`,
+				`keyed on "` + lay.manifest + `", its bundle's manifest name, ` + tc.change,
 				`was keyed on "` + tc.legacy + `" before:`,
 				`written under "` + tc.legacy + `" stays there`,
 				"docs/migrations/v8.md#cloud-memory-of-nested-and-exported-subbot-children",
@@ -96,7 +98,7 @@ func TestSubbotChildWhoseMemoryKeyMovedIsWarnedWithBothKeys(t *testing.T) {
 }
 
 func TestSubbotChildWhoseMemoryKeyDidNotMoveIsNotWarned(t *testing.T) {
-	for _, lay := range append(childLayouts()[2:], moreChildLayouts()...) {
+	for _, lay := range append(moreChildLayouts(), childLayouts()[2]) {
 		t.Run(lay.name, func(t *testing.T) {
 			var buf bytes.Buffer
 			_ = runSubbotLayoutFixture(t, lay, nil, iterlog.New(iterlog.LevelWarn, &buf))

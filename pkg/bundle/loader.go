@@ -338,6 +338,14 @@ func openDir(path, mainPath, handedOver string) (*Bundle, error) {
 	return b, nil
 }
 
+// ManifestDecodeError means the bundle's manifest was read but this build
+// cannot decode or validate its contents. Retrying the same bytes on this
+// build cannot help. Preserve the parser's diagnostic and error chain.
+type ManifestDecodeError struct{ Err error }
+
+func (e *ManifestDecodeError) Error() string { return e.Err.Error() }
+func (e *ManifestDecodeError) Unwrap() error { return e.Err }
+
 // assembleBundle scans dir for the workflow source — unless mainPath hands
 // it over (OpenDirWithMain) — the manifest, and the optional resource
 // directories. Returns an error when no workflow source is present at the
@@ -386,14 +394,17 @@ func assembleBundle(dir, mainPath, handedOver string) (*Bundle, error) {
 		}
 	}
 	manifest, err := LoadManifest(filepath.Join(dir, ManifestFile))
-	if err != nil {
-		return nil, err
-	}
-	if manifest == nil {
+	if err == nil && manifest == nil {
 		manifest, err = LoadManifest(filepath.Join(dir, ManifestFileAlt))
-		if err != nil {
+	}
+	if err != nil {
+		// LoadManifest wraps os.ReadFile's path error on an I/O failure.
+		// Keep it distinct from a verdict on the bytes themselves.
+		var readErr *os.PathError
+		if errors.As(err, &readErr) {
 			return nil, err
 		}
+		return nil, &ManifestDecodeError{Err: err}
 	}
 	b.Manifest = manifest
 	if manifest != nil {
