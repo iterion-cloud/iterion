@@ -1862,6 +1862,16 @@ type Runner struct {
 	// per-clone warn that trains operators to ignore warns. See prepareRepoWorkspace.
 	ssrfPinUnavailableOnce sync.Once
 
+	// subbotMemoryKeyMoves holds the moved subbot-child memory keys this
+	// runner has warned about, each the SHA-384 digest of a (tenant, key
+	// before v5.23.0, key now) triple, so that each is said once per process
+	// (subbotRunnerUnder) and an entry holds none of the keys' bytes; held
+	// counts them and bounds the set.
+	subbotMemoryKeyMoves struct {
+		said sync.Map
+		held atomic.Int32
+	}
+
 	// sandboxRuns maps an in-flight run to its live sandbox Run handle
 	// (registered by the engine's sandbox-run observer) so the mid-run
 	// credential refreshers can write rotated tokens THROUGH into the
