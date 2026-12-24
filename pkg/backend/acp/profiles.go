@@ -54,15 +54,17 @@ type Program struct {
 }
 
 // ClaudeProvider binds the Claude pair and model exercised by the v2 suite.
+// Its sessions use the override mode: the CLI's own base prompt gives way to
+// the node's system prompt and the turn instruction.
 func ClaudeProvider(provision Provision) TurnProvider {
 	pair := Pair{Adapter: Implementation{Name: "@agentclientprotocol/claude-agent-acp", Version: "0.115.0"}, CLI: Implementation{Name: "claude", Version: "2.1.282"}}
-	return pinnedProvider(pair, modelroute.ACPClaudeModel, "/v1/messages", provision, func(s Sandbox, model string, cmd *Program, launch *TurnLaunch) {
+	p := pinnedProvider(pair, modelroute.ACPClaudeModel, "/v1/messages", []string{"png", "jpeg", "gif", "webp"}, provision, func(s Sandbox, model string, cmd *Program, launch *TurnLaunch) {
 		// The CLI requires a non-empty key. The only reachable endpoint
 		// is the sandbox-local gateway and the key is an inert placeholder.
 		cmd.Env = append(cmd.Env,
 			"ANTHROPIC_BASE_URL="+s.Gateway, "ANTHROPIC_API_KEY=sk-ant-api03-fixture-not-a-secret",
-			"CLAUDE_CODE_EXECUTABLE="+s.CLI, "CLAUDE_AGENT_ACP_PROTOCOL=v2",
-			"DISABLE_TELEMETRY=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1")
+			"CLAUDE_CODE_EXECUTABLE="+s.CLI, "CLAUDE_AGENT_ACP_PROTOCOL=v2")
+		cmd.Env = append(cmd.Env, claudeIsolationEnv...)
 		launch.Meta = claudeOptions(model, 1, 0)
 		launch.Configure = func(ctx context.Context, c *Client, id string) error {
 			if err := c.SetConfig(ctx, id, "mode", "default"); err != nil {
@@ -81,19 +83,27 @@ func ClaudeProvider(provision Provision) TurnProvider {
 			return ErrUnsupported
 		}
 	})
+	p.SystemPromptMode = "override"
+	p.AnimationBound = claudeResampling
+	p.ImagePixelLimit = claudePixelLimit
+	return p
 }
 
 // CodexProvider binds the Codex pair and model exercised by the v2 suite.
+// Codex 0.178.0 re-encodes any GIF attachment as PNG, even within its
+// resampling bound, so GIF is refused as a format.
 func CodexProvider(provision Provision) TurnProvider {
 	pair := Pair{Adapter: Implementation{Name: "@agentclientprotocol/codex-acp", Version: "2.16.1"}, CLI: Implementation{Name: "codex", Version: "0.178.0"}}
-	return pinnedProvider(pair, modelroute.ACPCodexModel, "/v1/responses", provision, func(s Sandbox, model string, cmd *Program, _ *TurnLaunch) {
+	p := pinnedProvider(pair, modelroute.ACPCodexModel, "/v1/responses", []string{"png", "jpeg", "webp"}, provision, func(s Sandbox, model string, cmd *Program, _ *TurnLaunch) {
 		cmd.Env = append(cmd.Env, "CODEX_HOME="+path.Join(s.Home, ".codex"), "CODEX_PATH="+s.CLI, "MODEL_PROVIDER=iterion", "CODEX_ACP_PROMPT_SUGGESTIONS=false")
-		cmd.Config = codexSettings(model, s.Gateway, false)
+		cmd.Config = codexSettings(model, s.Gateway, s.Work, false)
 	})
+	p.AnimationBound = codexResampling
+	return p
 }
 
-func pinnedProvider(pair Pair, model, path string, provision Provision, configure func(Sandbox, string, *Program, *TurnLaunch)) TurnProvider {
-	p := TurnProvider{Agent: pair.Adapter, Model: model}
+func pinnedProvider(pair Pair, model, path string, images []string, provision Provision, configure func(Sandbox, string, *Program, *TurnLaunch)) TurnProvider {
+	p := TurnProvider{Agent: pair.Adapter, Model: model, ImageFormats: images}
 	if provision == nil {
 		return p
 	}
@@ -126,6 +136,12 @@ func pinnedProvider(pair Pair, model, path string, provision Provision, configur
 		launch := TurnLaunch{Cwd: s.Work, MaxFrameBytes: s.MaxFrameBytes, Report: gate.report, gateway: gate, Release: s.Release}
 		cmd := Program{Handler: gate, Command: Command{Path: s.Node, Args: []string{s.Adapter}, Dir: s.Work, Env: []string{"PATH=/usr/bin:/bin", "HOME=" + s.Home, "TMPDIR=" + s.Temp, "NO_PROXY=127.0.0.1,localhost"}}}
 		configure(s, model, &cmd, &launch)
+		// The launch check inspects the process cwd and Codex discovers its
+		// sources from the session cwd: they must be one directory.
+		if launch.Cwd != cmd.Dir {
+			s.Release()
+			return TurnLaunch{}, p.unsupported("session cwd equal to the process cwd")
+		}
 		launch.Stream, err = s.Start(ctx, cmd)
 		if err != nil {
 			if launch.Stream != nil {
@@ -153,6 +169,46 @@ func (s Sandbox) valid() bool {
 	return err == nil && u.Port() != "" && net.ParseIP(u.Hostname()).IsLoopback() && s.Gateway == "http://"+u.Host
 }
 
+// claudeIsolationEnv keeps the Claude CLI to its session: no telemetry or
+// update traffic, no path cited in a prompt read by the CLI
+// (CLAUDE_CODE_DISABLE_ATTACHMENTS), no project auto-memory read from HOME
+// (CLAUDE_CODE_DISABLE_AUTO_MEMORY), neither of which settingSources
+// governs, and no session persisted (CLAUDE_CODE_SKIP_PROMPT_HISTORY): the
+// CLI neither stores an attached image under its temporary directory nor
+// adds that file's path, which names the directory, the uid, the cwd and
+// the session, to the request.
+var claudeIsolationEnv = []string{
+	"DISABLE_TELEMETRY=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1",
+	"CLAUDE_CODE_DISABLE_ATTACHMENTS=1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "CLAUDE_CODE_SKIP_PROMPT_HISTORY=1",
+}
+
+// claudeResampling is where Claude Code 2.1.282 resamples an inline image,
+// measured on the pinned pair: over 512,000 decoded bytes it re-encodes an
+// image it can decode as JPEG (512,000 B forwarded unchanged, 512,001 B
+// re-encoded, at constant pixels), and past 2000 px on the longest side it
+// resizes it, keeping JPEG and WebP and writing PNG and GIF as PNG. Either
+// flattens an animated image to a still: the profile refuses an animated
+// attachment of any format past the bound. A still one is admitted: the
+// CLI resamples it, or, when it cannot decode it, forwards it unchanged
+// within 2000 px and replaces it with a note past them, a request the
+// gateway refuses.
+var claudeResampling = ImageBound{MaxBytes: 512_000, MaxSide: 2000}
+
+// claudePixelLimit is the largest width x height Claude Code 2.1.282
+// decodes, Bun.Image's default maxPixels (16383 x 16383, Sharp's): it
+// resizes a 16383 x 16383 PNG and replaces a 16384 x 16384 one with a note.
+var claudePixelLimit int64 = 16383 * 16383
+
+// codexResampling is where Codex 0.178.0 resizes an inline image, measured
+// on the pinned pair: past 2048 px on the longest side, or past 2,500
+// patches of 32x32 px (1600x1600 and 1632x1568 forwarded unchanged,
+// 1600x1601 and 1601x1599 resized), keeping JPEG and WebP and writing PNG
+// as PNG. Resizing flattens an animated image to a still: the profile
+// refuses an animated attachment of any format past the bound. A still one
+// is admitted and resized. Codex replaces an image it cannot decode with a
+// note, within the bound or past it, a request the gateway refuses.
+var codexResampling = ImageBound{MaxSide: 2048, MaxPatches: 2500}
+
 func claudeOptions(model string, turns int, budget float64) Entity {
 	opts := map[string]any{"model": model, "tools": []string{}, "settingSources": []string{}, "strictMcpConfig": true, "promptSuggestions": false, "maxTurns": turns, "allowDangerouslySkipPermissions": false}
 	if budget > 0 {
@@ -162,13 +218,25 @@ func claudeOptions(model string, turns int, budget float64) Entity {
 	return Entity{"claudeCode": options}
 }
 
-func codexSettings(model, serverURL string, control bool) string {
+// codexSettings is the whole Codex configuration of a turn whose session
+// cwd is cwd. Codex reads no project agent file (project_doc_max_bytes) and
+// loads no bundled skill ([skills.bundled]); the cwd is an untrusted
+// project, which keeps codex-acp from trusting it and Codex from loading a
+// project configuration layer at or above it. Agent files in CODEX_HOME and
+// skills under the homes, the cwd and the directories above it stay
+// readable whatever the configuration, and a prompt that names a skill by
+// $name injects it: acpbridge.CheckLaunch admits only the empty state the
+// guest creates, before the CLI starts. That check leaves no skill root to
+// list, so include_instructions = false is defence in depth, observed only
+// on a launch planted past the check.
+func codexSettings(model, serverURL, cwd string, control bool) string {
 	return fmt.Sprintf(`model = %q
 model_provider = "iterion"
 approval_policy = "never"
 sandbox_mode = "read-only"
 web_search = "disabled"
 check_for_update_on_startup = false
+project_doc_max_bytes = 0
 [analytics]
 enabled = false
 [feedback]
@@ -197,5 +265,11 @@ tool_suggest = false
 sleep_tool = false
 browser_use = false
 computer_use = false
-`, model, serverURL+"/v1", control)
+[skills]
+include_instructions = false
+[skills.bundled]
+enabled = false
+[projects.%q]
+trust_level = "untrusted"
+`, model, serverURL+"/v1", control, cwd)
 }

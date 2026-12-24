@@ -149,7 +149,7 @@ func TestACPHostInputIsDataOnly(t *testing.T) {
 			}
 		}
 	}
-	_, data := imageRequest(t, acprunnertest.ClaudeModel)
+	_, data := imageRequest(t, acprunnertest.ClaudeModel, "png")
 	for _, tc := range []struct{ model, template string }{
 		{acprunnertest.ClaudeModel, `[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"%s"}}]}]`},
 		{acprunnertest.CodexModel, `[{"type":"message","role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,%s"}]}]`},

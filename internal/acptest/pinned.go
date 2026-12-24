@@ -60,7 +60,12 @@ func (p *pinnedPeer) claude() bool { return p.limits.Model == modelroute.ACPClau
 func (p *pinnedPeer) request(ctx context.Context, method string, params json.RawMessage) (any, *acp.RPCError) {
 	switch method {
 	case "initialize":
-		return acp.InitializeResponse{ProtocolVersion: 2, Info: p.pair.Adapter, Capabilities: acp.Entity{"session": json.RawMessage(`{"title":{},"systemPrompt":{}}`)}}, nil
+		// The modes each pinned adapter advertises.
+		session := `{"title":{},"systemPrompt":{}}`
+		if p.claude() {
+			session = `{"title":{},"systemPrompt":{"mode":{"override":{}}}}`
+		}
+		return acp.InitializeResponse{ProtocolVersion: 2, Info: p.pair.Adapter, Capabilities: acp.Entity{"session": json.RawMessage(session)}}, nil
 	case "session/new":
 		var req struct {
 			SystemPrompt struct {
@@ -68,7 +73,7 @@ func (p *pinnedPeer) request(ctx context.Context, method string, params json.Raw
 			} `json:"systemPrompt"`
 		}
 		if json.Unmarshal(params, &req) != nil || len(req.SystemPrompt.Content) == 0 {
-			p.t.Errorf("session/new without an appended system prompt")
+			p.t.Errorf("session/new without a system prompt")
 			return nil, &acp.RPCError{Code: -32602, Message: "invalid params"}
 		}
 		p.system = req.SystemPrompt.Content[0].Text

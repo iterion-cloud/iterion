@@ -4,10 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"sync/atomic"
 	"testing"
+
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 )
 
 func TestGroupedOptionsDoNotAdvertiseEmptyValue(t *testing.T) {
@@ -212,6 +218,105 @@ func TestSessionCwdIsAbsoluteOnTheAgentSide(t *testing.T) {
 	for _, command := range []string{"", "bin/x"} {
 		if err := c.validateSession(SessionRequest{Cwd: "/", MCPServers: server(command)}); err == nil || err.Error() != "acp: MCP command must be absolute" {
 			t.Fatalf("MCP command %q: want the absolute-path refusal, got %v", command, err)
+		}
+	}
+}
+
+// The Claude profile opens its sessions in override mode. An adapter that
+// stops advertising it is refused, typed, before session/new and before any
+// inference: the turn never falls back to append.
+func TestClaudeOverrideRefusedUnlessAdvertised(t *testing.T) {
+	claude := ClaudeProvider(nil)
+	for _, tc := range []struct {
+		name, systemPrompt string
+		refused            bool
+	}{
+		{"advertised", `{"mode":{"override":{}}}`, false},
+		{"append_only", `{}`, true},
+		{"null_modes", `{"mode":null}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var sessions, inferences atomic.Int32
+			modes := make(chan string, 1)
+			p := ClaudeProvider(func(context.Context, Pair, Limits) (Sandbox, error) {
+				return Sandbox{Node: "/usr/bin/node", Adapter: "/opt/acp/adapter.js", CLI: "/usr/bin/claude", Home: "/home/guest", Work: "/work", Temp: "/tmp", Gateway: "http://127.0.0.1:9",
+					Infer: func(context.Context, http.ResponseWriter, ModelInput) (ModelReply, error) {
+						inferences.Add(1)
+						return ModelReply{}, ErrProtocol
+					},
+					Start: func(context.Context, Program) (io.ReadWriteCloser, error) {
+						a, b := net.Pipe()
+						peer := NewConn(b, ConnOptions{Request: func(ctx context.Context, method string, params json.RawMessage) (any, *RPCError) {
+							switch method {
+							case "initialize":
+								return json.RawMessage(`{"protocolVersion":2,"info":{"name":"` + claude.Agent.Name + `","version":"` + claude.Agent.Version + `"},"capabilities":{"session":{"title":{},"systemPrompt":` + tc.systemPrompt + `}}}`), nil
+							case "session/new":
+								sessions.Add(1)
+								var req struct {
+									SystemPrompt struct{ Mode string } `json:"systemPrompt"`
+								}
+								_ = json.Unmarshal(params, &req)
+								modes <- req.SystemPrompt.Mode
+								return nil, &RPCError{Code: -32603, Message: "fixture stops after session/new"}
+							}
+							return baseHandler(ctx, method, params)
+						}})
+						t.Cleanup(func() { _ = peer.Close() })
+						return a, nil
+					},
+					Release: func() {},
+				}, nil
+			})
+			req := api.CreateMessageRequest{Model: p.Model, System: "node system prompt", Messages: []api.Message{{Role: "user", Content: []api.ContentBlock{{Type: "text", Text: "node user prompt"}}}}}
+			_, err := p.StreamResponse(testContext(t), req)
+			if inferences.Load() != 0 {
+				t.Fatal("an inference ran during session setup")
+			}
+			var refusal *delegate.ErrCapabilityUnsupported
+			if tc.refused {
+				if !errors.As(err, &refusal) || refusal.Capability != "negotiated session capabilities" || sessions.Load() != 0 {
+					t.Errorf("expected a typed refusal before session/new, got %v after %d sessions", err, sessions.Load())
+				}
+				return
+			}
+			if sessions.Load() != 1 || <-modes != "override" {
+				t.Errorf("expected one override session, got %d sessions (%v)", sessions.Load(), err)
+			}
+		})
+	}
+}
+
+// The launch check inspects the process cwd and Codex discovers its sources
+// from the session cwd. A profile whose session cwd differs from its process
+// cwd is refused, typed, before the sandbox starts anything.
+func TestPinnedSessionCwdIsTheProcessCwd(t *testing.T) {
+	errStarted := errors.New("started")
+	pair := Pair{Adapter: Implementation{Name: "adapter", Version: "1"}, CLI: Implementation{Name: "codex", Version: "2"}}
+	for _, moved := range []bool{false, true} {
+		var started, released atomic.Int32
+		p := pinnedProvider(pair, probeModel, "/v1/responses", nil, func(context.Context, Pair, Limits) (Sandbox, error) {
+			return Sandbox{Node: "/usr/bin/node", Adapter: "/opt/acp/adapter.js", CLI: "/usr/bin/codex", Home: "/home/guest", Work: "/work", Temp: "/tmp", Gateway: "http://127.0.0.1:9",
+				Infer: func(context.Context, http.ResponseWriter, ModelInput) (ModelReply, error) {
+					return ModelReply{}, ErrProtocol
+				},
+				Start: func(context.Context, Program) (io.ReadWriteCloser, error) {
+					started.Add(1)
+					return nil, errStarted
+				},
+				Release: func() { released.Add(1) },
+			}, nil
+		}, func(_ Sandbox, _ string, _ *Program, launch *TurnLaunch) {
+			if moved {
+				launch.Cwd = "/elsewhere"
+			}
+		})
+		_, err := p.Open(testContext(t), Limits{Model: probeModel})
+		var refusal *delegate.ErrCapabilityUnsupported
+		switch {
+		case !moved && (!errors.Is(err, errStarted) || started.Load() != 1):
+			t.Errorf("matching cwds: expected the sandbox to start, got %v after %d starts", err, started.Load())
+		case moved && (!errors.As(err, &refusal) || refusal.Capability != "session cwd equal to the process cwd" || started.Load() != 0 || released.Load() != 1):
+			t.Errorf("moved session cwd: expected a typed refusal before Start, got %v after %d starts and %d releases", err, started.Load(), released.Load())
 		}
 	}
 }

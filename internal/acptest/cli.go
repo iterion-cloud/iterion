@@ -14,13 +14,27 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/iterion-cloud/iterion/internal/acpbridge"
 	"github.com/iterion-cloud/iterion/internal/acprunnertest"
 	"github.com/iterion-cloud/iterion/pkg/backend/acp"
 )
 
+// Plant writes ambient files into a provisioned sandbox, the way an
+// operator's machine or a cloned repository would hold them. Write runs
+// after the harness configuration is installed and before the launch check.
+// With AfterCheck it runs after the check, just before the CLI starts: the
+// CLI then meets files the check refuses, and a witness observes what the
+// CLI's own configuration excludes. Etc, when set, stands for /etc in the
+// launch check, which then reads the CLIs' managed directories under it.
+type Plant struct {
+	Write      func(home, work string) error
+	AfterCheck bool
+	Etc        string
+}
+
 // ScriptedProvision starts each CLI invocation with a fresh home and
 // loopback endpoint. Only the scripted upstream and counters are shared.
-func ScriptedProvision(t *testing.T, node, adapter, cli string, receipt acp.Receipt, released *atomic.Int32, decide func(acp.ModelInput, int32) string) acp.Provision {
+func ScriptedProvision(t *testing.T, node, adapter, cli string, receipt acp.Receipt, released *atomic.Int32, decide func(acp.ModelInput, int32) string, plants ...Plant) acp.Provision {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		// acp.Sandbox paths are the Linux guest's; these host directories
@@ -57,8 +71,38 @@ func ScriptedProvision(t *testing.T, node, adapter, cli string, receipt acp.Rece
 						return nil, err
 					}
 				}
+				plant := func(afterCheck bool) error {
+					for _, p := range plants {
+						if p.Write != nil && p.AfterCheck == afterCheck {
+							if err := p.Write(home, work); err != nil {
+								return fmt.Errorf("plant ambient files: %w", err)
+							}
+						}
+					}
+					return nil
+				}
+				if err := plant(false); err != nil {
+					return nil, err
+				}
+				// The guest's launch check, at the same point: after the
+				// configuration, before the CLI starts, on the program's
+				// cwd, which the profile makes the session cwd.
+				check := acpbridge.CheckLaunch
+				for _, p := range plants {
+					if etc := p.Etc; etc != "" {
+						check = func(cli string, env []string, cwd string) error {
+							return acpbridge.CheckLaunchUnder(etc, cli, env, cwd)
+						}
+					}
+				}
+				if err := check(pair.CLI.Name, program.Env, program.Dir); err != nil {
+					return nil, err
+				}
+				if err := plant(true); err != nil {
+					return nil, err
+				}
 				version := exec.CommandContext(ctx, cli, "--version")
-				version.Dir, version.Env = work, program.Env
+				version.Dir, version.Env = program.Dir, program.Env
 				v, err := version.Output()
 				want := map[string]string{
 					"claude": pair.CLI.Version + " (Claude Code)",
