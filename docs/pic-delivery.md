@@ -53,7 +53,8 @@ three forms:
   has expired since never blocks the clone that delivered with it;
 - **a commit of GitHub's `main` itself**, like the first mirror;
 - **a replay** that passes the checks below and carries a signature that
-  verifies now, over a digest other than MD5, SHA-1, RIPEMD-160 and
+  verifies now (gpg reports it `GOODSIG`, whatever git's exit code, which
+  git 2.55 sets to 0 on an expired key's signature), over a digest other than MD5, SHA-1, RIPEMD-160 and
   SHA-224, by the delivery key or by a key passed with `--accept-key`.
 
 No signature is ever forgiven, pinned or not: one whose key has expired or
@@ -140,17 +141,21 @@ since then, in either direction, or if one of the tags appeared on the PIC.
    reads the PIC's tip by its signature. While the previous key is neither
    expired nor revoked, pass it there with `--accept-key <previous
    fingerprint>`. Once it is, no option makes that signature count: record
-   the tip in that clone instead, after inspecting it (step 6), with the
-   exact sha you inspected, the one the refusal names. Never take it from
+   the tip in that clone instead, after inspecting it, with the exact sha
+   you inspected, the one the refusal names:
+   `git config --local --replace-all pic-delivery.pic/main.tip <sha>`
+   (unlike step 6's seed, this replaces an older record). Never take it from
    `git rev-parse pic/main`: a tag of that name would shadow the branch.
    Recording a tip vouches for all the history beneath it, so inspecting
    means four things. `git verify-commit --raw <sha>` shows `VALIDSIG` with
    the previous key's fingerprint and `EXPKEYSIG` (an expiry), and no
    `REVKEYSIG` or `KEYREVOKED` (a revocation: ask why before trusting
    anything it signed). The commit's tree is GitHub's: `git diff <sha> <its
-   GitHub-Commit sha>` prints nothing. And its parents are the ones you
-   expect: `git cat-file commit <sha>` lists as many `parent` lines as its
-   GitHub commit has, the first being a delivery you already trust.
+   GitHub-Commit sha>` prints nothing. And nothing unexpected lies beneath
+   it: every commit between the last tip you trust and this one
+   (`git rev-list --parents <trusted>..<sha>`) carries the tree of the
+   GitHub commit its last line names, and each of its parents is in that
+   range or a commit you already trust, a merge's second parent included.
 6. **The delivery record**, once per clone, before its first delivery:
    `git config --local --get pic-delivery.pic/main.tip || git config --local pic-delivery.pic/main.tip <sha>`,
    which leaves a record already there untouched. `<sha>` is
@@ -196,6 +201,8 @@ at different times, so their SHAs may differ: only the pushed ones count.
 | `remote.pic.mirror is set` | unset it: a mirror push cannot take the delivery's refspecs. |
 | `ls-remote --tags … failed` | a forge did not answer when the tags were listed: run again, so that no tag is lost. |
 | `push to pic refused: nothing was delivered` | the PIC branch moved during the run, or a tag appeared there: run again. If the PIC refuses one of the tags (a protected-tag rule), allow it for your account, or deliver with `--no-tags`. |
+| `reading pic-delivery.pic/main.tip failed`, `… holds N values`, `… is not a full commit sha`, `… which this repository lacks` | the record is unreadable, doubled, not a sha, or names a commit this clone has not fetched. Fetch, or set the one sha you trust: `git config --local --replace-all pic-delivery.pic/main.tip <sha>`. |
+| `pushed, but recording … failed: record it by hand` | the delivery went out: `git config --local --replace-all pic-delivery.pic/main.tip <the sha it names>`. |
 | `verification failed, nothing pushed` | the replay is wrong: a bug of the script, never something to push past. |
 
 ## State and limits

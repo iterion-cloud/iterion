@@ -265,12 +265,19 @@ git fetch --quiet --no-tags "$target_remote" "+refs/heads/$branch:refs/remotes/$
 S=$(git rev-parse --verify --quiet "refs/remotes/$source_remote/$branch^{commit}") || die "no $source_remote/$branch"
 P=$(git rev-parse --verify --quiet "refs/remotes/$target_remote/$branch^{commit}") || die "no $target_remote/$branch"
 [[ -z $accept_tip || $accept_tip == "$P" ]] || die "--accept-tip $accept_tip is not $target_remote/$branch $P"
-mark=$(git config --local --get "$markkey") || {
+present=true
+marks=$(git config --local --get-all "$markkey") || {
 	rc=$?
 	(( rc == 1 )) || die "reading $markkey failed (exit $rc): it must hold one commit sha"
-	mark=
+	present=false
 }
-if [[ -n $mark ]]; then
+mark=
+if $present; then
+	# An empty or doubled record is no record: it must not switch off the
+	# record's refusals.
+	mapfile -t values <<<"$marks"
+	(( ${#values[@]} == 1 )) || die "$markkey holds ${#values[@]} values: keep the one commit sha you trust"
+	mark=${values[0]}
 	[[ $mark =~ ^[0-9a-f]{40}$ ]] || die "$markkey = '$(printable "$mark")' is not a full commit sha"
 	git cat-file -e "$mark^{commit}" 2>/dev/null || die "$markkey names $mark, which this repository lacks: fetch it first"
 fi
@@ -314,7 +321,10 @@ signed_by() {
 		[[ $f == "$sfpr" || $f == "$pfpr" ]] && ok=true
 	done
 	$ok || { fail "$kind $obj: signed by $sfpr ($pfpr), not by $*"; return; }
-	if (( rc != 0 )); then
+	# git's exit code alone is not "verifies now": git 2.55 exits 0 on a
+	# signature by a key that has since expired. GOODSIG is gpg's own word for
+	# a good signature by a key that has neither expired nor been revoked.
+	if (( rc != 0 )) || [[ $(grep -c '^\[GNUPG:\] GOODSIG ' <<<"$out") != 1 ]]; then
 		fail "$kind $obj: signed by $pfpr, but the signature does not verify now (an expired or revoked key)"
 		return
 	fi

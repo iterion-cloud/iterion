@@ -787,6 +787,22 @@ func TestRefusesBeforePushing(t *testing.T) {
 			f.git(t, f.op, nil, "config", "--local", recordKey, "main")
 			return nil
 		}, nil, "is not a full commit sha"},
+		{"record-doubled", func(t *testing.T, f *fixture) []string {
+			f.git(t, f.op, nil, "config", "--local", "--add", recordKey, f.c1)
+			f.git(t, f.op, nil, "config", "--local", "--add", recordKey, f.c2)
+			return nil
+		}, nil, "holds 2 values"},
+		{"record-empty", func(t *testing.T, f *fixture) []string {
+			f.git(t, f.op, nil, "config", "--local", recordKey, "")
+			return nil
+		}, nil, "is not a full commit sha"},
+		{"record-unknown", func(t *testing.T, f *fixture) []string {
+			f.git(t, f.op, nil, "config", "--local", recordKey, strings.Repeat("d", 40))
+			return nil
+		}, nil, "which this repository lacks"},
+		{"record-unreadable", func(t *testing.T, f *fixture) []string {
+			return []string{"GIT_CONFIG=" + filepath.Join(f.root, "absent.config")}
+		}, []string{"--key", "KEY"}, "reading pic-delivery.pic/main.tip failed"},
 		{"missing-g0", func(t *testing.T, f *fixture) []string {
 			f.git(t, f.dev, nil, "checkout", "-q", "-b", "claim", f.c2)
 			f.commit(t, "claim", "claims a commit nobody has\n\n"+trailer+strings.Repeat("b", 40)+"\n")
@@ -890,6 +906,9 @@ func TestRefusesBeforePushing(t *testing.T) {
 			for i, a := range args {
 				if a == "WEAK" {
 					args[i] = f.git(t, f.op, nil, "config", "picdeliver.weak")
+				}
+				if a == "KEY" {
+					args[i] = f.key
 				}
 			}
 			res := f.deliver(t, script(t), env, args...)
@@ -1169,15 +1188,28 @@ func TestSigningSubkeys(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	primary := genKey(t, f.gnupg, "subkey signer <sub@iterion.invalid>", "rsa3072", "cert")
-	s1 := f.addSigningSubkey(t, primary)
-	s2 := f.addSigningSubkey(t, primary)
+	a := f.addSigningSubkey(t, primary)
+	b := f.addSigningSubkey(t, primary)
+	// Two subkeys made in the same second: ask gpg which one it signs with by
+	// default, and name the other, so that only KEY! can pick it.
+	sign := exec.Command("gpg", "--batch", "--status-fd", "1", "-bsau", primary, "-o", "/dev/null") // #nosec G204 -- a throwaway keyring of this test
+	sign.Env = append(os.Environ(), "GNUPGHOME="+f.gnupg)
+	sign.Stdin = strings.NewReader("probe\n")
+	status, err := sign.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s1, s2 := a, b
+	if strings.Contains(string(status), " "+a+"\n") {
+		s1, s2 = b, a
+	}
 	f.signer = primary
 	f.accepted = []string{primary}
 	f.git(t, f.op, nil, "config", "user.signingkey", s1+"!")
 	f.deliver(t, script(t), []string{"GIT_COMMITTER_EMAIL=sub@iterion.invalid", "GIT_COMMITTER_NAME=iterion test"}, "--push").expect(t, 0)
 	for _, c := range strings.Fields(f.git(t, f.pic, nil, "rev-list", f.c2+"..main")) {
 		if got := f.signers(t, f.pic, "commit", c); len(got) != 2 || got[0] != s1 || got[1] != primary {
-			t.Errorf("replay %s signed by %v, want the named subkey %s of %s (not the newest, %s)", c, got, s1, primary, s2)
+			t.Errorf("replay %s signed by %v, want the named subkey %s of %s (not gpg's default, %s)", c, got, s1, primary, s2)
 		}
 	}
 	// Another operator accepts that history by the subkey's fingerprint.
@@ -1257,7 +1289,7 @@ func (f *fixture) lookalike(t *testing.T, src, tree string, parents ...string) s
 // refused.
 func TestRefsCannotStandForTheRecord(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"tag", "fetched-ref"} {
+	for _, name := range []string{"tag", "fetched-ref", "include"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			f := newFixture(t)
@@ -1268,12 +1300,21 @@ func TestRefsCannotStandForTheRecord(t *testing.T) {
 			forged := f.lookalike(t, srcMain, srcMain+"^{tree}", tip, f.backdoor(t))
 			f.git(t, f.dev, nil, "push", "-q", "-f", f.pic, forged+":refs/heads/main")
 			op := f.op
-			if name == "tag" {
+			switch name {
+			case "tag":
 				// A fresh clone that follows the target's tags on a plain fetch.
 				f.git(t, f.dev, nil, "push", "-q", f.pic, forged+":refs/tags/refs/pic-delivery/pic/main")
 				op = f.operator(t, "op2")
 				f.git(t, op, nil, "fetch", "-q", "pic")
-			} else {
+			case "include":
+				// A file the clone's config includes names the forgery.
+				inc := filepath.Join(f.root, "included.config")
+				if err := os.WriteFile(inc, []byte("[pic-delivery \"pic/main\"]\n\ttip = "+forged+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				f.git(t, op, nil, "config", "--local", "include.path", inc)
+				f.git(t, op, nil, "fetch", "-q", "pic", "main")
+			default:
 				// The clone that delivered, with a refspec copying the
 				// target's refs/pic-delivery.
 				f.git(t, f.dev, nil, "push", "-q", f.pic, forged+":refs/pic-delivery/pic/main")
@@ -1306,6 +1347,8 @@ func TestIdentityKeepsContentChecks(t *testing.T) {
 	f.git(t, f.dev, nil, "push", "-q", "-f", f.pic, wrong+":refs/heads/main")
 	f.git(t, f.op, nil, "fetch", "-q", "pic", "main")
 	f.git(t, f.op, nil, "config", "--local", recordKey, wrong)
+	f.commit(t, "c6", "subject six\n")
+	f.publish(t)
 	before := f.refs(t, f.pic)
 	res := f.deliver(t, script(t), nil, "--push")
 	res.expect(t, 1)
