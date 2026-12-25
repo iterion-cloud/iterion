@@ -1152,8 +1152,8 @@ func TestKeyExpiryAfterDelivery(t *testing.T) {
 	}{
 		{[]string{"--push"}, ", not by "},
 		{[]string{"--push", "--accept-tip", tip}, ", not by "},
-		{[]string{"--push", "--accept-key", rot}, "the signature does not verify now (an expired or revoked key)"},
-		{[]string{"--push", "--accept-key", rot, "--accept-tip", tip}, "the signature does not verify now (an expired or revoked key)"},
+		{[]string{"--push", "--accept-key", rot}, "the signature does not verify now (gpg: "},
+		{[]string{"--push", "--accept-key", rot, "--accept-tip", tip}, "EXPKEYSIG"},
 	} {
 		res := f.deliverIn(t, fresh, script(t), nil, c.args...)
 		res.expect(t, 1)

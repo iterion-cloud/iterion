@@ -53,9 +53,9 @@ three forms:
   has expired since never blocks the clone that delivered with it;
 - **a commit of GitHub's `main` itself**, like the first mirror;
 - **a replay** that passes the checks below and carries a signature that
-  verifies now (gpg reports it `GOODSIG`, whatever git's exit code, which
-  git 2.55 sets to 0 on an expired key's signature), over a digest other than MD5, SHA-1, RIPEMD-160 and
-  SHA-224, by the delivery key or by a key passed with `--accept-key`.
+  verifies now (gpg reports it `GOODSIG` and git exits 0; git 2.55's exit
+  code alone is 0 even on an expired key's signature), over a digest other
+  than MD5, SHA-1, RIPEMD-160 and SHA-224, by the delivery key or by a key passed with `--accept-key`.
 
 No signature is ever forgiven, pinned or not: one whose key has expired or
 been revoked counts as no signature. A signature covers the hashes of the
@@ -153,9 +153,12 @@ since then, in either direction, or if one of the tags appeared on the PIC.
    anything it signed). The commit's tree is GitHub's: `git diff <sha> <its
    GitHub-Commit sha>` prints nothing. And nothing unexpected lies beneath
    it: every commit between the last tip you trust and this one
-   (`git rev-list --parents <trusted>..<sha>`) carries the tree of the
-   GitHub commit its last line names, and each of its parents is in that
-   range or a commit you already trust, a merge's second parent included.
+   (`git rev-list --parents <trusted>..<sha>`) carries the tree and the
+   author line of the GitHub commit its last line names, that GitHub commit
+   is on GitHub's main (`git merge-base --is-ancestor <named sha>
+   refs/remotes/origin/main`: the full ref name, since a tag called
+   `origin/main` would shadow it), and each of its parents is in that range
+   or a commit you already trust, a merge's second parent included.
 6. **The delivery record**, once per clone, before its first delivery:
    `git config --local --get pic-delivery.pic/main.tip || git config --local pic-delivery.pic/main.tip <sha>`,
    which leaves a record already there untouched. `<sha>` is
@@ -189,7 +192,7 @@ at different times, so their SHAs may differ: only the pushed ones count.
 | `committer email … is not a user id of key …` | the git identity and the key disagree; deliver with the email the key names. |
 | `key … signs with …: use RSA >= 3072 or ECDSA P-384` | a weak signing key; change keys, or pass `--allow-weak-key` and say so. |
 | `pic/main … is neither a replay nor a commit of origin/main` | someone pushed to the PIC directly. Look at that commit before anything else. |
-| `pic/main … claims to replay … but is not a verified replay` | the PIC's tip carries a `GitHub-Commit:` line but fails a check. `signed by …, not by …`: a key you have not accepted; if it is a previous key of yours, `--accept-key` (step 5), otherwise a forgery. `0 valid signatures`: unsigned, signed in another format, or by a key missing from your keyring; import the previous key if it is yours, otherwise a forgery. `the signature does not verify now`: an expired or revoked key (step 5). `weak digest`: signed over SHA-1, RIPEMD-160 or SHA-224; a forgery unless you know who signed it so. Then record that exact tip after inspecting it (step 6): it is trusted by its identity from then on, never by that signature. Any other line: a forgery. |
+| `pic/main … claims to replay … but is not a verified replay` | the PIC's tip carries a `GitHub-Commit:` line but fails a check. `signed by …, not by …`: a key you have not accepted; if it is a previous key of yours, `--accept-key` (step 5), otherwise a forgery. `0 valid signatures`: unsigned, signed in another format, or by a key missing from your keyring; import the previous key if it is yours, otherwise a forgery. `the signature does not verify now (gpg: …)`: the gpg status words say why: `EXPKEYSIG` or `KEYEXPIRED` an expiry, `REVKEYSIG` or `KEYREVOKED` a revocation (step 5); anything else, a forgery. `weak digest`: signed over SHA-1, RIPEMD-160 or SHA-224; a forgery unless you know who signed it so. Then record that exact tip after inspecting it, with step 5's `git config --local --replace-all pic-delivery.pic/main.tip <sha>`: it is trusted by its identity from then on, never by that signature. Any other line: a forgery. |
 | `pic/main … does not descend from the last delivery recorded here` | the PIC branch was moved back or rewritten since this clone's last push. Inspect it; `--accept-tip <sha>` if it is right. |
 | `pic/main … is a commit of origin/main pushed after the last delivery recorded here` | someone pushed GitHub's commits to the PIC directly. Inspect it; `--accept-tip <sha>` delivers on top of it, leaving those commits unsigned. |
 | `--accept-tip … is not pic/main …` | the pin names another commit than the PIC's tip: the branch moved since you inspected it. |

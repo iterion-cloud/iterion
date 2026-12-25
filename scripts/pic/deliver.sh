@@ -306,7 +306,7 @@ fail() { failures+=("$*"); }
 # OpenPGP signature that verifies now, by one of the fingerprints that
 # follow, over a digest other than MD5, SHA-1, RIPEMD-160 and SHA-224.
 signed_by() {
-	local kind=$1 obj=$2 out line f rc=0 ok=false sfpr pfpr digest
+	local kind=$1 obj=$2 out line f rc=0 ok=false sfpr pfpr digest st
 	shift 2
 	out=$(gitv "verify-$kind" --raw "$obj" 2>&1) || rc=$?
 	# VALIDSIG <fpr> <date> <ts> <expire> <version> <reserved> <pubkey-algo>
@@ -325,7 +325,8 @@ signed_by() {
 	# signature by a key that has since expired. GOODSIG is gpg's own word for
 	# a good signature by a key that has neither expired nor been revoked.
 	if (( rc != 0 )) || [[ $(grep -c '^\[GNUPG:\] GOODSIG ' <<<"$out") != 1 ]]; then
-		fail "$kind $obj: signed by $pfpr, but the signature does not verify now (an expired or revoked key)"
+		st=$(awk '$1 == "[GNUPG:]" && $2 ~ /^(GOODSIG|EXPSIG|EXPKEYSIG|REVKEYSIG|BADSIG|ERRSIG|KEYEXPIRED|KEYREVOKED|TRUST_NEVER)$/ { printf "%s ", $2 }' <<<"$out")
+		fail "$kind $obj: signed by $pfpr, but the signature does not verify now (gpg: ${st% }; git exit $rc)"
 		return
 	fi
 	case $digest in
