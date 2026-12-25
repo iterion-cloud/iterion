@@ -29,6 +29,19 @@ var mechanicalWork atomic.Int64
 
 func mechanicalTick() { mechanicalWork.Add(1) }
 
+// mechanicalCopied ticks once per element a copy moved.
+func mechanicalCopied(n int) int {
+	mechanicalWork.Add(int64(n))
+	return n
+}
+
+// mechanicalAppend appends xs to s, ticking once per element: the
+// rewrite routes every append of a spread slice through it.
+func mechanicalAppend[S ~[]E, E any](s S, xs ...E) S {
+	mechanicalWork.Add(int64(len(xs)))
+	return append(s, xs...)
+}
+
 var mechanicalBuild = flag.Bool("mfa.mechanical-work", false, "run TestMechanicalWorkIsLinear inside the build TestGateWorkIsLinearInEveryLoop rewrites")
 
 // The gate's work is linear in the account's credentials whatever the code
@@ -122,9 +135,11 @@ func TestGateWorkIsLinearInEveryLoop(t *testing.T) {
 }
 
 // tickEveryRepetition puts a mechanicalTick call at the head of every
-// function body (declared or literal) and loop body of f, and wraps every
-// goto in a block that ticks first (a jump out of a block is legal): in a
-// statement list, or as the statement of a label.
+// function body (declared or literal) and loop body of f, wraps every goto
+// in a block that ticks first (a jump out of a block is legal), in a
+// statement list or as the statement of a label, and counts the bulk
+// builtins: a copy ticks once per element it moved, an append of a spread
+// slice once per element appended.
 func tickEveryRepetition(f *ast.File) ast.Node {
 	tick := func() ast.Stmt { return &ast.ExprStmt{X: &ast.CallExpr{Fun: ast.NewIdent("mechanicalTick")}} }
 	atHead := func(body *ast.BlockStmt) {
@@ -168,6 +183,26 @@ func tickEveryRepetition(f *ast.File) ast.Node {
 			atHead(x.Body)
 		case *ast.RangeStmt:
 			atHead(x.Body)
+		}
+		return true
+	})
+	counted := map[*ast.CallExpr]bool{}
+	ast.Inspect(f, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || counted[call] {
+			return true
+		}
+		id, ok := call.Fun.(*ast.Ident)
+		if !ok {
+			return true
+		}
+		switch {
+		case id.Name == "copy" && len(call.Args) == 2:
+			inner := &ast.CallExpr{Fun: ast.NewIdent("copy"), Args: call.Args}
+			counted[inner] = true
+			call.Fun, call.Args = ast.NewIdent("mechanicalCopied"), []ast.Expr{inner}
+		case id.Name == "append" && call.Ellipsis.IsValid():
+			call.Fun = ast.NewIdent("mechanicalAppend")
 		}
 		return true
 	})
@@ -222,9 +257,14 @@ func untickedFunctions(path string, src []byte) (tickCensus, error) {
 // the first. The search's evaluations depend on the account's distinct
 // profiles, not on copies, so the three sizes must run the same number of
 // evaluations: a count that grows with the account multiplies the work
-// each evaluation does. The ticks are deterministic. Allocated bytes are
-// logged and not judged: the counter is the process's, so another
-// goroutine's allocations would move it.
+// each evaluation does, and a change that adds evaluations at the larger
+// sizes only, even a linear one, updates this test. The ticks are
+// deterministic. The slope bound is a bounded-cost check, not an
+// asymptotic proof: a quadratic with a small enough coefficient (one
+// comparison of every credential per few dozen credentials) stays within
+// it at these sizes. Allocated bytes are logged and not judged: the
+// counter is the process's, so another goroutine's allocations would move
+// it.
 func TestMechanicalWorkIsLinear(t *testing.T) {
 	if !*mechanicalBuild {
 		t.Skip("runs inside the build TestGateWorkIsLinearInEveryLoop rewrites")
@@ -233,6 +273,10 @@ func TestMechanicalWorkIsLinear(t *testing.T) {
 	mechanicalTick()
 	if got := mechanicalWork.Load() - before; got != 1 {
 		t.Fatalf("mechanicalTick moved the counter by %d, want 1", got)
+	}
+	before = mechanicalWork.Load()
+	if mechanicalCopied(copy(make([]int, 3), []int{1, 2, 3})) != 3 || len(mechanicalAppend([]int{0}, 1, 2)) != 3 || mechanicalWork.Load()-before != 5 {
+		t.Fatalf("the bulk counters moved the counter by %d, want 5", mechanicalWork.Load()-before)
 	}
 	before = mechanicalWork.Load()
 	_ = Account{Credentials: []Credential{{ID: "probe", Method: KindTOTP}}}.Enrolled()
