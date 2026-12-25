@@ -47,7 +47,7 @@ pkg/backend/model/structured_recovery.go	endingShapedObject	1	decision: whether 
 pkg/backend/model/structured_recovery.go	wholeShapedObject	1	decision: whether the text is an object of the schema's shape; the answer is read through the run's value contract
 pkg/backend/tool/classifier.go	decodeArgs	1	decision: a tool call's arguments, read to classify the call while it runs on the raw bytes
 pkg/backend/tool/claw_builtins.go	registerClawTool	1	tool: a claw built-in's own arguments, consumed by the built-in; a built-in that forwards them into its result or an outbound request (clawBuiltinSpec.forwardsArguments: structured_output, remote_trigger) reads them through delegate.ValueContract.DecodeObject in an Exact run
-pkg/backend/tool/image_result.go	ImageResultContent	1	tool: the read_image built-in's own result, its text and image blocks; no block's tool input is read
+pkg/backend/tool/image_result.go	DecodeImageResult	1	tool: the read_image built-in's own result, its text and image blocks; no block's tool input is read
 pkg/backend/tool/schema.go	SchemaFingerprint	1	config: a tool's declared input schema, read to fingerprint it
 pkg/connector/exec/exec.go	decodeJSON	1	legacy: a connector answer's reading with Executor.PreciseNumbers off, as a legacy run has always read; an Exact run's action node sets PreciseNumbers (decodePreciseJSON)
 pkg/connector/exec/exec.go	decodePreciseJSON	2	lexeme: a connector answer and its trailing-value check, read with UseNumber (Executor.PreciseNumbers)
