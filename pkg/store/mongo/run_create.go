@@ -384,7 +384,11 @@ func (s *Store) insertRunLaunchIn(sc context.Context, res *store.LaunchResolutio
 // and deletes it), so the birth's insert meets a write conflict and its
 // transaction retries on a snapshot that holds the rows. raw is the sealed
 // document, whose header names the birth's data protocol. The refusal is
-// store.ErrInvalidValueFormat naming the run, the collection and its rows.
+// store.ErrInvalidValueFormat naming the run, and the collection and its rows
+// when every counted row is under the tenant of sc. Rows another tenant, or
+// no tenant, holds refuse the birth with the run alone: the collection and
+// count of rows the caller does not own go to the store's log, never to the
+// error.
 func (s *Store) refusePreexistingPayload(sc context.Context, id string, format store.ValueFormat, raw bson.Raw) error {
 	header, err := store.RunDataHeaderFromBSON(sc, raw)
 	if err != nil {
@@ -415,9 +419,18 @@ func (s *Store) refusePreexistingPayload(sc context.Context, id string, format s
 		if err != nil {
 			return err
 		}
-		if n != 0 {
-			return launchRefusal{fmt.Errorf("%w: run %s: preexisting %s payload, %d rows", store.ErrInvalidValueFormat, id, c.collection.Name(), n)}
+		if n == 0 {
+			continue
 		}
+		own, err := c.collection.CountDocuments(sc, withTenantFilter(sc, c.filter))
+		if err != nil {
+			return err
+		}
+		if own != n {
+			s.logger.Warn("store/mongo: birth of run %s refused: preexisting %s payload, %d rows, %d of them outside the birth's tenant", id, c.collection.Name(), n, n-own)
+			return launchRefusal{fmt.Errorf("%w: run %s: preexisting rows another tenant, or no tenant, holds", store.ErrInvalidValueFormat, id)}
+		}
+		return launchRefusal{fmt.Errorf("%w: run %s: preexisting %s payload, %d rows", store.ErrInvalidValueFormat, id, c.collection.Name(), n)}
 	}
 	return nil
 }

@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/store"
 	"github.com/iterion-cloud/iterion/pkg/store/blob"
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -210,16 +212,28 @@ func describeOrphanLeak(t *testing.T, s *Store, ctx context.Context, b *store.Ru
 }
 
 // requireOrphanRefusal holds err, the protocol-1 birth of run ID "selected"
-// over the orphan row of w's domain, to the typed refusal naming the run, the
-// collection and its row, and the store to the state before the birth: no
-// run holds the ID, so no birth serves the row, and the row stays.
+// over the orphan row of w's domain under its own tenant, to the typed
+// refusal naming the run, the collection and its row, and the store to the
+// state before the birth (requireBirthRefused).
 func requireOrphanRefusal(t *testing.T, s *Store, ctx context.Context, b *store.Run, err error, f store.ValueFormat, w runScopedWriter, rows []string) {
+	t.Helper()
+	requireBirthRefused(t, s, ctx, b, err, f, w, rows, fmt.Sprintf("run selected: preexisting %s payload, 1 rows", w.collection))
+}
+
+// foreignRefusal is the text of the refusal of a protocol-1 birth of run ID
+// "selected" over rows another tenant, or no tenant, holds: the run alone.
+const foreignRefusal = "run selected: preexisting rows another tenant, or no tenant, holds"
+
+// requireBirthRefused holds err, the protocol-1 birth of run ID "selected"
+// over the orphan row of w's domain, to store.ErrInvalidValueFormat naming
+// want, and the store to the state before the birth: no run holds the ID, so
+// no birth serves the row, and the row stays.
+func requireBirthRefused(t *testing.T, s *Store, ctx context.Context, b *store.Run, err error, f store.ValueFormat, w runScopedWriter, rows []string, want string) {
 	t.Helper()
 	const id = "selected"
 	if err == nil {
 		t.Fatalf("protocol-1 birth %s admitted over the orphan %s row: %s", b.BirthID, w.collection, describeOrphanLeak(t, s, ctx, b, f, w))
 	}
-	want := fmt.Sprintf("run %s: preexisting %s payload, 1 rows", id, w.collection)
 	if !errors.Is(err, store.ErrInvalidValueFormat) || !strings.Contains(err.Error(), want) {
 		t.Errorf("the protocol-1 birth over the orphan %s row = %v, want store.ErrInvalidValueFormat naming %q", w.collection, err, want)
 	}
@@ -229,6 +243,24 @@ func requireOrphanRefusal(t *testing.T, s *Store, ctx context.Context, b *store.
 	if after := runScopedRows(t, s, ctx, id); !slices.Equal(after, rows) {
 		t.Errorf("the refusal changed the orphan rows from %v to %v", rows, after)
 	}
+}
+
+// lockedLog is a store log a test reads while the store may write it.
+type lockedLog struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *lockedLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
 }
 
 // TestProtocolOneBirthRefusesOrphanRunScopedRows: an unbound writer of an ID
@@ -272,11 +304,13 @@ var settledRouteDecision = runScopedWriter{"SettledRouteDecision", colRouteDecis
 // no run holds, under another tenant or under no tenant
 // (foreignOrphanWriters), writes its record in one run_id-keyed domain. A
 // protocol-1 birth under that ID by the test tenant, of either format, is
-// refused as over its own tenant's orphan (requireOrphanRefusal): these
-// collections' unique keys ignore the tenant, so the birth's own write of the
-// same key would meet the row, and its bound reads under
-// store.WithoutTenantFilter would serve it. The settled route decision is
-// what the routing sweep's anti-join reads by run_id alone.
+// refused (requireBirthRefused): these collections' unique keys ignore the
+// tenant, so the birth's own write of the same key would meet the row, and
+// its bound reads under store.WithoutTenantFilter would serve it. The
+// settled route decision is what the routing sweep's anti-join reads by
+// run_id alone. The refusal names the run alone (foreignRefusal), never the
+// collection or the count of rows the test tenant does not own; those go to
+// the store's log.
 func TestProtocolOneBirthRefusesForeignRunScopedRows(t *testing.T) {
 	writers := append(slices.Clone(runScopedCreators), settledRouteDecision)
 	for _, origin := range foreignOrphanWriters {
@@ -284,10 +318,18 @@ func TestProtocolOneBirthRefusesForeignRunScopedRows(t *testing.T) {
 			for _, w := range writers {
 				t.Run(fmt.Sprintf("%s/f%d/%s", origin.name, f, w.name), func(t *testing.T) {
 					s, ctx := protocolOneMongo(t)
+					logs := &lockedLog{}
+					s.logger = iterlog.New(iterlog.LevelInfo, logs)
 					const id = "selected"
 					rows := foreignOrphanRow(t, s, ctx, origin.ctx(t), id, w)
 					b, err := s.CreateRunWithValueFormat(ctx, store.RunCreateSpec{ID: id, WorkflowName: "wf", Format: f, DataProtocol: store.IncarnationRunData})
-					requireOrphanRefusal(t, s, ctx, b, err, f, w, rows)
+					requireBirthRefused(t, s, ctx, b, err, f, w, rows, foreignRefusal)
+					if err != nil && (strings.Contains(err.Error(), w.collection) || strings.Contains(err.Error(), "payload")) {
+						t.Errorf("the refusal over rows the test tenant does not own = %v, names their collection or count", err)
+					}
+					if want := fmt.Sprintf("birth of run %s refused: preexisting %s payload, 1 rows, 1 of them outside the birth's tenant", id, w.collection); !strings.Contains(logs.String(), want) {
+						t.Errorf("the store's log = %q, want a line naming %q", logs.String(), want)
+					}
 				})
 			}
 		}
