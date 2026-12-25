@@ -2025,6 +2025,10 @@ func TestCloudReaper_RecoverySweepFreesADeadOne(t *testing.T) {
 // the deadline passes. A pre-cancelled ctx was the old trick to exit
 // after one pass, but with a context-honouring fake it also killed the
 // very writes under test.
+//
+// The cancel can cut a card between its claim and its release, so cond must
+// imply the LAST effect the caller's assertions read, or the caller races the
+// rest of the pass.
 func runOnePass(t *testing.T, d *boardDispatcher, cond func() bool) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -2223,12 +2227,11 @@ func TestCloudSweep_UnleasedReleaseIsGuarded(t *testing.T) {
 			return nil, store.ErrRunNotFound
 		}
 	}
-	runOnePass(t, d, func() bool {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		_, held := f.claimed["c-run"]
-		return !held
-	})
+	// The sweep itself, run to completion: through run() and runOnePass the
+	// pass would stop once c-run is released, and that cancel can land between
+	// a later card's claim and its release, leaving it held by the reaper.
+	// run()'s wiring to the sweep is covered by boarddispatch_convergence_test.go.
+	d.sweepUnleasedClaims(context.Background(), time.Now(), nil)
 
 	if _, held := f.claimed["c-run"]; held {
 		t.Fatalf("an un-leased in_progress card whose run FINISHED must be released (the reconciler files that shape), still held by %q", f.claimed["c-run"])
