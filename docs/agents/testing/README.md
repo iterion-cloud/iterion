@@ -15,3 +15,4 @@
 | [load-margins.md](load-margins.md) | A wall-clock bound blew on a loaded runner: re-pricing it by ratio or explicit margin, never a guessed constant. |
 | [background-oracles.md](background-oracles.md) | Proving an immediate background-session end independently of CLI startup, and distinguishing it from budget assertions. |
 | [boundary-oracles.md](boundary-oracles.md) | Redaction bounds, fmt deadlines, Mongo/watch, leases, parser work, React titles/menu, sign-out retries, pricing isolation. |
+| [Sandbox discovery and dispatch](host-shaped-witnesses.md#sandbox-discovery-and-dispatch) | A foreign run ID breaks a team scan or the session seed exceeds the dispatch deadline. |

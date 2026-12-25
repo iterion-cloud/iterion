@@ -99,8 +99,8 @@ func (s *Service) reconcileSandboxK8sResources(parent context.Context) {
 // container's owning run is gone, so its container may be force-removed.
 // Extracted from the reaper closure for unit testing.
 //
-// Liveness FIRST: a non-blocking run lock that FAILS to acquire proves
-// the owning process is still alive, so we NEVER reap a live run's
+// Liveness FIRST: if the non-blocking run lock fails, the owning
+// process may still be alive, so we NEVER reap a live run's
 // container — its in-flight docker exec(s) (claude_code / claw delegate
 // calls) would otherwise die with a baffling "No such container" mid-run.
 // This guards every concurrent owner: a CLI `iterion run` sharing this
@@ -113,16 +113,17 @@ func (s *Service) reconcileSandboxK8sResources(parent context.Context) {
 //
 // CROSS-STORE: LockRun/LoadRun key on this store's root and ignore the
 // tenant ctx, so a run living under a DIFFERENT project/store root (a CLI
-// run dogfooding in another project) is invisible to the lock probe. For
-// that case the LoadRun-failure branch below is the backstop: a record
+// run dogfooding in another project) is invisible to the lock probe.
+// Never create a directory for it. Even an empty shell breaks team
+// admission scans (#3648). The LoadRun check remains the backstop: a record
 // absent from this store is treated as "not ours, don't touch", never as a
 // reapable orphan — so a cross-project live run is never reaped either.
 func (s *Service) sandboxContainerReapable(ctx context.Context, runID string) bool {
 	if runID == "" {
 		return true // managed container with no run owner → orphan
 	}
-	if lock, lockErr := s.store.LockRun(ctx, runID); lockErr != nil {
-		return false // lock held → process alive → keep the container
+	if lock, lockErr := store.LockRunForProbe(ctx, s.store, runID); lockErr != nil {
+		return false // busy, absent from this store, or otherwise unknown
 	} else {
 		_ = lock.Unlock() // lock free → owner gone; fall through to status
 	}

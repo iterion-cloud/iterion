@@ -5,7 +5,6 @@ package store
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"syscall"
 )
 
@@ -21,22 +20,7 @@ func (l *flockLock) Unlock() error {
 	return l.f.Close()
 }
 
-// lockRun acquires an exclusive flock on <runDir>/.lock.
-// The OS automatically releases the lock if the process crashes.
-func lockRun(runDir, label string) (RunLock, error) {
-	if err := os.MkdirAll(runDir, dirPerm); err != nil {
-		return nil, fmt.Errorf("store: mkdir for lock: %w", err)
-	}
-	return lockFile(filepath.Join(runDir, ".lock"), label)
-}
-
-// lockFile is the shared primitive used by lockRun and the exported
-// AcquireFileLock. It locks an exact path (caller is responsible for
-// ensuring the parent directory exists).
-func lockFile(path, label string) (RunLock, error) {
-	if err := os.MkdirAll(filepath.Dir(path), dirPerm); err != nil {
-		return nil, fmt.Errorf("store: mkdir for lock: %w", err)
-	}
+func lockFileInExistingDir(path, label string) (RunLock, error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, filePerm)
 	if err != nil {
 		return nil, fmt.Errorf("store: open lock file for %s: %w", label, err)
