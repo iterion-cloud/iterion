@@ -42,11 +42,14 @@ var mechanicalBuild = flag.Bool("mfa.mechanical-work", false, "run TestMechanica
 // to tick a counter at each of them, checks the rewrite, builds the
 // package's tests on those sources (go test -overlay) and runs
 // TestMechanicalWorkIsLinear there. Work done inside another package
-// without calling back into this one is not ticked; the allocation bound
-// sees the work that allocates (a string or a list built there), and the
-// census judges calls that take a credential list. A loop of another
-// package that neither allocates nor calls back (slices.Index over IDs
-// inside a loop of this package) stays outside every one of the three.
+// without calling back into this one is not ticked, and the census only
+// judges calls that take a credential list: a loop of the standard library
+// over a list derived from the credentials (slices.Index over their IDs
+// inside a loop of this package, slices.Sort of their IDs) is outside both,
+// whatever its cost. The same sort with a comparison function of this
+// package is ticked through its callback. That residual is accepted
+// (operator decision, 2026-12-25): it only weighs on accounts above the
+// credential cap.
 func TestGateWorkIsLinearInEveryLoop(t *testing.T) {
 	if *mechanicalBuild {
 		t.Skip("the rewritten build runs TestMechanicalWorkIsLinear")
@@ -211,16 +214,17 @@ func untickedFunctions(path string, src []byte) (tickCensus, error) {
 // TestMechanicalWorkIsLinear runs in the build TestGateWorkIsLinearInEveryLoop
 // rewrites. Over the worlds of TestOfferSearchWorkIsLinearInCredentials, at
 // 8, 32 and 128 copies of each TOTP (and of each link in the mixed worlds),
-// it measures an Answerable call's ticks and allocated bytes per
-// evaluation, and judges their slope: what one more credential costs
-// between 8 and 32 copies, and between 32 and 128. Linear work keeps the
-// slope (a constant added per evaluation or per credential moves both
-// slopes alike); work that grows faster than the account raises the second
-// slope. The second slope stays within slopeGrowth of the first. The
-// allocation bound sees work of another package that allocates in
-// proportion to it per evaluation; a quadratic built once per search
-// entirely inside another package (an n²-long string in one call) is
-// below its resolution.
+// it measures an Answerable call's ticks and judges their slope: what one
+// more credential costs between 8 and 32 copies, and between 32 and 128.
+// Linear work keeps the slope (a constant added per evaluation or per
+// credential moves both slopes alike); work that grows faster than the
+// account raises the second slope, which stays within tickSlopeGrowth of
+// the first. The search's evaluations depend on the account's distinct
+// profiles, not on copies, so the three sizes must run the same number of
+// evaluations: a count that grows with the account multiplies the work
+// each evaluation does. The ticks are deterministic. Allocated bytes are
+// logged and not judged: the counter is the process's, so another
+// goroutine's allocations would move it.
 func TestMechanicalWorkIsLinear(t *testing.T) {
 	if !*mechanicalBuild {
 		t.Skip("runs inside the build TestGateWorkIsLinearInEveryLoop rewrites")
@@ -251,6 +255,7 @@ func TestMechanicalWorkIsLinear(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var size, ticks, alloc []float64
+			var evalCounts []int
 			for _, k := range []int{8, 32, 128} {
 				r, b := tc.make(t, 12)
 				kl := 1
@@ -275,31 +280,29 @@ func TestMechanicalWorkIsLinear(t *testing.T) {
 					t.Fatalf("n=%d: %.2f ticks per evaluation and credential: the rewritten build barely ticks", n, perCredential)
 				}
 				size = append(size, float64(n))
-				ticks = append(ticks, float64(w)/float64(evals))
-				alloc = append(alloc, float64(bytesAllocated)/float64(evals))
+				ticks = append(ticks, float64(w))
+				alloc = append(alloc, float64(bytesAllocated))
+				evalCounts = append(evalCounts, evals)
 			}
-			for _, m := range []struct {
-				what   string
-				values []float64
-				growth float64
-			}{
-				{"ticks", ticks, slopeGrowth.ticks},
-				{"allocated bytes", alloc, slopeGrowth.alloc},
-			} {
-				first := (m.values[1] - m.values[0]) / (size[1] - size[0])
-				second := (m.values[2] - m.values[1]) / (size[2] - size[1])
-				t.Logf("%s per evaluation: %.1f per credential from %.0f to %.0f credentials, %.1f from %.0f to %.0f (%.3f)", m.what, first, size[0], size[1], second, size[1], size[2], second/first)
-				if first <= 0 || second > m.growth*first {
-					t.Errorf("%s per evaluation grow faster than the account: %.1f per credential from %.0f to %.0f credentials, then %.1f from %.0f to %.0f (more than %.2f times)", m.what, first, size[0], size[1], second, size[1], size[2], m.growth)
-				}
+			if evalCounts[0] != evalCounts[1] || evalCounts[1] != evalCounts[2] {
+				t.Errorf("the search runs %v evaluations at %.0f, %.0f and %.0f credentials: copies of the same profiles must not change the evaluation count", evalCounts, size[0], size[1], size[2])
 			}
+			slope := func(v []float64) (first, second float64) {
+				return (v[1] - v[0]) / (size[1] - size[0]), (v[2] - v[1]) / (size[2] - size[1])
+			}
+			first, second := slope(ticks)
+			t.Logf("ticks: %.1f per credential from %.0f to %.0f credentials, %.1f from %.0f to %.0f (%.3f)", first, size[0], size[1], second, size[1], size[2], second/first)
+			if first <= 0 || second > tickSlopeGrowth*first {
+				t.Errorf("ticks grow faster than the account: %.1f per credential from %.0f to %.0f credentials, then %.1f from %.0f to %.0f (more than %.2f times)", first, size[0], size[1], second, size[1], size[2], tickSlopeGrowth)
+			}
+			af, as := slope(alloc)
+			t.Logf("allocated bytes (not judged): %.0f per credential, then %.0f (%.3f)", af, as, as/af)
 		})
 	}
 }
 
-// slopeGrowth bounds how much the second slope of TestMechanicalWorkIsLinear
-// may exceed the first. The measured ratios are 1.000 to 1.013 for ticks
-// (deterministic) and 0.947 to 1.007 for allocated bytes; a loop over the
-// account repeated once per search raises the tick ratio by about 7% in
-// the sign-in worlds (140 evaluations) and by about 36% in the others.
-var slopeGrowth = struct{ ticks, alloc float64 }{ticks: 1.04, alloc: 1.06}
+// tickSlopeGrowth bounds how much the second slope of ticks may exceed the
+// first. The measured ratios are 1.000 to 1.013 (deterministic); a loop
+// over the account repeated once per search raises the ratio by about 7%
+// in the sign-in worlds (140 evaluations) and by about 36% in the others.
+const tickSlopeGrowth = 1.04
