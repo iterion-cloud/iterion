@@ -37,6 +37,13 @@ type RequestInfo struct {
 	// markers, never those images; 0 when the request carried none.
 	ImagesRefused int
 
+	// ImagesOmitted is how many of the conversation's tool images this
+	// request replaced with an omission marker under the route's per-request
+	// bounds (boundRequestImages), on a route that takes images: the model
+	// read the marker, not the image — on this request. 0 when the request
+	// carried every one. Never counted beside ImagesRefused.
+	ImagesOmitted int
+
 	// ReasoningEffort is the resolved reasoning_effort spec sent on the
 	// request, when set ("none", "low", "medium", "high", "xhigh", "max"). Empty
 	// when the node did not request a reasoning level.
