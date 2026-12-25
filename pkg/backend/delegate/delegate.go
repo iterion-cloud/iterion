@@ -257,6 +257,10 @@ func SystemPromptModeForBackend(backend string) SystemPromptMode {
 // Backend is the interface for delegation execution. Each backend wraps
 // a CLI agent (e.g. claude, codex) and handles prompt delivery, tool
 // forwarding, and output collection.
+//
+// The caller owns the top-level Result.Output map and may rewrite it,
+// even on error. Backends must not mutate it after returning. The model
+// executor defensively copies this map to isolate shared, read-only answers.
 type Backend interface {
 	// Execute runs the CLI agent with the given task and returns structured output.
 	Execute(ctx context.Context, task Task) (Result, error)
