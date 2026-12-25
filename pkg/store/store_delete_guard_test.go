@@ -10,11 +10,13 @@ import (
 
 // TestTombstoneGuardNewlyGuardedWriters proves the write paths that
 // (re)create files under runs/<id>/ WITHOUT flowing through writeRun —
-// CreateQueuedRun's exclusive create, the artifact / tool-blob sidecars,
-// and the run-files scratch dir — all refuse a tombstoned run with the
-// typed ErrRunDeleted, and leave the tombstoned directory untouched
-// (deletion marker only). Complements the shared conformance suite,
-// which covers CreateRun / SaveRun / AppendEvent / AppendQueuedMessage.
+// the exclusive create of a queued launch born through the port
+// (PersistLaunchBirth, the pipeline queue's birth), the artifact /
+// tool-blob sidecars, and the run-files scratch dir — all refuse a
+// tombstoned run with the typed ErrRunDeleted, and leave the tombstoned
+// directory untouched (deletion marker only). Complements the shared
+// conformance suite, which covers CreateRun / SaveRun / AppendEvent /
+// AppendQueuedMessage.
 func TestTombstoneGuardNewlyGuardedWriters(t *testing.T) {
 	ctx := context.Background()
 
@@ -22,8 +24,12 @@ func TestTombstoneGuardNewlyGuardedWriters(t *testing.T) {
 		name string
 		op   func(s *FilesystemRunStore, runID string) error
 	}{
-		{"CreateQueuedRun", func(s *FilesystemRunStore, id string) error {
-			_, err := s.CreateQueuedRun(ctx, id, "zombie", "/x.bot", "bot", nil)
+		{"PersistLaunchBirth", func(s *FilesystemRunStore, id string) error {
+			p, err := FreezeRunLaunch(ctx, &Run{ID: id, WorkflowName: "zombie", FilePath: "/x.bot", BotID: "bot", Status: RunStatusQueued})
+			if err != nil {
+				return err
+			}
+			_, err = PersistLaunchBirth(ctx, s, p)
 			return err
 		}},
 		{"WriteArtifact", func(s *FilesystemRunStore, id string) error {

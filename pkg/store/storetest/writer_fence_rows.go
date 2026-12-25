@@ -151,10 +151,6 @@ func WriterFenceRows() []WriterFenceRow {
 			_, err := s.CreateChildRun(ctx, "child-of-fenced", "wf", FenceRun, nil)
 			return err
 		}),
-		row("CreateQueuedRun", func(ctx context.Context, s store.QueuedRunCreator) error {
-			_, err := s.CreateQueuedRun(ctx, FenceRun, "wf", "main.bot", "bot", nil)
-			return err
-		}),
 		row("CreateRun", func(ctx context.Context, s store.RunStore) error {
 			_, err := s.CreateRun(ctx, FenceRun, "wf", nil)
 			return err

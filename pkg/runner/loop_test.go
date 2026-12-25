@@ -867,8 +867,12 @@ func TestResolveDeliveryPreconditions_StaleLaunchOnRequeuedRun(t *testing.T) {
 	// with no checkpoint is exactly what the queued arm exists to admit.
 	t.Run("a first launch still proceeds as a launch", func(t *testing.T) {
 		const freshID = "run-fresh"
-		if _, err := st.CreateQueuedRun(ctx, freshID, "wf", "", "", nil); err != nil {
-			t.Fatalf("CreateQueuedRun: %v", err)
+		launch, err := store.FreezeRunLaunch(ctx, &store.Run{ID: freshID, WorkflowName: "wf", Status: store.RunStatusQueued})
+		if err != nil {
+			t.Fatalf("FreezeRunLaunch: %v", err)
+		}
+		if _, err := store.PersistLaunchBirth(ctx, st, launch); err != nil {
+			t.Fatalf("PersistLaunchBirth: %v", err)
 		}
 		msg := &queue.RunMessage{
 			RunID:          freshID,

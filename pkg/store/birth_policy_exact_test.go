@@ -133,7 +133,6 @@ func TestExactBirthIsExactTimesIncarnation(t *testing.T) {
 	}{
 		{"created", func() error { _, err := s.CreateRun(ctx, "created", "wf", nil); return err }},
 		{"child", func() error { _, err := s.CreateChildRun(ctx, "child", "wf", "root", nil); return err }},
-		{"queued", func() error { _, err := s.CreateQueuedRun(ctx, "queued", "wf", "main.bot", "bot", nil); return err }},
 		{"legacy-port", func() error {
 			_, err := PrepareRunInvocation(ctx, s, NewLegacyRunInvocation{Spec: RunCreateSpec{ID: "legacy-port", WorkflowName: "wf"}})
 			return err
