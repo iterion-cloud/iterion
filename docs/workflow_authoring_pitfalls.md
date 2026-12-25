@@ -870,6 +870,26 @@ by path); a `language: py` script already runs `python3 -I`. A body that
 needs a third-party module gets it from the image's system
 site-packages, never from the workspace.
 
+### A `"` ends the shell's double-quoted program (real, observed)
+
+A `command:` is read by bash before python is. Inside the shell's double
+quotes a `"` ends the program, and the words that follow become its
+arguments — they form from the rest of the whole command, across the
+following lines.
+`adr-cartograph`'s `scan_adrs` carried one — an f-string,
+`f"{a['nnn']} …"`, inside `python3 -I -c "…"` — and from 2026-10-06 to
+2026-12-24 answered `SyntaxError: '[' was never closed` on every run. The
+recipe compiled, the parse/compile gate was green, and nothing stood the
+command up: to the guards a node that cannot run reads as a clean one (a
+run fails it). Write the string
+without a double quote (`'%s %s' % (a, b)`), or quote the program another
+way — a `script: language: py` body never passes through a shell. Two
+catalog guards now read what the SHELL hands over:
+`TestCatalogEmbeddedPythonParsesAsTheShellReadsIt` has python parse each
+embedded program, and `TestCatalogToolRecipesPrintTheirDeclaredFields`
+reads the objects a recipe prints and names the declared fields a print
+site lacks — a refusal owes them like a verdict does.
+
 ### Diagnostics
 
 If a downstream node fails with "expected object, got string" or

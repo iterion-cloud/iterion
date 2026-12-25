@@ -750,7 +750,7 @@ if cache_path:
         pass
 print(json.dumps({
     'adrs': adrs,
-    'adrs_index': [f"{a['nnn']} {a['slug']} -- {a['title']}" for a in adrs],
+    'adrs_index': ['%s %s -- %s' % (a['nnn'], a['slug'], a['title']) for a in adrs],
     'adr_count': len(adrs),
     'next_adr_number': max_nnn + 1,
     'duplicates': duplicates,
