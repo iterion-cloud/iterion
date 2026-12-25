@@ -394,6 +394,13 @@ func (h *storeHooks) onLLMRequest(nodeID string, info LLMRequestInfo) {
 	if info.CatalogueOnlyCount > 0 {
 		data["catalogue_only_count"] = info.CatalogueOnlyCount
 	}
+	// The history images this request replaced with refusal markers on a
+	// route that takes none (refuseRouteImages) — the stream's record that
+	// an inherited image stopped reaching the model (#3805). Absent when
+	// the request carried none.
+	if info.ImagesRefused > 0 {
+		data["images_refused"] = info.ImagesRefused
+	}
 	if info.ReasoningEffort != "" {
 		data["reasoning_effort"] = info.ReasoningEffort
 	}
@@ -1107,6 +1114,13 @@ func (h *storeHooks) onToolCall(nodeID string, info LLMToolCallInfo) {
 	}
 	if info.ToolUseID != "" {
 		data["tool_use_id"] = info.ToolUseID
+	}
+	// An image tool on a route that refuses images: the output below is the
+	// refusal the model read (runToolExecution), and this says how many
+	// images it replaced — absent on every other call, the CostUSD
+	// precedent (putDelegateModelFields).
+	if info.ImagesRefused > 0 {
+		data["images_refused"] = info.ImagesRefused
 	}
 	stampToolLineage(data, info.ParentToolUseID, info.Batch)
 	// A codemode program's bounds and verdict ride its own completion

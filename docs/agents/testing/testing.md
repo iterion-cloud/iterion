@@ -108,6 +108,7 @@ Chantier and current state: [epic #1410](https://github.com/iterion-cloud/iterio
   *"attested authoring commits require Git 2.46 or newer for guarded ref
   transactions"*. Re-enter devbox before diagnosing those failures as a
   regression in the code under test.
+- An **"inherited a socket"** refusal is the shell's fd, not the code ([confinement](../backends/codemode-confinement.md)).
 - **A run's workspace must be a repository the TEST owns.** `worktree: auto`
   (the IR default) registers the run's worktree in the workspace's repository,
   outliving the `t.TempDir()` holding it (#870: 1 773 entries, 2.5 GB; #2781:

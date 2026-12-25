@@ -403,13 +403,13 @@ func executeOneToolWithApproval(
 	if err := ctx.Err(); err != nil {
 		return api.ContentBlock{}, err
 	}
-	output, err := runToolExecution(ctx, gt, tu, materialize, onToolStarted, onToolCall)
+	output, shaped, err := runToolExecution(ctx, gt, tu, materialize, onToolStarted, onToolCall, images)
 	// For an approved call, cancellation and suspension interrupt the
 	// dispatch even without an explicit ambiguous-effect marker.
 	if approval != nil && approvedCallInterrupted(ctx, err) {
 		return api.ContentBlock{}, &approvedDispatchInterrupted{cause: err}
 	}
-	return shapeToolOutcome(ctx, runner, tu, hookInput, output, err, gt.imageResult, images)
+	return shapeToolOutcome(ctx, runner, tu, hookInput, output, err, shaped)
 }
 
 // Both the in-process gate and the launcher must stop if an approved
@@ -576,14 +576,20 @@ func refusalOutcome(reason string, tu toolUseBlock, onToolCall func(ToolCallInfo
 // materialised into the input the tool actually executes with; the
 // placeholder form (tu.PartialJSON) is what the callbacks, hooks, and
 // event log persist, so the real secret never reaches the store — only
-// the live tool call (Layer 1).
+// the live tool call (Layer 1). images is the receiver's image policy.
+//
+// An image tool's output is decoded ONCE here, under that policy
+// (imageOutcome): the completion event records what the receiver read
+// under it, and the tool_result shapeToolOutcome builds is the same
+// shaping — a second decode would cost the route's bounds a second time
+// on every refused call.
 //
 // Two things are armed on the context Execute receives, both per call: the
 // call's identity — its tool_use id, which a tool that makes calls of its own
 // hands them as their parent, and its parent's id, which a tool forwarding the
 // call sends along — and a report sink whose content rides the completion
 // event (a codemode program's bounds and verdict).
-func runToolExecution(ctx context.Context, gt *GenerationTool, tu toolUseBlock, materialize func(string) string, onToolStarted, onToolCall func(ToolCallInfo)) (string, error) {
+func runToolExecution(ctx context.Context, gt *GenerationTool, tu toolUseBlock, materialize func(string) string, onToolStarted, onToolCall func(ToolCallInfo), images tool.ImagePolicy) (string, *imageOutcome, error) {
 	if onToolStarted != nil {
 		info := toolCallInfo(tu)
 		info.Input = json.RawMessage(tu.PartialJSON)
@@ -611,15 +617,85 @@ func runToolExecution(ctx context.Context, gt *GenerationTool, tu toolUseBlock, 
 	}
 	dur := time.Since(start)
 
+	var shaped *imageOutcome
+	if err == nil && gt.imageResult {
+		shaped = shapeImageOutcome(tu.Name, output, images)
+	}
 	if onToolCall != nil {
 		info := toolCallInfo(tu)
 		info.Output = output
 		info.Duration = dur
 		info.Error = err
 		info.Codemode = report.codemodeReport()
+		if shaped != nil {
+			info.Output, info.ImagesRefused = shaped.eventOutput(output)
+		}
 		onToolCall(info)
 	}
-	return output, err
+	return output, shaped, err
+}
+
+// imageOutcome is an image tool's output, decoded once and shaped under the
+// receiver's policy: what the receiver reads (content), or why nothing could
+// be shaped (err), with how many images a refusing route replaced (refused —
+// 0 whenever err is nil). runToolExecution shapes it; the tool_called event
+// records it (eventOutput) and shapeToolOutcome hands it to the receiver.
+type imageOutcome struct {
+	toolName string
+	content  []api.ContentBlock
+	err      error
+	refused  int
+	textOnly bool // the receiver reads text only: the content is what it read, the raw output never was
+}
+
+// shapeImageOutcome decodes an image tool's output and shapes it under the
+// receiver's policy. The refusal fires at the result's first image and
+// refuses it whole, so every image block it carries was refused; an output
+// the bounds refuse, or one that does not decode, refused no image.
+func shapeImageOutcome(toolName, output string, policy tool.ImagePolicy) *imageOutcome {
+	out := &imageOutcome{toolName: toolName, textOnly: policy.TextOnly}
+	res, err := tool.DecodeImageResult(output)
+	if err != nil {
+		out.err = err
+		return out
+	}
+	content, err := tool.ImageResultContentOf(toolName, res, policy)
+	if err != nil {
+		out.err = err
+		var refused *tool.ImagesRefusedError
+		if errors.As(err, &refused) {
+			out.refused = tool.ImageBlocks(res)
+		}
+		return out
+	}
+	out.content = content
+	return out
+}
+
+// eventOutput is the Output the call's tool_called event records, with the
+// count of images it reports (#3805).
+//
+//   - nothing could be shaped: the tool error the model reads
+//     (shapeToolOutcome, imageShapingFailureText), and the count where a
+//     refusing route replaced the images;
+//   - a text-only receiver — a codemode program: the description and the
+//     markers the program reads (toolResultText), never the image bytes the
+//     program does not receive. No image was refused under this policy, and a
+//     program's own re-call would read the marker again: the marker's promise
+//     is kept by the MODEL's direct call, which a refusing route answers with
+//     the refusal — that call's event carries the count;
+//   - a receiver that takes images: the tool's output as it returned it, the
+//     tool's own answer, image bytes included (#4662 keeps it so). Where the
+//     door reduced an image to fit the route's bounds, the model read the
+//     reduced one and the event shows the original.
+func (o *imageOutcome) eventOutput(output string) (string, int) {
+	if o.err != nil {
+		return imageShapingFailureText(o.toolName, o.err), o.refused
+	}
+	if o.textOnly {
+		return toolResultText(api.ContentBlock{Type: "tool_result", Content: o.content}), 0
+	}
+	return output, 0
 }
 
 // shapeToolOutcome converts an execution outcome into the tool_result
@@ -632,12 +708,12 @@ func runToolExecution(ctx context.Context, gt *GenerationTool, tu toolUseBlock, 
 // request. The pending tool_use ID is stamped so the backend can craft a
 // tool_result block on resume.
 //
-// imageResult (the tool's GenerationTool.imageResult) has a successful
-// output decoded into the description and image blocks it encodes, so the
-// model receives the image itself, under images — the receiver's policy
-// (tool.ImageResultContent); an output that does not decode, or an image
-// the policy refuses, shapes into an is_error result naming it.
-func shapeToolOutcome(ctx context.Context, runner *hooks.Runner, tu toolUseBlock, hookInput map[string]any, output string, err error, imageResult bool, images tool.ImagePolicy) (api.ContentBlock, error) {
+// shaped is an image tool's successful output already shaped for its
+// receiver (runToolExecution's imageOutcome): the description and the
+// image blocks it encodes, so the model receives the image itself; an
+// output that does not decode, or an image the policy refuses, shapes
+// into an is_error result naming it. Nil for every other call.
+func shapeToolOutcome(ctx context.Context, runner *hooks.Runner, tu toolUseBlock, hookInput map[string]any, output string, err error, shaped *imageOutcome) (api.ContentBlock, error) {
 	if err != nil {
 		// A child may have submitted a prompt whose receipt was lost.
 		// A normal tool error would let the parent repeat it or proceed
@@ -683,21 +759,29 @@ func shapeToolOutcome(ctx context.Context, runner *hooks.Runner, tu toolUseBlock
 		ToolInput:  hookInput,
 		ToolResult: output,
 	})
-	if imageResult {
-		content, decodeErr := tool.ImageResultContent(tu.Name, output, images)
-		if decodeErr != nil {
+	if shaped != nil {
+		if shaped.err != nil {
 			return api.ToolResult{
 				ToolUseID: tu.ID,
-				Content:   fmt.Sprintf("tool error: %s returned an image result the model cannot receive: %v", tu.Name, decodeErr),
+				Content:   imageShapingFailureText(tu.Name, shaped.err),
 				IsError:   true,
 			}.ToContentBlock(), nil
 		}
-		return api.ContentBlock{Type: "tool_result", ToolUseID: tu.ID, Content: content}, nil
+		return api.ContentBlock{Type: "tool_result", ToolUseID: tu.ID, Content: shaped.content}, nil
 	}
 	return api.ToolResult{
 		ToolUseID: tu.ID,
 		Content:   output,
 	}.ToContentBlock(), nil
+}
+
+// imageShapingFailureText is the tool_result text the receiver reads when
+// an image tool's output cannot be shaped for it — the route's refusal
+// among them (tool.ImagesRefusedError). The tool_called event records the
+// same text (imageOutcome.eventOutput), so the stream says what the model
+// received, not the bytes it never saw.
+func imageShapingFailureText(toolName string, err error) string {
+	return fmt.Sprintf("tool error: %s returned an image result the model cannot receive: %v", toolName, err)
 }
 
 const diagnosticShellExitErrorPrefix = "command exited with error:"
@@ -896,7 +980,7 @@ func callWithContextRetry(ctx context.Context, client api.APIClient, opts Genera
 		if err != nil {
 			return nil, err
 		}
-		fireOnRequest(opts, len(*messages))
+		fireOnRequest(opts, *messages)
 		agg, callErr := callAndAggregate(ctx, client, req, opts)
 		e := callErr
 		if e == nil && agg != nil {
