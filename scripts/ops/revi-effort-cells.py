@@ -16,13 +16,14 @@ session (`iterion remote login`); the script never reads, prints or stores a
 credential. What it prints and stores is limited to team ids, integration ids,
 repository names and routing blocks.
 
-Commands (all but apply and restore are read-only on the instance):
+Commands (apply, restore and migrate-ids --yes can write to the instance):
 
   plan                     list the targets and what apply would change
   backup  --dir D          store each target's current routing block in D
   apply   --dir D (--only X ... | --all) --yes
                            set the fixture's efforts, then read the block back
-  verify  [--only X ...]   read back: does every target carry the efforts?
+  verify  [--dir D] [--only X ...]
+                           check a backed-up rollout or audit the fleet
   restore --dir D (--only X ... | --all) --yes
                            put each effort cell back to its backed-up effort,
                            then read the block back
@@ -34,24 +35,37 @@ Commands (all but apply and restore are read-only on the instance):
 X is an integration id, or a repository full name that names one integration
 only (a name two teams share is refused: name the id).
 
-backup never overwrites a backup: one already in D is kept when the stored
-block is that backup with this procedure's efforts on it, refused otherwise;
-and it refuses to write a new one for a block that already carries a fixture
-effort — that backup would restore the efforts, not the block before them.
+Use a separate backup directory per rollout. The backup command saves
+each target's original block once. It refuses a fresh backup if a gateway
+cell already carries its fixture effort. Both verify --dir and restore
+use the effort backups in D and ignore *.pre-migrate-ids.json.
 
-apply refuses an integration with no backup in D, one that is no longer a
-target, or one whose stored block moved since the backup — the efforts of
-the fixture's cells set aside, so a fixture update applies over the original
-backup dir. restore reverses the effort fields only, on the block as it is
-stored now: a cell or a change made after the apply stays; an effort cell
-whose effort is neither the fixture's nor the backup's was changed by someone
-else, and one off the gateway route that carries the fixture's effort
-(re-routed since the apply, or set by hand) cannot be judged: both are
-refused, not overwritten. Both are idempotent: a block already in the asked
-state is not written again. verify reads every integration back and exits 1
-when a target
-is behind, or when one that is not a target carries a fixture effort on a
-fixture selector's cell (re-routed since the apply, or set by hand).
+apply requires a backup and a current target. Both apply and a repeat
+backup compare the entire block except the effort fields on fixture
+selectors. This lets a new fixture reuse the original backup. It also
+means apply overwrites a manual effort change on those cells. Check plan
+before applying. The changes line shows each old and new effort.
+
+verify --dir D compares the saved targets with the current fixture and
+their stored blocks. Use --only for a canary. A missing integration, a
+changed route or other block drift fails the check. Integrations outside
+the backup are out of scope. Use a complete backup directory.
+
+verify without --dir audits every visible integration. A target behind
+or a non-target carrying a matching selector and effort exits 1. The
+RE-ROUTED warning in this audit can also mean another team independently
+chose that effort on an integration never targeted by this rollout.
+
+The saved block must qualify as a target for the fixture used to verify
+or restore. After a selector rename, a missing old cell cannot tell us
+the original effort of the new one. Restore efforts before migrating IDs.
+
+The restore command keeps other fields and cells as they are now. On the
+gateway a manual choice equal to the fixture effort is indistinguishable
+from an apply. Restore replaces it with the original effort, clearing the
+field if originally unset. It refuses a third effort and refuses to
+reverse a fixture effort carried off the gateway. Neither apply nor
+restore writes a block already in the requested state.
 
 Each integration is read again just before its check and its PATCH. That
 narrows, without closing, the window in which another writer's change lands
@@ -796,9 +810,8 @@ def apply_one(args, cells, integ):
     verdict, wanted, changes = wanted_block(stored, cells)
     if verdict != "target":
         raise Refusal("no longer a target: " + verdict)
-    # Moved since the backup, the efforts of the fixture's cells set aside:
-    # those are this procedure's own writes, so a fixture update applies
-    # over the ORIGINAL backup dir.
+    # Allow fixture updates over the original backup. This also masks
+    # another writer's effort change on those selectors.
     if not same(masked(backup["routing"], cells), masked(stored, cells)):
         raise Refusal("the stored block moved since the backup in %s — back it up again in a new --dir" % args.dir)
     if not changes:
@@ -813,9 +826,20 @@ def apply_one(args, cells, integ):
     return True
 
 
+def expected_routing(record, cells):
+    """The result of applying this fixture to a backed-up target."""
+    verdict, expected, _ = wanted_block(record["routing"], cells)
+    if verdict != "target":
+        raise Refusal("backup is not a target for this fixture: " + verdict)
+    return expected
+
+
 def restore_one(args, cells, record):
     """Put one integration's effort cells back to their backed-up efforts;
     answer True when they carry them."""
+    # A renamed selector is absent from the old backup. Treating its
+    # missing entry as an unset effort would erase a migrated choice.
+    expected_routing(record, cells)
     integ = {"team_id": record["team_id"], "id": record["id"], "repo": record["repo"]}
     stored = stored_routing(record["team_id"], record["id"])
     block, changes = restored_block(stored, record["routing"], cells)
@@ -855,49 +879,93 @@ def cmd_apply(args, cells):
 
 
 def carried_off_target(routing, cells):
-    """The fixture selectors whose cell carries the fixture's effort."""
+    """Fleet audit includes cells off the gateway. Unlike this audit,
+    backup only sees targets, so carries_fixture_efforts checks gateway
+    cells alone. The server rejects duplicate selectors on PATCH."""
     return sorted(o.get("selector") for o in (routing or {}).get("overrides") or []
                   if o.get("selector") in cells and o.get("effort", "") == cells[o.get("selector")]["effort"])
 
 
+def is_effort_backup(name, record):
+    if not isinstance(record, dict) or not isinstance(record.get("repo"), str):
+        return False
+    if not all(isinstance(record.get(k), str) and record[k] for k in ("id", "team_id")):
+        return False
+    if name != record["id"] + ".json" or not isinstance(record.get("routing"), dict):
+        return False
+    overrides = record["routing"].get("overrides")
+    if not isinstance(overrides, list) or not overrides:
+        return False
+    seen = set()
+    for cell in overrides:
+        sel = cell.get("selector") if isinstance(cell, dict) else None
+        if not isinstance(sel, str) or not sel or sel in seen:
+            return False
+        seen.add(sel)
+    return True
+
+
+def effort_backups(directory):
+    """Only backup's <integration id>.json files identify rollout targets."""
+    records = []
+    try:
+        for name in sorted(os.listdir(directory)):
+            if not name.endswith(".json") or name.endswith(".pre-migrate-ids.json"):
+                continue
+            with open(os.path.join(directory, name)) as f:
+                record = json.load(f)
+            if not is_effort_backup(name, record):
+                raise Refusal("invalid effort backup: " + name)
+            records.append(record)
+    except (OSError, ValueError) as err:
+        raise Refusal("cannot read effort backups in %s: %s" % (directory, err)) from err
+    if not records:
+        raise Refusal("no backup in %s" % directory)
+    return records
+
+
+def verify_one(integ, cells, backed_up):
+    routing = integ["routing"]
+    if backed_up:
+        # Start from the backup, including targets that have disappeared
+        # or lost every matching effort. Filtering today's targets loses both.
+        expected = expected_routing(integ, cells)
+        routing = stored_routing(integ["team_id"], integ["id"])
+
+    verdict, _, changes = wanted_block(routing, cells)
+    label = "%s (%s)" % (integ["repo"], integ["id"])
+    if verdict != "target":
+        if backed_up:
+            print("RE-ROUTED   %s: %s" % (label, verdict))
+            return False
+        carried = carried_off_target(routing, cells)
+        if carried:
+            print("RE-ROUTED   %s: %s, yet %s carry the fixture's effort — re-routed since the apply, or set by hand" % (label, verdict, ", ".join(carried)))
+            return False
+        if verdict != "none":
+            print("skipped     %s: %s" % (label, verdict))
+    elif changes:
+        print("NOT APPLIED %s: %s" % (label, describe(changes)))
+        return False
+    elif backed_up and not same(expected, routing):
+        raise Refusal("the stored block moved since the backup outside the fixture efforts")
+    else:
+        print("applied     %s" % label)
+    return True
+
+
 def cmd_verify(args, cells):
-    """Read every integration back. A target holds the efforts or is behind;
-    one that is not a target is skipped unless a cell of a fixture selector
-    carries the fixture's effort — re-routed since the apply, or set by hand,
-    and nothing this script can verify. A target behind and such a cell both
-    exit 1."""
-    integs = discover()
+    backed_up = args.dir is not None
+    integs = effort_backups(args.dir) if backed_up else discover()
     if args.only:
         integs = selected(integs, args.only, False)
-    behind = 0
-    for integ in integs:
-        verdict, _, changes = wanted_block(integ["routing"], cells)
-        if verdict != "target":
-            carried = carried_off_target(integ["routing"], cells)
-            if carried:
-                behind += 1
-                print("RE-ROUTED   %s (%s): %s, yet %s carry the fixture's effort — re-routed since the apply, or set by hand" % (integ["repo"], integ["id"], verdict, ", ".join(carried)))
-            elif verdict != "none":
-                print("skipped     %s (%s): %s" % (integ["repo"], integ["id"], verdict))
-        elif changes:
-            behind += 1
-            print("NOT APPLIED %s (%s): %s" % (integ["repo"], integ["id"], describe(changes)))
-        else:
-            print("applied     %s (%s)" % (integ["repo"], integ["id"]))
-    return 1 if behind else 0
+    return each(integs, "verified", lambda integ: verify_one(integ, cells, backed_up))
 
 
 def cmd_restore(args, cells):
     if not args.yes:
         raise Refusal("restore writes to the instance: add --yes")
-    records = []
-    for name in sorted(os.listdir(args.dir)):
-        if name.endswith(".json"):
-            with open(os.path.join(args.dir, name)) as f:
-                records.append(json.load(f))
-    if not records:
-        raise Refusal("no backup in %s" % args.dir)
-    picked = selected(records, args.only, args.all)
+    picked = selected(effort_backups(args.dir), args.only, args.all)
     return each(picked, "restored", lambda record: restore_one(args, cells, record))
 
 
@@ -915,6 +983,7 @@ def main(argv):
         p.add_argument("--all", action="store_true")
         p.add_argument("--yes", action="store_true")
     p = sub.add_parser("verify")
+    p.add_argument("--dir", help="check the integrations saved by backup against the fixture and current routing")
     p.add_argument("--only", action="append")
     p = sub.add_parser("migrate-ids")
     p.add_argument("--dir", required=True)
