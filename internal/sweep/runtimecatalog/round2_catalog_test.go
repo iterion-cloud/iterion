@@ -2,7 +2,6 @@ package runtimecatalog
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -107,7 +106,16 @@ func r2RunCatalogNodeWarnings(t *testing.T, botPath, nodeID string, vars map[str
 	return r, published, warnings, runErr
 }
 
-func TestR2CatalogToolNodesUnderDefaultValidation(t *testing.T) {
+// Three catalog tool nodes used to refuse without their declared fields:
+// test-coverage and e2e-coverage's verify_run on the NET DIRTY loop-back (the
+// fields a later change had added), sec-audit-source's shell scanners under a
+// schema with a field only the deep scan fills (#3047). The engine's default
+// validation let each through with a warning and strict validation failed it,
+// and the test that stood here pinned exactly that. Each now prints every
+// declared field on its refusal — proven by running the real node under the
+// production executor in both modes: finished, and not one schema warning,
+// which is what conforming means.
+func TestR2CatalogRefusingToolNodesNowConform(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("TMPDIR", t.TempDir())
 	scannerCalls := r2ControlledCatalogPATH(t)
@@ -124,12 +132,11 @@ func TestR2CatalogToolNodesUnderDefaultValidation(t *testing.T) {
 		}
 	}()
 	root := sweepwalk.ModuleRoot(t)
-	type tc struct {
+	cases := []struct {
 		name, bot, node string
 		vars            func(t *testing.T) map[string]any
 		inputs          func(t *testing.T) map[string]any
-	}
-	cases := []tc{
+	}{
 		{"test-coverage/verify_run (NET DIRTY refusal loop-back)", "bots/test-coverage/main.bot", "verify_run",
 			func(t *testing.T) map[string]any {
 				repo := r2repo(t)
@@ -151,35 +158,32 @@ func TestR2CatalogToolNodesUnderDefaultValidation(t *testing.T) {
 			func(t *testing.T) map[string]any { return map[string]any{"scan_dir": t.TempDir()} }},
 	}
 	for _, c := range cases {
-		for _, off := range []bool{false, true} {
-			var vars, inputs map[string]any
-			if c.vars != nil {
-				vars = c.vars(t)
+		for _, strict := range []bool{false, true} {
+			mode := "default"
+			if strict {
+				mode = "strict"
 			}
-			if c.inputs != nil {
-				inputs = c.inputs(t)
-			}
-			r, err := r2RunCatalogNode(t, filepath.Join(root, c.bot), c.node, vars, inputs, off)
-			mode := "engine default (cloud runner/studio/dispatcher/resume)"
-			if off {
-				mode = "strict validation"
-			}
-			var re *runtime.RuntimeError
-			code := ""
-			if errors.As(err, &re) {
-				code = string(re.Code)
-			}
-			status, fcode := "", ""
-			if r != nil {
-				status, fcode = string(r.Status), string(r.FailureCode)
-			}
-			if !off && (err != nil || status != "finished") {
-				t.Errorf("default rejected catalog output: %s: %v", c.name, err)
-			}
-			if off && code != string(runtime.ErrCodeToolFailedPermanent) {
-				t.Errorf("strict accepted catalog output: %s: %v", c.name, err)
-			}
-			t.Logf("%s | %s: code=%s status=%s storedFailureCode=%s err=%.240v", c.name, mode, code, status, fcode, err)
+			t.Run(c.name+"/"+mode, func(t *testing.T) {
+				vars, inputs := map[string]any{}, map[string]any{}
+				if c.vars != nil {
+					vars = c.vars(t)
+				}
+				if c.inputs != nil {
+					inputs = c.inputs(t)
+				}
+				r, out, warnings, err := r2RunCatalogNodeWarnings(t, filepath.Join(root, c.bot), c.node, vars, inputs, strict)
+				if err != nil || r == nil || r.Status != "finished" {
+					t.Fatalf("the node did not finish: %v (%+v)", err, r)
+				}
+				if warnings != 0 {
+					t.Errorf("%d schema warning(s): the output still misses its schema", warnings)
+				}
+				if c.node == "verify_run" {
+					if passed, _ := out["passed"].(bool); passed {
+						t.Errorf("the NET DIRTY refusal published passed=true: %v", out)
+					}
+				}
+			})
 		}
 	}
 }
