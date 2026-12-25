@@ -70,6 +70,7 @@ func (s *Store) ReclaimResumePauseHandoff(ctx context.Context, runID, oldID, new
 		}
 		filter["$and"] = bson.A{correctionEpochFilter(claim.ExpectedEpoch)}
 		set["execution_epoch"] = bson.M{"$literal": claim.NextEpoch}
+		set["execution_grant_epoch"] = bson.M{"$literal": claim.NextEpoch}
 	}
 	return s.updateResumePauseHandoff(ctx, "reclaim", filter, set, nil)
 }

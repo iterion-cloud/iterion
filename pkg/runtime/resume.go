@@ -2140,6 +2140,9 @@ func (e *Engine) casSpecializedResumeClaim(ctx context.Context, run *store.Run, 
 	if ledger == nil {
 		return false, errors.New("output correction: incomplete execution store")
 	}
+	if err := requireExecutionOutcomeCAS(e.store, run.ID); err != nil {
+		return false, err
+	}
 	a := store.RunExecutionAuthority{RunID: run.ID, Epoch: store.NewExecutionEpoch()}
 	claimCtx := store.WithResumeExecutionClaim(ctx, store.ResumeExecutionClaim{ExpectedEpoch: expected.Epoch, NextEpoch: a.Epoch})
 	claimed, err := e.landResumeClaim(claim(claimCtx, run))
@@ -2678,15 +2681,12 @@ func (e *Engine) parkResumeSandboxFailure(ctx context.Context, runID string, cp 
 			if e.logger != nil {
 				e.logger.Warn("runtime: resume: could not record the stop during sandbox start for run %s as %s: %v — run left non-terminal", runID, status, err)
 			}
-			return returned
+			return fmt.Errorf("runtime: persist sandbox stop for run %s: %w", runID, err)
 		case changed:
 			// Only when THIS write landed: a declined CAS means a peer
 			// already recorded the stop and emitted for it. The event
 			// first: the hook shares this write budget.
-			e.emitSetupFailure(writeCtx, runID, "sandbox start", status, msg, code, remedy)
-			if status == store.RunStatusFailedResumable {
-				e.resumablePark(writeCtx, code, returned)
-			}
+			e.announceSetupOutcome(writeCtx, runID, "sandbox start", status, msg, code, remedy, returned)
 			return returned
 		}
 		return e.declinedStopErr(writeCtx, runID, "sandbox start", status, fmt.Errorf("sandbox start: %w", sbErr), returned)
@@ -2701,8 +2701,7 @@ func (e *Engine) parkResumeSandboxFailure(ctx context.Context, runID string, cp 
 		// hold must not cost the run its run_failed event. It names the
 		// status the park wrote, failed_resumable, whatever the
 		// classification would have called the cause on a launch.
-		e.emitSetupFailure(writeCtx, runID, "sandbox start", store.RunStatusFailedResumable, msg, code, remedy)
-		e.resumablePark(writeCtx, code, returned)
+		e.announceSetupOutcome(writeCtx, runID, "sandbox start", store.RunStatusFailedResumable, msg, code, remedy, returned)
 		return returned
 	case err == nil:
 		return e.declinedStopErr(writeCtx, runID, "sandbox start", store.RunStatusFailedResumable, fmt.Errorf("sandbox start: %w", sbErr), returned)
@@ -2727,14 +2726,15 @@ func (e *Engine) parkResumeSandboxFailure(ctx context.Context, runID string, cp 
 		}
 		// Nothing terminal was recorded: an event claiming otherwise
 		// would be the only thing on the timeline, and false.
-		return returned
+		return fmt.Errorf("runtime: persist sandbox stop for run %s: %w", runID, errors.Join(err, uerr))
 	case changed:
 		// The fallback landed a TERMINAL failed, not the park the status
-		// line promised — say that, not `status`. On the FALLBACK's
-		// budget, never the park's: this branch is reached only because
-		// writeCtx expired, so an emit riding it would be dead code on
-		// exactly the path it exists for.
-		e.emitSetupFailure(fbCtx, runID, "sandbox start", store.RunStatusFailed, msg, code, remedy)
+		// line promised — say that, not `status`. The status write can
+		// consume its budget even when it lands, so the timeline gets a
+		// fresh budget after that confirmed write.
+		emitCtx, cancelEmit := context.WithTimeout(context.WithoutCancel(ctx), resumeParkFallbackBudget)
+		defer cancelEmit()
+		e.announceSetupOutcome(emitCtx, runID, "sandbox start", store.RunStatusFailed, msg, code, remedy, returned)
 		return returned
 	}
 	return e.declinedStopErr(fbCtx, runID, "sandbox start", store.RunStatusFailed, fmt.Errorf("sandbox start: %w", sbErr), returned)
@@ -2840,7 +2840,7 @@ func (e *Engine) recordResumeStop(ctx context.Context, runID string, err error) 
 	if e.logger != nil {
 		e.logger.Warn("runtime: resume: could not record the stop of run %s as %s during %s after 3 attempts: %v (cause: %v) — the run stays running until the orphan reconcile catches it", runID, status, phase, werr, err)
 	}
-	return returned
+	return fmt.Errorf("runtime: persist resume stop for run %s: %w", runID, werr)
 }
 
 // writeResumeStop is one try of recordResumeStop's write, on its own
@@ -2858,10 +2858,7 @@ func (e *Engine) writeResumeStop(ctx context.Context, runID, phase string, statu
 	}
 	if changed {
 		// The event first: the hook shares this write budget.
-		e.emitSetupFailure(writeCtx, runID, phase, status, msg, code, remedy)
-		if status == store.RunStatusFailedResumable {
-			e.resumablePark(writeCtx, code, returned)
-		}
+		e.announceSetupOutcome(writeCtx, runID, phase, status, msg, code, remedy, returned)
 		return returned, true
 	}
 	if !simpleContextCause(cause, ctx.Err()) {
@@ -2872,7 +2869,10 @@ func (e *Engine) writeResumeStop(ctx context.Context, runID, phase string, statu
 		return lerr, true
 	}
 	if lerr != nil || cur == nil {
-		return cause, true
+		if lerr != nil {
+			return fmt.Errorf("runtime: read declined resume stop for run %s: %w", runID, lerr), true
+		}
+		return fmt.Errorf("runtime: read declined resume stop for run %s: %w", runID, store.ErrRunNotFound), true
 	}
 	return stopOutcomeOf(writeCtx, cur, cause), true
 }
@@ -2982,6 +2982,9 @@ func (e *Engine) resumeFromFailure(ctx context.Context, r *store.Run, prepared .
 			}
 			if werr == nil && !changed {
 				return e.declinedStopErr(writeCtx, runID, "worktree restore", store.RunStatusCancelled, restoreErr, restoreErr)
+			}
+			if werr != nil {
+				return fmt.Errorf("runtime: persist worktree restore cancellation for run %s: %w", runID, werr)
 			}
 			return restoreErr
 		}
@@ -4142,12 +4145,12 @@ func (e *Engine) reInvokeBackend(ctx context.Context, rs *runState, nodeID strin
 			return fmt.Errorf("%w: approval failure lost its resume claim", ErrResumeSuperseded)
 		}
 		rtErr.Code = code
-		_ = e.emit(writeCtx, rs.runID, store.EventRunFailed, nodeID, map[string]any{
-			"error": e.recordedFailureText(rtErr.Message), "code": string(code), "resumable": code != store.FailureAmbiguousEffect,
-		})
-		// The event first: the hook shares this write budget, and a slow
-		// hold must not cost the run its run_failed event.
-		e.resumablePark(writeCtx, code, rtErr)
+		e.announceLandedOutcome(rs.runID,
+			e.outcomeEvent(writeCtx, rs.runID, store.EventRunFailed, nodeID, map[string]any{
+				"error": e.recordedFailureText(rtErr.Message), "code": string(code), "resumable": code != store.FailureAmbiguousEffect,
+			}),
+			e.outcomeParkHook(writeCtx, code, rtErr, store.EventRunFailed),
+		)
 		return rtErr
 	}
 
@@ -4797,17 +4800,6 @@ func (e *Engine) doPause(rs *runState, nodeID string, questions map[string]any, 
 		return fmt.Errorf("runtime: write interaction: %w", err)
 	}
 
-	if err := e.emit(rs.ctx, rs.runID, store.EventHumanInputRequested, nodeID, e.pauseEventData(interactionID, questions, eventExtra)); err != nil {
-		return err
-	}
-
-	// Emit run_paused. Its seq opens the pause instance: every claim of it
-	// emits a run_resumed after it, every earlier claim one before it.
-	pausedEvt, err := e.emitPersisted(rs.ctx, rs.runID, store.EventRunPaused, nodeID, nil)
-	if err != nil {
-		return err
-	}
-
 	// Atomically save checkpoint and set status to paused in a single write.
 	cp := buildCheckpoint(rs, nodeID)
 	// Whole milliseconds: what every store keeps, so the time a resume
@@ -4865,6 +4857,18 @@ func (e *Engine) doPause(rs *runState, nodeID string, questions map[string]any, 
 			return modelContinuationError(pauseCtx, fmt.Errorf("runtime: pause run: %w", err))
 		}
 	}
+	e.noteOwnPause(pauseCtx, rs.runID, cp)
+	// This event opens the pause instance only after its status lands, so a
+	// refused pause cannot announce an instance a resume may later claim.
+	var pausedEvt *store.Event
+	e.announceLandedOutcome(rs.runID,
+		e.outcomeEvent(rs.ctx, rs.runID, store.EventHumanInputRequested, nodeID, e.pauseEventData(interactionID, questions, eventExtra)),
+		outcomeAnnouncement{typ: store.EventRunPaused, kind: "event", send: func() error {
+			var err error
+			pausedEvt, err = e.emitPersisted(rs.ctx, rs.runID, store.EventRunPaused, nodeID, nil)
+			return err
+		}},
+	)
 	// Persisted: a warm-eligible pause's sandbox is offered to the warm
 	// holder at the teardown that follows (ADR-183).
 	e.notePause(rs, nodeID, interactionID, info, pausedEvt)

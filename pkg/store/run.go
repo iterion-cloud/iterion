@@ -1263,8 +1263,11 @@ type Run struct {
 	// never a grant. Claims, status changes and queue publications renew it;
 	// metadata preserves it, including an existing legacy absence.
 	ExecutionEpoch string `json:"execution_epoch,omitempty" bson:"execution_epoch,omitempty"`
-	FormatVersion  int    `json:"format_version" bson:"format_version"`
-	ID             string `json:"id" bson:"_id"`
+	// ExecutionGrantEpoch identifies the execution that last acquired this
+	// run. Status changes keep it while rotating ExecutionEpoch.
+	ExecutionGrantEpoch string `json:"execution_grant_epoch,omitempty" bson:"execution_grant_epoch,omitempty"`
+	FormatVersion       int    `json:"format_version" bson:"format_version"`
+	ID                  string `json:"id" bson:"_id"`
 	// ExecutionContext is the versioned launch contract. It is optional so
 	// runs written before the reliability contract remain readable and keep
 	// their legacy behaviour on resume.

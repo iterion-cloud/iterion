@@ -25,7 +25,9 @@ func (e RunOutcomeExpectation) Matches(r *Run) bool {
 }
 
 type RunOutcomeCASStore interface {
-	UpdateRunOutcomeIf(context.Context, string, RunOutcomeExpectation, RunStatus, string, RunOutcomeMeta, []RunStatus) (bool, error)
+	// UpdateRunOutcomeIf returns the epoch left by the atomic write. A
+	// declined write returns an empty epoch.
+	UpdateRunOutcomeIf(context.Context, string, RunOutcomeExpectation, RunStatus, string, RunOutcomeMeta, []RunStatus) (bool, string, error)
 }
 
 func AsRunOutcomeCASStore(s RunStore) RunOutcomeCASStore { return capability[RunOutcomeCASStore](s) }

@@ -18,7 +18,10 @@ import (
 // supplies via data. Returns ErrRunPausedOperator wrapped with detail —
 // reusing that sentinel means every resumable-pause handler (runner,
 // resume dispatch, dispatcher retry) treats both operator and cost-cap
-// pauses correctly with no extra wiring.
+// pauses correctly with no extra wiring. With an execution grant the status
+// lands only on this execution's own document (recordRunStatus): a run
+// another writer moved since the checkpoint keeps its record, run_paused is
+// not announced and the outcome the document records is returned.
 func (e *Engine) pauseOperatorWithCheckpoint(rs *runState, nodeID, reason, detail string, data map[string]any) error {
 	storeCtx, cancel := context.WithTimeout(context.WithoutCancel(rs.ctx), 5*time.Second)
 	defer cancel()
@@ -33,17 +36,21 @@ func (e *Engine) pauseOperatorWithCheckpoint(rs *runState, nodeID, reason, detai
 			return err
 		}
 		e.logger.Error("failed to save checkpoint on %s pause: %v", reason, err)
+		return fmt.Errorf("runtime: persist %s pause checkpoint: %w", reason, err)
 	}
-	if err := e.store.UpdateRunStatus(storeCtx, rs.runID, store.RunStatusPausedOperator, ""); err != nil {
-		e.logger.Error("failed to persist %s pause status: %v", reason, err)
+	declined, err := e.recordRunStatus(storeCtx, rs.runID, store.RunStatusPausedOperator, fmt.Errorf("runtime: %s pause at node %s", reason, nodeID))
+	if declined != nil {
+		// Another writer recorded the run first: nothing to announce.
+		return declined
+	}
+	if err != nil {
+		return fmt.Errorf("runtime: persist %s pause status: %w", reason, err)
 	}
 	if data == nil {
 		data = make(map[string]any, 1)
 	}
 	data["reason"] = reason
-	if err := e.emit(storeCtx, rs.runID, store.EventRunPaused, nodeID, data); err != nil {
-		e.logger.Warn("failed to emit run_paused event: %v", err)
-	}
+	e.announceLandedOutcome(rs.runID, e.outcomeEvent(storeCtx, rs.runID, store.EventRunPaused, nodeID, data))
 	if detail != "" {
 		return fmt.Errorf("%w: paused at node %s (%s)", ErrRunPausedOperator, nodeID, detail)
 	}

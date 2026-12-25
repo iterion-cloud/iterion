@@ -29,12 +29,12 @@ var updateLegacyCloudStartGolden = flag.Bool("update-legacy-cloud-start-golden",
 
 // legacyStartVolatile are the values of a run document that differ on every
 // launch and start, by path: the instants, the birth identity, the execution
-// epoch, this build's version and environment, the run store's identity, and
-// what derives from the test's temporary directories. They are masked, so
-// their presence stays compared.
+// epoch and grant, this build's version and environment, the run store's
+// identity, and what derives from the test's temporary directories. They are
+// masked, so their presence stays compared.
 var legacyStartVolatile = [][]string{
 	{"created_at"}, {"updated_at"}, {"queued_at"}, {"started_at"}, {"finished_at"}, {"submission_attempt_at"},
-	{"birth_id"}, {"execution_epoch"}, {"iterion_version"}, {"runner_version"}, {"launch_env"}, {"work_dir"},
+	{"birth_id"}, {"execution_epoch"}, {"execution_grant_epoch"}, {"iterion_version"}, {"runner_version"}, {"launch_env"}, {"work_dir"},
 	{"execution_context", "run_store", "id"}, {"execution_context", "run_store", "namespace"},
 	{"execution_context", "workflow", "workflow_root"}, {"execution_context", "workspace", "workspace_id"},
 	{"admission", "checked_at"}, {"attempts", "*", "id"}, {"attempts", "*", "started_at"},
@@ -113,6 +113,11 @@ func (s *runWritesStore) UpdateRunStatus(ctx context.Context, id string, status 
 	return s.FilesystemRunStore.UpdateRunStatus(ctx, id, status, runErr)
 }
 
+func (s *runWritesStore) UpdateRunOutcomeIf(ctx context.Context, id string, expected store.RunOutcomeExpectation, status store.RunStatus, runErr string, meta store.RunOutcomeMeta, from []store.RunStatus) (bool, string, error) {
+	s.record(ctx, "UpdateRunOutcomeIf")
+	return s.FilesystemRunStore.UpdateRunOutcomeIf(ctx, id, expected, status, runErr, meta, from)
+}
+
 func (s *runWritesStore) SetRunBudgetSnapshot(ctx context.Context, id string, b *store.RunBudget) error {
 	s.record(ctx, "SetRunBudgetSnapshot")
 	return s.FilesystemRunStore.SetRunBudgetSnapshot(ctx, id, b)
@@ -164,7 +169,7 @@ type legacyCloudStart struct {
 // The launch states every fact the runner's engine stamps from the queue
 // message (the shared projection, runtime.QueuedLaunchOptions), a budget ask,
 // a public contract and a sandboxed workflow on a runner whose configuration
-// overrides the sandbox.
+// overrides the sandbox. Its finished write compares the execution epoch.
 func TestALegacyCloudRunStartsAsOnMain(t *testing.T) {
 	t.Setenv("ITERION_SANDBOX_DEFAULT", "none")
 	fs, err := store.New(t.TempDir())

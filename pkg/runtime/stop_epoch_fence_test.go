@@ -749,10 +749,8 @@ func TestResumeWorktreeRestoreFailureOverASuccessorLeavesItsDocument(t *testing.
 	}
 }
 
-// preflightStore acts once the budget preflight announces budget_exceeded,
-// right before its write: move runs then, or — with at set — at the
-// preflight's checkpoint write (parkMoveStore). It hands the store's
-// capabilities through.
+// preflightStore acts at the preflight's status write or checkpoint write,
+// before any outcome announcement. It hands the store's capabilities through.
 type preflightStore struct {
 	store.RunStore
 	at    *parkMove
@@ -764,11 +762,7 @@ type preflightStore struct {
 
 func (s *preflightStore) Unwrap() store.RunStore { return s.RunStore }
 
-func (s *preflightStore) AppendEvent(ctx context.Context, id string, e store.Event) (*store.Event, error) {
-	appended, err := s.RunStore.AppendEvent(ctx, id, e)
-	if err != nil || e.Type != store.EventBudgetExceeded {
-		return appended, err
-	}
+func (s *preflightStore) beforeWrite() *parkMoveStore {
 	if s.at == nil {
 		s.mu.Lock()
 		fire := !s.armed
@@ -777,30 +771,37 @@ func (s *preflightStore) AppendEvent(ctx context.Context, id string, e store.Eve
 		if fire {
 			s.move()
 		}
-		return appended, err
+		return nil
 	}
 	s.mu.Lock()
-	s.armed = true
-	s.park = &parkMoveStore{RunStore: s.RunStore, at: *s.at, move: s.move}
+	if !s.armed {
+		s.armed = true
+		s.park = &parkMoveStore{RunStore: s.RunStore, at: *s.at, move: s.move}
+	}
+	p := s.park
 	s.mu.Unlock()
-	return appended, err
+	return p
 }
 
-func (s *preflightStore) armedPark() *parkMoveStore {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.park
+func (s *preflightStore) UpdateRunOutcomeIf(ctx context.Context, id string, expected store.RunOutcomeExpectation, status store.RunStatus, msg string, meta store.RunOutcomeMeta, from []store.RunStatus) (bool, string, error) {
+	s.beforeWrite()
+	return store.AsRunOutcomeCASStore(s.RunStore).UpdateRunOutcomeIf(ctx, id, expected, status, msg, meta, from)
+}
+
+func (s *preflightStore) UpdateRunStatusIfCoded(ctx context.Context, id string, status store.RunStatus, msg string, code store.FailureCode, from []store.RunStatus) (bool, error) {
+	s.beforeWrite()
+	return s.RunStore.UpdateRunStatusIfCoded(ctx, id, status, msg, code, from)
 }
 
 func (s *preflightStore) SaveCheckpoint(ctx context.Context, id string, cp *store.Checkpoint) error {
-	if p := s.armedPark(); p != nil {
+	if p := s.beforeWrite(); p != nil {
 		return p.SaveCheckpoint(ctx, id, cp)
 	}
 	return s.RunStore.SaveCheckpoint(ctx, id, cp)
 }
 
 func (s *preflightStore) FailRunResumable(ctx context.Context, id string, cp *store.Checkpoint, runErr string, code store.FailureCode) error {
-	if p := s.armedPark(); p != nil {
+	if p := s.beforeWrite(); p != nil {
 		return p.FailRunResumable(ctx, id, cp, runErr, code)
 	}
 	return s.RunStore.FailRunResumable(ctx, id, cp, runErr, code)
@@ -872,8 +873,8 @@ func TestResumeBudgetPreflightOverASuccessorLeavesItsDocument(t *testing.T) {
 				t.Fatalf("step_b ran %d times, want 0", calls)
 			}
 			checkSuccessorIntact(t, fs, runID, held, err)
-			if n := eventCount(t, fs, runID, store.EventRunPaused); n != 0 || hooks != 0 {
-				t.Fatalf("run_paused events=%d, park hooks=%d for a preflight the successor's document never recorded", n, hooks)
+			if n, budget := eventCount(t, fs, runID, store.EventRunPaused), eventCount(t, fs, runID, store.EventBudgetExceeded); n != 0 || budget != 0 || hooks != 0 {
+				t.Fatalf("run_paused=%d budget_exceeded=%d park hooks=%d for a preflight the successor's document never recorded", n, budget, hooks)
 			}
 		})
 	}
@@ -919,8 +920,8 @@ func TestResumeBudgetPreflightAfterAWriterFirstWritesNothing(t *testing.T) {
 				if after.Status != before.Status || after.FailureCode != before.FailureCode || after.Error != before.Error {
 					t.Fatalf("VERDICT_OVERWRITTEN: %s/%q (%q) became %s/%q (%q)", before.Status, before.FailureCode, before.Error, after.Status, after.FailureCode, after.Error)
 				}
-				if n, p := len(stopEvents(t, fs, runID)), eventCount(t, fs, runID, store.EventRunPaused); n != 0 || p != 0 || hooks != 0 {
-					t.Fatalf("stop events=%v run_paused=%d park hooks=%d for a preflight that wrote nothing", stopEvents(t, fs, runID), p, hooks)
+				if n, p, budget := len(stopEvents(t, fs, runID)), eventCount(t, fs, runID, store.EventRunPaused), eventCount(t, fs, runID, store.EventBudgetExceeded); n != 0 || p != 0 || budget != 0 || hooks != 0 {
+					t.Fatalf("stop events=%v run_paused=%d budget_exceeded=%d park hooks=%d for a preflight that wrote nothing", stopEvents(t, fs, runID), p, budget, hooks)
 				}
 				if !w.returned(err) {
 					t.Fatalf("Resume err = %v, want the document's outcome (%s/%q)", err, after.Status, after.FailureCode)
@@ -982,7 +983,7 @@ type outcomeCASHookStore struct {
 
 func (s *outcomeCASHookStore) Unwrap() store.RunStore { return s.RunStore }
 
-func (s *outcomeCASHookStore) UpdateRunOutcomeIf(ctx context.Context, id string, expected store.RunOutcomeExpectation, status store.RunStatus, runErr string, meta store.RunOutcomeMeta, from []store.RunStatus) (bool, error) {
+func (s *outcomeCASHookStore) UpdateRunOutcomeIf(ctx context.Context, id string, expected store.RunOutcomeExpectation, status store.RunStatus, runErr string, meta store.RunOutcomeMeta, from []store.RunStatus) (bool, string, error) {
 	s.mu.Lock()
 	s.calls++
 	call := s.calls
@@ -1625,16 +1626,16 @@ func (s *preflightCancelStore) publisherCancel() {
 	s.fired = true
 }
 
-func (s *preflightCancelStore) UpdateRunOutcomeIf(ctx context.Context, id string, expected store.RunOutcomeExpectation, status store.RunStatus, runErr string, meta store.RunOutcomeMeta, from []store.RunStatus) (bool, error) {
+func (s *preflightCancelStore) UpdateRunOutcomeIf(ctx context.Context, id string, expected store.RunOutcomeExpectation, status store.RunStatus, runErr string, meta store.RunOutcomeMeta, from []store.RunStatus) (bool, string, error) {
 	first := false
 	if !s.onSave {
 		s.once.Do(func() { first = true; s.publisherCancel() })
 	}
-	changed, err := store.AsRunOutcomeCASStore(s.RunStore).UpdateRunOutcomeIf(ctx, id, expected, status, runErr, meta, from)
+	changed, epoch, err := store.AsRunOutcomeCASStore(s.RunStore).UpdateRunOutcomeIf(ctx, id, expected, status, runErr, meta, from)
 	if first {
 		s.cancel()
 	}
-	return changed, err
+	return changed, epoch, err
 }
 
 func (s *preflightCancelStore) SaveCheckpoint(ctx context.Context, id string, cp *store.Checkpoint) error {
@@ -1768,20 +1769,20 @@ func TestContextStopParkRefusalSkipsTheFallback(t *testing.T) {
 
 // preflightReReadStore records the publisher's cancel at one point of the
 // budget preflight, and ends the resume's context as the declined write
-// re-reads the document. at is "event" (the cap's
-// budget_exceeded announce, before the pause re-park or the park) or "save"
+// re-reads the document. at is "event" (before the status write) or "save"
 // (the park's checkpoint write, which then fails with a store error and
 // leaves the terminal fallback to decline).
 type preflightReReadStore struct {
 	store.RunStore
-	t      *testing.T
-	runID  string
-	at     string
-	cancel context.CancelFunc
-	mu     sync.Mutex
-	moved  bool
-	reads  int
-	ended  bool
+	t             *testing.T
+	runID         string
+	at            string
+	cancel        context.CancelFunc
+	mu            sync.Mutex
+	moved         bool
+	reads         int
+	readsToCancel int
+	ended         bool
 }
 
 func (s *preflightReReadStore) Unwrap() store.RunStore { return s.RunStore }
@@ -1798,15 +1799,17 @@ func (s *preflightReReadStore) publisherCancel() {
 	s.moved = true
 }
 
-func (s *preflightReReadStore) AppendEvent(ctx context.Context, id string, e store.Event) (*store.Event, error) {
-	appended, err := s.RunStore.AppendEvent(ctx, id, e)
-	if err == nil && s.at == "event" && e.Type == store.EventBudgetExceeded {
+func (s *preflightReReadStore) UpdateRunOutcomeIf(ctx context.Context, id string, expected store.RunOutcomeExpectation, status store.RunStatus, msg string, meta store.RunOutcomeMeta, from []store.RunStatus) (bool, string, error) {
+	if s.at == "event" {
 		s.publisherCancel()
 	}
-	return appended, err
+	return store.AsRunOutcomeCASStore(s.RunStore).UpdateRunOutcomeIf(ctx, id, expected, status, msg, meta, from)
 }
 
 func (s *preflightReReadStore) SaveCheckpoint(ctx context.Context, id string, cp *store.Checkpoint) error {
+	if s.at == "event" {
+		s.publisherCancel()
+	}
 	if s.at == "save" {
 		if r, err := s.RunStore.LoadRun(context.Background(), id); err == nil && r.Status == store.RunStatusRunning {
 			s.publisherCancel()
@@ -1816,19 +1819,19 @@ func (s *preflightReReadStore) SaveCheckpoint(ctx context.Context, id string, cp
 	return s.RunStore.SaveCheckpoint(ctx, id, cp)
 }
 
-// LoadRun ends the resume's context at the second read of the cancelled run:
-// the first is the one the preflight's write declines on, the second the
-// declined write's re-read of the document.
+// LoadRun ends the resume's context at the selected read of the cancelled
+// run, after the store has supplied the document to that read.
 func (s *preflightReReadStore) LoadRun(ctx context.Context, id string) (*store.Run, error) {
+	r, err := s.RunStore.LoadRun(ctx, id)
 	s.mu.Lock()
 	if s.moved && !s.ended {
-		if s.reads++; s.reads == 2 {
+		if s.reads++; s.reads == s.readsToCancel {
 			s.ended = true
 			s.cancel()
 		}
 	}
 	s.mu.Unlock()
-	return s.RunStore.LoadRun(ctx, id)
+	return r, err
 }
 
 // Each budget preflight write that declines — the policy pause's re-park,
@@ -1849,7 +1852,11 @@ func TestBudgetPreflightDeclinesReadTheDocumentOnADetachedContext(t *testing.T) 
 			wf := overBudgetResume(t, fs, runID, tc.policy)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			s := &preflightReReadStore{RunStore: fs, t: t, runID: runID, at: tc.at, cancel: cancel}
+			readsToCancel := 2
+			if tc.name == "failure-park" {
+				readsToCancel = 1
+			}
+			s := &preflightReReadStore{RunStore: fs, t: t, runID: runID, at: tc.at, cancel: cancel, readsToCancel: readsToCancel}
 			err := New(wf, s, preparedAccountingExecutor{newStubExecutor()}, WithWorkDir(t.TempDir())).Resume(ctx, runID, nil)
 			if !s.ended {
 				t.Fatalf("fixture: the stop never landed after the declining read (err=%v)", err)
@@ -1950,7 +1957,7 @@ type outcomeMoveStore struct {
 
 func (s *outcomeMoveStore) Unwrap() store.RunStore { return s.RunStore }
 
-func (s *outcomeMoveStore) UpdateRunOutcomeIf(ctx context.Context, id string, expected store.RunOutcomeExpectation, status store.RunStatus, runErr string, meta store.RunOutcomeMeta, from []store.RunStatus) (bool, error) {
+func (s *outcomeMoveStore) UpdateRunOutcomeIf(ctx context.Context, id string, expected store.RunOutcomeExpectation, status store.RunStatus, runErr string, meta store.RunOutcomeMeta, from []store.RunStatus) (bool, string, error) {
 	s.mu.Lock()
 	s.calls++
 	move := s.calls <= s.n
@@ -1958,7 +1965,7 @@ func (s *outcomeMoveStore) UpdateRunOutcomeIf(ctx context.Context, id string, ex
 	if move {
 		owned := store.WithModelCheckpointOwner(context.Background(), s.owner)
 		if err := s.SaveCheckpoint(owned, id, &store.Checkpoint{NodeID: "sibling-spend"}); err != nil {
-			return false, err
+			return false, "", err
 		}
 	}
 	return store.AsRunOutcomeCASStore(s.RunStore).UpdateRunOutcomeIf(ctx, id, expected, status, runErr, meta, from)
@@ -1989,8 +1996,8 @@ func (s noOutcomeCASStore) ReserveInitialUsageIf(ctx context.Context, id string,
 // moves its retry absorbs (failed_resumable, one hook, one run_failed). One
 // that fails with an ordinary store error — the version moving under every
 // attempt, a store without the outcome compare-and-set — leaves the run
-// `running` for its redelivery to adopt and hands back the stop's own
-// decision: never the terminal failed the unfenced fallback would record.
+// `running` for its redelivery to adopt and hands back the storage error:
+// never the stop's outcome class or a terminal unfenced fallback.
 func TestGrantedContextStopParkFailureLeavesTheRunForAdoption(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -2034,8 +2041,8 @@ func TestGrantedContextStopParkFailureLeavesTheRunForAdoption(t *testing.T) {
 				if stops := stopEvents(t, fs, runID); len(stops) != 0 || hooks != 0 {
 					t.Fatalf("stop events %v, park hooks %d for a park that did not land", stops, hooks)
 				}
-				if !stop.returned(err) {
-					t.Fatalf("err = %v, want the %s's own decision", err, stop.name)
+				if err == nil || stop.returned(err) {
+					t.Fatalf("STORAGE_ERROR_ACKED: err = %v, want a storage error without the %s outcome class", err, stop.name)
 				}
 			})
 		}

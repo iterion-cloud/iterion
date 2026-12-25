@@ -135,6 +135,19 @@ func TestParkResumeSandboxFailure_DrainLandsOnACtxHonouringStore(t *testing.T) {
 // dead code on exactly the timeout it exists for.
 type wedgedStore struct{ store.RunStore }
 
+// lateFallbackStore lands the terminal fallback, then uses the rest of its
+// write budget before answering. The timeline still needs its own budget.
+type lateFallbackStore struct{ wedgedStore }
+
+func (s lateFallbackStore) UpdateRunStatusIfCoded(ctx context.Context, id string, status store.RunStatus, runErr string, code store.FailureCode, from []store.RunStatus) (bool, error) {
+	changed, err := s.wedgedStore.UpdateRunStatusIfCoded(ctx, id, status, runErr, code, from)
+	if err != nil || !changed {
+		return changed, err
+	}
+	<-ctx.Done()
+	return changed, nil
+}
+
 func (s wedgedStore) SaveCheckpoint(ctx context.Context, id string, _ *store.Checkpoint) error {
 	<-ctx.Done()
 	return fmt.Errorf("save checkpoint %s: %w", id, ctx.Err())
@@ -195,6 +208,31 @@ func TestParkResumeSandboxFailure_FallbackHasItsOwnBudget(t *testing.T) {
 		}
 	}
 	t.Fatal("no run_failed event after the terminal fallback — the emit rode the park's already-spent budget")
+}
+
+func TestParkResumeSandboxFailure_LateFallbackStillAnnounces(t *testing.T) {
+	prevWrite, prevFb := resumeParkWriteBudget, resumeParkFallbackBudget
+	resumeParkWriteBudget, resumeParkFallbackBudget = 10*time.Millisecond, 20*time.Millisecond
+	t.Cleanup(func() { resumeParkWriteBudget, resumeParkFallbackBudget = prevWrite, prevFb })
+
+	fs := tmpStore(t)
+	e := &Engine{store: lateFallbackStore{wedgedStore{fs}}, logger: iterlog.Nop()}
+	const runID = "run-resume-sandbox-late-fallback"
+	cp := seedRunningResume(t, fs, runID)
+	_ = e.parkResumeSandboxFailure(context.Background(), runID, cp, "entry", sandbox.ErrPhaseTimeout)
+	r, err := fs.LoadRun(context.Background(), runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Status != store.RunStatusFailed {
+		t.Fatalf("late fallback status = %s, want failed", r.Status)
+	}
+	for _, ev := range timelineOf(t, fs, runID) {
+		if ev.Type == store.EventRunFailed {
+			return
+		}
+	}
+	t.Fatal("LATE_FALLBACK_EVENT_LOST: terminal status landed but run_failed shared its expired write budget")
 }
 
 // The nominal cloud cancel: the publisher CASes the doc to `cancelled`

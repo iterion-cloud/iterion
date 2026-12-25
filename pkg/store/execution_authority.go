@@ -87,7 +87,9 @@ func (s *FilesystemRunStore) AcquireRunExecutionIf(ctx context.Context, id strin
 	if intent == ExecutionResume {
 		reserveModelResume(ctx, r)
 	}
-	if err := s.writeRunLockedContext(ctx, r, true, &expected.Epoch); err != nil {
+	nextEpoch := NewExecutionEpoch()
+	r.ExecutionGrantEpoch = nextEpoch
+	if err := s.writeRunLockedWithNextEpoch(ctx, r, true, &expected.Epoch, nextEpoch); err != nil {
 		return RunExecutionAuthority{}, false, err
 	}
 	return RunExecutionAuthority{RunID: id, Epoch: r.ExecutionEpoch}, true, nil

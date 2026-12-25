@@ -94,9 +94,6 @@ func (e *Engine) declinedPreflightErr(ctx context.Context, runID string, status 
 // (declinedStopErr).
 func (e *Engine) pauseSpentBudgetBeforeResume(ctx context.Context, r *store.Run, check *budgetCheckResult, hardLimit bool) error {
 	nodeID := r.Checkpoint.NodeID
-	if err := e.emit(ctx, r.ID, store.EventBudgetExceeded, nodeID, budgetExceededData(check)); err != nil && e.logger != nil {
-		e.logger.Warn("failed to emit budget_exceeded event: %v", err)
-	}
 	paused := fmt.Errorf("%w: budget %s cap still reached (%.0f/%.0f) — raise the budget and resume again",
 		ErrRunPausedOperator, check.dimension, check.used, check.limit)
 	changed, err := e.recordStopIf(ctx, r.ID, store.RunStatusPausedOperator, "", "", budgetPreflightRunning)
@@ -113,15 +110,16 @@ func (e *Engine) pauseSpentBudgetBeforeResume(ctx context.Context, r *store.Run,
 		cause := fmt.Errorf("budget %s cap still reached at resume (%.0f/%.0f)", check.dimension, check.used, check.limit)
 		return e.declinedPreflightErr(ctx, r.ID, store.RunStatusPausedOperator, cause, paused)
 	}
-	if err := e.emit(ctx, r.ID, store.EventRunPaused, nodeID, map[string]any{
-		"reason":     "budget_cap_run",
-		"dimension":  check.dimension,
-		"used":       check.used,
-		"limit":      check.limit,
-		"hard_limit": hardLimit,
-	}); err != nil && e.logger != nil {
-		e.logger.Warn("failed to emit run_paused event: %v", err)
-	}
+	e.announceLandedOutcome(r.ID,
+		e.outcomeEvent(ctx, r.ID, store.EventBudgetExceeded, nodeID, budgetExceededData(check)),
+		e.outcomeEvent(ctx, r.ID, store.EventRunPaused, nodeID, map[string]any{
+			"reason":     "budget_cap_run",
+			"dimension":  check.dimension,
+			"used":       check.used,
+			"limit":      check.limit,
+			"hard_limit": hardLimit,
+		}),
+	)
 	e.logger.Warn("run %s stays paused: budget %s cap still reached (%.0f/%.0f) at resume, policy pause",
 		r.ID, check.dimension, check.used, check.limit)
 	// The sentinel aborts the resume with the pause, not a failure: the
@@ -157,9 +155,6 @@ func (e *Engine) finalizeSpentBudgetBeforeResume(ctx context.Context, r *store.R
 		}
 	}
 
-	if err := e.emit(ctx, r.ID, store.EventBudgetExceeded, nodeID, data); err != nil && e.logger != nil {
-		e.logger.Warn("failed to emit budget_exceeded event: %v", err)
-	}
 	// The run was claimed to running immediately before this guard. Restore
 	// its existing rich checkpoint while moving it back to failed_resumable,
 	// exactly like failRunErrWithCheckpoint does after an in-loop budget death
@@ -174,7 +169,7 @@ func (e *Engine) finalizeSpentBudgetBeforeResume(ctx context.Context, r *store.R
 		if e.logger != nil {
 			e.logger.Error("failed to persist pre-resume budget failure: %v", err)
 		}
-		return e.failSpentBudgetTerminal(ctx, r.ID, nodeID, rtErr, remedy)
+		return e.failSpentBudgetTerminal(ctx, r.ID, nodeID, rtErr, remedy, data)
 	case !parked:
 		return e.declinedPreflightErr(ctx, r.ID, store.RunStatusFailedResumable, rtErr, rtErr)
 	}
@@ -184,17 +179,18 @@ func (e *Engine) finalizeSpentBudgetBeforeResume(ctx context.Context, r *store.R
 		"resumable": true,
 	}
 	remedy.Record(failed)
-	if err := e.emit(ctx, r.ID, store.EventRunFailed, nodeID, failed); err != nil && e.logger != nil {
-		e.logger.Warn("failed to emit run_failed event: %v", err)
-	}
-	e.resumablePark(ctx, rtErr.Code, rtErr)
+	e.announceLandedOutcome(r.ID,
+		e.outcomeEvent(ctx, r.ID, store.EventBudgetExceeded, nodeID, data),
+		e.outcomeEvent(ctx, r.ID, store.EventRunFailed, nodeID, failed),
+		e.outcomeParkHook(ctx, rtErr.Code, rtErr, store.EventRunFailed),
+	)
 	return rtErr
 }
 
 // failSpentBudgetTerminal is finalizeSpentBudgetBeforeResume's fallback when
 // its park could not be written: a terminal failed, so the run does not
 // linger `running`, compare-and-set like the park (recordStopIf).
-func (e *Engine) failSpentBudgetTerminal(ctx context.Context, runID, nodeID string, rtErr *RuntimeError, remedy Remedy) error {
+func (e *Engine) failSpentBudgetTerminal(ctx context.Context, runID, nodeID string, rtErr *RuntimeError, remedy Remedy, budgetData map[string]any) error {
 	changed, err := e.recordStopIf(ctx, runID, store.RunStatusFailed, remedy.Annotate(rtErr.Message), rtErr.Code, budgetPreflightRunning)
 	if isRunValueFormatRefusal(err) || errors.Is(err, errCorrectionOwnershipLost) {
 		return err
@@ -213,8 +209,9 @@ func (e *Engine) failSpentBudgetTerminal(ctx context.Context, runID, nodeID stri
 		"code":  string(rtErr.Code),
 	}
 	remedy.Record(data)
-	if err := e.emit(ctx, runID, store.EventRunFailed, nodeID, data); err != nil && e.logger != nil {
-		e.logger.Warn("failed to emit run_failed event: %v", err)
-	}
+	e.announceLandedOutcome(runID,
+		e.outcomeEvent(ctx, runID, store.EventBudgetExceeded, nodeID, budgetData),
+		e.outcomeEvent(ctx, runID, store.EventRunFailed, nodeID, data),
+	)
 	return rtErr
 }

@@ -63,6 +63,7 @@
       }
     },
     "execution_epoch": "\u003cvolatile\u003e",
+    "execution_grant_epoch": "\u003cvolatile\u003e",
     "file_path": "main.bot",
     "finished_at": "\u003cvolatile\u003e",
     "format_version": 1,
@@ -110,7 +111,7 @@
     "AppendEvent:run_started",
     "AppendEvent:node_started",
     "AppendEvent:node_finished",
-    "UpdateRunStatus",
+    "UpdateRunOutcomeIf",
     "AppendEvent:run_finished"
   ]
 }
