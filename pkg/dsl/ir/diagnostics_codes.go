@@ -585,4 +585,14 @@ const (
 	DiagFallbackProviderShape DiagCode = "C359" // a literal fallbacks: provider uses chain or hint:model syntax where dispatch takes one hint (warning)
 
 	DiagFanOutEachNoConvergence DiagCode = "C361" // an empty array executes the template once without an item binding (warning)
+
+	// An allow row whose scope is a pattern spelling a climb —
+	// `Read(../shared/**)`, the same under an absolute root — can open no
+	// tree: #2918 offers a pattern no path spelling that carries a `..`
+	// segment, and a rule's text is never rewritten, so the grant the author
+	// wrote is silently inert, under whatever arms the gate. The verdict is the
+	// gate's own (permission.RuleScopeClimbs). A warning: the row still
+	// compiles, and a deny or an ask written against the climb itself keeps
+	// biting — the closing side reads every spelling.
+	DiagAllowRuleScopeClimbs DiagCode = "C362" // an allow rule's scope is a pattern spelling a climb — the rule cannot open the tree it names (warning)
 )

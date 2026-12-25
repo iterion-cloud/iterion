@@ -473,7 +473,12 @@ certain is the `deny:` side, which wins in every mode.
 **Behaviour break (#2918).** An `allow:` pattern written against a relative
 climb — `Read(../shared/**)` — opens nothing any more: a relative spelling
 that climbs above the agent's directory is read by no pattern. Write the
-tree absolute; the absolute form of the call still meets it.
+tree absolute; the absolute form of the call still meets it. A pattern is
+never rewritten either, so a `..` segment in the RULE's own text is never
+read as a path, whatever root it is spelled under
+(`Read(/srv/docs/../shared/**)` as well, and a search's root:
+`Grep(path:../shared/**)` opens no search under that tree): the compiler
+names such an allow row as C362.
 
 **Behaviour break (#3086).** A search or listing rooted at the PARENT (or
 any ancestor) of a denied tree is now refused, where it used to walk the

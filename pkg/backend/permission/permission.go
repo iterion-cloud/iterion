@@ -848,6 +848,11 @@ type rule struct {
 	// deeper pattern or a prefix rule names no single tree, so a
 	// containment question has nothing to read from it.
 	treeRoot string
+	// scope is the argument text the matcher was compiled from, as the
+	// author spelled it (`../shared/**`, `git diff:*`, `path:/run/**`).
+	// treeRoot and RuleScopeClimbs read the spelling itself, which
+	// no compiled shape carries.
+	scope string
 }
 
 // parseRule parses `Tool` or `Tool(content)` into a rule.
@@ -872,6 +877,7 @@ func parseRule(raw string) (rule, error) {
 		}
 		r.argRe = argRe
 		trimmedArg := strings.TrimSpace(argContent)
+		r.scope = trimmedArg
 		r.literalArg = !strings.HasSuffix(trimmedArg, ":*") && !strings.Contains(trimmedArg, "*")
 		r.anyArg = argScopeIsUnbounded(trimmedArg)
 		r.treeRoot = treeScopeRoot(trimmedArg)
@@ -984,6 +990,153 @@ func RuleRemovesTool(rawRule, toolName string) bool {
 		return false
 	}
 	return r.boundsEveryCall(toolName, canonicalToolName(toolName))
+}
+
+// RuleScopeClimbs reports whether a rule's argument scope is a PATTERN — an
+// EXACT scope still reads the spelling as sent, and an unbounded one leaves
+// no call out — spelling a path that carries a `..` segment on a dimension
+// the opening side reads as a path.
+//
+// The opening side never rewrites a rule's text (pathCandidates), and never
+// offers a PATTERN a path spelling that still carries `..` (candidates.add,
+// #2918): a climbing spelling names a directory the file it names is not
+// under. So a scope that spells a climb is never read as a path, whatever
+// root it is spelled under: `Read(../shared/**)` opens nothing, and so does
+// `Read(/srv/docs/../shared/**)` — its anchored spellings stand in for the
+// call, and none of them reads the uncleaned pattern. Which readings are
+// like that is summarize's own split, spelled once in openingRead:
+//
+//   - a shell command and a search query are ONE text candidate, whatever
+//     they hold: a `..` there is text like any other, and nothing is named;
+//   - the path tools, a fetched URL and the generic k=v join withhold a
+//     climb on every dimension a scope reads — such a row opens nothing;
+//     on the k=v join, a call carrying the whole scope text in one value
+//     can still meet it, as text and never as the tree it names;
+//   - a search reads its PATTERN as text beside its ROOT: the climb is never
+//     read as a root, so the rule opens no search under the tree it names,
+//     though a call whose search pattern spells the scope as text can still
+//     meet it. Named for the root it cannot open.
+//
+// TestRuleScopeClimbsAgreesWithTheGate runs the real gate under every family
+// and holds these readings together.
+//
+// A deny or an ask is a closing verdict and reads every spelling, so a row
+// written against the climb itself keeps biting; the compiler feeds this
+// predicate allow rows alone. Nor does it name a scope that can meet no
+// candidate with or without a climb — quoted (the quotes are part of the
+// pattern's text), a dimension prefix the tool does not offer, a host
+// spelled with a path, or a bare scope on a k=v tool: the warning names the
+// climb, and its remedy has to be the fix.
+//
+// It parses with the REAL grammar Evaluate matches with and applies the
+// SAME readings the opening side withholds spellings with — pathClimbs for a
+// path, readFetchURL for a fetched URL — so it has no semantics of its own
+// to keep in step.
+func RuleScopeClimbs(rawRule string) bool {
+	r, err := parseRule(rawRule)
+	if err != nil || r.argRe == nil || r.literalArg || r.anyArg || r.class != "" {
+		return false // bare, exact, unbounded and class rows name no path spelling
+	}
+	family := r.tool
+	if r.toolRe != nil {
+		// A tool glob names no single family — except an MCP one, which the
+		// opening side reads through the generic join whichever tool it is.
+		// Another (`*`, `Rea*`) may meet a shell command, where a climbing
+		// scope is text that works, so it is not read: a limit, pinned by
+		// TestScopeClimbsLeftUnnamed.
+		if _, ok := mcpMatchKey(r.tool); !ok {
+			return false
+		}
+		family = ""
+	}
+	return scopeClimbsOn(family, r.scope)
+}
+
+// openingRead is how summarize offers a call of a tool family to an opening
+// PATTERN, read for the one question the predicate asks: what does a scope
+// that climbs still open? One switch, beside summarize's own: when that one
+// grows a case, this one follows, and the parity test goes red between the
+// two.
+type openingRead int
+
+const (
+	// One text candidate whatever it holds — a shell command, a search
+	// query. A climbing scope meets it as sent, and is not the predicate's.
+	opaqueRead openingRead = iota
+	// The PATTERN as text beside the ROOT: a search reads its pattern as
+	// sent, and its root through candidates.add. A climb is never a root.
+	searchRead
+	// Every candidate that can carry a `..` goes through candidates.add —
+	// the path tools, and a fetched URL, which is offered to patterns only
+	// when its decoded path does not climb (its host never climbs).
+	rootedRead
+	// The generic "k=v" join, kept from patterns whole when any value climbs.
+	// A bare scope never meets the join, climb or not.
+	joinedRead
+)
+
+func openingReadOf(canon string) openingRead {
+	switch canon {
+	case "bash", "diagnostic_shell", "websearch":
+		return opaqueRead
+	case "glob", "grep", "workspace_grep":
+		return searchRead
+	case "read", "write", "edit", "notebookedit", "ls", "webfetch":
+		return rootedRead
+	}
+	return joinedRead
+}
+
+// scopeClimbsOn reports whether the scope spells a climb on a dimension this
+// tool's opening side reads as a path. False when a climb there is read as
+// text, and when the scope can meet no candidate with or without one.
+func scopeClimbsOn(canon, scope string) bool {
+	switch openingReadOf(canon) {
+	case opaqueRead:
+		return false
+	case searchRead:
+		return pathClimbs(strings.TrimPrefix(scope, "path:")) // bare or `path:`-prefixed: a search's root, never a climbing one
+	case rootedRead:
+		// A dimension prefix makes the scope inert with or without a climb:
+		// `domain:` names a fetched URL's host, which has no path to climb,
+		// and `path:` names a search's root — on a file tool it meets nothing.
+		if strings.HasPrefix(scope, "domain:") || strings.HasPrefix(scope, "path:") {
+			return false
+		}
+		if canon == "webfetch" {
+			// The gate's own reading of a URL: each star stands for an
+			// ordinary path byte, and the DECODED path is asked for a `..` —
+			// a scope spelling `%2e%2e` or a backslash names the same climb.
+			// A scope no fetched URL reads as (a bare host, another scheme)
+			// is offered to no pattern, climb or not.
+			f, ok := readFetchURL(strings.ReplaceAll(scope, "*", "x"))
+			return ok && f.climbs()
+		}
+		return pathClimbs(scope)
+	}
+	// The gate reads each VALUE whole, whatever spaces it holds: a token
+	// that carries no `=` continues the value before it, and a value is
+	// judged once it is whole. `a=x ../y/**` is the value `x ../y/**`, whose
+	// `..` is no whole segment — the join is offered and the rule works; only
+	// a value that climbs as a whole (`b=../y/**`) is kept from patterns. A
+	// bare scope opens no value — the join is always `k=v` — and is inert
+	// whatever it spells. A rule spelling several values is read as several,
+	// the way it is written; a call carrying the same text in ONE argument
+	// can still meet it — as text, never as the tree it names.
+	var values []string
+	for _, token := range strings.Fields(scope) {
+		if _, v, ok := strings.Cut(token, "="); ok {
+			values = append(values, v)
+		} else if len(values) > 0 {
+			values[len(values)-1] += " " + token
+		}
+	}
+	for _, value := range values {
+		if pathClimbs(value) {
+			return true
+		}
+	}
+	return false
 }
 
 // boundsEveryCall reports whether this rule leaves no call of the tool out —
