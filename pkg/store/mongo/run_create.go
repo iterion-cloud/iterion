@@ -357,6 +357,11 @@ func (s *Store) insertRunLaunchIn(sc context.Context, res *store.LaunchResolutio
 // id over rows the run ID already holds, which the born run would read as its
 // own or collide with:
 //
+//   - a protocol-1 birth, whatever its format, refuses run ID
+//     routerWatermarkRunID, whose run_route_decisions row
+//     (EnsureRouterWatermark) writes no key in runs: a watermark committed
+//     inside or after the birth's snapshot meets no write conflict, so no
+//     count could refuse it;
 //   - a protocol-1 birth, whatever its format, refuses rows of run_turns,
 //     run_tags, run_gitmeta, run_route_decisions and interactions, whatever
 //     their tenant. These keep a run's records by run_id under every data
@@ -391,6 +396,9 @@ func (s *Store) refusePreexistingPayload(sc context.Context, id string, format s
 	}
 	var counts []payloadCount
 	if header.Protocol == store.IncarnationRunData {
+		if id == routerWatermarkRunID {
+			return launchRefusal{fmt.Errorf("%w: run %s: reserved for the router watermark", store.ErrInvalidValueFormat, id)}
+		}
 		for _, c := range []*mongo.Collection{s.runTurns, s.runTags, s.runGitMeta, s.routeDecisions, s.interactions} {
 			counts = append(counts, payloadCount{c, bson.M{"run_id": id}})
 		}

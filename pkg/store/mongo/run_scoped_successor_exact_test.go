@@ -296,30 +296,108 @@ func TestProtocolOneBirthRefusesForeignRunScopedRows(t *testing.T) {
 
 // TestProtocolOneBirthRefusesTheRouterWatermarkRunID: the router's watermark
 // (EnsureRouterWatermark) is a run_route_decisions row with no tenant under
-// run ID "__router_watermark__". A protocol-1 birth of that ID once the
-// watermark exists, of either format, is refused naming it, as over any other
-// row the ID holds there. Only a watermark that predates the birth's snapshot
-// refuses it: EnsureRouterWatermark writes no key in runs, so a watermark
-// committed inside that snapshot meets no write conflict and the birth is
-// admitted, as it is beside a watermark written after it; the born run's
-// claim of outcome 0 then fails on the watermark's (run_id, outcome_seq) key.
+// run ID routerWatermarkRunID, and it writes no key in runs. A protocol-1
+// birth of that ID, of either format, is refused as reserved whenever the
+// watermark commits: before the birth, inside the birth's snapshot (where no
+// write conflict would make the birth's transaction retry), or after it.
+// Admitted, the born run's claim of outcome 0 would meet the watermark's
+// (run_id, outcome_seq) key.
 func TestProtocolOneBirthRefusesTheRouterWatermarkRunID(t *testing.T) {
-	s, ctx := protocolOneMongo(t)
-	if _, err := s.EnsureRouterWatermark(store.WithoutTenantFilter(t.Context())); err != nil {
+	const id = "__router_watermark__"
+	ensure := func(t *testing.T, s *Store) error {
+		_, err := s.EnsureRouterWatermark(store.WithoutTenantFilter(t.Context()))
+		return err
+	}
+	births := []struct {
+		order string
+		birth func(t *testing.T, s *Store, ctx context.Context, f store.ValueFormat) (string, error)
+	}{
+		{"before", func(t *testing.T, s *Store, ctx context.Context, f store.ValueFormat) (string, error) {
+			if err := ensure(t, s); err != nil {
+				t.Fatal(err)
+			}
+			b, err := s.CreateRunWithValueFormat(ctx, store.RunCreateSpec{ID: id, WorkflowName: "wf", Format: f, DataProtocol: store.IncarnationRunData})
+			if b == nil {
+				return "", err
+			}
+			return b.BirthID, err
+		}},
+		{"inside", func(t *testing.T, s *Store, ctx context.Context, f store.ValueFormat) (string, error) {
+			birthID, _, _, err := raceProtocolOneBirth(t, s, ctx, id, f, func() error { return ensure(t, s) })
+			return birthID, err
+		}},
+		{"after", func(t *testing.T, s *Store, ctx context.Context, f store.ValueFormat) (string, error) {
+			b, err := s.CreateRunWithValueFormat(ctx, store.RunCreateSpec{ID: id, WorkflowName: "wf", Format: f, DataProtocol: store.IncarnationRunData})
+			if werr := ensure(t, s); werr != nil {
+				t.Fatal(werr)
+			}
+			if b == nil {
+				return "", err
+			}
+			return b.BirthID, err
+		}},
+	}
+	for _, o := range births {
+		for _, f := range []store.ValueFormat{store.LegacyValueFormat, store.ExactValueFormat} {
+			t.Run(fmt.Sprintf("%s/f%d", o.order, f), func(t *testing.T) {
+				s, ctx := protocolOneMongo(t)
+				birthID, err := o.birth(t, s, ctx, f)
+				if err == nil {
+					b := &store.Run{ID: id, BirthID: birthID}
+					claimed, existing, cerr := s.ClaimRouteDecision(bindProtocolOne(t, ctx, b, f), store.RouteDecision{RunID: id, Decision: "B"}, time.Time{})
+					t.Fatalf("protocol-1 birth %s of the watermark's run ID admitted with the watermark committed %s it; its claim of outcome 0: claimed %v, err %v, settled by %+v", birthID, o.order, claimed, cerr, existing)
+				}
+				want := fmt.Sprintf("run %s: reserved for the router watermark", id)
+				if !errors.Is(err, store.ErrInvalidValueFormat) || !strings.Contains(err.Error(), want) {
+					t.Errorf("the protocol-1 birth of the watermark's run ID = %v, want store.ErrInvalidValueFormat naming %q", err, want)
+				}
+				if _, err := s.LoadRun(store.WithoutTenantFilter(t.Context()), id); !errors.Is(err, store.ErrRunNotFound) {
+					t.Errorf("after the refusal LoadRun(%s) = %v, want store.ErrRunNotFound", id, err)
+				}
+			})
+		}
+	}
+}
+
+// raceProtocolOneBirth runs the protocol-1 birth of run id, of format f, in a
+// launch guard's transaction (store.WithLaunchTransaction) whose snapshot a
+// read fixes before between commits, on the first attempt only. It returns
+// the birth's ID, the transaction's attempts, the first attempt's insert
+// error and the transaction's.
+func raceProtocolOneBirth(t *testing.T, s *Store, ctx context.Context, id string, f store.ValueFormat, between func() error) (string, int, error, error) {
+	t.Helper()
+	p, err := store.FreezeRunCreateSpec(ctx, store.RunCreateSpec{ID: id, WorkflowName: "wf", Format: f, DataProtocol: store.IncarnationRunData}, store.Run{ID: id, WorkflowName: "wf"})
+	if err != nil {
 		t.Fatal(err)
 	}
-	const id = "__router_watermark__"
-	for _, f := range []store.ValueFormat{store.LegacyValueFormat, store.ExactValueFormat} {
-		b, err := s.CreateRunWithValueFormat(ctx, store.RunCreateSpec{ID: id, WorkflowName: "wf", Format: f, DataProtocol: store.IncarnationRunData})
-		if err == nil {
-			claimed, existing, cerr := s.ClaimRouteDecision(bindProtocolOne(t, ctx, b, f), store.RouteDecision{RunID: id, Decision: "B"}, time.Time{})
-			t.Fatalf("f%d: protocol-1 birth %s of the watermark's run ID admitted; its claim of outcome 0: claimed %v, err %v, settled by %+v", f, b.BirthID, claimed, cerr, existing)
-		}
-		want := fmt.Sprintf("run %s: preexisting %s payload, 1 rows", id, colRouteDecisions)
-		if !errors.Is(err, store.ErrInvalidValueFormat) || !strings.Contains(err.Error(), want) {
-			t.Errorf("f%d: the protocol-1 birth of the watermark's run ID = %v, want store.ErrInvalidValueFormat naming %q", f, err, want)
-		}
+	birth, err := s.SealRunLaunch(ctx, p)
+	if err != nil {
+		t.Fatal(err)
 	}
+	session, err := s.client.StartSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.EndSession(ctx)
+	attempts := 0
+	var first error
+	_, err = session.WithTransaction(ctx, func(sc context.Context) (any, error) {
+		attempts++
+		if e := s.runs.FindOne(sc, bson.M{"_id": "snapshot"}).Err(); !errors.Is(e, mongo.ErrNoDocuments) {
+			return nil, fmt.Errorf("the snapshot read: %v", e)
+		}
+		if attempts == 1 {
+			if e := between(); e != nil {
+				return nil, fmt.Errorf("fixture: the write between snapshot and insert: %v", e)
+			}
+		}
+		e := birth.Insert(store.WithLaunchTransaction(sc))
+		if attempts == 1 {
+			first = e
+		}
+		return nil, e
+	}, options.Transaction().SetReadPreference(readpref.Primary()))
+	return birth.BirthID(), attempts, first, err
 }
 
 // TestProtocolOneBirthMeetsAnOrphanWriteCommittedInItsSnapshot races the
@@ -336,40 +414,10 @@ func TestProtocolOneBirthMeetsAnOrphanWriteCommittedInItsSnapshot(t *testing.T) 
 			t.Run(fmt.Sprintf("f%d/%s", f, w.collection), func(t *testing.T) {
 				s, ctx := protocolOneMongo(t)
 				const id = "selected"
-				p, err := store.FreezeRunCreateSpec(ctx, store.RunCreateSpec{ID: id, WorkflowName: "wf", Format: f, DataProtocol: store.IncarnationRunData}, store.Run{ID: id, WorkflowName: "wf"})
-				if err != nil {
-					t.Fatal(err)
-				}
-				birth, err := s.SealRunLaunch(ctx, p)
-				if err != nil {
-					t.Fatal(err)
-				}
-				session, err := s.client.StartSession()
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer session.EndSession(ctx)
-				attempts := 0
-				var first error
-				_, err = session.WithTransaction(ctx, func(sc context.Context) (any, error) {
-					attempts++
-					if e := s.runs.FindOne(sc, bson.M{"_id": "snapshot"}).Err(); !errors.Is(e, mongo.ErrNoDocuments) {
-						return nil, fmt.Errorf("the snapshot read: %v", e)
-					}
-					if attempts == 1 {
-						if e := w.write(ctx, s, id, "orphan"); e != nil {
-							return nil, fmt.Errorf("fixture: the unbound %s: %v", w.name, e)
-						}
-					}
-					e := birth.Insert(store.WithLaunchTransaction(sc))
-					if attempts == 1 {
-						first = e
-					}
-					return nil, e
-				}, options.Transaction().SetReadPreference(readpref.Primary()))
+				birthID, attempts, first, err := raceProtocolOneBirth(t, s, ctx, id, f, func() error { return w.write(ctx, s, id, "orphan") })
 				rows := []string{w.collection + "=1"}
 				if err == nil {
-					b := &store.Run{ID: id, BirthID: birth.BirthID()}
+					b := &store.Run{ID: id, BirthID: birthID}
 					t.Fatalf("protocol-1 birth %s admitted over an orphan %s row committed in its snapshot (attempts %d, first insert %v): %s", b.BirthID, w.collection, attempts, first, describeOrphanLeak(t, s, ctx, b, f, w))
 				}
 				if !isWriteConflict(first) || attempts != 2 {

@@ -241,6 +241,12 @@ func (s *Store) ListRoutableRuns(ctx context.Context, since time.Time, limit int
 // the unique index). Its claimed_at IS the watermark.
 const routerWatermarkID = "router:watermark"
 
+// routerWatermarkRunID is the run_id of the watermark row. No protocol-1 run
+// is born under it (refusePreexistingPayload): the row writes no key in runs,
+// so a birth admitted beside it would meet it on the (run_id, outcome_seq)
+// key of its outcome 0.
+const routerWatermarkRunID = "__router_watermark__"
+
 // EnsureRouterWatermark — see store.RouteDecisionStore. First-writer-wins
 // across every replica: the winning insert's instant is the activation,
 // later replicas (and every restart) read it back. Deployment-global
@@ -249,7 +255,7 @@ func (s *Store) EnsureRouterWatermark(ctx context.Context) (time.Time, error) {
 	now := time.Now().UTC()
 	_, err := s.routeDecisions.InsertOne(ctx, store.RouteDecision{
 		ID:        routerWatermarkID,
-		RunID:     "__router_watermark__",
+		RunID:     routerWatermarkRunID,
 		State:     "watermark",
 		ClaimedAt: now,
 	})
