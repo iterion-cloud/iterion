@@ -83,7 +83,14 @@ pkg/runtime/engine_run.go	(*Engine).runResolveDoc	runStartQueued	2	P5e: an API o
 pkg/runtime/engine_run.go	(*Engine).runResolveDoc	saveRunOwned	1	P5e: an API or background reader, through (*Engine).saveRunOwned (pkg/runtime/engine_run.go)
 pkg/runtime/engine_run.go	(*Engine).runStartQueued	LoadRunWithValueFormat	1	P5e: an API or background reader
 pkg/runtime/engine_run.go	(*Engine).saveRunOwned	LoadRunWithValueFormat	1	P5e: an API or background reader
-pkg/runtime/failure_record.go	(*Engine).writeResumableParkIf	LoadRunWithValueFormat	1	P5e: an API or background reader: an engine without an execution grant reads through whatever store it was handed
+pkg/runtime/failure_record.go	(*Engine).noteOwnPause	readOwnRun	1	P5e: an API or background reader, through (*Engine).readOwnRun (pkg/runtime/failure_record.go)
+pkg/runtime/failure_record.go	(*Engine).readOwnRun	LoadRunWithValueFormat	1	P5e: an API or background reader: the engine's read-back of its own run for a fenced write, under the execution's context as it is; the run-origin witness (pkg/server TestUncheckedExpectedMutationsStayUnbound) holds an execution an unchecked request started unbound, and the compare-and-set the read feeds fences the write on the version and epoch it read
+pkg/runtime/failure_record.go	(*Engine).recordFailureStatusIf	writeOutcomeIf	1	P5e: an API or background reader, through (*Engine).writeOutcomeIf (pkg/runtime/failure_record.go)
+pkg/runtime/failure_record.go	(*Engine).recordOwnOutcome	readOwnRun	1	P5e: an API or background reader, through (*Engine).readOwnRun (pkg/runtime/failure_record.go)
+pkg/runtime/failure_record.go	(*Engine).recordOwnOutcome	writeOutcomeIf	1	P5e: an API or background reader, through (*Engine).writeOutcomeIf (pkg/runtime/failure_record.go)
+pkg/runtime/failure_record.go	(*Engine).recordOwnedOutcome	writeOutcomeIf	1	P5e: an API or background reader, through (*Engine).writeOutcomeIf (pkg/runtime/failure_record.go)
+pkg/runtime/failure_record.go	(*Engine).writeOutcomeIf	readOwnRun	1	P5e: an API or background reader, through (*Engine).readOwnRun (pkg/runtime/failure_record.go)
+pkg/runtime/failure_record.go	(*Engine).writeResumableParkIf	readOwnRun	1	P5e: an API or background reader, through (*Engine).readOwnRun (pkg/runtime/failure_record.go)
 pkg/runtime/node_output.go	(*Engine).loadCorrectionEpisode	LoadRun	1	P5e: an API or background reader
 pkg/runtime/output_correction_claim.go	(*Engine).acquireEntryExecution	LoadRunWithValueFormat	1	P5e: an API or background reader
 pkg/runtime/output_correction_claim.go	(*Engine).acquireResumeEntry	LoadRunWithValueFormat	1	P5e: an API or background reader
@@ -306,6 +313,7 @@ pkg/store/storetest/merge_expected_birth.go	testMergeClaimExpectedBirth	replaceM
 pkg/store/storetest/merge_expected_birth.go	testMergeClaimExpectedBirth	seedMergeBirthRun	1	test: test support; it reads the run through seedMergeBirthRun (pkg/store/storetest/merge_expected_birth.go)
 pkg/store/storetest/merge_expected_birth.go	testMergeExitExpectedBirth	replaceMergeBirthRun	2	test: test support; it reads the run through replaceMergeBirthRun (pkg/store/storetest/merge_expected_birth.go)
 pkg/store/storetest/merge_expected_birth.go	testMergeExitExpectedBirth	seedMergeBirthRun	2	test: test support; it reads the run through seedMergeBirthRun (pkg/store/storetest/merge_expected_birth.go)
+pkg/store/storetest/outcome_epoch.go	RunOutcomeEpochCAS	LoadRun	3	test: test support; a suite reads back the fixture it wrote
 pkg/store/storetest/output_correction.go	RunExecutionCorrectionConformance	correctionLoad	21	test: test support; it reads the run through correctionLoad (pkg/store/storetest/output_correction.go)
 pkg/store/storetest/output_correction.go	correctionCreate	correctionLoad	1	test: test support; it reads the run through correctionLoad (pkg/store/storetest/output_correction.go)
 pkg/store/storetest/output_correction.go	correctionLoad	LoadRun	1	test: test support; a suite reads back the fixture it wrote
@@ -315,6 +323,7 @@ pkg/store/storetest/pre_engine_refusal.go	RunPreEngineRefusalConformance	LoadRun
 pkg/store/storetest/reported_session.go	RunReportedSession	LoadRun	3	test: test support; a suite reads back the fixture it wrote
 pkg/store/storetest/resume_pause_handoff.go	testResumePauseHandoff	LoadRun	1	test: test support; a suite reads back the fixture it wrote
 pkg/store/storetest/saverun_birth.go	testSaveRunBirth	loadRunOrFatal	2	test: test support; it reads the run through loadRunOrFatal (pkg/store/storetest/conformance.go)
+pkg/store/storetest/unacquired_grant.go	UnacquiredGrantBirth	LoadRun	1	test: test support; a suite reads back the fixture it wrote
 pkg/store/storetest/usage_iteration_prototype.go	RunUsageIterationPrototype	LoadRun	3	test: test support; a suite reads back the fixture it wrote
 pkg/store/storetest/usage_observation_prototype.go	RunUsageObservationPricingPrototype	LoadRun	1	test: test support; a suite reads back the fixture it wrote
 pkg/store/storetest/usage_observation_prototype.go	RunUsageObservationPrototype	LoadRun	1	test: test support; a suite reads back the fixture it wrote

@@ -434,7 +434,7 @@ func WriterFenceRows() []WriterFenceRow {
 			return err
 		}),
 		row("UpdateRunOutcomeIf", func(ctx context.Context, s store.RunOutcomeCASStore) error {
-			_, err := s.UpdateRunOutcomeIf(ctx, FenceRun, store.RunOutcomeExpectation{Version: 1, Epoch: "epoch"}, store.RunStatusFailed, "err", store.RunOutcomeMeta{}, nil)
+			_, _, err := s.UpdateRunOutcomeIf(ctx, FenceRun, store.RunOutcomeExpectation{Version: 1, Epoch: "epoch"}, store.RunStatusFailed, "err", store.RunOutcomeMeta{}, nil)
 			return err
 		}),
 		row("UpdateRunStatus", func(ctx context.Context, s store.RunStore) error {

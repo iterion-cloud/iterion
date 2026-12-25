@@ -61,6 +61,9 @@ func TestPipelineQueuedRootIsBornExactAndStartsOnItsBirth(t *testing.T) {
 	if done.Status != store.RunStatusFinished {
 		t.Fatalf("the parked root ends %s: %s, want finished on its birth", done.Status, done.Error)
 	}
+	if born.ExecutionGrantEpoch != "" || done.ExecutionGrantEpoch == "" {
+		t.Fatalf("the queued birth grant=%q and completed run grant=%q, want acquisition to stamp the grant", born.ExecutionGrantEpoch, done.ExecutionGrantEpoch)
+	}
 	if saves := counted.count(); saves != 0 {
 		t.Fatalf("the parked root's start saved its whole document %d times before its pickup, want none: its birth carries its launch facts", saves)
 	}

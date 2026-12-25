@@ -176,13 +176,13 @@ type terminationCallbackAccountingBudgetStore struct {
 
 func (s *terminationCallbackAccountingBudgetStore) Unwrap() store.RunStore { return s.RunStore }
 
-func (s *terminationCallbackAccountingBudgetStore) UpdateRunOutcomeIf(c context.Context, id string, expected store.RunOutcomeExpectation, status store.RunStatus, msg string, meta store.RunOutcomeMeta, from []store.RunStatus) (bool, error) {
+func (s *terminationCallbackAccountingBudgetStore) UpdateRunOutcomeIf(c context.Context, id string, expected store.RunOutcomeExpectation, status store.RunStatus, msg string, meta store.RunOutcomeMeta, from []store.RunStatus) (bool, string, error) {
 	if status != store.RunStatusFailedResumable {
 		return store.AsRunOutcomeCASStore(s.RunStore).UpdateRunOutcomeIf(c, id, expected, status, msg, meta, from)
 	}
 	s.resumableCalls++
 	<-c.Done()
-	return false, c.Err()
+	return false, "", c.Err()
 }
 func TestTerminationAfterExecDoesNotRestartTerminationBudget(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

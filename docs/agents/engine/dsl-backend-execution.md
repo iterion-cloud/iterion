@@ -78,3 +78,21 @@ invariants. `iterion map find|impact|path` answer the exact questions.
   - `proc/` — Process/subprocess helpers (PID management, signal handling)
 
 - `pkg/config/` — Config-file loader (`iterion dispatch` YAML + cloud config)
+
+## Status outcomes and announcements
+
+For an execution that holds a grant, the run document's status write is fenced
+by its execution epoch. A writer confirms that write before announcing its
+outcome. A declined write or a storage error announces nothing. Once the write
+lands, event append and observer hooks are observational: their errors are
+logged with the run ID and event type, every remaining event and hook is
+attempted, and the engine returns the class recorded on the run.
+
+A human pause announces `human_input_requested` and then `run_paused`, in both
+the trunk and branch paths. A failure to append either event leaves the pause
+class intact, so the runner acknowledges the pause. Operator and budget pauses
+announce `run_paused`; budget preflight also announces `budget_exceeded` after
+its status lands. Finishes announce `run_finished`. Failure and park paths
+announce `run_failed` or `run_cancelled` as their stored status requires, then
+notify the resumable-park hook when one exists. A failed hook cannot turn a
+landed status into a retriable storage failure.

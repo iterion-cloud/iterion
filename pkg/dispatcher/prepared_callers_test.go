@@ -74,8 +74,14 @@ func (s *d1CallerStore) BeginRunBirth(ctx context.Context, id string) (store.Run
 	s.locks++
 	return &d1CallerLock{RunBirthReservation: l, owner: s}, nil
 }
-func (s *d1CallerStore) UpdateRunOutcomeIf(ctx context.Context, id string, x store.RunOutcomeExpectation, status store.RunStatus, msg string, meta store.RunOutcomeMeta, from []store.RunStatus) (bool, error) {
-	s.outcomes++
+
+// UpdateRunOutcomeIf counts the birth's retirements: the outcome
+// compare-and-set a prepared stop writes, cancelled or failed. A granted
+// child's own finish also writes through it and is not one.
+func (s *d1CallerStore) UpdateRunOutcomeIf(ctx context.Context, id string, x store.RunOutcomeExpectation, status store.RunStatus, msg string, meta store.RunOutcomeMeta, from []store.RunStatus) (bool, string, error) {
+	if status != store.RunStatusFinished {
+		s.outcomes++
+	}
 	return s.FilesystemRunStore.UpdateRunOutcomeIf(ctx, id, x, status, msg, meta, from)
 }
 func TestD1PreparedChildAbortCallers(t *testing.T) {

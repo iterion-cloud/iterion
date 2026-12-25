@@ -11,10 +11,10 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
-// birthInstantFields are the fields two births of one launch differ on by
-// construction: what the store mints at each birth (its identity, its epoch,
-// its version) and the instants a clock stamps.
-var birthInstantFields = []string{"BirthID", "ExecutionEpoch", "CASVersion", "CreatedAt", "UpdatedAt", "QueuedAt", "SubmissionAttemptAt", "StartedAt", "FinishedAt"}
+// birthInstantFields are the fields two births or acquisitions of one launch
+// differ on by construction: the store's identities, epochs and version, and
+// the instants a clock stamps.
+var birthInstantFields = []string{"BirthID", "ExecutionEpoch", "ExecutionGrantEpoch", "CASVersion", "CreatedAt", "UpdatedAt", "QueuedAt", "SubmissionAttemptAt", "StartedAt", "FinishedAt"}
 
 // RequireSameRunRecord fails t unless got and want are the same record field
 // by field (store.RunFieldDifferences, a split field by its sub-fields),

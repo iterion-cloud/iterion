@@ -74,8 +74,7 @@ func (e *Engine) parkResumePauseHandoff(ctx context.Context, r *store.Run, cause
 	case changed:
 		// The event first: the hook shares this write budget, and a slow
 		// hold must not cost the run its run_failed event.
-		e.emitSetupFailure(writeCtx, r.ID, "resume pause handoff", store.RunStatusFailedResumable, reason, store.FailureInterrupted, Remedy{})
-		e.resumablePark(writeCtx, store.FailureInterrupted, returned)
+		e.announceSetupOutcome(writeCtx, r.ID, "resume pause handoff", store.RunStatusFailedResumable, reason, store.FailureInterrupted, Remedy{}, returned)
 		return returned
 	case err != nil:
 		return returned

@@ -124,6 +124,9 @@ func FreezeRunLaunch(ctx context.Context, launch *Run) (*RunLaunchPreimage, erro
 // the receipt shares them with the caller, as the creators always have. The
 // launch is stamped as FreezeRunLaunch stamps its own (stampLaunchFacts).
 func FreezeRunCreateSpec(ctx context.Context, spec RunCreateSpec, launch Run) (*RunLaunchPreimage, error) {
+	if err := checkLaunchValues(&launch); err != nil {
+		return nil, err
+	}
 	spec, err := spec.Normalize(ctx)
 	if err != nil {
 		return nil, err
@@ -185,6 +188,9 @@ func storeBindingSpec(ctx context.Context, spec RunCreateSpec) (RunCreateSpec, e
 // checkLaunchValues refuses a launch phase 0 cannot freeze: a field the
 // store mints already set, a resume's state, a listing projection.
 func checkLaunchValues(launch *Run) error {
+	if launch.ExecutionGrantEpoch != "" {
+		return fmt.Errorf("%w: run %s carries an execution grant before acquisition", ErrRunLaunchPreimage, launch.ID)
+	}
 	if minted := setMintedFields(launch); len(minted) > 0 {
 		return fmt.Errorf("%w: run %s sets %s, which the store mints at the birth", ErrRunLaunchPreimage, launch.ID, strings.Join(minted, ", "))
 	}

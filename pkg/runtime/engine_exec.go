@@ -1301,10 +1301,19 @@ func isSpecialDispatch(node ir.Node) bool {
 }
 
 // Preserve the ordinary terminal write policy while allowing resource scopes
-// to delay that terminal publication until their cleanup succeeds.
+// to delay that terminal publication until their cleanup succeeds. With an
+// execution grant the finish lands only on this execution's own document
+// (recordRunStatus): a run a successor holds or ended, or the publisher
+// cancelled, keeps its record, run_finished is not announced and the outcome
+// the document records is returned. A failed store write is retried.
 func (e *Engine) publishRunFinished(ctx context.Context, runID string) error {
-	if usErr := e.store.UpdateRunStatus(ctx, runID, store.RunStatusFinished, ""); usErr != nil && e.logger != nil {
-		e.logger.Warn("runtime: failed to persist run %s as finished: %v (run reached DoneNode — treating as success)", runID, usErr)
+	declined, usErr := e.recordRunStatus(ctx, runID, store.RunStatusFinished, fmt.Errorf("runtime: run %s reached its done node", runID))
+	if declined != nil {
+		return declined
 	}
-	return e.emit(ctx, runID, store.EventRunFinished, "", nil)
+	if usErr != nil {
+		return fmt.Errorf("runtime: persist run %s as finished: %w", runID, usErr)
+	}
+	e.announceLandedOutcome(runID, e.outcomeEvent(ctx, runID, store.EventRunFinished, "", nil))
+	return nil
 }

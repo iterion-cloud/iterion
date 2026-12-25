@@ -24,7 +24,8 @@ func TestLegacyOutcomeRequiresObservedMissingEpoch(t *testing.T) {
 				t.Fatal(err)
 			}
 			settle := func(e store.RunOutcomeExpectation) (bool, error) {
-				return s.UpdateRunOutcomeIf(ctx, tc.id, e, store.RunStatusFailedResumable, "lost", store.RunOutcomeMeta{Code: store.FailureProcessOrphaned}, []store.RunStatus{store.RunStatusQueued})
+				changed, _, err := s.UpdateRunOutcomeIf(ctx, tc.id, e, store.RunStatusFailedResumable, "lost", store.RunOutcomeMeta{Code: store.FailureProcessOrphaned}, []store.RunStatus{store.RunStatusQueued})
+				return changed, err
 			}
 			if ok, err := settle(store.RunOutcomeExpectation{}); ok || err == nil {
 				t.Fatal("implicit empty expectation authorized an outcome")

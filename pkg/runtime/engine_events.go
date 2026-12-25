@@ -24,6 +24,56 @@ func (e *Engine) emitPersisted(ctx context.Context, runID string, typ store.Even
 	return e.emitBranchPersisted(ctx, runID, "", typ, nodeID, data)
 }
 
+// outcomeAnnouncement is one observational step after a confirmed run status
+// write. A hook uses the outcome's event type so failures name that outcome.
+type outcomeAnnouncement struct {
+	typ  store.EventType
+	kind string
+	send func() error
+}
+
+func (e *Engine) outcomeEvent(ctx context.Context, runID string, typ store.EventType, nodeID string, data map[string]any) outcomeAnnouncement {
+	return outcomeAnnouncement{typ: typ, kind: "event", send: func() error { return e.emit(ctx, runID, typ, nodeID, data) }}
+}
+
+func (e *Engine) outcomeParkHook(ctx context.Context, code store.FailureCode, returned error, typ store.EventType) outcomeAnnouncement {
+	return parkHookStep(e.resumablePark, ctx, code, returned, typ)
+}
+
+// parkHookStep is the announcement step that fires a resumable-park hook
+// with the code written and the error returned. A nil hook sends nothing.
+func parkHookStep(hook func(context.Context, store.FailureCode, error), ctx context.Context, code store.FailureCode, returned error, typ store.EventType) outcomeAnnouncement {
+	return outcomeAnnouncement{typ: typ, kind: "hook", send: func() error {
+		if hook != nil {
+			hook(ctx, code, returned)
+		}
+		return nil
+	}}
+}
+
+// announceLandedOutcome attempts every event and then its hook. An
+// observational failure is logged and cannot change the confirmed document's
+// outcome or prevent a later announcement.
+func (e *Engine) announceLandedOutcome(runID string, steps ...outcomeAnnouncement) {
+	announceLandedOutcome(e.logger, runID, steps...)
+}
+
+func announceLandedOutcome(logger *iterlog.Logger, runID string, steps ...outcomeAnnouncement) {
+	for _, step := range steps {
+		err := func() (err error) {
+			defer func() {
+				if panicValue := recover(); panicValue != nil {
+					err = fmt.Errorf("announcement panic: %v", panicValue)
+				}
+			}()
+			return step.send()
+		}()
+		if err != nil && logger != nil {
+			logger.Error("runtime: %s announcement %s for run %s failed: %v", step.kind, step.typ, runID, err)
+		}
+	}
+}
+
 // emitBranch appends an event, optionally tagged with a branch ID. A blank
 // branchID is the non-branch case (what emit forwards) and keeps the
 // branch-free error message.

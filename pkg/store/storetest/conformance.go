@@ -69,6 +69,7 @@ type Opts struct {
 // RunWithOpts executes the full conformance suite with backend-
 // specific overrides.
 func RunWithOpts(t *testing.T, factory Factory, opts Opts) {
+	t.Run("UnacquiredGrantBirth", func(t *testing.T) { UnacquiredGrantBirth(t, factory(t)) })
 	t.Run("ExecutionCorrection", func(t *testing.T) { RunExecutionCorrectionConformance(t, factory) })
 	t.Run("AttemptSnapshots", func(t *testing.T) { AttemptSnapshots(t, factory(t)) })
 	t.Run("BirthIdentity", func(t *testing.T) { testBirthIdentity(t, factory(t)) })

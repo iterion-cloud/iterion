@@ -30,7 +30,7 @@ func (s *preparedGrantRaceStore) AcquireRunExecutionIf(ctx context.Context, id s
 	s.cancel()
 	return original, true, nil
 }
-func (s *preparedGrantRaceStore) UpdateRunOutcomeIf(ctx context.Context, id string, x store.RunOutcomeExpectation, status store.RunStatus, msg string, m store.RunOutcomeMeta, from []store.RunStatus) (bool, error) {
+func (s *preparedGrantRaceStore) UpdateRunOutcomeIf(ctx context.Context, id string, x store.RunOutcomeExpectation, status store.RunStatus, msg string, m store.RunOutcomeMeta, from []store.RunStatus) (bool, string, error) {
 	s.cas++
 	return s.FilesystemRunStore.UpdateRunOutcomeIf(ctx, id, x, status, msg, m, from)
 }

@@ -453,6 +453,9 @@ func (s *Store) saveRun(ctx context.Context, r *store.Run, park *store.CapacityP
 	if err := store.GuardProjectedWrite(r); err != nil {
 		return err
 	}
+	if r.CASVersion == 0 && r.ExecutionGrantEpoch != "" {
+		return fmt.Errorf("store/mongo: run %s carries an execution grant before acquisition: %w", r.ID, store.ErrRunConflict)
+	}
 	if r.Status != store.RunStatusRunning {
 		r.AwaitAnswersWaits = nil
 	}
@@ -527,12 +530,13 @@ func (s *Store) saveRun(ctx context.Context, r *store.Run, park *store.CapacityP
 			}
 		}
 		var cur struct {
-			BirthID        string            `bson:"birth_id"`
-			FormatVersion  int               `bson:"format_version"`
-			MergeStatus    store.MergeStatus `bson:"merge_status"`
-			MergeClaimedAt time.Time         `bson:"merge_claimed_at"`
-			SchemaVersion  int               `bson:"v"`
-			RetryState     struct {
+			BirthID             string            `bson:"birth_id"`
+			ExecutionGrantEpoch string            `bson:"execution_grant_epoch"`
+			FormatVersion       int               `bson:"format_version"`
+			MergeStatus         store.MergeStatus `bson:"merge_status"`
+			MergeClaimedAt      time.Time         `bson:"merge_claimed_at"`
+			SchemaVersion       int               `bson:"v"`
+			RetryState          struct {
 				Attempts int `bson:"attempts"`
 			} `bson:"retry_state"`
 		}
@@ -548,6 +552,7 @@ func (s *Store) saveRun(ctx context.Context, r *store.Run, park *store.CapacityP
 		if r.BirthID != "" && r.BirthID != cur.BirthID {
 			return fmt.Errorf("store/mongo: run %s birth identity: %w", r.ID, store.ErrRunConflict)
 		}
+		r.ExecutionGrantEpoch = cur.ExecutionGrantEpoch
 		if cur.SchemaVersion > SchemaVersion {
 			return fmt.Errorf("store/mongo: run %s schema version %d unknown, upgrade required: %w", r.ID, cur.SchemaVersion, store.ErrRunMetadataUndecodable)
 		}
@@ -1786,22 +1791,23 @@ func (s *Store) UpdateRunStatusCoded(ctx context.Context, id string, status stor
 // UpdateRunStatusIf plus the outcome metadata persisted atomically.
 // The RUNNER-side writer — the engine's code-only writers stay above.
 func (s *Store) UpdateRunOutcome(ctx context.Context, id string, status store.RunStatus, runErr string, meta store.RunOutcomeMeta, expectedFrom []store.RunStatus) (bool, error) {
-	return s.updateRunOutcome(ctx, id, status, runErr, meta, expectedFrom, nil)
+	changed, _, err := s.updateRunOutcome(ctx, id, status, runErr, meta, expectedFrom, nil)
+	return changed, err
 }
-func (s *Store) UpdateRunOutcomeIf(ctx context.Context, id string, expected store.RunOutcomeExpectation, status store.RunStatus, runErr string, meta store.RunOutcomeMeta, expectedFrom []store.RunStatus) (bool, error) {
+func (s *Store) UpdateRunOutcomeIf(ctx context.Context, id string, expected store.RunOutcomeExpectation, status store.RunStatus, runErr string, meta store.RunOutcomeMeta, expectedFrom []store.RunStatus) (bool, string, error) {
 	if err := expected.Validate(); err != nil {
-		return false, err
+		return false, "", err
 	}
 	return s.updateRunOutcome(ctx, id, status, runErr, meta, expectedFrom, &expected)
 }
-func (s *Store) updateRunOutcome(ctx context.Context, id string, status store.RunStatus, runErr string, meta store.RunOutcomeMeta, expectedFrom []store.RunStatus, expected *store.RunOutcomeExpectation) (bool, error) {
+func (s *Store) updateRunOutcome(ctx context.Context, id string, status store.RunStatus, runErr string, meta store.RunOutcomeMeta, expectedFrom []store.RunStatus, expected *store.RunOutcomeExpectation) (bool, string, error) {
 	pipeline := statusTransitionPipeline(statusTransitionSet(status, runErr, meta, time.Now().UTC()))
 	filter := notDeleted(withTenantFilter(ctx, bson.M{"_id": id}))
 	if expected != nil {
 		filter["$and"] = bson.A{correctionVersionFilter(expected.Version), correctionEpochFilter(expected.Epoch)}
 	}
 	if !applyExactQueuedAt(filter, meta.ExactQueuedAt) {
-		return false, nil
+		return false, "", nil
 	}
 	if len(expectedFrom) > 0 {
 		filter["status"] = bson.M{"$in": expectedFrom}
@@ -1809,11 +1815,27 @@ func (s *Store) updateRunOutcome(ctx context.Context, id string, status store.Ru
 	if status == store.RunStatusCancelled {
 		filter["failure_code"] = bson.M{"$ne": store.FailureAmbiguousEffect}
 	}
+	if expected != nil {
+		var after struct {
+			Epoch string `bson:"execution_epoch"`
+		}
+		result, err := s.findOneAndUpdateRunMetadata(ctx, id, filter, versionRunUpdate(pipeline), options.FindOneAndUpdate().SetReturnDocument(options.After).SetProjection(bson.M{"execution_epoch": 1}))
+		if err == nil {
+			err = result.Decode(&after)
+		}
+		if errors.Is(err, mongo.ErrNoDocuments) {
+			return false, "", nil
+		}
+		if err != nil {
+			return false, "", fmt.Errorf("store/mongo: update outcome %s: %w", id, err)
+		}
+		return true, after.Epoch, nil
+	}
 	res, err := s.updateRunMetadata(ctx, id, filter, versionRunUpdate(pipeline))
 	if err != nil {
-		return false, fmt.Errorf("store/mongo: update outcome %s: %w", id, err)
+		return false, "", fmt.Errorf("store/mongo: update outcome %s: %w", id, err)
 	}
-	return res.MatchedCount > 0, nil
+	return res.MatchedCount > 0, "", nil
 }
 
 // UpdateRunStatusIf is a compare-and-set on the status field
@@ -1885,6 +1907,7 @@ func (s *Store) ClaimResumeWithCodemodeQuota(ctx context.Context, id string, cla
 	if fenced {
 		filter["$and"] = bson.A{correctionVersionFilter(claim.ExpectedVersion), correctionEpochFilter(execution.ExpectedEpoch)}
 		set["execution_epoch"] = bson.M{"$literal": execution.NextEpoch}
+		set["execution_grant_epoch"] = bson.M{"$literal": execution.NextEpoch}
 	} else if claim.ExpectedStatus != store.RunStatusQueued {
 		filter["$and"] = bson.A{correctionVersionFilter(claim.ExpectedVersion)}
 	}
