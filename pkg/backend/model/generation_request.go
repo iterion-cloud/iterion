@@ -396,7 +396,10 @@ func wireReasoningEffort(client api.APIClient, req api.CreateMessageRequest) str
 	return req.ReasoningEffort
 }
 
-// fireOnRequest calls the OnRequest hook if set.
+// fireOnRequest calls the OnRequest hook if set. messages is the
+// conversation the request was built from — the hook reads its length and,
+// on a refusing route, how many of its tool images the request replaced
+// with refusal markers (refusedRequestImages).
 //
 // tool_count counts the NODE's tools: opts.Tools less the catalogue-only
 // ones a deferring node keeps off the wire, and never the synthetic
@@ -408,7 +411,7 @@ func wireReasoningEffort(client api.APIClient, req api.CreateMessageRequest) str
 // reports 0 on every request, the forensic signature the review-pr bundle
 // names a tools-less dispatch by. The catalogue-only count sits beside it,
 // not inside it.
-func fireOnRequest(opts GenerationOptions, messageCount int) {
+func fireOnRequest(opts GenerationOptions, messages []api.Message) {
 	if opts.OnRequest != nil {
 		var reasoning string
 		if opts.ProviderOptions != nil {
@@ -419,9 +422,10 @@ func fireOnRequest(opts GenerationOptions, messageCount int) {
 		opts.OnRequest(RequestInfo{
 			Model:              opts.Model,
 			WireModel:          wireModelIfDistinct(opts.Model),
-			MessageCount:       messageCount,
+			MessageCount:       len(messages),
 			ToolCount:          len(opts.Tools) - catalogueOnlyCount(opts.Tools),
 			CatalogueOnlyCount: catalogueOnlyCount(opts.Tools),
+			ImagesRefused:      refusedRequestImages(messages, opts.images),
 			ReasoningEffort:    reasoning,
 			Timestamp:          time.Now(),
 		})

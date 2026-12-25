@@ -10,6 +10,9 @@ import (
 	"image/png"
 	"strings"
 	"testing"
+
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	clawtools "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/tools"
 )
 
 func TestImageResultContent_DecodesDescriptionAndImage(t *testing.T) {
@@ -233,5 +236,24 @@ func TestRouteImagePolicy_BoundsPerRouteFamilyWithAnEscapeHatch(t *testing.T) {
 		}); err == nil || !strings.Contains(err.Error(), EnvRequestImageMaxBytes) {
 			t.Errorf("%s=%q: err = %v, want an error naming the variable", EnvRequestImageMaxBytes, bad, err)
 		}
+	}
+}
+
+// ImageBlocks names the images alone — the text blocks beside them are not
+// images — and nothing is 0: a result that did not decode counts no image.
+// Mutants: counting every block, dereferencing nothing.
+func TestImageBlocks_CountsTheImagesAlone(t *testing.T) {
+	t.Parallel()
+	if ImageBlocks(nil) != 0 {
+		t.Fatal("no result is 0 images")
+	}
+	res := &clawtools.ReadImageResult{Blocks: []api.ContentBlock{
+		{Type: "text", Text: "one"},
+		{Type: "image", Source: &api.ImageSource{Type: "base64", MediaType: "image/png", Data: "QUJD"}},
+		{Type: "text", Text: "two"},
+		{Type: "image", Source: &api.ImageSource{Type: "base64", MediaType: "image/png", Data: "QUJD"}},
+	}}
+	if got := ImageBlocks(res); got != 2 {
+		t.Errorf("ImageBlocks = %d, want the two images, not the four blocks", got)
 	}
 }

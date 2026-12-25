@@ -80,7 +80,20 @@ and sends images.
 On a refusing route, an image tool returns a recoverable tool error
 (`tool.ImagesRefusedError`). It names the route, keeps the tool's own
 description of the image, and says calling again will not help, so get
-the content another way. A tool image replayed from
+the content another way. The event stream says what the receiver read
+where it was not the image (#3805): on a refusing route the call's
+`tool_called` event carries that refusal as its `output` plus an
+`images_refused` count; to a codemode program, which reads text only, it
+carries the description and the image-omitted marker the program read,
+and no count: the marker's promise ("call the tool directly for the model
+to see the image") is kept by the model's own direct call, which a
+refusing route answers with the refusal — on that call. On a route that takes
+images the event carries the tool's output as it returned it, image
+bytes included: where the door reduced an image to fit, the model read
+the reduced one (#4662). A request that replaces history images a fallback replayed
+onto the route says so on its `llm_request` event (`images_refused`). An
+image the request's BOUNDS replace on a route that takes images is not
+recorded yet (#4662). A tool image replayed from
 another route's history (a fallback) goes out as a marker. A prompt image
 refuses the request before it is sent (`RequestImagesRefusedError`).
 `ITERION_IMAGE_ACCEPTANCE` is operator-only and crosses into the sandbox

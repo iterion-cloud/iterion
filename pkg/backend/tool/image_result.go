@@ -28,11 +28,51 @@ func IsReductionNote(text string) bool {
 	return strings.HasPrefix(text, "[image ") && strings.Contains(text, " was reduced to fit this model route's per-image limits: ")
 }
 
-// ImageResultContent decodes the output of a tool registered with an image
+// DecodeImageResult decodes the output of a tool registered with an image
 // result (read_image, screenshot, computer_use: clawImageResultAdapter's
-// JSON) into the content of its tool_result — the description as a text
-// block, then the image blocks, so a vision model reads the image itself
-// rather than its base64 as text.
+// JSON) into the blocks it encodes — once, for a caller that reads the
+// result more than once: the content the receiver gets (ImageResultContentOf)
+// and the record of what it read.
+func DecodeImageResult(output string) (*clawtools.ReadImageResult, error) {
+	var res clawtools.ReadImageResult
+	if err := json.Unmarshal([]byte(output), &res); err != nil {
+		return nil, fmt.Errorf("decode image result: %w", err)
+	}
+	return &res, nil
+}
+
+// ImageBlocks is how many image blocks a decoded image result carries —
+// every one of them a refusing route replaced with its refusal (the
+// refusal fires at the result's first image and refuses it whole).
+// ImageBlocks is how many blocks of the result are images; nothing is 0.
+func ImageBlocks(res *clawtools.ReadImageResult) int {
+	n := 0
+	if res == nil {
+		return 0
+	}
+	for _, b := range res.Blocks {
+		if b.Type == "image" {
+			n++
+		}
+	}
+	return n
+}
+
+// ImageResultContent decodes the output of a tool registered with an image
+// result and shapes it into the content of its tool_result
+// (ImageResultContentOf).
+func ImageResultContent(toolName, output string, policy ImagePolicy) ([]api.ContentBlock, error) {
+	res, err := DecodeImageResult(output)
+	if err != nil {
+		return nil, err
+	}
+	return ImageResultContentOf(toolName, res, policy)
+}
+
+// ImageResultContentOf is ImageResultContent on a result already decoded
+// (DecodeImageResult): the description as a text block, then the image
+// blocks, so a vision model reads the image itself rather than its base64
+// as text.
 //
 // policy is what the receiver accepts. A text-only receiver gets
 // TextOnlyImageMarker in place of each image, unbounded, the image bytes
@@ -47,14 +87,10 @@ func IsReductionNote(text string) bool {
 // *ImageTooLargeError advising toolName's producer.
 //
 // A computer_use action other than a capture returns its description alone.
-// The output is the tool's own encoding, so a decode failure, a block that
-// is neither text nor image, or an empty result is a defect of the
-// producer, reported as an error rather than passed on as text.
-func ImageResultContent(toolName, output string, policy ImagePolicy) ([]api.ContentBlock, error) {
-	var res clawtools.ReadImageResult
-	if err := json.Unmarshal([]byte(output), &res); err != nil {
-		return nil, fmt.Errorf("decode image result: %w", err)
-	}
+// The output is the tool's own encoding, so a block that is neither text
+// nor image, or an empty result, is a defect of the producer, reported as
+// an error rather than passed on as text.
+func ImageResultContentOf(toolName string, res *clawtools.ReadImageResult, policy ImagePolicy) ([]api.ContentBlock, error) {
 	content := make([]api.ContentBlock, 0, len(res.Blocks)+1)
 	if res.Description != "" {
 		content = append(content, api.ContentBlock{Type: "text", Text: res.Description})

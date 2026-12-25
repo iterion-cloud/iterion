@@ -104,6 +104,14 @@ request because the child's environment is empty by design.
   "nothing names a bound". A verdict that flips at random is worse than one that
   costs a second.
 
+## An inherited socket is the caller's
+
+The host refuses to run beside a socket it did not create: a walk around the
+bound above. A shell that leaks a descriptor (an agent wrapper can) fails the
+codemode tests whole, a pristine checkout too: `codemode_unavailable …
+inherited a socket on descriptor N`. Close what it leaked:
+`for fd in $(ls /proc/self/fd); do [ "$fd" -gt 2 ] && eval "exec ${fd}>&-"; done`.
+
 ## Naming a bound, or saying you cannot
 
 `deathToRefusal` names a bound only where the evidence identifies one, in order

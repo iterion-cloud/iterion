@@ -31,6 +31,12 @@ type RequestInfo struct {
 	// node that defers nothing.
 	CatalogueOnlyCount int
 
+	// ImagesRefused is how many of the conversation's tool images this
+	// request replaced with refusal markers (refuseRouteImages) — images a
+	// fallback replayed onto a route that takes none. The model reads the
+	// markers, never those images; 0 when the request carried none.
+	ImagesRefused int
+
 	// ReasoningEffort is the resolved reasoning_effort spec sent on the
 	// request, when set ("none", "low", "medium", "high", "xhigh", "max"). Empty
 	// when the node did not request a reasoning level.
@@ -165,8 +171,18 @@ type ToolCallInfo struct {
 	// the post-execution OnToolCall path; empty on OnToolStarted. The
 	// hooks layer persists it (truncated) on the tool_called event so the
 	// studio's per-node Tools tab can render the in/out pair the way
-	// Claude Code does.
+	// Claude Code does. For an image tool (#3805, runToolExecution): on a
+	// route that refuses images the refusal the model read; to a program
+	// that reads text only the description and the image-omitted marker it
+	// read — never the image bytes; on a route that takes images the tool's
+	// output as it returned it, where the model may have read an image the
+	// door reduced to fit (#4662).
 	Output string
+
+	// ImagesRefused is how many images a call's result carried that the
+	// route refused (tool.ImagesRefusedError): the model read the refusal
+	// Output carries, never those bytes. 0 on every other call.
+	ImagesRefused int
 
 	// Duration is how long the tool execution took.
 	Duration time.Duration

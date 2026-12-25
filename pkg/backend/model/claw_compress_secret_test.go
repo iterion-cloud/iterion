@@ -56,7 +56,7 @@ func TestAClawCommandNamingASecretIsNotCompressed(t *testing.T) {
 	ctx := rewrite.WithChain(rewrite.WithMode(context.Background(), rewrite.On), chain)
 	gt := &GenerationTool{Name: "bash", Execute: td.Execute}
 	in, _ := json.Marshal(map[string]any{"command": "echo token=__ITERION_SECRET_GH_TOKEN__"})
-	out, err := runToolExecution(ctx, gt, toolUseBlock{ID: "t1", Name: "bash", PartialJSON: string(in)}, g.Materialize, nil, nil)
+	out, _, err := runToolExecution(ctx, gt, toolUseBlock{ID: "t1", Name: "bash", PartialJSON: string(in)}, g.Materialize, nil, nil, tool.ImagePolicy{})
 	if err != nil || !strings.Contains(out, "token="+secret) {
 		t.Fatalf("scenario broken: the command did not run with the value: %q %v", out, err)
 	}
@@ -64,7 +64,7 @@ func TestAClawCommandNamingASecretIsNotCompressed(t *testing.T) {
 		t.Errorf("a command naming a secret was compressed: %q", out)
 	}
 	plain, _ := json.Marshal(map[string]any{"command": "echo plain"})
-	if out, err := runToolExecution(ctx, gt, toolUseBlock{ID: "t2", Name: "bash", PartialJSON: string(plain)}, g.Materialize, nil, nil); err != nil || !strings.Contains(out, "compressed") {
+	if out, _, err := runToolExecution(ctx, gt, toolUseBlock{ID: "t2", Name: "bash", PartialJSON: string(plain)}, g.Materialize, nil, nil, tool.ImagePolicy{}); err != nil || !strings.Contains(out, "compressed") {
 		t.Fatalf("scenario broken: a command naming no secret was not compressed: %q %v", out, err)
 	}
 	if b, _ := os.ReadFile(log); strings.Contains(string(b), secret) || strings.Contains(string(b), "__ITERION_SECRET_") {
@@ -147,7 +147,7 @@ func TestAClawEscapedPlaceholderIsNotCompressed(t *testing.T) {
 	ctx := rewrite.WithChain(rewrite.WithMode(context.Background(), rewrite.On), chain)
 	gt := &GenerationTool{Name: "bash", Execute: td.Execute}
 	in := `{"command":"echo token=\u005f\u005fITERION_SECRET_GH_TOKEN\u005f\u005f"}`
-	out, err := runToolExecution(ctx, gt, toolUseBlock{ID: "t1", Name: "bash", PartialJSON: in}, g.Materialize, nil, nil)
+	out, _, err := runToolExecution(ctx, gt, toolUseBlock{ID: "t1", Name: "bash", PartialJSON: in}, g.Materialize, nil, nil, tool.ImagePolicy{})
 	if err != nil || !strings.Contains(out, "token="+secret) {
 		t.Fatalf("scenario broken: %q %v", out, err)
 	}

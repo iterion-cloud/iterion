@@ -463,6 +463,32 @@ func refuseRouteImages(messages []api.Message, refs []toolImageRef, promptCount 
 	return replaceToolImages(messages, refs, markers, nil), nil
 }
 
+// refusedRequestImages is how many of the conversation's tool images a
+// request on this policy replaces with refusal markers — every one of them
+// on a refusing route (refuseRouteImages), none otherwise. The llm_request
+// event carries the count (fireOnRequest), so the stream says an image a
+// fallback replayed onto this route stopped reaching the model. A prompt
+// image is not counted: on a refusing route it refuses the request whole.
+func refusedRequestImages(messages []api.Message, policy tool.ImagePolicy) int {
+	if policy.Acceptance != tool.ImagesRefused {
+		return 0
+	}
+	n := 0
+	for _, m := range messages {
+		for _, b := range m.Content {
+			if b.Type != "tool_result" {
+				continue
+			}
+			for _, c := range b.Content {
+				if c.Type == "image" {
+					n++
+				}
+			}
+		}
+	}
+	return n
+}
+
 // replaceToolImages returns a copy of messages in which each tool image refs
 // indexes is replaced by its marker (a reduction note following a replaced
 // image goes with it) or by its fixed block; messages itself is untouched.

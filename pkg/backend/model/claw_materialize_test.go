@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/iterion-cloud/iterion/pkg/backend/secretguard"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool"
 )
 
 // claw materialises a secret into the tool input's DECODED strings, like
@@ -23,7 +24,7 @@ func TestClawMaterializesASecretByteForByte(t *testing.T) {
 			raw = append(json.RawMessage(nil), input...)
 			return "ok", nil
 		}}
-		if _, err := runToolExecution(context.Background(), gt, toolUseBlock{ID: "tu1", Name: "Bash", PartialJSON: call}, g.Materialize, nil, nil); err != nil {
+		if _, _, err := runToolExecution(context.Background(), gt, toolUseBlock{ID: "tu1", Name: "Bash", PartialJSON: call}, g.Materialize, nil, nil, tool.ImagePolicy{}); err != nil {
 			t.Fatalf("secret %q: %v", secret, err)
 		}
 		var args map[string]any
