@@ -21,10 +21,11 @@ import (
 func TestSandboxContainerReapable_NeverReapsLiveRun(t *testing.T) {
 	dir := t.TempDir()
 	logger := iterlog.Nop()
-	svc, err := NewService(dir, WithLogger(logger))
+	svc, err := NewService(dir, WithLogger(logger), WithRecoveryPassive())
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
+	defer stopService(t, svc)
 	ctx := context.Background()
 	st := svc.store
 
@@ -46,12 +47,18 @@ func TestSandboxContainerReapable_NeverReapsLiveRun(t *testing.T) {
 	if !svc.sandboxContainerReapable(ctx, "") {
 		t.Error("empty runID should be reapable (orphan with no owner)")
 	}
-	// Missing run record (unlocked + LoadRun error) → NOT reapable: the run
+	// Missing run directory → NOT reapable: the run
 	// may live under a different store/project root (a concurrent cross-store
 	// CLI run) whose lock this store cannot see. Never reap what isn't ours —
 	// reaping killed live cross-project runs with "No such container" + 137.
 	if svc.sandboxContainerReapable(ctx, "ghost-run") {
 		t.Error("a run absent from this store must NOT be reapable (could be a live cross-store run)")
+	}
+	// A lock-only directory left by the probe would make every team's
+	// admission scan fail on the missing run record (#3648).
+	ids, err := store.AsTeamAliveRunsReader(st).ListAliveRunsForTeam(ctx, "unrelated-team")
+	if err != nil || len(ids) != 0 {
+		t.Fatalf("foreign sandbox polluted team scan: %v %v", ids, err)
 	}
 	// Unlocked + running → NOT reapable (status path keeps active runs).
 	mustRun("r-running", store.RunStatusRunning)
