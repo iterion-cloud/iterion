@@ -47,14 +47,20 @@ func visited(n int) {
 // both searches are exact: they offer what a search over every set of at
 // most that many further answers offers.
 //
-// The residual: a requirement that only a longer chain meets gets no offer
-// for it. A team stricter than its org can need a fresh primary, its Rule 5
-// partner, a witness the team accepts and that witness's partner (four
-// answers); the gate then asks nothing, as it did when it offered pairs
-// only, and the request takes the path of a requirement no held credential
-// meets (Rule 10's second case). TestOfferSearchResidualBeyondTheLength
-// pins that world. A longer chain needs a larger constant, and the cost
-// grows as the number of distinct credential profiles to that power.
+// The residual (ADR-191 Rule 10): a requirement that only a longer chain
+// meets gets no offer for it. A team stricter than its org can need a
+// fresh primary, its Rule 5 partner, a witness the team accepts and that
+// witness's partner (four answers); the gate then answers step_up_required
+// with no candidate, so the step-up issues no challenge and the request
+// stays refused, neither restricted nor offered an enrolment
+// (TestOfferSearchResidualBeyondTheLength). At a sign-in, the ticket leaves
+// out an answer whose every ceremony is longer and accepts the others
+// (TestSignInResidualWithholdsTheAnswerThatNeedsFourMore); a sign-in left
+// with no answer to offer issues no ticket and is refused
+// auth.ErrPolicyNotMet, 403 mfa_policy_not_met
+// (TestPasswordSignInWithNothingAnswerableIsRefusedPolicyNotMet). A longer chain
+// needs a larger constant, and the cost grows as the number of distinct
+// credential profiles to that power.
 const MaxFurtherAnswers = 3
 
 // search is what one offer search learns, shared by the gate's
@@ -130,7 +136,7 @@ func newProfiles(r Request, primary string) profiles {
 	for _, a := range r.Policy.awards {
 		awards[a.ID] = append(awards[a.ID], a)
 	}
-	visited(n)
+	visited(len(r.Account.Credentials))
 	for i, c := range r.Account.Credentials {
 		ps.byID[c.ID] = credentialProfile(r, c, primary, awards[c.ID])
 		if _, ok := ps.index[c.ID]; !ok {

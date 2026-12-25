@@ -276,8 +276,20 @@ func (c *RemoteClient) authenticate(ctx context.Context, email, password string,
 			return "", status, err
 		}
 		if challenge == nil && status/100 != 2 {
+			if refusal, ok := policyNotMet(status, body); ok {
+				return "", status, fmt.Errorf("login refused: %s", refusal)
+			}
+			if refusal, ok := retryLater(status, body); ok {
+				return "", status, fmt.Errorf("verification refused: %s", refusal)
+			}
+			if refusal, ok := codedConflict(status, body); ok {
+				return "", status, fmt.Errorf("verification refused: %s", refusal)
+			}
 			return "", status, fmt.Errorf("verification refused (HTTP %d); sign in again", status)
 		}
+	}
+	if refusal, ok := policyNotMet(status, body); ok {
+		return "", status, fmt.Errorf("login refused: %s", refusal)
 	}
 	if status/100 != 2 {
 		return "", status, fmt.Errorf("login failed (HTTP %d): %s", status, describeErrorBody(body))
@@ -310,6 +322,53 @@ func credentialLimit(status int, body []byte) (string, bool) {
 	return fmt.Sprintf("%s (HTTP %d)", describeErrorBody(body), status), true
 }
 
+// credentialChangeBusyCode is the error_code of a credential change refused
+// because another change of the same account is in progress.
+const credentialChangeBusyCode = "credential_change_busy"
+
+// retryLater describes an answer that signing in again does not change: a
+// rate limit (429), or another credential change of the account in
+// progress (409 credential_change_busy). It names the cause, what to do,
+// the server's message and the HTTP status.
+func retryLater(status int, body []byte) (string, bool) {
+	var b errorBody
+	switch {
+	case status == http.StatusTooManyRequests:
+		return fmt.Sprintf("too many attempts, retry later: %s (HTTP %d)", describeErrorBody(body), status), true
+	case status == http.StatusConflict && json.Unmarshal(body, &b) == nil && b.ErrorCode == credentialChangeBusyCode:
+		return fmt.Sprintf("another change of this account's credentials is in progress, retry once it ends: %s (HTTP %d)", describeErrorBody(body), status), true
+	}
+	return "", false
+}
+
+// codedConflict describes any other coded 409 refusal, such as
+// mfa_last_code_cannot_continue or mfa_ambiguous_code: signing in again
+// does not change it, so it carries the server's message and the HTTP
+// status instead of "sign in again".
+func codedConflict(status int, body []byte) (string, bool) {
+	var b errorBody
+	if status != http.StatusConflict || json.Unmarshal(body, &b) != nil || b.ErrorCode == "" {
+		return "", false
+	}
+	return fmt.Sprintf("%s (HTTP %d)", describeErrorBody(body), status), true
+}
+
+// policyNotMetCode is the error_code of a sign-in the MFA policy asks a
+// further proof of when no method the account holds can be offered after
+// it: the same sign-in refuses again until the account or the policy
+// changes.
+const policyNotMetCode = "mfa_policy_not_met"
+
+// policyNotMet describes a 403 mfa_policy_not_met sign-in refusal: what it
+// means, what to do, the server's message and the HTTP status.
+func policyNotMet(status int, body []byte) (string, bool) {
+	var b errorBody
+	if status != http.StatusForbidden || json.Unmarshal(body, &b) != nil || b.ErrorCode != policyNotMetCode {
+		return "", false
+	}
+	return fmt.Sprintf("the MFA policy asks this sign-in for a further proof that none of the account's methods can give after it; sign in another way, such as the web sign-in with an SSO identity connected to the account, or ask an administrator: %s (HTTP %d)", describeErrorBody(body), status), true
+}
+
 // EnrollTOTP uses a fresh interactive session even when a personal access
 // token is configured. The confirmation prompt is the URI's only consumer.
 func (c *RemoteClient) EnrollTOTP(ctx context.Context, email, password string, confirm func(uri string) (string, error)) ([]string, error) {
@@ -328,6 +387,12 @@ func (c *RemoteClient) EnrollTOTP(ctx context.Context, email, password string, c
 		URI     string `json:"uri"`
 	}
 	if refusal, ok := credentialLimit(status, body); ok {
+		return nil, fmt.Errorf("could not start enrollment: %s", refusal)
+	}
+	if refusal, ok := retryLater(status, body); ok {
+		return nil, fmt.Errorf("could not start enrollment: %s", refusal)
+	}
+	if refusal, ok := codedConflict(status, body); ok {
 		return nil, fmt.Errorf("could not start enrollment: %s", refusal)
 	}
 	if status/100 != 2 || json.Unmarshal(body, &begin) != nil || begin.ID == "" || begin.Ticket == "" || !strings.HasPrefix(begin.URI, "otpauth://totp/") {
@@ -359,6 +424,12 @@ func (c *RemoteClient) issueCodes(ctx context.Context, email, path string, data 
 		return nil, err
 	}
 	if refusal, ok := credentialLimit(status, body); ok {
+		return nil, fmt.Errorf("MFA change refused: %s", refusal)
+	}
+	if refusal, ok := retryLater(status, body); ok {
+		return nil, fmt.Errorf("MFA change refused: %s", refusal)
+	}
+	if refusal, ok := codedConflict(status, body); ok {
 		return nil, fmt.Errorf("MFA change refused: %s", refusal)
 	}
 	if status/100 != 2 {

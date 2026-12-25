@@ -63,6 +63,10 @@ const (
 	// factors and SSO links (auth.ErrCredentialLimit): an identity the
 	// account already holds still signs in.
 	ssoErrCredentialLimit = "credential_limit"
+	// ssoErrPolicyNotMet refuses the SSO sign-in whose second factor the
+	// policy asks and no answer the account holds can give at this sign-in
+	// (auth.ErrPolicyNotMet, 403 mfa_policy_not_met on the API routes).
+	ssoErrPolicyNotMet = "policy_not_met"
 )
 
 // redirectSSOError aborts an OIDC callback by redirecting the browser to the
@@ -126,6 +130,8 @@ func ssoErrorForAuth(err error) string {
 		return ssoErrPasswordChangeRequired
 	case errors.Is(err, auth.ErrCredentialLimit):
 		return ssoErrCredentialLimit
+	case errors.Is(err, auth.ErrPolicyNotMet):
+		return ssoErrPolicyNotMet
 	default:
 		return ssoErrLoginFailed
 	}

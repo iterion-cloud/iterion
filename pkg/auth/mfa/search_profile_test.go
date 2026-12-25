@@ -2,6 +2,7 @@ package mfa
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 )
@@ -94,5 +95,36 @@ func TestProfileHoldsEveryFieldAndRelation(t *testing.T) {
 	}
 	if ps.set([]Proof{p, p}, "") == ps.set([]Proof{p, twin.Proof(now)}, "") {
 		t.Error("a set naming T0 twice shares the key of the set naming T0 and T1")
+	}
+}
+
+// eachPair judges one pair per profile only where no primary shares an ID
+// with a second credential: narrow reads two proofs of one ID as one
+// credential, so a link "x" beside a TOTP "x" is not the pair its profile
+// twin Lp makes with that TOTP. Here the TOTP counts at org Y only once a
+// primary narrows its untrusted anchor away; Lp does, the links "x" (whose
+// profile is Lp's) cannot, and only Lp and the TOTP are listed.
+func TestEachPairJudgesAPrimarySharingASecondsIDOnItsOwn(t *testing.T) {
+	now := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	y := ScopeForOrg("Y")
+	snap := Snapshot{Current: map[string]Revision{
+		y.PolicyKey(): {Key: y.PolicyKey(), Scope: y, Policy: PolicySpec{Roles: memberRule("org:member")}},
+	}}
+	lp := Credential{ID: "Lp", Version: 1, Method: KindLink, Level: AAL1, Provider: "github", ProviderAnchor: "org:Y/github", Anchors: Anchors{"org:Y/github"}}
+	x := lp.Clone()
+	x.ID = "x"
+	totp := Credential{ID: "x", Version: 1, Method: KindTOTP, Level: AAL2, Class: Symmetric, Algorithm: SHA512, Transport: TransportPQ, Anchors: Anchors{"org:Q/github", "org:Y/github"}}
+	f := Facts{Account: Account{Credentials: []Credential{lp, x, totp, x.Clone()}, Providers: Anchors{"org:Y/github", "org:Y/gitlab"}}, Memberships: []Membership{{y, "org:member"}}}
+	r := Request{AccountID: "A", Root: "lineage", Use: Open, Scope: y, Account: f.Account, Policy: resolved(snap, f, y, "", now), RecordsArmed: true, Now: now}
+	req := Requirement{Scope: y, Minimum: AAL2}
+	e := evaluation{Request: r, gate: compiled, memo: &memo{}}
+	for _, p := range []Credential{lp, x} {
+		pair, _ := e.narrow([]Proof{p.Proof(now), totp.Proof(now)})
+		if met := e.meets(req, pair); met != (p.ID == "Lp") {
+			t.Fatalf("fixture: the pair (%s, the TOTP) meets the requirement: %t", p.ID, met)
+		}
+	}
+	if ids, any := e.eachPair(req, e.held, true); !any || !slices.Equal(ids, []string{"Lp", "x"}) {
+		t.Fatalf("eachPair lists %v (any %t), want Lp and the TOTP alone", ids, any)
 	}
 }

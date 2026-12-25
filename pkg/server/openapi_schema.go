@@ -42,6 +42,10 @@ type routeOp struct {
 	replayReceipt bool
 	linkAnswer    bool
 	challenge     bool
+	// signIn marks a challenge route that opens a session through the
+	// sign-in gate: when the gate asks a second answer and none can be
+	// offered, it answers 403 mfa_policy_not_met with no challenge.
+	signIn bool
 	// requestOptional marks a body the handler accepts EMPTY (every field has
 	// a default); the spec must not declare it required.
 	requestOptional bool
@@ -131,7 +135,7 @@ func routeSchemas() map[string]routeOp {
 		// Auth + identity. Every route that mints a credential answers the
 		// session alone (AuthSessionResponse); the identity view with its
 		// org tree is GET /api/auth/me's (AuthMeResponse).
-		"POST /api/auth/login": {request: loginReq{}, response: AuthSessionResponse{}, challenge: true},
+		"POST /api/auth/login": {request: loginReq{}, response: AuthSessionResponse{}, challenge: true, signIn: true},
 		"POST /api/auth/mfa/verify": {
 			request: verifyFactorRequest{}, linkAnswer: true, response: AuthSessionResponse{}, credentialAct: true, replayReceipt: true, challenge: true,
 			description: "Answer an offered challenge using its ticket, method and factor_id. code is required unless method is link, where it must be omitted: for link, omit code and open authorize_url in the same browser. An optional local next path resumes the browser sign-in. Native clients set desktop=1 and a loopback next URL, open authorize_url in the system browser and redeem the returned ticket at /api/auth/desktop/exchange. A further challenge issues no session. A replay of the final recovery code can return a receipt only.",
@@ -185,12 +189,17 @@ func routeSchemas() map[string]routeOp {
 			response: ActReceipt{}, credentialAct: true, description: "Super-admin only. Revoke another account's sessions under a fresh platform proof.",
 			errors: map[int]string{409: "credential_change_busy"},
 		},
-		"POST /api/auth/register":               {request: registerReq{}, response: AuthSessionResponse{}},
+		// An invited registration joins a team whose requirement the fresh
+		// account's password and mailbox can meet: it is challenged like a
+		// sign-in. The fresh account holds the password and the mailbox
+		// alone, and where the gate asks, the mailbox answers, so it is
+		// never refused mfa_policy_not_met.
+		"POST /api/auth/register":               {request: registerReq{}, response: AuthSessionResponse{}, challenge: true},
 		"POST /api/auth/refresh":                {response: AuthSessionResponse{}},
-		"POST /api/auth/password/change":        {request: changePasswordReq{}, response: AuthSessionResponse{}, credentialAct: true, replayReceipt: true, challenge: true},
-		"POST /api/auth/password/reset/confirm": {request: passwordResetConfirmReq{}, response: AuthSessionResponse{}, credentialAct: true, replayReceipt: true, challenge: true},
-		"POST /api/auth/desktop/exchange":       {request: desktopExchangeReq{}, response: AuthSessionResponse{}, challenge: true},
-		"POST /api/me/password":                 {request: changeMyPasswordReq{}, response: AuthSessionResponse{}, credentialAct: true, replayReceipt: true, challenge: true},
+		"POST /api/auth/password/change":        {request: changePasswordReq{}, response: AuthSessionResponse{}, credentialAct: true, replayReceipt: true, challenge: true, signIn: true},
+		"POST /api/auth/password/reset/confirm": {request: passwordResetConfirmReq{}, response: AuthSessionResponse{}, credentialAct: true, replayReceipt: true, challenge: true, signIn: true},
+		"POST /api/auth/desktop/exchange":       {request: desktopExchangeReq{}, response: AuthSessionResponse{}, challenge: true, signIn: true},
+		"POST /api/me/password":                 {request: changeMyPasswordReq{}, response: AuthSessionResponse{}, credentialAct: true, replayReceipt: true, challenge: true, signIn: true},
 		"POST /api/me/email": {request: requestMyEmailChangeReq{}, response: emailChangePendingResponse{}, responseStatus: 202,
 			description: "Asks for the caller's account to move to new_email: the current password proves the request, a one-shot link sent to new_email (valid 60 minutes) proves the address. Nothing changes until POST /api/auth/email/confirm redeems it; a new request replaces the pending one.",
 			errors:      map[int]string{400: "invalid_email, email_unchanged", 401: "Wrong current password, or the credential is refused", 403: "A personal access token cannot change the account email", 409: "email_taken, password_required (an SSO-only account sets a password first), email_delivery_unavailable (no mailer), email_declared_by_operator", 429: "The proof is throttled like a sign-in"}},

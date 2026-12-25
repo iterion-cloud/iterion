@@ -160,7 +160,11 @@ func (s *Server) buildOpenAPI() map[string]any {
 							"content": map[string]any{"application/json": map[string]any{"schema": gen.schema(stepUpResponse{})}}}
 					}
 					if rs.challenge {
-						responses["403"] = map[string]any{"description": "mfa_required with a challenge, or access refused",
+						refusal := "mfa_required with a challenge, or access refused"
+						if rs.signIn {
+							refusal = "mfa_required with a challenge; mfa_policy_not_met with no challenge when the sign-in asks a second answer and none can be offered; or access refused"
+						}
+						responses["403"] = map[string]any{"description": refusal,
 							"content": map[string]any{"application/json": map[string]any{"schema": gen.schema(challengeResponse{})}}}
 					}
 					op["responses"] = responses

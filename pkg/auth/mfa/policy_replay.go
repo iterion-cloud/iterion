@@ -131,6 +131,7 @@ func (s Snapshot) award(t *Timeline, f Facts, scope Scope, mins []Level, old, ne
 		}
 	}
 	prior, edited := layerSpec(r.Scope, r.Before), layerSpec(r.Scope, r.Policy)
+	visited(len(f.Account.Credentials))
 	for _, c := range f.Account.Credentials {
 		if c.Unusable || brokenClass(next.broken, c.Method, c.Class) {
 			continue
@@ -398,6 +399,7 @@ func (s Snapshot) ResolveFor(t *Timeline, f Facts, dest Scope, cat Category, now
 // allows is CanMeetAt's to judge. A held factor needs no such reading: Rule
 // 11 asks it at every sign-in.
 func (p Policy) mailboxHeld(f Facts, scope Scope, now time.Time, minimum Level) bool {
+	visited(len(f.Account.Credentials))
 	return slices.ContainsFunc(f.Account.Credentials, func(c Credential) bool {
 		proof := c.Proof(now)
 		return compiled.mailAnchored(c.Method) && !p.admits(proof, scope) && p.acceptedAt(proof, scope, minimum, now)

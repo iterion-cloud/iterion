@@ -48,7 +48,7 @@ it("sends a code for the chosen mailbox, then verifies an 8-digit answer", async
 });
 
 it("reads a pasted selection of the mail as its eight digits", async () => {
-  for (const text of [" 12345678", "\u00a012345678", "is 12345678", "12345678.", "code: 1234 5678"]) {
+  for (const text of [" 12345678", "\u00a012345678", "is 12345678", "12345678.", "1234 5678", "1234-5678", "1234\u200b5678"]) {
     const send = vi.fn(async (): Promise<EmailOTPOutcome> => ({ kind: "sent", expiresAt: Date.now() + 600_000, resendAt: Date.now() + 60_000 }));
     const answer = mount(send);
     await click("Send code");
@@ -62,9 +62,9 @@ it("reads a pasted selection of the mail as its eight digits", async () => {
 
 it("reads a pasted selection by its one eight-digit run, full-width digits included", async () => {
   const mail = "Your iterion verification code is 12345678.\n\nIt expires at 15:04 UTC and can be used once. If you did not try to sign in,\nsomeone may know your password: change it in your account security\nsettings.";
-  // Exactly eight digits read as the code wherever they stand: the text
-  // offers no other candidate.
-  for (const text of ["Tue, 24 Dec 2026 code 12345678", mail, "12a34b56c78", "\uff11\uff12\uff13\uff14\uff15\uff16\uff17\uff18", "code \uff11\uff12\uff13\uff14 \uff15\uff16\uff17\uff18"]) {
+  // Text holding a letter reads as its one delimited run of eight digits;
+  // digits, spaces and punctuation alone read as their digits.
+  for (const text of ["Tue, 24 Dec 2026 code 12345678", mail, "code \uff11\uff12\uff13\uff14\uff15\uff16\uff17\uff18", "\uff11\uff12\uff13\uff14\uff15\uff16\uff17\uff18", "\uff11\uff12\uff13\uff14 \uff15\uff16\uff17\uff18"]) {
     const send = vi.fn(async (): Promise<EmailOTPOutcome> => ({ kind: "sent", expiresAt: Date.now() + 600_000, resendAt: Date.now() + 60_000 }));
     const answer = mount(send);
     await click("Send code");
@@ -76,8 +76,40 @@ it("reads a pasted selection by its one eight-digit run, full-width digits inclu
   }
 });
 
+it("reads a code typed or pasted in Arabic-Indic, Devanagari or other decimal digits as its ASCII digits", async () => {
+  const arabic = "\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668";
+  const devanagari = "\u0967\u0968\u0969\u096a\u096b\u096c\u096d\u096e";
+  // Eastern Pwo Karen digits (U+116DA–U+116E3) follow the Myanmar Pa-O
+  // digits with no gap: "1" is the eleventh decimal digit in a row.
+  const karen = "\u{116db}\u{116dc}\u{116dd}\u{116de}\u{116df}\u{116e0}\u{116e1}\u{116e2}";
+  for (const text of [arabic, devanagari, karen, `code ${arabic}`, "\u0661\u0662\u0663\u0664 \u0665\u0666\u0667\u0668", "\u0967\u0968\u0969\u096a-\u096b\u096c\u096d\u096e"]) {
+    for (const how of ["typed", "pasted"]) {
+      const send = vi.fn(async (): Promise<EmailOTPOutcome> => ({ kind: "sent", expiresAt: Date.now() + 600_000, resendAt: Date.now() + 60_000 }));
+      const answer = mount(send);
+      await click("Send code");
+      const field = screen.getByLabelText("Emailed code") as HTMLInputElement;
+      if (how === "pasted") {
+        paste(field, text);
+      } else {
+        // One key at a time: each key appends its character to what the
+        // field already holds.
+        for (const key of text) fireEvent.change(field, { target: { value: field.value + key } });
+      }
+      expect(field.value, `${how} ${JSON.stringify(text)}`).toBe("12345678");
+      expect((button("Verify") as HTMLButtonElement).disabled, `${how} ${JSON.stringify(text)}`).toBe(false);
+      await click("Verify");
+      expect(answer, `${how} ${JSON.stringify(text)}`).toHaveBeenCalledWith(1, "12345678");
+      cleanup();
+    }
+  }
+});
+
 it("keeps Verify disabled when a paste holds no single eight-digit code", async () => {
-  for (const text of ["24 Dec 2026, code 1234567", "123456789", "codes 12345678 and 87654321", "20261224 12345678", "\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668"]) {
+  // A selection from inside the code to the expiry holds eight digits, as
+  // does a text whose letters or compatibility numbers sit between digits:
+  // none of them is one delimited run.
+  for (const text of ["24 Dec 2026, code 1234567", "123456789", "codes 12345678 and 87654321", "20261224 12345678", "\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669",
+    "5678.\n\nIt expires at 15:04 UTC and can be used once.", "5678.\nIt expires at 15:04 UTC", "\u2473 345678", "12a34b56c78", "code: 1234 5678"]) {
     const send = vi.fn(async (): Promise<EmailOTPOutcome> => ({ kind: "sent", expiresAt: Date.now() + 600_000, resendAt: Date.now() + 60_000 }));
     const answer = mount(send);
     await click("Send code");

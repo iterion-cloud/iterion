@@ -29,6 +29,7 @@ func (a Account) Enrolled() bool {
 func (a Account) Protected() bool { return a.Marked || a.Sticky || a.Enrolled() }
 
 func (a Account) RecoveryPending() bool {
+	visited(len(a.Credentials))
 	return a.Protected() && slices.ContainsFunc(a.Credentials, func(c Credential) bool {
 		return c.Method.primary() && c.Anchors.Contains(Mail)
 	})
@@ -51,6 +52,7 @@ func (a Account) MailedPassword(id string, version int64) Credential {
 	next := Credential{ID: id, Version: version, Method: KindPassword, Level: AAL1, Anchors: Anchors{}}
 	if a.Protected() {
 		next.Anchors = Anchors{Mail}
+		visited(len(a.Credentials))
 		for _, c := range a.Credentials {
 			if c.Method == KindPassword {
 				next.StandsFor = c.CountedFor()
@@ -118,6 +120,7 @@ func (a Authority) Untainted() bool {
 // the removal. A removal with no authorizing proof also retains the old
 // account trust contribution, even when it was the empty set.
 func (a Account) AfterRemoval(removed Credential, auth Authority) Account {
+	visited(len(a.Credentials))
 	a.Credentials = slices.DeleteFunc(slices.Clone(a.Credentials), func(c Credential) bool { return c.ID == removed.ID })
 	if !removed.Method.primary() && !auth.Untainted() {
 		a.Sticky = true

@@ -365,8 +365,8 @@ func TestEmailOTPStepUpMailsBesideItsVerifiedFirstAnswer(t *testing.T) {
 
 // The gate asks the pair (another link, mailbox) of a sign-in through a
 // primary carrying no mail, where no sign-in ticket can ask a link: the
-// mailbox alone would be a dead end, so the opening offers nothing and no
-// code is ever mailed.
+// mailbox alone would be a dead end, so the opening offers nothing, refuses
+// the sign-in ErrPolicyNotMet and never mails a code.
 func TestEmailOTPOpeningOffersNoMailboxWhoseOtherHalfNoTicketAsks(t *testing.T) {
 	f := newOTPFixture(t, memoryActPods, true)
 	ctx := t.Context()
@@ -392,7 +392,7 @@ func TestEmailOTPOpeningOffersNoMailboxWhoseOtherHalfNoTicketAsks(t *testing.T) 
 		}
 		t.Fatalf("the opening offered %v, none of which can end the sign-in", ask.Prompt.Methods)
 	}
-	if !errors.Is(err, mfa.ErrFactorChanged) {
+	if !errors.Is(err, ErrPolicyNotMet) {
 		t.Fatalf("the opening with nothing answerable: %v", err)
 	}
 	if f.sent() != 0 {

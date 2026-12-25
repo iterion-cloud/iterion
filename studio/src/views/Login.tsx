@@ -73,6 +73,14 @@ function ssoErrorNotice(
         tone: "warning",
         text: `This account already holds as many authenticators and connected SSO identities as it may, so this ${provider} identity can't be connected to it. Sign in another way, with your password or an SSO identity already connected, then remove one from Account settings.`,
       };
+    // The MFA policy asks this sign-in a further proof and none of the
+    // account's methods can be offered after it (pkg/server
+    // ssoErrPolicyNotMet).
+    case "policy_not_met":
+      return {
+        tone: "warning",
+        text: `Your sign-in policy asks for a further proof that none of your sign-in methods can give after signing in with ${provider}. Sign in another way, with your password or another SSO identity connected to this account, or ask your administrator.`,
+      };
     case "state_expired":
       return {
         tone: "warning",

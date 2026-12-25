@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
@@ -199,14 +200,14 @@ func restrictedWorld(t *testing.T, links int, minimum mfa.Level) (*otpFixture, L
 
 // The cap leaves an account that may only enrol a way out: at the default
 // cap of 14, held as SSO links, the account signs in restricted, may
-// neither disconnect a link nor remove a factor, and enrols a TOTP, begin
-// and finish, one past the cap. A second enrolment begun beside it does not
-// finish (the first enrolment ends the session that began it), and holding
-// the usable factor, the account is refused the next enrolment: the cap is
-// passed by one at most.
+// neither disconnect a link nor remove a factor at the account landing,
+// and enrols a TOTP there, begin and finish, one past the cap. A second
+// enrolment begun beside it does not finish (the first enrolment ends the
+// session that began it), and holding the usable factor, the account is
+// refused the next enrolment: the cap is passed by one at most.
 func TestAnAccountThatMayOnlyEnrolEnrolsPastTheCredentialCap(t *testing.T) {
 	f, res, id := lockedOutWorld(t, DefaultMaxAccountCredentials)
-	ctx := t.Context()
+	ctx := accountLanding(t.Context())
 	if !res.Restricted || f.a.maxCredentials != DefaultMaxAccountCredentials {
 		t.Fatalf("fixture: restricted %t, cap %d", res.Restricted, f.a.maxCredentials)
 	}
@@ -413,15 +414,21 @@ func TestRestrictedRelinksStopOnePastTheCredentialCap(t *testing.T) {
 	}
 }
 
-// An account whose org refuses the second factors it holds may only enrol,
-// although the platform accepts them: holding its cap of three TOTPs
-// enrolled over the classical transport, under an org that requires aal2
-// and the PQ transport, it signs in restricted, may not remove a factor,
-// and enrols a PQ TOTP past the cap. Its sign-in with the enrolled factor
-// is no longer restricted, and that session's enrolment is refused at the
-// cap.
-func TestAnAccountWhoseOrgRefusesItsFactorsEnrolsPastTheCredentialCap(t *testing.T) {
-	const capped = 3
+// accountLanding is the landing every /api/me/mfa/* route gives its
+// request (pkg/server admitLanding): the account scope, whatever team or
+// org the token names. The enrolment and removal tests below run there,
+// as their routes do.
+func accountLanding(ctx context.Context) context.Context {
+	return WithLanding(ctx, mfa.AccountScope())
+}
+
+// orgRefusedWorld holds capped classical TOTPs, enrolled at a cap of
+// capped, and links SSO links beside them; its org then requires aal2 and
+// the PQ transport of every role, so its sign-in with a classical TOTP is
+// restricted at the org and its teams. It returns the fixture, the first
+// TOTP and that sign-in's session.
+func orgRefusedWorld(t *testing.T, capped, links int) (*otpFixture, mfa.Enrollment, Identity) {
+	t.Helper()
 	f := newOTPFixture(t, memoryActPods, false)
 	ctx := t.Context()
 	a := f.a
@@ -441,6 +448,9 @@ func TestAnAccountWhoseOrgRefusesItsFactorsEnrolsPastTheCredentialCap(t *testing
 		}
 		*f.now = f.now.Add(31 * time.Second)
 	}
+	for j := 0; j < links; j++ {
+		checkRecord(t, a.store.UpsertOIDCLink(ctx, identity.OIDCLink{UserID: f.u.ID, Provider: "github", ProviderUserID: fmt.Sprintf("subject-%04d", j), Email: f.u.Email, CreatedAt: f.now.Add(-time.Hour)}))
+	}
 	requireOfEveryRole(t, f, mfa.PolicySpec{RequirePQTransport: boolPtr(true)}, mfa.AAL2)
 	*f.now = f.now.Add(time.Minute)
 	_, err = a.Login(ctx, f.u.Email, challengeFixturePassword, "ua", "ip")
@@ -453,31 +463,35 @@ func TestAnAccountWhoseOrgRefusesItsFactorsEnrolsPastTheCredentialCap(t *testing
 	if !res.Restricted || totpCount(t, a, f.u.ID) != capped {
 		t.Fatalf("fixture: restricted %t, %d TOTPs", res.Restricted, totpCount(t, a, f.u.ID))
 	}
-	if _, err := a.RemoveFactor(ctx, id, first.ID, "ua", "ip"); !errors.Is(err, ErrRestricted) {
-		t.Fatalf("the restricted session reached a factor removal: %v", err)
+	return f, first, id
+}
+
+// An account whose org refuses the second factors it holds is restricted
+// at its sign-in, but not at the account landing: there the account is
+// held to the org's minimum only, which its TOTPs meet under the
+// platform's acceptance (ADR-191 Rule 9). Holding its cap of three
+// classical TOTPs under an org that requires aal2 and the PQ transport,
+// its enrolment is refused at the cap, and it frees a slot by removing a
+// factor, which the cap then no longer refuses.
+func TestAnAccountWhoseOrgRefusesItsFactorsFreesASlotAtTheCredentialCap(t *testing.T) {
+	const capped = 3
+	f, first, id := orgRefusedWorld(t, capped, 0)
+	ctx := accountLanding(t.Context())
+	a := f.a
+	if _, v, err := a.StandingFor(ctx, id, mfa.EnrollFactor); err != nil || v.Restricted() {
+		t.Fatalf("fixture: the session is restricted at the account landing (%v)", err)
 	}
-	e, err := a.BeginTOTP(ctx, id, mfa.TransportPQ)
-	if err != nil {
-		t.Fatalf("the enrolment of an account whose org refuses its factors, at the cap, did not start: %v", err)
-	}
-	if _, err := a.FinishTOTP(ctx, id, e.ID, e.Ticket, authenticatorCode(t, e.URI, *f.now), mfa.TransportPQ, "ua", "ip"); err != nil {
-		t.Fatalf("the enrolment of an account whose org refuses its factors, at the cap, did not finish: %v", err)
-	}
-	if n := totpCount(t, a, f.u.ID); n != capped+1 {
-		t.Fatalf("%d TOTPs after the enrolment, want %d", n, capped+1)
-	}
-	*f.now = f.now.Add(31 * time.Second)
-	_, err = a.Login(ctx, f.u.Email, challengeFixturePassword, "ua", "ip")
-	prompt = mustChallengeOnly(t, LoginResult{}, err, mfa.KindTOTP)
-	res, err = a.VerifySecondFactor(ctx, prompt.Ticket, mfa.KindTOTP, e.ID, authenticatorCode(t, e.URI, *f.now), "ua", "ip")
-	checkRecord(t, err)
-	if res.Restricted {
-		t.Fatal("the sign-in with the enrolled PQ TOTP is restricted")
-	}
-	id, err = a.signer.Verify(res.AccessToken)
-	checkRecord(t, err)
 	if _, err := a.BeginTOTP(ctx, id, mfa.TransportPQ); !errors.Is(err, ErrCredentialLimit) {
-		t.Fatalf("the account that enrolled past the cap began another enrolment: %v, want ErrCredentialLimit", err)
+		t.Fatalf("an enrolment at the cap answered %v, want ErrCredentialLimit", err)
+	}
+	if _, err := a.RemoveFactor(ctx, id, first.ID, "ua", "ip"); err != nil {
+		t.Fatalf("the session could not remove a factor at the account landing: %v", err)
+	}
+	if n := totpCount(t, a, f.u.ID); n != capped-1 {
+		t.Fatalf("%d TOTPs after the removal, want %d", n, capped-1)
+	}
+	if _, err := a.BeginTOTP(ctx, id, mfa.TransportPQ); errors.Is(err, ErrCredentialLimit) {
+		t.Fatalf("an enrolment after the removal answered %v: the freed slot is still refused", err)
 	}
 }
 
@@ -491,46 +505,127 @@ func TestAFullSessionAtTheCredentialCapIsRefusedItsEnrolment(t *testing.T) {
 	for j := 0; j < 2; j++ {
 		linkFixture(t, a, id, oidc.ExternalUser{Provider: "github", Subject: fmt.Sprintf("subject-%d", j), Email: u.Email})
 	}
-	if _, err := a.BeginTOTP(t.Context(), id, mfa.TransportPQ); !errors.Is(err, ErrCredentialLimit) {
+	if _, err := a.BeginTOTP(accountLanding(t.Context()), id, mfa.TransportPQ); !errors.Is(err, ErrCredentialLimit) {
 		t.Fatalf("a full session at the cap began an enrolment: %v, want ErrCredentialLimit", err)
 	}
 }
 
-// The enrolment exemption passes the cap by a bounded amount: an account
-// that may only enrol and holds one past its cap begins an enrolment, and
-// one that holds two past it is refused.
-func TestTheEnrolmentExemptionStopsTwoPastTheCredentialCap(t *testing.T) {
+// An account that may only enrol and is not enrolled enrols once, however
+// far past the cap the links it held before the cap applied take it: under
+// a cap of two, with four links and no second factor, its restricted
+// session enrols a TOTP at the account landing (five held). A second
+// enrolment begun beside the first does not finish, and once the account
+// is enrolled its next sign-in, full, is refused the next enrolment.
+func TestALegacyAccountPastTheCredentialCapEnrolsOnce(t *testing.T) {
+	const capped, links = 2, 4
+	f := newOTPFixture(t, memoryActPods, false)
+	a := f.a
+	a.maxCredentials, f.b.maxCredentials = capped, capped
+	ctx := accountLanding(t.Context())
+	requireOfEveryRole(t, f, mfa.PolicySpec{}, mfa.AAL2)
+	for j := 0; j < links; j++ {
+		checkRecord(t, a.store.UpsertOIDCLink(ctx, identity.OIDCLink{UserID: f.u.ID, Provider: "github", ProviderUserID: fmt.Sprintf("subject-%04d", j), Email: f.u.Email, CreatedAt: f.now.Add(-time.Hour)}))
+	}
+	*f.now = f.now.Add(time.Minute)
+	res, err := a.Login(ctx, f.u.Email, challengeFixturePassword, "ua", "ip")
+	checkRecord(t, err)
+	id, err := a.signer.Verify(res.AccessToken)
+	checkRecord(t, err)
+	if !res.Restricted {
+		t.Fatal("fixture: the sign-in is not restricted")
+	}
+	if err := a.UnlinkExternal(WithIdentity(ctx, id), f.u.ID, "github", "subject-0000"); !errors.Is(err, ErrRestricted) {
+		t.Fatalf("fixture: the restricted session disconnected a link: %v", err)
+	}
+	e, err := a.BeginTOTP(ctx, id, mfa.TransportPQ)
+	if err != nil {
+		t.Fatalf("the enrolment of an account holding %d links under a cap of %d and no second factor did not start: %v", links, capped, err)
+	}
+	e2, err := a.BeginTOTP(ctx, id, mfa.TransportPQ)
+	checkRecord(t, err)
+	r, err := a.FinishTOTP(ctx, id, e.ID, e.Ticket, authenticatorCode(t, e.URI, *f.now), mfa.TransportPQ, "ua", "ip")
+	if err != nil {
+		t.Fatalf("the enrolment of an account holding %d links under a cap of %d and no second factor did not finish: %v", links, capped, err)
+	}
+	if _, err := a.FinishTOTP(ctx, id, e2.ID, e2.Ticket, authenticatorCode(t, e2.URI, *f.now), mfa.TransportPQ, "ua", "ip"); err == nil {
+		t.Fatal("a second enrolment begun beside the first finished")
+	}
+	if n := totpCount(t, a, f.u.ID); n != 1 {
+		t.Fatalf("%d TOTPs after the enrolments, want 1", n)
+	}
+	next := sessionOf(t, a, r)
+	if _, v, err := a.StandingFor(ctx, next, mfa.EnrollFactor); err != nil || v.Restricted() {
+		t.Fatalf("fixture: the session the enrolment minted is restricted (%v)", err)
+	}
+	if _, err := a.BeginTOTP(ctx, next, mfa.TransportPQ); !errors.Is(err, ErrCredentialLimit) {
+		t.Fatalf("the enrolled account, %d past the cap, began another enrolment: %v, want ErrCredentialLimit", links+1-capped, err)
+	}
+}
+
+// The exemption of an enrolled account passes the cap by a bounded
+// amount. No /api/me/mfa/* route reaches it: there the account is held to
+// its orgs' minima under the platform's acceptance, so an enrolled account
+// restricted to "enrol" is not restricted at that landing (see
+// TestAnAccountWhoseOrgRefusesItsFactorsFreesASlotAtTheCredentialCap). Its
+// org's landing reaches it: the account of orgRefusedWorld, holding its
+// cap of three TOTPs and as many links again as listed, enrols there at
+// the cap and one past it, and is refused two past it.
+func TestTheEnrolledExemptionStopsTwoPastTheCredentialCapAtAnOrgLanding(t *testing.T) {
+	const capped = 3
 	for _, tc := range []struct {
 		links int
 		want  error
-	}{{DefaultMaxAccountCredentials + 1, nil}, {DefaultMaxAccountCredentials + 2, ErrCredentialLimit}} {
-		f, res, id := lockedOutWorld(t, tc.links)
-		if !res.Restricted {
-			t.Fatalf("fixture: %d links: the sign-in is not restricted", tc.links)
+	}{{0, nil}, {1, nil}, {2, ErrCredentialLimit}} {
+		f, _, id := orgRefusedWorld(t, capped, tc.links)
+		ctx := WithLanding(t.Context(), mfa.ScopeForOrg(f.u.DefaultOrgID))
+		if _, v, err := f.a.StandingFor(ctx, id, mfa.EnrollFactor); err != nil || !v.Restricted() {
+			t.Fatalf("fixture: %d links: the session is not restricted at its org (%v)", tc.links, err)
 		}
-		if _, err := f.a.BeginTOTP(t.Context(), id, mfa.TransportPQ); !errors.Is(err, tc.want) {
-			t.Fatalf("an account that may only enrol, holding %d links under a cap of %d, began its enrolment with %v, want %v", tc.links, DefaultMaxAccountCredentials, err, tc.want)
+		e, err := f.a.BeginTOTP(ctx, id, mfa.TransportPQ)
+		if !errors.Is(err, tc.want) {
+			t.Fatalf("an enrolled account that may only enrol, holding %d under a cap of %d, began its enrolment with %v, want %v", capped+tc.links, capped, err, tc.want)
+		}
+		if err != nil {
+			continue
+		}
+		if _, err := f.a.FinishTOTP(ctx, id, e.ID, e.Ticket, authenticatorCode(t, e.URI, *f.now), mfa.TransportPQ, "ua", "ip"); err != nil {
+			t.Fatalf("holding %d under a cap of %d, the begun enrolment did not finish: %v", capped+tc.links, capped, err)
 		}
 	}
 }
 
 // The enrolment exemption is the session's that may only enrol: a session
-// restricted for another reason (its org requires a phishing-resistant
-// factor, which no TOTP meets) is refused its enrolment at the cap.
+// restricted for another reason is refused its enrolment at the cap. Its org
+// requires a phishing-resistant factor, which no TOTP meets: at the org's
+// landing the restriction reads "no_method"; at the account landing, where
+// no method the platform arms meets that requirement, the account is not
+// held to it, so the session is not restricted there, is refused its
+// enrolment at the cap and disconnects a link to free a slot.
 func TestARestrictionOtherThanEnrolKeepsTheCredentialCap(t *testing.T) {
 	f, res, id := restrictedWorld(t, DefaultMaxAccountCredentials, mfa.PhishingResistant)
-	u, err := f.a.store.GetUser(t.Context(), f.u.ID)
+	org := WithLanding(t.Context(), mfa.ScopeForOrg(f.u.DefaultOrgID))
+	u, err := f.a.store.GetUser(org, f.u.ID)
 	checkRecord(t, err)
-	_, a, err := f.a.facts(t.Context(), u)
+	_, a, err := f.a.facts(org, u)
 	checkRecord(t, err)
 	r := mfa.Request{Account: a, Scope: mfa.ScopeForOrg(f.u.DefaultOrgID)}
-	_, err = f.a.resolvePolicy(t.Context(), u, &r)
+	_, err = f.a.resolvePolicy(org, u, &r)
 	checkRecord(t, err)
 	reason := r.Policy.Restriction(a)
-	if !res.Restricted || reason != "no_method" {
-		t.Fatalf("fixture: restricted %t, reason %q, want no_method", res.Restricted, reason)
+	if _, v, err := f.a.StandingFor(org, id, mfa.EnrollFactor); err != nil || !v.Restricted() || !res.Restricted || reason != "no_method" {
+		t.Fatalf("fixture: restricted %t at the org (%v), reason %q, want no_method", res.Restricted, err, reason)
 	}
-	if _, err := f.a.BeginTOTP(t.Context(), id, mfa.TransportPQ); !errors.Is(err, ErrCredentialLimit) {
-		t.Fatalf("a session restricted for %q, at the cap, began an enrolment: %v, want ErrCredentialLimit", reason, err)
+	if _, err := f.a.BeginTOTP(org, id, mfa.TransportPQ); !errors.Is(err, ErrCredentialLimit) {
+		t.Fatalf("a session restricted for %q at its org, at the cap, began an enrolment: %v, want ErrCredentialLimit", reason, err)
+	}
+	ctx := accountLanding(t.Context())
+	if _, v, err := f.a.StandingFor(ctx, id, mfa.EnrollFactor); err != nil || v.Restricted() {
+		t.Fatalf("fixture: the session is restricted at the account landing (%v)", err)
+	}
+	if _, err := f.a.BeginTOTP(ctx, id, mfa.TransportPQ); !errors.Is(err, ErrCredentialLimit) {
+		t.Fatalf("at the account landing, at the cap, the session began an enrolment: %v, want ErrCredentialLimit", err)
+	}
+	if err := f.a.UnlinkExternal(WithIdentity(ctx, id), f.u.ID, "github", "subject-0000"); err != nil {
+		t.Fatalf("at the account landing, the session could not disconnect a link: %v", err)
 	}
 }

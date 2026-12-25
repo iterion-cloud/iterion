@@ -53,6 +53,10 @@ let signupMode: "open" | "invite_only";
 // invited team when the server honoured the invitation, a personal one when
 // an open sign-up registered without reading it.
 let registerTeam: string;
+// challengeRegistration makes the registration answer as the server does
+// for an invitation into a team whose requirement the fresh account's
+// mailbox meets: 403 mfa_required with a challenge, and no session.
+let challengeRegistration: boolean;
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 
@@ -64,6 +68,7 @@ beforeEach(() => {
   me = identity;
   signupMode = "invite_only";
   registerTeam = "t9";
+  challengeRegistration = false;
   lookup = () => json(invitation);
   useServerInfoStore.setState({ info: { mode: "cloud" } as ServerInfo });
   vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
@@ -77,6 +82,11 @@ beforeEach(() => {
     if (path === "/api/auth/invitations/lookup") return lookup();
     if (path === "/api/auth/register") {
       registered.push(JSON.parse(String(init?.body)));
+      if (challengeRegistration) {
+        return json({ error: "auth: second factor required", error_code: "mfa_required", challenge: {
+          ticket: "registration-ticket", expires_at: new Date(Date.now() + 600_000).toISOString(), methods: ["email_otp"],
+          factors: [{ id: "mailbox", kind: "email_otp" }] } }, 403);
+      }
       signedIn = true;
       return json({ user, active_org_id: "o9", active_team_id: registerTeam, active_role: "member" });
     }
@@ -150,6 +160,19 @@ describe("registering through an invitation link", () => {
     expect(calls).not.toContain("POST /api/auth/invitations/accept");
     expect(calls.filter((c) => c === "GET /api/auth/invitations/lookup")).toHaveLength(1);
     expect(screen.queryByText(/already accepted/i)).toBeNull();
+  }, 15000);
+
+  it("hands a challenged registration to the sign-in verification", async () => {
+    challengeRegistration = true;
+    openLogin(LINK);
+    const email = (await screen.findByPlaceholderText("Email", {}, { timeout: 6000 })) as HTMLInputElement;
+    await waitFor(() => expect(email.value).toBe("invitee@example.test"));
+    fireEvent.change(screen.getByPlaceholderText("Password"), { target: { value: "correct-horse" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create account" }));
+    await screen.findByRole("heading", { name: "Verify your sign-in" }, { timeout: 8000 });
+    expect(screen.getByRole("button", { name: "Send code" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Team page" })).toBeNull();
+    expect(calls).not.toContain("GET /api/auth/me/team/t9");
   }, 15000);
 
   it("shows a refused invitation instead of opening the form", async () => {

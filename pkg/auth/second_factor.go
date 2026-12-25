@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"sync"
@@ -287,6 +288,13 @@ func (s *Service) challenge(ctx context.Context, r mfa.Request, d mfa.Decision) 
 		// The ticket offers what it would accept: an answer that completes
 		// the sign-in or continues it (mfa.Answerable).
 		ids, _ := s.records.factors.Answerable(b, r)
+		if len(ids) == 0 {
+			// The gate asks and no answer completes the sign-in or
+			// continues it within the offer's bound (mfa.MaxFurtherAnswers):
+			// the sign-in is refused, and no ticket that accepts nothing is
+			// issued.
+			return fmt.Errorf("%w: the sign-in asks a second answer and none can be offered", ErrPolicyNotMet)
+		}
 		var candidates []mfa.Credential
 		for _, c := range current.Credentials {
 			if slices.Contains(ids, c.ID) {
