@@ -4,24 +4,22 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
 )
 
-// dispatchBound is how long a witness waits for a sandbox dispatch it drove
-// to return. It bounds a HANG, not a slow machine: a dispatch here spawns a
-// process, and the seed of a 40 000-turn session runs the whole compaction
-// pass the channel's bound needs — 3.6 s unexercised by the race detector,
-// past a minute under `go test -race` on a loaded box, where 60 s failed the
-// witness of a refusal that was working. What it has to catch is the abort
-// that never returns, which no margin makes finite.
+// dispatchBound is one budget for seed preparation, runner I/O and cleanup.
+// A timeout alone cannot tell a slow compaction from a stuck abort (#3405).
 const dispatchBound = 300 * time.Second
 
 // A session slot is ONE conversation two nodes share. Across the sandbox
@@ -171,40 +169,139 @@ func TestClawExecutorCompact_FindsASlotNodesConversation(t *testing.T) {
 	}
 }
 
-// firstDispatchedEnvelope sends one task through b's real sandbox dispatch to
-// a runner that keeps the first envelope and never answers, and returns that
-// envelope.
-//
-// The dispatch is driven on its own goroutine and WAITED FOR under a bound:
-// the launcher's abort path (Kill then Wait) does not always return — a pipe
-// the runner still holds keeps Wait blocked — so a dispatch that strands must
-// redden the witness that drove it, on its own assertion, instead of hanging
-// the package until the 10-minute test timeout takes every other test in it
-// down with no indication of which one stalled.
-func firstDispatchedEnvelope(t *testing.T, b *ClawBackend, ctx context.Context, task delegate.Task) delegate.Envelope {
-	t.Helper()
-	captured := filepath.Join(t.TempDir(), "first.ndjson")
-	task.Sandbox = &taskCaptureSandbox{path: captured}
-	done := make(chan error, 1)
+// dispatchTiming reports the intervals between the two observable Command
+// calls. The first is requested after sessionSeedForCrossing. The second
+// sweeps the node session after the runner has ended. A delayed timeout
+// reader must ignore milestones that came after the timer fired.
+func (s *taskCaptureSandbox) dispatchTiming(start, end time.Time) string {
+	runner := s.runner.Load()
+	if runner == nil || runner.After(end) {
+		return fmt.Sprintf("preparation (includes session seed)=%s, runner command not reached", end.Sub(start))
+	}
+	cleanup := s.cleanup.Load()
+	if cleanup == nil || cleanup.After(end) {
+		return fmt.Sprintf("preparation=%s, runner command and I/O=%s, cleanup not reached", runner.Sub(start), end.Sub(*runner))
+	}
+	return fmt.Sprintf("preparation=%s, runner command and I/O=%s, cleanup=%s", runner.Sub(start), cleanup.Sub(*runner), end.Sub(*cleanup))
+}
+
+func TestSandboxDispatchTimingUsesThePhaseAtExpiry(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		s := &taskCaptureSandbox{}
+		start := time.Now()
+		// Record both commands before inspecting the earlier deadlines,
+		// as when the timeout reader was itself starved of CPU.
+		time.Sleep(3 * time.Second)
+		s.Command(t.Context(), []string{"iterion", "__claw-runner"}, sandbox.ExecOpts{})
+		time.Sleep(2 * time.Second)
+		s.Command(t.Context(), []string{"sh", "-c", "iterion-node-session"}, sandbox.ExecOpts{})
+		for _, tc := range []struct {
+			after time.Duration
+			want  string
+		}{
+			{time.Second, "runner command not reached"},
+			{4 * time.Second, "runner command and I/O=1s, cleanup not reached"},
+			{6 * time.Second, "preparation=3s, runner command and I/O=2s, cleanup=1s"},
+		} {
+			if got := s.dispatchTiming(start, start.Add(tc.after)); !strings.Contains(got, tc.want) {
+				t.Errorf("at %s got %q, want %q", tc.after, got, tc.want)
+			}
+		}
+	})
+}
+
+type dispatchResult struct {
+	end time.Time
+	err error
+}
+
+// A busy test goroutine can wake with both the result and timer ready.
+// Judge the return time recorded by the dispatcher, even if select picked
+// the timer. A missing result and a late one both miss the same deadline.
+func awaitDispatch(done <-chan dispatchResult, deadline time.Time) dispatchResult {
+	var result dispatchResult
+	select {
+	case result = <-done:
+	case <-time.After(time.Until(deadline)):
+		select {
+		case result = <-done:
+		default:
+		}
+	}
+	if result.end.After(deadline) {
+		return dispatchResult{}
+	}
+	return result
+}
+
+func TestSandboxDispatchDelayedReader(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		done := make(chan dispatchResult, 1)
+		// Exercise both choices of select when the reader wakes late.
+		for range 64 {
+			deadline := time.Now().Add(dispatchBound)
+			done <- dispatchResult{end: deadline}
+			time.Sleep(dispatchBound + time.Second)
+			if awaitDispatch(done, deadline).end.IsZero() {
+				t.Fatal("discarded an on-time return")
+			}
+		}
+		deadline := time.Now().Add(-time.Nanosecond)
+		done <- dispatchResult{end: time.Now()}
+		if !awaitDispatch(done, deadline).end.IsZero() {
+			t.Error("accepted a late return")
+		}
+		if !awaitDispatch(done, deadline).end.IsZero() {
+			t.Error("accepted a dispatch that never returned")
+		}
+	})
+}
+
+func boundedSandboxDispatch(ctx context.Context, b *ClawBackend, task delegate.Task) (time.Time, dispatchResult) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan dispatchResult, 1)
+	start := time.Now()
 	go func() {
 		_, err := b.executeViaSandboxRunner(ctx, task)
-		done <- err
+		done <- dispatchResult{time.Now(), err}
 	}()
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Fatal("a runner that never answers must fail the dispatch")
-		}
-	case <-time.After(dispatchBound):
-		t.Fatalf("the dispatch did not return in %s — it is stranded in its abort, so the node neither answers nor fails", dispatchBound)
+	return start, awaitDispatch(done, start.Add(dispatchBound))
+}
+
+// firstDispatchedLine drives the real sandbox dispatch under one bound.
+// The runner keeps the first envelope and never answers. A captured line
+// alone is insufficient: the launcher must also return from Kill and Wait.
+func firstDispatchedLine(t *testing.T, b *ClawBackend, ctx context.Context, task delegate.Task) []byte {
+	t.Helper()
+	s := &taskCaptureSandbox{path: filepath.Join(t.TempDir(), "first.ndjson")}
+	task.Sandbox = s
+	start, result := boundedSandboxDispatch(ctx, b, task)
+	if result.end.IsZero() {
+		t.Fatalf("dispatch bound of %s expired: %s", dispatchBound, s.dispatchTiming(start, start.Add(dispatchBound)))
 	}
-	line, err := os.ReadFile(captured)
+	t.Logf("dispatch timing: %s", s.dispatchTiming(start, result.end))
+	if result.err == nil {
+		t.Fatal("a runner that never answers must fail the dispatch")
+	}
+	if s.cleanup.Load() == nil {
+		t.Fatal("dispatch returned without requesting the node session sweep")
+	}
+	line, err := os.ReadFile(s.path)
 	if err != nil {
 		t.Fatalf("read what the runner received: %v", err)
 	}
+	return line
+}
+
+func firstDispatchedEnvelope(t *testing.T, b *ClawBackend, ctx context.Context, task delegate.Task) delegate.Envelope {
+	t.Helper()
+	line := firstDispatchedLine(t, b, ctx, task)
 	var env delegate.Envelope
 	if err := json.Unmarshal(line, &env); err != nil {
-		t.Fatalf("decode the runner's first envelope %q: %v", line, err)
+		t.Fatalf("decode the runner's %d-byte first envelope: %v", len(line), err)
 	}
 	return env
 }

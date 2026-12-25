@@ -54,9 +54,11 @@ func unshrinkableSlotConversation() []api.Message {
 
 func requireOversizeSummary(t *testing.T, raw []byte) {
 	t.Helper()
+	start := time.Now()
 	if _, _, err := constrainSessionSnapshotForWire(raw); err == nil || !strings.Contains(err.Error(), "once compacted") {
 		t.Fatalf("want the %d-byte fixture to exceed the budget after compaction, got %v", len(raw), err)
 	}
+	t.Logf("session seed preflight: compaction=%s", time.Since(start))
 }
 
 // The pre-spawn seed reads the SESSION KEY, so for a shared session_slot it
@@ -79,28 +81,10 @@ func TestSandboxSeed_AnOversizeSessionCrossesCompactedNotRefused(t *testing.T) {
 	var logs strings.Builder
 	b := NewClawBackend(NewRegistry(), EventHooks{}, RetryPolicy{},
 		WithClawLogger(iterlog.New(iterlog.LevelInfo, &logs)))
-	captured := filepath.Join(t.TempDir(), "first.ndjson")
-	task := delegate.Task{
+	line := firstDispatchedLine(t, b, ctx, delegate.Task{
 		NodeID: "revise", SessionSlot: "assistant_conversation",
 		Model: "openai/gpt-5", WorkDir: t.TempDir(),
-		Sandbox: &taskCaptureSandbox{path: captured},
-	}
-
-	done := make(chan error, 1)
-	go func() {
-		_, err := b.executeViaSandboxRunner(ctx, task)
-		done <- err
-	}()
-	select {
-	case <-done:
-	case <-time.After(dispatchBound):
-		t.Fatalf("the dispatch did not return in %s — an over-cap seed strands executeViaSandboxRunner in its abort, so the node never answers and never fails", dispatchBound)
-	}
-
-	line, err := os.ReadFile(captured)
-	if err != nil {
-		t.Fatalf("read what the runner received: %v", err)
-	}
+	})
 	if len(line) == 0 {
 		t.Fatal("nothing crossed: the slot's conversation was refused at the channel instead of being compacted onto it, and the crossing is replayed none of it")
 	}
@@ -228,8 +212,9 @@ func TestSandboxSeed_AnUnboundableSessionIsLeftBehindNotFailed(t *testing.T) {
 		t.Fatalf("the runner's first envelope is %q, want %q — a snapshot the channel cannot carry went onto it anyway", env.Type, delegate.EnvelopeTask)
 	}
 	if !strings.Contains(logs.String(), "spawned without its replayed conversation") ||
+		!strings.Contains(logs.String(), "once compacted") ||
 		!strings.Contains(logs.String(), fmt.Sprint(len(raw))) {
-		t.Errorf("the refused replay is unreported, or does not name the %d bytes left behind: %q", len(raw), logs.String())
+		t.Errorf("want the refusal to report that the %d-byte history still exceeded the budget once compacted and was left behind", len(raw))
 	}
 }
 
@@ -807,19 +792,13 @@ func TestSandboxDispatch_ATaskOverTheChannelLineFailsBeforeAnyRunnerExists(t *te
 			// Bounded, because the failure this guards against is a dispatch
 			// that never returns: refused after the spawn, the same line cap
 			// lands on Kill + Wait with a runner still holding the channel.
-			dispatched := make(chan error, 1)
-			go func() {
-				_, err := b.executeViaSandboxRunner(
-					withRuntimeContext(context.Background(), runID, newNodeSessionStore()), task)
-				dispatched <- err
-			}()
-			var err error
-			select {
-			case err = <-dispatched:
-			case <-time.After(dispatchBound):
+			ctx := withRuntimeContext(context.Background(), runID, newNodeSessionStore())
+			_, result := boundedSandboxDispatch(ctx, b, task)
+			if result.end.IsZero() {
 				t.Fatalf("the dispatch of a task over the %d-byte line cap did not return in %s: the node neither answers nor fails",
 					delegate.MaxEnvelopeLineBytes, dispatchBound)
 			}
+			err := result.err
 			if err == nil {
 				t.Fatalf("a task over the %d-byte line cap was dispatched", delegate.MaxEnvelopeLineBytes)
 			}

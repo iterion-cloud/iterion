@@ -32,22 +32,7 @@ func (l *fileLock) Unlock() error {
 	return l.fl.Unlock()
 }
 
-// lockRun acquires an exclusive lock on <runDir>/.lock.
-// The OS releases it if the process crashes.
-func lockRun(runDir, label string) (RunLock, error) {
-	if err := os.MkdirAll(runDir, dirPerm); err != nil {
-		return nil, fmt.Errorf("store: mkdir for lock: %w", err)
-	}
-	return lockFile(filepath.Join(runDir, ".lock"), label)
-}
-
-// lockFile is the shared primitive used by lockRun and the exported
-// AcquireFileLock. It locks an exact path (caller is responsible for
-// ensuring the parent directory exists).
-func lockFile(path, label string) (RunLock, error) {
-	if err := os.MkdirAll(filepath.Dir(path), dirPerm); err != nil {
-		return nil, fmt.Errorf("store: mkdir for lock: %w", err)
-	}
+func lockFileInExistingDir(path, label string) (RunLock, error) {
 	fl := flock.New(path, flock.SetPermissions(filePerm))
 	ok, err := fl.TryLock()
 	if err != nil {
