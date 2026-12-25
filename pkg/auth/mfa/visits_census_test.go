@@ -33,16 +33,21 @@ var countsItsOwnVisits = map[string]string{
 // the package's sources and judges each expression by its type, whatever
 // its spelling (a field, an alias, a parameter, a slice expression): a
 // walk is a range over a []Credential, a for loop bounded by its len, or a
-// call of a function declared outside the package (slices, sort, a
-// vendored helper) that takes one. A walk is reported by
-// visited(len(<the list it walks>)) earlier in its block, since the
-// block's previous walk, or, for a call given a predicate, by a predicate
-// whose first statement is a visited call, resolved through the type
-// information (a method value names its own type's method). A helper of
-// the package that takes the list is judged at its own walks. A walk the
-// hook does not see is work TestOfferSearchWorkIsLinearInCredentials and
+// call that takes one of a function declared outside the package (slices,
+// sort, a vendored helper) or of a function value (a variable, a parameter
+// or a field holding a function), whose body the census cannot read. A
+// walk is reported by visited(len(<the list it walks>)) earlier in its
+// block, since the block's previous walk and with no assignment to that
+// list (or to the value it is read from) in between, or, for a call given
+// a predicate, by a predicate whose first statement is a visited call,
+// resolved through the type information (a method value names its own
+// type's method). A helper of the package that takes the list is judged at
+// its own walks. A walk the hook does not see is work
+// TestOfferSearchWorkIsLinearInCredentials and
 // TestPolicyResolutionWorkIsLinearInLinks cannot measure; a walk reported
-// with too few visits is work they undercount.
+// with too few visits is work they undercount. The census fails when it
+// cannot type-check the standard library: an untyped expression is no
+// walk, so a partial type check would judge fewer walks.
 func TestEveryCredentialWalkReportsItsVisits(t *testing.T) {
 	c := typeCheckPackage(t)
 	walks, unreported := 0, 0
@@ -85,6 +90,13 @@ func TestEveryCredentialWalkReportsItsVisits(t *testing.T) {
 					}
 					if len(ws) > 0 {
 						licence = map[string]bool{}
+					}
+					for _, target := range c.assigned(s) {
+						for l := range licence {
+							if l == target || strings.HasPrefix(l, target+".") || strings.HasPrefix(l, target+"[") {
+								delete(licence, l)
+							}
+						}
 					}
 				}
 				return true
@@ -134,8 +146,12 @@ func typeCheckPackage(t *testing.T) *census {
 		t.Fatal(err)
 	}
 	c.info = &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}}
-	conf := types.Config{Importer: stdOrEmpty{std: importer.ForCompiler(c.fset, "source", nil), empty: map[string]*types.Package{}}, Error: func(error) {}}
+	imports := &stdOrEmpty{std: importer.ForCompiler(c.fset, "source", nil), empty: map[string]*types.Package{}}
+	conf := types.Config{Importer: imports, Error: func(error) {}}
 	c.pkg, _ = conf.Check("github.com/iterion-cloud/iterion/pkg/auth/mfa", c.fset, c.files, c.info)
+	if len(imports.failed) > 0 {
+		t.Fatalf("the census cannot type-check the standard library, so it would judge fewer walks: %s", strings.Join(imports.failed, "; "))
+	}
 	credential := c.pkg.Scope().Lookup("Credential")
 	if credential == nil {
 		t.Fatal("the type check did not declare Credential")
@@ -152,15 +168,21 @@ func typeCheckPackage(t *testing.T) *census {
 }
 
 // stdOrEmpty imports the standard library from source and any other
-// package as an empty one.
+// package as an empty one, and records each standard-library import that
+// fails.
 type stdOrEmpty struct {
-	std   types.Importer
-	empty map[string]*types.Package
+	std    types.Importer
+	empty  map[string]*types.Package
+	failed []string
 }
 
-func (i stdOrEmpty) Import(path string) (*types.Package, error) {
+func (i *stdOrEmpty) Import(path string) (*types.Package, error) {
 	if first, _, _ := strings.Cut(path, "/"); !strings.Contains(first, ".") {
-		return i.std.Import(path)
+		p, err := i.std.Import(path)
+		if err != nil {
+			i.failed = append(i.failed, path+": "+err.Error())
+		}
+		return p, err
 	}
 	if p, ok := i.empty[path]; ok {
 		return p, nil
@@ -346,7 +368,33 @@ func (c *census) directWalks(s ast.Stmt) []walk {
 	return out
 }
 
-// outside reports a call of a function declared outside this package, or
+// assigned lists the expressions statement s assigns, anywhere inside it
+// (a nested block or function literal included): the left side of an
+// assignment, an increment or decrement, a range's key and value.
+func (c *census) assigned(s ast.Stmt) []string {
+	var out []string
+	ast.Inspect(s, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.AssignStmt:
+			for _, l := range x.Lhs {
+				out = append(out, c.print(ast.Unparen(l)))
+			}
+		case *ast.IncDecStmt:
+			out = append(out, c.print(ast.Unparen(x.X)))
+		case *ast.RangeStmt:
+			for _, l := range []ast.Expr{x.Key, x.Value} {
+				if l != nil {
+					out = append(out, c.print(ast.Unparen(l)))
+				}
+			}
+		}
+		return true
+	})
+	return out
+}
+
+// outside reports a call of a function declared outside this package, of
+// a function value (its body is not a declaration the census reads), or
 // of one the type check cannot resolve (another module's API); builtins,
 // conversions and this package's functions are not.
 func (c *census) outside(call *ast.CallExpr) bool {
@@ -358,6 +406,8 @@ func (c *census) outside(call *ast.CallExpr) bool {
 		return false
 	case *types.Func:
 		return obj.Pkg() != c.pkg
+	case *types.Var:
+		return true
 	case nil:
 		_, local := ast.Unparen(call.Fun).(*ast.FuncLit)
 		return !local
