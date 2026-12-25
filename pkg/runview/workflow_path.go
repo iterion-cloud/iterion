@@ -97,11 +97,12 @@ func botsPathsFromEnv() []string {
 // BotIDForRun resolves the bot identity a run's bot-scoped memory should be
 // keyed on, matching what the LAUNCH used.
 //
-// The identity a run carries depends on how it was launched, and only cloud
-// persists it:
-//   - cloud stamps BotID on the run document (CreateQueuedRun);
-//   - a studio launch passes the catalog bot id to the executor but persists
-//     nothing;
+// The identity a run carries depends on how it was launched:
+//   - cloud stamps BotID on the queued run document its launch persists
+//     (cloudpublisher.Publisher.SubmitLaunch);
+//   - a studio launch persists it too: in process, launchPreimage stamps
+//     ResolveBotID's answer; queued by the pipeline, queuedLaunch keeps the
+//     launch's BotID;
 //   - `iterion run` passes nothing, and the executor falls back to the
 //     workflow's own name.
 //
