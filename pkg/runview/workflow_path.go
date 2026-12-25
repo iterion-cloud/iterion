@@ -99,7 +99,8 @@ func botsPathsFromEnv() []string {
 //
 // The identity a run carries depends on how it was launched, and only cloud
 // persists it:
-//   - cloud stamps BotID on the run document (CreateQueuedRun);
+//   - cloud stamps BotID on the queued run document its launch persists
+//     (cloudpublisher.Publisher.SubmitLaunch);
 //   - a studio launch passes the catalog bot id to the executor but persists
 //     nothing;
 //   - `iterion run` passes nothing, and the executor falls back to the

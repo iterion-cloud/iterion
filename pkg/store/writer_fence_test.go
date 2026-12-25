@@ -34,7 +34,6 @@ var fsWriterFenceRefusals = map[string]struct {
 	err    error
 	reason string
 }{
-	"CreateQueuedRun":  {fs.ErrExist, "creates a historical run under an unused ID only"},
 	"CreateRun":        {fs.ErrExist, "creates a historical run under an unused ID only"},
 	"DeleteDecidedRun": {store.ErrRunNotFound, "a decided-only delete answers before any header read: no deletion marker stands under the run's ID, so nothing is removed"},
 }
