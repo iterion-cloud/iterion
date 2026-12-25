@@ -59,7 +59,19 @@ func newRunScopeServer(t *testing.T) (*Server, *tenantGuardStore) {
 		}
 	}
 	guard := &tenantGuardStore{FilesystemRunStore: realStore, runTenant: "tenant-A"}
+	// Shutdown follows srv.runs, so stop the service we displace here.
+	// newTestServer's stream owner also belongs to that first service.
+	// Join the guarded store's replay and terminal poll before its service
+	// stops the file tailer and the second TempDir is removed (#3609).
+	srv.runs.Stop(t.Context())
 	srv.runs = newTestRunviewService(t, srv.cfg.StoreDir, runview.WithStore(guard))
+	streams := &testOwnedRunStreams{Source: srv.runs.StreamSource()}
+	runview.WithStreamSource(streams)(srv.runs)
+	t.Cleanup(func() {
+		if err := streams.Close(); err != nil {
+			t.Errorf("join guarded run streams: %v", err)
+		}
+	})
 
 	mem := identity.NewMemoryStore()
 	if _, err := mem.CreateOrg(ctx, identity.Org{ID: "org-1", Name: "Org One"}); err != nil {

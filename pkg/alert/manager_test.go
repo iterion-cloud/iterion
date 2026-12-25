@@ -2,9 +2,11 @@ package alert
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/store"
@@ -272,8 +274,121 @@ func TestStartStopTicker(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	m.Start(ctx)
-	m.Stop() // must not panic / double-close
-	m.Stop()
+	for range 2 {
+		if err := m.Stop(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestStopBeforeStart(t *testing.T) {
+	m := NewManager()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := m.Stop(ctx); err != nil {
+		t.Fatalf("no poll to join: %v", err)
+	}
+	m.Start(t.Context())
+	m.pollMu.Lock()
+	defer m.pollMu.Unlock()
+	if m.pollDone != nil {
+		t.Fatal("Start admitted a poll after Stop")
+	}
+}
+
+// The poll's run_health write is synchronous. A successful Stop must
+// join it before its owner can remove the store.
+func TestStopJoinsPollStoreWrite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		entered, release, written := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		finish := sync.OnceFunc(func() { close(release) })
+		defer finish()
+		m := NewManager(WithStallTimeout(time.Second), WithStoreSink(func(Alert, store.RunObservation, bool) {
+			close(entered)
+			<-release
+			close(written)
+		}))
+		m.Observe(store.Event{RunID: "r", Type: store.EventNodeStarted, Timestamp: time.Now()})
+		m.Start(t.Context())
+		select {
+		case <-entered:
+		case <-time.After(time.Minute):
+			t.Fatal("poll never reached its store write")
+		}
+		stopped := make(chan error, 1)
+		go func() { stopped <- m.Stop(t.Context()) }()
+		synctest.Wait()
+		select {
+		case err := <-stopped:
+			t.Fatalf("Stop returned with the poll's store write still blocked: %v", err)
+		default:
+		}
+		finish()
+		if err := <-stopped; err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-written:
+		default:
+			t.Fatal("Stop returned before the poll's store write completed")
+		}
+	})
+}
+
+// Each Start can have a separate lifetime. Neither a cancelled Stop nor
+// the first poll finishing can discharge the second poll's write.
+func TestStopJoinsEveryPollAfterTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		entered := make(chan string, 2)
+		gates := map[string]chan struct{}{"first": make(chan struct{}), "second": make(chan struct{})}
+		m := NewManager(WithStallTimeout(time.Second), WithStoreSink(func(a Alert, _ store.RunObservation, _ bool) {
+			entered <- a.RunID
+			<-gates[a.RunID]
+		}))
+		for _, id := range []string{"first", "second"} {
+			m.Observe(store.Event{RunID: id, Type: store.EventNodeStarted, Timestamp: time.Now()})
+			m.Start(t.Context())
+			select {
+			case got := <-entered:
+				if got != id {
+					t.Fatalf("poll fired for %q, want %q", got, id)
+				}
+			case <-time.After(time.Minute):
+				t.Fatalf("poll never reached its store write for %q", id)
+			}
+		}
+		m.SignalStop()
+		if bail, err := m.Register("r", mustObs(t, "r", "later"), newLane()); !errors.Is(err, ErrNotRegistered) || bail != nil {
+			t.Errorf("registration after SignalStop = (%v, %v), want refused", bail, err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if err := m.Stop(ctx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("Stop with both polls blocked = %v, want deadline exceeded", err)
+		}
+		waiting := make(chan error, 1)
+		go func() { waiting <- m.Stop(t.Context()) }()
+		close(gates["first"])
+		synctest.Wait()
+		select {
+		case err := <-waiting:
+			close(gates["second"])
+			t.Fatalf("concurrent Stop returned with one poll still blocked: %v", err)
+		default:
+		}
+		cancelled, stop := context.WithCancel(t.Context())
+		stop()
+		if err := m.Stop(cancelled); !errors.Is(err, context.Canceled) {
+			t.Errorf("Stop with one poll blocked = %v, want cancellation", err)
+		}
+		close(gates["second"])
+		if err := <-waiting; err != nil {
+			t.Fatal(err)
+		}
+		if err := m.Stop(cancelled); err != nil {
+			t.Errorf("Stop on a joined manager = %v, want nil", err)
+		}
+	})
 }
 
 // A budget_warning on a dimension with no used/limit pair (cost_usd_unpriced:

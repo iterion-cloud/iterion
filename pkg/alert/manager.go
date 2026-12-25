@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/deeplink"
@@ -79,8 +78,6 @@ type Manager struct {
 	baseURL         string
 	runLookup       func(runID string, obs store.RunObservation, registered bool) (name string, ok bool)
 	humanWaitLookup func(ctx context.Context, runID string, obs store.RunObservation, registered bool, now time.Time) bool
-	humanWaitCtx    context.Context
-	humanWaitCancel context.CancelFunc
 	now             func() time.Time
 	// storeSink, when set, receives every fired alert with its captured
 	// registration so the host can persist a store-event twin
@@ -95,12 +92,14 @@ type Manager struct {
 	// otherwise. It is the carrier unbound and wrapper consumers read.
 	legacyAlertPublish func(store.Event)
 
-	// stopped refuses new registrations once Stop ran; dispatches admitted
-	// before Stop complete against their captured deliveries (F13).
-	stopped atomic.Bool
-
-	stopOnce sync.Once
-	stop     chan struct{}
+	// The poll and its human-wait lookups share a stop signal. Keep
+	// poll accounting off mu so a lookup doing store I/O under mu cannot
+	// block Stop from checking its deadline.
+	pollCtx    context.Context
+	cancelPoll context.CancelFunc
+	pollMu     sync.Mutex
+	pollers    int
+	pollDone   chan struct{} // nil while no poller is running
 }
 
 // Option configures a Manager.
@@ -165,14 +164,14 @@ func WithLegacyAlertPublish(fn func(store.Event)) Option {
 
 // NewManager builds a Manager. Call Start to begin stall polling.
 func NewManager(opts ...Option) *Manager {
-	waitCtx, waitCancel := context.WithCancel(context.Background())
+	pollCtx, cancelPoll := context.WithCancel(context.Background())
 	m := &Manager{
-		runs:         make(map[string]*runState),
-		humanWaitCtx: waitCtx, humanWaitCancel: waitCancel,
+		runs:          make(map[string]*runState),
+		pollCtx:       pollCtx,
+		cancelPoll:    cancelPoll,
 		stallTimeout:  DefaultStallTimeout,
 		notifyTimeout: defaultNotifyTimeout,
 		now:           time.Now,
-		stop:          make(chan struct{}),
 	}
 	for _, opt := range opts {
 		opt(m)
@@ -213,10 +212,9 @@ func (m *Manager) Register(runID string, obs store.RunObservation, lane Observed
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	// The refusal is checked UNDER the lock: Stop/ReleaseAll between an
-	// unlocked check and the insert would otherwise leave a live bail after
-	// shutdown (F4).
-	if m.stopped.Load() {
+	// Check under the lock: SignalStop/ReleaseAll between an unlocked
+	// check and the insert would leave a live bail after shutdown (F4).
+	if m.pollCtx.Err() != nil {
 		return nil, fmt.Errorf("register %s: %w", runID, ErrNotRegistered)
 	}
 	existed := m.runs[runID] != nil
@@ -406,7 +404,7 @@ func (rs *runState) closeBailsLocked() {
 }
 
 // ReleaseAll ends every registration the manager holds. The host calls it
-// after the live event streams ended (detection stops earlier, at Stop, and
+// after the live event streams ended (detection stops at SignalStop, and
 // in-flight dispatches keep publishing against their captured lanes until
 // the lanes close here — publishes after this refuse, F13).
 func (m *Manager) ReleaseAll() {
@@ -576,8 +574,20 @@ func (m *Manager) deliverLocked(a Alert, rs *runState) delivery {
 
 // Start launches the background poll goroutine that fires stall alerts
 // and reaps long-terminal run state. It returns immediately; the loop
-// stops when ctx is cancelled or Stop is called.
+// stops when ctx is cancelled or SignalStop is called. A Start after
+// SignalStop does nothing.
 func (m *Manager) Start(ctx context.Context) {
+	m.pollMu.Lock()
+	if m.pollCtx.Err() != nil {
+		m.pollMu.Unlock()
+		return
+	}
+	if m.pollers == 0 {
+		m.pollDone = make(chan struct{})
+	}
+	m.pollers++
+	m.pollMu.Unlock()
+
 	interval := m.stallTimeout / 2
 	if m.stallTimeout <= 0 {
 		// Stall disabled — still poll (slowly) to reap terminal state.
@@ -590,13 +600,22 @@ func (m *Manager) Start(ctx context.Context) {
 		interval = 30 * time.Second
 	}
 	go func() {
+		defer func() {
+			m.pollMu.Lock()
+			m.pollers--
+			if m.pollers == 0 {
+				close(m.pollDone)
+				m.pollDone = nil
+			}
+			m.pollMu.Unlock()
+		}()
 		t := time.NewTicker(interval)
 		defer t.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-m.stop:
+			case <-m.pollCtx.Done():
 				return
 			case <-t.C:
 				m.checkStalls(m.now())
@@ -605,13 +624,36 @@ func (m *Manager) Start(ctx context.Context) {
 	}()
 }
 
-// Stop terminates the stall-polling goroutine and turns registrations
-// away (F13): detection is off, but alerts already admitted keep their
-// captured routes — the host releases the lanes at ReleaseAll, after the
-// live event streams ended.
-func (m *Manager) Stop() {
-	m.stopped.Store(true)
-	m.stopOnce.Do(func() { m.humanWaitCancel(); close(m.stop) })
+// SignalStop turns away new registrations and stops detection without
+// waiting for a poll's store write. Admitted alerts keep their captured
+// routes until the host releases the lanes at ReleaseAll (F13).
+func (m *Manager) SignalStop() {
+	m.cancelPoll()
+}
+
+// Stop signals shutdown and joins every poll started by Start, including
+// its synchronous store writes. A caller that runs out of time can wait
+// again with a fresh context. Observe calls belong to their producers.
+func (m *Manager) Stop(ctx context.Context) error {
+	m.SignalStop()
+	m.pollMu.Lock()
+	done := m.pollDone
+	m.pollMu.Unlock()
+	if done == nil {
+		return nil
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		// Prefer a completed join if cancellation raced it.
+		select {
+		case <-done:
+			return nil
+		default:
+			return ctx.Err()
+		}
+	}
 }
 
 // checkStalls fires a stall alert for every non-terminal run whose last
@@ -655,7 +697,7 @@ func (m *Manager) checkStalls(now time.Time) []delivery {
 		if m.humanWaitLookup != nil {
 			// Store I/O must not hold the event observer's mutex. Stop cancels a
 			// blocked lookup; failure/no proof leaves stall detection armed.
-			ctx, cancel := context.WithTimeout(m.humanWaitCtx, 5*time.Second)
+			ctx, cancel := context.WithTimeout(m.pollCtx, 5*time.Second)
 			waiting = m.humanWaitLookup(ctx, c.id, c.obs, c.registered, now)
 			cancel()
 		}
@@ -663,7 +705,7 @@ func (m *Manager) checkStalls(now time.Time) []delivery {
 		rs := m.runs[c.id]
 		// An event or another polling pass may have changed the candidate
 		// while the lookup was in flight. Never notify from that stale view.
-		if m.humanWaitCtx.Err() != nil || rs != c.state || rs.terminal || rs.paused || rs.stallAlerted || !rs.lastProgressAt.Equal(c.progress) || waiting {
+		if m.pollCtx.Err() != nil || rs != c.state || rs.terminal || rs.paused || rs.stallAlerted || !rs.lastProgressAt.Equal(c.progress) || waiting {
 			m.mu.Unlock()
 			continue
 		}

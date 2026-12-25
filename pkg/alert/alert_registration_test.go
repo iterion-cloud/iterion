@@ -128,7 +128,9 @@ func TestRegisterOwnershipTransfer(t *testing.T) {
 	if bail, err := m.Register("r", store.RunObservation{}, newLane()); err == nil || bail != nil {
 		t.Fatalf("unobserved registration = (%v, %v), want refused", bail, err)
 	}
-	m.Stop()
+	if err := m.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	refused := newLane()
 	if bail, err := m.Register("r", obs, refused); err == nil || bail != nil {
 		t.Fatalf("registration after Stop = (%v, %v), want refused", bail, err)
@@ -293,7 +295,9 @@ func TestStopKeepsTheRoutesUntilReleaseAll(t *testing.T) {
 			Timestamp: time.Now(), Data: map[string]any{"dimension": "tokens"}})
 	}()
 	<-lane.entered
-	m.Stop()
+	if err := m.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	if lane.closeCalls != 0 {
 		t.Fatal("Stop closed the registration lane; only ReleaseAll does")
 	}

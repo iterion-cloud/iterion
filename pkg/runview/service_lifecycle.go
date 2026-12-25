@@ -556,6 +556,7 @@ func (s *Service) StopBackground(ctx context.Context) {
 	// Stop does not come through here: it joins every tailer last, after the
 	// runs, so this join never spends the budget the runs' join needs.
 	s.joinSignalledEventTailers(ctx)
+	s.joinAlertPoll(ctx)
 }
 
 // stopBackground is StopBackground; liveEvents false leaves the live event
@@ -569,7 +570,9 @@ func (s *Service) stopBackground(ctx context.Context, liveEvents bool) {
 	// streams end → detection off → ReleaseAll. Releasing first would let a
 	// detection still running depart unregistered (M5).
 	if s.alertManager != nil {
-		s.alertManager.Stop()
+		// Signal now, join after the runs and tailers. A stall write can
+		// itself be waiting on a run that shutdown has yet to cancel.
+		s.alertManager.SignalStop()
 	}
 	if liveEvents {
 		s.stopLiveEvents(ctx)
@@ -581,12 +584,20 @@ func (s *Service) stopBackground(ctx context.Context, liveEvents bool) {
 	s.stopPipelineScheduler()
 }
 
+func (s *Service) joinAlertPoll(ctx context.Context) {
+	if s.alertManager != nil {
+		if err := s.alertManager.Stop(ctx); err != nil {
+			s.logger.Warn("alert poll: shutdown cleanup not joined: %v", err)
+		}
+	}
+}
+
 // Stop cancels every active run and waits for their goroutines to
 // finish, but does not flip persisted statuses or emit any
 // observability event. Use Stop in tests or for a quiet teardown
 // where the caller takes responsibility for the on-disk state. The
-// events tailers end last and are joined within ctx: once Stop returned,
-// none of them writes under the store root.
+// events tailers and stall poll are joined last. If ctx expires before
+// their writes complete, Stop warns and a later Stop can join them.
 //
 // Production shutdown should call Drain instead, which additionally
 // publishes EventRunInterrupted and flips each in-flight run to
@@ -595,6 +606,7 @@ func (s *Service) Stop(ctx context.Context) {
 	s.stopBackground(ctx, true)
 	s.manager.Stop(ctx)
 	s.stopEventTailers(ctx)
+	s.joinAlertPoll(ctx)
 }
 
 // Drain performs a graceful shutdown of every active run:
@@ -602,7 +614,8 @@ func (s *Service) Stop(ctx context.Context) {
 //  1. Sets the draining flag so subsequent Launch / Resume return
 //     runtime.ErrServerDraining.
 //  2. Snapshots active handles and cancels each one.
-//  3. Waits on each handle's done channel up to ctx's deadline.
+//  3. Waits on each handle's done channel, reserving the last 5% of
+//     ctx's remaining time for cleanup when it has a deadline.
 //  4. For each snapshot run still running or cancelled by the local stop,
 //     atomically writes failed_resumable with reason "server drained" and
 //     emits EventRunInterrupted. A verdict the engine already recorded — in
@@ -615,23 +628,43 @@ func (s *Service) Stop(ctx context.Context) {
 // drained run first gets up to liveEventsDrainGrace (within ctx) to end on its
 // own with its run, delivering what the run persisted on its way out; every
 // stream still open then ends with runstream.ErrSourceClosed, and the events
-// tailers are stopped and joined after them.
+// tailers and stall poll are joined after them. These final joins share
+// ctx's original deadline. A pending join at expiry produces a warning.
 //
 // Drain is intended to be called once during process shutdown. After
 // it returns, the service should not be used to launch new work.
 func (s *Service) Drain(ctx context.Context) {
-	s.draining.Store(true)
-	s.stopBackground(ctx, false)
+	var reserve time.Duration
+	if deadline, ok := ctx.Deadline(); ok {
+		reserve = time.Until(deadline) / 20
+	}
+	s.DrainWithCleanupReserve(ctx, reserve)
+}
 
+// DrainWithCleanupReserve is Drain with an explicit share of the deadline
+// set aside for the final joins. A nonpositive reserve leaves the full
+// deadline to the runs. Without a deadline only cancellation bounds waits.
+func (s *Service) DrainWithCleanupReserve(ctx context.Context, reserve time.Duration) {
+	s.draining.Store(true)
+	// Only shorten the wait for runs and their voluntary stream ends.
+	// A scan already writing to the store keeps its original deadline.
+	s.stopBackground(ctx, false)
+	runCtx := ctx
+	if deadline, ok := ctx.Deadline(); ok && reserve > 0 {
+		var cancel context.CancelFunc
+		runCtx, cancel = context.WithDeadline(ctx, deadline.Add(-reserve))
+		defer cancel()
+	}
 	handles := s.manager.Snapshot()
 	drained := make(map[string]bool, len(handles))
 	for _, h := range handles {
 		drained[h.RunID] = true
 	}
 	defer func() {
-		s.liveEvents.awaitRuns(ctx, drained, liveEventsDrainGrace)
+		s.liveEvents.awaitRuns(runCtx, drained, liveEventsDrainGrace)
 		s.stopLiveEvents(ctx)
 		s.stopEventTailers(ctx)
+		s.joinAlertPoll(ctx)
 	}()
 
 	for _, h := range handles {
@@ -641,7 +674,7 @@ func (s *Service) Drain(ctx context.Context) {
 	for _, h := range handles {
 		select {
 		case <-h.Done:
-		case <-ctx.Done():
+		case <-runCtx.Done():
 			// Out of time — record what's still live then bail out.
 			s.markRemainingDrained(handles)
 			return
