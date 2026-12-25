@@ -33,6 +33,9 @@ type LLMRequestInfo struct {
 	Iteration int
 	// CatalogueOnlyCount is RequestInfo's: the tools held off the wire.
 	CatalogueOnlyCount int
+	// ImagesRefused is RequestInfo's: the conversation's tool images the
+	// request replaced with refusal markers on a route that takes none.
+	ImagesRefused int
 }
 
 // LLMResponseInfo describes an LLM response, passed to the OnLLMResponse hook.
@@ -169,10 +172,17 @@ type LLMToolCallInfo struct {
 	// truncates and persists it on the tool_called event so the studio's
 	// per-node Tools tab can render in+out the way Claude Code does.
 	// Empty when the backend can't surface a result (e.g. tool blocked
-	// pre-execution by a lifecycle hook, unknown tool dispatch).
+	// pre-execution by a lifecycle hook, unknown tool dispatch). For an
+	// image tool: on a route that refuses images the refusal the model read
+	// (ToolCallInfo.ImagesRefused), to a text-only program the description
+	// and the image-omitted marker it read — never the image bytes there;
+	// on a route that takes images the tool's output as it returned it.
 	Output   string
 	Duration time.Duration
 	Error    error
+	// ImagesRefused is how many images the route refused (ToolCallInfo's),
+	// persisted on the tool_called event as images_refused.
+	ImagesRefused int
 	// Codemode is a codemode program's report, set on its call's
 	// completion only (ToolCallInfo).
 	Codemode *CodemodeReport
@@ -316,6 +326,7 @@ func toLLMRequestInfo(info RequestInfo) LLMRequestInfo {
 		MessageCount:       info.MessageCount,
 		ToolCount:          info.ToolCount,
 		CatalogueOnlyCount: info.CatalogueOnlyCount,
+		ImagesRefused:      info.ImagesRefused,
 		ReasoningEffort:    info.ReasoningEffort,
 		Timestamp:          info.Timestamp,
 	}
@@ -368,6 +379,7 @@ func toLLMToolCallInfo(info ToolCallInfo) LLMToolCallInfo {
 		Output:          info.Output,
 		Duration:        info.Duration,
 		Error:           info.Error,
+		ImagesRefused:   info.ImagesRefused,
 		Codemode:        info.Codemode,
 	}
 }

@@ -1114,7 +1114,7 @@ func GenerateObjectDirect[T any](ctx context.Context, client api.APIClient, opts
 		if err != nil {
 			return nil, StepResult{}, used, false, err
 		}
-		fireOnRequest(o, len(msgs))
+		fireOnRequest(o, msgs)
 		agg, err = callAndAggregate(ctx, client, req, o)
 		// Reactive context-window recovery at parity with the text loop's
 		// callWithContextRetry: a structured turn can carry the same
@@ -1144,7 +1144,7 @@ func GenerateObjectDirect[T any](ctx context.Context, client api.APIClient, opts
 			if err != nil {
 				return nil, StepResult{}, used, false, err
 			}
-			fireOnRequest(o, len(msgs))
+			fireOnRequest(o, msgs)
 			agg, err = callAndAggregate(ctx, client, req, o)
 		}
 		if err != nil {
