@@ -265,6 +265,12 @@ func (s *scriptedSandbox) Cleanup(context.Context) error { return nil }
 // drains them, so its own exit cannot race a launcher write into an EPIPE.
 func envelopeScript(t *testing.T, preTaskLines int, envs ...delegate.Envelope) (string, string) {
 	t.Helper()
+	path := runnerEnvelopeFile(t, t.TempDir(), envs...)
+	return fmt.Sprintf(`printf '%%s\n' "$1" >&2; head -n %d >/dev/null; cat "$2"; exit 0`, preTaskLines), path
+}
+
+func runnerEnvelopeFile(t *testing.T, dir string, envs ...delegate.Envelope) string {
+	t.Helper()
 	var buf strings.Builder
 	for _, env := range envs {
 		raw, err := json.Marshal(env)
@@ -274,11 +280,11 @@ func envelopeScript(t *testing.T, preTaskLines int, envs ...delegate.Envelope) (
 		buf.Write(raw)
 		buf.WriteByte('\n')
 	}
-	path := filepath.Join(t.TempDir(), "runner-says.ndjson")
+	path := filepath.Join(dir, "runner-says.ndjson")
 	if err := os.WriteFile(path, []byte(buf.String()), 0o600); err != nil {
 		t.Fatalf("write the runner's script: %v", err)
 	}
-	return fmt.Sprintf(`printf '%%s\n' "$1" >&2; head -n %d >/dev/null; cat "$2"; exit 0`, preTaskLines), path
+	return path
 }
 
 func resultEnvelope(t *testing.T, output map[string]any) delegate.Envelope {
