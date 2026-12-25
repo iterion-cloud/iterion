@@ -84,6 +84,20 @@ func TestAnAsOfCensusReplayMeasuresWhatIsLeftThroughVerify(t *testing.T) {
 			if !errors.Is(err, migrate.ErrDrift) {
 				t.Fatalf("a replay with a record written after the census = %v, %v, want ErrDrift (Verify counts %d)", out, err, s.recent)
 			}
+			// The refusal says: run --census, then --apply. The census
+			// still counts no record older than its cutoff; Verify's count
+			// puts the step back to censused, and the apply changes the
+			// recent record without waiting for it to age.
+			census, err := r.Census(ctx, ids)
+			if err != nil || len(census) != 1 || census[0].State != migrate.StateCensused {
+				t.Fatalf("the census after the refusal = %v, %v, want the step censused while Verify counts %d", census, err, s.recent)
+			}
+			if _, err := r.Apply(ctx, ids, migrate.ApplyOptions{}); err != nil || s.recent != 0 {
+				t.Fatalf("the apply after that census left recent=%d: %v", s.recent, err)
+			}
+			if _, err := r.Verify(ctx, ids); err != nil {
+				t.Fatalf("Verify after the apply: %v", err)
+			}
 		})
 	}
 }
