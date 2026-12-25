@@ -19,7 +19,7 @@ var windowsVetEnv = []string{"GOOS=windows", "GOARCH=amd64", "CGO_ENABLED=0"}
 // TestWindowsTestBinariesCompileForWindows type-checks for Windows, from
 // Linux, the test binaries of every package the lane runs (with each run's
 // build tags) and of every package windowsLaneNotPorted keeps out of the
-// lane whose test binary compiles there (notPortedStops), each package once
+// lane whose test binary compiles there (notPortedSuite), each package once
 // more with `iterion_exact`, the tag of the Exact test files, added to its
 // tags (withExactPass): `go vet -mod=vendor` with GOOS=windows and
 // CGO_ENABLED=0. A test file that compiles on Unix alone — an int
@@ -30,7 +30,9 @@ var windowsVetEnv = []string{"GOOS=windows", "GOARCH=amd64", "CGO_ENABLED=0"}
 // does not compile for Windows (notPortedBuild) are left out until their
 // port.
 func TestWindowsTestBinariesCompileForWindows(t *testing.T) {
-	byTags := map[string][]string{}
+	// These two packages have no Windows-only files to put them on
+	// the lane's list, but both used Unix-only syscalls in tests (#4638).
+	byTags := map[string][]string{"": {"./internal/ciguard", "./pkg/runtime"}}
 	for _, r := range windowsLaneRuns(t, readWindowsWorkflow(t)) {
 		key := strings.Join(r.laneTags(), ",")
 		for _, p := range r.patterns {
@@ -38,7 +40,7 @@ func TestWindowsTestBinariesCompileForWindows(t *testing.T) {
 		}
 	}
 	for _, dir := range slices.Sorted(maps.Keys(windowsLaneNotPorted)) {
-		if windowsLaneNotPorted[dir].kind == notPortedStops {
+		if windowsLaneNotPorted[dir].kind == notPortedSuite {
 			byTags[""] = append(byTags[""], "./"+dir)
 		}
 	}

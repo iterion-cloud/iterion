@@ -2,6 +2,8 @@ package tools
 
 import (
 	"context"
+	"errors"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -12,28 +14,26 @@ import (
 // TestExecuteBashWaitDelayOverrideNamesTheKnob is the witness for
 // CLAW_PROC_WAIT_DELAY: a command that exits successfully while a
 // background descendant keeps the output pipe open past the bound. With
-// the override at 100ms the call returns in well under a second (not
-// after the default 2s, and certainly not after the descendant's 30s),
-// the early output survives, and the error NAMES the knob and says the
-// tail may be missing — the DrainCutShort rule for a tool whose answer
-// is the bytes (#2469's split, iterion #2851). A hard-coded bound (the
-// mutation this witnesses against) reddens the elapsed assertion.
+// the override at 100ms, os/exec cuts the drain and the tool reports
+// the WaitDelay of the command it ran. Check both. Timing the whole
+// call also charges Git Bash startup and Windows teardown to the drain
+// (#4655). Hold the pipe for 1s, between the override and the 2s
+// default. With the default or no bound the pipe drains normally, so
+// even a message quoting the requested value cannot pass the test.
 func TestExecuteBashWaitDelayOverrideNamesTheKnob(t *testing.T) {
 	t.Setenv("CLAW_BASH_TIMEOUT", "")
 	t.Setenv("CLAW_PROC_WAIT_DELAY", "100ms")
-	start := time.Now()
 	out, err := ExecuteBash(
 		context.Background(),
-		map[string]any{"command": "echo early; sleep 30 &"},
+		map[string]any{"command": "echo early; sleep 1 &"},
 		permissions.ModeAllow, "",
 	)
-	elapsed := time.Since(start)
 
-	if elapsed > time.Second {
-		t.Errorf("the 100ms drain override did not apply: the call took %s (a hard-coded 2s bound, or none, would show here)", elapsed)
+	if !errors.Is(err, exec.ErrWaitDelay) {
+		t.Fatalf("expected os/exec to cut the drain, got %v (output=%q)", err, out)
 	}
-	if err == nil {
-		t.Fatalf("expected the drain cut to stay an error, got nil (output=%q)", out)
+	if !strings.Contains(err.Error(), "cut 100ms after") {
+		t.Errorf("expected the command's drain bound to be 100ms, got: %v", err)
 	}
 	if !strings.Contains(err.Error(), "CLAW_PROC_WAIT_DELAY") {
 		t.Errorf("the cut error must name the knob, got: %v", err)
