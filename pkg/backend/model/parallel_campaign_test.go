@@ -66,6 +66,7 @@ var serialFamily = map[string]string{
 	"codemode_sandbox_crossing_test.go":     "Setenv",
 	"exact_transport_sandbox_test.go":       "Setenv",
 	"generation_image_acceptance_test.go":   "SetDefault, Setenv",
+	"generation_image_omitted_test.go":      "Setenv",
 	"sandbox_transport_env_test.go":         "Setenv",
 	"output_correction_composition_test.go": "Setenv",
 	"output_correction_control_test.go":     "Setenv",
