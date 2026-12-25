@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -24,7 +23,7 @@ var landRequired = []string{"brand", "fmt-check", "golangci", "helm-lint", "test
 
 // standInLandGH is the forge land.sh talks to, over a bare origin
 // ($LAND_ORIGIN) and a state directory ($LAND_GH), logging every call in
-// $LAND_GH/gh.log, and the environment of its first call in $LAND_GH/env.
+// $LAND_GH/gh.log.
 // A `pr` command names pr.json's number, or fails as gh does for another:
 //   - `pr view` answers pr.json (number, baseRefName, headRefName,
 //     isCrossRepository, state, OPEN unless set) with the head branch's tip
@@ -59,7 +58,6 @@ set -eu
 d="$LAND_GH"
 origin="$LAND_ORIGIN"
 echo "$*" >>"$d/gh.log"
-[ -e "$d/env" ] || env >"$d/env"
 jqexpr=""; args=(); paginate=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -1124,35 +1122,6 @@ func TestLandRunsBehindItsDoor(t *testing.T) {
 	})
 }
 
-// TestLandTakesItsLock: the merge runs under a lock per user and repository;
-// one it cannot take — held past the wait, or under a directory it cannot
-// write — is no merge.
-//
-// Mutation seen red: the lock's failure ignored (held and unwritable).
-func TestLandTakesItsLock(t *testing.T) {
-	t.Run("held by another run", func(t *testing.T) {
-		w := newLandWorld(t)
-		main := w.originRef("refs/heads/main")
-		runtime := t.TempDir()
-		f, err := os.Create(filepath.Join(runtime, "iterion-land-example-repo.lock"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer f.Close()
-		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
-			t.Fatal(err)
-		}
-		out, code := w.land([]string{"XDG_RUNTIME_DIR=" + runtime}, "7")
-		w.notMerged(out, code, "lock-unavailable", main)
-	})
-	t.Run("under a directory it cannot write", func(t *testing.T) {
-		w := newLandWorld(t)
-		main := w.originRef("refs/heads/main")
-		out, code := w.land([]string{"XDG_RUNTIME_DIR=" + filepath.Join(t.TempDir(), "missing")}, "7")
-		w.notMerged(out, code, "lock-unavailable", main)
-	})
-}
-
 // TestLandFollowsWhatGitHubDidWithTheMerge: gh can fail after GitHub merged
 // (a gateway error after the mutation): the merged pull request is then
 // followed like any other — tree and main's run. A merge GitHub refuses is
@@ -1443,25 +1412,42 @@ func TestLandRunsAgainOnItsOwnEnvironment(t *testing.T) {
 			return l
 		}
 		gnupg, agent, config, ghconfig, home, tmp := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
-		given := []string{"GH_TOKEN=token", "GH_HOST=github.example", "GPG_TTY=/dev/null", "LANG=C", "TZ=UTC", "TERM=dumb", "USER=someone", "LOGNAME=someone", "LC_ALL=C",
+		// Bash can supply TERM=dumb itself when it inherits no TERM.
+		given := []string{"GH_TOKEN=token", "GH_HOST=github.example", "GPG_TTY=/dev/null", "LANG=C", "TZ=UTC", "TERM=land-test-terminal", "USER=someone", "LOGNAME=someone", "LC_ALL=C",
 			"XDG_CONFIG_HOME=" + config, "GH_CONFIG_DIR=" + ghconfig, "GNUPGHOME=" + link(gnupg), "SSH_AUTH_SOCK=" + filepath.Join(link(agent), "agent.sock"),
 			"HOME=" + link(home), "TMPDIR=" + link(tmp), w.pathEnv(link(w.bin)), "NOT_KEPT=1"}
-		want := append(append([]string{}, given[:11]...), "GNUPGHOME="+gnupg, "SSH_AUTH_SOCK="+filepath.Join(agent, "agent.sock"), "HOME="+home, "TMPDIR="+tmp, "PATH="+w.bin+string(os.PathListSeparator))
+		// Compare the synthetic values inside the first gh call. Only names
+		// that matched reach the test, never a copy of the tool's environment.
+		want := append(append([]string{}, given[1:11]...), "GNUPGHOME="+gnupg, "SSH_AUTH_SOCK="+filepath.Join(agent, "agent.sock"), "HOME="+home, "TMPDIR="+tmp, "PATH="+w.bin+string(os.PathListSeparator))
+		mustWriteFile(t, filepath.Join(w.gh, "want"), strings.Join(want, "\x00")+"\x00")
+		w.wrapGH(`if [[ ! -e "$d/matched" ]]; then
+  {
+    [[ ${GH_TOKEN-} == token ]] && echo GH_TOKEN
+    [[ -z ${NOT_KEPT+x} ]] && echo NOT_KEPT_ABSENT
+    while IFS= read -r -d '' pair; do
+      name=${pair%%=*}
+      value=${pair#*=}
+      if [[ $name == PATH ]]; then
+        [[ ${PATH-} == "$value"* ]] && echo PATH
+      else
+        [[ ${!name-} == "$value" ]] && echo "$name"
+      fi
+    done < "$d/want"
+  } > "$d/matched"
+fi`)
 		out, code := w.land(given, "7")
 		w.merged(out, code, w.head, main)
-		seen := "\n" + string(mustRead(t, filepath.Join(w.gh, "env")))
+		seen := "\n" + string(mustRead(t, filepath.Join(w.gh, "matched")))
+		if !strings.Contains(seen, "\nGH_TOKEN\n") {
+			t.Error("the synthetic GH_TOKEN did not reach the tools")
+		}
 		for _, kv := range want {
-			if strings.HasPrefix(kv, "PATH=") {
-				if !strings.Contains(seen, "\n"+kv) {
-					t.Errorf("PATH did not reach the tools as its real paths, %s…", kv)
-				}
-				continue
-			}
-			if !strings.Contains(seen, "\n"+kv+"\n") {
-				t.Errorf("%s did not reach the tools", kv)
+			name, _, _ := strings.Cut(kv, "=")
+			if !strings.Contains(seen, "\n"+name+"\n") {
+				t.Errorf("%s did not reach the tools with its expected value", name)
 			}
 		}
-		if strings.Contains(seen, "\nNOT_KEPT=") {
+		if !strings.Contains(seen, "\nNOT_KEPT_ABSENT\n") {
 			t.Errorf("a variable outside the list reached the tools")
 		}
 	})

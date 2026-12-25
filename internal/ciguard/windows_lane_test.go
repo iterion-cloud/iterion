@@ -48,7 +48,7 @@ var windowsLaneExempt = map[string]string{
 }
 
 // windowsLaneNotPorted names the packages with Windows-only code whose
-// Windows suite does not run to its end yet, each with the ticket that owns
+// Windows suite has yet to run to completion, each with the ticket that owns
 // its port and the reason. The lane does not run them: a test binary that
 // does not compile reports `[build failed]` and runs nothing, and one a test
 // panics or hangs in stops there, hiding every test after it, so no list of
@@ -58,19 +58,19 @@ var windowsLaneExempt = map[string]string{
 // here proves that a `[build failed]` package still fails to build: the port
 // that makes it compile moves it in the same change. The docs name every
 // package listed here. A package whose test binary compiles for Windows
-// (notPortedStops) is type-checked for Windows by
+// (notPortedSuite) is type-checked for Windows by
 // TestWindowsTestBinariesCompileForWindows all the same, so a port starts
 // from a binary that builds.
 var windowsLaneNotPorted = map[string]notPorted{
-	"pkg/backend/tool":       {notPortedBuild, "#4265: its test binary does not compile for Windows"},
+	"pkg/backend/tool":       {notPortedSuite, "#4265: builds since #4638, Windows suite still to qualify"},
 	"pkg/bundle":             {notPortedBuild, "#4265: its test binary does not compile for Windows"},
-	"pkg/runview":            {notPortedBuild, "#4265: its test binary does not compile for Windows"},
+	"pkg/runview":            {notPortedSuite, "#4265: builds since #4638, Windows suite still to qualify"},
 	"pkg/scripthost":         {notPortedBuild, "#4265: its test binary does not compile for Windows"},
-	"pkg/backend/model":      {notPortedStops, "#4309: a test panics (TestEnvReadsSeesEveryReadForm) and another hangs (TestASelfRepairedShellScriptKeepsItsData)"},
-	"pkg/cli":                {notPortedStops, "#4308: a test panics (TestR3ResumeSurfaceNeedles)"},
-	"pkg/dispatcher":         {notPortedStops, "#4311: tests panic (TestShutdown_SlowRevertDoesNotStarveTheRelease, TestShutdown_DrainDoesNotLeakAgainstASerializingTracker)"},
-	"pkg/sandbox/kubernetes": {notPortedStops, "#4307: a test hangs past the -timeout (TestAnEntryNamedLikeAnOptionIsAnOperandOfTheHostTar)"},
-	"pkg/server":             {notPortedStops, "#4310: tests panic (TestUpsertForgeCard_TrustStamping, TestSetCardAwaitingInput)"},
+	"pkg/backend/model":      {notPortedSuite, "#4309: a test panics (TestEnvReadsSeesEveryReadForm) and another hangs (TestASelfRepairedShellScriptKeepsItsData)"},
+	"pkg/cli":                {notPortedSuite, "#4308: a test panics (TestR3ResumeSurfaceNeedles)"},
+	"pkg/dispatcher":         {notPortedSuite, "#4311: tests panic (TestShutdown_SlowRevertDoesNotStarveTheRelease, TestShutdown_DrainDoesNotLeakAgainstASerializingTracker)"},
+	"pkg/sandbox/kubernetes": {notPortedSuite, "#4307: a test hangs past the -timeout (TestAnEntryNamedLikeAnOptionIsAnOperandOfTheHostTar)"},
+	"pkg/server":             {notPortedSuite, "#4310: tests panic (TestUpsertForgeCard_TrustStamping, TestSetCardAwaitingInput)"},
 }
 
 // notPorted is why the lane does not run a package: what keeps its Windows
@@ -87,9 +87,9 @@ type notPortedKind int
 const (
 	// notPortedBuild: its test binary does not compile for Windows.
 	notPortedBuild notPortedKind = iota + 1
-	// notPortedStops: its test binary compiles, and a test panics or hangs
-	// and stops it.
-	notPortedStops
+	// notPortedSuite: the binary builds, but the suite still needs a
+	// complete run and a baseline of its Windows failures.
+	notPortedSuite
 )
 
 // windowsKnownList is the ratchet the lane skips beside the flake quarantine:
@@ -688,8 +688,8 @@ func TestWindowsLaneCompilesEveryWindowsFile(t *testing.T) {
 	outOfLane := maps.Clone(windowsLaneExempt)
 	for dir, np := range windowsLaneNotPorted {
 		outOfLane[dir] = np.reason
-		if np.kind != notPortedBuild && np.kind != notPortedStops {
-			t.Errorf("windowsLaneNotPorted names ./%s with the kind %d, neither notPortedBuild nor notPortedStops", dir, np.kind)
+		if np.kind != notPortedBuild && np.kind != notPortedSuite {
+			t.Errorf("windowsLaneNotPorted names ./%s with the kind %d, neither notPortedBuild nor notPortedSuite", dir, np.kind)
 		}
 	}
 	for dir, reason := range outOfLane {
@@ -899,9 +899,8 @@ func TestWindowsLaneStaysAdvisoryAndBudgeted(t *testing.T) {
 			t.Errorf("%s § The Windows lane does not say %q:\n%s", windowsLaneDocPath, want, section)
 		}
 	}
-	// An unported package runs no test on Windows: its test binary does not
-	// build there, so the docs name each package whose Windows code the lane
-	// leaves untested, and the ratchet the lane skips.
+	// The docs name each package the lane leaves untested and the list
+	// of known failures the lane skips.
 	if !strings.Contains(section, windowsKnownList) {
 		t.Errorf("%s § The Windows lane does not name %s, the tests the lane skips as known red", windowsLaneDocPath, windowsKnownList)
 	}
