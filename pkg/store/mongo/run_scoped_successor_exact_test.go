@@ -186,7 +186,9 @@ func orphanRunScopedRow(t *testing.T, s *Store, ctx context.Context, history str
 // describeOrphanLeak names what protocol-1 birth b, admitted over the orphan
 // row of w's domain, serves of it or meets: its bound reads under its tenant
 // and under store.WithoutTenantFilter, and its own write of the same record;
-// for a route decision, the claim of the episode the orphan holds.
+// for a route decision, the claim of the episode the orphan holds, and the
+// routing sweep (ListRoutableRuns) once b is finished with a routing policy,
+// which a settled orphan keeps from listing b.
 func describeOrphanLeak(t *testing.T, s *Store, ctx context.Context, b *store.Run, f store.ValueFormat, w runScopedWriter) string {
 	t.Helper()
 	bound := bindProtocolOne(t, ctx, b, f)
@@ -198,7 +200,13 @@ func describeOrphanLeak(t *testing.T, s *Store, ctx context.Context, b *store.Ru
 		return leak + fmt.Sprintf("; its own %s of the same record: %v", w.name, w.write(bound, s, b.ID, "orphan"))
 	}
 	claimed, existing, err := s.ClaimRouteDecision(bound, store.RouteDecision{RunID: b.ID, Decision: "B"}, time.Time{})
-	return leak + fmt.Sprintf("; its claim of outcome 0: claimed %v, err %v, settled by %+v", claimed, err, existing)
+	leak += fmt.Sprintf("; its claim of outcome 0: claimed %v, err %v, settled by %+v", claimed, err, existing)
+	finished := bson.M{"status": store.RunStatusFinished, "routing_policy": store.RoutingPolicy{Version: 1, SuccessWhen: "true"}, "updated_at": time.Now().UTC()}
+	if _, err := s.runs.UpdateOne(ctx, bson.M{"_id": b.ID}, bson.M{"$set": finished}); err != nil {
+		return leak + fmt.Sprintf("; finishing it for the routing sweep: %v", err)
+	}
+	listed, err := s.ListRoutableRuns(store.WithoutTenantFilter(t.Context()), time.Now().Add(-time.Hour), 0)
+	return leak + fmt.Sprintf("; finished with a routing policy, the routing sweep lists %v, err %v", listed, err)
 }
 
 // requireOrphanRefusal holds err, the protocol-1 birth of run ID "selected"
@@ -246,6 +254,20 @@ func TestProtocolOneBirthRefusesOrphanRunScopedRows(t *testing.T) {
 	}
 }
 
+// settledRouteDecision claims outcome 0 of run id and finishes it as
+// succeeded: a settled decision, the row the routing sweep's anti-join
+// (ListRoutableRuns) reads.
+var settledRouteDecision = runScopedWriter{"SettledRouteDecision", colRouteDecisions, func(ctx context.Context, s *Store, id, mark string) error {
+	claimed, existing, err := s.ClaimRouteDecision(ctx, store.RouteDecision{RunID: id, Decision: mark}, time.Time{})
+	if err == nil && !claimed {
+		return fmt.Errorf("the claim met the decision %+v", existing)
+	}
+	if err != nil {
+		return err
+	}
+	return s.FinishRouteDecision(ctx, id, 0, store.RouteDecisionSucceeded, "")
+}}
+
 // TestProtocolOneBirthRefusesForeignRunScopedRows: an unbound writer of an ID
 // no run holds, under another tenant or under no tenant
 // (foreignOrphanWriters), writes its record in one run_id-keyed domain. A
@@ -253,11 +275,13 @@ func TestProtocolOneBirthRefusesOrphanRunScopedRows(t *testing.T) {
 // refused as over its own tenant's orphan (requireOrphanRefusal): these
 // collections' unique keys ignore the tenant, so the birth's own write of the
 // same key would meet the row, and its bound reads under
-// store.WithoutTenantFilter would serve it.
+// store.WithoutTenantFilter would serve it. The settled route decision is
+// what the routing sweep's anti-join reads by run_id alone.
 func TestProtocolOneBirthRefusesForeignRunScopedRows(t *testing.T) {
+	writers := append(slices.Clone(runScopedCreators), settledRouteDecision)
 	for _, origin := range foreignOrphanWriters {
 		for _, f := range []store.ValueFormat{store.LegacyValueFormat, store.ExactValueFormat} {
-			for _, w := range runScopedCreators {
+			for _, w := range writers {
 				t.Run(fmt.Sprintf("%s/f%d/%s", origin.name, f, w.name), func(t *testing.T) {
 					s, ctx := protocolOneMongo(t)
 					const id = "selected"

@@ -367,7 +367,9 @@ func (s *Store) insertRunLaunchIn(sc context.Context, res *store.LaunchResolutio
 //     every tenant's. Their unique keys, like the runs _id, ignore the tenant,
 //     so another tenant's row, or one with no tenant, would also refuse the
 //     birth's own write of the same key (run_tags and run_gitmeta hold one
-//     row per run ID, a route decision's _id is "<run>:<outcome>");
+//     row per run ID, a route decision's _id is "<run>:<outcome>"), and the
+//     routing sweep's anti-join (ListRoutableRuns) matches a decision by
+//     run_id alone;
 //   - an exact birth refuses rows of events, and under data protocol 0 of
 //     interactions, under the tenant of sc: a legacy payload it cannot
 //     reinterpret.

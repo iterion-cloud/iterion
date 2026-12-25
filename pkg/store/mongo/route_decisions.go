@@ -199,7 +199,9 @@ func (s *Store) ListRoutableRuns(ctx context.Context, since time.Time, limit int
 		// terminals per lookback the head of the ascending list is all
 		// settled runs and fresh terminals sit unreachable behind them.
 		// The $lookup rides the registry's (run_id, outcome_seq)
-		// unique index.
+		// unique index and, like it, matches whatever the row's
+		// tenant: a protocol-1 birth refuses an ID that holds a
+		// decision row of any tenant (refusePreexistingPayload).
 		{{Key: "$lookup", Value: bson.M{
 			"from": colRouteDecisions,
 			"let":  bson.M{"rid": "$_id", "seq": bson.M{"$ifNull": bson.A{"$outcome_seq", 0}}},
