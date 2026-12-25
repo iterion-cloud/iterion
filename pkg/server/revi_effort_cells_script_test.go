@@ -684,6 +684,159 @@ func TestReviEffortCellsScriptAgainstTheRealHandlers(t *testing.T) {
 		}
 	})
 
+	t.Run("a foreign effort is replaced on apply and an identical hand edit is restored", func(t *testing.T) {
+		reset()
+		b := t.TempDir()
+		const sel = "review-pr/reviewer_alternate"
+		writeEffort := func(effort string) {
+			in.write("t1", i1, withCell(t, &prod, sel, func(o *llmroute.Override) { o.Effort = effort }))
+		}
+		writeEffort("medium")
+		if _, code, _ := in.run("backup", "--dir", b); code != 0 {
+			t.Fatal("backup failed")
+		}
+		writeEffort("xhigh")
+		out, code, sent := in.run("apply", "--dir", b, "--only", i1, "--yes")
+		if code != 0 || sent != 1 || !strings.Contains(out, sel+" xhigh->"+want[sel]) || !sameEfforts(blockEfforts(in.integ(i1).Routing), want) {
+			t.Fatalf("apply over a manual effort exited %d after %d PATCHes", code, sent)
+		}
+		writeEffort(want[sel])
+		_, code, sent = in.run("restore", "--dir", b, "--only", i1, "--yes")
+		if code != 0 || sent != 1 || !sameEfforts(blockEfforts(in.integ(i1).Routing), map[string]string{sel: "medium"}) {
+			t.Fatalf("restore over a matching manual effort exited %d after %d PATCHes", code, sent)
+		}
+	})
+
+	t.Run("verify a rollout by backup instead of guessing its targets from efforts", func(t *testing.T) {
+		reset()
+		b := t.TempDir()
+		const sel = "review-pr/reviewer_alternate"
+		// All three integrations name the same repo. The third team has
+		// always used this effort off the gateway and was never a target.
+		in.write("t3", i3, withCell(t, &elsewhere, sel, func(o *llmroute.Override) { o.Effort = want[sel] }))
+		if _, code, sent := in.run("backup", "--dir", b); code != 0 || sent != 0 {
+			t.Fatalf("backup exited %d after %d PATCHes", code, sent)
+		}
+		if _, code, sent := in.run("apply", "--dir", b, "--only", i1, "--yes"); code != 0 || sent != 1 {
+			t.Fatalf("canary exited %d after %d PATCHes", code, sent)
+		}
+		check := func(code int, wantLine string, args ...string) {
+			t.Helper()
+			out, got, sent := in.run(append([]string{"verify", "--dir", b}, args...)...)
+			if got != code || sent != 0 || !strings.Contains(out, wantLine) {
+				t.Fatalf("verify %v exited %d after %d PATCHes, want exit %d and %q", args, got, sent, code, wantLine)
+			}
+		}
+		check(0, "applied     group/api ("+i1+")", "--only", i1)
+		check(1, "NOT APPLIED group/api ("+i2+")")
+		check(2, "not a target", "--only", i3)
+		check(2, "name one by its id", "--only", "group/api")
+		if _, code, sent := in.run("apply", "--dir", b, "--all", "--yes"); code != 0 || sent != 1 {
+			t.Fatalf("rollout exited %d after %d PATCHes", code, sent)
+		}
+		check(0, "applied     group/api ("+i2+")")
+		if out, code, sent := in.run("verify"); code != 1 || sent != 0 || !strings.Contains(out, "RE-ROUTED   group/api ("+i3+")") {
+			t.Fatalf("fleet verification lost the off-route warning, exit %d, %d PATCHes", code, sent)
+		}
+
+		// The same coincidence on a backed-up integration must stay red,
+		// even if the effort is later removed along with the route.
+		applied := in.integ(i1).Routing
+		in.write("t1", i1, withCell(t, applied, sel, reRouted))
+		check(1, "RE-ROUTED   group/api ("+i1+")")
+		in.write("t1", i1, elsewhere)
+		check(1, "RE-ROUTED   group/api ("+i1+")")
+		in.write("t1", i1, withExtraCell(t, applied, "review-pr/reviewer#glm"))
+		check(1, "moved since the backup")
+	})
+
+	t.Run("verify and restore skip migration backups even in a shared directory", func(t *testing.T) {
+		reset()
+		b := t.TempDir()
+		// This third team only migrates its reviewer name. Its effort
+		// happens to match the fixture once the selector has been renamed.
+		const reviewer = "review-pr/reviewer"
+		retired := withCell(t, &prod, reviewer, func(o *llmroute.Override) {
+			o.Selector = "review-pr/reviewer_claude"
+			o.Effort = want[reviewer]
+		})
+		in.write("t3", i3, retired)
+		if _, code, _ := in.run("backup", "--dir", b); code != 0 {
+			t.Fatal("backup failed")
+		}
+		if _, code, sent := in.run("apply", "--dir", b, "--all", "--yes"); code != 0 || sent != 2 {
+			t.Fatalf("apply exited %d after %d PATCHes", code, sent)
+		}
+		if _, code, sent := in.run("migrate-ids", "--prune", "--dir", b, "--only", i3, "--yes", "--assume-family", "claude"); code != 0 || sent != 1 {
+			t.Fatalf("migration exited %d after %d PATCHes", code, sent)
+		}
+		if out, code, sent := in.run("verify", "--dir", b); code != 0 || sent != 0 || strings.Contains(out, i3) {
+			t.Fatalf("mixed-directory check exited %d after %d PATCHes", code, sent)
+		}
+		if _, code, sent := in.run("restore", "--dir", b, "--all", "--yes"); code != 0 || sent != 2 || blockEfforts(in.integ(i3).Routing)[reviewer] != want[reviewer] {
+			t.Fatalf("mixed-directory restore exited %d after %d PATCHes, want only the two effort targets restored", code, sent)
+		}
+	})
+
+	t.Run("verify and restore refuse a backup from before a selector rename", func(t *testing.T) {
+		reset()
+		b := t.TempDir()
+		const reviewer = "review-pr/reviewer"
+		retired := withCell(t, &prod, reviewer, func(o *llmroute.Override) {
+			o.Selector = "review-pr/reviewer_claude"
+			o.Effort = "medium"
+		})
+		record := map[string]any{"team_id": "t1", "id": i1, "repo": "group/api", "routing": retired}
+		if err := os.WriteFile(filepath.Join(b, i1+".json"), mustJSON(t, record), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// After migration, the old effort belongs to a different selector.
+		// The missing name in the backup cannot justify clearing the new one.
+		in.write("t1", i1, withCell(t, &prod, reviewer, func(o *llmroute.Override) { o.Effort = want[reviewer] }))
+		for _, args := range [][]string{{"verify", "--dir", b}, {"restore", "--dir", b, "--all", "--yes"}} {
+			out, code, sent := in.run(args...)
+			if code != 1 || sent != 0 || !strings.Contains(out, "backup is not a target") {
+				t.Fatalf("%s with an incompatible backup exited %d after %d PATCHes", args[0], code, sent)
+			}
+		}
+	})
+
+	t.Run("verify reports a missing integration even when discovery would omit it", func(t *testing.T) {
+		b := t.TempDir()
+		record := map[string]any{"team_id": "t1", "id": "missing", "repo": "group/api", "routing": prod}
+		if err := os.WriteFile(filepath.Join(b, "missing.json"), mustJSON(t, record), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if out, code, sent := in.run("verify", "--dir", b); code != 1 || sent != 0 || !strings.Contains(out, "missing is no longer listed under team t1") {
+			t.Fatalf("verify over a missing integration exited %d after %d PATCHes", code, sent)
+		}
+	})
+
+	t.Run("verify requires an effort backup even beside a migration backup", func(t *testing.T) {
+		reset()
+		b := t.TempDir()
+		if _, code, _ := in.run("backup", "--dir", b); code != 0 {
+			t.Fatal("backup failed")
+		}
+		for _, id := range []string{i1, i2} {
+			if err := os.Rename(filepath.Join(b, id+".json"), filepath.Join(b, id+".pre-migrate-ids.json")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if out, code, sent := in.run("verify", "--dir", b); code != 2 || sent != 0 || !strings.Contains(out, "no backup") {
+			t.Fatalf("verify without effort backups exited %d after %d PATCHes", code, sent)
+		}
+		for _, invalid := range []string{"null", `{"selector":[]}`} {
+			body := `{"team_id":"t1","id":"bad","repo":"group/api","routing":{"overrides":[` + invalid + `]}}`
+			if err := os.WriteFile(filepath.Join(b, "bad.json"), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if out, code, sent := in.run("verify", "--dir", b); code != 2 || sent != 0 || !strings.Contains(out, "invalid effort backup") {
+				t.Fatalf("verify over malformed backup exited %d after %d PATCHes", code, sent)
+			}
+		}
+	})
+
 	t.Run("apply rechecks the verdict on the block it re-reads", func(t *testing.T) {
 		reset()
 		b := filepath.Join(dir, "verdict")
