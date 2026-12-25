@@ -173,18 +173,20 @@ func turnKeyFilter(ctx context.Context, runID, nodeID string, loopIter, turn int
 // fills.
 //
 // These collections, and interactions beside them, carry no data namespace
-// under either data protocol: their reads key a run's rows by run_id alone,
-// and a protocol-1 birth still reads none of another birth's rows. DeleteRun
-// purges them by run_id in the transaction that completes the deletion, and
-// the prune keeps the tombstone, and with it the ID, until that cleanup
-// completes. A writer still bound to the deleted birth is refused by the run
-// header read every writer crosses (readRunFormatParentShown):
-// store.ErrRunDeleted while the tombstone stands, store.ErrRunNotFound once
-// it is reaped (store.CheckMissingRunDataParent), and
-// store.ErrRunDataIdentityChanged once a successor is born
-// (store.CheckRunDataBinding). An unbound writer of an ID no run holds leaves
-// orphan rows, and a protocol-1 birth refuses an ID whose rows of these
-// domains already exist under its tenant (refusePreexistingPayload).
+// under either data protocol: their reads key a run's rows by run_id under the
+// context's tenant filter, never by birth. A protocol-1 birth still reads none
+// of another birth's rows. DeleteRun purges them by
+// run_id in the transaction that completes the deletion, and the prune keeps
+// the tombstone, and with it the ID, until that cleanup completes. A writer
+// still bound to the deleted birth is refused by the run header read every
+// writer crosses (readRunFormatParentShown): store.ErrRunDeleted while the
+// tombstone stands, store.ErrRunNotFound once it is reaped
+// (store.CheckMissingRunDataParent), and store.ErrRunDataIdentityChanged once
+// a successor is born (store.CheckRunDataBinding). An unbound writer of an ID
+// no run holds leaves orphan rows, and a protocol-1 birth refuses an ID that
+// holds rows of these domains under any tenant, or none
+// (refusePreexistingPayload): their unique keys ignore the tenant, and a bound
+// read under store.WithoutTenantFilter reads every tenant's rows.
 func (s *Store) readRunScoped(ctx context.Context, runID string, read func(context.Context) error) error {
 	if _, bound := store.RunDataBindingFrom(ctx); !bound {
 		return read(ctx)

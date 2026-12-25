@@ -184,18 +184,21 @@ func orphanRunScopedRow(t *testing.T, s *Store, ctx context.Context, history str
 }
 
 // describeOrphanLeak names what protocol-1 birth b, admitted over the orphan
-// row of w's domain, serves of it: its bound reads, and for a route decision
-// the claim of the episode the orphan settled, which the orphan suppresses.
+// row of w's domain, serves of it or meets: its bound reads under its tenant
+// and under store.WithoutTenantFilter, and its own write of the same record;
+// for a route decision, the claim of the episode the orphan holds.
 func describeOrphanLeak(t *testing.T, s *Store, ctx context.Context, b *store.Run, f store.ValueFormat, w runScopedWriter) string {
 	t.Helper()
 	bound := bindProtocolOne(t, ctx, b, f)
 	served, err := readRunScopedDomains(s, bound, b.ID, "orphan")
 	leak := fmt.Sprintf("its bound reads serve %v, err %v", served, err)
-	if w.collection == colRouteDecisions {
-		claimed, existing, err := s.ClaimRouteDecision(bound, store.RouteDecision{RunID: b.ID, Decision: "B"}, time.Time{})
-		leak += fmt.Sprintf("; its claim of outcome 0: claimed %v, err %v, settled by %+v", claimed, err, existing)
+	served, err = readRunScopedDomains(s, bindProtocolOne(t, store.WithoutTenantFilter(t.Context()), b, f), b.ID, "orphan")
+	leak += fmt.Sprintf("; under store.WithoutTenantFilter %v, err %v", served, err)
+	if w.collection != colRouteDecisions {
+		return leak + fmt.Sprintf("; its own %s of the same record: %v", w.name, w.write(bound, s, b.ID, "orphan"))
 	}
-	return leak
+	claimed, existing, err := s.ClaimRouteDecision(bound, store.RouteDecision{RunID: b.ID, Decision: "B"}, time.Time{})
+	return leak + fmt.Sprintf("; its claim of outcome 0: claimed %v, err %v, settled by %+v", claimed, err, existing)
 }
 
 // requireOrphanRefusal holds err, the protocol-1 birth of run ID "selected"
@@ -243,27 +246,50 @@ func TestProtocolOneBirthRefusesOrphanRunScopedRows(t *testing.T) {
 	}
 }
 
-// TestProtocolOneBirthAdmitsAnotherTenantsRunScopedRows: rows another tenant
-// left under the run ID in every run_id-keyed domain do not refuse a
-// protocol-1 birth: its reads filter by its own tenant and serve none of
-// them, and the refusal counts that tenant's rows alone.
-func TestProtocolOneBirthAdmitsAnotherTenantsRunScopedRows(t *testing.T) {
+// TestProtocolOneBirthRefusesForeignRunScopedRows: an unbound writer of an ID
+// no run holds, under another tenant or under no tenant
+// (foreignOrphanWriters), writes its record in one run_id-keyed domain. A
+// protocol-1 birth under that ID by the test tenant, of either format, is
+// refused as over its own tenant's orphan (requireOrphanRefusal): these
+// collections' unique keys ignore the tenant, so the birth's own write of the
+// same key would meet the row, and its bound reads under
+// store.WithoutTenantFilter would serve it.
+func TestProtocolOneBirthRefusesForeignRunScopedRows(t *testing.T) {
+	for _, origin := range foreignOrphanWriters {
+		for _, f := range []store.ValueFormat{store.LegacyValueFormat, store.ExactValueFormat} {
+			for _, w := range runScopedCreators {
+				t.Run(fmt.Sprintf("%s/f%d/%s", origin.name, f, w.name), func(t *testing.T) {
+					s, ctx := protocolOneMongo(t)
+					const id = "selected"
+					rows := foreignOrphanRow(t, s, ctx, origin.ctx(t), id, w)
+					b, err := s.CreateRunWithValueFormat(ctx, store.RunCreateSpec{ID: id, WorkflowName: "wf", Format: f, DataProtocol: store.IncarnationRunData})
+					requireOrphanRefusal(t, s, ctx, b, err, f, w, rows)
+				})
+			}
+		}
+	}
+}
+
+// TestProtocolOneBirthRefusesTheRouterWatermarkRunID: the router's watermark
+// (EnsureRouterWatermark) is a run_route_decisions row with no tenant under
+// run ID "__router_watermark__". A protocol-1 birth of that ID, of either
+// format, is refused naming it, as over any other row the ID holds there.
+func TestProtocolOneBirthRefusesTheRouterWatermarkRunID(t *testing.T) {
+	s, ctx := protocolOneMongo(t)
+	if _, err := s.EnsureRouterWatermark(store.WithoutTenantFilter(t.Context())); err != nil {
+		t.Fatal(err)
+	}
+	const id = "__router_watermark__"
 	for _, f := range []store.ValueFormat{store.LegacyValueFormat, store.ExactValueFormat} {
-		t.Run(fmt.Sprintf("f%d", f), func(t *testing.T) {
-			s, ctx := protocolOneMongo(t)
-			other := store.WithIdentity(t.Context(), "other-tenant", "tester")
-			writeRunScopedDomains(t, s, other, "selected", "other")
-			b, err := s.CreateRunWithValueFormat(ctx, store.RunCreateSpec{ID: "selected", WorkflowName: "wf", Format: f, DataProtocol: store.IncarnationRunData})
-			if err != nil {
-				t.Fatalf("the protocol-1 birth beside another tenant's rows was refused: %v", err)
-			}
-			if served, err := readRunScopedDomains(s, bindProtocolOne(t, ctx, b, f), b.ID, "other"); err != nil || len(served) != 0 {
-				t.Errorf("the birth's bound reads served another tenant's records %v, err %v, want none", served, err)
-			}
-			if rows := runScopedRows(t, s, ctx, b.ID); len(rows) != 5 {
-				t.Errorf("the other tenant's rows are %v, want one in each of the 5 domains", rows)
-			}
-		})
+		b, err := s.CreateRunWithValueFormat(ctx, store.RunCreateSpec{ID: id, WorkflowName: "wf", Format: f, DataProtocol: store.IncarnationRunData})
+		if err == nil {
+			claimed, existing, cerr := s.ClaimRouteDecision(bindProtocolOne(t, ctx, b, f), store.RouteDecision{RunID: id, Decision: "B"}, time.Time{})
+			t.Fatalf("f%d: protocol-1 birth %s of the watermark's run ID admitted; its claim of outcome 0: claimed %v, err %v, settled by %+v", f, b.BirthID, claimed, cerr, existing)
+		}
+		want := fmt.Sprintf("run %s: preexisting %s payload, 1 rows", id, colRouteDecisions)
+		if !errors.Is(err, store.ErrInvalidValueFormat) || !strings.Contains(err.Error(), want) {
+			t.Errorf("f%d: the protocol-1 birth of the watermark's run ID = %v, want store.ErrInvalidValueFormat naming %q", f, err, want)
+		}
 	}
 }
 

@@ -354,17 +354,23 @@ func (s *Store) insertRunLaunchIn(sc context.Context, res *store.LaunchResolutio
 }
 
 // refusePreexistingPayload refuses, in the birth's transaction, a birth of run
-// id over rows the run ID already holds under the tenant of sc, which the born
-// run would read as its own:
+// id over rows the run ID already holds, which the born run would read as its
+// own or collide with:
 //
-//   - an exact birth refuses rows of events and interactions, a legacy
-//     payload it cannot reinterpret;
 //   - a protocol-1 birth, whatever its format, refuses rows of run_turns,
-//     run_tags, run_gitmeta, run_route_decisions and interactions. These keep
-//     a run's records by run_id under every data protocol, and an unbound
-//     writer of an ID no run holds writes such rows (withValueRecordWrite's
-//     orphan path); the bound reads of the protocol-1 birth would serve them
-//     though no write of that birth made them.
+//     run_tags, run_gitmeta, run_route_decisions and interactions, whatever
+//     their tenant. These keep a run's records by run_id under every data
+//     protocol, and an unbound writer of an ID no run holds writes such rows
+//     (withValueRecordWrite's orphan path). The bound reads of the protocol-1
+//     birth would serve them though no write of that birth made them: under
+//     its tenant the rows of that tenant, under store.WithoutTenantFilter
+//     every tenant's. Their unique keys, like the runs _id, ignore the tenant,
+//     so another tenant's row, or one with no tenant, would also refuse the
+//     birth's own write of the same key (run_tags and run_gitmeta hold one
+//     row per run ID, a route decision's _id is "<run>:<outcome>");
+//   - an exact birth refuses rows of events, and under data protocol 0 of
+//     interactions, under the tenant of sc: a legacy payload it cannot
+//     reinterpret.
 //
 // The counts read the birth's snapshot. An orphan writer that commits after
 // that snapshot also wrote the run ID's key in runs (the orphan path inserts
@@ -377,23 +383,30 @@ func (s *Store) refusePreexistingPayload(sc context.Context, id string, format s
 	if err != nil {
 		return err
 	}
-	var collections []*mongo.Collection
-	if format == store.ExactValueFormat {
-		collections = append(collections, s.events, s.interactions)
+	type payloadCount struct {
+		collection *mongo.Collection
+		filter     bson.M
 	}
+	var counts []payloadCount
 	if header.Protocol == store.IncarnationRunData {
-		collections = append(collections, s.runTurns, s.runTags, s.runGitMeta, s.routeDecisions)
-		if format != store.ExactValueFormat {
-			collections = append(collections, s.interactions)
+		for _, c := range []*mongo.Collection{s.runTurns, s.runTags, s.runGitMeta, s.routeDecisions, s.interactions} {
+			counts = append(counts, payloadCount{c, bson.M{"run_id": id}})
 		}
 	}
-	for _, collection := range collections {
-		n, err := collection.CountDocuments(sc, withTenantFilter(sc, bson.M{"run_id": id}))
+	if format == store.ExactValueFormat {
+		tenant := withTenantFilter(sc, bson.M{"run_id": id})
+		counts = append(counts, payloadCount{s.events, tenant})
+		if header.Protocol != store.IncarnationRunData {
+			counts = append(counts, payloadCount{s.interactions, tenant})
+		}
+	}
+	for _, c := range counts {
+		n, err := c.collection.CountDocuments(sc, c.filter)
 		if err != nil {
 			return err
 		}
 		if n != 0 {
-			return launchRefusal{fmt.Errorf("%w: run %s: preexisting %s payload, %d rows", store.ErrInvalidValueFormat, id, collection.Name(), n)}
+			return launchRefusal{fmt.Errorf("%w: run %s: preexisting %s payload, %d rows", store.ErrInvalidValueFormat, id, c.collection.Name(), n)}
 		}
 	}
 	return nil

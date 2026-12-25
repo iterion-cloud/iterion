@@ -77,6 +77,37 @@ func writeRunScopedDomains(t *testing.T, s *Store, ctx context.Context, id, mark
 	}
 }
 
+// foreignOrphanWriters are the contexts of an unbound writer whose rows the
+// test tenant ("format-tenant") does not own: another tenant, and a context
+// with no tenant (store.WithoutTenantFilter), whose rows carry no tenant_id.
+var foreignOrphanWriters = []struct {
+	name string
+	ctx  func(*testing.T) context.Context
+}{
+	{"other-tenant", func(t *testing.T) context.Context { return store.WithIdentity(t.Context(), "other-tenant", "tester") }},
+	{"tenantless", func(t *testing.T) context.Context { return store.WithoutTenantFilter(t.Context()) }},
+}
+
+// foreignOrphanRow writes, unbound under oc, the record "orphan" in w's domain
+// of run id, which no run holds: the orphan path of withValueRecordWrite. It
+// holds the fixture to one row of the ID, none of it under the tenant of ctx,
+// and returns the rows of the ID it left.
+func foreignOrphanRow(t *testing.T, s *Store, ctx, oc context.Context, id string, w runScopedWriter) []string {
+	t.Helper()
+	if err := w.write(oc, s, id, "orphan"); err != nil {
+		t.Fatalf("fixture: the unbound %s on an ID no run holds: %v", w.name, err)
+	}
+	rows := runScopedRows(t, s, ctx, id)
+	if want := []string{w.collection + "=1"}; !slices.Equal(rows, want) {
+		t.Fatalf("fixture: the orphan write left rows %v, want %v", rows, want)
+	}
+	own, err := s.db.Collection(w.collection).CountDocuments(ctx, withTenantFilter(ctx, bson.M{"run_id": id}))
+	if err != nil || own != 0 {
+		t.Fatalf("fixture: the test tenant holds %d of the orphan rows, err %v, want none", own, err)
+	}
+	return rows
+}
+
 // readRunScopedDomains reads run id under ctx through every reader of a
 // run_id-keyed domain, asking for the records each mark names, and names
 // what they serve: "<reader>:<record>". A miss serves nothing; any other
@@ -331,6 +362,38 @@ func TestProtocolZeroBirthAdmitsOrphanRunScopedRows(t *testing.T) {
 					t.Errorf("the birth changed the orphan rows from %v to %v", rows, after)
 				}
 			})
+		}
+	}
+}
+
+// TestProtocolZeroBirthAdmitsForeignRunScopedRows: rows an unbound writer left
+// under the run ID in one run_id-keyed domain, under another tenant or under
+// no tenant (foreignOrphanWriters), do not refuse a protocol-0 birth by the
+// test tenant, as before: refusePreexistingPayload counts them for a
+// protocol-1 birth only, and the exact-format count of interactions keeps its
+// tenant filter under data protocol 0. The foreign row stays.
+func TestProtocolZeroBirthAdmitsForeignRunScopedRows(t *testing.T) {
+	t.Parallel()
+	for _, origin := range foreignOrphanWriters {
+		for _, f := range []store.ValueFormat{store.LegacyValueFormat, store.ExactValueFormat} {
+			for _, w := range runScopedCreators {
+				t.Run(fmt.Sprintf("%s/f%d/%s", origin.name, f, w.collection), func(t *testing.T) {
+					t.Parallel()
+					s, ctx := valueFormatMongo(t, true)
+					const id = "orphaned"
+					rows := foreignOrphanRow(t, s, ctx, origin.ctx(t), id, w)
+					b, err := s.CreateRunWithValueFormat(ctx, store.RunCreateSpec{ID: id, WorkflowName: "wf", Format: f})
+					if err != nil {
+						t.Fatalf("the protocol-0 birth beside the %s %s row was refused: %v", origin.name, w.collection, err)
+					}
+					if b.DataProtocol != store.HistoricalRunData {
+						t.Fatalf("fixture: born with data protocol %d", b.DataProtocol)
+					}
+					if after := runScopedRows(t, s, ctx, id); !slices.Equal(after, rows) {
+						t.Errorf("the birth changed the foreign rows from %v to %v", rows, after)
+					}
+				})
+			}
 		}
 	}
 }
