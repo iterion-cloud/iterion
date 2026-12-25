@@ -1428,6 +1428,10 @@ func (c *runConn) handleQueueMessage(env runWSEnvelope) {
 		if checked && c.writeActionFailure(env, err) {
 			return
 		}
+		if errors.Is(err, store.ErrQueuedMessageTooLarge) {
+			c.sendError("message_too_large", err.Error(), env.AckID)
+			return
+		}
 		c.sendError("queue_failed", err.Error(), env.AckID)
 		return
 	}

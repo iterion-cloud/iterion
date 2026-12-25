@@ -287,6 +287,14 @@ type GenerationOptions struct {
 	// semantics. Nil disables the inbox plumbing.
 	Inbox InboxHook
 
+	// OnInboxFailure observes an inbox failure the loop does not end the
+	// turn on: an acknowledgement (Consume) the store refused, or a drain
+	// between tool rounds that could not read the inbox to the end. Both
+	// leave their rows pending for the next boundary; the end-of-turn
+	// drain does not close the turn on an unreadable inbox
+	// (InboxUndrainedError). Nil drops the observation.
+	OnInboxFailure func(err error)
+
 	// Permission, when enabled, is the tool-permission gate evaluated
 	// before each tool executes (the anti-prompt-injection boundary).
 	// Allow → execute; Deny → a synthetic refusal tool_result; Ask →

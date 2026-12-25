@@ -53,7 +53,10 @@ func TestStoreInboxBinder_DrainAndConsume(t *testing.T) {
 
 	// 1) First drain returns both messages in FIFO order and marks
 	//    them delivered in-store.
-	got := hook.Drain(ctx)
+	got, err := hook.Drain(ctx)
+	if err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
 	if len(got) != 2 || got[0] != "ping" || got[1] != "context" {
 		t.Fatalf("drain returned %v, want [ping, context]", got)
 	}
@@ -70,7 +73,7 @@ func TestStoreInboxBinder_DrainAndConsume(t *testing.T) {
 
 	// 2) A second drain immediately after returns nothing — delivered
 	//    messages are not redelivered.
-	if got := hook.Drain(ctx); len(got) != 0 {
+	if got, err := hook.Drain(ctx); err != nil || len(got) != 0 {
 		t.Fatalf("second drain returned %v, want empty", got)
 	}
 
@@ -78,7 +81,9 @@ func TestStoreInboxBinder_DrainAndConsume(t *testing.T) {
 	//    consumed and emits the matching events. Reset published so
 	//    we only count the new transitions.
 	published = nil
-	hook.Consume(ctx)
+	if err := hook.Consume(ctx); err != nil {
+		t.Fatalf("Consume: %v", err)
+	}
 	if got := countEvents(published, store.EventUserMessageConsumed); got != 2 {
 		t.Fatalf("consumed events = %d, want 2", got)
 	}
@@ -94,7 +99,9 @@ func TestStoreInboxBinder_DrainAndConsume(t *testing.T) {
 
 	// 4) A consume with no fresh delivery is a no-op (idempotent).
 	published = nil
-	hook.Consume(ctx)
+	if err := hook.Consume(ctx); err != nil {
+		t.Fatalf("Consume: %v", err)
+	}
 	if len(published) != 0 {
 		t.Fatalf("idempotent consume published %d events, want 0", len(published))
 	}

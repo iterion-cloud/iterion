@@ -111,9 +111,21 @@ func WithMemoryStore(ms knowledge.MemoryStore) ClawBackendOption {
 // as consumed, Drain returns any new operator-typed texts to inject
 // before the next LLM call. Both run cooperatively at safe
 // boundaries — never mid-stream.
+//
+// Drain may return texts together with an error: those texts are
+// already marked delivered and the caller must inject them; the error
+// says the inbox could not be read to the end. What it could not deliver
+// is still queued, except a row whose delivery write may have landed
+// and whose re-read also failed: that row may be left delivered and not
+// returned (store.DrainPendingMessagesForNode). An empty result with a
+// nil error is the only proof of an empty inbox. Consume reports an
+// acknowledgement it could not write; the hook keeps those IDs and
+// retries them on the next Consume. The end-of-turn drain retries a
+// failed acknowledgement within its window; one still failing when the
+// turn closes leaves its rows delivered.
 type InboxHook interface {
-	Consume(ctx context.Context)
-	Drain(ctx context.Context) []string
+	Consume(ctx context.Context) error
+	Drain(ctx context.Context) ([]string, error)
 }
 
 // InboxBinder constructs a per-run InboxHook. The runtime supplies a
@@ -150,7 +162,10 @@ func (b *StoreInboxBinder) Bind(ctx context.Context, runID string) InboxHook {
 	}
 	binding, bound := store.RunDataBindingFrom(ctx)
 	scoped, _ := b.Store.(store.ScopedQueuedInboxVersioner)
+	window, windowErr := inboxFinalDrainWindow()
 	return &storeInboxHook{
+		drainWindow:     window,
+		drainWindowErr:  windowErr,
 		binding:         binding,
 		bound:           bound,
 		scopedVersioner: scoped,
@@ -186,23 +201,34 @@ type storeInboxHook struct {
 	lastDelivered   []string
 	lastVersion     uint64
 	versionSeen     bool
+	// drainWindow is InboxFinalDrainWindowEnv read at Bind; drainWindowErr
+	// its refusal.
+	drainWindow    time.Duration
+	drainWindowErr error
+}
+
+// FinalDrainWindow is the end-of-turn retry window read at Bind.
+func (h *storeInboxHook) FinalDrainWindow() (time.Duration, error) {
+	return h.drainWindow, h.drainWindowErr
 }
 
 // Drain transitions queued→delivered and returns texts in FIFO order.
 // When the underlying store implements QueuedInboxVersioner the hook
 // fast-skips loading the JSONL when the counter is unchanged — the
 // common case for a busy tool loop on a run with no queued messages.
-func (h *storeInboxHook) Drain(ctx context.Context) []string {
+// The counter is recorded only after a drain that read the inbox to the
+// end, so a failed drain is retried at the same version.
+func (h *storeInboxHook) Drain(ctx context.Context) ([]string, error) {
 	ctx, err := h.operationContext(ctx)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("inbox of run %s: %w", h.runID, err)
 	}
 	var version uint64
 	versioned := false
 	if h.scopedVersioner != nil {
 		version, err = h.scopedVersioner.QueuedInboxVersionContext(ctx, h.runID)
 		if err != nil {
-			return nil
+			return nil, fmt.Errorf("inbox of run %s: read the inbox version: %w", h.runID, err)
 		}
 		versioned = true
 	} else if _, bound := store.RunDataBindingFrom(ctx); !bound && h.versioner != nil {
@@ -210,19 +236,17 @@ func (h *storeInboxHook) Drain(ctx context.Context) []string {
 		versioned = true
 	}
 	if versioned && h.versionSeen && version == h.lastVersion {
-		return nil
+		return nil, nil
 	}
 	texts, ids, err := store.DrainPendingForNode(ctx, h.store, h.publish, h.runID, h.activeNode)
+	h.lastDelivered = append(h.lastDelivered, ids...)
 	if err != nil {
-		return nil
+		return texts, fmt.Errorf("inbox of run %s: %w", h.runID, err)
 	}
 	if versioned {
 		h.lastVersion, h.versionSeen = version, true
 	}
-	if len(ids) > 0 {
-		h.lastDelivered = ids
-	}
-	return texts
+	return texts, nil
 }
 
 // operationContext keeps the Bind-time observation but the current operation's
@@ -240,17 +264,22 @@ func (h *storeInboxHook) operationContext(ctx context.Context) (context.Context,
 	return ctx, nil
 }
 
-// Consume marks the previously-drained messages as consumed.
-func (h *storeInboxHook) Consume(ctx context.Context) {
+// Consume marks the previously-drained messages as consumed. The IDs
+// whose acknowledgement failed stay pending for the next Consume.
+func (h *storeInboxHook) Consume(ctx context.Context) error {
+	if len(h.lastDelivered) == 0 {
+		return nil
+	}
 	ctx, err := h.operationContext(ctx)
 	if err != nil {
-		return
+		return fmt.Errorf("inbox of run %s: %w", h.runID, err)
 	}
-	if len(h.lastDelivered) == 0 {
-		return
+	unacked, err := store.MarkConsumed(ctx, h.store, h.publish, h.runID, h.lastDelivered)
+	h.lastDelivered = unacked
+	if err != nil {
+		return fmt.Errorf("inbox of run %s: %w", h.runID, err)
 	}
-	store.MarkConsumed(ctx, h.store, h.publish, h.runID, h.lastDelivered)
-	h.lastDelivered = nil
+	return nil
 }
 
 // ClawBackendOption configures a ClawBackend at construction time.
@@ -1073,6 +1102,19 @@ func (b *ClawBackend) Execute(ctx context.Context, task delegate.Task) (result d
 	if b.inbox != nil {
 		if runID := RunIDFromContext(ctx); runID != "" {
 			opts.Inbox = b.inbox.Bind(ctx, runID)
+			// A misread window is refused before the first model call:
+			// later, the turn's tools have run and its model call is
+			// billed, and the end-of-turn drain could only fail it.
+			if w, ok := opts.Inbox.(inboxDrainWindower); ok {
+				if _, err := w.FinalDrainWindow(); err != nil {
+					return delegate.Result{}, fmt.Errorf("claw backend: node %q: %w", task.NodeID, err)
+				}
+			}
+			opts.OnInboxFailure = func(err error) {
+				if b.logger != nil {
+					b.logger.Warn("[%s#%d/claw] operator inbox: %v", task.NodeID, task.Iteration, err)
+				}
+			}
 		}
 	}
 
