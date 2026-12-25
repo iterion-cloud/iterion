@@ -26,8 +26,6 @@ var mechanicalWork atomic.Int64
 
 func mechanicalTick() { mechanicalWork.Add(1) }
 
-var _ = mechanicalTick
-
 var mechanicalBuild = flag.Bool("mfa.mechanical-work", false, "run TestMechanicalWorkIsLinear inside the build TestGateWorkIsLinearInEveryLoop rewrites")
 
 // The gate's work is linear in the account's credentials whatever the code
@@ -140,6 +138,11 @@ func TestMechanicalWorkIsLinear(t *testing.T) {
 		t.Skip("runs inside the build TestGateWorkIsLinearInEveryLoop rewrites")
 	}
 	before := mechanicalWork.Load()
+	mechanicalTick()
+	if got := mechanicalWork.Load() - before; got != 1 {
+		t.Fatalf("mechanicalTick moved the counter by %d, want 1", got)
+	}
+	before = mechanicalWork.Load()
 	_ = Account{Credentials: []Credential{{ID: "probe", Method: KindTOTP}}}.Enrolled()
 	if mechanicalWork.Load() == before {
 		t.Fatal("no tick: the sources of this build are not the rewritten ones")
