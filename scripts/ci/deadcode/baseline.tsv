@@ -31,7 +31,6 @@ github.com/iterion-cloud/iterion/pkg/claw/internal/runtime	SessionsDirFromCWD
 github.com/iterion-cloud/iterion/pkg/claw/internal/runtime/lane	Superseded
 github.com/iterion-cloud/iterion/pkg/claw/internal/tools	CredentialReadGuard.Derived
 github.com/iterion-cloud/iterion/pkg/claw/internal/tools	NewStdinAsker
-github.com/iterion-cloud/iterion/pkg/claw/internal/tools	ResolveSkillFrontmatter
 github.com/iterion-cloud/iterion/pkg/claw/internal/tools	TUIAsker.Ask
 github.com/iterion-cloud/iterion/pkg/claw/internal/tools	pipeWriter.Close
 github.com/iterion-cloud/iterion/pkg/claw/pkg/api/hooks	WithLogger
