@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/printer"
@@ -12,16 +13,20 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"golang.org/x/tools/go/ast/astutil"
 )
 
 // mechanicalWork counts, in a build whose production sources
-// TestGateWorkIsLinearInEveryLoop rewrites, every iteration of every loop
-// and every call of every function literal of this package: the rewrite
-// puts mechanicalTick at the head of each such body. A plain build never
-// calls mechanicalTick.
+// TestGateWorkIsLinearInEveryLoop rewrites, every entry into a function of
+// this package (declared or literal), every iteration of every loop and
+// every goto: the rewrite puts mechanicalTick at the head of each function
+// and loop body and before each goto. A plain build calls it only from
+// TestMechanicalWorkIsLinear's own check.
 var mechanicalWork atomic.Int64
 
 func mechanicalTick() { mechanicalWork.Add(1) }
@@ -32,15 +37,18 @@ var mechanicalBuild = flag.Bool("mfa.mechanical-work", false, "run TestMechanica
 // that does it looks like. TestOfferSearchWorkIsLinearInCredentials counts
 // the visits the code reports and TestEveryCredentialWalkReportsItsVisits
 // judges where reports are owed, both by reading the code; a walk spelled
-// in a shape neither reads (a generic helper, a write through an alias, a
-// closure called later, a consumer of a channel or a sequence) does work
-// they cannot see. This test does not read the code to decide: it rewrites
-// every production file of the package so that each loop iteration and
-// each function-literal call ticks a counter, builds the package's tests
-// on those sources (go test -overlay), and runs TestMechanicalWorkIsLinear
-// there. Work done inside another package without calling back into this
-// one (slices.Index over a list of IDs inside a loop) is not counted: the
-// census judges calls that take a credential list.
+// in a shape neither reads does work they cannot see. This test does not
+// read the code to decide. Code of this package can repeat work only
+// through a loop, a goto or a function call (recursion, a callback, a
+// deferred or concurrent call), so the test rewrites every production file
+// to tick a counter at each of them, checks the rewrite, builds the
+// package's tests on those sources (go test -overlay) and runs
+// TestMechanicalWorkIsLinear there. Work done inside another package
+// without calling back into this one is not ticked; the allocation bound
+// sees the work that allocates (a string or a list built there), and the
+// census judges calls that take a credential list. A loop of another
+// package that neither allocates nor calls back (slices.Index over IDs
+// inside a loop of this package) stays outside every one of the three.
 func TestGateWorkIsLinearInEveryLoop(t *testing.T) {
 	if *mechanicalBuild {
 		t.Skip("the rewritten build runs TestMechanicalWorkIsLinear")
@@ -52,6 +60,7 @@ func TestGateWorkIsLinearInEveryLoop(t *testing.T) {
 	out := t.TempDir()
 	fset := token.NewFileSet()
 	replace := map[string]string{}
+	funcs := 0
 	err = fs.WalkDir(packageSources, ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || strings.HasSuffix(path, "_test.go") {
 			return err
@@ -64,20 +73,18 @@ func TestGateWorkIsLinearInEveryLoop(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		ast.Inspect(f, func(n ast.Node) bool {
-			switch x := n.(type) {
-			case *ast.ForStmt:
-				tickAtHead(x.Body)
-			case *ast.RangeStmt:
-				tickAtHead(x.Body)
-			case *ast.FuncLit:
-				tickAtHead(x.Body)
-			}
-			return true
-		})
+		rewritten := tickEveryRepetition(f)
 		var b bytes.Buffer
-		if err := printer.Fprint(&b, fset, f); err != nil {
+		if err := printer.Fprint(&b, fset, rewritten); err != nil {
 			return err
+		}
+		n, err := untickedFunctions(path, b.Bytes())
+		if err != nil {
+			return err
+		}
+		funcs += n.total
+		if len(n.missing) > 0 {
+			return fmt.Errorf("the rewrite of %s left functions without a tick: %s", path, strings.Join(n.missing, ", "))
 		}
 		target := filepath.Join(out, path)
 		if err := os.WriteFile(target, b.Bytes(), 0o600); err != nil {
@@ -89,8 +96,8 @@ func TestGateWorkIsLinearInEveryLoop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(replace) < 20 {
-		t.Fatalf("the rewrite read %d production files: the sources were not read", len(replace))
+	if len(replace) < 20 || funcs < 300 {
+		t.Fatalf("the rewrite read %d production files and %d functions: the sources were not read", len(replace), funcs)
 	}
 	overlay, err := json.Marshal(map[string]map[string]string{"Replace": replace})
 	if err != nil {
@@ -105,7 +112,7 @@ func TestGateWorkIsLinearInEveryLoop(t *testing.T) {
 	cmd.Env = os.Environ()
 	got, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatalf("the gate's work, counted in every loop of the rewritten build, is not linear (go test -overlay: %v):\n%s", err, got)
+		t.Fatalf("the gate's work, counted at every loop, goto and function entry of the rewritten build, is not linear (go test -overlay: %v):\n%s", err, got)
 	}
 	if !bytes.Contains(got, []byte("--- PASS: TestMechanicalWorkIsLinear")) {
 		t.Fatalf("the rewritten build did not run TestMechanicalWorkIsLinear:\n%s", got)
@@ -113,26 +120,85 @@ func TestGateWorkIsLinearInEveryLoop(t *testing.T) {
 	t.Logf("%s", got)
 }
 
-// tickAtHead puts a mechanicalTick call at the head of body.
-func tickAtHead(body *ast.BlockStmt) {
-	if body == nil {
-		return
+// tickEveryRepetition puts a mechanicalTick call at the head of every
+// function body (declared or literal) and loop body of f, and wraps every
+// goto in a block that ticks first (a jump out of a block is legal).
+func tickEveryRepetition(f *ast.File) ast.Node {
+	tick := func() ast.Stmt { return &ast.ExprStmt{X: &ast.CallExpr{Fun: ast.NewIdent("mechanicalTick")}} }
+	atHead := func(body *ast.BlockStmt) {
+		if body != nil {
+			body.List = append([]ast.Stmt{tick()}, body.List...)
+		}
 	}
-	tick := &ast.ExprStmt{X: &ast.CallExpr{Fun: ast.NewIdent("mechanicalTick")}}
-	body.List = append([]ast.Stmt{tick}, body.List...)
+	return astutil.Apply(f, nil, func(c *astutil.Cursor) bool {
+		switch x := c.Node().(type) {
+		case *ast.FuncDecl:
+			atHead(x.Body)
+		case *ast.FuncLit:
+			atHead(x.Body)
+		case *ast.ForStmt:
+			atHead(x.Body)
+		case *ast.RangeStmt:
+			atHead(x.Body)
+		case *ast.BranchStmt:
+			if x.Tok == token.GOTO {
+				c.Replace(&ast.BlockStmt{List: []ast.Stmt{tick(), x}})
+			}
+		}
+		return true
+	})
+}
+
+type tickCensus struct {
+	total   int
+	missing []string
+}
+
+// untickedFunctions parses a rewritten file and lists its declared
+// functions whose body does not start with mechanicalTick: the rewrite is
+// judged on its output, not on its own account of what it did.
+func untickedFunctions(path string, src []byte) (tickCensus, error) {
+	f, err := parser.ParseFile(token.NewFileSet(), path, src, 0)
+	if err != nil {
+		return tickCensus{}, fmt.Errorf("the rewrite of %s does not parse: %w", path, err)
+	}
+	var c tickCensus
+	for _, d := range f.Decls {
+		fd, ok := d.(*ast.FuncDecl)
+		if !ok || fd.Body == nil {
+			continue
+		}
+		c.total++
+		ticked := false
+		if len(fd.Body.List) > 0 {
+			if es, ok := fd.Body.List[0].(*ast.ExprStmt); ok {
+				if call, ok := es.X.(*ast.CallExpr); ok {
+					if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "mechanicalTick" {
+						ticked = true
+					}
+				}
+			}
+		}
+		if !ticked {
+			c.missing = append(c.missing, funcName(fd))
+		}
+	}
+	return c, nil
 }
 
 // TestMechanicalWorkIsLinear runs in the build TestGateWorkIsLinearInEveryLoop
 // rewrites. Over the worlds of TestOfferSearchWorkIsLinearInCredentials, at
-// 1, 8, 32 and 128 copies of each TOTP (and of each link in the mixed
-// worlds), an Answerable call ticks at most perEvaluation times per
-// evaluation and per credential of the account, and its ticks grow at most
-// as the account does (slack 1.5). The counts are deterministic, and each
-// bound sits 5% above its size's ratio (mechanicalBounds): a loop over the
-// account repeated per credential adds about n ticks per evaluation and
-// credential, which every bound refuses; one repeated once per search adds
-// about n/evaluations, which crosses the bound of the largest size (about
-// 11 ticks at 1,538 credentials and 140 evaluations).
+// 8, 32 and 128 copies of each TOTP (and of each link in the mixed worlds),
+// it measures an Answerable call's ticks and allocated bytes per
+// evaluation, and judges their slope: what one more credential costs
+// between 8 and 32 copies, and between 32 and 128. Linear work keeps the
+// slope (a constant added per evaluation or per credential moves both
+// slopes alike); work that grows faster than the account raises the second
+// slope. The second slope stays within slopeGrowth of the first. The
+// allocation bound sees work of another package that allocates in
+// proportion to it per evaluation; a quadratic built once per search
+// entirely inside another package (an n²-long string in one call) is
+// below its resolution.
 func TestMechanicalWorkIsLinear(t *testing.T) {
 	if !*mechanicalBuild {
 		t.Skip("runs inside the build TestGateWorkIsLinearInEveryLoop rewrites")
@@ -148,70 +214,70 @@ func TestMechanicalWorkIsLinear(t *testing.T) {
 		t.Fatal("no tick: the sources of this build are not the rewritten ones")
 	}
 	svc := answerService(t)
-	type shape struct {
-		p, totps, links int
-		perEvaluation   float64
-	}
-	sizes := func(bounds ...float64) []shape {
-		return []shape{{12, 1, 1, bounds[0]}, {12, 8, 1, bounds[1]}, {12, 32, 1, bounds[2]}, {12, 128, 1, bounds[3]}}
-	}
-	mixed := func(bounds ...float64) []shape {
-		return []shape{{7, 1, 7, bounds[0]}, {12, 1, 1, bounds[1]}, {12, 8, 8, bounds[2]}, {12, 32, 32, bounds[3]}, {12, 128, 128, bounds[4]}}
-	}
 	for _, tc := range []struct {
 		name   string
 		make   func(t *testing.T, p int) (Request, Binding)
 		budget func(int) int
-		shapes []shape
+		links  bool
 	}{
-		{"SignIn/team", signInCostWorld, quadraticBudget, sizes(mechanicalBounds["SignIn/team"]...)},
-		{"SignIn/account", accountSignInCostWorld, quadraticBudget, sizes(mechanicalBounds["SignIn/account"]...)},
-		{"SignIn/team/mixed", signInCostWorld, quadraticBudget, mixed(mechanicalBounds["SignIn/team/mixed"]...)},
-		{"SignIn/account/mixed", accountSignInCostWorld, quadraticBudget, mixed(mechanicalBounds["SignIn/account/mixed"]...)},
-		{"MeetBinding/team", teamCostWorld, cubicBudget, sizes(mechanicalBounds["MeetBinding/team"]...)},
-		{"Category/account", func(t *testing.T, p int) (Request, Binding) { return accountCostWorld(t, p, false) }, cubicBudget, sizes(mechanicalBounds["Category/account"]...)},
+		{"SignIn/team", signInCostWorld, quadraticBudget, false},
+		{"SignIn/account", accountSignInCostWorld, quadraticBudget, false},
+		{"SignIn/team/mixed", signInCostWorld, quadraticBudget, true},
+		{"SignIn/account/mixed", accountSignInCostWorld, quadraticBudget, true},
+		{"MeetBinding/team", teamCostWorld, cubicBudget, false},
+		{"Category/account", func(t *testing.T, p int) (Request, Binding) { return accountCostWorld(t, p, false) }, cubicBudget, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var work, size []int64
-			for _, sh := range tc.shapes {
-				r, b := tc.make(t, sh.p)
-				r = mixedCopies(r, sh.totps, sh.links)
-				n := int64(len(r.Account.Credentials))
+			var size, ticks, alloc []float64
+			for _, k := range []int{8, 32, 128} {
+				r, b := tc.make(t, 12)
+				kl := 1
+				if tc.links {
+					kl = k
+				}
+				r = mixedCopies(r, k, kl)
+				n := len(r.Account.Credentials)
 				var ids []string
+				var m0, m1 runtime.MemStats
+				runtime.ReadMemStats(&m0)
 				start := mechanicalWork.Load()
-				evals := int64(evaluations(t, tc.budget(sh.p), func() { ids, _ = svc.Answerable(b, r) }))
+				evals := evaluations(t, tc.budget(12), func() { ids, _ = svc.Answerable(b, r) })
 				w := mechanicalWork.Load() - start
+				runtime.ReadMemStats(&m1)
 				if len(ids) == 0 {
 					t.Fatalf("fixture n=%d: Answerable accepts nothing", n)
 				}
-				ratio := float64(w) / float64(evals*n)
-				t.Logf("n=%d: Answerable %d evaluations, %d ticks, %.2f per evaluation and credential", n, evals, w, ratio)
-				if ratio > sh.perEvaluation {
-					t.Errorf("n=%d: Answerable ticks %d times in %d evaluations, %.2f per evaluation and credential, beyond %.2f", n, w, evals, ratio, sh.perEvaluation)
+				bytesAllocated := m1.TotalAlloc - m0.TotalAlloc
+				t.Logf("n=%d: Answerable %d evaluations, %d ticks, %d bytes allocated", n, evals, w, bytesAllocated)
+				if perCredential := float64(w) / float64(evals*n); perCredential < 2 {
+					t.Fatalf("n=%d: %.2f ticks per evaluation and credential: the rewritten build barely ticks", n, perCredential)
 				}
-				if sh.p == 12 {
-					work, size = append(work, w), append(size, n)
-				}
+				size = append(size, float64(n))
+				ticks = append(ticks, float64(w)/float64(evals))
+				alloc = append(alloc, float64(bytesAllocated)/float64(evals))
 			}
-			const slack = 1.5
-			for i := 1; i < len(work); i++ {
-				if float64(work[i]) > slack*float64(size[i])/float64(size[i-1])*float64(work[i-1]) {
-					t.Errorf("work grows faster than the account: %d credentials -> %d, %d ticks -> %d", size[i-1], size[i], work[i-1], work[i])
+			for _, m := range []struct {
+				what   string
+				values []float64
+				growth float64
+			}{
+				{"ticks", ticks, slopeGrowth.ticks},
+				{"allocated bytes", alloc, slopeGrowth.alloc},
+			} {
+				first := (m.values[1] - m.values[0]) / (size[1] - size[0])
+				second := (m.values[2] - m.values[1]) / (size[2] - size[1])
+				t.Logf("%s per evaluation: %.1f per credential from %.0f to %.0f credentials, %.1f from %.0f to %.0f (%.3f)", m.what, first, size[0], size[1], second, size[1], size[2], second/first)
+				if first <= 0 || second > m.growth*first {
+					t.Errorf("%s per evaluation grow faster than the account: %.1f per credential from %.0f to %.0f credentials, then %.1f from %.0f to %.0f (more than %.2f times)", m.what, first, size[0], size[1], second, size[1], size[2], m.growth)
 				}
 			}
 		})
 	}
 }
 
-// mechanicalBounds are the per-size bounds of TestMechanicalWorkIsLinear:
-// 5% above the ratios the rewritten build measures, which are
-// deterministic. A change that moves the gate's work moves them; its run
-// prints the ratios to set them from.
-var mechanicalBounds = map[string][]float64{
-	"SignIn/team":          {555.4, 134.3, 82.1, 68.8},
-	"SignIn/account":       {371.6, 140.9, 115.3, 108.8},
-	"SignIn/team/mixed":    {336.2, 555.4, 127.4, 78.2, 65.8},
-	"SignIn/account/mixed": {267.1, 371.6, 134.3, 109.9, 103.7},
-	"MeetBinding/team":     {41.7, 11.1, 7.3, 6.4},
-	"Category/account":     {42.4, 11.1, 7.2, 6.2},
-}
+// slopeGrowth bounds how much the second slope of TestMechanicalWorkIsLinear
+// may exceed the first. The measured ratios are 1.000 to 1.013 for ticks
+// (deterministic) and 0.947 to 1.007 for allocated bytes; a loop over the
+// account repeated once per search raises the tick ratio by about 7% in
+// the sign-in worlds (140 evaluations) and by about 36% in the others.
+var slopeGrowth = struct{ ticks, alloc float64 }{ticks: 1.04, alloc: 1.06}
