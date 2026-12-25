@@ -17,8 +17,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-
-	"golang.org/x/tools/go/ast/astutil"
 )
 
 // mechanicalWork counts, in a build whose production sources
@@ -122,7 +120,8 @@ func TestGateWorkIsLinearInEveryLoop(t *testing.T) {
 
 // tickEveryRepetition puts a mechanicalTick call at the head of every
 // function body (declared or literal) and loop body of f, and wraps every
-// goto in a block that ticks first (a jump out of a block is legal).
+// goto in a block that ticks first (a jump out of a block is legal): in a
+// statement list, or as the statement of a label.
 func tickEveryRepetition(f *ast.File) ast.Node {
 	tick := func() ast.Stmt { return &ast.ExprStmt{X: &ast.CallExpr{Fun: ast.NewIdent("mechanicalTick")}} }
 	atHead := func(body *ast.BlockStmt) {
@@ -130,8 +129,34 @@ func tickEveryRepetition(f *ast.File) ast.Node {
 			body.List = append([]ast.Stmt{tick()}, body.List...)
 		}
 	}
-	return astutil.Apply(f, nil, func(c *astutil.Cursor) bool {
-		switch x := c.Node().(type) {
+	wrapped := map[*ast.BranchStmt]bool{}
+	wrapGoto := func(s ast.Stmt) ast.Stmt {
+		if b, ok := s.(*ast.BranchStmt); ok && b.Tok == token.GOTO && !wrapped[b] {
+			wrapped[b] = true
+			return &ast.BlockStmt{List: []ast.Stmt{tick(), b}}
+		}
+		return s
+	}
+	wrapList := func(list []ast.Stmt) {
+		for i, s := range list {
+			list[i] = wrapGoto(s)
+		}
+	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.BlockStmt:
+			wrapList(x.List)
+		case *ast.CaseClause:
+			wrapList(x.Body)
+		case *ast.CommClause:
+			wrapList(x.Body)
+		case *ast.LabeledStmt:
+			x.Stmt = wrapGoto(x.Stmt)
+		}
+		return true
+	})
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch x := n.(type) {
 		case *ast.FuncDecl:
 			atHead(x.Body)
 		case *ast.FuncLit:
@@ -140,13 +165,10 @@ func tickEveryRepetition(f *ast.File) ast.Node {
 			atHead(x.Body)
 		case *ast.RangeStmt:
 			atHead(x.Body)
-		case *ast.BranchStmt:
-			if x.Tok == token.GOTO {
-				c.Replace(&ast.BlockStmt{List: []ast.Stmt{tick(), x}})
-			}
 		}
 		return true
 	})
+	return f
 }
 
 type tickCensus struct {
