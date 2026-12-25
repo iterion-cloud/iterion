@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -50,6 +51,37 @@ var fsRunScopedWriters = []fsRunScopedWriter{
 	{"WriteInteraction", "interactions", func(ctx context.Context, s *FilesystemRunStore, id, mark string) error {
 		return s.WriteInteraction(ctx, &Interaction{RunID: id, ID: mark, NodeID: mark, Questions: map[string]any{"q": mark}})
 	}},
+}
+
+// fsRunScopedLateWriters is every writer of a run_id-keyed domain: the
+// creators of fsRunScopedWriters, then FinishRouteDecision and
+// AnswerInteractionCAS, which change the record a creator made.
+var fsRunScopedLateWriters = append(append([]fsRunScopedWriter{}, fsRunScopedWriters...),
+	fsRunScopedWriter{"FinishRouteDecision", "route_decisions.json", func(ctx context.Context, s *FilesystemRunStore, id, _ string) error {
+		return s.FinishRouteDecision(ctx, id, 0, RouteDecisionSucceeded, "")
+	}},
+	fsRunScopedWriter{"AnswerInteractionCAS", "interactions", func(ctx context.Context, s *FilesystemRunStore, id, mark string) error {
+		_, err := s.AnswerInteractionCAS(ctx, id, mark, map[string]any{"q": mark})
+		return err
+	}},
+)
+
+// storeFiles lists every file under the root of s, relative to it.
+func storeFiles(t *testing.T, s *FilesystemRunStore) []string {
+	t.Helper()
+	var files []string
+	err := filepath.WalkDir(s.root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(s.root, path)
+		files = append(files, rel)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
 }
 
 // fsRunScopedReader reads run id under ctx through one reader of a
@@ -223,5 +255,70 @@ func TestFilesystemProtocolOneBirthServesNoOrphanRunScopedRows(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// TestFilesystemProtocolOneLateWriterRefused drives every writer of a
+// run_id-keyed domain under the binding of protocol-1 birth A at each step of
+// A's replacement: A deleted (its tombstone kept), the tombstone pruned, and
+// successor B born under the same run ID. Each write is refused with the
+// error of its step — ErrRunDeleted, then ErrRunNotFound
+// (CheckMissingRunDataParent), then ErrRunDataIdentityChanged
+// (CheckRunDataBinding) — and writes no file, and B's bound reads serve none
+// of the late records: the filesystem twin of the Mongo store's
+// runScopedLateWriter. Each refusal stands twice on the writer's path, in the
+// run header load and in the payload path selection, and a write bound to A
+// selects A's own .run-data-v1 root, which B's reads never open.
+func TestFilesystemProtocolOneLateWriterRefused(t *testing.T) {
+	requireIncarnation(t)
+	const id = "selected"
+	for _, f := range []ValueFormat{LegacyValueFormat, ExactValueFormat} {
+		t.Run(fmt.Sprintf("f%d", f), func(t *testing.T) {
+			s, err := New(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := context.Background()
+			spec := RunCreateSpec{ID: id, WorkflowName: "wf", Format: f, DataProtocol: IncarnationRunData}
+			a, err := s.CreateRunWithValueFormat(ctx, spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ca := bindFilesystemProtocolOne(t, ctx, a, f)
+			if err := s.DeleteRun(ca, id); err != nil {
+				t.Fatal(err)
+			}
+			late := func(step string, want error) {
+				t.Helper()
+				before := storeFiles(t, s)
+				for _, w := range fsRunScopedLateWriters {
+					if err := w.write(ca, s, id, "late"); !errors.Is(err, want) {
+						t.Errorf("%s: %s bound to A = %v, want %v", step, w.name, err, want)
+					}
+				}
+				if after := storeFiles(t, s); !slices.Equal(after, before) {
+					t.Errorf("%s: the late writes bound to A changed the store's files from %v to %v", step, before, after)
+				}
+			}
+			late("A deleted", ErrRunDeleted)
+			if n, err := s.PruneDeletionMarkers(ctx, time.Now().Add(time.Hour)); err != nil || n != 1 {
+				t.Fatalf("prune %d %v", n, err)
+			}
+			late("A reaped", ErrRunNotFound)
+			b, err := s.CreateRunWithValueFormat(ctx, spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if b.BirthID == a.BirthID {
+				t.Fatal("the successor reused the birth ID")
+			}
+			late("B born", ErrRunDataIdentityChanged)
+			bound := bindFilesystemProtocolOne(t, ctx, b, f)
+			for _, r := range fsRunScopedReaders {
+				if served, err := r.read(bound, s, id, "late"); err != nil || len(served) != 0 {
+					t.Errorf("birth %s's bound %s serves %v, err %v, want nothing", b.BirthID, r.name, served, err)
+				}
+			}
+		})
 	}
 }
