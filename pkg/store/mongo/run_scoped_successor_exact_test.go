@@ -296,8 +296,13 @@ func TestProtocolOneBirthRefusesForeignRunScopedRows(t *testing.T) {
 
 // TestProtocolOneBirthRefusesTheRouterWatermarkRunID: the router's watermark
 // (EnsureRouterWatermark) is a run_route_decisions row with no tenant under
-// run ID "__router_watermark__". A protocol-1 birth of that ID, of either
-// format, is refused naming it, as over any other row the ID holds there.
+// run ID "__router_watermark__". A protocol-1 birth of that ID once the
+// watermark exists, of either format, is refused naming it, as over any other
+// row the ID holds there. Only a watermark that predates the birth's snapshot
+// refuses it: EnsureRouterWatermark writes no key in runs, so a watermark
+// committed inside that snapshot meets no write conflict and the birth is
+// admitted, as it is beside a watermark written after it; the born run's
+// claim of outcome 0 then fails on the watermark's (run_id, outcome_seq) key.
 func TestProtocolOneBirthRefusesTheRouterWatermarkRunID(t *testing.T) {
 	s, ctx := protocolOneMongo(t)
 	if _, err := s.EnsureRouterWatermark(store.WithoutTenantFilter(t.Context())); err != nil {
