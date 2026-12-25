@@ -66,6 +66,10 @@ type relayedLLMRequest struct {
 	// ImagesRefused sits where LLMRequestInfo holds it: the conversation's
 	// tool images this request replaced with refusal markers.
 	ImagesRefused int `json:"images_refused,omitempty"`
+	// ImagesOmitted sits where LLMRequestInfo holds it: the conversation's
+	// tool images this request replaced with omission markers under the
+	// per-request bounds.
+	ImagesOmitted int `json:"images_omitted,omitempty"`
 }
 
 // relayedLLMStep is the wire form of LLMStepInfo.

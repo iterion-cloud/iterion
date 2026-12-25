@@ -152,3 +152,61 @@ func ImageResultContentOf(toolName string, res *clawtools.ReadImageResult, polic
 	}
 	return content, nil
 }
+
+// ImageResultAsRead is the tool's own encoding of the answer a receiver that
+// takes images reads — the answer the conversation keeps, and so the one a
+// record of the call shows. content is ImageResultContentOf's shaping of
+// res. Where the door reduced an image, the result is returned with the
+// reduced image in place of the original and its note after it: the original
+// reaches no one. Where nothing was reduced, the result is "": the tool's
+// own output already is that answer. A reduction is known by the image's
+// bytes, never by the shape of a text block: a producer's own text, a media
+// type set from the header, or a text block the door dropped change no
+// image, and the record stays the tool's output as it returned it.
+func ImageResultAsRead(res *clawtools.ReadImageResult, content []api.ContentBlock) string {
+	if res == nil || !imageResultReduced(res.Blocks, content) {
+		return ""
+	}
+	blocks := content
+	if res.Description != "" {
+		if len(blocks) == 0 {
+			return ""
+		}
+		blocks = blocks[1:]
+	}
+	asRead, err := json.Marshal(clawtools.ReadImageResult{Description: res.Description, Blocks: blocks})
+	if err != nil {
+		return ""
+	}
+	return string(asRead)
+}
+
+// imageResultReduced reports whether read — what a receiver holds of
+// produced — carries an image whose bytes are not the producer's: the door
+// reduced it. The images are paired in order and the answer is given at the
+// first pair whose bytes differ. Where no pair differed and the read images
+// run out before the produced ones, nothing was reduced: a text-only
+// receiver holds no image at all. A pair whose source is missing on either
+// side is passed over, its bytes beyond compare.
+func imageResultReduced(produced, read []api.ContentBlock) bool {
+	var readImages []*api.ImageSource
+	for _, c := range read {
+		if c.Type == "image" {
+			readImages = append(readImages, c.Source)
+		}
+	}
+	k := 0
+	for _, b := range produced {
+		if b.Type != "image" {
+			continue
+		}
+		if k == len(readImages) {
+			return false
+		}
+		if b.Source != nil && readImages[k] != nil && b.Source.Data != readImages[k].Data {
+			return true
+		}
+		k++
+	}
+	return false
+}

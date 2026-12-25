@@ -364,8 +364,8 @@ func TestLLMRequestEvent_OnARefusingRoute_CountsTheHistoryImagesItReplaced(t *te
 	if len(requests) == 0 {
 		t.Fatal("no llm_request fired")
 	}
-	if requests[0].ImagesRefused != 1 {
-		t.Errorf("ImagesRefused = %d, want the one history image counted", requests[0].ImagesRefused)
+	if requests[0].ImagesRefused != 1 || requests[0].ImagesOmitted != 0 {
+		t.Errorf("ImagesRefused = %d ImagesOmitted = %d, want the one history image refused and none omitted", requests[0].ImagesRefused, requests[0].ImagesOmitted)
 	}
 }
 

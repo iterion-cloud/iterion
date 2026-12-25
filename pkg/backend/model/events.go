@@ -36,6 +36,10 @@ type LLMRequestInfo struct {
 	// ImagesRefused is RequestInfo's: the conversation's tool images the
 	// request replaced with refusal markers on a route that takes none.
 	ImagesRefused int
+	// ImagesOmitted is RequestInfo's: the conversation's tool images the
+	// request replaced with omission markers under the per-request bounds,
+	// on a route that takes images.
+	ImagesOmitted int
 }
 
 // LLMResponseInfo describes an LLM response, passed to the OnLLMResponse hook.
@@ -327,6 +331,7 @@ func toLLMRequestInfo(info RequestInfo) LLMRequestInfo {
 		ToolCount:          info.ToolCount,
 		CatalogueOnlyCount: info.CatalogueOnlyCount,
 		ImagesRefused:      info.ImagesRefused,
+		ImagesOmitted:      info.ImagesOmitted,
 		ReasoningEffort:    info.ReasoningEffort,
 		Timestamp:          info.Timestamp,
 	}

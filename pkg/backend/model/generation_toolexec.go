@@ -645,7 +645,8 @@ type imageOutcome struct {
 	content  []api.ContentBlock
 	err      error
 	refused  int
-	textOnly bool // the receiver reads text only: the content is what it read, the raw output never was
+	textOnly bool   // the receiver reads text only: the content is what it read, the raw output never was
+	asRead   string // set where the door reduced an image: the tool's encoding of the answer the conversation keeps (tool.ImageResultAsRead)
 }
 
 // shapeImageOutcome decodes an image tool's output and shapes it under the
@@ -669,6 +670,7 @@ func shapeImageOutcome(toolName, output string, policy tool.ImagePolicy) *imageO
 		return out
 	}
 	out.content = content
+	out.asRead = tool.ImageResultAsRead(res, content)
 	return out
 }
 
@@ -684,16 +686,23 @@ func shapeImageOutcome(toolName, output string, policy tool.ImagePolicy) *imageO
 //     program's own re-call would read the marker again: the marker's promise
 //     is kept by the MODEL's direct call, which a refusing route answers with
 //     the refusal — that call's event carries the count;
-//   - a receiver that takes images: the tool's output as it returned it, the
-//     tool's own answer, image bytes included (#4662 keeps it so). Where the
-//     door reduced an image to fit the route's bounds, the model read the
-//     reduced one and the event shows the original.
+//   - a receiver that takes images: the answer the conversation keeps. Where
+//     the door changed nothing, the tool's output as it returned it — the
+//     tool's own answer, image bytes included; where it reduced an image to
+//     fit the route's per-image bounds, that reduced image with its note
+//     (tool.ImageResultAsRead): the original reaches no one. Whether the
+//     request's bounds then carry the image is not this event's to say — a
+//     verdict on the whole request, re-applied on every turn: the
+//     llm_request event says it (images_omitted).
 func (o *imageOutcome) eventOutput(output string) (string, int) {
 	if o.err != nil {
 		return imageShapingFailureText(o.toolName, o.err), o.refused
 	}
 	if o.textOnly {
 		return toolResultText(api.ContentBlock{Type: "tool_result", Content: o.content}), 0
+	}
+	if o.asRead != "" {
+		return o.asRead, 0
 	}
 	return output, 0
 }
@@ -980,7 +989,7 @@ func callWithContextRetry(ctx context.Context, client api.APIClient, opts Genera
 		if err != nil {
 			return nil, err
 		}
-		fireOnRequest(opts, *messages)
+		fireOnRequest(opts, *messages, req.Messages)
 		agg, callErr := callAndAggregate(ctx, client, req, opts)
 		e := callErr
 		if e == nil && agg != nil {

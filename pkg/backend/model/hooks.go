@@ -401,6 +401,13 @@ func (h *storeHooks) onLLMRequest(nodeID string, info LLMRequestInfo) {
 	if info.ImagesRefused > 0 {
 		data["images_refused"] = info.ImagesRefused
 	}
+	// The history images this request replaced with omission markers under
+	// the per-request bounds, on a route that takes images (#4662): the
+	// bounds are a verdict on the whole request, so no tool_called event
+	// could say it. Absent when the request carried every image.
+	if info.ImagesOmitted > 0 {
+		data["images_omitted"] = info.ImagesOmitted
+	}
 	if info.ReasoningEffort != "" {
 		data["reasoning_effort"] = info.ReasoningEffort
 	}

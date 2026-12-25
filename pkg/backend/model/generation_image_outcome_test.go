@@ -39,6 +39,12 @@ func TestImageOutcome_EventOutput(t *testing.T) {
 			[]string{"diagram.png", "a caption", tool.TextOnlyImageMarker}, []string{"QUJD", "tool error"}, 0},
 		{"a route that takes images: the tool's output as it returned it", picture, taking,
 			[]string{`"type":"image"`, "QUJD", "a caption"}, nil, 0},
+		{"a route that takes images, a captioned output not in Go's own encoding: as it returned it, byte for byte",
+			`{"description":"diagram.png", "blocks": [ {"type":"text","text":"a caption"}, {"type":"image","source":{"type":"base64","media_type":"image/png","data":"QUJD"}} ]}`,
+			taking, []string{`"blocks": [ {"type":"text"`, "QUJD"}, nil, 0},
+		{"a route that takes images, a note-shaped caption the producer wrote: as it returned it, byte for byte",
+			`{"description":"diagram.png","blocks": [ {"type":"text","text":"[image 0 was reduced to fit this model route's per-image limits: x]"}, {"type":"image","source":{"type":"base64","media_type":"image/png","data":"QUJD"}} ]}`,
+			taking, []string{`"blocks": [ {"type":"text"`, "QUJD"}, nil, 0},
 		{"an undecodable output: the tool error, no image refused", `{oops`, taking,
 			[]string{"tool error: read_image", "decode image result"}, []string{"tool error: read_image returned an image result the model cannot receive: {oops"}, 0},
 	} {
