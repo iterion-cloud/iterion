@@ -363,7 +363,11 @@ func (r *Runner) censusStep(ctx context.Context, s Step) (Report, error) {
 	if next.State != StateApplied || c.Count != 0 || stable || outstanding != 0 {
 		if next.State == StateApplied && !stable {
 			if outstanding != 0 {
-				rep.Notes = append(rep.Notes, fmt.Sprintf("the step was applied; its census counts no record older than its cutoff and Verify counts %d written since: --apply changes them", outstanding))
+				// The ledger keeps the count Verify found beside the census's
+				// zero, so a later reader sees why the step is censused.
+				note := fmt.Sprintf("the step was applied; its census counts no record older than its cutoff and Verify counts %d written since: --apply changes them", outstanding)
+				rep.Notes = append(rep.Notes, note)
+				next.Census.Notes = recordedNotes(append(slices.Clone(c.Notes), note))
 			} else {
 				rep.Notes = append(rep.Notes, fmt.Sprintf("the step was applied and has %d records to change again", c.Count))
 			}

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -91,6 +93,10 @@ func TestAnAsOfCensusReplayMeasuresWhatIsLeftThroughVerify(t *testing.T) {
 			census, err := r.Census(ctx, ids)
 			if err != nil || len(census) != 1 || census[0].State != migrate.StateCensused {
 				t.Fatalf("the census after the refusal = %v, %v, want the step censused while Verify counts %d", census, err, s.recent)
+			}
+			e, ok, err := r.Ledger.Entry(ctx, s.ID())
+			if err != nil || !ok || e.Census == nil || !slices.ContainsFunc(e.Census.Notes, func(n string) bool { return strings.Contains(n, "Verify counts 1 written since") }) {
+				t.Fatalf("the ledger's census after the refusal = %+v (ok=%v, err=%v): it does not keep the count Verify found", e.Census, ok, err)
 			}
 			if _, err := r.Apply(ctx, ids, migrate.ApplyOptions{}); err != nil || s.recent != 0 {
 				t.Fatalf("the apply after that census left recent=%d: %v", s.recent, err)
