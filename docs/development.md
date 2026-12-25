@@ -211,23 +211,24 @@ quarantined flakes are skipped as in `tests.yml`.
   its end is not run by the lane at all, since no list of known failures can
   make it honest: `internal/ciguard`'s `windowsLaneNotPorted` names each one
   with the ticket that owns its port, and its Windows code is untested until
-  then. The test binaries of `pkg/backend/tool`, `pkg/bundle`, `pkg/runview`
-  and `pkg/scripthost` do not compile for Windows (`syscall.Mkfifo`,
-  `syscall.Mknod`, `syscall.Kill`, a unix-only test helper, in tests without
-  a `!windows` constraint; #4265). In `pkg/backend/model` (#4309),
+  then. The test binaries of `pkg/bundle` and `pkg/scripthost` still depend
+  on Unix system calls or Linux test helpers (#4265). `pkg/backend/tool`
+  and `pkg/runview` compile for Windows since #4638. Their full Windows
+  suites still need a run to establish a baseline. In `pkg/backend/model` (#4309),
   `pkg/cli` (#4308), `pkg/dispatcher` (#4311), `pkg/server` (#4310) and
   `pkg/sandbox/kubernetes` (#4307) a test panics or hangs and stops the test
   binary, hiding every test after it (in `pkg/server`, 4,190 of 4,741). A
   port starts with that failure; the package then joins `windows-code` with
   its remaining failures in the list. Each entry of `windowsLaneNotPorted`
-  says which of the two holds it — `notPortedBuild` or `notPortedStops` —
-  as a field, not in its reason's words.
+  records whether the binary still needs to build (`notPortedBuild`) or
+  the suite needs to run to completion and establish a baseline (`notPortedSuite`).
 - **The Windows compile check.** `TestWindowsTestBinariesCompileForWindows`
   (`internal/ciguard/windows_vet_test.go`) runs `go vet -mod=vendor` with
   `GOOS=windows GOARCH=amd64 CGO_ENABLED=0` over the inherited environment,
   from Linux, in the required unit tests: the packages of every lane run,
-  with that run's `-tags`; every `notPortedStops` package, whose test binary
-  does compile for Windows; and each of those once more with
+  with that run's `-tags`, every `notPortedSuite` package, and two packages
+  where Unix system calls once broke the tests despite having no Windows-only
+  files (`pkg/runtime` and `internal/ciguard`). Each is checked again with
   `iterion_exact`, the tag of the Exact test files, added to its tags
   (`-tags desktop,iterion_exact` for the desktop). A test file
   that compiles on Unix alone — an `int` descriptor where Windows wants a
