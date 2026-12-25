@@ -36,6 +36,9 @@ func (e *Engine) acquirePreparedQueuedStart(ctx context.Context, observed *store
 	if capability == nil {
 		return nil, fmt.Errorf("prepared queued start: store lacks RunExecutionStore")
 	}
+	if err := requireExecutionOutcomeCAS(e.store, start.runID); err != nil {
+		return nil, err
+	}
 	authority, ok, err := capability.AcquireRunExecutionIf(ctx, start.runID, expected, store.ExecutionStart)
 	if err != nil {
 		return nil, err

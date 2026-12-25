@@ -44,6 +44,8 @@ See [backend compilation and resolution](../../backends.md#compilation-and-targe
 | **Done** | Terminal: workflow success |
 | **Fail** | Terminal: workflow failure |
 
+A granted execution confirms its status write before it announces the outcome: [status outcomes and announcements](dsl-backend-execution.md#status-outcomes-and-announcements).
+
 
 ## The numeric contract of an execution
 

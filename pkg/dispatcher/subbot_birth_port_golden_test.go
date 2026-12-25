@@ -47,6 +47,7 @@ run.json:
   },
   "created_at": "\u003cminted\u003e",
   "execution_epoch": "\u003cminted\u003e",
+  "execution_grant_epoch": "\u003cminted\u003e",
   "file_path": "<dir>/child.bot",
   "finished_at": "\u003cminted\u003e",
   "format_version": 1,

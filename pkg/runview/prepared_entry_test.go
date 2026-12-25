@@ -16,20 +16,20 @@ type servicePreparedStore struct {
 	cas       int
 }
 
-func (s *servicePreparedStore) UpdateRunOutcomeIf(ctx context.Context, id string, x store.RunOutcomeExpectation, status store.RunStatus, msg string, m store.RunOutcomeMeta, from []store.RunStatus) (bool, error) {
+func (s *servicePreparedStore) UpdateRunOutcomeIf(ctx context.Context, id string, x store.RunOutcomeExpectation, status store.RunStatus, msg string, m store.RunOutcomeMeta, from []store.RunStatus) (bool, string, error) {
 	s.cas++
 	if s.peerAtCAS {
 		s.peerAtCAS = false
 		r, e := s.LoadRun(ctx, id)
 		if e != nil {
-			return false, e
+			return false, "", e
 		}
 		_, ok, e := s.AcquireRunExecutionIf(ctx, id, store.RunExecutionExpectation{Version: r.CASVersion, Epoch: r.ExecutionEpoch, Status: r.Status}, store.ExecutionStart)
 		if e != nil {
-			return false, e
+			return false, "", e
 		}
 		if !ok {
-			return false, errors.New("probe peer acquisition failed")
+			return false, "", errors.New("probe peer acquisition failed")
 		}
 	}
 	return s.FilesystemRunStore.UpdateRunOutcomeIf(ctx, id, x, status, msg, m, from)
@@ -81,7 +81,8 @@ func TestPreparedServiceAfterOwnStamp(t *testing.T) {
 			t.Logf("kind=%s status=%s outcome=%v externalEvents=%d CAS=%d", kind, r.Status, outcome, len(pub.events), st.cas)
 			switch kind {
 			case "normal":
-				if outcome != nil || r.Status != store.RunStatusFinished || len(pub.events) != 1 || st.cas != 0 {
+				// The engine's finished write uses the outcome CAS at its granted epoch.
+				if outcome != nil || r.Status != store.RunStatusFinished || len(pub.events) != 1 || st.cas != 1 {
 					t.Fatal(outcome, r.Status, len(pub.events), st.cas)
 				}
 			case "cancel":

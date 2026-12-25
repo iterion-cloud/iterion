@@ -87,7 +87,7 @@ func TestPreparedOutcomeMongo(t *testing.T) {
 			if kind == "legacy-unconditional" {
 				ok, e = s.UpdateRunOutcome(ctx, "run", store.RunStatusCancelled, "cancel", store.RunOutcomeMeta{Code: store.FailureCancelled}, []store.RunStatus{store.RunStatusRunning})
 			} else {
-				ok, e = s.UpdateRunOutcomeIf(ctx, "run", expected, store.RunStatusCancelled, "cancel", store.RunOutcomeMeta{Code: store.FailureCancelled}, []store.RunStatus{store.RunStatusRunning})
+				ok, _, e = s.UpdateRunOutcomeIf(ctx, "run", expected, store.RunStatusCancelled, "cancel", store.RunOutcomeMeta{Code: store.FailureCancelled}, []store.RunStatus{store.RunStatusRunning})
 			}
 			t.Logf("kind=%s matched=%v error=%v", kind, ok, e)
 			if kind == "future" {
@@ -131,7 +131,7 @@ func TestPreparedOutcomeMongoContendsWithAcquisition(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			stopOK, stopErr = s.UpdateRunOutcomeIf(bound, id, store.RunOutcomeExpectation{Version: r.CASVersion, Epoch: r.ExecutionEpoch}, store.RunStatusCancelled, "cancel", store.RunOutcomeMeta{Code: store.FailureCancelled}, []store.RunStatus{store.RunStatusRunning})
+			stopOK, _, stopErr = s.UpdateRunOutcomeIf(bound, id, store.RunOutcomeExpectation{Version: r.CASVersion, Epoch: r.ExecutionEpoch}, store.RunStatusCancelled, "cancel", store.RunOutcomeMeta{Code: store.FailureCancelled}, []store.RunStatus{store.RunStatusRunning})
 		}()
 		go func() {
 			defer wg.Done()

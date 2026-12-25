@@ -656,22 +656,23 @@ func (s *FilesystemRunStore) UpdateRunMergeIf(ctx context.Context, id string, up
 // UpdateRunOutcome is the typed status transition (see store.RunStore):
 // UpdateRunStatusIf plus the outcome metadata persisted atomically.
 func (s *FilesystemRunStore) UpdateRunOutcome(ctx context.Context, id string, status RunStatus, runErr string, meta RunOutcomeMeta, expectedFrom []RunStatus) (bool, error) {
-	return s.updateRunOutcome(ctx, id, status, runErr, meta, expectedFrom, nil)
+	changed, _, err := s.updateRunOutcome(ctx, id, status, runErr, meta, expectedFrom, nil)
+	return changed, err
 }
-func (s *FilesystemRunStore) UpdateRunOutcomeIf(ctx context.Context, id string, expected RunOutcomeExpectation, status RunStatus, runErr string, meta RunOutcomeMeta, expectedFrom []RunStatus) (bool, error) {
+func (s *FilesystemRunStore) UpdateRunOutcomeIf(ctx context.Context, id string, expected RunOutcomeExpectation, status RunStatus, runErr string, meta RunOutcomeMeta, expectedFrom []RunStatus) (bool, string, error) {
 	if err := expected.Validate(); err != nil {
-		return false, err
+		return false, "", err
 	}
 	return s.updateRunOutcome(ctx, id, status, runErr, meta, expectedFrom, &expected)
 }
-func (s *FilesystemRunStore) updateRunOutcome(ctx context.Context, id string, status RunStatus, runErr string, meta RunOutcomeMeta, expectedFrom []RunStatus, expected *RunOutcomeExpectation) (bool, error) {
+func (s *FilesystemRunStore) updateRunOutcome(ctx context.Context, id string, status RunStatus, runErr string, meta RunOutcomeMeta, expectedFrom []RunStatus, expected *RunOutcomeExpectation) (bool, string, error) {
 	r, unlock, err := s.lockExistingRunMetadata(ctx, id)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	defer unlock()
 	if (expected != nil && !expected.Matches(r)) || !MatchesExactQueuedAt(r.QueuedAt, meta.ExactQueuedAt) {
-		return false, nil
+		return false, "", nil
 	}
 	if len(expectedFrom) > 0 {
 		matched := false
@@ -682,18 +683,18 @@ func (s *FilesystemRunStore) updateRunOutcome(ctx context.Context, id string, st
 			}
 		}
 		if !matched {
-			return false, nil
+			return false, "", nil
 		}
 	}
 	// A cancel cannot prove that an undecided command stopped. Keep its
 	// failure and checkpoint atomically, including when the caller read running.
 	if status == RunStatusCancelled && r.FailureCode == FailureAmbiguousEffect {
-		return false, nil
+		return false, "", nil
 	}
 	if err := s.applyStatusTransitionOutcome(ctx, r, status, runErr, meta); err != nil {
-		return false, err
+		return false, "", err
 	}
-	return true, nil
+	return true, r.ExecutionEpoch, nil
 }
 
 // FailQueuedRunIfAttempt atomically fails only the queue attempt represented
@@ -1699,6 +1700,9 @@ func (s *FilesystemRunStore) writeRunLockedWithNextEpoch(ctx context.Context, r 
 		return fmt.Errorf("store: run %s: %w", r.ID, ErrRunConflict)
 	}
 	if current == nil {
+		if r.ExecutionGrantEpoch != "" {
+			return fmt.Errorf("store: run %s carries an execution grant before acquisition: %w", r.ID, ErrRunConflict)
+		}
 		// Past the conflict checks, a write that finds no run is at version 0
 		// with no expected epoch: it births one, as Mongo's insert-only
 		// upsert does. The birth policy is read here, under the store lock
@@ -1714,6 +1718,7 @@ func (s *FilesystemRunStore) writeRunLockedWithNextEpoch(ctx context.Context, r 
 	next.BirthID = NewRunBirthID()
 	if current != nil {
 		next.BirthID = current.BirthID
+		next.ExecutionGrantEpoch = current.ExecutionGrantEpoch
 	}
 	next.FormatVersion = preservedFormat
 	next.CASVersion++
@@ -1725,6 +1730,11 @@ func (s *FilesystemRunStore) writeRunLockedWithNextEpoch(ctx context.Context, r 
 		} else if acquire || current.Status != next.Status || next.Status == RunStatusQueued && !sameExecutionTime(current.QueuedAt, next.QueuedAt) {
 			next.ExecutionEpoch = NewExecutionEpoch()
 		}
+	}
+	if acquire {
+		next.ExecutionGrantEpoch = next.ExecutionEpoch
+	} else if claim, ok := ResumeExecutionClaimFromContext(ctx); ok && nextEpoch != "" && claim.NextEpoch == nextEpoch {
+		next.ExecutionGrantEpoch = next.ExecutionEpoch
 	}
 
 	data, err := marshalRunValueJSON(ctx, &next)

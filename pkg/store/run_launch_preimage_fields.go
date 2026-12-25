@@ -28,6 +28,7 @@ var runFieldPhases = map[string]runFieldPhase{
 	// and the instants of the birth.
 	"BirthID":             mintedField,
 	"ExecutionEpoch":      mintedField,
+	"ExecutionGrantEpoch": executionField,
 	"FormatVersion":       mintedField,
 	"DataProtocol":        mintedField,
 	"CASVersion":          mintedField,

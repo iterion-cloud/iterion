@@ -5,6 +5,7 @@ import (
 	"errors"
 	"github.com/iterion-cloud/iterion/pkg/backend/model"
 	"github.com/iterion-cloud/iterion/pkg/store"
+	"strings"
 	"testing"
 	"time"
 )
@@ -20,13 +21,13 @@ func (s *preparedCASProbe) LoadRun(ctx context.Context, id string) (*store.Run, 
 	s.reads++
 	return s.FilesystemRunStore.LoadRun(ctx, id)
 }
-func (s *preparedCASProbe) UpdateRunOutcomeIf(ctx context.Context, id string, x store.RunOutcomeExpectation, status store.RunStatus, msg string, meta store.RunOutcomeMeta, from []store.RunStatus) (bool, error) {
+func (s *preparedCASProbe) UpdateRunOutcomeIf(ctx context.Context, id string, x store.RunOutcomeExpectation, status store.RunStatus, msg string, meta store.RunOutcomeMeta, from []store.RunStatus) (bool, string, error) {
 	s.writes++
 	if s.beforeCAS != nil {
 		f := s.beforeCAS
 		s.beforeCAS = nil
 		if err := f(ctx, id); err != nil {
-			return false, err
+			return false, "", err
 		}
 	}
 	return s.FilesystemRunStore.UpdateRunOutcomeIf(ctx, id, x, status, msg, meta, from)
@@ -329,5 +330,21 @@ func TestPreparedAbortPolicy(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPreparedRetirementWithoutScrubberWithholdsDynamicText(t *testing.T) {
+	s, p := preparedFixture(t)
+	cause := errors.New("setup refused: synthetic-sensitive-value-48271")
+	_ = RetirePreparedRun(p.Context, s, p, cause)
+	r, err := s.LoadRun(context.Background(), p.Run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Status != store.RunStatusFailed {
+		t.Fatalf("retired status = %s", r.Status)
+	}
+	if strings.Contains(r.Error, "synthetic-sensitive-value-48271") || r.Error != unscrubbableFailureText {
+		t.Fatalf("UNSCRUBBED_PREPARED_TEXT: %q", r.Error)
 	}
 }

@@ -702,12 +702,6 @@ func (e *Engine) pauseBranchAtHuman(parent, branchRS *runState, branchID, nodeID
 		return fmt.Errorf("runtime: write branch interaction: %w", err)
 	}
 	eventData := e.pauseEventData(interactionID, questions, e.humanPauseExtra(nodeID, questions, branchRS))
-	if err := e.emitBranch(parent.ctx, parent.runID, branchID, store.EventHumanInputRequested, nodeID, eventData); err != nil {
-		return err
-	}
-	if err := e.emit(parent.ctx, parent.runID, store.EventRunPaused, nodeID, map[string]any{"branch_id": branchID}); err != nil {
-		return err
-	}
 	ps := parallel.snapshot()
 	cp := buildCheckpointWithoutParallel(parent, ps.RouterNodeID)
 	cp.Parallel = ps
@@ -724,11 +718,17 @@ func (e *Engine) pauseBranchAtHuman(parent, branchRS *runState, branchID, nodeID
 	if x := correctionExecutionFromContext(parent.ctx); x != nil && x.authority.RunID == parent.runID && pauseOwner.Epoch != parallel.modelOwner.Epoch {
 		// The pause is this execution's own: a stop that finds the run
 		// paused at this epoch hands back the pause (stopOutcomeOf).
-		x.noteBranchPause(pauseOwner.Epoch)
+		x.noteOwnEpoch(pauseOwner.Epoch)
 	}
 	parallel.modelOwner = pauseOwner
 	parallel.markWritten()
 	pausePersisted = true
+	e.announceLandedOutcome(parent.runID,
+		outcomeAnnouncement{typ: store.EventHumanInputRequested, kind: "event", send: func() error {
+			return e.emitBranch(parent.ctx, parent.runID, branchID, store.EventHumanInputRequested, nodeID, eventData)
+		}},
+		e.outcomeEvent(parent.ctx, parent.runID, store.EventRunPaused, nodeID, map[string]any{"branch_id": branchID}),
+	)
 	return ErrRunPaused
 }
 

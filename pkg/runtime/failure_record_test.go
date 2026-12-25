@@ -231,13 +231,6 @@ func TestAScrubberThatDropsTheTextRecordsTheMarker(t *testing.T) {
 	}
 }
 
-// unscrubbedFailureWriters are the functions that write a failure text on
-// the run document without the engine's scrubber, each with why. An entry
-// whose function no longer writes one is an error.
-var unscrubbedFailureWriters = map[string]string{
-	"stopPreparedSnapshot": "retires a prepared birth for AbortPreparedRun, a package function that holds no engine and so no SecretScrubber",
-}
-
 // failureTextWriters are the run store's writes that carry a failure text,
 // each with the position of that text among its arguments. A writer is read
 // whatever holds the store.
@@ -319,18 +312,16 @@ func (scope sweepScope) writesNoUnscrubbedText(arg ast.Expr) bool {
 }
 
 // scrubSweep parses the non-test Go files of dir. seen is the number of
-// failure-text writes failure_record.go holds; excused, the excused
-// functions that still make one; violations, every write of a failure text
-// the scrubber did not pass — failure_record.go's own included — outside an
-// excused function, and every writer taken as a value (a method value, a
-// writer handed to a helper), whose texts the sweep cannot read.
-func scrubSweep(t *testing.T, dir string, excuses map[string]string) (seen int, excused map[string]bool, violations []string) {
+// failure-text writes failure_record.go holds; violations, every write of a
+// failure text the scrubber did not pass — failure_record.go's own included
+// — and every writer taken as a value (a method value, a writer handed to a
+// helper), whose texts the sweep cannot read.
+func scrubSweep(t *testing.T, dir string) (seen int, violations []string) {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatalf("read package dir: %v", err)
 	}
-	excused = map[string]bool{}
 	fset := token.NewFileSet()
 	var files []*ast.File
 	pkg := sweepScope{static: map[string]bool{}, scrubbed: map[string]bool{}}
@@ -377,11 +368,7 @@ func scrubSweep(t *testing.T, dir string, excuses map[string]string) (seen int, 
 				if name == "failure_record.go" {
 					seen++
 				}
-				switch {
-				case len(call.Args) > at && scope.writesNoUnscrubbedText(call.Args[at]):
-				case excuses[fn.Name.Name] != "":
-					excused[fn.Name.Name] = true
-				default:
+				if len(call.Args) <= at || !scope.writesNoUnscrubbedText(call.Args[at]) {
 					violations = append(violations, fmt.Sprintf("%s: %s writes an unscrubbed text through %s", fset.Position(call.Pos()), fn.Name.Name, sel.Sel.Name))
 				}
 				return true
@@ -397,26 +384,30 @@ func scrubSweep(t *testing.T, dir string, excuses map[string]string) (seen int, 
 			return false
 		})
 	}
-	return seen, excused, violations
+	return seen, violations
 }
 
 // The chokepoint is only one while every path goes through it. The four
 // wrappers and the epoch-fenced outcome write in failure_record.go are the
-// engine's only writers of a failure text on the run document; a call site
-// added straight on e.store, or on the outcome compare-and-set, would publish
-// the value again, silently, which is the defect iterion#2037 names.
+// engine's writers of a failure text on the run document. recordRunStatus's
+// ungranted legacy status write carries an empty text. A call site
+// elsewhere scrubs its text itself (stopPreparedSnapshot, through its
+// failureRecorder); a call site added straight on e.store, or on the outcome
+// compare-and-set, with a raw text would publish the value again, silently,
+// which is the defect iterion#2037 names. No writer is excused.
 func TestEngineSweep_EveryRecordedFailureTextIsScrubbed(t *testing.T) {
-	seen, excused, violations := scrubSweep(t, ".", unscrubbedFailureWriters)
+	if got := (&Engine{}).recordedFailureText("failure without executor"); got != "failure without executor" {
+		t.Fatalf("ENGINE_FAILURE_TEXT_WITHHELD: %q", got)
+	}
+	if got := (failureRecorder{}).recordedFailureText("dynamic pre-engine failure"); got != unscrubbableFailureText {
+		t.Errorf("default prepared-retirement recorder persisted dynamic text: %q", got)
+	}
+	seen, violations := scrubSweep(t, ".")
 	for _, v := range violations {
-		t.Errorf("%s — a failure text reaches the run document through recordFailureResumable/Terminal/Status/StatusIf or recordOwnedOutcome, or through recordedFailureText at the call site (iterion#2037)", v)
+		t.Errorf("%s — a failure text reaches the run document through recordFailureResumable/Terminal/Status/StatusIf or writeOutcomeIf, or through recordedFailureText at the call site (iterion#2037)", v)
 	}
-	if seen != 5 {
-		t.Errorf("failure_record.go holds %d store failure writes, want the 4 wrappers and recordOwnedOutcome's outcome compare-and-set — a wrapper that stopped calling the store scrubs nothing", seen)
-	}
-	for name := range unscrubbedFailureWriters {
-		if !excused[name] {
-			t.Errorf("unscrubbedFailureWriters excuses %s, which writes no failure text — drop the entry", name)
-		}
+	if seen != 6 {
+		t.Errorf("failure_record.go holds %d store status writes, want the 4 failure wrappers, writeOutcomeIf's outcome compare-and-set, and recordRunStatus's empty-text legacy fallback — a wrapper that stopped calling the store scrubs nothing", seen)
 	}
 }
 
@@ -447,7 +438,7 @@ func TestEngineSweep_SeesEveryFailureTextWriter(t *testing.T) {
 		sweepPlant(t, dir, strings.ToLower(w.verb)+"_scrubbed.go", "func h"+w.verb+"() { text := e.recordedFailureText(msg); _ = "+sweepCall("x", w.verb, w.at, "e.recordedFailureText(msg)")+"; _ = "+sweepCall("x", w.verb, w.at, "text")+" }")
 	}
 	sweepPlant(t, dir, "failure_record.go", "func f() { "+strings.Join(inside, "; ")+" }")
-	seen, _, violations := scrubSweep(t, dir, nil)
+	seen, violations := scrubSweep(t, dir)
 	got := map[string]bool{}
 	for _, v := range violations {
 		got[v[strings.LastIndex(v, " ")+1:]] = true
@@ -464,8 +455,8 @@ func TestEngineSweep_SeesEveryFailureTextWriter(t *testing.T) {
 
 // The sweep's blind spots, each planted alone: a writer taken as a method
 // value, a writer handed to a helper, an unscrubbed text inside
-// failure_record.go itself, and a second dynamic write in the file of an
-// excused function — the excuse is the function's, not its file's.
+// failure_record.go itself, and the prepared birth's stop writing its text
+// raw — no function is excused.
 func TestEngineSweep_SeesAWriterItCannotRead(t *testing.T) {
 	chokepoint := "func f() { s.FailRunResumable(a0, a1, a2, e.recordedFailureText(msg), a4) }"
 	for _, tc := range []struct {
@@ -476,7 +467,7 @@ func TestEngineSweep_SeesAWriterItCannotRead(t *testing.T) {
 		{"method-value", map[string]string{"x.go": "func g() { w := e.store.UpdateRunStatus; _ = w(ctx, id, st, err.Error()) }"}, "g takes UpdateRunStatus as a value"},
 		{"writer-passed-to-a-helper", map[string]string{"x.go": "func g() { writeVia(e.store.FailRunTerminal, ctx, id, cp, err.Error()) }"}, "g takes FailRunTerminal as a value"},
 		{"unscrubbed-inside-failure_record", map[string]string{"failure_record.go": "func f() { s.FailRunResumable(a0, a1, a2, e.recordedFailureText(msg), a4); s.FailRunTerminal(a0, a1, a2, msg, a4) }"}, "f writes an unscrubbed text through FailRunTerminal"},
-		{"second-write-beside-the-excused-function", map[string]string{"prepared_entry.go": "func stopPreparedSnapshot() { cap.UpdateRunOutcomeIf(c, id, x, st, msg, m, from) }\nfunc other() { _ = e.store.UpdateRunStatusCoded(ctx, id, st, err.Error(), code) }"}, "other writes an unscrubbed text through UpdateRunStatusCoded"},
+		{"raw-prepared-stop", map[string]string{"prepared_entry.go": "func stopPreparedSnapshot() { text := opts.recorder.recordedFailureText(msg); cap.UpdateRunOutcomeIf(c, id, x, st, text, m, from); cap.UpdateRunOutcomeIf(c, id, x, st, msg, m, from) }"}, "stopPreparedSnapshot writes an unscrubbed text through UpdateRunOutcomeIf"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -486,12 +477,9 @@ func TestEngineSweep_SeesAWriterItCannotRead(t *testing.T) {
 			for name, body := range tc.files {
 				sweepPlant(t, dir, name, body)
 			}
-			_, excused, violations := scrubSweep(t, dir, unscrubbedFailureWriters)
+			_, violations := scrubSweep(t, dir)
 			if len(violations) != 1 || !strings.HasSuffix(violations[0], tc.want) {
 				t.Fatalf("SWEEP_BLIND: violations %v, want one ending %q", violations, tc.want)
-			}
-			if _, planted := tc.files["prepared_entry.go"]; planted && !excused["stopPreparedSnapshot"] {
-				t.Fatalf("the excused function's own write was not read as excused: %v", excused)
 			}
 		})
 	}

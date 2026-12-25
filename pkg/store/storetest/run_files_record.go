@@ -14,7 +14,7 @@ import (
 // mints, a clock stamps or an ID a store or an engine generates names: two
 // births of one launch differ on them by construction.
 var mintedRecordKeys = map[string]bool{
-	"birth_id": true, "execution_epoch": true, "created_at": true, "updated_at": true,
+	"birth_id": true, "execution_epoch": true, "execution_grant_epoch": true, "created_at": true, "updated_at": true,
 	"finished_at": true, "started_at": true, "checked_at": true, "timestamp": true,
 	"queued_at": true, "budget_elapsed_ns": true, "workspace_id": true,
 	"id": true, "name": true,

@@ -41,6 +41,7 @@ func (s *Store) ClaimToolApprovalResume(ctx context.Context, runID string, claim
 		}
 		filter["$and"] = append(pin, correctionEpochFilter(execution.ExpectedEpoch))
 		set["execution_epoch"] = bson.M{"$literal": execution.NextEpoch}
+		set["execution_grant_epoch"] = bson.M{"$literal": execution.NextEpoch}
 	}
 	result, err := s.updateNotDeleted(ctx, s.runs, runID, filter, versionRunUpdate(statusTransitionPipeline(set)))
 	if err != nil {

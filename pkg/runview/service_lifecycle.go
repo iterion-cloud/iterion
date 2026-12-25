@@ -833,7 +833,8 @@ func RecordOrphan(ctx context.Context, runs store.RunStore, run *store.Run, stat
 	expected := store.RunOutcomeExpectation{
 		Version: run.CASVersion, Epoch: run.ExecutionEpoch, ExpectMissingEpoch: run.ExecutionEpoch == "",
 	}
-	return cas.UpdateRunOutcomeIf(ctx, run.ID, expected, status, reason, meta, from)
+	changed, _, err := cas.UpdateRunOutcomeIf(ctx, run.ID, expected, status, reason, meta, from)
+	return changed, err
 }
 
 // emitOrphanReaped writes the orphan sweep's verdict on the run's

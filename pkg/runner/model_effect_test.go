@@ -18,7 +18,7 @@ type orphanEffectRace struct {
 	before func()
 }
 
-func (s *orphanEffectRace) UpdateRunOutcomeIf(ctx context.Context, id string, expected store.RunOutcomeExpectation, status store.RunStatus, reason string, meta store.RunOutcomeMeta, from []store.RunStatus) (bool, error) {
+func (s *orphanEffectRace) UpdateRunOutcomeIf(ctx context.Context, id string, expected store.RunOutcomeExpectation, status store.RunStatus, reason string, meta store.RunOutcomeMeta, from []store.RunStatus) (bool, string, error) {
 	if s.before != nil {
 		s.before()
 		s.before = nil

@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -62,19 +61,28 @@ func (e *Engine) finishRunResources(ctx context.Context, runID string, scope *ru
 	return nil
 }
 
+// recordResourceRestoreFailure parks the run failed_resumable on a child
+// resource it could not restore, after the run's execution ended — over that
+// end, whatever it was. With an execution grant the park lands only on this
+// execution's own document (recordFailureStatus): the run as this
+// execution's own writes left it, never a successor's. A decline records,
+// announces and hooks nothing, and returns the outcome the document records.
 func (e *Engine) recordResourceRestoreFailure(ctx context.Context, runID string, cause error) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), childResourceIOTimeout)
 	defer cancel()
 	remedy := setupFailureRemedy(cause, store.FailureResourceRestore)
-	err := e.recordFailureStatus(ctx, runID, store.RunStatusFailedResumable, remedy.Annotate(cause.Error()), store.FailureResourceRestore)
-	returned := &RuntimeError{Code: ErrCodeResourceRestore, Message: "resource restoration failed", Cause: errors.Join(cause, err)}
+	restoreFailure := &RuntimeError{Code: ErrCodeResourceRestore, Message: "resource restoration failed", Cause: cause}
+	declined, err := e.recordFailureStatus(ctx, runID, store.RunStatusFailedResumable, remedy.Annotate(cause.Error()), store.FailureResourceRestore, restoreFailure)
+	if declined != nil {
+		return declined
+	}
 	if err != nil {
 		if e.logger != nil {
 			e.logger.Error("runtime: could not record resource restoration failure for %s: %v (cause: %v)", runID, err, cause)
 		}
-	} else {
-		e.resumablePark(ctx, store.FailureResourceRestore, returned)
+		return fmt.Errorf("runtime: persist resource restoration failure for %s: %w", runID, err)
 	}
-	e.emitSetupFailure(ctx, runID, "resource restoration", store.RunStatusFailedResumable, cause.Error(), store.FailureResourceRestore, remedy)
+	returned := &RuntimeError{Code: ErrCodeResourceRestore, Message: "resource restoration failed", Cause: cause}
+	e.announceSetupOutcome(ctx, runID, "resource restoration", store.RunStatusFailedResumable, cause.Error(), store.FailureResourceRestore, remedy, returned)
 	return returned
 }

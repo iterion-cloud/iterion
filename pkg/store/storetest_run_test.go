@@ -96,3 +96,11 @@ func TestConformance_FilesystemCodemodeScratch(t *testing.T) {
 	}
 	storetest.CodemodeScratch(t, s, store.Open(s.Root()))
 }
+
+func TestOutcomeEpochCASFilesystem(t *testing.T) {
+	s, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	storetest.RunOutcomeEpochCAS(t, s)
+}

@@ -19,6 +19,10 @@ type PreparedStopOptions struct {
 	// onResumablePark is wired by the engine alone (Engine.stopPreparedEntry):
 	// a stop that parks the run fires the park hook, like every engine park.
 	onResumablePark func(ctx context.Context, code store.FailureCode, returned error)
+	// recorder scrubs the failure text the stop records: the engine's own
+	// (Engine.stopPreparedEntry); a host that retires a birth before any
+	// engine ran holds the zero value, which withholds dynamic text.
+	recorder failureRecorder
 }
 
 func preparedStopOptions(all []PreparedStopOptions) (PreparedStopOptions, error) {
@@ -100,7 +104,9 @@ func preparedCancellation(ctx context.Context, cause error) bool {
 }
 
 // stopPreparedSnapshot uses the existing outcome writer with extra predicates.
-// Version may follow metadata; the original epoch is never refreshed.
+// Version may follow metadata; the original epoch is never refreshed. The
+// failure text it records passes the scrubber its options carry
+// (PreparedStopOptions.recorder).
 func stopPreparedSnapshot(ctx context.Context, runs store.RunStore, id string, original store.RunOutcomeExpectation, initialStatus store.RunStatus, cause error, opts PreparedStopOptions) error {
 	if !initialStatus.CanStartExecution() {
 		return fmt.Errorf("%w: birth was not startable", ErrAdmissionStopped)
@@ -128,6 +134,7 @@ func stopPreparedSnapshot(ctx context.Context, runs store.RunStore, id string, o
 	if IsAmbiguousEffect(cause) {
 		status, code = store.RunStatusFailed, store.FailureAmbiguousEffect
 	}
+	text := opts.recorder.recordedFailureText(msg)
 
 	check := func() (*store.Run, error) {
 		_, fresh, err := store.LoadRunWithValueFormat(stopCtx, runs, id)
@@ -154,7 +161,7 @@ func stopPreparedSnapshot(ctx context.Context, runs store.RunStore, id string, o
 			return err
 		}
 		expected := store.RunOutcomeExpectation{Version: fresh.CASVersion, Epoch: original.Epoch}
-		changed, err := cap.UpdateRunOutcomeIf(stopCtx, id, expected, status, msg, store.RunOutcomeMeta{Code: code}, []store.RunStatus{initialStatus})
+		changed, _, err := cap.UpdateRunOutcomeIf(stopCtx, id, expected, status, text, store.RunOutcomeMeta{Code: code}, []store.RunStatus{initialStatus})
 		if err != nil {
 			return err
 		}
@@ -163,7 +170,8 @@ func stopPreparedSnapshot(ctx context.Context, runs store.RunStore, id string, o
 			if status == store.RunStatusFailedResumable && opts.onResumablePark != nil {
 				// On no budget of the stop's own: the hook bounds its write
 				// itself, and this one has just been spent.
-				opts.onResumablePark(context.WithoutCancel(stopCtx), code, returned)
+				announceLandedOutcome(opts.recorder.logger, id,
+					parkHookStep(opts.onResumablePark, context.WithoutCancel(stopCtx), code, returned, store.EventRunFailed))
 			}
 			return returned
 		}
@@ -229,6 +237,7 @@ func (e *Engine) stopPreparedEntry(ctx context.Context, id string, p *store.Prep
 		return cause
 	}
 	opts.onResumablePark = e.resumablePark
+	opts.recorder = failureRecorder{executor: e.executor, logger: e.logger, engine: true}
 	if x := correctionExecutionFromContext(ctx); x != nil {
 		if x.authority.RunID != id {
 			return errCorrectionOwnershipLost
