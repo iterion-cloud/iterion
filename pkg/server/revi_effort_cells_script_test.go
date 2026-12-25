@@ -29,11 +29,33 @@ const (
 	reviEffortFixture = "cloudpublisher/testdata/revi_gateway_routing.json"
 )
 
-// reviEffortForwarder stands in for `iterion remote api METHOD PATH [--data
-// @file]`: it forwards to $ITERION_FORWARD_URL — this package's real
-// handlers — and answers as cli.RemoteAPIPrint does: the body on stdout, exit
+// Both forwarders stand in for `iterion remote api METHOD PATH [--data
+// @file]`: they forward to $ITERION_FORWARD_URL — this package's real
+// handlers — and answer as cli.RemoteAPIPrint does: the body on stdout, exit
 // 1 on a non-2xx status.
-const reviEffortForwarder = `#!/usr/bin/env python3
+const reviEffortCurlForwarder = `#!/usr/bin/env sh
+set -eu
+[ "$1" = remote ] && [ "$2" = api ] || exit 1
+method=$3 path=$4
+shift 4
+if [ "$#" -ne 0 ]; then
+    [ "$#" -eq 2 ] && [ "$1" = --data ] || exit 1
+    case "$2" in @?*) ;; *) exit 1 ;; esac
+    set -- -H 'Content-Type: application/json' --data-binary "$2"
+fi
+# Keep the body on HTTP errors. Appending the status also keeps trailing
+# newlines in the body through command substitution.
+reply=$(curl -q --noproxy '*' --globoff --path-as-is -sS -X "$method" "$@" \
+    -w ':%{http_code}' "$ITERION_FORWARD_URL$path") || exit 1
+code=${reply##*:}
+printf '%s' "${reply%:*}"
+case "$code" in
+    2??) exit 0 ;;
+    *) printf 'Error: %s %s: HTTP %s\n' "$method" "$path" "$code" >&2; exit 1 ;;
+esac
+`
+
+const reviEffortPythonForwarder = `#!/usr/bin/env python3
 import json, os, sys, urllib.request, urllib.error
 args = sys.argv[1:]
 assert args[:2] == ["remote", "api"], args
@@ -85,7 +107,16 @@ func newReviEffortInstance(t *testing.T) *reviEffortInstance {
 	if err := os.Mkdir(in.bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(in.bin, "iterion"), []byte(reviEffortForwarder), 0o755); err != nil {
+	// Discovery alone makes five requests. Avoid starting Python and importing
+	// urllib for every request on runners with curl. Keep the same coverage
+	// where only Python is installed.
+	forwarder := reviEffortPythonForwarder
+	_, curlErr := exec.LookPath("curl")
+	_, shErr := exec.LookPath("sh")
+	if curlErr == nil && shErr == nil {
+		forwarder = reviEffortCurlForwarder
+	}
+	if err := os.WriteFile(filepath.Join(in.bin, "iterion"), []byte(forwarder), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	// The script's requests present the super-admin's access token on a live
@@ -383,11 +414,14 @@ func TestReviEffortCellsScriptAgainstTheRealHandlers(t *testing.T) {
 	t.Cleanup(glSrv.Close)
 	in := newReviEffortInstance(t)
 	ctx := context.Background()
-	now := time.Now()
+	now := time.Now().Add(-time.Minute)
 	if _, err := in.s.authStore().CreateOrg(ctx, identity.Org{ID: "o1", Name: "SDPC", Slug: "sdpc", CreatedAt: now, UpdatedAt: now}); err != nil {
 		t.Fatal(err)
 	}
 	for _, tm := range []identity.Team{{ID: "t1", OrgID: "o1", Name: "DomiFa", Slug: "domifa"}, {ID: "t2", OrgID: "o1", Name: "VAO", Slug: "vao"}, {ID: "t3", OrgID: "o1", Name: "Other", Slug: "other"}} {
+		// ListTeamsByOrg orders by creation time. The --all case must hit
+		// t1's failing PATCH before t2 to catch a stop at the first failure.
+		now = now.Add(time.Second)
 		tm.CreatedAt, tm.UpdatedAt = now, now
 		if _, err := in.s.authStore().CreateTeam(ctx, tm); err != nil {
 			t.Fatal(err)
