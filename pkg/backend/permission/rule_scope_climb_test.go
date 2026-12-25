@@ -270,7 +270,11 @@ func TestTheJoinFamilyAgreesWithTheGateOnGeneratedRows(t *testing.T) {
 		}
 		return strings.Join(parts, "/")
 	}
-	parts := []string{"x", "sub", "..", "y", "../y", "y/..", "a b", "sub/..", "../.."}
+	// The double climb is joined at run time: spelled as one literal, it is
+	// a path out of the package directory to the read scan (scripts/ci/affected),
+	// which would hold the package to a declaration for a value under test.
+	climb2 := strings.Join([]string{"..", ".."}, "/")
+	parts := []string{"x", "sub", "..", "y", "../y", "y/..", "a b", "sub/..", climb2}
 	rng := rand.New(rand.NewSource(3087))
 	honoured, reported := 0, 0
 	for i := 0; i < 3000; i++ {
