@@ -79,12 +79,21 @@ func AcquireFileLock(path, label string) (RunLock, error) {
 // timeout. Used where the protected section is a few milliseconds
 // (an interaction check-and-set) and the correct behaviour under
 // contention is to wait for the other writer, not to error.
+//
+// A lock file whose name the file system refuses (lockNameRefused: too long,
+// or a character the platform forbids in a name) is refused again on every
+// attempt, so it is not retried: the refusal comes back at once, wrapped as
+// ErrInvalidRunID. The run write lock, its one caller, names the file by the
+// run ID (acquireRunWriteLock): no run is stored under a name no file holds.
 func acquireFileLockRetry(path, label string, timeout time.Duration) (RunLock, error) {
 	deadline := time.Now().Add(timeout)
 	for {
 		l, err := lockFile(path, label)
 		if err == nil {
 			return l, nil
+		}
+		if lockNameRefused(err) {
+			return nil, fmt.Errorf("store: %s: the file system refuses the lock file's name: %w: %w", label, err, ErrInvalidRunID)
 		}
 		if time.Now().After(deadline) {
 			return nil, fmt.Errorf("store: %s: lock contention persisted for %s: %w", label, timeout, err)

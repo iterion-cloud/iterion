@@ -178,6 +178,13 @@ func (s *Server) runOriginGate(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		// A run ID the store refuses for its form holds no run: every run
+		// route answers it the 404 of a run that does not exist, before any
+		// handler and whatever expectation the request carries. The verdict
+		// reads nothing (store.CheckRunID).
+		if s.writeRefusedRunID(w, r, runID, store.CheckRunID(s.runs.RunStore(), runID)) {
+			return
+		}
 		birth, present, err := expectedBirthOf(r)
 		if !present {
 			next.ServeHTTP(w, r)
@@ -216,6 +223,11 @@ func (s *Server) runOriginGate(next http.Handler) http.Handler {
 			next.ServeHTTP(w, withoutExpectedBirth(r.WithContext(ctx)))
 		case err == nil || runOriginLost(err):
 			s.refuseRunOriginLost(w, r, runID, fixedSegments)
+		// A store that refuses no ID by its form above refuses it here, on
+		// its read: the same 404, never the 503 of a scope it could not
+		// check.
+		case errors.Is(err, store.ErrInvalidRunID):
+			s.writeRefusedRunID(w, r, runID, err)
 		default:
 			s.httpErrorCode(w, r, http.StatusServiceUnavailable, errCodeScopeUnavailable,
 				"run %s could not be checked against its expected birth: %v", runID, err)

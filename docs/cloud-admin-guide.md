@@ -595,11 +595,16 @@ batched purge, returns the org without them. The sweep logs it as a
 warning: `left purge eligibility mid-purge … N run(s) already deleted`.
 
 **A purge that never finishes.** A run whose delete keeps failing (a
-bucket permission, an object under legal hold) or that never ends keeps
-the org `pending_deletion` with a warning each night —
+bucket permission, an object under legal hold), a run that never ends, or a
+run row the purge cannot take — an `_id` that is not a string, or a deletion
+whose cleanup state is not a boolean (an array included), both named in the
+warning (past 20 such `_id`s, the rest are counted) — keeps the org
+`pending_deletion` with a warning each night —
 `orgsweep: purge org <id> … could not be deleted, the Mongo sweep is
 withheld`. Fix the cause (cancel the run, repair the bucket access) and the
-next sweep finishes. When the objects cannot be deleted at all, set
+next sweep finishes. No retry clears a row the purge cannot take: repair
+the row, or name the org in `ITERION_ORG_PURGE_FORCE_SWEEP`. When the
+objects cannot be deleted at all, set
 `ITERION_ORG_PURGE_FORCE_SWEEP=<org id>` on the server and restart it: the
 purge of that org goes past the runs it cannot delete, names each in a
 warning, and leaves their objects in the bucket — unattributed, so record

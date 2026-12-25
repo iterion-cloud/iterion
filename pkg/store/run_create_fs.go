@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -79,20 +78,21 @@ func (s *FilesystemRunStore) SealRunLaunch(ctx context.Context, p *RunLaunchPrei
 }
 
 // newRunFromSpec is the filesystem's creation boundary (ResolveLaunchBirth):
-// it bounds the run ID as the stream open does, births running unless the
+// it bounds the run ID at a new run's length (newRunIDRefusal), under the
+// bound every read and the stream open enforce, births running unless the
 // launch says otherwise, and mints the birth against this store's real
 // parent namespace. SealRunLaunch calls it under the store lock. A staged
 // Publish calls it under its per-ID reservation, before it takes the store
 // lock; it re-reads the policy and the parent (LaunchResolution.Verify) under
 // the store lock it publishes in, as a sealed birth's Insert does.
 func (s *FilesystemRunStore) newRunFromSpec(ctx context.Context, p *RunLaunchPreimage) (*Run, *LaunchResolution, error) {
-	if err := sanitizePathComponent("run ID", p.spec.ID); err != nil {
+	// This port creates no run this store could not stream, nor hold its
+	// storage branch for.
+	if err := newRunIDRefusal(p.spec.ID); err != nil {
 		return nil, nil, err
 	}
-	if len(p.spec.ID) > maxFilesystemRunIDBytes {
-		// The same bound the stream open enforces: a run this store cannot
-		// stream must never be created.
-		return nil, nil, errors.Join(ErrInvalidRunDataIdentity, errRunIDTooLong(p.spec.ID))
+	if err := sanitizePathComponent("run ID", p.spec.ID); err != nil {
+		return nil, nil, err
 	}
 	res, err := ResolveLaunchBirth(ctx, s, p, RunStatusRunning)
 	if err != nil {

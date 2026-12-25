@@ -134,13 +134,10 @@ func (s *FilesystemRunStore) OpenFilesystemStream(ctx context.Context, id string
 		return nil, false, err
 	}
 	if err = sanitizePathComponent("run ID", id); err != nil {
-		// No retry can make an invalid ID valid.
+		// No retry can make an invalid ID valid. An ID longer than a file
+		// name may be is refused here too (errRunIDTooLong), before any
+		// syscall, so the OS never answers it in its own words.
 		return nil, false, errors.Join(ErrInvalidRunDataIdentity, err)
-	}
-	if len(id) > maxFilesystemRunIDBytes {
-		// The one bound every platform shares: refuse before any syscall, so
-		// a native long-name error cannot become an endless retry.
-		return nil, false, errors.Join(ErrInvalidRunDataIdentity, errRunIDTooLong(id))
 	}
 	if _, err = ValueFormatForWrite(ctx, id); err != nil {
 		return nil, false, err

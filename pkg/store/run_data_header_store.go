@@ -70,9 +70,8 @@ func (s *FilesystemRunStore) ObserveRunDataHeader(ctx context.Context, id string
 	if err := ctx.Err(); err != nil {
 		return RunDataHeader{}, err
 	}
-	if err := filesystemRunIDRefusal(id); err != nil {
-		return RunDataHeader{}, err
-	}
+	// The write lock refuses, before it opens a file, an ID the store
+	// cannot name a run by (filesystemRunIDRefusal).
 	lock, err := s.acquireRunWriteLock(id)
 	if err != nil {
 		return RunDataHeader{}, err

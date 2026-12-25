@@ -124,8 +124,8 @@ func listingRecord(id string, r store.Run) (*store.Run, error) {
 // meets the pending cleanup of a deletion another call holds sweeps nothing
 // and answers store.ErrRunDeletionHeld (beginValueDeletion): that deletion
 // is not finished yet. A delete that took the claim of a pending cleanup and
-// whose sweep fails gives the claim back (giveBackValueCleanupClaim), so its
-// retry takes the cleanup at once.
+// whose sweep fails or panics gives the claim back (giveBackValueCleanupClaim),
+// so its retry takes the cleanup at once.
 //
 // Order: retain the original format, write its pending tombstone, sweep only
 // its namespaces, then remove child metadata and mark cleanup complete under
@@ -188,12 +188,21 @@ func (s *Store) DeleteRun(ctx context.Context, id string) (err error) {
 	if !pending {
 		return nil
 	}
-	if !target.ClaimedAt.IsZero() && !decidedOnly(ctx) {
+	if !target.ClaimedAt.IsZero() {
 		// This call took the claim of the cleanup a stopped deletion left
-		// pending: a sweep that fails gives it back. The decided-only delete
-		// gives its own back once its keeping stopped (DeleteDecidedRun).
+		// pending: a sweep that fails gives it back, and so does one that
+		// panics, before the panic goes on — the caller that recovers it
+		// retries into a cleanup it takes at once, not one held until the
+		// lease ages. The decided-only delete gives its own back after a
+		// failure once its keeping stopped (DeleteDecidedRun); its panic is
+		// given back here, the keeping's renewals matching no claim since.
+		decided := decidedOnly(ctx)
 		defer func() {
-			if err != nil {
+			if p := recover(); p != nil {
+				s.giveBackPanickedClaim(ctx, id, target, p)
+				panic(p)
+			}
+			if err != nil && !decided {
 				err = s.giveBackValueCleanupClaim(ctx, id, target, err)
 			}
 		}()
@@ -1059,39 +1068,26 @@ func (s *Store) listRunIDsBy(ctx context.Context, filter bson.M, what string) ([
 // the tenant the context carries that the org purge (pkg/cloud/orgsweep)
 // deletes before it sweeps the tenant's rows, asked once per team of an org
 // past its grace: the live (not deleted) runs, and the deletions whose
-// cleanup is not known complete (unfinishedDeletionIDs). A deletion that
-// stopped part-way leaves the run's objects in the bucket under its pending
+// cleanup is not known complete (listRunsForPurge). A deletion that stopped
+// part-way leaves the run's objects in the bucket under its pending
 // tombstone, and only the runs row names their tenant: listed, it meets the
 // purge's read door as a deleted run, whose decided-only delete finishes the
 // cleanup or fails the pass, so no pass sweeps that row from under them. A
-// tombstone whose cleanup completed is not listed. Unsorted and projected,
-// its tenant_id equality is served by the tenant-prefixed run indexes rather
-// than ListRuns' scan and in-memory sort. A context without a tenant is
-// refused: the unscoped answer would hand every run of every tenant to a
-// delete loop.
+// tombstone whose cleanup completed is not listed. The tenant is read once,
+// through the tenant-prefixed run indexes, and the pending tombstones through
+// their own partial index (valueCleanupPendingIndex). A context without a
+// tenant is refused: the unscoped answer would hand every run of every tenant
+// to a delete loop.
+//
+// A row whose _id is not a string names no run a delete can take. The rows
+// among them the purge would delete or finish are named in an
+// UnnamedRunRowsError returned beside the ids, which are then complete
+// otherwise; every other error comes with no ids.
 func (s *Store) ListRunIDsForPurge(ctx context.Context) ([]string, error) {
 	if _, ok := store.TenantFromContext(ctx); !ok {
 		return nil, fmt.Errorf("store/mongo: list runs for purge: no tenant in the context — refused, the answer feeds a delete loop")
 	}
-	ids, err := s.findRunIDs(ctx, bson.M{}, options.Find().SetProjection(bson.M{"_id": 1}), "list runs for purge")
-	if err != nil {
-		return nil, err
-	}
-	unfinished, err := s.unfinishedDeletionIDs(ctx)
-	if err != nil {
-		return nil, err
-	}
-	listed := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		listed[id] = true
-	}
-	for _, id := range unfinished {
-		if !listed[id] {
-			listed[id] = true
-			ids = append(ids, id)
-		}
-	}
-	return ids, nil
+	return s.listRunsForPurge(ctx)
 }
 
 // findRunIDs runs a Find over the runs collection with the given
