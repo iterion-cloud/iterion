@@ -614,8 +614,12 @@ func (r *Runner) replayStep(ctx context.Context, s Step, prev Entry, rep Report)
 		if err := checkCohort(s.ID(), live, prev.Census.Fingerprint, prev.Census.Count, false); err != nil {
 			return rep, err
 		}
-		// A stable census counts every older account, even after it has
-		// been migrated. Only Verify can measure the outstanding work.
+	}
+	// A stable census counts every older account, even after it has been
+	// migrated, and an AsOfCensus step's census counts only the records
+	// older than its cutoff, missing one written since. Only Verify
+	// measures the outstanding work of either.
+	if _, asOf := s.(AsOfCensus); stable || asOf {
 		live.Count, err = s.Verify(ctx, r.Handles.Source())
 		if err != nil {
 			return rep, fmt.Errorf("migrate: step %s: verify after apply: %w", s.ID(), err)
