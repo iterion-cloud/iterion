@@ -6,7 +6,6 @@ Read it when a run fails, resumes or rewinds, or a checkpoint looks torn ([docs/
 
 - **RuntimeError** (`pkg/runtime/errors.go`) — structured error with `Code` (type `ErrorCode`), `Message`, `NodeID`, `Hint`, `Cause`
   - Codes: `NODE_NOT_FOUND`, `NO_OUTGOING_EDGE`, `LOOP_EXHAUSTED`, `BUDGET_EXCEEDED`, `EXECUTION_FAILED`, `WORKSPACE_SAFETY`, `TIMEOUT`, `CANCELLED`, `JOIN_FAILED`, `RESUME_INVALID`, `SPEND_REFUSED`
-- **Spend refusal** (`pkg/runtime/spend_refusal.go`): a refused node spend is latched on the run; every transition writer reads the latch and ends the run `SPEND_REFUSED`, never auto-resumed
 - **Diagnostics** (`pkg/dsl/ir/compile.go`, `pkg/dsl/ir/validate.go`) — compile-time warnings/errors with sparse codes in one flat Cnnn sequence, the C2xx bundle family included (unknown refs, routing issues, unreachable nodes, undeclared cycles, attachments, presets, capability checks (C080–C082), cursor declarations (C083–C086), etc.; the codes live in `pkg/dsl/ir` (`diagnostics_codes.go` and the per-feature files beside it)). A new code takes the NEXT FREE number (the C1xx space ran out long ago) on three surfaces — const, `Catalog` entry, row in [docs/references/diagnostics.md](../../references/diagnostics.md) — which two tests refuse; no golden moves
 - **Sentinel errors**: `ErrRunPaused` (resumable), `ErrRunCancelled` (resumable with checkpoint), `ErrBudgetExceeded`
 - **Resumable failures**: Most runtime failures produce `failed_resumable` status with a checkpoint. See `docs/resume.md` for the exhaustive matrix.
