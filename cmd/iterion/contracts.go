@@ -32,9 +32,10 @@ var contractsCmd = &cobra.Command{
 	},
 }
 
-// compiledMigrateEpoch describes the data-migration steps and capabilities
-// this binary compiles in (pkg/migrate/epoch): what the boot floor of a
-// store migrated by `iterion migrate epoch` asks of it.
+// compiledMigrateEpoch describes the data-migration steps (pkg/migrate/epoch)
+// and the capabilities this binary compiles in (compiledCapabilities, the
+// epoch's and the tokens): what the boot floor of a store migrated by
+// `iterion migrate epoch` asks of it, and the set it holds that store against.
 func compiledMigrateEpoch() map[string]any {
 	reg, err := epoch.Registry()
 	if err != nil {
@@ -45,10 +46,7 @@ func compiledMigrateEpoch() map[string]any {
 		req := s.Requirements()
 		steps = append(steps, map[string]any{"id": s.ID(), "capabilities": req.Capabilities, "boot": req.Boot})
 	}
-	caps := []string{}
-	for c := range epoch.Capabilities() {
-		caps = append(caps, c)
-	}
+	caps := append([]string{}, compiledCapabilities()...)
 	sort.Strings(caps)
 	return map[string]any{"steps": steps, "capabilities": caps}
 }

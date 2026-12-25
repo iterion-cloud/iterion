@@ -26,6 +26,80 @@ type Ledger interface {
 	Swap(ctx context.Context, prev, next Entry) (Entry, error)
 }
 
+// Remover is a ledger that removes an entry by compare-and-delete: the abort
+// of a censused or applying step (Runner.Abort). Both twins implement it and
+// pass the same contract (migratetest.LedgerContract).
+type Remover interface {
+	// Remove deletes the stored entry when it still matches prev on
+	// revision, state and census fingerprint (Matches), and records rec with
+	// Removed set to the entry it deleted, history included: in one
+	// transaction on Mongo; on the filesystem, rec first, in a file beside
+	// the ledger, then the ledger without the entry. A stored entry that is
+	// not prev, or none, is ErrLedgerConflict, and a request CheckRemove
+	// refuses never reaches storage; either writes nothing. It returns rec as
+	// recorded. The step is then absent: a census inserts it again at
+	// revision 1.
+	Remove(ctx context.Context, prev Entry, rec AbortRecord) (AbortRecord, error)
+	// AbortRecords returns every recorded abort, sorted by time, then id.
+	// The boot floor never reads them.
+	AbortRecords(ctx context.Context) ([]AbortRecord, error)
+}
+
+// AbortRecord is the durable trace of an abort: who removed a step's entry,
+// when, and the entry as it stood. It lives apart from the ledger — the
+// schema_migration_aborts collection on Mongo, the
+// schema_migration_aborts.json file beside the ledger on the filesystem — so
+// no reader of the ledger (the boot floor, a step listing) ever counts it.
+type AbortRecord struct {
+	// ID keys the record; the runner draws it at random.
+	ID     string    `json:"id" bson:"_id"`
+	StepID string    `json:"step_id" bson:"step_id"`
+	At     time.Time `json:"at" bson:"at"`
+	Actor  string    `json:"actor" bson:"actor"`
+	// Removed is the entry the abort deleted, its history included, as the
+	// ledger stored it; the ledger sets it.
+	Removed Entry `json:"removed" bson:"removed"`
+}
+
+// CheckRemove validates a removal; both twins call it before touching
+// storage. It refuses a request that names no stored entry, an abort record
+// without its id, actor or time, or one of another step, and — wrapping
+// ErrAbortRefused — an entry that is neither censused nor applying, or that
+// records a finished apply (AppliedOnce): past an apply the rollback is the
+// dump taken before the window (ADR-181 D10), never an abort.
+func CheckRemove(prev Entry, rec AbortRecord) error {
+	switch {
+	case prev.StepID == "":
+		return errors.New("migrate: ledger remove: the entry has no step id")
+	case prev.Revision <= 0:
+		return fmt.Errorf("migrate: ledger remove %s: revision %d names no stored entry", prev.StepID, prev.Revision)
+	case rec.ID == "" || rec.Actor == "" || rec.At.IsZero():
+		return fmt.Errorf("migrate: ledger remove %s: the abort record needs an id, an actor and a time", prev.StepID)
+	case rec.StepID != prev.StepID:
+		return fmt.Errorf("migrate: ledger remove %s: the abort record names step %q", prev.StepID, rec.StepID)
+	}
+	switch prev.State {
+	case StateCensused, StateApplying:
+	default:
+		return fmt.Errorf("%w: step %s: the ledger records it %s: an abort removes a censused or applying entry only; past an apply, restore the dump taken before the window (ADR-181 D10)",
+			ErrAbortRefused, prev.StepID, prev.State)
+	}
+	if prev.AppliedOnce() {
+		return fmt.Errorf("%w: step %s: the ledger records it %s and its apply finished before: an abort would hand a migrated store to binaries that do not know the step; restore the dump taken before the window (ADR-181 D10)",
+			ErrAbortRefused, prev.StepID, prev.Recorded())
+	}
+	return nil
+}
+
+// ExclusiveLedger is a ledger that runs a section under its own
+// cross-process lock: the filesystem twin, whose store has no fleet registry
+// to keep the other processes out. Within fn, held reads the ledger and swaps
+// it under the lock already held, which a swap through the ledger itself
+// would wait on; held refuses every swap once fn has returned.
+type ExclusiveLedger interface {
+	Exclusive(ctx context.Context, fn func(held Ledger) error) error
+}
+
 // CommittedReader reads an entry as a failover cannot roll it back: what a
 // majority of a replicated ledger acknowledged. What arms on a step's
 // claim (the password hash sealing of every server pod) reads it here; the
@@ -136,6 +210,17 @@ func (e Entry) Recorded() string {
 		return "censused after an apply"
 	}
 	return string(e.State)
+}
+
+// AppliedOnce reports whether the entry records a finished apply: the state
+// applied, an apply record with a finish time (which a census after an apply
+// keeps), or an apply-done in its history (which a claim after that census
+// keeps).
+func (e Entry) AppliedOnce() bool {
+	if e.State == StateApplied || (e.Apply != nil && !e.Apply.FinishedAt.IsZero()) {
+		return true
+	}
+	return slices.ContainsFunc(e.History, func(ev Event) bool { return ev.Kind == EventApplyDone })
 }
 
 // CensusRecord is a recorded census.

@@ -11,8 +11,10 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/iterion-cloud/iterion/pkg/auth/passwordseal"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/migrate"
+	"github.com/iterion-cloud/iterion/pkg/migrate/epoch"
 	"github.com/iterion-cloud/iterion/pkg/queue"
 )
 
@@ -103,16 +105,39 @@ func TestMigrationObserverRetriesMarkingOnTheSharedTicker(t *testing.T) {
 	})
 }
 
+// `migrate epoch --abort` removes the entry of a step whose apply writes
+// only the ledger. The MFA steps and the password hash sealing write records
+// (the records snapshot, the hashes), so none of them declares it, and an
+// abort of mfa-records-armed is refused with nothing written.
 func TestMFARecordsAbortCannotTouchTheLedger(t *testing.T) {
+	reg, err := epoch.Registry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{epoch.RecordsStepID, epoch.EnforcementStepID, epoch.StepUpStepID, passwordseal.StepID} {
+		s, ok := reg.Lookup(id)
+		if !ok {
+			t.Fatalf("the epoch registers no step %s", id)
+		}
+		if _, abortable := s.(migrate.Abortable); abortable {
+			t.Fatalf("step %s declares that its apply writes only the ledger: an abort would leave what it wrote", id)
+		}
+	}
 	root := t.TempDir()
-	saved := migrateEpochOpts
-	t.Cleanup(func() { migrateEpochOpts = saved })
-	err := migrateEpochCmd.ParseFlags([]string{"--abort", "--step", "mfa-records-armed", "--store-dir", root})
-	if err == nil || !strings.Contains(err.Error(), "abort") {
-		t.Fatalf("epoch accepted the abort flag: %v", err)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ITERION_MODE", "")
+	saved, savedJSON := migrateEpochOpts, jsonOutput
+	t.Cleanup(func() { migrateEpochOpts, jsonOutput = saved, savedJSON })
+	jsonOutput = false
+	migrateEpochCmd.SetContext(context.Background())
+	migrateEpochOpts.abort, migrateEpochOpts.steps, migrateEpochOpts.storeDir = true, []string{epoch.RecordsStepID}, root
+	var runErr error
+	captureStdoutAllowingError(t, func() error { runErr = runMigrateEpoch(migrateEpochCmd, nil); return runErr })
+	if !errors.Is(runErr, migrate.ErrAbortRefused) {
+		t.Fatalf("migrate epoch --abort --step %s: %v, want ErrAbortRefused", epoch.RecordsStepID, runErr)
 	}
 	if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
-		t.Fatal("an abort touched the store")
+		t.Fatalf("an abort touched the store: %v (%v)", entries, err)
 	}
 }
 

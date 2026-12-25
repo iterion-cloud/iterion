@@ -20,6 +20,13 @@ import (
 // keyed by the step id. Platform-wide, it carries no tenant.
 const colSchemaMigrations = "schema_migrations"
 
+// colSchemaMigrationAborts holds the ledger's abort records
+// (migrate.AbortRecord), one document per abort keyed by its id: a
+// collection of its own, so no reader of the ledger — the boot floor, the
+// password hash sealing's step listing — counts one as a step. Platform-wide,
+// it carries no tenant.
+const colSchemaMigrationAborts = "schema_migration_aborts"
+
 // LedgerWriteTimeout bounds one swap of the ledger: its majority write
 // concern waits for a majority of the replica set to acknowledge, which a
 // replica set missing a data-bearing member (a PSA set with its secondary
@@ -27,8 +34,9 @@ const colSchemaMigrations = "schema_migrations"
 var LedgerWriteTimeout = 30 * time.Second
 
 // SchemaMigrations is the Mongo twin of the migration ledger. It needs no
-// index beyond _id and creates nothing until the first swap, so reading a
-// database that never ran a migration (no collection) is an empty ledger.
+// index beyond _id and creates nothing until the first swap (nor the abort
+// records' collection until the first abort), so reading a database that
+// never ran a migration (no collection) is an empty ledger.
 //
 // Every swap — a step's claim, its apply, its census — is written with
 // majority write concern, whatever the connection string asks: a claim
@@ -42,12 +50,14 @@ var LedgerWriteTimeout = 30 * time.Second
 type SchemaMigrations struct {
 	coll      *mongo.Collection
 	committed *mongo.Collection
+	aborts    *mongo.Collection
 }
 
 var (
 	_ migrate.Ledger             = (*SchemaMigrations)(nil)
 	_ migrate.CommittedReader    = (*SchemaMigrations)(nil)
 	_ migrate.ActivationObserver = (*SchemaMigrations)(nil)
+	_ migrate.Remover            = (*SchemaMigrations)(nil)
 )
 
 // NewSchemaMigrations returns the ledger of db.
@@ -60,6 +70,10 @@ func NewSchemaMigrations(db *mongo.Database) *SchemaMigrations {
 		committed: db.Collection(colSchemaMigrations, options.Collection().
 			SetReadPreference(readpref.Primary()).
 			SetReadConcern(readconcern.Majority())),
+		aborts: db.Collection(colSchemaMigrationAborts, options.Collection().
+			SetReadPreference(readpref.Primary()).
+			SetReadConcern(readconcern.Local()).
+			SetWriteConcern(writeconcern.Majority())),
 	}
 }
 
@@ -172,16 +186,7 @@ func (s *SchemaMigrations) Swap(ctx context.Context, prev, next migrate.Entry) (
 		}
 		return stored, nil
 	}
-	filter := bson.D{
-		{Key: "_id", Value: prev.StepID},
-		{Key: "revision", Value: prev.Revision},
-		{Key: "state", Value: prev.State},
-	}
-	if fp := prev.CensusFingerprint(); fp != "" {
-		filter = append(filter, bson.E{Key: "census.fingerprint", Value: fp})
-	} else {
-		filter = append(filter, bson.E{Key: "census", Value: bson.D{{Key: "$exists", Value: false}}})
-	}
+	filter := entryFilter(prev)
 	var pipeline mongo.Pipeline
 	if stored.ClaimsFirstApply() && prev.FirstApplyAt().IsZero() {
 		// Pin the first claim to the primary's clock in the winning swap.
@@ -232,6 +237,84 @@ func (s *SchemaMigrations) Swap(ctx context.Context, prev, next migrate.Entry) (
 		return migrate.Entry{}, fmt.Errorf("%w: %s is no longer at revision %d state %s", migrate.ErrLedgerConflict, next.StepID, prev.Revision, prev.State)
 	}
 	return stored, nil
+}
+
+// entryFilter matches the stored entry prev names: its step id, revision and
+// state, and its census fingerprint (no census when prev has none) — the
+// fields migrate.Matches compares, for Swap and Remove alike.
+func entryFilter(prev migrate.Entry) bson.D {
+	filter := bson.D{
+		{Key: "_id", Value: prev.StepID},
+		{Key: "revision", Value: prev.Revision},
+		{Key: "state", Value: prev.State},
+	}
+	if fp := prev.CensusFingerprint(); fp != "" {
+		return append(filter, bson.E{Key: "census.fingerprint", Value: fp})
+	}
+	return append(filter, bson.E{Key: "census", Value: bson.D{{Key: "$exists", Value: false}}})
+}
+
+// Remove implements migrate.Remover: one transaction, committed under
+// majority write concern, deletes the entry entryFilter(prev) matches and
+// inserts rec, with the deleted document as its Removed entry, into the
+// abort records. No match is migrate.ErrLedgerConflict and writes nothing; a
+// commit a majority did not acknowledge within LedgerWriteTimeout is
+// migrate.ErrLedgerUnacknowledged.
+func (s *SchemaMigrations) Remove(ctx context.Context, prev migrate.Entry, rec migrate.AbortRecord) (migrate.AbortRecord, error) {
+	if err := migrate.CheckRemove(prev, rec); err != nil {
+		return migrate.AbortRecord{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, LedgerWriteTimeout)
+	defer cancel()
+	bound := LedgerWriteTimeout
+	if d, ok := ctx.Deadline(); ok {
+		bound = time.Until(d)
+	}
+	session, err := s.coll.Database().Client().StartSession()
+	if err != nil {
+		return migrate.AbortRecord{}, fmt.Errorf("store/mongo: remove %s/%s: start a session: %w", colSchemaMigrations, prev.StepID, err)
+	}
+	defer session.EndSession(ctx)
+	var stored migrate.AbortRecord
+	_, err = session.WithTransaction(ctx, func(sc context.Context) (any, error) {
+		var removed migrate.Entry
+		err := s.coll.FindOneAndDelete(sc, entryFilter(prev)).Decode(&removed)
+		if errors.Is(err, mongo.ErrNoDocuments) {
+			return nil, fmt.Errorf("%w: %s is no longer at revision %d state %s", migrate.ErrLedgerConflict, prev.StepID, prev.Revision, prev.State)
+		}
+		if err != nil {
+			return nil, err
+		}
+		stored = rec
+		stored.Removed = removed
+		if _, err := s.aborts.InsertOne(sc, stored); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}, options.Transaction().SetReadPreference(readpref.Primary()).SetWriteConcern(writeconcern.Majority()))
+	switch {
+	case errors.Is(err, migrate.ErrLedgerConflict):
+		return migrate.AbortRecord{}, err
+	case err != nil && (errors.Is(err, context.DeadlineExceeded) || mongo.IsTimeout(err)):
+		return migrate.AbortRecord{}, fmt.Errorf("store/mongo: the removal of the %s ledger entry (state %s) and its abort record %s, a transaction a majority of the replica set must acknowledge, did not answer within %s — a replica set member may be down, or the primary overloaded; the primary may hold it already, and it replicates once the set is whole; a set that answers slower raises the bound (ITERION_MIGRATE_LEDGER_WRITE_TIMEOUT): %w (%w)",
+			prev.StepID, prev.State, rec.ID, bound.Round(time.Second), migrate.ErrLedgerUnacknowledged, err)
+	case err != nil:
+		return migrate.AbortRecord{}, fmt.Errorf("store/mongo: remove %s/%s and record abort %s in %s: %w", colSchemaMigrations, prev.StepID, rec.ID, colSchemaMigrationAborts, err)
+	}
+	return stored, nil
+}
+
+// AbortRecords implements migrate.Remover, from the primary.
+func (s *SchemaMigrations) AbortRecords(ctx context.Context) ([]migrate.AbortRecord, error) {
+	cur, err := s.aborts.Find(ctx, bson.D{}, options.Find().SetSort(bson.D{{Key: "at", Value: 1}, {Key: "_id", Value: 1}}))
+	if err != nil {
+		return nil, fmt.Errorf("store/mongo: read %s: %w", colSchemaMigrationAborts, err)
+	}
+	var out []migrate.AbortRecord
+	if err := cur.All(ctx, &out); err != nil {
+		return nil, fmt.Errorf("store/mongo: decode %s: %w", colSchemaMigrationAborts, err)
+	}
+	return out, nil
 }
 
 // swapFailed names a failed swap. A write a majority did not acknowledge
