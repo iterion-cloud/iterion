@@ -203,6 +203,59 @@ func TestPruneKeepsATombstoneWhoseCleanupStateItRefusesAndGoesOn(t *testing.T) {
 	}
 }
 
+// TestPruneStopKeepsTheProtocolOneSkipsBeforeIt: the prune meets, in this
+// order, a protocol-1 record LoadRun reads as live, a protocol-1 tombstone
+// whose cleanup state it refuses, and a protocol-1 tombstone whose decode it
+// refuses for its status. The first two are kept and named, and the stop at
+// the third answers both, a LiveRecordsSkippedError and a
+// CleanupStateSkippedError, beside its own run named.
+func TestPruneStopKeepsTheProtocolOneSkipsBeforeIt(t *testing.T) {
+	s, ctx := protocolOneMongo(t)
+	const fatal, state, live = "f-fatal", "s-state", "l-live"
+	var odd *store.Run
+	for _, id := range []string{fatal, state, live} {
+		f := store.ExactValueFormat
+		if id == live {
+			f = store.LegacyValueFormat
+		}
+		r := completedProtocolOneTombstone(t, s, ctx, id, f)
+		if id == live {
+			odd = r
+		}
+		// Distinct creation instants: the cursor meets the newest first.
+		time.Sleep(5 * time.Millisecond)
+	}
+	for id, update := range map[string]bson.M{
+		live:  {"$set": bson.M{"Deleted_At": nil}},
+		state: {"$set": bson.M{valueCleanupPendingField: int32(0)}},
+		fatal: {"$set": bson.M{"status": int32(7)}},
+	} {
+		if _, err := s.runs.UpdateOne(ctx, bson.M{"_id": id}, update); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if loaded, err := s.LoadRun(bindProtocolOne(t, ctx, odd, store.LegacyValueFormat), live); err != nil || loaded.DeletedAt != nil {
+		t.Fatalf("fixture: the bound LoadRun of %s = %+v, %v; want the run read as live", live, loaded, err)
+	}
+	n, err := s.PruneDeletionMarkers(ctx, time.Now().Add(time.Hour))
+	if err == nil || n != 0 || !strings.Contains(err.Error(), "prune deletion markers: run "+fatal+": ") {
+		t.Fatalf("the prune = %d, %v; want it stopped at %s, named, nothing reaped", n, err, fatal)
+	}
+	var kept *LiveRecordsSkippedError
+	if !errors.As(err, &kept) || !slices.Equal(kept.SkippedRuns(), []string{live}) {
+		t.Errorf("the prune's stop %v (%T) drops the LiveRecordsSkippedError naming %s it met before", err, err, live)
+	}
+	var skipped *CleanupStateSkippedError
+	if !errors.As(err, &skipped) || len(skipped.Refusals) != 1 || !strings.Contains(skipped.Refusals[0].Error(), "run "+state+":") {
+		t.Errorf("the prune's stop %v (%T) drops the CleanupStateSkippedError naming %s it met before", err, err, state)
+	}
+	for _, id := range []string{fatal, state, live} {
+		if got := runRecordCount(t, s, ctx, id); got != 1 {
+			t.Errorf("the record %s after the prune: %d, want it kept", id, got)
+		}
+	}
+}
+
 // TestCleanupStateSkippedErrorBoundsItsLine: the answer quotes the first
 // unnamedRowsShown refusals and counts the rest in one bounded line, while
 // Refusals and Unwrap keep every one.

@@ -1025,7 +1025,8 @@ func valueCleanupCompleteClause(protocol store.RunDataProtocol) bson.M {
 // live is kept and named in a LiveRecordsSkippedError, a tombstone whose
 // cleanup state valueCleanupPending refuses is kept with that refusal in a
 // CleanupStateSkippedError, and both are returned beside the count once every
-// other tombstone was judged; any other refusal stops the prune there.
+// other tombstone was judged; any other refusal stops the prune there, its
+// run named, beside what it kept before the stop (pruneStopped).
 func (s *Store) pruneValueDeletionMarkers(ctx context.Context, cutoff time.Time) (int, error) {
 	cur, err := s.runs.Aggregate(ctx, mongo.Pipeline{{{Key: "$match", Value: withTenantFilter(ctx, bson.M{"deleted_at": bson.M{"$exists": true, "$lt": cutoff}, valueCleanupPendingField: bson.M{"$ne": true}})}}, {{Key: "$project", Value: runFormatMetadataProjection()}}})
 	if err != nil {
@@ -1053,11 +1054,11 @@ func (s *Store) pruneValueDeletionMarkers(ctx context.Context, cutoff time.Time)
 				live = append(live, id)
 				continue
 			}
-			return reaped, err
+			return reaped, pruneStopped(raw, live, states, err)
 		}
 		f, err := store.NormalizeValueFormat(r.FormatVersion)
 		if err != nil {
-			return reaped, err
+			return reaped, pruneStopped(raw, live, states, err)
 		}
 		if r.DeletedAt == nil {
 			continue
@@ -1072,28 +1073,35 @@ func (s *Store) pruneValueDeletionMarkers(ctx context.Context, cutoff time.Time)
 		}
 		changed, err := s.runs.DeleteOne(ctx, withTenantFilter(ctx, bson.M{"_id": r.ID, "deleted_at": *r.DeletedAt, "$and": bson.A{valueFormatPredicate(f), valueCleanupCompleteClause(r.DataProtocol)}}))
 		if err != nil {
-			return reaped, err
+			return reaped, pruneStopped(raw, live, states, err)
 		}
 		if changed.DeletedCount == 0 {
 			_, current, _, e := s.readDecidedDeletion(ctx, r.ID)
 			if e != nil {
-				return reaped, e
+				return reaped, pruneStopped(raw, live, states, e)
 			}
 			if current != nil {
 				cf, e := store.NormalizeValueFormat(current.FormatVersion)
 				if e != nil {
-					return reaped, e
+					return reaped, pruneStopped(raw, live, states, e)
 				}
 				if cf != f {
-					return reaped, store.ErrValueFormatChanged
+					return reaped, pruneStopped(raw, live, states, store.ErrValueFormatChanged)
 				}
 			}
 		}
 		reaped += int(changed.DeletedCount)
 	}
 	if err := cur.Err(); err != nil {
-		return reaped, err
+		return reaped, errors.Join(append(pruneSkips(live, states), err)...)
 	}
+	return reaped, errors.Join(pruneSkips(live, states)...)
+}
+
+// pruneSkips is what pruneValueDeletionMarkers kept and names: the
+// protocol-1 records it read as live and the refusals of the cleanup states
+// it kept, nothing when it kept neither.
+func pruneSkips(live []string, states []error) []error {
 	var skipped []error
 	if len(live) > 0 {
 		skipped = append(skipped, &LiveRecordsSkippedError{Runs: live})
@@ -1101,5 +1109,27 @@ func (s *Store) pruneValueDeletionMarkers(ctx context.Context, cutoff time.Time)
 	if len(states) > 0 {
 		skipped = append(skipped, &CleanupStateSkippedError{Refusals: states})
 	}
-	return reaped, errors.Join(skipped...)
+	return skipped
+}
+
+// pruneStopped is the answer of a pruneValueDeletionMarkers that err stopped
+// at raw: err, its run named, beside what the prune kept before it
+// (pruneSkips), so a stop never hides an earlier skip.
+func pruneStopped(raw bson.Raw, live []string, states []error, err error) error {
+	named := fmt.Errorf("store/mongo: prune deletion markers: run %s: %w", pruneRunID(raw), err)
+	return errors.Join(append(pruneSkips(live, states), named)...)
+}
+
+// pruneRunID renders the _id of raw, a record the prune's query matched:
+// the run ID itself when it is a string, else its BSON type and extended
+// JSON, so a record keyed otherwise is still named.
+func pruneRunID(raw bson.Raw) string {
+	v, err := raw.LookupErr("_id")
+	if err != nil {
+		return "(no _id: " + err.Error() + ")"
+	}
+	if id, ok := v.StringValueOK(); ok {
+		return id
+	}
+	return fmt.Sprintf("(_id is BSON %s: %s)", v.Type, v)
 }
