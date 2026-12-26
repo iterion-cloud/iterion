@@ -85,7 +85,34 @@ func compatibleRole(scope Scope, k string) bool {
 }
 func validSeconds(n *int64) bool { return n == nil || *n >= 0 && *n <= (1<<63-1)/int64(time.Second) }
 
+// within reports whether every value of a is in parent or was already in
+// held: a choice the level kept since an ancestor's later tightening.
+func within[T comparable](a, parent, held []T) bool {
+	for _, v := range a {
+		if !slices.Contains(parent, v) && !slices.Contains(held, v) {
+			return false
+		}
+	}
+	return true
+}
+
+// Validate judges p as a level's first document: ValidateEdit with nothing
+// held.
 func (p PolicySpec) Validate(scope Scope, parent PolicySpec) error {
+	return p.ValidateEdit(scope, parent, PolicySpec{})
+}
+
+// ValidateEdit judges p, a level's next document, against its parent's
+// resolved policy and held, the document the level holds now. A level can
+// only tighten (ADR-191 §4): below the platform a choice looser than the
+// parent is refused, unless the level already held it, a value an
+// ancestor's later tightening overtook. Keeping it loosens nothing: below
+// the platform the resolution narrows the lists, ORs the transport, keeps
+// the shorter durations and the stronger minimums, and a level's own
+// requirement binds under its own trust, beside the ancestor's. Judging the
+// whole document against the parent instead refused every edit of a level
+// that kept such a value, until it raised or dropped it.
+func (p PolicySpec) ValidateEdit(scope Scope, parent, held PolicySpec) error {
 	if !scope.Valid() || scope.PolicyKey() == "" {
 		return fmt.Errorf("invalid policy scope")
 	}
@@ -106,19 +133,28 @@ func (p PolicySpec) Validate(scope Scope, parent PolicySpec) error {
 		!validSet(p.RiskRules, AllRiskRules()) {
 		return fmt.Errorf("invalid or duplicate policy choice")
 	}
-	if !platform && (!subset(p.Methods, parent.Methods) || !subset(p.Classes, parent.Classes) || !subset(p.Algorithms, parent.Algorithms) ||
-		!subset(p.TOTPAlgorithms, parent.TOTPAlgorithms) || !subset(p.PasswordlessClasses, parent.PasswordlessClasses) || !subset(p.PasswordlessAlgorithms, parent.PasswordlessAlgorithms) ||
-		(p.RequirePQTransport != nil && !*p.RequirePQTransport && *parent.RequirePQTransport) ||
-		(p.RememberSeconds != nil && (parent.RememberSeconds == nil || *p.RememberSeconds > *parent.RememberSeconds)) ||
-		(p.RiskRules != nil && !subset(parent.RiskRules, p.RiskRules))) {
+	heldClassical := held.RequirePQTransport != nil && !*held.RequirePQTransport
+	heldRemember := func(n int64) bool { return held.RememberSeconds != nil && n <= *held.RememberSeconds }
+	// A parent risk rule p leaves out loosens only if the level held it.
+	dropsRiskRule := slices.ContainsFunc(parent.RiskRules, func(r RiskRule) bool {
+		return !slices.Contains(p.RiskRules, r) && (held.RiskRules == nil || slices.Contains(held.RiskRules, r))
+	})
+	if !platform && (!within(p.Methods, parent.Methods, held.Methods) || !within(p.Classes, parent.Classes, held.Classes) || !within(p.Algorithms, parent.Algorithms, held.Algorithms) ||
+		!within(p.TOTPAlgorithms, parent.TOTPAlgorithms, held.TOTPAlgorithms) || !within(p.PasswordlessClasses, parent.PasswordlessClasses, held.PasswordlessClasses) ||
+		!within(p.PasswordlessAlgorithms, parent.PasswordlessAlgorithms, held.PasswordlessAlgorithms) ||
+		(p.RequirePQTransport != nil && !*p.RequirePQTransport && *parent.RequirePQTransport && !heldClassical) ||
+		(p.RememberSeconds != nil && (parent.RememberSeconds == nil || *p.RememberSeconds > *parent.RememberSeconds) && !heldRemember(*p.RememberSeconds)) ||
+		(p.RiskRules != nil && dropsRiskRule)) {
 		return fmt.Errorf("policy would override parent")
 	}
 	for k, r := range p.Roles {
 		if !slices.Contains(roleKeys, k) || !compatibleRole(scope, k) || r.Minimum != "" && r.Minimum.rank() == 0 {
 			return fmt.Errorf("invalid policy role")
 		}
-		prev := parent.Roles[k]
-		if !platform && *prev.Required && (r.Required != nil && !*r.Required || r.Minimum != "" && r.Minimum.rank() < prev.Minimum.rank()) {
+		prev, h := parent.Roles[k], held.Roles[k]
+		unrequired := r.Required != nil && !*r.Required && (h.Required == nil || *h.Required)
+		lower := r.Minimum != "" && r.Minimum.rank() < prev.Minimum.rank() && (h.Minimum == "" || r.Minimum.rank() < h.Minimum.rank())
+		if !platform && *prev.Required && (unrequired || lower) {
 			return fmt.Errorf("requirement would override parent")
 		}
 	}
@@ -127,7 +163,11 @@ func (p PolicySpec) Validate(scope Scope, parent PolicySpec) error {
 		if !ok || !validSeconds(c.MaxAgeSeconds) || c.Minimum != "" && c.Minimum.rank() == 0 {
 			return fmt.Errorf("invalid category")
 		}
-		if !platform && (c.Minimum != "" && c.Minimum.rank() < prev.Minimum.rank() || c.MaxAgeSeconds != nil && (*c.MaxAgeSeconds == 0 || *prev.MaxAgeSeconds > 0 && max(*c.MaxAgeSeconds, *parent.FloorSeconds) > *prev.MaxAgeSeconds)) {
+		h := held.Categories[k]
+		lower := c.Minimum != "" && c.Minimum.rank() < prev.Minimum.rank() && (h.Minimum == "" || c.Minimum.rank() < h.Minimum.rank())
+		longer := c.MaxAgeSeconds != nil && *prev.MaxAgeSeconds > 0 && max(*c.MaxAgeSeconds, *parent.FloorSeconds) > *prev.MaxAgeSeconds &&
+			(h.MaxAgeSeconds == nil || *h.MaxAgeSeconds == 0 || *c.MaxAgeSeconds > *h.MaxAgeSeconds)
+		if !platform && (lower || c.MaxAgeSeconds != nil && *c.MaxAgeSeconds == 0 || longer) {
 			return fmt.Errorf("category would override parent")
 		}
 	}
