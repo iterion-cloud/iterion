@@ -196,8 +196,8 @@ direction is what duplicates a mutation.
 resumes its node from the conversation the fork pins; when claw refuses to
 replay it (the conversation does not replay as is, the node holds the
 `command` tool, or the node's session is `persist`,
-[backends](backends.md)), the refusal is the resume spec's, and the node's
-first execution has spent the pin. The child parks `failed_resumable` under
+[backends](backends.md)), the refusal is the resume spec's, and it spends
+the pin. The child parks `failed_resumable` under
 `RESUME_INVALID`: no recipe retries it in the run
 ([`ResumeInvalidRecipe`](../pkg/runtime/recovery/recovery.go)), no automatic
 resume re-drives it, and the node's fallback chain does not walk, since any
@@ -206,7 +206,10 @@ before the fork point. A manual resume does exactly that, on purpose. The
 run's error carries the remedy for what was refused
 ([`ForkReplayRemedy`](../pkg/runtime/errors.go)): a refused conversation
 may replay from another turn of the node, while a `command` or `session:
-persist` node is refused at every turn.
+persist` node is refused at every turn. An ordinary failure of the child,
+not a refusal, keeps the pin in its failure checkpoint until the node
+finishes, a recovery pause's included, so its resume, or the pause's
+acknowledgement, replays the same fork point.
 
 A cancelled or parked claw pause is not a fork: its failure resume does not
 hand claw the pause's conversation without its pending call, so the node runs

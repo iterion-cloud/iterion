@@ -430,11 +430,13 @@ The citations, per cell that is not self-evident from the table:
   run, neither `--auto-resume` nor the cloud runner's redelivery resumes
   it, and a node's `fallbacks:` chain does not walk: the node's first
   execution spent the pinned conversation, and any of those would re-run
-  the node from its prompt. One residual: a `session: persist` refusal
-  raised while building a claw fallback route, behind a first route on
-  another backend, still walks the chain. The failure checkpoint keeps no pinned
-  conversation, so a manual resume re-runs the node from its prompt and
-  repeats the parent's effects before the fork point.
+  the node from its prompt. A refusal raised while building a fallback
+  route stops the chain as one raised by an execution does
+  (`TestAFallbackBuildRefusalStopsTheChain`). The refusal spends the pin: the
+  refused child's failure checkpoint keeps no pinned conversation, so a
+  manual resume re-runs the node from its prompt and repeats the parent's
+  effects before the fork point. An ordinary failure keeps it, and its
+  resume replays the same fork point.
   Tool events:
   `TestLive_ClawToolCoverage` (`task test:live:coverage`). Cost: the
   metered figure crosses a $0.0001 cap and fires `budget_exceeded`

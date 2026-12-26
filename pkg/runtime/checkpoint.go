@@ -62,6 +62,12 @@ func buildCheckpointWithoutParallel(rs *runState, nodeID string) *store.Checkpoi
 		SessionLedger:          snapshotSessionLedger(rs.sessionLedger),
 		BackendSessionStateRef: rs.pauseSessionRef,
 	}
+	if pin := rs.restartBackend; pin.nodeID == nodeID {
+		cp.BackendSessionID = pin.sessionID
+		cp.BackendConversation = pin.conversation
+		cp.BackendCommandNarrowing = pin.commandNarrowing
+		cp.BackendSessionStranded = pin.sessionStranded
+	}
 	if original := rs.delegateHandoffCheckpoint; original != nil && original.NodeID == nodeID {
 		cp.ResumePauseCostReadings = snapshotResumePauseCostReadings(rs, nodeID)
 		cp.BackendName = original.BackendName
