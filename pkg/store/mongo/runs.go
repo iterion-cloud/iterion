@@ -55,8 +55,9 @@ func (s *Store) LoadRun(ctx context.Context, id string) (*store.Run, error) {
 	return s.loadRunFrom(ctx, s.runs, id)
 }
 
-// loadRunFrom is LoadRun on a clone of the runs collection — the ledger's
-// judgments read the primary (primaryRuns) whatever the URI prefers.
+// loadRunFrom is LoadRun's read of the run document on the collection it is
+// handed; LoadRun alone calls it, on s.runs. The credential ledger's
+// reconcile reads a holder through observeCredSlotHolder instead.
 func (s *Store) loadRunFrom(ctx context.Context, runs *mongo.Collection, id string) (*store.Run, error) {
 	r, err := s.loadRunValueRecordFrom(ctx, runs, id, options.FindOne().SetProjection(bson.M{codemodeScratchField: 0}))
 	if err != nil {
