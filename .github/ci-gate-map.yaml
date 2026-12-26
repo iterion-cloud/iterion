@@ -53,11 +53,10 @@ refusing_members: ["ci:gofmt", "ci:mongo-conformance", "ci:vendor-check"]
 # sub-chart archives are not tracked, so a fresh tree — a new worktree, the
 # train's own — holds none, and every chart test of `task test` fails on
 # "helm dependency build" (#3892). internal/ciguard holds this list EQUAL to
-# the workflow's `scripts/chart-check-deps.sh` lines. One asymmetry, on
-# purpose: CI wraps the step in `if command -v helm` because its Go suites skip
-# the chart tests without helm; the gate does not, because `chart:check` is one
-# of its members — no helm is a refusal (the script's exit 2), never a skip. A
-# failing step is a refusal of the whole gate (exit 2), never a red member.
+# the workflow's `scripts/chart-check-deps.sh` lines. The Go shards install
+# the Helm version in devbox.lock before their `if command -v helm` check.
+# The local gate requires Helm for `chart:check`. A failing preparation
+# refuses the whole gate (exit 2) before any member runs.
 prepare: ["sh scripts/chart-check-deps.sh charts/iterion"]
 
 jobs:
@@ -134,11 +133,9 @@ jobs:
       WORKTREE rather than the commit (a partially staged file is green here
       and red there). Neither side pins gofmt itself: the job takes the version
       `go.mod` names, devbox pins `go@1.26` (1.26.2 today), and gofmt's output
-      has changed across minors before. And the member is red where the job is
-      green in one measured place: `charts/iterion`'s render tests SKIP in this
-      job because it installs no helm, while devbox ships one — so locally
-      they run and fail until the sub-chart archives exist. `task chart:check`
-      (or `chart:dep-update`) fetches them, and it needs the network. On a
+      has changed across minors before. Both the job and the gate prepare
+      the chart archives before the Go suites, with the same Helm version.
+      Fetching missing archives requires the network. On a
       pull request the last shard also runs scripts/ci/readerchange against
       the pull request's base (#3979), which needs that base and the
       `reader-change` label: no member runs it, and `task

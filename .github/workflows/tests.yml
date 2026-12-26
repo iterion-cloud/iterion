@@ -601,6 +601,11 @@ jobs:
           git fetch --no-tags --depth=1 origin "$BASE_SHA"
           go run -mod=vendor ./scripts/ci/readerchange -base "$BASE_SHA" -accepted="$ACCEPTED"
 
+      # Use the devbox.lock version even on images that ship Helm (#3051).
+      - uses: Azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
+        with:
+          version: v3.20.2
+
       - name: Test capability census
         if: always() && matrix.shard == 2
         # Static inventory is identical locally; runner observations contain
@@ -620,8 +625,6 @@ jobs:
           retention-days: 30
 
       - name: Prepare installed Helm chart dependencies
-        # Hosted VMs include Helm, so chart tests execute there as well as in
-        # helm-lint. Prepare the declared archives before either Go suite.
         run: |
           if command -v helm >/dev/null 2>&1; then
             sh scripts/chart-check-deps.sh charts/iterion
@@ -1089,9 +1092,10 @@ jobs:
           sudo install -m 0755 /tmp/yq /usr/local/bin/yq
           yq --version
 
+      - uses: Azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
+        with:
+          version: v3.20.2
       - name: Prepare installed Helm chart dependencies
-        # Hosted VMs include Helm, so chart tests execute there as well as in
-        # helm-lint. Prepare the declared archives before either Go suite.
         run: |
           if command -v helm >/dev/null 2>&1; then
             sh scripts/chart-check-deps.sh charts/iterion
@@ -1515,6 +1519,8 @@ jobs:
 
       - name: Set up Helm
         uses: Azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
+        with:
+          version: v3.20.2
 
       # The wait helper reads the install's own render through yq
       # (scripts/chart-kind-wait.sh). Pinned by version and digest
@@ -1731,6 +1737,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
+        with:
+          version: v3.20.2
       - name: sub-chart archives match Chart.yaml
         # The first command of `task chart:check`: reconcile the archives with
         # Chart.yaml (an undeclared one removed, a missing or stale declared
@@ -1797,7 +1805,7 @@ jobs:
         # the labels of its own pods (internal/rendergate — the valkeyha defect
         # of #2012), then the render guards of the backup CronJob and the alert
         # packs. REQUIRE=1: on this job a missing helm is a red step, never a
-        # skip (the `test` job has Go but no helm, and skips them by design).
+        # skip. TestChartToolchainPinsHelm checks each pin against devbox.lock.
         run: ITERION_CHART_RENDER_REQUIRE=1 go test -mod=vendor -count=1 -run 'TestChart' ./charts/iterion/
 
   golangci:
