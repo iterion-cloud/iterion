@@ -169,6 +169,35 @@ func TestLayered_ProjectOverridesGlobal(t *testing.T) {
 	}
 }
 
+func TestFileStore_MetadataEditPreservesLastUse(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "local.json")
+	st, err := NewFileGenericSecretStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	rec := GenericSecret{ID: "test", Name: "BEFORE"}
+	if err := st.Create(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Unix(100, 0).UTC()
+	if err := st.MarkUsed(ctx, rec.ID, at); err != nil {
+		t.Fatal(err)
+	}
+	rec.Name = "AFTER"
+	if err := st.Update(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := NewFileGenericSecretStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := reopened.Get(ctx, rec.ID)
+	if err != nil || got.Name != rec.Name || got.LastUsedAt == nil || !got.LastUsedAt.Equal(at) {
+		t.Fatalf("reopened store lost the edit or the last use (err %v)", err)
+	}
+}
+
 func TestFileStore_GetByNameAndDelete(t *testing.T) {
 	sealer := newTestSealer(t)
 	st, _ := NewFileGenericSecretStore(filepath.Join(t.TempDir(), "s.json"))

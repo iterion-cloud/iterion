@@ -82,8 +82,17 @@ type issueDoc struct {
 }
 
 type configDoc struct {
-	Tenant string       `bson:"_id"`
-	Board  native.Board `bson:"board"`
+	Tenant   string        `bson:"_id"`
+	Board    native.Board  `bson:"board"`
+	Revision boardRevision `bson:",inline"`
+}
+
+// Version guards every edit. Schema also detects a name removed and then
+// reused with an identical definition while cards were still migrating.
+// A saved view advances Version alone.
+type boardRevision struct {
+	Version int64 `bson:"version"`
+	Schema  int64 `bson:"schema_version"`
 }
 
 type eventDoc struct {
@@ -181,22 +190,30 @@ func EnsureSchema(ctx context.Context, db *mongo.Database) error {
 // DefaultBoard for an unreachable Mongo files cards into columns the tenant
 // never declared and renders the studio's grid as somebody else's board.
 func (s *Store) Board() (*native.Board, error) {
+	b, _, err := s.readBoard()
+	return b, err
+}
+
+// readBoard returns the configuration and its version from the same read.
+// A nil version means no document exists. Legacy documents have version zero
+// and retain their identity even when UpgradeBoardSchema adjusts the snapshot.
+func (s *Store) readBoard() (*native.Board, *boardRevision, error) {
 	ctx, cancel := ctxWithTimeout()
 	defer cancel()
 	var doc configDoc
 	err := s.config.FindOne(ctx, bson.M{"_id": s.tenant}).Decode(&doc)
 	if errors.Is(err, mongo.ErrNoDocuments) {
-		return native.DefaultBoard(), nil
+		return native.DefaultBoard(), nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("boardmongo: read board config: %w", err)
+		return nil, nil, fmt.Errorf("boardmongo: read board config: %w", err)
 	}
-	b := doc.Board
-	native.UpgradeBoardSchema(&b)
-	return &b, nil
+	native.UpgradeBoardSchema(&doc.Board)
+	return &doc.Board, &doc.Revision, nil
 }
 
-// SetBoard persists the tenant's board config after validating it.
+// SetBoard intentionally replaces the whole board without a version check.
+// Advance the version atomically so outstanding edits cannot undo the reset.
 func (s *Store) SetBoard(b *native.Board) error {
 	if b == nil {
 		return errors.New("boardmongo: nil board")
@@ -207,7 +224,9 @@ func (s *Store) SetBoard(b *native.Board) error {
 	b.UpdatedAt = time.Now().UTC()
 	ctx, cancel := ctxWithTimeout()
 	defer cancel()
-	_, err := s.config.ReplaceOne(ctx, bson.M{"_id": s.tenant}, configDoc{Tenant: s.tenant, Board: *b}, options.Replace().SetUpsert(true))
+	_, err := s.config.UpdateOne(ctx, bson.M{"_id": s.tenant},
+		bson.M{"$set": bson.M{"board": b}, "$inc": bson.M{"version": int64(1), "schema_version": int64(1)}},
+		options.UpdateOne().SetUpsert(true))
 	if err != nil {
 		return fmt.Errorf("boardmongo: set board: %w", err)
 	}

@@ -275,9 +275,11 @@ func (s *FileGenericSecretStore) Update(_ context.Context, rec GenericSecret) er
 		rec.ScopeTeamID = LocalScopeTeam
 	}
 	return s.mutate(func() error {
-		if _, ok := s.secrets[rec.ID]; !ok {
+		prev, ok := s.secrets[rec.ID]
+		if !ok {
 			return ErrGenericSecretNotFound
 		}
+		rec.LastUsedAt = prev.LastUsedAt
 		s.secrets[rec.ID] = rec
 		return nil
 	})
