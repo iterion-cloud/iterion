@@ -483,13 +483,17 @@ func (s *Store) saveRun(ctx context.Context, r *store.Run, park *store.CapacityP
 	// the replacement is filtered by the deletion clause that read decided
 	// (runDeletionClause): a deleted pre-image refuses the save.
 	var deletion bson.M
+	// The pre-image's value format decides which of its keys the save reads a
+	// field's value from (canonicalRunAliases).
+	var previousFormat store.ValueFormat
 	previousRaw, ferr := s.runs.FindOne(ctx, withTenantFilter(ctx, bson.M{"_id": r.ID}),
 		options.FindOne().SetProjection(bson.M{codemodeScratchField: 0})).Raw()
 	if ferr != nil && !errors.Is(ferr, mongo.ErrNoDocuments) {
 		return fmt.Errorf("store/mongo: read run %s before replacement: %w", r.ID, ferr)
 	}
 	if ferr == nil {
-		previousFormat, err := store.RunValueFormatFromBSON(ctx, previousRaw)
+		var err error
+		previousFormat, err = store.RunValueFormatFromBSON(ctx, previousRaw)
 		if err != nil {
 			return err
 		}
@@ -818,6 +822,18 @@ func (s *Store) saveRun(ctx context.Context, r *store.Run, park *store.CapacityP
 		// server refuses an $expr in an upsert's query). A raced-in incumbent
 		// yields DuplicateKey.
 		filter = withTenantFilter(ctx, bson.M{"_id": r.ID, "$and": bson.A{bson.M{"_id": bson.M{"$exists": false}}}})
+	} else if formatPreimage != nil {
+		// The merge drops a stored key that spells a run field another way;
+		// the replacement stage reads the stored fields it keeps by their own
+		// names. A field the pre-image holds under keys holding different
+		// values refuses the save, and one it holds only under another
+		// spelling is set under its own name first, so the value LoadRun read
+		// survives the save (canonicalRunAliases).
+		canonical, err := canonicalRunAliases(r.ID, previousRaw, previousFormat, pipelineStoredReads(pipeline[0]))
+		if err != nil {
+			return err
+		}
+		pipeline = canonical.apply(pipeline, filter)
 	}
 	result, err := s.runs.UpdateOne(ctx, filter, pipeline, options.UpdateOne().SetUpsert(birth))
 	if err != nil {
