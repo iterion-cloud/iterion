@@ -4554,7 +4554,9 @@ func (e *Engine) reInvokeBackend(ctx context.Context, rs *runState, nodeID strin
 // re-entry that read the latch, from the booking that refused — and the
 // store records AMBIGUOUS_EFFECT over it whenever the approved call ran
 // without a durable continuation. The result is settled: no exit writes a
-// second failure over it.
+// second failure over it. A storage error is settled too: it goes back to the
+// caller as it is, and no exit records the failure through the run's own
+// writer in its place (settleSpendRefusal), which does not hold the claim.
 func (e *Engine) failClaimedApproval(rs *runState, nodeID string, claim store.ToolApprovalClaim, cause error) error {
 	var rtErr *RuntimeError
 	if errors.As(cause, &rtErr) {
@@ -4568,7 +4570,7 @@ func (e *Engine) failClaimedApproval(rs *runState, nodeID string, claim store.To
 	code, err := store.AsToolApprovalSpender(e.store).FailOwnedToolApproval(writeCtx, rs.runID, claim,
 		buildCheckpoint(rs, nodeID), e.recordedFailureText(rtErr.Message), recordedCode(rtErr, cause))
 	if err != nil {
-		return errors.Join(cause, fmt.Errorf("runtime: persist owned approval failure: %w", err))
+		return &terminationSettledError{cause: errors.Join(cause, fmt.Errorf("runtime: persist owned approval failure: %w", err)), owner: rs}
 	}
 	if code == "" {
 		return fmt.Errorf("%w: approval failure lost its resume claim", ErrResumeSuperseded)

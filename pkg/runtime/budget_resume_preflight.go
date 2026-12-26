@@ -15,6 +15,12 @@ import (
 // and before restoreRunEnv/startSandbox. A redelivery that cannot start its
 // next node therefore reaches the normal budget_exceeded + run_failed
 // disposition without provisioning a sandbox merely to rediscover the cap.
+//
+// The spend counters are read as the restore reads them
+// (restoredSpendCounters): one no booking could have written reads 0, so the
+// preflight judges no cap on it. The restore refuses it, latched, and the
+// resume ends SPEND_REFUSED at its first transition — not BUDGET_EXCEEDED,
+// whose remedy, raising the cap, cannot clear an infinite counter.
 func (e *Engine) resumeBudget(r *store.Run) *SharedBudget {
 	if e == nil || e.workflow == nil || r == nil || r.Checkpoint == nil {
 		return nil
@@ -24,8 +30,9 @@ func (e *Engine) resumeBudget(r *store.Run) *SharedBudget {
 		return nil
 	}
 	cp := r.Checkpoint
-	b.Restore(cp.BudgetTokensUsed, cp.BudgetCostUSD, cp.BudgetIterationsUsed,
-		time.Duration(cp.BudgetElapsedNS), cp.BudgetUnpricedTokens, cp.BudgetUnpricedNodes, cp.BudgetUnreportedCalls)
+	counters, _ := restoredSpendCounters(cp)
+	b.Restore(counters.tokens, counters.costUSD, cp.BudgetIterationsUsed,
+		time.Duration(cp.BudgetElapsedNS), counters.unpricedTokens, counters.unpricedNodes, counters.unreportedCalls)
 	if raises := r.BudgetRaises; raises != nil {
 		b.RaiseCaps(ir.BudgetOverrides{
 			MaxCostUSD:    raises.MaxCostUSD,

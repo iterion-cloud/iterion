@@ -34,9 +34,11 @@ const spendRefusedHint = "a node declared, or its provider reported, a spend no 
 // A resume reads no latch from its checkpoint: none carries one. A spend
 // counter a checkpoint holds that no booking could have written is refused
 // when the resume restores it (restoreBudgetAccounting), and the resume's
-// first transition ends the run on it. Under the accounting carrier the
-// resume is refused before its claim instead (prepareCorrectionAccounting),
-// and the run stays parked.
+// first transition ends the run on it; the budget preflight before the
+// restore reads the counters the same way (resumeBudget), so it judges no cap
+// on such a counter. Under the accounting carrier the resume is refused
+// before its claim instead (prepareCorrectionAccounting), and the run stays
+// parked.
 //
 // Nothing of it rides a checkpoint: every writer of a checkpoint the run
 // goes on from — a pause, an interruption, a timeout — reads the latch first
