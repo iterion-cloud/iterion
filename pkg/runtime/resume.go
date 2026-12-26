@@ -1514,15 +1514,19 @@ func (e *Engine) resumeFromPauseWithHostInputs(ctx context.Context, r *store.Run
 		}
 		resumeCtx := ctx
 		if exactClaim != nil {
+			// The run holds this attempt's approval claim: a check the
+			// approval fails ends the run through the claim's own writer
+			// (failClaimedApproval), which records it only while the claim is
+			// still this attempt's, and releases it.
 			answer, _ := answers[delegate.AskUserQuestionKey].(string)
 			allow, always := permission.ParseExactApprovalAnswer(answer)
 			if allow && answers[permission.ApprovalInteractionKey] != exactClaim.InteractionID {
-				return e.failRunWithCheckpoint(rs, humanNodeID, "approval does not match the pending interaction")
+				return e.failClaimedApproval(rs, humanNodeID, *exactClaim, errors.New("approval does not match the pending interaction"))
 			}
 			if allow && !always {
 				tool, _, _, valid := permission.ParseMarker(ni.Questions[permission.InteractionMarkerKey])
 				if !valid {
-					return e.failRunWithCheckpoint(rs, humanNodeID, "exact approval has no valid permission marker")
+					return e.failClaimedApproval(rs, humanNodeID, *exactClaim, errors.New("exact approval has no valid permission marker"))
 				}
 				spender := store.AsToolApprovalSpender(e.store)
 				resumeCtx = model.WithExactClawApproval(ctx, r.ID, humanNodeID, tool, ni.PermissionInput, func(callCtx context.Context) (bool, error) {
