@@ -480,6 +480,40 @@ read as a path, whatever root it is spelled under
 `Grep(path:../shared/**)` opens no search under that tree): the compiler
 names such an allow row as C362.
 
+**A scope the gate never offers a candidate of (#4660).** The gate matches a
+rule's text as written and rewrites none of it, so more spellings read as a
+grant and open nothing a call an author writes would make, with or without a
+climb: a quoted scope (`Read("shared/**")` — a quote at either end of it; one
+inside is a name's character, and `Read(say'hi.md)` opens the file so named),
+`path:` on a tool that is no search (`Read(path:shared/**)`), `domain:` off
+WebFetch on a tool whose call is read as a path or as `k=v` arguments
+(`Read(domain:example.com/**)`), a WebFetch host spelled with a path
+(`WebFetch(domain:example.com/**)`), spelled otherwise than the fetcher reads
+it (`WebFetch(domain:Example.com)`, `WebFetch(domain:É.com)` — the gate offers
+a host as the fetcher reads it) or refused by it
+(`WebFetch(domain:example.com:port)`), a scope naming no `name=value` on an
+MCP tool (`mcp__fs__read(shared/**)`). C362 names the climb; the compiler
+names these as C363, each with the hint that spells its dimension — and a row
+carrying both defects, behind a `path:` or inside a quote, gets the climb said
+beside it, C363's hint handing back no path. Nor does the hint hand back a
+spelling for a quoted WebFetch host spelled in part
+(`WebFetch("domain:example.com:port*")`): a host with a wildcard in it is read
+on its case alone, honoured or dead, so the hint names the whole forms — a
+host (`domain:example.com`), a URL (`https://example.com/**`) — and never the
+scope without its quotes. A scope the gate reads as text is never named — a
+shell command, a search's whole scope, pattern and `domain:` alike — nor one
+it meets as sent: a URL, whatever its case; nor the prefix idiom
+(`Read(src:*)` opens every path under a directory spelled so, and
+`WebFetch(path:*)` every host whose name begins with `path`). The limits,
+stated: a row is named although a call that repeats its own misspelling would
+meet it — a file whose path opens and closes on a quote, one whose path begins
+as the scope does (`path:`, `domain:`), a value carrying its own quotes, an
+argument named `git push`, a bare prefix idiom on WebFetch that is a readable
+scheme's in another case (`WebFetch(H:*)`, met by a URL sent as `HTTP://…`) —
+and none a call an author writes makes. Only `allow:` rows are read: a deny or
+an ask meets more candidates than an allow, and one of these spellings can
+still bite there.
+
 **Behaviour break (#3086).** A search or listing rooted at the PARENT (or
 any ancestor) of a denied tree is now refused, where it used to walk the
 denied tree with the gate's blessing: with allow `[Grep, Glob]` beside

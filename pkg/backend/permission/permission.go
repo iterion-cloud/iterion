@@ -1026,7 +1026,8 @@ func RuleRemovesTool(rawRule, toolName string) bool {
 // candidate with or without a climb — quoted (the quotes are part of the
 // pattern's text), a dimension prefix the tool does not offer, a host
 // spelled with a path, or a bare scope on a k=v tool: the warning names the
-// climb, and its remedy has to be the fix.
+// climb, and its remedy has to be the fix. Those rows are
+// RuleScopeOpensNothing's.
 //
 // It parses with the REAL grammar Evaluate matches with and applies the
 // SAME readings the opening side withholds spellings with — pathClimbs for a
@@ -1037,17 +1038,14 @@ func RuleScopeClimbs(rawRule string) bool {
 	if err != nil || r.argRe == nil || r.literalArg || r.anyArg || r.class != "" {
 		return false // bare, exact, unbounded and class rows name no path spelling
 	}
-	family := r.tool
-	if r.toolRe != nil {
-		// A tool glob names no single family — except an MCP one, which the
-		// opening side reads through the generic join whichever tool it is.
-		// Another (`*`, `Rea*`) may meet a shell command, where a climbing
-		// scope is text that works, so it is not read: a limit, pinned by
-		// TestScopeClimbsLeftUnnamed.
-		if _, ok := mcpMatchKey(r.tool); !ok {
-			return false
-		}
-		family = ""
+	// A tool glob names no single family — except an MCP one, which the
+	// opening side reads through the generic join whichever tool it is.
+	// Another (`*`, `Rea*`) may meet a shell command, where a climbing
+	// scope is text that works, so it is not read: a limit, pinned by
+	// TestScopeClimbsLeftUnnamed.
+	family, _, ok := openingFamily(r)
+	if !ok {
+		return false
 	}
 	return scopeClimbsOn(family, r.scope)
 }
