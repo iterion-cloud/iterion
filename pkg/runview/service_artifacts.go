@@ -28,13 +28,18 @@ func (s *Service) ListArtifacts(runID, nodeID string) ([]ArtifactSummary, error)
 // avoids the O(versions) JSON-decode of the full bodies that LoadArtifact
 // would do just to extract the version number — and otherwise asks the
 // store, the case of a cloud server pod (the directory lives on the runner
-// that wrote it). Returns the versions in ascending order.
+// that wrote it). A service with no store dir (an injected store) has no
+// run on this host, so the store answers. Returns the versions in
+// ascending order.
 func (s *Service) ListArtifactsCtx(ctx context.Context, runID, nodeID string) ([]ArtifactSummary, error) {
 	if err := validatePathComponent("run ID", runID); err != nil {
 		return nil, err
 	}
 	if err := validatePathComponent("node ID", nodeID); err != nil {
 		return nil, err
+	}
+	if s.storeDir == "" {
+		return s.listArtifactVersionsFromStore(ctx, runID, nodeID)
 	}
 	dir := filepath.Join(s.storeDir, "runs", runID, "artifacts", nodeID)
 	entries, err := os.ReadDir(dir)
@@ -117,12 +122,16 @@ func (s *Service) ListAllArtifacts(runID string) ([]RunArtifactSummary, error) {
 // walks runs/<id>/artifacts/*/ when the run's artifact directory is on this
 // host, and otherwise serves the run document's artifact_index (the case
 // of a cloud server pod: the directory lives on the runner that wrote it).
-// Each node's latest version is loaded to surface its labels + title.
-// Sorted by node id for stable rendering. Few artifacts per run, so the
-// per-node body read is cheap.
+// A service with no store dir (an injected store) has no run on this host,
+// so the index answers. Each node's latest version is loaded to surface its
+// labels + title. Sorted by node id for stable rendering. Few artifacts per
+// run, so the per-node body read is cheap.
 func (s *Service) ListAllArtifactsCtx(ctx context.Context, runID string) ([]RunArtifactSummary, error) {
 	if err := validatePathComponent("run ID", runID); err != nil {
 		return nil, err
+	}
+	if s.storeDir == "" {
+		return s.listAllArtifactsFromIndex(ctx, runID)
 	}
 	root := filepath.Join(s.storeDir, "runs", runID, "artifacts")
 	nodes, err := os.ReadDir(root)
