@@ -8,7 +8,7 @@
 //	testshards                          # debug dump of every shard (n=3)
 //	testshards -n 3 -i 0                # shard 0 of 3, space-joined for `go test`
 //	testshards -n 3 -i 1 -skip '(^|/)e2e$' -weights scripts/ci/test-shards-weights.tsv
-//	testshards -tests ./e2e -n 4 -i 0   # a -run regexp over Go's test inventory
+//	testshards -tests ./e2e -n 2 -i 0   # a -run regexp over Go's test inventory
 //
 // Consume it through an assignment, never inline command substitution —
 // `go test ... $(go run ... testshards ...)` throws the exit code away, so an

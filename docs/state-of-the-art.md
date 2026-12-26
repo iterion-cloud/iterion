@@ -149,7 +149,7 @@ Two layers answer different questions, and confusing them is what makes
 
 | layer | what it proves | cost | when it runs |
 |---|---|---|---|
-| **deterministic** | the real seams, credential-free, stub executor | free | **every push and PR** — `go test -race ./e2e` in four shards (2400 s each), plus `mongo-conformance`, `nats-conformance` and `cloud-e2e` on a kind cluster |
+| **deterministic** | the real seams, credential-free, stub executor | free | [CI layers](merge-policy.md) — two `go test -race ./e2e` shards (2400 s each) on PRs that request CI and on heavy pushes, with `nats-conformance` on both layers and Mongo and cloud conformance on full runs |
 | **live** (`-tags live`) | what a real harness actually does | real LLM spend | **never automatically, by design** — 59 `task test:live:*` targets, opt-in |
 
 [`e2e-coverage-matrix.md`](e2e-coverage-matrix.md) holds **387 rows**:
