@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"go.mongodb.org/mongo-driver/v2/bson"
+
 	"github.com/iterion-cloud/iterion/pkg/internal/mongotest"
 	"github.com/iterion-cloud/iterion/pkg/migrate"
 	"github.com/iterion-cloud/iterion/pkg/migrate/migratetest"
@@ -20,6 +22,45 @@ type drainedQueue struct{}
 
 func (drainedQueue) QueueStreams(context.Context) ([]migrate.QueueStream, []string, error) {
 	return []migrate.QueueStream{{Name: "ITERION_RUNS", LastSeq: 12}, {Name: "ITERION_RUNS_DLQ", DeadLetter: true, LastSeq: 2}}, nil, nil
+}
+
+// The exact-births census counts every incarnation run-data collection this
+// store names, by the store's own constants: one document in each is named,
+// with its count, and none reads as a collection the census does not know.
+// The store's schema creates the collections it indexes, so a collection it
+// adds under the prefix without the census learning it refuses here too.
+func TestExactBirthsCensusCountsEveryIncarnationCollectionTheStoreNames(t *testing.T) {
+	s := newCensusStore(t)
+	ctx, cancel := mongotest.Ctx(t)
+	defer cancel()
+	colls := []string{colIncarnationEvents, colIncarnationLogs, colIncarnationSeq, colIncarnationPlans, colIncarnationNotes, colIncarnationUserMessages}
+	for _, c := range colls {
+		if _, err := s.db.Collection(c).InsertOne(ctx, bson.D{{Key: "_id", Value: "exact-births-probe"}}); err != nil {
+			t.Fatalf("insert into %s: %v", c, err)
+		}
+	}
+	h, err := migrate.ForMongo(s.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.WithQueue(drainedQueue{})
+	_, err = exactbirths.Step{}.Census(ctx, h.Source())
+	var nd *exactbirths.NotDrainedError
+	if !errors.As(err, &nd) {
+		t.Fatalf("census over a document in each incarnation collection: %v, want ErrNotDrained", err)
+	}
+	var got []string
+	for _, o := range nd.Offenders {
+		got = append(got, string(o.Kind)+":"+o.Name+":"+o.Detail)
+	}
+	want := make([]string, 0, len(colls))
+	for _, c := range colls {
+		want = append(want, "run-data:"+c+":1 document(s)")
+	}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("offenders = %v, want %v", got, want)
+	}
 }
 
 // The exact-births census reads the runs the Mongo store itself wrote,

@@ -458,6 +458,24 @@ func TestTheCensusRefusesIncarnationRunData(t *testing.T) {
 	})
 }
 
+// On Mongo a run_data_v1_* collection the census does not read by name
+// refuses it, empty as it is: the census never vouches for a collection it
+// did not read.
+func TestTheCensusRefusesARunDataCollectionItDoesNotRead(t *testing.T) {
+	e := newMongoBackend(t).new(t)
+	seedDrained(t, e)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if err := e.fixtures.(mongoFixtures).db.CreateCollection(ctx, "run_data_v1_future"); err != nil {
+		t.Fatalf("create the collection: %v", err)
+	}
+	_, err := census(t, e)
+	nd := notDrained(t, err)
+	if got := offenders(nd); !slices.Equal(got, []string{"run-data:run_data_v1_future"}) || !strings.Contains(nd.Offenders[0].Detail, "does not read") {
+		t.Fatalf("offenders = %+v, want the collection the census does not read named", nd.Offenders)
+	}
+}
+
 // The refusal names every offender, in the order the census read them:
 // runs by id, then run data, then streams by name.
 func TestTheRefusalNamesEveryOffender(t *testing.T) {

@@ -137,7 +137,7 @@ offender named):
 |---|---|---|
 | a live run the cut strands but a cancelled one (`preflight.HeldAtExactBirths`, Q6), whatever the registry says | `run.json` without the tombstone | `runs` without `deleted_at` |
 | format 2 or protocol 1, either alone, a deleted run's included | `run.json` | `runs` |
-| incarnation run data | any entry under `.run-data-v1` | a `run_data_v1_*` document |
+| incarnation run data | any entry under `.run-data-v1` | a `run_data_v1_*` document, or such a collection the census does not read by name |
 | a message on a run or dead-letter stream | not applicable | `natsq.DrainReader` |
 
 The fingerprint folds the run documents' count, their latest `updated_at`

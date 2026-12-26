@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,11 +19,24 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
-// runDataCollectionPrefix names the Mongo collections of the incarnation
-// run-data protocol (run_data_v1_events, _logs, _seq, _plans, _notes,
-// _user_messages; ADR-181 D7): the census reads every collection the prefix
-// names, so one the store adds is read too.
-const runDataCollectionPrefix = "run_data_v1_"
+// The Mongo collections of the incarnation run-data protocol (ADR-181 D7),
+// named as pkg/store/mongo names them (stream_namespace.go,
+// inbox_namespace.go). The census reads each by its name, which is what
+// holds each one to a table of the org purge's completeness gate
+// (pkg/cloud/orgsweep).
+const (
+	colRunDataEvents       = "run_data_v1_events"
+	colRunDataLogs         = "run_data_v1_logs"
+	colRunDataSeq          = "run_data_v1_seq"
+	colRunDataPlans        = "run_data_v1_plans"
+	colRunDataNotes        = "run_data_v1_notes"
+	colRunDataUserMessages = "run_data_v1_user_messages"
+)
+
+// runDataNamePrefix starts the name of every incarnation run-data
+// collection: one the database holds under it that the census does not read
+// by name refuses the census, whatever it holds.
+const runDataNamePrefix = "run_data_v1_"
 
 // ErrNotDrained is the census's refusal: the store holds what the flip must
 // not find (NotDrainedError names it).
@@ -39,8 +53,8 @@ const (
 	// incarnation protocol, either one alone, a deleted run's included.
 	OffenderPrematureRun OffenderKind = "premature-run"
 	// OffenderRunData is incarnation run data: an entry under the
-	// filesystem store's .run-data-v1, or a document of a run_data_v1_*
-	// collection.
+	// filesystem store's .run-data-v1, a document of a run_data_v1_*
+	// collection, or such a collection the census does not read by name.
 	OffenderRunData OffenderKind = "run-data"
 	// OffenderStream is a run or dead-letter stream of the queue holding a
 	// message.
@@ -160,7 +174,7 @@ func statusDetail(s store.RunStatus) string {
 // runData names the incarnation run data the store holds: on a filesystem
 // store each entry under store.FSRunDataDir, down to the run directories
 // (f<format>/<run id>); on Mongo each run_data_v1_* collection holding a
-// document, with its count.
+// document, with its count, and each one the census does not read by name.
 func runData(ctx context.Context, src migrate.Source) ([]Offender, error) {
 	switch src.Backend {
 	case migrate.BackendFS:
@@ -205,14 +219,28 @@ func fsRunData(ctx context.Context, fsys fs.FS) ([]Offender, error) {
 }
 
 func mongoRunData(ctx context.Context, db *migrate.ReadDB) ([]Offender, error) {
-	names, err := db.ListCollectionNames(ctx, bson.D{{Key: "name", Value: bson.Regex{Pattern: "^" + runDataCollectionPrefix}}})
+	read := map[string]*migrate.ReadCollection{
+		colRunDataEvents:       db.Collection(colRunDataEvents),
+		colRunDataLogs:         db.Collection(colRunDataLogs),
+		colRunDataSeq:          db.Collection(colRunDataSeq),
+		colRunDataPlans:        db.Collection(colRunDataPlans),
+		colRunDataNotes:        db.Collection(colRunDataNotes),
+		colRunDataUserMessages: db.Collection(colRunDataUserMessages),
+	}
+	names, err := db.ListCollectionNames(ctx, bson.D{{Key: "name", Value: bson.Regex{Pattern: "^" + regexp.QuoteMeta(runDataNamePrefix)}}})
 	if err != nil {
-		return nil, fmt.Errorf("exactbirths: list the %s* collections: %w", runDataCollectionPrefix, err)
+		return nil, fmt.Errorf("exactbirths: list the %s* collections: %w", runDataNamePrefix, err)
 	}
 	slices.Sort(names)
 	var out []Offender
 	for _, name := range names {
-		n, err := db.Collection(name).CountDocuments(ctx, bson.D{})
+		coll, known := read[name]
+		if !known {
+			out = append(out, Offender{Kind: OffenderRunData, Name: name,
+				Detail: "a collection of the incarnation run-data protocol this binary does not read: the census cannot vouch for it"})
+			continue
+		}
+		n, err := coll.CountDocuments(ctx, bson.D{})
 		if err != nil {
 			return nil, fmt.Errorf("exactbirths: count %s: %w", name, err)
 		}
