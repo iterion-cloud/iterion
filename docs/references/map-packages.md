@@ -305,11 +305,12 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `pkg/marketplace/marketplacetest` | holds the conformance suite both marketplace store twins (the JSON file store and the Mongo store) run, so the rule they apply is checked once… | — |
 | `pkg/memlimit` | derives the Go GC's memory limit from the container's cgroup ceiling at startup (#2693), so the collector works harder as the pod nears its limit… | — |
 | `pkg/memory` | provides the per-workspace iterion memory tree at ~/.iterion/projects/<encoded-workdir>/memory/<scope>/. | — |
-| `pkg/migrate` | the data-migration runner: every persisted-data migration is a registered Step of one runner, and a ledger records what each step counted, changed… | `Abortable`, `ActivationObserver`, `AsOfCensus`, `CensusItem`, `CommittedReader`, `ExclusiveLedger`, `FleetReader`, `FleetWatcher`, `Ledger`, `PreApplier`, `Remover`, `Scoped`, `Step` |
+| `pkg/migrate` | the data-migration runner: every persisted-data migration is a registered Step of one runner, and a ledger records what each step counted, changed… | `Abortable`, `ActivationObserver`, `AsOfCensus`, `CensusItem`, `CommittedReader`, `ExclusiveLedger`, `FleetReader`, `FleetWatcher`, `Ledger`, `PreApplier`, `QueueReader`, `Remover`, `Scoped`, `Step` |
 | `pkg/migrate/epoch` | the persistence epoch this binary carries: the ordered steps `iterion migrate epoch` runs and the boot floor checks, the census items its --census… | — |
 | `pkg/migrate/migratetest` | the contract suite of pkg/migrate: the ledger contract both twins pass, the runner contract run on each backend, and the kill -9 witness of a… | `Backend`, `Records` |
 | `pkg/migrate/preflight` | holds the census items of the v8 cut (v8 L6-02): the read-only counts an operator reads, at T-weeks, T-7, T-1 and in the window, of what the store… | — |
 | `pkg/migrate/steps/dslv8` | the migration step that rewrites the bot sources the cloud store holds (pkg/botsource) with the remedies of `iterion fix --to v8` (pkg/dsl/fix): v8… | — |
+| `pkg/migrate/steps/exactbirths` | the exact-births step of the v8 epoch (ADR-181 D6, P15): the last step `iterion migrate epoch` applies, named explicitly. | — |
 | `pkg/migrate/steps/mfaenforcement` | arms the scoped MFA requirements of ADR-191 §9. | — |
 | `pkg/migrate/steps/mfarecords` | implements the explicit provenance backfill and first-claim role snapshot of ADR-191 §2 and §9. | `Backfill` |
 | `pkg/migrate/steps/mfastepup` | arms the action categories of ADR-191 §9. | — |

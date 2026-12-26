@@ -13,7 +13,7 @@ protocol 1), never format 2 × protocol 0.
 
 | Ledger state | Policy |
 |---|---|
-| absent | legacy (the genesis row is P15a's) |
+| absent or aborted | legacy (the genesis row is P15a's) |
 | censused, applying, unknown | every birth refused, `ErrBirthRefused` |
 | applied | exact with the token and the platform, refused otherwise |
 
@@ -21,9 +21,9 @@ protocol 1), never format 2 × protocol 0.
   test grant `storetest.GrantExactBirths(t)`. The grant is tag-only, refused
   outside a test binary, revoked in `t.Cleanup` and process-wide: a granted
   test is not parallel.
-- **Ledger state**: no store records the step before P15: every store reads
-  absent. Under the tag, `storetest.SetExactBirthsLedger(t, s, state)` sets the
-  state of one handle.
+- **Ledger state**: absent on every store until P15a reads what P15's step
+  writes (`iterion_exact` only). Under the tag,
+  `storetest.SetExactBirthsLedger(t, s, state)` sets one handle's.
 - **Platform**: atomic no-replace publication on FS (Linux, macOS); a blob
   store with exact-format artifacts on Mongo.
 
@@ -54,8 +54,8 @@ declaration, and a write through a helper it does not name escape it.
 **Open windows.** Mongo `saveRun` reads the policy outside its write, before
 its insert-only upsert, in no transaction. The FS store lock is in-process: a
 ledger transition another process makes between the re-read and the write
-is not excluded. Outside a tagged test the ledger reads absent, so neither
-window opens; they are P15a's to close.
+is not excluded. Neither opens while the ledger reads absent outside a
+tagged test; P15a closes them.
 
 **Two kinds of birth.** `store.NewRunInvocation` and a launch preimage (a
 sub-bot's through its lease) leave the binding to the store.

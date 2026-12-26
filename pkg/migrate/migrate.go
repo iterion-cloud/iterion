@@ -209,6 +209,12 @@ type Requirements struct {
 	// cross-process lock instead, held once (ExclusiveLedger). The registry
 	// refuses it beside FleetGuard, which requires a live server.
 	FleetEmpty bool `json:"fleet_empty,omitempty"`
+	// QueueDrain declares that the step's census reads the queue's run and
+	// dead-letter streams through Source.Queue. `iterion migrate epoch` binds
+	// the queue's read-only drain reader (Handles.WithQueue) for such a step
+	// on a Mongo store, at census, apply and resume; the step refuses a Mongo
+	// census with no reader bound. A filesystem store has no queue.
+	QueueDrain bool `json:"queue_drain,omitempty"`
 }
 
 // Abortable is a Step whose apply writes nothing beyond its own ledger
@@ -282,15 +288,44 @@ const (
 	BackendMongo Backend = "mongo"
 )
 
-// Source is the read-only view Census and Verify receive. Exactly one
-// field is set, the one of the runner's backend. Neither carries a write
-// path: FS opens every file read-only and Mongo refuses any write.
+// Source is the read-only view Census and Verify receive. Exactly one of FS
+// and Mongo is set, the one of the runner's backend. None carries a write
+// path: FS opens every file read-only, Mongo refuses any write and Queue
+// lists and reads streams.
 type Source struct {
 	Backend Backend
 	// FS is the store root as a read-only file system confined to it.
 	FS fs.FS
 	// Mongo is the database behind a read-only handle.
 	Mongo *ReadDB
+	// Queue reads the queue's run and dead-letter streams, for a step that
+	// declares Requirements.QueueDrain (Handles.WithQueue); nil when none is
+	// bound.
+	Queue QueueReader
+}
+
+// QueueStream is one stream of the queue as a census reads it: a run stream
+// (the shared one or a pool's) or a dead-letter stream.
+type QueueStream struct {
+	Name string
+	// DeadLetter marks a dead-letter stream.
+	DeadLetter bool
+	// Messages is the number of messages the stream holds. A run stream is a
+	// work queue, where a message stays until a runner acknowledges it: every
+	// message pending, delivered and not acknowledged, or held back by a
+	// delayed redelivery counts.
+	Messages uint64
+	// LastSeq is the sequence of the last message the stream took: it moves
+	// with every message published, even one acknowledged since.
+	LastSeq uint64
+}
+
+// QueueReader is the read-only view of the queue's run and dead-letter
+// streams (Source.Queue). QueueStreams lists them once: every such stream
+// the broker holds, in name order, and the configured shared streams it does
+// not hold. It creates nothing and opens no stream that is not there.
+type QueueReader interface {
+	QueueStreams(ctx context.Context) (streams []QueueStream, absent []string, err error)
 }
 
 // Target is the writable view Apply receives.
@@ -310,6 +345,10 @@ type Target struct {
 	// writes (Handles.WithSealer); nil when the runner was given none, and
 	// such a step refuses to apply.
 	Sealer secrets.KeyedSealer
+	// Source is the read-only view Census receives (Handles.Source), for an
+	// apply that takes its census again before it decides: a census-bound
+	// step's ApplyCensused reads the store, and the queue, through it.
+	Source Source
 }
 
 // Handles hold the store a runner migrates: the read-only Source handed to
@@ -368,6 +407,13 @@ func (h *Handles) WithSealer(sealer secrets.KeyedSealer) *Handles {
 	return h
 }
 
+// WithQueue binds the queue's read-only drain reader: Census, Verify and a
+// census-bound apply read it through Source.Queue. It returns h.
+func (h *Handles) WithQueue(q QueueReader) *Handles {
+	h.source.Queue = q
+	return h
+}
+
 // Backend reports which store the handles reach.
 func (h *Handles) Backend() Backend { return h.source.Backend }
 
@@ -378,8 +424,12 @@ func (h *Handles) Location() string { return h.location }
 // Source returns the read-only view.
 func (h *Handles) Source() Source { return h.source }
 
-// Target returns the writable view.
-func (h *Handles) Target() Target { return h.target }
+// Target returns the writable view, the read-only one in its Source.
+func (h *Handles) Target() Target {
+	t := h.target
+	t.Source = h.source
+	return t
+}
 
 // Close releases what OpenFS opened.
 func (h *Handles) Close() error { return h.close() }

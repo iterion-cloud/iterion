@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"path"
 	"strings"
+	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -68,6 +69,13 @@ type runRow struct {
 	// incarnation: the run's data lives outside its run directory (the
 	// incarnation run-data protocol). Filesystem only.
 	incarnation bool
+	// format and protocol are the run's data header (format_version,
+	// data_protocol) as store.RunDataHeaderFromJSON reads it, and updatedAt
+	// its updated_at as written, undecoded. Filesystem only: the census of
+	// exact births reads them (EachRunDocument).
+	format    store.ValueFormat
+	protocol  store.RunDataProtocol
+	updatedAt json.RawMessage
 }
 
 // gatingInputs reports whether a run's launch inputs hold a forge publish
@@ -186,7 +194,8 @@ type fsRunDoc struct {
 			RootRunID string `json:"root_run_id"`
 		} `json:"lineage"`
 	} `json:"execution_context"`
-	Inputs json.RawMessage `json:"inputs"`
+	Inputs    json.RawMessage `json:"inputs"`
+	UpdatedAt json.RawMessage `json:"updated_at"`
 }
 
 // links returns the document's runLinks, by field.
@@ -212,7 +221,8 @@ func decodeFSRun(ctx context.Context, dir string, raw []byte) (runRow, error) {
 		return runRow{}, fmt.Errorf("run %s: its run document names run %q", dir, doc.ID)
 	}
 	row := runRow{id: dir, status: doc.Status, failureCode: doc.FailureCode, endReason: doc.EndReason, runErr: doc.Error,
-		links: doc.links(), incarnation: header.Protocol == store.IncarnationRunData}
+		links: doc.links(), incarnation: header.Protocol == store.IncarnationRunData,
+		format: header.Format, protocol: header.Protocol, updatedAt: doc.UpdatedAt}
 	inputs := bytes.TrimSpace(doc.Inputs)
 	switch {
 	case len(inputs) == 0 || bytes.Equal(inputs, []byte("null")):
@@ -465,4 +475,125 @@ func (i dlqParkedRuns) Census(ctx context.Context, src migrate.Source) (migrate.
 	c := t.census()
 	c.Notes = append(c.Notes, "the dead-letter streams themselves are not read here: read the shared one with `"+DLQReadCommand+"`, again with cursor=<next_cursor> until next_cursor is 0 (one page per call), and each dedicated pool's with "+DLQPoolQuery+" in the query")
 	return c, nil
+}
+
+// RunDocument is one run document as the census of exact births reads it
+// (pkg/migrate/steps/exactbirths, ADR-181 D6): its status, its data header,
+// when it was last written, and whether the run is deleted.
+type RunDocument struct {
+	ID     string
+	Status store.RunStatus
+	// Format and Protocol are the run's data header as the store's own
+	// parser reads it (store.RunDataHeaderFromJSON, RunDataHeaderFromBSON):
+	// format_version 0 and 1 both read as the legacy format.
+	Format   store.ValueFormat
+	Protocol store.RunDataProtocol
+	// UpdatedAt is the run's updated_at, in UTC; zero when it records none.
+	UpdatedAt time.Time
+	// Tombstoned: the run is deleted (its directory holds the deletion
+	// marker, or its document carries deleted_at) and its document is still
+	// there.
+	Tombstoned bool
+}
+
+// Premature reports whether d records what only a store the exact-births
+// step migrated may hold: the exact format or the incarnation protocol,
+// either one alone (format 2 × protocol 0, format 1 × protocol 1).
+func (d RunDocument) Premature() bool {
+	return d.Format != store.LegacyValueFormat || d.Protocol != store.HistoricalRunData
+}
+
+// EachRunDocument visits every run document of the source in id order,
+// tombstoned ones included: on a filesystem store the run.json of each run
+// directory, a deleted run's directory included when its delete left the
+// document behind; on Mongo every document of the runs collection, deleted_at
+// or not. A source that is not a run store is refused, as every run item
+// refuses it, and so is a document whose header or updated_at does not read:
+// the census never counts a document it could not judge.
+func EachRunDocument(ctx context.Context, src migrate.Source, visit func(RunDocument) error) error {
+	switch src.Backend {
+	case migrate.BackendFS:
+		return walkFSRuns(ctx, src.FS, func(d fsRunDir) error {
+			if d.doc == nil {
+				return nil
+			}
+			updated, err := fsUpdatedAt(d.id, d.doc.updatedAt)
+			if err != nil {
+				return err
+			}
+			return visit(RunDocument{ID: d.id, Status: d.doc.status, Format: d.doc.format, Protocol: d.doc.protocol,
+				UpdatedAt: updated, Tombstoned: d.deleted})
+		})
+	case migrate.BackendMongo:
+		return readMongoRunDocuments(ctx, src.Mongo, visit)
+	}
+	return fmt.Errorf("unknown store backend %q", src.Backend)
+}
+
+// fsUpdatedAt reads a run document's updated_at as written: absent and null
+// read as zero.
+func fsUpdatedAt(id string, raw json.RawMessage) (time.Time, error) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return time.Time{}, nil
+	}
+	var at time.Time
+	if err := json.Unmarshal(raw, &at); err != nil {
+		return time.Time{}, fmt.Errorf("run %s: read its updated_at: %w", id, err)
+	}
+	return at.UTC(), nil
+}
+
+// readMongoRunDocuments reads every document of the runs collection, the
+// deleted ones included, in id order, through the store's header parser.
+func readMongoRunDocuments(ctx context.Context, db *migrate.ReadDB, visit func(RunDocument) error) error {
+	runs, err := mongoRuns(ctx, db)
+	if err != nil {
+		return err
+	}
+	cur, err := runs.Aggregate(ctx, mongo.Pipeline{
+		{{Key: "$sort", Value: bson.D{{Key: "_id", Value: 1}}}},
+		{{Key: "$project", Value: bson.D{
+			{Key: "format_version", Value: 1},
+			{Key: "data_protocol", Value: 1},
+			{Key: "birth_id", Value: 1},
+			{Key: "status", Value: 1},
+			{Key: "updated_at", Value: 1},
+			{Key: "deleted", Value: bson.D{{Key: "$ne", Value: bson.A{bson.D{{Key: "$type", Value: "$deleted_at"}}, "missing"}}}},
+		}}},
+	})
+	if err != nil {
+		return fmt.Errorf("read %s: %w", colRuns, err)
+	}
+	defer func() { _ = cur.Close(ctx) }()
+	for cur.Next(ctx) {
+		header, err := store.RunDataHeaderFromBSON(ctx, cur.Current)
+		if err != nil {
+			return fmt.Errorf("a %s document (%s): read its data header: %w", colRuns, cur.Current.Lookup("_id"), err)
+		}
+		var d struct {
+			Status    string        `bson:"status"`
+			UpdatedAt bson.RawValue `bson:"updated_at"`
+			Deleted   bool          `bson:"deleted"`
+		}
+		if err := bson.Unmarshal(cur.Current, &d); err != nil {
+			return fmt.Errorf("run %s: decode its %s document: %w", header.RunID, colRuns, err)
+		}
+		var updated time.Time
+		switch d.UpdatedAt.Type {
+		case 0, bson.TypeNull:
+		case bson.TypeDateTime:
+			updated = d.UpdatedAt.Time().UTC()
+		default:
+			return fmt.Errorf("run %s: its updated_at is a BSON %s, not a date", header.RunID, d.UpdatedAt.Type)
+		}
+		if err := visit(RunDocument{ID: header.RunID, Status: store.RunStatus(d.Status), Format: header.Format, Protocol: header.Protocol,
+			UpdatedAt: updated, Tombstoned: d.Deleted}); err != nil {
+			return err
+		}
+	}
+	if err := cur.Err(); err != nil {
+		return fmt.Errorf("read %s: %w", colRuns, err)
+	}
+	return nil
 }

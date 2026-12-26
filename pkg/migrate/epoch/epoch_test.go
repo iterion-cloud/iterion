@@ -14,6 +14,7 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/migrate"
 	"github.com/iterion-cloud/iterion/pkg/migrate/epoch"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 const module = "github.com/iterion-cloud/iterion/"
@@ -187,5 +188,74 @@ func TestRecordsRequiresExplicitSelectionAndAFleet(t *testing.T) {
 		if step.ID() == epoch.RecordsStepID {
 			t.Error("implicit selection included the records step")
 		}
+	}
+}
+
+// exact-births, the flip, is registered in the iterion_exact qualification
+// build alone (store.ExactQualificationBuild), last and explicit-only: no
+// unnamed run takes it, and the sealing step knows it by StepIDs. A release
+// build neither registers nor lists it.
+func TestExactBirthsIsRegisteredLastAndExplicitOnlyInTheQualificationBuildAlone(t *testing.T) {
+	reg, err := epoch.Registry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, registered := reg.Lookup("exact-births")
+	if !store.ExactQualificationBuild() {
+		if registered || slices.Contains(epoch.StepIDs(), "exact-births") {
+			t.Fatal("a release build registers exact-births: its census would freeze the births of a v7 store")
+		}
+		return
+	}
+	steps := reg.Steps()
+	if !registered || steps[len(steps)-1].ID() != "exact-births" || epoch.StepIDs()[len(epoch.StepIDs())-1] != "exact-births" {
+		t.Fatalf("the qualification build registers %v, want exact-births last", epoch.StepIDs())
+	}
+	req := s.Requirements()
+	if !req.ExplicitOnly || !req.FleetEmpty || !slices.Equal(req.Capabilities, []string{store.ExactBirthsToken}) {
+		t.Fatalf("exact-births requires %+v, want explicit-only, an empty fleet and the token", req)
+	}
+	defaults, err := reg.Select(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range defaults {
+		if d.ID() == "exact-births" {
+			t.Fatal("an unnamed run selects exact-births")
+		}
+	}
+}
+
+// The floor of this binary refuses a store where exact-births is applied
+// under the token: a release build does not know the step, the
+// qualification build knows it and mints no token. Either way the
+// refusal names the step, and a ledger without it boots.
+func TestTheFloorRefusesAnAppliedExactBirthsEntryOnABinaryWithoutTheStepOrTheToken(t *testing.T) {
+	ctx := context.Background()
+	reg, err := epoch.Registry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	caps := migrate.NewCapabilities(append(epoch.CapabilityNames(), store.CapabilityTokens()...)...)
+	if caps.Missing([]string{store.ExactBirthsToken}) == nil {
+		t.Fatalf("this build mints %s: the refusal would prove nothing", store.ExactBirthsToken)
+	}
+	l := migrate.NewFSLedger(t.TempDir())
+	if vs, err := migrate.CheckFloor(ctx, l, reg, caps); err != nil || len(vs) != 0 {
+		t.Fatalf("the floor over an empty ledger: %v, %v; want it to boot", vs, err)
+	}
+	applied := migrate.Entry{StepID: "exact-births", State: migrate.StateApplied,
+		Census: &migrate.CensusRecord{Fingerprint: "fp"},
+		Apply:  &migrate.ApplyRecord{Fingerprint: "fp", Capabilities: []string{store.ExactBirthsToken}}}
+	if _, err := l.Swap(ctx, migrate.Entry{}, applied); err != nil {
+		t.Fatal(err)
+	}
+	vs, err := migrate.CheckFloor(ctx, l, reg, caps)
+	want := "this binary does not know the step"
+	if store.ExactQualificationBuild() {
+		want = "capabilities this binary does not compile in: " + store.ExactBirthsToken
+	}
+	if err != nil || len(vs) != 1 || vs[0].StepID != "exact-births" || !strings.Contains(vs[0].Reason, want) {
+		t.Fatalf("the floor over an applied exact-births: %v, %v; want one refusal of exact-births, %q", vs, err, want)
 	}
 }

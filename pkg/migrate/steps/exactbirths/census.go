@@ -1,0 +1,261 @@
+package exactbirths
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+
+	"github.com/iterion-cloud/iterion/pkg/migrate"
+	"github.com/iterion-cloud/iterion/pkg/migrate/preflight"
+	"github.com/iterion-cloud/iterion/pkg/store"
+)
+
+// runDataCollectionPrefix names the Mongo collections of the incarnation
+// run-data protocol (run_data_v1_events, _logs, _seq, _plans, _notes,
+// _user_messages; ADR-181 D7): the census reads every collection the prefix
+// names, so one the store adds is read too.
+const runDataCollectionPrefix = "run_data_v1_"
+
+// ErrNotDrained is the census's refusal: the store holds what the flip must
+// not find (NotDrainedError names it).
+var ErrNotDrained = errors.New("exactbirths: the store is not drained")
+
+// OffenderKind is what kind of record keeps the census from passing.
+type OffenderKind string
+
+const (
+	// OffenderRun is a live run the cut strands (preflight.HeldAtExactBirths):
+	// not terminal, or resumable, but not cancelled.
+	OffenderRun OffenderKind = "run"
+	// OffenderPrematureRun is a run document of the exact format or the
+	// incarnation protocol, either one alone, a deleted run's included.
+	OffenderPrematureRun OffenderKind = "premature-run"
+	// OffenderRunData is incarnation run data: an entry under the
+	// filesystem store's .run-data-v1, or a document of a run_data_v1_*
+	// collection.
+	OffenderRunData OffenderKind = "run-data"
+	// OffenderStream is a run or dead-letter stream of the queue holding a
+	// message.
+	OffenderStream OffenderKind = "stream"
+)
+
+// Offender is one record the census refuses.
+type Offender struct {
+	Kind OffenderKind `json:"kind"`
+	// Name is the run id, the run data's path or collection, or the stream.
+	Name string `json:"name"`
+	// Detail says what the census found: the run's status, its format and
+	// protocol, a count of entries, documents or messages.
+	Detail string `json:"detail"`
+}
+
+func (o Offender) String() string { return fmt.Sprintf("%s %s (%s)", o.Kind, o.Name, o.Detail) }
+
+// NotDrainedError is the census's refusal of a store that is not drained,
+// naming every offender in the order the census read them: runs in id
+// order, then run data, then streams in name order.
+type NotDrainedError struct {
+	Offenders []Offender
+}
+
+func (e *NotDrainedError) Error() string {
+	parts := make([]string, len(e.Offenders))
+	for i, o := range e.Offenders {
+		parts[i] = o.String()
+	}
+	return fmt.Sprintf("exactbirths: the store is not drained, %d offender(s): %s; drain or end every live run but a cancelled one, export and discard the dead-letter streams, and take the census again with an empty fleet registry",
+		len(e.Offenders), strings.Join(parts, "; "))
+}
+
+// Is makes errors.Is(err, ErrNotDrained) hold.
+func (e *NotDrainedError) Is(target error) bool { return target == ErrNotDrained }
+
+// surveyed is what one census read.
+type surveyed struct {
+	fingerprint string
+	offenders   []Offender
+	notes       []string
+}
+
+// survey reads the source once: every run document, the incarnation run
+// data, and on Mongo the queue's streams.
+func survey(ctx context.Context, src migrate.Source) (surveyed, error) {
+	var out surveyed
+	fp := migrate.NewFingerprint(StepID)
+	var runs, cancelled int64
+	var latest time.Time
+	err := preflight.EachRunDocument(ctx, src, func(d preflight.RunDocument) error {
+		runs++
+		if d.UpdatedAt.After(latest) {
+			latest = d.UpdatedAt
+		}
+		if d.Premature() {
+			detail := fmt.Sprintf("format %d × protocol %d", d.Format, d.Protocol)
+			if d.Tombstoned {
+				detail += ", deleted"
+			}
+			out.offenders = append(out.offenders, Offender{Kind: OffenderPrematureRun, Name: d.ID, Detail: detail})
+		}
+		if d.Tombstoned {
+			return nil
+		}
+		switch {
+		case preflight.HeldAtExactBirths(d.Status):
+			out.offenders = append(out.offenders, Offender{Kind: OffenderRun, Name: d.ID, Detail: statusDetail(d.Status)})
+		case d.Status == store.RunStatusCancelled:
+			cancelled++
+		}
+		return nil
+	})
+	if err != nil {
+		return surveyed{}, fmt.Errorf("exactbirths: read the run documents: %w", err)
+	}
+	fp.Add("runs", strconv.FormatInt(runs, 10))
+	if latest.IsZero() {
+		fp.Add("updated_at", "")
+	} else {
+		fp.Add("updated_at", latest.UTC().Format(time.RFC3339Nano))
+	}
+	if cancelled > 0 {
+		out.notes = append(out.notes, fmt.Sprintf("%d cancelled run(s) pass: nobody owes a cancelled run a resume, and the cancelled-runs census item lists each for the typed refusal of a pre-epoch resume (L6-14)", cancelled))
+	}
+
+	data, err := runData(ctx, src)
+	if err != nil {
+		return surveyed{}, err
+	}
+	out.offenders = append(out.offenders, data...)
+
+	switch src.Backend {
+	case migrate.BackendFS:
+		out.notes = append(out.notes, "queue streams: not applicable to a filesystem store, where no queue holds a run")
+	case migrate.BackendMongo:
+		streams, notes, err := queueStreams(ctx, src.Queue, fp)
+		if err != nil {
+			return surveyed{}, err
+		}
+		out.offenders = append(out.offenders, streams...)
+		out.notes = append(out.notes, notes...)
+	}
+	out.fingerprint = fp.Sum()
+	return out, nil
+}
+
+// statusDetail names a held run's status, an empty one included.
+func statusDetail(s store.RunStatus) string {
+	if s == "" {
+		return "no status"
+	}
+	return string(s)
+}
+
+// runData names the incarnation run data the store holds: on a filesystem
+// store each entry under store.FSRunDataDir, down to the run directories
+// (f<format>/<run id>); on Mongo each run_data_v1_* collection holding a
+// document, with its count.
+func runData(ctx context.Context, src migrate.Source) ([]Offender, error) {
+	switch src.Backend {
+	case migrate.BackendFS:
+		return fsRunData(ctx, src.FS)
+	case migrate.BackendMongo:
+		return mongoRunData(ctx, src.Mongo)
+	}
+	return nil, fmt.Errorf("exactbirths: unknown store backend %q", src.Backend)
+}
+
+func fsRunData(ctx context.Context, fsys fs.FS) ([]Offender, error) {
+	top, err := fs.ReadDir(fsys, store.FSRunDataDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("exactbirths: read %s: %w", store.FSRunDataDir, err)
+	}
+	var out []Offender
+	for _, e := range top {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		p := path.Join(store.FSRunDataDir, e.Name())
+		if !e.IsDir() {
+			out = append(out, Offender{Kind: OffenderRunData, Name: p, Detail: "an entry of the protocol-1 run data root"})
+			continue
+		}
+		runs, err := fs.ReadDir(fsys, p)
+		if err != nil {
+			return nil, fmt.Errorf("exactbirths: read %s: %w", p, err)
+		}
+		if len(runs) == 0 {
+			out = append(out, Offender{Kind: OffenderRunData, Name: p + "/", Detail: "an empty format directory of the protocol-1 run data root"})
+			continue
+		}
+		for _, r := range runs {
+			out = append(out, Offender{Kind: OffenderRunData, Name: path.Join(p, r.Name()), Detail: "protocol-1 run data"})
+		}
+	}
+	return out, nil
+}
+
+func mongoRunData(ctx context.Context, db *migrate.ReadDB) ([]Offender, error) {
+	names, err := db.ListCollectionNames(ctx, bson.D{{Key: "name", Value: bson.Regex{Pattern: "^" + runDataCollectionPrefix}}})
+	if err != nil {
+		return nil, fmt.Errorf("exactbirths: list the %s* collections: %w", runDataCollectionPrefix, err)
+	}
+	slices.Sort(names)
+	var out []Offender
+	for _, name := range names {
+		n, err := db.Collection(name).CountDocuments(ctx, bson.D{})
+		if err != nil {
+			return nil, fmt.Errorf("exactbirths: count %s: %w", name, err)
+		}
+		if n > 0 {
+			out = append(out, Offender{Kind: OffenderRunData, Name: name, Detail: fmt.Sprintf("%d document(s)", n)})
+		}
+	}
+	return out, nil
+}
+
+// queueStreams reads the queue's run and dead-letter streams once, folds
+// each stream's last sequence and each absent shared stream into fp, and
+// names every stream holding a message. A Mongo store with no reader bound
+// is refused: an unread queue is never an empty one.
+func queueStreams(ctx context.Context, q migrate.QueueReader, fp *migrate.Fingerprint) ([]Offender, []string, error) {
+	if q == nil {
+		return nil, nil, errors.New("exactbirths: no queue reader is bound: the census of a Mongo store reads the run and dead-letter streams (`iterion migrate epoch` binds the queue's drain reader for this step, migrate.Handles.WithQueue)")
+	}
+	streams, absent, err := q.QueueStreams(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("exactbirths: read the queue's run and dead-letter streams: %w", err)
+	}
+	streams = slices.Clone(streams)
+	slices.SortFunc(streams, func(a, b migrate.QueueStream) int { return strings.Compare(a.Name, b.Name) })
+	absent = slices.Clone(absent)
+	slices.Sort(absent)
+	var out []Offender
+	for _, s := range streams {
+		kind := "run"
+		if s.DeadLetter {
+			kind = "dead-letter"
+		}
+		fp.Add("stream", s.Name, kind, strconv.FormatUint(s.LastSeq, 10))
+		if s.Messages > 0 {
+			out = append(out, Offender{Kind: OffenderStream, Name: s.Name, Detail: fmt.Sprintf("%s stream, %d message(s)", kind, s.Messages)})
+		}
+	}
+	for _, name := range absent {
+		fp.Add("absent", name)
+	}
+	var notes []string
+	if len(absent) > 0 {
+		notes = append(notes, fmt.Sprintf("queue stream(s) %s: not on the broker, nothing is queued there", strings.Join(absent, ", ")))
+	}
+	return out, notes, nil
+}

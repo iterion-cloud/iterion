@@ -2,8 +2,9 @@
 
 A fleet check: every live server and runner advertises `exact-births/1`.
 It is the `exact-births` step's barrier over the fleet registry (ADR-181
-P14), dormant: no build carries the token and no step calls the barrier yet;
-how it meets the census's empty-registry rule is [below](#composition-the-census-wants-an-empty-registry).
+P14), dormant: no build carries the token, and [the step](#the-exact-births-step)
+names the token but holds the registry empty instead
+([composition](#composition-the-census-wants-an-empty-registry)).
 The token and the birth policy:
 [exact birth policy](exact-birth-policy.md); the tagged lane:
 [the qualification lane](exact-qualification-lane.md); the runner and its
@@ -123,6 +124,30 @@ waits; a birth reading the ledger must take that lock too (P15a, #3968).
 steps, which rely on refusing an empty fleet. `migrate.CheckExactBirthsFleet`
 stays a point-in-time witness that no step calls.
 
+## The exact-births step
+
+`exactbirths.Step` (`pkg/migrate/steps/exactbirths`, P15) requires the token,
+`FleetEmpty`, `QueueDrain` and `ExplicitOnly`, and is `Abortable`.
+`epoch.Registry` appends it last in the `iterion_exact` build alone (Q5 of
+#3967): a release build does not know it, and its floor refuses a store
+where it is applied. Its census counts 0 or refuses (`ErrNotDrained`, every
+offender named):
+
+| Offender | Filesystem | Mongo |
+|---|---|---|
+| a live run the cut strands but a cancelled one (`preflight.HeldAtExactBirths`, Q6), whatever the registry says | `run.json` without the tombstone | `runs` without `deleted_at` |
+| format 2 or protocol 1, either alone, a deleted run's included | `run.json` | `runs` |
+| incarnation run data | any entry under `.run-data-v1` | a `run_data_v1_*` document |
+| a message on a run or dead-letter stream | not applicable | `natsq.DrainReader` |
+
+The fingerprint folds the run documents' count, their latest `updated_at`
+and each stream's last sequence. The apply writes no record: it takes the
+census again (`ApplyCensused`, through `Target.Source`) and refuses a moved
+store (`ErrSnapshotMoved`); the claim recording the token is the flip.
+`migrate epoch` binds the drain reader on Mongo: it lists `ITERION_RUNS`, its
+DLQ and every `ITERION_RUNS_POOL_*` pair, asks for an unlisted shared one by
+name, and creates nothing.
+
 ## The other readers of the capabilities
 
 Answered by grep (`NewPresence(`; `\.Capabilities` under `cmd/iterion`,
@@ -155,3 +180,5 @@ assertion under the mutation it names.
 | `TestFleetRecordCarriesTheCapabilityTokens` | `pkg/queue/nats` | the token dropped by the write, by `FleetMembers` or by a `WatchFleet` revision's decode; this change adds no code on that path |
 | `FleetEmptyContract` (FS, Mongo-shaped, Mongo) | `pkg/migrate`, `pkg/store/mongo` | the census branch dropped; `guardEmptyFleet` reading once instead of watching; the rule routed through `checkMembers`; the rule applied on FS; the FS section released before the claim |
 | `TestTheFloorHoldsTheLedgerAgainstTheEpochCapabilitiesAndTheTokens`, `TestMigrateEpochRunnerHolds…`, `TestEverySiteHolds…` | `cmd/iterion` | the floor, or `migrateEpochRunner`, back to `epoch.Capabilities()` |
+| `TestTheCensusRefusesAnExactFormat…`, `TestAnEmptyRegistryHolds…`, `TestAKilledApply…`, `TestWithoutTheToken…` (FS, Mongo) | `pkg/migrate/steps/exactbirths` | the format read alone; the run predicate dropped, or `IsResumable`; the apply's fingerprint compare; the token |
+| `TestDrainReadOnARealBroker…` | `pkg/queue/nats` | pool or DLQ streams skipped; a stream created on open |

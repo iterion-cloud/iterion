@@ -69,11 +69,22 @@ func drains(s store.RunStatus) bool {
 // StrandedAtCut reports whether the cut strands a run in status s: one
 // not terminal, which the cut must drain, or a terminal one a resume still
 // starts from (failed_resumable, cancelled), which the cut's refusal of
-// every pre-epoch resume (L6-14) leaves behind. P15's census of exact
-// births imports it; TierOf names the tier the preflight counts each such
-// run in.
+// every pre-epoch resume (L6-14) leaves behind. The census of exact births
+// holds such a run through HeldAtExactBirths; TierOf names the tier the
+// preflight counts each such run in.
 func StrandedAtCut(s store.RunStatus) bool {
 	return !s.IsTerminal() || s.IsResumable()
+}
+
+// HeldAtExactBirths reports whether the census of exact births
+// (pkg/migrate/steps/exactbirths, ADR-181 D6) refuses a live run in status
+// s: every run the cut strands (StrandedAtCut), whatever the fleet registry
+// says, but a cancelled one (TierCancelled). Nobody owes a cancelled run a
+// resume: cancelled-runs lists each for L6-14's typed refusal of a pre-epoch
+// resume (decision C on #4375, Q6 of #3967). An unknown status is held.
+func HeldAtExactBirths(s store.RunStatus) bool {
+	tier, _ := TierOf(s)
+	return StrandedAtCut(s) && tier != TierCancelled
 }
 
 // Tier is where the preflight counts a run the cut strands.
