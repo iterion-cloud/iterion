@@ -65,6 +65,9 @@ type serverInfoResponse struct {
 	// wired (Config.Marketplace). The SPA conditionally exposes the
 	// Marketplace view + nav entry.
 	MarketplaceEnabled bool `json:"marketplace_enabled"`
+	// AgoraEnabled is true when this server runs the Agora relay. The SPA
+	// has its approval page and its device list only then.
+	AgoraEnabled bool `json:"agora_enabled"`
 	// TriggersEnabled is true when the event-driven trigger store is wired
 	// (Config.TriggerStore). The SPA conditionally exposes the Triggers /
 	// Automations view that manages board (and future) subscriptions.
@@ -194,6 +197,7 @@ func (s *Server) handleServerInfo(w http.ResponseWriter, r *http.Request) {
 		DispatcherEnabled:        s.cfg.Dispatcher != nil,
 		EmailEnabled:             s.authSvc != nil && s.authSvc.EmailEnabled(),
 		MarketplaceEnabled:       s.marketplace != nil,
+		AgoraEnabled:             s.agoraOn(),
 		TriggersEnabled:          s.cfg.TriggerStore != nil,
 		ConfigSharesEnabled:      s.configShares != nil && s.genericSecrets != nil && s.sealer != nil && s.authSvc != nil,
 		ForgeGitHubAppConfigured: s.forgeGitHubApp.Configured(),

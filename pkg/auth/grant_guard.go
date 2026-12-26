@@ -30,6 +30,14 @@ import (
 type grantGuard struct {
 	identity.Store
 	records bool
+	devices *deviceEnds
+}
+
+// DeleteOrgMembership removes the membership and the Agora devices the
+// account holds in that organisation. Every removal from an organisation
+// ends in this write.
+func (g grantGuard) DeleteOrgMembership(ctx context.Context, userID, orgID string) error {
+	return g.devices.leaving(ctx, userID, orgID, func() error { return g.Store.DeleteOrgMembership(ctx, userID, orgID) })
 }
 
 func (g grantGuard) CreateInvitation(ctx context.Context, inv identity.Invitation) error {

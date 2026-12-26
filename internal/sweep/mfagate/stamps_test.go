@@ -23,6 +23,7 @@ stamp pkg/secrets.ApiKeyUseMarker pkg/secrets.ApiKeyStore.MarkUsed 1
 stamp pkg/secrets.GenericSecretUseMarker pkg/secrets.GenericSecretStore.MarkUsed 1
 stamp pkg/secrets.LayeredGenericSecretStore.MarkUsed pkg/secrets.FileGenericSecretStore.MarkUsed 2
 stamp pkg/secrets.OAuthUseMarker pkg/secrets.OAuthStore.MarkUsed 1
+stamp pkg/server.agoraUseMarker pkg/agora/devicetoken.Store.MarkUsed 1
 stamp pkg/server.patUseMarker pkg/pat.Store.MarkUsed 1
 stamp pkg/server.webhookUseMarker pkg/webhooks.ConfigStore.MarkUsed 1
 throttle pkg/runner.Runner.markCredFingerprintsUsed fingerprint 1

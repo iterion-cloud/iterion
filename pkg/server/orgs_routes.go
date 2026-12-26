@@ -67,6 +67,17 @@ type orgSettingsView struct {
 	// ProvisionApprovalScope narrows what the flag above parks: every
 	// request, or only the ones from teams with no credential of their own.
 	ProvisionApprovalScope string `json:"provision_approval_scope"`
+	// AgoraEnabled opens the Agora relay to the org's members, on a server
+	// that runs it.
+	AgoraEnabled bool `json:"agora_enabled"`
+}
+
+func toOrgSettingsView(o identity.Org) orgSettingsView {
+	return orgSettingsView{
+		RequireProvisionApproval: o.RequireProvisionApproval,
+		ProvisionApprovalScope:   string(o.EffectiveProvisionApprovalScope()),
+		AgoraEnabled:             o.AgoraEnabled,
+	}
 }
 
 func (s *Server) handleGetOrgSettings(w http.ResponseWriter, r *http.Request) {
@@ -81,10 +92,7 @@ func (s *Server) handleGetOrgSettings(w http.ResponseWriter, r *http.Request) {
 		httpError(w, mapAuthErrorStatus(err), "%s", err.Error())
 		return
 	}
-	writeJSON(w, orgSettingsView{
-		RequireProvisionApproval: o.RequireProvisionApproval,
-		ProvisionApprovalScope:   string(o.EffectiveProvisionApprovalScope()),
-	})
+	writeJSON(w, toOrgSettingsView(o))
 }
 
 func (s *Server) handleUpdateOrgSettings(w http.ResponseWriter, r *http.Request) {
@@ -97,11 +105,12 @@ func (s *Server) handleUpdateOrgSettings(w http.ResponseWriter, r *http.Request)
 	var req struct {
 		RequireProvisionApproval *bool   `json:"require_provision_approval,omitempty"`
 		ProvisionApprovalScope   *string `json:"provision_approval_scope,omitempty"`
+		AgoraEnabled             *bool   `json:"agora_enabled,omitempty"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	patch := identity.OrgPatch{RequireProvisionApproval: req.RequireProvisionApproval}
+	patch := identity.OrgPatch{RequireProvisionApproval: req.RequireProvisionApproval, AgoraEnabled: req.AgoraEnabled}
 	if req.ProvisionApprovalScope != nil {
 		scope := identity.ProvisionApprovalScope(*req.ProvisionApprovalScope)
 		if !identity.ValidProvisionApprovalScope(scope) {
@@ -125,11 +134,9 @@ func (s *Server) handleUpdateOrgSettings(w http.ResponseWriter, r *http.Request)
 	s.auditOrg(r, orgID, "org.settings_updated", "org", orgID, map[string]any{
 		"require_provision_approval": o.RequireProvisionApproval,
 		"provision_approval_scope":   string(o.EffectiveProvisionApprovalScope()),
+		"agora_enabled":              o.AgoraEnabled,
 	})
-	writeJSON(w, orgSettingsView{
-		RequireProvisionApproval: o.RequireProvisionApproval,
-		ProvisionApprovalScope:   string(o.EffectiveProvisionApprovalScope()),
-	})
+	writeJSON(w, toOrgSettingsView(o))
 }
 
 // handleUpdateOrgTeamCaps lets an ORG admin set the per-team executor caps

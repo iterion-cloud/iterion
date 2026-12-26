@@ -341,6 +341,11 @@ func (s *Server) routes() {
 		s.registerPATRoutes()
 	}
 
+	// The Agora relay and the approval of its devices (ADR-194).
+	if s.agoraOn() {
+		s.registerAgoraRoutes()
+	}
+
 	// Browser push notifications (subscription CRUD + prefs + test push).
 	if s.webPushEnabled() && s.authSvc != nil {
 		s.registerNotificationRoutes()

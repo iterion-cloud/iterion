@@ -133,11 +133,16 @@ const (
 	// outlives it — while the rank caps every invitation answers stay where
 	// they are (ADR-174).
 	MintEmailedInvitation Mint = "an invitation delivered by email only"
+	// MintAgoraDevice is the approval of an Agora device (POST
+	// /api/me/agora/devices): the code its client trades for a device token.
+	// It takes a session, like MintPAT.
+	MintAgoraDevice Mint = "an Agora device token"
 	// ChangeCredential is a route that changes or removes a credential of
 	// the presented credential's account: POST /api/me/password, POST
 	// /api/me/sessions/revoke-all, DELETE /api/me/tokens/{id}, POST
 	// /api/me/tokens/{id}/disable, POST /api/me/tokens/{id}/purge, DELETE
-	// /api/me/sso/links/{provider}/{subject}.
+	// /api/me/sso/links/{provider}/{subject}, DELETE
+	// /api/me/agora/devices/{device_id}.
 	ChangeCredential Mint = "a change of the account's credentials"
 	// ChangeSignIn is a route that changes how an org's accounts sign in:
 	// its SSO providers and its verified email domains (create, update,

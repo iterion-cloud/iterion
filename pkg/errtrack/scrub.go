@@ -57,7 +57,7 @@ var secretPatterns = []*regexp.Regexp{
 	// scheme://<key>[:<secret>]@host/…
 	regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s:@]+(:[^/\s@]*)?@`),
 	// Provider + iterion token prefixes.
-	regexp.MustCompile(`\b(sk-[A-Za-z0-9_-]{8,}|xai-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|glpat-[A-Za-z0-9_-]{8,}|iap_[A-Za-z0-9_-]{8,}|iwh_[A-Za-z0-9_-]{8,})`),
+	regexp.MustCompile(`\b(sk-[A-Za-z0-9_-]{8,}|xai-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|glpat-[A-Za-z0-9_-]{8,}|iap_[A-Za-z0-9_-]{8,}|iagc?_[A-Za-z0-9_-]{8,}|iwh_[A-Za-z0-9_-]{8,})`),
 	// Bearer/Basic credentials inside a header dump.
 	regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}`),
 	// iterion's own secret placeholders travel through prompts and

@@ -345,6 +345,9 @@ func (s *Service) endAccountAccess(ctx context.Context, id string, pats PATRevok
 		if end.Invitations, err = s.store.DeletePendingSessionInvitations(tx, id); err != nil {
 			return err
 		}
+		if end.Devices, err = s.devices.account(tx, id, at); err != nil {
+			return err
+		}
 		if pats != nil {
 			if end.PATs, err = pats.RevokeAllByUser(tx, id, at); err != nil {
 				return err

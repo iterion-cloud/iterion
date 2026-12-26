@@ -165,6 +165,15 @@ expiry you chose; the token list shows the instant it stops working.
 Details:
 [secrets-reference.md](secrets-reference.md).
 
+### Agora devices
+
+Where Agora is enabled, its client sends you to a page where you pick an
+organization and approve the device. Approve only a sign-in you started
+yourself, and never give anybody the code the page may show: it is your
+access. **Account → Access tokens** lists your devices with their last use,
+and revokes them. A revoked device comes back only as a new one. **Sign out
+everywhere** ends them all.
+
 ## 7. Password & account security
 
 Open **Account → Security** in Studio. The account security page is also

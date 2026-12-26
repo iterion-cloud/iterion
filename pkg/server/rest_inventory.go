@@ -121,7 +121,7 @@ func scanSubtreeMounts(dir string) ([]subtreeMount, error) {
 // sub-tree mounted twice under one prefix (the native board: requireAuth
 // on the local single-store mount, boardWriteAuth on the cloud per-team
 // mount) documents the stricter gate.
-var rungRank = map[string]int{"open": 0, "session": 1, "session + write rung": 2, "platform admin": 3}
+var rungRank = map[string]int{"open": 0, "Agora device": 1, "session": 1, "session + write rung": 2, "platform admin": 3}
 
 // mergeSubtreeRoutes adds to the literal scan every raw sub-tree route it
 // does not already hold (the raw literals — the forge run-token routes —
@@ -207,7 +207,7 @@ func isWriteRungWrapper(head string) bool {
 // to publish, so it must be readable on the registration line itself.
 var authWrapperHeads = append([]string{
 	"requireSuperAdmin", "requireAuth",
-	"webhookAuth", "configShareAuth",
+	"webhookAuth", "configShareAuth", "requireAgoraDevice",
 }, writeRungWrapperHeads...)
 
 func isAuthWrapperHead(head string) bool {
@@ -357,6 +357,8 @@ func registrationRung(head, method, pattern string) string {
 		return "platform admin"
 	case isWriteRungWrapper(head):
 		return "session + write rung"
+	case strings.Contains(head, "requireAgoraDevice"):
+		return "Agora device"
 	case strings.Contains(head, "requireAuth"):
 		return "session"
 	case method == "OPTIONS" || admissionPolicy(method, pattern).public || isPublicMarketplaceRead(method, pattern):
@@ -583,6 +585,8 @@ the generation rather than print a wrong rung):
   it is inert — what a READ requires is the curated page's prose.
 - ` + "`session`" + ` — any authenticated identity; the finer per-resource authorization
   is the curated page's prose.
+- ` + "`Agora device`" + ` — a live Agora device token (` + "`iag_`" + `, ADR-194) and
+  nothing else: no session, personal token or cookie opens the route.
 - ` + "`open`" + ` — the operator-JWT gate lets the request through: public bootstrap
   routes, the CORS preflight responder, and the self-authenticating families
   (inbound webhook tokens, config-share ` + "`iws_`" + ` tokens, per-run tokens) the

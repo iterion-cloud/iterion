@@ -454,6 +454,7 @@ func runPatchSuite(t *testing.T, s Store) {
 		aud := CredentialAudience{Teams: []string{"pt1", "pt2"}}
 		got, err := s.PatchOrg(ctx, "po1", OrgPatch{
 			RequireProvisionApproval: &req,
+			AgoraEnabled:             &req,
 			ProvisionApprovalScope:   &scope,
 			CredentialAudience:       &aud,
 		})
@@ -462,6 +463,9 @@ func runPatchSuite(t *testing.T, s Store) {
 		}
 		if !got.RequireProvisionApproval {
 			t.Fatalf("require_provision_approval not applied: %+v", got)
+		}
+		if !got.AgoraEnabled {
+			t.Fatalf("agora_enabled not applied: %+v", got)
 		}
 		if got.ProvisionApprovalScope != ProvisionApprovalSharedCredentials {
 			t.Fatalf("scope not applied: %q", got.ProvisionApprovalScope)
@@ -481,9 +485,9 @@ func runPatchSuite(t *testing.T, s Store) {
 		if got.CredentialAudience.Allows("pt1") {
 			t.Fatalf("cleared audience still admits a team: %+v", got.CredentialAudience)
 		}
-		// And the neighbouring field it did not name stayed put.
-		if !got.RequireProvisionApproval {
-			t.Fatalf("audience patch clobbered require_provision_approval: %+v", got)
+		// And the neighbouring fields it did not name stayed put.
+		if !got.RequireProvisionApproval || !got.AgoraEnabled {
+			t.Fatalf("audience patch clobbered another setting: %+v", got)
 		}
 	})
 

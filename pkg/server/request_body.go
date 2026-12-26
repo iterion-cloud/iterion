@@ -43,7 +43,8 @@ func admissionPolicy(method, path string) requestPolicy {
 	case "GET /api/auth/me", "GET /api/me/mfa/policy":
 		p.operation = mfa.ReadOwnProfile
 		p.landing = mfa.ScopeAccount
-	case "POST /api/me/sessions/revoke-all", "DELETE /api/me/tokens/{token_id}", "POST /api/me/tokens/{token_id}/disable", "POST /api/me/tokens/{token_id}/purge":
+	case "POST /api/me/sessions/revoke-all", "DELETE /api/me/tokens/{token_id}", "POST /api/me/tokens/{token_id}/disable", "POST /api/me/tokens/{token_id}/purge",
+		"DELETE /api/me/agora/devices/{device_id}":
 		p.operation = mfa.RevokeAccess
 	case "POST /api/me/mfa/totp/begin", "POST /api/me/mfa/totp/finish":
 		p.operation = mfa.EnrollFactor
@@ -99,7 +100,7 @@ func admissionPolicy(method, path string) requestPolicy {
 		p.landing = mfa.ScopePlatform
 	case strings.HasPrefix(path, "/api/webhooks/"):
 		p.limit = maxWebhookBodyBytes
-	case path == "/api/auth/desktop/exchange":
+	case path == "/api/auth/desktop/exchange" || path == "/api/auth/agora/exchange":
 		p.limit = 4 << 10
 	case path == "/api/config-share/{id}/config":
 		p.limit = 128 << 10
@@ -227,7 +228,7 @@ func admissionPolicy(method, path string) requestPolicy {
 		p.category = mfa.Members
 	case strings.HasPrefix(path, "/api/orgs/{id}/sso/"):
 		p.category = mfa.SignInConfig
-	case strings.HasPrefix(path, "/api/me/tokens"):
+	case strings.HasPrefix(path, "/api/me/tokens") || strings.HasPrefix(path, "/api/me/agora/"):
 		p.landing, p.category = mfa.ScopeAccount, mfa.Credentials
 	case strings.HasPrefix(path, "/api/me/sso/") || path == "/api/me/password" || path == "/api/me/email" || path == "/api/me/sessions/revoke-all" ||
 		strings.HasPrefix(path, "/api/me/devices") ||

@@ -1032,6 +1032,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agora/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/agora/versions
+         * @description The versions of the relay contract this server speaks (ADR-194). Like every route under /api/agora/, it takes an Agora device token and refuses every other credential.
+         */
+        get: operations["getAgoraVersions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/assistant-watches/{watchID}": {
         parameters: {
             query?: never;
@@ -1046,6 +1066,26 @@ export interface paths {
         post?: never;
         /** DELETE /api/assistant-watches/{watchID} */
         delete: operations["deleteAssistantWatchesByWatchID"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/agora/exchange": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/auth/agora/exchange
+         * @description Trade an approval code and its PKCE verifier for an Agora device token, shown once. Public: the code and the verifier are the credential. A code serves once, and a wrong verifier uses it up.
+         */
+        post: operations["postAuthAgoraExchange"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1726,6 +1766,52 @@ export interface paths {
         post?: never;
         /** DELETE /api/local/skills/{name} */
         delete: operations["deleteLocalSkillsByName"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/me/agora/devices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/me/agora/devices
+         * @description List the account's Agora devices, never their tokens, and the organisations it can approve one for. Revoked devices are left out.
+         */
+        get: operations["getMeAgoraDevices"];
+        put?: never;
+        /**
+         * POST /api/me/agora/devices
+         * @description Approve an Agora device for one organisation, from a session (a personal access token is refused 403). Answers a one-time code, bound to the client's PKCE S256 challenge and valid a few minutes, which the client trades at POST /api/auth/agora/exchange. With device_id, approves a new token for a device the account already has.
+         */
+        post: operations["postMeAgoraDevices"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/me/agora/devices/{device_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * DELETE /api/me/agora/devices/{device_id}
+         * @description Revoke a device of the account for good. Idempotent.
+         */
+        delete: operations["deleteMeAgoraDevicesByDeviceId"];
         options?: never;
         head?: never;
         patch?: never;
@@ -10394,6 +10480,7 @@ export interface components {
             workspace_id?: string;
         };
         adminEraseUserResponse: {
+            agora_devices_removed: number;
             already_erased: boolean;
             api_keys_removed: number;
             audit_events_scrubbed: number;
@@ -10512,6 +10599,55 @@ export interface components {
             team_id: string;
             team_name?: string;
             team_slug?: string;
+        };
+        agoraApprovalReq: {
+            code_challenge: string;
+            device_id?: string;
+            label?: string;
+            org_id: string;
+        };
+        agoraApprovalView: {
+            act_id?: string;
+            code: string;
+            /** Format: date-time */
+            expires_at: string;
+        };
+        agoraDeviceView: {
+            active: boolean;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            expires_at?: string;
+            id: string;
+            /** Format: date-time */
+            issued_at: string;
+            label: string;
+            /** Format: date-time */
+            last_used_at?: string;
+            org_id: string;
+        };
+        agoraDevicesView: {
+            devices: components["schemas"]["agoraDeviceView"][];
+            organizations: components["schemas"]["agoraOrgView"][];
+        };
+        agoraExchangeReq: {
+            code: string;
+            code_verifier: string;
+        };
+        agoraExchangeView: {
+            account: string;
+            device: string;
+            /** Format: date-time */
+            expires_at?: string;
+            org_id: string;
+            token: string;
+        };
+        agoraOrgView: {
+            id: string;
+            name: string;
+        };
+        agoraVersionsView: {
+            relay: string[];
         };
         apiKeyView: {
             alive_runs?: number;
@@ -14671,6 +14807,40 @@ export interface operations {
             };
         };
     };
+    getAgoraVersions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["agoraVersionsView"];
+                };
+            };
+            /** @description The device token is missing, expired, revoked or of another kind (token_refused) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Agora is not enabled for the device's organisation (not_enabled) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     deleteAssistantWatchesByWatchID: {
         parameters: {
             query?: never;
@@ -14684,6 +14854,51 @@ export interface operations {
         responses: {
             /** @description Response */
             default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    postAuthAgoraExchange: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["agoraExchangeReq"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["agoraExchangeView"];
+                };
+            };
+            /** @description The body lacks the code or the verifier (malformed) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The code is unknown, expired or used, the verifier is wrong, or the approval no longer stands (agora_code_refused) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Agora is not enabled for the organisation (not_enabled) */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15783,6 +15998,149 @@ export interface operations {
         responses: {
             /** @description Response */
             default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getMeAgoraDevices: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["agoraDevicesView"];
+                };
+            };
+        };
+    };
+    postMeAgoraDevices: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one. */
+                "Idempotency-Key"?: string;
+                /** @description Refuse a write if its authenticated session changed after the caller prepared it (409 session_changed). */
+                "X-Iterion-Expected-Actor"?: string;
+                /** @description Refuse a write if its authenticated session changed after the caller prepared it (409 session_changed). */
+                "X-Iterion-Expected-Lineage"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["agoraApprovalReq"];
+            };
+        };
+        responses: {
+            /** @description Already committed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActReceipt"];
+                };
+            };
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["agoraApprovalView"];
+                };
+            };
+            /** @description The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route. A write refused for a missing or stale second-factor proof answers step_up_required in the stepUpResponse shape (act_id, category, minimum, scope, proof_kind, required_proof, maximum_age_seconds and, when a challenge is issued, the offered choices); a fallback that issues no challenge omits scope, minimum and proof_kind. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No such device in this organisation (agora_device_unknown) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The device is revoked: it comes back as a new one (agora_device_revoked) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description idempotency_key_mismatch */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description credential_not_durable or password_hashing_busy. Retry with the same id and body. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    deleteMeAgoraDevicesByDeviceId: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route. A write refused for a missing or stale second-factor proof answers step_up_required in the stepUpResponse shape (act_id, category, minimum, scope, proof_kind, required_proof, maximum_age_seconds and, when a challenge is issued, the offered choices); a fallback that issues no challenge omits scope, minimum and proof_kind. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No such device on this account */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

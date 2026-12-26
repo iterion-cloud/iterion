@@ -58,6 +58,10 @@ flowchart TD
     AM -->|"OPTIONS"| P1["the preflight responder - it carries no credential"]
     AM -->|"isPublicPath - health, server info, the auth and oidc namespaces, the forge OAuth and GitHub-App callbacks, webhooks, config-share, the per-run token surfaces, and every path outside /api/ - the SPA and its assets"| P2["the handler authenticates its own token, or needs nobody"]
     AM -->|"no credential at all on a marketplace GET"| P3["anonymous browse, detail, config and .botz download"]
+    AM -->|"a path under /api/agora/"| AGD{"requireAgoraDevice - an iag_ bearer in the Authorization header alone: hash lookup, Usable, then DeviceStanding re-reads the account, its token floors, its org membership and the org"}
+    AGD -->|"any other credential, or a device that no longer stands"| XAG["401 token_refused"]
+    AGD -->|"the org has Agora off, or is suspended"| XAE["403 not_enabled"]
+    AM -->|"an iag_ bearer on any other path, public ones included"| XAG
     AM --> RA{"requireAuth"}
     RA -->|"cfg.DisableAuth - a local studio or the desktop build"| DEV["ghostTeamMutatingRefusal first, unconditionally and with no canManageTeam probe, then a synthesized super-admin on a literal dev store tenant - scopeRunByID and stampAuthedContext are both skipped"]
     DEV --> HANDLER["the handler runs"]
@@ -181,6 +185,7 @@ No access-token denylist is wired at boot: the session an access token names is 
 - Written on an SSO login: `oidc_links`, plus `memberships` and `org_memberships` for a grant; a new non-gated identity also creates `orgs`, `teams` and their membership rows through `createPersonalTeam`.
 - Read on the SSO path: `org_sso_providers` (the per-org row and the GitHub allow-list index) and `org_verified_domains` (the auto-link gate).
 - Single-use credential stores: `oidc_states`, `desktop_sso_tickets`, `ws_tickets`.
+- Read on every request under `/api/agora/`: `agora_devices`, then `users`, `org_memberships` and `orgs`.
 - Read on every programmatic request: `personal_access_tokens`, then `users`, `memberships` and `teams` again.
 
 ## Related

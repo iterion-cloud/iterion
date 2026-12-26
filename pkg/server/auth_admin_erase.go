@@ -26,6 +26,7 @@ type adminEraseUserResponse struct {
 	AlreadyErased               bool  `json:"already_erased"`
 	SessionsDeleted             int64 `json:"sessions_deleted"`
 	PersonalAccessTokensRevoked int64 `json:"personal_access_tokens_revoked"`
+	AgoraDevicesRemoved         int64 `json:"agora_devices_removed"`
 	SSOLinksRemoved             int64 `json:"sso_links_removed"`
 	MembershipsRemoved          int64 `json:"memberships_removed"`
 	OrgMembershipsRemoved       int64 `json:"org_memberships_removed"`
@@ -127,6 +128,7 @@ func (s *Server) auditErasure(r *http.Request, id string, out adminEraseUserResp
 		"already_erased":                   out.AlreadyErased,
 		"sessions_deleted":                 out.SessionsDeleted,
 		"personal_access_tokens_revoked":   out.PersonalAccessTokensRevoked,
+		"agora_devices_removed":            out.AgoraDevicesRemoved,
 		"sso_links_removed":                out.SSOLinksRemoved,
 		"memberships_removed":              out.MembershipsRemoved,
 		"org_memberships_removed":          out.OrgMembershipsRemoved,
@@ -155,6 +157,8 @@ func (s *Server) auditErasure(r *http.Request, id string, out adminEraseUserResp
 // BeforeAnonymize half of an erasure, run while u still carries its
 // address. Every step is idempotent. In order:
 //   - every personal access token revoked and its MFA proofs removed;
+//   - every Agora device deleted, its label being the person's own words,
+//     and every approval waiting for one;
 //   - every credential-pool pledge withdrawn, then every LLM subscription
 //     credential the person holds under their own owner key deleted — the
 //     forfait a resumed run of theirs would otherwise still be sealed with,
@@ -182,6 +186,11 @@ func (s *Server) eraseAccountHoldings(ctx context.Context, u identity.User, out 
 	if s.pats != nil {
 		if err := s.pats.EraseProofs(ctx, u.ID); err != nil {
 			return fmt.Errorf("erase its personal access token proofs: %w", err)
+		}
+	}
+	if s.agoraDevices != nil {
+		if out.AgoraDevicesRemoved, err = s.agoraDevices.DeleteByUser(ctx, u.ID); err != nil {
+			return fmt.Errorf("delete its Agora devices: %w", err)
 		}
 	}
 	if s.credPoolPledges != nil {

@@ -173,8 +173,8 @@ process ([pkg/errtrack/scrub.go](../pkg/errtrack/scrub.go)):
   substring matching would eat `author` / `pr_author`;
 - credential-shaped **substrings** are redacted inside otherwise-useful
   text: URL userinfo (`https://key:secret@host` — the shape of a DSN),
-  the `sk-` / `xai-` / `ghp_` / `glpat-` / `iap_` / `iwh_` token
-  prefixes, `Bearer`/`Basic` header values, iterion's own
+  the `sk-` / `xai-` / `ghp_` / `glpat-` / `iap_` / `iag_` / `iwh_`
+  token prefixes, `Bearer`/`Basic` header values, iterion's own
   `__ITERION_SECRET_*__` placeholders, and email addresses;
 - the **user record** (id, email, ip) is cleared unconditionally.
 

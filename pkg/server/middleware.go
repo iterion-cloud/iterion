@@ -40,6 +40,11 @@ const hostCookiePrefix = "__Host-"
 // runs once that gate has matched.
 func (s *Server) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A device token opens Agora's routes only: refused by its prefix,
+		// before any reading of the request.
+		if s.refuseDeviceToken(w, r) {
+			return
+		}
 		// A team route's {id} is the team's UUID from here on, whichever
 		// spelling the caller used (#1931) — before ANY reader below (the
 		// authz checks, teamPathTenantCtx, the stores) sees the raw value.
@@ -469,6 +474,7 @@ func isPublicPath(path string) bool {
 		"/api/auth/logout",
 		"/api/auth/providers",
 		"/api/auth/desktop/exchange",
+		"/api/auth/agora/exchange",
 		"/api/auth/invitations/lookup",
 		// /api/server/info carries the AuthRequired flag the SPA
 		// reads before deciding whether to show Login. It must
@@ -610,6 +616,7 @@ func (s *Server) originGateAllows(w http.ResponseWriter, r *http.Request) bool {
 // allocates no closures.
 func (s *Server) authMiddleware(next http.Handler) http.Handler {
 	authed := s.requireAuth(next)
+	agora := s.requireAgoraDevice(next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Runs before the public-path bypass: login and password-reset are
 		// public but must not be cross-origin POST-able either (login CSRF
@@ -626,6 +633,15 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 		// cross-origin client failed with an opaque 401 and no diagnostic.
 		if r.Method == http.MethodOptions {
 			next.ServeHTTP(w, r)
+			return
+		}
+		// Agora's routes take a device token and no other credential; the
+		// public routes, which requireAuth does not see, take none of them.
+		if isAgoraPath(r.URL.Path) {
+			agora.ServeHTTP(w, r)
+			return
+		}
+		if s.refuseDeviceToken(w, r) {
 			return
 		}
 		p := s.requestPolicy(r)

@@ -82,6 +82,7 @@ const RestrictedShell = lazy(() => import("@/views/RestrictedShell"));
 const VigiePortal = lazy(() => import("@/views/VigiePortal"));
 const ConfigEditorShell = lazy(() => import("@/views/ConfigEditorShell"));
 const CliAuthPage = lazy(() => import("@/views/CliAuthPage"));
+const AgoraAuthPage = lazy(() => import("@/views/AgoraAuthPage"));
 const ConfigShareView = lazy(() => import("@/views/ConfigShare"));
 import { useDesktop } from "@/hooks/useDesktop";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
@@ -163,12 +164,12 @@ function StudioSignIn() {
 // ROOT_SIDE_DOORS are the paths that answer at the root even for a signed-in
 // operator, because their addresses are already fixed somewhere this app does
 // not control: printed in mail (/auth/reset, /invitations/accept), minted by
-// the CLI (/cli-auth), handed out as a share link whose token rides in the
+// the CLI (/cli-auth) or an Agora client (/agora-auth), handed out as a share link whose token rides in the
 // fragment (/config/<id>), linked to from the product home (/login), or
 // owed to every visitor at one public address (/legal/<slug>, the operator's
 // legal pages — ADR-160). Moving any of them under the studio base breaks a
 // link nobody can reissue.
-const ROOT_SIDE_DOORS = ["/login", "/auth", "/invitations", "/cli-auth", "/config", "/legal"];
+const ROOT_SIDE_DOORS = ["/login", "/auth", "/invitations", "/cli-auth", "/agora-auth", "/config", "/legal"];
 
 function isRootSideDoor(location: string): boolean {
   return ROOT_SIDE_DOORS.some((p) => location === p || location.startsWith(p + "/"));
@@ -470,6 +471,16 @@ function AuthGate() {
     return (
       <Suspense fallback={<BootLoading />}>
         <CliAuthPage />
+      </Suspense>
+    );
+  }
+  // Browser half of an Agora client's sign-in, on a server that runs Agora.
+  if (location === "/agora-auth") {
+    if (!serverInfo) return <BootLoading />;
+    if (!serverInfo.agora_enabled) return <Redirect to={STUDIO_BASE} replace />;
+    return (
+      <Suspense fallback={<BootLoading />}>
+        <AgoraAuthPage />
       </Suspense>
     );
   }
