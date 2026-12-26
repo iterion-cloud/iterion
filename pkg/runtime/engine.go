@@ -788,6 +788,10 @@ type runState struct {
 	// where the parent left off. Cleared after the first injection so
 	// downstream nodes do not see it.
 	resumeBackend resumeBackendState
+	// restartBackend remains the restart node's durable backend pin after
+	// resumeBackend has been injected once. A failed execution can then
+	// checkpoint the same conversation for another failure resume.
+	restartBackend resumeBackendState
 
 	// isWorktree mirrors Run.Worktree, set once at run start by
 	// setupWorktree / on resume restoration. Read by the per-node

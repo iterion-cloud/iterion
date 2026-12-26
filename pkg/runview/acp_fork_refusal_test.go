@@ -3,6 +3,7 @@ package runview
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -17,13 +18,13 @@ import (
 )
 
 // A run fork's replay the claw backend refuses stays refused. The refusal is
-// the resume spec's, not the route's, and the pinned conversation is spent by
-// the node's first execution: anything that executes the node again — the
-// engine's in-run recovery retry, a fallback route, an automatic resume —
-// runs it from its prompt and redoes the parent's work before the fork
-// point. So the child ends failed_resumable under RESUME_INVALID, which no
-// recipe retries and no automatic resume re-drives, and the fallback chain
-// does not walk. Each case drives a refusal kind: the conversation the fork
+// the resume spec's, not the route's, and it spends the pinned conversation:
+// anything that executes the node again — the engine's in-run recovery
+// retry, a fallback route, a resume — runs it from its prompt and redoes the
+// parent's work before the fork point. So the child ends failed_resumable
+// under RESUME_INVALID, which no recipe retries and no automatic resume
+// re-drives, and the fallback chain does not walk. Each
+// case drives a refusal kind: the conversation the fork
 // pins does not replay as is (a final turn that answered with text), the
 // node holds the `command` tool, or the node's session is `persist`, whose
 // task is refused at its build.
@@ -201,6 +202,45 @@ func TestACPRunForkRefusalIsDeterministic(t *testing.T) {
 	}
 }
 
+// The refusal spends the pin: the refused child's failure checkpoint keeps no
+// fork conversation, so an operator's resume runs the node from its prompt
+// and redoes the parent's work before the fork point, the way out the
+// remedy names, instead of meeting the same refusal again.
+func TestACPRunForkRefusalLeavesTheOperatorsResumeFromThePrompt(t *testing.T) {
+	for _, kind := range acpForkRefusalKinds {
+		t.Run(kind.name, func(t *testing.T) {
+			runs, root, execute := acpForkRefusalFixture(t, kind.tools, kind.session, false, true)
+			childID := forkChild(t, root, execute, "acp-fork-refused-by-hand", kind.turn, false)
+			var firstPeer acpForkPeer
+			checkRefusedChild(t, runs, childID, execute(childID, true, firstPeer.provider(t, "test-model", acpForkReader)), kind)
+			refused, err := runs.LoadRun(t.Context(), childID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if refused.Checkpoint == nil || refused.Checkpoint.NodeID != "work" {
+				t.Fatalf("the refused child's failure checkpoint = %+v, want work's", refused.Checkpoint)
+			}
+			if n := len(refused.Checkpoint.BackendConversation); n != 0 {
+				t.Errorf("the refused child's failure checkpoint keeps the refused conversation (%d bytes)", n)
+			}
+			var secondPeer acpForkPeer
+			if err := execute(childID, true, secondPeer.provider(t, "test-model", acpForkReader)); err != nil {
+				t.Fatalf("the operator's resume: %v", err)
+			}
+			resumed, err := runs.LoadRun(t.Context(), childID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resumed.Status != store.RunStatusFinished {
+				t.Errorf("the operator's resume: status=%s code=%q, want finished from the prompt", resumed.Status, resumed.FailureCode)
+			}
+			if tools := acpForkToolsRun(t, runs, childID); !slices.Equal(tools, []string{"write_file", "read_file"}) {
+				t.Errorf("the operator's resume ran tools %v, want the node from its prompt: write_file then read_file", tools)
+			}
+		})
+	}
+}
+
 // On a node whose fallback names another model, the refusal does not walk
 // the chain: the fallback route would be handed no pinned conversation and
 // run the node from its prompt, redoing the parent's write before the fork
@@ -270,5 +310,65 @@ func TestACPRunForkOrdinaryFailureStillWalksTheFallbackChain(t *testing.T) {
 	}
 	if tools := acpForkToolsRun(t, runs, childID); len(tools) == 0 || tools[0] != "write_file" {
 		t.Errorf("the child's tools = %v, want the fallback to redo the parent's write before the fork point first", tools)
+	}
+}
+
+// A transient outage consumes the first in-memory injection, but the failed
+// node still owns the fork conversation as its durable restart point.
+func TestACPRunForkChildPeerDownThenFailureResumeReplaysConversation(t *testing.T) {
+	runs, root, execute := acpForkRefusalFixture(t, "write_file, read_file", "", false, true)
+	childID := forkChild(t, root, execute, "acp-fork-peer-down", 0, false)
+	forked, err := runs.LoadRun(t.Context(), childID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if forked.Checkpoint == nil || len(forked.Checkpoint.BackendConversation) == 0 {
+		t.Fatal("fork checkpoint has no conversation")
+	}
+	var down acpForkPeer
+	failing := down.provider(t, "test-model", acpForkReader)
+	failing.Open = func(context.Context, acp.Limits) (acp.TurnLaunch, error) {
+		return acp.TurnLaunch{}, errors.New("the peer is down")
+	}
+	if err := execute(childID, true, failing); err == nil {
+		t.Fatal("first resume unexpectedly succeeded with the peer down")
+	}
+	failed, err := runs.LoadRun(t.Context(), childID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if failed.Status != store.RunStatusFailedResumable || failed.FailureCode != store.FailureExecutionFailed {
+		t.Fatalf("first resume: status=%s code=%q, want failed_resumable / EXECUTION_FAILED", failed.Status, failed.FailureCode)
+	}
+	if failed.Checkpoint == nil || failed.Checkpoint.NodeID != "work" || len(failed.Checkpoint.BackendConversation) == 0 {
+		t.Fatal("failure checkpoint lost work's fork conversation")
+	}
+	if !sameCompactJSON(failed.Checkpoint.BackendConversation, forked.Checkpoint.BackendConversation) {
+		t.Errorf("failure checkpoint changed the fork's conversation")
+	}
+	if len(down.requests) != 0 {
+		t.Errorf("down peer received %d decisions, want none", len(down.requests))
+	}
+
+	var resumed acpForkPeer
+	if err := execute(childID, true, resumed.provider(t, "test-model", acpForkReader)); err != nil {
+		t.Fatalf("second resume: %v", err)
+	}
+	if len(resumed.requests) == 0 {
+		t.Fatal("second resume sent no decisions")
+	}
+	first := resumed.requests[0].Messages
+	if len(first) != 3 || !slices.Equal(acpForkCalls(first), []string{"write_file"}) {
+		t.Errorf("second resume decision 0: %d messages, calls=%v; want the fork's three messages and write_file", len(first), acpForkCalls(first))
+	}
+	finished, err := runs.LoadRun(t.Context(), childID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if finished.Status != store.RunStatusFinished {
+		t.Errorf("second resume status = %s, want finished", finished.Status)
+	}
+	if tools := acpForkToolsRun(t, runs, childID); !slices.Equal(tools, []string{"read_file"}) {
+		t.Errorf("child tools = %v, want only read_file", tools)
 	}
 }

@@ -89,6 +89,7 @@ func (e *Engine) execLoop(ctx context.Context, rs *runState, startNodeID string)
 		}
 		handled, terminate, next, err := e.execLoopDispatchSpecial(ctx, rs, currentNodeID, node)
 		if handled {
+			releaseRestartPin(rs, currentNodeID)
 			if terminate {
 				return err
 			}
@@ -469,6 +470,10 @@ func (e *Engine) execLoopRunNode(ctx context.Context, rs *runState, currentNodeI
 	if execErr != nil {
 		span.RecordError(execErr)
 		span.SetStatus(codes.Error, execErr.Error())
+		// Before any exit writes a checkpoint (a stop, a budget deadline, a
+		// recovery action, the failure writer): a refused replay spends the
+		// pin wherever the run goes next.
+		dropRefusedRestartPin(rs, currentNodeID, execErr)
 	}
 	span.End()
 	if errors.Is(execErr, errCorrectionOwnershipLost) {
@@ -760,6 +765,7 @@ func (e *Engine) execLoopAfterExec(ctx context.Context, rs *runState, currentNod
 	if e.onNodeFinished != nil {
 		e.onNodeFinished(rs.ctx, rs.runID, currentNodeID, output)
 	}
+	releaseRestartPin(rs, currentNodeID)
 
 	// Best-effort checkpoint for resume-from-failed.
 	if !rs.modelEffectPending() {

@@ -1674,6 +1674,9 @@ func (e *Engine) resumeFromRecoveryPause(ctx context.Context, r *store.Run, cp *
 	}
 	defer sandboxCleanup()
 	rs.ctx = ctx
+	// The re-execution replays the restart pin the pause kept, as a failure
+	// resume would.
+	pinBackendRehydration(rs, cp)
 	if e.logger != nil {
 		e.logger.Info("resume %s: recovery pause on node %q (%s) acknowledged — re-executing the node", runID, nodeID, cp.RecoveryCode)
 	}
@@ -3234,9 +3237,9 @@ func (e *Engine) restoreCheckpointState(rs *runState, cp *store.Checkpoint, arti
 
 // pinBackendRehydration pins a checkpoint's backend conversation (claw) or
 // session id (claude_code) onto runState so the first execution of
-// cp.NodeID injects them into the input map (fork rehydration). Cleared
-// after the first injection so downstream nodes don't accidentally
-// rehydrate.
+// cp.NodeID injects them into the input map (fork rehydration). The input
+// injection is one-shot; the checkpoint pin remains until that node finishes
+// so a failed execution can resume from the same conversation.
 //
 // The conversation is pinned only when it awaits no answer: a run fork's,
 // which carries no BackendPendingToolUseID and which claw replays as it
@@ -3259,12 +3262,39 @@ func pinBackendRehydration(rs *runState, cp *store.Checkpoint) {
 	if len(conversation) == 0 && cp.BackendSessionID == "" {
 		return
 	}
-	rs.resumeBackend = resumeBackendState{
+	pin := resumeBackendState{
 		nodeID:           cp.NodeID,
 		conversation:     conversation,
 		commandNarrowing: narrowing,
 		sessionID:        cp.BackendSessionID,
 		sessionStranded:  stranded,
+	}
+	rs.resumeBackend = pin
+	rs.restartBackend = pin
+}
+
+// dropRefusedRestartPin lets go of nodeID's restart pin when its execution
+// failed on the backend refusing the pinned replay (model.ForkReplayRefusal).
+// execLoopRunNode, the one place that hands the pin to an execution, calls it
+// as the execution returns. The same conversation would meet the same
+// refusal, and a checkpoint without it is what keeps an operator's resume
+// able to run the node from its prompt, the way out ForkReplayRemedy offers.
+// An ordinary failure keeps the pin: the next resume replays the same fork
+// point.
+func dropRefusedRestartPin(rs *runState, nodeID string, err error) {
+	if model.IsForkReplayRefusal(err) {
+		releaseRestartPin(rs, nodeID)
+	}
+}
+
+// releaseRestartPin ends nodeID's restart pin. Every completion of the node
+// calls it before the checkpoint it writes once done, and the main loop calls
+// it once a special dispatch, which never replays a pinned conversation, has
+// handled the node: a later checkpoint, a loop's next visit included, then
+// carries no conversation the node already moved past.
+func releaseRestartPin(rs *runState, nodeID string) {
+	if rs.restartBackend.nodeID == nodeID {
+		rs.restartBackend = resumeBackendState{}
 	}
 }
 
@@ -3613,6 +3643,7 @@ func (e *Engine) execAutoOrPauseHuman(ctx context.Context, rs *runState, nodeID 
 	if e.onNodeFinished != nil {
 		e.onNodeFinished(rs.ctx, rs.runID, nodeID, output)
 	}
+	releaseRestartPin(rs, nodeID)
 
 	// Best-effort checkpoint for resume-from-failed (parity with execLoopAfterExec).
 	if err := e.saveOwnedCheckpoint(rs.ctx, rs.runID, buildCheckpoint(rs, nodeID)); err != nil {
@@ -4439,6 +4470,7 @@ func (e *Engine) reInvokeBackend(ctx context.Context, rs *runState, nodeID strin
 	if e.onNodeFinished != nil {
 		e.onNodeFinished(rs.ctx, rs.runID, nodeID, output)
 	}
+	releaseRestartPin(rs, nodeID)
 
 	// An approved invocation needs a checkpoint that starts at its successor,
 	// not at the node whose side effects may already have landed. A pending
@@ -4820,6 +4852,17 @@ func (e *Engine) doPause(rs *runState, nodeID string, questions map[string]any, 
 	cp.BackendSessionStateRef = info.BackendSessionStateRef
 	cp.RecoveryPause = info.RecoveryPause
 	cp.RecoveryCode = string(info.RecoveryCode)
+	// A recovery pause parks a node whose execution failed and holds no
+	// conversation of its own: the node's restart pin rides it, so the
+	// acknowledged re-execution replays the same fork point. Only the restart
+	// pin: a delegate handoff's conversation awaits a call this pause does not
+	// carry.
+	if pin := rs.restartBackend; info.RecoveryPause && pin.nodeID == nodeID && len(info.BackendConversation) == 0 && info.BackendSessionID == "" {
+		cp.BackendSessionID = pin.sessionID
+		cp.BackendConversation = pin.conversation
+		cp.BackendCommandNarrowing = pin.commandNarrowing
+		cp.BackendSessionStranded = pin.sessionStranded
+	}
 	paused := false
 	pauseCtx := checkpointOwnerContext(rs.ctx, rs.runID)
 	if !info.RecoveryPause {

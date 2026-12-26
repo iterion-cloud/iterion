@@ -478,6 +478,7 @@ func cloneRunStateForBranch(parent *runState) *runState {
 		nodeFailureStreaks: cloneNodeFailureStreaks(parent.nodeFailureStreaks),
 		attachments:        parent.attachments,
 		resumeBackend:      parent.resumeBackend,
+		restartBackend:     parent.restartBackend,
 		isWorktree:         parent.isWorktree,
 	}
 	return local
