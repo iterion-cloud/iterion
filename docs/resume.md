@@ -239,6 +239,17 @@ wakes on that end: an operator's cancel ends such a child `CANCELLED`, as it
 ends the parent. A redelivery would run the node again to be refused
 identically, so nothing resumes it automatically: fix the node's output, or
 read the provider's report as a glitch, then resume by hand.
+A subbot child's refusal stays bound to its parent: a resume of the parent —
+by hand, or redelivered after the process died between the child's
+`SPEND_REFUSED` write and the parent's own — re-attaches the refused child
+instead of running a fresh one, and ends `SPEND_REFUSED` again, naming that
+child, for as long as the child stays refused. So the way on starts at the
+child: fix its node, or read its provider's report as a glitch, resume the
+child (`iterion resume --run-id <child>`), then resume the parent, which
+picks up the child's output. Rewinding the parent onto its subbot node
+(`iterion rewind --node <subbot node>`) releases the child instead, and the
+next resume runs a fresh one
+([re-attach](groups-iteration-subbots.md#human-gates-inside-a-child-pause--park--resume)).
 A checkpoint written by an
 engine that booked such a figure as is holds a negative counter; the resume
 refuses that counter once, naming it, before any node runs, and restores it as

@@ -46,8 +46,9 @@ func TestAwaitSubbotPreservesFailureCode(t *testing.T) {
 	}
 }
 
-// Mutation: remove the AMBIGUOUS_EFFECT exception in ReattachSubbotChild's
-// failed-child arm. Reattachment must keep the binding and never spawn fresh.
+// Mutation: drop FailureAmbiguousEffect from childEndKeepsBinding, which
+// ReattachSubbotChild's failed-child arm reads. Reattachment must keep the
+// binding and never spawn fresh.
 func TestReattachSubbotKeepsUndecidedChild(t *testing.T) {
 	for _, status := range []store.RunStatus{store.RunStatusFailed, store.RunStatusFailedResumable, store.RunStatusCancelled} {
 		t.Run(string(status), func(t *testing.T) {
