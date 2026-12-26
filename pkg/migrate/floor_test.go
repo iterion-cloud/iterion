@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/iterion-cloud/iterion/pkg/migrate"
 	"github.com/iterion-cloud/iterion/pkg/migrate/epoch"
 	"github.com/iterion-cloud/iterion/pkg/migrate/migratetest"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 func record(t *testing.T, l migrate.Ledger, e migrate.Entry) {
@@ -44,12 +46,22 @@ func TestTheEpochFloorPassesAnEmptyOrMissingLedger(t *testing.T) {
 		if s.Requirements().Boot {
 			t.Fatalf("step %s is boot-required: every deployment that never ran it would refuse to boot", s.ID())
 		}
-		if missing := epoch.Capabilities().Missing(s.Requirements().Capabilities); len(missing) > 0 {
+		missing := epoch.Capabilities().Missing(s.Requirements().Capabilities)
+		// exact-births needs the token the flip alone mints (ADR-181 D1): the
+		// qualification build registers it and refuses its apply.
+		if s.ID() == "exact-births" && slices.Equal(missing, []string{store.ExactBirthsToken}) {
+			missing = nil
+		}
+		if len(missing) > 0 {
 			t.Fatalf("step %s requires %v, which this binary does not compile in", s.ID(), missing)
 		}
 	}
-	if fmt.Sprint(ids) != "[bot-sources-dsl-v8 password-hash-sealing pair-order mfa-records-armed mfa-enforcement-armed mfa-step-up-armed]" {
-		t.Fatalf("the epoch registers %v, want [bot-sources-dsl-v8 password-hash-sealing pair-order mfa-records-armed mfa-enforcement-armed mfa-step-up-armed]", ids)
+	want := "[bot-sources-dsl-v8 password-hash-sealing pair-order mfa-records-armed mfa-enforcement-armed mfa-step-up-armed]"
+	if store.ExactQualificationBuild() {
+		want = "[bot-sources-dsl-v8 password-hash-sealing pair-order mfa-records-armed mfa-enforcement-armed mfa-step-up-armed exact-births]"
+	}
+	if fmt.Sprint(ids) != want {
+		t.Fatalf("the epoch registers %v, want %s", ids, want)
 	}
 	l := migrate.NewFSLedger(t.TempDir())
 	if err := migrate.EnforceFloor(context.Background(), l, reg, epoch.Capabilities(), false, nil); err != nil {
