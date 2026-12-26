@@ -105,20 +105,27 @@ func legRefusal(call credroute.Call, reason credroute.Reason, cause error) *cred
 	return &credroute.Refusal{Backend: call.Backend, Provider: provider, Spec: call.Spec, Leg: call.Leg, Reason: reason, Cause: cause}
 }
 
-// dispatchRefusal is the resolver's answer for the leg task dispatches on
-// backend, asked before anything of the dispatch runs: the arm's refusal, or
-// nil — the arm funds the leg, or no arm decides the backend (ErrNoArm: the
-// dispatch keeps its own walk).
-func dispatchRefusal(ctx context.Context, backend string, task Task) error {
-	_, err := credroute.Resolve(ctx, credroute.Call{
+// dispatchSpend is the resolver's answer for the leg task dispatches on.
+// ErrNoArm leaves the existing backend walk in place with no resolved spend.
+func dispatchSpend(ctx context.Context, backend string, task Task) (credroute.Spend, error) {
+	spend, err := credroute.Resolve(ctx, credroute.Call{
 		Backend: backend,
 		Spec:    task.Model,
 		Leg:     credroute.Leg{Provider: strings.ToLower(strings.TrimSpace(task.ProviderHint))},
 		Role:    credroute.RoleNode,
 		Sandbox: credroute.Sandbox{Contained: !task.Hostless()},
 	})
-	if err == nil || errors.Is(err, credroute.ErrNoArm) {
-		return nil
+	if errors.Is(err, credroute.ErrNoArm) {
+		return credroute.Spend{}, nil
 	}
+	if err == nil {
+		return spend, nil
+	}
+	return credroute.Spend{}, err
+}
+
+// dispatchRefusal keeps the guard-only callers on the same resolver path.
+func dispatchRefusal(ctx context.Context, backend string, task Task) error {
+	_, err := dispatchSpend(ctx, backend, task)
 	return err
 }

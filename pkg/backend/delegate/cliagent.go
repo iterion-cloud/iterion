@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/backend/backendcaps"
+	"github.com/iterion-cloud/iterion/pkg/backend/credroute"
 	"github.com/iterion-cloud/iterion/pkg/backend/permission"
 	"github.com/iterion-cloud/iterion/pkg/backend/permissionhook"
 	"github.com/iterion-cloud/iterion/pkg/backend/toolcatalog"
@@ -417,34 +418,38 @@ const (
 
 // Execute runs the target CLI for the given task and parses its output into a
 // delegate.Result.
-func (b *CLIAgentBackend) Execute(ctx context.Context, task Task) (Result, error) {
+func (b *CLIAgentBackend) Execute(ctx context.Context, task Task) (result Result, execErr error) {
+	proto := b.Protocol
+	backendName := proto.Name
+	if backendName == "" {
+		backendName = "cli_agent"
+	}
+	spend, dispatchErr := dispatchSpend(ctx, backendName, task)
+	// Every return carries the leg's resolved spend, unless a path below
+	// already recorded the credential it spent.
+	defer func() {
+		if result.Credential == (credroute.Spend{}) {
+			result.Credential = spend
+		}
+	}()
+
 	// Before anything reads the workspace. Every CLI agent reaches the checkout
 	// through here, so an unanswered policy cannot slip past on a path of its
 	// own; grok and kimi are refused because nobody has measured what their
 	// CLIs load from a project directory, not because a leak was observed.
 	if !task.WorkspaceTrust.Trusted() && b.Protocol.UntrustedWorkspace != UntrustedWorkspaceFlooredByBackend {
-		name := b.Protocol.Name
-		if name == "" {
-			name = "cli_agent"
-		}
-		return Result{BackendName: name, ExitCode: -1}, refuseUntrustedWorkspace(name)
+		return Result{BackendName: backendName, ExitCode: -1}, refuseUntrustedWorkspace(backendName)
 	}
 	if task.WorkDir != "" {
 		if err := validateWorkDir(task.WorkDir, task.BaseDir); err != nil {
 			return Result{}, err
 		}
 	}
-	proto := b.Protocol
-	backendName := proto.Name
-	if backendName == "" {
-		backendName = "cli_agent"
-	}
-
 	// The resolver's answer for this leg (ADR-161) before anything else of
 	// the dispatch: under the run's stamp an own-config CLI, and pi until its
 	// arm lands, is refused here, before any binary, overlay or spawn.
-	if err := dispatchRefusal(ctx, backendName, task); err != nil {
-		return Result{BackendName: backendName, ExitCode: -1}, err
+	if dispatchErr != nil {
+		return Result{BackendName: backendName, ExitCode: -1}, dispatchErr
 	}
 
 	// Binary resolution and the image-gap refusal come FIRST: a refusal must
@@ -535,7 +540,7 @@ func (b *CLIAgentBackend) Execute(ctx context.Context, task Task) (Result, error
 	stdout, stderr, exitCode, err := b.runWithRetry(ctx, task, binary, args, stdinPrompt, env, timeout)
 	duration := time.Since(start)
 
-	result := Result{
+	result = Result{
 		Duration:    duration,
 		ExitCode:    exitCode,
 		Stderr:      truncate(stderr, 8192),
