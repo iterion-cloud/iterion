@@ -3,6 +3,7 @@
 package mongo
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -139,6 +140,95 @@ func TestPruneDeleteHoldsTheCleanupStateItRead(t *testing.T) {
 	}
 	if got := runRecordCount(t, s, ctx, r.ID); got != 1 {
 		t.Errorf("the tombstone without a cleanup state after the next prune: %d record, want it kept", got)
+	}
+}
+
+// TestPruneKeepsATombstoneWhoseCleanupStateItRefusesAndGoesOn: the prune's
+// query matches a protocol-1 tombstone whose cleanup state valueCleanupPending
+// refuses (no state, or a state that is not a boolean) between two completed
+// tombstones, created first or last. The prune keeps it, reaps both completed
+// tombstones, and answers the count with a CleanupStateSkippedError holding
+// the refusal, which names the kept run and the field.
+func TestPruneKeepsATombstoneWhoseCleanupStateItRefusesAndGoesOn(t *testing.T) {
+	for _, state := range []struct {
+		name   string
+		update bson.M
+		// cause is what the refusal unwraps to, nil when it names no sentinel.
+		cause error
+	}{
+		{"no state", bson.M{"$unset": bson.M{valueCleanupPendingField: ""}}, nil},
+		{"int32 state", bson.M{"$set": bson.M{valueCleanupPendingField: int32(0)}}, store.ErrRunMetadataUndecodable},
+	} {
+		for _, order := range []string{"odd tombstone created first", "odd tombstone created last"} {
+			t.Run(state.name+"/"+order, func(t *testing.T) {
+				s, ctx := protocolOneMongo(t)
+				const odd = "m-odd-state"
+				ids := []string{odd, "a-completed", "z-completed"}
+				if order == "odd tombstone created last" {
+					ids = []string{"a-completed", "z-completed", odd}
+				}
+				for _, id := range ids {
+					completedProtocolOneTombstone(t, s, ctx, id, store.ExactValueFormat)
+				}
+				if _, err := s.runs.UpdateOne(ctx, bson.M{"_id": odd}, state.update); err != nil {
+					t.Fatal(err)
+				}
+				before := rawRun(t, s, ctx, odd)
+				n, err := s.PruneDeletionMarkers(ctx, time.Now().Add(time.Hour))
+				for _, id := range []string{"a-completed", "z-completed"} {
+					if got := runRecordCount(t, s, ctx, id); got != 0 {
+						t.Errorf("the completed tombstone %s stands after the prune (%d record): the tombstone whose cleanup state the prune refuses stopped it", id, got)
+					}
+				}
+				if n != 2 {
+					t.Errorf("the prune reaped %d tombstone(s), want both completed ones beside %s", n, odd)
+				}
+				if after := rawRun(t, s, ctx, odd); !bytes.Equal(after, before) {
+					t.Errorf("the prune changed the tombstone whose cleanup state it refuses:\n%v\nwas\n%v", after, before)
+				}
+				var skipped *CleanupStateSkippedError
+				if !errors.As(err, &skipped) || len(skipped.Refusals) != 1 {
+					t.Fatalf("the prune over %s answered %v (%T), want a CleanupStateSkippedError holding one refusal", odd, err, err)
+				}
+				for _, want := range []string{"run " + odd + ":", valueCleanupPendingField} {
+					if !strings.Contains(skipped.Refusals[0].Error(), want) || !strings.Contains(err.Error(), want) {
+						t.Errorf("the prune's refusal %q (answer %q) does not say %q", skipped.Refusals[0], err, want)
+					}
+				}
+				if state.cause != nil && !errors.Is(err, state.cause) {
+					t.Errorf("the prune's answer %v does not unwrap to %v", err, state.cause)
+				}
+			})
+		}
+	}
+}
+
+// TestCleanupStateSkippedErrorBoundsItsLine: the answer quotes the first
+// unnamedRowsShown refusals and counts the rest in one bounded line, while
+// Refusals and Unwrap keep every one.
+func TestCleanupStateSkippedErrorBoundsItsLine(t *testing.T) {
+	t.Parallel()
+	refusals := make([]error, unnamedRowsShown+3)
+	for i := range refusals {
+		refusals[i] = fmt.Errorf("store/mongo: run refused-run-%03d: invalid cleanup state: %w", i, store.ErrRunMetadataUndecodable)
+	}
+	err := &CleanupStateSkippedError{Refusals: refusals}
+	msg := err.Error()
+	for i := range refusals {
+		run := fmt.Sprintf("refused-run-%03d", i)
+		if quoted := strings.Contains(msg, run); quoted != (i < unnamedRowsShown) {
+			t.Fatalf("refusal %d (%s) quoted in the message = %v, want the first %d quoted and no other: %s", i, run, quoted, unnamedRowsShown, msg)
+		}
+	}
+	if want := fmt.Sprintf("the first %d shown, 3 more", unnamedRowsShown); !strings.Contains(msg, want) {
+		t.Errorf("the message %q does not count the refusals it leaves out (%q)", msg, want)
+	}
+	if !slices.Equal(err.Unwrap(), refusals) || !errors.Is(err, store.ErrRunMetadataUndecodable) {
+		t.Errorf("Unwrap = %v, want every refusal, each in the chain", err.Unwrap())
+	}
+	few := (&CleanupStateSkippedError{Refusals: refusals[:unnamedRowsShown]}).Error()
+	if strings.Contains(few, "more") || !strings.Contains(few, fmt.Sprintf("refused-run-%03d", unnamedRowsShown-1)) {
+		t.Errorf("the message beside %d refusals = %q, want every refusal quoted and none counted", unnamedRowsShown, few)
 	}
 }
 

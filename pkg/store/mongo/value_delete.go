@@ -599,11 +599,12 @@ type UnnamedRunRowsError struct {
 	Rows []string
 }
 
-// unnamedRowsShown is how many rows UnnamedRunRowsError.Error names, and how
-// many runs LiveRecordsSkippedError.Error names; the rest are counted. A
-// tenant can hold any number of such rows and the sweep logs the error on
-// every pass, so the message stays one bounded line while Rows (Runs), and
-// UnnamedRunRows (SkippedRuns), keep every one.
+// unnamedRowsShown is how many rows UnnamedRunRowsError.Error names, how many
+// runs LiveRecordsSkippedError.Error names, and how many refusals
+// CleanupStateSkippedError.Error quotes; the rest are counted. A tenant can
+// hold any number of each, and the org sweep logs the purge listing's error
+// on every pass, so each message stays one bounded line while Rows, Runs and
+// Refusals keep every one.
 const unnamedRowsShown = 20
 
 func (e *UnnamedRunRowsError) Error() string {
@@ -946,6 +947,35 @@ func (e *LiveRecordsSkippedError) Error() string {
 // the message counts without naming.
 func (e *LiveRecordsSkippedError) SkippedRuns() []string { return e.Runs }
 
+// CleanupStateSkippedError is what PruneDeletionMarkers answers beside the
+// count of the tombstones it reaped when its query matched tombstones whose
+// cleanup state valueCleanupPending refuses: a protocol-1 tombstone that
+// records no state, or a state that is not a boolean. No delete finishes such
+// a tombstone and the prune reaps none of them: it keeps each and goes on
+// with the next tombstone. Refusals holds valueCleanupPending's refusal of
+// each, which names its run, and the error unwraps to every one, so a state
+// that is not a boolean answers store.ErrRunMetadataUndecodable. Reading them
+// again answers the same until they are repaired.
+type CleanupStateSkippedError struct {
+	Refusals []error
+}
+
+func (e *CleanupStateSkippedError) Error() string {
+	shown, more := e.Refusals, ""
+	if len(shown) > unnamedRowsShown {
+		shown = shown[:unnamedRowsShown]
+		more = fmt.Sprintf(" (the first %d shown, %d more: Refusals holds every one)", unnamedRowsShown, len(e.Refusals)-unnamedRowsShown)
+	}
+	quoted := make([]string, len(shown))
+	for i, refusal := range shown {
+		quoted[i] = refusal.Error()
+	}
+	return fmt.Sprintf("store/mongo: prune deletion markers: %d tombstone(s) kept, none reaped, their cleanup state not one a delete reads (%s absent from a protocol-1 tombstone, or not a boolean): %s%s", len(e.Refusals), valueCleanupPendingField, strings.Join(quoted, "; "), more)
+}
+
+// Unwrap answers every refusal, however many the message leaves out.
+func (e *CleanupStateSkippedError) Unwrap() []error { return e.Refusals }
+
 // protocolOneRecordLive answers the run ID of raw, a record the prune's
 // query matched, when raw is a protocol-1 record that LoadRun's decode,
 // bound to the record's own data header as decidedDeletion binds it, reads as
@@ -992,9 +1022,10 @@ func valueCleanupCompleteClause(protocol store.RunDataProtocol) bson.M {
 // each is read as LoadRun reads it, unbound (decidedDeletion for a protocol-1
 // tombstone), and deleted only in the format and cleanup state that read
 // judged (valueCleanupCompleteClause). A protocol-1 record LoadRun reads as
-// live is kept and named in a LiveRecordsSkippedError returned beside the
-// count once every other tombstone was judged; any other refusal stops the
-// prune there.
+// live is kept and named in a LiveRecordsSkippedError, a tombstone whose
+// cleanup state valueCleanupPending refuses is kept with that refusal in a
+// CleanupStateSkippedError, and both are returned beside the count once every
+// other tombstone was judged; any other refusal stops the prune there.
 func (s *Store) pruneValueDeletionMarkers(ctx context.Context, cutoff time.Time) (int, error) {
 	cur, err := s.runs.Aggregate(ctx, mongo.Pipeline{{{Key: "$match", Value: withTenantFilter(ctx, bson.M{"deleted_at": bson.M{"$exists": true, "$lt": cutoff}, valueCleanupPendingField: bson.M{"$ne": true}})}}, {{Key: "$project", Value: runFormatMetadataProjection()}}})
 	if err != nil {
@@ -1003,6 +1034,7 @@ func (s *Store) pruneValueDeletionMarkers(ctx context.Context, cutoff time.Time)
 	defer cur.Close(ctx)
 	reaped := 0
 	var live []string
+	var states []error
 	for cur.Next(ctx) {
 		raw := cur.Current
 		r, _, err := decodeRunFormatRecord(ctx, s.runs, raw, false, false)
@@ -1032,7 +1064,8 @@ func (s *Store) pruneValueDeletionMarkers(ctx context.Context, cutoff time.Time)
 		}
 		pending, err := valueCleanupPending(raw, r)
 		if err != nil {
-			return reaped, err
+			states = append(states, err)
+			continue
 		}
 		if pending {
 			continue
@@ -1061,8 +1094,12 @@ func (s *Store) pruneValueDeletionMarkers(ctx context.Context, cutoff time.Time)
 	if err := cur.Err(); err != nil {
 		return reaped, err
 	}
+	var skipped []error
 	if len(live) > 0 {
-		return reaped, &LiveRecordsSkippedError{Runs: live}
+		skipped = append(skipped, &LiveRecordsSkippedError{Runs: live})
 	}
-	return reaped, nil
+	if len(states) > 0 {
+		skipped = append(skipped, &CleanupStateSkippedError{Refusals: states})
+	}
+	return reaped, errors.Join(skipped...)
 }
