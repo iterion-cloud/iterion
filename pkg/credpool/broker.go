@@ -2336,11 +2336,12 @@ func (out Outcome) effectiveCharge(fingerprint string) Outcome {
 }
 
 // effectiveCondition resolves the lease credential's health from the
-// report: with a fine condition table, its own row — ConditionOK when its
-// credential met nothing; without one, or on a lease stamped before the
-// fingerprint existed, the whole attempt's condition.
+// report: an empty fine condition table means no lease met a verdict, even
+// one stamped before fingerprints existed. A non-empty table resolves a
+// stamped lease by its own row (ConditionOK when absent); a blank-fingerprint
+// lease keeps the whole attempt's condition because its row is unknown.
 func (out Outcome) effectiveCondition(fingerprint string) Outcome {
-	if out.Conditions == nil || fingerprint == "" {
+	if out.Conditions == nil || (fingerprint == "" && len(out.Conditions) != 0) {
 		return out
 	}
 	out.Condition, out.CooldownUntil = ConditionOK, time.Time{}
