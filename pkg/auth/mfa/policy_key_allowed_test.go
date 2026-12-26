@@ -66,11 +66,23 @@ func TestKeyAllowedOnSigClass(t *testing.T) {
 		}
 		classSets = append(classSets, set)
 	}
+	// The passwordless side holds the complement of the other side's set,
+	// so a check reading the wrong side answers differently; Broken ranges
+	// over every subset of the classes.
+	complement := func(set []Class) []Class {
+		var out []Class
+		for _, c := range publicClasses {
+			if !slices.Contains(set, c) {
+				out = append(out, c)
+			}
+		}
+		return out
+	}
 	cases, accepted := 0, 0
 	for _, set := range classSets {
-		for _, broken := range [][]Class{nil, {ClassClassical256}, {ClassInterim}} {
+		for _, broken := range classSets {
 			for _, passwordless := range []bool{false, true} {
-				p := PolicySpec{Classes: set, Algorithms: publicAlgorithms, PasswordlessClasses: set, PasswordlessAlgorithms: publicAlgorithms, Broken: broken}
+				p := PolicySpec{Classes: set, Algorithms: publicAlgorithms, PasswordlessClasses: complement(set), PasswordlessAlgorithms: publicAlgorithms, Broken: broken}
 				for _, alg := range algs {
 					for _, crv := range curves {
 						for _, b := range bits {

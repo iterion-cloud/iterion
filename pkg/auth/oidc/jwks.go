@@ -1,6 +1,7 @@
 package oidc
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -15,6 +16,7 @@ import (
 	"math/big"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -37,6 +39,8 @@ const (
 	jwksTTL        = time.Hour
 	jwksMinRefetch = time.Minute
 	jwksMaxBytes   = 512 << 10 // 512 KiB cap on a JWKS document
+	// maxRSABits bounds an RSA key's modulus: no issuer signs with more.
+	maxRSABits = 16384
 )
 
 // idTokenClaims is the subset of the OIDC ID token we consume. Audience/expiry
@@ -73,9 +77,101 @@ type jwk struct {
 	// §4.2-4.4). KeyOps is nil when the member is absent.
 	Use    string   `json:"use,omitempty"`
 	Alg    string   `json:"alg,omitempty"`
-	KeyOps []string `json:"key_ops"`
-	// Pub is an AKP (ML-DSA) public key, which this binary does not verify.
-	Pub string `json:"pub,omitempty"`
+	KeyOps []string `json:"key_ops,omitempty"`
+	// malformed says which restricting member was present with a value
+	// that is not of its type: a null restricts as much as a refusal,
+	// never as little as an absent member.
+	malformed string
+	// usePresent and algPresent hold when the member was sent, empty or
+	// not: an empty value restricts as written.
+	usePresent, algPresent bool
+}
+
+// jwkMembers are the members a key is read by; each must be spelt exactly
+// and sent at most once (encoding/json matches names case-insensitively,
+// the last duplicate winning).
+var jwkMembers = []string{"kty", "kid", "crv", "n", "e", "x", "y", "use", "alg", "key_ops"}
+
+// UnmarshalJSON decodes a key and records a restricting member (use, alg,
+// key_ops) present as null or with an element of the wrong type.
+func (k *jwk) UnmarshalJSON(b []byte) error {
+	type plain jwk
+	var p plain
+	if err := json.Unmarshal(b, &p); err != nil {
+		return err
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	*k = jwk(p)
+	_, k.usePresent = raw["use"]
+	_, k.algPresent = raw["alg"]
+	if why := memberSpelling(b); why != "" {
+		k.malformed = why
+	}
+	for _, member := range []string{"use", "alg"} {
+		if v, ok := raw[member]; ok && !jsonString(v) {
+			k.malformed = member + " is not a string"
+		}
+	}
+	if v, ok := raw["key_ops"]; ok {
+		var ops []json.RawMessage
+		if json.Unmarshal(v, &ops) != nil || ops == nil || slices.ContainsFunc(ops, func(op json.RawMessage) bool { return !jsonString(op) }) {
+			k.malformed = "key_ops is not an array of strings"
+		}
+	}
+	return nil
+}
+
+// memberSpelling names a member of jwkMembers sent twice, or spelt with
+// another case, in the object b.
+func memberSpelling(b []byte) string {
+	for _, m := range jwkMembers {
+		if why := memberSpellings(b, jwkMembers)[m]; why {
+			return m + " is sent twice or spelt with another case"
+		}
+	}
+	return ""
+}
+
+// memberSpellings reports, for each of members, whether the object b sends
+// it twice or spells it with another case.
+func memberSpellings(b []byte, members []string) map[string]bool {
+	bad := map[string]bool{}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return bad
+	}
+	seen := map[string]bool{}
+	for dec.More() {
+		t, err := dec.Token()
+		if err != nil {
+			return bad
+		}
+		name, _ := t.(string)
+		for _, m := range members {
+			switch {
+			case name == m && seen[m]:
+				bad[m] = true
+			case name == m:
+				seen[m] = true
+			case strings.EqualFold(name, m):
+				bad[m] = true
+			}
+		}
+		var skip json.RawMessage
+		if err := dec.Decode(&skip); err != nil {
+			return bad
+		}
+	}
+	return bad
+}
+
+// jsonString reports whether v is a JSON string.
+func jsonString(v json.RawMessage) bool {
+	var s string
+	return len(v) > 0 && v[0] == '"' && json.Unmarshal(v, &s) == nil
 }
 
 // Refusals of a JWKS key for an ID token, each wrapped in the verification
@@ -97,10 +193,33 @@ var errNoKeyForKID = errors.New("oidc/jwks: no key for kid")
 // why.
 type jwkEntry struct {
 	kid, kty, crv, use, alg string
+	usePresent, algPresent  bool
 	keyOps                  []string
 	pub                     crypto.PublicKey
 	rsaBits                 int
 	why                     string
+}
+
+// algFamily is the key type an algorithm verifies with.
+func algFamily(alg string) string {
+	switch {
+	case strings.HasPrefix(alg, "RS"), strings.HasPrefix(alg, "PS"):
+		return "RSA"
+	case strings.HasPrefix(alg, "ES"):
+		return "EC"
+	case alg == "EdDSA", alg == "Ed25519", alg == "Ed448":
+		return "OKP"
+	case strings.HasPrefix(alg, "ML-DSA-"):
+		return "AKP"
+	}
+	return ""
+}
+
+// sameKey reports whether two accepted entries are one key listed twice.
+func sameKey(a, b jwkEntry) bool {
+	eq, ok := a.pub.(interface{ Equal(crypto.PublicKey) bool })
+	return ok && eq.Equal(b.pub) && a.kid == b.kid && a.kty == b.kty && a.crv == b.crv && a.use == b.use && a.alg == b.alg &&
+		a.usePresent == b.usePresent && a.algPresent == b.algPresent && slices.Equal(a.keyOps, b.keyOps)
 }
 
 // refuse judges the entry for a token signed under alg, in order: a key
@@ -109,14 +228,16 @@ type jwkEntry struct {
 // (the signing library checks the key type only, never an EC curve).
 func (e jwkEntry) refuse(alg string) error {
 	switch {
-	case e.use != "" && e.use != "sig":
+	case e.usePresent && e.use != "sig":
 		return fmt.Errorf("kid %q: use %q: %w", e.kid, e.use, ErrKeyNotForSignature)
 	case e.keyOps != nil && !slices.Contains(e.keyOps, "verify"):
 		return fmt.Errorf("kid %q: key_ops without verify: %w", e.kid, ErrKeyNotForSignature)
 	case e.pub == nil:
 		return fmt.Errorf("kid %q: kty %q (%s): %w", e.kid, e.kty, e.why, ErrUnsupportedKey)
-	case e.alg != "" && e.alg != alg:
+	case e.algPresent && e.alg != alg:
 		return fmt.Errorf("kid %q: declared %q, token %q: %w", e.kid, e.alg, alg, ErrAlgMismatch)
+	case e.kty != algFamily(alg):
+		return fmt.Errorf("kid %q: %q on kty %q: %w", e.kid, alg, e.kty, ErrKeyTypeMismatch)
 	}
 	if _, ok := sigclass.Classes(alg, e.crv, e.rsaBits); !ok {
 		return fmt.Errorf("kid %q: %q on kty %q crv %q (%d bits): %w", e.kid, alg, e.kty, e.crv, e.rsaBits, ErrKeyTypeMismatch)
@@ -143,6 +264,9 @@ type jwksCache struct {
 	url    string
 	client *http.Client
 
+	// now is the cache's clock; tests move it.
+	now func() time.Time
+
 	mu          sync.Mutex
 	entries     []jwkEntry
 	fetchedAt   time.Time
@@ -150,7 +274,7 @@ type jwksCache struct {
 }
 
 func newJWKSCache(url string, client *http.Client) *jwksCache {
-	return &jwksCache{url: url, client: client}
+	return &jwksCache{url: url, client: client, now: time.Now}
 }
 
 // keyFor returns a copy of the one entry that accepts a token signed under
@@ -163,13 +287,18 @@ func (c *jwksCache) keyFor(ctx context.Context, kid, alg string) (jwkEntry, erro
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	now := time.Now()
+	now := c.now()
 	if c.entries != nil && now.Sub(c.fetchedAt) < jwksTTL {
-		if candidates := c.candidatesLocked(kid); len(candidates) > 0 {
-			return choose(candidates, alg)
-		}
-		// kid miss on a fresh set: maybe a rotation; refetch (throttled).
-		if now.Sub(c.lastRefetch) < jwksMinRefetch {
+		candidates := c.candidatesLocked(kid)
+		if len(candidates) > 0 {
+			e, err := choose(candidates, alg)
+			// Every candidate refused: the provider may have corrected the
+			// key since; refetch, throttled as a miss is.
+			if err == nil || errors.Is(err, ErrAmbiguousKey) || now.Sub(c.lastRefetch) < jwksMinRefetch {
+				return e, err
+			}
+		} else if now.Sub(c.lastRefetch) < jwksMinRefetch {
+			// kid miss on a fresh set: maybe a rotation; refetch (throttled).
 			return jwkEntry{}, errNoKeyForKID
 		}
 	}
@@ -205,11 +334,15 @@ func choose(candidates []jwkEntry, alg string) (jwkEntry, error) {
 			refusals = append(refusals, err)
 			continue
 		}
-		accepted = append(accepted, e)
+		if !slices.ContainsFunc(accepted, func(a jwkEntry) bool { return sameKey(a, e) }) {
+			accepted = append(accepted, e)
+		}
 	}
 	switch len(accepted) {
 	case 0:
-		return jwkEntry{}, errors.Join(refusals...)
+		// The refusals in a stable order, whatever the document's.
+		slices.SortFunc(refusals, func(a, b error) int { return strings.Compare(a.Error(), b.Error()) })
+		return jwkEntry{}, refusalsError(refusals)
 	case 1:
 		e := accepted[0]
 		e.keyOps = slices.Clone(e.keyOps)
@@ -218,8 +351,29 @@ func choose(candidates []jwkEntry, alg string) (jwkEntry, error) {
 	return jwkEntry{}, ErrAmbiguousKey
 }
 
+// listedRefusals bounds how many refusals a refusal's text lists; every
+// one still answers errors.Is.
+const listedRefusals = 8
+
+// refusalsError is each candidate's refusal, its text bounded.
+type refusalsError []error
+
+func (r refusalsError) Error() string {
+	lines := make([]string, 0, listedRefusals+1)
+	for i, err := range r {
+		if i == listedRefusals {
+			lines = append(lines, fmt.Sprintf("and %d more keys refused", len(r)-listedRefusals))
+			break
+		}
+		lines = append(lines, err.Error())
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (r refusalsError) Unwrap() []error { return r }
+
 func (c *jwksCache) refetchLocked(ctx context.Context) error {
-	c.lastRefetch = time.Now()
+	c.lastRefetch = c.now()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url, nil)
 	if err != nil {
 		return fmt.Errorf("oidc/jwks: build req: %w", err)
@@ -233,33 +387,55 @@ func (c *jwksCache) refetchLocked(ctx context.Context) error {
 	if resp.StatusCode/100 != 2 {
 		return fmt.Errorf("oidc/jwks: fetch %d", resp.StatusCode)
 	}
-	var set jwkSet
-	if err := json.NewDecoder(io.LimitReader(resp.Body, jwksMaxBytes)).Decode(&set); err != nil {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, jwksMaxBytes))
+	if err != nil {
+		return fmt.Errorf("oidc/jwks: read: %w", err)
+	}
+	// The keys member is read by its exact name, once: encoding/json would
+	// fold its case and keep the last of two.
+	if memberSpellings(body, []string{"keys"})["keys"] {
+		return fmt.Errorf("oidc/jwks: decode: the keys member is sent twice or spelt with another case")
+	}
+	var set struct {
+		Keys []json.RawMessage `json:"keys"`
+	}
+	if err := json.Unmarshal(body, &set); err != nil {
 		return fmt.Errorf("oidc/jwks: decode: %w", err)
 	}
 	entries := make([]jwkEntry, 0, len(set.Keys))
-	usable := 0
-	for _, k := range set.Keys {
-		e := jwkEntry{kid: k.Kid, kty: k.Kty, crv: k.Crv, use: k.Use, alg: k.Alg, keyOps: k.KeyOps}
+	for _, raw := range set.Keys {
+		// Each key decodes on its own: a mistyped key is kept unusable and
+		// spoils no other key of the set.
+		var k jwk
+		if err := json.Unmarshal(raw, &k); err != nil {
+			var named struct {
+				Kid any `json:"kid"`
+			}
+			_ = json.Unmarshal(raw, &named)
+			kid, _ := named.Kid.(string)
+			entries = append(entries, jwkEntry{kid: kid, why: "malformed key: " + err.Error()})
+			continue
+		}
+		e := jwkEntry{kid: k.Kid, kty: k.Kty, crv: k.Crv, use: k.Use, alg: k.Alg, usePresent: k.usePresent, algPresent: k.algPresent, keyOps: k.KeyOps}
 		pub, err := parseJWK(k)
 		switch {
+		case k.malformed != "":
+			e.why = k.malformed
 		case err != nil:
 			// Kept, so a refusal names the key; never a verifier.
 			e.why = err.Error()
 		default:
 			e.pub = pub
-			usable++
 			if r, ok := pub.(*rsa.PublicKey); ok {
 				e.rsaBits = r.N.BitLen()
 			}
 		}
 		entries = append(entries, e)
 	}
-	if usable == 0 {
-		return fmt.Errorf("oidc/jwks: no usable keys")
-	}
+	// A set without a usable key is cached like any other: each token's
+	// refusal names its keys, and the set is not fetched again per sign-in.
 	c.entries = entries
-	c.fetchedAt = time.Now()
+	c.fetchedAt = c.now()
 	return nil
 }
 
@@ -270,6 +446,13 @@ func parseJWK(k jwk) (crypto.PublicKey, error) {
 		nb, err := base64.RawURLEncoding.DecodeString(k.N)
 		if err != nil {
 			return nil, fmt.Errorf("rsa n: %w", err)
+		}
+		if len(nb) == 0 {
+			return nil, fmt.Errorf("rsa n empty")
+		}
+		if len(nb) > maxRSABits/8 {
+			// Verifying under a modulus this large costs seconds of CPU.
+			return nil, fmt.Errorf("rsa n over %d bits", maxRSABits)
 		}
 		eb, err := base64.RawURLEncoding.DecodeString(k.E)
 		if err != nil {
@@ -325,7 +508,11 @@ func verifyIDToken(ctx context.Context, cache *jwksCache, idToken, issuer, audie
 	var chosen jwkEntry
 	var alg string
 	keyfunc := func(t *jwt.Token) (any, error) {
-		kid, _ := t.Header["kid"].(string)
+		kid, ok := t.Header["kid"].(string)
+		if _, present := t.Header["kid"]; present && !ok {
+			// A kid of another type is no kid-less token.
+			return nil, errors.New("oidc/jwks: the token's kid is not a string")
+		}
 		e, err := cache.keyFor(ctx, kid, t.Method.Alg())
 		if err != nil {
 			return nil, err
@@ -339,35 +526,80 @@ func verifyIDToken(ctx context.Context, cache *jwksCache, idToken, issuer, audie
 		jwt.WithAudience(audience),
 		jwt.WithExpirationRequired(),
 	)
+	if errors.Is(err, jwt.ErrTokenMalformed) {
+		// The decoder's message quotes the offending claim value; the
+		// refusal names its kind only.
+		return idTokenClaims{}, VerifiedKey{}, fmt.Errorf("oidc/jwks: verify id token: %w", jwt.ErrTokenMalformed)
+	}
 	if err != nil {
 		return idTokenClaims{}, VerifiedKey{}, fmt.Errorf("oidc/jwks: verify id token: %w", err)
 	}
 	if claims.Subject == "" {
 		return idTokenClaims{}, VerifiedKey{}, fmt.Errorf("oidc/jwks: id token missing sub")
 	}
+	claims.AMR, claims.ACR = exactClaims(idToken)
 	return claims, VerifiedKey{KeyID: chosen.kid, KeyType: chosen.kty, Curve: chosen.crv, Use: chosen.use, DeclaredAlg: chosen.alg, Alg: alg, RSABits: chosen.rsaBits, JWKSURL: cache.url}, nil
 }
 
+// exactClaims reads a verified token's amr and acr by their exact names:
+// encoding/json matches claim names case-insensitively, the last
+// duplicate winning. A claim sent twice or spelt with another case reads
+// as null, which parseAMR and parseACR answer malformed.
+func exactClaims(idToken string) (amr, acr json.RawMessage) {
+	parts := strings.Split(idToken, ".")
+	if len(parts) != 3 {
+		return nil, nil
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return nil, nil
+	}
+	var raw map[string]json.RawMessage
+	if json.Unmarshal(payload, &raw) != nil {
+		return nil, nil
+	}
+	amr, acr = raw["amr"], raw["acr"]
+	null := json.RawMessage("null")
+	for name, bad := range memberSpellings(payload, []string{"amr", "acr"}) {
+		if bad && name == "amr" {
+			amr = null
+		}
+		if bad && name == "acr" {
+			acr = null
+		}
+	}
+	return amr, acr
+}
+
 // parseAMR reads a verified token's amr: deduplicated and sorted. A value
-// that is not an array of strings is malformed: no method, and the sign-in
-// proceeds.
+// that is not an array of strings (null, or one element of another type)
+// is malformed: no method, and the sign-in proceeds.
 func parseAMR(raw json.RawMessage) (amr []string, malformed bool) {
 	if len(raw) == 0 {
 		return nil, false
 	}
-	if err := json.Unmarshal(raw, &amr); err != nil {
+	var elems []json.RawMessage
+	if err := json.Unmarshal(raw, &elems); err != nil || elems == nil {
 		return nil, true
+	}
+	for _, e := range elems {
+		var m string
+		if !jsonString(e) || json.Unmarshal(e, &m) != nil {
+			return nil, true
+		}
+		amr = append(amr, m)
 	}
 	slices.Sort(amr)
 	return slices.Compact(amr), false
 }
 
-// parseACR reads a verified token's acr, a string.
+// parseACR reads a verified token's acr, a string; any other value, null
+// included, is malformed.
 func parseACR(raw json.RawMessage) (acr string, malformed bool) {
 	if len(raw) == 0 {
 		return "", false
 	}
-	if err := json.Unmarshal(raw, &acr); err != nil {
+	if !jsonString(raw) || json.Unmarshal(raw, &acr) != nil {
 		return "", true
 	}
 	return acr, false

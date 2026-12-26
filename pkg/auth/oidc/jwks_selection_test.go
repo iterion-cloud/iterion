@@ -8,8 +8,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -74,7 +77,10 @@ func TestKeyFor(t *testing.T) {
 	t.Run("UseIsCaseSensitive", func(t *testing.T) { refused(t, ErrKeyNotForSignature, "RS256", with(func(k *jwk) { k.Use = "Sig" })) })
 	t.Run("KeyOpsWithoutVerify", func(t *testing.T) {
 		refused(t, ErrKeyNotForSignature, "RS256", with(func(k *jwk) { k.KeyOps = []string{"sign"} }))
-		refused(t, ErrKeyNotForSignature, "RS256", with(func(k *jwk) { k.KeyOps = []string{} }))
+		empty, _ := rawJWKSServer(t, `{"keys":[{"kty":"RSA","kid":"k1","n":"`+base.N+`","e":"`+base.E+`","key_ops":[]}]}`)
+		if _, err := empty.keyFor(ctx, "k1", "RS256"); !errors.Is(err, ErrKeyNotForSignature) {
+			t.Fatalf("an empty key_ops: %v", err)
+		}
 	})
 	t.Run("UnsupportedKey", func(t *testing.T) {
 		refused(t, ErrUnsupportedKey, "RS256", jwk{Kty: "OKP", Kid: "k1", Crv: "Ed25519", X: "AAAA"}, rsaJWK("other", &rsaKey.PublicKey))
@@ -182,7 +188,9 @@ func TestParseAMRAndACR(t *testing.T) {
 		malformed bool
 	}{
 		``:                          {nil, false},
-		`null`:                      {nil, false},
+		`null`:                      {nil, true},
+		`[]`:                        {nil, false},
+		`["hwk",null]`:              {nil, true},
 		`["pwd","mfa","pwd","hwk"]`: {[]string{"hwk", "mfa", "pwd"}, false},
 		`"mfa"`:                     {nil, true},
 		`[1]`:                       {nil, true},
@@ -195,7 +203,316 @@ func TestParseAMRAndACR(t *testing.T) {
 	if acr, malformed := parseACR(json.RawMessage(`"urn:mace:incommon:iap:silver"`)); acr != "urn:mace:incommon:iap:silver" || malformed {
 		t.Fatalf("acr %q %v", acr, malformed)
 	}
-	if acr, malformed := parseACR(json.RawMessage(`{"x":1}`)); acr != "" || !malformed {
-		t.Fatalf("a malformed acr reads %q %v", acr, malformed)
+	for _, raw := range []string{`{"x":1}`, `null`, `7`} {
+		if acr, malformed := parseACR(json.RawMessage(raw)); acr != "" || !malformed {
+			t.Fatalf("the acr %s reads %q %v", raw, acr, malformed)
+		}
 	}
+}
+
+// rawJWKSServer serves a literal JWKS document and counts its fetches.
+func rawJWKSServer(t *testing.T, doc string) (*jwksCache, *int) {
+	t.Helper()
+	fetches := 0
+	mux := http.NewServeMux()
+	mux.HandleFunc("/jwks", func(w http.ResponseWriter, _ *http.Request) {
+		fetches++
+		_, _ = w.Write([]byte(doc))
+	})
+	ts := httptest.NewServer(mux)
+	t.Cleanup(ts.Close)
+	return newJWKSCache(ts.URL+"/jwks", ts.Client()), &fetches
+}
+
+// TestKeyForMembersAsSent: a member present with the wrong type restricts
+// as much as a refusing value, never as little as an absent one; a set of
+// unsupported keys is cached like any other; a refusal's text does not
+// depend on the document's order.
+func TestKeyForMembersAsSent(t *testing.T) {
+	ctx := context.Background()
+	key := testRSAKey(t)
+	k := rsaJWK("k1", &key.PublicKey)
+	modulus, exponent := k.N, k.E
+	rsa := func(extra string) string {
+		return `{"keys":[{"kty":"RSA","kid":"k1","n":"` + modulus + `","e":"` + exponent + `"` + extra + `}]}`
+	}
+	for name, extra := range map[string]string{
+		"UseNull":    `,"use":null`,
+		"KeyOpsNull": `,"key_ops":null`,
+		"AlgNull":    `,"alg":null`,
+		"UseNumber":  `,"use":1`,
+		"KeyOpsItem": `,"key_ops":["verify",null]`,
+		"KeyOpsWord": `,"key_ops":"verify"`,
+		"KidNumber":  `,"kid2":1`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			doc := rsa(extra)
+			if name == "KidNumber" {
+				doc = `{"keys":[{"kty":"RSA","kid":7,"n":"` + modulus + `","e":"` + exponent + `"}]}`
+			}
+			cache, _ := rawJWKSServer(t, doc)
+			kid := "k1"
+			if name == "KidNumber" {
+				kid = ""
+			}
+			e, err := cache.keyFor(ctx, kid, "RS256")
+			if err == nil {
+				t.Fatalf("a key with %s verifies: %+v", extra, e)
+			}
+		})
+	}
+	t.Run("UnsupportedOnlySetCached", func(t *testing.T) {
+		cache, fetches := rawJWKSServer(t, `{"keys":[{"kty":"OKP","kid":"k1","crv":"Ed25519","x":"AAAA"}]}`)
+		for range 2 {
+			if _, err := cache.keyFor(ctx, "k1", "RS256"); !errors.Is(err, ErrUnsupportedKey) {
+				t.Fatalf("an unsupported key: %v", err)
+			}
+		}
+		if *fetches != 1 {
+			t.Fatalf("the set was fetched %d times", *fetches)
+		}
+	})
+	t.Run("RefusalTextOrderIndependent", func(t *testing.T) {
+		enc, alg := rsa(`,"use":"enc"`), rsa(`,"alg":"PS256"`)
+		pair := func(a, b string) string {
+			return `{"keys":[` + strings.TrimSuffix(strings.TrimPrefix(a, `{"keys":[`), `]}`) + `,` + strings.TrimSuffix(strings.TrimPrefix(b, `{"keys":[`), `]}`) + `]}`
+		}
+		var texts []string
+		for _, doc := range []string{pair(enc, alg), pair(alg, enc)} {
+			cache, _ := rawJWKSServer(t, doc)
+			_, err := cache.keyFor(ctx, "k1", "RS256")
+			if err == nil {
+				t.Fatal("two refused keys verified")
+			}
+			texts = append(texts, err.Error())
+		}
+		if texts[0] != texts[1] {
+			t.Fatalf("the refusal depends on the order:\n%s\n---\n%s", texts[0], texts[1])
+		}
+	})
+	t.Run("NonStringHeaderKidRefused", func(t *testing.T) {
+		cache, _ := rawJWKSServer(t, rsa(""))
+		tok := jwt.NewWithClaims(jwt.SigningMethodRS256, idClaims("https://iss.example", "client-1", "s", time.Now().Add(time.Hour)))
+		tok.Header["kid"] = 42
+		s, err := tok.SignedString(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := verifyIDToken(ctx, cache, s, "https://iss.example", "client-1"); err == nil {
+			t.Fatal("a token with a numeric kid verified as kid-less")
+		}
+	})
+}
+
+// TestKeyForRestrictionsAsWritten: an empty use or alg restricts as
+// written, a restricting member is matched by its exact name and only
+// once, an identical key listed twice is one key, and the key's type must
+// be the algorithm's family.
+func TestKeyForRestrictionsAsWritten(t *testing.T) {
+	ctx := context.Background()
+	key := testRSAKey(t)
+	k := rsaJWK("k1", &key.PublicKey)
+	one := func(members string) string {
+		return `{"keys":[{"kty":"RSA","kid":"k1","n":"` + k.N + `","e":"` + k.E + `"` + members + `}]}`
+	}
+	for name, members := range map[string]string{
+		"EmptyUse":         `,"use":""`,
+		"EmptyAlg":         `,"alg":""`,
+		"UseCaseVariant":   `,"use":"enc","USE":"sig"`,
+		"UseDuplicated":    `,"use":"enc","use":"sig"`,
+		"AlgCaseVariant":   `,"Alg":"RS256"`,
+		"KeyOpsDuplicated": `,"key_ops":["sign"],"key_ops":["verify"]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			cache, _ := rawJWKSServer(t, one(members))
+			if e, err := cache.keyFor(ctx, "k1", "RS256"); err == nil {
+				t.Fatalf("a key with %s verifies: %+v", members, e)
+			}
+		})
+	}
+	t.Run("IdenticalDuplicateIsOneKey", func(t *testing.T) {
+		entry := strings.TrimSuffix(strings.TrimPrefix(one(""), `{"keys":[`), `]}`)
+		cache, _ := rawJWKSServer(t, `{"keys":[`+entry+`,`+entry+`]}`)
+		if _, err := cache.keyFor(ctx, "k1", "RS256"); err != nil {
+			t.Fatalf("an identical key listed twice: %v", err)
+		}
+	})
+	t.Run("KeyTypeIsTheAlgorithmFamily", func(t *testing.T) {
+		cache, _ := rawJWKSServer(t, `{"keys":[{"kty":"RSA","kid":"k1","crv":"P-256","n":"","e":"AQAB"}]}`)
+		if e, err := cache.keyFor(ctx, "k1", "ES256"); err == nil {
+			t.Fatalf("an RSA key accepted for ES256: %+v", e)
+		}
+	})
+}
+
+// mutableJWKS serves a document the test may replace and counts fetches;
+// the cache it returns reads the test's clock.
+type mutableJWKS struct {
+	mu      sync.Mutex
+	doc     string
+	fetches int
+	clock   time.Time
+}
+
+func newMutableJWKS(t *testing.T, doc string) (*jwksCache, *mutableJWKS) {
+	t.Helper()
+	m := &mutableJWKS{doc: doc, clock: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/jwks", func(w http.ResponseWriter, _ *http.Request) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		m.fetches++
+		_, _ = w.Write([]byte(m.doc))
+	})
+	ts := httptest.NewServer(mux)
+	t.Cleanup(ts.Close)
+	c := newJWKSCache(ts.URL+"/jwks", ts.Client())
+	c.now = func() time.Time { m.mu.Lock(); defer m.mu.Unlock(); return m.clock }
+	return c, m
+}
+
+func (m *mutableJWKS) set(doc string)          { m.mu.Lock(); m.doc = doc; m.mu.Unlock() }
+func (m *mutableJWKS) advance(d time.Duration) { m.mu.Lock(); m.clock = m.clock.Add(d); m.mu.Unlock() }
+func (m *mutableJWKS) count() int              { m.mu.Lock(); defer m.mu.Unlock(); return m.fetches }
+func rsaDoc(t *testing.T, kid, members string) string {
+	t.Helper()
+	k := rsaJWK(kid, &testRSAKey(t).PublicKey)
+	return `{"keys":[{"kty":"RSA","kid":"` + kid + `","n":"` + k.N + `","e":"` + k.E + `"` + members + `}]}`
+}
+
+// TestJWKSCacheRefresh: a kid miss refetches, a refusal on a cached set
+// refetches, both at most once a minute; a set older than its TTL is
+// fetched again; one mistyped key spoils no other.
+func TestJWKSCacheRefresh(t *testing.T) {
+	ctx := context.Background()
+	t.Run("KidMissRefetchesThrottled", func(t *testing.T) {
+		cache, m := newMutableJWKS(t, rsaDoc(t, "k1", ""))
+		if _, err := cache.keyFor(ctx, "k1", "RS256"); err != nil || m.count() != 1 {
+			t.Fatalf("first key: %v after %d fetches", err, m.count())
+		}
+		m.set(rsaDoc(t, "k2", ""))
+		if _, err := cache.keyFor(ctx, "k2", "RS256"); !errors.Is(err, errNoKeyForKID) || m.count() != 1 {
+			t.Fatalf("a rotated kid within the minute of the fetch: %v after %d fetches", err, m.count())
+		}
+		m.advance(jwksMinRefetch + time.Second)
+		if _, err := cache.keyFor(ctx, "k2", "RS256"); err != nil || m.count() != 2 {
+			t.Fatalf("a rotated kid after the minute: %v after %d fetches", err, m.count())
+		}
+		if _, err := cache.keyFor(ctx, "k3", "RS256"); !errors.Is(err, errNoKeyForKID) || m.count() != 2 {
+			t.Fatalf("a second miss within the minute: %v after %d fetches", err, m.count())
+		}
+		m.advance(jwksMinRefetch + time.Second)
+		if _, err := cache.keyFor(ctx, "k3", "RS256"); !errors.Is(err, errNoKeyForKID) || m.count() != 3 {
+			t.Fatalf("a miss after the minute: %v after %d fetches", err, m.count())
+		}
+	})
+	t.Run("TTLRefreshes", func(t *testing.T) {
+		cache, m := newMutableJWKS(t, rsaDoc(t, "k1", ""))
+		_, _ = cache.keyFor(ctx, "k1", "RS256")
+		m.advance(jwksTTL - time.Second)
+		_, _ = cache.keyFor(ctx, "k1", "RS256")
+		if m.count() != 1 {
+			t.Fatalf("a fresh set was fetched again: %d", m.count())
+		}
+		m.advance(2 * time.Second)
+		if _, err := cache.keyFor(ctx, "k1", "RS256"); err != nil || m.count() != 2 {
+			t.Fatalf("a stale set: %v after %d fetches", err, m.count())
+		}
+	})
+	t.Run("RefusalRefetchesThrottled", func(t *testing.T) {
+		key := testRSAKey(t)
+		k := rsaJWK("k1", &key.PublicKey)
+		doc := func(use string) string {
+			return `{"keys":[{"kty":"RSA","kid":"k1","n":"` + k.N + `","e":"` + k.E + `","use":"` + use + `"}]}`
+		}
+		cache, m := newMutableJWKS(t, doc("enc"))
+		if _, err := cache.keyFor(ctx, "k1", "RS256"); !errors.Is(err, ErrKeyNotForSignature) {
+			t.Fatalf("a key for encryption: %v", err)
+		}
+		m.set(doc("sig"))
+		if _, err := cache.keyFor(ctx, "k1", "RS256"); !errors.Is(err, ErrKeyNotForSignature) || m.count() != 1 {
+			t.Fatalf("within the minute: %v after %d fetches", err, m.count())
+		}
+		m.advance(jwksMinRefetch + time.Second)
+		if _, err := cache.keyFor(ctx, "k1", "RS256"); err != nil || m.count() != 2 {
+			t.Fatalf("a corrected key after the minute: %v after %d fetches", err, m.count())
+		}
+	})
+	t.Run("UnrelatedMistypedKeySpoilsNothing", func(t *testing.T) {
+		good := strings.TrimSuffix(strings.TrimPrefix(rsaDoc(t, "k1", ""), `{"keys":[`), `]}`)
+		cache, _ := newMutableJWKS(t, `{"keys":[{"kty":"OKP","kid":"x","key_ops":"verify","pub":{}},`+good+`]}`)
+		if _, err := cache.keyFor(ctx, "k1", "RS256"); err != nil {
+			t.Fatalf("a mistyped unrelated key: %v", err)
+		}
+		if _, err := cache.keyFor(ctx, "x", "RS256"); !errors.Is(err, ErrUnsupportedKey) {
+			t.Fatalf("the mistyped key itself: %v", err)
+		}
+	})
+	t.Run("ManyRefusalsBoundedText", func(t *testing.T) {
+		key := testRSAKey(t)
+		k := rsaJWK("k1", &key.PublicKey)
+		entry := `{"kty":"RSA","kid":"k1","n":"` + k.N + `","e":"` + k.E + `","use":"enc"}`
+		cache, _ := newMutableJWKS(t, `{"keys":[`+strings.TrimSuffix(strings.Repeat(entry+",", 100), ",")+`]}`)
+		_, err := cache.keyFor(ctx, "k1", "RS256")
+		if !errors.Is(err, ErrKeyNotForSignature) || strings.Count(err.Error(), "\n") > listedRefusals || !strings.Contains(err.Error(), "and 92 more keys refused") {
+			t.Fatalf("a hundred refusals read %d lines: %.200s", strings.Count(err.Error(), "\n")+1, err)
+		}
+	})
+}
+
+// TestExactClaimNames: the amr and acr are read by their exact names; a
+// claim spelt with another case counts no method.
+func TestExactClaimNames(t *testing.T) {
+	ctx := context.Background()
+	key := testRSAKey(t)
+	cache := jwksTestServer(t, rsaJWK("k1", &key.PublicKey))
+	claims := jwt.MapClaims{"iss": "https://iss.example", "aud": "client-1", "sub": "s", "exp": time.Now().Add(time.Hour).Unix(), "AMR": []string{"hwk"}, "Acr": "silver"}
+	got, _, err := verifyIDToken(ctx, cache, signRS256(t, key, "k1", claims), "https://iss.example", "client-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if amr, malformed := parseAMR(got.AMR); amr != nil || !malformed {
+		t.Fatalf("an amr spelt AMR reads %v, malformed %v", amr, malformed)
+	}
+	if acr, malformed := parseACR(got.ACR); acr != "" || !malformed {
+		t.Fatalf("an acr spelt Acr reads %q, malformed %v", acr, malformed)
+	}
+}
+
+// TestParseJWKModulusBound: an RSA modulus beyond any issuer's is refused
+// before it costs a verification.
+func TestParseJWKModulusBound(t *testing.T) {
+	huge := base64.RawURLEncoding.EncodeToString(append([]byte{0xff}, make([]byte, maxRSABits/8)...))
+	if _, err := parseJWK(jwk{Kty: "RSA", Kid: "k1", N: huge, E: "AQAB"}); err == nil {
+		t.Fatalf("a modulus over %d bits was accepted", maxRSABits)
+	}
+}
+
+// TestJWKSDocumentAsSent: a key set whose keys member is sent twice, or
+// spelt with another case, is refused rather than merged; a claim value of
+// the wrong type is never quoted in the refusal.
+func TestJWKSDocumentAsSent(t *testing.T) {
+	ctx := context.Background()
+	key := testRSAKey(t)
+	k := rsaJWK("k1", &key.PublicKey)
+	entry := `{"kty":"RSA","kid":"k1","n":"` + k.N + `","e":"` + k.E + `","use":"enc"}`
+	for name, doc := range map[string]string{
+		"KeysTwice":   `{"keys":[` + entry + `],"keys":[{"use":"sig"}]}`,
+		"KeysSpelled": `{"Keys":[` + strings.Replace(entry, `"use":"enc"`, `"use":"sig"`, 1) + `]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			cache, _ := rawJWKSServer(t, doc)
+			if e, err := cache.keyFor(ctx, "k1", "RS256"); err == nil {
+				t.Fatalf("a set with %s verifies: %+v", name, e)
+			}
+		})
+	}
+	t.Run("MalformedClaimNotQuoted", func(t *testing.T) {
+		cache := jwksTestServer(t, rsaJWK("k1", &key.PublicKey))
+		claims := jwt.MapClaims{"iss": "https://iss.example", "aud": "client-1", "sub": "s", "exp": "canary-exp"}
+		_, _, err := verifyIDToken(ctx, cache, signRS256(t, key, "k1", claims), "https://iss.example", "client-1")
+		if err == nil || strings.Contains(err.Error(), "canary") || !errors.Is(err, jwt.ErrTokenMalformed) {
+			t.Fatalf("a malformed claim: %v", err)
+		}
+	})
 }
