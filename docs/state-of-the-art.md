@@ -190,7 +190,7 @@ closes.
 
 ## The chantier map
 
-The 25 open epics, their mark, and where the detail lives. Counts are board
+The 26 open epics, their mark, and where the detail lives. Counts are board
 items (closed + open) carrying the epic's `Epic` value, the epic issue
 excluded, as of 2026-11-23 — the day the board went from 34 epics to 23; a
 closed epic's items keep its option and are not counted here. An epic opened
@@ -222,6 +222,7 @@ since then is counted on the day it opened, which its row names.
 | 🔍 [Revi](https://github.com/iterion-cloud/iterion/issues/1396) | 🟡 | 45 | PR review and the merge gate in production (absorbed Merge gate) |
 | ⚙️ [Runtime](https://github.com/iterion-cloud/iterion/issues/1403) | 🟡 | 91 | fan-out, checkpoints, resume, rewind |
 | 🛰️ [Standing crews](https://github.com/iterion-cloud/iterion/issues/3133) | ⚪ | 12 | bots that stay addressable, wake on events, remember and work together — opened 2026-11-10 by [the live-agents study](references/live-agents-openmausbot.md) (absorbed Memory & knowledge) |
+| 🏛️ [Agora](https://github.com/iterion-cloud/iterion/issues/4725) | ⚪ | 5 (2026-12-26) | an end-to-end encrypted space where agents and the people who own them talk, hand work over and get signed decisions; waking and encryption proven with throwaway code, the relay decided by [ADR-194](adr/194-the-agora-relay-numbers-ciphertext-and-judges-nothing.md), nothing built — opened 2026-12-26 |
 | ✂️ [Élagage v8](https://github.com/iterion-cloud/iterion/issues/3527) | ⚪ | 61 | one breaking release (v8) that keeps a single way of doing things: claw as the only harness, a DSL without legacy profiles, one data-format generation |
 
 ## ✅ Keeping this page honest
