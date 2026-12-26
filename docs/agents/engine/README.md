@@ -11,7 +11,7 @@ view: [architecture](../../architecture.md).
 | [http-failures.md](http-failures.md) | Failures, correlation. |
 | [workspace-and-review-scope.md](workspace-and-review-scope.md) | Capture, review scope. |
 | [events-leases-and-schedules.md](events-leases-and-schedules.md) | Triggers, elections, queues. |
-| [extensions-and-bot-sources.md](extensions-and-bot-sources.md) | Plugins, skills, sources. |
+| [extensions-and-bot-sources.md](extensions-and-bot-sources.md) | Plugins, skill headers. |
 | [dsl-backend-execution.md](dsl-backend-execution.md) | Pipeline, backends, runtime, forge. |
 | [dsl-and-runtime.md](dsl-and-runtime.md) | Compiled graph, targets, execution. |
 | [dsl-quick-reference.md](dsl-quick-reference.md) | Cross-cutting field syntax. |
