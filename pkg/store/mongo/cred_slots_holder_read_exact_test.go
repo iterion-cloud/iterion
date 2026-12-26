@@ -70,7 +70,7 @@ func askLate(t *testing.T, s *Store, askFrom context.Context) store.CredSlotAdmi
 // bare read (refused, the holder kept).
 func TestCredSlots_AnEndedExactHolderIsEvicted(t *testing.T) {
 	s, askFrom := exactCredSlotMongo(t)
-	bound, _, err := store.ObserveRun(context.Background(), s, "holder")
+	bound, _, err := store.ObserveRun(store.WithoutRunDataBinding(askFrom), s, "holder")
 	if err != nil {
 		t.Fatalf("read the holder: %v", err)
 	}

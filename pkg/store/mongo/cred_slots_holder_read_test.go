@@ -65,7 +65,7 @@ func TestCredSlots_AHolderWhoseReadIsRefusedKeepsItsSlot(t *testing.T) {
 	s, ctx := credSlotHolderMongo(t)
 	const fp = "fp-capped"
 	if _, err := s.runs.InsertOne(ctx, bson.M{
-		"_id": "unreadable", "schema_version": SchemaVersion + 1, "tenant_id": "_test",
+		"_id": "unreadable", "v": SchemaVersion + 1, "tenant_id": "_test",
 		"status": string(store.RunStatusRunning), "cred_fingerprints": bson.A{fp},
 		"created_at": time.Now().UTC(), "updated_at": time.Now().UTC(),
 	}); err != nil {

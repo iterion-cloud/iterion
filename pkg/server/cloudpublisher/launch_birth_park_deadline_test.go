@@ -44,7 +44,11 @@ func requireNoDeadline(t *testing.T, what string, ctx context.Context) {
 // TestAParkPhase3KeepsTheRequestDeadline: a park's phase 3 keeps the deadline
 // of a request that has one, sooner than the bound, and not its
 // cancellation; its rollback carries neither. Red under a phase 3 that drops
-// the deadline with the cancellation, and under a rollback that inherits it.
+// the deadline with the cancellation, under a phase 3 that keeps the
+// cancellation with the deadline, and under a rollback that inherits the
+// deadline. The cancellation is judged by its cause, so a phase 3 that
+// reached the request's deadline before the request was cancelled (a stalled
+// runner) still passes.
 func TestAParkPhase3KeepsTheRequestDeadline(t *testing.T) {
 	t.Setenv(launchParkTimeoutEnv, "")
 	born := parkDeadlineBorn(t)
@@ -60,7 +64,7 @@ func TestAParkPhase3KeepsTheRequestDeadline(t *testing.T) {
 	}
 	requireNoDeadline(t, "the park's rollback", rollback)
 	cancel()
-	if err := bound.Err(); err != nil {
+	if err := bound.Err(); errors.Is(err, context.Canceled) {
 		t.Fatalf("a request cancelled past the commit ended the park's phase 3 (%v): its cancellation is not the park's", err)
 	}
 	<-bound.Done()
