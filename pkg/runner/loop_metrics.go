@@ -125,9 +125,12 @@ type metricsEmitter struct {
 	// unchainedVerdict that one was read outside any chain (the node's own
 	// code); either withholds the fine condition table
 	// (fineConditions), and the pool report keeps the coarse condition.
+	// noLeaseVerdict says a verdict was placed on the environment's
+	// credential, which no lease lends: placed, it is no donor's.
 	credVerdicts     map[string]credVerdict
 	unplacedVerdict  bool
 	unchainedVerdict bool
+	noLeaseVerdict   bool
 
 	// probe answers the credential window's probe this attempt follows, when
 	// it follows one (watchProbeAnswer): nil otherwise.
@@ -1109,6 +1112,7 @@ func (m *metricsEmitter) chainRouteVerdictLocked(nodeID string, route map[string
 	if fp == "" {
 		// The environment's credential (planRouteFundedByEnv): no lease
 		// lends it, so its verdict is no donor's.
+		m.noLeaseVerdict = true
 		return
 	}
 	v := m.credVerdicts[fp]
@@ -1188,12 +1192,24 @@ func (m *metricsEmitter) routeCredentialLocked(nodeID string, route routeKey, pr
 // stands for every lease — when the attempt met no chain verdict, when one
 // could not be placed, or when a credential verdict was read outside any
 // chain: a table missing a verdict would clear a lease whose credential met
-// it. A credential that met a rejection is AUTH_FAILED whatever else it met:
-// resting it on a window would hand it back still dead.
+// it. Empty, not nil, when every verdict was placed on the environment's
+// credential: no lease met any. A credential that met a rejection is
+// AUTH_FAILED whatever else it met: resting it on a window would hand it
+// back still dead.
 func (m *metricsEmitter) fineConditions() []credpool.FingerprintCondition {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if len(m.credVerdicts) == 0 || m.unplacedVerdict || m.unchainedVerdict {
+	if m.unplacedVerdict || m.unchainedVerdict {
+		return nil
+	}
+	if len(m.credVerdicts) == 0 {
+		if m.noLeaseVerdict {
+			// Every verdict was placed, on no lease: an empty table gives
+			// each lease ConditionOK instead of the coarse condition a
+			// verdict on the environment's credential would otherwise
+			// hand every donor.
+			return []credpool.FingerprintCondition{}
+		}
 		return nil
 	}
 	out := make([]credpool.FingerprintCondition, 0, len(m.credVerdicts))

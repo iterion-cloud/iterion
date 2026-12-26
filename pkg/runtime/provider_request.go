@@ -289,13 +289,15 @@ func UsageWindowRoutes(err error) []error {
 	return out
 }
 
-// ChainRouteVerdicts is the per-route evidence of an exhausted fallback
-// chain — each route's own classification and error, in walk order — or nil
-// when err holds no such chain. The node's single code says what the run
+// ChainRouteVerdicts is the per-route evidence of a fallback walk that
+// exhausted its routes or stopped early — each visited route's own
+// classification and error, in walk order — or nil when err holds no such
+// evidence. The node's single code says what the run
 // does next; this says what every route met, so a dead credential behind a
 // usage window stays visible on the node_recovery event.
 //
-// Each verdict names the route it is about (model.ErrChainExhausted.Routes):
+// Each verdict names the route it is about (the exhausted or stopped walk's
+// ChainRoute slice):
 // the backend, the model spec, the provider, the claude_code session label
 // and the credential keys its call resolved (credroute.PutEventKeys), under
 // the keys a delegate event carries them — so a reader books a verdict on the
@@ -303,12 +305,23 @@ func UsageWindowRoutes(err error) []error {
 // credential another route of the same chain spent. A typed usage-window
 // refusal carries its reset instant too (reset_at).
 func ChainRouteVerdicts(err error) []map[string]any {
-	var chain *model.ErrChainExhausted
-	if !errors.As(err, &chain) || len(chain.Errs) == 0 {
+	var stopped *model.ErrChainStopped
+	var causes []error
+	var routes []model.ChainRoute
+	if errors.As(err, &stopped) {
+		causes, routes = stopped.RouteFailures()
+	} else {
+		var chain *model.ErrChainExhausted
+		if !errors.As(err, &chain) || len(chain.Errs) == 0 {
+			return nil
+		}
+		causes, routes = chain.Errs, chain.Routes
+	}
+	if len(causes) == 0 {
 		return nil
 	}
-	out := make([]map[string]any, 0, len(chain.Errs))
-	for i, cause := range chain.Errs {
+	out := make([]map[string]any, 0, len(causes))
+	for i, cause := range causes {
 		verdict := map[string]any{"route": i}
 		if cause != nil {
 			verdict["code"] = string(ClassifyError(cause))
@@ -318,7 +331,10 @@ func ChainRouteVerdicts(err error) []map[string]any {
 				verdict["reset_at"] = rl.ResetAt.UTC().Format(time.RFC3339Nano)
 			}
 		}
-		route := chain.Route(i)
+		var route model.ChainRoute
+		if i < len(routes) {
+			route = routes[i]
+		}
 		for key, value := range map[string]string{
 			"backend": route.Backend, "route_model": route.Model, "provider": route.Provider, "fingerprint": route.Source,
 		} {
