@@ -156,16 +156,18 @@ func (e *Engine) execLLMRouter(ctx context.Context, rs *runState, routerNodeID s
 		return "", fmt.Errorf("llm router %q: %w", routerNodeID, err)
 	}
 
+	// Record budget usage and check limits before the output is committed,
+	// as the standard node path does: a booking that fails the run leaves no
+	// output of this attempt in the checkpoint it writes.
+	if err := e.recordAndCheckBudget(rs, routerNodeID, output); err != nil {
+		return "", err
+	}
+
 	// Overlay the selection onto the payload the router received so
 	// {{input.x}} on an outgoing with-mapping sees the same pass-through
 	// namespace as every other router mode. Selection keys win on a
 	// clash. _route_candidates is executor-only, not payload.
 	rs.outputs[routerNodeID] = mergeRouterPassThrough(routerInput, output)
-
-	// Record budget usage and check limits.
-	if err := e.recordAndCheckBudget(rs, routerNodeID, output); err != nil {
-		return "", err
-	}
 
 	// Dispatch based on single/multi mode.
 	if rn.RouterMulti {
@@ -349,6 +351,11 @@ func (e *Engine) execLLMRouterMulti(ctx context.Context, rs *runState, routerNod
 	}
 	if ctxErr != nil {
 		return "", e.wrapContextErr(ctxErr)
+	}
+	// As execFanOut: a spend refused in any selected branch ends the run on
+	// the router.
+	if stop := rs.spendRefusalStop(routerNodeID); stop != nil {
+		return "", stop
 	}
 	if err := pausedBranchError(results); err != nil {
 		return "", err

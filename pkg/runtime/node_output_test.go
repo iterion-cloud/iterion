@@ -44,7 +44,10 @@ func TestExtractUsage_ZeroCostMeansUnknown(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			tokens, cost := extractUsage(tt.output)
+			tokens, cost, err := extractUsage(tt.output)
+			if err != nil {
+				t.Fatalf("extractUsage: %v", err)
+			}
 			if tokens != tt.wantTokens {
 				t.Errorf("tokens = %d, want %d", tokens, tt.wantTokens)
 			}
@@ -71,7 +74,10 @@ func TestExtractUsage_ReadsAnExactRunsDecodedSpend(t *testing.T) {
 		{"an integral cost", map[string]any{"_cost_usd": json.Number("3")}, 0, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tokens, cost := extractUsage(tc.output)
+			tokens, cost, err := extractUsage(tc.output)
+			if err != nil {
+				t.Fatalf("extractUsage: %v", err)
+			}
 			if tokens != tc.wantTokens || cost != tc.wantCost {
 				t.Errorf("extractUsage = (%d, %v), want (%d, %v)", tokens, cost, tc.wantTokens, tc.wantCost)
 			}
@@ -106,7 +112,11 @@ func TestExtractSpend_ReadsAnExactRunsUnreportedCalls(t *testing.T) {
 		{"exact non-number lexeme reads as absent", map[string]any{cost.UnreportedCallsKey: json.Number("many")}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := extractSpend(tc.output).unreportedCalls; got != tc.want {
+			spend, err := extractSpend(tc.output)
+			if err != nil {
+				t.Fatalf("extractSpend: %v", err)
+			}
+			if got := spend.unreportedCalls; got != tc.want {
 				t.Errorf("extractSpend(...).unreportedCalls = %d, want %d", got, tc.want)
 			}
 		})

@@ -39,7 +39,9 @@ func ParseRun(ctx context.Context, s store.RunStore, runID string, opts ParseOpt
 		return nil, fmt.Errorf("asymptote.ParseRun(%s): load run: %w", runID, err)
 	}
 
-	events, err := s.LoadEvents(bound, runID)
+	// The scores are numbers of node outputs: a number beyond float64 is
+	// refused at the read rather than scored as zero.
+	events, err := s.LoadEvents(store.WithFloat64EventNumbers(bound), runID)
 	if err != nil {
 		return nil, fmt.Errorf("asymptote.ParseRun(%s): load events: %w", runID, err)
 	}

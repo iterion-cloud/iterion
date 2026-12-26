@@ -85,6 +85,15 @@ func (e *Engine) execFanOut(ctx context.Context, rs *runState, routerNodeID stri
 	if ctxErr != nil {
 		return "", e.wrapContextErr(ctxErr)
 	}
+	// The branches have all returned: a spend refused in any of them ends
+	// the run here, on the router, before a pause a branch persisted or a
+	// join that would go on past it — a resume re-runs the fan-out, the
+	// refused node included, as a trunk refusal re-runs its node. An
+	// undecided branch was already stopped on by collectBranches, which
+	// it outranks.
+	if stop := rs.spendRefusalStop(routerNodeID); stop != nil {
+		return "", stop
+	}
 
 	if err := pausedBranchError(results); err != nil {
 		return "", err

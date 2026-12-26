@@ -209,6 +209,13 @@ func (e *Engine) execBranch(ctx context.Context, rs *runState, branchID string, 
 			return result
 		default:
 		}
+		// A spend refused anywhere in the run — a sibling's, a node of this
+		// branch — ends the run at its next transition: the branch goes on
+		// to no further node, which would spend on top of it.
+		if stop := branchRS.spendRefusalStop(currentNodeID); stop != nil {
+			result.err = stop
+			return result
+		}
 
 		node, ok := e.workflow.Nodes[currentNodeID]
 		if !ok {
@@ -1032,6 +1039,12 @@ func (e *Engine) executeNodeForBranch(ctx context.Context, rs *runState, runID, 
 // trunk's pre-exec path, branches only contribute spend.
 func (e *Engine) recordBranchUsage(ctx context.Context, rs *runState, runID, branchID, ledgerKey, currentNodeID string, output map[string]any, branchCostUSD *float64, result *branchResult) bool {
 	exc := e.recordBranchSpend(ctx, rs, runID, branchID, ledgerKey, currentNodeID, output, branchCostUSD, result)
+	if result.err != nil {
+		// The booking failed the branch — a refused spend, a ledger write —
+		// so the node ends here, as a trunk node whose booking fails: no
+		// artifact, no node_finished, no successor.
+		return true
+	}
 	if exc != nil {
 		if err := e.emitBranch(ctx, runID, branchID, store.EventBudgetExceeded, currentNodeID, map[string]any{
 			"dimension": exc.dimension,
@@ -1058,12 +1071,26 @@ func (e *Engine) recordBranchSpend(ctx context.Context, rs *runState, runID, bra
 		result.spendUncheckpointed = true
 		return findExceeded(rs.budget.Check())
 	}
-	spend := extractSpend(output)
+	spend, err := extractSpend(output)
+	if err != nil {
+		result.err = rs.refuseSpend(currentNodeID, err)
+		return nil
+	}
 	costUSD := spend.costUSD
 
+	// The run budget books before the daily ledger moves, as the accounting
+	// carrier below does: each refuses a sum it cannot hold with nothing
+	// booked.
+	var checks []budgetCheckResult
+	if rs.correctionAccounts == nil && rs.budget != nil {
+		if checks, err = rs.budget.recordUsage(spend, true); err != nil {
+			result.err = rs.refuseSpend(currentNodeID, err)
+			return nil
+		}
+	}
 	if rs.correctionAccounts != nil {
 		if err := rs.correctionAccounts.book(ledgerKey, store.OutputCorrectionUsage{Tokens: spend.tokens, CostUSD: spend.costUSD, UnreportedCalls: spend.unreportedCalls}, true); err != nil {
-			result.err = err
+			result.err = rs.refuseSpend(currentNodeID, err)
 			return nil
 		}
 		if err := rs.correctionAccounts.flushDaily(ctx, e.dailyCap); err != nil {
@@ -1087,11 +1114,8 @@ func (e *Engine) recordBranchSpend(ctx context.Context, rs *runState, runID, bra
 	if rs.budget == nil {
 		return nil
 	}
-	var checks []budgetCheckResult
 	if rs.correctionAccounts != nil {
 		checks = rs.budget.Check()
-	} else {
-		checks = rs.budget.RecordUsage(spend)
 	}
 	if !spend.empty() {
 		// The run budget just moved in memory. Every exit of this branch that
@@ -1117,22 +1141,29 @@ func (e *Engine) recordBranchSpend(ctx context.Context, rs *runState, runID, bra
 //
 // A fan-out branch never reaches execLoopRunNode, so the trunk's booking
 // cannot cover it, and a failing branch node is terminal for its branch: no
-// retry continues its session, and the trunk's aggregation fails the run
-// without ever seeing the output. Whatever it burned is therefore final here
-// or lost — and a fan-out branch is where the most expensive agent work in a
+// retry continues its session, and the join aggregates the failure without
+// ever seeing the output. Whatever it burned is therefore final here or
+// lost — and a fan-out branch is where the most expensive agent work in a
 // run tends to happen.
 //
 // Accounting only, never a verdict: the exceeded axis is DISCARDED rather
 // than turned into result.err, because the branch already has its own cause
-// and a budget error would replace it with a generic one. On a context
-// detached from the branch's, so a teardown mid-branch cannot refuse the
-// ledger write it is the last chance to make.
+// and a budget error would replace it with a generic one. A spend the
+// booking refuses is latched on the run (runState.refuseSpend), not put in
+// result.err: the run ends on it at its next transition, and the branch's
+// own cause stays the branch's. On a context detached from the branch's, so a
+// teardown mid-branch cannot refuse the ledger write it is the last chance to
+// make.
 func (e *Engine) recordFailedBranchSpend(ctx context.Context, rs *runState, runID, branchID, ledgerKey, currentNodeID string, output map[string]any, branchCostUSD *float64, result *branchResult) {
 	if accountedInvocation(rs, currentNodeID) {
 		result.spendUncheckpointed = true
 		return
 	}
-	spend := extractSpend(output)
+	spend, err := extractSpend(output)
+	if err != nil {
+		_ = rs.refuseSpend(currentNodeID, err)
+		return
+	}
 	if spend.empty() {
 		return
 	}
@@ -1159,7 +1190,17 @@ func (e *Engine) recordFailedBranchSpend(ctx context.Context, rs *runState, runI
 	// SaveCheckpoint for a failure map that carried nothing either axis
 	// could take: a node whose only spend is unpriceable, on a workflow
 	// with no `budget:` block.
+	cause := result.err
 	_ = e.recordBranchSpend(bookCtx, rs, runID, branchID, ledgerKey, currentNodeID, output, branchCostUSD, result)
+	if result.err != cause {
+		// A booking the counters refuse (latched by refuseSpend), or a ledger
+		// write that fails, is no verdict here either: the branch's own cause
+		// stays its verdict.
+		if !errors.Is(result.err, errSpendRefused) {
+			e.logger.Warn("branch %s: booking node %q's spend after its failure: %v", branchID, currentNodeID, result.err)
+		}
+		result.err = cause
+	}
 }
 
 // persistBranchSpend makes a failing branch's booking durable. The booking

@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -73,12 +74,17 @@ func TestTrustedDelegateSpendReachesTheRun(t *testing.T) {
 	}
 }
 
-type meteredAnswerClient struct{ escalate bool }
+// meteredAnswerClient answers the interaction model's structured request,
+// reporting inputTokens (70 when zero) and 30 output tokens.
+type meteredAnswerClient struct {
+	escalate    bool
+	inputTokens int
+}
 
 func (c *meteredAnswerClient) StreamResponse(context.Context, api.CreateMessageRequest) (<-chan api.StreamEvent, error) {
 	answer := fmt.Sprintf(`{"ask_user_response":"postgres","needs_human_input":%v,"_tokens":0,"_invented":true}`, c.escalate)
 	events := []api.StreamEvent{
-		{Type: api.EventMessageStart, InputTokens: 70},
+		{Type: api.EventMessageStart, InputTokens: cmp.Or(c.inputTokens, 70)},
 		{Type: api.EventContentBlockStart, ContentBlock: api.ContentBlockInfo{Type: "tool_use", Index: 0, ID: "answer", Name: "structured_output"}},
 		{Type: api.EventContentBlockDelta, Index: 0, Delta: api.Delta{Type: "input_json_delta", PartialJSON: answer}},
 		{Type: api.EventContentBlockStop, Index: 0},

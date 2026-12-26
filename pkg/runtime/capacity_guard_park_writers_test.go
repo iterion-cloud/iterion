@@ -41,7 +41,7 @@ func TestOnResumableParkFiresForThePauseHandoffAndTheResourceRestorePark(t *test
 				returned = e.parkResumePauseHandoff(ctx, run, errors.New("runtime: load interaction: store blip"))
 			} else {
 				wantCode = store.FailureResourceRestore
-				returned = e.recordResourceRestoreFailure(ctx, "r", errors.New("restore: rename failed"))
+				returned = e.recordResourceRestoreFailure(ctx, "r", nil, errors.New("restore: rename failed"))
 			}
 			after, err := s.LoadRun(ctx, "r")
 			if err != nil || after.Status != store.RunStatusFailedResumable || after.FailureCode != wantCode {
@@ -82,7 +82,7 @@ func TestOnResumableParkIsSilentWhenThePauseHandoffOrTheRestoreParkDidNotLand(t 
 	t.Run("restore failure on a run the store cannot write", func(t *testing.T) {
 		rec := &parkHookRecorder{}
 		e := &Engine{store: tmpStore(t), logger: iterlog.Nop(), onResumablePark: rec.hook}
-		_ = e.recordResourceRestoreFailure(ctx, "missing", errors.New("restore: rename failed"))
+		_ = e.recordResourceRestoreFailure(ctx, "missing", nil, errors.New("restore: rename failed"))
 		if len(rec.codes) != 0 {
 			t.Fatalf("park hook heard %v on a restore park whose write failed", rec.codes)
 		}
