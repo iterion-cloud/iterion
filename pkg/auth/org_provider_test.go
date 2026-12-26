@@ -86,6 +86,21 @@ func TestProviderCreatedWithTrust(t *testing.T) {
 			t.Fatal("trust record after an aborted act")
 		}
 	})
+	t.Run("NoTrustStoreRefused", func(t *testing.T) {
+		s, _, _, _ := adminActServices(t)
+		if !s.RecordsEnabled() || s.records.backfill.Evidence != nil {
+			t.Fatal("fixture: records enabled with no evidence store")
+		}
+		store, r := orgsso.NewMemoryStore(), row("unstored", orgsso.KindOIDC)
+		if err := create(t, s, store, r, nil); err == nil {
+			t.Fatal("an OIDC provider was created without a trust store")
+		}
+		if _, err := store.Get(t.Context(), r.ID); !errors.Is(err, orgsso.ErrNotFound) {
+			t.Fatalf("row without its trust record: %v", err)
+		}
+		gh := row("gh-unstored", orgsso.KindGitHub)
+		checkRecord(t, create(t, s, store, gh, nil))
+	})
 	t.Run("RefusedRowWritesNoRecord", func(t *testing.T) {
 		s, e := pod(t)
 		r := row("refused", orgsso.KindOIDC)

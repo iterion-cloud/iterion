@@ -46,12 +46,34 @@ type TrustStore interface {
 	MaterializeBinding(ctx context.Context, key ProviderKey, fenceRevision int64, live Live, direct BindingCause, reopened bool, now time.Time) (ProviderTrust, BindingOutcome, error)
 }
 
+// errTrustWriteShape refuses a write whose Voids or Epoch move breaks the
+// record's invariants: a programming error of the writer, never a race.
+var errTrustWriteShape = errors.New("mfa: trust write moves Voids or Epoch outside a void or a new epoch")
+
+// checkTrustWriteShape holds what a caller of Put could otherwise persist
+// as handed: Voids moves only by one, on a void of a record that stood,
+// with its epoch (VS1, VS4); the epoch moves only forward by one and
+// leaves nothing standing (B6). A writer that restates a setting after a
+// void writes the void first, then its change.
+func checkTrustWriteShape(prev, next ProviderTrust) error {
+	if next.Voids != prev.Voids && (next.Voids != prev.Voids+1 || next.Epoch != prev.Epoch+1 || !prev.Stood() || next.Stood()) {
+		return errTrustWriteShape
+	}
+	if next.Epoch != prev.Epoch && (next.Epoch != prev.Epoch+1 || next.settingsStand()) {
+		return errTrustWriteShape
+	}
+	return nil
+}
+
 // stageTrustWrite is the part of a record write both twins share: it moves
 // Revision, keeps LinkSeq and the sequences the writer owns, stamps the
 // writer, and appends the TrustChange of a projection change, setting
 // ChangeSeq and, on a void, VoidSeq. A twin persists the result in the
 // same transaction or the transaction aborts.
 func stageTrustWrite(ctx context.Context, log TrustLog, prev, next ProviderTrust, cause TrustCause, now time.Time) (ProviderTrust, error) {
+	if err := checkTrustWriteShape(prev, next); err != nil {
+		return ProviderTrust{}, err
+	}
 	next = next.clone()
 	next.Key = prev.Key
 	if next.CreatedAt.IsZero() {
@@ -81,6 +103,11 @@ func stageTrustWrite(ctx context.Context, log TrustLog, prev, next ProviderTrust
 func materialization(prev ProviderTrust, live Live, direct BindingCause, reopened bool, now time.Time) (ProviderTrust, BindingOutcome, error) {
 	switch direct {
 	case "":
+		// An observation is of a present row; an absent one is the direct
+		// row_absent void, a deleted one the delete writer's.
+		if live.Row != RowPresent {
+			return ProviderTrust{}, BindingOutcome{}, fmt.Errorf("mfa: observing a provider whose row is not present (row state %d)", live.Row)
+		}
 		next, out := observe(prev, live, reopened, now)
 		return next, out, nil
 	case CauseRowAbsent, CauseOrgPurged:

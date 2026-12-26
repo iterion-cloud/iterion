@@ -91,12 +91,31 @@ func TestBindingCanonical(t *testing.T) {
 		{"accounts.google.com", "accounts.google.com", "accounts.google.com"},
 		{"Accounts.Google.com/", "Accounts.Google.com/", "Accounts.Google.com"},
 		{"", "", ""},
+		{"HTTPS://Alice@IdP.Example:443/X", "https://Alice@idp.example/X", "https://Alice@idp.example/X"},
+		{"https://LOGIN.corp-\u0130dp.com/", "https://login.corp-\u0130dp.com/", "https://login.corp-\u0130dp.com"},
 	} {
 		if got := Canonical(tc.raw); got != tc.canonical {
 			t.Errorf("Canonical(%q) = %q, want %q", tc.raw, got, tc.canonical)
 		}
 		if got := Issuer(tc.raw); got != tc.issuer {
 			t.Errorf("Issuer(%q) = %q, want %q", tc.raw, got, tc.issuer)
+		}
+	}
+}
+
+// TestCanonicalKeepsDistinctURLsApart: the bound form folds only what
+// names the same place (ASCII case of scheme and host, the default port),
+// never userinfo, and never a Unicode case mapping that lowers a distinct
+// host onto ASCII (U+0130 lowers to "i"; Go's client dials an xn-- label).
+func TestCanonicalKeepsDistinctURLsApart(t *testing.T) {
+	for _, pair := range [][2]string{
+		{"https://Alice@idp.example", "https://alice@idp.example"},
+		{"https://user:Pass@idp.example/", "https://user:pass@idp.example/"},
+		{"https://login.corp-idp.com", "https://login.corp-\u0130dp.com"},
+		{"https://stra\u00dfe.example", "https://stra\u1e9ee.example"},
+	} {
+		if Canonical(pair[0]) == Canonical(pair[1]) || Issuer(pair[0]) == Issuer(pair[1]) {
+			t.Errorf("%q and %q share the bound form %q", pair[0], pair[1], Issuer(pair[0]))
 		}
 	}
 }

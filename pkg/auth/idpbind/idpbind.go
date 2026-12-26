@@ -71,25 +71,44 @@ func (b Binding) Digest() string {
 }
 
 // Canonical lowercases raw's scheme and host and drops the scheme's default
-// port; the path, query and fragment stay byte for byte. A value without a
+// port; userinfo, the path, the query and the fragment stay byte for byte.
+// Only ASCII letters are lowercased: a Unicode case mapping folds distinct
+// hosts into one (U+0130 lowers to "i", while an HTTP client dials the
+// IDNA form), so two places would share one binding. A value without a
 // scheme is returned unchanged.
 func Canonical(raw string) string {
 	scheme, rest, ok := strings.Cut(raw, "://")
 	if !ok || scheme == "" {
 		return raw
 	}
-	host, tail := rest, ""
+	authority, tail := rest, ""
 	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
-		host, tail = rest[:i], rest[i:]
+		authority, tail = rest[:i], rest[i:]
 	}
-	scheme, host = strings.ToLower(scheme), strings.ToLower(host)
+	userinfo, host := "", authority
+	if i := strings.LastIndexByte(authority, '@'); i >= 0 {
+		userinfo, host = authority[:i+1], authority[i+1:]
+	}
+	scheme, host = LowerASCII(scheme), LowerASCII(host)
 	switch scheme {
 	case "https":
 		host = strings.TrimSuffix(host, ":443")
 	case "http":
 		host = strings.TrimSuffix(host, ":80")
 	}
-	return scheme + "://" + host + tail
+	return scheme + "://" + userinfo + host + tail
+}
+
+// LowerASCII lowercases the ASCII letters of s and leaves every other byte
+// as it is.
+func LowerASCII(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
+		}
+	}
+	return string(b)
 }
 
 // Issuer is the one bound form of an issuer: Canonical with every trailing

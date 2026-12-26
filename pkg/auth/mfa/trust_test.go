@@ -110,6 +110,11 @@ func TestFlagRefused(t *testing.T) {
 		refused(t, DeploymentKey("github"), RowPresent, issuerA, true)
 		refused(t, DeploymentKey("google"), RowPresent, issuerA, true)
 	})
+	t.Run("UnicodeLookalikeNotRefused", func(t *testing.T) {
+		refused(t, org, RowPresent, "https://g\u0130thub.com", false)
+		refused(t, org, RowPresent, "g\u0130thub.com", false)
+		refused(t, org, RowPresent, "https://accounts.goo\u0261le.com", false)
+	})
 	t.Run("OtherPathNotRefused", func(t *testing.T) {
 		refused(t, org, RowPresent, "https://accounts.google.com/tenant", false)
 		refused(t, org, RowPresent, "https://github.com/enterprise", false)
@@ -185,6 +190,25 @@ func TestAssess(t *testing.T) {
 			t.Fatalf("void %+v -> %+v", out, voided)
 		}
 		state(t, voided, live, knownWriter, true, TrustOff)
+	})
+	// A binding is built in the bound form: two issuers that differ only
+	// in userinfo or in a Unicode letter a case mapping would fold are two
+	// bindings.
+	t.Run("BoundFormKeepsDistinctIssuersApart", func(t *testing.T) {
+		bound := func(raw string) idpbind.Binding {
+			return idpbind.Binding{Issuer: idpbind.Issuer(raw), Discovery: idpbind.Canonical(raw + "/.well-known/openid-configuration"),
+				JWKS: idpbind.Canonical(raw + "/keys"), ClientID: "client", Claims: "oidc-claims-v1", JWKSObserved: true}
+		}
+		for _, pair := range [][2]string{
+			{"https://Alice@idp.example", "https://alice@idp.example"},
+			{"https://login.corp-idp.com", "https://login.corp-\u0130dp.com"},
+		} {
+			state(t, stood(org, bound(pair[0])), fullLive(bound(pair[1])), knownWriter, true, TrustVoidPending)
+		}
+	})
+	t.Run("UnboundLiveNeverConfirms", func(t *testing.T) {
+		r := stood(org, idpbind.Binding{JWKSObserved: true})
+		state(t, r, Live{Row: RowPresent, Authoritative: true}, knownWriter, true, TrustVoidPending)
 	})
 	t.Run("SetAnywayIsOff", func(t *testing.T) {
 		g := discovered(googleIssuer, "https://www.googleapis.com/oauth2/v3/certs")
@@ -289,6 +313,15 @@ func TestObserveVoidIffNormalizeVoid(t *testing.T) {
 	if cases != 3*4*8*2 {
 		t.Fatalf("enumerated %d cases", cases)
 	}
+	// A live whose configured part is unbound names no binding, whatever
+	// observed part it carries: nothing is adopted from it.
+	t.Run("UnboundConfigLiveAdoptsNothing", func(t *testing.T) {
+		prev := ProviderTrust{Key: OrgKey("o", "s"), CreatedAt: trustAt}
+		live := Live{Binding: idpbind.Binding{JWKS: "https://idp-a.example/keys", JWKSObserved: true}, Full: true, Row: RowPresent}
+		if n := decideNormalize(prev, live); n.Kind != OutcomeUnchanged {
+			t.Fatalf("an unbound configured part normalizes %+v", n)
+		}
+	})
 	t.Run("UnboundStood", func(t *testing.T) {
 		prev := ProviderTrust{Key: OrgKey("o", "s"), Enabled: true, CreatedAt: trustAt}
 		live := configLive(configured(issuerA))

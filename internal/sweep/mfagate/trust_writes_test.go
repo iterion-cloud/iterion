@@ -1,6 +1,7 @@
 package mfagate
 
 import (
+	"fmt"
 	"go/ast"
 	"go/constant"
 	"go/token"
@@ -8,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/iterion-cloud/iterion/internal/modtypes"
 )
 
 const mfaPackage = module + "pkg/auth/mfa"
@@ -233,4 +236,87 @@ func childrenOf(n ast.Node) []ast.Node {
 		return false
 	})
 	return out
+}
+
+// trustWriterOwnedFields are the fields of mfa.ProviderTrust only package
+// mfa writes: a void's count and the epoch.
+var trustWriterOwnedFields = []string{"Epoch", "Voids"}
+
+// trustFieldWritesOutsideMfa reports each write of a writer-owned field of
+// mfa.ProviderTrust in p: an assignment, an increment, an address taken or
+// a composite literal key.
+func trustFieldWritesOutsideMfa(p *modtypes.Package) []string {
+	if p.ImportPath == mfaPackage {
+		return nil
+	}
+	isTrust := func(t types.Type) bool {
+		if ptr, ok := t.(*types.Pointer); ok {
+			t = ptr.Elem()
+		}
+		n, ok := types.Unalias(t).(*types.Named)
+		return ok && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == mfaPackage && n.Obj().Name() == "ProviderTrust"
+	}
+	owned := func(e ast.Expr) bool {
+		sel, ok := ast.Unparen(e).(*ast.SelectorExpr)
+		if !ok {
+			return false
+		}
+		s := p.Info.Selections[sel]
+		return s != nil && isTrust(s.Recv()) && slices.Contains(trustWriterOwnedFields, s.Obj().Name())
+	}
+	var out []string
+	for i, f := range p.Files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			hit := false
+			switch x := n.(type) {
+			case *ast.AssignStmt:
+				hit = slices.ContainsFunc(x.Lhs, owned)
+			case *ast.IncDecStmt:
+				hit = owned(x.X)
+			case *ast.UnaryExpr:
+				hit = x.Op == token.AND && owned(x.X)
+			case *ast.CompositeLit:
+				if tv, ok := p.Info.Types[x]; ok && isTrust(tv.Type) {
+					for _, el := range x.Elts {
+						if kv, ok := el.(*ast.KeyValueExpr); ok {
+							if id, ok := kv.Key.(*ast.Ident); ok && slices.Contains(trustWriterOwnedFields, id.Name) {
+								hit = true
+							}
+						}
+					}
+				}
+			}
+			if hit {
+				out = append(out, fmt.Sprintf("%s: writes a writer-owned field of mfa.ProviderTrust", p.FileRels[i]))
+			}
+			return true
+		})
+	}
+	return out
+}
+
+// TestTrustWriterOwnedFieldsWrittenInMfaOnly: no package but mfa writes a
+// trust record's epoch or void count, so bumpEpoch and the void stay their
+// only writers module-wide (TestTrustEpochSingleWriter and
+// TestTrustVoidsSingleWriter judge package mfa).
+func TestTrustWriterOwnedFieldsWrittenInMfaOnly(t *testing.T) {
+	m := load(t)
+	for _, p := range m.Packages {
+		for _, v := range trustFieldWritesOutsideMfa(p) {
+			t.Error(v)
+		}
+	}
+	t.Run("SelfCheck/StrayEpochWrite", func(t *testing.T) {
+		fixture, err := m.CheckSource(module+"pkg/auth", "fixture.go", `package auth
+import "github.com/iterion-cloud/iterion/pkg/auth/mfa"
+func strayEpoch(rec *mfa.ProviderTrust) { rec.Epoch++ }
+func strayVoids() mfa.ProviderTrust { return mfa.ProviderTrust{Voids: 1} }
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := trustFieldWritesOutsideMfa(fixture); len(got) != 2 {
+			t.Fatalf("the census saw %d of the fixture's two stray writes: %v", len(got), got)
+		}
+	})
 }

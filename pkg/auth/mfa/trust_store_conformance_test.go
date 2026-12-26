@@ -776,6 +776,96 @@ func runTrustStore(t *testing.T, p trustPods) {
 		})
 	})
 
+	t.Run("WriteShape", func(t *testing.T) {
+		refused := func(t *testing.T, key ProviderKey, change func(*ProviderTrust)) {
+			t.Helper()
+			before := readTrust(t, p.a, key)
+			err := p.tx.Run(t.Context(), func(tx context.Context) error {
+				next := before.clone()
+				change(&next)
+				_, err := p.b.Put(tx, next, before.Revision, before.LinkSeq, TrustCauseFlagOn, at)
+				return err
+			})
+			if err == nil || errors.Is(err, ErrTrustMoved) {
+				t.Fatalf("a write of the wrong shape: %v", err)
+			}
+			if got := readTrust(t, p.a, key); got.Revision != before.Revision || got.Voids != before.Voids || got.Epoch != before.Epoch {
+				t.Fatalf("a refused write left %+v", got)
+			}
+		}
+		t.Run("VoidsMoveWithoutVoid", func(t *testing.T) {
+			key := trustKey(t)
+			flagOn(t, p, key, a, at)
+			refused(t, key, func(r *ProviderTrust) { r.Voids++ })
+		})
+		t.Run("EpochMoveKeepsFlag", func(t *testing.T) {
+			key := trustKey(t)
+			flagOn(t, p, key, a, at)
+			refused(t, key, func(r *ProviderTrust) { r.Epoch += 5 })
+		})
+		t.Run("EpochBackwards", func(t *testing.T) {
+			key := trustKey(t)
+			flagOn(t, p, key, a, at)
+			normalizeWrite(t, p, p.a, key, configLive(configured(issuerB)), at)
+			refused(t, key, func(r *ProviderTrust) { r.Epoch--; r.Binding, r.Enabled = a, true })
+		})
+		t.Run("VoidRestatedInOneWrite", func(t *testing.T) {
+			key := trustKey(t)
+			before := flagOn(t, p, key, a, at)
+			refused(t, key, func(r *ProviderTrust) {
+				next, _ := normalize(before, configLive(configured(issuerB)), at)
+				next.Enabled = true
+				*r = next
+			})
+		})
+	})
+
+	t.Run("ObserveRequiresPresentRow", func(t *testing.T) {
+		key := trustKey(t)
+		before := flagOn(t, p, key, a, at)
+		for _, row := range []RowState{0, RowAbsent, RowDeleted, RowGitHub} {
+			err := p.tx.Run(t.Context(), func(tx context.Context) error {
+				_, _, err := p.b.MaterializeBinding(tx, key, before.Revision, Live{Row: row}, "", false, at)
+				return err
+			})
+			if err == nil {
+				t.Fatalf("an observation of row state %d was accepted", row)
+			}
+		}
+		if got := readTrust(t, p.a, key); got.Revision != before.Revision || got.Voids != 0 {
+			t.Fatalf("a refused observation wrote %+v", got)
+		}
+	})
+
+	t.Run("PutInsertAfterConcurrentEnsureOff", func(t *testing.T) {
+		if !p.concurrent {
+			t.Skip("memory transactions serialize on the coordinator")
+		}
+		key := trustKey(t)
+		attempts := 0
+		err := credentialtx.Retry(t.Context(), 10*time.Second, func(ctx context.Context) error {
+			return p.tx.Run(ctx, func(tx context.Context) error {
+				attempts++
+				if _, err := p.a.Get(tx, key); err != nil {
+					return err
+				}
+				if attempts == 1 {
+					// Another writer inserts the record after this attempt's
+					// snapshot and commits.
+					if _, err := p.b.EnsureOff(t.Context(), key, at); err != nil {
+						return err
+					}
+				}
+				_, err := p.a.Put(tx, ProviderTrust{Key: key, Enabled: true, Binding: a, CreatedAt: at}, 0, 0, TrustCauseFlagOn, at)
+				return err
+			})
+		})
+		got := readTrust(t, p.b, key)
+		if err != nil || attempts < 2 || !got.Stood() || got.Revision != 1 {
+			t.Fatalf("a flag-on racing an insert-off: %v after %d attempts, %+v", err, attempts, got)
+		}
+	})
+
 	t.Run("TrustChangeLog", func(t *testing.T) {
 		t.Run("Atomic", func(t *testing.T) {
 			key := trustKey(t)

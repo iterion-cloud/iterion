@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 
 	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/auth/orgsso"
@@ -14,21 +15,22 @@ import (
 // dormant write like the records step's own. It is the only creator of an
 // org provider row (TestProviderRowCreators).
 func (s *Service) CreateOrgProvider(tx context.Context, store orgsso.Store, orgID string, row orgsso.OrgSSOProvider) error {
-	if err := store.Create(tx, row); err != nil {
+	var trust mfa.TrustStore
+	if s.RecordsEnabled() && row.Kind == orgsso.KindOIDC {
+		b := s.records.backfill
+		b.configure()
+		if b.Evidence == nil {
+			return errors.New("auth: records are enabled without a provider trust store: an OIDC provider is not created without its trust record")
+		}
+		trust = b.Evidence.Trust()
+	}
+	if err := store.Create(tx, row); err != nil || trust == nil {
 		return err
-	}
-	if !s.RecordsEnabled() || row.Kind != orgsso.KindOIDC {
-		return nil
-	}
-	b := s.records.backfill
-	b.configure()
-	if b.Evidence == nil {
-		return nil
 	}
 	at := row.CreatedAt
 	if at.IsZero() {
 		at = s.now().UTC()
 	}
-	_, err := b.Evidence.Trust().EnsureOff(tx, mfa.OrgKey(orgID, row.OIDCSlug()), at)
+	_, err := trust.EnsureOff(tx, mfa.OrgKey(orgID, row.OIDCSlug()), at)
 	return err
 }

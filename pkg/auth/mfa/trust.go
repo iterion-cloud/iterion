@@ -63,7 +63,7 @@ func FlagRefused(key ProviderKey, row RowState, b idpbind.Binding) bool {
 	}
 	issuer := idpbind.Issuer(b.Issuer)
 	if !strings.Contains(issuer, "://") {
-		issuer = strings.ToLower(issuer)
+		issuer = idpbind.LowerASCII(issuer)
 	}
 	return slices.Contains(refusedIssuers, issuer)
 }
@@ -199,8 +199,12 @@ func (l Live) bound() idpbind.Binding {
 }
 
 // matches compares the stored binding with l: in full for a discovery, on
-// the configured part otherwise.
+// the configured part otherwise. A live whose configured part is unbound
+// confirms nothing.
 func (r ProviderTrust) matches(l Live) bool {
+	if !l.Binding.Config().Bound() {
+		return false
+	}
 	if l.observed() {
 		return r.Binding.Digest() == l.Binding.Digest()
 	}
@@ -299,7 +303,7 @@ func voidOr(stood bool, cause BindingCause, otherwise OutcomeKind) BindingOutcom
 func decideNormalize(prev ProviderTrust, live Live) BindingOutcome {
 	stood, bound := prev.Stood(), prev.Binding.Bound()
 	switch {
-	case !bound && !live.Binding.Bound():
+	case !bound && !live.Binding.Config().Bound():
 		// Nothing to bind to; whatever stands cannot stand on nothing.
 		if prev.settingsStand() {
 			return voidOr(stood, CauseConfigMoved, OutcomeRebind)

@@ -10,6 +10,8 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
 	"go.mongodb.org/mongo-driver/v2/mongo/writeconcern"
+
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
 )
 
 // ProviderTrustCollection holds the provider trust records. A provider's
@@ -141,10 +143,15 @@ func (s *MongoTrustStore) write(ctx context.Context, prev ProviderTrust, existed
 		return ProviderTrust{}, err
 	}
 	if !existed {
+		// A record another writer inserted since this attempt's read: the
+		// retried attempt reads it and judges the expectations then.
 		if _, err = s.records.InsertOne(ctx, next); mongo.IsDuplicateKeyError(err) {
-			return ProviderTrust{}, ErrTrustMoved
+			return ProviderTrust{}, credentialtx.ErrConflict
 		}
-		return next, err
+		if err != nil {
+			return ProviderTrust{}, err
+		}
+		return next, nil
 	}
 	res, err := s.records.ReplaceOne(ctx, bson.M{"_id": prev.Key, "revision": sameOrMissing(prev.Revision), "link_seq": sameOrMissing(prev.LinkSeq)}, next)
 	if err != nil {

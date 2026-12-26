@@ -12,10 +12,16 @@ import (
 	"testing"
 )
 
-// epochWriters type-checks this package's production sources plus extra
-// and returns the functions that write ProviderTrust.Epoch: an assignment,
-// an increment, an address taken, or a composite literal naming it.
+// epochWriters is fieldWriters for Epoch.
 func epochWriters(t *testing.T, extra map[string]string) []string {
+	return fieldWriters(t, "Epoch", extra)
+}
+
+// fieldWriters type-checks this package's production sources plus extra
+// and returns the functions that write ProviderTrust.<field>: an
+// assignment, an increment, an address taken, or a composite literal
+// naming it.
+func fieldWriters(t *testing.T, field string, extra map[string]string) []string {
 	t.Helper()
 	fset := token.NewFileSet()
 	var files []*ast.File
@@ -54,12 +60,12 @@ func epochWriters(t *testing.T, extra map[string]string) []string {
 	var epoch *types.Var
 	st := obj.Type().Underlying().(*types.Struct)
 	for i := range st.NumFields() {
-		if st.Field(i).Name() == "Epoch" {
+		if st.Field(i).Name() == field {
 			epoch = st.Field(i)
 		}
 	}
 	if epoch == nil {
-		t.Fatal("ProviderTrust has no Epoch")
+		t.Fatalf("ProviderTrust has no %s", field)
 	}
 	isEpoch := func(e ast.Expr) bool {
 		sel, ok := ast.Unparen(e).(*ast.SelectorExpr)
@@ -86,7 +92,7 @@ func epochWriters(t *testing.T, extra map[string]string) []string {
 					if tv, ok := info.Types[x]; ok && types.Identical(tv.Type, obj.Type()) {
 						for _, el := range x.Elts {
 							if kv, ok := el.(*ast.KeyValueExpr); ok {
-								if id, ok := kv.Key.(*ast.Ident); ok && id.Name == "Epoch" {
+								if id, ok := kv.Key.(*ast.Ident); ok && id.Name == field {
 									hit = true
 								}
 							}
@@ -118,4 +124,13 @@ func TestTrustEpochSingleWriter(t *testing.T) {
 			t.Fatalf("the census missed a stray epoch write: %v", got)
 		}
 	})
+}
+
+// TestTrustVoidsSingleWriter: applyOutcome's void is the only statement of
+// this package that counts a void (VS4); the writer's shape check refuses
+// any other move a caller hands to Put.
+func TestTrustVoidsSingleWriter(t *testing.T) {
+	if got := fieldWriters(t, "Voids", nil); !slices.Equal(got, []string{"applyOutcome"}) {
+		t.Fatalf("ProviderTrust.Voids is written by %v, want applyOutcome alone", got)
+	}
 }
