@@ -36,7 +36,11 @@ var quarantineExempt = map[string]bool{
 // runs, rather than degrading into an empty `-skip` and putting every flake
 // back into the gate, and that a failing `go test` fails the step: a step
 // that swallowed it (`|| true`, a pipe without pipefail) would report
-// success to its aggregator with red tests.
+// success to its aggregator with red tests. The failure verdict is
+// differential: the fake `go test` prints a PASS line for each test its
+// `-run` names, whatever it exits, and every step must succeed when it exits
+// 0. The failing run then differs only by that exit code, so a step that
+// fails for another reason cannot satisfy the failure case.
 func TestEveryGatingGoTestSkipsTheQuarantine(t *testing.T) {
 	type runDefaults struct {
 		Run struct {
@@ -77,6 +81,18 @@ case "$1" in
     ;;
   test)
     { printf '%s\n' "$@"; printf '%s\n' '--end--'; } >> "$TEST_ARGS"
+    prev=
+    for arg in "$@"; do
+      if [ "$prev" = -run ]; then
+        names=${arg#^}; names=${names%\$}; names=${names#(}; names=${names%)}
+        IFS='|'
+        for name in $names; do
+          [ -n "$name" ] && printf '%s\n' "--- PASS: $name (0.00s)"
+        done
+        unset IFS
+      fi
+      prev=$arg
+    done
     exit "$GO_TEST_EXIT"
     ;;
   *) exit 93 ;;
@@ -120,7 +136,10 @@ esac
 				{"go-test-fails", "0", "1"},
 			}
 			if exempt {
-				cases = []struct{ name, exit, goTestExit string }{{"go-test-fails", "0", "1"}}
+				cases = []struct{ name, exit, goTestExit string }{
+					{"fixed-selection-passes", "0", "0"},
+					{"go-test-fails", "0", "1"},
+				}
 			}
 			for _, tc := range cases {
 				exit := tc.exit
@@ -149,6 +168,15 @@ esac
 						}
 						if runErr == nil {
 							t.Fatalf("the step succeeded after go test failed: its aggregator would read success over red tests\n%s", output)
+						}
+						return
+					}
+					if exempt {
+						if runErr != nil {
+							t.Fatalf("the step failed although go test passed: its failure case would prove nothing\n%v\n%s", runErr, output)
+						}
+						if _, err := os.Stat(testArgs); err != nil {
+							t.Fatalf("the step ran no go test: %v\n%s", err, output)
 						}
 						return
 					}
