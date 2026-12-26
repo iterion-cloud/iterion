@@ -331,6 +331,9 @@ func testRunHolderStepsDownWithSkewMargin(t *testing.T) {
 	}()
 	<-started
 	until(t, 10*time.Second, "a to step down", func() bool { return clock.at.Load() != 0 })
+	// The step-down timer stops the term before it writes its line, from its
+	// own goroutine: let the bubble settle so the line is there to assert.
+	synctest.Wait()
 	if after := clock.stopped().Sub(fs.sent()); after > leaseTTL-leaseTTL/12 {
 		t.Errorf("a stopped %s after the acquire was sent: its lease expires at %s and less than half the TTL/6 skew margin was left",
 			after, leaseTTL)
