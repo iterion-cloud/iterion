@@ -138,8 +138,8 @@ or stop the runner by the `runner_pid` the answer gives.
 Other requests can proceed while `local_run` waits. Keep reading stdout
 as you send requests so replies do not accumulate. Match replies by
 request ID, as calls can finish out of order. To stop waiting, send
-[`notifications/cancelled`](https://modelcontextprotocol.io/specification/2024-11-05/basic/utilities/cancellation)
-with the call's ID in `params.requestId`. A cancelled call receives no
+`notifications/cancelled` with the call's ID in `params.requestId`
+(MCP 2024-11-05, Cancellation). A cancelled call receives no
 reply unless completion won the race. A runner already started keeps
 running. To retain its ID and PID, use `start_timeout: "0"` and poll
 `local_run_get`. Use `local_run_cancel` to stop a run after its birth.
