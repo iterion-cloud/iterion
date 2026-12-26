@@ -3,8 +3,12 @@ package cloudpublisher
 import (
 	"context"
 	"fmt"
+	"io"
+	"os"
+	"strings"
 	"time"
 
+	"github.com/iterion-cloud/iterion/internal/envtrust"
 	"github.com/iterion-cloud/iterion/pkg/bundle"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 	"github.com/iterion-cloud/iterion/pkg/queue"
@@ -197,23 +201,80 @@ func (b *launchBirth) complete(ctx context.Context, runs store.RunStore, prior *
 // A queued launch's bound keeps ctx's cancellation: its publication observes
 // the request, as a legacy launch's does. A request cancelled after the commit
 // refuses that bound (the binding reads ctx.Err()) and never rollback, so the
-// rollback still reaches the row. A park's bound is rollback: a park needs no
-// request past its commit (a legacy launch persists its park in that commit),
-// so a request cancelled after the commit refuses none of the park's own
-// writes (the attachments' promotion, and on a store without a capacity park
-// the status write and the retry's arming), and the park stands with its
-// retry armed.
+// rollback still reaches the row. A park's bound is rollback under a deadline
+// (parkPhase3): a park needs no request past its commit (a legacy launch
+// persists its park in that commit), so a request cancelled after the commit
+// refuses none of the park's own writes (the attachments' promotion, and on a
+// store without a capacity park the status write and the retry's arming), and
+// the park stands with its retry armed. The park's phase 3 is bounded all the
+// same: by the request's deadline when it has one, and always by
+// ITERION_LAUNCH_PARK_TIMEOUT (launchParkTimeout), so a hung blob store or a
+// stalled store write cannot hold the launch past it. A phase 3 past its
+// deadline fails the launch as any failed step of its phase 3 does, and
+// rollback, which carries no deadline, still reaches the row.
 func bornContexts(ctx context.Context, born *store.Run, park bool) (bound, rollback context.Context, err error) {
 	if rollback, err = bornContext(context.WithoutCancel(ctx), born); err != nil {
 		return nil, nil, err
 	}
 	if park {
-		return rollback, rollback, nil
+		return parkPhase3(ctx, rollback), rollback, nil
 	}
 	if bound, err = bornContext(ctx, born); err != nil {
 		return nil, rollback, err
 	}
 	return bound, rollback, nil
+}
+
+// launchParkTimeoutEnv names the operator's bound on an Exact park's phase 3
+// (parkPhase3), a positive Go duration.
+const launchParkTimeoutEnv = "ITERION_LAUNCH_PARK_TIMEOUT"
+
+// defaultLaunchParkTimeout is the bound on an Exact park's phase 3 when the
+// operator sets none. It is the default of
+// ITERION_SANDBOX_WORKSPACE_COPY_TIMEOUT, the platform's bound on copying a
+// run's input files to where the run reads them: the promotion of a launch's
+// staged uploads onto its run, the longest write of a park's phase 3, is that
+// copy for the files a launch names.
+const defaultLaunchParkTimeout = 15 * time.Minute
+
+// parkPhase3 is the context of an Exact park's phase 3: rollback (the launch
+// bound to its birth, without the request's cancellation) under a deadline,
+// measured from the commit. The deadline is the request's own when it has
+// one, capped by launchParkTimeout. No caller ends phase 3 before its
+// deadline (the launch hands its contexts to its deferred rollback and
+// returns): the deadline ends it, which stops the deadline's timer, and
+// release, registered on that end, is called then.
+func parkPhase3(request, rollback context.Context) context.Context {
+	deadline := time.Now().Add(launchParkTimeout(os.Stderr))
+	if d, ok := request.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	phase3, release := context.WithDeadline(rollback, deadline)
+	context.AfterFunc(phase3, release)
+	return phase3
+}
+
+// launchParkTimeout is the bound on an Exact park's phase 3, read at each
+// park: the operator's ITERION_LAUNCH_PARK_TIMEOUT as the process inherited it
+// (envtrust.Inherited: a project .env does not set it), or
+// defaultLaunchParkTimeout. A value that is not a positive Go duration is
+// reported on w, and the default applies.
+func launchParkTimeout(w io.Writer) time.Duration {
+	return resolveLaunchParkTimeout(envtrust.Inherited(launchParkTimeoutEnv), w)
+}
+
+// resolveLaunchParkTimeout reads raw as launchParkTimeout does.
+func resolveLaunchParkTimeout(raw string, w io.Writer) time.Duration {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return defaultLaunchParkTimeout
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d <= 0 {
+		fmt.Fprintf(w, "iterion: %s=%q is not a positive Go duration — an Exact park's phase 3 keeps the default bound %s\n", launchParkTimeoutEnv, raw, defaultLaunchParkTimeout)
+		return defaultLaunchParkTimeout
+	}
+	return d
 }
 
 // bornContext is ctx bound to the run a birth committed: its data header
