@@ -67,9 +67,10 @@ var routingVariables = []string{"CI_SMALL_RUNNER", "CI_LARGE_RUNNER", "CI_HEAVY_
 // native_exec_runner_test.go; GitHub-hosted jobs are not listed.
 var runnerClasses = map[string]map[string]string{
 	"../../.github/workflows/tests.yml": {
-		"test-unit": largeRunner,
-		"studio":    largeRunner,
-		"golangci":  largeRunner,
+		"test-unit":            largeRunner,
+		"windows-test-compile": largeRunner,
+		"studio":               largeRunner,
+		"golangci":             largeRunner,
 
 		"race-shard":        heavyRunner,
 		"test-e2e":          heavyRunner,
@@ -364,11 +365,12 @@ var heldChecks = map[string]bool{
 //     RequiredAggregator) — an orphan leg is red on its own job only, and
 //     no required check carries its verdict.
 var gatedJobs = map[string]bool{
-	"test-unit":        true,
-	"test-e2e":         true,
-	"studio":           true,
-	"test-native-exec": true,
-	"race-shard":       true,
+	"test-unit":            true,
+	"windows-test-compile": true,
+	"test-e2e":             true,
+	"studio":               true,
+	"test-native-exec":     true,
+	"race-shard":           true,
 }
 
 // fullSuite is true wherever the heavy layer runs: on every event that is

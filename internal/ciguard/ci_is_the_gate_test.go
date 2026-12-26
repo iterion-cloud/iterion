@@ -35,21 +35,22 @@ var checkTasksWitnessedBySteps = map[string]struct {
 	runs []string
 	why  string
 }{
-	"test":                {"test-unit", []string{`go test -mod=vendor -count=1 -timeout 1500s -skip "$quarantine" $pkgs`}, "the same `go test`, sharded, with the flake quarantine and CI=true (the row's residual)"},
-	"vet":                 {"test-unit", []string{"go vet -mod=vendor ./..."}, "the same analysis, on the last shard"},
-	"map:check":           {"test-unit", []string{"TestGeneratedMapsAreFresh"}, "its tests run in the freshness step and in the shards"},
-	"dsl:check":           {"test-unit", []string{"TestGeneratedDSLDocsAreFresh"}, "its tests run in the freshness step and in the shards"},
-	"skills:check":        {"test-unit", []string{`go test -mod=vendor -count=1 -timeout 1500s -skip "$quarantine" $pkgs`}, "its tests (internal/skillshare) run in the shards"},
-	"test:goldens":        {"test-unit", []string{`go test -mod=vendor -count=1 -timeout 1500s -skip "$quarantine" $pkgs`}, "its tests (pkg/botreplay) run in the shards"},
-	"fmt":                 {"test-unit", []string{"gofmt -l"}, "CI reports what `go fmt` would rewrite, without rewriting the tree it judges"},
-	"lint":                {"golangci", []string{"golangci-lint run --timeout 15m"}, "the same golangci-lint analysis and config; its `vet` dependency runs in test-unit"},
-	"studio:deps":         {"studio", []string{"pnpm install --frozen-lockfile --prefer-offline"}, "frozen in CI (the row's residual)"},
-	"studio:lint":         {"studio", []string{"pnpm exec eslint ."}, "the same eslint"},
-	"studio:typecheck":    {"studio", []string{"pnpm exec tsc -b"}, "the same tsc build mode"},
-	"studio:test":         {"studio", []string{"pnpm exec vitest run"}, "the same vitest run"},
-	"openapi:check:dry":   {"studio", []string{"go run -mod=vendor ./cmd/iterion openapi -o openapi.json"}, "CI regenerates in place and diffs the worktree"},
-	"chart:check-version": {"studio", []string{`CHART_APP=$(awk '/^appVersion:/ {gsub(/"/,""); print $2; exit}' charts/iterion/Chart.yaml)`}, "the job's chart version drift step mirrors it"},
-	"chart:check":         {"helm-lint", []string{"sh scripts/chart-check-deps.sh charts/iterion", "helm lint charts/iterion -f charts/iterion/values-dev.yaml", "helm lint charts/iterion -f charts/iterion/values-prod.yaml --strict", "ITERION_CHART_RENDER_REQUIRE=1 go test -mod=vendor -count=1 -run 'TestChart' ./charts/iterion/"}, "one step per command of the task (the row's residual)"},
+	"test":                 {"test-unit", []string{`go test -mod=vendor -count=1 -timeout 1500s -skip "$quarantine" $pkgs`}, "the same `go test`, sharded, with the flake quarantine and CI=true (the row's residual)"},
+	"test:windows:compile": {"windows-test-compile", []string{`go test -mod=vendor -count=1 -timeout 1800s -run '^TestWindowsTestBinariesCompileForWindows$' ./internal/ciguard`}, "the same `go test`; the job env sets CGO_ENABLED=0 and the job switch the task prefixes"},
+	"vet":                  {"test-unit", []string{"go vet -mod=vendor ./..."}, "the same analysis, on the last shard"},
+	"map:check":            {"test-unit", []string{"TestGeneratedMapsAreFresh"}, "its tests run in the freshness step and in the shards"},
+	"dsl:check":            {"test-unit", []string{"TestGeneratedDSLDocsAreFresh"}, "its tests run in the freshness step and in the shards"},
+	"skills:check":         {"test-unit", []string{`go test -mod=vendor -count=1 -timeout 1500s -skip "$quarantine" $pkgs`}, "its tests (internal/skillshare) run in the shards"},
+	"test:goldens":         {"test-unit", []string{`go test -mod=vendor -count=1 -timeout 1500s -skip "$quarantine" $pkgs`}, "its tests (pkg/botreplay) run in the shards"},
+	"fmt":                  {"test-unit", []string{"gofmt -l"}, "CI reports what `go fmt` would rewrite, without rewriting the tree it judges"},
+	"lint":                 {"golangci", []string{"golangci-lint run --timeout 15m"}, "the same golangci-lint analysis and config; its `vet` dependency runs in test-unit"},
+	"studio:deps":          {"studio", []string{"pnpm install --frozen-lockfile --prefer-offline"}, "frozen in CI (the row's residual)"},
+	"studio:lint":          {"studio", []string{"pnpm exec eslint ."}, "the same eslint"},
+	"studio:typecheck":     {"studio", []string{"pnpm exec tsc -b"}, "the same tsc build mode"},
+	"studio:test":          {"studio", []string{"pnpm exec vitest run"}, "the same vitest run"},
+	"openapi:check:dry":    {"studio", []string{"go run -mod=vendor ./cmd/iterion openapi -o openapi.json"}, "CI regenerates in place and diffs the worktree"},
+	"chart:check-version":  {"studio", []string{`CHART_APP=$(awk '/^appVersion:/ {gsub(/"/,""); print $2; exit}' charts/iterion/Chart.yaml)`}, "the job's chart version drift step mirrors it"},
+	"chart:check":          {"helm-lint", []string{"sh scripts/chart-check-deps.sh charts/iterion", "helm lint charts/iterion -f charts/iterion/values-dev.yaml", "helm lint charts/iterion -f charts/iterion/values-prod.yaml --strict", "ITERION_CHART_RENDER_REQUIRE=1 go test -mod=vendor -count=1 -run 'TestChart' ./charts/iterion/"}, "one step per command of the task (the row's residual)"},
 }
 
 // checkTasksNoRequiredCheckRuns names the `check` tasks that no required

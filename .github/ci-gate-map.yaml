@@ -66,17 +66,17 @@ jobs:
     checks: 1
     disposition: unexpressible
     reason: >-
-      a pure aggregator — its only step reads test-unit, test-e2e, studio and
-      test-native-exec's `result` from the workflow context and fails if any is
+      a pure aggregator — its only step reads test-unit, windows-test-compile,
+      test-e2e, studio and test-native-exec's `result` and fails if any is
       not success. There is nothing to reproduce: what it aggregates is those
-      four legs, whose own rows carry the members. Running their members IS
+      five legs, whose own rows carry the members. Running their members IS
       running this. On a light push — a push heavy-gate decided light — it
       accepts `skipped` from test-e2e, which runs on the debounced push
       instead; on every pull request that asked for CI (#4102), a heavy push,
       the nightly and a dispatch a skipped leg is red (#3737). On a pull request
       that did not ask for CI — no `ci:run` or `ci:full` label, neither a
       bot's nor a fork's — it fails by policy (#3738).
-    aggregates: [test-unit, test-e2e, studio, test-native-exec]
+    aggregates: [test-unit, windows-test-compile, test-e2e, studio, test-native-exec]
 
   race:
     required: pending
@@ -144,6 +144,18 @@ jobs:
       templates:dispatch-bots:check` verbatim (ADR-189 D1), and every shard
       populates the dispatcher catalogue first, as `task test`'s dependency
       `task templates:dispatch-bots` does (race-shard does too).
+
+  windows-test-compile:
+    required: no
+    feeds: test
+    checks: 1
+    disposition: partial
+    members: ["test:windows:compile"]
+    residual: >-
+      the member runs the same Windows test-binary compile with the same tag
+      passes and timeout, but CI runs it on its selected runner after setup-go,
+      with CI=true and no local Go build cache. Runner load and that cold
+      compilation are witnessed by the job, not the local member.
 
   test-e2e:
     required: no

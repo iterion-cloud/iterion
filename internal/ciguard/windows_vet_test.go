@@ -16,6 +16,8 @@ import (
 // GOFLAGS=-overlay=... reaches the child `go vet` too.
 var windowsVetEnv = []string{"GOOS=windows", "GOARCH=amd64", "CGO_ENABLED=0"}
 
+const windowsTestCompileJobEnv = "ITERION_WINDOWS_TEST_COMPILE_JOB"
+
 // TestWindowsTestBinariesCompileForWindows type-checks for Windows, from
 // Linux, the test binaries of every package the lane runs (with each run's
 // build tags) and of every package windowsLaneNotPorted keeps out of the
@@ -24,12 +26,15 @@ var windowsVetEnv = []string{"GOOS=windows", "GOARCH=amd64", "CGO_ENABLED=0"}
 // tags (withExactPass): `go vet -mod=vendor` with GOOS=windows and
 // CGO_ENABLED=0. A test file that compiles on Unix alone — an int
 // descriptor where Windows wants a syscall.Handle, a syscall.Mkfifo without a
-// `!windows` constraint — fails here, in the required unit tests, instead of
+// `!windows` constraint — fails in the required windows-test-compile job, instead of
 // reaching the advisory lane as `[build failed]` or, in a package the lane
 // does not run yet, nothing at all (#4586). The packages whose test binary
 // does not compile for Windows (notPortedBuild) are left out until their
 // port.
 func TestWindowsTestBinariesCompileForWindows(t *testing.T) {
+	if os.Getenv(windowsTestCompileJobEnv) != "1" {
+		t.Skip("Windows test binary compile runs in the dedicated windows-test-compile CI job")
+	}
 	// These two packages have no Windows-only files to put them on
 	// the lane's list, but both used Unix-only syscalls in tests (#4638).
 	byTags := map[string][]string{"": {"./internal/ciguard", "./pkg/runtime"}}
