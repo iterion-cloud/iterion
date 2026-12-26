@@ -11,6 +11,57 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
+func TestGenericEditPreservesWriteConditions(t *testing.T) {
+	type editor interface {
+		GenericSecretStore
+		UpdateIfFingerprint(context.Context, GenericSecret, string) error
+	}
+	check := func(t *testing.T, st editor) {
+		t.Helper()
+		ctx := store.WithTenant(t.Context(), "a")
+		other := store.WithTenant(t.Context(), "b")
+		row := GenericSecret{ID: "one", Name: "old", ScopeTeamID: "a", Fingerprint: "first", AllowedHosts: []string{"example.test"}}
+		if err := st.Create(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+		at := time.Unix(100, 0).UTC()
+		if err := st.MarkUsed(ctx, row.ID, at); err != nil {
+			t.Fatal(err)
+		}
+		// The edit still clears omitted optional fields and takes the
+		// tenant from the store context, not the incoming document.
+		row.Name, row.Fingerprint, row.AllowedHosts, row.TenantID = "new", "second", nil, "ignored"
+		if err := st.UpdateIfFingerprint(ctx, row, "first"); err != nil {
+			t.Fatal(err)
+		}
+		row.Name = "refused"
+		if err := st.UpdateIfFingerprint(ctx, row, "first"); !errors.Is(err, ErrGenericSecretConflict) {
+			t.Fatalf("stale edit: %v", err)
+		}
+		if err := st.UpdateIfFingerprint(other, row, "second"); !errors.Is(err, ErrGenericSecretNotFound) {
+			t.Fatalf("wrong tenant: %v", err)
+		}
+		if err := st.MarkUsed(other, row.ID, at.Add(time.Hour)); err != nil && !errors.Is(err, ErrGenericSecretNotFound) {
+			t.Fatal(err)
+		}
+		got, err := st.Get(ctx, row.ID)
+		if err != nil || got.Name != "new" || got.TenantID != "a" || len(got.AllowedHosts) != 0 || got.LastUsedAt == nil || !got.LastUsedAt.Equal(at) {
+			t.Fatalf("edit or unrelated touch changed the wrong fields (err %v)", err)
+		}
+		if err := st.Delete(ctx, row.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.UpdateIfFingerprint(ctx, row, "second"); !errors.Is(err, ErrGenericSecretNotFound) {
+			t.Fatalf("deleted record: %v", err)
+		}
+	}
+	t.Run("memory", func(t *testing.T) { check(t, NewMemoryGenericSecretStore()) })
+	t.Run("mongo", func(t *testing.T) {
+		keys, _ := mongoKeyStore(t)
+		check(t, NewMongoGenericSecretStore(keys.coll.Database()))
+	})
+}
+
 func TestStoredWriteMemory(t *testing.T) {
 	storedWriteContract(t, t.Context(), NewMemoryApiKeyStore(), NewMemoryGenericSecretStore(), credentialtx.SharedMemory().Run)
 }

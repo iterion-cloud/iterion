@@ -192,7 +192,6 @@ func (s *MongoStore) Update(ctx context.Context, c Connection) error {
 	c.SealedPayload = keptCredential(prev, c)
 	c.CreatedAt = prev.CreatedAt
 	c.UpdatedAt = nextStamp(prev.UpdatedAt, s.clock())
-	c.LastUsedAt = prev.LastUsedAt
 	// The precondition is IN THE FILTER as well as checked above, and that is
 	// the half the other twins get from their lock: between the Get and this
 	// write another replica can land its own replace, and a compare in Go
@@ -202,7 +201,7 @@ func (s *MongoStore) Update(ctx context.Context, c Connection) error {
 	//
 	// A zero match after a SUCCESSFUL Get is therefore a conflict, never a
 	// missing record: the id and the tenant were just proven to match.
-	return mongoutil.ReplaceOneChecked(ctx, s.coll,
+	return mongoutil.ReplaceKeepingLastUsed(ctx, s.coll,
 		bson.M{"_id": c.ID, "tenant_id": c.TenantID, "updated_at": expected},
 		mongoDoc{Connection: c, AliasNorm: aliasNorm(c.Alias)},
 		ErrExists, ErrConflict, "connection: update")

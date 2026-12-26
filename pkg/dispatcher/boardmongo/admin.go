@@ -4,14 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/iterion-cloud/iterion/pkg/dispatcher/tracker"
 	"slices"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
 	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/tracker"
+	"github.com/iterion-cloud/iterion/pkg/internal/mongoutil"
+	"github.com/iterion-cloud/iterion/pkg/internal/storekit"
 )
 
 // This file makes *Store satisfy native.BoardAdmin — the board-CONFIG
@@ -56,10 +59,26 @@ func (s *Store) cascadeListAll(parent context.Context) ([]native.Issue, error) {
 	return s.listAll(ctx)
 }
 
-func (s *Store) cascadeReplace(parent context.Context, iss *native.Issue, changed ...string) error {
-	ctx, cancel := callCtx(parent)
-	defer cancel()
-	return s.replace(ctx, iss, changed...)
+// Stop on a concurrent change to the part of the card being migrated.
+// The configuration CAS alone cannot protect a snapshot of another document.
+func (s *Store) cascadeReplace(parent context.Context, iss *native.Issue, guard bson.M, changed string) (bool, error) {
+	if !iss.CreatedAt.IsZero() {
+		guard["issue.createdat"] = iss.CreatedAt
+	}
+	matched, err := s.cascadeReplaceGuarded(parent, iss, guard, changed)
+	if err != nil || matched {
+		return matched, err
+	}
+	// A deleted card no longer needs migrating. Skip it without counting
+	// it or emitting an update. A live card lost the comparison.
+	_, err = s.cascadeGet(parent, iss.ID)
+	if errors.Is(err, tracker.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return false, native.ErrBoardConflict
 }
 
 func (s *Store) cascadeReplaceGuarded(parent context.Context, iss *native.Issue, guard bson.M, changed ...string) (bool, error) {
@@ -81,18 +100,44 @@ func (s *Store) cascadeGet(parent context.Context, id string) (*native.Issue, er
 // contrast, emits the bare EvtBoardUpdated — so the config ops must not route
 // through it or they'd double-emit.
 //
-// parent is the caller's scope, not the write's budget: the single ReplaceOne
-// gets its own opTimeout so a config mutator that also runs a cascade prices
-// this write like any other round-trip.
-func (s *Store) persistBoard(parent context.Context, b *native.Board) error {
+// Compare the version from readBoard, never UpdatedAt (BSON stores only
+// milliseconds). A first edit inserts, a legacy edit compares against version
+// zero. Never replay a cascade: a delete may already have migrated cards.
+func (s *Store) persistBoard(parent context.Context, b *native.Board, version *boardRevision) error {
+	return s.writeBoard(parent, b, version, true)
+}
+
+func (s *Store) writeBoard(parent context.Context, b *native.Board, version *boardRevision, schemaEdit bool) error {
 	if err := b.Validate(); err != nil {
 		return err
 	}
 	b.UpdatedAt = time.Now().UTC()
 	ctx, cancel := callCtx(parent)
 	defer cancel()
-	if _, err := s.config.ReplaceOne(ctx, bson.M{"_id": s.tenant}, configDoc{Tenant: s.tenant, Board: *b}, options.Replace().SetUpsert(true)); err != nil {
+	doc := configDoc{Tenant: s.tenant, Board: *b}
+	if version != nil {
+		doc.Revision = *version
+	}
+	doc.Revision.Version++
+	if schemaEdit {
+		doc.Revision.Schema++
+	}
+	if version == nil {
+		_, err := s.config.InsertOne(ctx, doc)
+		if mongoutil.IsDuplicateKey(err) {
+			return native.ErrBoardConflict
+		}
+		if err != nil {
+			return fmt.Errorf("boardmongo: insert board: %w", err)
+		}
+		return nil
+	}
+	res, err := s.config.ReplaceOne(ctx, storekit.VersionCAS(s.tenant, version.Version), doc)
+	if err != nil {
 		return fmt.Errorf("boardmongo: persist board: %w", err)
+	}
+	if res.MatchedCount == 0 {
+		return native.ErrBoardConflict
 	}
 	return nil
 }
@@ -105,11 +150,7 @@ func (s *Store) persistBoard(parent context.Context, b *native.Board) error {
 // migrateState rewrites every tenant issue in state `from` to `to`, emitting
 // one EvtIssueState per touched issue with the given reason. Mirrors native's
 // migrateStateLocked, including the per-issue partial-progress contract.
-func (s *Store) migrateState(parent context.Context, from, to, reason string) (int, error) {
-	all, err := s.cascadeListAll(parent)
-	if err != nil {
-		return 0, cascadeErrf(0, "", "state migration", "read the board", err)
-	}
+func (s *Store) migrateState(parent context.Context, all []native.Issue, from, to, reason string) (int, error) {
 	touched := 0
 	for i := range all {
 		iss := all[i]
@@ -119,9 +160,14 @@ func (s *Store) migrateState(parent context.Context, from, to, reason string) (i
 		iss.State = to
 		iss.StateReason = reason
 		iss.UpdatedAt = time.Now().UTC()
-		if err := s.cascadeReplace(parent, &iss, "state"); err != nil {
+		wrote, err := s.cascadeReplace(parent, &iss, bson.M{"issue.state": from}, "state")
+		if err != nil {
 			return touched, cascadeErrf(touched, iss.ID, "state migration", "write", err)
 		}
+		if !wrote {
+			continue
+		}
+		touched++
 		if err := s.emit(native.Event{
 			Type:    native.EvtIssueState,
 			IssueID: iss.ID,
@@ -129,7 +175,6 @@ func (s *Store) migrateState(parent context.Context, from, to, reason string) (i
 		}); err != nil {
 			return touched, cascadeErrf(touched, iss.ID, "state migration", "record the event for", err)
 		}
-		touched++
 	}
 	return touched, nil
 }
@@ -146,6 +191,77 @@ func cascadeErrf(touched int, card, op, what string, err error) error {
 	return fmt.Errorf("boardmongo: %s stopped after %d card(s): could not %s %s: %w", op, touched, what, card, err)
 }
 
+// A card created or moved after the walk's snapshot can still reference
+// the old name. Check without loading another copy of the whole board.
+func (s *Store) checkVacated(kind, name string) error {
+	filter := bson.M{"tenant_id": s.tenant}
+	if kind == "state" {
+		filter["issue.state"] = name
+	} else {
+		// Field names are literal keys, including dots and leading dollars.
+		value := bson.M{"$getField": bson.M{
+			"field": bson.M{"$literal": name},
+			"input": bson.M{"$ifNull": bson.A{"$issue.fields", bson.M{}}},
+		}}
+		filter["$expr"] = bson.M{"$ne": bson.A{bson.M{"$type": value}, "missing"}}
+	}
+	ctx, cancel := ctxWithTimeout()
+	defer cancel()
+	err := s.issues.FindOne(ctx, filter, options.FindOne().SetProjection(bson.M{"_id": 1})).Err()
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return native.ErrBoardConflict
+}
+
+// A rename can publish its configuration and then lose the destination
+// to another writer before its walk finishes. Comparing definitions would
+// miss removal followed by reuse of the same name.
+func (s *Store) checkRename(previous *boardRevision, kind, from string, touched int, complete bool) error {
+	current, revision, err := s.readBoard()
+	if err != nil {
+		return err
+	}
+	expected := int64(1)
+	if previous != nil {
+		expected += previous.Schema
+	}
+	if revision == nil || (touched > 0 && revision.Schema != expected) {
+		return native.ErrBoardConflict
+	}
+	if !complete {
+		// An interrupted walk can still have old cards. The schema check
+		// above remains meaningful even when recording a card event fails.
+		return nil
+	}
+	if (kind == "state" && current.StateByName(from) != nil) || (kind == "field" && current.FieldByName(from) != nil) {
+		// Once vacated, the name can have legitimate new cards.
+		return nil
+	}
+	return s.checkVacated(kind, from)
+}
+
+func (s *Store) finishRename(previous *boardRevision, kind, from, to string, touched int, err error) error {
+	if err == nil || (touched > 0 && !errors.Is(err, native.ErrBoardConflict)) {
+		if checkErr := s.checkRename(previous, kind, from, touched, err == nil); checkErr != nil {
+			err = errors.Join(err, checkErr)
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("boardmongo: %s %q renamed to %q, check migration after %d card(s): %w", kind, from, to, touched, err)
+	}
+	if err := s.emit(native.Event{
+		Type:    native.EvtBoardUpdated,
+		Payload: map[string]any{"op": kind + "_rename", "from": from, "to": to},
+	}); err != nil {
+		return fmt.Errorf("boardmongo: %s %q renamed to %q (%d card(s) migrated), recording the event failed: %w", kind, from, to, touched, err)
+	}
+	return nil
+}
+
 // AddState appends a new column to the board. Rejects an empty or duplicate
 // name. No issue migration. Mirrors native.Store.AddState.
 func (s *Store) AddState(st native.State) error {
@@ -154,15 +270,18 @@ func (s *Store) AddState(st native.State) error {
 	}
 	ctx, cancel := ctxWithTimeout()
 	defer cancel()
-	board, err := s.Board()
+	board, version, err := s.readBoard()
 	if err != nil {
 		return err
 	}
 	if board.StateByName(st.Name) != nil {
 		return fmt.Errorf("boardmongo: state %q already exists", st.Name)
 	}
+	if err := s.checkVacated("state", st.Name); err != nil {
+		return err
+	}
 	board.States = append(board.States, st)
-	if err := s.persistBoard(ctx, board); err != nil {
+	if err := s.persistBoard(ctx, board, version); err != nil {
 		return err
 	}
 	return s.emit(native.Event{
@@ -183,7 +302,7 @@ func (s *Store) RenameState(from, to string) (int, error) {
 		return 0, nil
 	}
 	sweep := sweepCtx()
-	board, err := s.Board()
+	board, version, err := s.readBoard()
 	if err != nil {
 		return 0, err
 	}
@@ -194,18 +313,23 @@ func (s *Store) RenameState(from, to string) (int, error) {
 	if board.StateByName(to) != nil {
 		return 0, fmt.Errorf("boardmongo: target state %q already exists; delete-with-migrate to merge columns", to)
 	}
+	// Read the cards before publishing the name change. A second editor
+	// can reuse the old name immediately after the config write.
+	all, err := s.cascadeListAll(sweep)
+	if err != nil {
+		return 0, cascadeErrf(0, "", "state migration", "read the board", err)
+	}
+	for i := range all {
+		if all[i].State == to {
+			return 0, cascadeErrf(0, all[i].ID, tracker.ReasonStateRename, "reuse destination on", native.ErrBoardConflict)
+		}
+	}
 	board.States[idx].Name = to
-	if err := s.persistBoard(sweep, board); err != nil {
+	if err := s.persistBoard(sweep, board, version); err != nil {
 		return 0, err
 	}
-	touched, err := s.migrateState(sweep, from, to, tracker.ReasonStateRename)
-	if err != nil {
-		return touched, err
-	}
-	return touched, s.emit(native.Event{
-		Type:    native.EvtBoardUpdated,
-		Payload: map[string]any{"op": "state_rename", "from": from, "to": to},
-	})
+	touched, err := s.migrateState(sweep, all, from, to, tracker.ReasonStateRename)
+	return touched, s.finishRename(version, "state", from, to, touched, err)
 }
 
 // DeleteState removes a column. If it still holds issues, migrateTo must name
@@ -214,7 +338,7 @@ func (s *Store) RenameState(from, to string) (int, error) {
 // Mirrors native.Store.DeleteState.
 func (s *Store) DeleteState(name, migrateTo string) (int, error) {
 	sweep := sweepCtx()
-	board, err := s.Board()
+	board, version, err := s.readBoard()
 	if err != nil {
 		return 0, err
 	}
@@ -255,20 +379,26 @@ func (s *Store) DeleteState(name, migrateTo string) (int, error) {
 		if err := native.ReopenMigrationAllowed(board, ptrs, name, migrateTo); err != nil {
 			return 0, err
 		}
-		touched, err = s.migrateState(sweep, name, migrateTo, tracker.ReasonStateDelete)
+		touched, err = s.migrateState(sweep, all, name, migrateTo, tracker.ReasonStateDelete)
 		if err != nil {
 			return touched, err
 		}
 	}
 	idx := stateIndex(board, name)
-	board.States = append(board.States[:idx], board.States[idx+1:]...)
-	if err := s.persistBoard(sweep, board); err != nil {
-		return touched, err
+	if err := s.checkVacated("state", name); err != nil {
+		return touched, cascadeErrf(touched, "", "state delete", "confirm migration", err)
 	}
-	return touched, s.emit(native.Event{
+	board.States = append(board.States[:idx], board.States[idx+1:]...)
+	if err := s.persistBoard(sweep, board, version); err != nil {
+		return touched, cascadeErrf(touched, "", "state delete", "persist the board", err)
+	}
+	if err := s.emit(native.Event{
 		Type:    native.EvtBoardUpdated,
 		Payload: map[string]any{"op": "state_delete", "state": name, "migrate_to": migrateTo},
-	})
+	}); err != nil {
+		return touched, fmt.Errorf("boardmongo: state %q deleted (%d card(s) migrated), recording the event failed: %w", name, touched, err)
+	}
+	return touched, nil
 }
 
 // UpdateState edits a column's display/color/eligible/terminal flags. Never
@@ -276,7 +406,7 @@ func (s *Store) DeleteState(name, migrateTo string) (int, error) {
 func (s *Store) UpdateState(name string, p native.StatePatch) error {
 	ctx, cancel := ctxWithTimeout()
 	defer cancel()
-	board, err := s.Board()
+	board, version, err := s.readBoard()
 	if err != nil {
 		return err
 	}
@@ -297,7 +427,7 @@ func (s *Store) UpdateState(name string, p native.StatePatch) error {
 	if p.Terminal != nil {
 		st.Terminal = *p.Terminal
 	}
-	if err := s.persistBoard(ctx, board); err != nil {
+	if err := s.persistBoard(ctx, board, version); err != nil {
 		return err
 	}
 	return s.emit(native.Event{
@@ -312,7 +442,7 @@ func (s *Store) UpdateState(name string, p native.StatePatch) error {
 func (s *Store) ReorderStates(order []string) error {
 	ctx, cancel := ctxWithTimeout()
 	defer cancel()
-	board, err := s.Board()
+	board, version, err := s.readBoard()
 	if err != nil {
 		return err
 	}
@@ -321,7 +451,7 @@ func (s *Store) ReorderStates(order []string) error {
 		return err
 	}
 	board.States = reordered
-	if err := s.persistBoard(ctx, board); err != nil {
+	if err := s.persistBoard(ctx, board, version); err != nil {
 		return err
 	}
 	return s.emit(native.Event{
@@ -338,11 +468,7 @@ func (s *Store) ReorderStates(order []string) error {
 // applyFieldRewrite rewrites each tenant issue's Fields map via transform,
 // persisting + emitting EvtIssueUpdated per changed issue. Mirrors native's
 // applyFieldRewriteLocked, including the partial-progress contract.
-func (s *Store) applyFieldRewrite(parent context.Context, transform func(fields map[string]any) (map[string]any, bool), reason string) (int, error) {
-	all, err := s.cascadeListAll(parent)
-	if err != nil {
-		return 0, cascadeErrf(0, "", reason, "read the board", err)
-	}
+func (s *Store) applyFieldRewrite(parent context.Context, all []native.Issue, transform func(fields map[string]any) (map[string]any, bool), reason string) (int, error) {
 	touched := 0
 	for i := range all {
 		iss := all[i]
@@ -353,11 +479,22 @@ func (s *Store) applyFieldRewrite(parent context.Context, transform func(fields 
 		if !changed {
 			continue
 		}
+		// BSON compares documents in key order. Compare the entries as
+		// a set so re-encoding a Go map cannot create a false conflict.
+		guard := bson.M{"$expr": bson.M{"$setEquals": bson.A{
+			bson.M{"$objectToArray": bson.M{"$ifNull": bson.A{"$issue.fields", bson.M{}}}},
+			bson.M{"$objectToArray": bson.M{"$literal": iss.Fields}},
+		}}}
 		iss.Fields = nextFields
 		iss.UpdatedAt = time.Now().UTC()
-		if err := s.cascadeReplace(parent, &iss, "fields"); err != nil {
+		wrote, err := s.cascadeReplace(parent, &iss, guard, "fields")
+		if err != nil {
 			return touched, cascadeErrf(touched, iss.ID, reason, "write", err)
 		}
+		if !wrote {
+			continue
+		}
+		touched++
 		if err := s.emit(native.Event{
 			Type:    native.EvtIssueUpdated,
 			IssueID: iss.ID,
@@ -365,7 +502,6 @@ func (s *Store) applyFieldRewrite(parent context.Context, transform func(fields 
 		}); err != nil {
 			return touched, cascadeErrf(touched, iss.ID, reason, "record the event for", err)
 		}
-		touched++
 	}
 	return touched, nil
 }
@@ -379,15 +515,18 @@ func (s *Store) AddField(f native.Field) error {
 	}
 	ctx, cancel := ctxWithTimeout()
 	defer cancel()
-	board, err := s.Board()
+	board, version, err := s.readBoard()
 	if err != nil {
 		return err
 	}
 	if board.FieldByName(f.Name) != nil {
 		return fmt.Errorf("boardmongo: field %q already exists", f.Name)
 	}
+	if err := s.checkVacated("field", f.Name); err != nil {
+		return err
+	}
 	board.Fields = append(board.Fields, f)
-	if err := s.persistBoard(ctx, board); err != nil {
+	if err := s.persistBoard(ctx, board, version); err != nil {
 		return err
 	}
 	return s.emit(native.Event{
@@ -402,7 +541,7 @@ func (s *Store) AddField(f native.Field) error {
 func (s *Store) UpdateField(name string, p native.FieldPatch) error {
 	ctx, cancel := ctxWithTimeout()
 	defer cancel()
-	board, err := s.Board()
+	board, version, err := s.readBoard()
 	if err != nil {
 		return err
 	}
@@ -423,7 +562,7 @@ func (s *Store) UpdateField(name string, p native.FieldPatch) error {
 	if p.EnumValues != nil {
 		f.EnumValues = *p.EnumValues
 	}
-	if err := s.persistBoard(ctx, board); err != nil {
+	if err := s.persistBoard(ctx, board, version); err != nil {
 		return err
 	}
 	return s.emit(native.Event{
@@ -443,7 +582,7 @@ func (s *Store) RenameField(from, to string) (int, error) {
 		return 0, nil
 	}
 	sweep := sweepCtx()
-	board, err := s.Board()
+	board, version, err := s.readBoard()
 	if err != nil {
 		return 0, err
 	}
@@ -454,11 +593,23 @@ func (s *Store) RenameField(from, to string) (int, error) {
 	if board.FieldByName(to) != nil {
 		return 0, fmt.Errorf("boardmongo: target field %q already exists", to)
 	}
+	// As in RenameState, bind the migration to the old configuration.
+	// Another rename may have freed the destination in the schema but
+	// still be moving its values. Never overwrite one of those values.
+	all, err := s.cascadeListAll(sweep)
+	if err != nil {
+		return 0, cascadeErrf(0, "", tracker.ReasonFieldRename, "read the board", err)
+	}
+	for i := range all {
+		if _, target := all[i].Fields[to]; target {
+			return 0, cascadeErrf(0, all[i].ID, tracker.ReasonFieldRename, "reuse destination on", native.ErrBoardConflict)
+		}
+	}
 	board.Fields[idx].Name = to
-	if err := s.persistBoard(sweep, board); err != nil {
+	if err := s.persistBoard(sweep, board, version); err != nil {
 		return 0, err
 	}
-	touched, err := s.applyFieldRewrite(sweep, func(fields map[string]any) (map[string]any, bool) {
+	touched, err := s.applyFieldRewrite(sweep, all, func(fields map[string]any) (map[string]any, bool) {
 		v, ok := fields[from]
 		if !ok {
 			return fields, false
@@ -473,20 +624,14 @@ func (s *Store) RenameField(from, to string) (int, error) {
 		out[to] = v
 		return out, true
 	}, tracker.ReasonFieldRename)
-	if err != nil {
-		return touched, err
-	}
-	return touched, s.emit(native.Event{
-		Type:    native.EvtBoardUpdated,
-		Payload: map[string]any{"op": "field_rename", "from": from, "to": to},
-	})
+	return touched, s.finishRename(version, "field", from, to, touched, err)
 }
 
 // DeleteField removes a field definition and strips its key from every issue.
 // Mirrors native.Store.DeleteField.
 func (s *Store) DeleteField(name string) (int, error) {
 	sweep := sweepCtx()
-	board, err := s.Board()
+	board, version, err := s.readBoard()
 	if err != nil {
 		return 0, err
 	}
@@ -494,7 +639,11 @@ func (s *Store) DeleteField(name string) (int, error) {
 	if idx < 0 {
 		return 0, fmt.Errorf("boardmongo: unknown field %q", name)
 	}
-	touched, err := s.applyFieldRewrite(sweep, func(fields map[string]any) (map[string]any, bool) {
+	all, err := s.cascadeListAll(sweep)
+	if err != nil {
+		return 0, cascadeErrf(0, "", tracker.ReasonFieldDelete, "read the board", err)
+	}
+	touched, err := s.applyFieldRewrite(sweep, all, func(fields map[string]any) (map[string]any, bool) {
 		if _, ok := fields[name]; !ok {
 			return fields, false
 		}
@@ -509,14 +658,20 @@ func (s *Store) DeleteField(name string) (int, error) {
 	if err != nil {
 		return touched, err
 	}
-	board.Fields = append(board.Fields[:idx], board.Fields[idx+1:]...)
-	if err := s.persistBoard(sweep, board); err != nil {
-		return touched, err
+	if err := s.checkVacated("field", name); err != nil {
+		return touched, cascadeErrf(touched, "", "field delete", "confirm migration", err)
 	}
-	return touched, s.emit(native.Event{
+	board.Fields = append(board.Fields[:idx], board.Fields[idx+1:]...)
+	if err := s.persistBoard(sweep, board, version); err != nil {
+		return touched, cascadeErrf(touched, "", "field delete", "persist the board", err)
+	}
+	if err := s.emit(native.Event{
 		Type:    native.EvtBoardUpdated,
 		Payload: map[string]any{"op": "field_delete", "field": name},
-	})
+	}); err != nil {
+		return touched, fmt.Errorf("boardmongo: field %q deleted (%d card(s) migrated), recording the event failed: %w", name, touched, err)
+	}
+	return touched, nil
 }
 
 // ReorderFields rewrites the field order. `order` must be a permutation of the
@@ -525,7 +680,7 @@ func (s *Store) DeleteField(name string) (int, error) {
 func (s *Store) ReorderFields(order []string) error {
 	ctx, cancel := ctxWithTimeout()
 	defer cancel()
-	board, err := s.Board()
+	board, version, err := s.readBoard()
 	if err != nil {
 		return err
 	}
@@ -534,7 +689,7 @@ func (s *Store) ReorderFields(order []string) error {
 		return err
 	}
 	board.Fields = reordered
-	if err := s.persistBoard(ctx, board); err != nil {
+	if err := s.persistBoard(ctx, board, version); err != nil {
 		return err
 	}
 	return s.emit(native.Event{
@@ -555,7 +710,7 @@ func (s *Store) SaveView(v native.View) error {
 	}
 	ctx, cancel := ctxWithTimeout()
 	defer cancel()
-	board, err := s.Board()
+	board, version, err := s.readBoard()
 	if err != nil {
 		return err
 	}
@@ -570,7 +725,7 @@ func (s *Store) SaveView(v native.View) error {
 	if !replaced {
 		board.Views = append(board.Views, v)
 	}
-	if err := s.persistBoard(ctx, board); err != nil {
+	if err := s.writeBoard(ctx, board, version, false); err != nil {
 		return err
 	}
 	return s.emit(native.Event{
@@ -584,7 +739,7 @@ func (s *Store) SaveView(v native.View) error {
 func (s *Store) DeleteView(name string) error {
 	ctx, cancel := ctxWithTimeout()
 	defer cancel()
-	board, err := s.Board()
+	board, version, err := s.readBoard()
 	if err != nil {
 		return err
 	}
@@ -599,7 +754,7 @@ func (s *Store) DeleteView(name string) error {
 		return fmt.Errorf("boardmongo: unknown view %q", name)
 	}
 	board.Views = append(board.Views[:idx], board.Views[idx+1:]...)
-	if err := s.persistBoard(ctx, board); err != nil {
+	if err := s.writeBoard(ctx, board, version, false); err != nil {
 		return err
 	}
 	return s.emit(native.Event{

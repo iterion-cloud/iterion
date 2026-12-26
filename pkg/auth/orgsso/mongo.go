@@ -80,14 +80,7 @@ func (s *MongoStore) Get(ctx context.Context, id string) (OrgSSOProvider, error)
 
 func (s *MongoStore) Update(ctx context.Context, p OrgSSOProvider) error {
 	p.Normalize()
-	// last_used_at belongs to MarkUsed: an edit carries the stored value,
-	// not the one of the read it was built from.
-	prev, err := s.Get(ctx, p.ID)
-	if err != nil {
-		return err
-	}
-	p.LastUsedAt = prev.LastUsedAt
-	return mongoutil.ReplaceOneChecked(ctx, s.coll, bson.M{"_id": p.ID}, p, ErrExists, ErrNotFound, "orgsso: update provider")
+	return mongoutil.ReplaceKeepingLastUsed(ctx, s.coll, bson.M{"_id": p.ID}, p, ErrExists, ErrNotFound, "orgsso: update provider")
 }
 
 func (s *MongoStore) MarkUsed(ctx context.Context, id string, at time.Time) error {

@@ -104,6 +104,27 @@ func FindOneAndDeleteChecked[T any](ctx context.Context, coll *mongo.Collection,
 // behind the many "update X" methods that replace a whole document.
 func ReplaceOneChecked(ctx context.Context, coll *mongo.Collection, filter bson.M, doc any, dupErr, notFoundErr error, errMsg string) error {
 	res, err := coll.ReplaceOne(ctx, filter, doc)
+	return checkedReplace(res, err, dupErr, notFoundErr, errMsg)
+}
+
+// ReplaceKeepingLastUsed is a replacement except for last_used_at, which
+// belongs to MarkUsed. Read that field from the document at the write,
+// even when absent. A prior Get can miss a concurrent use because marking
+// a use does not advance the editor's version. The literal keeps all
+// user-supplied values as data and omitted fields still disappear.
+func ReplaceKeepingLastUsed(ctx context.Context, coll *mongo.Collection, filter bson.M, doc any, dupErr, notFoundErr error, errMsg string) error {
+	update := mongo.Pipeline{{{Key: "$replaceWith", Value: bson.M{
+		"$setField": bson.M{
+			"field": "last_used_at",
+			"input": bson.M{"$literal": doc},
+			"value": "$last_used_at",
+		},
+	}}}}
+	res, err := coll.UpdateOne(ctx, filter, update)
+	return checkedReplace(res, err, dupErr, notFoundErr, errMsg)
+}
+
+func checkedReplace(res *mongo.UpdateResult, err, dupErr, notFoundErr error, errMsg string) error {
 	if err != nil {
 		if dupErr != nil && IsDuplicateKey(err) {
 			return dupErr

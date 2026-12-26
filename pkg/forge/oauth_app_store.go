@@ -421,16 +421,8 @@ func (s *MongoOAuthAppStore) Update(ctx context.Context, a ForgeOAuthApp) error 
 		return fmt.Errorf("forge: oauth app %s not stored: %w", a.ID, err)
 	}
 	a.ForgeBaseURL = base
-	// last_used_at belongs to MarkUsed: an edit carries the stored value,
-	// not the one of the read it was built from (an admin edit is rare; the
-	// window between this read and the replace is the only one left).
-	prev, err := s.Get(ctx, a.ID)
-	if err != nil {
-		return err
-	}
-	a.LastUsedAt = prev.LastUsedAt
 	a.WriteID = uuid.NewString()
-	return mongoutil.ReplaceOneChecked(ctx, s.coll, bson.M{"_id": a.ID}, a, nil, ErrOAuthAppNotFound, "forge: update oauth app")
+	return mongoutil.ReplaceKeepingLastUsed(ctx, s.coll, bson.M{"_id": a.ID}, a, nil, ErrOAuthAppNotFound, "forge: update oauth app")
 }
 
 func (s *MongoOAuthAppStore) FencePublication(ctx context.Context, tenantID, id string) error {

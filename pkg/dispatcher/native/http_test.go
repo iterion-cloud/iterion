@@ -3,11 +3,13 @@ package native_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/tracker"
 )
 
 func newServerWithStore(t *testing.T) (*httptest.Server, *native.Store) {
@@ -174,6 +176,52 @@ func TestHTTPBoardGetPut(t *testing.T) {
 	r2.Body.Close()
 	if len(b.States) != 2 {
 		t.Fatalf("board not updated: %+v", b)
+	}
+}
+
+type conflictingBoard struct{ *native.Store }
+
+func (conflictingBoard) AddState(native.State) error {
+	return fmt.Errorf("add state: %w", native.ErrBoardConflict)
+}
+
+func (conflictingBoard) SaveView(native.View) error {
+	return native.ErrBoardConflict
+}
+
+func (conflictingBoard) RenameState(string, string) (int, error)     { return 2, nil }
+func (conflictingBoard) RenameField(string, string) (int, error)     { return 2, nil }
+func (conflictingBoard) UpdateState(string, native.StatePatch) error { return native.ErrBoardConflict }
+func (conflictingBoard) UpdateField(string, native.FieldPatch) error { return native.ErrBoardConflict }
+
+func (conflictingBoard) DeleteState(string, string) (int, error) {
+	return 0, tracker.ErrTransitionRejected
+}
+
+func TestHTTPBoardEditConflict(t *testing.T) {
+	api := native.BoardAPI{Resolve: func(*http.Request) (native.BoardStore, error) {
+		return conflictingBoard{}, nil
+	}}
+	mux := http.NewServeMux()
+	api.RegisterRoutesWithMiddleware(mux, "", nil)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/board/states/done?migrate_to=ready", nil))
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("rejected migration: got %d, want 400", w.Code)
+	}
+	for _, path := range []string{"/board/states/old", "/board/fields/old"} {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest(http.MethodPatch, path, bytes.NewBufferString(`{"name":"new","display":"Name"}`)))
+		if w.Code != http.StatusConflict || !bytes.Contains(w.Body.Bytes(), []byte("new")) || !bytes.Contains(w.Body.Bytes(), []byte("2 card")) {
+			t.Errorf("%s: PATCH must report both the conflict and the completed rename with its progress", path)
+		}
+	}
+	for _, path := range []string{"/board/states", "/board/views"} {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(`{"name":"new"}`)))
+		if w.Code != http.StatusConflict || !bytes.Contains(w.Body.Bytes(), []byte(native.ErrBoardConflict.Error())) {
+			t.Errorf("%s: want an explicit board conflict, got status %d", path, w.Code)
+		}
 	}
 }
 

@@ -23,7 +23,8 @@ The dispatcher uses an **actor pattern** — a single goroutine owns all
 mutable state; outside callers send typed commands on a channel. The
 architecture is fully documented in [docs/dispatcher.md](../../dispatcher.md);
 the native tracker (the default, locally-owned kanban) is documented
-in [docs/native-tracker.md](../../native-tracker.md).
+in [docs/native-tracker.md](../../native-tracker.md), including MongoDB
+edit conflicts and partial progress during card migrations.
 
 Key files: [pkg/dispatcher/dispatcher.go](../../../pkg/dispatcher/dispatcher.go) (actor +
 public API), [pkg/dispatcher/loop.go](../../../pkg/dispatcher/loop.go) (polling + dispatch),

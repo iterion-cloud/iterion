@@ -3,6 +3,7 @@ package native
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -27,10 +28,10 @@ type BoardAPI struct {
 
 // BoardAdmin is the optional board-CONFIG-mutation capability: editing
 // columns, custom fields, saved views and the label vocabulary, including
-// the cascades to issues (a column rename follows its cards). The
-// filesystem *Store implements it; the cloud Mongo store does not yet, so
-// cloud board-config editing returns 501 (the board itself can still be
-// replaced wholesale via PUT /board, which is a plain BoardStore.SetBoard).
+// the cascades to issues (a column rename follows its cards). Both the
+// filesystem and Mongo stores support these edits. A concurrent change
+// can cause a Mongo edit to return ErrBoardConflict. PUT /board remains
+// an explicit full replacement through BoardStore.SetBoard.
 type BoardAdmin interface {
 	AddState(st State) error
 	RenameState(from, to string) (int, error)
@@ -652,7 +653,7 @@ func (h *BoardAPI) handleAddState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := a.AddState(st); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+		writeBoardEditErr(w, err)
 		return
 	}
 	writeBoard(w, s)
@@ -674,12 +675,14 @@ func (h *BoardAPI) handleUpdateState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target := name
+	var migrated int
 	if in.Name != nil && *in.Name != name {
-		if _, err := a.RenameState(name, *in.Name); err != nil {
-			writeErr(w, http.StatusBadRequest, err)
+		n, err := a.RenameState(name, *in.Name)
+		if err != nil {
+			writeBoardEditErr(w, err)
 			return
 		}
-		target = *in.Name
+		migrated, target = n, *in.Name
 	}
 	if in.Display != nil || in.Color != nil || in.Eligible != nil || in.Terminal != nil {
 		if err := a.UpdateState(target, StatePatch{
@@ -688,7 +691,10 @@ func (h *BoardAPI) handleUpdateState(w http.ResponseWriter, r *http.Request) {
 			Eligible: in.Eligible,
 			Terminal: in.Terminal,
 		}); err != nil {
-			writeErr(w, http.StatusBadRequest, err)
+			if target != name {
+				err = fmt.Errorf("state %q renamed to %q (%d card(s) migrated), remaining update failed: %w", name, target, migrated, err)
+			}
+			writeBoardEditErr(w, err)
 			return
 		}
 	}
@@ -716,7 +722,7 @@ func (h *BoardAPI) handleDeleteState(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusConflict, stateDeleteConflictResp{Error: err.Error(), Count: count})
 			return
 		}
-		writeErr(w, http.StatusBadRequest, err)
+		writeBoardEditErr(w, err)
 		return
 	}
 	writeBoard(w, s)
@@ -737,7 +743,7 @@ func (h *BoardAPI) handleReorderStates(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := a.ReorderStates(in.Order); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+		writeBoardEditErr(w, err)
 		return
 	}
 	writeBoard(w, s)
@@ -779,7 +785,7 @@ func (h *BoardAPI) handleAddField(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := a.AddField(f); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+		writeBoardEditErr(w, err)
 		return
 	}
 	writeBoard(w, s)
@@ -801,12 +807,14 @@ func (h *BoardAPI) handleUpdateField(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target := name
+	var migrated int
 	if in.Name != nil && *in.Name != name {
-		if _, err := a.RenameField(name, *in.Name); err != nil {
-			writeErr(w, http.StatusBadRequest, err)
+		n, err := a.RenameField(name, *in.Name)
+		if err != nil {
+			writeBoardEditErr(w, err)
 			return
 		}
-		target = *in.Name
+		migrated, target = n, *in.Name
 	}
 	if in.Display != nil || in.Type != nil || in.Required != nil || in.EnumValues != nil {
 		if err := a.UpdateField(target, FieldPatch{
@@ -815,7 +823,10 @@ func (h *BoardAPI) handleUpdateField(w http.ResponseWriter, r *http.Request) {
 			Required:   in.Required,
 			EnumValues: in.EnumValues,
 		}); err != nil {
-			writeErr(w, http.StatusBadRequest, err)
+			if target != name {
+				err = fmt.Errorf("field %q renamed to %q (%d card(s) migrated), remaining update failed: %w", name, target, migrated, err)
+			}
+			writeBoardEditErr(w, err)
 			return
 		}
 	}
@@ -832,7 +843,7 @@ func (h *BoardAPI) handleDeleteField(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := a.DeleteField(r.PathValue("name")); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+		writeBoardEditErr(w, err)
 		return
 	}
 	writeBoard(w, s)
@@ -853,7 +864,7 @@ func (h *BoardAPI) handleReorderFields(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := a.ReorderFields(in.Order); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+		writeBoardEditErr(w, err)
 		return
 	}
 	writeBoard(w, s)
@@ -874,7 +885,7 @@ func (h *BoardAPI) handleSaveView(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := a.SaveView(v); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+		writeBoardEditErr(w, err)
 		return
 	}
 	writeBoard(w, s)
@@ -890,7 +901,7 @@ func (h *BoardAPI) handleDeleteView(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := a.DeleteView(r.PathValue("name")); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+		writeBoardEditErr(w, err)
 		return
 	}
 	writeBoard(w, s)
@@ -899,6 +910,16 @@ func (h *BoardAPI) handleDeleteView(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 // helpers
 // ---------------------------------------------------------------------------
+
+// Board edits have historically reported validation and migration failures
+// as 400, including rejected transitions. Only a stale edit adds a new 409.
+func writeBoardEditErr(w http.ResponseWriter, err error) {
+	if errors.Is(err, ErrBoardConflict) {
+		writeErr(w, http.StatusConflict, err)
+		return
+	}
+	writeErr(w, http.StatusBadRequest, err)
+}
 
 func statusForErr(err error) int {
 	switch {
