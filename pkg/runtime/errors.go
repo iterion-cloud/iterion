@@ -557,9 +557,9 @@ func (d *LoopDeclined) Ceiling() bool { return CeilingReason(d.Reason) }
 
 // ForkReplayRemedy is the remedy of the run fork replay refusal err's chain
 // carries (model.ForkReplayRefusal), by what was refused; "" when it carries
-// none. The node's first execution spent the pinned conversation, so any
-// later execution runs the node from its prompt and redoes the parent's work
-// before the fork point: an operator's choice, never iterion's.
+// none. The refusal spends the pinned conversation (dropRefusedRestartPin),
+// so any later execution runs the node from its prompt and redoes the
+// parent's work before the fork point: an operator's choice, never iterion's.
 func ForkReplayRemedy(err error) string {
 	if !model.IsForkReplayRefusal(err) {
 		return ""

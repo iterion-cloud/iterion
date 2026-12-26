@@ -485,7 +485,22 @@ func TestResumeFromFailure_BackendRehydrationInjectedOnce(t *testing.T) {
 	}
 	exec := newStubExecutor()
 	exec.on("step_b", record("step_b"))
-	exec.on("step_c", record("step_c"))
+	exec.on("step_c", func(in map[string]any) (map[string]any, error) {
+		boundary, err := s.LoadRun(ctx, runID)
+		if err != nil {
+			t.Fatalf("load completed restart node: %v", err)
+		}
+		if boundary.Checkpoint == nil || boundary.Checkpoint.NodeID != "step_b" {
+			if boundary.Checkpoint == nil {
+				t.Fatal("completed restart node has no checkpoint")
+			}
+			t.Fatalf("completed restart node checkpoint = %q, want step_b", boundary.Checkpoint.NodeID)
+		}
+		if len(boundary.Checkpoint.BackendConversation) != 0 || boundary.Checkpoint.BackendSessionID != "" || boundary.Checkpoint.BackendSessionStranded {
+			t.Errorf("completed restart node kept its backend pin: conversation=%d bytes, session present=%t, stranded=%t", len(boundary.Checkpoint.BackendConversation), boundary.Checkpoint.BackendSessionID != "", boundary.Checkpoint.BackendSessionStranded)
+		}
+		return record("step_c")(in)
+	})
 
 	if err := New(wf, s, exec).Resume(ctx, runID, nil); err != nil {
 		t.Fatalf("Resume: %v", err)

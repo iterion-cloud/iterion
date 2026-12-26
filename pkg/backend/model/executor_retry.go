@@ -1431,7 +1431,11 @@ func (e *ClawExecutor) dispatchChain(
 			// `spent` is not applied twice when the walk ends on a
 			// trailing build error (R5180a7).
 			result = delegate.Result{}
-			if errtrack.IsAmbiguousEffect(buildErr) {
+			// A refused run fork replay stops the chain whichever arm meets
+			// it, the build's as the execution's below: a later route would
+			// be handed the same pinned conversation, or none and run the
+			// node from its prompt.
+			if errtrack.IsAmbiguousEffect(buildErr) || IsForkReplayRefusal(buildErr) {
 				return stop(buildErr)
 			}
 			if !fallbackRemains {
