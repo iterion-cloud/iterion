@@ -41,10 +41,9 @@ type BotForgeLookup func(ctx context.Context, teamID, botID string) (*bundle.For
 
 // BotInvocationsLookup returns a bot's manifest invocations (the typed
 // routing contract — bundle.EffectiveInvocations). Used by Provision to build
-// the webhook CommandMap. An empty slice (or a nil lookup) leaves the command
-// index empty. Same tenant contract as BotForgeLookup: the provisioned
-// CommandMap must name the commands the launched bundle declares, or a
-// `/command` routes to a bot that does not answer to it.
+// the webhook CommandMap. An empty slice declares no commands. Without
+// a lookup we keep existing routes on a same-set refresh. As with
+// BotForgeLookup, resolve the bundle the team will actually launch.
 type BotInvocationsLookup func(ctx context.Context, teamID, botID string) ([]bundle.Invocation, error)
 
 // ErrLaunchVarsDrop refuses a launch_vars write that would silently drop keys
@@ -137,9 +136,8 @@ type Orchestrator struct {
 	Bindings secrets.BotSecretBindingStore
 	Bots     BotForgeLookup
 	// Invocations returns a bot's manifest invocations so Provision can build
-	// the webhook CommandMap. Optional: nil leaves CommandMap empty (the
-	// GitLab /revi special-case still works; other commands just aren't
-	// provisioned). Wired to botregistry by the server; closures in tests.
+	// the webhook CommandMap. Optional: nil provisions no new commands.
+	// Wired to botregistry by the server and closures in tests.
 	Invocations BotInvocationsLookup
 
 	// Schedules, when set (cloud mode), persists a ScheduledBot row per
@@ -642,6 +640,13 @@ func (o *Orchestrator) provision(ctx context.Context, req ProvisionRequest, guar
 		return ProvisionResult{}, fmt.Errorf("%w: bots %v declare no forge events to subscribe to", ErrBotNotProvisionable, desiredBots)
 	}
 
+	// Use the same manifest snapshot for commands, events and rules on
+	// both paths. Reject collisions before any provisioning writes.
+	commandMap, err := buildCommandMap(desiredBots, invByBot)
+	if err != nil {
+		return ProvisionResult{}, err
+	}
+
 	// The address the forge SHOULD be calling, which is not a property of the
 	// request: it moves when the deployment's public URL moves, or when a
 	// connection starts (or stops) pinning its own base. Comparing it here is
@@ -773,13 +778,9 @@ func (o *Orchestrator) provision(ctx context.Context, req ProvisionRequest, guar
 					return verr
 				}
 			}
-			// Backfill the per-bot routing table onto a config provisioned before
-			// BotRules existed. Without this the short-circuit is exactly what
-			// keeps an already-provisioned repo on the legacy single-bot path
-			// forever: re-enabling the same bots is a no-op, so the rules would
-			// never appear in production even though every test passes. Config
-			// write only — no token mint, no forge hook call.
-			if err := o.backfillBotRules(ctx, existing.WebhookID, desiredBots, frByBot, invByBot); err != nil {
+			// Manifests can change commands and rules without changing
+			// the event set. Refresh the config without a forge hook call.
+			if err := o.backfillBotRules(ctx, existing.WebhookID, desiredBots, frByBot, invByBot, commandMap); err != nil {
 				return err
 			}
 			// An explicit cron override is a schedule mutation even when the
@@ -925,13 +926,6 @@ func (o *Orchestrator) provision(ctx context.Context, req ProvisionRequest, guar
 
 	if authorOpen {
 		authorAllowlist = nil // a co-enabled bot reviews all authors → don't filter
-	}
-
-	// Build the command→bot route index from the co-enabled bots' command
-	// invocations. Rejects an un-disambiguated cross-bot command collision.
-	commandMap, err := o.buildCommandMap(ctx, req.TenantID, desiredBots)
-	if err != nil {
-		return ProvisionResult{}, err
 	}
 
 	botRules := resolveBotRules(desiredBots, frByBot, invByBot)
@@ -2543,26 +2537,29 @@ func buildBotRules(bots []string, frByBot map[string]*bundle.ForgeRequirements, 
 	return rules
 }
 
-// backfillBotRules reconciles what a webhook config derives from its bots'
-// manifests, when the bot/event set is otherwise unchanged: the per-bot
-// routing table and whether a push must re-review. It rewrites the config
-// ONLY when something actually differs, so the common re-enable stays a true
-// no-op.
-//
-// Both reconciliations exist for the same reason — the ALREADY-provisioned
-// repo is the production case, and it reaches the short-circuit, not the full
-// path. A derivation that only runs on a fresh provision fixes nothing that
-// is already deployed.
-func (o *Orchestrator) backfillBotRules(ctx context.Context, webhookID string, bots []string, frByBot map[string]*bundle.ForgeRequirements, invByBot map[string][]bundle.Invocation) error {
+// backfillBotRules refreshes per-bot rules, commands and review on push
+// for an already provisioned repo. Re-enabling identical manifests should
+// leave the configuration version untouched.
+func (o *Orchestrator) backfillBotRules(ctx context.Context, webhookID string, bots []string,
+	frByBot map[string]*bundle.ForgeRequirements, invByBot map[string][]bundle.Invocation,
+	commands map[string][]webhooks.CommandRoute,
+) error {
 	if webhookID == "" {
 		return nil
 	}
 	want := resolveBotRules(bots, frByBot, invByBot)
 	cfg, err := o.Webhooks.Get(ctx, webhookID)
+	if errors.Is(err, webhooks.ErrNotFound) {
+		// Missing configs are handled by the surrounding projection path.
+		return nil
+	}
 	if err != nil {
-		// A missing config is reported by the surrounding provision paths; a
-		// backfill is best-effort reconciliation, not the authority on it.
-		return nil //nolint:nilerr
+		return fmt.Errorf("forge: read webhook %s to refresh bot routes: %w", webhookID, err)
+	}
+	// Without a lookup there is no evidence that a command was removed.
+	// An installed lookup returning zero commands does clear the map.
+	if o.Invocations == nil {
+		commands = cfg.CommandMap
 	}
 	// An operator pin of gate_enabled=false is an explicit per-repo decision
 	// to run without a merge gate — the "gate needs re-review-on-sync to
@@ -2575,10 +2572,12 @@ func (o *Orchestrator) backfillBotRules(ctx context.Context, webhookID string, b
 	gateOff := operatorGateDisabled(cfg.OperatorLaunchVars)
 	wantSync := anyBotGatesMerges(bots, frByBot) && !gateOff && !cfg.ReviewOnSyncPinned
 	dropSync := gateOff && cfg.ReviewOnSync && !cfg.ReviewOnSyncPinned
-	if reflect.DeepEqual(cfg.BotRules, want) && (!wantSync || cfg.ReviewOnSync) && !dropSync {
+	if reflect.DeepEqual(cfg.BotRules, want) && reflect.DeepEqual(cfg.CommandMap, commands) &&
+		(!wantSync || cfg.ReviewOnSync) && !dropSync {
 		return nil
 	}
 	cfg.BotRules = want
+	cfg.CommandMap = commands
 	// With no gate pin this only ever turns ON: an operator who deliberately
 	// disabled re-review on a repo whose bots gate must not have it silently
 	// re-enabled under them.
@@ -2779,17 +2778,10 @@ func sortedKeys(set map[string]bool) []string {
 // states (the review-pr vs revi-converse pattern); any other collision is a
 // provision error. Returns nil when no bot declares a command invocation (or
 // the Invocations lookup isn't wired), leaving Config.CommandMap unset.
-func (o *Orchestrator) buildCommandMap(ctx context.Context, teamID string, bots []string) (map[string][]webhooks.CommandRoute, error) {
-	if o.Invocations == nil {
-		return nil, nil
-	}
+func buildCommandMap(bots []string, invByBot map[string][]bundle.Invocation) (map[string][]webhooks.CommandRoute, error) {
 	out := map[string][]webhooks.CommandRoute{}
 	for _, b := range bots {
-		invs, err := o.Invocations(ctx, teamID, b)
-		if err != nil {
-			return nil, fmt.Errorf("forge: resolve invocations for %q: %w", b, err)
-		}
-		for _, inv := range invs {
+		for _, inv := range invByBot[b] {
 			if inv.Kind != bundle.InvocationKindCommand || inv.Command == nil {
 				continue
 			}
@@ -2803,7 +2795,7 @@ func (o *Orchestrator) buildCommandMap(ctx context.Context, teamID string, bots 
 				BotID:          b,
 				Mode:           string(mode),
 				ArgsVar:        inv.ArgsVar,
-				ContextVars:    inv.ContextVars,
+				ContextVars:    nilIfEmpty(inv.ContextVars),
 				Scope:          inv.Command.Scope,
 				MinReplierRole: inv.Command.MinReplierRole,
 				Disambiguator:  inv.Command.Disambiguator,
