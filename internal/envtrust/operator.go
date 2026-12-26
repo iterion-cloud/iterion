@@ -228,6 +228,7 @@ var operatorInfraNames = map[string]bool{
 	// command ON THE SERVER. Arming them is the deployment operator's,
 	// never a stored tenant value's.
 	"ITERION_PRICE_FEED_EXEC":     true,
+	"ITERION_PRICE_FEED_WORKERS":  true,
 	"ITERION_WEBHOOK_FORGE_HOSTS": true,
 	// The connector-action admission refusal: `off` lets a run start that
 	// nothing here can serve, so it fails at the node as it used to. A stored

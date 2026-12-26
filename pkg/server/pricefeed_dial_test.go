@@ -58,11 +58,12 @@ func putWideFetchedFeed(t *testing.T, live *priceFeedLive, docID string, n int) 
 		ids[i] = "openrouter/" + hex.EncodeToString(buf)
 		entries[ids[i]] = modelspecs.Spec{ContextWindow: 131072, MaxOutputTokens: 16384, InputCostPerM: 0.3, OutputCostPerM: 1.2, CacheReadCostPerM: 0.03}
 	}
-	putFeedDoc(t, live.configs, docID, pricefeed.FeedConfig{Name: "wide", Type: pricefeed.TypeExec, Enabled: true,
-		Interval: pricefeed.D(time.Hour), Timeout: pricefeed.D(time.Second), Params: map[string]string{"command": "/nonexistent"}})
+	feed := pricefeed.FeedConfig{Name: "wide", Type: pricefeed.TypeExec, Enabled: true,
+		Interval: pricefeed.D(time.Hour), Timeout: pricefeed.D(time.Second), Params: map[string]string{"command": "/nonexistent"}}
+	putFeedDoc(t, live.configs, docID, feed)
 	now := time.Now().UTC()
 	if err := live.states.Put(context.Background(), pricefeed.StateDocID(docID, "wide"), &pricefeed.StateRecord{
-		Feed: "wide", Type: pricefeed.TypeExec, Status: pricefeed.StateOK, Entries: entries,
+		Feed: feed.Name, Type: feed.Type, SourceID: feed.SourceID(), Status: pricefeed.StateOK, Entries: entries,
 		RefreshedAt: now, FreshFor: pricefeed.D(2 * time.Hour), LastAttempt: now,
 	}); err != nil {
 		t.Fatal(err)

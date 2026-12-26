@@ -275,11 +275,11 @@ func TestDueAndBackoff(t *testing.T) {
 	if !Due(feed, nil, now) {
 		t.Fatal("a feed with no state is not due")
 	}
-	fresh := &StateRecord{LastAttempt: now.Add(-time.Minute)}
+	fresh := &StateRecord{Type: feed.Type, SourceID: feed.SourceID(), LastAttempt: now.Add(-time.Minute)}
 	if Due(feed, fresh, now) {
 		t.Fatal("a feed refreshed a minute ago is due on an hour interval")
 	}
-	failing := &StateRecord{LastAttempt: now.Add(-3 * time.Minute), LastError: "boom"}
+	failing := &StateRecord{Type: feed.Type, SourceID: feed.SourceID(), LastAttempt: now.Add(-3 * time.Minute), LastError: "boom"}
 	if !Due(feed, failing, now) {
 		t.Fatal("a failing feed waited its full interval — the backoff must retry sooner")
 	}

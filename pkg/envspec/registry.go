@@ -371,6 +371,7 @@ var registryRows = []Var{
 	{Name: "ITERION_PLUGIN_SOURCE_ALLOW_PRIVATE", Class: Credential, Type: Bool, Note: "lifts the private-network refusal of plugin sources: PRIVATE reads as a credential"},
 	{Name: "ITERION_POD_IP", Class: Process, Type: String, Note: "the runner pod's address, injected by the chart through the downward API"},
 	{Name: "ITERION_PRICE_FEED_EXEC", Class: Guard, Type: Bool},
+	{Name: "ITERION_PRICE_FEED_WORKERS", Class: Guard, Type: Int},
 	{Name: "ITERION_PROCTEST_SETTLE", Class: Harness, Type: Duration, Writable: true, Note: noteHarness},
 	{Name: "ITERION_PROC_WAIT_DELAY", Class: Process, Type: Duration, Note: "a Go duration; 0, or off, no, none or unbounded in any case, removes the bound"},
 	{Name: "ITERION_PROJECT", Class: Process, Type: Path},

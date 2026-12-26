@@ -371,8 +371,9 @@ writer pkg/server.pinSweepingSecrets.Delete via ctx pkg/secrets.GenericSecretSto
 writer pkg/server.Server.handlePurgePAT via net/http.Request.Context pkg/pat.Store.Purge 1
 
 # Price feed refresh worker and scoped completion.
-writer pkg/server.Server.priceFeedRefresh via value pkg/pricefeed.StateStore.Put 1
-writer pkg/server.Server.syncPriceFeeds via value pkg/pricefeed.StateStore.Put 1
+writer pkg/server.Server.prunePriceFeedState via ctx pkg/pricefeed.StateStore.DeleteIfUnchanged 1
+writer pkg/server.Server.prunePriceFeedState via repair pkg/pricefeed.StateStore.PutIfUnchanged 1
+writer pkg/server.Server.saveFeedObservation via ctx pkg/pricefeed.StateStore.PutIfUnchanged 1
 
 # Revocation or rollback after a failed grant or delivery.
 writer pkg/server.Server.confirmOrgMembershipForGrant via rctx pkg/identity.Store.DeleteMembership 1
