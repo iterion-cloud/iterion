@@ -6,8 +6,10 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -164,7 +166,7 @@ func requireFSCleanupGone(t *testing.T, s *FilesystemRunStore, domain string, a 
 	t.Helper()
 	owner := exactLayoutCells(t)[domain]["cleanup owner"]
 	if left := fsCleanupFootprint(t, s, fsCleanupLocation(t, s, domain, a)); len(left) != 0 {
-		t.Errorf("%s of birth %s %s: %d file(s) stand at its D7 location, which its cleanup owner (%s) removes: %v", domain, a.BirthID, when, len(left), owner, keysOf(left))
+		t.Errorf("%s of birth %s %s: %d file(s) stand at its D7 location, which its cleanup owner (%s) removes: %v", domain, a.BirthID, when, len(left), owner, slices.Sorted(maps.Keys(left)))
 	}
 	if domain == "FS .run-data-v1 root" {
 		runDir := filepath.Dir(filepath.Clean(fsCleanupLocation(t, s, domain, a)))
@@ -174,21 +176,13 @@ func requireFSCleanupGone(t *testing.T, s *FilesystemRunStore, domain string, a 
 	}
 }
 
-func keysOf(m map[string]string) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	return out
-}
-
 // requireFSCleanupIntact fails unless the domain's location holds, byte for
 // byte, what birth b wrote there.
 func requireFSCleanupIntact(t *testing.T, s *FilesystemRunStore, domain string, b *Run, want map[string]string, when string) {
 	t.Helper()
 	got := fsCleanupFootprint(t, s, fsCleanupLocation(t, s, domain, b))
 	if len(got) != len(want) {
-		t.Errorf("%s of successor %s %s: %d file(s), want its %d: %v", domain, b.BirthID, when, len(got), len(want), keysOf(got))
+		t.Errorf("%s of successor %s %s: %d file(s), want its %d: %v", domain, b.BirthID, when, len(got), len(want), slices.Sorted(maps.Keys(got)))
 		return
 	}
 	for path, data := range want {
