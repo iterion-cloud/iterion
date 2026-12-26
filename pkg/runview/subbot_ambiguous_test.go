@@ -48,7 +48,10 @@ func TestAwaitSubbotPreservesFailureCode(t *testing.T) {
 
 // Mutation: drop FailureAmbiguousEffect from childEndKeepsBinding, which
 // ReattachSubbotChild's failed-child arm reads. Reattachment must keep the
-// binding and never spawn fresh.
+// binding and never spawn fresh. The failure keeps the child's words and
+// offers no rewind of the parent, which would perform the undecided effect
+// again in a fresh child (mutation: give AMBIGUOUS_EFFECT the clause a
+// SPEND_REFUSED child gets).
 func TestReattachSubbotKeepsUndecidedChild(t *testing.T) {
 	for _, status := range []store.RunStatus{store.RunStatusFailed, store.RunStatusFailedResumable, store.RunStatusCancelled} {
 		t.Run(string(status), func(t *testing.T) {
@@ -68,6 +71,9 @@ func TestReattachSubbotKeepsUndecidedChild(t *testing.T) {
 			_, err, handled := ReattachSubbotChild(ctx, s, runtime.SubbotRequest{ParentRunID: "parent", ReattachKey: "invoke"}, nil)
 			if !handled || !runtime.IsAmbiguousEffect(err) {
 				t.Errorf("reattach permits a new child: handled=%v, err=%v", handled, err)
+			}
+			if err != nil && (!strings.Contains(err.Error(), "subbot child run child ended "+string(status)+": may still run") || strings.Contains(err.Error(), "rewind")) {
+				t.Errorf("AMBIGUOUS_REWIND_OFFERED: the undecided child's failure is not its own words alone: %v", err)
 			}
 			p, err := s.LoadRun(ctx, "parent")
 			if err != nil {

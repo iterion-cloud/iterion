@@ -2,11 +2,13 @@ package runview
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/runtime"
@@ -16,8 +18,11 @@ import (
 // Mutation: drop FailureSpendRefused from childEndKeepsBinding. A recorded
 // child that ended on a refused spend keeps its parent's binding, and the
 // parent's subbot node fails with the code its runtime latches a child's
-// refusal on, naming the child to resume first. A child that ended on an
-// ordinary code still lets the parent spawn a fresh one.
+// refusal on, naming the child to resume first — ahead of the child's words,
+// without the child's own remedy (mutations: append the clause after the
+// child's words; keep the text after the child's last hint separator). A
+// child that ended on an ordinary code still lets the parent spawn a fresh
+// one.
 func TestReattachSubbotKeepsSpendRefusedChild(t *testing.T) {
 	for _, status := range []store.RunStatus{store.RunStatusFailed, store.RunStatusFailedResumable, store.RunStatusCancelled} {
 		for _, tc := range []struct {
@@ -38,7 +43,8 @@ func TestReattachSubbotKeepsSpendRefusedChild(t *testing.T) {
 				if err := s.SetSubbotChild(ctx, "parent", "invoke", "child"); err != nil {
 					t.Fatal(err)
 				}
-				if err := s.UpdateRunStatusCoded(ctx, "child", status, `node "spend": spend refused: _tokens -5000 is negative`, tc.code); err != nil {
+				childError := `node "spend": spend refused: _tokens -5000 is negative` + store.RunErrorHintSeparator + "fix the node's output or the provider, then resume the run by hand"
+				if err := s.UpdateRunStatusCoded(ctx, "child", status, childError, tc.code); err != nil {
 					t.Fatal(err)
 				}
 				_, err, handled := ReattachSubbotChild(ctx, s, runtime.SubbotRequest{ParentRunID: "parent", NodeID: "invoke", ReattachKey: "invoke"}, iterlog.Nop())
@@ -65,11 +71,96 @@ func TestReattachSubbotKeepsSpendRefusedChild(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), "_tokens -5000 is negative") {
 					t.Errorf("the failure loses the child's words: %v", err)
 				}
-				if err == nil || !strings.Contains(err.Error(), "resume child run child first, or rewind the parent onto its subbot node") {
+				if err == nil {
+					return
+				}
+				msg := err.Error()
+				clause := strings.Index(msg, "resume child run child first, or rewind the parent onto its subbot node")
+				if clause < 0 {
 					t.Errorf("the failure does not name the ways past the kept child: %v", err)
+				}
+				if words := strings.Index(msg, "_tokens -5000 is negative"); clause >= 0 && words >= 0 && clause > words {
+					t.Errorf("CLAUSE_AFTER_CHILD_WORDS: the ways past the child follow the child's words, where a clip of the parent's record drops them first: %v", err)
+				}
+				if strings.Contains(msg, store.RunErrorHintSeparator) || strings.Contains(msg, "then resume the run by hand") {
+					t.Errorf("CHILD_REMEDY_KEPT: the child's own remedy rides into the parent's failure, ahead of the remedy the parent appends: %v", err)
 				}
 			})
 		}
+	}
+}
+
+// keptChildReattach binds child to parent under invoke, ends the child
+// failed_resumable with code, and re-attaches it through the engine's
+// attachment observer, which onAttached stands for.
+func keptChildReattach(t *testing.T, code store.FailureCode, onAttached func(string) error) (store.RunStore, error, bool) {
+	t.Helper()
+	s := mustStore(t)
+	ctx := context.Background()
+	for _, id := range []string{"parent", "child"} {
+		if _, err := s.CreateRun(ctx, id, id, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.SetSubbotChild(ctx, "parent", "invoke", "child"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateRunStatusCoded(ctx, "child", store.RunStatusFailedResumable, "the child's failure", code); err != nil {
+		t.Fatal(err)
+	}
+	_, err, handled := ReattachSubbotChild(ctx, s, runtime.SubbotRequest{ParentRunID: "parent", NodeID: "invoke", ReattachKey: "invoke", OnChildAttached: onAttached}, iterlog.Nop())
+	return s, err, handled
+}
+
+// Mutation: drop the attach call from ReattachSubbotChild's kept-child arm.
+// An attempt that ends on a kept child records that child in its own event
+// window, as an attempt that consumes or parks on one does, so the console
+// lists the child under the attempt its failure names.
+func TestReattachSubbotRecordsTheKeptChildInItsAttempt(t *testing.T) {
+	for _, code := range []store.FailureCode{store.FailureSpendRefused, store.FailureAmbiguousEffect} {
+		t.Run(string(code), func(t *testing.T) {
+			var attached []string
+			_, err, handled := keptChildReattach(t, code, func(id string) error {
+				attached = append(attached, id)
+				return nil
+			})
+			if !handled || runtime.ClassifyError(err) != code {
+				t.Fatalf("scenario broken: the %s child is not kept: handled=%v err=%v", code, handled, err)
+			}
+			if !slices.Equal(attached, []string{"child"}) {
+				t.Errorf("KEPT_CHILD_NOT_ATTACHED: the attempt that ends on the kept child records %v, want [child]", attached)
+			}
+		})
+	}
+}
+
+// Mutation: return the attachment write's error alone from the kept-child
+// arm. The write failing does not change what the attempt ends on: the
+// parent still reads the child's code, the write's failure is reported after
+// it, and the binding stays.
+func TestReattachSubbotKeepsTheChildCodeWhenItsAttachmentFails(t *testing.T) {
+	for _, code := range []store.FailureCode{store.FailureSpendRefused, store.FailureAmbiguousEffect} {
+		t.Run(string(code), func(t *testing.T) {
+			s, err, handled := keptChildReattach(t, code, func(string) error {
+				return errors.New("event log unreachable")
+			})
+			if !handled {
+				t.Fatalf("a kept child whose attachment write fails is released: err=%v", err)
+			}
+			if got := runtime.ClassifyError(err); got != code {
+				t.Errorf("ATTACH_FAILURE_HIDES_CODE: the parent reads %q, want the child's %s: %v", got, code, err)
+			}
+			if err == nil || !strings.Contains(err.Error(), "record subbot attachment: event log unreachable") || !strings.Contains(err.Error(), "the child's failure") {
+				t.Errorf("the failure loses the child's words or the write's: %v", err)
+			}
+			p, lerr := s.LoadRun(context.Background(), "parent")
+			if lerr != nil {
+				t.Fatal(lerr)
+			}
+			if p.SubbotChildren["invoke"] != "child" {
+				t.Errorf("the kept child's binding is lost: %v", p.SubbotChildren)
+			}
+		})
 	}
 }
 
@@ -165,6 +256,23 @@ func childRunsOf(t *testing.T, svc *Service, parentID string) []string {
 	return ids
 }
 
+// attachedChildren lists the child run ids a run's subbot_attached events
+// name, in event order.
+func attachedChildren(t *testing.T, svc *Service, runID string) []string {
+	t.Helper()
+	events, err := svc.store.LoadEvents(context.Background(), runID)
+	if err != nil {
+		t.Fatalf("load the events of %s: %v", runID, err)
+	}
+	var ids []string
+	for _, e := range events {
+		if e.Type == store.EventSubbotAttached {
+			ids = append(ids, fmt.Sprint(e.Data["child_run_id"]))
+		}
+	}
+	return ids
+}
+
 func requireRunEnded(t *testing.T, svc *Service, runID string, status store.RunStatus, code store.FailureCode) *store.Run {
 	t.Helper()
 	r, err := svc.store.LoadRun(context.Background(), runID)
@@ -213,8 +321,14 @@ func TestAReDrivenParentReattachesItsSpendRefusedChild(t *testing.T) {
 			if !strings.Contains(parent.Error, "resume child run "+tree.childID+" first") {
 				t.Errorf("the parent's failure does not name the child to resume first: %q", parent.Error)
 			}
+			if n := strings.Count(parent.Error, store.RunErrorHintSeparator); n != 1 {
+				t.Errorf("the parent's failure carries %d remedies, want its own alone: %q", n, parent.Error)
+			}
 			if parent.SubbotChildren["run_child"] != tree.childID {
 				t.Errorf("the refused child's binding is lost: %v", parent.SubbotChildren)
+			}
+			if got := attachedChildren(t, tree.svc, tree.parentID); !slices.Equal(got, []string{tree.childID}) {
+				t.Errorf("the re-driven attempt records attached children %v, want the refused child %s", got, tree.childID)
 			}
 		})
 	}
@@ -263,5 +377,102 @@ func TestRewindReleasesASpendRefusedChildToAFreshOne(t *testing.T) {
 		if id != tree.childID {
 			requireRunEnded(t, tree.svc, id, store.RunStatusFinished, "")
 		}
+	}
+}
+
+const nestedSpendMid = `subbot grand_node:
+  source: "%s"
+
+workflow spend_mid:
+  worktree: none
+  sandbox: none
+  entry: grand_node
+  grand_node -> done
+`
+
+const nestedSpendTop = `subbot mid_node:
+  source: "%s"
+
+workflow spend_top:
+  worktree: none
+  sandbox: none
+  entry: mid_node
+  mid_node -> done
+`
+
+// runsListErrorRunes is the bound the runs list clips a run's error to
+// (pkg/runops, store.ClipRunError).
+const runsListErrorRunes = 1200
+
+// A refusal two subbot levels down, followed message by message: the top
+// names its direct child to resume first, and that child, resumed, re-attaches
+// its own refused child and names it. Each level cuts its child's remedy, so
+// the top's record carries one, its own, and the clause naming the direct
+// child sits at the head of the record, which the runs list's clip keeps when
+// the chain runs past that bound (mutations: append the clause after the
+// child's words; keep the child's remedy).
+func TestANestedSpendRefusalNamesTheDirectChildFirst(t *testing.T) {
+	t.Setenv("ITERION_ORPHAN_RECONCILE_INTERVAL", "0")
+	// The code under test gets a home and a temp dir the test owns.
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("TMPDIR", t.TempDir())
+	dir := t.TempDir()
+	// Long sources make the top's record run past the runs list's bound.
+	grandFile := strings.Repeat("g", 230) + ".bot"
+	midFile := strings.Repeat("m", 230) + ".bot"
+	writeFile(t, dir, grandFile, fmt.Sprintf(spendGlitchChild, filepath.Join(t.TempDir(), "spent")))
+	writeFile(t, dir, midFile, fmt.Sprintf(nestedSpendMid, grandFile))
+	topPath := filepath.Join(dir, "spend_top.bot")
+	writeFile(t, dir, "spend_top.bot", fmt.Sprintf(nestedSpendTop, midFile))
+	svc, err := NewService(filepath.Join(dir, "store"), WithLogger(iterlog.Nop()), WithWorkDir(dir), WithSandboxDefault("none"))
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(func() { stopService(t, svc) })
+	ctx := context.Background()
+	res, err := svc.Launch(ctx, LaunchSpec{FilePath: topPath})
+	if err != nil {
+		t.Fatalf("Launch: %v", err)
+	}
+	awaitRunCompletion(t, res.Done, "the top did not end after its grandchild refused a spend")
+	top := requireRunEnded(t, svc, res.RunID, store.RunStatusFailedResumable, store.FailureSpendRefused)
+	midID := top.SubbotChildren["mid_node"]
+	if midID == "" {
+		t.Fatalf("scenario broken: the top binds no child: %v", top.SubbotChildren)
+	}
+	mid := requireRunEnded(t, svc, midID, store.RunStatusFailedResumable, store.FailureSpendRefused)
+	grandID := mid.SubbotChildren["grand_node"]
+	if grandID == "" {
+		t.Fatalf("scenario broken: the middle run binds no child: %v", mid.SubbotChildren)
+	}
+
+	rm, err := svc.Resume(ctx, ResumeSpec{RunID: midID, FilePath: mid.FilePath})
+	if err != nil {
+		t.Fatalf("resume the middle run: %v", err)
+	}
+	awaitRunCompletion(t, rm.Done, "the resumed middle run did not end")
+	mid = requireRunEnded(t, svc, midID, store.RunStatusFailedResumable, store.FailureSpendRefused)
+	if !strings.Contains(mid.Error, "resume child run "+grandID+" first") {
+		t.Errorf("the middle run's failure does not name its refused child %s first: %q", grandID, mid.Error)
+	}
+
+	rt, err := svc.Resume(ctx, ResumeSpec{RunID: res.RunID, FilePath: topPath})
+	if err != nil {
+		t.Fatalf("resume the top: %v", err)
+	}
+	awaitRunCompletion(t, rt.Done, "the resumed top did not end")
+	top = requireRunEnded(t, svc, res.RunID, store.RunStatusFailedResumable, store.FailureSpendRefused)
+	if n := utf8.RuneCountInString(top.Error); n <= runsListErrorRunes {
+		t.Fatalf("scenario broken: the top's failure is %d runes, within the runs list's %d-rune bound: %q", n, runsListErrorRunes, top.Error)
+	}
+	if n := strings.Count(top.Error, store.RunErrorHintSeparator); n != 1 {
+		t.Errorf("the top's failure carries %d remedies, want its own alone: %q", n, top.Error)
+	}
+	midClause := "resume child run " + midID + " first"
+	if i, j := strings.Index(top.Error, midClause), strings.Index(top.Error, "resume child run "+grandID+" first"); i < 0 || j < 0 || i > j {
+		t.Errorf("the top's failure does not name its direct child %s ahead of the grandchild %s: %q", midID, grandID, top.Error)
+	}
+	if clipped := store.ClipRunError(top.Error, runsListErrorRunes); !strings.Contains(clipped, midClause) {
+		t.Errorf("CLAUSE_CLIPPED: the runs list's clip of the top's failure drops the child to resume first: %q", clipped)
 	}
 }

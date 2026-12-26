@@ -247,8 +247,11 @@ child, for as long as the child stays refused. So the way on starts at the
 child: fix its node, or read its provider's report as a glitch, resume the
 child (`iterion resume --run-id <child>`), then resume the parent, which
 picks up the child's output. Rewinding the parent onto its subbot node
-(`iterion rewind --node <subbot node>`) releases the child instead, and the
-next resume runs a fresh one
+(`iterion rewind --run-id <parent> --node <subbot node>`) releases the child
+instead, and so does cancelling the refused child: the next resume of the
+parent runs a fresh one. In a fan-out that rewind runs every item's child
+again, a finished sibling's included; resuming the refused child keeps its
+finished siblings' work
 ([re-attach](groups-iteration-subbots.md#human-gates-inside-a-child-pause--park--resume)).
 A checkpoint written by an
 engine that booked such a figure as is holds a negative counter; the resume

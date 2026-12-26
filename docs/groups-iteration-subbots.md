@@ -307,8 +307,11 @@ held. The parent keeps that child: its subbot node fails with the child's code
 and names the child (a refused spend latches on the parent as its own). Every
 resume of the parent ends the same way for as long as the child stays as it
 ended, so resume the child first — reconciled, or with its node fixed — then
-the parent; a rewind of the parent onto its subbot node releases the child for
-a fresh one ([resume](resume.md#an-engine-code-can-be-un-retryable-too)).
+the parent. A rewind of the parent onto its subbot node releases the child for
+a fresh one, as an operator's cancel of a `SPEND_REFUSED` child does; in a
+fan-out the rewind re-runs every item's child, and the fresh child of an
+`AMBIGUOUS_EFFECT` one performs the undecided effect again
+([resume](resume.md#an-engine-code-can-be-un-retryable-too)).
 Both the studio in-process runner and `iterion resume` share the one re-attach
 oracle, so a bot behaves identically on either. See
 [ADR-084](adr/084-subbot-reattach-across-restarts.md).

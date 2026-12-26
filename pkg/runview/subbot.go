@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -699,7 +700,16 @@ func ReattachSubbotChild(ctx context.Context, rs store.RunStore, req runtime.Sub
 		return out, nil, true
 	case store.RunStatusFailed, store.RunStatusFailedResumable, store.RunStatusCancelled:
 		if childEndKeepsBinding(child.FailureCode) {
-			return nil, subbotChildFailure(child), true
+			// This attempt ends on the kept child: record it in the attempt's
+			// window, as the other arms do. The child's failure leads the
+			// error whatever that write meets, so the parent still reads the
+			// child's code — an undecided effect, a refused spend — and the
+			// write's own failure follows it.
+			failure := subbotChildFailure(child)
+			if err := attach(); err != nil {
+				return nil, fmt.Errorf("%w; %w", failure, err), true
+			}
+			return nil, failure, true
 		}
 		// The prior child ended badly; the documented behaviour is to re-run
 		// the subbot fresh. Drop the record so the fresh child is re-recorded.
@@ -804,7 +814,11 @@ func stoppedChildModelEffect(child *store.Run) error {
 //
 // Only an operator lifts either: by resuming the child once its cause is
 // settled, or by rewinding the parent onto its subbot node, which releases
-// the binding. Every other code is an ordinary failure a fresh child re-runs.
+// the binding — for an AMBIGUOUS_EFFECT child, the fresh child then performs
+// the undecided effect again. A cancel of a SPEND_REFUSED child releases it
+// too: the cancel records CANCELLED, an ordinary end, while the store refuses
+// to cancel an AMBIGUOUS_EFFECT run. Every other code is an ordinary failure a
+// fresh child re-runs.
 func childEndKeepsBinding(code store.FailureCode) bool {
 	switch code {
 	case store.FailureAmbiguousEffect, store.FailureSpendRefused:
@@ -815,21 +829,36 @@ func childEndKeepsBinding(code store.FailureCode) bool {
 
 // subbotChildFailure reconstructs the child's persisted classification, not
 // just its text: recovery and reattachment must still see an undecided effect,
-// and the parent a refused spend. A child that stays bound to its parent
-// (childEndKeepsBinding) is named with the two ways past it, since every
-// resume of the parent re-attaches it and ends the same way: resuming the
-// child, or — the only way for a `failed` child, which no resume takes —
-// rewinding the parent onto its subbot node.
+// and the parent a refused spend.
+//
+// A SPEND_REFUSED child stays bound to its parent (childEndKeepsBinding) and
+// every resume of the parent re-attaches it, so the text names the two ways
+// past it right after the child's id, ahead of the child's words, near the
+// head of the record, the part store.ClipRunError keeps when it clips the
+// failure's text: resuming the child, or — the only way for a `failed`
+// child, which no resume takes — rewinding the parent onto its subbot node.
+// The child's own remedy, the text after its last
+// store.RunErrorHintSeparator, is cut: it tells the operator to resume the
+// run by hand, which on the parent ends the same way, and the parent's
+// refusal appends a remedy of its own after this text.
+//
+// An AMBIGUOUS_EFFECT child gets no such clause: a rewind of the parent
+// releases it and performs its undecided effect again in a fresh child, and
+// its own resume re-executes the node, performing the call again, so the
+// remote state is reconciled before it (docs/resume.md).
 func subbotChildFailure(run *store.Run) error {
 	msg := run.Error
+	ended := fmt.Sprintf("subbot child run %s ended %s", run.ID, run.Status)
+	if run.FailureCode == store.FailureSpendRefused {
+		if i := strings.LastIndex(msg, store.RunErrorHintSeparator); i >= 0 {
+			msg = msg[:i]
+		}
+		ended += fmt.Sprintf(" (every resume of the parent re-attaches this child and ends the same way: resume child run %s first, or rewind the parent onto its subbot node to release that child)", run.ID)
+	}
 	if msg == "" {
 		msg = string(run.Status)
 	}
-	msg = fmt.Sprintf("subbot child run %s ended %s: %s", run.ID, run.Status, msg)
-	if childEndKeepsBinding(run.FailureCode) {
-		msg += fmt.Sprintf("; every resume of the parent re-attaches this child and ends the same way: resume child run %s first, or rewind the parent onto its subbot node to release that child", run.ID)
-	}
-	return &runtime.RuntimeError{Code: run.FailureCode, Message: msg}
+	return &runtime.RuntimeError{Code: run.FailureCode, Message: ended + ": " + msg}
 }
 
 // subbotChildOutput returns what a finished child's parent receives: the
