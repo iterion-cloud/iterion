@@ -46,13 +46,14 @@ func requireNoDeadline(t *testing.T, what string, ctx context.Context) {
 // cancellation; its rollback carries neither. Red under a phase 3 that drops
 // the deadline with the cancellation, under a phase 3 that keeps the
 // cancellation with the deadline, and under a rollback that inherits the
-// deadline. The cancellation is judged by its cause, so a phase 3 that
-// reached the request's deadline before the request was cancelled (a stalled
-// runner) still passes.
+// deadline. The request's deadline is 2 s away, so the cancellation comes
+// first unless the runner stalls that long; the cancellation is judged by its
+// cause, so a phase 3 that reached the request's deadline before the request
+// was cancelled still passes.
 func TestAParkPhase3KeepsTheRequestDeadline(t *testing.T) {
 	t.Setenv(launchParkTimeoutEnv, "")
 	born := parkDeadlineBorn(t)
-	deadline := time.Now().Add(200 * time.Millisecond)
+	deadline := time.Now().Add(2 * time.Second)
 	request, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
 	bound, rollback, err := bornContexts(request, born, true)

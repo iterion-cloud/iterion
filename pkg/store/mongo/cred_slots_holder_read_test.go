@@ -15,10 +15,11 @@ import (
 )
 
 // The Mongo ledger's reconcile reads each holder's run through
-// observeCredSlotHolder (cred_slots_holder_read_exact_test.go for a protocol-1
-// holder). A read refused for any reason but the run's absence or deletion
-// says nothing of whether the run still spends the key: the holder keeps its
-// slot, whatever its age.
+// observeCredSlotHolder, team-blind: a platform key's holders live in every
+// tenant (cred_slots_holder_read_exact_test.go for a protocol-1 holder). A
+// read refused for any reason but the run's absence or deletion says nothing
+// of whether the run still spends the key: the holder keeps its slot,
+// whatever its age.
 
 // credSlotHolderMongo is a Mongo store for the holder-read scenarios, and the
 // tenant context they launch under. Skipped without ITERION_TEST_MONGO_URI
@@ -57,15 +58,17 @@ func ageMongoCredSlotHolder(t *testing.T, s *Store, fp, id string) {
 }
 
 // TestCredSlots_AHolderWhoseReadIsRefusedKeepsItsSlot: a holder whose run
-// document carries a schema version this binary does not know, its entry
-// past the grace, keeps its slot: its read is refused as undecodable, which
-// is no answer to whether the run spends the key. Red when a refused read
-// evicts like a missing run.
+// document carries a schema version this binary does not know, in another
+// tenant than the asker's, its entry past the grace, keeps its slot: its
+// team-blind read is refused as undecodable, which is no answer to whether
+// the run spends the key. Red when a refused read evicts like a missing run,
+// and on a read scoped to the asker's tenant (the holder not found past the
+// grace, evicted).
 func TestCredSlots_AHolderWhoseReadIsRefusedKeepsItsSlot(t *testing.T) {
 	s, ctx := credSlotHolderMongo(t)
 	const fp = "fp-capped"
 	if _, err := s.runs.InsertOne(ctx, bson.M{
-		"_id": "unreadable", "v": SchemaVersion + 1, "tenant_id": "_test",
+		"_id": "unreadable", "v": SchemaVersion + 1, "tenant_id": "holder-team",
 		"status": string(store.RunStatusRunning), "cred_fingerprints": bson.A{fp},
 		"created_at": time.Now().UTC(), "updated_at": time.Now().UTC(),
 	}); err != nil {
@@ -76,6 +79,9 @@ func TestCredSlots_AHolderWhoseReadIsRefusedKeepsItsSlot(t *testing.T) {
 	}
 	if _, err := observeCredSlotHolder(store.TeamBlind(ctx), s.primaryRuns(), "unreadable"); !errors.Is(err, store.ErrRunMetadataUndecodable) {
 		t.Fatalf("fixture: the reconcile's read of the holder = %v, want ErrRunMetadataUndecodable", err)
+	}
+	if _, err := observeCredSlotHolder(ctx, s.primaryRuns(), "unreadable"); !errors.Is(err, store.ErrRunNotFound) {
+		t.Fatalf("fixture: the holder read under the asker's tenant = %v, want ErrRunNotFound", err)
 	}
 	ageMongoCredSlotHolder(t, s, fp, "unreadable")
 	adm, err := s.ReserveCredSlot(ctx, fp, "late", 1)
