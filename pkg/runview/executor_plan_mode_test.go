@@ -2,8 +2,11 @@ package runview
 
 import (
 	"context"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
@@ -12,33 +15,56 @@ import (
 
 // Plan mode keeps its state under the run's store dir, and in memory when
 // the executor has none: building the executor, entering plan mode and
-// leaving it write nothing in the process's working directory nor in the
-// run's workspace, and without a store the tools name no file. A state dir
-// joined to an empty store dir is the relative path `plan-mode`, which put
-// the directory, and the settings plan mode writes, beside whatever built
-// the executor (`pkg/server/plan-mode` after its tests).
+// leaving it write nothing outside the run store and the store dir, and
+// without a store the tools name no file. A state dir joined to an empty
+// store dir is the relative path `plan-mode`, which put the directory, and
+// the settings plan mode writes, beside whatever built the executor
+// (`pkg/server/plan-mode` after its tests).
+//
+// The working directory, the run's workspace, the run store and the store
+// dir live under one parent the test owns, and the parent's whole tree is
+// compared before and after: a write beside the workspace counts as much as
+// one inside it.
 //
 // Mutants: the unguarded filepath.Join(spec.StoreDir, "plan-mode") → the
-// no-store case reddens on the working directory's entries; the no-store
+// no-store case reddens on the working directory's entry; the no-store
 // state rooted in the workspace → it reddens on the paths the tools name
-// and on the workspace's entries.
+// and on the workspace's entry.
 func TestBuildExecutor_PlanModeWritesNothingOutsideItsStore(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		storeDir func(t *testing.T) string
-	}{
-		{"NoStoreDir", func(*testing.T) string { return "" }},
-		{"StoreDir", func(t *testing.T) string { return t.TempDir() }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cwd := t.TempDir()
+	for _, withStore := range []bool{false, true} {
+		name := "NoStoreDir"
+		if withStore {
+			name = "StoreDir"
+		}
+		t.Run(name, func(t *testing.T) {
+			parent := t.TempDir()
+			cwd, workDir, runStore := filepath.Join(parent, "cwd"), filepath.Join(parent, "workspace"), filepath.Join(parent, "runstore")
+			storeDir := ""
+			if withStore {
+				storeDir = filepath.Join(parent, "store")
+			}
+			for _, dir := range []string{cwd, workDir, storeDir} {
+				if dir != "" {
+					if err := os.Mkdir(dir, 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
 			t.Chdir(cwd)
-			storeDir := tc.storeDir(t)
-			workDir := t.TempDir()
-			st, err := store.New(t.TempDir())
+			st, err := store.New(runStore)
 			if err != nil {
 				t.Fatal(err)
 			}
+			// Only the run store and the store dir may change.
+			owned := func(path string) bool {
+				for _, root := range []string{runStore, storeDir} {
+					if root != "" && (path == root || strings.HasPrefix(path, root+string(filepath.Separator))) {
+						return true
+					}
+				}
+				return false
+			}
+			before := treeOutside(t, parent, owned)
 			wf := &ir.Workflow{
 				Name: "plan-mode-state",
 				Nodes: map[string]ir.Node{
@@ -71,24 +97,49 @@ func TestBuildExecutor_PlanModeWritesNothingOutsideItsStore(t *testing.T) {
 				if ok, _ := out["success"].(bool); !ok {
 					t.Fatalf("%s answered %v, want success", name, out)
 				}
-				if storeDir == "" && (out["settingsPath"] != "" || out["statePath"] != "") {
+				if !withStore && (out["settingsPath"] != "" || out["statePath"] != "") {
 					t.Errorf("%s without a store names settings %v and state %v, want no file", name, out["settingsPath"], out["statePath"])
 				}
 			}
-			for dir, what := range map[string]string{cwd: "the working directory", workDir: "the run's workspace"} {
-				entries, err := os.ReadDir(dir)
-				if err != nil {
-					t.Fatal(err)
-				}
-				for _, e := range entries {
-					t.Errorf("%s holds %q after the executor's build and plan mode", what, e.Name())
+			after := treeOutside(t, parent, owned)
+			for _, p := range after {
+				if !slices.Contains(before, p) {
+					t.Errorf("the executor's build and plan mode wrote %s, outside the run store and the store dir", p)
 				}
 			}
-			if storeDir != "" {
+			if withStore {
 				if _, err := os.Stat(filepath.Join(storeDir, "plan-mode")); err != nil {
 					t.Fatalf("plan mode's state dir under the store: %v", err)
 				}
 			}
 		})
 	}
+}
+
+// treeOutside lists every path under root, relative to it, except those
+// owned reports.
+func treeOutside(t *testing.T, root string, owned func(string) bool) []string {
+	t.Helper()
+	var out []string
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if owned(path) {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		out = append(out, rel)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
