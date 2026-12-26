@@ -1006,8 +1006,9 @@ func (e *ErrChainExhausted) Error() string {
 // the whole set rather than the last element alone.
 func (e *ErrChainExhausted) Unwrap() []error { return e.Errs }
 
-// ErrChainStopped preserves route evidence when a failure forbids any later
-// fallback. Only Cause participates in error matching: earlier route failures
+// ErrChainStopped preserves route evidence when a walk ends with no later
+// route to try: a failure forbids any later fallback, or the chain had a
+// single route. Only Cause participates in error matching: route failures
 // must not change the stop's classification, remedy, or restart-pin handling.
 type ErrChainStopped struct {
 	Cause  error
@@ -1789,7 +1790,10 @@ func (e *ClawExecutor) dispatchChain(
 	if len(chain) > 1 {
 		return itemised(chainOutcome{Result: result, BackendName: lastBackend, Route: lastModel, Provider: lastProvider, Task: lastTask}), &ErrChainExhausted{Chain: chainLabel(chain), Errs: causes, Routes: routes}
 	}
-	return itemised(chainOutcome{Result: result, BackendName: lastBackend, Route: lastModel, Provider: lastProvider, Task: lastTask}), err
+	// A single route's failure carries its route as a stopped walk does: the
+	// runner places that route's credential verdict (ChainRouteVerdicts),
+	// and the error still unwraps to the route's own failure alone.
+	return itemised(chainOutcome{Result: result, BackendName: lastBackend, Route: lastModel, Provider: lastProvider, Task: lastTask}), &ErrChainStopped{Cause: err, Errs: causes, Routes: routes}
 }
 
 // fallbackRouteEnds resolves the two ends of a route change for the event
