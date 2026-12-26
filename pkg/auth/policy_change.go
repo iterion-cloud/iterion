@@ -218,7 +218,7 @@ func (s *Service) changePolicy(ctx context.Context, id Identity, scope mfa.Scope
 		}
 		path := snap.Path(scope)
 		parent := mfa.Resolve(path[:len(path)-1]).Effective
-		if err = change.Policy.Validate(scope, parent); err != nil {
+		if err = change.Policy.ValidateEdit(scope, parent, before.Policy); err != nil {
 			return fmt.Errorf("%w: %w", ErrPolicyInvalid, err)
 		}
 		// The path's history: a method an ancestor refused under a running

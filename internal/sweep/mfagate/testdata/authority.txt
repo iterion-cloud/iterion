@@ -1308,7 +1308,7 @@ factor pkg/auth/mfa.Evaluate pkg/auth/mfa.Gate.Evaluate 1
 factor pkg/auth/mfa.Gate.Evaluate pkg/auth/mfa.Gate.judge 1
 factor pkg/auth/mfa.Gate.decision pkg/auth/mfa.Gate.judge 1
 factor pkg/auth/mfa.Policy.AtRisk pkg/auth/mfa.Evaluate 1
-factor pkg/auth/mfa.PolicySpec.Validate pkg/auth/mfa.Scope.Valid 1
+factor pkg/auth/mfa.PolicySpec.ValidateEdit pkg/auth/mfa.Scope.Valid 1
 factor pkg/auth/mfa.PreparedEnrollment.Commit pkg/auth/mfa.Store.consumeFlow 1
 factor pkg/auth/mfa.PreparedEnrollment.Commit pkg/auth/mfa.Store.putFactor 1
 factor pkg/auth/mfa.PreparedEnrollment.Commit pkg/auth/mfa.Store.putRecovery 1
