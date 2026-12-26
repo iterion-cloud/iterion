@@ -504,4 +504,9 @@ func TestListArtifactsWithoutAStoreDirAsksTheStore(t *testing.T) {
 	if err != nil || len(all) != 2 || all[0].NodeID != "node" || all[1].NodeID != "second" || all[0].Version != 0 || all[1].Version != 0 {
 		t.Fatalf("ListAllArtifactsCtx = %+v, %v, want the store's two nodes at version 0", all, err)
 	}
+	for _, a := range all {
+		if a.Title != "from the store" || a.WrittenAt.IsZero() {
+			t.Fatalf("ListAllArtifactsCtx gives node %s title %q written %v, want the store's title and write time", a.NodeID, a.Title, a.WrittenAt)
+		}
+	}
 }

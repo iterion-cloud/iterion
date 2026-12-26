@@ -22,9 +22,11 @@ import (
 // (`pkg/server/plan-mode` after its tests).
 //
 // The working directory, the run's workspace, the run store and the store
-// dir live under one parent the test owns, and the parent's whole tree is
-// compared before and after: a write beside the workspace counts as much as
-// one inside it.
+// dir live under one parent, itself inside the test's own temp dir, and
+// that whole tree is compared before and after: a write beside the
+// workspace or beside the parent counts as much as one inside it, and a
+// symlink under a store that leads out of the stores counts as a write
+// outside them. A write outside the test's temp dir is beyond this check.
 //
 // Mutants: the unguarded filepath.Join(spec.StoreDir, "plan-mode") → the
 // no-store case reddens on the working directory's entry; the no-store
@@ -37,7 +39,11 @@ func TestBuildExecutor_PlanModeWritesNothingOutsideItsStore(t *testing.T) {
 			name = "StoreDir"
 		}
 		t.Run(name, func(t *testing.T) {
-			parent := t.TempDir()
+			outer := t.TempDir()
+			parent := filepath.Join(outer, "parent")
+			if err := os.Mkdir(parent, 0o755); err != nil {
+				t.Fatal(err)
+			}
 			cwd, workDir, runStore := filepath.Join(parent, "cwd"), filepath.Join(parent, "workspace"), filepath.Join(parent, "runstore")
 			storeDir := ""
 			if withStore {
@@ -64,7 +70,7 @@ func TestBuildExecutor_PlanModeWritesNothingOutsideItsStore(t *testing.T) {
 				}
 				return false
 			}
-			before := treeOutside(t, parent, owned)
+			before := treeOutside(t, outer, owned)
 			wf := &ir.Workflow{
 				Name: "plan-mode-state",
 				Nodes: map[string]ir.Node{
@@ -101,7 +107,7 @@ func TestBuildExecutor_PlanModeWritesNothingOutsideItsStore(t *testing.T) {
 					t.Errorf("%s without a store names settings %v and state %v, want no file", name, out["settingsPath"], out["statePath"])
 				}
 			}
-			after := treeOutside(t, parent, owned)
+			after := treeOutside(t, outer, owned)
 			for _, p := range after {
 				if !slices.Contains(before, p) {
 					t.Errorf("the executor's build and plan mode wrote %s, outside the run store and the store dir", p)
@@ -117,7 +123,8 @@ func TestBuildExecutor_PlanModeWritesNothingOutsideItsStore(t *testing.T) {
 }
 
 // treeOutside lists every path under root, relative to it, except those
-// owned reports.
+// owned reports, and adds every symlink under an owned path whose target
+// is not owned: a write through it lands outside.
 func treeOutside(t *testing.T, root string, owned func(string) bool) []string {
 	t.Helper()
 	var out []string
@@ -126,8 +133,11 @@ func treeOutside(t *testing.T, root string, owned func(string) bool) []string {
 			return err
 		}
 		if owned(path) {
-			if d.IsDir() {
-				return fs.SkipDir
+			if d.Type()&fs.ModeSymlink != 0 {
+				target, err := filepath.EvalSymlinks(path)
+				if err != nil || !owned(target) {
+					out = append(out, path+" -> "+target)
+				}
 			}
 			return nil
 		}
