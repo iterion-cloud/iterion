@@ -355,10 +355,11 @@ func cloneMap[K comparable, V any](m map[K]V) map[K]V {
 // transition, before any node runs. It is restored as 0, the one value that
 // is no figure, so the checkpoint that failure writes — and an operator's
 // resume from it — carries a counter every booking can add to; what the
-// refused figure hid is not counted, which the refusal says. Under the
-// accounting carrier a resume refuses such a checkpoint before its claim
-// (prepareCorrectionAccounting, through validateCorrectionCheckpoint), with
-// no repair: the run stays parked.
+// refused figure hid is not counted, which the refusal says. The accounting
+// carrier's preparation before the claim (prepareCorrectionAccounting) reads
+// the counters the same way and leaves such a counter here, unrepaired, so a
+// resume under either executor ends on it once; the carrier's own check
+// (validateCorrectionCheckpoint) judges what is no spend counter.
 func restoreBudgetAccounting(rs *runState, cp *store.Checkpoint) error {
 	if cp == nil {
 		return nil
@@ -402,7 +403,10 @@ type restoredCounters struct {
 
 // restoredSpendCounters reads cp's spend counters, each one no booking could
 // have written restored as 0 and named, with its value, in unbookable — in a
-// fixed order, so the refusal reads the same on every resume.
+// fixed order, so the refusal reads the same on every resume. It is the one
+// judgement of such a counter: the restore, the budget preflight
+// (resumeBudget) and the accounting carrier's preparation
+// (prepareCorrectionAccounting) all read the counters through it.
 func restoredSpendCounters(cp *store.Checkpoint) (restoredCounters, []string) {
 	var unbookable []string
 	count := func(name string, v int) int {

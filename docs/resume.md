@@ -246,9 +246,11 @@ refuses that counter once, naming it, before any node runs, and restores it as
 other counters cross: that resume ends `SPEND_REFUSED`, and the next one
 judges the cap. Under the accounting carrier (the claw executor
 over a store with the accounting protocol, the filesystem store included) the
-resume is refused before it claims the run, with `output correction: invalid
-checkpoint accounting`, and the run stays parked: no resume under the carrier
-repairs the counter. The design is
+resume ends the same way: the accounting it prepares before it claims the run
+reads the counters as the restore does and leaves such a counter to that
+refusal, unrepaired. A negative iteration count or elapsed time is no spend:
+the carrier refuses it before the claim, with `output correction: invalid
+checkpoint accounting`. The design is
 [ADR-193](adr/193-a-spend-no-counter-can-hold-ends-the-run-through-one-refusal-constructor-one-code-and-a-latch-every-transition-reads.md).
 
 The bar for *deterministic* is deliberately high: a resume **re-executes
