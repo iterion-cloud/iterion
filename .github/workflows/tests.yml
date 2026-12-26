@@ -182,8 +182,8 @@ concurrency:
 #      mode and return to it when the mode ends (ADR-173's exit criteria):
 #      `race` stays an aggregator of the same shape, so its context keeps
 #      reporting, and `mongo-conformance` runs with the heavy layer.
-#   2. GATED LEGS — `test-unit`, `test-e2e`, `studio`, `test-native-exec`,
-#      `race-shard`: the real work. They are deliberately NOT required — their
+#   2. GATED LEGS — `test-unit`, `windows-test-compile`, `test-e2e`, `studio`,
+#      `test-native-exec`, `race-shard`: the real work. They are deliberately NOT required — their
 #      aggregator speaks for them. The only `if:` a leg carries is the light
 #      literal above combined with the tap skip below, byte for byte (its
 #      aggregator carries the tap skip too, and reads the light literal
@@ -233,8 +233,8 @@ concurrency:
 # the version and sha256 values of Formula/iterion.rb and
 # Cask/iterion-desktop.rb, and no heavy job's verdict depends on those values
 # (internal/ciguard's tap tests rewrite them); running them would spend ~57
-# minutes of compute on each pass (measured on #2314). So the gated legs (`test-unit`, `test-e2e`, `studio`,
-# `test-native-exec`, `race-shard`), the aggregators `test` and `race` that
+# minutes of compute on each pass (measured on #2314). So the gated legs (`test-unit`,
+# `windows-test-compile`, `test-e2e`, `studio`, `test-native-exec`, `race-shard`), the aggregators `test` and `race` that
 # speak for them, `golangci`, `vendor-check`, `fmt-check` and `helm-lint` skip it.
 # (`mongo-conformance` carries the heavy literal alone: no light run reaches
 # it.) A title is only a claim, and a
@@ -312,8 +312,9 @@ concurrency:
 # while it is unset the job lands on `arc-runners`, so an unset variable moves
 # no job. SMALL (`CI_SMALL_RUNNER`): the `test` and `race` aggregators,
 # fmt-check, vendor-check, govulncheck, docs-build, nats-conformance,
-# desktop-vet-cross, brand, helm-lint. LARGE (`CI_LARGE_RUNNER`), the heavy
-# jobs the ruleset requires: test-unit, golangci, studio. HEAVY
+# desktop-vet-cross, brand, helm-lint. LARGE (`CI_LARGE_RUNNER`), jobs that
+# feed required verdicts or are required themselves: test-unit,
+# windows-test-compile, golangci, studio. HEAVY
 # (`CI_HEAVY_RUNNER`): test-e2e, which `test` waits on for every pull request
 # that asked for CI (#4102), and the heavy layer the ruleset does not require,
 # run after the merge (a `ci:full` pull request's `race` still waits on it):
@@ -914,11 +915,34 @@ jobs:
           quarantine=$(go run -mod=vendor ./scripts/ci/testquarantine -list scripts/ci/test-quarantine.tsv -skip)
           go test -race -mod=vendor -count=1 -timeout 2400s -skip "$quarantine" ./pkg/sandbox/kubernetes/
 
+  windows-test-compile:
+    # This gated leg runs the Windows test-binary compile in parallel with
+    # the unit shards. internal/ciguard took 953-1339 s on main pushes and
+    # 1142-1486 s on ci:full pull requests; the Windows vet was still running
+    # after 9m45s when a unit shard timed out on PR #4722. Its own 40-minute
+    # ceiling leaves room for cold Go compilation and the 30-minute test bound.
+    if: "${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) && !startsWith(github.event.pull_request.title, 'chore(brew): update tap to ') }}"
+    runs-on: ${{ (vars.CI_SELF_HOSTED == 'off' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || endsWith(github.event.pull_request.user.login, 'renovate[bot]') || github.event.pull_request.user.login == 'dependabot[bot]'))) && 'ubuntu-latest' || vars.CI_LARGE_RUNNER || 'arc-runners' }}
+    timeout-minutes: 40
+    env:
+      ITERION_WINDOWS_TEST_COMPILE_JOB: "1"
+      CGO_ENABLED: "0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Setup Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache: ${{ runner.environment == 'github-hosted' }}
+      - name: Compile Windows test binaries
+        run: go test -mod=vendor -count=1 -timeout 1800s -run '^TestWindowsTestBinariesCompileForWindows$' ./internal/ciguard
+
   # ---- required aggregator: the name the ruleset requires, no tests of its own ----
 
   test:
     # REQUIRED — the ruleset requires the NAME `test`, and this job is what
-    # reports it. It runs no tests: the four legs above do the work, and
+    # reports it. It runs no tests: the five legs above do the work, and
     # this job turns their conclusions into one required verdict.
     #
     # `!cancelled()` is load-bearing. With plain `needs:` and no `if:`,
@@ -950,12 +974,13 @@ jobs:
     # with the policy and both ways out (the label, or the train): a skip
     # here would be a green required check over nothing. Any other value is
     # red.
-    needs: [heavy-gate, test-unit, test-e2e, studio, test-native-exec]
+    needs: [heavy-gate, test-unit, windows-test-compile, test-e2e, studio, test-native-exec]
     if: "${{ !cancelled() && !startsWith(github.event.pull_request.title, 'chore(brew): update tap to ') }}"
     runs-on: ${{ (vars.CI_SELF_HOSTED == 'off' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || endsWith(github.event.pull_request.user.login, 'renovate[bot]') || github.event.pull_request.user.login == 'dependabot[bot]'))) && 'ubuntu-latest' || vars.CI_SMALL_RUNNER || 'arc-runners' }}
     timeout-minutes: 5
     env:
       TEST_UNIT_RESULT: ${{ needs.test-unit.result }}
+      WINDOWS_TEST_COMPILE_RESULT: ${{ needs.windows-test-compile.result }}
       TEST_E2E_RESULT: ${{ needs.test-e2e.result }}
       STUDIO_RESULT: ${{ needs.studio.result }}
       TEST_NATIVE_EXEC_RESULT: ${{ needs.test-native-exec.result }}
@@ -978,7 +1003,7 @@ jobs:
               ;;
           esac
           fail=0
-          for pair in "test-unit:${TEST_UNIT_RESULT}" "test-e2e:${TEST_E2E_RESULT}" "studio:${STUDIO_RESULT}" "test-native-exec:${TEST_NATIVE_EXEC_RESULT}"; do
+          for pair in "test-unit:${TEST_UNIT_RESULT}" "windows-test-compile:${WINDOWS_TEST_COMPILE_RESULT}" "test-e2e:${TEST_E2E_RESULT}" "studio:${STUDIO_RESULT}" "test-native-exec:${TEST_NATIVE_EXEC_RESULT}"; do
             leg="${pair%%:*}"
             result="${pair#*:}"
             if [ "$leg" = "test-e2e" ] && [ "$result" = "skipped" ] && [ "$LIGHT_RUN" = "true" ]; then
