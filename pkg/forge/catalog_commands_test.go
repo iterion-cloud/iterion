@@ -1,7 +1,6 @@
 package forge
 
 import (
-	"context"
 	"path/filepath"
 	"testing"
 
@@ -42,8 +41,7 @@ func TestCatalogCommandsRouteToTheirBot(t *testing.T) {
 		bots = append(bots, botID)
 	}
 
-	o := &Orchestrator{Invocations: invLookup(invocations)}
-	commands, err := o.buildCommandMap(context.Background(), "t1", bots)
+	commands, err := buildCommandMap(bots, invocations)
 	if err != nil {
 		t.Fatalf("provisioning the whole catalog on one repository: %v", err)
 	}
