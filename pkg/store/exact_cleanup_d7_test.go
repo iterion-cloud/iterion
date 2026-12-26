@@ -250,58 +250,124 @@ func TestExactCleanupGateFilesystem(t *testing.T) {
 	}
 }
 
-// stageFSDeletionStopped leaves the state of a deletion of id that wrote its
-// marker and lost its process before removing anything: the marker beside
-// run.json and the birth's data.
-func stageFSDeletionStopped(t *testing.T, s *FilesystemRunStore, id string) {
+// The points where A's deletion stops in the gate's pending window.
+const (
+	// fsStopAfterMarker: the deletion wrote its marker and lost its process
+	// before removing anything.
+	fsStopAfterMarker = "after its marker"
+	// fsStopAtRunJSON: the platform refused the removal of run.json
+	// (removeRunEntry), once the birth root was gone.
+	fsStopAtRunJSON = "at run.json"
+	// fsStopAfterRunJSON: run.json went, then the deletion lost its process.
+	fsStopAfterRunJSON = "after run.json"
+)
+
+// errFSDeletionLost is the deletion that loses its process once run.json
+// went (fsStopAfterRunJSON).
+var errFSDeletionLost = errors.New("the deletion lost its process once run.json went")
+
+// stopFSDeletion leaves A's deletion of the run stopped at stop and reports
+// whether A's data in the domain stands then: all of it after the marker
+// alone, run.json alone at run.json (the birth root goes before it), none
+// after run.json. The refused and the lost removals go through the store's
+// removal seam (removeRunEntry), restored before it returns.
+func stopFSDeletion(t *testing.T, s *FilesystemRunStore, boundA context.Context, a *Run, domain, stop string) (kept bool) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(s.runDir(id), deletionMarkerName), nil, 0o600); err != nil {
-		t.Fatal(err)
+	runJSON := s.runJSONPath(a.ID)
+	switch stop {
+	case fsStopAfterMarker:
+		if err := os.WriteFile(filepath.Join(s.runDir(a.ID), deletionMarkerName), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return true
+	case fsStopAtRunJSON:
+		release := refuseRemovalOf(t, runJSON, fs.ErrPermission)
+		err := s.DeleteRun(boundA, a.ID)
+		release()
+		if !errors.Is(err, fs.ErrPermission) {
+			t.Fatalf("the delete of A meant to stop at run.json = %v, want its refused removal", err)
+		}
+		return domain == "run document"
+	case fsStopAfterRunJSON:
+		orig := removeRunEntry
+		removeRunEntry = func(p string) error {
+			if err := orig(p); err != nil || p != runJSON {
+				return err
+			}
+			return errFSDeletionLost
+		}
+		t.Cleanup(func() { removeRunEntry = orig })
+		err := s.DeleteRun(boundA, a.ID)
+		removeRunEntry = orig
+		if !errors.Is(err, errFSDeletionLost) {
+			t.Fatalf("the delete of A meant to stop once run.json went = %v, want %v", err, errFSDeletionLost)
+		}
+		return false
 	}
+	t.Fatalf("fixture: unknown stop %q", stop)
+	return false
+}
+
+// requireFSCleanupStopped fails unless A's data in the domain is what its
+// deletion stopped at leaves: every byte when kept, none otherwise.
+func requireFSCleanupStopped(t *testing.T, s *FilesystemRunStore, domain string, a *Run, kept bool, footprint map[string]string, when string) {
+	t.Helper()
+	if kept {
+		requireFSCleanupIntact(t, s, domain, a, footprint, when)
+		return
+	}
+	requireFSCleanupGone(t, s, domain, a, when)
 }
 
 // TestExactCleanupGateFilesystemStoppedDeletion is the gate's pending
-// window, one subtest per domain and finisher: A's deletion stopped after
-// its marker, so A's data and run.json stand beside it. No birth takes the
-// ID then, and the refused birth removes nothing of A. The next prune, or
-// the retried (decided) delete followed by the prune, removes every byte of
-// A in the domain; B, born afterwards, keeps its own through every cleanup
-// actor of A.
+// window, one subtest per stop, finisher and domain: A's deletion stops
+// after its marker, at run.json or once run.json went, leaving what it had
+// not removed beside the marker. No birth takes the ID then, and the refused
+// birth removes nothing of A. The next prune, or the retried (decided) delete
+// followed by the prune, removes every byte of A in the domain, whether the
+// birth root still stands or already went; B, born afterwards, keeps its own
+// through every cleanup actor of A.
 func TestExactCleanupGateFilesystemStoppedDeletion(t *testing.T) {
 	requireIncarnation(t)
-	for _, finisher := range []string{"prune", "retried delete"} {
-		for _, d := range fsCleanupDomains {
-			t.Run(finisher+"/"+d.domain, func(t *testing.T) {
-				s, err := New(t.TempDir())
-				if err != nil {
-					t.Fatal(err)
-				}
-				ctx := context.Background()
-				a, boundA, footprintA := fsCleanupBirth(t, s, ctx, d.domain, d.write, "A")
-				stageFSDeletionStopped(t, s, a.ID)
-				if b, err := s.CreateRunWithValueFormat(ctx, RunCreateSpec{ID: a.ID, WorkflowName: "wf", Format: ExactValueFormat, DataProtocol: IncarnationRunData}); err == nil {
-					t.Fatalf("successor %s born while A's cleanup is pending", b.BirthID)
-				}
-				requireFSCleanupIntact(t, s, d.domain, a, footprintA, "after a birth was refused over its pending cleanup")
-				switch finisher {
-				case "prune":
-					if n, err := s.PruneDeletionMarkers(ctx, time.Now().Add(time.Hour)); err != nil || n != 1 {
-						t.Fatalf("the prune of A's stopped deletion = (%d, %v), want (1, nil)", n, err)
+	for _, stop := range []string{fsStopAfterMarker, fsStopAtRunJSON, fsStopAfterRunJSON} {
+		for _, finisher := range []string{"prune", "retried delete"} {
+			for _, d := range fsCleanupDomains {
+				t.Run(stop+"/"+finisher+"/"+d.domain, func(t *testing.T) {
+					s, err := New(t.TempDir())
+					if err != nil {
+						t.Fatal(err)
 					}
-					requireFSCleanupGone(t, s, d.domain, a, "after the prune finished its stopped deletion")
-				case "retried delete":
-					if finished, err := s.DeleteDecidedRun(ctx, a.ID); !finished || err != nil {
-						t.Fatalf("the decided delete of A's stopped deletion = (%v, %v), want (true, nil)", finished, err)
+					ctx := context.Background()
+					a, boundA, footprintA := fsCleanupBirth(t, s, ctx, d.domain, d.write, "A")
+					kept := stopFSDeletion(t, s, boundA, a, d.domain, stop)
+					requireFSCleanupStopped(t, s, d.domain, a, kept, footprintA, "after its deletion stopped "+stop)
+					if b, err := s.CreateRunWithValueFormat(ctx, RunCreateSpec{ID: a.ID, WorkflowName: "wf", Format: ExactValueFormat, DataProtocol: IncarnationRunData}); err == nil {
+						t.Fatalf("successor %s born while A's cleanup is pending", b.BirthID)
 					}
-					requireFSCleanupGone(t, s, d.domain, a, "after the decided delete finished its stopped deletion")
-					if n, err := s.PruneDeletionMarkers(ctx, time.Now().Add(time.Hour)); err != nil || n != 1 {
-						t.Fatalf("the prune after the decided delete = (%d, %v), want (1, nil)", n, err)
+					requireFSCleanupStopped(t, s, d.domain, a, kept, footprintA, "after a birth was refused over its pending cleanup")
+					switch finisher {
+					case "prune":
+						if n, err := s.PruneDeletionMarkers(ctx, time.Now().Add(time.Hour)); err != nil || n != 1 {
+							t.Fatalf("the prune of A's stopped deletion = (%d, %v), want (1, nil)", n, err)
+						}
+						requireFSCleanupGone(t, s, d.domain, a, "after the prune finished its stopped deletion")
+					case "retried delete":
+						// The deletion lost once run.json went left the marker
+						// alone: a complete tombstone, nothing to finish.
+						want := stop != fsStopAfterRunJSON
+						if finished, err := s.DeleteDecidedRun(ctx, a.ID); finished != want || err != nil {
+							t.Fatalf("the decided delete of A's stopped deletion = (%v, %v), want (%v, nil)", finished, err, want)
+						}
+						requireFSCleanupGone(t, s, d.domain, a, "after the decided delete finished its stopped deletion")
+						if n, err := s.PruneDeletionMarkers(ctx, time.Now().Add(time.Hour)); err != nil || n != 1 {
+							t.Fatalf("the prune after the decided delete = (%d, %v), want (1, nil)", n, err)
+						}
+						requireFSCleanupGone(t, s, d.domain, a, "after the decided delete and the prune")
 					}
-					requireFSCleanupGone(t, s, d.domain, a, "after the decided delete and the prune")
-				}
-				b, _, footprint := fsCleanupBirth(t, s, ctx, d.domain, d.write, "B")
-				replayPredecessorCleanup(t, s, ctx, boundA, d.domain, b, footprint)
-			})
+					b, _, footprint := fsCleanupBirth(t, s, ctx, d.domain, d.write, "B")
+					replayPredecessorCleanup(t, s, ctx, boundA, d.domain, b, footprint)
+				})
+			}
 		}
 	}
 }
