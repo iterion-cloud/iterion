@@ -191,6 +191,63 @@ func TestAnUnbookableCheckpointCounterEndsAToolApprovalClaimOnce(t *testing.T) {
 	}
 }
 
+// A launch reaches the carrier's preparation too (Run, before and after
+// run_started) over a run whose document already holds a checkpoint that
+// names no node: runResolveDoc refuses only a checkpoint anchored on a node
+// (ErrStartHasCheckpoint). The carrier's launch restores that checkpoint's
+// counters (restoreCheckpointBudget), so one no booking could have written
+// ends the launch failed_resumable under SPEND_REFUSED naming the counter, at
+// its first transition, before any node runs, written by the grant-fenced
+// writer; the failure checkpoint, anchored on the entry, holds the counter as
+// 0, so the next resume goes on and the run finishes. Red when the carrier's
+// preparation refuses the counter (the launch returns `invalid checkpoint
+// accounting` and the run is left running), or writes back the 0 it
+// reconciled from (the launch goes on past the counter, no refusal).
+func TestAnUnbookableCheckpointCounterEndsACarrierLaunchOnce(t *testing.T) {
+	wf := charResumeWF()
+	calls := 0
+	x := newStubExecutor()
+	for _, node := range []string{"step_a", "step_b"} {
+		x.on(node, func(map[string]any) (map[string]any, error) {
+			calls++
+			return map[string]any{"ok": true}, nil
+		})
+	}
+	exec := carrierExecutor(t, x, true)
+	s := newFencedCounterStore(t)
+	ctx := context.Background()
+	const id = "launch-counter"
+	if _, err := s.CreateRun(ctx, id, wf.Name, nil); err != nil {
+		t.Fatalf("create run: %v", err)
+	}
+	if err := s.SaveCheckpoint(ctx, id, &store.Checkpoint{BudgetTokensUsed: -5000}); err != nil {
+		t.Fatalf("save checkpoint: %v", err)
+	}
+	if held := loadEndedRun(t, s, id); held.checkpoint == nil || held.checkpoint.NodeID != "" || held.checkpoint.BudgetTokensUsed != -5000 {
+		t.Fatalf("fixture: checkpoint %+v, want one naming no node, its token counter at -5000", held.checkpoint)
+	}
+	err := New(wf, s, exec).Run(ctx, id, nil)
+	got := loadEndedRun(t, s, id)
+	if !errors.Is(err, errSpendRefused) || got.status != store.RunStatusFailedResumable || got.code != store.FailureSpendRefused {
+		t.Fatalf("Run = %v, status %s (%s); want failed_resumable SPEND_REFUSED on the checkpoint's counter", err, got.status, got.code)
+	}
+	if !strings.Contains(got.run.Error, "spend refused: budget_tokens_used -5000 is negative") || calls != 0 {
+		t.Fatalf("the run records %q after %d node call(s); want the refusal naming the checkpoint's counter, before any node runs", got.run.Error, calls)
+	}
+	if got.checkpoint == nil || got.checkpoint.NodeID != wf.Entry || got.checkpoint.BudgetTokensUsed != 0 {
+		t.Fatalf("failure checkpoint = %+v, want it anchored on %q with the refused counter held as 0", got.checkpoint, wf.Entry)
+	}
+	if n := s.unfenced.Load(); n != 0 {
+		t.Fatalf("the carrier's launch wrote %d resumable failure(s) without its execution grant; want the grant-fenced writer", n)
+	}
+	if err := New(wf, s, exec).Resume(ctx, id, nil); err != nil {
+		t.Fatalf("the operator's resume = %v, want the run to go on", err)
+	}
+	if after := loadEndedRun(t, s, id); after.status != store.RunStatusFinished || calls != 2 {
+		t.Fatalf("after the operator's resume: status %s, %d node call(s); want both nodes run once and the run finished", after.status, calls)
+	}
+}
+
 // accountingCarrierEngine is an engine whose executor runs the correction
 // protocol over the filesystem store: prepareCorrectionAccounting applies.
 func accountingCarrierEngine(t *testing.T) *Engine {
