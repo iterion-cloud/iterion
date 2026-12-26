@@ -1,6 +1,7 @@
 ---
 name: context-and-access
-description: Platform context: what product teams are given self-service, the vocabulary (PIC, ESO, CNPG, XRD), and a known-good gitops shape to diff against
+description: >-
+  Platform context: what product teams are given self-service, the vocabulary (PIC, ESO, CNPG, XRD), and a known-good gitops shape to diff against
 ---
 
 > Curated for the gitops review bot from devops-agent-as-markdowns@a0d22bc (operator-local documentation of the platform). Trimmed to what a merge verdict needs; concrete host names are templated. Paths shown in backticks without a link (`15-build-ci/…`, `20-cd-pattern/…`, `scripts/…`, `.repos/…`, sibling pages) name files of that source, which this bundle does not ship.

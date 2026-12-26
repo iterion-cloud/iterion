@@ -240,6 +240,15 @@ The citations, per cell that is not self-evident from the table:
     is refused wherever it points, because `os.Root` rejects absolute
     targets outright. What the boundary buys is that the repository under
     review cannot reach the host through it.
+  - Commands and skills accept `allowed-tools: Read Grep`,
+    `allowed-tools: Read, Grep` and YAML lists such as `[Read, Grep]`.
+    Parentheses keep a pattern together, so `Bash(git add *) Read` has
+    two entries. Use a YAML list to specify entries individually.
+    In a skill's YAML header, write `disable-model-invocation: true`
+    to reserve it for explicit user invocation. Claw refuses a skill
+    with malformed YAML or a non-boolean flag, including quoted `"true"`.
+    For an empty skill header, leave a blank line between delimiters.
+    A second consecutive `---` can start an explicit YAML document.
   - A command's **frontmatter** other than `description:` and
     `allowed-tools:` (`model:`, `argument-hint:`,
     `disable-model-invocation:`) is honoured by `claude_code` and

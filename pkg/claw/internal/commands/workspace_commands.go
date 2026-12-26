@@ -42,12 +42,10 @@ type WorkspaceCommand struct {
 	Body string
 	// Path is the file the body was read from.
 	Path string
-	// AllowedTools is the frontmatter `allowed-tools:` list, parsed (both
-	// published shapes: `[Read, Grep]` and `Read, Grep`). nil when the block
-	// does not declare one — "no restriction declared", distinct from an
-	// empty list. The enforcement is the embedder's: the loop the command's
-	// body runs in intersects these with the node's tool set, never widens
-	// (iterion#1717).
+	// AllowedTools reads a YAML list or a scalar such as `Read, Grep` or
+	// `Read Grep`. A missing `allowed-tools:` leaves it nil (unrestricted).
+	// An explicit empty list stays non-nil. The embedder intersects these
+	// entries with the node's tool set (iterion#1717).
 	AllowedTools []string
 	// DiscardedFrontmatter names the frontmatter keys this parser read and
 	// then THREW AWAY — everything but `description:` and `allowed-tools:`.

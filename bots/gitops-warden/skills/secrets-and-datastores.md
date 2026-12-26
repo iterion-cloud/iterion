@@ -1,6 +1,7 @@
 ---
 name: secrets-and-datastores
-description: Secrets and datastore rules: no Secret material in charts, ExternalSecret via the local store, reloader conventions, and the managed-datastore escalation rule
+description: >-
+  Secrets and datastore rules: no Secret material in charts, ExternalSecret via the local store, reloader conventions, and the managed-datastore escalation rule
 ---
 
 > Curated for the gitops review bot from devops-agent-as-markdowns@a0d22bc (operator-local documentation of the platform). Trimmed to what a merge verdict needs; concrete host names are templated. Paths shown in backticks without a link (`15-build-ci/…`, `20-cd-pattern/…`, `scripts/…`, `.repos/…`, sibling pages) name files of that source, which this bundle does not ship.

@@ -74,17 +74,43 @@ func TestParseSkill_Legacy(t *testing.T) {
 	}
 }
 
-func TestParseSkill_MalformedYAML(t *testing.T) {
-	content := []byte("---\nname: foo\n  bad: indent: nope\n---\nbody")
-	_, body, ok, err := parseSkill(content)
-	if err != nil {
-		t.Fatalf("parseSkill: %v", err)
-	}
-	if ok {
-		t.Fatal("malformed YAML should fall through to legacy")
-	}
-	if body != string(content) {
-		t.Errorf("malformed YAML should return original content as body")
+// A delimited header that fails to parse or declares an invalid guard
+// cannot be served as legacy prompt text. A quoted "true" is a string,
+// and even a null flag must not silently become the default false.
+func TestExecuteSkill_InvalidHeaderIsRefusedOnEveryPath(t *testing.T) {
+	const (
+		invalid = "invalid YAML"
+		guard   = "disable-model-invocation"
+	)
+	for _, tc := range []struct{ name, header, want string }{
+		{"indent", "name: foo\n  bad: indent: nope", invalid},
+		{"colon", "description: Deploy to prod: only on request\ndisable-model-invocation: true", invalid},
+		{"tab", "name: foo\n\tdisable-model-invocation: true", invalid},
+		{"bom", "description: Deploy: on request\ndisable-model-invocation: true", invalid},
+		{"invalid-merge", "<<: invalid\ndisable-model-invocation: true", invalid},
+		{"invalid-tag-at-root", "!!bool invalid", invalid},
+		{"invalid-tag-in-tools", "allowed-tools: !!bool invalid", invalid},
+		{"second-document", "name: example\n--- # second document\ndisable-model-invocation: true", invalid},
+		{"invalid-key", "[bad]: value\ndisable-model-invocation: true", invalid},
+		{"quoted", "disable-model-invocation: \"true\"", guard},
+		{"quoted-false", "disable-model-invocation: 'false'", guard},
+		{"null", "disable-model-invocation:", guard},
+		{"number", "disable-model-invocation: 1", guard},
+		{"sequence", "disable-model-invocation: [true]", guard},
+		{"mapping", "disable-model-invocation: {value: true}", guard},
+		{"tagged", "disable-model-invocation: !!bool invalid", invalid},
+		{"invalid-tag-in-metadata", "metadata: {counter: !!int invalid}", invalid},
+		{"alias-key", "key: &k disable-model-invocation\n*k : 'true'", guard},
+		{"alias", "flag: &f 'true'\ndisable-model-invocation: *f", guard},
+		{"merge", "base: &b {disable-model-invocation: 'true'}\n<<: *b", guard},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			content := "---\n" + tc.header + "\n---\nBody.\n"
+			if tc.name == "bom" {
+				content = "\ufeff" + content
+			}
+			assertSkillHeaderRefused(t, content, tc.want)
+		})
 	}
 }
 
@@ -120,6 +146,24 @@ func TestParseSkill_NoClosingDelimiter(t *testing.T) {
 	}
 	if body != string(content) {
 		t.Errorf("body should equal full content on fallback")
+	}
+}
+
+// A document marker may be the first line inside the header. Treating
+// it as an immediate closing delimiter would discard the guard.
+func TestParseSkill_ExplicitDocument(t *testing.T) {
+	const src = "---\n---\ndisable-model-invocation: true\n---\nBody.\n"
+	front, body, ok, err := parseSkill([]byte(src))
+	if err != nil || !ok || !front.DisableModelInvocation || body != "Body.\n" {
+		t.Errorf("explicit YAML document: got header %t, disabled %t, body %q, err %v", ok, front.DisableModelInvocation, body, err)
+	}
+}
+
+func TestParseSkill_ExplicitFalseKeepsTheHeader(t *testing.T) {
+	const src = "---\ndisable-model-invocation: false\nallowed-tools: Read Grep\n---\nBody.\n"
+	front, body, ok, err := parseSkill([]byte(src))
+	if err != nil || !ok || front.DisableModelInvocation || !slices.Equal(front.AllowedTools, []string{"Read", "Grep"}) || body != "Body.\n" {
+		t.Errorf("explicit false: got frontmatter %+v, header %t, body %q, err %v", front, ok, body, err)
 	}
 }
 
@@ -263,9 +307,14 @@ func TestExecuteSkill_DocumentedHeaderShapesKeepTheGuard(t *testing.T) {
 		{"blank-literal-block", header("---", "|\n  Read\n  Grep"), []string{"Read", "Grep"}},
 		{"docs-patterns", header("---", "Bash(git add *) Bash(git commit *) Bash(git status *)"), []string{"Bash(git add *)", "Bash(git commit *)", "Bash(git status *)"}},
 		{"pattern-comma", header("---", "Bash(git add, commit), Read"), []string{"Bash(git add, commit)", "Read"}},
+		{"literal-paren", header("---", "Bash(printf ')' word more) Read"), []string{"Bash(printf ')' word more)", "Read"}},
 		{"quoted", header("---", `"Read, Grep"`), []string{"Read", "Grep"}},
 		{"single", header("---", "Bash"), []string{"Bash"}},
 		{"alias", "---\ndescription: user-only\nreadonly: &ro Read, Grep\ndisable-model-invocation: true\nallowed-tools: *ro\n---\nBody.\n", []string{"Read", "Grep"}},
+		{"merged-scalar", "---\ndescription: user-only\nbase: &b {disable-model-invocation: true, allowed-tools: Read Grep}\n<<: *b\n---\nBody.\n", []string{"Read", "Grep"}},
+		{"reused-anchor", "---\nfirst: &k description\n*k : user-only\nsecond: &k disable-model-invocation\n*k : true\nallowed-tools: Read Grep\n---\nBody.\n", []string{"Read", "Grep"}},
+		{"null-key", "---\nnull: a\n'null': b\ndescription: user-only\ndisable-model-invocation: true\nallowed-tools: Read\n---\nBody.\n", []string{"Read"}},
+		{"alias-flag", "---\ndescription: user-only\nflag: &v true\ndisable-model-invocation: *v\nallowed-tools: Read\n---\nBody.\n", []string{"Read"}},
 		{"hint-list", "---\ndescription: user-only\nargument-hint: [issue-number]\ndisable-model-invocation: true\nallowed-tools: [Read]\n---\nBody.\n", []string{"Read"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -322,7 +371,7 @@ func TestExecuteSkill_DocumentedHeaderShapesKeepTheGuard(t *testing.T) {
 // A refused header serves the skill to no one, the user included, so no
 // spelling of the repetition (`true` then `false`) can open the guard.
 //
-// Mutation: skip skillHeaderRepeatedKey and every row is served to the
+// Mutation: skip prepareSkillHeader and every row is served to the
 // model, walked and pinned; compare keys without resolving an alias and
 // alias-key is; skip the merge sources and merge-source-repeat is.
 func TestExecuteSkill_RepeatedHeaderKeyIsRefusedOnEveryPath(t *testing.T) {
@@ -340,40 +389,45 @@ func TestExecuteSkill_RepeatedHeaderKeyIsRefusedOnEveryPath(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			want := `key "` + tc.key + `"`
-			if front, body, ok, err := parseSkill([]byte(tc.content)); err == nil || !strings.Contains(err.Error(), want) {
-				t.Errorf("parseSkill = (%+v, %q, %v, %v), want an error naming %s", front, body, ok, err, want)
-			}
-
-			tmp := t.TempDir()
-			t.Setenv("HOME", t.TempDir())
-			skillFile := filepath.Join(tmp, ".claude", "skills", "guarded", "SKILL.md")
-			if err := os.MkdirAll(filepath.Dir(skillFile), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(skillFile, []byte(tc.content), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			input := map[string]any{"skill": "guarded"}
-			for path, call := range map[string]func() (string, error){
-				"walked model-invoked": func() (string, error) { return ExecuteSkill(input, tmp) },
-				"pinned model-invoked": func() (string, error) {
-					return ExecuteSkillPinned(input, map[string]string{"guarded": skillFile})
-				},
-				"walked user-invoked": func() (string, error) { return ExecuteSkillUserInvoked(input, tmp) },
-				"pinned user-invoked": func() (string, error) {
-					out, _, err := ExecuteSkillPinnedEx(input, map[string]string{"guarded": skillFile}, true)
-					return out, err
-				},
-				"frontmatter resolver": func() (string, error) {
-					front, _, err := ResolveSkillFrontmatter("guarded", tmp)
-					return front.Description, err
-				},
-			} {
-				if out, err := call(); err == nil || !strings.Contains(err.Error(), want) {
-					t.Errorf("%s = (%q, %v), want a refusal naming %s", path, out, err, want)
-				}
-			}
+			assertSkillHeaderRefused(t, tc.content, want)
 		})
+	}
+}
+
+func assertSkillHeaderRefused(t *testing.T, content, want string) {
+	t.Helper()
+	if _, body, ok, err := parseSkill([]byte(content)); body != "" || ok || err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("parseSkill = (body length %d, %v, %v), want no body and an error naming %s", len(body), ok, err, want)
+	}
+
+	tmp := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	skillFile := filepath.Join(tmp, ".claude", "skills", "guarded", "SKILL.md")
+	if err := os.MkdirAll(filepath.Dir(skillFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(skillFile, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	input := map[string]any{"skill": "guarded"}
+	for path, call := range map[string]func() (string, error){
+		"walked model-invoked": func() (string, error) { return ExecuteSkill(input, tmp) },
+		"pinned model-invoked": func() (string, error) {
+			return ExecuteSkillPinned(input, map[string]string{"guarded": skillFile})
+		},
+		"walked user-invoked": func() (string, error) { return ExecuteSkillUserInvoked(input, tmp) },
+		"pinned user-invoked": func() (string, error) {
+			out, _, err := ExecuteSkillPinnedEx(input, map[string]string{"guarded": skillFile}, true)
+			return out, err
+		},
+		"frontmatter resolver": func() (string, error) {
+			front, _, err := ResolveSkillFrontmatter("guarded", tmp)
+			return front.Description, err
+		},
+	} {
+		if out, err := call(); out != "" || err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s = (%q, %v), want a refusal naming %s", path, out, err, want)
+		}
 	}
 }
 
