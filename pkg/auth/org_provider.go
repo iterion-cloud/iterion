@@ -19,10 +19,12 @@ func (s *Service) CreateOrgProvider(tx context.Context, store orgsso.Store, orgI
 	if s.RecordsEnabled() && row.Kind == orgsso.KindOIDC {
 		b := s.records.backfill
 		b.configure()
-		if b.Evidence == nil {
+		if b.Evidence != nil {
+			trust = b.Evidence.Trust()
+		}
+		if trust == nil {
 			return errors.New("auth: records are enabled without a provider trust store: an OIDC provider is not created without its trust record")
 		}
-		trust = b.Evidence.Trust()
 	}
 	if err := store.Create(tx, row); err != nil || trust == nil {
 		return err

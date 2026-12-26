@@ -89,7 +89,21 @@ func Canonical(raw string) string {
 	if i := strings.LastIndexByte(authority, '@'); i >= 0 {
 		userinfo, host = authority[:i+1], authority[i+1:]
 	}
+	// An IPv6 zone identifier ("[fe80::1%25lo]") names an interface, whose
+	// name is case-sensitive: it stays byte for byte.
+	zone := ""
+	if strings.HasPrefix(host, "[") {
+		if i := strings.Index(host, "%"); i >= 0 {
+			if j := strings.LastIndexByte(host, ']'); j > i {
+				host, zone = host[:i]+host[j:], host[i:j]
+			}
+		}
+	}
 	scheme, host = LowerASCII(scheme), LowerASCII(host)
+	if zone != "" {
+		j := strings.LastIndexByte(host, ']')
+		host = host[:j] + zone + host[j:]
+	}
 	switch scheme {
 	case "https":
 		host = strings.TrimSuffix(host, ":443")

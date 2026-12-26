@@ -74,12 +74,21 @@ func fieldWriters(t *testing.T, field string, extra map[string]string) []string 
 	var writers []string
 	for _, f := range files {
 		for _, d := range f.Decls {
-			fn, ok := d.(*ast.FuncDecl)
-			if !ok || fn.Body == nil {
+			var body ast.Node
+			var name string
+			switch decl := d.(type) {
+			case *ast.FuncDecl:
+				if decl.Body == nil {
+					continue
+				}
+				body, name = decl.Body, funcName(decl)
+			case *ast.GenDecl:
+				// A package-level initializer writes too.
+				body, name = decl, "package-level declaration"
+			default:
 				continue
 			}
-			name := funcName(fn)
-			ast.Inspect(fn.Body, func(n ast.Node) bool {
+			ast.Inspect(body, func(n ast.Node) bool {
 				hit := false
 				switch x := n.(type) {
 				case *ast.AssignStmt:
@@ -118,9 +127,9 @@ func TestTrustEpochSingleWriter(t *testing.T) {
 		t.Fatalf("ProviderTrust.Epoch is written by %v, want bumpEpoch alone", got)
 	}
 	t.Run("StrayWriteSeen", func(t *testing.T) {
-		stray := map[string]string{"stray.go": "package mfa\n\nfunc strayEpochWrite(rec *ProviderTrust) { rec.Epoch++ }\n\nfunc strayEpochLiteral() ProviderTrust { return ProviderTrust{Epoch: 2} }\n"}
+		stray := map[string]string{"stray.go": "package mfa\n\nfunc strayEpochWrite(rec *ProviderTrust) { rec.Epoch++ }\n\nfunc strayEpochLiteral() ProviderTrust { return ProviderTrust{Epoch: 2} }\n\nvar strayGlobal = ProviderTrust{Epoch: 3}\n"}
 		got := epochWriters(t, stray)
-		if !slices.Contains(got, "strayEpochWrite") || !slices.Contains(got, "strayEpochLiteral") {
+		if !slices.Contains(got, "strayEpochWrite") || !slices.Contains(got, "strayEpochLiteral") || !slices.Contains(got, "package-level declaration") {
 			t.Fatalf("the census missed a stray epoch write: %v", got)
 		}
 	})

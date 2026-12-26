@@ -13,6 +13,11 @@ import (
 
 type refusingProviders struct{ orgsso.Store }
 
+// noTrustEvidence is evidence whose trust store is missing.
+type noTrustEvidence struct{ ProvenanceEvidence }
+
+func (noTrustEvidence) Trust() mfa.TrustStore { return nil }
+
 func (refusingProviders) Create(context.Context, orgsso.OrgSSOProvider) error {
 	return errors.New("provider row refused")
 }
@@ -100,6 +105,14 @@ func TestProviderCreatedWithTrust(t *testing.T) {
 		}
 		gh := row("gh-unstored", orgsso.KindGitHub)
 		checkRecord(t, create(t, s, store, gh, nil))
+		s.records.backfill.Evidence = noTrustEvidence{&MemoryEvidence{}}
+		r2 := row("nil-trust", orgsso.KindOIDC)
+		if err := create(t, s, store, r2, nil); err == nil {
+			t.Fatal("an OIDC provider was created by evidence without a trust store")
+		}
+		if _, err := store.Get(t.Context(), r2.ID); !errors.Is(err, orgsso.ErrNotFound) {
+			t.Fatalf("row without its trust record: %v", err)
+		}
 	})
 	t.Run("RefusedRowWritesNoRecord", func(t *testing.T) {
 		s, e := pod(t)

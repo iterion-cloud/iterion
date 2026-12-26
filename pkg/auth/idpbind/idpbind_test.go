@@ -92,6 +92,7 @@ func TestBindingCanonical(t *testing.T) {
 		{"Accounts.Google.com/", "Accounts.Google.com/", "Accounts.Google.com"},
 		{"", "", ""},
 		{"HTTPS://Alice@IdP.Example:443/X", "https://Alice@idp.example/X", "https://Alice@idp.example/X"},
+		{"https://[FE80::1%25LO]:443/", "https://[fe80::1%25LO]/", "https://[fe80::1%25LO]"},
 		{"https://LOGIN.corp-\u0130dp.com/", "https://login.corp-\u0130dp.com/", "https://login.corp-\u0130dp.com"},
 	} {
 		if got := Canonical(tc.raw); got != tc.canonical {
@@ -113,6 +114,8 @@ func TestCanonicalKeepsDistinctURLsApart(t *testing.T) {
 		{"https://user:Pass@idp.example/", "https://user:pass@idp.example/"},
 		{"https://login.corp-idp.com", "https://login.corp-\u0130dp.com"},
 		{"https://stra\u00dfe.example", "https://stra\u1e9ee.example"},
+		{"https://[fe80::1%25lo]", "https://[fe80::1%25LO]"},
+		{"https://[FE80::1%25lo]:8443/x", "https://[fe80::1%25LO]:8443/x"},
 	} {
 		if Canonical(pair[0]) == Canonical(pair[1]) || Issuer(pair[0]) == Issuer(pair[1]) {
 			t.Errorf("%q and %q share the bound form %q", pair[0], pair[1], Issuer(pair[0]))

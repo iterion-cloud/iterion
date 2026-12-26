@@ -809,6 +809,19 @@ func runTrustStore(t *testing.T, p trustPods) {
 			normalizeWrite(t, p, p.a, key, configLive(configured(issuerB)), at)
 			refused(t, key, func(r *ProviderTrust) { r.Epoch--; r.Binding, r.Enabled = a, true })
 		})
+		t.Run("VoidUnderAnotherCause", func(t *testing.T) {
+			key := trustKey(t)
+			before := flagOn(t, p, key, a, at)
+			refused(t, key, func(r *ProviderTrust) {
+				r.Voids++
+				bumpEpoch(r)
+			})
+			refused(t, key, func(r *ProviderTrust) {
+				next, _ := normalize(before, configLive(configured(issuerB)), at)
+				next.LastVoided = time.Time{}
+				*r = next
+			})
+		})
 		t.Run("VoidRestatedInOneWrite", func(t *testing.T) {
 			key := trustKey(t)
 			before := flagOn(t, p, key, a, at)

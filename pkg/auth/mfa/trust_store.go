@@ -52,11 +52,13 @@ var errTrustWriteShape = errors.New("mfa: trust write moves Voids or Epoch outsi
 
 // checkTrustWriteShape holds what a caller of Put could otherwise persist
 // as handed: Voids moves only by one, on a void of a record that stood,
-// with its epoch (VS1, VS4); the epoch moves only forward by one and
+// with its epoch, under a void's cause and with its dates (VS1, VS4); the
+// epoch moves only forward by one and
 // leaves nothing standing (B6). A writer that restates a setting after a
 // void writes the void first, then its change.
-func checkTrustWriteShape(prev, next ProviderTrust) error {
-	if next.Voids != prev.Voids && (next.Voids != prev.Voids+1 || next.Epoch != prev.Epoch+1 || !prev.Stood() || next.Stood()) {
+func checkTrustWriteShape(prev, next ProviderTrust, cause TrustCause) error {
+	if next.Voids != prev.Voids && (next.Voids != prev.Voids+1 || next.Epoch != prev.Epoch+1 || !prev.Stood() || next.Stood() ||
+		cause != TrustCauseVoid && cause != TrustCausePurge || next.LastVoided.IsZero() || !next.LastVoided.Equal(next.LastDisabled)) {
 		return errTrustWriteShape
 	}
 	if next.Epoch != prev.Epoch && (next.Epoch != prev.Epoch+1 || next.settingsStand()) {
@@ -71,7 +73,7 @@ func checkTrustWriteShape(prev, next ProviderTrust) error {
 // ChangeSeq and, on a void, VoidSeq. A twin persists the result in the
 // same transaction or the transaction aborts.
 func stageTrustWrite(ctx context.Context, log TrustLog, prev, next ProviderTrust, cause TrustCause, now time.Time) (ProviderTrust, error) {
-	if err := checkTrustWriteShape(prev, next); err != nil {
+	if err := checkTrustWriteShape(prev, next, cause); err != nil {
 		return ProviderTrust{}, err
 	}
 	next = next.clone()

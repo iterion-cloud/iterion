@@ -256,13 +256,33 @@ func trustFieldWritesOutsideMfa(p *modtypes.Package) []string {
 		n, ok := types.Unalias(t).(*types.Named)
 		return ok && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == mfaPackage && n.Obj().Name() == "ProviderTrust"
 	}
+	// owned resolves the struct that holds the selected field along the
+	// selection's path, so a field promoted through an embedding is judged
+	// by its holder, not by the receiver it is spelled on.
 	owned := func(e ast.Expr) bool {
 		sel, ok := ast.Unparen(e).(*ast.SelectorExpr)
 		if !ok {
 			return false
 		}
 		s := p.Info.Selections[sel]
-		return s != nil && isTrust(s.Recv()) && slices.Contains(trustWriterOwnedFields, s.Obj().Name())
+		if s == nil || s.Kind() != types.FieldVal || !slices.Contains(trustWriterOwnedFields, s.Obj().Name()) {
+			return false
+		}
+		holder := s.Recv()
+		for i, idx := range s.Index() {
+			if ptr, ok := holder.Underlying().(*types.Pointer); ok {
+				holder = ptr.Elem()
+			}
+			st, ok := holder.Underlying().(*types.Struct)
+			if !ok {
+				return false
+			}
+			if i == len(s.Index())-1 {
+				return isTrust(holder)
+			}
+			holder = st.Field(idx).Type()
+		}
+		return false
 	}
 	var out []string
 	for i, f := range p.Files {
@@ -311,12 +331,14 @@ func TestTrustWriterOwnedFieldsWrittenInMfaOnly(t *testing.T) {
 import "github.com/iterion-cloud/iterion/pkg/auth/mfa"
 func strayEpoch(rec *mfa.ProviderTrust) { rec.Epoch++ }
 func strayVoids() mfa.ProviderTrust { return mfa.ProviderTrust{Voids: 1} }
+type wrapper[T any] struct{ *mfa.ProviderTrust }
+func strayPromoted(w wrapper[int]) { w.Voids++; w.Epoch += 1 }
 `)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := trustFieldWritesOutsideMfa(fixture); len(got) != 2 {
-			t.Fatalf("the census saw %d of the fixture's two stray writes: %v", len(got), got)
+		if got := trustFieldWritesOutsideMfa(fixture); len(got) != 4 {
+			t.Fatalf("the census saw %d of the fixture's four stray writes: %v", len(got), got)
 		}
 	})
 }
