@@ -3,7 +3,7 @@
 A fleet check: every live server and runner advertises `exact-births/1`.
 It is the `exact-births` step's barrier over the fleet registry (ADR-181
 P14), dormant: no build carries the token, and [the step](#the-exact-births-step)
-names the token but holds the registry empty instead
+names the token but holds the registry empty
 ([composition](#composition-the-census-wants-an-empty-registry)).
 The token and the birth policy:
 [exact birth policy](exact-birth-policy.md); the tagged lane:
@@ -128,25 +128,25 @@ stays a point-in-time witness that no step calls.
 
 `exactbirths.Step` (`pkg/migrate/steps/exactbirths`, P15) requires the token,
 `FleetEmpty`, `QueueDrain` and `ExplicitOnly`, and is `Abortable`.
-`epoch.Registry` appends it last in the `iterion_exact` build alone (Q5 of
-#3967): a release build does not know it, and its floor refuses a store
-where it is applied. Its census counts 0 or refuses (`ErrNotDrained`, every
+`epoch.Registry` appends it last in the `iterion_exact` build alone (#3967
+Q5): a release build does not know it; its floor refuses a store where it
+is applied. Its census counts 0 or refuses (`ErrNotDrained`, every
 offender named):
 
 | Offender | Filesystem | Mongo |
 |---|---|---|
 | a live run the cut strands but a cancelled one (`preflight.HeldAtExactBirths`, Q6), whatever the registry says | `run.json` without the tombstone | `runs` LoadRun reads as not deleted (`preflight.MongoRunDocument`) |
 | format 2 or protocol 1, either alone, a deleted run's included | `run.json` | `runs` |
-| incarnation run data | any entry under `.run-data-v1` | a `run_data_v1_*` document, or such a collection the census does not read by name; not the bucket's `run-data-v1/` (`docs/migrations/v8.md`) |
+| incarnation run data | any entry under `.run-data-v1` | a `run_data_v1_*` document, or such a collection the census does not read by name; not the bucket (#4739, `docs/migrations/v8.md`): `run-data-v1/`, `artifacts-v2/`, `attachments-v2/`, `tools-v2/`, `sessions-v2/`, `runfiles-v2/` |
 | a message on a run or dead-letter stream | not applicable | `natsq.DrainReader` |
 
-The fingerprint folds the run documents' count, their latest `updated_at`
-and each stream's last sequence. The apply writes no record: it takes the
-census again (`ApplyCensused`, through `Target.Source`) and refuses a moved
+The fingerprint folds the run documents' count and latest `updated_at`, and
+each stream's last sequence. The apply writes no record: it re-takes the
+census (`ApplyCensused` via `Target.Source`) and refuses a moved
 store (`ErrSnapshotMoved`); the claim recording the token is the flip.
 `migrate epoch` binds the drain reader on Mongo: it lists `ITERION_RUNS`, its
 DLQ and every `ITERION_RUNS_POOL_*` pair, asks for an unlisted shared one by
-name, and creates nothing.
+name, creates nothing.
 
 ## The other readers of the capabilities
 
@@ -177,9 +177,9 @@ assertion under the mutation it names.
 | `TestAdvertisedCapabilitiesAreTheEpochsThenTheTokens` | `cmd/iterion` | the tokens dropped |
 | `TestEveryPresenceRecordAdvertisesTheCapabilityTokens` | `cmd/iterion` | `runRunner` or `runServer` back to `compiledEpoch().Capabilities...` (an AST scan) |
 | `TestOfflineResetUnderstandsTheCapabilityTokensItAdvertises` | `cmd/iterion` | the override's `have` back to `compiledEpoch().Capabilities` at its fleet check, its ledger listing check or its step entry check, each alone; `have` holding the token whatever the seam answers, each "not advertised" arm emptying the seam |
-| `TestFleetRecordCarriesTheCapabilityTokens` | `pkg/queue/nats` | the token dropped by the write, by `FleetMembers` or by a `WatchFleet` revision's decode; this change adds no code on that path |
+| `TestFleetRecordCarriesTheCapabilityTokens` | `pkg/queue/nats` | the token dropped by the write, by `FleetMembers` or by a `WatchFleet` revision's decode |
 | `FleetEmptyContract` (FS, Mongo-shaped, Mongo) | `pkg/migrate`, `pkg/store/mongo` | the census branch dropped; `guardEmptyFleet` reading once instead of watching; the rule routed through `checkMembers`; the rule applied on FS; the FS section released before the claim |
 | `TestTheFloorHoldsTheLedgerAgainstTheEpochCapabilitiesAndTheTokens`, `TestMigrateEpochRunnerHolds…`, `TestEverySiteHolds…` | `cmd/iterion` | the floor, or `migrateEpochRunner`, back to `epoch.Capabilities()` |
-| `TestTheCensusRefusesAnExactFormat…`, `TestAnEmptyRegistryHolds…`, `TestAKilledApply…`, `TestWithoutTheToken…` (FS, Mongo) | `pkg/migrate/steps/exactbirths` | the format read alone; the run predicate dropped, or `IsResumable`; the apply's fingerprint compare; the token |
+| `TestTheCensusRefusesAnExactFormat…`, `TestAnEmptyRegistryHolds…`, `TestAKilledApply…`, `TestWithoutTheToken…` (FS, Mongo) | `exactbirths` | the format read alone; the run predicate dropped, or `IsResumable`; the apply's fingerprint compare; the token |
 | `TestTheCensusReadsAMongoRunDocument…`, `TestExactBirthsCensus…ARunDocument…` (Mongo) | `exactbirths`, `pkg/store/mongo` | any canonical `deleted_at` a deletion; canonical keys alone judged |
 | `TestDrainReadOnARealBroker…` | `pkg/queue/nats` | pool or DLQ streams skipped; a stream created on open |
