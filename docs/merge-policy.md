@@ -198,13 +198,18 @@ pull request's head: `test` (which aggregates its legs), `vendor-check`,
   required NAMES stay stable — a PR that renamed one could never satisfy the
   ruleset — while work scales sideways (shards, new legs). `test-e2e`
   partitions Go's discovered top-level Test, Example and Fuzz corpus names
-  into four shards; subtests follow their parent, and each shard runs under
-  `-race` with a 2400-second test timeout — the package's only run, so
-  `race-shard` leaves it out of its partition and `test` speaks for e2e under
-  the detector (#3664). Reproduce one with
-  `pattern=$(CGO_ENABLED=1 GOFLAGS=-race go run -mod=vendor ./scripts/ci/testshards -tests ./e2e -n 4 -i 0)`
-  then `CGO_ENABLED=1 go test -race -mod=vendor -count=1 -run "$pattern" -timeout 2400s ./e2e`,
-  in the same devbox and build environment, under `set -euo pipefail`.
+  into two shards. Subtests follow their parent. Each shard runs under
+  `-race` with a 2400-second test timeout. Only `test-e2e` runs this package,
+  so `race-shard` leaves it out and `test` reports its verdict (#3664).
+  Reproduce shard 0 in the same devbox and build environment under
+  `set -euo pipefail` (use `-i 1` for the other shard).
+
+  ```bash
+  pattern=$(CGO_ENABLED=1 GOFLAGS=-race go run -mod=vendor ./scripts/ci/testshards -tests ./e2e -n 2 -i 0 -list-timeout 10m)
+  quarantine=$(go run -mod=vendor ./scripts/ci/testquarantine -list scripts/ci/test-quarantine.tsv -skip)
+  CGO_ENABLED=1 go test -race -mod=vendor -count=1 -v -run "$pattern" -skip "$quarantine" -timeout 2400s ./e2e
+  ```
+
   Discovery has its own configurable `-list-timeout` (five minutes by default;
   CI passes ten minutes, the cold `-race` compile on an ARC pod; zero
   disables it); its failure stops execution. Discovery owns a Unix process
@@ -329,11 +334,10 @@ pull request's head: `test` (which aggregates its legs), `vendor-check`,
   > goes back to GitHub-hosted runners on the next run. A variable rather than
   > an edit to `tests.yml`, deliberately: repairing by merging does not work
   > when merging is what is broken. Unset means on. Alerting on the scale set
-  > itself is still missing — iterion-cloud/iterion#983. Since the mega-job split,
-  > one heavy run holds ~12 concurrent GitHub-hosted jobs on this lane (the
-  > gated legs plus the race-shard matrix): the escape hatch still works, but
-  > it now spends 12 of the org's 20 shared slots per run — one fork PR from
-  > another repository can starve it, so expect slowness, not silence.
+  > itself is still missing — iterion-cloud/iterion#983.
+  > A full run on this lane requests ten GitHub-hosted runners for the legs
+  > of `test` and `race` alone (#4704). They compete with other jobs and
+  > repositories for the organization's 20 shared slots.
 
 - No required human approval (`required_approving_review_count: 0`) — the bot
   factory's own adversarial review + the checks are the gate; a reviewer still
@@ -404,11 +408,18 @@ freshness gate, gofmt and vet — the checks behind the queue's most frequent
 ejection, two pull requests regenerating the same artefact — a break now
 caught on `main`, where main-watch files it.
 `test-native-exec` stays too: one small job on a GitHub-hosted VM.
-`test-e2e` came back to the pull request on 2026-12-14 (#4102): the
-repository is public, so hosted minutes cost nothing, and its four `-race`
-shards end before `test-unit`'s, so they add no time to a run. Heavy, it let
-an e2e test a pull request added, or a product change broke, run first on
-`main` (#4054, #4099). A light push still skips it.
+`test-e2e` came back to pull requests on 2026-12-14 (#4102) so a new or
+broken scenario would run before the merge (#4054, #4099). A light push
+still skips it.
+
+Two runners now share the work of the former four (#4704). The same
+top-level names go through the same hash. Modulo two puts the old shards
+0 and 2 together and 1 and 3 together. This eliminates two runner
+allocations and two builds of the Studio frontend per run. Each remaining
+runner has more tests to execute. Compare the time to the last e2e result
+with the other legs of `test`, and measure the queue for `race` separately.
+On GitHub-hosted runners, `race` shares the pool with `test-e2e`. Its only
+dependencies are the race shards, `test-native-exec` and `heavy-gate`.
 
 The aggregators stay honest. `test` and `race` read `LIGHT_RUN`, the negation
 of their heavy leg's own condition, evaluated by GitHub, and accept `skipped`
