@@ -436,6 +436,11 @@ func (m *metricsEmitter) fingerprintFor(nodeID string, route routeKey, provider 
 	if route.source == hostExtractionSource {
 		return ownFingerprint(route.credential)
 	}
+	if route.credential.Channel == "" && ambientClaudeSession(route) {
+		// The pod's ambient anthropic env: whatever the plan predicted for
+		// the node, no lease lent this spend.
+		return ""
+	}
 	if provider == "" {
 		provider = planProviderFor(route)
 	}
@@ -504,7 +509,14 @@ func planRouteFundedByEnv(route routeKey) bool {
 	if modelroute.Parse(route.model).Gateway() || route.source == hostExtractionSource {
 		return true
 	}
-	return route.backend == delegate.BackendClaudeCode && route.source == "anthropic-env"
+	return ambientClaudeSession(route)
+}
+
+// ambientClaudeSession reports a claude_code session that rode the pod's
+// ambient anthropic env, its label bare or fingerprinted
+// (delegate.IsAmbientSource): no lease lends that credential.
+func ambientClaudeSession(route routeKey) bool {
+	return route.backend == delegate.BackendClaudeCode && delegate.IsAmbientSource(route.source)
 }
 
 // notePlanMissLocked folds one observation the plan named nothing for into
@@ -1149,12 +1161,13 @@ func routeWindowReopensAt(route map[string]any) time.Time {
 // (fingerprintFor), one step stricter, since a verdict moves a lease and an
 // answer releases a window where a spend only books:
 //
-//   - the route's own credential keys (ADR-161 decision 8) — the run slot
-//     they name, or nobody for a spend on no slot of the run's;
-//   - for a route without them, a label that says the call rode the
-//     environment (the structured-output recovery's call, a claude_code
-//     session on the pod's ambient anthropic env): nobody, whatever the plan
-//     predicted;
+//   - the route's own credential keys (ADR-161 decision 8) — a run slot
+//     with its fingerprint, or nobody for a known ambient channel without
+//     a run slot; an incomplete run slot is unplaced;
+//   - for a route without them, a label that proves the call rode the
+//     environment (a claude_code session on the pod's ambient anthropic
+//     env): nobody, whatever the plan predicted; a keyless structured-output
+//     recovery is unplaced because it may have spent a run slot;
 //   - the credential plan's row for the node and the route's provider — a
 //     gateway route included: the walk records a row for one only when a
 //     sealed key funds it (ADR-131 §5);
@@ -1165,9 +1178,27 @@ func routeWindowReopensAt(route map[string]any) time.Time {
 // any credential, the lease's included. Called under m.mu.
 func (m *metricsEmitter) routeCredentialLocked(nodeID string, route routeKey, provider string) (fp string, placed bool) {
 	if route.credential.Channel != "" {
-		return ownFingerprint(route.credential), true
+		switch route.credential.Channel {
+		case credroute.ChannelRunKey, credroute.ChannelPinnedKey, credroute.ChannelRunForfait, credroute.ChannelGatewayPair:
+			if route.credential.RunSlot() && route.credential.Fingerprint != "" {
+				return route.credential.Fingerprint, true
+			}
+			return "", false
+		case credroute.ChannelPodEnv, credroute.ChannelHostLogin, credroute.ChannelOwnConfig:
+			if !route.credential.RunSlot() {
+				return "", true
+			}
+			return "", false
+		default:
+			return "", false
+		}
 	}
-	if route.source == hostExtractionSource || (route.backend == delegate.BackendClaudeCode && route.source == "anthropic-env") {
+	if route.credential.RunSlot() || route.source == hostExtractionSource {
+		// A keyless extraction can spend a run slot. Its missing keys cannot
+		// prove that the verdict belongs to the environment.
+		return "", false
+	}
+	if ambientClaudeSession(route) {
 		return "", true
 	}
 	if len(m.credPlan) > 0 && nodeID != "" && route.backend != "" {
