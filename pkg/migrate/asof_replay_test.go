@@ -18,16 +18,18 @@ import (
 // recentRecordStep is an AsOfCensus step that is not a StableCohort one, as
 // passwordseal is: its census counts the records older than its cutoff, so a
 // record written after the census is counted by Verify alone, and its apply
-// changes every record it finds whatever their age.
+// changes every record it finds whatever their age. Its requirements are
+// passwordseal's: an unnamed --census takes it.
 type recentRecordStep struct {
 	*guardedStep
 	old, recent int64
 	cutoff      time.Time
 	notes       []string
+	verifies    int
 }
 
 func (*recentRecordStep) Requirements() migrate.Requirements {
-	return migrate.Requirements{ExplicitOnly: true, FleetGuard: true, Capabilities: []string{recordsCapability}}
+	return migrate.Requirements{Capabilities: []string{recordsCapability}}
 }
 
 func (s *recentRecordStep) census() migrate.Census {
@@ -52,6 +54,7 @@ func (s *recentRecordStep) ApplyAsOf(ctx context.Context, dst migrate.Target, co
 }
 
 func (s *recentRecordStep) Verify(context.Context, migrate.Source) (int64, error) {
+	s.verifies++
 	return s.old + s.recent, nil
 }
 
@@ -99,10 +102,9 @@ func TestAnAsOfCensusReplayMeasuresWhatIsLeftThroughVerify(t *testing.T) {
 				t.Fatalf("the census after the refusal = %v, %v, want the step censused while Verify counts %d", census, err, s.recent)
 			}
 			recordsTheVerifyNote(t, r, s.ID(), census[0].Notes)
-			// A second census of the censused entry, as an unnamed --census
-			// of a step that is not ExplicitOnly runs, measures Verify again
-			// and keeps the count.
-			again, err := r.Census(ctx, ids)
+			// A second census of the censused entry, here an unnamed
+			// --census, measures Verify again and keeps the count.
+			again, err := r.Census(ctx, nil)
 			if err != nil || len(again) != 1 || again[0].State != migrate.StateCensused {
 				t.Fatalf("a second census = %v, %v, want the step censused while Verify counts %d", again, err, s.recent)
 			}
@@ -228,14 +230,82 @@ func TestTheLedgerRecordsTheCensusReportOfAnAppliedAsOfStep(t *testing.T) {
 		if err != nil || len(census) != 1 || census[0].State != migrate.StateCensused {
 			t.Fatalf("the census = %v, %v, want the step censused", census, err)
 		}
-		report := census[0].Notes
-		if len(report) != 2 || !strings.Contains(report[0], "has 2 records to change again") {
-			t.Fatalf("the report = %q, want the runner's note leading the step's", report)
+		// The second census finds the entry censused with the apply record
+		// a census keeps: the step was applied all the same.
+		for i := range 2 {
+			if i == 1 {
+				if census, err = r.Census(t.Context(), nil); err != nil || len(census) != 1 || census[0].State != migrate.StateCensused {
+					t.Fatalf("the second census = %v, %v, want the step censused", census, err)
+				}
+			}
+			report := census[0].Notes
+			if len(report) != 2 || !strings.Contains(report[0], "has 2 records to change again") {
+				t.Fatalf("census %d: the report = %q, want the runner's note leading the step's", i+1, report)
+			}
+			e, ok, err := r.Ledger.Entry(t.Context(), s.ID())
+			if err != nil || !ok || e.Census == nil {
+				t.Fatalf("the ledger's census = %+v (ok=%v, err=%v)", e.Census, ok, err)
+			}
+			recordsTheReport(t, e.Census.Notes, report)
 		}
-		e, ok, err := r.Ledger.Entry(t.Context(), s.ID())
-		if err != nil || !ok || e.Census == nil {
-			t.Fatalf("the ledger's census = %+v (ok=%v, err=%v)", e.Census, ok, err)
-		}
-		recordsTheReport(t, e.Census.Notes, report)
 	})
+}
+
+// A census asks Verify of an AsOfCensus step only once an apply finished on
+// it: not on a step never applied, censused or not, and not on an entry
+// whose apply record no apply finished, which the ledger accepts. Neither
+// says the step was applied.
+func TestACensusAsksVerifyOnlyOfAStepAnApplyFinished(t *testing.T) {
+	ctx := t.Context()
+	r, g, _ := fleetRun(t)
+	s := &recentRecordStep{guardedStep: g, recent: 1, cutoff: time.Unix(1000, 0).UTC()}
+	reg, err := migrate.NewRegistry(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Registry = reg
+	unapplied := func(what string) {
+		t.Helper()
+		census, err := r.Census(ctx, nil)
+		if err != nil || len(census) != 1 || census[0].State != migrate.StateCensused {
+			t.Fatalf("%s: the census = %v, %v, want the step censused", what, census, err)
+		}
+		if s.verifies != 0 || slices.ContainsFunc(census[0].Notes, func(n string) bool { return strings.Contains(n, "was applied") }) {
+			t.Fatalf("%s: Verify asked %d time(s), notes %q: want neither on a step no apply finished", what, s.verifies, census[0].Notes)
+		}
+	}
+	unapplied("a step never censused")
+	unapplied("a censused step never applied")
+	e, ok, err := r.Ledger.Entry(ctx, s.ID())
+	if err != nil || !ok {
+		t.Fatalf("the entry: ok=%v, %v", ok, err)
+	}
+	next := e.Clone()
+	next.Apply = &migrate.ApplyRecord{Fingerprint: e.Census.Fingerprint, Token: "unfinished", StartedAt: time.Unix(2, 0).UTC()}
+	if _, err := r.Ledger.Swap(ctx, e, next); err != nil {
+		t.Fatalf("record an apply that never finished: %v", err)
+	}
+	unapplied("an entry whose apply never finished")
+}
+
+// The census report is the runner's own: a step that reuses the notes slice
+// it returned does not change a report already returned, which the ledger
+// recorded as it was.
+func TestTheCensusReportDoesNotShareTheStepsNotes(t *testing.T) {
+	ctx := t.Context()
+	r, g, _ := fleetRun(t)
+	s := &recentRecordStep{guardedStep: g, old: 1, cutoff: time.Unix(1000, 0).UTC(), notes: []string{"before"}}
+	reg, err := migrate.NewRegistry(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Registry = reg
+	census, err := r.Census(ctx, nil)
+	if err != nil || len(census) != 1 {
+		t.Fatalf("the census = %v, %v", census, err)
+	}
+	s.notes[0] = "after"
+	if got := census[0].Notes; !slices.Equal(got, []string{"before"}) {
+		t.Fatalf("the report reads %q once the step reused its notes, want [\"before\"]", got)
+	}
 }

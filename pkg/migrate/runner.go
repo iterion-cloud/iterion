@@ -339,7 +339,7 @@ func (r *Runner) censusStep(ctx context.Context, s Step) (Report, error) {
 	if err != nil {
 		return rep, err
 	}
-	rep.Count, rep.Fingerprint, rep.Notes = c.Count, c.Fingerprint, c.Notes
+	rep.Count, rep.Fingerprint, rep.Notes = c.Count, c.Fingerprint, slices.Clone(c.Notes)
 	next := Entry{StepID: s.ID()}
 	if ok {
 		next = prev.Clone()
@@ -353,10 +353,11 @@ func (r *Runner) censusStep(ctx context.Context, s Step) (Report, error) {
 	// on a step an apply changed it can count none while Verify counts a
 	// record written since, which the apply changes under this census
 	// whatever its age. A census keeps the entry's apply record, so the
-	// next census of the censused entry measures it again. Without this
-	// the replay's refusal would send the operator back to a census that
+	// next census of the censused entry measures it again; the record of
+	// an apply that never finished does not count. Without this the
+	// replay's refusal would send the operator back to a census that
 	// leaves the step applied.
-	applied := next.State == StateApplied || next.Apply != nil
+	applied := next.State == StateApplied || next.Apply != nil && !next.Apply.FinishedAt.IsZero()
 	var outstanding int64
 	if _, asOf := s.(AsOfCensus); asOf && applied && !stable && c.Count == 0 {
 		if outstanding, err = s.Verify(ctx, r.Handles.Source()); err != nil {
@@ -369,9 +370,9 @@ func (r *Runner) censusStep(ctx context.Context, s Step) (Report, error) {
 			// recorded notes keeps their head.
 			switch {
 			case outstanding != 0:
-				rep.Notes = slices.Insert(slices.Clone(rep.Notes), 0, fmt.Sprintf("the step was applied; its census counts no record older than its cutoff and Verify counts %d written since: --apply changes them", outstanding))
-			case next.State == StateApplied:
-				rep.Notes = slices.Insert(slices.Clone(rep.Notes), 0, fmt.Sprintf("the step was applied and has %d records to change again", c.Count))
+				rep.Notes = slices.Insert(rep.Notes, 0, fmt.Sprintf("the step was applied; its census counts no record older than its cutoff and Verify counts %d written since: --apply changes them", outstanding))
+			case c.Count != 0:
+				rep.Notes = slices.Insert(rep.Notes, 0, fmt.Sprintf("the step was applied and has %d records to change again", c.Count))
 			}
 		}
 		next.State = StateCensused
