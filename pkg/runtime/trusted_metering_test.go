@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 
@@ -39,6 +40,7 @@ func TestTrustedDelegateSpendReachesTheRun(t *testing.T) {
 			if err := json.Unmarshal([]byte(fmt.Sprintf(`{"answer":"blue","_tokens":%d,"_invented":true}`, forged)), &output); err != nil {
 				t.Fatal(err)
 			}
+			before := maps.Clone(output)
 			backend := &trustedMeteringBackend{result: delegate.Result{Output: output, Tokens: 42, CostUSD: 0.25}}
 			wf := interactionWorkflow(ir.InteractionNone)
 			wf.Budget = &ir.Budget{MaxTokens: 1000}
@@ -55,8 +57,17 @@ func TestTrustedDelegateSpendReachesTheRun(t *testing.T) {
 			if cp == nil || cp.BudgetTokensUsed != 42 || cp.BudgetCostUSD != 0.25 {
 				t.Fatalf("the harness bill does not reach the run: %+v", cp)
 			}
-			if _, exists := output["_invented"]; exists {
+			// The checkpoint gets the stamped copy. The backend can replay
+			// its original answer on another branch (#4675).
+			recorded := cp.Outputs["worker"]
+			if recorded["answer"] != "blue" || recorded["_tokens"] != 42 {
+				t.Fatal("checkpoint lost the answer or the harness token count")
+			}
+			if _, exists := recorded["_invented"]; exists {
 				t.Fatal("model-authored reserved key survives")
+			}
+			if !maps.Equal(output, before) {
+				t.Fatal("the executor rewrote the backend's original answer")
 			}
 		})
 	}
