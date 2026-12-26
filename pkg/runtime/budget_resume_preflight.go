@@ -17,20 +17,26 @@ import (
 // disposition without provisioning a sandbox merely to rediscover the cap.
 //
 // The spend counters are read as the restore reads them
-// (restoredSpendCounters): one no booking could have written reads 0, so the
-// preflight judges no cap on it. The restore refuses it, latched, and the
-// resume ends SPEND_REFUSED at its first transition — not BUDGET_EXCEEDED,
-// whose remedy, raising the cap, cannot clear an infinite counter.
+// (restoredSpendCounters). A checkpoint that holds one no booking could have
+// written is not judged at all, whatever its other counters read: the restore
+// refuses that counter, latched, and the resume ends SPEND_REFUSED at its
+// first transition — the refusal outranks a cap crossing, and BUDGET_EXCEEDED
+// would send the operator to raise a cap first, a resume spent on the wrong
+// cause. A bookable counter over its cap is judged by the resume after that
+// failure, whose checkpoint holds the refused counter as 0.
 func (e *Engine) resumeBudget(r *store.Run) *SharedBudget {
 	if e == nil || e.workflow == nil || r == nil || r.Checkpoint == nil {
+		return nil
+	}
+	cp := r.Checkpoint
+	counters, unbookable := restoredSpendCounters(cp)
+	if len(unbookable) != 0 {
 		return nil
 	}
 	b := e.newRunBudget()
 	if b == nil {
 		return nil
 	}
-	cp := r.Checkpoint
-	counters, _ := restoredSpendCounters(cp)
 	b.Restore(counters.tokens, counters.costUSD, cp.BudgetIterationsUsed,
 		time.Duration(cp.BudgetElapsedNS), counters.unpricedTokens, counters.unpricedNodes, counters.unreportedCalls)
 	if raises := r.BudgetRaises; raises != nil {

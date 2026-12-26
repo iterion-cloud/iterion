@@ -24,9 +24,11 @@ const spendRefusedHint = "a node declared, or its provider reported, a spend no 
 // reconcile, the execution collector's readings — and a subbot child's
 // SPEND_REFUSED, which runSubbotNode latches as its node's. The run's ENDING
 // is decided at its transition writers, each of which reads the latch first:
-// the failure writers (failRunErrWithCheckpoint, failRunWithCheckpoint), the
-// pause writer (doPause, through the claim's own writer on an approval
-// claim), the drain and timeout teardown (handleContextDoneWithDetail), the
+// the failure writers (failRunErrWithCheckpoint, failRunWithCheckpoint, and
+// failClaimedApproval, the approval claim's own), the pause writers (doPause,
+// through the claim's own writer on an approval claim, and
+// pauseOperatorWithCheckpoint, the operator, daily-cap and budget-cap
+// pauses), the drain and timeout teardown (handleContextDoneWithDetail), the
 // trunk's continuation and exits (execLoop), the recovery dispatch, a
 // re-invocation with answers, a fan-out settling its branches (execFanOut,
 // execFanOutEach, execLLMRouterMulti) and a branch going on to its next node.
@@ -36,7 +38,8 @@ const spendRefusedHint = "a node declared, or its provider reported, a spend no 
 // when the resume restores it (restoreBudgetAccounting), and the resume's
 // first transition ends the run on it; the budget preflight before the
 // restore reads the counters the same way (resumeBudget), so it judges no cap
-// on such a counter. Under the accounting carrier the resume is refused
+// on a checkpoint that holds such a counter, whatever its other counters
+// read. Under the accounting carrier the resume is refused
 // before its claim instead (prepareCorrectionAccounting), and the run stays
 // parked.
 //

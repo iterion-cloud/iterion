@@ -4549,15 +4549,19 @@ func (e *Engine) reInvokeBackend(ctx context.Context, rs *runState, nodeID strin
 
 // failClaimedApproval is the failure writer of a run resumed on an approval
 // claim: the run's own writers do not hold the claim, and only this one can
-// write the failure without letting a superseding attempt's state go. A
-// refused spend reaches it as the cause itself — from the pause and the
-// re-entry that read the latch, from the booking that refused — and the
-// store records AMBIGUOUS_EFFECT over it whenever the approved call ran
-// without a durable continuation. The result is settled: no exit writes a
-// second failure over it. A storage error is settled too: it goes back to the
-// caller as it is, and no exit records the failure through the run's own
-// writer in its place (settleSpendRefusal), which does not hold the claim.
+// write the failure without letting a superseding attempt's state go. It
+// reads the run's spend-refusal latch first, as failRunErrWithCheckpoint
+// does (withSpendRefusal): a failure the claimed re-invocation meets after a
+// refused spend — the booking of its failed output, which latches the
+// figure and fails the node with its own code — records the refusal,
+// SPEND_REFUSED, never a code a resume re-drives. The store records
+// AMBIGUOUS_EFFECT over it whenever the approved call ran without a durable
+// continuation. The result is settled: no exit writes a second failure over
+// it. A storage error is settled too: it goes back to the caller as it is,
+// and no exit records the failure through the run's own writer in its place
+// (settleSpendRefusal), which does not hold the claim.
 func (e *Engine) failClaimedApproval(rs *runState, nodeID string, claim store.ToolApprovalClaim, cause error) error {
+	cause = rs.withSpendRefusal(nodeID, cause)
 	var rtErr *RuntimeError
 	if errors.As(cause, &rtErr) {
 		copy := *rtErr
@@ -4601,12 +4605,19 @@ func interactionFields(node ir.Node) ir.InteractionFields {
 
 // pauseForBackendInteraction creates an interaction record and pauses the
 // workflow, saving the backend's session ID for re-invocation on resume.
+//
+// On an approval claim, a new question with no durable claw conversation to
+// resume ends the run AMBIGUOUS_EFFECT through the claim's own writer
+// (failClaimedApproval), which releases the claim: the run's own writers do
+// not hold it, and the error must not reach the resume's exit unsettled,
+// where a latched refusal would have the run's writer record it
+// (settleSpendRefusal).
 func (e *Engine) pauseForBackendInteraction(rs *runState, nodeID string, ni *model.ErrNeedsInteraction, claims ...*store.ToolApprovalClaim) error {
 	var claim *store.ToolApprovalClaim
 	if len(claims) != 0 {
 		claim = claims[0]
 		if ni.Backend != delegate.BackendClaw || len(ni.Conversation) == 0 {
-			return &RuntimeError{Code: ErrCodeAmbiguousEffect, NodeID: nodeID, Message: "approved invocation has no durable conversation to resume"}
+			return e.failClaimedApproval(rs, nodeID, *claim, &RuntimeError{Code: ErrCodeAmbiguousEffect, NodeID: nodeID, Message: "approved invocation has no durable conversation to resume"})
 		}
 	}
 	eventExtra := map[string]any{
