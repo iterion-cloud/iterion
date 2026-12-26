@@ -112,6 +112,97 @@ func TestSchemaMigrations_ALedgerTransactionsCommitIsBoundedByTheWriteTimeout(t 
 	}
 }
 
+// A commit the server refuses without running it does not fail the ledger
+// write while LedgerWriteTimeout lasts: a refusal the driver labels
+// UnknownTransactionCommitResult (MaxTimeMSExpired) sends the commit again,
+// and a TransientTransactionError (NoSuchTransaction) runs the transaction
+// again. Over a commit the failCommand failpoint refuses once, the census
+// lands at revision 1, the abort records one removal, and the census after
+// it lands at revision 2.
+func TestSchemaMigrations_ALedgerCommitRefusedOnceStillLands(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		refusal bson.D
+	}{
+		{"an unknown commit result sends the commit again", bson.D{{Key: "errorCode", Value: 50}}},
+		{"a transient commit error runs the transaction again", bson.D{{Key: "errorCode", Value: 251}, {Key: "errorLabels", Value: bson.A{"TransientTransactionError"}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				mu      sync.Mutex
+				refused int
+			)
+			mon := &event.CommandMonitor{
+				Failed: func(_ context.Context, e *event.CommandFailedEvent) {
+					if e.CommandName == "commitTransaction" {
+						mu.Lock()
+						refused++
+						mu.Unlock()
+					}
+				},
+			}
+			db, admin, app := ledgerTestDB(t, mon)
+			ctx, cancel := mongotest.Ctx(t)
+			defer cancel()
+			l := NewSchemaMigrations(db)
+			refuseNextCommit := func() {
+				t.Helper()
+				mu.Lock()
+				refused = 0
+				mu.Unlock()
+				data := append(bson.D{{Key: "appName", Value: app}, {Key: "failCommands", Value: bson.A{"commitTransaction"}}}, tc.refusal...)
+				if err := admin.RunCommand(ctx, bson.D{
+					{Key: "configureFailPoint", Value: "failCommand"},
+					{Key: "mode", Value: bson.D{{Key: "times", Value: 1}}},
+					{Key: "data", Value: data},
+				}).Err(); err != nil {
+					t.Fatalf("configure the failCommand failpoint: %v", err)
+				}
+			}
+			refusedOnce := func(op string) {
+				t.Helper()
+				mu.Lock()
+				n := refused
+				mu.Unlock()
+				if n != 1 {
+					t.Fatalf("%s: the server refused %d commits, want the failpoint's one", op, n)
+				}
+			}
+			census := migrate.Entry{StepID: "s1", State: migrate.StateCensused, Census: &migrate.CensusRecord{Fingerprint: "fp-1", Count: 1}}
+
+			refuseNextCommit()
+			first, err := l.Swap(ctx, migrate.Entry{}, census)
+			if err != nil || first.Revision != 1 {
+				t.Fatalf("the census over a commit refused once: revision %d, err %v; want revision 1", first.Revision, err)
+			}
+			refusedOnce("the census")
+
+			refuseNextCommit()
+			if _, err := l.Remove(ctx, first, migrate.AbortRecord{ID: "abort-1", StepID: "s1", At: time.Unix(1, 0).UTC(), Actor: "test"}); err != nil {
+				t.Fatalf("the abort over a commit refused once: %v", err)
+			}
+			refusedOnce("the abort")
+			recs, err := l.AbortRecords(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(recs) != 1 || recs[0].ID != "abort-1" || recs[0].Removed.Revision != 1 {
+				t.Fatalf("abort records after an abort over a commit refused once: %+v, want abort-1 alone, removing revision 1", recs)
+			}
+			if _, ok, err := l.Entry(ctx, "s1"); err != nil || ok {
+				t.Fatalf("the entry after its abort: present %v, err %v; want it removed", ok, err)
+			}
+
+			refuseNextCommit()
+			again, err := l.Swap(ctx, migrate.Entry{}, census)
+			if err != nil || again.Revision != 2 {
+				t.Fatalf("the census after the abort, over a commit refused once: revision %d, err %v; want revision 2", again.Revision, err)
+			}
+			refusedOnce("the census after the abort")
+		})
+	}
+}
+
 // An abort committed between the census insert's read of the abort records
 // and its insert writes the entry's _id after the insert's transaction
 // began: the insert's write conflicts with it, the transaction runs again,
