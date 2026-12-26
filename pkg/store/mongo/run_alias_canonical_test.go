@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -560,7 +561,7 @@ func TestCanonicalRunAliasesComparesEveryKeyOfAField(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				canonical, err := canonicalRunAliases("decided", preimage, reads)
+				canonical, err := canonicalRunAliases("decided", preimage, store.LegacyValueFormat, reads)
 				if row.refused {
 					if err == nil || !strings.Contains(err.Error(), `["trust" "Trust"]`) {
 						t.Fatalf("canonicalRunAliases = %+v, %v: want the refusal naming the keys trust and Trust", canonical, err)
@@ -604,7 +605,7 @@ func TestCanonicalRunAliasesDecidesByTheKeysLoadRunReads(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			canonical, err := canonicalRunAliases("decided", preimage, []string{"status", "trust"})
+			canonical, err := canonicalRunAliases("decided", preimage, store.LegacyValueFormat, []string{"status", "trust"})
 			if row.refused {
 				if err == nil {
 					t.Fatalf("canonicalRunAliases = %+v: want the refusal of two long s spellings holding different values", canonical)
@@ -629,6 +630,76 @@ func TestCanonicalRunAliasesDecidesByTheKeysLoadRunReads(t *testing.T) {
 			for _, key := range row.unread {
 				if bytes.Contains(update, []byte(`"`+key+`"`)) {
 					t.Errorf("the stage and pin %s read %q, a key LoadRun's decode skips beside one it reads", update, key)
+				}
+			}
+		})
+	}
+}
+
+// TestCanonicalRunAliasesDecidesByTheRecordFormat: the keys deciding a field
+// follow the pre-image's value format. On an Exact record, which the exact
+// record codec refuses for any other spelling of a field alike, the own key
+// decides alone beside an ASCII case, a KELVIN SIGN or a long s holding
+// another value (the pin and the stage read it alone), and with no own key
+// every spelling is compared, a long s included. On a legacy record the keys
+// the driver decode reads decide: an ASCII case beside the own key is
+// compared, a long s beside an ASCII case is not.
+func TestCanonicalRunAliasesDecidesByTheRecordFormat(t *testing.T) {
+	t.Parallel()
+	const (
+		kelvin = "for\u212A_author_subject"
+		longS  = "fork_author_\u017Fubject"
+	)
+	reads := []string{"failure_code", "fork_author_subject", "status"}
+	for _, row := range []struct {
+		name    string
+		format  store.ValueFormat
+		held    bson.D
+		refused []string // the keys the refusal names
+		stage   bool
+		read    []string // keys the stage and the pin read
+		unread  []string // keys they do not read
+	}{
+		{name: "exact own A, ASCII B after", format: store.ExactValueFormat, held: bson.D{{Key: "failure_code", Value: "A"}, {Key: "Failure_code", Value: "B"}}, read: []string{"failure_code"}, unread: []string{"Failure_code"}},
+		{name: "exact ASCII B, own A after", format: store.ExactValueFormat, held: bson.D{{Key: "Failure_code", Value: "B"}, {Key: "failure_code", Value: "A"}}, read: []string{"failure_code"}, unread: []string{"Failure_code"}},
+		{name: "exact own A, KELVIN SIGN B after", format: store.ExactValueFormat, held: bson.D{{Key: "fork_author_subject", Value: "A"}, {Key: kelvin, Value: "B"}}, read: []string{"fork_author_subject"}, unread: []string{kelvin}},
+		{name: "exact own A, long s B after", format: store.ExactValueFormat, held: bson.D{{Key: "fork_author_subject", Value: "A"}, {Key: longS, Value: "B"}}, read: []string{"fork_author_subject"}, unread: []string{longS}},
+		{name: "exact no own, ASCII A and long s B", format: store.ExactValueFormat, held: bson.D{{Key: "Fork_author_subject", Value: "A"}, {Key: longS, Value: "B"}}, refused: []string{"Fork_author_subject", longS}},
+		{name: "exact no own, ASCII A and long s A", format: store.ExactValueFormat, held: bson.D{{Key: "Fork_author_subject", Value: "A"}, {Key: longS, Value: "A"}}, stage: true, read: []string{"fork_author_subject", "Fork_author_subject", longS}},
+		{name: "legacy own A, ASCII B after", format: store.LegacyValueFormat, held: bson.D{{Key: "failure_code", Value: "A"}, {Key: "Failure_code", Value: "B"}}, refused: []string{"failure_code", "Failure_code"}},
+		{name: "legacy no own, ASCII A and long s B", format: store.LegacyValueFormat, held: bson.D{{Key: "Fork_author_subject", Value: "A"}, {Key: longS, Value: "B"}}, stage: true, read: []string{"fork_author_subject", "Fork_author_subject"}, unread: []string{longS}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			preimage, err := bson.Marshal(append(bson.D{{Key: "_id", Value: "decided"}, {Key: "status", Value: "failed"}}, row.held...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			canonical, err := canonicalRunAliases("decided", preimage, row.format, reads)
+			if row.refused != nil {
+				if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%q", row.refused)) {
+					t.Fatalf("canonicalRunAliases = %+v, %v: want the refusal naming the keys %q", canonical, err, row.refused)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("canonicalRunAliases: %v, want the save decided", err)
+			}
+			if canonical.pin == nil || (canonical.stage != nil) != row.stage {
+				t.Fatalf("canonicalRunAliases = %+v: want a pin, and a stage = %v", canonical, row.stage)
+			}
+			update, err := bson.MarshalExtJSON(bson.D{{Key: "stage", Value: canonical.stage}, {Key: "pin", Value: canonical.pin}}, false, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range row.read {
+				if !bytes.Contains(update, []byte(`{"$literal":"`+key+`"}`)) {
+					t.Errorf("the stage and pin %s do not read %q", update, key)
+				}
+			}
+			for _, key := range row.unread {
+				if bytes.Contains(update, []byte(`"`+key+`"`)) {
+					t.Errorf("the stage and pin %s read %q, a key that does not decide the field", update, key)
 				}
 			}
 		})
@@ -825,7 +896,7 @@ func TestRunAliasCanonicalPinsThePreimage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		canonical, err := canonicalRunAliases("pinned", raw, []string{"failure_code", "status"})
+		canonical, err := canonicalRunAliases("pinned", raw, store.LegacyValueFormat, []string{"failure_code", "status"})
 		if err != nil {
 			t.Fatal(err)
 		}

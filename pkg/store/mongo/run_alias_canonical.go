@@ -41,20 +41,27 @@ func (c runAliasCanonical) apply(pipeline mongo.Pipeline, filter bson.M) mongo.P
 }
 
 // canonicalRunAliases decides runAliasCanonical for run id on preimage, the
-// stored document the save read, and reads, the stored fields its pipeline
-// reads (pipelineStoredReads). Such a field's value is decided by the keys the
-// driver decode LoadRun reads a legacy record with takes for it
-// (bsonDecodedField: its own name, and a spelling strings.ToLower lowers to
-// it) when the pre-image holds one, and by its other spellings otherwise (a
-// long s, which that decode skips). The deciding keys must hold one value, a
-// BSON null or "" counted as a value: the decode takes the last key it
-// matches, a null as the field's zero value, so keys holding different values
-// leave the key order to pick the value, and the save refuses rather than
-// pick one. A field whose own key holds that value keeps it: its other
-// spellings are dropped, as the merge drops them. A field held only under
-// other spellings is set from the deciding ones; a value the field does not
-// decode (the legacy decode's registry) refuses the save too, so no save
-// writes a field LoadRun cannot read.
+// stored document the save read, format, the pre-image's value format
+// (store.RunValueFormatFromBSON), and reads, the stored fields its pipeline
+// reads (pipelineStoredReads).
+//
+// On a legacy record such a field's value is decided by the keys the driver
+// decode LoadRun reads it with takes for it (bsonDecodedField: its own name,
+// and a spelling strings.ToLower lowers to it) when the pre-image holds one,
+// and by its other spellings otherwise (a long s, which that decode skips).
+// The exact record codec refuses every other spelling of a field alike
+// (strings.EqualFold), so on an Exact record the own key alone decides when
+// the pre-image holds it, and every other spelling otherwise.
+//
+// The deciding keys must hold one value, a BSON null or "" counted as a value:
+// the legacy decode takes the last key it matches, a null as the field's zero
+// value, so keys holding different values leave the key order to pick the
+// value, and the save refuses rather than pick one. A field whose own key
+// holds that value keeps it: its other spellings are dropped, as the merge
+// drops them, which repairs an Exact record LoadRun refused for them. A field
+// held only under other spellings is set from the deciding ones; a value the
+// field does not decode (the legacy decode's registry) refuses the save too,
+// so no save writes a field LoadRun cannot read.
 //
 // The pin holds, for every such field, each deciding key still holding the
 // pre-image's value, and its own key still absent when the pre-image held
@@ -62,7 +69,7 @@ func (c runAliasCanonical) apply(pipeline mongo.Pipeline, filter bson.M) mongo.P
 // as a version moved since the read does, so the agreement holds on the
 // document the update replaces and the stage sets exactly the value the save
 // decided on.
-func canonicalRunAliases(id string, preimage bson.Raw, reads []string) (runAliasCanonical, error) {
+func canonicalRunAliases(id string, preimage bson.Raw, format store.ValueFormat, reads []string) (runAliasCanonical, error) {
 	elements, err := preimage.Elements()
 	if err != nil {
 		return runAliasCanonical{}, fmt.Errorf("store/mongo: read the keys of run %s: %w", id, err)
@@ -87,16 +94,23 @@ func canonicalRunAliases(id string, preimage bson.Raw, reads []string) (runAlias
 		}
 		_, own := values[name]
 		var held []string
-		if own {
-			held = append(held, name)
-		}
-		for _, key := range spellings {
-			if decoded, ok := bsonDecodedField(fields, key); ok && decoded == name {
-				held = append(held, key)
-			}
-		}
-		if len(held) == 0 {
+		switch {
+		case format == store.ExactValueFormat && own:
+			held = []string{name}
+		case format == store.ExactValueFormat:
 			held = spellings
+		default:
+			if own {
+				held = append(held, name)
+			}
+			for _, key := range spellings {
+				if decoded, ok := bsonDecodedField(fields, key); ok && decoded == name {
+					held = append(held, key)
+				}
+			}
+			if len(held) == 0 {
+				held = spellings
+			}
 		}
 		value := values[held[0]][0]
 		for _, key := range held {
