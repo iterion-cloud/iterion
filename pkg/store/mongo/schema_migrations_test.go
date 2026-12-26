@@ -174,6 +174,63 @@ func TestSchemaMigrations_HelperProcess(t *testing.T) {
 	migratetest.HelperProcess(t, newMigrationBackend(t))
 }
 
+func TestSchemaMigrations_AbortContract(t *testing.T) {
+	migratetest.AbortContract(t, newMigrationBackend(t))
+}
+
+func TestSchemaMigrations_FleetEmptyContract(t *testing.T) {
+	migratetest.FleetEmptyContract(t, newMigrationBackend(t))
+}
+
+func TestSchemaMigrations_KillMidApplyThenAbort(t *testing.T) {
+	migratetest.KillThenAbort(t, newMigrationBackend(t), "TestSchemaMigrations_AbortHelperProcess")
+}
+
+// TestSchemaMigrations_AbortHelperProcess is the child the abort's kill
+// witness re-runs; it skips in a normal run.
+func TestSchemaMigrations_AbortHelperProcess(t *testing.T) {
+	migratetest.AbortHelperProcess(t, newMigrationBackend(t))
+}
+
+// An abort record lives in its own collection: the ledger's readers — the
+// boot floor's Entries and the password hash sealing's step listing, which
+// reads every _id of schema_migrations — never see one, and the removed
+// entry's document is gone from the ledger in the same transaction.
+func TestSchemaMigrations_AnAbortRecordIsNoLedgerEntry(t *testing.T) {
+	env := newMigrationBackend(t).New(t)
+	ctx, cancel := mongotest.Ctx(t)
+	defer cancel()
+	l := env.Ledger.(*SchemaMigrations)
+	stored, err := l.Swap(ctx, migrate.Entry{}, migrate.Entry{StepID: "s1", State: migrate.StateCensused,
+		Census: &migrate.CensusRecord{Fingerprint: "fp-1", Count: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := l.Remove(ctx, stored, migrate.AbortRecord{ID: "abort-1", StepID: "s1", At: stored.UpdatedAt.Add(1), Actor: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := env.Handles.Target().Mongo
+	ids, err := db.Collection(colSchemaMigrations).Distinct(ctx, "_id", bson.D{}).Raw()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if vals, err := ids.Values(); err != nil || len(vals) != 0 {
+		t.Fatalf("schema_migrations _ids after the abort = %v (%v), want none", vals, err)
+	}
+	n, err := db.Collection(colSchemaMigrationAborts).CountDocuments(ctx, bson.D{{Key: "_id", Value: rec.ID}, {Key: "removed._id", Value: "s1"}})
+	if err != nil || n != 1 {
+		t.Fatalf("abort records holding s1 = %d (%v), want 1 in %s", n, err, colSchemaMigrationAborts)
+	}
+	reg, err := epoch.Registry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := migrate.EnforceFloor(ctx, env.Ledger, reg, epoch.Capabilities(), false, nil); err != nil {
+		t.Fatalf("the floor over an abort record: %v", err)
+	}
+}
+
 // The v7.x boot: a database that never ran a migration has no
 // schema_migrations collection, and the epoch (no step boot-required) passes it without
 // creating one; an existing empty collection passes too.

@@ -49,6 +49,20 @@ func (l *ledgerCommands) named(name string) []*event.CommandStartedEvent {
 	return out
 }
 
+// all answers every command of that name, whatever its target: a
+// commitTransaction names no collection.
+func (l *ledgerCommands) all(name string) []*event.CommandStartedEvent {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []*event.CommandStartedEvent
+	for _, c := range l.cmds {
+		if c.CommandName == name {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 func (l *ledgerCommands) reset() {
 	l.mu.Lock()
 	l.cmds = nil
@@ -75,10 +89,10 @@ func ledgerTestEntries() (census, applying migrate.Entry) {
 }
 
 // Every swap — a claim, an apply, a census — is written with majority
-// write concern, CommittedEntry reads at majority, and every read goes to
-// the primary, whatever the connection string asks (here w=1, a local read
-// concern and secondaryPreferred); Entry, the boot floor's read, stays
-// local.
+// write concern (a census's insert by the commit of its transaction),
+// CommittedEntry reads at majority, and every read goes to the primary,
+// whatever the connection string asks (here w=1, a local read concern and
+// secondaryPreferred); Entry, the boot floor's read, stays local.
 func TestSchemaMigrations_EverySwapWaitsForAMajority(t *testing.T) {
 	b := newMigrationBackend(t)
 	ctx, cancel := mongotest.Ctx(t)
@@ -104,16 +118,26 @@ func TestSchemaMigrations_EverySwapWaitsForAMajority(t *testing.T) {
 	if _, err := l.Swap(ctx, stored, applying); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"insert", "update"} {
-		cmds := log.named(name)
-		if len(cmds) != 1 {
-			t.Fatalf("%d %s commands on the ledger, want 1", len(cmds), name)
-		}
-		w, err := cmds[0].Command.LookupErr("writeConcern", "w")
+	majority := func(name string, cmd bson.Raw) {
+		t.Helper()
+		w, err := cmd.LookupErr("writeConcern", "w")
 		if wv, ok := w.StringValueOK(); err != nil || !ok || wv != "majority" {
-			t.Fatalf("the ledger %s was sent with writeConcern %v, want w: majority", name, cmds[0].Command.Lookup("writeConcern"))
+			t.Fatalf("the ledger %s was sent with writeConcern %v, want w: majority", name, cmd.Lookup("writeConcern"))
 		}
 	}
+	inserts, updates := log.named("insert"), log.named("update")
+	if len(inserts) != 1 || len(updates) != 1 {
+		t.Fatalf("%d insert and %d update commands on the ledger, want 1 of each", len(inserts), len(updates))
+	}
+	majority("update", updates[0].Command)
+	if auto, err := inserts[0].Command.LookupErr("autocommit"); err != nil || auto.Boolean() {
+		t.Fatalf("the census's insert was sent outside a transaction (autocommit %v): its revision would not see an abort committed meanwhile", inserts[0].Command.Lookup("autocommit"))
+	}
+	commits := log.all("commitTransaction")
+	if len(commits) != 1 {
+		t.Fatalf("%d commitTransaction commands, want the census's 1", len(commits))
+	}
+	majority("census's commitTransaction", commits[0].Command)
 	log.reset()
 	if e, ok, err := l.CommittedEntry(ctx, applying.StepID); err != nil || !ok || e.State != migrate.StateApplying {
 		t.Fatalf("CommittedEntry = %+v %v (%v), want the applying entry", e, ok, err)

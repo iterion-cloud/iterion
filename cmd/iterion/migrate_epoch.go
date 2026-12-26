@@ -28,6 +28,7 @@ var migrateEpochOpts struct {
 	apply      bool
 	resume     bool
 	verify     bool
+	abort      bool
 	steps      []string
 	storeDir   string
 	configPath string
@@ -36,7 +37,7 @@ var migrateEpochOpts struct {
 // `iterion migrate epoch` runs the registered data-migration steps
 // (pkg/migrate/epoch) against one store and its ledger.
 var migrateEpochCmd = &cobra.Command{
-	Use:   "epoch (--census | --apply | --resume | --verify)",
+	Use:   "epoch (--census | --apply | --resume | --verify | --abort --step <id>)",
 	Short: "Run the registered data-migration steps against a store and its ledger",
 	Long: `Run the data-migration steps this binary registers, in order, against one
 store, recording every action in its ledger: the schema_migrations
@@ -57,6 +58,13 @@ default: the store the working directory resolves to).
   --resume  --apply, continuing a step whose apply was interrupted.
   --verify  count what each step still has to change; exit non-zero unless
             every step is applied and at zero.
+  --abort   remove the ledger entry of the one step --step names, censused
+            or applying, by a compare-and-delete that records who aborted,
+            when and the entry removed (beside the ledger, never in it): the
+            step is absent again, as before its census. Only a step whose
+            apply writes nothing beyond the ledger takes it; an applied step,
+            or one whose apply wrote records, is rolled back by restoring
+            the dump taken before the window.
 
 --json prints {mode, backend, location, steps, preflight, unknown, error};
 preflight is {fingerprint, items: [{id, version, summary, applies, reason,
@@ -73,7 +81,8 @@ func init() {
 	f.BoolVar(&migrateEpochOpts.apply, "apply", false, "Apply each step whose census still matches the store")
 	f.BoolVar(&migrateEpochOpts.resume, "resume", false, "Apply, continuing a step whose apply was interrupted")
 	f.BoolVar(&migrateEpochOpts.verify, "verify", false, "Count what each step still has to change; fail unless all are applied and at zero")
-	f.StringSliceVar(&migrateEpochOpts.steps, "step", nil, "Only these step ids (repeatable; default excludes explicit-only steps)")
+	f.BoolVar(&migrateEpochOpts.abort, "abort", false, "Remove the censused or applying ledger entry of the one step --step names, recording the abort; only a step whose apply writes nothing beyond the ledger")
+	f.StringSliceVar(&migrateEpochOpts.steps, "step", nil, "Only these step ids (repeatable; default excludes explicit-only steps; --abort takes exactly one)")
 	f.StringVar(&migrateEpochOpts.storeDir, "store-dir", "", "Filesystem store to migrate (local mode; default: the resolved store of the working directory)")
 	f.StringVar(&migrateEpochOpts.configPath, "config", "", "Path to YAML config (env vars take precedence)")
 }
@@ -106,15 +115,39 @@ func migrateEpochMode() (string, error) {
 	for name, on := range map[string]bool{
 		"census": migrateEpochOpts.census, "apply": migrateEpochOpts.apply,
 		"resume": migrateEpochOpts.resume, "verify": migrateEpochOpts.verify,
+		"abort": migrateEpochOpts.abort,
 	} {
 		if on {
 			modes = append(modes, name)
 		}
 	}
 	if len(modes) != 1 {
-		return "", fmt.Errorf("%w: migrate epoch: pass exactly one of --census, --apply, --resume, --verify", cli.ErrUserInput)
+		return "", fmt.Errorf("%w: migrate epoch: pass exactly one of --census, --apply, --resume, --verify, --abort", cli.ErrUserInput)
+	}
+	if modes[0] == "abort" && len(migrateEpochOpts.steps) != 1 {
+		return "", fmt.Errorf("%w: migrate epoch --abort removes the entry of exactly one step: name it with one --step <id> (%d given)", cli.ErrUserInput, len(migrateEpochOpts.steps))
 	}
 	return modes[0], nil
+}
+
+// migrateEpochRegistry is the seam `migrate epoch` reads the compiled steps
+// through (epoch.Registry). Only a test swaps it, restoring it in t.Cleanup,
+// and such a test never runs in parallel.
+var migrateEpochRegistry = epoch.Registry
+
+// migrateEpochRunner is the runner `migrate epoch` drives: the compiled
+// steps, the store's ledger and handles, and every capability this binary
+// compiles in (compiledCapabilities), the epoch's then the tokens, so a step
+// that needs a token applies only on a binary that mints it.
+func migrateEpochRunner(reg *migrate.Registry, ledger migrate.Ledger, handles *migrate.Handles) *migrate.Runner {
+	host, _ := os.Hostname()
+	return &migrate.Runner{
+		Registry:     reg,
+		Ledger:       ledger,
+		Handles:      handles,
+		Capabilities: migrate.NewCapabilities(compiledCapabilities()...),
+		Actor:        fmt.Sprintf("iterion %s on %s pid %d", cli.Version(), host, os.Getpid()),
+	}
 }
 
 func runMigrateEpoch(cmd *cobra.Command, _ []string) error {
@@ -132,7 +165,7 @@ func runMigrateEpoch(cmd *cobra.Command, _ []string) error {
 	if err := applyMajorityTimeouts(cfg); err != nil {
 		return fmt.Errorf("migrate epoch: %w", err)
 	}
-	reg, err := epoch.Registry()
+	reg, err := migrateEpochRegistry()
 	if err != nil {
 		return err
 	}
@@ -147,11 +180,12 @@ func runMigrateEpoch(cmd *cobra.Command, _ []string) error {
 	}
 	defer closeTarget()
 
-	// Other operations, including verify, never need the broker. The
-	// registry reader has no provision, epoch write or presence join.
-	if handles.Backend() == migrate.BackendMongo && mode != "verify" {
+	// A census and a claim of a step with a fleet rule read the registry;
+	// verify and abort never need the broker. The registry reader has no
+	// provision, epoch write or presence join.
+	if handles.Backend() == migrate.BackendMongo && mode != "verify" && mode != "abort" {
 		for _, step := range steps {
-			if !step.Requirements().FleetGuard {
+			if req := step.Requirements(); !req.FleetGuard && !req.FleetEmpty {
 				continue
 			}
 			reader, err := natsq.OpenFleetReader(ctx, natsConfig(cfg, nil))
@@ -164,14 +198,7 @@ func runMigrateEpoch(cmd *cobra.Command, _ []string) error {
 		}
 	}
 
-	host, _ := os.Hostname()
-	runner := &migrate.Runner{
-		Registry:     reg,
-		Ledger:       ledger,
-		Handles:      handles,
-		Capabilities: epoch.Capabilities(),
-		Actor:        fmt.Sprintf("iterion %s on %s pid %d", cli.Version(), host, os.Getpid()),
-	}
+	runner := migrateEpochRunner(reg, ledger, handles)
 	var reports []migrate.Report
 	var preflight *migrate.CensusReport
 	switch mode {
@@ -185,6 +212,10 @@ func runMigrateEpoch(cmd *cobra.Command, _ []string) error {
 		reports, err = runner.Apply(ctx, migrateEpochOpts.steps, migrate.ApplyOptions{Resume: true})
 	case "verify":
 		reports, err = runner.Verify(ctx, migrateEpochOpts.steps)
+	case "abort":
+		var rep migrate.Report
+		rep, err = runner.Abort(ctx, migrateEpochOpts.steps[0])
+		reports = []migrate.Report{rep}
 	}
 	res := migrateEpochResult{Mode: mode, Backend: handles.Backend(), Location: handles.Location(), Steps: reports, Preflight: preflight}
 	if res.Steps == nil {
@@ -285,7 +316,7 @@ func printMigrateEpoch(p *cli.Printer, res migrateEpochResult, registered int) {
 	if registered == 0 {
 		p.Line("No migration step is registered in this binary: the runner ships dormant.")
 	} else {
-		count := map[string]string{"census": "TO CHANGE", "apply": "CHANGED", "resume": "CHANGED", "verify": "REMAINING"}[res.Mode]
+		count := map[string]string{"census": "TO CHANGE", "apply": "CHANGED", "resume": "CHANGED", "verify": "REMAINING", "abort": "COUNT"}[res.Mode]
 		rows := make([][]string, 0, len(res.Steps))
 		for _, r := range res.Steps {
 			detail := r.Fingerprint
