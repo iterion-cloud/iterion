@@ -62,7 +62,7 @@ replaces the PR's:
    for the two pure aggregators, by every leg's — so **exit 3** (green
    members, incomplete coverage) is no longer the standing answer. What a
    0 does NOT claim: the verdict NAMES the reached rows that are `partial`
-   (`brand`, plus the four legs `test` and `race` speak for), because a
+   (`brand`, plus the gated legs `test` and `race` speak for), because a
    member is not an equivalence and each row's `residual` says what it leaves
    to CI. **A verdict of 0 satisfies this item and nothing else**: items 2 to
    5 are still owed, a gate short of 0 measures the distance, never a proof

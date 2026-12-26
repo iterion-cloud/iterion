@@ -84,6 +84,11 @@ tasks:
       ## selecting or skipping tests.
       - go test -timeout "${ITERION_TEST_TIMEOUT:-1200s}" ./...
 
+  test:windows:compile:
+    desc: Type-check Windows test binaries in the dedicated CI leg
+    cmds:
+      - CGO_ENABLED=0 ITERION_WINDOWS_TEST_COMPILE_JOB=1 go test -mod=vendor -count=1 -timeout 1800s -run '^TestWindowsTestBinariesCompileForWindows$' ./internal/ciguard
+
   test:capabilities:
     desc: Generate the deterministic skip and sleep census (.iterion/test-capabilities); pass -- -observe for runner prerequisites
     cmds:
@@ -936,6 +941,7 @@ tasks:
       - task: lint
       - task: deadcode
       - task: test
+      - task: test:windows:compile
       - task: test:goldens
       - task: studio:check
       - task: pi-ext:check

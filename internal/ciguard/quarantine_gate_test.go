@@ -18,10 +18,14 @@ const quarantineList = "scripts/ci/test-quarantine.tsv"
 // quarantineExempt are the gated-leg steps that run `go test` over a FIXED
 // test selection rather than a package set, so a quarantined flake cannot be
 // among what they run: the freshness gate names its two tests and the live
-// compile runs none (`-run '^$'`).
+// compile runs none (`-run '^$'`), and the Windows compile job selects only
+// its dedicated test. windows_compile_job_test.go pins that selection. The
+// exemption covers the quarantine alone: an exempt step still runs under a
+// modelled shell, and its failing `go test` still fails it.
 var quarantineExempt = map[string]bool{
 	"Generated artefacts are fresh (fail fast)": true,
 	"Live e2e compile check":                    true,
+	"Compile Windows test binaries":             true,
 }
 
 // Every gating step that runs a package set skips the quarantine, and the
@@ -34,9 +38,16 @@ var quarantineExempt = map[string]bool{
 // that swallowed it (`|| true`, a pipe without pipefail) would report
 // success to its aggregator with red tests.
 func TestEveryGatingGoTestSkipsTheQuarantine(t *testing.T) {
+	type runDefaults struct {
+		Run struct {
+			Shell string `yaml:"shell"`
+		} `yaml:"run"`
+	}
 	var wf struct {
-		Jobs map[string]struct {
-			Steps []struct {
+		Defaults runDefaults `yaml:"defaults"`
+		Jobs     map[string]struct {
+			Defaults runDefaults `yaml:"defaults"`
+			Steps    []struct {
 				Name  string `yaml:"name"`
 				Run   string `yaml:"run"`
 				Shell string `yaml:"shell"`
@@ -71,16 +82,29 @@ case "$1" in
   *) exit 93 ;;
 esac
 `
+	if shell := wf.Defaults.Run.Shell; shell != "" {
+		t.Fatalf("%s sets defaults.run.shell %q, which this test does not model", workflowPaths[0], shell)
+	}
 	checked := 0
+	exemptSeen := map[string]bool{}
 	for job := range gatedJobs {
+		if shell := wf.Jobs[job].Defaults.Run.Shell; shell != "" {
+			t.Fatalf("%s sets defaults.run.shell %q, which this test does not model", job, shell)
+		}
 		for _, step := range wf.Jobs[job].Steps {
-			if !strings.Contains(step.Run, "go test ") || quarantineExempt[step.Name] {
+			if !strings.Contains(step.Run, "go test ") {
 				continue
 			}
-			checked++
+			exempt := quarantineExempt[step.Name]
+			if exempt {
+				exemptSeen[step.Name] = true
+			} else {
+				checked++
+			}
 			// GitHub's shell for a `run` step on Linux: `bash -e {0}` when
 			// the step names none, `bash --noprofile --norc -eo pipefail
-			// {0}` for `shell: bash` (tests.yml sets no `defaults`).
+			// {0}` for `shell: bash`; neither the workflow nor a gated job
+			// sets `defaults` (held above).
 			var flags []string
 			switch step.Shell {
 			case "":
@@ -90,11 +114,15 @@ esac
 			default:
 				t.Fatalf("%s step %q runs under shell %q, which this test does not model", job, step.Name, step.Shell)
 			}
-			for _, tc := range []struct{ name, exit, goTestExit string }{
+			cases := []struct{ name, exit, goTestExit string }{
 				{"quarantine-exit-0", "0", "0"},
 				{"quarantine-exit-7", "7", "0"},
 				{"go-test-fails", "0", "1"},
-			} {
+			}
+			if exempt {
+				cases = []struct{ name, exit, goTestExit string }{{"go-test-fails", "0", "1"}}
+			}
+			for _, tc := range cases {
 				exit := tc.exit
 				t.Run(job+"/"+step.Name+"/"+tc.name, func(t *testing.T) {
 					dir := t.TempDir()
@@ -108,6 +136,7 @@ esac
 					cmd.Env = []string{
 						"PATH=" + dir + string(os.PathListSeparator) + "/usr/bin:/bin",
 						"HOME=" + dir,
+						"RUNNER_TEMP=" + dir,
 						"TEST_ARGS=" + testArgs,
 						"QUARANTINE_ARGS=" + quarantineArgs,
 						"QUARANTINE_EXIT=" + exit,
@@ -158,6 +187,11 @@ esac
 					}
 				})
 			}
+		}
+	}
+	for name := range quarantineExempt {
+		if !exemptSeen[name] {
+			t.Errorf("quarantineExempt[%q] names no gated step that runs go test: the entry is dead, drop it", name)
 		}
 	}
 	if checked < 5 {

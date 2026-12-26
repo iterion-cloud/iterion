@@ -297,7 +297,7 @@ pull request's head: `test` (which aggregates its legs), `vendor-check`,
   | class | variable | jobs |
   | --- | --- | --- |
   | small | `CI_SMALL_RUNNER` | the `test` and `race` aggregators, `fmt-check`, `vendor-check`, `govulncheck`, `docs-build`, `desktop-vet-cross`, `brand`, `helm-lint` |
-  | large | `CI_LARGE_RUNNER` | the heavy jobs the required checks wait on: `test-unit`, `golangci`, `studio`; and `nats-conformance`, whose JetStream suite does not fit 500m under its 5-minute package bound |
+  | large | `CI_LARGE_RUNNER` | the heavy jobs the required checks wait on: `test-unit`, `windows-test-compile`, `golangci`, `studio`; and `nats-conformance`, whose JetStream suite does not fit 500m under its 5-minute package bound |
   | heavy | `CI_HEAVY_RUNNER` | `test-e2e`, which every pull request that asked for CI waits on through `test` (#4102), and the heavy layer no required check of a light pull request waits on, run after the merge (a `ci:full` pull request's `race` still waits on it): `race-shard`, `mongo-conformance`, `cloud-e2e` |
 
   The variable names the class's scale set (the small one is
@@ -357,7 +357,7 @@ layer gates where it pays:
 
 | layer | pull request | light push to `main` | heavy push, nightly, dispatch |
 | --- | --- | --- | --- |
-| `test-unit`, `studio`, `test-native-exec`, `vendor-check`, `golangci`, `fmt-check`, `helm-lint` | [on demand](#pull-request-ci-on-demand): runs when labelled `ci:run` or `ci:full`, or opened by a bot or from a fork | runs | runs |
+| `test-unit`, `windows-test-compile`, `studio`, `test-native-exec`, `vendor-check`, `golangci`, `fmt-check`, `helm-lint` | [on demand](#pull-request-ci-on-demand): runs when labelled `ci:run` or `ci:full`, or opened by a bot or from a fork | runs | runs |
 | `brand` | runs | runs | runs |
 | `test-e2e` (leg of `test`) | on demand, like the light layer | skipped | runs |
 | `race-shard` (heavy leg) | skipped, unless labelled `ci:full` | skipped | runs |
@@ -681,7 +681,7 @@ queue, where the entry held one of the three build slots for ~25 minutes
 (`test` 24.1, `race` 22.3, `mongo-conformance` 4.0, `golangci` 3.2,
 `fmt-check` 1.8, `vendor-check` 1.0 min, measured on #2314).
 
-So the gated legs (`test-unit`, `test-e2e`, `studio`, `test-native-exec`,
+So the gated legs (`test-unit`, `windows-test-compile`, `test-e2e`, `studio`, `test-native-exec`,
 `race-shard`; the heavy two combine it with the light-run clause), the
 aggregators `test` and `race` that speak for them (combined with their
 `!cancelled()` clause), `golangci`, `vendor-check`, `fmt-check` and

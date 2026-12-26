@@ -415,7 +415,7 @@ packages:
 
 legs:
   test:
-    aggregates: [test-unit, test-e2e, studio, test-native-exec]
+    aggregates: [test-unit, windows-test-compile, test-e2e, studio, test-native-exec]
     why: the required aggregator; it reads its legs' results and nothing else
   race:
     aggregates: [race-shard, test-native-exec]
@@ -427,6 +427,10 @@ legs:
     packages: ["..."]
     paths: ["**/*.go", scripts/ultra11y-engine.sh, "scripts/ultra11y-engine/**", scripts/ultra11y-pin.sh, bots/rgaa-audit/ultra11y.pin, scripts/chart-check-deps.sh, package.json, pnpm-lock.yaml, pnpm-workspace.yaml, "pkg/cli/templates/dispatch_bots/**", pkg/cli/templates/dispatch_bots_default.bot, scripts/ci/dispatch-bots-sync.sh, "bots/feature-dev/**", "bots/whole-improve-loop/**", "bots/branch-improve-loop/**", "bots/whats-next/**", "bots/docs-refresh/**", "bots/sec-audit-source/**", "bots/sec-audit-deps/**", "bots/secured-renovacy/**", "bots/review-pr/**"]
     why: unit tests over the selected packages (minus e2e and pkg/sandbox/kubernetes), plus the one-time gofmt, go vet, live-tag compile, generated-artefact freshness, REST inventory and empty-dispatcher-catalogue steps (pkg/cli/templates/dispatch_bots/ tracks only .gitkeep) any Go change reaches; every shard first populates the dispatcher catalogue (scripts/ci/dispatch-bots-sync.sh copies the default template and the nine bots it lists, through a variable the scanner cannot read); the ultra11y engine install (scripts/ultra11y-engine.sh, its lockfile directory, ultra11y-pin.sh and the pin it reads), the release toolchain install (the root pnpm lockfile, for the release-it harness and hook probe) and the chart dependency check run before the tests
+  windows-test-compile:
+    packages: ["..."]
+    paths: ["**/*.go"]
+    why: the dedicated ciguard test type-checks Windows test binaries for the Windows lane and its not-yet-ported suites, with and without iterion_exact
   race-shard:
     packages: ["..."]
     paths: [scripts/ultra11y-engine.sh, "scripts/ultra11y-engine/**", scripts/ultra11y-pin.sh, bots/rgaa-audit/ultra11y.pin, scripts/chart-check-deps.sh, package.json, pnpm-lock.yaml, pnpm-workspace.yaml, "pkg/cli/templates/dispatch_bots/**", pkg/cli/templates/dispatch_bots_default.bot, scripts/ci/dispatch-bots-sync.sh, "bots/feature-dev/**", "bots/whole-improve-loop/**", "bots/branch-improve-loop/**", "bots/whats-next/**", "bots/docs-refresh/**", "bots/sec-audit-source/**", "bots/sec-audit-deps/**", "bots/secured-renovacy/**", "bots/review-pr/**"]
