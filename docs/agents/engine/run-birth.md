@@ -193,8 +193,8 @@ remain unattributable.
 
 Global note-author erasure walks retained physical roots, including old
 and orphaned births without headers; it refuses namespace-directory links and unknown format roots.
-Complete cleanup, remaining caller propagation and strong references remain
-activation obligations.
+`TestExactCleanupGate*` hold cleanup per D7 row; the scoped IR key,
+callers and strong references stay activation obligations.
 
 The optional blob views `IncarnationRunObjects` and `IncarnationArtifacts`
 retain the original scope. S3 refuses other run IDs and uses disjoint keys for
