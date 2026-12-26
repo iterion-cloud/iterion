@@ -93,6 +93,7 @@ func TestBindingCanonical(t *testing.T) {
 		{"", "", ""},
 		{"HTTPS://Alice@IdP.Example:443/X", "https://Alice@idp.example/X", "https://Alice@idp.example/X"},
 		{"https://[FE80::1%25LO]:443/", "https://[fe80::1%25LO]/", "https://[fe80::1%25LO]"},
+		{"https://[FE80::1%25LO]EXAMPLE[BAR]:443/x", "https://[fe80::1%25LO]example[bar]/x", "https://[fe80::1%25LO]example[bar]/x"},
 		{"https://LOGIN.corp-\u0130dp.com/", "https://login.corp-\u0130dp.com/", "https://login.corp-\u0130dp.com"},
 	} {
 		if got := Canonical(tc.raw); got != tc.canonical {

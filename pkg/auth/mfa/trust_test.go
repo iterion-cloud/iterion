@@ -2,6 +2,7 @@ package mfa
 
 import (
 	"fmt"
+	"math"
 	"reflect"
 	"testing"
 	"time"
@@ -413,4 +414,23 @@ func TestFamilyRoundTrip(t *testing.T) {
 			t.Fatalf("a slice-1 document decodes as %+v", out)
 		}
 	})
+}
+
+// TestTrustWriteShapeCountersNeverWrap: the shape check refuses a void
+// count or an epoch that would wrap past the largest int64.
+func TestTrustWriteShapeCountersNeverWrap(t *testing.T) {
+	prev := stood(OrgKey("o", "s"), discovered(issuerA, "https://idp-a.example/keys"))
+	prev.Voids, prev.Epoch = math.MaxInt64, math.MaxInt64-1
+	next, out := normalize(prev, configLive(configured(issuerB)), trustAt)
+	if out.Kind != OutcomeVoid {
+		t.Fatalf("fixture: %+v", out)
+	}
+	if err := checkTrustWriteShape(prev, next, TrustCauseVoid); err == nil {
+		t.Fatal("a void count wrapping past the largest int64 was accepted")
+	}
+	prev.Voids, prev.Epoch = 0, math.MaxInt64
+	next, _ = normalize(prev, configLive(configured(issuerB)), trustAt)
+	if err := checkTrustWriteShape(prev, next, TrustCauseVoid); err == nil {
+		t.Fatal("an epoch wrapping past the largest int64 was accepted")
+	}
 }

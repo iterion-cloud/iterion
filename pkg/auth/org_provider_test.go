@@ -18,6 +18,11 @@ type noTrustEvidence struct{ ProvenanceEvidence }
 
 func (noTrustEvidence) Trust() mfa.TrustStore { return nil }
 
+// typedNilTrustEvidence answers a nil store behind a non-nil interface.
+type typedNilTrustEvidence struct{ ProvenanceEvidence }
+
+func (typedNilTrustEvidence) Trust() mfa.TrustStore { return (*mfa.MemoryTrustStore)(nil) }
+
 func (refusingProviders) Create(context.Context, orgsso.OrgSSOProvider) error {
 	return errors.New("provider row refused")
 }
@@ -105,13 +110,15 @@ func TestProviderCreatedWithTrust(t *testing.T) {
 		}
 		gh := row("gh-unstored", orgsso.KindGitHub)
 		checkRecord(t, create(t, s, store, gh, nil))
-		s.records.backfill.Evidence = noTrustEvidence{&MemoryEvidence{}}
-		r2 := row("nil-trust", orgsso.KindOIDC)
-		if err := create(t, s, store, r2, nil); err == nil {
-			t.Fatal("an OIDC provider was created by evidence without a trust store")
-		}
-		if _, err := store.Get(t.Context(), r2.ID); !errors.Is(err, orgsso.ErrNotFound) {
-			t.Fatalf("row without its trust record: %v", err)
+		for name, e := range map[string]ProvenanceEvidence{"nil-trust": noTrustEvidence{&MemoryEvidence{}}, "typed-nil-trust": typedNilTrustEvidence{&MemoryEvidence{}}} {
+			s.records.backfill.Evidence = e
+			r2 := row(name, orgsso.KindOIDC)
+			if err := create(t, s, store, r2, nil); err == nil {
+				t.Fatalf("%s: an OIDC provider was created without a trust store", name)
+			}
+			if _, err := store.Get(t.Context(), r2.ID); !errors.Is(err, orgsso.ErrNotFound) {
+				t.Fatalf("%s: row without its trust record: %v", name, err)
+			}
 		}
 	})
 	t.Run("RefusedRowWritesNoRecord", func(t *testing.T) {

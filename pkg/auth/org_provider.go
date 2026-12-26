@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"reflect"
 
 	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/auth/orgsso"
@@ -22,7 +23,7 @@ func (s *Service) CreateOrgProvider(tx context.Context, store orgsso.Store, orgI
 		if b.Evidence != nil {
 			trust = b.Evidence.Trust()
 		}
-		if trust == nil {
+		if trust == nil || reflect.ValueOf(trust).Kind() == reflect.Pointer && reflect.ValueOf(trust).IsNil() {
 			return errors.New("auth: records are enabled without a provider trust store: an OIDC provider is not created without its trust record")
 		}
 	}

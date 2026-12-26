@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
@@ -57,11 +58,11 @@ var errTrustWriteShape = errors.New("mfa: trust write moves Voids or Epoch outsi
 // leaves nothing standing (B6). A writer that restates a setting after a
 // void writes the void first, then its change.
 func checkTrustWriteShape(prev, next ProviderTrust, cause TrustCause) error {
-	if next.Voids != prev.Voids && (next.Voids != prev.Voids+1 || next.Epoch != prev.Epoch+1 || !prev.Stood() || next.Stood() ||
+	if next.Voids != prev.Voids && (prev.Voids == math.MaxInt64 || next.Voids != prev.Voids+1 || next.Epoch != prev.Epoch+1 || !prev.Stood() || next.Stood() ||
 		cause != TrustCauseVoid && cause != TrustCausePurge || next.LastVoided.IsZero() || !next.LastVoided.Equal(next.LastDisabled)) {
 		return errTrustWriteShape
 	}
-	if next.Epoch != prev.Epoch && (next.Epoch != prev.Epoch+1 || next.settingsStand()) {
+	if next.Epoch != prev.Epoch && (prev.Epoch == math.MaxInt64 || next.Epoch != prev.Epoch+1 || next.settingsStand()) {
 		return errTrustWriteShape
 	}
 	return nil
