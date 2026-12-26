@@ -124,12 +124,9 @@ concurrency:
 # the heavy jobs prefix it with `!cancelled()`, so they still run where the
 # gate skips (every event but push) or fails.
 #
-# `test-e2e` runs on every pull request that asked for CI (#4102): the
-# repository is public, hosted minutes cost nothing, and its four shards end
-# before `test-unit`'s, so they add no time to a run. Before that it was heavy,
-# and an e2e test a pull request added, or a product change broke, first ran
-# on `main`. It skips only the light push, through the inner half of the
-# literal above, its own:
+# `test-e2e` runs on every pull request that asked for CI (#4102). This
+# catches failures before a change reaches main. Only a light push skips
+# this layer, through the inner half of the literal above:
 #
 #   (github.event_name != 'push' || needs.heavy-gate.outputs.heavy != 'false')
 #
@@ -689,25 +686,15 @@ jobs:
         run: go test -mod=vendor -tags live -count=1 -run '^$' ./...
 
   test-e2e:
-    # Partition top-level test families across four pods: the growing e2e
-    # package exceeded its 900s ceiling in one pod (#2911). Each rebuilds the studio
-    # frontend because `pkg/server/static/` is gitignored and embedded with
-    # `//go:embed all:static` — the e2e server boots against nothing without
-    # it, and artifact-sharing would serialize this job behind `studio`
-    # through the cache service ADR-105 measured at 1-3 MB/s. Feeds the
-    # required `test` aggregator.
+    # Two runners cover the former four partitions (#4704). Hashing modulo
+    # two pairs 0 with 2 and 1 with 3. This saves two Studio builds and two
+    # Go discovery runs. On GitHub-hosted runners the test and race
+    # verdicts compete for the same slots.
+    # Each runner builds Studio because the server embeds pkg/server/static.
     #
-    # UNDER -race (#3664): this is the package's only run, so the data-race
-    # detector proves it here, on the scale set, and race-shard leaves it out
-    # of its partition. The `test` aggregator speaks for it: a race this leg
-    # finds reddens `test`. -race needs cgo, which the scale set's image
-    # (ci/arc-runner) and ubuntu-latest both build with. The whole package
-    # ran under -race in 1468-1785 s (2026-11-23) on GitHub-hosted
-    # ubuntu-latest (race-shard, runs 45180564490 and 45186345093), not on
-    # ARC; the shards are hash-split and uneven (the heaviest holds about a
-    # third of the package). So each shard keeps race-shard's proven -race
-    # bounds, 2400 s per package and a 50-minute job, until ARC -race shard
-    # walls are measured.
+    # This is the only run of ./e2e under -race (#3664). A failing shard
+    # fails the required test verdict. Keep the 2400s package timeout and
+    # 50-minute job limit, including the cold build.
     # EVERY PULL REQUEST THAT ASKED (#4102): a pull request labelled `ci:run`
     # or `ci:full`, a bot's and a fork's run this leg; only a push inside the
     # heavy window skips it (#3737), and the debounced push, the nightly and a
@@ -721,7 +708,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        shard: [0, 1]
     env:
       CGO_ENABLED: "1"
     steps:
@@ -771,7 +758,7 @@ jobs:
           rm -rf ../pkg/server/static/assets ../pkg/server/static/index.html
           cp -r dist/* ../pkg/server/static/
 
-      - name: E2E tests (shard ${{ matrix.shard }} of 4)
+      - name: E2E tests (shard ${{ matrix.shard }} of 2)
         # Discovery includes Test, Example and Fuzz corpus names. Subtests
         # stay with their parent. All legs use one commit and Go's own
         # inventory; a discovery failure must stop before running any test.
@@ -785,7 +772,7 @@ jobs:
           set -euo pipefail
           # Discovery lists under -race, the build execution runs: a file
           # tagged `//go:build race` exists only in that variant.
-          pattern=$(GOFLAGS=-race go run -mod=vendor ./scripts/ci/testshards -tests ./e2e -n 4 -i ${{ matrix.shard }} -list-timeout 10m)
+          pattern=$(GOFLAGS=-race go run -mod=vendor ./scripts/ci/testshards -tests ./e2e -n 2 -i ${{ matrix.shard }} -list-timeout 10m)
           quarantine=$(go run -mod=vendor ./scripts/ci/testquarantine -list scripts/ci/test-quarantine.tsv -skip)
           go test -race -mod=vendor -count=1 -v -run "$pattern" -skip "$quarantine" -timeout 2400s ./e2e
 
