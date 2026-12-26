@@ -248,7 +248,8 @@ judges the cap. Under the accounting carrier (the claw executor
 over a store with the accounting protocol, the filesystem store included) the
 resume is refused before it claims the run, with `output correction: invalid
 checkpoint accounting`, and the run stays parked: no resume under the carrier
-repairs the counter.
+repairs the counter. The design is
+[ADR-193](adr/193-a-spend-no-counter-can-hold-ends-the-run-through-one-refusal-constructor-one-code-and-a-latch-every-transition-reads.md).
 
 The bar for *deterministic* is deliberately high: a resume **re-executes
 the failing node** on freshly resolved inputs, so anything an LLM decided
