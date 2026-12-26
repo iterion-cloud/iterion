@@ -288,6 +288,40 @@ func TestACensusAsksVerifyOnlyOfAStepAnApplyFinished(t *testing.T) {
 	unapplied("an entry whose apply never finished")
 }
 
+// An entry the ledger records applied is one an apply changed, whatever its
+// apply record says: one with no finish time (an apply document decoded
+// without finished_at) still has its census ask Verify, and still goes back
+// to censused while Verify counts a record.
+func TestACensusAsksVerifyOfAnAppliedEntryWhoseApplyHasNoFinishTime(t *testing.T) {
+	ctx := t.Context()
+	r, g, _ := fleetRun(t)
+	s := &recentRecordStep{guardedStep: g, cutoff: time.Unix(1000, 0).UTC()}
+	reg, err := migrate.NewRegistry(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Registry = reg
+	if _, err := r.Census(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	e, ok, err := r.Ledger.Entry(ctx, s.ID())
+	if err != nil || !ok {
+		t.Fatalf("the entry: ok=%v, %v", ok, err)
+	}
+	next := e.Clone()
+	next.State = migrate.StateApplied
+	next.Apply = &migrate.ApplyRecord{Fingerprint: e.Census.Fingerprint, Token: "no-finish-time", StartedAt: time.Unix(2, 0).UTC()}
+	if _, err := r.Ledger.Swap(ctx, e, next); err != nil {
+		t.Fatalf("record an applied entry with no finish time: %v", err)
+	}
+	s.recent = 1
+	census, err := r.Census(ctx, nil)
+	if err != nil || len(census) != 1 || census[0].State != migrate.StateCensused || s.verifies != 1 {
+		t.Fatalf("the census = %v, %v, Verify asked %d time(s): want the step censused after one Verify", census, err, s.verifies)
+	}
+	recordsTheVerifyNote(t, r, s.ID(), census[0].Notes)
+}
+
 // The census report is the runner's own: a step that reuses the notes slice
 // it returned does not change a report already returned, which the ledger
 // recorded as it was.
