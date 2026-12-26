@@ -4,24 +4,66 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
+
 	"github.com/iterion-cloud/iterion/pkg/errtrack"
 	"github.com/iterion-cloud/iterion/pkg/store"
-	"time"
 )
 
-// AbortPreparedRun is only for a failed preparation before the engine handoff.
-// A successful exclusive birth supplies a preimage, never execution authority.
-// PreparedStopOptions applies only to this cleanup call. Zero chooses the existing
-// setup defaults; negative values remove that bound. No policy is stored on Run.
+// PreparedStage identifies where host setup failed before the engine handoff.
+// Only these fixed labels may reach the run document without a scrubber.
+type PreparedStage uint8
+
+const (
+	StagePreparation PreparedStage = iota + 1
+	StageTelemetry
+	StageRunLog
+	StageExecutor
+	StageSecrets
+	StageMCP
+	StageLock
+	StageSandbox
+)
+
+func (s PreparedStage) label() string {
+	switch s {
+	case StagePreparation:
+		return "run preparation"
+	case StageTelemetry:
+		return "telemetry setup"
+	case StageRunLog:
+		return "opening run.log"
+	case StageExecutor:
+		return "executor setup"
+	case StageSecrets:
+		return "secret resolution"
+	case StageMCP:
+		return "MCP health check"
+	case StageLock:
+		return "run lock acquisition"
+	case StageSandbox:
+		return "sandbox preflight"
+	default:
+		return ""
+	}
+}
+
+// PreparedStopOptions applies only to this cleanup call. Zero chooses the
+// setup defaults. A negative MaxAttempts or Timeout removes that bound.
 type PreparedStopOptions struct {
 	MaxAttempts int
 	Timeout     time.Duration
+	// Stage names an ordinary RetirePreparedRun failure on the run document.
+	// Cancellation and zero or unknown stages keep the default text.
+	Stage PreparedStage
+	// LaunchContext, when supplied, classifies cancellation only. A birth
+	// committed during cancellation can carry a detached context for writes.
+	LaunchContext context.Context
 	// onResumablePark is wired by the engine alone (Engine.stopPreparedEntry):
 	// a stop that parks the run fires the park hook, like every engine park.
 	onResumablePark func(ctx context.Context, code store.FailureCode, returned error)
-	// recorder scrubs the failure text the stop records: the engine's own
-	// (Engine.stopPreparedEntry); a host that retires a birth before any
-	// engine ran holds the zero value, which withholds dynamic text.
+	// Engine.stopPreparedEntry supplies the engine's scrubber. A host
+	// retiring a birth before handoff records no dynamic text.
 	recorder failureRecorder
 }
 
@@ -41,6 +83,9 @@ func preparedStopOptions(all []PreparedStopOptions) (PreparedStopOptions, error)
 	}
 	return o, nil
 }
+
+// AbortPreparedRun is only for a cancelled preparation before engine handoff.
+// A successful exclusive birth supplies a preimage, never execution authority.
 func AbortPreparedRun(ctx context.Context, runs store.RunStore, p store.PreparedRunInvocation, cause error, options ...PreparedStopOptions) error {
 	if !preparedCancellation(ctx, cause) {
 		return cause
@@ -48,7 +93,7 @@ func AbortPreparedRun(ctx context.Context, runs store.RunStore, p store.Prepared
 	return retirePreparedRun(ctx, runs, p, cause, options...)
 }
 
-// RetirePreparedRun closes a child birth abandoned during host setup, before
+// RetirePreparedRun closes a birth abandoned during host setup, before
 // handing it to Engine.RunPrepared. Unlike AbortPreparedRun, ordinary setup
 // errors also retire the birth. It never grants authority over an existing run
 // or a successor: the original format, epoch and startable status still gate
@@ -122,11 +167,15 @@ func stopPreparedSnapshot(ctx context.Context, runs store.RunStore, id string, o
 		defer cancel()
 	}
 	// A concurrent cancellation does not replace an independent setup error.
-	// AbortPreparedRun already admits only context-caused errors; child setup
+	// AbortPreparedRun already admits only context-caused errors. Host setup
 	// retirement also accepts ordinary business failures.
 	classificationCtx := ctx
-	if !preparedCancellation(ctx, cause) {
-		classificationCtx = context.WithoutCancel(ctx)
+	if opts.LaunchContext != nil {
+		classificationCtx = opts.LaunchContext
+	}
+	if !preparedCancellation(classificationCtx, cause) {
+		classificationCtx = context.WithoutCancel(classificationCtx)
+		opts.recorder.stage = opts.Stage
 	}
 	status, msg, code := setupFailureStatus(classificationCtx, "pre-engine preparation", cause)
 	// An ambiguous publication/setup effect outranks an outer generic code or
@@ -136,6 +185,14 @@ func stopPreparedSnapshot(ctx context.Context, runs store.RunStore, id string, o
 	}
 	text := opts.recorder.recordedFailureText(msg)
 
+	// An I/O failure closing a host's birth must not hide the setup
+	// failure from its caller. Keep ownership and format refusals dominant.
+	retirementError := func(err error) error {
+		if opts.Stage == 0 || errors.Is(err, ErrAdmissionStopped) || store.IsValueFormatRefusal(err) {
+			return err
+		}
+		return errors.Join(cause, fmt.Errorf("retire prepared run: %w", err))
+	}
 	check := func() (*store.Run, error) {
 		_, fresh, err := store.LoadRunWithValueFormat(stopCtx, runs, id)
 		if err != nil {
@@ -152,18 +209,18 @@ func stopPreparedSnapshot(ctx context.Context, runs store.RunStore, id string, o
 			select {
 			case <-stopCtx.Done():
 				timer.Stop()
-				return stopCtx.Err()
+				return retirementError(stopCtx.Err())
 			case <-timer.C:
 			}
 		}
 		fresh, err := check()
 		if err != nil {
-			return err
+			return retirementError(err)
 		}
 		expected := store.RunOutcomeExpectation{Version: fresh.CASVersion, Epoch: original.Epoch}
 		changed, _, err := cap.UpdateRunOutcomeIf(stopCtx, id, expected, status, text, store.RunOutcomeMeta{Code: code}, []store.RunStatus{initialStatus})
 		if err != nil {
-			return err
+			return retirementError(err)
 		}
 		if changed {
 			returned := setupErrFrom(status, code, cause)
@@ -178,9 +235,9 @@ func stopPreparedSnapshot(ctx context.Context, runs store.RunStore, id string, o
 	}
 	// A metadata conflict is distinct from an epoch or status takeover.
 	if _, err := check(); err != nil {
-		return err
+		return retirementError(err)
 	}
-	return fmt.Errorf("%w: prepared retirement metadata conflicted", store.ErrRunConflict)
+	return retirementError(fmt.Errorf("%w: prepared retirement metadata conflicted", store.ErrRunConflict))
 }
 
 // RunPrepared retains the historical Run path for existing invocations. The

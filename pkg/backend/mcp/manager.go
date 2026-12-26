@@ -13,6 +13,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 	"github.com/iterion-cloud/iterion/pkg/backend/llmtypes"
 	"github.com/iterion-cloud/iterion/pkg/backend/tool"
+	"github.com/iterion-cloud/iterion/pkg/errtrack"
 	"github.com/iterion-cloud/iterion/pkg/internal/appinfo"
 	"github.com/iterion-cloud/iterion/pkg/internal/strutil"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
@@ -395,7 +396,19 @@ func (m *Manager) HealthCheck(ctx context.Context, servers []string) error {
 			errs = append(errs, r.err)
 		}
 	}
-	return errors.Join(errs...)
+	err := errors.Join(errs...)
+	// Preserve a pure launch cancellation through aggregation and the
+	// opaque stdio diagnostic. Never expose the private cause, or let a
+	// cancelled ping hide another server's failure.
+	if target := ctx.Err(); target != nil && errtrack.AllLeafCauses(err, func(leaf error) bool {
+		if startup, ok := leaf.(*stdioStartupError); ok {
+			return errtrack.AllLeafCauses(startup.cause, func(e error) bool { return e == target })
+		}
+		return leaf == target
+	}) {
+		return target
+	}
+	return err
 }
 
 // startableForHealthCheck drops the servers this launcher may not start.

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/iterion-cloud/iterion/pkg/numeric"
 	"github.com/iterion-cloud/iterion/pkg/operatormcp"
 	"github.com/iterion-cloud/iterion/pkg/store"
 	"github.com/spf13/cobra"
@@ -64,16 +65,175 @@ func init() {
 	rootCmd.AddCommand(mcpCmd)
 }
 
-// runOperatorMCPServer drives the shared line-delimited JSON-RPC loop.
-// Buffer sized like __mcp-control: run logs/reports in tool results can
-// reach megabytes.
+// The session loop owns the in-flight table. Reading and writing proceed
+// independently so a slow reader cannot stall cancellation. The caller
+// owns the streams and must release any blocked Read on transport failure.
+// Clean EOF drains accepted calls.
 func runOperatorMCPServer(in io.Reader, out io.Writer, srv *operatormcp.Server) error {
-	return runMCPLoop(in, out, 4*1024*1024, func(req mcpRequest) mcpResponse {
-		return dispatchOperatorMCP(req, srv)
+	return runOperatorLoop(in, out, func(ctx context.Context, req mcpRequest) mcpResponse {
+		return dispatchOperatorMCP(ctx, req, srv)
 	})
 }
 
-func dispatchOperatorMCP(req mcpRequest, srv *operatormcp.Server) mcpResponse {
+func runOperatorLoop(in io.Reader, out io.Writer, dispatch func(context.Context, mcpRequest) mcpResponse) error {
+	session, stop := context.WithCancel(context.Background())
+	defer stop()
+	frames := make(chan mcpFrame)
+	var readErr error
+	go func() {
+		defer close(frames)
+		readErr = scanMCP(in, 4*1024*1024, func(frame mcpFrame) error {
+			select {
+			case frames <- frame:
+				return nil
+			case <-session.Done():
+				return session.Err()
+			}
+		})
+	}()
+
+	type completion struct {
+		key   string
+		reply mcpResponse
+	}
+	// A nil cancel marks a cancelled call until its worker returns.
+	active := make(map[string]context.CancelFunc)
+	replies := make(chan completion)
+	// Keep one encoder and serialize replies in completion order.
+	writes := make(chan mcpResponse)
+	written := make(chan error, 1)
+	go func() {
+		enc := json.NewEncoder(out)
+		for resp := range writes {
+			if err := enc.Encode(resp); err != nil {
+				written <- err
+				return
+			}
+		}
+		written <- nil
+	}()
+
+	var pending []mcpResponse
+	input := frames
+	for input != nil || len(active) > 0 || len(pending) > 0 {
+		var send chan mcpResponse
+		var next, resp mcpResponse
+		if len(pending) > 0 {
+			send, next = writes, pending[0]
+		}
+		select {
+		case err := <-written:
+			return err
+		case send <- next:
+			pending[0] = mcpResponse{}
+			pending = pending[1:]
+			continue
+		case frame, open := <-input:
+			if !open {
+				if readErr != nil {
+					stop()
+					clear(active)
+				}
+				input = nil
+				continue
+			}
+			req := frame.req
+			switch {
+			case frame.parseErr != nil:
+				resp = mcpResponse{JSONRPC: "2.0", Error: frame.parseErr}
+			case req.ID == nil:
+				key := cancelledCall(req)
+				if cancel := active[key]; cancel != nil {
+					cancel()
+					active[key] = nil
+				}
+				continue
+			default:
+				key := mcpIDKey(*req.ID)
+				if _, busy := active[key]; key == "" || busy {
+					resp = mcpResponse{JSONRPC: "2.0", ID: req.ID, Error: &mcpError{Code: -32600, Message: "invalid or in-use request ID"}}
+				} else if req.Method != "tools/call" {
+					// In particular, initialize is never cancellable.
+					resp = dispatch(session, req)
+				} else {
+					ctx, cancel := context.WithCancel(session)
+					active[key] = cancel
+					go func() {
+						var reply mcpResponse
+						if ctx.Err() == nil {
+							reply = dispatch(ctx, req)
+						}
+						select {
+						case replies <- completion{key, reply}:
+						case <-session.Done():
+						}
+					}()
+					continue
+				}
+			}
+		case done := <-replies:
+			cancel := active[done.key]
+			delete(active, done.key)
+			if cancel == nil {
+				continue
+			}
+			cancel()
+			resp = done.reply
+		}
+		pending = append(pending, resp)
+	}
+	close(writes)
+	if err := <-written; err != nil {
+		return err
+	}
+	return readErr
+}
+
+// Match decoded strings (including escapes) separately from integers.
+// Going through float64 would alias adjacent IDs above 2^53.
+func mcpIDKey(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	if raw[0] == '"' {
+		var s string
+		if json.Unmarshal(raw, &s) == nil {
+			return "s" + s
+		}
+		return ""
+	}
+	// 7, 7.0 and 70e-1 identify the same call. Keep the original raw
+	// ID for the response, even for integers outside the int64 range.
+	ctx := context.Background()
+	n, err := numeric.Read(ctx, json.Number(raw))
+	if err != nil {
+		return ""
+	}
+	if _, _, fractional := n.Int64(); fractional {
+		return ""
+	}
+	key, err := n.Key(ctx)
+	if err != nil {
+		return ""
+	}
+	return "n" + key
+}
+
+func cancelledCall(req mcpRequest) string {
+	if req.JSONRPC != "2.0" || req.Method != "notifications/cancelled" {
+		return ""
+	}
+	var params map[string]json.RawMessage
+	if json.Unmarshal(req.Params, &params) != nil {
+		return ""
+	}
+	if reason, ok := params["reason"]; ok && reason[0] != '"' {
+		return ""
+	}
+	return mcpIDKey(params["requestId"])
+}
+
+func dispatchOperatorMCP(ctx context.Context, req mcpRequest, srv *operatormcp.Server) mcpResponse {
 	resp := mcpResponse{JSONRPC: "2.0", ID: req.ID}
 
 	switch req.Method {
@@ -100,7 +260,7 @@ func dispatchOperatorMCP(req mcpRequest, srv *operatormcp.Server) mcpResponse {
 			resp.Error = mcpInvalidParamsError(err)
 			return resp
 		}
-		result, err := srv.Call(context.Background(), params.Name, params.Arguments)
+		result, err := srv.Call(ctx, params.Name, params.Arguments)
 		if err != nil {
 			resp.Error = &mcpError{Code: -32601, Message: err.Error()}
 			return resp

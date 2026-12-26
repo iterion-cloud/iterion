@@ -348,3 +348,67 @@ func TestPreparedRetirementWithoutScrubberWithholdsDynamicText(t *testing.T) {
 		t.Fatalf("UNSCRUBBED_PREPARED_TEXT: %q", r.Error)
 	}
 }
+
+func TestPreparedRetirementRecordsOnlyTheStaticStage(t *testing.T) {
+	for _, tc := range []struct {
+		stage PreparedStage
+		label string
+	}{
+		{StagePreparation, "run preparation"},
+		{StageTelemetry, "telemetry setup"},
+		{StageRunLog, "opening run.log"},
+		{StageExecutor, "executor setup"},
+		{StageSecrets, "secret resolution"},
+		{StageMCP, "MCP health check"},
+		{StageLock, "run lock acquisition"},
+		{StageSandbox, "sandbox preflight"},
+		{PreparedStage(255), ""},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			s, p := preparedFixture(t)
+			cause := errors.New("setup refused: synthetic-sensitive-value-48271")
+			if err := RetirePreparedRun(p.Context, s, p, cause, PreparedStopOptions{Stage: tc.stage}); err != cause {
+				t.Fatal("retirement lost the original setup error")
+			}
+			r, err := s.LoadRun(t.Context(), p.Run.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := unscrubbableFailureText
+			if tc.label != "" {
+				want = tc.label + " failed (details withheld before engine start)"
+			}
+			if r.Status != store.RunStatusFailed || r.FailureCode != "" || r.Error != want {
+				t.Fatalf("stage %d recorded status %s, code %q, text %q", tc.stage, r.Status, r.FailureCode, r.Error)
+			}
+		})
+	}
+}
+
+func TestPreparedRetirementPreservesSetupAndStoreErrors(t *testing.T) {
+	s, p := preparedFixture(t)
+	setup := errors.New("setup error")
+	write := errors.New("outcome write error")
+	s.beforeCAS = func(context.Context, string) error { return write }
+	err := RetirePreparedRun(p.Context, s, p, setup, PreparedStopOptions{Stage: StageMCP})
+	if !errors.Is(err, setup) || !errors.Is(err, write) {
+		t.Fatalf("retirement returned %v, want both setup and write errors", err)
+	}
+}
+
+func TestPreparedRetirementIgnoresStageOnCancellation(t *testing.T) {
+	s, p := preparedFixture(t)
+	ctx, cancel := context.WithCancel(p.Context)
+	cancel()
+	err := RetirePreparedRun(ctx, s, p, ctx.Err(), PreparedStopOptions{Stage: StageMCP})
+	if !errors.Is(err, ErrRunCancelled) {
+		t.Fatalf("retirement returned %v, want cancellation", err)
+	}
+	r, err := s.LoadRun(t.Context(), p.Run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Status != store.RunStatusCancelled || r.FailureCode != store.FailureCancelled || r.Error != unscrubbableFailureText {
+		t.Fatalf("recorded status %s, code %q, text %q", r.Status, r.FailureCode, r.Error)
+	}
+}
