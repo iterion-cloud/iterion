@@ -7,6 +7,7 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/bundle"
 	"github.com/iterion-cloud/iterion/pkg/cloudsched"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
 func invLookup(m map[string][]bundle.Invocation) BotInvocationsLookup {
@@ -23,10 +24,9 @@ func cmdInv(name, mode, argsVar, disamb string, aliases ...string) bundle.Invoca
 }
 
 func TestBuildCommandMap_SingleBotAndAliases(t *testing.T) {
-	o := &Orchestrator{Invocations: invLookup(map[string][]bundle.Invocation{
+	m, err := buildCommandMap([]string{"feature-dev"}, map[string][]bundle.Invocation{
 		"feature-dev": {cmdInv("featurly", "board", "feature_prompt", "", "feature-dev")},
-	})}
-	m, err := o.buildCommandMap(context.Background(), "t1", []string{"feature-dev"})
+	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -42,11 +42,10 @@ func TestBuildCommandMap_SingleBotAndAliases(t *testing.T) {
 }
 
 func TestBuildCommandMap_ArgsDisambiguation(t *testing.T) {
-	o := &Orchestrator{Invocations: invLookup(map[string][]bundle.Invocation{
+	m, err := buildCommandMap([]string{"review-pr", "revi-converse"}, map[string][]bundle.Invocation{
 		"review-pr":     {cmdInv("revi", "direct", "", "when_args_empty")},
 		"revi-converse": {cmdInv("revi", "direct", "converse_question", "when_args_present")},
-	})}
-	m, err := o.buildCommandMap(context.Background(), "t1", []string{"review-pr", "revi-converse"})
+	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -56,11 +55,10 @@ func TestBuildCommandMap_ArgsDisambiguation(t *testing.T) {
 }
 
 func TestBuildCommandMap_CollisionRejected(t *testing.T) {
-	o := &Orchestrator{Invocations: invLookup(map[string][]bundle.Invocation{
+	_, err := buildCommandMap([]string{"bot-a", "bot-b"}, map[string][]bundle.Invocation{
 		"bot-a": {cmdInv("dup", "direct", "", "")},
 		"bot-b": {cmdInv("dup", "direct", "", "")},
-	})}
-	_, err := o.buildCommandMap(context.Background(), "t1", []string{"bot-a", "bot-b"})
+	})
 	if err == nil {
 		t.Fatal("expected collision error for two bots claiming /dup without disambiguation")
 	}
@@ -68,16 +66,15 @@ func TestBuildCommandMap_CollisionRejected(t *testing.T) {
 
 func TestBuildCommandMap_NilWhenNoCommands(t *testing.T) {
 	// Lookup wired but the bot declares only a forge invocation.
-	o := &Orchestrator{Invocations: invLookup(map[string][]bundle.Invocation{
+	m, err := buildCommandMap([]string{"review-pr"}, map[string][]bundle.Invocation{
 		"review-pr": {{Kind: bundle.InvocationKindForge, Forge: &bundle.InvocationForge{Event: bundle.ForgeEventPullRequest}}},
-	})}
-	m, err := o.buildCommandMap(context.Background(), "t1", []string{"review-pr"})
+	})
 	if err != nil || m != nil {
 		t.Errorf("want nil map, got %v (err=%v)", m, err)
 	}
 
 	// No lookup wired at all → nil.
-	if m, _ := (&Orchestrator{}).buildCommandMap(context.Background(), "t1", []string{"x"}); m != nil {
+	if m, _ := buildCommandMap([]string{"x"}, nil); m != nil {
 		t.Errorf("nil Invocations should yield nil map, got %v", m)
 	}
 }
@@ -118,6 +115,121 @@ func TestProvision_CommandOnlyBot(t *testing.T) {
 	routes := cfg.CommandMap["featurly"]
 	if len(routes) != 1 || routes[0].BotID != "no-forge-bot" || routes[0].Mode != "board" || routes[0].ArgsVar != "feature_prompt" {
 		t.Errorf("command map for /featurly: %+v", cfg.CommandMap)
+	}
+}
+
+// Re-enabling the same bots must pick up command changes without making
+// another forge call. The bot subscribes to comments even without commands.
+func TestProvision_SameSetCommandRefresh(t *testing.T) {
+	t.Run("memory", func(t *testing.T) { commandRefresh(t, newSpineOrch(t)) })
+	t.Run("mongo", func(t *testing.T) { commandRefresh(t, newMongoSpineOrch(t)) })
+}
+
+func commandRefresh(t *testing.T, o *spineOrch) {
+	t.Helper()
+	admin := newFakeAdmin()
+	o.AdminFor = func(context.Context, Connection) (Admin, error) { return admin, nil }
+	o.Bots = testBotLookup
+	req := ProvisionRequest{BotIDs: []string{"review-pr"}}
+	manifest := map[string][]bundle.Invocation{"review-pr": {cmdInv("rearchi", "direct", "", "", "retired")}}
+	reads := 0
+	o.Invocations = func(_ context.Context, teamID, botID string) ([]bundle.Invocation, error) {
+		if teamID != "t1" || botID != "review-pr" {
+			t.Fatal("looked up a bot outside the provisioned team and bot set")
+		}
+		reads++
+		return manifest[botID], nil
+	}
+	var id string
+	provision := func() webhooks.Config {
+		t.Helper()
+		reads = 0
+		result := o.provision(t, req)
+		if o.Invocations != nil && reads != 1 {
+			t.Errorf("read %d invocation snapshots, want one", reads)
+		}
+		if id == "" {
+			id = result.WebhookID
+		} else if result.Created || result.WebhookID != id {
+			t.Fatal("unchanged bot set rebuilt the integration")
+		}
+		_, cfg := o.stored(t, result)
+		return cfg
+	}
+	before := provision()
+	if _, ok := webhooks.ResolveCommandRoute(before, "rearchi", "", nil); !ok {
+		t.Fatal("original command did not route")
+	}
+	calls := [4]int{admin.creates, admin.updates, admin.deletes, admin.gets}
+	manifest["review-pr"] = []bundle.Invocation{cmdInv("white-elephant", "board", "prompt", "", "rearchi")}
+	manifest["review-pr"][0].ContextVars = map[string]string{}
+	after := provision()
+	for _, name := range []string{"white-elephant", "rearchi"} {
+		r, ok := webhooks.ResolveCommandRoute(after, name, "text", nil)
+		if !ok || r.BotID != "review-pr" || r.Mode != "board" || r.ArgsVar != "prompt" {
+			t.Errorf("/%s did not resolve to the new route", name)
+		}
+	}
+	if _, ok := webhooks.ResolveCommandRoute(after, "retired", "", nil); ok {
+		t.Error("removed alias still routes")
+	}
+	if after.Version != before.Version+1 || provision().Version != after.Version {
+		t.Error("expected one config write for the change and none for the repeat")
+	}
+	// A route can change even when every command key stays the same.
+	manifest["review-pr"][0].ArgsVar = "question"
+	updated := provision()
+	for _, name := range []string{"white-elephant", "rearchi"} {
+		if r, ok := webhooks.ResolveCommandRoute(updated, name, "text", nil); !ok || r.ArgsVar != "question" {
+			t.Errorf("/%s kept stale arguments", name)
+		}
+	}
+	if updated.Version != after.Version+1 || provision().Version != updated.Version {
+		t.Error("metadata change should write the config exactly once")
+	}
+	lookup := o.Invocations
+	o.Invocations = nil
+	if saved := provision(); saved.Version != updated.Version || len(saved.CommandMap) != 2 {
+		t.Error("unavailable lookup erased the stored command map")
+	}
+	o.Invocations = lookup
+	manifest["review-pr"] = nil
+	if cleared := provision(); len(cleared.CommandMap) != 0 || cleared.Version != updated.Version+1 {
+		t.Error("removing the last command left stale routes")
+	}
+	if calls != [4]int{admin.creates, admin.updates, admin.deletes, admin.gets} {
+		t.Error("command refresh called the forge")
+	}
+}
+
+func TestProvision_SameSetCommandCollision(t *testing.T) {
+	o, _, sealer := newTestOrch(t)
+	conn := seedConn(t, o, sealer)
+	ctx := t.Context()
+	req := ProvisionRequest{TenantID: "t1", ConnectionID: conn.ID, RepoFullName: "owner/repo", BotIDs: []string{"review-pr", "revi-converse"}, ActorID: "u1"}
+	manifest := map[string][]bundle.Invocation{
+		"review-pr":     {cmdInv("first", "direct", "", "")},
+		"revi-converse": {cmdInv("second", "direct", "", "")},
+	}
+	o.Invocations = invLookup(manifest)
+	res, err := o.Provision(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := o.Webhooks.Get(ctx, res.WebhookID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest["revi-converse"] = []bundle.Invocation{cmdInv("second", "direct", "", "", "first")}
+	if _, err := o.Provision(ctx, req); err == nil {
+		t.Error("same-set provisioning accepted a colliding alias")
+	}
+	after, err := o.Webhooks.Get(ctx, res.WebhookID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Version != before.Version {
+		t.Error("collision rewrote the working configuration")
 	}
 }
 
@@ -266,10 +378,9 @@ func TestSyncSchedules_ReprovisionKeepsOperatorRow(t *testing.T) {
 // A mode no lane honours (deliver until #3136) provisions nothing: no
 // command route, no forge-event lane — never a launch by default.
 func TestAModeNoLaneHonoursProvisionsNoRoute(t *testing.T) {
-	o := &Orchestrator{Invocations: invLookup(map[string][]bundle.Invocation{
+	m, err := buildCommandMap([]string{"parked-bot"}, map[string][]bundle.Invocation{
 		"parked-bot": {cmdInv("parkly", "deliver", "", "")},
-	})}
-	m, err := o.buildCommandMap(context.Background(), "t1", []string{"parked-bot"})
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

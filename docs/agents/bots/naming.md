@@ -105,11 +105,11 @@ command stays as an alias.
 **Renaming a bot**:
 - Change `display_name` and `icon` in its manifest.
 - Add the kebab-case command and keep the old one in `aliases`.
-- On each repository integration that enables the bot, take the bot out
-  of the integration's bot set and put it back. A provisioned webhook keeps
-  the command map it was built with. A re-provision with an unchanged bot
-  set leaves that map as it is, so the new command routes nowhere on that
-  repository until the bot set changes. The old command keeps working.
+- Re-provision each repository integration that enables the bot. Keep the
+  same bots enabled. Provisioning refreshes the webhook's command routes
+  from their current manifests. The old command keeps working as an alias.
+  Removing the alias from the manifest drops that route on the next
+  re-provision.
 - Update the matching emoji in `studio/src/lib/personas.ts`.
 - Update the living text that cites the old name (prompts, skills, README,
   docs). Dated run bilans and ADRs keep the name they were written with.

@@ -1473,21 +1473,17 @@ func (s *Server) prepareWebhookTarget(
 	delivery.Attempts = 1
 	claimNow := s.gateNow()
 	delivery.ClaimedAt = &claimNow
-	if reusePriorFailure != nil {
-		// Retry: keep the prior row's identity + received-at, count the
-		// attempt, clear the error, and CLAIM it (Insert would ErrDuplicate
-		// on the idemKey). A claim rather than a plain update because the
-		// row was READ in step 1: two redeliveries of the same failed event
-		// both find it there, and an unconditional write would let both go
-		// on to launch a run for one event — the storm shape a redelivery
-		// burst has. The loser answers as a duplicate, exactly as the
-		// concurrent-insert loser below does.
-		delivery.ID = reusePriorFailure.ID
-		delivery.ReceivedAt = reusePriorFailure.ReceivedAt
-		delivery.ReceiptOrder = reusePriorFailure.ReceiptOrder
-		delivery.Attempts = reusePriorFailure.Attempts + 1
-		if s.webhookDeliveries != nil {
-			claimed, err := s.webhookDeliveries.ClaimFailedRetry(ctx, delivery, reusePriorFailure.Attempts)
+	if s.webhookDeliveries != nil {
+		var claimed bool
+		if reusePriorFailure != nil {
+			// Keep the row's identity and claim the attempt we read in step 1.
+			// An unconditional update would let two retries launch from it.
+			delivery.ID = reusePriorFailure.ID
+			delivery.ReceivedAt = reusePriorFailure.ReceivedAt
+			delivery.ReceiptOrder = reusePriorFailure.ReceiptOrder
+			delivery.Attempts = reusePriorFailure.Attempts + 1
+			var err error
+			claimed, err = s.webhookDeliveries.ClaimFailedRetry(ctx, delivery, reusePriorFailure.Attempts)
 			if err != nil {
 				adm.rollback(s.logger)
 				out.Status = webhooks.StatusLaunchError
@@ -1495,51 +1491,34 @@ func (s *Server) prepareWebhookTarget(
 				out.httpStatus = http.StatusInternalServerError
 				return out, nil
 			}
-			if !claimed {
-				// Somebody else is retrying this event right now. Release
-				// this delivery's metered quota unit — the same reason the
-				// Insert loser does — and echo the row that won.
+		} else {
+			err := s.webhookDeliveries.Insert(ctx, delivery)
+			if err != nil && !errors.Is(err, webhooks.ErrDuplicate) {
 				adm.rollback(s.logger)
-				s.markWebhookOutcome(cfg.Provider, webhooks.StatusDuplicate)
-				out.Status = webhooks.StatusDuplicate
-				out.DeliveryID = reusePriorFailure.ID
-				if existing, gerr := s.webhookDeliveries.GetByIdempotencyKey(ctx, idemKey); gerr == nil {
-					out.duplicateOf(existing)
-					t.claimDecided(false, &existing)
-				}
+				out.Status = webhooks.StatusLaunchError
+				out.Error = fmt.Sprintf("record delivery: %v", err)
+				out.httpStatus = http.StatusInternalServerError
 				return out, nil
 			}
-			t.claimDecided(true, nil)
+			claimed = err == nil
 		}
-	} else if s.webhookDeliveries != nil {
-		if err := s.webhookDeliveries.Insert(ctx, delivery); err != nil {
-			if errors.Is(err, webhooks.ErrDuplicate) {
-				// Concurrent-duplicate loser: both deliveries passed the
-				// step-1 replay check and both metered a quota unit in
-				// step 2, but only the Insert winner launches. Release
-				// this delivery's unit or every concurrent forge
-				// redelivery over-counts the monthly run quota.
-				adm.rollback(s.logger)
-				// Read back the prior delivery so the duplicate 200
-				// echoes its run_id/delivery_id. A failed read would
-				// otherwise emit a misleading 200 with empty IDs —
-				// surface it as a 500 instead.
-				existing, gerr := s.webhookDeliveries.GetByIdempotencyKey(ctx, idemKey)
-				if gerr != nil {
-					out.Status = webhooks.StatusLaunchError
-					out.Error = fmt.Sprintf("lookup duplicate delivery: %v", gerr)
-					out.httpStatus = http.StatusInternalServerError
-					return out, nil
-				}
-				s.markWebhookOutcome(cfg.Provider, webhooks.StatusDuplicate)
-				out.duplicateOf(existing)
-				t.claimDecided(false, &existing)
+		if !claimed {
+			// Only the winner spends quota. For both insert and takeover
+			// races, a trigger lane needs the winning row to record a
+			// different event as absorbed before we acknowledge it (#3386).
+			adm.rollback(s.logger)
+			existing, err := s.webhookDeliveries.GetByIdempotencyKey(ctx, idemKey)
+			if err != nil {
+				s.warnf("webhooks: %s/%s %s: failed to read winning delivery for %s (%T)",
+					cfg.Provider, meta.ProjectPath, meta.SubjectID, botID, err)
+				out.Status = webhooks.StatusLaunchError
+				out.Error = "lookup duplicate delivery failed"
+				out.httpStatus = http.StatusInternalServerError
 				return out, nil
 			}
-			adm.rollback(s.logger)
-			out.Status = webhooks.StatusLaunchError
-			out.Error = fmt.Sprintf("record delivery: %v", err)
-			out.httpStatus = http.StatusInternalServerError
+			s.markWebhookOutcome(cfg.Provider, webhooks.StatusDuplicate)
+			out.duplicateOf(existing)
+			t.claimDecided(false, &existing)
 			return out, nil
 		}
 		t.claimDecided(true, nil)
