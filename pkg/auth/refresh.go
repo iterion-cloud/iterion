@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/mongo/readconcern"
 	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
 
 	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
@@ -236,6 +238,12 @@ type SessionStore interface {
 	// SessionGeneration reads the account's session generation: zero until
 	// its first revoke-all. IssueSession stamps it on the root it writes.
 	SessionGeneration(ctx context.Context, userID string) (int64, error)
+	// DurableSessionGeneration reads the generation as a failover cannot
+	// roll it back: what a majority of a replicated store acknowledged. A
+	// root is named with it (NewSessionRoot), so a raise an election loses
+	// never names a root, and the raise that replaces it covers the root.
+	// Inside a transaction the transaction's own reads apply.
+	DurableSessionGeneration(ctx context.Context, userID string) (int64, error)
 	// SSOLinkFloor reads the account's SSO link floor: zero until an end of
 	// what the account's sessions minted raised it.
 	SSOLinkFloor(ctx context.Context, userID string) (int64, error)
@@ -415,12 +423,66 @@ type SessionRoot struct {
 // revoke-all is never left outside it. A password sign-in reads it before the
 // stamp that commits it to the password it verified (Service.Login), so the
 // raise a credential change makes after its commit covers a sign-in it raced.
+//
+// The root is named with the durable read. It is written by a later,
+// separate operation, which a failover can send to another member: a
+// generation read on a primary that then loses an unreplicated raise would
+// name a root above the account's generation, and the raise that replaces
+// the lost one, reusing its number, would not cover it. While the account's
+// own copy holds a raise no majority holds yet (a revoke-all in flight, or a
+// replica set whose majority is down), the root would be born revoked: the
+// sign-in is refused as not durable instead, and succeeds once a majority
+// holds the raise.
 func NewSessionRoot(ctx context.Context, store SessionStore, userID string) (SessionRoot, error) {
-	generation, err := store.SessionGeneration(ctx, userID)
+	generation, err := majorityHeldGeneration(ctx, store, userID)
 	if err != nil {
-		return SessionRoot{}, fmt.Errorf("auth: read the session generation of user %s: %w", userID, err)
+		return SessionRoot{}, err
 	}
 	return SessionRoot{ID: uuid.NewString(), Generation: generation}, nil
+}
+
+// majorityHeldGeneration is the generation a root or a record is named with:
+// what a majority holds, read within sessionOpTimeout. It is refused as not
+// durable while the account's own copy holds a higher one, when the store
+// says no majority can answer yet, and when the majority read does not
+// answer in time (a primary whose majority is down may answer none): never
+// the local read in its place. Every namer goes through it.
+//
+// The read's context carries no deadline. A deadline makes the Mongo driver
+// a client-side operation timeout, under which it retries a retryable read
+// without limit until the deadline: a majority read the primary cannot
+// answer yet (no majority snapshot) would be sent in a tight loop for the
+// whole bound, by every sign-in. A timer cancels the read instead, and the
+// timer's own flag, not the context's error, says the bound expired: a
+// driver that ends the read on its own deadline first cannot turn the
+// refusal into a read error. The caller's cancellation still ends it.
+func majorityHeldGeneration(ctx context.Context, store SessionStore, userID string) (int64, error) {
+	read, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
+	defer context.AfterFunc(ctx, cancel)()
+	var expired atomic.Bool
+	timer := time.AfterFunc(sessionOpTimeout, func() {
+		expired.Store(true)
+		cancel()
+	})
+	defer timer.Stop()
+	generation, err := store.DurableSessionGeneration(read, userID)
+	switch {
+	case err != nil && expired.Load() && ctx.Err() == nil:
+		return 0, fmt.Errorf("%w: what a majority holds of user %s's session generation did not answer within %s: %v", ErrCredentialNotDurable, userID, sessionOpTimeout, err)
+	case errors.Is(err, ErrCredentialNotDurable):
+		return 0, err
+	case err != nil:
+		return 0, fmt.Errorf("auth: read the session generation of user %s: %w", userID, err)
+	}
+	local, err := store.SessionGeneration(ctx, userID)
+	if err != nil {
+		return 0, fmt.Errorf("auth: read the session generation of user %s: %w", userID, err)
+	}
+	if local > generation {
+		return 0, fmt.Errorf("%w: user %s's session generation %d is not yet held by a majority, which holds %d", ErrCredentialNotDurable, userID, local, generation)
+	}
+	return generation, nil
 }
 
 // NewAccountRoot names the root of the first login of an account the same
@@ -825,6 +887,12 @@ func (m *MemorySessionStore) SessionGeneration(ctx context.Context, userID strin
 	}
 	defer unlock()
 	return m.generations[userID], nil
+}
+
+// DurableSessionGeneration is SessionGeneration: the memory store has one
+// copy, which no failover rolls back.
+func (m *MemorySessionStore) DurableSessionGeneration(ctx context.Context, userID string) (int64, error) {
+	return m.SessionGeneration(ctx, userID)
 }
 
 func (m *MemorySessionStore) SSOLinkFloor(ctx context.Context, userID string) (int64, error) {
@@ -1253,6 +1321,38 @@ func (s *MongoSessionStore) SessionGeneration(ctx context.Context, userID string
 		return 0, fmt.Errorf("auth: read the session generation: %w", err)
 	}
 	return row.Generation, nil
+}
+
+// DurableSessionGeneration reads the generation at majority read concern
+// (the pattern Service.lineageEnded uses). The driver drops a collection's
+// read concern inside a transaction, where the transaction's own applies:
+// a root named there is written by the same transaction, pinned to one
+// primary and committed at majority.
+//
+// A member with no majority snapshot to read from answers the majority read
+// with ReadConcernMajorityNotAvailableYet (code 134): what a majority holds
+// cannot be read, which is answered as not durable. A member whose majority
+// is down may instead answer from the last snapshot it knew committed, or
+// not answer, which the caller's bound turns into the same refusal.
+func (s *MongoSessionStore) DurableSessionGeneration(ctx context.Context, userID string) (int64, error) {
+	durable := *s
+	durable.revocations = s.revocations.Clone(options.Collection().SetReadConcern(readconcern.Majority()))
+	generation, err := durable.SessionGeneration(ctx, userID)
+	return generation, majorityUnavailable(err)
+}
+
+// readConcernMajorityNotAvailableYet is the server's code for a majority read
+// on a member that holds no majority snapshot yet.
+const readConcernMajorityNotAvailableYet = 134
+
+// majorityUnavailable answers err as not durable when the server says no
+// majority snapshot exists yet, and leaves any other error as it is.
+func majorityUnavailable(err error) error {
+	var cmd mongo.CommandError
+	if errors.As(err, &cmd) && cmd.Code == readConcernMajorityNotAvailableYet {
+		return fmt.Errorf("%w: the replica set holds no majority snapshot to read yet: %v", ErrCredentialNotDurable, err)
+	}
+	return err
 }
 
 func (s *MongoSessionStore) SSOLinkFloor(ctx context.Context, userID string) (int64, error) {
