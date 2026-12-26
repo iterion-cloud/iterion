@@ -446,10 +446,10 @@ func (c *assistantWatchCoordinator) handleEvent(ctx context.Context, ev trigger.
 // assistant with (attempt, through recordWatchDelivery) — never its scan: a
 // holder whose store reads succeed while its resume path reaches nothing
 // would otherwise read progressed on every pass and keep the net for ever.
-// A store read that fails (the upper bound, a page, a target, the due
-// episodes) is still a failure the verdict classifies, while a store that
-// answers "no such run" has ANSWERED. A pass over armed watches with nothing
-// due, like a fleet with no armed watch, delivers nothing and is idle.
+// A failed upper bound or page ends the scan. For a target or the due
+// list, only transport failures count. A refusal says
+// nothing about the delivery path and must not clear a run of unreachable
+// passes while a timed-out episode waits for its claim to expire (#3625).
 func (c *assistantWatchCoordinator) sweep(ctx context.Context) lease.PassVerdict {
 	var pass lease.Pass
 	if err := ctx.Err(); err != nil {
@@ -497,17 +497,18 @@ func (c *assistantWatchCoordinator) sweep(ctx context.Context) lease.PassVerdict
 			}
 			rctx := store.WithIdentity(ctx, w.TenantID, w.OwnerID)
 			target, err := c.runs.LoadRunCtx(rctx, w.TargetRunID)
+			// A dependency timeout can end the scan while the term is
+			// still live. Count it before returning. A missing target or a
+			// broken document (even one decoded with io.ErrUnexpectedEOF)
+			// is the same answer for every peer.
+			missing := errors.Is(err, store.ErrRunNotFound) || errors.Is(err, store.ErrRunDeleted)
+			if err != nil && !missing && !errors.Is(err, store.ErrRunMetadataUndecodable) {
+				recordWatchDelivery(ctx, err)
+			}
 			if assistantWatchCanceled(ctx, err) {
 				return pass.Verdict()
 			}
-			if err != nil && !errors.Is(err, store.ErrRunNotFound) && !errors.Is(err, store.ErrRunDeleted) {
-				// A target the store could not answer for at all: the item
-				// was attempted and did not complete. An absent or deleted
-				// run IS an answer, and the stop below is this pass doing
-				// its work.
-				pass.Failed(err)
-			}
-			if errors.Is(err, store.ErrRunNotFound) || errors.Is(err, store.ErrRunDeleted) {
+			if missing {
 				_ = c.stopWatch(rctx, w, runwatch.WatchStopped, "target_missing", time.Now().UTC())
 				continue
 			}
@@ -1149,7 +1150,7 @@ func (c *assistantWatchCoordinator) deliverDue(ctx context.Context, limit int) {
 	episodes, err := ws.ListDueEpisodes(ctx, time.Now().UTC(), limit)
 	if err != nil {
 		c.server.logWarn("assistant run watch: list episodes: %v", err)
-		watchPassOf(ctx).FailedUnlessDone(ctx, err)
+		recordWatchDelivery(ctx, err)
 		return
 	}
 	for _, ep := range episodes {

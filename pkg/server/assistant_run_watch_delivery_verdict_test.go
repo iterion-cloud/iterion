@@ -4,8 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -97,6 +101,18 @@ func armIdleWatch(t *testing.T, f *armFixture) {
 	}
 }
 
+func armCorruptTargetWatch(t *testing.T, f *armFixture) {
+	t.Helper()
+	armIdleWatch(t, f)
+	path := filepath.Join(f.rs.Root(), "runs", "idle-target", "run.json")
+	if err := os.WriteFile(path, []byte(`{"id":}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.srv.runs.LoadRunCtx(t.Context(), "idle-target"); !errors.Is(err, store.ErrRunMetadataUndecodable) {
+		t.Fatalf("corrupt target load = %v, want undecodable metadata", err)
+	}
+}
+
 // The assistant run watch's pass is worth its deliveries, never its scan
 // (#2986): a holder whose store reads succeed while every resume reaches
 // nothing reads unreachable, so the handover can move Copi's veilles to a
@@ -122,6 +138,10 @@ func TestAssistantWatchSweepPass_classifiesWhatItsDeliveriesReached(t *testing.T
 		{name: "a resume cut off under a live term", arm: armOne, resume: []error{context.Canceled}, want: lease.VerdictIdle, wantCalls: 1},
 		{name: "a resume that timed out under a live term", arm: armOne, resume: []error{fmt.Errorf("publish: %w", context.DeadlineExceeded)}, want: lease.VerdictUnreachable, wantCalls: 1},
 		{name: "the due episodes unreadable", arm: armIdleWatch, listDueErr: unreachableResume(), want: lease.VerdictUnreachable},
+		{name: "the due list refused", arm: armIdleWatch, listDueErr: errors.New("list refused"), want: lease.VerdictIdle},
+		{name: "the due list canceled", arm: armIdleWatch, listDueErr: context.Canceled, want: lease.VerdictIdle},
+		{name: "the due list timed out under a live term", arm: armIdleWatch, listDueErr: context.DeadlineExceeded, want: lease.VerdictUnreachable},
+		{name: "a delivery despite a refused due list", arm: armOne, resume: []error{nil}, listDueErr: errors.New("list refused"), want: lease.VerdictProgressed, wantCalls: 1},
 		{name: "the completion write unreachable", arm: armOne, resume: []error{nil}, completeErr: unreachableResume(), want: lease.VerdictUnreachable, wantCalls: 1},
 		{name: "refused then unreachable", arm: armTwo, resume: []error{errors.New("refused"), unreachableResume()}, want: lease.VerdictUnreachable, wantCalls: 2},
 		{name: "unreachable then refused", arm: armTwo, resume: []error{unreachableResume(), errors.New("refused")}, want: lease.VerdictUnreachable, wantCalls: 2},
@@ -156,6 +176,41 @@ func TestAssistantWatchSweepPass_classifiesWhatItsDeliveriesReached(t *testing.T
 			}
 			if got != c.want {
 				t.Fatalf("pass verdict = %s, want %s", got, c.want)
+			}
+		})
+	}
+}
+
+func TestAssistantWatchSweepPass_targetRead(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		err       error
+		want      lease.PassVerdict
+		wantLists int
+	}{
+		{"refused", errors.New("target refused"), lease.VerdictIdle, 1},
+		{"canceled", context.Canceled, lease.VerdictIdle, 0},
+		{"timeout under a live term", fmt.Errorf("load: %w", context.DeadlineExceeded), lease.VerdictUnreachable, 0},
+		{"cancellation with DNS failure", errors.Join(context.Canceled, unreachableWatchStore()), lease.VerdictUnreachable, 0},
+		{"unreachable", unreachableWatchStore(), lease.VerdictUnreachable, 1},
+		{"truncated response", io.ErrUnexpectedEOF, lease.VerdictUnreachable, 1},
+		{"truncated document", store.RunMetadataUndecodable("idle-target", io.ErrUnexpectedEOF), lease.VerdictIdle, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newArmFixture(t, true)
+			armIdleWatch(t, f)
+			s := &blockingWatchRunLoad{RunStore: f.rs, target: "idle-target", entered: make(chan struct{}), release: make(chan struct{}), ignoreContext: true, err: c.err}
+			close(s.release)
+			runs := newTestRunviewService(t, "", runview.WithStore(s))
+			ws := &refusingEmptyDueLists{Store: f.ws}
+			f.coord.setRuntime(runs, ws, f.srv.cfg.Bots.Paths)
+			s.armed.Store(true)
+			got := f.coord.sweep(t.Context())
+			if ws.refusals != c.wantLists {
+				t.Fatalf("listed due episodes %d times, want %d", ws.refusals, c.wantLists)
+			}
+			if s.armed.Load() || got != c.want {
+				t.Fatalf("target read = %t, verdict = %s, want a read and %s", !s.armed.Load(), got, c.want)
 			}
 		})
 	}
@@ -301,6 +356,87 @@ func queueTimeout() error {
 	return fmt.Errorf("cloudpublisher: republish: %w", &runview.QueueUnavailableError{Cause: context.DeadlineExceeded})
 }
 
+// Refuse a list whenever nothing is due. Nonempty lists still return the
+// actual retries, so the production loop must account for both paths.
+type refusingEmptyDueLists struct {
+	runwatch.Store
+	refusals int
+}
+
+func (s *refusingEmptyDueLists) ListDueEpisodes(ctx context.Context, now time.Time, limit int) ([]runwatch.Episode, error) {
+	episodes, err := s.Store.ListDueEpisodes(ctx, now, limit)
+	if err == nil && len(episodes) == 0 {
+		s.refusals++
+		return nil, errors.New("list refused")
+	}
+	return episodes, err
+}
+
+// Neither read refusal can break the run of queue timeouts or cause a
+// handover on its own (#3625). Exercise the ticker and the loop's return:
+// after a timeout the 45 s claim spans two ticks, so the third attempt
+// must end the term on pass seven, exactly two minutes after it started.
+func TestAssistantWatchSweepLoop_ReadRefusalsBetweenRetries(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name         string
+		publish      bool
+		wantRefusals int // zero exercises the corrupt target instead
+	}{
+		{name: "corrupt target alone"},
+		{name: "corrupt target beside timeouts", publish: true},
+		{name: "refused due list alone", wantRefusals: 7},
+		{name: "refused due list beside timeouts", publish: true, wantRefusals: 5},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newArmFixture(t, true)
+				if c.publish {
+					armOne(t, f)
+				}
+				ws := &refusingEmptyDueLists{Store: f.ws}
+				if c.wantRefusals == 0 {
+					armCorruptTargetWatch(t, f)
+				} else {
+					f.coord.setRuntime(f.srv.runs, ws, f.srv.cfg.Bots.Paths)
+				}
+				start := time.Now()
+				var attempts []time.Duration
+				f.coord.resumeRun = func(context.Context, runview.ResumeSpec) (*runview.LaunchResult, error) {
+					attempts = append(attempts, time.Since(start))
+					return nil, queueTimeout()
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute+time.Second)
+				defer cancel()
+				health := &lease.Health{Passes: 3}
+				f.coord.sweepLoop(ctx, nil, health)
+				st := health.Snapshot()
+				if c.wantRefusals == 0 {
+					w, err := f.ws.GetWatch(t.Context(), "idle-watch")
+					if err != nil || w.State != runwatch.WatchActive {
+						t.Fatalf("corrupt target watch = %s, err = %v, want active", w.State, err)
+					}
+				}
+				if ws.refusals != c.wantRefusals {
+					t.Fatalf("refused %d lists, want %d", ws.refusals, c.wantRefusals)
+				}
+				if !c.publish {
+					if ctx.Err() == nil || st.Handovers != 0 || st.FailingPasses != 0 || st.LastPassVerdict != lease.VerdictIdle.String() || len(attempts) != 0 {
+						t.Fatalf("want idle until cancellation, got err=%v attempts=%v state=%+v", ctx.Err(), attempts, st)
+					}
+					return
+				}
+				if !slices.Equal(attempts, []time.Duration{0, time.Minute, 2 * time.Minute}) {
+					t.Fatalf("attempts at %v, want passes 1, 4 and 7", attempts)
+				}
+				if ctx.Err() != nil || st.Handovers != 1 || st.FailingPasses != 3 || time.Since(start) != 2*time.Minute {
+					t.Fatalf("want handover on pass 7, got elapsed=%v err=%v state=%+v", time.Since(start), ctx.Err(), st)
+				}
+			})
+		})
+	}
+}
+
 // capacityRefusal is the chain cloudpublisher returns for a resume it
 // refuses locally, before any queue traffic.
 func capacityRefusal(runID string) error {
@@ -340,6 +476,10 @@ func TestAssistantWatchSweep_K3HandoverThroughRetryDeliveries(t *testing.T) {
 		// A publish timeout leaves its episode claimed for its 45 s
 		// delivery lease, so it is retried every third pass.
 		{name: "a queue timeout alone", arm: armOne, resume: func(string) error { return queueTimeout() }, want: afterLease, wantCalls: 3},
+		{name: "a queue timeout beside a corrupt target", arm: func(t *testing.T, f *armFixture) {
+			armOne(t, f)
+			armCorruptTargetWatch(t, f)
+		}, resume: func(string) error { return queueTimeout() }, want: afterLease, wantCalls: 3},
 		{name: "a queue timeout beside a local capacity refusal", arm: armTwo, resume: func(runID string) error {
 			if strings.HasSuffix(runID, "-b") {
 				return capacityRefusal(runID)

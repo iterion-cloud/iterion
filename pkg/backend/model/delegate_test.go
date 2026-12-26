@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"sync"
 	"testing"
 	"time"
@@ -62,6 +63,66 @@ func newDelegateTestExecutor(backend delegate.Backend, hooks EventHooks) *ClawEx
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+// A replay backend can return the same answer to every branch. The
+// executor records each call's own bill, even on a failed delegation.
+func TestDelegation_SharedOutputKeepsEachCallsStamps(t *testing.T) {
+	t.Parallel()
+	shared := map[string]any{"answer": "blue", "_tokens": -1, "_stale": true}
+	before := maps.Clone(shared)
+	failed := errors.New("fixture failure")
+	tokens := map[string]int{"first": 11, "second": 22, "third": 33, "failed": 44}
+	backend := persistentRouteBackend(func(_ context.Context, task delegate.Task) (delegate.Result, error) {
+		result := delegate.Result{Output: shared, Tokens: tokens[task.NodeID], BackendName: "served-" + task.NodeID}
+		if task.NodeID == "failed" {
+			return result, failed
+		}
+		return result, nil
+	})
+	executor := newDelegateTestExecutor(backend, EventHooks{})
+	call := func(id string) map[string]any {
+		node := &ir.AgentNode{
+			BaseNode:  ir.BaseNode{ID: id},
+			LLMFields: ir.LLMFields{Backend: "test_backend", Model: "anthropic/m"},
+		}
+		out, err := executor.Execute(t.Context(), node, nil)
+		if id == "failed" && !errors.Is(err, failed) || id != "failed" && err != nil {
+			t.Errorf("%s: unexpected execution error %v", id, err)
+		}
+		return out
+	}
+
+	// Catch an in-place stamp by assertion before it can race or crash
+	// the process in the concurrent part of the test.
+	first := call("first")
+	failure := call("failed")
+	if !maps.Equal(shared, before) {
+		t.Fatal("the executor rewrote the backend's shared answer")
+	}
+	ids := []string{"second", "third", "failed"}
+	outputs := make([]map[string]any, len(ids))
+	var wg sync.WaitGroup
+	for i, id := range ids {
+		wg.Go(func() { outputs[i] = call(id) })
+	}
+	wg.Wait()
+
+	// Read only after every branch has finished stamping.
+	check := func(id string, out map[string]any) {
+		t.Helper()
+		if _, stale := out["_stale"]; stale || out["answer"] != "blue" || out["_tokens"] != tokens[id] || out["_backend"] != "served-"+id {
+			t.Errorf("%s: output lost its own stamps: %#v", id, out)
+		}
+	}
+	check("first", first)
+	check("failed", failure)
+	for i, id := range ids {
+		check(id, outputs[i])
+	}
+	if !maps.Equal(shared, before) {
+		t.Fatal("the concurrent calls rewrote the backend's shared answer")
+	}
+}
 
 func TestDelegation_EmitsStartedAndFinished(t *testing.T) {
 	t.Parallel()

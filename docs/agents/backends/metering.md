@@ -29,6 +29,11 @@ whose delivery failed. The runner's token estimate is replaced once per
 invocation. `TestACPResumeAcrossRunners` checks both checkpoints against
 the price table.
 
+`executeDelegate` takes a shallow copy of `Result.Output` on return from
+the backend, including on error. Retries and stamps rewrite top-level keys,
+so even a replay backend sharing one read-only answer across branches keeps
+each call's counters separate (`TestDelegation_SharedOutputKeepsEachCallsStamps`).
+
 `stampDelegateOutputMeta` owns the reserved `_` output namespace. It removes
 unknown keys and stale metadata, then projects the typed result, including zero
 tokens. Success, failure, schema retry, structured recovery, router and sandbox
