@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/iterion-cloud/iterion/pkg/backend/backendcaps"
+	"github.com/iterion-cloud/iterion/pkg/backend/credroute"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
@@ -146,12 +147,20 @@ func NewOpenCodeBackend(logger *iterlog.Logger, command string) *OpenCodeBackend
 // Execute asks the resolver for the leg, refuses a workspace whose own
 // `.opencode/` would run as code, then delegates to the shared CLI-agent path
 // in the argv dialect the host speaks.
-func (b *OpenCodeBackend) Execute(ctx context.Context, task Task) (Result, error) {
+func (b *OpenCodeBackend) Execute(ctx context.Context, task Task) (result Result, execErr error) {
+	spend, dispatchErr := dispatchSpend(ctx, BackendOpenCode, task)
+	// Every return carries the leg's resolved spend, unless a path below
+	// already recorded the credential it spent.
+	defer func() {
+		if result.Credential == (credroute.Spend{}) {
+			result.Credential = spend
+		}
+	}()
 	// The resolver's answer for this leg (ADR-161) before the workspace
 	// screen: under the run's stamp opencode, which reads its own
 	// configuration, is refused whatever the workspace holds.
-	if err := dispatchRefusal(ctx, BackendOpenCode, task); err != nil {
-		return Result{BackendName: BackendOpenCode, ExitCode: -1}, err
+	if dispatchErr != nil {
+		return Result{BackendName: BackendOpenCode, ExitCode: -1}, dispatchErr
 	}
 	// Trust FIRST (ADR-162 U3). On an untrusted workspace this backend does
 	// not run at all, so the project screen below — whose message offers
