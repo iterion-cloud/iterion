@@ -317,16 +317,8 @@ func (s *MongoForgeStore) Get(ctx context.Context, tenantID, id string) (ForgeCo
 }
 
 func (s *MongoForgeStore) Update(ctx context.Context, c ForgeConnection) error {
-	// last_used_at belongs to MarkUsed: an update carries the stored value,
-	// not the one of the read it was built from — the refresh worker records
-	// its own use, then writes back a snapshot read before it.
-	prev, err := s.Get(ctx, c.TenantID, c.ID)
-	if err != nil {
-		return err
-	}
-	c.LastUsedAt = prev.LastUsedAt
 	c.WriteID = uuid.NewString()
-	return mongoutil.ReplaceOneChecked(ctx, s.coll, bson.M{"_id": c.ID, "tenant_id": c.TenantID}, c, nil, ErrForgeConnectionNotFound, "forge: update connection")
+	return mongoutil.ReplaceKeepingLastUsed(ctx, s.coll, bson.M{"_id": c.ID, "tenant_id": c.TenantID}, c, nil, ErrForgeConnectionNotFound, "forge: update connection")
 }
 
 // RevokeIfPayload is one UpdateOne whose filter carries the tenant, the id

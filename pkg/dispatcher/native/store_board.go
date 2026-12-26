@@ -56,6 +56,10 @@ func (s *Store) SetBoard(b *Board) (err error) {
 // layer maps it to 409 so the UI can prompt for a destination column.
 var ErrStateNotEmpty = errors.New("native store: state has issues; migration target required")
 
+// ErrBoardConflict means another editor changed the board configuration
+// after this operation read it. Re-read the board before retrying.
+var ErrBoardConflict = errors.New("board configuration changed concurrently, reload the board and retry")
+
 // setBoardLocked validates a candidate board, swaps it in, and persists
 // it, rolling back to the previous board on a write failure (mirrors
 // SetBoard's commit discipline). The caller already holds s.mu. It does

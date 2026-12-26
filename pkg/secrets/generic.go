@@ -54,6 +54,7 @@ type GenericSecret struct {
 type GenericSecretStore interface {
 	Create(ctx context.Context, s GenericSecret) error
 	Get(ctx context.Context, id string) (GenericSecret, error)
+	// Update replaces the record except for LastUsedAt, owned by MarkUsed.
 	Update(ctx context.Context, s GenericSecret) error
 	Delete(ctx context.Context, id string) error
 	ListByTeam(ctx context.Context, teamID, requestingUserID string) ([]GenericSecret, error)
@@ -371,6 +372,7 @@ func (m *MemoryGenericSecretStore) Update(ctx context.Context, s GenericSecret) 
 		return ErrGenericSecretNotFound
 	}
 	s.TenantID = stampTenant(ctx, cur.TenantID)
+	s.LastUsedAt = cur.LastUsedAt
 	m.secrets[s.ID] = s
 	return nil
 }
@@ -399,12 +401,14 @@ func (m *MemoryGenericSecretStore) UpdateIfFingerprint(ctx context.Context, s Ge
 	m, unlock := m.view(ctx)
 	defer unlock()
 	cur, ok := m.secrets[s.ID]
-	if !ok {
+	if !ok || !visibleToTenant(ctx, cur.TenantID) {
 		return ErrGenericSecretNotFound
 	}
 	if cur.Fingerprint != expected {
 		return ErrGenericSecretConflict
 	}
+	s.TenantID = stampTenant(ctx, cur.TenantID)
+	s.LastUsedAt = cur.LastUsedAt
 	m.secrets[s.ID] = s
 	return nil
 }
@@ -468,7 +472,7 @@ func (m *MemoryGenericSecretStore) MarkUsed(ctx context.Context, id string, at t
 	m, unlock := m.view(ctx)
 	defer unlock()
 	s, ok := m.secrets[id]
-	if !ok {
+	if !ok || !visibleToTenant(ctx, s.TenantID) {
 		return ErrGenericSecretNotFound
 	}
 	t := at
@@ -532,14 +536,9 @@ func (s *MongoGenericSecretStore) Update(ctx context.Context, rec GenericSecret)
 		return ErrGenericSecretTenantMissing
 	}
 	rec.TenantID = tenantID
-	res, err := s.coll.ReplaceOne(ctx, bson.M{"_id": rec.ID, "tenant_id": tenantID}, rec)
-	if err != nil {
-		return fmt.Errorf("secrets: update generic secret: %w", err)
-	}
-	if res.MatchedCount == 0 {
-		return ErrGenericSecretNotFound
-	}
-	return nil
+	return mongoutil.ReplaceKeepingLastUsed(ctx, s.coll,
+		bson.M{"_id": rec.ID, "tenant_id": tenantID}, rec,
+		nil, ErrGenericSecretNotFound, "secrets: update generic secret")
 }
 
 // ListAllInTeam returns every secret of a team, personal scopes included
@@ -571,18 +570,15 @@ func (s *MongoGenericSecretStore) UpdateIfFingerprint(ctx context.Context, rec G
 		return ErrGenericSecretTenantMissing
 	}
 	rec.TenantID = tenantID
-	res, err := s.coll.ReplaceOne(ctx,
-		bson.M{"_id": rec.ID, "tenant_id": tenantID, "fingerprint": expected}, rec)
-	if err != nil {
-		return fmt.Errorf("secrets: guarded update generic secret: %w", err)
-	}
-	if res.MatchedCount == 0 {
+	err := mongoutil.ReplaceKeepingLastUsed(ctx, s.coll,
+		bson.M{"_id": rec.ID, "tenant_id": tenantID, "fingerprint": expected}, rec,
+		nil, ErrGenericSecretConflict, "secrets: guarded update generic secret")
+	if errors.Is(err, ErrGenericSecretConflict) {
 		if _, gerr := s.Get(ctx, rec.ID); errors.Is(gerr, ErrGenericSecretNotFound) {
 			return ErrGenericSecretNotFound
 		}
-		return ErrGenericSecretConflict
 	}
-	return nil
+	return err
 }
 
 func (s *MongoGenericSecretStore) Delete(ctx context.Context, id string) error {
