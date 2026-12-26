@@ -1067,20 +1067,9 @@ var (
 	yqDownload = regexp.MustCompile(`mikefarah/yq/releases/download/v(\d+\.\d+\.\d+)/`)
 )
 
-// TestChartKindWaitToolchainPinsYq binds the helper's claim to the
-// toolchain, and the yq of the local gate to CI's. scripts/chart-kind-wait.sh
-// and docs/cloud-deployment.md say devbox provides yq-go, and `task
-// chart:check` requires yq (ITERION_CHART_RENDER_REQUIRE=1): the root
-// devbox.json must pin yq-go — mikefarah/yq, whose expressions the helper
-// uses; nix's `yq` is the python wrapper the helper refuses. Without the
-// pin a devbox env composed without the host PATH runs the chart gate red
-// on a missing tool, and only a yq the host happens to carry hides it.
-// devbox.lock must resolve that very pin, and every yq download of the CI
-// workflows must fetch the version the lock resolves: the helper's verdict
-// rides on yq's reading of the render (its tags), so a local gate and a CI
-// gate on two versions would each prove the helper for a different reader,
-// and nothing else reds on the drift. Runs everywhere.
-func TestChartKindWaitToolchainPinsYq(t *testing.T) {
+// devboxTool resolves a package in the root devbox.json through its lock entry.
+func devboxTool(t *testing.T, name string) (pin, locked string) {
+	t.Helper()
 	root := filepath.Join("..", "..")
 	raw, err := os.ReadFile(filepath.Join(root, "devbox.json"))
 	if err != nil {
@@ -1095,45 +1084,35 @@ func TestChartKindWaitToolchainPinsYq(t *testing.T) {
 	var devbox struct{ Packages []string }
 	if err := json.Unmarshal(config.Packages, &devbox.Packages); err != nil {
 		// Devbox switches to its package-map syntax for platform-scoped tools.
-		// Preserve the same yq pin/lock/CI equality proof for both valid syntaxes.
 		var entries map[string]json.RawMessage
 		if err := json.Unmarshal(config.Packages, &entries); err != nil {
 			t.Fatalf("invalid Devbox packages: %v", err)
 		}
-		if value, exists := entries["yq-go"]; exists {
+		if value, exists := entries[name]; exists {
 			var version string
 			if err := json.Unmarshal(value, &version); err != nil {
 				var details struct {
 					Version string `json:"version"`
 				}
 				if err := json.Unmarshal(value, &details); err != nil {
-					t.Fatalf("invalid yq-go declaration: %v", err)
+					t.Fatalf("invalid %s declaration: %v", name, err)
 				}
 				version = details.Version
 			}
 			if version == "" {
-				t.Fatal("yq-go has no version in Devbox package map")
+				t.Fatalf("%s has no version in Devbox package map", name)
 			}
-			devbox.Packages = append(devbox.Packages, "yq-go@"+version)
+			devbox.Packages = append(devbox.Packages, name+"@"+version)
 		}
 	}
-	var pin string
 	for _, p := range devbox.Packages {
-		if p == "yq-go" || strings.HasPrefix(p, "yq-go@") {
+		if p == name || strings.HasPrefix(p, name+"@") {
 			pin = p
 		}
 	}
 	if pin == "" {
-		t.Fatalf("devbox.json pins no yq-go (packages: %s) — scripts/chart-kind-wait.sh reads the render with mikefarah/yq and `task chart:check` requires it: a devbox env without the host's yq runs the chart gate red", strings.Join(devbox.Packages, ", "))
+		t.Fatalf("devbox.json has no %s package", name)
 	}
-	script, err := os.ReadFile(kindWaitScript(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(script), "yq-go") {
-		t.Fatalf("scripts/chart-kind-wait.sh's missing-tool message must name the package devbox pins (%s)", pin)
-	}
-
 	// The lock: the version devbox installs for that pin; devbox locks an
 	// unversioned pin as @latest.
 	lockKey := pin
@@ -1152,9 +1131,109 @@ func TestChartKindWaitToolchainPinsYq(t *testing.T) {
 	if err := json.Unmarshal(rawLock, &lock); err != nil {
 		t.Fatalf("devbox.lock could not be read as JSON with a packages map: %v", err)
 	}
-	locked := lock.Packages[lockKey].Version
+	locked = lock.Packages[lockKey].Version
 	if locked == "" {
-		t.Fatalf("devbox.json pins %s and devbox.lock resolves no version for %s — json and lock disagree, so the yq devbox installs is not the one devbox.json names; re-lock with devbox", pin, lockKey)
+		t.Fatalf("devbox.json pins %s but devbox.lock resolves no version for %s", pin, lockKey)
+	}
+	return pin, locked
+}
+
+// TestChartToolchainPinsHelm checks each setup, including the Go shards
+// where an unpinned runner binary would also render charts. Keep the known
+// consumers in the check even if a setup step disappears entirely (#3051).
+func TestChartToolchainPinsHelm(t *testing.T) {
+	_, locked := devboxTool(t, "kubernetes-helm")
+	want := "v" + locked
+	// Bind the setup to the steps that need it. Shell comments and messages
+	// can mention Helm before it is installed.
+	required := map[string][]string{
+		"tests.yml/test-unit":  {"Test capability census", "Prepare installed Helm chart dependencies"},
+		"tests.yml/race-shard": {"Prepare installed Helm chart dependencies"},
+		"tests.yml/helm-lint": {
+			"sub-chart archives match Chart.yaml",
+			"helm lint (values-dev.yaml)",
+			"helm lint --strict (values-prod.yaml)",
+			"image.digest renders and rejects a malformed value",
+			"chart render tests (dead selectors, backup and alert guards)",
+		},
+		"tests.yml/cloud-e2e":       {"Build chart dependencies", "Helm install (values-dev.yaml)"},
+		"release.yml/publish-chart": {"Login to GHCR (helm)", "Package chart", "Push chart to OCI"},
+	}
+	workflows, err := filepath.Glob(filepath.Join("..", "..", ".github", "workflows", "*.y*ml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range workflows {
+		src, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wf struct {
+			Jobs map[string]struct {
+				Steps []struct {
+					Uses     string
+					Name     string
+					If       string
+					Continue string `yaml:"continue-on-error"`
+					With     struct{ Version string }
+				}
+			}
+		}
+		if err := yaml.Unmarshal(src, &wf); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		for job, spec := range wf.Jobs {
+			site := filepath.Base(path) + "/" + job
+			installed := false
+			for i, step := range spec.Steps {
+				if index := slices.Index(required[site], step.Name); index >= 0 {
+					if !installed {
+						t.Errorf("%s needs setup-helm before %q", site, step.Name)
+					}
+					required[site] = slices.Delete(required[site], index, index+1)
+				}
+				action, _, _ := strings.Cut(step.Uses, "@")
+				if !strings.EqualFold(action, "Azure/setup-helm") {
+					continue
+				}
+				if step.With.Version != want {
+					t.Errorf("%s step %d pins Helm %q, want %q from devbox.lock", site, i+1, step.With.Version, want)
+				}
+				if step.If == "" && (step.Continue == "" || step.Continue == "false") {
+					installed = true
+				}
+			}
+		}
+	}
+	for site, names := range required {
+		for _, name := range names {
+			t.Errorf("%s missing step %q, check which steps need Helm", site, name)
+		}
+	}
+}
+
+// TestChartKindWaitToolchainPinsYq binds the helper's claim to the
+// toolchain, and the yq of the local gate to CI's. scripts/chart-kind-wait.sh
+// and docs/cloud-deployment.md say devbox provides yq-go, and `task
+// chart:check` requires yq (ITERION_CHART_RENDER_REQUIRE=1): the root
+// devbox.json must pin yq-go — mikefarah/yq, whose expressions the helper
+// uses; nix's `yq` is the python wrapper the helper refuses. Without the
+// pin a devbox env composed without the host PATH runs the chart gate red
+// on a missing tool, and only a yq the host happens to carry hides it.
+// devbox.lock must resolve that very pin, and every yq download of the CI
+// workflows must fetch the version the lock resolves: the helper's verdict
+// rides on yq's reading of the render (its tags), so a local gate and a CI
+// gate on two versions would each prove the helper for a different reader,
+// and nothing else reds on the drift. Runs everywhere.
+func TestChartKindWaitToolchainPinsYq(t *testing.T) {
+	root := filepath.Join("..", "..")
+	pin, locked := devboxTool(t, "yq-go")
+	script, err := os.ReadFile(kindWaitScript(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(script), "yq-go") {
+		t.Fatalf("scripts/chart-kind-wait.sh's missing-tool message must name the package devbox pins (%s)", pin)
 	}
 
 	// Every yq download of the workflows: the version CI runs.
