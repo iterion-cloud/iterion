@@ -343,8 +343,11 @@ func TestTheResumeStopReadsTheLatchTheArmCarried(t *testing.T) {
 // The run state a resume arm carried to the stop writer goes no further than
 // it: whenever the stop writer records nothing of its own — a failure under a
 // live context, a stop before this attempt's claim, a classified failure
-// another writer recorded first — the resume hands back the arm's own error,
-// as it did before any run state travelled with it.
+// another writer recorded first, an approval claim a successor took — the
+// resume hands back the arm's own error, as it did before any run state
+// travelled with it. A drain that meets the claim a successor took records
+// nothing, the latched refusal included: the `running` run is the
+// successor's, and this engine holds no grant whose epoch would tell.
 func TestTheResumeStopHandsBackTheArmsOwnError(t *testing.T) {
 	for _, row := range []struct {
 		name    string
@@ -357,6 +360,7 @@ func TestTheResumeStopHandsBackTheArmsOwnError(t *testing.T) {
 		{name: "live context", start: context.Background, claimed: true, armErr: errors.New("runtime: emit human_answers_recorded: event log blip")},
 		{name: "stop before the claim", start: endedBy(runStops[1]), armErr: fmt.Errorf("runtime: claim run for resume: %w", context.Canceled)},
 		{name: "classified failure recorded first", start: endedBy(runStops[1]), claimed: true, cancelled: true, armErr: &RuntimeError{Code: ErrCodeAmbiguousEffect, NodeID: "campaign", Message: "the approved call may have run"}},
+		{name: "approval claim a successor took", start: endedBy(runStops[1]), claimed: true, armErr: fmt.Errorf("%w: approval failure lost its resume claim", ErrResumeSuperseded)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s := tmpStore(t)

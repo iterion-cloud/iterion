@@ -2800,9 +2800,13 @@ func (e *Engine) declinedStopErr(ctx context.Context, runID, phase string, statu
 // the result every resume arm returns. The stop is recorded when err is
 // non-nil, the resume's context has ended, and this attempt's claim landed
 // (landResumeClaim) — before the claim the run is not this attempt's to
-// write, and another attempt may hold it `running`. A live-context failure
-// is the step's own to report: the runner's redelivery adopts a `running`
-// document, a terminal record here would end a run it could recover.
+// write, and another attempt may hold it `running`. Nor is it once a
+// successor took this attempt's approval claim (ErrResumeSuperseded, which
+// the claim's own writers return): the `running` document is the
+// successor's, and an engine without an execution grant has no epoch to
+// tell it from its own. A live-context failure is the step's own to report:
+// the runner's redelivery adopts a `running` document, a terminal record
+// here would end a run it could recover.
 //
 // The record is the status alone, compare-and-set from `running` and, while
 // the engine holds the run's execution grant, from its epoch (recordStopIf):
@@ -2844,7 +2848,7 @@ func (e *Engine) recordResumeStop(ctx context.Context, runID string, err error) 
 	if err == nil || ctx.Err() == nil || !claimed {
 		return err
 	}
-	if errors.Is(err, errCorrectionOwnershipLost) || store.IsValueFormatRefusal(err) {
+	if errors.Is(err, errCorrectionOwnershipLost) || errors.Is(err, ErrResumeSuperseded) || store.IsValueFormatRefusal(err) {
 		return err
 	}
 	phase := "resume"

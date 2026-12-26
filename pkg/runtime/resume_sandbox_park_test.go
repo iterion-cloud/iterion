@@ -1128,16 +1128,18 @@ func TestResumeStopWithoutItsClaimWritesNothing(t *testing.T) {
 }
 
 // A resume whose claim landed meets an authority refusal — its execution
-// grant superseded (errCorrectionOwnershipLost), or the run's value format
-// changed under it — once its context has ended. The `running` document is
-// the successor's: the choke point hands the refusal back unchanged and
-// writes nothing, whatever the stop.
+// grant superseded (errCorrectionOwnershipLost), its approval claim taken by
+// a successor (ErrResumeSuperseded), or the run's value format changed under
+// it — once its context has ended. The `running` document is the
+// successor's: the choke point hands the refusal back unchanged and writes
+// nothing, whatever the stop.
 func TestResumeStopOnAnAuthorityRefusalWritesNothing(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		err  error
 	}{
 		{"ownership-lost", fmt.Errorf("runtime: claim run for resume: %w", errCorrectionOwnershipLost)},
+		{"superseded", fmt.Errorf("%w: approval failure lost its resume claim", ErrResumeSuperseded)},
 		{"value-format", fmt.Errorf("read the run's vars: %w", store.ErrValueFormatChanged)},
 	} {
 		for _, stop := range runStops {

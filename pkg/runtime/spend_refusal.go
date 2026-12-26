@@ -30,10 +30,12 @@ const spendRefusedHint = "a node declared, or its provider reported, a spend no 
 // failClaimedApproval, the approval claim's own), the pause writers (doPause,
 // through the claim's own writer on an approval claim, and
 // pauseOperatorWithCheckpoint, the operator, daily-cap and budget-cap
-// pauses), the drain and timeout teardown (handleContextDoneWithDetail), the
-// trunk's continuation and exits (execLoop), the recovery dispatch, a
-// re-invocation with answers, a fan-out settling its branches (execFanOut,
-// execFanOutEach, execLLMRouterMulti) and a branch going on to its next node.
+// pauses), the drain and timeout teardown (handleContextDoneWithDetail) and
+// the resume's own stop writer (recordResumeStop, through the run state the
+// resume arm carries), the trunk's continuation and exits (execLoop), the
+// recovery dispatch, a re-invocation with answers, a fan-out settling its
+// branches (execFanOut, execFanOutEach, execLLMRouterMulti) and a branch
+// going on to its next node.
 // One writer records after the run state is gone — a child resource restore
 // that failed once the run ended (recordResourceRestoreFailure) — and reads
 // the verdict off the run's end instead (restoreKeepsRefusal): it keeps a
@@ -42,12 +44,13 @@ const spendRefusedHint = "a node declared, or its provider reported, a spend no 
 // A resume reads no latch from its checkpoint: none carries one. A spend
 // counter a checkpoint holds that no booking could have written is refused
 // when the resume restores it (restoreBudgetAccounting), and the resume's
-// first transition ends the run on it; the budget preflight before the
-// restore reads the counters the same way (resumeBudget), so it judges no cap
-// on a checkpoint that holds such a counter, whatever its other counters
-// read. Under the accounting carrier, the preparation before the claim
-// (prepareCorrectionAccounting) reads them the same way too, and leaves such
-// a counter to the restore's refusal.
+// first transition ends the run on it — a drain or the deadline that stops
+// the resume before that transition too (recordResumeStop); the budget
+// preflight before the restore reads the counters the same way
+// (resumeBudget), so it judges no cap on a checkpoint that holds such a
+// counter, whatever its other counters read. Under the accounting carrier,
+// the preparation before the claim (prepareCorrectionAccounting) reads them
+// the same way too, and leaves such a counter to the restore's refusal.
 //
 // Nothing of it rides a checkpoint: every writer of a checkpoint the run
 // goes on from — a pause, an interruption, a timeout — reads the latch first
