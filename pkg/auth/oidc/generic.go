@@ -299,6 +299,7 @@ func (c *GenericConnector) ExchangeCode(ctx context.Context, code, redirectURI, 
 	// supplied issuers); best-effort (verify-if-present) otherwise.
 	var verifiedSub string
 	var authenticated time.Time
+	var proof *IDProof
 	if tok.IDToken != "" && doc.JWKSURL != "" {
 		c.docMu.Lock()
 		if c.jwks == nil {
@@ -310,7 +311,7 @@ func (c *GenericConnector) ExchangeCode(ctx context.Context, code, redirectURI, 
 		if expectedIss == "" {
 			expectedIss = c.issuerURL
 		}
-		claims, verr := verifyIDToken(ctx, cache, tok.IDToken, expectedIss, c.clientID)
+		claims, key, verr := verifyIDToken(ctx, cache, tok.IDToken, expectedIss, c.clientID)
 		if verr != nil {
 			return ExternalUser{}, verr
 		}
@@ -319,6 +320,12 @@ func (c *GenericConnector) ExchangeCode(ctx context.Context, code, redirectURI, 
 		if err != nil {
 			return ExternalUser{}, err
 		}
+		amr, amrMalformed := parseAMR(claims.AMR)
+		acr, acrMalformed := parseACR(claims.ACR)
+		if acrMalformed {
+			amr = nil
+		}
+		proof = &IDProof{Issuer: claims.Issuer, Subject: claims.Subject, AuthTime: authenticated, AMR: amr, AMRMalformed: amrMalformed || acrMalformed, ACR: acr, Key: key}
 	} else if c.strict {
 		return ExternalUser{}, fmt.Errorf("oidc/generic: issuer returned no id_token")
 	}
@@ -372,5 +379,6 @@ func (c *GenericConnector) ExchangeCode(ctx context.Context, code, redirectURI, 
 		AuthTime: authenticated,
 		Email:    info.Email,
 		Name:     name,
+		Proof:    proof,
 	}, nil
 }

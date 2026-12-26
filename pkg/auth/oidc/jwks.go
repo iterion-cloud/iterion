@@ -9,14 +9,18 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/iterion-cloud/iterion/pkg/auth/sigclass"
 )
 
 // jwksVerifyAlgs is the allowlist of asymmetric signing algorithms accepted for
@@ -39,7 +43,11 @@ const (
 // are validated by the jwt parser via RegisteredClaims; the rest are read after
 // the signature + standard-claim checks pass.
 type idTokenClaims struct {
-	AuthTime      json.RawMessage `json:"auth_time,omitempty"`
+	AuthTime json.RawMessage `json:"auth_time,omitempty"`
+	// AMR and ACR are read after verification (parseAMR, parseACR): a
+	// malformed value never refuses the sign-in.
+	AMR           json.RawMessage `json:"amr,omitempty"`
+	ACR           json.RawMessage `json:"acr,omitempty"`
 	Subject       string          `json:"sub"`
 	Email         string          `json:"email"`
 	EmailVerified bool            `json:"email_verified"`
@@ -61,16 +69,82 @@ type jwk struct {
 	E   string `json:"e"`
 	X   string `json:"x"`
 	Y   string `json:"y"`
+	// Use, Alg and KeyOps restrict what the key may verify (RFC 7517
+	// §4.2-4.4). KeyOps is nil when the member is absent.
+	Use    string   `json:"use,omitempty"`
+	Alg    string   `json:"alg,omitempty"`
+	KeyOps []string `json:"key_ops"`
+	// Pub is an AKP (ML-DSA) public key, which this binary does not verify.
+	Pub string `json:"pub,omitempty"`
 }
 
-// jwksCache caches the public keys for one jwks_uri, keyed by kid, with a TTL
-// and a kid-miss refetch (throttled). Safe for concurrent use.
+// Refusals of a JWKS key for an ID token, each wrapped in the verification
+// error a callback answers with sso_error=exchange_failed.
+var (
+	ErrKeyNotForSignature = errors.New("oidc/jwks: the key is not for signature verification")
+	ErrUnsupportedKey     = errors.New("oidc/jwks: the key's type is not supported")
+	ErrAlgMismatch        = errors.New("oidc/jwks: the token's algorithm differs from the key's declared algorithm")
+	ErrKeyTypeMismatch    = errors.New("oidc/jwks: the token's algorithm does not fit the key's type, curve or size")
+	ErrAmbiguousKey       = errors.New("oidc/jwks: more than one key accepts the token")
+)
+
+// errNoKeyForKID is a token naming no key of the set, after the throttled
+// refetch a rotation calls for.
+var errNoKeyForKID = errors.New("oidc/jwks: no key for kid")
+
+// jwkEntry is one key of the set as fetched, unsupported ones included, so a
+// refusal names what the key is. pub is nil for an unsupported key, why says
+// why.
+type jwkEntry struct {
+	kid, kty, crv, use, alg string
+	keyOps                  []string
+	pub                     crypto.PublicKey
+	rsaBits                 int
+	why                     string
+}
+
+// refuse judges the entry for a token signed under alg, in order: a key
+// not for signatures, an unsupported key, a declared algorithm that is not
+// the token's, an algorithm that does not fit the key's type, curve or size
+// (the signing library checks the key type only, never an EC curve).
+func (e jwkEntry) refuse(alg string) error {
+	switch {
+	case e.use != "" && e.use != "sig":
+		return fmt.Errorf("kid %q: use %q: %w", e.kid, e.use, ErrKeyNotForSignature)
+	case e.keyOps != nil && !slices.Contains(e.keyOps, "verify"):
+		return fmt.Errorf("kid %q: key_ops without verify: %w", e.kid, ErrKeyNotForSignature)
+	case e.pub == nil:
+		return fmt.Errorf("kid %q: kty %q (%s): %w", e.kid, e.kty, e.why, ErrUnsupportedKey)
+	case e.alg != "" && e.alg != alg:
+		return fmt.Errorf("kid %q: declared %q, token %q: %w", e.kid, e.alg, alg, ErrAlgMismatch)
+	}
+	if _, ok := sigclass.Classes(alg, e.crv, e.rsaBits); !ok {
+		return fmt.Errorf("kid %q: %q on kty %q crv %q (%d bits): %w", e.kid, alg, e.kty, e.crv, e.rsaBits, ErrKeyTypeMismatch)
+	}
+	return nil
+}
+
+// VerifiedKey is what the connector knows of the key that verified an ID
+// token, read from that key's entry after the signature checked.
+type VerifiedKey struct {
+	KeyID       string
+	KeyType     string
+	Curve       string
+	Use         string
+	DeclaredAlg string
+	Alg         string
+	RSABits     int
+	JWKSURL     string
+}
+
+// jwksCache caches the keys for one jwks_uri with a TTL and a kid-miss
+// refetch (throttled). Safe for concurrent use.
 type jwksCache struct {
 	url    string
 	client *http.Client
 
 	mu          sync.Mutex
-	byKID       map[string]crypto.PublicKey
+	entries     []jwkEntry
 	fetchedAt   time.Time
 	lastRefetch time.Time
 }
@@ -79,45 +153,69 @@ func newJWKSCache(url string, client *http.Client) *jwksCache {
 	return &jwksCache{url: url, client: client}
 }
 
-// keyForKID returns the public key for kid, fetching/refreshing the set when
-// the cache is empty, stale, or misses the kid (rotation). kid may be empty
-// (single-key sets): then the sole key is returned.
-func (c *jwksCache) keyForKID(ctx context.Context, kid string) (crypto.PublicKey, error) {
+// keyFor returns a copy of the one entry that accepts a token signed under
+// alg with header kid, fetching or refreshing the set when it is empty,
+// stale, or misses the kid (rotation). A kid-less token is only ever
+// verified by the set's sole supported key. No accepted entry answers the
+// joined refusals; two answer ErrAmbiguousKey. The answer does not depend
+// on the document's order.
+func (c *jwksCache) keyFor(ctx context.Context, kid, alg string) (jwkEntry, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	now := time.Now()
-	fresh := c.byKID != nil && now.Sub(c.fetchedAt) < jwksTTL
-	if fresh {
-		if k, ok := c.lookupLocked(kid); ok {
-			return k, nil
+	if c.entries != nil && now.Sub(c.fetchedAt) < jwksTTL {
+		if candidates := c.candidatesLocked(kid); len(candidates) > 0 {
+			return choose(candidates, alg)
 		}
-		// kid miss on a fresh set → maybe a rotation; refetch (throttled).
+		// kid miss on a fresh set: maybe a rotation; refetch (throttled).
 		if now.Sub(c.lastRefetch) < jwksMinRefetch {
-			return nil, fmt.Errorf("oidc/jwks: no key for kid")
+			return jwkEntry{}, errNoKeyForKID
 		}
 	}
 	if err := c.refetchLocked(ctx); err != nil {
-		return nil, err
+		return jwkEntry{}, err
 	}
-	if k, ok := c.lookupLocked(kid); ok {
-		return k, nil
+	if candidates := c.candidatesLocked(kid); len(candidates) > 0 {
+		return choose(candidates, alg)
 	}
-	return nil, fmt.Errorf("oidc/jwks: no key for kid")
+	return jwkEntry{}, errNoKeyForKID
 }
 
-func (c *jwksCache) lookupLocked(kid string) (crypto.PublicKey, bool) {
-	if kid != "" {
-		k, ok := c.byKID[kid]
-		return k, ok
-	}
-	// No kid in the token header: only safe when the set has exactly one key.
-	if len(c.byKID) == 1 {
-		for _, k := range c.byKID {
-			return k, true
+// candidatesLocked are the entries with kid, or, for a kid-less token, the
+// set's sole supported entry when there is exactly one.
+func (c *jwksCache) candidatesLocked(kid string) []jwkEntry {
+	var out []jwkEntry
+	for _, e := range c.entries {
+		if kid != "" && e.kid == kid || kid == "" && e.pub != nil {
+			out = append(out, e)
 		}
 	}
-	return nil, false
+	if kid == "" && len(out) != 1 {
+		return nil
+	}
+	return out
+}
+
+func choose(candidates []jwkEntry, alg string) (jwkEntry, error) {
+	var accepted []jwkEntry
+	var refusals []error
+	for _, e := range candidates {
+		if err := e.refuse(alg); err != nil {
+			refusals = append(refusals, err)
+			continue
+		}
+		accepted = append(accepted, e)
+	}
+	switch len(accepted) {
+	case 0:
+		return jwkEntry{}, errors.Join(refusals...)
+	case 1:
+		e := accepted[0]
+		e.keyOps = slices.Clone(e.keyOps)
+		return e, nil
+	}
+	return jwkEntry{}, ErrAmbiguousKey
 }
 
 func (c *jwksCache) refetchLocked(ctx context.Context) error {
@@ -139,18 +237,28 @@ func (c *jwksCache) refetchLocked(ctx context.Context) error {
 	if err := json.NewDecoder(io.LimitReader(resp.Body, jwksMaxBytes)).Decode(&set); err != nil {
 		return fmt.Errorf("oidc/jwks: decode: %w", err)
 	}
-	keys := make(map[string]crypto.PublicKey, len(set.Keys))
+	entries := make([]jwkEntry, 0, len(set.Keys))
+	usable := 0
 	for _, k := range set.Keys {
+		e := jwkEntry{kid: k.Kid, kty: k.Kty, crv: k.Crv, use: k.Use, alg: k.Alg, keyOps: k.KeyOps}
 		pub, err := parseJWK(k)
-		if err != nil {
-			continue // skip keys we can't parse (unknown kty/curve) rather than fail the set
+		switch {
+		case err != nil:
+			// Kept, so a refusal names the key; never a verifier.
+			e.why = err.Error()
+		default:
+			e.pub = pub
+			usable++
+			if r, ok := pub.(*rsa.PublicKey); ok {
+				e.rsaBits = r.N.BitLen()
+			}
 		}
-		keys[k.Kid] = pub
+		entries = append(entries, e)
 	}
-	if len(keys) == 0 {
+	if usable == 0 {
 		return fmt.Errorf("oidc/jwks: no usable keys")
 	}
-	c.byKID = keys
+	c.entries = entries
 	c.fetchedAt = time.Now()
 	return nil
 }
@@ -206,14 +314,24 @@ func parseJWK(k jwk) (crypto.PublicKey, error) {
 }
 
 // verifyIDToken verifies the ID token's signature against the JWKS, and the
-// iss / aud / exp standard claims (RFC 9700 §4.1), returning the parsed claims.
-// The signing algorithm is restricted to the asymmetric allowlist to defeat
-// alg-confusion (none / HMAC-with-public-key).
-func verifyIDToken(ctx context.Context, cache *jwksCache, idToken, issuer, audience string) (idTokenClaims, error) {
+// iss / aud / exp standard claims (RFC 9700 §4.1), returning the parsed claims
+// and the facts of the key that verified them. The signing algorithm is
+// restricted to the asymmetric allowlist to defeat alg-confusion (none /
+// HMAC-with-public-key); the key must be for signatures, declare the
+// token's algorithm if it declares one, and fit it (keyFor). The class of
+// the key never refuses a sign-in.
+func verifyIDToken(ctx context.Context, cache *jwksCache, idToken, issuer, audience string) (idTokenClaims, VerifiedKey, error) {
 	var claims idTokenClaims
+	var chosen jwkEntry
+	var alg string
 	keyfunc := func(t *jwt.Token) (any, error) {
 		kid, _ := t.Header["kid"].(string)
-		return cache.keyForKID(ctx, kid)
+		e, err := cache.keyFor(ctx, kid, t.Method.Alg())
+		if err != nil {
+			return nil, err
+		}
+		chosen, alg = e, t.Method.Alg()
+		return e.pub, nil
 	}
 	_, err := jwt.ParseWithClaims(idToken, &claims, keyfunc,
 		jwt.WithValidMethods(jwksVerifyAlgs),
@@ -222,10 +340,35 @@ func verifyIDToken(ctx context.Context, cache *jwksCache, idToken, issuer, audie
 		jwt.WithExpirationRequired(),
 	)
 	if err != nil {
-		return idTokenClaims{}, fmt.Errorf("oidc/jwks: verify id token: %w", err)
+		return idTokenClaims{}, VerifiedKey{}, fmt.Errorf("oidc/jwks: verify id token: %w", err)
 	}
 	if claims.Subject == "" {
-		return idTokenClaims{}, fmt.Errorf("oidc/jwks: id token missing sub")
+		return idTokenClaims{}, VerifiedKey{}, fmt.Errorf("oidc/jwks: id token missing sub")
 	}
-	return claims, nil
+	return claims, VerifiedKey{KeyID: chosen.kid, KeyType: chosen.kty, Curve: chosen.crv, Use: chosen.use, DeclaredAlg: chosen.alg, Alg: alg, RSABits: chosen.rsaBits, JWKSURL: cache.url}, nil
+}
+
+// parseAMR reads a verified token's amr: deduplicated and sorted. A value
+// that is not an array of strings is malformed: no method, and the sign-in
+// proceeds.
+func parseAMR(raw json.RawMessage) (amr []string, malformed bool) {
+	if len(raw) == 0 {
+		return nil, false
+	}
+	if err := json.Unmarshal(raw, &amr); err != nil {
+		return nil, true
+	}
+	slices.Sort(amr)
+	return slices.Compact(amr), false
+}
+
+// parseACR reads a verified token's acr, a string.
+func parseACR(raw json.RawMessage) (acr string, malformed bool) {
+	if len(raw) == 0 {
+		return "", false
+	}
+	if err := json.Unmarshal(raw, &acr); err != nil {
+		return "", true
+	}
+	return acr, false
 }

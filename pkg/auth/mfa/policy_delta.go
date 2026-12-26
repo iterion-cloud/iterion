@@ -1,6 +1,10 @@
 package mfa
 
-import "slices"
+import (
+	"slices"
+
+	"github.com/iterion-cloud/iterion/pkg/auth/sigclass"
+)
 
 // Compare considers a loss of feasibility a relaxation too, judged for a
 // requirement bound at scope. Callers check the entire affected subtree
@@ -58,36 +62,14 @@ func (p PolicySpec) KeyAllowed(passwordless bool, algorithm, curve string, rsaBi
 	if !slices.Contains(publicAlgorithms, algorithm) || !slices.Contains(algs, algorithm) {
 		return false
 	}
-	accepts := func(c Class) bool { return slices.Contains(allowed, c) && !slices.Contains(p.Broken, c) }
-	switch algorithm {
-	case "ML-DSA-44", "ML-DSA-65", "ML-DSA-87":
-		return accepts("pq") && curve == "" && rsaBits == 0
-	case "PS256", "PS384", "PS512", "RS256", "RS384", "RS512":
-		if curve != "" || rsaBits <= 0 {
-			return false
-		}
-		if rsaBits < 3072 {
-			return accepts("legacy")
-		}
-		return accepts("interim")
-	}
-	if rsaBits != 0 {
+	classes, ok := sigclass.Classes(algorithm, curve, rsaBits)
+	if !ok {
 		return false
 	}
-	switch algorithm {
-	case "ESP384", "ES384":
-		return curve == "P-384" && accepts("interim")
-	case "ESP512", "ES512":
-		return curve == "P-521" && accepts("interim")
-	case "ES256", "ESP256":
-		return curve == "P-256" && accepts("classical_256")
-	case "ES256K":
-		return curve == "secp256k1" && accepts("classical_256")
-	case "Ed25519", "Ed448", "EdDSA":
-		if algorithm != "EdDSA" && algorithm != curve {
+	for _, c := range classes {
+		if !slices.Contains(allowed, Class(c)) || slices.Contains(p.Broken, Class(c)) {
 			return false
 		}
-		return accepts("eddsa") && (curve == "Ed448" || curve == "Ed25519" && accepts("classical_256"))
 	}
-	return false
+	return true
 }
