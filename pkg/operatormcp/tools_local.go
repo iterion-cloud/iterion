@@ -142,7 +142,7 @@ func localTools() []Tool {
 		},
 		{
 			Name:        "local_run",
-			Description: "Launch a local workflow run. The workflow is validated synchronously, then executed by a DETACHED `iterion run` subprocess that survives this MCP session and births the run itself. The tool waits for the first of three events: the birth (born:true, status is the run's own, its document exists), the runner's exit before any birth (an error quoting its exit status and its stderr), or start_timeout (born:false, status \"starting\": the run has no document yet, so local_run_get answers not found and local_run_cancel cannot reach it until the birth; poll local_run_get). While it waits the server answers no other request, and a client's cancellation does not end the wait. Once the runner is spawned, every answer names the file its stderr goes to (runner_stderr in a result, the path in an error), kept after the run. Follow with local_run_get / local_run_events; the run is also visible in a studio bound to the same store.",
+			Description: "Launch a local workflow run. The workflow is validated synchronously, then executed by a DETACHED `iterion run` subprocess that survives this MCP session and births the run itself. The tool waits for the first of three events: the birth (born:true, status is the run's own, its document exists), the runner's exit before any birth (an error quoting its exit status and its stderr), or start_timeout (born:false, status \"starting\": the run has no document yet, so local_run_get answers not found and local_run_cancel cannot reach it until the birth; poll local_run_get). Other calls can proceed while you wait. Cancelling this MCP request ends the wait without a reply. A runner already spawned continues independently. Once the runner is spawned, every answer names the file its stderr goes to (runner_stderr in a result, the path in an error), kept after the run. Follow with local_run_get / local_run_events; the run is also visible in a studio bound to the same store.",
 			InputSchema: json.RawMessage(`{
   "type": "object",
   "properties": {
@@ -156,7 +156,7 @@ func localTools() []Tool {
     "max_duration":          {"type": "string",  "description": "Budget override: max active duration (e.g. '1h')."},
     "max_iterations":        {"type": "integer", "description": "Budget override: max loop iterations."},
     "max_parallel_branches": {"type": "integer", "description": "Budget override: max parallel branches."},
-    "start_timeout":         {"type": "string",  "description": "How long to wait for the runner to birth the run, as a Go duration (default 30s; 0 answers once the runner is spawned and the store read once; no upper bound, and the server answers no other request while it waits). Past it the answer is status \"starting\". A negative or unparsable value is refused before anything is launched."}
+    "start_timeout":         {"type": "string",  "description": "How long to wait for the runner to birth the run, as a Go duration (default 30s; 0 answers once the runner is spawned and the store read once; no upper bound). Past it the answer is status \"starting\". A negative or unparsable value is refused before anything is launched."}
   },
   "required": ["file_path"],
   "additionalProperties": false
@@ -446,7 +446,14 @@ func handleLocalRunGet(ctx context.Context, s *Server, raw json.RawMessage) (str
 	// death, unlike a .pid whose number can be recycled). Reported,
 	// never silently repaired — resume or cancel explicitly.
 	if r.Status == store.RunStatusRunning {
-		held := runHeldByLiveProcess(ctx, st, r.ID)
+		// A second probe must not read our transient lock as a live
+		// runner. Resume and cancel use this same gate.
+		s.spawnGate.Lock()
+		held, err := runHeldByLiveProcess(ctx, st, r.ID)
+		s.spawnGate.Unlock()
+		if err != nil {
+			return "", false, err
+		}
 		view["executing"] = held
 		if pid, _, err := detachedRunnerState(st, r.ID); err == nil && pid > 0 {
 			view["runner_pid"] = pid
@@ -716,7 +723,7 @@ func handleLocalRun(ctx context.Context, s *Server, raw json.RawMessage) (string
 	// full diagnostics instead of letting the detached runner die out of
 	// sight (same rationale as the studio's launchDetached pre-compile).
 	validateOut, verr := captureJSON(func(p *cli.Printer) error {
-		return cli.RunValidate(filePath, p)
+		return cli.RunValidateWithContext(ctx, filePath, p, cli.ValidateOptions{})
 	})
 	if verr != nil {
 		if validateOut != "" {
@@ -744,10 +751,6 @@ func handleLocalRun(ctx context.Context, s *Server, raw json.RawMessage) (string
 	// fresh `iterion run` does. This server writes no run document; it keeps
 	// the runner's stderr, the one witness of a runner that ends before the
 	// birth.
-	stderr, stderrPath, err := openRunnerStderr(st.Root(), runID)
-	if err != nil {
-		return "", false, fmt.Errorf("run %s: %w", runID, err)
-	}
 	spec := runnerSpec{
 		Command:  runnerCommandRun,
 		RunID:    runID,
@@ -765,6 +768,15 @@ func handleLocalRun(ctx context.Context, s *Server, raw json.RawMessage) (string
 		MaxParallelBranches: args.MaxParallelBranches,
 	}
 	s.spawnGate.Lock()
+	if err := ctx.Err(); err != nil {
+		s.spawnGate.Unlock()
+		return "", false, err
+	}
+	stderr, stderrPath, err := openRunnerStderr(st.Root(), runID)
+	if err != nil {
+		s.spawnGate.Unlock()
+		return "", false, fmt.Errorf("run %s: %w", runID, err)
+	}
 	pid, exited, warn, err := spawnDetachedRunner(st, spec, stderr)
 	s.spawnGate.Unlock()
 	// The runner holds a handle of its own on the file.
@@ -886,11 +898,8 @@ type launchOutcome struct {
 //     error.
 //
 // Only store.ErrRunNotFound, with no other cause, means "not born yet": any
-// other error of observe is returned. ctx ends the wait with its error. The
-// stdio server (`iterion mcp`) answers one request at a time and calls
-// every tool with a context that never ends: there, nothing else is
-// answered while local_run waits, and a client's cancellation does not end
-// the wait.
+// other error of observe is returned. A cancelled MCP request ends this
+// wait through ctx. The detached runner and its reaper remain independent.
 func awaitRunnerBirth(ctx context.Context, observe func(context.Context) (*store.Run, error), exited <-chan runnerExit, timeout time.Duration) (launchOutcome, error) {
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
@@ -1082,7 +1091,11 @@ func handleLocalResume(ctx context.Context, s *Server, raw json.RawMessage) (str
 	if pid, alive, err := detachedRunnerState(st, r.ID); err == nil && pid > 0 && alive {
 		return "", false, fmt.Errorf("run %s already has a live runner process (pid %d)", r.ID, pid)
 	}
-	if runHeldByLiveProcess(ctx, st, r.ID) {
+	held, err := runHeldByLiveProcess(ctx, st, r.ID)
+	if err != nil {
+		return "", false, err
+	}
+	if held {
 		return "", false, fmt.Errorf("run %s is held by a live process (its run lock is taken) — it is already executing", r.ID)
 	}
 
@@ -1094,6 +1107,9 @@ func handleLocalResume(ctx context.Context, s *Server, raw json.RawMessage) (str
 		Answers:           args.Answers,
 		Force:             args.Force,
 		AcceptScratchLoss: args.AcceptScratchLoss,
+	}
+	if err := ctx.Err(); err != nil {
+		return "", false, err
 	}
 	pid, _, warn, err := spawnDetachedRunner(st, spec, nil)
 	if err != nil {
@@ -1130,6 +1146,13 @@ func handleLocalRunCancel(ctx context.Context, s *Server, raw json.RawMessage) (
 	if err != nil {
 		return "", false, err
 	}
+	// Keep the liveness probe, signal or repair together with respect
+	// to other probes and spawns in this server.
+	s.spawnGate.Lock()
+	defer s.spawnGate.Unlock()
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
 	// The run is read through the read door (store.ObserveRunFrom): the
 	// repair below writes the run under the binding that read observed.
 	bound, r, err := store.ObserveRunFrom(ctx, st, args.RunID)
@@ -1153,7 +1176,13 @@ func handleLocalRunCancel(ctx context.Context, s *Server, raw json.RawMessage) (
 	// both agree (lock held AND the recorded pid is alive) — a bare
 	// pidAlive check could SIGTERM an innocent process group that
 	// inherited a stale .pid's recycled number.
-	held := runHeldByLiveProcess(ctx, st, r.ID)
+	held, err := runHeldByLiveProcess(ctx, st, r.ID)
+	if err != nil {
+		return "", false, err
+	}
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
 	switch {
 	case held && pid > 0 && alive:
 		if err := terminateProcessGroup(pid); err != nil {
@@ -1189,7 +1218,9 @@ func handleLocalRunCancel(ctx context.Context, s *Server, raw json.RawMessage) (
 			return "", false, fmt.Errorf("remove stale .pid of run %s: %w", r.ID, rmErr)
 		}
 		msg := fmt.Sprintf("runner process (pid %d) died without reaching a terminal status; marked failed_resumable by local_run_cancel", pid)
-		if uerr := st.UpdateRunStatus(bound, r.ID, store.RunStatusFailedResumable, msg); uerr != nil {
+		// Once the stale PID is gone a retry can no longer identify
+		// this repair. Finish it even if the client stopped waiting.
+		if uerr := st.UpdateRunStatus(context.WithoutCancel(bound), r.ID, store.RunStatusFailedResumable, msg); uerr != nil {
 			return "", false, fmt.Errorf("mark run %s failed_resumable: %w", r.ID, uerr)
 		}
 		out, err := marshalText(map[string]any{
@@ -1237,13 +1268,15 @@ func detachedRunnerState(st *store.FilesystemRunStore, runID string) (pid int, a
 // and the OS releases it on any process death, so unlike a .pid number
 // it cannot go stale or be recycled. Probing = try to acquire
 // non-blocking; on success release immediately.
-func runHeldByLiveProcess(ctx context.Context, st *store.FilesystemRunStore, runID string) bool {
-	lock, err := st.LockRun(ctx, runID)
-	if err != nil {
-		return true
+func runHeldByLiveProcess(ctx context.Context, st *store.FilesystemRunStore, runID string) (bool, error) {
+	lock, err := store.LockRunForProbe(ctx, st, runID)
+	if errors.Is(err, store.ErrFileLockBusy) {
+		return true, nil
 	}
-	_ = lock.Unlock()
-	return false
+	if err != nil {
+		return false, err
+	}
+	return false, lock.Unlock()
 }
 
 // launchValues is the tool's `vars` object as the dry run takes it: the

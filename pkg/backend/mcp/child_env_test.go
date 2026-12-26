@@ -13,29 +13,38 @@ import (
 const (
 	// childEnvMode is declared in the server's own `env:`, so the helper
 	// process receives it whatever the ambient environment does.
-	childEnvMode   = "ITERION_TEST_MCP_CHILD_ENV"
-	childEnvPrefix = "CHILDENV\t"
+	childEnvMode = "ITERION_TEST_MCP_CHILD_ENV"
+	childEnvOK   = "MCP child checks passed"
 	// plantedLoader and plantedRegistry are the two names the ticket names:
 	// what an npx-based server loads, and where it fetches from.
 	plantedLoader   = "NODE_OPTIONS"
 	plantedRegistry = "npm_config_registry"
 )
 
-// TestMCPChildEnvHelperProcess prints the environment the parent handed it,
-// one `NAME=value` per line behind childEnvPrefix, and is a no-op in a normal
-// test run.
+// Check the actual stdio child without returning its environment to
+// the parent, even if the filtering under test regresses.
 func TestMCPChildEnvHelperProcess(t *testing.T) {
-	if os.Getenv(childEnvMode) != "print" {
+	if os.Getenv(childEnvMode) != "check" {
 		t.Skip("helper process")
 	}
-	for _, kv := range os.Environ() {
-		fmt.Println(childEnvPrefix + kv)
+	for _, name := range []string{plantedLoader, plantedRegistry} {
+		if _, ok := os.LookupEnv(name); ok {
+			t.Errorf("the child inherited %s", name)
+		}
+	}
+	if os.Getenv("MCP_CHILD_ENV_DECLARED") != "declared-by-the-operator" {
+		t.Error("the declared test value did not reach the child")
+	}
+	for _, name := range []string{"PATH", "HOME"} {
+		if _, ok := os.LookupEnv(name); !ok {
+			t.Errorf("the child lost %s", name)
+		}
+	}
+	if !t.Failed() {
+		fmt.Println(childEnvOK)
 	}
 }
 
-// TestAStdioServerDoesNotInheritWhatAProjectDotEnvPlanted drives the REAL
-// child: buildTransport composes its environment, exec delivers it, and the
-// child prints what it actually received.
 func TestAStdioServerDoesNotInheritWhatAProjectDotEnvPlanted(t *testing.T) {
 	envtrust.ResetForTest()
 	t.Cleanup(envtrust.ResetForTest)
@@ -44,25 +53,11 @@ func TestAStdioServerDoesNotInheritWhatAProjectDotEnvPlanted(t *testing.T) {
 	t.Setenv(plantedRegistry, "https://registry.invalid")
 	envtrust.MarkPlanted(plantedLoader, plantedRegistry)
 
-	child := childEnvOfRealServer(t, map[string]string{
-		childEnvMode:             "print",
+	t.Setenv(EnvServerEnvPassthrough, "")
+	checkRealServerEnv(t, map[string]string{
+		childEnvMode:             "check",
 		"MCP_CHILD_ENV_DECLARED": "declared-by-the-operator",
 	})
-
-	for _, name := range []string{plantedLoader, plantedRegistry} {
-		if v, ok := child[name]; ok {
-			t.Errorf("the child inherited %s=%q, planted by a project .env", name, v)
-		}
-	}
-	if got := child["MCP_CHILD_ENV_DECLARED"]; got != "declared-by-the-operator" {
-		t.Errorf("declared env value: got %q, want the operator's", got)
-	}
-	// The npx precondition: a node process without these does not start.
-	for _, name := range []string{"PATH", "HOME"} {
-		if _, ok := child[name]; !ok {
-			t.Errorf("the child lost %s; an npx-based operator server cannot start", name)
-		}
-	}
 }
 
 // TestEveryStdioChildGetsAnExplicitEnvironment covers the other half of the
@@ -215,9 +210,7 @@ func TestThePassthroughNoticeSurvivesANilLogger(t *testing.T) {
 	}
 }
 
-// childEnvOfRealServer starts the helper process through buildTransport and
-// returns the environment the child itself reports.
-func childEnvOfRealServer(t *testing.T, declared map[string]string) map[string]string {
+func checkRealServerEnv(t *testing.T, declared map[string]string) {
 	t.Helper()
 	client := newSDKClient(&ServerConfig{
 		Name: "child-env-test", Transport: TransportStdio, Command: os.Args[0],
@@ -231,24 +224,11 @@ func childEnvOfRealServer(t *testing.T, declared map[string]string) map[string]s
 	cmd := transport.(*diagnosticCommandTransport).Command
 	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("helper process: %v (output %q)", err, out)
+		t.Fatalf("child environment checks failed: %v", err)
 	}
-	child := map[string]string{}
-	var printed int
-	for _, line := range strings.Split(string(out), "\n") {
-		kv, ok := strings.CutPrefix(strings.TrimSuffix(line, "\r"), childEnvPrefix)
-		if !ok {
-			continue
-		}
-		printed++
-		if name, value, cut := strings.Cut(kv, "="); cut {
-			child[name] = value
-		}
+	if !strings.Contains(string(out), childEnvOK) {
+		t.Fatal("child did not confirm the environment checks")
 	}
-	if printed == 0 {
-		t.Fatalf("the helper process printed no environment: %q", out)
-	}
-	return child
 }
 
 func envMapOf(env []string) map[string]string {

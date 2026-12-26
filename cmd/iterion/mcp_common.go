@@ -56,54 +56,77 @@ func mcpInvalidParamsError(err error) *mcpError {
 	return &mcpError{Code: -32602, Message: fmt.Sprintf("invalid params: %s", err)}
 }
 
-// runMCPLoop drives a line-delimited JSON-RPC server over the given streams.
-// For each non-empty input line it:
-//   - replies with a -32700 parse error (id=null) on json.Unmarshal failure;
-//   - drops notifications (req.ID == nil) silently;
-//   - otherwise invokes dispatch(req) and writes the returned mcpResponse.
-//
-// Returns nil on clean EOF. bufMax sizes the scanner's read buffer (MCP
-// messages can exceed bufio's 64KB default; callers pick the cap that fits
-// their largest expected payload).
-func runMCPLoop(in io.Reader, out io.Writer, bufMax int, dispatch func(req mcpRequest) mcpResponse) error {
-	scanner := bufio.NewScanner(in)
-	scanner.Buffer(make([]byte, 0, 64*1024), bufMax)
-	enc := json.NewEncoder(out)
+// The operator and the internal servers share framing, including the
+// unrecoverable oversized-line diagnostic. Only the operator multiplexes.
+type mcpFrame struct {
+	req      mcpRequest
+	parseErr *mcpError
+}
 
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		if len(line) == 0 {
-			continue
-		}
-		var req mcpRequest
-		if err := json.Unmarshal(line, &req); err != nil {
-			_ = enc.Encode(mcpResponse{
-				JSONRPC: "2.0",
-				ID:      nil,
-				Error:   &mcpError{Code: -32700, Message: fmt.Sprintf("parse error: %s", err)},
-			})
-			continue
-		}
-		if req.ID == nil {
-			continue // notification — no response
-		}
-		resp := dispatch(req)
-		if err := enc.Encode(resp); err != nil {
+// JSON-RPC field names are case-sensitive. Decoding straight into a
+// struct would let an extension like PARAMS replace the cancellation target.
+func decodeMCPRequest(line []byte, req *mcpRequest) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(line, &fields); err != nil {
+		return err
+	}
+	if raw, ok := fields["jsonrpc"]; ok {
+		if err := json.Unmarshal(raw, &req.JSONRPC); err != nil {
 			return err
 		}
 	}
-	if err := scanner.Err(); err != nil {
-		// A single line beyond bufMax poisons the scanner (it cannot
-		// resync mid-line), so the server has to exit — but the client
-		// deserves to know WHY instead of watching the process vanish.
-		if errors.Is(err, bufio.ErrTooLong) {
-			_ = enc.Encode(mcpResponse{
-				JSONRPC: "2.0",
-				ID:      nil,
-				Error:   &mcpError{Code: -32700, Message: fmt.Sprintf("request line exceeds the %d-byte limit; the server cannot recover and will exit", bufMax)},
-			})
+	if raw, ok := fields["method"]; ok {
+		if err := json.Unmarshal(raw, &req.Method); err != nil {
+			return err
 		}
-		return err
 	}
+	if id, ok := fields["id"]; ok {
+		if string(id) == "null" {
+			// An explicit null is neither an MCP ID nor a notification.
+			req.Method = ""
+		} else {
+			req.ID = &id
+		}
+	}
+	req.Params = fields["params"]
 	return nil
+}
+
+func scanMCP(in io.Reader, bufMax int, accept func(mcpFrame) error) error {
+	scanner := bufio.NewScanner(in)
+	scanner.Buffer(make([]byte, 0, 64*1024), bufMax)
+	for scanner.Scan() {
+		if len(scanner.Bytes()) == 0 {
+			continue
+		}
+		var frame mcpFrame
+		if err := decodeMCPRequest(scanner.Bytes(), &frame.req); err != nil {
+			frame.parseErr = &mcpError{Code: -32700, Message: fmt.Sprintf("parse error: %s", err)}
+		}
+		if err := accept(frame); err != nil {
+			return err
+		}
+	}
+	err := scanner.Err()
+	if errors.Is(err, bufio.ErrTooLong) {
+		_ = accept(mcpFrame{parseErr: &mcpError{
+			Code:    -32700,
+			Message: fmt.Sprintf("request line exceeds the %d-byte limit; the server cannot recover and will exit", bufMax),
+		}})
+	}
+	return err
+}
+
+// runMCPLoop keeps internal per-run servers serial.
+func runMCPLoop(in io.Reader, out io.Writer, bufMax int, dispatch func(req mcpRequest) mcpResponse) error {
+	enc := json.NewEncoder(out)
+	return scanMCP(in, bufMax, func(frame mcpFrame) error {
+		if frame.parseErr != nil {
+			return enc.Encode(mcpResponse{JSONRPC: "2.0", Error: frame.parseErr})
+		}
+		if frame.req.ID == nil {
+			return nil
+		}
+		return enc.Encode(dispatch(frame.req))
+	})
 }

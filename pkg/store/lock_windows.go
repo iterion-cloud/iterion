@@ -39,7 +39,7 @@ func lockFileInExistingDir(path, label string) (RunLock, error) {
 		return nil, fmt.Errorf("store: open lock file for %s: %w", label, err)
 	}
 	if !ok {
-		return nil, fmt.Errorf("store: %s is locked by another process", label)
+		return nil, fmt.Errorf("store: %s %w", label, ErrFileLockBusy)
 	}
 	return &fileLock{fl: fl}, nil
 }

@@ -3,10 +3,12 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -361,6 +363,37 @@ func TestManagerHealthCheckHTTP(t *testing.T) {
 	}
 	if _, err := registry.Resolve("mcp.test.noop"); err != nil {
 		t.Fatalf("tool not registered after EnsureServers: %v", err)
+	}
+}
+
+type cancelledHealthClient struct {
+	protocolClient
+	other error
+}
+
+func (c cancelledHealthClient) Ping(ctx context.Context) error {
+	return &stdioStartupError{cause: errors.Join(ctx.Err(), c.other)}
+}
+
+func TestManagerHealthCheckCancellation(t *testing.T) {
+	manager := NewManager(map[string]*ServerConfig{"probe": {Name: "probe"}}, WithStartPolicy(StartAllServers))
+	state, err := manager.state("probe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.client = cancelledHealthClient{}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := manager.HealthCheck(ctx, []string{"probe"}); err != context.Canceled {
+		t.Fatalf("expected the original cancellation, got %v", err)
+	}
+	if err := manager.HealthCheck(ctx, []string{"probe", "missing"}); err == nil || err == context.Canceled {
+		t.Fatal("cancellation hid another server's failure")
+	}
+	state.client = cancelledHealthClient{other: errors.New("private diagnostic")}
+	err = manager.HealthCheck(ctx, []string{"probe"})
+	if err == nil || err == context.Canceled || strings.Contains(err.Error(), "private diagnostic") {
+		t.Fatal("mixed startup error was hidden or disclosed a private diagnostic")
 	}
 }
 

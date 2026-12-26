@@ -27,7 +27,10 @@ func lockFileInExistingDir(path, label string) (RunLock, error) {
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
-		return nil, fmt.Errorf("store: %s is locked by another process", label)
+		if err == syscall.EWOULDBLOCK {
+			return nil, fmt.Errorf("store: %s %w", label, ErrFileLockBusy)
+		}
+		return nil, fmt.Errorf("store: lock %s: %w", label, err)
 	}
 	return &flockLock{f: f}, nil
 }

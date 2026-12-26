@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,6 +15,10 @@ type RunLock interface {
 	// Unlock releases the lock. Must be called when done.
 	Unlock() error
 }
+
+// ErrFileLockBusy distinguishes contention from a failed lock probe.
+// Only contention is evidence that another process holds the lock.
+var ErrFileLockBusy = errors.New("is locked by another process")
 
 type runLockProbeKey struct{}
 

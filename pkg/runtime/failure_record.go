@@ -51,14 +51,14 @@ func (e *Engine) recordedFailureText(msg string) string {
 // failureRecorder is the scrubber of the failure text a run's document
 // records: its executor's SecretScrubber, when it has one. The engine's is
 // recordedFailureText's; a prepared birth's stop carries one in its options
-// (PreparedStopOptions), the engine's when an engine stops it and the zero
-// value, which withholds dynamic text, when a host retires a birth before any
-// engine ran. An engine's recorder (engine set) records the text as it is
-// when the engine has no executor to scrub with.
+// (PreparedStopOptions). A host retiring a birth before engine handoff may
+// name the stage but always withholds dynamic text. An engine's recorder
+// (engine set) records the text as it is when it has no executor to scrub with.
 type failureRecorder struct {
 	executor NodeExecutor
 	logger   *iterlog.Logger
 	engine   bool
+	stage    PreparedStage
 }
 
 func (f failureRecorder) recordedFailureText(msg string) string {
@@ -68,6 +68,9 @@ func (f failureRecorder) recordedFailureText(msg string) string {
 	if f.executor == nil {
 		if f.engine {
 			return msg
+		}
+		if label := f.stage.label(); label != "" {
+			return label + " failed (details withheld before engine start)"
 		}
 		return unscrubbableFailureText
 	}
