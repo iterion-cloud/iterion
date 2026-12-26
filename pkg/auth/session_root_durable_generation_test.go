@@ -3,65 +3,140 @@ package auth
 import (
 	"context"
 	"errors"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
 	"github.com/iterion-cloud/iterion/pkg/identity"
+	"go.mongodb.org/mongo-driver/v2/event"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
-// electingSessions sends every session-store operation to the member that is
+// electionRouter sends every session-store operation to the member that is
 // primary when the operation is sent, as the driver selects a server per
-// operation. The embedded store is the primary. committed is the member
-// holding what a majority holds, which a durable read answers from. elect
-// names the member that takes over right after the next generation read, of
-// either kind: the primary that answered it is lost before the caller's
-// next operation, with whatever it had not replicated.
-type electingSessions struct {
+// operation. The embedded store is the primary; committed holds what a
+// majority holds, which a durable read answers from; elect takes over at the
+// placement the test sets: right after the n-th generation read of either
+// kind, or right before the next session write, after every read of the
+// sign-in. onElect switches the stores that share the replica set.
+type electionRouter struct {
 	SessionStore
-	committed SessionStore
-	elect     SessionStore
+	committed         SessionStore
+	elect             SessionStore
+	electAfterRead    int
+	electBeforeCreate bool
+	reads             int
+	onElect           func()
 }
 
-func (e *electingSessions) afterRead() {
-	if e.elect != nil {
-		e.SessionStore, e.elect = e.elect, nil
+func (r *electionRouter) electNow() {
+	if r.elect == nil {
+		return
+	}
+	r.SessionStore, r.elect = r.elect, nil
+	if r.onElect != nil {
+		r.onElect()
 	}
 }
 
-func (e *electingSessions) SessionGeneration(ctx context.Context, userID string) (int64, error) {
-	defer e.afterRead()
-	return e.SessionStore.SessionGeneration(ctx, userID)
+func (r *electionRouter) afterRead() {
+	r.reads++
+	if r.electAfterRead != 0 && r.reads == r.electAfterRead {
+		r.electNow()
+	}
 }
 
-func (e *electingSessions) DurableSessionGeneration(ctx context.Context, userID string) (int64, error) {
-	defer e.afterRead()
-	return e.committed.DurableSessionGeneration(ctx, userID)
+func (r *electionRouter) SessionGeneration(ctx context.Context, userID string) (int64, error) {
+	defer r.afterRead()
+	return r.SessionStore.SessionGeneration(ctx, userID)
+}
+
+func (r *electionRouter) DurableSessionGeneration(ctx context.Context, userID string) (int64, error) {
+	defer r.afterRead()
+	return r.committed.DurableSessionGeneration(ctx, userID)
+}
+
+func (r *electionRouter) CreateSession(ctx context.Context, s Session) error {
+	if r.electBeforeCreate {
+		r.electBeforeCreate = false
+		r.electNow()
+	}
+	return r.SessionStore.CreateSession(ctx, s)
+}
+
+// ProofRecords and AnnotateProof make the router a ProofStore (Backfill).
+func (r *electionRouter) ProofRecords(ctx context.Context, id string) ([]ProofRecord, error) {
+	return r.SessionStore.(ProofStore).ProofRecords(ctx, id)
+}
+
+func (r *electionRouter) AnnotateProof(ctx context.Context, before ProofRecord, a mfa.Assurance, s *identity.ProvenanceStamp) error {
+	return r.SessionStore.(ProofStore).AnnotateProof(ctx, before, a, s)
+}
+
+// electionChanges routes the email-change store with the election and runs
+// beforePut once, before the next record is written.
+type electionChanges struct {
+	EmailChangeStore
+	beforePut func()
+}
+
+func (c *electionChanges) Put(ctx context.Context, rec EmailChange) error {
+	if f := c.beforePut; f != nil {
+		c.beforePut = nil
+		f()
+	}
+	return c.EmailChangeStore.Put(ctx, rec)
 }
 
 const (
 	electionEmail    = "owner@example.org"
 	electionPassword = "a-known-password-123"
+	electionTaken    = "taken-over@example.net"
 )
 
-type electionFixture struct {
-	svc     *Service
-	router  *electingSessions
-	replica *MemorySessionStore
-	userID  string
+type placement int
+
+const (
+	// afterFirstRead elects right after the sign-in's first generation read.
+	afterFirstRead placement = iota
+	// beforeRootWrite elects after every read of the sign-in, before its
+	// root is written.
+	beforeRootWrite
+)
+
+func (p placement) String() string {
+	if p == afterFirstRead {
+		return "ElectionAfterTheFirstGenerationRead"
+	}
+	return "ElectionBeforeTheRootIsWritten"
 }
 
-// newElectionFixture registers one account, copies what has replicated
+type electionFixture struct {
+	svc            *Service
+	router         *electionRouter
+	old, replica   *MemorySessionStore
+	changes        *electionChanges
+	replicaChanges *MemoryEmailChangeStore
+	mailer         *captureMailer
+	userID         string
+}
+
+// newElectionFixture registers the owner, copies what has replicated
 // (everything so far) to the other member, then runs the owner's sign-out
-// everywhere on the primary alone: the raise is applied there, no majority
-// holds it, and the next generation read is followed by an election that
-// loses it.
+// everywhere on the primary alone: generation 1 there, 0 on the other member
+// and in what a majority holds.
 func newElectionFixture(t *testing.T) *electionFixture {
 	t.Helper()
 	ctx := context.Background()
-	old := NewMemorySessionStore()
-	f := &electionFixture{router: &electingSessions{SessionStore: old}}
-	svc, err := NewService(Config{Store: identity.NewMemoryStore(), Sessions: f.router, Signer: newTestSigner(t), SignupMode: SignupOpen, RefreshTTL: time.Hour, Resets: NewMemoryPasswordResetStore()})
+	f := &electionFixture{old: NewMemorySessionStore(), replicaChanges: NewMemoryEmailChangeStore(), mailer: &captureMailer{}}
+	f.router = &electionRouter{SessionStore: f.old, committed: f.old}
+	f.changes = &electionChanges{EmailChangeStore: NewMemoryEmailChangeStore()}
+	svc, err := NewService(Config{Store: identity.NewMemoryStore(), Sessions: f.router, Signer: newTestSigner(t), SignupMode: SignupOpen,
+		RefreshTTL: time.Hour, Resets: NewMemoryPasswordResetStore(), Mailer: f.mailer, PublicURL: "https://iterion.invalid",
+		EmailChanges: f.changes, TrustedAutoLinkProviders: []string{"corp"}})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
@@ -71,59 +146,44 @@ func newElectionFixture(t *testing.T) *electionFixture {
 		t.Fatalf("Register: %v", err)
 	}
 	f.userID = reg.User.ID
-	f.replica = old.clone()
+	f.replica = f.old.clone()
 	f.router.committed = f.replica
-	end, err := svc.EndSessionsAndWhatTheyMinted(ctx, f.userID, nil)
-	if err != nil || !end.Raised {
-		t.Fatalf("the sign-out everywhere on the primary: %+v, %v", end, err)
-	}
-	svc.WaitRevocationPasses()
-	if g, _ := old.SessionGeneration(ctx, f.userID); g != 1 {
+	f.signOutEverywhere(t)
+	if g, _ := f.old.SessionGeneration(ctx, f.userID); g != 1 {
 		t.Fatalf("the primary's generation = %d, want the unreplicated raise 1", g)
 	}
 	f.router.elect = f.replica
+	f.router.onElect = func() { f.changes.EmailChangeStore = f.replicaChanges }
+	f.router.reads = 0
 	return f
 }
 
-// signOutEverywhereOnTheElected runs the owner's sign-out everywhere again,
-// after the election: the first one was lost with the old primary.
-func (f *electionFixture) signOutEverywhereOnTheElected(t *testing.T) {
-	t.Helper()
-	if f.router.SessionStore != SessionStore(f.replica) {
-		t.Fatal("the election did not happen during the sign-in")
+func (f *electionFixture) place(p placement) {
+	if p == afterFirstRead {
+		f.router.electAfterRead = 1
+	} else {
+		f.router.electBeforeCreate = true
 	}
+}
+
+func (f *electionFixture) signOutEverywhere(t *testing.T) {
+	t.Helper()
 	end, err := f.svc.EndSessionsAndWhatTheyMinted(context.Background(), f.userID, nil)
 	if err != nil || !end.Raised {
-		t.Fatalf("the sign-out everywhere after the election: %+v, %v", end, err)
+		t.Fatalf("the owner's sign-out everywhere: %+v, %v", end, err)
 	}
 	f.svc.WaitRevocationPasses()
 }
 
-// A sign-in whose generation read lands on a primary that an election then
-// loses, with a raise no majority held, names its root with the generation
-// a majority holds: the owner's sign-out everywhere on the elected member
-// covers it. Named with the primary's local read, the root sat above the
-// account's generation, and the raise that replaced the lost one reused its
-// number, so the session outlived the sign-out everywhere.
-//
-// Mutant: NewSessionRoot back on SessionGeneration → the root is born under
-// generation 1 and the refresh, the team switch and the standing check
-// still answer.
-func TestARootIsNamedWithTheGenerationAMajorityHolds(t *testing.T) {
+// revokedAfterSignOutEverywhere runs the owner's sign-out everywhere on the
+// elected member and requires the sign-in's credentials to answer nothing.
+func (f *electionFixture) revokedAfterSignOutEverywhere(t *testing.T, login LoginResult) {
+	t.Helper()
+	if f.router.SessionStore != SessionStore(f.replica) {
+		t.Fatal("the election did not happen during the sign-in")
+	}
+	f.signOutEverywhere(t)
 	ctx := context.Background()
-	f := newElectionFixture(t)
-	login, err := f.svc.Login(ctx, electionEmail, electionPassword, "attacker", "ip")
-	if err != nil {
-		t.Fatalf("Login across the election: %v", err)
-	}
-	root, err := f.replica.GetSessionByTokenHash(ctx, HashRefreshToken(login.RefreshToken))
-	if err != nil {
-		t.Fatalf("the root on the elected member: %v", err)
-	}
-	if root.Generation != 0 {
-		t.Errorf("the root is born under generation %d, want the 0 a majority holds", root.Generation)
-	}
-	f.signOutEverywhereOnTheElected(t)
 	access := presentedAccess(t, f.svc, login.AccessToken)
 	if _, err := f.svc.CheckStanding(ctx, access); !errors.Is(err, ErrSessionRevoked) {
 		t.Errorf("the standing check after the sign-out everywhere: %v, want ErrSessionRevoked", err)
@@ -136,31 +196,277 @@ func TestARootIsNamedWithTheGenerationAMajorityHolds(t *testing.T) {
 	}
 }
 
+// A sign-in whose generation reads straddle an election, on a primary
+// holding a revoke-all raise no majority held, never leaves a root the
+// owner's next sign-out everywhere misses. Its root is named with the
+// generation a majority holds; read on the lost primary, the raise's number
+// named it, and the raise that replaced the lost one reused that number, so
+// the session outlived the sign-out everywhere. Read after every read of the
+// sign-in on the lost primary, the account's own copy is ahead of the
+// majority, and the sign-in is refused as not durable instead of naming a
+// root born revoked. The password sign-in and the SSO sign-in that links the
+// identity itself go through NewSessionRoot alike.
+//
+// Mutants: NewSessionRoot naming the root with the local read, or with the
+// higher of the two → a root above the elected member's generation, and the
+// session outlives the sign-out everywhere; the not-durable refusal removed
+// → the sign-in before the root write succeeds instead of being refused.
+func TestARootIsNamedWithTheGenerationAMajorityHolds(t *testing.T) {
+	ctx := context.Background()
+	signIns := map[string]func(*Service) (LoginResult, error){
+		"Password": func(svc *Service) (LoginResult, error) {
+			return svc.Login(ctx, electionEmail, electionPassword, "attacker", "ip")
+		},
+		"AutoLinkingSSO": func(svc *Service) (LoginResult, error) {
+			return svc.LoginWithExternal(ctx, oidc.ExternalUser{Provider: "corp", Subject: "subject-auto", Email: electionEmail}, "attacker", "ip")
+		},
+	}
+	for name, signIn := range signIns {
+		for _, p := range []placement{afterFirstRead, beforeRootWrite} {
+			t.Run(name+"/"+p.String(), func(t *testing.T) {
+				f := newElectionFixture(t)
+				f.place(p)
+				login, err := signIn(f.svc)
+				if p == beforeRootWrite {
+					if !errors.Is(err, ErrCredentialNotDurable) {
+						t.Fatalf("a sign-in whose reads all landed on the lost primary: %v, want ErrCredentialNotDurable", err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("the sign-in across the election: %v", err)
+				}
+				root, err := f.replica.GetSessionByTokenHash(ctx, HashRefreshToken(login.RefreshToken))
+				if err != nil {
+					t.Fatalf("the root on the elected member: %v", err)
+				}
+				if root.Generation != 0 {
+					t.Errorf("the root is born under generation %d, want the 0 a majority holds", root.Generation)
+				}
+				f.revokedAfterSignOutEverywhere(t, login)
+			})
+		}
+	}
+}
+
+// The shipped server wires Records: its sign-out everywhere is a
+// transaction, its password sign-in is not. The same guarantee holds there.
+//
+// Mutant: NewSessionRoot naming the root with the local read → the session
+// outlives the transactional sign-out everywhere.
+func TestTheCloudWiringNamesTheRootWithTheGenerationAMajorityHolds(t *testing.T) {
+	for _, p := range []placement{afterFirstRead, beforeRootWrite} {
+		t.Run(p.String(), func(t *testing.T) {
+			ctx := t.Context()
+			_, fixture := testActs(t)
+			old := NewMemorySessionStore()
+			router := &electionRouter{SessionStore: old, committed: old}
+			acts := NewMemoryCredentialActs(nil, fixture.ring, time.Second, time.Hour)
+			records, err := NewRecords(mfa.NewMemoryStore(), fixture.ring.(mfa.KeyRing), acts, Backfill{Sessions: router}, mfa.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			signer := newTestService(t, SignupOpen).signer
+			svc, err := NewService(Config{Store: identity.NewMemoryStore(), Sessions: router, Records: records, Signer: signer, SignupMode: SignupOpen, RefreshTTL: time.Hour})
+			if err != nil {
+				t.Fatal(err)
+			}
+			opened, err := svc.Register(ctx, electionEmail, electionPassword, "Owner", "", "owner-laptop", "ip")
+			if err != nil {
+				t.Fatal(err)
+			}
+			owner, err := signer.Verify(opened.AccessToken)
+			if err != nil {
+				t.Fatal(err)
+			}
+			replica := old.clone()
+			router.committed = replica
+			// Of the owner's first sign-out everywhere, a transaction that
+			// committed on the old primary and never replicated, the
+			// session store's part is applied to the old primary alone.
+			if g, err := old.RecordAccountRevocation(ctx, owner.UserID, time.Now().UTC(), true); err != nil || g != 1 {
+				t.Fatalf("the raise on the old primary: %d, %v", g, err)
+			}
+			router.elect, router.reads = replica, 0
+			if p == afterFirstRead {
+				router.electAfterRead = 1
+			} else {
+				router.electBeforeCreate = true
+			}
+			login, err := svc.Login(ctx, electionEmail, electionPassword, "attacker", "ip")
+			if p == beforeRootWrite {
+				if !errors.Is(err, ErrCredentialNotDurable) {
+					t.Fatalf("a sign-in whose reads all landed on the lost primary: %v, want ErrCredentialNotDurable", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Login across the election: %v", err)
+			}
+			act, err := WithActID(WithIdentity(ctx, owner), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if end, err := svc.EndSessionsAndWhatTheyMinted(act, owner.UserID, nil); err != nil || !end.Raised {
+				t.Fatalf("the owner's sign-out everywhere on the elected member: %+v, %v", end, err)
+			}
+			svc.WaitRevocationPasses()
+			access := presentedAccess(t, svc, login.AccessToken)
+			if _, err := svc.CheckStanding(ctx, access); !errors.Is(err, ErrSessionRevoked) {
+				t.Errorf("the standing check after the sign-out everywhere: %v, want ErrSessionRevoked", err)
+			}
+			if _, err := svc.Refresh(ctx, login.RefreshToken, "attacker", "ip"); err == nil {
+				t.Error("the refresh after the sign-out everywhere succeeded")
+			}
+		})
+	}
+}
+
 // A desktop SSO ticket rests its root between the IdP callback, which names
 // it, and the redemption, which writes it. Named across an election with the
-// generation a majority holds, the ticket is refused once the owner signs out
-// everywhere on the elected member.
+// generation a majority holds, it is refused once the owner signs out
+// everywhere on the elected member; a callback whose reads all land on the
+// lost primary is refused as not durable.
 //
-// Mutant: NewSessionRoot back on SessionGeneration → the ticket names
-// generation 1 and is redeemed after the sign-out everywhere.
+// Mutant: NewSessionRoot naming the root with the local read → the ticket is
+// redeemed after the sign-out everywhere.
 func TestADesktopTicketIsNamedWithTheGenerationAMajorityHolds(t *testing.T) {
 	ctx := context.Background()
-	f := newElectionFixture(t)
 	ext := oidc.ExternalUser{Provider: "corp", Subject: "subject-1", Email: electionEmail}
-	// A link an SSO sign-in wrote itself carries no session lineage, so a
-	// sign-out everywhere keeps it.
-	if err := f.svc.store.UpsertOIDCLink(ctx, identity.OIDCLink{Provider: ext.Provider, ProviderUserID: ext.Subject, UserID: f.userID, Email: electionEmail, CreatedAt: time.Now().UTC()}); err != nil {
-		t.Fatal(err)
+	for _, p := range []placement{afterFirstRead, beforeRootWrite} {
+		t.Run(p.String(), func(t *testing.T) {
+			f := newElectionFixture(t)
+			// A link an SSO sign-in wrote itself carries no session
+			// lineage, so a sign-out everywhere keeps it.
+			if err := f.svc.store.UpsertOIDCLink(ctx, identity.OIDCLink{Provider: ext.Provider, ProviderUserID: ext.Subject, UserID: f.userID, Email: electionEmail, CreatedAt: time.Now().UTC()}); err != nil {
+				t.Fatal(err)
+			}
+			if p == afterFirstRead {
+				f.router.electAfterRead = 1
+			}
+			d, err := f.svc.LoginWithExternalDesktop(ctx, ext, "desktop", "ip")
+			if p == beforeRootWrite {
+				if !errors.Is(err, ErrCredentialNotDurable) {
+					t.Fatalf("a callback whose reads all landed on the lost primary: %v, want ErrCredentialNotDurable", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("the callback across the election: %v", err)
+			}
+			if d.Root.Generation != 0 {
+				t.Errorf("the ticket names generation %d, want the 0 a majority holds", d.Root.Generation)
+			}
+			f.signOutEverywhere(t)
+			if _, err := f.svc.RedeemDesktopLogin(ctx, d, "desktop", "ip"); !errors.Is(err, ErrSessionRevoked) {
+				t.Fatalf("the redemption after the sign-out everywhere: %v, want ErrSessionRevoked", err)
+			}
+		})
 	}
-	d, err := f.svc.LoginWithExternalDesktop(ctx, ext, "desktop", "ip")
+}
+
+// While the account's own copy holds a raise no majority holds yet, every
+// sign-in is refused as not durable (503 credential_not_durable) rather than
+// answered with a session refused at its first use, and the sign-in succeeds
+// once a majority holds the raise.
+//
+// Mutant: the not-durable refusal removed → the sign-in answers tokens whose
+// session stands revoked.
+func TestASignInWhileNoMajorityHoldsARaiseIsRefusedAsNotDurable(t *testing.T) {
+	ctx := context.Background()
+	f := newElectionFixture(t)
+	f.router.elect = nil
+	if _, err := f.svc.Login(ctx, electionEmail, electionPassword, "owner-laptop", "ip"); !errors.Is(err, ErrCredentialNotDurable) {
+		t.Fatalf("a sign-in while no majority holds the raise: %v, want ErrCredentialNotDurable", err)
+	}
+	f.router.committed = f.old
+	login, err := f.svc.Login(ctx, electionEmail, electionPassword, "owner-laptop", "ip")
 	if err != nil {
-		t.Fatalf("the callback across the election: %v", err)
+		t.Fatalf("a sign-in once a majority holds the raise: %v", err)
 	}
-	if d.Root.Generation != 0 {
-		t.Errorf("the ticket names generation %d, want the 0 a majority holds", d.Root.Generation)
+	if _, err := f.svc.CheckStanding(ctx, presentedAccess(t, f.svc, login.AccessToken)); err != nil {
+		t.Fatalf("the session of that sign-in: %v, want it standing", err)
 	}
-	f.signOutEverywhereOnTheElected(t)
-	if _, err := f.svc.RedeemDesktopLogin(ctx, d, "desktop", "ip"); !errors.Is(err, ErrSessionRevoked) {
-		t.Fatalf("the redemption after the sign-out everywhere: %v, want ErrSessionRevoked", err)
+}
+
+// An address change names its record with the generation a majority holds.
+// Read on a primary an election then loses, the lost raise's number named
+// it; the owner's sign-out everywhere on the elected member, before the
+// record was written, reused that number, so the re-read after the write
+// matched and the change asked before the sign-out everywhere was confirmed
+// after it.
+//
+// Mutant: RequestEmailChange naming its record with the local read → the
+// address change is confirmed.
+func TestAnEmailChangeIsNamedWithTheGenerationAMajorityHolds(t *testing.T) {
+	ctx := context.Background()
+	f := newElectionFixture(t)
+	f.router.electAfterRead = 1
+	f.changes.beforePut = func() { f.signOutEverywhere(t) }
+	_, reqErr := f.svc.RequestEmailChange(ctx, f.userID, electionPassword, electionTaken)
+	if f.router.SessionStore != SessionStore(f.replica) {
+		t.Fatal("the election did not happen during the request")
+	}
+	if msg, ok := f.mailer.last(); ok && reqErr == nil {
+		if _, tok, found := strings.Cut(msg.TextBody, "/auth/email/confirm?token="); found {
+			if _, err := f.svc.ConfirmEmailChange(ctx, strings.Fields(tok)[0]); err == nil {
+				t.Error("the address change asked before the owner's sign-out everywhere was confirmed after it")
+			}
+		}
+	}
+	if u, err := f.svc.store.GetUser(ctx, f.userID); err != nil || u.Email != electionEmail {
+		t.Fatalf("the account's address is %q (err %v), want %q", u.Email, err, electionEmail)
+	}
+}
+
+// The Mongo store sends the durable read at majority read concern, and the
+// local read without it: on a healthy member both answer the same, so the
+// conformance suite cannot tell them apart, and this asserts what is sent.
+//
+// Mutant: DurableSessionGeneration reading through the store's own
+// collection (no majority read concern) → the durable find carries none.
+func TestMongoDurableSessionGenerationIsReadAtMajority(t *testing.T) {
+	var mu sync.Mutex
+	var finds []string
+	monitor := &event.CommandMonitor{Started: func(_ context.Context, e *event.CommandStartedEvent) {
+		if e.CommandName != "find" {
+			return
+		}
+		coll, _ := e.Command.Lookup("find").StringValueOK()
+		if coll != SessionRevocationsCollectionName {
+			return
+		}
+		level := "-"
+		if rc, err := e.Command.LookupErr("readConcern"); err == nil {
+			if l, ok := rc.Document().Lookup("level").StringValueOK(); ok {
+				level = l
+			}
+		}
+		mu.Lock()
+		finds = append(finds, level)
+		mu.Unlock()
+	}}
+	st := mongoSessionStoreWith(t, func(o *options.ClientOptions) { o.SetMonitor(monitor) })
+	ctx := t.Context()
+	read := func(what string, f func(context.Context, string) (int64, error)) string {
+		t.Helper()
+		mu.Lock()
+		finds = nil
+		mu.Unlock()
+		if _, err := f(ctx, "user-durable"); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(finds) != 1 {
+			t.Fatalf("%s sent %d find(s) on %s, want 1", what, len(finds), SessionRevocationsCollectionName)
+		}
+		return finds[0]
+	}
+	if level := read("DurableSessionGeneration", st.DurableSessionGeneration); level != "majority" {
+		t.Errorf("the durable read is sent at read concern %q, want majority", level)
+	}
+	if level := read("SessionGeneration", st.SessionGeneration); level == "majority" {
+		t.Errorf("the local read is sent at majority read concern too: the test cannot tell the two apart")
 	}
 }

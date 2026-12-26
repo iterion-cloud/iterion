@@ -423,6 +423,17 @@ func (s *gatedSessions) SessionGeneration(ctx context.Context, userID string) (i
 	return s.MemorySessionStore.SessionGeneration(ctx, userID)
 }
 
+// DurableSessionGeneration is gated and recorded as the local read: both
+// read the account's generation, and a test that counts or fails generation
+// reads means either.
+func (s *gatedSessions) DurableSessionGeneration(ctx context.Context, userID string) (int64, error) {
+	s.record(ctx, "SessionGeneration")
+	if s.failGeneration.Load() {
+		return 0, fmt.Errorf("auth: read the session generation: %w", errStoreUnreachable)
+	}
+	return s.MemorySessionStore.DurableSessionGeneration(ctx, userID)
+}
+
 func (s *gatedSessions) RevokeSession(ctx context.Context, id string, at time.Time) (Rotation, error) {
 	s.record(ctx, "RevokeSession")
 	s.sleep()

@@ -324,8 +324,12 @@ func (s *Service) RequestEmailChange(ctx context.Context, userID, currentPasswor
 	}
 	// Read before the proof: a revocation recorded from here on (a password
 	// change, a sign-out everywhere — which leaves the account active) is
-	// one the change must not outlive.
-	generation, err := s.sessions.SessionGeneration(ctx, u.ID)
+	// one the change must not outlive. The record is named with the durable
+	// read (NewSessionRoot): read on a primary an election then loses, a
+	// lost raise's number would name it, and the owner's next sign-out
+	// everywhere, reusing that number before the record is written, would
+	// pass the re-read below.
+	generation, err := s.sessions.DurableSessionGeneration(ctx, u.ID)
 	if err != nil {
 		return EmailChangePending{}, fmt.Errorf("auth: read the session generation of user %s: %w", u.ID, err)
 	}

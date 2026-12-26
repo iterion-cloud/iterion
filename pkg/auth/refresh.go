@@ -423,16 +423,26 @@ type SessionRoot struct {
 // stamp that commits it to the password it verified (Service.Login), so the
 // raise a credential change makes after its commit covers a sign-in it raced.
 //
-// The read is the durable one. The root is written by a later, separate
-// operation, which a failover can send to another member: a generation read
-// on a primary that then loses an unreplicated raise would name a root above
-// the account's generation, and the raise that replaces the lost one, reusing
-// its number, would not cover it. A raise still in flight is not read, so a
-// login racing it is born revoked.
+// The root is named with the durable read. It is written by a later,
+// separate operation, which a failover can send to another member: a
+// generation read on a primary that then loses an unreplicated raise would
+// name a root above the account's generation, and the raise that replaces
+// the lost one, reusing its number, would not cover it. While the account's
+// own copy holds a raise no majority holds yet (a revoke-all in flight, or a
+// replica set whose majority is down), the root would be born revoked: the
+// sign-in is refused as not durable instead, and succeeds once a majority
+// holds the raise.
 func NewSessionRoot(ctx context.Context, store SessionStore, userID string) (SessionRoot, error) {
 	generation, err := store.DurableSessionGeneration(ctx, userID)
 	if err != nil {
 		return SessionRoot{}, fmt.Errorf("auth: read the session generation of user %s: %w", userID, err)
+	}
+	local, err := store.SessionGeneration(ctx, userID)
+	if err != nil {
+		return SessionRoot{}, fmt.Errorf("auth: read the session generation of user %s: %w", userID, err)
+	}
+	if local > generation {
+		return SessionRoot{}, fmt.Errorf("%w: user %s's session generation %d is not yet held by a majority, which holds %d", ErrCredentialNotDurable, userID, local, generation)
 	}
 	return SessionRoot{ID: uuid.NewString(), Generation: generation}, nil
 }
