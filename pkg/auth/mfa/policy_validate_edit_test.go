@@ -97,3 +97,42 @@ func TestValidateEditKeepsWhatTheLevelHeldUnderAStrongerParent(t *testing.T) {
 		})
 	}
 }
+
+// What a level held is no licence to weaken it: a held stronger rule edited
+// down below a parent still stronger than the new value is refused, as with
+// nothing held.
+//
+// Mutants: a role's required, a role's minimum or a category's minimum
+// exempted whenever the level held any value → its weakening is accepted.
+func TestValidateEditRefusesWeakeningWhatTheLevelHeld(t *testing.T) {
+	org := ScopeForOrg("org-y")
+	member := func(r RoleRule) map[string]RoleRule { return map[string]RoleRule{"org:member": r} }
+	credentials := func(c CategoryRule) map[Category]CategoryRule { return map[Category]CategoryRule{Credentials: c} }
+	for _, tc := range []struct {
+		name                   string
+		platform, held, weaker PolicySpec
+	}{
+		{"RoleRequired",
+			PolicySpec{Roles: member(RoleRule{Required: ptr(true), Minimum: AAL2})},
+			PolicySpec{Roles: member(RoleRule{Required: ptr(true)})},
+			PolicySpec{Roles: member(RoleRule{Required: ptr(false)})}},
+		{"RoleMinimum",
+			PolicySpec{Roles: member(RoleRule{Required: ptr(true), Minimum: AAL2})},
+			PolicySpec{Roles: member(RoleRule{Required: ptr(true), Minimum: AAL2})},
+			PolicySpec{Roles: member(RoleRule{Required: ptr(true), Minimum: AAL1})}},
+		{"CategoryMinimum",
+			PolicySpec{Categories: credentials(CategoryRule{Minimum: AAL2})},
+			PolicySpec{Categories: credentials(CategoryRule{Minimum: AAL2})},
+			PolicySpec{Categories: credentials(CategoryRule{Minimum: AAL1})}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent := Resolve([]Layer{{Scope: PlatformScope(), Spec: tc.platform}}).Effective
+			if err := tc.held.ValidateEdit(org, parent, tc.held); err != nil {
+				t.Fatalf("the held rule itself: %v, want it accepted", err)
+			}
+			if err := tc.weaker.ValidateEdit(org, parent, tc.held); err == nil {
+				t.Error("weakening the held rule below the parent was accepted")
+			}
+		})
+	}
+}
