@@ -310,7 +310,7 @@ func (e *Engine) ResumeWithHostInputs(ctx context.Context, runID string, answers
 		return resourceErr
 	}
 	defer func() {
-		if cleanupErr := resourceCleanup(); cleanupErr != nil {
+		if cleanupErr := resourceCleanup(resultErr); cleanupErr != nil {
 			resultErr = errors.Join(cleanupErr, resultErr)
 		}
 	}()
@@ -1546,7 +1546,9 @@ func (e *Engine) resumeFromPauseWithHostInputs(ctx context.Context, r *store.Run
 			}
 			rs.retrySessionCosts[humanNodeID] = readings
 		}
-		loopErr := e.reInvokeBackend(resumeCtx, rs, humanNodeID, node, ni, answers, 0, exactClaim)
+		// The resume is this re-invocation's exit, as execLoop is for one the
+		// loop drives: a refusal the booking returned raw ends the run here.
+		loopErr := e.settleSpendRefusal(rs, humanNodeID, e.reInvokeBackend(resumeCtx, rs, humanNodeID, node, ni, answers, 0, exactClaim))
 		e.evictRunSessions(runID, loopErr)
 		// A delegate-pause resume drives the rest of the graph to a terminal
 		// node here, so it needs the SAME worktree finalization the normal
@@ -3559,7 +3561,8 @@ func (e *Engine) execAutoOrPauseHuman(ctx context.Context, rs *runState, nodeID 
 		// half answers next, and a human reports no tokens — so book before
 		// BOTH exits below write (failRunWithCheckpoint, persistPause):
 		// after either, the checkpoint a resume reads its carry from is
-		// already on disk without this pass.
+		// already on disk without this pass. A spend the booking refuses is
+		// latched, and either exit's writer ends the run on it.
 		e.recordFailedNodeSpend(rs, nodeID, output)
 		if ctx.Err() != nil {
 			return false, e.failRunErrWithCheckpoint(rs, nodeID, wrapNodeFailure(nodeID, fmt.Sprintf("human node %q auto_or_pause execution failed: %v", nodeID, err), err))
@@ -4103,7 +4106,9 @@ func (e *Engine) handleInteractionLLM(ctx context.Context, rs *runState, nodeID 
 	fields := interactionFields(node)
 	answers, spend, _, err := clawExec.ExecuteHumanLLMForInteraction(rs.withModelEffect(ctx), nodeID, ni, fields)
 	// This generation ends here on every outcome. Book its independent bill
-	// before re-invoking the delegate or persisting a failure checkpoint.
+	// before re-invoking the delegate or persisting a failure checkpoint. A
+	// spend the booking refuses is latched: the failure below and the
+	// re-invocation each end the run on it.
 	e.recordUnsettledNodeSpend(rs, nodeID, spend)
 	if err != nil {
 		return e.failRunWithCheckpoint(rs, nodeID,
@@ -4125,7 +4130,9 @@ func (e *Engine) handleInteractionLLMOrHuman(ctx context.Context, rs *runState, 
 
 	fields := interactionFields(node)
 	answers, spend, needsHuman, err := clawExec.ExecuteHumanLLMForInteraction(rs.withModelEffect(ctx), nodeID, ni, fields)
-	// An auto-answer and an escalation both consume a real generation.
+	// An auto-answer and an escalation both consume a real generation. A
+	// spend the booking refuses is latched: the failure, the pause and the
+	// re-invocation below each end the run on it.
 	e.recordUnsettledNodeSpend(rs, nodeID, spend)
 	if err != nil {
 		return e.failRunWithCheckpoint(rs, nodeID,
@@ -4158,31 +4165,14 @@ func (e *Engine) reInvokeBackend(ctx context.Context, rs *runState, nodeID strin
 		if claim == nil {
 			return e.failRunErrWithCheckpoint(rs, nodeID, cause)
 		}
-		var rtErr *RuntimeError
-		if errors.As(cause, &rtErr) {
-			copy := *rtErr
-			rtErr = &copy
-		} else {
-			rtErr = wrapNodeFailure(nodeID, cause.Error(), cause)
-		}
-		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(rs.ctx), resumeParkWriteBudget)
-		defer cancel()
-		code, err := store.AsToolApprovalSpender(e.store).FailOwnedToolApproval(writeCtx, rs.runID, *claim,
-			buildCheckpoint(rs, nodeID), e.recordedFailureText(rtErr.Message), recordedCode(rtErr, cause))
-		if err != nil {
-			return errors.Join(cause, fmt.Errorf("runtime: persist owned approval failure: %w", err))
-		}
-		if code == "" {
-			return fmt.Errorf("%w: approval failure lost its resume claim", ErrResumeSuperseded)
-		}
-		rtErr.Code = code
-		e.announceLandedOutcome(rs.runID,
-			e.outcomeEvent(writeCtx, rs.runID, store.EventRunFailed, nodeID, map[string]any{
-				"error": e.recordedFailureText(rtErr.Message), "code": string(code), "resumable": code != store.FailureAmbiguousEffect,
-			}),
-			e.outcomeParkHook(writeCtx, code, rtErr, store.EventRunFailed),
-		)
-		return rtErr
+		return e.failClaimedApproval(rs, nodeID, *claim, cause)
+	}
+	// A re-entry with answers goes on from the pause: a spend the run
+	// refused to book — the interaction model's own generation, a resume
+	// whose checkpoint carries an unbookable counter — ends the run first,
+	// before the delegate is invoked again.
+	if stop := rs.spendRefusalStop(nodeID); stop != nil {
+		return fail(stop)
 	}
 
 	// CLOSE the stop window before re-invoking. This path does not go
@@ -4358,20 +4348,27 @@ func (e *Engine) reInvokeBackend(ctx context.Context, rs *runState, nodeID strin
 		// Check for another interaction request (recursive). depth+1
 		// so the maxInteractionDepth guard in handleNeedsInteraction
 		// fires before a runaway LLM chains escalations to budget
-		// exhaustion.
+		// exhaustion. A question whose spend the run refused to book is not
+		// asked: the pause, or the next re-entry, ends the run on the latched
+		// refusal.
 		var needsInput *model.ErrNeedsInteraction
 		if errors.As(err, &needsInput) {
 			if claim != nil {
 				// Claw only reports usage since the last resume. The next
-				// approval starts from this checkpoint with a fresh bill.
+				// approval starts from this checkpoint with a fresh bill. A
+				// usage the collector refuses — a negative or wrapped count
+				// the provider reported — is booked nowhere: a refused spend,
+				// latched like the booking's own, which the pause ends the
+				// run on.
 				usage, usageErr := approvedUsage.Snapshot()
 				if usageErr != nil {
-					return fail(usageErr)
+					_ = rs.refuseSpend(nodeID, usageErr)
+				} else {
+					e.recordRetryNodeSpend(rs, nodeID, map[string]any{
+						"_tokens": usage.Tokens, "_cost_usd": usage.OtherCostUSD,
+						cost.UnreportedCallsKey: usage.UnreportedCalls,
+					})
 				}
-				e.recordRetryNodeSpend(rs, nodeID, map[string]any{
-					"_tokens": usage.Tokens, "_cost_usd": usage.OtherCostUSD,
-					cost.UnreportedCallsKey: usage.UnreportedCalls,
-				})
 				return e.pauseForBackendInteraction(rs, nodeID, needsInput, claim)
 			}
 			return e.handleNeedsInteraction(ctx, rs, nodeID, node, needsInput, depth+1)
@@ -4404,6 +4401,8 @@ func (e *Engine) reInvokeBackend(ctx context.Context, rs *runState, nodeID strin
 			return fail(err)
 		}
 	} else if err := e.recordBudget(rs, nodeID, output, pending); err != nil {
+		// A refusal is latched and returned raw: the exit ends the run on
+		// it (settleSpendRefusal), as any other caller of the booking.
 		return err
 	}
 	if pending {
@@ -4548,6 +4547,48 @@ func (e *Engine) reInvokeBackend(ctx context.Context, rs *runState, nodeID strin
 	return loopErr
 }
 
+// failClaimedApproval is the failure writer of a run resumed on an approval
+// claim: the run's own writers do not hold the claim, and only this one can
+// write the failure without letting a superseding attempt's state go. It
+// reads the run's spend-refusal latch first, as failRunErrWithCheckpoint
+// does (withSpendRefusal): a failure the claimed re-invocation meets after a
+// refused spend — the booking of its failed output, which latches the
+// figure and fails the node with its own code — records the refusal,
+// SPEND_REFUSED, never a code a resume re-drives. The store records
+// AMBIGUOUS_EFFECT over it whenever the approved call ran without a durable
+// continuation. The result is settled: no exit writes a second failure over
+// it. A storage error is settled too: it goes back to the caller as it is,
+// and no exit records the failure through the run's own writer in its place
+// (settleSpendRefusal), which does not hold the claim.
+func (e *Engine) failClaimedApproval(rs *runState, nodeID string, claim store.ToolApprovalClaim, cause error) error {
+	cause = rs.withSpendRefusal(nodeID, cause)
+	var rtErr *RuntimeError
+	if errors.As(cause, &rtErr) {
+		copy := *rtErr
+		rtErr = &copy
+	} else {
+		rtErr = wrapNodeFailure(nodeID, cause.Error(), cause)
+	}
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(rs.ctx), resumeParkWriteBudget)
+	defer cancel()
+	code, err := store.AsToolApprovalSpender(e.store).FailOwnedToolApproval(writeCtx, rs.runID, claim,
+		buildCheckpoint(rs, nodeID), e.recordedFailureText(rtErr.Message), recordedCode(rtErr, cause))
+	if err != nil {
+		return &terminationSettledError{cause: errors.Join(cause, fmt.Errorf("runtime: persist owned approval failure: %w", err)), owner: rs}
+	}
+	if code == "" {
+		return fmt.Errorf("%w: approval failure lost its resume claim", ErrResumeSuperseded)
+	}
+	rtErr.Code = code
+	e.announceLandedOutcome(rs.runID,
+		e.outcomeEvent(writeCtx, rs.runID, store.EventRunFailed, nodeID, map[string]any{
+			"error": e.recordedFailureText(rtErr.Message), "code": string(code), "resumable": code != store.FailureAmbiguousEffect,
+		}),
+		e.outcomeParkHook(writeCtx, code, rtErr, store.EventRunFailed),
+	)
+	return &terminationSettledError{cause: rtErr, owner: rs}
+}
+
 // interactionFields extracts InteractionFields from a node that supports them.
 func interactionFields(node ir.Node) ir.InteractionFields {
 	switch n := node.(type) {
@@ -4564,12 +4605,19 @@ func interactionFields(node ir.Node) ir.InteractionFields {
 
 // pauseForBackendInteraction creates an interaction record and pauses the
 // workflow, saving the backend's session ID for re-invocation on resume.
+//
+// On an approval claim, a new question with no durable claw conversation to
+// resume ends the run AMBIGUOUS_EFFECT through the claim's own writer
+// (failClaimedApproval), which releases the claim: the run's own writers do
+// not hold it, and the error must not reach the resume's exit unsettled,
+// where a latched refusal would have the run's writer record it
+// (settleSpendRefusal).
 func (e *Engine) pauseForBackendInteraction(rs *runState, nodeID string, ni *model.ErrNeedsInteraction, claims ...*store.ToolApprovalClaim) error {
 	var claim *store.ToolApprovalClaim
 	if len(claims) != 0 {
 		claim = claims[0]
 		if ni.Backend != delegate.BackendClaw || len(ni.Conversation) == 0 {
-			return &RuntimeError{Code: ErrCodeAmbiguousEffect, NodeID: nodeID, Message: "approved invocation has no durable conversation to resume"}
+			return e.failClaimedApproval(rs, nodeID, *claim, &RuntimeError{Code: ErrCodeAmbiguousEffect, NodeID: nodeID, Message: "approved invocation has no durable conversation to resume"})
 		}
 	}
 	eventExtra := map[string]any{
@@ -4776,6 +4824,15 @@ func (e *Engine) scrubForEvent(data map[string]any) map[string]any {
 // doPause is the unified implementation for pausing a run. It writes the
 // interaction record, emits pause events, and saves the checkpoint.
 func (e *Engine) doPause(rs *runState, nodeID string, questions map[string]any, eventExtra map[string]any, info pauseInfo) error {
+	// A pause is a checkpoint a resume goes on from: a spend the run refused
+	// to book ends the run instead, through the writer this pause's run
+	// answers to — a claimed approval's own, or the run's.
+	if stop := rs.spendRefusalStop(nodeID); stop != nil {
+		if info.ApprovalClaim != nil {
+			return e.failClaimedApproval(rs, nodeID, *info.ApprovalClaim, stop)
+		}
+		return e.failRunErrWithCheckpoint(rs, nodeID, stop)
+	}
 	// Record what the node leaves on disk BEFORE the run is persisted as
 	// paused. A paused run is rewindable, and an agent that writes ten
 	// files and then asks a question has left them there with nothing

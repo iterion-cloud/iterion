@@ -84,7 +84,7 @@ func TestChildInPlace_RestoresTheParentsSkillChannel(t *testing.T) {
 	if got := readPin(t, childRec.allowlist, "shared"); got != "CHILD SHARED\n" {
 		t.Fatalf("the child's own pin reads %q — the child mirror did not run as the scenario needs", got)
 	}
-	if err := finish(); err != nil {
+	if err := finish(nil); err != nil {
 		t.Fatalf("finish (restore): %v", err)
 	}
 

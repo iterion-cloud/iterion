@@ -3,7 +3,6 @@ package runtime
 import (
 	"context"
 	"fmt"
-	"maps"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -71,11 +70,9 @@ func (e *ctxBlockingExecutor) Execute(ctx context.Context, node ir.Node, _ map[s
 		e.expire()
 	}
 	<-ctx.Done()
-	// A copy, not the field: the engine stamps `_duration_ms` onto whatever
-	// map a node hands back (stampNodeDuration, on every exit), so returning
-	// `usage` itself would let two executions of this fixture write one map.
-	// maps.Clone(nil) is nil, so a caller that declared no usage is unchanged.
-	return maps.Clone(e.usage), ctx.Err()
+	// The field itself, on every execution: the engine stamps and publishes
+	// its own copy of what a node hands back (executeWithResources).
+	return e.usage, ctx.Err()
 }
 
 // expireDurationBudget puts a run's duration budget on a clock the test

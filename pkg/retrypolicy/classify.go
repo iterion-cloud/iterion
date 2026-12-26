@@ -204,6 +204,12 @@ var classification = map[store.FailureCode]Disposition{
 	// The node names an attachment path the run cannot hand it: the same
 	// on every redelivery.
 	store.FailureAttachmentPathUnavailable: DispositionDeterministic,
+	// A spend no budget counter can hold: the same output — or the same
+	// provider report — is refused identically on every attempt, and a
+	// redelivery that passed a one-off would finish past a figure no cap
+	// saw. An operator who fixed the node, or who reads the provider's
+	// report as a glitch, resumes by hand.
+	store.FailureSpendRefused: DispositionDeterministic,
 }
 
 // Classify reports what an automatic resume can achieve for this code.

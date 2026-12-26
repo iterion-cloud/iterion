@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -122,5 +124,31 @@ func TestSumRunCostByDay_ReadsAnExactRunsDecodedCost(t *testing.T) {
 				t.Fatalf("sumRunCostByDay = %+v, want 2026-05-01:1.25 and 2026-05-02:2.5", byDay)
 			}
 		})
+	}
+}
+
+// A legacy run's cost beyond float64 is refused at the read, never bucketed
+// as zero: sumRunCostByDay reports the trail corrupted, so the caller keeps
+// the partial sum out of the cache.
+func TestSumRunCostByDay_RefusesALegacyCostBeyondFloat64(t *testing.T) {
+	ctx := context.Background()
+	rs, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	svc := newTestRunviewService(t, "", runview.WithStore(rs))
+	run, err := rs.CreateRun(ctx, "run-cost", "wf", nil)
+	if err != nil {
+		t.Fatalf("CreateRun: %v", err)
+	}
+	created := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	for _, cost := range []any{1.25, json.Number("1e400")} {
+		if _, err := rs.AppendEvent(ctx, run.ID, store.Event{Type: store.EventNodeFinished, Timestamp: created, Data: map[string]any{"_cost_usd": cost}}); err != nil {
+			t.Fatalf("AppendEvent %v: %v", cost, err)
+		}
+	}
+	byDay, err := sumRunCostByDay(ctx, svc, run.ID, created)
+	if !errors.Is(err, store.ErrEventsCorrupted) || !strings.Contains(err.Error(), "1e400") {
+		t.Fatalf("sumRunCostByDay = %v, %v; want ErrEventsCorrupted naming 1e400", byDay, err)
 	}
 }

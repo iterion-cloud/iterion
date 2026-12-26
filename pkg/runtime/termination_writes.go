@@ -100,6 +100,14 @@ type terminationSettledError struct {
 func (e *terminationSettledError) Error() string { return e.cause.Error() }
 func (e *terminationSettledError) Unwrap() error { return e.cause }
 
+// settledBy reports whether err is a stop one of rs's own writers already
+// settled: the run's record is that writer's, and no second writer records
+// over it.
+func settledBy(rs *runState, err error) bool {
+	var settled *terminationSettledError
+	return errors.As(err, &settled) && settled.owner == rs
+}
+
 func independentTerminationVerdict(err error) bool {
 	if err == nil {
 		return false

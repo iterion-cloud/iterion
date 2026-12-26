@@ -130,7 +130,9 @@ func (e *Engine) handleNodeFailure(ctx context.Context, rs *runState, nodeID str
 		}
 		// The resume re-executes this node in a FRESH session, so the
 		// parked attempt's spend is additional and must ride the
-		// checkpoint pauseForRecovery is about to write.
+		// checkpoint pauseForRecovery is about to write. A spend the
+		// booking refuses is latched, and the pause ends the run on it
+		// (doPause).
 		e.recordFailedNodeSpend(rs, nodeID, failedOutput)
 		return false, code, e.pauseForRecovery(rs, nodeID, code, reason, execErr)
 	}

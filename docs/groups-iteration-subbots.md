@@ -233,7 +233,10 @@ On success, failure, cancellation or a human pause, the saved resource trees
 are restored before control returns. A child is published as `finished` only
 after successful restoration; a restoration failure is `failed_resumable` with
 `RESOURCE_RESTORE_FAILED`, so reattachment cannot reuse a false success.
-This code requires manual inspection rather than automatic resume.
+This code requires manual inspection rather than automatic resume. A child
+that already ended on a refused spend keeps `SPEND_REFUSED`, never
+auto-resumed either, and its error names the restoration failure: the parent
+reads the child's refusal as its own.
 If an abandoned executor ignores cancellation, cleanup drains for at most five
 seconds, reports that same failure, and retains the snapshot and workspace
 lease. Background cleanup restores the resources and releases the lease only

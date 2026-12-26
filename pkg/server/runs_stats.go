@@ -301,7 +301,9 @@ func sumRunCostByDay(ctx context.Context, svc *runview.Service, runID string, fa
 	if rs == nil {
 		return byDay, nil
 	}
-	err := rs.ScanEvents(ctx, runID, func(e *store.Event) bool {
+	// A cost beyond float64 is refused at the read rather than bucketed as
+	// zero: the error keeps the partial sum out of the cache.
+	err := rs.ScanEvents(store.WithFloat64EventNumbers(ctx), runID, func(e *store.Event) bool {
 		if e.Type != store.EventNodeFinished {
 			return true
 		}

@@ -381,7 +381,10 @@ func migrateRun(ctx context.Context, src store.RunStore, dst store.RunStore, run
 		}
 	}
 
-	events, err := src.LoadEvents(srcCtx, runID)
+	// A number beyond float64 is refused at the read: the cloud store's legacy
+	// encoding cannot hold it, and the loop below only warns on an append it
+	// refuses.
+	events, err := src.LoadEvents(store.WithFloat64EventNumbers(srcCtx), runID)
 	if err != nil {
 		return fmt.Errorf("load events: %w", err)
 	}

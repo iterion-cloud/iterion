@@ -342,6 +342,21 @@ const (
 	// happen next. Resumable so that reconciliation can be followed by a
 	// deliberate `iterion resume`, not so a scheduler can guess.
 	FailureAmbiguousEffect FailureCode = "AMBIGUOUS_EFFECT"
+	// FailureSpendRefused: a node's spend could not be booked — a figure
+	// its output declares, or its provider reports, that no budget counter
+	// can hold (a negative count or cost, a value past the counters'
+	// range, a sum that would wrap one), or a checkpoint counter a
+	// previous engine booked that way. Booked as zero it would hide what
+	// the node spent from every cap; booked as is it would read as room
+	// under them. The run ends here at whichever exit it reaches next, on
+	// the trunk or in a branch, so nothing goes on past a figure no cap
+	// saw.
+	//
+	// NEVER auto-resumed: the same output, or the same provider report,
+	// is refused identically on every attempt. Resumable so that an
+	// operator who fixed the node, or who reads the provider's report as
+	// a glitch, resumes the run by hand.
+	FailureSpendRefused FailureCode = "SPEND_REFUSED"
 )
 
 // ReservedFailureCodes is the exhaustive set of codes the ENGINE itself
@@ -409,6 +424,7 @@ var ReservedFailureCodes = []FailureCode{
 	FailureSandboxCapacity,
 	FailureBotRequiresNewerEngine,
 	FailureAmbiguousEffect,
+	FailureSpendRefused,
 }
 
 // reservedFailureCodes indexes ReservedFailureCodes for lookup. Built

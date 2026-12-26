@@ -37,7 +37,9 @@ func CollectMetrics(ctx context.Context, s store.RunStore, runID, recipeName str
 		return nil, fmt.Errorf("benchmark: load run %s: %w", runID, err)
 	}
 
-	events, err := s.LoadEvents(bound, runID)
+	// The usage totals sum numbers of node outputs: a number beyond float64
+	// is refused at the read rather than summed as zero.
+	events, err := s.LoadEvents(store.WithFloat64EventNumbers(bound), runID)
 	if err != nil {
 		return nil, fmt.Errorf("benchmark: load events %s: %w", runID, err)
 	}

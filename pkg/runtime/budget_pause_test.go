@@ -157,3 +157,60 @@ func TestBudgetFailPolicyIsTheDefault(t *testing.T) {
 		t.Fatalf("status %s, want failed_resumable", r.Status)
 	}
 }
+
+// An LLM router's budget checks end the run through their own writers, as a
+// standard node's do, and the router's dispatch leaves their verdict alone.
+// Under on_exceeded: pause, a cap reached before the router's call (the 90%
+// block) or crossed by it parks the run paused_operator, and Engine.Run
+// returns ErrRunPausedOperator; under the fail policy the stop is recorded
+// once, BUDGET_EXCEEDED. Red when the dispatch hands the settled stop to a
+// second failure writer: EXECUTION_FAILED recorded over the pause after
+// run_paused, or a second run_failed.
+func TestAnLLMRoutersBudgetStopIsRecordedOnceByItsOwnWriter(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		policy         string
+		before, router int
+		pauses         bool
+	}{
+		{"pause, the hard limit before the call", "pause", 950, 0, true},
+		{"pause, the call crosses the cap", "pause", 500, 700, true},
+		{"fail, the hard limit before the call", "", 950, 0, false},
+		{"fail, the call crosses the cap", "", 500, 700, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wf := llmRouterWorkflow()
+			wf.Budget = &ir.Budget{MaxTokens: 1000, OnExceeded: tc.policy}
+			exec := newStubExecutor()
+			exec.on("entry", func(map[string]any) (map[string]any, error) {
+				return map[string]any{"_tokens": tc.before}, nil
+			})
+			exec.on("llm_router", func(map[string]any) (map[string]any, error) {
+				return map[string]any{"selected_route": "agent_a", "_tokens": tc.router}, nil
+			})
+			routed := 0
+			exec.on("agent_a", func(map[string]any) (map[string]any, error) {
+				routed++
+				return map[string]any{}, nil
+			})
+			s := tmpStore(t)
+			const id = "router-budget-stop"
+			err := New(wf, s, exec).Run(context.Background(), id, nil)
+			r, lerr := s.LoadRun(context.Background(), id)
+			if lerr != nil {
+				t.Fatal(lerr)
+			}
+			paused, failed := countOutcomeEvent(t, s, id, store.EventRunPaused), countOutcomeEvent(t, s, id, store.EventRunFailed)
+			if tc.pauses {
+				if !errors.Is(err, ErrRunPausedOperator) || r.Status != store.RunStatusPausedOperator || r.FailureCode != "" || paused != 1 || failed != 0 {
+					t.Fatalf("Engine.Run = %v, run %s (%s), %d run_paused, %d run_failed; want the router's cap pause alone: paused_operator, ErrRunPausedOperator, one run_paused", err, r.Status, r.FailureCode, paused, failed)
+				}
+			} else if !errors.Is(err, ErrBudgetExceeded) || r.Status != store.RunStatusFailedResumable || r.FailureCode != store.FailureBudgetExceeded || paused != 0 || failed != 1 {
+				t.Fatalf("Engine.Run = %v, run %s (%s), %d run_paused, %d run_failed; want the router's cap failure recorded once: failed_resumable BUDGET_EXCEEDED, one run_failed", err, r.Status, r.FailureCode, paused, failed)
+			}
+			if routed != 0 {
+				t.Fatalf("the run went on past the router's budget stop: agent_a ran %d time(s)", routed)
+			}
+		})
+	}
+}

@@ -350,7 +350,7 @@ func (e *Engine) runPreparedEntry(ctx context.Context, runID string, inputs map[
 		return setupErrFrom(st, stCode, resourceErr)
 	}
 	defer func() {
-		if cleanupErr := resourceCleanup(); cleanupErr != nil {
+		if cleanupErr := resourceCleanup(err); cleanupErr != nil {
 			err = errors.Join(cleanupErr, err)
 		}
 	}()

@@ -22,7 +22,17 @@ import (
 // lands only on this execution's own document (recordRunStatus): a run
 // another writer moved since the checkpoint keeps its record, run_paused is
 // not announced and the outcome the document records is returned.
+//
+// It reads the run's spend-refusal latch first, as doPause does: a pause is
+// a checkpoint a resume goes on from, so a spend the run refused to book —
+// the booking of a node the duration deadline cut, under the budget pause
+// policy — ends the run SPEND_REFUSED instead, and no paused_operator or
+// run_paused lands before it. One chokepoint for the operator, daily-cap and
+// budget-cap pauses, whichever caller reaches them.
 func (e *Engine) pauseOperatorWithCheckpoint(rs *runState, nodeID, reason, detail string, data map[string]any) error {
+	if stop := rs.spendRefusalStop(nodeID); stop != nil {
+		return e.failRunErrWithCheckpoint(rs, nodeID, stop)
+	}
 	storeCtx, cancel := context.WithTimeout(context.WithoutCancel(rs.ctx), 5*time.Second)
 	defer cancel()
 

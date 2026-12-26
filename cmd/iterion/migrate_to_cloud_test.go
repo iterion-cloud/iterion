@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -345,5 +346,25 @@ func TestMigrateToCloud_RefusesARunIDCarryingTheIRBlobInfix(t *testing.T) {
 		if _, err := dst.LoadRun(ctx, runID); !errors.Is(err, store.ErrRunNotFound) {
 			t.Fatalf("the refused run %s landed in the destination (LoadRun = %v)", runID, err)
 		}
+	}
+}
+
+// The cloud store's legacy encoding holds no number beyond the float64
+// range, and the copy loop only warns on an append it refuses: such an event
+// is refused at the source read, so the run's migration fails loudly instead
+// of landing without it.
+func TestMigrateToCloud_RefusesAnEventNumberBeyondFloat64AtTheRead(t *testing.T) {
+	ctx := context.Background()
+	src := seedMigrationSource(t, t.TempDir())
+	if _, err := src.AppendEvent(ctx, "run-alpha", store.Event{Type: store.EventNodeFinished, NodeID: "review", Data: map[string]any{"_tokens": json.Number("1e400")}}); err != nil {
+		t.Fatalf("AppendEvent: %v", err)
+	}
+	dst, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("open destination store: %v", err)
+	}
+	err = migrateRun(ctx, src, dst, "run-alpha", true, quietLogger())
+	if !errors.Is(err, store.ErrEventsCorrupted) || !strings.Contains(err.Error(), "1e400") {
+		t.Fatalf("migrateRun = %v; want ErrEventsCorrupted naming 1e400", err)
 	}
 }

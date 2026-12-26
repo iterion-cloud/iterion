@@ -115,6 +115,10 @@ const (
 	// workflow never opted into (#78=A, ADR-151). Deterministic by
 	// definition: the same IR meets the same grant on every attempt.
 	ErrCodeCapabilityDenied = store.FailureCapabilityDenied
+	// Raised when the run refused to book a node's spend: a figure no
+	// budget counter can hold (spend_refusal.go). Deterministic: the same
+	// output is refused identically on every attempt.
+	ErrCodeSpendRefused = store.FailureSpendRefused
 )
 
 // AmbiguousEffect is implemented by an error whose operation may or may not

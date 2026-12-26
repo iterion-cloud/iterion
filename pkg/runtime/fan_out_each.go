@@ -328,6 +328,10 @@ func (e *Engine) execFanOutEach(ctx context.Context, rs *runState, routerNodeID 
 	if ctxErr != nil {
 		return "", e.wrapContextErr(ctxErr)
 	}
+	// As execFanOut: a spend refused in any item ends the run on the router.
+	if stop := rs.spendRefusalStop(routerNodeID); stop != nil {
+		return "", stop
+	}
 	if err := pausedBranchError(results); err != nil {
 		return "", err
 	}

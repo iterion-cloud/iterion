@@ -90,7 +90,7 @@ func statusWriters() []statusWriter {
 			return e.publishRunFinished(rs.ctx, rs.runID)
 		}},
 		{name: "recordResourceRestoreFailure", status: store.RunStatusFailedResumable, code: store.FailureResourceRestore, hooked: true, write: func(e *Engine, rs *runState) error {
-			return e.recordResourceRestoreFailure(rs.ctx, rs.runID, errors.New("restore: rename failed"))
+			return e.recordResourceRestoreFailure(rs.ctx, rs.runID, nil, errors.New("restore: rename failed"))
 		}},
 		{name: "pauseOperatorWithCheckpoint", status: store.RunStatusPausedOperator, late: true, write: func(e *Engine, rs *runState) error {
 			return e.pauseOperatorWithCheckpoint(rs, "step", "operator", "", nil)
@@ -432,7 +432,7 @@ func TestARestoreFailureLandsOverTheExecutionsOwnEnd(t *testing.T) {
 				t.Fatalf("fixture: the execution's own end did not land: %+v, %v", prior, err)
 			}
 			hooks := f.hooks
-			rerr := f.e.recordResourceRestoreFailure(f.rs.ctx, statusWriterRun, errors.New("restore: rename failed"))
+			rerr := f.e.recordResourceRestoreFailure(f.rs.ctx, statusWriterRun, nil, errors.New("restore: rename failed"))
 			got, lerr := f.fs.LoadRun(context.Background(), statusWriterRun)
 			if lerr != nil {
 				t.Fatal(lerr)
@@ -686,7 +686,7 @@ func TestAnOutcomeReadBackAfterAnotherWriterNotesNothing(t *testing.T) {
 	if f.mine.ownsEpoch(cancelled.ExecutionEpoch) {
 		t.Fatalf("WRONG_EPOCH_NOTED: the operator's cancel at %s reads as this execution's own", cancelled.ExecutionEpoch)
 	}
-	rerr := f.e.recordResourceRestoreFailure(f.rs.ctx, statusWriterRun, errors.New("restore: rename failed"))
+	rerr := f.e.recordResourceRestoreFailure(f.rs.ctx, statusWriterRun, nil, errors.New("restore: rename failed"))
 	got, lerr := f.fs.LoadRun(context.Background(), statusWriterRun)
 	if lerr != nil {
 		t.Fatal(lerr)
@@ -877,7 +877,7 @@ func TestOwnOutcomeEpochSurvivesMetadataInterleave(t *testing.T) {
 	if !f.mine.ownsEpoch(before.ExecutionEpoch) {
 		t.Fatalf("OWN_EPOCH_NOT_NOTED: %s", before.ExecutionEpoch)
 	}
-	_ = f.e.recordResourceRestoreFailure(f.rs.ctx, statusWriterRun, errors.New("restore failed"))
+	_ = f.e.recordResourceRestoreFailure(f.rs.ctx, statusWriterRun, nil, errors.New("restore failed"))
 	after, err := f.fs.LoadRun(context.Background(), statusWriterRun)
 	if err != nil {
 		t.Fatal(err)

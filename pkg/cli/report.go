@@ -42,7 +42,9 @@ func RunReport(opts ReportOptions, p *Printer) error {
 		return fmt.Errorf("cannot load run: %w", err)
 	}
 
-	events, err := s.LoadEvents(context.Background(), opts.RunID)
+	// The report totals the spend node outputs declare: a number beyond
+	// float64 is refused at the read rather than totalled as zero.
+	events, err := s.LoadEvents(store.WithFloat64EventNumbers(context.Background()), opts.RunID)
 	if err != nil {
 		return fmt.Errorf("cannot load events: %w", err)
 	}
