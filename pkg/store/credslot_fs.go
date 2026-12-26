@@ -107,13 +107,19 @@ func (s *FilesystemRunStore) adoptUnledgeredCredSlotHolders(ctx context.Context,
 
 // evictStaleCredSlotHolders drops every holder of fingerprint whose run no
 // longer spends it (CredSlotHolderStale) and reports how many it dropped.
-// Called under credSlotMu; LoadRun takes no store lock.
+// Each holder's run is read as the adoption reads a spender, through the read
+// door as a listed record (ObserveListedRun): from ctx without the binding it
+// carries, its header observed and bound before its record is loaded, so a
+// protocol-1 holder is judged on its record like any other. A read the door
+// refuses for any reason but the run's absence or deletion keeps its holder.
+// Called under credSlotMu; the read takes no store lock and no run's write
+// lock.
 func (s *FilesystemRunStore) evictStaleCredSlotHolders(ctx context.Context, fingerprint string, now time.Time) int {
 	holders := s.credSlots[fingerprint]
 	kept := holders[:0:0]
 	for _, h := range holders {
-		run, err := s.LoadRun(ctx, h.runID)
-		if CredSlotHolderStale(run, err, h.at, now, fingerprint) {
+		listed, err := ObserveListedRun(ctx, s, h.runID)
+		if CredSlotHolderStale(listed.Run, err, h.at, now, fingerprint) {
 			continue
 		}
 		kept = append(kept, h)

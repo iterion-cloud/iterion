@@ -215,6 +215,7 @@ var registryRows = []Var{
 	{Name: "ITERION_JAVA_TRUSTSTORE", Class: EngineChild, Type: Path, Note: noteSandboxDriver},
 	{Name: "ITERION_JAVA_TRUSTSTORE_PASSWORD", Class: Credential, Type: String, Note: noteSandboxDriver},
 	{Name: "ITERION_JWT_SECRET", Class: Credential, Type: String},
+	{Name: "ITERION_LAUNCH_PARK_TIMEOUT", Class: Process, Type: Duration},
 	{Name: "ITERION_LAUNCH_SECRET_", Family: true, Class: Credential, Type: String, Note: "a server-minted secret var travelling to a child process under its own name"},
 	{Name: "ITERION_LEASE_HANDOVER", Class: Process, Type: Int, Note: "a count of failing passes, or off, 0, false or no in any case, which disarms the handover"},
 	{Name: "ITERION_LEGAL_ACCESSIBILITY_DATE", Class: Process, Type: String},

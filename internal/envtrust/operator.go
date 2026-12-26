@@ -190,6 +190,9 @@ var operatorInfraNames = map[string]bool{
 	// is pkg/store's RedeliveryHoldTTLEnv, spelled out for the same reason
 	// as the pin list above.
 	"ITERION_REDELIVERY_HOLD_TTL": true,
+	// The bound on an Exact park's writes past its birth, read by the cloud
+	// publisher: the server's own posture, never a bot's run.
+	"ITERION_LAUNCH_PARK_TIMEOUT": true,
 	"ITERION_BIN":                 true,
 	"ITERION_PI_BIN":              true,
 	"ITERION_OPENCODE_BIN":        true,

@@ -202,7 +202,6 @@ pkg/store/birth_policy.go	(*LaunchResolution).Verify	ResolveBirth	1	birth: the p
 pkg/store/birth_policy.go	ResolveBirth	loadBirthParent	1	birth: the parent a child birth inherits from, read under the birth's context (ADR-181 D4), through loadBirthParent (pkg/store/birth_policy.go)
 pkg/store/birth_policy.go	ResolveLaunchBirth	ResolveBirth	1	birth: the parent a child birth inherits from, read under the birth's context (ADR-181 D4), read by a launch preimage's seal (ADR-181 D3), through ResolveBirth (pkg/store/birth_policy.go)
 pkg/store/birth_policy.go	loadBirthParent	LoadRun	1	birth: the parent a child birth inherits from, read under the birth's context (ADR-181 D4)
-pkg/store/credslot_fs.go	(*FilesystemRunStore).evictStaleCredSlotHolders	LoadRun	1	P5e: the credential-slot ledger reads each holder's run to judge it stale
 pkg/store/human_wait.go	HasBlockingHumanWait	LoadRun	1	P5e: the stall watchdog's oracle reads the root it is asked about
 pkg/store/human_wait.go	HasBlockingHumanWaitWithRoot	LoadRun	1	P5e: the stall watchdog's oracle reads each descendant of the root
 pkg/store/mongo/artifacts.go	(*Store).LoadLatestArtifact	LoadRun	1	store: a store method's own read below the door, under its caller's context

@@ -163,11 +163,16 @@ func (p *Publisher) admitCredSlots(ctx context.Context, runID string, wants []cr
 // (store.CredSlotStore.ReserveCredSlot) without the run data binding ctx
 // carries. On a full key the reservation's reconcile reads the run document
 // of each holder and evicts the ones that no longer spend the key
-// (store.CredSlotHolderStale); bound to the asking run (a launch born Exact ×
-// Incarnation, past its birth; the resume of such a run), each read of
-// another run is refused, a refused read keeps its holder, and a key full of
-// ended runs refuses the asking run. The reservation writes the ledger alone,
-// never a run document.
+// (store.CredSlotHolderStale). Each ledger reads a holder through the read
+// door as a listed record (store.ObserveListedRun, store.ObserveListedRecord),
+// which drops the binding ctx carries before it reads, so a reservation asked
+// under the asking run's binding (a launch born Exact × Incarnation, past its
+// birth; the resume of such a run) judges every holder on its record. The
+// strip here is defence in depth and harmless: the reservation reads other
+// runs only — the key's holders and the spenders its adoption lists — and the
+// asking run's binding or format intent answers for none of them, whatever
+// ledger serves the call. The reservation writes the ledger alone, never a
+// run document.
 func reserveCredSlot(ctx context.Context, ledger store.CredSlotStore, w credSlotWant, runID string) (store.CredSlotAdmission, error) {
 	return ledger.ReserveCredSlot(store.WithoutRunDataBinding(ctx), w.fingerprint, runID, w.max)
 }

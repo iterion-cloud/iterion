@@ -368,7 +368,10 @@ func (s *Store) SettleCredSlotAdmission(ctx context.Context, runID string, queue
 
 // evictStaleCredSlotHolders pulls every holder whose run no longer spends
 // the credential (store.CredSlotHolderStale), each by the exact entry it
-// judged, and reports how many it pulled.
+// judged, and reports how many it pulled. Each holder's run is read through
+// observeCredSlotHolder, so a protocol-1 holder is judged on its record like
+// any other, and a read refused for any reason but the run's absence or
+// deletion keeps its holder.
 func (s *Store) evictStaleCredSlotHolders(ctx context.Context, fingerprint string, holders []credSlotHolderDoc, now time.Time) (int, error) {
 	// Team-blind: a platform key's holders live in every tenant, and the
 	// caller's own tenant would scope the read back down to its runs.
@@ -376,7 +379,7 @@ func (s *Store) evictStaleCredSlotHolders(ctx context.Context, fingerprint strin
 	runs := s.primaryRuns()
 	evicted := 0
 	for _, h := range holders {
-		run, err := s.loadRunFrom(blind, runs, h.RunID)
+		run, err := observeCredSlotHolder(blind, runs, h.RunID)
 		if !store.CredSlotHolderStale(run, err, h.At, now, fingerprint) {
 			continue
 		}
@@ -391,6 +394,33 @@ func (s *Store) evictStaleCredSlotHolders(ctx context.Context, fingerprint strin
 		evicted += int(res.ModifiedCount)
 	}
 	return evicted, nil
+}
+
+// observeCredSlotHolder reads the run of a ledger holder for the reconcile's
+// judgment: one read of its document on runs (the primary), observed as a
+// window observes each document it reads (observeWindowRecord,
+// store.ObserveListedRecord), from ctx without the binding ctx carries: the
+// header parsed and bound, then the same bytes decoded under that binding
+// with LoadRun's refusals. The header and the data are one incarnation's,
+// and the judgment stays on the primary, which the door's own header
+// observation (store.ObserveRun) would read through the URI's read
+// preference. A missing document is store.ErrRunNotFound, as LoadRun
+// answers it. The recorded workflow source is projected away: the judgment
+// reads the run's status and stamps.
+func observeCredSlotHolder(ctx context.Context, runs *mongo.Collection, id string) (*store.Run, error) {
+	result := runs.FindOne(ctx, withTenantFilter(ctx, bson.M{"_id": id}), options.FindOne().SetProjection(listingProjection()))
+	raw, err := result.Raw()
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, fmt.Errorf("store/mongo: run %s: %w", id, store.ErrRunNotFound)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("store/mongo: read the run of cred slot holder %s: %w", id, err)
+	}
+	listed, err := observeWindowRecord(ctx, id, raw, result.Decode)
+	if err != nil {
+		return nil, err
+	}
+	return listed.Run, nil
 }
 
 // ReleaseCredSlot implements store.CredSlotStore: the $pull names the entry
