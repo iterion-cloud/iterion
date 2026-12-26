@@ -8,6 +8,11 @@ One row per page under `docs/`, ADRs included. An ADR's **status** is the column
 | Page | Title | Opens with | Status |
 |---|---|---|---|
 | [`docs/README.md`](../README.md) | Documentation | This index describes the current repository state. | — |
+| [`docs/acp-client-qualification.md`](../acp-client-qualification.md) | Client ACP v2 : première qualification Claude | Tranche [#4150](https://github.com/iterion-cloud/iterion/issues/4150), sous | — |
+| [`docs/acp-parity-profile.md`](../acp-parity-profile.md) | Profil de parité iterion pour ACP v2 | Contrat de conception : couverture ACP v2, adaptations iterion, extensions | — |
+| [`docs/acp-runner.md`](../acp-runner.md) | Activer ACP sur un runner | État du 20 décembre 2026 pour [#4516](https://github.com/iterion-cloud/iterion/issues/4516). | — |
+| [`docs/acp-second-harness.md`](../acp-second-harness.md) | Qualification du second harness ACP v2, Codex | Le 19 décembre 2026, sur Linux x86-64, le [banc Go](../../pkg/backend/acp/codex_clilive_test.go) | — |
+| [`docs/acp-turns.md`](../acp-turns.md) | Tours ACP v2 dans claw | Suivi [#4516](https://github.com/iterion-cloud/iterion/issues/4516) sous | — |
 | [`docs/adr/001-round-robin-router-mode.md`](../adr/001-round-robin-router-mode.md) | ADR-001: Adding the `round_robin` mode to Router | The Iterion v1 DSL orchestrates multi-agent workflows with a small set of | Accepted |
 | [`docs/adr/002-desktop-assetserver-proxy.md`](../adr/002-desktop-assetserver-proxy.md) | ADR-002: Desktop studio hosted via Wails AssetServer handler | The desktop binary (`iterion-desktop`) is a thin native shell around the | Accepted |
 | [`docs/adr/002-editor-runview-separation.md`](../adr/002-editor-runview-separation.md) | ADR-002: Separating the Run console from the Workflow editor | The Iterion editor is a React/Vite SPA embedded in the Go binary | Accepted |
@@ -195,9 +200,11 @@ One row per page under `docs/`, ADRs included. An ADR's **status** is the column
 | [`docs/adr/189-hosted-runners-are-the-ci-and-the-ci-is-the-gate.md`](../adr/189-hosted-runners-are-the-ci-and-the-ci-is-the-gate.md) | ADR-189 — Hosted runners are the CI, and the CI is the gate | The self-hosted path is still wired: | Accepted — the owner decided it on 2026-12-15 (D1–D4… |
 | [`docs/adr/190-a-password-hash-is-sealed-under-the-secrets-key-ring-and-rehashed-at-login.md`](../adr/190-a-password-hash-is-sealed-under-the-secrets-key-ring-and-rehashed-at-login.md) | ADR-190 — A password hash is sealed under the secrets key ring, and rehashed at login | A password is stored as an Argon2id PHC string: 64 MiB, two passes, one lane, a 128-bit salt and | Accepted |
 | [`docs/adr/191-a-session-carries-its-assurance-and-every-session-mint-passes-the-second-factor-gate.md`](../adr/191-a-session-carries-its-assurance-and-every-session-mint-passes-the-second-factor-gate.md) | ADR-191 — A session carries its assurance, and every session mint passes the… | An iterion cloud account has no second factor: a password is the whole credential | Accepted |
+| [`docs/adr/192-a-forge-that-reports-label-changes-as-a-set-joins-the-issue-lane-through-a-label-memory.md`](../adr/192-a-forge-that-reports-label-changes-as-a-set-joins-the-issue-lane-through-a-label-memory.md) | ADR-192 — A forge that reports a label change as a whole label set joins the issue lane… | ADR-170 left one thing open: "Forgejo has no issue-label trigger; when it gets one, it joins this lane." The lane was built for two ways of… | Accepted — the operator chose it on 2026-12-18, between… |
+| [`docs/adr/193-a-spend-no-counter-can-hold-ends-the-run-through-one-refusal-constructor-one-code-and-a-latch-every-transition-reads.md`](../adr/193-a-spend-no-counter-can-hold-ends-the-run-through-one-refusal-constructor-one-code-and-a-latch-every-transition-reads.md) | ADR-193 — A spend no budget counter can hold ends the run: one refusal constructor, one… | A node's output can declare a spend, and its provider can report one, that no budget counter can hold. | Accepted — the operator chose it on 2026-12-22, from… |
 | [`docs/adr/README.md`](../adr/README.md) | Architecture decision records | The index of the records is generated: every record's number, title, status | — |
 | [`docs/agents/README.md`](../agents/README.md) | Agent instructions — the tree | Doctrine specific to this repository: what to know before touching iterion, | — |
-| [`docs/agents/backends/README.md`](../agents/backends/README.md) | Backends and execution — the domain | Who runs the prompt, with which tools, and what the node keeps of its | — |
+| [`docs/agents/backends/README.md`](../agents/backends/README.md) | Backends and execution — the domain | Execution contracts: | — |
 | [`docs/agents/backends/backend-selection.md`](../agents/backends/backend-selection.md) | Backend selection — claw, and the legacy CLI bridges | Read it when a node runs on the wrong backend or moves off a CLI bridge. | — |
 | [`docs/agents/backends/clawfold.md`](../agents/backends/clawfold.md) | clawfold — folding claw-code-go into `pkg/claw`, with a proof per file | A move of ~140 k lines reviewed through one hash per file instead of trusted. | — |
 | [`docs/agents/backends/codemode-concurrency.md`](../agents/backends/codemode-concurrency.md) | Codemode concurrency | `call(name, input)` still runs one tool and throws on ordinary tool failure. | — |
@@ -241,6 +248,7 @@ One row per page under `docs/`, ADRs included. An ADR's **status** is the column
 | [`docs/agents/engine/dsl-quick-reference.md`](../agents/engine/dsl-quick-reference.md) | DSL quick reference — workflow dials, edges, budget | The exact syntax of the cross-cutting fields, one line each. | — |
 | [`docs/agents/engine/events-leases-and-schedules.md`](../agents/engine/events-leases-and-schedules.md) | Events, leases, queues and schedules — package invariants | One entry per package, verbatim from the engine map this tree replaces. | — |
 | [`docs/agents/engine/exact-birth-policy.md`](../agents/engine/exact-birth-policy.md) | Exact birth policy | Which format and protocol a new run is born with, and who decides it. | — |
+| [`docs/agents/engine/exact-fleet-barrier.md`](../agents/engine/exact-fleet-barrier.md) | Exact fleet barrier | A fleet check: every live server and runner advertises `exact-births/1`. | — |
 | [`docs/agents/engine/exact-qualification-lane.md`](../agents/engine/exact-qualification-lane.md) | Exact qualification lane and compatibility matrix | Protocol 1 (incarnation run data) is storage only in a build carrying the | — |
 | [`docs/agents/engine/extensions-and-bot-sources.md`](../agents/engine/extensions-and-bot-sources.md) | Extensions, skills and bot sources — package invariants | One entry per package, verbatim from the engine map this tree replaces. | — |
 | [`docs/agents/engine/http-failures.md`](../agents/engine/http-failures.md) | HTTP failures and partial identity reads | `internal/httpx.WriteError` and `WriteErrorJSON` own public error responses. | — |
@@ -263,7 +271,7 @@ One row per page under `docs/`, ADRs included. An ADR's **status** is the column
 | [`docs/agents/ops/README.md`](../agents/ops/README.md) | Ops — the domain | — | — |
 | [`docs/agents/ops/dependency-surface.md`](../agents/ops/dependency-surface.md) | Dependency surface — measure it before arguing about it | cutting a dependency — or judging "how much third-party code do we actually | — |
 | [`docs/agents/ops/migration-ledger-majority.md`](../agents/ops/migration-ledger-majority.md) | Migration ledger — its twins, and what needs a majority | Both pass `migratetest.LedgerContract`; the runner contract and the kill | — |
-| [`docs/agents/ops/migration-runner.md`](../agents/ops/migration-runner.md) | Migration runner — `iterion migrate epoch` and the boot floor | read the v8 census preflight, or a server or runner pod refuses to boot on its | — |
+| [`docs/agents/ops/migration-runner.md`](../agents/ops/migration-runner.md) | Migration runner — `iterion migrate epoch` and the boot floor | The ledger tracks counts, apply and verification for each [step](../../pkg/migrate/migrate.go) in | — |
 | [`docs/agents/ops/mongo-psa-harness.md`](../agents/ops/mongo-psa-harness.md) | The PSA harness — majority-dependent tests (`task test:mongo:psa`) | set missing its majority: the key-id pins, the migration ledger's majority | — |
 | [`docs/agents/ops/runbooks.md`](../agents/ops/runbooks.md) | Operational runbook index — capture what a session cost you to discover | The discovery entry point for "how do I configure / operate / debug X on | — |
 | [`docs/agents/ops/security-selfaudit.md`](../agents/ops/security-selfaudit.md) | Security self-audit — running iterion's own security bots on iterion | How this repo audits itself: the scanner toolchain, the sec sandbox image, the | — |
@@ -487,6 +495,7 @@ One row per page under `docs/`, ADRs included. An ADR's **status** is the column
 | [`docs/permissions.md`](../permissions.md) | Tool-permission gate (anti-prompt-injection) | iterion's permission gate restores Claude Code's default **"ask before | — |
 | [`docs/persisted-formats.md`](../persisted-formats.md) | Persisted formats — V1 reference | This page describes the filesystem run store. | — |
 | [`docs/philosophy.md`](../philosophy.md) | Philosophy | explains **how we decide** when a design question is open — the stance the | — |
+| [`docs/pic-delivery.md`](../pic-delivery.md) | Delivering `main` to the PIC GitLab | Development and landing happen on GitHub. | — |
 | [`docs/platform-bots.md`](../platform-bots.md) | Platform bot overrides — DB-backed bots, no rollout | The bot catalog (`bots/`) is baked into the server and runner images, so | — |
 | [`docs/plugins.md`](../plugins.md) | Plugins | Iterion's plugin ecosystem lets you extend the runtime with **declarative, | — |
 | [`docs/post-mortem-shell.md`](../post-mortem-shell.md) | Post-mortem shell | Open an interactive shell **inside a run's preserved worktree**, from | — |
@@ -508,6 +517,7 @@ One row per page under `docs/`, ADRs included. An ADR's **status** is the column
 | [`docs/references/map-docs.md`](map-docs.md) | Docs and ADR map | Run `task map:gen` and commit; `task map:check` fails on drift. | — |
 | [`docs/references/map-packages.md`](map-packages.md) | Package map | Run `task map:gen` and commit; `task map:check` fails on drift. | — |
 | [`docs/references/patterns.md`](patterns.md) | Iterion DSL — Common Workflow Patterns | Reusable patterns for building `.bot` workflows. | — |
+| [`docs/references/prod-watch-landscape.md`](prod-watch-landscape.md) | Argus (prod-watch) — the production-watch landscape, and what to integrate | Should iterion keep building Argus, or adopt an existing open-source tool? | — |
 | [`docs/references/productive-session-patterns.md`](productive-session-patterns.md) | Productive-Session Patterns | What a *productive* human-driven agent session actually looks like — measured, | — |
 | [`docs/references/workspace-service.md`](workspace-service.md) | Shared local workspace service | Local development uses one per-user service, `iterion-workspace.service`, for | — |
 | [`docs/repo-map-and-graph.md`](../repo-map-and-graph.md) | The repository map and graph | this tree, and a bot author who wants a workflow to orient itself without | — |

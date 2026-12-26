@@ -414,9 +414,10 @@ func TestRevocation_ThePassIsNotTheAnswer(t *testing.T) {
 		t.Fatalf("the signed-out session: got %v, want ErrSessionRevoked", err)
 	}
 	svc.WaitRevocationPasses()
-	sessions.mu.Lock()
+	_, releaseView, viewErr := sessions.view(context.Background())
+	checkRecord(t, viewErr)
 	attempts := sessions.attempts
-	sessions.mu.Unlock()
+	releaseView()
 	if want := 3 * revocationPassAttempts; attempts != want {
 		t.Fatalf("the passes ran %d attempt(s), want %d (three revocations, each retried)", attempts, want)
 	}

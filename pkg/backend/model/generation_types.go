@@ -31,6 +31,19 @@ type RequestInfo struct {
 	// node that defers nothing.
 	CatalogueOnlyCount int
 
+	// ImagesRefused is how many of the conversation's tool images this
+	// request replaced with refusal markers (refuseRouteImages) — images a
+	// fallback replayed onto a route that takes none. The model reads the
+	// markers, never those images; 0 when the request carried none.
+	ImagesRefused int
+
+	// ImagesOmitted is how many of the conversation's tool images this
+	// request replaced with an omission marker under the route's per-request
+	// bounds (boundRequestImages), on a route that takes images: the model
+	// read the marker, not the image — on this request. 0 when the request
+	// carried every one. Never counted beside ImagesRefused.
+	ImagesOmitted int
+
 	// ReasoningEffort is the resolved reasoning_effort spec sent on the
 	// request, when set ("none", "low", "medium", "high", "xhigh", "max"). Empty
 	// when the node did not request a reasoning level.
@@ -42,6 +55,8 @@ type RequestInfo struct {
 
 // ResponseInfo is passed to the OnResponse hook after a generation call completes.
 type ResponseInfo struct {
+	// The complete-turn provider withdrew before admitting inference.
+	unserved bool
 	// Latency is the time from request to response.
 	Latency time.Duration
 
@@ -163,8 +178,18 @@ type ToolCallInfo struct {
 	// the post-execution OnToolCall path; empty on OnToolStarted. The
 	// hooks layer persists it (truncated) on the tool_called event so the
 	// studio's per-node Tools tab can render the in/out pair the way
-	// Claude Code does.
+	// Claude Code does. For an image tool (#3805, runToolExecution): on a
+	// route that refuses images the refusal the model read; to a program
+	// that reads text only the description and the image-omitted marker it
+	// read — never the image bytes; on a route that takes images the tool's
+	// output as it returned it, where the model may have read an image the
+	// door reduced to fit (#4662).
 	Output string
+
+	// ImagesRefused is how many images a call's result carried that the
+	// route refused (tool.ImagesRefusedError): the model read the refusal
+	// Output carries, never those bytes. 0 on every other call.
+	ImagesRefused int
 
 	// Duration is how long the tool execution took.
 	Duration time.Duration

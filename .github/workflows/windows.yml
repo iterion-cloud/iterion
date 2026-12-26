@@ -31,17 +31,23 @@ name: 🪟 Windows
 # its port, which starts with that failure.
 #
 # A SEPARATE workflow rather than jobs in tests.yml: tests.yml carries the
-# required checks, its triggers are unfiltered on pull_request on purpose (a
-# path filter there would leave a required check missing), and this lane is
-# paid by the minute on GitHub-hosted Windows runners. Its budget:
+# required checks, and its triggers are unfiltered on pull_request on purpose
+# (a path filter there would leave a required check missing). The repository
+# is public, so its GitHub-hosted minutes are free (ADR-189); what the lane
+# spends is the organisation's 20 concurrent hosted jobs, which every
+# workflow shares. Its budget:
 #   - `paths`: a pull request or a push to `main` runs the lane only when it
 #     touches the code the lane tests, a package not ported yet (each one a
 #     dependency of the lane's test binaries), the claw test helper
 #     pkg/claw/internal/tools's TestMain exits through, the lists it skips
-#     and their tool,
-#     the module's dependencies, or this file.
-#     internal/ciguard (windows_lane_test.go) holds every package of the lane
-#     under the filter, and both filters equal.
+#     and their tool, the module's dependencies (go.mod, go.sum, the
+#     vendored code under vendor/ the -mod=vendor build compiles, and each
+#     directory of third_party/ that go.mod replaces a module with: the
+#     build compiles its vendor/ copy, which the required vendor-check holds
+#     equal to what `go mod vendor` copies from it), or this file.
+#     internal/ciguard (windows_lane_test.go)
+#     holds every package of the lane, vendor/ and each local replace of
+#     go.mod under the filter, and both filters equal.
 #   - pull request CI on demand (#3738): a job runs on a pull request only
 #     when tests.yml's light layer would — labelled `ci:run` or `ci:full`,
 #     opened by a bot, or from a fork. The `if:` below is tests.yml's literal,
@@ -60,13 +66,18 @@ on:
       - .github/workflows/windows.yml
       - go.mod
       - go.sum
+      - vendor/**
+      - third_party/codex-agent-sdk-go/**
+      - third_party/tiktoken-go-tokenizer/**
       - scripts/ci/test-quarantine.tsv
       - scripts/ci/test-windows-known.tsv
       - scripts/ci/testquarantine/**
       - cmd/iterion-desktop/**
+      - internal/acptest/**
       - internal/fswatch/**
       - internal/proctest/**
       - pkg/authoringlock/**
+      - pkg/backend/acp/**
       - pkg/backend/delegate/claudesdk/**
       - pkg/backend/delegate/pisdk/**
       - pkg/backend/forfait/**
@@ -97,13 +108,18 @@ on:
       - .github/workflows/windows.yml
       - go.mod
       - go.sum
+      - vendor/**
+      - third_party/codex-agent-sdk-go/**
+      - third_party/tiktoken-go-tokenizer/**
       - scripts/ci/test-quarantine.tsv
       - scripts/ci/test-windows-known.tsv
       - scripts/ci/testquarantine/**
       - cmd/iterion-desktop/**
+      - internal/acptest/**
       - internal/fswatch/**
       - internal/proctest/**
       - pkg/authoringlock/**
+      - pkg/backend/acp/**
       - pkg/backend/delegate/claudesdk/**
       - pkg/backend/delegate/pisdk/**
       - pkg/backend/forfait/**
@@ -165,13 +181,13 @@ jobs:
         with:
           go-version-file: go.mod
           # setup-go saves the build cache only after a green job (its
-          # `post-if: success()`), and the three jobs share one key: while
+          # `post-if: success()`), and the two jobs share one key: while
           # every job of the lane is red, no run saves it and each run
           # compiles cold. Once the first green job saves that key, a job
           # that restores it skips the save (a primary-key hit), so no job
           # saves again until go.mod (the file setup-go hashes into the key)
           # or the Go version changes the key or the cache is evicted: the
-          # other jobs keep compiling their own packages cold. -count=1
+          # other job keeps compiling its own packages cold. -count=1
           # keeps every test result out of the cache (ADR-105).
           cache: true
       - name: Store tests
@@ -195,7 +211,9 @@ jobs:
   windows-code:
     # Every other package that carries Windows-only code and whose Windows
     # suite runs to its end: process groups, spawn, TTY, locks, detach and
-    # no-follow opens. internal/ciguard derives the Windows-only files
+    # no-follow opens. Also pkg/backend/acp, which has none but judges the
+    # agent's POSIX paths on any host: only a Windows run tells its path
+    # semantics from the host's. internal/ciguard derives the Windows-only files
     # from the tree and fails when a package is missing from this job, from
     # internal/ciguard's windowsLaneExempt and windowsLaneNotPorted or from
     # `paths`. The tests that fail
@@ -220,6 +238,7 @@ jobs:
             ./internal/fswatch \
             ./internal/proctest \
             ./pkg/authoringlock \
+            ./pkg/backend/acp \
             ./pkg/backend/delegate/claudesdk \
             ./pkg/backend/delegate/pisdk \
             ./pkg/backend/forfait \

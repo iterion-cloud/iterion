@@ -257,6 +257,10 @@ func SystemPromptModeForBackend(backend string) SystemPromptMode {
 // Backend is the interface for delegation execution. Each backend wraps
 // a CLI agent (e.g. claude, codex) and handles prompt delivery, tool
 // forwarding, and output collection.
+//
+// The caller owns the top-level Result.Output map and may rewrite it,
+// even on error. Backends must not mutate it after returning. The model
+// executor defensively copies this map to isolate shared, read-only answers.
 type Backend interface {
 	// Execute runs the CLI agent with the given task and returns structured output.
 	Execute(ctx context.Context, task Task) (Result, error)
@@ -1059,14 +1063,22 @@ type Task struct {
 	// the persisted conversation history captured at the previous pause.
 	// The backend appends a tool_result content block (tool_use_id =
 	// ResumePendingToolUseID, content = ResumeAnswer) to answer the
-	// pending ask_user call, then continues the agent loop. The opaque
-	// json.RawMessage shape lets each backend choose its own message
-	// representation (e.g. claw uses []api.Message).
+	// pending ask_user call, then continues the agent loop. The engine's
+	// resume from a failed or cancelled run sets it with no
+	// ResumePendingToolUseID, from the checkpoint's conversation alone: a
+	// run fork's, a captured tool round with nothing awaiting an answer,
+	// which claw replays as the next request unchanged; or the pause
+	// conversation of a run that failed or was cancelled while paused,
+	// which ends on the call awaiting its answer and which claw refuses,
+	// as any other shape. The opaque json.RawMessage shape lets each
+	// backend choose its own message representation (e.g. claw uses
+	// []api.Message).
 	ResumeConversation json.RawMessage
 
 	// ResumePendingToolUseID is the ID of the tool_use block waiting
 	// for an answer in the persisted conversation. Required when
-	// ResumeConversation is set.
+	// ResumeConversation is set, except on a run fork's replay, which
+	// awaits no answer.
 	ResumePendingToolUseID string
 
 	// ResumeAnswer is the human-supplied answer to the captured
@@ -2195,9 +2207,10 @@ type Result struct {
 	BackendName string
 
 	// Values is the contract the backend read Output under: the claw backend
-	// stamps the task's (Task.Values) on every result it returns. Across the
-	// sandbox wire it is the in-container runner's announcement
-	// (IOResult.ValueFormat) that it ran an exact task exactly.
+	// stamps the task's (Task.Values) on every result it returns, its own
+	// pre-run refusals included. Across the sandbox wire it is the
+	// in-container runner's announcement (IOResult.ValueFormat) that it read
+	// the task under the exact contract (2), absent for a legacy task.
 	Values ValueContract
 
 	// RawOutputLen is the byte length of raw stdout before parsing.
@@ -2321,6 +2334,12 @@ type Result struct {
 	// fixed none: what a retry of the same node execution hands its next
 	// attempt.
 	ToolTurnsAnchor *string
+
+	// ToolExecuted reports whether a tool body actually ran during this
+	// invocation (a call the permission gate refused or validation rejected
+	// never reaches it). Nil when the invocation does not track it: a
+	// non-ACP model, or a runner that predates the report.
+	ToolExecuted *bool
 
 	// GatewaySpec is the invocation's catalog provenance on an
 	// OpenAI-compatible gateway route (ADR-122 §resolution): which table

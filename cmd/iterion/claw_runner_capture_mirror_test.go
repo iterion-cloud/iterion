@@ -143,16 +143,18 @@ func TestCaptureSink_AnInBudgetConversationCrossesVerbatim(t *testing.T) {
 	}
 }
 
-// shortMirrorConversation is a session no compaction brings under the
-// channel's budget: tens of thousands of short turns, so the one-line-per
-// message summary of all of them is over it too and no recent window helps.
-func shortMirrorConversation(t *testing.T, n int) []byte {
+// As in model's unshrinkableSlotConversation, each turn keeps all 140
+// ampersands in its 160-rune summary. At six JSON bytes per ampersand
+// (\u0026), the summary alone exceeds the 4 MiB wire budget.
+func shortMirrorConversation(t *testing.T) []byte {
 	t.Helper()
-	msgs := make([]api.Message, 0, n)
-	for i := range n {
+	const turns = 5_200
+	padding := strings.Repeat("&", 140) + strings.Repeat("z", 60)
+	msgs := make([]api.Message, 0, turns)
+	for i := range turns {
 		msgs = append(msgs, api.Message{
 			Role:    "user",
-			Content: []api.ContentBlock{{Type: "text", Text: fmt.Sprintf("turn-%d:", i) + strings.Repeat("z", 200)}},
+			Content: []api.ContentBlock{{Type: "text", Text: fmt.Sprintf("turn-%d:", i) + padding}},
 		})
 	}
 	raw, err := json.Marshal(msgs)
@@ -169,9 +171,9 @@ func shortMirrorConversation(t *testing.T, n int) []byte {
 // reports from whatever the outcome. It carries the reason and the size,
 // never the far side's own words.
 func TestCaptureSink_ARefusedSnapshotRelaysTheGapToTheLauncher(t *testing.T) {
-	snapshot := shortMirrorConversation(t, 40_000)
-	if _, _, err := model.ConstrainSessionSnapshotForWire(snapshot); err == nil {
-		t.Fatalf("the %d-byte fixture is deliverable once compacted — it drives no gap", len(snapshot))
+	snapshot := shortMirrorConversation(t)
+	if _, _, err := model.ConstrainSessionSnapshotForWire(snapshot); err == nil || !strings.Contains(err.Error(), "once compacted") {
+		t.Fatalf("want the %d-byte fixture to exceed the budget after compaction, got %v", len(snapshot), err)
 	}
 
 	wire, stderr := mirrorCapture(t, snapshot)
@@ -201,7 +203,13 @@ func TestCaptureSink_ARefusedSnapshotRelaysTheGapToTheLauncher(t *testing.T) {
 	if got, want := ev.Payload["bytes"], float64(len(snapshot)); got != want {
 		t.Errorf("the gap is reported over %v bytes, want the %v it could not deliver", got, want)
 	}
-	for _, s := range []string{"turn-0:", "zzz"} {
+	// JSON can escape a snapshot fragment again when relaying it.
+	// Only the reason and the byte count belong in this payload.
+	if len(ev.Payload) != 2 {
+		t.Errorf("the gap carries %d fields, want only reason and bytes", len(ev.Payload))
+	}
+	// One escape still matches when another JSON string doubles its backslash.
+	for _, s := range []string{"turn-0:", "zzz", "&&&", `\u0026`} {
 		if strings.Contains(string(env.Data), s) {
 			t.Errorf("the relayed gap carries the conversation's own text (%q): the host composes its sentence from numbers", s)
 		}

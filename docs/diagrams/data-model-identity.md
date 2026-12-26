@@ -29,7 +29,7 @@ erDiagram
         string _id PK
         string email UK
         string[] email_history UK "every address held, current included - one account each until its erasure"
-        string password_hash "argon2id"
+        string password_hash "Argon2id, sealed once armed"
         string status "active, disabled or pending_password_change"
         bool is_super_admin
         string default_team_id FK "teams._id"
@@ -90,6 +90,8 @@ erDiagram
         string _id PK "uuid"
         string user_id FK "users._id"
         string token_hash UK "SHA-256 of the refresh token"
+        object assurance "verified proofs carried on rotation"
+        object proof_stamp
         datetime expires_at
         datetime revoked_at
         datetime delivered_at "when the token was first handed out - a root at its login, a successor when a refresh claims it; absent on a successor handed to nobody"
@@ -120,6 +122,10 @@ erDiagram
         string user_id FK "users._id"
         string token_hash UK "SHA-256 of the 'iap_' bearer"
         string fingerprint
+        object assurance
+        object proof_stamp
+        int token_floor
+        int token_revocation_floor
         string team_id FK "teams._id"
         datetime expires_at
         datetime revoked_at
@@ -136,6 +142,7 @@ erDiagram
     desktop_sso_tickets {
         string _id PK "SHA-256 of the random ticket - never the ticket"
         string pending.user_id FK "users._id"
+        object pending.primary "proof re-evaluated at redemption"
         string pending.root.id "the lineage the session will be born under"
         int pending.root.generation "the account session generation the callback read"
         string pending.preferred_team FK "teams._id - the landing team the login resolved"
@@ -173,7 +180,7 @@ erDiagram
     ws_tickets }o--|| users : "identity.userid"
 ```
 
-- The access JWT is not a document and is absent here on purpose. `sessions` holds refresh tokens only.
+- The access JWT is not a document and is absent here on purpose. `sessions` holds refresh-token hashes, lineage and proof metadata.
 - Untagged Go structs are stored LOWERCASED with no underscores — so the embedded names above are the real query keys.
 - Single use is a store primitive, not a flag. `oidc_states`, `desktop_sso_tickets` and `ws_tickets` redeem through `FindOneAndDelete`. `sessions` and `password_resets` instead compare-and-set `revoked_at` / `consumed_at`.
 - A refresh retires its session in the compare-and-set that records the rotation — `rotation_nonce`, `rotation_kid`, `successor_hash`, `rotation_ua`, `rotation_ip` — with `revoked_at` stamped by the database's clock (`$$NOW`), and the successor names it in `rotated_from` and copies its `lineage` and `generation`. `revoked_at` is written once: a sign-out or a revoke-all never moves it — their pass writes only the live sessions it covers, and a retired session keeps its rotation record, whose successor the revocation's record refuses at its delivery — so a session revoked with no rotation record was signed out, or revoked with its lineage or its account, while it was live. A successor is handed out once the refresh that writes it has checked it and claimed it (`delivered_at`, stamped once and only on a session not revoked); no refresh deletes a session it wrote, and a successor never claimed was handed to nobody, so its predecessor's next presentation completes it. `sessions` stores no refresh token, only hashes: the successor is re-derived from the token a client presents. `desktop_sso_tickets` rests no credential either ([#2635](https://github.com/iterion-cloud/iterion/issues/2635)): the callback DEFERS the login — the ticket's payload is the account, the lineage the session will be born under and the landing team, keyed by the ticket's SHA-256 — and the session is minted at redemption, so no refresh token exists while a ticket waits and an unredeemed one leaves no session behind.
@@ -243,6 +250,174 @@ erDiagram
 - An unverified GitHub grant is stored but inert: it shows in `grants` and never in `github_team_keys`.
 - `verified_at` carries the whole value of `org_verified_domains`: an unproven row exists so the operator can read the TXT challenge. A verified domain is not enough to auto-link onto an existing account.
 
+## Block 4 — Second factors and credential changes
+
+```mermaid
+erDiagram
+    users {
+        string _id PK
+        object provenance "password binding, anchors, designation and bootstrap verifier history"
+        int credential_version "admission version for credential changes"
+        int standing_stamp
+        int protection_version
+        int token_floor
+        int token_revocation_floor
+    }
+    mfa_factors {
+        string _id PK
+        string user_id FK
+        string method "totp"
+        int version
+        string algorithm
+        string class
+        string transport
+        array anchors
+        string key_id
+        binary sealed "authenticated, account-bound seed"
+        object stamp
+        int last_step "highest accepted time step"
+    }
+    mfa_recovery_batches {
+        string _id PK "users._id"
+        string batch_id UK
+        string key_id "pepper derivation key"
+        array digests "remaining HMAC-SHA-384 verifiers"
+        object stamp
+        array anchors
+    }
+    mfa_enrollments {
+        string _id PK "ticket digest"
+        string binding.user_id FK
+        int binding.generation
+        object pending "sealed pending factor"
+        int attempts
+        int max_attempts
+        datetime expires_at
+    }
+    mfa_challenges {
+        string _id PK "ticket digest"
+        string binding.user_id FK
+        int binding.generation
+        object binding.primary
+        string binding.root
+        object binding.scope
+        string binding.use
+        array factors "eligible ids, methods and versions"
+        int attempts
+        int max_attempts
+        datetime expires_at
+    }
+    mfa_devices {
+        string _id PK "public device id"
+        string user_id FK
+        string key_id "digest derivation key"
+        binary digest "keyed digest of the cookie token"
+        datetime created_at
+        datetime last_seen
+        datetime expires_at
+        string network
+        string user_agent
+        int credential_version
+        int standing_stamp
+    }
+    mfa_risk_marks {
+        string _id PK "users._id"
+        datetime clone_warning_at
+        datetime device_notice_at
+    }
+    credential_acts {
+        string _id PK "128-bit act id"
+        string user_id FK
+        string actor "user id or system actor"
+        string kind
+        string kid
+        binary binding "keyed digest of canonical public inputs"
+        datetime expires_at
+    }
+    mfa_provider_trust {
+        string _id PK "provider anchor"
+        bool enabled
+        datetime created_at
+        datetime last_enabled
+        datetime last_disabled
+    }
+    mfa_policies {
+        string _id PK "platform, org level or team level"
+        object scope "resolved ids"
+        int revision "compare and swap at this level"
+        int sequence "global revision number"
+        datetime at
+        datetime hold_until
+        array fields
+        object before
+        object policy
+        string actor
+        string act
+        bool relaxation
+    }
+    mfa_policy_revisions {
+        int _id PK "global sequence"
+        object change "complete revision with the old and new settings"
+    }
+    mfa_policy_timelines {
+        string _id PK "user id"
+        int version
+        int through "processed revision sequence"
+        array levels "grace, deadlines, loss and cure history per setter"
+        array awards "holds by setter, landing and credential version"
+        object exemption
+        string exempted_by
+        string exemption_act
+        array warnings "delivery status and lease"
+        datetime next_notice
+    }
+    mfa_policy_fences {
+        string _id PK "scope or shared coordination key"
+        int touch "write conflict counter"
+        int n "global sequence allocator"
+    }
+    mfa_policies }o..o| orgs : "scope.org_id"
+    mfa_policies }o..o| teams : "scope.team_id"
+    mfa_policy_revisions }o--|| mfa_policies : "change._id"
+    mfa_policy_timelines |o--|| users : "_id"
+    mfa_policy_timelines }o..o{ mfa_policies : "levels.key and awards.setter"
+    mfa_policy_fences |o..o| mfa_policies : "scope key when a local policy exists"
+    mfa_factors }o--|| users : "user_id"
+    mfa_recovery_batches |o--|| users : "_id"
+    mfa_enrollments }o--|| users : "binding.user_id"
+    mfa_challenges }o--|| users : "binding.user_id"
+    mfa_challenges }o..o{ mfa_factors : "factors[].id for TOTP"
+    mfa_challenges }o..o| mfa_recovery_batches : "factors[].id for a recovery batch"
+    credential_acts }o--|| users : "user_id"
+    credential_acts }o..o| users : "actor for an authenticated account"
+```
+
+An issued challenge or pending enrolment carries no session. The service
+reserves attempts and checks expiry on every answer, even before the TTL
+monitor runs. Consumption, the TOTP counter or recovery-code change and the
+resulting credential writes commit together. The last code removes the
+batch. Until then its key must remain in the ring, even after the seed and
+the bootstrap verifiers have been re-sealed.
+
+The operation id identifies a retry across replicas. A majority read can
+confirm a completed change without issuing another session, password or
+batch. The record holds neither the request body nor the original response.
+An operation whose binding key has left the ring returns
+`idempotency_key_mismatch`. The provider history survives provider deletion
+so earlier account links remain interpretable.
+
+Policy edits replace one scope at its current revision. The same transaction
+appends the previous and new settings to the global revision sequence.
+Account timelines replay that history to preserve deadlines across absence.
+They also record the eligible credential versions for temporary holds.
+The fence documents serialize competing changes at shared scopes.
+
+An organization purge removes its policies, revision history and scope
+fences, including its teams. It removes only the corresponding deadlines,
+holds and warnings from each account. The account, its exemption and the
+global sequence survive. A failed cleanup leaves the team and organization
+identifiers available for the next sweep.
+
 ## Collections
 
 | collection | package | document struct | tenant field (values) | unique / TTL indexes | twin |
@@ -254,6 +429,18 @@ erDiagram
 | `memberships` | `pkg/identity` | `identity.Membership` | `team_id` — a team | `{user_id, team_id}` unique; `{team_id, role}` | none (cloud-only) |
 | `invitations` | `pkg/identity` | `identity.Invitation` | `team_id` — a team; an org invitation names one, defaulting to the org's primary team | `token_hash` unique partial on `$exists`; TTL `expires_at` at 0s; `{team_id, email}` | none (cloud-only) |
 | `oidc_links` | `pkg/identity` | `identity.OIDCLink` | none — platform-global | `{provider, provider_user_id}` unique; `user_id` | none (cloud-only) |
+| `mfa_policies` | `pkg/auth/mfa` | `Revision` | `_id` is `platform`, `org:<id>` or `team:<id>` | `scope.org_id`, no TTL | memory |
+| `mfa_policy_revisions` | `pkg/auth/mfa` | `historyEntry` | `change._id` identifies the setting scope | `{change._id, _id}`, no TTL | memory |
+| `mfa_policy_timelines` | `pkg/auth/mfa` | `Timeline` | one per account via `_id` | sparse indexes on `next_notice`, `levels.key`, `awards.setter`, `awards.at`, `warnings.scope`, no TTL | memory |
+| `mfa_policy_fences` | `pkg/auth/mfa` | write counter or sequence allocator | scope key or shared coordination row | `touch`, no TTL | memory |
+| `mfa_factors` | `pkg/auth/mfa` | `Factor` | account via `user_id` | `user_id`, no TTL | memory |
+| `mfa_recovery_batches` | `pkg/auth/mfa` | `RecoveryBatch` | one per account via `_id` | unique `batch_id`, no TTL | memory |
+| `mfa_enrollments` | `pkg/auth/mfa` | `flow` with a pending factor | `binding.user_id` | `{binding.user_id, binding.generation}` and TTL on `expires_at` | memory |
+| `mfa_challenges` | `pkg/auth/mfa` | `flow` with eligible choices | `binding.user_id` | `{binding.user_id, binding.generation}` and TTL on `expires_at` | memory |
+| `mfa_devices` | `pkg/auth/mfa` | `RememberedDevice` | account via `user_id` | `user_id` and `{user_id, key_id, digest}`, no TTL (expiry is judged on read) | memory |
+| `mfa_risk_marks` | `pkg/auth/mfa` | `riskMark` | one per account via `_id` | `_id` only, no TTL | memory |
+| `credential_acts` | `pkg/auth` | `actRecord` | target account via `user_id` | `user_id`, `actor` and TTL on `expires_at` (24 hours by default) | memory |
+| `mfa_provider_trust` | `pkg/auth` | provider history read by `mongoEvidence` | provider anchor | `_id` only | `MemoryEvidence` |
 | `sessions` | `pkg/auth` | `auth.Session` | none — the hash is the credential | `token_hash` unique; TTL `expires_at` at 0s; `{user_id, issued_at}`; `{user_id, lineage}` | none (cloud-only) |
 | `session_revocations` | `pkg/auth` | `auth.sessionRevocation` | none — `user_id` names the account | `_id` only, no TTL: no row is reaped | none (cloud-only) |
 | `password_resets` | `pkg/auth` | `auth.PasswordReset` | none — the hash is the credential | `token_hash` unique; TTL `expires_at` at 0s | none (cloud-only) |
@@ -268,6 +455,8 @@ erDiagram
 | `"external: GitHub teams"` | not a collection — GitHub's own roster | — | — | — | n/a (external) |
 
 ## Related
+
+- [ADR-191](../adr/191-a-session-carries-its-assurance-and-every-session-mint-passes-the-second-factor-gate.md) describes assurance and credential changes.
 
 - [cloud-architecture.md](../cloud-architecture.md) — the four multitenancy boundaries and the auth metrics; [cloud-backup.md](../cloud-backup.md) — what a selective restore of these collections must include.
 - [cloud-rest-api.md](../cloud-rest-api.md) — the credential kinds and the gate glossary these rows feed; [cloud-user.md](../cloud-user.md) — the end-user view of teams, invitations and PATs.

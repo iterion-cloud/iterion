@@ -45,8 +45,22 @@ export interface RunReport {
 // pkg/backend/cost: claw model strings carry a "provider/model" prefix,
 // while claude_code and codex bypass that and produce bare model ids.
 function providerOf(model: string, backend: string): string {
-  if (model.includes("/")) {
-    const head = model.split("/", 1)[0]?.toLowerCase().trim();
+  const slash = model.indexOf("/");
+  if (slash > 0) {
+    const rawHead = model.slice(0, slash);
+    if (rawHead === "acp" && slash < model.length - 1) {
+      // The two qualified ACP pairs spend a vendor key distinct from the
+      // "acp" route prefix; their qualification matches
+      // pkg/backend/modelroute.Parse and Route.ACPProvider exactly
+      // (case-sensitive prefix and wire). Unqualified specs fall through to
+      // the generic lowercase prefix bucket below rather than guessing a
+      // vendor.
+      const wire = model.slice(slash + 1);
+      if (wire === "claude-sonnet-4-6") return "anthropic";
+      if (wire === "gpt-5.4") return "openai";
+      return "acp";
+    }
+    const head = rawHead.toLowerCase().trim();
     if (head) return head;
   }
   const b = backend.toLowerCase();

@@ -181,17 +181,17 @@ function scanSource(path: string, src: string): Counts {
 // attributes outside the builders (none: each would load without the run's
 // expected birth).
 const EXPECTED: Record<string, Counts & { why: string }> = {
-  "/src/api/client.ts": { unguarded: 1, guarded: 1, src: 0, why: "session refresh; every request through sendRequest" },
+  "/src/api/stepUp.ts": { unguarded: 1, guarded: 0, src: 0, why: "single-use answer at fixed /me/mfa/step-up/verify with no run path" },
+  "/src/api/client.ts": { unguarded: 1, guarded: 0, src: 0, why: "session refresh" },
+  "/src/api/emailOTP.ts": { unguarded: 1, guarded: 0, src: 0, why: "email OTP send at fixed /auth/mfa/email-otp with no run path; never repeated" },
+  "/src/api/credentialAct.ts": { unguarded: 1, guarded: 2, src: 0, why: "status checks and guarded read and write dispatch, including retries" },
   "/src/lib/lostRuns.ts": { unguarded: 0, guarded: 1, src: 0, why: "runFetch" },
   "/src/hooks/useRunWebSocket.ts": { unguarded: 0, guarded: 1, src: 0, why: "the run socket" },
   "/src/components/Runs/RunShellPanel.tsx": { unguarded: 0, guarded: 1, src: 0, why: "the shell socket" },
   "/src/lib/cdpClient.ts": { unguarded: 0, guarded: 1, src: 0, why: "the CDP socket" },
-  "/src/api/auth.ts": { unguarded: 1, guarded: 0, src: 0, why: "auth endpoints" },
   "/src/api/bots.ts": { unguarded: 1, guarded: 0, src: 0, why: "bot uploads" },
-  "/src/api/byok.ts": { unguarded: 1, guarded: 0, src: 0, why: "key endpoints" },
   "/src/api/configShare.ts": { unguarded: 1, guarded: 0, src: 0, why: "share links" },
   "/src/api/memory.ts": { unguarded: 1, guarded: 0, src: 0, why: "memory documents" },
-  "/src/api/plugins.ts": { unguarded: 2, guarded: 0, src: 0, why: "plugin endpoints" },
   "/src/api/signOutMachine.ts": { unguarded: 1, guarded: 0, src: 0, why: "logout" },
   "/src/api/workspaceHandoff.ts": { unguarded: 1, guarded: 0, src: 0, why: "workspace handoffs: no run path; the body carries each run's birth" },
   "/src/api/ws.ts": { unguarded: 1, guarded: 0, src: 0, why: "the file-watcher socket (/api/ws)" },

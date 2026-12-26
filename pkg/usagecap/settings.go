@@ -3,7 +3,8 @@ package usagecap
 import (
 	"context"
 	"fmt"
-	"sync"
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
+
 	"time"
 )
 
@@ -87,7 +88,6 @@ type SettingsStore interface {
 // MemorySettingsStore is the in-process SettingsStore for tests and
 // local single-process wiring.
 type MemorySettingsStore struct {
-	mu  sync.RWMutex
 	rec *Settings
 }
 
@@ -95,9 +95,12 @@ type MemorySettingsStore struct {
 func NewMemorySettingsStore() *MemorySettingsStore { return &MemorySettingsStore{} }
 
 // GetSettings returns a copy of the record, or nil when unset.
-func (m *MemorySettingsStore) GetSettings(context.Context) (*Settings, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemorySettingsStore) GetSettings(ctx context.Context) (*Settings, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	if m.rec == nil {
 		return nil, nil
 	}
@@ -106,9 +109,18 @@ func (m *MemorySettingsStore) GetSettings(context.Context) (*Settings, error) {
 }
 
 // PutSettings replaces the record.
-func (m *MemorySettingsStore) PutSettings(_ context.Context, s Settings) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemorySettingsStore) PutSettings(ctx context.Context, s Settings) error {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	m.rec = &s
 	return nil
+}
+
+func (m *MemorySettingsStore) view(ctx context.Context) (*MemorySettingsStore, func(), error) {
+	return credentialtx.ViewContext(ctx, credentialtx.SharedMemory(), m, func() *MemorySettingsStore {
+		return &MemorySettingsStore{rec: m.rec}
+	}, func(v *MemorySettingsStore) { m.rec = v.rec })
 }

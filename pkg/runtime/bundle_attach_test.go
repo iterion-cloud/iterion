@@ -9,6 +9,8 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/bundle"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/mimesniff"
+	"github.com/iterion-cloud/iterion/pkg/mimesniff/mimesnifftest"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
@@ -196,5 +198,45 @@ func TestPromoteBundleAttachmentDefaults_NoAttachmentsDirIsANoopWhenTheWorkflowR
 	r, _ := rs.LoadRun(ctx, runID)
 	if len(r.Attachments) != 0 {
 		t.Errorf("nothing should have been promoted: %+v", r.Attachments)
+	}
+}
+
+// A bundle's default document is labelled by mimesniff like an upload: a
+// docx is a Word document, not the ZIP it is packed in.
+func TestPromoteBundleAttachmentDefaults_NamesAnOfficeDocument(t *testing.T) {
+	rs, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	runID := "run_docx"
+	if _, err := rs.CreateRun(ctx, runID, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	attachmentsDir := filepath.Join(t.TempDir(), "attachments")
+	if err := os.MkdirAll(attachmentsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(attachmentsDir, "spec.docx"),
+		mimesnifftest.OOXML(t, "word/document.xml", false), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b := &bundle.Bundle{
+		Dir:            filepath.Dir(attachmentsDir),
+		AttachmentsDir: attachmentsDir,
+		Manifest:       &bundle.Manifest{Attachments: map[string]string{"spec": "spec.docx"}},
+	}
+	wf := &ir.Workflow{Attachments: map[string]*ir.Attachment{
+		"spec": {Name: "spec", Type: ir.AttachmentFile},
+	}}
+	if err := promoteBundleAttachmentDefaults(ctx, rs, runID, wf, b, nil); err != nil {
+		t.Fatalf("promote: %v", err)
+	}
+	r, err := rs.LoadRun(ctx, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := r.Attachments["spec"]; got.MIME != mimesniff.DOCX || got.Sniffed != mimesniff.Zip {
+		t.Fatalf("record = %q / %q, want %q / %q", got.MIME, got.Sniffed, mimesniff.DOCX, mimesniff.Zip)
 	}
 }

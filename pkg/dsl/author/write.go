@@ -807,8 +807,10 @@ func (w *writer) ports(ports []*ast.PortDecl) *yaml.Node {
 		p.str("from", port.From)
 		if port.FileSpec != nil {
 			fp := w.props("contract.file")
-			fp.str("media_type", port.FileSpec.MediaType)
-			if port.FileSpec.MinBytes != 0 {
+			if port.FileSpec.HasMediaType() {
+				fp.set("media_type", str(port.FileSpec.MediaType))
+			}
+			if port.FileSpec.HasMinBytes() {
 				fp.set("min_bytes", intNode(port.FileSpec.MinBytes))
 			}
 			fp.str("schema", port.FileSpec.Schema)

@@ -4,9 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
+	"github.com/iterion-cloud/iterion/pkg/internal/storekit"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -367,7 +368,6 @@ type BoardBindingStore interface {
 // under one mutex — the suite that proves the Mongo store must prove this one
 // too, or the local path would be exempt from the contract it shares.
 type MemoryBoardBindingStore struct {
-	mu    sync.RWMutex
 	items map[string]BoardBinding
 }
 
@@ -375,12 +375,12 @@ func NewMemoryBoardBindingStore() *MemoryBoardBindingStore {
 	return &MemoryBoardBindingStore{items: make(map[string]BoardBinding)}
 }
 
-func (m *MemoryBoardBindingStore) Upsert(_ context.Context, b BoardBinding) error {
+func (m *MemoryBoardBindingStore) Upsert(ctx context.Context, b BoardBinding) error {
 	if err := b.Validate(); err != nil {
 		return err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, release := m.actionView(ctx)
+	defer release()
 	b.normalize(time.Now().UTC())
 	if prev, ok := m.items[b.TenantID]; ok {
 		b.CreatedAt = prev.CreatedAt
@@ -406,9 +406,9 @@ func (m *MemoryBoardBindingStore) Upsert(_ context.Context, b BoardBinding) erro
 	return nil
 }
 
-func (m *MemoryBoardBindingStore) SaveStatusVocabulary(_ context.Context, tenantID string, v StatusVocabulary) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryBoardBindingStore) SaveStatusVocabulary(ctx context.Context, tenantID string, v StatusVocabulary) error {
+	m, release := m.actionView(ctx)
+	defer release()
 	b, ok := m.items[tenantID]
 	if !ok {
 		return ErrBoardBindingNotFound
@@ -419,12 +419,12 @@ func (m *MemoryBoardBindingStore) SaveStatusVocabulary(_ context.Context, tenant
 	return nil
 }
 
-func (m *MemoryBoardBindingStore) MarkDegraded(_ context.Context, tenantID, reason string) error {
+func (m *MemoryBoardBindingStore) MarkDegraded(ctx context.Context, tenantID, reason string) error {
 	if strings.TrimSpace(reason) == "" {
 		return errors.New("forge: board binding: a degradation needs a reason")
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, release := m.actionView(ctx)
+	defer release()
 	b, ok := m.items[tenantID]
 	if !ok {
 		return ErrBoardBindingNotFound
@@ -436,9 +436,9 @@ func (m *MemoryBoardBindingStore) MarkDegraded(_ context.Context, tenantID, reas
 	return nil
 }
 
-func (m *MemoryBoardBindingStore) ClearDegraded(_ context.Context, tenantID string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryBoardBindingStore) ClearDegraded(ctx context.Context, tenantID string) error {
+	m, release := m.actionView(ctx)
+	defer release()
 	b, ok := m.items[tenantID]
 	if !ok {
 		return ErrBoardBindingNotFound
@@ -449,12 +449,12 @@ func (m *MemoryBoardBindingStore) ClearDegraded(_ context.Context, tenantID stri
 	return nil
 }
 
-func (m *MemoryBoardBindingStore) MarkSyncConflict(_ context.Context, tenantID, reason string) error {
+func (m *MemoryBoardBindingStore) MarkSyncConflict(ctx context.Context, tenantID, reason string) error {
 	if strings.TrimSpace(reason) == "" {
 		return errors.New("forge: board binding: a sync conflict needs a reason")
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, release := m.actionView(ctx)
+	defer release()
 	b, ok := m.items[tenantID]
 	if !ok {
 		return ErrBoardBindingNotFound
@@ -466,9 +466,9 @@ func (m *MemoryBoardBindingStore) MarkSyncConflict(_ context.Context, tenantID, 
 	return nil
 }
 
-func (m *MemoryBoardBindingStore) ClearSyncConflict(_ context.Context, tenantID string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryBoardBindingStore) ClearSyncConflict(ctx context.Context, tenantID string) error {
+	m, release := m.actionView(ctx)
+	defer release()
 	b, ok := m.items[tenantID]
 	if !ok {
 		return ErrBoardBindingNotFound
@@ -479,9 +479,9 @@ func (m *MemoryBoardBindingStore) ClearSyncConflict(_ context.Context, tenantID 
 	return nil
 }
 
-func (m *MemoryBoardBindingStore) GetByTenant(_ context.Context, tenantID string) (BoardBinding, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryBoardBindingStore) GetByTenant(ctx context.Context, tenantID string) (BoardBinding, error) {
+	m, release := m.actionView(ctx)
+	defer release()
 	b, ok := m.items[tenantID]
 	if !ok {
 		return BoardBinding{}, ErrBoardBindingNotFound
@@ -490,9 +490,9 @@ func (m *MemoryBoardBindingStore) GetByTenant(_ context.Context, tenantID string
 	return b, nil
 }
 
-func (m *MemoryBoardBindingStore) Delete(_ context.Context, tenantID string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryBoardBindingStore) Delete(ctx context.Context, tenantID string) error {
+	m, release := m.actionView(ctx)
+	defer release()
 	if _, ok := m.items[tenantID]; !ok {
 		return ErrBoardBindingNotFound
 	}
@@ -500,15 +500,15 @@ func (m *MemoryBoardBindingStore) Delete(_ context.Context, tenantID string) err
 	return nil
 }
 
-func (m *MemoryBoardBindingStore) ListAll(_ context.Context) ([]BoardBinding, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryBoardBindingStore) ListAll(ctx context.Context) ([]BoardBinding, error) {
+	m, release := m.actionView(ctx)
+	defer release()
 	return m.snapshot(func(BoardBinding) bool { return true }), nil
 }
 
-func (m *MemoryBoardBindingStore) DueBindings(_ context.Context, now time.Time) ([]BoardBinding, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryBoardBindingStore) DueBindings(ctx context.Context, now time.Time) ([]BoardBinding, error) {
+	m, release := m.actionView(ctx)
+	defer release()
 	return m.snapshot(func(b BoardBinding) bool {
 		due := b.DueAt()
 		return !due.IsZero() && !due.After(now)
@@ -529,9 +529,9 @@ func (m *MemoryBoardBindingStore) snapshot(keep func(BoardBinding) bool) []Board
 	return out
 }
 
-func (m *MemoryBoardBindingStore) ClaimSync(_ context.Context, tenantID string, seen, at time.Time, owner string) (bool, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryBoardBindingStore) ClaimSync(ctx context.Context, tenantID string, seen, at time.Time, owner string) (bool, error) {
+	m, release := m.actionView(ctx)
+	defer release()
 	b, ok := m.items[tenantID]
 	if !ok {
 		return false, ErrBoardBindingNotFound
@@ -553,9 +553,9 @@ func (m *MemoryBoardBindingStore) ClaimSync(_ context.Context, tenantID string, 
 	return true, nil
 }
 
-func (m *MemoryBoardBindingStore) ReleaseSync(_ context.Context, tenantID, owner string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryBoardBindingStore) ReleaseSync(ctx context.Context, tenantID, owner string) error {
+	m, release := m.actionView(ctx)
+	defer release()
 	b, ok := m.items[tenantID]
 	if !ok {
 		return ErrBoardBindingNotFound
@@ -866,4 +866,10 @@ func (s *MongoBoardBindingStore) find(ctx context.Context, filter bson.M) ([]Boa
 		out[i].hydrate()
 	}
 	return out, nil
+}
+
+func (m *MemoryBoardBindingStore) actionView(ctx context.Context) (*MemoryBoardBindingStore, func()) {
+	return credentialtx.View(ctx, credentialtx.SharedMemory(), m, func() *MemoryBoardBindingStore {
+		return &MemoryBoardBindingStore{items: storekit.Snapshot(m.items)}
+	}, func(v *MemoryBoardBindingStore) { m.items = v.items })
 }

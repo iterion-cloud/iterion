@@ -133,6 +133,15 @@ func runSandboxDoctorBasic(p *Printer) error {
 	if driverErr != nil {
 		report["driver_error"] = driverErr.Error()
 	}
+	// The same gate the claw binary bind-mount applies: a binary the Linux
+	// container cannot exec is not mounted, and the image's own iterion runs.
+	var mountErr error
+	if hostBin != "" {
+		mountErr = iterruntime.CheckEngineBinaryMountable(hostBin)
+	}
+	if mountErr != nil {
+		report["iterion_binary_not_mounted"] = mountErr.Error()
+	}
 
 	if p.Format == OutputJSON {
 		p.JSON(report)
@@ -158,6 +167,9 @@ func runSandboxDoctorBasic(p *Printer) error {
 	p.Line("    post create    : %v", caps.SupportsPostCreate)
 	p.Line("    remote user    : %v", caps.SupportsRemoteUser)
 	p.Line("  iterion binary      : %s (%s)", binPath, binLink)
+	if mountErr != nil {
+		p.Line("  not mounted         : %v", mountErr)
+	}
 	if w := staticBinaryWarning(binPath, binLink); w != "" {
 		p.Blank()
 		p.write(w)

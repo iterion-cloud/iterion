@@ -42,7 +42,14 @@ func (s *Store) ParkResumePauseHandoff(ctx context.Context, runID, handoffID, re
 			cp,
 		}}
 	}
-	return s.updateResumePauseHandoff(ctx, "park", resumePauseHandoffFilter(runID, handoffID, store.RunStatusRunning), set, nil)
+	filter := resumePauseHandoffFilter(runID, handoffID, store.RunStatusRunning)
+	if owner, fenced := store.ModelCheckpointOwner(ctx); fenced {
+		if owner.RunID != runID || owner.Epoch == "" {
+			return false, nil
+		}
+		filter["execution_epoch"] = owner.Epoch
+	}
+	return s.updateResumePauseHandoff(ctx, "park", filter, set, nil)
 }
 
 func (s *Store) ReclaimResumePauseHandoff(ctx context.Context, runID, oldID, newID string, expectedStatus store.RunStatus, expectedVersion int64, queuedAt time.Time) (bool, error) {
@@ -50,6 +57,7 @@ func (s *Store) ReclaimResumePauseHandoff(ctx context.Context, runID, oldID, new
 		return false, err
 	}
 	filter := resumePauseHandoffFilter(runID, oldID, expectedStatus)
+	requireNoModelEffects(filter)
 	filter["version"] = expectedVersion
 	if expectedStatus == store.RunStatusQueued {
 		filter["queued_at"] = queuedAt
@@ -62,6 +70,7 @@ func (s *Store) ReclaimResumePauseHandoff(ctx context.Context, runID, oldID, new
 		}
 		filter["$and"] = bson.A{correctionEpochFilter(claim.ExpectedEpoch)}
 		set["execution_epoch"] = bson.M{"$literal": claim.NextEpoch}
+		set["execution_grant_epoch"] = bson.M{"$literal": claim.NextEpoch}
 	}
 	return s.updateResumePauseHandoff(ctx, "reclaim", filter, set, nil)
 }
@@ -92,7 +101,16 @@ func (s *Store) updateResumePauseHandoff(ctx context.Context, op string, filter,
 	if s.afterRunMetadataPrepare != nil {
 		s.afterRunMetadataPrepare(id)
 	}
-	res, err := s.runs.UpdateOne(ctx, guard.filter(ctx, filter), versionRunUpdate(statusTransitionPipeline(set)))
+	runs := s.runs
+	if op == "finish" || op == "replace" {
+		if key, ok := fenceModelEffect(ctx, id, cp, filter); !ok {
+			return false, nil
+		} else if key != "" {
+			set[key] = "$$REMOVE"
+			runs = s.majorityRuns()
+		}
+	}
+	res, err := runs.UpdateOne(ctx, guard.filter(ctx, filter), versionRunUpdate(statusTransitionPipeline(set)))
 	if err != nil {
 		return false, fmt.Errorf("store/mongo: %s resume pause handoff for run %s: %w", op, filter["_id"], err)
 	}

@@ -14,6 +14,7 @@
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "wouter";
+import MfaExemption from "./MfaExemption";
 
 import {
   eraseAdminUser,
@@ -127,6 +128,7 @@ export default function UserDrawer({
       ) : (
         <>
           <IdentitySection detail={detail} />
+          <MfaExemption userID={detail.user.id} email={detail.user.email} />
           <OrgsSection detail={detail} busy={busy} run={run} confirm={confirm} />
           <TeamsSection detail={detail} busy={busy} run={run} confirm={confirm} />
           <ErasureSection detail={detail} busy={busy} confirm={confirm} onErase={eraseNow} />
@@ -245,6 +247,12 @@ function IdentitySection({ detail }: { detail: AdminUserDetail }) {
     // why Identity/Organizations/Teams all sit at this level (RGAA 9.1).
     <section className="space-y-3 mb-5">
       <h3 className="font-medium">Identity</h3>
+
+      {!erased && user.recovery_pending && (
+        <InlineBanner tone="warning" layout="inline" title="Recovery pending">
+          A sign-in method still relies on email recovery. Verify the account owner before resetting access.
+        </InlineBanner>
+      )}
 
       {unplaced && (
         <InlineBanner tone="warning" layout="inline" title="This account belongs to nothing">

@@ -31,11 +31,11 @@ func (g *gatedReconcileStore) ListRuns(ctx context.Context) ([]string, error) {
 	return g.RunStore.ListRuns(ctx)
 }
 
-func (g *gatedReconcileStore) UpdateRunStatusCoded(ctx context.Context, id string, status store.RunStatus, runErr string, code store.FailureCode) error {
+func (g *gatedReconcileStore) UpdateRunOutcome(ctx context.Context, id string, status store.RunStatus, runErr string, meta store.RunOutcomeMeta, from []store.RunStatus) (bool, error) {
 	if g.stopped.Load() {
 		g.lateWrite.Store(true)
 	}
-	return g.RunStore.UpdateRunStatusCoded(ctx, id, status, runErr, code)
+	return g.RunStore.UpdateRunOutcome(ctx, id, status, runErr, meta, from)
 }
 
 // TestStopWaitsForInFlightReconcile: Stop must not return while the

@@ -2,6 +2,7 @@ package server
 
 import (
 	"crypto/subtle"
+	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -55,18 +56,15 @@ func (s *Server) handleStartGitHubManifest(w http.ResponseWriter, r *http.Reques
 		httpError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	if err := s.forgeStates.put(forgePending{
+	if !s.startForgeFlow(w, r, &state, forgeManifest, forgePending{
 		State: state, Provider: forge.ProviderGitHub, ForgeBaseURL: baseURL,
 		TenantID: teamID, UserID: id.UserID, AgentBinding: binding,
 		NextURL: safeNext(req.Next), SecurityReadOnly: req.SecurityReadOnly,
 		IssuedAt: time.Now().UTC(),
-	}); err != nil {
-		if s.logger != nil {
-			s.logger.Error("forge connect: %v", err)
-		}
-		httpError(w, http.StatusBadGateway, "could not persist OAuth state — try again")
+	}, forge.ForgeOAuthApp{}, forge.Connection{}) {
 		return
 	}
+
 	s.setForgeAgentBindingCookie(w, binding)
 
 	home := strings.TrimRight(s.cfg.PublicURL, "/")
@@ -123,6 +121,10 @@ func (s *Server) handleGitHubManifestCallback(w http.ResponseWriter, r *http.Req
 			return
 		}
 	}
+	r, ok = s.resumeForgeFlow(w, r, pending, forgeManifest)
+	if !ok {
+		return
+	}
 	conv, err := forgegithub.ConvertManifest(r.Context(), s.forgeHTTPClient(), pending.ForgeBaseURL, code)
 	if err != nil {
 		httpError(w, http.StatusBadGateway, "%v", err)
@@ -152,9 +154,13 @@ func (s *Server) handleGitHubManifestCallback(w http.ResponseWriter, r *http.Req
 	// Capture the App slug + private key (conv.PEM) so the App can be INSTALLED
 	// (least-privilege github_app), not only OAuth-authorized.
 	app, err := s.createForgeOAuthApp(r, pending.TenantID, pending.UserID, forge.ProviderGitHub, pending.ForgeBaseURL, conv.ClientID, conv.ClientSecret, strconv.FormatInt(conv.ID, 10), true, "github_manifest",
-		githubAppFacts{ManageURL: manageURL, Slug: conv.Slug, PrivateKeyPEM: conv.PEM, OwnerLogin: conv.Owner.Login,
+		githubAppFacts{Pending: &pending, ManageURL: manageURL, Slug: conv.Slug, PrivateKeyPEM: conv.PEM, OwnerLogin: conv.Owner.Login,
 			SecurityReadOnly: pending.SecurityReadOnly})
 	if err != nil {
+		if errors.Is(err, auth.ErrCredentialNotDurable) {
+			httpError(w, http.StatusServiceUnavailable, "recording the GitHub App was not confirmed — check the team and %s before deleting or retrying", manageURL)
+			return
+		}
 		// The App EXISTS on GitHub by now, and its private key was returned
 		// once and is gone with this request. Name where to delete it, or the
 		// operator retries and leaves one more orphan behind each time.
@@ -162,6 +168,12 @@ func (s *Server) handleGitHubManifestCallback(w http.ResponseWriter, r *http.Req
 			"the GitHub App %q was created but could not be recorded: %v — delete it at %s, then retry",
 			conv.Slug, err, manageURL)
 		return
+	}
+	if pending.Origin != nil {
+		if _, err := s.authSvc.CheckStarter(r.Context(), pending.Origin.Starter); err != nil {
+			s.authError(w, r, err)
+			return
+		}
 	}
 	target := pending.NextURL
 	if target == "" {

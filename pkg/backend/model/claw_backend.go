@@ -34,6 +34,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/backend/permission"
 	"github.com/iterion-cloud/iterion/pkg/backend/rewrite"
 	"github.com/iterion-cloud/iterion/pkg/backend/tool"
+	"github.com/iterion-cloud/iterion/pkg/errtrack"
 	"github.com/iterion-cloud/iterion/pkg/internal/proc"
 	"github.com/iterion-cloud/iterion/pkg/knowledge"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
@@ -110,9 +111,21 @@ func WithMemoryStore(ms knowledge.MemoryStore) ClawBackendOption {
 // as consumed, Drain returns any new operator-typed texts to inject
 // before the next LLM call. Both run cooperatively at safe
 // boundaries — never mid-stream.
+//
+// Drain may return texts together with an error: those texts are
+// already marked delivered and the caller must inject them; the error
+// says the inbox could not be read to the end. What it could not deliver
+// is still queued, except a row whose delivery write may have landed
+// and whose re-read also failed: that row may be left delivered and not
+// returned (store.DrainPendingMessagesForNode). An empty result with a
+// nil error is the only proof of an empty inbox. Consume reports an
+// acknowledgement it could not write; the hook keeps those IDs and
+// retries them on the next Consume. The end-of-turn drain retries a
+// failed acknowledgement within its window; one still failing when the
+// turn closes leaves its rows delivered.
 type InboxHook interface {
-	Consume(ctx context.Context)
-	Drain(ctx context.Context) []string
+	Consume(ctx context.Context) error
+	Drain(ctx context.Context) ([]string, error)
 }
 
 // InboxBinder constructs a per-run InboxHook. The runtime supplies a
@@ -149,7 +162,10 @@ func (b *StoreInboxBinder) Bind(ctx context.Context, runID string) InboxHook {
 	}
 	binding, bound := store.RunDataBindingFrom(ctx)
 	scoped, _ := b.Store.(store.ScopedQueuedInboxVersioner)
+	window, windowErr := inboxFinalDrainWindow()
 	return &storeInboxHook{
+		drainWindow:     window,
+		drainWindowErr:  windowErr,
 		binding:         binding,
 		bound:           bound,
 		scopedVersioner: scoped,
@@ -185,23 +201,34 @@ type storeInboxHook struct {
 	lastDelivered   []string
 	lastVersion     uint64
 	versionSeen     bool
+	// drainWindow is InboxFinalDrainWindowEnv read at Bind; drainWindowErr
+	// its refusal.
+	drainWindow    time.Duration
+	drainWindowErr error
+}
+
+// FinalDrainWindow is the end-of-turn retry window read at Bind.
+func (h *storeInboxHook) FinalDrainWindow() (time.Duration, error) {
+	return h.drainWindow, h.drainWindowErr
 }
 
 // Drain transitions queued→delivered and returns texts in FIFO order.
 // When the underlying store implements QueuedInboxVersioner the hook
 // fast-skips loading the JSONL when the counter is unchanged — the
 // common case for a busy tool loop on a run with no queued messages.
-func (h *storeInboxHook) Drain(ctx context.Context) []string {
+// The counter is recorded only after a drain that read the inbox to the
+// end, so a failed drain is retried at the same version.
+func (h *storeInboxHook) Drain(ctx context.Context) ([]string, error) {
 	ctx, err := h.operationContext(ctx)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("inbox of run %s: %w", h.runID, err)
 	}
 	var version uint64
 	versioned := false
 	if h.scopedVersioner != nil {
 		version, err = h.scopedVersioner.QueuedInboxVersionContext(ctx, h.runID)
 		if err != nil {
-			return nil
+			return nil, fmt.Errorf("inbox of run %s: read the inbox version: %w", h.runID, err)
 		}
 		versioned = true
 	} else if _, bound := store.RunDataBindingFrom(ctx); !bound && h.versioner != nil {
@@ -209,19 +236,17 @@ func (h *storeInboxHook) Drain(ctx context.Context) []string {
 		versioned = true
 	}
 	if versioned && h.versionSeen && version == h.lastVersion {
-		return nil
+		return nil, nil
 	}
 	texts, ids, err := store.DrainPendingForNode(ctx, h.store, h.publish, h.runID, h.activeNode)
+	h.lastDelivered = append(h.lastDelivered, ids...)
 	if err != nil {
-		return nil
+		return texts, fmt.Errorf("inbox of run %s: %w", h.runID, err)
 	}
 	if versioned {
 		h.lastVersion, h.versionSeen = version, true
 	}
-	if len(ids) > 0 {
-		h.lastDelivered = ids
-	}
-	return texts
+	return texts, nil
 }
 
 // operationContext keeps the Bind-time observation but the current operation's
@@ -239,17 +264,22 @@ func (h *storeInboxHook) operationContext(ctx context.Context) (context.Context,
 	return ctx, nil
 }
 
-// Consume marks the previously-drained messages as consumed.
-func (h *storeInboxHook) Consume(ctx context.Context) {
+// Consume marks the previously-drained messages as consumed. The IDs
+// whose acknowledgement failed stay pending for the next Consume.
+func (h *storeInboxHook) Consume(ctx context.Context) error {
+	if len(h.lastDelivered) == 0 {
+		return nil
+	}
 	ctx, err := h.operationContext(ctx)
 	if err != nil {
-		return
+		return fmt.Errorf("inbox of run %s: %w", h.runID, err)
 	}
-	if len(h.lastDelivered) == 0 {
-		return
+	unacked, err := store.MarkConsumed(ctx, h.store, h.publish, h.runID, h.lastDelivered)
+	h.lastDelivered = unacked
+	if err != nil {
+		return fmt.Errorf("inbox of run %s: %w", h.runID, err)
 	}
-	store.MarkConsumed(ctx, h.store, h.publish, h.runID, h.lastDelivered)
-	h.lastDelivered = nil
+	return nil
 }
 
 // ClawBackendOption configures a ClawBackend at construction time.
@@ -278,6 +308,88 @@ func NewClawBackend(registry *Registry, hk EventHooks, retry RetryPolicy, opts .
 // `tool_max_steps:`.
 const DefaultClawToolMaxSteps = 5
 
+// ErrForkReplayDropsCommandNarrowing refuses a run fork's replay on a node
+// that holds the `command` tool: the fork does not carry the workspace
+// command narrowing (#1717) the parent may have applied before the fork
+// point, since turn checkpoints do not record the CommandScope. Execute
+// returns it before any model request.
+var ErrForkReplayDropsCommandNarrowing = errors.New("the node holds the `command` tool and a run fork cannot carry the workspace command narrowing its parent may have applied before the fork point: the replay is refused")
+
+// ForkReplayRefusal is a run fork's replay claw refuses before any model
+// request: the conversation the fork pins does not replay as is
+// (checkForkReplayConversation), the node holds the `command` tool
+// (ErrForkReplayDropsCommandNarrowing), or its persisted session is handed no
+// pending call (sanitizeClawPersistResume). The refusal is the resume spec's,
+// not the route's: every route of the node's chain is handed the same pinned
+// conversation or none, and a route handed none runs the node from its
+// prompt and redoes the parent's work before the fork point. So the chain
+// stops on it (dispatchChain), the engine records it as RESUME_INVALID
+// (runtime.ClassifyError) with the remedy its Kind names
+// (runtime.ForkReplayRemedy), and no automatic resume re-drives it. It
+// crosses the sandbox runner typed (delegate.IOResult.ForkReplayRefusal).
+type ForkReplayRefusal struct {
+	// Kind says what was refused, and so whether a fork at another turn of
+	// the node can be replayed.
+	Kind ForkReplayRefusalKind
+	// Err says what was refused: the backend's own words, or the runner's
+	// relayed text on the sandbox path.
+	Err error
+}
+
+// ForkReplayRefusalKind names what a run fork's replay was refused on.
+type ForkReplayRefusalKind string
+
+const (
+	// ForkReplayConversation: the conversation pinned at the fork's turn does
+	// not replay as is. A fork at another turn of the node pins another one.
+	ForkReplayConversation ForkReplayRefusalKind = "conversation"
+	// ForkReplayCommandTool: the node holds the `command` tool. Every turn of
+	// the node is refused.
+	ForkReplayCommandTool ForkReplayRefusalKind = "command_tool"
+	// ForkReplayPersistedSession: the node's session is `persist`. Every turn
+	// of the node is refused, at the task's build, launcher-side.
+	ForkReplayPersistedSession ForkReplayRefusalKind = "persisted_session"
+)
+
+// RaisedByTheBackend reports whether k is a refusal ClawBackend.Execute
+// raises, the only kinds a sandbox runner can relay: the persisted
+// session's is raised at the task's build, before any crossing.
+func (k ForkReplayRefusalKind) RaisedByTheBackend() bool {
+	return k == ForkReplayConversation || k == ForkReplayCommandTool
+}
+
+func (e *ForkReplayRefusal) Error() string {
+	if e.Err == nil {
+		return "run fork replay refused"
+	}
+	return e.Err.Error()
+}
+
+func (e *ForkReplayRefusal) Unwrap() error { return e.Err }
+
+// IsForkReplayRefusal reports whether err's chain carries a ForkReplayRefusal.
+func IsForkReplayRefusal(err error) bool {
+	var refusal *ForkReplayRefusal
+	return errors.As(err, &refusal)
+}
+
+// ForkReplayRefusalKindOf is the Kind of the ForkReplayRefusal err's chain
+// carries, "" when it carries none.
+func ForkReplayRefusalKindOf(err error) ForkReplayRefusalKind {
+	var refusal *ForkReplayRefusal
+	if !errors.As(err, &refusal) {
+		return ""
+	}
+	return refusal.Kind
+}
+
+// carriesForkPin reports whether task replays a run fork's conversation: one
+// with no pending call to answer. Only such a task can meet a
+// ForkReplayRefusal from ClawBackend.Execute.
+func carriesForkPin(task delegate.Task) bool {
+	return len(task.ResumeConversation) > 0 && task.ResumePendingToolUseID == ""
+}
+
 // Execute implements delegate.Backend.
 //
 // Tokens and CostUSD cover requests made by this invocation, including its
@@ -302,6 +414,48 @@ func (b *ClawBackend) Execute(ctx context.Context, task delegate.Task) (result d
 	// keys the in-container list by the scope this launcher sends across
 	// the IPC (delegate.IOTask.TodoScope) — a runner left to compute its
 	// own would fall back to the workspace and share it across branches.
+	//
+	// Take the ACP retry prefix once, before entering any nested execution:
+	// a nested execution runs under the cleared key and owns its progress.
+	progress, shared := ctx.Value(acpProgressKey{}).(*acpToolProgress)
+	if shared {
+		ctx = context.WithValue(ctx, acpProgressKey{}, nil)
+	}
+	acpModel := modelroute.Parse(task.Model).Provider == modelroute.ACP
+	if acpModel && !shared {
+		progress = &acpToolProgress{}
+	}
+	ctx = context.WithValue(ctx, acpEffectKey{}, progress)
+	if acpModel {
+		defer func() {
+			if task.Sandbox != nil {
+				// The loop ran in the runner process: adopt what crossed.
+				if result.ToolExecuted != nil {
+					if *result.ToolExecuted {
+						progress.effect.Store(true)
+					}
+				} else if result.ToolTurns > 0 {
+					// A runner that predates the report: count a completed
+					// tool turn as an effect.
+					progress.effect.Store(true)
+				}
+			}
+			if err != nil && progress.effect.Load() && len(progress.messages) == 0 {
+				// A retry continues only from a conversation it can replay:
+				// the host's mirror seed for another process, or a history
+				// this invocation kept in memory.
+				replayable := false
+				if task.Sandbox != nil {
+					replayable = len(b.sessionSeedForCrossing(ctx, task).replay) > 0
+				}
+				if !replayable {
+					progress.stopped.Store(true)
+				}
+			}
+			executed := progress.effect.Load()
+			result.ToolExecuted = &executed
+		}()
+	}
 	task = withClawTodoScope(ctx, task)
 	// The value contract the answer is read under (ADR-181 P9b): the task's,
 	// which the executor stamped from the node's context and the sandboxed
@@ -601,7 +755,7 @@ func (b *ClawBackend) Execute(ctx context.Context, task delegate.Task) (result d
 	// supported matrix — claw-code-go does NOT clamp on its own, so a
 	// recipe asking for "max" on an OpenAI model would otherwise reach
 	// the API with an unsupported value and bounce as 400.
-	if effort := coerceEffortForModel(task.ReasoningEffort, route.CapabilityID()); effort != "" {
+	if effort := coerceEffortForRoute(task.ReasoningEffort, route); effort != "" {
 		opts.ProviderOptions = providerOptsForNode(effort)
 	}
 
@@ -713,8 +867,40 @@ func (b *ClawBackend) Execute(ctx context.Context, task delegate.Task) (result d
 		if err := decoder.Decode(&prior); err != nil {
 			return delegate.Result{}, fmt.Errorf("claw backend: decode resume conversation: %w", err)
 		}
+		// A run fork pins the conversation a captured tool round left
+		// (runview's forkCheckpoint): the request the next model call is
+		// made from, with no call awaiting an answer and so no pending
+		// tool_use ID. It is replayed as it stands. Any other conversation
+		// without that ID is refused.
+		//
+		// The fork carries no workspace command narrowing (#1717): turn
+		// checkpoints do not record the CommandScope. A node that holds the
+		// `command` tool may have narrowed its tools before the fork point,
+		// and a replay under the full tool set would hand the child tools
+		// its parent had lost there, so it is refused before any request.
+		//
+		// The child is free to answer: checkForkReplayConversation accepts
+		// only a conversation that closes on a completed tool round, so the
+		// invocation that captured it had called a tool. On a native model
+		// any call frees the loop from the forced first tool call, whatever
+		// its result (GenerateTextDirect counts the calls); forced, the
+		// child would be made to call a tool where the parent was not. On a
+		// route that requires the tool by instruction (an always-thinking
+		// model, or a forced choice the gateway's grammar refused) only a
+		// tool that started frees it (OnToolStarted), and the transcript
+		// cannot tell a tool that ran
+		// and failed from a call that started none, such as one naming an
+		// unknown tool: both are error results. The child is freed in both
+		// cases, so it answers at once where a parent whose only calls
+		// started no tool stayed bound to run one.
 		if task.ResumePendingToolUseID == "" {
-			return delegate.Result{}, fmt.Errorf("claw backend: resume conversation set but pending tool_use ID is empty")
+			if err := checkForkReplayConversation(prior); err != nil {
+				return delegate.Result{}, &ForkReplayRefusal{Kind: ForkReplayConversation, Err: fmt.Errorf("claw backend: node %q: resume conversation names no pending tool_use ID and does not replay as is: %w", task.NodeID, err)}
+			}
+			if task.ResumeCommandNarrowing == nil && holdsAny(task.ToolDefs, map[string]bool{tool.CommandToolName: true}) {
+				return delegate.Result{}, &ForkReplayRefusal{Kind: ForkReplayCommandTool, Err: fmt.Errorf("claw backend: node %q: %w", task.NodeID, ErrForkReplayDropsCommandNarrowing)}
+			}
+			opts.resumedToolResult = true
 		}
 
 		resultText := task.ResumeAnswer
@@ -735,12 +921,14 @@ func (b *ClawBackend) Execute(ctx context.Context, task delegate.Task) (result d
 		// exact bytes (the held claim spends on a match, defers to a fresh
 		// pause on any difference) — so a container that holds no claim
 		// still tells the model the truth about the operator's answer.
-		if name, _, ok := findPendingToolUse(prior, task.ResumePendingToolUseID); ok &&
-			!permission.IsInfrastructureTool(name) && task.Permission.Enabled() {
-			resultText, isErr = resumeAnswerToolResult(task.ResumeAnswer, sandboxApprovalForwarderFrom(ctx) != nil)
+		if name, _, ok := findPendingToolUse(prior, task.ResumePendingToolUseID); ok {
+			opts.resumedToolResult = approval == nil && name == "ask_user" && task.ResumeAnswer != ""
+			if !permission.IsInfrastructureTool(name) && task.Permission.Enabled() {
+				resultText, isErr = resumeAnswerToolResult(task.ResumeAnswer, sandboxApprovalForwarderFrom(ctx) != nil)
+			}
 		}
 
-		if approval == nil {
+		if approval == nil && task.ResumePendingToolUseID != "" {
 			prior = append(prior, api.Message{
 				Role: "user",
 				Content: []api.ContentBlock{api.ToolResult{
@@ -861,9 +1049,11 @@ func (b *ClawBackend) Execute(ctx context.Context, task delegate.Task) (result d
 	// function with the forwarded task, so an in-container child is bounded
 	// by the same node.
 	ctx = WithParentLoop(ctx, ParentLoop{
-		Model:    task.Model,
-		Tools:    opts.Tools,
-		MaxSteps: opts.MaxSteps,
+		Model:           task.Model,
+		MaxTokens:       opts.MaxTokens,
+		ReasoningEffort: reasoningEffortOf(opts),
+		Tools:           opts.Tools,
+		MaxSteps:        opts.MaxSteps,
 		// WorkDir is where a file-backed subagent resolves from (#1714); the
 		// sandboxed runner's re-entry fills it from the forwarded task, so an
 		// in-container child reads the same workspace.
@@ -912,6 +1102,19 @@ func (b *ClawBackend) Execute(ctx context.Context, task delegate.Task) (result d
 	if b.inbox != nil {
 		if runID := RunIDFromContext(ctx); runID != "" {
 			opts.Inbox = b.inbox.Bind(ctx, runID)
+			// A misread window is refused before the first model call:
+			// later, the turn's tools have run and its model call is
+			// billed, and the end-of-turn drain could only fail it.
+			if w, ok := opts.Inbox.(inboxDrainWindower); ok {
+				if _, err := w.FinalDrainWindow(); err != nil {
+					return delegate.Result{}, fmt.Errorf("claw backend: node %q: %w", task.NodeID, err)
+				}
+			}
+			opts.OnInboxFailure = func(err error) {
+				if b.logger != nil {
+					b.logger.Warn("[%s#%d/claw] operator inbox: %v", task.NodeID, task.Iteration, err)
+				}
+			}
 		}
 	}
 
@@ -982,6 +1185,21 @@ func (b *ClawBackend) Execute(ctx context.Context, task delegate.Task) (result d
 		}
 	}
 
+	// The tool-step budget the node execution shares (claw_step_budget.go):
+	// pinned once the loop's tools are final — codemode adds its own — so the
+	// first pass, every retryLoop attempt and the tool-use nudge are each
+	// charged the turns their conversation holds after the anchor the
+	// execution started from, carried here by a retry of the execution. A
+	// tool-less execution pins an empty one so a nested call never reads its
+	// caller's.
+	stepBudget := &toolStepBudget{progress: progress}
+	if len(opts.Tools) > 0 {
+		stepBudget = newToolStepBudget(opts.MaxSteps, task.ToolTurnsAnchor)
+		stepBudget.sessKey = taskSessionKey(task)
+		stepBudget.progress = progress
+	}
+	ctx = withToolStepBudget(ctx, stepBudget)
+
 	if approval != nil {
 		pending, err := pendingClawApproval(task.ResumeConversation, task.ResumePendingToolUseID)
 		if err != nil || pending.Name != approval.toolName || len(opts.Messages) == 0 {
@@ -994,12 +1212,15 @@ func (b *ClawBackend) Execute(ctx context.Context, task delegate.Task) (result d
 		if err != nil {
 			return delegate.Result{}, fmt.Errorf("claw backend: %w", err)
 		}
-		dispatcher, dispatchCtx := newToolDispatcher(imagesCtx, buildToolMap(opts.Tools), opts.OnToolStarted, opts.OnToolCall, opts.Hooks, opts.MaterializeSecrets, opts.Permission)
+		dispatcher, dispatchCtx := newToolDispatcher(imagesCtx, buildToolMap(opts.Tools), opts.OnToolStarted, opts.toolCallObserver(), opts.Hooks, opts.MaterializeSecrets, opts.Permission)
 		call := toolUseBlock{ID: task.ResumePendingToolUseID, Name: pending.Name, PartialJSON: string(pending.Input)}
 		block, err := dispatcher.dispatchWithApproval(dispatchCtx, call, approval, dispatcher.images)
 		if err != nil {
 			return delegate.Result{}, err
 		}
+		// Only the actual completed dispatch counts. A denial or an
+		// instruction to reissue the call still needs the ordinary loop.
+		opts.resumedToolResult = !block.IsError
 		blocks := []api.ContentBlock{block}
 		unmaterializeEchoingResults(blocks, []toolUseBlock{call}, opts.MaterializeSecrets, opts.UnmaterializeSecrets, opts.NamesSecret)
 		opts.Messages = append(opts.Messages, api.Message{Role: "user", Content: blocks})
@@ -1007,18 +1228,6 @@ func (b *ClawBackend) Execute(ctx context.Context, task delegate.Task) (result d
 		// transcript already carries it, so later retries, usage-window
 		// parking and session fallback cannot replay it — restore them.
 		ctx = WithoutExactClawApproval(ctx)
-	}
-
-	// The tool-step budget the node execution shares (claw_step_budget.go):
-	// pinned once the loop's tools are final — codemode adds its own — so the
-	// first pass, every retryLoop attempt and the tool-use nudge are each
-	// charged the turns their conversation holds after the anchor the
-	// execution started from, carried here by a retry of the execution.
-	var stepBudget *toolStepBudget
-	if len(opts.Tools) > 0 {
-		stepBudget = newToolStepBudget(opts.MaxSteps, task.ToolTurnsAnchor)
-		stepBudget.sessKey = taskSessionKey(task)
-		ctx = withToolStepBudget(ctx, stepBudget)
 	}
 
 	// Dispatch to the appropriate generation strategy. A gateway route's
@@ -1147,7 +1356,7 @@ func (b *ClawBackend) retryLoop(ctx context.Context, nodeID string, fn func() (d
 	// retryable to the transport, but the window shuts for hours, and every
 	// re-issue within seconds only meets it again. The node stops on it and
 	// the run parks (clawUsageWindow types it at Execute's exit).
-	for attempt := 1; err != nil && exactClawApprovalFrom(ctx) == nil && isRetryable(err) && !delegate.IsUsageWindow(clawUsageWindow(err, time.Now())); attempt++ {
+	for attempt := 1; err != nil && exactClawApprovalFrom(ctx) == nil && !budgetProgressStopped(ctx) && isRetryable(err) && !delegate.IsUsageWindow(clawUsageWindow(err, time.Now())); attempt++ {
 		// Error-adaptive budget: a connectivity failure gets the larger
 		// transient budget to ride out a brief outage.
 		maxAttempts := b.retry.effectiveMaxAttempts(err)
@@ -1216,9 +1425,10 @@ func (b *ClawBackend) generateStructuredWithRetry(ctx context.Context, client ap
 // text+tools+schema). Conversation + PendingToolUseID propagate through
 // Result so the runtime can persist them in the checkpoint, enabling
 // mid-tool-loop resume on the next turn.
-func askUserResult(err error) (delegate.Result, bool) {
+func askUserResult(ctx context.Context, task delegate.Task, usage Usage, err error) (delegate.Result, bool) {
 	var ask *delegate.ErrAskUser
-	if !errors.As(err, &ask) {
+	// A pause is resumable. It cannot settle another effect in a joined error.
+	if !errors.As(err, &ask) || errtrack.IsAmbiguousEffect(err) {
 		return delegate.Result{}, false
 	}
 	questions := map[string]any{
@@ -1231,17 +1441,33 @@ func askUserResult(err error) (delegate.Result, bool) {
 	if len(ask.AwaitPending) > 0 {
 		questions[delegate.AwaitPendingInteractionsKey] = delegate.AwaitPendingToQuestions(ask.AwaitPending)
 	}
+	// A paused claw call has already incurred its own bill. Resuming
+	// replays messages and only reports usage from the new requests.
+	output := map[string]any{
+		"_needs_interaction":     true,
+		"_interaction_questions": questions,
+	}
 	return delegate.Result{
-		Output: map[string]any{
-			"_needs_interaction":     true,
-			"_interaction_questions": questions,
-		},
+		Output:                  output,
+		Tokens:                  annotateUsage(ctx, output, task.Model, usage),
+		CostUSD:                 estimateUsageCost(ctx, task.Model, usage),
+		UnreportedCalls:         usage.UnreportedCalls,
+		ThinkingTokens:          usage.ReasoningTokens,
+		ThinkingMs:              usage.ThinkingMs,
+		EffectiveModel:          task.Model,
 		BackendName:             delegate.BackendClaw,
 		PendingConversation:     ask.Conversation,
 		PendingPermissionInput:  ask.PermissionInput,
 		PendingToolUseID:        ask.PendingToolUseID,
 		PendingCommandNarrowing: ask.CommandNarrowing,
 	}, true
+}
+
+// Do not introduce a result for an otherwise free failed generation.
+// Some routes report cache charges outside both ordinary counters.
+func hasMeteredUsage(ctx context.Context, model string, u Usage) bool {
+	return u.InputTokens != 0 || u.OutputTokens != 0 || u.UnreportedCalls != 0 ||
+		(u.CacheReadTokens > 0 || u.CacheWriteTokens > 0) && estimateUsageCost(ctx, model, u) > 0
 }
 
 // meteredFailure renders what an ABANDONED generation already burned, in the
@@ -1261,7 +1487,7 @@ func askUserResult(err error) (delegate.Result, bool) {
 // guard already skips a spendless failure. A call whose usage went
 // unreported is no such zero: its bill is unknown, and the map says so.
 func meteredFailure(ctx context.Context, task delegate.Task, usage Usage) delegate.Result {
-	if usage.InputTokens == 0 && usage.OutputTokens == 0 && usage.UnreportedCalls == 0 {
+	if !hasMeteredUsage(ctx, task.Model, usage) {
 		return delegate.Result{}
 	}
 	output := map[string]any{}
@@ -1283,6 +1509,9 @@ func meteredFailure(ctx context.Context, task delegate.Task, usage Usage) delega
 // provider did not report, for which those figures are a lower bound.
 func annotateUsage(ctx context.Context, output map[string]any, model string, u Usage) int {
 	cost.SetUnreportedCalls(output, u.UnreportedCalls)
+	if modelroute.Parse(model).ACPProvider() != "" {
+		return cost.AnnotateWithUSD(output, model, u.InputTokens, u.OutputTokens, estimateUsageCost(ctx, model, u))
+	}
 	return cost.AnnotateWithCacheInEnv(ctx, output, model, u.InputTokens, u.OutputTokens, u.CacheReadTokens)
 }
 
@@ -1291,7 +1520,8 @@ func annotateUsage(ctx context.Context, output map[string]any, model string, u U
 // result reports and the `_cost_usd` annotateUsage stamps read the same
 // table the dispatch's `_gateway_spec` stamp resolved from.
 func estimateUsageCost(ctx context.Context, model string, u Usage) float64 {
-	return cost.EstimateUSDWithCacheInEnv(ctx, model, u.InputTokens, u.OutputTokens, u.CacheReadTokens)
+	price, _ := cost.EstimateUsageKnownInEnv(ctx, model, u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheWriteTokens)
+	return price
 }
 
 // clawCostEstimate is the backend's own price lookup, named so a test can
@@ -1399,16 +1629,16 @@ func (b *ClawBackend) generateStructured(ctx context.Context, client api.APIClie
 	genOpts := opts
 	genOpts.ExplicitSchema = task.OutputSchema
 	genOpts.AnswerFromReasoning = true
-	genOpts = applySessionMessagesForTask(ctx, task, genOpts)
+	genOpts = toolLoopMessages(ctx, task, genOpts)
 
 	result, err := GenerateObjectDirect[map[string]any](ctx, client, genOpts)
 	if err != nil {
-		if r, ok := askUserResult(err); ok {
+		if r, ok := askUserResult(ctx, task, objectUsage(result), err); ok {
 			return r, nil
 		}
 		logReaskCallFailure(b.logger, task.NodeID, err)
 		var structured *StructuredOutputError
-		if errors.As(err, &structured) {
+		if errors.As(err, &structured) && !errtrack.IsAmbiguousEffect(err) {
 			fallback := meteredFailure(ctx, task, objectUsage(result))
 			fallback.ParseFallback = true
 			fallback.ParseError = structured.Error()
@@ -1451,7 +1681,7 @@ func (b *ClawBackend) generateTextWithRetry(ctx context.Context, client api.APIC
 }
 
 func (b *ClawBackend) generateText(ctx context.Context, client api.APIClient, task delegate.Task, opts GenerationOptions) (delegate.Result, error) {
-	opts = applySessionMessagesForTask(ctx, task, opts)
+	opts = toolLoopMessages(ctx, task, opts)
 	result, ran, err := runToolLoop(ctx, client, opts, nil)
 	if !ran {
 		// The conversation this attempt replays already holds every tool
@@ -1469,9 +1699,15 @@ func (b *ClawBackend) generateText(ctx context.Context, client api.APIClient, ta
 			BackendName:    delegate.BackendClaw,
 		}, nil
 	}
+	// A text-only terminal step is absent from the live retry prefix.
+	// Keep it in the persisted conversation just like a structured reply.
+	// Tool rounds already include their assistant message and result.
+	if err == nil && result != nil && result.FinishReason != FinishToolCalls && result.Text != "" {
+		result.Messages = terminalConversation(result.Messages, result.Text)
+	}
 	captureSessionMessages(ctx, taskSessionKey(task), result)
 	if err != nil {
-		if r, ok := askUserResult(err); ok {
+		if r, ok := askUserResult(ctx, task, partialUsage(result), err); ok {
 			return r, nil
 		}
 		return meteredFailure(ctx, task, partialUsage(result)), fmt.Errorf("claw backend: text generation: %w", err)
@@ -1567,11 +1803,14 @@ func (b *ClawBackend) generateTextWithToolsAndSchemaRetry(ctx context.Context, c
 }
 
 func (b *ClawBackend) generateTextWithToolsAndSchema(ctx context.Context, client api.APIClient, task delegate.Task, opts GenerationOptions) (delegate.Result, error) {
-	opts = applySessionMessagesForTask(ctx, task, opts)
+	opts = toolLoopMessages(ctx, task, opts)
 	result, ran, err := runToolLoop(ctx, client, opts, nil)
-	captureSessionMessages(ctx, taskSessionKey(task), result)
+	// Publish a single snapshot after we know which pass supplied the
+	// answer. A failed correction still leaves the replayable tool prefix.
+	snapshot := result
+	defer func() { captureSessionMessages(ctx, taskSessionKey(task), snapshot) }()
 	if err != nil {
-		if r, ok := askUserResult(err); ok {
+		if r, ok := askUserResult(ctx, task, partialUsage(result), err); ok {
 			return r, nil
 		}
 		return meteredFailure(ctx, task, partialUsage(result)), fmt.Errorf("claw backend: text+tools generation: %w", err)
@@ -1605,7 +1844,10 @@ func (b *ClawBackend) generateTextWithToolsAndSchema(ctx context.Context, client
 	// other loop run (runToolLoop), and a conversation that already holds
 	// the whole bound has no turn to give it: no request is announced or
 	// made, and the recovery pass is what follows.
-	if task.NeedsToolLoop() && countToolCalls(result) == 0 && !looksStructured(result.Text) {
+	// A resumed tool completed in this invocation also counts, even
+	// though it predates the new budget. A prior retry alone doesn't.
+	acpCall := modelroute.Parse(task.Model).Provider == modelroute.ACP
+	if task.NeedsToolLoop() && countToolCalls(result) == 0 && !looksStructured(result.Text) && !opts.resumedToolResult {
 		nudged := opts
 		// The nudge is the harness's re-ask, not the operator's prompt —
 		// already screened on the first pass.
@@ -1630,7 +1872,7 @@ func (b *ClawBackend) generateTextWithToolsAndSchema(ctx context.Context, client
 			// accounting reflects both turns.
 			accumulateUsage(&reRun.TotalUsage, result.TotalUsage)
 			result = reRun
-			captureSessionMessages(ctx, taskSessionKey(task), result)
+			snapshot = result
 		default:
 			// A failure DURING the nudge must not be silently swallowed:
 			// otherwise the degenerate first-pass result falls through to
@@ -1640,20 +1882,27 @@ func (b *ClawBackend) generateTextWithToolsAndSchema(ctx context.Context, client
 			// retryLoop re-issues the whole turn; only a permanent failure
 			// (e.g. context overflow — retrying won't help) falls through to
 			// recovery with the original result.
-			if r, ok := askUserResult(reErr); ok {
+			// The nudge may have completed a round before failing or
+			// suspending on another call. Never overwrite captureToolRounds
+			// with the earlier prefix or an unanswered tool call.
+			if completedToolTurns(reRun) > 0 {
+				snapshot = nil
+				if validateToolPairs(reRun.Messages) == nil {
+					result.Messages = reRun.Messages
+					snapshot = reRun
+				}
+			}
+			// A pause, a failed call and a recovery all owe both passes.
+			accumulateUsage(&result.TotalUsage, partialUsage(reRun))
+			if r, ok := askUserResult(ctx, task, result.TotalUsage, reErr); ok {
 				return r, nil
 			}
-			if isRetryable(reErr) {
-				// The tool loop AND the nudge were both billed before this
-				// gave up; the outer retryLoop re-issues the whole turn, and
-				// if that one fails too this is the figure the node reports.
-				abandoned := result.TotalUsage
-				accumulateUsage(&abandoned, partialUsage(reRun))
-				return meteredFailure(ctx, task, abandoned), fmt.Errorf("claw backend: nudge re-run: %w", reErr)
+			// A nudge can run tools too. Propagate its undecided effect
+			// so neither recovery nor an outer retry can repeat the work.
+			// A refused ACP turn is terminal even with a known bill.
+			if acpCall || errtrack.IsAmbiguousEffect(reErr) || isRetryable(reErr) {
+				return meteredFailure(ctx, task, result.TotalUsage), fmt.Errorf("claw backend: nudge re-run: %w", reErr)
 			}
-			// Falling through to recovery: the nudge was billed too, so its
-			// partial usage rides the first pass's into every exit below.
-			accumulateUsage(&result.TotalUsage, partialUsage(reRun))
 		}
 	}
 
@@ -1668,6 +1917,9 @@ func (b *ClawBackend) generateTextWithToolsAndSchema(ctx context.Context, client
 			return meteredFailure(ctx, task, result.TotalUsage), fmt.Errorf("claw backend: the tool loop's answer: %w", err)
 		}
 		if ok {
+			if result.FinishReason != FinishToolCalls {
+				snapshot = &TextResult{Messages: terminalConversation(result.Messages, result.Text)}
+			}
 			tokens := annotateUsage(ctx, output, task.Model, result.TotalUsage)
 			return delegate.Result{
 				CostUSD:         estimateUsageCost(ctx, task.Model, result.TotalUsage),
@@ -1703,6 +1955,7 @@ func (b *ClawBackend) generateTextWithToolsAndSchema(ctx context.Context, client
 			}
 		}
 		if harvested {
+			snapshot = &TextResult{Messages: terminalConversation(result.Messages, string(raw))}
 			b.logger.Warn("[%s] structured output read from the %s of the tool loop's final turn — its text held no JSON object to parse", task.NodeID, source)
 			tokens := annotateUsage(ctx, output, task.Model, result.TotalUsage)
 			return delegate.Result{
@@ -1773,6 +2026,7 @@ func (b *ClawBackend) generateTextWithToolsAndSchema(ctx context.Context, client
 		}
 		both := result.TotalUsage
 		accumulateUsage(&both, obj.TotalUsage)
+		snapshot = &TextResult{Messages: obj.Messages}
 		tokens := annotateUsage(ctx, obj.Object, task.Model, both)
 		return delegate.Result{
 			CostUSD:            estimateUsageCost(ctx, task.Model, both),
@@ -1794,7 +2048,11 @@ func (b *ClawBackend) generateTextWithToolsAndSchema(ctx context.Context, client
 	// One billed call against a full restart of the review. A recovery the
 	// cut remedy already lowered cannot go lower, and effortAfterCut refuses
 	// it, so the retry fires at most once.
-	if lowered, to, ok := effortAfterCut(ctx, recoveryOpts); ok {
+	// A refused ACP decision can carry a complete bill even when its
+	// terminal state, meter or limits did not match. Only a confirmed
+	// formatting error qualifies for another inference.
+	var format formattingRetry
+	if lowered, to, ok := effortAfterCut(ctx, recoveryOpts); ok && !errtrack.IsAmbiguousEffect(recErr) && (!acpCall || errors.As(recErr, &format)) {
 		if b.logger != nil {
 			b.logger.Warn("[%s] the recovery pass failed (%v); it runs once more at reasoning_effort %s instead of %s",
 				task.NodeID, recErr, to, reasoningEffortOf(recoveryOpts))
@@ -1823,6 +2081,7 @@ func (b *ClawBackend) generateTextWithToolsAndSchema(ctx context.Context, client
 				prevThinkingMs = obj.TotalUsage.ThinkingMs
 			}
 			accumulateUsage(&both, obj2.TotalUsage)
+			snapshot = &TextResult{Messages: obj2.Messages}
 			tokens := annotateUsage(ctx, obj2.Object, task.Model, both)
 			return delegate.Result{
 				CostUSD:            estimateUsageCost(ctx, task.Model, both),
@@ -1838,7 +2097,8 @@ func (b *ClawBackend) generateTextWithToolsAndSchema(ctx context.Context, client
 		}
 		// The retry is billed too: its partial usage rides the first
 		// recovery's into every exit below, and its failure is logged while
-		// the first recovery's stays the cause of record.
+		// the first recovery's stays the cause of record unless the retry
+		// left an effect undecided.
 		if obj2 != nil {
 			if obj == nil {
 				obj = obj2
@@ -1846,7 +2106,7 @@ func (b *ClawBackend) generateTextWithToolsAndSchema(ctx context.Context, client
 				accumulateUsage(&obj.TotalUsage, obj2.TotalUsage)
 			}
 		}
-		if recErr == nil {
+		if recErr == nil || errtrack.IsAmbiguousEffect(recErr2) {
 			recErr = recErr2
 		}
 	}
@@ -1861,6 +2121,12 @@ func (b *ClawBackend) generateTextWithToolsAndSchema(ctx context.Context, client
 	billed := result.TotalUsage
 	if obj != nil {
 		accumulateUsage(&billed, obj.TotalUsage)
+	}
+
+	// A failed formatting pass can have an undecided effect of its own.
+	// Passing the prose back would let validation start another correction.
+	if errtrack.IsAmbiguousEffect(recErr) || (acpCall && recErr != nil) {
+		return meteredFailure(ctx, task, billed), fmt.Errorf("claw backend: structured recovery: %w", recErr)
 	}
 
 	// Last-ditch: surface whatever text we got as a parse-fallback so
@@ -2135,6 +2401,28 @@ func (b *ClawBackend) executeViaSandboxRunner(ctx context.Context, task delegate
 	var refusal *credroute.Refusal
 	if err != nil && (!errors.As(err, &refusal) || refusal.Reason != credroute.ReasonNoCredential || resolution.env == nil) {
 		return delegate.Result{}, err
+	}
+
+	// Settle an approval after all other exit handlers, including the
+	// receipt ledger. A clean EOF, pipe timeout or protocol skew after
+	// spending a claim is just as uncertain as an abnormal exit.
+	crossing := newCrossingApprovalState()
+	defer func() {
+		if err != nil && crossing.spent.Load() {
+			err = crossingFailureAfterSpend(err, &crossing.spent)
+			discardCrossingAnswer(&out)
+			stampDelegateOutputMeta(out.Output, out, delegate.BackendClaw)
+		}
+	}()
+
+	var relay *modelRelay
+	if resolution.relay != nil {
+		if proxy, ok := run.(sandbox.ProxiedRun); ok && proxy.ProxyEndpoint() != "" {
+			return delegate.Result{}, relayUnsupported("launcher inference under a sandbox egress policy")
+		}
+		relay = newModelRelay(task, resolution.relay)
+		relay.spend = resolution.spend
+		defer func() { relay.settle(ctx, &out, &err) }()
 	}
 
 	// V2-4: the host's copy of this task's session crosses BEFORE the task
@@ -2480,15 +2768,14 @@ func (b *ClawBackend) executeViaSandboxRunner(ctx context.Context, task delegate
 			iterlog.BlockPreviewRendered(diag, maxFieldSize))
 	}()
 
-	// approvalSpent records that this crossing's launcher consumed an
-	// approval claim: a crossing that fails afterwards has an unknown
-	// outcome for the approved call, and the failure is typed ambiguous
-	// below so no retry replays it. The same state carries the deferred
-	// asks, which a returned pause must bind to before it checkpoints.
-	crossing := newCrossingApprovalState()
-	approvalSpent := &crossing.spent
+	// The same crossing tracks deferred asks so that a returned pause
+	// must bind to this launcher's question before it checkpoints.
 	handler, stranded := b.multiplexerHandler(ctx, task, seed, crossing)
 	handler.OnCodemodeState = stateRelay
+	if relay != nil {
+		handler.OnModelRequest = relay.request
+		relay.bindSteps(&handler, task, b.hooks)
+	}
 	mirror := handler.OnSessionCapture
 	handler.OnSessionCapture = func(snapshot json.RawMessage) {
 		turns.observe(snapshot)
@@ -2549,6 +2836,15 @@ func (b *ClawBackend) executeViaSandboxRunner(ctx context.Context, task delegate
 				_ = wait()
 				return delegate.Result{}, fmt.Errorf("claw backend: send approval_channel: %w", err)
 			}
+		}
+	}
+
+	// A runner predating model relay must fail before reading this task.
+	if relay != nil {
+		if err := mux.Send(delegate.Envelope{Type: delegate.EnvelopeModelRelayV1}); err != nil {
+			_ = cmd.Process.Kill()
+			_ = wait()
+			return delegate.Result{}, fmt.Errorf("claw backend: announce model relay: %w", err)
 		}
 	}
 
@@ -2637,20 +2933,20 @@ func (b *ClawBackend) executeViaSandboxRunner(ctx context.Context, task delegate
 	// the cause reachable either way.
 	runnerError := redactedFarSide(task, ioRes.Error)
 
-	if runErr != nil && !errors.Is(runErr, io.EOF) {
+	if runErr != nil && (!errors.Is(runErr, io.EOF) || errtrack.IsAmbiguousEffect(runErr)) {
 		// A pipe operation that ended at the reaper's close is this
 		// dispatch's own drain bound acting, not a pipe bug: name the bound
 		// and the operation, and let the retry classify it — but only on a
 		// live context, so a cancelled or timed-out crossing keeps the
 		// plain (terminal) error.
-		if pipesReaped.Load() && ctx.Err() == nil && errors.Is(runErr, os.ErrClosed) {
+		if pipesReaped.Load() && ctx.Err() == nil && errors.Is(runErr, os.ErrClosed) && !errtrack.IsAmbiguousEffect(runErr) {
 			return delegate.Result{}, &errDrainBoundCut{
 				cause:  redactedThrough(task.RedactSecrets, runErr),
 				stderr: runnerStderr(),
 			}
 		}
-		return delegate.Result{}, crossingFailureAfterSpend(fmt.Errorf("claw backend: multiplexer: %w (stderr: %s)",
-			redactedThrough(task.RedactSecrets, runErr), runnerStderr()), approvalSpent)
+		return delegate.Result{}, fmt.Errorf("claw backend: multiplexer: %w (stderr: %s)",
+			redactedThrough(task.RedactSecrets, runErr), runnerStderr())
 	}
 	if errors.Is(runErr, io.EOF) && ioRes.Error == "" && waitErr == nil {
 		// Runner closed stdout without sending a result envelope and
@@ -2660,8 +2956,8 @@ func (b *ClawBackend) executeViaSandboxRunner(ctx context.Context, task delegate
 		return delegate.Result{}, fmt.Errorf("claw backend: runner exited without sending result envelope (stderr: %s)", runnerStderr())
 	}
 
-	if waitErr != nil && ioRes.Error == "" {
-		return delegate.Result{}, crossingFailureAfterSpend(fmt.Errorf("claw backend: runner exited with error: %w (stderr: %s)", waitErr, runnerStderr()), approvalSpent)
+	if waitErr != nil && ioRes.Error == "" && !ioRes.AmbiguousEffect {
+		return delegate.Result{}, fmt.Errorf("claw backend: runner exited with error: %w (stderr: %s)", waitErr, runnerStderr())
 	}
 	// An exact task crossed in the exact task frame, and a runner that read
 	// it announces so on every result its backend returns. No announcement
@@ -2669,13 +2965,27 @@ func (b *ClawBackend) executeViaSandboxRunner(ctx context.Context, task delegate
 	// runner predates the frame refuses to decode it before any model call —
 	// so the crossing is refused, typed, and nothing it returned is read.
 	if task.Values.Exact() && !ioRes.AnnouncesExactValues() {
-		return delegate.Result{}, unannouncedExactCrossing(task, runnerError)
+		refusal := unannouncedExactCrossing(task, runnerError)
+		if ioRes.AmbiguousEffect {
+			return delegate.Result{}, errors.Join(errtrack.ErrAmbiguousEffect, refusal, waitErr)
+		}
+		return delegate.Result{}, refusal
 	}
 	// What the container's call spent rides the result as the runner's own
 	// walk named it through the crossing's record (ADR-161 decision 8: the
 	// keys are written by the process that built the call): relayed
 	// verbatim, never stamped here.
+	if relay != nil {
+		relay.completed = runErr == nil && (waitErr == nil || ioRes.Error != "")
+	}
 	res := delegate.FromIOResult(ioRes)
+	if ioRes.AmbiguousEffect {
+		// The child lost the acknowledgement of a model or tool call.
+		// Preserve the classification even on a readable final envelope.
+		discardCrossingAnswer(&res)
+		stampDelegateOutputMeta(res.Output, res, delegate.BackendClaw)
+		return res, errors.Join(errtrack.ErrAmbiguousEffect, fmt.Errorf("claw backend: runner reported an indeterminate effect: %s", runnerError), waitErr)
+	}
 	// A runner that reports no tool turn while its own captures show some
 	// predates the shared tool-step bound: it reads no anchor from the task,
 	// so each crossing's loop runs under the node's whole bound again.
@@ -2717,9 +3027,22 @@ func (b *ClawBackend) executeViaSandboxRunner(ctx context.Context, task delegate
 		}
 	}
 	if ioRes.Error != "" {
-		wrappedErr := crossingFailureAfterSpend(fmt.Errorf("claw backend: runner: %s", runnerError), approvalSpent)
-		if _, ambiguous := wrappedErr.(*approvedDispatchInterrupted); ambiguous {
-			return res, wrappedErr
+		if crossing.spent.Load() {
+			return res, fmt.Errorf("claw backend: runner: %s", runnerError)
+		}
+		// The in-container backend refused the run fork's replay: the type
+		// is rebuilt from the kind beside the text, so the engine reads the
+		// refusal as it does in process (RESUME_INVALID, no fallback walk).
+		// Only a kind the backend raises, and only on a task that carried a
+		// fork pin, the one input that refusal answers: a runner that says
+		// so of any other task is not believed, and its error stays an
+		// ordinary one.
+		if kind := ForkReplayRefusalKind(ioRes.ForkReplayRefusal); kind.RaisedByTheBackend() && carriesForkPin(task) {
+			refusal := &ForkReplayRefusal{Kind: kind, Err: errors.New(runnerError)}
+			if waitErr != nil {
+				return res, fmt.Errorf("claw backend: runner: %w (exit: %w)", refusal, waitErr)
+			}
+			return res, fmt.Errorf("claw backend: runner: %w", refusal)
 		}
 		if ioRes.ProviderError != nil {
 			provider := *ioRes.ProviderError
@@ -4427,6 +4750,7 @@ func (b *ClawBackend) multiplexerHandler(ctx context.Context, task delegate.Task
 			// tool whose answer depends on it — tool_search — reports what
 			// THIS node can execute, not the registry's whole catalogue
 			// (#2717); the in-process loop pins the same set on its side.
+			markHostToolEffect(toolCtx)
 			return td.Execute(tool.WithNodeExecutableTools(toolCtx, toolNames), input)
 		},
 		OnSessionCapture: func(snapshot json.RawMessage) {
@@ -4608,4 +4932,15 @@ func resumeAnswerToolResult(answer string, channelLive bool) (string, bool) {
 		isErr = true
 	}
 	return text, isErr
+}
+
+// A failed or indeterminate crossing may report a charge, but cannot
+// publish an answer or start an interaction on this run.
+func discardCrossingAnswer(out *delegate.Result) {
+	out.Output = map[string]any{}
+	out.PendingConversation = nil
+	out.PendingToolUseID = ""
+	out.PendingPermissionInput = nil
+	out.PendingCommandNarrowing = nil
+	out.SessionStranded = false
 }

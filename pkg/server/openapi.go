@@ -67,7 +67,7 @@ func (s *Server) buildOpenAPI() map[string]any {
 				// Query parameters are per-OPERATION: the DELETE of a bundle
 				// file reads an if-match token the PUT takes in its body, so
 				// they cannot ride the path-level list.
-				if len(rs.query) > 0 {
+				if len(rs.query) > 0 || rs.credentialAct {
 					params := make([]any, 0, len(rs.query))
 					for _, q := range rs.query {
 						params = append(params, map[string]any{
@@ -77,6 +77,18 @@ func (s *Server) buildOpenAPI() map[string]any {
 							"description": q.description,
 							"schema":      map[string]any{"type": q.schemaType},
 						})
+					}
+					if rs.credentialAct {
+						params = append(params, map[string]any{"in": "header", "name": "Idempotency-Key", "required": false,
+							"description": "Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one.",
+							"schema":      map[string]any{"type": "string", "pattern": "^[A-Fa-f0-9]{32}$"}})
+						if !isPublicPath(rt.Pattern) {
+							for _, name := range []string{expectedActorHeader, expectedLineageHeader} {
+								params = append(params, map[string]any{"in": "header", "name": name, "required": false,
+									"description": "Refuse a write if its authenticated session changed after the caller prepared it (409 session_changed).",
+									"schema":      map[string]any{"type": "string"}})
+							}
+						}
 					}
 					op["parameters"] = params
 				}
@@ -103,21 +115,57 @@ func (s *Server) buildOpenAPI() map[string]any {
 					// (204): the entry documents the status, and no content
 					// schema pretends a body exists.
 					if rs.response != nil {
+						schema := gen.schema(rs.response)
+						if rs.replayReceipt && status == http.StatusOK {
+							choices := []any{schema, gen.schema(ActReceipt{})}
+							if rs.linkAnswer {
+								choices = append(choices, gen.schema(linkAuthorization{}))
+							}
+							schema = map[string]any{"oneOf": choices}
+						}
 						entry["content"] = map[string]any{
-							"application/json": map[string]any{"schema": gen.schema(rs.response)},
+							"application/json": map[string]any{"schema": schema},
 						}
 					}
-					op["responses"] = map[string]any{
+					responses := map[string]any{
 						strconv.Itoa(status): entry,
 					}
+					// A successful mint returns 201 once. A replay returns only
+					// the receipt, with 200 and no one-time material.
+					if rs.replayReceipt && status != http.StatusOK {
+						responses["200"] = map[string]any{
+							"description": "Already committed",
+							"content": map[string]any{
+								"application/json": map[string]any{"schema": gen.schema(ActReceipt{})},
+							},
+						}
+					}
+					op["responses"] = responses
 				}
-				if len(rs.errors) > 0 {
+				if len(rs.errors) > 0 || rs.challenge || rs.credentialAct {
 					responses, _ := op["responses"].(map[string]any)
 					if responses == nil {
 						responses = map[string]any{}
 					}
 					for code, description := range rs.errors {
 						responses[strconv.Itoa(code)] = map[string]any{"description": description}
+					}
+					if rs.credentialAct {
+						responses["422"] = map[string]any{"description": "idempotency_key_mismatch"}
+						responses["503"] = map[string]any{"description": "credential_not_durable or password_hashing_busy. Retry with the same id and body."}
+					}
+					if m == "POST" && rt.Pattern == "/api/me/mfa/step-up/verify" {
+						responses["503"] = map[string]any{"description": "No confirmed session replacement. Check the current session before starting a fresh challenge."}
+						responses["403"] = map[string]any{"description": "A further proof is needed (step_up_required, the stepUpResponse shape) or access was refused",
+							"content": map[string]any{"application/json": map[string]any{"schema": gen.schema(stepUpResponse{})}}}
+					}
+					if rs.challenge {
+						refusal := "mfa_required with a challenge, or access refused"
+						if rs.signIn {
+							refusal = "mfa_required with a challenge; mfa_policy_not_met with no challenge when the sign-in asks a second answer and none can be offered; or access refused"
+						}
+						responses["403"] = map[string]any{"description": refusal,
+							"content": map[string]any{"application/json": map[string]any{"schema": gen.schema(challengeResponse{})}}}
 					}
 					op["responses"] = responses
 				}
@@ -133,6 +181,15 @@ func (s *Server) buildOpenAPI() map[string]any {
 					resp = map[string]any{}
 				}
 				for code, r := range responses {
+					// The same status can be returned by the handler and the
+					// gate. Keep the route's schema (e.g. a password challenge).
+					if declared, ok := resp[code].(map[string]any); ok {
+						refusal := r.(map[string]any)["description"].(string)
+						if text, ok := declared["description"].(string); ok && text != refusal {
+							declared["description"] = text + ". " + refusal
+						}
+						continue
+					}
 					resp[code] = r
 				}
 				op["responses"] = resp
@@ -254,7 +311,7 @@ func title(s string) string {
 // super-admin re-derivation at the identity) refuses, per status.
 var chokepointRefusalDescriptions = map[int]string{
 	http.StatusUnauthorized:       "The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone.",
-	http.StatusForbidden:          "The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route.",
+	http.StatusForbidden:          "The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route. A write refused for a missing or stale second-factor proof answers step_up_required in the stepUpResponse shape (act_id, category, minimum, scope, proof_kind, required_proof, maximum_age_seconds and, when a challenge is issued, the offered choices); a fallback that issues no challenge omits scope, minimum and proof_kind.",
 	http.StatusConflict:           "The change conflicts with the account's state (see the error code in the body).",
 	http.StatusTooManyRequests:    "The proof is throttled like the sign-in it stands for; Retry-After names the wait.",
 	http.StatusServiceUnavailable: "The request's record landed but a later step failed; sign in again and repeat the request (every step is idempotent).",

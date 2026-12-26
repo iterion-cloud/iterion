@@ -107,6 +107,14 @@ func eventOf(row webhooks.Delivery) laneEvent {
 // webhook-id or its legacy twin Idempotency-Key (GitLab 17.4+ — its
 // X-Gitlab-Event-UUID is per request, not per event). "" when the forge sends
 // none.
+//
+// Forgejo and Gitea send one and it names the wrong thing: X-Forgejo-Delivery
+// (X-Gitea-Delivery) is the id of the DELIVERY TASK, and a manual replay
+// copies the task under a new one with the same bytes (Forgejo and Gitea
+// models/webhook/hooktask.go, ReplayHookTask). Read as an event id, a replay
+// would be a fresh event and launch again; so the lane reads none there and
+// knows a Forgejo event by its bytes, which a replay repeats and a second
+// application of a label never does (the issue's updated_at moves).
 func forgeDeliveryID(r *http.Request, provider webhooks.Provider) string {
 	switch provider {
 	case webhooks.ProviderGitHub:

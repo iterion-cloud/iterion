@@ -132,11 +132,14 @@ tasks:
       # TestExactLanePackagesAreComplete derives the set from the tree (a Go
       # file the lane compiles that references a lane helper, or a file only
       # the lane's build compiles) and holds the union of both lists to it.
+      # Both invocations default to the same 30-minute budget: pkg/server
+      # takes about 16 minutes in this build, so a 20-minute budget for the
+      # shared invocation bounds a loaded machine, not a hang.
       EXACT_PACKAGES: ./internal/subbottest ./pkg/botreplay ./pkg/cli ./pkg/dispatcher ./pkg/operatormcp ./pkg/queue ./pkg/queue/nats ./pkg/runner ./pkg/runtime ./pkg/runview ./pkg/runview/runstream ./pkg/server ./pkg/server/cloudpublisher ./pkg/store ./pkg/store/storetest
       # The Mongo store harness runs alone afterwards, as in CI's
       # mongo-conformance job: its transactions and change streams saturate a
       # shared mongod and starve the suites beside it; sharing one, it runs
-      # past its 20-minute budget.
+      # past the shared invocation's budget.
       EXACT_ALONE_PACKAGES: ./pkg/store/mongo
     preconditions:
       - sh: '[ -n "${ITERION_TEST_MONGO_URI:-}" ] && [ -n "${ITERION_TEST_NATS_URI:-}" ]'
@@ -161,7 +164,7 @@ tasks:
         out=$(mktemp -d "${TMPDIR:-/tmp}/iterion-exact-lane.XXXXXX")
         # Each stream goes to a file and its exit code is read on the next
         # line: never a pipe on a gate command.
-        go test -tags iterion_exact -count=1 -json {{if eq .EXACT_RACE "-race"}}-race{{end}} -timeout "${ITERION_TEST_TIMEOUT:-1200s}" {{.EXACT_PACKAGES}} > "$out/lane.json" 2> "$out/lane.stderr"
+        go test -tags iterion_exact -count=1 -json {{if eq .EXACT_RACE "-race"}}-race{{end}} -timeout "${ITERION_TEST_TIMEOUT:-1800s}" {{.EXACT_PACKAGES}} > "$out/lane.json" 2> "$out/lane.stderr"
         shared=$?
         go test -tags iterion_exact -count=1 -json {{if eq .EXACT_RACE "-race"}}-race{{end}} -timeout "${ITERION_TEST_TIMEOUT:-1800s}" {{.EXACT_ALONE_PACKAGES}} > "$out/alone.json" 2> "$out/alone.stderr"
         alone=$?
@@ -278,10 +281,17 @@ tasks:
       ## usable on a bare machine.
       - |
         if ! node e2e/guard.mjs; then
-          echo "task: [test:e2e:ui] SKIPPED — no Playwright chromium: run 'corepack pnpm -C studio exec playwright install chromium' to run the 13-spec studio e2e suite (39 tests). This line being the only output means NOTHING ran."
+          echo "task: [test:e2e:ui] SKIPPED — no Playwright chromium: run 'corepack pnpm -C studio exec playwright install chromium' to run the Studio UI e2e suite. This line being the only output means NOTHING ran."
           exit 0
         fi
         ./node_modules/.bin/playwright test {{.CLI_ARGS}}
+
+  test:e2e:auth:
+    desc: Exercise Studio authentication against the real cloud handlers (requires pinned Chromium)
+    dir: studio
+    deps: [studio:build]
+    cmds:
+      - corepack pnpm exec playwright test --config playwright.auth.config.ts
 
   test:e2e:ui:install:
     desc: Download the Playwright chromium build the studio UI e2e suite needs
@@ -389,6 +399,93 @@ tasks:
     desc: Free real-CLI proofs, each skipping when its CLI is absent — the ADR-119 ambient context against the installed claude and codex CLIs (needs a route to api.anthropic.com / api.openai.com; a deliberately invalid key fails once the CLI has assembled its context, so nothing is spent), and opencode session resume/fork against a scripted model on 127.0.0.1 (no network, no credential).
     cmds:
       - go test -tags clilive -count=1 -run TestCLILive -v ./pkg/backend/delegate/...
+
+  test:clilive:acp:
+    desc: Qualify pinned Claude ACP v2 against the house SDK with a loopback scripted model ($0 spend; explicit adapter and CLI paths required)
+    cmds:
+      - test -n "$ITERION_ACP_CLAUDE_ADAPTER" && test -n "$ITERION_ACP_CLAUDE_CLI"
+      - go test -mod=vendor -tags clilive -count=1 -run TestClaudeACP -v ./pkg/backend/acp
+
+  test:clilive:acp:codex:
+    desc: Qualify Codex ACP v2 with a loopback Responses API and session transfer ($0 spend, explicit adapter and CLI paths required)
+    cmds:
+      - test -n "$ITERION_ACP_CODEX_ADAPTER" && test -n "$ITERION_ACP_CODEX_CLI"
+      - go test -mod=vendor -tags clilive -count=1 -run TestCodexACP -v ./pkg/backend/acp
+
+  test:clilive:acp:runner:
+    desc: Exercise both pinned ACP pairs and filesystem resume in networkless Docker runners (local Alpine image and both CLI pairs required, $0 spend)
+    cmds:
+      - task: test:clilive:acp:isolated
+        vars: { PLACEMENT: disk }
+
+  test:clilive:acp:handoff:
+    desc: Resume both pinned ACP pairs across Docker runners after JetStream lease expiry (test Mongo replica set and NATS required, $0 spend)
+    preconditions:
+      - sh: '[ -n "$ITERION_TEST_MONGO_URI" ] && [ -n "$ITERION_TEST_NATS_URI" ]'
+        msg: "Set ITERION_TEST_MONGO_URI and ITERION_TEST_NATS_URI for the two local test services."
+    cmds:
+      - task: test:clilive:acp:isolated
+        vars: { PLACEMENT: handoff }
+
+  build:acp:guest:
+    desc: Package the pinned ACP pairs in a local guest image from reviewed release trees (see docs/acp-runner.md)
+    cmds:
+      - bash scripts/build-acp-guest.sh
+
+  test:clilive:acp:worker:
+    desc: Exercise both pinned ACP pairs in disposable local guests with a scripted vendor and real tools ($0 spend)
+    cmds:
+      - task: test:clilive:acp:isolated
+        vars: { PLACEMENT: worker }
+
+  test:clilive:acp:kind:
+    desc: Exercise both pinned ACP pairs on a dedicated local kind cluster with a scripted vendor and real tools ($0 spend)
+    cmds:
+      - task: test:clilive:acp:isolated
+        vars: { PLACEMENT: kind }
+
+  test:clilive:acp:kind-handoff:
+    desc: Exercise ACP admission, networking, handoff across launch pods and a forced launcher stop mid-decision on a disposable local kind cluster ($0 spend)
+    cmds:
+      - bash scripts/test-acp-kind.sh
+
+  test:clilive:acp:worker-handoff:
+    desc: Transfer a funded run across Docker runners and fresh ACP guests (test Mongo replica set and NATS required, $0 spend)
+    preconditions:
+      - sh: '[ -n "$ITERION_TEST_MONGO_URI" ] && [ -n "$ITERION_TEST_NATS_URI" ]'
+        msg: "Set ITERION_TEST_MONGO_URI and ITERION_TEST_NATS_URI for the two local test services."
+    cmds:
+      - task: test:clilive:acp:isolated
+        vars: { PLACEMENT: worker-handoff }
+
+  test:clilive:acp:isolated:
+    internal: true
+    cmds:
+      - |
+        set -eu
+        {{if eq .PLACEMENT "kind"}}
+        test -n "$ITERION_ACP_TEST_KIND" && test -n "$ITERION_ACP_TEST_KUBECONFIG" && test -n "$ITERION_ACP_TEST_KUBE_IMAGE"
+        {{else if or (eq .PLACEMENT "worker") (eq .PLACEMENT "worker-handoff")}}
+        test -n "$ITERION_ACP_TEST_IMAGE"
+        {{else}}
+        test -n "$ITERION_ACP_CLAUDE_ADAPTER" && test -n "$ITERION_ACP_CLAUDE_CLI" && test -n "$ITERION_ACP_CODEX_ADAPTER" && test -n "$ITERION_ACP_CODEX_CLI"
+        {{end}}
+        tmp=$(mktemp -d)
+        trap 'rm -f "$tmp/iterion" && rmdir "$tmp"' EXIT
+        export ITERION_ACP_RUNNER="$tmp/iterion"
+        CGO_ENABLED=0 GOOS=linux go build -mod=vendor -o "$ITERION_ACP_RUNNER" ./cmd/iterion
+        {{if eq .PLACEMENT "kind"}}
+        go test -mod=vendor -race -tags clilive -count=1 -run '^TestACPKubernetesWorker$' -v ./pkg/backend/acp/isolated
+        {{else if eq .PLACEMENT "worker"}}
+        go test -mod=vendor -race -tags clilive -count=1 -run '^TestACPWorker(Pickup)?$' -v ./pkg/backend/acp/isolated ./pkg/runner
+        {{else if eq .PLACEMENT "worker-handoff"}}
+        go test -mod=vendor -race -tags clilive -count=1 -run '^TestACPWorkerHandoff$' -v ./pkg/store/mongo
+        {{else if eq .PLACEMENT "handoff"}}
+        go test -mod=vendor -race -tags clilive -count=1 -run '^TestACPIsolated(CLIHandoff|Resume)$' -v ./pkg/store/mongo
+        {{else}}
+        go test -mod=vendor -tags clilive -count=1 -run '^TestACPIsolatedRunner$' -v ./pkg/backend/acp
+        go test -mod=vendor -tags clilive -count=1 -run '^TestACPIsolatedResume$/^filesystem$' -v ./pkg/store/mongo
+        {{end}}
 
   test:clilive:compile:
     desc: Compile every -tags=clilive test without running anything, so the real-CLI proofs cannot bit-rot unseen
@@ -974,7 +1071,7 @@ tasks:
       - bash scripts/tests/mongo-psa.sh
 
   ci:mongo-conformance:
-    desc: "The local member of CI's held `mongo-conformance` job (heavy layer: push, nightly, dispatch, ci:full) — a real one-member mongo:8.0 replica set (change streams + transactions), then BOTH `go test` invocations READ FROM the job itself rather than restated here. Needs docker; `ITERION_CI_GATE_EVIDENCE=<dir>` keeps the per-invocation logs and the exit-code matrix"
+    desc: "The local member of CI's held `mongo-conformance` job (heavy layer: push, nightly, dispatch, ci:full) — a real one-member mongo:8.0 replica set (change streams + transactions), then every `go test` invocation read from the job. Needs Docker and ITERION_TEST_NATS_URI (JetStream) for the combined tests. `ITERION_CI_GATE_EVIDENCE=<dir>` keeps the per-invocation logs and the exit-code matrix"
     cmds:
       - bash scripts/ci/mongo-conformance.sh
 
@@ -1724,6 +1821,11 @@ tasks:
 
   chart:check-version:
     desc: Fail if Chart.yaml version or appVersion drifts from package.json (CI gate)
+    # Reached from two places under `check` — `gen:check` calls it and
+    # `chart:check` depends on it, each so that it stands alone — and run
+    # once there: TestNoTaskRunsTwiceInCheck (internal/ciguard) holds every
+    # task to one run.
+    run: once
     cmds:
       - |
         PKG=$(node -p "require('./package.json').version")
@@ -1845,6 +1947,11 @@ tasks:
     desc: "Check the GitHub board's Epic field against the sub-issue parents (APPLY=1 to fix)"
     cmds:
       - scripts/board-epics-sync.sh {{if eq .APPLY "1"}}--apply{{end}}
+
+  pic:deliver:
+    desc: "Replay main's new commits onto the PIC GitLab, re-signed with your key (`task pic:deliver -- --push` to push)"
+    cmds:
+      - scripts/pic/deliver.sh {{.CLI_ARGS}}
 
   docker:build:
     desc: Build the iterion container image locally (tagged ghcr.io/iterion-cloud/iterion:dev)

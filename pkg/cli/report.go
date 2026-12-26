@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -43,7 +42,9 @@ func RunReport(opts ReportOptions, p *Printer) error {
 		return fmt.Errorf("cannot load run: %w", err)
 	}
 
-	events, err := s.LoadEvents(context.Background(), opts.RunID)
+	// The report totals the spend node outputs declare: a number beyond
+	// float64 is refused at the read rather than totalled as zero.
+	events, err := s.LoadEvents(store.WithFloat64EventNumbers(context.Background()), opts.RunID)
 	if err != nil {
 		return fmt.Errorf("cannot load events: %w", err)
 	}
@@ -650,27 +651,14 @@ func extractInt(data map[string]any, key string) int {
 	if !ok {
 		return 0
 	}
-	switch t := v.(type) {
-	case float64:
-		return int(t)
-	case int:
-		return t
-	case json.Number:
-		n, _ := t.Int64()
-		return int(n)
-	}
-	return 0
+	n, _ := runtime.NumericInt(v)
+	return n
 }
 
 func extractCost(data map[string]any) float64 {
 	if v, ok := data["_cost_usd"]; ok {
-		switch t := v.(type) {
-		case float64:
-			return t
-		case json.Number:
-			f, _ := t.Float64()
-			return f
-		}
+		f, _ := runtime.NumericFloat(v)
+		return f
 	}
 	return 0
 }

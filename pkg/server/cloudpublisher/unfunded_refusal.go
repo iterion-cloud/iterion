@@ -2,6 +2,7 @@ package cloudpublisher
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -38,6 +39,9 @@ import (
 // through the same walk and vocabulary the run-doc stamp uses, so no two
 // surfaces can disagree about what a run targets.
 type routeAttribution struct {
+	acpOnly  map[string]bool
+	acpHints []string
+	acpSites map[string][]string
 	// providers is the walk's lower bound: the providers some resolved route
 	// names, sorted. A gateway route (`openai_compatible/…`) names the
 	// openai_compatible provider exactly when the view attributes it to a key
@@ -211,11 +215,89 @@ func (r routeAttribution) decidedProviders() []string {
 	return out
 }
 
+// A provider whose only consumers are decided ACP sites spends no
+// subscription. An opaque or late route might still need that slot.
+func acpOnlyProviders(res model.ProviderResolution) map[string]bool {
+	var only map[string]bool
+	if res.NarrowSafe && !res.EnvDeferred {
+		for p, sites := range res.ACPSites {
+			if len(sites) > 0 && slices.Equal(res.Pins[p], sites) {
+				if only == nil {
+					only = map[string]bool{}
+				}
+				only[p] = true
+			}
+		}
+	}
+	return only
+}
+
+func hasACPPrimary(sites, primary []string) bool {
+	for _, site := range sites {
+		if slices.Contains(primary, site) {
+			return true
+		}
+	}
+	return false
+}
+
+// A provider with exclusively ACP sites or a decided ACP primary
+// needs its own key even beside another holder of the same family.
+// A temporarily refused key retains its existing durable wait.
+func (r routeAttribution) requiredACPKeys() map[string]bool {
+	required := map[string]bool{}
+	for p, sites := range r.acpSites {
+		if r.acpOnly[p] || hasACPPrimary(sites, r.primary[p]) {
+			required[p] = true
+		}
+	}
+	return required
+}
+
 // attributedRoutes reads a program's routeAttribution.
 func attributedRoutes(view model.RouteView) routeAttribution {
 	res := model.EffectiveProviders(view, walkProviderSet)
-	return routeAttribution{providers: res.Providers, pins: res.Pins, gateway: res.GatewaySites, deferred: res.DeferredSites,
+	return routeAttribution{acpOnly: acpOnlyProviders(res), acpHints: res.ACPHintSites, acpSites: res.ACPSites, providers: res.Providers, pins: res.Pins, gateway: res.GatewaySites, deferred: res.DeferredSites,
 		unattributed: res.UnattributedSites, wireReads: res.WireDefaultSites, sites: res.Sites, primary: res.DecidedPrimary}
+}
+
+// providerFunding preserves which providers have actual API keys, so
+// preview and launch apply the same rules even on a mixed workflow.
+type providerFunding struct {
+	providers, keys map[string]bool
+}
+
+// applyFunding narrows a partly funded provider's missing sites to those
+// requiring a key. The permissive knob still sees its other funded site.
+// The team gateway considers only decided primary sites, as before.
+func (r routeAttribution) applyFunding(f providerFunding, posture unfundedPosture) (routeAttribution, map[string]bool, bool) {
+	if len(r.acpSites) == 0 {
+		return r, f.providers, false
+	}
+	eligible := maps.Clone(f.providers)
+	r.primary = maps.Clone(r.primary)
+	r.pins = maps.Clone(r.pins)
+	partial := false
+	for p, sites := range r.acpSites {
+		if !eligible[p] || (f.keys[p] && !posture.Untrusted) {
+			continue
+		}
+		delete(eligible, p)
+		partial = partial || len(r.pins[p]) > len(sites)
+		r.pins[p] = sites
+		primary := slices.DeleteFunc(slices.Clone(r.primary[p]), func(site string) bool { return !slices.Contains(sites, site) })
+		if len(primary) == 0 {
+			delete(r.primary, p)
+		} else {
+			r.primary[p] = primary
+		}
+	}
+	return r, eligible, partial
+}
+
+func (r routeAttribution) tolerated(f providerFunding, posture unfundedPosture) (string, string) {
+	routes, funded, _ := r.applyFunding(f, posture)
+	return teamGatewayTolerated(routes.providers, routes.pins, routes.primary, funded)
 }
 
 // fundedProviderSet is what "funded" MEANS for the refusals below and for
@@ -239,17 +321,18 @@ func attributedRoutes(view model.RouteView) routeAttribution {
 // credential and its refresh flow, so the run's admission refuses the node
 // that would spend one (ADR-162 decision 7, credroute.ErrCrossingRefused) —
 // counting it here would admit, and meter, a run its runner refuses.
-func fundedProviderSet(apiSlots []secrets.Provider, oauthKinds []string, posture unfundedPosture) map[string]bool {
+func fundedProviderSet(apiSlots []secrets.Provider, oauthKinds []string, posture unfundedPosture) providerFunding {
 	funded := make(map[string]bool, len(apiSlots)+len(oauthKinds))
 	for _, prov := range apiSlots {
 		funded[fundsProvider(false, string(prov), posture)] = true
 	}
+	keys := maps.Clone(funded)
 	for _, kind := range oauthKinds {
 		if prov := fundsProvider(true, kind, posture); prov != "" {
 			funded[prov] = true
 		}
 	}
-	return funded
+	return providerFunding{providers: funded, keys: keys}
 }
 
 // fundsProvider is the provider ONE credential funds in fundedProviderSet's
@@ -270,7 +353,7 @@ func fundsProvider(oauth bool, ref string, posture unfundedPosture) string {
 
 // bundleFunding is fundedProviderSet on a SEALED bundle: the launch's own
 // reading, the one its refusals are computed on.
-func bundleFunding(bundle secrets.RunBundle, posture unfundedPosture) map[string]bool {
+func bundleFunding(bundle secrets.RunBundle, posture unfundedPosture) providerFunding {
 	kinds := make([]string, 0, len(bundle.OAuthCredentials))
 	for kind := range bundle.OAuthCredentials {
 		kinds = append(kinds, kind)
@@ -414,11 +497,36 @@ func (p *Publisher) unfundedPostureFor(wf *ir.Workflow, sovereign, teamGateway, 
 // arm that refused — the knob's refusal ends with one funded provider, a
 // strict arm's with every one, and only a strict arm's can be left unfunded
 // by a pool lending one credential per run (OneGrant).
-func unfundedRefusalFor(tenant string, routes routeAttribution, funded map[string]bool, holdsNothing bool, posture unfundedPosture, gateway gatewayRoutes, busy busyProviders) *UnfundedProvidersError {
+func unfundedRefusalFor(tenant string, routes routeAttribution, funding providerFunding, holdsNothing bool, posture unfundedPosture, gateway gatewayRoutes, busy busyProviders) *UnfundedProvidersError {
+	if len(routes.acpHints) > 0 {
+		return &UnfundedProvidersError{Tenant: tenant, ACPHints: routes.acpHints, ACP: true}
+	}
+	routes, funded, partial := routes.applyFunding(funding, posture)
+	if partial {
+		posture.Knob = false
+	}
 	refusal := unfundedRefusalArm(tenant, routes, funded, holdsNothing, posture, gateway)
 	if refusal != nil {
+		for _, p := range refusal.Providers {
+			if len(routes.acpSites[p]) > 0 {
+				refusal.ACP = true
+			}
+		}
 		var oneGrant []string
-		refusal.Busy, oneGrant = busy.busyFor(refusal.Providers)
+		refusal.Busy, oneGrant = busy.busyFor(refusal.Providers, func(prov string, entry busyEntry) bool {
+			sites := refusal.Sites[prov]
+			for _, site := range sites {
+				if slices.Contains(routes.acpSites[prov], site) {
+					// Under the knob a slot serving another site of this
+					// provider suffices. Strict arms need the ACP site too.
+					if refusal.Knob && len(sites) > len(routes.acpSites[prov]) {
+						return true
+					}
+					return !posture.Untrusted && entry.apiKey
+				}
+			}
+			return true
+		})
 		if !refusal.Knob {
 			refusal.OneGrant = oneGrant
 		}
@@ -568,6 +676,10 @@ func teamGatewayTolerated(attributed []string, sites, primary map[string][]strin
 // ErrCredentialAtCapacity, the class a team key at its max_concurrent_runs
 // answers: a wait, not a credential to provision.
 type UnfundedProvidersError struct {
+	// ACPHints names primary routes incompatible with every funding slot.
+	ACPHints []string
+	// ACP marks sites requiring a trusted launcher and an API key.
+	ACP bool
 	// Tenant is the team the launch resolved credentials for.
 	Tenant string
 	// Providers are the unfunded attributed providers, sorted.
@@ -692,6 +804,17 @@ func (e *UnfundedProvidersError) Unwrap() error {
 }
 
 func (e *UnfundedProvidersError) Error() string {
+	if len(e.ACPHints) > 0 {
+		return fmt.Sprintf("cloudpublisher: %v: ACP profiles select their own provider. Remove the provider hint at %s or choose a native provider model", runview.ErrNoLLMCredential, strings.Join(e.ACPHints, ", "))
+	}
+	msg := e.reason()
+	if e.ACP {
+		msg += ". ACP requires a trusted runner and a vendor API key in the run bundle. An OAuth subscription cannot fund ACP."
+	}
+	return msg
+}
+
+func (e *UnfundedProvidersError) reason() string {
 	if e.Waits() && e.Knob {
 		return fmt.Sprintf("cloudpublisher: %v: no provider the LLM routes of this run name is funded for tenant %s — %s; one funded provider lets the run start (ITERION_CLOUD_REQUIRE_LLM_CREDENTIAL), and a pool entry that would fund one exists but is busy now: the run waits for it, the same request succeeds once an entry frees (another run ends, its day or its window resets)",
 			ErrCredentialAtCapacity, e.Tenant, e.namedList())

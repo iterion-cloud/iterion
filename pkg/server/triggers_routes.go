@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,8 +14,10 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/bundle"
 	"github.com/iterion-cloud/iterion/pkg/dispatcher"
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
 	"github.com/iterion-cloud/iterion/pkg/schedgate"
 	"github.com/iterion-cloud/iterion/pkg/store"
 	"github.com/iterion-cloud/iterion/pkg/trigger"
@@ -333,10 +336,7 @@ func (s *Server) handleTriggerFromInvocation(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		sub = judged
-		if status, err := s.activatePolledSubscription(r.Context(), tenant, nil, &sub); err != nil {
-			dispatcher.WriteErr(w, status, err)
-			return
-		}
+
 	default:
 		dispatcher.WriteErr(w, http.StatusBadRequest,
 			fmt.Errorf("invocation kind %q is not enabled from here — wire it through the forge integration flow", inv.Kind))
@@ -358,13 +358,15 @@ func (s *Server) handleTriggerFromInvocation(w http.ResponseWriter, r *http.Requ
 	}
 	// Enabling is the operator's explicit gesture: it lifts the tombstone an
 	// earlier delete of this invocation's row left.
-	if err := s.cfg.TriggerStore.ClearTombstone(r.Context(), tenant, sub.ID); err != nil {
-		dispatcher.WriteErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	created, err := s.cfg.TriggerStore.EnsureDerived(r.Context(), sub)
-	if err != nil {
-		dispatcher.WriteErr(w, http.StatusInternalServerError, err)
+	created := false
+	if s.saveTrigger(w, r, "enable-invocation", dispatchIntent(req), nil, &sub, func(tx context.Context, row trigger.Subscription) error {
+		if err := s.cfg.TriggerStore.ClearTombstone(tx, tenant, row.ID); err != nil {
+			return err
+		}
+		var err error
+		created, err = s.cfg.TriggerStore.EnsureDerived(tx, row)
+		return err
+	}) {
 		return
 	}
 	if !created {
@@ -484,7 +486,11 @@ func (s *Server) handleEmitTrigger(w http.ResponseWriter, r *http.Request) {
 	subjectID := req.Subject.ID
 	eventID := "custom:" + req.Kind + ":" + subjectID
 	if subjectID == "" {
-		eventID = "custom:" + req.Kind + ":" + uuid.NewString()
+		suffix := uuid.NewString()
+		if actor, _ := auth.FromContext(r.Context()); s.privilegedLaunch(actor) {
+			suffix = auth.ActID(r.Context())
+		}
+		eventID = "custom:" + req.Kind + ":" + suffix
 	}
 	ev := trigger.Event{
 		ID:       eventID,
@@ -502,7 +508,18 @@ func (s *Server) handleEmitTrigger(w http.ResponseWriter, r *http.Request) {
 		Payload:    payload,
 		OccurredAt: time.Now().UTC(),
 	}
-	if err := bus.Publish(r.Context(), ev); err != nil {
+	effect := humanEffect{kind: auth.EmitCustomEvent, team: ev.TenantID, target: ev.ID}
+	if actor, _ := auth.FromContext(r.Context()); s.privilegedLaunch(actor) {
+		intent := dispatchIntent(req)
+		if intent == "" {
+			s.httpErrorFor(w, r, http.StatusBadRequest, "invalid event inputs")
+			return
+		}
+		effect.inputs = []string{intent}
+	}
+	if err, handled := s.launchEffect(w, r, effect, func() error { return bus.Publish(r.Context(), ev) }); handled {
+		return
+	} else if err != nil {
 		dispatcher.WriteErr(w, http.StatusInternalServerError, err)
 		return
 	}
@@ -693,21 +710,7 @@ func (s *Server) handleCreateTrigger(w http.ResponseWriter, r *http.Request) {
 		dispatcher.WriteErr(w, http.StatusUnprocessableEntity, err)
 		return
 	}
-	// Last, once nothing else refuses the save: the poller it ensures is
-	// written only for a subscription that lands (or meets a duplicate,
-	// whose poller is the same one).
-	if status, err := s.activatePolledSubscription(r.Context(), tenant, nil, &sub); err != nil {
-		dispatcher.WriteErr(w, status, err)
-		return
-	}
-	if err := s.cfg.TriggerStore.Create(r.Context(), sub); err != nil {
-		// A duplicate connector binding is the request's, not the server's:
-		// one bot listening to one trigger on one connection fires once.
-		if errors.Is(err, trigger.ErrDuplicateConnectorBinding) {
-			dispatcher.WriteErr(w, http.StatusConflict, err)
-			return
-		}
-		dispatcher.WriteErr(w, http.StatusInternalServerError, err)
+	if s.saveTrigger(w, r, "create-trigger", dispatchIntent(req), nil, &sub, s.cfg.TriggerStore.Create) {
 		return
 	}
 	s.wakePolledSubscription(r.Context(), tenant, nil, sub)
@@ -761,6 +764,19 @@ var errForgeRowProjected = errors.New("forge subscriptions are projected from th
 
 func (s *Server) handleUpdateTrigger(w http.ResponseWriter, r *http.Request) {
 	tenant := s.triggerTenant(r)
+	var req triggerSubscriptionReq
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	// A committed edit answers its receipt before the stored row is read:
+	// the grant the original edit required (Manage when it decided
+	// credentials, Participate when it did not) lives in the keyed receipt
+	// binding and cannot be recomputed from a row a later editor changed —
+	// nor does the retry owe the row to still exist. The same probe precedes
+	// the row read on the webhook, schedule and binding doors.
+	if s.answerTriggerUpdateReplay(w, r, tenant, r.PathValue("id"), dispatchIntent(req)) {
+		return
+	}
 	cur, err := s.cfg.TriggerStore.Get(r.Context(), r.PathValue("id"))
 	if err == nil && cur.TenantID != tenant {
 		err = trigger.ErrSubscriptionNotFound
@@ -775,10 +791,6 @@ func (s *Server) handleUpdateTrigger(w http.ResponseWriter, r *http.Request) {
 	}
 	if cur.ForgeBinding != "" {
 		dispatcher.WriteErr(w, http.StatusConflict, errForgeRowProjected)
-		return
-	}
-	var req triggerSubscriptionReq
-	if !decodeJSON(w, r, &req) {
 		return
 	}
 	if err := req.validatePolicy(); err != nil {
@@ -843,22 +855,8 @@ func (s *Server) handleUpdateTrigger(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if status, err := s.activatePolledSubscription(r.Context(), tenant, &cur, &next); err != nil {
-		dispatcher.WriteErr(w, status, err)
-		return
-	}
 	next.UpdatedAt = time.Now().UTC()
-	// Update commits against the version this request read. A write that
-	// landed in between — a pin sweep's clear most importantly: a swept pin
-	// written back from a pre-sweep read would stand forever, with no sweep
-	// ever coming behind the delete's 204 — conflicts, and the edit answers
-	// 409 so the client re-reads the swept row instead of reviving it.
-	if err := s.cfg.TriggerStore.Update(r.Context(), next); err != nil {
-		if errors.Is(err, trigger.ErrSubscriptionConflict) {
-			dispatcher.WriteErr(w, http.StatusConflict, err)
-			return
-		}
-		dispatcher.WriteErr(w, http.StatusInternalServerError, err)
+	if s.saveTrigger(w, r, "update-trigger", dispatchIntent(req), &cur, &next, s.cfg.TriggerStore.Update) {
 		return
 	}
 	s.wakePolledSubscription(r.Context(), tenant, &cur, next)
@@ -898,7 +896,14 @@ func (s *Server) handleUpdateTrigger(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteTrigger(w http.ResponseWriter, r *http.Request) {
-	cur, err := s.cfg.TriggerStore.Get(r.Context(), r.PathValue("id"))
+	// The receipt is asked before the row is read: the retry of a committed
+	// deletion is answered, although the row is gone.
+	triggerID := r.PathValue("id")
+	replay := mfa.Action{Operation: "delete-trigger", Target: triggerID, Category: mfa.Credentials, Scope: mfa.ScopeForTeam("", s.triggerTenant(r)), Grant: mfa.Participate}
+	if _, prepared := s.prepareDoor(w, r, replay, nil); !prepared {
+		return
+	}
+	cur, err := s.cfg.TriggerStore.Get(r.Context(), triggerID)
 	if err == nil && cur.TenantID != s.triggerTenant(r) {
 		err = trigger.ErrSubscriptionNotFound
 	}
@@ -910,11 +915,27 @@ func (s *Server) handleDeleteTrigger(w http.ResponseWriter, r *http.Request) {
 	// it: the tombstone, written before the delete, keeps every later
 	// reconciliation from deriving it again until the operator re-enables
 	// the invocation.
-	if err == nil && trigger.IsDerivedID(cur.ID) {
-		err = s.cfg.TriggerStore.Tombstone(r.Context(), trigger.Tombstone{ID: cur.ID, TenantID: cur.TenantID, DeletedAt: time.Now().UTC()})
-	}
 	if err == nil {
-		err = s.cfg.TriggerStore.Delete(r.Context(), r.PathValue("id"))
+		action := mfa.Action{Operation: "delete-trigger", Target: cur.ID, Category: mfa.Credentials, Scope: mfa.ScopeForTeam("", cur.TenantID), Grant: mfa.Participate}
+		var answered bool
+		err, answered = s.doorMutation(w, r, action, nil, func(tx context.Context) error {
+			live, err := s.cfg.TriggerStore.Get(tx, cur.ID)
+			if err != nil {
+				return err
+			}
+			if live.TenantID != cur.TenantID || live.Version != cur.Version || live.ForgeBinding != "" {
+				return errPlatformCAS
+			}
+			if trigger.IsDerivedID(cur.ID) {
+				if err := s.cfg.TriggerStore.Tombstone(tx, trigger.Tombstone{ID: cur.ID, TenantID: cur.TenantID, DeletedAt: time.Now().UTC()}); err != nil {
+					return err
+				}
+			}
+			return s.cfg.TriggerStore.Delete(tx, cur.ID)
+		})
+		if answered {
+			return
+		}
 	}
 	if errors.Is(err, trigger.ErrSubscriptionNotFound) {
 		dispatcher.WriteErr(w, http.StatusNotFound, err)
@@ -981,4 +1002,105 @@ func deref(p *string) string {
 		return ""
 	}
 	return *p
+}
+
+// answerTriggerUpdateReplay answers the receipt of a committed update before
+// the route reads the stored row for its credential decision. The grant the
+// original edit required (Manage when it decided credentials, Participate
+// when it did not) is part of the keyed receipt binding and cannot be
+// recomputed from a row a later editor changed, so both bindings are tried;
+// only the original actor, request id and request digest match. No response
+// is written when neither binding holds a receipt.
+func (s *Server) answerTriggerUpdateReplay(w http.ResponseWriter, r *http.Request, tenant, id, intent string) bool {
+	if !s.authSvc.RecordsEnabled() || intent == "" {
+		return false
+	}
+	ctx := r.Context()
+	actor, ok := auth.FromContext(ctx)
+	if !ok || s.cfg.DisableAuth && actor.Credential == auth.CredentialDevMode {
+		return false
+	}
+	for _, grant := range []string{mfa.Manage, mfa.Participate} {
+		action := mfa.Action{Operation: "update-trigger", Target: id, Category: mfa.Credentials, Scope: mfa.ScopeForTeam("", tenant), Grant: grant}
+		start, err := s.authSvc.PlanAction(ctx, actor, action)
+		if err != nil {
+			continue
+		}
+		replay, err := s.authSvc.StarterReplay(ctx, start, []string{intent})
+		if err == nil && replay {
+			actDone(w, r)
+			return true
+		}
+	}
+	return false
+}
+
+// saveTrigger publishes the poller, its sequence and the subscription as
+// one change. The alias has already moved the team from the path into the
+// context. Never use {id} here: it now identifies the subscription. The
+// intent is the digest of the request as sent: the receipt of an edit
+// names that request, never the row it was merged into, so a later
+// editor's change is not a change of this intent.
+func (s *Server) saveTrigger(w http.ResponseWriter, r *http.Request, op string, intent string, cur *trigger.Subscription, next *trigger.Subscription, save func(context.Context, trigger.Subscription) error) bool {
+	tenant := s.triggerTenant(r)
+	decides, err := decidesTriggerCredentials(cur, *next)
+	if err != nil || next.TenantID != tenant {
+		dispatcher.WriteErr(w, http.StatusConflict, errPlatformCAS)
+		return true
+	}
+	action := mfa.Action{Operation: op, Target: next.ID, Category: mfa.Credentials, Scope: mfa.ScopeForTeam("", tenant), Grant: mfa.Participate}
+	if op == "create-trigger" {
+		action.Target = next.BotID
+	}
+	if decides {
+		action.Grant = mfa.Manage
+	}
+	inputs := []string{next.BotID, string(next.Invocation), next.ConnectionID, next.TriggerID}
+	if intent != "" {
+		if cur != nil {
+			inputs = nil
+		}
+		inputs = append(inputs, intent)
+	}
+	candidate := *next
+	status := 0
+	err, answered := s.doorMutation(w, r, action, inputs, func(tx context.Context) error {
+		row := candidate
+		status = 0
+		if decides && credentialtx.InTransaction(tx) {
+			tctx := teamTenantCtx(tx, tenant)
+			if err := s.validateKeyOverrides(tctx, tenant, triggerSpineActor, row.KeyOverrides); err != nil {
+				return err
+			}
+			if err := s.validateSecretOverrides(tctx, tenant, row.SecretOverrides, s.triggerOverrideLane(tctx, row)); err != nil {
+				return err
+			}
+		}
+		var err error
+		status, err = s.activatePolledSubscription(tx, tenant, cur, &row)
+		if err != nil {
+			return err
+		}
+		// Update checks the subscription version. In particular it cannot
+		// write a pin back over an intervening revocation sweep.
+		if err = save(tx, row); err != nil {
+			return err
+		}
+		*next = row
+		return nil
+	})
+	if answered {
+		return true
+	}
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, trigger.ErrSubscriptionConflict) || errors.Is(err, trigger.ErrDuplicateConnectorBinding) {
+		status = http.StatusConflict
+	}
+	if status == 0 {
+		status = http.StatusInternalServerError
+	}
+	dispatcher.WriteErr(w, status, err)
+	return true
 }

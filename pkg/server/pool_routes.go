@@ -5,16 +5,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/credpool"
 	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
 	"github.com/iterion-cloud/iterion/pkg/lease"
 	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/usagecap"
 )
 
 // The key pools' control surface (ADR-164): named pools owned by a user,
@@ -183,6 +187,122 @@ func (s *Server) handleCreatePlatformPool(w http.ResponseWriter, r *http.Request
 	s.createPool(w, r, credpool.Pool{OwnerType: credpool.PoolOwnerPlatform})
 }
 
+// Operation and grant are identical for the live row and its receipt.
+func poolAction(kind, target string, scope mfa.Scope) (mfa.Action, error) {
+	a := mfa.Action{Operation: kind, Target: target, Scope: scope, Category: mfa.Credentials}
+	switch scope.Kind {
+	case mfa.ScopeAccount:
+	case mfa.ScopeOrg:
+		a.Grant = mfa.ManageOrg
+	case mfa.ScopePlatform:
+		a.Category = mfa.Platform
+	default:
+		return mfa.Action{}, auth.ErrNotDerivable
+	}
+	return a, nil
+}
+
+// A removed pool cannot tell us its former owner. The receipt can,
+// provided the current principal still qualifies for that exact scope.
+func (s *Server) replayPoolDelete(w http.ResponseWriter, r *http.Request, op string, public any) bool {
+	if !s.storedStanding(r.Context()) {
+		return false
+	}
+	actor, _ := auth.FromContext(r.Context())
+	done, err := s.authSvc.ReplayRemoval(r.Context(), actor, []string{op}, func(ctx context.Context, _ string, scope auth.RemovalScope) (auth.Starter, []string, error) {
+		a, err := poolAction(op, r.PathValue("id"), scope.Destination)
+		if err != nil {
+			return auth.Starter{}, nil, err
+		}
+		inputs, err := json.Marshal(public)
+		if err != nil {
+			return auth.Starter{}, nil, err
+		}
+		starter, err := s.authSvc.PlanAction(ctx, actor, a)
+		return starter, []string{string(inputs)}, err
+	})
+	if err != nil {
+		s.authError(w, r, err)
+		return true
+	}
+	if done {
+		actDone(w, r)
+	}
+	return done
+}
+
+// poolWrite takes the authority from the pool, including when its org
+// differs from the active one. Creation has no client-supplied pool id.
+// Public contains only the validated terms, never an imported credential.
+func (s *Server) poolWrite(w http.ResponseWriter, r *http.Request, pool credpool.Pool, kind string, public any, write func(context.Context) error) bool {
+	id, _ := auth.FromContext(r.Context())
+	target := pool.ID
+	if kind == "platform-pool-create" {
+		target = string(pool.EffectiveOwnerType())
+	}
+	var scope mfa.Scope
+	switch pool.EffectiveOwnerType() {
+	case credpool.PoolOwnerUser:
+		if pool.OwnerID == id.UserID {
+			scope = mfa.AccountScope()
+		}
+	case credpool.PoolOwnerOrg:
+		scope = mfa.ScopeForOrg(pool.OrgID)
+	case credpool.PoolOwnerPlatform:
+		scope = mfa.PlatformScope()
+	}
+	a, err := poolAction(kind, target, scope)
+	if err != nil {
+		s.authError(w, r, err)
+		return false
+	}
+	inputs, err := json.Marshal(public)
+	if err != nil {
+		s.authError(w, r, err)
+		return false
+	}
+	err, answered := s.doorMutation(w, r, a, []string{string(inputs)}, func(tx context.Context) error {
+		if kind != "platform-pool-create" && credentialtx.InTransaction(tx) {
+			current, err := s.credPoolPools.Get(tx, pool.ID)
+			if err != nil {
+				return err
+			}
+			if current.EffectiveOwnerType() != pool.EffectiveOwnerType() || current.OwnerID != pool.OwnerID || current.OrgID != pool.OrgID || !current.UpdatedAt.Equal(pool.UpdatedAt) {
+				return errPlatformCAS
+			}
+		}
+		return write(tx)
+	})
+	if answered {
+		return false
+	}
+	if errors.Is(err, errPlatformCAS) {
+		s.httpErrorFor(w, r, http.StatusConflict, "record changed concurrently — re-read and retry")
+		return false
+	}
+	if err != nil {
+		s.httpErrorFor(w, r, http.StatusInternalServerError, "pool write: %v", err)
+		return false
+	}
+	return true
+}
+
+// checkEntry prevents an update from moving a pledge or resurrecting a
+// deleted one during reset. The caller has already checked the pool.
+func (s *Server) checkEntry(tx context.Context, p credpool.Pledge, create bool) error {
+	row, err := s.credPoolPledges.Get(tx, p.ID)
+	if create && errors.Is(err, credpool.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if row.PoolID != p.PoolID || row.UserID != p.UserID || !create && !row.UpdatedAt.Equal(p.UpdatedAt) {
+		return errPlatformCAS
+	}
+	return nil
+}
+
 func (s *Server) createPool(w http.ResponseWriter, r *http.Request, base credpool.Pool) {
 	if s.credPoolPools == nil {
 		s.httpErrorFor(w, r, http.StatusServiceUnavailable, "credential pools are not wired on this deployment")
@@ -212,8 +332,7 @@ func (s *Server) createPool(w http.ResponseWriter, r *http.Request, base credpoo
 	}
 	// The id is the server's mint: user input never names a store key.
 	base.ID = uuid.NewString()
-	if err := s.credPoolPools.Upsert(r.Context(), base); err != nil {
-		s.httpErrorFor(w, r, http.StatusInternalServerError, "create pool: %v", err)
+	if !s.poolWrite(w, r, base, "platform-pool-create", req, func(tx context.Context) error { return s.credPoolPools.Upsert(tx, base) }) {
 		return
 	}
 	s.auditPoolWrite(r, base, "created")
@@ -286,9 +405,7 @@ func (s *Server) poolManageOrFail(w http.ResponseWriter, r *http.Request) (credp
 			return pool, id, true
 		}
 	case credpool.PoolOwnerPlatform:
-		if s.isSuperAdmin(r) {
-			return pool, id, true
-		}
+		return pool, id, s.platformAuthority(w, r)
 	}
 	s.httpErrorFor(w, r, http.StatusForbidden, "the pool's owner (or its org's admin) manages it")
 	return pool, id, false
@@ -338,6 +455,22 @@ func (s *Server) handlePutPool(w http.ResponseWriter, r *http.Request) {
 		s.httpErrorFor(w, r, http.StatusBadRequest, "the request names no field")
 		return
 	}
+	if s.authSvc.RecordsEnabled() {
+		var updated credpool.Pool
+		if !s.poolWrite(w, r, pool, "platform-pool-patch", req, func(tx context.Context) error {
+			var err error
+			updated, err = s.credPoolPools.Patch(tx, pool.ID, patch)
+			if err != nil {
+				return err
+			}
+			return updated.Validate()
+		}) {
+			return
+		}
+		s.auditPoolWrite(r, updated, "updated")
+		s.writeJSONFor(w, r, poolViewOf(updated))
+		return
+	}
 	updated, err := s.credPoolPools.Patch(r.Context(), pool.ID, patch)
 	if err != nil {
 		s.httpErrorFor(w, r, http.StatusInternalServerError, "patch pool: %v", err)
@@ -375,11 +508,11 @@ type poolPutRequest struct {
 }
 
 func (s *Server) handleDeletePool(w http.ResponseWriter, r *http.Request) {
-	pool, _, ok := s.poolManageOrFail(w, r)
-	if !ok {
+	if !s.requireSafeOrigin(w, r) || s.replayPoolDelete(w, r, "platform-pool-delete", nil) {
 		return
 	}
-	if !s.requireSafeOrigin(w, r) {
+	pool, _, ok := s.poolManageOrFail(w, r)
+	if !ok {
 		return
 	}
 	entries, err := s.credPoolPledges.ListByPool(r.Context(), pool.ID)
@@ -418,8 +551,34 @@ func (s *Server) handleDeletePool(w http.ResponseWriter, r *http.Request) {
 		s.httpErrorFor(w, r, http.StatusConflict, "%s still binds this pool — clear its pool block first", where)
 		return
 	}
-	if err := s.credPoolPools.Delete(r.Context(), pool.ID); err != nil {
-		s.httpErrorFor(w, r, http.StatusInternalServerError, "delete pool: %v", err)
+	if !s.poolWrite(w, r, pool, "platform-pool-delete", nil, func(tx context.Context) error {
+		if credentialtx.InTransaction(tx) {
+			entries, err := s.credPoolPledges.ListByPool(tx, pool.ID)
+			if err != nil {
+				return err
+			}
+			if len(entries) != 0 {
+				return errPlatformCAS
+			}
+			atts, err := s.credPoolAttachments.List(tx)
+			if err != nil {
+				return err
+			}
+			for _, a := range atts {
+				if a.PoolID == pool.ID {
+					return errPlatformCAS
+				}
+			}
+			where, err := s.enabledBindingNaming(tx, pool.ID)
+			if err != nil {
+				return err
+			}
+			if where != "" {
+				return errPlatformCAS
+			}
+		}
+		return s.credPoolPools.Delete(tx, pool.ID)
+	}) {
 		return
 	}
 	s.auditPoolWrite(r, pool, "deleted")
@@ -549,8 +708,26 @@ func (s *Server) handlePutPoolEntry(w http.ResponseWriter, r *http.Request) {
 		s.httpErrorFor(w, r, http.StatusConflict, "this credential is already an entry of pool %s — remove it there first (one lender lends one credential to one pool)", existing.PoolID)
 		return
 	}
-	if err := s.credPoolPledges.Upsert(r.Context(), p); err != nil {
-		s.httpErrorFor(w, r, http.StatusInternalServerError, "put entry: %v", err)
+	if !s.poolWrite(w, r, pool, "platform-entry-put", p, func(tx context.Context) error {
+		if err := s.checkEntry(tx, p, true); err != nil {
+			return err
+		}
+		if credentialtx.InTransaction(tx) {
+			// Read the reference again, without opening it or emitting a use stamp.
+			if p.Source == credpool.SourceOAuth {
+				if _, err := s.oauthStore.Get(tx, p.UserID, secrets.OAuthKind(p.Ref)); err != nil {
+					return err
+				}
+			} else if p.LendScope != "" {
+				if _, err := s.apiKeys.GetForLend(tx, p.KeyID, p.LendScope); err != nil {
+					return err
+				}
+			} else if _, err := s.verifyLendable(r.WithContext(tx), p.UserID, p.Credential); err != nil {
+				return errPlatformCAS
+			}
+		}
+		return s.credPoolPledges.Upsert(tx, p)
+	}) {
 		return
 	}
 	s.auditPoolWrite(r, pool, "entry.updated")
@@ -575,11 +752,11 @@ func (s *Server) handleListPoolEntries(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeletePoolEntry(w http.ResponseWriter, r *http.Request) {
-	pool, _, ok := s.poolManageOrFail(w, r)
-	if !ok {
+	if !s.requireSafeOrigin(w, r) || s.replayPoolDelete(w, r, "platform-entry-delete", r.PathValue("pledge")) {
 		return
 	}
-	if !s.requireSafeOrigin(w, r) {
+	pool, _, ok := s.poolManageOrFail(w, r)
+	if !ok {
 		return
 	}
 	// The pledge must BELONG to the pool the path names: pledge ids are
@@ -595,8 +772,12 @@ func (s *Server) handleDeletePoolEntry(w http.ResponseWriter, r *http.Request) {
 		s.httpErrorFor(w, r, http.StatusNotFound, "entry not found in this pool")
 		return
 	}
-	if err := s.credPoolPledges.Delete(r.Context(), p.ID); err != nil {
-		s.httpErrorFor(w, r, http.StatusNotFound, "entry not found")
+	if !s.poolWrite(w, r, pool, "platform-entry-delete", p.ID, func(tx context.Context) error {
+		if err := s.checkEntry(tx, p, false); err != nil {
+			return err
+		}
+		return s.credPoolPledges.Delete(tx, p.ID)
+	}) {
 		return
 	}
 	s.auditPoolWrite(r, pool, "entry.deleted")
@@ -651,10 +832,6 @@ func (s *Server) handleImportPoolEntry(w http.ResponseWriter, r *http.Request) {
 		UserID: lender, Kind: kind, SealedPayload: sealed,
 		Fingerprint: secrets.FingerprintSHA256(req.CredentialsJSON + lender),
 	}
-	if err := s.oauthStore.Upsert(r.Context(), rec); err != nil {
-		s.httpErrorFor(w, r, http.StatusInternalServerError, "store subscription: %v", err)
-		return
-	}
 	p := credpool.Pledge{
 		ID:         credpool.OAuthPledgeID(lender, string(kind)),
 		PoolID:     pool.ID,
@@ -670,12 +847,17 @@ func (s *Server) handleImportPoolEntry(w http.ResponseWriter, r *http.Request) {
 		s.httpErrorFor(w, r, http.StatusBadRequest, "%s", err)
 		return
 	}
-	if existing, gerr := s.credPoolPledges.Get(r.Context(), p.ID); gerr == nil && existing.PoolID != pool.ID {
-		s.httpErrorFor(w, r, http.StatusConflict, "this credential is already an entry of pool %s — remove it there first (one lender lends one credential to one pool)", existing.PoolID)
-		return
-	}
-	if err := s.credPoolPledges.Upsert(r.Context(), p); err != nil {
-		s.httpErrorFor(w, r, http.StatusInternalServerError, "put entry: %v", err)
+	// Consult the receipt before checking for another pool's claim.
+	// Only the public import terms may enter the binding.
+	if !s.poolWrite(w, r, pool, "platform-entry-import", []any{kind, req.Model, req.Priority}, func(tx context.Context) error {
+		if err := s.checkEntry(tx, p, true); err != nil {
+			return err
+		}
+		if err := s.oauthStore.Upsert(tx, rec); err != nil {
+			return err
+		}
+		return s.credPoolPledges.Upsert(tx, p)
+	}) {
 		return
 	}
 	s.auditPoolWrite(r, pool, "entry.imported")
@@ -716,23 +898,29 @@ func (s *Server) handleResetPoolEntry(w http.ResponseWriter, r *http.Request) {
 	p.Health = credpool.HealthOK
 	p.HealthDetail = ""
 	p.ConsecutiveAuthFailures = 0
-	if err := s.credPoolPledges.Upsert(r.Context(), p); err != nil {
-		s.httpErrorFor(w, r, http.StatusInternalServerError, "reset entry: %v", err)
+	if !s.poolWrite(w, r, pool, "platform-entry-reset", p.ID, func(tx context.Context) error {
+		if p.PoolID != pool.ID {
+			return errPlatformCAS
+		}
+		if err := s.checkEntry(tx, p, false); err != nil {
+			return err
+		}
+		if err := s.credPoolPledges.Upsert(tx, p); err != nil {
+			return err
+		}
+		if s.usageCaps != nil {
+			if _, err := s.usageCaps.DeleteByFingerprint(tx, s.credFingerprintOf(tx, p)); err != nil {
+				return err
+			}
+		}
+		if s.credPool != nil {
+			if _, err := s.credPool.ClearHolds(tx, p.ID); err != nil {
+				return err
+			}
+		}
+		return nil
+	}) {
 		return
-	}
-	if s.usageCaps != nil {
-		// The documented operator escape hatch: the readings the margin
-		// skip was acting on are forgotten, whatever their freshness said.
-		if _, err := s.usageCaps.DeleteByFingerprint(r.Context(), s.credFingerprintOf(p)); err != nil {
-			s.httpErrorFor(w, r, http.StatusInternalServerError, "forget readings: %v", err)
-			return
-		}
-	}
-	if s.credPool != nil {
-		if _, err := s.credPool.ClearHolds(r.Context(), p.ID); err != nil {
-			s.httpErrorFor(w, r, http.StatusInternalServerError, "lift holds: %v", err)
-			return
-		}
 	}
 	s.auditPoolWrite(r, pool, "entry.reset")
 	s.writeJSONFor(w, r, poolEntryViewOf(p))
@@ -740,9 +928,9 @@ func (s *Server) handleResetPoolEntry(w http.ResponseWriter, r *http.Request) {
 
 // credFingerprintOf names the audit identity a reset forgets readings for:
 // the oauth record's stamp, or the key row's.
-func (s *Server) credFingerprintOf(p credpool.Pledge) string {
+func (s *Server) credFingerprintOf(ctx context.Context, p credpool.Pledge) string {
 	if p.Source == credpool.SourceOAuth && p.Ref != "" {
-		if rec, err := s.oauthStore.Get(context.Background(), p.UserID, secrets.OAuthKind(p.Ref)); err == nil {
+		if rec, err := s.oauthStore.Get(ctx, p.UserID, secrets.OAuthKind(p.Ref)); err == nil {
 			return rec.Fingerprint
 		}
 	}
@@ -779,7 +967,7 @@ func (s *Server) poolAttachmentConsent(r *http.Request, id auth.Identity, pool c
 	// write IS the explicit consent — never audience-implied, and never at
 	// a lower scope (an org/team attachment of the instance pool goes
 	// through the audience, whose zero value admits nobody).
-	if pool.EffectiveOwnerType() == credpool.PoolOwnerPlatform && scopeID == credpool.ScopePlatform && s.isSuperAdmin(r) {
+	if pool.EffectiveOwnerType() == credpool.PoolOwnerPlatform && scopeID == credpool.ScopePlatform && (s.cfg.DisableAuth || s.mayExercisePlatform(r.Context(), id)) {
 		return true
 	}
 	if pool.EffectiveOwnerType() == credpool.PoolOwnerUser && pool.OwnerID == id.UserID {
@@ -863,31 +1051,26 @@ func (s *Server) putPoolAttachment(w http.ResponseWriter, r *http.Request, scope
 		s.httpErrorFor(w, r, http.StatusBadRequest, "choose expected_absent or expected_updated_at")
 		return
 	}
-	if req.ExpectedAbsent {
-		won, err := s.credPoolAttachments.PutIfAbsent(r.Context(), a)
-		if err != nil {
-			s.httpErrorFor(w, r, http.StatusServiceUnavailable, "attachment creation failed")
-			return
+	if !s.attachmentWrite(w, r, scopeID, orgID, teamID, auditName, req, func(tx context.Context) (bool, error) {
+		if credentialtx.InTransaction(tx) {
+			current, err := s.credPoolPools.Get(tx, req.PoolID)
+			if err != nil {
+				return false, err
+			}
+			if !current.UpdatedAt.Equal(pool.UpdatedAt) || !s.poolAttachmentConsent(r.WithContext(tx), id, current, orgID, teamID, scopeID) {
+				return false, errPlatformCAS
+			}
 		}
-		if !won {
-			s.httpErrorFor(w, r, http.StatusConflict, "an attachment was created; reload and review again")
-			return
+		switch {
+		case req.ExpectedAbsent:
+			return s.credPoolAttachments.PutIfAbsent(tx, a)
+		case req.ExpectedUpdatedAt != nil:
+			return s.credPoolAttachments.PutIfUnchanged(tx, a, *req.ExpectedUpdatedAt)
+		default:
+			return true, s.credPoolAttachments.Put(tx, a)
 		}
-	} else if req.ExpectedUpdatedAt != nil {
-		won, err := s.credPoolAttachments.PutIfUnchanged(r.Context(), a, *req.ExpectedUpdatedAt)
-		if err != nil {
-			s.httpErrorFor(w, r, http.StatusInternalServerError, "put attachment: %v", err)
-			return
-		}
-		if !won {
-			s.httpErrorFor(w, r, http.StatusConflict, "the attachment changed since you read it — reload and re-apply (CAS)")
-			return
-		}
-	} else {
-		if err := s.credPoolAttachments.Put(r.Context(), a); err != nil {
-			s.httpErrorFor(w, r, http.StatusInternalServerError, "put attachment: %v", err)
-			return
-		}
+	}) {
+		return
 	}
 	s.auditAttachmentWrite(r, scopeID, auditName, a)
 	// The view answers what the store holds (its CAS stamp included); a
@@ -901,7 +1084,7 @@ func (s *Server) putPoolAttachment(w http.ResponseWriter, r *http.Request, scope
 	s.writeJSONFor(w, r, attachmentViewOf(updated))
 }
 
-func (s *Server) deletePoolAttachment(w http.ResponseWriter, r *http.Request, scopeID, auditName string) {
+func (s *Server) deletePoolAttachment(w http.ResponseWriter, r *http.Request, scopeID, orgID, teamID, auditName string) {
 	if s.credPoolAttachments == nil {
 		s.httpErrorFor(w, r, http.StatusServiceUnavailable, "pool attachments are not wired on this deployment")
 		return
@@ -910,21 +1093,17 @@ func (s *Server) deletePoolAttachment(w http.ResponseWriter, r *http.Request, sc
 		return
 	}
 	var req poolAttachmentRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err == nil && req.ExpectedUpdatedAt != nil {
-		won, err := s.credPoolAttachments.DeleteIfUnchanged(r.Context(), scopeID, *req.ExpectedUpdatedAt)
-		if err != nil {
-			s.httpErrorFor(w, r, http.StatusNotFound, "no attachment at this level")
-			return
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		s.httpErrorFor(w, r, http.StatusBadRequest, "invalid attachment precondition")
+		return
+	}
+	if !s.attachmentWrite(w, r, scopeID, orgID, teamID, auditName, req, func(tx context.Context) (bool, error) {
+		if req.ExpectedUpdatedAt != nil {
+			return s.credPoolAttachments.DeleteIfUnchanged(tx, scopeID, *req.ExpectedUpdatedAt)
 		}
-		if !won {
-			s.httpErrorFor(w, r, http.StatusConflict, "the attachment changed since you read it — reload and re-apply (CAS)")
-			return
-		}
-	} else {
-		if err := s.credPoolAttachments.Delete(r.Context(), scopeID); err != nil {
-			s.httpErrorFor(w, r, http.StatusNotFound, "no attachment at this level")
-			return
-		}
+		return true, s.credPoolAttachments.Delete(tx, scopeID)
+	}) {
+		return
 	}
 	s.auditAttachmentWrite(r, scopeID, auditName, credpool.Attachment{ScopeID: scopeID})
 	s.writeJSONFor(w, r, map[string]string{"status": "detached"})
@@ -940,7 +1119,7 @@ func (s *Server) handlePutPlatformPoolAttachment(w http.ResponseWriter, r *http.
 	s.putPoolAttachment(w, r, credpool.ScopePlatform, "", "", "platform.pool_attachment.updated")
 }
 func (s *Server) handleDeletePlatformPoolAttachment(w http.ResponseWriter, r *http.Request) {
-	s.deletePoolAttachment(w, r, credpool.ScopePlatform, "platform.pool_attachment.detached")
+	s.deletePoolAttachment(w, r, credpool.ScopePlatform, "", "", "platform.pool_attachment.detached")
 }
 
 func (s *Server) handleGetOrgPoolAttachment(w http.ResponseWriter, r *http.Request) {
@@ -968,7 +1147,7 @@ func (s *Server) handleDeleteOrgPoolAttachment(w http.ResponseWriter, r *http.Re
 		s.httpErrorFor(w, r, http.StatusForbidden, "org admin or owner required")
 		return
 	}
-	s.deletePoolAttachment(w, r, credpool.OrgScopeID(orgID), "org.pool_attachment.detached")
+	s.deletePoolAttachment(w, r, credpool.OrgScopeID(orgID), orgID, "", "org.pool_attachment.detached")
 }
 
 func (s *Server) handleGetTeamPoolAttachment(w http.ResponseWriter, r *http.Request) {
@@ -997,7 +1176,7 @@ func (s *Server) handleDeleteTeamPoolAttachment(w http.ResponseWriter, r *http.R
 		s.httpErrorFor(w, r, http.StatusForbidden, "team admin (or org admin) required")
 		return
 	}
-	s.deletePoolAttachment(w, r, credpool.TeamScopeID(teamID), "team.pool_attachment.detached")
+	s.deletePoolAttachment(w, r, credpool.TeamScopeID(teamID), "", teamID, "team.pool_attachment.detached")
 }
 
 func (s *Server) handleGetBotPoolAttachment(w http.ResponseWriter, r *http.Request) {
@@ -1026,7 +1205,7 @@ func (s *Server) handleDeleteBotPoolAttachment(w http.ResponseWriter, r *http.Re
 		s.httpErrorFor(w, r, http.StatusForbidden, "team admin (or org admin) required")
 		return
 	}
-	s.deletePoolAttachment(w, r, credpool.BotScopeID(teamID, r.PathValue("bot")), "bot.pool_attachment.detached")
+	s.deletePoolAttachment(w, r, credpool.BotScopeID(teamID, r.PathValue("bot")), "", teamID, "bot.pool_attachment.detached")
 }
 
 // teamOrgID resolves a team's org for the audience consent read; empty
@@ -1054,7 +1233,27 @@ func (s *Server) handlePoolsSync(w http.ResponseWriter, r *http.Request) {
 	if !s.requireSafeOrigin(w, r) {
 		return
 	}
-	verdict := s.poolSignalSyncSweep(r.Context())
+	// Probe outside the transaction. Only the resulting readings are
+	// replayable on a transaction conflict, never the network probes.
+	type observation struct {
+		key     string
+		reading usagecap.Reading
+	}
+	var pending []observation
+	verdict := s.probePoolSignals(r.Context(), func(_ context.Context, key string, reading usagecap.Reading) error {
+		pending = append(pending, observation{key, reading})
+		return nil
+	})
+	if !s.platformWrite(w, r, "platform-pools-sync", nil, func(tx context.Context) error {
+		for _, o := range pending {
+			if err := s.usageCaps.Record(tx, o.key, o.reading); err != nil {
+				return err
+			}
+		}
+		return nil
+	}) {
+		return
+	}
 	switch verdict {
 	case lease.VerdictProgressed, lease.VerdictIdle:
 		s.writeJSONFor(w, r, map[string]string{"status": "synced", "verdict": verdict.String()})
@@ -1142,4 +1341,48 @@ func (s *Server) poolLendingAdmitted(w http.ResponseWriter, r *http.Request) boo
 		return false
 	}
 	return true
+}
+
+// A failed precondition must abort the receipt as well as the attachment.
+func (s *Server) attachmentWrite(w http.ResponseWriter, r *http.Request, scope, org, team, op string, req poolAttachmentRequest, write func(context.Context) (bool, error)) bool {
+	a := mfa.Action{Operation: op, Target: scope, Category: mfa.Credentials}
+	switch {
+	case scope == credpool.ScopePlatform:
+		a.Scope = mfa.PlatformScope()
+		a.Category = mfa.Platform
+	case team != "":
+		a.Scope = mfa.ScopeForTeam(org, team)
+		a.Grant = mfa.Manage
+	default:
+		a.Scope = mfa.ScopeForOrg(org)
+		a.Grant = mfa.ManageOrg
+	}
+	inputs, err := json.Marshal(req)
+	if err != nil {
+		s.authError(w, r, err)
+		return false
+	}
+	err, answered := s.doorMutation(w, r, a, []string{string(inputs)}, func(tx context.Context) error {
+		won, e := write(tx)
+		if e == nil && !won {
+			return errPlatformCAS
+		}
+		return e
+	})
+	if answered {
+		return false
+	}
+	switch {
+	case errors.Is(err, errPlatformCAS):
+		s.httpErrorFor(w, r, http.StatusConflict, "the attachment changed since you read it — reload and re-apply (CAS)")
+	case err != nil && r.Method == http.MethodDelete:
+		s.httpErrorFor(w, r, http.StatusNotFound, "no attachment at this level")
+	case err != nil && req.ExpectedAbsent:
+		s.httpErrorFor(w, r, http.StatusServiceUnavailable, "attachment creation failed")
+	case err != nil:
+		s.httpErrorFor(w, r, http.StatusInternalServerError, "put attachment: %v", err)
+	default:
+		return true
+	}
+	return false
 }

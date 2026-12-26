@@ -104,7 +104,10 @@ var ErrUsageCapped = errors.New("runtime: usage cap reached")
 // plugs in real providers.
 type NodeExecutor interface {
 	// Execute runs the given node with the provided input and returns its
-	// output. For terminal nodes (done/fail) this is never called.
+	// output. For terminal nodes (done/fail) this is never called. The engine
+	// keeps its own copy of the returned map's top level: an implementation
+	// may return the same map again or rewrite its keys later, while the
+	// values under them stay shared with the engine and must not change.
 	Execute(ctx context.Context, node ir.Node, input map[string]any) (map[string]any, error)
 }
 
@@ -156,6 +159,16 @@ type scratchDirSetter interface {
 }
 
 type varsSetter interface{ SetVars(map[string]any) }
+
+// varsUnderSetter receives the run's vars with the numeric contract they were
+// read under (ADR-181 P9c, delegate.RunValueContract): the executor evaluates
+// a model route's `when:` gate in that contract's mode, at dispatch and at the
+// admission seams that read its chain. Preferred over varsSetter where the
+// executor implements both (model.ClawExecutor); pushed from pushExecutorVars
+// only.
+type varsUnderSetter interface {
+	SetVarsUnder(delegate.ValueContract, map[string]any)
+}
 
 // Engine executes workflows. It supports sequential execution and
 // parallel fan-out via bounded branch scheduling.
@@ -234,6 +247,7 @@ type Engine struct {
 	parkResume               bool                                 // this resume re-drives the run's park (ResumePark): its code names the cause
 	pendingAttemptCause      *store.AttemptCause                  // the cause of the attempt the event being emitted opens (markResumed), before any scrubbing
 	onResumeClaimed          func()                               // called once when a resume claims the run (WithOnResumeClaimed)
+	resumeClaimLanded        bool                                 // this resume's claim moved the run to running for this attempt (landResumeClaim); read and cleared by recordResumeStop
 	onResumeAdmitted         func()                               // called once when a resume is past its refusals (WithOnResumeAdmitted)
 	queuedAttempt            time.Time                            // the publication of the delivery a queued resume claims for (WithQueuedAttempt)
 	legacyDigestAccepted     bool                                 // the run recorded the bare digest of its bundle's main.bot from before the promotion; accepted, with the artifacts it published under that revision
@@ -545,6 +559,7 @@ func NewFromRecipe(r *recipe.RecipeSpec, wf *ir.Workflow, s store.RunStore, exec
 //     collector returns. TestFanOutAbandonedBranchDoesNotRaceRunState
 //     exercises that window under -race.
 type runState struct {
+	modelEffect          *modelEffect
 	correctionAccounts   *correctionAccounts
 	correctionInvocation *correctionInvocation
 	// ctx is the per-run context. Stored on runState (despite the
@@ -721,6 +736,9 @@ type runState struct {
 	// interval a scoped rewind can prove is not the run's own work.
 	resumed bool
 	budget  *SharedBudget // shared across branches, nil if no budget
+	// spendRefusals latches every spend a booking refused; shared across
+	// branches, read by every transition writer (spend_refusal.go).
+	spendRefusals *spendRefusals
 
 	// startedAt is when this run state was built — the fallback clock for
 	// `{{run.elapsed_seconds}}` on a workflow that declares no `budget:`
@@ -776,6 +794,10 @@ type runState struct {
 	// where the parent left off. Cleared after the first injection so
 	// downstream nodes do not see it.
 	resumeBackend resumeBackendState
+	// restartBackend remains the restart node's durable backend pin after
+	// resumeBackend has been injected once. A failed execution can then
+	// checkpoint the same conversation for another failure resume.
+	restartBackend resumeBackendState
 
 	// isWorktree mirrors Run.Worktree, set once at run start by
 	// setupWorktree / on resume restoration. Read by the per-node
@@ -837,7 +859,9 @@ type resumeBackendState struct {
 // (#2862). When the compare-and-set declined — a peer recorded its own
 // outcome first, nominally the publisher's cancel — the returned decision
 // is the DOCUMENT's, re-read: the returned error must agree with what the
-// run actually says, not with this attempt's losing read.
+// run actually says, not with this attempt's losing read. A document a
+// newer execution holds `running` returns no decision and the ownership
+// loss (stopOutcomeOf).
 func (e *Engine) markFailedBestEffort(ctx context.Context, runID, phase string, cause error) (store.RunStatus, store.FailureCode, error) {
 	// Authority/format refusals are not an execution failure of this row.
 	if errors.Is(cause, errCorrectionOwnershipLost) || store.IsValueFormatRefusal(cause) {
@@ -852,20 +876,28 @@ func (e *Engine) markFailedBestEffort(ctx context.Context, runID, phase string, 
 			time.Sleep(delay)
 		}
 		var changed bool
-		if changed, err = e.recordSetupOutcome(writeCtx, runID, status, remedy.Annotate(msg), code, setupErrFrom(status, code, cause)); err == nil {
+		if changed, err = e.recordSetupOutcome(writeCtx, runID, status, remedy.Annotate(msg), code); err == nil {
 			if changed {
 				// Only the writer that RECORDED the stop announces it: a
 				// declined CAS means a peer got there first with its own
 				// reason, and a second event would contradict the document.
-				e.emitSetupFailure(writeCtx, runID, phase, status, msg, code, remedy)
+				e.announceSetupOutcome(writeCtx, runID, phase, status, msg, code, remedy, setupErrFrom(status, code, cause))
 				return status, code, cause
 			}
-			if _, cur, lerr := store.LoadRunWithValueFormat(writeCtx, e.store, runID); lerr == nil && cur != nil {
+			_, cur, lerr := store.LoadRunWithValueFormat(writeCtx, e.store, runID)
+			if lerr == nil && cur != nil {
+				if superseded := stopOutcomeOf(writeCtx, cur, cause); errors.Is(superseded, errCorrectionOwnershipLost) {
+					return "", "", superseded
+				}
 				return cur.Status, cur.FailureCode, cause
-			} else if errors.Is(lerr, errCorrectionOwnershipLost) || store.IsValueFormatRefusal(lerr) {
+			}
+			if errors.Is(lerr, errCorrectionOwnershipLost) || store.IsValueFormatRefusal(lerr) {
 				return "", "", lerr
 			}
-			return status, code, cause
+			if lerr != nil {
+				return "", "", fmt.Errorf("runtime: read declined setup outcome for run %s: %w", runID, lerr)
+			}
+			return "", "", fmt.Errorf("runtime: read declined setup outcome for run %s: %w", runID, store.ErrRunNotFound)
 		}
 		if errors.Is(err, errCorrectionOwnershipLost) || store.IsValueFormatRefusal(err) {
 			return "", "", err
@@ -874,7 +906,28 @@ func (e *Engine) markFailedBestEffort(ctx context.Context, runID, phase string, 
 	if e.logger != nil {
 		e.logger.Warn("runtime: failed to record run %s as %s during %s after 3 attempts: %v (original cause: %v — the run stays running until the orphan reconcile catches it)", runID, status, phase, err, cause)
 	}
-	return status, code, cause
+	return "", "", fmt.Errorf("runtime: persist setup outcome for run %s: %w", runID, err)
+}
+
+// recordStoppedSetup is what a launch setup step that records nothing of its
+// own returns for err: the correction accounting and the read of the run's
+// vars (runInitState). Once the run's context has ended, err is that step's
+// context-bound call refusing the ended context — store.ValueFormatForWrite
+// answers ctx.Err() when the vars are read, a SpendStore that honours its
+// context refuses the daily-spend read — and returned as is it leaves the
+// run `running` with no owner: an operator's cancel lost until the orphan
+// reconcile reaps the run as failed. The stop is recorded through
+// markFailedBestEffort, as the sandbox start and run_started's emit record
+// theirs, and the error handed back is that record's (setupErrFrom). With
+// the context ended every outcome setupFailureStatus decides is
+// compare-and-set from `running`, so an outcome a peer recorded first stands.
+// Under a live context err is returned unchanged.
+func (e *Engine) recordStoppedSetup(ctx context.Context, runID, phase string, err error) error {
+	if err == nil || ctx.Err() == nil {
+		return err
+	}
+	st, code, ferr := e.markFailedBestEffort(ctx, runID, phase, err)
+	return setupErrFrom(st, code, ferr)
 }
 
 // recordSetupOutcome writes the setup phase's verdict on the run and reports
@@ -891,26 +944,27 @@ func (e *Engine) markFailedBestEffort(ctx context.Context, runID, phase string, 
 // A decline is the nominal shape, not an error, so it reports changed=false
 // and the caller stays quiet.
 //
-// A plain FAILED outcome stays an unconditional write: the run is `running`
-// and owned by this engine, nothing competes for it, and the 3-attempt
-// retry above exists precisely because the store may be the thing that just
-// failed.
-func (e *Engine) recordSetupOutcome(ctx context.Context, runID string, status store.RunStatus, msg string, code store.FailureCode, returned error) (bool, error) {
-	if status.IsTerminalResumable() {
-		changed, err := e.recordFailureStatusIf(ctx, runID, status, msg, code,
+// While the engine holds the run's execution grant, every outcome — a plain
+// FAILED included — is also fenced by the grant's epoch (recordStopIf): a
+// successor that acquired the run after this engine's lease lapsed keeps its
+// document. Without a grant a plain FAILED outcome stays an unconditional
+// write: nothing tells this engine's claim from a successor's, and the
+// 3-attempt retry above exists precisely because the store may be the thing
+// that just failed.
+func (e *Engine) recordSetupOutcome(ctx context.Context, runID string, status store.RunStatus, msg string, code store.FailureCode) (bool, error) {
+	_, granted := grantEpoch(ctx, runID)
+	if status.IsTerminalResumable() || granted {
+		changed, err := e.recordStopIf(ctx, runID, status, msg, code,
 			[]store.RunStatus{store.RunStatusRunning})
-		if changed && err == nil && status == store.RunStatusFailedResumable {
-			e.resumablePark(ctx, code, returned)
-		}
 		return changed, err
 	}
-	if err := e.recordFailureStatus(ctx, runID, status, msg, code); err != nil {
+	if _, err := e.recordFailureStatus(ctx, runID, status, msg, code, nil); err != nil {
 		return false, err
 	}
 	return true, nil
 }
 
-// emitSetupFailure puts a setup-phase death on the run's TIMELINE, not only
+// announceSetupOutcome puts a setup-phase death on the run's timeline, not only
 // on its document. Every other terminal transition emits one; this one did
 // not, so a run killed before its first node ended `failed` with three
 // sandbox markers and nothing else — no code, no reason. A headless router
@@ -922,7 +976,7 @@ func (e *Engine) recordSetupOutcome(ctx context.Context, runID string, status st
 // sandbox that would not start and a bundle skill that would not mirror are
 // the same status and a very different morning. remedy is what the failure
 // tells the operator to do (setupFailureRemedy).
-func (e *Engine) emitSetupFailure(ctx context.Context, runID, phase string, status store.RunStatus, reason string, code store.FailureCode, remedy Remedy) {
+func (e *Engine) announceSetupOutcome(ctx context.Context, runID, phase string, status store.RunStatus, reason string, code store.FailureCode, remedy Remedy, returned error) {
 	data := map[string]any{"error": reason, "phase": phase}
 	if code != "" {
 		data["code"] = string(code)
@@ -931,17 +985,17 @@ func (e *Engine) emitSetupFailure(ctx context.Context, runID, phase string, stat
 	if status == store.RunStatusCancelled {
 		// The operator stopped it during setup: the same event the node
 		// loop writes for a cancel, so a consumer reads one vocabulary.
-		if err := e.emit(ctx, runID, store.EventRunCancelled, "", map[string]any{"reason": reason, "phase": phase}); err != nil && e.logger != nil {
-			e.logger.Warn("runtime: failed to emit run_cancelled for run %s during %s: %v", runID, phase, err)
-		}
+		e.announceLandedOutcome(runID, e.outcomeEvent(ctx, runID, store.EventRunCancelled, "", map[string]any{"reason": reason, "phase": phase}))
 		return
 	}
 	if status == store.RunStatusFailedResumable {
 		data["resumable"] = true
 	}
-	if err := e.emit(ctx, runID, store.EventRunFailed, "", data); err != nil && e.logger != nil {
-		e.logger.Warn("runtime: failed to emit run_failed for run %s during %s: %v", runID, phase, err)
+	steps := []outcomeAnnouncement{e.outcomeEvent(ctx, runID, store.EventRunFailed, "", data)}
+	if status == store.RunStatusFailedResumable {
+		steps = append(steps, e.outcomeParkHook(ctx, code, returned, store.EventRunFailed))
 	}
+	e.announceLandedOutcome(runID, steps...)
 }
 
 // setupFailureStatus classifies a pre-execLoop failure, mirroring what
@@ -962,7 +1016,10 @@ func (e *Engine) emitSetupFailure(ctx context.Context, runID, phase string, stat
 //     the ordinary retry puts it on a healthy pod;
 //   - the run ctx cancelled by an operator: cancelled, which is resumable
 //     too and says who stopped it;
-//   - anything else — a real setup error: failed, as before.
+//   - the run ctx past its deadline: failed_resumable with TIMEOUT, as the
+//     node loop records a deadline (handleContextDoneWithDetail) — no node
+//     of the attempt ran, and a resume restarts where the checkpoint points;
+//   - anything else — a real setup error: failed.
 //
 // It reads the CTX, not just the error: a drain kills the work by
 // cancelling, so what surfaces is whatever the interrupted step returned
@@ -1014,6 +1071,9 @@ func setupFailureStatus(ctx context.Context, phase string, cause error) (store.R
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return store.RunStatusCancelled, fmt.Sprintf("%s cancelled before the first node: %v", phase, cause), store.FailureCancelled
 	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return store.RunStatusFailedResumable, fmt.Sprintf("%s timed out before the first node (resumable): %v", phase, cause), ErrCodeTimeout
+	}
 	return store.RunStatusFailed, fmt.Sprintf("%s: %v", phase, cause), setupFailureCode(cause)
 }
 
@@ -1054,16 +1114,20 @@ func setupFailureCode(cause error) store.FailureCode {
 //   - cancelled → ErrRunCancelled, wrapped with %v so the failure's own
 //     typed code does not ride along: the runner acks the cancelled run.
 //   - failed_resumable + INTERRUPTED (a drain) → ErrRunInterrupted.
+//   - failed_resumable + TIMEOUT (the run's deadline) → a TIMEOUT
+//     RuntimeError carrying the error (setupTimeoutErr), the code the node
+//     loop returns for its own deadline.
 //   - failed_resumable otherwise (a sandbox phase timeout, an unplaced
 //     pod, unfetchable attachments) → the error as passed: its sentinel
 //     (sandbox.ErrPhaseTimeout / sandbox.ErrCapacity) or typed code IS the
 //     runner's re-offer signal, and the record agrees — resumable.
 //   - terminal failed → the error as passed, minus the one re-offer
-//     signal a terminal decision can carry: ATTACHMENTS_UNFETCHABLE, typed
-//     by fetchFailure under a live ctx the deadline then took. On a
-//     terminal record that code must not reach the runner — it would
-//     re-offer a finished run — so the code is stripped while the message
-//     stays intact.
+//     signal a terminal decision can carry: ATTACHMENTS_UNFETCHABLE, on a
+//     cause fetchFailure typed while the document — re-read after a
+//     declined compare-and-set — records a terminal failure. On a terminal
+//     record that code must not reach the runner — it would re-offer a
+//     finished run — so the code is stripped while the message stays
+//     intact.
 //
 // A setup site that returns without this mapping keeps the runner's
 // generic reading.
@@ -1076,6 +1140,8 @@ func setupErrFrom(status store.RunStatus, code store.FailureCode, err error) err
 		return fmt.Errorf("%w: %v", ErrRunCancelled, err)
 	case status == store.RunStatusFailedResumable && code == store.FailureInterrupted:
 		return fmt.Errorf("%w: %v", ErrRunInterrupted, err)
+	case status == store.RunStatusFailedResumable && code == ErrCodeTimeout:
+		return setupTimeoutErr(err)
 	case status == store.RunStatusFailedResumable:
 		return err
 	default:
@@ -1084,6 +1150,16 @@ func setupErrFrom(status store.RunStatus, code store.FailureCode, err error) err
 		}
 		return err
 	}
+}
+
+// setupTimeoutErr is the error a stop at the run's deadline before the first
+// node returns: TIMEOUT, as the node loop's deadline returns it, with err as
+// its cause. An error already carrying TIMEOUT is returned as is.
+func setupTimeoutErr(err error) error {
+	if setupFailureCode(err) == ErrCodeTimeout {
+		return err
+	}
+	return &RuntimeError{Code: ErrCodeTimeout, Message: "timed out before the first node", Cause: err}
 }
 
 // startRunState builds the runState one execution of run walks its graph
@@ -1141,6 +1217,7 @@ func (e *Engine) newRunState(runID string, inputs map[string]any) *runState {
 		nodeAttempts:       make(map[string]map[ErrorCode]int),
 		nodeFailureStreaks: make(map[string]store.NodeFailureStreak),
 		budget:             e.newRunBudget(),
+		spendRefusals:      &spendRefusals{},
 		resourceSemaphores: buildResourceSemaphores(e.workflow.Resources, e.workflow.ResourceMembers),
 		events:             newRunEvents(),
 		startedAt:          time.Now(),

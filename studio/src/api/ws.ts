@@ -31,6 +31,7 @@ class FileWatcherClient {
   // useFileWatcher conditionally) would race the always-on project_switched
   // listener and silently drop its connection.
   private refCount = 0;
+  private generation = 0;
 
   connect(): void {
     this.refCount++;
@@ -46,11 +47,13 @@ class FileWatcherClient {
     this.refCount--;
     if (this.refCount > 0) return;
     this.shouldConnect = false;
+    this.generation++;
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
     if (this.ws) {
+      this.ws.onopen = this.ws.onmessage = this.ws.onerror = this.ws.onclose = null;
       this.ws.close();
       this.ws = null;
     }
@@ -63,17 +66,19 @@ class FileWatcherClient {
 
   private async doConnect(): Promise<void> {
     if (!this.shouldConnect) return;
+    const generation = this.generation;
     let url: string;
     try {
       url = await deriveWsUrl();
     } catch {
+      if (generation !== this.generation) return;
       // Could not resolve URL (e.g. desktop bindings not ready) — schedule
       // a retry rather than crashing the SPA.
       this.consecutiveFailures++;
       this.scheduleReconnect();
       return;
     }
-    if (!this.shouldConnect) return; // disconnect raced the await
+    if (!this.shouldConnect || generation !== this.generation) return; // a new root can already be connected
     const ws = new WebSocket(url);
 
     ws.onopen = () => {

@@ -2,8 +2,10 @@ package connection
 
 import (
 	"context"
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
+	"github.com/iterion-cloud/iterion/pkg/internal/storekit"
 	"sort"
-	"sync"
+
 	"time"
 )
 
@@ -86,7 +88,6 @@ func nextStamp(prev, now time.Time) time.Time {
 // the same conformance suite — a durable seam that ships filesystem-only is a
 // cloud hole rather than a known limitation.
 type MemoryStore struct {
-	mu    sync.RWMutex
 	byID  map[string]Connection
 	clock func() time.Time
 }
@@ -124,13 +125,13 @@ func detach(c Connection) Connection {
 	return c
 }
 
-func (s *MemoryStore) Create(_ context.Context, c Connection) error {
+func (s *MemoryStore) Create(ctx context.Context, c Connection) error {
 	if err := c.Validate(); err != nil {
 		return err
 	}
 	c = detach(c)
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s, release := s.actionView(ctx)
+	defer release()
 	if _, exists := s.byID[c.ID]; exists {
 		return ErrExists
 	}
@@ -143,9 +144,9 @@ func (s *MemoryStore) Create(_ context.Context, c Connection) error {
 	return nil
 }
 
-func (s *MemoryStore) MarkUsed(_ context.Context, tenantID, id string, at time.Time) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryStore) MarkUsed(ctx context.Context, tenantID, id string, at time.Time) error {
+	s, release := s.actionView(ctx)
+	defer release()
 	c, ok := s.byID[id]
 	if !ok || c.TenantID != tenantID {
 		return ErrNotFound
@@ -156,9 +157,9 @@ func (s *MemoryStore) MarkUsed(_ context.Context, tenantID, id string, at time.T
 	return nil
 }
 
-func (s *MemoryStore) Get(_ context.Context, tenantID, id string) (Connection, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+func (s *MemoryStore) Get(ctx context.Context, tenantID, id string) (Connection, error) {
+	s, release := s.actionView(ctx)
+	defer release()
 	c, ok := s.byID[id]
 	// The tenant check is the point of the signature. A record that exists but
 	// belongs elsewhere is NOT FOUND, not forbidden.
@@ -168,9 +169,9 @@ func (s *MemoryStore) Get(_ context.Context, tenantID, id string) (Connection, e
 	return detach(c), nil
 }
 
-func (s *MemoryStore) ByAlias(_ context.Context, tenantID, connector, alias string) (Connection, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+func (s *MemoryStore) ByAlias(ctx context.Context, tenantID, connector, alias string) (Connection, error) {
+	s, release := s.actionView(ctx)
+	defer release()
 	for _, c := range s.byID {
 		if c.TenantID == tenantID && c.Connector == connector && aliasEq(c.Alias, alias) {
 			return detach(c), nil
@@ -179,9 +180,9 @@ func (s *MemoryStore) ByAlias(_ context.Context, tenantID, connector, alias stri
 	return Connection{}, ErrNotFound
 }
 
-func (s *MemoryStore) List(_ context.Context, tenantID, connector string) ([]Connection, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+func (s *MemoryStore) List(ctx context.Context, tenantID, connector string) ([]Connection, error) {
+	s, release := s.actionView(ctx)
+	defer release()
 	var out []Connection
 	for _, c := range s.byID {
 		if c.TenantID != tenantID {
@@ -201,13 +202,13 @@ func (s *MemoryStore) List(_ context.Context, tenantID, connector string) ([]Con
 	return out, nil
 }
 
-func (s *MemoryStore) Update(_ context.Context, c Connection) error {
+func (s *MemoryStore) Update(ctx context.Context, c Connection) error {
 	if err := c.Validate(); err != nil {
 		return err
 	}
 	c = detach(c)
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s, release := s.actionView(ctx)
+	defer release()
 	prev, ok := s.byID[c.ID]
 	if !ok {
 		return ErrNotFound
@@ -237,9 +238,9 @@ func (s *MemoryStore) Update(_ context.Context, c Connection) error {
 	return nil
 }
 
-func (s *MemoryStore) Delete(_ context.Context, tenantID, id string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryStore) Delete(ctx context.Context, tenantID, id string) error {
+	s, release := s.actionView(ctx)
+	defer release()
 	c, ok := s.byID[id]
 	if !ok || c.TenantID != tenantID {
 		return ErrNotFound
@@ -306,4 +307,10 @@ func checkAliasFree(all map[string]Connection, c Connection, exceptID string) er
 		}
 	}
 	return nil
+}
+
+func (m *MemoryStore) actionView(ctx context.Context) (*MemoryStore, func()) {
+	return credentialtx.View(ctx, credentialtx.SharedMemory(), m, func() *MemoryStore {
+		return &MemoryStore{byID: storekit.Snapshot(m.byID), clock: m.clock}
+	}, func(v *MemoryStore) { m.byID = v.byID })
 }

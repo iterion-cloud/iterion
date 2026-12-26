@@ -60,6 +60,10 @@ type RefreshResult struct {
 // against the Anthropic OAuth endpoint. clientID is provided per
 // deployment (the publicly-known Claude Code OAuth client).
 func RefreshAnthropic(ctx context.Context, hc *http.Client, clientID, refreshToken string) (RefreshResult, error) {
+	return refreshAnthropic(ctx, hc, clientID, refreshToken, doWithRetry)
+}
+
+func refreshAnthropic(ctx context.Context, hc *http.Client, clientID, refreshToken string, exchange oauthExchange) (RefreshResult, error) {
 	if hc == nil {
 		hc = http.DefaultClient
 	}
@@ -79,7 +83,7 @@ func RefreshAnthropic(ctx context.Context, hc *http.Client, clientID, refreshTok
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
-	resp, err := doWithRetry(hc, req, "anthropic refresh")
+	resp, err := exchange(hc, req, "anthropic refresh")
 	if err != nil {
 		return RefreshResult{}, err
 	}
@@ -164,6 +168,36 @@ func ApplyAnthropicRefresh(payload []byte, r RefreshResult) ([]byte, error) {
 // The exchange spends the record's refresh token, so opening it records the
 // record's use through uses (required).
 func RefreshRecord(ctx context.Context, sealer Sealer, uses UseRecorder, hc *http.Client, anthropicClientID, codexClientID string, rec *OAuthRecord) error {
+	return refreshRecord(ctx, sealer, uses, hc, anthropicClientID, codexClientID, rec, doWithRetry)
+}
+
+// RefreshRecordOnce spends one authorized manual rotation. A lost
+// response must leave the reservation closed until a reconnect.
+func RefreshRecordOnce(ctx context.Context, sealer Sealer, uses UseRecorder, hc *http.Client, anthropicClientID, codexClientID string, rec *OAuthRecord) error {
+	attempted := false
+	err := refreshRecord(ctx, sealer, uses, hc, anthropicClientID, codexClientID, rec, func(client *http.Client, req *http.Request, op string) (*http.Response, error) {
+		attempted = true
+		return doOnce(client, req, op)
+	})
+	if err != nil && !attempted {
+		return unsentOAuthRefresh{err}
+	}
+	return err
+}
+
+type unsentOAuthRefresh struct{ error }
+
+func (e unsentOAuthRefresh) Unwrap() error { return e.error }
+
+// OAuthRefreshNotSent is positive evidence from RefreshRecordOnce that
+// the exchange never reached the HTTP client. Check the outer error only:
+// a transport failure can wrap any error and must stay fenced.
+func OAuthRefreshNotSent(err error) bool {
+	_, ok := err.(unsentOAuthRefresh)
+	return ok
+}
+
+func refreshRecord(ctx context.Context, sealer Sealer, uses UseRecorder, hc *http.Client, anthropicClientID, codexClientID string, rec *OAuthRecord, exchange oauthExchange) error {
 	if rec == nil {
 		return fmt.Errorf("secrets: RefreshRecord nil record")
 	}
@@ -200,7 +234,7 @@ func RefreshRecord(ctx context.Context, sealer Sealer, uses UseRecorder, hc *htt
 		if clientID == "" {
 			return fmt.Errorf("secrets: anthropic oauth client id not configured")
 		}
-		res, rerr := RefreshAnthropic(ctx, hc, clientID, view.ClaudeAIOauth.RefreshToken)
+		res, rerr := refreshAnthropic(ctx, hc, clientID, view.ClaudeAIOauth.RefreshToken, exchange)
 		if rerr != nil {
 			return rerr
 		}
@@ -239,7 +273,7 @@ func RefreshRecord(ctx context.Context, sealer Sealer, uses UseRecorder, hc *htt
 		if clientID == "" {
 			return fmt.Errorf("secrets: codex oauth client id neither configured nor present in the credential")
 		}
-		res, rerr := RefreshCodex(ctx, hc, clientID, view.Tokens.RefreshToken)
+		res, rerr := refreshCodex(ctx, hc, clientID, view.Tokens.RefreshToken, exchange)
 		if rerr != nil {
 			return rerr
 		}
@@ -298,6 +332,10 @@ func RefreshRecord(ctx context.Context, sealer Sealer, uses UseRecorder, hc *htt
 // clientID is the Codex CLI's published OAuth client; deployments
 // using a custom Codex fork override it.
 func RefreshCodex(ctx context.Context, hc *http.Client, clientID, refreshToken string) (RefreshResult, error) {
+	return refreshCodex(ctx, hc, clientID, refreshToken, doWithRetry)
+}
+
+func refreshCodex(ctx context.Context, hc *http.Client, clientID, refreshToken string, exchange oauthExchange) (RefreshResult, error) {
 	if hc == nil {
 		hc = http.DefaultClient
 	}
@@ -317,7 +355,7 @@ func RefreshCodex(ctx context.Context, hc *http.Client, clientID, refreshToken s
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
-	resp, err := doWithRetry(hc, req, "codex refresh")
+	resp, err := exchange(hc, req, "codex refresh")
 	if err != nil {
 		return RefreshResult{}, err
 	}
@@ -449,6 +487,18 @@ func ApplyCodexRefresh(payload []byte, r RefreshResult) ([]byte, error) {
 // retry — 4xx responses (invalid_grant, unauthorized_client, …) are
 // terminal and propagated immediately.
 var refreshRetrySchedule = []time.Duration{0, 200 * time.Millisecond, 600 * time.Millisecond}
+
+type oauthExchange func(*http.Client, *http.Request, string) (*http.Response, error)
+
+// doOnce is for one-time codes and reserved manual rotations only. Give
+// the transport a non-rewindable POST body, including on a reused connection.
+// A redirect (even to the same endpoint) is never a second authorization.
+func doOnce(hc *http.Client, req *http.Request, _ string) (*http.Response, error) {
+	req.GetBody = nil
+	client := *hc
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return client.Do(req)
+}
 
 func doWithRetry(hc *http.Client, req *http.Request, opName string) (*http.Response, error) {
 	var (

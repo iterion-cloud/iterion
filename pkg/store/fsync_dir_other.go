@@ -27,3 +27,11 @@ func fsyncDir(dir string) error {
 	}
 	return closeErr
 }
+
+// syncOpenDirStrict syncs the directory f holds open. Unlike fsyncDir it
+// returns every failure, EINVAL and ENOTSUP included: its callers acknowledge
+// durability and must not acknowledge one they did not get. Windows needs a
+// second handle for the same sync (fsync_dir_windows.go).
+func syncOpenDirStrict(f *os.File) error {
+	return f.Sync()
+}

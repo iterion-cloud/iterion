@@ -23,6 +23,16 @@ func TestScanFrontmatter(t *testing.T) {
 			wantDesc: "bar",
 		},
 		{
+			name:     "BOM and CRLF",
+			in:       "\ufeff---\r\nname: foo\r\ndescription: |\r\n  bar\r\n  baz\r\n---\r\n",
+			wantName: "foo",
+			wantDesc: "bar\nbaz",
+		},
+		{
+			name: "BOM after a blank line is content",
+			in:   "\n\ufeff---\nname: hidden\n---\n",
+		},
+		{
 			name:     "no frontmatter at all",
 			in:       "# Title\n\nname: not-a-field\n",
 			wantName: "",

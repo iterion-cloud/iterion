@@ -3,17 +3,20 @@ package main
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/iterion-cloud/iterion/pkg/auth"
 	"github.com/iterion-cloud/iterion/pkg/auth/passwordseal"
 	iterconfig "github.com/iterion-cloud/iterion/pkg/config"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/migrate"
 	"github.com/iterion-cloud/iterion/pkg/migrate/epoch"
 	"github.com/iterion-cloud/iterion/pkg/secrets/keyagreement"
+	"github.com/iterion-cloud/iterion/pkg/store"
 	mongostore "github.com/iterion-cloud/iterion/pkg/store/mongo"
 )
 
@@ -61,7 +64,7 @@ func (f *migrationFloor) enforce(ctx context.Context, ledger migrate.Ledger, log
 	}
 	ctx, cancel := context.WithTimeout(ctx, migrationFloorRead)
 	defer cancel()
-	if err := migrate.EnforceFloor(ctx, ledger, reg, epoch.Capabilities(), f.skip, logger.Error); err != nil {
+	if err := migrate.EnforceFloor(ctx, ledger, reg, migrate.NewCapabilities(compiledCapabilities()...), f.skip, logger.Error); err != nil {
 		return fmt.Errorf("%s: %w", f.process, err)
 	}
 	return nil
@@ -83,12 +86,46 @@ func applyMajorityTimeouts(cfg iterconfig.Config) error {
 }
 
 // compiledEpoch is what this binary knows of the migrate epoch: the ids of
-// its steps and the capabilities it compiles in — recorded with every key
-// check record (keyagreement.Record.Capabilities) and what the password
-// hash sealing's tools refuse a store that moved past
+// its steps and the epoch's capabilities, without the capability tokens —
+// recorded with every key check record (keyagreement.Record.Capabilities)
+// and what the password hash sealing's tools refuse a store that moved past
 // (passwordseal.Compat).
 func compiledEpoch() passwordseal.Compat {
 	return passwordseal.Compat{Steps: epoch.StepIDs(), Capabilities: epoch.CapabilityNames()}
+}
+
+// capabilityTokens is the seam compiledCapabilities reads this binary's
+// versioned capability tokens through (store.CapabilityTokens, ADR-181 D1).
+// Only a test swaps it, restoring it in t.Cleanup, and such a test never
+// runs in parallel.
+var capabilityTokens = store.CapabilityTokens
+
+// compiledCapabilities is every capability this binary compiles in: the
+// epoch's (compiledEpoch().Capabilities), then the capability tokens, each
+// once, in that order. It is the one set the boot floor holds the ledger's
+// applies against (migrationFloor.enforce: a ledger capability that is not
+// in it refuses the boot, past the escape hatch alone), `migrate epoch`
+// holds a step's requirements against (migrateEpochRunner), `iterion
+// contracts` lists, and presence advertises (advertisedCapabilities). No
+// build of this tree mints a token, so today it is the epoch's.
+func compiledCapabilities() []string {
+	epochCaps, tokens := compiledEpoch().Capabilities, capabilityTokens()
+	caps := make([]string, 0, len(epochCaps)+len(tokens))
+	for _, c := range slices.Concat(epochCaps, tokens) {
+		if !slices.Contains(caps, c) {
+			caps = append(caps, c)
+		}
+	}
+	return caps
+}
+
+// advertisedCapabilities is what this process advertises in its fleet
+// registry record (queue.FleetMember.Capabilities) and what it holds a
+// member's record against: compiledCapabilities, the set its boot floor
+// holds the ledger against. migrate.CheckExactBirthsFleet requires
+// store.ExactBirthsToken there of every live process.
+func advertisedCapabilities() []string {
+	return compiledCapabilities()
 }
 
 // passwordSealingStarted reports whether the ledger records an apply of the
@@ -125,20 +162,32 @@ func compiledEpoch() passwordseal.Compat {
 // never on a bare claim (applying, perhaps refused). A read that answers neither way is an error,
 // which never arms.
 func passwordSealingStarted(ctx context.Context, ledger sealingLedger, warn func(format string, args ...any)) (bool, error) {
+	observation, err := readMigration(ctx, ledger, passwordseal.StepID, warn)
+	return observation.started, err
+}
+
+// A local fallback may prove a claim but cannot establish freshness.
+type migrationObservation struct {
+	entry     migrate.Entry
+	committed bool
+	started   bool
+}
+
+func readMigration(ctx context.Context, ledger sealingLedger, stepID string, warn func(format string, args ...any)) (migrationObservation, error) {
 	ctx, cancel := context.WithTimeout(ctx, migrationFloorRead)
 	defer cancel()
 	mctx, mcancel := context.WithTimeout(ctx, sealingMajorityRead)
-	e, ok, err := ledger.CommittedEntry(mctx, passwordseal.StepID)
+	e, ok, err := ledger.CommittedEntry(mctx, stepID)
 	mcancel()
 	if err == nil {
-		return ok && e.Apply != nil, nil
+		return migrationObservation{entry: e, committed: true, started: ok && e.Apply != nil}, nil
 	}
-	warn("password hash sealing: the ledger's majority read did not answer within %s (%v): the %s entry is read on the primary instead, and arms only on a claim a majority acknowledged", sealingMajorityRead, err, passwordseal.StepID)
-	local, ok, lerr := ledger.Entry(ctx, passwordseal.StepID)
+	warn("migration %s: the majority read did not answer within %s (%v), checking the primary for an acknowledged claim", stepID, sealingMajorityRead, err)
+	local, ok, lerr := ledger.Entry(ctx, stepID)
 	if lerr != nil {
-		return false, fmt.Errorf("read the %s ledger entry: at majority: %v; on the primary: %w", passwordseal.StepID, err, lerr)
+		return migrationObservation{}, fmt.Errorf("read the %s ledger entry: at majority: %v, on the primary: %w", stepID, err, lerr)
 	}
-	return ok && claimHeldByAMajority(local), nil
+	return migrationObservation{entry: local, started: ok && claimHeldByAMajority(local)}, nil
 }
 
 // claimHeldByAMajority answers, from the primary's own entry, whether the
@@ -245,22 +294,47 @@ type sealingArming struct {
 	mu       sync.Mutex
 	armed    bool
 	lastRead time.Time
+	// A delayed tick is caught by age. Count missed periods separately
+	// so a third punctual failure also closes authenticated service.
+	missed            int
+	pending           bool
+	claim, activation time.Time
 }
 
 func newSealingArming(period time.Duration) *sealingArming {
 	return &sealingArming{period: period, now: time.Now}
 }
 
-// read records a read of the ledger that answered.
-func (a *sealingArming) read() {
+// observe records a poll before any potentially blocking arming work.
+// A committed first claim and its pending state are published together.
+// A fallback can start arming but never renews the committed-read lease.
+func (a *sealingArming) observe(o migrationObservation) bool {
 	a.mu.Lock()
-	a.lastRead = a.now()
-	a.mu.Unlock()
+	defer a.mu.Unlock()
+	if o.committed {
+		a.lastRead = a.now()
+		a.missed = 0
+	} else if a.missed < 3 {
+		a.missed++
+	}
+	// A primary-only acknowledgement proves the claim, but its own
+	// activation write may roll back. After failover the committed
+	// original claim may still be awaiting its shared timestamp.
+	claimChanged := !a.claim.IsZero() && !a.claim.Equal(o.entry.FirstApplyAt())
+	activationChanged := !a.activation.IsZero() && (o.entry.Activation == nil || !a.activation.Equal(o.entry.Activation.At))
+	retry := o.started && o.committed && (claimChanged || activationChanged)
+	if (o.started && !a.armed) || retry {
+		a.pending = true
+	}
+	return !a.armed || (a.pending && o.committed && o.started)
 }
+
+func (a *sealingArming) read() { a.observe(migrationObservation{committed: true}) }
 
 func (a *sealingArming) setArmed() {
 	a.mu.Lock()
 	a.armed = true
+	a.pending = false
 	a.mu.Unlock()
 }
 
@@ -270,7 +344,7 @@ func (a *sealingArming) State() (SealingState, time.Time) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	switch {
-	case a.lastRead.IsZero() || a.now().Sub(a.lastRead) > 3*a.period:
+	case !a.recentLocked():
 		return SealingUnknown, a.lastRead
 	case a.armed:
 		return SealingArmed, a.lastRead
@@ -278,98 +352,243 @@ func (a *sealingArming) State() (SealingState, time.Time) {
 	return SealingUnarmed, a.lastRead
 }
 
-// startPasswordSealingArming arms password hash sealing now when the ledger
-// records the password-hash-sealing step applying or applied, and polls the
-// ledger every interval until ctx ends (watchPasswordSealing): to arm once
-// it does, and, once armed, to keep reading it, one read per period, so the
-// state it answers says how recent its knowledge is. A pod left unarmed
-// says so once, at warn; a ledger that cannot be read is logged at error
-// and polled again: unarmed, the pod writes unsealed hashes, which every
-// binary reads. A ring that diverges from another live server's (check) is
-// not armed: the refusal is logged at error and the poll goes on, so the
-// server arms once the divergence is resolved — until then every hash it
-// writes, the bootstrap admin's included, stays unsealed.
-func startPasswordSealingArming(ctx context.Context, ledger sealingLedger, armer passwordSealingArmer, interval time.Duration, logger *iterlog.Logger, check ringCheck) (*sealingArming, error) {
+func (a *sealingArming) recentLocked() bool {
+	return !a.lastRead.IsZero() && a.now().Sub(a.lastRead) <= 3*a.period
+}
+
+// migrationArm describes one step observed by the shared ledger poller.
+// A step can supply its own state to observe freshness independently of
+// the one-way latch. arm must return only after all prerequisites, such as
+// the declared administrator's marking, have committed.
+type migrationArm struct {
+	stepID     string
+	state      *sealingArming
+	check      ringCheck
+	arm        func(context.Context, migrate.Entry) error
+	noClaim    func()
+	capability string
+	fleet      migrate.FleetReader
+}
+
+func (a *sealingArming) isArmed() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.armed
+}
+
+func passwordArm(armer passwordSealingArmer, check ringCheck, state *sealingArming) migrationArm {
+	return migrationArm{stepID: passwordseal.StepID, state: state, check: check,
+		arm: func(context.Context, migrate.Entry) error { return armer.ArmPasswordSealing() },
+	}
+}
+
+// poll observes a step even after it has armed. Failed ledger reads never
+// disarm it and never advance the last majority read. A failed prerequisite
+// or marking is retried at the next poll.
+func (a migrationArm) poll(ctx context.Context, ledger sealingLedger, logger *iterlog.Logger, boot bool) error {
+	observation, err := readMigration(ctx, ledger, a.stepID, logger.Warn)
+	needsArm := a.state.observe(observation)
+	if err != nil {
+		logger.Error("server: migration %s: %v, retrying at the next poll", a.stepID, err)
+	}
+	if needsArm {
+		if err != nil {
+			return nil
+		}
+		if !observation.started {
+			if boot && observation.committed && a.noClaim != nil && observation.entry.FirstApplyAt().IsZero() && observation.entry.ClaimSnapshot == "" {
+				a.noClaim()
+			}
+			if boot {
+				logger.Warn("server: migration %s not armed: no majority-acknowledged apply, checking again at every poll", a.stepID)
+			}
+			return nil
+		}
+		if a.check != nil {
+			if err := a.check(ctx); err != nil {
+				logger.Error("server: migration %s not armed: %v, checking again at the next poll", a.stepID, err)
+				return nil
+			}
+		}
+		if err := a.arm(ctx, observation.entry); err != nil {
+			return fmt.Errorf("server: migration %s could not arm: %w", a.stepID, err)
+		}
+		a.state.setArmed()
+		logger.Info("server: migration %s armed", a.stepID)
+	}
+	if a.capability != "" {
+		if err := migrate.CheckFleet(ctx, a.fleet, []string{a.capability}); err != nil {
+			logger.Error("server: fleet incompatible with armed migration %s: %v", a.stepID, err)
+		}
+	}
+	return nil
+}
+
+type recordsArmer interface {
+	ArmRecords(context.Context, time.Time, map[string]bool) error
+	NoRecordsClaim()
+}
+
+// Read the immutable snapshot referenced by the acknowledged claim, even
+// after a resume. A missing snapshot never becomes an empty role set.
+func recordsArm(armer recordsArmer, fleet migrate.FleetReader, load func(context.Context, string) (map[string]bool, error)) migrationArm {
+	return migrationArm{stepID: epoch.RecordsStepID, capability: epoch.RecordsCapability, fleet: fleet, noClaim: armer.NoRecordsClaim,
+		arm: func(ctx context.Context, e migrate.Entry) error {
+			at := e.FirstApplyAt()
+			if at.IsZero() || e.ClaimSnapshot == "" {
+				return fmt.Errorf("incomplete first-apply claim")
+			}
+			roles, err := load(ctx, e.ClaimSnapshot)
+			if err != nil {
+				return fmt.Errorf("read the first-apply snapshot: %w", err)
+			}
+			return armer.ArmRecords(ctx, at, roles)
+		},
+	}
+}
+
+// enforcementArm and its prerequisite share the poller's ticker, but
+// have independent freshness. The claim orders writer annotations. The
+// activation starts enforcement for the hold-date calculation (ADR-191 §4).
+func enforcementArm(records *migrationArm, period time.Duration, ledger migrate.ActivationObserver) (migrationArm, func() (time.Time, time.Time, bool)) {
+	r := newSealingArming(period)
+	records.state = r
+	s := newSealingArming(period)
+	arm := migrationArm{
+		stepID: epoch.EnforcementStepID, capability: epoch.EnforcementCapability,
+		state: s, fleet: records.fleet,
+		arm: func(ctx context.Context, e migrate.Entry) error {
+			claim := e.FirstApplyAt()
+			if claim.IsZero() || e.Activation == nil {
+				return fmt.Errorf("incomplete enforcement claim")
+			}
+			at := e.Activation.At
+			if at.IsZero() {
+				if ledger == nil {
+					return fmt.Errorf("no ledger for enforcement activation")
+				}
+				// The reader beat the runner's acknowledgement. Wait for
+				// a shared, majority-confirmed timestamp before serving.
+				var err error
+				at, err = ledger.ObserveActivation(ctx, e)
+				if err != nil {
+					return fmt.Errorf("confirm enforcement activation: %w", err)
+				}
+				if at.IsZero() {
+					return fmt.Errorf("missing enforcement activation")
+				}
+			}
+			s.mu.Lock()
+			if !s.claim.IsZero() && !claim.Equal(s.claim) {
+				s.mu.Unlock()
+				return fmt.Errorf("enforcement claim changed after arming")
+			}
+			s.claim, s.activation = claim, at
+			s.mu.Unlock()
+			return nil
+		},
+	}
+	// Each arm needs its own observation and freshness, before and after
+	// its one-way latch closes: a local fallback arms records without a
+	// committed read and makes no pod known, and three missed periods on
+	// either arm close authenticated service while the arm stays armed
+	// (ADR-191 §9; W168). A pending marking or an unknown records
+	// observation never produces a known dormant verdict either.
+	return arm, func() (time.Time, time.Time, bool) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		ready := !r.pending && r.missed < 3 && r.recentLocked()
+		return s.claim, s.activation, ready && !s.pending && s.missed < 3 && s.recentLocked()
+	}
+}
+
+// stepUpArm uses the same polling loop but owns its own freshness lease.
+// Unlike enforcement, it needs no activation write or grace calculation.
+func stepUpArm(fleet migrate.FleetReader, period time.Duration) (migrationArm, func() (time.Time, time.Time, bool)) {
+	s := newSealingArming(period)
+	arm := migrationArm{
+		stepID: epoch.StepUpStepID, capability: epoch.StepUpCapability,
+		state: s, fleet: fleet,
+		arm: func(_ context.Context, e migrate.Entry) error {
+			claim := e.FirstApplyAt()
+			if e.StepID != epoch.StepUpStepID || claim.IsZero() || e.Apply == nil {
+				return fmt.Errorf("incomplete step-up claim")
+			}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if !s.claim.IsZero() && !claim.Equal(s.claim) {
+				return fmt.Errorf("step-up claim changed after arming")
+			}
+			s.claim = claim
+			return nil
+		},
+	}
+	return arm, func() (time.Time, time.Time, bool) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.claim, s.claim, !s.pending && s.missed < 3 && s.recentLocked()
+	}
+}
+
+// Install all MFA observers before any boot read. The single ticker polls
+// prerequisites first, with an independent committed-read lease per arm.
+func mfaObservers(svc *auth.Service, records migrationArm, period time.Duration, ledger migrate.ActivationObserver) []migrationArm {
+	enforcement, observe := enforcementArm(&records, period, ledger)
+	svc.SetEnforcementObserver(observe)
+	stepUp, observeStepUp := stepUpArm(records.fleet, period)
+	svc.SetStepUpObserver(observeStepUp)
+	return []migrationArm{records, enforcement, stepUp}
+}
+
+// startPasswordSealingArming keeps the sealing API while observing all
+// supplied arm steps at boot and on one ticker.
+func startPasswordSealingArming(ctx context.Context, ledger sealingLedger, armer passwordSealingArmer, interval time.Duration, logger *iterlog.Logger, check ringCheck, others ...migrationArm) (*sealingArming, error) {
 	if interval <= 0 {
 		return nil, fmt.Errorf("password hash sealing: arm poll %s invalid (want > 0, ITERION_PASSWORD_HASH_ARM_POLL)", interval)
 	}
 	state := newSealingArming(interval)
-	if _, err := tryArmPasswordSealing(ctx, ledger, armer, logger, check, state); err != nil {
-		return nil, err
+	arms := append([]migrationArm{passwordArm(armer, check, state)}, others...)
+	for i, arm := range arms {
+		if arm.stepID == "" || arm.arm == nil {
+			return nil, fmt.Errorf("server: invalid migration observer for step %q", arm.stepID)
+		}
+		if arm.state == nil {
+			arm.state = newSealingArming(interval)
+			arms[i] = arm
+		}
+		if err := arm.poll(ctx, ledger, logger, true); err != nil {
+			// A ring-less password hasher remains a configuration error
+			// at boot. An interrupted records marking can be retried.
+			if i == 0 {
+				return nil, err
+			}
+			logger.Error("%v, retrying at the next poll", err)
+		}
 	}
 	ticker := time.NewTicker(interval)
 	go func() {
 		defer ticker.Stop()
-		watchPasswordSealing(ctx, ledger, armer, ticker.C, logger, check, state)
+		watchMigrationArms(ctx, ledger, ticker.C, logger, arms)
 	}()
 	return state, nil
 }
 
-// tryArmPasswordSealing arms when the ledger records an apply of the step
-// and the ring does not diverge; it logs why not otherwise (the boot's
-// one-time warning when the step has no apply). err is an arming that
-// failed on a ring-less hasher.
-func tryArmPasswordSealing(ctx context.Context, ledger sealingLedger, armer passwordSealingArmer, logger *iterlog.Logger, check ringCheck, state *sealingArming) (bool, error) {
-	started, err := passwordSealingStarted(ctx, ledger, logger.Warn)
-	if err == nil {
-		state.read()
-	}
-	switch {
-	case err != nil:
-		logger.Error("server: password hash sealing: %v; not armed, the ledger is read again at the next poll", err)
-		return false, nil
-	case !started:
-		logger.Warn("server: password hash sealing not armed: the ledger shows no apply of the %s migration a majority of the replica set acknowledged (none recorded, or a claim not acknowledged yet); password hashes are written unsealed until it does (the ledger is read again at every poll)", passwordseal.StepID)
-		return false, nil
-	}
-	if check != nil {
-		if err := check(ctx); err != nil {
-			logger.Error("server: password hash sealing not armed although the %s migration has an apply recorded: %v; password hashes stay unsealed until the rings agree", passwordseal.StepID, err)
-			return false, nil
-		}
-	}
-	if err := armer.ArmPasswordSealing(); err != nil {
-		return false, err
-	}
-	state.setArmed()
-	logger.Info("server: password hash sealing armed: the %s migration has an apply recorded", passwordseal.StepID)
-	return true, nil
-}
-
-// watchPasswordSealing re-reads the ledger at every tick until ctx ends:
-// it arms sealing once the password-hash-sealing step has an apply
-// recorded and the ring does not diverge, and once armed keeps reading,
-// one read per tick, recording each read that answers in state. A read
-// that fails is logged at error and retried at the next tick: it never
-// arms. An arming that fails on a ring-less hasher is logged at error and
-// ends the watch.
-func watchPasswordSealing(ctx context.Context, ledger sealingLedger, armer passwordSealingArmer, ticks <-chan time.Time, logger *iterlog.Logger, check ringCheck, state *sealingArming) {
+func watchMigrationArms(ctx context.Context, ledger sealingLedger, ticks <-chan time.Time, logger *iterlog.Logger, arms []migrationArm) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticks:
-		}
-		started, err := passwordSealingStarted(ctx, ledger, logger.Warn)
-		if err != nil {
-			logger.Error("server: password hash sealing: %v; read again at the next poll", err)
-			continue
-		}
-		state.read()
-		if st, _ := state.State(); st == SealingArmed || !started {
-			continue
-		}
-		if check != nil {
-			if err := check(ctx); err != nil {
-				logger.Error("server: password hash sealing not armed although the %s migration has an apply recorded: %v; checked again at the next poll", passwordseal.StepID, err)
-				continue
+		case _, ok := <-ticks:
+			if !ok {
+				return
 			}
 		}
-		if err := armer.ArmPasswordSealing(); err != nil {
-			logger.Error("server: password hash sealing: the %s migration has an apply recorded and sealing cannot be armed: %v", passwordseal.StepID, err)
-			return
+		for _, arm := range arms {
+			if err := arm.poll(ctx, ledger, logger, false); err != nil {
+				logger.Error("%v, retrying at the next poll", err)
+			}
 		}
-		state.setArmed()
-		logger.Info("server: password hash sealing armed: the %s migration has an apply recorded", passwordseal.StepID)
 	}
 }

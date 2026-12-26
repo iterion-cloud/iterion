@@ -101,6 +101,9 @@ func (s *Server) handleAdminRegisterForgeOAuthApp(w http.ResponseWriter, r *http
 	}
 	app, err := s.createForgeOAuthApp(r, secrets.PlatformTenantID, id.UserID, provider, req.ForgeBaseURL, clientID, clientSecret, "", false, "manual", githubAppFacts{WebhookBaseURL: webhookBase})
 	if err != nil {
+		if s.answeredPlatformWrite(w, r, err) {
+			return
+		}
 		s.writeForgeOAuthAppError(w, err)
 		return
 	}
@@ -136,7 +139,11 @@ func (s *Server) handleAdminDeleteForgeOAuthApp(w http.ResponseWriter, r *http.R
 			return
 		}
 	}
-	if err := s.forgeOAuthApps.Delete(ctx, appID); err != nil {
+	if s.authSvc.RecordsEnabled() {
+		if !s.platformWrite(w, r.WithContext(ctx), "platform-forge-delete", appID, func(tx context.Context) error { return s.forgeOAuthApps.Delete(tx, appID) }) {
+			return
+		}
+	} else if err := s.forgeOAuthApps.Delete(ctx, appID); err != nil {
 		if errors.Is(err, forge.ErrOAuthAppNotFound) {
 			httpError(w, http.StatusNotFound, "platform oauth app not found")
 			return

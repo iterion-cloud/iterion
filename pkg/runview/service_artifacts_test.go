@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -455,5 +457,56 @@ func TestListAllArtifacts_FromIndexDeletedRunIsEmpty(t *testing.T) {
 	got, err := svc.ListAllArtifacts("gone")
 	if err != nil || len(got) != 0 {
 		t.Errorf("deleted run: got %+v, %v; want empty, nil", got, err)
+	}
+}
+
+// A service built on an injected store (a cloud server pod: no store dir)
+// lists a run's artifacts from that store, whatever the working directory
+// holds: an empty store dir joined to runs/<id>/artifacts named the working
+// directory's, whose versions then shadowed the store's.
+//
+// Mutants: the node listing's guard removed → the planted version 7
+// replaces the store's version 0; the run listing's guard removed → it
+// walks the planted directory and misses the store's second node.
+func TestListArtifactsWithoutAStoreDirAsksTheStore(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := st.CreateRun(ctx, "run-injected", "wf", nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, node := range []string{"node", "second"} {
+		if err := st.WriteArtifact(ctx, &store.Artifact{RunID: "run-injected", NodeID: node, Version: 0, Data: map[string]any{"title": "from the store"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc, err := NewService("", WithStore(st), WithRecoveryPassive())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { svc.Stop(context.Background()) })
+	planted := filepath.Join(cwd, "runs", "run-injected", "artifacts", "node")
+	if err := os.MkdirAll(planted, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(planted, "7.json"), []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	versions, err := svc.ListArtifactsCtx(ctx, "run-injected", "node")
+	if err != nil || len(versions) != 1 || versions[0].Version != 0 {
+		t.Fatalf("ListArtifactsCtx = %+v, %v, want the store's version 0 alone", versions, err)
+	}
+	all, err := svc.ListAllArtifactsCtx(ctx, "run-injected")
+	if err != nil || len(all) != 2 || all[0].NodeID != "node" || all[1].NodeID != "second" || all[0].Version != 0 || all[1].Version != 0 {
+		t.Fatalf("ListAllArtifactsCtx = %+v, %v, want the store's two nodes at version 0", all, err)
+	}
+	for _, a := range all {
+		if a.Title != "from the store" || a.WrittenAt.IsZero() {
+			t.Fatalf("ListAllArtifactsCtx gives node %s title %q written %v, want the store's title and write time", a.NodeID, a.Title, a.WrittenAt)
+		}
 	}
 }

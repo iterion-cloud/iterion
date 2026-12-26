@@ -255,7 +255,10 @@ func (s *Server) handleAdminPutBudgetFloor(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if cas, ok := s.budgetFloorStore.(platformcfg.CASStore[budgetfloor.Policy]); ok {
-		wrote, err := cas.PutIfUnchanged(r.Context(), pol, prev)
+		wrote, err, answered := s.platformCAS(w, r, true, "platform-budget", []any{pol, prev}, func(tx context.Context) (bool, error) { return cas.PutIfUnchanged(tx, pol, prev) })
+		if answered {
+			return
+		}
 		if err != nil {
 			s.httpErrorFor(w, r, http.StatusInternalServerError, "%v", err)
 			return
@@ -265,8 +268,7 @@ func (s *Server) handleAdminPutBudgetFloor(w http.ResponseWriter, r *http.Reques
 				"the budget floor changed since it was read — re-read it and re-apply the edit (`iterion remote admin budget-floor` retries this by itself)")
 			return
 		}
-	} else if err := s.budgetFloorStore.Put(r.Context(), pol); err != nil {
-		s.httpErrorFor(w, r, http.StatusInternalServerError, "%v", err)
+	} else if !s.platformWrite(w, r, "platform-budget", []any{pol, prev}, func(tx context.Context) error { return s.budgetFloorStore.Put(tx, pol) }) {
 		return
 	}
 	// Reach this replica's own gates now instead of at the TTL — the same
@@ -401,8 +403,7 @@ func (s *Server) handleAdminPutPlatformCredentials(w http.ResponseWriter, r *htt
 		return
 	}
 	rec.UpdatedBy = s.requestUserID(r)
-	if err := s.platformCredsStore.Put(r.Context(), *rec); err != nil {
-		s.httpErrorFor(w, r, http.StatusInternalServerError, "%v", err)
+	if !s.platformWrite(w, r, "platform-credentials", patch, func(tx context.Context) error { return s.platformCredsStore.Put(tx, *rec) }) {
 		return
 	}
 	if s.platformCreds != nil {
@@ -480,8 +481,7 @@ func (s *Server) handleAdminPutBotRoles(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	rec.UpdatedBy = s.requestUserID(r)
-	if err := s.botRolesStore.Put(r.Context(), *rec); err != nil {
-		s.httpErrorFor(w, r, http.StatusInternalServerError, "%v", err)
+	if !s.platformWrite(w, r, "platform-bot-roles", patch, func(tx context.Context) error { return s.botRolesStore.Put(tx, *rec) }) {
 		return
 	}
 	s.botRoles.Invalidate()
@@ -581,8 +581,7 @@ func (s *Server) handleAdminPutSandboxSettings(w http.ResponseWriter, r *http.Re
 		return
 	}
 	rec.UpdatedBy = s.requestUserID(r)
-	if err := s.sandboxCfgStore.Put(r.Context(), *rec); err != nil {
-		s.httpErrorFor(w, r, http.StatusInternalServerError, "%v", err)
+	if !s.platformWrite(w, r, "platform-sandbox", patch, func(tx context.Context) error { return s.sandboxCfgStore.Put(tx, *rec) }) {
 		return
 	}
 	s.sandboxCfg.Invalidate()
@@ -697,7 +696,10 @@ func (s *Server) handleAdminPutBotVars(w http.ResponseWriter, r *http.Request) {
 	// race is a loud 409 — the operator re-runs the command against the
 	// fresh state.
 	if cas, ok := s.botVarsStore.(platformcfg.CASStore[platformcfg.BotVars]); ok {
-		wrote, err := cas.PutIfUnchanged(r.Context(), *rec, prevUpdatedAt)
+		wrote, err, answered := s.platformCAS(w, r, true, "platform-bot-vars", patch, func(tx context.Context) (bool, error) { return cas.PutIfUnchanged(tx, *rec, prevUpdatedAt) })
+		if answered {
+			return
+		}
 		if err != nil {
 			s.httpErrorFor(w, r, http.StatusInternalServerError, "%v", err)
 			return
@@ -706,8 +708,7 @@ func (s *Server) handleAdminPutBotVars(w http.ResponseWriter, r *http.Request) {
 			s.httpErrorFor(w, r, http.StatusConflict, "bot vars changed concurrently — re-read and retry")
 			return
 		}
-	} else if err := s.botVarsStore.Put(r.Context(), *rec); err != nil {
-		s.httpErrorFor(w, r, http.StatusInternalServerError, "%v", err)
+	} else if !s.platformWrite(w, r, "platform-bot-vars", patch, func(tx context.Context) error { return s.botVarsStore.Put(tx, *rec) }) {
 		return
 	}
 	s.botVars.Invalidate()

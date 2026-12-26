@@ -13,6 +13,8 @@ import {
   lookupInvitation,
   teamOfOwnAcceptedInvitation,
 } from "@/api/auth";
+import { signOutInProgress } from "@/api/client";
+import { attemptSignal } from "@/api/actNotices";
 import { useAuth } from "@/auth/AuthContext";
 import { STUDIO_BASE } from "@/lib/scope";
 
@@ -31,6 +33,12 @@ export default function AcceptInvitation() {
   const [pasted, setPasted] = useState("");
   const [acceptErr, setAcceptErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [joinedTeam, setJoinedTeam] = useState<{ id: string; scope: AbortSignal }>();
+  const here = useRef(false);
+  useEffect(() => {
+    here.current = true;
+    return () => { here.current = false; };
+  }, []);
   // ownCheck is the answer to "did this account accept it?" for an
   // invitation the lookup reports already accepted; it is asked once.
   const ownCheckAsked = useRef(false);
@@ -76,31 +84,47 @@ export default function AcceptInvitation() {
     }
   }, [status, token, navigate]);
 
-  // landOn makes the joined team the active one and opens it: the identity is
-  // re-read first so the team list holds the new team.
+  // Joining and opening are separate outcomes. After a successful join only
+  // the team switch can be retried, even when the lookup refetches a 409.
   const landOn = useCallback(
-    async (teamID: string) => {
-      await reloadIdentity();
+    async (teamID: string, scope: AbortSignal) => {
+      // The identity read can itself discover a new account in this browser.
+      // Keep the original account scope through the switch and its retry.
+      const current = () => {
+        if (!here.current || signOutInProgress()) return false;
+        if (!scope.aborted) return true;
+        setJoinedTeam(undefined);
+        setAcceptErr("Your session or account changed. Reopen this invitation with the original account.");
+        return false;
+      };
+      ownCheckAsked.current = true;
+      if (!current()) return;
+      setBusy(true);
       try {
+        await reloadIdentity();
+        if (!current()) return;
         await selectTeam(teamID);
+        if (current()) navigate(`${STUDIO_BASE}/teams/${encodeURIComponent(teamID)}`, { replace: true });
       } catch {
-        // Ignore — reloadIdentity may have already picked the team.
+        if (current()) setJoinedTeam({ id: teamID, scope });
+      } finally {
+        setBusy(false);
       }
-      navigate(`/teams/${teamID}`, { replace: true });
     },
     [navigate, reloadIdentity, selectTeam],
   );
 
   useEffect(() => {
-    if (!alreadyAccepted || ownCheckAsked.current) return;
+    if (!alreadyAccepted || busy || ownCheckAsked.current) return;
+    const scope = attemptSignal(true);
     ownCheckAsked.current = true;
     // An accepted invitation grants nothing more: the accept refuses before
     // any write, and its refusal is what names the acceptee's team.
     acceptInvitationLoggedIn(token).then(
-      (mb) => landOn(mb.team_id),
+      (mb) => landOn(mb.team_id, scope),
       (e: unknown) => {
         const team = teamOfOwnAcceptedInvitation(e);
-        if (team) return landOn(team);
+        if (team) return landOn(team, scope);
         setOwnCheckErr(
           e instanceof ApiError && e.status === 409
             ? "This invitation has already been accepted, and not by this account — or the access it gave was removed since. Ask the person who invited you for a new invitation."
@@ -110,18 +134,19 @@ export default function AcceptInvitation() {
         );
       },
     );
-  }, [alreadyAccepted, token, landOn]);
+  }, [alreadyAccepted, busy, token, landOn]);
 
   const accept = async () => {
+    const scope = attemptSignal(true);
     setBusy(true);
     setAcceptErr(null);
     try {
       const mb = await acceptInvitationLoggedIn(token);
-      await landOn(mb.team_id);
+      await landOn(mb.team_id, scope);
     } catch (e) {
       const team = teamOfOwnAcceptedInvitation(e);
       if (team) {
-        await landOn(team);
+        await landOn(team, scope);
         return;
       }
       const msg = e instanceof ApiError ? e.message : errorMessage(e);
@@ -194,12 +219,20 @@ export default function AcceptInvitation() {
             </Button>
           </form>
         )}
-        {err && (
+        {joinedTeam && (
+          <div className="space-y-2">
+            <InlineBanner tone="warning" layout="inline">
+              You joined the team, but we could not open it. Try selecting it again.
+            </InlineBanner>
+            <Button loading={busy} onClick={() => void landOn(joinedTeam.id, joinedTeam.scope)}>Open joined team</Button>
+          </div>
+        )}
+        {err && !joinedTeam && (
           <InlineBanner tone="danger" layout="inline">
             {err}
           </InlineBanner>
         )}
-        {token && !info && !err && (
+        {token && !info && !err && !joinedTeam && (
           <div
             className="flex items-center gap-2 text-sm text-fg-muted"
             aria-live="polite"
@@ -208,7 +241,7 @@ export default function AcceptInvitation() {
             <span>Checking your invitation…</span>
           </div>
         )}
-        {info && !err && (
+        {info && !err && !joinedTeam && (
           <div className="space-y-2 text-sm">
             <div>
               <span className="text-fg-muted">Team:</span>{" "}

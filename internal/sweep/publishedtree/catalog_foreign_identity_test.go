@@ -123,6 +123,7 @@ var catalogHostAllowlist = map[string]string{
 	"buildd.bk.fabrique.social.gouv.fr":                     "this project's own build host, named in its runbooks",
 	"sentry2.fabrique.social.gouv.fr":                       "this project's own error-reporting host, named in its runbooks",
 	"iterion-app-boite-a-idees.ovh.fabrique.social.gouv.fr": "this project's own demo deployment, named in a runbook",
+	"pic.sg.social.gouv.fr":                                 "the organisation's GitLab this project's main is delivered to, named in its delivery runbook",
 	"evil.fabrique.social.gouv.fr":                          "a deliberately hostile URL in a security doc's worked example",
 
 	// Model providers and agent runtimes the bots talk to or document.
@@ -417,9 +418,19 @@ func scanForeignHosts(t *testing.T, root string, files []string) []foreignHost {
 		}
 		lines := append([]string{filepath.ToSlash(path)}, strings.Split(string(body), "\n")...)
 		for index, line := range lines {
-			hosts := hostRe.FindAllStringSubmatch(line, -1)
-			hosts = append(hosts, emailDomainRe.FindAllStringSubmatch(line, -1)...)
-			hosts = append(hosts, scpRe.FindAllStringSubmatch(line, -1)...)
+			// Each expression requires a literal delimiter. Most lines
+			// in the published tree contain none of them.
+			var hosts [][]string
+			at := strings.Contains(line, "@")
+			if at || strings.Contains(line, "://") {
+				hosts = hostRe.FindAllStringSubmatch(line, -1)
+			}
+			if at {
+				hosts = append(hosts, emailDomainRe.FindAllStringSubmatch(line, -1)...)
+			}
+			if strings.Contains(line, ".git") {
+				hosts = append(hosts, scpRe.FindAllStringSubmatch(line, -1)...)
+			}
 			for _, match := range hosts {
 				host := strings.ToLower(strings.TrimSuffix(match[1], "."))
 				if permittedHostIn(host, path) {
@@ -623,7 +634,7 @@ func TestCatalogHostAllowlistCarriesNoDeadEntry(t *testing.T) {
 		}
 		lowered := strings.ToLower(string(body))
 		for host := range catalogHostAllowlist {
-			if strings.Contains(lowered, host) {
+			if !seen[host] && strings.Contains(lowered, host) {
 				seen[host] = true
 			}
 		}

@@ -1,8 +1,9 @@
 # Image acceptance — a route that takes no image refuses it
 
 Read it when a node fails with "not a multimodal model", an image tool
-answers that the route does not accept images, or you declare `image_input`
-for a gateway id (#3707).
+answers that the route does not accept images, an `llm_request` event carries
+`images_refused` or `images_omitted`, or you declare `image_input` for a
+gateway id (#3707).
 
 Whether a route takes images at all is the policy's `Acceptance`, resolved
 per generation (`routeImageInput`, then `tool.ImageAcceptanceFor`). The
@@ -80,9 +81,41 @@ and sends images.
 On a refusing route, an image tool returns a recoverable tool error
 (`tool.ImagesRefusedError`). It names the route, keeps the tool's own
 description of the image, and says calling again will not help, so get
-the content another way. A tool image replayed from
-another route's history (a fallback) goes out as a marker. A prompt image
-refuses the request before it is sent (`RequestImagesRefusedError`).
+the content another way.
+
+The event stream says what the receiver read where it was not the image
+(#3805, #4662) — in two places, because the two verdicts are known at two
+times:
+
+- `tool_called` says what the call's own shaping did, which is known when
+  the tool returns. On a refusing route it carries that refusal as its
+  `output` plus an `images_refused` count. To a codemode program, which
+  reads text only, it carries the description and the image-omitted marker
+  the program read, and no count: the marker's promise ("call the tool
+  directly for the model to see the image") is kept by the model's own
+  direct call, which a refusing route answers with the refusal — on that
+  call. On a route that takes images it carries the tool's answer as the
+  conversation keeps it: the tool's output as it returned it, image bytes
+  included, or, where the door reduced a `screenshot` to fit the route's
+  per-image bound, the reduced image with its note — the original reaches
+  no one (`tool.ImageResultAsRead`).
+- `llm_request` says what the request did to the history, which is known
+  only once the request is built: the bounds (`boundRequestImages`) are a
+  verdict on the WHOLE request — bytes, count, the many-image rule —
+  re-applied over the history on every turn, so no `tool_called` event can
+  say whether an image will go out. A request carries `images_refused`
+  when a route that takes none replaced history images (a fallback
+  replayed them onto it), `images_omitted` when a route that takes images
+  replaced some under its bounds: never both, and neither key when it
+  carried every image. The count is read off the request that goes out
+  (`replacedRequestImages`), not re-derived from the policy.
+
+A tool image replayed from another route's history (a fallback) goes out
+as a marker. The prompt's own images are never dropped: alone over a bound
+of the route, they refuse the request before it is sent
+(`RequestImagesRefusedError`, `RequestImagesTooLargeError`,
+`ManyImagesTooLargeError`), and no request event fires for it.
+
 `ITERION_IMAGE_ACCEPTANCE` is operator-only and crosses into the sandbox
 with the bounds. `auto` (the default) follows the catalog, `send`
 overrides a stated refusal, and `refuse` refuses images on every route. Any

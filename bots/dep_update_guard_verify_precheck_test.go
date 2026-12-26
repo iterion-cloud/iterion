@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -451,10 +450,14 @@ func TestDepUpdateGuardVerifySizing(t *testing.T) {
 		t.Skip("python3 not on PATH")
 	}
 	command := verifyRunCommand(t, "dep-update-guard/main.bot")
-	nproc := runtime.NumCPU() // sched_getaffinity on Linux, what verify_run reads
-	if nproc < 2 {
-		t.Skipf("the fixtures need a 2-CPU budget below nproc, this host has %d", nproc)
+	// Give host_cpus() a fixed affinity set just like the fake cgroup tree.
+	// Keep counting CPUs and resolving ties even on a one-CPU runner (#3992).
+	const nproc = 4
+	const readHost = "os.sched_getaffinity(0)"
+	if strings.Count(command, readHost) != 1 {
+		t.Fatal("expected one affinity read in verify_run")
 	}
+	command = strings.Replace(command, readHost, "set(range("+itoa(nproc)+"))", 1)
 
 	// cgroup lays a fake cgroup tree: files maps a path under the root to
 	// its content.
@@ -568,14 +571,9 @@ func TestDepUpdateGuardVerifySizing(t *testing.T) {
 
 	// The production shape before the sandbox CPU limit: a CPU request, no
 	// CPU limit, an 8Gi memory limit. The memory cap is named only when it
-	// sits strictly below the CPU budget, which is nproc here: at 4096 MiB
-	// per job it holds the budget to 2, below every host this test runs on,
-	// a 4-CPU CI runner included (at the 2048 MiB default it would be 4, a
-	// tie with such a runner's nproc, and the verdict would name nproc).
+	// sits strictly below the CPU budget. At 4096 MiB per job the cap is
+	// two jobs on the fixture's four CPUs.
 	t.Run("GOMAXPROCS=16 with no CPU quota is rejected by the memory cap", func(t *testing.T) {
-		if nproc <= 2 {
-			t.Skipf("the memory cap of 2 jobs must sit below nproc, this host has %d", nproc)
-		}
 		ws, scratch := t.TempDir(), t.TempDir()
 		write(t, scratch, "#!/bin/sh\nset -e\nexport GOMAXPROCS=16\necho build\n")
 		root := cgroup(t, map[string]string{"cgroup.controllers": "cpu memory", "cpu.max": "max 100000", "memory.max": "8589934592"})
@@ -583,7 +581,7 @@ func TestDepUpdateGuardVerifySizing(t *testing.T) {
 		if !res.PrecheckRejected || res.Passed {
 			t.Fatalf("GOMAXPROCS=16 in 8Gi must be rejected, got exit %d: %s", res.ExitCode, res.LogTail)
 		}
-		if !strings.Contains(res.PrecheckReason, "memory: cgroup v2 limit ") || !strings.Contains(res.PrecheckReason, "[GOMAXPROCS 16 > ") {
+		if !strings.Contains(res.PrecheckReason, "memory: cgroup v2 limit ") || !strings.Contains(res.PrecheckReason, "[GOMAXPROCS 16 > 2]") {
 			t.Errorf("the rejection must name the memory limit and the line, got:\n%s", res.PrecheckReason)
 		}
 	})
@@ -605,8 +603,6 @@ func TestDepUpdateGuardVerifySizing(t *testing.T) {
 			"0", itoa(nproc), ", below the cgroup v2 quota "},
 		{"cgroup v2 without a quota falls to nproc, not v1", map[string]string{"cgroup.controllers": "cpu", "cpu.max": "max 100000",
 			"cpu/cpu.cfs_quota_us": "100000", "cpu/cpu.cfs_period_us": "100000"}, "0", itoa(nproc), "sets no CPU quota (cpu.max is max or absent)"},
-		// 2 CPUs: at or below nproc on every host this test runs on, so
-		// the quota is the source (a 2-CPU hosted runner included).
 		{"cgroup v1 quota", map[string]string{"cpu,cpuacct/cpu.cfs_quota_us": "200000", "cpu,cpuacct/cpu.cfs_period_us": "100000"},
 			"0", "2", "cgroup v1 quota "},
 		{"cgroup v1 without a quota falls to nproc", map[string]string{"cpu/cpu.cfs_quota_us": "-1", "cpu/cpu.cfs_period_us": "100000"},
@@ -614,6 +610,8 @@ func TestDepUpdateGuardVerifySizing(t *testing.T) {
 		{"no cgroup at all falls to nproc", map[string]string{}, "0", itoa(nproc), "no cgroup v2 (cgroup.controllers) nor v1 cpu controller"},
 		{"cgroup v2 memory limit caps a sandbox with no CPU quota", map[string]string{"cgroup.controllers": "cpu memory",
 			"cpu.max": "max 100000", "memory.max": "2147483648"}, "0", "1", "memory: cgroup v2 limit "},
+		{"equal memory and CPU budgets keep nproc", map[string]string{"cgroup.controllers": "cpu memory",
+			"cpu.max": "max 100000", "memory.max": "8589934592"}, "0", "4", "nproc = 4:"},
 		{"cgroup v2 memory max is no cap", map[string]string{"cgroup.controllers": "cpu memory", "cpu.max": "max 100000",
 			"memory.max": "max"}, "0", itoa(nproc), "sets no CPU quota (cpu.max is max or absent)"},
 		{"the memory cap only lowers a CPU quota", map[string]string{"cgroup.controllers": "cpu memory", "cpu.max": "200000 100000",
@@ -636,7 +634,9 @@ func TestDepUpdateGuardVerifySizing(t *testing.T) {
 			if i < 0 {
 				t.Fatalf("want the budget %s logged (%q), got:\n%s", tc.want, head, res.LogTail)
 			}
-			if src := res.LogTail[i+len(head):]; !strings.Contains(src, tc.wantSrc) {
+			// A memory verdict repeats the underlying CPU source in parentheses.
+			src := res.LogTail[i+len(head):]
+			if !strings.Contains(src, tc.wantSrc) || strings.HasPrefix(src, "memory:") != strings.HasPrefix(tc.wantSrc, "memory:") {
 				t.Errorf("the budget must name its source %q, got %q", tc.wantSrc, src)
 			}
 		})

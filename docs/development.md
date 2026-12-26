@@ -35,7 +35,9 @@ pnpm` works without enable).
 The Go test tasks default to a 20-minute **per-package** timeout. On a loaded
 machine, `ITERION_TEST_TIMEOUT=40m devbox run -- task ci:gate` extends the
 budget for `test`, `test:verbose`, `test:race` and `test:e2e` without skipping
-tests. The same override applies through `task check`.
+tests. The same override applies through `task check`. The `iterion_exact`
+lane (`task test:exact`) is the exception: each of its two invocations runs
+several packages in one `go test`, and both default to 30 minutes.
 
 ```bash
 task build             # build studio, sync embedded dispatcher bots, then ./iterion
@@ -174,11 +176,19 @@ quarantined flakes are skipped as in `tests.yml`.
 
 - **When it runs.** A pull request or a push to `main` that touches a package
   of the lane or a package not ported yet, the claw test helper
-  (`pkg/claw/internal/testutil`), `go.mod`/`go.sum`, the workflow itself,
-  either list it skips or `scripts/ci/testquarantine`, plus a nightly
-  witness (02:37 UTC) for the changes that filter does not see. A pull request
-  asks for it as it asks for the light layer: the `ci:run` (or `ci:full`)
-  label — bots' and forks' pull requests run it without one. A newer commit
+  (`pkg/claw/internal/testutil`), the module's dependencies — `go.mod`,
+  `go.sum`, the vendored code under `vendor/` its `-mod=vendor` build
+  compiles, and each directory `go.mod` replaces a module with
+  (`third_party/codex-agent-sdk-go/`, `third_party/tiktoken-go-tokenizer/`),
+  which the build compiles through its `vendor/` copy, held equal to what
+  `go mod vendor` copies from it by the required `vendor-check` — the
+  workflow itself, either list it skips
+  or `scripts/ci/testquarantine`, plus a nightly witness (02:37 UTC) for the
+  changes that filter does not see. The repository is public, so its hosted
+  minutes are free (ADR-189): what the lane spends is a share of the
+  organisation's 20 concurrent hosted jobs. A pull request asks for it as it
+  asks for the light layer: the `ci:run` (or `ci:full`) label — bots' and
+  forks' pull requests run it without one. A newer commit
   cancels the run of the older one on a pull request. On `main` a run in
   progress always concludes; at most one run per event waits behind it, and
   a newer push replaces the waiting one.
@@ -191,7 +201,7 @@ quarantined flakes are skipped as in `tests.yml`.
   green job saves that key, every job that restores it skips the save (a
   hit on the primary key), so no job saves again until `go.mod` (the file
   `setup-go` hashes into the key) or the Go version changes the key or the
-  cache is evicted: the other jobs keep compiling their own packages cold.
+  cache is evicted: the other job keeps compiling its own packages cold.
 - **Who reads it.** `main-watch` watches `🧪 Tests` only. The v8 Windows track
   owner reads this lane and files a ticket when a test that passed in the
   previous run on `main` fails (the push witness or the nightly). With the
@@ -201,15 +211,32 @@ quarantined flakes are skipped as in `tests.yml`.
   its end is not run by the lane at all, since no list of known failures can
   make it honest: `internal/ciguard`'s `windowsLaneNotPorted` names each one
   with the ticket that owns its port, and its Windows code is untested until
-  then. The test binaries of `pkg/backend/tool`, `pkg/bundle`, `pkg/runview`
-  and `pkg/scripthost` do not compile for Windows (`syscall.Mkfifo`,
-  `syscall.Mknod`, `syscall.Kill`, a unix-only test helper, in tests without
-  a `!windows` constraint; #4265). In `pkg/backend/model` (#4309),
+  then. The test binaries of `pkg/bundle` and `pkg/scripthost` still depend
+  on Unix system calls or Linux test helpers (#4265). `pkg/backend/tool`
+  and `pkg/runview` compile for Windows since #4638. Their full Windows
+  suites still need a run to establish a baseline. In `pkg/backend/model` (#4309),
   `pkg/cli` (#4308), `pkg/dispatcher` (#4311), `pkg/server` (#4310) and
   `pkg/sandbox/kubernetes` (#4307) a test panics or hangs and stops the test
   binary, hiding every test after it (in `pkg/server`, 4,190 of 4,741). A
   port starts with that failure; the package then joins `windows-code` with
-  its remaining failures in the list.
+  its remaining failures in the list. Each entry of `windowsLaneNotPorted`
+  records whether the binary still needs to build (`notPortedBuild`) or
+  the suite needs to run to completion and establish a baseline (`notPortedSuite`).
+- **The Windows compile check.** `TestWindowsTestBinariesCompileForWindows`
+  (`internal/ciguard/windows_vet_test.go`) runs `go vet -mod=vendor` with
+  `GOOS=windows GOARCH=amd64 CGO_ENABLED=0` over the inherited environment,
+  from Linux, in the required unit tests: the packages of every lane run,
+  with that run's `-tags`, every `notPortedSuite` package, and two packages
+  where Unix system calls once broke the tests despite having no Windows-only
+  files (`pkg/runtime` and `internal/ciguard`). Each is checked again with
+  `iterion_exact`, the tag of the Exact test files, added to its tags
+  (`-tags desktop,iterion_exact` for the desktop). A test file
+  that compiles on Unix alone — an `int` descriptor where Windows wants a
+  `syscall.Handle` (#4586), a `syscall.Mkfifo` without a `!windows`
+  constraint — fails there instead of reaching the advisory lane as
+  `[build failed]`, or, in a package the lane does not run yet, nothing at
+  all. A `go vet` a signal ends is reported as killed, with no verdict on
+  the compile. The `notPortedBuild` packages are left out until their port.
 - **What holds it.** `internal/ciguard/windows_lane_test.go` keeps its
   pull request predicate byte for byte equal to `tests.yml`'s, fails when a
   package gains a Windows-only file the lane does not test (or does not
@@ -217,7 +244,9 @@ quarantined flakes are skipped as in `tests.yml`.
   package by name with a reason (`e2e`) or names it not ported with its
   ticket, refuses a list row of a package no lane job runs, keeps both
   `paths` filters equal, free of negations, over every package of the lane,
-  both lists and `scripts/ci/testquarantine`, keeps its
+  both lists, `scripts/ci/testquarantine`, `vendor/**` and every directory
+  `go.mod` replaces a module with (read by `go mod edit -json`, so the next
+  local replace joins the requirement by itself), keeps its
   pull request branch filters equal to `tests.yml`'s, pins every step's
   script to one template — `set -euo pipefail`, the skip read in `-skip` mode
   from `scripts/ci/test-quarantine.tsv` and `scripts/ci/test-windows-known.tsv`
@@ -235,45 +264,79 @@ quarantined flakes are skipped as in `tests.yml`.
   `workflow_run` listener's, so its concurrency group never holds a
   `🧪 Tests` run), keeps one daily schedule and a `contents: read` token,
   keeps every job's check name off the required and held contexts, and
-  requires `-count=1` on every `go test` of every workflow.
+  requires `-count=1` on every `go test` of every workflow (a ` # -count=1`
+  comment after the command is no flag of it).
 
-Reproduce a compile check from Linux: `GOOS=windows CGO_ENABLED=0 go vet
--mod=vendor ./pkg/store/...` (add `-tags desktop` for `./cmd/iterion-desktop/`).
+Reproduce the compile check from Linux: `go test -count=1 -run
+TestWindowsTestBinariesCompileForWindows ./internal/ciguard/`, or one
+package at a time, `GOOS=windows CGO_ENABLED=0 go vet -mod=vendor
+./pkg/store/...` (add `-tags desktop` for `./cmd/iterion-desktop/`).
 
 ## Running the Mongo conformance harness locally
 
-Every suite gated on `ITERION_TEST_MONGO_URI` skips under a plain `go test
-./...`; CI's `mongo-conformance` job is what enforces the contract, over the
-package trees listed in its `go test` line — and `TestMongoGatedPackagesAreInTheCIJob`
-(`pkg/store/mongo/ci_mongo_gate_test.go`) fails the build when a package whose
-tests actually READ the variable is missing from that list (a package that
-merely names it in a comment does not count). A change to a store twin or a
-conformance row is therefore unverified until it ran against a real replica
-set. The recipe below mirrors the job (`mongo:8.0`, one-member replica set for
-change streams and transactions) and was run verbatim on 2026-09-06: every
-listed tree green in 95 s.
+Use the same test commands and filters as CI. A package list alone
+misses targeted invocations, including the Mongo tests in `pkg/server`.
+The task reads the commands from `.github/workflows/tests.yml` and starts
+a one-member `mongo:8.0` replica set for transactions and change streams.
+Provide a disposable NATS server with JetStream for the last invocation.
+The local task receives NATS for all invocations, so the store suite
+also exercises its dual-service cases before the final targeted run.
+CI starts NATS only for that final run.
 
 ```bash
-# mongod listens on 27018 INSIDE the container too (--port), so the member
-# it advertises resolves to itself; 27017 is left to a studio's own Mongo.
-docker run --rm -d --name iterion-mongo-conf --ulimit nofile=131072:131072 \
-  -p 127.0.0.1:27018:27018 mongo:8.0 --replSet rs0 --bind_ip_all --port 27018 \
-  --setParameter enableTestCommands=1
-docker exec iterion-mongo-conf mongosh --port 27018 --quiet \
-  --eval 'rs.initiate({ _id: "rs0", members: [{ _id: 0, host: "localhost:27018" }] })'
-# wait for the election — a single status read is not a wait:
-for i in $(seq 1 30); do
-  st=$(docker exec iterion-mongo-conf mongosh --port 27018 --quiet \
-        --eval 'try { print(rs.status().members[0].stateStr) } catch (e) { print("NOTREADY") }' | tail -1)
-  [ "$st" = "PRIMARY" ] && break; sleep 2
-done; [ "$st" = "PRIMARY" ] || { echo "replica set never became PRIMARY"; exit 1; }
-
-# the same trees the CI job runs, read from the job itself:
-pkgs=$(sed -n '/^  mongo-conformance:/,/^  [a-z-]*:$/p' .github/workflows/tests.yml | grep -oE '\./pkg/[a-z/]+/\.\.\.' | tr '\n' ' ')
-ITERION_TEST_MONGO_URI='mongodb://localhost:27018/?replicaSet=rs0' \
-  devbox run -- go test -count=1 $pkgs
-docker rm -f iterion-mongo-conf
+(
+  set -eu
+  cid=$(docker run --rm -d -p 127.0.0.1::4222 nats:2.14-alpine -js)
+  trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+  endpoint=$(docker port "$cid" 4222/tcp)
+  test -n "$endpoint"
+  export ITERION_TEST_NATS_URI="nats://$endpoint"
+  devbox run -- task ci:mongo-conformance
+)
 ```
+
+A plain `go test ./...` skips Mongo cases without `ITERION_TEST_MONGO_URI`.
+A store twin or conformance change needs a run on the real replica set.
+`TestMongoGatedPackagesAreInTheCIJob` checks the package list and
+`TestMongoServerSelection` checks the [server filter](agents/testing/suite-scheduling.md#mongo-conformance).
+
+For individual tests and the exact qualification lane, keep a replica
+set running between commands. This example needs port `27018` free.
+The member advertises the same port inside and outside the container.
+
+```bash
+start_iterion_test_replica() {
+  local id state i
+  id=$(docker run --rm -d --ulimit nofile=131072:131072 \
+    -p 127.0.0.1:27018:27018 mongo:8.0 --replSet rs0 --bind_ip_all --port 27018 \
+    --setParameter enableTestCommands=1) || return 1
+  for i in $(seq 1 30); do
+    docker exec "$id" mongosh --port 27018 --quiet \
+      --eval 'db.runCommand({ping:1})' >/dev/null 2>&1 && break
+    sleep 2
+  done
+  if docker exec "$id" mongosh --port 27018 --quiet \
+    --eval 'rs.initiate({ _id: "rs0", members: [{ _id: 0, host: "localhost:27018" }] })'; then
+    for i in $(seq 1 30); do
+      state=$(docker exec "$id" mongosh --port 27018 --quiet \
+        --eval 'try { print(rs.status().members[0].stateStr) } catch (e) { print("NOTREADY") }' | tail -1) || state=""
+      if [ "$state" = PRIMARY ]; then
+        iterion_test_mongo_id=$id
+        export ITERION_TEST_MONGO_URI='mongodb://localhost:27018/?replicaSet=rs0'
+        return 0
+      fi
+      sleep 2
+    done
+  fi
+  docker rm -f "$id" >/dev/null
+  return 1
+}
+start_iterion_test_replica
+```
+
+After a successful start, run your tests in the same shell. When finished,
+run `docker rm -f "$iterion_test_mongo_id"` and
+`unset ITERION_TEST_MONGO_URI iterion_test_mongo_id`.
 
 The owned test containers enable Mongo test commands for the commit-failure
 probe, which filters its failpoint by a unique client application name. Keep

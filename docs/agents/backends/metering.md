@@ -21,10 +21,18 @@ successful attempt is booked; checkpoint budgets already carry failed spend.
 the real executor, and `failed_node_spend_test.go` contrasts cumulative costs
 with per-call costs and a changed session.
 
-Interaction pauses use a separate deferred accounting path in
-`execLoopRunNode`. A backend reporting only the new invocation can lose the
-pre-pause call's spend there; recovery retry accounting does not cover that
-path.
+At an interaction pause the execution collector books claw's incremental
+usage before checkpointing. `execLoopRunNode` leaves a cumulative backend's
+charge to its resumed session total. The [ACP relay](../../acp-turns.md)
+accounts for every decision from the launcher's receipts, including those
+whose delivery failed. The runner's token estimate is replaced once per
+invocation. `TestACPResumeAcrossRunners` checks both checkpoints against
+the price table.
+
+`executeDelegate` takes a shallow copy of `Result.Output` on return from
+the backend, including on error. Retries and stamps rewrite top-level keys,
+so even a replay backend sharing one read-only answer across branches keeps
+each call's counters separate (`TestDelegation_SharedOutputKeepsEachCallsStamps`).
 
 `stampDelegateOutputMeta` owns the reserved `_` output namespace. It removes
 unknown keys and stale metadata, then projects the typed result, including zero

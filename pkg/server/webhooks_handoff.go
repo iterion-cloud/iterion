@@ -163,10 +163,16 @@ func (s *Server) realWebhookHandoff(ctx context.Context, cfg webhooks.Config, ki
 	// written its merged set yet, and returning on the mere id match would hand
 	// the consumer an empty seed while a complete older review sat one step
 	// further down the list — the freshest COMPLETE review is what saves a round.
+	//
+	// Each candidate is read through the read door (store.ObserveRunFrom),
+	// from this walk's own context, never from one bound to the previous
+	// candidate, and without its write lock: the walk writes nothing to the
+	// runs it reads. Its artifacts are rendered under the context the door
+	// bound to it.
 	scanned := 0
 	for i := len(ids) - 1; i >= 0 && scanned < maxHandoffRunsScanned; i-- {
 		scanned++
-		run, lerr := rs.LoadRun(ctx, ids[i])
+		runCtx, run, lerr := store.ObserveRunFrom(ctx, rs, ids[i], store.LockFreeObservation())
 		if lerr != nil {
 			continue
 		}
@@ -206,7 +212,7 @@ func (s *Server) realWebhookHandoff(ctx context.Context, cfg webhooks.Config, ki
 		if !runTargetsPR(run, q.PRURL) {
 			continue
 		}
-		if rendered := renderHandoff(ctx, rs, run, kind, spec, q); rendered != "" {
+		if rendered := renderHandoff(runCtx, rs, run, kind, spec, q); rendered != "" {
 			return rendered
 		}
 	}

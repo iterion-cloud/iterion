@@ -60,6 +60,19 @@ Operate as an SRE.`)
 	}
 }
 
+func TestLoadPresets_BOMAndCRLF(t *testing.T) {
+	dir := t.TempDir()
+	writePreset(t, dir, "source.md", "\ufeff---\r\nname: review\r\nvars:\r\n  strict: true\r\n---\r\nFirst\r\nSecond\r\n")
+	presets, errs := LoadPresets(dir)
+	if len(errs) != 0 || len(presets) != 1 {
+		t.Fatalf("presets = %+v, errors = %v", presets, errs)
+	}
+	p := presets[0]
+	if p.Name != "review" || p.Vars["strict"] != true || p.Prompt != "First\nSecond" {
+		t.Fatalf("name = %q, vars = %v, prompt = %q", p.Name, p.Vars, p.Prompt)
+	}
+}
+
 func TestLoadPresets_NameFallsBackToStem(t *testing.T) {
 	dir := t.TempDir()
 	writePreset(t, dir, "rgaa.md", "Just a body, no frontmatter.")
@@ -135,6 +148,10 @@ func TestSplitFrontmatter(t *testing.T) {
 	}
 	if fm, body := splitFrontmatter([]byte("just body")); fm != nil || string(body) != "just body" {
 		t.Errorf("no-fm: fm=%q body=%q", fm, body)
+	}
+	const noHeader = "\ufeffjust body\r\n---\r\nmore"
+	if fm, body := splitFrontmatter([]byte(noHeader)); fm != nil || string(body) != noHeader {
+		t.Errorf("no frontmatter: fm=%q body=%q", fm, body)
 	}
 	// Leading blank lines before the opener are tolerated.
 	if fm, _ := splitFrontmatter([]byte("\n\n---\nk: v\n---\nb")); string(fm) != "k: v" {

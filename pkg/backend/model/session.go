@@ -40,21 +40,39 @@ func sanitizeClawPersistResume(task *delegate.Task) error {
 		return fmt.Errorf("claw persisted resume: decode conversation: %w", err)
 	}
 	pending := task.ResumePendingToolUseID
-	uses, results := 0, 0
+	// A conversation with no pending call is a run fork's pin: the engine
+	// hands a pause's conversation on only beside its pending call
+	// (runtime's pinBackendRehydration). A persisted session cannot resume
+	// on it, and the refusal is the resume spec's (ForkReplayRefusal). A
+	// pending call the conversation does not hold as one unanswered call,
+	// below, is a malformed pause, not a fork's: it stays untyped.
+	if pending == "" {
+		return &ForkReplayRefusal{Kind: ForkReplayPersistedSession, Err: fmt.Errorf("claw persisted resume: node %q: the conversation names no pending tool call, and a persisted session resumes only on one: the replay is refused", task.NodeID)}
+	}
+	// Providers can reuse an ID once its previous call has a result. Check
+	// each occurrence before sanitizeToolPairs can discard a duplicate or
+	// an orphan. Only the latest assistant turn can still await an answer.
+	unanswered := false
 	for _, message := range messages {
+		if message.Role == "assistant" && unanswered {
+			return fmt.Errorf("claw persisted resume: pending tool call precedes a later assistant turn")
+		}
 		for _, block := range message.Content {
 			if block.Type == "tool_use" && block.ID == pending {
-				if message.Role != "assistant" || block.Name == "" {
+				if unanswered || message.Role != "assistant" || block.Name == "" {
 					return fmt.Errorf("claw persisted resume: invalid pending tool call")
 				}
-				uses++
+				unanswered = true
 			}
 			if block.Type == "tool_result" && block.ToolUseID == pending {
-				results++
+				if !unanswered || (message.Role != "user" && message.Role != "tool") {
+					return fmt.Errorf("claw persisted resume: invalid result for pending tool call")
+				}
+				unanswered = false
 			}
 		}
 	}
-	if pending == "" || uses != 1 || results != 0 {
+	if !unanswered {
 		return fmt.Errorf("claw persisted resume: expected exactly one unanswered pending tool call")
 	}
 	messages, _ = sanitizeToolPairs(messages, map[string]struct{}{pending: {}}, true)

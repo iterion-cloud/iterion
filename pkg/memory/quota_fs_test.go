@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
+	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/knowledge"
 )
@@ -78,27 +80,99 @@ func TestFSStore_OrgAggregateQuota(t *testing.T) {
 
 func TestFSStore_ConcurrentWritersSumCorrectly(t *testing.T) {
 	s := quotaStore(t)
-	ctx := context.Background()
 	ref := botRef("notes")
 	const n, sz = 16, 100
-	var wg sync.WaitGroup
-	errs := make([]error, n)
-	for i := 0; i < n; i++ {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			_, errs[i] = s.WriteDocument(ctx, ref, knowledge.DocumentInput{Path: fmt.Sprintf("doc-%02d.md", i), Content: bytesOf(sz)})
-		}(i)
-	}
-	wg.Wait()
-	for i, e := range errs {
-		if e != nil {
-			t.Fatalf("writer %d: %v", i, e)
+	payload := func(i int) []byte { return bytes.Repeat([]byte{byte('a' + i)}, sz) }
+	t.Setenv("ITERION_MEMORY_MAX_DOC", fmt.Sprint(sz))
+	t.Setenv("ITERION_MEMORY_QUOTA_PROJECT", fmt.Sprint(n*sz))
+	t.Setenv("ITERION_MEMORY_QUOTA_ORG_TOTAL", fmt.Sprint(n*sz))
+	synctest.Test(t, func(t *testing.T) {
+		// Hold the real lock until all writers are waiting. Only retry
+		// sleeps spend virtual time, so slow disk writes cannot eat the
+		// five-second contention budget of the other writers.
+		lock, err := acquireQuotaLock(s.baseDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, n)
+		for i := range n {
+			go func() {
+				_, err := s.WriteDocument(t.Context(), ref, knowledge.DocumentInput{Path: fmt.Sprintf("doc-%02d.md", i), Content: payload(i)})
+				if err != nil {
+					err = fmt.Errorf("writer %d: %w", i, err)
+				}
+				done <- err
+			}()
+		}
+		time.Sleep(100 * time.Millisecond)
+		synctest.Wait()
+		if got := len(done); got != 0 {
+			t.Errorf("%d writers finished while the quota lock was held", got)
+		}
+		if err := lock.Unlock(); err != nil {
+			t.Error(err)
+		}
+		for range n {
+			if err := <-done; err != nil {
+				t.Error(err)
+			}
+		}
+	})
+
+	for i := range n {
+		path := fmt.Sprintf("doc-%02d.md", i)
+		doc, err := s.ReadDocument(t.Context(), ref, path)
+		if err != nil || !bytes.Equal(doc.Content, payload(i)) {
+			t.Errorf("read %s: %v, got %d bytes, want the %d bytes from writer %d", path, err, len(doc.Content), sz, i)
 		}
 	}
-	used, _, _ := s.UsageBytes(ctx, ref)
-	if used != int64(n*sz) {
-		t.Fatalf("space used=%d want=%d (counter drift under concurrency)", used, n*sz)
+	used, _, err := s.UsageBytes(t.Context(), ref)
+	if err != nil || used != n*sz {
+		t.Errorf("space used=%d, want %d: %v", used, n*sz, err)
+	}
+	agg, err := readSidecar(aggregatePath(s.baseDir()))
+	if err != nil || agg.UsedBytes != n*sz {
+		t.Errorf("aggregate used=%d, want %d: %v", agg.UsedBytes, n*sz, err)
+	}
+}
+
+// A lock held past the production budget still refuses the write.
+func TestFSStore_QuotaLockTimeout(t *testing.T) {
+	s := quotaStore(t)
+	t.Setenv("ITERION_MEMORY_MAX_DOC", "1")
+	ref := botRef("notes")
+	synctest.Test(t, func(t *testing.T) {
+		lock, err := acquireQuotaLock(s.baseDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		// If the retry loop loses its deadline, release the lock so the
+		// pending write can return and report the regression.
+		watchdog := time.AfterFunc(6*time.Second, func() {
+			t.Error("write did not time out under contention")
+			if err := lock.Unlock(); err != nil {
+				t.Error(err)
+			}
+		})
+		start := time.Now()
+		_, err = s.WriteDocument(t.Context(), ref, knowledge.DocumentInput{Path: "blocked.md", Content: bytesOf(1)})
+		if watchdog.Stop() {
+			if unlockErr := lock.Unlock(); unlockErr != nil {
+				t.Error(unlockErr)
+			}
+		}
+		// The first failed retry past the five-second deadline is at
+		// most one 20 ms poll later.
+		elapsed := time.Since(start)
+		if elapsed < 5*time.Second || elapsed > 5*time.Second+20*time.Millisecond {
+			t.Errorf("waited %s for the lock, want 5s through 5.02s", elapsed)
+		}
+		if err == nil || !strings.Contains(err.Error(), "quota lock busy") {
+			t.Errorf("write under contention after %s: %v, want quota lock timeout", elapsed, err)
+		}
+	})
+	if _, err := s.ReadDocument(t.Context(), ref, "blocked.md"); !errors.Is(err, knowledge.ErrDocNotFound) {
+		t.Fatalf("read after quota lock timeout: %v, want no document", err)
 	}
 }
 

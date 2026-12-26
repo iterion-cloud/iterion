@@ -1643,8 +1643,8 @@ schema scanner_output:
   ## same eleven on every path: source, steps_failed, candidates_found,
   ## candidate_files, files_processed, scan_phase, process_phase, process_limit,
   ## limit_truncated, process_failed, process_complete. Only
-  ## run_deepsec_scanner fills it; the shell scanners omit it, and an omitted
-  ## field is absent, not zero.
+  ## run_deepsec_scanner fills it; the shell scanners declare
+  ## `shell_scanner_output`, which has no such field: absent, not zero.
   ##
   ## Ten are scalars and steps_failed is a list, drawn from a closed vocabulary
   ## this node writes (init, scan, process, export, export_unusable) and
@@ -1708,6 +1708,17 @@ schema scanner_output:
   ## so whether the cap BIT cannot be established — only that coverage is
   ## unprovable.
   coverage: json
+
+## The envelope of a shell scanner: scanner_output without `coverage`. Only
+## the deep scan reads a run metadata about itself; the generic, language and
+## custom scanners print exactly these five fields, and declaring them apart
+## is what lets each node's stdout be judged against what it prints (#3047).
+schema shell_scanner_output:
+  scanner: string
+  subscanners: json
+  json_paths: json
+  finding_count: int
+  errors: json
 
 ## The deep scanner writes its findings to a file inside the sandbox, and the
 ## pod is destroyed with the run: a pass that dies after it — at triage, at the
@@ -3188,7 +3199,7 @@ for tid, key, fname in TOOLS:
 print(json.dumps({"scanner": "generic", "subscanners": ["gitleaks", "trivy", "semgrep-auto"], "json_paths": paths, "finding_count": 0, "errors": errs}))
 '`
   input: scan_scratch_input
-  output: scanner_output
+  output: shell_scanner_output
 
 ## run_lang_scanners — skill-driven, DETERMINISTIC (no LLM in the path).
 ## Reads the `iterion:scanners` data block from .claude/skills/lang-<lang>.md
@@ -3291,7 +3302,7 @@ for lang in langs:
 print(json.dumps({'scanner': 'lang', 'subscanners': sub, 'json_paths': paths, 'finding_count': 0, 'errors': errs}))
 "`
   input: lang_scan_input
-  output: scanner_output
+  output: shell_scanner_output
 
 ## run_custom_matchers — programmatic matchers (Cap. 2). Enumerates
 ## executables under attachments/matchers/, invokes each with the
@@ -3361,7 +3372,7 @@ for m in matchers:
 with open(out_path, 'w', encoding='utf-8') as f:
     json.dump(results, f)
 
-# Tool envelope (scanner_output shape) — finding_count is 0 since
+# Tool envelope (shell_scanner_output shape) — finding_count is 0 since
 # the actual matches live inside results['matchers']; triage reads
 # the file directly.
 print(json.dumps({
@@ -3373,7 +3384,7 @@ print(json.dumps({
 }))
 "`
   input: scan_scratch_input
-  output: scanner_output
+  output: shell_scanner_output
 
 ## run_deepsec_scanner — runs deepsec headlessly from the target
 ## workspace and emits a scanner_output envelope whose json_paths.deepsec

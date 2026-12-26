@@ -84,6 +84,9 @@ func testServiceResumeAfterChildSetupFailure(t *testing.T, acknowledgementFailur
 		t.Fatal(fe)
 	}
 	t.Logf("actual parent builder failure=%s", failed.Error)
+	if !strings.Contains(failed.Error, expectedCause) {
+		t.Fatalf("parent lost the child setup cause: %s", failed.Error)
+	}
 	if acknowledgementFailure && len(failed.SubbotChildren) != 0 {
 		t.Fatalf("unacknowledged child linked: %v", failed.SubbotChildren)
 	}
@@ -106,11 +109,13 @@ func testServiceResumeAfterChildSetupFailure(t *testing.T, acknowledgementFailur
 		t.Fatal(e)
 	}
 	t.Logf("after setup/reaper child=%s active=%v", child.Status, svc.manager.Active(childID))
-	if child.Status != store.RunStatusFailed || !strings.Contains(child.Error, expectedCause) || svc.manager.Active(childID) {
+	// This child has no engine or scrubber yet. Its public record retains the
+	// fixed withheld marker; the parent error and returned cause retain the
+	// diagnostic needed to repair the setup.
+	if child.Status != store.RunStatusFailed || !strings.HasPrefix(child.Error, "(failure text withheld:") || strings.Contains(child.Error, expectedCause) || svc.manager.Active(childID) {
 		t.Fatalf("setup failure not retired accurately: %+v", child)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
+	ctx := runWaitContext(t)
 	resumed, e := svc.Resume(ctx, ResumeSpec{RunID: first.RunID, FilePath: parent})
 	if e != nil {
 		t.Fatal(e)

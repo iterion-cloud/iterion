@@ -103,15 +103,59 @@ the board's own decoder and do not declare `additionalProperties`.)
 
 **Launch semantics (`local_run`).** The workflow is validated
 synchronously (invalid → diagnostics, nothing launched), then executed
-by a **detached** `iterion run --background` subprocess in its own
-session:
+by a **detached** `iterion run --background --run-id <id>` subprocess in
+its own session:
 
 - the run **survives the MCP client/server exiting** — closing your
   Claude Code session does not kill a running bot;
 - it lands in the same store the studio reads, so it is fully visible
   there (shared-store integration, no server required);
 - backend/credential resolution is exactly a manual `iterion run` from
-  that directory (the subprocess inherits the environment).
+  that directory (the subprocess inherits the environment);
+- **the subprocess births the run**: the server mints the run ID and
+  writes no run document. `iterion run --background` whose `--run-id`
+  names no document births the run from the launch preimage of the
+  engine it runs, under the store's birth policy, as a terminal
+  `iterion run --run-id` does (ADR-181 D5) — an Exact store gets an
+  Exact run.
+
+The tool then waits for the first of three events, and says which one:
+
+| Event | Answer |
+|---|---|
+| the run is born | `born: true`, `status` the run's own (`running`, or already `finished` for a small bot): **the document exists** — `local_run_get` finds it |
+| the runner exits before the birth | an error carrying its exit status and the tail of its stderr; no document exists |
+| `start_timeout` passes first | `born: false`, `status: "starting"` and a warning: the runner is still preparing the launch (a large bundle compiles first) — **poll `local_run_get`** |
+
+`start_timeout` is a Go duration (default `30s`; `0` answers once the
+runner is spawned and the store read once; no upper bound); a negative
+or unparsable value is refused before anything is launched. Until the
+birth the run has no document: `local_run_get` answers *not found*
+(`local_run_events` and `local_run_log` an empty stream), and
+`local_run_cancel` cannot reach the run by its ID — wait for the birth,
+or stop the runner by the `runner_pid` the answer gives.
+
+The stdio server answers one request at a time: while `local_run`
+waits, it answers no other request, `tools/list` included, and a
+client's `notifications/cancelled` does not end the wait. Keep
+`start_timeout` short when other calls must not stall: `starting` is a
+normal answer, and `local_run_get` follows the run from there.
+
+A runner whose exit reaches the wait with the birth (it births the run,
+then ends, before the wait reads the run) is answered born; a non-zero
+exit status adds a warning naming it and the stderr file: no process
+executes the run any more, whatever status it reads. A runner that ends
+before the birth leaves no run directory behind: its reaper removes the
+`.pid` and the empty `runs/<run_id>/` the `.pid` created.
+
+Once the runner is spawned, every answer names the file its stderr goes
+to — `runner_stderr` in a result, the path in an error's text:
+`<store>/.operatormcp-runners/<run_id>.stderr`, outside `runs/`, created
+`0600` in a `0700` directory. It is the witness
+of a runner that dies before the birth (a bad flag, a compile the
+pre-flight did not see). The runner keeps writing to it for its whole
+life — its log lines, the copy `run.log` holds, and any crash — so it
+grows like `run.log`; the server never removes it, deleting it is yours.
 
 **Liveness and cancel semantics.** The run's **flock** (held by
 whichever live process executes the run, released by the OS on any
@@ -224,6 +268,7 @@ export ITERION_REMOTE_TOKEN=iap_…   # a PAT
 | Remote tools error with "not logged in" | Run `iterion remote login <url>` once, or set `ITERION_REMOTE_URL` + `ITERION_REMOTE_TOKEN`. Credentials are re-read on every call — no server restart needed. |
 | `local_runs_list` shows nothing while the studio shows runs | The MCP server anchored on a different store. Check the `store_dir` echoed in every local result; pin it with `--store-dir` (see [Store resolution](persisted-formats.md)). |
 | `local_run` fails with "locate iterion binary" | The server spawns the runner via the installed `iterion` binary (same resolution as the studio's detached mode). Install one on PATH — and keep it fresh, a stale binary runs stale engine code. |
+| `local_run` fails with "not a Windows binary image" | On Windows the runner is spawned only from an `.exe` or `.com`: an `ITERION_BIN` naming a `.bat` or `.cmd` is skipped, and a PATH that resolves one is refused — such a script runs through `cmd.exe`, which re-parses the run's arguments (`--var`, `--branch-name`, …) by its own quoting rules. Point `ITERION_BIN` at `iterion.exe`, or put it on PATH. |
 | `local_run_get` says `executing: false` on a running doc | The runner died without reaching a terminal status (SIGKILL, reboot). `local_run_cancel` repairs it to `failed_resumable`; `local_resume` continues it. |
 | `local_run_cancel` refuses with "ambiguous state" | The recorded pid is alive but nothing holds the run lock — runner still booting or pid recycled. Retry in a moment; the refusal is what keeps a recycled pid from being signalled. |
 | The server exits after a huge request | A single JSON-RPC line beyond 4 MB poisons the stdio framing; the server sends a `-32700` explaining it, then exits. Keep large payloads (vars, answers) in files and pass paths. |

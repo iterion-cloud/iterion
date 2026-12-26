@@ -72,6 +72,139 @@ read pass. A 426 answer whose `error_code` is `client_too_old` is the
 server refusing this client's release: upgrade the CLI. The operator MCP's
 `remote_*` tools share the client, and the gate with it.
 
+### Set up and use a second factor
+
+Use a private terminal. When the deployment has enabled enrolment, run
+
+```sh
+iterion remote mfa enroll https://iterion.example.com --email you@example.org
+```
+
+Enter your password at the hidden prompt. Import the private `otpauth://`
+URI into an authenticator and enter its six-digit code. The first enrolment
+displays ten one-time recovery codes. Store them separately from the
+authenticator. Keep the terminal and its scrollback private.
+
+Sign in with `iterion remote login https://iterion.example.com --email you@example.org`.
+When asked, select an authenticator or a recovery code by number and enter
+the code at the hidden prompt. If the CLI offers a linked SSO identity,
+select it to open the system browser and sign in with that identity.
+Return to the terminal after confirmation. The SSO choice needs no code.
+Wait for a new authenticator code after enrolment or a
+successful sign-in. A time step works only once. The CLI mints a personal
+access token only after full verification. A restricted session can complete
+enrolment. A non-interactive login that needs another proof stops with
+`mfa_required`. There is no flag or environment variable for a code.
+
+To replace all recovery codes, sign in again with
+
+```sh
+iterion remote mfa recovery https://iterion.example.com --email you@example.org
+```
+
+This invalidates the previous batch. Both MFA commands use a fresh session
+and leave the stored personal access token alone. `remote me password` also
+prompts for the second factor when needed.
+
+### Verify an action in progress
+
+An interactive command using a fresh session can receive `step_up_required`
+when the proof is too old or the action requires another method. Enter the
+requested password, authenticator code or eligible recovery code at the hidden
+prompt. A successful answer replaces only this session. Type `yes` to send
+the same request with its original operation ID. The server checks your
+permissions again. If a grant was withdrawn, verification cannot restore it.
+Restart an enrolment that was already waiting for confirmation with a new
+setup key. Use Studio for verification through a linked provider.
+
+If the connection drops during verification, a code may already have been
+used. Check the account before starting over. An operation reference helps
+the operator reconcile a lost response. A dispatch receipt alone cannot
+supply the original run or prove that a provider token was refreshed.
+Check its status before issuing a new command.
+
+Non-interactive commands stop on `step_up_required`. Personal access tokens
+cannot answer a challenge. A policy refusal returns `mfa_pat_refused`.
+Even a newly minted token cannot meet a maximum age.
+If policy removes the age, the token must still meet the category minimum
+and proof requirements with its original proofs. Removing the age grants
+no new permissions and cannot lift a session-only restriction. Examples
+include minting credentials, changing a password or address, managing factors
+and signing out everywhere once step-up is armed.
+
+### Recover an account as an operator
+
+A personal access token cannot perform an administrator factor reset. Use an interactive
+platform session or have the deployment operator run the following in a
+private terminal with the cloud configuration, database, fleet registry and
+key ring available.
+
+```sh
+iterion admin mfa reset --email you@example.org
+```
+
+The offline command prints an operation id before the reset. A durable
+first response shows a temporary password once. Deliver it privately.
+A disabled account remains disabled. Before the records step, a reset
+changes the password and ends sessions. Once armed, it also removes the
+account's factors and recovery batch, disables its tokens and protects the
+account until enrolment. Password sealing follows its own migration step.
+
+If the outcome is uncertain, repeat the same reset for the same account
+with `--act-id <id>`. A confirmed replay never redisplays a password.
+A fresh reset is needed if the original password was lost. The command
+refuses redirected output and `--json`. It uses no remote PAT.
+
+Only during a ledger outage, `--assume-applied=<steps>` accepts a
+comma-separated list of known step ids. The override treats **all** known
+steps as applied even with an empty list (`--assume-applied=`). It requires
+a readable registry, a live server and a binary that understands the
+capabilities of every live server and runner. The operator action is logged
+and audited without the password. A readable ledger with an unknown apply
+requires a newer binary.
+
+For remote changes, the client retains the operation id across retries.
+If the previous session ended, authenticate again when prompted to resume
+the original request. A removal reporting `durable: false` took effect on
+the primary. The CLI exits non-zero. Give the operation id to the deployment
+operator so they can verify and replay the removal after restoring a
+majority.
+
+### Recover platform MFA policy
+
+A deployment operator can repair platform policy directly when the
+policy prevents an administrator from signing in. Use the same cloud
+configuration, database, key ring and fleet registry as for an offline
+reset. Supply `--config <path>` if needed. The command needs no remote
+session. Choose one operation per invocation.
+
+```sh
+iterion admin mfa policy --role super_admin --required=false
+iterion admin mfa policy --widen-primary password
+iterion admin mfa policy --reopen-class symmetric
+iterion admin mfa policy --role super_admin --required=true --minimum aal2
+```
+
+A role key such as `super_admin` or `team:admin` addresses the platform
+rule for that role. Omit `--minimum` to preserve its level. The tool
+refuses a super-admin requirement that no available method can meet.
+It can add `password` or `link` to the allowed primary methods, keeping
+all existing methods. It can reopen a class that was declared broken.
+Tenant edits, exemptions, primary method removal and new class breaks
+are outside this command.
+
+Record the operation id. On an uncertain result, repeat the same
+operation with `--act-id <id>`. A committed replay returns the current
+revision and makes no further change. Add `--json` for the operation
+id, platform scope, revision and replay indicator.
+
+During a ledger outage only, `--assume-applied=<steps>` permits a strict
+relaxation of a required role. The list may be empty. Every named step
+must be known, a server must be live and this binary must understand
+every live server and runner capability. The override is logged and
+audited. Restore ledger access before widening primary methods, reopening
+a class or tightening a requirement.
+
 ### CI / scripting (environment only)
 
 ```sh
@@ -192,6 +325,7 @@ the staging step alone and prints the upload id.
 | `teams` | `list · create · switch · members · invitations · update · status · delete · add-member` |
 | `orgs` | `list · switch · members · invitations · usage · teams · add-member · approvals · credential-audience · oauth · settings` |
 | `… members` (both) | `members` alone lists; `add <user-id> <role>` places an account that ALREADY exists (idempotent), `set-role` updates an existing membership, `remove` revokes. A team grant needs the user in the team's org first, so the order for someone new is `orgs members add` then `teams members add`. **`orgs members add` is super-admin only** — an org admin adds by `orgs invitations create <email> [--role <team-role>] [--org-role member|admin|owner] [--team <id>]` (emailed from the CLI's stored token; the org role is capped at their own) and keeps `set-role`/`remove`; `teams members add` stays theirs, its candidates being already in the org. |
+| `mfa` | [`enroll` and `recovery`](#set-up-and-use-a-second-factor) use a private terminal and a fresh password sign-in. |
 | `me` | `password · sessions-revoke-all · sso-links` — `password` prompts for the current and the new password, signs in with the current one and changes it under that session, as the studio does (the stored token cannot change its own account's credentials); every other session is signed out, personal access tokens — the stored one included — keep working |
 | `tokens` | `list [--all] · create · revoke · regenerate · disable · enable · purge` — `list` shows live and disabled tokens, `--all` adds the revoked and expired ones; `revoke` and `regenerate` (a new token with the same name, team pin and expiry instant, plaintext shown once, then the old one revoked) name the pending invitations the token had emailed, which end with it (ADR-174); `disable` suspends a token and refuses its invitations until `enable`; `purge` removes a revoked token's row (audit kept). `regenerate` and `enable` put a credential in your hands, which takes a signed-in session: the CLI only ever stores a personal access token (a `remote login` stores one too), so from it they refuse before sending anything — do them in the studio (Account → Access tokens) |
 | `secrets` / `api-keys` | `list · set/create · rotate/update · delete` (`--scope team\|me`; `secrets set` of a team secret named `forge_token`, `gitlab_token`, `github_token` or a bot's `forge.secret`, and `secrets delete` of a team secret, re-aim what a lane presents: studio only from a stored token — the instance answers `403`; personal secrets stay open; `secrets rotate` of a team secret named, bound or pinned as a forge secret, `api-keys create --default` of a shared key, `api-keys create --base-url` of a shared key, `api-keys update` changing a shared key's `is_default`, `bots` or `repos`, `api-keys rotate --base-url` moving a shared key's gateway, and `api-keys delete` of a shared key choose which stored credential a lane spends or where it sends it: studio only from a stored token — the instance answers `403`) |

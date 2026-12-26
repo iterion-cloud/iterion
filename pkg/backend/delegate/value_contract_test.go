@@ -144,6 +144,35 @@ func TestIOTaskCrossesInTheExactTaskFrame(t *testing.T) {
 	}
 }
 
+// A task frame's version tag names the contract before the frame's shape or
+// body decodes: a malformed frame of the exact version carries the exact
+// contract so the runner's refusal announces it, and any other frame carries
+// none.
+func TestIOTaskReadsTheContractOffTheFrameVersionTag(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		raw   string
+		exact bool
+	}{
+		{"exact frame whose body does not decode", `["` + ExactTaskFrame + `",{"node_id":123}]`, true},
+		{"exact frame without its body", `["` + ExactTaskFrame + `"]`, true},
+		{"exact frame with extra elements", `["` + ExactTaskFrame + `",{},1]`, true},
+		{"frame of another version", `["iterion.exact-task/2",{}]`, false},
+		{"frame whose version is not a string", `[1,{}]`, false},
+		{"empty frame", `[]`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got IOTask
+			if err := json.Unmarshal([]byte(tc.raw), &got); err == nil {
+				t.Fatalf("the frame %s was read", tc.raw)
+			}
+			if got.Values.Exact() != tc.exact {
+				t.Fatalf("the refused frame %s read %v, want exact=%t", tc.raw, got.Values, tc.exact)
+			}
+		})
+	}
+}
+
 func TestDecodeIOResultReadsAnExactOutputAndAnnouncement(t *testing.T) {
 	ctx := context.Background()
 	res := ToIOResult(Result{Output: map[string]any{

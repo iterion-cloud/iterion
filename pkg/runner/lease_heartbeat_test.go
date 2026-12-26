@@ -253,22 +253,38 @@ func TestAwaitedAfterEngine_isWhatTheStoreSays(t *testing.T) {
 	}
 }
 
-// finishEventFails is a store whose run_finished event cannot be appended:
-// the engine has written the run finished, and returns that error.
-type finishEventFails struct{ store.RunStore }
+// finishWriteReportsFailure is a store whose write of the run's finish
+// lands and then reports a failure: the engine has written the run
+// finished, and returns that storage error. An event append failure cannot
+// stand in for it: after a landed finish the engine logs it and returns nil.
+type finishWriteReportsFailure struct{ store.RunStore }
 
-func (s finishEventFails) AppendEvent(ctx context.Context, runID string, evt store.Event) (*store.Event, error) {
-	if evt.Type == store.EventRunFinished {
-		return nil, errors.New("the event log is unreachable")
+var errFinishAcknowledgementLost = errors.New("the finish write's acknowledgement was lost")
+
+func (s finishWriteReportsFailure) UpdateRunStatus(ctx context.Context, runID string, status store.RunStatus, runErr string) error {
+	if err := s.RunStore.UpdateRunStatus(ctx, runID, status, runErr); err != nil || status != store.RunStatusFinished {
+		return err
 	}
-	return s.RunStore.AppendEvent(ctx, runID, evt)
+	return errFinishAcknowledgementLost
 }
 
-func (s finishEventFails) Unwrap() store.RunStore { return s.RunStore }
+func (s finishWriteReportsFailure) UpdateRunOutcomeIf(ctx context.Context, runID string, want store.RunOutcomeExpectation, status store.RunStatus, runErr string, meta store.RunOutcomeMeta, from []store.RunStatus) (bool, string, error) {
+	cas := store.AsRunOutcomeCASStore(s.RunStore)
+	if cas == nil {
+		return false, "", errors.New("the wrapped store has no outcome compare-and-set")
+	}
+	ok, epoch, err := cas.UpdateRunOutcomeIf(ctx, runID, want, status, runErr, meta, from)
+	if err != nil || !ok || status != store.RunStatusFinished {
+		return ok, epoch, err
+	}
+	return false, "", errFinishAcknowledgementLost
+}
+
+func (s finishWriteReportsFailure) Unwrap() store.RunStore { return s.RunStore }
 
 // TestExecuteRun_aRunFinishedPastAnEngineErrorIsAwaitedByNobody: the engine
-// wrote the run finished, then returned an error — its run_finished event
-// was not appended. What the store reads decides: nobody waits on a
+// wrote the run finished, then returned an error — the write's
+// acknowledgement was lost. What the store reads decides: nobody waits on a
 // finished run, so its post-engine steps are not held to a resume's
 // ceiling.
 func TestExecuteRun_aRunFinishedPastAnEngineErrorIsAwaitedByNobody(t *testing.T) {
@@ -287,12 +303,12 @@ func TestExecuteRun_aRunFinishedPastAnEngineErrorIsAwaitedByNobody(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &Runner{cfg: Config{Store: finishEventFails{st}, WorkDir: t.TempDir(), Logger: iterlog.Nop()}}
+	r := &Runner{cfg: Config{Store: finishWriteReportsFailure{st}, WorkDir: t.TempDir(), Logger: iterlog.Nop()}}
 	msg := &queue.RunMessage{RunID: runID, TenantID: "team-1", OwnerID: "u1", WorkflowName: "main", IRCompiled: body}
 	var awaited []bool
 	execErr := r.executeRun(ctx, msg, nil, func(a bool) { awaited = append(awaited, a) })
 	if execErr == nil {
-		t.Fatal("the engine returned no error: its run_finished event was appended")
+		t.Fatal("the engine returned no error: the finish write's lost acknowledgement went unreported")
 	}
 	if run, err := st.LoadRun(ctx, runID); err != nil || run.Status != store.RunStatusFinished {
 		t.Fatalf("run = %+v (%v), want it written finished before the engine's error", run, err)

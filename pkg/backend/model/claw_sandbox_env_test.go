@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -614,13 +615,21 @@ func dispatchCapturingTheTask(t *testing.T, b *ClawBackend, workDir string) dele
 
 // taskCaptureSandbox runs the claw runner as `head -n 1 > path`: it keeps the
 // first envelope the launcher sends, then exits without answering.
-type taskCaptureSandbox struct{ path string }
+type taskCaptureSandbox struct {
+	path string
+	// Command runs on the dispatch goroutine. Its caller may need both
+	// timestamps while the goroutine is still busy.
+	runner, cleanup atomic.Pointer[time.Time]
+}
 
 func (s *taskCaptureSandbox) Driver() string { return "task-capture" }
 func (s *taskCaptureSandbox) Command(ctx context.Context, argv []string, _ sandbox.ExecOpts) *exec.Cmd {
+	now := time.Now()
 	if isNodeSessionEnd(argv) {
+		s.cleanup.Store(&now)
 		return exec.CommandContext(ctx, "true")
 	}
+	s.runner.Store(&now)
 	return exec.CommandContext(ctx, "sh", "-c", `head -n 1 > "$0"`, s.path)
 }
 func (s *taskCaptureSandbox) Exec(context.Context, []string, sandbox.ExecOpts) (sandbox.ExecResult, error) {

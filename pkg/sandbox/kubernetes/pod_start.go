@@ -220,35 +220,37 @@ func podStartFailure(waitErr error, st podStartState) error {
 // wording stable across user locales.
 const quotaRefusalMarker = "exceeded quota:"
 
-// quotaRefusalTail is the amount list the plugin's refusal always carries
-// ("requested: …"). An echo that stops short of the full canonical line is
-// not evidence of lack of room; a denial quoting the entire line, amounts
-// included, stays text-indistinguishable from a real refusal — the
-// webhookDenialPhrase exclusion below is what tells those apart.
+// quotaRefusalTail starts the amount list the plugin's refusal always carries.
 const quotaRefusalTail = ", requested:"
 
-// webhookDenialPhrase is the apiserver's wrapper around any admission
-// webhook's denial. The built-in ResourceQuota plugin's own refusal never
-// carries it (quota names are DNS labels, the amounts are quantities), so
-// a policy engine echoing the plugin's wording inside its own denial stays
-// terminal like an RBAC Forbidden.
-const webhookDenialPhrase = "admission webhook"
+// The apiserver prefixes webhook and ValidatingAdmissionPolicy denials
+// even when their message quotes the entire quota refusal. The policy
+// name may be followed by "with binding '<name>'" before "denied request".
+const (
+	webhookDenialPhrase = "admission webhook"
+	policyDenialPhrase  = "ValidatingAdmissionPolicy "
+)
 
-// quotaRefusal re-classifies an apply error whose kubectl output carries
-// the admission-quota refusal — the plugin's own line, marker plus
-// requested-amounts tail, with no webhook wrapper: the namespace had no
-// room for the object — the run executed nothing and a later attempt on a
-// quota with room does the whole thing from scratch — which is the
-// evidence sandbox.ErrCapacity exists for. Anything else passes through
-// unchanged. The sentinel rides errors.Join like podStartFailure's,
-// keeping kubectl's message (quota name, requested, used, limited)
-// reachable for the operator.
+// quotaRefusal marks the ResourceQuota plugin's own refusal as capacity.
+// No run code executed, so a later attempt can start from scratch when the
+// namespace has room. Keep the original error and its amounts reachable
+// through errors.Join, as podStartFailure does for scheduling failures.
 func quotaRefusal(applyErr error) error {
-	if applyErr == nil ||
-		!strings.Contains(applyErr.Error(), quotaRefusalMarker) ||
-		!strings.Contains(applyErr.Error(), quotaRefusalTail) ||
-		strings.Contains(applyErr.Error(), webhookDenialPhrase) {
-		return applyErr
+	if applyErr == nil {
+		return nil
 	}
-	return fmt.Errorf("sandbox not placed — the namespace quota refused it: %w", errors.Join(sandbox.ErrCapacity, applyErr))
+	for line := range strings.Lines(applyErr.Error()) {
+		// boundedApply includes kubectl's warnings before the refusal.
+		// Warning text can mention either a policy or a quota.
+		if strings.HasPrefix(strings.TrimPrefix(line, "output: "), "Warning:") {
+			continue
+		}
+		if strings.Contains(line, webhookDenialPhrase) || strings.Contains(line, policyDenialPhrase) {
+			return applyErr
+		}
+		if _, tail, found := strings.Cut(line, quotaRefusalMarker); found && strings.Contains(tail, quotaRefusalTail) {
+			return fmt.Errorf("sandbox not placed — the namespace quota refused it: %w", errors.Join(sandbox.ErrCapacity, applyErr))
+		}
+	}
+	return applyErr
 }

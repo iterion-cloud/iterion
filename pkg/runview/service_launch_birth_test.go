@@ -122,5 +122,9 @@ func TestServiceLaunchKeepsTheLegacyRecord(t *testing.T) {
 	if got.Status != store.RunStatusFinished || got.FormatVersion != int(store.LegacyValueFormat) || got.BirthBudget != nil || got.LLMRoutePolicy == nil || got.PoolAttachment == nil || got.BotID != "birth-bot" {
 		t.Fatalf("the launched run reads status %s format %d birth budget %+v route policy %+v pool %+v bot %q, want a finished legacy run carrying its launch facts", got.Status, got.FormatVersion, got.BirthBudget, got.LLMRoutePolicy, got.PoolAttachment, got.BotID)
 	}
-	storetest.RequireSameRunRecord(t, observeServiceRun(t, state, "run"), got)
+	legacy := observeServiceRun(t, state, "run")
+	if got.ExecutionGrantEpoch == "" || legacy.ExecutionGrantEpoch == "" {
+		t.Fatalf("both completed launches must carry an acquired execution grant: new=%t legacy=%t", got.ExecutionGrantEpoch != "", legacy.ExecutionGrantEpoch != "")
+	}
+	storetest.RequireSameRunRecord(t, legacy, got)
 }

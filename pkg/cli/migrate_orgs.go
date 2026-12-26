@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -114,6 +115,9 @@ func MigrateTeamsToOrgs(ctx context.Context, st identity.Store, logger *iterlog.
 				Role:     backfillOrgRole(m.Role),
 				Source:   m.Source,
 				JoinedAt: m.JoinedAt,
+			}
+			if m.Provenance != nil {
+				om.Provenance = identity.NewGrantProvenance(string(om.Role), time.Now().UTC(), m.Provenance.Resolve(string(m.Role), nil))
 			}
 			res.Changes = append(res.Changes, fmt.Sprintf("org member %s -> org %s role=%s", m.UserID, org.ID, om.Role))
 			if !dryRun {

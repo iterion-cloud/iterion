@@ -101,9 +101,9 @@ func (e *Engine) branchNodeIteration(nodeID string, rs *runState) (int, string) 
 // convergence point, a terminal node, or encounters an error.
 // convergenceNodeID is the pre-computed convergence point (may be empty
 // if unknown; in that case, AwaitMode on individual nodes is checked).
-func (e *Engine) execBranch(ctx context.Context, rs *runState, branchID string, startEdge *ir.Edge, parentOutputs map[string]map[string]any, parentArtifacts map[string]map[string]any, convergenceNodeID string, slot *branchSlot, parallel *parallelExecutionState) *branchResult {
+func (e *Engine) execBranch(ctx context.Context, rs *runState, branchID string, startEdge *ir.Edge, parentOutputs map[string]map[string]any, parentArtifacts map[string]map[string]any, convergenceNodeID string, slot *branchSlot, parallel *parallelExecutionState) (result *branchResult) {
 	branchCP := parallel.branch(branchID)
-	result := initBranchResult(rs, branchID, branchCP)
+	result = initBranchResult(rs, branchID, branchCP)
 	result.startNodeID = startEdge.To
 	if branchCP != nil && branchCP.StartNodeID != "" {
 		result.startNodeID = branchCP.StartNodeID
@@ -145,6 +145,23 @@ func (e *Engine) execBranch(ctx context.Context, rs *runState, branchID string, 
 	// Always emit branch_finished, regardless of how the branch exits — the
 	// started/finished pair tracks in-flight concurrency for observers.
 	defer e.emitBranchFinishedDefer(ctx, runID, branchID, startEdge.To, result)
+
+	// Even a best_effort join must stop if a failed branch could have
+	// dispatched a model call or tool without checkpointing its successor.
+	// Keep ownership loss authoritative when another execution took over.
+	defer func() {
+		if !branchRS.modelEffectPending() {
+			return // Leave ordinary panic recovery to the launcher.
+		}
+		if recover() != nil {
+			result.err = &RuntimeError{Code: ErrCodeAmbiguousEffect, Message: "branch panicked before recording its model continuation"}
+			return
+		}
+		if result.err != nil && !IsAmbiguousEffect(result.err) && !errors.Is(result.err, errCorrectionOwnershipLost) {
+			result.err = &RuntimeError{Code: ErrCodeAmbiguousEffect, Cause: result.err,
+				Message: "branch model invocation ended without a durable continuation"}
+		}
+	}()
 
 	// resumeGate names the human gate whose durable answers this pass consumed.
 	// It stays set until checkpointResumedBranch lands the successor cursor;
@@ -191,6 +208,13 @@ func (e *Engine) execBranch(ctx context.Context, rs *runState, branchID string, 
 			result.err = e.wrapContextErr(ctx.Err())
 			return result
 		default:
+		}
+		// A spend refused anywhere in the run — a sibling's, a node of this
+		// branch — ends the run at its next transition: the branch goes on
+		// to no further node, which would spend on top of it.
+		if stop := branchRS.spendRefusalStop(currentNodeID); stop != nil {
+			result.err = stop
+			return result
 		}
 
 		node, ok := e.workflow.Nodes[currentNodeID]
@@ -328,11 +352,19 @@ func (e *Engine) execBranch(ctx context.Context, rs *runState, branchID string, 
 		}
 
 		currentNodeID = selected.To
-		if resumedHuman {
+		if branchRS.modelEffectPending() {
+			if err := e.commitModelBranch(rs, branchRS, result, currentNodeID, parallel); err != nil {
+				result.err = err
+				return result
+			}
+		} else if resumedHuman {
 			// Persist the successor and clear the old pending identity in one
 			// snapshot before releasing siblings.
 			e.checkpointResumedBranch(rs, branchRS, result, currentNodeID, parallel)
 			resumeGate = ""
+			if result.err != nil {
+				return result
+			}
 		} else if selected.IsBoundedIteration() {
 			// A loop/foreach crossing is a restart boundary: persist its private
 			// counters and successor cursor. Linear edges deliberately stay
@@ -482,6 +514,45 @@ func branchCheckpointFromState(rs *runState, result *branchResult, currentNodeID
 	}
 }
 
+// A branch with a model reservation needs its own durable successor even
+// on a linear edge. Serialize with the saver and pause election so a sibling
+// snapshot cannot advance the reservation or roll the cursor back.
+func (e *Engine) commitModelBranch(parent, branchRS *runState, result *branchResult, next string, parallel *parallelExecutionState) error {
+	if parallel == nil {
+		return &RuntimeError{Code: ErrCodeAmbiguousEffect, Message: "missing parallel state for a model continuation"}
+	}
+	parallel.saveMu.Lock()
+	defer parallel.saveMu.Unlock()
+	if !parallel.updateBranch(branchCheckpointFromState(branchRS, result, next, false)) {
+		return &RuntimeError{Code: ErrCodeAmbiguousEffect, Message: "parallel invocation retired before model continuation"}
+	}
+	ps := parallel.snapshot()
+	cp := buildCheckpointWithoutParallel(parent, ps.RouterNodeID)
+	cp.Parallel = ps
+	applyPendingPause(cp, ps)
+	if cp.InteractionID != "" && parallel.modelOwner != branchRS.modelEffect.authority {
+		// A sibling paused while this branch was recording its result.
+		// Flush the completed decision under the elected pause and stop
+		// here. Only a new owner after the answer may run the successor.
+		ctx := branchRS.modelContinuation(parallel.checkpointContext(parent.ctx))
+		_, id, _ := store.ModelEffectContinuationFromContext(ctx)
+		ctx = store.WithModelEffectContinuation(ctx, parallel.modelOwner, id)
+		if err := e.store.SaveCheckpoint(ctx, parent.runID, cp); err != nil {
+			return modelContinuationError(ctx, err)
+		}
+		branchRS.modelEffect = nil
+		result.spendUncheckpointed = false
+		parallel.markWritten()
+		return ErrRunPaused
+	}
+	if err := e.saveModelContinuation(branchRS, parent.ctx, cp); err != nil {
+		return err
+	}
+	result.spendUncheckpointed = false
+	parallel.markWritten()
+	return nil
+}
+
 // checkpointBranch persists a complete branch-local cursor while keeping the
 // trunk anchored on the router. Callers use restart boundaries only (bounded
 // iteration crossings and branch completion); human gates persist their cursor
@@ -519,7 +590,7 @@ func (e *Engine) abandonBranchResume(parent, branchRS *runState, result *branchR
 	}
 	cp := buildCheckpointWithoutParallel(parent, ps.RouterNodeID)
 	cp.Parallel = ps
-	if err := e.store.SaveCheckpoint(parent.ctx, parent.runID, cp); err != nil {
+	if err := e.saveParallelCheckpoint(parent.ctx, parallel, parent.runID, cp); err != nil {
 		if e.logger != nil {
 			e.logger.Error("failed to save abandoned branch resume %s at %q: %v", result.branchID, gateNodeID, err)
 		}
@@ -561,7 +632,13 @@ func (e *Engine) checkpointBranchState(parent, branchRS *runState, result *branc
 	cp := buildCheckpointWithoutParallel(parent, ps.RouterNodeID)
 	cp.Parallel = ps
 	applyPendingPause(cp, ps)
-	if err := e.store.SaveCheckpoint(parent.ctx, parent.runID, cp); err != nil {
+	if err := e.saveParallelCheckpoint(parent.ctx, parallel, parent.runID, cp); err != nil {
+		if errors.Is(err, errCorrectionOwnershipLost) {
+			// Leave parked siblings on the barrier until the launcher has
+			// cancelled them. Neither the answer nor its successor is ours.
+			result.err = err
+			return
+		}
 		// The clear belongs to a write that LANDED, not to one that was
 		// merely logged: hanging it off `err != nil && e.logger != nil`
 		// made a nil logger read as success and drop the branch's booking.
@@ -575,7 +652,7 @@ func (e *Engine) checkpointBranchState(parent, branchRS *runState, result *branc
 		parallel.markWritten()
 	}
 	if barrier != nil {
-		close(barrier)
+		parallel.releaseResumeWaiters(result.branchID)
 	}
 }
 
@@ -632,23 +709,33 @@ func (e *Engine) pauseBranchAtHuman(parent, branchRS *runState, branchID, nodeID
 		return fmt.Errorf("runtime: write branch interaction: %w", err)
 	}
 	eventData := e.pauseEventData(interactionID, questions, e.humanPauseExtra(nodeID, questions, branchRS))
-	if err := e.emitBranch(parent.ctx, parent.runID, branchID, store.EventHumanInputRequested, nodeID, eventData); err != nil {
-		return err
-	}
-	if err := e.emit(parent.ctx, parent.runID, store.EventRunPaused, nodeID, map[string]any{"branch_id": branchID}); err != nil {
-		return err
-	}
 	ps := parallel.snapshot()
 	cp := buildCheckpointWithoutParallel(parent, ps.RouterNodeID)
 	cp.Parallel = ps
 	cp.InteractionID = interactionID
 	cp.InteractionQuestions = questions
 	cp.PausedAt = &pausedAt
-	if err := e.store.PauseRun(parent.ctx, parent.runID, cp); err != nil {
-		return fmt.Errorf("runtime: pause branch: %w", err)
+	pauseCtx, pauseOwner := parent.ctx, parallel.modelOwner
+	if parallel.modelOwner.Epoch != "" {
+		pauseCtx, pauseOwner = store.WithModelBranchPause(parent.ctx, parallel.modelOwner)
 	}
+	if err := e.store.PauseRun(pauseCtx, parent.runID, cp); err != nil {
+		return modelContinuationError(pauseCtx, fmt.Errorf("runtime: pause branch: %w", err))
+	}
+	if x := correctionExecutionFromContext(parent.ctx); x != nil && x.authority.RunID == parent.runID && pauseOwner.Epoch != parallel.modelOwner.Epoch {
+		// The pause is this execution's own: a stop that finds the run
+		// paused at this epoch hands back the pause (stopOutcomeOf).
+		x.noteOwnEpoch(pauseOwner.Epoch)
+	}
+	parallel.modelOwner = pauseOwner
 	parallel.markWritten()
 	pausePersisted = true
+	e.announceLandedOutcome(parent.runID,
+		outcomeAnnouncement{typ: store.EventHumanInputRequested, kind: "event", send: func() error {
+			return e.emitBranch(parent.ctx, parent.runID, branchID, store.EventHumanInputRequested, nodeID, eventData)
+		}},
+		e.outcomeEvent(parent.ctx, parent.runID, store.EventRunPaused, nodeID, map[string]any{"branch_id": branchID}),
+	)
 	return ErrRunPaused
 }
 
@@ -664,7 +751,7 @@ func (e *Engine) persistParallelCheckpointLocked(parent *runState, parallel *par
 	cp := buildCheckpointWithoutParallel(parent, ps.RouterNodeID)
 	cp.Parallel = ps
 	applyPendingPause(cp, ps)
-	if err := e.store.SaveCheckpoint(parent.ctx, parent.runID, cp); err != nil {
+	if err := e.saveParallelCheckpoint(parent.ctx, parallel, parent.runID, cp); err != nil {
 		if e.logger != nil {
 			e.logger.Error("failed to save deferred branch checkpoint %s at %q: %v", branchID, nodeID, err)
 		}
@@ -735,15 +822,9 @@ func (e *Engine) emitBranchFinishedDefer(ctx context.Context, runID, branchID, s
 	}
 }
 
-// errorCode is the FailureCode-equivalent an error carries: the
-// RuntimeError.Code when the error is one, `BUDGET_EXCEEDED` when it
-// wraps the ErrBudgetExceeded sentinel (which the trunk's storage layer
-// stamps FailureBudgetExceeded on — checkPreExecBudget writes a plain
-// `%w`-wrapped sentinel, not a typed RuntimeError, and the classifier
-// must read it the same way). Empty when neither. Kept next to the
-// message on branch_finished so a reader knows the death's family
-// without parsing (PR #1491 review Rdabb2b: the branch classifier
-// equals the trunk's ceilingOf).
+// errorCode names the branch's failure on branch_finished. Keep explicit
+// runtime codes, including EXECUTION_FAILED, and recognise a wrapped budget
+// sentinel or a stop. A plain unclassified failure has no event code.
 func errorCode(err error) string {
 	// The code the run records for such an end (recordedCode): an undecided
 	// effect outranks a wrapper's code and a stop.
@@ -752,7 +833,7 @@ func errorCode(err error) string {
 	}
 	var rt *RuntimeError
 	if errors.As(err, &rt) && rt != nil && rt.Code != "" {
-		return string(rt.Code)
+		return string(ClassifyError(err))
 	}
 	if errors.Is(err, ErrBudgetExceeded) {
 		return string(store.FailureBudgetExceeded)
@@ -765,6 +846,9 @@ func errorCode(err error) string {
 		// code falls through to the sentinels, so a stop the typed error
 		// carries still reads.
 		return string(store.FailureCancelled)
+	}
+	if code := ClassifyError(err); code != ErrCodeExecutionFailed {
+		return string(code)
 	}
 	return ""
 }
@@ -955,6 +1039,12 @@ func (e *Engine) executeNodeForBranch(ctx context.Context, rs *runState, runID, 
 // trunk's pre-exec path, branches only contribute spend.
 func (e *Engine) recordBranchUsage(ctx context.Context, rs *runState, runID, branchID, ledgerKey, currentNodeID string, output map[string]any, branchCostUSD *float64, result *branchResult) bool {
 	exc := e.recordBranchSpend(ctx, rs, runID, branchID, ledgerKey, currentNodeID, output, branchCostUSD, result)
+	if result.err != nil {
+		// The booking failed the branch — a refused spend, a ledger write —
+		// so the node ends here, as a trunk node whose booking fails: no
+		// artifact, no node_finished, no successor.
+		return true
+	}
 	if exc != nil {
 		if err := e.emitBranch(ctx, runID, branchID, store.EventBudgetExceeded, currentNodeID, map[string]any{
 			"dimension": exc.dimension,
@@ -981,12 +1071,26 @@ func (e *Engine) recordBranchSpend(ctx context.Context, rs *runState, runID, bra
 		result.spendUncheckpointed = true
 		return findExceeded(rs.budget.Check())
 	}
-	spend := extractSpend(output)
+	spend, err := extractSpend(output)
+	if err != nil {
+		result.err = rs.refuseSpend(currentNodeID, err)
+		return nil
+	}
 	costUSD := spend.costUSD
 
+	// The run budget books before the daily ledger moves, as the accounting
+	// carrier below does: each refuses a sum it cannot hold with nothing
+	// booked.
+	var checks []budgetCheckResult
+	if rs.correctionAccounts == nil && rs.budget != nil {
+		if checks, err = rs.budget.recordUsage(spend, true); err != nil {
+			result.err = rs.refuseSpend(currentNodeID, err)
+			return nil
+		}
+	}
 	if rs.correctionAccounts != nil {
 		if err := rs.correctionAccounts.book(ledgerKey, store.OutputCorrectionUsage{Tokens: spend.tokens, CostUSD: spend.costUSD, UnreportedCalls: spend.unreportedCalls}, true); err != nil {
-			result.err = err
+			result.err = rs.refuseSpend(currentNodeID, err)
 			return nil
 		}
 		if err := rs.correctionAccounts.flushDaily(ctx, e.dailyCap); err != nil {
@@ -1010,11 +1114,8 @@ func (e *Engine) recordBranchSpend(ctx context.Context, rs *runState, runID, bra
 	if rs.budget == nil {
 		return nil
 	}
-	var checks []budgetCheckResult
 	if rs.correctionAccounts != nil {
 		checks = rs.budget.Check()
-	} else {
-		checks = rs.budget.RecordUsage(spend)
 	}
 	if !spend.empty() {
 		// The run budget just moved in memory. Every exit of this branch that
@@ -1040,22 +1141,29 @@ func (e *Engine) recordBranchSpend(ctx context.Context, rs *runState, runID, bra
 //
 // A fan-out branch never reaches execLoopRunNode, so the trunk's booking
 // cannot cover it, and a failing branch node is terminal for its branch: no
-// retry continues its session, and the trunk's aggregation fails the run
-// without ever seeing the output. Whatever it burned is therefore final here
-// or lost — and a fan-out branch is where the most expensive agent work in a
+// retry continues its session, and the join aggregates the failure without
+// ever seeing the output. Whatever it burned is therefore final here or
+// lost — and a fan-out branch is where the most expensive agent work in a
 // run tends to happen.
 //
 // Accounting only, never a verdict: the exceeded axis is DISCARDED rather
 // than turned into result.err, because the branch already has its own cause
-// and a budget error would replace it with a generic one. On a context
-// detached from the branch's, so a teardown mid-branch cannot refuse the
-// ledger write it is the last chance to make.
+// and a budget error would replace it with a generic one. A spend the
+// booking refuses is latched on the run (runState.refuseSpend), not put in
+// result.err: the run ends on it at its next transition, and the branch's
+// own cause stays the branch's. On a context detached from the branch's, so a
+// teardown mid-branch cannot refuse the ledger write it is the last chance to
+// make.
 func (e *Engine) recordFailedBranchSpend(ctx context.Context, rs *runState, runID, branchID, ledgerKey, currentNodeID string, output map[string]any, branchCostUSD *float64, result *branchResult) {
 	if accountedInvocation(rs, currentNodeID) {
 		result.spendUncheckpointed = true
 		return
 	}
-	spend := extractSpend(output)
+	spend, err := extractSpend(output)
+	if err != nil {
+		_ = rs.refuseSpend(currentNodeID, err)
+		return
+	}
 	if spend.empty() {
 		return
 	}
@@ -1082,7 +1190,17 @@ func (e *Engine) recordFailedBranchSpend(ctx context.Context, rs *runState, runI
 	// SaveCheckpoint for a failure map that carried nothing either axis
 	// could take: a node whose only spend is unpriceable, on a workflow
 	// with no `budget:` block.
+	cause := result.err
 	_ = e.recordBranchSpend(bookCtx, rs, runID, branchID, ledgerKey, currentNodeID, output, branchCostUSD, result)
+	if result.err != cause {
+		// A booking the counters refuse (latched by refuseSpend), or a ledger
+		// write that fails, is no verdict here either: the branch's own cause
+		// stays its verdict.
+		if !errors.Is(result.err, errSpendRefused) {
+			e.logger.Warn("branch %s: booking node %q's spend after its failure: %v", branchID, currentNodeID, result.err)
+		}
+		result.err = cause
+	}
 }
 
 // persistBranchSpend makes a failing branch's booking durable. The booking
@@ -1135,7 +1253,7 @@ func (e *Engine) persistBranchSpend(parent *runState, parallel *parallelExecutio
 	// checkpointBranchState into a durability bug. Nothing is steered on the
 	// error here — this is already the last chance to write — but the idiom
 	// should not be left around to be copied back.
-	if err := e.store.SaveCheckpoint(writeCtx, parent.runID, cp); err != nil {
+	if err := e.saveParallelCheckpoint(writeCtx, parallel, parent.runID, cp); err != nil {
 		e.logger.Error("failed to persist branch %s spend: %v", result.branchID, err)
 		return
 	}

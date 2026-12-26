@@ -1,12 +1,14 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/botinstall"
 	"github.com/iterion-cloud/iterion/pkg/botregistry"
 	"github.com/iterion-cloud/iterion/pkg/marketplace"
@@ -255,11 +257,62 @@ func (s *Server) handleMarketplaceSubmit(w http.ResponseWriter, r *http.Request)
 	// org-scoped entry, or by a super-admin; a replace keeps the entry's
 	// submitter and owning team. The local host's sole operator writes any
 	// entry of the same kind.
-	guard := marketplace.WriteGuard{Any: true}
+	var stored *marketplace.Entry
 	if cloud {
-		guard = marketplace.WriteGuard{UserID: submitter.UserID, TeamID: submitter.TeamID, Any: submitter.IsSuperAdmin}
+		guard := marketplace.WriteGuard{UserID: submitter.UserID, TeamID: submitter.TeamID}
+		before, _, readErr := s.marketplace.Get(r.Context(), slug)
+		if readErr != nil {
+			s.httpErrorFor(w, r, http.StatusInternalServerError, "marketplace: read failed")
+			return
+		}
+		op := mfa.Action{Operation: "marketplace.submit", Target: slug, Use: mfa.Check, Scope: mfa.AccountScope()}
+		if submitter.TeamID != "" {
+			op.Scope, op.Grant = mfa.ScopeForTeam("", submitter.TeamID), mfa.PinnedMember
+		}
+		if before != nil && errors.Is(guard.Check(*before, entry), marketplace.ErrNotOwner) && submitter.IsSuperAdmin {
+			// A stale platform claim cannot take over a listing. Preserve
+			// the ordinary ownership conflict for a demoted submitter.
+			elevated, err := s.platformBranch(r.Context(), submitter)
+			if err != nil {
+				s.derivationError(w, r, err)
+				return
+			}
+			if elevated {
+				op.Scope, op.Category, op.Grant, op.Use = mfa.PlatformScope(), mfa.Platform, "", mfa.StepUp
+				guard.Any = true
+			}
+		}
+		inputs := []string{slug, entry.OrgID, string(entry.Kind), string(entry.Scope), pluginSourceIdentity(entry.RepoURL), entry.Ref, entry.Subpath, entry.Icon}
+		var answered bool
+		err, answered = s.doorMutation(w, r, op, append(inputs, entry.Tags...), func(tx context.Context) error {
+			if err := s.matchListing(tx, slug, before); err != nil {
+				return err
+			}
+			if before != nil {
+				if err := guard.Check(*before, entry); err != nil {
+					return err
+				}
+			}
+			if err := s.marketplace.UpsertGuarded(tx, entry, guard); err != nil {
+				return err
+			}
+			current, found, err := s.marketplace.Get(tx, slug)
+			if err != nil {
+				return err
+			}
+			if !found {
+				return errPlatformCAS
+			}
+			stored = current
+			return nil
+		})
+		if answered {
+			return
+		}
+	} else {
+		err = s.marketplace.UpsertGuarded(r.Context(), entry, marketplace.WriteGuard{Any: true})
 	}
-	if err := s.marketplace.UpsertGuarded(r.Context(), entry, guard); err != nil {
+	if err != nil {
 		var kindErr *marketplace.KindConflictError
 		switch {
 		case errors.As(err, &kindErr):
@@ -271,17 +324,15 @@ func (s *Server) handleMarketplaceSubmit(w http.ResponseWriter, r *http.Request)
 		}
 		return
 	}
-	// Re-read so the response carries the canonical persisted entry
-	// (the upsert may have preserved a prior install count).
-	stored, ok, err := s.marketplace.Get(r.Context(), slug)
-	if err != nil {
-		s.httpErrorFor(w, r, http.StatusInternalServerError, "marketplace: re-read: %v", err)
-		return
-	}
-	if !ok {
-		// Should be impossible right after a successful upsert; fall
-		// back to the entry we wrote so the client still sees something.
-		stored = &entry
+	if !cloud {
+		stored, _, err = s.marketplace.Get(r.Context(), slug)
+		if err != nil {
+			s.httpErrorFor(w, r, http.StatusInternalServerError, "marketplace: re-read: %v", err)
+			return
+		}
+		if stored == nil {
+			stored = &entry
+		}
 	}
 	// The submitter is the viewer here, so the projection keeps the
 	// entry whole; routing through ForViewer keeps every browse-facing
@@ -294,7 +345,7 @@ func (s *Server) handleMarketplaceSubmit(w http.ResponseWriter, r *http.Request)
 // entry and installs per its kind: a bot forwards to botinstall.Install
 // (into the workspace's .botz/, workspace required); a plugin — a
 // binary-adjacent, host-global install under ~/.iterion/plugins/ — is
-// super-admin gated and forwards to plugin.InstallWith. Both bump the
+// super-admin gated and uses the same reversible install. Both bump the
 // install counter and return the refreshed entry. Local-mode only
 // (same constraint as POST /api/v1/bots/install).
 func (s *Server) handleMarketplaceInstall(w http.ResponseWriter, r *http.Request) {
@@ -327,16 +378,10 @@ func (s *Server) handleMarketplaceInstall(w http.ResponseWriter, r *http.Request
 		// Plugins land in ~/.iterion/plugins/ (host-global, affects every
 		// workspace this binary serves) — super-admin only. No workspace
 		// is required for this branch.
-		if !s.platformAuthorityStands(w, r) {
-			return
-		}
-		name, err := plugin.InstallWith(r.Context(), plugin.InstallOptions{
-			Source:  entry.RepoURL,
-			Ref:     entry.Ref,
-			Subpath: entry.Subpath,
-		})
-		if err != nil {
-			s.httpErrorFor(w, r, http.StatusBadRequest, "marketplace: install plugin: %v", err)
+		name, ok := s.pluginChange(w, r, "marketplace.plugin.install", plugin.Installing(plugin.InstallOptions{
+			Source: entry.RepoURL, Ref: entry.Ref, Subpath: entry.Subpath,
+		}), slug, entry.Name, pluginSourceIdentity(entry.RepoURL), entry.Ref, entry.Subpath)
+		if !ok {
 			return
 		}
 		resp.Plugin = s.pluginViewAfterInstall(name)
@@ -447,13 +492,7 @@ func (s *Server) handleMarketplaceUninstall(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if marketplace.EffectiveKind(*entry) == marketplace.KindPlugin {
-		if !s.platformAuthorityStands(w, r) {
-			return
-		}
-		// Plugins install under their manifest name (entry.Name), not
-		// the registry slug.
-		if err := plugin.Uninstall(entry.Name); err != nil {
-			s.httpErrorFor(w, r, http.StatusBadRequest, "marketplace: uninstall plugin: %v", err)
+		if _, ok := s.pluginChange(w, r, "marketplace.plugin.uninstall", plugin.Removing(entry.Name), slug, entry.Name); !ok {
 			return
 		}
 		projected := marketplace.ForViewer(*entry, s.marketplaceViewer(r))

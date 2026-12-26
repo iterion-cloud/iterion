@@ -6,6 +6,7 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
 	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // handleDeleteRun permanently removes a run and ALL of its data — the run
@@ -43,18 +44,50 @@ func (s *Server) handleDeleteRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.runs.DeleteRunCtx(ctx, id); err != nil {
-		if s.writeDeleteFailure(w, r, a, err) {
+		if s.writeDeleteFailure(w, r, a, err) || s.writeRefusedRunID(w, r, id, err) {
 			return
 		}
+		switch {
 		// A lifecycle refusal (the run exists and is ALIVE) is a 409 —
 		// answering 404 told the API/MCP caller the exact opposite of the
-		// refusal's own reason. LoadRun-not-found (gone or outside the
-		// caller's tenant) stays 404.
-		if errors.Is(err, runview.ErrRunNotDeletable) {
+		// refusal's own reason.
+		case errors.Is(err, runview.ErrRunNotDeletable):
 			s.httpErrorFor(w, r, http.StatusConflict, "delete run: %v", err)
-			return
+		// A DELETE that meets the cleanup of a stopped deletion in another
+		// call's hands (store.ErrRunDeletionHeld) swept nothing: that call
+		// finishes the deletion, or its claim ages out for a later retry.
+		// The answer is the conflict of an action to retry, neither the 404
+		// of a run that does not exist nor the 204 of a finished deletion.
+		case errors.Is(err, store.ErrRunDeletionHeld):
+			s.httpErrorFor(w, r, http.StatusConflict, "delete run: %v", err)
+		// No run to delete: gone or outside the caller's tenant
+		// (ErrRunNotFound), deleted (ErrRunDeleted), or another run under
+		// the ID since the delete's read (ErrRunDataIdentityChanged): the 404
+		// a GET of the same ID answers. An ID the store refuses for its form
+		// (ErrInvalidRunID) answered the same 404 above (writeRefusedRunID).
+		// The answer names the run alone; the store's cause, which can carry
+		// the host path of the store root, goes to the log.
+		case runOriginLost(err):
+			s.logDebug("server: delete run %s: no run to delete: %v", id, err)
+			s.httpErrorFor(w, r, http.StatusNotFound, "run not found: %s", id)
+		// A run whose stored tenant the strict rule refuses answers the 404
+		// of a missing run, as scopeRunByID answers it: a distinct status or
+		// message would tell that it exists. The corruption is logged for
+		// the operator.
+		case errors.Is(err, store.ErrInvalidRunDataIdentity):
+			s.logWarn("server: delete run %s refused, its stored tenant is invalid: %v", id, err)
+			s.httpErrorFor(w, r, http.StatusNotFound, "run not found: %s", id)
+		// The run changed between the delete's read and its write: a
+		// conflict to retry, as the other run handlers answer it.
+		case errors.Is(err, store.ErrRunConflict), errors.Is(err, store.ErrValueFormatChanged):
+			s.httpErrorFor(w, r, http.StatusConflict, "delete run: %v", err)
+		// Any other failure is the server's: the store refused or failed the
+		// removal (a deletion stopped part-way included). The run exists, so
+		// a 404 would tell the caller the opposite; the 500's body stays
+		// opaque and the cause goes to the log.
+		default:
+			s.httpErrorFor(w, r, http.StatusInternalServerError, "delete run: %v", err)
 		}
-		s.httpErrorFor(w, r, http.StatusNotFound, "delete run: %v", err)
 		return
 	}
 	ident, _ := auth.FromContext(r.Context())

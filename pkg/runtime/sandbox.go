@@ -959,7 +959,7 @@ func resolveAndStartSandbox(ctx context.Context, p SandboxParams) (*activeSandbo
 	// layering (a tmpfs at a bind's destination shadows the bind), and its
 	// #2069 shadows were already applied there.
 	if caps.SupportsHostBindMounts {
-		addClawBinaryMount(spec, p.Workflow, p.EffectiveBackend)
+		addClawBinaryMount(spec, p.Workflow, p.EffectiveBackend, logger)
 		addRewriterMounts(spec)
 		addWorktreeGitMount(spec, p.WorktreeGitDir, logger, p.Trust)
 	}
@@ -2811,7 +2811,9 @@ func backendIsClaw(name string) bool {
 // (sibling of the running executable, volatile build paths skipped,
 // ITERION_BIN, the standard install paths) and the same one-absolute-path
 // contract — a relative ITERION_BIN would be read as a named volume by the
-// container run, not a bind-mount source.
+// container run, not a bind-mount source. It does not read the file's
+// format: addClawBinaryMount mounts it only when CheckEngineBinaryMountable
+// accepts it.
 func locateHostIterionBinary() string {
 	return proc.LocateIterionBinary()
 }

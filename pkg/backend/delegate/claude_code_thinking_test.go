@@ -52,12 +52,23 @@ func TestHandleAssistantMessage_ThinkingFoldsInRunLog(t *testing.T) {
 // thinking block is bounded on what the logger WRITES: the model chooses
 // where its newlines fall, so a body bounded on its own bytes still reaches
 // the run log multiplied by the continuation prefix every rendered line
-// carries. The witness body is single-byte lines with a unique tail.
+// carries. Both bodies exceed 1 MiB after indentation. Only the second
+// exceeds it before rendering, so each catches a different raw-size shortcut.
 func TestHandleAssistantMessage_ThinkingBlockBoundedOnRenderedSize(t *testing.T) {
+	t.Run("fits before indentation", func(t *testing.T) {
+		checkThinkingBlockBound(t, "ab")
+	})
+	t.Run("oversized before indentation", func(t *testing.T) {
+		checkThinkingBlockBound(t, "absolutely")
+	})
+}
+
+func checkThinkingBlockBound(t *testing.T, line string) {
+	t.Helper()
 	var logBuf bytes.Buffer
 	b := &ClaudeCodeBackend{Logger: iterlog.New(iterlog.LevelInfo, &logBuf)}
 
-	thinking := strings.Repeat("ab\n", 2_000_000) + "ZE_TAIL_9Q\n"
+	thinking := strings.Repeat(line+"\n", 100_000) + "ZE_TAIL_9Q\n"
 	m := &claudesdk.AssistantMessage{
 		Message: &claudesdk.APIMessage{
 			Content: []claudesdk.ContentBlock{
@@ -78,14 +89,16 @@ func TestHandleAssistantMessage_ThinkingBlockBoundedOnRenderedSize(t *testing.T)
 	if !strings.Contains(out, "...[truncated]") {
 		t.Errorf("the thinking block carries no truncation marker — the bound is gone")
 	}
-	if !strings.Contains(out, "│ ab") {
+	if !strings.Contains(out, "│ "+line) {
 		t.Errorf("the bound dropped the head of the thinking text instead of previewing it:\n%.200s", out)
 	}
 	if strings.Contains(out, "ZE_TAIL_9Q") {
-		t.Errorf("the tail of a 6 MiB thinking body reached the run log — the block is unbounded")
+		t.Errorf("the tail of the oversized rendered block reached the run log")
 	}
-	if logBuf.Len() >= len(thinking)/2 {
-		t.Errorf("the logger wrote %d bytes for a %d-byte thinking body — the rendered-size bound is gone", logBuf.Len(), len(thinking))
+	// The body budget excludes the logger's header line.
+	_, body, ok := strings.Cut(out, "\n")
+	if !ok || len(body) > 1<<20 {
+		t.Errorf("want a thinking body of at most 1 MiB after the header, got %d bytes", len(body))
 	}
 	if meta.thinkingTokens <= 0 {
 		t.Errorf("meta.thinkingTokens = %d, want > 0 (metrics are not log output)", meta.thinkingTokens)

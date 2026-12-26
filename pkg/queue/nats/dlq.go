@@ -334,6 +334,42 @@ func (c *Conn) RepublishPoolDLQ(ctx context.Context, pool string, seq uint64) (s
 	if err != nil {
 		return "", err
 	}
+	return c.publishParked(ctx, pool, view, payload)
+}
+
+// ErrParkedChanged is a definitive refusal before publication or deletion.
+var ErrParkedChanged = errors.New("parked message changed")
+
+// RepublishParked takes the original view, never just a sequence which
+// could now belong to a replacement stream. Only publish the bytes read
+// with that matching view.
+func (c *Conn) RepublishParked(ctx context.Context, pool string, want DLQMessage) (string, error) {
+	if err := c.requireRunnerEpochClaim(); err != nil {
+		return "", err
+	}
+	view, payload, err := c.PeekPoolDLQ(ctx, pool, want.Seq)
+	if err != nil {
+		return "", err
+	}
+	if view != want {
+		return "", ErrParkedChanged
+	}
+	return c.publishParked(ctx, pool, view, payload)
+}
+
+func (c *Conn) DiscardParked(ctx context.Context, pool string, want DLQMessage) error {
+	view, _, err := c.PeekPoolDLQ(ctx, pool, want.Seq)
+	if err != nil {
+		return err
+	}
+	if view != want {
+		return ErrParkedChanged
+	}
+	return c.DiscardPoolDLQ(ctx, pool, view.Seq)
+}
+
+func (c *Conn) publishParked(ctx context.Context, pool string, view DLQMessage, payload json.RawMessage) (string, error) {
+	seq := view.Seq
 	h := nats.Header{}
 	h.Set("Nats-Msg-Id", fmt.Sprintf("%s|dlq-replay-%d", view.RunID, seq))
 	if _, err := c.js.PublishMsg(ctx, &nats.Msg{
@@ -343,7 +379,7 @@ func (c *Conn) RepublishPoolDLQ(ctx context.Context, pool string, seq uint64) (s
 	}); err != nil {
 		return "", fmt.Errorf("queue/nats: dlq replay publish: %w", err)
 	}
-	if err := c.DiscardPoolDLQ(ctx, pool, seq); err != nil {
+	if err := c.DiscardParked(ctx, pool, view); err != nil {
 		return view.RunID, fmt.Errorf("queue/nats: dlq replay cleanup: %w", err)
 	}
 	return view.RunID, nil

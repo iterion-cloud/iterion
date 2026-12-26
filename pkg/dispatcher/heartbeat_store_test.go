@@ -239,6 +239,7 @@ func TestHeartbeatStoreHidesNoCapabilityTheEngineProbes(t *testing.T) {
 		"AsCodemodeQuotaResumeClaimer": func(s store.RunStore) bool { return store.AsCodemodeQuotaResumeClaimer(s) != nil },
 		"AsCodemodeScratchStore":       func(s store.RunStore) bool { return store.AsCodemodeScratchStore(s) != nil },
 		"AsContextIdentityStore":       func(s store.RunStore) bool { return store.AsContextIdentityStore(s) != nil },
+		"AsModelEffectStore":           func(s store.RunStore) bool { return store.AsModelEffectStore(s) != nil },
 		"AsObservedExecutionStore":     func(s store.RunStore) bool { return store.AsObservedExecutionStore(s) != nil },
 		"AsOutputCorrectionStore":      func(s store.RunStore) bool { return store.AsOutputCorrectionStore(s) != nil },
 		"AsParentedRunCreator":         func(s store.RunStore) bool { return store.AsParentedRunCreator(s) != nil },

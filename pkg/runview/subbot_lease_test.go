@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/runtime"
@@ -155,30 +156,44 @@ func TestSubbotLeaseRejectsInvalidCadence(t *testing.T) {
 }
 
 func TestSubbotLeaseRefreshesDuringPreparation(t *testing.T) {
+	synctest.Test(t, testSubbotLeaseRefreshesDuringPreparation)
+}
+
+func testSubbotLeaseRefreshesDuringPreparation(t *testing.T) {
+	const interval, ttl = 50 * time.Millisecond, 500 * time.Millisecond
 	ctx, s := childLeaseParent(t)
-	refreshed := make(chan struct{}, 20)
-	lock := &childRenewableTestLock{ttl: 500 * time.Millisecond, refresh: func(context.Context) error { refreshed <- struct{}{}; return nil }}
+	var refreshes atomic.Int32
+	lock := &childRenewableTestLock{ttl: ttl, refresh: func(ctx context.Context) error {
+		// Each request is bounded by the previous acknowledgement.
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) != ttl-interval {
+			t.Errorf("refresh deadline = %v, want %s left on the lease", deadline, ttl-interval)
+		}
+		refreshes.Add(1)
+		return nil
+	}}
 	wrapped := &childLeaseTestStore{RunStore: s, lock: lock, enabled: true}
-	lease, err := AcquireSubbotLease(ctx, wrapped, "parent", "child", SubbotLeaseOptions{HeartbeatInterval: 50 * time.Millisecond})
+	lease, err := AcquireSubbotLease(ctx, wrapped, "parent", "child", SubbotLeaseOptions{HeartbeatInterval: interval})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = lease.Release() }()
-	// No child row/engine yet: preparation still owes lease renewal.
-	for i := 0; i < 12; i++ {
-		select {
-		case <-refreshed:
-		case <-lease.Context.Done():
-			t.Fatalf("lease expired during preparation: %v", context.Cause(lease.Context))
-		case <-time.After(2 * time.Second):
-			t.Fatal("no refresh")
+
+	// Still preparing, with no child row or engine. Cross the original TTL
+	// and let each renewal finish before inspecting the lease.
+	for tick := int32(1); tick <= 12; tick++ {
+		time.Sleep(interval)
+		synctest.Wait()
+		if err := context.Cause(lease.Context); err != nil {
+			t.Fatalf("lease ended at tick %d: %v", tick, err)
+		}
+		if got := refreshes.Load(); got != tick {
+			t.Fatalf("got %d refreshes at tick %d, want one per heartbeat", got, tick)
 		}
 	}
-	if lease.Context.Err() != nil {
-		t.Fatal(context.Cause(lease.Context))
-	}
-	if err = lease.Release(); err != nil {
-		t.Fatal(err)
+	for range 2 {
+		if err := lease.Release(); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if lock.releases.Load() != 1 {
 		t.Fatal("release is not idempotent")
@@ -186,6 +201,10 @@ func TestSubbotLeaseRefreshesDuringPreparation(t *testing.T) {
 }
 
 func TestSubbotLeaseExpiresWhileRefreshBlocked(t *testing.T) {
+	synctest.Test(t, testSubbotLeaseExpiresWhileRefreshBlocked)
+}
+
+func testSubbotLeaseExpiresWhileRefreshBlocked(t *testing.T) {
 	ctx, s := childLeaseParent(t)
 	entered := make(chan struct{})
 	returned := make(chan struct{})
@@ -269,6 +288,10 @@ func TestSubbotLeaseRejectsExpiredAcquisition(t *testing.T) {
 }
 
 func TestSubbotLeaseJoinsLateRefreshBeforeUnlock(t *testing.T) {
+	synctest.Test(t, testSubbotLeaseJoinsLateRefreshBeforeUnlock)
+}
+
+func testSubbotLeaseJoinsLateRefreshBeforeUnlock(t *testing.T) {
 	ctx, s := childLeaseParent(t)
 	entered, allow := make(chan struct{}), make(chan struct{})
 	var releaseBarrier sync.Once
@@ -292,10 +315,13 @@ func TestSubbotLeaseJoinsLateRefreshBeforeUnlock(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- lease.Release() }()
+	// Keep the refresh blocked long enough to catch an early timed unlock.
+	time.Sleep(20 * time.Millisecond)
+	synctest.Wait()
 	select {
 	case <-done:
 		t.Fatal("release returned before refresh finished")
-	case <-time.After(20 * time.Millisecond):
+	default:
 	}
 	if lock.releases.Load() != 0 {
 		t.Fatal("unlocked during refresh")

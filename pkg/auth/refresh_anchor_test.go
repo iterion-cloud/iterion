@@ -14,8 +14,9 @@ import (
 // sessionsOf lists every stored session of a user.
 func sessionsOf(t *testing.T, mem *MemorySessionStore, userID string) []Session {
 	t.Helper()
-	mem.mu.Lock()
-	defer mem.mu.Unlock()
+	_, releaseView, viewErr := mem.view(context.Background())
+	checkRecord(t, viewErr)
+	defer releaseView()
 	var out []Session
 	for id := range mem.byUserID[userID] {
 		out = append(out, mem.byID[id])

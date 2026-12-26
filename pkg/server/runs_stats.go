@@ -30,6 +30,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/iterion-cloud/iterion/pkg/runtime"
 	"github.com/iterion-cloud/iterion/pkg/runview"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
@@ -300,7 +301,9 @@ func sumRunCostByDay(ctx context.Context, svc *runview.Service, runID string, fa
 	if rs == nil {
 		return byDay, nil
 	}
-	err := rs.ScanEvents(ctx, runID, func(e *store.Event) bool {
+	// A cost beyond float64 is refused at the read rather than bucketed as
+	// zero: the error keeps the partial sum out of the cache.
+	err := rs.ScanEvents(store.WithFloat64EventNumbers(ctx), runID, func(e *store.Event) bool {
 		if e.Type != store.EventNodeFinished {
 			return true
 		}
@@ -308,7 +311,7 @@ func sumRunCostByDay(ctx context.Context, svc *runview.Service, runID string, fa
 			return true
 		}
 		if v, ok := e.Data["_cost_usd"]; ok {
-			if f, ok := v.(float64); ok && f > 0 {
+			if f, ok := runtime.NumericFloat(v); ok && f > 0 {
 				ts := e.Timestamp
 				if ts.IsZero() {
 					ts = fallback

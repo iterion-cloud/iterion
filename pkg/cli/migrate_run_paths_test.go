@@ -100,6 +100,23 @@ func TestMigrateRunPaths_MissingStoreIsNoop(t *testing.T) {
 	}
 }
 
+// An empty store dir is refused before any read: joined, it named the
+// working directory's runs/, whose run.json files the pass then rewrote.
+// Mutant: the guard removed → the run.json below is rewritten.
+func TestMigrateRunPaths_EmptyStoreDirIsRefused(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	const body = `{"run_id":"run-cwd","file_path":"/home/u/proj/examples/whats-next/main.bot"}`
+	p := writeRunJSON(t, cwd, "run-cwd", body)
+	res, err := MigrateRunPaths(MigrateRunPathsOptions{})
+	if err == nil || !strings.Contains(err.Error(), "no store dir") {
+		t.Fatalf("an empty store dir: %+v, %v, want a refusal", res, err)
+	}
+	if got := readFile(t, p); got != body {
+		t.Fatalf("the working directory's run.json was rewritten: %s", got)
+	}
+}
+
 func readFile(t *testing.T, p string) string {
 	t.Helper()
 	b, err := os.ReadFile(p)

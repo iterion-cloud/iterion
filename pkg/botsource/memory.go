@@ -3,18 +3,18 @@ package botsource
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sort"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // MemoryStore is an in-process Store for tests and local mode.
 type MemoryStore struct {
-	mu   sync.RWMutex
 	byID map[string]BotSource
 	// history keeps every written version per (tenant, row id), so a pinned
 	// version — the assistant mission's rewind preview, #1381 — resolves
@@ -37,12 +37,23 @@ func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{byID: make(map[string]BotSource), history: make(map[botSourceVersionKey]BotSource)}
 }
 
-func (m *MemoryStore) Create(_ context.Context, s BotSource) (BotSource, error) {
+// A stored file map is immutable. No caller receives or supplies a map
+// shared with either the live row or a historical version. Transaction
+// views may therefore copy rows without duplicating unrelated bundles.
+func detached(s BotSource) BotSource {
+	s.Files = maps.Clone(s.Files)
+	return s
+}
+
+func (m *MemoryStore) Create(ctx context.Context, s BotSource) (BotSource, error) {
 	if err := s.Validate(); err != nil {
 		return BotSource{}, err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return BotSource{}, err
+	}
+	defer unlock()
 	for _, e := range m.byID {
 		if e.TenantID == s.TenantID && e.Slug == s.Slug {
 			return BotSource{}, ErrSlugConflict
@@ -59,9 +70,10 @@ func (m *MemoryStore) Create(_ context.Context, s BotSource) (BotSource, error) 
 	if s.Origin == "" {
 		s.Origin = "tenant"
 	}
+	s = detached(s)
 	m.byID[s.ID] = s
 	m.history[botSourceVersionKey{s.TenantID, s.ID, s.Version}] = s
-	return s, nil
+	return detached(s), nil
 }
 
 func (m *MemoryStore) Get(ctx context.Context, id string) (BotSource, error) {
@@ -72,13 +84,16 @@ func (m *MemoryStore) Get(ctx context.Context, id string) (BotSource, error) {
 	if !ok || ctxTenant == "" {
 		return BotSource{}, ErrTenantMissing
 	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return BotSource{}, err
+	}
+	defer unlock()
 	s, ok := m.byID[id]
 	if !ok || s.TenantID != ctxTenant {
 		return BotSource{}, ErrNotFound
 	}
-	return s, nil
+	return detached(s), nil
 }
 
 func (m *MemoryStore) GetBySlug(ctx context.Context, tenantID, slug string) (BotSource, error) {
@@ -90,11 +105,14 @@ func (m *MemoryStore) GetBySlug(ctx context.Context, tenantID, slug string) (Bot
 	if ctxTenant, ok := store.TenantFromContext(ctx); ok && ctxTenant != "" && ctxTenant != tenantID {
 		return BotSource{}, fmt.Errorf("botsource: tenant mismatch: ctx=%q arg=%q: %w", ctxTenant, tenantID, ErrNotFound)
 	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return BotSource{}, err
+	}
+	defer unlock()
 	for _, s := range m.byID {
 		if s.TenantID == tenantID && s.Slug == slug {
-			return s, nil
+			return detached(s), nil
 		}
 	}
 	return BotSource{}, ErrNotFound
@@ -103,14 +121,17 @@ func (m *MemoryStore) GetBySlug(ctx context.Context, tenantID, slug string) (Bot
 // Update replaces a source's content. If s.Version is non-zero it acts as an
 // if-match token: a mismatch against the stored version returns
 // ErrVersionConflict. On success the stored version is incremented.
-func (m *MemoryStore) Update(_ context.Context, s BotSource) (BotSource, error) {
+func (m *MemoryStore) Update(ctx context.Context, s BotSource) (BotSource, error) {
 	if err := s.Validate(); err != nil {
 		return BotSource{}, err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return BotSource{}, err
+	}
+	defer unlock()
 	prev, ok := m.byID[s.ID]
-	if !ok {
+	if !ok || prev.TenantID != s.TenantID {
 		return BotSource{}, ErrNotFound
 	}
 	if s.Version != 0 && s.Version != prev.Version {
@@ -128,6 +149,7 @@ func (m *MemoryStore) Update(_ context.Context, s BotSource) (BotSource, error) 
 	}
 	s.Version = prev.Version + 1
 	s.UpdatedAt = time.Now().UTC()
+	s = detached(s)
 	m.byID[s.ID] = s
 	// The snapshot's created_at is the WRITE time — the TTL semantics
 	// (#1517): the row's own created_at stays its creation, and a snapshot
@@ -135,7 +157,7 @@ func (m *MemoryStore) Update(_ context.Context, s BotSource) (BotSource, error) 
 	hist := s
 	hist.CreatedAt = s.UpdatedAt
 	m.history[botSourceVersionKey{s.TenantID, s.ID, s.Version}] = hist
-	return s, nil
+	return detached(s), nil
 }
 
 // GetByVersion reads one PAST version of one row from the history the
@@ -151,13 +173,16 @@ func (m *MemoryStore) GetByVersion(ctx context.Context, tenantID, id string, ver
 	if version <= 0 {
 		return BotSource{}, fmt.Errorf("botsource: version %d: %w", version, ErrNotFound)
 	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return BotSource{}, err
+	}
+	defer unlock()
 	s, ok := m.history[botSourceVersionKey{tenantID, id, version}]
 	if !ok {
 		return BotSource{}, ErrNotFound
 	}
-	return s, nil
+	return detached(s), nil
 }
 
 // GetVersionAtOrBefore is the memory twin of the mongo one: the newest
@@ -169,8 +194,11 @@ func (m *MemoryStore) GetVersionAtOrBefore(ctx context.Context, tenantID, id str
 	if ctxTenant, ok := store.TenantFromContext(ctx); ok && ctxTenant != "" && ctxTenant != tenantID {
 		return BotSource{}, fmt.Errorf("botsource: tenant mismatch: ctx=%q arg=%q: %w", ctxTenant, tenantID, ErrNotFound)
 	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return BotSource{}, err
+	}
+	defer unlock()
 	best, bestV := BotSource{}, 0
 	for k, s := range m.history {
 		if k.tenantID == tenantID && k.id == id && k.version <= maxVersion && k.version > bestV {
@@ -180,7 +208,7 @@ func (m *MemoryStore) GetVersionAtOrBefore(ctx context.Context, tenantID, id str
 	if bestV == 0 {
 		return BotSource{}, ErrNotFound
 	}
-	return best, nil
+	return detached(best), nil
 }
 
 // PurgeHistory removes every snapshot of (tenant, id), the live row
@@ -192,8 +220,11 @@ func (m *MemoryStore) PurgeHistory(ctx context.Context, tenantID, id string) (in
 	if ctxTenant, ok := store.TenantFromContext(ctx); ok && ctxTenant != "" && ctxTenant != tenantID {
 		return 0, fmt.Errorf("botsource: tenant mismatch: ctx=%q arg=%q: %w", ctxTenant, tenantID, ErrNotFound)
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	var n int64
 	for k := range m.history {
 		if k.tenantID == tenantID && k.id == id {
@@ -212,11 +243,15 @@ func (m *MemoryStore) PurgeHistory(ctx context.Context, tenantID, id string) (in
 // ErrVersionConflict and the row survives. The comparison and the removal
 // happen under the same lock hold, so a concurrent write cannot land between
 // them.
-func (m *MemoryStore) Delete(_ context.Context, id string, version int) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryStore) Delete(ctx context.Context, id string, version int) error {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	stored, ok := m.byID[id]
-	if !ok {
+	tenant, _ := store.TenantFromContext(ctx)
+	if !ok || tenant != "" && stored.TenantID != tenant {
 		return ErrNotFound
 	}
 	if version != 0 && version != stored.Version {
@@ -233,14 +268,23 @@ func (m *MemoryStore) ListByTenant(ctx context.Context, tenantID string) ([]BotS
 	if ctxTenant, ok := store.TenantFromContext(ctx); ok && ctxTenant != "" && ctxTenant != tenantID {
 		return nil, fmt.Errorf("botsource: tenant mismatch: ctx=%q arg=%q", ctxTenant, tenantID)
 	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	var out []BotSource
 	for _, s := range m.byID {
 		if s.TenantID == tenantID {
-			out = append(out, s)
+			out = append(out, detached(s))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
 	return out, nil
+}
+
+func (m *MemoryStore) view(ctx context.Context) (*MemoryStore, func(), error) {
+	return credentialtx.ViewContext(ctx, credentialtx.SharedMemory(), m, func() *MemoryStore {
+		return &MemoryStore{byID: maps.Clone(m.byID), history: maps.Clone(m.history)}
+	}, func(v *MemoryStore) { m.byID = v.byID; m.history = v.history })
 }

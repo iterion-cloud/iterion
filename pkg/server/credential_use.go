@@ -11,15 +11,47 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/connection"
 	"github.com/iterion-cloud/iterion/pkg/forge"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/pat"
 	"github.com/iterion-cloud/iterion/pkg/secrets"
 	"github.com/iterion-cloud/iterion/pkg/store"
 	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
+const patCredential secrets.CredentialKind = "pat"
+
+func patUseMarker(ps pat.Store) secrets.UseMarker {
+	if ps == nil {
+		return nil
+	}
+	return func(ctx context.Context, use secrets.CredentialUse, at time.Time) error {
+		err := ps.MarkUsed(ctx, use.ID, at)
+		if errors.Is(err, pat.ErrNotFound) {
+			return nil
+		}
+		return err
+	}
+}
+
+// Detached writes must keep the store from the request. The default ledger
+// preserves context values through its throttle and write timeout, so the
+// worker can use that store without reading the server's fields again.
+type detachedMarkerKey struct{ kind secrets.CredentialKind }
+
+func detachedUseContext(kind secrets.CredentialKind, mark secrets.UseMarker) context.Context {
+	return context.WithValue(context.Background(), detachedMarkerKey{kind}, mark)
+}
+
+func (s *Server) markPATUsed(id string) {
+	uses := s.credentialUses()
+	ctx := detachedUseContext(patCredential, patUseMarker(s.pats))
+	s.goSafe("pat-markused", func() { uses.RecordUse(ctx, secrets.CredentialUse{Kind: patCredential, ID: id}) })
+}
+
 // CredentialUseStores are the stores whose records carry a credential's
 // `last_used_at`: the server process's credential-use ledger writes each
 // kind through its store. A nil store wires no marker for its kind.
 type CredentialUseStores struct {
+	PAT              pat.Store
 	GenericSecrets   secrets.GenericSecretStore
 	ApiKeys          secrets.ApiKeyStore
 	OAuth            secrets.OAuthStore
@@ -35,6 +67,9 @@ type CredentialUseStores struct {
 // publisher, credential pool), each kind written through its own store.
 func NewCredentialUseLedger(logger *iterlog.Logger, st CredentialUseStores) *secrets.UseLedger {
 	markers := map[secrets.CredentialKind]secrets.UseMarker{}
+	if st.PAT != nil {
+		markers[patCredential] = patUseMarker(st.PAT)
+	}
 	if st.GenericSecrets != nil {
 		markers[secrets.CredentialGenericSecret] = secrets.GenericSecretUseMarker(st.GenericSecrets)
 	}
@@ -66,6 +101,9 @@ func NewCredentialUseLedger(logger *iterlog.Logger, st CredentialUseStores) *sec
 // identity, as its deliveries are authenticated. A webhook deleted since it
 // was read is not an error.
 func webhookUseMarker(configs webhooks.ConfigStore) secrets.UseMarker {
+	if configs == nil {
+		return nil
+	}
 	return func(ctx context.Context, use secrets.CredentialUse, at time.Time) error {
 		err := configs.MarkUsed(store.WithIdentity(ctx, use.TenantID, webhookActor(use.ID)), use.ID, at)
 		if errors.Is(err, webhooks.ErrNotFound) {
@@ -81,8 +119,8 @@ var serverUsesMu sync.Mutex
 
 // credentialUses is the recorder every opening of the server records
 // through: Config.CredentialUses when wired, otherwise one ledger over the
-// server's own stores, built once. Its markers read the server's store
-// fields at write time, so a store wired after New is the one written.
+// server's own stores, built once. Resolve stores wired after New at
+// write time unless the request captured one before detaching the write.
 func (s *Server) credentialUses() secrets.UseRecorder {
 	serverUsesMu.Lock()
 	defer serverUsesMu.Unlock()
@@ -91,7 +129,10 @@ func (s *Server) credentialUses() secrets.UseRecorder {
 	}
 	lazy := func(kind secrets.CredentialKind, build func() secrets.UseMarker) secrets.UseMarker {
 		return func(ctx context.Context, use secrets.CredentialUse, at time.Time) error {
-			mark := build()
+			mark, captured := ctx.Value(detachedMarkerKey{kind}).(secrets.UseMarker)
+			if !captured {
+				mark = build()
+			}
 			if mark == nil {
 				return fmt.Errorf("no %s store is wired on this server", kind)
 			}
@@ -99,6 +140,7 @@ func (s *Server) credentialUses() secrets.UseRecorder {
 		}
 	}
 	s.credUses = secrets.NewUseLedger(s.logger, map[secrets.CredentialKind]secrets.UseMarker{
+		patCredential: lazy(patCredential, func() secrets.UseMarker { return patUseMarker(s.pats) }),
 		secrets.CredentialGenericSecret: lazy(secrets.CredentialGenericSecret, func() secrets.UseMarker {
 			if s.genericSecrets == nil {
 				return nil
@@ -136,9 +178,6 @@ func (s *Server) credentialUses() secrets.UseRecorder {
 			return forge.OAuthAppUseMarker(s.forgeOAuthApps)
 		}),
 		secrets.CredentialWebhook: lazy(secrets.CredentialWebhook, func() secrets.UseMarker {
-			if s.webhookConfigs == nil {
-				return nil
-			}
 			return webhookUseMarker(s.webhookConfigs)
 		}),
 		secrets.CredentialOrgSSO: lazy(secrets.CredentialOrgSSO, func() secrets.UseMarker {

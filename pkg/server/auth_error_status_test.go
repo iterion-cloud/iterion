@@ -20,6 +20,7 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
 	"github.com/iterion-cloud/iterion/pkg/auth/desktopsso"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
 	"github.com/iterion-cloud/iterion/pkg/auth/orgsso"
 	"github.com/iterion-cloud/iterion/pkg/auth/passwordseal"
@@ -42,6 +43,23 @@ var sentinelStatus = map[string]struct {
 	err    error
 	status int
 }{
+	"auth.ErrOAuthRefreshBusy":         {auth.ErrOAuthRefreshBusy, http.StatusConflict},
+	"auth.ErrDispatchHeld":             {auth.ErrDispatchHeld, http.StatusConflict},
+	"auth.ErrCredentialConflict":       {auth.ErrCredentialConflict, http.StatusConflict},
+	"auth.ErrCredentialNotDurable":     {auth.ErrCredentialNotDurable, http.StatusServiceUnavailable},
+	"auth.ErrIdempotencyKeyMismatch":   {auth.ErrIdempotencyKeyMismatch, http.StatusUnprocessableEntity},
+	"auth.ErrMFAUnknown":               {auth.ErrMFAUnknown, http.StatusServiceUnavailable},
+	"auth.ErrPolicyInvalid":            {auth.ErrPolicyInvalid, http.StatusBadRequest},
+	"auth.ErrPolicyConflict":           {auth.ErrPolicyConflict, http.StatusConflict},
+	"auth.ErrPolicyNotMet":             {auth.ErrPolicyNotMet, http.StatusForbidden},
+	"auth.ErrEmailOTPNotArmed":         {auth.ErrEmailOTPNotArmed, http.StatusForbidden},
+	"auth.ErrPATPolicy":                {auth.ErrPATPolicy, http.StatusForbidden},
+	"auth.ErrRestricted":               {auth.ErrRestricted, http.StatusForbidden},
+	"auth.ErrStepUp":                   {auth.ErrStepUp, http.StatusForbidden},
+	"auth.ErrSecondFactor":             {auth.ErrSecondFactor, http.StatusForbidden},
+	"identity.ErrCredentialWrite":      {identity.ErrCredentialWrite, http.StatusInternalServerError},
+	"auth/mfa.ErrKeyUnavailable":       {mfa.ErrKeyUnavailable, http.StatusInternalServerError},
+	"auth/mfa.ErrTransactionRequired":  {mfa.ErrTransactionRequired, http.StatusInternalServerError},
 	"auth.ErrInvalidCredentials":       {auth.ErrInvalidCredentials, http.StatusUnauthorized},
 	"auth.ErrAccountDisabled":          {auth.ErrAccountDisabled, http.StatusUnauthorized},
 	"auth.ErrAccountErased":            {auth.ErrAccountErased, http.StatusUnauthorized},
@@ -87,6 +105,10 @@ var sentinelStatus = map[string]struct {
 	"auth.ErrPasswordSealRefused": {auth.ErrPasswordSealRefused, http.StatusInternalServerError},
 	// An SSO sign-in whose link was removed under it: a credential refusal.
 	"auth.ErrSSOLinkRemoved": {auth.ErrSSOLinkRemoved, http.StatusUnauthorized},
+	// An account at its cap of second factors and SSO links: a TOTP
+	// enrolment or an SSO connection refused (authError adds
+	// credential_limit_reached).
+	"auth.ErrCredentialLimit": {auth.ErrCredentialLimit, http.StatusConflict},
 
 	"identity.ErrNotFound":             {identity.ErrNotFound, http.StatusNotFound},
 	"identity.ErrInvalidRole":          {identity.ErrInvalidRole, http.StatusBadRequest},
@@ -120,6 +142,18 @@ var sentinelAnsweredElsewhere = map[string]struct {
 	err   error
 	where string
 }{
+	"auth.ErrBootstrapReplaced":              {auth.ErrBootstrapReplaced, "consumed by bootstrap reconciliation and the password login challenge"},
+	"auth/mfa.ErrBadCode":                    {mfa.ErrBadCode, "factorFailure: 401 mfa_invalid"},
+	"auth/mfa.ErrExpiredChallenge":           {mfa.ErrExpiredChallenge, "factorFailure: 401 mfa_invalid"},
+	"auth/mfa.ErrFactorChanged":              {mfa.ErrFactorChanged, "factorFailure: 401 mfa_invalid"},
+	"auth/mfa.ErrAmbiguousCode":              {mfa.ErrAmbiguousCode, "factorFailure: 409 mfa_ambiguous_code"},
+	"auth/mfa.ErrRecordsDormant":             {mfa.ErrRecordsDormant, "factorFailure: 403 mfa_not_armed"},
+	"auth/mfa.ErrEmailOTPNotOffered":         {mfa.ErrEmailOTPNotOffered, "emailOTPFailure: 403 email_otp_not_offered"},
+	"auth/mfa.ErrMailThrottled":              {mfa.ErrMailThrottled, "emailOTPFailure (mfa.MailThrottle): 429 email_otp_throttled with Retry-After"},
+	"auth/mfa.ErrMailSendsExhausted":         {mfa.ErrMailSendsExhausted, "emailOTPFailure: 429 email_otp_sends_exhausted, no Retry-After"},
+	"auth/mfa.ErrLastCodeLeavesChallenge":    {mfa.ErrLastCodeLeavesChallenge, "factorFailure: 409 mfa_last_code_cannot_continue"},
+	"auth.ErrEmailOTPUnavailable":            {auth.ErrEmailOTPUnavailable, "emailOTPFailure: 503 email_otp_unavailable"},
+	"identity.ErrProvenanceChanged":          {identity.ErrProvenanceChanged, "a failed compare-and-set while migrating or arming, retried as a credential conflict"},
 	"auth/desktopsso.ErrTicketNotFound":      {desktopsso.ErrTicketNotFound, "handleDesktopExchange: 401 invalid or expired ticket"},
 	"auth/wsticket.ErrTicketNotFound":        {wsticket.ErrTicketNotFound, "wsTicketIdentity: errWSTicketRefused, the 401 of requireAuth's WS-ticket branch"},
 	"auth/oidc.ErrUnknownProvider":           {oidc.ErrUnknownProvider, "resolveConnector and LoginWithExternalForOrg: 404 at /start, an sso_error redirect at the callback, 400 on the GitHub-orgs routes"},

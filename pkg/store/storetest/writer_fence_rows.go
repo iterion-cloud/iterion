@@ -75,6 +75,10 @@ func WriterFenceRows() []WriterFenceRow {
 			_, err := s.AddWatchedIssues(ctx, FenceRun, []string{"issue"})
 			return err
 		}),
+		row("ArmModelEffectIf", func(ctx context.Context, s store.ModelEffectStore) error {
+			_, err := s.ArmModelEffectIf(ctx, FenceRun, authority, "effect")
+			return err
+		}),
 		row("AnswerInteractionCAS", func(ctx context.Context, s store.InteractionAnswerCAS) error {
 			_, err := s.AnswerInteractionCAS(ctx, FenceRun, "interaction", map[string]any{"a": "b"})
 			return err
@@ -147,10 +151,6 @@ func WriterFenceRows() []WriterFenceRow {
 			_, err := s.CreateChildRun(ctx, "child-of-fenced", "wf", FenceRun, nil)
 			return err
 		}),
-		row("CreateQueuedRun", func(ctx context.Context, s store.QueuedRunCreator) error {
-			_, err := s.CreateQueuedRun(ctx, FenceRun, "wf", "main.bot", "bot", nil)
-			return err
-		}),
 		row("CreateRun", func(ctx context.Context, s store.RunStore) error {
 			_, err := s.CreateRun(ctx, FenceRun, "wf", nil)
 			return err
@@ -165,6 +165,10 @@ func WriterFenceRows() []WriterFenceRow {
 		}),
 		row("DeleteBackendSession", func(ctx context.Context, s store.BackendSessionStore) error {
 			return s.DeleteBackendSession(ctx, FenceRun, "session")
+		}),
+		row("DeleteDecidedRun", func(ctx context.Context, s store.DecidedRunDeleter) error {
+			_, err := s.DeleteDecidedRun(ctx, FenceRun)
+			return err
 		}),
 		row("DeleteRun", func(ctx context.Context, s store.RunStore) error {
 			return s.DeleteRun(ctx, FenceRun)
@@ -430,7 +434,7 @@ func WriterFenceRows() []WriterFenceRow {
 			return err
 		}),
 		row("UpdateRunOutcomeIf", func(ctx context.Context, s store.RunOutcomeCASStore) error {
-			_, err := s.UpdateRunOutcomeIf(ctx, FenceRun, store.RunOutcomeExpectation{Version: 1, Epoch: "epoch"}, store.RunStatusFailed, "err", store.RunOutcomeMeta{}, nil)
+			_, _, err := s.UpdateRunOutcomeIf(ctx, FenceRun, store.RunOutcomeExpectation{Version: 1, Epoch: "epoch"}, store.RunStatusFailed, "err", store.RunOutcomeMeta{}, nil)
 			return err
 		}),
 		row("UpdateRunStatus", func(ctx context.Context, s store.RunStore) error {

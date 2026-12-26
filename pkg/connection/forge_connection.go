@@ -141,6 +141,9 @@ func (c ForgeConnection) MintsProjectBots() bool {
 // ADR-098's F21 names as the lifecycle seam a later lot generalises. Until
 // then this record is what the forge store persists.
 type ForgeConnection struct {
+	// WriteID distinguishes replacements within the same BSON millisecond.
+	// Usage stamps leave it alone. Initial and older records read as empty.
+	WriteID     string   `bson:"write_id,omitempty" json:"-"`
 	ID          string   `bson:"_id" json:"id"`
 	TenantID    string   `bson:"tenant_id" json:"tenant_id"`
 	Provider    Provider `bson:"provider" json:"provider"`

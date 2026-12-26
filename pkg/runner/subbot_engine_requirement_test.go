@@ -489,6 +489,37 @@ func runPodEngine(t *testing.T, r *Runner, st store.RunStore, msg *queue.RunMess
 	return eng.Run(ctx, msg.RunID, nil)
 }
 
+// The same manifest refused on a stored bot must also settle a child
+// before its birth, with no redelivery of the parent.
+func TestPodEngine_AnUndecodableChildManifestIsUnloadable(t *testing.T) {
+	pinEngineBuild(t, "v3.112.7")
+	t.Setenv(AllowUnorderedBuildEnv, "")
+	for _, manifest := range undecodableBotManifests() {
+		t.Run(manifest.name, func(t *testing.T) {
+			r, st := subbotTestRunner(t)
+			dir, parentDir := flooredSubbotFixture(t, "")
+			writeSubbotFixture(t, filepath.Join(dir, "floored-child"), "manifest.yaml", manifest.body)
+			msg := &queue.RunMessage{RunID: "run-parent", TenantID: "t1", OwnerID: "u1", BotID: "parent"}
+			runErr := runPodEngine(t, r, st, msg, parentDir, dir)
+			ctx := store.WithIdentity(context.Background(), "t1", "u1")
+			run, err := st.LoadRun(ctx, msg.RunID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if run.Status != store.RunStatusFailedResumable || run.FailureCode != store.FailureIRUnloadable || !strings.Contains(run.Error, "manifest") {
+				t.Fatalf("parent = %s/%s (%q), want failed_resumable/IR_UNLOADABLE on the manifest", run.Status, run.FailureCode, run.Error)
+			}
+			out := classifyExecResult(runErr, msg.RunID)
+			if runErr == nil || out.action != actionAck || out.finalStatus != "deterministic_failure" {
+				t.Fatalf("parent error = %v (%s/%s), want a deterministic failure acked mid-run", runErr, out.op, out.finalStatus)
+			}
+			if children := childRuns(t, st, ctx, msg.RunID); len(children) != 0 {
+				t.Fatalf("a refused child left %s behind", runsShape(children))
+			}
+		})
+	}
+}
+
 // The guard holds at every depth of a subbot tree. A top whose mid child
 // declares no floor opens a floored bundle of its own: the refusal is the
 // mid's node failure, the mid's failure the top's, and the top ends

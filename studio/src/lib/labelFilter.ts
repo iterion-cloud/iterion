@@ -1,65 +1,62 @@
-// The repo's issue-label filter, as the server stores it and the webhook
-// lanes read it.
-//
-// Mirror of pkg/forge.RepoIntegration.LabelAllowlist: a non-empty list narrows
-// the issue-labeled lane to those labels (pkg/webhooks.MatchLabel — trimmed,
-// case-insensitive, a bare `*` allows all); an empty or absent one lets every
-// freshly applied label through to the bots that react to it. Pull requests
-// and slash-commands never read it.
-//
-// The two repo-bots writes (pkg/server forgeEnableReq / forgeUpdateReq) read
-// the field three ways: ABSENT keeps the stored list, an EMPTY list clears it,
-// a non-empty one replaces it. Every studio site that shows or writes the
-// filter reads this module, so the sites agree with each other on the list
-// the INTEGRATION holds. A filter set on the repo's webhook alone is not in
-// that list and is not shown.
-
-/** The filter an integration holds — empty when it narrows nothing. */
+// GET repo-bots reports the effective filter. Enable omits an untouched
+// list, sends [] to clear it and sends a non-empty list to replace it.
 export function storedLabelFilter(
   integration?: { label_allowlist?: string[] | null } | null,
 ): string[] {
   return integration?.label_allowlist ?? [];
 }
 
-/**
- * What a save states about the filter, given the stored list and the one on
- * screen: `undefined` when they are the same list — the key is then omitted
- * and the stored list stands — else the list on screen, an empty one being
- * the server's clearing form.
- */
-export function labelFilterChange(stored: string[], shown: string[]): string[] | undefined {
-  const same = stored.length === shown.length && stored.every((label, i) => label === shown[i]);
+// Go's strings.TrimSpace follows Unicode White_Space. JavaScript trim()
+// also removes U+FEFF and leaves U+0085, which changes wildcard matching.
+function trimLabel(s: string): string {
+  const space = /\p{White_Space}/u;
+  let start = 0;
+  let end = s.length;
+  while (start < end && space.test(s.charAt(start))) start++;
+  while (end > start && space.test(s.charAt(end - 1))) end--;
+  return s.slice(start, end);
+}
+
+/** pkg/webhooks.MatchLabel treats a trimmed bare '*' as allowing any label. */
+export function filtersIssueLabels(labels: string[]): boolean {
+  return labels.length > 0 && !labels.some((label) => trimLabel(label) === "*");
+}
+
+/** Distinguish a stored label containing a comma from two separate labels. */
+export function formatLabelFilter(labels: string[]): string {
+  return labels
+    .map((s) => (!s || trimLabel(s) !== s || /[,"\t\r\n\uFEFF]/.test(s) ? JSON.stringify(s) : s))
+    .join(", ");
+}
+
+/** An edit that restores a known list releases it to the next server read.
+ *  A cached value during a refetch (or after a failure) proves no equality. */
+export function labelFilterChange(
+  stored: string[] | undefined,
+  shown: string[],
+): string[] | undefined {
+  const same = stored?.length === shown.length && stored.every((label, i) => label === shown[i]);
   return same ? undefined : shown;
 }
 
-/**
- * The list the field holds after an edit, read as the filter reads it: one
- * label per comma-separated entry of what the operator just entered.
- *
- * The chip input separates on the comma KEY only, so a text that arrives
- * whole — a pasted "bug, security" — is committed as one chip; stored as one
- * label it matches neither. Each entry of `next` that `prev` did not hold is
- * therefore split on its commas and trimmed. An entry `prev` already held is
- * never split: a label set through the API may hold a comma, and the operator
- * did not type it.
- *
- * Blanks are dropped and a label listed twice is kept once, in its first
- * spelling — the server matches labels case-insensitively. That reading
- * covers the whole list, held entries included: a stored list that holds a
- * blank or a duplicate is rewritten by the first edit of the field.
- */
-export function splitNewLabelEntries(prev: string[], next: string[]): string[] {
-  const held = new Set(prev);
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const entry of next) {
-    const labels = held.has(entry) ? [entry] : entry.split(",").map((part) => part.trim());
-    for (const label of labels) {
-      const key = label.toLowerCase();
-      if (!label || seen.has(key)) continue;
-      seen.add(key);
-      out.push(label);
-    }
+/** Only the newly entered text is split, trimmed and deduplicated. A list
+ *  set by API may deliberately contain commas, duplicates or blank entries. */
+export function newLabelEntries(held: string[], raw: string): string[] {
+  // MatchLabel takes suffixes by byte length. Patterns like *K and *K
+  // must survive separately even though their lower-case spellings agree.
+  const encoder = new TextEncoder();
+  // Keep the boundaries of each code point. Lowercasing İ expands it
+  // to two code points, while Go compares one rune at a time.
+  const keyOf = (s: string) =>
+    JSON.stringify([encoder.encode(s).length, Array.from(s, (c) => c.toLowerCase())]);
+  const seen = new Set(held.map((s) => keyOf(trimLabel(s))));
+  const additions: string[] = [];
+  for (const part of raw.split(/[,\r\n\t]+/)) {
+    const label = trimLabel(part);
+    const key = keyOf(label);
+    if (!label || seen.has(key)) continue;
+    seen.add(key);
+    additions.push(label);
   }
-  return out;
+  return additions;
 }

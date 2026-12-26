@@ -46,16 +46,19 @@ func AsRunLaunchCompleter(s RunStore) RunLaunchCompleter { return capability[Run
 // run is adopted only by PersistLaunchCompletion, once its guard returned
 // nil.
 type RunLaunchCompletion interface {
-	// Write replaces the run the completion names with its encoding,
-	// provided the run still stands at the version its caller read: a run
-	// written since is ErrRunConflict, and nothing is written. ctx carries
-	// the binding of the incarnation the caller read, as every write of a
-	// protocol-1 run does: an unbound write of one is refused by the
-	// protocol fence, and a run born again under its ID by that binding.
-	// Each call writes the same bytes, so a guard's replay writes the same
-	// completion.
+	// Write replaces the run the completion names with its encoding plus
+	// the stored document's fields this binary does not know, kept as the
+	// store's whole-document save keeps them, provided the run still stands
+	// at the version its caller read: a run written since is
+	// ErrRunConflict, and nothing is written. ctx carries the binding of
+	// the incarnation the caller read, as every write of a protocol-1 run
+	// does: an unbound write of one is refused by the protocol fence, and a
+	// run born again under its ID by that binding. Each call on the same
+	// stored document writes the same bytes, so a guard's replay writes the
+	// same completion.
 	Write(context.Context) error
-	// Encoding is a copy of the bytes every Write writes.
+	// Encoding is a copy of the sealed encoding: the very bytes a Write
+	// writes when it keeps no field of the stored document.
 	Encoding() []byte
 	// receipt is the completed run once a Write returned nil.
 	receipt() (*Run, error)

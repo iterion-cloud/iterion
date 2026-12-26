@@ -383,7 +383,9 @@ type RunStore interface {
 	// document, events, seq counter, interactions, queued user-messages,
 	// artifacts and attachments). Backs the DELETE /api/runs/{id} admin
 	// action. Idempotent: deleting an already-gone run is a no-op, not an
-	// error. Tenant-scoped when the ctx carries a tenant.
+	// error. A deletion whose cleanup another call still holds is not gone
+	// yet: a store that claims its cleanups answers ErrRunDeletionHeld and
+	// sweeps nothing. Tenant-scoped when the ctx carries a tenant.
 	DeleteRun(ctx context.Context, id string) error
 
 	// Capabilities — déclarées par chaque impl pour que les
@@ -657,28 +659,6 @@ type ContextPIDStore interface {
 // A bound invocation must not fall back to PIDStore when it is absent.
 func AsContextPIDStore(s RunStore) ContextPIDStore {
 	return capability[ContextPIDStore](s)
-}
-
-// QueuedRunCreator is the optional interface for stores that can persist
-// a run document directly in the `queued` state (so it surfaces on the
-// pipeline board's TODO lane while it waits for a local concurrency
-// slot). Cloud stores already create runs queued via CreateRun; only the
-// filesystem store — which creates runs `running` — needs this extra
-// entry point. The local pipeline-concurrency queue reaches it through
-// AsQueuedRunCreator, so a store that does not implement it cleanly
-// disables the persisted-queue behaviour (the run then starts eagerly).
-type QueuedRunCreator interface {
-	// CreateQueuedRun persists a new run with status "queued", stamping
-	// the file path + bot id so the board can render it and the local
-	// scheduler can start it later via the engine's queued→running
-	// pickup. No-clobber, like CreateRun.
-	CreateQueuedRun(ctx context.Context, id, workflowName, filePath, botID string, inputs map[string]any) (*Run, error)
-}
-
-// AsQueuedRunCreator returns s as QueuedRunCreator when the backend can
-// persist queued run docs, or nil otherwise. Check for nil before use.
-func AsQueuedRunCreator(s RunStore) QueuedRunCreator {
-	return capability[QueuedRunCreator](s)
 }
 
 // ParentedRunCreator is the optional interface for stores that can persist

@@ -64,7 +64,8 @@ func exactMCPToolOf(t *testing.T, declared *gomcp.Tool, server *exactMCPServer) 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = serverSession.Close() })
-	session, err := gomcp.NewClient(&gomcp.Implementation{Name: "caller", Version: "1"}, nil).Connect(ctx, clientWire, nil)
+	caller := gomcp.NewClient(&gomcp.Implementation{Name: "caller", Version: "1"}, nil)
+	session, err := connectWithToolSchemas(ctx, caller, clientWire)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,6 +245,155 @@ func TestTheReadCapReadsAnExactRunsLimit(t *testing.T) {
 		if got := exactArgumentNumbers(t, raw)["limit"]; got != json.Number("500") {
 			t.Errorf("call %d (exact, then legacy) reached the server with limit %v (%s), want the cap 500", i, got, raw)
 		}
+	}
+}
+
+// An error result that carries only structuredContent crosses a legacy run
+// re-encoded in binary64, as it always has, and is refused in an Exact run
+// as a structured-only success is: the MCP client already read its numbers
+// into binary64, and formatToolResult would re-encode that rounding. An
+// error result that carries its text keeps the server's text as sent in both,
+// and a failed call never feeds a codemode program's sink.
+func TestAnExactRunRefusesAStructuredOnlyErrorResult(t *testing.T) {
+	t.Parallel()
+	const sent = `{"id":12345678901234567890,"amount":0.1000000000000000055511}`
+	const rounded = `{"amount":0.1,"id":12345678901234567000}`
+
+	t.Run("structured only", func(t *testing.T) {
+		t.Parallel()
+		server := &exactMCPServer{results: []*gomcp.CallToolResult{{
+			IsError:           true,
+			StructuredContent: json.RawMessage(sent),
+		}}}
+		execute := exactMCPTool(t, "Fetch", server)
+
+		text, err := execute(exactCtx(), json.RawMessage(`{}`))
+		if !errors.Is(err, delegate.ErrExactValueRefused) {
+			t.Fatalf("an Exact run read a structured-only error result as %q (err %v), want the exact contract's refusal", text, err)
+		}
+		if !strings.Contains(err.Error(), "mcp: probe.Fetch") {
+			t.Errorf("the refusal %q does not name the tool", err)
+		}
+
+		_, err = execute(legacyCtx(), json.RawMessage(`{}`))
+		if err == nil || err.Error() != "mcp: "+rounded {
+			t.Fatalf("a legacy run's structured-only error result answered %v, want the binary64 re-encoding mcp: %s", err, rounded)
+		}
+	})
+
+	t.Run("text result", func(t *testing.T) {
+		t.Parallel()
+		server := &exactMCPServer{results: []*gomcp.CallToolResult{{
+			IsError:           true,
+			Content:           []gomcp.Content{&gomcp.TextContent{Text: sent}},
+			StructuredContent: json.RawMessage(sent),
+		}}}
+		execute := exactMCPTool(t, "Fetch", server)
+
+		sink := tool.NewRichResultSink()
+		_, err := execute(tool.WithRichResultSink(exactCtx(), sink), json.RawMessage(`{}`))
+		if err == nil || err.Error() != "mcp: "+sent {
+			t.Fatalf("an Exact run's error result with text answered %v, want the server's text as sent", err)
+		}
+		if errors.Is(err, delegate.ErrExactValueRefused) {
+			t.Fatalf("an Exact run refused an error result that carries its text: %v", err)
+		}
+		if raw, ok := sink.Result(); ok {
+			t.Errorf("a failed call fed the program's sink %s", raw)
+		}
+
+		_, err = execute(legacyCtx(), json.RawMessage(`{}`))
+		if err == nil || err.Error() != "mcp: "+sent {
+			t.Fatalf("a legacy run's error result with text answered %v, want the server's text as sent", err)
+		}
+	})
+}
+
+// The Read cap treats a json.Number outside binary64's range (1e400, which
+// only the exact reading keeps) as a number beyond every finite bound: it
+// is capped to 500, never passed through uncapped. A legacy run reads the
+// same inputs as before: its decode refuses 1e400 before any call, and a
+// finite 1e308 is capped.
+func TestTheReadCapCapsAnOutOfRangeLimit(t *testing.T) {
+	t.Parallel()
+	server := &exactMCPServer{results: []*gomcp.CallToolResult{{Content: []gomcp.Content{&gomcp.TextContent{Text: "read"}}}}}
+	execute := exactMCPTool(t, "Read", server)
+
+	outOfRange := []string{"1e400", "-1e400"}
+	for _, limit := range outOfRange {
+		if text, err := execute(exactCtx(), json.RawMessage(`{"file_path":"doc.md","limit":`+limit+`}`)); err != nil {
+			t.Fatalf("an Exact run's out-of-range limit %s failed: %v (text %q)", limit, err, text)
+		}
+	}
+	for _, limit := range outOfRange {
+		if _, err := execute(legacyCtx(), json.RawMessage(`{"file_path":"doc.md","limit":`+limit+`}`)); err == nil || !strings.Contains(err.Error(), limit) {
+			t.Fatalf("a legacy run's out-of-range limit %s answered %v, want its decode refusal naming it", limit, err)
+		}
+	}
+	if _, err := execute(legacyCtx(), json.RawMessage(`{"file_path":"doc.md","limit":1e308}`)); err != nil {
+		t.Fatalf("a legacy run's finite large limit: %v", err)
+	}
+	calls := server.calls()
+	if len(calls) != len(outOfRange)+1 {
+		t.Fatalf("the server served %v, want the Exact runs' %d calls and the legacy finite one", calls, len(outOfRange))
+	}
+	for i, raw := range calls[:len(outOfRange)] {
+		if got := exactArgumentNumbers(t, raw)["limit"]; got != json.Number("500") {
+			t.Errorf("an Exact run's out-of-range limit %s reached the server as %v (%s), want the cap 500", outOfRange[i], got, raw)
+		}
+	}
+	if got := exactArgumentNumbers(t, calls[len(outOfRange)])["limit"]; got != json.Number("500") {
+		t.Errorf("a legacy run's finite large limit reached the server as %v (%s), want the cap 500", got, calls[len(outOfRange)])
+	}
+}
+
+// The Read cap injects no default limit beside a pages range, and still caps
+// a limit the caller supplied with pages — an out-of-range Exact
+// json.Number 1e400 among them — so no limit above the cap reaches the
+// server.
+func TestTheReadCapCapsASuppliedLimitWithPages(t *testing.T) {
+	t.Parallel()
+	server := &exactMCPServer{results: []*gomcp.CallToolResult{{Content: []gomcp.Content{&gomcp.TextContent{Text: "read"}}}}}
+	execute := exactMCPTool(t, "Read", server)
+
+	for _, ctx := range []context.Context{exactCtx(), legacyCtx()} {
+		if _, err := execute(ctx, json.RawMessage(`{"file_path":"doc.pdf","pages":"1-2","limit":1000}`)); err != nil {
+			t.Fatalf("pages with a supplied limit: %v", err)
+		}
+		if _, err := execute(ctx, json.RawMessage(`{"file_path":"doc.pdf","pages":"1-2"}`)); err != nil {
+			t.Fatalf("pages without a limit: %v", err)
+		}
+		if _, err := execute(ctx, json.RawMessage(`{"file_path":"doc.pdf","pages":"1-2","limit":100}`)); err != nil {
+			t.Fatalf("pages with a small limit: %v", err)
+		}
+	}
+	if _, err := execute(exactCtx(), json.RawMessage(`{"file_path":"doc.pdf","pages":"1-2","limit":1e400}`)); err != nil {
+		t.Fatalf("an Exact run's out-of-range limit with pages: %v", err)
+	}
+	calls := server.calls()
+	if len(calls) != 7 {
+		t.Fatalf("the server served %v, want 7 calls", calls)
+	}
+	for i := 0; i < 6; i += 3 {
+		args := exactArgumentNumbers(t, calls[i])
+		if got := args["limit"]; got != json.Number("500") {
+			t.Errorf("call %d pages+limit 1000 reached the server with limit %v (%s), want the cap 500", i, got, calls[i])
+		}
+		if got := args["pages"]; got != "1-2" {
+			t.Errorf("call %d dropped pages: %v (%s)", i, got, calls[i])
+		}
+		noLimit := exactArgumentNumbers(t, calls[i+1])
+		if got, ok := noLimit["limit"]; ok {
+			t.Errorf("call %d pages alone gained limit %v (%s), want none", i+1, got, calls[i+1])
+		}
+		small := exactArgumentNumbers(t, calls[i+2])
+		if got := small["limit"]; got != json.Number("100") {
+			t.Errorf("call %d pages+limit 100 reached the server with limit %v (%s), want 100 kept", i+2, got, calls[i+2])
+		}
+	}
+	out := exactArgumentNumbers(t, calls[6])
+	if got := out["limit"]; got != json.Number("500") {
+		t.Errorf("an Exact run's out-of-range limit with pages reached the server as %v (%s), want the cap 500", got, calls[6])
 	}
 }
 

@@ -50,6 +50,9 @@ func (e *ClawExecutor) executeDelegate(ctx context.Context, backendName string, 
 	applied, mappedBy := e.routeReasoningEffort(ctx, task.NodeID, task.Model, requested)
 	task.ReasoningEffort = applied
 	res, err := backend.Execute(ctx, e.taskForModel(task))
+	// Isolate even a cached answer before retries or metadata stamps
+	// rewrite top-level keys. A failed call can carry output and usage too.
+	res.Output = maps.Clone(res.Output)
 	recordReasoningEffort(&res, task.ReasoningEffortSource, requested, applied, mappedBy)
 	observeExecutionUsage(ctx, task, res)
 	return res, err

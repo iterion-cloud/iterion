@@ -306,6 +306,14 @@ func (s *Server) handleGitLabIssueEvent(ctx context.Context, w http.ResponseWrit
 	}
 	meta := gitlabIssueMeta(p)
 	meta.DeliveryID = forgeDeliveryID(r, webhooks.ProviderGitLab)
+	// A pinned webhook answers only for its forge: an issue that lives on
+	// another host is refused at the lane's entry, as on the merge request
+	// and note lanes (webhookPinnedSubjectRefusal).
+	if reason := webhookPinnedSubjectRefusal(cfg, p.URL, "issues"); reason != "" {
+		s.recordTerminalWebhookDelivery(ctx, cfg, meta, webhooks.StatusFiltered, payloadHash, srcIP, reason)
+		writeJSONStatus(w, http.StatusOK, map[string]string{"status": webhooks.StatusFiltered, "reason": reason})
+		return
+	}
 	label := webhooks.FirstMatchingLabel(cfg.LabelAllowlist, p.AddedLabels)
 	if p.State != "opened" || label == "" ||
 		!webhooks.MatchEvent(cfg.EventAllowlist, "issues", "issues") ||
@@ -326,7 +334,9 @@ func (s *Server) handleGitLabIssueEvent(ctx context.Context, w http.ResponseWrit
 	// non-empty label IS "some added label passes the gate") already ran
 	// unchanged.
 	if s.forgeRoutingFor(cfg, webhooks.LaneIssues) == webhooks.RoutingSpine {
-		s.routeIssueThroughSpine(ctx, w, r, cfg, meta, gitlabIssueDelivery(cfg, p), payloadHash, srcIP)
+		d := gitlabIssueDelivery(cfg, p)
+		d.PayloadHash = payloadHash
+		s.routeIssueThroughSpine(ctx, w, r, cfg, meta, d, payloadHash, srcIP)
 		return
 	}
 
@@ -355,7 +365,9 @@ func (s *Server) handleGitLabIssueEvent(ctx context.Context, w http.ResponseWrit
 	// half, and its reads stay byte-identical.
 	var spine []laneSpineHalf
 	if cfg.SpineSince != nil {
-		spine = []laneSpineHalf{issueLaneSpineHalf(cfg, gitlabIssueDelivery(cfg, p), botID)}
+		d := gitlabIssueDelivery(cfg, p)
+		d.PayloadHash = payloadHash
+		spine = []laneSpineHalf{issueLaneSpineHalf(cfg, d, botID)}
 	}
 	// An issue carries no MR source branch — the bot opens its MR from the
 	// project default branch (finalize_mr cuts the branch from there).

@@ -4,6 +4,7 @@ package httpx
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -42,7 +43,8 @@ func WriteError(w http.ResponseWriter, status int, code, message string) {
 }
 
 // WriteErrorJSON handles structured error responses too. On a server failure
-// only the stable error code and retryability survive alongside correlation;
+// only the stable error code and retryability survive alongside correlation
+// identifiers (including the public act id for retryable credential failures);
 // nested diagnostics and other driver-controlled values stay in the log.
 // A 4xx response keeps its actionable payload (for example a blocker list).
 func WriteErrorJSON(w http.ResponseWriter, status int, payload any) {
@@ -72,6 +74,15 @@ func WriteErrorJSON(w http.ResponseWriter, status int, payload any) {
 		}
 		if retryable, ok := p["retryable"].(bool); ok {
 			body["retryable"] = retryable
+		}
+	}
+	// The admitted Idempotency-Key is already public on this response.
+	// Never copy an act id or other diagnostics from the failure payload.
+	if status == http.StatusServiceUnavailable && (body["error_code"] == "credential_not_durable" || body["error_code"] == "password_hashing_busy") {
+		if id := w.Header().Get("Idempotency-Key"); len(id) == 32 {
+			if _, err := hex.DecodeString(id); err == nil {
+				body["act_id"] = id
+			}
 		}
 	}
 	WriteJSON(w, status, body)

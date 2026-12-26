@@ -59,16 +59,44 @@ This file supersedes the three partial coverage docs it reconciles:
   embedded SPA over a throwaway store that `studio/e2e/serve.mjs` seeds with
   genuine artifacts — runs the engine actually executed (tool + compute
   fixtures, no LLM credential) and a board card created through the CLI. The
-  suite asserts rendered content and interactions, never HTTP status codes.
-  Its CI execution lane is [studio-e2e-advisory.yml](../.github/workflows/studio-e2e-advisory.yml):
-  Mondays at 05:30 UTC and manual dispatch, on the same non-blocking pattern
-  as a11y-advisory. The job installs Chromium, builds the embedded SPA and
-  binary, runs the whole spec directory, and uploads the HTML report and
-  failure traces. A failure makes this advisory red; it does not block a
-  merge. The local browser download remains opt-in. Without it the task
-  prints **SKIPPED: no Playwright Chromium browser installed; the Studio UI
-  e2e suite did not run**. CI treats that absence as an error. A successful
-  local task exit after that message is **not** a browser pass.
+  general suite checks rendered content and interactions. The separate
+  authentication project also checks HTTP status and cookie behavior.
+  [The advisory](../.github/workflows/studio-e2e-advisory.yml) runs on
+  Mondays at 06:00 UTC, on manual dispatch, and on a pull request labelled
+  `ci:full` that touches `studio/**` — that pull-request leg runs the
+  Playwright suite only (#3583). It installs Chromium, builds
+  the SPA and binary and uploads the ordinary UI report and failure traces.
+  A failure turns the advisory red. The job is outside the merge gate.
+  Without Chromium the local UI and target-size tasks report a skip.
+  Only executed tests count as evidence.
+
+### Studio authentication
+
+Install the pinned Chromium with `devbox run -- task test:e2e:ui:install`.
+Run `devbox run -- task test:e2e:auth` separately. This project requires the
+browser. Each fixture starts a cloud server with the embedded SPA and
+in-memory accounts. The first request, anonymous `GET /api/me/mfa`, must
+return HTTP 401 with a JSON content type before setup. Use the private control channel
+for setup. Mail and external identity exchanges stay local. The organization
+case supplies the resolved provider at the pending-state boundary and checks
+the actual callback, provider recheck, grant and team after MFA. External
+provider discovery is outside this fixture.
+
+Emailed codes (ADR-191 slice 6a): a send with no challenge is refused first
+(400 and 410 on the sign-in route anonymously, and on the step-up route with
+a session, which only that route's handler answers), then the platform's allowance is
+refused in Studio while `mfa-idp-trust-armed` is not armed. The fixture's
+`emailOTP` operation reads that step armed through the service's observer
+seam (the step itself ships with slice 6b) and `otp` returns the captured
+code; the full sign-in row is `test.fixme` until slice 6b resolves how
+`/api/auth/me` presents the account-level restriction ADR-191 W01 gives an
+emailed-code sign-in ([#4612](https://github.com/iterion-cloud/iterion/issues/4612)).
+
+Keep credentials and page content out of assertions and reports. The
+status-only reporter rejects attachments. Keep screenshots, video, traces,
+snapshots and uploads off for authentication. To check the negative control,
+disable authentication only on the disposable fixture server and verify
+that the initial 401 assertion fails.
 
 ### Studio browser coverage and evidence (#1733, #2356)
 
@@ -78,13 +106,11 @@ could be mistaken for coverage. The advisory above now supplies the lane;
 its run report is the execution evidence. Until the workflow is landed and
 has run, no scheduled green result is claimed.
 
-At this revision there are **13 spec files**, covering **12 browser-backed
-matrix rows**, not 13 executed rows. `assistant-demo.spec.ts` is the thirteenth
-file: it explicitly skips unless `ITERION_COPI_DEMO=1` (see
-[COPI_DEMO.md](../studio/e2e/COPI_DEMO.md)). The separate
-`studio-ui.dsl-vocabulary` row is deterministic unit/Go coverage, not a
-Playwright row. All 13 files are discovered by the advisory; the opt-in demo
-skip remains visible in its report.
+The 14 files in `studio/e2e/specs` cover 12 rows in the `studio-ui` family
+and `security.response-headers` in the `server-api` family.
+The [Copi demo](../studio/e2e/COPI_DEMO.md) requires `ITERION_COPI_DEMO=1`
+and otherwise reports a skip. The separate authentication project covers
+`studio-ui.cloud-auth`. The `studio-ui.dsl-vocabulary` row uses unit and Go tests.
 
 The #1733 product decision keeps the per-node `ModelPicker` compact: the
 registry options carry context and price, and the inherit option names the
@@ -344,6 +370,7 @@ Mongo/S3/Valkey. Each had a deterministic front door after all:
 | security.cookie-host-prefix | session cookies carry `__Host-`, so a sibling host under a shared registrable domain cannot toss one; legacy bare-named sessions still authenticate through the migration | server-api | covered-deterministic | TestHostPrefixOnProductionCookieShape (pkg/server/auth_cookie_prefix_test.go), TestHostPrefixWithheldWhenItsTermsCannotBeMet (pkg/server/auth_cookie_prefix_test.go), TestPrefixedCookieWinsOverATossedBareCookie (pkg/server/auth_cookie_prefix_test.go), TestHostPrefixedSessionRoundTrip (pkg/server/auth_cookie_prefix_test.go), TestClearAuthCookiesExpiresBothSpellings (pkg/server/auth_cookie_prefix_test.go) | covers the shape production runs (Secure + no Domain), which the older `TestSetAuthCookiesAttributes` never exercised — both its cases fall outside the prefix's terms, so they passed whichever way this resolved. The round trip is the composition guard: register through the real handler, replay the minted cookie on /api/auth/me. Write-only and read-only tests would both stay green if the two disagreed on the name |
 | security.response-headers | the studio serves nosniff / Referrer-Policy / X-Frame-Options / Permissions-Policy and an enforced CSP, on served AND short-circuited responses | server-api | covered-deterministic | TestSecurityHeadersOnDocuments (pkg/server/middleware_security_headers_test.go), TestSecurityHeadersRideShortCircuitedResponses (pkg/server/middleware_security_headers_test.go), TestSecurityHeadersKillSwitch (pkg/server/middleware_security_headers_test.go), studio/e2e/specs/security-headers.spec.ts | `script-src` is asserted by exact source list, not substring: `'unsafe-inline'` there would turn an injected string back into running code. The kill-switch test proves the headers come from THIS middleware and not from a layer that happens to set them. Browser half in studio-ui.csp |
 | studio-ui.dsl-vocabulary | Monaco paints every generated lexer keyword and registered property, list markers and arrow chains while preserving prompt text | studio-ui | covered-deterministic | studio/src/lib/iterLanguage.test.ts, TestGeneratedDSLDocsAreFresh (pkg/dsl/spec/docs_fresh_test.go) | The real Monarch engine consumes the generated module; dsl:check compares it with the parser registry. |
+| studio-ui.cloud-auth | Studio authenticates, handles restricted accounts and manages MFA factors and recovery | studio-ui | covered-deterministic | studio/e2e/auth/mfa.spec.ts, TestStudioAuthenticationServer (pkg/server/studio_auth_e2e_test.go) | Required local target `task test:e2e:auth`. The embedded cloud server refuses an anonymous read first. Provider exchange and mail use local fixtures. |
 | studio-ui.csp | the SPA boots and mounts Monaco under the enforced CSP with zero violations and zero third-party-CDN requests | studio-ui | covered-deterministic | studio/e2e/specs/security-headers.spec.ts | the only honest oracle for a CSP is a browser: a policy is worth its directives only if the app still works under it. Real chromium against the real binary. It also pins the editor's self-hosting — Monaco used to be fetched from cdn.jsdelivr.net at runtime — and asserts the editor actually rendered the fixture's source, so a blank page (what a too-strict CSP produces) cannot pass |
 | security.origin-gate-dispatcher | `iterion dispatch`'s own mux refuses a cross-origin state-changing POST while still serving its board UI and no-Origin callers | cli | covered-deterministic | TestDispatchDaemonRefusesCrossOriginWrites (e2e/cli_dispatch_daemon_test.go) | the daemon builds its HTTP surface by hand rather than through Server.routes(), so the studio's protections reached none of it — a drive-by page could create a board card, move it into the dispatcher-eligible state and force the poll, which runs a workflow with tools on the host. Drives the real daemon over loopback; reverting the BrowserGuard wrap reproduces the 201/202 an adversarial review measured live |
 | security.agent-binding-cookies | the per-flow OIDC / forge binding cookies (RFC 9700 §4.7.1 login-CSRF guard) carry `__Host-`, refuse a tossed bare cookie outright, and clear both spellings | server-api | covered-deterministic | TestAgentBindingCookiesCarryTheHostPrefix (pkg/server/agent_binding_cookie_test.go), TestTossedAgentBindingCookieIsRefused (pkg/server/agent_binding_cookie_test.go), TestAgentBindingCookiesClearBothSpellings (pkg/server/agent_binding_cookie_test.go) | these were left bare on the in-code reasoning that a cross-site script "can't set a cookie for iterion's origin" — the claim a shared registrable domain falsifies. No legacy fallback here, deliberately: an interrupted flow is a re-login, a defeated CSRF guard is an account takeover |

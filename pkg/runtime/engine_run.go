@@ -223,7 +223,7 @@ func (e *Engine) runPreparedEntry(ctx context.Context, runID string, inputs map[
 	}
 
 	if err := e.prepareCorrectionAccounting(ctx, run); err != nil {
-		return err
+		return e.recordStoppedSetup(ctx, runID, "correction accounting", err)
 	}
 	if e.correctionProtocolCapable() {
 		if err := e.failSpentBudgetBeforeResume(ctx, run); err != nil {
@@ -350,7 +350,7 @@ func (e *Engine) runPreparedEntry(ctx context.Context, runID string, inputs map[
 		return setupErrFrom(st, stCode, resourceErr)
 	}
 	defer func() {
-		if cleanupErr := resourceCleanup(); cleanupErr != nil {
+		if cleanupErr := resourceCleanup(err); cleanupErr != nil {
 			err = errors.Join(cleanupErr, err)
 		}
 	}()
@@ -391,7 +391,7 @@ func (e *Engine) runPreparedEntry(ctx context.Context, runID string, inputs map[
 	}
 
 	if err := e.prepareCorrectionAccounting(ctx, run); err != nil {
-		return err
+		return e.recordStoppedSetup(ctx, runID, "correction accounting", err)
 	}
 	rs, initErr := e.runInitState(ctx, run, inputs)
 	if initErr != nil {
@@ -425,6 +425,15 @@ func (e *Engine) runResolveDoc(ctx context.Context, runID string, inputs map[str
 	bound, existing, loadErr := store.LoadRunWithValueFormat(ctx, e.store, runID)
 	if loadErr == nil {
 		ctx = bound
+		if err := CheckModelEffectReplay(existing); err != nil {
+			return nil, nil, err
+		}
+		// Run starts at the entry. A lost checkpoint reply can leave an
+		// apparently running row with a committed successor and no pending
+		// effect. Only Resume after reconciliation may consume that cursor.
+		if existing.Status.CanStartExecution() && existing.Checkpoint != nil && existing.Checkpoint.NodeID != "" {
+			return nil, nil, fmt.Errorf("%w, use resume for %q", ErrStartHasCheckpoint, runID)
+		}
 		// A prepared queued birth must still enter through its own acquisition.
 		// A peer already running must not select the historical running path.
 		if start, _ := ctx.Value(preparedQueuedStartKey{}).(*preparedQueuedStart); start != nil && existing.Status != start.original.Status {
@@ -885,6 +894,13 @@ func (e *Engine) runPromoteAttachments(ctx context.Context, runID string, run *s
 			st, stCode, err := e.markFailedBestEffort(ctx, runID, "attachment promote", err)
 			return nil, setupErrFrom(st, stCode, fmt.Errorf("runtime: promote attachments: %w", err))
 		}
+	}
+	if err := admitAttachmentTypes(ctx, e.store, runID, e.workflow); err != nil {
+		if isRunValueFormatRefusal(err) {
+			return nil, err
+		}
+		st, stCode, err := e.markFailedBestEffort(ctx, runID, "attachment types", err)
+		return nil, setupErrFrom(st, stCode, fmt.Errorf("runtime: %w", err))
 	}
 	if _, reloaded, err := store.LoadRunWithValueFormat(ctx, e.store, runID); err == nil {
 		return reloaded, nil
@@ -1458,7 +1474,7 @@ func (e *Engine) runInitState(ctx context.Context, run *store.Run, inputs map[st
 			st, stCode, ferr := e.markFailedBestEffort(ctx, runID, "read the run's vars", err)
 			return nil, setupErrFrom(st, stCode, ferr)
 		}
-		return nil, err
+		return nil, e.recordStoppedSetup(ctx, runID, "read the run's vars", err)
 	}
 	rs.codemodeState = e.bindCodemodeState(ctx, run)
 	rs.attachments = e.loadAttachmentInfos(ctx, runID)

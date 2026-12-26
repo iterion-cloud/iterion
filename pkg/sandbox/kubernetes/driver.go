@@ -1450,7 +1450,9 @@ func tarExcludeArgs() []string {
 
 // exportExcluded reports whether a workspace-relative path (slash-separated,
 // with or without the archive's "./" prefix) is one the export never carries
-// from the pod to the host — the member itself or anything under it.
+// from the pod to the host — the member itself or anything under it. Under
+// `.git` the export is an allowlist (exportGitAllowed): exportExcludes only
+// names the members the in-pod archiver is asked to leave out.
 func exportExcluded(rel string) bool {
 	rel = strings.TrimPrefix(rel, "./")
 	for _, ex := range exportExcludes {
@@ -1458,6 +1460,79 @@ func exportExcluded(rel string) bool {
 		if rel == ex || strings.HasPrefix(rel, ex+"/") {
 			return true
 		}
+	}
+	if rel == ".git" || strings.HasPrefix(rel, ".git/") {
+		return !exportGitAllowed(strings.TrimPrefix(strings.TrimPrefix(rel, ".git"), "/"))
+	}
+	return false
+}
+
+// exportGitTopFiles are the files directly under `.git` the export carries
+// back: HEAD, the index, the packed refs, the shallow list and the
+// description. The index's shared part, when the run split it, comes too
+// (sharedIndexFile). The shallow list describes the objects that arrive: a
+// run that fetched with a depth brings commits whose parents it never
+// fetched, and without the list the host clone could not walk its history.
+// What a run left of an operation in progress (ORIG_HEAD, FETCH_HEAD,
+// MERGE_HEAD, CHERRY_PICK_HEAD, REVERT_HEAD, AUTO_MERGE and their messages)
+// stays in the pod: a later commit on the host clone would take a parent the
+// run chose.
+var exportGitTopFiles = map[string]bool{
+	"HEAD": true, "index": true, "packed-refs": true, "shallow": true, "description": true,
+}
+
+// sharedIndexFile reports whether name is the shared part of a split index,
+// `sharedindex.<object id>`: git loads it from the name the index records,
+// whatever the configuration says, so an index without it is unreadable.
+func sharedIndexFile(name string) bool {
+	id, ok := strings.CutPrefix(name, "sharedindex.")
+	if !ok || (len(id) != 40 && len(id) != 64) {
+		return false
+	}
+	for _, c := range id {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// exportGitObjectInfo are the members of `.git/objects/info` the export
+// carries back. Every other one stays in the pod: alternates and
+// http-alternates would make the host read objects from a place the run
+// chose, and a commit-graph records parents and trees git believes without
+// reading the commits.
+var exportGitObjectInfo = map[string]bool{"packs": true}
+
+// exportGitAllowed reports whether rel, a path under `.git` (slash-separated,
+// "" for `.git` itself), is repository data the host reads back from the
+// pod: the files above, refs, reflogs, objects and the LFS object store.
+// Everything else under `.git` — the config and anything that points git at
+// another configuration, another object store or another repository, hooks,
+// info, worktrees, modules, the legacy remotes — stays the host clone's own.
+func exportGitAllowed(rel string) bool {
+	if rel == "" {
+		return true
+	}
+	first, rest, nested := strings.Cut(rel, "/")
+	if !nested {
+		return exportGitTopFiles[first] || sharedIndexFile(first) || first == "refs" || first == "logs" || first == "objects" || first == "lfs"
+	}
+	switch first {
+	case "refs", "logs":
+		return true
+	case "objects":
+		sub, leaf, deeper := strings.Cut(rest, "/")
+		if sub != "info" {
+			return true
+		}
+		if !deeper {
+			return true // the objects/info directory itself
+		}
+		top, _, _ := strings.Cut(leaf, "/")
+		return exportGitObjectInfo[top]
+	case "lfs":
+		return rest == "objects" || strings.HasPrefix(rest, "objects/")
 	}
 	return false
 }

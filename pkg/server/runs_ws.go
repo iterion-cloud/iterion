@@ -115,12 +115,8 @@ func runWSMaxLifetime() time.Duration {
 	return envDurationOrDefault("ITERION_RUN_WS_MAX_LIFETIME", defaultRunWSMaxLifetime)
 }
 
-// runWSStandingTickPeriod is how often a SUBSCRIBED passive connection
-// re-derives its standing. The ADR-148 review's F1: subscribe and
-// subscribe_logs carry no envelope of their own, so without a tick a
-// stream would outlive the standing it was opened under until the
-// lifetime cap. Overridable like the lifetime cap; the standing read
-// inside a tick is bounded by runWSStandingTimeout.
+// runWSStandingTickPeriod sets the standing interval for both run
+// sockets and the file-event hub, including idle connections (ADR-191).
 const defaultRunWSStandingTick = 5 * time.Minute
 
 func runWSStandingTickPeriod() time.Duration {
@@ -156,6 +152,7 @@ type wsLogChunkPayload struct {
 }
 
 type wsAnswerRequest struct {
+	ActID    string         `json:"act_id,omitempty"`
 	FilePath string         `json:"file_path,omitempty"` // optional; falls back to run.FilePath
 	Source   string         `json:"source,omitempty"`    // see resumeRunRequest.Source
 	Answers  map[string]any `json:"answers"`
@@ -580,7 +577,7 @@ func (c *runConn) watchLifetime() {
 // watchStanding is the passive connection's half of the standing rule.
 // subscribe and subscribe_logs carry no envelope of their own, so the
 // mutating-envelope gate never re-derives their scope. Every tick, a
-// SUBSCRIBED connection re-asks what the upgrade answered once — does the
+// connection re-asks what the upgrade answered once — does the
 // credential still stand, and does a viewer standing in the run's team
 // still hold? The run-visibility axis is part of that standing (ADR-148):
 // closing it, or removing the org-membership it leaned on, ends the
@@ -592,14 +589,6 @@ func (c *runConn) watchStanding() {
 	if c.identity.Credential == "" {
 		return
 	}
-	// A cross-store connection (?store=) watches a FOREIGN store's run:
-	// runTenant below reads the primary store and would answer not-found,
-	// closing the socket at the first tick with a reason that names no
-	// bound — the same exemption the mutating-envelope gate makes for
-	// c.xStore (the ADR-148 review's R63ff56).
-	if c.xStore != nil {
-		return
-	}
 	t := time.NewTicker(runWSStandingTickPeriod())
 	defer t.Stop()
 	for {
@@ -608,17 +597,11 @@ func (c *runConn) watchStanding() {
 			return
 		case <-t.C:
 		}
-		c.mu.Lock()
-		idle := c.eventOwner == nil && c.logOwner == nil
-		c.mu.Unlock()
-		if idle {
-			continue
-		}
 		ctx, cancel := context.WithTimeout(c.authCtx(), runWSStandingTimeout)
-		user, err := c.server.checkStanding(ctx, c.identity)
+		user, err := c.server.runSocketAdmission(ctx, c.identity, c.xStore != nil)
 		if err != nil {
 			cancel()
-			if mapAuthErrorStatus(err) >= http.StatusInternalServerError {
+			if transientStandingError(err) {
 				if c.server.logger != nil {
 					c.server.logger.Error("server: ws of run %s: the standing of its credential could not be read: %v", c.runID, err)
 				}
@@ -627,8 +610,14 @@ func (c *runConn) watchStanding() {
 			c.closeWithReason(websocket.ClosePolicyViolation, wsCloseCredentialRefused, err.Error())
 			return
 		}
+		// A foreign store's run has no scope in the primary store.
+		// Its opening credential must still pass every tick.
+		if c.xStore != nil {
+			cancel()
+			continue
+		}
 		scoped := c.identity
-		scoped.IsSuperAdmin = user.IsSuperAdmin
+		scoped.IsSuperAdmin = scoped.IsSuperAdmin && user.IsSuperAdmin
 		_, run, terr := store.ObserveRun(store.TeamBlind(ctx), c.server.runs.RunStore(), c.runID)
 		if terr != nil {
 			cancel()
@@ -642,9 +631,13 @@ func (c *runConn) watchStanding() {
 			continue
 		}
 		team := run.TenantID
-		resolved, ok, serr := identityInTeamOn(c.server.authStore(), ctx, scoped, team, true)
+		resolved, ok, serr := c.server.socketGrant(ctx, scoped, team, identity.RoleViewer)
 		if serr != nil {
 			cancel()
+			if !transientStandingError(serr) {
+				c.closeWithReason(websocket.ClosePolicyViolation, wsCloseCredentialRefused, serr.Error())
+				return
+			}
 			if c.server.logger != nil {
 				c.server.logger.Error("server: ws of run %s: the caller's standing in %s could not be read: %v", c.runID, team, serr)
 			}
@@ -818,9 +811,9 @@ func (c *runConn) mutationAllowed(env runWSEnvelope) bool {
 	}
 	ctx, cancel := context.WithTimeout(c.authCtx(), runWSStandingTimeout)
 	defer cancel()
-	user, err := c.server.checkStanding(ctx, c.identity)
+	user, err := c.server.runSocketAdmission(ctx, c.identity, c.xStore != nil)
 	if err != nil {
-		if mapAuthErrorStatus(err) >= http.StatusInternalServerError {
+		if transientStandingError(err) {
 			if c.server.logger != nil {
 				c.server.logger.Error("server: ws of run %s: the standing of its credential could not be read: %v", c.runID, err)
 			}
@@ -853,9 +846,14 @@ func (c *runConn) mutationAllowed(env runWSEnvelope) bool {
 		return false
 	}
 	envID := c.identity
-	envID.IsSuperAdmin = user.IsSuperAdmin
-	resolved, ok, serr := identityInTeamOn(c.server.authStore(), ctx, envID, team, true)
+	envID.IsSuperAdmin = envID.IsSuperAdmin && user.IsSuperAdmin
+	resolved, ok, serr := c.server.socketGrant(ctx, envID, team, identity.RoleMember)
 	if serr != nil {
+		if !transientStandingError(serr) {
+			c.sendError(wsCloseCredentialRefused, serr.Error(), env.AckID)
+			c.closeWithReason(websocket.ClosePolicyViolation, wsCloseCredentialRefused, serr.Error())
+			return false
+		}
 		if c.server.logger != nil {
 			c.server.logger.Error("server: ws of run %s: the caller's standing in %s could not be read: %v", c.runID, team, serr)
 		}
@@ -1299,8 +1297,7 @@ func (c *runConn) handleAnswer(env runWSEnvelope) {
 	// Use authCtx (Background-derived, carries tenant/user identity) so
 	// closing the browser tab doesn't cancel the resume but the mongo
 	// tenant_id filter still applies on writes.
-	runMayExist = true
-	if _, err := c.server.runs.Resume(c.authCtx(), runview.ResumeSpec{
+	spec := runview.ResumeSpec{
 		RunID:        c.runID,
 		FilePath:     absPath,
 		Source:       req.Source,
@@ -1308,7 +1305,59 @@ func (c *runConn) handleAnswer(env runWSEnvelope) {
 		HostInputs:   hostInputs,
 		Admitted:     gateAdmitted(subj, adm),
 		ExpectOrigin: expect,
-	}); err != nil {
+	}
+	actCtx := auth.WithIdentity(c.authCtx(), c.identity)
+	privileged := c.server.privilegedLaunch(c.identity)
+	if privileged {
+		// Even a client without an explicit birth expectation was
+		// already admitted to exactly one origin at socket upgrade.
+		if c.origin.Observed() {
+			spec.ExpectOrigin = runview.ExpectRunOrigin(c.origin)
+		}
+	}
+	if privileged || req.ActID != "" {
+		// An ordinary caller that names a request id is held to it too: an
+		// id that belongs to a dispatch never takes the ordinary path.
+		actCtx, err = auth.WithActID(actCtx, req.ActID)
+		if err != nil {
+			c.sendError("idempotency_key_mismatch", "invalid request id", env.AckID)
+			return
+		}
+		// The receipt already binds the canonical act id. A client
+		// may echo a server-assigned id after the first submission.
+		req.ActID = ""
+	}
+	phase, handled, err := c.server.sendLaunchEffect(actCtx, c.identity, c.server.resumeEffect(c.identity, runMeta, &spec, req), func() error {
+		runMayExist = true
+		_, resumeErr := c.server.runs.Resume(c.authCtx(), spec)
+		runMayExist = resumeErr == nil || runview.RunMayHaveStarted(resumeErr)
+		return resumeErr
+	})
+	if handled {
+		if err == nil {
+			c.sendEnvelope(wsTypeAck, map[string]string{"dispatch": string(phase), "act_id": auth.ActID(actCtx)}, env.AckID)
+			return
+		}
+		if errors.Is(err, errPlatformCAS) && c.writeActionFailure(env, err) {
+			return
+		}
+		code := "standing_unavailable"
+		switch {
+		case errors.Is(err, auth.ErrStepUp):
+			code = "step_up_required"
+		case errors.Is(err, auth.ErrPATPolicy):
+			code = "pat_policy_not_met"
+		case errors.Is(err, auth.ErrIdempotencyKeyMismatch):
+			code = "idempotency_key_mismatch"
+		case errors.Is(err, auth.ErrCredentialNotDurable):
+			code = "credential_not_durable"
+		case errors.Is(err, auth.ErrDispatchHeld):
+			code = "dispatch_held"
+		}
+		c.sendEnvelope(wsTypeError, map[string]string{"code": code, "message": "Resume requires confirmation in the active session.", "act_id": auth.ActID(actCtx)}, env.AckID)
+		return
+	}
+	if err != nil {
 		// The callee reports whether anything durable happened — see
 		// handleLaunchRun. ErrRunNotResumable carries no marker, so the
 		// routine lost race below gives its unit back.
@@ -1342,6 +1391,10 @@ func (c *runConn) handleAnswer(env runWSEnvelope) {
 		c.sendError("resume_failed", runtime.OperatorMessage(err), env.AckID)
 		return
 	}
+	if privileged {
+		c.sendEnvelope(wsTypeAck, map[string]string{"act_id": auth.ActID(actCtx)}, env.AckID)
+		return
+	}
 	c.sendAck(env.AckID)
 }
 
@@ -1373,6 +1426,10 @@ func (c *runConn) handleQueueMessage(env runWSEnvelope) {
 	msg, err := c.server.runs.QueueMessage(ctx, c.runID, req.Text, qopts...)
 	if err != nil {
 		if checked && c.writeActionFailure(env, err) {
+			return
+		}
+		if errors.Is(err, store.ErrQueuedMessageTooLarge) {
+			c.sendError("message_too_large", err.Error(), env.AckID)
 			return
 		}
 		c.sendError("queue_failed", err.Error(), env.AckID)

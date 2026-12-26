@@ -63,6 +63,13 @@ type relayedLLMRequest struct {
 	// CatalogueOnlyCount sits where LLMRequestInfo holds it: the two types
 	// convert into each other, field for field.
 	CatalogueOnlyCount int `json:"catalogue_only_count,omitempty"`
+	// ImagesRefused sits where LLMRequestInfo holds it: the conversation's
+	// tool images this request replaced with refusal markers.
+	ImagesRefused int `json:"images_refused,omitempty"`
+	// ImagesOmitted sits where LLMRequestInfo holds it: the conversation's
+	// tool images this request replaced with omission markers under the
+	// per-request bounds.
+	ImagesOmitted int `json:"images_omitted,omitempty"`
 }
 
 // relayedLLMStep is the wire form of LLMStepInfo.
@@ -139,6 +146,9 @@ type relayedToolFinished struct {
 	DurationMs      int64                 `json:"duration_ms"`
 	Error           string                `json:"error,omitempty"`
 	Codemode        *CodemodeReport       `json:"codemode,omitempty"`
+	// ImagesRefused is how many images the container's route refused
+	// (LLMToolCallInfo's): the Output crossing is the refusal it read.
+	ImagesRefused int `json:"images_refused,omitempty"`
 }
 
 // relayedRetry is the wire form of RetryInfo.
@@ -379,6 +389,7 @@ func SandboxRelayHooks(write func(delegate.Envelope) error, report func(error)) 
 				DurationMs:      info.Duration.Milliseconds(),
 				Error:           errMsg,
 				Codemode:        info.Codemode,
+				ImagesRefused:   info.ImagesRefused,
 			})
 		},
 		OnLLMRetry: func(_ string, info RetryInfo) {
@@ -555,6 +566,7 @@ func ApplyRelayedEvent(h EventHooks, nodeID, eventType string, payload map[strin
 				Output:          tc.Output,
 				Duration:        time.Duration(tc.DurationMs) * time.Millisecond,
 				Codemode:        tc.Codemode,
+				ImagesRefused:   tc.ImagesRefused,
 			}
 			// A failed call is a tool_error host-side — the shape a
 			// permission denial or a tool crash is audited under.

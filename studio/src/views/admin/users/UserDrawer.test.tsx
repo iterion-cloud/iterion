@@ -90,6 +90,12 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("UserDrawer", () => {
+  it("reports pending recovery from the account detail", async () => {
+    getAdminUser.mockResolvedValue(detail({ user: { ...detail().user, recovery_pending: true } }));
+    mountDrawer();
+    expect(await screen.findByText("Recovery pending")).toBeTruthy();
+  });
+
   // The account this whole console was built for: a GitHub login admitted
   // outside the SSO org allow-list. Active, an SSO link, no password, an
   // empty roster. Each fact alone reads as a broken deployment; the drawer

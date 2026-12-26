@@ -166,11 +166,24 @@ func TestTerminationDoesNotRestartTerminationBudget(t *testing.T) {
 
 // This decorator preserves the real optional accounting capability. It is only
 // used by the second phase witness, so the correction call reaches real FS CAS.
+// The engine then holds an execution grant, so its park of the deadline is the
+// epoch-fenced write (writeResumableParkIf): its status write, the outcome
+// compare-and-set to failed_resumable, is the park write counted and wedged
+// here, as FailRunResumable is for an engine without a grant.
 type terminationCallbackAccountingBudgetStore struct {
 	*terminationCallbackBudgetStore
 }
 
 func (s *terminationCallbackAccountingBudgetStore) Unwrap() store.RunStore { return s.RunStore }
+
+func (s *terminationCallbackAccountingBudgetStore) UpdateRunOutcomeIf(c context.Context, id string, expected store.RunOutcomeExpectation, status store.RunStatus, msg string, meta store.RunOutcomeMeta, from []store.RunStatus) (bool, string, error) {
+	if status != store.RunStatusFailedResumable {
+		return store.AsRunOutcomeCASStore(s.RunStore).UpdateRunOutcomeIf(c, id, expected, status, msg, meta, from)
+	}
+	s.resumableCalls++
+	<-c.Done()
+	return false, "", c.Err()
+}
 func TestTerminationAfterExecDoesNotRestartTerminationBudget(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		base, bound := terminationFixture(t, 2)

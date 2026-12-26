@@ -5,7 +5,7 @@
 // the same two promises through its own wiring: no error under a name nobody
 // has had a chance to fill, and inputs a browser does not take for a login.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { LocalSecretView } from "@/api/secrets";
@@ -39,6 +39,17 @@ async function mountSecrets() {
 }
 
 describe("local secrets — add dialog", () => {
+  it("validates the name after tabbing via the dismissal controls to Scope", async () => {
+    await mountSecrets();
+    fireEvent.click(screen.getByRole("button", { name: "Add secret" }));
+    const name = screen.getByPlaceholderText("GITHUB_TOKEN");
+    act(() => screen.getByRole("button", { name: "Close" }).focus());
+    act(() => screen.getByRole("button", { name: "Cancel" }).focus());
+    expect(name.getAttribute("aria-invalid")).toBeNull();
+    act(() => screen.getByRole("combobox", { name: /Scope/ }).focus());
+    expect(name.getAttribute("aria-invalid")).toBe("true");
+  });
+
   it("shows the required-name error only once the empty field was left", async () => {
     await mountSecrets();
     fireEvent.click(screen.getByRole("button", { name: "Add secret" }));

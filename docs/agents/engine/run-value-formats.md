@@ -172,7 +172,7 @@ compatibility. Cancellation and infrastructure failures remain errors.
 
 Legacy local URLs keep `exp` and `sig`, with the same HMAC plaintext, and carry
 legacy intent permanently. New exact URLs additionally carry `vf=2`, included
-in the authenticated plaintext. The local serving handler uses the optional
+in the authenticated plaintext. The local serving handler uses the
 `PresignedAttachmentReader` capability through `AsPresignedAttachmentReader`,
 including through `Unwrap` decorators. Verification binds the URL's original
 format and the actual open rechecks it under the stable lock. Removing or
@@ -184,10 +184,11 @@ MACs; signature validity alone does not admit a read of the current Run.
 
 An unsigned request admitted by the existing safe-origin policy is an
 independent current read. Cloud presigned URLs remain served by their blob
-backend, outside this local HMAC capability. No same-format ABA protection or
-revocation of already open descriptors is added. Direct paths still handed to
-the runtime are a separate integration task: this attachment API amendment
-does not yet replace those paths with private copies or enable exact births.
+backend, outside this local HMAC capability. Protocol-1 URLs are birth-bound
+(the MAC covers the birth); protocol 0 keeps no same-format ABA protection.
+Direct paths still handed to the runtime are a separate integration task: this
+amendment does not yet replace those paths with private copies or enable exact
+births.
 
 ## Invocation preparation
 

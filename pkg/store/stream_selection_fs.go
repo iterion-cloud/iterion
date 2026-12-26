@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -135,13 +134,10 @@ func (s *FilesystemRunStore) OpenFilesystemStream(ctx context.Context, id string
 		return nil, false, err
 	}
 	if err = sanitizePathComponent("run ID", id); err != nil {
-		// No retry can make an invalid ID valid.
+		// No retry can make an invalid ID valid. An ID longer than a file
+		// name may be is refused here too (errRunIDTooLong), before any
+		// syscall, so the OS never answers it in its own words.
 		return nil, false, errors.Join(ErrInvalidRunDataIdentity, err)
-	}
-	if len(id) > 255 {
-		// The one bound every platform shares: refuse before any syscall, so
-		// a native long-name error cannot become an endless retry.
-		return nil, false, errors.Join(ErrInvalidRunDataIdentity, fmt.Errorf("run id is %d bytes", len(id)))
 	}
 	if _, err = ValueFormatForWrite(ctx, id); err != nil {
 		return nil, false, err
@@ -685,7 +681,9 @@ func (n *filesystemStreamSelection) DecodeEvent(ctx context.Context, raw []byte)
 // streamed events are re-encoded for their consumers, never through float64,
 // so an integer past 2^53 stays exact and a number past the float64 range is
 // delivered instead of skipped as undecodable. The exact format has its own
-// codec. Other legacy readers keep DecodeValueRecordJSON's float64 numbers.
+// codec. Other legacy readers keep DecodeValueRecordJSON's float64 numbers;
+// ScanEvents decodes through this one a legacy line that holds a number
+// float64 cannot.
 func decodeStreamEventJSON(ctx context.Context, f ValueFormat, raw []byte, dst *Event) error {
 	f, err := NormalizeValueFormat(int(f))
 	if err != nil {

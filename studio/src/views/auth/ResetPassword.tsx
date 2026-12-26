@@ -1,5 +1,6 @@
 import { errorMessage } from "@/lib/errorHints";
 import { useEffect, useState } from "react";
+import { flushSync } from "react-dom";
 import { InlineBanner } from "@/components/ui/InlineBanner";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
@@ -12,9 +13,9 @@ import { useAuth } from "@/auth/AuthContext";
 // password, and lets the freshly-issued cookies take over: the confirm
 // answers the session, whose identity completeSignIn then loads.
 export default function ResetPassword() {
-  const { completeSignIn, credentialSignedOut } = useAuth();
+  const { completeSignIn, credentialSignedOut, continuePasswordChange } = useAuth();
   const [, navigate] = useLocation();
-  const [token, setToken] = useState("");
+  const [token, setToken] = useState(() => new URLSearchParams(window.location.search).get("token") ?? "");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
@@ -22,8 +23,17 @@ export default function ResetPassword() {
 
   useEffect(() => {
     const u = new URL(window.location.href);
-    const t = u.searchParams.get("token") ?? "";
-    if (t) setToken(t);
+    if (u.searchParams.has("token")) window.history.replaceState({}, "", u.pathname);
+    // A cached document can be frozen before a batched React update
+    // renders. Clear both the form state and its fields before returning.
+    const clear = () => flushSync(() => {
+      setToken("");
+      setPassword("");
+      setConfirm("");
+      setErr(null);
+    });
+    window.addEventListener("pagehide", clear);
+    return () => window.removeEventListener("pagehide", clear);
   }, []);
 
   const submit = async (ev: React.FormEvent) => {
@@ -50,6 +60,7 @@ export default function ResetPassword() {
       await completeSignIn(undefined, "delivery");
       navigate("/", { replace: true });
     } catch (e) {
+      if (continuePasswordChange?.(e, "/studio")) return;
       // The reset WAS applied; only the session could not be opened, and the
       // token is spent — re-submitting this form would be refused. The browser
       // is signed out (the server cleared the cookies), so it goes to the

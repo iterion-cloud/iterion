@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
@@ -94,6 +95,9 @@ func (s *Server) applyBotAvatar(parent context.Context, conn forge.Connection, v
 }
 
 func (s *Server) applyBotAvatarMode(parent context.Context, conn forge.Connection, variant brand.Variant, force, automatic bool) (forge.Connection, string, error) {
+	return s.applyBotAvatarEffect(parent, conn, variant, force, automatic, nil)
+}
+func (s *Server) applyBotAvatarEffect(parent context.Context, conn forge.Connection, variant brand.Variant, force, automatic bool, effect *forgeEffect) (forge.Connection, string, error) {
 	switch {
 	case conn.Kind == forge.KindOAuthApp:
 		return conn, "", &avatarRefusal{status: http.StatusUnprocessableEntity,
@@ -154,6 +158,29 @@ func (s *Server) applyBotAvatarMode(parent context.Context, conn forge.Connectio
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(parent), avatarRecordTimeout)
 		defer cancel()
 		rctx = store.WithTenant(rctx, conn.TenantID)
+		if effect != nil {
+			var fresh forge.Connection
+			replay, err := s.authSvc.WriteStarter(rctx, effect.start, effect.public, func(tx auth.Write) error {
+				var e error
+				fresh, e = s.currentForgeTarget(tx.Context(), effect.target)
+				if e != nil {
+					return e
+				}
+				if learned != "" && fresh.AccountKind == "" {
+					fresh.AccountKind = learned
+				}
+				mutate(&fresh)
+				fresh.UpdatedAt = time.Now().UTC()
+				return s.forgeConnections.Update(store.WithTenant(tx.Context(), conn.TenantID), fresh)
+			})
+			if err != nil {
+				return conn, err
+			}
+			if replay {
+				return conn, auth.ErrDispatchHeld
+			}
+			return fresh, nil
+		}
 		fresh, err := s.forgeConnections.Get(rctx, conn.TenantID, conn.ID)
 		if err != nil {
 			return conn, err
@@ -264,6 +291,41 @@ func (s *Server) applyBotAvatarMode(parent context.Context, conn forge.Connectio
 			return conn, avatarURL, nil
 		}
 	}
+	if effect != nil {
+		var avatarURL string
+		var uploadErr error
+		recorded := conn
+		err = s.sendForgeEffect(ctx, effect, func(call context.Context) error {
+			avatarURL, uploadErr = setter.SetAvatar(call, brand.BotAvatar(variant))
+			return uploadErr
+		}, func(tx context.Context) error {
+			fresh, e := s.currentForgeTarget(tx, effect.target)
+			// A replaced connection never inherits the result of the old upload.
+			if errors.Is(e, errPlatformCAS) || errors.Is(e, forge.ErrConnectionNotFound) {
+				return nil
+			}
+			if e != nil {
+				return e
+			}
+			if learned != "" && fresh.AccountKind == "" {
+				fresh.AccountKind = learned
+			}
+			now := time.Now().UTC()
+			fresh.UpdatedAt = now
+			if uploadErr == nil {
+				fresh.AvatarAppliedAt = &now
+				fresh.AvatarError = ""
+			} else {
+				fresh.AvatarError = "The forge did not confirm the avatar upload."
+			}
+			if e = s.forgeConnections.Update(store.WithTenant(tx, fresh.TenantID), fresh); e != nil {
+				return e
+			}
+			recorded = fresh
+			return nil
+		})
+		return recorded, avatarURL, err
+	}
 	avatarURL, err := setter.SetAvatar(ctx, brand.BotAvatar(variant))
 	if err != nil {
 		recorded, perr := persist(conn.AvatarAppliedAt, err.Error())
@@ -314,6 +376,13 @@ func (s *Server) handleForgeConnectionAvatar(w http.ResponseWriter, r *http.Requ
 		httpError(w, http.StatusNotFound, "forge integrations disabled")
 		return
 	}
+	// Retain the bounded legacy completion guarantee on a disconnected
+	// local client. A records-backed dispatch still requires live standing.
+	if !s.authSvc.RecordsEnabled() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), s.avatarApplyDeadline())
+		defer cancel()
+		r = r.WithContext(ctx)
+	}
 	conn, ok := s.forgeConnForTenant(w, r, teamID, r.PathValue("conn_id"))
 	if !ok {
 		return
@@ -328,7 +397,20 @@ func (s *Server) handleForgeConnectionAvatar(w http.ResponseWriter, r *http.Requ
 		httpError(w, http.StatusBadRequest, "%v", err)
 		return
 	}
-	updated, avatarURL, err := s.applyBotAvatar(r.Context(), conn, variant, req.Force)
+	effect, ok := s.planForgeEffect(w, r, auth.ApplyAvatar, conn, []string{string(variant), strconv.FormatBool(req.Force)}, nil)
+	if !ok {
+		return
+	}
+	updated, avatarURL, err := s.applyBotAvatarEffect(r.Context(), conn, variant, req.Force, false, effect)
+	if s.answeredEffect(w, r, err) {
+		return
+	}
+	if effect != nil {
+		if _, checkErr := s.authSvc.CheckStarter(r.Context(), effect.start); checkErr != nil {
+			s.authError(w, r, checkErr)
+			return
+		}
+	}
 	var refusal *avatarRefusal
 	if errors.As(err, &refusal) {
 		body := map[string]any{"error": refusal.msg}

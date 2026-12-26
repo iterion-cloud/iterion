@@ -1137,9 +1137,13 @@ func reloadRunStatus(storeDir, runID string) (store.RunStatus, bool) {
 // under the binding that read observed: the delete removes the run whose
 // record was seen, and is refused for a successor born under the same ID. A
 // run gone between the read and the delete deleted nothing and failed
-// nothing. A run the door reports as deleted (ErrRunDeleted) is deleted
-// again: a deletion that began and stopped is finished, a completed
-// tombstone stays as it is, and nothing is reported deleted.
+// nothing. A run the door reports as deleted (ErrRunDeleted) is finished by
+// the store's decided-only delete (store.FinishDecidedDeletion), which
+// decides under the store's own locks that the deletion marker still stands
+// — never by DeleteRun under this context, which decides again, unbound and
+// would remove a successor born under the ID (#4479). A deletion that began
+// and stopped is finished, a completed tombstone stays as it is, and a
+// tombstone a prune reaped meanwhile is gone: none reports a record deleted.
 func deleteRunRecord(storeDir, runID string) (bool, error) {
 	s, err := openReaderStore(storeDir)
 	if err != nil {
@@ -1158,7 +1162,11 @@ func deleteRunRecord(storeDir, runID string) (bool, error) {
 		}
 		return true, nil
 	case errors.Is(err, store.ErrRunDeleted):
-		return false, s.DeleteRun(ctx, runID)
+		_, ferr := store.FinishDecidedDeletion(ctx, s, runID)
+		if ferr != nil && !errors.Is(ferr, store.ErrRunNotFound) {
+			return false, ferr
+		}
+		return false, nil
 	default:
 		return false, nil
 	}

@@ -32,6 +32,12 @@ type preEngineVerdict struct {
 // nothing confirms is transient, and the delivery is re-offered with the run
 // untouched.
 func (r *Runner) refuseBeforeEngine(ctx context.Context, msg *queue.RunMessage, phase string, cause error) error {
+	// A model reservation can arrive after pickup. This delivery owns
+	// neither the effect nor its outcome. Only the lease-proven orphan
+	// path may settle it, and the original owner may still commit.
+	if phase == "model_effect" && runtime.IsAmbiguousEffect(cause) {
+		return errors.Join(runtime.ErrAdmissionStopped, cause)
+	}
 	if identityRefused(cause) {
 		if msg == nil {
 			return cause

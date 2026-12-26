@@ -2,10 +2,12 @@ package asymptote
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strconv"
 
+	"github.com/iterion-cloud/iterion/pkg/runtime"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
@@ -37,7 +39,9 @@ func ParseRun(ctx context.Context, s store.RunStore, runID string, opts ParseOpt
 		return nil, fmt.Errorf("asymptote.ParseRun(%s): load run: %w", runID, err)
 	}
 
-	events, err := s.LoadEvents(bound, runID)
+	// The scores are numbers of node outputs: a number beyond float64 is
+	// refused at the read rather than scored as zero.
+	events, err := s.LoadEvents(store.WithFloat64EventNumbers(bound), runID)
 	if err != nil {
 		return nil, fmt.Errorf("asymptote.ParseRun(%s): load events: %w", runID, err)
 	}
@@ -124,8 +128,9 @@ func readIntField(data map[string]any, key string) int {
 
 // extractScore reads the configured judge field from an EventNodeFinished
 // data payload and maps it to a 0..1 score. Booleans become 1.0/0.0,
-// numeric values pass through (clamped 0..1), strings are parsed for
-// "true"/"false"/numeric values, and missing values produce 0.0.
+// numeric values pass through (clamped 0..1), including the json.Number
+// lexeme an Exact run's decoded judge output keeps (ADR-181), strings are
+// parsed for "true"/"false"/numeric values, and missing values produce 0.0.
 //
 // Returns (score, raw-string-for-debug).
 func extractScore(data map[string]any, field string) (float64, string) {
@@ -153,6 +158,10 @@ func extractScore(data map[string]any, field string) (float64, string) {
 		return clamp01(float64(t)), raw
 	case int64:
 		return clamp01(float64(t)), raw
+	case json.Number:
+		if f, ok := runtime.NumericFloat(t); ok {
+			return clamp01(f), raw
+		}
 	case string:
 		if t == "true" {
 			return 1.0, raw

@@ -61,6 +61,7 @@ func (r *heldSweepRun) Cleanup(context.Context) error { return nil }
 // 2.7s past the cancel (#4321).
 func TestDrainRecordsAnUnprovenSweepAsAnUndecidedEffect(t *testing.T) {
 	t.Setenv("ITERION_ORPHAN_RECONCILE_INTERVAL", "0")
+	t.Setenv(sandbox.SweepAttemptTimeoutEnv, "")
 	dir := t.TempDir()
 	svc, err := NewService(dir, WithLogger(iterlog.Nop()))
 	if err != nil {

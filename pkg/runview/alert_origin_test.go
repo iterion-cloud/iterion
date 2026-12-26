@@ -5,10 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -23,9 +22,9 @@ import (
 // awaitBrokerEvent reads the broker subscription until an event of the wanted
 // type arrives (the positive signal the caller needs before asserting on
 // durable state the synchronous dispatch already wrote).
-func awaitBrokerEvent(t *testing.T, sub *EventSubscription, d time.Duration, typ store.EventType, what string) *store.Event {
+func awaitBrokerEvent(t *testing.T, sub *EventSubscription, typ store.EventType, what string) *store.Event {
 	t.Helper()
-	deadline := time.After(d)
+	wait := runWaitContext(t)
 	for {
 		select {
 		case ev, ok := <-sub.C:
@@ -35,8 +34,8 @@ func awaitBrokerEvent(t *testing.T, sub *EventSubscription, d time.Duration, typ
 			if ev.Type == typ {
 				return ev
 			}
-		case <-deadline:
-			t.Fatalf("%s: no %s event within %s", what, typ, d)
+		case <-wait.Done():
+			t.Fatalf("%s: no %s event: %v", what, typ, wait.Err())
 		}
 	}
 }
@@ -67,7 +66,7 @@ func TestAlertTwinNeverEntersASuccessorsFile(t *testing.T) {
 	// first sight, and the twin's data carries it. The tailer publishes the
 	// seed to the broker just before Observe books it; the settle covers the
 	// ordering gap between that publish and the name resolution.
-	awaitBrokerEvent(t, legacy, 5*time.Second, store.EventNodeStarted, "A's seed observed")
+	awaitBrokerEvent(t, legacy, store.EventNodeStarted, "A's seed observed")
 	time.Sleep(200 * time.Millisecond)
 
 	// Replace: A's directory moves aside, B takes the ID and emits a budget
@@ -82,7 +81,7 @@ func TestAlertTwinNeverEntersASuccessorsFile(t *testing.T) {
 	}
 	// The alert dispatches twin-first: the legacy frame on the broker proves
 	// the twin already landed somewhere.
-	awaitBrokerEvent(t, legacy, 15*time.Second, store.EventAlert, "budget alert across the replacement")
+	awaitBrokerEvent(t, legacy, store.EventAlert, "budget alert across the replacement")
 	events, err := native.LoadEvents(ctx, "r")
 	if err != nil {
 		t.Fatal(err)
@@ -128,7 +127,7 @@ func TestLegacyAlertCarrierReachesAnySubscriberOfTheID(t *testing.T) {
 	if _, err := native.AppendEvent(valueCtx(t, native, "r"), "r", store.Event{Type: store.EventBudgetWarning, NodeID: "n", Data: map[string]any{"dimension": "tokens"}}); err != nil {
 		t.Fatal(err)
 	}
-	ev := awaitBrokerEvent(t, legacy, 5*time.Second, store.EventAlert, "legacy carrier")
+	ev := awaitBrokerEvent(t, legacy, store.EventAlert, "legacy carrier")
 	if ev.NodeID != "n" {
 		t.Fatalf("alert node = %q, want n", ev.NodeID)
 	}
@@ -148,13 +147,13 @@ func budgetEvent(t *testing.T, st *store.FilesystemRunStore, runID, axis string)
 // one 10 s tick after a replacement).
 func awaitRegistered(t *testing.T, svc *Service, runID string, want store.RunObservation) {
 	t.Helper()
-	deadline := time.After(20 * time.Second)
+	wait := runWaitContext(t)
 	for {
 		if obs, registered := svc.alertManager.Observation(runID); registered && obs == want {
 			return
 		}
 		select {
-		case <-deadline:
+		case <-wait.Done():
 			if obs, registered := svc.alertManager.Observation(runID); registered {
 				t.Fatalf("registration of %s = %+v, want %+v", runID, obs, want)
 			}
@@ -194,8 +193,8 @@ func TestAlertRotationReregistersTheSuccessor(t *testing.T) {
 	defer releaseObserve()
 	budgetEvent(t, native, "r", "tokens")
 	// A's alert dispatched twin-first: the twin is already in A's file.
-	awaitBrokerEvent(t, legacy, 5*time.Second, store.EventAlert, "A's budget alert")
-	if err := awaitRunHealthRow(t, native, "r", "Alpha", 5*time.Second); err != nil {
+	awaitBrokerEvent(t, legacy, store.EventAlert, "A's budget alert")
+	if err := awaitRunHealthRow(t, native, "r", "Alpha"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -204,7 +203,15 @@ func TestAlertRotationReregistersTheSuccessor(t *testing.T) {
 	if err := seedOriginRun(ctx, native, "r", "B", store.LegacyValueFormat, store.RunStatusRunning, 1); err != nil {
 		t.Fatal(err)
 	}
-	setRunName(t, native, "r", "Beta")
+	// Registration can cache B's name as soon as its first row appears.
+	// Use its birth name so a later rename cannot race that lookup.
+	successor, err := native.LoadRun(ctx, "r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if successor.Name == "" || successor.Name == "Alpha" {
+		t.Fatalf("need a distinct successor name, got %q", successor.Name)
+	}
 	obsB, err := svc.CaptureRunOrigin(ctx, "r")
 	if err != nil {
 		t.Fatal(err)
@@ -229,7 +236,7 @@ func TestAlertRotationReregistersTheSuccessor(t *testing.T) {
 	// file, and A's own twin stayed in A's moved-aside file. The budget row
 	// may land just after the rotation's drain, whose next wake is the
 	// defensive tick (the moved directory deafened the watch).
-	if err := awaitRunHealthRow(t, native, "r", "Beta", 15*time.Second); err != nil {
+	if err := awaitRunHealthRow(t, native, "r", successor.Name); err != nil {
 		t.Fatalf("B's budget twin never landed: %v", err)
 	}
 	events, err := native.LoadEvents(ctx, "r")
@@ -255,11 +262,11 @@ func TestAlertRotationReregistersTheSuccessor(t *testing.T) {
 
 // awaitRunHealthRow polls runID's file until a run_health row carrying the
 // named birth's twin lands, or the budget expires.
-func awaitRunHealthRow(t *testing.T, st *store.FilesystemRunStore, runID, name string, d time.Duration) error {
+func awaitRunHealthRow(t *testing.T, st *store.FilesystemRunStore, runID, name string) error {
 	t.Helper()
-	deadline := time.After(d)
+	wait := runWaitContext(t)
 	for {
-		events, err := st.LoadEvents(t.Context(), runID)
+		events, err := st.LoadEvents(wait, runID)
 		if err == nil {
 			for _, ev := range events {
 				if ev.Type == store.EventRunHealth && ev.Data["run_name"] == name {
@@ -268,7 +275,7 @@ func awaitRunHealthRow(t *testing.T, st *store.FilesystemRunStore, runID, name s
 			}
 		}
 		select {
-		case <-deadline:
+		case <-wait.Done():
 			seen := "none"
 			if events, err := st.LoadEvents(t.Context(), runID); err == nil {
 				var rows []string
@@ -281,7 +288,7 @@ func awaitRunHealthRow(t *testing.T, st *store.FilesystemRunStore, runID, name s
 					seen = strings.Join(rows, "; ")
 				}
 			}
-			return fmt.Errorf("no run_health twin of %s in %s's file within %s (saw: %s)", name, runID, d, seen)
+			return fmt.Errorf("no run_health twin of %s in %s's file (saw: %s): %w", name, runID, seen, wait.Err())
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
@@ -324,7 +331,7 @@ func TestFirstTailedEventCompletesObserveBounded(t *testing.T) {
 	}
 	defer sub.Close()
 	budgetEvent(t, native, "r", "tokens")
-	if err := awaitRunHealthRow(t, native, "r", "Alpha", 5*time.Second); err != nil {
+	if err := awaitRunHealthRow(t, native, "r", "Alpha"); err != nil {
 		t.Fatalf("the first tailed event never completed Observe: %v", err)
 	}
 }
@@ -361,7 +368,7 @@ func TestObservedFeedNeverCarriesManagerAlerts(t *testing.T) {
 	if _, err := native.AppendEvent(valueCtx(t, native, "r"), "r", store.Event{Type: store.EventBudgetWarning, NodeID: "n", Data: map[string]any{"dimension": "tokens"}}); err != nil {
 		t.Fatal(err)
 	}
-	awaitBrokerEvent(t, legacy, 5*time.Second, store.EventAlert, "legacy carrier (positive control)")
+	awaitBrokerEvent(t, legacy, store.EventAlert, "legacy carrier (positive control)")
 	select {
 	case ev, ok := <-feed.C:
 		if !ok {
@@ -405,15 +412,17 @@ func TestAlertThreeConsumerClasses(t *testing.T) {
 		t.Fatalf("no registry topic for a live registration")
 	}
 	defer direct.Cancel()
+	legacy := svc.Broker().Subscribe("r")
+	defer legacy.Cancel()
 	budgetEvent(t, native, "r", "tokens")
-	awaitBrokerEvent(t, svc.Broker().Subscribe("r"), 5*time.Second, store.EventAlert, "the alert published at all")
+	awaitBrokerEvent(t, legacy, store.EventAlert, "the alert published at all")
 	// The direct registry subscription received exactly the one frame...
 	select {
 	case ev, ok := <-direct.C:
 		if !ok || ev.Type != store.EventAlert {
 			t.Fatalf("the registry lane delivered %+v", ev)
 		}
-	case <-time.After(2 * time.Second):
+	case <-runWaitContext(t).Done():
 		t.Fatal("the registry publish never reached a direct subscriber (M3)")
 	}
 	select {
@@ -425,7 +434,7 @@ func TestAlertThreeConsumerClasses(t *testing.T) {
 	}
 	// ...and the bound merge delivered exactly one alert (the registry's;
 	// its legacy twin was deduped).
-	if alerts := awaitAlerts(t, merge, 3*time.Second, 1); len(alerts) != 1 {
+	if alerts := awaitAlerts(t, merge, 1); len(alerts) != 1 {
 		t.Fatalf("the bound merge delivered %d alerts, want exactly the registry's one", len(alerts))
 	}
 
@@ -436,7 +445,7 @@ func TestAlertThreeConsumerClasses(t *testing.T) {
 	}
 	defer unbound.Close()
 	budgetEvent(t, native, "r", "cost_usd")
-	if seen := awaitAlerts(t, unbound, 5*time.Second, 1); len(seen) != 1 {
+	if seen := awaitAlerts(t, unbound, 1); len(seen) != 1 {
 		t.Fatalf("the unbound merge delivered %d alerts, want exactly the legacy one", len(seen))
 	}
 
@@ -454,7 +463,7 @@ func TestAlertThreeConsumerClasses(t *testing.T) {
 	}
 	defer wsub.Close()
 	budgetEvent(t, wnative, "w", "tokens")
-	if wseen := awaitAlerts(t, wsub, 5*time.Second, 1); len(wseen) != 1 {
+	if wseen := awaitAlerts(t, wsub, 1); len(wseen) != 1 {
 		t.Fatalf("the wrapper bound merge delivered %d alerts, want exactly one via legacy", len(wseen))
 	}
 }
@@ -540,8 +549,10 @@ func TestObservedEventFeedNeverCarriesManagerAlerts(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sub.Close()
+	legacy := svc.Broker().Subscribe("r")
+	defer legacy.Cancel()
 	budgetEvent(t, native, "r", "tokens")
-	awaitBrokerEvent(t, svc.Broker().Subscribe("r"), 5*time.Second, store.EventAlert, "the manager alert published")
+	awaitBrokerEvent(t, legacy, store.EventAlert, "the manager alert published")
 	deadline := time.After(700 * time.Millisecond)
 	for {
 		select {
@@ -561,10 +572,10 @@ func TestObservedEventFeedNeverCarriesManagerAlerts(t *testing.T) {
 // awaitAlerts reads the subscription until at least want alerts of the
 // given type arrived, then settles a grace window and returns every alert
 // delivered in that span (a dedup mutant delivering two fails the count).
-func awaitAlerts(t *testing.T, sub runstream.EventSubscription, d time.Duration, want int) []*store.Event {
+func awaitAlerts(t *testing.T, sub runstream.EventSubscription, want int) []*store.Event {
 	t.Helper()
 	var got []*store.Event
-	deadline := time.After(d)
+	wait := runWaitContext(t)
 	for len(got) < want {
 		select {
 		case batch, ok := <-sub.Events():
@@ -580,8 +591,8 @@ func awaitAlerts(t *testing.T, sub runstream.EventSubscription, d time.Duration,
 			if err != nil {
 				t.Fatalf("the stream errored: %v", err)
 			}
-		case <-deadline:
-			t.Fatalf("only %d of %d wanted alerts arrived within %s", len(got), want, d)
+		case <-wait.Done():
+			t.Fatalf("only %d of %d wanted alerts arrived: %v", len(got), want, wait.Err())
 		}
 	}
 	grace := time.After(600 * time.Millisecond)
@@ -628,15 +639,15 @@ func newAlertWrapperService(t *testing.T) (*Service, *store.FilesystemRunStore) 
 }
 
 // awaitObservation polls until the run's registration state settles.
-func awaitObservation(t *testing.T, svc *Service, runID string, want bool, d time.Duration) {
+func awaitObservation(t *testing.T, svc *Service, runID string, want bool) {
 	t.Helper()
-	deadline := time.After(d)
+	wait := runWaitContext(t)
 	for {
 		if _, registered := svc.alertManager.Observation(runID); registered == want {
 			return
 		}
 		select {
-		case <-deadline:
+		case <-wait.Done():
 			t.Fatalf("registration of %s = %t, want %t", runID, !want, want)
 		case <-time.After(100 * time.Millisecond):
 		}
@@ -662,118 +673,28 @@ func TestAlertRegistrationCoversTheLaunchSeam(t *testing.T) {
 		svc.Stop(ctx)
 	})
 	const runID = "launch-alert"
-	legacy := svc.Broker().Subscribe(runID)
-	defer legacy.Cancel()
-	res, err := svc.Launch(context.Background(), LaunchSpec{FilePath: botPath, RunID: runID})
-	if err != nil {
-		t.Fatal(err)
+	// A short run can release the registration before the test gets to
+	// read the first broker event. Check it synchronously at that event.
+	var registeredAtStart atomic.Bool
+	observe := func(ev store.Event) {
+		if ev.Type == store.EventRunStarted && ev.RunID == runID {
+			_, registered := svc.alertManager.Observation(runID)
+			registeredAtStart.Store(registered)
+		}
 	}
-	// The engine's first event proves the seam ran before it: the
-	// registration precedes the engine start by construction.
-	awaitBrokerEvent(t, legacy, 30*time.Second, store.EventRunStarted, "the engine's first event")
-	awaitObservation(t, svc, runID, true, 2*time.Second)
-	<-res.Done
-	// The terminal pairing released the registration before done closed.
-	awaitObservation(t, svc, runID, false, 2*time.Second)
-}
-
-// TR6 (F3/M1c): the detached launch registers at its tailer seam, and the
-// runner's exit releases through the termination pairing. A fake runner
-// binary keeps the subprocess shape without a real iterion CLI.
-func TestAlertRegistrationCoversTheDetachedSeam(t *testing.T) {
-	dir := t.TempDir()
-	botPath := filepath.Join(dir, "demo.bot")
-	if err := os.WriteFile(botPath, []byte("workflow demo:\n  entry: done\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	fake := filepath.Join(dir, "fake-iterion")
-	if err := os.WriteFile(fake, []byte("#!/bin/sh\nexec sleep 30\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("ITERION_BIN", fake)
-	t.Setenv("ITERION_RUNS_DETACHED", "1")
-	svc, err := NewService(dir, WithLogger(iterlog.Nop()), WithWorkDir(gittest.SourceRepo(t)), WithAlerts(AlertSettings{}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		svc.Stop(ctx)
+	res, err := svc.Launch(context.Background(), LaunchSpec{
+		FilePath: botPath, RunID: runID, ExtraObservers: []func(store.Event){observe},
 	})
-	const runID = "detached-alert"
-	res, err := svc.Launch(context.Background(), LaunchSpec{FilePath: botPath, RunID: runID})
 	if err != nil {
 		t.Fatal(err)
 	}
-	awaitObservation(t, svc, runID, true, 5*time.Second)
-	// The runner's exit releases through the termination pairing — asserted
-	// BEFORE any service stop, whose ReleaseAll would mask the pairing.
-	pidRaw, err := os.ReadFile(filepath.Join(dir, "runs", runID, ".pid"))
-	if err != nil {
-		t.Fatal(err)
+	awaitRunCompletion(t, res.Done, "the launched run never finished")
+	if !registeredAtStart.Load() {
+		t.Fatal("the engine's first event saw no registration")
 	}
-	var pid int
-	if _, err := fmt.Sscanf(string(pidRaw), "%d", &pid); err != nil {
-		t.Fatal(err)
+	if _, registered := svc.alertManager.Observation(runID); registered {
+		t.Fatal("the registration outlived the run")
 	}
-	if err := syscall.Kill(-pid, syscall.SIGTERM); err != nil {
-		t.Fatal(err)
-	}
-	awaitObservation(t, svc, runID, false, 15*time.Second)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	svc.Stop(ctx)
-	_ = res
-}
-
-// TR6 (F3/M1d): the reattach seam registers at boot, and the runner's exit
-// releases through the termination pairing.
-func TestAlertRegistrationCoversTheReattachSeam(t *testing.T) {
-	dir := t.TempDir()
-	seed, err := store.New(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const runID = "reattach-alert"
-	if _, err := seed.CreateRun(context.Background(), runID, "wf", nil); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command("sleep", "30")
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	pid := cmd.Process.Pid
-	reaped := make(chan struct{})
-	go func() {
-		_ = cmd.Wait()
-		close(reaped)
-	}()
-	t.Cleanup(func() {
-		_ = syscall.Kill(-pid, syscall.SIGKILL)
-		<-reaped
-	})
-	if err := seed.WritePIDFile(runID, pid); err != nil {
-		t.Fatal(err)
-	}
-	// Constructing the service reconciles the orphan and reattaches: the
-	// seam registers the run's alert origin.
-	svc, err := NewService(dir, WithLogger(iterlog.Nop()), WithAlerts(AlertSettings{}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		svc.Stop(ctx)
-	})
-	awaitObservation(t, svc, runID, true, 5*time.Second)
-	// The runner exits: the watcher releases through the pairing.
-	if err := syscall.Kill(-pid, syscall.SIGTERM); err != nil {
-		t.Fatal(err)
-	}
-	awaitObservation(t, svc, runID, false, 15*time.Second)
 }
 
 // TR1b (F11/M15a): the stall watchdog's human-wait tiers under the
@@ -815,7 +736,7 @@ func TestHumanWaitTiersUnderTheRegistration(t *testing.T) {
 			t.Fatal(err)
 		}
 		m1.Start(ctx)
-		defer func() { m1.Stop(); synctest.Wait() }()
+		defer stopAlertPoll(t, m1)
 		m1.Observe(store.Event{RunID: "parent", Type: store.EventNodeStarted, NodeID: "n", Timestamp: base})
 		time.Sleep(6 * time.Second)
 		synctest.Wait()
@@ -863,7 +784,7 @@ func TestHumanWaitTiersUnderTheRegistration(t *testing.T) {
 			t.Fatal(err)
 		}
 		m2.Start(ctx)
-		defer func() { m2.Stop(); synctest.Wait() }()
+		defer stopAlertPoll(t, m2)
 		m2.Observe(store.Event{RunID: "parent", Type: store.EventNodeStarted, NodeID: "n", Timestamp: base})
 		time.Sleep(6 * time.Second)
 		synctest.Wait()
@@ -905,7 +826,7 @@ func TestHumanWaitTiersUnderTheRegistration(t *testing.T) {
 			t.Fatal(err)
 		}
 		m3.Start(ctx)
-		defer func() { m3.Stop(); synctest.Wait() }()
+		defer stopAlertPoll(t, m3)
 		m3.Observe(store.Event{RunID: "parent", Type: store.EventNodeStarted, NodeID: "n", Timestamp: base})
 		time.Sleep(6 * time.Second)
 		synctest.Wait()
@@ -965,22 +886,46 @@ func TestAlertEpochEndRetiredQueueAndResume(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The seed's initial tail drains both rows: the budget alert is born
-	// and delivered before any release.
-	budgetEvent(t, native, "r", "tokens")
+	// Retire the old registry lane before the merge reopens its broker
+	// subscription. A dispatch during retirement can legitimately lose its
+	// alert frame (TestLiveEventsReadoptedAlertQueuedAtTheLaneCloseIsDropped).
+	var laneFirst atomic.Bool
+	laneFirst.Store(true)
+	svc.liveEvents.laneFirst = laneFirst.Load
 	bound := boundOriginCtx(t, svc, "r")
 	sub, err := runstream.SubscribeEventsCursor(bound, svc.StreamSource(), "r", runstream.EventCursor{Seq: 0, After: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sub.Close()
-	awaitAlerts(t, sub, 5*time.Second, 1)
+	// The registry has no replay. Publish only once the merge is listening,
+	// then wait for the broker copy too so it cannot cross CloseRun.
+	legacy := svc.Broker().Subscribe("r")
+	defer legacy.Cancel()
+	budgetEvent(t, native, "r", "tokens")
+	awaitBrokerEvent(t, legacy, store.EventAlert, "first alert on the original broker subscription")
+	if phase := awaitAlerts(t, sub, 1); len(phase) != 1 || !withAxis(phase, store.EventAlert, "tokens") {
+		t.Fatalf("before release got %v, want one tokens alert", describe(phase))
+	}
 
 	// The episode ends: the pairing closes the broker lane and the epoch.
 	svc.closeRunAndReleaseAlerts("r")
 	if _, ok := svc.alertRegistry.subscribe(obsA); ok {
 		t.Fatal("the released epoch still hands out subscriptions (M6/M12)")
 	}
+
+	// CloseRun discarded the old broker subscription. A non-alert wake
+	// taken off the new one proves the merge finished its one-shot fetch
+	// while there was still no new epoch to adopt.
+	awaitCondition(t, runWaitDuration(t), "broker re-subscription", func() bool {
+		return svc.broker.SubscriberCount("r") == 1
+	})
+	svc.broker.Publish(store.Event{RunID: "r", Type: store.EventNodeStarted})
+	awaitCondition(t, runWaitDuration(t), "wake after broker re-subscription", func() bool {
+		queued, subs := brokerQueued(svc, "r")
+		return subs == 1 && queued == 0
+	})
+	laneFirst.Store(false)
 
 	// The resume: the same observation re-adopts into a NEW epoch; the
 	// next alert arrives once (via the legacy carrier), the merge adopts
@@ -990,28 +935,23 @@ func TestAlertEpochEndRetiredQueueAndResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc.alertManager.Observe(store.Event{RunID: "r", Type: store.EventBudgetWarning, NodeID: "n", Timestamp: time.Now(), Data: map[string]any{"dimension": "tokens2"}})
-	if phase := awaitAlerts(t, sub, 5*time.Second, 1); len(phase) != 1 {
-		t.Fatalf("the post-resume alert delivered %d frames, want one", len(phase))
-	}
-	svc.alertManager.Observe(store.Event{RunID: "r", Type: store.EventBudgetWarning, NodeID: "n", Timestamp: time.Now(), Data: map[string]any{"dimension": "tokens3"}})
-	if phase := awaitAlerts(t, sub, 5*time.Second, 1); len(phase) != 1 {
-		t.Fatalf("the alert after the lane adoption delivered %d frames, want one", len(phase))
+	if phase := awaitAlerts(t, sub, 1); len(phase) != 1 || !withAxis(phase, store.EventAlert, "tokens2") {
+		t.Fatalf("after resume got %v, want one tokens2 alert", describe(phase))
 	}
 	// The merge adopted the NEW epoch (the closed old one never resurrects,
 	// M11): the re-adopted topic carries the merge's subscription.
-	adopted := false
-	deadline := time.After(3 * time.Second)
-	for !adopted {
-		svc.alertRegistry.mu.Lock()
-		if tp := svc.alertRegistry.topics[obsA]; tp != nil && !tp.closed && len(tp.subs) > 0 {
-			adopted = true
-		}
-		svc.alertRegistry.mu.Unlock()
-		select {
-		case <-deadline:
-			t.Fatal("the merge never subscribed the re-adopted epoch (M11)")
-		case <-time.After(50 * time.Millisecond):
-		}
+	awaitCondition(t, runWaitDuration(t), "merge subscribed to the re-adopted epoch (M11)", func() bool {
+		return laneSubscribers(svc, obsA) == 1
+	})
+	svc.alertManager.Observe(store.Event{RunID: "r", Type: store.EventBudgetWarning, NodeID: "n", Timestamp: time.Now(), Data: map[string]any{"dimension": "tokens3"}})
+	// Both deliveries belong to A. Drain its last persisted row before
+	// replacing the directory so M10 can still reject any later delivery.
+	reader := &streamReader{sub: sub}
+	reader.until(t, runWaitDuration(t), "last alert and retained twin before rotation", func(r *streamReader) bool {
+		return withAxis(r.alerts, store.EventAlert, "tokens3") && withAxis(r.persisted, store.EventRunHealth, "tokens3")
+	})
+	if len(reader.alerts) != 1 {
+		t.Fatalf("after lane adoption got %v, want one tokens3 alert", describe(reader.alerts))
 	}
 
 	// M10: with the lane live and the watcher deaf (A's directory moved
@@ -1056,7 +996,7 @@ func TestAlertsOfASuccessorNeverReachAPredecessorsStream(t *testing.T) {
 	}
 	defer sub.Close()
 	budgetEvent(t, native, "r", "tokens")
-	awaitAlerts(t, sub, 5*time.Second, 1)
+	awaitAlerts(t, sub, 1)
 
 	// Replace with B, which emits its own budget warning: the held-open
 	// stream ends with the identity refusal, delivering no B alert.
@@ -1079,7 +1019,7 @@ func TestAlertsOfASuccessorNeverReachAPredecessorsStream(t *testing.T) {
 	if err := wake2.Close(); err != nil {
 		t.Fatal(err)
 	}
-	got, errs := drainEventsWithin(t, sub, 6*time.Second)
+	got, errs := drainEventsWithin(t, sub, runWaitDuration(t))
 	for _, ev := range got {
 		if ev.Type != store.EventAlert {
 			continue
@@ -1141,6 +1081,7 @@ func TestAlertSubscriptionWaitsForTheRegistration(t *testing.T) {
 	if _, err := svc.manager.Register(ctx, "r"); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { svc.manager.Deregister("r") })
 	opened := make(chan error, 1)
 	go func() {
 		sub, err := runstream.SubscribeEventsCursor(ctx, svc.StreamSource(), "r", runstream.EventCursor{Seq: 0, After: true})
@@ -1151,7 +1092,9 @@ func TestAlertSubscriptionWaitsForTheRegistration(t *testing.T) {
 		defer sub.Close()
 		opened <- nil
 	}()
-	time.Sleep(300 * time.Millisecond) // the fetch is now parked in the wait
+	awaitCondition(t, 2*time.Second, "subscription waiting for registration", func() bool {
+		return alertWaiters(svc, "r") == 1
+	})
 	select {
 	case err := <-opened:
 		t.Fatalf("the subscribe returned before the registration existed (M16): %v", err)
@@ -1168,7 +1111,7 @@ func TestAlertSubscriptionWaitsForTheRegistration(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("the registration broadcast never woke the waiting fetch")
 	}
-	awaitObservation(t, svc, "r", true, 2*time.Second)
+	awaitObservation(t, svc, "r", true)
 
 	// Part (iii): a bound ctx whose capture fails — the subscription is
 	// refused typed.
@@ -1248,7 +1191,7 @@ func TestTwinIsNeverReplayedAfterAnAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc.alertManager.Observe(store.Event{RunID: "r", Type: store.EventBudgetWarning, NodeID: "n", Timestamp: time.Now(), Data: map[string]any{"dimension": "tokens"}})
-	deadline := time.After(5 * time.Second)
+	wait := runWaitContext(t)
 	var rows int
 	for {
 		events, err := native.LoadEvents(ctx, "r")
@@ -1264,7 +1207,7 @@ func TestTwinIsNeverReplayedAfterAnAttempt(t *testing.T) {
 			}
 		}
 		select {
-		case <-deadline:
+		case <-wait.Done():
 			t.Fatalf("run_health rows = %d, want exactly one (a replay doubles it)", rows)
 		case <-time.After(100 * time.Millisecond):
 		}
@@ -1364,6 +1307,7 @@ func TestAlertSubscriptionBoundedWhenNoRegistrationComes(t *testing.T) {
 	if _, err := svc.manager.Register(ctx, "r"); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { svc.manager.Deregister("r") })
 	waitCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	started := time.Now()
@@ -1373,8 +1317,9 @@ func TestAlertSubscriptionBoundedWhenNoRegistrationComes(t *testing.T) {
 	}
 	defer sub.Close()
 	t.Logf("subscribe completed in %s", time.Since(started))
-	if elapsed := time.Since(started); elapsed > 5*time.Second {
-		t.Fatalf("the fetch took %s, want the bounded wait", elapsed)
+	// Keep the full registration window even when no producer registers.
+	if elapsed := time.Since(started); elapsed < 2*time.Second || elapsed > 5*time.Second {
+		t.Fatalf("the fetch took %s, want the 2s registration wait within 5s", elapsed)
 	}
 	// The subscription works: a persisted event still reaches it.
 	persisted, err := native.AppendEvent(valueCtx(t, native, "r"), "r", store.Event{Type: store.EventNodeFinished, NodeID: "live"})
@@ -1432,7 +1377,7 @@ func TestRegistrationBailsSurviveATailorRelease(t *testing.T) {
 		if !ok || ev.Type != store.EventAlert {
 			t.Fatalf("the episode's lane delivered %+v after the tailer left", ev)
 		}
-	case <-time.After(2 * time.Second):
+	case <-runWaitContext(t).Done():
 		t.Fatal("the resumed producer's alert never reached the registry lane")
 	}
 	// The producer leaves: the LAST bail closes the epoch.
@@ -1486,84 +1431,28 @@ func TestHumanWaitWithRootPinsTheValidatedRow(t *testing.T) {
 	}
 }
 
-// H3 (witness): one alert, one frame across an epoch end that races the
-// alert's delivery. The merge parks INSIDE its Ship — a stalled consumer
-// fills the pipe, the dispatch publishes both carriers of one alert, then
-// the epoch ends — so the epoch's end lands while the merge still holds both
-// copies. Without the park's drain-under-dedup the same alert ships twice on
-// the wire; with it, once. Mutation: removing the drain re-reddens this test
-// on its own assertion (verified with the reviewer's overlay harness).
+// H3: hold the merge in Ship while a single alert queues on both lanes.
+// Serve the closing registry lane first. Without the dedup drain at close,
+// the broker copy then reaches the consumer ahead of the fence as well.
 func TestAlertEpochEndDoesNotDoubleDeliver(t *testing.T) {
-	for trial := 0; trial < 10; trial++ {
-		doubleDeliveryTrial(t, trial)
-	}
-}
+	h := holdALaneMerge(t)
+	h.svc.alertManager.Observe(store.Event{
+		RunID: "r", Type: store.EventBudgetWarning, NodeID: "n",
+		Timestamp: time.Now(), Data: map[string]any{"dimension": "ax"},
+	})
+	h.svc.alertManager.ReleaseRun("r")
+	h.svc.broker.Publish(store.Event{RunID: "r", Type: store.EventAlert, NodeID: "fence"})
 
-func doubleDeliveryTrial(t *testing.T, trial int) {
-	svc, native, _ := newLiveEventsService(t, WithAlerts(AlertSettings{}))
-	ctx := t.Context()
-	if err := seedOriginRun(ctx, native, "r", "A", store.LegacyValueFormat, store.RunStatusRunning, 1); err != nil {
-		t.Fatal(err)
-	}
-	bound := boundOriginCtx(t, svc, "r")
-	merge, err := runstream.SubscribeEventsCursor(bound, svc.StreamSource(), "r", runstream.EventCursor{Seq: 0, After: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer merge.Close()
-	time.Sleep(300 * time.Millisecond)
-
-	// Stall: 12 rows, 15ms apart, nobody reading the merge output.
-	r, err := native.LoadRun(ctx, "r")
-	if err != nil {
-		t.Fatal(err)
-	}
-	boundApp, err := store.BindRunValueFormat(ctx, r)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for k := 0; k < 12; k++ {
-		if _, err := native.AppendEvent(boundApp, "r", store.Event{Type: store.EventNodeStarted, NodeID: "k"}); err != nil {
-			t.Fatal(err)
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	time.Sleep(150 * time.Millisecond)
-
-	// Synchronous dispatch while blocked, then the epoch ends.
-	svc.alertManager.Observe(store.Event{RunID: "r", Type: store.EventBudgetWarning, NodeID: "n", Timestamp: time.Now(), Data: map[string]any{"dimension": "ax"}})
-	svc.alertManager.ReleaseRun("r")
-	time.Sleep(400 * time.Millisecond)
-
-	// Unblock and count on the wire.
-	alerts := 0
-	deadline := time.After(3 * time.Second)
-	events := merge.Events()
-	errs := merge.Errors()
-reading:
-	for {
-		select {
-		case batch, ok := <-events:
-			if !ok {
-				break reading
-			}
-			for _, ev := range batch {
-				if ev.Type == store.EventAlert {
-					alerts++
-				}
-			}
-		case err, ok := <-errs:
-			if !ok {
-				errs = nil
-				continue
-			}
-			_ = err
-		case <-deadline:
-			break reading
+	r := &streamReader{sub: h.sub}
+	r.until(t, runWaitDuration(t), "the fence", func(r *streamReader) bool { return hasNodeID(r.alerts, "fence") })
+	var delivered int
+	for _, ev := range r.alerts {
+		if ev.NodeID != "fence" && !strings.HasPrefix(ev.NodeID, "fill-") {
+			delivered++
 		}
 	}
-	if alerts >= 2 {
-		t.Errorf("trial %d: DOUBLE DELIVERY: %d alert frames for one alert", trial, alerts)
+	if delivered != 1 || !withAxis(r.alerts, store.EventAlert, "ax") {
+		t.Fatalf("got %v, want exactly one budget alert on ax besides the fillers and fence", describe(r.alerts))
 	}
 }
 

@@ -19,6 +19,7 @@ package identity
 import (
 	"errors"
 	"net/mail"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -205,17 +206,29 @@ func IsErasedEmail(email string) bool {
 
 // User is a person account.
 type User struct {
-	ID           string     `bson:"_id" json:"id"`
-	Email        string     `bson:"email" json:"email"`
-	Name         string     `bson:"name,omitempty" json:"name,omitempty"`
-	PasswordHash string     `bson:"password_hash,omitempty" json:"-"`
-	Status       UserStatus `bson:"status" json:"status"`
-	IsSuperAdmin bool       `bson:"is_super_admin,omitempty" json:"is_super_admin,omitempty"`
-	CreatedAt    time.Time  `bson:"created_at" json:"created_at"`
-	UpdatedAt    time.Time  `bson:"updated_at" json:"updated_at"`
-	LastLoginAt  *time.Time `bson:"last_login_at,omitempty" json:"last_login_at,omitempty"`
-	FailedLogins int        `bson:"failed_logins,omitempty" json:"-"`
-	LockedUntil  *time.Time `bson:"locked_until,omitempty" json:"-"`
+	Provenance *AccountProvenance `bson:"provenance,omitempty" json:"-"`
+	// CredentialVersion moves only for credential acts. StandingStamp invalidates pending session flows on a raise.
+	CredentialVersion int64 `bson:"credential_version,omitempty" json:"-"`
+	// AuthorityVersion moves on status and platform role writes, even
+	// when the same value is written. PAT flows survive other raises.
+	AuthorityVersion     int64            `bson:"authority_version,omitempty" json:"-"`
+	StandingStamp        int64            `bson:"standing_stamp,omitempty" json:"-"`
+	ProtectionVersion    int64            `bson:"protection_version,omitempty" json:"-"`
+	Touch                int64            `bson:"touch,omitempty" json:"-"`
+	TokenFloor           int64            `bson:"token_floor,omitempty" json:"-"`
+	TokenRevocationFloor int64            `bson:"token_revocation_floor,omitempty" json:"-"`
+	GrantVersions        map[string]int64 `bson:"grant_versions,omitempty" json:"-"`
+	ID                   string           `bson:"_id" json:"id"`
+	Email                string           `bson:"email" json:"email"`
+	Name                 string           `bson:"name,omitempty" json:"name,omitempty"`
+	PasswordHash         string           `bson:"password_hash,omitempty" json:"-"`
+	Status               UserStatus       `bson:"status" json:"status"`
+	IsSuperAdmin         bool             `bson:"is_super_admin,omitempty" json:"is_super_admin,omitempty"`
+	CreatedAt            time.Time        `bson:"created_at" json:"created_at"`
+	UpdatedAt            time.Time        `bson:"updated_at" json:"updated_at"`
+	LastLoginAt          *time.Time       `bson:"last_login_at,omitempty" json:"last_login_at,omitempty"`
+	FailedLogins         int              `bson:"failed_logins,omitempty" json:"-"`
+	LockedUntil          *time.Time       `bson:"locked_until,omitempty" json:"-"`
 	// GrantRevocationPending marks an account a credential grant was
 	// written to (the bootstrap reconcile's) whose revocation after the
 	// write has not completed: the id of the grant that set it, written by
@@ -603,20 +616,22 @@ func (o Org) CanLaunch() bool {
 // team within it (see Membership). A user can be an org member with
 // zero team grants.
 type OrgMembership struct {
-	UserID   string    `bson:"user_id" json:"user_id"`
-	OrgID    string    `bson:"org_id" json:"org_id"`
-	Role     OrgRole   `bson:"role" json:"role"`
-	Source   string    `bson:"source,omitempty" json:"source,omitempty"`
-	JoinedAt time.Time `bson:"joined_at" json:"joined_at"`
+	Provenance *GrantProvenance `bson:"provenance,omitempty" json:"-"`
+	UserID     string           `bson:"user_id" json:"user_id"`
+	OrgID      string           `bson:"org_id" json:"org_id"`
+	Role       OrgRole          `bson:"role" json:"role"`
+	Source     string           `bson:"source,omitempty" json:"source,omitempty"`
+	JoinedAt   time.Time        `bson:"joined_at" json:"joined_at"`
 }
 
 // Membership glues a user to a team with a role.
 type Membership struct {
-	UserID    string    `bson:"user_id" json:"user_id"`
-	TeamID    string    `bson:"team_id" json:"team_id"`
-	Role      Role      `bson:"role" json:"role"`
-	InvitedBy string    `bson:"invited_by,omitempty" json:"invited_by,omitempty"`
-	JoinedAt  time.Time `bson:"joined_at" json:"joined_at"`
+	Provenance *GrantProvenance `bson:"provenance,omitempty" json:"-"`
+	UserID     string           `bson:"user_id" json:"user_id"`
+	TeamID     string           `bson:"team_id" json:"team_id"`
+	Role       Role             `bson:"role" json:"role"`
+	InvitedBy  string           `bson:"invited_by,omitempty" json:"invited_by,omitempty"`
+	JoinedAt   time.Time        `bson:"joined_at" json:"joined_at"`
 	// Source records how the membership was created, so SSO-minted memberships
 	// can be re-evaluated/revoked on a later login without disturbing
 	// human-created ones. Empty = legacy/manual/invitation — NEVER auto-revoked.
@@ -632,10 +647,11 @@ const (
 // Invitation is a pending offer to join a team. The token surfaced
 // in the email is hashed in TokenHash; we never store the plaintext.
 type Invitation struct {
-	ID     string `bson:"_id" json:"id"`
-	TeamID string `bson:"team_id" json:"team_id"`
-	Email  string `bson:"email" json:"email"`
-	Role   Role   `bson:"role" json:"role"`
+	Provenance *GrantProvenance `bson:"provenance,omitempty" json:"-"`
+	ID         string           `bson:"_id" json:"id"`
+	TeamID     string           `bson:"team_id" json:"team_id"`
+	Email      string           `bson:"email" json:"email"`
+	Role       Role             `bson:"role" json:"role"`
 	// OrgRole is the org membership accepting the invitation writes in the
 	// team's parent org, decided apart from Role: a team invitation names
 	// member, an org invitation the role its minter chose. Read it through
@@ -678,11 +694,12 @@ func (i Invitation) OrgRoleOnAccept() OrgRole {
 // is (Provider, ProviderUserID); the linked user is the lookup
 // target. A user can own multiple links (Google + GitHub).
 type OIDCLink struct {
-	Provider       string    `bson:"provider" json:"provider"`
-	ProviderUserID string    `bson:"provider_user_id" json:"provider_user_id"`
-	UserID         string    `bson:"user_id" json:"user_id"`
-	Email          string    `bson:"email,omitempty" json:"email,omitempty"`
-	CreatedAt      time.Time `bson:"created_at" json:"created_at"`
+	Provenance     *LinkProvenance `bson:"provenance,omitempty" json:"-"`
+	Provider       string          `bson:"provider" json:"provider"`
+	ProviderUserID string          `bson:"provider_user_id" json:"provider_user_id"`
+	UserID         string          `bson:"user_id" json:"user_id"`
+	Email          string          `bson:"email,omitempty" json:"email,omitempty"`
+	CreatedAt      time.Time       `bson:"created_at" json:"created_at"`
 	// SessionLineage is the lineage of the signed-in session that linked
 	// the identity from the account settings; empty for a link an SSO
 	// sign-in wrote itself (the account's sign-up through the IdP, its first
@@ -833,6 +850,9 @@ func SlugifyTeamName(name string) string {
 // lockout pair, the team switch owns the defaults, the console owns the
 // status and the privilege flag — nothing else travels with them.
 type UserPatch struct {
+	Provenance *AccountProvenance
+	// An outer nil skips the check. A pointer to nil requires an unannotated account.
+	IfProvenance  **AccountProvenance
 	Name          *string
 	PasswordHash  *string
 	Status        *UserStatus
@@ -901,7 +921,7 @@ type UserLockout struct {
 // not a field: an empty patch carrying one is still answered by the stores,
 // which must never report success on a status the caller refused.
 func (p UserPatch) Empty() bool {
-	return p.Name == nil && p.PasswordHash == nil && p.Status == nil && p.IsSuperAdmin == nil &&
+	return p.Provenance == nil && p.Name == nil && p.PasswordHash == nil && p.Status == nil && p.IsSuperAdmin == nil &&
 		p.DefaultTeamID == nil && p.DefaultOrgID == nil && p.GitHubOrgs == nil &&
 		p.LastLoginAt == nil && p.Lockout == nil && p.Email == nil && p.GrantRevocationPending == nil
 }
@@ -956,9 +976,14 @@ func (p UserPatch) newEmail() (to, from string, ok bool) {
 
 // precondition is the refusal the patch's preconditions give the row u: nil
 // when u admits the write. The status arm is read first, as both twins do.
+var ErrProvenanceChanged = errors.New("identity: credential annotation changed")
+
 func (p UserPatch) precondition(u User) error {
 	if p.statusRefused(u.Status) {
 		return ErrUserStatusChanged
+	}
+	if p.IfProvenance != nil && !reflect.DeepEqual(*p.IfProvenance, u.Provenance) {
+		return ErrProvenanceChanged
 	}
 	if p.IfPasswordHash != nil && u.PasswordHash != *p.IfPasswordHash {
 		return ErrUserPasswordChanged

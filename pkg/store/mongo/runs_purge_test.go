@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"go.mongodb.org/mongo-driver/v2/bson"
+
 	"github.com/iterion-cloud/iterion/pkg/internal/mongotest"
 	"github.com/iterion-cloud/iterion/pkg/queue"
 	"github.com/iterion-cloud/iterion/pkg/store"
@@ -93,4 +95,54 @@ func TestListRunIDsForPurge_Mongo(t *testing.T) {
 	if strings.Join(ids, ",") != "run-a1,run-a2" {
 		t.Errorf("ListRunIDsForPurge(tenant-a) = %v, want run-a1,run-a2 — not run-a3 (deleted) nor run-b1 (another tenant)", ids)
 	}
+}
+
+// TestListRunIDsForPurge_MongoListsADeletionUntilItsCleanupCompletes: a delete
+// that stopped after its tombstone transaction leaves the run's objects under
+// a pending tombstone, which only the runs row attributes to its tenant. The
+// purge listing names it beside the live runs until a decided delete
+// completes its cleanup; a complete tombstone is not listed, a protocol-0 one
+// recording no cleanup state (the historical protocol completed it) neither.
+// A tombstone whose cleanup state the store cannot read is listed, so the
+// delete that follows refuses it named; another tenant's is not.
+func TestListRunIDsForPurge_MongoListsADeletionUntilItsCleanupCompletes(t *testing.T) {
+	s, ctx := valueFormatMongo(t, false)
+	other := store.WithIdentity(t.Context(), "other-tenant", "tester")
+	finishedMongoRun(t, s, ctx, "live")
+	for _, id := range []string{"stopped", "unreadable"} {
+		finishedMongoRun(t, s, ctx, id)
+		stageStoppedMongoDeletion(ctx, t, s, id)
+	}
+	if _, err := s.runs.UpdateOne(ctx, bson.M{"_id": "unreadable"}, bson.M{"$set": bson.M{valueCleanupPendingField: "yes"}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"complete", "historical"} {
+		finishedMongoRun(t, s, ctx, id)
+		if err := s.DeleteRun(ctx, id); err != nil {
+			t.Fatalf("fixture: delete %s: %v", id, err)
+		}
+	}
+	if _, err := s.runs.UpdateOne(ctx, bson.M{"_id": "historical"}, bson.M{"$unset": bson.M{valueCleanupPendingField: ""}}); err != nil {
+		t.Fatal(err)
+	}
+	finishedMongoRun(t, s, other, "foreign")
+	stageStoppedMongoDeletion(other, t, s, "foreign")
+	list := func(what string, want ...string) {
+		t.Helper()
+		ids, err := s.ListRunIDsForPurge(ctx)
+		slices.Sort(ids)
+		if err != nil || !slices.Equal(ids, want) {
+			t.Fatalf("ListRunIDsForPurge %s = %v (%v), want %v", what, ids, err, want)
+		}
+	}
+
+	list("beside a stopped deletion", "live", "stopped", "unreadable")
+	if _, err := s.DeleteDecidedRun(ctx, "unreadable"); err == nil || !strings.Contains(err.Error(), "invalid cleanup state") {
+		t.Fatalf("the decided delete of the listed tombstone whose cleanup state is unreadable = %v, want its refusal named", err)
+	}
+	if finished, err := s.DeleteDecidedRun(ctx, "stopped"); err != nil || !finished {
+		t.Fatalf("fixture: the decided delete of the stopped deletion = (%v, %v), want it finished", finished, err)
+	}
+	requireCleanupState(t, s, ctx, "stopped", false)
+	list("once the stopped deletion completed", "live", "unreadable")
 }

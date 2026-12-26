@@ -709,9 +709,15 @@ func TestConfirmEmailChangeReadsTheBootstrapDeclarationAgain(t *testing.T) {
 }
 
 // ctxMailer refuses a send whose context is done, as the SMTP dial does.
-type ctxMailer struct{ captureMailer }
+type ctxMailer struct {
+	captureMailer
+	hangUp context.CancelFunc
+}
 
 func (c *ctxMailer) Send(ctx context.Context, m mail.Message) error {
+	if c.hangUp != nil {
+		c.hangUp()
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -724,9 +730,13 @@ func TestTheChangeNoticeOutlivesTheRequestThatCommittedIt(t *testing.T) {
 	f.mailer = &m.captureMailer
 	tok := f.request(t, "new@example.org")
 	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // the client hung up; the memory stores ignore the context
+	defer cancel()
+	m.hangUp = cancel // The client disconnects as the post-commit notice is sent.
 	if _, err := f.svc.ConfirmEmailChange(ctx, tok); err != nil {
 		t.Fatalf("confirm: %v", err)
+	}
+	if ctx.Err() == nil || f.user(t, "u1").Email != "new@example.org" {
+		t.Fatal("expected a committed change and a disconnected client")
 	}
 	if len(f.sentTo("old@example.org")) != 1 {
 		t.Fatal("a client hanging up after the commit cancelled the notice to the address left")

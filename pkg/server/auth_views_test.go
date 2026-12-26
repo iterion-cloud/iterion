@@ -17,6 +17,7 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
 	"github.com/iterion-cloud/iterion/pkg/auth/desktopsso"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/identity"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
@@ -357,7 +358,9 @@ func mintDesktopTicket(t *testing.T, f *authRouteFixture, userID string) string 
 	if err != nil {
 		t.Fatalf("name the session root: %v", err)
 	}
-	ticket, err := f.s.desktopTickets.Mint(context.Background(), auth.DesktopLogin{UserID: userID, Root: root})
+	// Match the primary the callback must retain through redemption.
+	primary := mfa.Credential{ID: "password", Version: 1, Method: mfa.KindPassword, Level: mfa.AAL1}.Proof(time.Now().UTC())
+	ticket, err := f.s.desktopTickets.Mint(context.Background(), auth.DesktopLogin{UserID: userID, Root: root, Primary: &primary})
 	if err != nil {
 		t.Fatalf("mint ticket: %v", err)
 	}
@@ -764,8 +767,8 @@ func TestHandleRefresh_DeadCredentialIs401AndClearsTheCookies(t *testing.T) {
 			cleared++
 		}
 	}
-	if cleared != 4 {
-		t.Fatalf("a dead refresh token cleared %d cookies, want both spellings of both cookies (4)", cleared)
+	if cleared != 6 {
+		t.Fatalf("a dead refresh token cleared %d cookies, want both spellings of the session and remembered-device cookies (6)", cleared)
 	}
 }
 
@@ -982,5 +985,25 @@ func TestAuthError_RefusalsKeepTheirMessage(t *testing.T) {
 	s.authError(w, httptest.NewRequest("POST", "/api/auth/x", nil), errors.New("anything else"))
 	if w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String(), "anything else") {
 		t.Errorf("an unmapped error answered %d %s, want 500 without its text", w.Code, w.Body.String())
+	}
+}
+
+// An account at its credential cap: the enrolment and link routes answer 409
+// credential_limit_reached with the refusal's message, and the link
+// callback's banner code is credential_limit.
+func TestAuthError_CredentialLimit(t *testing.T) {
+	s := newOrgTestServer(t)
+	w := httptest.NewRecorder()
+	s.authError(w, httptest.NewRequest("POST", "/api/me/mfa/totp/begin", nil), fmt.Errorf("%w (14 held, cap 14)", auth.ErrCredentialLimit))
+	var body struct {
+		Code  string `json:"error_code"`
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != http.StatusConflict ||
+		body.Code != "credential_limit_reached" || body.Error != auth.ErrCredentialLimit.Error() {
+		t.Fatalf("authError(ErrCredentialLimit) answered %d %s, want 409 credential_limit_reached", w.Code, w.Body.String())
+	}
+	if got := linkErrorCode(fmt.Errorf("auth: link: %w", auth.ErrCredentialLimit)); got != "credential_limit" {
+		t.Fatalf("the link callback's banner code is %q, want credential_limit", got)
 	}
 }

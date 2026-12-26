@@ -186,7 +186,7 @@ fan_out.
 
 ## Output integration
 
-The `run_custom_matchers` tool node emits a `scanner_output` with
+The `run_custom_matchers` tool node emits a `shell_scanner_output` with
 `scanner: "custom"`, `subscanners: ["matcher-name-1", "matcher-name-2", ...]`,
 and one JSON path per matcher under `json_paths`. `triage` reads
 the matcher outputs as it would semgrep / gosec / bandit, mapping

@@ -470,6 +470,15 @@ func (s *Server) runOverrideShadowObserver(ctx context.Context, interval time.Du
 	// Each pass is bounded (samplePass): a row listing that hangs fails its
 	// pass and raises the unavailable gauge rather than freezing the per-slug
 	// values unflagged.
+	// A loop stopped before it starts still owes one observation. Keep
+	// that pass within the shutdown join window as well as the usual
+	// sample deadline. A running observer stays cancellable throughout.
+	if ctx.Err() != nil {
+		boot, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.backgroundJoinBudget())
+		defer cancel()
+		samplePass(boot, interval, s.observePlatformOverrideShadows)
+		return
+	}
 	samplePass(ctx, interval, s.observePlatformOverrideShadows)
 	t := time.NewTicker(interval)
 	defer t.Stop()

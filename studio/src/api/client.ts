@@ -8,7 +8,10 @@ import {
   RUN_ORIGIN_LOST,
   runAddressedBy,
 } from "@/lib/lostRuns";
-import { apiBase, isScopedPane, scopePrefix } from "@/lib/scope";
+import { ACT_HEADER, inspectSessionResult, newActID } from "./actID";
+import { leaveActContext, reconcileSession } from "./actNotices";
+import { adoptTeam, changingRoot, invalidatePreviousProof, prepareRequest, requestTeam, type PreparedRequest } from "./credentialAct";
+import { apiBase, isScopedPane } from "@/lib/scope";
 import { isWorkflowFile } from "@/lib/workflowFile";
 import {
   ensureLoop,
@@ -31,7 +34,7 @@ import {
 // the pending record is the machine's one key.
 export { SESSION_RENEWED_AT_KEY, SIGN_OUT_PENDING_KEY } from "./signOutMachine";
 
-const BASE_URL = apiBase();
+const BASE_URL = apiBase().replace(/\/$/, "");
 
 // onUnauthorized fires when the studio server returns 401 on any
 // /api/* call AND a token refresh couldn't recover the session. The
@@ -50,6 +53,7 @@ export function setUnauthorizedHandler(fn: (() => void) | null) {
 // browser holds is still its own to present again.
 export type RefreshOutcome =
   | { kind: "renewed" }
+  | { kind: "restricted" | "incomplete" }
   | { kind: "rejected" }
   | { kind: "unavailable"; status: number | null };
 
@@ -134,7 +138,6 @@ export {
 // so tenant-scoped requests carry the tab's own team and the server
 // validates it against the session's grants. Absent (nothing adopted yet),
 // no header goes out and the request scopes exactly as before.
-let explicitTeam: string | null = null;
 let teamGeneration = 0;
 
 export function currentRequestTeamGeneration(): number {
@@ -145,12 +148,16 @@ export function currentRequestTeamGeneration(): number {
 // (bootstrap, switch, identity re-read) and cleared on sign-out: what a tab
 // displays is what its requests scope to.
 export function publishExplicitTeam(teamID: string | null): void {
-  if (explicitTeam === teamID) return;
-  explicitTeam = teamID;
-  teamGeneration++;
+  if (adoptTeam(teamID)) teamGeneration++;
 }
 
 let sessionGeneration = 0;
+// Only an authenticated in-place proof can preserve the originating form.
+// All other deliveries and sign-outs invalidate its completion callbacks.
+let formGeneration = 0;
+export function currentFormGeneration() {
+  return formGeneration;
+}
 
 export function currentSessionGeneration(): number {
   return sessionGeneration;
@@ -176,10 +183,14 @@ export { signOutInProgress };
 // keeps its lineage even when a presentation fails (naming is not lost), and
 // answers for the record's outcome. A sign-out already running is joined, not
 // doubled.
-export function signOutOfServer(): Promise<SignOutResult> {
+export function signOutOfServer(source: "click" | "storage" = "click"): Promise<SignOutResult> {
   if (signOutRun) return signOutRun;
+  leaveActContext();
   sessionGeneration++;
-  signOutRequested();
+  formGeneration++;
+  // An inherited request already has a scope and a reference. A second
+  // ID would make the first tab's confirmation obsolete.
+  if (source === "click") signOutRequested();
   cancelScheduledRefresh();
   const run = settleRefreshInFlight()
     .then(() => presentSignOut())
@@ -243,10 +254,21 @@ export async function beforeSignIn(): Promise<SignOutResult | "none"> {
 // the delivery (a sign-in the user chose, or a credential change) BEFORE the
 // new identity is read, so the read is not blocked by a record whose session
 // is already gone from the jar.
-export function sessionDelivered(): void {
+export function sessionDelivered(verifiedStep = false): void {
+  sessionReplaced(verifiedStep);
+  recordRenewal();
+}
+
+// An identity read can discover cookies another tab replaced. Discard
+// the previous session's attempts, including retries, without publishing
+// a local renewal stamp. Navigating inside the same session does neither.
+export function sessionReplaced(verifiedStep = false): void {
+  if (verifiedStep) invalidatePreviousProof();
+  else formGeneration++;
+  leaveActContext();
   sessionGeneration++;
   cancelScheduledRefresh();
-  recordRenewal();
+  abortRefreshInFlight();
 }
 
 // RefreshFlight is the POST /auth/refresh in flight. Concurrent callers share
@@ -343,7 +365,7 @@ function abortRefreshInFlight(): void {
 // browser holds: "live" — the access cookie still works; "expired" — the
 // server refused it (401/403); "unknown" — it could not answer (5xx, rate
 // limit, no answer).
-type SessionLiveness = "live" | "expired" | "unknown";
+type SessionLiveness = "live" | "expired" | "unknown" | "mfa_state_unknown";
 
 // LIVENESS_READ_TIMEOUT_MS bounds that read. It exists to AVOID a rotation
 // another tab already made, and a read that cannot answer in time says
@@ -379,7 +401,17 @@ const LIVENESS_READ_TIMEOUT_MS = 1500;
 // also covers a tab that was suspended while the renewal happened.
 async function readSessionLiveness(): Promise<SessionLiveness> {
   try {
-    const res = await fetchWithin(`${BASE_URL}/auth/me`, { credentials: "include" }, LIVENESS_READ_TIMEOUT_MS);
+    // Inspect a typed outage under the same deadline as the probe.
+    // A sibling pod answering refresh must not reopen this workspace.
+    const generation = sessionGeneration;
+    let paused = false;
+    const res = await fetchWithin(`${BASE_URL}/auth/me`, { credentials: "include" }, LIVENESS_READ_TIMEOUT_MS, async (r) => {
+      if (r.status === 503) paused = (await r.json().catch(() => null))?.error_code === "mfa_state_unknown";
+    });
+    if (paused) {
+      if (generation === sessionGeneration && !signOutInProgress() && !changingRoot()) reconcileSession("mfa_state_unknown");
+      return "mfa_state_unknown";
+    }
     if (res.ok) return "live";
     return res.status === 401 || res.status === 403 ? "expired" : "unknown";
   } catch {
@@ -409,7 +441,7 @@ function scheduleRefreshRetry(evidenceAt: number): void {
 // the session the browser holds was not renewed since the presentation that
 // armed it was sent (evidenceAt).
 async function runScheduledRefresh(epoch: number, evidenceAt: number): Promise<void> {
-  if (epoch !== refreshEpoch || signOutInProgress()) return;
+  if (epoch !== refreshEpoch || signOutInProgress() || changingRoot()) return;
   if (
     renewedSince(evidenceAt) === true ||
     (await readSessionLiveness()) === "live" ||
@@ -442,7 +474,7 @@ type RefreshOrigin = "request" | "retry" | "identity";
 // answer from an epoch that is over — a sign-out ends the epoch when it starts
 // — acts on nothing.
 function presentRefreshToken(origin: RefreshOrigin): Promise<RefreshOutcome> {
-  if (signOutInProgress()) return Promise.resolve({ kind: "unavailable", status: null });
+  if (signOutInProgress() || changingRoot()) return Promise.resolve({ kind: "unavailable", status: null });
   const epoch = refreshEpoch;
   const flight = refreshInFlight ?? startRefreshFlight();
   return flight.answer.then((outcome) => {
@@ -454,25 +486,44 @@ function presentRefreshToken(origin: RefreshOrigin): Promise<RefreshOutcome> {
       return outcome;
     }
     cancelScheduledRefresh();
-    if (outcome.kind === "rejected" && origin === "retry" && onUnauthorized) onUnauthorized();
+    if (outcome.kind === "rejected" && origin === "retry" && !changingRoot() && onUnauthorized) onUnauthorized();
     return outcome;
   });
 }
 
 function startRefreshFlight(): RefreshFlight {
+  const generation = sessionGeneration;
   const abort = new AbortController();
   const aborted = new Promise<RefreshOutcome>((resolve) => {
     abort.signal.addEventListener("abort", () => resolve({ kind: "unavailable", status: null }), { once: true });
   });
   const sentAt = Date.now();
+  let id: string;
+  try {
+    id = newActID();
+  } catch {
+    return { abort, sentAt, answer: Promise.resolve({ kind: "unavailable", status: null }) };
+  }
   const answered = fetch(`${BASE_URL}/auth/refresh`, {
+    headers: { [ACT_HEADER]: id },
     method: "POST",
     credentials: "include",
     signal: abort.signal,
   })
-    .then((r): RefreshOutcome => {
+    .then(async (r): Promise<RefreshOutcome> => {
+      const { restricted, incomplete, mfaUnknown } = await inspectSessionResult(id, r, "refresh");
+      if (mfaUnknown && generation === sessionGeneration && !abort.signal.aborted && !signOutInProgress()) {
+        reconcileSession("mfa_state_unknown");
+      }
       const outcome = refreshOutcomeOf(r.status);
-      if (outcome.kind === "renewed" && !abort.signal.aborted) recordRenewal();
+      if (outcome.kind === "renewed" && generation === sessionGeneration && !abort.signal.aborted) {
+        recordRenewal();
+        if (restricted || incomplete) {
+          leaveActContext();
+          reconcileSession();
+          return { kind: incomplete ? "incomplete" : "restricted" };
+        }
+      }
       return outcome;
     })
     .catch((): RefreshOutcome => ({ kind: "unavailable", status: null }));
@@ -507,11 +558,13 @@ type Renewal = RefreshOutcome | { kind: "superseded" };
 // session the read was for may be over by then (a sign-out began, a session
 // was delivered): nothing is presented for it.
 async function renewAfterRefusal(evidenceSentAt: number, origin: "request" | "identity"): Promise<Renewal> {
-  if (signOutInProgress()) return { kind: "unavailable", status: null };
+  if (signOutInProgress() || changingRoot()) return { kind: "unavailable", status: null };
   const generation = sessionGeneration;
   let since = renewedSince(evidenceSentAt);
   if (since === null && origin === "request") {
-    if ((await readSessionLiveness()) === "live") return { kind: "superseded" };
+    const liveness = await readSessionLiveness();
+    if (liveness === "live") return { kind: "superseded" };
+    if (liveness === "mfa_state_unknown") return { kind: "unavailable", status: 503 };
     if (generation !== sessionGeneration) return { kind: "unavailable", status: null };
     since = renewedSince(evidenceSentAt);
   }
@@ -654,13 +707,13 @@ export async function apiRequest<T>(
   init?: RequestInit,
   isRetry = false,
 ): Promise<T> {
-  // Workspace pane: literal /api/... paths (native board, dispatcher, bots, …)
-  // bypass BASE_URL, so scope them here — the single choke point every
-  // apiRequest caller flows through. Paths already carrying the scope (built
-  // from BASE_URL = apiBase(), i.e. "/x/<id>/api/…") don't start with "/api",
-  // so they're never double-prefixed. No-op outside a pane (scopePrefix() "").
-  if (fullPath.startsWith("/api")) fullPath = scopePrefix() + fullPath;
-  return sendRequest<T>(fullPath, init, isRetry ? "refreshed" : "fresh");
+  // Typed clients use literal /api paths. Resolve them against the same
+  // configured root as request(), including the scope of a native pane.
+  if (fullPath.startsWith("/api/") && !fullPath.startsWith(BASE_URL + "/")) {
+    fullPath = BASE_URL + fullPath.slice(4);
+  }
+  const send = prepareRequest(fullPath, { credentials: "include", ...init, headers: requestHeaders(fullPath, init) });
+  return sendRequest<T>(fullPath, send, isRetry ? "refreshed" : "fresh", false);
 }
 
 // RenewalStage is what a request already did about a 401: nothing ("fresh"),
@@ -682,7 +735,10 @@ function requestHeaders(fullPath: string, init: RequestInit | undefined): Header
     (typeof Blob !== "undefined" && body instanceof Blob) ||
     (typeof URLSearchParams !== "undefined" && body instanceof URLSearchParams);
   if (!typedByBrowser) headers.set("Content-Type", "application/json");
-  if (explicitTeam) headers.set("X-Iterion-Team", explicitTeam);
+  // Writes add the tab scope with their other preconditions. Three
+  // account-only writes can recover across a replacement of their root.
+  const team = requestTeam();
+  if (team && !/^(POST|PUT|PATCH|DELETE)$/i.test(init?.method ?? "")) headers.set("X-Iterion-Team", team);
   new Headers(init?.headers).forEach((value, name) => headers.set(name, value));
   for (const [name, value] of Object.entries(expectedBirthHeaders(fullPath))) {
     if (!headers.has(name)) headers.set(name, value);
@@ -690,7 +746,7 @@ function requestHeaders(fullPath: string, init: RequestInit | undefined): Header
   return headers;
 }
 
-async function sendRequest<T>(fullPath: string, init: RequestInit | undefined, stage: RenewalStage): Promise<T> {
+async function sendRequest<T>(fullPath: string, send: PreparedRequest, stage: RenewalStage, replay: boolean): Promise<T> {
   // Every request of both `request` wrappers, and every replay after a
   // renewal, passes here: one addressing a run this page lost (scope_lost)
   // is refused before it leaves, and one addressing a run whose birth the
@@ -699,7 +755,7 @@ async function sendRequest<T>(fullPath: string, init: RequestInit | undefined, s
   const generation = sessionGeneration;
   const sentTeamGeneration = teamGeneration;
   const sentAt = Date.now();
-  const res = await fetch(fullPath, { credentials: "include", ...init, headers: requestHeaders(fullPath, init) });
+  const { res, renew } = await send(replay);
   // 401 → the access JWT likely just expired. Renew the session and replay
   // the request: without that the first call after the 15-minute access-token
   // TTL bounces the user to login even though their refresh token is valid
@@ -725,12 +781,14 @@ async function sendRequest<T>(fullPath: string, init: RequestInit | undefined, s
   // reaching the pane means the desktop's refresh already failed, and recovery
   // is driven from the shell (cloud:auth-expired → re-login → reload). We still
   // fire onUnauthorized so the pane's AuthGate can surface the expired state.
-  if (res.status === 401 && generation === sessionGeneration && sentTeamGeneration === teamGeneration) {
+  if (renew && res.status === 401 && !changingRoot() && generation === sessionGeneration && sentTeamGeneration === teamGeneration) {
     if (stage !== "refreshed" && !isScopedPane() && !fullPath.endsWith("/auth/refresh")) {
       const renewal = stage === "replayed" ? await presentRefreshToken("request") : await renewAfterRefusal(sentAt, "request");
-      if (generation === sessionGeneration && sentTeamGeneration === teamGeneration) {
-        if (renewal.kind === "superseded") return sendRequest<T>(fullPath, init, "replayed");
-        if (renewal.kind === "renewed") return sendRequest<T>(fullPath, init, "refreshed");
+      if (!changingRoot() && generation === sessionGeneration && sentTeamGeneration === teamGeneration) {
+        if (renewal.kind === "incomplete") throw new SessionRenewalUnavailableError(null);
+        if (renewal.kind === "restricted") throw new ApiError(403, "Restricted session", "restricted_session");
+        if (renewal.kind === "superseded") return sendRequest<T>(fullPath, send, "replayed", true);
+        if (renewal.kind === "renewed") return sendRequest<T>(fullPath, send, "refreshed", true);
         if (renewal.kind === "unavailable") throw new SessionRenewalUnavailableError(renewal.status);
         if (onUnauthorized) onUnauthorized();
       }
@@ -799,6 +857,9 @@ async function extractErrorDetail(res: Response): Promise<ExtractedErrorDetail> 
         typeof env.error_code === "string" && env.error_code
           ? env.error_code
           : undefined;
+      // Only the auth sender delivers a challenge to its dedicated form.
+      // Keep proof material out of generic request errors and cache entries.
+      if (errorCode === "mfa_required") return { message: "Additional proof is required.", errorCode };
       const envelope = body as Record<string, unknown>;
       // Quota/launch denial envelopes carry the human-readable copy in
       // `detail`; prefer it (with the short `error` token as a prefix)
@@ -818,6 +879,7 @@ async function extractErrorDetail(res: Response): Promise<ExtractedErrorDetail> 
       if (typeof env.message === "string" && env.message) {
         return { message: env.message, errorCode, body: envelope };
       }
+      if (errorCode) return { message: errorCode, errorCode, body: envelope };
     }
   } catch {
     // Not JSON — fall through to the raw text.
@@ -1424,7 +1486,7 @@ export async function getFileDependencyMetadata(
 export interface EffortCapabilities {
   supported: string[] | null;
   default: string;
-  source: "claw-registry" | "codex-cli" | "codex-fallback";
+  source: "claw-registry" | "acp-profile" | "codex-cli" | "codex-fallback";
 }
 
 export async function fetchEffortCapabilities(

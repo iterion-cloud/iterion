@@ -116,6 +116,12 @@ type GenerationOptions struct {
 	// tool in the conversation instead and fails the generation if none ran.
 	ForceInitialToolUse bool
 
+	// resumedToolResult marks the result completed by this invocation
+	// at resume (answered ask_user or successful exact dispatch), or the
+	// completed tool rounds of the conversation a run fork replays. It
+	// predates the new step budget but satisfies its grounding rule.
+	resumedToolResult bool
+
 	// SkipUserPromptSubmit suppresses the UserPromptSubmit hook fire for
 	// this call. Set by the claw backend on the harness's OWN re-ask
 	// passes (the tool-use nudge and the schema-recovery formatting pass):
@@ -280,6 +286,14 @@ type GenerationOptions struct {
 	// mid-stream — mirroring Claude Code CLI's queued-message
 	// semantics. Nil disables the inbox plumbing.
 	Inbox InboxHook
+
+	// OnInboxFailure observes an inbox failure the loop does not end the
+	// turn on: an acknowledgement (Consume) the store refused, or a drain
+	// between tool rounds that could not read the inbox to the end. Both
+	// leave their rows pending for the next boundary; the end-of-turn
+	// drain does not close the turn on an unreadable inbox
+	// (InboxUndrainedError). Nil drops the observation.
+	OnInboxFailure func(err error)
 
 	// Permission, when enabled, is the tool-permission gate evaluated
 	// before each tool executes (the anti-prompt-injection boundary).

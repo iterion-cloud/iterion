@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/identity"
 )
 
@@ -235,7 +236,14 @@ func (s *Service) CheckDerivation(ctx context.Context, presented Identity, mint 
 		}
 		return Derivation{}, fmt.Errorf("auth: %s from a credential of unknown kind %q", mint, presented.Credential)
 	}
-	u, err := s.standing(ctx, presented)
+	scope := resolvedLanding(ctx, presented)
+	if mint == ExercisePlatformAuthority {
+		scope = mfa.PlatformScope()
+	}
+	u, v, err := s.presentation(ctx, presented, scope, mfa.Check)
+	if err == nil && v.Restricted() {
+		return Derivation{}, ErrRestricted
+	}
 	if err != nil {
 		return Derivation{}, err
 	}
@@ -262,7 +270,8 @@ func (s *Service) CheckStanding(ctx context.Context, presented Identity) (identi
 	case CredentialDevMode:
 		return devModeDerivation(presented).User, nil
 	case CredentialAccessToken, CredentialPAT:
-		return s.standing(ctx, presented)
+		u, _, err := s.StandingFor(ctx, presented, "")
+		return u, err
 	case CredentialWSTicket:
 		return identity.User{}, fmt.Errorf("auth: a WS ticket minted by a WS ticket: %w", ErrTokenInvalid)
 	default:
@@ -311,6 +320,9 @@ func (s *Service) standing(ctx context.Context, presented Identity) (identity.Us
 	case CredentialPAT:
 		if presented.CredentialID == "" {
 			return identity.User{}, fmt.Errorf("auth: a personal access token credential that names no token: %w", ErrTokenInvalid)
+		}
+		if s.readPAT != nil {
+			return u, nil
 		}
 		if s.patState == nil {
 			return identity.User{}, errors.New("auth: no reader of personal access tokens is registered")

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"github.com/iterion-cloud/iterion/pkg/cloudsched"
 	"github.com/iterion-cloud/iterion/pkg/server/cloudpublisher"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -149,6 +150,7 @@ type Server struct {
 	// conflictWriteTimeout is the write deadline of a listing's response
 	// (ITERION_MERGE_CONFLICT_WRITE_TIMEOUT); 0 is none.
 	conflictWriteTimeout time.Duration
+	requestBodyTimeout   time.Duration
 	cfg                  Config
 	// extraOrigins are allowed environment origins resolved at construction.
 	extraOrigins           []string
@@ -240,6 +242,7 @@ type Server struct {
 	authSvc        *auth.Service
 	authLimiter    authRateLimiterBackend
 	signer         *auth.JWTSigner
+	studioAssets   fs.FS
 	oidcRegistry   *oidc.Registry
 	oidcStates     oidc.StateStore
 	desktopTickets desktopsso.Store
@@ -261,6 +264,8 @@ type Server struct {
 	oauthPending    secrets.OAuthPendingStore
 	webhookConfigs  webhooks.ConfigStore
 	webhookDeferred webhooks.DeferredLaunchStore
+	// webhookIssueLabels is the label memory of the issue lane (cfg.WebhookIssueLabels).
+	webhookIssueLabels webhooks.IssueLabelStore
 	// syncDebounce is the quiet window a synchronize-lane review launch
 	// waits for (ITERION_WEBHOOK_SYNC_DEBOUNCE; 0 = launch immediately).
 	syncDebounce      time.Duration
@@ -939,12 +944,13 @@ func (s *Server) connectorCatalogFor(tenantID string) connection.Catalog {
 // passes Port=0. Tests that construct Config{} directly previously got
 // 4891 by default; they now get a random port, which is what we want
 // to avoid cross-test bind conflicts.
-// runSocketDurationEnvVars are the run-socket lifetime and standing-period
+// runSocketDurationEnvVars are the request, run-socket lifetime and standing-period
 // knobs an operator may override with Go durations. An unparsable or
 // non-positive value is answered with the default — and NAMED at boot
 // (warnInvalidEnvDurations): the operator stated a value, and it is not
 // honoured.
 var runSocketDurationEnvVars = []string{
+	requestBodyTimeoutEnv,
 	"ITERION_RUN_WS_MAX_LIFETIME",
 	"ITERION_RUN_SHELL_MAX_LIFETIME",
 	"ITERION_RUN_SHELL_IDLE_TIMEOUT",
@@ -1037,6 +1043,7 @@ func New(cfg Config, logger *iterlog.Logger) *Server {
 		forgeProjSem:         make(chan struct{}, forgeProjectionSemCap),
 		authSvc:              cfg.AuthService,
 		signer:               cfg.AuthSigner,
+		studioAssets:         StaticFS,
 		oidcRegistry:         cfg.OIDCRegistry,
 		oidcStates:           cfg.OIDCStates,
 		desktopTickets:       cfg.DesktopTickets,
@@ -1056,6 +1063,7 @@ func New(cfg Config, logger *iterlog.Logger) *Server {
 		connectorIntakes:     cfg.ConnectorIntakes,
 		connectorPollers:     cfg.ConnectorPollers,
 		webhookDeferred:      cfg.WebhookDeferred,
+		webhookIssueLabels:   cfg.WebhookIssueLabels,
 		syncDebounce:         webhookSyncDebounceFromEnv(),
 		orgUsage:             cfg.OrgUsage,
 		orgDefaults:          cfg.OrgDefaults,
@@ -1107,6 +1115,7 @@ func New(cfg Config, logger *iterlog.Logger) *Server {
 	}
 	// The merge-conflict listings' own ceiling and write deadline: resolved
 	// from the environment once per process, apart from the DSL readings'.
+	s.requestBodyTimeout = envDurationOrDefault(requestBodyTimeoutEnv, defaultRequestBodyTimeout)
 	s.conflictAdmission, s.conflictWriteTimeout = conflictAdmissionFromEnv()
 	s.credUses = cfg.CredentialUses
 	s.forgeRoutingDefault, s.forgeRoutingDefaultErr = parseForgeRoutingDefault(os.Getenv(envForgeRoutingDefault))
@@ -1301,6 +1310,7 @@ func New(cfg Config, logger *iterlog.Logger) *Server {
 		}
 	}
 	s.hub = NewHub(logger)
+	s.hub.checkStanding = s.checkStanding
 	errtrack.Go("server.hub", s.hub.Run)
 	// File watcher is only meaningful in local mode where the studio
 	// SPA is editing files on disk that the server should hot-reload.

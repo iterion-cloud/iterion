@@ -3,6 +3,7 @@ package proc
 import (
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"testing"
 )
 
@@ -75,5 +76,85 @@ func TestInstallTierYieldsToTheEnvOverride(t *testing.T) {
 	defer restore()
 	if got := LocateIterionBinary(); got != envBin {
 		t.Fatalf("LocateIterionBinary() = %q, want the ITERION_BIN override %q", got, envBin)
+	}
+}
+
+// isExecutableFileOn decides, per platform, which file the resolver hands to a
+// subprocess spawn. Windows reports no permission bits, so there the extension
+// decides — and only a binary image (.exe, .com) qualifies, whatever PATHEXT
+// lists: a .bat or .cmd runs through cmd.exe, which re-parses the MCP or studio
+// client's arguments by its own quoting rules. Linux and darwin read the
+// execute bits.
+//
+// Mutations seen red: the Windows branch replaced by the permission-bit test
+// (the .exe/.EXE/.com rows read false, the 0755 .bat and .cmd rows true); ".cmd"
+// added to windowsBinaryImageExtensions (the .cmd rows read true).
+func TestIsExecutableFileOn(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name string, mode os.FileMode) string {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte("stub\n"), mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(p, mode); err != nil { // umask-proof
+			t.Fatal(err)
+		}
+		return p
+	}
+	exe := write("iterion.exe", 0o644)
+	exeUpper := write("upper.EXE", 0o644)
+	com := write("iterion.com", 0o644)
+	bat := write("iterion.bat", 0o755)
+	cmd := write("iterion.cmd", 0o755)
+	cmdUpper := write("upper.CMD", 0o755)
+	bare := write("iterion", 0o755)
+	plain := write("iterion-plain", 0o644)
+	folder := filepath.Join(dir, "folder.exe")
+	if err := os.Mkdir(folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(dir, "missing.exe")
+
+	for _, tc := range []struct {
+		goos, pathext, path string
+		want                bool
+	}{
+		// Windows, default PATHEXT (.COM;.EXE;.BAT;.CMD): binary images only.
+		{"windows", "", exe, true},
+		{"windows", "", exeUpper, true},
+		{"windows", "", com, true},
+		{"windows", "", bat, false},
+		{"windows", "", cmd, false},
+		{"windows", "", cmdUpper, false},
+		{"windows", "", bare, false},
+		{"windows", "", folder, false},
+		{"windows", "", missing, false},
+		// A custom PATHEXT is honoured, and still limited to .exe/.com.
+		{"windows", ".EXE", exe, true},
+		{"windows", ".EXE", com, false},
+		{"windows", "exe;.Com", com, true},
+		{"windows", ".CMD;.BAT", cmd, false},
+		{"windows", ".CMD;.BAT", bat, false},
+		{"windows", ".CMD;.EXE", cmdUpper, false},
+		{"windows", ".CMD;.EXE", exe, true},
+		// Linux and darwin: the execute bits decide, the extension does not.
+		{"linux", "", bare, true},
+		{"linux", "", cmd, true},
+		{"linux", "", exe, false},
+		{"linux", "", plain, false},
+		{"linux", "", folder, false},
+		{"linux", "", missing, false},
+		{"darwin", "", bare, true},
+		{"darwin", "", exe, false},
+		{"darwin", "", folder, false},
+	} {
+		if tc.goos != "windows" && goruntime.GOOS == "windows" {
+			continue // this host reports no execute bits to read
+		}
+		got := isExecutableFileOn(tc.goos, tc.pathext, tc.path)
+		if got != tc.want {
+			t.Errorf("isExecutableFileOn(%q, %q, %s) = %v, want %v", tc.goos, tc.pathext, filepath.Base(tc.path), got, tc.want)
+		}
 	}
 }

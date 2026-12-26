@@ -2,7 +2,9 @@ package pluginsource
 
 import (
 	"context"
-	"sync"
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
+	"github.com/iterion-cloud/iterion/pkg/internal/storekit"
+
 	"time"
 
 	"github.com/google/uuid"
@@ -10,7 +12,6 @@ import (
 
 // MemoryStore is an in-process Store for tests and local mode.
 type MemoryStore struct {
-	mu   sync.RWMutex
 	byID map[string]PluginSource
 }
 
@@ -18,12 +19,12 @@ func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{byID: make(map[string]PluginSource)}
 }
 
-func (m *MemoryStore) Create(_ context.Context, s PluginSource) error {
+func (m *MemoryStore) Create(ctx context.Context, s PluginSource) error {
 	if err := s.Validate(); err != nil {
 		return err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, release := m.actionView(ctx)
+	defer release()
 	// (tenant, name) is the identity an operator reasons about: two sources
 	// with the same name would race for the same registry directory.
 	for _, e := range m.byID {
@@ -40,9 +41,9 @@ func (m *MemoryStore) Create(_ context.Context, s PluginSource) error {
 	return nil
 }
 
-func (m *MemoryStore) Get(_ context.Context, id string) (PluginSource, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryStore) Get(ctx context.Context, id string) (PluginSource, error) {
+	m, release := m.actionView(ctx)
+	defer release()
 	s, ok := m.byID[id]
 	if !ok {
 		return PluginSource{}, ErrNotFound
@@ -50,12 +51,12 @@ func (m *MemoryStore) Get(_ context.Context, id string) (PluginSource, error) {
 	return s, nil
 }
 
-func (m *MemoryStore) Update(_ context.Context, s PluginSource) error {
+func (m *MemoryStore) Update(ctx context.Context, s PluginSource) error {
 	if err := s.Validate(); err != nil {
 		return err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, release := m.actionView(ctx)
+	defer release()
 	prev, ok := m.byID[s.ID]
 	if !ok {
 		return ErrNotFound
@@ -74,9 +75,9 @@ func (m *MemoryStore) Update(_ context.Context, s PluginSource) error {
 	return nil
 }
 
-func (m *MemoryStore) MarkDegraded(_ context.Context, tenantID, id, reason string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryStore) MarkDegraded(ctx context.Context, tenantID, id, reason string) error {
+	m, release := m.actionView(ctx)
+	defer release()
 	s, ok := m.byID[id]
 	if !ok || s.TenantID != tenantID {
 		return ErrNotFound
@@ -87,9 +88,9 @@ func (m *MemoryStore) MarkDegraded(_ context.Context, tenantID, id, reason strin
 	return nil
 }
 
-func (m *MemoryStore) ClearDegraded(_ context.Context, tenantID, id string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryStore) ClearDegraded(ctx context.Context, tenantID, id string) error {
+	m, release := m.actionView(ctx)
+	defer release()
 	s, ok := m.byID[id]
 	if !ok || s.TenantID != tenantID {
 		return ErrNotFound
@@ -99,9 +100,9 @@ func (m *MemoryStore) ClearDegraded(_ context.Context, tenantID, id string) erro
 	return nil
 }
 
-func (m *MemoryStore) Delete(_ context.Context, id string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryStore) Delete(ctx context.Context, id string) error {
+	m, release := m.actionView(ctx)
+	defer release()
 	if _, ok := m.byID[id]; !ok {
 		return ErrNotFound
 	}
@@ -123,12 +124,12 @@ func (m *MemoryStore) ListEnabledByTenant(ctx context.Context, tenantID string) 
 	return out, nil
 }
 
-func (m *MemoryStore) ListByTenant(_ context.Context, tenantID string) ([]PluginSource, error) {
+func (m *MemoryStore) ListByTenant(ctx context.Context, tenantID string) ([]PluginSource, error) {
 	if tenantID == "" {
 		return nil, ErrTenantMissing
 	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	m, release := m.actionView(ctx)
+	defer release()
 	var out []PluginSource
 	for _, s := range m.byID {
 		if s.TenantID == tenantID {
@@ -136,4 +137,10 @@ func (m *MemoryStore) ListByTenant(_ context.Context, tenantID string) ([]Plugin
 		}
 	}
 	return out, nil
+}
+
+func (m *MemoryStore) actionView(ctx context.Context) (*MemoryStore, func()) {
+	return credentialtx.View(ctx, credentialtx.SharedMemory(), m, func() *MemoryStore {
+		return &MemoryStore{byID: storekit.Snapshot(m.byID)}
+	}, func(v *MemoryStore) { m.byID = v.byID })
 }

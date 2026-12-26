@@ -51,11 +51,25 @@ type Opts struct {
 	// Mongo starts at "queued" because the runner pod claims the
 	// run asynchronously.
 	InitialStatus store.RunStatus
+	// StageStoppedDeletion writes, under the finished run id it is handed
+	// (created, with one event, by the row), the state a delete that stopped
+	// part-way leaves: the run's deletion marker or tombstone standing while
+	// the record and the event are still there. Each backend stages its own
+	// shape. Nil runs the DecidedDelete row without that leg.
+	StageStoppedDeletion func(ctx context.Context, t *testing.T, s store.RunStore, id string)
+	// DecidedDeleteHeld declares that a decided delete that meets the
+	// cleanup another decided delete claimed answers
+	// store.ErrRunDeletionHeld (the Mongo store's cleanup claim). Unset,
+	// every decided delete of a race that does not finish the deletion
+	// answers (false, nil): it waits for the deletion's locks and meets the
+	// complete tombstone (the filesystem store).
+	DecidedDeleteHeld bool
 }
 
 // RunWithOpts executes the full conformance suite with backend-
 // specific overrides.
 func RunWithOpts(t *testing.T, factory Factory, opts Opts) {
+	t.Run("UnacquiredGrantBirth", func(t *testing.T) { UnacquiredGrantBirth(t, factory(t)) })
 	t.Run("ExecutionCorrection", func(t *testing.T) { RunExecutionCorrectionConformance(t, factory) })
 	t.Run("AttemptSnapshots", func(t *testing.T) { AttemptSnapshots(t, factory(t)) })
 	t.Run("BirthIdentity", func(t *testing.T) { testBirthIdentity(t, factory(t)) })
@@ -92,6 +106,7 @@ func RunWithOpts(t *testing.T, factory Factory, opts Opts) {
 	t.Run("FinalContinuationDisarmsRetry", func(t *testing.T) { testFinalContinuationDisarmsRetry(t, factory(t)) })
 	t.Run("TombstoneRefusesWriters", func(t *testing.T) { testTombstoneRefusesWriters(t, factory(t)) })
 	t.Run("PausePointerLifecycle", func(t *testing.T) { testPausePointerLifecycle(t, factory(t)) })
+	t.Run("ModelEffects", func(t *testing.T) { testModelEffects(t, factory(t)) })
 	t.Run("ToolApprovalSpend", func(t *testing.T) { testToolApprovalSpend(t, factory(t)) })
 	t.Run("EventSeqMonotone", func(t *testing.T) { testEventSeqMonotone(t, factory(t)) })
 	t.Run("EventSeqUnderConcurrency", func(t *testing.T) { testEventSeqConcurrent(t, factory(t)) })
@@ -130,6 +145,7 @@ func RunWithOpts(t *testing.T, factory Factory, opts Opts) {
 	t.Run("OutputCorrectionStore", func(t *testing.T) { testOutputCorrectionStore(t, factory(t)) })
 	t.Run("WatcherCursorStore", func(t *testing.T) { testWatcherCursorStore(t, factory(t)) })
 	t.Run("DeleteRun", func(t *testing.T) { testDeleteRun(t, factory(t)) })
+	t.Run("DecidedDelete", func(t *testing.T) { testDecidedDelete(t, factory(t), opts) })
 	t.Run("BoundDeleteRefusesASuccessor", func(t *testing.T) { testBoundDeleteRefusesASuccessor(t, factory(t)) })
 	t.Run("RunLogStore", func(t *testing.T) { testRunLogStore(t, factory(t)) })
 	t.Run("TurnStore", func(t *testing.T) { testTurnStore(t, factory(t)) })

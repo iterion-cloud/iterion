@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/iterion-cloud/iterion/internal/gittest"
+	"github.com/iterion-cloud/iterion/internal/testfs"
 	"github.com/iterion-cloud/iterion/pkg/dsl/expr"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 	"github.com/iterion-cloud/iterion/pkg/forge"
@@ -95,17 +96,22 @@ import (
 // The mutants of the production bot that turn each one red are published
 // with the lane (the commit body); each subtest names its own.
 func TestDepUpdateGuardContinuityGuarantee_AdversarialForge(t *testing.T) {
+	t.Parallel()
 	for _, tool := range []string{"python3", "git", "bash"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skip(tool + " not on PATH")
 		}
 	}
 
+	// Each case owns its forge and repositories. Run cases in parallel,
+	// keeping the pushes and launches of each PR history in order.
+
 	// 1. Mutants: route `continuity -> security_audit when carry` or give the
 	// carry path a model node (the static walk and the drive stop short);
 	// map the carry edge's audited_sha from continuity.origin_sha (the
 	// carried status never lands on the new head).
 	t.Run("1 a pure rebase is carried with no model node, pinned to the new head", func(t *testing.T) {
+		t.Parallel()
 		w := newGtWorld(t, gtGate, gtCI)
 		x := w.bump(w.base0, "key20: v99")
 		w.push(x)
@@ -166,6 +172,7 @@ func TestDepUpdateGuardContinuityGuarantee_AdversarialForge(t *testing.T) {
 	// (the interleaved order paints a green over the hold).
 	for _, order := range []string{"hold first", "green first", "interleaved"} {
 		t.Run("2 a hold on any head of the change vetoes every later carry and repin/"+order, func(t *testing.T) {
+			t.Parallel()
 			w := newGtWorld(t, gtGate, gtCI)
 			x := w.bump(w.base0, "key20: v99")
 			w.push(x)
@@ -248,6 +255,7 @@ func TestDepUpdateGuardContinuityGuarantee_AdversarialForge(t *testing.T) {
 	// carries).
 	for _, tamper := range []string{"origin_at rejuvenated", "the hold's marker deleted", "a marker appended"} {
 		t.Run("3 an edited App review never yields a carry/"+tamper, func(t *testing.T) {
+			t.Parallel()
 			w := newGtWorld(t, gtGate, gtCI)
 			x := w.bump(w.base0, "key20: v99")
 			w.push(x)
@@ -296,6 +304,7 @@ func TestDepUpdateGuardContinuityGuarantee_AdversarialForge(t *testing.T) {
 		{"login": "acme-pat-user", "id": 777, "type": "User"},
 	} {
 		t.Run("4 a status another identity wrote is never a source/"+creator["login"].(string), func(t *testing.T) {
+			t.Parallel()
 			w := newGtWorld(t, gtGate, gtCI)
 			x := w.bump(w.base0, "key20: v99")
 			w.push(x)
@@ -321,6 +330,7 @@ func TestDepUpdateGuardContinuityGuarantee_AdversarialForge(t *testing.T) {
 	// cases carry); --unified=3 -> --unified=0 in the identity block (the
 	// conflict-resolving rebase carries).
 	t.Run("5 a change whose identity differs is never carried/a conflict-resolving rebase", func(t *testing.T) {
+		t.Parallel()
 		w := newGtWorld(t, gtGate, gtCI)
 		x := w.bump(w.base0, "key20: v99")
 		w.push(x)
@@ -351,6 +361,7 @@ func TestDepUpdateGuardContinuityGuarantee_AdversarialForge(t *testing.T) {
 		}},
 	} {
 		t.Run("5 a change whose identity differs is never carried/"+pair.name, func(t *testing.T) {
+			t.Parallel()
 			w := newGtWorld(t, gtGate, gtCI)
 			a := pair.a(w)
 			w.push(a)
@@ -370,6 +381,7 @@ func TestDepUpdateGuardContinuityGuarantee_AdversarialForge(t *testing.T) {
 	// merges it); drop the build term of post_feedback's republish_vetoed
 	// (the re-delivery rows re-publish a carried head nothing builds).
 	t.Run("6 a base that requires only the gate never merges nor arms a carried head", func(t *testing.T) {
+		t.Parallel()
 		w := newGtWorld(t, gtGate)
 		x := w.bump(w.base0, "key20: v99")
 		w.push(x)
@@ -490,6 +502,7 @@ func TestDepUpdateGuardContinuityGuarantee_AdversarialForge(t *testing.T) {
 	// ask_arming (the rebase row arms nothing).
 	for _, method := range []struct{ name, wire string }{{"squash", "SQUASH"}, {"rebase", "REBASE"}} {
 		t.Run("10 a head already gated re-publishes its own verdict, pinned to it, and arms/"+method.name, func(t *testing.T) {
+			t.Parallel()
 			w := newGtWorld(t, gtGate, gtCI)
 			x := w.bump(w.base0, "key20: v99")
 			w.push(x)
@@ -538,6 +551,7 @@ func TestDepUpdateGuardContinuityGuarantee_AdversarialForge(t *testing.T) {
 	// `if republishing:` branch ahead of it) — the green computed on X is
 	// carried onto Y.
 	t.Run("11 a re-publication never lands on a head it was not computed on", func(t *testing.T) {
+		t.Parallel()
 		w := newGtWorld(t, gtGate, gtCI)
 		x := w.bump(w.base0, "key20: v99")
 		w.push(x)
@@ -579,6 +593,7 @@ func TestDepUpdateGuardContinuityGuarantee_AdversarialForge(t *testing.T) {
 		{"no server record", "", false, false},
 	} {
 		t.Run("12 a verdict no record names this bot's is never carried nor re-published/"+forged.name, func(t *testing.T) {
+			t.Parallel()
 			w := newGtWorld(t, gtGate, gtCI)
 			x := w.bump(w.base0, "key20: v99")
 			w.push(x)
@@ -610,6 +625,7 @@ func TestDepUpdateGuardContinuityGuarantee_AdversarialForge(t *testing.T) {
 	// `payload["gate"]["derived_from"] = origin` line in post_feedback (the
 	// re-publication and the carry name no origin).
 	t.Run("13 a re-publication and a carry name their origin to the server", func(t *testing.T) {
+		t.Parallel()
 		w := newGtWorld(t, gtGate, gtCI)
 		x := w.bump(w.base0, "key20: v99")
 		w.push(x)
@@ -651,6 +667,7 @@ func TestDepUpdateGuardContinuityGuarantee_AdversarialForge(t *testing.T) {
 	// (the last head carries); drop the age term of post_feedback's
 	// withdrawal (the resumed run publishes).
 	t.Run("7 past carry_max_age_h from the original audit nothing is carried, however chained", func(t *testing.T) {
+		t.Parallel()
 		w := newGtWorld(t, gtGate, gtCI)
 		now := time.Now().UTC().Truncate(time.Second)
 		t0 := now.Add(-80 * time.Hour)
@@ -701,6 +718,7 @@ func TestDepUpdateGuardContinuityGuarantee_AdversarialForge(t *testing.T) {
 	// as its origin in post_feedback (the second hop's marker names Y);
 	// drop the early continuity-off exit (the /vetty run carries).
 	t.Run("9 a supply-chain hold is carried with no model node, red, and takes the arming down", func(t *testing.T) {
+		t.Parallel()
 		w := newGtWorld(t, gtGate, gtCI)
 		x := w.bump(w.base0, "key20: v99")
 		w.push(x)
@@ -763,6 +781,7 @@ func TestDepUpdateGuardContinuityGuarantee_AdversarialForge(t *testing.T) {
 	// rendered body or the output carries it); post a grant call without
 	// run_id (the gateway refuses it, recorded).
 	t.Run("8 the run holds no forge credential and reaches the forge through its grant alone", func(t *testing.T) {
+		t.Parallel()
 		w := newGtWorld(t, gtGate, gtCI)
 		x := w.bump(w.base0, "key20: v99")
 		w.push(x)
@@ -819,7 +838,7 @@ type gtWorld struct {
 
 func newGtWorld(t *testing.T, required ...string) *gtWorld {
 	t.Helper()
-	w := &gtWorld{t: t, wf: compilePlanPhaseBot(t, "dep-update-guard")}
+	w := &gtWorld{t: t, wf: readOnlyCatalogWorkflow(t, depUpdateGuardBot)}
 	w.f = &gtForge{t: t, required: map[string]bool{}, ci: map[string]map[string]any{},
 		statuses: map[string][]map[string]any{}}
 	w.f.setRequired(required...)
@@ -851,9 +870,7 @@ func newGtWorld(t *testing.T, required ...string) *gtWorld {
 	shim := t.TempDir()
 	w.argvLog = filepath.Join(t.TempDir(), "argv.log")
 	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + w.argvLog + "\nexec " + real + " \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(shim, "git"), []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testfs.WriteExecutable(t, filepath.Join(shim, "git"), []byte(script))
 	for _, kv := range gittest.Env() {
 		name := strings.ToUpper(strings.SplitN(kv, "=", 2)[0])
 		if strings.HasSuffix(name, "_PROXY") || name == "PATH" || strings.HasPrefix(name, "GIT_CONFIG_") {
@@ -975,9 +992,10 @@ func (w *gtWorld) launchUntilAt(head string, over map[string]any, pause string, 
 	t.Helper()
 	w.f.claim(head)
 	ws := filepath.Join(t.TempDir(), "ws")
-	gittest.Run(t, filepath.Dir(ws), "clone", "-q", "--no-tags", w.origin.dir, ws)
-	gittest.Run(t, ws, "config", "maintenance.auto", "false")
-	gittest.Run(t, ws, "config", "gc.auto", "0")
+	// Set the local configuration during clone and populate the worktree
+	// only once, at the exact head this launch must observe.
+	gittest.Run(t, filepath.Dir(ws), "clone", "-q", "--no-tags", "--no-checkout",
+		"--config", "maintenance.auto=false", "--config", "gc.auto=0", w.origin.dir, ws)
 	gittest.Run(t, ws, "checkout", "-q", "-B", gtBranch, head)
 	r := &gtRun{w: w, ws: ws, vars: map[string]any{}, out: map[string]map[string]any{},
 		stubs: map[string]map[string]any{}, clock: at, pause: pause}

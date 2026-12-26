@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { Suspense, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { currentSignIn, forgetSignIn } from "@/auth/signInAttempt";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 // The real App, AuthProvider, sign-in card and invitation view; only the
@@ -45,11 +46,17 @@ let calls: string[];
 let registered: unknown[];
 let lookup: () => Response | Promise<Response>;
 let signedIn: boolean;
+let deferred: Promise<Response> | undefined;
+let me: typeof identity & { restricted?: boolean; session_lineage?: string };
 let signupMode: "open" | "invite_only";
 // registerTeam is the active team the registration's session answers: the
 // invited team when the server honoured the invitation, a personal one when
 // an open sign-up registered without reading it.
 let registerTeam: string;
+// challengeRegistration makes the registration answer as the server does
+// for an invitation into a team whose requirement the fresh account's
+// mailbox meets: 403 mfa_required with a challenge, and no session.
+let challengeRegistration: boolean;
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 
@@ -57,24 +64,34 @@ beforeEach(() => {
   calls = [];
   registered = [];
   signedIn = false;
+  deferred = undefined;
+  me = identity;
   signupMode = "invite_only";
   registerTeam = "t9";
+  challengeRegistration = false;
   lookup = () => json(invitation);
   useServerInfoStore.setState({ info: { mode: "cloud" } as ServerInfo });
   vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
     const path = String(input).split("?")[0] ?? "";
     calls.push(`${init?.method ?? "GET"} ${path}`);
     if (path === "/api/server/info") return json({ auth_required: true, mode: "cloud" });
-    if (path === "/api/auth/me") return signedIn ? json(identity) : json({ error: "unauthorized" }, 401);
+    if (path === "/api/auth/me") return signedIn ? json(me) : json({ error: "unauthorized" }, 401);
     if (path === "/api/auth/refresh") return json({ error: "no refresh token" }, 401);
+    if (path === "/api/me/mfa/totp/begin") return json({ error_code: "step_up_required" }, 403);
     if (path === "/api/auth/providers") return json({ signup_mode: signupMode, providers: [] });
     if (path === "/api/auth/invitations/lookup") return lookup();
     if (path === "/api/auth/register") {
       registered.push(JSON.parse(String(init?.body)));
+      if (challengeRegistration) {
+        return json({ error: "auth: second factor required", error_code: "mfa_required", challenge: {
+          ticket: "registration-ticket", expires_at: new Date(Date.now() + 600_000).toISOString(), methods: ["email_otp"],
+          factors: [{ id: "mailbox", kind: "email_otp" }] } }, 403);
+      }
       signedIn = true;
       return json({ user, active_org_id: "o9", active_team_id: registerTeam, active_role: "member" });
     }
     if (path === "/api/auth/login") {
+      if (deferred) return deferred;
       signedIn = true;
       return json({ user, active_org_id: "o9", active_team_id: "t1", active_role: "member" });
     }
@@ -87,10 +104,14 @@ beforeEach(() => {
   }));
 });
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); forgetSignIn(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 function openLogin(search: string) {
-  window.history.replaceState({}, "", `/login${search}`);
+  openPage(`/login${search}`);
+}
+
+function openPage(url: string) {
+  window.history.replaceState({}, "", url);
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(<QueryClientProvider client={qc}><App /></QueryClientProvider>);
 }
@@ -139,6 +160,19 @@ describe("registering through an invitation link", () => {
     expect(calls).not.toContain("POST /api/auth/invitations/accept");
     expect(calls.filter((c) => c === "GET /api/auth/invitations/lookup")).toHaveLength(1);
     expect(screen.queryByText(/already accepted/i)).toBeNull();
+  }, 15000);
+
+  it("hands a challenged registration to the sign-in verification", async () => {
+    challengeRegistration = true;
+    openLogin(LINK);
+    const email = (await screen.findByPlaceholderText("Email", {}, { timeout: 6000 })) as HTMLInputElement;
+    await waitFor(() => expect(email.value).toBe("invitee@example.test"));
+    fireEvent.change(screen.getByPlaceholderText("Password"), { target: { value: "correct-horse" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create account" }));
+    await screen.findByRole("heading", { name: "Verify your sign-in" }, { timeout: 8000 });
+    expect(screen.getByRole("button", { name: "Send code" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Team page" })).toBeNull();
+    expect(calls).not.toContain("GET /api/auth/me/team/t9");
   }, 15000);
 
   it("shows a refused invitation instead of opening the form", async () => {
@@ -261,3 +295,77 @@ describe("registering without a link", () => {
     expect(calls).not.toContain("GET /api/auth/invitations/lookup");
   }, 15000);
 });
+
+it("forgets a pending primary on departure before a challenge arrives", async () => {
+  let answer!: (r: Response) => void;
+  deferred = new Promise(done => { answer = done; });
+  openLogin("");
+  fireEvent.change(await screen.findByPlaceholderText("Email", {}, { timeout: 6000 }), { target: { value: "u@example.test" } });
+  fireEvent.change(screen.getByPlaceholderText("Password"), { target: { value: "test" } });
+  fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+  await waitFor(() => expect(calls).toContain("POST /api/auth/login"));
+  cleanup();
+  await act(async () => { answer(json({ error_code: "mfa_required" }, 403)); });
+  await new Promise(resolve => setTimeout(resolve, 25));
+  expect(!!currentSignIn()).toBe(false);
+});
+
+it("keeps an SSO failure visible over a previous session", async () => {
+  signedIn = true;
+  openLogin("?sso_error=state_expired");
+  await waitFor(() => expect(calls).toContain("GET /api/auth/me"));
+  expect(await screen.findByText(/sign-in took too long/)).toBeTruthy();
+  expect(location.pathname).toBe("/login");
+  expect(location.search).toBe("");
+});
+
+it("ignores a successful primary after departure and reconciles the cookie", async () => {
+  let answer!: (r: Response) => void;
+  deferred = new Promise(done => { answer = done; });
+  openLogin("");
+  fireEvent.change(await screen.findByPlaceholderText("Email", {}, { timeout: 6000 }), { target: { value: "u@example.test" } });
+  fireEvent.change(screen.getByPlaceholderText("Password"), { target: { value: "test" } });
+  fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+  await waitFor(() => expect(calls).toContain("POST /api/auth/login"));
+  await act(async () => { window.history.pushState({}, "", "/auth/forgot-password"); });
+  signedIn = true;
+  await act(async () => { answer(json(identity)); });
+  await waitFor(() => expect(calls.slice(calls.indexOf("POST /api/auth/login"))).toContain("GET /api/auth/me"));
+  expect(location.pathname).toBe("/auth/forgot-password");
+});
+
+it.each([
+  { path: "/invitations/accept?token=inv-1", label: "Join Nine" },
+  { path: "/cli-auth?state=inv-1&redirect_uri=http://localhost", label: "Authorize" },
+].flatMap(route => [false, true].map(stepUp => ({ ...route, stepUp }))))(
+  "keeps a restricted action in its original tab for $label (step-up $stepUp)", async ({ path, label, stepUp }) => {
+    signedIn = true;
+    me = { ...identity, restricted: true, session_lineage: "limited" };
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    openPage(path);
+    const target = location.href;
+    if (stepUp) {
+      fireEvent.click(await screen.findByRole("button", { name: "Add authenticator" }, { timeout: 6000 }));
+      const dialog = await screen.findByRole("dialog", { name: /Fresh proof/ });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Sign in again" }));
+    } else {
+      fireEvent.click(await screen.findByRole("button", { name: "Sign in again" }, { timeout: 6000 }));
+    }
+    expect(open).toHaveBeenCalledWith("/login?reauth=1", "_blank", "noopener,noreferrer");
+    expect(location.href).toBe(target);
+    expect(JSON.stringify(sessionStorage).includes("inv-1")).toBe(false);
+    expect(JSON.stringify(localStorage).includes("inv-1")).toBe(false);
+    me = { ...identity, user: { ...user, id: "another" }, session_lineage: "changed" };
+    const check = () => fireEvent.click(screen.getByRole("button", { name: "Check sign-in" }));
+    check();
+    expect(await screen.findByText(/Sign in with the original account/)).toBeTruthy();
+    expect(calls.some(c => c.includes("/invitations/"))).toBe(false);
+    expect(screen.queryByRole("button", { name: label })).toBeNull();
+    me = { ...identity, session_lineage: "full" };
+    check();
+    expect(await screen.findByRole("button", { name: label }, { timeout: 6000 })).toBeTruthy();
+    expect(location.href).toBe(target);
+    expect(calls.filter(c => c.startsWith("POST "))).toEqual(stepUp ? ["POST /api/me/mfa/totp/begin"] : []);
+  },
+  15000,
+);

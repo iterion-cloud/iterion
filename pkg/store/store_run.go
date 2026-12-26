@@ -50,21 +50,6 @@ func (s *FilesystemRunStore) CreateChildRun(ctx context.Context, id, workflowNam
 	return s.CreateRunWithValueFormat(ctx, RunCreateSpec{ID: id, WorkflowName: workflowName, ParentRunID: parentRunID, Inputs: inputs, Format: LegacyValueFormat})
 }
 
-// CreateQueuedRun persists a new run with status "queued" — the state
-// the pipeline board renders in its TODO lane while the run waits for a
-// local concurrency slot. It mirrors CreateRun's exclusive-create
-// contract (a reused run ID fails) but additionally stamps the file path
-// and bot id so the local scheduler can compile + start the run later,
-// and the board can render a meaningful card, without an in-memory
-// launch spec. The engine's runResolveDoc transitions the doc
-// queued→running on pickup, so no engine change is needed to start it.
-//
-// Implements store.QueuedRunCreator (filesystem-only; cloud stores
-// already create runs queued via CreateRun).
-func (s *FilesystemRunStore) CreateQueuedRun(ctx context.Context, id, workflowName, filePath, botID string, inputs map[string]any) (*Run, error) {
-	return s.CreateRunWithValueFormat(ctx, RunCreateSpec{ID: id, WorkflowName: workflowName, FilePath: filePath, BotID: botID, Inputs: inputs, Status: RunStatusQueued, Format: LegacyValueFormat})
-}
-
 // SaveRun persists the run metadata to disk. Protected by mu so it
 // cannot race against UpdateRunStatus / SaveCheckpoint / WriteArtifact
 // — two runners reconciling the same orphan via RecoverFinalize, or a
@@ -125,6 +110,7 @@ func (s *FilesystemRunStore) SaveRun(ctx context.Context, r *Run) error {
 		// bookkeeping. Mongo keeps it off r too, except a live merge
 		// claim, which it adopts onto r.
 		rr := *r
+		rr.PendingModelEffects = persisted.PendingModelEffects
 		rr.SpentToolApprovals = persisted.SpentToolApprovals
 		rr.UnresolvedToolApproval = persisted.UnresolvedToolApproval
 		rr.ToolApprovalClaim = nil
@@ -224,6 +210,7 @@ func (s *FilesystemRunStore) SaveRun(ctx context.Context, r *Run) error {
 	// failure code is its own and lands, and writeRunLockedContext gives it a
 	// fresh execution epoch.
 	rr := *r
+	rr.PendingModelEffects = nil
 	rr.SpentToolApprovals = nil
 	rr.UnresolvedToolApproval = ""
 	rr.ToolApprovalClaim = nil
@@ -268,7 +255,7 @@ func (s *FilesystemRunStore) PatchRunBudgetOverrides(ctx context.Context, runID 
 // the caller didn't account for (its own follow-up writeRun would
 // then race the persisted state against its own in-memory copy).
 func (s *FilesystemRunStore) loadRunRawContext(ctx context.Context, id string) (*Run, error) {
-	if err := sanitizePathComponent("run ID", id); err != nil {
+	if err := filesystemRunIDRefusal(id); err != nil {
 		return nil, err
 	}
 	p := s.runJSONPath(id)
@@ -511,7 +498,7 @@ func (s *FilesystemRunStore) ClaimResumeWithCodemodeQuota(ctx context.Context, i
 		return nil, err
 	}
 	defer unlock()
-	if r.Status != claim.ExpectedStatus {
+	if r.Status != claim.ExpectedStatus || len(r.PendingModelEffects) != 0 {
 		return nil, nil
 	}
 	if (fenced || claim.ExpectedStatus != RunStatusQueued) && r.CASVersion != claim.ExpectedVersion {
@@ -542,7 +529,11 @@ func (s *FilesystemRunStore) ClaimResumeWithCodemodeQuota(ctx context.Context, i
 		}
 	}
 	if claim.PauseHandoff != nil {
+		// The handoff retains the original answer across setup failures.
+		// Arm the model effect only when the delegate is ready to run.
 		r.ResumePauseHandoff = claim.PauseHandoff
+	} else {
+		reserveModelResume(ctx, r)
 	}
 	transitionRunStatus(r, RunStatusRunning, "", RunOutcomeMeta{})
 	var expectedEpoch *string
@@ -665,22 +656,23 @@ func (s *FilesystemRunStore) UpdateRunMergeIf(ctx context.Context, id string, up
 // UpdateRunOutcome is the typed status transition (see store.RunStore):
 // UpdateRunStatusIf plus the outcome metadata persisted atomically.
 func (s *FilesystemRunStore) UpdateRunOutcome(ctx context.Context, id string, status RunStatus, runErr string, meta RunOutcomeMeta, expectedFrom []RunStatus) (bool, error) {
-	return s.updateRunOutcome(ctx, id, status, runErr, meta, expectedFrom, nil)
+	changed, _, err := s.updateRunOutcome(ctx, id, status, runErr, meta, expectedFrom, nil)
+	return changed, err
 }
-func (s *FilesystemRunStore) UpdateRunOutcomeIf(ctx context.Context, id string, expected RunOutcomeExpectation, status RunStatus, runErr string, meta RunOutcomeMeta, expectedFrom []RunStatus) (bool, error) {
+func (s *FilesystemRunStore) UpdateRunOutcomeIf(ctx context.Context, id string, expected RunOutcomeExpectation, status RunStatus, runErr string, meta RunOutcomeMeta, expectedFrom []RunStatus) (bool, string, error) {
 	if err := expected.Validate(); err != nil {
-		return false, err
+		return false, "", err
 	}
 	return s.updateRunOutcome(ctx, id, status, runErr, meta, expectedFrom, &expected)
 }
-func (s *FilesystemRunStore) updateRunOutcome(ctx context.Context, id string, status RunStatus, runErr string, meta RunOutcomeMeta, expectedFrom []RunStatus, expected *RunOutcomeExpectation) (bool, error) {
+func (s *FilesystemRunStore) updateRunOutcome(ctx context.Context, id string, status RunStatus, runErr string, meta RunOutcomeMeta, expectedFrom []RunStatus, expected *RunOutcomeExpectation) (bool, string, error) {
 	r, unlock, err := s.lockExistingRunMetadata(ctx, id)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	defer unlock()
 	if (expected != nil && !expected.Matches(r)) || !MatchesExactQueuedAt(r.QueuedAt, meta.ExactQueuedAt) {
-		return false, nil
+		return false, "", nil
 	}
 	if len(expectedFrom) > 0 {
 		matched := false
@@ -691,18 +683,18 @@ func (s *FilesystemRunStore) updateRunOutcome(ctx context.Context, id string, st
 			}
 		}
 		if !matched {
-			return false, nil
+			return false, "", nil
 		}
 	}
 	// A cancel cannot prove that an undecided command stopped. Keep its
 	// failure and checkpoint atomically, including when the caller read running.
 	if status == RunStatusCancelled && r.FailureCode == FailureAmbiguousEffect {
-		return false, nil
+		return false, "", nil
 	}
 	if err := s.applyStatusTransitionOutcome(ctx, r, status, runErr, meta); err != nil {
-		return false, err
+		return false, "", err
 	}
-	return true, nil
+	return true, r.ExecutionEpoch, nil
 }
 
 // FailQueuedRunIfAttempt atomically fails only the queue attempt represented
@@ -762,7 +754,7 @@ func (s *FilesystemRunStore) flipToQueued(ctx context.Context, id string, from R
 		return QueuedFlip{}, false, err
 	}
 	defer unlock()
-	if r.Status != from || (r.UnresolvedToolApproval != "" && !acknowledged) || (version != nil && r.CASVersion != *version) {
+	if r.Status != from || len(r.PendingModelEffects) != 0 || (r.UnresolvedToolApproval != "" && !acknowledged) || (version != nil && r.CASVersion != *version) {
 		return QueuedFlip{}, false, nil
 	}
 	marker := NextQueuedAt(at, r.QueuedAt)
@@ -856,6 +848,9 @@ func (s *FilesystemRunStore) transitionQueuedAttempt(ctx context.Context, id str
 		return false, err
 	}
 	defer unlock()
+	if to == RunStatusRunning && len(r.PendingModelEffects) != 0 {
+		return false, nil
+	}
 	if r.Status != RunStatusQueued || !MatchesExactQueuedAt(r.QueuedAt, meta.ExactQueuedAt) || (meta.ExactQueuedAt.IsZero() && newerQueuedAttempt(r, publishedAt)) {
 		return false, nil
 	}
@@ -1042,6 +1037,9 @@ func (s *FilesystemRunStore) SaveCheckpoint(ctx context.Context, id string, cp *
 	if err != nil {
 		return err
 	}
+	if !consumeModelEffect(ctx, r, cp) {
+		return ErrRunConflict
+	}
 	// Same pointer discipline as the transition tail: a checkpoint
 	// carrying interaction evidence may only land while the run's
 	// status carries it (CarriesPausePointer) — otherwise a stale
@@ -1081,6 +1079,9 @@ func (s *FilesystemRunStore) PauseRun(ctx context.Context, id string, cp *Checkp
 	if err != nil {
 		return err
 	}
+	if !consumeModelEffect(ctx, r, cp) {
+		return ErrRunConflict
+	}
 	r.Checkpoint = cp
 	r.Status = RunStatusPausedWaitingHuman
 	r.ToolApprovalClaim = nil
@@ -1107,7 +1108,7 @@ func (s *FilesystemRunStore) PauseRun(ctx context.Context, id string, cp *Checkp
 	r.FailureCode = ""
 	r.FinishedAt = nil
 	r.UpdatedAt = time.Now().UTC()
-	return s.writeRunLockedContext(ctx, r, false, nil)
+	return s.writeRunLockedWithNextEpoch(ctx, r, false, nil, ModelBranchPauseEpoch(ctx))
 }
 
 // failRunCheckpointed is the shared body of FailRunResumable and
@@ -1699,6 +1700,9 @@ func (s *FilesystemRunStore) writeRunLockedWithNextEpoch(ctx context.Context, r 
 		return fmt.Errorf("store: run %s: %w", r.ID, ErrRunConflict)
 	}
 	if current == nil {
+		if r.ExecutionGrantEpoch != "" {
+			return fmt.Errorf("store: run %s carries an execution grant before acquisition: %w", r.ID, ErrRunConflict)
+		}
 		// Past the conflict checks, a write that finds no run is at version 0
 		// with no expected epoch: it births one, as Mongo's insert-only
 		// upsert does. The birth policy is read here, under the store lock
@@ -1714,6 +1718,7 @@ func (s *FilesystemRunStore) writeRunLockedWithNextEpoch(ctx context.Context, r 
 	next.BirthID = NewRunBirthID()
 	if current != nil {
 		next.BirthID = current.BirthID
+		next.ExecutionGrantEpoch = current.ExecutionGrantEpoch
 	}
 	next.FormatVersion = preservedFormat
 	next.CASVersion++
@@ -1725,6 +1730,11 @@ func (s *FilesystemRunStore) writeRunLockedWithNextEpoch(ctx context.Context, r 
 		} else if acquire || current.Status != next.Status || next.Status == RunStatusQueued && !sameExecutionTime(current.QueuedAt, next.QueuedAt) {
 			next.ExecutionEpoch = NewExecutionEpoch()
 		}
+	}
+	if acquire {
+		next.ExecutionGrantEpoch = next.ExecutionEpoch
+	} else if claim, ok := ResumeExecutionClaimFromContext(ctx); ok && nextEpoch != "" && claim.NextEpoch == nextEpoch {
+		next.ExecutionGrantEpoch = next.ExecutionEpoch
 	}
 
 	data, err := marshalRunValueJSON(ctx, &next)

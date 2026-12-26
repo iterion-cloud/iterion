@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"path"
 	"sort"
 	"strings"
@@ -38,7 +39,7 @@ type ImportStrategy string
 const (
 	ImportSkip      ImportStrategy = "skip"      // default: never overwrite
 	ImportOverwrite ImportStrategy = "overwrite" // replace (new revision)
-	ImportRename    ImportStrategy = "rename"    // write under "<base>.import.<ext>"
+	ImportRename    ImportStrategy = "rename"    // keep both, numbering copies from .import.2
 )
 
 // ImportSummary reports what an import did.
@@ -131,6 +132,23 @@ func ExportSpace(ctx context.Context, store MemoryStore, ref SpaceRef, w io.Writ
 // path-clamped WriteDocument, so a malicious "../" entry is rejected by
 // the adapter. Bodies containing literal secret shapes are rejected.
 func ImportSpace(ctx context.Context, store MemoryStore, ref SpaceRef, r io.Reader, strategy ImportStrategy) (ImportSummary, error) {
+	return ImportSpaceWithWriter(ctx, store, ref, r, strategy, func(ctx context.Context, _ int, _ string, in DocumentInput) error {
+		_, err := store.WriteDocument(ctx, ref, in)
+		return err
+	})
+}
+
+// ImportDocument writes one validated entry. Index is zero-based among
+// documents in the input archive, including entries skipped on a retry.
+// Source is the original path, independent of collision-driven renames.
+type ImportDocument func(ctx context.Context, index int, source string, in DocumentInput) error
+
+// ImportSpaceWithWriter shares the streaming decoder and validation with
+// ImportSpace while letting the caller transact each document separately.
+func ImportSpaceWithWriter(ctx context.Context, store MemoryStore, ref SpaceRef, r io.Reader, strategy ImportStrategy, write ImportDocument) (ImportSummary, error) {
+	if write == nil {
+		return ImportSummary{}, errors.New("import: missing document writer")
+	}
 	if strategy == "" {
 		strategy = ImportSkip
 	}
@@ -173,24 +191,70 @@ func ImportSpace(ctx context.Context, store MemoryStore, ref SpaceRef, r io.Read
 			return sum, &ErrSecretInExport{Path: rel, Reason: "import source " + reason}
 		}
 
+		index := sum.Imported + sum.Skipped
 		dst := rel
-		if _, err := store.ReadDocument(ctx, ref, rel); err == nil {
-			switch strategy {
-			case ImportSkip:
+		switch strategy {
+		case ImportSkip:
+			if _, err := store.ReadDocument(ctx, ref, rel); err == nil {
 				sum.Skipped++
 				continue
-			case ImportRename:
-				ext := path.Ext(rel)
-				dst = strings.TrimSuffix(rel, ext) + ".import" + ext
-				sum.Renamed++
+			} else if !errors.Is(err, ErrDocNotFound) {
+				return sum, fmt.Errorf("import check %q: %w", rel, err)
+			}
+		case ImportRename:
+			dst, err = importDestination(ctx, store, ref, rel)
+			if err != nil {
+				return sum, err
 			}
 		}
-		if _, err := store.WriteDocument(ctx, ref, DocumentInput{Path: dst, Content: body, UpdatedBy: "import"}); err != nil {
+		in := DocumentInput{
+			Path: dst, Content: body, UpdatedBy: "import",
+			CreateOnly: strategy == ImportRename || strategy == ImportSkip,
+		}
+		if err := write(ctx, index, rel, in); err != nil {
+			// A writer can win after the lookup. Only skip treats that
+			// conflict as a successful decision to keep the winning copy.
+			if strategy == ImportSkip && errors.Is(err, fs.ErrExist) {
+				if _, readErr := store.ReadDocument(ctx, ref, rel); readErr != nil {
+					return sum, fmt.Errorf("import check %q after conflict: %w", rel, readErr)
+				}
+				sum.Skipped++
+				continue
+			}
 			return sum, fmt.Errorf("import write %q: %w", dst, err)
+		}
+		if dst != rel {
+			sum.Renamed++
 		}
 		sum.Imported++
 	}
 	return sum, nil
+}
+
+// importDestination chooses the first free name. Only ErrDocNotFound
+// proves absence. CreateOnly checks again at publication, including when
+// the original name was free but a concurrent writer then took it.
+func importDestination(ctx context.Context, store MemoryStore, ref SpaceRef, source string) (string, error) {
+	ext := path.Ext(source)
+	base := strings.TrimSuffix(source, ext) + ".import"
+	candidate := source
+	for n := 1; ; n++ {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		_, err := store.ReadDocument(ctx, ref, candidate)
+		if errors.Is(err, ErrDocNotFound) {
+			return candidate, nil
+		}
+		if err != nil {
+			return "", fmt.Errorf("import check %q: %w", candidate, err)
+		}
+		if n == 1 {
+			candidate = base + ext
+		} else {
+			candidate = fmt.Sprintf("%s.%d%s", base, n, ext)
+		}
+	}
 }
 
 func writeTarFile(tw *tar.Writer, name string, body []byte) error {

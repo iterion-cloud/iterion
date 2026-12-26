@@ -23,3 +23,31 @@ it("shows a schema mismatch as a warning with field names", () => {
   expect(preview).toContain("schema=verdict");
   expect(preview).toContain("fields=ok,reason");
 });
+
+it("surfaces the credential provenance stamped by the funding route", () => {
+  const keyFingerprint = "0123456789abcdef";
+  const keyPreview = previewData({
+    model: "acp/gpt-5.4",
+    credential_channel: "run key",
+    credential_slot: "openai",
+    credential_fingerprint: keyFingerprint,
+  });
+  expect(keyPreview).toContain("credential_channel=run key");
+  expect(keyPreview).toContain("credential_slot=openai");
+  expect(keyPreview).toContain("credential_fingerprint=01234567");
+  expect(keyPreview).not.toContain(keyFingerprint);
+  const accountFingerprint = "account:anthropic:" + "0123456789abcdef".repeat(4);
+  const accountPreview = previewData({
+    credential_channel: "run forfait",
+    credential_slot: "anthropic",
+    credential_fingerprint: accountFingerprint,
+  });
+  expect(accountPreview).toContain("credential_fingerprint=01234567");
+  expect(accountPreview).not.toContain("account:anthropic:");
+  const redacted = previewData({
+    credential_channel: "pinned key",
+    credential_slot: "anthropic",
+  });
+  expect(redacted).toContain("credential_channel=pinned key");
+  expect(redacted).not.toContain("credential_fingerprint");
+});

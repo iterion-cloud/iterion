@@ -102,6 +102,8 @@ func (c *compiler) validatePermissionRules(w *Workflow) {
 	c.checkShellClassCoverage(w)
 	c.checkRulesWithoutToolSurface(w)
 	c.checkCodemodeUnderPermissionGate(w)
+	c.checkAllowRulesWhoseScopeClimbs(w)
+	c.checkAllowRulesWhoseScopeOpensNothing(w)
 
 	// An unresolvable mode makes every reachability verdict below rest on a
 	// run that cannot start. C110 is what the author must fix first; C111
@@ -655,6 +657,158 @@ func (c *compiler) checkCodemodeUnderPermissionGate(w *Workflow) {
 				nn.NodeKind().String(), nn.NodeID(), mode)
 		}
 	}
+}
+
+// checkAllowRulesWhoseScopeClimbs warns (C362) on an allow rule whose
+// argument scope is a pattern spelling a climb — `Read(../shared/**)`, the
+// same under an absolute root. #2918 fails the gate closed on a climbing
+// spelling: the opening side never rewrites a rule's text and offers a
+// pattern no path spelling that carries a `..` segment, because the text of
+// a climbing spelling names a directory the file it names is not under. Such
+// a row reads as a grant over a tree and cannot open it, silently, under
+// whatever arms the gate — the defect is the row, not the mode (the reach
+// C351 takes; an inert list is C111's verdict, and this row stays broken the
+// day --permission arms it). On a path tool the row opens nothing at all; on
+// a search tool its climb is never read as the root, though a search PATTERN
+// spelling the scope as text can still meet it — which is why the message
+// says the rule cannot open the tree it names, not that it opens nothing.
+// The verdict is the gate's own: every row goes through
+// permission.RuleScopeClimbs, which parses with the rule grammar Evaluate
+// matches with and applies the same readings the opening side withholds
+// spellings with — one re-derived here from rule text would drift from it.
+// A deny or an ask written against the climb itself keeps biting (the
+// closing side reads every spelling), so only allow lists are read; the
+// closing kinds keep their rows. Nor is a row named that can meet no
+// candidate with or without the climb (a quoted scope, a bare scope on an
+// MCP tool): the hint would not be its fix — they are
+// checkAllowRulesWhoseScopeOpensNothing's, as C363.
+//
+// Warned once per row, at the site that declares it: the message names the
+// rule, and the fix is the author's spelling to choose.
+func (c *compiler) checkAllowRulesWhoseScopeClimbs(w *Workflow) {
+	const why = " — the gate never reads a `..` segment as a path (#2918 offers a pattern no path spelling that carries one), so the rule cannot open the tree it names; write the scope from its own root, with no `..`: `shared/**` under the workspace (`path:shared/**` for a search's root), or `/srv/shared/**` for a tree outside it"
+	for _, raw := range workflowRulesOfKind(w, "allow") {
+		if permission.RuleScopeClimbs(raw) {
+			c.warnfAtProperty(DiagAllowRuleScopeClimbs, "workflow", w.Name, "allow",
+				"workflow %q: allow rule %q spells a climb in its scope"+why, w.Name, raw)
+		}
+	}
+	for _, n := range w.Nodes {
+		nn, ok := n.(LLMNode)
+		if !ok {
+			continue
+		}
+		for _, raw := range nn.GetPermissionAllow() {
+			if permission.RuleScopeClimbs(raw) {
+				c.warnfAtProperty(DiagAllowRuleScopeClimbs, nn.NodeKind().String(), nn.NodeID(), "allow",
+					"%s %q: allow rule %q spells a climb in its scope"+why, nn.NodeKind().String(), nn.NodeID(), raw)
+			}
+		}
+	}
+}
+
+// checkAllowRulesWhoseScopeOpensNothing warns (C363) on an allow rule whose
+// scope is a spelling the gate's opening side offers no candidate of its
+// tool — the row reads as a grant and opens nothing, with or without a
+// climb: a quoted scope (`Read("shared/**")`), `path:` on a tool that is no
+// search (`Read(path:shared/**)`), a WebFetch host spelled with a path
+// (`WebFetch(domain:example.com/**)`), otherwise than the fetcher reads it
+// (`WebFetch(domain:Example.com)`) or refused by it, a scope naming no
+// `name=value` on an MCP tool (`mcp__fs__read(shared/**)`). C362 names the
+// climb and stays silent on these — its remedy would not fix them — so each
+// gets its own words here (#4660); a row carrying both defects gets both
+// warnings. The verdict is the gate's own: every row goes through
+// permission.RuleScopeOpensNothing, which parses with the rule grammar
+// Evaluate matches with and reads each family the way summarize offers its
+// candidates; the spelling it hands back as the fix is one the gate honours.
+// A scope the gate reads as text is never named — a shell command, a search
+// query, a search's PATTERN: whatever it holds can be met; nor is one the
+// gate can meet as sent — a URL, a value holding a quote inside it. As with
+// C362, only allow lists are read: a deny or an ask meets more candidates
+// than an allow, so a scope inert here can still bite there.
+//
+// Warned once per row, at the site that declares it.
+func (c *compiler) checkAllowRulesWhoseScopeOpensNothing(w *Workflow) {
+	for _, raw := range workflowRulesOfKind(w, "allow") {
+		if why, named := scopeOpensNothing(raw); named {
+			c.warnfAtProperty(DiagAllowRuleScopeOpensNothing, "workflow", w.Name, "allow",
+				"workflow %q: allow rule %q reads as a grant and opens nothing but a call that repeats its own misspelling%s", w.Name, raw, why)
+		}
+	}
+	for _, n := range w.Nodes {
+		nn, ok := n.(LLMNode)
+		if !ok {
+			continue
+		}
+		for _, raw := range nn.GetPermissionAllow() {
+			if why, named := scopeOpensNothing(raw); named {
+				c.warnfAtProperty(DiagAllowRuleScopeOpensNothing, nn.NodeKind().String(), nn.NodeID(), "allow",
+					"%s %q: allow rule %q reads as a grant and opens nothing but a call that repeats its own misspelling%s", nn.NodeKind().String(), nn.NodeID(), raw, why)
+			}
+		}
+	}
+}
+
+// scopeOpensNothing is the gate's verdict on one row, worded for C363: why
+// the scope opens nothing, and the spelling that opens where the gate hands
+// one back. The gate names the misspelling and the family; these are its
+// remedy's words. A row may carry a climb beside its misspelling — behind a
+// `path:`, inside a quoted scope: C363's hint then hands back no path (the
+// predicate's Climbs says so), and names the climb's remedy itself where C362
+// reads none — the fix of one defect is never another's. A quoted scope is
+// offered without its quotes only as a fix or as a climb's: where the gate
+// hands no spelling back — a host spelled in part, an empty scope — the
+// words say it, and send the author to no second dead spelling.
+func scopeOpensNothing(raw string) (why string, named bool) {
+	inert, named := permission.RuleScopeOpensNothing(raw)
+	if !named {
+		return "", false
+	}
+	tool, fix := raw[:strings.IndexByte(raw, '(')], ""
+	if inert.Fix != "" {
+		fix = ": `" + inert.Fix + "`"
+	}
+	climb := "" // the path the scope names spells a climb, and no path is handed back
+	if inert.Climbs {
+		climb = " — and the path it names spells a climb, which opens nothing either: write the scope from its root, with no `..`"
+	}
+	switch inert.Why {
+	case permission.ScopeQuoted:
+		why = " — a quote at an end of the scope is part of the pattern's text, and no path, host, URL or argument a call is meant to open begins or ends with one"
+		switch {
+		case inert.Climbs, inert.Fix != "":
+			// The scope without them opens the call, or is named again — with its climb.
+			why += "; write the scope without them" + fix + climb
+		case inert.HostInPart:
+			// Not read: a partial host is honoured or dead, and the gate names neither here.
+			why += "; and the scope without them spells a host only in part — a wildcard in it —, which this warning does not read further: if that is not what you meant, name the host whole (`domain:example.com`) or the URL (`https://example.com/**`)"
+		default:
+			why += "; and the scope without them is empty: name the scope the rule should grant"
+		}
+	case permission.ScopeAlienDimension:
+		switch {
+		case strings.HasPrefix(inert.Scope, "domain:"):
+			why = " — `domain:` names a WebFetch host, and " + tool + " offers no such dimension"
+		case inert.Tool == "webfetch":
+			why = " — `path:` names a search's root; " + tool + " reads a URL (`https://example.com/x/**`) or a host (`domain:example.com`), never a path"
+		case inert.Joined:
+			why = " — `path:` names a search's root; the gate reads an MCP tool's call as its `name=value` arguments" + fix + climb
+		default:
+			why = " — `path:` names a search's root (Grep, Glob, workspace_grep); " + tool + " reads the path itself" + fix + climb
+		}
+	case permission.ScopeHostWithPath:
+		why = " — a host has no path: name the URL (`https://example.com/x/**`) or the host (`domain:example.com`)"
+		if fix != "" {
+			why = " — a host has no path; name the host alone" + fix + ", or the URL (`https://example.com/x/**`)"
+		}
+	case permission.ScopeHostSpelledOtherwise:
+		why = " — the gate offers a host as the fetcher reads it, and the fetcher does not read this spelling" + fix
+	case permission.ScopeHostRefused:
+		why = " — the fetcher refuses this host as written — its port is no number, or it holds a character no domain may; write the host as a URL names it: `domain:example.com`, `domain:example.com:8443`, `domain:[::1]`"
+	case permission.ScopeBareOnJoinedArguments:
+		why = " — the gate reads this tool's call as its `name=value` arguments, and a scope with no `=` names none: name the argument, as `path=shared/**` names `path`"
+	}
+	return why, true
 }
 
 // CodemodeToolName is the tool the claw route registers a node's programs

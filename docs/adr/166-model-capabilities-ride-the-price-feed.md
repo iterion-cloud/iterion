@@ -69,6 +69,8 @@ ADR-163 already built most of that seat. Its price feed stores org and team feed
 
 ## Consequences
 
+> **Rollout update (#3228).** The compatibility rule below for records without a type stamp applied to the original rollout. Current servers require a matching source identity before reusing a fetched answer. See [the price feed upgrade instructions](../backends.md#the-gateway-price-feed-auto-synced-operator-pricing-adr-163).
+
 - **Nothing new to operate.** There is no new collection, no new channel and no new env name. The cloud twin is ADR-163's: the `price_feeds` and `price_feed_state` Mongo stores and their memory twins. A declaration lives in its config's params. A fetched feed's state entries gain `reasoningefforts`, the driver's default key, which an older binary skips on decode — and writes back without them when its refresh of an `exec` feed fails (mixed versions, below). A state gains `type`, the source type it was written for: a feed retyped under its name reads its predecessor's state as no state, and a record with no stamp, written by an older binary, counts as the feed's own.
 - **Mixed versions during a rollout.**
   - An older server replica refuses a `declared` feed on write and folds no platform document and no declaration. The operator writes nothing until every replica runs the release.

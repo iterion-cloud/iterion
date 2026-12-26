@@ -40,7 +40,10 @@
 // (pkg/store/mongo.SchemaMigrations). CheckFloor reads it at boot: the
 // server and every runner pod refuse to start on a ledger that records a
 // step this binary does not know, a step whose capability it lacks, a
-// state it does not know, or a boot-required step not applied.
+// state it does not know, or a boot-required step not applied. The entry of
+// a step whose apply writes only the ledger (Abortable) can be removed while
+// it is censused or applying (Runner.Abort): a compare-and-delete that
+// records who aborted beside the ledger (Remover, AbortRecord), never in it.
 package migrate
 
 import (
@@ -106,13 +109,21 @@ type appliedNoter interface {
 
 // censusBound is a Step whose apply writes only what the census that
 // authorised it read: the runner calls ApplyCensused in place of Apply,
-// with that census's fingerprint — the one the ledger recorded on an
-// apply, the live census it takes on a --resume — and the step refuses a
-// store it fingerprints otherwise with ErrSnapshotMoved, before any write.
-// A step without one is held, past the runner's own fingerprint check, to
-// the census's count alone.
+// with the bound of the live census it takes before the apply (Census.Bound,
+// the census's Fingerprint when the step sets none) — on an --apply that
+// census fingerprints as the one the ledger recorded, on a --resume it is
+// the census the resume runs under — and the step refuses a store it reads
+// otherwise with ErrSnapshotMoved, before any write. On a first --apply,
+// such a refusal with no record changed returns the entry to censused, its
+// Apply record the one it held before the claim (a first claim is undone
+// whole, its apply-start and claim snapshot with it, so the entry reads as
+// never claimed), unless the step tracks its activation
+// (Requirements.TrackActivation): the census no longer authorises an
+// apply, so --census and then --apply take the step again. On
+// a --resume the entry stays applying. A step without one is held, past the
+// runner's own fingerprint check, to the census's count alone.
 type censusBound interface {
-	ApplyCensused(ctx context.Context, dst Target, expected int64, fingerprint string) (int64, error)
+	ApplyCensused(ctx context.Context, dst Target, expected int64, bound string) (int64, error)
 }
 
 // appliesTo is the runner's reading of Scoped: whether s applies to b, and
@@ -136,7 +147,7 @@ func appliesTo(s Step, b Backend) (bool, string) {
 // record, the step's capabilities). A PreApply that refuses leaves the
 // ledger entry exactly as it was (censused with no Apply record on a first
 // apply, applying on a resume) and the step's records untouched — it must
-// write nothing — and the runner answers ErrPreApplyRefused wrapping the
+// write nothing any reader names — and the runner answers ErrPreApplyRefused wrapping the
 // step's error, the report carrying the ledger's state. A PreApply that
 // succeeds may write (what the apply then depends on, a snapshot it
 // takes); the runner records nothing of that write but the opaque id the
@@ -151,7 +162,9 @@ func appliesTo(s Step, b Backend) (bool, string) {
 // winner took. Only the step's first claim sets it: a later claim after a
 // re-census, a --resume and a --verify never replace it (a resume records
 // its own only on an entry that holds none); every claim's id is also on
-// its apply-start event. A step whose Apply depends on the check keeps it
+// its apply-start event, except a first claim the runner undoes on a moved
+// snapshot (returnToCensus), which takes its apply-start and snapshot id
+// with it. A step whose Apply depends on the check keeps it
 // in Apply too: PreApply is the gate that keeps the ledger from
 // contracting on a refused apply, not a substitute for the step's own
 // refusal.
@@ -167,15 +180,60 @@ type Requirements struct {
 	// applied, or censused after an apply: data written under a capability
 	// is unreadable without it.
 	Capabilities []string `json:"capabilities,omitempty"`
+	// RequiresApplied names earlier steps whose apply records must be
+	// visible at majority before this step can be censused or claimed.
+	RequiresApplied []string `json:"requires_applied,omitempty"`
+	// TrackActivation preserves when the store first confirmed that a
+	// majority held the claim, separately from when the claim was made.
+	TrackActivation bool `json:"track_activation,omitempty"`
 	// Boot makes the boot floor refuse a server or a runner until the step
 	// is applied.
 	Boot bool `json:"boot,omitempty"`
+	// ExplicitOnly excludes the step from every unnamed run. The boot
+	// floor still knows its ID and capabilities.
+	ExplicitOnly bool `json:"explicit_only,omitempty"`
+	// StableCohort counts a fixed population, including records Apply has
+	// already changed. A resume must still match the original census.
+	StableCohort bool `json:"stable_cohort,omitempty"`
+	// FleetGuard checks every live server and runner at census and claim.
+	FleetGuard bool `json:"fleet_guard,omitempty"`
+	// FleetEmpty holds the step to an empty fleet registry: no server and no
+	// runner record, draining ones included. Its census reads the registry
+	// once. Its claim (the first, a retry from the same census, one after a
+	// re-census) and the resume of a claim whose acknowledgement was never
+	// recorded watch it over 2*ClockSkew, every member seen a refusal that
+	// names it; the resume of an acknowledged claim reads it once. A Mongo
+	// store with no registry bound is refused. A filesystem store has no
+	// fleet: the rule does not apply there and the report says so, and the
+	// census, the live census and the claim swap run under the ledger's own
+	// cross-process lock instead, held once (ExclusiveLedger). The registry
+	// refuses it beside FleetGuard, which requires a live server.
+	FleetEmpty bool `json:"fleet_empty,omitempty"`
+}
+
+// Abortable is a Step whose apply writes nothing beyond its own ledger
+// entry, so removing that entry while it is censused or applying returns the
+// store to where it stood before the census (ADR-181 D6). Runner.Abort
+// removes the entry of such a step alone, by a compare-and-delete that
+// records the abort (Remover). A step whose apply writes records is rolled
+// back by restoring the dump taken before the window, never by an abort.
+type Abortable interface {
+	// ApplyWritesOnlyTheLedger declares the property; the runner never calls
+	// it.
+	ApplyWritesOnlyTheLedger()
 }
 
 // Census is what a step's census observed.
 type Census struct {
 	// Fingerprint identifies the snapshot the census read. Never empty.
 	Fingerprint string `json:"fingerprint"`
+	// Bound is the digest a census-bound step's apply is held to
+	// (ApplyCensused): the part of the snapshot its writes depend on, so a
+	// change to a record it never writes does not refuse it. Empty means the
+	// Fingerprint. The ledger records the Fingerprint alone: the runner
+	// hands ApplyCensused the Bound of the live census it takes before the
+	// apply, which on an --apply fingerprints as the recorded one.
+	Bound string `json:"bound,omitempty"`
 	// Count is the number of records Apply would change. Never negative.
 	Count int64 `json:"count"`
 	// Notes are signals for the operator: records the step will not
@@ -237,7 +295,13 @@ type Source struct {
 
 // Target is the writable view Apply receives.
 type Target struct {
-	Backend Backend
+	// Claim is the ledger entry whose revision PreApply is about to
+	// claim, or the acknowledged entry when Apply starts. It is a copy.
+	Claim Entry
+	// LedgerWriteTimeout bounds committed prerequisite reads and snapshot
+	// writes before a claim. Zero uses the default ledger bound.
+	LedgerWriteTimeout time.Duration
+	Backend            Backend
 	// StoreRoot is the filesystem store's root directory.
 	StoreRoot string
 	// Mongo is the database Apply writes to.
@@ -251,6 +315,7 @@ type Target struct {
 // Handles hold the store a runner migrates: the read-only Source handed to
 // Census and Verify, and the Target handed to Apply.
 type Handles struct {
+	fleet    FleetWatcher
 	location string
 	source   Source
 	target   Target
@@ -290,6 +355,12 @@ func ForMongo(db *mongo.Database) (*Handles, error) {
 	}, nil
 }
 
+// WithLedgerWriteTimeout also bounds prerequisite reads and claim snapshots.
+func (h *Handles) WithLedgerWriteTimeout(timeout time.Duration) *Handles {
+	h.target.LedgerWriteTimeout = timeout
+	return h
+}
+
 // WithSealer hands the secrets key ring to every Apply through Target, and
 // returns h.
 func (h *Handles) WithSealer(sealer secrets.KeyedSealer) *Handles {
@@ -320,15 +391,19 @@ type CountMismatchError struct {
 	Expected int64
 	Live     int64
 	// Applying is a refusal met inside an apply the ledger records as
-	// applying: a census is refused on that entry, and --resume counts the
-	// records again and applies under the count it finds.
+	// applying: a census is refused on that entry, and the way out is the
+	// resume resumeAdvice names for the step.
 	Applying bool
+	// StableCohort is the refusal of a StableCohort step, whose resume
+	// holds the store to the claim's census: its advice is to restore that
+	// census population before the resume.
+	StableCohort bool
 }
 
 func (e *CountMismatchError) Error() string {
 	if e.Applying {
-		return fmt.Sprintf("migrate: step %s: %d records to change, the census authorised %d: the data moved since the census; the step is applying, where a census is refused: run --resume, which counts again and applies under what it finds",
-			e.StepID, e.Live, e.Expected)
+		return fmt.Sprintf("migrate: step %s: %d records to change, the census authorised %d: the data moved since the census; the step is applying, where a census is refused: %s",
+			e.StepID, e.Live, e.Expected, resumeAdvice(e.StableCohort))
 	}
 	return fmt.Sprintf("migrate: step %s: %d records to change, the census authorised %d: the data moved since the census; run --census again",
 		e.StepID, e.Live, e.Expected)
@@ -362,4 +437,7 @@ var (
 	ErrDrift = errors.New("migrate: applied step has records to change again")
 	// ErrNotDone: Verify found a step not applied or with records left.
 	ErrNotDone = errors.New("migrate: steps not done")
+	// ErrAbortRefused: Runner.Abort, or a ledger's Remove, refused to remove
+	// a step's entry; nothing was written.
+	ErrAbortRefused = errors.New("migrate: abort refused")
 )

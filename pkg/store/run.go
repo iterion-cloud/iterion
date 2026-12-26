@@ -1263,8 +1263,11 @@ type Run struct {
 	// never a grant. Claims, status changes and queue publications renew it;
 	// metadata preserves it, including an existing legacy absence.
 	ExecutionEpoch string `json:"execution_epoch,omitempty" bson:"execution_epoch,omitempty"`
-	FormatVersion  int    `json:"format_version" bson:"format_version"`
-	ID             string `json:"id" bson:"_id"`
+	// ExecutionGrantEpoch identifies the execution that last acquired this
+	// run. Status changes keep it while rotating ExecutionEpoch.
+	ExecutionGrantEpoch string `json:"execution_grant_epoch,omitempty" bson:"execution_grant_epoch,omitempty"`
+	FormatVersion       int    `json:"format_version" bson:"format_version"`
+	ID                  string `json:"id" bson:"_id"`
 	// ExecutionContext is the versioned launch contract. It is optional so
 	// runs written before the reliability contract remain readable and keep
 	// their legacy behaviour on resume.
@@ -1631,6 +1634,9 @@ type Run struct {
 	// UnresolvedToolApproval survives attempt loss until a durable continuation
 	// proves the approved invocation does not need to be replayed.
 	UnresolvedToolApproval string `json:"unresolved_tool_approval,omitempty" bson:"unresolved_tool_approval,omitempty"`
+	// PendingModelEffects records opaque, independent reservations for model
+	// work without a durable continuation. Only the store may mutate this set.
+	PendingModelEffects map[string]bool `json:"pending_model_effects,omitempty" bson:"pending_model_effects,omitempty"`
 	// RetryPolicy is the retry contract RESOLVED AT LAUNCH from every
 	// layer that can own one (per-run override → launch surface → bot
 	// manifest → machine default, then clamped by the platform ceiling).
@@ -2684,13 +2690,20 @@ type Checkpoint struct {
 	// conversation captured at the moment of an ask_user pause. On
 	// resume, the backend rehydrates from this blob (claw: []api.Message)
 	// and appends a tool_result block answering BackendPendingToolUseID,
-	// avoiding a stateless restart from system+user prompts.
+	// avoiding a stateless restart from system+user prompts. A run fork
+	// pins here the conversation of the captured tool round it anchors on,
+	// with no BackendPendingToolUseID: nothing in it awaits an answer, and
+	// the child's first call replays it as it stands.
 	BackendConversation json.RawMessage `json:"backend_conversation,omitempty" bson:"backend_conversation,omitempty"`
+	// BackendModelEffect identifies a guarded conversation. Claiming its
+	// pause must reserve the next invocation before spending an approval.
+	BackendModelEffect bool `json:"backend_model_effect,omitempty" bson:"backend_model_effect,omitempty"`
 	// BackendPermissionInput carries the validated argument object from the gate.
 	BackendPermissionInput json.RawMessage `json:"backend_permission_input,omitempty" bson:"backend_permission_input,omitempty"`
 	// BackendPendingToolUseID is the ID of the tool_use block awaiting
 	// an answer in BackendConversation. Required when BackendConversation
-	// is non-nil.
+	// is non-nil, except on a run fork's checkpoint, whose conversation
+	// awaits no answer.
 	BackendPendingToolUseID string `json:"backend_pending_tool_use_id,omitempty" bson:"backend_pending_tool_use_id,omitempty"`
 	// BackendCommandNarrowing is the workspace-command `allowed-tools:`
 	// narrowing the paused generation held (#1717), marshalled
@@ -2980,9 +2993,19 @@ type AttachmentRecord struct {
 	// before the server normalised it. Preserved so the resolved
 	// path stays human-readable to agents inspecting the file.
 	OriginalFilename string `json:"original_filename" bson:"original_filename"`
-	// MIME is the validated content type after server-side sniff
-	// (http.DetectContentType on the first 512 bytes).
+	// MIME is the content type mimesniff.Detect reads from the bytes for
+	// an upload, a CLI file answer from a regular file, a bundle default
+	// or a context binding. A CLI answer that is not a regular file takes
+	// its extension's type; a file a tool declares carries its declared
+	// type, else its extension's, else Detect's. The serve route sends an
+	// executable type (mimesniff.IsActive) as a download, whatever this
+	// field says.
 	MIME string `json:"mime" bson:"mime"`
+	// Sniffed is the type http.DetectContentType gives the same bytes, when
+	// mimesniff.Detect named them further (application/zip for a .docx,
+	// text/plain for a .md): an accept_mime written for that name matches
+	// it. Empty when the producer read no bytes.
+	Sniffed string `json:"sniffed,omitempty" bson:"sniffed,omitempty"`
 	// Size is the byte length of the upload as stored.
 	Size int64 `json:"size" bson:"size"`
 	// SHA256 is the hex-encoded SHA-256 of the upload, computed

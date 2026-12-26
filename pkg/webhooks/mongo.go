@@ -9,6 +9,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
 
 	"github.com/iterion-cloud/iterion/pkg/internal/mongoutil"
 	"github.com/iterion-cloud/iterion/pkg/internal/storekit"
@@ -20,28 +21,32 @@ const (
 	colDeliveries = "webhook_deliveries"
 	colQuotas     = "webhook_quotas"
 	colDeferred   = "webhook_deferred_launches"
+	colIssueLabel = "webhook_issue_labels"
 )
 
 // DeliveryTTLDays caps how long delivery audit rows are retained.
 const DeliveryTTLDays = 90
 
-// MongoStores bundles the three Mongo-backed stores over one database
+// MongoStores bundles the Mongo-backed stores over one database
 // (reuse via the cloud store's DB() accessor). Each sub-store satisfies
 // one interface; they are split because ConfigStore + DeliveryStore both
-// declare an Update method.
+// declare an Update method. IssueLabels needs no index of its own: its
+// key is _id.
 type MongoStores struct {
-	Configs    *MongoConfigStore
-	Deliveries *MongoDeliveryStore
-	Counter    *MongoCounter
-	Deferred   *MongoDeferredLaunchStore
+	Configs     *MongoConfigStore
+	Deliveries  *MongoDeliveryStore
+	Counter     *MongoCounter
+	Deferred    *MongoDeferredLaunchStore
+	IssueLabels *MongoIssueLabelStore
 }
 
 func NewMongoStores(db *mongo.Database) *MongoStores {
 	return &MongoStores{
-		Configs:    &MongoConfigStore{kit: storekit.NewMongo[Config](db.Collection(colConfigs), ErrNotFound, "webhooks")},
-		Deliveries: &MongoDeliveryStore{kit: storekit.NewMongo[Delivery](db.Collection(colDeliveries), ErrNotFound, "webhooks")},
-		Counter:    &MongoCounter{col: db.Collection(colQuotas)},
-		Deferred:   &MongoDeferredLaunchStore{col: db.Collection(colDeferred)},
+		Configs:     &MongoConfigStore{kit: storekit.NewMongo[Config](db.Collection(colConfigs), ErrNotFound, "webhooks")},
+		Deliveries:  &MongoDeliveryStore{kit: storekit.NewMongo[Delivery](db.Collection(colDeliveries), ErrNotFound, "webhooks")},
+		Counter:     &MongoCounter{col: db.Collection(colQuotas)},
+		Deferred:    &MongoDeferredLaunchStore{col: db.Collection(colDeferred)},
+		IssueLabels: &MongoIssueLabelStore{col: db.Collection(colIssueLabel, options.Collection().SetReadPreference(readpref.Primary()))},
 	}
 }
 
@@ -512,6 +517,94 @@ func (s *MongoDeferredLaunchStore) DeleteBySubject(ctx context.Context, subjectK
 		return fmt.Errorf("webhooks: purge deferred launch: %w", err)
 	}
 	return nil
+}
+
+// ---- MongoIssueLabelStore ----
+
+// MongoIssueLabelStore keeps semantics in lock-step with
+// MemoryIssueLabelStore: _id IS the key, so the uniqueness it needs is the
+// index every collection has. Remembering is an insert at revision 1 when no
+// record was read, else one UpdateOne whose filter carries the revision read
+// and the staleness predicate — and, when it matches nothing, a read of the
+// revision to tell a record that moved from one holding a newer event. Its
+// reads stay on the primary whatever the URI prefers: read from a lagging
+// secondary, the record would be judged at a revision already gone, and the
+// revision read after a refused write would take a record that moved for one
+// holding a newer event. A record is one small document per
+// issue a webhook has seen. It never expires: the first label change of an
+// issue whose record is gone cannot be told from a label that stayed, and
+// would launch nothing (docs/webhooks.md, the label memory).
+type MongoIssueLabelStore struct{ col *mongo.Collection }
+
+func (s *MongoIssueLabelStore) Get(ctx context.Context, key string) (IssueLabels, error) {
+	var rec IssueLabels
+	err := s.col.FindOne(ctx, bson.M{"_id": key}).Decode(&rec)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return IssueLabels{}, ErrNotFound
+	}
+	if err != nil {
+		return IssueLabels{}, fmt.Errorf("webhooks: read the labels remembered for an issue: %w", err)
+	}
+	return rec, nil
+}
+
+func (s *MongoIssueLabelStore) Remember(ctx context.Context, rec IssueLabels) (bool, error) {
+	read := rec.Rev
+	rec.Rev = read + 1
+	if read == 0 {
+		// No record was read: the write is the issue's first, and a record
+		// another delivery inserted meanwhile is the duplicate key.
+		if _, err := s.col.InsertOne(ctx, rec); err == nil {
+			return true, nil
+		} else if mongo.IsDuplicateKeyError(err) {
+			return false, ErrIssueLabelsMoved
+		} else {
+			return false, fmt.Errorf("webhooks: remember the labels of an issue: %w", err)
+		}
+	}
+	filter := bson.M{"_id": rec.ID, "rev": read}
+	if !rec.IssueUpdatedAt.IsZero() {
+		// Mirrors IssueLabelsStale: only a stored stamp that is present
+		// AND strictly newer refuses the write.
+		filter["$or"] = bson.A{
+			bson.M{"issue_updated_at": bson.M{"$exists": false}},
+			bson.M{"issue_updated_at": bson.M{"$lte": rec.IssueUpdatedAt}},
+		}
+	}
+	res, err := s.col.UpdateOne(ctx, filter, bson.M{"$set": bson.M{
+		"tenant_id":        rec.TenantID,
+		"webhook_id":       rec.WebhookID,
+		"project_path":     rec.ProjectPath,
+		"subject_id":       rec.SubjectID,
+		"labels":           rec.Labels,
+		"issue_updated_at": rec.IssueUpdatedAt,
+		"seen_at":          rec.SeenAt,
+		"seen":             rec.Seen,
+		"change":           rec.Change,
+		"second":           rec.Second,
+		"rev":              rec.Rev,
+	}})
+	if err != nil {
+		return false, fmt.Errorf("webhooks: remember the labels of an issue: %w", err)
+	}
+	if res.MatchedCount > 0 {
+		return true, nil
+	}
+	// Nothing matched: the record moved since it was read, or it holds a
+	// newer event. Its revision tells which.
+	var cur struct {
+		Rev int64 `bson:"rev"`
+	}
+	err = s.col.FindOne(ctx, bson.M{"_id": rec.ID}, options.FindOne().SetProjection(bson.M{"rev": 1})).Decode(&cur)
+	switch {
+	case errors.Is(err, mongo.ErrNoDocuments):
+		return false, ErrIssueLabelsMoved
+	case err != nil:
+		return false, fmt.Errorf("webhooks: remember the labels of an issue: %w", err)
+	case cur.Rev != read:
+		return false, ErrIssueLabelsMoved
+	}
+	return false, nil // a newer event of the issue is remembered
 }
 
 // ---- MongoCounter ----

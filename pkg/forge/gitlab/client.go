@@ -318,4 +318,11 @@ func (c *AdminClient) CreateOAuthApp(ctx context.Context, spec forge.OAuthAppSpe
 	}, nil
 }
 
+func (c *AdminClient) DeleteOAuthApp(ctx context.Context, providerAppID int64) error {
+	if providerAppID <= 0 {
+		return fmt.Errorf("invalid OAuth application id")
+	}
+	return c.http().DoTyped(ctx, http.MethodDelete, "/applications/"+strconv.FormatInt(providerAppID, 10), "delete oauth app", nil, nil)
+}
+
 var _ forge.OAuthAppProvisioner = (*AdminClient)(nil)

@@ -1,9 +1,13 @@
 package runtime
 
 import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"maps"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -227,36 +231,272 @@ func TestAScrubberThatDropsTheTextRecordsTheMarker(t *testing.T) {
 	}
 }
 
-// The chokepoint is only one while every path goes through it. The four
-// wrappers in failure_record.go are the engine's only writers of a failure
-// text on the run document; a tenth call site added straight on e.store would
-// publish the value again, silently, which is the defect iterion#2037 names.
-func TestEngineSweep_EveryRecordedFailureTextIsScrubbed(t *testing.T) {
-	direct := regexp.MustCompile(`e\.store\.(FailRunResumable|FailRunTerminal|UpdateRunStatusCoded|UpdateRunStatusIfCoded)\b`)
-	entries, err := os.ReadDir(".")
+// failureTextWriters are the run store's writes that carry a failure text,
+// each with the position of that text among its arguments. A writer is read
+// whatever holds the store.
+var failureTextWriters = map[string]int{
+	"FailRunResumable":       3,
+	"FailRunTerminal":        3,
+	"UpdateRunStatusCoded":   3,
+	"UpdateRunStatusIfCoded": 3,
+	"UpdateRunStatusIf":      3,
+	"UpdateRunStatus":        3,
+	"UpdateRunOutcome":       3,
+	"UpdateRunOutcomeIf":     4,
+	"FailOwnedToolApproval":  4,
+	"ParkResumePauseHandoff": 3,
+}
+
+// sweepScope is what a function knows of its texts: the names bound to a
+// string literal (constants) and the variables assigned the scrubber's
+// output (recordedFailureText).
+type sweepScope struct {
+	static, scrubbed map[string]bool
+}
+
+// bindings adds the constants and scrubbed variables n declares to scope.
+func (scope sweepScope) bindings(n ast.Node) {
+	ast.Inspect(n, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.GenDecl:
+			if x.Tok != token.CONST {
+				return true
+			}
+			for _, spec := range x.Specs {
+				vs, ok := spec.(*ast.ValueSpec)
+				if !ok {
+					continue
+				}
+				for i, name := range vs.Names {
+					if i < len(vs.Values) {
+						if lit, ok := vs.Values[i].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+							scope.static[name.Name] = true
+						}
+					}
+				}
+			}
+		case *ast.AssignStmt:
+			for i, rhs := range x.Rhs {
+				if i < len(x.Lhs) && isScrubberCall(rhs) {
+					if id, ok := x.Lhs[i].(*ast.Ident); ok {
+						scope.scrubbed[id.Name] = true
+					}
+				}
+			}
+		}
+		return true
+	})
+}
+
+func isScrubberCall(e ast.Expr) bool {
+	call, ok := e.(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	return ok && sel.Sel.Name == "recordedFailureText"
+}
+
+// writesNoUnscrubbedText reports whether a writer's text argument carries no
+// text the scrubber did not pass: a string literal (the empty one or a
+// static reason), a constant bound to one, the scrubber applied at the call
+// site, or a variable the function assigned from it.
+func (scope sweepScope) writesNoUnscrubbedText(arg ast.Expr) bool {
+	switch a := arg.(type) {
+	case *ast.BasicLit:
+		return a.Kind == token.STRING
+	case *ast.Ident:
+		return scope.static[a.Name] || scope.scrubbed[a.Name]
+	}
+	return isScrubberCall(arg)
+}
+
+// scrubSweep parses the non-test Go files of dir. seen is the number of
+// failure-text writes failure_record.go holds; violations, every write of a
+// failure text the scrubber did not pass — failure_record.go's own included
+// — and every writer taken as a value (a method value, a writer handed to a
+// helper), whose texts the sweep cannot read.
+func scrubSweep(t *testing.T, dir string) (seen int, violations []string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatalf("read package dir: %v", err)
 	}
-	seen := 0
+	fset := token.NewFileSet()
+	var files []*ast.File
+	pkg := sweepScope{static: map[string]bool{}, scrubbed: map[string]bool{}}
 	for _, entry := range entries {
 		name := entry.Name()
 		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			continue
 		}
-		body, err := os.ReadFile(filepath.Clean(name))
+		file, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, 0)
 		if err != nil {
-			t.Fatalf("read %s: %v", name, err)
+			t.Fatalf("parse %s: %v", name, err)
 		}
-		hits := direct.FindAllString(string(body), -1)
-		if name == "failure_record.go" {
-			seen = len(hits)
-			continue
-		}
-		for _, hit := range hits {
-			t.Errorf("%s calls %s directly — a failure text reaches the run document through recordFailureResumable/Terminal/Status/StatusIf, which scrub it (iterion#2037); add the case there instead", name, hit)
+		files = append(files, file)
+		for _, decl := range file.Decls {
+			if gen, ok := decl.(*ast.GenDecl); ok {
+				pkg.bindings(gen)
+			}
 		}
 	}
-	if seen != 4 {
-		t.Errorf("failure_record.go holds %d store failure writes, want the 4 wrappers — a wrapper that stopped calling the store scrubs nothing", seen)
+	for _, file := range files {
+		name := filepath.Base(fset.Position(file.Pos()).Filename)
+		ast.Inspect(file, func(n ast.Node) bool {
+			fn, ok := n.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				return true
+			}
+			scope := sweepScope{static: maps.Clone(pkg.static), scrubbed: map[string]bool{}}
+			scope.bindings(fn.Body)
+			called := map[*ast.SelectorExpr]bool{}
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				sel, ok := call.Fun.(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				at, ok := failureTextWriters[sel.Sel.Name]
+				if !ok {
+					return true
+				}
+				called[sel] = true
+				if name == "failure_record.go" {
+					seen++
+				}
+				if len(call.Args) <= at || !scope.writesNoUnscrubbedText(call.Args[at]) {
+					violations = append(violations, fmt.Sprintf("%s: %s writes an unscrubbed text through %s", fset.Position(call.Pos()), fn.Name.Name, sel.Sel.Name))
+				}
+				return true
+			})
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				if sel, ok := n.(*ast.SelectorExpr); ok && !called[sel] {
+					if _, writer := failureTextWriters[sel.Sel.Name]; writer {
+						violations = append(violations, fmt.Sprintf("%s: %s takes %s as a value", fset.Position(sel.Pos()), fn.Name.Name, sel.Sel.Name))
+					}
+				}
+				return true
+			})
+			return false
+		})
 	}
+	return seen, violations
+}
+
+// The chokepoint is only one while every path goes through it. The four
+// wrappers and the epoch-fenced outcome write in failure_record.go are the
+// engine's writers of a failure text on the run document. recordRunStatus's
+// ungranted legacy status write carries an empty text. A call site
+// elsewhere scrubs its text itself (stopPreparedSnapshot, through its
+// failureRecorder); a call site added straight on e.store, or on the outcome
+// compare-and-set, with a raw text would publish the value again, silently,
+// which is the defect iterion#2037 names. No writer is excused.
+func TestEngineSweep_EveryRecordedFailureTextIsScrubbed(t *testing.T) {
+	if got := (&Engine{}).recordedFailureText("failure without executor"); got != "failure without executor" {
+		t.Fatalf("ENGINE_FAILURE_TEXT_WITHHELD: %q", got)
+	}
+	if got := (failureRecorder{}).recordedFailureText("dynamic pre-engine failure"); got != unscrubbableFailureText {
+		t.Errorf("default prepared-retirement recorder persisted dynamic text: %q", got)
+	}
+	seen, violations := scrubSweep(t, ".")
+	for _, v := range violations {
+		t.Errorf("%s — a failure text reaches the run document through recordFailureResumable/Terminal/Status/StatusIf or writeOutcomeIf, or through recordedFailureText at the call site (iterion#2037)", v)
+	}
+	if seen != 6 {
+		t.Errorf("failure_record.go holds %d store status writes, want the 4 failure wrappers, writeOutcomeIf's outcome compare-and-set, and recordRunStatus's empty-text legacy fallback — a wrapper that stopped calling the store scrubs nothing", seen)
+	}
+}
+
+// The sweep sees every failure-text writer: on a planted package, one write
+// per writer outside failure_record.go with a dynamic text is a violation
+// whatever holds the store; a literal, a constant, a text scrubbed at the
+// call site or a variable assigned the scrubber's output is none; every write
+// inside failure_record.go counts among the chokepoint's. The writers are
+// listed here on their own, with the position of their text, so a writer the
+// sweep stops reading is a plant it misses.
+func TestEngineSweep_SeesEveryFailureTextWriter(t *testing.T) {
+	writers := []struct {
+		verb string
+		at   int
+	}{
+		{"FailRunResumable", 3}, {"FailRunTerminal", 3}, {"UpdateRunStatusCoded", 3},
+		{"UpdateRunStatusIfCoded", 3}, {"UpdateRunStatusIf", 3}, {"UpdateRunStatus", 3},
+		{"UpdateRunOutcome", 3}, {"UpdateRunOutcomeIf", 4}, {"FailOwnedToolApproval", 4},
+		{"ParkResumePauseHandoff", 3},
+	}
+	dir := t.TempDir()
+	var inside []string
+	for _, w := range writers {
+		inside = append(inside, sweepCall("s", w.verb, w.at, "e.recordedFailureText(msg)"))
+		sweepPlant(t, dir, strings.ToLower(w.verb)+".go", "func f"+w.verb+"() { _ = "+sweepCall("e.store", w.verb, w.at, "err.Error()")+" }")
+		sweepPlant(t, dir, strings.ToLower(w.verb)+"_static.go", "const reason"+w.verb+" = \"static\"\n"+
+			"func g"+w.verb+"() { _ = "+sweepCall("e.store", w.verb, w.at, `""`)+"; _ = "+sweepCall("e.store", w.verb, w.at, `"a static reason"`)+"; _ = "+sweepCall("e.store", w.verb, w.at, "reason"+w.verb)+" }")
+		sweepPlant(t, dir, strings.ToLower(w.verb)+"_scrubbed.go", "func h"+w.verb+"() { text := e.recordedFailureText(msg); _ = "+sweepCall("x", w.verb, w.at, "e.recordedFailureText(msg)")+"; _ = "+sweepCall("x", w.verb, w.at, "text")+" }")
+	}
+	sweepPlant(t, dir, "failure_record.go", "func f() { "+strings.Join(inside, "; ")+" }")
+	seen, violations := scrubSweep(t, dir)
+	got := map[string]bool{}
+	for _, v := range violations {
+		got[v[strings.LastIndex(v, " ")+1:]] = true
+	}
+	for _, w := range writers {
+		if !got[w.verb] {
+			t.Errorf("SWEEP_BLIND: a dynamic failure text written through %s outside failure_record.go is not flagged", w.verb)
+		}
+	}
+	if seen != len(writers) || len(violations) != len(writers) {
+		t.Fatalf("sweep saw %d chokepoint write(s) and violations %v, want %d and one dynamic write per writer", seen, violations, len(writers))
+	}
+}
+
+// The sweep's blind spots, each planted alone: a writer taken as a method
+// value, a writer handed to a helper, an unscrubbed text inside
+// failure_record.go itself, and the prepared birth's stop writing its text
+// raw — no function is excused.
+func TestEngineSweep_SeesAWriterItCannotRead(t *testing.T) {
+	chokepoint := "func f() { s.FailRunResumable(a0, a1, a2, e.recordedFailureText(msg), a4) }"
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  string
+	}{
+		{"method-value", map[string]string{"x.go": "func g() { w := e.store.UpdateRunStatus; _ = w(ctx, id, st, err.Error()) }"}, "g takes UpdateRunStatus as a value"},
+		{"writer-passed-to-a-helper", map[string]string{"x.go": "func g() { writeVia(e.store.FailRunTerminal, ctx, id, cp, err.Error()) }"}, "g takes FailRunTerminal as a value"},
+		{"unscrubbed-inside-failure_record", map[string]string{"failure_record.go": "func f() { s.FailRunResumable(a0, a1, a2, e.recordedFailureText(msg), a4); s.FailRunTerminal(a0, a1, a2, msg, a4) }"}, "f writes an unscrubbed text through FailRunTerminal"},
+		{"raw-prepared-stop", map[string]string{"prepared_entry.go": "func stopPreparedSnapshot() { text := opts.recorder.recordedFailureText(msg); cap.UpdateRunOutcomeIf(c, id, x, st, text, m, from); cap.UpdateRunOutcomeIf(c, id, x, st, msg, m, from) }"}, "stopPreparedSnapshot writes an unscrubbed text through UpdateRunOutcomeIf"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if _, ok := tc.files["failure_record.go"]; !ok {
+				sweepPlant(t, dir, "failure_record.go", chokepoint)
+			}
+			for name, body := range tc.files {
+				sweepPlant(t, dir, name, body)
+			}
+			_, violations := scrubSweep(t, dir)
+			if len(violations) != 1 || !strings.HasSuffix(violations[0], tc.want) {
+				t.Fatalf("SWEEP_BLIND: violations %v, want one ending %q", violations, tc.want)
+			}
+		})
+	}
+}
+
+func sweepPlant(t *testing.T, dir, name, body string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte("package runtime\n\n"+body+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func sweepCall(recv, verb string, at int, text string) string {
+	a := make([]string, at+2)
+	for i := range a {
+		a[i] = fmt.Sprintf("a%d", i)
+	}
+	a[at] = text
+	return recv + "." + verb + "(" + strings.Join(a, ", ") + ")"
 }

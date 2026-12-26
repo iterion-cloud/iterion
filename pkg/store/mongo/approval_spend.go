@@ -26,13 +26,23 @@ func (s *Store) ClaimToolApprovalResume(ctx context.Context, runID string, claim
 	}
 	filter := notDeleted(withTenantFilter(ctx, bson.M{"_id": runID}))
 	pinRunWrite(filter, pin)
+	requireNoModelEffects(filter)
 	filter["status"] = expectedStatus
 	filter["version"] = expectedVersion
 	filter["unresolved_tool_approval"] = bson.M{"$exists": false}
 	filter["checkpoint.interaction_id"] = claim.InteractionID
 	filter["spent_tool_approvals"] = bson.M{"$ne": claim.InteractionID}
 	set := statusTransitionSet(store.RunStatusRunning, "", store.RunOutcomeMeta{}, time.Now().UTC())
+	reserveModelResume(ctx, set)
 	set["tool_approval_claim"] = bson.M{"$literal": claim}
+	if execution, ok := store.ResumeExecutionClaimFromContext(ctx); ok {
+		if err := execution.Validate(); err != nil {
+			return false, err
+		}
+		filter["$and"] = append(pin, correctionEpochFilter(execution.ExpectedEpoch))
+		set["execution_epoch"] = bson.M{"$literal": execution.NextEpoch}
+		set["execution_grant_epoch"] = bson.M{"$literal": execution.NextEpoch}
+	}
 	result, err := s.updateNotDeleted(ctx, s.runs, runID, filter, versionRunUpdate(statusTransitionPipeline(set)))
 	if err != nil {
 		return false, fmt.Errorf("store/mongo: claim tool approval resume %s: %w", runID, err)
@@ -86,6 +96,11 @@ func (s *Store) CommitToolApprovalContinuation(ctx context.Context, id string, c
 	filter["$and"] = bson.A{valueFormatPredicate(format)}
 	set := bson.M{"checkpoint": whole, "updated_at": time.Now().UTC()}
 	unset := bson.M{"unresolved_tool_approval": "", "tool_approval_claim": ""}
+	if key, ok := fenceModelEffect(ctx, id, cp, filter); !ok {
+		return false, nil
+	} else if key != "" {
+		unset[key] = ""
+	}
 	if cp.InteractionID != "" {
 		set["status"] = store.RunStatusPausedWaitingHuman
 		set["execution_epoch"] = store.NewExecutionEpoch()

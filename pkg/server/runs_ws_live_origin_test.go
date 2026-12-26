@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -199,6 +201,35 @@ func TestRunWSExactNumbersOnTheWire(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// The run's snapshot and its events page read the journal through
+// ScanEvents and LoadEventsRange: for both value formats, a number beyond
+// float64 neither fails them nor drops its event, and reaches the page
+// exactly as written.
+func TestRunEventsPageCarriesANumberBeyondFloat64AsWritten(t *testing.T) {
+	for _, f := range []store.ValueFormat{store.LegacyValueFormat, store.ExactValueFormat} {
+		t.Run(fmt.Sprintf("f%d", f), func(t *testing.T) {
+			srv, hs := newTestServer(t)
+			st, err := store.New(srv.cfg.StoreDir)
+			mustWS(t, err)
+			ctx := seedWSExactRun(t, st, f)
+			appendWSExactEvent(t, st, ctx, "e400", "1e400")
+			for _, path := range []string{"/api/runs/r", "/api/runs/r/events"} {
+				resp, err := http.Get(hs.URL + path)
+				mustWS(t, err)
+				body, err := io.ReadAll(resp.Body)
+				_ = resp.Body.Close()
+				mustWS(t, err)
+				if resp.StatusCode != http.StatusOK {
+					t.Fatalf("GET %s = %d %s, want 200", path, resp.StatusCode, body)
+				}
+				if path == "/api/runs/r/events" && !strings.Contains(string(body), `"data":{"v":1e400}`) {
+					t.Fatalf("GET %s = %s, want the e400 event with data {\"v\":1e400}", path, body)
+				}
+			}
+		})
 	}
 }
 

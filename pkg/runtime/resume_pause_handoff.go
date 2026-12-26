@@ -23,6 +23,13 @@ func (e *Engine) pauseHandoffForClaim(r *store.Run, cp *store.Checkpoint) *store
 		RecoveryPause: cp.RecoveryPause, RecoveryCode: cp.RecoveryCode}
 }
 
+// finishResumePauseHandoff retires the claimed pause's handoff, replacing
+// the live checkpoint with cp in the same write. It runs between the claim
+// and the first node, so while the engine holds the run's execution grant
+// the write is bound to it (checkpointOwnerContext): a successor's
+// acquisition keeps the handoff, and only the epoch tells this attempt's run
+// from the successor's. A bound finish that does not land is the ownership
+// loss, as saveOwnedCheckpoint reports one.
 func (e *Engine) finishResumePauseHandoff(ctx context.Context, r *store.Run, cp *store.Checkpoint) error {
 	if r.ResumePauseHandoff == nil {
 		return nil
@@ -31,17 +38,28 @@ func (e *Engine) finishResumePauseHandoff(ctx context.Context, r *store.Run, cp 
 	if s == nil {
 		return errors.New("runtime: store cannot finish a resume pause handoff")
 	}
+	ctx = checkpointOwnerContext(ctx, r.ID)
 	changed, err := s.FinishResumePauseHandoff(ctx, r.ID, r.ResumePauseHandoff.ID, cp)
 	if err != nil {
 		return fmt.Errorf("runtime: finish resume pause handoff: %w", err)
 	}
 	if !changed {
+		if _, bound := store.ModelCheckpointOwner(ctx); bound {
+			return errors.Join(errCorrectionOwnershipLost, store.ErrRunConflict)
+		}
 		return store.ErrRunConflict
 	}
 	r.ResumePauseHandoff = nil
 	return nil
 }
 
+// parkResumePauseHandoff parks a resume whose pause handoff did not
+// complete: failed_resumable INTERRUPTED, compare-and-set from `running` and
+// the handoff's identity and, while the engine holds the run's execution
+// grant, from the grant's epoch (checkpointOwnerContext). A successor's
+// acquisition keeps the handoff — only the epoch tells this attempt's run
+// from the successor's. A park that declines announces nothing, fires no
+// hook, and hands back the document's outcome (declinedStopErr).
 func (e *Engine) parkResumePauseHandoff(ctx context.Context, r *store.Run, cause error) error {
 	s := store.AsResumePauseHandoffStore(e.store)
 	if s == nil {
@@ -50,15 +68,18 @@ func (e *Engine) parkResumePauseHandoff(ctx context.Context, r *store.Run, cause
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), resumeParkWriteBudget)
 	defer cancel()
 	const reason = "resume pause handoff did not complete"
-	changed, err := s.ParkResumePauseHandoff(writeCtx, r.ID, r.ResumePauseHandoff.ID, reason, e.resumePauseBudget)
+	changed, err := s.ParkResumePauseHandoff(checkpointOwnerContext(writeCtx, r.ID), r.ID, r.ResumePauseHandoff.ID, reason, e.resumePauseBudget)
 	returned := errors.Join(cause, err)
-	if changed {
+	switch {
+	case changed:
 		// The event first: the hook shares this write budget, and a slow
 		// hold must not cost the run its run_failed event.
-		e.emitSetupFailure(writeCtx, r.ID, "resume pause handoff", store.RunStatusFailedResumable, reason, store.FailureInterrupted, Remedy{})
-		e.resumablePark(writeCtx, store.FailureInterrupted, returned)
+		e.announceSetupOutcome(writeCtx, r.ID, "resume pause handoff", store.RunStatusFailedResumable, reason, store.FailureInterrupted, Remedy{}, returned)
+		return returned
+	case err != nil:
+		return returned
 	}
-	return returned
+	return e.declinedStopErr(writeCtx, r.ID, "resume pause handoff", store.RunStatusFailedResumable, cause, returned)
 }
 
 func (e *Engine) reclaimResumePauseHandoff(ctx context.Context, r *store.Run, next *store.ResumePauseHandoff) (bool, error) {

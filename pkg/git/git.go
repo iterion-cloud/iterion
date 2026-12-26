@@ -140,6 +140,9 @@ type DiffPayload struct {
 // inherited GIT_INDEX_FILE reports dir's whole tree as deleted-and-untracked,
 // and under GIT_DIR it answers about another repository entirely.
 //
+// GIT_REPLACE_REF_BASE belongs here too: it moves the namespace of replace
+// refs, which answer an object id with another object's bytes.
+//
 // Git sets them in every hook environment and under `git rebase --exec` /
 // `git bisect run`, so any process iterion spawns from one inherits them.
 // Identity (GIT_AUTHOR_* / GIT_COMMITTER_*), transport (GIT_SSH_COMMAND,
@@ -154,6 +157,7 @@ var gitRedirectionEnv = []string{
 	"GIT_ALTERNATE_OBJECT_DIRECTORIES",
 	"GIT_COMMON_DIR",
 	"GIT_NAMESPACE",
+	"GIT_REPLACE_REF_BASE",
 }
 
 // SanitizeEnv returns env without the redirection variables (see
@@ -219,7 +223,14 @@ func NoAutoMaintenance(args ...string) []string {
 // the run's bots took, to commit again on top of it, or to refuse it.
 // `core.hooksPath` pointed at nothing disables every hook, `--no-verify`
 // only two of them.
-var runHooksOff = []string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false"}
+//
+// Nor does a replace ref apply: `refs/replace/<id>`, loose or packed, makes
+// every read of object <id> answer with another object's bytes, so the
+// commit, tree and diff iterion shows for an id would not be what the id
+// names — nor what a push of it delivers. `core.useReplaceRefs=false` is the
+// configuration twin of `--no-replace-objects`, and given here on the
+// command line it outranks whatever the repository's configuration says.
+var runHooksOff = []string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-c", "core.useReplaceRefs=false"}
 
 // NoRunHooks returns args prefixed with the config above, for every git
 // command iterion runs. The studio's authoring is the one exception: it
@@ -259,7 +270,11 @@ func run(dir string, args ...string) ([]byte, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", NoRunHooks(args...)...)
 	cmd.Dir = dir
-	cmd.Env = gitEnv()
+	env, err := HostIsolationEnv(dir, gitEnv())
+	if err != nil {
+		return nil, fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+	}
+	cmd.Env = env
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

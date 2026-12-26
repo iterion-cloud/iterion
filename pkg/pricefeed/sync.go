@@ -3,8 +3,10 @@ package pricefeed
 import (
 	"context"
 	"fmt"
+	"math"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,7 +27,7 @@ type EntryChange struct {
 type SyncOutcome struct {
 	Feed        string        `json:"feed"`
 	Status      string        `json:"status"` // ok | failing | declared (staleness derives on read)
-	RefreshedAt time.Time     `json:"refreshed_at,omitempty"`
+	RefreshedAt time.Time     `json:"refreshed_at,omitzero" openapi:"optional"`
 	FreshFor    Duration      `json:"fresh_for,omitempty"`
 	Error       string        `json:"error,omitempty"`
 	Changes     []EntryChange `json:"changes,omitempty"`
@@ -42,19 +44,18 @@ type Drift struct {
 	FeedOut float64
 	OpIn    float64
 	OpOut   float64
-	// FeedCache and OpCache are the cache-read prices per mtok, set when
-	// both sides state one and they disagree; zero otherwise.
+	// When the feed overrides an operator cache-read price, OpCache
+	// names that price and FeedCache is zero if the feed omits it.
 	FeedCache float64
 	OpCache   float64
 }
 
 // Refresh runs one feed's sync: fetch through its own adapter under its
 // own timeout, normalize, diff against the previous state, and derive
-// the durable state. It is idempotent — the elected reconciler and the
-// manual trigger call the same function; a concurrent double refresh
-// converges on the same source answer. The record it answers is stamped
-// with the feed's source type, and a prev stamped with another type is
-// read as no prev (StateRecord.Of). A fetched table holding a price that
+// the durable state. The elected reconciler and the manual trigger call
+// the same function. The record is stamped with the feed's source identity,
+// and only a previous record for that source participates in the diff
+// or survives a failed attempt (StateRecord.For). A table holding a price that
 // is not a finite number fails the refresh, naming the id
 // (finiteEntries).
 //
@@ -68,36 +69,9 @@ func Refresh(ctx context.Context, feed FeedConfig, prev *StateRecord, operatorTa
 	if now.IsZero() {
 		now = time.Now()
 	}
-	// A record written for another source type (the feed retyped under
-	// its name) is not this feed's: nothing of it is retained or diffed.
-	prev = prev.Of(feed.Type)
-	state := StateRecord{
-		Feed:        feed.Name,
-		Type:        feed.Type,
-		FreshFor:    feed.FreshFor(),
-		LastAttempt: now,
-	}
-	outcome := SyncOutcome{Feed: feed.Name, FreshFor: feed.FreshFor()}
-	// A failed refresh keeps the previous entries: staleness — not
-	// amnesia — is the failure mode. And they must be judged by the
-	// window they were FETCHED under, never the CURRENT config's —
-	// widening the interval while the source is dead would resurrect
-	// already-stale entries as fresh through a refresh that FAILED
-	// (round 1). The success path overwrites both fields below.
-	if prev != nil {
-		state.Entries = prev.Entries
-		state.RefreshedAt = prev.RefreshedAt
-		state.FreshFor = prev.FreshFor
-	} else {
-		state.FreshFor = 0
-	}
 	src, ok := SourceFor(feed.Type)
 	if !ok {
-		state.Status = StateFailing
-		state.LastError = fmt.Sprintf("unknown source type %q", feed.Type)
-		outcome.Status = StateFailing
-		outcome.Error = state.LastError
-		return state, outcome
+		return FailedRefresh(feed, prev, fmt.Errorf("unknown source type %q", feed.Type), now)
 	}
 	fetchCtx, cancel := context.WithTimeout(ctx, time.Duration(feed.Timeout))
 	defer cancel()
@@ -106,24 +80,41 @@ func Refresh(ctx context.Context, feed FeedConfig, prev *StateRecord, operatorTa
 		err = finiteEntries(fetched)
 	}
 	if err != nil {
-		state.Status = DeriveStatus(state.Entries, state.RefreshedAt, state.FreshFor, err.Error(), now)
-		state.LastError = err.Error()
-		outcome.Status = StateFailing
-		outcome.Error = err.Error()
-		return state, outcome
+		return FailedRefresh(feed, prev, err, now)
 	}
-	state.LastError = ""
-	state.Entries = fetched
-	state.RefreshedAt = now
-	// Fetched under the CURRENT cadence: the window is the config's, the
-	// one the pre-fetch block may have overwritten with the previous
-	// fetch's (the failure-path preservation).
-	state.FreshFor = feed.FreshFor()
-	state.Status = StateOK
-	outcome.Status = StateOK
-	outcome.RefreshedAt = now
-	outcome.Changes = DiffEntries(prevEntries(prev), fetched)
+	state := StateRecord{
+		Feed: feed.Name, Type: feed.Type, SourceID: feed.SourceID(),
+		Status: StateOK, LastAttempt: now, Entries: fetched,
+		RefreshedAt: now, FreshFor: feed.FreshFor(),
+	}
+	outcome := SyncOutcome{
+		Feed: feed.Name, Status: StateOK, RefreshedAt: now, FreshFor: state.FreshFor,
+		Changes: DiffEntries(prevEntries(prev.For(feed)), fetched),
+	}
 	return state, outcome
+}
+
+// FailedRefresh records a failed attempt, including a refusal before Fetch.
+// Only the same source's last success can survive. Keep its original time
+// and window together so a wider interval cannot revive stale entries.
+func FailedRefresh(feed FeedConfig, prev *StateRecord, err error, now time.Time) (StateRecord, SyncOutcome) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	state := StateRecord{
+		Feed: feed.Name, Type: feed.Type, SourceID: feed.SourceID(),
+		LastAttempt: now, LastError: err.Error(),
+	}
+	if prev = prev.For(feed); prev != nil {
+		state.Entries = prev.Entries
+		state.RefreshedAt = prev.RefreshedAt
+		state.FreshFor = prev.FreshFor
+	}
+	state.Status = DeriveStatus(state.Entries, state.RefreshedAt, state.FreshFor, state.LastError, now)
+	return state, SyncOutcome{
+		Feed: feed.Name, Status: StateFailing, Error: state.LastError,
+		RefreshedAt: state.RefreshedAt, FreshFor: state.FreshFor,
+	}
 }
 
 // finiteEntries refuses a fetched table holding a price no wire can
@@ -217,9 +208,10 @@ func boolPtrEqual(a, b *bool) bool {
 // PRICE disagreement is the one that changes what a run is billed, so
 // that is the one surfaced. An entry without the price pair (a window or
 // an effort list alone) states no price and never answers one (Fold), so
-// it never drifts. The cache-read price drifts only when both sides state
-// one: a side without it states none (the modelsdev feed decodes no cache
-// price), and flagging that absence would flag every such entry.
+// it never drifts. A priced feed entry replaces the whole operator entry.
+// Omitting an operator's cache-read price therefore bills cached tokens at
+// the input rate. Report that omission and any change to a stated rate.
+// A feed-only cache price has no operator rate to compare against.
 func DriftReport(feed string, entries, operatorTable map[string]modelspecs.Spec) []Drift {
 	if len(entries) == 0 || len(operatorTable) == 0 {
 		return nil
@@ -238,8 +230,8 @@ func DriftReport(feed string, entries, operatorTable map[string]modelspecs.Spec)
 	for _, id := range ids {
 		e := entries[id]
 		op := operatorTable[NormalizeID(id)]
-		cacheDrift := e.CacheReadCostPerM > 0 && op.CacheReadCostPerM > 0 && e.CacheReadCostPerM != op.CacheReadCostPerM
-		if e.InputCostPerM == op.InputCostPerM && e.OutputCostPerM == op.OutputCostPerM && !cacheDrift {
+		cacheDrift := op.CacheReadCostPerM > 0 && !samePrice(e.CacheReadCostPerM, op.CacheReadCostPerM)
+		if samePrice(e.InputCostPerM, op.InputCostPerM) && samePrice(e.OutputCostPerM, op.OutputCostPerM) && !cacheDrift {
 			continue
 		}
 		d := Drift{
@@ -255,40 +247,59 @@ func DriftReport(feed string, entries, operatorTable map[string]modelspecs.Spec)
 	return out
 }
 
+// Scaling a per-token price by 1e6 can round to the float next to the
+// operator's per-million price. Allow that one step for drift warnings
+// only. Zero denotes an absent rate and must stay distinct from any price.
+func samePrice(a, b float64) bool {
+	return a == b || (a > 0 && b > 0 && math.Nextafter(a, b) == b)
+}
+
 // FormatDrift renders one drift line for the reconciler's and the manual
 // sync's warning channel.
 func FormatDrift(d Drift) string {
 	if d.FeedCache > 0 || d.OpCache > 0 {
-		return fmt.Sprintf("price feed %s: id %q disagrees with the operator table — feed $%.4f/$%.4f/$%.4f per mtok (in/out/cache read) vs operator $%.4f/$%.4f/$%.4f; the feed answers while fresh",
-			d.Feed, d.ID, d.FeedIn, d.FeedOut, d.FeedCache, d.OpIn, d.OpOut, d.OpCache)
+		// Reserve 0.0000 for an omitted rate, even for very small prices.
+		cachePrice := func(price float64) string {
+			s := fmt.Sprintf("%.4f", price)
+			if price > 0 && s == "0.0000" {
+				return strconv.FormatFloat(price, 'f', -1, 64)
+			}
+			return s
+		}
+		return fmt.Sprintf("price feed %s: id %q disagrees with the operator table — feed $%.4f/$%.4f/$%s per mtok (in/out/cache read) vs operator $%.4f/$%.4f/$%s; the feed answers while fresh",
+			d.Feed, d.ID, d.FeedIn, d.FeedOut, cachePrice(d.FeedCache), d.OpIn, d.OpOut, cachePrice(d.OpCache))
 	}
 	return fmt.Sprintf("price feed %s: id %q disagrees with the operator table — feed $%.4f/$%.4f per mtok (in/out) vs operator $%.4f/$%.4f; the feed answers while fresh",
 		d.Feed, d.ID, d.FeedIn, d.FeedOut, d.OpIn, d.OpOut)
 }
 
-// Due reports whether a feed's next refresh attempt is due at now: a
+// Due reports whether a feed should refresh now.
+func Due(feed FeedConfig, state *StateRecord, now time.Time) bool {
+	at, ok := NextAttempt(feed, state, now)
+	return ok && !at.After(now)
+}
+
+// NextAttempt returns the next deadline, or false for static feeds. A
 // feed refreshes every interval; one whose last attempt FAILED retries
 // on the short backoff, not the full period — a dead source behind a
 // 30-day interval would otherwise stay dead for a month. A static feed
 // (a declaration) is never due: its answer is its config, which the fold
-// reads directly. A state written for another source type counts as no
-// attempt (StateRecord.Of).
-func Due(feed FeedConfig, state *StateRecord, now time.Time) bool {
+// reads directly. A state without a matching source identity counts as
+// no attempt (StateRecord.For).
+func NextAttempt(feed FeedConfig, state *StateRecord, now time.Time) (time.Time, bool) {
 	if IsStatic(feed.Type) {
-		return false
+		return time.Time{}, false
 	}
-	// A record written for another source type says nothing about this
-	// feed's attempts: a retyped feed fetches on the next pass.
-	state = state.Of(feed.Type)
+	state = state.For(feed)
 	if state == nil || state.LastAttempt.IsZero() {
-		return true
+		return now, true
 	}
 	// A LastAttempt in the future is a clock-skewed replica's manual sync,
 	// not patience: treat it as due so the elected replica re-fetches
 	// until real time catches up, instead of stalling the feed for the
 	// skew's whole width.
 	if state.LastAttempt.After(now) {
-		return true
+		return now, true
 	}
 	delay := time.Duration(feed.Interval)
 	if strings.TrimSpace(state.LastError) != "" {
@@ -299,5 +310,5 @@ func Due(feed FeedConfig, state *StateRecord, now time.Time) bool {
 			delay = MinInterval
 		}
 	}
-	return now.Sub(state.LastAttempt) >= delay
+	return state.LastAttempt.Add(delay), true
 }

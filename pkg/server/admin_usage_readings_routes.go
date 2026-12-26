@@ -1,8 +1,11 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"strings"
+
+	"github.com/iterion-cloud/iterion/pkg/auth"
 )
 
 // Usage-window readings — the operator's escape hatch on the shared ledger.
@@ -29,6 +32,7 @@ func (s *Server) registerAdminUsageReadingsRoutes() {
 // forgotten and how many readings that dropped (zero when nothing was
 // stored — not an error, the ledger already read "nothing learned yet").
 type usageReadingsClearedView struct {
+	ActID       string `json:"act_id,omitempty"`
 	Fingerprint string `json:"fingerprint"`
 	Deleted     int    `json:"deleted"`
 }
@@ -39,7 +43,15 @@ func (s *Server) handleAdminClearUsageReadings(w http.ResponseWriter, r *http.Re
 		httpError(w, http.StatusBadRequest, "fingerprint is required (the credential's audit fingerprint, as shown on the key/connection views)")
 		return
 	}
-	n, err := s.usageCaps.DeleteByFingerprint(r.Context(), fp)
+	var n int
+	var err error
+	if s.authSvc.RecordsEnabled() {
+		if !s.platformWrite(w, r, "platform-clear-usage", fp, func(tx context.Context) error { n, err = s.usageCaps.DeleteByFingerprint(tx, fp); return err }) {
+			return
+		}
+	} else {
+		n, err = s.usageCaps.DeleteByFingerprint(r.Context(), fp)
+	}
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "clear usage readings for %s: %s", fp, err.Error())
 		return
@@ -47,5 +59,5 @@ func (s *Server) handleAdminClearUsageReadings(w http.ResponseWriter, r *http.Re
 	s.auditPlatform(r, "", "platform.usage_readings.cleared", "usage_readings", fp, map[string]any{
 		"deleted": n,
 	})
-	writeJSON(w, usageReadingsClearedView{Fingerprint: fp, Deleted: n})
+	writeJSON(w, usageReadingsClearedView{ActID: auth.ActID(r.Context()), Fingerprint: fp, Deleted: n})
 }

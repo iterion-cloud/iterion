@@ -6,21 +6,24 @@ The rendered SVG lives next to this page: [erd-complete.svg](erd-complete.svg).
 Open it in a browser tab of its own for the full size — it is a vector image,
 so it stays crisp at any zoom and the page scrolls natively.
 
-**The image lags its source.** The committed SVG was rendered before the
-session changes of #1668 and lacks what `erd-complete.mmd` now holds: the
-`session_revocations` collection and its two relationships (to `users` and
-to `sessions`), the two self-relationships of `sessions` (`rotated_from`,
-`lineage`), and four relationships the run pages draw — `assistant_missions`
-and `assistant_run_watches` to `runs` by `assistant_run_id`, and `runs` to
-`runs` by `forked_from` and by `delegation.source_run_id`. Read those from
-the source or the data-model pages until the image is rendered again.
+![Complete database diagram including sessions, MFA and credential acts](erd-complete.svg)
 
-![The complete ERD as last rendered — it predates the relationships listed above](erd-complete.svg)
+Render `erd-complete.mmd` with Mermaid after each change. Keep the SVG here and
+the copy in `docs/public/diagrams/` identical. Check the labels of each loop
+on `sessions` and `runs`. Dagre in Mermaid can reuse the same edge identifier
+for several loops on one node. The current rendering gives each loop its
+own edge identifier so that all six labels remain visible.
 
-*Re-render the SVG after editing the source with
-`mermaid-cli -i erd-complete.mmd -o erd-complete.svg`. The theme and fonts
-the committed image was rendered with are not in the tree, so a render
-changes its look as well as its content.*
+How: mermaid-cli (`mmdc`, 11.17.1 for the current SVG) with the system Chrome
+(a puppeteer config naming its `executablePath`, `PUPPETEER_SKIP_DOWNLOAD=1`).
+Stock Mermaid names the two special nodes and the three edges it draws for a
+self-loop after the node alone (`nodeId + "---" + nodeId + "---1"`,
+`nodeId + "-cyclic-special-1"`), so every loop of one node shares them and
+all but one vanish. In a copy of the installed `mermaid/dist/mermaid.js`,
+put the loop's edge id in their place (`nodeId + "---" + edge.id + "---1"`,
+`edge.id + "-cyclic-special-1"`, and the same for `---2`, `-mid` and the
+three `setEdge` names). The rendering must then hold six loop edges
+(`my-svg-id_entity-sessions-…` twice, `my-svg-id_entity-runs-…` four times)
+and their six labels.
 
-
-*Drawn from the code at commit `61a305262` and held to the same source as the per-page diagrams. The [overview, conventions and glossary](README.md) explain the notation.*
+The [overview, conventions and glossary](README.md) explain the notation.

@@ -183,6 +183,12 @@ type Config struct {
 	// window (the push debounce, ITERION_WEBHOOK_SYNC_DEBOUNCE). nil →
 	// every push launches immediately, as before.
 	WebhookDeferred webhooks.DeferredLaunchStore
+	// WebhookIssueLabels remembers, per issue, the label set the forge last
+	// showed on it — what a Forgejo/Gitea `label_updated` delivery is diffed
+	// against, since it carries the resulting set and no added labels. nil →
+	// such a delivery is refused retryably (never guessed at) and every other
+	// issues lane is unchanged.
+	WebhookIssueLabels webhooks.IssueLabelStore
 	// ConnectorIntakes is the durable intake a connector ingress writes an
 	// accepted delivery to (ADR-168 §8). Non-nil alongside WebhookConfigs →
 	// POST /api/webhooks/c/{id} is registered.
@@ -717,12 +723,10 @@ type Config struct {
 	// reference a single run. Zero defaults to 20.
 	MaxUploadsPerRun int
 	// AllowedUploadMIMEs is the server-side allowlist applied to
-	// every upload's sniffed MIME. Each entry is a `type/subtype`
-	// pattern with optional `*` wildcards (e.g. `image/*`). Empty
-	// means "use the built-in safe defaults" (image/png, image/jpeg,
-	// image/gif, image/webp, application/pdf, application/json,
-	// text/plain, text/markdown, text/csv, application/yaml,
-	// application/zip, application/gzip, application/x-tar).
+	// every upload's MIME as mimesniff.Detect names it from the bytes.
+	// Each entry is a `type/subtype` pattern with optional `*`
+	// wildcards (e.g. `image/*`). Empty means the built-in defaults,
+	// defaultAllowedMIMEs.
 	AllowedUploadMIMEs []string
 
 	// MaxConcurrentPipelines caps how many ROOT pipelines the run

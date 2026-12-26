@@ -139,6 +139,9 @@ var credentialChangeBound = 40 * time.Second
 // credentialChangeBound — and the release the caller defers. A claim that
 // cannot be read is returned as the failure it is.
 func (s *Service) claimCredentialChange(ctx context.Context, userID string) (context.Context, func(), error) {
+	if s.records.Armed() {
+		return ctx, func() {}, nil
+	}
 	owner := uuid.NewString()
 	deadline := time.Now().Add(credentialChangeWait)
 	for {
@@ -202,6 +205,9 @@ type MintedEnd struct {
 // nil for none), every SSO link a signed-in session wrote and every pending
 // invitation a session created. See endMinted for the order.
 func (s *Service) EndSessionsAndWhatTheyMinted(ctx context.Context, userID string, pats PATRevoker) (MintedEnd, error) {
+	if s.records != nil {
+		return s.endAccountAccess(ctx, userID, pats)
+	}
 	return s.endMinted(ctx, userID, SessionSSOLinks, pats)
 }
 

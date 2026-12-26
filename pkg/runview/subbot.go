@@ -676,6 +676,9 @@ func ReattachSubbotChild(ctx context.Context, rs store.RunStore, req runtime.Sub
 		}
 		return nil
 	}
+	if err := stoppedChildModelEffect(child); err != nil {
+		return nil, err, true
+	}
 	switch child.Status {
 	case store.RunStatusFinished:
 		out, oerr := subbotChildOutput(childCtx, rs, child)
@@ -764,6 +767,9 @@ func AwaitSubbotTerminal(ctx context.Context, rs store.RunStore, childRunID stri
 			return nil, fmt.Errorf("subbot child %s: load run: %w", childRunID, err)
 		}
 		ctx = bound
+		if err := stoppedChildModelEffect(run); err != nil {
+			return nil, err
+		}
 		switch run.Status {
 		case store.RunStatusFinished:
 			return subbotChildOutput(ctx, rs, run)
@@ -772,6 +778,16 @@ func AwaitSubbotTerminal(ctx context.Context, rs store.RunStore, childRunID stri
 		}
 		// queued / running / paused_* → keep waiting.
 	}
+}
+
+// A running child can still commit its continuation. Once that execution
+// has stopped, even a human pause cannot be resumed with a pending effect.
+// Keep the attachment so a parent retry cannot spawn a duplicate child.
+func stoppedChildModelEffect(child *store.Run) error {
+	if child.Status == store.RunStatusRunning {
+		return nil
+	}
+	return runtime.CheckModelEffectReplay(child)
 }
 
 // subbotChildFailure reconstructs the child's persisted classification, not

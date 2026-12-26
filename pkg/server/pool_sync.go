@@ -87,6 +87,12 @@ func (s *Server) poolSignalSyncPass(ctx context.Context, health *lease.Health) {
 // fails the pass, a successful probe progresses it, and a pass that found
 // nothing warm-stale is idle.
 func (s *Server) poolSignalSyncSweep(ctx context.Context) lease.PassVerdict {
+	return s.probePoolSignals(ctx, s.usageCaps.Record)
+}
+
+type recordPoolReading func(context.Context, string, usagecap.Reading) error
+
+func (s *Server) probePoolSignals(ctx context.Context, record recordPoolReading) lease.PassVerdict {
 	var pass lease.Pass
 	// The pool set = stored attachments' pools PLUS schedule-bound pools
 	// (ADR-164): a pool reached only through a schedule's pool: block has
@@ -159,7 +165,7 @@ func (s *Server) poolSignalSyncSweep(ctx context.Context) lease.PassVerdict {
 			if ctx.Err() != nil {
 				return pass.Verdict()
 			}
-			refreshed, err := s.poolSignalProbeEntry(ctx, att, pl)
+			refreshed, err := s.poolSignalProbeEntry(ctx, att, pl, record)
 			if err != nil {
 				s.warnf("pool signal sync: probe %s: %v", pl.ID, err)
 				pass.FailedUnlessDone(ctx, err)
@@ -177,7 +183,7 @@ func (s *Server) poolSignalSyncSweep(ctx context.Context) lease.PassVerdict {
 // left alone, a stale one is probed through the subscription's sealed
 // payload and recorded where the margin predicate reads it. Returns
 // whether a probe ran.
-func (s *Server) poolSignalProbeEntry(ctx context.Context, att credpool.Attachment, pl credpool.Pledge) (bool, error) {
+func (s *Server) poolSignalProbeEntry(ctx context.Context, att credpool.Attachment, pl credpool.Pledge, record recordPoolReading) (bool, error) {
 	rec, err := s.oauthStore.Get(ctx, pl.UserID, secrets.OAuthKind(pl.Ref))
 	if errors.Is(err, secrets.ErrOAuthNotFound) {
 		return false, nil
@@ -221,7 +227,7 @@ func (s *Server) poolSignalProbeEntry(ctx context.Context, att credpool.Attachme
 		return false, nil
 	}
 	for _, r := range fresh {
-		if err := s.usageCaps.Record(ctx, key, r); err != nil {
+		if err := record(ctx, key, r); err != nil {
 			s.warnf("pool signal sync: could not record %s's reading: %v", key, err)
 		}
 		if r.Status == usagecap.StatusRejected || r.Utilization*100 >= credpool.DefaultMarginPct {

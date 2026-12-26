@@ -59,8 +59,14 @@ type App struct {
 	// inject the Bearer header + harvest rotated cookies; GetSessionToken
 	// reads it for the WS `?t=` channel. cloudCancel stops the background
 	// refresh loop when switching away / logging out. Both guarded by mu.
+	challenges  cloudChallenges
+	removal     cloudRemovalSignal
 	cloudJar    *cloudTokenJar
 	cloudCancel context.CancelFunc
+	// A sign-out or login can outlive a switch or start without a pane.
+	// These callers still share one jar until they release it and there
+	// is no pending sign-out left to present. Guarded by mu.
+	cloudOps map[string]*cloudOperation
 
 	// shellEnvKeys records API-key env vars that existed before Iterion
 	// injected keychain values. Only these keys shadow Settings/keychain
@@ -78,6 +84,9 @@ func NewApp() *App {
 
 func (a *App) onStartup(ctx context.Context) {
 	a.ctx = ctx
+	a.removal.emit = func() { wruntime.EventsEmit(ctx, eventCloudRemovalWarning) }
+	wruntime.EventsOn(ctx, eventCloudRemovalCheck, func(...any) { a.removal.check() })
+	wruntime.EventsOn(ctx, eventCloudRemovalSeen, func(...any) { a.removal.seen() })
 
 	// Apply macOS PATH fix BEFORE looking up external CLIs. On Finder/Dock
 	// launches PATH is minimal; without this fix `claude`/`codex`/`git`

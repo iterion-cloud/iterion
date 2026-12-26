@@ -3,8 +3,10 @@
 package runtime
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -922,8 +924,10 @@ func applyHostUIDRemap(
 // the container PATH. Production sandbox images bake iterion in, so
 // the silent skip when no host binary can be located is intentional;
 // the absence will then surface as a clear "exec: iterion: not found"
-// at runner invocation time.
-func addClawBinaryMount(spec *sandbox.Spec, wf *ir.Workflow, resolver effectiveBackendResolver) {
+// at runner invocation time. A host binary the Linux container cannot
+// exec (CheckEngineBinaryMountable: a Windows .exe, a macOS Mach-O) is
+// not mounted over the image's own iterion; logger says so.
+func addClawBinaryMount(spec *sandbox.Spec, wf *ir.Workflow, resolver effectiveBackendResolver, logger *iterlog.Logger) {
 	if wf == nil || !containsClawNode(wf, resolver) {
 		return
 	}
@@ -931,9 +935,46 @@ func addClawBinaryMount(spec *sandbox.Spec, wf *ir.Workflow, resolver effectiveB
 	if hostBin == "" {
 		return
 	}
+	if err := CheckEngineBinaryMountable(hostBin); err != nil {
+		if logger != nil {
+			logger.Warn("runtime: sandbox does not mount the host iterion binary at %s: %v — the image's own iterion runs the claw runner; set ITERION_BIN to a Linux build to mount one", sandbox.EngineBinaryContainerPath, err)
+		}
+		return
+	}
 	spec.Mounts = append(spec.Mounts,
 		fmt.Sprintf("source=%s,target=%s,type=bind,readonly", hostBin, sandbox.EngineBinaryContainerPath),
 	)
+}
+
+// elfMagic is the 4-byte header every ELF object opens with, the format the
+// Linux kernel of a sandbox container execs.
+var elfMagic = []byte{0x7f, 'E', 'L', 'F'}
+
+// CheckEngineBinaryMountable reports why the host iterion binary at path
+// cannot run inside a Linux sandbox container, or nil when it is an ELF file
+// the container can exec. The host OS does not decide: a darwin or Windows
+// operator may point ITERION_BIN at a Linux build precisely so the host mounts
+// it, and a Linux host may resolve a non-ELF file. Linkage and architecture are
+// not checked here (see `iterion sandbox doctor`).
+func CheckEngineBinaryMountable(path string) error {
+	// #nosec G304 — path is the engine's own located binary
+	// (proc.LocateIterionBinary: sibling, operator ITERION_BIN, install paths).
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", path, err)
+	}
+	defer f.Close()
+	head := make([]byte, len(elfMagic))
+	if _, err := io.ReadFull(f, head); err != nil {
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return fmt.Errorf("%s is not an ELF executable: shorter than the 4-byte ELF header", path)
+		}
+		return fmt.Errorf("read %s: %w", path, err)
+	}
+	if !bytes.Equal(head, elfMagic) {
+		return fmt.Errorf("%s is not an ELF executable (header %q): a Linux container cannot exec it", path, head)
+	}
+	return nil
 }
 
 // addRewriterMounts bind-mounts each enabled rewriter plugin's host binary (the

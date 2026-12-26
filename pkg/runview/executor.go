@@ -10,11 +10,13 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	clawtools "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/tools"
 	"github.com/iterion-cloud/iterion/pkg/claw/pkg/permissions"
 
+	"github.com/iterion-cloud/iterion/pkg/backend/acp"
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 	"github.com/iterion-cloud/iterion/pkg/backend/mcp"
 	"github.com/iterion-cloud/iterion/pkg/backend/model"
@@ -23,6 +25,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/backend/tool"
 	"github.com/iterion-cloud/iterion/pkg/backend/tool/privacy"
 	"github.com/iterion-cloud/iterion/pkg/backend/tool/privacy/detector"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
 	"github.com/iterion-cloud/iterion/pkg/dispatcher/native/boardops"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
@@ -39,6 +42,44 @@ import (
 
 	"github.com/iterion-cloud/iterion/internal/envtrust"
 )
+
+// bindACPProviders keeps the claw dispatcher and its policy, checkpoint and
+// billing paths. Bind by exact model ID in this executor's private registry.
+func bindACPProviders(reg *model.Registry, providers []acp.TurnProvider, resolve func() ([]acp.TurnProvider, error)) error {
+	byModel := make(map[string]acp.TurnProvider, len(providers))
+	add := func(entries []acp.TurnProvider) error {
+		for _, p := range entries {
+			_, duplicate := byModel[p.Model]
+			if duplicate || strings.TrimSpace(p.Model) == "" || p.Agent.Name == "" || p.Agent.Version == "" || p.Open == nil {
+				return errors.New("acp: duplicate or incomplete per-run provider binding")
+			}
+			byModel[p.Model] = p
+		}
+		return nil
+	}
+	if err := add(providers); err != nil {
+		return err
+	}
+	// Registry caches per model. Resolve once across model IDs, only if
+	// an ACP route is actually selected. A failed or partial host binding
+	// exposes neither its entries nor its private diagnostics.
+	ready := sync.OnceValue(func() bool {
+		if resolve == nil {
+			return true
+		}
+		entries, err := resolve()
+		return err == nil && add(entries) == nil
+	})
+	reg.Register("acp", func(id string) (api.APIClient, error) {
+		if ready() {
+			if p, ok := byModel[id]; ok {
+				return &p, nil
+			}
+		}
+		return nil, &delegate.ErrCapabilityUnsupported{Backend: "acp", Capability: "one-turn model " + id, Remedy: "bind a qualified ACP adapter and accounting gateway on this runner"}
+	})
+	return nil
+}
 
 // rewriteChainFromPlugins loads the plugin registry and builds the command-
 // output rewriter chain from every enabled rewriter plugin (rtk by default,
@@ -68,8 +109,15 @@ type ExecutorSpec struct {
 	// (Mongo) stores honor it for cancellation/timeout.
 	Ctx      context.Context
 	Workflow *ir.Workflow
-	Vars     map[string]string
-	Store    model.EventEmitter // typically *store.RunStore
+	// ACPProviders are qualified one-turn launchers supplied by this run's
+	// host. They are never populated from workflow data or the ambient PATH.
+	// A replacement runner must supply its own bindings when it rebuilds.
+	ACPProviders []acp.TurnProvider
+	// ResolveACPProviders supplies additional bindings at first ACP use.
+	// An unavailable or invalid set refuses ACP only in this executor.
+	ResolveACPProviders func() ([]acp.TurnProvider, error)
+	Vars                map[string]string
+	Store               model.EventEmitter // typically *store.RunStore
 	// Runs reads the run's record where Store cannot: a caller whose Store
 	// wraps the run store (the cloud runner's metrics emitter) passes the
 	// store itself. guardVars recovers a resumed run's server-minted
@@ -652,6 +700,9 @@ func BuildExecutor(spec ExecutorSpec) (*model.ClawExecutor, error) {
 	}
 
 	reg := model.NewRegistry()
+	if err := bindACPProviders(reg, spec.ACPProviders, spec.ResolveACPProviders); err != nil {
+		return nil, err
+	}
 	backendReg := delegate.DefaultRegistry(spec.Logger)
 
 	// Best effort on purpose: a timeline that cannot take the refusal must
@@ -785,11 +836,17 @@ func BuildExecutor(spec ExecutorSpec) (*model.ClawExecutor, error) {
 	}
 	readScope := tool.NewReadScopeWithProvider(workspaceProvider)
 
+	// Plan mode keeps its state under the run's store. With no store dir it
+	// keeps it in memory (claw's empty state dir), where a join would root
+	// the state at the process's working directory.
 	planActive := false
-	planDir := filepath.Join(spec.StoreDir, "plan-mode")
-	if err := os.MkdirAll(planDir, 0o755); err != nil {
-		spec.Logger.Warn("runview: prepare plan_mode dir: %v — plan_mode tools disabled", err)
-		planDir = ""
+	planMode := &clawtools.PlanModeState{Active: &planActive}
+	if spec.StoreDir != "" {
+		planMode.Dir = filepath.Join(spec.StoreDir, "plan-mode")
+		if err := os.MkdirAll(planMode.Dir, 0o755); err != nil {
+			spec.Logger.Warn("runview: prepare plan_mode dir: %v — plan_mode tools disabled", err)
+			planMode = nil
+		}
 	}
 
 	// Dispatcher sub-store: capability-gated tools (the board MCP server) read
@@ -1029,9 +1086,7 @@ func BuildExecutor(spec ExecutorSpec) (*model.ClawExecutor, error) {
 	clawDefaults.SkillAllowlist = func() (map[string]string, bool) {
 		return executor.SkillAllowlist()
 	}
-	if planDir != "" {
-		clawDefaults.PlanMode = &clawtools.PlanModeState{Active: &planActive, Dir: planDir}
-	}
+	clawDefaults.PlanMode = planMode
 	if mcpManager != nil {
 		clawDefaults.MCPProvider = mcpManager.ClawProvider(oauthBroker)
 	}

@@ -182,6 +182,35 @@ func TestC184_StaysSilentOnATemplatedBackend(t *testing.T) {
 	}
 }
 
+// The same trailing comma is skipped on the primary chain but reaches
+// dispatch as part of a fallback's single hint.
+func TestC186ReadsFallbackProviderWhole(t *testing.T) {
+	src := gatewayAgentSrc(`  backend: "claw"
+  provider: "auto,"
+  fallbacks:
+    rescue:
+      model: "openai_compatible/m"
+      provider: "openai_compatible,"
+`)
+	// A JSON AST can omit the name that the text parser requires.
+	for _, tc := range []struct{ name, label string }{
+		{"rescue", `fallback route "rescue"`},
+		{"", `fallback route "openai_compatible/m"`},
+	} {
+		f := parseFile(t, src)
+		f.Agents[0].Fallbacks[0].Name = tc.name
+		r := Compile(f)
+		if r.HasErrors() || countCode(r, DiagGatewayCrossing) != 1 {
+			t.Errorf("route %q: want one C186, got %v", tc.name, r.Diagnostics)
+			continue
+		}
+		msg := diagText(r.Diagnostics, DiagGatewayCrossing)
+		if !strings.Contains(msg, tc.label) || !strings.Contains(msg, `"openai_compatible,"`) {
+			t.Errorf("C186 should identify the route and the whole hint, got %q", msg)
+		}
+	}
+}
+
 // TestC184_FiresOnAFallbackRoute — a `fallbacks:` entry is a chain element
 // the executor judges per element like the primary: a gateway model on the
 // route's own non-claw backend fires, and so does one that INHERITS the

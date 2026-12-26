@@ -463,6 +463,53 @@ func refuseRouteImages(messages []api.Message, refs []toolImageRef, promptCount 
 	return replaceToolImages(messages, refs, markers, nil), nil
 }
 
+// requestImages is what one built request did to the conversation's tool
+// images — the llm_request event's count (fireOnRequest): how many a route
+// that takes none refused, how many the per-request bounds omitted on one
+// that takes them. A request never counts both: a refusing route is
+// answered before its bounds are read (boundRequestImages).
+type requestImages struct {
+	refused int
+	omitted int
+}
+
+// replacedRequestImages reads what one request did to the conversation's
+// tool images off the request itself. The history keeps every image and the
+// bounds are applied to each request (buildRequest), so the tool images the
+// conversation holds that the request does not carry are exactly the ones it
+// replaced with a marker: every one of them on a route that takes none
+// (refuseRouteImages); over the per-request bounds on a route that takes
+// them. The count is the request's, never an image's: the bounds are
+// re-applied on every turn, and an image this request omits is one the
+// tool_called event of its call could not judge. A prompt image is not
+// counted: over the budget, or on a refusing route, it refuses the request
+// whole (boundRequestImages's errors) and no request event fires.
+func replacedRequestImages(conversation, request []api.Message, policy tool.ImagePolicy) requestImages {
+	n := toolImages(conversation) - toolImages(request)
+	if policy.Acceptance == tool.ImagesRefused {
+		return requestImages{refused: n}
+	}
+	return requestImages{omitted: n}
+}
+
+// toolImages is how many images the tool results of messages carry.
+func toolImages(messages []api.Message) int {
+	n := 0
+	for _, m := range messages {
+		for _, b := range m.Content {
+			if b.Type != "tool_result" {
+				continue
+			}
+			for _, c := range b.Content {
+				if c.Type == "image" {
+					n++
+				}
+			}
+		}
+	}
+	return n
+}
+
 // replaceToolImages returns a copy of messages in which each tool image refs
 // indexes is replaced by its marker (a reduction note following a replaced
 // image goes with it) or by its fixed block; messages itself is untouched.

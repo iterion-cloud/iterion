@@ -91,9 +91,9 @@ The rollout is deliberately reversible:
    per-run question instead: legacy or contract context, admission
    recorded, how many nodes published, and whether the run is
    rollback-safe. All of them are strictly read-only — reporting on a
-   legacy run never upgrades its policy. The report's first lines are the
-   RESOLVED mode and context policy, so the baseline always states which of
-   the two variables below was in effect when it was taken.
+   legacy run never upgrades its policy. The top-level mode and policy
+   describe the CLI process when it took the baseline. Each run carries
+   the policy recorded at launch.
 2. Start a pilot in `report` mode with `ITERION_RELIABILITY_MODE=report`.
    Admission decisions are recorded and surfaced, but legacy contexts remain
    runnable; correction and watcher ledgers are observational evidence that
@@ -133,8 +133,8 @@ rollout generalises — takes the same three values and is read when
 `ITERION_RELIABILITY_MODE` is unset or invalid. Both resolve through one
 implementation
 ([`reliability.ContextPolicyFromEnv`](../pkg/reliability/rollout.go), which
-`runview.ExecutionContextPolicyFromEnv` delegates to), so what a report names
-is what the launch surfaces apply.
+`runview.ExecutionContextPolicyFromEnv` delegates to). A tenant exemption
+or an explicit launch policy can change the default for a given run.
 
 The precedence is what makes step 4 an emergency lever rather than a
 suggestion: a deployment that already carries
@@ -152,40 +152,34 @@ mode it caps into — it leaves with legacy itself, not a fourth mode.
 
 #### Cloud launches: a migration note
 
-Cloud launches went through `pkg/server/cloudpublisher`, which used to stamp
-`legacy` on the queued row and the wire message whatever the variables said —
-a deployment carrying `ITERION_RELIABILITY_MODE` or its alias at `report` or
-`enforce` had them silently ignored by every queued run, and the resolved
-mode named by `iterion reliability report` was not the one cloud runs
-applied. The publisher now resolves the same policy every other launch
-surface applies, per tenant.
+The old cloud publisher defaulted to `legacy` regardless of the environment.
+`pkg/server/cloudpublisher` now resolves the default per tenant and stamps
+it on the queued row and wire message. An explicit launch policy still
+takes precedence. Check both admission and resume before promoting to
+`enforce`.
 
-Before flipping the mode on a deployment whose server pods carry either
-variable at `report` or `enforce`, read what each roll changes:
-
-1. read the deployment values of both variables (`ITERION_RELIABILITY_MODE`,
-   `ITERION_EXECUTION_CONTEXT_POLICY`) on the server pods — that is the
-   population this note applies to; if both are unset, nothing changes at
-   the roll;
-2. census: `iterion reliability report --cloud [--tenant <id>] --json` and
-   read `baseline.admissions_would_deny` — the recorded decisions where the
-   launch admission gate saw a violation and did not refuse it, i.e. the
-   launches a switch to `enforce` would deny at admission. The census
-   measures the admission gate only: a clean census does not cover
-   resume-time artifact-contract refusals, which a `report` window records
-   per run as `artifact_contract_violation` events and which `enforce`
-   turns into refusals (it additionally requires exact checkpoint
-   availability on resume);
-3. dry-run: the census **is** the dry-run for the admission gate. `report`
-   records the same admission violations without refusing anything, so a
-   window at `report` measures what `enforce` would deny at admission;
-   there is no separate dry-run flag. Resume-time artifact-contract
-   refusals are not in the census — read their `artifact_contract_violation`
-   events on the same window instead;
-4. escapes: `ITERION_RELIABILITY_MODE=legacy` (the documented lever,
-   authoritative) to stop everywhere, or `ITERION_RELIABILITY_LEGACY_TENANTS`
-   with the tenant ids to keep only stragglers on legacy — a temporary list
-   that leaves with the legacy mode.
+1. Read `ITERION_RELIABILITY_MODE`, `ITERION_EXECUTION_CONTEXT_POLICY`
+   and `ITERION_RELIABILITY_LEGACY_TENANTS` on the server pods. If both
+   mode variables are unset, the default stays `legacy`. A preconfigured
+   `enforce` can take effect as soon as the publisher is upgraded. For a
+   pilot, select `report` before upgrading.
+2. Run `iterion reliability report --cloud [--tenant <id>] --json`.
+   The census is the dry run for **admission only**. There is no separate
+   dry-run flag. `baseline.admissions_would_deny` counts recorded violations
+   that the gate allowed and `enforce` would deny at launch.
+3. Check **resume** separately. Cloud runs stamped `legacy` before the
+   rollout skip artifact-contract validation even on later resumes. Their
+   event history cannot reveal those violations. Launch and resume new
+   cloud runs at `report` after the upgrade. Local launches can already use
+   `report` before the cloud upgrade. Add `--run-id <id>` to step 2 (omit
+   `--cloud` and `--tenant` for local runs). Check that `run.context_policy`
+   is `report`. The top-level `context_policy` describes the CLI's current
+   environment. Inspect those runs' `artifact_contract_violation` events for
+   incompatibilities that `enforce` would refuse. Event delivery is best
+   effort and `enforce` also requires exact checkpoint artifact availability.
+4. Set `ITERION_RELIABILITY_MODE=legacy` to roll back the default everywhere,
+   or list the tenant IDs in `ITERION_RELIABILITY_LEGACY_TENANTS` to keep
+   only those tenants on the legacy default.
 
 ### The tiers above those variables: a level, and the env as a floor
 

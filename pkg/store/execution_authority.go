@@ -80,11 +80,16 @@ func (s *FilesystemRunStore) AcquireRunExecutionIf(ctx context.Context, id strin
 		return RunExecutionAuthority{}, false, err
 	}
 	defer unlock()
-	if !expected.Matches(r) {
+	if !expected.Matches(r) || len(r.PendingModelEffects) != 0 {
 		return RunExecutionAuthority{}, false, nil
 	}
 	transitionRunStatus(r, RunStatusRunning, "", RunOutcomeMeta{})
-	if err := s.writeRunLockedContext(ctx, r, true, &expected.Epoch); err != nil {
+	if intent == ExecutionResume {
+		reserveModelResume(ctx, r)
+	}
+	nextEpoch := NewExecutionEpoch()
+	r.ExecutionGrantEpoch = nextEpoch
+	if err := s.writeRunLockedWithNextEpoch(ctx, r, true, &expected.Epoch, nextEpoch); err != nil {
 		return RunExecutionAuthority{}, false, err
 	}
 	return RunExecutionAuthority{RunID: id, Epoch: r.ExecutionEpoch}, true, nil

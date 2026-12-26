@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"runtime"
 	"strings"
 	"testing"
@@ -371,19 +372,19 @@ func (s *floorReadFailingStore) LoadRun(ctx context.Context, id string) (*store.
 	}
 }
 
-// casFailingStore fails the next UpdateRunOutcome with a store error: the
+// casFailingStore fails the next UpdateRunOutcomeIf with a store error: the
 // adoption's promote CAS meeting an outage.
 type casFailingStore struct {
 	*store.FilesystemRunStore
 	fail bool
 }
 
-func (s *casFailingStore) UpdateRunOutcome(ctx context.Context, id string, status store.RunStatus, runErr string, meta store.RunOutcomeMeta, expectedFrom []store.RunStatus) (bool, error) {
+func (s *casFailingStore) UpdateRunOutcomeIf(ctx context.Context, id string, expected store.RunOutcomeExpectation, status store.RunStatus, runErr string, meta store.RunOutcomeMeta, expectedFrom []store.RunStatus) (bool, string, error) {
 	if s.fail {
 		s.fail = false
-		return false, errors.New("injected: store outage on the adoption's promote")
+		return false, "", errors.New("injected: store outage on the adoption's promote")
 	}
-	return s.FilesystemRunStore.UpdateRunOutcome(ctx, id, status, runErr, meta, expectedFrom)
+	return s.FilesystemRunStore.UpdateRunOutcomeIf(ctx, id, expected, status, runErr, meta, expectedFrom)
 }
 
 // TestFloorRefusal_keepsAnOrphanResumableWhenItsAdoptionWriteFails drives a
@@ -453,5 +454,17 @@ func TestFloorRefusalStatus_settlesAnUnreadRunResumable(t *testing.T) {
 	}
 	if got := floorRefusalStatus(launch, &store.Run{ID: "r"}); got != store.RunStatusFailed {
 		t.Fatalf("a launch whose run carries no checkpoint settles %s, want failed", got)
+	}
+}
+
+func TestOutcomeWriteStorageErrorsAreReoffered(t *testing.T) {
+	storageErr := errors.New("outcome store unavailable")
+	for _, phase := range []string{"finish", "operator pause", "operator pause checkpoint", "checkpointed budget failure", "deliberate failure", "resource restoration"} {
+		t.Run(phase, func(t *testing.T) {
+			out := classifyExecResult(fmt.Errorf("runtime: persist %s: %w", phase, storageErr), "review-run")
+			if out.action != actionNak || out.finalStatus != "failed" {
+				t.Fatalf("STORAGE_ERROR_ACKED: action=%v status=%s", out.action, out.finalStatus)
+			}
+		})
 	}
 }

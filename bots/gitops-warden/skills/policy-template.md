@@ -1,6 +1,7 @@
 ---
 name: policy-template
-description: Starter review-policy.md (the policy_path var pins the real path) for a gitops repo: what may widen or tighten the auto-approvable class, and what can never be widened
+description: >-
+  Starter review-policy.md (the policy_path var pins the real path) for a gitops repo: what may widen or tighten the auto-approvable class, and what can never be widened
 ---
 
 # Review policy — what merges without a human here

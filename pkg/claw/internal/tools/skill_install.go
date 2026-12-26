@@ -121,7 +121,9 @@ func InstallSkillFromMarketplace(name string, opts InstallOptions) (installedPat
 
 	// Verify the installed SKILL.md has a frontmatter (best-effort warning).
 	if content, err := os.ReadFile(filepath.Join(dest, "SKILL.md")); err == nil {
-		if _, _, ok := parseSkill(content); !ok {
+		if _, _, ok, err := parseSkill(content); err != nil {
+			fmt.Fprintf(os.Stderr, "[skill install] warning: %s/SKILL.md is refused: %v\n", dest, err)
+		} else if !ok {
 			fmt.Fprintf(os.Stderr, "[skill install] warning: %s/SKILL.md has no YAML frontmatter\n", dest)
 		}
 	}

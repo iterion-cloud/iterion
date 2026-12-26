@@ -125,9 +125,12 @@ type metricsEmitter struct {
 	// unchainedVerdict that one was read outside any chain (the node's own
 	// code); either withholds the fine condition table
 	// (fineConditions), and the pool report keeps the coarse condition.
+	// noLeaseVerdict says a verdict was placed on the environment's
+	// credential, which no lease lends: placed, it is no donor's.
 	credVerdicts     map[string]credVerdict
 	unplacedVerdict  bool
 	unchainedVerdict bool
+	noLeaseVerdict   bool
 
 	// probe answers the credential window's probe this attempt follows, when
 	// it follows one (watchProbeAnswer): nil otherwise.
@@ -433,6 +436,11 @@ func (m *metricsEmitter) fingerprintFor(nodeID string, route routeKey, provider 
 	if route.source == hostExtractionSource {
 		return ownFingerprint(route.credential)
 	}
+	if route.credential.Channel == "" && ambientClaudeSession(route) {
+		// The pod's ambient anthropic env: whatever the plan predicted for
+		// the node, no lease lent this spend.
+		return ""
+	}
 	if provider == "" {
 		provider = planProviderFor(route)
 	}
@@ -501,7 +509,14 @@ func planRouteFundedByEnv(route routeKey) bool {
 	if modelroute.Parse(route.model).Gateway() || route.source == hostExtractionSource {
 		return true
 	}
-	return route.backend == delegate.BackendClaudeCode && route.source == "anthropic-env"
+	return ambientClaudeSession(route)
+}
+
+// ambientClaudeSession reports a claude_code session that rode the pod's
+// ambient anthropic env, its label bare or fingerprinted
+// (delegate.IsAmbientSource): no lease lends that credential.
+func ambientClaudeSession(route routeKey) bool {
+	return route.backend == delegate.BackendClaudeCode && delegate.IsAmbientSource(route.source)
 }
 
 // notePlanMissLocked folds one observation the plan named nothing for into
@@ -699,7 +714,10 @@ func (m *metricsEmitter) observe(evt store.Event) {
 		m.runOutputTokens += int64(outputT)
 		var costDelta float64
 		cacheT := toFloat(evt.Data["cache_read_tokens"])
-		if modelName != "unknown" && cacheT > 0 && modelroute.Parse(modelName).ChatCompletionsUsage() {
+		if route := modelroute.Parse(modelName); route.ACPProvider() != "" {
+			costDelta, _ = cost.EstimateUsageKnownInEnv(m.priceCtx, modelName, int(inputT), int(outputT), int(cacheT), int(toFloat(evt.Data["cache_write_tokens"])))
+			m.runCostUSD += costDelta
+		} else if modelName != "unknown" && cacheT > 0 && route.ChatCompletionsUsage() {
 			// Chat Completions usage: input_tokens already includes the
 			// cached share, which prices at the catalog's cache-read rate
 			// (the input rate when none is published) — the run meter's
@@ -1106,6 +1124,7 @@ func (m *metricsEmitter) chainRouteVerdictLocked(nodeID string, route map[string
 	if fp == "" {
 		// The environment's credential (planRouteFundedByEnv): no lease
 		// lends it, so its verdict is no donor's.
+		m.noLeaseVerdict = true
 		return
 	}
 	v := m.credVerdicts[fp]
@@ -1142,12 +1161,13 @@ func routeWindowReopensAt(route map[string]any) time.Time {
 // (fingerprintFor), one step stricter, since a verdict moves a lease and an
 // answer releases a window where a spend only books:
 //
-//   - the route's own credential keys (ADR-161 decision 8) — the run slot
-//     they name, or nobody for a spend on no slot of the run's;
-//   - for a route without them, a label that says the call rode the
-//     environment (the structured-output recovery's call, a claude_code
-//     session on the pod's ambient anthropic env): nobody, whatever the plan
-//     predicted;
+//   - the route's own credential keys (ADR-161 decision 8) — a run slot
+//     with its fingerprint, or nobody for a known ambient channel without
+//     a run slot; an incomplete run slot is unplaced;
+//   - for a route without them, a label that proves the call rode the
+//     environment (a claude_code session on the pod's ambient anthropic
+//     env): nobody, whatever the plan predicted; a keyless structured-output
+//     recovery is unplaced because it may have spent a run slot;
 //   - the credential plan's row for the node and the route's provider — a
 //     gateway route included: the walk records a row for one only when a
 //     sealed key funds it (ADR-131 §5);
@@ -1158,9 +1178,27 @@ func routeWindowReopensAt(route map[string]any) time.Time {
 // any credential, the lease's included. Called under m.mu.
 func (m *metricsEmitter) routeCredentialLocked(nodeID string, route routeKey, provider string) (fp string, placed bool) {
 	if route.credential.Channel != "" {
-		return ownFingerprint(route.credential), true
+		switch route.credential.Channel {
+		case credroute.ChannelRunKey, credroute.ChannelPinnedKey, credroute.ChannelRunForfait, credroute.ChannelGatewayPair:
+			if route.credential.RunSlot() && route.credential.Fingerprint != "" {
+				return route.credential.Fingerprint, true
+			}
+			return "", false
+		case credroute.ChannelPodEnv, credroute.ChannelHostLogin, credroute.ChannelOwnConfig:
+			if !route.credential.RunSlot() {
+				return "", true
+			}
+			return "", false
+		default:
+			return "", false
+		}
 	}
-	if route.source == hostExtractionSource || (route.backend == delegate.BackendClaudeCode && route.source == "anthropic-env") {
+	if route.credential.RunSlot() || route.source == hostExtractionSource {
+		// A keyless extraction can spend a run slot. Its missing keys cannot
+		// prove that the verdict belongs to the environment.
+		return "", false
+	}
+	if ambientClaudeSession(route) {
 		return "", true
 	}
 	if len(m.credPlan) > 0 && nodeID != "" && route.backend != "" {
@@ -1185,12 +1223,24 @@ func (m *metricsEmitter) routeCredentialLocked(nodeID string, route routeKey, pr
 // stands for every lease — when the attempt met no chain verdict, when one
 // could not be placed, or when a credential verdict was read outside any
 // chain: a table missing a verdict would clear a lease whose credential met
-// it. A credential that met a rejection is AUTH_FAILED whatever else it met:
-// resting it on a window would hand it back still dead.
+// it. Empty, not nil, when every verdict was placed on the environment's
+// credential: no lease met any. A credential that met a rejection is
+// AUTH_FAILED whatever else it met: resting it on a window would hand it
+// back still dead.
 func (m *metricsEmitter) fineConditions() []credpool.FingerprintCondition {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if len(m.credVerdicts) == 0 || m.unplacedVerdict || m.unchainedVerdict {
+	if m.unplacedVerdict || m.unchainedVerdict {
+		return nil
+	}
+	if len(m.credVerdicts) == 0 {
+		if m.noLeaseVerdict {
+			// Every verdict was placed, on no lease: an empty table gives
+			// each lease ConditionOK instead of the coarse condition a
+			// verdict on the environment's credential would otherwise
+			// hand every donor.
+			return []credpool.FingerprintCondition{}
+		}
 		return nil
 	}
 	out := make([]credpool.FingerprintCondition, 0, len(m.credVerdicts))

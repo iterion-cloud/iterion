@@ -95,6 +95,14 @@ first paint) to render the [WorkspaceShell](../studio/src/workspace/WorkspaceShe
 in the main frame vs. the normal `App` (under a `wouter` base of the
 scope) in a pane.
 
+A password sign-in, a desktop SSO exchange or a re-login can return a
+second-factor challenge. The native app keeps the ticket and target in
+memory until verification, cancellation or expiry. The shell receives
+a local handle and public choices. Only a verified response can create
+a project or seed the keychain. A challenge during refresh ends renewal
+and asks for a fresh sign-in. The tunnel sets an operation id before
+forwarding a mutation and retains it through the 401 retry.
+
 Auth in a cloud pane is desktop-owned: the demux strips the request Cookie
 and injects a Bearer refreshed off the OS-held jar, so a pane never runs its
 own `/auth/refresh` (it can't — no cookie); a 401 that reaches the pane means

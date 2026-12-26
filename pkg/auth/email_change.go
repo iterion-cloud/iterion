@@ -4,14 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
+	"maps"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
 
 	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
 	"github.com/iterion-cloud/iterion/pkg/internal/mongoutil"
 	"github.com/iterion-cloud/iterion/pkg/mail"
 )
@@ -30,13 +32,18 @@ const noticeSendTimeout = 30 * time.Second
 // EmailChange is the one pending address change of an account at rest:
 // its _id is the account's, so a new request replaces the previous one and
 // the link it carried. The plaintext token travels only in the email; only
-// its hash is persisted.
+// its hash is persisted. The door lives as long as the link: it is judged
+// on the requesting lineage's standing, never on the expiry of the access
+// token that asked for it.
 type EmailChange struct {
-	ID        string `bson:"_id"`
-	UserID    string `bson:"user_id"`
-	FromEmail string `bson:"from_email"`
-	ToEmail   string `bson:"to_email"`
-	TokenHash string `bson:"token_hash"`
+	Lineage       string `bson:"lineage,omitempty"`
+	StandingStamp int64  `bson:"standing_stamp,omitempty"`
+	RequestID     string `bson:"request_id,omitempty"`
+	ID            string `bson:"_id"`
+	UserID        string `bson:"user_id"`
+	FromEmail     string `bson:"from_email"`
+	ToEmail       string `bson:"to_email"`
+	TokenHash     string `bson:"token_hash"`
 	// Generation is the account's session generation the request read
 	// before its proof: every account revocation raises it, and a change
 	// asked before one is redeemed by nobody.
@@ -104,7 +111,7 @@ const emailChangesCollectionName = "email_changes"
 type MongoEmailChangeStore struct{ coll *mongo.Collection }
 
 func NewMongoEmailChangeStore(db *mongo.Database) *MongoEmailChangeStore {
-	return &MongoEmailChangeStore{coll: db.Collection(emailChangesCollectionName)}
+	return &MongoEmailChangeStore{coll: db.Collection(emailChangesCollectionName, options.Collection().SetReadPreference(readpref.Primary()))}
 }
 
 func (s *MongoEmailChangeStore) EnsureSchema(ctx context.Context) error {
@@ -158,17 +165,24 @@ func (s *MongoEmailChangeStore) DeleteByUser(ctx context.Context, userID string)
 // ---- Memory store ----
 
 type MemoryEmailChangeStore struct {
-	mu   sync.Mutex
-	byID map[string]EmailChange
+	coord *credentialtx.Memory
+	byID  map[string]EmailChange
 }
 
 func NewMemoryEmailChangeStore() *MemoryEmailChangeStore {
-	return &MemoryEmailChangeStore{byID: map[string]EmailChange{}}
+	return NewMemoryEmailChangeStoreWithCoordinator(credentialtx.SharedMemory())
 }
 
-func (s *MemoryEmailChangeStore) Put(_ context.Context, c EmailChange) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func NewMemoryEmailChangeStoreWithCoordinator(coord *credentialtx.Memory) *MemoryEmailChangeStore {
+	return &MemoryEmailChangeStore{coord: coord, byID: map[string]EmailChange{}}
+}
+
+func (s *MemoryEmailChangeStore) Put(ctx context.Context, c EmailChange) error {
+	s, unlock, err := s.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	for id, other := range s.byID {
 		if id != c.ID && other.TokenHash == c.TokenHash {
 			return fmt.Errorf("auth: store the email change of user %s: token hash already stored", c.UserID)
@@ -178,9 +192,12 @@ func (s *MemoryEmailChangeStore) Put(_ context.Context, c EmailChange) error {
 	return nil
 }
 
-func (s *MemoryEmailChangeStore) GetByTokenHash(_ context.Context, hash string) (EmailChange, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryEmailChangeStore) GetByTokenHash(ctx context.Context, hash string) (EmailChange, error) {
+	s, unlock, err := s.view(ctx)
+	if err != nil {
+		return EmailChange{}, err
+	}
+	defer unlock()
 	for _, c := range s.byID {
 		if c.TokenHash == hash {
 			return c, nil
@@ -189,9 +206,12 @@ func (s *MemoryEmailChangeStore) GetByTokenHash(_ context.Context, hash string) 
 	return EmailChange{}, ErrEmailChangeNotFound
 }
 
-func (s *MemoryEmailChangeStore) Consume(_ context.Context, id, tokenHash string, at time.Time) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryEmailChangeStore) Consume(ctx context.Context, id, tokenHash string, at time.Time) (bool, error) {
+	s, unlock, err := s.view(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
 	c, ok := s.byID[id]
 	if !ok || c.TokenHash != tokenHash || c.ConsumedAt != nil {
 		return false, nil
@@ -202,9 +222,12 @@ func (s *MemoryEmailChangeStore) Consume(_ context.Context, id, tokenHash string
 	return true, nil
 }
 
-func (s *MemoryEmailChangeStore) Release(_ context.Context, id string, at time.Time) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryEmailChangeStore) Release(ctx context.Context, id string, at time.Time) error {
+	s, unlock, err := s.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	c, ok := s.byID[id]
 	if !ok || c.ConsumedAt == nil || !c.ConsumedAt.Equal(at) {
 		return nil
@@ -214,9 +237,12 @@ func (s *MemoryEmailChangeStore) Release(_ context.Context, id string, at time.T
 	return nil
 }
 
-func (s *MemoryEmailChangeStore) DeleteByUser(_ context.Context, userID string) (int64, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryEmailChangeStore) DeleteByUser(ctx context.Context, userID string) (int64, error) {
+	s, unlock, err := s.view(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	var n int64
 	for id, c := range s.byID {
 		if c.UserID == userID {
@@ -298,10 +324,15 @@ func (s *Service) RequestEmailChange(ctx context.Context, userID, currentPasswor
 	}
 	// Read before the proof: a revocation recorded from here on (a password
 	// change, a sign-out everywhere — which leaves the account active) is
-	// one the change must not outlive.
-	generation, err := s.sessions.SessionGeneration(ctx, u.ID)
+	// one the change must not outlive. The record is named as a root is
+	// (majorityHeldGeneration): read on a primary an election then loses, a
+	// lost raise's number would name it, and the owner's next sign-out
+	// everywhere, reusing that number before the record is written, would
+	// pass the re-read below. While no majority holds the account's raise,
+	// the request is refused as not durable, not as a credential replaced.
+	generation, err := majorityHeldGeneration(ctx, s.sessions, u.ID)
 	if err != nil {
-		return EmailChangePending{}, fmt.Errorf("auth: read the session generation of user %s: %w", u.ID, err)
+		return EmailChangePending{}, err
 	}
 	if s.declaredBootstrapEmail(u.Email) || s.declaredBootstrapEmail(to) {
 		return EmailChangePending{}, ErrEmailDeclaredByOperator
@@ -334,6 +365,12 @@ func (s *Service) RequestEmailChange(ctx context.Context, userID, currentPasswor
 		Generation: generation,
 		CreatedAt:  now,
 		ExpiresAt:  now.Add(EmailChangeTokenTTL),
+	}
+	if s.records != nil {
+		if err := s.putEmailAct(ctx, u, rec); err != nil {
+			return EmailChangePending{}, err
+		}
+		return s.deliverEmailChange(ctx, to, plaintext, rec)
 	}
 	if err := s.emailChanges.Put(ctx, rec); err != nil {
 		return EmailChangePending{}, err
@@ -370,6 +407,10 @@ func (s *Service) RequestEmailChange(ctx context.Context, userID, currentPasswor
 		return EmailChangePending{}, refused(ErrInvalidCredentials, ReasonLocked)
 	}
 
+	return s.deliverEmailChange(ctx, to, plaintext, rec)
+}
+
+func (s *Service) deliverEmailChange(ctx context.Context, to, plaintext string, rec EmailChange) (EmailChangePending, error) {
 	msg := mail.RenderEmailChangeConfirm(to, mail.EmailChangeData{
 		ConfirmURL:     s.publicURL + "/auth/email/confirm?token=" + plaintext,
 		ExpiresMinutes: int(EmailChangeTokenTTL.Minutes()),
@@ -383,6 +424,7 @@ func (s *Service) RequestEmailChange(ctx context.Context, userID, currentPasswor
 // EmailChangeResult is a committed address change: the account as written
 // and the address it left.
 type EmailChangeResult struct {
+	Replayed      bool
 	User          identity.User
 	PreviousEmail string
 	// PersonalSpaceRenamed names the personal organization and team whose
@@ -415,6 +457,9 @@ func (s *Service) ConfirmEmailChange(ctx context.Context, token string) (EmailCh
 	}
 	if err != nil {
 		return EmailChangeResult{}, fmt.Errorf("auth: read the email change: %w", err)
+	}
+	if s.records != nil {
+		return s.confirmEmailAct(ctx, rec)
 	}
 	now := s.now().UTC().Truncate(time.Millisecond)
 	if now.After(rec.ExpiresAt) || rec.ConsumedAt != nil {
@@ -576,4 +621,16 @@ func (s *Service) DeleteEmailChanges(ctx context.Context, userID string) (int64,
 		return 0, nil
 	}
 	return s.emailChanges.DeleteByUser(ctx, userID)
+}
+
+func (m *MemoryEmailChangeStore) view(ctx context.Context) (*MemoryEmailChangeStore, func(), error) {
+	return credentialtx.ViewContext(ctx, m.coord, m, m.clone, m.publish)
+}
+func (m *MemoryEmailChangeStore) clone() *MemoryEmailChangeStore {
+	v := *m
+	v.byID = maps.Clone(m.byID)
+	return &v
+}
+func (m *MemoryEmailChangeStore) publish(v *MemoryEmailChangeStore) {
+	m.byID = v.byID
 }

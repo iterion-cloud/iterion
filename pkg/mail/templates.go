@@ -1,9 +1,11 @@
 package mail
 
 import (
+	"crypto/sha512"
 	"fmt"
 	"html/template"
 	"strings"
+	"time"
 )
 
 // ResetData parameterises the password-reset email.
@@ -128,4 +130,69 @@ iterion administrator.`, who, d.From, d.To, d.To)
 <p>You now sign in with <b>%s</b>. If you didn't expect this change, contact your iterion administrator.</p>`,
 		template.HTMLEscapeString(who), template.HTMLEscapeString(d.From), template.HTMLEscapeString(d.To), template.HTMLEscapeString(d.To))
 	return Message{To: to, Subject: "Your iterion email address was changed", TextBody: text, HTMLBody: html}
+}
+
+// RenderFactorChanged deliberately knows neither the method nor its material.
+func RenderFactorChanged(to string) Message {
+	const body = "The two-factor sign-in settings on your iterion account have changed. If you did not make this change, contact your iterion administrator immediately."
+	return Message{To: to, Subject: "Your iterion sign-in settings changed", TextBody: body, HTMLBody: "<p>" + body + "</p>"}
+}
+
+// RenderPolicyWarning identifies retries of one owner, setter and due
+// date without sending account, tenant or credential IDs in the message.
+func RenderPolicyWarning(to, user, scope string, due time.Time) Message {
+	key := sha512.Sum384([]byte(fmt.Sprintf("%q/%q/%d", user, scope, due.UnixMilli())))
+	body := "A personal access token on your iterion account will stop working on " + due.UTC().Format("2 January 2006 at 15:04:05 UTC") + ". Sign in, complete the required authentication and replace affected tokens before then."
+	return Message{To: to, MessageID: fmt.Sprintf("mfa-%x@iterion.invalid", key), Subject: "Review your iterion personal access tokens", TextBody: body, HTMLBody: "<p>" + body + "</p>"}
+}
+
+// NewDeviceData is what a new-device notice names: when the sign-in
+// completed, a short client description and the network. Never a token,
+// session id or secret.
+type NewDeviceData struct {
+	At      time.Time
+	Client  string
+	Network string
+}
+
+// RenderNewDeviceSignIn tells an account that a sign-in completed from a
+// device it has not recognised before.
+func RenderNewDeviceSignIn(to string, d NewDeviceData) Message {
+	detail := "A sign-in to your iterion account completed"
+	if d.Client != "" {
+		detail += " from " + d.Client
+	}
+	if d.Network != "" {
+		detail += " (network " + d.Network + ")"
+	}
+	body := detail + " on " + d.At.UTC().Format("2 January 2006 at 15:04:05 UTC") +
+		". If this was not you, change your password and revoke your sessions in your account security settings."
+	return Message{To: to, Subject: "New sign-in to your iterion account",
+		TextBody: body, HTMLBody: "<p>" + template.HTMLEscapeString(body) + "</p>"}
+}
+
+// EmailOTPData parameterises a mailed one-time code: the code, when it
+// stops being valid, and the key naming this send (its message id).
+type EmailOTPData struct {
+	Code      string
+	ExpiresAt time.Time
+	Key       string
+}
+
+// RenderEmailOTP builds the mail carrying a one-time sign-in code. The
+// message is confidential: the log fallback never writes its body. Its id
+// is derived from the send's key, never from the code.
+func RenderEmailOTP(to string, d EmailOTPData) Message {
+	key := sha512.Sum384([]byte(d.Key))
+	expires := d.ExpiresAt.UTC().Format("15:04 UTC")
+	text := fmt.Sprintf(`Your iterion verification code is %s.
+
+It expires at %s and can be used once. If you did not try to sign in,
+someone may know your password: change it in your account security
+settings.`, d.Code, expires)
+	html := fmt.Sprintf(`<p>Your iterion verification code is <b>%s</b>.</p>
+<p>It expires at %s and can be used once. If you did not try to sign in, someone may know your password: change it in your account security settings.</p>`,
+		template.HTMLEscapeString(d.Code), template.HTMLEscapeString(expires))
+	return Message{To: to, MessageID: fmt.Sprintf("email-otp-%x@iterion.invalid", key), Subject: "Your iterion verification code",
+		TextBody: text, HTMLBody: html, Confidential: true}
 }

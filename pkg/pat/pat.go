@@ -31,6 +31,8 @@ import (
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
+	"github.com/iterion-cloud/iterion/pkg/identity"
 	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
@@ -41,6 +43,15 @@ const TokenPrefix = "iap_"
 // Token is one personal access token at rest. The plaintext is shown
 // exactly once at mint; only the hash is persisted.
 type Token struct {
+	// DisabledByFloor is a read-time view of the owner's enrollment or
+	// reset suspension. Enabling the token clears this condition.
+	DisabledByFloor      bool                      `bson:"-" json:"disabled_by_floor,omitempty"`
+	Assurance            *mfa.Assurance            `bson:"assurance,omitempty" json:"-"`
+	ProofStamp           *identity.ProvenanceStamp `bson:"proof_stamp,omitempty" json:"-"`
+	TokenFloor           int64                     `bson:"token_floor,omitempty" json:"-"`
+	TokenRevocationFloor int64                     `bson:"token_revocation_floor,omitempty" json:"-"`
+	Touch                int64                     `bson:"touch,omitempty" json:"-"`
+
 	ID          string `bson:"_id" json:"id"`
 	UserID      string `bson:"user_id" json:"user_id"`
 	Name        string `bson:"name" json:"name"`
@@ -198,6 +209,8 @@ var (
 // Store persists tokens. Implementations: MongoStore (production)
 // and MemoryStore (tests/local). Keep semantics in lock-step.
 type Store interface {
+	auth.PATRemover
+	Touch(ctx context.Context, id, userID string) error
 	Create(ctx context.Context, t Token) error
 	// GetByTokenHash is the auth-path lookup (no user scoping — the
 	// hash IS the credential).
@@ -218,6 +231,9 @@ type Store interface {
 	// out everywhere" and an admin disable — and returns how many it
 	// revoked. A token already revoked keeps its first revocation instant.
 	RevokeAllByUser(ctx context.Context, userID string, at time.Time) (int64, error)
+	// EraseProofs clears MFA proofs on the account's revoked rows while
+	// preserving each original revocation time.
+	EraseProofs(ctx context.Context, userID string) error
 	// Disable suspends the token (DisabledAt). On a token already disabled
 	// it changes nothing and succeeds: the first instant stands. ErrRevoked
 	// for a revoked token, ErrNotFound for one that does not exist.
@@ -226,6 +242,9 @@ type Store interface {
 	// and succeeds. ErrRevoked for a revoked token, ErrNotFound for one that
 	// does not exist.
 	Enable(ctx context.Context, id string) error
+	// EnableAtFloor keeps the proofs frozen at mint and acknowledges the
+	// disable floor. It must never lift a revocation.
+	EnableAtFloor(ctx context.Context, id, owner string, floor, revocation int64) error
 	// Purge removes the row of a REVOKED token. ErrNotRevoked for a token
 	// that is not revoked (live, disabled or expired), ErrNotFound for one
 	// that does not exist.
@@ -254,4 +273,13 @@ func VerifyToken(presented, storedHash string) bool {
 		return false
 	}
 	return subtle.ConstantTimeCompare([]byte(auth.HashRefreshToken(presented)), []byte(storedHash)) == 1
+}
+
+func (r Token) snapshot() Token {
+	if r.Assurance != nil {
+		a := r.Assurance.Clone()
+		r.Assurance = &a
+	}
+	r.ProofStamp = r.ProofStamp.Clone()
+	return r
 }

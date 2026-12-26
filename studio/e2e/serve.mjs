@@ -15,6 +15,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { scrubbedEnv } from "./env.mjs";
 import { createMockOpenAI } from "./mock-openai.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -90,10 +91,14 @@ const isolationEnv = {
   // neither the network nor an operator's cached prices may change a spec.
   ITERION_MODEL_SPECS: "off",
   CLAW_DISABLE_LIVE_REGISTRY: "1",
+  // One fixture-owned synthetic key so detection deterministically marks the
+  // local claw backend available: the Launch form disables unavailable
+  // backends, and the fallback-route spec selects claw. Never a real key.
+  XAI_API_KEY: "iterion-e2e-local-only",
 };
 
 const childEnv = {
-  ...process.env,
+  ...scrubbedEnv(),
   ...isolationEnv,
   ...(copiDemoEnabled
     ? {
@@ -130,6 +135,16 @@ function run(args, { json = false } = {}) {
   } catch (e) {
     fail(`could not parse JSON from \`iterion ${args.join(" ")}\`: ${e}\n${res.stdout}`);
   }
+}
+
+// --- every fixture bot compiles -------------------------------------------
+
+// The specs read the fixtures through the server, where an invalid unit shows
+// up as a node missing from a canvas or a 30 s timeout, far from its cause.
+// Each fixture is meant to be a valid program, so the boot validates them all
+// and stops on the first one that is not, with the compiler's diagnostics.
+for (const entry of fs.readdirSync(path.join(ws, "bots"), { withFileTypes: true })) {
+  if (entry.isDirectory()) run(["validate", path.join("bots", entry.name, "main.bot")]);
 }
 
 // --- seed: real runs, a real board card -----------------------------------

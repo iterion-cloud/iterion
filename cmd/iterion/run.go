@@ -150,7 +150,7 @@ func init() {
 	f.StringVar(&runOpts.logLevel, "log-level", "", "Log verbosity: error, warn, info, debug, trace")
 	f.BoolVar(&runOpts.noInteractive, "no-interactive", false, "Don't prompt on TTY; exit on human pause")
 	f.BoolVar(&runOpts.skipMCPHealth, "skip-mcp-health", false, "Don't abort the run when an MCP server fails its startup health-check — log the failure as a warning and continue. Also enabled by ITERION_SKIP_MCP_HEALTH=1. Use when a declared MCP server (e.g. an HTTP-OAuth one) is unreachable/unauthorized in this environment but the run does not depend on it.")
-	f.BoolVar(&runOpts.background, "background", false, "Internal: managed-runner mode for the studio server (writes .pid, suppresses interactive prompts)")
+	f.BoolVar(&runOpts.background, "background", false, "Internal: managed-runner mode for a detached launcher, the studio server or the operator MCP (removes the .pid its spawner wrote, suppresses interactive prompts): claims the run --run-id names, or births it when no document exists")
 	_ = f.MarkHidden("background")
 	f.StringVar(&runOpts.bundleDir, "bundle-dir", "", "Internal: the bundle the file belongs to when it is not at its main.bot path (the studio's detached runner hands over a materialised buffer and the bundle it was admitted against)")
 	_ = f.MarkHidden("bundle-dir")

@@ -62,7 +62,7 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		// AutoImplementOnOpen, opening one — launches an implementer bot
 		// (featurly) that opens a PR back-linked to the issue. Distinct from the
 		// PR auto-review and slash-command paths.
-		s.handleGitHubIssues(w, r, cfg, body, payloadHash, srcIP)
+		s.handlePRForgeIssues(ctx, w, r, cfg, webhooks.ProviderGitHub, body, payloadHash, srcIP)
 		return
 	case prforge.EventHeaderMergeGroup:
 		// Merge-queue path: the revision GitHub builds from a queue entry is
@@ -454,16 +454,23 @@ func autoHealMission(dequeueReason, targetBranch, title, description string) str
 		dequeueReason, targetBranch, targetBranch, strings.TrimSpace(title+"\n\n"+description))
 }
 
-// handleGitHubIssues handles a verified inbound GitHub `issues` delivery. Two
-// triggers launch the implementer bot: a "labeled" action whose label passes
-// the webhook's LabelAllowlist (the deliberate opt-in), and — when the webhook
-// enables AutoImplementOnOpen — an "opened" action (the zero-touch lane that
-// turns every new issue into a PR). Everything else is filtered (200) so GitHub
+// handlePRForgeIssues handles a verified inbound GitHub or Forgejo/Gitea
+// `issues` delivery (one wire shape). Two triggers launch the implementer
+// bot: a label the delivery added that passes the webhook's LabelAllowlist
+// (the deliberate opt-in), and — when the webhook enables
+// AutoImplementOnOpen — an "opened" action (the zero-touch lane that turns
+// every new issue into a PR). Everything else is filtered (200) so the forge
 // keeps the hook enabled. The launched bot (e.g. featurly) gets
-// feature_prompt/open_mr/source_issue_ref so it implements the issue and opens
-// a PR back-linked to it.
-func (s *Server) handleGitHubIssues(w http.ResponseWriter, r *http.Request, cfg webhooks.Config, body []byte, payloadHash, srcIP string) {
-	ctx := r.Context()
+// feature_prompt/open_mr/source_issue_ref so it implements the issue and
+// opens a PR back-linked to it.
+//
+// The forges differ in how a delivery says which label it added. GitHub
+// names it (`labeled`). Forgejo and Gitea send the issue's whole resulting
+// label set (`label_updated`), so the added labels are read against the
+// label memory (forge_issue_labels.go) — and a change that memory cannot
+// answer launches nothing, with the reason on its row.
+func (s *Server) handlePRForgeIssues(ctx context.Context, w http.ResponseWriter, r *http.Request,
+	cfg webhooks.Config, provider webhooks.Provider, body []byte, payloadHash, srcIP string) {
 	p, err := prforge.ParseIssues(body)
 	if err != nil {
 		s.recordTerminalWebhookDelivery(ctx, cfg, webhookEventMeta{Kind: "issues"}, webhooks.StatusInvalid, payloadHash, srcIP, err.Error())
@@ -471,17 +478,67 @@ func (s *Server) handleGitHubIssues(w http.ResponseWriter, r *http.Request, cfg 
 		return
 	}
 	meta := prforgeIssueMeta(p)
-	meta.DeliveryID = forgeDeliveryID(r, webhooks.ProviderGitHub)
+	meta.DeliveryID = forgeDeliveryID(r, provider)
 
-	// Common gates (event + project) mirror the PR path.
-	labeled := p.IsLabeled() && webhooks.MatchLabel(cfg.LabelAllowlist, p.LabelName)
-	openedZeroTouch := p.IsOpened() && cfg.AutoImplementOnOpen
-	if (!labeled && !openedZeroTouch) ||
-		!webhooks.MatchEvent(cfg.EventAllowlist, "issues", "issues") ||
+	// A pinned webhook answers only for its forge: an issue that lives on
+	// another host is refused at the lane's entry — before anything is
+	// remembered or launched — the rule the pull request and comment lanes
+	// apply (webhookPinnedSubjectRefusal).
+	if reason := webhookPinnedSubjectRefusal(cfg, p.IssueURL, "issues"); reason != "" {
+		s.recordTerminalWebhookDelivery(ctx, cfg, meta, webhooks.StatusFiltered, payloadHash, srcIP, reason)
+		writeJSONStatus(w, http.StatusOK, map[string]string{"status": webhooks.StatusFiltered, "reason": reason})
+		return
+	}
+
+	// Common gates (event + project) mirror the PR path, and come before the
+	// label memory: a delivery the webhook does not answer for is not
+	// remembered either.
+	if !webhooks.MatchEvent(cfg.EventAllowlist, "issues", "issues") ||
 		!webhooks.MatchProject(cfg.ProjectAllowlist, p.ProjectPath) {
 		s.recordTerminalWebhookDelivery(ctx, cfg, meta, webhooks.StatusFiltered, payloadHash, srcIP, "")
 		writeJSONStatus(w, http.StatusOK, map[string]string{"status": webhooks.StatusFiltered})
 		return
+	}
+
+	// What the delivery added.
+	var added []string
+	var change issueLabelChange
+	if provider == webhooks.ProviderForgejo {
+		var cerr error
+		if change, cerr = s.forgejoIssueLabels(ctx, cfg, p, meta, payloadHash); cerr != nil {
+			reason := issueLabelsUnavailable + cerr.Error()
+			s.recordTerminalWebhookDelivery(ctx, cfg, meta, webhooks.StatusLaunchError, payloadHash, srcIP, reason)
+			s.warnf("webhooks: %s/%s %s: %s", cfg.Provider, meta.ProjectPath, meta.SubjectID, reason)
+			httpError(w, http.StatusServiceUnavailable, "the issue's previous labels could not be read; redeliver to retry")
+			return
+		}
+		if change.refused != "" {
+			// The project path stays out of the log: a refusal for a project
+			// too long to remember names one as long as the body cap. The
+			// delivery's audit row carries it.
+			s.warnf("webhooks: %s: %s", cfg.Provider, change.refused)
+			s.issueLabelMemoryRefusal(ctx, w, cfg, meta, payloadHash, srcIP, change.refused)
+			return
+		}
+		added = change.added
+	} else if p.IsLabeled() {
+		added = []string{p.LabelName}
+	}
+
+	// A label change that names no trigger label is no trigger of itself: it
+	// is answered with what is known of it.
+	labeled := webhooks.FirstMatchingLabel(cfg.LabelAllowlist, added) != ""
+	openedZeroTouch := p.IsOpened() && cfg.AutoImplementOnOpen
+	if !labeled {
+		if change.changed {
+			s.answerUnclaimedLabelChange(ctx, w, cfg, p, meta, change, payloadHash, srcIP)
+			return
+		}
+		if !openedZeroTouch {
+			s.recordTerminalWebhookDelivery(ctx, cfg, meta, webhooks.StatusFiltered, payloadHash, srcIP, "")
+			writeJSONStatus(w, http.StatusOK, map[string]string{"status": webhooks.StatusFiltered})
+			return
+		}
 	}
 
 	// Hold-label gate (bot-agnostic, opt-in): a configured hold label on the
@@ -491,12 +548,18 @@ func (s *Server) handleGitHubIssues(w http.ResponseWriter, r *http.Request, cfg 
 		return
 	}
 
+	d := githubIssueDelivery(cfg, p)
+	if provider == webhooks.ProviderForgejo {
+		d = forgejoIssueDelivery(cfg, p, added)
+	}
+	d.PayloadHash = payloadHash
+
 	// The spine router (ADR-172): an integration whose issues lane routes by
 	// subscription answers from its projected rows — every bot a label
 	// claims launches, in its own mode — before any election. The zero-touch
 	// opened lane keeps the legacy election.
 	if labeled && s.forgeRoutingFor(cfg, webhooks.LaneIssues) == webhooks.RoutingSpine {
-		s.routeIssueThroughSpine(ctx, w, r, cfg, meta, githubIssueDelivery(cfg, p), payloadHash, srcIP)
+		s.routeIssueThroughSpine(ctx, w, r, cfg, meta, d, payloadHash, srcIP)
 		return
 	}
 
@@ -516,7 +579,7 @@ func (s *Server) handleGitHubIssues(w http.ResponseWriter, r *http.Request, cfg 
 	// rights (the budget boundary against drive-by issues). The labeled lane
 	// needs no gate — applying the trigger label already requires triage+
 	// rights on the forge, which IS the approval gesture.
-	if openedZeroTouch && !s.issueAuthorTrusted(ctx, cfg, webhooks.ProviderGitHub, botID, p) {
+	if openedZeroTouch && !s.issueAuthorTrusted(ctx, cfg, provider, botID, p) {
 		author := p.IssueAuthorLogin
 		if author == "" {
 			author = p.SenderLogin
@@ -528,17 +591,18 @@ func (s *Server) handleGitHubIssues(w http.ResponseWriter, r *http.Request, cfg 
 	}
 
 	// Idempotency: one trigger lane per (tenant, webhook, repo, issue#,
-	// trigger). The trigger is the label for the labeled path (a DIFFERENT
-	// label is its own lane) and a stable "opened" marker for the zero-touch
-	// path (so a later label on the same issue is a distinct trigger, not a
-	// replay of the open). The key is the lane's first claim: a redelivery of
-	// a claimed event replays no-op, and re-applying the SAME label launches
-	// again once the lane's previous run has ended (webhooks_trigger_lane.go).
-	trigger := p.LabelName
+	// trigger). The trigger is the first added label the repository gate
+	// admits (a DIFFERENT label is its own lane) and a stable "opened" marker
+	// for the zero-touch path (so a later label on the same issue is a
+	// distinct trigger, not a replay of the open). The key is the lane's
+	// first claim: a redelivery of a claimed event replays no-op, and
+	// re-applying the SAME label launches again once the lane's previous run
+	// has ended (webhooks_trigger_lane.go).
+	trigger := webhooks.FirstMatchingLabel(cfg.LabelAllowlist, added)
 	if !labeled {
 		trigger = "opened"
 	}
-	idemKey := knowledge.ChecksumHex([]byte(fmt.Sprintf("gh|issue|%s|%s|%s|%d|%s", cfg.TenantID, cfg.ID, p.ProjectPath, p.IssueNumber, trigger)))
+	idemKey := knowledge.ChecksumHex([]byte(d.legacyBaseString(cfg, trigger)))
 
 	// Route through dispatchInvocation so a one-way tracking card is
 	// materialised on the tenant's board (idempotent, linked to the issue via
@@ -556,7 +620,7 @@ func (s *Server) handleGitHubIssues(w http.ResponseWriter, r *http.Request, cfg 
 	// added label and passes none.
 	var spine []laneSpineHalf
 	if cfg.SpineSince != nil && labeled {
-		spine = []laneSpineHalf{issueLaneSpineHalf(cfg, githubIssueDelivery(cfg, p), botID)}
+		spine = []laneSpineHalf{issueLaneSpineHalf(cfg, d, botID)}
 	}
 	s.dispatchInvocation(ctx, w, r, cfg, meta, idemKey, route, vars, p.CloneURL, "", payloadHash, srcIP, launchProvenance{},
 		newIssueTriggerLane(p.ProjectPath, meta.SubjectID, trigger), spine...)

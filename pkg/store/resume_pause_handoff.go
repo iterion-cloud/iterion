@@ -60,6 +60,9 @@ type ResumePauseHandoffStore interface {
 	ReplaceResumePauseHandoff(ctx context.Context, runID, handoffID string, cp *Checkpoint) (bool, error)
 	// ParkResumePauseHandoff moves a running handoff to failed_resumable while
 	// retaining its identity, checkpoint, and claimed quota. reason is safe to persist.
+	// A context bound to an execution (WithModelCheckpointOwner) also fences
+	// the park on that execution: a successor's acquisition keeps the handoff
+	// and rotates the epoch, so the superseded execution's park declines.
 	ParkResumePauseHandoff(ctx context.Context, runID, handoffID, reason string, budget *ResumePauseBudget) (bool, error)
 	// ReclaimResumePauseHandoff moves an exact parked or queued handoff to
 	// running, without restating its quota, and rotates its fence to newID.
@@ -124,6 +127,9 @@ func (s *FilesystemRunStore) FinishResumePauseHandoff(ctx context.Context, runID
 		return false, errors.New("finish resume pause handoff: running checkpoint cannot carry a pause pointer")
 	}
 	return s.updateResumePauseHandoff(ctx, runID, handoffID, RunStatusRunning, func(r *Run) bool {
+		if !consumeModelEffect(ctx, r, cp) {
+			return false
+		}
 		r.ResumePauseHandoff = nil
 		if cp != nil {
 			r.Checkpoint = cp
@@ -138,7 +144,7 @@ func (s *FilesystemRunStore) ReplaceResumePauseHandoff(ctx context.Context, runI
 		return false, errors.New("replace resume pause handoff: pending interaction is required")
 	}
 	return s.updateResumePauseHandoff(ctx, runID, handoffID, RunStatusRunning, func(r *Run) bool {
-		if r.ResumePauseHandoff.InteractionID == cp.InteractionID {
+		if r.ResumePauseHandoff.InteractionID == cp.InteractionID || !consumeModelEffect(ctx, r, cp) {
 			return false
 		}
 		transitionRunStatus(r, RunStatusPausedWaitingHuman, "", RunOutcomeMeta{})
@@ -149,6 +155,9 @@ func (s *FilesystemRunStore) ReplaceResumePauseHandoff(ctx context.Context, runI
 
 func (s *FilesystemRunStore) ParkResumePauseHandoff(ctx context.Context, runID, handoffID, reason string, budget *ResumePauseBudget) (bool, error) {
 	return s.updateResumePauseHandoff(ctx, runID, handoffID, RunStatusRunning, func(r *Run) bool {
+		if owner, fenced := ModelCheckpointOwner(ctx); fenced && !owner.Matches(r) {
+			return false
+		}
 		if budget != nil && r.Checkpoint != nil {
 			budget.apply(r.Checkpoint)
 		}
@@ -168,7 +177,7 @@ func (s *FilesystemRunStore) ReclaimResumePauseHandoff(ctx context.Context, runI
 		}
 	}
 	return s.updateResumePauseHandoff(ctx, runID, oldID, expectedStatus, func(r *Run) bool {
-		if r.CASVersion != expectedVersion || (expectedStatus == RunStatusQueued && (r.QueuedAt == nil || !r.QueuedAt.Equal(queuedAt))) {
+		if len(r.PendingModelEffects) != 0 || r.CASVersion != expectedVersion || (expectedStatus == RunStatusQueued && (r.QueuedAt == nil || !r.QueuedAt.Equal(queuedAt))) {
 			return false
 		}
 		transitionRunStatus(r, RunStatusRunning, "", RunOutcomeMeta{})

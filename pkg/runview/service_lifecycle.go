@@ -99,8 +99,8 @@ func (s *Service) reconcileSandboxK8sResources(parent context.Context) {
 // container's owning run is gone, so its container may be force-removed.
 // Extracted from the reaper closure for unit testing.
 //
-// Liveness FIRST: a non-blocking run lock that FAILS to acquire proves
-// the owning process is still alive, so we NEVER reap a live run's
+// Liveness FIRST: if the non-blocking run lock fails, the owning
+// process may still be alive, so we NEVER reap a live run's
 // container — its in-flight docker exec(s) (claude_code / claw delegate
 // calls) would otherwise die with a baffling "No such container" mid-run.
 // This guards every concurrent owner: a CLI `iterion run` sharing this
@@ -113,16 +113,17 @@ func (s *Service) reconcileSandboxK8sResources(parent context.Context) {
 //
 // CROSS-STORE: LockRun/LoadRun key on this store's root and ignore the
 // tenant ctx, so a run living under a DIFFERENT project/store root (a CLI
-// run dogfooding in another project) is invisible to the lock probe. For
-// that case the LoadRun-failure branch below is the backstop: a record
+// run dogfooding in another project) is invisible to the lock probe.
+// Never create a directory for it. Even an empty shell breaks team
+// admission scans (#3648). The LoadRun check remains the backstop: a record
 // absent from this store is treated as "not ours, don't touch", never as a
 // reapable orphan — so a cross-project live run is never reaped either.
 func (s *Service) sandboxContainerReapable(ctx context.Context, runID string) bool {
 	if runID == "" {
 		return true // managed container with no run owner → orphan
 	}
-	if lock, lockErr := s.store.LockRun(ctx, runID); lockErr != nil {
-		return false // lock held → process alive → keep the container
+	if lock, lockErr := store.LockRunForProbe(ctx, s.store, runID); lockErr != nil {
+		return false // busy, absent from this store, or otherwise unknown
 	} else {
 		_ = lock.Unlock() // lock free → owner gone; fall through to status
 	}
@@ -158,6 +159,7 @@ func (s *Service) sandboxContainerReapable(ctx context.Context, runID string) bo
 // status writer is not.
 //
 // Logic per orphan:
+//   - pending effect  → failed_resumable with a final, non-replayable outcome
 //   - has Checkpoint  → failed_resumable (user can iterion resume)
 //   - no Checkpoint   → failed           (no recovery point; restart)
 //
@@ -286,17 +288,17 @@ func (s *Service) reconcileOrphans(parent context.Context) {
 			continue
 		}
 		newStatus := store.RunStatusFailed
-		if r2.Checkpoint != nil {
+		if r2.Checkpoint != nil || len(r2.PendingModelEffects) != 0 {
 			newStatus = store.RunStatusFailedResumable
 		}
-		if err := s.store.UpdateRunStatusCoded(ctx, id, newStatus, ReasonProcessOrphaned, store.FailureProcessOrphaned); err != nil {
+		if changed, err := RecordOrphan(ctx, s.store, r2, newStatus, ReasonProcessOrphaned, store.RunOutcomeMeta{Code: store.FailureProcessOrphaned}); err != nil {
 			s.logger.Warn("runview: reconcile %s: %v", id, err)
-		} else {
+		} else if changed {
 			// The document alone is not the record: every other terminal
 			// transition writes the timeline too, and a consumer that
 			// triages by the events (the run console, a headless router)
 			// would otherwise read a run that simply stopped mid-flight.
-			s.emitOrphanReaped(ctx, id, newStatus)
+			s.emitOrphanReaped(ctx, r2, newStatus)
 			s.logger.Info("runview: reconciled orphan run %s → %s", id, newStatus)
 		}
 		_ = lock.Unlock()
@@ -555,6 +557,7 @@ func (s *Service) StopBackground(ctx context.Context) {
 	// Stop does not come through here: it joins every tailer last, after the
 	// runs, so this join never spends the budget the runs' join needs.
 	s.joinSignalledEventTailers(ctx)
+	s.joinAlertPoll(ctx)
 }
 
 // stopBackground is StopBackground; liveEvents false leaves the live event
@@ -568,7 +571,9 @@ func (s *Service) stopBackground(ctx context.Context, liveEvents bool) {
 	// streams end → detection off → ReleaseAll. Releasing first would let a
 	// detection still running depart unregistered (M5).
 	if s.alertManager != nil {
-		s.alertManager.Stop()
+		// Signal now, join after the runs and tailers. A stall write can
+		// itself be waiting on a run that shutdown has yet to cancel.
+		s.alertManager.SignalStop()
 	}
 	if liveEvents {
 		s.stopLiveEvents(ctx)
@@ -580,12 +585,20 @@ func (s *Service) stopBackground(ctx context.Context, liveEvents bool) {
 	s.stopPipelineScheduler()
 }
 
+func (s *Service) joinAlertPoll(ctx context.Context) {
+	if s.alertManager != nil {
+		if err := s.alertManager.Stop(ctx); err != nil {
+			s.logger.Warn("alert poll: shutdown cleanup not joined: %v", err)
+		}
+	}
+}
+
 // Stop cancels every active run and waits for their goroutines to
 // finish, but does not flip persisted statuses or emit any
 // observability event. Use Stop in tests or for a quiet teardown
 // where the caller takes responsibility for the on-disk state. The
-// events tailers end last and are joined within ctx: once Stop returned,
-// none of them writes under the store root.
+// events tailers and stall poll are joined last. If ctx expires before
+// their writes complete, Stop warns and a later Stop can join them.
 //
 // Production shutdown should call Drain instead, which additionally
 // publishes EventRunInterrupted and flips each in-flight run to
@@ -594,6 +607,7 @@ func (s *Service) Stop(ctx context.Context) {
 	s.stopBackground(ctx, true)
 	s.manager.Stop(ctx)
 	s.stopEventTailers(ctx)
+	s.joinAlertPoll(ctx)
 }
 
 // Drain performs a graceful shutdown of every active run:
@@ -601,7 +615,8 @@ func (s *Service) Stop(ctx context.Context) {
 //  1. Sets the draining flag so subsequent Launch / Resume return
 //     runtime.ErrServerDraining.
 //  2. Snapshots active handles and cancels each one.
-//  3. Waits on each handle's done channel up to ctx's deadline.
+//  3. Waits on each handle's done channel, reserving the last 5% of
+//     ctx's remaining time for cleanup when it has a deadline.
 //  4. For each snapshot run still running or cancelled by the local stop,
 //     atomically writes failed_resumable with reason "server drained" and
 //     emits EventRunInterrupted. A verdict the engine already recorded — in
@@ -614,23 +629,43 @@ func (s *Service) Stop(ctx context.Context) {
 // drained run first gets up to liveEventsDrainGrace (within ctx) to end on its
 // own with its run, delivering what the run persisted on its way out; every
 // stream still open then ends with runstream.ErrSourceClosed, and the events
-// tailers are stopped and joined after them.
+// tailers and stall poll are joined after them. These final joins share
+// ctx's original deadline. A pending join at expiry produces a warning.
 //
 // Drain is intended to be called once during process shutdown. After
 // it returns, the service should not be used to launch new work.
 func (s *Service) Drain(ctx context.Context) {
-	s.draining.Store(true)
-	s.stopBackground(ctx, false)
+	var reserve time.Duration
+	if deadline, ok := ctx.Deadline(); ok {
+		reserve = time.Until(deadline) / 20
+	}
+	s.DrainWithCleanupReserve(ctx, reserve)
+}
 
+// DrainWithCleanupReserve is Drain with an explicit share of the deadline
+// set aside for the final joins. A nonpositive reserve leaves the full
+// deadline to the runs. Without a deadline only cancellation bounds waits.
+func (s *Service) DrainWithCleanupReserve(ctx context.Context, reserve time.Duration) {
+	s.draining.Store(true)
+	// Only shorten the wait for runs and their voluntary stream ends.
+	// A scan already writing to the store keeps its original deadline.
+	s.stopBackground(ctx, false)
+	runCtx := ctx
+	if deadline, ok := ctx.Deadline(); ok && reserve > 0 {
+		var cancel context.CancelFunc
+		runCtx, cancel = context.WithDeadline(ctx, deadline.Add(-reserve))
+		defer cancel()
+	}
 	handles := s.manager.Snapshot()
 	drained := make(map[string]bool, len(handles))
 	for _, h := range handles {
 		drained[h.RunID] = true
 	}
 	defer func() {
-		s.liveEvents.awaitRuns(ctx, drained, liveEventsDrainGrace)
+		s.liveEvents.awaitRuns(runCtx, drained, liveEventsDrainGrace)
 		s.stopLiveEvents(ctx)
 		s.stopEventTailers(ctx)
+		s.joinAlertPoll(ctx)
 	}()
 
 	for _, h := range handles {
@@ -640,7 +675,7 @@ func (s *Service) Drain(ctx context.Context) {
 	for _, h := range handles {
 		select {
 		case <-h.Done:
-		case <-ctx.Done():
+		case <-runCtx.Done():
 			// Out of time — record what's still live then bail out.
 			s.markRemainingDrained(handles)
 			return
@@ -772,19 +807,52 @@ func (s *Service) markUndecided(runID string, nodes []string) {
 	}
 }
 
+// RecordOrphan settles the snapshot whose owner the caller proved absent.
+// A late continuation or a new effect on the same execution changes the
+// revision. Neither can be judged on the evidence of the older snapshot.
+func RecordOrphan(ctx context.Context, runs store.RunStore, run *store.Run, status store.RunStatus, reason string, meta store.RunOutcomeMeta) (bool, error) {
+	if !run.Status.CanStartExecution() {
+		return false, nil
+	}
+	if err := runtime.CheckModelEffectReplay(run); err != nil {
+		status = store.RunStatusFailedResumable
+		reason = runtime.OperatorMessage(err)
+		meta = store.RunOutcomeMeta{Code: store.FailureAmbiguousEffect, Continuation: store.ContinuationFinal, ExactQueuedAt: meta.ExactQueuedAt}
+	}
+	from := []store.RunStatus{run.Status}
+	cas := store.AsRunOutcomeCASStore(runs)
+	if len(run.PendingModelEffects) != 0 && (cas == nil || run.ExecutionEpoch == "") {
+		return false, fmt.Errorf("cannot settle a model effect without an execution fence")
+	}
+	if cas == nil {
+		// Old stores can only compare the status of an ordinary orphan.
+		return runs.UpdateRunOutcome(ctx, run.ID, status, reason, meta, from)
+	}
+	// A legacy run can acquire its first epoch while remaining running.
+	// Compare the absence we observed as well as its original revision.
+	expected := store.RunOutcomeExpectation{
+		Version: run.CASVersion, Epoch: run.ExecutionEpoch, ExpectMissingEpoch: run.ExecutionEpoch == "",
+	}
+	changed, _, err := cas.UpdateRunOutcomeIf(ctx, run.ID, expected, status, reason, meta, from)
+	return changed, err
+}
+
 // emitOrphanReaped writes the orphan sweep's verdict on the run's
 // TIMELINE. The document alone leaves a consumer that triages by the
 // events — the run console, a headless outcome router — reading a run
 // that simply stopped mid-flight, with no code and no reason: the same
 // defect as a terminal status with an empty error. Best-effort: a missed
 // event must never keep an orphan flagged `running`.
-func (s *Service) emitOrphanReaped(ctx context.Context, runID string, status store.RunStatus) {
+func (s *Service) emitOrphanReaped(ctx context.Context, run *store.Run, status store.RunStatus) {
+	runID := run.ID
 	data := map[string]any{
 		"error":       ReasonProcessOrphaned,
 		"code":        string(store.FailureProcessOrphaned),
 		"interrupted": true,
 	}
-	if status == store.RunStatusFailedResumable {
+	if err := runtime.CheckModelEffectReplay(run); err != nil {
+		data["code"], data["error"], data["resumable"] = string(store.FailureAmbiguousEffect), runtime.OperatorMessage(err), false
+	} else if status == store.RunStatusFailedResumable {
 		data["resumable"] = true
 	}
 	if _, err := s.store.AppendEvent(ctx, runID, store.Event{
@@ -815,10 +883,9 @@ func (s *Service) reconcileRun(ctx context.Context, runID string) (*store.Run, b
 	if r.Status != store.RunStatusRunning {
 		return r, false, nil
 	}
-	// If the manager already tracks this run, it's live in this
-	// process — leave it alone, resume will reject with the active
-	// status error.
-	if s.manager.Active(runID) {
+	// As in reconcileOrphans, a cloud server's no-op lock cannot prove
+	// that a remote runner is gone, even between two model calls.
+	if s.manager.Active(runID) || !s.store.Capabilities().CrossProcessLock {
 		return r, false, nil
 	}
 	lock, err := s.store.LockRun(ctx, runID)
@@ -843,11 +910,14 @@ func (s *Service) reconcileRun(ctx context.Context, runID string) (*store.Run, b
 	// entry — either way the studio can offer the resume button.
 	newStatus := store.RunStatusFailedResumable
 	const reason = "orphan reconciled on resume request: server had no live goroutine for run"
-	if err := s.store.UpdateRunStatusCoded(ctx, runID, newStatus, reason, store.FailureProcessOrphaned); err != nil {
-		_ = lock.Unlock()
+	changed, err := RecordOrphan(ctx, s.store, r2, newStatus, reason, store.RunOutcomeMeta{Code: store.FailureProcessOrphaned})
+	_ = lock.Unlock()
+	if err != nil {
 		return r2, false, fmt.Errorf("reconcile %s: %w", runID, err)
 	}
-	_ = lock.Unlock()
+	if !changed {
+		return r2, false, nil
+	}
 	if s.logger != nil {
 		s.logger.Info("runview: reconciled orphan run %s on demand → %s", runID, newStatus)
 	}

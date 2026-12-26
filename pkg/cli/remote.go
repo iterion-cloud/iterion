@@ -93,7 +93,14 @@ type RemoteClient struct {
 	cfg  RemoteConfig
 	http *http.Client
 	// gate caches the instance's version for the major gate (checkMajor).
-	gate majorGate
+	gate           majorGate
+	respond        MFAResponder
+	confirmStep    func() error
+	step           *sessionStep // private to one interactive command
+	openLink       func(string) error
+	mfaWarnings    *Printer
+	reauthenticate func() (string, error)
+	resumeAct      string // set only on the short-lived client for one retry
 }
 
 func NewRemoteClient() (*RemoteClient, error) {
@@ -152,12 +159,12 @@ func (c *RemoteClient) do(ctx context.Context, method, path string, body []byte,
 	if body != nil {
 		contentType = "application/json"
 	}
-	return c.doRequest(ctx, method, path, body, bearer, contentType)
+	return c.doRequest(ctx, method, path, body, bearer, contentType, nil)
 }
 
 // doWithContentType is do with an explicit Content-Type (multipart uploads).
 func (c *RemoteClient) doWithContentType(ctx context.Context, method, path string, body []byte, contentType string) (int, []byte, error) {
-	return c.doRequest(ctx, method, path, body, "", contentType)
+	return c.doRequest(ctx, method, path, body, "", contentType, nil)
 }
 
 // errPathRetarget names a request whose path the server would rewrite.
@@ -233,7 +240,7 @@ func checkPathIsServed(rawPath string) error {
 	return nil
 }
 
-func (c *RemoteClient) doRequest(ctx context.Context, method, path string, body []byte, bearer, contentType string) (int, []byte, error) {
+func (c *RemoteClient) doRequest(ctx context.Context, method, path string, body []byte, bearer, contentType string, download io.Writer) (int, []byte, error) {
 	u := strings.TrimRight(c.cfg.BaseURL, "/")
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
@@ -269,16 +276,14 @@ func (c *RemoteClient) doRequest(ctx context.Context, method, path string, body 
 			return 0, nil, err
 		}
 	}
-	resp, err := c.http.Do(req)
+	status, b, err := c.sendAct(req, body, download)
 	if err != nil {
-		return 0, nil, err
+		return status, nil, err
 	}
-	defer resp.Body.Close()
-	b, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
-	if err := c.afterResponse(ctx, method, path, resp.StatusCode, b); err != nil {
-		return resp.StatusCode, b, err
+	if err := c.afterResponse(ctx, method, path, status, b); err != nil {
+		return status, b, err
 	}
-	return resp.StatusCode, b, nil
+	return status, b, nil
 }
 
 // API performs an authenticated request with the stored token.
@@ -314,7 +319,7 @@ func (c *RemoteClient) LoginWithPassword(ctx context.Context, email, password, p
 		patReq["team_id"] = teamID
 	}
 	patBody, _ := json.Marshal(patReq)
-	code, body, err := c.do(ctx, "POST", "/api/me/tokens", patBody, accessToken)
+	code, body, err := c.sessionAct(ctx, email, "/api/me/tokens", patBody, accessToken)
 	if err != nil {
 		return "", "", err
 	}
@@ -324,11 +329,12 @@ func (c *RemoteClient) LoginWithPassword(ctx context.Context, email, password, p
 		}
 		return "", "", fmt.Errorf("could not mint a token (HTTP %d): %s", code, describeErrorBody(body))
 	}
-	var pr struct {
-		Token string `json:"token"`
-	}
-	if err := json.Unmarshal(body, &pr); err != nil || pr.Token == "" {
+	var pr remotePATMint
+	if err := json.Unmarshal(body, &pr); err != nil {
 		return "", "", fmt.Errorf("token endpoint returned no token")
+	}
+	if err := pr.deliveryError(); err != nil {
+		return "", "", err
 	}
 	return pr.Token, teamID, nil
 }
@@ -338,22 +344,7 @@ func (c *RemoteClient) LoginWithPassword(ctx context.Context, email, password, p
 // A refusal answers the HTTP status beside the error, so a caller can tell a
 // wrong password (401) from the rest.
 func (c *RemoteClient) signIn(ctx context.Context, email, password string) (string, int, error) {
-	anon := &RemoteClient{cfg: RemoteConfig{BaseURL: c.cfg.BaseURL}, http: c.http}
-	loginBody, _ := json.Marshal(map[string]string{"email": email, "password": password})
-	code, body, err := anon.do(ctx, "POST", "/api/auth/login", loginBody, "")
-	if err != nil {
-		return "", code, err
-	}
-	if code/100 != 2 {
-		return "", code, fmt.Errorf("login failed (HTTP %d): %s", code, describeErrorBody(body))
-	}
-	var lr struct {
-		AccessToken string `json:"access_token"`
-	}
-	if err := json.Unmarshal(body, &lr); err != nil || lr.AccessToken == "" {
-		return "", code, fmt.Errorf("login succeeded but no access token was returned (cloud-mode instance required)")
-	}
-	return lr.AccessToken, code, nil
+	return c.authenticate(ctx, email, password, false)
 }
 
 // ChangePassword changes the password of the account the stored token
@@ -390,7 +381,7 @@ func (c *RemoteClient) ChangePassword(ctx context.Context, current, next string)
 		return fmt.Errorf("sign in with the current password: %w", err)
 	}
 	change, _ := json.Marshal(map[string]string{"current_password": current, "new_password": next})
-	code, body, err = c.do(ctx, "POST", "/api/me/password", change, accessToken)
+	code, body, err = c.sessionAct(ctx, me.User.Email, "/api/me/password", change, accessToken)
 	if err != nil {
 		return err
 	}

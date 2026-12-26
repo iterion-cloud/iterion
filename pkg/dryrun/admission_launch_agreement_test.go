@@ -8,6 +8,9 @@ import (
 	"testing"
 )
 
+// Each row compiles its own program and Run creates a temporary store per
+// pass. Rows can run in parallel, but keep the launches within a row together.
+//
 // admissionVerdict reports whether the engine's parallel-branch admission
 // accepted this program on this launch, and the refusal when it did not.
 //
@@ -20,6 +23,9 @@ func admissionVerdict(t *testing.T, src string, inputs map[string]any) (bool, st
 	r, err := Run(context.Background(), wf, Options{Inputs: inputs})
 	if err != nil {
 		t.Fatalf("Run(%v): %v", inputs, err)
+	}
+	if r.timedOut() {
+		t.Fatalf("Run(%v) timed out before the admission verdict", inputs)
 	}
 	var reasons []string
 	for _, p := range r.Passes {
@@ -116,6 +122,7 @@ func TestNoLaunchAProgramAllowsIsRefusedWhileValidateExecIsClean(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var refused []string
 			for _, in := range tc.launches {
 				if clean, reason := admissionVerdict(t, tc.src, in); !clean {
@@ -186,6 +193,7 @@ func TestAFanOutEveryLaunchAdmitsIsNotRefusedByValidateExec(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			for _, in := range tc.launches {
 				if clean, reason := admissionVerdict(t, tc.src, in); !clean {
 					t.Fatalf("launch %v is REFUSED by the engine's own admission, so this row no longer witnesses a false refusal — give it launches the engine admits, or move it to the table above:\n  %s", in, reason)
@@ -242,6 +250,9 @@ func childHandOffVerdict(t *testing.T, src, child string, inputs map[string]any)
 	if err != nil {
 		t.Fatalf("Run(%v): %v", inputs, err)
 	}
+	if r.timedOut() {
+		t.Fatalf("Run(%v) timed out before the admission verdict", inputs)
+	}
 	var refusals []string
 	for _, c := range r.Children {
 		if strings.Contains(c.Failure, "WORKSPACE_SAFETY") {
@@ -271,6 +282,7 @@ func TestAChildsLaunchIsItsHandOffNotTheParentsVars(t *testing.T) {
 	undecided := "supplies no value for `rescue`"
 
 	t.Run("a literal decides the child's gate on every launch, whatever --var names", func(t *testing.T) {
+		t.Parallel()
 		src := subbotHandOffBot(`"on"`)
 		for _, in := range []map[string]any{nil, {"rescue": "off"}, {"rescue": "on"}} {
 			clean, refusal := childHandOffVerdict(t, src, child, in)
@@ -284,6 +296,7 @@ func TestAChildsLaunchIsItsHandOffNotTheParentsVars(t *testing.T) {
 	})
 
 	t.Run("a lone vars reference forwards the parent's value, the launch's to decide", func(t *testing.T) {
+		t.Parallel()
 		src := subbotHandOffBot(`"{{vars.rescue}}"`)
 		if clean, refusal := childHandOffVerdict(t, src, child, map[string]any{"rescue": "off"}); !clean {
 			t.Fatalf("the hand-off forwards the parent's `rescue`, and that launch sets it to \"off\": the child's gate reads false, and a run admits this launch — %s", refusal)
@@ -298,6 +311,7 @@ func TestAChildsLaunchIsItsHandOffNotTheParentsVars(t *testing.T) {
 	})
 
 	t.Run("a mapping the dry run cannot state leaves the child's route as the author wrote it", func(t *testing.T) {
+		t.Parallel()
 		src := subbotHandOffBot(`"v-{{vars.rescue}}"`)
 		for _, in := range []map[string]any{nil, {"rescue": "off"}} {
 			clean, refusal := childHandOffVerdict(t, src, child, in)
@@ -311,6 +325,7 @@ func TestAChildsLaunchIsItsHandOffNotTheParentsVars(t *testing.T) {
 	})
 
 	t.Run("a launch that names no value leaves the child undecided", func(t *testing.T) {
+		t.Parallel()
 		src := subbotHandOffBot(`"{{vars.rescue}}"`)
 		clean, refusal := childHandOffVerdict(t, src, child, nil)
 		if clean {
@@ -322,6 +337,7 @@ func TestAChildsLaunchIsItsHandOffNotTheParentsVars(t *testing.T) {
 	})
 
 	t.Run("the hand-off forwards the parent's declared default when the launch names no value", func(t *testing.T) {
+		t.Parallel()
 		src := subbotHandOffBotVars(`  rescue: string = "off"`, `"{{vars.rescue}}"`)
 		if clean, refusal := childHandOffVerdict(t, src, child, nil); !clean {
 			t.Fatalf("the hand-off forwards the parent's default \"off\", the child's gate reads false, and a run admits this launch — %s", refusal)
@@ -329,6 +345,7 @@ func TestAChildsLaunchIsItsHandOffNotTheParentsVars(t *testing.T) {
 	})
 
 	t.Run("a forwarded default is refused as the route it opens, not as an undecided var", func(t *testing.T) {
+		t.Parallel()
 		src := subbotHandOffBotVars(`  rescue: string = "on"`, `"{{vars.rescue}}"`)
 		clean, refusal := childHandOffVerdict(t, src, child, nil)
 		if clean {
@@ -343,6 +360,7 @@ func TestAChildsLaunchIsItsHandOffNotTheParentsVars(t *testing.T) {
 	})
 
 	t.Run("a launch value beats the declared default through the hand-off, the run's own order", func(t *testing.T) {
+		t.Parallel()
 		src := subbotHandOffBotVars(`  rescue: string = "off"`, `"{{vars.rescue}}"`)
 		clean, refusal := childHandOffVerdict(t, src, child, map[string]any{"rescue": "on"})
 		if clean {
@@ -357,6 +375,7 @@ func TestAChildsLaunchIsItsHandOffNotTheParentsVars(t *testing.T) {
 	})
 
 	t.Run("a declared default never overrides a launch value through the hand-off", func(t *testing.T) {
+		t.Parallel()
 		src := subbotHandOffBotVars(`  rescue: string = "on"`, `"{{vars.rescue}}"`)
 		if clean, refusal := childHandOffVerdict(t, src, child, map[string]any{"rescue": "off"}); !clean {
 			t.Fatalf("the launch sets rescue=off over the default \"on\", and a run hands the child \"off\": the child's gate reads false and the run admits this launch — %s", refusal)
@@ -364,6 +383,7 @@ func TestAChildsLaunchIsItsHandOffNotTheParentsVars(t *testing.T) {
 	})
 
 	t.Run("a forwarded env-form default is expanded at the child's launch, the run's verdict", func(t *testing.T) {
+		t.Parallel()
 		src := subbotHandOffBotVars(`  rescue: string = "${`+unsetRouteEnv+`:-on}"`, `"{{vars.rescue}}"`)
 		clean, refusal := childHandOffVerdict(t, src, child, nil)
 		if clean {
@@ -449,6 +469,7 @@ func TestTheDryRunsToolSurfaceReadsTheRoutesItsAdmissionReads(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			clean, reason := admissionVerdict(t, fanOutWithAutoMemoryRoute(tc.vars, tc.when), nil)
 			if clean != tc.clean {
 				t.Fatalf("admitted = %v, want %v: %s\n  %s", clean, tc.clean, tc.why, reason)
@@ -564,6 +585,7 @@ func TestTheDryRunsAdmissionReadsTheNodeBackendItsOwnProgramAnswers(t *testing.T
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			clean, reason := admissionVerdict(t, tc.src, nil)
 			if clean != tc.clean {
 				t.Fatalf("admitted = %v, want %v: %s\n  %s", clean, tc.clean, tc.why, reason)

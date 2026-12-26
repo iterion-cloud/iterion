@@ -10,7 +10,6 @@ import (
 	"io"
 	"io/fs"
 	"maps"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,6 +19,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/bundle"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/mimesniff"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
@@ -1341,23 +1341,34 @@ func promoteBundleAttachmentDefaults(
 	for _, name := range promotable {
 		relPath := b.Manifest.Attachments[name]
 		srcPath := filepath.Join(b.AttachmentsDir, relPath)
+		// A default is a file the bundle ships: a pipe or a device at that
+		// path has no size to label it by, and opening a pipe would wait for
+		// a writer.
+		if st, err := os.Stat(srcPath); err == nil && !st.Mode().IsRegular() {
+			return fmt.Errorf("runtime/bundle: attachment %s is not a regular file (%s)", srcPath, st.Mode().Type())
+		}
 		f, err := os.Open(srcPath)
 		if err != nil {
 			return fmt.Errorf("runtime/bundle: open attachment %s: %w", srcPath, err)
 		}
-		// Sniff MIME from the first 512 bytes; reset the file before
-		// passing it to WriteAttachment so the stream starts at zero.
-		head := make([]byte, 512)
-		n, _ := f.Read(head)
-		mime := http.DetectContentType(head[:n])
-		if _, err := f.Seek(0, io.SeekStart); err != nil {
+		// The type is read through ReadAt, which leaves the file's offset
+		// at zero for WriteAttachment.
+		info, err := f.Stat()
+		if err != nil {
 			f.Close()
-			return fmt.Errorf("runtime/bundle: rewind %s: %w", srcPath, err)
+			return fmt.Errorf("runtime/bundle: stat attachment %s: %w", srcPath, err)
 		}
+		sniffed, err := mimesniff.Detect(f, info.Size(), relPath)
+		if err != nil {
+			f.Close()
+			return fmt.Errorf("runtime/bundle: sniff attachment %s: %w", srcPath, err)
+		}
+		mime := sniffed.MIME
 		rec := store.AttachmentRecord{
 			Name:             name,
 			OriginalFilename: filepath.Base(relPath),
 			MIME:             mime,
+			Sniffed:          sniffed.Sniffed,
 		}
 		writeErr := s.WriteAttachment(ctx, runID, rec, f)
 		f.Close()

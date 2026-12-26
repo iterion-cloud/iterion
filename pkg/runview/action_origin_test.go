@@ -647,10 +647,10 @@ func TestDetachedResumeRefusedByItsBoundBudgetWrite(t *testing.T) {
 	}
 }
 
-// W9: a checked resume of the run it was admitted on executes unbound: no
-// store access the execution makes after the spawn takes the run lock
-// carries a run data binding (the value-format intent its loads carry is
-// another key and is allowed). The resume reaches the run's end.
+// W9: a checked resume of the run it was admitted on makes its ordinary
+// store accesses unbound. The engine's outcome fence observes the run through
+// a bound LoadRun so it can compare the current execution epoch before its
+// terminal write. The resume reaches the run's end.
 func TestExpectedMutationExecutionStaysUnbound(t *testing.T) {
 	fx := newOriginFixture(t)
 	if err := fx.resume(context.Background(), ResumeSpec{ExpectOrigin: ExpectRunOrigin(fx.origin)}); err != nil {
@@ -662,7 +662,7 @@ func TestExpectedMutationExecutionStaysUnbound(t *testing.T) {
 			continue
 		}
 		after++
-		if c.bound {
+		if c.bound && (c.method != "LoadRun" || !c.engine) {
 			t.Fatalf("the execution made a bound store access: %+v", c)
 		}
 	}

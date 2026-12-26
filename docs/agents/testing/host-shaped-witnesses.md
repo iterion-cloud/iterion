@@ -118,3 +118,38 @@ Go's monotonic timers skip the sleep. A limit timed on a clock that counts it, t
 **No test verdict**: a gate the host slept through is void, whatever it printed. Before reading a red local gate, compare its window with `journalctl -k -g 'PM: suspend'`; on an overlap, rerun it awake. No test change: no bound inside a test can absorb a jump of hours.
 
 Re-check: 2026-12-13, and at the next red local gate that spans a night.
+
+## Sandbox discovery and dispatch
+
+**A foreign sandbox can affect team admission.** For [#3648](https://github.com/iterion-cloud/iterion/issues/3648),
+run `TestSubbotManagerRefusalPreventsBirth` and
+`TestSubbotCrashBeforePublicationLeavesNoShell` ten times each. On
+`e0b95b160`, `54993791d` and `c5a580212`, an empty Docker listing passed
+20/20 per revision. A stub listing one managed sandbox with an ID absent
+from the test store failed 20/20 per revision. The startup sweep created
+`runs/<id>/.lock` without a record. A team scan rightly refuses that state.
+The host inventory at the original failure is unknown.
+
+Docker, Podman and Kubernetes share the same probe. Open the lock file
+without creating its parent directory. A check followed by a creating lock
+can recreate a directory removed in between. Normal run startup still
+needs the creating lock. Re-check the shared predicate with
+`TestSandboxContainerReapable_NeverReapsLiveRun` and the lock with
+`TestLockRunForProbe`.
+
+**Dispatch time includes session preparation.** For [#3405](https://github.com/iterion-cloud/iterion/issues/3405),
+`TestSandboxSeed_AnUnboundableSessionIsLeftBehindNotFailed` measures
+the fixture preflight separately. Its five-minute dispatch budget includes
+preparing the seed, requesting the runner and exchanging messages, then
+cleaning up. On timeout, check which command had been requested at the
+deadline. A slow test reader may see later events.
+
+Under `-race` with `GOMAXPROCS=2`, a local timing probe around
+`constrainSessionSnapshotForWire` measured 116.9 s of a 117.8 s preparation
+with the old 40,000 messages, and 26.0 s of 26.8 s with the current 5,200.
+With a quota of 20% of one CPU on the test process, the historical fixture
+timed out during compaction, before the runner command. Under the same
+quota the current fixture passed with 82.8 s of compaction in 85.1 s of
+preparation, plus a separate 81.5 s preflight outside the dispatch budget.
+The original CI failure recorded no phase. Re-check the first envelope,
+refusal reason and dispatch return together when changing session replay.

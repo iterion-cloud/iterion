@@ -2,6 +2,8 @@ package expr
 
 import (
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -202,6 +204,35 @@ func TestExpr_Arithmetic(t *testing.T) {
 		}
 		if v != c.expect {
 			t.Errorf("Eval(%q) = %v, want %v", c.src, v, c.expect)
+		}
+	}
+}
+
+func TestExpr_NegatePresetNumber(t *testing.T) {
+	ast, err := Parse("-vars.count")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ input, want any }{
+		{int(3), int64(-3)},
+		{int64(3), int64(-3)},
+		{int(-2147483648), int64(2147483648)}, // widen before negating on 32-bit hosts
+		{3.0, -3.0},
+	} {
+		got, err := ast.Eval(makeCtx(map[string]any{"count": tc.input}, nil, nil, nil))
+		if err != nil || got != tc.want {
+			t.Errorf("negating %T(%v) got %T(%v), %v, want %T(%v)", tc.input, tc.input, got, got, err, tc.want, tc.want)
+		}
+	}
+	minimum := int64(math.MinInt64)
+	limits := []any{minimum}
+	if strconv.IntSize == 64 {
+		limits = append(limits, int(minimum))
+	}
+	for _, v := range limits {
+		_, err := ast.Eval(makeCtx(map[string]any{"count": v}, nil, nil, nil))
+		if err == nil || !strings.Contains(err.Error(), "overflow") {
+			t.Errorf("negating %T minimum should report overflow, got %v", v, err)
 		}
 	}
 }

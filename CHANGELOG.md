@@ -3,6 +3,559 @@
 Generated from Conventional Commits at each release. Older majors are archived
 under [docs/changelog/](https://github.com/iterion-cloud/iterion/tree/main/docs/changelog).
 
+## [7.63.0](https://github.com/iterion-cloud/iterion/compare/v7.62.0...v7.63.0) (2026-12-25)
+
+### Features
+
+* **auth:** email OTP beside the second factors, dormant until IdP trust is armed (ADR-191 slice 6a) ([#4633](https://github.com/iterion-cloud/iterion/issues/4633)) ([335593f](https://github.com/iterion-cloud/iterion/commit/335593f9c62d0634d6e1c9fd97a453277f531002)), references [#4343](https://github.com/iterion-cloud/iterion/issues/4343) [#4334](https://github.com/iterion-cloud/iterion/issues/4334) [#4612](https://github.com/iterion-cloud/iterion/issues/4612)
+
+    <details><summary>why</summary>
+
+    ADR-191 slice 6a, unit 1 of 3: the email OTP as a gate method and its policy, without the mailed-code ceremony (next commit).
+
+    </details>
+* **operatormcp,cli:** local_run's detached runner births the run itself (Refs [#4418](https://github.com/iterion-cloud/iterion/issues/4418) item 1) ([#4652](https://github.com/iterion-cloud/iterion/issues/4652)) ([10005d7](https://github.com/iterion-cloud/iterion/commit/10005d71daa361bf8bafa67eb54cecd0cfa916cf)), references [openai/codex#23903](https://github.com/openai/codex/issues/23903)
+
+    <details><summary>why</summary>
+
+    The operator MCP's local_run no longer pre-creates the run document: it mints the run ID and spawns `iterion run --background --run-id <id>`, which births the run from the launch preimage of the engine it runs, under the store's birth policy, as a terminal `iterion run --run-id` does (ADR-181 D5, operator decision B/B1 on #4418). On a store that births exact, local_run's run is now born Exact x Incarnation instead of refused.
+
+    </details>
+* **release:** deliver main to the PIC GitLab with each new commit re-signed by the operator ([#4665](https://github.com/iterion-cloud/iterion/issues/4665)) ([d69a91d](https://github.com/iterion-cloud/iterion/commit/d69a91dc13b983d783a307aea6fde776bd2735b3)), references [#4634](https://github.com/iterion-cloud/iterion/issues/4634)
+
+    <details><summary>why</summary>
+
+    Every commit main gains on GitHub is a squash merge committed by GitHub and signed with its web-flow key, which no PIC account holds: the PIC shows each one as "Unverified signature". `task pic:deliver` (scripts/pic/deliver.sh) replays the commits the PIC lacks onto its tip, with the tree, author, author date and message unchanged plus a last `GitHub-Commit:` line naming the source commit, committed and signed by the operator. Parents map to their PIC counterparts, so merges replay too. Source…
+
+    </details>
+
+### Bug Fixes
+
+* **acp:** an operator inbox the store cannot read fails the turn closed (P12) ([#4667](https://github.com/iterion-cloud/iterion/issues/4667)) ([dc48571](https://github.com/iterion-cloud/iterion/commit/dc4857150c4069a856fe032b92666750cd179ed6)), references [#4516](https://github.com/iterion-cloud/iterion/issues/4516)
+
+    <details><summary>why</summary>
+
+    The claw inbox hook took every store error for an empty inbox, so the end-of-turn drain closed the turn and published the node's result while a node-scoped answer was still queued; a delivery write whose commit landed but reported an error was skipped, leaving the row delivered and never injected; and an answer arriving during a node's last tool step was marked delivered into a conversation no model call read.
+
+    </details>
+* **auth:** state Rule 10's offer bound, refuse an unanswerable sign-in and bound the gate's pair work (ADR-191 slice 6a sister) ([#4664](https://github.com/iterion-cloud/iterion/issues/4664)) ([a77f470](https://github.com/iterion-cloud/iterion/commit/a77f470753148e029d3dfdd378eae7ea5af6b428)), references [#4343](https://github.com/iterion-cloud/iterion/issues/4343) [#4334](https://github.com/iterion-cloud/iterion/issues/4334)
+
+    <details><summary>why</summary>
+
+    Tests: each guard seen red under a go test -overlay mutant of the production code: the unenrolled pass removed (legacy account refused), the enrolled branch unbounded or at three past, the token landing judged instead of the account's, a dropped visit (census names policy.go:249), an uncounted scan in meets, eachPair re-asking its predicate (SignIn/team over its bound), the CLI's retry branch skipped; five Studio mutants in place, restored byte-identical. Decision and policy differentials…
+
+    </details>
+* **claw:** keep fallback corrections available and number feedback turns ([#4636](https://github.com/iterion-cloud/iterion/issues/4636)) ([7e3aa1d](https://github.com/iterion-cloud/iterion/commit/7e3aa1d23eb35c2a31fc8811454b58f120672022)), closes [#3061](https://github.com/iterion-cloud/iterion/issues/3061) [#3062](https://github.com/iterion-cloud/iterion/issues/3062)
+
+    <details><summary>why</summary>
+
+    Let the next route in a live adapter dispatch spend only the remainder of the invocation's correction allowance. A persisted unchanged stop still requires a budget increase across the entire resumed dispatch.
+
+    </details>
+* **claw:** resume reused tool IDs and skip stale replays on active retries ([#4632](https://github.com/iterion-cloud/iterion/issues/4632)) ([47dae94](https://github.com/iterion-cloud/iterion/commit/47dae94bf09dbe773a7b2ad782220ec6f526fe04)), closes [#3321](https://github.com/iterion-cloud/iterion/issues/3321) [#3323](https://github.com/iterion-cloud/iterion/issues/3323)
+
+    <details><summary>why</summary>
+
+    Validate each occurrence of a paused call before tool-pair repair, keeping completed uses of a reused ID and refusing ambiguous histories. Exercise the operator answer and restore the persisted pause cases in S7.
+
+    </details>
+* **dsl:** warn on an allow rule whose scope spells a climb the gate never reads as a path (C362) ([#4668](https://github.com/iterion-cloud/iterion/issues/4668)) ([c5a5802](https://github.com/iterion-cloud/iterion/commit/c5a580212df43e6f9f2c2b4d8b8e4358cd231390)), closes [#3087](https://github.com/iterion-cloud/iterion/issues/3087), references [#2918](https://github.com/iterion-cloud/iterion/issues/2918) [#4660](https://github.com/iterion-cloud/iterion/issues/4660)
+
+    <details><summary>why</summary>
+
+    An allow row whose argument scope is a PATTERN spelling a path that carries a `..` segment — `Read(../shared/**)`, and the same climb under an absolute root, `Read(/srv/docs/../shared/**)` — reads as a grant over a tree and cannot open it. #2918 made the opening side fail closed on a climbing spelling: pathCandidates never rewrites a rule's text and candidates.add offers a pattern no path spelling that still carries `..`, because the text of a climbing spelling names a directory the file it…
+
+    </details>
+* **dsl:** warn on unchecked contract clauses and fan_out_each without a collector ([#4635](https://github.com/iterion-cloud/iterion/issues/4635)) ([c6c1ba0](https://github.com/iterion-cloud/iterion/commit/c6c1ba03be3a99ecb8e4ac9202fd54d38958e449)), closes [#2941](https://github.com/iterion-cloud/iterion/issues/2941) [#2943](https://github.com/iterion-cloud/iterion/issues/2943)
+
+    <details><summary>why</summary>
+
+    Report C360 at each registered criterion, array bound or declared file property. Preserve explicit zero and empty values across authoring formats and keep the scalar file fields. Guard against introducing a criterion consumer outside the DSL without revisiting the warning.
+
+    </details>
+* **mcp,expr:** preserve tool schema numbers and negate file preset integers ([#4631](https://github.com/iterion-cloud/iterion/issues/4631)) ([5026881](https://github.com/iterion-cloud/iterion/commit/50268816243bde9fa0f7f8e179503e39bd96e765)), closes [#3040](https://github.com/iterion-cloud/iterion/issues/3040) [#4184](https://github.com/iterion-cloud/iterion/issues/4184)
+
+    <details><summary>why</summary>
+
+    Preserve each tools/list inputSchema as raw JSON before SDK filtering and caching. Follow JSON-RPC IDs across stdio and HTTP/SSE without reissuing discovery. Decode out-of-range numbers with the pinned SDK decoder and preserve cancellation. Discard legacy rounded cache entries.
+
+    </details>
+* **migrate:** the dsl-v8 apply names the runs it strands, a moved snapshot returns a first apply to censused, and paused_operator joins the human queue ([#4375](https://github.com/iterion-cloud/iterion/issues/4375)) ([#4653](https://github.com/iterion-cloud/iterion/issues/4653)) ([ebe5cc8](https://github.com/iterion-cloud/iterion/commit/ebe5cc85db827d579d8044944f6a4f07ae8588dd)), references [#4299](https://github.com/iterion-cloud/iterion/issues/4299)
+
+    <details><summary>why</summary>
+
+    The bot-sources-dsl-v8 step is dormant (only an operator's `iterion migrate epoch --apply` runs it); these are the ledger and report edges the #4299 review found, plus decision C on the pre-epoch queue.
+
+    </details>
+* **pricefeed:** warn on dropped cache-read prices and verify scoped Mongo cleanup ([#4642](https://github.com/iterion-cloud/iterion/issues/4642)) ([ac457d8](https://github.com/iterion-cloud/iterion/commit/ac457d8395a0d6d277882930152462c1919ecafb)), closes [#3242](https://github.com/iterion-cloud/iterion/issues/3242) [#3610](https://github.com/iterion-cloud/iterion/issues/3610)
+
+    <details><summary>why</summary>
+
+    A fresh price entry replaces the whole operator entry. Warn when the operator's cache-read rate disappears, keep feed-only rates quiet, and distinguish an omitted rate from a small positive one. Limit rounding tolerance in drift warnings to adjacent positive floats after per-token conversion. Billing is unchanged.
+
+    </details>
+* **release:** check the named commit is on GitHub main when recording a PIC tip, and say gpg's verdict ([#4671](https://github.com/iterion-cloud/iterion/issues/4671)) ([ba391f2](https://github.com/iterion-cloud/iterion/commit/ba391f2afa143f8196795f1d9789f7b87822d2b0)), references [#4665](https://github.com/iterion-cloud/iterion/issues/4665) [#4634](https://github.com/iterion-cloud/iterion/issues/4634)
+
+    <details><summary>why</summary>
+
+    Round 7 of the adversarial review of the PIC delivery (#4665) left three findings below high, landed here as its sister change. The runbook's step-5 inspection, run literally, let a backdoor commit under a recorded tip: it now also requires each commit's named GitHub commit to be on GitHub's main (`git merge-base --is-ancestor <named> refs/remotes/origin/main`, the full ref name) with the same author line. The weak-digest refusal row pointed to step 6's seed, which keeps an older record; it…
+
+    </details>
+* **runner:** log once when a nested or exported subbot child's cloud memory key moved, and document the L6-25 remedy ([#4641](https://github.com/iterion-cloud/iterion/issues/4641)) ([cb2a8f4](https://github.com/iterion-cloud/iterion/commit/cb2a8f445d286077c3ec4a51da946de7b6e3f6f0)), references [#3176](https://github.com/iterion-cloud/iterion/issues/3176) [#3246](https://github.com/iterion-cloud/iterion/issues/3246) [#4622](https://github.com/iterion-cloud/iterion/issues/4622) [#4621](https://github.com/iterion-cloud/iterion/issues/4621)
+
+    <details><summary>why</summary>
+
+    Since v5.23.0 (#3176) the cloud runner keys the bot memory of a subbot child that is no bundle's entry (a nested workflow, a workflows/ export) on its owning bundle's manifest name; before, it keyed it on the child's workflow name. The memories written then stay under the old key, and the move was never announced. Decision (c) on #3246: a note, the cloud remedy and a runtime trace, no re-key step.
+
+    </details>
+* **runner:** resolve nested subbot bundles and stop retrying undecodable manifests ([#4657](https://github.com/iterion-cloud/iterion/issues/4657)) ([afe98e7](https://github.com/iterion-cloud/iterion/commit/afe98e78bcaabfda2e38688f2263b007c25262f7)), closes [#3209](https://github.com/iterion-cloud/iterion/issues/3209) [#4264](https://github.com/iterion-cloud/iterion/issues/4264)
+
+    <details><summary>why</summary>
+
+    Resolve a child through the same bundle owner walk on all four lanes. A nested main.bot under an unmarked directory inherits its owner's resources, hash and routing identity. Bound the cloud walk to the snapshot collection and check the floor before compiling. Log the old directory-based memory key and the new manifest name for affected children. Existing memories stay under their original keys.
+
+    </details>
+* **runtime:** fence the engine's stop and park writes by its execution epoch ([#4648](https://github.com/iterion-cloud/iterion/issues/4648)) ([a06fa2c](https://github.com/iterion-cloud/iterion/commit/a06fa2c111f008038630533081232b4c480f198f)), references [#4516](https://github.com/iterion-cloud/iterion/issues/4516)
+
+    <details><summary>why</summary>
+
+    An engine whose lease lapsed could still record a stop or a park over a run a successor had acquired. The launch setup stops, the resume stops and parks (sandbox failure, budget preflight, pause handoff park and finish, reclaimed-worktree cancel) and the node loop's drain and deadline parks wrote status-only or unconditional writes, so a stale engine ended the successor's execution, voided its grant and replaced its checkpoint.
+
+    </details>
+* **runtime:** keep agreed branch failures and recognise Go HTTP stream cuts ([#4629](https://github.com/iterion-cloud/iterion/issues/4629)) ([ca3feef](https://github.com/iterion-cloud/iterion/commit/ca3feef2109eaa2545c2139e2fd8144334053a01)), closes [#3054](https://github.com/iterion-cloud/iterion/issues/3054) [#3617](https://github.com/iterion-cloud/iterion/issues/3617)
+
+    <details><summary>why</summary>
+
+    Classify each independent wait_all failure at the node boundary. Preserve the shared code on the run and its timeline, keep disagreement generic and retain the provider explanation for matching subbot refusals.
+
+    </details>
+* **runview,markdown:** preserve launch paths and read frontmatter after a UTF-8 BOM ([#4663](https://github.com/iterion-cloud/iterion/issues/4663)) ([5924e78](https://github.com/iterion-cloud/iterion/commit/5924e78582fb44c7463ffd6deb04541951b4a6e5)), closes [#4356](https://github.com/iterion-cloud/iterion/issues/4356) [#4646](https://github.com/iterion-cloud/iterion/issues/4646)
+
+    <details><summary>why</summary>
+
+    Format client-facing paths against known roots in one pass. Distinguish a sibling whose name extends the parent from a true descendant. Preserve the relative part of a longer known root even when it contains punctuation and repeats the shorter name. Keep the error chain and the CLI's own paths.
+
+    </details>
+* **runview:** join stall writes and reserve time for shutdown cleanup ([#4669](https://github.com/iterion-cloud/iterion/issues/4669)) ([dae8d05](https://github.com/iterion-cloud/iterion/commit/dae8d05b5e756ee9aa2fe6a8cda6b776c588ba2d)), closes [#3609](https://github.com/iterion-cloud/iterion/issues/3609) [#4074](https://github.com/iterion-cloud/iterion/issues/4074)
+
+    <details><summary>why</summary>
+
+    Signal the stall poll before stopping runs, then join it after tailers on all three teardown paths. Leave 5% of the drain deadline for cleanup by default, with an explicit duration override. Keep the existing HTTP share and report writers that outlast the deadline.
+
+    </details>
+* **server:** read the forge-gate, outcome, webhook and launch-gate runs through the read door (Exact P5e) ([#4640](https://github.com/iterion-cloud/iterion/issues/4640)) ([0d0def1](https://github.com/iterion-cloud/iterion/commit/0d0def19cec6ad7d70814ee113c4b7188eb09c89)), references [#3952](https://github.com/iterion-cloud/iterion/issues/3952) [#4394](https://github.com/iterion-cloud/iterion/issues/4394) [#4481](https://github.com/iterion-cloud/iterion/issues/4481)
+
+    <details><summary>why</summary>
+
+    Exact P5e (#3952), the pkg/server group; #4394 items 4, 5 and 7. Ten readers loaded a run with a bare LoadRun, which refuses an Exact run (ErrRunDataBindingRequired): the merge gate lost an abandoned Exact run's verdict and escalation, the outcome router and spine its merge and stamp, the closed-PR stop judged it stoppable whatever its status, the hand-off walk skipped its review, and the launch gate, under a context bound to another run, credited no replaced run (an over-count). Each now reads…
+
+    </details>
+* **sessionpack,projects:** hold the Windows lane's suites on Windows, and compile every lane test for Windows ([#4651](https://github.com/iterion-cloud/iterion/issues/4651)) ([ad03a7b](https://github.com/iterion-cloud/iterion/commit/ad03a7bc62b3fe4dc9cb80a96d889c42df363b6d)), references [#4309](https://github.com/iterion-cloud/iterion/issues/4309) [#4002](https://github.com/iterion-cloud/iterion/issues/4002) [#4586](https://github.com/iterion-cloud/iterion/issues/4586)
+
+    <details><summary>why</summary>
+
+    CollectBySessionID and HasFile open each matched session file once, without following a symlink or reparse point at its name (O_NOFOLLOW | O_NONBLOCK on Unix; FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS through os.OpenFile on Windows), check on that handle that it is the walked regular file (os.SameFile) with exactly one name, and read the body from the same handle. The link count comes from the handle: Stat_t.Nlink on Unix, NumberOfLinks of GetFileInformationByHandle on Windows,…
+
+    </details>
+* **store,runview:** signed attachment URLs bind the data protocol and the birth (Exact P10) ([#4659](https://github.com/iterion-cloud/iterion/issues/4659)) ([dd1e4f1](https://github.com/iterion-cloud/iterion/commit/dd1e4f1953681b8e6c4a8aab66b8e697bad80a61)), references [#3962](https://github.com/iterion-cloud/iterion/issues/3962)
+
+    <details><summary>why</summary>
+
+    A protocol-1 run's local signed URL now authenticates "\ndata-protocol:1\nbirth:<BirthID>" after the value-format term. The protocol-0 plaintext is unchanged byte for byte, so URLs already in flight keep verifying. No query parameter is added: the verifier recomputes the MAC from the header it observes, so a URL minted for another birth, or for the other protocol, is refused with ErrAttachmentSignature (403).
+
+    </details>
+* **store/mongo:** the Exact launch completion keeps the run fields this binary does not know ([#4654](https://github.com/iterion-cloud/iterion/issues/4654)) ([7d73831](https://github.com/iterion-cloud/iterion/commit/7d738312816947c3eb136163251d3f23173611ec)), references [#4442](https://github.com/iterion-cloud/iterion/issues/4442)
+
+    <details><summary>why</summary>
+
+    The Mongo launch completion (writeLaunchCompletion) replaced the run document with the sealed bytes alone. A field this binary does not know, at the root or nested (execution_context, its business stores, ...), was dropped, and so was the codemode scratch bank. The whole-document save (saveRun) keeps such fields through preserveUnknownBSON.
+
+    </details>
+
+## [7.62.0](https://github.com/iterion-cloud/iterion/compare/v7.61.0...v7.62.0) (2026-12-24)
+
+### Features
+
+* **acp:** pin where instructions land and admit only the expected launch state (P03) ([#4628](https://github.com/iterion-cloud/iterion/issues/4628)) ([d077283](https://github.com/iterion-cloud/iterion/commit/d07728387460d554e8714d6004815f4582a61687)), references [#4516](https://github.com/iterion-cloud/iterion/issues/4516)
+
+    <details><summary>why</summary>
+
+    Witnesses, at $0 against the pinned pairs (Claude ACP 0.115.0 / CLI 2.1.282, codex-acp 2.16.1 / codex-cli 0.178.0) with a scripted loopback vendor, what each CLI sends to the vendor, and makes the profiles enforce iterion's instruction and isolation guarantees.
+
+    </details>
+* **envspec:** classify every ITERION_ name the engine spells in a typed registry ([#4605](https://github.com/iterion-cloud/iterion/issues/4605)) ([5752a83](https://github.com/iterion-cloud/iterion/commit/5752a83a07774d0ce5f9b90d7523b61780e45272)), references [#3571](https://github.com/iterion-cloud/iterion/issues/3571)
+
+    <details><summary>why</summary>
+
+    pkg/envspec holds one row per ITERION_ name the engine spells (505) and one per family prefix it composes names under (9): who the name binds (ADR-132 §1, today's verdict), the shape of its value, and what the v8 pruning decides for it. No reader goes through it yet: part A of L5-06, no behaviour change, the condemned names classified as removed.
+
+    </details>
+* **migrate:** the fleet barrier requires exact-births/1 and presence advertises the capability tokens (Exact P14) ([#4617](https://github.com/iterion-cloud/iterion/issues/4617)) ([342b9f2](https://github.com/iterion-cloud/iterion/commit/342b9f2fcc818c2a0ec604d410bab6815a4d5d79)), references [#3967](https://github.com/iterion-cloud/iterion/issues/3967) [#3966](https://github.com/iterion-cloud/iterion/issues/3966)
+
+    <details><summary>why</summary>
+
+    ADR-181 P14, dormant, v7.x behaviour unchanged: no build carries the token (store.CapabilityTokens still returns nil), so every presence record keeps the epoch's capabilities byte for byte, and no step calls the barrier yet.
+
+    </details>
+
+### Bug Fixes
+
+* **claw,runtime:** a refused fork replay stays refused; a lost pause re-asks ([#4604](https://github.com/iterion-cloud/iterion/issues/4604)) ([f7ecd2d](https://github.com/iterion-cloud/iterion/commit/f7ecd2dd8222694268a63ac0a6e1f72e2802a7a7)), references [#4516](https://github.com/iterion-cloud/iterion/issues/4516)
+
+    <details><summary>why</summary>
+
+    A run fork's child is resumed by claw from a pinned conversation with no pending tool_use ID. Claw refuses three such replays: a conversation that does not replay as is, a node holding the workspace `command` tool, and a fork of a `session: persist` node. Those refusals were plain errors, classified EXECUTION_FAILED (transient), so three paths re-drove the child from its prompt and repeated the parent's effects before the fork point: the in-run ExecutionFailedRecipe retry (which finished the…
+
+    </details>
+* **claw:** resume a run-fork child from the tool round it pins (P14) ([#4594](https://github.com/iterion-cloud/iterion/issues/4594)) ([0182fd3](https://github.com/iterion-cloud/iterion/commit/0182fd3a635d7a9b26dd88538b45559bfd7010c0)), references [#4516](https://github.com/iterion-cloud/iterion/issues/4516)
+
+    <details><summary>why</summary>
+
+    A run fork pins the conversation a captured claw tool round left: the request the next model call is made from, with no call awaiting an answer and so no pending tool_use ID. ClawBackend.Execute refused every resume conversation without that ID, so no fork child anchored at a tool round could ever resume.
+
+    </details>
+* **memory:** stream remote archives intact and preserve every renamed copy ([#4624](https://github.com/iterion-cloud/iterion/issues/4624)) ([3940829](https://github.com/iterion-cloud/iterion/commit/394082972b92ab4258cd224491a0d7a73861c022)), closes [#4621](https://github.com/iterion-cloud/iterion/issues/4621) [#4622](https://github.com/iterion-cloud/iterion/issues/4622)
+
+    <details><summary>why</summary>
+
+    Stream remote memory exports unchanged in both CLI modes. Refuse terminal, empty or partial HTTP responses. Propagate short writes and interrupted transfers.
+
+    </details>
+* **runtime:** record a stop that lands between a run's claim and its first node ([#4609](https://github.com/iterion-cloud/iterion/issues/4609)) ([6e57e1d](https://github.com/iterion-cloud/iterion/commit/6e57e1d0c26f301c37363a6083689151cb6d1689)), references [#4516](https://github.com/iterion-cloud/iterion/issues/4516)
+
+    <details><summary>why</summary>
+
+    A cancel, interrupt or drain that landed after a run was claimed (launch: after run_started; resume: after the resume claim) but before its first node made the engine return a bare context error and write no status. The run stayed `running` with no owner, the operator's cancel was lost, and the orphan sweep later reaped it as failed. TestServiceLaunch_SubbotChild_ CancelMidFlight caught it as a flake: a subbot child cancelled in that window read `running` while its parent finished.
+
+    </details>
+* **sandbox:** distinguish policy denials from quota and configure sweep attempts ([#4618](https://github.com/iterion-cloud/iterion/issues/4618)) ([b061e49](https://github.com/iterion-cloud/iterion/commit/b061e49d9ed9db68af243549ab11fb3d7b05cefe)), closes [#3607](https://github.com/iterion-cloud/iterion/issues/3607) [#3850](https://github.com/iterion-cloud/iterion/issues/3850)
+
+    <details><summary>why</summary>
+
+    Keep webhook and ValidatingAdmissionPolicy denials terminal even when they quote a full ResourceQuota refusal. Ignore kubectl warning lines before classifying a refusal.
+
+    </details>
+* **store:** sync Windows strict directories through a write handle and add a share-delete lock opener ([#4620](https://github.com/iterion-cloud/iterion/issues/4620)) ([00ba0b8](https://github.com/iterion-cloud/iterion/commit/00ba0b8e8eac1c2831b3a7db0e208c966c45a5fb)), references [#3970](https://github.com/iterion-cloud/iterion/issues/3970)
+
+    <details><summary>why</summary>
+
+    syncRunPayloadRoot and the run-files grant flushed a directory through the handle os.Root opens for ".", which is read-only on Windows: FlushFileBuffers refuses it with ERROR_ACCESS_DENIED, so every strict parent sync fails there as soon as the run-data capability is enabled.
+
+    </details>
+* **studio:** preserve effective repo label filters and validate secret forms on interaction ([#4611](https://github.com/iterion-cloud/iterion/issues/4611)) ([5af46c1](https://github.com/iterion-cloud/iterion/commit/5af46c1d30eba190be6c9e82155f203201258853)), closes [#3425](https://github.com/iterion-cloud/iterion/issues/3425) [#3426](https://github.com/iterion-cloud/iterion/issues/3426)
+
+    <details><summary>why</summary>
+
+    Report the webhook filter and the legacy value a silent Enable would restore. Keep label edits through refetches, omit undone changes and preserve existing entries exactly. Include pending text on the first click.
+
+    </details>
+
+## [7.61.0](https://github.com/iterion-cloud/iterion/compare/v7.60.0...v7.61.0) (2026-12-23)
+
+### Features
+
+* **uploads:** accept and label office documents ([#4564](https://github.com/iterion-cloud/iterion/issues/4564)) ([d9b5512](https://github.com/iterion-cloud/iterion/commit/d9b5512498a56da99bc0cc33c572403398c57223)), references [#4556](https://github.com/iterion-cloud/iterion/issues/4556)
+
+    <details><summary>why</summary>
+
+    The studio refused a .docx before the server was asked: it compared the browser's file.type, guessed from the extension, with the server's allowlist, written in the vocabulary of the server's content sniffing. The server accepted the file but labelled it application/zip.
+
+    </details>
+* **webhooks:** Forgejo/Gitea label changes trigger the issue lane through a label memory ([#3387](https://github.com/iterion-cloud/iterion/issues/3387)) ([#4565](https://github.com/iterion-cloud/iterion/issues/4565)) ([618e67f](https://github.com/iterion-cloud/iterion/commit/618e67fd569df49d79f84413abf9ffc3d05e8aca))
+
+    <details><summary>why</summary>
+
+    Forgejo and Gitea have no `labeled` action: a label change is one `label_updated` event carrying the issue's whole resulting label set, delivered under the `issue_label` subscription the provisioned hook did not tick. Parse the set and the issue's own updated_at, subscribe both events, and add the store that remembers, per issue under one webhook, the set the forge last showed: the difference a later change is read against. A record is replaced only by an event the forge stamped no earlier, so…
+
+    </details>
+
+### Bug Fixes
+
+* **acp:** answer the profile's effort ladder for ACP routes; witness Studio projections (P20) ([#4588](https://github.com/iterion-cloud/iterion/issues/4588)) ([b08d384](https://github.com/iterion-cloud/iterion/commit/b08d384b732d92149397a2635421d206452c53b3)), references [#4516](https://github.com/iterion-cloud/iterion/issues/4516)
+
+    <details><summary>why</summary>
+
+    /api/effort-capabilities answered a qualified acp/ model with the claw registry entry of its bare wire id (acp/gpt-5.4: [minimal low medium high], default medium), while the runtime coerces against the route's own ladder (modelroute.Route.ACPEfforts): the editor offered `minimal`, silently coerced to `none`, and hid `none` and `xhigh`. Under backend claw a qualified pair now answers its profile matrix with no invented default (source acp-profile); claude_code, frozen, keeps the registry answer.…
+
+    </details>
+* **acp:** validate agent-side paths as the guest's, not the host's ([#4560](https://github.com/iterion-cloud/iterion/issues/4560)) ([5e2ac74](https://github.com/iterion-cloud/iterion/commit/5e2ac7448976c8fcaf6db0576355d0fca619a229)), references [#4528](https://github.com/iterion-cloud/iterion/issues/4528) [#4516](https://github.com/iterion-cloud/iterion/issues/4516)
+
+    <details><summary>why</summary>
+
+    The advisory Windows store lane has been red on main since f3d802d00 (#4528): TestACPCrashBeforeCheckpoint/filesystem and TestACPResumeAcrossRunners/filesystem fail with "acp: session cwd must be absolute". pkg/backend/acp judged paths that belong to the agent with the host's filepath semantics. On Windows the in-memory peer's session cwd "/" and the isolated guest's layout (/tmp/work, a Linux guest) are not filepath-absolute.
+
+    </details>
+* **attachments:** hold accept_mime at run start, serve executable types as downloads ([#4589](https://github.com/iterion-cloud/iterion/issues/4589)) ([630f094](https://github.com/iterion-cloud/iterion/commit/630f0948a6004bfec0aa10697c75edb38ff1c765)), references [#4564](https://github.com/iterion-cloud/iterion/issues/4564) [#4556](https://github.com/iterion-cloud/iterion/issues/4556)
+
+    <details><summary>why</summary>
+
+    Follow-ups of #4564, the defects its review revealed.
+
+    </details>
+* **cloudsched:** preserve claimed slots and outcomes across schedule edits ([#4571](https://github.com/iterion-cloud/iterion/issues/4571)) ([242c000](https://github.com/iterion-cloud/iterion/commit/242c0007e441ab90bf5e5af5a0e0fc1a4f26ff1d)), closes [#3479](https://github.com/iterion-cloud/iterion/issues/3479) [#3826](https://github.com/iterion-cloud/iterion/issues/3826)
+
+    <details><summary>why</summary>
+
+    Apply a field-level Mongo patch and return its post-image. Interleave edits and claims deterministically on two clients and cover explicit clears. Clarify when rolling versions can open a second alert episode.
+
+    </details>
+* **connectors:** narrow MCP arguments and check each documented staging command ([#4587](https://github.com/iterion-cloud/iterion/issues/4587)) ([6eca3c0](https://github.com/iterion-cloud/iterion/commit/6eca3c03457ccd9454043f70274e683372ec2659)), closes [#3088](https://github.com/iterion-cloud/iterion/issues/3088) [#3839](https://github.com/iterion-cloud/iterion/issues/3839)
+
+    <details><summary>why</summary>
+
+    Preserve JSON numbers until the authorized operation is known. Apply the action node's conversions to both connector MCP entry points and redact package-private values in typed refusals.
+
+    </details>
+* **dsl:** warn when a fallback provider contains a chain or model ([#4562](https://github.com/iterion-cloud/iterion/issues/4562)) ([63fa5b5](https://github.com/iterion-cloud/iterion/commit/63fa5b5d12c22d59d7edcf20e9e66e61b5a3fbcd)), closes [#3224](https://github.com/iterion-cloud/iterion/issues/3224)
+
+    <details><summary>why</summary>
+
+    Share the single-hint predicate with routing overrides and explain how to move the model or split routes. Keep reference resolution and primary provider chains unchanged. Read each fallback as one hint for C186, including unnamed AST routes.
+
+    </details>
+* **runview:** unregister failed log streams before stop returns ([#4584](https://github.com/iterion-cloud/iterion/issues/4584)) ([116efff](https://github.com/iterion-cloud/iterion/commit/116efff218b88db46582e1932bce58db85037145)), closes [#4372](https://github.com/iterion-cloud/iterion/issues/4372) [#4379](https://github.com/iterion-cloud/iterion/issues/4379) [#3605](https://github.com/iterion-cloud/iterion/issues/3605) [#3624](https://github.com/iterion-cloud/iterion/issues/3624)
+
+    <details><summary>why</summary>
+
+    Drop a failed setup from logActive before signalling completion on both error paths. Keep StopBackground's immediate postcondition.
+
+    </details>
+* **server:** list platform runs on a server without an identity directory ([#4591](https://github.com/iterion-cloud/iterion/issues/4591)) ([1005dc7](https://github.com/iterion-cloud/iterion/commit/1005dc7cc49e5089ec3670f4e41c4b1fb57fcad0))
+
+    <details><summary>why</summary>
+
+    The local studio and the desktop build run the server in dev mode: DisableAuth, no auth service, so no identity directory, and every run stamped with the synthetic "dev" tenant. GET /api/admin/runs looked the page's tenants up in that absent directory and panicked as soon as one run existed; the org_id filter did the same on its first read.
+
+    </details>
+* **store,runview,worktreepool,orgsweep,server:** a decided-only store delete finishes a stopped deletion and never removes a successor born under the ID ([#4585](https://github.com/iterion-cloud/iterion/issues/4585)) ([aa77f56](https://github.com/iterion-cloud/iterion/commit/aa77f56253ff0b903d3d2410a295242f487e9f3e)), references [#4479](https://github.com/iterion-cloud/iterion/issues/4479) [#3013](https://github.com/iterion-cloud/iterion/issues/3013) [#4551](https://github.com/iterion-cloud/iterion/issues/4551)
+
+    <details><summary>why</summary>
+
+    The read door refuses a run whose deletion marker sits beside its record (ErrRunDeleted). Three delete authorities met that refusal by deciding again, unbound, or by leaving the deletion unfinished: a retry of DELETE /api/runs/{id} answered 404 and left the record on disk; worktreepool called the store's DeleteRun under the caller's context; orgsweep never finished the deletion.
+
+    </details>
+* **studio:** decode pipeline card identifiers once ([#4559](https://github.com/iterion-cloud/iterion/issues/4559)) ([224767d](https://github.com/iterion-cloud/iterion/commit/224767d95b2fd050abede089e88b656c4cc0f9d4)), closes [#4459](https://github.com/iterion-cloud/iterion/issues/4459)
+
+    <details><summary>why</summary>
+
+    Use the raw final path segment for card lookup and assistant context. Reset the error boundary on the original path and show an invalid link for malformed escapes. Cover literal percent signs, encoded-looking IDs and navigation between cards whose decoded paths collide.
+
+    </details>
+* **studio:** the webhook wizard's provider and bot-scope groups are named groups ([#3387](https://github.com/iterion-cloud/iterion/issues/3387)) ([#4576](https://github.com/iterion-cloud/iterion/issues/4576)) ([2be7b7d](https://github.com/iterion-cloud/iterion/commit/2be7b7d0cd68e3add740a78c84c460751cef8ad0))
+
+    <details><summary>why</summary>
+
+    The webhook wizard's `Field` renders a <label>, and the provider radios and the bot-scope controls sat inside one — each radio inside a <label> of its own. Labels nested: the group had no accessible name, and the first radio took the group's caption into its own. Found while #3387 seeded the wizard's Forgejo events; it is debt that review revealed, and closing it balances that chantier (docs/agents/workflow/debt-balance.md).
+
+    </details>
+* **webhooks:** the label memory reads the primary, and a replay inside its second keeps its answer ([#3387](https://github.com/iterion-cloud/iterion/issues/3387)) ([#4573](https://github.com/iterion-cloud/iterion/issues/4573)) ([d5c46d3](https://github.com/iterion-cloud/iterion/commit/d5c46d32d50f206297075ccee19bad3a3dab5403))
+
+    <details><summary>why</summary>
+
+    The findings below high of the fifth bounded review round of #3387, which closed the local loop: the review loop sends them to a follow-up change, reviewed by the CI.
+
+    </details>
+
+## [7.60.0](https://github.com/iterion-cloud/iterion/compare/v7.59.0...v7.60.0) (2026-12-22)
+
+### Features
+
+* **auth:** adaptive sign-in signals (ADR-191 slice 5, [#4342](https://github.com/iterion-cloud/iterion/issues/4342)) ([#4540](https://github.com/iterion-cloud/iterion/issues/4540)) ([e48025a](https://github.com/iterion-cloud/iterion/commit/e48025af13d29e1c30b9621555b1643446604a0e)), references [#4334](https://github.com/iterion-cloud/iterion/issues/4334)
+
+    <details><summary>why</summary>
+
+    Open the platform policy to the on_risk challenge mode and add the closed risk_rules field with its monotone cascade: all seven rules are compiled defaults, a level below the platform may only add a rule the platform removed, and removing one at the platform is a relaxation that asks its proof. Switching every_login to on_risk is a relaxation; switching back, or shortening the remember-device duration, tightens. The resolved Policy carries the landing scope's OnRisk, RiskRules and…
+
+    </details>
+* **chart:** render the ACP Kubernetes guest placement for the shared runner ([#4549](https://github.com/iterion-cloud/iterion/issues/4549)) ([7535bf0](https://github.com/iterion-cloud/iterion/commit/7535bf0e34ce92916c1a1c4dda8ece9942cee94c)), references [#4516](https://github.com/iterion-cloud/iterion/issues/4516)
+
+    <details><summary>why</summary>
+
+    runner.acp (off by default) gives the shared runner Deployment the eight --acp-* placement flags, binds its ServiceAccount to the guest-namespace verbs the launcher uses (jobs.batch create/get/delete, pods get/list, pods/exec get/create, networkpolicies list) and nothing else, and with createNamespace renders the guest namespace at Pod Security `restricted` with its single default-deny NetworkPolicy. runnerPools[] get no flags (an ACP run there keeps its typed capability refusal), and a pool…
+
+    </details>
+
+### Bug Fixes
+
+* **acp:** recover a malformed forced structured decision with one lowered retry ([#4533](https://github.com/iterion-cloud/iterion/issues/4533)) ([e691db9](https://github.com/iterion-cloud/iterion/commit/e691db98dbea19fb62601b28473a118f310d9e4e)), references [#4516](https://github.com/iterion-cloud/iterion/issues/4516) [#4149](https://github.com/iterion-cloud/iterion/issues/4149)
+
+    <details><summary>why</summary>
+
+    ACP rejects a malformed forced structured_output call before releasing a decision while billing the call. GenerateObjectDirect treated that billed formatting refusal as fatal, leaving a pure judge node without the single correction claw already gives. When the refusal is not ambiguous and a lower reasoning effort is available, retry the same forced request once at the literal low effort the formatting pass reserves (matching the relay's byte-exact offer), keep both receipts, and report both…
+
+    </details>
+* **auth:** log device recognition failures and pin the remember-device error branches ([#4550](https://github.com/iterion-cloud/iterion/issues/4550)) ([f9e02ae](https://github.com/iterion-cloud/iterion/commit/f9e02ae673a6c59ef6965bc5b1c73d1fe0216cf4)), references [#4342](https://github.com/iterion-cloud/iterion/issues/4342) [#4334](https://github.com/iterion-cloud/iterion/issues/4334)
+
+    <details><summary>why</summary>
+
+    Close the slice-5 residual left by review round 4 (no server-layer test of the remember-device error branch) and the error paths found while testing it:
+
+    </details>
+* **runtime,server,benchmark,cli:** json.Number spend readers stay exact (P9c follow-ups) ([#4513](https://github.com/iterion-cloud/iterion/issues/4513)) ([5763f4e](https://github.com/iterion-cloud/iterion/commit/5763f4eb81f78d89b5a63970257494868225aa34)), references [#4505](https://github.com/iterion-cloud/iterion/issues/4505) [#4449](https://github.com/iterion-cloud/iterion/issues/4449) [#4503](https://github.com/iterion-cloud/iterion/issues/4503) [#3013](https://github.com/iterion-cloud/iterion/issues/3013)
+
+    <details><summary>why</summary>
+
+    The four leftovers of the Exact P9c review (#4449, #4503): an Exact run's decoded event and output data holds numbers as json.Number lexemes where a legacy run holds float64/int. All four readers ignored that form.
+
+    </details>
+
+## [7.59.0](https://github.com/iterion-cloud/iterion/compare/v7.58.0...v7.59.0) (2026-12-21)
+
+### Features
+
+* **acp:** provision isolated guests and fund run turns per tenant ([#4528](https://github.com/iterion-cloud/iterion/issues/4528)) ([f3d802d](https://github.com/iterion-cloud/iterion/commit/f3d802d0004ef616375649ec497ae37b42e6c31a)), references [#4145](https://github.com/iterion-cloud/iterion/issues/4145) [#4150](https://github.com/iterion-cloud/iterion/issues/4150) [#4149](https://github.com/iterion-cloud/iterion/issues/4149) [#4151](https://github.com/iterion-cloud/iterion/issues/4151) [#4153](https://github.com/iterion-cloud/iterion/issues/4153) [#4516](https://github.com/iterion-cloud/iterion/issues/4516)
+
+    <details><summary>why</summary>
+
+    Record the operator's v2 Preview choice and separate standard primitives, iterion adaptations and guarantees required from a harness or adapter. Specify admission, completion, tool ownership, durable state and accounting, with 20 requirements and 14 qualification scenarios. No backend is enabled.
+
+    </details>
+* **auth:** step-up by action, standing at writes and bound callbacks (ADR-191 slice 4) ([#4520](https://github.com/iterion-cloud/iterion/issues/4520)) ([6331fbd](https://github.com/iterion-cloud/iterion/commit/6331fbdca80efe2bbe7144c54d92e12c75f9403f)), references [#4340](https://github.com/iterion-cloud/iterion/issues/4340) [#4334](https://github.com/iterion-cloud/iterion/issues/4334)
+
+    <details><summary>why</summary>
+
+    Amend ADR-191 §3 with the three decisions approved on 19 December 2026. D6 generalizes the platform manual-renewal reservation to an existing personal, team or organization OAuth subscription. D7 closes four further irreversible dispatches — repository creation, supported bot avatar upload, custom trigger event and one run launch or resume through the platform override — and the automatic avatar applications under the authority that admitted the creation. D8 requires the original lineage's…
+
+    </details>
+
+### Bug Fixes
+
+* **auth:** close the slice-4 residuals in the API contract, trigger replay and route census ([#4525](https://github.com/iterion-cloud/iterion/issues/4525)) ([85887f9](https://github.com/iterion-cloud/iterion/commit/85887f91ea3d14567f9ebe4484cee1bddfb82e49)), references [#4340](https://github.com/iterion-cloud/iterion/issues/4340) [#4520](https://github.com/iterion-cloud/iterion/issues/4520) [#4334](https://github.com/iterion-cloud/iterion/issues/4334)
+
+    <details><summary>why</summary>
+
+    Sister PR to ADR-191 slice 4 (#4340, merged in #4520) closing the findings deferred from its review, on a new branch above b9907e572.
+
+    </details>
+* **studio:** attribute ACP costs to the paying vendor and show credential provenance ([#4531](https://github.com/iterion-cloud/iterion/issues/4531)) ([57255c7](https://github.com/iterion-cloud/iterion/commit/57255c72f5a0bd2cb463071e1e8003daa0f3b32e)), references [#4516](https://github.com/iterion-cloud/iterion/issues/4516) [#4149](https://github.com/iterion-cloud/iterion/issues/4149)
+
+    <details><summary>why</summary>
+
+    The run report grouped `acp/...` models under the route prefix "acp" instead of the vendor key the qualified pair spends. Mirror modelroute.Parse and Route.ACPProvider exactly for claude-sonnet-4-6 (anthropic) and gpt-5.4 (openai); unqualified ACP specs and trailing-slash prefixes keep their existing prefix bucket.
+
+    </details>
+
+## [7.58.0](https://github.com/iterion-cloud/iterion/compare/v7.57.5...v7.58.0) (2026-12-19)
+
+### Features
+
+* **auth:** enforce scoped MFA policies and preserve withdrawal deadlines ([#4509](https://github.com/iterion-cloud/iterion/issues/4509)) ([bde1720](https://github.com/iterion-cloud/iterion/commit/bde17205ead104f746e7b34844540df9d6b287e5)), references [#4339](https://github.com/iterion-cloud/iterion/issues/4339) [#4334](https://github.com/iterion-cloud/iterion/issues/4334)
+
+    <details><summary>why</summary>
+
+    Resolve per-role requirements at their setters and carry their origin through account-level checks. Preserve each deadline and withdrawal across membership changes, old writers, retries and replica changes.
+
+    </details>
+* **runtime,model,runner,dsl:** the launch-time walks and the model route when gate take the run's numeric contract (Exact P9c) ([#4503](https://github.com/iterion-cloud/iterion/issues/4503)) ([bafe15b](https://github.com/iterion-cloud/iterion/commit/bafe15b7871e18e8ab17fefe7faeff4f7a80c35f)), references [#4449](https://github.com/iterion-cloud/iterion/issues/4449)
+
+    <details><summary>why</summary>
+
+    ADR-181 P9c, item 5 of #4449. An Exact run's output holds a number it decoded (a sandboxed node's result, a tool node's stdout, a checkpoint's outputs) as its json.Number lexeme, and extractUsage read `_tokens` and `_cost_usd` only as Go-native numbers: such a node's spend read as zero, so the run's budget and its cost record missed it. extractUsage reads a json.Number the way it reads the float64 a legacy run holds (a fractional token count truncates). A legacy run never holds a json.Number…
+
+    </details>
+* **studio:** complete MFA sign-in and account security ([#4498](https://github.com/iterion-cloud/iterion/issues/4498)) ([42185e3](https://github.com/iterion-cloud/iterion/commit/42185e3a1683c45ca57f9aa6b2ffcc2ffca3d637))
+
+    <details><summary>why</summary>
+
+    Return per-replica readiness, owner recovery guidance and the receipt lifetime. Preserve the challenge through the bound browser callback, keep native and JSON responses separate and enforce optional owner and lineage preconditions on protected writes. Preserve typed 403 content.
+
+    </details>
+
+### Bug Fixes
+
+* **backend,claw:** an Exact run keeps a runner's own refusal and its exit status, the MCP Read cap holds with pages, and a structured-only error result is refused ([#4508](https://github.com/iterion-cloud/iterion/issues/4508)) ([333e692](https://github.com/iterion-cloud/iterion/commit/333e692fe144549111bdbe9f21d1751e455deb89)), references [#4469](https://github.com/iterion-cloud/iterion/issues/4469) [#4503](https://github.com/iterion-cloud/iterion/issues/4503)
+
+    <details><summary>why</summary>
+
+    An Exact run's runner that reads the exact task frame and refuses the task before Execute now announces the contract it read on that refusal (IOResult.ValueFormat), through the same result writer as every result its backend returns. The launcher no longer relabels that refusal as an image lacking the capability (capabilityUnsupported, "roll the sandbox image"): its cause and exit status reach the node as a legacy run reports them. Only a runner that read no task announces nothing and is refused…
+
+    </details>
+* **desktop:** keep direct sign-out bound to its cloud session ([#4506](https://github.com/iterion-cloud/iterion/issues/4506)) ([5d290e3](https://github.com/iterion-cloud/iterion/commit/5d290e39af5b3925cd2b45ab7cc4ee22d1bf44c3)), references [#4338](https://github.com/iterion-cloud/iterion/issues/4338) [#4334](https://github.com/iterion-cloud/iterion/issues/4334)
+
+    <details><summary>why</summary>
+
+    Mark the session before reading the keychain or calling the cloud. Share its owner across overlapping logins, sign-outs and pane opens. Persist the hold at the first successful read. Preserve the previous session for retry when a replacement signs in, and use the exact confirmation to retire it. A late reply cannot clear the new session or deactivate a different connection. Surface removal durability warnings from direct sign-out and cleanup of an abandoned login.
+
+    </details>
+* **runner,git,gitgateway,runtime,sandbox:** the runner's git reads no host git config, and its forge commands run from a repository the runner owns ([#4495](https://github.com/iterion-cloud/iterion/issues/4495)) ([c25327d](https://github.com/iterion-cloud/iterion/commit/c25327d759f0cea01b2ce0bd9909228ba4cd0b4d)), closes [#4489](https://github.com/iterion-cloud/iterion/issues/4489)
+
+    <details><summary>why</summary>
+
+    Every git command the runner runs for a run — the clone, the fetches, the bank and the LFS upload, the workspace checkpoint, the git gateway's commands, and the engine's commands in a run's clone — now reads no global or system git config file (the XDG config included) and copies no host template. Those are files a run executing on the runner host as the same user (the noop driver) can write, and a filter or driver they define runs on the next run's repository, the one its .gitattributes…
+
+    </details>
+* **studio:** enlarge run attachment and filter targets to 24 CSS pixels ([#4504](https://github.com/iterion-cloud/iterion/issues/4504)) ([00c9481](https://github.com/iterion-cloud/iterion/commit/00c948105129bb835895f1d64c7cdefad71626fc)), references [#4500](https://github.com/iterion-cloud/iterion/issues/4500) [#4338](https://github.com/iterion-cloud/iterion/issues/4338)
+
+    <details><summary>why</summary>
+
+    Keep the glyphs centered and use a fixed CSS pixel floor so a smaller font cannot shrink the targets. Keep the rounded hover background on the avatar child. Keyboard focus retains its outline on the whole target.
+
+    </details>
+
+## [7.57.5](https://github.com/iterion-cloud/iterion/compare/v7.57.4...v7.57.5) (2026-12-18)
+
+### Features
+
+* **auth:** gate session creation and add voluntary two-factor authentication (ADR-191 slice 1) ([#4491](https://github.com/iterion-cloud/iterion/issues/4491)) ([6daca7a](https://github.com/iterion-cloud/iterion/commit/6daca7a383d2f1fc835db8d3988dc2d08c425d81))
+
+    <details><summary>why</summary>
+
+    Keep proof origin, anchor sets, restrictions and lineage together through the decision and its bound verdict. Share the memory coordinator and Mongo transaction semantics across stores. Add TOTP enrollment, sealed factor state, challenge consumption, recovery codes and key derivation.
+
+    </details>
+* **backend:** an Exact run's values cross the backend and sandbox transports exactly, and a path that cannot carry them refuses typed (Exact P9b) ([#4473](https://github.com/iterion-cloud/iterion/issues/4473)) ([326a89e](https://github.com/iterion-cloud/iterion/commit/326a89e8371f7a34094fefb895eeaa38c67fcd62)), references [#3961](https://github.com/iterion-cloud/iterion/issues/3961)
+
+    <details><summary>why</summary>
+
+    ADR-181 P9b. In an Exact run (format 2) a value a backend or a sandbox hands back keeps its lexeme and its integer range. One seam derives the backend value contract from the run's bound format, the read the runtime's runValueContract makes: ClawExecutor.Execute calls nodeValueContract (store.ValueFormatForWrite for the run the node belongs to: the trunk's run id, a branch's template snapshot, else the run of the data binding the context carries; a context naming no run without a data binding…
+
+    </details>
+* **migrate:** a dormant pair-order runner step audits and rewrites the stored routing seats (v8 L2-02) ([#4476](https://github.com/iterion-cloud/iterion/issues/4476)) ([801bc75](https://github.com/iterion-cloud/iterion/commit/801bc75e9545ec11ce5276ee606c3b9129d32425)), references [#3562](https://github.com/iterion-cloud/iterion/issues/3562)
+
+    <details><summary>why</summary>
+
+    The epoch registers pair-order (pkg/migrate/steps/pairorder): it rewrites codex+chatgpt_forfait to claw+chatgpt_forfait and codex+openai_key to claw+openai_key in every stored routing pair order, each claw pair keeping the first position it or its codex spelling held, so a list names the same credential slots and no pair twice. Mongo-scoped, not Boot, no capability: it stays dormant until an operator runs `iterion migrate epoch`, once claw serves the ChatGPT forfait.
+
+    </details>
+* **runview,server:** every runview reader reads a run through the door, and the action-origin witnesses judge the bound read (Exact P5e, runview group, part 2) ([#4481](https://github.com/iterion-cloud/iterion/issues/4481)) ([8c7d0e1](https://github.com/iterion-cloud/iterion/commit/8c7d0e15731b39ed36de2410e0a1e4b0a4311a67)), references [#3952](https://github.com/iterion-cloud/iterion/issues/3952) [#4479](https://github.com/iterion-cloud/iterion/issues/4479)
+
+    <details><summary>why</summary>
+
+    Exact P5e (#3952), second part of the pkg/runview group. The run service reads a run through the read door (store.ObserveRunFrom, ADR-181 D8) instead of a bare LoadRun, which refuses an Exact run with ErrRunDataBindingRequired:
+
+    </details>
+
+### Bug Fixes
+
+* **git,runner,runview,runtime:** hand git the clone source its validation judged, bound a refused finalize's unresolved listing, and keep a marketplace clone's source an operand ([#4478](https://github.com/iterion-cloud/iterion/issues/4478)) ([fa28eb9](https://github.com/iterion-cloud/iterion/commit/fa28eb94ccb98150c5d713a93c0303c627d4903c))
+
+    <details><summary>why</summary>
+
+    Mutations seen red (go test -overlay in a new temp dir each, worktree diff unchanged): - the probe spelled `:(top,literal)` -> TestGitAddRefusesExclusionOf_JudgesTheExactPath ("the ignored path ab is not reported ignored") - the marketplace clone without `--` -> TestMarketplaceClone_TakesItsSourceAsAnOperand (git read the source as `-o`) - ShallowClone, ShallowCloneWithoutLinks without NormalizeSource -> TestShallowClone_HandsGitTheSourceItValidated ("did not reach the ssh transport") -…
+
+    </details>
+* **marketplace,pluginsource,git,botinstall:** write a marketplace re-submit in one guarded step, refuse links in a remote-only archive, and hand git the source registration checked ([#4475](https://github.com/iterion-cloud/iterion/issues/4475)) ([2effdd9](https://github.com/iterion-cloud/iterion/commit/2effdd9ac3bce535a6f257970e3dc353175a488c))
+
+    <details><summary>why</summary>
+
+    Marketplace (pkg/marketplace, pkg/server/marketplace_routes.go): - Store.UpsertGuarded writes an entry in one atomic step: it inserts on a free slug and replaces a stored entry only when that entry admits the writer (WriteGuard): same effective kind, and the submitter, a teammate of the team owning an org-scoped entry, or Any (a super-admin; the local host's operator). A replace keeps the stored SubmittedBy, OrgID, CreatedAt and install count. The JSON store applies the rule under its lock; the…
+
+    </details>
+* **runner,sandbox,git:** the runner's git keeps to the clone's own repository and starts no program its configuration names, and the workspace export takes back repository data only ([#4489](https://github.com/iterion-cloud/iterion/issues/4489)) ([342429d](https://github.com/iterion-cloud/iterion/commit/342429dbb34c2e789ce2593f2ad6514047a7be1a))
+
+    <details><summary>why</summary>
+
+    Workspace export (pkg/sandbox/kubernetes): - Under .git the export is now an allowlist decided host-side on the landing path (exportGitAllowed): the heads and operation heads, their messages, the index, packed-refs, shallow, description, refs/, logs/, objects/ (objects/info: packs, commit-graph, commit-graphs only) and lfs/objects/. Everything else under .git — config, hooks, the credential store, commondir, config.worktree, objects/info/alternates and http-alternates, info/, worktrees/,…
+
+    </details>
+* **server,errtrack,runtime,studio:** judge a conflict listing's transfer rate over the whole response, free a reset client's share at once, and surface a failed flush ([#4472](https://github.com/iterion-cloud/iterion/issues/4472)) ([582fb4c](https://github.com/iterion-cloud/iterion/commit/582fb4cd3a92fca7dd6ddf6022ad2e06579feddc)), references [#4463](https://github.com/iterion-cloud/iterion/issues/4463)
+
+    <details><summary>why</summary>
+
+    Follow-ups to #4463 (round-6 lows of its review loop).
+
+    </details>
+
 ## [7.57.4](https://github.com/iterion-cloud/iterion/compare/v7.57.3...v7.57.4) (2026-12-17)
 
 ### Features

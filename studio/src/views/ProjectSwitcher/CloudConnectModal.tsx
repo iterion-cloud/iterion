@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 
+import CloudMFAModal from "@/components/shared/CloudMFAModal";
+import { useCloudMFA } from "@/components/shared/useCloudMFA";
 import { Button, Dialog, Input } from "@/components/ui";
 import { desktop, type CloudProvider } from "@/lib/desktopBridge";
 
@@ -20,6 +22,7 @@ interface Props {
 // the authenticating proxy at the remote.
 export default function CloudConnectModal({ open, onClose, onConnected }: Props) {
   const [url, setUrl] = useState("");
+  const mfa = useCloudMFA(open ? "connect" : null);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -70,7 +73,11 @@ export default function CloudConnectModal({ open, onClose, onConnected }: Props)
     setBusy(true);
     setError(null);
     try {
-      await desktop.connectCloudSSO(url.trim(), provider);
+      if (!(await mfa.signIn(desktop.connectCloudSSO(url.trim(), provider)))) {
+        setPassword("");
+        setBusy(false);
+        return;
+      }
       reset();
       onConnected();
     } catch (e) {
@@ -90,7 +97,11 @@ export default function CloudConnectModal({ open, onClose, onConnected }: Props)
     setBusy(true);
     setError(null);
     try {
-      await desktop.connectCloud(url.trim(), email.trim(), password);
+      if (!(await mfa.signIn(desktop.connectCloud(url.trim(), email.trim(), password)))) {
+        setPassword("");
+        setBusy(false);
+        return;
+      }
       reset();
       onConnected();
     } catch (e) {
@@ -98,6 +109,29 @@ export default function CloudConnectModal({ open, onClose, onConnected }: Props)
       setBusy(false);
     }
   };
+
+  if (mfa.prompt) {
+    return (
+      <CloudMFAModal
+        key={mfa.prompt.id}
+        prompt={mfa.prompt}
+        onChallenge={mfa.advance}
+        onCancel={() => {
+          if (!mfa.finish(true)) return;
+          reset();
+          onClose();
+        }}
+        onVerified={() => {
+          if (!mfa.finish()) return;
+          reset();
+          onConnected();
+        }}
+        onFailed={() => {
+          if (mfa.finish()) setError("Verification failed. Sign in again.");
+        }}
+      />
+    );
+  }
 
   return (
     <Dialog
@@ -180,6 +214,7 @@ export default function CloudConnectModal({ open, onClose, onConnected }: Props)
               Email
               <Input
                 type="email"
+                autoComplete="username"
                 placeholder="you@example.com"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
@@ -191,6 +226,7 @@ export default function CloudConnectModal({ open, onClose, onConnected }: Props)
               Password
               <Input
                 type="password"
+                autoComplete="current-password"
                 placeholder="••••••••"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}

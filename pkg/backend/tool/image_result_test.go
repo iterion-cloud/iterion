@@ -10,6 +10,9 @@ import (
 	"image/png"
 	"strings"
 	"testing"
+
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	clawtools "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/tools"
 )
 
 func TestImageResultContent_DecodesDescriptionAndImage(t *testing.T) {
@@ -232,6 +235,216 @@ func TestRouteImagePolicy_BoundsPerRouteFamilyWithAnEscapeHatch(t *testing.T) {
 			return ""
 		}); err == nil || !strings.Contains(err.Error(), EnvRequestImageMaxBytes) {
 			t.Errorf("%s=%q: err = %v, want an error naming the variable", EnvRequestImageMaxBytes, bad, err)
+		}
+	}
+}
+
+// ImageBlocks names the images alone — the text blocks beside them are not
+// images — and nothing is 0: a result that did not decode counts no image.
+// Mutants: counting every block, dereferencing nothing.
+func TestImageBlocks_CountsTheImagesAlone(t *testing.T) {
+	t.Parallel()
+	if ImageBlocks(nil) != 0 {
+		t.Fatal("no result is 0 images")
+	}
+	res := &clawtools.ReadImageResult{Blocks: []api.ContentBlock{
+		{Type: "text", Text: "one"},
+		{Type: "image", Source: &api.ImageSource{Type: "base64", MediaType: "image/png", Data: "QUJD"}},
+		{Type: "text", Text: "two"},
+		{Type: "image", Source: &api.ImageSource{Type: "base64", MediaType: "image/png", Data: "QUJD"}},
+	}}
+	if got := ImageBlocks(res); got != 2 {
+		t.Errorf("ImageBlocks = %d, want the two images, not the four blocks", got)
+	}
+}
+
+// ImageResultAsRead is the tool's encoding of the answer the conversation
+// keeps: nothing where the door changed nothing — the tool's output already
+// is that answer — and, where it reduced an image, the result with the
+// reduced image in place of the original and its note after it, which
+// decodes back to the content the receiver reads: the description stays the
+// result's (kept as a block, or dropped, the round trip breaks), the image
+// is not reduced a second time. Mutants — the original marshalled, any text
+// block read as a note, a nil result dereferenced: each the assertion it
+// names.
+func TestImageResultAsRead_IsTheReducedAnswerInTheToolsEncoding(t *testing.T) {
+	t.Parallel()
+	data := noisePNG(t, 1200, 900)
+	raw := imageResultJSON("image/png", data)
+	res, err := DecodeImageResult(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := ImagePolicy{MaxImageBase64Bytes: len(data)}
+	content, err := ImageResultContentOf("screenshot", res, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if asRead := ImageResultAsRead(res, content); asRead != "" {
+		t.Errorf("an image the door did not change: ImageResultAsRead = %.80q, want nothing", asRead)
+	}
+	// A caption is not a note: an unreduced result that carries text blocks
+	// is still the tool's own answer, byte for byte — a re-encoding of it
+	// would differ from the output as it returned it wherever that output
+	// is not in Go's own key order and spacing. Mutant — any text block read
+	// as a note.
+	captioned, err := DecodeImageResult(`{"description":"capture", "blocks": [ {"type":"text","text":"a caption"}, {"type":"image","source":{"type":"base64","media_type":"image/png","data":"QUJD"}} ]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, err = ImageResultContentOf("screenshot", captioned, ImagePolicy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if asRead := ImageResultAsRead(captioned, content); asRead != "" {
+		t.Errorf("an unreduced result with a text block: ImageResultAsRead = %.80q, want nothing", asRead)
+	}
+	// A reduction is known by the image's bytes, never by the shape of a
+	// text block: a producer's own note-shaped text, an empty text block the
+	// door drops, a media type the header corrects — none is a reduction,
+	// and the record stays the tool's output as it returned it. Review
+	// round 1's finding, at both of its shapes. Mutants — the reduction
+	// sniffed from a note-shaped text; read from the whole source, so that
+	// a corrected media type counts.
+	noteShaped := `{"description":"cap", "blocks": [ {"type":"text","text":""}, {"type":"text","text":"[image 0 was reduced to fit this model route's per-image limits: x]"}, {"type":"image","source":{"type":"base64","media_type":"image/png","data":"QUJD"}} ]}`
+	produced, err := DecodeImageResult(noteShaped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := ImageResultContentOf("read_image", produced, ImagePolicy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if asRead := ImageResultAsRead(produced, read); asRead != "" {
+		t.Errorf("a producer's note-shaped text block, no image reduced: ImageResultAsRead = %.80q, want nothing", asRead)
+	}
+	produced, err = DecodeImageResult(`{"description":"cap","blocks":[{"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":"` + noisePNG(t, 40, 30) + `"}}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err = ImageResultContentOf("read_image", produced, ImagePolicy{})
+	if err != nil || len(read) != 2 || read[1].Source.MediaType != "image/png" {
+		t.Fatalf("a PNG declared as a JPEG: err=%v content=%d blocks", err, len(read))
+	}
+	if asRead := ImageResultAsRead(produced, read); asRead != "" {
+		t.Errorf("a media type the header corrected, the bytes the producer's: ImageResultAsRead = %.80q, want nothing", asRead)
+	}
+	// A text-only receiver's markers are not a reduction.
+	markers, err := ImageResultContentOf("read_image", produced, ImagePolicy{TextOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if asRead := ImageResultAsRead(produced, markers); asRead != "" {
+		t.Errorf("a text-only receiver's markers: ImageResultAsRead = %.80q, want nothing", asRead)
+	}
+
+	// Two images, the second alone over the bound: the record keeps the
+	// first as the producer made it, the second reduced, its note.
+	small, big := noisePNG(t, 40, 30), noisePNG(t, 1200, 900)
+	two, err := DecodeImageResult(`{"description":"two","blocks":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + small + `"}},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + big + `"}}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err = ImageResultContentOf("screenshot", two, ImagePolicy{MaxImageBase64Bytes: len(big) / 4})
+	if err != nil || len(read) != 4 || read[1].Source.Data != small || read[2].Source.Data == big {
+		t.Fatalf("two images, the second reduced: err=%v content=%d blocks", err, len(read))
+	}
+	pair, err := DecodeImageResult(ImageResultAsRead(two, read))
+	if err != nil {
+		t.Fatalf("the record does not decode as the tool's own answer: %v", err)
+	}
+	if len(pair.Blocks) != 3 || pair.Blocks[0].Source.Data != small || pair.Blocks[1].Source.Data != read[2].Source.Data || !IsReductionNote(pair.Blocks[2].Text) {
+		t.Errorf("the record's blocks: %d, first %s, second %s, third %q — want the first as made, the second as read, the note", len(pair.Blocks), pair.Blocks[0].Source.MediaType, pair.Blocks[1].Source.MediaType, pair.Blocks[2].Text)
+	}
+
+	// A reduced image with no description: nothing to take off the front,
+	// the record is the reduced image and its note. Mutant — the first block
+	// dropped whatever the description.
+	bare, err := DecodeImageResult(`{"description":"","blocks":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + big + `"}}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err = ImageResultContentOf("screenshot", bare, ImagePolicy{MaxImageBase64Bytes: len(big) / 4})
+	if err != nil || len(read) != 2 || read[0].Type != "image" {
+		t.Fatalf("a reduced image with no description: err=%v content=%d blocks", err, len(read))
+	}
+	plain, err := DecodeImageResult(ImageResultAsRead(bare, read))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain.Description != "" || len(plain.Blocks) != 2 || plain.Blocks[0].Source.Data != read[0].Source.Data || !IsReductionNote(plain.Blocks[1].Text) {
+		t.Errorf("the record of a reduced image with no description: description %q, %d blocks — want no description, the reduced image, its note", plain.Description, len(plain.Blocks))
+	}
+
+	policy.MaxImageBase64Bytes = len(data) / 4
+	content, err = ImageResultContentOf("screenshot", res, policy)
+	if err != nil || len(content) != 3 {
+		t.Fatalf("the reduced capture: err=%v content=%d blocks", err, len(content))
+	}
+	asRead := ImageResultAsRead(res, content)
+	if asRead == "" {
+		t.Fatal("a reduced capture: ImageResultAsRead is nothing")
+	}
+	if strings.Contains(asRead, data) {
+		t.Errorf("ImageResultAsRead carries the original image the receiver does not read")
+	}
+	again, err := DecodeImageResult(asRead)
+	if err != nil {
+		t.Fatalf("ImageResultAsRead does not decode as the tool's own answer: %v", err)
+	}
+	if again.Description != res.Description || len(again.Blocks) != 2 || again.Blocks[0].Type != "image" || again.Blocks[1].Type != "text" || !IsReductionNote(again.Blocks[1].Text) {
+		t.Fatalf("ImageResultAsRead decodes to description %q and %d blocks, want the result's description, the reduced image, its note, the description's text", again.Description, len(again.Blocks))
+	}
+	back, err := ImageResultContentOf("screenshot", again, policy)
+	if err != nil {
+		t.Fatalf("the reduced answer, read back through the door: %v", err)
+	}
+	if len(back) != len(content) {
+		t.Fatalf("read back: %d blocks, want the %d the receiver reads", len(back), len(content))
+	}
+	for i := range content {
+		if back[i].Type != content[i].Type || back[i].Text != content[i].Text || (back[i].Source == nil) != (content[i].Source == nil) || (back[i].Source != nil && *back[i].Source != *content[i].Source) {
+			t.Errorf("block %d read back = %+v, want what the receiver reads: %+v", i, back[i], content[i])
+		}
+	}
+	if ImageResultAsRead(nil, nil) != "" {
+		t.Errorf("no result: ImageResultAsRead = %.80q, want nothing", ImageResultAsRead(nil, nil))
+	}
+}
+
+// imageResultReduced's godoc, executed: the images are paired in order and
+// the answer given at the first pair whose bytes differ; a read list that
+// runs out after equal pairs is not a reduction (a text-only receiver holds
+// no image), a differing pair before it is; more images read than produced,
+// and a pair with no source, change nothing. Review round 2's finding: the
+// sentence used to promise less than the walk does.
+func TestImageResultReduced_PairsTheImagesInOrder(t *testing.T) {
+	t.Parallel()
+	image := func(data string) api.ContentBlock {
+		c := api.ContentBlock{Type: "image"}
+		if data != "" {
+			c.Source = &api.ImageSource{Type: "base64", MediaType: "image/png", Data: data}
+		}
+		return c
+	}
+	marker := api.ContentBlock{Type: "text", Text: TextOnlyImageMarker}
+	for _, tc := range []struct {
+		name           string
+		produced, read []api.ContentBlock
+		want           bool
+	}{
+		{"the producer's images", []api.ContentBlock{image("A"), image("B")}, []api.ContentBlock{image("A"), image("B")}, false},
+		{"the second reduced", []api.ContentBlock{image("A"), image("B")}, []api.ContentBlock{image("A"), image("B2")}, true},
+		{"the first reduced", []api.ContentBlock{image("A"), image("B")}, []api.ContentBlock{image("A2"), image("B")}, true},
+		{"a text-only receiver: no image read", []api.ContentBlock{image("A"), image("B")}, []api.ContentBlock{marker, marker}, false},
+		{"the read images run out after equal pairs", []api.ContentBlock{image("A"), image("B")}, []api.ContentBlock{image("A")}, false},
+		{"a differing pair before the read images run out", []api.ContentBlock{image("A"), image("B")}, []api.ContentBlock{image("A2")}, true},
+		{"more images read than produced", []api.ContentBlock{image("A")}, []api.ContentBlock{image("A"), image("B")}, false},
+		{"a pair with no source, then a reduced one", []api.ContentBlock{image(""), image("B")}, []api.ContentBlock{image("A"), image("B2")}, true},
+		{"a pair with no source on the read side, nothing else", []api.ContentBlock{image("A"), image("B")}, []api.ContentBlock{image(""), image("B")}, false},
+	} {
+		if got := imageResultReduced(tc.produced, tc.read); got != tc.want {
+			t.Errorf("%s: imageResultReduced = %t, want %t", tc.name, got, tc.want)
 		}
 	}
 }

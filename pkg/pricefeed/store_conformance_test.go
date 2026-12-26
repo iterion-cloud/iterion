@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/backend/modelspecs"
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
 	"github.com/iterion-cloud/iterion/pkg/internal/mongotest"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -54,13 +55,16 @@ func TestPriceFeedStoreConformance(t *testing.T) {
 			ctx := context.Background()
 			var configs ConfigStore = NewMemoryConfigStore()
 			var states StateStore = NewMemoryStateStore()
+			var tx credentialtx.Runner = credentialtx.SharedMemory()
 			if backend == "mongo" {
 				var db *mongo.Database
 				ctx, db = priceFeedMongoDB(t)
 				configs, states = NewMongoConfigStore(db), NewMongoStateStore(db)
+				tx = credentialtx.NewMongo(db)
 			}
 			runPriceFeedStoreConformance(t, ctx, configs, states)
 			runPriceFeedConfigStamps(t, ctx, configs)
+			runPriceFeedStateCAS(t, ctx, states, tx)
 		})
 	}
 }
@@ -175,7 +179,7 @@ func runPriceFeedStoreConformance(t *testing.T, ctx context.Context, configs Con
 		yes, no := true, false
 		at := time.Date(2026, 1, 2, 3, 4, 5, 123000000, time.UTC)
 		written := &StateRecord{
-			Feed: "prices", Type: TypeLiteLLM, Status: StateStale,
+			Feed: "prices", Type: TypeLiteLLM, SourceID: "gateway-A", Status: StateStale,
 			RefreshedAt: at, FreshFor: D(2 * time.Hour), LastAttempt: at.Add(time.Hour), LastError: "upstream unavailable",
 			Entries: map[string]modelspecs.Spec{
 				"full": {ContextWindow: 262144, MaxOutputTokens: 32768, InputCostPerM: 0.61, OutputCostPerM: 1.8,
@@ -191,10 +195,10 @@ func runPriceFeedStoreConformance(t *testing.T, ctx context.Context, configs Con
 		written.Entries["full"].ReasoningEfforts[0] = "writer-mutated"
 		*written.Entries["full"].Reasoning = false
 		got, err := states.Get(ctx, id)
-		if err != nil || got == nil || got.UpdatedAt.IsZero() {
+		if err != nil || got == nil || got.UpdatedAt.IsZero() || got.Revision == "" {
 			t.Fatalf("state Get: %+v, %v", got, err)
 		}
-		want.UpdatedAt = got.UpdatedAt
+		want.UpdatedAt, want.Revision = got.UpdatedAt, got.Revision
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("state lost fields: got %+v, want %+v", got, want)
 		}
@@ -211,7 +215,7 @@ func runPriceFeedStoreConformance(t *testing.T, ctx context.Context, configs Con
 		if err != nil || peerBack == nil {
 			t.Fatalf("peer state: %+v, %v", peerBack, err)
 		}
-		peer.UpdatedAt = peerBack.UpdatedAt
+		peer.UpdatedAt, peer.Revision = peerBack.UpdatedAt, peerBack.Revision
 		listed, err := states.List(ctx)
 		if err != nil || len(listed) != 2 || !reflect.DeepEqual(listed[id], want) || !reflect.DeepEqual(listed[peerID], peer) {
 			t.Fatalf("listed states incomplete or changed: %+v, %v", listed, err)
@@ -229,10 +233,10 @@ func runPriceFeedStoreConformance(t *testing.T, ctx context.Context, configs Con
 		if err != nil || got == nil {
 			t.Fatalf("empty state: %+v, %v", got, err)
 		}
-		if len(got.Entries) != 0 || got.Type != "" || !got.RefreshedAt.IsZero() || got.FreshFor != 0 || !got.LastAttempt.IsZero() || got.LastError != "" || got.Status != StateNever {
+		if len(got.Entries) != 0 || got.Type != "" || got.SourceID != "" || !got.RefreshedAt.IsZero() || got.FreshFor != 0 || !got.LastAttempt.IsZero() || got.LastError != "" || got.Status != StateNever {
 			t.Fatalf("replacement retained old state fields: %+v", got)
 		}
-		if got.Of(TypeLiteLLM) != got || got.Fresh(at) {
+		if got.For(FeedConfig{Type: TypeLiteLLM}) != nil || got.Fresh(at) {
 			t.Fatalf("legacy empty state has wrong meaning: %+v", got)
 		}
 	})
@@ -260,13 +264,24 @@ func runPriceFeedStoreConformance(t *testing.T, ctx context.Context, configs Con
 		if err := states.Put(ctx, sid, srec); err != nil {
 			t.Fatal(err)
 		}
-		if !srec.UpdatedAt.IsZero() {
+		if !srec.UpdatedAt.IsZero() || srec.Revision != "" {
 			t.Fatalf("state Put stamped the caller's record: %+v", srec)
 		}
 	})
 }
 
 func requireSingleConfigCASWinner(t *testing.T, ctx context.Context, configs ConfigStore, id string, previous time.Time) {
+	t.Helper()
+	winner := requireSingleCASWinner(t, func(name string) (bool, error) {
+		return configs.PutIfUnchanged(ctx, id, &ConfigRecord{UpdatedBy: name}, previous)
+	})
+	got, err := configs.Get(ctx, id)
+	if err != nil || got == nil || got.UpdatedBy != winner {
+		t.Fatalf("loser overwrote winner %s: %+v, %v", winner, got, err)
+	}
+}
+
+func requireSingleCASWinner(t *testing.T, write func(string) (bool, error)) string {
 	t.Helper()
 	start := make(chan struct{})
 	type result struct {
@@ -280,7 +295,7 @@ func requireSingleConfigCASWinner(t *testing.T, ctx context.Context, configs Con
 		wg.Go(func() {
 			name := fmt.Sprintf("writer-%d", n)
 			<-start
-			ok, err := configs.PutIfUnchanged(ctx, id, &ConfigRecord{UpdatedBy: name}, previous)
+			ok, err := write(name)
 			results <- result{name, ok, err}
 		})
 	}
@@ -299,10 +314,7 @@ func requireSingleConfigCASWinner(t *testing.T, ctx context.Context, configs Con
 	if len(winners) != 1 {
 		t.Fatalf("CAS winners = %v, want exactly one", winners)
 	}
-	got, err := configs.Get(ctx, id)
-	if err != nil || got == nil || got.UpdatedBy != winners[0] {
-		t.Fatalf("loser overwrote winner %s: %+v, %v", winners[0], got, err)
-	}
+	return winners[0]
 }
 
 // Seed storage rather than sleeping for a clock tick. A future token models
@@ -329,9 +341,12 @@ func runPriceFeedConfigStamps(t *testing.T, ctx context.Context, configs ConfigS
 					switch s := configs.(type) {
 					case *MemoryConfigStore:
 						stamp, _ := tc.value.(time.Time)
-						s.mu.Lock()
-						s.configs[id] = &ConfigRecord{UpdatedAt: stamp, UpdatedBy: "seed"}
-						s.mu.Unlock()
+						live, release, err := s.view(t.Context())
+						if err != nil {
+							t.Fatal(err)
+						}
+						live.configs[id] = &ConfigRecord{UpdatedAt: stamp, UpdatedBy: "seed"}
+						release()
 					case *MongoConfigStore:
 						doc := bson.M{"_id": id, "updated_at": tc.value, "updated_by": "seed"}
 						if tc.name == "absent" {
@@ -452,7 +467,7 @@ func TestPriceFeedMongoReadsLegacyState(t *testing.T) {
 	if spec.ContextWindow != 131072 || spec.InputCostPerM != 0.6 || spec.OutputCostPerM != 1.8 || spec.ReasoningEfforts != nil || spec.Reasoning != nil || spec.CacheReadCostPerM != 0 {
 		t.Fatalf("legacy spec changed: %+v", spec)
 	}
-	if !got.UpdatedAt.IsZero() || got.Type != "" || got.Of(TypeLiteLLM) != got || !got.Fresh(at) || got.Fresh(at.Add(time.Hour+time.Millisecond)) {
+	if !got.UpdatedAt.IsZero() || got.Revision != "" || got.SourceID != "" || got.Type != "" || got.For(FeedConfig{Type: TypeLiteLLM}) != nil || !got.Fresh(at) || got.Fresh(at.Add(time.Hour+time.Millisecond)) {
 		t.Fatalf("legacy dates/source changed: %+v", got)
 	}
 	listed, err := states.List(ctx)

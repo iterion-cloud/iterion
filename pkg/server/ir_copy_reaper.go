@@ -277,7 +277,18 @@ func (s *Server) handleIRCopiesAdopt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	after := r.URL.Query().Get("after")
-	got, err := adopter.AdoptIRCopies(r.Context(), after, irCopyAdoptPage)
+	var got store.IRCopyAdoption
+	var err error
+	if s.authSvc.RecordsEnabled() {
+		if !s.platformWrite(w, r, "platform-ir-copies-adopt", after, func(tx context.Context) error {
+			got, err = adopter.AdoptIRCopies(tx, after, irCopyAdoptPage)
+			return err
+		}) {
+			return
+		}
+	} else {
+		got, err = adopter.AdoptIRCopies(r.Context(), after, irCopyAdoptPage)
+	}
 	meta := map[string]any{"after": after, "seen": got.Seen, "adopted": got.Adopted, "next": got.Next}
 	if err != nil {
 		meta["error"] = err.Error()

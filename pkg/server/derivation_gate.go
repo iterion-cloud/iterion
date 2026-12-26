@@ -7,6 +7,8 @@ import (
 	"net/http"
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
+	"github.com/iterion-cloud/iterion/pkg/identity"
 )
 
 // gateDerivation wraps a handler that runs behind requireAuth with the
@@ -27,6 +29,13 @@ import (
 func (s *Server) gateDerivation(mint auth.Mint, next http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id, _ := auth.FromContext(r.Context())
+		// An access-only removal grants no mint verdict. A restricted
+		// session can end its own access, never exercise platform power.
+		if restricted, _ := r.Context().Value(restrictedProfileKey{}).(bool); restricted && mint == auth.ChangeCredential && s.requestPolicy(r).operation == mfa.RevokeAccess {
+			id.IsSuperAdmin = false
+			next(w, r.WithContext(auth.WithIdentity(r.Context(), id)))
+			return
+		}
 		if _, err := s.checkDerivation(r.Context(), id, mint); err != nil {
 			s.derivationError(w, r, err)
 			return
@@ -112,8 +121,8 @@ func (s *Server) platformAuthorityStands(w http.ResponseWriter, r *http.Request)
 	return true
 }
 
-// accessTokenStanding asks the standing of an access token where the
-// identity is established (auth.Service.CheckStanding), on every request it
+// accessTokenAdmission asks the standing of an access token where the
+// identity is established (auth.Service.AdmissionStanding), on every request it
 // authenticates: its session not revoked and still holding a credential, its
 // account active. It answers the identity whose IsSuperAdmin is the token's
 // claim AND the account's flag as the store reads it NOW — a demoted
@@ -124,26 +133,24 @@ func (s *Server) platformAuthorityStands(w http.ResponseWriter, r *http.Request)
 // returned for the caller to answer 401; a read that fails is returned
 // wrapped, and mapAuthErrorStatus answers it 5xx. Nothing is stripped and
 // let through.
-func (s *Server) accessTokenStanding(ctx context.Context, id auth.Identity) (auth.Identity, error) {
+func (s *Server) accessTokenAdmission(ctx context.Context, id auth.Identity) (auth.Identity, identity.User, error) {
 	if s.authSvc == nil {
-		return auth.Identity{}, errors.New("auth not configured: no service to read the standing of an access token")
+		return auth.Identity{}, identity.User{}, errors.New("auth not configured: no service to read the standing of an access token")
 	}
-	u, err := s.authSvc.CheckStanding(ctx, id)
+	u, err := s.authSvc.AdmissionStanding(ctx, id)
 	if err != nil {
 		if mapAuthErrorStatus(err) >= http.StatusInternalServerError {
-			return auth.Identity{}, fmt.Errorf("read the standing of the access token of %s: %w", id.UserID, err)
+			return auth.Identity{}, identity.User{}, fmt.Errorf("read the standing of the access token of %s: %w", id.UserID, err)
 		}
-		return auth.Identity{}, err
+		return auth.Identity{}, identity.User{}, err
 	}
-	// The claim AND the account: a token minted before a promotion stays
-	// un-elevated until its next mint, as the token claimed.
 	id.IsSuperAdmin = id.IsSuperAdmin && u.IsSuperAdmin
-	return id, nil
+	return id, u, nil
 }
 
 // platformAuthority answers the in-handler super-admin gates the way
 // requireSuperAdmin does: the identity middleware re-derived the claim at
-// the identity (accessTokenStanding) and refused a credential that no longer
+// the identity (accessTokenAdmission) and refused a credential that no longer
 // stands, so the re-derived flag decides (403). A principal no credential
 // reader built — a handler called from a test, the dev-mode stamp — is
 // judged on the flag it carries. The routes this gates put it FIRST, so a
@@ -162,5 +169,31 @@ func (s *Server) platformAuthority(w http.ResponseWriter, r *http.Request) bool 
 		httpError(w, http.StatusForbidden, "super-admin only")
 		return false
 	}
+	if s.authSvc.RecordsEnabled() {
+		return s.platformAuthorityStands(w, r)
+	}
 	return true
+}
+
+// platformBranch checks the platform scope, independently of the team's
+// scope at bearer admission. A store failure cannot open a privileged arm.
+func (s *Server) platformBranch(ctx context.Context, id auth.Identity) (bool, error) {
+	if !id.IsSuperAdmin || s.cfg.DisableAuth || !s.authSvc.RecordsEnabled() {
+		return id.IsSuperAdmin, nil
+	}
+	if id.Credential == auth.CredentialWSTicket {
+		// A ticket can use its minter's authority only on this socket.
+		live, _, err := s.authSvc.StandingAt(ctx, id, mfa.PlatformScope(), "")
+		return err == nil && live.IsSuperAdmin, err
+	}
+	d, err := s.checkDerivation(ctx, id, auth.ExercisePlatformAuthority)
+	if err != nil {
+		return false, err
+	}
+	return d.User.IsSuperAdmin, nil
+}
+
+func (s *Server) mayExercisePlatform(ctx context.Context, id auth.Identity) bool {
+	ok, _ := s.platformBranch(ctx, id)
+	return ok
 }

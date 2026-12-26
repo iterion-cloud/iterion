@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -95,11 +96,14 @@ func (c *sdkClient) ListTools(ctx context.Context) ([]ToolInfo, error) {
 	}
 	tools := make([]ToolInfo, len(result.Tools))
 	for i, t := range result.Tools {
-		schema, _ := json.Marshal(t.InputSchema)
+		schema, ok := t.InputSchema.(json.RawMessage)
+		if !ok {
+			return nil, errors.New("mcp: tools/list lost its raw input schema")
+		}
 		tools[i] = ToolInfo{
 			Name:        t.Name,
 			Description: t.Description,
-			InputSchema: schema,
+			InputSchema: slices.Clone(schema),
 		}
 	}
 	return tools, nil
@@ -311,7 +315,7 @@ func (c *sdkClient) start(ctx context.Context) (*mcp.ClientSession, error) {
 		return nil, err
 	}
 
-	session, err := client.Connect(ctx, transport, nil)
+	session, err := connectWithToolSchemas(ctx, client, transport)
 	if stdio, ok := transport.(*diagnosticCommandTransport); ok {
 		if err != nil {
 			err = stdio.startupError(err)

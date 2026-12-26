@@ -214,7 +214,7 @@ func sortedDocument(doc bson.M) bson.D {
 }
 
 // launchRefusal is a refusal of the insert's own reading (Verify, a deleted
-// run, an incumbent, an exact birth's namespace, the context's transaction
+// run, an incumbent, a preexisting payload, the context's transaction
 // after a write conflict), returned unwrapped by the creator's own
 // transaction.
 type launchRefusal struct{ error }
@@ -314,7 +314,8 @@ func (s *Store) refuseRunHeldByContext(ctx context.Context, id string) error {
 // insertRunLaunchIn re-reads the birth policy and the parent, then inserts
 // the sealed document: one insert, or for a parked launch one insert-only
 // upsert that arms the park's retry. An exact birth refuses a namespace a
-// legacy payload already holds.
+// legacy payload already holds, and a protocol-1 birth an ID whose run_id-keyed
+// domains already hold rows (refusePreexistingPayload).
 //
 // A birth over an incumbent is refused the same way whether the insert joins
 // a guard's transaction or runs in the store's own, as the filesystem's
@@ -349,16 +350,87 @@ func (s *Store) insertRunLaunchIn(sc context.Context, res *store.LaunchResolutio
 	if err != nil {
 		return err
 	}
-	if format == store.ExactValueFormat {
-		for _, collection := range []*mongo.Collection{s.events, s.interactions} {
-			n, err := collection.CountDocuments(sc, withTenantFilter(sc, bson.M{"run_id": id}))
-			if err != nil {
-				return err
-			}
-			if n != 0 {
-				return launchRefusal{fmt.Errorf("%w: preexisting %s payload", store.ErrInvalidValueFormat, collection.Name())}
-			}
+	return s.refusePreexistingPayload(sc, id, format, raw)
+}
+
+// refusePreexistingPayload refuses, in the birth's transaction, a birth of run
+// id over rows the run ID already holds, which the born run would read as its
+// own or collide with:
+//
+//   - a protocol-1 birth, whatever its format, refuses run ID
+//     routerWatermarkRunID, whose run_route_decisions row
+//     (EnsureRouterWatermark) writes no key in runs: a watermark committed
+//     inside or after the birth's snapshot meets no write conflict, so no
+//     count could refuse it;
+//   - a protocol-1 birth, whatever its format, refuses rows of run_turns,
+//     run_tags, run_gitmeta, run_route_decisions and interactions, whatever
+//     their tenant. These keep a run's records by run_id under every data
+//     protocol, and an unbound writer of an ID no run holds writes such rows
+//     (withValueRecordWrite's orphan path). The bound reads of the protocol-1
+//     birth would serve them though no write of that birth made them: under
+//     its tenant the rows of that tenant, under store.WithoutTenantFilter
+//     every tenant's. Their unique keys, like the runs _id, ignore the tenant,
+//     so another tenant's row, or one with no tenant, would also refuse the
+//     birth's own write of the same key (run_tags and run_gitmeta hold one
+//     row per run ID, a route decision's _id is "<run>:<outcome>"), and the
+//     routing sweep's anti-join (ListRoutableRuns) matches a decision by
+//     run_id alone;
+//   - an exact birth refuses rows of events, and under data protocol 0 of
+//     interactions, under the tenant of sc: a legacy payload it cannot
+//     reinterpret.
+//
+// The counts read the birth's snapshot. An orphan writer that commits after
+// that snapshot also wrote the run ID's key in runs (the orphan path inserts
+// and deletes it), so the birth's insert meets a write conflict and its
+// transaction retries on a snapshot that holds the rows. raw is the sealed
+// document, whose header names the birth's data protocol. The refusal is
+// store.ErrInvalidValueFormat naming the run, and the collection and its rows
+// when every counted row is under the tenant of sc. Rows another tenant, or
+// no tenant, holds refuse the birth with the run alone: the collection and
+// count of rows the caller does not own go to the store's log, never to the
+// error.
+func (s *Store) refusePreexistingPayload(sc context.Context, id string, format store.ValueFormat, raw bson.Raw) error {
+	header, err := store.RunDataHeaderFromBSON(sc, raw)
+	if err != nil {
+		return err
+	}
+	type payloadCount struct {
+		collection *mongo.Collection
+		filter     bson.M
+	}
+	var counts []payloadCount
+	if header.Protocol == store.IncarnationRunData {
+		if id == routerWatermarkRunID {
+			return launchRefusal{fmt.Errorf("%w: run %s: reserved for the router watermark", store.ErrInvalidValueFormat, id)}
 		}
+		for _, c := range []*mongo.Collection{s.runTurns, s.runTags, s.runGitMeta, s.routeDecisions, s.interactions} {
+			counts = append(counts, payloadCount{c, bson.M{"run_id": id}})
+		}
+	}
+	if format == store.ExactValueFormat {
+		tenant := withTenantFilter(sc, bson.M{"run_id": id})
+		counts = append(counts, payloadCount{s.events, tenant})
+		if header.Protocol != store.IncarnationRunData {
+			counts = append(counts, payloadCount{s.interactions, tenant})
+		}
+	}
+	for _, c := range counts {
+		n, err := c.collection.CountDocuments(sc, c.filter)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			continue
+		}
+		own, err := c.collection.CountDocuments(sc, withTenantFilter(sc, c.filter))
+		if err != nil {
+			return err
+		}
+		if own != n {
+			s.logger.Warn("store/mongo: birth of run %s refused: preexisting %s payload, %d rows, %d of them outside the birth's tenant", id, c.collection.Name(), n, n-own)
+			return launchRefusal{fmt.Errorf("%w: run %s: preexisting rows another tenant, or no tenant, holds", store.ErrInvalidValueFormat, id)}
+		}
+		return launchRefusal{fmt.Errorf("%w: run %s: preexisting %s payload, %d rows", store.ErrInvalidValueFormat, id, c.collection.Name(), n)}
 	}
 	return nil
 }

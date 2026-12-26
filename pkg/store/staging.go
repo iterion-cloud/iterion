@@ -25,12 +25,17 @@ import (
 // that staged it is stamped by a tenant-scoped store from the context and
 // never leaves the store.
 type StagedUpload struct {
-	UploadID         string    `json:"upload_id" bson:"_id"`
-	OriginalFilename string    `json:"original_filename" bson:"original_filename"`
-	MIME             string    `json:"mime" bson:"mime"`
-	Size             int64     `json:"size" bson:"size"`
-	SHA256           string    `json:"sha256" bson:"sha256"`
-	CreatedAt        time.Time `json:"created_at" bson:"created_at"`
+	UploadID         string `json:"upload_id" bson:"_id"`
+	OriginalFilename string `json:"original_filename" bson:"original_filename"`
+	MIME             string `json:"mime" bson:"mime"`
+	// Sniffed is the type http.DetectContentType gives the same bytes, when
+	// mimesniff.Detect named them further (application/zip for a .docx,
+	// text/plain for a .md): an accept_mime written for that name matches
+	// it. Empty when the producer read no bytes.
+	Sniffed   string    `json:"sniffed,omitempty" bson:"sniffed,omitempty"`
+	Size      int64     `json:"size" bson:"size"`
+	SHA256    string    `json:"sha256" bson:"sha256"`
+	CreatedAt time.Time `json:"created_at" bson:"created_at"`
 	// TenantID and OwnerID are the tenant and the user the upload was
 	// staged under. A promotion from another tenant does not find it.
 	TenantID string `json:"-" bson:"tenant_id,omitempty"`

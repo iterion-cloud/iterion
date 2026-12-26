@@ -291,5 +291,6 @@ func (e *ImageTooLargeError) Error() string {
 func (e *ImageTooLargeError) Unwrap() error { return e.Cause }
 
 // TextOnlyImageMarker stands for an image in a tool result whose receiver
-// reads text only.
+// reads text only. Its promise holds where the route takes images: a
+// refusing one answers the direct call with ImagesRefusedError.
 const TextOnlyImageMarker = "[image omitted: a program receives text only — call the tool directly for the model to see the image]"

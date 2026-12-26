@@ -13,6 +13,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/schedgate"
 	"github.com/iterion-cloud/iterion/pkg/store"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/event"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
@@ -44,27 +45,42 @@ func TestScheduleExclusionMemory(t *testing.T) { assertScheduleExclusion(t, NewM
 
 func scheduleMongo(t *testing.T) *mongo.Database {
 	t.Helper()
-	uri := os.Getenv("ITERION_TEST_MONGO_URI")
-	if uri == "" {
-		t.Skip("ITERION_TEST_MONGO_URI not set; requires replica set")
-	}
+	return scheduleMongoWithMonitor(t, nil)
+}
+
+func scheduleMongoWithMonitor(t *testing.T, monitor *event.CommandMonitor) *mongo.Database {
+	t.Helper()
 	ctx, cancel := mongotest.Ctx(t)
 	defer cancel()
-	client, err := mongo.Connect(options.Client().ApplyURI(uri))
-	if err != nil {
-		t.Fatal(err)
-	}
+	client := scheduleMongoClient(t, monitor)
 	db := client.Database(fmt.Sprintf("iterion_schedule_fence_%d", time.Now().UnixNano()))
 	t.Cleanup(func() {
 		ctx, cancel := mongotest.TeardownCtx()
 		defer cancel()
 		_ = db.Drop(ctx)
-		_ = client.Disconnect(ctx)
 	})
 	if err := EnsureSchema(ctx, db); err != nil {
 		t.Fatal(err)
 	}
 	return db
+}
+
+func scheduleMongoClient(t *testing.T, monitor *event.CommandMonitor) *mongo.Client {
+	t.Helper()
+	uri := os.Getenv("ITERION_TEST_MONGO_URI")
+	if uri == "" {
+		t.Skip("ITERION_TEST_MONGO_URI not set; requires replica set")
+	}
+	client, err := mongo.Connect(options.Client().ApplyURI(uri).SetMonitor(monitor))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := mongotest.TeardownCtx()
+		defer cancel()
+		_ = client.Disconnect(ctx)
+	})
+	return client
 }
 
 func TestScheduleExclusionMongo(t *testing.T) {

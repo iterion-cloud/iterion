@@ -399,16 +399,12 @@ func (s *Server) handleCreateApiKey(w http.ResponseWriter, r *http.Request, team
 	// The EXPLICIT scope, not the path: on the org-credential route {id}
 	// is an org id while the row belongs under the reserved org-tier
 	// scope. teamID is already the right value on all three callers.
-	ctx := teamTenantCtx(r.Context(), teamID)
-	if err := s.apiKeys.Create(ctx, key); err != nil {
-		httpError(w, http.StatusInternalServerError, "%s", err.Error())
+	public := req
+	public.Secret = ""
+	if !s.writeStored(w, r, storedTarget{teamID, userID, teamID}, "key-create", public, func(tx secrets.StoredWrite) error {
+		return tx.CreateKey(key)
+	}) {
 		return
-	}
-	if req.IsDefault {
-		if err := s.apiKeys.ClearDefault(ctx, teamID, userID, provider, keyID); err != nil {
-			httpError(w, http.StatusInternalServerError, "key %s created but clearing previous default failed: %v", keyID, err)
-			return
-		}
 	}
 	meta := map[string]any{"name": key.Name, "provider": string(provider), "user_scoped": userID != ""}
 	if key.BaseURL != "" {
@@ -734,27 +730,15 @@ func (s *Server) handleUpdateApiKeyIn(w http.ResponseWriter, r *http.Request, sc
 			return
 		}
 	}
-	updated, err := s.apiKeys.Patch(ctx, key.ID, patch)
-	if err != nil {
-		if errors.Is(err, secrets.ErrApiKeyNotFound) {
-			httpError(w, http.StatusNotFound, "key not found")
-			return
-		}
-		if errors.Is(err, secrets.ErrApiKeyChanged) {
-			httpError(w, http.StatusConflict, "key %s was rotated or moved by another writer while this update was prepared — read it again and retry", key.ID)
-			return
-		}
-		httpError(w, http.StatusInternalServerError, "%s", err.Error())
+	var updated secrets.ApiKey
+	public := req
+	public.Secret = nil
+	if !s.writeStored(w, r, storedTarget{key.ScopeTeamID, key.ScopeUserID, key.ID}, "key-update", []any{public, rotated}, func(tx secrets.StoredWrite) error {
+		var err error
+		updated, err = tx.PatchKey(key, patch)
+		return err
+	}) {
 		return
-	}
-	// Only a request that PROMOTES this key clears the others: a rename of
-	// the current default must not race a concurrent promotion of another
-	// key and erase it (updated is already stale by the time it is read).
-	if req.IsDefault != nil && *req.IsDefault && updated.IsDefault {
-		if err := s.apiKeys.ClearDefault(ctx, updated.ScopeTeamID, updated.ScopeUserID, updated.Provider, updated.ID); err != nil {
-			httpError(w, http.StatusInternalServerError, "key updated but clearing previous default failed: %v", err)
-			return
-		}
 	}
 	umeta := map[string]any{"name": updated.Name, "rotated": rotated}
 	// What THIS request moved, not what the row happens to hold: a rename
@@ -775,6 +759,9 @@ func (s *Server) handleDeleteApiKeyIn(w http.ResponseWriter, r *http.Request, sc
 	id, _ := auth.FromContext(r.Context())
 	keyID := r.PathValue("key_id")
 	ctx := apiKeyScopeCtx(r, scopeOverride)
+	if s.replayStoredDelete(w, r, pinSweepTenant(ctx), keyID, "key") {
+		return
+	}
 	key, err := s.apiKeys.Get(ctx, keyID)
 	if err != nil {
 		if errors.Is(err, secrets.ErrApiKeyNotFound) {
@@ -790,9 +777,8 @@ func (s *Server) handleDeleteApiKeyIn(w http.ResponseWriter, r *http.Request, sc
 			// retryCredentialPinSweep — before the 404 answers, never
 			// answer 404 over pins that may still stand.
 			scopeTenant := pinSweepTenant(ctx)
-			healed, healErr := s.retryCredentialPinSweep(r, scopeTenant, keyID)
-			if healErr != nil {
-				httpError(w, http.StatusInternalServerError, "api key %s is deleted, but clearing the pins that name it still fails: %v — a surviving pin still reads as live and seals the team default until it is cleared", keyID, healErr)
+			healed, ok := s.sweepMissingStored(w, r, storedTarget{scopeTenant, "", keyID}, true)
+			if !ok {
 				return
 			}
 			if len(healed) > 0 {
@@ -814,20 +800,12 @@ func (s *Server) handleDeleteApiKeyIn(w http.ResponseWriter, r *http.Request, sc
 	if key.ScopeUserID == "" && !s.apiKeyChoiceAdmitted(w, r, id) {
 		return
 	}
-	if err := s.apiKeys.Delete(ctx, key.ID); err != nil {
-		httpError(w, http.StatusInternalServerError, "%s", err.Error())
+	swept, sweepErr, ok := s.deleteStored(w, r, storedTarget{key.ScopeTeamID, key.ScopeUserID, key.ID}, "key-delete", func(tx secrets.StoredWrite) error {
+		return tx.DeleteKey(key)
+	})
+	if !ok {
 		return
 	}
-	// The chokepoint's half of the pin guards: a pin that passed its write
-	// validation outlives its key unless swept, and a stored pin naming a
-	// dead key seals the team's default in silence — the replacement the
-	// write-time validator exists to refuse. Revocation must not wait on a
-	// config edit, so the delete sweeps; the audit line carries the
-	// surfaces that lost a pin. The sweep outlives the request
-	// (pinGuardCtx).
-	sweepCtx, sweepCancel := pinGuardCtx(r)
-	defer sweepCancel()
-	swept, sweepErr := s.sweepCredentialPins(sweepCtx, pinSweepTenant(ctx), key.ID)
 	meta := map[string]any{"name": key.Name, "provider": string(key.Provider)}
 	if len(swept) > 0 {
 		meta["pins_cleared"] = swept

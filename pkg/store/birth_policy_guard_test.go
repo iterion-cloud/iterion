@@ -34,7 +34,7 @@ var birthPolicyConsults = map[string]bool{"ResolveBirth": true, "RequireLegacyBi
 // function so named, outside tests, is a creation path. Publish counts when
 // one of its parameters is a RunCreateSpec; PublishLaunch is a reservation's
 // publication of a launch preimage (RunLaunchReservation).
-var birthCreationNames = map[string]bool{"CreateRun": true, "CreateChildRun": true, "CreateQueuedRun": true, "CreateRunWithValueFormat": true, "SaveRun": true, "SaveParkedLaunchRun": true, "Publish": true, "PublishLaunch": true, "SealRunLaunch": true, "PersistLaunchBirth": true}
+var birthCreationNames = map[string]bool{"CreateRun": true, "CreateChildRun": true, "CreateRunWithValueFormat": true, "SaveRun": true, "SaveParkedLaunchRun": true, "Publish": true, "PublishLaunch": true, "SealRunLaunch": true, "PersistLaunchBirth": true}
 
 const (
 	fsCreate      = "pkg/store/run_create_fs.go FilesystemRunStore.CreateRunWithValueFormat"
@@ -56,9 +56,8 @@ const (
 // keyed "<file> <Receiver.>Name". TestEveryBirthPathConsultsThePolicy holds
 // it to the tree both ways.
 var birthPaths = map[string]birthHop{
-	"pkg/store/store_run.go FilesystemRunStore.CreateRun":       {call: "CreateRunWithValueFormat", next: fsCreate},
-	"pkg/store/store_run.go FilesystemRunStore.CreateChildRun":  {call: "CreateRunWithValueFormat", next: fsCreate},
-	"pkg/store/store_run.go FilesystemRunStore.CreateQueuedRun": {call: "CreateRunWithValueFormat", next: fsCreate},
+	"pkg/store/store_run.go FilesystemRunStore.CreateRun":      {call: "CreateRunWithValueFormat", next: fsCreate},
+	"pkg/store/store_run.go FilesystemRunStore.CreateChildRun": {call: "CreateRunWithValueFormat", next: fsCreate},
 	fsCreate:      {call: "SealRunLaunch", next: fsSeal},
 	launchPersist: {call: "SealRunLaunch", decorates: true},
 	fsSeal:        {call: "Verify", next: launchVerify},
@@ -186,7 +185,7 @@ func (s *S) BulkInsert() {
 	if err := os.WriteFile(filepath.Join(root, "x", "adopt.go"), []byte("package x\n\nfunc (s *S) Adopt() { RenameNoReplace(s.stage, s.runDir(\"r\")) }\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "x", "x_test.go"), []byte("package x\n\nfunc (s *S) CreateQueuedRun() {}\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "x", "x_test.go"), []byte("package x\n\nfunc (s *S) CreateRunWithValueFormat() {}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	inventory := map[string]birthHop{
@@ -226,7 +225,7 @@ func (s *S) BulkInsert() {
 			t.Errorf("guard missed %q; reported %q", want, got)
 		}
 	}
-	for _, unwanted := range []string{"S.CreateRun ", "S.create ", "Publish2", "CreateQueuedRun", "S.Placeholder ", "S.Read ", "S.Touch ", "S.Turns ", "S.Archive ", "S.Evict ", "S.Scratch "} {
+	for _, unwanted := range []string{"S.CreateRun ", "S.create ", "Publish2", "CreateRunWithValueFormat", "S.Placeholder ", "S.Read ", "S.Touch ", "S.Turns ", "S.Archive ", "S.Evict ", "S.Scratch "} {
 		for _, p := range got {
 			if strings.Contains(p+" ", unwanted) {
 				t.Errorf("guard reported %q", p)
@@ -248,7 +247,7 @@ type birthSite struct {
 
 // deniedBirthCalls are the creations D5b denies outside the store packages,
 // named by a call or a method value: a selector naming one of them.
-var deniedBirthCalls = map[string]bool{"CreateRun": true, "CreateChildRun": true, "CreateQueuedRun": true, "CreateRunWithValueFormat": true, "AsRunValueFormatCreator": true, "SaveParkedLaunchRun": true}
+var deniedBirthCalls = map[string]bool{"CreateRun": true, "CreateChildRun": true, "CreateRunWithValueFormat": true, "AsRunValueFormatCreator": true, "SaveParkedLaunchRun": true}
 
 // deniedBirthTypes are the invocation types D5b denies outside the store
 // packages: each births through a creation spec, never through a launch
@@ -274,12 +273,13 @@ const birthStoreImport = "github.com/iterion-cloud/iterion/pkg/store"
 // Exact one from its launch preimage. Neither do the sub-bot children of the
 // four sub-bot launchers, through the lease seam
 // (pkg/runview/subbot_invocation.go), the pipeline-queued root
-// (pkg/runview/pipeline_scheduler.go), the operator MCP's local run
-// (pkg/operatormcp/tools_local.go) and the dispatcher's heartbeat decorator,
-// which births nothing of its own (Exact P7a). A denied name at any of them is
-// red. The sub-bot birth scenarios the four launchers' tests share
-// (internal/subbottest) birth their fixture parents directly: test support,
-// listed with its arm.
+// (pkg/runview/pipeline_scheduler.go) and the dispatcher's heartbeat
+// decorator, which births nothing of its own (Exact P7a). The operator MCP's
+// local run (pkg/operatormcp/tools_local.go) births nothing either: its
+// detached `iterion run --background` births the run as cli run does
+// (#4418). A denied name at any of them is red. The sub-bot birth scenarios
+// the four launchers' tests share (internal/subbottest) birth their fixture
+// parents directly: test support, listed with its arm.
 var birthSites = map[string]birthSite{
 	"internal/subbottest/birth.go ChildKeepsTheLegacyRecord CreateRunWithValueFormat":                         {count: 1, arm: "test support (no launcher)", policy: "the scenario's legacy parent fixture, born on its throw-away store under a legacy policy; compiled into test binaries only"},
 	"internal/subbottest/birth.go OriginalParentBinding CreateRunWithValueFormat":                             {count: 1, arm: "test support (no launcher)", policy: "the scenario's parent fixture, legacy or Exact by format, born on its throw-away store under a legacy policy; compiled into test binaries only"},
@@ -351,7 +351,7 @@ func (l *L) Launch() {
 	_ = store.ReservedRunInvocation{}
 }
 func (l *L) Fresh()   { l.s.CreateRun(nil, "id", "wf", nil) }
-func (l *L) Value()   { f := l.s.CreateQueuedRun; _ = f }
+func (l *L) Value()   { f := l.s.CreateRunWithValueFormat; _ = f }
 func (l *L) Creator() { _ = store.AsRunValueFormatCreator(l.s) }
 func (l *L) Kept()    { l.s.CreateChildRun(); l.s.CreateChildRun() }
 func (l *L) Known()   { l.s.SaveParkedLaunchRun() }
@@ -391,7 +391,7 @@ func DotCall() { _, _ = CreateRunWithValueFormat(nil, nil, RunCreateSpec{}); _ =
 		"x/x.go L.Launch NewLegacyRunInvocation is a birth site missing from the inventory (1 site)",
 		"x/x.go L.Launch ReservedRunInvocation is a birth site missing from the inventory (1 site)",
 		"x/x.go L.Fresh CreateRun is a birth site missing from the inventory (1 site)",
-		"x/x.go L.Value CreateQueuedRun is a birth site missing from the inventory (1 site)",
+		"x/x.go L.Value CreateRunWithValueFormat is a birth site missing from the inventory (1 site)",
 		"x/x.go L.Creator AsRunValueFormatCreator is a birth site missing from the inventory (1 site)",
 		"x/x.go L.Kept CreateChildRun names 2 sites, and the inventory 1",
 		"x/x.go L.Gone CreateRun names no site",

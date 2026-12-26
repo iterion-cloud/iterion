@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -14,6 +16,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/bundle"
 	"github.com/iterion-cloud/iterion/pkg/cli"
 	"github.com/iterion-cloud/iterion/pkg/dsl/workflowfile"
+	"github.com/iterion-cloud/iterion/pkg/errtrack"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
@@ -139,7 +142,7 @@ func localTools() []Tool {
 		},
 		{
 			Name:        "local_run",
-			Description: "Launch a local workflow run. The workflow is validated synchronously, then executed by a DETACHED `iterion run` subprocess that survives this MCP session; the tool returns the run_id immediately. Follow with local_run_get / local_run_events; the run is also visible in a studio bound to the same store.",
+			Description: "Launch a local workflow run. The workflow is validated synchronously, then executed by a DETACHED `iterion run` subprocess that survives this MCP session and births the run itself. The tool waits for the first of three events: the birth (born:true, status is the run's own, its document exists), the runner's exit before any birth (an error quoting its exit status and its stderr), or start_timeout (born:false, status \"starting\": the run has no document yet, so local_run_get answers not found and local_run_cancel cannot reach it until the birth; poll local_run_get). While it waits the server answers no other request, and a client's cancellation does not end the wait. Once the runner is spawned, every answer names the file its stderr goes to (runner_stderr in a result, the path in an error), kept after the run. Follow with local_run_get / local_run_events; the run is also visible in a studio bound to the same store.",
 			InputSchema: json.RawMessage(`{
   "type": "object",
   "properties": {
@@ -152,7 +155,8 @@ func localTools() []Tool {
     "max_tokens":            {"type": "integer", "description": "Budget override: max tokens."},
     "max_duration":          {"type": "string",  "description": "Budget override: max active duration (e.g. '1h')."},
     "max_iterations":        {"type": "integer", "description": "Budget override: max loop iterations."},
-    "max_parallel_branches": {"type": "integer", "description": "Budget override: max parallel branches."}
+    "max_parallel_branches": {"type": "integer", "description": "Budget override: max parallel branches."},
+    "start_timeout":         {"type": "string",  "description": "How long to wait for the runner to birth the run, as a Go duration (default 30s; 0 answers once the runner is spawned and the store read once; no upper bound, and the server answers no other request while it waits). Past it the answer is status \"starting\". A negative or unparsable value is refused before anything is launched."}
   },
   "required": ["file_path"],
   "additionalProperties": false
@@ -654,6 +658,29 @@ func handleLocalAnswer(_ context.Context, s *Server, raw json.RawMessage) (strin
 	return out, false, nil
 }
 
+// defaultLocalRunStartTimeout is how long local_run waits for its detached
+// runner to birth the run when the call gives no start_timeout.
+const defaultLocalRunStartTimeout = 30 * time.Second
+
+// localRunBirthPoll is how often local_run reads the store while it waits
+// for the birth. It paces the wait and bounds nothing: the birth, the
+// runner's exit, start_timeout or the end of the call's context stops it,
+// whichever comes first (awaitRunnerBirth).
+const localRunBirthPoll = 50 * time.Millisecond
+
+// localRunStarting is local_run's status when start_timeout passed before
+// the runner birthed the run: the run has no document yet.
+const localRunStarting = "starting"
+
+// localRunStderrTail is how many trailing bytes of the runner's stderr an
+// answer quotes; the whole of it stays in the file the answer names.
+const localRunStderrTail = 4096
+
+// errRunnerExitedBeforeBirth is local_run's refusal when its detached runner
+// ended before it birthed the run: no run document exists, and the runner's
+// stderr says why.
+var errRunnerExitedBeforeBirth = errors.New("the detached runner exited before it birthed the run")
+
 func handleLocalRun(ctx context.Context, s *Server, raw json.RawMessage) (string, bool, error) {
 	var args struct {
 		FilePath            string            `json:"file_path"`
@@ -666,12 +693,17 @@ func handleLocalRun(ctx context.Context, s *Server, raw json.RawMessage) (string
 		MaxDuration         string            `json:"max_duration"`
 		MaxIterations       int               `json:"max_iterations"`
 		MaxParallelBranches int               `json:"max_parallel_branches"`
+		StartTimeout        string            `json:"start_timeout"`
 	}
 	if err := s.unmarshalArgs("local_run", raw, &args); err != nil {
 		return "", false, err
 	}
 	if args.FilePath == "" {
 		return "", false, fmt.Errorf("file_path is required")
+	}
+	startTimeout, err := localRunStartTimeout(args.StartTimeout)
+	if err != nil {
+		return "", false, err
 	}
 	filePath := s.resolvePath(args.FilePath)
 	// A draft is refused before the pre-flight, on its own: validate reads
@@ -706,17 +738,16 @@ func handleLocalRun(ctx context.Context, s *Server, raw json.RawMessage) (string
 		return "", false, err
 	}
 
-	// Pre-create the run doc so a local_run_get issued right after this
-	// call never 404s while the runner subprocess is still forking; the
-	// runner's engine claims this doc instead of re-creating it.
-	inputs := make(map[string]any, len(args.Vars))
-	for k, v := range args.Vars {
-		inputs[k] = v
+	// The runner births the run itself: an `iterion run --background` whose
+	// --run-id names no document births it from the launch preimage of the
+	// engine it runs (ADR-181 D5), under the store's birth policy, as a
+	// fresh `iterion run` does. This server writes no run document; it keeps
+	// the runner's stderr, the one witness of a runner that ends before the
+	// birth.
+	stderr, stderrPath, err := openRunnerStderr(st.Root(), runID)
+	if err != nil {
+		return "", false, fmt.Errorf("run %s: %w", runID, err)
 	}
-	if err := birthLocalRun(ctx, st, runID, vres.WorkflowName, inputs); err != nil {
-		return "", false, fmt.Errorf("create run doc: %w", err)
-	}
-
 	spec := runnerSpec{
 		Command:  runnerCommandRun,
 		RunID:    runID,
@@ -734,31 +765,32 @@ func handleLocalRun(ctx context.Context, s *Server, raw json.RawMessage) (string
 		MaxParallelBranches: args.MaxParallelBranches,
 	}
 	s.spawnGate.Lock()
-	pid, warn, err := spawnDetachedRunner(st, spec)
+	pid, exited, warn, err := spawnDetachedRunner(st, spec, stderr)
 	s.spawnGate.Unlock()
+	// The runner holds a handle of its own on the file.
+	closeErr := stderr.Close()
 	if err != nil {
-		// Without a runner the pre-created doc would sit as a phantom
-		// "running" run forever — mark it failed, visibly. Only real
-		// start failures land here: a degraded .pid write is a warning
-		// on a HEALTHY run, never a failure (the runner is executing).
-		if uerr := store.FailRunAtLaunch(ctx, st, runID, "runner failed to start: "+err.Error()); uerr != nil {
-			return "", false, fmt.Errorf("start runner: %w (and marking the run failed also failed: %v)", err, uerr)
-		}
-		return "", false, fmt.Errorf("start runner: %w", err)
+		return "", false, fmt.Errorf("start the runner of run %s: %w (runner stderr: %s)", runID, err, stderrPath)
+	}
+	var warnings []string
+	if warn != "" {
+		warnings = append(warnings, warn)
+	}
+	if closeErr != nil {
+		warnings = append(warnings, fmt.Sprintf("closing this server's handle on the runner's stderr file failed: %v", closeErr))
 	}
 
-	result := map[string]any{
-		"run_id":     runID,
-		"workflow":   vres.WorkflowName,
-		"status":     "running",
-		"runner_pid": pid,
-		"store_dir":  s.StoreDir,
-		"detached":   true,
-		"follow":     "poll local_run_get / local_run_events (since=<last seq>); the run survives this MCP session",
+	outcome, err := awaitRunnerBirth(ctx, observeLaunchedRun(st, runID), exited, startTimeout)
+	if err != nil {
+		if errors.Is(err, errRunnerExitedBeforeBirth) {
+			return "", false, fmt.Errorf("run %s: %w; no run document exists; the runner's stderr (%s) ends with:\n%s", runID, err, stderrPath, runnerStderrTail(stderrPath))
+		}
+		return "", false, fmt.Errorf("run %s (runner pid %d, runner stderr %s): %w", runID, pid, stderrPath, err)
 	}
-	if warn != "" {
-		result["warning"] = warn
-	}
+
+	result := launchAnswer(launchedRunner{runID: runID, pid: pid, stderrPath: stderrPath}, outcome, startTimeout, warnings)
+	result["workflow"] = vres.WorkflowName
+	result["store_dir"] = s.StoreDir
 	out, err := marshalText(result)
 	if err != nil {
 		return "", false, err
@@ -766,35 +798,240 @@ func handleLocalRun(ctx context.Context, s *Server, raw json.RawMessage) (string
 	return out, false, nil
 }
 
-// ErrLocalRunNotBornExact refuses a local_run on a store whose birth policy
-// births Exact × Incarnation (ADR-181 D3, D5b): the run is executed by a
-// detached `iterion run --background`, whose engine options this server does
-// not build, so it cannot birth the launch preimage that engine's first stamp
-// would find equal. Nothing was written; launch the bot with `iterion run`.
-// It wraps the store's refusal, a store.ErrExplicitBindingRefused.
-var ErrLocalRunNotBornExact = errors.New("operatormcp: the operator MCP's local run is executed by a detached runner whose launch it cannot freeze, and this store births Exact runs only: launch it with `iterion run`")
+// launchedRunner is the runner local_run spawned for a run: the run's ID,
+// the runner's pid and the file its stderr goes to.
+type launchedRunner struct {
+	runID      string
+	pid        int
+	stderrPath string
+}
 
-// birthLocalRun births the run doc a local_run pre-creates through the
-// store's birth port (ADR-181 D3): the doc this tool has always created, its
-// workflow name and inputs, running, frozen with the explicit legacy binding
-// (format 1 × protocol 0) the store's CreateRun gives it, which the detached
-// runner's engine claims, stamps and saves as every legacy start does. The
-// store reads its birth policy under its own lock, at the seal and again at
-// the insert: a store that births Exact × Incarnation refuses the explicit
-// binding (store.ErrExplicitBindingRefused), answered here as
-// ErrLocalRunNotBornExact; every other refusal of the boundary (a censused,
-// applying or unreadable ledger) is returned as the store gave it.
-func birthLocalRun(ctx context.Context, st store.RunStore, runID, workflowName string, inputs map[string]any) error {
-	spec := store.RunCreateSpec{ID: runID, WorkflowName: workflowName, Inputs: inputs, Format: store.LegacyValueFormat, DataProtocol: store.HistoricalRunData}
-	launch, err := store.FreezeRunCreateSpec(ctx, spec, store.Run{ID: runID, WorkflowName: workflowName, Inputs: inputs})
+// launchAnswer is local_run's answer about runner once its wait met
+// outcome, warnings being what the spawn already warned of: born with the
+// run's own status, warned of a runner that ended with it
+// (exitedAfterBirth); or status localRunStarting past startTimeout, warned
+// that the run has no document yet.
+func launchAnswer(runner launchedRunner, outcome launchOutcome, startTimeout time.Duration, warnings []string) map[string]any {
+	result := map[string]any{
+		"run_id":        runner.runID,
+		"runner_pid":    runner.pid,
+		"runner_stderr": runner.stderrPath,
+		"detached":      true,
+		"born":          outcome.run != nil,
+	}
+	if outcome.run != nil {
+		result["status"] = string(outcome.run.Status)
+		result["follow"] = "poll local_run_get / local_run_events (since=<last seq>); the run survives this MCP session"
+		warnings = append(warnings, exitedAfterBirth(outcome, runner.pid, runner.stderrPath)...)
+	} else {
+		result["status"] = localRunStarting
+		result["follow"] = "poll local_run_get until it finds the run, then local_run_events (since=<last seq>); the run survives this MCP session"
+		warnings = append(warnings, fmt.Sprintf("the runner (pid %d) had not birthed run %s when start_timeout (%s) passed: the run has no document yet, so local_run_get answers not found and local_run_cancel cannot reach it until the birth; poll local_run_get, and read %s if the run never appears", runner.pid, runner.runID, startTimeout, runner.stderrPath))
+	}
+	if len(warnings) > 0 {
+		result["warning"] = strings.Join(warnings, "; ")
+	}
+	return result
+}
+
+// localRunStartTimeout reads local_run's start_timeout, a Go duration:
+// defaultLocalRunStartTimeout when the call gives none, 0 to answer once the
+// runner is spawned and the store read once. A negative or unparsable value
+// is refused, before any effect; no value is too large.
+func localRunStartTimeout(raw string) (time.Duration, error) {
+	if raw == "" {
+		return defaultLocalRunStartTimeout, nil
+	}
+	d, err := time.ParseDuration(raw)
 	if err != nil {
-		return err
+		return 0, fmt.Errorf("start_timeout: %w", err)
 	}
-	_, err = store.PersistLaunchBirth(ctx, st, launch)
-	if errors.Is(err, store.ErrExplicitBindingRefused) {
-		return fmt.Errorf("%w: %w", ErrLocalRunNotBornExact, err)
+	if d < 0 {
+		return 0, fmt.Errorf("start_timeout %s is negative: give how long to wait for the runner to birth the run, or 0 to answer at once", raw)
 	}
-	return err
+	return d, nil
+}
+
+// observeLaunchedRun reads run runID of st through the read door, without
+// the run's write lock (store.LockFreeObservation): local_run writes nothing
+// to the run it waits for.
+func observeLaunchedRun(st store.RunStore, runID string) func(context.Context) (*store.Run, error) {
+	return func(ctx context.Context) (*store.Run, error) {
+		_, r, err := store.ObserveRunFrom(ctx, st, runID, store.LockFreeObservation())
+		return r, err
+	}
+}
+
+// launchOutcome is what local_run's wait met: the run once born, nil when
+// the deadline passed first; and the runner's exit when it reached the wait
+// with the birth, nil while the runner lives or when its exit had not
+// reached the wait by the birth's observation.
+type launchOutcome struct {
+	run  *store.Run
+	exit *runnerExit
+}
+
+// awaitRunnerBirth waits for the first of three events once local_run
+// spawned a run's runner, reading the run through observe:
+//   - the birth: observe returns the run, which is returned with the
+//     runner's exit when it is already pending;
+//   - the runner's exit, which exited delivers: the store is read once more
+//     first, since a runner can birth a small run and end before this wait
+//     reads the store, and the run born is returned with that exit; a run
+//     still unborn is errRunnerExitedBeforeBirth, with the runner's exit
+//     status;
+//   - the deadline, timeout after the call: the store is read once more and
+//     a pending exit taken first, so a runner that ended unborn is answered
+//     as such; a run still unborn under a live runner is no run and no
+//     error.
+//
+// Only store.ErrRunNotFound, with no other cause, means "not born yet": any
+// other error of observe is returned. ctx ends the wait with its error. The
+// stdio server (`iterion mcp`) answers one request at a time and calls
+// every tool with a context that never ends: there, nothing else is
+// answered while local_run waits, and a client's cancellation does not end
+// the wait.
+func awaitRunnerBirth(ctx context.Context, observe func(context.Context) (*store.Run, error), exited <-chan runnerExit, timeout time.Duration) (launchOutcome, error) {
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	poll := time.NewTicker(localRunBirthPoll)
+	defer poll.Stop()
+	for {
+		if r, err := observeBirth(ctx, observe); r != nil || err != nil {
+			return bornWithPendingExit(r, exited), err
+		}
+		select {
+		case exit := <-exited:
+			return bornBeforeExit(ctx, observe, exit)
+		case <-deadline.C:
+			if exit, ok := pendingExit(exited); ok {
+				return bornBeforeExit(ctx, observe, exit)
+			}
+			r, err := observeBirth(ctx, observe)
+			return bornWithPendingExit(r, exited), err
+		case <-ctx.Done():
+			return launchOutcome{}, ctx.Err()
+		case <-poll.C:
+		}
+	}
+}
+
+// bornWithPendingExit is the outcome of observing r: born when r is a run,
+// with the runner's exit when it is already pending on exited.
+func bornWithPendingExit(r *store.Run, exited <-chan runnerExit) launchOutcome {
+	if r == nil {
+		return launchOutcome{}
+	}
+	outcome := launchOutcome{run: r}
+	if exit, ok := pendingExit(exited); ok {
+		outcome.exit = &exit
+	}
+	return outcome
+}
+
+// pendingExit takes the runner's exit from exited when the reaper already
+// delivered it, without waiting.
+func pendingExit(exited <-chan runnerExit) (runnerExit, bool) {
+	select {
+	case exit := <-exited:
+		return exit, true
+	default:
+		return runnerExit{}, false
+	}
+}
+
+// bornBeforeExit answers a runner's exit: the run it birthed before it
+// ended, read once more, with that exit; or errRunnerExitedBeforeBirth with
+// its exit status, and why its reaper left something of it behind.
+func bornBeforeExit(ctx context.Context, observe func(context.Context) (*store.Run, error), exit runnerExit) (launchOutcome, error) {
+	r, err := observeBirth(ctx, observe)
+	switch {
+	case err != nil:
+		return launchOutcome{}, err
+	case r != nil:
+		return launchOutcome{run: r, exit: &exit}, nil
+	case exit.cleanup != nil:
+		return launchOutcome{}, fmt.Errorf("%w: %s; its reaper's cleanup failed: %w", errRunnerExitedBeforeBirth, exit, exit.cleanup)
+	default:
+		return launchOutcome{}, fmt.Errorf("%w: %s", errRunnerExitedBeforeBirth, exit)
+	}
+}
+
+// exitedAfterBirth is what local_run warns of a runner whose exit reached
+// its wait with the birth: a non-zero exit status, after which no process
+// executes the run whatever status it reads, and a .pid its reaper could not
+// remove. A zero exit status with the .pid removed says nothing: a small run
+// ends, or pauses, before the wait reads it.
+func exitedAfterBirth(outcome launchOutcome, pid int, stderrPath string) []string {
+	if outcome.run == nil || outcome.exit == nil {
+		return nil
+	}
+	var warnings []string
+	if outcome.exit.err != nil {
+		warnings = append(warnings, fmt.Sprintf("the runner (pid %d) ended with %s after it birthed run %s: no process executes the run any more, whatever status it reads; its stderr (%s) says why", pid, outcome.exit, outcome.run.ID, stderrPath))
+	}
+	if outcome.exit.cleanup != nil {
+		warnings = append(warnings, fmt.Sprintf("the runner's reaper could not remove its .pid: %v", outcome.exit.cleanup))
+	}
+	return warnings
+}
+
+// observeBirth reads the run through observe: the run once born, nil and no
+// error while the store holds no run of that ID (runNotBorn), and any other
+// error as observe returned it.
+func observeBirth(ctx context.Context, observe func(context.Context) (*store.Run, error)) (*store.Run, error) {
+	r, err := observe(ctx)
+	switch {
+	case err == nil && r == nil:
+		return nil, errors.New("the store's observation of the run returned neither a run nor an error")
+	case err == nil:
+		return r, nil
+	case runNotBorn(err):
+		return nil, nil
+	default:
+		return nil, err
+	}
+}
+
+// runNotBorn reports a read of a run the store holds no run of: an
+// error that is store.ErrRunNotFound with no other cause, the reading
+// cliRunTrust gives a fresh --run-id. A not-found beside another cause (a
+// permission refused) is that cause's error, not an absence.
+func runNotBorn(err error) bool {
+	return errors.Is(err, store.ErrRunNotFound) && errtrack.AllLeafCauses(err, func(cause error) bool {
+		return errors.Is(cause, store.ErrRunNotFound) || errors.Is(cause, fs.ErrNotExist)
+	})
+}
+
+// runnerStderrTail quotes the last localRunStderrTail bytes of the runner's
+// stderr file at path, or says why it cannot.
+func runnerStderrTail(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Sprintf("(unreadable: %v)", err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return fmt.Sprintf("(unreadable: %v)", err)
+	}
+	from := int64(0)
+	if info.Size() > localRunStderrTail {
+		from = info.Size() - localRunStderrTail
+	}
+	data := make([]byte, info.Size()-from)
+	if _, err := f.ReadAt(data, from); err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Sprintf("(unreadable: %v)", err)
+	}
+	text := strings.TrimSpace(string(data))
+	switch {
+	case text == "":
+		return "(empty)"
+	case from > 0:
+		return fmt.Sprintf("(the last %d of %d bytes)\n%s", len(data), info.Size(), text)
+	default:
+		return text
+	}
 }
 
 func handleLocalResume(ctx context.Context, s *Server, raw json.RawMessage) (string, bool, error) {
@@ -858,7 +1095,7 @@ func handleLocalResume(ctx context.Context, s *Server, raw json.RawMessage) (str
 		Force:             args.Force,
 		AcceptScratchLoss: args.AcceptScratchLoss,
 	}
-	pid, warn, err := spawnDetachedRunner(st, spec)
+	pid, _, warn, err := spawnDetachedRunner(st, spec, nil)
 	if err != nil {
 		return "", false, fmt.Errorf("start runner: %w", err)
 	}
@@ -940,11 +1177,16 @@ func handleLocalRunCancel(ctx context.Context, s *Server, raw json.RawMessage) (
 		// Stale .pid: the runner died without reaching a terminal
 		// status (SIGKILL, reboot). Explicit repair, reported in full:
 		// the cancel intent is "make it not-running", and leaving a
-		// dead run marked running forever would be the silent lie.
-		if pidS := store.AsPIDStore(st); pidS != nil {
-			if rmErr := pidS.RemovePIDFile(r.ID); rmErr != nil {
-				return "", false, fmt.Errorf("remove stale .pid of run %s: %w", r.ID, rmErr)
-			}
+		// dead run marked running forever would be the silent lie. The
+		// .pid is removed under the binding the read observed
+		// (store.ContextPIDStore): an Exact run's metadata refuses an
+		// unbound writer.
+		pids := store.AsContextPIDStore(st)
+		if pids == nil {
+			return "", false, fmt.Errorf("remove stale .pid of run %s: store %T keeps no .pid under a run's binding", r.ID, st)
+		}
+		if rmErr := pids.RemovePIDFileContext(bound, r.ID); rmErr != nil {
+			return "", false, fmt.Errorf("remove stale .pid of run %s: %w", r.ID, rmErr)
 		}
 		msg := fmt.Sprintf("runner process (pid %d) died without reaching a terminal status; marked failed_resumable by local_run_cancel", pid)
 		if uerr := st.UpdateRunStatus(bound, r.ID, store.RunStatusFailedResumable, msg); uerr != nil {

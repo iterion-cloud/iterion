@@ -94,6 +94,27 @@ func TestAttachmentHTTPFormatsAndOriginalSignedURL(t *testing.T) {
 			if w := get(wrong, signed); w.Code != 409 {
 				t.Fatalf("signed URL replaced caller binding: %d %s", w.Code, w.Body.String())
 			}
+			// A read bound to another birth of the run is an identity change: 409,
+			// on the signed read and on the presign alike.
+			otherBirth, err := store.CaptureRunDataBinding(store.RunDataHeader{RunID: "r", Format: f, BirthID: "another-birth"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			elsewhere, err := store.WithRunDataBinding(context.Background(), otherBirth)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if w := get(elsewhere, signed); w.Code != 409 || strings.Contains(w.Body.String(), "original") {
+				t.Fatalf("signed read bound to another birth: %d %q", w.Code, w.Body.String())
+			}
+			presign := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/runs/r/attachments/doc/url", nil).WithContext(elsewhere)
+			presign.SetPathValue("id", "r")
+			presign.SetPathValue("name", "doc")
+			presigned := httptest.NewRecorder()
+			srv.handlePresignAttachment(presigned, presign)
+			if presigned.Code != 409 {
+				t.Fatalf("presign bound to another birth: %d %s", presigned.Code, presigned.Body.String())
+			}
 			if err := st.DeleteRun(old, "r"); err != nil {
 				t.Fatal(err)
 			}
@@ -108,8 +129,38 @@ func TestAttachmentHTTPFormatsAndOriginalSignedURL(t *testing.T) {
 			if w := get(next, fresh); w.Code != 200 || w.Body.String() != "successor" {
 				t.Fatalf("successor control %d %q", w.Code, w.Body.String())
 			}
-			if err := os.WriteFile(filepath.Join(st.Root(), "runs", "r", "run.json"), []byte(`{"id":"r","format_version":99}`), 0600); err != nil {
+			// A signature is checked before the run's record is decoded, and an
+			// expired or malformed one before run.json is read at all: a forged
+			// URL answers 403 on a record whose body does not decode, and an
+			// expired or malformed one on a header that does not parse.
+			freshURL, err := url.Parse(fresh)
+			if err != nil {
 				t.Fatal(err)
+			}
+			forge := func(key, value string) string {
+				q := freshURL.Query()
+				q.Set(key, value)
+				return freshURL.Path + "?" + q.Encode()
+			}
+			runJSON := filepath.Join(st.Root(), "runs", "r", "run.json")
+			raw, err := os.ReadFile(runJSON)
+			if err != nil {
+				t.Fatal(err)
+			}
+			undecodable := string(raw[:strings.LastIndex(string(raw), "}")]) + `,"status":12}`
+			if err := os.WriteFile(runJSON, []byte(undecodable), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if w := get(context.Background(), forge("sig", strings.Repeat("0", 64))); w.Code != 403 || strings.Contains(w.Body.String(), "successor") {
+				t.Fatalf("forged signature on an undecodable record: %d %q", w.Code, w.Body.String())
+			}
+			if err := os.WriteFile(runJSON, []byte(`{"id":"r","format_version":99}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			for _, unread := range []string{forge("exp", "1000000000"), forge("sig", "00")} {
+				if w := get(context.Background(), unread); w.Code != 403 || strings.Contains(w.Body.String(), "successor") {
+					t.Fatalf("expired or malformed URL on a header that does not parse: %s: %d %q", unread, w.Code, w.Body.String())
+				}
 			}
 			if w := get(context.Background(), fresh); w.Code != 500 || strings.Contains(w.Body.String(), "successor") {
 				t.Fatalf("future header exposed bytes: %d %q", w.Code, w.Body.String())
@@ -194,6 +245,35 @@ func TestAttachmentHTTPRejectsMalformedQueryInsteadOfIgnoringIt(t *testing.T) {
 		w := attachmentHTTPGet(srv, context.Background(), "http://127.0.0.1"+signed+extra, "r")
 		if w.Code != 403 {
 			t.Fatalf("bad query accepted: %q -> %d %s", extra, w.Code, w.Body.String())
+		}
+	}
+}
+
+// An attachment stored under a type the browser executes is served as a
+// download, whoever wrote it; any other type stays inline.
+func TestServeAttachmentDownloadsAnActiveType(t *testing.T) {
+	srv, st := attachmentFormatServer(t)
+	ctx := attachmentHTTPBirth(t, st, "r", 2, "plain")
+	for _, c := range []struct {
+		mime, wantType, wantDisposition string
+	}{
+		{"text/html; charset=utf-8", "application/octet-stream", "attachment"},
+		{"image/svg+xml", "application/octet-stream", "attachment"},
+		{"application/rss+xml", "application/octet-stream", "attachment"},
+		{"text/plain; charset=utf-8", "text/plain; charset=utf-8", "inline"},
+	} {
+		if err := st.WriteAttachment(ctx, "r", store.AttachmentRecord{Name: "doc", OriginalFilename: "page.txt", MIME: c.mime}, strings.NewReader("<html><script>x</script></html>")); err != nil {
+			t.Fatal(err)
+		}
+		w := attachmentHTTPGet(srv, context.Background(), "http://127.0.0.1/api/runs/r/attachments/doc", "r")
+		if w.Code != 200 {
+			t.Fatalf("%s: status %d %s", c.mime, w.Code, w.Body.String())
+		}
+		if got := w.Header().Get("Content-Type"); got != c.wantType {
+			t.Errorf("%s: Content-Type = %q, want %q", c.mime, got, c.wantType)
+		}
+		if got := w.Header().Get("Content-Disposition"); !strings.HasPrefix(got, c.wantDisposition+";") {
+			t.Errorf("%s: Content-Disposition = %q, want %s", c.mime, got, c.wantDisposition)
 		}
 	}
 }

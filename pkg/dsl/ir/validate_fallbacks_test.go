@@ -35,6 +35,46 @@ func compileFallbackSrc(t *testing.T, src string) *CompileResult {
 	return Compile(pr.File)
 }
 
+// The primary provider can walk a chain with per-step models. Each
+// fallback is already one step, so only its literal provider earns C359.
+func TestFallbackProviderIsOneHint(t *testing.T) {
+	for _, tc := range []struct {
+		provider string
+		want     int
+	}{
+		{"anthropic,zai", 1},
+		{"zai:glm-5.2", 1},
+		{"zai,", 1},
+		{"zai:", 1},
+		{"zai", 0},
+		{"${P:-zai}", 0},
+		{"{{vars.p}},zai", 0},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			const vars = "vars:\n  p: string = \"anthropic\"\n\n"
+			src := vars + fallbackWorkflow("  provider: \"anthropic,zai:glm-5.2\"\n",
+				"    api:\n      provider: \""+tc.provider+"\"\n")
+			r := compileFallbackSrc(t, src)
+			if r.HasErrors() || countCode(r, DiagFallbackProviderShape) != tc.want {
+				t.Fatalf("want successful compilation with %d C359 warnings, got %v", tc.want, r.Diagnostics)
+			}
+			for _, d := range r.Diagnostics {
+				if d.Code != DiagFallbackProviderShape {
+					continue
+				}
+				if d.Severity != SeverityWarning || d.NodeID != "x" {
+					t.Errorf("expected C359 warning on x, got %+v", d)
+				}
+				for _, want := range []string{`"api"`, tc.provider, "one hint", "model:", "fallbacks:"} {
+					if !strings.Contains(d.Message, want) {
+						t.Errorf("C359 message %q missing %q", d.Message, want)
+					}
+				}
+			}
+		})
+	}
+}
+
 // TestFallbacksCompileToOrderedRoutes is the happy path: the block
 // parses, compiles, and preserves declaration order — which IS the try
 // order.

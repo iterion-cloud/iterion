@@ -57,11 +57,13 @@ func (e *Engine) correctFailedExecution(ctx context.Context, rs *runState, nodeI
 		q.Observation = func() (*store.UsageObservation, error) {
 			u, err := usageInvocation.collector.Since(before)
 			if err != nil {
-				return nil, err
+				// A round's usage the collector refuses is booked nowhere:
+				// a refused spend, as the invocation's own is.
+				return nil, rs.refuseSpend(nodeID, err)
 			}
 			return correctionObservation(u, executionUsageSpent(u)), nil
 		}
-		q.ReceiptRecorded = func(c context.Context) error { return e.reconcileExecutionAccounts(c, rs, x) }
+		q.ReceiptRecorded = func(c context.Context) error { return e.reconcileExecutionAccounts(c, rs, x, nodeID) }
 	}
 	q.Round = func(roundCtx context.Context, out map[string]any, validation error) (map[string]any, store.OutputCorrectionUsage, error) {
 		if usageInvocation != nil {
@@ -79,7 +81,7 @@ func (e *Engine) correctFailedExecution(ctx context.Context, rs *runState, nodeI
 			}
 			defer scope.gate.sem.Release(1)
 		}
-		candidate, usage, err := corrector.CorrectOutputWithUsage(model.WithOutputCorrectionHandle(roundCtx, h), node, out, validation)
+		candidate, usage, err := corrector.CorrectOutputWithUsage(model.WithOutputCorrectionHandle(rs.withModelEffect(roundCtx), h), node, out, validation)
 		if candidate == nil {
 			candidate = h.Output()
 		}

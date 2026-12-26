@@ -69,6 +69,10 @@ func TestServerReadBotsHoldNoForgeCredential(t *testing.T) {
 func credentialReadings(t *testing.T, dir string) []string {
 	t.Helper()
 	names := slices.Concat(secrets.ModelReachCredentialNames, forgeEnvTokenNames)
+	patterns := make([]*regexp.Regexp, len(names))
+	for i, name := range names {
+		patterns[i] = regexp.MustCompile(`\b` + name + `\b`)
+	}
 	var hits []string
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -94,8 +98,8 @@ func credentialReadings(t *testing.T, dir string) []string {
 			if forgeTokenReference.MatchString(line) {
 				hits = append(hits, rel+":"+strconv.Itoa(i+1)+" reads the forge_token clone credential: "+strings.TrimSpace(line))
 			}
-			for _, n := range names {
-				if regexp.MustCompile(`\b` + n + `\b`).MatchString(line) {
+			for j, n := range names {
+				if patterns[j].MatchString(line) {
 					hits = append(hits, rel+":"+strconv.Itoa(i+1)+" names "+n+": "+strings.TrimSpace(line))
 				}
 			}

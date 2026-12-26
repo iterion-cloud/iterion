@@ -62,7 +62,7 @@ func init() {
 	f.Int64Var(&studioOpts.maxUploadSize, "max-upload-size", 0, "Max bytes per attachment upload (0 = mode default: 50MB web, 1GB desktop)")
 	f.Int64Var(&studioOpts.maxTotalUploadSize, "max-total-upload-size", 0, "Max cumulative bytes per run across attachments (0 = 5x max-upload-size)")
 	f.IntVar(&studioOpts.maxUploadsPerRun, "max-uploads-per-run", 0, "Max distinct attachments per run (0 = 20)")
-	f.StringSliceVar(&studioOpts.allowUploadMime, "allow-upload-mime", nil, "Allowed upload MIME patterns (default: image/*, application/pdf, text/*, ...)")
+	f.StringSliceVar(&studioOpts.allowUploadMime, "allow-upload-mime", nil, "Allowed upload MIME patterns, matched against the types sniffed from the bytes (default: images, PDF, plain text, zip/gzip/tar, audio/video, office documents, octet-stream — see docs/attachments.md)")
 	f.StringSliceVar(&studioOpts.botsPaths, "bots-path", nil, "Directories or files to scan for bots (default: <dir>/bots, <dir>/examples, <dir>/.botz)")
 	f.IntVar(&studioOpts.maxConcurrentPipelines, "max-concurrent-pipelines", 3, "Max root pipelines running at once (0 = unlimited). Over the cap, launches wait in the pipeline board's Todo lane and start as slots free.")
 	f.BoolVar(&studioOpts.recoveryPassive, "recovery-passive", false, "Start a loopback-only recovery console: assistant chat and explicit run actions remain available, while every autonomous worker is disabled")

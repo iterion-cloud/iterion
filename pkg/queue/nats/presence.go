@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -142,8 +143,12 @@ type Presence struct {
 // processes on one host — or a container restarted in the same pod before
 // its predecessor's record expired — from overwriting each other. The build
 // is this binary's own (appinfo.FullVersion, the string a runner stamps on
-// the runs it takes), never a caller's claim about it.
-func (c *Conn) NewPresence(role, instance, pool string) (*Presence, error) {
+// the runs it takes), never a caller's claim about it. capabilities are what
+// the process advertises, copied into the record: its compiled migration
+// capabilities and its capability tokens (store.CapabilityTokens), which the
+// migration fleet checks read (migrate.CheckFleet,
+// migrate.CheckExactBirthsFleet).
+func (c *Conn) NewPresence(role, instance, pool string, capabilities ...string) (*Presence, error) {
 	if c == nil || c.presenceKV == nil {
 		return nil, fmt.Errorf("queue/nats: fleet registry is not initialised")
 	}
@@ -160,12 +165,13 @@ func (c *Conn) NewPresence(role, instance, pool string) (*Presence, error) {
 	}
 	instance += "-" + suffix
 	member := queue.FleetMember{
-		Role:      role,
-		Instance:  instance,
-		Build:     appinfo.FullVersion(),
-		Epoch:     c.cfg.RunnerEpoch,
-		Pool:      pool,
-		StartedAt: time.Now().UTC(),
+		Role:         role,
+		Instance:     instance,
+		Build:        appinfo.FullVersion(),
+		Capabilities: slices.Clone(capabilities),
+		Epoch:        c.cfg.RunnerEpoch,
+		Pool:         pool,
+		StartedAt:    time.Now().UTC(),
 	}
 	return newPresence(c.presenceKV, member, c.cfg.PresenceTTL, c.logger), nil
 }
@@ -225,7 +231,9 @@ func randomSuffix() (string, error) {
 func (p *Presence) Member() queue.FleetMember {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.member
+	m := p.member
+	m.Capabilities = slices.Clone(m.Capabilities)
+	return m
 }
 
 // Register writes the record once. Its error is the caller's to act on: a

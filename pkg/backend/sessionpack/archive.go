@@ -4,9 +4,12 @@ package sessionpack
 import (
 	"archive/tar"
 	"bytes"
+	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -72,7 +75,8 @@ func Pack(h Header, files []File) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// Unpack extracts a pack into destDir after validating header and paths.
+// Unpack extracts a pack into destDir after validating header and paths. It
+// never writes through a link it finds under destDir (copyTree).
 func Unpack(blob []byte, want Header, destDir string) error {
 	tr := tar.NewReader(bytes.NewReader(blob))
 	var got Header
@@ -186,28 +190,111 @@ func pathClean(name string) string {
 	return strings.Join(out, "/")
 }
 
+// copyTree writes each regular file under src at its relative path under
+// dst, through writeUnder.
 func copyTree(src, dst string) error {
+	root, err := os.OpenRoot(dst)
+	if err != nil {
+		return fmt.Errorf("sessionpack: %w", err)
+	}
+	defer root.Close()
 	return filepath.Walk(src, func(p string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
+		}
+		if info.IsDir() {
+			return nil
 		}
 		rel, err := filepath.Rel(src, p)
 		if err != nil {
 			return err
 		}
-		target := filepath.Join(dst, rel)
-		if info.IsDir() {
-			return os.MkdirAll(target, 0o700)
-		}
 		b, err := os.ReadFile(p)
 		if err != nil {
 			return err
 		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+		return writeUnder(root, filepath.ToSlash(rel), b)
+	})
+}
+
+// writeUnder writes body at the slash-separated rel under root without
+// following a link on the way: each directory is opened by openOwnDir and
+// the file lands by replaceFile. Other processes write in the CLI root too
+// (a sandboxed node has its session directory mounted read-write), so a
+// symlink, a reparse point or a hard link there is refused or replaced,
+// never written through.
+func writeUnder(root *os.Root, rel string, body []byte) error {
+	names := strings.Split(rel, "/")
+	dir := root
+	for _, name := range names[:len(names)-1] {
+		sub, err := openOwnDir(dir, name)
+		if dir != root {
+			_ = dir.Close()
+		}
+		if err != nil {
 			return err
 		}
-		return os.WriteFile(target, b, 0o600)
-	})
+		dir = sub
+	}
+	if dir != root {
+		defer dir.Close()
+	}
+	return replaceFile(dir, names[len(names)-1], body)
+}
+
+// openOwnDir opens the directory parent holds under name, creating it when
+// absent. It returns the directory only when a no-follow stat of name, taken
+// after the open, is the directory the open reached: a symlink or reparse
+// point under the name, or one swapped in or out during the open, is another
+// file, and is refused. Opening `name/.` opens name as a directory on the
+// way to `.`, so a FIFO under the name fails the open instead of blocking it.
+func openOwnDir(parent *os.Root, name string) (*os.Root, error) {
+	if err := parent.Mkdir(name, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return nil, fmt.Errorf("sessionpack: %w", err)
+	}
+	dir, err := parent.OpenRoot(name + "/.")
+	if err != nil {
+		return nil, fmt.Errorf("sessionpack: %w", err)
+	}
+	opened, err := dir.Stat(".")
+	if err == nil {
+		var named os.FileInfo
+		if named, err = parent.Lstat(name); err == nil && !os.SameFile(named, opened) {
+			err = fmt.Errorf("%s in %s is not the directory its open reached (mode %v)", name, parent.Name(), named.Mode())
+		}
+	}
+	if err != nil {
+		_ = dir.Close()
+		return nil, fmt.Errorf("sessionpack: %w", err)
+	}
+	return dir, nil
+}
+
+// replaceFile writes body to a new file in dir and renames it over name. The
+// rename replaces what name holds — a symlink, a reparse point, one name of
+// a hard-linked file — instead of writing through it, and fails on a
+// directory. The new file is created exclusively, so a link under its own
+// name fails the create.
+func replaceFile(dir *os.Root, name string, body []byte) error {
+	tmp := ".iterion-unpack-" + rand.Text()
+	f, err := dir.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("sessionpack: %w", err)
+	}
+	_, err = f.Write(body)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = dir.Rename(tmp, name)
+	}
+	if err != nil {
+		if rmErr := dir.Remove(tmp); rmErr != nil {
+			err = errors.Join(err, rmErr)
+		}
+		return fmt.Errorf("sessionpack: %w", err)
+	}
+	return nil
 }
 
 func skipAuthName(base string) bool {
@@ -224,7 +311,7 @@ func matchSessionFile(backend, root, sessionID, p string, info os.FileInfo) (rel
 		return "", false
 	}
 	base := info.Name()
-	if skipAuthName(base) || isHardlink(info) {
+	if skipAuthName(base) {
 		return "", false
 	}
 	if !sessionFileNameMatches(backend, sessionID, base) {
@@ -251,7 +338,59 @@ func sessionFileNameMatches(backend, sessionID, base string) bool {
 	}
 }
 
-// CollectBySessionID gathers regular files under root for sessionID.
+// fileLinks reads the link count of an open file: linkCount, the platform's
+// reading. Tests replace it to drive an unreadable count.
+var fileLinks = linkCount
+
+// openSessionFile opens a file the walk matched, without following a symlink
+// or reparse point at its name, and holds the handle to the walked regular
+// file with exactly one name. A file with more than one name is a hard link,
+// possibly to a file outside root (a credential under a session file's
+// name), and one with none was removed since the walk: neither is packed
+// (ok false, no error). A link count that cannot be read, or a handle that is
+// no longer the walked regular file, is an error, so no file is packed on a
+// guess. The caller reads the body from the returned handle: nothing opens
+// the name again between the check and the read.
+func openSessionFile(p string, walked os.FileInfo) (f *os.File, ok bool, err error) {
+	f, err = openNoFollow(p)
+	if err != nil {
+		return nil, false, fmt.Errorf("sessionpack: %w", err)
+	}
+	ok, err = singleNamedRegular(f, p, walked)
+	if err != nil || !ok {
+		_ = f.Close()
+		return nil, false, err
+	}
+	return f, true, nil
+}
+
+// singleNamedRegular reports whether the open file f is the walked regular
+// file and has exactly one name. On Unix the walk's FileInfo carries the
+// device and inode it saw, so os.SameFile also refuses a file reached
+// through a parent directory swapped since. On Windows it reads the walked
+// file's ID from the path when compared, so there the regular-file check is
+// what refuses a reparse point put under the name since the walk.
+func singleNamedRegular(f *os.File, p string, walked os.FileInfo) (bool, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return false, fmt.Errorf("sessionpack: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return false, fmt.Errorf("sessionpack: %s is no longer a regular file (mode %v)", p, info.Mode())
+	}
+	if !os.SameFile(walked, info) {
+		return false, fmt.Errorf("sessionpack: %s opens another file than the walk found", p)
+	}
+	links, err := fileLinks(f, info)
+	if err != nil {
+		return false, fmt.Errorf("sessionpack: link count of %s: %w", p, err)
+	}
+	return links == 1, nil
+}
+
+// CollectBySessionID gathers the session files under root for sessionID:
+// regular files with one name, each read from the handle its checks ran on.
+// An error opening, checking or reading a matched file is returned.
 func CollectBySessionID(root, sessionID, backend string) ([]File, error) {
 	var files []File
 	err := filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
@@ -262,9 +401,17 @@ func CollectBySessionID(root, sessionID, backend string) ([]File, error) {
 		if !ok {
 			return nil
 		}
-		body, err := os.ReadFile(p)
-		if err != nil {
+		f, ok, err := openSessionFile(p, info)
+		if err != nil || !ok {
 			return err
+		}
+		body, err := io.ReadAll(f)
+		closeErr := f.Close()
+		if err != nil {
+			return fmt.Errorf("sessionpack: %w", err)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("sessionpack: %w", closeErr)
 		}
 		files = append(files, File{Name: rel, Body: body})
 		return nil
@@ -272,19 +419,25 @@ func CollectBySessionID(root, sessionID, backend string) ([]File, error) {
 	return files, err
 }
 
-// HasFile reports whether a session file exists under root without
-// reading file bodies.
+// HasFile reports whether a session file CollectBySessionID would pack
+// exists under root, without reading file bodies. A matched file whose
+// checks fail is not one.
 func HasFile(root, sessionID, backend string) bool {
 	found := false
 	_ = filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
-		if _, ok := matchSessionFile(backend, root, sessionID, p, info); ok {
-			found = true
-			return filepath.SkipAll
+		if _, ok := matchSessionFile(backend, root, sessionID, p, info); !ok {
+			return nil
 		}
-		return nil
+		f, ok, err := openSessionFile(p, info)
+		if err != nil || !ok {
+			return nil
+		}
+		_ = f.Close()
+		found = true
+		return filepath.SkipAll
 	})
 	return found
 }

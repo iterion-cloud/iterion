@@ -18,8 +18,8 @@ import (
 //   - frozenClaudeCodeKnobs, every such name the engine's production source
 //     spells as a string literal under pkg, cmd and internal — the reads
 //     pkg/platformcfg's TestEveryEngineEnvNameIsClassified holds to a
-//     classification. operator.go is left out of the walk: it is the
-//     classification itself, and a table read into the inventory it is
+//     classification. The classification tables are left out of the walk
+//     (claudeCodeKnobClassifications): a table read into the inventory it is
 //     judged against would keep every name it lists alive;
 //   - frozenOperatorGradeClaudeCodeKnobs, the subset this package's operator
 //     inventory refuses as a bot var (operatorInfraNames). The 7 others are
@@ -83,9 +83,13 @@ var claudeCodeKnobLiteral = regexp.MustCompile("[\"`](" + claudeCodeKnobPrefix +
 // engine's environment.
 var claudeCodeKnobSourceRoots = []string{"pkg/", "cmd/", "internal/"}
 
-// claudeCodeKnobClassification is the operator inventory's file, skipped by
-// the walk.
-const claudeCodeKnobClassification = "internal/envtrust/operator.go"
+// claudeCodeKnobClassifications are the files that classify names rather
+// than read them, skipped by the walk: the operator inventory, and
+// pkg/envspec's registry, which spells every ITERION_ name the engine reads.
+var claudeCodeKnobClassifications = []string{
+	"internal/envtrust/operator.go",
+	"pkg/envspec/registry.go",
+}
 
 // setDiff returns the names of got missing from want, and of want missing
 // from got, each sorted.
@@ -119,13 +123,13 @@ func TestTheClaudeCodeKnobFamilyIsFrozen(t *testing.T) {
 	}
 	root := sweepwalk.ModuleRoot(t)
 	seen := map[string]bool{}
-	files, skipped := 0, 0
+	files, skipped := 0, map[string]int{}
 	sweepwalk.GoFiles(t, root, func(rel, path string) {
 		if strings.HasSuffix(rel, "_test.go") || !slices.ContainsFunc(claudeCodeKnobSourceRoots, func(p string) bool { return strings.HasPrefix(rel, p) }) {
 			return
 		}
-		if rel == claudeCodeKnobClassification {
-			skipped++
+		if slices.Contains(claudeCodeKnobClassifications, rel) {
+			skipped[rel]++
 			return
 		}
 		src, err := os.ReadFile(path)
@@ -140,8 +144,10 @@ func TestTheClaudeCodeKnobFamilyIsFrozen(t *testing.T) {
 	if files == 0 {
 		t.Fatalf("no production Go file read under %v from %s — the walk moved and the family below went unchecked", claudeCodeKnobSourceRoots, root)
 	}
-	if skipped != 1 {
-		t.Fatalf("the walk skipped %s %d times, want once — the classification file moved, and wherever it went it would certify its own names as read", claudeCodeKnobClassification, skipped)
+	for _, rel := range claudeCodeKnobClassifications {
+		if skipped[rel] != 1 {
+			t.Fatalf("the walk skipped %s %d times, want once — the classification file moved, and wherever it went it would certify its own names as read", rel, skipped[rel])
+		}
 	}
 	added, removed := setDiff(slices.Collect(maps.Keys(seen)), frozenClaudeCodeKnobs)
 	for _, n := range added {

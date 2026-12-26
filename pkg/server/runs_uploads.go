@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/iterion-cloud/iterion/pkg/mimesniff"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
@@ -94,10 +95,10 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// One pass over the part measures it — the size, the SHA-256 and the
-	// sniffed type, never the declared one — and the stager reads it again
-	// from the start: the part is seekable, spooled by the multipart parser.
-	written, sniffed, sha256Hex, err := measureUpload(file, s.cfg.MaxUploadSize)
+	// One pass over the part measures it — the size and the SHA-256 — and
+	// the stager reads it again from the start: the part is seekable,
+	// spooled by the multipart parser.
+	written, sha256Hex, err := measureUpload(file, s.cfg.MaxUploadSize)
 	if err != nil {
 		s.httpErrorFor(w, r, http.StatusInternalServerError, "read upload: %v", err)
 		return
@@ -111,9 +112,19 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 		s.httpErrorFor(w, r, http.StatusBadRequest, "empty upload")
 		return
 	}
-	if !mimeAllowed(sniffed, s.cfg.AllowedUploadMIMEs) {
+	// The type is read from the bytes, never the declared one: the part is
+	// a ReaderAt, so a ZIP's directory names the office document it holds.
+	// The allowlist takes either name, the document's or the one its bytes
+	// sniff as (application/zip for a .docx): an operator's list naming
+	// only the sniffed labels accepts the documents they hold.
+	sniffed, err := mimesniff.Detect(file, written, filename)
+	if err != nil {
+		s.httpErrorFor(w, r, http.StatusInternalServerError, "sniff upload: %v", err)
+		return
+	}
+	if !mimeAllowed(sniffed.MIME, s.cfg.AllowedUploadMIMEs) && !mimeAllowed(sniffed.Sniffed, s.cfg.AllowedUploadMIMEs) {
 		s.httpErrorFor(w, r, http.StatusUnsupportedMediaType,
-			"file type %q not in allowlist; declared was %q", sniffed, declaredMIME)
+			"file type %q (sniffed as %q) not in allowlist; declared was %q", sniffed.MIME, sniffed.Sniffed, declaredMIME)
 		return
 	}
 
@@ -125,7 +136,8 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 	rec := stagedUpload{
 		UploadID:         uploadID,
 		OriginalFilename: filename,
-		MIME:             sniffed,
+		MIME:             sniffed.MIME,
+		Sniffed:          sniffed.Sniffed,
 		Size:             written,
 		SHA256:           sha256Hex,
 		CreatedAt:        time.Now().UTC(),
@@ -146,30 +158,14 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 }
 
 // measureUpload reads the part once: the byte count (bounded at max+1, so
-// an oversize part is known without being read whole), the SHA-256, and
-// the content type sniffed from the first 512 bytes.
-func measureUpload(part io.Reader, max int64) (size int64, ctype, sha256Hex string, err error) {
+// an oversize part is known without being read whole) and the SHA-256.
+func measureUpload(part io.Reader, max int64) (size int64, sha256Hex string, err error) {
 	h := sha256.New()
-	head := make([]byte, 0, 512)
-	limited := io.LimitReader(part, max+1)
-	buf := make([]byte, 32<<10)
-	for {
-		n, rerr := limited.Read(buf)
-		if n > 0 {
-			size += int64(n)
-			h.Write(buf[:n])
-			if room := 512 - len(head); room > 0 {
-				head = append(head, buf[:min(n, room)]...)
-			}
-		}
-		if rerr == io.EOF {
-			break
-		}
-		if rerr != nil {
-			return 0, "", "", rerr
-		}
+	size, err = io.Copy(h, io.LimitReader(part, max+1))
+	if err != nil {
+		return 0, "", err
 	}
-	return size, http.DetectContentType(head), hex.EncodeToString(h.Sum(nil)), nil
+	return size, hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // promoteStaged moves uploads from staging into a run-scoped
@@ -238,6 +234,7 @@ func (s *Server) promoteStaged(ctx context.Context, runID string, mapping map[st
 			Name:             name,
 			OriginalFilename: meta.OriginalFilename,
 			MIME:             meta.MIME,
+			Sniffed:          meta.Sniffed,
 			Size:             meta.Size,
 			SHA256:           meta.SHA256,
 		}
@@ -320,11 +317,10 @@ func (s *Server) handleServeAttachment(w http.ResponseWriter, r *http.Request) {
 			s.httpErrorFor(w, r, http.StatusForbidden, "invalid or expired signature")
 			return
 		}
-		if errors.Is(err, store.ErrValueFormatChanged) {
-			s.httpErrorFor(w, r, http.StatusConflict, "attachment value format changed")
+		if s.writeAttachmentRunDataFailure(w, r, err) {
 			return
 		}
-		if errors.Is(err, store.ErrAttachmentNotFound) {
+		if errors.Is(err, store.ErrAttachmentNotFound) || errors.Is(err, store.ErrRunNotFound) {
 			s.httpErrorFor(w, r, http.StatusNotFound, "attachment not found")
 			return
 		}
@@ -333,7 +329,16 @@ func (s *Server) handleServeAttachment(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rc.Close()
 
-	w.Header().Set("Content-Type", rec.MIME)
+	// A type the browser would execute is served as a download, whatever
+	// produced it — an upload, a CLI answer, a bundle default, a context
+	// binding, a tool: inline, its script would run in the studio's origin,
+	// held back only by the nosniff and CSP ITERION_SECURITY_HEADERS=0
+	// removes.
+	contentType, disposition := rec.MIME, "inline"
+	if mimesniff.IsActive(contentType) {
+		contentType, disposition = mimesniff.OctetStream, "attachment"
+	}
+	w.Header().Set("Content-Type", contentType)
 	if rec.Size > 0 {
 		w.Header().Set("Content-Length", fmt.Sprintf("%d", rec.Size))
 	}
@@ -342,7 +347,7 @@ func (s *Server) handleServeAttachment(w http.ResponseWriter, r *http.Request) {
 	// semicolons would otherwise be parsed as multiple disposition
 	// parameters by strict consumers.
 	w.Header().Set("Content-Disposition",
-		mime.FormatMediaType("inline", map[string]string{"filename": rec.OriginalFilename}),
+		mime.FormatMediaType(disposition, map[string]string{"filename": rec.OriginalFilename}),
 	)
 	if _, err := io.Copy(w, rc); err != nil {
 		s.logger.Warn("serve attachment %s/%s: %v", id, name, err)
@@ -370,7 +375,10 @@ func (s *Server) handlePresignAttachment(w http.ResponseWriter, r *http.Request)
 	}
 	signed, err := s.runs.PresignAttachment(r.Context(), id, name, ttl)
 	if err != nil {
-		if errors.Is(err, store.ErrAttachmentNotFound) {
+		if s.writeAttachmentRunDataFailure(w, r, err) {
+			return
+		}
+		if errors.Is(err, store.ErrAttachmentNotFound) || errors.Is(err, store.ErrRunNotFound) {
 			s.httpErrorFor(w, r, http.StatusNotFound, "attachment not found")
 			return
 		}
@@ -378,6 +386,30 @@ func (s *Server) handlePresignAttachment(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	s.writeJSONFor(w, r, map[string]string{"url": signed})
+}
+
+// writeAttachmentRunDataFailure answers an attachment read or presign refused
+// for the run data it would reach, and reports whether it wrote:
+//   - 409 when the run is not the one the read was bound to: its value format
+//     changed, or it was born again under its ID (a signed URL verified for
+//     one birth and opened while another took the ID);
+//   - 409 when the run's data is reachable only under its original binding,
+//     which this read did not carry;
+//   - 501 when this build cannot read the run's data protocol.
+func (s *Server) writeAttachmentRunDataFailure(w http.ResponseWriter, r *http.Request, err error) bool {
+	switch {
+	case errors.Is(err, store.ErrValueFormatChanged):
+		s.httpErrorFor(w, r, http.StatusConflict, "attachment value format changed")
+	case errors.Is(err, store.ErrRunDataIdentityChanged):
+		s.httpErrorFor(w, r, http.StatusConflict, "attachment run was replaced: %v", err)
+	case errors.Is(err, store.ErrRunDataBindingRequired):
+		s.httpErrorFor(w, r, http.StatusConflict, "attachment run data requires its original binding: %v", err)
+	case errors.Is(err, store.ErrRunDataCapability):
+		s.httpErrorFor(w, r, http.StatusNotImplemented, "attachment run data is not readable by this build: %v", err)
+	default:
+		return false
+	}
+	return true
 }
 
 // applyUploadDefaults fills in MaxUploadSize / total / per-run when
@@ -404,13 +436,18 @@ func applyUploadDefaults(cfg Config) Config {
 	return cfg
 }
 
+// defaultAllowedMIMEs is the upload allowlist a server starts with. Each
+// entry is matched against the names mimesniff.Detect reads from the
+// bytes, so each is one Detect produces (TestDefaultMIMEAllowlistMatchesDetect).
+// Plain text — markdown, CSV, JSON, YAML, source — sniffs as text/plain;
+// text whose first bytes read as HTML or XML sniffs as text/html or
+// text/xml, which stay refused.
 func defaultAllowedMIMEs() []string {
-	return []string{
+	allow := []string{
 		"image/png", "image/jpeg", "image/gif", "image/webp",
 		"application/pdf",
-		"application/json", "application/yaml",
 		"application/zip", "application/gzip", "application/x-tar",
-		"text/plain", "text/markdown", "text/csv",
+		"text/plain",
 		// Media. Human gates collect these directly from the operator
 		// (a soundtrack handed to a video-editing workflow, a screen
 		// recording attached to a bug report), which was impossible
@@ -421,40 +458,24 @@ func defaultAllowedMIMEs() []string {
 		// ogg, wav, webm, quicktime, x-m4a…) is not worth enumerating,
 		// and MIME here is SNIFFED server-side, never trusted from the
 		// client.
-		"audio/*", "video/*",
+		// An Ogg stream whose codec Detect does not name stays
+		// application/ogg.
+		"audio/*", "video/*", "application/ogg",
 		"application/octet-stream",
 	}
+	// Office documents: Word, Excel, PowerPoint (macro-enabled included —
+	// an agent reads the file, it never runs it, and the macro-enabled
+	// name is a hint, not a control), OpenDocument, RTF and
+	// EPUB. Their bytes alone sniff as application/zip,
+	// application/octet-stream or text/plain (RTF), all listed above, so
+	// listing them accepts nothing those entries do not.
+	return append(allow, mimesniff.OfficeTypes...)
 }
 
 // mimeAllowed checks `mime` against an allowlist of `type/subtype`
-// patterns. `*` is a wildcard segment (e.g. `image/*`).
+// patterns, `*` a wildcard segment (e.g. `image/*`).
 func mimeAllowed(mime string, allow []string) bool {
-	mime = strings.ToLower(strings.TrimSpace(mime))
-	if i := strings.Index(mime, ";"); i >= 0 {
-		mime = strings.TrimSpace(mime[:i])
-	}
-	mt, sub := splitMIME(mime)
-	if mt == "" {
-		return false
-	}
-	for _, pat := range allow {
-		pmt, psub := splitMIME(strings.ToLower(strings.TrimSpace(pat)))
-		if pmt != "*" && pmt != mt {
-			continue
-		}
-		if psub == "*" || psub == sub {
-			return true
-		}
-	}
-	return false
-}
-
-func splitMIME(m string) (string, string) {
-	i := strings.Index(m, "/")
-	if i <= 0 {
-		return "", ""
-	}
-	return m[:i], m[i+1:]
+	return mimesniff.Match(mime, allow)
 }
 
 // validUploadFilename returns true when filename is acceptable as the

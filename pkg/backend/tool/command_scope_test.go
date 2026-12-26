@@ -262,6 +262,188 @@ func TestClawCommand_AllowedToolsNarrowsTheGenerationScope(t *testing.T) {
 	}
 }
 
+// A command file's encoding does not change what its `allowed-tools:`
+// does to the generation: saved with CRLF endings, a UTF-8 byte order mark,
+// or both, it narrows the scope exactly as its LF twin does, and its answer
+// carries the body without the YAML header. Read as body instead, the
+// header leaves the scope inactive — every tool of the node stays
+// available — and reaches the model as prompt text. The declared-empty row
+// narrows to the always-allowed trio, so a file that says "no tools" never
+// means "all tools".
+//
+// Mutation: drop the byte-order-mark TrimPrefix in the commands package's
+// stripFrontmatter and the two mark rows leave the scope inactive
+// (Allows("bash") true) with the header in the answer; drop the CRLF fold
+// and the two CRLF rows do.
+func TestClawCommand_EncodedFrontmatterNarrowsTheScopeLikeItsLFTwin(t *testing.T) {
+	for _, tc := range []struct {
+		name, content string
+		readAllowed   bool
+	}{
+		{"lf", "---\nallowed-tools: [Read]\n---\nShip it.\n", true},
+		{"crlf", "---\r\nallowed-tools: [Read]\r\n---\r\nShip it.\r\n", true},
+		{"bom", "\ufeff---\nallowed-tools: [Read]\n---\nShip it.\n", true},
+		{"bom-crlf", "\ufeff---\r\nallowed-tools: [Read]\r\n---\r\nShip it.\r\n", true},
+		{"bom-empty", "\ufeff---\nallowed-tools: []\n---\nShip it.\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := writeCommandFile(t, tc.name, tc.content)
+			reg := NewRegistry()
+			if err := RegisterClawCommand(reg, ws, 0); err != nil {
+				t.Fatalf("RegisterClawCommand: %v", err)
+			}
+			scope := &CommandScope{}
+			raw, err := json.Marshal(map[string]any{"name": tc.name})
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			out, err := mustCommandTool(t, reg).Execute(WithCommandScope(context.Background(), scope), raw)
+			if err != nil {
+				t.Fatalf("execute: %v", err)
+			}
+			if !scope.Active() {
+				t.Errorf("scope inactive after /%s: its allowed-tools was read as absent, the node keeps every tool", tc.name)
+			}
+			if scope.Allows("bash") {
+				t.Errorf("Allows(bash) = true after /%s, want bash narrowed away", tc.name)
+			}
+			if got := scope.Allows("read_file"); got != tc.readAllowed {
+				t.Errorf("Allows(read_file) = %v after /%s, want %v", got, tc.name, tc.readAllowed)
+			}
+			if !strings.Contains(out, "narrowed your tool surface") {
+				t.Errorf("answer = %q, want the narrowing notice", out)
+			}
+			for _, leaked := range []string{"allowed-tools", "---", "\ufeff", "\r"} {
+				if strings.Contains(out, leaked) {
+					t.Errorf("answer = %q carries %q: the header and the encoding stay out of the prompt", out, leaked)
+				}
+			}
+			if !strings.HasSuffix(out, "Ship it.") {
+				t.Errorf("answer = %q, want it to end with the body", out)
+			}
+		})
+	}
+}
+
+// What a command's `allowed-tools:` leaves the generation is what a YAML
+// reader takes from it, whatever the spelling of the header: an opening
+// `---` with trailing blanks, a quoted key or blanks before its colon, a
+// comment naming the tools the command must not get, a comma inside a tool
+// pattern's parentheses. Each row narrows the scope — write_file is never
+// kept — and its answer carries the body, not the header. Read as body,
+// the header left the scope inactive (every tool kept); a missed key did
+// too; a comment or a parenthesised `*` added tools the author kept out.
+//
+// Mutation: in the commands package, cut the exact prefix "---\n" again in
+// splitFrontmatter and the padded rows leave the scope inactive; drop the
+// quoted-key branch of yamlKey and the quoted rows do; keep the blanks
+// before the colon in the key and the spaced row does; return the value
+// unchanged from cutYAMLComment and the comment rows keep write_file or
+// bash; split on every comma in splitFlowEntries and the pattern rows
+// narrow to `*`, write_file kept.
+func TestClawCommand_FrontmatterSpellingsNarrowTheScopeAsYAMLReadsThem(t *testing.T) {
+	for _, tc := range []struct {
+		name, content string
+		bash, read    bool
+	}{
+		{"open-space", "--- \nallowed-tools: [Read]\n---\nShip it.\n", false, true},
+		{"open-tab-crlf", "---\t\r\nallowed-tools: [Read]\r\n---\r\nShip it.\r\n", false, true},
+		{"double-quoted-key", "---\n\"allowed-tools\": [Read]\n---\nShip it.\n", false, true},
+		{"single-quoted-key", "---\n'allowed-tools': [Read]\n---\nShip it.\n", false, true},
+		{"space-before-colon", "---\nallowed-tools : [Read]\n---\nShip it.\n", false, true},
+		{"comment-bare", "---\nallowed-tools: Read, Grep  # never Bash, Write\n---\nShip it.\n", false, true},
+		{"comment-inline", "---\nallowed-tools: [Read] # not Bash, Write\n---\nShip it.\n", false, true},
+		{"comment-quoted", "---\nallowed-tools: \"Read\" # , Bash\n---\nShip it.\n", false, true},
+		{"comment-bom-crlf", "\ufeff---\r\nallowed-tools: Read # no Bash, Write\r\n---\r\nShip it.\r\n", false, true},
+		{"pattern-bare", "---\nallowed-tools: Bash(echo a, *, b), Read\n---\nShip it.\n", true, true},
+		{"pattern-quoted", "---\nallowed-tools: \"Bash(echo a, *, b)\"\n---\nShip it.\n", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := writeCommandFile(t, tc.name, tc.content)
+			reg := NewRegistry()
+			if err := RegisterClawCommand(reg, ws, 0); err != nil {
+				t.Fatalf("RegisterClawCommand: %v", err)
+			}
+			scope := &CommandScope{}
+			raw, err := json.Marshal(map[string]any{"name": tc.name})
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			out, err := mustCommandTool(t, reg).Execute(WithCommandScope(context.Background(), scope), raw)
+			if err != nil {
+				t.Fatalf("execute: %v", err)
+			}
+			if !scope.Active() {
+				t.Errorf("scope inactive after /%s: its allowed-tools was read as absent, the node keeps every tool", tc.name)
+			}
+			if scope.Allows("write_file") {
+				t.Errorf("Allows(write_file) = true after /%s, want it narrowed away", tc.name)
+			}
+			if got := scope.Allows("bash"); got != tc.bash {
+				t.Errorf("Allows(bash) = %v after /%s, want %v", got, tc.name, tc.bash)
+			}
+			if got := scope.Allows("read_file"); got != tc.read {
+				t.Errorf("Allows(read_file) = %v after /%s, want %v", got, tc.name, tc.read)
+			}
+			for _, leaked := range []string{"allowed-tools", "---"} {
+				if strings.Contains(out, leaked) {
+					t.Errorf("answer = %q carries %q: the header stays out of the prompt", out, leaked)
+				}
+			}
+			if !strings.HasSuffix(out, "Ship it.") {
+				t.Errorf("answer = %q, want it to end with the body", out)
+			}
+		})
+	}
+}
+
+// TestClawCommand_AnIndentedAllowedToolsKeyLeavesTheHeaderNarrowing pins
+// that only the header's top-level `allowed-tools:` narrows the scope: the
+// same key indented under a block scalar or a nested map is text or a
+// nested key, as YAML reads it, and must not replace the narrowing. Read
+// as a header key, the block-scalar rows narrow to `*` (every tool) and the
+// nested-map row to bash and write_file, read_file gone. The indented-block
+// row keeps a header whose top level is itself indented: its keys still
+// narrow.
+func TestClawCommand_AnIndentedAllowedToolsKeyLeavesTheHeaderNarrowing(t *testing.T) {
+	for _, tc := range []struct{ name, content string }{
+		{"quoted-in-block-scalar", "---\nallowed-tools: [Read]\ndescription: |\n  Example header line:\n  \"allowed-tools\": \"*\"\n---\nShip it.\n"},
+		{"plain-in-block-scalar", "---\nallowed-tools: [Read]\ndescription: |\n  allowed-tools: \"*\"\n---\nShip it.\n"},
+		{"spaced-in-nested-map", "---\nallowed-tools: Read\nexample:\n  allowed-tools : Bash, Write\n---\nShip it.\n"},
+		{"block-scalar-crlf", "---\r\nallowed-tools: [Read]\r\ndescription: >\r\n  allowed-tools: Bash, Write\r\n---\r\nShip it.\r\n"},
+		{"indented-block", "---\n  allowed-tools: [Read]\n  description: Scaffold.\n---\nShip it.\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := writeCommandFile(t, tc.name, tc.content)
+			reg := NewRegistry()
+			if err := RegisterClawCommand(reg, ws, 0); err != nil {
+				t.Fatalf("RegisterClawCommand: %v", err)
+			}
+			scope := &CommandScope{}
+			raw, err := json.Marshal(map[string]any{"name": tc.name})
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			out, err := mustCommandTool(t, reg).Execute(WithCommandScope(context.Background(), scope), raw)
+			if err != nil {
+				t.Fatalf("execute: %v", err)
+			}
+			if !scope.Active() {
+				t.Fatalf("scope inactive after /%s: its allowed-tools was read as absent", tc.name)
+			}
+			for tool, want := range map[string]bool{"read_file": true, "bash": false, "write_file": false} {
+				if got := scope.Allows(tool); got != want {
+					_, allowed, _ := scope.NarrowedBy()
+					t.Errorf("Allows(%s) = %v after /%s, want %v (allowance %v)", tool, got, tc.name, want, allowed)
+				}
+			}
+			if !strings.HasSuffix(out, "Ship it.") || strings.Contains(out, "allowed-tools") {
+				t.Errorf("answer = %q, want the body alone", out)
+			}
+		})
+	}
+}
+
 // writeCommandFileAt plants a second command in an existing workspace (the
 // helper writeCommandFile builds a fresh one).
 func writeCommandFileAt(t *testing.T, ws, name, body string) {

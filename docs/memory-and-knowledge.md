@@ -167,6 +167,26 @@ client gets `Content-Disposition: attachment; filename="memory-export.tar.gz"`.
 `knowledge.ImportStrategy`. Use the export → import pair to migrate a
 space between orgs (or environments).
 
+These commands copy a remote project space into another space.
+
+```bash
+iterion remote memory export --project demo --name notes > notes.tar.gz
+iterion remote memory import --project demo --name restored --data @notes.tar.gz --strategy rename
+```
+
+Redirect the export to a file or pipe. The CLI refuses to send binary
+data to a terminal. With or without `--json`, the export writes the exact
+archive bytes. Check that the command succeeded before importing the file.
+
+Both local and remote imports default to `skip`, which keeps existing
+documents, including ones created concurrently. Choose `overwrite` to
+replace them or `rename` to keep every copy. If `MEMORY.md` exists,
+`rename` tries `MEMORY.import.md`, then
+`MEMORY.import.2.md`, `MEMORY.import.3.md` and so on in the same directory.
+The first free name wins. If another writer takes that name before the
+import writes it, the import stops with an error naming the path. Documents
+already imported remain in the space.
+
 ## CLI (`iterion memory`)
 
 The local (desktop/CLI) filesystem store under `~/.iterion/` is managed

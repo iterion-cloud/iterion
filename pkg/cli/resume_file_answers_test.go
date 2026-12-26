@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/mimesniff"
+	"github.com/iterion-cloud/iterion/pkg/mimesniff/mimesnifftest"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
@@ -188,5 +190,32 @@ workflow file_gate:
 	}
 	if len(fileAnswerFields(wf, "nope")) != 0 {
 		t.Error("an unknown node id must yield no file scope")
+	}
+}
+
+// A file answered from the CLI is labelled from its bytes, as an upload
+// is: the extension does not decide, so both surfaces give a gate the
+// same `.mime`.
+func TestResolveFileAnswerFlags_LabelsFromTheBytes(t *testing.T) {
+	ctx := context.Background()
+	s := fileAnswerStore(t, "cli-run")
+	src := filepath.Join(t.TempDir(), "letter.bin")
+	if err := os.WriteFile(src, mimesnifftest.OOXML(t, "word/document.xml", false), 0o644); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+	answers := map[string]any{"letter": "@" + src}
+	if err := resolveFileAnswerFlags(ctx, s, "cli-run", "gate", map[string]bool{"letter": true}, answers); err != nil {
+		t.Fatalf("resolveFileAnswerFlags: %v", err)
+	}
+	desc, ok := answers["letter"].(map[string]any)
+	if !ok {
+		t.Fatalf("letter = %T, want a descriptor map", answers["letter"])
+	}
+	if desc["mime"] != mimesniff.DOCX {
+		t.Fatalf("mime = %v, want %s", desc["mime"], mimesniff.DOCX)
+	}
+	list, err := s.ListAttachments(ctx, "cli-run")
+	if err != nil || len(list) != 1 || list[0].Sniffed != mimesniff.Zip {
+		t.Fatalf("records = %+v (%v), want one carrying sniffed %s", list, err, mimesniff.Zip)
 	}
 }

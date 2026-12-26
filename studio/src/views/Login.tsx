@@ -1,6 +1,6 @@
 import { errorMessage } from "@/lib/errorHints";
 import { LegalLinks } from "@/views/Legal/LegalLinks";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { InlineBanner } from "@/components/ui/InlineBanner";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
@@ -17,6 +17,7 @@ import {
 import { abandon, canPresent, readRecord, SignOutHeldError } from "@/api/signOutMachine";
 import { consumeQueryParams } from "@/lib/queryFlash";
 import { useAuth } from "@/auth/AuthContext";
+import { continueChallenge, handOffTemporaryPassword } from "@/auth/signInAttempt";
 import { signInReturnTo } from "@/auth/returnTo";
 import { useServerInfoStore } from "@/store/serverInfo";
 import { apiBase, STUDIO_BASE } from "@/lib/scope";
@@ -63,6 +64,22 @@ function ssoErrorNotice(
       return {
         tone: "warning",
         text: `Your administrator requires a password change before your next sign-in. An account that signs in through ${provider} has no password to type here: set one with "Forgot your password?" below — the link is emailed to you — or ask your administrator.`,
+      };
+    // The sign-in would connect a new identity to an account that already
+    // holds its cap of authenticators and SSO identities; an identity the
+    // account already holds still signs in (pkg/server ssoErrCredentialLimit).
+    case "credential_limit":
+      return {
+        tone: "warning",
+        text: `This account already holds as many authenticators and connected SSO identities as it may, so this ${provider} identity can't be connected to it. Sign in another way, with your password or an SSO identity already connected, then remove one from Account settings.`,
+      };
+    // The MFA policy asks this sign-in a further proof and none of the
+    // account's methods can be offered after it (pkg/server
+    // ssoErrPolicyNotMet).
+    case "policy_not_met":
+      return {
+        tone: "warning",
+        text: `Your sign-in policy asks for a further proof that none of your sign-in methods can give after signing in with ${provider}. Sign in another way, with your password or another SSO identity connected to this account, or ask your administrator.`,
       };
     case "state_expired":
       return {
@@ -131,6 +148,21 @@ export function SignInCard() {
   const { signIn, signUp, status, retrySignOut } = useAuth();
   const [, navigate] = useLocation();
   const returnTo = signInReturnTo(window.location);
+  // Capture before the flash is removed. An older valid cookie must not
+  // immediately forward the user away from a failed provider callback.
+  const [explicitSignIn] = useState(() => {
+    const query = new URLSearchParams(window.location.search);
+    return query.get("reauth") === "1" || query.has("sso_error");
+  });
+  const primary = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const leave = () => primary.current?.abort();
+    window.addEventListener("pagehide", leave);
+    return () => {
+      window.removeEventListener("pagehide", leave);
+      leave();
+    };
+  }, []);
   const serverInfo = useServerInfoStore((s) => s.info);
   // The invitation link's token (?invite=), read once: a visitor arriving by
   // it registers by default, for the invited address only.
@@ -213,10 +245,10 @@ export function SignInCard() {
   }, [serverInfo]);
 
   useEffect(() => {
-    if (status === "authenticated" && !submitOwnsLanding) {
+    if (status === "authenticated" && !submitOwnsLanding && !explicitSignIn) {
       navigate(returnTo, { replace: true });
     }
-  }, [status, navigate, returnTo]);
+  }, [status, navigate, returnTo, explicitSignIn]);
 
   // Read the link's invitation: the form names it and takes its address. A
   // lookup that fails is shown as such — the link's form does not open on an
@@ -224,7 +256,7 @@ export function SignInCard() {
   useEffect(() => {
     // A signed-in visitor is forwarded (above): the lookup is the anonymous
     // form's.
-    if (!linkToken || status === "authenticated") return;
+    if (!linkToken || (status === "authenticated" && !explicitSignIn)) return;
     let live = true;
     lookupInvitation(linkToken).then(
       (info) => {
@@ -247,7 +279,7 @@ export function SignInCard() {
     return () => {
       live = false;
     };
-  }, [linkToken, status]);
+  }, [linkToken, status, explicitSignIn]);
 
   const submit = async (ev: React.FormEvent) => {
     ev.preventDefault();
@@ -260,19 +292,26 @@ export function SignInCard() {
   // runs on the user's explicit "sign in anyway", which abandons the record
   // (its notice stays, I2) and lets this sign-in land.
   const doSubmit = async (anyway: boolean) => {
+    if (primary.current) return;
+    const controller = new AbortController();
+    primary.current = controller;
+    const { signal } = controller;
+    // A successful delivery itself unmounts this form during the identity
+    // read. It still owns the landing only while the original page stands.
+    const page = window.location.href;
     setErr(null);
     setSignInHeld(null);
     setBusy(true);
     try {
       if (mode === "login") {
-        await signIn(email, password, { anyway });
-        navigate(returnTo, { replace: true });
+        await signIn(email, password, { anyway, signal });
+        if (window.location.href === page) navigate(returnTo, { replace: true });
         return;
       }
       const carried = invitation.trim();
       if (!carried) {
-        await signUp({ email, password, name }, { anyway });
-        navigate(returnTo, { replace: true });
+        await signUp({ email, password, name }, { anyway, signal });
+        if (window.location.href === page) navigate(returnTo, { replace: true });
         return;
       }
       // A registration that carried an invitation lands where its session
@@ -284,7 +323,8 @@ export function SignInCard() {
         linkInvitation?.status === "ok" && carried === linkToken ? linkInvitation.info.team_id : null;
       submitOwnsLanding = true;
       try {
-        const session = await signUp({ email, password, name, invitation: carried }, { anyway });
+        const session = await signUp({ email, password, name, invitation: carried }, { anyway, signal });
+        if (window.location.href !== page) return;
         navigate(invitationLanding(session, carried, knownTeam, providers?.signup_mode === "invite_only"), {
           replace: true,
         });
@@ -292,8 +332,18 @@ export function SignInCard() {
         submitOwnsLanding = false;
       }
     } catch (e) {
+      if (signal.aborted || window.location.href !== page) return;
       if (e instanceof SignOutHeldError) {
         setSignInHeld({ expiresAt: e.record.expires_at });
+        return;
+      }
+      const carried = mode === "register" ? invitation.trim() : "";
+      const knownTeam = linkInvitation?.status === "ok" && carried === linkToken ? linkInvitation.info.team_id : null;
+      const inviteOnly = providers?.signup_mode === "invite_only";
+      if (continueChallenge(e, carried
+        ? (session) => invitationLanding(session, carried, knownTeam, inviteOnly)
+        : returnTo)) {
+        setPassword("");
         return;
       }
       // 403 "password change required" → forced rotation flow. Carry the
@@ -304,13 +354,16 @@ export function SignInCard() {
         e.status === 403 &&
         /password change required/i.test(e.message)
       ) {
-        const qs = new URLSearchParams({ email, temp: password, next: returnTo }).toString();
+        handOffTemporaryPassword(email, password);
+        setPassword("");
+        const qs = new URLSearchParams({ next: returnTo }).toString();
         navigate(`/auth/password/change?${qs}`, { replace: true });
         return;
       }
       const msg = e instanceof ApiError ? e.message : errorMessage(e);
       setErr(msg);
     } finally {
+      primary.current = null;
       setBusy(false);
     }
   };

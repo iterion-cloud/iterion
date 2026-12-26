@@ -28,6 +28,7 @@ vi.mock("wouter", () => ({
 
 import ForcedPasswordChange from "@/views/auth/ForcedPasswordChange";
 import * as authApi from "@/api/auth";
+import { handOffTemporaryPassword } from "@/auth/signInAttempt";
 import { STUDIO_BASE } from "@/lib/scope";
 
 beforeEach(() => {
@@ -44,6 +45,20 @@ afterEach(() => {
 });
 
 describe("ForcedPasswordChange", () => {
+  it.each([false, true])("clears the temporary handoff and passwords on pagehide (edited %s)", edited => {
+    window.history.replaceState({}, "", "/auth/password/change");
+    handOffTemporaryPassword("owner@example.test", "initial");
+    render(<ForcedPasswordChange />);
+    const current = screen.getByLabelText<HTMLInputElement>("Current (temporary) password");
+    expect(current.value.length).toBeGreaterThan(0);
+    if (edited) fireEvent.change(current, { target: { value: "edited" } });
+    fireEvent.change(screen.getByLabelText("New password"), { target: { value: "ChangedAt#1" } });
+    fireEvent.change(screen.getByLabelText("Confirm new password"), { target: { value: "ChangedAt#1" } });
+    fireEvent(window, new Event("pagehide"));
+    fireEvent(window, new Event("pageshow"));
+    expect(Array.from(document.querySelectorAll<HTMLInputElement>("input")).some(i => !!i.value)).toBe(false);
+  });
+
   it("keeps the requested run while removing temporary credentials", async () => {
     const next = "/runs/review-123?tab=events#node-converge";
     window.history.replaceState({}, "", `/auth/password/change?${new URLSearchParams({ email: "admin@example.com", temp: "initial", next })}`);

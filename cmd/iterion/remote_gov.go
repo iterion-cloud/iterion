@@ -203,15 +203,16 @@ var remoteMemoryDocCmd = &cobra.Command{
 }
 
 var remoteMemoryExportCmd = &cobra.Command{
-	Use:   "export",
-	Short: "Export the memory tree",
-	Args:  cobra.NoArgs,
+	Use:     "export",
+	Short:   "Write the memory tree as a tar.gz archive to stdout (also with --json)",
+	Example: "  iterion remote memory export --name notes --project demo > notes.tar.gz",
+	Args:    cobra.NoArgs,
 	RunE: remoteRunE(func(cmd *cobra.Command, args []string, c *cli.RemoteClient, p *cli.Printer) error {
 		q, err := remoteMemoryQuery(nil)
 		if err != nil {
 			return err
 		}
-		return cli.RemoteGetPrint(cmd.Context(), c, p, "/api/memory/export"+q)
+		return cli.RemoteDownload(cmd.Context(), c, p, "/api/memory/export"+q)
 	}),
 }
 

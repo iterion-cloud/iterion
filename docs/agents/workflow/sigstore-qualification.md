@@ -28,10 +28,14 @@ algorithm (#4361); the CLI moves once this qualification holds (S1b).
 - **`verify`** calls `_sigstore-verify.yml` once per version (v3.1.5,
   v2.5.2), each job with that version alone installed. Every verification is
   a cell, its exit code and the end of its output in the job summary.
-  Under v3.1.5 the cells are held: both bundles verify, a release identity is
+  Each step writes its rows to its own summary file, and the release is
+  verified even when the subject's hold fails, once the version check passed.
+  Under v3.1.5 the cells are held, the subject's before any script of the
+  repository runs: both bundles verify, a release identity is
   refused with the tool's own no-match answer, and `verify-release-cli.sh`
-  and `verify-release-image.sh` accept the latest release. Under v2.5.2 every
-  cell is recorded only.
+  and `verify-release-image.sh` accept the latest release; the release's
+  cells are held once they are recorded, a failed subject hold aside. Under
+  v2.5.2 every cell is recorded only.
 
 Dispatch from `main`: `gh workflow run sigstore-qualification.yml --ref main`.
 A v* tag is refused. Each dispatch writes public Rekor entries naming this
@@ -68,10 +72,11 @@ workflow.
     call with `version` alone over v3.1.5 and v2.5.2 and no secrets, no
     `COSIGN_`, `SIGSTORE_`, `TUF_`, `GITHUB_ENV`, `GITHUB_PATH` or id-token
     request in any decoded value, and no other workflow, task, script or
-    package.json naming the qualification, by file or display name (read
-    as bash, GitHub and Task join it back, case-folded as gh folds it; a
-    heuristic: an ANSI-C escape, a glob, a computed name or the numeric id
-    escapes it).
+    tracked package.json naming the qualification, by file or display name
+    (read as bash and GitHub join it back, percent escapes decoded,
+    case-folded, a Taskfile value also as Task renders it; a heuristic: an
+    ANSI-C escape, a glob, a name split across a template's control
+    structure, a computed name or the numeric id escapes it).
 - `TestOnlyTheImageSignerSigns`: this workflow is its one exception besides
   the release signers.
 - `TestNoReleaseShipsUnprobed`: a binary workflow, a probe before the

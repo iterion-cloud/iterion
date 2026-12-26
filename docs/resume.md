@@ -192,6 +192,65 @@ auto-resume list. The downgrade fires only on a cause that PROVES nothing was
 sent; an unrecognised failure stays ambiguous, because guessing in that
 direction is what duplicates a mutation.
 
+**A refused run fork replay is `RESUME_INVALID`.** A run fork's child
+resumes its node from the conversation the fork pins; when claw refuses to
+replay it (the conversation does not replay as is, the node holds the
+`command` tool, or the node's session is `persist`,
+[backends](backends.md)), the refusal is the resume spec's, and it spends
+the pin. The child parks `failed_resumable` under
+`RESUME_INVALID`: no recipe retries it in the run
+([`ResumeInvalidRecipe`](../pkg/runtime/recovery/recovery.go)), no automatic
+resume re-drives it, and the node's fallback chain does not walk, since any
+of those would run the node from its prompt and redo the parent's work
+before the fork point. A manual resume does exactly that, on purpose. The
+run's error carries the remedy for what was refused
+([`ForkReplayRemedy`](../pkg/runtime/errors.go)): a refused conversation
+may replay from another turn of the node, while a `command` or `session:
+persist` node is refused at every turn. An ordinary failure of the child,
+not a refusal, keeps the pin in its failure checkpoint until the node
+finishes, a recovery pause's included, so its resume, or the pause's
+acknowledgement, replays the same fork point.
+
+A cancelled or parked claw pause is not a fork: its failure resume does not
+hand claw the pause's conversation without its pending call, so the node runs
+again from its prompt and asks again.
+
+**`SPEND_REFUSED` is parked because the same figure is refused again.** A
+node's output can declare, or its provider report, a spend no budget counter
+can hold: a negative `_tokens` or `_cost_usd`, a count past the int range or a
+lexeme past float64's, a cost that is not finite, a sum that would wrap a
+counter. Booked as zero it would hide what the node spent from every cap;
+booked as is it would read as room under them. The engine books nothing of it
+and latches the refusal on the run, on the trunk or in any fan-out branch — a
+subbot child's refusal latched on its parent too — and every transition that
+would go on past it ends the run `failed_resumable` with this code instead:
+the next node, a retry, a recovery pause, a question to a human, a budget,
+daily-cap or operator pause, a branch's next node, a join (`wait_all` and
+`best_effort`, the run anchored on the fan-out router), a drain, a timeout.
+A failure the run meets
+after the refusal records it too, its own cause kept in the text. An undecided
+effect (`AMBIGUOUS_EFFECT`) still outranks it, and an operator's cancel stays
+a cancel. The cancel a fan-out sends its other branches — on a sibling's
+failure under `wait_all`, a sibling's pause, a budget trip — is the engine's,
+not an operator's: a subbot child it stops mid-node ends on its refusal, and
+so does its parent. Once the run itself is cancelled or drained, every cancel
+the fan-out sends carries the run's own cause, even the one it sends as it
+wakes on that end: an operator's cancel ends such a child `CANCELLED`, as it
+ends the parent. A redelivery would run the node again to be refused
+identically, so nothing resumes it automatically: fix the node's output, or
+read the provider's report as a glitch, then resume by hand.
+A checkpoint written by an
+engine that booked such a figure as is holds a negative counter; the resume
+refuses that counter once, naming it, before any node runs, and restores it as
+0, so the next resume goes on. The refusal outranks a cap the checkpoint's
+other counters cross: that resume ends `SPEND_REFUSED`, and the next one
+judges the cap. Under the accounting carrier (the claw executor
+over a store with the accounting protocol, the filesystem store included) the
+resume is refused before it claims the run, with `output correction: invalid
+checkpoint accounting`, and the run stays parked: no resume under the carrier
+repairs the counter. The design is
+[ADR-193](adr/193-a-spend-no-counter-can-hold-ends-the-run-through-one-refusal-constructor-one-code-and-a-latch-every-transition-reads.md).
+
 The bar for *deterministic* is deliberately high: a resume **re-executes
 the failing node** on freshly resolved inputs, so anything an LLM decided
 — a `SCHEMA_VALIDATION` on an agent's output, a `NO_OUTGOING_EDGE` chosen

@@ -759,7 +759,7 @@ An entry opened by `fallbacks:` inside `fallbacks`.
 |---|---|---|
 | `backend` | string | Execution backend: claw, claude_code, codex, pi, kimi, grok or opencode; a {{vars.x}} reference resolves (vars only), then ${VAR:-default} |
 | `model` | string | Model id the backend serves, e.g. "anthropic/claude-opus-5"; empty takes the backend's default; a {{vars.x}} reference resolves (vars only), then ${VAR:-default} |
-| `provider` | string | Provider hint for credential resolution, e.g. "anthropic"; a {{vars.x}} reference resolves (vars only), then ${VAR:-default} |
+| `provider` | string | Provider hint for credential resolution, e.g. "anthropic"; a {{vars.x}} reference resolves (vars only), then ${VAR:-default}. A route takes one hint. C359 warns on literal chains or `hint:model` steps. Put the model in `model:` and add further routes under `fallbacks:` |
 | `on` | ident list over `usage_window`, `auth`, `unavailable`, `transient_exhausted`, `any` | Failure classes that take this route (default usage_window, unavailable; never any or auth by default) |
 | `metered` | bool | The route spends a metered API key (credential hint) |
 | `action` | string\|ident — `skip` | skip: complete the node with a zero-value output stamped _skipped instead of failing |
@@ -801,14 +801,14 @@ An entry opened by `inputs / outputs:` inside `contract.ports`.
 | `required` | bool | Mandatory port (default true). An input mirrors its var — required exactly when the var has no default — and a written value that disagrees is refused (C300) |
 | `nullable` | bool | Permit an explicit null value (default false); on an input whose var has no default, the one way to be optional — omitted, the var is null (C300) |
 | `default` | json value | Typed default of an optional input: the var's default, read as the launch reads a value of its type (a `string[]` or `json` var's text as a list or an object) — written, it must be the var's (C300); omitted, the var's is the port's. One JSON value on one line — `"text"`, `12`, `true`, `null`, `[...]`, `{key: value}` — with no signed number and no exponent, which the text cannot write and the compiler refuses from a document (C302) |
-| `min_items` | int | Minimum array cardinality (C300 on an input, C301 on an output) |
-| `max_items` | int | Maximum array cardinality (C300 on an input, C301 on an output) |
+| `min_items` | int | Declared minimum array cardinality (C300 on an input, C301 on an output). Unchecked at execution (C360) |
+| `max_items` | int | Declared maximum array cardinality (C300 on an input, C301 on an output). Unchecked at execution (C360) |
 | `from` | dotted ident | Producer of an output: `node.field` for a value, `node` for a file (C301); refused on an input (C300) |
 | `file` | block → [contract.file](#contractfile) | Properties of a delivered or consumed file; existence and provenance are the runtime's checks |
 
 ### contract.file
 
-Verifiable properties of a produced or consumed file.
+Declared properties of a produced or consumed file. Each is unchecked at execution (C360).
 
 A block opened by `file:` inside `contract.port`.
 
@@ -834,7 +834,7 @@ An entry opened by `criteria:` inside `contract.criteria`.
 
 | Property | Value | Meaning |
 |---|---|---|
-| `kind` | dotted ident | Registered deterministic validator (see the criteria table; a plugin's may be dotted); an unregistered kind is declared but not evaluated (C303) |
+| `kind` | dotted ident | Criterion kind (a plugin's may be dotted). Execution skips every criterion. Registered kinds draw C360 and unregistered kinds draw C303 |
 | `port` | dotted ident | Checked port, singular: `input.<name>` or `output.<name>` (C302) |
 | `params` | json value | Parameters validated against the criterion's parameter declaration (C302): one JSON object on one line, e.g. `{min: 2}` |
 

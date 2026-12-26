@@ -161,7 +161,14 @@ func (s *Server) handlePatchForgeIntegration(w http.ResponseWriter, r *http.Requ
 		ri.SyncIssuesEnabled = *req.SyncIssuesEnabled
 	}
 	ri.UpdatedAt = time.Now().UTC()
-	if err := s.forgeIntegrations.Update(r.Context(), ri); err != nil {
+	public := []string{rosterInput(req)}
+	if err, answered := s.teamDoor(w, r, teamID, "forge-issue-sync", ri.ID, public, func(tx context.Context) error {
+		// The integration CAS rejects a retirement or a re-provision
+		// between the caller's read and this standing transaction.
+		return s.forgeIntegrations.Update(tx, ri)
+	}); answered {
+		return
+	} else if err != nil {
 		if errors.Is(err, forge.ErrIntegrationConflict) {
 			httpError(w, http.StatusConflict, "%v", err)
 			return

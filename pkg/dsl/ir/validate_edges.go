@@ -351,7 +351,7 @@ func (c *compiler) checkLoopOnRouterEdge(w *Workflow, r *RouterNode, mode string
 }
 
 // ---------------------------------------------------------------------------
-// C104 — fan_out_each router must have exactly one outgoing (template) edge
+// C115 / C361 — fan_out_each template edge and convergence
 // ---------------------------------------------------------------------------
 //
 // A fan_out_each router re-executes ONE statically-declared template subgraph
@@ -365,10 +365,10 @@ func (c *compiler) validateFanOutEachEdges(w *Workflow) {
 		if !ok || r.RouterMode != RouterFanOutEach {
 			continue
 		}
-		count := 0
+		var fan []*Edge
 		for _, e := range w.Edges {
 			if e.From == r.ID {
-				count++
+				fan = append(fan, e)
 				if e.IsConditional() {
 					c.errorfAtEdge(DiagFanOutEachEdges, e,
 						"fan_out_each router %q edge to %q has a 'when' condition; the single template edge must be unconditional",
@@ -376,10 +376,20 @@ func (c *compiler) validateFanOutEachEdges(w *Workflow) {
 				}
 			}
 		}
-		if count != 1 {
+		if len(fan) != 1 {
 			c.errorfAt(DiagFanOutEachEdges, r.ID, "",
 				"fan_out_each router %q has %d outgoing edge(s); exactly one (the per-item template head) is required",
-				r.ID, count)
+				r.ID, len(fan))
+			continue
+		}
+		if fan[0].IsConditional() || w.Nodes[fan[0].To] == nil || r.Over == "" {
+			continue
+		}
+		// On empty input the engine jumps to the elected collector. With
+		// none, it follows the template edge once on the trunk (ADR-153).
+		if ExecBranchConvergencePoint(w, r.ID, fan) == "" {
+			c.warnfAtProperty(DiagFanOutEachNoConvergence, "router", r.ID, "mode",
+				"fan_out_each router %q has no convergence point: an empty array executes the template once without an item binding", r.ID)
 		}
 	}
 }

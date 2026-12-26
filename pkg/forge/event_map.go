@@ -45,10 +45,15 @@ var normalizedToNative = map[string]map[Provider][]string{
 	// issue_labeled → the forge-native "issues" event. GitLab models it as a
 	// boolean hook field (issues_events); the gitlab admin client translates
 	// this native "issues" name to that field.
+	//
+	// Forgejo and Gitea deliver an issue's OPENING under "issues" and every
+	// later label change under its own subscription, "issue_label" (both
+	// arrive with the header value "issues"). A hook subscribed to "issues"
+	// alone never hears of a label: the trigger needs both.
 	bundle.ForgeEventIssueLabeled: {
 		ProviderGitLab:  {"issues"},
 		ProviderGitHub:  {"issues"},
-		ProviderForgejo: {"issues"},
+		ProviderForgejo: {"issues", "issue_label"},
 	},
 }
 

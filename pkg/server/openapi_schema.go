@@ -1,11 +1,15 @@
 package server
 
 import (
+	"maps"
 	"net/http"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/backend/detect"
 	"github.com/iterion-cloud/iterion/pkg/botsetup"
 	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
@@ -32,6 +36,16 @@ type routeOp struct {
 	responseStatus int
 	description    string
 	errors         map[int]string
+	// Credential acts accept one stable request id. A replay that would
+	// otherwise deliver one-time material returns only a receipt.
+	credentialAct bool
+	replayReceipt bool
+	linkAnswer    bool
+	challenge     bool
+	// signIn marks a challenge route that opens a session through the
+	// sign-in gate: when the gate asks a second answer and none can be
+	// offered, it answers 403 mfa_policy_not_met with no challenge.
+	signIn bool
 	// requestOptional marks a body the handler accepts EMPTY (every field has
 	// a default); the spec must not declare it required.
 	requestOptional bool
@@ -71,26 +85,121 @@ var botIDParam = queryParam{
 	schemaType:  "string",
 }
 
+type challengeResponse struct {
+	Error     string      `json:"error"`
+	ErrorCode string      `json:"error_code,omitempty"`
+	Challenge *mfa.Prompt `json:"challenge,omitempty"`
+}
+
 // routeSchemas maps "METHOD /pattern" (matching the recorded route key) to the
 // Go types of its request/response bodies. Seeded with the high-value,
 // CLI-driven surface; extend it route-by-route as schemas are needed.
 func routeSchemas() map[string]routeOp {
+	factorErrors := map[int]string{401: "Authentication required or mfa_invalid", 403: "mfa_not_armed, step_up_required (the stepUpResponse shape) or restricted_session", 409: "mfa_ambiguous_code or credential_change_busy", 429: "Throttled like a sign-in"}
+	// A verification also answers the last recovery code that cannot finish
+	// the ceremony: refused by name and not spent.
+	verifyErrors := maps.Clone(factorErrors)
+	verifyErrors[400] = "A malformed body; ticket and code required; or a link answer that carries a code or lacks ticket or factor_id"
+	verifyErrors[401] = "Authentication required; mfa_invalid; or, with no error_code, the challenge's account had its sessions revoked, was disabled or erased, or must change its password since the challenge was issued"
+	verifyErrors[404] = "unknown provider: a link answer whose identity provider is no longer configured"
+	verifyErrors[409] = "mfa_ambiguous_code, mfa_last_code_cannot_continue (the last recovery code cannot complete this challenge and was not spent: answer with another method) or credential_change_busy"
+	verifyErrors[500] = "The identity or credential store failed; the cause is logged"
+	// An enrolment also answers an account at its credential cap.
+	credentialLimit := "credential_limit_reached: the account already holds its cap of second factors and SSO links together (ITERION_AUTH_MAX_ACCOUNT_CREDENTIALS, " +
+		strconv.Itoa(auth.DefaultMaxAccountCredentials) + " by default); remove one before adding another"
+	enrolErrors := maps.Clone(factorErrors)
+	enrolErrors[409] = "mfa_ambiguous_code, " + credentialLimit + ", or credential_change_busy"
+	emailOTPErrors := map[int]string{
+		400: "ticket required or a malformed body",
+		403: "email_otp_not_offered: the challenge does not offer the mailbox (none does while the platform policy does not allow email_otp, which waits for the migration step mfa-idp-trust-armed); or a refused origin",
+		409: "credential_change_busy: the send's transaction kept conflicting with another write of the account; retry",
+		410: "mfa_challenge_gone: the ticket is unknown, expired or used, or no longer names the account's mailbox; or the account had its sessions revoked, was disabled or erased, or must change its password since the challenge was issued",
+		429: "email_otp_throttled with Retry-After in whole seconds, rounded up (the 60-second resend spacing, the per-account hourly limit or the ticket's request bucket); email_otp_sends_exhausted without Retry-After: the challenge mailed its last code, which still answers until it expires; or the route's client bucket, with Retry-After and no error_code",
+		500: "The identity or credential store failed; the cause is logged",
+		503: "email_otp_unavailable: the code was counted but could not be emailed; credential_not_durable: the send's write was not confirmed durable; or mfa_state_unknown",
+	}
+	stepEmailOTPErrors := maps.Clone(emailOTPErrors)
+	stepEmailOTPErrors[401] = "Authentication required"
+	stepEmailOTPErrors[403] = "email_otp_not_offered, a refused origin, or a credential other than an interactive session's access token (a personal access token)"
+	stepEmailOTPErrors[410] = "mfa_challenge_gone: the ticket is unknown, expired or used, is not this session's requirement step-up, or no longer names the account's mailbox"
+	stepEmailOTPErrors[429] = "email_otp_throttled with Retry-After in whole seconds, rounded up (the 60-second resend spacing, the per-account hourly limit or the ticket's request bucket); email_otp_sends_exhausted without Retry-After: the challenge mailed its last code, which still answers until it expires; or, with Retry-After and no error_code, the client's bucket or the account's bucket (five requests, then one every 12 seconds), which the account's other credential routes share: /api/me/mfa/step-up/verify, /api/me/mfa/totp/begin and /finish, /api/me/mfa/recovery, DELETE /api/me/mfa/factors/{id}, /api/me/password and /api/me/email"
+	policyErrors := map[int]string{400: "mfa_policy_invalid", 401: "Authentication required", 403: "Insufficient permissions, restricted_session, step_up_required (the stepUpResponse shape) or mfa_policy_not_met", 409: "session_changed, mfa_policy_conflict or credential_change_busy", 422: "idempotency_key_mismatch", 503: "mfa_state_unknown or credential_not_durable"}
+	readPolicy := routeOp{response: mfa.PolicyView{}, errors: policyErrors, description: "Read this level, effective policy, sources and time-limited holds."}
+	writePolicy := routeOp{request: mfa.PolicyChange{}, response: mfa.PolicyView{}, errors: policyErrors, credentialAct: true, description: "Replace this level at its current revision. Supply an empty policy object to inherit."}
 	return map[string]routeOp{
 		"POST /api/webhooks/deliveries/{id}/retry": {
 			response: webhookAcceptedResponse{}, responseStatus: 202,
 			description: "Super-admin only. Claims a launch_error delivery for retry under its original tenant and idempotency key. Bypasses the scheduled delay, never the attempt limit or a prior run.",
-			errors:      map[int]string{401: "Authentication required", 403: "Super-admin required", 404: "delivery_not_found", 409: "delivery_not_retryable; status names the stored delivery state", 500: "Delivery store unavailable", 503: "server_draining or webhooks unavailable"},
+			errors:      map[int]string{401: "Authentication required", 403: "Super-admin required; a missing or stale proof answers step_up_required in the stepUpResponse shape", 404: "delivery_not_found", 409: "delivery_not_retryable; status names the stored delivery state", 500: "Delivery store unavailable", 503: "server_draining or webhooks unavailable"},
 		},
 		// Auth + identity. Every route that mints a credential answers the
 		// session alone (AuthSessionResponse); the identity view with its
 		// org tree is GET /api/auth/me's (AuthMeResponse).
-		"POST /api/auth/login":                  {request: loginReq{}, response: AuthSessionResponse{}},
-		"POST /api/auth/register":               {request: registerReq{}, response: AuthSessionResponse{}},
+		"POST /api/auth/login": {request: loginReq{}, response: AuthSessionResponse{}, challenge: true, signIn: true},
+		"POST /api/auth/mfa/verify": {
+			request: verifyFactorRequest{}, linkAnswer: true, response: AuthSessionResponse{}, credentialAct: true, replayReceipt: true, challenge: true,
+			description: "Answer an offered challenge using its ticket, method and factor_id. code is required unless method is link, where it must be omitted: for link, omit code and open authorize_url in the same browser. An optional local next path resumes the browser sign-in. Native clients set desktop=1 and a loopback next URL, open authorize_url in the system browser and redeem the returned ticket at /api/auth/desktop/exchange. A further challenge issues no session. A replay of the final recovery code can return a receipt only.",
+			errors:      verifyErrors,
+		},
+		"POST /api/auth/mfa/email-otp": {
+			request: emailOTPRequest{}, response: auth.EmailOTPSent{}, responseStatus: http.StatusAccepted, errors: emailOTPErrors,
+			description: "Email a code for a sign-in challenge that offers the mailbox (method email_otp, factor_id mailbox); the ticket is the credential. Answer it at /api/auth/mfa/verify with method email_otp. A code has 8 digits and lives 10 minutes, never past its challenge. A challenge emails at most 3 codes at least 60 seconds apart and an account at most 10 per hour; a new code replaces the previous one. resend_after is when another code may be asked for, absent when this was the challenge's last code or no other could be asked for before this one expires. Wrong answers spend the challenge's attempts like every method's.",
+		},
+		"POST /api/me/mfa/step-up/email-otp": {
+			request: emailOTPRequest{}, response: auth.EmailOTPSent{}, responseStatus: http.StatusAccepted, errors: stepEmailOTPErrors,
+			description: "Email a code for this session's requirement step-up whose challenge offers the mailbox; answer it at /api/me/mfa/step-up/verify with method email_otp. Only an interactive session's access token may ask. Limits and resend_after as for /api/auth/mfa/email-otp.",
+		},
+		"POST /api/me/mfa/step-up/verify": {
+			request: verifyFactorRequest{}, response: AuthSessionResponse{}, linkAnswer: true, credentialAct: true, replayReceipt: true, errors: verifyErrors,
+			description: "Verify an offered proof on the initiating session. code is required unless method is link, where it must be omitted. A link returns an authorization URL. A further challenge replaces the ticket. Success replaces the session without executing the original action. Review it before resubmitting. Never automatically repeat a lost answer.",
+		},
+		"GET /api/me/mfa/policy":                     {response: mfa.Guidance{}, errors: policyErrors, description: "Read personal MFA requirements, registration options and deadlines, including on a restricted session."},
+		"GET /api/admin/mfa/policy":                  readPolicy,
+		"PUT /api/admin/mfa/policy":                  writePolicy,
+		"GET /api/orgs/{id}/mfa/policy":              readPolicy,
+		"PUT /api/orgs/{id}/mfa/policy":              writePolicy,
+		"GET /api/teams/{id}/mfa/policy":             readPolicy,
+		"PUT /api/teams/{id}/mfa/policy":             writePolicy,
+		"GET /api/admin/users/{id}/mfa/exemption":    {response: mfa.ExemptionView{}, errors: policyErrors, description: "Read a user's MFA exemption."},
+		"PUT /api/admin/users/{id}/mfa/exemption":    {request: mfa.ExemptionChange{}, response: mfa.ExemptionView{}, errors: policyErrors, credentialAct: true, description: "Grant a different user a time-limited exemption with a reason."},
+		"DELETE /api/admin/users/{id}/mfa/exemption": {responseStatus: 204, errors: policyErrors, credentialAct: true, description: "Revoke a different user's exemption.", query: []queryParam{{name: "revision", description: "Required current revision of the exemption.", schemaType: "integer"}}},
+		"GET /api/admin/mfa/inventory": {
+			response: factorInventoryResponse{}, description: "Super-admin only. Count enrolled factors and active recovery batches by method, algorithm and class.",
+			errors: map[int]string{401: "Authentication required", 403: "Super-admin required"},
+		},
+		"GET /api/me/mfa": {response: factorListResponse{}, description: "List enrolled factors and unusable records. A readable recovery batch protected by an earlier key requests regeneration. No seeds, key identifiers or codes are returned."},
+		"POST /api/me/mfa/totp/begin": {
+			response: beginFactorResponse{}, errors: enrolErrors, description: "Begin TOTP enrollment with a fresh session proof. Display the URI once. Keep the id and ticket for confirmation before expiry. A classical TLS key exchange adds transport_warning.",
+		},
+		"POST /api/me/mfa/totp/finish": {
+			request: enrollFactorRequest{}, response: factorResponse{}, credentialAct: true, errors: enrolErrors,
+			description: "Confirm the enrollment by id, ticket and code. First enrollment replaces the session and issues recovery codes once, with transport_warning over classical TLS. A replay returns a receipt only.",
+		},
+		"GET /api/me/sso/{provider}/link/start": {
+			errors:      map[int]string{http.StatusConflict: credentialLimit},
+			description: "Start connecting an SSO identity to this account: redirects to the provider, whose callback returns to the account settings with sso_linked, or sso_link_error (already_linked, credential_limit, failed).",
+		},
+		"POST /api/me/mfa/recovery": {
+			response: factorResponse{}, credentialAct: true, errors: factorErrors, description: "Invalidate the previous recovery batch and display the replacement codes once, with transport_warning over classical TLS.",
+		},
+		"DELETE /api/me/mfa/factors/{id}": {
+			response: factorResponse{}, credentialAct: true, errors: factorErrors, description: "Remove a factor on a fresh account security proof. Removing the last factor replaces the session.",
+		},
+		"POST /api/admin/users/{id}/sessions/revoke-all": {
+			response: ActReceipt{}, credentialAct: true, description: "Super-admin only. Revoke another account's sessions under a fresh platform proof.",
+			errors: map[int]string{409: "credential_change_busy"},
+		},
+		// An invited registration joins a team whose requirement the fresh
+		// account's password and mailbox can meet: it is challenged like a
+		// sign-in. The fresh account holds the password and the mailbox
+		// alone, and where the gate asks, the mailbox answers, so it is
+		// never refused mfa_policy_not_met.
+		"POST /api/auth/register":               {request: registerReq{}, response: AuthSessionResponse{}, challenge: true},
 		"POST /api/auth/refresh":                {response: AuthSessionResponse{}},
-		"POST /api/auth/password/change":        {request: changePasswordReq{}, response: AuthSessionResponse{}},
-		"POST /api/auth/password/reset/confirm": {request: passwordResetConfirmReq{}, response: AuthSessionResponse{}},
-		"POST /api/auth/desktop/exchange":       {request: desktopExchangeReq{}, response: AuthSessionResponse{}},
-		"POST /api/me/password":                 {request: changeMyPasswordReq{}, response: AuthSessionResponse{}},
+		"POST /api/auth/password/change":        {request: changePasswordReq{}, response: AuthSessionResponse{}, credentialAct: true, replayReceipt: true, challenge: true, signIn: true},
+		"POST /api/auth/password/reset/confirm": {request: passwordResetConfirmReq{}, response: AuthSessionResponse{}, credentialAct: true, replayReceipt: true, challenge: true, signIn: true},
+		"POST /api/auth/desktop/exchange":       {request: desktopExchangeReq{}, response: AuthSessionResponse{}, challenge: true, signIn: true},
+		"POST /api/me/password":                 {request: changeMyPasswordReq{}, response: AuthSessionResponse{}, credentialAct: true, replayReceipt: true, challenge: true, signIn: true},
 		"POST /api/me/email": {request: requestMyEmailChangeReq{}, response: emailChangePendingResponse{}, responseStatus: 202,
 			description: "Asks for the caller's account to move to new_email: the current password proves the request, a one-shot link sent to new_email (valid 60 minutes) proves the address. Nothing changes until POST /api/auth/email/confirm redeems it; a new request replaces the pending one.",
 			errors:      map[int]string{400: "invalid_email, email_unchanged", 401: "Wrong current password, or the credential is refused", 403: "A personal access token cannot change the account email", 409: "email_taken, password_required (an SSO-only account sets a password first), email_delivery_unavailable (no mailer), email_declared_by_operator", 429: "The proof is throttled like a sign-in"}},
@@ -257,11 +366,8 @@ func routeSchemas() map[string]routeOp {
 
 		// Personal access tokens (the CLI mints/lists these).
 		"POST /api/me/tokens": {
-			request: createPATReq{},
-			response: struct {
-				PAT   pat.Token `json:"pat"`
-				Token string    `json:"token"`
-			}{},
+			request: createPATReq{}, response: patCreatedView{}, responseStatus: http.StatusCreated,
+			credentialAct: true, replayReceipt: true,
 		},
 		"GET /api/me/tokens": {
 			response: struct {
@@ -274,6 +380,20 @@ func routeSchemas() map[string]routeOp {
 				schemaType:  "boolean",
 			}},
 		},
+		"GET /api/me/devices": {
+			response:    deviceListResponse{},
+			description: "List the account's remembered devices: public id, created, last-seen and expiry times, and the last network and user agent. Expired records are omitted; the cookie token is never returned.",
+		},
+		"DELETE /api/me/devices": {
+			responseStatus: http.StatusNoContent,
+			description:    "Revoke every remembered device of the account. The presented browser cookie is forgotten; a later full sign-in that proves a held factor remembers its device again.",
+			errors:         map[int]string{401: "Authentication required"},
+		},
+		"DELETE /api/me/devices/{id}": {
+			responseStatus: http.StatusNoContent,
+			description:    "Revoke one remembered device of the account by its public id.",
+			errors:         map[int]string{401: "Authentication required"},
+		},
 		"DELETE /api/me/tokens/{token_id}": {
 			response:    patRevokedView{},
 			description: "Revoke a token. 204 when the revoke ended nothing; 200 naming the pending invitations the token had emailed (ADR-174), now revoked, with invitations_error when the sweep could not take every one out — re-issuing the revoke finishes it.",
@@ -281,14 +401,15 @@ func routeSchemas() map[string]routeOp {
 		},
 		"POST /api/me/tokens/{token_id}/regenerate": {
 			response: patRegeneratedView{}, responseStatus: http.StatusCreated,
+			credentialAct: true, replayReceipt: true,
 			description: "Replace a token by a new one with the same name, team pin and expiry instant (clamped to ITERION_PAT_MAX_TTL), its plaintext shown once, then revoke the replaced token as DELETE does: the pending invitations it emailed end and are named. Owner only, from a session (a personal access token is refused 403). The replacement is minted first: when the revoke then fails, the answer still carries the replacement, with revoke_error saying the replaced token still authenticates.",
 			errors: map[int]string{
 				http.StatusNotFound: "No such token",
-				http.StatusConflict: "The token is revoked (pat_revoked — also when another call retired it during this regenerate: the replacement is then revoked and nothing is handed over) or expired (pat_expired), pins no team while the caller is not a super-admin (pat_unpinned), or is pinned to a team its owner holds no membership in (pat_pin_unreachable)",
+				http.StatusConflict: "The token is revoked (pat_revoked — also when another call retired it during this regenerate: the replacement is then revoked and nothing is handed over), expired (pat_expired), suspended by the account (pat_disabled, enable it first), pins no team while the caller is not a super-admin (pat_unpinned), or is pinned to a team its owner holds no membership in (pat_pin_unreachable)",
 			},
 		},
 		"POST /api/me/tokens/{token_id}/disable": {
-			response:    pat.Token{},
+			response: patStateView{}, credentialAct: true,
 			description: "Suspend a token: it authenticates nothing and the invitations it emailed are refused at accept until it is enabled — they are not swept. Idempotent: a disabled token keeps its first instant. Owner or super-admin.",
 			errors: map[int]string{
 				http.StatusNotFound: "No such token",
@@ -296,7 +417,7 @@ func routeSchemas() map[string]routeOp {
 			},
 		},
 		"POST /api/me/tokens/{token_id}/enable": {
-			response:    pat.Token{},
+			response: patStateView{}, credentialAct: true, replayReceipt: true,
 			description: "Lift a disable: the token authenticates again and the invitations it emailed stand again. Owner only, from a session (a personal access token is refused 403). Idempotent.",
 			errors: map[int]string{
 				http.StatusNotFound: "No such token",
@@ -350,7 +471,11 @@ func routeSchemas() map[string]routeOp {
 			}{},
 		},
 		"GET /api/admin/users/{id}":   {response: adminUserDetailView{}},
-		"PATCH /api/admin/users/{id}": {request: adminUpdateUserReq{}, response: UserView{}},
+		"PATCH /api/admin/users/{id}": {request: adminUpdateUserReq{}, response: adminUpdatedUserView{}, credentialAct: true, replayReceipt: true},
+		"POST /api/admin/users/{id}/reset-password": {
+			response: adminResetPasswordResponse{}, credentialAct: true, replayReceipt: true,
+			description: "Issue a temporary password once. An exact replay confirms the reset without returning the password.",
+		},
 		"POST /api/admin/users/{id}/erase": {
 			response:    adminEraseUserResponse{},
 			description: "Erase an account by anonymization (GDPR art. 17): the row keeps its id under an erased-<id>@erased.invalid marker with status `erased`; name, password, GitHub orgs, SSO links, memberships, pending invitations, sessions, personal access tokens and push subscriptions go; the audit rows naming the account lose their IP, user agent and address (the invitation rows addressed to it lose the address); the account's personal org is scheduled for the nightly purge. Idempotent: a second call answers 200 with already_erased. Refused on the caller's own account (422 self_erasure) and when the account is the last owner of a shared org (409 last_org_owner).",
@@ -932,7 +1057,10 @@ func (g *schemaGen) collectFields(t reflect.Type, props map[string]any, required
 		}
 		props[name] = g.schemaForType(f.Type)
 		// Required = no omitempty and not a pointer (pointers are optional).
-		if !strings.Contains(opts, "omitempty") && f.Type.Kind() != reflect.Pointer {
+		// A field tagged openapi:"optional" is optional in the generated
+		// schema alone: the wire type keeps emitting it on the answers that
+		// resolve it, and omits it only on the refusals that cannot.
+		if !strings.Contains(opts, "omitempty") && f.Type.Kind() != reflect.Pointer && f.Tag.Get("openapi") != "optional" {
 			*required = append(*required, name)
 		}
 	}

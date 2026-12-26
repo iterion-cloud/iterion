@@ -162,6 +162,10 @@ func (s *Server) resumeDueRetry(ctx context.Context, retryStore store.RunRetrySt
 	run, lerr := s.cfg.Store.LoadRun(runCtx, ref.ID)
 	if lerr != nil {
 		s.warnf("retry sweeper: run %s: cannot read the run doc before resuming its retry (%v) — its trust is unknown, so admission defers it to a later pass", ref.ID, lerr)
+	} else if run != nil && len(run.PendingModelEffects) != 0 {
+		s.disarmRetry(runCtx, retryStore, ref,
+			"auto-retry abandoned: a model effect has no durable continuation (AMBIGUOUS_EFFECT)")
+		return
 	} else if run != nil && run.FailureCode == store.FailureDLQParked {
 		s.disarmRetry(runCtx, retryStore, ref,
 			"auto-retry abandoned: the run is parked on the DLQ (DLQ_PARKED) — its armed retry was stale; only an operator's resume (iterion remote runs resume) wakes it")

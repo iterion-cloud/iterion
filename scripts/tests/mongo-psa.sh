@@ -9,7 +9,9 @@
 # on that network (the members' host names resolve only there):
 #   1. healthy phase: ITERION_TEST_MONGO_PSA_URI + _SECONDARY_URI — the tests
 #      stop the secondary's replication themselves (failpoint stopReplProducer);
-#   2. degraded phase: the secondary stopped and the primary restarted into a
+#   2. election phase: the old primary is stopped before replication
+#      restarts, then rejoins after the new primary proves rollback;
+#   3. degraded phase: the secondary stopped and the primary restarted into a
 #      new term, so no majority read answers: ITERION_TEST_MONGO_PSA_DEGRADED_URI.
 # Every name carries this run's suffix, so two runs never meet; on exit the
 # run removes, by exact name, only the containers and the network it
@@ -40,7 +42,13 @@ cleanup() {
 	case "$work" in
 	"$tmp_root"/iterion-psa.?*)
 		if [ -d "$work" ] && [ ! -L "$work" ] && [ "$(cd "$work" && pwd -P)" = "$work" ]; then
-			rm -rf -- "$work"
+			# Only the package binaries we created can live here. Leave an
+			# unexpected file and its directory for inspection.
+			for pkg in "${pkgs[@]}"; do
+				bin="$work/$(basename "$pkg").test"
+				if [ -f "$bin" ]; then unlink "$bin"; fi
+			done
+			rmdir "$work" || true
 		else
 			echo "mongo-psa: work dir $work is not the one this run made; left in place" >&2
 		fi
@@ -51,9 +59,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
-healthy_tests='^(TestPinsOnAPSASetWithoutItsSecondary|TestSchemaMigrations_ASwapNoMajorityAcknowledgesIsRefusedInTime|TestASealingApplyWithoutAMajorityArmsNoServer)$'
+healthy_tests='^(TestPinsOnAPSASetWithoutItsSecondary|TestSchemaMigrations_ASwapNoMajorityAcknowledgesIsRefusedInTime|TestASealingApplyWithoutAMajorityArmsNoServer|TestW701RoleSnapshotMustReachAMajority|TestStepUpOnPSA|TestW2402PolicyOnPSA|TestW2403AccessRemovalsOnPSA|TestW2801RosterRemovalsOnPSA|TestW2804ScopedRoleWriteDuringAdminAct|TestW146W2600PinnedInvitationUsesTheWholeProofAndCurrentRow|TestW237W404W502W803W901W1201RolesDuringInterruptedRollout)$'
 degraded_tests='^(TestAPinnedBootOnADegradedPSASetAnswers|TestTheReportAnswersOnADegradedPSASet|TestAnArmedFleetArmsOnAPrimaryWithoutItsMajority)$'
-pkgs=(./pkg/secrets/keyagreement ./pkg/store/mongo ./pkg/auth/passwordseal ./cmd/iterion)
+pkgs=(./pkg/secrets/keyagreement ./pkg/store/mongo ./pkg/server ./pkg/auth/passwordseal ./cmd/iterion)
 
 for pkg in "${pkgs[@]}"; do
 	(cd "$root" && CGO_ENABLED=0 go test -mod=vendor -c -o "$work/$(basename "$pkg").test" "$pkg")
@@ -76,7 +84,7 @@ primary_of() {
 		sleep 2
 	done
 	echo "mongo-psa: $1 is not PRIMARY after 60 s" >&2
-	docker exec "$1" mongosh --quiet --eval 'printjson(rs.status())' >&2 || true
+	docker exec "$1" mongosh --quiet --eval 'rs.status().members.map(m => m.stateStr)' >&2 || true
 	return 1
 }
 
@@ -119,6 +127,43 @@ rc=0
 run_phase "$healthy_tests" \
 	-e "ITERION_TEST_MONGO_PSA_URI=mongodb://$p:27017,$s:27017/?replicaSet=psa" \
 	-e "ITERION_TEST_MONGO_PSA_SECONDARY_URI=mongodb://$s:27017/?directConnection=true" || rc=1
+
+# Only this script can elect a node: no production binary or test receives
+# Docker access. The election test exchanges empty markers inside its own
+# throwaway container. The markers never contain application data.
+election=iterion-psa-election-$suffix
+await_marker() {
+	for _ in $(seq 1 90); do
+		if docker exec "$election" test -f "/tmp/$1" >/dev/null 2>&1; then
+			return 0
+		fi
+		if [ "$(docker inspect -f '{{.State.Status}}' "$election")" = "exited" ]; then
+			break
+		fi
+		sleep 1
+	done
+	echo "mongo-psa: election test stopped before $1" >&2
+	return 1
+}
+docker create --network "$net" --name "$election" -v "$work/mongo.test:/t:ro" \
+	-e "ITERION_TEST_MONGO_PSA_URI=mongodb://$p:27017,$s:27017/?replicaSet=psa" \
+	-e "ITERION_TEST_MONGO_PSA_SECONDARY_URI=mongodb://$s:27017/?directConnection=true" \
+	-e ITERION_TEST_MONGO_PSA_ELECTION=1 -e GOMAXPROCS=8 -e HOME=/tmp -e TMPDIR=/tmp \
+	alpine:latest /t -test.v -test.count=1 -test.timeout=7m -test.run '^TestW2403W2603W2801RemovalElection$' >/dev/null
+created_containers+=("$election")
+docker start -a "$election" &
+test_pid=$!
+await_marker primary-applied
+docker stop --time 2 "$p" >/dev/null
+docker exec "$s" mongosh --quiet --eval 'db.adminCommand({configureFailPoint:"stopReplProducer",mode:"off"})' >/dev/null
+primary_of "$s"
+docker exec "$election" touch /tmp/secondary-elected
+await_marker rollback-confirmed
+docker start "$p" >/dev/null
+primary_of "$p"
+docker exec "$election" touch /tmp/replication-restored
+wait "$test_pid" || rc=1
+if [ "$(docker wait "$election")" != 0 ]; then rc=1; fi
 
 docker stop "$s" >/dev/null
 docker restart "$p" >/dev/null

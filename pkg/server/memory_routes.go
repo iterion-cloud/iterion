@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -234,13 +235,25 @@ func (s *Server) handleMemoryWriteDoc(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "read body: %v", err)
 		return
 	}
-	meta, err := s.memoryStore().WriteDocument(r.Context(), ref, knowledge.DocumentInput{Path: path, Content: body, UpdatedBy: identityActor(r)})
+	var meta knowledge.DocumentMeta
+	replayed, err := s.memoryMutation(r.Context(), ref, "memory.global_write", []string{path}, func(ctx context.Context) error {
+		var err error
+		meta, err = s.memoryStore().WriteDocument(ctx, ref, knowledge.DocumentInput{Path: path, Content: body, UpdatedBy: identityActor(r)})
+		return err
+	})
 	if err != nil {
-		httpError(w, memoryMutationStatus(err, http.StatusUnprocessableEntity), "%s", err.Error())
+		s.memoryMutationError(w, r, err, http.StatusUnprocessableEntity)
+		return
+	}
+	if replayed {
+		writeJSON(w, map[string]any{"act_id": auth.ActID(r.Context()), "replayed": true})
 		return
 	}
 	s.auditGlobalMemoryMutation(r, ref, "memory.global_write", path)
-	writeJSON(w, meta)
+	writeJSON(w, struct {
+		knowledge.DocumentMeta
+		ActID string `json:"act_id,omitempty"`
+	}{meta, auth.ActID(r.Context())})
 }
 
 func (s *Server) handleMemoryDeleteDoc(w http.ResponseWriter, r *http.Request) {
@@ -257,11 +270,16 @@ func (s *Server) handleMemoryDeleteDoc(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := s.memoryStore().DeleteDocument(r.Context(), ref, path); err != nil {
-		httpError(w, memoryMutationStatus(err, http.StatusInternalServerError), "%s", err.Error())
+	replayed, err := s.memoryMutation(r.Context(), ref, "memory.global_delete", []string{path}, func(ctx context.Context) error {
+		return s.memoryStore().DeleteDocument(ctx, ref, path)
+	})
+	if err != nil {
+		s.memoryMutationError(w, r, err, http.StatusInternalServerError)
 		return
 	}
-	s.auditGlobalMemoryMutation(r, ref, "memory.global_delete", path)
+	if !replayed {
+		s.auditGlobalMemoryMutation(r, ref, "memory.global_delete", path)
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -292,13 +310,76 @@ func (s *Server) handleMemoryImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	strategy := knowledge.ImportStrategy(r.URL.Query().Get("strategy"))
-	sum, err := knowledge.ImportSpace(r.Context(), s.memoryStore(), ref, r.Body, strategy)
+	if strategy == "" {
+		strategy = knowledge.ImportSkip
+	}
+	store := s.memoryStore()
+	wrote := false
+	sum, err := knowledge.ImportSpaceWithWriter(r.Context(), store, ref, r.Body, strategy, func(ctx context.Context, index int, source string, in knowledge.DocumentInput) error {
+		if s.memoryNeedsStanding(ctx, ref) {
+			var err error
+			ctx, err = auth.DocumentActID(ctx, index)
+			if err != nil {
+				return memoryAdmissionError{err}
+			}
+		}
+		replayed, err := s.memoryMutation(ctx, ref, "memory.global_import", []string{source, string(strategy)}, func(tx context.Context) error {
+			_, err := store.WriteDocument(tx, ref, in)
+			return err
+		})
+		if err == nil && !replayed {
+			wrote = true
+		}
+		return err
+	})
+	if wrote {
+		s.auditGlobalMemoryMutation(r, ref, "memory.global_import", "")
+	}
 	if err != nil {
-		httpError(w, memoryMutationStatus(err, http.StatusUnprocessableEntity), "%s", err.Error())
+		s.memoryMutationError(w, r, err, http.StatusUnprocessableEntity)
 		return
 	}
-	s.auditGlobalMemoryMutation(r, ref, "memory.global_import", "")
 	writeJSON(w, sum)
+}
+
+// Every authenticated global mutation is a platform act. Only local
+// studio writes and tenant-scoped spaces take the ordinary store path.
+func (s *Server) memoryNeedsStanding(ctx context.Context, ref knowledge.SpaceRef) bool {
+	actor, _ := auth.FromContext(ctx)
+	return ref.Visibility == knowledge.VisibilityGlobal && s.authSvc != nil && actor.Credential != auth.CredentialDevMode
+}
+
+type memoryAdmissionError struct{ error }
+
+// Keep the document out of the act's public binding. Use its archive path
+// and strategy, which do not change as a retry encounters prior writes.
+func (s *Server) memoryMutation(ctx context.Context, ref knowledge.SpaceRef, kind string, inputs []string, fn func(context.Context) error) (bool, error) {
+	if !s.memoryNeedsStanding(ctx, ref) {
+		return false, fn(ctx)
+	}
+	actor, _ := auth.FromContext(ctx)
+	var storeErr error
+	replayed, err := s.authSvc.StandingWrite(ctx, actor, kind, append([]string{ref.ID()}, inputs...), func(w auth.Write) error {
+		storeErr = fn(w.Context())
+		return storeErr
+	})
+	if err != nil && (storeErr == nil || !errors.Is(err, storeErr)) {
+		return false, memoryAdmissionError{err}
+	}
+	return replayed, err
+}
+
+func (s *Server) memoryMutationError(w http.ResponseWriter, r *http.Request, err error, fallback int) {
+	var refused memoryAdmissionError
+	var tooLarge *http.MaxBytesError
+	switch {
+	case errors.As(err, &refused):
+		s.authError(w, r, refused.error)
+	case errors.As(err, &tooLarge):
+		httpError(w, http.StatusRequestEntityTooLarge, "request body exceeds %d bytes", tooLarge.Limit)
+	default:
+		httpError(w, memoryMutationStatus(err, fallback), "%s", err.Error())
+	}
 }
 
 // memoryMutationStatus maps a store refusal to its HTTP status, keeping each

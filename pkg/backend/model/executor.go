@@ -75,6 +75,12 @@ type ClawExecutor struct {
 	cursors         map[string]*ir.CursorDef
 	imageAttachs    map[string]bool // names of image-typed attachments declared in the workflow
 	vars            map[string]any
+	// values is the numeric contract the run read vars under (ADR-181 P9c),
+	// pushed beside them (SetVarsUnder): a route's `when:` gate evaluates in
+	// its mode, at dispatch and at every reader of the chain dispatch walks
+	// (chainReading). The zero value is the legacy contract, the reading of
+	// an executor no run pushed a contract to.
+	values ir.ValueContract
 	// varTypes are the declared types of the workflow's vars, the ones a
 	// launch value is read at before the engine's own reading arrives
 	// (SetLaunchVars). A name absent here is no var of the workflow.
@@ -1060,8 +1066,13 @@ func (e *ClawExecutor) bindInboxDrain(ctx context.Context) func() []string {
 		// same cadence claw's consumeAndDrainInbox keeps. Without this,
 		// claude_code/pi messages park at "delivered" forever and the
 		// studio chat never shows them consumed.
-		hook.Consume(ctx)
-		return hook.Drain(ctx)
+		// The bridge is frozen (ADR-178) and keeps its contract: a failed
+		// acknowledgement stays pending in the hook for the next call, a
+		// partial drain still returns what it delivered, and a row the
+		// drain could not deliver stays queued for the next hook boundary.
+		_ = hook.Consume(ctx)
+		texts, _ := hook.Drain(ctx)
+		return texts
 	}
 }
 
@@ -1340,12 +1351,37 @@ func (e *ClawExecutor) ensureHostSecretFiles() error {
 // document would be decoded a second time, a `$` in an expanded string
 // expanded again).
 func (e *ClawExecutor) SetVars(vars map[string]any) {
+	e.mergeVars(vars)
+}
+
+// mergeVars merges vars into the executor's map: the one merge SetVars and
+// SetVarsUnder share.
+func (e *ClawExecutor) mergeVars(vars map[string]any) {
 	if e.vars == nil {
 		e.vars = make(map[string]any, len(vars))
 	}
 	for k, v := range vars {
 		e.vars[k] = v
 	}
+}
+
+// SetVarsUnder is SetVars with the numeric contract the run read vars under
+// (delegate.RunValueContract, the engine's pushExecutorVars): the contract
+// replaces the one the executor held, and the vars merge as SetVars merges
+// them. A route's `when:` gate then evaluates in the contract's mode — at
+// dispatch (fallbackWhenActive), at the admission seams that read the chain
+// dispatch walks (EffectiveBackendName, EffectiveFallbackBackends,
+// EffectiveToolNames) and in the view the executor reports
+// (CredentialRouteView) — so an Exact run's gate `vars.n > 9007199254740992`
+// decides 9007199254740993 exactly, where the legacy mode cannot compare the
+// json.Number the run holds. Under the legacy contract it is SetVars, as
+// before any contract existed. Must be called before Execute.
+func (e *ClawExecutor) SetVarsUnder(values delegate.ValueContract, vars map[string]any) {
+	e.values = ir.ValueContract{}
+	if values.Exact() {
+		e.values = ir.ExactValueContract()
+	}
+	e.mergeVars(vars)
 }
 
 // SetLaunchVars seeds the executor with a launch's RAW values, read the way

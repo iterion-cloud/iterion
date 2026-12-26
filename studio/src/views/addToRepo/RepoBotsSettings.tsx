@@ -1,5 +1,5 @@
 import { errorMessage } from "@/lib/errorHints";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "wouter";
 
@@ -20,7 +20,7 @@ import { Radio } from "@/components/ui/Radio";
 import { Select } from "@/components/ui/Select";
 import { TagInput } from "@/components/ui/TagInput";
 import { hookDeliveryAddress } from "@/lib/hookBase";
-import { splitNewLabelEntries } from "@/lib/labelFilter";
+import { formatLabelFilter, newLabelEntries } from "@/lib/labelFilter";
 import { mergeGateLabel } from "@/lib/mergeGate";
 import { hasSchedule, scheduleCronFor, triggerChips } from "@/lib/triggers";
 import { repoDetailPath } from "@/views/RepoDetail/repoKey";
@@ -81,13 +81,7 @@ export function RepoBotsSettings({
   const [draft, setDraft] = useState<RepoSettingsDraft>(FRESH_DRAFT);
   const [busy, setBusy] = useState(false);
 
-  // The posture and the label filter belong to the repo they were picked for:
-  // switching the Repository select starts the next one on the server's
-  // default posture and on its own stored filter, which is what the radios
-  // and the field then show.
-  useEffect(() => {
-    setDraft((d) => ({ ...d, gateOn: true, labelDraft: null }));
-  }, [repo]);
+  const fieldKey = useId();
 
   const plan = useRepoEnablePlan({
     teamID,
@@ -96,6 +90,7 @@ export function RepoBotsSettings({
     bots: repoBots,
     selectedBots,
     draft,
+    onDraftChange: setDraft,
   });
 
   // Loading the repo list reports into the tab's shared banner and, like the
@@ -224,7 +219,11 @@ export function RepoBotsSettings({
         <Select
           id="forge-repo-pick"
           value={repo}
-          onChange={(e) => setRepo(e.target.value)}
+          onChange={(e) => {
+            setRepo(e.target.value);
+            // Gate and labels, including pending text, belong to one repo.
+            setDraft((d) => ({ ...FRESH_DRAFT, crons: d.crons }));
+          }}
         >
           <option value="">Select a repository…</option>
           {repos.map((r) => (
@@ -306,13 +305,24 @@ export function RepoBotsSettings({
         draft={draft}
         onDraftChange={setDraft}
         busy={busy}
-        fieldKey={conn.id}
+        fieldKey={fieldKey}
       />
 
-      <div className="flex items-center gap-2">
+      <div
+        className="flex items-center gap-2"
+        // A new chip can wrap, moving the buttons out from under the pointer
+        // between mousedown and mouseup. Commit on click instead.
+        onMouseDown={(e) => {
+          if (draft.labelText) e.preventDefault();
+        }}
+      >
         <Button
           variant="primary"
-          onClick={() => void enable()}
+          onClick={(e) => {
+            // Commit for a possible retry. The plan already includes the text.
+            if (draft.labelText) e.currentTarget.focus();
+            void enable();
+          }}
           // Without a fresh preview the panel names no address and offers no
           // posture: provisioning from that state would register an address,
           // and pin a posture, the operator never saw.
@@ -533,44 +543,49 @@ export function RepoSettingsFields({
             Start only on these issue labels
           </label>
           <TagInput
-            // The input's own uncommitted text belongs to the repo it was
-            // typed for, like the list it would join.
+            // Reset the editing session (including selection and composition).
             key={repo}
             id={labelFilterID}
             value={plan.shownLabels}
-            // A text holding several labels is read as the list it is.
-            onChange={(next) =>
-              onDraftChange((d) => ({
-                ...d,
-                labelDraft: splitNewLabelEntries(plan.shownLabels, next),
-              }))
-            }
+            onChange={(next) => onDraftChange((d) => ({ ...d, labelDraft: next }))}
             placeholder="Add a label…"
             disabled={busy}
-            // The cap bounds ONE committed text, which may be a whole pasted
-            // list: at the widget's default of 64 a long label, or the end
-            // of a pasted list, would be cut with nothing said — and a cut
-            // entry never matches its label. A text past this cap still is.
-            maxTagLength={4096}
+            pending={{
+              text: draft.labelText,
+              onChange: (labelText) => onDraftChange((d) => ({ ...d, labelText })),
+            }}
+            parseAdditions={newLabelEntries}
+            removeOnBackspace={false}
           />
           <p className="mt-1 text-caption text-fg-muted">
             Separate labels with Enter or a comma. Empty = any issue label the bots declare
-            starts them. Pull requests and commands are not filtered.
+            starts them. A bare * allows all labels. Pull requests and commands are not filtered.
+            {plan.integrationsReady && conn.provider !== "gitlab" && existing?.auto_implement_on_open &&
+              " The implementer can also start on issue open without a matching label."}
           </p>
-          {plan.integrationsReady && plan.storedLabels.length > 0 && (
-            // The list the repo holds stays named while the field is edited,
-            // with what Enable does to it — clearing it widens dispatch. Named
-            // from a settled read only, like every stored fact in this panel.
-            <p className="mt-1 text-xs text-fg-muted">
-              Label filter on this repo:{" "}
-              <span className="font-mono">{plan.storedLabels.join(", ")}</span>
-              {plan.labelChangeEffect}
-            </p>
-          )}
+          {/* Reserve both lines through a refetch as well as a chip commit. */}
+          <div className="mt-1 min-h-[2lh] text-xs text-fg-muted">
+            {!plan.integrationsReady && !integrationsError && (
+              <p>Label filter: checking whether this repo already holds one…</p>
+            )}
+            {plan.integrationsReady && plan.storedLabels.length > 0 && (
+              // Name the stored list and the effect of clearing it only
+              // while the read is settled.
+              <p>
+                {existing?.label_allowlist_on_enable
+                  ? "No active label filter. Saved filter for Enable: "
+                  : "Label filter on this repo: "}
+                <span className="font-mono [overflow-wrap:anywhere]">
+                  {formatLabelFilter(plan.storedLabels)}
+                </span>
+                <span className="block">{plan.labelChangeEffect || " — Enable keeps it."}</span>
+              </p>
+            )}
+          </div>
         </div>
       )}
 
-      {repo !== "" && !plan.integrationsReady && !integrationsError && (
+      {repo !== "" && !plan.offersLabelFilter && !integrationsError && (
         <div className="text-xs text-fg-muted">
           Label filter: checking whether this repo already holds one…
         </div>

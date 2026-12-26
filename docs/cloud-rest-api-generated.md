@@ -91,6 +91,9 @@ by `board_cloud_routes.go`, `board_forge.go`, `local_secrets_routes.go`, `mcp_bo
 | `GET` | `/api/admin/llm/pools` | platform admin | yes |
 | `POST` | `/api/admin/llm/pools` | platform admin | yes |
 | `POST` | `/api/admin/llm/pools/sync` | platform admin | yes |
+| `GET` | `/api/admin/mfa/inventory` | platform admin | yes |
+| `GET` | `/api/admin/mfa/policy` | platform admin | yes |
+| `PUT` | `/api/admin/mfa/policy` | platform admin | yes |
 | `GET` | `/api/admin/orgs` | platform admin | yes |
 | `POST` | `/api/admin/orgs` | platform admin | yes |
 | `DELETE` | `/api/admin/orgs/{id}` | platform admin | yes |
@@ -131,7 +134,11 @@ by `board_cloud_routes.go`, `board_forge.go`, `local_secrets_routes.go`, `mcp_bo
 | `GET` | `/api/admin/users/{id}` | platform admin | yes |
 | `PATCH` | `/api/admin/users/{id}` | platform admin | yes |
 | `POST` | `/api/admin/users/{id}/erase` | platform admin | yes |
+| `DELETE` | `/api/admin/users/{id}/mfa/exemption` | platform admin | yes |
+| `GET` | `/api/admin/users/{id}/mfa/exemption` | platform admin | yes |
+| `PUT` | `/api/admin/users/{id}/mfa/exemption` | platform admin | yes |
 | `POST` | `/api/admin/users/{id}/reset-password` | platform admin | yes |
+| `POST` | `/api/admin/users/{id}/sessions/revoke-all` | platform admin | yes |
 
 ## `/api/api` family
 
@@ -164,13 +171,15 @@ by `board_cloud_routes.go`, `board_forge.go`, `local_secrets_routes.go`, `mcp_bo
 |---|---|---|---|
 | `POST` | `/api/auth/desktop/exchange` | open | yes |
 | `POST` | `/api/auth/email/confirm` | open | yes |
-| `POST` | `/api/auth/invitations/accept` | open | yes |
+| `POST` | `/api/auth/invitations/accept` | session | yes |
 | `GET` | `/api/auth/invitations/lookup` | open | yes |
 | `POST` | `/api/auth/login` | open | yes |
 | `POST` | `/api/auth/logout` | open | yes |
 | `GET` | `/api/auth/me` | session | yes |
 | `POST` | `/api/auth/me/org/{org_id}` | session | yes |
 | `POST` | `/api/auth/me/team/{team_id}` | session | yes |
+| `POST` | `/api/auth/mfa/email-otp` | open | yes |
+| `POST` | `/api/auth/mfa/verify` | open | yes |
 | `GET` | `/api/auth/oidc/github/callback/orgs` | open | yes |
 | `GET` | `/api/auth/oidc/{provider}/callback` | open | yes |
 | `GET` | `/api/auth/oidc/{provider}/start` | open | yes |
@@ -366,9 +375,20 @@ by `board_cloud_routes.go`, `board_forge.go`, `local_secrets_routes.go`, `mcp_bo
 | `POST` | `/api/me/api-keys` | session | yes |
 | `DELETE` | `/api/me/api-keys/{key_id}` | session | yes |
 | `PATCH` | `/api/me/api-keys/{key_id}` | session | yes |
+| `DELETE` | `/api/me/devices` | session | yes |
+| `GET` | `/api/me/devices` | session | yes |
+| `DELETE` | `/api/me/devices/{id}` | session | yes |
 | `POST` | `/api/me/email` | session | yes |
 | `GET` | `/api/me/github-orgs` | session | yes |
 | `GET` | `/api/me/maintenance` | session | yes |
+| `GET` | `/api/me/mfa` | session | yes |
+| `DELETE` | `/api/me/mfa/factors/{id}` | session | yes |
+| `GET` | `/api/me/mfa/policy` | session | yes |
+| `POST` | `/api/me/mfa/recovery` | session | yes |
+| `POST` | `/api/me/mfa/step-up/email-otp` | session | yes |
+| `POST` | `/api/me/mfa/step-up/verify` | session | yes |
+| `POST` | `/api/me/mfa/totp/begin` | session | yes |
+| `POST` | `/api/me/mfa/totp/finish` | session | yes |
 | `GET` | `/api/me/oauth/connections` | session | yes |
 | `DELETE` | `/api/me/oauth/{kind}` | session | yes |
 | `PATCH` | `/api/me/oauth/{kind}` | session | yes |
@@ -493,6 +513,8 @@ by `board_cloud_routes.go`, `board_forge.go`, `local_secrets_routes.go`, `mcp_bo
 | `DELETE` | `/api/orgs/{id}/members/{user_id}` | session | yes |
 | `PATCH` | `/api/orgs/{id}/members/{user_id}` | session | yes |
 | `PUT` | `/api/orgs/{id}/members/{user_id}` | session | yes |
+| `GET` | `/api/orgs/{id}/mfa/policy` | session | yes |
+| `PUT` | `/api/orgs/{id}/mfa/policy` | session | yes |
 | `GET` | `/api/orgs/{id}/oauth/connections` | session | yes |
 | `DELETE` | `/api/orgs/{id}/oauth/{kind}` | session | yes |
 | `PATCH` | `/api/orgs/{id}/oauth/{kind}` | session | yes |
@@ -815,6 +837,8 @@ by `board_cloud_routes.go`, `board_forge.go`, `local_secrets_routes.go`, `mcp_bo
 | `DELETE` | `/api/teams/{id}/members/{user_id}` | session | yes |
 | `PATCH` | `/api/teams/{id}/members/{user_id}` | session | yes |
 | `PUT` | `/api/teams/{id}/members/{user_id}` | session | yes |
+| `GET` | `/api/teams/{id}/mfa/policy` | session | yes |
+| `PUT` | `/api/teams/{id}/mfa/policy` | session | yes |
 | `GET` | `/api/teams/{id}/oauth/connections` | session | yes |
 | `DELETE` | `/api/teams/{id}/oauth/{kind}` | session | yes |
 | `PATCH` | `/api/teams/{id}/oauth/{kind}` | session | yes |

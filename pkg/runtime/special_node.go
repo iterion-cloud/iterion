@@ -84,7 +84,10 @@ func (e *Engine) execSpecialNode(
 	if e.onNodeFinished != nil {
 		e.onNodeFinished(rs.ctx, rs.runID, nodeID, output)
 	}
-	if err := e.store.SaveCheckpoint(rs.ctx, rs.runID, buildCheckpoint(rs, nodeID)); err != nil {
+	if err := e.saveOwnedCheckpoint(rs.ctx, rs.runID, buildCheckpoint(rs, nodeID)); err != nil {
+		if errors.Is(err, errCorrectionOwnershipLost) {
+			return "", err
+		}
 		e.logger.Error("failed to save checkpoint after %s %q: %v", kind, nodeID, err)
 	}
 
@@ -312,6 +315,18 @@ func (e *Engine) runSubbotNode(ctx context.Context, rs *runState, nodeID string,
 		if ctxErr := ctx.Err(); ctxErr != nil && !IsAmbiguousEffect(err) &&
 			(childStopped(err) || !retrypolicy.IsDeterministic(nodeFailureCode(err))) {
 			return nil, &SubbotStoppedError{NodeID: nodeID, Source: sn.Source, Cause: context.Cause(ctx), Child: err, ctxErr: ctxErr}
+		}
+		// A child that refused a spend ran on a figure no counter held, the
+		// parent's included: the refusal is latched on this run, as a node's
+		// own is, because the joins, the fan-out settles and the transition
+		// writers read the latch, not the code a child's error carries. The
+		// refusal is read by its sentinel, which errors.Is finds in every
+		// member of a join — a child engine's error puts its resource
+		// cleanup's failure ahead of its own end, so the first code the
+		// error carries can be the cleanup's — and by its code, the only
+		// mark a failure rebuilt from the child's record carries.
+		if errors.Is(err, errSpendRefused) || nodeFailureCode(err) == ErrCodeSpendRefused {
+			return nil, rs.refuseSpend(nodeID, fmt.Errorf("subbot %q (source %q): %w", nodeID, sn.Source, err))
 		}
 		hint := ""
 		if nodeFailureCode(err) == ErrCodeBudgetExceeded {

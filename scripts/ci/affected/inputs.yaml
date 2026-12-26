@@ -76,8 +76,8 @@ packages:
     reads: ["docs/auto-maintenance.md", "scripts/auto-maintenance-check.sh"]
     why: "tests read paths named literally in preflight_test.go"
   internal/ciguard:
-    reads: [".github/**", "scripts/**", "ci/**", "Taskfile.yml", "AGENTS.md", "docs/merge-policy.md", "docs/agents/workflow/review-and-merge.md", "docs/agents/workflow/push-to-main.md", "docs/cloud-deployment.md", "renovate.json", "Formula/**", "Cask/**", ".release-it.mjs", "**/*_test.go", "CHANGELOG.md", "charts/iterion/Chart.yaml", "internal/mdcode/testdata/committed-reading.txt", "package.json", "docker/**", "openapi.json", "pkg/sandbox/**", "studio/e2e/**", "studio/src/api/schema.ts", "**/Dockerfile", "**/Dockerfile.*", "**/Containerfile", "**/*.go", "docs/development.md", "cmd/iterion-desktop/wails.json", "pkg/store/testdata/exact-layout-d7.tsv", "pkg/backend/tool/**", "pkg/backend/model/**", "pkg/cli/**", "pkg/server/**", ".node-version", "studio/vite.config.ts", "studio/package.json", "pkg/server/static/.gitkeep", "pkg/claw/internal/testutil/**", "**/package.json", "docs/scripts/**"]
-    why: "parses the workflows, the gate map, the Taskfile, AGENTS.md, the merge-policy pages, ci/arc-runner and Formula/Cask, runs workflow run steps and scripts, walks every _test.go (native_exec_runner) and stats the paths-ignore files; plus paths named literally in e2e_shards_test.go, gate_map_test.go, light_pr_lanes_test.go, native_exec_runner_test.go, openapi_check_test.go, renovate_pins_test.go; TestEveryDockerfileVersionPinIsManagedByRenovate walks the tree from the repository root and reads every Dockerfile, Dockerfile.* and Containerfile outside renovate.json's ignorePaths, against renovate.json and go.mod; windows_lane_test walks every .go file of the main module for its file name and `//go:build` line (the Windows lane must test every file Windows compiles differently) and reads the lane's section of docs/development.md; exact_lane_test walks every .go file for its `//go:build` line and the iterion_exact lane helpers it calls (pkg/store, pkg/store/storetest), against the test:exact tasks of Taskfile.yml and scripts/ci/mongo-conformance.sh; bare_run_reads_test anchors pkg/store/, which holds ADR-181 D7's layout appendix (pkg/store/testdata/exact-layout-d7.tsv) beside its .go files; windows_lane_test.go names the packages the Windows lane does not run (windowsLaneNotPorted) and the claw test helper a lane package exits through (pkg/claw/internal/testutil), whose testdata and templates no other glob covers; reproducible_cli_test reads .node-version, the one Node both CLI recipes pin, and names studio/vite.config.ts among the dry run's trigger paths and studio/package.json and pkg/server/static/.gitkeep among the paths of the fixture repository its end-to-end test lays out (ADR-188); image_signer_test reads the cosign verify command docs/cloud-deployment.md documents (ADR-188 tranche 0); sigstore_qualification_test reads every package.json (its scripts run on install), docs/scripts/, ci/ and scripts/ for a name of the Sigstore qualification, which only an operator dispatches (#4361)"
+    reads: [".github/**", "scripts/**", "ci/**", "Taskfile.yml", "AGENTS.md", "docs/merge-policy.md", "docs/agents/workflow/review-and-merge.md", "docs/agents/workflow/push-to-main.md", "docs/cloud-deployment.md", "renovate.json", "Formula/**", "Cask/**", ".release-it.mjs", "**/*_test.go", "CHANGELOG.md", "charts/iterion/Chart.yaml", "internal/mdcode/testdata/committed-reading.txt", "package.json", "docker/**", "openapi.json", "pkg/sandbox/**", "studio/e2e/**", "studio/src/api/schema.ts", "**/Dockerfile", "**/Dockerfile.*", "**/Containerfile", "**/*.go", "docs/development.md", "cmd/iterion-desktop/wails.json", "pkg/store/testdata/exact-layout-d7.tsv", "pkg/backend/tool/**", "pkg/backend/model/**", "pkg/cli/**", "pkg/runtime/**", "pkg/server/**", ".node-version", "studio/vite.config.ts", "studio/package.json", "pkg/server/static/.gitkeep", "pkg/claw/internal/testutil/**", "**/package.json", "docs/scripts/**"]
+    why: "parses the workflows, the gate map, the Taskfile, AGENTS.md, the merge-policy pages, ci/arc-runner and Formula/Cask, runs workflow run steps and scripts, walks every _test.go (native_exec_runner) and stats the paths-ignore files; plus paths named literally in e2e_shards_test.go, gate_map_test.go, light_pr_lanes_test.go, native_exec_runner_test.go, openapi_check_test.go, renovate_pins_test.go; TestEveryDockerfileVersionPinIsManagedByRenovate walks the tree from the repository root and reads every Dockerfile, Dockerfile.* and Containerfile outside renovate.json's ignorePaths, against renovate.json and go.mod; windows_lane_test walks every .go file of the main module for its file name and `//go:build` line (the Windows lane must test every file Windows compiles differently) and reads the lane's section of docs/development.md; exact_lane_test walks every .go file for its `//go:build` line and the iterion_exact lane helpers it calls (pkg/store, pkg/store/storetest), against the test:exact tasks of Taskfile.yml and scripts/ci/mongo-conformance.sh; bare_run_reads_test anchors pkg/store/, which holds ADR-181 D7's layout appendix (pkg/store/testdata/exact-layout-d7.tsv) beside its .go files; windows_lane_test.go names the packages the Windows lane does not run (windowsLaneNotPorted) and the claw test helper a lane package exits through (pkg/claw/internal/testutil), whose testdata and templates no other glob covers. windows_vet_test.go names pkg/runtime for both Windows builds, including its non-Go testdata in the directory scan (#4638); reproducible_cli_test reads .node-version, the one Node both CLI recipes pin, and names studio/vite.config.ts among the dry run's trigger paths and studio/package.json and pkg/server/static/.gitkeep among the paths of the fixture repository its end-to-end test lays out (ADR-188); image_signer_test reads the cosign verify command docs/cloud-deployment.md documents (ADR-188 tranche 0); sigstore_qualification_test reads every tracked package.json outside node_modules and vendor, as git ls-files lists them (their scripts run on install; the scan does not see this read) and reads docs/scripts/, ci/ and scripts/ for a name of the Sigstore qualification, which only an operator dispatches (#4361)"
   internal/corpusreading:
     reads: [".release-it.mjs"]
     why: "tests read paths named literally in corpusreading_test.go"
@@ -110,6 +110,9 @@ packages:
   internal/orgmove:
     reads: ["**"]
     why: "runs the module-rename and repoint-ghcr scripts, read from their paths relative to the repository root, against scratch repositories; runs step 2 of the recipe page module-rename.md and checks its go vet section names every build tag found in the `//go:build` line of each tracked .go file; runs rename-module.sh --check on the repository itself, which reads every tracked file outside vendor/"
+  internal/picdeliver:
+    reads: ["scripts/pic/deliver.sh"]
+    why: "runs scripts/pic/deliver.sh, read from its path relative to the repository root, and mutants of it against scratch repositories"
   internal/pricingtest:
     reads: ["**/*.go"]
     module: true
@@ -146,6 +149,10 @@ packages:
   internal/sweep/itertoken:
     reads: ["**"]
     why: "TestNoIterExtensionAnywhere greps every tracked file from sweepwalk.ModuleRoot"
+  internal/sweep/mfagate:
+    reads: ["**/*.go", "internal/sweep/mfagate/testdata/**", "pkg/server/**", "pkg/dispatcher/native/http.go", "pkg/dispatcher/manager.go"]
+    module: true
+    why: "modtypes resolves callers, store contracts, transaction callbacks and throttled use stamps against the reviewed authority and other-writes inventories in testdata. routescan derives the served patterns from the server and its two dispatcher registrars; the state-changing GET cross-check reads pkg/server/testdata/step_up_routes.txt"
   internal/sweep/mintchokepoint:
     reads: ["**/*.go", "pkg/auth/**", "pkg/configshare/**", "pkg/forge/**", "pkg/server/**", "pkg/webhooks/**"]
     why: "the verdict-stamper and primitive-caller guards walk every non-test .go file from sweepwalk.ModuleRoot; the primitive and forge guards read the mint directories pkg/auth, pkg/configshare, pkg/forge, pkg/server and pkg/webhooks by name"
@@ -226,8 +233,8 @@ packages:
     reads: ["pkg/claw/testdata/golden/**", "pkg/claw/testdata/golden/fnv1a_vectors.json", "pkg/claw/testdata/golden/model_aliases.json"]
     why: "tests read paths named literally in prompt_cache_fingerprint_test.go, provider_routing_test.go, telemetry_test.go"
   pkg/claw/internal/commands:
-    reads: ["pkg/claw/**/*.go", ".gitignore", "CLAUDE.md", "package.json", "pkg/claw/**"]
-    why: "TestNothingInClawSendsTheUserToLogin walks pkg/claw and reads every non-test .go file; plus paths named literally in claudemd_loader_test.go, init_test.go, registry_test.go"
+    reads: ["pkg/claw/**/*.go", "pkg/claw/**"]
+    why: "TestNothingInClawSendsTheUserToLogin walks pkg/claw and reads every non-test .go file"
   pkg/claw/internal/runtime:
     reads: ["pkg/claw/testdata/golden/session_jsonl_snapshot.jsonl"]
     why: "tests read paths named literally in session_jsonl_test.go"
@@ -297,6 +304,9 @@ packages:
   pkg/dsl/workflowfile:
     reads: ["**/*.yaml", "**/*.yml"]
     why: "the YAML bound tests walk the whole repo for .yaml/.yml files"
+  pkg/envspec:
+    reads: ["**/*.go", "cmd/**", "internal/**", "pkg/**", "charts/iterion/templates/**", "**/*ockerfile*", "**/*OCKERFILE*", ".gitignore"]
+    why: "the census walks pkg/cmd/internal sources (whatever their build tags) and pkg config files as pkg/platformcfg's engineEnvNames does, plus the chart's templates and the ENV lines of every tracked Dockerfile from git ls-files, and checks .gitignore holds its skipped build outputs; the agreement test parses pkg/config and the registry test parses pkg/platformcfg's classification tables"
   pkg/forge:
     reads: ["bots/**"]
     why: "TestCatalogCommandsRouteToTheirBot globs ../../bots/*/<name> for bundle.ManifestFile and ManifestFileAlt (manifest.yaml, manifest.yml) and provisions the whole catalogue's invocations; the name is computed, so the scan holds every file under bots/*, which only bots/** covers"
@@ -339,8 +349,8 @@ packages:
     reads: ["e2e/testdata/review_topology_mini.bot"]
     why: "tests read paths named literally in resolve_test.go"
   pkg/runner:
-    reads: ["**/*.go", "cmd/iterion/server.go", "bots/**", ".gitattributes", ".mcp.json"]
-    why: "usage_cap_launch_vars walks every non-test .go file; the pre-engine refusal inventory parses loop.go; loop_pool reads cmd/iterion/server.go; usage_cap_review_pr compiles bots with their imports; plus paths named literally in bank_lfs_test.go, pre_engine_refusal_nats_test.go"
+    reads: ["**/*.go", "cmd/iterion/server.go", "bots/**", ".gitattributes", ".mcp.json", "studio/src/components/Runs/__fixtures__/acpRun.*.json"]
+    why: "usage_cap_launch_vars walks every non-test .go file; the pre-engine refusal inventory parses loop.go; loop_pool reads cmd/iterion/server.go; usage_cap_review_pr compiles bots with their imports; TestACPStudioFixtures reads (and, under ITERION_WRITE_ACP_STUDIO_FIXTURES=1, writes) the Studio ACP run fixtures it holds to the events an ACP run emits; plus paths named literally in bank_lfs_test.go, pre_engine_refusal_nats_test.go"
   pkg/runtime:
     reads: ["pkg/**", "cmd/**/*.go", "internal/**/*.go", "bots/**", "sandbox/**", ".devcontainer/**", ".gitignore", "Dockerfile", "README.md", "SKILL.md", "connectors/jira/connector.yaml", "skills/**"]
     why: "still wide: TestTheInContainerCommandInventoryIsReadFromTheCode walks every non-test .go file under pkg/, cmd/ and internal/ from the go.mod root (it renders the unexported devboxInstallSnippet, so it cannot move); transient_outage_test globs ../../bots/*/*.bot, the owned-skills tests read five bots/*/main.bot, sandbox_image_admission_test lists ../../sandbox and stats each <variant>/Dockerfile; plus fixture names the scan joins to the root in bundle_symlink_test.go, bundle_test.go, catalog_regen_scope_test.go (bots/), sandbox_host_guard_executed_test.go, sandbox_host_state_floor_test.go, sandbox_image_env_dockerlive_test.go, workdir_throwaway_test.go (pkg/), worktree_test.go. The module type-check, the catalogue and the page sweeps live in internal/sweep/{runtimeseams,runtimecatalog,runtimedocs} (#3758)"
@@ -367,7 +377,7 @@ packages:
     why: "TestOnlyBaseURLNamesZAISpellsTheZAIHosts parses every tracked .go file; getting_started_wire_ids reads docs/getting-started.md"
   pkg/server:
     reads: ["pkg/**", "bots/**", "scripts/**", "skills/**", "openapi.json", "docs/cloud-rest-api-generated.md", "docs/backends.md", "docs/cloud-deployment.md", "docs/environment-variables.md", "studio/index.html", ".gitignore", "README.md"]
-    why: "the sentinel sweeps walk pkg/{auth,identity,pat,forge} (the scan reads filepath.Join(\"..\", root) as pkg/); routescan reads pkg/dispatcher/native/http.go and pkg/dispatcher/manager.go; about 64 behaviour tests load the real bots/ catalogue (botsDirAbs, newDispatchWorld); TestTheGeneratedRESTInventoryIsFresh regenerates docs/cloud-rest-api-generated.md from pkg/server and openapi.json; the gateway doc test reads docs/backends.md, the SPA test studio/index.html, the revi-effort test runs scripts/ops/revi-effort-cells.py; plus fixture names the scan joins to the root in assistant_authoring_test.go (scripts/), assistant_dependency_transaction_test.go (skills/), assistant_authoring_local_test.go, auth_forwarded_test.go, marketplace_routes_test.go. The module type-check and whole-tree sweeps live in internal/sweep/{authorreading,mintchokepoint,serversurface} (#3758)"
+    why: "TestStepUpRouteInventory reads pkg/server/testdata/step_up_routes.txt and walks all mounted API registrations. The sentinel sweeps walk pkg/{auth,identity,pat,forge} (the scan reads filepath.Join(\"..\", root) as pkg/); routescan reads pkg/dispatcher/native/http.go and pkg/dispatcher/manager.go; about 64 behaviour tests load the real bots/ catalogue (botsDirAbs, newDispatchWorld); TestTheGeneratedRESTInventoryIsFresh regenerates docs/cloud-rest-api-generated.md from pkg/server and openapi.json; the gateway doc test reads docs/backends.md, the SPA test studio/index.html, the revi-effort test runs scripts/ops/revi-effort-cells.py; plus fixture names the scan joins to the root in assistant_authoring_test.go (scripts/), assistant_dependency_transaction_test.go (skills/), assistant_authoring_local_test.go, auth_forwarded_test.go, marketplace_routes_test.go. The module type-check and whole-tree sweeps live in internal/sweep/{authorreading,mintchokepoint,serversurface} (#3758)"
   pkg/server/cloudpublisher:
     reads: ["scripts/ops/revi-effort-cells.py", "bots/**", "docs/cloud-admin.md", "docs/cloud-public-exposure-checklist.md", "docs/oauth-forfait.md", "pkg/runview/fork.go", "pkg/runner/subbot.go", "pkg/runner/loop.go", "docs/**", "skills/**"]
     why: "the revi gateway and routing tests stat the script and compile bots; the forfait audit reads three docs pages; runner_pool reads runview/runner sources; plus paths named literally in contributions_dedup_test.go, forfait_audit_grep_test.go"
@@ -379,7 +389,7 @@ packages:
     why: "TestExactLayoutAppendixS3 holds the S3 cells of ADR-181 D7's layout appendix, which lives in pkg/store/testdata"
   pkg/store/mongo:
     reads: ["pkg/**/*_test.go", ".github/workflows/tests.yml", "pkg/**", "cmd/**/*_test.go", "cmd/iterion/**"]
-    why: "TestMongoGatedPackagesAreInTheCIJob walks every pkg/ and cmd/ _test.go and checks it against tests.yml; TestTheCmdIterionMongoLegRunsEveryStoreProcedureTest parses cmd/iterion's test files against the job's cmd/iterion -run; plus paths named literally in ci_mongo_gate_test.go"
+    why: "TestMongoGatedPackagesAreInTheCIJob walks every pkg/ and cmd/ _test.go and checks it against tests.yml; TestMongoServerSelection and TestTheCmdIterionMongoLegRunsEveryStoreProcedureTest check the server and CLI filters against their test files; plus paths named literally in ci_mongo_gate_test.go"
   scripts/ci/affected:
     reads: ["**"]
     why: "the guard tests scan every package's Go files against the tracked file list and read tests.yml and inputs.yaml"
@@ -462,7 +472,8 @@ legs:
       - pkg/trigger/...
       - pkg/lease/...
       - pkg/platformcfg/...
-      - pkg/server/...
+      - pkg/server/projects/...
+      - pkg/server
       - pkg/connector/intake/...
       - pkg/connector/poller/...
       - pkg/migrate/...
@@ -470,7 +481,7 @@ legs:
       - pkg/runview/...
       - pkg/runner/...
       - cmd/iterion/...
-    why: the Mongo-gated go test lines of the job, each package pattern the job names, pkg/server, pkg/store/mongo and cmd/iterion through their .../ form (guard_test.go holds every job pattern named)
+    why: the Mongo job runs pkg/server with a dedicated -run and its two subpackages in the main group (guard_test.go checks the package arguments)
   nats-conformance:
     packages: [pkg/runner/..., pkg/queue/...]
     why: the NATS-gated go test line of the job

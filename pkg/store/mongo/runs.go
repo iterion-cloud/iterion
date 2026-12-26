@@ -55,8 +55,9 @@ func (s *Store) LoadRun(ctx context.Context, id string) (*store.Run, error) {
 	return s.loadRunFrom(ctx, s.runs, id)
 }
 
-// loadRunFrom is LoadRun on a clone of the runs collection — the ledger's
-// judgments read the primary (primaryRuns) whatever the URI prefers.
+// loadRunFrom is LoadRun's read of the run document on the collection it is
+// handed; LoadRun alone calls it, on s.runs. The credential ledger's
+// reconcile reads a holder through observeCredSlotHolder instead.
 func (s *Store) loadRunFrom(ctx context.Context, runs *mongo.Collection, id string) (*store.Run, error) {
 	r, err := s.loadRunValueRecordFrom(ctx, runs, id, options.FindOne().SetProjection(bson.M{codemodeScratchField: 0}))
 	if err != nil {
@@ -120,7 +121,12 @@ func listingRecord(id string, r store.Run) (*store.Run, error) {
 // (Mongo), and every artifact + attachment blob. Tenant-scoped when the
 // ctx carries a tenant, so a tenant can only delete its own runs.
 // Idempotent — a gone run is a no-op. A delete bound to a run no document
-// holds any more is refused instead (boundDeletionAbsence).
+// holds any more is refused instead (boundDeletionAbsence). A delete that
+// meets the pending cleanup of a deletion another call holds sweeps nothing
+// and answers store.ErrRunDeletionHeld (beginValueDeletion): that deletion
+// is not finished yet. A delete that took the claim of a pending cleanup and
+// whose sweep fails or panics gives the claim back (giveBackValueCleanupClaim),
+// so its retry takes the cleanup at once.
 //
 // Order: retain the original format, write its pending tombstone, sweep only
 // its namespaces, then remove child metadata and mark cleanup complete under
@@ -131,7 +137,7 @@ func listingRecord(id string, r store.Run) (*store.Run, error) {
 // 1: the delete then finishes it bound to the tombstone's own header
 // (readDecidedDeletion), so a tombstone reaped meanwhile answers what a
 // delete bound to it answers.
-func (s *Store) DeleteRun(ctx context.Context, id string) error {
+func (s *Store) DeleteRun(ctx context.Context, id string) (err error) {
 	if id == "" {
 		return fmt.Errorf("store/mongo: DeleteRun requires a run id")
 	}
@@ -182,6 +188,25 @@ func (s *Store) DeleteRun(ctx context.Context, id string) error {
 	}
 	if !pending {
 		return nil
+	}
+	if !target.ClaimedAt.IsZero() {
+		// This call took the claim of the cleanup a stopped deletion left
+		// pending: a sweep that fails gives it back, and so does one that
+		// panics, before the panic goes on — the caller that recovers it
+		// retries into a cleanup it takes at once, not one held until the
+		// lease ages. The decided-only delete gives its own back after a
+		// failure once its keeping stopped (DeleteDecidedRun); its panic is
+		// given back here, the keeping's renewals matching no claim since.
+		decided := decidedOnly(ctx)
+		defer func() {
+			if p := recover(); p != nil {
+				s.giveBackPanickedClaim(ctx, id, target, p)
+				panic(p)
+			}
+			if err != nil && !decided {
+				err = s.giveBackValueCleanupClaim(ctx, id, target, err)
+			}
+		}()
 	}
 	if err = s.deleteValueArtifacts(ctx, target.Format, id); err != nil {
 		return fmt.Errorf("store/mongo: artifact cleanup: %w", err)
@@ -429,6 +454,9 @@ func (s *Store) saveRun(ctx context.Context, r *store.Run, park *store.CapacityP
 	if err := store.GuardProjectedWrite(r); err != nil {
 		return err
 	}
+	if r.CASVersion == 0 && r.ExecutionGrantEpoch != "" {
+		return fmt.Errorf("store/mongo: run %s carries an execution grant before acquisition: %w", r.ID, store.ErrRunConflict)
+	}
 	if r.Status != store.RunStatusRunning {
 		r.AwaitAnswersWaits = nil
 	}
@@ -503,12 +531,13 @@ func (s *Store) saveRun(ctx context.Context, r *store.Run, park *store.CapacityP
 			}
 		}
 		var cur struct {
-			BirthID        string            `bson:"birth_id"`
-			FormatVersion  int               `bson:"format_version"`
-			MergeStatus    store.MergeStatus `bson:"merge_status"`
-			MergeClaimedAt time.Time         `bson:"merge_claimed_at"`
-			SchemaVersion  int               `bson:"v"`
-			RetryState     struct {
+			BirthID             string            `bson:"birth_id"`
+			ExecutionGrantEpoch string            `bson:"execution_grant_epoch"`
+			FormatVersion       int               `bson:"format_version"`
+			MergeStatus         store.MergeStatus `bson:"merge_status"`
+			MergeClaimedAt      time.Time         `bson:"merge_claimed_at"`
+			SchemaVersion       int               `bson:"v"`
+			RetryState          struct {
 				Attempts int `bson:"attempts"`
 			} `bson:"retry_state"`
 		}
@@ -524,6 +553,7 @@ func (s *Store) saveRun(ctx context.Context, r *store.Run, park *store.CapacityP
 		if r.BirthID != "" && r.BirthID != cur.BirthID {
 			return fmt.Errorf("store/mongo: run %s birth identity: %w", r.ID, store.ErrRunConflict)
 		}
+		r.ExecutionGrantEpoch = cur.ExecutionGrantEpoch
 		if cur.SchemaVersion > SchemaVersion {
 			return fmt.Errorf("store/mongo: run %s schema version %d unknown, upgrade required: %w", r.ID, cur.SchemaVersion, store.ErrRunMetadataUndecodable)
 		}
@@ -598,6 +628,7 @@ func (s *Store) saveRun(ctx context.Context, r *store.Run, park *store.CapacityP
 	delete(doc, resumePauseHandoffField)
 	delete(doc, "error")
 	delete(doc, "routing_policy")
+	delete(doc, pendingModelEffectsField)
 	delete(doc, "spent_tool_approvals")
 	delete(doc, "unresolved_tool_approval")
 	delete(doc, "tool_approval_claim")
@@ -672,6 +703,7 @@ func (s *Store) saveRun(ctx context.Context, r *store.Run, park *store.CapacityP
 		// The private bank is carried directly from the live document,
 		// never through this ordinary saver or its public Run projection.
 		codemodeScratchField:       bson.M{"$ifNull": bson.A{"$" + codemodeScratchField, "$$REMOVE"}},
+		pendingModelEffectsField:   bson.M{"$ifNull": bson.A{"$" + pendingModelEffectsField, "$$REMOVE"}},
 		"spent_tool_approvals":     bson.M{"$ifNull": bson.A{"$spent_tool_approvals", "$$REMOVE"}},
 		"unresolved_tool_approval": bson.M{"$ifNull": bson.A{"$unresolved_tool_approval", "$$REMOVE"}},
 		"tool_approval_claim":      bson.M{"$cond": bson.A{bson.M{"$and": bson.A{bson.M{"$eq": bson.A{"$status", store.RunStatusRunning}}, r.Status == store.RunStatusRunning}}, bson.M{"$ifNull": bson.A{"$tool_approval_claim", "$$REMOVE"}}, "$$REMOVE"}},
@@ -1038,18 +1070,30 @@ func (s *Store) listRunIDsBy(ctx context.Context, filter bson.M, what string) ([
 		options.Find().SetProjection(bson.M{"_id": 1}).SetSort(bson.D{{Key: "created_at", Value: 1}}), what)
 }
 
-// ListRunIDsForPurge returns the ids of the live (not deleted) runs of the
-// tenant the context carries, in no particular order — the org purge's
-// question (pkg/cloud/orgsweep), asked once per team of an org past its
-// grace. Unsorted and projected on _id, its tenant_id equality is served by
-// the tenant-prefixed run indexes rather than ListRuns' scan and in-memory
-// sort. A context without a tenant is refused: the unscoped answer would hand
-// every run of every tenant to a delete loop.
+// ListRunIDsForPurge returns, in no particular order, the ids of the runs of
+// the tenant the context carries that the org purge (pkg/cloud/orgsweep)
+// deletes before it sweeps the tenant's rows, asked once per team of an org
+// past its grace: the live (not deleted) runs, and the deletions whose
+// cleanup is not known complete (listRunsForPurge). A deletion that stopped
+// part-way leaves the run's objects in the bucket under its pending
+// tombstone, and only the runs row names their tenant: listed, it meets the
+// purge's read door as a deleted run, whose decided-only delete finishes the
+// cleanup or fails the pass, so no pass sweeps that row from under them. A
+// tombstone whose cleanup completed is not listed. The tenant is read once,
+// through the tenant-prefixed run indexes, and the pending tombstones through
+// their own partial index (valueCleanupPendingIndex). A context without a
+// tenant is refused: the unscoped answer would hand every run of every tenant
+// to a delete loop.
+//
+// A row whose _id is not a string names no run a delete can take. The rows
+// among them the purge would delete or finish are named in an
+// UnnamedRunRowsError returned beside the ids, which are then complete
+// otherwise; every other error comes with no ids.
 func (s *Store) ListRunIDsForPurge(ctx context.Context) ([]string, error) {
 	if _, ok := store.TenantFromContext(ctx); !ok {
 		return nil, fmt.Errorf("store/mongo: list runs for purge: no tenant in the context — refused, the answer feeds a delete loop")
 	}
-	return s.findRunIDs(ctx, bson.M{}, options.Find().SetProjection(bson.M{"_id": 1}), "list runs for purge")
+	return s.listRunsForPurge(ctx)
 }
 
 // findRunIDs runs a Find over the runs collection with the given
@@ -1748,22 +1792,23 @@ func (s *Store) UpdateRunStatusCoded(ctx context.Context, id string, status stor
 // UpdateRunStatusIf plus the outcome metadata persisted atomically.
 // The RUNNER-side writer — the engine's code-only writers stay above.
 func (s *Store) UpdateRunOutcome(ctx context.Context, id string, status store.RunStatus, runErr string, meta store.RunOutcomeMeta, expectedFrom []store.RunStatus) (bool, error) {
-	return s.updateRunOutcome(ctx, id, status, runErr, meta, expectedFrom, nil)
+	changed, _, err := s.updateRunOutcome(ctx, id, status, runErr, meta, expectedFrom, nil)
+	return changed, err
 }
-func (s *Store) UpdateRunOutcomeIf(ctx context.Context, id string, expected store.RunOutcomeExpectation, status store.RunStatus, runErr string, meta store.RunOutcomeMeta, expectedFrom []store.RunStatus) (bool, error) {
+func (s *Store) UpdateRunOutcomeIf(ctx context.Context, id string, expected store.RunOutcomeExpectation, status store.RunStatus, runErr string, meta store.RunOutcomeMeta, expectedFrom []store.RunStatus) (bool, string, error) {
 	if err := expected.Validate(); err != nil {
-		return false, err
+		return false, "", err
 	}
 	return s.updateRunOutcome(ctx, id, status, runErr, meta, expectedFrom, &expected)
 }
-func (s *Store) updateRunOutcome(ctx context.Context, id string, status store.RunStatus, runErr string, meta store.RunOutcomeMeta, expectedFrom []store.RunStatus, expected *store.RunOutcomeExpectation) (bool, error) {
+func (s *Store) updateRunOutcome(ctx context.Context, id string, status store.RunStatus, runErr string, meta store.RunOutcomeMeta, expectedFrom []store.RunStatus, expected *store.RunOutcomeExpectation) (bool, string, error) {
 	pipeline := statusTransitionPipeline(statusTransitionSet(status, runErr, meta, time.Now().UTC()))
 	filter := notDeleted(withTenantFilter(ctx, bson.M{"_id": id}))
 	if expected != nil {
 		filter["$and"] = bson.A{correctionVersionFilter(expected.Version), correctionEpochFilter(expected.Epoch)}
 	}
 	if !applyExactQueuedAt(filter, meta.ExactQueuedAt) {
-		return false, nil
+		return false, "", nil
 	}
 	if len(expectedFrom) > 0 {
 		filter["status"] = bson.M{"$in": expectedFrom}
@@ -1771,11 +1816,27 @@ func (s *Store) updateRunOutcome(ctx context.Context, id string, status store.Ru
 	if status == store.RunStatusCancelled {
 		filter["failure_code"] = bson.M{"$ne": store.FailureAmbiguousEffect}
 	}
+	if expected != nil {
+		var after struct {
+			Epoch string `bson:"execution_epoch"`
+		}
+		result, err := s.findOneAndUpdateRunMetadata(ctx, id, filter, versionRunUpdate(pipeline), options.FindOneAndUpdate().SetReturnDocument(options.After).SetProjection(bson.M{"execution_epoch": 1}))
+		if err == nil {
+			err = result.Decode(&after)
+		}
+		if errors.Is(err, mongo.ErrNoDocuments) {
+			return false, "", nil
+		}
+		if err != nil {
+			return false, "", fmt.Errorf("store/mongo: update outcome %s: %w", id, err)
+		}
+		return true, after.Epoch, nil
+	}
 	res, err := s.updateRunMetadata(ctx, id, filter, versionRunUpdate(pipeline))
 	if err != nil {
-		return false, fmt.Errorf("store/mongo: update outcome %s: %w", id, err)
+		return false, "", fmt.Errorf("store/mongo: update outcome %s: %w", id, err)
 	}
-	return res.MatchedCount > 0, nil
+	return res.MatchedCount > 0, "", nil
 }
 
 // UpdateRunStatusIf is a compare-and-set on the status field
@@ -1835,13 +1896,19 @@ func (s *Store) ClaimResumeWithCodemodeQuota(ctx context.Context, id string, cla
 		patch["storebytes"] = quota.Bytes
 	}
 	filter := notDeleted(withTenantFilter(ctx, bson.M{"_id": id, "status": claim.ExpectedStatus}))
+	requireNoModelEffects(filter)
 	if !claim.QueuedAt.IsZero() {
 		filter["queued_at"] = claim.QueuedAt
 	}
 	set := statusTransitionSet(store.RunStatusRunning, "", store.RunOutcomeMeta{}, time.Now().UTC())
+	if claim.PauseHandoff == nil {
+		// A durable handoff is already replayable until delegate dispatch.
+		reserveModelResume(ctx, set)
+	}
 	if fenced {
 		filter["$and"] = bson.A{correctionVersionFilter(claim.ExpectedVersion), correctionEpochFilter(execution.ExpectedEpoch)}
 		set["execution_epoch"] = bson.M{"$literal": execution.NextEpoch}
+		set["execution_grant_epoch"] = bson.M{"$literal": execution.NextEpoch}
 	} else if claim.ExpectedStatus != store.RunStatusQueued {
 		filter["$and"] = bson.A{correctionVersionFilter(claim.ExpectedVersion)}
 	}
@@ -2102,6 +2169,7 @@ func (s *Store) flipToQueued(ctx context.Context, id string, from store.RunStatu
 	// pipeline stage.
 	set["cred_admission_pending"] = true
 	filter := notDeleted(withTenantFilter(ctx, bson.M{"_id": id, "status": from, "unresolved_tool_approval": bson.M{"$exists": false}}))
+	requireNoModelEffects(filter)
 	if acknowledged {
 		delete(filter, "unresolved_tool_approval")
 	}
@@ -2227,6 +2295,9 @@ func (s *Store) transitionQueuedAttempt(ctx context.Context, id string, to store
 	if !applyExactQueuedAt(filter, meta.ExactQueuedAt) {
 		return false, nil
 	}
+	if to == store.RunStatusRunning {
+		requireNoModelEffects(filter)
+	}
 	// The filter pins status=queued, so the transition-gated episode
 	// increment fires on a terminal target; meta rides the same write as
 	// the flip.
@@ -2260,7 +2331,19 @@ func (s *Store) SaveCheckpoint(ctx context.Context, id string, cp *store.Checkpo
 		if !p.Status.CarriesPausePointer() {
 			value = consumed
 		}
-		return mongoutil.UpdateOneChecked(sc, s.runs, notDeletedAfterRead(sc, withTenantFilter(sc, bson.M{"_id": id})), versionRunUpdate(bson.M{"$set": bson.M{"checkpoint": value, "updated_at": time.Now().UTC()}}), store.ErrRunNotFound, "store/mongo: save checkpoint")
+		filter := notDeletedAfterRead(sc, withTenantFilter(sc, bson.M{"_id": id}))
+		update := bson.M{"$set": bson.M{"checkpoint": value, "updated_at": time.Now().UTC()}}
+		miss := store.ErrRunNotFound
+		if _, guarded := store.ModelCheckpointOwner(sc); guarded {
+			miss = store.ErrRunConflict
+		}
+		if key, ok := fenceModelEffect(sc, id, cp, filter); !ok {
+			return store.ErrRunConflict
+		} else if key != "" {
+			update["$unset"] = bson.M{key: ""}
+			miss = store.ErrRunConflict
+		}
+		return mongoutil.UpdateOneChecked(sc, s.runs, filter, versionRunUpdate(update), miss, "store/mongo: save checkpoint")
 	})
 }
 
@@ -2294,9 +2377,21 @@ func (s *Store) PauseRun(ctx context.Context, id string, cp *store.Checkpoint) e
 			// field being absent.
 			set["unresolved_tool_approval"] = "$$REMOVE"
 		}
-		update := statusTransitionPipeline(set)
-		return mongoutil.UpdateOneChecked(ctx, s.runs, notDeletedAfterRead(ctx, withTenantFilter(ctx, bson.M{"_id": id})), update,
-			fmt.Errorf("store/mongo: run %s not found", id), fmt.Sprintf("store/mongo: pause %s", id))
+		filter := notDeletedAfterRead(ctx, withTenantFilter(ctx, bson.M{"_id": id}))
+		if next := store.ModelBranchPauseEpoch(ctx); next != "" {
+			set["execution_epoch"] = bson.M{"$literal": next}
+		}
+		miss := fmt.Errorf("store/mongo: run %s not found", id)
+		if _, guarded := store.ModelCheckpointOwner(ctx); guarded {
+			miss = store.ErrRunConflict
+		}
+		if key, ok := fenceModelEffect(ctx, id, cp, filter); !ok {
+			return store.ErrRunConflict
+		} else if key != "" {
+			set[key] = "$$REMOVE"
+			miss = store.ErrRunConflict
+		}
+		return mongoutil.UpdateOneChecked(ctx, s.runs, filter, statusTransitionPipeline(set), miss, fmt.Sprintf("store/mongo: pause %s", id))
 	})
 }
 

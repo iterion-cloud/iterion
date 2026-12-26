@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/iterion-cloud/iterion/internal/yamlx"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser"
 )
 
 // PresetSpec is a file-based preset parsed from a bundle's
@@ -160,7 +161,9 @@ func validatePresetName(name string) error {
 // matching the SKILL.md / manifest convention. An unterminated frontmatter
 // block treats everything after the opener as frontmatter with no body.
 func splitFrontmatter(data []byte) (frontmatter, body []byte) {
-	lines := strings.Split(string(data), "\n")
+	// Read a BOM and CRLF as the workflow reader does. Keep the original
+	// bytes for a preset that is just a prompt.
+	lines := strings.Split(parser.NormalizeSource(string(data)), "\n")
 	open := 0
 	for open < len(lines) && strings.TrimSpace(lines[open]) == "" {
 		open++

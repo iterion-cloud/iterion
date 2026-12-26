@@ -23,13 +23,13 @@ conversation** (`session: inherit` / `inherit_if_available` / `fork` —
 cross-backend meaning. The third is why a node that must survive a
 fall-through WITHOUT losing its thread builds its ladder from different
 *providers* inside ONE backend rather than from different backends —
-Copi's claw ladder is the shipped example. On any route, an answer that
-fails the node's `output:` schema on a fixable shape (a missing required
-field, text instead of JSON — the fallback model did not write the
-primary's schema habits) gets ONE re-ask with the validation error, in the
-conversation (claw) or session (claude_code/codex/pi) it came from, before
-the node fails; `delegate_retry.reask` names the mode, and the re-ask's own
-`delegate_*` events carry `attempt: 2`
+Copi's claw ladder is the shipped example. Schema feedback uses the
+invocation's remaining correction budget. In the adapter that validates
+inside the chain, an unchanged answer ends that route's correction loop.
+The next route shares the remaining allowance. A schema feedback
+`delegate_retry` names the mode in `reask` and announces attempt N+1
+when its own attempt is N. Transport retries within that turn carry
+the same marker and count independently
 ([the schema re-ask](../../backends.md#a-schema-invalid-answer-gets-bounded-correction-turns-the-schema-re-ask)).
 Two route properties extend the chain (ADR-091):
 `action: skip` is a TERMINAL degrade — the node completes with a

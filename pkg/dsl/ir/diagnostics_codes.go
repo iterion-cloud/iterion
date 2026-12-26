@@ -581,4 +581,31 @@ const (
 	// author's explicit opt-in (#3647). A warning: a launch rung can still
 	// change codemode, and a grant can still change the gate.
 	DiagCodemodeRefusedByPermissionGate DiagCode = "C358" // codemode on under a deny/ask permission gate that does not allow the `codemode` tool — every program is refused (deny) or pauses the run (ask) (warning)
+
+	DiagFallbackProviderShape DiagCode = "C359" // a literal fallbacks: provider uses chain or hint:model syntax where dispatch takes one hint (warning)
+
+	DiagFanOutEachNoConvergence DiagCode = "C361" // an empty array executes the template once without an item binding (warning)
+
+	// An allow row whose scope is a pattern spelling a climb —
+	// `Read(../shared/**)`, the same under an absolute root — can open no
+	// tree: #2918 offers a pattern no path spelling that carries a `..`
+	// segment, and a rule's text is never rewritten, so the grant the author
+	// wrote is silently inert, under whatever arms the gate. The verdict is the
+	// gate's own (permission.RuleScopeClimbs). A warning: the row still
+	// compiles, and a deny or an ask written against the climb itself keeps
+	// biting — the closing side reads every spelling.
+	DiagAllowRuleScopeClimbs DiagCode = "C362" // an allow rule's scope is a pattern spelling a climb — the rule cannot open the tree it names (warning)
+
+	// An allow row whose scope is a spelling the gate's opening side offers
+	// no candidate of its tool — a quoted scope, `path:` on a tool that is
+	// no search, a WebFetch host spelled with a path, otherwise than the
+	// fetcher reads it or refused by it, a scope naming no `name=value` on
+	// an MCP tool — reads as a grant and opens nothing, silently, under
+	// whatever arms the gate. C362's twin: that one names the climb, this
+	// one a scope inert with or without one, and a row can carry both
+	// (#4660). The verdict is the gate's own
+	// (permission.RuleScopeOpensNothing). A warning: the row still
+	// compiles, and the closing kinds meet more candidates than an allow
+	// does, so a deny or an ask is not read.
+	DiagAllowRuleScopeOpensNothing DiagCode = "C363" // an allow rule's scope is a spelling no candidate of its tool meets — the rule opens nothing (warning)
 )

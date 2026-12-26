@@ -268,28 +268,84 @@ func clawReadWithin(path, boundaryReal string) ([]byte, bool) {
 
 // clawStripFrontmatter drops a leading YAML frontmatter block — the memory
 // walk strips it from every file it injects, frontmatter being configuration
-// rather than instructions. The accepted shape is the walk's parser's: an
-// opening `---` line and a closing `---` line, one leading newline of the
-// body dropped; anything else, an unterminated block included, is kept
-// verbatim.
+// rather than instructions. The accepted shape is the walk's parser's
+// (config.ParseFrontmatter): past a leading UTF-8 byte order mark, a first
+// line that is `---` and the next line that is `---`, each delimiter line
+// allowed trailing spaces, tabs or a carriage return, and between them a
+// blank block or at least one `key:` line; the body starts after the
+// closing line. Anything else, an unterminated block or a dash-run line
+// that is not a delimiter (` ---`, `----`) before the closing line
+// included, is kept verbatim.
 func clawStripFrontmatter(data []byte) string {
-	rest, ok := bytes.CutPrefix(data, []byte("---\n"))
-	if !ok {
+	first, rest, found := bytes.Cut(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")), []byte("\n"))
+	if !found || !clawIsDelimiterLine(first) {
 		return string(data)
 	}
-	closeIdx := bytes.Index(rest, []byte("---\n"))
+	closeIdx, bodyIdx := clawIndexDelimiterLine(rest)
 	if closeIdx < 0 {
-		if bytes.HasSuffix(rest, []byte("---")) {
-			closeIdx = len(rest) - 3
-		} else {
-			return string(data)
+		return string(data)
+	}
+	if block := rest[:closeIdx]; len(bytes.TrimSpace(block)) > 0 && !clawHasKeyLine(block) {
+		return string(data)
+	}
+	return string(rest[bodyIdx:])
+}
+
+// clawIsDelimiterLine reports whether line, one line without its "\n", is a
+// frontmatter delimiter: "---", then optional spaces, tabs or "\r".
+func clawIsDelimiterLine(line []byte) bool {
+	return string(bytes.TrimRight(line, " \t\r")) == "---"
+}
+
+// clawIndexDelimiterLine returns where the first delimiter line of b starts
+// and where the text after its "\n" starts — len(b) for a last line without
+// one — or -1, -1: the walk's parser's closing match, tied to a line start.
+// A dash-run line that is not a delimiter met first (clawIsDashRun) stops
+// the search with -1, -1, as the walk's parser refuses it: skipped, the
+// block would run to the body's next `---` rule.
+func clawIndexDelimiterLine(b []byte) (start, next int) {
+	for start = 0; start <= len(b); {
+		line, after, found := bytes.Cut(b[start:], []byte("\n"))
+		if clawIsDelimiterLine(line) {
+			return start, len(b) - len(after)
+		}
+		if clawIsDashRun(line) {
+			return -1, -1
+		}
+		if !found {
+			break
+		}
+		start = len(b) - len(after)
+	}
+	return -1, -1
+}
+
+// clawIsDashRun reports whether line, past blanks on both sides, is a run
+// of three dashes or more — the walk's parser's isDashRun.
+func clawIsDashRun(line []byte) bool {
+	run := bytes.Trim(line, " \t\r")
+	return len(run) >= 3 && len(bytes.Trim(run, "-")) == 0
+}
+
+// clawHasKeyLine reports whether block carries at least one `key:` line —
+// the walk's parser's test that separates a frontmatter block from text
+// between two horizontal rules: a colon after a key without blanks, or
+// after one pair of quotes, with optional blanks between the key and the
+// colon.
+func clawHasKeyLine(block []byte) bool {
+	for _, line := range strings.Split(string(block), "\n") {
+		line = strings.TrimSpace(line)
+		i := strings.IndexByte(line, ':')
+		if i <= 0 {
+			continue
+		}
+		key := strings.TrimRight(line[:i], " \t")
+		quoted := len(key) >= 2 && (key[0] == '"' || key[0] == '\'') && key[len(key)-1] == key[0]
+		if quoted || !strings.ContainsAny(key, " \t") {
+			return true
 		}
 	}
-	body := rest[closeIdx+3:]
-	if len(body) > 0 && body[0] == '\n' {
-		body = body[1:]
-	}
-	return string(body)
+	return false
 }
 
 // clawJoinMemoryParts joins the walk's output and the fallback sections with

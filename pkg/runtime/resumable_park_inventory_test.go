@@ -36,13 +36,16 @@ const resumableStatusName = "RunStatusFailedResumable"
 // entry that excuses nothing is an error, like a missing one.
 var resumableParkExceptions = map[string]string{}
 
-// resumableParkWriteAlone lists the one function that writes a park without
-// firing the hook in its own body: the write a caller takes when it must
-// announce the park (run_failed) before the hook runs. Every call to it is
+// resumableParkWriteAlone lists the functions that write a park without
+// firing the hook in their own body: the writes a caller takes when it must
+// announce the park (run_failed) before the hook runs. Every call to one is
 // an R1 site, so each of its callers fires the hook itself. An entry that
-// writes no park is an error.
+// writes no park — through the store's FailRunResumable or by handing the
+// status to a write — is an error.
 var resumableParkWriteAlone = map[string]string{
-	"Engine.writeResumablePark": "the park's write alone; its caller announces the park, then fires the hook",
+	"Engine.writeResumableParkIf":   "the live resume park's compare-and-set write alone; its caller announces the park, then fires the hook",
+	"Engine.recordFailureResumable": "a node failure's park write alone; its caller announces run_failed once the write lands, then fires the hook",
+	"Engine.recordContextStopPark":  "a context stop's park write alone; its caller announces run_failed once the write lands, then fires the hook",
 }
 
 // handsResumableStatus reports whether n evaluates to the status as a value
@@ -181,18 +184,61 @@ type parkFunction struct {
 	calls  []string
 }
 
+// resumableParkHookCalls are the calls that fire the hook: the hook itself,
+// and the announcement steps that fire it once the landed outcome's events
+// are attempted (announceLandedOutcome sends every step it is handed).
+var resumableParkHookCalls = map[string]bool{
+	"resumablePark": true, "onResumablePark": true, "outcomeParkHook": true, "parkHookStep": true,
+}
+
+// resumableParkAnnouncers lists the helpers that announce a landed outcome
+// and, for a resumable park, fire the hook in their own body: a call to one
+// fires the hook for the status it is handed. An entry whose body does not
+// fire the hook from its own code is an error.
+var resumableParkAnnouncers = map[string]string{
+	"announceSetupOutcome":   "announces a setup, resume or restore outcome; a failed_resumable status attempts run_failed, then the park hook",
+	"emitRunFailedAndReturn": "announces a node failure's landed park: run_failed, then the park hook",
+}
+
+// firesHook reports whether a call fires the hook. announcers is nil when
+// the question is whether a body fires from its own code alone.
+func firesHook(callee string, announcers map[string]string) bool {
+	return resumableParkHookCalls[callee] || announcers[callee] != ""
+}
+
+// inlineLiterals answers the function literals a call runs before it
+// returns: the write handed to terminationWrites.Do. Their sites and their
+// hook calls are the enclosing function's.
+func inlineLiterals(call *ast.CallExpr) []*ast.FuncLit {
+	if calleeName(call.Fun) != "Do" {
+		return nil
+	}
+	var lits []*ast.FuncLit
+	for _, arg := range call.Args {
+		if lit, ok := arg.(*ast.FuncLit); ok {
+			lits = append(lits, lit)
+		}
+	}
+	return lits
+}
+
 // firesAndCalls reports whether a body fires the hook from its own code,
-// outside any function literal it contains, and the names it calls.
-func firesAndCalls(body *ast.BlockStmt) (bool, []string) {
+// outside any function literal it contains but those it runs inline, and
+// the names it calls.
+func firesAndCalls(body *ast.BlockStmt, announcers map[string]string) (bool, []string) {
 	direct, called := false, []string{}
+	inline := map[*ast.FuncLit]bool{}
 	ast.Inspect(body, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.FuncLit:
-			return false
+			return inline[x]
 		case *ast.CallExpr:
+			for _, lit := range inlineLiterals(x) {
+				inline[lit] = true
+			}
 			callee := calleeName(x.Fun)
 			called = append(called, callee)
-			if callee == "resumablePark" || callee == "onResumablePark" {
+			if firesHook(callee, announcers) {
 				direct = true
 			}
 		}
@@ -231,7 +277,7 @@ func auditResumableParks(t *testing.T, fset *token.FileSet, writers map[string]s
 			if fn.Recv != nil {
 				ref.name = receiverTypeName(fn.Recv) + "." + fn.Name.Name
 			}
-			ref.direct, ref.calls = firesAndCalls(fn.Body)
+			ref.direct, ref.calls = firesAndCalls(fn.Body, resumableParkAnnouncers)
 			functions[ref.name] = ref
 		}
 	}
@@ -239,7 +285,7 @@ func auditResumableParks(t *testing.T, fset *token.FileSet, writers map[string]s
 	byCallee := map[string][]*parkFunction{}
 	for _, ref := range functions {
 		name := ref.name
-		if dot := strings.LastIndex(ref.name, "."); dot >= 0 && ref.name != "Engine.writeResumablePark" {
+		if dot := strings.LastIndex(ref.name, "."); dot >= 0 && resumableParkWriteAlone[ref.name] == "" {
 			name = ref.name[dot+1:]
 		}
 		byCallee[name] = append(byCallee[name], ref)
@@ -312,7 +358,7 @@ func auditResumableParks(t *testing.T, fset *token.FileSet, writers map[string]s
 			if resumableParkWriteAlone[fn.name] != "" {
 				// Written alone: its callers are held to the hook by their
 				// own call to it.
-				if what == "parks through the store's FailRunResumable" {
+				if what == "parks through the store's FailRunResumable" || strings.HasPrefix(what, "hands "+resumableStatusName+" to ") {
 					exemptSeen[fn.name] = true
 				}
 				return
@@ -322,19 +368,27 @@ func auditResumableParks(t *testing.T, fset *token.FileSet, writers map[string]s
 			}
 			violations = append(violations, fmt.Sprintf("%s: %s %s and does not fire the park hook — call resumablePark after the write, with the code written and the error returned", fset.Position(site.Pos()), fn.name, what))
 		}
+		inline := map[*ast.FuncLit]bool{}
 		ast.Inspect(body, func(n ast.Node) bool {
 			switch x := n.(type) {
 			case *ast.FuncLit:
+				if inline[x] {
+					// Run before the call returns: the enclosing function's.
+					return true
+				}
 				pos := fset.Position(x.Pos())
 				literal := &parkFunction{name: fmt.Sprintf("a function literal at %s", pos)}
-				literal.direct, _ = firesAndCalls(x.Body)
+				literal.direct, _ = firesAndCalls(x.Body, resumableParkAnnouncers)
 				// A literal fires from its own code or not at all: nothing
 				// calls a helper in its name.
 				walk(literal, x.Body)
 				return false
 			case *ast.CallExpr:
+				for _, lit := range inlineLiterals(x) {
+					inline[lit] = true
+				}
 				callee := calleeName(x.Fun)
-				if callee == "resumablePark" || callee == "onResumablePark" {
+				if firesHook(callee, nil) {
 					return true
 				}
 				if writers[callee] != "" || writeAlone[callee] {
@@ -391,7 +445,7 @@ func auditResumableParks(t *testing.T, fset *token.FileSet, writers map[string]s
 		}
 	}
 	// The audit must see the sites it exists for.
-	for what, want := range map[string]int{"FailRunResumable": 1, "FailOwnedToolApproval": 1, "ParkResumePauseHandoff": 1, "writeResumablePark": 2} {
+	for what, want := range map[string]int{"FailRunResumable": 1, "FailOwnedToolApproval": 1, "ParkResumePauseHandoff": 1, "writeResumableParkIf": 3} {
 		if seen["parks through the store's "+what] != want {
 			t.Errorf("the audit saw %d site(s) parking through %s, want %d — it no longer reads this package", seen["parks through the store's "+what], what, want)
 		}
@@ -403,7 +457,20 @@ func auditResumableParks(t *testing.T, fset *token.FileSet, writers map[string]s
 	}
 	for name := range resumableParkWriteAlone {
 		if !exemptSeen[name] {
-			t.Errorf("resumableParkWriteAlone exempts %s, which writes no park through FailRunResumable — drop the entry", name)
+			t.Errorf("resumableParkWriteAlone exempts %s, which writes no park — drop the entry", name)
+		}
+	}
+	for name := range resumableParkAnnouncers {
+		fires := false
+		for _, ref := range byCallee[name] {
+			if body := functionBody(files, ref.name); body != nil {
+				if own, _ := firesAndCalls(body, nil); own {
+					fires = true
+				}
+			}
+		}
+		if !fires {
+			t.Errorf("resumableParkAnnouncers lists %s, which does not fire the park hook from its own body — drop the entry", name)
 		}
 	}
 	sort.Strings(violations)

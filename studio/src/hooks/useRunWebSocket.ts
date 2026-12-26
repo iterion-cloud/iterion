@@ -1,3 +1,5 @@
+import { newActID } from "@/api/actID";
+import { useSocketSession } from "@/api/socketSession";
 // Run WebSocket client — the composition shell. The separable concerns
 // live under ./runWs/ (url derivation, connection policy, wire
 // protocol builders, microtask event coalescing, inbound message
@@ -102,9 +104,12 @@ export function useRunWebSocket(runId: string | null): RunWsHandle {
   // navigates away and back.
   const prevRunIdRef = useRef<string | null>(null);
 
+  const session = useSocketSession();
   useEffect(() => {
+    if (session === null) return;
     if (!runId) return;
     aliveRef.current = true;
+    let retired = false;
     reconnectDelay.current = INITIAL_RECONNECT_DELAY_MS;
     if (prevRunIdRef.current !== runId) {
       // Run changed — wipe inherited subscriber state.
@@ -188,12 +193,12 @@ export function useRunWebSocket(runId: string | null): RunWsHandle {
       } catch {
         // Could not resolve URL (e.g. desktop bindings not yet ready) — fall
         // through to the reconnect timer rather than crashing the run view.
-        if (!aliveRef.current || lost()) return;
+        if (retired || !aliveRef.current || lost()) return;
         setWsState("reconnecting");
         scheduleReconnect();
         return;
       }
-      if (!aliveRef.current) return; // tear-down raced the await
+      if (retired || !aliveRef.current) return; // tear-down raced the await
       // The run may have been lost while the URL was looked up (another
       // socket of this view closed scope_lost meanwhile): checked again
       // right before the open, on the run ID and on the URL itself.
@@ -391,6 +396,7 @@ export function useRunWebSocket(runId: string | null): RunWsHandle {
     void connect();
 
     return () => {
+      retired = true;
       aliveRef.current = false;
       offLost();
       document.removeEventListener("visibilitychange", onVisibility);
@@ -435,7 +441,7 @@ export function useRunWebSocket(runId: string | null): RunWsHandle {
       // "closed" and hydrate whatever run holds the ID now.
       runStoreRef.current.getState().setWsState(lost() ? "lost" : "closed");
     };
-  }, [runId, reconnectToken]);
+  }, [session, runId, reconnectToken]);
 
   // Stable handle: every callback closes over refs only (no props/state), so
   // useCallback([]) keeps their identity constant across renders, and useMemo
@@ -446,6 +452,9 @@ export function useRunWebSocket(runId: string | null): RunWsHandle {
   const send = useCallback((env: WsEnvelope) => {
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
+      if (env.type === "answer" && env.payload && typeof env.payload === "object" && !("act_id" in env.payload)) {
+        env = { ...env, payload: { ...env.payload, act_id: newActID() } };
+      }
       ws.send(JSON.stringify(env));
     }
   }, []);

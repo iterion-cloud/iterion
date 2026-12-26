@@ -261,8 +261,8 @@ func TestSchemaValidation_UsageOnlyCorrectorIsReachable(t *testing.T) {
 	}
 	for _, evt := range events {
 		if evt.Type == store.EventNodeFinished && evt.NodeID == "my_agent" {
-			if got, _ := extractUsage(evt.Data); got != 14 {
-				t.Fatalf("node_finished tokens = %d, want original 9 + correction 5", got)
+			if got, _, err := extractUsage(evt.Data); err != nil || got != 14 {
+				t.Fatalf("node_finished tokens = %d (%v), want original 9 + correction 5", got, err)
 			}
 			return
 		}
@@ -720,8 +720,8 @@ func TestSchemaValidation_CorrectionCarriesUsageMetadata(t *testing.T) {
 		if evt.Type != store.EventNodeFinished || evt.NodeID != "my_agent" {
 			continue
 		}
-		if got, _ := extractUsage(evt.Data); got != 9 {
-			t.Fatalf("node_finished _tokens = %#v, want 9", evt.Data["_tokens"])
+		if got, _, err := extractUsage(evt.Data); err != nil || got != 9 {
+			t.Fatalf("node_finished _tokens = %#v (%v), want 9", evt.Data["_tokens"], err)
 		}
 		payload, _ := evt.Data["output"].(map[string]any)
 		if got, _ := payload["_backend"].(string); got != "test" {

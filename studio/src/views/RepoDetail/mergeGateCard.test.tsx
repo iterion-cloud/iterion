@@ -6,7 +6,7 @@
 // reads the whole map that leaves the page, and what the page shows for a
 // member.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import type { ForgeIntegration, ForgeTeamRepo } from "@/api/forgeConnections";
@@ -58,7 +58,7 @@ vi.mock("@/api/schedules", async () => {
   return { ...actual, listTeamSchedules: vi.fn(async () => []) };
 });
 
-import { updateForgeRepoBots } from "@/api/forgeConnections";
+import { listForgeIntegrations, updateForgeRepoBots } from "@/api/forgeConnections";
 import { useBotsStore } from "@/store/bots";
 
 import RepoDetailView from "./index";
@@ -135,10 +135,19 @@ describe("RepoDetail — the Merge gate card", () => {
   });
 
   it("leaves the stored bot set alone on the review-tier write too", async () => {
-    // Same class, same page: a launch-vars write never carries a bot set.
+    // The repo row already lists review-pr, but a write needs the integration
+    // and its stored pins. Hold that read open through the first render.
+    let release!: (rows: ForgeIntegration[]) => void;
+    vi.mocked(listForgeIntegrations).mockReturnValueOnce(
+      new Promise<ForgeIntegration[]>((resolve) => { release = resolve; }),
+    );
     renderPage();
+    expect(listForgeIntegrations).toHaveBeenCalledWith("t1");
+    expect(screen.queryByLabelText("Review tier")).toBeNull();
 
-    const select = await screen.findByLabelText<HTMLSelectElement>("Review tier");
+    await act(async () => release(integrations));
+    const select = screen.getByLabelText<HTMLSelectElement>("Review tier");
+    expect(select.value).toBe("audit");
     fireEvent.change(select, { target: { value: "glance" } });
     await waitFor(() => expect(updateMock).toHaveBeenCalledTimes(1));
     expect(updateMock.mock.calls[0]).toEqual([

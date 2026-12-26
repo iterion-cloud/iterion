@@ -90,7 +90,7 @@ func TestReapRunnerComparesPid(t *testing.T) {
 	if err := pidS.WritePIDFile("run-reap", child.Process.Pid+1); err != nil {
 		t.Fatal(err)
 	}
-	reapRunner(child, pidS, "run-reap")
+	reapRunner(child, st, "run-reap", make(chan runnerExit, 1))
 	if pid, err := pidS.ReadPIDFile("run-reap"); err != nil || pid != child.Process.Pid+1 {
 		t.Fatalf(".pid of a surviving sibling was touched: pid=%d err=%v", pid, err)
 	}
@@ -103,7 +103,7 @@ func TestReapRunnerComparesPid(t *testing.T) {
 	if err := pidS.WritePIDFile("run-reap", child2.Process.Pid); err != nil {
 		t.Fatal(err)
 	}
-	reapRunner(child2, pidS, "run-reap")
+	reapRunner(child2, st, "run-reap", make(chan runnerExit, 1))
 	if pid, err := pidS.ReadPIDFile("run-reap"); err != nil || pid != 0 {
 		t.Fatalf("own .pid should be removed after reap: pid=%d err=%v", pid, err)
 	}

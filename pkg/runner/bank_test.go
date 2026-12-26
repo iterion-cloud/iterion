@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/iterion-cloud/iterion/internal/gittest"
@@ -98,9 +99,9 @@ func TestBankRepoWorkspaceNoWorkIsNoop(t *testing.T) {
 func TestBankRepoWorkspacePushFailureIsNamed(t *testing.T) {
 	r, msg, work, _, base := bankFixture(t)
 	gitOut(t, work, "commit", "--allow-empty", "-m", "work")
-	// The bank pushes through `origin` (live credential store) — break
-	// THAT to exercise the refusal path.
-	gitOut(t, work, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "no-such-remote.git"))
+	// The bank pushes to the validated repository URL, msg.RepoURL — break
+	// that to exercise the refusal path.
+	msg.RepoURL = filepath.Join(t.TempDir(), "no-such-remote.git")
 
 	r.bankRepoWorkspace(context.Background(), msg, work, base, runtime.WorkspaceIntegrity{}, "finished")
 
@@ -244,23 +245,22 @@ func TestBankRepoWorkspaceRefShadowRecoversBySHA(t *testing.T) {
 	}
 }
 
-// The bank must push through the clone's `origin` remote — whose
-// credential the mid-run refresher keeps LIVE — never through a URL
-// carrying the claim-time token: a GitHub App installation token lives
-// one hour and a paused run's bank then died on a dead credential
-// (run 01a0335f-af54). Proven by divergence: origin points at a live
-// bare, msg.RepoURL at a dead path — the old shape pushed at RepoURL
-// and failed, the fixed one lands the branch on origin.
-func TestBankPushesThroughOriginNotClaimTimeURL(t *testing.T) {
+// The bank pushes to the validated repository URL, msg.RepoURL — the
+// forge token travels in git's environment (AuthEnv, the live holder),
+// read at push time — and not to whatever remote the clone's .git/config
+// names, which the run can write. Proven by divergence: the clone's origin
+// points at a dead path, msg.RepoURL at a live bare; the branch lands on
+// msg.RepoURL.
+func TestBankPushesToTheValidatedRepoURLWhateverTheClonesOriginSays(t *testing.T) {
 	r, msg, work, origin, base := bankFixture(t)
 	gitOut(t, work, "commit", "--allow-empty", "-m", "the run's work")
 	head := gitOut(t, work, "rev-parse", "HEAD")
-	msg.RepoURL = filepath.Join(t.TempDir(), "dead-claim-url.git")
+	gitOut(t, work, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "dead-remote.git"))
 
 	r.bankRepoWorkspace(context.Background(), msg, work, base, runtime.WorkspaceIntegrity{}, "finished")
 
 	if got, ok := bankedBranch(t, origin, msg.RunID); !ok || got != head {
-		t.Fatalf("bank landed %q (present=%v) on origin, want %s — the push must resolve through origin's live credential, not the claim-time URL", got, ok, head)
+		t.Fatalf("bank landed %q (present=%v), want %s on the validated repository URL", got, ok, head)
 	}
 	run := loadRun(t, r, msg.RunID)
 	if run.FinalBranch == "" || run.FinalBranchError != "" {
@@ -593,7 +593,7 @@ func TestBankKeepsTheRunDocCoherentAcrossAttempts(t *testing.T) {
 
 		// Attempt 2 produces a head that never reaches the forge.
 		gitOut(t, work, "commit", "--allow-empty", "-m", "attempt 2, unreachable forge")
-		gitOut(t, work, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "no-such-remote.git"))
+		msg.RepoURL = filepath.Join(t.TempDir(), "no-such-remote.git")
 		r.bankRepoWorkspace(context.Background(), msg, work, base, runtime.WorkspaceIntegrity{}, "finished")
 
 		run := loadRun(t, r, msg.RunID)
@@ -613,14 +613,14 @@ func TestBankKeepsTheRunDocCoherentAcrossAttempts(t *testing.T) {
 	t.Run("a clean bank clears an earlier attempt's recorded failure", func(t *testing.T) {
 		r, msg, work, origin, base := bankFixture(t)
 		gitOut(t, work, "commit", "--allow-empty", "-m", "attempt 1, unreachable forge")
-		good := gitOut(t, work, "remote", "get-url", "origin")
-		gitOut(t, work, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "no-such-remote.git"))
+		good := msg.RepoURL
+		msg.RepoURL = filepath.Join(t.TempDir(), "no-such-remote.git")
 		r.bankRepoWorkspace(context.Background(), msg, work, base, runtime.WorkspaceIntegrity{}, "finished")
 		if run := loadRun(t, r, msg.RunID); run.FinalBranchError == "" {
 			t.Fatal("precondition: the first attempt must have recorded a bank failure")
 		}
 
-		gitOut(t, work, "remote", "set-url", "origin", good)
+		msg.RepoURL = good
 		gitOut(t, work, "commit", "--allow-empty", "-m", "attempt 2 lands")
 		head := gitOut(t, work, "rev-parse", "HEAD")
 		r.bankRepoWorkspace(context.Background(), msg, work, base, runtime.WorkspaceIntegrity{}, "finished")
@@ -1281,15 +1281,26 @@ func TestParkDocCancelGuardSurvivesASlowStore(t *testing.T) {
 		t.Fatalf("flip to cancelled: %v", err)
 	}
 	probe := &parkIOProbeStore{RunStore: r.cfg.Store,
-		loadWindow: make(chan time.Duration, 1), loadDelay: parkDocReadTimeout * 7 / 10}
+		loadWindow: make(chan time.Duration, 1), loadDelay: 7 * time.Second}
 	r.cfg.Store = probe
 	gitOut(t, work, "commit", "--allow-empty", "-m", "refused work")
 	head := gitOut(t, work, "rev-parse", "HEAD")
 
-	r.bankIfBankable(context.Background(), msg, work, base, runtime.WorkspaceIntegrity{}, runtime.ErrRunPaused)
+	// Advance the simulated store latency and the read deadline together.
+	synctest.Test(t, func(t *testing.T) {
+		r.bankIfBankable(context.Background(), msg, work, base, runtime.WorkspaceIntegrity{}, runtime.ErrRunPaused)
+	})
 
 	if _, ok := attemptRefAt(t, origin, msg.RunID, head); ok {
 		t.Fatal("a slow store defeated the doc-cancel guard: the refused work was pushed anyway")
+	}
+	// A failed push would also leave no ref. Verify why the runner stopped.
+	ev := findEvent(t, r, msg.RunID, store.EventRunBankAttempt)
+	if ev == nil || ev.Data["head"] != head {
+		t.Fatal("missing bank attempt for the refused commit")
+	}
+	if reason, _ := ev.Data["error"].(string); !strings.Contains(reason, "cancelled") {
+		t.Errorf("bank attempt did not report the cancelled run: %q", reason)
 	}
 }
 
@@ -1346,7 +1357,10 @@ func TestStorageBankSaveGetsItsOwnWindow(t *testing.T) {
 	gitOut(t, work, "commit", "--allow-empty", "-m", "the run's work")
 	head := gitOut(t, work, "rev-parse", "HEAD")
 
-	r.bankRepoWorkspace(context.Background(), msg, work, base, runtime.WorkspaceIntegrity{}, "finished")
+	// Both operation deadlines and the probe's load delay use the same clock.
+	synctest.Test(t, func(t *testing.T) {
+		r.bankRepoWorkspace(context.Background(), msg, work, base, runtime.WorkspaceIntegrity{}, "finished")
+	})
 
 	if got, ok := bankedBranch(t, origin, msg.RunID); !ok || got != head {
 		t.Fatalf("nominal bank broken: %q (present=%v)", got, ok)
@@ -1356,7 +1370,11 @@ func TestStorageBankSaveGetsItsOwnWindow(t *testing.T) {
 	if run, err := probe.RunStore.LoadRun(store.WithIdentity(context.Background(), msg.TenantID, ""), msg.RunID); err != nil || run.FinalBranch == "" {
 		t.Fatalf("the doc pair was not recorded (err=%v)", err)
 	}
-	<-probe.loadWindow
+	select {
+	case <-probe.loadWindow:
+	default:
+		t.Fatal("the bank never loaded the doc")
+	}
 	select {
 	case w := <-probe.saveWindow:
 		if w < bankDocOpTimeout-1500*time.Millisecond {
@@ -1474,16 +1492,16 @@ func TestParkDocReadBoundIsTight(t *testing.T) {
 // shape, and once the doc write meant to carry FinalBranchError has
 // died too, push_error is the cause's only durable carrier.
 func TestStorageBankDeadPushExitsNameThePushError(t *testing.T) {
-	deadRemote := func(t *testing.T, work string) {
+	deadRemote := func(t *testing.T, msg *queue.RunMessage) {
 		t.Helper()
-		gitOut(t, work, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "no-such-remote.git"))
+		msg.RepoURL = filepath.Join(t.TempDir(), "no-such-remote.git")
 	}
 	t.Run("dead push x dead save", func(t *testing.T) {
 		r, msg, work, _, base := bankFixture(t)
 		probe := &parkIOProbeStore{RunStore: r.cfg.Store, saveErr: errors.New("store down")}
 		r.cfg.Store = probe
 		gitOut(t, work, "commit", "--allow-empty", "-m", "work")
-		deadRemote(t, work)
+		deadRemote(t, msg)
 
 		r.bankRepoWorkspace(context.Background(), msg, work, base, runtime.WorkspaceIntegrity{}, "finished")
 
@@ -1503,7 +1521,7 @@ func TestStorageBankDeadPushExitsNameThePushError(t *testing.T) {
 			t.Fatal(err)
 		}
 		gitOut(t, work, "commit", "--allow-empty", "-m", "work")
-		deadRemote(t, work)
+		deadRemote(t, msg)
 
 		r.bankRepoWorkspace(context.Background(), msg, work, base, runtime.WorkspaceIntegrity{}, "failed")
 
@@ -1548,7 +1566,7 @@ func TestStorageBankDeadPushExitsNameThePushError(t *testing.T) {
 		probe := &parkIOProbeStore{RunStore: r.cfg.Store, loadErr: errors.New("store down")}
 		r.cfg.Store = probe
 		gitOut(t, work, "commit", "--allow-empty", "-m", "work")
-		deadRemote(t, work)
+		deadRemote(t, msg)
 
 		r.bankRepoWorkspace(context.Background(), msg, work, base, runtime.WorkspaceIntegrity{}, "finished")
 

@@ -95,9 +95,19 @@ func (e *Engine) executeCorrectionInvocation(ctx context.Context, rs *runState, 
 	}
 	output, execErr := e.executeWithResources(execCtx, rs, node, input)
 	usage, usageErr := invocation.collector.Snapshot()
+	if usageErr != nil {
+		// The collector books nothing of a usage it refuses — a negative or
+		// wrapped counter, a sum past the int range, a component it cannot
+		// attest — so the invocation's spend is refused.
+		usageErr = rs.refuseSpend(nodeID, usageErr)
+	}
 	if generic {
 		invocation.genericOrdinal++
-		usage = genericExecutionUsage(output, invocation.genericCollectionID, invocation.genericOrdinal)
+		var genericErr error
+		usage, genericErr = genericExecutionUsage(output, invocation.genericCollectionID, invocation.genericOrdinal)
+		if genericErr != nil {
+			usageErr = errors.Join(usageErr, rs.refuseSpend(nodeID, genericErr))
+		}
 	}
 	settleCtx, cancel := detachedBookingCtx(ctx)
 	defer cancel()
@@ -105,7 +115,7 @@ func (e *Engine) executeCorrectionInvocation(ctx context.Context, rs *runState, 
 		_, usageErr = ledger.RecordOutputCorrectionReceipt(settleCtx, rs.runID, store.InitialUsageTarget(initial), store.OutputCorrectionReceipt{Observation: correctionObservation(usage, execErr == nil || executionUsageSpent(usage))})
 	}
 	if usageErr == nil {
-		usageErr = e.reconcileExecutionAccounts(settleCtx, rs, x)
+		usageErr = e.reconcileExecutionAccounts(settleCtx, rs, x, nodeID)
 	}
 	if usageErr != nil {
 		releaseCorrectionFailure(execErr)
@@ -131,7 +141,12 @@ func releaseCorrectionFailure(err error) {
 		failure.Handle().Release()
 	}
 }
-func (e *Engine) reconcileExecutionAccounts(ctx context.Context, rs *runState, x *correctionExecution) error {
+
+// reconcileExecutionAccounts moves the run's counters by the receipts its
+// ledger holds. A sum the accounting carrier refuses — past the counters'
+// range, a receipt it cannot book — is a refused spend, as its book refusal
+// is; nodeID names the node whose settlement met it.
+func (e *Engine) reconcileExecutionAccounts(ctx context.Context, rs *runState, x *correctionExecution, nodeID string) error {
 	r, err := x.runs.LoadRun(ctx, rs.runID)
 	if err != nil {
 		return err
@@ -140,7 +155,7 @@ func (e *Engine) reconcileExecutionAccounts(ctx context.Context, rs *runState, x
 		return errors.New("output correction: absent accounting carrier")
 	}
 	if err = rs.correctionAccounts.reconcile(r); err != nil {
-		return err
+		return rs.refuseSpend(nodeID, err)
 	}
 	return rs.correctionAccounts.flushDaily(ctx, e.dailyCap)
 }

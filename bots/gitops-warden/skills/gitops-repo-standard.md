@@ -1,6 +1,7 @@
 ---
 name: gitops-repo-standard
-description: The gitops repo standard: branch/merge policy, the validate job, OPS-vs-MR modes, the three-repo chart boundary — what an MR on a gitops repo must respect
+description: >-
+  The gitops repo standard: branch/merge policy, the validate job, OPS-vs-MR modes, the three-repo chart boundary — what an MR on a gitops repo must respect
 ---
 
 > Curated for the gitops review bot from devops-agent-as-markdowns@a0d22bc (operator-local documentation of the platform). Trimmed to what a merge verdict needs; concrete host names are templated. Paths shown in backticks without a link (`15-build-ci/…`, `20-cd-pattern/…`, `scripts/…`, `.repos/…`, sibling pages) name files of that source, which this bundle does not ship.

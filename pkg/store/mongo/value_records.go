@@ -9,6 +9,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/mongo/writeconcern"
 	"math"
 	"time"
 )
@@ -61,6 +62,10 @@ func (s *Store) withValueRecordWrite(ctx context.Context, id string, apply func(
 		return err
 	}
 	defer sess.EndSession(ctx)
+	var txOptions []options.Lister[options.TransactionOptions]
+	if _, _, ok := store.ModelEffectContinuationFromContext(ctx); ok {
+		txOptions = append(txOptions, options.Transaction().SetWriteConcern(writeconcern.Majority()))
+	}
 	_, err = sess.WithTransaction(ctx, func(sc context.Context) (any, error) {
 		p, deletion, err := s.readRunFormatParentShown(sc, id)
 		if err != nil {
@@ -97,7 +102,7 @@ func (s *Store) withValueRecordWrite(ctx context.Context, id string, apply func(
 			}
 		}
 		return nil, apply(withReadRunDeletion(sc, deletion), original, p)
-	})
+	}, txOptions...)
 	if errors.Is(err, errValuePublicationNoop) {
 		return nil
 	}

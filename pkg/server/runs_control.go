@@ -596,6 +596,10 @@ func (s *Server) handleQueueMessage(w http.ResponseWriter, r *http.Request) {
 		if s.writeActionFailure(w, r, a, err) {
 			return
 		}
+		if errors.Is(err, store.ErrQueuedMessageTooLarge) {
+			s.httpErrorFor(w, r, http.StatusRequestEntityTooLarge, "queue message: %v", err)
+			return
+		}
 		s.httpErrorFor(w, r, http.StatusInternalServerError, "queue message: %v", err)
 		return
 	}

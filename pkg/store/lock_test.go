@@ -2,8 +2,53 @@ package store
 
 import (
 	"context"
+	"errors"
+	"os"
 	"testing"
 )
+
+func TestLockRunForProbe(t *testing.T) {
+	s := tmpStore(t)
+	wrapped := struct{ RunStore }{s}
+	ctx := t.Context()
+	if lock, err := LockRunForProbe(ctx, wrapped, "foreign"); err == nil {
+		_ = lock.Unlock()
+		t.Fatal("probe locked a missing run directory")
+	}
+	if _, err := os.Stat(s.runDir("foreign")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("probe left a run shell: %v", err)
+	}
+	if _, err := LockRunForProbe(ctx, wrapped, "../invalid"); !errors.Is(err, ErrInvalidRunID) {
+		t.Fatalf("want invalid ID, got %v", err)
+	}
+
+	// A run created without a lock must still be probeable.
+	if _, err := s.CreateRun(ctx, "known", "wf", nil); err != nil {
+		t.Fatal(err)
+	}
+	probe, err := LockRunForProbe(ctx, wrapped, "known")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other, err := s.LockRun(ctx, "known"); err == nil {
+		_ = other.Unlock()
+		t.Error("probe did not exclude a regular lock")
+	}
+	if err := probe.Unlock(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Birth still needs to lock an ID before its record exists.
+	owner, err := s.LockRun(ctx, "new")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Unlock()
+	if other, err := LockRunForProbe(ctx, wrapped, "new"); err == nil {
+		_ = other.Unlock()
+		t.Fatal("probe acquired a held lock")
+	}
+}
 
 func TestLockAndUnlock(t *testing.T) {
 	s := tmpStore(t)

@@ -6,8 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/iterion-cloud/iterion/pkg/errtrack"
 )
 
 // Each queue has a fixed number of slots for line-capped envelopes.
@@ -35,6 +38,10 @@ type MultiplexerHandler struct {
 	// [EnvelopeToolResult]. The id is opaque to the handler — the
 	// multiplexer routes the response back by ID automatically.
 	OnToolCall func(ctx context.Context, name string, input json.RawMessage) (string, error)
+
+	// OnModelRequest serves one model decision through the launcher's
+	// bound client. The callback receives only the private JSON payload.
+	OnModelRequest func(context.Context, json.RawMessage) (json.RawMessage, error)
 
 	// OnCodemodeState serves only the run bank bound by the launcher. It
 	// is not a tool call and cannot reach the tool registry.
@@ -96,7 +103,7 @@ func NewMultiplexer(stdout io.Reader, stdin io.Writer, h MultiplexerHandler) *Mu
 	stdoutCloser, _ := stdout.(io.Closer)
 	stdinCloser, _ := stdin.(io.Closer)
 	reader := NewEnvelopeReader(stdout)
-	if h.OnCodemodeState != nil {
+	if h.OnCodemodeState != nil || h.OnModelRequest != nil {
 		reader.OmitDecodePayload()
 	}
 	return &Multiplexer{
@@ -113,6 +120,9 @@ func NewMultiplexer(stdout io.Reader, stdin io.Writer, h MultiplexerHandler) *Mu
 // initial [EnvelopeTask] (and a [EnvelopeSessionReplay] when applicable
 // in V2-4).
 func (m *Multiplexer) Send(env Envelope) error {
+	if env.Type == EnvelopeModelRelayV1 {
+		m.reader.OmitDecodePayload()
+	}
 	return m.writer.Write(env)
 }
 
@@ -140,13 +150,18 @@ func (m *Multiplexer) SetReplyDrainTimeout(timeout time.Duration) {
 // Run drives the relay until a terminal result, cancellation or a wire
 // failure. Shutdown cancels outstanding work, interrupts the pipes and joins
 // the workers before returning. Send is only for the initial seed, before Run.
-func (m *Multiplexer) Run(ctx context.Context) (IOResult, error) {
+func (m *Multiplexer) Run(ctx context.Context) (result IOResult, runErr error) {
 	ctx, stop := context.WithCancelCause(ctx)
 	workCtx, stopWork := context.WithCancel(ctx)
 	calls := make(chan func() (Envelope, error), multiplexerPendingCalls)
-	replies := make(chan Envelope, multiplexerPendingReplies)
+	type queuedReply struct {
+		env      Envelope
+		terminal bool
+	}
+	replies := make(chan queuedReply, multiplexerPendingReplies)
 	queueReply := func(reply Envelope, err error) error {
-		if err != nil {
+		terminal := reply.Type == EnvelopeModelReply && errors.Is(err, ErrModelRelayTerminal)
+		if err != nil && !terminal {
 			return err
 		}
 		// Bound retained bytes even for a launcher-provided Ask answer.
@@ -154,7 +169,7 @@ func (m *Multiplexer) Run(ctx context.Context) (IOResult, error) {
 			return fmt.Errorf("delegate: %s reply exceeds the relay line cap: %w", reply.Type, ErrEnvelopeLineTooLong)
 		}
 		select {
-		case replies <- reply:
+		case replies <- queuedReply{reply, terminal}:
 			return nil
 		default:
 			return errors.New("delegate: reply backlog full; cannot queue correlated reply")
@@ -163,6 +178,7 @@ func (m *Multiplexer) Run(ctx context.Context) (IOResult, error) {
 
 	var wg sync.WaitGroup
 	var handlerPanic any
+	var ambiguousEffect bool // set by the FIFO worker, read after joining it
 	defer func() {
 		stopWork()
 		stop(nil)
@@ -173,6 +189,11 @@ func (m *Multiplexer) Run(ctx context.Context) (IOResult, error) {
 			_ = m.stdin.Close()
 		}
 		wg.Wait()
+		// EOF or cancellation can win the race with a launcher tool still
+		// settling its effect. Preserve its stop even on that earlier exit.
+		if ambiguousEffect && !errtrack.IsAmbiguousEffect(runErr) {
+			runErr = errors.Join(runErr, errtrack.ErrAmbiguousEffect)
+		}
 		if handlerPanic != nil {
 			panic(handlerPanic)
 		}
@@ -206,7 +227,7 @@ func (m *Multiplexer) Run(ctx context.Context) (IOResult, error) {
 		}
 	})
 
-	// Tool calls, Ask and state share one FIFO execution lane. The runner cannot
+	// Model, tool, Ask and state calls share one FIFO lane. The runner cannot
 	// opt a call into parallel execution or bypass the launcher handler.
 	workerDone := make(chan struct{})
 	wg.Go(func() {
@@ -227,13 +248,21 @@ func (m *Multiplexer) Run(ctx context.Context) (IOResult, error) {
 				if workCtx.Err() != nil {
 					return
 				}
-				if err := queueReply(call()); err != nil {
-					stop(err)
+				reply, err := call()
+				if queueErr := queueReply(reply, err); queueErr != nil {
+					ambiguousEffect = errtrack.IsAmbiguousEffect(queueErr)
+					stop(queueErr)
+					return
+				}
+				if err != nil {
+					// Only a terminal receipt can be queued with an error.
+					// Never execute another effect behind this turn.
 					return
 				}
 			}
 		}
 	})
+	afterRefusal := errors.New("delegate: request after model relay refusal")
 	writerDone := make(chan struct{})
 	written := 0
 	wg.Go(func() {
@@ -246,17 +275,31 @@ func (m *Multiplexer) Run(ctx context.Context) (IOResult, error) {
 				if !ok || ctx.Err() != nil {
 					return
 				}
-				if err := m.writer.Write(reply); err != nil {
+				if err := m.writer.Write(reply.env); err != nil {
 					stop(err)
 					return
 				}
 				written++
+				if reply.terminal {
+					// Deliver the receipt first, then release any caller
+					// already waiting on a request the worker cannot serve.
+					stopWork()
+					if len(calls) != 0 {
+						stop(afterRefusal)
+					}
+					return
+				}
 			}
 		}
 	})
 
+	var modelSequence uint64
 	requests := 0
 	for {
+		// A send may have raced the writer's queue check above.
+		if workCtx.Err() != nil && ctx.Err() == nil && len(calls) != 0 {
+			return IOResult{}, afterRefusal
+		}
 		select {
 		case readNext <- struct{}{}:
 		case <-ctx.Done():
@@ -275,6 +318,12 @@ func (m *Multiplexer) Run(ctx context.Context) (IOResult, error) {
 			return IOResult{}, r.err
 		}
 		env := r.env
+		if m.handler.OnModelRequest != nil && env.Type != EnvelopeModelRequest && strings.HasPrefix(env.ID, "model-") {
+			return IOResult{}, errors.New("delegate: reserved model request ID on a different channel")
+		}
+		if workCtx.Err() != nil && env.Type != EnvelopeResult && env.Type != EnvelopeEvent && env.Type != EnvelopeSessionCapture {
+			return IOResult{}, afterRefusal
+		}
 		switch env.Type {
 		case EnvelopeResult:
 			ioRes, err := DecodeIOResult(ctx, env.Data, m.values)
@@ -308,6 +357,21 @@ func (m *Multiplexer) Run(ctx context.Context) (IOResult, error) {
 				return IOResult{}, fmt.Errorf("delegate: terminal result arrived with %d unanswered requests", requests-written)
 			}
 			return ioRes, nil
+
+		case EnvelopeModelRequest:
+			modelSequence++
+			if modelSequence == 0 || env.ID != ModelRequestID(modelSequence) {
+				return IOResult{}, errors.New("delegate: invalid model request sequence")
+			}
+			requests++
+			select {
+			case calls <- func() (Envelope, error) { return m.handleModelRequest(workCtx, env) }:
+			default:
+				return IOResult{}, errors.New("delegate: model relay queue full")
+			}
+
+		case EnvelopeModelRelayV1, EnvelopeModelReply:
+			return IOResult{}, errors.New("delegate: unexpected model relay envelope")
 
 		case EnvelopeToolCall:
 			requests++
@@ -404,6 +468,11 @@ func (m *Multiplexer) handleToolCall(ctx context.Context, id string, call ToolCa
 	}
 	data := ToolResultData{Output: output}
 	if callErr != nil {
+		// Never turn an unsettled write into an ordinary tool failure or
+		// a resumable Ask, including when both errors were joined.
+		if errtrack.IsAmbiguousEffect(callErr) {
+			return Envelope{}, errtrack.ErrAmbiguousEffect
+		}
 		// V2-3: when the launcher-side ToolDef returns *ErrAskUser
 		// (the canonical pause-then-resume signal from the ask_user
 		// tool), preserve the typed payload so the runner-side proxy
@@ -448,6 +517,10 @@ func (m *Multiplexer) handlePermissionAsk(ctx context.Context, id string, ask Pe
 		return permissionAskFailureReply(id, "launcher: no approval handler registered"), nil
 	}
 	decision, err := m.handler.OnPermissionAsk(ctx, ask)
+	if errtrack.IsAmbiguousEffect(err) {
+		// The launcher may have consumed the grant and run the tool.
+		return Envelope{}, errtrack.ErrAmbiguousEffect
+	}
 	if err != nil {
 		// The handler failed before a decision: fail the ask. A pause
 		// must be recorded by the handler to be trusted, and an unrecorded

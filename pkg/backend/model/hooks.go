@@ -394,6 +394,20 @@ func (h *storeHooks) onLLMRequest(nodeID string, info LLMRequestInfo) {
 	if info.CatalogueOnlyCount > 0 {
 		data["catalogue_only_count"] = info.CatalogueOnlyCount
 	}
+	// The history images this request replaced with refusal markers on a
+	// route that takes none (refuseRouteImages) — the stream's record that
+	// an inherited image stopped reaching the model (#3805). Absent when
+	// the request carried none.
+	if info.ImagesRefused > 0 {
+		data["images_refused"] = info.ImagesRefused
+	}
+	// The history images this request replaced with omission markers under
+	// the per-request bounds, on a route that takes images (#4662): the
+	// bounds are a verdict on the whole request, so no tool_called event
+	// could say it. Absent when the request carried every image.
+	if info.ImagesOmitted > 0 {
+		data["images_omitted"] = info.ImagesOmitted
+	}
 	if info.ReasoningEffort != "" {
 		data["reasoning_effort"] = info.ReasoningEffort
 	}
@@ -727,7 +741,10 @@ func (h *storeHooks) usageSampleLocked(st *usageProgressState) map[string]any {
 	totalTokens := st.in + st.out + st.cacheRead + st.cacheWrite
 	var used float64
 	if st.model != "" {
-		if modelroute.Parse(st.model).ChatCompletionsUsage() {
+		if route := modelroute.Parse(st.model); route.ACPProvider() != "" {
+			totalTokens = st.in + st.out
+			used, _ = cost.EstimateUsageKnownInEnv(h.ctx, st.model, st.in, st.out, st.cacheRead, st.cacheWrite)
+		} else if route.ChatCompletionsUsage() {
 			// Chat Completions accounting (Revi R7402a3, R2ae8f4): the
 			// wire's prompt count ALREADY includes the cached share —
 			// cached_tokens is a subset of prompt_tokens, on the gateway
@@ -1104,6 +1121,13 @@ func (h *storeHooks) onToolCall(nodeID string, info LLMToolCallInfo) {
 	}
 	if info.ToolUseID != "" {
 		data["tool_use_id"] = info.ToolUseID
+	}
+	// An image tool on a route that refuses images: the output below is the
+	// refusal the model read (runToolExecution), and this says how many
+	// images it replaced — absent on every other call, the CostUSD
+	// precedent (putDelegateModelFields).
+	if info.ImagesRefused > 0 {
+		data["images_refused"] = info.ImagesRefused
 	}
 	stampToolLineage(data, info.ParentToolUseID, info.Batch)
 	// A codemode program's bounds and verdict ride its own completion

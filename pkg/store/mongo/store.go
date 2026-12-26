@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sync"
+	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -154,6 +155,10 @@ type Store struct {
 	// write's prepared format guard and the conditional write itself
 	// (run_metadata_format.go). Nil in production.
 	afterRunMetadataPrepare func(runID string)
+	// valueCleanupRenewEvery is how often a decided-only delete renews the
+	// cleanup claim it holds while it sweeps (value_delete.go). Zero means
+	// valueCleanupClaimLease / 5; tests shorten it.
+	valueCleanupRenewEvery time.Duration
 }
 
 // Registry returns the BSON codec registry the store's Mongo client is
@@ -409,6 +414,11 @@ func (s *Store) EnsureSchema(ctx context.Context, eventsTTLDays int) error {
 		// runs whenever the team's own are dense among the newest.
 		{Keys: bson.D{{Key: "created_at", Value: -1}, {Key: "_id", Value: -1}}, Options: options.Index().SetName("created_id_desc")},
 		{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "created_at", Value: -1}, {Key: "_id", Value: -1}}, Options: options.Index().SetName("tenant_created_id_desc").SetPartialFilterExpression(bson.M{"tenant_id": bson.M{"$exists": true}})},
+		// A team's deletions whose cleanup is pending (the org purge's
+		// listing, pendingDeletionsFilter): partial on the pending cleanup
+		// state, so the index holds those tombstones alone and the listing
+		// reads them, never the team's runs and complete tombstones.
+		{Keys: bson.D{{Key: "tenant_id", Value: 1}}, Options: options.Index().SetName(valueCleanupPendingIndex).SetPartialFilterExpression(bson.M{valueCleanupPendingField: true})},
 		// A team's status or workflow window: the filter's runs in the
 		// listing order, so the window reads its matches and nothing else,
 		// whichever tenant's call left the cached plan for the shape.

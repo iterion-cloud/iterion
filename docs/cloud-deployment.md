@@ -234,7 +234,10 @@ to the sandbox Role, and nothing on it calls the API (the override disables
 the driver and its orphan reaper). The pool's env block cannot spell the
 names its flag owns. The `sandbox` key takes `enabled` alone: any other key,
 or a value that is not a map, fails the render rather than leaving the pool
-on the release's posture.
+on the release's posture. Under `runner.acp.enabled` the shared account is
+also bound to the ACP guest-namespace verbs, and only the shared runner
+carries the placement flags: a pool that resolves no sandbox then mounts
+no token either ([acp-runner.md](acp-runner.md#avec-le-chart-helm)).
 
 Until ADR-154's pool shape lands (#2965: the pool's own ServiceAccount and
 Role, the `iterion.io/runner-pool` label on its siblings, its standing

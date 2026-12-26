@@ -1,6 +1,7 @@
 package runview
 
 import (
+	"cmp"
 	"github.com/iterion-cloud/iterion/pkg/bundle"
 	"os"
 	"path/filepath"
@@ -96,11 +97,12 @@ func botsPathsFromEnv() []string {
 // BotIDForRun resolves the bot identity a run's bot-scoped memory should be
 // keyed on, matching what the LAUNCH used.
 //
-// The identity a run carries depends on how it was launched, and only cloud
-// persists it:
-//   - cloud stamps BotID on the run document (CreateQueuedRun);
-//   - a studio launch passes the catalog bot id to the executor but persists
-//     nothing;
+// The identity a run carries depends on how it was launched:
+//   - cloud stamps BotID on the queued run document its launch persists
+//     (cloudpublisher.Publisher.SubmitLaunch);
+//   - a studio launch persists it too: in process, launchPreimage stamps
+//     ResolveBotID's answer; queued by the pipeline, queuedLaunch keeps the
+//     launch's BotID;
 //   - `iterion run` passes nothing, and the executor falls back to the
 //     workflow's own name.
 //
@@ -169,6 +171,29 @@ func SubbotChildBotIdentity(childPath string, compiled *bundle.Bundle) (memoryID
 		}
 	}
 	return ResolveBotID("", manifestName, childPath), llmroute.BotIdentity{ID: slug, Name: manifestName}
+}
+
+// LegacySubbotChildMemoryID is the key the cloud runner's reading before
+// v5.23.0 (#3176) gives a subbot child's bot-scoped memory: ResolveBotID
+// over the manifest name of the bundle the child's path is an entry of (its
+// main.bot or a root-level sibling), else the workflow's own name, which
+// the executor keys on when the run carries no bot id. A nested workflow or
+// a workflows/ export is no bundle's entry, so that reading keys it on its
+// workflow name, where SubbotChildBotIdentity keys it on its owning
+// bundle's manifest name. One nested file reads otherwise: a main.bot
+// spelled in another case (sub/Main.bot) is keyed on its directory's name,
+// BotIDForPath matching that file name in any case where the bundle probe
+// matches it exactly.
+//
+// It is diagnostic only: nothing keys memory on it, and the cloud runner
+// compares it with the child's memoryID to say that the key moved. A
+// bundle that does not open is an error, never an empty key.
+func LegacySubbotChildMemoryID(childPath, workflowName string) (string, error) {
+	b, err := ResolveBundleFromFilePath(childPath)
+	if err != nil {
+		return "", err
+	}
+	return cmp.Or(ResolveBotID("", b.Name(), childPath), workflowName), nil
 }
 
 // BotIDForPath derives a bot identity from a workflow path, or "" when the

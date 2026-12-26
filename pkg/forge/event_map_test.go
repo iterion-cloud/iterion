@@ -28,11 +28,15 @@ func TestToNativeEvents(t *testing.T) {
 		{ProviderGitLab, []string{bundle.ForgeEventPullRequestComment, bundle.ForgeEventPullRequestReviewComment}, []string{"note"}},
 		{ProviderGitHub, []string{bundle.ForgeEventPullRequestComment, bundle.ForgeEventPullRequestReviewComment}, []string{"issue_comment", "pull_request_review_comment"}},
 		{ProviderGitLab, []string{bundle.ForgeEventPullRequest}, []string{"merge_request"}},
-		// issue_labeled → "issues" native event on every provider (gitlab's
-		// admin client maps it to the issues_events boolean hook field).
+		// issue_labeled → "issues" native event (gitlab's admin client maps
+		// it to the issues_events boolean hook field).
 		{ProviderGitHub, []string{bundle.ForgeEventIssueLabeled}, []string{"issues"}},
-		{ProviderForgejo, []string{bundle.ForgeEventIssueLabeled}, []string{"issues"}},
 		{ProviderGitLab, []string{bundle.ForgeEventIssueLabeled}, []string{"issues"}},
+		// On Forgejo/Gitea the issue's opening rides "issues" and every
+		// label change its own subscription: the trigger needs both, and a
+		// hook on "issues" alone never hears of a label.
+		{ProviderForgejo, []string{bundle.ForgeEventIssueLabeled}, []string{"issue_label", "issues"}},
+		{ProviderForgejo, []string{bundle.ForgeEventPullRequest, bundle.ForgeEventIssueLabeled}, []string{"issue_label", "issues", "pull_request"}},
 		{ProviderGitHub, []string{bundle.ForgeEventPullRequest, bundle.ForgeEventIssueLabeled}, []string{"issues", "pull_request"}},
 		{ProviderGitLab, []string{"bogus"}, nil},
 		{ProviderGitLab, []string{bundle.ForgeEventPullRequest, bundle.ForgeEventPullRequest}, []string{"merge_request"}}, // dedup

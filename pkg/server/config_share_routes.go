@@ -102,25 +102,38 @@ func (s *Server) handleConfigSharePatch(w http.ResponseWriter, r *http.Request) 
 	// characters: the commit message lands in the repository, whose readers
 	// do not all administer the share, and last4 is a descriptor of the token.
 	msg := "chore(config-share): edit " + sh.ConfigPath + " via share " + sh.ID
-	s.applyShareEditAndRespond(w, r, sh, req, msg)
+	s.applyShareEditAndRespond(w, r, sh, req, msg, nil)
 }
 
 // applyShareEditAndRespond runs ApplyEdit for BOTH the public token path and
 // the authenticated config-editor path (ADR-078), recording the delivery and
 // writing the response identically so the two surfaces can never drift. The
 // caller validates read_only / patch / sha and supplies the commit message.
-func (s *Server) applyShareEditAndRespond(w http.ResponseWriter, r *http.Request, sh *configshare.Share, req configSharePatchReq, msg string) {
+func (s *Server) applyShareEditAndRespond(w http.ResponseWriter, r *http.Request, sh *configshare.Share, req configSharePatchReq, msg string, edit *standingEdit) {
 	fc, err := s.resolveShareFC(r.Context(), sh)
 	if err != nil {
 		httpError(w, http.StatusBadGateway, "config source unavailable")
 		return
 	}
+	if edit != nil {
+		edit.FileClient = fc
+		fc = edit
+	}
 	newSHA, changed, err := s.configShareSvc.ApplyEdit(r.Context(), fc, sh, req.Patch, req.SHA, msg, shareCommitAuthorName, shareCommitAuthorEmail)
+	if edit != nil && !edit.release(w, r, err, newSHA, changed, req.interactionID) {
+		return
+	}
 	switch {
 	case errors.Is(err, forge.ErrFileConflict):
 		// 409: return the fresh projection so the editor can diff — never clobber.
 		s.recordShareDelivery(r, sh, http.StatusConflict, req.SHA, "", nil, "conflict")
 		if proj, sha, rerr := s.configShareSvc.ProjectedRead(r.Context(), fc, sh); rerr == nil {
+			if edit != nil {
+				if err := edit.check(r.Context()); err != nil {
+					s.editRefusal(w, r, err)
+					return
+				}
+			}
 			w.WriteHeader(http.StatusConflict)
 			writeJSON(w, map[string]any{"error": "conflict", "config": proj, "sha": sha})
 			return
@@ -137,12 +150,14 @@ func (s *Server) applyShareEditAndRespond(w http.ResponseWriter, r *http.Request
 		s.recordShareDelivery(r, sh, http.StatusBadGateway, req.SHA, "", nil, err.Error())
 		httpError(w, http.StatusBadGateway, "config write failed")
 	default:
-		s.recordShareDelivery(r, sh, http.StatusOK, req.SHA, newSHA, changed, "", req.interactionID)
+		if edit == nil {
+			s.recordShareDelivery(r, sh, http.StatusOK, req.SHA, newSHA, changed, "", req.interactionID)
+		}
 		writeJSON(w, map[string]any{"sha": newSHA, "changed": changed})
 	}
 }
 
-func (s *Server) recordShareDelivery(r *http.Request, sh *configshare.Share, status int, beforeSHA, afterSHA string, changed []string, errMsg string, interactionID ...string) {
+func (s *Server) shareDelivery(r *http.Request, sh *configshare.Share, status int, beforeSHA, afterSHA string, changed []string, errMsg string, interactionID ...string) *configshare.Delivery {
 	// Attribute the edit from the request principal: the token middleware
 	// stamps a "share:<id>" UserID (KindShare); an authenticated config-editor
 	// is a real user (ADR-078).
@@ -162,6 +177,11 @@ func (s *Server) recordShareDelivery(r *http.Request, sh *configshare.Share, sta
 	if len(interactionID) > 0 {
 		d.InteractionID = interactionID[0]
 	}
+	return d
+}
+
+func (s *Server) recordShareDelivery(r *http.Request, sh *configshare.Share, status int, beforeSHA, afterSHA string, changed []string, errMsg string, interactionID ...string) {
+	d := s.shareDelivery(r, sh, status, beforeSHA, afterSHA, changed, errMsg, interactionID...)
 	// Synchronous + detached ctx: the audit trail is the forensic record after
 	// a token leak, so it must land even if the client disconnects.
 	if err := s.configShares.RecordDelivery(context.Background(), d); err != nil {

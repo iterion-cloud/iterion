@@ -7,6 +7,7 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 	"github.com/iterion-cloud/iterion/pkg/backend/permission"
+	"github.com/iterion-cloud/iterion/pkg/errtrack"
 )
 
 func mustPolicy(t *testing.T, mode permission.Mode, allow, ask, deny []string) *permission.Policy {
@@ -221,5 +222,33 @@ func TestClawSandboxRefusesOnlyContainerToolsThatCanAsk(t *testing.T) {
 	task.Permission = mustPolicy(t, permission.ModeDeny, []string{"WebFetch(*)"}, []string{"bash(git push:*)"}, nil)
 	if _, err := b.Execute(context.Background(), task); err == nil || !strings.Contains(err.Error(), "approval channel serves launcher-placed tools only") {
 		t.Fatalf("a scoped ask rule on bash can fire on git push - the node must refuse, got %v", err)
+	}
+}
+
+func TestClawSandboxAmbiguityCancelsEvenAnOrdinaryPause(t *testing.T) {
+	t.Parallel()
+	env, err := delegate.NewResultEnvelope(delegate.IOResult{
+		AmbiguousEffect: true,
+		Output:          map[string]any{"text": "refused", "_needs_interaction": true, "_tokens": -1},
+		Tokens:          13, PendingConversation: []byte("[]"), PendingToolUseID: "pending",
+		PendingCommandNarrowing: &delegate.CommandNarrowingState{Command: "fixture"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	script, reply := envelopeScript(t, 1, env)
+	for _, exit := range []string{"exit 0", "exit 137"} {
+		t.Run(exit, func(t *testing.T) {
+			script := strings.Replace(script, "exit 0", exit, 1)
+			b := NewClawBackend(NewRegistry(), EventHooks{}, RetryPolicy{})
+			res, err := b.Execute(t.Context(), delegate.Task{
+				NodeID: "question", Model: "openai/gpt-5", WorkDir: t.TempDir(),
+				Sandbox: &scriptedSandbox{script: script, args: []string{"", reply}},
+			})
+			if !errtrack.IsAmbiguousEffect(err) || res.Tokens != 13 || res.Output["_tokens"] != 13 || res.Output["text"] != nil ||
+				res.Output["_needs_interaction"] != nil || len(res.PendingConversation) != 0 || res.PendingToolUseID != "" || res.PendingCommandNarrowing != nil {
+				t.Fatal("expected a terminal ambiguity with only the trusted bill")
+			}
+		})
 	}
 }

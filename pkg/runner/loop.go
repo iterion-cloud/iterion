@@ -35,6 +35,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/iterion-cloud/iterion/pkg/backend/acp"
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 	"github.com/iterion-cloud/iterion/pkg/backend/mcp"
 	"github.com/iterion-cloud/iterion/pkg/backend/model"
@@ -351,6 +352,17 @@ func (r *Runner) observePickup(ctx context.Context, id string) (store.RunDataBin
 	return observed, run, nil
 }
 
+func pendingModelEffectDrop(id string) preconditionOutcome {
+	return preconditionOutcome{
+		finalStatus: "pending_model_effect",
+		op:          "ack-pending-model-effect",
+		action:      actionAck,
+		level:       logWarn,
+		logFmt:      "runner: run %s has an unresolved model effect (AMBIGUOUS_EFFECT) — dropping the delivery without replay",
+		logArgs:     []any{id},
+	}
+}
+
 // dispositionForStatus is the status switch of the admission gauntlet,
 // shared by the pre-lock pass and by the under-lock re-read of a running
 // doc: the same status must mean the same thing wherever it is read. The
@@ -376,6 +388,13 @@ func dispositionForStatus(msg *queue.RunMessage, run *store.Run) preconditionOut
 	switch admission.Drop {
 	case queue.DropSupersededAttempt:
 		return supersededOutcome(msg, run)
+	case queue.DropPendingModelEffect:
+		// A running owner can still commit its continuation. Proceed only
+		// to the lease check and orphan settlement, never to a replay.
+		if run.Status == store.RunStatusRunning {
+			return preconditionOutcome{proceed: true, preRun: run}
+		}
+		return pendingModelEffectDrop(msg.RunID)
 	case queue.DropExplicitResumeRequired:
 		// A successful rewind deliberately parks at paused_operator, but an
 		// old launch delivery must not turn that visible pause into a silent
@@ -682,6 +701,9 @@ func (r *Runner) supersededUnderLock(ctx context.Context, msg *queue.RunMessage,
 		logger.Warn("runner: run %s: re-reading the run under its lock to tell a newer attempt failed (%v) — the steps that follow read it again", msg.RunID, err)
 		return preconditionOutcome{}, false
 	}
+	if len(run.PendingModelEffects) != 0 && run.Status != store.RunStatusRunning && !queue.Superseded(msg, run) {
+		return pendingModelEffectDrop(msg.RunID), true
+	}
 	return supersededAttempt(msg, run)
 }
 
@@ -811,6 +833,9 @@ func (r *Runner) maxDeliver() int {
 // (rebirthOutcome), and the promote never lands on it.
 func (r *Runner) adoptRunningUnderLock(ctx context.Context, msg *queue.RunMessage, preRun *store.Run, delivery jsDelivery, now time.Time) preconditionOutcome {
 	if !r.lockProvesLiveness() {
+		if len(preRun.PendingModelEffects) != 0 {
+			return pendingModelEffectDrop(msg.RunID)
+		}
 		return preconditionOutcome{
 			proceed: true,
 			preRun:  preRun,
@@ -899,15 +924,18 @@ func (r *Runner) adoptRunningUnderLock(ctx context.Context, msg *queue.RunMessag
 		originalCtx,
 		5*time.Second)
 	defer casCancel()
-	changed, cerr := r.cfg.Store.UpdateRunOutcome(casCtx, msg.RunID,
+	changed, cerr := runview.RecordOrphan(casCtx, r.cfg.Store, run,
 		store.RunStatusFailedResumable,
 		fmt.Sprintf("promoted from running under the delivery's lock: no lease holder, last doc write %s ago (admission-time orphan)", age.Round(time.Second)),
-		store.RunOutcomeMeta{Code: store.FailureProcessOrphaned, Continuation: store.ContinuationRedeliveryPending, ContinuationUntil: r.transitUntil(now), ExactQueuedAt: codemodeQuotaQueuedAt(msg)},
-		[]store.RunStatus{store.RunStatusRunning})
+		store.RunOutcomeMeta{Code: store.FailureProcessOrphaned, Continuation: store.ContinuationRedeliveryPending, ContinuationUntil: r.transitUntil(now), ExactQueuedAt: codemodeQuotaQueuedAt(msg)})
 	if cerr != nil {
+		if len(run.PendingModelEffects) != 0 {
+			return preconditionOutcome{finalStatus: "store_write_transient", op: "nak-orphan-cas", action: actionNak, level: logWarn,
+				logFmt: "runner: run %s: cannot park an unresolved model effect — re-offering without execution", logArgs: []any{msg.RunID}}
+		}
 		// The CAS itself failed (store outage). Fall through unchanged:
-		// the engine refuses a running doc, the delivery naks, the next
-		// one re-decides — loud, and no worse than before.
+		// preflight can still settle an engine-floor refusal. If the
+		// launch reaches a saved cursor, stoppedAttemptOutcome reoffers it.
 		return preconditionOutcome{
 			proceed: true,
 			preRun:  run,
@@ -937,7 +965,16 @@ func (r *Runner) adoptRunningUnderLock(ctx context.Context, msg *queue.RunMessag
 				logArgs:     []any{msg.RunID, merr},
 			}
 		}
+		if moved.Status == store.RunStatusRunning && !queue.Superseded(msg, moved) {
+			// A same-status write can open or settle an effect. The next
+			// delivery must prove the new observation is stale again.
+			return preconditionOutcome{finalStatus: "running_changed", op: "nak-orphan-changed", action: actionNakDelayed, delay: runningAdoptionFloor, level: logInfo,
+				logFmt: "runner: run %s changed during orphan adoption — deferring to a fresh lease check", logArgs: []any{msg.RunID}}
+		}
 		return dispositionForStatus(msg, moved)
+	}
+	if len(run.PendingModelEffects) != 0 {
+		return pendingModelEffectDrop(msg.RunID)
 	}
 	// The runner that executed the run was lost: a recovery, whatever the
 	// message's trigger was — that trigger's attempt is the one it lost.
@@ -1159,19 +1196,19 @@ func classifyExecResult(execErr error, runID string) execOutcome {
 			logArgs:     []any{runID, execErr},
 		}
 	}
-	// The IR does not load on this runner (a server ahead of the fleet):
+	// The IR or its frozen manifest does not load on this runner:
 	// deterministic here, so Ack — a redelivery reaches the same runner
 	// image and the same verdict, eight times, then the DLQ park overwrites
 	// the diagnosis with DLQ_PARKED. The run is failed_resumable with
-	// IR_UNLOADABLE (failUnloadableIR); the resume after the fleet is
-	// aligned re-compiles on the server.
+	// IR_UNLOADABLE (failUnloadableIR or refuseBeforeEngine). A resume
+	// after the fleet is aligned re-compiles on the server.
 	if errors.Is(execErr, ErrIRUnloadable) {
 		return execOutcome{
 			finalStatus: "ir_unloadable",
 			op:          "ack-ir-unloadable",
 			action:      actionAck,
 			level:       logError,
-			logFmt:      "runner: run %s: the IR the server compiled does not load on this runner (%s) — failed_resumable, NOT redelivered: align the runner with the server, then resume (%v)",
+			logFmt:      "runner: run %s: the program does not load on this runner (%s) — failed_resumable, NOT redelivered: align the runner with the server, then resume (%v)",
 			logArgs:     []any{runID, appinfo.Version, execErr},
 		}
 	}
@@ -1727,6 +1764,16 @@ type Config struct {
 	// have installed.
 	SandboxDrivers map[string]sandbox.DriverConstructor
 
+	// ACPHost enables only the pinned pairs paid by the run's vendor
+	// API keys. Disabled unless the operator supplies isolated placement.
+	ACPHost *acp.Host
+	// ACPProvidersFor supplies the qualified, lazy ACP launchers of one
+	// run. Called at first ACP dispatch on each executor, including
+	// resume, with the verified tenant and run IDs only. Return no providers
+	// for an unserved tenant. Nil leaves every ACP route unbound. The
+	// launchers stay in-process and do not change sandbox placement.
+	ACPProvidersFor func(tenantID, runID string) ([]acp.TurnProvider, error)
+
 	// BoardFor, when non-nil, resolves the tenant-scoped board store a
 	// sandboxed node's board MCP calls dispatch to (C082 on the cloud path,
 	// #2632): the runner mints a per-node token against an in-process
@@ -1746,7 +1793,8 @@ type Runner struct {
 
 	// usesDefault is the recorder of a runner whose Config names none,
 	// built once by credentialUses.
-	usesDefault secrets.UseRecorder
+	usesDefault     secrets.UseRecorder
+	fingerprintUses secrets.UseThrottle
 
 	// completionNotifier POSTs a run-completion webhook when a run
 	// carrying a callback URL reaches a terminal state. Built in New;
@@ -1813,6 +1861,16 @@ type Runner struct {
 	// /etc/hosts) to a single info log for the runner's lifetime, instead of a
 	// per-clone warn that trains operators to ignore warns. See prepareRepoWorkspace.
 	ssrfPinUnavailableOnce sync.Once
+
+	// subbotMemoryKeyMoves holds the moved subbot-child memory keys this
+	// runner has warned about, each the SHA-384 digest of a (tenant, key
+	// before v5.23.0, key now) triple, so that each is said once per process
+	// (subbotRunnerUnder) and an entry holds none of the keys' bytes; held
+	// counts them and bounds the set.
+	subbotMemoryKeyMoves struct {
+		said sync.Map
+		held atomic.Int32
+	}
 
 	// sandboxRuns maps an in-flight run to its live sandbox Run handle
 	// (registered by the engine's sandbox-run observer) so the mid-run
@@ -1891,6 +1949,13 @@ func (r *Runner) DrainMode() string { return r.cfg.DrainMode }
 // New builds a runner from the supplied dependencies and creates the
 // JetStream consumer. The actual loop starts via Run.
 func New(ctx context.Context, cfg Config) (*Runner, error) {
+	if cfg.ACPHost != nil {
+		if cfg.ACPProvidersFor != nil || cfg.ACPHost.Provision == nil || cfg.ACPHost.RelayMaxCalls <= 0 {
+			return nil, errors.New("runner: ACP requires one host with isolated placement and a positive call allowance")
+		}
+		host := *cfg.ACPHost
+		cfg.ACPHost = &host
+	}
 	if cfg.NATS == nil {
 		return nil, fmt.Errorf("runner: NATS connection is required")
 	}
@@ -2425,8 +2490,8 @@ func (r *Runner) processOne(parent context.Context, delivery *natsq.Delivery) {
 		}
 	}
 	// An attempt stopped before execution does not report, release, park,
-	// promote or announce an outcome. Only a queued supersession retains the
-	// existing rollback/reoffer window; a status-only stop acknowledges.
+	// promote or announce an outcome. A supersession or an unadopted
+	// checkpoint can require another delivery.
 	if stoppedAttempt(err) {
 		out := r.stoppedAttemptOutcome(runCtx, msg, err, delivery.NumDelivered())
 		logAt(logger, out.level, out.logFmt, out.logArgs...)
@@ -2704,7 +2769,10 @@ func (r *Runner) recordRetrySkipped(ctx context.Context, msg *queue.RunMessage, 
 		todo = "fix the cause, or resume with --force"
 	}
 	hint := why + "; " + todo
+	var manifestErr *bundle.ManifestDecodeError
 	switch {
+	case released != "" && code == store.FailureIRUnloadable && errors.As(refusal, &manifestErr):
+		hint = why + ". This runner cannot read the stored bot's manifest. Align the runner with the server or correct the manifest, then resume."
 	case released != "" && code == store.FailureIRUnloadable:
 		hint = why + ": this runner cannot load the IR the server compiled; align the runner with the server, then resume"
 	case released != "" && code == store.FailureBotRequiresNewerEngine && errors.Is(refusal, ErrEngineBuildUnorderable):
@@ -3056,6 +3124,9 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 		return r.refuseUnpreparedInvocation(ctx, msg, err)
 	}
 	ctx = invocation.Context
+	if err := runtime.CheckModelEffectReplay(invocation.Run); err != nil {
+		return r.refuseBeforeEngine(ctx, msg, "model_effect", err)
+	}
 	// Honour a per-run wall-clock budget the message carries
 	// (queue.RunMessage.TimeoutSec). No producer sets it today: the
 	// field is the runner's side of an operator-level deadline, and a
@@ -3080,8 +3151,9 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	// A bundle that cannot be resolved has no floor to read, and its refusal
 	// waits for the program: a manifest a newer release wrote (a key the
 	// strict decoder does not know) travels with a program this build may not
-	// load either, and that program's verdict — IR_UNLOADABLE, acked — is the
-	// one a redelivery cannot change, where the bundle's is naked.
+	// load either. Keep the program's own verdict first. With a readable
+	// program, a manifest decode failure is final for this delivery too,
+	// while a failed read of the snapshot can be retried.
 	runBundle, parentBundleDir, snapshotRoot, cleanupBundle, bundleErr := r.resolveRunBundle(ctx, msg)
 	defer cleanupBundle()
 	if bundleErr == nil {
@@ -3139,6 +3211,8 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 		// injectCredentials returns nil for that legitimate case.
 		return r.refuseBeforeEngine(ctx, msg, "credentials", fmt.Errorf("runner: credentials inject %s: %w", msg.RunID, credErr))
 	}
+
+	ctx = r.withACPHost(ctx, msg, invocation.Run)
 
 	// Usage cap, pre-flight. Placed after the credentials (which name the
 	// subscription this run would draw on) and before the clone and the
@@ -3961,13 +4035,13 @@ func loadWorkflow(ctx context.Context, msg *queue.RunMessage, blobs store.IRBlob
 	return wf, nil
 }
 
-// ErrIRUnloadable marks a RunMessage whose compiled IR this runner cannot
-// decode or compile — the shape a server ahead of the runner produces. It
+// ErrIRUnloadable marks a RunMessage whose compiled IR or frozen manifest
+// this runner cannot load — the shape a server ahead of the runner produces. It
 // is deterministic for this runner, so the delivery is acked, not naked:
 // redelivering it burns the delivery budget on the same verdict and parks
 // it on the DLQ with the diagnosis overwritten, which is how five runs died
 // mute on a five-release server/runner skew.
-var ErrIRUnloadable = errors.New("the IR does not load on this runner")
+var ErrIRUnloadable = errors.New("the program does not load on this runner")
 
 // ErrIRDigestMismatch marks an out-of-band IR whose stored bytes do not hash
 // to the digest its message carries: it is not the program that message
@@ -4095,7 +4169,8 @@ func (r *Runner) buildExecutor(ctx context.Context, msg *queue.RunMessage, wf *i
 	if err := store.RequireRunValueFormat(ctx, msg.RunID); err != nil {
 		return nil, nil, err
 	}
-	if _, err := readRun(ctx, r.cfg.Store, msg.RunID); err != nil {
+	run, err := readRun(ctx, r.cfg.Store, msg.RunID)
+	if err != nil {
 		return nil, nil, err
 	}
 	// runview.BuildExecutor stats this directory to root Claw's file tools,
@@ -4110,6 +4185,17 @@ func (r *Runner) buildExecutor(ctx context.Context, msg *queue.RunMessage, wf *i
 	spec, usage, err := r.executorSpec(ctx, msg, wf, workDir, logger, hookObservers, guard)
 	if err != nil {
 		return nil, nil, err
+	}
+	if resolve := r.cfg.ACPProvidersFor; resolve != nil {
+		// Freeze the admitted identity now. Never retain the delivery,
+		// run document or credential-bearing context in the resolver.
+		tenant, runID, verified := acpIdentity(ctx, msg, run)
+		spec.ResolveACPProviders = func() ([]acp.TurnProvider, error) {
+			if !verified {
+				return nil, errors.New("runner: missing or inconsistent ACP run identity")
+			}
+			return resolve(tenant, runID)
+		}
 	}
 	exec, err := runview.BuildExecutor(spec)
 	if err != nil {
@@ -4563,13 +4649,22 @@ func (r *Runner) recordTrustRefusal(ctx context.Context, msg *queue.RunMessage, 
 // stoppedAttemptOutcome is the disposition of a delivery whose attempt
 // stopped (stoppedAttempt): a read refused as another incarnation is judged
 // by rebirthOutcome, a superseded resume by supersededAfterEngine on its
-// delivered-th delivery, and any other stop is acknowledged.
+// delivered-th delivery. A saved cursor can require fresh orphan adoption.
 func (r *Runner) stoppedAttemptOutcome(ctx context.Context, msg *queue.RunMessage, err error, delivered int) preconditionOutcome {
 	switch {
 	case identityRefused(err):
 		return r.rebirthOutcome(ctx, msg, err)
 	case errors.Is(err, runtime.ErrResumeSuperseded):
 		return r.lastDeliveryDisposition(r.supersededAfterEngine(ctx, msg, err), delivered)
+	case errors.Is(err, runtime.ErrStartHasCheckpoint) && r.lockProvesLiveness():
+		// A transient promotion failure left the launch unconverted. A
+		// redelivery rechecks the lease and cursor before it can resume.
+		// On the last delivery the orphan sweeper owns recovery.
+		if max := r.maxDeliver(); max <= 0 || delivered < max {
+			return preconditionOutcome{finalStatus: "checkpoint_pending_adoption", op: "nak-checkpoint-adoption",
+				action: actionNakDelayed, delay: runningAdoptionFloor, level: logWarn,
+				logFmt: "runner: run %s has a checkpoint, deferring to a fresh lease and adoption check", logArgs: []any{msg.RunID}}
+		}
 	}
 	return preconditionOutcome{finalStatus: "admission_stopped", op: "ack-admission-stopped", action: actionAck, level: logWarn, logFmt: "runner: run %s admission stopped (%v)", logArgs: []any{msg.RunID, err}}
 }

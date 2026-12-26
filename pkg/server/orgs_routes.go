@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/identity"
 )
 
@@ -113,9 +114,12 @@ func (s *Server) handleUpdateOrgSettings(w http.ResponseWriter, r *http.Request)
 	// audience and the super-admin plan fields are three independent
 	// editors of ONE document, and a whole-document replace lets each
 	// silently revert the others.
-	o, err := s.authStore().PatchOrg(r.Context(), orgID, patch)
-	if err != nil {
-		httpError(w, mapAuthErrorStatus(err), "%s", err.Error())
+	var o identity.Org
+	if !s.memberWrite(w, r, auth.GrantChange{Kind: "patch_org", OrgID: orgID, OrgOnly: true, BindingFields: []string{rosterInput(patch)}}, func(tx context.Context) error {
+		var err error
+		o, err = s.authStore().PatchOrg(tx, orgID, patch)
+		return err
+	}) {
 		return
 	}
 	s.auditOrg(r, orgID, "org.settings_updated", "org", orgID, map[string]any{
@@ -200,9 +204,8 @@ func (s *Server) handleUpdateOrgTeamCaps(w http.ResponseWriter, r *http.Request)
 		httpError(w, http.StatusUnprocessableEntity, "%s", msg)
 		return
 	}
-	updated, err := s.authStore().PatchTeam(r.Context(), teamID, patch)
-	if err != nil {
-		httpError(w, http.StatusInternalServerError, "%s", err.Error())
+	updated, applied := s.patchTeam(w, r, teamID, patch, true, false)
+	if !applied {
 		return
 	}
 	s.auditOrg(r, orgID, "team.caps_updated", "team", teamID, map[string]any{
@@ -335,6 +338,10 @@ func (s *Server) handleUpdateOrgMember(w http.ResponseWriter, r *http.Request) {
 	if !s.requireRankOverMember(w, r, id, orgID, "", memberID, "", false) {
 		return
 	}
+	if s.authSvc.RecordsEnabled() {
+		s.writeMembership(w, r, orgID, "", memberID, string(role), false)
+		return
+	}
 	mb.Role = role
 	if err := s.authStore().UpsertOrgMembership(r.Context(), mb); err != nil {
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
@@ -409,6 +416,10 @@ func (s *Server) handleRemoveOrgMember(w http.ResponseWriter, r *http.Request) {
 	// Before the cascade below, whose first pass already writes the target's
 	// grants.
 	if !s.requireRankOverMember(w, r, id, orgID, "", memberID, "", false) {
+		return
+	}
+	if s.authSvc.RecordsEnabled() {
+		s.removeMembership(w, r, orgID, "", memberID)
 		return
 	}
 	// Cascade: removing a user from the org also revokes their access to
@@ -1270,6 +1281,15 @@ func (s *Server) handleListOrgInvitations(w http.ResponseWriter, r *http.Request
 	}{Invitations: out})
 }
 
+type orgInvitationRequest struct {
+	Email  string `json:"email"`
+	Role   string `json:"role"`
+	TeamID string `json:"team_id,omitempty"`
+	// OrgRole is the org membership accepting writes, decided apart
+	// from the team role: member when absent.
+	OrgRole string `json:"org_role,omitempty"`
+}
+
 func (s *Server) handleCreateOrgInvitation(w http.ResponseWriter, r *http.Request) {
 	id, _ := auth.FromContext(r.Context())
 	orgID := r.PathValue("id")
@@ -1277,14 +1297,7 @@ func (s *Server) handleCreateOrgInvitation(w http.ResponseWriter, r *http.Reques
 		httpError(w, http.StatusForbidden, "org admin or owner required")
 		return
 	}
-	var req struct {
-		Email  string `json:"email"`
-		Role   string `json:"role"`
-		TeamID string `json:"team_id,omitempty"`
-		// OrgRole is the org membership accepting writes, decided apart
-		// from the team role: member when absent.
-		OrgRole string `json:"org_role,omitempty"`
-	}
+	var req orgInvitationRequest
 	if !decodeJSON(w, r, &req) {
 		return
 	}
@@ -1333,6 +1346,12 @@ func (s *Server) handleCreateOrgInvitation(w http.ResponseWriter, r *http.Reques
 	}
 	if err != nil || t.OrgID != orgID {
 		httpError(w, http.StatusNotFound, "team not in org")
+		return
+	}
+	// A newly created primary between admission and dispatch cannot
+	// redirect an approved invitation into another team's policy.
+	if checked, ok := r.Context().Value(landingKey{}).(mfa.Scope); ok && checked.Valid() && checked != mfa.ScopeForTeam(t.OrgID, t.ID) {
+		s.authError(w, r, auth.ErrCredentialConflict)
 		return
 	}
 	// A credential pinned to one team (a personal access token) reaches that
@@ -1386,8 +1405,7 @@ func (s *Server) handleDeleteOrgInvitation(w http.ResponseWriter, r *http.Reques
 		httpError(w, http.StatusNotFound, "invitation not in org")
 		return
 	}
-	if err := s.authStore().DeleteInvitation(r.Context(), inviteID); err != nil {
-		httpError(w, mapAuthErrorStatus(err), "%s", err.Error())
+	if !s.withdrawInvitation(w, r, orgID, inv) {
 		return
 	}
 	s.auditOrg(r, orgID, "org_invitation.deleted", "invitation", inviteID, map[string]any{"email": inv.Email, "team_id": inv.TeamID})
@@ -1468,7 +1486,16 @@ func (s *Server) handleCreateOrgTeam(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "name required")
 		return
 	}
-	t, err := s.authSvc.CreateTeamFor(r.Context(), id.UserID, orgID, req.Name, req.Slug)
+	var t identity.Team
+	replayed, err := s.memberMutation(r.Context(), auth.GrantChange{Kind: "create_team", OrgOnly: true, OrgID: orgID, BindingFields: []string{req.Name, req.Slug}}, func(tx context.Context) error {
+		var err error
+		t, err = s.authSvc.CreateTeamFor(tx, id.UserID, orgID, req.Name, req.Slug)
+		return err
+	})
+	if replayed && err == nil {
+		actDone(w, r)
+		return
+	}
 	if err != nil {
 		httpError(w, mapAuthErrorStatus(err), "%s", err.Error())
 		return
@@ -1514,10 +1541,21 @@ func (s *Server) firstTeamInOrg(ctx context.Context, orgID string) (string, erro
 	if len(teams) == 0 {
 		return "", nil
 	}
-	for _, t := range teams {
-		if !t.Personal {
-			return t.ID, nil
+	// Resolve simultaneous creations identically on every instance.
+	// Mongo stores dates to millisecond precision. A tie must not change
+	// which provider's landing we authorize between admission and commit.
+	first := teams[0]
+	for _, t := range teams[1:] {
+		if t.Personal != first.Personal {
+			if !t.Personal {
+				first = t
+			}
+			continue
+		}
+		a, b := t.CreatedAt.UnixMilli(), first.CreatedAt.UnixMilli()
+		if a < b || a == b && t.ID < first.ID {
+			first = t
 		}
 	}
-	return teams[0].ID, nil
+	return first.ID, nil
 }

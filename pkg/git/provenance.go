@@ -81,10 +81,14 @@ func SnapshotWorkingTree(repoRoot, namespace string) (commit, tree string, err e
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, "git", NoRunHooks(append([]string{"-C", repoRoot}, args...)...)...)
-		cmd.Env = append(SanitizeEnv(os.Environ()),
+		env, envErr := HostIsolationEnv(repoRoot, append(SanitizeEnv(os.Environ()),
 			"LC_ALL=C", "LANG=C", "GIT_INDEX_FILE="+index,
 			"GIT_AUTHOR_NAME=Iterion", "GIT_AUTHOR_EMAIL=iterion@localhost",
-			"GIT_COMMITTER_NAME=Iterion", "GIT_COMMITTER_EMAIL=iterion@localhost")
+			"GIT_COMMITTER_NAME=Iterion", "GIT_COMMITTER_EMAIL=iterion@localhost"))
+		if envErr != nil {
+			return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), envErr)
+		}
+		cmd.Env = env
 		var stderr strings.Builder
 		cmd.Stderr = &stderr
 		out, cmdErr := cmd.Output()

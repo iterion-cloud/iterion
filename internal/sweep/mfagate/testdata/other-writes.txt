@@ -1,0 +1,405 @@
+# ADR-191 non-callback writers, by resolved symbol, context expression and count.
+# A value is a method reference. The expression records the caller argument,
+# not proof of authorization. Every addition or removal requires review.
+
+# Operator-declared bootstrap admin, revocation and resealing at startup.
+writer cmd/iterion.grantUnderRevocation via ctx cmd/iterion.bootstrapAdminStore.PatchUser 1
+writer cmd/iterion.recheckDeclaredAdminOnce via ctx cmd/iterion.bootstrapAdminStore.PatchUser 1
+writer cmd/iterion.reconcileExistingAdmin via ctx cmd/iterion.bootstrapAdminStore.PatchUser 3
+writer cmd/iterion.resealBootstrapAdmin via ctx cmd/iterion.bootstrapAdminStore.PatchUser 1
+
+# Account backfill and grant migration.
+writer pkg/auth.Backfill.plan via tx pkg/identity.Store.PatchUser 1
+writer pkg/auth.accountPlan.planGrants via tx pkg/identity.ProvenanceStore.AnnotateInvitation 1
+writer pkg/auth.accountPlan.resolvePrimaries via tx pkg/identity.ProvenanceStore.AnnotateOIDCLink 1
+writer pkg/auth.grantGraph.load via tx pkg/identity.ProvenanceStore.AnnotateMembership 1
+writer pkg/auth.grantGraph.load via tx pkg/identity.ProvenanceStore.AnnotateOrgMembership 1
+
+# Account erasure, ownership cleanup and restoration.
+writer pkg/auth.Service.EraseUser via ctx pkg/identity.Store.MarkUserErased 1
+writer pkg/auth.Service.beginErasure via tx pkg/auth/mfa.PolicyStore.EraseTimeline 1
+writer pkg/auth.Service.beginErasure via tx pkg/auth/mfa.Store.DeleteByUser 1
+writer pkg/auth.Service.beginErasure via tx pkg/identity.Store.DeleteOrgMembership 1
+writer pkg/auth.Service.beginErasure via tx pkg/identity.Store.MarkUserErased 1
+writer pkg/auth.Service.beginErasure via tx pkg/identity.Store.PatchUser 1
+writer pkg/auth.Service.finishErasure via ctx pkg/identity.Store.EraseUser 1
+writer pkg/auth.Service.finishErasure via tx pkg/auth/mfa.PolicyStore.EraseTimeline 1
+writer pkg/auth.Service.finishErasure via tx pkg/auth/mfa.Store.DeleteByUser 1
+writer pkg/auth.Service.finishErasure via tx pkg/identity.Store.EraseUser 1
+writer pkg/auth.Service.releaseOwnerships via ctx pkg/identity.Store.DeleteOrgMembership 1
+writer pkg/auth.Service.restoreOwnerships via ctx pkg/identity.Store.UpsertOrgMembership 1
+writer pkg/auth.Service.sweepAccountGrants via ctx pkg/identity.Store.DeleteInvitationsByEmail 1
+writer pkg/auth.Service.sweepAccountGrants via ctx pkg/identity.Store.DeleteInvitationsByInviter 1
+writer pkg/auth.Service.sweepAccountGrants via ctx pkg/identity.Store.DeleteMembership 1
+writer pkg/auth.Service.sweepAccountGrants via ctx pkg/identity.Store.DeleteOIDCLink 1
+writer pkg/auth.Service.sweepAccountGrants via ctx pkg/identity.Store.DeleteOrgMembership 1
+
+# Authentication, grants, factor changes, session revocation and compensation.
+writer pkg/auth.Service.ChangeAccount via tx pkg/identity.Store.PatchUser 1
+writer pkg/auth.Service.ChangeAccount via tx pkg/identity.Store.WriteCredential 1
+writer pkg/auth.Service.ChangePassword via ctx pkg/identity.Store.PatchUser 1
+writer pkg/auth.Service.ChangePasswordPending via ctx pkg/identity.Store.PatchUser 1
+writer pkg/auth.Service.ConfirmEmailChange via ctx pkg/identity.Store.PatchUser 1
+writer pkg/auth.Service.ConfirmPasswordReset via ctx pkg/identity.Store.PatchUser 1
+writer pkg/auth.Service.ConnectExternal via ctx pkg/identity.Store.UpsertOIDCLink 2
+writer pkg/auth.Service.CreateOrgFor via c pkg/identity.Store.DeleteOrg 1
+writer pkg/auth.Service.CreateOrgFor via c pkg/identity.Store.DeleteOrgMembership 1
+writer pkg/auth.Service.CreateOrgFor via ctx pkg/identity.Store.CreateOrg 1
+writer pkg/auth.Service.CreateOrgFor via ctx pkg/identity.Store.UpsertOrgMembership 1
+writer pkg/auth.Service.CreateUserAndPersonalTeam via ctx pkg/identity.Store.CreateUser 1
+writer pkg/auth.Service.FinishTOTP via tx pkg/identity.Store.PatchUser 1
+writer pkg/auth.Service.FollowAddressInPersonalSpace via rctx pkg/identity.Store.PatchOrg 1
+writer pkg/auth.Service.FollowAddressInPersonalSpace via rctx pkg/identity.Store.PatchTeam 1
+writer pkg/auth.Service.MarkOrgForDeletion via ctx pkg/identity.Store.UpdateOrg 1
+writer pkg/auth.Service.PutMFAExemption via tx pkg/auth/mfa.PolicyStore.SaveTimeline 1
+writer pkg/auth.Service.PutMFAExemption via tx pkg/identity.Store.WriteCredential 1
+writer pkg/auth.Service.RemoveAllSSOLinks via ctx pkg/identity.Store.DeleteOIDCLink 1
+writer pkg/auth.Service.RemoveFactor via tx pkg/auth/mfa.Store.RemoveFactor 1
+writer pkg/auth.Service.RemoveFactor via tx pkg/auth/mfa.Store.RemoveRecovery 1
+writer pkg/auth.Service.RemoveFactor via tx pkg/identity.Store.PatchUser 1
+writer pkg/auth.Service.RemoveFlowSSOLink via ctx pkg/identity.Store.DeleteOIDCLink 1
+writer pkg/auth.Service.RemovePAT via ctx pkg/auth.PATRemover.Disable 1
+writer pkg/auth.Service.RemovePAT via ctx pkg/auth.PATRemover.Revoke 1
+writer pkg/auth.Service.RemovePAT via tx pkg/auth.PATRemover.EndAccess 1
+writer pkg/auth.Service.RemoveSessionSSOLinks via ctx pkg/identity.Store.DeleteSessionOIDCLinks 1
+writer pkg/auth.Service.RequestPasswordReset via tx pkg/identity.Store.WriteCredential 1
+writer pkg/auth.Service.ResetPasswordByAdmin via ctx pkg/identity.Store.PatchUser 1
+writer pkg/auth.Service.RestoreOrg via ctx pkg/identity.Store.UpdateOrg 1
+writer pkg/auth.Service.UndoLinkWrite via ctx pkg/identity.Store.RestoreOIDCLink 1
+writer pkg/auth.Service.acceptInvitation via ctx pkg/identity.Store.UpsertMembership 1
+writer pkg/auth.Service.adminAct via tx pkg/auth/mfa.PolicyStore.FencePolicy 1
+writer pkg/auth.Service.adminAct via tx pkg/identity.Store.WriteCredential 1
+writer pkg/auth.Service.adminPrimaries via tx pkg/auth/mfa.PolicyStore.FencePolicy 1
+writer pkg/auth.Service.adminPrimaries via tx pkg/identity.Store.WriteCredential 1
+writer pkg/auth.Service.applyNewAccountGrants via grantCtx pkg/identity.Store.UpsertMembership 1
+writer pkg/auth.Service.applyOrgGrant via ctx pkg/identity.Store.UpsertOrgMembership 1
+writer pkg/auth.Service.applyProofChanges via tx pkg/identity.ProvenanceStore.AnnotateOIDCLink 1
+writer pkg/auth.Service.applyProofChanges via tx pkg/identity.Store.PatchUser 1
+writer pkg/auth.Service.armAdmin via tx pkg/identity.Store.PatchUser 1
+writer pkg/auth.Service.armAdmin via tx pkg/identity.Store.WriteCredential 1
+writer pkg/auth.Service.autoLink via ctx pkg/identity.Store.UpsertOIDCLink 1
+writer pkg/auth.Service.beforeFactsChange via tx pkg/auth/mfa.PolicyStore.FencePolicy 1
+writer pkg/auth.Service.challenge via tx pkg/identity.Store.WriteCredential 1
+writer pkg/auth.Service.sendMailedCode via tx pkg/identity.Store.WriteCredential 1
+writer pkg/auth.Service.changePolicy via tx pkg/auth/mfa.PolicyStore.CommitPolicy 1
+writer pkg/auth.Service.claimInvitation via ctx pkg/identity.Store.UpdateInvitation 1
+writer pkg/auth.Service.claimProof via ctx pkg/identity.Store.PatchUser 1
+writer pkg/auth.Service.commitAnswer via tx pkg/identity.Store.WriteCredential 1
+writer pkg/auth.Service.commitEmailAct via ctx pkg/identity.Store.PatchUser 1
+writer pkg/auth.Service.commitPasswordAct via ctx pkg/identity.Store.PatchUser 1
+writer pkg/auth.Service.commitPasswordAct via ctx pkg/identity.Store.WriteCredential 1
+writer pkg/auth.Service.createPersonalOrg via c pkg/identity.Store.DeleteOrg 1
+writer pkg/auth.Service.createPersonalOrg via c pkg/identity.Store.DeleteOrgMembership 1
+writer pkg/auth.Service.createPersonalOrg via ctx pkg/identity.Store.CreateOrg 1
+writer pkg/auth.Service.createPersonalOrg via ctx pkg/identity.Store.UpsertOrgMembership 1
+writer pkg/auth.Service.createPersonalSpaceIn via c pkg/identity.Store.DeleteMembership 1
+writer pkg/auth.Service.createPersonalSpaceIn via c pkg/identity.Store.DeleteTeam 1
+writer pkg/auth.Service.createPersonalSpaceIn via ctx pkg/identity.Store.CreateTeam 1
+writer pkg/auth.Service.createPersonalSpaceIn via ctx pkg/identity.Store.UpsertMembership 1
+writer pkg/auth.Service.createTeamIn via c pkg/identity.Store.DeleteMembership 1
+writer pkg/auth.Service.createTeamIn via c pkg/identity.Store.DeleteTeam 1
+writer pkg/auth.Service.createTeamIn via ctx pkg/identity.Store.CreateTeam 1
+writer pkg/auth.Service.createTeamIn via ctx pkg/identity.Store.UpsertMembership 1
+writer pkg/auth.Service.createWithPrimary via ctx pkg/identity.Store.CreateUser 1
+writer pkg/auth.Service.createWithPrimary via ctx pkg/identity.Store.UpsertOIDCLink 1
+writer pkg/auth.Service.createWithPrimary via tx pkg/identity.Store.CreateUser 1
+writer pkg/auth.Service.createWithPrimary via tx pkg/identity.Store.UpsertOIDCLink 1
+writer pkg/auth.Service.deliverWarning via tx pkg/auth/mfa.PolicyStore.SaveTimeline 1
+writer pkg/auth.Service.endAccountAccess via tx pkg/identity.Store.DeletePendingSessionInvitations 1
+writer pkg/auth.Service.endAccountAccess via tx pkg/identity.Store.WriteCredential 2
+writer pkg/auth.Service.endLineage via tx pkg/identity.Store.DeletePendingSessionInvitations 1
+writer pkg/auth.Service.endLineage via tx pkg/identity.Store.WriteCredential 1
+writer pkg/auth.Service.endMinted via ctx pkg/identity.Store.DeletePendingSessionInvitations 1
+writer pkg/auth.Service.endSessionAccess via ctx pkg/identity.Store.DeletePendingSessionInvitations 1
+writer pkg/auth.Service.grantMembership via ctx pkg/identity.Store.UpsertMembership 2
+writer pkg/auth.Service.linkAct via tx pkg/identity.Store.PatchUser 1
+writer pkg/auth.Service.mintInvitation via ctx pkg/identity.Store.CreateInvitation 1
+writer pkg/auth.Service.mintInvitation via undo pkg/identity.Store.DeleteInvitation 1
+writer pkg/auth.Service.moveLinks via ctx pkg/identity.Store.UpsertOIDCLink 1
+writer pkg/auth.Service.patchBestEffort via tx pkg/identity.Store.PatchUser 1
+writer pkg/auth.Service.policyAct via tx pkg/auth/mfa.PolicyStore.FencePolicy 1
+writer pkg/auth.Service.raiseInTransaction via ctx pkg/auth/mfa.Store.Invalidate 1
+writer pkg/auth.Service.reconcileGitHubGrants via ctx pkg/identity.Store.DeleteMembership 1
+writer pkg/auth.Service.recordLink via ctx pkg/identity.Store.UpsertOIDCLink 1
+writer pkg/auth.Service.registerWithInvitation via ctx pkg/identity.Store.UpsertMembership 1
+writer pkg/auth.Service.removeAccountAccess via tx pkg/identity.Store.PatchUser 1
+writer pkg/auth.Service.removeAccountAccess via tx pkg/identity.Store.WriteCredential 1
+writer pkg/auth.Service.removeReusedSSOLinks via rctx pkg/identity.Store.DeleteSessionOIDCLinks 1
+writer pkg/auth.Service.removeSessionLinks via tx pkg/identity.Store.DeleteSessionOIDCLinks 1
+writer pkg/auth.Service.removeSessionLinks via tx pkg/identity.Store.PatchUser 1
+writer pkg/auth.Service.reset via tx pkg/auth/mfa.Store.DeleteByUser 1
+writer pkg/auth.Service.reset via tx pkg/identity.Store.PatchUser 1
+writer pkg/auth.Service.savePolicyState via tx pkg/auth/mfa.PolicyStore.FencePolicy 1
+writer pkg/auth.Service.savePolicyState via tx pkg/auth/mfa.PolicyStore.SaveTimeline 1
+writer pkg/auth.Service.savePolicyState via tx pkg/identity.Store.WriteCredential 1
+writer pkg/auth.Service.stampLogin via ctx pkg/identity.Store.PatchUser 1
+writer pkg/auth.Service.touch via ctx pkg/identity.Store.WriteCredential 1
+writer pkg/auth.Service.undoRecordedLink via tx pkg/identity.Store.DeleteOIDCLink 1
+writer pkg/auth.Service.undoRecordedLink via tx pkg/identity.Store.PatchUser 1
+writer pkg/auth.Service.undoRecordedLink via tx pkg/identity.Store.RestoreOIDCLink 1
+writer pkg/auth.Service.undoRecordedLink via tx pkg/identity.Store.WriteCredential 1
+writer pkg/auth.Service.unlink via ctx pkg/identity.Store.DeleteOIDCLink 1
+writer pkg/auth.grantGuard.CreateInvitation via ctx pkg/identity.Store.CreateInvitation 1
+writer pkg/auth.grantGuard.UpsertMembership via c pkg/identity.Store.DeleteMembership 1
+writer pkg/auth.grantGuard.UpsertMembership via ctx pkg/identity.Store.UpsertMembership 1
+writer pkg/auth.grantGuard.UpsertOrgMembership via c pkg/identity.Store.DeleteOrgMembership 1
+writer pkg/auth.grantGuard.UpsertOrgMembership via ctx pkg/identity.Store.UpsertOrgMembership 1
+
+# Bootstrap lifecycle.
+writer pkg/auth.Service.ResealBootstrap via tx pkg/identity.Store.PatchUser 1
+writer pkg/auth.Service.ResealBootstrap via tx pkg/identity.Store.WriteCredential 1
+writer pkg/auth.Service.createBootstrap via tx pkg/auth/mfa.PolicyStore.FencePolicy 1
+writer pkg/auth.Service.createBootstrap via tx pkg/identity.Store.CreateUser 1
+writer pkg/auth.Service.createBootstrap via tx pkg/identity.Store.PatchUser 1
+writer pkg/auth.Service.createBootstrap via tx pkg/identity.Store.WriteCredential 1
+writer pkg/auth.Service.endBootstrap via ctx pkg/identity.Store.DeletePendingSessionInvitations 1
+writer pkg/auth.Service.writeBootstrap via ctx pkg/auth/mfa.PolicyStore.FencePolicy 1
+writer pkg/auth.Service.writeBootstrap via ctx pkg/auth/mfa.Store.DeleteByUser 1
+writer pkg/auth.Service.writeBootstrap via ctx pkg/identity.Store.PatchUser 1
+writer pkg/auth.Service.writeBootstrap via ctx pkg/identity.Store.WriteCredential 1
+
+# Organization or team purge.
+writer pkg/auth.Service.DeleteOrgCascade via ctx pkg/identity.Store.DeleteInvitation 1
+writer pkg/auth.Service.DeleteOrgCascade via ctx pkg/identity.Store.DeleteMembership 1
+writer pkg/auth.Service.DeleteOrgCascade via ctx pkg/identity.Store.DeleteOrg 1
+writer pkg/auth.Service.DeleteOrgCascade via ctx pkg/identity.Store.DeleteOrgMembership 1
+writer pkg/auth.Service.DeleteOrgCascade via ctx pkg/identity.Store.DeleteTeam 1
+writer pkg/auth.Service.PurgeTeamPolicy via ctx pkg/auth/mfa.PolicyStore.FencePolicy 1
+writer pkg/auth.Service.PurgeTeamPolicy via ctx pkg/auth/mfa.PolicyStore.PurgePolicies 1
+
+# Reserved refresh completion bound to the starter.
+writer pkg/auth.Service.CompleteOAuthRefresh via tx pkg/secrets.OAuthStore.UpdateTokens 1
+
+# Verification, factor enrollment, use and removal.
+writer pkg/auth/mfa.PreparedEnrollment.Commit via ctx pkg/auth/mfa.Store.consumeFlow 1
+writer pkg/auth/mfa.PreparedEnrollment.Commit via ctx pkg/auth/mfa.Store.putFactor 1
+writer pkg/auth/mfa.PreparedEnrollment.Commit via ctx pkg/auth/mfa.Store.putRecovery 1
+writer pkg/auth/mfa.PreparedRecovery.Commit via ctx pkg/auth/mfa.Store.putRecovery 1
+writer pkg/auth/mfa.PreparedVerification.consumeCode via ctx pkg/auth/mfa.Store.RemoveRecovery 1
+writer pkg/auth/mfa.PreparedVerification.consumeCode via ctx pkg/auth/mfa.Store.putRecovery 1
+writer pkg/auth/mfa.PreparedVerification.spend via ctx pkg/auth/mfa.Store.consumeFlow 1
+writer pkg/auth/mfa.PreparedVerification.spend via ctx pkg/auth/mfa.Store.putFactor 1
+writer pkg/auth/mfa.Service.BeginEnroll via ctx pkg/auth/mfa.Store.putFlow 1
+writer pkg/auth/mfa.Service.EndMailedCodes via ctx pkg/auth/mfa.Store.endMailed 1
+writer pkg/auth/mfa.Service.MailCode via ctx pkg/auth/mfa.Store.claimMailedCode 1
+writer pkg/auth/mfa.Service.MailCode via ctx pkg/auth/mfa.Store.putMailed 1
+writer pkg/auth/mfa.Service.Reanchor via ctx pkg/auth/mfa.Store.putFactor 1
+writer pkg/auth/mfa.Service.Reanchor via ctx pkg/auth/mfa.Store.putRecovery 1
+writer pkg/auth/mfa.Service.Reseal via ctx pkg/auth/mfa.Store.putFactor 1
+writer pkg/auth/mfa.Service.issue via ctx pkg/auth/mfa.Store.putFlow 1
+
+# Publication through the scoped view. The view is checked independently.
+writer pkg/botsource.InPublication via ctx pkg/botsource.Store.FencePublication 1
+writer pkg/botsource.Publication.Create via pkg/botsource.Publication.ctx pkg/botsource.Store.Create 1
+writer pkg/botsource.Publication.Delete via pkg/botsource.Publication.ctx pkg/botsource.Store.Delete 1
+writer pkg/botsource.Publication.Update via pkg/botsource.Publication.ctx pkg/botsource.Store.Update 1
+
+# Local commands and offline maintenance.
+writer pkg/cli.ConnectionsRemove via ctx pkg/connection.FileStore.Delete 1
+writer pkg/cli.MarketplaceSubmit via ctx pkg/marketplace.JSONStore.Upsert 1
+writer pkg/cli.MigrateTeamsToOrgs via ctx pkg/identity.Store.UpsertOrgMembership 1
+writer pkg/cli.ReverseTeamsToOrgs via ctx pkg/identity.Store.DeleteOrg 1
+writer pkg/cli.ReverseTeamsToOrgs via ctx pkg/identity.Store.DeleteOrgMembership 1
+writer pkg/cli.ReverseTeamsToOrgs via ctx pkg/identity.Store.PatchTeam 1
+writer pkg/cli.RunSecretRemove via ctx pkg/secrets.FileGenericSecretStore.Delete 2
+writer pkg/cli.SeedMarketplace via ctx pkg/marketplace.Store.Upsert 1
+writer pkg/cli.addConnection via context.Background pkg/connection.FileStore.Create 1
+writer pkg/cli.createOrgUniqueSlug via ctx pkg/identity.Store.CreateOrg 1
+writer pkg/cli.linkTeam via ctx pkg/identity.Store.PatchTeam 1
+
+# Background organization purge.
+writer pkg/cloud/orgsweep.Purger.PurgeOrg via ctx pkg/auth/mfa.MongoStore.PurgePolicies 1
+
+# File adapter delegation.
+writer pkg/connector/poller.FileStore.Ensure via ctx pkg/connector/poller.MemoryStore.Ensure 1
+writer pkg/connector/poller.FileStore.Reserve via ctx pkg/connector/poller.MemoryStore.Reserve 1
+
+# Background polling.
+writer pkg/connector/polling.tick.accept via ctx pkg/connector/poller.Store.Reserve 1
+writer pkg/connector/polling.tick.settle via ctx pkg/trigger.SubscriptionStore.Update 1
+
+# Credential pool management by the broker.
+writer pkg/credpool.Broker.ClearHolds via ctx pkg/credpool.LeaseStore.ClearHeld 1
+writer pkg/credpool.Broker.applyCooldown via ctx pkg/credpool.PledgeStore.Upsert 1
+writer pkg/credpool.Broker.clearAuthFailures via ctx pkg/credpool.PledgeStore.Upsert 1
+writer pkg/credpool.Broker.markUnhealthy via ctx pkg/credpool.PledgeStore.Upsert 1
+writer pkg/credpool.Broker.noteAuthFailure via ctx pkg/credpool.PledgeStore.Upsert 1
+
+# Installation orchestration, renewal, retirement and compensation.
+writer pkg/forge.MemoryRepoIntegrationStore.WithProvisionVersion via tx pkg/forge.MemoryRepoIntegrationStore.WithProvisionVersion 1
+writer pkg/forge.Orchestrator.SetRoutingWith via ctx pkg/forge.RepoIntegrationStore.StampForgeRouting 1
+writer pkg/forge.Orchestrator.SetRoutingWith via ctx pkg/webhooks.ConfigStore.Update 1
+writer pkg/forge.Orchestrator.applyProjectAvatar via ctx pkg/forge.RepoIntegrationStore.RecordProjectBot 1
+writer pkg/forge.Orchestrator.backfillBotRules via ctx pkg/webhooks.ConfigStore.Update 1
+writer pkg/forge.Orchestrator.deleteConnection via ctx pkg/connection.ForgeStore.Delete 1
+writer pkg/forge.Orchestrator.deleteConnection via ctx pkg/secrets.GenericSecretStore.Delete 1
+writer pkg/forge.Orchestrator.ensureBotBinding via ctx pkg/secrets.BotSecretBindingStore.Create 1
+writer pkg/forge.Orchestrator.ensureBotBinding via ctx pkg/secrets.BotSecretBindingStore.Update 1
+writer pkg/forge.Orchestrator.finishRetirement via ctx pkg/forge.RepoIntegrationStore.Update 1
+writer pkg/forge.Orchestrator.finishRetirement via ctx pkg/secrets.GenericSecretStore.Delete 1
+writer pkg/forge.Orchestrator.projectAtVersion via ctx pkg/forge.RepoIntegrationStore.WithProvisionVersion 1
+writer pkg/forge.Orchestrator.reconcileStoredPins via ctx pkg/webhooks.ConfigStore.ClearCredentialPins 1
+writer pkg/forge.Orchestrator.reconcileStoredPins via ctx pkg/webhooks.ConfigStore.Update 1
+writer pkg/forge.Orchestrator.recordProjectBotRotation via ctx pkg/forge.RepoIntegrationStore.RecordProjectBot 1
+writer pkg/forge.Orchestrator.reserveHookIdentity via ctx pkg/forge.RepoIntegrationStore.Create 1
+writer pkg/forge.Orchestrator.reserveHookIdentity via ctx pkg/forge.RepoIntegrationStore.Update 1
+writer pkg/forge.Orchestrator.reserveHookIdentity via ctx pkg/webhooks.ConfigStore.Update 1
+writer pkg/forge.Orchestrator.restoreConfig via ctx pkg/webhooks.ConfigStore.Update 1
+writer pkg/forge.Orchestrator.retire via ctx pkg/cloudsched.Store.Delete 1
+writer pkg/forge.Orchestrator.retire via ctx pkg/forge.RepoIntegrationStore.Update 1
+writer pkg/forge.Orchestrator.retire via ctx pkg/forge.RepoIntegrationStore.WithProvisionVersion 1
+writer pkg/forge.Orchestrator.retire via ctx pkg/webhooks.ConfigStore.DisableProvision 1
+writer pkg/forge.Orchestrator.retire via ctx pkg/webhooks.ConfigStore.Update 1
+writer pkg/forge.Orchestrator.rotateProjectBot via ctx pkg/forge.RepoIntegrationStore.RecordProjectBot 1
+writer pkg/forge.Orchestrator.rotateProjectBot via ctx pkg/secrets.GenericSecretStore.Update 1
+writer pkg/forge.Orchestrator.storeManagedSecret via ctx pkg/connection.ForgeStore.Update 1
+writer pkg/forge.Orchestrator.storeManagedSecret via ctx pkg/secrets.GenericSecretStore.Create 1
+writer pkg/forge.Orchestrator.syncProvisionProjections via ctx pkg/forge.RepoIntegrationStore.WithProvisionVersion 1
+writer pkg/forge.Orchestrator.syncSchedulesWithPool via ctx pkg/cloudsched.Store.Create 1
+writer pkg/forge.Orchestrator.syncSchedulesWithPool via ctx pkg/cloudsched.Store.DeleteByIntegration 1
+writer pkg/forge.Orchestrator.undoLostProvision via repair pkg/forge.RepoIntegrationStore.Update 1
+writer pkg/forge.Orchestrator.undoProjectBot via ctx pkg/secrets.GenericSecretStore.Delete 1
+writer pkg/forge.RefreshWorker.markDegraded via ctx pkg/connection.ForgeStore.Update 1
+writer pkg/forge.RefreshWorker.markRevoked via ctx pkg/connection.ForgeStore.RevokeIfPayload 1
+writer pkg/forge.RefreshWorker.markSecurityReadDegraded via ctx pkg/connection.ForgeStore.Update 1
+writer pkg/forge.RefreshWorker.parkSecurityOnly via ctx pkg/connection.ForgeStore.Update 1
+writer pkg/forge.RefreshWorker.refreshOne via ctx pkg/connection.ForgeStore.Update 1
+writer pkg/forge.RefreshWorker.refreshSecurityOnly via ctx pkg/connection.ForgeStore.Update 1
+writer pkg/forge.RemoveSecurityReadToken via ctx pkg/secrets.GenericSecretStore.Delete 1
+writer pkg/forge.RewriteManagedSecret via ctx pkg/secrets.GenericSecretStore.Update 1
+writer pkg/forge.UpsertSecurityReadToken via ctx pkg/secrets.GenericSecretStore.Create 1
+writer pkg/forge.UpsertSecurityReadToken via ctx pkg/secrets.GenericSecretStore.Delete 1
+writer pkg/forge.guardedUpdate via ctx pkg/secrets.GenericSecretStore.Update 1
+
+# Managed trigger projections.
+writer pkg/forgetrigger.Projector.DropIntegration via ctx pkg/trigger.SubscriptionStore.Delete 1
+writer pkg/forgetrigger.Projector.SyncIntegration via ctx pkg/trigger.SubscriptionStore.Delete 1
+writer pkg/forgetrigger.Projector.write via ctx pkg/trigger.SubscriptionStore.Create 1
+writer pkg/forgetrigger.Projector.write via ctx pkg/trigger.SubscriptionStore.Update 1
+
+# Store conformance helper.
+writer pkg/marketplace/marketplacetest.UpsertGuardedConformance via ctx pkg/marketplace.Store.UpsertGuarded 10
+
+# Offline migration.
+writer pkg/migrate/steps/dslv8.Step.write via pkg/store.WithTenant(ctx) pkg/botsource.Store.Update 1
+
+# Price state store delegation.
+writer pkg/pricefeed.MongoConfigStore.Put via ctx pkg/pricefeed.MongoConfigStore.PutIfUnchanged 1
+
+# Scoped write views, local file adapters and token refresh workers.
+writer pkg/secrets.ClaimRefreshRecord via ctx pkg/secrets.OAuthStore.ClaimRefresh 1
+writer pkg/secrets.ClaimRefreshRecord via ctx pkg/secrets.OAuthStore.ReleaseRefreshClaim 1
+writer pkg/secrets.LayeredGenericSecretStore.Create via ctx pkg/secrets.FileGenericSecretStore.Create 1
+writer pkg/secrets.LayeredGenericSecretStore.Delete via ctx pkg/secrets.FileGenericSecretStore.Delete 2
+writer pkg/secrets.LayeredGenericSecretStore.Update via ctx pkg/secrets.FileGenericSecretStore.Update 2
+writer pkg/secrets.OAuthRefreshWorker.RunOnce via ctx pkg/secrets.OAuthStore.ReleaseRefreshClaim 2
+writer pkg/secrets.OAuthRefreshWorker.RunOnce via ctx pkg/secrets.OAuthStore.UpdateTokens 2
+writer pkg/secrets.OAuthWrite.Delete via pkg/secrets.OAuthWrite.Context pkg/secrets.OAuthStore.Delete 1
+writer pkg/secrets.OAuthWrite.Put via pkg/secrets.OAuthWrite.Context pkg/secrets.OAuthPendingStore.Put 1
+writer pkg/secrets.OAuthWrite.SetAccountLabel via pkg/secrets.OAuthWrite.Context pkg/secrets.OAuthStore.SetAccountLabel 1
+writer pkg/secrets.OAuthWrite.TakeIf via pkg/secrets.OAuthWrite.Context pkg/secrets.OAuthPendingStore.TakeIf 1
+writer pkg/secrets.OAuthWrite.Upsert via pkg/secrets.OAuthWrite.Context pkg/secrets.OAuthStore.Upsert 1
+writer pkg/secrets.StoredWrite.CreateGeneric via pkg/secrets.StoredWrite.Context pkg/secrets.GenericSecretStore.Create 1
+writer pkg/secrets.StoredWrite.CreateKey via pkg/secrets.StoredWrite.Context pkg/secrets.ApiKeyStore.ClearDefault 1
+writer pkg/secrets.StoredWrite.CreateKey via pkg/secrets.StoredWrite.Context pkg/secrets.ApiKeyStore.Create 1
+writer pkg/secrets.StoredWrite.DeleteGeneric via pkg/secrets.StoredWrite.Context pkg/secrets.GenericSecretStore.Delete 1
+writer pkg/secrets.StoredWrite.DeleteKey via pkg/secrets.StoredWrite.Context pkg/secrets.ApiKeyStore.Delete 1
+writer pkg/secrets.StoredWrite.PatchKey via pkg/secrets.StoredWrite.Context pkg/secrets.ApiKeyStore.ClearDefault 1
+writer pkg/secrets.StoredWrite.PatchKey via pkg/secrets.StoredWrite.Context pkg/secrets.ApiKeyStore.Patch 1
+writer pkg/secrets.StoredWrite.UpdateGeneric via pkg/secrets.StoredWrite.Context pkg/secrets.GenericSecretStore.Update 1
+
+# Account erasure.
+writer pkg/server.Server.eraseAccountHoldings via ctx pkg/credpool.PledgeStore.Delete 1
+writer pkg/server.Server.eraseAccountHoldings via ctx pkg/pat.Store.EraseProofs 1
+writer pkg/server.Server.eraseAccountHoldings via ctx pkg/secrets.ApiKeyStore.DeleteByScopeUser 1
+writer pkg/server.Server.eraseAccountHoldings via ctx pkg/secrets.GenericSecretStore.DeleteByScopeUser 1
+writer pkg/server.Server.eraseAccountHoldings via ctx pkg/secrets.OAuthPendingStore.DeleteByUser 1
+writer pkg/server.Server.eraseAccountHoldings via ctx pkg/secrets.OAuthStore.Delete 1
+
+# Bookkeeping for a project bot after the approved remote action.
+writer pkg/server.Server.applyBotAvatarEffect via pkg/store.WithTenant(tx) pkg/connection.ForgeStore.Update 1
+writer pkg/server.Server.applyBotAvatarEffect via rctx pkg/connection.ForgeStore.Update 1
+writer pkg/server.forgeProvision.Avatar via tx pkg/forge.RepoIntegrationStore.RecordProjectBot 1
+
+# Cleanup of retired hooks.
+writer pkg/server.Server.purgeRetiredHookTombstones via tctx pkg/forge.RepoIntegrationStore.Delete 1
+writer pkg/server.Server.purgeRetiredHookTombstones via tctx pkg/webhooks.ConfigStore.Delete 1
+
+# Compare-and-set of the app identity on the same installation.
+writer pkg/server.Server.recordForgeAppSlug via ctx pkg/connection.ForgeStore.RecordAppSlug 1
+
+# Forwarded helpers for polling, SSO proof, permissions and credential pins.
+writer pkg/server.Server.activatePolledSubscription via ctx pkg/connector/poller.Store.Ensure 1
+writer pkg/server.Server.checkSSOProofs via tx pkg/connection.ForgeStore.FenceProvision 1
+writer pkg/server.Server.sweepCredentialPins via ctx pkg/trigger.SubscriptionStore.ClearCredentialPins 1
+writer pkg/server.Server.sweepCredentialPins via ctx pkg/webhooks.ConfigStore.ClearCredentialPins 1
+writer pkg/server.Server.syncGrantedPermissions via pkg/store.WithTenant(ctx) pkg/connection.ForgeStore.Update 1
+
+# GitHub organization profile only.
+writer pkg/server.Server.handleGitHubOrgsCallback via net/http.Request.Context pkg/identity.Store.PatchUser 1
+
+# Local or records-disabled branches and their compensations.
+writer pkg/server.Server.createForgeOAuthApp via pkg/store.WithTenant(net/http.Request.Context) pkg/forge.OAuthAppStore.Create 1
+writer pkg/server.Server.handleAdminDeleteForgeOAuthApp via ctx pkg/forge.OAuthAppStore.Delete 1
+writer pkg/server.Server.handleAdminPurgeBotSourceHistory via ctx pkg/botsource.Store.PurgeHistory 1
+writer pkg/server.Server.handleAdminUpdateUser via net/http.Request.Context pkg/identity.Store.PatchUser 1
+writer pkg/server.Server.handleDeleteLocalSecret via net/http.Request.Context pkg/secrets.FileGenericSecretStore.Delete 1
+writer pkg/server.Server.handleEnablePAT via net/http.Request.Context pkg/pat.Store.Enable 1
+writer pkg/server.Server.handleMarketplaceSubmit via net/http.Request.Context pkg/marketplace.Store.UpsertGuarded 1
+writer pkg/server.Server.handlePutMaintenance via ctx pkg/platformcfg.Store[Tany].Put 1
+writer pkg/server.Server.handlePutOrgMember via net/http.Request.Context pkg/identity.Store.UpsertOrgMembership 1
+writer pkg/server.Server.handlePutPool via net/http.Request.Context pkg/credpool.PoolStore.Patch 2
+writer pkg/server.Server.handlePutTeamMember via net/http.Request.Context pkg/identity.Store.UpsertMembership 1
+writer pkg/server.Server.handleRegeneratePAT via detached pkg/pat.Store.Revoke 1
+writer pkg/server.Server.handleRegeneratePAT via detached pkg/pat.Store.RevokeIfLive 1
+writer pkg/server.Server.handleRemoveMember via net/http.Request.Context pkg/identity.Store.DeleteMembership 1
+writer pkg/server.Server.handleRemoveOrgMember via lctx pkg/identity.Store.DeleteOrgMembership 1
+writer pkg/server.Server.handleRemoveOrgMember via net/http.Request.Context pkg/identity.Store.DeleteOrgMembership 1
+writer pkg/server.Server.handleUpdateLocalSecret via net/http.Request.Context pkg/secrets.FileGenericSecretStore.Update 1
+writer pkg/server.Server.handleUpdateMember via net/http.Request.Context pkg/identity.Store.UpsertMembership 1
+writer pkg/server.Server.handleUpdateOrgMember via net/http.Request.Context pkg/identity.Store.UpsertOrgMembership 1
+writer pkg/server.Server.mintPATRow via context.WithoutCancel(net/http.Request.Context) pkg/pat.Store.Revoke 1
+writer pkg/server.Server.mintPATRow via net/http.Request.Context pkg/pat.Store.Create 1
+
+# Local refresh. The hosted completion uses CompleteOAuthRefresh.
+writer pkg/server.Server.refreshOAuthConnection via run pkg/secrets.OAuthStore.UpdateTokens 1
+
+# Managed secret removal with pin cleanup.
+writer pkg/server.pinSweepingSecrets.Delete via ctx pkg/secrets.GenericSecretStore.Delete 1
+
+# Permanent removal of an already revoked PAT.
+writer pkg/server.Server.handlePurgePAT via net/http.Request.Context pkg/pat.Store.Purge 1
+
+# Price feed refresh worker and scoped completion.
+writer pkg/server.Server.prunePriceFeedState via ctx pkg/pricefeed.StateStore.DeleteIfUnchanged 1
+writer pkg/server.Server.prunePriceFeedState via repair pkg/pricefeed.StateStore.PutIfUnchanged 1
+writer pkg/server.Server.saveFeedObservation via ctx pkg/pricefeed.StateStore.PutIfUnchanged 1
+
+# Revocation or rollback after a failed grant or delivery.
+writer pkg/server.Server.confirmOrgMembershipForGrant via rctx pkg/identity.Store.DeleteMembership 1
+writer pkg/server.Server.revokeAccountPATs via ctx pkg/pat.Store.RevokeAllByUser 1
+writer pkg/server.Server.revokeInvitationsMintedWith via ctx pkg/identity.Store.DeleteInvitation 1
+writer pkg/server.Server.revokeOrgTeamAccess via ctx pkg/identity.Store.DeleteMembership 1
+writer pkg/server.Server.revokePendingInvitations via ctx pkg/identity.Store.DeleteInvitation 1
+writer pkg/server.Server.revokeUnconfirmedInvitation via ctx pkg/identity.Store.DeleteInvitation 1
+writer pkg/server.Server.revokeUndeliveredInvitation via ctx pkg/identity.Store.DeleteInvitation 1
+
+# Run clone credentials managed by the runner.
+writer pkg/server.Server.mintRunCloneToken via pkg/store.WithTenant(ctx) pkg/secrets.GenericSecretStore.Create 1
+writer pkg/server.Server.refreshRunCloneToken via tctx pkg/secrets.GenericSecretStore.Update 1
+writer pkg/server.Server.retireRunCloneToken via pkg/store.WithTenant(ctx) pkg/secrets.GenericSecretStore.Delete 1
+
+# File adapters and reconciler.
+writer pkg/trigger.FileSubscriptionStore.ClearCredentialPins via ctx pkg/trigger.MemorySubscriptionStore.ClearCredentialPins 1
+writer pkg/trigger.FileSubscriptionStore.ClearTombstone via ctx pkg/trigger.MemorySubscriptionStore.ClearTombstone 1
+writer pkg/trigger.FileSubscriptionStore.Create via ctx pkg/trigger.MemorySubscriptionStore.Create 1
+writer pkg/trigger.FileSubscriptionStore.Delete via ctx pkg/trigger.MemorySubscriptionStore.Delete 1
+writer pkg/trigger.FileSubscriptionStore.EnsureDerived via ctx pkg/trigger.MemorySubscriptionStore.EnsureDerived 1
+writer pkg/trigger.FileSubscriptionStore.Tombstone via ctx pkg/trigger.MemorySubscriptionStore.Tombstone 1
+writer pkg/trigger.FileSubscriptionStore.Update via ctx pkg/trigger.MemorySubscriptionStore.Update 1
+writer pkg/trigger.ReconcileManifests via ctx pkg/trigger.SubscriptionStore.Delete 1
+writer pkg/trigger.ReconcileManifests via ctx pkg/trigger.SubscriptionStore.EnsureDerived 1
+writer pkg/trigger.ReconcileManifests via ctx pkg/trigger.SubscriptionStore.Update 1
+writer pkg/auth.Service.ReleaseUnsentOAuthRefresh via tx pkg/secrets.OAuthStore.ReleaseRefreshClaim 1
+writer pkg/server.Server.refreshOAuthConnection via run pkg/secrets.OAuthStore.ReleaseRefreshClaim 1
+writer pkg/secrets.OAuthWrite.FinishIf via pkg/secrets.OAuthWrite.Context pkg/secrets.OAuthPendingStore.FinishIf 1

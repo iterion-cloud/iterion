@@ -13,6 +13,14 @@ export interface ValidationResult {
  * The server is the source of truth (it re-validates everything on
  * upload), but applying these rules client-side gives the user instant
  * feedback before bytes leave the browser.
+ *
+ * The server's MIME allowlist is NOT checked here. The server judges the
+ * type it sniffs from the bytes (a .docx is a Word document, a .py or a
+ * .yaml is text/plain), while `file.type` is the browser's guess from the
+ * extension (`text/x-python`, `application/x-yaml`, often empty): the two
+ * vocabularies differ, so comparing them would refuse files the server
+ * accepts. A type the server refuses comes back as its 415, which the
+ * upload shows once the file's bytes have reached the server.
  */
 export function validateAttachment(
   file: File,
@@ -27,12 +35,12 @@ export function validateAttachment(
     return { ok: false, error: `file too large (max ${formatBytes(max)})` };
   }
 
-  // MIME validation: file.type must satisfy BOTH the field's
-  // accept_mime (when declared) AND the server allowlist (when known).
+  // The author's declaration: the field's accept_mime, or the default of
+  // its type. Written for the launch form's picker, in the browser's
+  // vocabulary, so it is checked against file.type.
   const declaredAllow = field.accept_mime?.length
     ? field.accept_mime
     : deriveAccept(field.type);
-  const serverAllow = limits?.allowed_mime ?? [];
 
   if (declaredAllow.length > 0 && !declaredAllow.some((p) => mimeMatches(file.type, p))) {
     return {
@@ -40,10 +48,13 @@ export function validateAttachment(
       error: `${file.type || "unknown type"} not allowed (expected ${declaredAllow.join(", ")})`,
     };
   }
-  if (serverAllow.length > 0 && !serverAllow.some((p) => mimeMatches(file.type, p))) {
+  // An image field feeds a model's vision input, which reads these types
+  // only, whatever an accept_mime like image/* widens the field to.
+  const vision = deriveAccept("image");
+  if (field.type === "image" && !vision.some((p) => mimeMatches(file.type, p))) {
     return {
       ok: false,
-      error: `${file.type || "unknown type"} not allowed by server (expected ${serverAllow.join(", ")})`,
+      error: `${file.type || "unknown type"} is not an image a model reads (expected ${vision.join(", ")})`,
     };
   }
   return { ok: true };

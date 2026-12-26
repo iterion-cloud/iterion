@@ -145,6 +145,12 @@ func loadEnv(cfg *Config) error {
 	lookupString("ITERION_SECRETS_KEY", &cfg.Auth.SecretsKey)
 	lookupString("ITERION_SECRETS_KEYS", &cfg.Auth.SecretsKeys)
 	lookupString("ITERION_SECRETS_KEY_ID", &cfg.Auth.SecretsKeyID)
+	if err := lookupDuration("ITERION_CREDENTIAL_ACT_TIMEOUT", &cfg.Auth.CredentialActTimeout); err != nil {
+		return err
+	}
+	if err := lookupDuration("ITERION_CREDENTIAL_ACT_ID_TTL", &cfg.Auth.CredentialActIDTTL); err != nil {
+		return err
+	}
 	if err := lookupDuration("ITERION_ACCESS_TTL", &cfg.Auth.AccessTTL); err != nil {
 		return err
 	}
@@ -203,6 +209,9 @@ func loadEnv(cfg *Config) error {
 	}
 	if v, ok := lookup("ITERION_AUTH_TRUSTED_PROXY_CIDRS"); ok {
 		cfg.Auth.TrustedProxyCIDRs = splitCSV(v)
+	}
+	if err := lookupInt("ITERION_AUTH_MAX_ACCOUNT_CREDENTIALS", &cfg.Auth.MaxAccountCredentials); err != nil {
+		return err
 	}
 	if err := lookupInt("ITERION_AUTH_TRUSTED_PROXY_HOPS", &cfg.Auth.TrustedProxyHops); err != nil {
 		return err

@@ -12,6 +12,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -248,8 +249,19 @@ func TestBootPathsCheckTheMigrationFloorFirst(t *testing.T) {
 				}
 			}
 
-			if len(floors) != 1 {
-				t.Fatalf("%s calls %s.enforce %d times, want once", tc.fn, tc.floor, len(floors))
+			wantFloors := 1
+			if tc.file == "server.go" {
+				wantFloors = 2
+			}
+			if len(floors) != wantFloors {
+				t.Fatalf("%s calls %s.enforce %d times, want %d", tc.fn, tc.floor, len(floors), wantFloors)
+			}
+			if tc.file == "server.go" {
+				recheck := floors[1]
+				if recheck.Pos() < first["join"] || recheck.Pos() > first["ClaimRunnerEpoch"] ||
+					types.ExprString(recheck.Args[1]) != "mongostore.NewSchemaMigrations(st.DB())" {
+					t.Fatal("the server must recheck its own ledger after joining the fleet and before claiming the epoch")
+				}
 			}
 			floor := floors[0]
 			if direct != floor {
@@ -341,4 +353,9 @@ func applyRegisteredSteps(t *testing.T, root string) {
 	if _, err := r.Apply(context.Background(), nil, migrate.ApplyOptions{}); err != nil {
 		t.Fatalf("apply the registered steps: %v", err)
 	}
+}
+
+// Retain the single-step test fixture while exercising the shared ticker.
+func watchPasswordSealing(ctx context.Context, ledger sealingLedger, armer passwordSealingArmer, ticks <-chan time.Time, logger *iterlog.Logger, check ringCheck, state *sealingArming) {
+	watchMigrationArms(ctx, ledger, ticks, logger, []migrationArm{passwordArm(armer, check, state)})
 }

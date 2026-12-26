@@ -45,32 +45,19 @@ that someone did with the account's rights stays in the audit log
 ([cloud-admin.md §3](cloud-admin.md#3-bootstrap-the-first-super-admin)).
 The password is never logged on this path.
 
-**One-time temp password (when no password is declared).** Set only
-`ITERION_BOOTSTRAP_ADMIN_EMAIL` and roll the chart. The server creates
-the account on **first boot** if the `users` collection is empty and
-prints a one-time password at WARN level
-([cmd/iterion/server.go](../cmd/iterion/server.go)):
+**Bootstrap without a declared password.** Set only
+`ITERION_BOOTSTRAP_ADMIN_EMAIL` on an empty deployment. The first boot
+creates a pending administrator. Logs contain the issuance event and
+account id only. Obtain a temporary password once on a protected
+interactive terminal with `iterion admin mfa reset --email <address>`
+after the pods finish starting. Change it on first sign-in.
 
-```
-{"level":"warn","msg":"server: BOOTSTRAP super-admin created — email=ops@example.com temp_password=4xT0n… (rotate via POST /api/auth/password/change)"}
-```
-
-**Recovery case** (temp-password path only). If the operator missed the
-log (pod restarted, log aggregator misconfigured, …) and the bootstrap
-user is still in `pending_password_change`, restart the server pod — the
-bootstrap code path re-issues a fresh temp password for that one
-specific state, at boot only (a pod arming password sealing later
-re-issues nothing). Every booting pod re-issues one, so with several pods
-only the last password printed works. A rotation of the temporary
-password committed while a pod re-issues one wins: that pod writes and
-prints nothing. An already-active account is **never** force-reset this
-way. With `ITERION_BOOTSTRAP_ADMIN_PASSWORD` set this recovery is
-unnecessary: the declared secret already is the password. Once the
-ledger records the apply of the `mfa-records-armed` step of
-[ADR-191](adr/191-a-session-carries-its-assurance-and-every-session-mint-passes-the-second-factor-gate.md)
-(its claim), a restart re-issues and logs nothing: recover with
-`iterion admin mfa reset --email <address>` instead, whose temporary
-password is the one that stands. Run it from a binary that knows every
+Before the records step, a restart may replace that temporary password
+while the administrator remains pending. Repeat the offline reset if this
+happens. A concurrent change to an active account wins. Once the ledger
+records the apply of `mfa-records-armed`, boot no longer re-issues a
+password. The offline reset requires the ring even before password
+sealing, to bind the request id. Run it from a binary that knows every
 step the ledger records an apply of, with the database, the `secrets`
 key ring and the queue configuration it reads the fleet registry
 through. Under that record, too, a declared secret signs in only beside
@@ -84,10 +71,7 @@ from before the upgrade are restricted and refused until it signs in
 again on its password and enrols a factor; it then re-enables each
 token it keeps.
 
-Until ADR-191's slice 1
-([#4335](https://github.com/iterion-cloud/iterion/issues/4335)) is
-deployed, the passes before and after the write described above apply.
-From slice 1 on, a credential change — a password change or its forced
+With ADR-191 slice 1 deployed, a credential change — a password change or its forced
 rotation, a password reset by email, a first enrolment, the removal of a
 factor, an SSO unlink, an administrator's or the offline reset, an
 administrator's status, address or role change, a bootstrap reconcile,
@@ -120,8 +104,14 @@ removals, whose audit rows the failover rolled back with them. Once the
 set is whole again, replay every logged one by its kind: for a sign out
 everywhere, a session signed out or a reused refresh token, end the
 account's sessions (`POST /api/admin/users/{id}/sessions/revoke-all`, a
-platform step-up), which ends all of them, those its owner opened in the
-window included; for a disable, disable the account; revoke or disable
+platform step-up). Run
+`iterion admin mfa replay-removal <server> sessions <account-id> --email <admin-address>`
+from a terminal as a different platform administrator. Enter the password
+and complete verification at the prompts. The command accepts a single
+account ID and reports a confirmed receipt by its act ID. If only the
+primary acknowledged the change, retain the removal for another replay.
+This ends every session, including those opened in the window. For a
+disable, disable the account. Revoke or disable
 the token; remove or demote the member; withdraw the invitation. Then
 review in the audit log what happened between the failover and the
 replay: what the account's sessions and tokens did, what a removed or
@@ -144,7 +134,21 @@ from slice 3, the others from slice 4), every change a signed-in
 administrator makes to a secret, a webhook, a config share, an
 invitation, a member's role, an org setting or a policy
 ([ADR-191](adr/191-a-session-carries-its-assurance-and-every-session-mint-passes-the-second-factor-gate.md)
-§8). A password reset by email proves no enrolment where an
+§8). An account whose sign out everywhere (or another end of all its
+sessions) is applied on the primary and not yet held by a majority, and
+any account while a majority read does not answer within five seconds or
+the member has no majority snapshot to read from yet,
+cannot sign in or ask for an address change: a password sign-in and an
+address change answer 503 `credential_not_durable`, and an SSO or
+desktop sign-in returns with `sso_error=login_failed`. A session opened
+then would be named with a generation the failover's rollback of that
+change could reuse, and would outlive the next sign out everywhere. Both
+succeed once a majority holds the change; the user retries then. Leave
+`timeoutMS` out of the Mongo URI: it makes the driver retry a majority read
+the member cannot answer yet until that timeout, and a timeout or a
+`serverSelectionTimeoutMS` shorter than five seconds answers these sign-ins
+with an error instead of the 503.
+A password reset by email proves no enrolment where an
 administrator's reset or the bootstrap marked the account, or a flagged
 SSO link protects it: such an account enrols only after an
 administrator's reset, or, for the bootstrap administrator with no
@@ -156,6 +160,336 @@ After login, post to `/api/auth/password/change` to rotate, then unset
 cleaner). On the declarative path you **keep both** variables set —
 reconciliation on every boot is the point, and rotating means changing
 the secret rather than calling the password-change endpoint.
+
+#### Delivery and activation of second factors
+
+Roll out compatible servers, runners and clients before enabling enrollment.
+Studio, the CLI and the desktop client can answer a challenge. Check that
+every serving replica has the matching Studio build. The account profile
+reports the records state observed by the responding server. A later
+request can reach another server. Listing factors does not prove that the
+server can enroll one or generate codes.
+The account and platform write checks, bounded request reads, credential
+receipts and access removals take effect when the new server starts.
+
+The Mongo-only step `mfa-records-armed` requires explicit operator selection.
+Check the fleet registry for `mfa-records-v1` on all serving processes. A
+missing server, incompatible member or clock discrepancy during the watch
+blocks the claim. Check the operator's key ring and recovery access before
+scheduling activation. Keep password hash sealing as a separate operation.
+
+The first apply claim records the store clock and the platform role snapshot.
+An interrupted apply must resume with the same claim and snapshot. A server
+that reads that record can already enforce restrictions and migrate an
+account on demand. An old binary cannot understand the new evidence.
+Do not roll back to it or clear the ledger after the first claim. Restore
+the account data, ledger and corresponding key versions together. Keep
+the previous key available until the retirement check succeeds. A missing
+key can make a pending enrollment, factor or receipt unverifiable. Restore
+the key before retrying. If a factor cannot be recovered, use the
+[offline recovery procedure](cloud-cli.md#recover-an-account-as-an-operator)
+after verifying the account owner.
+
+The transaction budget defaults to 10 seconds
+(`ITERION_CREDENTIAL_ACT_TIMEOUT`). Keep a request id for retries within
+the receipt window, 24 hours by default (`ITERION_CREDENTIAL_ACT_ID_TTL`).
+`ITERION_REQUEST_BODY_TIMEOUT` defaults to 30 seconds. When a removal is
+reported as applied locally, check
+`iterion_access_removals_not_durable_total`, preserve the operation id and
+repeat that removal after restoring the majority. Verify memberships and
+accepted invitations created in the interval before the replay. A later
+removal cannot undo work already accepted by a different primary.
+
+An account holds at most 14 second factors and SSO links together
+(`ITERION_AUTH_MAX_ACCOUNT_CREDENTIALS`, 0 keeps the default; a negative value
+is refused at boot, and above 14 the server warns at boot). Past the cap, a
+TOTP enrollment and an SSO connection are refused with 409
+`credential_limit_reached`, the SSO link callback returns to the account
+settings with `sso_link_error=credential_limit`, and an SSO sign-in that would
+connect a new identity returns to the sign-in page with
+`sso_error=credential_limit`. Two additions pass the cap, each by a bounded
+amount: a restricted session's relink of an identity a removal took, which
+restores it, passes while the account holds at most the cap; and the TOTP
+enrollment of a restricted session that may only enroll (it can neither remove
+a factor nor disconnect a link, so the cap would leave it no way out) passes
+while the account holds at most one past the cap, or, whatever it holds,
+while it has no second factor or recovery codes yet. Together they take an
+account at most two past the cap; an account that held more before the cap
+applied passes what it held by one at most; it re-enrolls that way after
+removing all its factors. Every request of a session that owes a step-up runs
+an offer search whose cost grows with the cube of the account's distinct
+credentials, which is what the cap bounds; copies of a credential that differ
+in nothing the policy reads add work in proportion to their number only. The
+search offers an answer only when at most three answers beyond those already
+verified complete the ceremony; a requirement that only a longer chain meets
+is refused `403 step_up_required` with no challenge, and a sign-in left with
+no answer to offer is refused `403 mfa_policy_not_met` with no challenge (an
+SSO sign-in returns to the sign-in page with `sso_error=policy_not_met`). An
+account already above the cap, through credentials it held before the cap
+applied or a raised `ITERION_AUTH_MAX_ACCOUNT_CREDENTIALS`, keeps every
+credential it holds and pays a dearer search: with 28 TOTPs, twice the default
+cap, a requirement step-up's offer search runs 4,001 evaluations, against 565
+with 14; a sign-in for an account holding 96 copies of an SSO link and 96
+TOTPs, eight copies each of twelve, runs 140 evaluations, as many as with one
+copy of that link.
+
+#### Plan and verify MFA policy
+
+Use Studio's platform settings for the defaults, the organization's
+governance settings for its rules and each team's settings for local
+requirements. A standalone team inherits directly from the platform.
+Compare the stored fields, their sources and the effective result before
+saving. An omitted or null list inherits. An empty list permits no entries.
+An administrator can tighten a parent rule within its limits. A relaxation
+or declaring a class broken requires fresh proof. Review the change again
+after signing in or resolving a revision conflict. Keep the same request
+id only for a retry of the same operation.
+
+The platform requires `aal2` for super-admins by default. Other roles are
+optional until a policy requires them. Challenge enrolled accounts on
+every sign-in. An account with a method that works already owes its
+proofs. Otherwise the first evaluation after enforcement normally starts
+seven days of grace. A change of role or a departure and return preserves
+the deadline at the level that set the rule. During grace a stronger
+requirement still preserves the lower level already met. A short-lived
+recovery can bring the earlier deadline back. The account page shows
+upcoming dates and the available enrollment choices.
+
+Check that each administrator retains an independent primary and a usable
+second factor before changing allowed methods. A normal withdrawal blocks
+new enrollments immediately. An eligible existing credential can continue
+to count until the hold ends. A broken class stops counting immediately,
+even while role enforcement is dormant. A transport requirement applies
+separately to the seed and to delivery of the recovery batch. Verify the
+server sees the negotiated transport on the actual connection. If no
+acceptable proof remains, verify the owner and follow the
+[account recovery procedure](cloud-cli.md#recover-an-account-as-an-operator).
+If the platform policy itself prevents recovery, use
+[offline policy recovery](cloud-cli.md#recover-platform-mfa-policy).
+
+A platform administrator can grant another user a temporary exemption
+with a reason and a future expiry. Review it in the user drawer and
+revoke it when recovery is complete. It preserves the original dates,
+the super-admin requirement, enrollment protection and mandatory proof
+for sensitive acts.
+
+Personal access tokens keep their issuance proofs, including after
+re-enabling. Replace affected tokens from an eligible session. When a
+future deadline puts a usable token at risk, the server schedules a
+warning to its owner. Check mail delivery and the account page. The
+worker rechecks eligibility and retries failed sends. A relay that
+accepted a message but lost its acknowledgement can deliver a duplicate.
+Enforcement is independent of delivery.
+
+Ship compatible clients and follow the [activation procedure](#activate-mfa-policy-enforcement)
+for `mfa-enforcement-armed` after `mfa-records-armed`. This step governs
+role requirements. [Category step-ups](#activate-action-step-ups) follow separately.
+An authenticated request that reports `503 mfa_state_unknown` needs a
+fresh committed ledger observation. Check the registry and database
+majority, then retry with the same operation id when appropriate. Keep
+the previous ledger and its original claims intact.
+
+##### Emailed codes (email OTP)
+
+An emailed code is a one-time code sent to the account's address
+([ADR-191](adr/191-a-session-carries-its-assurance-and-every-session-mint-passes-the-second-factor-gate.md) §1).
+It is level `aal1`, needs no enrollment and is never a held factor. It
+counts only where an organization or a team requires `aal1`, never for a
+platform requirement or a step-up category, and never beside another proof
+that carries mail (a password set through a mailed reset, for instance).
+Only the platform can allow it, by adding `email_otp` to the platform's
+second methods; an organization or a team can only refuse it again.
+
+The method is dormant in this release. A platform policy that starts
+allowing `email_otp` answers `403 email_otp_not_armed` until the migration
+step `mfa-idp-trust-armed` is read armed, and that step ships with the
+next slice: its fleet check guarantees that no server of an earlier
+release, which does not know the method, still serves. Until then no
+challenge offers the mailbox.
+
+Once allowed, Studio's sign-in form offers "Emailed code" with a
+"Send code" button (`POST /api/auth/mfa/email-otp`, the requirement
+step-up uses `POST /api/me/mfa/step-up/email-otp`). The limits are fixed:
+
+- a code has 8 digits and is valid 10 minutes, never past its challenge;
+- every challenge allows 5 wrong answers in total, shared by every method
+  and never refunded;
+- a challenge emails at most 3 codes, at least 60 seconds apart, and each
+  new code replaces the previous one; once the last is sent the route
+  answers `429 email_otp_sends_exhausted` without `Retry-After`, and that
+  code still answers until it expires;
+- an account receives at most 10 codes per rolling hour, whatever the
+  challenge; an early request answers `429 email_otp_throttled` with
+  `Retry-After`.
+
+A send counts before the mail leaves: a mailer failure answers
+`503 email_otp_unavailable` and refunds nothing. Check
+[SMTP](#19-smtp-configuration) before allowing the method; the code is
+never written by the log mailer.
+
+Codes in flight end when the address changes, by the user or by an
+administrator, and when an administrator reset or an erasure removes the
+account's credentials. An administrator's address change is audited
+(`user.email_changed`). It ends the mailed codes, but it ends neither a
+time-limited hold on the mailbox nor an emailed-code proof a session
+already carries: the mailbox counts whichever address the account holds.
+Change an address under a hold only after verifying the owner.
+
+The account's last recovery code is refused by name when the challenge
+would still ask for another answer after it (`409
+mfa_last_code_cannot_continue`): it is not spent, and the user answers
+with another method.
+
+The code and the address are stored only as HMAC-SHA-384 digests keyed
+with a pepper derived from the server key ring (`ITERION_SECRETS_KEY`, or
+the current key of `ITERION_SECRETS_KEYS`) under the label
+`iterion/email-otp/v1`. Nothing new is provisioned: the pepper follows the
+ring's [rotation rules](cloud-deployment.md#auth-bundle-and-access-tokens).
+Keep a retired key in the ring for at least the 10-minute lifetime of a
+code: a code whose key left the ring no longer verifies.
+
+##### Adaptive sign-in signals
+
+The platform policy may set `mode: on_risk`: the held-factor challenge is
+then asked only on a risk signal — a new device, a changed network or
+user agent, recent failed sign-ins, a refresh-reuse clone warning, a
+stale strong proof or a classical TLS transport — and never for a
+primary that does not count at the account level or an unproven link.
+`risk_rules` selects the signals (all by default); lower levels can only
+add a rule, and only the platform removes one or switches `mode`, both
+relaxations that ask fresh proof. A session that skipped the held factor
+owes it before landing where a role requires enrolment. `remember_seconds`
+bounds the hashed, revocable remember-device cookie issued after a full
+sign-in that proved a held factor: it clears signals, never a proof, and
+password changes, resets, sign-out everywhere and a rotation of the active
+sealing key retire it. Shortening or disabling the duration stops
+remembering a device at the next sign-in while the browser stays recognised
+for the new-device notice; a later authorised raise lets a still-live row
+follow the new duration. Sign-ins from
+unrecognised devices send at most one notice per account per day when mail
+is enabled, whatever the remember duration or outcome. Accounts can review
+remembered devices in Studio; revoking one or all requires a fresh
+account-security proof. The list shows the client and a coarsened network.
+The `classical_transport` rule also fires when the transport class cannot
+be observed (plain HTTP or a TLS-terminating trusted proxy), so such a
+deployment removes that rule or terminates TLS at the server. Personal
+access tokens never carry a device cookie.
+
+#### Activate MFA policy enforcement
+
+Only an operator arms MFA after a complete rollout. Run the
+[migration command](agents/ops/migration-runner.md#running-it) in the
+target server pod with `ITERION_MODE=cloud`. Name the step explicitly
+on each census, apply, resume and verification. An unnamed invocation
+omits every MFA step. First verify `mfa-records-armed`, which establishes
+provenance and voluntary enrolment. Once every server and runner supports
+enforcement, run the census below. Check that the report names the
+intended database and the `mongo` backend before proceeding to apply.
+
+```
+iterion migrate epoch --census --step mfa-enforcement-armed
+iterion migrate epoch --apply --step mfa-enforcement-armed
+iterion migrate epoch --verify --step mfa-enforcement-armed
+```
+
+Require `verified` for the named step on `mongo`. A local filesystem
+store can return success with `not-applicable` and leave MFA dormant.
+The runner checks for a majority-visible records apply at enforcement
+census and again before the enforcement claim. Each step needs at least
+one live server and its own capability on every live server and runner
+(`mfa-records-v1` for records, `mfa-v1` for enforcement and
+`mfa-step-up-v1` for action step-ups).
+
+A failed fleet watch before the claim leaves the ledger unchanged.
+The watch lasts twice the clock-skew bound. The first claim raises the
+boot floor and can remain on the primary even if acknowledgement fails.
+After an interruption, wait for the previous process to stop before using
+`--resume --step mfa-enforcement-armed`. An acknowledged claim requires
+one blocking fleet check before the write. Otherwise the watch repeats.
+Read any `fleet after claim` notes. They report the subsequent observation
+and cannot undo the claim. No MFA step supports abort.
+
+The first claim on the store clock dates writer compatibility. A separate
+activation time governs withdrawal holds. The first acknowledgement or an
+earlier majority-confirmed observation fixes that time once, even on a
+resume. A bare claim on a primary alone cannot start enforcement.
+The shared ledger observer runs at boot and every arm-poll period.
+Authenticated cloud requests are unavailable until a committed read,
+while a required records marking is pending, after three missed polls or
+when the last committed read is older than three periods. This applies
+before the enforcement step and with the floor override. A primary-only
+fallback can latch an acknowledged arm and cannot renew freshness. A
+committed read restores availability once prerequisites are ready.
+
+#### Activate action step-ups
+
+First verify `mfa-enforcement-armed`. Roll out compatible servers, runners
+and clients, including independently managed runner pools. Check the
+`migrate_epoch` capabilities reported by `iterion contracts`. Review
+automation that uses personal access tokens. A token cannot answer a
+challenge. Even a new token cannot perform an action with a maximum proof
+age. Lifting that age still leaves the proof kind, minimum level, scope,
+grant and permanent token restrictions in force. Arrange an interactive
+session for operations that require one. Finish pending external connections
+before activation or restart them with the updated client. A callback
+without a verifiable starter can no longer complete after activation.
+
+In the same cloud environment, run the census and confirm the intended
+Mongo database. This step changes no account data. Its census and its
+pre-claim check both require a committed enforcement claim. The fleet
+watch needs ten uninterrupted minutes of compatibility before the claim.
+
+```
+iterion migrate epoch --census --step mfa-step-up-armed
+iterion migrate epoch --apply --step mfa-step-up-armed
+iterion migrate epoch --verify --step mfa-step-up-armed
+```
+
+Require `verified` on `mongo`. Review `fleet after claim` and server
+reports for late arrivals. Update or drain any incompatible members.
+The first apply claim raises the boot floor immediately. Rollback to an
+incompatible binary is unsupported. If acknowledgement was lost, restore
+the database majority, confirm the prior process has stopped and run
+`iterion migrate epoch --resume --step mfa-step-up-armed`, then verify
+again. A claim without acknowledgement repeats the full watch. Preserve
+the original ledger. Repeated census or resume keeps the first claim
+time, and step-up leaves the enforcement grace clock unchanged.
+
+Servers follow this step on the same poller as enforcement. Each needs
+its own recent majority observation, even when dormant. A local fallback
+can latch a previously acknowledged claim but cannot restore authenticated
+service. On `503 mfa_state_unknown`, check majority reads for both steps.
+The floor override cannot restore freshness. Use the existing
+[offline recovery procedure](cloud-cli.md#recover-platform-mfa-policy)
+only for the account or policy recovery it authorizes.
+
+#### When an operator command loses its response
+
+Keep the original request id. Look up the platform audit events by that id
+and inspect the destination before starting a new operation. A manual
+OAuth refresh claims one existing connection. An exchange may have
+invalidated its old credential even when the response is missing.
+On `refresh_claimed` or `refresh_claim_lost`, check the connection and
+reconnect if necessary. A replacement connection supersedes the claim.
+
+The following receipts cover only DLQ replay and discard, operator retry
+of a failed webhook delivery, and manual sync of an authorized platform
+exec price feed. They distinguish permission to send from an effect
+that may already have reached its destination.
+
+| Receipt | What to check |
+| --- | --- |
+| `authorized` | Admission committed. Check for an active request or a subsequent audit event. |
+| `cancelled` | The dispatch was refused. Recheck permissions and target state. |
+| `attempted`, `uncertain` | Treat the effect as possibly delivered. Inspect the run and original sequence, the delivery attempt and run id, or the feed source and state. Do not retry the effect automatically. |
+| `published_cleanup_pending` | Publication succeeded. Confirm the original pool, sequence and parking time. Discard only that parked copy. |
+| `complete` | The dispatch finished. Read the resulting state using a current authorized session. |
+
+A retry with the same id returns a receipt without repeating the effect.
+A pending target fence survives process restarts and the operator account's
+erasure. An attempted dispatch with no confirmed outcome needs manual
+reconciliation even after the personal receipt expires. Keep the fence in
+place while the outcome is unresolved.
 
 ### 1.2 Create an org and a first owner
 
@@ -275,11 +609,16 @@ batched purge, returns the org without them. The sweep logs it as a
 warning: `left purge eligibility mid-purge … N run(s) already deleted`.
 
 **A purge that never finishes.** A run whose delete keeps failing (a
-bucket permission, an object under legal hold) or that never ends keeps
-the org `pending_deletion` with a warning each night —
+bucket permission, an object under legal hold), a run that never ends, or a
+run row the purge cannot take — an `_id` that is not a string, or a deletion
+whose cleanup state is not a boolean (an array included), both named in the
+warning (past 20 such `_id`s, the rest are counted) — keeps the org
+`pending_deletion` with a warning each night —
 `orgsweep: purge org <id> … could not be deleted, the Mongo sweep is
 withheld`. Fix the cause (cancel the run, repair the bucket access) and the
-next sweep finishes. When the objects cannot be deleted at all, set
+next sweep finishes. No retry clears a row the purge cannot take: repair
+the row, or name the org in `ITERION_ORG_PURGE_FORCE_SWEEP`. When the
+objects cannot be deleted at all, set
 `ITERION_ORG_PURGE_FORCE_SWEEP=<org id>` on the server and restart it: the
 purge of that org goes past the runs it cannot delete, names each in a
 warning, and leaves their objects in the bucket — unattributed, so record
@@ -514,6 +853,22 @@ can take it ([ADR-185](adr/185-an-account-email-changes-only-on-proof-of-the-new
 `409 email_declared_by_operator` for the `ITERION_BOOTSTRAP_ADMIN_EMAIL`
 account (change the declaration instead). The studio's Users drawer has the
 same action.
+
+#### Recovering an account in Studio
+
+Open **Admin → Users** and inspect the account drawer. **Recovery pending**
+means the account still needs independent proof. Confirm ownership using
+your support procedure before resetting a password. A reset invalidates
+sessions. Once the records step is active it can also remove authenticators
+and recovery codes and disable personal access tokens. A disabled account
+stays disabled. The owner must change the temporary password.
+
+Deliver the temporary password through your approved private channel.
+Studio shows it once. If a retry returns only a receipt, check the account
+before authorizing another reset. If Studio warns that a removal only
+reached the primary, follow the [recovery procedure](#11-bootstrap-the-super-admin)
+and confirm the result after failover. A pending manual provider rotation
+or dispatch needs a status check before anyone repeats it.
 
 ### 1.7 DLQ triage
 

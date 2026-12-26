@@ -20,7 +20,7 @@ func TestExpiredRowsAreDropped(t *testing.T) {
 	ctx := context.Background()
 	clock := t0
 	stores := map[string]func() Store{
-		"memory": func() Store { m := NewMemoryStore(); m.now = func() time.Time { return clock }; return m },
+		"memory": func() Store { return NewMemoryStoreWithClock(func() time.Time { return clock }) },
 		"file": func() Store {
 			f := NewFileStore(filepath.Join(t.TempDir(), "intake.json"))
 			f.now = func() time.Time { return clock }

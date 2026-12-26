@@ -85,3 +85,15 @@ describe("the connected SSO identities list", () => {
     expect(within(rows[0]!).getByRole("button", { name: "Disconnect" })).toBeTruthy();
   });
 });
+
+describe("the SSO link callback banner", () => {
+  afterEach(() => {
+    history.replaceState(null, "", "/");
+  });
+
+  it("explains a connection refused at the account's credential cap", async () => {
+    history.replaceState(null, "", "/studio/account?sso_link_error=credential_limit");
+    await renderProfileTab();
+    expect(screen.getByText(/already holds as many authenticators and connected SSO identities/)).toBeTruthy();
+  });
+});

@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
+	"maps"
 	"sort"
 	"strings"
-	"sync"
+
 	"time"
 
 	"github.com/google/uuid"
@@ -921,7 +923,6 @@ func SealAPIKeyFor(sealer Sealer, k ApiKey, plaintext []byte) ([]byte, error) {
 // MemoryApiKeyStore is the in-process store used by tests of the
 // resolution chain.
 type MemoryApiKeyStore struct {
-	mu   sync.Mutex
 	keys map[string]ApiKey
 }
 
@@ -937,8 +938,8 @@ func (m *MemoryApiKeyStore) Create(ctx context.Context, k ApiKey) error {
 	if tenantID, ok := store.TenantFromContext(ctx); ok && tenantID != "" {
 		k.TenantID = tenantID
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock := m.view(ctx)
+	defer unlock()
 	m.keys[k.ID] = k
 	return nil
 }
@@ -948,8 +949,8 @@ func (m *MemoryApiKeyStore) Create(ctx context.Context, k ApiKey) error {
 // written under one tenant, invisible under another) and a tenant-scoping
 // regression passes its tests. See stampTenant / visibleToTenant (#997).
 func (m *MemoryApiKeyStore) Get(ctx context.Context, id string) (ApiKey, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock := m.view(ctx)
+	defer unlock()
 	k, ok := m.keys[id]
 	if !ok || !visibleToTenant(ctx, k.TenantID) {
 		return ApiKey{}, ErrApiKeyNotFound
@@ -957,9 +958,9 @@ func (m *MemoryApiKeyStore) Get(ctx context.Context, id string) (ApiKey, error) 
 	return k, nil
 }
 
-func (m *MemoryApiKeyStore) GetForLend(_ context.Context, id, tenantScope string) (ApiKey, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryApiKeyStore) GetForLend(ctx context.Context, id, tenantScope string) (ApiKey, error) {
+	m, unlock := m.view(ctx)
+	defer unlock()
 	k, ok := m.keys[id]
 	// The lend term mirrors GetOwned's ownership term: the key must LIVE
 	// in the scope the pledge names. A memory store that waved tenancy
@@ -970,9 +971,9 @@ func (m *MemoryApiKeyStore) GetForLend(_ context.Context, id, tenantScope string
 	return k, nil
 }
 
-func (m *MemoryApiKeyStore) GetOwned(_ context.Context, id, ownerUserID string) (ApiKey, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryApiKeyStore) GetOwned(ctx context.Context, id, ownerUserID string) (ApiKey, error) {
+	m, unlock := m.view(ctx)
+	defer unlock()
 	k, ok := m.keys[id]
 	// The ownership term is enforced here even though this store ignores
 	// tenancy: it is the whole guarantee the method offers, and a memory
@@ -1121,8 +1122,8 @@ func (m *MemoryApiKeyStore) Patch(ctx context.Context, id string, p ApiKeyPatch)
 	if err := p.validate(); err != nil {
 		return ApiKey{}, err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock := m.view(ctx)
+	defer unlock()
 	cur, ok := m.keys[id]
 	if !ok || !visibleToTenant(ctx, cur.TenantID) {
 		return ApiKey{}, ErrApiKeyNotFound
@@ -1148,8 +1149,8 @@ func (m *MemoryApiKeyStore) Patch(ctx context.Context, id string, p ApiKeyPatch)
 // scope, provider or expiry changing behind a pledge's back); the Mongo
 // store has no such writer, by design — see ApiKeyStore.Patch.
 func (m *MemoryApiKeyStore) Replace(ctx context.Context, k ApiKey) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock := m.view(ctx)
+	defer unlock()
 	cur, ok := m.keys[k.ID]
 	if !ok || !visibleToTenant(ctx, cur.TenantID) {
 		return ErrApiKeyNotFound
@@ -1160,8 +1161,8 @@ func (m *MemoryApiKeyStore) Replace(ctx context.Context, k ApiKey) error {
 }
 
 func (m *MemoryApiKeyStore) Delete(ctx context.Context, id string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock := m.view(ctx)
+	defer unlock()
 	k, ok := m.keys[id]
 	if !ok || !visibleToTenant(ctx, k.TenantID) {
 		return ErrApiKeyNotFound
@@ -1170,12 +1171,12 @@ func (m *MemoryApiKeyStore) Delete(ctx context.Context, id string) error {
 	return nil
 }
 
-func (m *MemoryApiKeyStore) DeleteByScopeUser(_ context.Context, userID string) (int64, error) {
+func (m *MemoryApiKeyStore) DeleteByScopeUser(ctx context.Context, userID string) (int64, error) {
 	if userID == "" {
 		return 0, errScopeUserRequired
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock := m.view(ctx)
+	defer unlock()
 	var n int64
 	for id, k := range m.keys {
 		if k.ScopeUserID == userID {
@@ -1186,9 +1187,9 @@ func (m *MemoryApiKeyStore) DeleteByScopeUser(_ context.Context, userID string) 
 	return n, nil
 }
 
-func (m *MemoryApiKeyStore) ListByTeam(_ context.Context, teamID, userID string) ([]ApiKey, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryApiKeyStore) ListByTeam(ctx context.Context, teamID, userID string) ([]ApiKey, error) {
+	m, unlock := m.view(ctx)
+	defer unlock()
 	var out []ApiKey
 	for _, k := range m.keys {
 		if k.ScopeTeamID != teamID {
@@ -1205,9 +1206,9 @@ func (m *MemoryApiKeyStore) ListByTeam(_ context.Context, teamID, userID string)
 // CountByTeam counts every key of the team, user-scoped rows included (see
 // the interface contract): ListByTeam with no requesting user skips them,
 // which is exactly the blind spot the team emptiness gate must not have.
-func (m *MemoryApiKeyStore) CountByTeam(_ context.Context, teamID string) (int, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryApiKeyStore) CountByTeam(ctx context.Context, teamID string) (int, error) {
+	m, unlock := m.view(ctx)
+	defer unlock()
 	n := 0
 	for _, k := range m.keys {
 		if k.ScopeTeamID == teamID {
@@ -1217,9 +1218,9 @@ func (m *MemoryApiKeyStore) CountByTeam(_ context.Context, teamID string) (int, 
 	return n, nil
 }
 
-func (m *MemoryApiKeyStore) ListByUser(_ context.Context, teamID, userID string) ([]ApiKey, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryApiKeyStore) ListByUser(ctx context.Context, teamID, userID string) ([]ApiKey, error) {
+	m, unlock := m.view(ctx)
+	defer unlock()
 	var out []ApiKey
 	for _, k := range m.keys {
 		if k.ScopeTeamID == teamID && k.ScopeUserID == userID {
@@ -1229,9 +1230,9 @@ func (m *MemoryApiKeyStore) ListByUser(_ context.Context, teamID, userID string)
 	return out, nil
 }
 
-func (m *MemoryApiKeyStore) MarkUsed(_ context.Context, id string, at time.Time) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryApiKeyStore) MarkUsed(ctx context.Context, id string, at time.Time) error {
+	m, unlock := m.view(ctx)
+	defer unlock()
 	k, ok := m.keys[id]
 	if !ok {
 		return ErrApiKeyNotFound
@@ -1255,8 +1256,8 @@ func (m *MemoryApiKeyStore) MarkFingerprintUsed(ctx context.Context, fingerprint
 	}
 	tenantID, scoped := store.TenantFromContext(ctx)
 	scoped = scoped && tenantID != ""
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock := m.view(ctx)
+	defer unlock()
 	t := at
 	for id, k := range m.keys {
 		if k.Fingerprint != fingerprint {
@@ -1275,15 +1276,15 @@ var _ GatewayKeyLookup = (*MemoryApiKeyStore)(nil)
 
 // GatewayBaseURLsByFingerprint is the memory twin (see GatewayKeyLookup): a
 // scan of every row, whatever tenant ctx carries.
-func (m *MemoryApiKeyStore) GatewayBaseURLsByFingerprint(_ context.Context, fps []string) (map[string]string, error) {
+func (m *MemoryApiKeyStore) GatewayBaseURLsByFingerprint(ctx context.Context, fps []string) (map[string]string, error) {
 	want := map[string]bool{}
 	for _, fp := range fps {
 		if fp != "" {
 			want[fp] = true
 		}
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock := m.view(ctx)
+	defer unlock()
 	out := map[string]string{}
 	for _, k := range m.keys {
 		if k.Provider != ProviderOpenAICompatible || k.Fingerprint == "" || !want[k.Fingerprint] {
@@ -1296,9 +1297,9 @@ func (m *MemoryApiKeyStore) GatewayBaseURLsByFingerprint(_ context.Context, fps 
 	return out, nil
 }
 
-func (m *MemoryApiKeyStore) ClearDefault(_ context.Context, teamID, userID string, provider Provider, exceptID string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryApiKeyStore) ClearDefault(ctx context.Context, teamID, userID string, provider Provider, exceptID string) error {
+	m, unlock := m.view(ctx)
+	defer unlock()
 	for id, k := range m.keys {
 		if id == exceptID {
 			continue
@@ -1652,4 +1653,10 @@ func ParseProvider(s string) (Provider, error) {
 		return "", fmt.Errorf("unknown provider %q (known: %s)", s, strings.Join(ProviderIDs(), ", "))
 	}
 	return p, nil
+}
+
+func (m *MemoryApiKeyStore) view(ctx context.Context) (*MemoryApiKeyStore, func()) {
+	return credentialtx.View(ctx, credentialtx.SharedMemory(), m, func() *MemoryApiKeyStore {
+		return &MemoryApiKeyStore{keys: maps.Clone(m.keys)}
+	}, func(v *MemoryApiKeyStore) { m.keys = v.keys })
 }

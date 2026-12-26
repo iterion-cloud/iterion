@@ -43,6 +43,42 @@ func LedgerContract(t *testing.T, newLedger func(t *testing.T) migrate.Ledger) {
 	}
 	ctx := context.Background()
 
+	t.Run("FirstClaimUsesStoreClockAndReturnsTheWinningPostImage", func(t *testing.T) {
+		l := newLedger(t)
+		c, err := l.Swap(ctx, migrate.Entry{}, censused("stamp", "$literal"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		next := c.Clone()
+		next.State = migrate.StateApplying
+		next.ClaimSnapshot = "$first"
+		wrong := time.Unix(1, 0).UTC()
+		next.History = []migrate.Event{
+			{Kind: migrate.EventCensus, At: at, Actor: "$history"},
+			{Kind: migrate.EventApplyStart, At: wrong, Actor: "$$NOW", Snapshot: "$first"},
+		}
+		stored, err := l.Swap(ctx, c, next)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stamp := stored.FirstApplyAt()
+		if stamp.IsZero() || stamp.Equal(wrong) || !next.FirstApplyAt().Equal(wrong) ||
+			stored.History[1].Actor != "$$NOW" || stored.History[1].Snapshot != "$first" ||
+			stored.History[0].Actor != "$history" || !stored.History[0].At.Equal(at) ||
+			stored.CensusFingerprint() != "$literal" || canon(t, stored) != canon(t, mustEntry(t, l, "stamp")) {
+			t.Fatal("the first claim did not return the store-clock post-image with all other values literal")
+		}
+		if _, err := l.Swap(ctx, c, next); !errors.Is(err, migrate.ErrLedgerConflict) {
+			t.Fatalf("stale claim swap = %v, want ledger conflict", err)
+		}
+		reclaim := stored.Clone()
+		reclaim.History = append(reclaim.History, migrate.Event{Kind: migrate.EventApplyStart, At: wrong})
+		repeated, err := l.Swap(ctx, stored, reclaim)
+		if err != nil || !repeated.FirstApplyAt().Equal(stamp) || !repeated.History[2].At.Equal(wrong) {
+			t.Fatalf("reclaim moved the first stamp or restamped the new event: %v", err)
+		}
+	})
+
 	t.Run("AnEmptyLedgerHasNoEntries", func(t *testing.T) {
 		l := newLedger(t)
 		es, err := l.Entries(ctx)
@@ -220,6 +256,8 @@ func LedgerContract(t *testing.T, newLedger func(t *testing.T) migrate.Ledger) {
 			t.Fatalf("Entries order = %v, want [a-step b-step c-step]", got)
 		}
 	})
+
+	removeContract(t, newLedger, full, censused)
 
 	t.Run("ConcurrentSwapsFromOneRevisionHaveOneWinner", func(t *testing.T) {
 		l := newLedger(t)

@@ -149,6 +149,8 @@ func (s *Server) clearAuthCookies(w http.ResponseWriter) {
 		{refreshCookieName, "/api/auth"},
 		{hostCookiePrefix + authCookieName, "/"},
 		{hostCookiePrefix + refreshCookieName, "/"},
+		{deviceCookieName, "/"},
+		{hostCookiePrefix + deviceCookieName, "/"},
 	}
 	for _, t := range targets {
 		domain := s.cfg.CookieDomain
@@ -200,6 +202,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	attempt := loginAttempt{method: loginMethodPassword, subject: req.Email}
 	res, err := s.authSvc.Login(r.Context(), req.Email, req.Password, r.UserAgent(), s.clientIP(r))
+	if errors.Is(err, auth.ErrSecondFactor) {
+		s.markLogin("challenge")
+		s.authError(w, r, err)
+		return
+	}
 	if err != nil {
 		// One audit row per refused attempt, whatever the wire answer
 		// collapses it to; the typed reason tells them apart there.
@@ -258,6 +265,9 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	attempt := loginAttempt{method: loginMethodPassword, flow: loginFlowPasswordChange, subject: req.Email}
 	res, err := s.authSvc.ChangePasswordPending(r.Context(), req.Email, req.CurrentPassword, req.NewPassword, r.UserAgent(), s.clientIP(r))
+	if s.passwordActAnswer(w, r, res, err, "user.password_changed") {
+		return
+	}
 	if err != nil {
 		// A rotation committed without a session (ErrPasswordChangedSignIn)
 		// answers its account: the refusal row names it.
@@ -299,6 +309,11 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := s.authSvc.Refresh(r.Context(), tok, r.UserAgent(), s.clientIP(r))
+	if auth.RemovalApplied(err) {
+		s.clearAuthCookies(w)
+		writeLocalRemoval(w, r, http.StatusUnauthorized)
+		return
+	}
 	if err != nil {
 		// Only a refusal of the credential itself (401: revoked, expired,
 		// unknown) clears the cookies carrying it. A failure leaves the
@@ -335,8 +350,13 @@ const (
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if tok := s.refreshTokenFromRequest(r); tok != "" {
 		signedOut, err := s.authSvc.LogoutOf(r.Context(), tok, r.URL.Query().Get("lineage"))
+		if auth.RemovalApplied(err) {
+			s.clearAuthCookies(w)
+			writeLocalRemoval(w, r, http.StatusOK)
+			return
+		}
 		if err != nil {
-			s.identityFailure(w, r, err)
+			s.authError(w, r, err)
 			return
 		}
 		if !signedOut {

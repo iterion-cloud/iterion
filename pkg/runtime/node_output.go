@@ -5,17 +5,19 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"sort"
-	"strings"
-	"time"
-
 	"github.com/iterion-cloud/iterion/pkg/backend/cost"
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 	"github.com/iterion-cloud/iterion/pkg/backend/model"
 	"github.com/iterion-cloud/iterion/pkg/backend/tool/privacy"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 	"github.com/iterion-cloud/iterion/pkg/store"
+	"math"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
 )
 
 // ---------------------------------------------------------------------------
@@ -93,9 +95,12 @@ func (e *Engine) outputCorrectionSpendError(rs *runState, nodeID string, output 
 	if rs == nil || rs.budget == nil {
 		return nil
 	}
-	spend := unbookedNodeSpend(rs, nodeID, output)
-	if accountedInvocation(rs, nodeID) {
-		spend = nodeSpend{}
+	var spend nodeSpend
+	if !accountedInvocation(rs, nodeID) {
+		var err error
+		if spend, _, err = unbookedNodeSpend(rs, nodeID, output); err != nil {
+			return rs.refuseSpend(nodeID, err)
+		}
 	}
 	status := rs.budget.Status()
 	type axis struct {
@@ -139,10 +144,11 @@ func (e *Engine) emitOutputCorrectionEvent(rs *runState, nodeID string, episode 
 // original node call onto a corrected payload. A corrector can override a
 // field deliberately; absent fields are inherited. When usage is reported,
 // the correction call is added to the original totals before normal budget
-// accounting runs.
-func preserveCorrectionMetadata(original, candidate map[string]any, usage OutputCorrectionUsage) map[string]any {
+// accounting runs — through extractUsage, so an original total no booking can
+// hold is refused rather than summed.
+func preserveCorrectionMetadata(original, candidate map[string]any, usage OutputCorrectionUsage) (map[string]any, error) {
 	if candidate == nil {
-		return nil
+		return nil, nil
 	}
 	out := make(map[string]any, len(candidate)+4)
 	for key, value := range candidate {
@@ -156,15 +162,20 @@ func preserveCorrectionMetadata(original, candidate map[string]any, usage Output
 			out[key] = value
 		}
 	}
+	if usage.Tokens <= 0 && usage.CostUSD <= 0 {
+		return out, nil
+	}
+	previousTokens, previousCostUSD, err := extractUsage(original)
+	if err != nil {
+		return nil, err
+	}
 	if usage.Tokens > 0 {
-		previous, _ := extractUsage(original)
-		out["_tokens"] = previous + usage.Tokens
+		out["_tokens"] = previousTokens + usage.Tokens
 	}
 	if usage.CostUSD > 0 {
-		_, previous := extractUsage(original)
-		out["_cost_usd"] = previous + usage.CostUSD
+		out["_cost_usd"] = previousCostUSD + usage.CostUSD
 	}
-	return out
+	return out, nil
 }
 
 // correctionSemanticFingerprint ignores runtime metadata. Accounting fields
@@ -408,33 +419,187 @@ func (e *Engine) persistCorrectionEpisode(ctx context.Context, runID, ledgerKey 
 // Output utilities
 // ---------------------------------------------------------------------------
 
+// NumericFloat reads a numeric field from event or output data as the
+// float64 a legacy run holds: a float64, int or int64, or the json.Number
+// lexeme an Exact run's decoded data keeps (ADR-181). ok is false for
+// anything else, and for a lexeme float64 cannot represent — the refusal a
+// legacy decode gives an overflowing number.
+func NumericFloat(v any) (float64, bool) {
+	switch t := v.(type) {
+	case float64:
+		return t, true
+	case int:
+		return float64(t), true
+	case int64:
+		return float64(t), true
+	case json.Number:
+		if f, err := t.Float64(); err == nil {
+			return f, true
+		}
+	}
+	return 0, false
+}
+
+// NumericInt reads an integral numeric field (a token count) from event or
+// output data: a legacy int, int64 or float64 (truncated toward zero as
+// int(float64) does), or an Exact run's json.Number lexeme. An integer
+// lexeme reads through Int64 so it keeps its digits; a decimal or exponent
+// spelling reads through float64. ok is false for anything else, for a
+// lexeme neither parse accepts, and for a lexeme past int's range: the int
+// such a conversion returns is not a value the lexeme names.
+func NumericInt(v any) (int, bool) {
+	switch t := v.(type) {
+	case int:
+		return t, true
+	case int64:
+		return int(t), true
+	case float64:
+		return int(t), true
+	case json.Number:
+		if n, err := t.Int64(); err == nil {
+			if n < int64(math.MinInt) || n > int64(math.MaxInt) {
+				break
+			}
+			return int(n), true
+		} else if errors.Is(err, strconv.ErrRange) {
+			break
+		}
+		if f, err := t.Float64(); err == nil && f >= float64(math.MinInt) && f < -float64(math.MinInt) {
+			return int(f), true
+		}
+	}
+	return 0, false
+}
+
+// errSpendRefused marks a node spend the engine refuses to book: a figure its
+// output declares that no booking can hold, or one the accounting carrier
+// refuses. Every booking door raises it — the trunk, a fan-out branch, the
+// generic corrector — and runState.refuseSpend latches it on the run and
+// turns it into the node's failure.
+var errSpendRefused = errors.New("spend refused")
+
+// tokensCeiling is the first token count past the int range: 2^63 on a 64-bit
+// build. A float64 at or above it has no int conversion the spec defines.
+const tokensCeiling = -float64(math.MinInt)
+
 // extractUsage reads conventional _tokens and _cost_usd keys from a node
 // output. Returns zeros if absent.
-func extractUsage(output map[string]any) (tokens int, costUSD float64) {
+//
+// An Exact run's output holds a number it decoded — a sandboxed node's
+// result, a tool node's stdout, a checkpoint's outputs — as its json.Number
+// lexeme (ADR-181), where a legacy run's holds a float64: both are its spend,
+// read the way the float64 is.
+//
+// A figure no booking can hold is refused with errSpendRefused naming the key
+// and its value: a negative count or cost, a cost that is not finite, a count
+// past the int range, a lexeme past the float64 range. Converting one would
+// book a sign-flipped or wrapped figure, and a zero in its place would hide
+// what the node declared. Every executor's output reaches the budget through
+// here, so the refusal is the same whichever executor ran the node.
+func extractUsage(output map[string]any) (tokens int, costUSD float64, err error) {
 	if v, ok := output["_tokens"]; ok {
-		switch t := v.(type) {
-		case int:
-			tokens = t
-		case float64:
-			tokens = int(t)
-		case int64:
-			tokens = int(t)
+		if tokens, err = spendTokens(v); err != nil {
+			return 0, 0, err
 		}
 	}
 	if v, ok := output["_cost_usd"]; ok {
-		switch t := v.(type) {
-		case float64:
-			costUSD = t
-		case int:
-			costUSD = float64(t)
+		if costUSD, err = spendCostUSD(v); err != nil {
+			return 0, 0, err
 		}
 	}
 	// `cost.Annotate` writes `_cost_usd` only when a price was resolved, so
 	// an absent (or zero) key means "no cost data", never "this call was
 	// free" — the cost package says so in as many words and tells callers
 	// not to record a $0 sample. A zero returned here is therefore "unknown";
-	// SharedBudget.RecordUsage is what keeps it out of the enforced axis.
-	return
+	// SharedBudget.recordUsage is what keeps it out of the enforced axis.
+	return tokens, costUSD, nil
+}
+
+// spendTokens reads a `_tokens` value as NumericInt does — a fractional
+// count truncates, a value of another type or a lexeme holding no number is
+// no reading — once unbookableTokens has refused what that reading would turn
+// into a wrapped figure or into nothing.
+func spendTokens(v any) (int, error) {
+	if err := unbookableTokens(v); err != nil {
+		return 0, err
+	}
+	if n, ok := NumericInt(v); ok {
+		return n, nil
+	}
+	return 0, nil
+}
+
+// unbookableTokens refuses a `_tokens` value no booking can hold: a negative
+// count, a float64 that is not finite or is past the int range, a lexeme past
+// the int or the float64 range.
+func unbookableTokens(v any) error {
+	switch t := v.(type) {
+	case int:
+		if t < 0 {
+			return fmt.Errorf("%w: _tokens %d is negative", errSpendRefused, t)
+		}
+	case int64:
+		if t < 0 {
+			return fmt.Errorf("%w: _tokens %d is negative", errSpendRefused, t)
+		}
+		if int64(int(t)) != t {
+			return fmt.Errorf("%w: _tokens %d is beyond the int range", errSpendRefused, t)
+		}
+	case float64:
+		return unbookableTokenFloat(t, t)
+	case json.Number:
+		n, err := t.Int64()
+		if err == nil {
+			return unbookableTokens(n)
+		}
+		if errors.Is(err, strconv.ErrRange) {
+			return fmt.Errorf("%w: _tokens %s is beyond the int range", errSpendRefused, t)
+		}
+		f, err := t.Float64()
+		if errors.Is(err, strconv.ErrRange) {
+			return fmt.Errorf("%w: _tokens %s is beyond the float64 range", errSpendRefused, t)
+		}
+		if err == nil {
+			return unbookableTokenFloat(f, t)
+		}
+	}
+	return nil
+}
+
+// unbookableTokenFloat refuses a float64 token count with no int value;
+// shown is the value as the output holds it, for the refusal.
+func unbookableTokenFloat(f float64, shown any) error {
+	switch {
+	case math.IsNaN(f) || math.IsInf(f, 0):
+		return fmt.Errorf("%w: _tokens %v is not a finite number", errSpendRefused, shown)
+	case f < 0:
+		return fmt.Errorf("%w: _tokens %v is negative", errSpendRefused, shown)
+	case f >= tokensCeiling:
+		return fmt.Errorf("%w: _tokens %v is beyond the int range", errSpendRefused, shown)
+	}
+	return nil
+}
+
+// spendCostUSD reads a `_cost_usd` value as NumericFloat does — a value of
+// another type or a lexeme holding no number is no reading — refusing a
+// lexeme past the float64 range, which that reading turns into nothing, and a
+// cost that is negative or not finite.
+func spendCostUSD(v any) (float64, error) {
+	if n, isLexeme := v.(json.Number); isLexeme {
+		if _, err := n.Float64(); errors.Is(err, strconv.ErrRange) {
+			return 0, fmt.Errorf("%w: _cost_usd %s is beyond the float64 range", errSpendRefused, n)
+		}
+	}
+	f, ok := NumericFloat(v)
+	switch {
+	case !ok:
+		return 0, nil
+	case math.IsNaN(f) || math.IsInf(f, 0):
+		return 0, fmt.Errorf("%w: _cost_usd %v is not a finite number", errSpendRefused, v)
+	case f < 0:
+		return 0, fmt.Errorf("%w: _cost_usd %v is negative", errSpendRefused, v)
+	}
+	return f, nil
 }
 
 // nodeSpend is what a node output says it spent: tokens, cost, and how many
@@ -460,10 +625,37 @@ func (s nodeSpend) onlyUnreported() bool {
 }
 
 // extractSpend reads a node output's spend: the `_tokens` / `_cost_usd` keys
-// extractUsage reads, and the count of calls whose usage went unreported.
-func extractSpend(output map[string]any) nodeSpend {
-	tokens, costUSD := extractUsage(output)
-	return nodeSpend{tokens: tokens, costUSD: costUSD, unreportedCalls: cost.UnreportedCalls(output)}
+// extractUsage reads — refusing, as it does, a figure no booking can hold —
+// and the count of calls whose usage went unreported.
+func extractSpend(output map[string]any) (nodeSpend, error) {
+	tokens, costUSD, err := extractUsage(output)
+	if err != nil {
+		return nodeSpend{}, err
+	}
+	return nodeSpend{tokens: tokens, costUSD: costUSD, unreportedCalls: unreportedCalls(output)}, nil
+}
+
+// unreportedCalls reads the count of calls whose usage the provider did not
+// report: cost.UnreportedCalls' key. An Exact run's decoded output holds the
+// count as a json.Number lexeme (ADR-181), where a legacy run's holds an int
+// or float64; the lexeme reads through cost.UnreportedCalls too, so its
+// floor and bound live in one place.
+func unreportedCalls(output map[string]any) int {
+	lexeme, isNumber := output[cost.UnreportedCallsKey].(json.Number)
+	if !isNumber {
+		return cost.UnreportedCalls(output)
+	}
+	if n, err := lexeme.Int64(); err == nil {
+		return cost.UnreportedCalls(map[string]any{cost.UnreportedCallsKey: n})
+	}
+	f, err := lexeme.Float64()
+	if err == nil || errors.Is(err, strconv.ErrRange) {
+		// On overflow Float64 yields ±Inf and on underflow a value below 1;
+		// cost.UnreportedCalls clamps the former at the bound and floors the
+		// latter at zero, as it does for a float64.
+		return cost.UnreportedCalls(map[string]any{cost.UnreportedCallsKey: f})
+	}
+	return 0
 }
 
 // buildNodeFinishedData builds the data payload for a node_finished event,

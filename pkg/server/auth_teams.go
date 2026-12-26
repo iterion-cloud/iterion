@@ -13,11 +13,24 @@ import (
 
 // ---- Authenticated handlers ----
 
+type restrictedProfileKey struct{}
+
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	id, _ := auth.FromContext(r.Context())
 	u, err := s.authStore().GetUser(r.Context(), id.UserID)
 	if err != nil {
 		s.authError(w, r, fmt.Errorf("load user: %w", err))
+		return
+	}
+	view, err := s.profileView(r.Context(), u)
+	if err != nil {
+		s.identityFailure(w, r, err)
+		return
+	}
+	// A restricted session sees its own profile, no organization
+	// picker, active roles or selected tenant.
+	if restricted, _ := r.Context().Value(restrictedProfileKey{}).(bool); restricted {
+		writeJSON(w, AuthMeResponse{MFARecordsArmed: s.authSvc.RecordsArmed(), Restricted: true, User: view, Orgs: []OrgTreeView{}, SessionLineage: id.SessionLineage})
 		return
 	}
 	orgs, err := s.buildOrgTree(r.Context(), u.ID)
@@ -26,13 +39,14 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := AuthMeResponse{
-		User:           s.toUserView(u),
-		Orgs:           orgs,
-		ActiveOrg:      id.OrgID,
-		ActiveOrgRole:  string(id.OrgRole),
-		ActiveTeam:     id.TeamID,
-		ActiveRole:     string(id.Role),
-		SessionLineage: id.SessionLineage,
+		MFARecordsArmed: s.authSvc.RecordsArmed(),
+		User:            view,
+		Orgs:            orgs,
+		ActiveOrg:       id.OrgID,
+		ActiveOrgRole:   string(id.OrgRole),
+		ActiveTeam:      id.TeamID,
+		ActiveRole:      string(id.Role),
+		SessionLineage:  id.SessionLineage,
 	}
 	// A credential that names a session answers that session's bound: the
 	// store read it, not the access token's exp. A read that failed is
@@ -154,7 +168,16 @@ func (s *Server) handleCreateTeam(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "org admin or owner required")
 		return
 	}
-	t, err := s.authSvc.CreateTeamFor(r.Context(), id.UserID, orgID, req.Name, req.Slug)
+	var t identity.Team
+	replayed, err := s.memberMutation(r.Context(), auth.GrantChange{Kind: "create_team", OrgOnly: true, OrgID: orgID, BindingFields: []string{req.Name, req.Slug}}, func(tx context.Context) error {
+		var err error
+		t, err = s.authSvc.CreateTeamFor(tx, id.UserID, orgID, req.Name, req.Slug)
+		return err
+	})
+	if replayed && err == nil {
+		actDone(w, r)
+		return
+	}
 	if err != nil {
 		s.authError(w, r, err)
 		return
@@ -318,8 +341,7 @@ func (s *Server) handleDeleteInvitation(w http.ResponseWriter, r *http.Request) 
 		httpError(w, http.StatusNotFound, "invitation not in team")
 		return
 	}
-	if err := s.authStore().DeleteInvitation(r.Context(), inviteID); err != nil {
-		httpError(w, mapAuthErrorStatus(err), "%s", err.Error())
+	if !s.withdrawInvitation(w, r, "", inv) {
 		return
 	}
 	s.auditTenant(r, teamID, "invitation.deleted", "invitation", inviteID, map[string]any{"email": inv.Email})
@@ -384,6 +406,10 @@ func (s *Server) handleUpdateMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.requireRankOverMember(w, r, id, "", teamID, memberID, role, false) {
+		return
+	}
+	if s.authSvc.RecordsEnabled() {
+		s.writeMembership(w, r, t.OrgID, teamID, memberID, string(role), false)
 		return
 	}
 	mb.Role = role
@@ -491,6 +517,10 @@ func (s *Server) handleRemoveMember(w http.ResponseWriter, r *http.Request) {
 	// for: two reads of the same row can disagree, and the one that decided
 	// whether a ladder was read at all would then be the stale one.
 	if !s.requireRankOverMember(w, r, id, "", teamID, memberID, "", true) {
+		return
+	}
+	if s.authSvc.RecordsEnabled() {
+		s.removeMembership(w, r, "", teamID, memberID)
 		return
 	}
 	if err := s.authStore().DeleteMembership(r.Context(), memberID, teamID); err != nil {
@@ -621,31 +651,12 @@ type invitationAcceptedByYou struct {
 }
 
 func (s *Server) handleInvitationAcceptForLoggedIn(w http.ResponseWriter, r *http.Request) {
-	// Authenticated path. The middleware does NOT auto-gate this
-	// route (it's listed in isPublicPath so anonymous lookup works);
-	// we re-check identity here.
+	// The lookup is public. Acceptance always takes the ordinary
+	// body-before-standing gate and retains its session-only rule.
 	id, ok := auth.FromContext(r.Context())
-	if !ok {
-		// Try to extract from cookie/bearer manually since it's a
-		// public route. The bearer is asked what the identity middleware
-		// asks of every access token (accessTokenStanding): a signed-out,
-		// purged or session-less token, or one whose account no longer
-		// stands, accepts nothing.
-		bearer := s.extractBearer(r)
-		if bearer == "" || s.signer == nil {
-			httpError(w, http.StatusUnauthorized, "login required to accept")
-			return
-		}
-		var err error
-		id, err = s.signer.Verify(bearer)
-		if err != nil {
-			httpError(w, http.StatusUnauthorized, "token invalid")
-			return
-		}
-		if id, err = s.accessTokenStanding(r.Context(), id); err != nil {
-			s.derivationError(w, r, err)
-			return
-		}
+	if !ok || id.Credential == auth.CredentialPAT {
+		httpError(w, http.StatusUnauthorized, "login required to accept")
+		return
 	}
 	var body struct {
 		Token string `json:"token"`

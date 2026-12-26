@@ -74,14 +74,25 @@ func (e *Engine) execFanOut(ctx context.Context, rs *runState, routerNodeID stri
 	// branchCtx stops siblings racking up tokens/USD on subsequent LLM calls
 	// (a fan_out_all with N branches and a $10 cap would otherwise burn
 	// N * $10 worst-case before stopping). defer-cancel guards leaks.
-	branchCtx, cancelBranches := context.WithCancel(ctx)
+	branchCtx, cancelBranches := parallel.branchContext(ctx)
 	defer cancelBranches()
 
 	resultsCh := e.launchBranches(branchCtx, cancelBranches, rs, routerNodeID, plan, parallel)
 	results, ctxErr := e.collectBranches(ctx, branchCtx, cancelBranches, resultsCh, plan.branchIDs(routerNodeID), rs, routerNodeID, "fan_out")
-	parallel.retire()
+	if parallel.retire() {
+		return "", errCorrectionOwnershipLost
+	}
 	if ctxErr != nil {
 		return "", e.wrapContextErr(ctxErr)
+	}
+	// The branches have all returned: a spend refused in any of them ends
+	// the run here, on the router, before a pause a branch persisted or a
+	// join that would go on past it — a resume re-runs the fan-out, the
+	// refused node included, as a trunk refusal re-runs its node. An
+	// undecided branch was already stopped on by collectBranches, which
+	// it outranks.
+	if stop := rs.spendRefusalStop(routerNodeID); stop != nil {
+		return "", stop
 	}
 
 	if err := pausedBranchError(results); err != nil {

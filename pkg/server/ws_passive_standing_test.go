@@ -12,6 +12,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/auth"
 	"github.com/iterion-cloud/iterion/pkg/identity"
 	"github.com/iterion-cloud/iterion/pkg/pat"
+	"github.com/iterion-cloud/iterion/pkg/runview/runstream"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
@@ -83,6 +84,7 @@ func patOpenedSocket(t *testing.T, pats pat.Store) (*Server, string, *websocket.
 		Credential:   auth.CredentialPAT,
 		CredentialID: row.ID,
 		TeamPin:      "tenant-A",
+		OrgPin:       "org-1",
 	}
 	conn := dialWithTicket(t, srv, ts, "/api/ws/runs/run-1", id)
 	if err := conn.WriteJSON(runWSEnvelope{Type: wsTypeSubscribe, AckID: "s1"}); err != nil {
@@ -137,6 +139,53 @@ func TestRunWS_ThePassiveStreamDiesWithThePATsRevocation(t *testing.T) {
 	ce, _ := awaitWSClose(t, conn, 10*time.Second)
 	if ce.Code != websocket.ClosePolicyViolation || !strings.HasPrefix(ce.Text, wsCloseCredentialRefused) {
 		t.Fatalf("close = %d %q, want %d with a reason starting %q", ce.Code, ce.Text, websocket.ClosePolicyViolation, wsCloseCredentialRefused)
+	}
+}
+
+// A close frame can reach the client while a subscription is still reading
+// the store. Keep the subscriber alive across fixture cleanup so only the
+// fixture can end the producer. The live alert proves replay has finished
+// and the paused run's terminal poll is active before teardown (#3609).
+func TestRunWS_StandingStackJoinsPassiveStreams(t *testing.T) {
+	ctx := store.WithTenant(t.Context(), "tenant-A")
+	var sub runstream.EventSubscription
+	t.Cleanup(func() {
+		if sub != nil {
+			_ = sub.Close()
+			for range sub.Events() {
+			}
+		}
+	})
+	if !t.Run("fixture", func(t *testing.T) {
+		srv, _, _ := standingStack(t, store.RunStatusPausedWaitingHuman)
+		var err error
+		sub, err = runstream.SubscribeEventsCursor(ctx, srv.runs.StreamSource(), "run-1", runstream.EventCursor{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv.runs.Broker().Publish(store.Event{RunID: "run-1", Type: store.EventAlert})
+		select {
+		case batch := <-sub.Events():
+			if len(batch) != 1 || batch[0].Type != store.EventAlert {
+				t.Fatal("expected a live alert before teardown")
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("subscription did not reach the live tail")
+		}
+	}) || sub == nil { // The fixture subtest can be filtered out by -run.
+		return
+	}
+	select {
+	case _, open := <-sub.Events():
+		if open {
+			t.Fatal("passive stream still delivering after fixture cleanup")
+		}
+	default:
+		t.Fatal("passive producer outlived the standing fixture")
+	}
+	// A late poll can also close the stream by finding the store gone.
+	if err, ok := <-sub.Errors(); ok {
+		t.Fatalf("passive stream failed during fixture cleanup: %v", err)
 	}
 }
 

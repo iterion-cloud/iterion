@@ -263,7 +263,11 @@ func (s *Server) chargeWebhookQuota(w http.ResponseWriter, r *http.Request, cfg 
 		return release, false
 	}
 	return func() {
-		if err := s.webhookCounter.Release(r.Context(), cfg.TenantID, cfg.ID, now, lim); err != nil && s.logger != nil {
+		// Admission can expire before an unsuccessful write is proven
+		// absent. An independent deadline lets the counter undo that charge.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), s.ingressWriteBound())
+		defer cancel()
+		if err := s.webhookCounter.Release(ctx, cfg.TenantID, cfg.ID, now, lim); err != nil && s.logger != nil {
 			s.logger.Warn("webhooks: release the monthly quota unit of %s: %v", cfg.ID, err)
 		}
 	}, true
@@ -326,7 +330,8 @@ func (s *Server) webhookActing(r *http.Request, cfg webhooks.Config, team *ident
 // serialised behind a Mongo round-trip.
 func (s *Server) markWebhookUsed(cfg webhooks.Config) {
 	uses, use := s.credentialUses(), webhooks.WebhookUse(cfg)
+	ctx := detachedUseContext(use.Kind, webhookUseMarker(s.webhookConfigs))
 	s.goSafe("webhook-markused", func() {
-		uses.RecordUse(context.Background(), use)
+		uses.RecordUse(ctx, use)
 	})
 }

@@ -24,6 +24,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/audit"
 	iterauth "github.com/iterion-cloud/iterion/pkg/auth"
 	"github.com/iterion-cloud/iterion/pkg/auth/desktopsso"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
 	"github.com/iterion-cloud/iterion/pkg/auth/orgsso"
 	"github.com/iterion-cloud/iterion/pkg/auth/wsticket"
@@ -53,6 +54,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/mail"
 	"github.com/iterion-cloud/iterion/pkg/marketplace"
 	"github.com/iterion-cloud/iterion/pkg/memlimit"
+	"github.com/iterion-cloud/iterion/pkg/migrate"
 	"github.com/iterion-cloud/iterion/pkg/modelprefs"
 	"github.com/iterion-cloud/iterion/pkg/orgusage"
 	"github.com/iterion-cloud/iterion/pkg/pat"
@@ -487,7 +489,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 	// publishes, so the engine floor counts every live server. Joined in
 	// the claim callback below, left at exit.
 	serverHost, _ := os.Hostname()
-	presence, err := natsConn.NewPresence(queue.FleetRoleServer, serverHost, "")
+	presence, err := natsConn.NewPresence(queue.FleetRoleServer, serverHost, "", advertisedCapabilities()...)
 	if err != nil {
 		return fmt.Errorf("server: %w", err)
 	}
@@ -542,13 +544,19 @@ func runServer(cmd *cobra.Command, _ []string) error {
 	// migration is applied: armed now when the ledger already says so,
 	// else by a poll of the ledger (startPasswordSealingArming). Before the
 	// bootstrap reconcile, which writes through the same hasher.
+	authStack.authSvc.SetRemovalCounter(func(kind string) { mreg.AccessRemovalsNotDurableTotal.WithLabelValues(kind).Inc() })
+	warnArbiters(rootCtx, st.DB(), logger.Warn)
 	authStack.authSvc.SetPasswordResealGate(keyChecks.agreed)
 	authStack.authSvc.SetPasswordSealGate(keyChecks.pinned)
 	sealingArmed := newArmedSignal(authStack.authSvc)
-	// The arming state it returns (sealingArming.State: armed, unarmed or
-	// unknown) is the seam a consumer that must decide on "unknown" reads;
-	// password sealing itself serves unarmed with its poll running.
-	if _, err := startPasswordSealingArming(rootCtx, mongostore.NewSchemaMigrations(st.DB()), sealingArmed, cfg.Auth.PasswordHash.ArmPoll, logger, keyChecks.divergent); err != nil {
+	// Install the observer before boot reads. Unknown enforcement closes
+	// authenticated service even while the policy is still dormant.
+	records := recordsArm(authStack.authSvc, natsConn, func(ctx context.Context, snapshotID string) (map[string]bool, error) {
+		return migrate.LoadRoles(ctx, st.DB(), snapshotID)
+	})
+	migrationLedger := mongostore.NewSchemaMigrations(st.DB())
+	arms := mfaObservers(authStack.authSvc, records, cfg.Auth.PasswordHash.ArmPoll, migrationLedger)
+	if _, err := startPasswordSealingArming(rootCtx, migrationLedger, sealingArmed, cfg.Auth.PasswordHash.ArmPoll, logger, keyChecks.divergent, arms...); err != nil {
 		return fmt.Errorf("server: %w", err)
 	}
 
@@ -556,6 +564,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 	// credential — handlers, workers, publisher, pool — records its
 	// last_used_at through this one throttle table.
 	credUses := server.NewCredentialUseLedger(logger, server.CredentialUseStores{
+		PAT:              stores.pat,
 		GenericSecrets:   stores.genericSecrets,
 		ApiKeys:          stores.apiKeys,
 		OAuth:            stores.oauth,
@@ -950,6 +959,12 @@ func runServer(cmd *cobra.Command, _ []string) error {
 				if err := membership.join(rootCtx); err != nil {
 					return 0, false, err
 				}
+				// A migration could have claimed the store while this
+				// server was absent from the fleet (ADR-191 §9).
+				if err := serverMigrationFloor.enforce(rootCtx, mongostore.NewSchemaMigrations(st.DB()), logger); err != nil {
+					membership.leave()
+					return 0, false, err
+				}
 			}
 			if err := natsConn.ClaimRunnerEpoch(rootCtx); err != nil {
 				return 0, false, err
@@ -1022,6 +1037,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		WebhookDeliveries:           stores.webhooks.Deliveries,
 		WebhookCounter:              stores.webhooks.Counter,
 		WebhookDeferred:             stores.webhooks.Deferred,
+		WebhookIssueLabels:          stores.webhooks.IssueLabels,
 		ConnectorIntakes:            intake.NewMongoStore(st.DB()),
 		ConnectorPollers:            poller.NewMongoStore(st.DB()),
 		ConnectorIntakeRetention:    intakeRetention,
@@ -1417,10 +1433,28 @@ func buildAuthStack(ctx context.Context, cfg iterconfig.Config, st *mongostore.S
 	if err != nil {
 		return nil, err
 	}
+	ring, ok := sealer.(mfa.KeyRing)
+	if !ok {
+		return nil, errors.New("server: credential acts require a key ring with domain-separated derivation")
+	}
+	if cfg.Auth.CredentialActTimeout < 0 || cfg.Auth.CredentialActIDTTL < 0 {
+		return nil, errors.New("server: invalid credential act duration")
+	}
+	acts := iterauth.NewMongoCredentialActs(st.DB(), ring, cfg.Auth.CredentialActTimeout, cfg.Auth.CredentialActIDTTL)
+	factors := mfa.NewMongoStore(st.DB())
+	if err := runSchemaEnsurers(ctx, []schemaEnsurer{{"credential_acts", acts.EnsureSchema}, {"mfa", factors.EnsureSchema}}); err != nil {
+		return nil, err
+	}
+	authCfg.Records, err = iterauth.NewRecords(factors, ring, acts, iterauth.Backfill{DB: st.DB(), Timeout: cfg.Auth.CredentialActTimeout}, mfa.Options{})
+	if err != nil {
+		return nil, err
+	}
+	authCfg.Records.ObserveRecords(recordObserver(stores.audit, logger))
 	svc, err := iterauth.NewService(authCfg)
 	if err != nil {
 		return nil, fmt.Errorf("server: build auth service: %w", err)
 	}
+	svc.SetPATReader(nil, stores.pat)
 	a.authSvc = svc
 	return a, nil
 }
@@ -1552,10 +1586,12 @@ func cloudAuthConfig(cfg iterconfig.Config, a *authStack, stores *cloudStores, m
 		GitHubUngrantedPolicy:    iterauth.GitHubUngrantedPolicy(cfg.Auth.OIDC.GitHubUngrantedPolicy),
 		RefreshTTL:               cfg.Auth.RefreshTTL,
 		RefreshReuseGrace:        &cfg.Auth.RefreshReuseGrace,
+		MaxAccountCredentials:    cfg.Auth.MaxAccountCredentials,
 		Logger:                   logger,
 		Resets:                   a.resetStore,
 		EmailChanges:             a.emailChanges,
 		BootstrapAdminEmail:      cfg.Auth.BootstrapAdminEmail,
+		BootstrapAdminPassword:   cfg.Auth.BootstrapAdminPassword,
 		Mailer:                   mailer,
 		PublicURL:                cfg.Auth.PublicURL,
 		OrgSSO:                   stores.orgSSO,
@@ -1827,6 +1863,29 @@ func bootstrapAdmin(ctx context.Context, cfg iterconfig.Config, identityStore bo
 	if email == "" || disableAuth {
 		return nil
 	}
+	if svc, ok := authSvc.(*iterauth.Service); ok && svc.BootstrapRecordsEnabled() {
+		result, err := svc.ReconcileBootstrap(ctx)
+		if errors.Is(err, iterauth.ErrBootstrapReplaced) {
+			logger.Error("server: BOOTSTRAP refused a previously replaced declaration")
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("server: reconcile bootstrap administrator: %w", err)
+		}
+		switch {
+		case result.AddressHeld:
+			logger.Warn("server: BOOTSTRAP address held in another account's history")
+		case result.Temporary && result.Created:
+			logger.Warn("server: BOOTSTRAP temporary password created account_id=%s", result.UserID)
+		case result.Temporary:
+			logger.Warn("server: BOOTSTRAP temporary password re-issued account_id=%s", result.UserID)
+		case result.Installed:
+			logger.Info("server: BOOTSTRAP declaration installed account_id=%s rotation=%t", result.UserID, result.Rotated)
+		}
+		return nil
+	}
+	// Embedded services without a records store still use the slice P
+	// grant interface. The cloud service always supplies records.
 	declaredPW := strings.TrimSpace(cfg.Auth.BootstrapAdminPassword)
 	existing, getErr := identityStore.GetUserByEmail(ctx, email)
 	switch {
@@ -1878,11 +1937,11 @@ func bootstrapAdmin(ctx context.Context, cfg iterconfig.Config, identityStore bo
 		}
 		// An account a pod booting at once created holds that pod's
 		// temporary password, not this one: it is reconciled as found (a
-		// pending admin gets a fresh temporary password, printed there).
+		// pending admin gets a fresh temporary password).
 		if ok, _, err := authSvc.ReviewPassword(ctx, u.ID, pw, u.PasswordHash); err != nil || !ok {
 			return reconcileExistingAdmin(ctx, identityStore, authSvc, revoker, u, email, "", logger)
 		}
-		logger.Warn("server: BOOTSTRAP super-admin created — email=%s temp_password=%s (rotate via POST /api/auth/password/change, or set ITERION_BOOTSTRAP_ADMIN_PASSWORD)", email, pw)
+		logger.Warn("server: BOOTSTRAP temporary password created account_id=%s", u.ID)
 	case getErr != nil:
 		return fmt.Errorf("server: bootstrap admin lookup: %w", getErr)
 	}
@@ -2002,8 +2061,8 @@ func reconcileExistingAdmin(ctx context.Context, identityStore bootstrapAdminSto
 		// The credential alone: the account stays pending_password_change
 		// and keeps every other field this read predates — under the
 		// hash and the status read, so a rotation of the temporary
-		// password committed meanwhile wins, and the password issued
-		// here, never stored, is never printed.
+		// password committed meanwhile wins, and the failed issuance
+		// produces no success event.
 		read, readMark := existing.PasswordHash, existing.GrantRevocationPending
 		err = grantUnderRevocation(ctx, identityStore, revoker, existing, "re-issues its temporary password", logger, func(ctx context.Context, mark string) error {
 			_, err := identityStore.PatchUser(ctx, existing.ID, identity.UserPatch{
@@ -2028,7 +2087,7 @@ func reconcileExistingAdmin(ctx context.Context, identityStore bootstrapAdminSto
 		if passwordLocked(existing) {
 			logger.Warn("server: BOOTSTRAP super-admin %s was locked (%d failed sign-ins): the re-issued temporary password clears the lockout", email, existing.FailedLogins)
 		}
-		logger.Warn("server: BOOTSTRAP super-admin %s still pending — re-issued temp_password=%s (rotate via POST /api/auth/password/change, or set ITERION_BOOTSTRAP_ADMIN_PASSWORD)", email, pw)
+		logger.Warn("server: BOOTSTRAP temporary password re-issued account_id=%s", existing.ID)
 	case existing.GrantRevocationPending != "":
 		// No declared password, an active account, and an earlier grant's
 		// revocation never completed: it runs again, its own mark replacing
@@ -2174,6 +2233,9 @@ func resealBootstrapAdmin(ctx context.Context, cfg iterconfig.Config, identitySt
 	email := cfg.Auth.BootstrapAdminEmail
 	if email == "" || disableAuth {
 		return nil
+	}
+	if svc, ok := authSvc.(*iterauth.Service); ok && svc.BootstrapRecordsEnabled() {
+		return svc.ResealBootstrap(ctx)
 	}
 	existing, err := identityStore.GetUserByEmail(ctx, email)
 	if errors.Is(err, identity.ErrNotFound) {

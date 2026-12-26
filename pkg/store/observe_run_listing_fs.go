@@ -28,7 +28,7 @@ func (s *FilesystemRunStore) observeRunListingHeader(ctx context.Context, id str
 	if err := ctx.Err(); err != nil {
 		return RunDataHeader{}, err
 	}
-	if err := sanitizePathComponent("run ID", id); err != nil {
+	if err := filesystemRunIDRefusal(id); err != nil {
 		return RunDataHeader{}, err
 	}
 	raw, err := os.ReadFile(s.runJSONPath(id))

@@ -391,12 +391,10 @@ const fullSuite = `((github.event_name != 'pull_request' && (github.event_name !
 
 // e2eSuite is true wherever test-e2e runs (#4102): on every event but a push
 // heavyGateJob decided light — fullSuite's inner half, without its pull
-// request clause. The repository is public, so hosted minutes cost nothing,
-// and the four e2e shards end before test-unit's: every pull request that
-// asked for CI runs them, and an e2e test a pull request adds, or a product
-// change breaks, no longer first runs on main. Two readers, pinned byte for
-// byte: test-e2e's `if:` (heavyLegIf) and the `test` aggregator's
-// lightRunEnv; event_layers_test.go evaluates both, per event.
+// request clause. Every pull request that asks for CI runs e2e before
+// merge. Two readers are pinned byte for byte, the test-e2e condition
+// (heavyLegIf) and the test aggregator’s lightRunEnv. The event tests
+// evaluate both for each event in event_layers_test.go.
 const e2eSuite = `(github.event_name != 'push' || needs.heavy-gate.outputs.heavy != 'false')`
 
 // heavyLegs are the gated legs a light run skips, each mapped to the layer

@@ -96,7 +96,7 @@ func TestPATCeilingRefusesAnOldTokenThroughTheStandingReader(t *testing.T) {
 	ctx := context.Background()
 	socket := func(id string) auth.Identity {
 		return auth.StandingOfOpenSocket(auth.Identity{
-			UserID: "u1", TeamID: "t1", Credential: auth.CredentialPAT, CredentialID: id,
+			UserID: "u1", TeamID: "t1", TeamPin: "t1", Credential: auth.CredentialPAT, CredentialID: id,
 		})
 	}
 	if _, err := p.s.authSvc.CheckStanding(ctx, socket(youngID)); err != nil {

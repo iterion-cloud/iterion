@@ -79,6 +79,11 @@ func cloudRefreshLoop(ctx context.Context, jar *cloudTokenJar, onExpired func(co
 				log.Printf("desktop: the cloud has not confirmed the sign-out of %s: %v (presenting it again)", jar.connID, err)
 				continue
 			}
+			if jar.SignOutPending() || jar.storedRefresh() != "" {
+				// A pane is still presenting, a new owner arrived or the
+				// named sign-out did not belong to this session.
+				continue
+			}
 			log.Printf("desktop: the cloud confirmed the pending sign-out of %s", jar.connID)
 			drainHeldSignOuts(ctx, jar)
 			return
@@ -88,6 +93,9 @@ func cloudRefreshLoop(ctx context.Context, jar *cloudTokenJar, onExpired func(co
 				return
 			}
 			if cloudRefreshRefused(err) {
+				if jar.waitingForDelivery() {
+					continue
+				}
 				if jar.SignOutPending() {
 					// A sign-out held while this renewal was in flight: its
 					// answer is the ended session's own successor, dropped

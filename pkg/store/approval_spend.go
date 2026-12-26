@@ -88,6 +88,9 @@ func (s *FilesystemRunStore) CommitToolApprovalContinuation(ctx context.Context,
 	if r.Status != RunStatusRunning || r.ToolApprovalClaim == nil || *r.ToolApprovalClaim != claim {
 		return false, nil
 	}
+	if !consumeModelEffect(ctx, r, cp) {
+		return false, nil
+	}
 	if cp.InteractionID != "" {
 		transitionRunStatus(r, RunStatusPausedWaitingHuman, "", RunOutcomeMeta{})
 	}
@@ -113,12 +116,24 @@ func (s *FilesystemRunStore) ClaimToolApprovalResume(ctx context.Context, runID 
 		return false, err
 	}
 	defer unlock()
-	if r.Status != expectedStatus || r.CASVersion != expectedVersion || r.UnresolvedToolApproval != "" || r.Checkpoint == nil || r.Checkpoint.InteractionID != claim.InteractionID || slices.Contains(r.SpentToolApprovals, claim.InteractionID) {
+	if r.Status != expectedStatus || r.CASVersion != expectedVersion || len(r.PendingModelEffects) != 0 || r.UnresolvedToolApproval != "" || r.Checkpoint == nil || r.Checkpoint.InteractionID != claim.InteractionID || slices.Contains(r.SpentToolApprovals, claim.InteractionID) {
 		return false, nil
 	}
+	execution, fenced := ResumeExecutionClaimFromContext(ctx)
+	var expectedEpoch *string
+	if fenced {
+		if err := execution.Validate(); err != nil {
+			return false, err
+		}
+		if r.ExecutionEpoch != execution.ExpectedEpoch {
+			return false, nil
+		}
+		expectedEpoch = &execution.ExpectedEpoch
+	}
 	transitionRunStatus(r, RunStatusRunning, "", RunOutcomeMeta{})
+	reserveModelResume(ctx, r)
 	r.ToolApprovalClaim = &claim
-	if err := s.writeRunLockedContext(ctx, r, false, nil); err != nil {
+	if err := s.writeRunLockedWithNextEpoch(ctx, r, false, expectedEpoch, execution.NextEpoch); err != nil {
 		if errors.Is(err, ErrRunConflict) {
 			return false, nil
 		}

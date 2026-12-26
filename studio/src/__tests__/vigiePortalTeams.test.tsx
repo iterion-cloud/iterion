@@ -71,3 +71,10 @@ it("an explicitly opened eligible team retains the linked share after confirmati
   expect(window.location.pathname+window.location.search).toBe("/studio/veilles?team=t2&share=a");
   expect(vi.mocked(listEditorShares).mock.calls.every(([team])=>team==="t2")).toBe(true);
 });
+it("opens account security without switching team or preserving the share URL", async () => {
+  render(<Router base="/studio"><VigiePortal /></Router>);
+  await screen.findByText("Editor t2/a");
+  fireEvent.click(screen.getByRole("button", { name: "Sécurité" }));
+  expect(window.location.pathname + window.location.search).toBe("/studio/account?tab=security");
+  expect(state.selectTeam).not.toHaveBeenCalled();
+});

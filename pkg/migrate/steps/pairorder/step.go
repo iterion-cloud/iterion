@@ -202,7 +202,7 @@ func (s *Step) apply(ctx context.Context, dst migrate.Target, expected int64, fi
 		return 0, err
 	}
 	if fingerprint != nil && sv.fingerprint != *fingerprint {
-		return 0, fmt.Errorf("pairorder: the census that authorised this apply recorded %s and the store now reads %s: nothing is written; --resume censuses it again: %w", *fingerprint, sv.fingerprint, migrate.ErrSnapshotMoved)
+		return 0, fmt.Errorf("pairorder: the census that authorised this apply recorded %s and the store now reads %s: nothing is written: %w", *fingerprint, sv.fingerprint, migrate.ErrSnapshotMoved)
 	}
 	if sv.count != expected {
 		return 0, &migrate.CountMismatchError{StepID: StepID, Expected: expected, Live: sv.count}

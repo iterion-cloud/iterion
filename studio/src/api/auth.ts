@@ -5,6 +5,7 @@
 // explicitly. We send `credentials: "include"` on every request so
 // cross-origin dev (vite proxy) still attaches them.
 
+import { prepareRequest } from "./credentialAct";
 import { apiBase } from "@/lib/scope";
 import { ApiError as TransportApiError } from "@/api/client";
 import { errorMessage } from "@/lib/errorHints";
@@ -23,6 +24,7 @@ export type Role = "owner" | "admin" | "member" | "viewer" | "config_editor" | "
 export type UserStatus = "active" | "disabled" | "pending_password_change" | "erased";
 
 export interface UserView {
+  recovery_pending?: boolean;
   id: string;
   email: string;
   name?: string;
@@ -62,6 +64,8 @@ export interface OrgTreeView {
 // AuthIdentity is GET /api/auth/me: the account, its org→teams tree and the
 // active context. /api/auth/me is the one route that answers the tree.
 export interface AuthIdentity {
+  restricted?: boolean;
+  mfa_records_armed?: boolean;
   user: UserView;
   orgs: OrgTreeView[];
   active_org_id?: string;
@@ -88,6 +92,7 @@ export interface AuthIdentity {
 // account and the active context of the new access token — never the org
 // tree, which is read from getMe().
 export interface AuthSession {
+  restricted?: boolean;
   user: UserView;
   active_org_id?: string;
   active_org_role?: OrgRole | "";
@@ -108,12 +113,22 @@ interface ApiErrorBody {
   [k: string]: unknown;
 }
 
+// SIGN_IN_POLICY_NOT_MET answers a sign-in the MFA policy asks a further
+// proof of when no method the account holds can be offered after it
+// (403 mfa_policy_not_met): the user signs in another way or asks an
+// administrator.
+export const SIGN_IN_POLICY_NOT_MET =
+  "Your sign-in policy asks for a further proof that none of your sign-in methods can give after this sign-in. Sign in another way, such as with an SSO identity connected to this account, or ask your administrator.";
+
 async function send<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${BASE}${path}`, {
+  const headers = new Headers(init?.headers);
+  if (!headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+  const { res } = await prepareRequest(BASE + path, {
     credentials: "include",
-    headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
     ...init,
-  });
+    // Preserve the keychain retry header's spelling on identity reads.
+    headers: init?.method ? headers : { "Content-Type": "application/json", ...init?.headers },
+  })();
   if (!res.ok) {
     let body: ApiErrorBody | null = null;
     try {
@@ -121,13 +136,23 @@ async function send<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       // body wasn't JSON; fall back to text
     }
-    const msg = body?.error ?? body?.message ?? res.statusText;
+    const msg = body?.error_code === "mfa_state_unknown"
+      ? "MFA status is unavailable. Try again when the server can check your sign-in requirements."
+      : body?.error_code === "mfa_policy_not_met"
+        ? SIGN_IN_POLICY_NOT_MET
+        : body?.error ?? body?.message ?? res.statusText;
     const err = new ApiError(msg || `HTTP ${res.status}`, res.status, body);
     throw err;
   }
   if (res.status === 204) return undefined as T;
-  return (await res.json()) as T;
+  const body = await res.json();
+  if (body?.done === true && ["/me/password", "/auth/password/change", "/auth/password/reset/confirm"].includes(path)) {
+    throw new ApiError("Password changed. Sign in with your new password.", 409, { error_code: PASSWORD_CHANGED_SIGN_IN_CODE });
+  }
+  return body as T;
 }
+
+export { send as sendAuth };
 
 export class ApiError extends Error {
   status: number;
@@ -139,9 +164,10 @@ export class ApiError extends Error {
   }
 }
 
-export async function login(email: string, password: string): Promise<AuthSession> {
+export async function login(email: string, password: string, signal?: AbortSignal): Promise<AuthSession> {
   return send("/auth/login", {
     method: "POST",
+    signal,
     body: JSON.stringify({ email, password }),
   });
 }
@@ -151,9 +177,10 @@ export async function register(input: {
   password: string;
   name?: string;
   invitation?: string;
-}): Promise<AuthSession> {
+}, signal?: AbortSignal): Promise<AuthSession> {
   return send("/auth/register", {
     method: "POST",
+    signal,
     body: JSON.stringify(input),
   });
 }
@@ -287,11 +314,14 @@ export async function unlinkSSO(
   );
 }
 
-// ssoLinkStartURL is the top-level navigation that begins connecting a new SSO
-// identity to the signed-in account (the exit from the 409 link-required
-// dead-end). It's a GET redirect, so the caller assigns window.location.
-export function ssoLinkStartURL(provider: string): string {
-  return `${BASE}/me/sso/${encodeURIComponent(provider)}/link/start`;
+// Request the redirect as data so a step-up stays in the account form.
+export async function beginSSOLink(provider: string) {
+  const reply = await send<{ authorize_url: string }>(
+    `/me/sso/${encodeURIComponent(provider)}/link/start?format=json`,
+  );
+  const target = new URL(reply.authorize_url);
+  if (!["https:", "http:"].includes(target.protocol) || target.username || target.password) throw new Error();
+  window.location.assign(target.href);
 }
 
 export interface InvitationLookup {

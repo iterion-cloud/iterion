@@ -2,17 +2,20 @@ package forge
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
 	"github.com/iterion-cloud/iterion/pkg/internal/mongoutil"
+	"github.com/iterion-cloud/iterion/pkg/internal/storekit"
 )
 
 // ForgeOAuthApp holds one forge OAuth *application*'s credentials — the
@@ -22,6 +25,9 @@ import (
 // self-hosted instance (gitlab.com vs a private GitLab) with no global env
 // config. Replaces the legacy process-global ITERION_FORGE_*_OAUTH_* map.
 type ForgeOAuthApp struct {
+	// WriteID distinguishes replacements within the same BSON millisecond.
+	// Usage stamps leave it alone. Initial and older records read as empty.
+	WriteID  string   `bson:"write_id,omitempty" json:"-"`
 	ID       string   `bson:"_id" json:"id"`
 	TenantID string   `bson:"tenant_id" json:"tenant_id"`
 	Provider Provider `bson:"provider" json:"provider"`
@@ -140,6 +146,10 @@ type OAuthAppStore interface {
 	// the right model.
 	ListByInstance(ctx context.Context, tenantID string, provider Provider, baseURL string) ([]ForgeOAuthApp, error)
 	GetByInstance(ctx context.Context, tenantID string, provider Provider, baseURL string) (ForgeOAuthApp, error)
+	// FencePublication serializes a referencing write with a replacement
+	// or deletion of the app in the same transaction as the caller's read.
+	// It leaves the app's logical revision and usage stamp unchanged.
+	FencePublication(ctx context.Context, tenantID, id string) error
 	// MarkUsed writes ONLY last_used_at. Missing → ErrOAuthAppNotFound.
 	MarkUsed(ctx context.Context, id string, at time.Time) error
 }
@@ -184,7 +194,6 @@ func ownerOrInstance(a ForgeOAuthApp) string {
 // ---- in-memory store (tests / local) ----
 
 type MemoryOAuthAppStore struct {
-	mu   sync.RWMutex
 	apps map[string]ForgeOAuthApp
 }
 
@@ -192,14 +201,17 @@ func NewMemoryOAuthAppStore() *MemoryOAuthAppStore {
 	return &MemoryOAuthAppStore{apps: make(map[string]ForgeOAuthApp)}
 }
 
-func (m *MemoryOAuthAppStore) Create(_ context.Context, a ForgeOAuthApp) error {
+func (m *MemoryOAuthAppStore) Create(ctx context.Context, a ForgeOAuthApp) error {
 	base, err := ParseForgeBaseURL(a.Provider, a.ForgeBaseURL)
 	if err != nil {
 		return fmt.Errorf("forge: oauth app %s not stored: %w", a.ID, err)
 	}
 	a.ForgeBaseURL = base
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	for _, ex := range m.apps {
 		if ex.TenantID == a.TenantID && ex.Provider == a.Provider &&
 			ex.ForgeBaseURL == a.ForgeBaseURL && ex.OwnerLogin == a.OwnerLogin &&
@@ -212,40 +224,65 @@ func (m *MemoryOAuthAppStore) Create(_ context.Context, a ForgeOAuthApp) error {
 			return fmt.Errorf("%w for %s on %s", ErrOAuthAppExists, a.Provider, ownerOrInstance(a))
 		}
 	}
-	m.apps[a.ID] = a
+	m.apps[a.ID] = storekit.Snapshot(a)
 	return nil
 }
 
-func (m *MemoryOAuthAppStore) Get(_ context.Context, id string) (ForgeOAuthApp, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryOAuthAppStore) Get(ctx context.Context, id string) (ForgeOAuthApp, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return ForgeOAuthApp{}, err
+	}
+	defer unlock()
 	a, ok := m.apps[id]
 	if !ok {
 		return ForgeOAuthApp{}, ErrOAuthAppNotFound
 	}
-	return a, nil
+	return storekit.Snapshot(a), nil
 }
 
-func (m *MemoryOAuthAppStore) Update(_ context.Context, a ForgeOAuthApp) error {
+func (m *MemoryOAuthAppStore) Update(ctx context.Context, a ForgeOAuthApp) error {
 	base, err := ParseForgeBaseURL(a.Provider, a.ForgeBaseURL)
 	if err != nil {
 		return fmt.Errorf("forge: oauth app %s not stored: %w", a.ID, err)
 	}
 	a.ForgeBaseURL = base
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	prev, ok := m.apps[a.ID]
 	if !ok {
 		return ErrOAuthAppNotFound
 	}
 	a.LastUsedAt = prev.LastUsedAt
-	m.apps[a.ID] = a
+	a.WriteID = uuid.NewString()
+	m.apps[a.ID] = storekit.Snapshot(a)
 	return nil
 }
 
-func (m *MemoryOAuthAppStore) MarkUsed(_ context.Context, id string, at time.Time) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryOAuthAppStore) FencePublication(ctx context.Context, tenantID, id string) error {
+	if !credentialtx.InTransaction(ctx) {
+		return errors.New("forge: app publication fence requires a transaction")
+	}
+	// The shared transaction lock already excludes other writers.
+	app, err := m.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if app.TenantID != tenantID {
+		return ErrOAuthAppNotFound
+	}
+	return nil
+}
+
+func (m *MemoryOAuthAppStore) MarkUsed(ctx context.Context, id string, at time.Time) error {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	a, ok := m.apps[id]
 	if !ok {
 		return ErrOAuthAppNotFound
@@ -256,9 +293,12 @@ func (m *MemoryOAuthAppStore) MarkUsed(_ context.Context, id string, at time.Tim
 	return nil
 }
 
-func (m *MemoryOAuthAppStore) Delete(_ context.Context, id string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryOAuthAppStore) Delete(ctx context.Context, id string) error {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if _, ok := m.apps[id]; !ok {
 		return ErrOAuthAppNotFound
 	}
@@ -266,27 +306,33 @@ func (m *MemoryOAuthAppStore) Delete(_ context.Context, id string) error {
 	return nil
 }
 
-func (m *MemoryOAuthAppStore) ListByTenant(_ context.Context, tenantID string) ([]ForgeOAuthApp, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryOAuthAppStore) ListByTenant(ctx context.Context, tenantID string) ([]ForgeOAuthApp, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	var out []ForgeOAuthApp
 	for _, a := range m.apps {
 		if a.TenantID == tenantID {
-			out = append(out, a)
+			out = append(out, storekit.Snapshot(a))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
 	return out, nil
 }
 
-func (m *MemoryOAuthAppStore) ListByInstance(_ context.Context, tenantID string, provider Provider, baseURL string) ([]ForgeOAuthApp, error) {
+func (m *MemoryOAuthAppStore) ListByInstance(ctx context.Context, tenantID string, provider Provider, baseURL string) ([]ForgeOAuthApp, error) {
 	base := CanonicalBaseURL(provider, baseURL)
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	var out []ForgeOAuthApp
 	for _, a := range m.apps {
 		if a.TenantID == tenantID && a.Provider == provider && a.ForgeBaseURL == base {
-			out = append(out, a)
+			out = append(out, storekit.Snapshot(a))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
@@ -375,15 +421,17 @@ func (s *MongoOAuthAppStore) Update(ctx context.Context, a ForgeOAuthApp) error 
 		return fmt.Errorf("forge: oauth app %s not stored: %w", a.ID, err)
 	}
 	a.ForgeBaseURL = base
-	// last_used_at belongs to MarkUsed: an edit carries the stored value,
-	// not the one of the read it was built from (an admin edit is rare; the
-	// window between this read and the replace is the only one left).
-	prev, err := s.Get(ctx, a.ID)
-	if err != nil {
-		return err
+	a.WriteID = uuid.NewString()
+	return mongoutil.ReplaceKeepingLastUsed(ctx, s.coll, bson.M{"_id": a.ID}, a, nil, ErrOAuthAppNotFound, "forge: update oauth app")
+}
+
+func (s *MongoOAuthAppStore) FencePublication(ctx context.Context, tenantID, id string) error {
+	if !credentialtx.InTransaction(ctx) {
+		return errors.New("forge: app publication fence requires a transaction")
 	}
-	a.LastUsedAt = prev.LastUsedAt
-	return mongoutil.ReplaceOneChecked(ctx, s.coll, bson.M{"_id": a.ID}, a, nil, ErrOAuthAppNotFound, "forge: update oauth app")
+	// A real write forces a snapshot that lost the race to start over.
+	// This counter is local to the document and is never a logical revision.
+	return mongoutil.UpdateOneChecked(ctx, s.coll, bson.M{"tenant_id": tenantID, "_id": id}, bson.M{"$inc": bson.M{"publication_touch": int64(1)}}, ErrOAuthAppNotFound, "forge: fence app publication")
 }
 
 func (s *MongoOAuthAppStore) MarkUsed(ctx context.Context, id string, at time.Time) error {
@@ -408,4 +456,10 @@ func (s *MongoOAuthAppStore) ListByInstance(ctx context.Context, tenantID string
 
 func (s *MongoOAuthAppStore) GetByInstance(ctx context.Context, tenantID string, provider Provider, baseURL string) (ForgeOAuthApp, error) {
 	return firstAppOnInstance(s.ListByInstance(ctx, tenantID, provider, baseURL))
+}
+
+func (m *MemoryOAuthAppStore) view(ctx context.Context) (*MemoryOAuthAppStore, func(), error) {
+	return credentialtx.ViewContext(ctx, credentialtx.SharedMemory(), m, func() *MemoryOAuthAppStore {
+		return &MemoryOAuthAppStore{apps: storekit.Snapshot(m.apps)}
+	}, func(v *MemoryOAuthAppStore) { m.apps = v.apps })
 }

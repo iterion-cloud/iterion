@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/identity"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/platformcfg"
 	"github.com/iterion-cloud/iterion/pkg/schedgate"
 	"github.com/iterion-cloud/iterion/pkg/store"
@@ -121,12 +122,41 @@ func TestRound2WebhookAdmissionBeforeCancellation(t *testing.T) {
 	}
 }
 
+// replacementRunStore is a filesystem store with an active-run count of its
+// own: the count the launch gate reads (activeRunCounter), and the headers of
+// the replaced runs the gate observes through the read door.
 type replacementRunStore struct {
-	fakeActiveStore
-	run *store.Run
+	*store.FilesystemRunStore
+	active int
 }
 
-func (s replacementRunStore) LoadRun(context.Context, string) (*store.Run, error) { return s.run, nil }
+func (s replacementRunStore) CountActiveRunsByTenant(context.Context, string) (int, error) {
+	return s.active, nil
+}
+
+// newReplacementRunStore holds run id of tenant at status, and counts active
+// runs as active.
+func newReplacementRunStore(t *testing.T, id, tenant string, status store.RunStatus, active int) replacementRunStore {
+	t.Helper()
+	rs, err := store.New(t.TempDir(), store.WithLogger(iterlog.Nop()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := rs.CreateRun(ctx, id, "wf", nil); err != nil {
+		t.Fatal(err)
+	}
+	r, err := rs.LoadRun(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.TenantID, r.Status = tenant, status
+	if err := rs.SaveRun(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	return replacementRunStore{FilesystemRunStore: rs, active: active}
+}
+
 func TestRound2ReplacementCreditsOnlyLiveTenantSlot(t *testing.T) {
 	for _, tc := range []struct {
 		name, tenant string
@@ -139,7 +169,7 @@ func TestRound2ReplacementCreditsOnlyLiveTenantSlot(t *testing.T) {
 		{"finished", "t1", store.RunStatusFinished, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := &Server{cfg: Config{Store: replacementRunStore{fakeActiveStore: fakeActiveStore{active: 1}, run: &store.Run{TenantID: tc.tenant, Status: tc.status}}}}
+			s := &Server{cfg: Config{Store: newReplacementRunStore(t, "old", tc.tenant, tc.status, 1)}}
 			d := s.gateConcurrency(context.Background(), identity.Team{ID: "t1", MaxConcurrentRuns: 1}, gateFloor{}, launchSubject{ReplacingRunIDs: []string{"old", "old"}})
 			if (d == nil) != tc.allow {
 				t.Fatalf("denial=%+v want allow=%v", d, tc.allow)

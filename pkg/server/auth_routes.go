@@ -35,6 +35,12 @@ func (s *Server) registerAuthRoutes() {
 	refreshLimit := s.limitRoute("refresh", refreshRouteBucket, nil)
 	// Anonymous routes (public via isPublicPath).
 	s.mux.HandleFunc("POST /api/auth/login", loginLimit(s.handleLogin))
+	s.mux.HandleFunc("POST /api/auth/mfa/verify", s.limitRoute("mfa", loginRouteBucket, nil)(s.handleVerifyFactor))
+	// Mail an email OTP for a sign-in challenge that offers the mailbox:
+	// public (the ticket is the credential), throttled like the verify
+	// route and per ticket in the handler; the challenge store counts the
+	// sends per ticket and per account.
+	s.mux.HandleFunc("POST /api/auth/mfa/email-otp", s.limitRoute("mfa-mail", loginRouteBucket, nil)(s.handleSendEmailOTP))
 	// Complete a forced password rotation for a pending_password_change
 	// account (e.g. the bootstrapped super-admin). Public + login-rate-limited
 	// because the user holds no session until they have rotated.
@@ -62,10 +68,11 @@ func (s *Server) registerAuthRoutes() {
 	// requireAuth so the identity is already resolved.
 	s.mux.HandleFunc("POST /api/ws/ticket", s.handleWSTicket)
 	s.mux.HandleFunc("GET /api/auth/invitations/lookup", s.handleInvitationLookup)
-	s.mux.HandleFunc("POST /api/auth/invitations/accept", s.handleInvitationAcceptForLoggedIn)
+	s.mux.Handle("POST /api/auth/invitations/accept", s.requireAuth(http.HandlerFunc(s.handleInvitationAcceptForLoggedIn)))
 
 	// Authenticated routes.
 	s.mux.Handle("GET /api/auth/me", s.requireAuth(http.HandlerFunc(s.handleMe)))
+	s.registerDeviceRoutes()
 	s.mux.Handle("POST /api/auth/me/team/{team_id}", s.requireAuth(http.HandlerFunc(s.handleSwitchTeam)))
 	s.mux.Handle("POST /api/auth/me/org/{org_id}", s.requireAuth(http.HandlerFunc(s.handleSwitchOrg)))
 	// The routes that change or remove a credential of the account ask the
@@ -83,6 +90,13 @@ func (s *Server) registerAuthRoutes() {
 			return ""
 		},
 	)
+	s.mux.Handle("POST /api/me/mfa/step-up/verify", s.requireAuth(passwordProofLimit(s.handleVerifyStepUp)))
+	s.mux.Handle("POST /api/me/mfa/step-up/email-otp", s.requireAuth(passwordProofLimit(s.handleSendStepUpEmailOTP)))
+	s.mux.Handle("GET /api/me/mfa", s.requireAuth(http.HandlerFunc(s.handleListFactors)))
+	s.mux.Handle("POST /api/me/mfa/totp/begin", s.requireAuth(passwordProofLimit(s.handleBeginTOTP)))
+	s.mux.Handle("POST /api/me/mfa/totp/finish", s.requireAuth(passwordProofLimit(s.handleFinishTOTP)))
+	s.mux.Handle("POST /api/me/mfa/recovery", s.requireAuth(passwordProofLimit(s.handleRegenerateRecovery)))
+	s.mux.Handle("DELETE /api/me/mfa/factors/{id}", s.requireAuth(passwordProofLimit(s.handleRemoveFactor)))
 	s.mux.Handle("POST /api/me/password", s.requireAuth(s.gateDerivation(auth.ChangeCredential, refusePATProof("password", passwordProofLimit(s.handleChangeMyPassword)))))
 	s.mux.Handle("POST /api/me/sessions/revoke-all", s.requireAuth(s.gateDerivation(auth.ChangeCredential, s.handleRevokeAllSessions)))
 	// An address change moves the account's sign-in identifier and recovery
@@ -116,11 +130,15 @@ func (s *Server) registerAuthRoutes() {
 	// audit org routes are registered by their own files.
 	s.registerOrgRoutes()
 
+	s.registerMFAPolicyRoutes()
+
 	// Super-admin only.
+	s.mux.Handle("GET /api/admin/mfa/inventory", s.requireSuperAdmin(http.HandlerFunc(s.handleFactorInventory)))
 	s.mux.Handle("GET /api/admin/users", s.requireSuperAdmin(http.HandlerFunc(s.handleAdminListUsers)))
 	// One account's file: provenance, granted memberships, SSO links.
 	s.mux.Handle("GET /api/admin/users/{id}", s.requireSuperAdmin(http.HandlerFunc(s.handleAdminGetUser)))
 	s.mux.Handle("PATCH /api/admin/users/{id}", s.requireSuperAdmin(http.HandlerFunc(s.handleAdminUpdateUser)))
+	s.mux.Handle("POST /api/admin/users/{id}/sessions/revoke-all", s.requireSuperAdmin(http.HandlerFunc(s.handleAdminEndSessions)))
 	s.mux.Handle("POST /api/admin/users/{id}/reset-password", s.requireSuperAdmin(http.HandlerFunc(s.handleAdminResetUserPassword)))
 	// Erasure by anonymization (GDPR art. 17): the one writer of the
 	// `erased` status.

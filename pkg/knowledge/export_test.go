@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"sort"
 	"strings"
@@ -74,6 +75,9 @@ func (m *memStore) WriteDocument(_ context.Context, _ SpaceRef, in DocumentInput
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if _, exists := m.docs[in.Path]; exists && in.CreateOnly {
+		return DocumentMeta{}, fmt.Errorf("%s: %w", in.Path, fs.ErrExist)
+	}
 	m.docs[in.Path] = append([]byte(nil), in.Content...)
 	return DocumentMeta{Path: in.Path, Size: int64(len(in.Content)), Checksum: ChecksumHex(in.Content), UpdatedBy: in.UpdatedBy}, nil
 }
@@ -323,6 +327,81 @@ func TestImportStrategies(t *testing.T) {
 	})
 }
 
+func TestImportRenameKeepsEveryCopy(t *testing.T) {
+	ctx, ref, dst := t.Context(), testRef(), newMemStore()
+	const source = "folder.v1/MEMORY.md"
+	dst.docs[source] = []byte("original")
+	dst.docs["folder.v1/MEMORY.import.3.md"] = []byte("reserved")
+	for _, body := range []string{"first", "second", "third"} {
+		archive := buildArchive(t, []tarEntry{{"docs/" + source, []byte(body)}})
+		sum, err := ImportSpace(ctx, dst, ref, archive, ImportRename)
+		if err != nil || sum != (ImportSummary{Imported: 1, Renamed: 1}) {
+			t.Fatalf("import %s: %+v, %v", body, sum, err)
+		}
+	}
+	for name, want := range map[string]string{
+		source:                         "original",
+		"folder.v1/MEMORY.import.md":   "first",
+		"folder.v1/MEMORY.import.2.md": "second",
+		"folder.v1/MEMORY.import.3.md": "reserved",
+		"folder.v1/MEMORY.import.4.md": "third",
+	} {
+		if got, ok := dst.get(name); !ok || got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+}
+
+type importReadFault struct {
+	MemoryStore
+	path string
+}
+
+func (s importReadFault) ReadDocument(ctx context.Context, ref SpaceRef, name string) (Document, error) {
+	if name == s.path {
+		return Document{}, fs.ErrPermission
+	}
+	return s.MemoryStore.ReadDocument(ctx, ref, name)
+}
+
+func TestImportRenameRefusesUncertainDestination(t *testing.T) {
+	for _, name := range []string{"a.md", "a.import.md", "a.import.2.md"} {
+		t.Run(name, func(t *testing.T) {
+			dst := newMemStore()
+			dst.docs["a.md"] = []byte("original")
+			dst.docs["a.import.md"] = []byte("first")
+			archive := buildArchive(t, []tarEntry{{"docs/a.md", []byte("new")}})
+			sum, err := ImportSpaceWithWriter(t.Context(), importReadFault{dst, name}, testRef(), archive, ImportRename,
+				func(context.Context, int, string, DocumentInput) error {
+					t.Fatal("writer called without proving the destination was free")
+					return nil
+				})
+			if !errors.Is(err, fs.ErrPermission) || !strings.Contains(err.Error(), name) || sum != (ImportSummary{}) {
+				t.Fatalf("import: %+v, %v, want the read error for %s", sum, err, name)
+			}
+		})
+	}
+}
+
+func TestImportRenameKeepsSourceAndIndex(t *testing.T) {
+	ctx, ref, dst := t.Context(), testRef(), newMemStore()
+	entries := []tarEntry{{"docs/note", []byte("a")}, {"docs/note", []byte("b")}, {"docs/note", []byte("c")}}
+	want := []string{"note", "note.import", "note.import.2"}
+	calls := 0
+	sum, err := ImportSpaceWithWriter(ctx, dst, ref, buildArchive(t, entries), ImportRename,
+		func(ctx context.Context, index int, source string, in DocumentInput) error {
+			if index != calls || source != "note" || !in.CreateOnly || in.Path != want[index] {
+				t.Fatalf("entry %d, source %q, destination %q, create-only %v", index, source, in.Path, in.CreateOnly)
+			}
+			calls++
+			_, err := dst.WriteDocument(ctx, ref, in)
+			return err
+		})
+	if err != nil || calls != 3 || sum != (ImportSummary{Imported: 3, Renamed: 2}) {
+		t.Fatalf("import: %d writes, %+v, %v", calls, sum, err)
+	}
+}
+
 func TestImportRejectsSecretBody(t *testing.T) {
 	archive := buildArchive(t, []tarEntry{
 		{name: "docs/x.md", body: []byte("key AKIAIOSFODNN7EXAMPLE")}, // a real AWS key id is AKIA + 16
@@ -516,6 +595,77 @@ func TestMayContainSecret_CoversEveryCatalogueRule(t *testing.T) {
 		}
 		if !exercised {
 			t.Errorf("rule %q is never exercised by the positive corpus, so part 1 never checked it — add a line in the vendor's PUBLISHED shape to testdata/secrets_positive.txt", r.Name())
+		}
+	}
+}
+
+func TestImportWriterKeepsDocumentIndexOnRetry(t *testing.T) {
+	ctx := t.Context()
+	ref := testRef()
+	store := newMemStore()
+	entries := []tarEntry{{"manifest.json", []byte("{}")}, {"docs/first.md", []byte("first")}, {"docs/next.md", []byte("next")}}
+	interrupted := errors.New("standing refused")
+	for attempt := 0; attempt < 2; attempt++ {
+		sum, err := ImportSpaceWithWriter(ctx, store, ref, buildArchive(t, entries), ImportSkip, func(ctx context.Context, index int, source string, in DocumentInput) error {
+			if source != in.Path || index != map[string]int{"first.md": 0, "next.md": 1}[source] {
+				t.Fatalf("index %d for %q", index, source)
+			}
+			if index == 1 && attempt == 0 {
+				return interrupted
+			}
+			_, err := store.WriteDocument(ctx, ref, in)
+			return err
+		})
+		if attempt == 0 && (!errors.Is(err, interrupted) || sum.Imported != 1) {
+			t.Fatalf("first: %+v %v", sum, err)
+		}
+		if attempt == 1 && (err != nil || sum.Imported != 1 || sum.Skipped != 1) {
+			t.Fatalf("retry: %+v %v", sum, err)
+		}
+	}
+}
+
+func TestImportSkipPreservesConcurrentCreate(t *testing.T) {
+	ctx, ref, dst := t.Context(), testRef(), newMemStore()
+	archive := buildArchive(t, []tarEntry{{"docs/a.md", []byte("incoming")}, {"docs/b.md", []byte("next")}})
+	sum, err := ImportSpaceWithWriter(ctx, dst, ref, archive, ImportSkip,
+		func(ctx context.Context, index int, source string, in DocumentInput) error {
+			if index == 0 {
+				dst.docs[source] = []byte("winner")
+			}
+			_, err := dst.WriteDocument(ctx, ref, in)
+			return err
+		})
+	if err != nil || sum != (ImportSummary{Skipped: 1, Imported: 1}) {
+		t.Fatalf("import: %+v, %v", sum, err)
+	}
+	if a, _ := dst.get("a.md"); a != "winner" {
+		t.Error("skip overwrote a concurrent writer")
+	}
+	if b, _ := dst.get("b.md"); b != "next" {
+		t.Error("skip lost the next entry")
+	}
+}
+
+func TestImportSkipRequiresExistingDocument(t *testing.T) {
+	archive := buildArchive(t, []tarEntry{{"docs/a.md", []byte("incoming")}})
+	sum, err := ImportSpaceWithWriter(t.Context(), newMemStore(), testRef(), archive, ImportSkip,
+		func(context.Context, int, string, DocumentInput) error {
+			// A directory or temporary file collision is not a document.
+			return fs.ErrExist
+		})
+	if err == nil || sum != (ImportSummary{}) {
+		t.Fatalf("import without an existing document: %+v, %v", sum, err)
+	}
+}
+
+func TestImportSkipRefusesUncertainDestination(t *testing.T) {
+	for _, strategy := range []ImportStrategy{"", ImportSkip} {
+		dst := newMemStore()
+		archive := buildArchive(t, []tarEntry{{"docs/a.md", []byte("incoming")}})
+		sum, err := ImportSpace(t.Context(), importReadFault{dst, "a.md"}, testRef(), archive, strategy)
+		if !errors.Is(err, fs.ErrPermission) || len(dst.docs) != 0 || sum != (ImportSummary{}) {
+			t.Fatalf("strategy %q: %+v, %v, want the read error and no write", strategy, sum, err)
 		}
 	}
 }

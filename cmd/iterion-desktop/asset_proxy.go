@@ -116,48 +116,13 @@ func (h *assetProxyHandler) proxyFor(serverURL string, jar *cloudTokenJar) (*htt
 			if r.In.Header.Get("Origin") != "" {
 				r.Out.Header.Set("Origin", targetScheme+"://"+targetHost)
 			}
-			if jar != nil {
-				// Cloud: authenticating tunnel. Strip the wails-origin cookies
-				// (junk to the cloud) and inject the current access token. The
-				// cloudRoundTripper re-injects a refreshed token on a 401 retry.
-				r.Out.Header.Del("Cookie")
-				if tok := jar.AccessToken(); tok != "" {
-					r.Out.Header.Set("Authorization", "Bearer "+tok)
-				}
-			}
+			// The cloud transport owns the jar snapshot and the response.
+
 		},
 	}
 	if jar != nil {
 		proxy.Transport = &cloudRoundTripper{base: http.DefaultTransport, jar: jar, onExpired: h.app.emitCloudAuthExpired}
-		proxy.ModifyResponse = func(resp *http.Response) error {
-			// Harvest tokens rotated by SPA-driven auth mutations (e.g. an
-			// org/team switch) from the Set-Cookie header, then strip those
-			// cookies so they never reach the webview.
-			var access, refresh string
-			for _, c := range resp.Cookies() {
-				switch {
-				case iserver.SessionCookieMatches(c.Name, cloudAuthCookieName):
-					access = c.Value
-				case iserver.SessionCookieMatches(c.Name, cloudRefreshCookieName):
-					refresh = c.Value
-				}
-			}
-			if access != "" || refresh != "" {
-				if err := jar.applyRotation(access, refresh); err != nil {
-					log.Printf("desktop: cloud token rotation persist failed: %v", err)
-				}
-			}
-			// Strip unconditionally, and in BOTH spellings. Gating this on a
-			// successful harvest tied the boundary "the cloud's session
-			// cookies never reach the webview" to the name matching: when the
-			// server started emitting `__Host-`, the harvest missed, the guard
-			// went false, and the cookies were forwarded into the webview.
-			stripSetCookies(resp, append(
-				iserver.SessionCookieSpellings(cloudAuthCookieName),
-				iserver.SessionCookieSpellings(cloudRefreshCookieName)...,
-			)...)
-			return nil
-		}
+
 	}
 	h.caches[serverURL] = &cachedProxy{target: target, jar: jar, proxy: proxy}
 	return proxy, nil

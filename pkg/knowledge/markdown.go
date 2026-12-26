@@ -25,6 +25,7 @@ func ParseMarkdownMeta(data []byte) (title, description string, tags []string) {
 		line := scanner.Text()
 		if firstLine {
 			firstLine = false
+			line = strings.TrimPrefix(line, "\ufeff")
 			if strings.TrimSpace(line) == "---" {
 				inFrontmatter = true
 				continue

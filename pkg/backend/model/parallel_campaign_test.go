@@ -66,6 +66,7 @@ var serialFamily = map[string]string{
 	"codemode_sandbox_crossing_test.go":     "Setenv",
 	"exact_transport_sandbox_test.go":       "Setenv",
 	"generation_image_acceptance_test.go":   "SetDefault, Setenv",
+	"generation_image_omitted_test.go":      "Setenv",
 	"sandbox_transport_env_test.go":         "Setenv",
 	"output_correction_composition_test.go": "Setenv",
 	"output_correction_control_test.go":     "Setenv",
@@ -173,7 +174,7 @@ var serialFamily = map[string]string{
 	"model_boundary_injected_turn_test.go":     "via memTest() in memory_tools_test.go",
 	"model_override_test.go":                   "Setenv",
 	"model_route_identity_test.go":             "Setenv",
-	"modelspecs_merge_test.go":                 "SetDefault",
+	"modelspecs_merge_test.go":                 "SetDefault, Unsetenv",
 	"openai_forfait_ctx_test.go":               "SetCredentialsLookup, SetOAuthDirLookup",
 	"openai_stream_usage_test.go":              "SetCredentialsLookup, Setenv",
 	"override_fold_test.go":                    "Setenv",
@@ -216,9 +217,9 @@ var serialFamily = map[string]string{
 // no longer exists, is stale and the guard says so — an exemption reaches the
 // file its own line names and no other.
 var serialByDesign = map[string]string{
-	"claw_sandbox_crossing_test.go":      "counts THIS process's open descriptors (/proc/self/fd) before and after a sandboxed run; any parallel test opening a file moves the count",
-	"claw_sandbox_crossing_unix_test.go": "counts THIS process's open descriptors (/proc/self/fd) before and after a sandboxed run; any parallel test opening a file moves the count",
-	"generation_tracing_test.go":         "errtrack installs its client once per PROCESS: these tests share one span transport and read the transactions appended since their own start",
+	"claw_sandbox_crossing_serial_test.go": "counts THIS process's open descriptors (/proc/self/fd) before and after a sandboxed run; any parallel test opening a file moves the count",
+	"claw_sandbox_crossing_unix_test.go":   "counts THIS process's open descriptors (/proc/self/fd) before and after a sandboxed run; any parallel test opening a file moves the count",
+	"generation_tracing_test.go":           "errtrack installs its client once per PROCESS: these tests share one span transport and read the transactions appended since their own start",
 }
 
 // globalMutators are the calls that make a test's effect outlive its own

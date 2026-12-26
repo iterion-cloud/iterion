@@ -66,6 +66,10 @@ var netDirtyGateCarriers = []struct {
 // stays quiet because no NEW paths appear; the run reads "build passed"
 // while the tree it just judged is one nobody committed. The `net_dirty`
 // verdict is what the fix installs, and what this test pins down.
+//
+// Every verdict the test reads — the refusal and the clean pass alike — is
+// also judged against the node's schema (#3047): a schema that grows a field
+// leaves the refusal behind, and a run meets the refusal on a bad day only.
 func TestVerifyRunRefusesDirtyTree(t *testing.T) {
 	for _, bin := range []string{"python3", "git", "sh"} {
 		if _, err := exec.LookPath(bin); err != nil {
@@ -83,16 +87,9 @@ func TestVerifyRunRefusesDirtyTree(t *testing.T) {
 
 	// runVerifyRun executes the carrier's verify_run command against
 	// (ws, scratch) via `sh -c`, the same shell iterion's tool nodes use.
-	runVerifyRun := func(t *testing.T, cmd, ws, scratch string) verifyResult {
+	runVerifyRun := func(t *testing.T, cmd, ws, scratch string) (verifyResult, []byte) {
 		t.Helper()
-		expanded := strings.ReplaceAll(cmd, "{{vars.workspace_dir}}", ws)
-		expanded = strings.ReplaceAll(expanded, "{{vars.scratch_dir}}", scratch)
-		// Some carriers thread more vars (verify_timeout_s / matrix_path /
-		// target); default any that remain so the shell can still run.
-		expanded = strings.ReplaceAll(expanded, "{{vars.verify_timeout_s}}", "600")
-		expanded = strings.ReplaceAll(expanded, "{{vars.matrix_path}}", "")
-		expanded = strings.ReplaceAll(expanded, "{{vars.target}}", "")
-		out, err := exec.Command("sh", "-c", expanded).Output()
+		out, err := exec.Command("sh", "-c", expandVerifyRunVars(cmd, ws, scratch)).Output()
 		if err != nil {
 			t.Fatalf("verify_run command failed to execute: %v (out %q)", err, out)
 		}
@@ -100,7 +97,7 @@ func TestVerifyRunRefusesDirtyTree(t *testing.T) {
 		if uerr := json.Unmarshal(out, &res); uerr != nil {
 			t.Fatalf("verify_run output is not verify_result JSON: %v (out %q)", uerr, out)
 		}
-		return res
+		return res, out
 	}
 
 	// setupDirtyRepo makes a real git repo with one committed baseline
@@ -134,7 +131,8 @@ func TestVerifyRunRefusesDirtyTree(t *testing.T) {
 
 			t.Run("dirty_tree_is_refused_with_net_dirty_verdict", func(t *testing.T) {
 				ws, scratch := setupDirtyRepo(t, "README.md")
-				res := runVerifyRun(t, cmd, ws, scratch)
+				res, out := runVerifyRun(t, cmd, ws, scratch)
+				assertEveryDeclaredField(t, c.rel, c.node, out)
 				if res.Passed {
 					t.Fatalf("dirty tree passed the gate — it judged the previous pass's "+
 						"uncommitted work as HEAD. Result: %+v", res)
@@ -162,7 +160,8 @@ func TestVerifyRunRefusesDirtyTree(t *testing.T) {
 				// ONLY dirt is the new untracked file — proves untracked paths
 				// alone are enough to refuse.
 				gittest.Run(t, ws, "checkout", "--", "README.md")
-				res := runVerifyRun(t, cmd, ws, scratch)
+				res, out := runVerifyRun(t, cmd, ws, scratch)
+				assertEveryDeclaredField(t, c.rel, c.node, out)
 				if res.Passed || !res.NetDirty {
 					t.Fatalf("an untracked half-done file must refuse the gate, got %+v", res)
 				}
@@ -185,7 +184,8 @@ func TestVerifyRunRefusesDirtyTree(t *testing.T) {
 					[]byte("#!/bin/sh\nset -e\necho ok\n"), 0o755); err != nil {
 					t.Fatal(err)
 				}
-				res := runVerifyRun(t, cmd, ws, scratch)
+				res, out := runVerifyRun(t, cmd, ws, scratch)
+				assertEveryDeclaredField(t, c.rel, c.node, out)
 				if !res.Passed {
 					t.Fatalf("clean tree + green verify.sh must pass, got %+v", res)
 				}
@@ -203,7 +203,8 @@ func TestVerifyRunRefusesDirtyTree(t *testing.T) {
 				ws, scratch := setupDirtyRepo(t, "README.md")
 				gittest.Run(t, ws, "checkout", "--", "README.md")
 				writeScaffold(t, ws)
-				res := runVerifyRun(t, cmd, ws, scratch)
+				res, out := runVerifyRun(t, cmd, ws, scratch)
+				assertEveryDeclaredField(t, c.rel, c.node, out)
 				if !res.Passed || res.NetDirty {
 					t.Fatalf("the engine's .claude/ scaffold alone must not refuse the gate, got %+v", res)
 				}
@@ -212,7 +213,8 @@ func TestVerifyRunRefusesDirtyTree(t *testing.T) {
 			t.Run("scaffold_beside_a_real_edit_is_refused_without_naming_it", func(t *testing.T) {
 				ws, scratch := setupDirtyRepo(t, "README.md")
 				writeScaffold(t, ws)
-				res := runVerifyRun(t, cmd, ws, scratch)
+				res, out := runVerifyRun(t, cmd, ws, scratch)
+				assertEveryDeclaredField(t, c.rel, c.node, out)
 				if res.Passed || !res.NetDirty {
 					t.Fatalf("a real uncommitted edit beside the scaffold must still refuse, got %+v", res)
 				}

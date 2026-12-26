@@ -11,7 +11,8 @@ import "net/http"
 // during routing never reaches the outermost middleware.
 //
 // Returns "" when nothing matches (the tracer then names the
-// transaction itself) — and is only ever called when tracing is on.
+// transaction itself). Request admission uses the same lookup before
+// reading any body, including when tracing is off.
 func (s *Server) routePattern(r *http.Request) string {
 	if s == nil || s.mux == nil {
 		return ""

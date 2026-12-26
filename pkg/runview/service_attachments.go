@@ -2,6 +2,8 @@ package runview
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"time"
 
@@ -29,9 +31,26 @@ func (s *Service) RemoveAttachment(ctx context.Context, runID, name string) erro
 	return s.store.RemoveAttachment(ctx, runID, name)
 }
 
-// PresignAttachment forwards to the underlying RunStore.
+// PresignAttachment presigns under the binding of the run that holds runID
+// now, observed through the read door (store.ObserveRun): the store signs a
+// protocol-1 run's URL for its birth (a local MAC over the birth, an S3 key
+// inside the birth's prefix), and a context already bound to another birth is
+// refused, never replaced. The observation reads the record without the run's
+// lock (store.LockFreeObservation): a presign writes nothing to the run. An
+// absent or deleted run has no binding to carry: ctx is passed as it is, and
+// the store answers its historical contract for it (a URL minted before the
+// bytes exist or after the deletion, in the historical domain). Every other
+// observation error refuses the presign.
 func (s *Service) PresignAttachment(ctx context.Context, runID, name string, ttl time.Duration) (string, error) {
-	return s.store.PresignAttachment(ctx, runID, name, ttl)
+	bound, _, err := store.ObserveRun(ctx, s.store, runID, store.LockFreeObservation())
+	switch {
+	case err == nil:
+	case errors.Is(err, store.ErrRunNotFound), errors.Is(err, store.ErrRunDeleted):
+		bound = ctx
+	default:
+		return "", fmt.Errorf("runview: presign attachment of run %s: %w", runID, err)
+	}
+	return s.store.PresignAttachment(bound, runID, name, ttl)
 }
 
 // VerifyAttachmentSignature checks an HMAC-signed presign URL when
@@ -52,7 +71,14 @@ func (s *Service) VerifyAttachmentSignature(runID, name, exp, sig string) bool {
 }
 
 // OpenPresignedAttachment delegates local signed reads to the capability that
-// verifies the URL and retains its original format through the actual open.
+// verifies the URL and opens it under the binding of the header it verified
+// the URL against (FilesystemRunStore.OpenPresignedAttachment). The run is not
+// observed here first: the URL's MAC covers the run's header, which the store
+// reads itself, for that header only and after refusing an expired or
+// malformed URL, and its open compares the verified header with the durable
+// one under the run's lock. A request whose signature does not verify never
+// has the run's record decoded. ctx reaches the store as it is: a binding it
+// carries is compared with the verified header, never replaced.
 func (s *Service) OpenPresignedAttachment(ctx context.Context, runID, name, exp, sig, valueFormat string) (io.ReadCloser, store.AttachmentRecord, error) {
 	if s == nil || s.store == nil {
 		return nil, store.AttachmentRecord{}, store.ErrAttachmentSignature

@@ -59,7 +59,7 @@ func unpersisted(rtErr *RuntimeError, nodeID, message string, storeErr error) er
 }
 
 // failRunErr marks a run as failed, preserving a structured error if present.
-// Store/event errors are propagated so callers know whether the failure was persisted.
+// Store errors are propagated so callers know whether the failure was persisted.
 func (e *Engine) failRunErr(ctx context.Context, runID, nodeID string, origErr error) error {
 	if errors.Is(origErr, errCorrectionOwnershipLost) {
 		return origErr
@@ -73,18 +73,21 @@ func (e *Engine) failRunErr(ctx context.Context, runID, nodeID string, origErr e
 	if errors.As(origErr, &rtErr) {
 		rtErr.Code = recordedCode(rtErr, origErr)
 		remedy := RemedyOf(rtErr)
-		if storeErr := e.recordFailureStatus(ctx, runID, store.RunStatusFailed, remedy.Annotate(rtErr.Message), rtErr.Code); storeErr != nil {
+		declined, storeErr := e.recordFailureStatus(ctx, runID, store.RunStatusFailed, remedy.Annotate(rtErr.Message), rtErr.Code, rtErr)
+		if storeErr != nil {
 			e.logger.Error("failed to persist run failure status: %v", storeErr)
 			return unpersisted(rtErr, nodeID, rtErr.Message, storeErr)
+		}
+		if declined != nil {
+			// Another writer recorded the run first: nothing to announce.
+			return declined
 		}
 		data := map[string]any{
 			"error": rtErr.Message,
 			"code":  string(rtErr.Code),
 		}
 		remedy.Record(data)
-		if err := e.emit(ctx, runID, store.EventRunFailed, nodeID, data); err != nil {
-			e.logger.Warn("failed to emit run_failed event: %v", err)
-		}
+		e.announceLandedOutcome(runID, e.outcomeEvent(ctx, runID, store.EventRunFailed, nodeID, data))
 		if rtErr.NodeID == "" {
 			rtErr.NodeID = nodeID
 		}
@@ -106,18 +109,21 @@ func (e *Engine) failRunWithCode(ctx context.Context, runID, nodeID, reason stri
 		Hint:    hint,
 	}
 	remedy := RemedyOf(rtErr)
-	if storeErr := e.recordFailureStatus(ctx, runID, store.RunStatusFailed, remedy.Annotate(reason), code); storeErr != nil {
+	declined, storeErr := e.recordFailureStatus(ctx, runID, store.RunStatusFailed, remedy.Annotate(reason), code, rtErr)
+	if storeErr != nil {
 		e.logger.Error("failed to persist run failure status: %v", storeErr)
 		return unpersisted(rtErr, nodeID, reason, storeErr)
+	}
+	if declined != nil {
+		// Another writer recorded the run first: nothing to announce.
+		return declined
 	}
 	data := map[string]any{
 		"error": reason,
 		"code":  string(code),
 	}
 	remedy.Record(data)
-	if err := e.emit(ctx, runID, store.EventRunFailed, nodeID, data); err != nil {
-		e.logger.Warn("failed to emit run_failed event: %v", err)
-	}
+	e.announceLandedOutcome(runID, e.outcomeEvent(ctx, runID, store.EventRunFailed, nodeID, data))
 	return rtErr
 }
 
@@ -126,20 +132,18 @@ func (e *Engine) failRunWithCode(ctx context.Context, runID, nodeID, reason stri
 // ---------------------------------------------------------------------------
 
 // emitRunFailedAndReturn emits a run_failed event with the resumable
-// flag set (best-effort: a store-side failure is logged at warn, not
-// returned, since the run-failure path itself is already best-effort)
+// flag set and then notifies the park hook. It logs announcement failures
 // and returns the matching RuntimeError. Shared by every checkpoint-
 // aware failure path so the "what does a resumable failure look like"
 // decision lives in one place.
 func (e *Engine) emitRunFailedAndReturn(ctx context.Context, runID, nodeID, reason string, code ErrorCode) error {
-	if err := e.emit(ctx, runID, store.EventRunFailed, nodeID, map[string]any{
+	returned := &RuntimeError{Code: code, Message: reason, NodeID: nodeID}
+	e.announceLandedOutcome(runID, e.outcomeEvent(ctx, runID, store.EventRunFailed, nodeID, map[string]any{
 		"error":     reason,
 		"code":      string(code),
 		"resumable": true,
-	}); err != nil {
-		e.logger.Warn("failed to emit run_failed event: %v", err)
-	}
-	return &RuntimeError{Code: code, Message: reason, NodeID: nodeID}
+	}), e.outcomeParkHook(ctx, code, returned, store.EventRunFailed))
+	return returned
 }
 
 // failOutcome is the single place a fail node's diagnosis is derived, so
@@ -247,7 +251,10 @@ func (e *Engine) resumableFailAnchor(rs *runState, failNodeID string) (anchor, r
 // a budget guard whose cure is "raise the cap and continue" must not make
 // the operator re-pay the phase it already completed. Its checkpoint is
 // anchored on the GUARD, not on the fail node — see resumableFailAnchor.
-// Falls back to a plain checkpoint-less failure if the write fails.
+// Without a grant, a failed write falls back to a plain checkpoint-less
+// failure. With a grant, a storage error stays retriable and a declined
+// write returns the outcome another writer recorded. Neither path announces
+// a failure it did not write.
 func (e *Engine) failRunDeliberate(rs *runState, nodeID string, outcome failNodeOutcome) error {
 	returned := &RuntimeError{
 		Code:    outcome.code,
@@ -261,7 +268,6 @@ func (e *Engine) failRunDeliberate(rs *runState, nodeID string, outcome failNode
 		Cause: ErrDeliberateFailure,
 	}
 	anchor := nodeID
-	persist := e.recordFailureTerminal
 	if outcome.resumable {
 		guard, why := e.resumableFailAnchor(rs, nodeID)
 		if guard == "" {
@@ -274,15 +280,25 @@ func (e *Engine) failRunDeliberate(rs *runState, nodeID string, outcome failNode
 		} else {
 			anchor = guard
 			e.captureFailureBoundary(rs, nodeID)
-			persist = func(ctx context.Context, runID string, cp *store.Checkpoint, msg string, code store.FailureCode) error {
-				return e.recordFailureResumable(ctx, runID, cp, msg, code, returned)
-			}
 		}
 	}
 	cp := buildCheckpoint(rs, anchor)
-	if storeErr := persist(rs.ctx, rs.runID, cp, outcome.reason, outcome.code); storeErr != nil {
+	var declined, storeErr error
+	if outcome.resumable {
+		declined, storeErr = e.recordFailureResumable(rs.ctx, rs.runID, cp, outcome.reason, outcome.code, returned)
+	} else {
+		declined, storeErr = e.recordFailureTerminal(rs.ctx, rs.runID, cp, outcome.reason, outcome.code, returned)
+	}
+	if storeErr != nil {
 		e.logger.Error("failed to persist deliberate failure: %v", storeErr)
+		if _, granted := grantEpoch(rs.ctx, rs.runID); granted {
+			return fmt.Errorf("runtime: persist deliberate failure: %w", storeErr)
+		}
 		return e.failRun(rs.ctx, rs.runID, nodeID, outcome.reason)
+	}
+	if declined != nil {
+		// Another writer recorded the run first: nothing to announce.
+		return declined
 	}
 	data := map[string]any{
 		"error": outcome.reason,
@@ -296,16 +312,24 @@ func (e *Engine) failRunDeliberate(rs *runState, nodeID string, outcome failNode
 		// by hand. The flag is what tells the studio to offer it.
 		data["rewindable"] = true
 	}
-	if err := e.emit(rs.ctx, rs.runID, store.EventRunFailed, nodeID, data); err != nil {
-		e.logger.Warn("failed to emit run_failed event: %v", err)
+	steps := []outcomeAnnouncement{e.outcomeEvent(rs.ctx, rs.runID, store.EventRunFailed, nodeID, data)}
+	if outcome.resumable {
+		steps = append(steps, e.outcomeParkHook(rs.ctx, outcome.code, returned, store.EventRunFailed))
 	}
+	e.announceLandedOutcome(rs.runID, steps...)
 	return returned
 }
 
 // failRunWithCheckpoint marks a run as failed_resumable with a checkpoint,
-// enabling resume from the last completed node. Falls back to a regular
-// (non-resumable) failure if the checkpoint write fails.
+// enabling resume from the last completed node. Without a grant, a failed
+// checkpoint write falls back to a regular (non-resumable) failure. With a
+// grant, a storage error stays retriable and a decline announces nothing. A
+// spend refusal latched on the run is what it records
+// (failRunErrWithCheckpoint).
 func (e *Engine) failRunWithCheckpoint(rs *runState, nodeID, reason string) error {
+	if rs.spendRefusal() != nil {
+		return e.failRunErrWithCheckpoint(rs, nodeID, errors.New(reason))
+	}
 	return e.withCheckpointFailureWrites(rs, nil, func(writeCtx context.Context) error {
 		return e.publishFailureWithCheckpoint(writeCtx, rs, nodeID, reason)
 	})
@@ -317,11 +341,21 @@ func (e *Engine) publishFailureWithCheckpoint(writeCtx context.Context, rs *runS
 	writes := terminationScope(writeCtx)
 	e.captureFailureBoundary(rs, nodeID)
 	cp := buildCheckpoint(rs, nodeID)
+	var declined error
 	if storeErr := writes.Do(func(c context.Context) error {
-		return e.recordFailureResumable(c, rs.runID, cp, reason, ErrCodeExecutionFailed, nil)
+		var err error
+		declined, err = e.recordFailureResumable(c, rs.runID, cp, reason, ErrCodeExecutionFailed, nil)
+		return err
 	}); storeErr != nil {
 		e.logger.Error("failed to persist resumable failure: %v", storeErr)
+		if _, granted := grantEpoch(writeCtx, rs.runID); granted {
+			return fmt.Errorf("runtime: persist resumable failure: %w", storeErr)
+		}
 		return writes.Do(func(c context.Context) error { return e.failRun(c, rs.runID, nodeID, reason) })
+	}
+	if declined != nil {
+		// Another writer recorded the run first: nothing to announce.
+		return declined
 	}
 	return writes.Do(func(c context.Context) error {
 		return e.emitRunFailedAndReturn(c, rs.runID, nodeID, reason, ErrCodeExecutionFailed)
@@ -351,6 +385,10 @@ func simpleContextCause(err, target error) bool {
 }
 
 // failRunErrWithCheckpoint is the checkpoint-aware variant of failRunErr.
+// It reads the run's spend-refusal latch first: a failure the run meets
+// after a refused spend records the refusal, SPEND_REFUSED, whatever else
+// ended the node — every other code it could carry is one a resume re-drives
+// past a figure no cap saw (withSpendRefusal).
 func (e *Engine) failRunErrWithCheckpoint(rs *runState, nodeID string, origErr error) error {
 	if errors.Is(origErr, errCorrectionOwnershipLost) {
 		return origErr
@@ -364,6 +402,7 @@ func (e *Engine) failRunErrWithCheckpoint(rs *runState, nodeID string, origErr e
 	if rs.ctx != nil && terminationScope(rs.ctx) == nil && rs.ctx.Err() != nil && simpleContextCause(origErr, rs.ctx.Err()) {
 		return e.handleContextDoneWithDetail(rs, nodeID, rs.ctx.Err(), stopDetail(origErr))
 	}
+	origErr = rs.withSpendRefusal(nodeID, origErr)
 
 	return e.withCheckpointFailureWrites(rs, origErr, func(writeCtx context.Context) error {
 		return e.publishFailureErrWithCheckpoint(writeCtx, rs, nodeID, origErr)
@@ -388,11 +427,21 @@ func (e *Engine) publishFailureErrWithCheckpoint(writeCtx context.Context, rs *r
 		}
 		cp := buildCheckpoint(rs, nodeID)
 		remedy := RemedyOf(rtErr)
+		var declined error
 		if storeErr := writes.Do(func(c context.Context) error {
-			return e.recordFailureResumable(c, rs.runID, cp, remedy.Annotate(rtErr.Message), rtErr.Code, rtErr)
+			var err error
+			declined, err = e.recordFailureResumable(c, rs.runID, cp, remedy.Annotate(rtErr.Message), rtErr.Code, rtErr)
+			return err
 		}); storeErr != nil {
 			e.logger.Error("failed to persist resumable failure: %v", storeErr)
+			if _, granted := grantEpoch(writeCtx, rs.runID); granted {
+				return fmt.Errorf("runtime: persist resumable failure: %w", storeErr)
+			}
 			return writes.Do(func(c context.Context) error { return e.failRunErr(c, rs.runID, nodeID, origErr) })
+		}
+		if declined != nil {
+			// Another writer recorded the run first: nothing to announce.
+			return declined
 		}
 		// Preserve the original *RuntimeError identity so callers can
 		// errors.As back to the same value; the helper would otherwise
@@ -408,9 +457,12 @@ func (e *Engine) publishFailureErrWithCheckpoint(writeCtx context.Context, rs *r
 			data["duration_refunded_ms"] = refunded.Milliseconds()
 		}
 		remedy.Record(data)
-		if err := writes.Do(func(c context.Context) error { return e.emit(c, rs.runID, store.EventRunFailed, nodeID, data) }); err != nil {
-			e.logger.Warn("failed to emit run_failed event: %v", err)
-		}
+		e.announceLandedOutcome(rs.runID,
+			outcomeAnnouncement{typ: store.EventRunFailed, kind: "event", send: func() error {
+				return writes.Do(func(c context.Context) error { return e.emit(c, rs.runID, store.EventRunFailed, nodeID, data) })
+			}},
+			e.outcomeParkHook(writeCtx, rtErr.Code, rtErr, store.EventRunFailed),
+		)
 		if rtErr.NodeID == "" {
 			rtErr.NodeID = nodeID
 		}
@@ -456,6 +508,17 @@ func (e *Engine) handleContextDoneWithDetail(rs *runState, nodeID string, ctxErr
 		}
 	}()
 
+	// A drain and a timeout park the run for a resume to go on from: a spend
+	// the run refused to book ends it instead, so the resume — a redelivery,
+	// an auto-resume — never passes it. An operator's cancel stays theirs. A
+	// subbot child the parent's fan-out cancelled is stopped by the engine,
+	// not an operator: it ends on its refusal too, which its parent latches.
+	cause := context.Cause(rs.ctx)
+	operatorCancel := errors.Is(ctxErr, context.Canceled) && !errors.Is(cause, ErrRunInterrupted) && !errors.Is(cause, errFanOutCancelledBranches)
+	if stop := rs.spendRefusalStop(nodeID); stop != nil && !operatorCancel {
+		return e.failRunErrWithCheckpoint(rs, nodeID, stop)
+	}
+
 	e.captureFailureBoundary(rs, nodeID)
 	writes := e.newTerminationWrites(rs.ctx, ctxErr)
 	defer writes.Close()
@@ -464,24 +527,40 @@ func (e *Engine) handleContextDoneWithDetail(rs *runState, nodeID string, ctxErr
 		if errors.Is(context.Cause(rs.ctx), ErrRunInterrupted) {
 			reason := withDetail(fmt.Sprintf("interrupted at node %s (resumable)", nodeID))
 			returned := fmt.Errorf("%w: at node %s", ErrRunInterrupted, nodeID)
+			var declined error
 			if err := writes.Do(func(c context.Context) error {
-				return e.recordFailureResumable(c, rs.runID, cp, reason, store.FailureInterrupted, returned)
+				var err error
+				declined, err = e.recordContextStopPark(c, rs.runID, cp, reason, store.FailureInterrupted, returned)
+				return err
 			}); err != nil {
-				e.logger.Error("failed to persist resumable interruption: %v", err)
-				return writes.Result(writes.Do(func(c context.Context) error { return e.failRun(c, rs.runID, nodeID, reason) }))
+				if terminationRefusal(err) {
+					return writes.Result(err)
+				}
+				return e.contextStopParkFailed(rs, writes, nodeID, reason, "resumable interruption", err)
 			}
-			if err := writes.Do(func(c context.Context) error {
-				return e.emit(c, rs.runID, store.EventRunFailed, nodeID, map[string]any{"error": reason, "code": string(store.FailureInterrupted), "resumable": true, "interrupted": true})
-			}); err != nil {
-				e.logger.Warn("failed to emit run_failed event: %v", err)
+			if declined != nil {
+				// Another writer recorded the run first: nothing to announce.
+				return writes.Result(declined)
 			}
+			e.announceLandedOutcome(rs.runID,
+				outcomeAnnouncement{typ: store.EventRunFailed, kind: "event", send: func() error {
+					return writes.Do(func(c context.Context) error {
+						return e.emit(c, rs.runID, store.EventRunFailed, nodeID, map[string]any{"error": reason, "code": string(store.FailureInterrupted), "resumable": true, "interrupted": true})
+					})
+				}},
+				e.outcomeParkHook(writes.ctx, store.FailureInterrupted, returned, store.EventRunFailed),
+			)
 			return writes.Result(returned)
 		}
 		// A missing checkpoint remains best-effort for operator cancellation, but
 		// an authority refusal prevents every subsequent callback in this sequence.
-		if err := writes.Do(func(c context.Context) error { return e.store.SaveCheckpoint(c, rs.runID, cp) }); err != nil {
+		if err := writes.Do(func(c context.Context) error { return e.saveOwnedCheckpoint(c, rs.runID, cp) }); err != nil {
 			e.logger.Error("failed to save checkpoint on cancellation: %v", err)
 		}
+		// The cancel is the operator's decision on the run, whatever execution
+		// holds it: a cancel reaches an engine only from the operator's subject
+		// (a drain and a lost heartbeat interrupt), so it compares the status
+		// alone (recordFailureStatusIf).
 		cancellable := []store.RunStatus{store.RunStatusRunning, store.RunStatusPausedWaitingHuman, store.RunStatusPausedOperator, store.RunStatusFailedResumable}
 		changed := false
 		if err := writes.Do(func(c context.Context) error {
@@ -508,27 +587,58 @@ func (e *Engine) handleContextDoneWithDetail(rs *runState, nodeID string, ctxErr
 			}
 			e.logger.Debug("run %s already cancelled — keeping its recorded reason", rs.runID)
 		}
-		if err := writes.Do(func(c context.Context) error {
-			return e.emit(c, rs.runID, store.EventRunCancelled, nodeID, map[string]any{"reason": "context cancelled"})
-		}); err != nil {
-			e.logger.Warn("failed to emit run_cancelled event: %v", err)
-		}
+		// The run is cancelled, by this write or by the publisher's: a public
+		// cancel writes the status alone and leaves run_cancelled to the engine.
+		e.announceLandedOutcome(rs.runID, outcomeAnnouncement{typ: store.EventRunCancelled, kind: "event", send: func() error {
+			return writes.Do(func(c context.Context) error {
+				return e.emit(c, rs.runID, store.EventRunCancelled, nodeID, map[string]any{"reason": "context cancelled"})
+			})
+		}})
 		return writes.Result(fmt.Errorf("%w: interrupted at node %s", ErrRunCancelled, nodeID))
 	}
 	reason := withDetail(fmt.Sprintf("timeout: %s", ctxErr.Error()))
 	returned := &RuntimeError{Code: ErrCodeTimeout, Message: reason, NodeID: nodeID}
+	var declined error
 	if err := writes.Do(func(c context.Context) error {
-		return e.recordFailureResumable(c, rs.runID, cp, reason, ErrCodeTimeout, returned)
+		var err error
+		declined, err = e.recordContextStopPark(c, rs.runID, cp, reason, ErrCodeTimeout, returned)
+		return err
 	}); err != nil {
-		e.logger.Error("failed to persist resumable failure: %v", err)
-		return writes.Result(writes.Do(func(c context.Context) error { return e.failRun(c, rs.runID, nodeID, reason) }))
+		if terminationRefusal(err) {
+			return writes.Result(err)
+		}
+		return e.contextStopParkFailed(rs, writes, nodeID, reason, "resumable failure", err)
 	}
-	if err := writes.Do(func(c context.Context) error {
-		return e.emit(c, rs.runID, store.EventRunFailed, nodeID, map[string]any{"error": reason, "code": string(ErrCodeTimeout), "resumable": true})
-	}); err != nil {
-		e.logger.Warn("failed to emit run_failed event: %v", err)
+	if declined != nil {
+		// Another writer recorded the run first: nothing to announce.
+		return writes.Result(declined)
 	}
+	e.announceLandedOutcome(rs.runID,
+		outcomeAnnouncement{typ: store.EventRunFailed, kind: "event", send: func() error {
+			return writes.Do(func(c context.Context) error {
+				return e.emit(c, rs.runID, store.EventRunFailed, nodeID, map[string]any{"error": reason, "code": string(ErrCodeTimeout), "resumable": true})
+			})
+		}},
+		e.outcomeParkHook(writes.ctx, ErrCodeTimeout, returned, store.EventRunFailed),
+	)
 	return writes.Result(returned)
+}
+
+// contextStopParkFailed is the context-stop handler's answer to a drain's or
+// a deadline's park that failed with an ordinary store error. An engine that
+// holds the run's execution grant returns the storage error and leaves the
+// run `running` for its redelivery to adopt, as its other fenced
+// stops do (recordStopIf's callers): the terminal fallback, failRun, compares
+// nothing, so it could end a run a successor now holds, and it would record
+// the drain or the deadline as a terminal failure. Without a grant the
+// fallback records the run failed, so it does not linger `running`.
+func (e *Engine) contextStopParkFailed(rs *runState, writes *terminationWrites, nodeID, reason, what string, err error) error {
+	if _, granted := grantEpoch(writes.ctx, rs.runID); granted {
+		e.logger.Error("failed to persist %s: %v — the run stays running for its redelivery to adopt", what, err)
+		return writes.Result(fmt.Errorf("runtime: persist %s: %w", what, err))
+	}
+	e.logger.Error("failed to persist %s: %v", what, err)
+	return writes.Result(writes.Do(func(c context.Context) error { return e.failRun(c, rs.runID, nodeID, reason) }))
 }
 
 // wrapContextErr wraps a context error for branch-level reporting. The
@@ -572,8 +682,9 @@ type SubbotStoppedError struct {
 	NodeID string
 	Source string
 	// Cause is context.Cause of the parent's context: ErrRunInterrupted for
-	// a drain, context.DeadlineExceeded for a deadline, the context error
-	// itself for a plain cancel.
+	// a drain, context.DeadlineExceeded for a deadline,
+	// errFanOutCancelledBranches for a branch its fan-out cancelled while the
+	// run went on, the context error itself for a plain cancel.
 	Cause error
 	Child error
 	// ctxErr is the parent context's Err(), the identity the run-level

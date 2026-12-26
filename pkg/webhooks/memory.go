@@ -3,6 +3,7 @@ package webhooks
 import (
 	"context"
 	"errors"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -20,18 +21,24 @@ func NewMemoryConfigStore() *MemoryConfigStore {
 	return &MemoryConfigStore{kit: storekit.NewMemory[Config](ErrNotFound)}
 }
 
-func (s *MemoryConfigStore) Create(_ context.Context, c Config) error {
-	return s.kit.Insert(c.ID, storekit.Snapshot(c), ErrDuplicate)
+func (s *MemoryConfigStore) Create(ctx context.Context, c Config) error {
+	kit, release := s.kit.TransactionView(ctx)
+	defer release()
+	return kit.Insert(c.ID, storekit.Snapshot(c), ErrDuplicate)
 }
 
-func (s *MemoryConfigStore) Get(_ context.Context, id string) (Config, error) {
-	c, err := s.kit.Get(id)
+func (s *MemoryConfigStore) Get(ctx context.Context, id string) (Config, error) {
+	kit, release := s.kit.TransactionView(ctx)
+	defer release()
+	c, err := kit.Get(id)
 	return storekit.Snapshot(c), err
 }
 
-func (s *MemoryConfigStore) Update(_ context.Context, c Config) error {
+func (s *MemoryConfigStore) Update(ctx context.Context, c Config) error {
+	kit, release := s.kit.TransactionView(ctx)
+	defer release()
 	c = storekit.Snapshot(c)
-	ok, err := s.kit.Mutate(c.ID, func(cur *Config) bool {
+	ok, err := kit.Mutate(c.ID, func(cur *Config) bool {
 		if cur.Version != c.Version || cur.ProvisionFrozen {
 			return false
 		}
@@ -57,8 +64,10 @@ func (s *MemoryConfigStore) Update(_ context.Context, c Config) error {
 	return nil
 }
 
-func (s *MemoryConfigStore) DisableProvision(_ context.Context, id, integrationID string) error {
-	ok, err := s.kit.Mutate(id, func(c *Config) bool {
+func (s *MemoryConfigStore) DisableProvision(ctx context.Context, id, integrationID string) error {
+	kit, release := s.kit.TransactionView(ctx)
+	defer release()
+	ok, err := kit.Mutate(id, func(c *Config) bool {
 		if c.ProvisionIntegrationID != integrationID {
 			return false
 		}
@@ -81,9 +90,11 @@ func (s *MemoryConfigStore) DisableProvision(_ context.Context, id, integrationI
 // untouched. Both maps are scanned unconditionally — the contract removes
 // every entry naming the record, so the first map's drop never spares the
 // second its judgment.
-func (s *MemoryConfigStore) ClearCredentialPins(_ context.Context, id, recordID string) (bool, error) {
+func (s *MemoryConfigStore) ClearCredentialPins(ctx context.Context, id, recordID string) (bool, error) {
+	kit, release := s.kit.TransactionView(ctx)
+	defer release()
 	cleared := false
-	_, err := s.kit.Mutate(id, func(c *Config) bool {
+	_, err := kit.Mutate(id, func(c *Config) bool {
 		droppedKeys := storekit.DropStringMapValues(&c.KeyOverrides, recordID)
 		droppedSecrets := storekit.DropStringMapValues(&c.SecretOverrides, recordID)
 		cleared = droppedKeys || droppedSecrets
@@ -99,18 +110,24 @@ func (s *MemoryConfigStore) ClearCredentialPins(_ context.Context, id, recordID 
 	return cleared, nil
 }
 
-func (s *MemoryConfigStore) Delete(_ context.Context, id string) error {
-	return s.kit.Delete(id)
+func (s *MemoryConfigStore) Delete(ctx context.Context, id string) error {
+	kit, release := s.kit.TransactionView(ctx)
+	defer release()
+	return kit.Delete(id)
 }
 
-func (s *MemoryConfigStore) ListByTenant(_ context.Context, tenantID string) ([]Config, error) {
-	out := s.kit.List(func(c Config) bool { return c.TenantID == tenantID })
+func (s *MemoryConfigStore) ListByTenant(ctx context.Context, tenantID string) ([]Config, error) {
+	kit, release := s.kit.TransactionView(ctx)
+	defer release()
+	out := kit.List(func(c Config) bool { return c.TenantID == tenantID })
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
 	return storekit.Snapshot(out), nil
 }
 
-func (s *MemoryConfigStore) MarkUsed(_ context.Context, id string, t time.Time) error {
-	_, err := s.kit.Mutate(id, func(c *Config) bool {
+func (s *MemoryConfigStore) MarkUsed(ctx context.Context, id string, t time.Time) error {
+	kit, release := s.kit.TransactionView(ctx)
+	defer release()
+	_, err := kit.Mutate(id, func(c *Config) bool {
 		c.LastUsedAt = &t
 		return true
 	})
@@ -348,6 +365,56 @@ func (s *MemoryDeferredLaunchStore) DeleteBySubject(_ context.Context, subjectKe
 	defer s.mu.Unlock()
 	delete(s.rows, subjectKey)
 	return nil
+}
+
+// MemoryIssueLabelStore is an in-process IssueLabelStore. Keep its
+// semantics in lock-step with MongoIssueLabelStore.
+type MemoryIssueLabelStore struct {
+	mu   sync.RWMutex
+	rows map[string]IssueLabels // by IssueLabels.ID
+}
+
+func NewMemoryIssueLabelStore() *MemoryIssueLabelStore {
+	return &MemoryIssueLabelStore{rows: make(map[string]IssueLabels)}
+}
+
+func (s *MemoryIssueLabelStore) Get(_ context.Context, key string) (IssueLabels, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rec, ok := s.rows[key]
+	if !ok {
+		return IssueLabels{}, ErrNotFound
+	}
+	return cloneIssueLabels(rec), nil
+}
+
+func (s *MemoryIssueLabelStore) Remember(_ context.Context, rec IssueLabels) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// The check and the write share one lock: a record that moved since its
+	// event was judged is not overwritten, and only a newer event moves it.
+	prev, ok := s.rows[rec.ID]
+	if prev.Rev != rec.Rev {
+		return false, ErrIssueLabelsMoved
+	}
+	if ok && IssueLabelsStale(rec.IssueUpdatedAt, prev.IssueUpdatedAt) {
+		return false, nil // a NEWER event is already remembered
+	}
+	rec.Rev++
+	s.rows[rec.ID] = cloneIssueLabels(rec)
+	return true, nil
+}
+
+// cloneIssueLabels copies every slice of a record, so the store and its
+// caller never share one.
+func cloneIssueLabels(rec IssueLabels) IssueLabels {
+	rec.Labels = slices.Clone(rec.Labels)
+	rec.Second.Base = slices.Clone(rec.Second.Base)
+	rec.Second.Credited = slices.Clone(rec.Second.Credited)
+	rec.Second.Gone = slices.Clone(rec.Second.Gone)
+	rec.Seen.Added = slices.Clone(rec.Seen.Added)
+	rec.Change.Added = slices.Clone(rec.Change.Added)
+	return rec
 }
 
 // MemoryCounter is an in-process monthly Counter. Production uses the

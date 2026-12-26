@@ -41,6 +41,23 @@ afterEach(() => {
 });
 
 describe("ResetPassword", () => {
+  it("clears the mailed reset and password fields on pagehide", async () => {
+    render(<ResetPassword />);
+    expect(window.location.search.length).toBe(0);
+    const fill = () => {
+      fireEvent.change(screen.getByLabelText("New password"), { target: { value: "ChangedAt#1" } });
+      fireEvent.change(screen.getByLabelText("Confirm new password"), { target: { value: "ChangedAt#1" } });
+    };
+    fill();
+    fireEvent(window, new Event("pagehide"));
+    fireEvent(window, new Event("pageshow"));
+    expect(Array.from(document.querySelectorAll<HTMLInputElement>("input")).some(i => !!i.value)).toBe(false);
+    fill();
+    fireEvent.submit(screen.getByLabelText("New password").closest("form") as HTMLFormElement);
+    expect(await screen.findByText(/Re-open the link/)).toBeTruthy();
+    expect(authApi.confirmPasswordReset).not.toHaveBeenCalled();
+  });
+
   it("confirms the reset, then loads the identity of the session it delivered", async () => {
     render(<ResetPassword />);
     fireEvent.change(screen.getByLabelText("New password"), { target: { value: "ChangedAt#1" } });

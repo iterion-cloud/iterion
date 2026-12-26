@@ -76,6 +76,46 @@ var ErrQueuedMessageNotFound = errors.New("store: queued message not found")
 // delivered message).
 var ErrQueuedMessageStatusConflict = errors.New("store: queued message status conflict")
 
+// ErrQueuedWriteNotApplied marks a queued-message status write that failed
+// before it could reach the store: the context, the run lock, the payload
+// file or the run's format refused it (filesystem), or its transaction
+// aborted before committing (Mongo). The row is unchanged. A write error
+// without it may have landed.
+var ErrQueuedWriteNotApplied = errors.New("store: queued message write not applied")
+
+// ErrQueuedMessagesUnreadable marks an inbox read that fails the same way
+// on every attempt: a row past the reader's line bound (queuedLineBound).
+// Retrying cannot cure it. A log whose torn lines exceed the tolerance is
+// not marked: the reader takes no lock, so an append in progress can be
+// what it reads as torn.
+var ErrQueuedMessagesUnreadable = errors.New("store: queued messages unreadable")
+
+// ErrQueuedMessageTooLarge refuses a queued message whose encoded row would
+// exceed MaxQueuedMessageEncodedBytes: no inbox reader could read it back.
+var ErrQueuedMessageTooLarge = errors.New("store: queued message too large")
+
+// queuedLineBound is the filesystem inbox reader's line bound
+// (loadLatestQueuedMessages): the one number both the reader and the
+// writer's bound derive from.
+const queuedLineBound = maxEventLineSize
+
+// queuedTransitionRoom is what a status transition adds to a row at most:
+// its status and the three transition timestamps.
+const queuedTransitionRoom = 4096
+
+// MaxQueuedMessageEncodedBytes bounds a queued message's encoded row: the
+// reader's line bound less the room a status transition adds, so every row
+// the writer accepts stays readable through its whole lifecycle.
+const MaxQueuedMessageEncodedBytes = queuedLineBound - queuedTransitionRoom
+
+// notApplied marks err as a write that never reached the store.
+func notApplied(err error) error {
+	if err == nil || errors.Is(err, ErrQueuedWriteNotApplied) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrQueuedWriteNotApplied, err)
+}
+
 // ---------------------------------------------------------------------------
 // FilesystemRunStore impl
 // ---------------------------------------------------------------------------
@@ -155,17 +195,17 @@ func (s *FilesystemRunStore) UpdateQueuedMessageStatus(ctx context.Context, runI
 	}
 	_, unlock, err := s.lockRunMetadataMutation(ctx, runID)
 	if err != nil {
-		return err
+		return notApplied(err)
 	}
 	defer unlock()
 	path, err := s.openRunPayloadFile(ctx, runID, "user_messages.jsonl", false)
 	if err != nil {
-		return err
+		return notApplied(err)
 	}
 	defer path.Close()
 	latest, err := loadLatestQueuedMessages(path)
 	if err != nil {
-		return err
+		return notApplied(err)
 	}
 	cur, ok := latest[msgID]
 	if !ok {
@@ -303,6 +343,13 @@ func NormalizeQueuedForAppend(msg *QueuedUserMessage, runID string) error {
 	msg.DeliveredAt = nil
 	msg.ConsumedAt = nil
 	msg.CancelledAt = nil
+	encoded, err := json.Marshal(msg)
+	if err != nil {
+		return fmt.Errorf("store: encode queued message %s: %w", msg.ID, err)
+	}
+	if len(encoded) > MaxQueuedMessageEncodedBytes {
+		return fmt.Errorf("%w: message %s encodes to %d bytes, over the %d-byte bound", ErrQueuedMessageTooLarge, msg.ID, len(encoded), MaxQueuedMessageEncodedBytes)
+	}
 	return nil
 }
 
@@ -412,9 +459,8 @@ func NewQueuedMessageID() string {
 // one user_message_delivered event per transition through publish.
 // Returns the texts and IDs in FIFO order so a caller can both
 // surface them to the LLM (texts) and later mark them consumed (ids).
-// Errors loading the inbox are reported; per-message transition
-// errors are skipped silently — a concurrent cancellation winning
-// the race is acceptable, the row simply won't be delivered.
+// The error contract is DrainPendingMessagesForNode's: texts may come
+// back together with an error, and those rows are already delivered.
 func DrainPending(ctx context.Context, s RunStore, publish func(Event), runID string) (texts []string, ids []string, err error) {
 	return DrainPendingForNode(ctx, s, publish, runID, "")
 }
@@ -424,16 +470,11 @@ func DrainPending(ctx context.Context, s RunStore, publish func(Event), runID st
 // DrainPendingMessagesForNode). activeNode=="" reproduces DrainPending.
 func DrainPendingForNode(ctx context.Context, s RunStore, publish func(Event), runID, activeNode string) (texts []string, ids []string, err error) {
 	msgs, _, err := DrainPendingMessagesForNode(ctx, s, publish, runID, activeNode)
-	if err != nil || len(msgs) == 0 {
-		return nil, nil, err
-	}
-	texts = make([]string, 0, len(msgs))
-	ids = make([]string, 0, len(msgs))
 	for _, m := range msgs {
 		texts = append(texts, m.Text)
 		ids = append(ids, m.ID)
 	}
-	return texts, ids, nil
+	return texts, ids, err
 }
 
 // DrainPendingMessages is the richer sibling of DrainPending that
@@ -443,9 +484,8 @@ func DrainPendingForNode(ctx context.Context, s RunStore, publish func(Event), r
 // second return value is the (ordered) IDs in the same order as
 // the first slice; callers that don't need it can ignore it.
 //
-// All transitions to "delivered" are atomic per-row; concurrent
-// cancellation winning the race is silently skipped (the row simply
-// won't be delivered). FIFO by QueuedAt.
+// All transitions to "delivered" are atomic per-row; the error
+// contract is DrainPendingMessagesForNode's. FIFO by QueuedAt.
 func DrainPendingMessages(ctx context.Context, s RunStore, publish func(Event), runID string) ([]QueuedUserMessage, []string, error) {
 	return DrainPendingMessagesForNode(ctx, s, publish, runID, "")
 }
@@ -464,10 +504,27 @@ func (m QueuedUserMessage) matchesNode(activeNode string) bool {
 // tagged for a different node stay queued until that node is active.
 // activeNode=="" reproduces DrainPendingMessages exactly (run-scoped).
 // FIFO by QueuedAt.
+//
+// A row another writer moved first (ErrQueuedMessageStatusConflict) is
+// skipped. A write that never reached the store (ErrQueuedWriteNotApplied)
+// stops the drain with an error: the row is unchanged, and adopting what a
+// re-read shows would hand on a row another drainer delivered. Any other
+// transition error is settled by re-reading the row (settleQueuedDelivery),
+// because such a write can land while its caller sees an error: a row now
+// "delivered" is returned, so delivery is at least once rather than lost;
+// a row still "queued", gone, or unreadable stops the drain with an error.
+// That error comes back WITH the messages this call already delivered:
+// their rows are "delivered", so the caller must hand them on. The rows
+// left behind stay "queued" for the next drain, with one exception: a row
+// whose write may have landed and whose re-read failed is left as the
+// write made it, possibly "delivered" and not returned.
 func DrainPendingMessagesForNode(ctx context.Context, s RunStore, publish func(Event), runID, activeNode string) ([]QueuedUserMessage, []string, error) {
 	pending, err := s.LoadPendingQueuedMessages(ctx, runID)
-	if err != nil || len(pending) == 0 {
-		return nil, nil, err
+	if err != nil {
+		return nil, nil, fmt.Errorf("store: load the queued messages of run %s: %w", runID, err)
+	}
+	if len(pending) == 0 {
+		return nil, nil, nil
 	}
 	msgs := make([]QueuedUserMessage, 0, len(pending))
 	ids := make([]string, 0, len(pending))
@@ -476,6 +533,29 @@ func DrainPendingMessagesForNode(ctx context.Context, s RunStore, publish func(E
 			continue
 		}
 		if err := s.UpdateQueuedMessageStatus(ctx, runID, m.ID, QueuedMessageStatusDelivered, QueuedMessageStatusQueued); err != nil {
+			if errors.Is(err, ErrQueuedMessageStatusConflict) {
+				continue
+			}
+			if errors.Is(err, ErrQueuedWriteNotApplied) {
+				return msgs, ids, fmt.Errorf("store: deliver queued message %s of run %s: %w", m.ID, runID, err)
+			}
+			// The settle, and the event of a row it confirms, run outside
+			// the caller's deadline: a write that landed after that
+			// deadline is still confirmed and announced.
+			sctx, cancel := settleContext(ctx)
+			delivered, settleErr := settleQueuedDelivery(sctx, s, runID, m.ID, err)
+			if settleErr != nil || !delivered {
+				cancel()
+				if settleErr != nil {
+					return msgs, ids, settleErr
+				}
+				continue
+			}
+			StampQueuedTransition(&m, QueuedMessageStatusDelivered, time.Now().UTC())
+			msgs = append(msgs, m)
+			ids = append(ids, m.ID)
+			PublishInboxEvent(sctx, s, publish, EventUserMessageDelivered, runID, m)
+			cancel()
 			continue
 		}
 		StampQueuedTransition(&m, QueuedMessageStatusDelivered, time.Now().UTC())
@@ -486,20 +566,67 @@ func DrainPendingMessagesForNode(ctx context.Context, s RunStore, publish func(E
 	return msgs, ids, nil
 }
 
+// settleQueuedDelivery reads back the row whose queued→delivered
+// transition failed with cause. delivered reports a row now "delivered":
+// the write landed, or a concurrent drainer delivered it, and the two
+// cannot be told apart, so the caller hands it on. A row another writer
+// settled ("consumed", "cancelled") is skipped. A row still "queued",
+// absent, or unreadable is an error naming cause.
+func settleQueuedDelivery(ctx context.Context, s RunStore, runID, msgID string, cause error) (delivered bool, err error) {
+	failed := fmt.Errorf("store: deliver queued message %s of run %s: %w", msgID, runID, cause)
+	rows, err := s.ListQueuedMessages(ctx, runID)
+	if err != nil {
+		return false, errors.Join(failed, fmt.Errorf("store: re-read queued message %s of run %s: %w", msgID, runID, err))
+	}
+	for _, row := range rows {
+		if row.ID != msgID {
+			continue
+		}
+		switch row.Status {
+		case QueuedMessageStatusDelivered:
+			return true, nil
+		case QueuedMessageStatusQueued:
+			return false, fmt.Errorf("%w (the row is still queued)", failed)
+		default:
+			return false, nil
+		}
+	}
+	return false, fmt.Errorf("%w (the row is no longer in the inbox)", failed)
+}
+
+// settleReadTimeout bounds the settle of a failed delivery write, which
+// runs outside the caller's deadline (settleContext).
+const settleReadTimeout = 10 * time.Second
+
+// settleContext keeps ctx's values but not its deadline or cancellation,
+// bounded by settleReadTimeout: a write that landed and reported its error
+// once the caller's deadline passed is confirmed and announced rather than
+// left delivered, unreturned and unannounced.
+func settleContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), settleReadTimeout)
+}
+
 // MarkConsumed transitions every id in ids from "delivered" to
 // "consumed" and emits a user_message_consumed event per transition.
-// Errors are skipped silently; nothing actionable a caller could do
-// with a partial failure.
-func MarkConsumed(ctx context.Context, s RunStore, publish func(Event), runID string, ids []string) {
+// It returns the IDs whose transition failed and may succeed on a later
+// call, with every failure joined; an ID the store no longer holds
+// (ErrQueuedMessageNotFound) is reported but not returned for retry.
+func MarkConsumed(ctx context.Context, s RunStore, publish func(Event), runID string, ids []string) (unacked []string, err error) {
 	now := time.Now().UTC()
+	var errs []error
 	for _, id := range ids {
 		if err := s.UpdateQueuedMessageStatus(ctx, runID, id, QueuedMessageStatusConsumed); err != nil {
+			errs = append(errs, fmt.Errorf("store: mark queued message %s of run %s consumed: %w", id, runID, err))
+			if !errors.Is(err, ErrQueuedMessageNotFound) {
+				unacked = append(unacked, id)
+			}
 			continue
 		}
 		msg := QueuedUserMessage{ID: id}
 		StampQueuedTransition(&msg, QueuedMessageStatusConsumed, now)
 		PublishInboxEvent(ctx, s, publish, EventUserMessageConsumed, runID, msg)
 	}
+	return unacked, errors.Join(errs...)
 }
 
 // QueuedInboxVersion returns the run's inbox revision counter. It
@@ -559,7 +686,7 @@ func loadLatestQueuedMessages(path *runPayloadFile) (map[string]QueuedUserMessag
 	defer f.Close()
 	out := map[string]QueuedUserMessage{}
 	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 0, 64*1024), maxEventLineSize)
+	scanner.Buffer(make([]byte, 0, 64*1024), queuedLineBound)
 	var skipped, valid int
 	for scanner.Scan() {
 		line := scanner.Bytes()
@@ -581,6 +708,9 @@ func loadLatestQueuedMessages(path *runPayloadFile) (map[string]QueuedUserMessag
 		out[m.ID] = m
 	}
 	if err := scanner.Err(); err != nil {
+		if errors.Is(err, bufio.ErrTooLong) {
+			return nil, fmt.Errorf("%w: scan user_messages: a row exceeds %d bytes: %w", ErrQueuedMessagesUnreadable, queuedLineBound, err)
+		}
 		return nil, fmt.Errorf("store: scan user_messages: %w", err)
 	}
 	if eventsCorruptionExceeded(skipped, valid) {

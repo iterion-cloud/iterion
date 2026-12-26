@@ -107,10 +107,15 @@ func unreachableStore() error {
 }
 
 // gateRunLoadFailure is a store whose run reads fail with one given error —
-// the scan answered (the sweep got its refs), the load behind it did not.
+// the scan answered (the sweep got its refs), the reads behind it did not:
+// the read door's header observation and the load alike.
 type gateRunLoadFailure struct {
 	store.RunStore
 	err error
+}
+
+func (g gateRunLoadFailure) ObserveRunDataHeader(context.Context, string) (store.RunDataHeader, error) {
+	return store.RunDataHeader{}, g.err
 }
 
 func (g gateRunLoadFailure) LoadRun(context.Context, string) (*store.Run, error) {
@@ -353,11 +358,17 @@ func TestGateSweepPass_aCancelledTermAccountsIntoNothing(t *testing.T) {
 
 // gateRunUnreadableFor fails LoadRun for ONE id, the way the store answers a
 // row it cannot decode, and passes every other read through — the window
-// holding one unreadable row beside live ones.
+// holding one unreadable row beside live ones. The read door's header
+// observation passes through for every id: the row's header decodes, its
+// record does not.
 type gateRunUnreadableFor struct {
 	store.RunStore
 	id  string
 	err error
+}
+
+func (g gateRunUnreadableFor) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
+	return store.ObserveRunDataHeader(ctx, g.RunStore, id)
 }
 
 func (g gateRunUnreadableFor) LoadRun(ctx context.Context, id string) (*store.Run, error) {

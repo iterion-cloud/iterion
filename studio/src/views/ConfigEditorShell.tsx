@@ -22,12 +22,14 @@
  */
 
 import { useState } from "react";
+import { useLocation } from "wouter";
 
 import { useAuth } from "@/auth/AuthContext";
 import { BrandMark } from "@/components/ui/BrandMark";
 import { ThemeToggle } from "@/components/ui/ThemeToggle";
 import { BrandWordmark, Button, InlineBanner } from "@/components/ui";
 
+import MfaGuidance from "@/components/shared/MfaGuidance";
 import MaintenanceBanner from "@/components/shared/MaintenanceBanner";
 import { LegalLinks } from "@/views/Legal/LegalLinks";
 
@@ -40,11 +42,12 @@ import { Workspace } from "./configEditorShell/Workspace";
 
 export default function ConfigEditorShell() {
   const { user, signOut, activeTeamID, activeTeam } = useAuth();
+  const [, navigate] = useLocation();
   const [branding, setBranding] = useState<Branding>({});
   const title = branding.title || "Config editor";
   return (
     <div className="flex h-screen min-h-0 flex-col bg-surface-0 text-fg-default">
-      <header className="flex items-center justify-between border-b border-border-subtle px-4 py-3 sm:px-6">
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-4 py-3 sm:px-6">
         <div className="flex items-center gap-2.5">
           <BrandMark className="h-7 w-7" />
           <BrandWordmark />
@@ -54,6 +57,7 @@ export default function ConfigEditorShell() {
           <span className="text-sm font-medium text-fg-default">{title}</span>
         </div>
         <div className="flex items-center gap-2 sm:gap-3">
+          <Button size="sm" onClick={() => navigate("/account?tab=security")}>Security</Button>
           <ThemeToggle />
           <span className="hidden text-xs text-fg-muted sm:inline">{user?.email}</span>
           <Button variant="secondary" size="sm" onClick={() => void signOut()}>
@@ -62,6 +66,7 @@ export default function ConfigEditorShell() {
         </div>
       </header>
       <MaintenanceBanner />
+      <MfaGuidance />
 
       <div className="min-h-0 flex-1 overflow-auto">
         <main className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-6">

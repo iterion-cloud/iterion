@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useState, type ReactNode } from "react";
+import { Suspense, lazy, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Redirect, Route, Router, Switch, useLocation, useSearch } from "wouter";
 
 import AppShell from "@/components/shared/AppShell";
@@ -8,6 +8,7 @@ import ServerUnreachable from "@/components/shared/ServerUnreachable";
 import SignedOutNotice from "@/components/shared/SignedOutNotice";
 import WorkspaceBoundary from "@/views/botWorkspace/WorkspaceBoundary";
 import SignOutUnconfirmed from "@/components/shared/SignOutUnconfirmed";
+import { useCardPath } from "@/views/PipelineBoard/cardRoute";
 
 // Routes are React.lazy'd so each view ships its own chunk and the
 // initial download covers only the shell + AuthGate. The eager imports
@@ -92,6 +93,14 @@ import { STUDIO_BASE, isScopedPane, scopePrefix } from "@/lib/scope";
 import { showRunAlertNotification, type RunAlertPayload } from "@/lib/desktopNotify";
 import { managesTeam } from "@/hooks/useTenantSubject";
 import { AuthProvider, useAuth } from "@/auth/AuthContext";
+import { initializeBackendDetect } from "@/store/backendDetect";
+import { currentSignIn, subscribeSignIn } from "@/auth/signInAttempt";
+import { proofReturn } from "@/auth/freshProof";
+import VerifySignIn, { ProofReturn } from "@/auth/VerifySignIn";
+import { FactorDeliveryProvider } from "@/views/account/FactorDelivery";
+import ActNotices from "@/components/shared/ActNotices";
+
+const SecurityPage = lazy(() => import("@/views/account/SecurityPage"));
 import type { ServerInfo } from "@/api/types";
 import { signInURL } from "@/auth/returnTo";
 import { setUnauthorizedHandler } from "@/api/client";
@@ -111,7 +120,10 @@ function activeEditorDocStore() {
 export default function App() {
   return (
     <AuthProvider>
-      <AuthGate />
+      <ActNotices />
+      <FactorDeliveryProvider>
+        <AuthGate />
+      </FactorDeliveryProvider>
       {/* Pinned over whatever the gate renders, and mutually exclusive by
           construction: a sign-out sets no notice, and a notice sets no
           sign-out mark (AuthContext). */}
@@ -288,7 +300,8 @@ function identityIndependentDoor(location: string, serverInfo: ServerInfo | null
 // session so the AuthGate consults the URL when it sees the
 // "anonymous" state and dispatches to the matching public view.
 function AuthGate() {
-  const { status, signOut, isRestricted, activeRole, retryConnection, retryKeychainUnlock, signOutUnconfirmed } = useAuth();
+  const attempt = useSyncExternalStore(subscribeSignIn, currentSignIn);
+  const { status, signOut, isRestricted, mfaRestricted, mfaStateUnknown, sessionLineage, formLineage, activeRole, retryConnection, retryKeychainUnlock, signOutUnconfirmed } = useAuth();
   const [location] = useLocation();
   const serverInfo = useServerInfoStore((s) => s.info);
 
@@ -299,6 +312,9 @@ function AuthGate() {
     return () => setUnauthorizedHandler(null);
   }, [signOut]);
 
+  if (attempt && status !== "signing_out" && (!attempt.step || status !== "loading")) {
+    return <VerifySignIn key={attempt.version} attempt={attempt} />;
+  }
   if (status === "loading") {
     return <BootLoading />;
   }
@@ -336,12 +352,15 @@ function AuthGate() {
     return (
       <ServerUnreachable
         onRetry={retryConnection}
-        title="Your identity is unavailable"
-        message="You are still signed in, but the server could not load your account and organizations right now. Retrying automatically…"
+        title={mfaStateUnknown ? "MFA status is unavailable" : "Your identity is unavailable"}
+        message={mfaStateUnknown
+          ? "Access is paused until the server can check your sign-in requirements. Retrying automatically…"
+          : "You are still signed in, but the server could not load your account and organizations right now. Retrying automatically…"}
         secondaryAction={{ label: "Sign out", onClick: signOut }}
       />
     );
   }
+  if (location === proofReturn) return <ProofReturn />;
   if (status === "anonymous") {
     // A workspace pane (iframe) can't run its own auth — the desktop owns the
     // token jar. On expiry, ask the shell (parent frame) to prompt re-login,
@@ -424,6 +443,9 @@ function AuthGate() {
   // anonymous visitor does — shell-less, never carried under /studio.
   if (location.startsWith("/legal/")) {
     return <LegalDoor signedIn />;
+  }
+  if (mfaRestricted && !location.startsWith("/auth/") && !location.startsWith("/config/")) {
+    return <Suspense fallback={<BootLoading />}><SecurityPage restricted /></Suspense>;
   }
   // Authenticated paths that don't belong in the AppShell go here (the
   // invitation accept needs the AuthContext but not the full shell). Kept
@@ -515,7 +537,7 @@ function AuthGate() {
   // /x/<id>/studio/… with nothing else to change.
   return (
     <Router base={STUDIO_BASE}>
-      <StudioShell activeRole={activeRole} isRestricted={isRestricted} />
+      <StudioShell key={formLineage ?? sessionLineage} activeRole={activeRole} isRestricted={isRestricted} />
     </Router>
   );
 }
@@ -541,6 +563,10 @@ function StudioShell({
   const curatorOnly = activeRole === "config_curator" && !managesTeam(orgs, !!user?.is_super_admin, activeTeamID ?? "");
   const [location] = useLocation();
   const search = useSearch();
+  if ((curatorOnly || isRestricted || activeRole === "config_editor") &&
+      location === "/account" && new URLSearchParams(search).get("tab") === "security") {
+    return <Suspense fallback={<BootLoading />}><SecurityPage /></Suspense>;
+  }
   return (
     <>
       {
@@ -572,7 +598,20 @@ function StudioShell({
   );
 }
 
+// Both lookup and crash recovery must distinguish the original paths.
+function PipelineCardRoute() {
+  const { pathname, encodedId } = useCardPath();
+  return (
+    <ErrorBoundary area="Pipeline card view" resetKey={pathname}>
+      <PipelineCardPage encodedId={encodedId} />
+    </ErrorBoundary>
+  );
+}
+
 function AuthedApp() {
+  // Host backend information belongs to the confirmed workspace only.
+  // Never run the probe while deciding who owns this session.
+  useEffect(initializeBackendDetect, []);
   const [location] = useLocation();
   const { isDesktop, ready, firstRunPending, refresh, pickAndAddProject } =
     useDesktop();
@@ -877,16 +916,10 @@ function AuthedApp() {
               />
             </Route>
           )}
-          {/* The dedicated card page every "open full page" link and
-              assistant action navigates to (cardRoutePath). The Switch
-              reuses one boundary instance across routes, so resetKey clears
-              a crash (an id segment holding %25 throws a URIError) as soon
-              as the location changes. */}
+          {/* Board links and the assistant's "Open pipeline" action land here. */}
           {serverInfo?.native_tracker_enabled ? (
             <Route path="/pipelines/cards/:kind/:id">
-              <ErrorBoundary area="Pipeline card view" resetKey={location}>
-                <PipelineCardPage />
-              </ErrorBoundary>
+              <PipelineCardRoute />
             </Route>
           ) : (
             <Route path="/pipelines/cards/:kind/:id">

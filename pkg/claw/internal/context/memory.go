@@ -121,24 +121,6 @@ func dirChain(dir string) []string {
 	}
 }
 
-// AncestorClaudeMdPaths returns existing CLAUDE.md paths from startDir up to
-// the filesystem root. startDir's file comes first; files higher up follow in
-// order, so callers can let leaves win on conflicts.
-func AncestorClaudeMdPaths(startDir string) ([]string, error) {
-	abs, err := filepath.Abs(startDir)
-	if err != nil {
-		return nil, err
-	}
-	var paths []string
-	for _, dir := range dirChain(abs) {
-		candidate := filepath.Join(dir, "CLAUDE.md")
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-			paths = append(paths, candidate)
-		}
-	}
-	return paths, nil
-}
-
 // scopedAncestors returns the directories strictly above workDir, root-most
 // first, split at root: inner ends at root (inclusive), outer is everything
 // above it. An unset root, or one that is not workDir or an ancestor of it,

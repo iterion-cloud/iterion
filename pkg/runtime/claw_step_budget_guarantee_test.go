@@ -9,11 +9,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -101,11 +101,8 @@ func drawGuaranteePlan(seed int64) guaranteePlan {
 		p.PauseSibling = p.Pause && r.Intn(2) == 0
 	}
 	p.ReuseIDs = r.Intn(3) == 0
-	// A persisted slot's resume refuses a pending call whose id an earlier
-	// call of the conversation bears (sanitizeClawPersistResume), before any
-	// tool step: no world pairs the two.
-	p.Slot = p.Pause && !p.ReuseIDs && r.Intn(2) == 0
-	if r.Intn(2) == 0 && (!p.Pause || !p.ReuseIDs) {
+	p.Slot = p.Pause && r.Intn(2) == 0
+	if r.Intn(2) == 0 {
 		p.Prior = 1 + r.Intn(3)
 	}
 	return p
@@ -322,7 +319,19 @@ func (w *guaranteeWorld) respond(req api.CreateMessageRequest) ([]api.StreamEven
 			record.Outcome = "die"
 			line, _ := json.Marshal(record)
 			w.appendLine("requests.log", string(line))
-			_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
+			// On Windows Process.Kill reports exit 1, an application
+			// error. Model the same abrupt, retryable runner loss as
+			// a shell reporting SIGKILL (128 + 9) there.
+			if goruntime.GOOS == "windows" {
+				os.Exit(137)
+			}
+			self, err := os.FindProcess(os.Getpid())
+			if err != nil {
+				panic(err)
+			}
+			if err := self.Kill(); err != nil {
+				panic(err)
+			}
 			select {}
 		case kind == 1:
 			record.Outcome = "5xx"
@@ -737,7 +746,11 @@ func (o guaranteeOutcome) violations() []string {
 // decides.
 func (o guaranteeOutcome) exhausted() bool {
 	msg := o.runErr.Error()
-	return strings.Contains(msg, "bad gateway") || strings.Contains(msg, "unexpected EOF") || strings.Contains(msg, "signal: killed")
+	death := "signal: killed"
+	if goruntime.GOOS == "windows" {
+		death = "exit status 137"
+	}
+	return strings.Contains(msg, "bad gateway") || strings.Contains(msg, "unexpected EOF") || strings.Contains(msg, death)
 }
 
 func (o guaranteeOutcome) trace() string {

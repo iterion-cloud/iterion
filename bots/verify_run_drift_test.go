@@ -10,7 +10,6 @@ import (
 
 	"github.com/iterion-cloud/iterion/internal/catalogtest"
 	"github.com/iterion-cloud/iterion/internal/gittest"
-	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // TestVerifyRunDriftTail guards the deterministic codegen-drift tail shared
@@ -63,6 +62,7 @@ func TestVerifyRunDriftTail(t *testing.T) {
 		if uerr := json.Unmarshal(out, &res); uerr != nil {
 			t.Fatalf("verify_run output is not the verify_result JSON: %v (out %q)", uerr, out)
 		}
+		assertEveryDeclaredField(t, "feature-dev/main.bot", "verify_run", out)
 		return res
 	}
 
@@ -333,6 +333,7 @@ func TestVerifyRunMaskedPipeline(t *testing.T) {
 		if uerr := json.Unmarshal(out, &res); uerr != nil {
 			t.Fatalf("verify_run output is not the verify_result JSON: %v (out %q)", uerr, out)
 		}
+		assertEveryDeclaredField(t, "feature-dev/main.bot", "verify_run", out)
 		return res
 	}
 	setup := func(t *testing.T, body string) (string, string) {
@@ -589,25 +590,4 @@ func commitFixture(t *testing.T, ws string) {
 	}
 	gittest.Run(t, ws, "add", "-A")
 	gittest.Run(t, ws, "commit", "-q", "-m", "test fixture")
-}
-
-func toolCommand(t *testing.T, rel, node string) string {
-	t.Helper()
-	pr := catalogtest.ParseBotUnit(rel)
-	if pr.File == nil {
-		t.Fatalf("parse produced no File")
-	}
-	cr := ir.Compile(pr.File)
-	if cr.Workflow == nil {
-		t.Fatalf("compile produced no Workflow")
-	}
-	raw, ok := cr.Workflow.Nodes[node]
-	if !ok {
-		t.Fatalf("no %s node", node)
-	}
-	tn, ok := raw.(*ir.ToolNode)
-	if !ok {
-		t.Fatalf("%s is %T, want *ir.ToolNode", node, raw)
-	}
-	return tn.Command
 }

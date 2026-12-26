@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/iterion-cloud/iterion/internal/sweepwalk"
@@ -46,44 +47,83 @@ var (
 	sweepQuestions = []sweepQuestion{botIdentityQuestion, sandboxTiersQuestion, runsRepositoryQuestion}
 )
 
-// executorSpecSitesMissing returns every non-test file in the repository that
-// builds an ExecutorSpec answering none of q's fields, skipping the allowlist.
-//
-// One traversal per QUESTION, judged at the SITE, so a file whose two
-// construction sites answer differently is not accused of a rule both of them
-// follow. Sites are reported by repo-relative path, so a failure names the file
-// to fix. The give-up ledger is checked here rather than by the caller: the key
-// is then the question that was actually asked, and no gate can forget to ask
-// for its give-ups to be on the record.
-func executorSpecSitesMissing(t *testing.T, q sweepQuestion, exempt map[string]string) []string {
-	t.Helper()
+type executorSpecIssue struct {
+	rel             string
+	parseErr        error
+	missing, unread bool
+}
 
-	var offenders, gaveUp []string
+var executorSpecSweep struct {
+	sync.Mutex
+	byQuestion [][]executorSpecIssue // same order as sweepQuestions
+}
+
+// Parse each consumer once per test process. Judge each question at each
+// site while the file is in memory, then retain only the findings. In
+// particular, two sites can answer the repository question differently.
+func executorSpecIssues(t *testing.T, q sweepQuestion) []executorSpecIssue {
+	t.Helper()
+	// Match the fields themselves. A misspelled field containing "+" can
+	// otherwise look exactly like the ledger key of a multi-field question.
+	index := slices.IndexFunc(sweepQuestions, func(registered sweepQuestion) bool {
+		return slices.Equal(registered.fields, q.fields)
+	})
+	if index < 0 {
+		t.Fatalf("register %q in sweepQuestions before asking it", q.fields)
+	}
+	executorSpecSweep.Lock()
+	defer executorSpecSweep.Unlock()
+	if executorSpecSweep.byQuestion == nil {
+		// A fatal walk error must leave the next caller with no partial result.
+		executorSpecSweep.byQuestion = scanExecutorSpecs(t)
+	}
+	return executorSpecSweep.byQuestion[index]
+}
+
+func scanExecutorSpecs(t *testing.T) [][]executorSpecIssue {
+	t.Helper()
+	results := make([][]executorSpecIssue, len(sweepQuestions))
 	sweepGoFiles(t, func(rel, path string) {
-		// This package's OWN tests build partial specs on purpose — varying
-		// one field is what they are for. Every other file, test or not, is
-		// a CONSUMER and owes the answer. Same rule, same shape, as the
-		// sibling sweep in pkg/backend/mcp, which skips `pkg/backend/mcp/`
-		// for the identical reason.
+		// This package's own tests build partial specs deliberately. Keep
+		// every other consumer, including live tests that CI never runs.
 		if strings.HasPrefix(rel, "pkg/runview/") && strings.HasSuffix(rel, "_test.go") {
 			return
 		}
-		if _, ok := exempt[rel]; ok {
-			return
-		}
-		file, perr := parser.ParseFile(token.NewFileSet(), path, nil, 0)
-		if perr != nil {
-			t.Errorf("parse %s: %v", rel, perr)
-			return
-		}
-		missing, unread := executorSpecMissesFields(file, q.fields)
-		if missing {
-			offenders = append(offenders, rel)
-		}
-		if unread {
-			gaveUp = append(gaveUp, rel)
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+		for i, q := range sweepQuestions {
+			issue := executorSpecIssue{rel: rel, parseErr: err}
+			if err == nil {
+				issue.missing, issue.unread = executorSpecMissesFields(file, q.fields)
+				if !issue.missing && !issue.unread {
+					continue
+				}
+			}
+			results[i] = append(results[i], issue)
 		}
 	})
+	return results
+}
+
+// Apply exemptions and check the give-up ledger separately for each question.
+// A file exempt from the identity rule can still owe the sandbox answer.
+func executorSpecSitesMissing(t *testing.T, q sweepQuestion, exempt map[string]string) []string {
+	t.Helper()
+	var offenders, gaveUp []string
+	for _, issue := range executorSpecIssues(t, q) {
+		if _, ok := exempt[issue.rel]; ok {
+			continue
+		}
+		if issue.parseErr != nil {
+			t.Errorf("parse %s: %v", issue.rel, issue.parseErr)
+			continue
+		}
+		if issue.missing {
+			offenders = append(offenders, issue.rel)
+		}
+		if issue.unread {
+			gaveUp = append(gaveUp, issue.rel)
+		}
+	}
 	assertGiveUpsAreOnTheRecord(t, q, gaveUp)
 	return offenders
 }

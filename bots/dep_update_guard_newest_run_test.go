@@ -255,15 +255,20 @@ run_id = os.environ.get("ROLLUP_RUN_ID", "")
 grant_token = os.environ.get("__ITERION_SECRET_forge_publish_token__", "")
 `
 
+func rollupSource(t *testing.T, node string) string {
+	t.Helper()
+	const open, closing = "# >>> vetty-required-checks/v1", "# <<< vetty-required-checks/v1"
+	return rollupPrelude + grantTransport(t, node) + "\n" + sentinelBlock(t, node, open, closing) + "\n" +
+		fmt.Sprintf("ROLLUP_REPO, ROLLUP_NUMBER = %q, %d\n", rollupRepo, rollupNumber) + rollupProg
+}
+
 // runRollupProg runs rollupProg over node's block in mode with arg.
 func runRollupProg(t *testing.T, node, mode, arg string, n int, env ...string) []string {
 	t.Helper()
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 not on PATH")
 	}
-	const open, closing = "# >>> vetty-required-checks/v1", "# <<< vetty-required-checks/v1"
-	prog := rollupPrelude + grantTransport(t, node) + "\n" + sentinelBlock(t, node, open, closing) + "\n" +
-		fmt.Sprintf("ROLLUP_REPO, ROLLUP_NUMBER = %q, %d\n", rollupRepo, rollupNumber) + rollupProg
+	prog := rollupSource(t, node)
 	path := filepath.Join(t.TempDir(), "rollup.py")
 	if err := os.WriteFile(path, []byte(prog), 0o600); err != nil {
 		t.Fatal(err)
@@ -434,6 +439,22 @@ func permutations(nodes []map[string]any) [][]map[string]any {
 // rollupNodes are the three copies of the required-checks block.
 var rollupNodes = []string{"continuity", "post_feedback", "arm_automerge"}
 
+// distinctRollupNodes picks the first node for each byte-identical Python
+// program. Run the expensive tables again if even the transport differs.
+func distinctRollupNodes(t *testing.T) []string {
+	t.Helper()
+	seen := make(map[string]bool)
+	var nodes []string
+	for _, node := range rollupNodes {
+		prog := rollupSource(t, node)
+		if !seen[prog] {
+			seen[prog] = true
+			nodes = append(nodes, node)
+		}
+	}
+	return nodes
+}
+
 // TestDepUpdateGuardRollupJudgesTheNewestRun: a sha carrying several runs of
 // one check (a rerun, or a suite a later trigger cancelled) is judged, per
 // app and name, by its newest run, the run GitHub holds a required check to,
@@ -444,6 +465,7 @@ var rollupNodes = []string{"continuity", "post_feedback", "arm_automerge"}
 // the app). The provider hands on neither the suite nor startedAt, so no
 // ordering by them can exist.
 func TestDepUpdateGuardRollupJudgesTheNewestRun(t *testing.T) {
+	t.Parallel()
 	run := func(name, status, conclusion string, required bool) map[string]any {
 		var c any
 		if conclusion != "" {
@@ -525,7 +547,7 @@ func TestDepUpdateGuardRollupJudgesTheNewestRun(t *testing.T) {
 			gate,
 		}, `[[], [], ["vetty/deps"]]`},
 	}
-	for _, node := range rollupNodes {
+	for _, node := range distinctRollupNodes(t) {
 		for _, tc := range cases {
 			perms := permutations(tc.nodes)
 			got := rollupVerdicts(t, node, perms)
@@ -573,6 +595,7 @@ func rollupOrder(nodes []map[string]any) string {
 // required-checks block): require the fields on lone runs; drop any one of
 // the slot checks.
 func TestDepUpdateGuardRollupOrdersOnlySlotsOfSeveralRuns(t *testing.T) {
+	t.Parallel()
 	green := liveCheckRun(map[string]any{"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS", "isRequired": true})
 	canned := func(t *testing.T, node string, rollups [][]map[string]any) []string {
 		t.Helper()
@@ -616,7 +639,8 @@ func TestDepUpdateGuardRollupOrdersOnlySlotsOfSeveralRuns(t *testing.T) {
 			edit(green, func(_, s map[string]any) { s["app"] = nil }),
 		},
 	}
-	for _, node := range rollupNodes {
+	nodes := distinctRollupNodes(t)
+	for _, node := range nodes {
 		lone := maps.Clone(servable)
 		maps.Copy(lone, malformed)
 		for name, run := range lone {
@@ -638,7 +662,7 @@ func TestDepUpdateGuardRollupOrdersOnlySlotsOfSeveralRuns(t *testing.T) {
 	}
 
 	// End to end, through the server's provider.
-	for _, node := range rollupNodes {
+	for _, node := range nodes {
 		for name, run := range servable {
 			for i, g := range rollupVerdicts(t, node, permutations([]map[string]any{run, green})) {
 				if g != `[[], [], ["test"]]` {
@@ -715,6 +739,7 @@ func split(t *testing.T, nodes []map[string]any, sizes ...int) []rollupPage {
 // comparison: the moved cases redden); in main.bot's block, take the
 // smallest id (the cancelled suite wins).
 func TestDepUpdateGuardRollupReadsEveryPage(t *testing.T) {
+	t.Parallel()
 	live, tests := pr3791Rollup(t)
 	const want = `[["revi/review"], [], ["brand", "golangci", "test", "vendor-check"]]`
 	inTests := map[int64]bool{}
@@ -755,7 +780,7 @@ func TestDepUpdateGuardRollupReadsEveryPage(t *testing.T) {
 		orders = append(orders, o)
 	}
 	splits := [][]int{{100, 8}, {54, 54}, {40, 40, 28}, {1, 106, 1}}
-	for _, node := range rollupNodes {
+	for _, node := range distinctRollupNodes(t) {
 		if got := rollupVerdicts(t, node, [][]map[string]any{live}); got[0] != want {
 			t.Fatalf("%s: the live #3791 rollup reads %s, want %s: the cases below would prove nothing", node, got[0], want)
 		}

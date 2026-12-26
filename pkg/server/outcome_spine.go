@@ -391,13 +391,15 @@ func (s *Server) stampRunOutcome(ctx context.Context, runID string, updatedBefor
 	}
 	// Load with the tenant filter OFF: the spine is a platform-level
 	// consumer (queue group "run-outcome-spine" on cloud), not scoped to
-	// any one tenant.
-	run, err := rs.LoadRun(store.WithoutTenantFilter(ctx), runID)
+	// any one tenant. The run is read through the read door
+	// (store.ObserveRunFrom), without its write lock: the spine marks the
+	// records the run reports to and writes nothing to the run.
+	_, run, err := store.ObserveRunFrom(store.WithoutTenantFilter(ctx), rs, runID, store.LockFreeObservation())
 	if err != nil {
-		// A purged run is expected (retention window) and stays silent —
-		// the record's own dispatch fact survives. Any OTHER load error is
-		// an outage, not a purge.
-		if !errors.Is(err, store.ErrRunNotFound) {
+		// A purged or deleted run is expected (retention window, an
+		// operator's delete) and stays silent — the record's own dispatch
+		// fact survives. Any OTHER load error is an outage, not a purge.
+		if !store.RunAbsent(err) {
 			s.logWarn("server: run-outcome spine: load run %s: %v", runID, err)
 		}
 		return

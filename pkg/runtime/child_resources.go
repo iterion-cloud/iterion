@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,7 +48,7 @@ type runResourceScope struct {
 	gate         *resourceGate
 	owned        map[string]string // exact bytes last mirrored by the active parent
 	setupRelease func()
-	finish       func() error
+	finish       func(end error) error
 }
 
 func retainResourceGate(path string) (*resourceGate, func()) {
@@ -95,7 +96,10 @@ func acquireResourceWriter(ctx context.Context, dir, parentID string, fallback *
 	}
 }
 
-func (e *Engine) beginRunResources(ctx context.Context, runID string, childInPlace bool) (context.Context, func() error, error) {
+// beginRunResources opens the run's resource scope. The function it returns
+// closes it, handed the run's end: the error the run returns, which carries
+// the verdict its transition writers recorded (finishRunResources).
+func (e *Engine) beginRunResources(ctx context.Context, runID string, childInPlace bool) (context.Context, func(end error) error, error) {
 	e.resourceScope = nil
 	dir, err := filepath.Abs(e.workDir)
 	if err != nil {
@@ -116,7 +120,7 @@ func (e *Engine) beginRunResources(ctx context.Context, runID string, childInPla
 		}
 	}
 	if !needed {
-		return ctx, func() error { return nil }, nil
+		return ctx, func(error) error { return nil }, nil
 	}
 	gate, release := retainResourceGate(dir)
 	gate, parent, err = acquireResourceWriter(ctx, dir, e.parentRunID, gate)
@@ -178,8 +182,8 @@ func (e *Engine) beginRunResources(ctx context.Context, runID string, childInPla
 			return ctx, nil, err
 		}
 	}
-	scope.finish = func() error {
-		return e.finishRunResources(ctx, runID, scope, backup, restore, func() { releaseWriter(); release() })
+	scope.finish = func(end error) error {
+		return e.finishRunResources(ctx, runID, scope, backup, restore, func() { releaseWriter(); release() }, end)
 	}
 
 	e.resourceScope = scope
@@ -208,12 +212,20 @@ func (e *Engine) executeWithResources(ctx context.Context, rs *runState, node ir
 		return nil, err
 	}
 	defer cancel()
+	ctx = rs.withModelEffect(ctx)
 	execute := func() (map[string]any, error) {
 		output, err := e.executor.Execute(ctx, node, input)
 		if _, tool := node.(*ir.ToolNode); tool && err != nil {
 			err = &model.ToolExecutionError{Cause: err}
 		}
-		return output, schemaExecutionError(node, err)
+		// The engine stamps, publishes and checkpoints the map a node hands
+		// back, so it takes its own: the executor's map stays the executor's.
+		// One that answers two calls with one map — a backend replaying a
+		// stored result, a fixture returning a field — would otherwise write
+		// an output the run already published, in a later call, while a
+		// sibling branch's checkpoint encodes it. The top level is enough:
+		// every engine write on a node output is a top-level key.
+		return maps.Clone(output), schemaExecutionError(node, err)
 	}
 	scope := e.resourceScope
 	if scope == nil {

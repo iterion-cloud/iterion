@@ -219,6 +219,8 @@ func loginFailureReason(err error) string {
 		return "link_required"
 	case errors.Is(err, auth.ErrLinkAlreadyOwned):
 		return "link_owned"
+	case errors.Is(err, auth.ErrCredentialLimit):
+		return "credential_limit"
 	case errors.Is(err, auth.ErrSSOLinkRemoved):
 		return "sso_link_removed"
 	case errors.Is(err, auth.ErrSSORestricted):
@@ -238,7 +240,7 @@ func loginFailureReason(err error) string {
 		errors.Is(err, auth.ErrNotAnOrgMember),
 		errors.Is(err, auth.ErrNoTeamInOrg):
 		return "no_membership"
-	case errors.Is(err, auth.ErrCredentialChangeBusy):
+	case errors.Is(err, auth.ErrCredentialChangeBusy), errors.Is(err, auth.ErrCredentialConflict):
 		return "busy"
 	case errors.Is(err, auth.ErrPasswordHashingBusy):
 		return "hashing_busy"

@@ -32,14 +32,7 @@ func (s *FilesystemRunStore) openBoundRunFilesGrantLocked(ctx context.Context, i
 		return nil, err
 	}
 	defer d.Close()
-	f, err := d.parent.Open()
-	if err != nil {
-		return nil, err
-	}
-	modeErr := f.Chmod(0o775)
-	syncErr := f.Sync()
-	closeErr := f.Close()
-	if err := errors.Join(modeErr, syncErr, closeErr, ctx.Err()); err != nil {
+	if err := grantRunFilesDirectory(ctx, d.parent); err != nil {
 		return nil, err
 	}
 	root := d.parent.root
@@ -57,4 +50,19 @@ func (s *FilesystemRunStore) openBoundRunFilesGrantLocked(ctx context.Context, i
 	// descriptor after this point. The caller, not the store, owns the grant.
 	d.parent.root = nil
 	return g, nil
+}
+
+// grantRunFilesDirectory opens the run-files directory p retains (p names "."),
+// widens its mode for the run's tools and synchronizes it, through the retained
+// root only: no pathname is reopened. A context canceled meanwhile refuses the
+// grant.
+func grantRunFilesDirectory(ctx context.Context, p *runPayloadFile) error {
+	f, err := p.Open()
+	if err != nil {
+		return err
+	}
+	modeErr := f.Chmod(0o775)
+	syncErr := syncOpenDirStrict(f)
+	closeErr := f.Close()
+	return errors.Join(modeErr, syncErr, closeErr, ctx.Err())
 }

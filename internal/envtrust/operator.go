@@ -86,6 +86,9 @@ var operatorInfraPrefixes = []string{
 	// server's repair of a required check, which a bot that lifted it would use
 	// to keep its own PR's check pending.
 	"ITERION_GATE_PAUSE_",
+	// Human credential transactions and the inbound body deadline are operator bounds.
+	"ITERION_REQUEST_BODY_TIMEOUT",
+	"ITERION_CREDENTIAL_ACT_",
 	// The run's git gateway bounds (pkg/gitgateway, pkg/runner): the largest
 	// push it accepts and how long it waits on the forge's answer — a bound
 	// on what a run's push may cost the runner, which a bot that lifted it
@@ -187,6 +190,9 @@ var operatorInfraNames = map[string]bool{
 	// is pkg/store's RedeliveryHoldTTLEnv, spelled out for the same reason
 	// as the pin list above.
 	"ITERION_REDELIVERY_HOLD_TTL": true,
+	// The bound on an Exact park's writes past its birth, read by the cloud
+	// publisher: the server's own posture, never a bot's run.
+	"ITERION_LAUNCH_PARK_TIMEOUT": true,
 	"ITERION_BIN":                 true,
 	"ITERION_PI_BIN":              true,
 	"ITERION_OPENCODE_BIN":        true,
@@ -225,6 +231,7 @@ var operatorInfraNames = map[string]bool{
 	// command ON THE SERVER. Arming them is the deployment operator's,
 	// never a stored tenant value's.
 	"ITERION_PRICE_FEED_EXEC":     true,
+	"ITERION_PRICE_FEED_WORKERS":  true,
 	"ITERION_WEBHOOK_FORGE_HOSTS": true,
 	// The connector-action admission refusal: `off` lets a run start that
 	// nothing here can serve, so it fails at the node as it used to. A stored
@@ -284,6 +291,7 @@ var operatorInfraNames = map[string]bool{
 	"ITERION_FORFAIT_CAP_PCT":              true,
 	"ITERION_BUDGET_EXIT_GRACE":            true,
 	"ITERION_BOOKING_WRITE_TIMEOUT":        true,
+	"ITERION_INBOX_FINAL_DRAIN_WINDOW":     true,
 	"ITERION_PLAN_REVIEW":                  true,
 	"ITERION_RETRY_CIRCUIT_THRESHOLD":      true,
 	"ITERION_RETRY_CIRCUIT_COOLDOWN":       true,

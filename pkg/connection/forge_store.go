@@ -6,14 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
 	"github.com/iterion-cloud/iterion/pkg/internal/mongoutil"
+	"github.com/iterion-cloud/iterion/pkg/internal/storekit"
 )
 
 // ErrForgeConnectionNotFound reports a forge-connection store miss. It is
@@ -48,6 +50,12 @@ var ErrForgeConnectionNotFound = errors.New("forge: connection not found")
 //     deleted: a platform app serves connections of many teams, and deleting
 //     it would silently end every one of their token refreshes.
 type ForgeStore interface {
+	// RecordAppSlug saves the identity discovered by this exact installation
+	// client. A stale observation returns ErrForgeConnectionNotFound.
+	RecordAppSlug(ctx context.Context, source ForgeConnection, slug string, at time.Time) (ForgeConnection, error)
+	// FenceProvision conflicts with a concurrent replacement or removal of
+	// the connection, even if an integration is its only other write.
+	FenceProvision(ctx context.Context, tenantID, id string) error
 	Create(ctx context.Context, c ForgeConnection) error
 	// Get returns one connection of tenantID. A record belonging to another
 	// tenant answers ErrForgeConnectionNotFound — the tenant is in the
@@ -94,36 +102,50 @@ type ForgeStore interface {
 
 // MemoryForgeStore is the in-process ForgeStore twin.
 type MemoryForgeStore struct {
-	mu    sync.RWMutex
 	conns map[string]ForgeConnection
+}
+
+func (m *MemoryForgeStore) actionView(ctx context.Context) (*MemoryForgeStore, func(), error) {
+	return credentialtx.ViewContext(ctx, credentialtx.SharedMemory(), m, func() *MemoryForgeStore {
+		return &MemoryForgeStore{conns: storekit.Snapshot(m.conns)}
+	}, func(next *MemoryForgeStore) { m.conns = next.conns })
 }
 
 func NewMemoryForgeStore() *MemoryForgeStore {
 	return &MemoryForgeStore{conns: make(map[string]ForgeConnection)}
 }
 
-func (m *MemoryForgeStore) Create(_ context.Context, c ForgeConnection) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.conns[c.ID] = c
+func (m *MemoryForgeStore) Create(ctx context.Context, c ForgeConnection) error {
+	m, release, err := m.actionView(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	m.conns[c.ID] = storekit.Snapshot(c)
 	return nil
 }
 
-func (m *MemoryForgeStore) Get(_ context.Context, tenantID, id string) (ForgeConnection, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryForgeStore) Get(ctx context.Context, tenantID, id string) (ForgeConnection, error) {
+	m, release, err := m.actionView(ctx)
+	if err != nil {
+		return ForgeConnection{}, err
+	}
+	defer release()
 	c, ok := m.conns[id]
 	// The tenant check is the point of the signature. A record that exists
 	// but belongs elsewhere is NOT FOUND, not forbidden.
 	if !ok || c.TenantID != tenantID {
 		return ForgeConnection{}, ErrForgeConnectionNotFound
 	}
-	return c, nil
+	return storekit.Snapshot(c), nil
 }
 
-func (m *MemoryForgeStore) Update(_ context.Context, c ForgeConnection) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryForgeStore) Update(ctx context.Context, c ForgeConnection) error {
+	m, release, err := m.actionView(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
 	prev, ok := m.conns[c.ID]
 	// Not found covers both cases: no such id, and an update trying to move
 	// the record between tenants.
@@ -131,13 +153,17 @@ func (m *MemoryForgeStore) Update(_ context.Context, c ForgeConnection) error {
 		return ErrForgeConnectionNotFound
 	}
 	c.LastUsedAt = prev.LastUsedAt
-	m.conns[c.ID] = c
+	c.WriteID = uuid.NewString()
+	m.conns[c.ID] = storekit.Snapshot(c)
 	return nil
 }
 
-func (m *MemoryForgeStore) MarkUsed(_ context.Context, tenantID, id string, at time.Time) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryForgeStore) MarkUsed(ctx context.Context, tenantID, id string, at time.Time) error {
+	m, release, err := m.actionView(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
 	c, ok := m.conns[id]
 	if !ok || c.TenantID != tenantID {
 		return ErrForgeConnectionNotFound
@@ -148,9 +174,12 @@ func (m *MemoryForgeStore) MarkUsed(_ context.Context, tenantID, id string, at t
 	return nil
 }
 
-func (m *MemoryForgeStore) RevokeIfPayload(_ context.Context, tenantID, id string, expected []byte, at time.Time, clearExpiry bool) (bool, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryForgeStore) RevokeIfPayload(ctx context.Context, tenantID, id string, expected []byte, at time.Time, clearExpiry bool) (bool, error) {
+	m, release, err := m.actionView(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer release()
 	cur, ok := m.conns[id]
 	if !ok || cur.TenantID != tenantID {
 		return false, ErrForgeConnectionNotFound
@@ -158,6 +187,7 @@ func (m *MemoryForgeStore) RevokeIfPayload(_ context.Context, tenantID, id strin
 	if !bytes.Equal(cur.SealedPayload, expected) {
 		return false, nil
 	}
+	cur.WriteID = uuid.NewString()
 	cur.Status = StatusNeedsReauth
 	cur.UpdatedAt = at
 	if clearExpiry {
@@ -167,9 +197,12 @@ func (m *MemoryForgeStore) RevokeIfPayload(_ context.Context, tenantID, id strin
 	return true, nil
 }
 
-func (m *MemoryForgeStore) Delete(_ context.Context, tenantID, id string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryForgeStore) Delete(ctx context.Context, tenantID, id string) error {
+	m, release, err := m.actionView(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
 	c, ok := m.conns[id]
 	if !ok || c.TenantID != tenantID {
 		return ErrForgeConnectionNotFound
@@ -178,35 +211,44 @@ func (m *MemoryForgeStore) Delete(_ context.Context, tenantID, id string) error 
 	return nil
 }
 
-func (m *MemoryForgeStore) ListByTenant(_ context.Context, tenantID string) ([]ForgeConnection, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryForgeStore) ListByTenant(ctx context.Context, tenantID string) ([]ForgeConnection, error) {
+	m, release, err := m.actionView(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	var out []ForgeConnection
 	for _, c := range m.conns {
 		if c.TenantID == tenantID {
-			out = append(out, c)
+			out = append(out, storekit.Snapshot(c))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
 	return out, nil
 }
 
-func (m *MemoryForgeStore) ListByOAuthApp(_ context.Context, appID string) ([]ForgeConnection, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryForgeStore) ListByOAuthApp(ctx context.Context, appID string) ([]ForgeConnection, error) {
+	m, release, err := m.actionView(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	var out []ForgeConnection
 	for _, c := range m.conns {
 		if appID != "" && c.OAuthAppID == appID {
-			out = append(out, c)
+			out = append(out, storekit.Snapshot(c))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
 	return out, nil
 }
 
-func (m *MemoryForgeStore) ExpiringBefore(_ context.Context, t time.Time) ([]ForgeConnection, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+func (m *MemoryForgeStore) ExpiringBefore(ctx context.Context, t time.Time) ([]ForgeConnection, error) {
+	m, release, err := m.actionView(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	var out []ForgeConnection
 	for _, c := range m.conns {
 		if c.Kind == KindPAT || c.AccessTokenExpiresAt == nil {
@@ -216,7 +258,7 @@ func (m *MemoryForgeStore) ExpiringBefore(_ context.Context, t time.Time) ([]For
 			continue
 		}
 		if !c.AccessTokenExpiresAt.After(t) {
-			out = append(out, c)
+			out = append(out, storekit.Snapshot(c))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].AccessTokenExpiresAt.Before(*out[j].AccessTokenExpiresAt) })
@@ -275,15 +317,8 @@ func (s *MongoForgeStore) Get(ctx context.Context, tenantID, id string) (ForgeCo
 }
 
 func (s *MongoForgeStore) Update(ctx context.Context, c ForgeConnection) error {
-	// last_used_at belongs to MarkUsed: an update carries the stored value,
-	// not the one of the read it was built from — the refresh worker records
-	// its own use, then writes back a snapshot read before it.
-	prev, err := s.Get(ctx, c.TenantID, c.ID)
-	if err != nil {
-		return err
-	}
-	c.LastUsedAt = prev.LastUsedAt
-	return mongoutil.ReplaceOneChecked(ctx, s.coll, bson.M{"_id": c.ID, "tenant_id": c.TenantID}, c, nil, ErrForgeConnectionNotFound, "forge: update connection")
+	c.WriteID = uuid.NewString()
+	return mongoutil.ReplaceKeepingLastUsed(ctx, s.coll, bson.M{"_id": c.ID, "tenant_id": c.TenantID}, c, nil, ErrForgeConnectionNotFound, "forge: update connection")
 }
 
 // RevokeIfPayload is one UpdateOne whose filter carries the tenant, the id
@@ -292,7 +327,7 @@ func (s *MongoForgeStore) Update(ctx context.Context, c ForgeConnection) error {
 // a renewal landing in between matches nothing, and nothing else on the row
 // is rewritten.
 func (s *MongoForgeStore) RevokeIfPayload(ctx context.Context, tenantID, id string, expected []byte, at time.Time, clearExpiry bool) (bool, error) {
-	update := bson.M{"$set": bson.M{"status": StatusNeedsReauth, "updated_at": at}}
+	update := bson.M{"$set": bson.M{"status": StatusNeedsReauth, "updated_at": at, "write_id": uuid.NewString()}}
 	if clearExpiry {
 		update["$unset"] = bson.M{"access_token_expires_at": ""}
 	}
@@ -342,4 +377,76 @@ func (s *MongoForgeStore) ExpiringBefore(ctx context.Context, t time.Time) ([]Fo
 	}
 	return mongoutil.FindAllSorted[ForgeConnection](ctx, s.coll, filter, "access_token_expires_at",
 		"forge: list expiring connections", "forge: decode expiring connections")
+}
+
+func (m *MemoryForgeStore) FenceProvision(ctx context.Context, tenantID, id string) error {
+	if !credentialtx.InTransaction(ctx) {
+		return errors.New("forge: provisioning fence requires a transaction")
+	}
+	_, err := m.Get(ctx, tenantID, id)
+	return err
+}
+
+func (s *MongoForgeStore) FenceProvision(ctx context.Context, tenantID, id string) error {
+	if !credentialtx.InTransaction(ctx) {
+		return errors.New("forge: provisioning fence requires a transaction")
+	}
+	return mongoutil.UpdateOneChecked(ctx, s.coll, bson.M{"tenant_id": tenantID, "_id": id}, bson.M{"$inc": bson.M{"provision_touch": 1}}, ErrForgeConnectionNotFound, "forge: fence provision")
+}
+
+func acceptingAppSlug(c ForgeConnection, slug string) bool {
+	return slug != "" && c.AppSlug == "" && c.Provider == ProviderGitHub &&
+		c.Kind == KindGitHubApp && c.Status == StatusActive
+}
+
+func (m *MemoryForgeStore) RecordAppSlug(ctx context.Context, source ForgeConnection, slug string, at time.Time) (ForgeConnection, error) {
+	m, release, err := m.actionView(ctx)
+	if err != nil {
+		return ForgeConnection{}, err
+	}
+	defer release()
+	c, ok := m.conns[source.ID]
+	if !ok || !acceptingAppSlug(source, slug) || !acceptingAppSlug(c, slug) ||
+		c.TenantID != source.TenantID || c.WriteID != source.WriteID || c.OAuthAppID != source.OAuthAppID ||
+		c.InstallationID != source.InstallationID || c.ForgeBaseURL != source.ForgeBaseURL ||
+		c.AccountLogin != source.AccountLogin || !c.CreatedAt.Equal(source.CreatedAt) || !c.UpdatedAt.Equal(source.UpdatedAt) {
+		return ForgeConnection{}, ErrForgeConnectionNotFound
+	}
+	c.AppSlug, c.UpdatedAt, c.WriteID = slug, at, uuid.NewString()
+	if c.AccountLogin == "" || c.AccountLogin == "[bot]" {
+		c.AccountLogin = slug + "[bot]"
+	}
+	m.conns[c.ID] = c
+	return storekit.Snapshot(c), nil
+}
+
+func (s *MongoForgeStore) RecordAppSlug(ctx context.Context, c ForgeConnection, slug string, at time.Time) (ForgeConnection, error) {
+	if !acceptingAppSlug(c, slug) {
+		return ForgeConnection{}, ErrForgeConnectionNotFound
+	}
+	// Match omitted fields on legacy connections too. MarkUsed is independent
+	// and survives both the lookup and publication of the identity.
+	match := bson.M{"_id": c.ID, "tenant_id": c.TenantID, "kind": c.Kind, "provider": c.Provider, "status": c.Status,
+		"created_at": c.CreatedAt, "updated_at": c.UpdatedAt, "installation_id": c.InstallationID}
+	for field, value := range map[string]string{"app_slug": "", "write_id": c.WriteID, "oauth_app_id": c.OAuthAppID,
+		"account_login": c.AccountLogin, "forge_base_url": c.ForgeBaseURL} {
+		if value == "" {
+			match[field] = bson.M{"$in": bson.A{nil, ""}}
+		} else {
+			match[field] = value
+		}
+	}
+	set := bson.M{"app_slug": slug, "updated_at": at, "write_id": uuid.NewString()}
+	if c.AccountLogin == "" || c.AccountLogin == "[bot]" {
+		set["account_login"] = slug + "[bot]"
+	}
+	var out ForgeConnection
+	err := s.coll.FindOneAndUpdate(ctx, match, bson.M{"$set": set}, options.FindOneAndUpdate().SetReturnDocument(options.After)).Decode(&out)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return ForgeConnection{}, ErrForgeConnectionNotFound
+	}
+	if err != nil {
+		return ForgeConnection{}, fmt.Errorf("forge: record app slug: %w", err)
+	}
+	return out, nil
 }

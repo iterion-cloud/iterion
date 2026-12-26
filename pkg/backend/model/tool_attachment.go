@@ -11,6 +11,7 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/deeplink"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/mimesniff"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
@@ -132,32 +133,25 @@ func directiveRequires(value string) bool {
 }
 
 // neutralizeActiveMIME downgrades any type the browser would EXECUTE
-// when `/api/runs/{id}/attachments/{name}` serves it back with
-// `Content-Disposition: inline` — that route sets neither nosniff nor a
-// CSP, and accepts a request carrying no Origin header at all.
+// (mimesniff.IsActive) to the generic binary type.
 //
 // A tool's stdout is not a trusted channel: it carries fetched pages,
 // catted files and LLM-written text, any line of which can carry a
-// directive. Without this, `mime=text/html` plants a same-origin script
-// in the studio. The operator-upload path defends the same invariant by
-// SNIFFING the bytes against AllowedUploadMIMEs; this path cannot sniff
-// (it never reads the content) so it downgrades instead — the
-// deliverable still reaches the gate, as a download rather than a
-// preview.
+// directive. Without this, `mime=text/html` would be stored as HTML. The
+// serve route also downgrades an active type it finds, whoever wrote it;
+// this keeps the stored record honest about what the run will serve — the
+// deliverable still reaches the gate, as a download rather than a preview.
 func neutralizeActiveMIME(m string) string {
-	switch strings.ToLower(m) {
-	case "text/html", "application/xhtml+xml", "image/svg+xml",
-		"text/xml", "application/xml",
-		"text/javascript", "application/javascript", "application/x-javascript":
-		return "application/octet-stream"
+	if mimesniff.IsActive(m) {
+		return mimesniff.OctetStream
 	}
 	return m
 }
 
-// attachmentMIME resolves the stored MIME: the directive's own value
-// when it is well formed, else a sniff from the extension. An unknown
-// extension yields the generic binary type rather than a lie — the
-// studio falls back to a download link, which is still usable.
+// attachmentMIME resolves the stored MIME from the directive alone: its
+// own value when it is well formed, else the extension's type. An
+// unknown extension yields the generic binary type, which
+// publishToolAttachment then refines from the file's bytes.
 func attachmentMIME(dir AttachmentDirective) string {
 	if declared := strings.TrimSpace(dir.MIME); declared != "" {
 		if parsed, _, err := mime.ParseMediaType(declared); err == nil && parsed != "" {
@@ -403,10 +397,29 @@ func publishToolAttachment(
 	}
 	defer f.Close()
 
+	mimeType := attachmentMIME(dir)
+	// Neither a declaration nor a known extension: the bytes say what the
+	// file is (a .docx where the host has no mime.types entry for it), read
+	// through ReadAt so f stays at offset zero. A file that is not regular
+	// is not read ahead.
+	if mimeType == mimesniff.OctetStream && strings.TrimSpace(dir.MIME) == "" && info.Mode().IsRegular() {
+		sniffed, err := mimesniff.Detect(f, info.Size(), dir.Path)
+		if err != nil {
+			return recordAttachmentLost(ctx, emitter, runID, nodeID, attachmentLoss{
+				Directive: directiveAttachment,
+				Path:      dir.Path,
+				Name:      name,
+				Reason:    lossUnreadable,
+				Detail:    fmt.Sprintf("sniff %s: %v", dir.Path, err),
+				Required:  dir.Required,
+			}, logger)
+		}
+		mimeType = neutralizeActiveMIME(sniffed.MIME)
+	}
 	rec := store.AttachmentRecord{
 		Name:             name,
 		OriginalFilename: filepath.Base(dir.Path),
-		MIME:             attachmentMIME(dir),
+		MIME:             mimeType,
 	}
 	if err := sink.WriteAttachment(ctx, runID, rec, f); err != nil {
 		return recordAttachmentLost(ctx, emitter, runID, nodeID, attachmentLoss{

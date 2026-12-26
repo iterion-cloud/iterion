@@ -28,3 +28,23 @@ it.each([[true, "admin"], [false, "admin"], [true, "config_editor"], [false, "co
   render(<AuthProvider><Probe /></AuthProvider>);
   expect(await screen.findByText(`authenticated|broken|none|hidden|${role}|restricted=false`)).toBeTruthy();
 });
+
+it.each([
+  ["standalone", "owner", false],
+  ["standalone", "admin", false],
+  ["standalone", "", true],
+  ["", "admin", true],
+  ["", "", true],
+] as const)("distinguishes an active standalone team from a submitter (team=%s, role=%s)", async (team, role, restricted) => {
+  vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+    if (String(input) === "/api/server/info") return Response.json({ auth_required: true, mode: "cloud" });
+    if (String(input) !== "/api/auth/me") throw new Error("Unexpected request");
+    return Response.json({
+      user: { id: "alice", email: "alice@example.test", status: "active", is_super_admin: false },
+      active_team_id: team, active_role: role, orgs: [],
+    });
+  }));
+  render(<AuthProvider><Probe /></AuthProvider>);
+  await screen.findByText(/^authenticated/);
+  expect(screen.getByText(/^authenticated/).textContent).toContain("restricted=" + String(restricted));
+});

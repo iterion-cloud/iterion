@@ -258,20 +258,22 @@ func TestTheLFSStorageHostNeverSeesTheForgeCredential(t *testing.T) {
 // storage hosts, so the forge header must not ride the environment at all.
 func TestAnSSHRemoteCarriesNoForgeHeader(t *testing.T) {
 	for _, remote := range []string{"ssh://git@forge.example/o/r.git", "git@forge.example:o/r.git"} {
-		cmd, _, err := newGitCmd(context.Background(), "", cloneCredTestToken, remote, nil, "clone", remote, t.TempDir())
+		cmd, _, cleanup, err := newGitCmd(context.Background(), "", cloneCredTestToken, remote, nil, "clone", remote, t.TempDir())
 		if err != nil {
 			t.Fatalf("newGitCmd(%q): %v", remote, err)
 		}
+		cleanup()
 		for _, kv := range cmd.Env {
 			if strings.Contains(kv, "AUTHORIZATION") || strings.Contains(strings.ToLower(kv), "extraheader") {
 				t.Errorf("remote %q: env entry %q carries the forge header", remote, kv)
 			}
 		}
 	}
-	cmd, _, err := newGitCmd(context.Background(), "", cloneCredTestToken, "https://forge.example/o/r.git", nil, "clone")
+	cmd, _, cleanup, err := newGitCmd(context.Background(), "", cloneCredTestToken, "https://forge.example/o/r.git", nil, "clone")
 	if err != nil {
 		t.Fatalf("newGitCmd(https): %v", err)
 	}
+	cleanup()
 	scoped := false
 	for _, kv := range cmd.Env {
 		if strings.HasPrefix(kv, "GIT_CONFIG_KEY_") && strings.HasSuffix(kv, "=http.https://forge.example/.extraHeader") {

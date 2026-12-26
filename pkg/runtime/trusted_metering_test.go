@@ -1,10 +1,12 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 
@@ -39,6 +41,7 @@ func TestTrustedDelegateSpendReachesTheRun(t *testing.T) {
 			if err := json.Unmarshal([]byte(fmt.Sprintf(`{"answer":"blue","_tokens":%d,"_invented":true}`, forged)), &output); err != nil {
 				t.Fatal(err)
 			}
+			before := maps.Clone(output)
 			backend := &trustedMeteringBackend{result: delegate.Result{Output: output, Tokens: 42, CostUSD: 0.25}}
 			wf := interactionWorkflow(ir.InteractionNone)
 			wf.Budget = &ir.Budget{MaxTokens: 1000}
@@ -55,19 +58,33 @@ func TestTrustedDelegateSpendReachesTheRun(t *testing.T) {
 			if cp == nil || cp.BudgetTokensUsed != 42 || cp.BudgetCostUSD != 0.25 {
 				t.Fatalf("the harness bill does not reach the run: %+v", cp)
 			}
-			if _, exists := output["_invented"]; exists {
+			// The checkpoint gets the stamped copy. The backend can replay
+			// its original answer on another branch (#4675).
+			recorded := cp.Outputs["worker"]
+			if recorded["answer"] != "blue" || recorded["_tokens"] != 42 {
+				t.Fatal("checkpoint lost the answer or the harness token count")
+			}
+			if _, exists := recorded["_invented"]; exists {
 				t.Fatal("model-authored reserved key survives")
+			}
+			if !maps.Equal(output, before) {
+				t.Fatal("the executor rewrote the backend's original answer")
 			}
 		})
 	}
 }
 
-type meteredAnswerClient struct{ escalate bool }
+// meteredAnswerClient answers the interaction model's structured request,
+// reporting inputTokens (70 when zero) and 30 output tokens.
+type meteredAnswerClient struct {
+	escalate    bool
+	inputTokens int
+}
 
 func (c *meteredAnswerClient) StreamResponse(context.Context, api.CreateMessageRequest) (<-chan api.StreamEvent, error) {
 	answer := fmt.Sprintf(`{"ask_user_response":"postgres","needs_human_input":%v,"_tokens":0,"_invented":true}`, c.escalate)
 	events := []api.StreamEvent{
-		{Type: api.EventMessageStart, InputTokens: 70},
+		{Type: api.EventMessageStart, InputTokens: cmp.Or(c.inputTokens, 70)},
 		{Type: api.EventContentBlockStart, ContentBlock: api.ContentBlockInfo{Type: "tool_use", Index: 0, ID: "answer", Name: "structured_output"}},
 		{Type: api.EventContentBlockDelta, Index: 0, Delta: api.Delta{Type: "input_json_delta", PartialJSON: answer}},
 		{Type: api.EventContentBlockStop, Index: 0},

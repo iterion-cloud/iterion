@@ -262,8 +262,9 @@ attachment store: a tool node prints
 `[iterion] attachment=<path> name=<n>` on stdout, the runtime persists
 the file, and the gate's inbound payload previews it: images, audio and
 video as media; JSON, markdown and other text inline (folded when long).
-`.xml` / `.html` / `.svg` / `.js` stay a download (`neutralizeActiveMIME`
-downgrades them; the studio keeps the same carve-out). Anything else
+`.xml` / `.html` / `.svg` / `.js` stay a download (the attachment route
+serves every type a browser executes as a download, `mimesniff.IsActive`;
+the studio keeps the same carve-out). Anything else
 stays a download. See
 [attachments.md](attachments.md#a-tool-node-hands-over-a-file-it-produced).
 
@@ -313,8 +314,8 @@ care which surface answered the gate.
 ### Limits
 
 Uploads pass the same gate as launch-time attachments: server-sniffed
-MIME against the allowlist (images, audio, video, pdf, text, json, yaml,
-archives), `--max-upload-size` per file (50 MB web, 1 GB desktop) and
+MIME against the allowlist (images, audio, video, pdf, plain text,
+zip/gzip/tar archives, office documents — [the list](attachments.md#limits)), `--max-upload-size` per file (50 MB web, 1 GB desktop) and
 `--max-total-upload-size` per submission. `--max-uploads-per-run` is
 counted against the run's existing attachments plus the batch being
 promoted, so a gate answered repeatedly (a loop) cannot grow the run's

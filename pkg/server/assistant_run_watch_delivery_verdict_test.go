@@ -4,12 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/lease"
@@ -26,13 +30,29 @@ func unreachableResume() error {
 	return &url.Error{Op: "Post", URL: "http://queue.invalid", Err: &net.DNSError{Err: "no such host", Name: "queue.invalid", IsNotFound: true}}
 }
 
-// deliveryVerdictStore lets one test fail the delivery path's own store
-// writes and reads (the due-episode list, the completion write) while every
+// deliveryVerdictStore lets tests fail the delivery path's own store
+// writes and reads (creation, claim, due list, completion) while every
 // read the scan makes still answers.
 type deliveryVerdictStore struct {
 	runwatch.Store
+	createErr   error
+	claimErr    error
 	listDueErr  error
 	completeErr error
+}
+
+func (s *deliveryVerdictStore) ClaimEpisode(ctx context.Context, id, owner string, now time.Time, leaseFor time.Duration) (runwatch.Episode, bool, error) {
+	if s.claimErr != nil {
+		return runwatch.Episode{}, false, s.claimErr
+	}
+	return s.Store.ClaimEpisode(ctx, id, owner, now, leaseFor)
+}
+
+func (s *deliveryVerdictStore) CreateEpisode(ctx context.Context, ep runwatch.Episode) (bool, error) {
+	if s.createErr != nil {
+		return false, s.createErr
+	}
+	return s.Store.CreateEpisode(ctx, ep)
 }
 
 func (s *deliveryVerdictStore) ListDueEpisodes(ctx context.Context, now time.Time, limit int) ([]runwatch.Episode, error) {
@@ -81,6 +101,18 @@ func armIdleWatch(t *testing.T, f *armFixture) {
 	}
 }
 
+func armCorruptTargetWatch(t *testing.T, f *armFixture) {
+	t.Helper()
+	armIdleWatch(t, f)
+	path := filepath.Join(f.rs.Root(), "runs", "idle-target", "run.json")
+	if err := os.WriteFile(path, []byte(`{"id":}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.srv.runs.LoadRunCtx(t.Context(), "idle-target"); !errors.Is(err, store.ErrRunMetadataUndecodable) {
+		t.Fatalf("corrupt target load = %v, want undecodable metadata", err)
+	}
+}
+
 // The assistant run watch's pass is worth its deliveries, never its scan
 // (#2986): a holder whose store reads succeed while every resume reaches
 // nothing reads unreachable, so the handover can move Copi's veilles to a
@@ -106,6 +138,10 @@ func TestAssistantWatchSweepPass_classifiesWhatItsDeliveriesReached(t *testing.T
 		{name: "a resume cut off under a live term", arm: armOne, resume: []error{context.Canceled}, want: lease.VerdictIdle, wantCalls: 1},
 		{name: "a resume that timed out under a live term", arm: armOne, resume: []error{fmt.Errorf("publish: %w", context.DeadlineExceeded)}, want: lease.VerdictUnreachable, wantCalls: 1},
 		{name: "the due episodes unreadable", arm: armIdleWatch, listDueErr: unreachableResume(), want: lease.VerdictUnreachable},
+		{name: "the due list refused", arm: armIdleWatch, listDueErr: errors.New("list refused"), want: lease.VerdictIdle},
+		{name: "the due list canceled", arm: armIdleWatch, listDueErr: context.Canceled, want: lease.VerdictIdle},
+		{name: "the due list timed out under a live term", arm: armIdleWatch, listDueErr: context.DeadlineExceeded, want: lease.VerdictUnreachable},
+		{name: "a delivery despite a refused due list", arm: armOne, resume: []error{nil}, listDueErr: errors.New("list refused"), want: lease.VerdictProgressed, wantCalls: 1},
 		{name: "the completion write unreachable", arm: armOne, resume: []error{nil}, completeErr: unreachableResume(), want: lease.VerdictUnreachable, wantCalls: 1},
 		{name: "refused then unreachable", arm: armTwo, resume: []error{errors.New("refused"), unreachableResume()}, want: lease.VerdictUnreachable, wantCalls: 2},
 		{name: "unreachable then refused", arm: armTwo, resume: []error{unreachableResume(), errors.New("refused")}, want: lease.VerdictUnreachable, wantCalls: 2},
@@ -140,6 +176,41 @@ func TestAssistantWatchSweepPass_classifiesWhatItsDeliveriesReached(t *testing.T
 			}
 			if got != c.want {
 				t.Fatalf("pass verdict = %s, want %s", got, c.want)
+			}
+		})
+	}
+}
+
+func TestAssistantWatchSweepPass_targetRead(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		err       error
+		want      lease.PassVerdict
+		wantLists int
+	}{
+		{"refused", errors.New("target refused"), lease.VerdictIdle, 1},
+		{"canceled", context.Canceled, lease.VerdictIdle, 0},
+		{"timeout under a live term", fmt.Errorf("load: %w", context.DeadlineExceeded), lease.VerdictUnreachable, 0},
+		{"cancellation with DNS failure", errors.Join(context.Canceled, unreachableWatchStore()), lease.VerdictUnreachable, 0},
+		{"unreachable", unreachableWatchStore(), lease.VerdictUnreachable, 1},
+		{"truncated response", io.ErrUnexpectedEOF, lease.VerdictUnreachable, 1},
+		{"truncated document", store.RunMetadataUndecodable("idle-target", io.ErrUnexpectedEOF), lease.VerdictIdle, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newArmFixture(t, true)
+			armIdleWatch(t, f)
+			s := &blockingWatchRunLoad{RunStore: f.rs, target: "idle-target", entered: make(chan struct{}), release: make(chan struct{}), ignoreContext: true, err: c.err}
+			close(s.release)
+			runs := newTestRunviewService(t, "", runview.WithStore(s))
+			ws := &refusingEmptyDueLists{Store: f.ws}
+			f.coord.setRuntime(runs, ws, f.srv.cfg.Bots.Paths)
+			s.armed.Store(true)
+			got := f.coord.sweep(t.Context())
+			if ws.refusals != c.wantLists {
+				t.Fatalf("listed due episodes %d times, want %d", ws.refusals, c.wantLists)
+			}
+			if s.armed.Load() || got != c.want {
+				t.Fatalf("target read = %t, verdict = %s, want a read and %s", !s.armed.Load(), got, c.want)
 			}
 		})
 	}
@@ -278,42 +349,6 @@ func TestRecordWatchDelivery_recordsNeitherTheTermsEndNorACancellation(t *testin
 	}
 }
 
-// simClockStore advances the episode store's notion of now by a simulated
-// offset, so a test drives consecutive sweep passes one sweep interval apart
-// without sleeping: attempt and deliverDue read the wall clock, and every
-// time they hand the store is shifted by the offset. createErr and claimErr
-// fail the delivery path's own episode writes while every read answers.
-type simClockStore struct {
-	runwatch.Store
-	offset    atomic.Int64 // nanoseconds
-	createErr error
-	claimErr  error
-}
-
-func (s *simClockStore) off() time.Duration { return time.Duration(s.offset.Load()) }
-
-func (s *simClockStore) ListDueEpisodes(ctx context.Context, now time.Time, limit int) ([]runwatch.Episode, error) {
-	return s.Store.ListDueEpisodes(ctx, now.Add(s.off()), limit)
-}
-
-func (s *simClockStore) ClaimEpisode(ctx context.Context, id, owner string, now time.Time, leaseFor time.Duration) (runwatch.Episode, bool, error) {
-	if s.claimErr != nil {
-		return runwatch.Episode{}, false, s.claimErr
-	}
-	return s.Store.ClaimEpisode(ctx, id, owner, now.Add(s.off()), leaseFor)
-}
-
-func (s *simClockStore) ReleaseEpisode(ctx context.Context, id, owner string, next time.Time, reason string) error {
-	return s.Store.ReleaseEpisode(ctx, id, owner, next.Add(s.off()), reason)
-}
-
-func (s *simClockStore) CreateEpisode(ctx context.Context, ep runwatch.Episode) (bool, error) {
-	if s.createErr != nil {
-		return false, s.createErr
-	}
-	return s.Store.CreateEpisode(ctx, ep)
-}
-
 // queueTimeout is the chain a cloud resume returns when this node's publish
 // to the queue outlives its retries: a QueueUnavailableError over the
 // publish deadline, wrapped by the resume.
@@ -321,33 +356,92 @@ func queueTimeout() error {
 	return fmt.Errorf("cloudpublisher: republish: %w", &runview.QueueUnavailableError{Cause: context.DeadlineExceeded})
 }
 
+// Refuse a list whenever nothing is due. Nonempty lists still return the
+// actual retries, so the production loop must account for both paths.
+type refusingEmptyDueLists struct {
+	runwatch.Store
+	refusals int
+}
+
+func (s *refusingEmptyDueLists) ListDueEpisodes(ctx context.Context, now time.Time, limit int) ([]runwatch.Episode, error) {
+	episodes, err := s.Store.ListDueEpisodes(ctx, now, limit)
+	if err == nil && len(episodes) == 0 {
+		s.refusals++
+		return nil, errors.New("list refused")
+	}
+	return episodes, err
+}
+
+// Neither read refusal can break the run of queue timeouts or cause a
+// handover on its own (#3625). Exercise the ticker and the loop's return:
+// after a timeout the 45 s claim spans two ticks, so the third attempt
+// must end the term on pass seven, exactly two minutes after it started.
+func TestAssistantWatchSweepLoop_ReadRefusalsBetweenRetries(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name         string
+		publish      bool
+		wantRefusals int // zero exercises the corrupt target instead
+	}{
+		{name: "corrupt target alone"},
+		{name: "corrupt target beside timeouts", publish: true},
+		{name: "refused due list alone", wantRefusals: 7},
+		{name: "refused due list beside timeouts", publish: true, wantRefusals: 5},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newArmFixture(t, true)
+				if c.publish {
+					armOne(t, f)
+				}
+				ws := &refusingEmptyDueLists{Store: f.ws}
+				if c.wantRefusals == 0 {
+					armCorruptTargetWatch(t, f)
+				} else {
+					f.coord.setRuntime(f.srv.runs, ws, f.srv.cfg.Bots.Paths)
+				}
+				start := time.Now()
+				var attempts []time.Duration
+				f.coord.resumeRun = func(context.Context, runview.ResumeSpec) (*runview.LaunchResult, error) {
+					attempts = append(attempts, time.Since(start))
+					return nil, queueTimeout()
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute+time.Second)
+				defer cancel()
+				health := &lease.Health{Passes: 3}
+				f.coord.sweepLoop(ctx, nil, health)
+				st := health.Snapshot()
+				if c.wantRefusals == 0 {
+					w, err := f.ws.GetWatch(t.Context(), "idle-watch")
+					if err != nil || w.State != runwatch.WatchActive {
+						t.Fatalf("corrupt target watch = %s, err = %v, want active", w.State, err)
+					}
+				}
+				if ws.refusals != c.wantRefusals {
+					t.Fatalf("refused %d lists, want %d", ws.refusals, c.wantRefusals)
+				}
+				if !c.publish {
+					if ctx.Err() == nil || st.Handovers != 0 || st.FailingPasses != 0 || st.LastPassVerdict != lease.VerdictIdle.String() || len(attempts) != 0 {
+						t.Fatalf("want idle until cancellation, got err=%v attempts=%v state=%+v", ctx.Err(), attempts, st)
+					}
+					return
+				}
+				if !slices.Equal(attempts, []time.Duration{0, time.Minute, 2 * time.Minute}) {
+					t.Fatalf("attempts at %v, want passes 1, 4 and 7", attempts)
+				}
+				if ctx.Err() != nil || st.Handovers != 1 || st.FailingPasses != 3 || time.Since(start) != 2*time.Minute {
+					t.Fatalf("want handover on pass 7, got elapsed=%v err=%v state=%+v", time.Since(start), ctx.Err(), st)
+				}
+			})
+		})
+	}
+}
+
 // capacityRefusal is the chain cloudpublisher returns for a resume it
 // refuses locally, before any queue traffic.
 func capacityRefusal(runID string) error {
 	return fmt.Errorf("cloudpublisher: resume of run %s refused before publishing, the run put back as it was: %w", runID,
 		fmt.Errorf("%w: api-key(anthropic) %q holds 2/2 alive runs", cloudpublisher.ErrCredentialAtCapacity, "team-key"))
-}
-
-// runSimPasses drives the production sweep and feeds each verdict to health
-// exactly as sweepLoop does. Passes are paced like time.Ticker: pass i starts
-// at simulated start + (i-1) sweep intervals whatever real time the earlier
-// passes took, and the real time elapsed inside a pass is kept. It answers
-// the pass that handed over (0: none within max) and the verdict sequence,
-// for the failure message.
-func runSimPasses(t *testing.T, f *armFixture, ws *simClockStore, health *lease.Health, max int) (int, string) {
-	t.Helper()
-	var seq []string
-	start := time.Now()
-	for i := 1; i <= max; i++ {
-		ws.offset.Store(int64(time.Duration(i-1)*assistantWatchSweepInterval) - int64(time.Since(start)))
-		v := f.coord.sweep(t.Context())
-		handed := health.Observe(v)
-		seq = append(seq, fmt.Sprintf("p%d(+%ds):%s/fail=%d", i, (i-1)*int(assistantWatchSweepInterval/time.Second), v, health.Snapshot().FailingPasses))
-		if handed {
-			return i, strings.Join(seq, " ")
-		}
-	}
-	return 0, strings.Join(seq, " ")
 }
 
 // A holder whose delivery path reaches nothing hands over through K=3
@@ -360,57 +454,76 @@ func runSimPasses(t *testing.T, f *armFixture, ws *simClockStore, health *lease.
 // delivery that never started.
 func TestAssistantWatchSweep_K3HandoverThroughRetryDeliveries(t *testing.T) {
 	t.Parallel()
+	fail, idle := lease.VerdictUnreachable, lease.VerdictIdle
+	everyPass := []lease.PassVerdict{fail, fail, fail}
+	afterLease := []lease.PassVerdict{fail, idle, idle, fail, idle, idle, fail}
 	for _, c := range []struct {
 		name      string
 		arm       func(t *testing.T, f *armFixture)
 		resume    func(runID string) error
 		createErr error
 		claimErr  error
-		wantPass  int // the first pass that may hand over
-		maxPass   int // the last pass that may hand over (0: wantPass exactly)
-		minCalls  int
+		interval  time.Duration
+		want      []lease.PassVerdict
+		wantCalls int
 	}{
-		// A released episode falls due 20 s after its claim, which lands
-		// just after the next tick, so one pass in between reads idle.
-		{name: "every resume unreachable", arm: armOne, resume: func(string) error { return unreachableResume() }, wantPass: 4, maxPass: 5, minCalls: 3},
+		// At exactly 20 s the released episode is due. A sweep just
+		// before that boundary must stay idle without clearing the streak.
+		{name: "every resume unreachable", arm: armOne, resume: func(string) error { return unreachableResume() },
+			interval: assistantWatchSweepInterval - time.Millisecond, want: []lease.PassVerdict{fail, idle, fail, idle, fail}, wantCalls: 3},
+		{name: "retry exactly due", arm: armOne, resume: func(string) error { return unreachableResume() },
+			want: everyPass, wantCalls: 3},
 		// A publish timeout leaves its episode claimed for its 45 s
 		// delivery lease, so it is retried every third pass.
-		{name: "a queue timeout alone", arm: armOne, resume: func(string) error { return queueTimeout() }, wantPass: 7, minCalls: 3},
+		{name: "a queue timeout alone", arm: armOne, resume: func(string) error { return queueTimeout() }, want: afterLease, wantCalls: 3},
+		{name: "a queue timeout beside a corrupt target", arm: func(t *testing.T, f *armFixture) {
+			armOne(t, f)
+			armCorruptTargetWatch(t, f)
+		}, resume: func(string) error { return queueTimeout() }, want: afterLease, wantCalls: 3},
 		{name: "a queue timeout beside a local capacity refusal", arm: armTwo, resume: func(runID string) error {
 			if strings.HasSuffix(runID, "-b") {
 				return capacityRefusal(runID)
 			}
 			return queueTimeout()
-		}, wantPass: 7, minCalls: 3},
-		{name: "the episode create unreachable", arm: armOne, createErr: unreachableResume(), wantPass: 3},
-		{name: "the episode claim unreachable", arm: armOne, claimErr: unreachableResume(), wantPass: 3},
+		}, want: afterLease, wantCalls: 10},
+		{name: "the episode create unreachable", arm: armOne, createErr: unreachableResume(), want: everyPass},
+		{name: "the episode claim unreachable", arm: armOne, claimErr: unreachableResume(), want: everyPass},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			f := newArmFixture(t, true)
-			c.arm(t, f)
-			var mu sync.Mutex
-			calls := 0
-			f.coord.resumeRun = func(_ context.Context, spec runview.ResumeSpec) (*runview.LaunchResult, error) {
-				mu.Lock()
-				defer mu.Unlock()
-				calls++
-				if c.resume == nil {
-					return &runview.LaunchResult{}, nil
+			synctest.Test(t, func(t *testing.T) {
+				f := newArmFixture(t, true)
+				c.arm(t, f)
+				calls := 0
+				f.coord.resumeRun = func(_ context.Context, spec runview.ResumeSpec) (*runview.LaunchResult, error) {
+					calls++
+					if c.resume == nil {
+						t.Fatalf("unexpected resume of %s", spec.RunID)
+					}
+					return nil, c.resume(spec.RunID)
 				}
-				return nil, c.resume(spec.RunID)
-			}
-			ws := &simClockStore{Store: f.ws, createErr: c.createErr, claimErr: c.claimErr}
-			f.coord.setRuntime(f.srv.runs, ws, f.srv.cfg.Bots.Paths)
-			health := &lease.Health{Passes: 3}
-			at, seq := runSimPasses(t, f, ws, health, 30)
-			mu.Lock()
-			defer mu.Unlock()
-			if at < c.wantPass || at > max(c.wantPass, c.maxPass) {
-				t.Fatalf("handover at pass %d (0: none in 30 passes), want pass %d..%d; %s", at, c.wantPass, max(c.wantPass, c.maxPass), seq)
-			}
-			if calls < c.minCalls {
-				t.Fatalf("the sweeps made %d resumes, want at least %d — the retries under test did not run; %s", calls, c.minCalls, seq)
-			}
+				ws := &deliveryVerdictStore{Store: f.ws, createErr: c.createErr, claimErr: c.claimErr}
+				f.coord.setRuntime(f.srv.runs, ws, f.srv.cfg.Bots.Paths)
+				health := &lease.Health{Passes: 3}
+				interval := c.interval
+				if interval == 0 {
+					interval = assistantWatchSweepInterval
+				}
+				for i, want := range c.want {
+					if i > 0 {
+						time.Sleep(interval)
+					}
+					got := f.coord.sweep(t.Context())
+					if got != want {
+						t.Fatalf("pass %d: verdict = %s, want %s", i+1, got, want)
+					}
+					if handed := health.Observe(got); handed != (i == len(c.want)-1) {
+						t.Fatalf("pass %d: handover = %t, want handover on pass %d only", i+1, handed, len(c.want))
+					}
+				}
+				if calls != c.wantCalls {
+					t.Fatalf("the sweeps made %d resumes, want %d", calls, c.wantCalls)
+				}
+			})
 		})
 	}
 }

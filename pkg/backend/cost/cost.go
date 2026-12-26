@@ -242,12 +242,38 @@ func EstimateUSDWithCacheKnownInEnv(ctx context.Context, model string, inputToke
 	return estimateUSDWithCacheKnown(model, inputTokens, outputTokens, cacheReadTokens, gatewayPricer, func(name string) string { return credroute.Getenv(ctx, name) })
 }
 
+// EstimateUsageKnownInEnv also accounts for separately reported cache
+// writes. The qualified ACP profiles report both cache classes outside
+// input, including Responses where the host already removed the overlap.
+func EstimateUsageKnownInEnv(ctx context.Context, model string, input, output, read, write int) (float64, bool) {
+	if route := modelroute.Parse(model); route.ACPProvider() != "" {
+		return estimateACP(route, input, output, read, write)
+	}
+	return EstimateUSDWithCacheKnownInEnv(ctx, model, input, output, read)
+}
+
+// Both pinned profiles use the standard 10% read rate. The only writer
+// is Messages with its ordinary five-minute cache. Use fractional units
+// even on a one-token fixture so summing steps prices the same as a run.
+func estimateACP(route modelroute.Route, input, output, read, write int) (float64, bool) {
+	vendor := route.ACPProvider() + "/" + route.Wire
+	base, known := EstimateUSDWithKnown(vendor, input, output)
+	if !known || (read <= 0 && write <= 0) {
+		return base, known
+	}
+	perToken, _ := EstimateUSDWithKnown(vendor, 1, 0)
+	return base + perToken*(0.1*float64(max(read, 0))+1.25*float64(max(write, 0))), true
+}
+
 func estimateUSDWithCache(model string, inputTokens, outputTokens, cacheReadTokens int, gatewayPricer func(string, func(string) string) (float64, float64, float64, bool), get func(string) string) float64 {
 	amount, _ := estimateUSDWithCacheKnown(model, inputTokens, outputTokens, cacheReadTokens, gatewayPricer, get)
 	return amount
 }
 
 func estimateUSDWithCacheKnown(model string, inputTokens, outputTokens, cacheReadTokens int, gatewayPricer func(string, func(string) string) (float64, float64, float64, bool), get func(string) string) (float64, bool) {
+	if route := modelroute.Parse(model); route.ACPProvider() != "" {
+		return estimateACP(route, inputTokens, outputTokens, cacheReadTokens, 0)
+	}
 	// FIRST: the gateway branch — a gateway id is whatever the gateway
 	// serves, and must never false-match a vendor table below, not even
 	// claw's live cache. Unknown or unpriced is 0 the budget reads as

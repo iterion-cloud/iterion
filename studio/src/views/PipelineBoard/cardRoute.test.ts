@@ -42,6 +42,16 @@ describe("cardRouteKey / path", () => {
       id: "task:only",
     });
   });
+
+  it.each(["issue", "run", "id"] as const)("round-trips an encoded %s id exactly once", (kind) => {
+    const id = "part:%2F/50%";
+    const c = card({ id, issue_id: kind === "issue" ? id : undefined, run_id: kind === "run" ? id : undefined });
+    const path = cardRoutePath(c);
+    expect(path).toBe(`/pipelines/cards/${kind}/part%3A%252F%2F50%25`);
+    const key = parseCardRoute(kind, path.split("/").pop());
+    expect(key).toEqual({ kind, id });
+    expect(key && findCardByRouteKey([c], key)).toBe(c);
+  });
 });
 
 describe("parseCardRoute + findCardByRouteKey", () => {
@@ -53,12 +63,12 @@ describe("parseCardRoute + findCardByRouteKey", () => {
   it("round-trips issue keys", () => {
     const key = parseCardRoute("issue", encodeURIComponent("native:1"));
     expect(key).toEqual({ kind: "issue", id: "native:1" });
-    expect(findCardByRouteKey(cards, key!)?.title).toBe("A");
+    expect(key && findCardByRouteKey(cards, key)?.title).toBe("A");
   });
 
   it("finds runs by run_id", () => {
     const key = parseCardRoute("run", "r2");
-    expect(findCardByRouteKey(cards, key!)?.title).toBe("B");
+    expect(key && findCardByRouteKey(cards, key)?.title).toBe("B");
   });
 
   it("rejects unknown kinds", () => {

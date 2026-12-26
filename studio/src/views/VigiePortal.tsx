@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useLocation, useSearch } from "wouter";
 
 import { listEditorShares, type EditorShare } from "@/api/configEditor";
+import MfaGuidance from "@/components/shared/MfaGuidance";
 import { canEditConfigShares, hasOrgRole, hasRole, useAuth } from "@/auth/AuthContext";
 import { BrandWordmark, Button, Card, InlineBanner, Spinner } from "@/components/ui";
 import { ThemeToggle } from "@/components/ui/ThemeToggle";
@@ -45,9 +46,11 @@ export default function VigiePortal() {
         {selectable.length > 1 || (selectable.length === 1 && selectable[0]?.team_id !== activeTeamID) ? <label className="text-sm">Équipe <select aria-label="Équipe" disabled={switching} value={selectable.some(team => team.team_id === activeTeamID) ? activeTeamID ?? "" : ""} onChange={event => void switchTo(event.target.value)} className="rounded border border-border-control bg-surface-1 p-2">
           <option value="" disabled>Choisir une équipe</option>{selectable.map(team => <option key={team.team_id} value={team.team_id}>{team.team_name}</option>)}
         </select></label> : <span className="text-sm text-fg-muted">{activeTeam?.team_name}</span>}
+        <Button variant="secondary" size="sm" onClick={() => navigate("/account?tab=security")}>Sécurité</Button>
         <ThemeToggle /><Button variant="secondary" size="sm" onClick={() => void signOut()}>Se déconnecter</Button>
       </div>
     </header>
+    <MfaGuidance />
     <main className="mx-auto w-full max-w-4xl flex-1 space-y-8 px-4 py-8 sm:px-6 sm:py-10">
       {switchError && <InlineBanner tone="danger" title="Équipe inaccessible">{switchError}</InlineBanner>}
       {mismatch ? <InlineBanner tone="warning" title="Cette veille appartient à une autre équipe">

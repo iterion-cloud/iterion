@@ -124,12 +124,9 @@ concurrency:
 # the heavy jobs prefix it with `!cancelled()`, so they still run where the
 # gate skips (every event but push) or fails.
 #
-# `test-e2e` runs on every pull request that asked for CI (#4102): the
-# repository is public, hosted minutes cost nothing, and its four shards end
-# before `test-unit`'s, so they add no time to a run. Before that it was heavy,
-# and an e2e test a pull request added, or a product change broke, first ran
-# on `main`. It skips only the light push, through the inner half of the
-# literal above, its own:
+# `test-e2e` runs on every pull request that asked for CI (#4102). This
+# catches failures before a change reaches main. Only a light push skips
+# this layer, through the inner half of the literal above:
 #
 #   (github.event_name != 'push' || needs.heavy-gate.outputs.heavy != 'false')
 #
@@ -393,11 +390,13 @@ jobs:
     # merge queue. Every package still runs: `./...` minus e2e and
     # pkg/sandbox/kubernetes (each proved by its own leg), partitioned by
     # scripts/ci/testshards with the UNIT weights table, a pure function of the
-    # commit, so the three legs of one entry pick complementary sets. LPT seats
-    # the heaviest row (`bots`) on shard 0; the one-time steps — the freshness
-    # gate, gofmt, vet, the census and the live compile, ~5 min together — run
-    # on the LAST shard, away from it. Should the weights ever put them
-    # together, that shard still fits the ceiling.
+    # commit, so the three legs of one entry pick complementary sets.
+    # Go starts package tests in argument order. Start the heaviest package
+    # on each unit shard first and leave the rest in path order.
+    # Shard 2 checks freshness, gofmt and vet and takes the capability census.
+    # Shard 0 had the shortest unit job on 28 of 30 hosted runs sampled in
+    # #4518. It takes the live compile after its tests, keeping that work
+    # off the same runner as vet without delaying the start of any tests.
     # A Homebrew tap update skips this leg: the header says why, and `brand` verifies it.
     if: "${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) && !startsWith(github.event.pull_request.title, 'chore(brew): update tap to ') }}"
     # On the scale set: the namespace-bound package (pkg/sandbox/kubernetes,
@@ -661,13 +660,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          pkgs=$(go run -mod=vendor ./scripts/ci/testshards -n 3 -i ${{ matrix.shard }} -skip '^github\.com/iterion-cloud/iterion/(e2e|pkg/sandbox/kubernetes)$' -weights scripts/ci/test-shards-unit-weights.tsv)
+          pkgs=$(go run -mod=vendor ./scripts/ci/testshards -n 3 -i ${{ matrix.shard }} -skip '^github\.com/iterion-cloud/iterion/(e2e|pkg/sandbox/kubernetes)$' -weights scripts/ci/test-shards-unit-weights.tsv -longest-first)
           quarantine=$(go run -mod=vendor ./scripts/ci/testquarantine -list scripts/ci/test-quarantine.tsv -skip)
           echo "shard ${{ matrix.shard }} runs $(echo "$pkgs" | wc -w) packages"
           go test -mod=vendor -count=1 -timeout 1500s -skip "$quarantine" $pkgs
 
       - name: Live e2e compile check
-        if: matrix.shard == 2
+        if: matrix.shard == 0
         # Builds every -tags=live test in the repo and runs NONE of them
         # (`-run '^$'`). No credentials, no model call, no network — pure
         # compilation. The paid live layer would otherwise bit-rot green
@@ -687,25 +686,15 @@ jobs:
         run: go test -mod=vendor -tags live -count=1 -run '^$' ./...
 
   test-e2e:
-    # Partition top-level test families across four pods: the growing e2e
-    # package exceeded its 900s ceiling in one pod (#2911). Each rebuilds the studio
-    # frontend because `pkg/server/static/` is gitignored and embedded with
-    # `//go:embed all:static` — the e2e server boots against nothing without
-    # it, and artifact-sharing would serialize this job behind `studio`
-    # through the cache service ADR-105 measured at 1-3 MB/s. Feeds the
-    # required `test` aggregator.
+    # Two runners cover the former four partitions (#4704). Hashing modulo
+    # two pairs 0 with 2 and 1 with 3. This saves two Studio builds and two
+    # Go discovery runs. On GitHub-hosted runners the test and race
+    # verdicts compete for the same slots.
+    # Each runner builds Studio because the server embeds pkg/server/static.
     #
-    # UNDER -race (#3664): this is the package's only run, so the data-race
-    # detector proves it here, on the scale set, and race-shard leaves it out
-    # of its partition. The `test` aggregator speaks for it: a race this leg
-    # finds reddens `test`. -race needs cgo, which the scale set's image
-    # (ci/arc-runner) and ubuntu-latest both build with. The whole package
-    # ran under -race in 1468-1785 s (2026-11-23) on GitHub-hosted
-    # ubuntu-latest (race-shard, runs 45180564490 and 45186345093), not on
-    # ARC; the shards are hash-split and uneven (the heaviest holds about a
-    # third of the package). So each shard keeps race-shard's proven -race
-    # bounds, 2400 s per package and a 50-minute job, until ARC -race shard
-    # walls are measured.
+    # This is the only run of ./e2e under -race (#3664). A failing shard
+    # fails the required test verdict. Keep the 2400s package timeout and
+    # 50-minute job limit, including the cold build.
     # EVERY PULL REQUEST THAT ASKED (#4102): a pull request labelled `ci:run`
     # or `ci:full`, a bot's and a fork's run this leg; only a push inside the
     # heavy window skips it (#3737), and the debounced push, the nightly and a
@@ -719,7 +708,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        shard: [0, 1]
     env:
       CGO_ENABLED: "1"
     steps:
@@ -769,7 +758,7 @@ jobs:
           rm -rf ../pkg/server/static/assets ../pkg/server/static/index.html
           cp -r dist/* ../pkg/server/static/
 
-      - name: E2E tests (shard ${{ matrix.shard }} of 4)
+      - name: E2E tests (shard ${{ matrix.shard }} of 2)
         # Discovery includes Test, Example and Fuzz corpus names. Subtests
         # stay with their parent. All legs use one commit and Go's own
         # inventory; a discovery failure must stop before running any test.
@@ -783,7 +772,7 @@ jobs:
           set -euo pipefail
           # Discovery lists under -race, the build execution runs: a file
           # tagged `//go:build race` exists only in that variant.
-          pattern=$(GOFLAGS=-race go run -mod=vendor ./scripts/ci/testshards -tests ./e2e -n 4 -i ${{ matrix.shard }} -list-timeout 10m)
+          pattern=$(GOFLAGS=-race go run -mod=vendor ./scripts/ci/testshards -tests ./e2e -n 2 -i ${{ matrix.shard }} -list-timeout 10m)
           quarantine=$(go run -mod=vendor ./scripts/ci/testquarantine -list scripts/ci/test-quarantine.tsv -skip)
           go test -race -mod=vendor -count=1 -v -run "$pattern" -skip "$quarantine" -timeout 2400s ./e2e
 
@@ -1021,11 +1010,10 @@ jobs:
     # `$( )`: inline substitution loses the splitter's exit code, and an
     # empty-shard refusal would degrade into `go test` with no package
     # arguments. The weights table carries measured -race package durations;
-    # LPT packs the three shards to near-equal weight, and the three heaviest
-    # rows (bots, pkg/server, internal/fswatch) each lead one shard. The leg's
-    # wall is the larger of its heaviest package (bots, one sequential test
-    # binary) and its shard's load spread over the runner's parallel test
-    # slots; LPT balances the second, only splitting bots lowers the first.
+    # LPT balances the total weight. As in test-unit, start the heaviest
+    # package of each shard first so the runner can overlap its tests with
+    # the rest. Keep the others in path order so early build-heavy packages
+    # such as internal/ciguard still start promptly (#4530).
     #
     # -race REQUIRES cgo, so this leg overrides the repo-wide CGO_ENABLED=0;
     # the scale set's image (ci/arc-runner) and ubuntu-latest both ship gcc.
@@ -1120,7 +1108,7 @@ jobs:
         # (scripts/ci/test-quarantine.tsv) are skipped here and run nightly.
         run: |
           set -euo pipefail
-          pkgs=$(go run -mod=vendor ./scripts/ci/testshards -n 3 -i ${{ matrix.shard }} -skip '^github\.com/iterion-cloud/iterion/(e2e|pkg/sandbox/kubernetes)$' -weights scripts/ci/test-shards-weights.tsv)
+          pkgs=$(go run -mod=vendor ./scripts/ci/testshards -n 3 -i ${{ matrix.shard }} -skip '^github\.com/iterion-cloud/iterion/(e2e|pkg/sandbox/kubernetes)$' -weights scripts/ci/test-shards-weights.tsv -longest-first)
           quarantine=$(go run -mod=vendor ./scripts/ci/testquarantine -list scripts/ci/test-quarantine.tsv -skip)
           echo "shard ${{ matrix.shard }} runs $(echo "$pkgs" | wc -w) packages"
           go test -race -mod=vendor -count=1 -timeout 2400s -skip "$quarantine" $pkgs
@@ -1219,7 +1207,7 @@ jobs:
     needs: [heavy-gate]
     if: "${{ !cancelled() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) && ((github.event_name != 'pull_request' && (github.event_name != 'push' || needs.heavy-gate.outputs.heavy != 'false')) || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}"
     runs-on: ${{ (vars.CI_SELF_HOSTED == 'off' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || endsWith(github.event.pull_request.user.login, 'renovate[bot]') || github.event.pull_request.user.login == 'dependabot[bot]'))) && 'ubuntu-latest' || vars.CI_HEAVY_RUNNER || 'arc-runners' }}
-    # The sum of the inner `go test -timeout`s (20m + 15m + 5m + 5m + 3m + 5m,
+    # The sum of the inner `go test -timeout`s (15m + 15m + 10m + 5m + 3m + 5m,
     # and the subbot step's 5m) plus setup: a hang is named by go test's own
     # timeout, and
     # this ceiling only backstops the steps around it. At 15 it cut a green
@@ -1295,11 +1283,9 @@ jobs:
         env:
           ITERION_TEST_MONGO_URI: mongodb://localhost:27017/?replicaSet=rs0
         run: |
-          # This includes the complete server suite, which already exceeds
-          # five minutes without Mongo and reached the old 10m package budget
-          # with it under queue load (600.6s, #3390). The budget stays below
-          # the job's ceiling without shortening any test coverage.
-          go test -mod=vendor -count=1 -v -timeout 20m \
+          # Keep the server subpackages here. The root server package
+          # has its own Mongo selection below (#4538).
+          go test -mod=vendor -count=1 -v -timeout 15m \
             ./pkg/internal/storekit/... ./pkg/audit/... ./pkg/pat/... \
             ./pkg/connection/... \
             ./pkg/cloudsched/... ./pkg/auth/... \
@@ -1308,16 +1294,17 @@ jobs:
             ./pkg/runview/runstream/... ./pkg/cloud/orgsweep/... \
             ./pkg/usagecap/... ./pkg/dispatcher/boardmongo/... ./pkg/identity/... ./pkg/usernotify/... ./pkg/configshare/... \
             ./pkg/pluginsource/... ./pkg/assistantmission/... ./pkg/runwatch/... ./pkg/webhooks/... ./pkg/server/cloudpublisher/... \
-            ./pkg/forge/... ./pkg/trigger/... ./pkg/lease/... ./pkg/platformcfg/... ./pkg/server/... \
+            ./pkg/forge/... ./pkg/trigger/... ./pkg/lease/... ./pkg/platformcfg/... ./pkg/server/projects/... \
             ./pkg/connector/intake/... ./pkg/connector/poller/... ./pkg/migrate/...
           # The store harness runs alone on the replica set: its transactions
           # and change streams saturate a shared mongod, which starves the
           # suites beside it, so it carries its own budget.
           go test -mod=vendor -count=1 -v -timeout 15m ./pkg/store/mongo/...
-          # Exercise the public cloud coordinator against the durable outbox,
-          # including tenants that only subscribe to custom/run events.
-          go test -mod=vendor -count=1 -v -timeout 5m ./pkg/server/ \
-            -run '^TestRound3CloudCoordinatorBusHoldRecovery$'
+          # test-unit runs the full server suite with the quarantine filter.
+          # Keep the quarantined RunWS case here too (#4237). TestMongoServerSelection
+          # follows references through test helpers to catch new Mongo cases.
+          go test -mod=vendor -count=1 -v -timeout 10m ./pkg/server/ \
+            -run '^Test(.*Mongo.*|BotPublicationStanding|Dispatch(Regrant|TakenAct).*|Forge(Effect|Reauth|RepoCreate|SecurityRead).*|HumanLaunch.*|OAuth.*|Round3CloudCoordinatorBusHoldRecovery|ScopedRemovalConformance|SignOutEverywhere.*|StepUp.*|RunWS_LegacyParkErrorInTheSnapshot)$'
           # BuildSnapshot's run-origin matrix, the merge doors' expected
           # birth and the run listings' indexed window against the native
           # Mongo store. The `/...` form keeps pkg/runview visible to
@@ -1341,9 +1328,9 @@ jobs:
           # -run leaves the rest of it to `test`. The PSA-gated tests need
           # the local harness (task test:mongo:psa).
           go test -mod=vendor -count=1 -v -timeout 5m ./cmd/iterion/... \
-            -run '^(TestADeclaredAddressHeldInAnAccountsHistoryKeepsTheBoot|TestAnEarlierGrantsLateClearLeavesALaterGrantsMark|TestAKeyReplacedOutrightUnderARolloutKeepsTheDeclaredAdmin|TestAKeyReplacedOutrightWithARecreateRolloutLosesNoNewPassword|TestAMistypedKeyIDIsRecoveredWithTheDocumentedRing|TestAPendingAdminWithNoPasswordIsReissuedOnEveryStore|TestAPodThatLostTheCreationReconcilesTheAdmin|TestAPodThatLostTheTemporaryCreationPrintsTheAccountsPassword|TestAReissueAtBootClearsTheLockout|TestARotationAppliesWhateverInstantASignInLands|TestARotationRacingASignInsRewriteApplies|TestReplacingALostKeyTakesANewID|TestTheBootstrapReconcileRevokesWhatAClaimedAccountMinted|TestTheDocumentedRotationEndsTheIntrudersSSOLinks|TestTheHistoryHeldAddressRecoverySequence|TestTheLostKeyIsReadBackFromARunningPodFirst|TestTheReconcileLeavesNoPasswordlessAccountWithoutItsSignUpIdentity|TestTwoPodsCreatingTheDeclaredAdminAtOnceBothBoot)$'
+            -run '^(TestADeclaredAddressHeldInAnAccountsHistoryKeepsTheBoot|TestAnEarlierGrantsLateClearLeavesALaterGrantsMark|TestAKeyReplacedOutrightUnderARolloutKeepsTheDeclaredAdmin|TestAKeyReplacedOutrightWithARecreateRolloutLosesNoNewPassword|TestAMistypedKeyIDIsRecoveredWithTheDocumentedRing|TestAPendingAdminWithNoPasswordIsReissuedOnEveryStore|TestAPodThatLostTheCreationReconcilesTheAdmin|TestAPodThatLostTheTemporaryCreationReissuesWithoutLogging|TestAReissueAtBootClearsTheLockout|TestARotationAppliesWhateverInstantASignInLands|TestARotationRacingASignInsRewriteApplies|TestReplacingALostKeyTakesANewID|TestTheBootstrapReconcileRevokesWhatAClaimedAccountMinted|TestTheDocumentedRotationEndsTheIntrudersSSOLinks|TestTheHistoryHeldAddressRecoverySequence|TestTheLostKeyIsReadBackFromARunningPodFirst|TestTheReconcileLeavesNoPasswordlessAccountWithoutItsSignUpIdentity|TestTwoPodsCreatingTheDeclaredAdminAtOnceBothBoot)$'
 
-      - name: Subbot lease Mongo and NATS witness
+      - name: Run birth, subbot lease and ACP recovery with Mongo and NATS
         env:
           ITERION_TEST_MONGO_URI: mongodb://localhost:27017/?replicaSet=rs0
           ITERION_TEST_NATS_URI: nats://localhost:4222
@@ -1368,8 +1355,10 @@ jobs:
             echo 'Owned NATS fixture failed to start' >&2
             exit 1
           fi
+          # The store suite already ran the filesystem and Mongo-only
+          # ACP cases. Select just the JetStream subtests for those roots.
           go test -mod=vendor -count=1 -v -timeout 5m ./pkg/store/mongo \
-            -run '^TestSubbotLeaseMongoNATS$'
+            -run '^(TestSubbotLeaseMongoNATS|TestRunBirthMongoNATS)$|^(TestACPResumeAcrossRunners|TestACPCrashBeforeCheckpoint)$/^mongo-jetstream$'
 
       - name: Mongo diagnostics on failure
         # A harness failure that reads "ReplicaSetNoPrimary" AFTER the
@@ -1440,10 +1429,13 @@ jobs:
         # gated on this URI — a NATS-only test that no job runs is a
         # test that cannot fail. Keep in sync with:
         #   grep -rl ITERION_TEST_NATS_URI --include='*_test.go' pkg/
+        # The whole pkg/runner suite runs here, cold, in about four minutes
+        # on a hosted runner. The 10-minute budget keeps the twofold margin
+        # the Mongo steps keep, inside the job's 15 minutes.
         env:
           ITERION_TEST_NATS_URI: nats://localhost:4222
         run: |
-          go test -mod=vendor -count=1 -v -timeout 5m ./pkg/runner/... ./pkg/queue/...
+          go test -mod=vendor -count=1 -v -timeout 10m ./pkg/runner/... ./pkg/queue/...
 
   cloud-e2e:
     # Advisory: not a required check, so it cannot block a merge — see the

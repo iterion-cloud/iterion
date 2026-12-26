@@ -24,7 +24,6 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -360,18 +359,11 @@ func plainHost(host string) bool {
 // GIT_CONFIG_COUNT list after these entries, numbered from 0. Appended
 // after the inherited environment, they win.
 func HostIsolation() (env []string, cleanup func(), err error) {
-	home, err := os.MkdirTemp("", "iterion-git-home-")
+	env, cleanup, err = gitlib.ScratchHomeEnv()
 	if err != nil {
-		return nil, nil, fmt.Errorf("gitproxy: create an empty HOME for git: %w", err)
+		return nil, nil, fmt.Errorf("gitproxy: %w", err)
 	}
-	env = append([]string{
-		"HOME=" + home,
-		"XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
-		"GIT_TERMINAL_PROMPT=0",
-		"GIT_ASKPASS=",
-		"SSH_ASKPASS=",
-	}, gitlib.NoHostConfigEnv()...)
-	return env, func() { _ = os.RemoveAll(home) }, nil
+	return append(env, gitlib.NoHostConfigEnv()...), cleanup, nil
 }
 
 // Env is the environment that routes a git subprocess, and every helper it

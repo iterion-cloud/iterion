@@ -76,6 +76,30 @@ writer fence of the header (`requireRunJSONStorage`): a `run.json` that claims a
 data protocol is parsed strictly and a protocol-1 run is refused before the
 tombstone or the reap, unless its marker already decided the deletion and the
 build stores protocol 1; one that claims none keeps every shape the format accepts.
+The decided-only delete (`store.DecidedRunDeleter`, entered by
+`store.FinishDecidedDeletion` from the delete authorities a refused read door
+turned away) finishes a deletion whose marker or tombstone still stands and
+plants none: it refuses a missing marker or a live run with `ErrRunNotFound`
+before any write, so a successor born after a prune survives, reports a
+finished removal, and answers a complete tombstone as nothing to do.
+On Mongo the sweep of a pending cleanup is claimed in the transaction that
+decides it, one call at a time: a call that meets a live claim sweeps
+nothing and answers `store.ErrRunDeletionHeld` — the decided-only delete
+and a plain or bound `DeleteRun` alike; `DELETE /api/runs/{id}` answers
+409 — so a second call never sweeps beside the holder to outlive its
+completion and empty a successor's objects, nor reports a deletion whose
+objects stand. The org purge lists a tombstone whose cleanup is pending
+(`ListRunIDsForPurge`) until a pass finishes it: a held or failing cleanup
+withholds every pass, named (`ForceSweep` passes it, logged), and the runs
+row that alone attributes the objects stays. The decided-only delete keeps
+its claim while it sweeps; a call that took a claim gives it back when its
+sweep fails or its caller goes away, and a holder that learns its claim is
+no longer its own has the context of its sweep cancelled and completes
+nothing. A claim no call kept for five minutes is taken over by the next
+call; the held answer names that instant. The call that plants a tombstone
+claims nothing: a retry beside its sweep claims the cleanup, loses the
+claim at the planter's completion and answers the complete tombstone's
+nothing-to-do.
 
 Mongo compares the binding at each read. `SaveRun`, the child-record
 transactions, the merge doors and `DeleteRun`'s transaction write
@@ -132,7 +156,18 @@ message is added: older studios, runners and CLIs see the same wire.
 - A merge's forge token (`forgeTokenForRun`) is opened for the record the bound
   load returned, under no birth condition. Mongo's delete releases
   credential-slot holders by run ID across tenants (`credSlots.UpdateMany`, by
-  design), only under the bound run's pending tombstone.
+  design), only under the run's pending tombstone (a bound delete's, or the
+  decided-only delete finishing one).
+- Mongo's cleanup claims are leases on each writer's clock: a sweep that goes
+  five minutes without keeping its claim (a plain `DeleteRun` keeps none, a
+  stalled holder cannot) runs beside the call that takes it over, and a retry
+  beside a planter's sweep runs to its next keeping (a minute) past the
+  planter's completion. A prune that reaps the tombstone meanwhile exposes a
+  successor born under the ID to that sweep.
+- With auth on, `scopeRunByID` answers 404 to a run its read finds deleted,
+  before `handleDeleteRun` runs: a retried `DELETE /api/runs/{id}` leaves a
+  stopped deletion as it stood. The handler's decided finish (204, or 409 on
+  a held cleanup) is met under DisableAuth.
 - Effects outside the run store — git between the bound load and the CAS, the
   workspace file write, model calls, forge pushes: the bound load guarantees
   the record they derive from, not the files they touch.
@@ -148,8 +183,9 @@ message is added: older studios, runners and CLIs see the same wire.
   socket's origin right after `originHolds`, under DisableAuth's dev identity
   as under a credential: its read door binds only the header it observes.
 - A bound delete racing another delete of its run answers 204 on Mongo (the
-  tombstone keeps the birth: the idempotent success) and 409 on the filesystem
-  (`ErrRunDeleted`); neither reaches another run.
+  tombstone keeps the birth: the idempotent success; 409 while another call
+  holds its cleanup) and 409 on the filesystem (`ErrRunDeleted`); neither
+  reaches another run.
 - An interaction answer's auto-resume sends no answers, which
   `validateResumable` refuses for a run paused on a human: that resume does not
   run, expected or not.

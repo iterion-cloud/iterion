@@ -258,6 +258,7 @@ func TestTheDryRunsAdmissionReadsARouteItsOwnProgramAnswers(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			route := tc.route
 			if route == "" {
 				route = "{{vars.fb}}"
@@ -270,6 +271,9 @@ func TestTheDryRunsAdmissionReadsARouteItsOwnProgramAnswers(t *testing.T) {
 			r, err := Run(context.Background(), wf, Options{})
 			if err != nil {
 				t.Fatalf("Run: %v", err)
+			}
+			if r.timedOut() {
+				t.Fatal("dry run timed out before the admission verdict")
 			}
 			var reasons []string
 			for _, p := range r.Passes {

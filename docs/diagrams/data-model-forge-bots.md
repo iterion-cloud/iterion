@@ -131,11 +131,27 @@ erDiagram
         string _id PK "org|<team id>|<YYYY-MM> or wh|<team id>|<webhook id>|<YYYY-MM>"
         int count
     }
+    webhook_issue_labels {
+        string _id PK "tenant, webhook, project path and subject, each length-prefixed"
+        string tenant_id FK "teams._id"
+        string webhook_id FK "webhook_configs._id"
+        string project_path
+        string subject_id "issue:<n>"
+        array labels "the issue's label set at its last delivery - within one second, every label that second's events showed; sorted"
+        datetime issue_updated_at "the FORGE's own stamp of the issue - the ordering key, zero when absent or too far ahead of the server"
+        datetime seen_at
+        object seen "what the last event made the issue gain - added labels, and whether that could be told"
+        object change "the last label change judged - its added labels and the hash of its body, which names its replay"
+        object second "the ledger of issue_updated_at's second - the set it started from and whether that is known, the labels its changes were credited with, those of its start shown gone, whether it holds the opening"
+        int rev "the record's revision - a write names the one its event was judged against"
+    }
     webhook_configs ||--o{ webhook_deliveries : "webhook_id"
     webhook_configs ||--o{ webhook_deferred_launches : "webhook_id"
+    webhook_configs ||--o{ webhook_issue_labels : "webhook_id"
     webhook_configs |o..o{ webhook_quotas : "_id - its webhook segment, in the wh| key shape only"
     teams ||--o{ webhook_deliveries : "tenant_id"
     teams ||--o{ webhook_deferred_launches : "tenant_id"
+    teams ||--o{ webhook_issue_labels : "tenant_id"
     teams ||..o{ webhook_quotas : "_id - its team segment, in both key shapes"
     webhook_deliveries }o--o| runs : "run_id"
     webhook_deferred_launches }o..o{ runs : "no field: the sweep launches each target as the handler would have"
@@ -143,12 +159,22 @@ erDiagram
 
 - The `org|` prefix of a quota row names a key shape, not an `orgs` document: the segment is the webhook config's `tenant_id`, a TEAM.
 - The debounce row's `_id` IS the subject key, so one push volley costs one review.
+- The label memory's `_id` IS its key — tenant, webhook, project path and issue — so an issue a webhook has seen holds ONE document, replaced only by a delivery the forge stamped no earlier than the one remembered. It feeds the issue-label trigger of the forges that report a label change as a whole label set (Forgejo, Gitea, [ADR-192](../adr/192-a-forge-that-reports-label-changes-as-a-set-joins-the-issue-lane-through-a-label-memory.md)); it never expires on its own and goes with its team's purge.
 - Only `accepted`, `launched` and a post-insert `launch_error` occupy the lane's key: the refusal statuses — `invalid`, `filtered`, and a `launch_error` the launch gate denied before the insert — are filed under a random uuid.
 
 ## Block 3 — bot-definition tiers and team extensions
 
+Publishing or removing a bot touches a shared counter in the same transaction.
+Team and platform writes for the same normalized name must contend even when
+the other tier has no row yet. Unrelated names can share a bucket safely.
+The counter stores neither a name nor a tenant identifier.
+
 ```mermaid
 erDiagram
+    bot_source_publication_fences {
+        long _id PK "bucket shared by normalized names across tiers"
+        long touch "incremented in the publication transaction"
+    }
     bot_sources {
         string _id PK
         string tenant_id FK "a team id, or the platform: sentinel"
@@ -267,7 +293,9 @@ erDiagram
 | `webhook_configs` | `pkg/webhooks` | `Config` | `tenant_id` — a team id | `token_hash_unique`; `tenant_created`; no TTL | `none (cloud-only)` |
 | `webhook_deliveries` | `pkg/webhooks` | `Delivery` | `tenant_id` — a team id | `idempotency_unique` on the key ALONE; TTL `deliveries_ttl` on `received_at`, 90 days | `none (cloud-only)` |
 | `webhook_deferred_launches` | `pkg/webhooks` | `DeferredLaunch` | `tenant_id`, and the first `_id` segment — a team id | none unique; `deferred_fire_at`; TTL `deferred_ttl` on `created_at`, 7 days | `none (cloud-only)` |
+| `webhook_issue_labels` | `pkg/webhooks` | `IssueLabels` | `tenant_id` — a team id, and the first length-prefixed `_id` segment | `_id` alone; no other index, no TTL | `none (cloud-only)` |
 | `webhook_quotas` | `pkg/webhooks` | none — `MongoCounter` writes `{_id, count}` | none — the team is an `_id` segment | none declared, no TTL | `none (cloud-only)` |
+| `bot_source_publication_fences` | `pkg/botsource` | BSON counter | shared across tenants | `_id` only | memory transaction lock |
 | `bot_sources` | `pkg/botsource` | `BotSource` | `tenant_id` — a team id, or `platform:` | `tenant_slug_unique` on `(tenant_id, slug)` | `memory-only` |
 | `bot_source_versions` | `pkg/botsource` | `BotSource`, `_id` rewritten to `<row id>:<version>` | `tenant_id` — a team id, or `platform:` | none unique; TTL `created_at_ttl`, 30 days | `memory-only` |
 | `plugin_sources` | `pkg/pluginsource` | `PluginSource` | `tenant_id` — a team id | `tenant_name_unique` on `(tenant_id, name)`; `tenant_enabled` | `none (cloud-only)` |

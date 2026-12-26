@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"time"
@@ -90,7 +91,16 @@ func (s *Server) handleCreateOrgSSODomain(w http.ResponseWriter, r *http.Request
 		ID: uuid.NewString(), TenantID: teamID, Domain: domain, Token: token,
 		CreatedBy: id.UserID, CreatedAt: time.Now().UTC(),
 	}
-	if err := s.orgDomains.Create(store.WithTenant(r.Context(), teamID), d); err != nil {
+	replayed, err := s.memberMutation(r.Context(), auth.GrantChange{Kind: "create_domain", OrgID: orgID, OrgOnly: true, TeamID: teamID, BindingFields: []string{d.Domain}}, func(tx context.Context) error { return s.orgDomains.Create(store.WithTenant(tx, teamID), d) })
+	if replayed && err == nil {
+		actDone(w, r)
+		return
+	}
+	if err != nil {
+		if isGrantRefusal(err) {
+			s.authError(w, r, err)
+			return
+		}
 		if err == orgsso.ErrDomainExists {
 			httpError(w, http.StatusConflict, "domain already claimed for this org")
 			return
@@ -130,7 +140,16 @@ func (s *Server) handleVerifyOrgSSODomain(w http.ResponseWriter, r *http.Request
 	}
 	now := time.Now().UTC()
 	d.VerifiedAt = &now
-	if err := s.orgDomains.Update(ctx, d); err != nil {
+	replayed, err := s.memberMutation(r.Context(), auth.GrantChange{Kind: "update_domain", OrgID: orgID, OrgOnly: true, TeamID: teamID, BindingFields: []string{d.ID, d.Domain}}, func(tx context.Context) error { return s.orgDomains.Update(store.WithTenant(tx, teamID), d) })
+	if replayed && err == nil {
+		actDone(w, r)
+		return
+	}
+	if err != nil {
+		if isGrantRefusal(err) {
+			s.authError(w, r, err)
+			return
+		}
 		httpError(w, http.StatusInternalServerError, "persist verification: %v", err)
 		return
 	}
@@ -156,7 +175,16 @@ func (s *Server) handleDeleteOrgSSODomain(w http.ResponseWriter, r *http.Request
 		httpError(w, http.StatusNotFound, "domain not found")
 		return
 	}
-	if err := s.orgDomains.Delete(ctx, domainID); err != nil {
+	replayed, err := s.memberMutation(r.Context(), auth.GrantChange{Kind: "delete_domain", OrgID: orgID, OrgOnly: true, TeamID: teamID, BindingFields: []string{domainID}}, func(tx context.Context) error { return s.orgDomains.Delete(store.WithTenant(tx, teamID), domainID) })
+	if replayed && err == nil {
+		actDone(w, r)
+		return
+	}
+	if err != nil {
+		if isGrantRefusal(err) {
+			s.authError(w, r, err)
+			return
+		}
 		httpError(w, http.StatusInternalServerError, "delete domain: %v", err)
 		return
 	}

@@ -153,6 +153,12 @@ type ProviderResolution struct {
 	// primary route that nothing in its bundle funds can only die at the
 	// runner. Sorted, deduplicated.
 	DecidedPrimary map[string][]string
+	// ACPSites lists decided routes that require a vendor API key.
+	// Other sites of the same provider may still use a subscription.
+	ACPSites map[string][]string `json:",omitempty"`
+	// ACPHintSites are decided primary chains whose every eligible step
+	// would override the provider already fixed by the ACP profile.
+	ACPHintSites []string `json:",omitempty"`
 	// Unreadable lists the routes the walk could not read while an
 	// allowlist was in force — a `{{vars.*}}` or empty-`${…}` field, a
 	// prefix-less model, a hint outside the vocabulary, a model-calling
@@ -360,8 +366,10 @@ func EffectiveProviders(v RouteView, known map[string]bool) ProviderResolution {
 				}
 				// The `when:` gate joins the reading (ADR-129 §4): a route
 				// the run's own vars deactivate is not a path the run may
-				// take. The view's posture keeps what it cannot answer.
-				if !FallbackWhenActive(gateVars, n.NodeID(), fb, nil) {
+				// take, read under the view's contract, the mode dispatch
+				// reads it in. The view's posture keeps what it cannot
+				// answer.
+				if !FallbackWhenActive(gateVars, v.Values, n.NodeID(), fb, nil) {
 					continue
 				}
 				acc.backend, acc.backendLate = nodeBackend, nodeBackendLate
@@ -490,6 +498,8 @@ type providerAccumulator struct {
 	forbiddenPrimary map[string][]string
 	// decidedPrimary collects ProviderResolution.DecidedPrimary at endRoute.
 	decidedPrimary map[string][]string
+	acpSites       map[string][]string
+	acpHintSites   map[string]bool
 	unreadable     []UnreadableRoute
 	// route is the route being read (beginRoute/endRoute): its outside
 	// hints, whether an allowed one served, and the wire-default reads it
@@ -600,6 +610,8 @@ func (a *providerAccumulator) result() ProviderResolution {
 		res.WireDefaultSites[site] = append([]string{}, sortedSiteSet(slots)...)
 	}
 	res.DecidedPrimary = sortedDedupSites(a.decidedPrimary)
+	res.ACPSites = sortedDedupSites(a.acpSites)
+	res.ACPHintSites = sortedSiteSet(a.acpHintSites)
 	sort.Strings(res.Providers)
 	sort.Strings(res.Unknown)
 	sort.Strings(res.EnvFunded)
@@ -878,6 +890,26 @@ func (a *providerAccumulator) resolveNode(node ir.Node, fields *ir.LLMFields, ov
 	prov := a.field(ov.Provider)
 	chain := a.field(fields.Provider)
 	m := a.field(mdl)
+	// Dispatch collapses a provider override to its own parsed chain.
+	// An explicit auto step has NO hint. With one literal ACP model
+	// its slot is just as decided as it is without a provider field,
+	// including when the step supplies the model itself.
+	selected := chain
+	if strings.TrimSpace(ov.Provider) != "" {
+		selected = prov
+	}
+	if (a.backend == "" || a.backend == delegate.BackendClaw) && !a.backendLate && !readLate(selected) {
+		if steps := parseProviderChain(selected); len(steps) == 1 && steps[0].Provider == "" {
+			spec := steps[0].Model
+			if spec == "" {
+				spec = m
+			}
+			if !readLate(spec) && modelroute.Parse(strings.TrimSpace(spec)).ACPProvider() != "" {
+				a.prefixOrWiden(spec)
+				return
+			}
+		}
+	}
 	// The fields dispatch reads, and only those: a provider override
 	// collapses the node's own `provider:` chain (chainReading.providerField),
 	// so the chain's text — an env dial, an undecided var — decides nothing
@@ -1135,15 +1167,25 @@ func (a *providerAccumulator) chainDecides(raw, mdl string, stepModels bool) boo
 		raw   bool
 	}
 	read := map[slotRead]bool{}
+	allACP := true
 	for _, s := range steps {
 		if len(a.allowed) > 0 && !a.allowed[s.hint] {
 			continue
 		}
 		m, rawGateway := stepRoute(s)
+		allACP = allACP && modelroute.Parse(strings.TrimSpace(m)).Provider == modelroute.ACP
 		if r := (slotRead{m, rawGateway}); !read[r] {
 			read[r] = true
 			a.prefixSlotForClaw(m, rawGateway)
 		}
+	}
+	// A hint cannot fund a pinned ACP model, even when it names the
+	// same vendor. Keep mixed chains and the runner's late dials open.
+	if len(read) > 0 && allACP && !unresolved && a.route != nil && a.route.primary && !a.route.deferred && !a.backendLate && !SupervisorSite(a.site) {
+		if a.acpHintSites == nil {
+			a.acpHintSites = map[string]bool{}
+		}
+		a.acpHintSites[a.site] = true
 	}
 	return true
 }
@@ -1211,6 +1253,14 @@ func (a *providerAccumulator) prefixOrWidenRead(mdl string, rawGateway bool) {
 			return
 		}
 		a.hint(p)
+		if (a.backend == "" || a.backend == delegate.BackendClaw) && a.route != nil && !a.route.deferred && !a.backendLate &&
+			modelroute.Parse(strings.TrimSpace(mdl)).ACPProvider() == p && a.known[p] && (len(a.allowed) == 0 || a.allowed[p]) {
+			if a.acpSites == nil {
+				a.acpSites = map[string][]string{}
+			}
+			a.acpSites[p] = appendSite(a.acpSites[p], a.site)
+			a.forfaitFirst[p] = false
+		}
 		return
 	}
 	// A spec that names nothing — no provider hint, no prefix, no GLM
@@ -1355,7 +1405,11 @@ func chainSteps(raw string) (steps []providerStep, unresolved bool) {
 // providerFromModelPrefix extracts the provider half of a
 // `provider/model` string (env refs expanded), or "" when there is none.
 func providerFromModelPrefix(model string) string {
-	prov, _, cut := strings.Cut(strings.TrimSpace(ir.ExpandEnvWithDefault(model)), "/")
+	spec := strings.TrimSpace(ir.ExpandEnvWithDefault(model))
+	if slot := modelroute.Parse(spec).ACPProvider(); slot != "" {
+		return slot
+	}
+	prov, _, cut := strings.Cut(spec, "/")
 	// A `{{vars.…}}` prefix resolves at dispatch, with the run's vars this
 	// walk does not have: no hint to read, the route defers.
 	if !cut || strings.Contains(prov, "{{") {

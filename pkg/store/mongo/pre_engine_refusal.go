@@ -26,6 +26,8 @@ func (s *Store) RecordPreEngineRefusal(ctx context.Context, id string, q store.P
 		attempts = append(attempts, bson.M{"queued_at": bson.M{"$lte": q.PublishedAt}})
 	}
 	filter := notDeleted(withTenantFilter(ctx, bson.M{"_id": id, "status": bson.M{"$in": store.PreEngineRefusalFromStatuses(q)}, "$or": attempts}))
+	// An owner may have armed an effect since this delivery's pickup.
+	requireNoModelEffects(filter)
 	if !applyExactQueuedAt(filter, q.ExactQueuedAt) {
 		return store.PreEngineRefusalResult{}, nil
 	}

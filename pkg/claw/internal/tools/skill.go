@@ -1,8 +1,11 @@
 package tools
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -10,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/iterion-cloud/iterion/pkg/claw/internal/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/strutil"
 	"gopkg.in/yaml.v3"
 )
 
@@ -151,7 +155,10 @@ func executeSkillResolved(input map[string]any, res SkillResolution, invokedByUs
 		return "", nil, fmt.Errorf("skill: cannot read skill file %s: %v", res.Path, err)
 	}
 
-	front, body, hasFront := parseSkill(content)
+	front, body, hasFront, err := parseSkill(content)
+	if err != nil {
+		return "", nil, fmt.Errorf("skill %q: %s: %w", res.CanonicalName, res.Path, err)
+	}
 
 	description := front.Description
 	if description == "" {
@@ -332,39 +339,204 @@ func splitSkillName(name string) (plugin, skill string, namespaced bool) {
 }
 
 // parseSkill extracts the YAML frontmatter (if present) and returns the body.
-// If the file does not begin with "---\n", the entire content is treated as
-// the body and the returned frontmatter is the zero value.
-// On malformed YAML, it silently falls back to the legacy mode.
-func parseSkill(content []byte) (SkillFrontmatter, string, bool) {
+// If the file's first line, past a leading UTF-8 byte order mark, is not a
+// delimiter line — "---" then optional spaces, tabs or a carriage return —
+// the entire content is treated as the body and the returned frontmatter is
+// the zero value. The mark and the trailing blanks are the file's encoding
+// and an editor's leftovers, not its text: read as text, a SKILL.md saved
+// with either loses its `disable-model-invocation:` guard and hands its
+// header to the model as prompt.
+// A Markdown paragraph or list between horizontal rules remains body
+// text. Malformed YAML and invalid invocation flags refuse the skill on
+// every path, just like repeated header keys.
+func parseSkill(content []byte) (SkillFrontmatter, string, bool, error) {
 	text := string(content)
-	hasMarker := strings.HasPrefix(text, "---\n") || strings.HasPrefix(text, "---\r\n")
-	if !hasMarker {
-		return SkillFrontmatter{}, text, false
+	unmarked := strings.TrimPrefix(text, "\ufeff")
+	first, rest, found := strings.Cut(unmarked, "\n")
+	if !found || strings.TrimRight(first, " \t\r") != "---" {
+		return SkillFrontmatter{}, text, false, nil
 	}
 
-	rest := text[strings.Index(text, "\n")+1:]
 	// Find a "\n---" sequence where the closing marker is followed by
-	// end-of-line or end-of-file — a literal "---" on its own line, not
-	// "---foo" or "----".
+	// optional blanks then end-of-line or end-of-file — a "---" on its own
+	// line, not "---foo" or "----".
 	endIdx, after := findClosingDelimiter(rest)
 	if endIdx < 0 {
-		return SkillFrontmatter{}, text, false
+		return SkillFrontmatter{}, text, false, nil
 	}
 
 	yamlBlock := rest[:endIdx]
 	body := rest[after:]
 	body = strings.TrimPrefix(body, "\n")
 
-	var front SkillFrontmatter
-	if err := yaml.Unmarshal([]byte(yamlBlock), &front); err != nil {
-		return SkillFrontmatter{}, text, false
+	front, ok, err := decodeSkillHeader([]byte(yamlBlock))
+	if err != nil {
+		return SkillFrontmatter{}, "", false, err
 	}
-	return front, body, true
+	if !ok {
+		return SkillFrontmatter{}, text, false, nil
+	}
+	return front, body, true, nil
 }
 
-// findClosingDelimiter scans rest for the next "---" line. Returns the
-// index where the YAML block ends (exclusive) and the index where the body
-// begins. Returns -1, -1 if no such line exists.
+// decodeSkillHeader reads one YAML document. Never fall back to a legacy
+// skill on malformed input: that would drop the invocation guard and put
+// the header in the prompt. Keep the error independent of the YAML values
+// since it also reaches the caller and the installer warning.
+func decodeSkillHeader(block []byte) (SkillFrontmatter, bool, error) {
+	var front SkillFrontmatter
+	var doc yaml.Node
+	dec := yaml.NewDecoder(bytes.NewReader(block))
+	if err := dec.Decode(&doc); err == io.EOF {
+		return front, true, nil // blank or comment-only
+	} else if err != nil {
+		return front, false, errors.New("SKILL.md header: invalid YAML")
+	}
+	if err := dec.Decode(new(yaml.Node)); err != io.EOF {
+		return front, false, errors.New("SKILL.md header: invalid YAML, expected one document")
+	}
+	root := doc.Content[0]
+	if err := validateSkillTags(root); err != nil {
+		return front, false, err
+	}
+	if root.Kind != yaml.MappingNode {
+		return front, root.Decode(&front) == nil, nil
+	}
+	if err := prepareSkillHeader(root, map[*yaml.Node]bool{}); err != nil {
+		return front, false, err
+	}
+	// A mismatched optional field such as argument-hint: [issue-number]
+	// produces a partial decode. Keep the other fields, including the
+	// independently validated invocation guard.
+	var mismatch *yaml.TypeError
+	if err := root.Decode(&front); err != nil && !errors.As(err, &mismatch) {
+		return SkillFrontmatter{}, false, errors.New("SKILL.md header: invalid YAML mapping")
+	}
+	return front, true, nil
+}
+
+// yaml.v3 checks explicit scalar tags only when decoding their values.
+// Check them before treating a paragraph as Markdown or splitting a tool
+// scalar into strings. Walk the syntax tree once, without following aliases.
+func validateSkillTags(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode && n.Style&yaml.TaggedStyle != 0 {
+		var value any
+		if err := n.Decode(&value); err != nil {
+			return fmt.Errorf("SKILL.md header: invalid YAML tag at line %d", n.Line)
+		}
+	}
+	for _, child := range n.Content {
+		if err := validateSkillTags(child); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// prepareSkillHeader checks keys and invocation flags and normalizes
+// allowed-tools before decoding. Keys compare by their decoded name: a scalar's
+// text, an alias's target text (`*k:` repeats the key `k` anchors). The
+// mappings a merge key (`<<`) brings in are checked too, each on its own:
+// a repeated key in one of them makes yaml.v3 drop that whole merge, which
+// would drop a `disable-model-invocation: true` it carries. A key of the
+// mapping and the same key brought in by a merge is not a repetition: the
+// mapping's own key wins, YAML's merge rule. seen marks the mappings
+// already checked, so an anchor merged many times is walked once.
+func prepareSkillHeader(mapping *yaml.Node, seen map[*yaml.Node]bool) error {
+	if seen[mapping] {
+		return nil
+	}
+	seen[mapping] = true
+	lines := map[string]int{}
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		key, value := mapping.Content[i], mapping.Content[i+1]
+		var name string
+		if err := key.Decode(&name); err != nil {
+			return fmt.Errorf("SKILL.md header: invalid YAML key at line %d", key.Line)
+		}
+		if line, repeated := lines[name]; repeated {
+			return fmt.Errorf("SKILL.md header: line %d: key %q already defined at line %d", key.Line, name, line)
+		}
+		lines[name] = key.Line
+		// yaml.v3 checks raw (kind, value) pairs before decoding any
+		// field. Reusing an anchor name for two different keys can
+		// otherwise discard the whole mapping, including the guard.
+		if key.Kind == yaml.AliasNode || key.Value != name {
+			mapping.Content[i] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: name, Line: key.Line, Column: key.Column}
+		}
+		switch {
+		case isSkillMergeKey(key):
+			for _, source := range skillMergeSources(value) {
+				if err := prepareSkillHeader(source, seen); err != nil {
+					return err
+				}
+			}
+		case name == "disable-model-invocation":
+			var flag bool
+			if value.ShortTag() != "!!bool" || value.Decode(&flag) != nil {
+				return fmt.Errorf("SKILL.md header: line %d: disable-model-invocation must be a YAML boolean", key.Line)
+			}
+		case name == "allowed-tools":
+			mapping.Content[i+1] = skillToolListNode(value)
+		}
+	}
+	return nil
+}
+
+// isSkillMergeKey reports whether key is a YAML merge key — the test
+// yaml.v3 applies (decode.go isMerge): a `<<` scalar, untagged or tagged
+// `!!merge`. A quoted `"<<"` is a plain key.
+func isSkillMergeKey(key *yaml.Node) bool {
+	return key.Kind == yaml.ScalarNode && key.Value == "<<" &&
+		(key.Tag == "" || key.Tag == "!" || key.ShortTag() == "!!merge")
+}
+
+// skillMergeSources returns the mappings a merge key's value brings in: a
+// mapping, an alias of one, or a list of those. Any other shape brings in
+// none here; yaml.v3 refuses it on decode.
+func skillMergeSources(value *yaml.Node) []*yaml.Node {
+	var out []*yaml.Node
+	add := func(n *yaml.Node) {
+		if n.Kind == yaml.AliasNode && n.Alias != nil {
+			n = n.Alias
+		}
+		if n.Kind == yaml.MappingNode {
+			out = append(out, n)
+		}
+	}
+	if value.Kind == yaml.SequenceNode {
+		for _, n := range value.Content {
+			add(n)
+		}
+		return out
+	}
+	add(value)
+	return out
+}
+
+// skillToolListNode returns an `allowed-tools` value as the list it names.
+// A scalar, an alias of one included, becomes one sequence entry per tool
+// (strutil.SplitToolEntries). A list, a null and any other shape are returned as
+// they are.
+func skillToolListNode(value *yaml.Node) *yaml.Node {
+	scalar := value
+	if scalar.Kind == yaml.AliasNode && scalar.Alias != nil {
+		scalar = scalar.Alias
+	}
+	if scalar.Kind != yaml.ScalarNode || scalar.ShortTag() == "!!null" {
+		return value
+	}
+	list := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Line: scalar.Line, Column: scalar.Column}
+	for _, entry := range strutil.SplitToolEntries(scalar.Value) {
+		list.Content = append(list.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: entry})
+	}
+	return list
+}
+
+// findClosingDelimiter scans rest for the next "---" line, which may end
+// in spaces, tabs or a carriage return. Returns the index where the YAML
+// block ends (exclusive) and the index where the body begins, past the
+// line's "\n". Returns -1, -1 if no such line exists.
 func findClosingDelimiter(rest string) (yamlEnd, bodyStart int) {
 	for i := 0; i+4 <= len(rest); {
 		idx := strings.Index(rest[i:], "\n---")
@@ -373,17 +545,12 @@ func findClosingDelimiter(rest string) (yamlEnd, bodyStart int) {
 		}
 		absolute := i + idx
 		tail := absolute + 4 // past "\n---"
-		// Accept end-of-string, "\n" or "\r\n" immediately after the "---".
-		if tail == len(rest) {
-			return absolute, tail
-		}
-		switch rest[tail] {
-		case '\n':
-			return absolute, tail + 1
-		case '\r':
-			if tail+1 < len(rest) && rest[tail+1] == '\n' {
-				return absolute, tail + 2
+		line, next, found := strings.Cut(rest[tail:], "\n")
+		if strings.TrimRight(line, " \t\r") == "" {
+			if !found {
+				return absolute, len(rest)
 			}
+			return absolute, len(rest) - len(next)
 		}
 		i = tail
 	}
@@ -481,6 +648,9 @@ func ResolveSkillFrontmatter(name, workDir string) (SkillFrontmatter, SkillResol
 	if err != nil {
 		return SkillFrontmatter{}, res, err
 	}
-	front, _, _ := parseSkill(content)
+	front, _, _, err := parseSkill(content)
+	if err != nil {
+		return SkillFrontmatter{}, res, fmt.Errorf("skill %q: %s: %w", res.CanonicalName, res.Path, err)
+	}
 	return front, res, nil
 }

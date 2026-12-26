@@ -20,7 +20,13 @@ type MemoryStore struct {
 
 // NewMemoryStore returns an empty store.
 func NewMemoryStore() *MemoryStore {
-	return &MemoryStore{intakes: map[string]*Intake{}, pairs: map[string]*Pair{}}
+	return NewMemoryStoreWithClock(nil)
+}
+
+// NewMemoryStoreWithClock judges intake and pair expiry on the supplied
+// clock. A nil clock uses wall time.
+func NewMemoryStoreWithClock(now func() time.Time) *MemoryStore {
+	return &MemoryStore{intakes: map[string]*Intake{}, pairs: map[string]*Pair{}, now: now}
 }
 
 // memoryState is the store's serialized form (the file store's journal).

@@ -382,25 +382,32 @@ func (e *ClawExecutor) EffectiveFallbackBackends(node ir.Node) []string {
 }
 
 // fallbackWhenActive evaluates a route's optional `when:` gate against the
-// run's vars. The compiler guarantees the expr parses and reads only
-// vars.* (C173), so a runtime failure here is exceptional; it deactivates
-// the route WITH a warning rather than failing the node — a broken gate on
-// a fallback must not take down the primary it exists to back up.
+// run's vars, in the numeric mode of the contract they were read under
+// (chainReading.values, SetVarsUnder): an Exact run's gate compares the
+// json.Number its vars hold exactly, a legacy run's evaluates as it always
+// has. The compiler guarantees the expr parses and reads only vars.* (C173),
+// so a runtime failure here is exceptional; it deactivates the route WITH a
+// warning rather than failing the node — a broken gate on a fallback must
+// not take down the primary it exists to back up. An Exact run's gate whose
+// arithmetic the exact mode refuses (expr.ErrInexactArithmetic) is such a
+// failure.
 //
 // Its posture is DISPATCH's, not the walk's: a gate the run's vars cannot
 // answer deactivates the route, on the executor's complete reading. The
-// launch-time walk reads the same grammar through FallbackWhenActive, which
-// keeps what it cannot answer — a walk that dropped a provider the run
-// might spend would under-attribute the run's own cost.
+// launch-time walk reads the same grammar, under the same contract, through
+// FallbackWhenActive, which keeps what it cannot answer — a walk that dropped
+// a provider the run might spend would under-attribute the run's own cost.
 func (e *ClawExecutor) fallbackWhenActive(nodeID string, fb ir.Fallback) bool {
 	if strings.TrimSpace(fb.When) == "" {
 		return true
 	}
+	c := e.chainReading()
 	ast, err := expr.Parse(fb.When)
 	if err == nil {
 		var active bool
 		active, err = ast.EvalBool(&expr.Context{
-			Vars: func(path []string) any { return lookupPath(e.vars, path) },
+			NumericMode: c.values.NumericMode(),
+			Vars:        func(path []string) any { return lookupPath(c.vars, path) },
 		})
 		if err == nil {
 			return active
@@ -415,15 +422,20 @@ func (e *ClawExecutor) fallbackWhenActive(nodeID string, fb ir.Fallback) bool {
 
 // FallbackWhenActive evaluates a route's optional `when:` gate against an
 // explicit vars reading — the launch-time walk's entry to the gate, the
-// grammar `ir.DecideOnLaunchVars` answers. Its posture is the WALK's: a
-// gate the vars cannot answer (a name absent from vars, a late one, a
-// parse or evaluation failure) keeps the route ACTIVE, because the walk
-// exists to attribute spend and must never drop a provider the run might
-// spend. Dispatch's own reading is the method fallbackWhenActive, which
-// deactivates a gate it cannot evaluate WITH a warning — at runtime a
-// broken gate must not take down the primary it backs up. One grammar, two
-// named postures; warn is nil where a derivation has no logger.
-func FallbackWhenActive(vars map[string]any, nodeID string, fb ir.Fallback, warn func(format string, args ...any)) bool {
+// grammar `ir.DecideOnLaunchVars` answers — under values, the numeric
+// contract those vars were read under (RouteView.Values): the mode dispatch
+// evaluates the same gate in for the same run (fallbackWhenActive), so for
+// n = 9007199254740993 an Exact run's walk and dispatch both take
+// `vars.n > 9007199254740992` and both drop `vars.n <= 9007199254740992`.
+// Its posture is the WALK's: a gate the vars cannot answer (a name absent
+// from vars, a late one, a parse or evaluation failure, arithmetic the exact
+// mode refuses) keeps the route ACTIVE, because the walk exists to attribute
+// spend and must never drop a provider the run might spend. Dispatch's own
+// reading is the method fallbackWhenActive, which deactivates a gate it
+// cannot evaluate WITH a warning — at runtime a broken gate must not take
+// down the primary it backs up. One grammar, two named postures; warn is nil
+// where a derivation has no logger.
+func FallbackWhenActive(vars map[string]any, values ir.ValueContract, nodeID string, fb ir.Fallback, warn func(format string, args ...any)) bool {
 	if strings.TrimSpace(fb.When) == "" {
 		return true
 	}
@@ -434,7 +446,7 @@ func FallbackWhenActive(vars map[string]any, nodeID string, fb ir.Fallback, warn
 		}
 		return true
 	}
-	holds, decided := ir.DecideOnLaunchVars(ast, vars)
+	holds, decided := ir.DecideOnLaunchVars(ast, vars, values)
 	if !decided {
 		return true
 	}

@@ -275,7 +275,7 @@ func TestRunWriteLockOutlivesRemovedRunTree(t *testing.T) {
 }
 
 func TestExecutionBirthIdentityAllFilesystemCreators(t *testing.T) {
-	for _, kind := range []string{"run", "child", "queued", "legacy-save"} {
+	for _, kind := range []string{"run", "child", "queued-launch", "legacy-save"} {
 		t.Run(kind, func(t *testing.T) {
 			s := tmpStore(t)
 			if _, err := s.CreateRun(t.Context(), "parent", "wf", nil); err != nil {
@@ -285,8 +285,14 @@ func TestExecutionBirthIdentityAllFilesystemCreators(t *testing.T) {
 				switch kind {
 				case "child":
 					return s.CreateChildRun(t.Context(), "birth", "wf", "parent", nil)
-				case "queued":
-					return s.CreateQueuedRun(t.Context(), "birth", "wf", "wf.bot", "bot", nil)
+				case "queued-launch":
+					// The pipeline queue's birth of a parked launch:
+					// a queued launch preimage born through the port.
+					p, err := FreezeRunLaunch(t.Context(), &Run{ID: "birth", WorkflowName: "wf", FilePath: "wf.bot", BotID: "bot", Status: RunStatusQueued})
+					if err != nil {
+						return nil, err
+					}
+					return PersistLaunchBirth(t.Context(), s, p)
 				case "legacy-save":
 					r := &Run{ID: "birth", Status: RunStatusRunning}
 					err := s.SaveRun(t.Context(), r)

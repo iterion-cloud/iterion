@@ -232,10 +232,11 @@ func (p *parser) parseContractPorts() []*ast.PortDecl {
 				case "from":
 					port.From = p.contractIdent(prop.Value, true)
 				case "file":
-					port.FileSpec = p.parsePortFile(prop)
+					port.FileSpec = p.parsePortFile(prop, &port.Properties)
 				default:
 					return false
 				}
+				p.recordProperty(&port.Properties, prop)
 				return true
 			})
 		}
@@ -244,7 +245,7 @@ func (p *parser) parseContractPorts() []*ast.PortDecl {
 	return ports
 }
 
-func (p *parser) parsePortFile(t Token) *ast.PortFileDecl {
+func (p *parser) parsePortFile(t Token, properties *ast.PropertySpans) *ast.PortFileDecl {
 	f := &ast.PortFileDecl{Span: ast.Span{Start: p.pos(t)}}
 	if p.parseBlockBody() != headerBody {
 		return f
@@ -252,16 +253,21 @@ func (p *parser) parsePortFile(t Token) *ast.PortFileDecl {
 	p.contractProperties("contract.file", &f.Span, func(prop Token) bool {
 		switch prop.Value {
 		case "media_type":
-			f.MediaType = p.contractString(prop.Value)
+			before := p.report.Count(SeverityError)
+			v := p.contractString(prop.Value)
+			if p.report.Count(SeverityError) == before {
+				f.SetMediaType(v)
+			}
 		case "min_bytes":
 			if v, ok := p.contractInt(prop.Value); ok {
-				f.MinBytes = int64(v)
+				f.SetMinBytes(int64(v))
 			}
 		case "schema":
 			f.Schema = p.contractIdent(prop.Value, false)
 		default:
 			return false
 		}
+		properties.Set("file."+prop.Value, p.propertySpan(prop))
 		return true
 	})
 	return f
