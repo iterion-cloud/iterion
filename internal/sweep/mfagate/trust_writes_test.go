@@ -27,6 +27,13 @@ var trustCollectionNamedElsewhere = map[string]string{
 	"pkg/cloud/orgsweep/sweep.go": "the org purge's notPurged table: a name with its reason, never a handle",
 }
 
+// trustCollectionReadElsewhere names the files outside pkg/auth/mfa that
+// may reference mfa.ProviderTrustCollection, each with why the handle only
+// reads.
+var trustCollectionReadElsewhere = map[string]string{
+	"pkg/migrate/steps/mfaidptrust/step.go": "the idp-trust step reads which records exist through auth.KeyFinder (Find only); it writes through MongoTrustStore.EnsureOff",
+}
+
 // TestTrustRecordWritesLogged: no provider trust record is written outside
 // its twins' writer, EnsureOff and AdvanceLinkSeq, so every change of a
 // record's eligibility projection is logged in the same transaction
@@ -128,7 +135,7 @@ func TestTrustRecordWritesLogged(t *testing.T) {
 			t.Errorf("%s.write does not stage its change through stageTrustWrite", twin)
 		}
 	}
-	named := 0
+	named, referenced := 0, map[string]bool{}
 	for _, q := range m.Packages {
 		if q.ImportPath == mfaPackage {
 			continue
@@ -139,7 +146,10 @@ func TestTrustRecordWritesLogged(t *testing.T) {
 				switch x := n.(type) {
 				case *ast.Ident:
 					if c, ok := q.Info.Uses[x].(*types.Const); ok && c.Pkg() != nil && c.Pkg().Path() == mfaPackage && c.Name() == "ProviderTrustCollection" {
-						t.Errorf("%s: mfa.ProviderTrustCollection used outside pkg/auth/mfa", rel)
+						if _, ok := trustCollectionReadElsewhere[rel]; !ok {
+							t.Errorf("%s: mfa.ProviderTrustCollection used outside pkg/auth/mfa", rel)
+						}
+						referenced[rel] = true
 					}
 				case *ast.BasicLit:
 					if x.Kind == token.STRING && constant.StringVal(constant.MakeFromLiteral(x.Value, x.Kind, 0)) == "mfa_provider_trust" {
@@ -151,6 +161,11 @@ func TestTrustRecordWritesLogged(t *testing.T) {
 				}
 				return true
 			})
+		}
+	}
+	for rel := range trustCollectionReadElsewhere {
+		if !referenced[rel] {
+			t.Errorf("%s no longer references the trust collection: drop its row", rel)
 		}
 	}
 	if named != len(trustCollectionNamedElsewhere) {

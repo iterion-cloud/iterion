@@ -21,9 +21,10 @@ func onRiskSkippedSession(t *testing.T, f *otpFixture, platform, org []mfa.Kind)
 	ctx := t.Context()
 	e, _ := enrollChallengeFixture(t, f.a, f.u)
 	*f.now = f.now.Add(time.Minute)
-	armIdPTrust(f.a, true)
 	zero := int64(0)
-	checkRecord(t, putPolicy(t, f.a, f.actor, mfa.PlatformScope(), mfa.PolicySpec{Methods: platform, GraceSeconds: &zero, Mode: "on_risk", RiskRules: []mfa.RiskRule{}}))
+	withIdPTrust(f.a, func() {
+		checkRecord(t, putPolicy(t, f.a, f.actor, mfa.PlatformScope(), mfa.PolicySpec{Methods: platform, GraceSeconds: &zero, Mode: "on_risk", RiskRules: []mfa.RiskRule{}}))
+	})
 	armEnforcementNow(f.a)
 	armEnforcementNow(f.b)
 	in := RiskInputs{Network: "10.0.0.1", UserAgent: "ua", Transport: mfa.TransportPQ, Now: *f.now}

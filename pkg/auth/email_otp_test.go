@@ -61,9 +61,10 @@ func newOTPFixture(t *testing.T, pods atomicPods, require bool) *otpFixture {
 // allow lets the platform allow the email OTP, with no grace.
 func (f *otpFixture) allow(t *testing.T) {
 	t.Helper()
-	armIdPTrust(f.a, true)
 	zero := int64(0)
-	checkRecord(t, putPolicy(t, f.a, f.actor, mfa.PlatformScope(), mfa.PolicySpec{Methods: emailOTPMethods(), GraceSeconds: &zero}))
+	withIdPTrust(f.a, func() {
+		checkRecord(t, putPolicy(t, f.a, f.actor, mfa.PlatformScope(), mfa.PolicySpec{Methods: emailOTPMethods(), GraceSeconds: &zero}))
+	})
 }
 
 var mailedCode = regexp.MustCompile(`\b[0-9]{8}\b`)

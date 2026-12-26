@@ -29,6 +29,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/migrate/steps/dslv8"
 	"github.com/iterion-cloud/iterion/pkg/migrate/steps/exactbirths"
 	"github.com/iterion-cloud/iterion/pkg/migrate/steps/mfaenforcement"
+	"github.com/iterion-cloud/iterion/pkg/migrate/steps/mfaidptrust"
 	"github.com/iterion-cloud/iterion/pkg/migrate/steps/mfarecords"
 	"github.com/iterion-cloud/iterion/pkg/migrate/steps/mfastepup"
 	"github.com/iterion-cloud/iterion/pkg/migrate/steps/pairorder"
@@ -44,6 +45,11 @@ const (
 	EnforcementCapability = mfaenforcement.Capability
 	StepUpStepID          = mfastepup.StepID
 	StepUpCapability      = mfastepup.Capability
+	// IdPTrustStepID and IdPTrustCapability name mfa-idp-trust-armed for
+	// its observer. The step is in none of steps(), stepIDs or
+	// capabilities() until the slice's last commit registers it.
+	IdPTrustStepID     = mfaidptrust.StepID
+	IdPTrustCapability = mfaidptrust.Capability
 )
 
 // stepIDs are the ids of steps(), named apart so the sealing step can be

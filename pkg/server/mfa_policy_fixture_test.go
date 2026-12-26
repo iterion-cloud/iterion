@@ -112,6 +112,23 @@ func (f *policyFixture) arm() {
 	f.claim, f.armed = time.Now(), time.Now()
 }
 
+// armIdPTrust reads mfa-idp-trust-armed armed on both pods through its
+// predecessors (D-31): enforcement and step-up read armed first, or the
+// pods answer the unknown state, on which a refusal could pass vacuously.
+func (f *policyFixture) armIdPTrust() {
+	f.Helper()
+	if f.armed.IsZero() {
+		f.arm()
+	}
+	for _, s := range []*Server{f.a, f.b} {
+		s.authSvc.SetStepUpObserver(func() (time.Time, time.Time, bool) { return f.claim, f.armed, f.known })
+		s.authSvc.SetIdPTrustObserver(func() (time.Time, time.Time, bool) {
+			at := time.Now().Add(-time.Minute)
+			return at, at, true
+		})
+	}
+}
+
 func (f *policyFixture) do(s *Server, access, method, path, body string, status int, headers ...string) *httptest.ResponseRecorder {
 	f.Helper()
 	r := httptest.NewRequestWithContext(f.Context(), method, path, bytes.NewBufferString(body))

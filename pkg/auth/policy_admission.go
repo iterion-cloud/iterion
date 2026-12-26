@@ -55,12 +55,21 @@ func (s *Service) emailOTPAllowance(prior, proposed mfa.PolicySpec) error {
 	if slices.Contains(prior.Methods, mfa.KindEmailOTP) || !slices.Contains(proposed.Methods, mfa.KindEmailOTP) {
 		return nil
 	}
-	_, armed, known := s.idpTrustObserver.Load().read()
-	if !known {
+	return s.idpTrustGate(ErrEmailOTPNotArmed)
+}
+
+// idpTrustGate is the one reading of mfa.IdPTrustStep for the acts it arms
+// (TestIdPTrustGateSingleRead): an unknown arming, or one the earlier steps
+// contradict, refuses with ErrMFAUnknown; an unarmed step refuses with
+// refusal. It reads the arming from observedArms, so the ordering check and
+// the gate share one observation.
+func (s *Service) idpTrustGate(refusal error) error {
+	arms, err := s.observedArms()
+	if err != nil {
 		return ErrMFAUnknown
 	}
-	if armed.IsZero() {
-		return ErrEmailOTPNotArmed
+	if !arms.idpTrustArmed {
+		return refusal
 	}
 	return nil
 }
@@ -84,19 +93,33 @@ func (s *Service) StepUpArmed() bool {
 	return !armed.IsZero()
 }
 
+// IdPTrustArmed reports mfa.IdPTrustStep's latch even during an outage, as
+// StepUpArmed does. Only the writes that follow trust in effect read it;
+// every act the step arms goes through idpTrustGate.
+func (s *Service) IdPTrustArmed() bool {
+	_, armed, _ := s.idpTrustObserver.Load().read()
+	return !armed.IsZero()
+}
+
 type mfaArms struct {
 	enforcementClaim, enforcementStart, stepUpClaim time.Time
+	// idpTrustClaim is the idp-trust step's claim; idpTrustArmed whether
+	// it is read armed.
+	idpTrustClaim time.Time
+	idpTrustArmed bool
 }
 
 // Read the later step first. Seeing it armed requires a known, armed
-// predecessor, even if they were polled on opposite sides of a claim.
+// predecessor, even if they were polled on opposite sides of a claim:
+// idp-trust requires step-up, which requires enforcement (D-31).
 func (s *Service) observedArms() (mfaArms, error) {
+	idp, idpArmed, idpKnown := s.idpTrustObserver.Load().read()
 	step, _, stepKnown := s.stepUpObserver.Load().read()
 	claim, armed, known := s.enforcement.Load().read()
-	if !stepKnown || !known || (!step.IsZero() && armed.IsZero()) || (!armed.IsZero() && !s.RecordsArmed()) {
+	if !idpKnown || !stepKnown || !known || (!idp.IsZero() && step.IsZero()) || (!step.IsZero() && armed.IsZero()) || (!armed.IsZero() && !s.RecordsArmed()) {
 		return mfaArms{}, ErrMFAUnknown
 	}
-	return mfaArms{enforcementClaim: claim, enforcementStart: armed, stepUpClaim: step}, nil
+	return mfaArms{enforcementClaim: claim, enforcementStart: armed, stepUpClaim: step, idpTrustClaim: idp, idpTrustArmed: !idpArmed.IsZero()}, nil
 }
 
 func (s *Service) enforcementState() (time.Time, time.Time, error) {
