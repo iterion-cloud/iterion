@@ -65,9 +65,14 @@ func (rs *runState) refuseSpend(nodeID string, err error) error {
 
 // refuseCheckpointSpend latches the refusal of a spend counter a resumed
 // checkpoint holds (restoreBudgetAccounting): the counter is the refused
-// figure, not the node the checkpoint is anchored on.
+// figure, not the node the checkpoint is anchored on. A checkpoint that names
+// no node — the one a carrier's launch restores — is worded without one.
 func (rs *runState) refuseCheckpointSpend(nodeID string, err error) {
-	_ = rs.refuse(nodeID, fmt.Sprintf("the checkpoint at node %q", nodeID), checkpointSpendRefusedHint, err)
+	refused := "the checkpoint"
+	if nodeID != "" {
+		refused = fmt.Sprintf("the checkpoint at node %q", nodeID)
+	}
+	_ = rs.refuse(nodeID, refused, checkpointSpendRefusedHint, err)
 }
 
 // checkpointSpendRefusedHint is the remedy of a refused checkpoint counter:

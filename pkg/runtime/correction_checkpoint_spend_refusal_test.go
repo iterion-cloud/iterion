@@ -201,8 +201,9 @@ func TestAnUnbookableCheckpointCounterEndsAToolApprovalClaimOnce(t *testing.T) {
 // writer; the failure checkpoint, anchored on the entry, holds the counter as
 // 0, so the next resume goes on and the run finishes. Red when the carrier's
 // preparation refuses the counter (the launch returns `invalid checkpoint
-// accounting` and the run is left running), or writes back the 0 it
-// reconciled from (the launch goes on past the counter, no refusal).
+// accounting` and the run is left running), writes back the 0 it
+// reconciled from (the launch goes on past the counter, no refusal), or
+// words the refusal with the empty node name the checkpoint carries.
 func TestAnUnbookableCheckpointCounterEndsACarrierLaunchOnce(t *testing.T) {
 	wf := charResumeWF()
 	calls := 0
@@ -231,8 +232,8 @@ func TestAnUnbookableCheckpointCounterEndsACarrierLaunchOnce(t *testing.T) {
 	if !errors.Is(err, errSpendRefused) || got.status != store.RunStatusFailedResumable || got.code != store.FailureSpendRefused {
 		t.Fatalf("Run = %v, status %s (%s); want failed_resumable SPEND_REFUSED on the checkpoint's counter", err, got.status, got.code)
 	}
-	if !strings.Contains(got.run.Error, "spend refused: budget_tokens_used -5000 is negative") || calls != 0 {
-		t.Fatalf("the run records %q after %d node call(s); want the refusal naming the checkpoint's counter, before any node runs", got.run.Error, calls)
+	if !strings.Contains(got.run.Error, "the checkpoint: spend refused: budget_tokens_used -5000 is negative") || strings.Contains(got.run.Error, `node ""`) || calls != 0 {
+		t.Fatalf("the run records %q after %d node call(s); want the refusal naming the checkpoint's counter, worded without an empty node name, before any node runs", got.run.Error, calls)
 	}
 	if got.checkpoint == nil || got.checkpoint.NodeID != wf.Entry || got.checkpoint.BudgetTokensUsed != 0 {
 		t.Fatalf("failure checkpoint = %+v, want it anchored on %q with the refused counter held as 0", got.checkpoint, wf.Entry)
