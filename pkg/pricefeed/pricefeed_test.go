@@ -124,16 +124,16 @@ func TestFoldPrecedence(t *testing.T) {
 		{Name: "org-second", Type: TypeExec, Enabled: true, Interval: d(3600), Timeout: d(30)},
 	}}
 	orgStates := map[string]*StateRecord{
-		"org-first":  {Feed: "org-first", Entries: map[string]modelspecs.Spec{"a": spec(1), "c": spec(5)}, RefreshedAt: now, FreshFor: d(7200)},
-		"org-second": {Feed: "org-second", Entries: map[string]modelspecs.Spec{"a": spec(2)}, RefreshedAt: now, FreshFor: d(7200)},
+		"org-first":  freshState("org-first", now, map[string]modelspecs.Spec{"a": spec(1), "c": spec(5)}),
+		"org-second": freshState("org-second", now, map[string]modelspecs.Spec{"a": spec(2)}),
 	}
 	team := &ConfigRecord{Feeds: []FeedConfig{
 		{Name: "team-feed", Type: TypeExec, Enabled: true, Interval: d(3600), Timeout: d(30)},
 		{Name: "team-off", Type: TypeExec, Enabled: false, Interval: d(3600), Timeout: d(30)},
 	}}
 	teamStates := map[string]*StateRecord{
-		"team-feed": {Feed: "team-feed", Entries: map[string]modelspecs.Spec{"a": spec(9), "b": spec(9)}, RefreshedAt: now, FreshFor: d(7200)},
-		"team-off":  {Feed: "team-off", Entries: map[string]modelspecs.Spec{"z": spec(9)}, RefreshedAt: now, FreshFor: d(7200)},
+		"team-feed": freshState("team-feed", now, map[string]modelspecs.Spec{"a": spec(9), "b": spec(9)}),
+		"team-off":  freshState("team-off", now, map[string]modelspecs.Spec{"z": spec(9)}),
 	}
 	table := Fold(FoldConfig{Now: now}, ScopeState{Config: org, States: orgStates}, ScopeState{Config: team, States: teamStates})
 	if table == nil {
@@ -160,7 +160,7 @@ func TestFoldPrecedence(t *testing.T) {
 		t.Fatalf("the config's first feed must win id a, got %v", got)
 	}
 	// A stale scope contributes nothing; the other scope still answers.
-	staleOrg := map[string]*StateRecord{"org-first": {Feed: "org-first", Entries: map[string]modelspecs.Spec{"a": spec(1)}, RefreshedAt: now.Add(-24 * time.Hour), FreshFor: d(7200)}}
+	staleOrg := map[string]*StateRecord{"org-first": freshState("org-first", now.Add(-24*time.Hour), map[string]modelspecs.Spec{"a": spec(1)})}
 	table = Fold(FoldConfig{Now: now}, ScopeState{Config: org, States: staleOrg}, ScopeState{Config: team, States: teamStates})
 	if got := table.Entries["a"].Spec.InputCostPerM; got != 9 {
 		t.Fatalf("stale org, fresh team: team answers, got %v", got)
@@ -180,7 +180,7 @@ func TestFoldBudgetNarrowsThenRefuses(t *testing.T) {
 		entries[string(rune('a'+i%26))+string(rune('a'+i/26))+string(rune('a'+i%7))] =
 			modelspecs.Spec{ContextWindow: 131072, MaxOutputTokens: 8192, InputCostPerM: 0.61, OutputCostPerM: 1.81}
 	}
-	state := &StateRecord{Feed: "big", Entries: entries, RefreshedAt: now, FreshFor: d(7200)}
+	state := freshState("big", now, entries)
 	cfg := &ConfigRecord{Feeds: []FeedConfig{{Name: "big", Type: TypeExec, Enabled: true, Interval: d(3600), Timeout: d(30)}}}
 	scope := ScopeState{Config: cfg, States: map[string]*StateRecord{"big": state}}
 
@@ -273,12 +273,11 @@ func TestParseEntriesRefusesCollidingSpellings(t *testing.T) {
 func TestFoldSkipsUnpricedEntries(t *testing.T) {
 	now := time.Now()
 	cfg := &ConfigRecord{Feeds: []FeedConfig{{Name: "f", Type: TypeExec, Enabled: true, Interval: d(3600), Timeout: d(30)}}}
-	states := map[string]*StateRecord{"f": {Feed: "f",
-		Entries: map[string]modelspecs.Spec{
-			"priced":   {InputCostPerM: 1, OutputCostPerM: 2},
-			"windowed": {ContextWindow: 131072},
-			"half":     {InputCostPerM: 1},
-		}, RefreshedAt: now, FreshFor: d(7200)}}
+	states := map[string]*StateRecord{"f": freshState("f", now, map[string]modelspecs.Spec{
+		"priced":   {InputCostPerM: 1, OutputCostPerM: 2},
+		"windowed": {ContextWindow: 131072},
+		"half":     {InputCostPerM: 1},
+	})}
 	var warned []string
 	table := Fold(FoldConfig{Now: now, Warnf: func(f string, a ...any) { warned = append(warned, f) }}, ScopeState{Config: cfg, States: states})
 	if _, ok := table.Entries["windowed"]; ok {
@@ -295,11 +294,18 @@ func TestFoldSkipsUnpricedEntries(t *testing.T) {
 	}
 }
 
+func TestPriceFeedFirstFailureHasNoRefreshTime(t *testing.T) {
+	b, err := json.Marshal(SyncOutcome{Status: StateFailing})
+	if err != nil || strings.Contains(string(b), "refreshed_at") {
+		t.Fatalf("first failure must omit the nonexistent successful refresh (err %v)", err)
+	}
+}
+
 func TestRefreshFailureKeepsTheFetchedWindow(t *testing.T) {
 	now := time.Now()
 	feed := FeedConfig{Name: "f", Type: TypeExec, Enabled: true, Interval: d(3600), Timeout: d(10), Params: map[string]string{"command": "/nonexistent"}}
 	// Entries fetched under a 2h window, three hours ago: stale.
-	prev := &StateRecord{Feed: "f", Entries: map[string]modelspecs.Spec{"m": {InputCostPerM: 1, OutputCostPerM: 1}}, RefreshedAt: now.Add(-3 * time.Hour), FreshFor: d(7200)}
+	prev := &StateRecord{Feed: "f", Type: feed.Type, SourceID: feed.SourceID(), Entries: map[string]modelspecs.Spec{"m": {InputCostPerM: 1, OutputCostPerM: 1}}, RefreshedAt: now.Add(-3 * time.Hour), FreshFor: d(7200)}
 	// The config's interval has since been widened to 24h.
 	feed.Interval = d(86400)
 	state, outcome := Refresh(context.Background(), feed, prev, nil, now)
@@ -317,7 +323,7 @@ func TestRefreshFailureKeepsTheFetchedWindow(t *testing.T) {
 func TestDueTreatsAFutureAttemptAsDue(t *testing.T) {
 	now := time.Now()
 	feed := FeedConfig{Name: "f", Type: TypeExec, Interval: d(3600)}
-	skewed := &StateRecord{LastAttempt: now.Add(30 * time.Minute)}
+	skewed := &StateRecord{Type: feed.Type, SourceID: feed.SourceID(), LastAttempt: now.Add(30 * time.Minute)}
 	if !Due(feed, skewed, now) {
 		t.Fatal("a clock-skewed future LastAttempt suppressed the refresh")
 	}

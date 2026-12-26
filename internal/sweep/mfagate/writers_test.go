@@ -51,7 +51,7 @@ var protectedStores = map[string]struct{ writes, other string }{
 	"platformcfg.CASDeleter":        {"DeleteIfUnchanged", ""},
 	"platformcfg.Deleter":           {"Delete", ""},
 	"pricefeed.ConfigStore":         {"Put PutIfUnchanged DeleteIfUnchanged", "Get List"},
-	"pricefeed.StateStore":          {"Put", "Get List"},
+	"pricefeed.StateStore":          {"Put PutIfUnchanged DeleteIfUnchanged", "Get List"},
 	"marketplace.Store":             {"Upsert UpsertGuarded SetStatus Delete", "List Get IncrementInstalls ListForModeration"},
 }
 

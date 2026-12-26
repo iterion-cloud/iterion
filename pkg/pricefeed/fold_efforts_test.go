@@ -23,8 +23,9 @@ func fetchedFeed(name string) FeedConfig {
 	return FeedConfig{Name: name, Type: TypeExec, Enabled: true, Interval: d(3600), Timeout: d(30)}
 }
 
-func freshState(feed string, now time.Time, entries map[string]modelspecs.Spec) *StateRecord {
-	return &StateRecord{Feed: feed, Entries: entries, RefreshedAt: now, FreshFor: d(7200)}
+func freshState(name string, now time.Time, entries map[string]modelspecs.Spec) *StateRecord {
+	feed := fetchedFeed(name)
+	return &StateRecord{Feed: name, Type: feed.Type, SourceID: feed.SourceID(), Entries: entries, RefreshedAt: now, FreshFor: feed.FreshFor()}
 }
 
 // Accepted efforts fold per FIELD, independently of the price: a fetched

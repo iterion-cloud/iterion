@@ -214,7 +214,7 @@ func (s *Server) writePriceFeedsView(w http.ResponseWriter, r *http.Request, sco
 // state document an earlier fetched feed of that name left; a stored
 // declaration the write rules refuse reads failing, the refusal named —
 // the fold steps it down. A fetched feed reads only a state written for
-// its own source type (StateRecord.Of): a retyped feed reads never until
+// its own source (StateRecord.For). A repointed feed reads never until
 // its first refresh.
 func (s *Server) priceFeedViewOf(ctx context.Context, docID string, rec *pricefeed.ConfigRecord, feed pricefeed.FeedConfig) priceFeedView {
 	v := priceFeedView{Feed: feed, Status: pricefeed.StateNever, FreshFor: feed.FreshFor()}
@@ -242,13 +242,15 @@ func (s *Server) priceFeedViewOf(ctx context.Context, docID string, rec *pricefe
 	if err != nil {
 		return v
 	}
-	if state = state.Of(feed.Type); state == nil {
+	if state = state.For(feed); state == nil {
 		return v
 	}
 	v.Status = priceFeedDerivedStatus(state, time.Now())
 	v.Entries = len(state.Entries)
-	stamp := state.RefreshedAt
-	v.RefreshedAt = &stamp
+	v.FreshFor = state.FreshFor
+	if !state.RefreshedAt.IsZero() {
+		v.RefreshedAt = &state.RefreshedAt
+	}
 	v.LastError = truncateFeedError(state.LastError)
 	return v
 }
@@ -480,15 +482,11 @@ func (s *Server) syncPriceFeeds(w http.ResponseWriter, r *http.Request, docID st
 	// still writes directly. A retry in the transaction makes no network call.
 	actor, _ := auth.FromContext(r.Context())
 	protected := s.authSvc.RecordsEnabled()
-	type observation struct {
-		id    string
-		state pricefeed.StateRecord
-	}
-	var pending []observation
-	save := s.priceFeedStates.Put
+	var pending []feedObservation
+	save := s.saveFeedObservation
 	if protected {
-		save = func(_ context.Context, id string, state *pricefeed.StateRecord) error {
-			pending = append(pending, observation{id, *state})
+		save = func(_ context.Context, _ string, o feedObservation) error {
+			pending = append(pending, o)
 			return nil
 		}
 	}
@@ -528,28 +526,36 @@ func (s *Server) syncPriceFeeds(w http.ResponseWriter, r *http.Request, docID st
 		}
 		return nil
 	}
+	platformExec := protected && exec && docID == pricefeed.PlatformConfigDocID
+	// After an irreversible send, a concurrent config or state change
+	// supersedes the observation, not the command. Finish the receipt
+	// so a normal race cannot leave the platform dispatch fence held.
+	var superseded bool
 	book := func(tx context.Context) error {
+		superseded = false
 		if err := check(tx); err != nil {
+			if platformExec && errors.Is(err, errPlatformCAS) {
+				superseded = true
+				return nil
+			}
 			return err
 		}
 		for _, o := range pending {
-			current, err := s.priceFeedStates.Get(tx, o.id)
+			ok, err := s.priceFeedStates.PutIfUnchanged(tx, o.id, &o.state, o.prev)
 			if err != nil {
 				return err
 			}
-			if current != nil && current.LastAttempt.After(o.state.LastAttempt) {
-				continue
-			}
-			state := o.state
-			if err = s.priceFeedStates.Put(tx, o.id, &state); err != nil {
-				return err
+			if !ok {
+				if !platformExec {
+					return errPlatformCAS
+				}
+				superseded = true
 			}
 		}
 		return nil
-
 	}
 	var outcomes []pricefeed.SyncOutcome
-	if protected && exec && docID == pricefeed.PlatformConfigDocID {
+	if platformExec {
 		op := auth.PriceFeedDispatch(req.Name, rec.UpdatedAt)
 		work := auth.DispatchWork{Check: check, Book: book, Send: func(ctx context.Context) auth.DispatchPhase {
 			attempted := false
@@ -574,6 +580,10 @@ func (s *Server) syncPriceFeeds(w http.ResponseWriter, r *http.Request, docID st
 		if !s.dispatchPlatform(w, r, op, work) {
 			return
 		}
+		if superseded {
+			s.httpErrorFor(w, r, http.StatusConflict, "command completed but price feeds changed during sync, check current state")
+			return
+		}
 	} else {
 		action := priceFeedAction(r, docID, "price-feeds.sync", false)
 		inputs := []string{docID, req.Name, rosterInput(rec.UpdatedAt)}
@@ -587,6 +597,10 @@ func (s *Server) syncPriceFeeds(w http.ResponseWriter, r *http.Request, docID st
 		}
 		for _, feed := range selected {
 			outcome, e := s.prepareFeed(r.Context(), docID, feed, save)
+			if errors.Is(e, errPlatformCAS) {
+				s.httpErrorFor(w, r, http.StatusConflict, "feed %s changed during sync", feed.Name)
+				return
+			}
 			if e != nil {
 				s.httpErrorFor(w, r, http.StatusInternalServerError, "feed %s: %v", feed.Name, e)
 				return
@@ -595,6 +609,9 @@ func (s *Server) syncPriceFeeds(w http.ResponseWriter, r *http.Request, docID st
 		}
 		if protected {
 			if err, answered := s.commitDoor(w, r, start, inputs, book); answered {
+				return
+			} else if errors.Is(err, errPlatformCAS) {
+				s.httpErrorFor(w, r, http.StatusConflict, "price feeds changed during sync")
 				return
 			} else if err != nil {
 				s.httpErrorFor(w, r, http.StatusInternalServerError, "price feed sync not confirmed")

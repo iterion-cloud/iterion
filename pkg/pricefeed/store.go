@@ -2,13 +2,13 @@ package pricefeed
 
 import (
 	"context"
-	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
+	"crypto/rand"
 	"maps"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/backend/modelspecs"
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
 )
 
 // cloneConfigRecord and cloneStateRecord deep-copy the record's maps and
@@ -108,13 +108,25 @@ type ConfigStore interface {
 	List(ctx context.Context) (map[string]*ConfigRecord, error)
 }
 
-// StateStore is the reconciler's answer surface. No CAS: the elected
-// reconciler and a manual sync both write real fetched data, and last
-// write wins between two truths of the same age.
+// StateStore holds the reconciler's and manual sync's answers. A conditional
+// write compares the UpdatedAt and Revision of the state read before the
+// fetch. A nil prev means insert only for PutIfUnchanged and never deletes.
+// A non-nil prev requires a live document, even for an unstamped legacy row.
 type StateStore interface {
 	Get(ctx context.Context, docID string) (*StateRecord, error)
 	Put(ctx context.Context, docID string, rec *StateRecord) error
+	PutIfUnchanged(ctx context.Context, docID string, rec, prev *StateRecord) (bool, error)
+	DeleteIfUnchanged(ctx context.Context, docID string, prev *StateRecord) (bool, error)
 	List(ctx context.Context) (map[string]*StateRecord, error)
+}
+
+// A timestamp alone can repeat across writes or a delete and recreate in
+// one BSON millisecond. Every writer issues a fresh, opaque revision, even
+// when handed the previous record verbatim.
+func stampedState(rec StateRecord) StateRecord {
+	rec.UpdatedAt = time.Now().UTC()
+	rec.Revision = rand.Text()
+	return rec
 }
 
 // nextConfigStamp advances an existing document's CAS token even when two
@@ -225,7 +237,6 @@ func (m *MemoryConfigStore) List(ctx context.Context) (map[string]*ConfigRecord,
 
 // MemoryStateStore is the state surface's in-process twin.
 type MemoryStateStore struct {
-	mu     sync.Mutex
 	states map[string]*StateRecord
 }
 
@@ -237,31 +248,72 @@ func NewMemoryStateStore() *MemoryStateStore {
 // Get answers one state document, nil when never written; under an
 // expired or cancelled ctx, the ctx's error (MemoryConfigStore.Get).
 func (m *MemoryStateStore) Get(ctx context.Context, docID string) (*StateRecord, error) {
-	if err := ctx.Err(); err != nil {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
 		return nil, err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if rec, ok := m.states[docID]; ok {
-		return cloneStateRecord(rec), nil
-	}
-	return nil, nil
+	defer unlock()
+	return cloneStateRecord(m.states[docID]), nil
 }
 
-// Put writes one state document, stamping UpdatedAt.
-func (m *MemoryStateStore) Put(_ context.Context, docID string, rec *StateRecord) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	cp := cloneStateRecord(rec)
-	cp.UpdatedAt = time.Now().UTC()
-	m.states[docID] = cp
+// Put replaces one state document unconditionally.
+func (m *MemoryStateStore) Put(ctx context.Context, docID string, rec *StateRecord) error {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	m.replace(docID, rec)
 	return nil
 }
 
+func (m *MemoryStateStore) replace(docID string, rec *StateRecord) {
+	stamped := stampedState(*rec)
+	m.states[docID] = cloneStateRecord(&stamped)
+}
+
+func sameStateVersion(current, prev *StateRecord) bool {
+	if current == nil || prev == nil {
+		return current == prev
+	}
+	return current.Revision == prev.Revision && current.UpdatedAt.Equal(prev.UpdatedAt)
+}
+
+// PutIfUnchanged inserts an absent state or replaces the observed version.
+func (m *MemoryStateStore) PutIfUnchanged(ctx context.Context, docID string, rec, prev *StateRecord) (bool, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	if !sameStateVersion(m.states[docID], prev) {
+		return false, nil
+	}
+	m.replace(docID, rec)
+	return true, nil
+}
+
+// DeleteIfUnchanged removes only the observed version.
+func (m *MemoryStateStore) DeleteIfUnchanged(ctx context.Context, docID string, prev *StateRecord) (bool, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	if prev == nil || !sameStateVersion(m.states[docID], prev) {
+		return false, nil
+	}
+	delete(m.states, docID)
+	return true, nil
+}
+
 // List answers every state document by id.
-func (m *MemoryStateStore) List(_ context.Context) (map[string]*StateRecord, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryStateStore) List(ctx context.Context) (map[string]*StateRecord, error) {
+	m, unlock, err := m.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	out := make(map[string]*StateRecord, len(m.states))
 	for id, rec := range m.states {
 		out[id] = cloneStateRecord(rec)
@@ -273,4 +325,12 @@ func (m *MemoryConfigStore) view(ctx context.Context) (*MemoryConfigStore, func(
 	return credentialtx.ViewContext(ctx, credentialtx.SharedMemory(), m, func() *MemoryConfigStore {
 		return &MemoryConfigStore{configs: maps.Clone(m.configs)}
 	}, func(v *MemoryConfigStore) { m.configs = v.configs })
+}
+
+// Stored records are immutable. Replacements and deletions only change
+// the view's map, so an aborted manual sync leaves every feed untouched.
+func (m *MemoryStateStore) view(ctx context.Context) (*MemoryStateStore, func(), error) {
+	return credentialtx.ViewContext(ctx, credentialtx.SharedMemory(), m, func() *MemoryStateStore {
+		return &MemoryStateStore{states: maps.Clone(m.states)}
+	}, func(v *MemoryStateStore) { m.states = v.states })
 }

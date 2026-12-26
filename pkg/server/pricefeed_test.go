@@ -4,15 +4,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/iterion-cloud/iterion/internal/testfs"
 	"github.com/iterion-cloud/iterion/pkg/auth"
 	"github.com/iterion-cloud/iterion/pkg/backend/modelspecs"
 	"github.com/iterion-cloud/iterion/pkg/identity"
@@ -49,13 +51,16 @@ func priceFeedFixtureServer(t *testing.T) (*Server, *bytes.Buffer) {
 func writeTariffScript(t *testing.T, in, out float64) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "tariffs.sh")
+	rewriteTariffScript(t, path, in, out)
+	return path
+}
+
+func rewriteTariffScript(t *testing.T, path string, in, out float64) {
+	t.Helper()
 	body := "#!/bin/sh\nprintf '%s' '{\"glm-5.3\":{\"context_window\":131072,\"input_usd_per_mtok\":IN,\"output_usd_per_mtok\":OUT}}'\n"
 	body = strings.ReplaceAll(body, "IN", formatPrice(in))
 	body = strings.ReplaceAll(body, "OUT", formatPrice(out))
-	if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return path
+	testfs.WriteExecutable(t, path, []byte(body))
 }
 
 func formatPrice(v float64) string {
@@ -75,16 +80,29 @@ func priceFeedFeed(script string) pricefeed.FeedConfig {
 // answers the feed config the tenant-level CRUD uses.
 func liteLLMStub(t *testing.T, in, out float64) pricefeed.FeedConfig {
 	t.Helper()
+	feed, _ := mutableLiteLLMStub(t, in, out)
+	return feed
+}
+
+// Changing a source's tariffs keeps its URL. Repointing the feed would
+// make every entry new and leave no previous price to diff against.
+func mutableLiteLLMStub(t *testing.T, in, out float64) (pricefeed.FeedConfig, func(float64, float64)) {
+	t.Helper()
+	var tariffs atomic.Value
+	update := func(in, out float64) {
+		tariffs.Store(fmt.Sprintf(`{"data":[{"model_name":"glm-5.3","model_info":{"context_window":131072,"input_cost_per_token":%ve-6,"output_cost_per_token":%ve-6,"max_tokens":131072}}]}`, in, out))
+	}
+	update(in, out)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"data":[{"model_name":"glm-5.3","model_info":{"context_window":131072,"input_cost_per_token":%ve-6,"output_cost_per_token":%ve-6,"max_tokens":131072}}]}`, in, out)
+		fmt.Fprint(w, tariffs.Load())
 	}))
 	t.Cleanup(srv.Close)
 	return pricefeed.FeedConfig{
 		Name: "scw", Type: pricefeed.TypeLiteLLM, Enabled: true,
 		Interval: pricefeed.D(time.Hour), Timeout: pricefeed.D(10 * time.Second),
 		Params: map[string]string{"url": srv.URL, "token": "tenant-litellm-bearer"},
-	}
+	}, update
 }
 
 func priceFeedPutBody(script string) string {
@@ -201,7 +219,8 @@ func TestPriceFeedRoutes(t *testing.T) {
 	}
 	// A current CAS wins.
 	w = httptest.NewRecorder()
-	freshBody := strings.Replace(priceFeedPutFeedBody(liteLLMStub(t, 0.6, 1.8)), "{", `{"expected_updated_at":"`+stored.UpdatedAt.UTC().Format(time.RFC3339Nano)+`",`, 1)
+	feed, update := mutableLiteLLMStub(t, 0.6, 1.8)
+	freshBody := strings.Replace(priceFeedPutFeedBody(feed), "{", `{"expected_updated_at":"`+stored.UpdatedAt.UTC().Format(time.RFC3339Nano)+`",`, 1)
 	s.handlePutOrgPriceFeeds(w, priceFeedReq(orgAdmin, "PUT", url, freshBody))
 	if w.Code != http.StatusOK {
 		t.Fatalf("a current CAS lost: %d", w.Code)
@@ -248,8 +267,9 @@ func TestPriceFeedRoutes(t *testing.T) {
 	}
 
 	// A rewritten tariff: the operator's change reaches the report.
+	update(0.42, 1.4)
 	w = httptest.NewRecorder()
-	s.handlePutOrgPriceFeeds(w, priceFeedReq(orgAdmin, "PUT", url, priceFeedPutFeedBody(liteLLMStub(t, 0.42, 1.4))))
+	s.handlePutOrgPriceFeeds(w, priceFeedReq(orgAdmin, "PUT", url, priceFeedPutFeedBody(feed)))
 	if w.Code != http.StatusOK {
 		t.Fatalf("PUT rewrite: %d", w.Code)
 	}
@@ -293,6 +313,20 @@ func TestPriceFeedRoutes(t *testing.T) {
 	}
 }
 
+func TestPriceFeedFailureWarnsOncePerSource(t *testing.T) {
+	s, log := priceFeedFixtureServer(t)
+	for _, addr := range []string{"https://first.example", "https://second.example"} {
+		feed := pricefeed.FeedConfig{Name: "rates", Type: pricefeed.TypeLiteLLM, Params: map[string]string{"url": addr}}
+		state, _ := pricefeed.FailedRefresh(feed, nil, errors.New("source offline"), time.Now())
+		for range 2 {
+			s.warnPriceFeedTransition("platform", feed, &state, time.Now())
+		}
+	}
+	if got := strings.Count(log.String(), "source offline"); got != 2 {
+		t.Fatalf("got %d failure warnings for two sources, want 2", got)
+	}
+}
+
 // The elected sweep: due feeds refresh, fresh ones are left alone, the
 // staleness transition says itself once, and a disabled feed is never
 // touched.
@@ -320,9 +354,7 @@ func TestPriceFeedSyncSweep(t *testing.T) {
 
 	// A feed refreshed a second ago is not due: rewriting the source must
 	// not reach the state on the very next sweep.
-	if err := s.priceFeedConfigs.Put(context.Background(), docID, &pricefeed.ConfigRecord{Feeds: []pricefeed.FeedConfig{priceFeedFeed(writeTariffScript(t, 9, 9))}}); err != nil {
-		t.Fatal(err)
-	}
+	rewriteTariffScript(t, script, 9, 9)
 	s.priceFeedSyncSweep(context.Background())
 	state, _ = s.priceFeedStates.Get(context.Background(), pricefeed.StateDocID(docID, "scw"))
 	if state.Entries["glm-5.3"].InputCostPerM != 0.6 {
@@ -344,10 +376,7 @@ func TestPriceFeedSyncSweep(t *testing.T) {
 	}
 	// The backoff makes the stale feed due again: the sweep re-fetches,
 	// and the fresh state clears the transition memo's subject.
-	script2 := writeTariffScript(t, 0.42, 1.4)
-	if err := s.priceFeedConfigs.Put(context.Background(), docID, &pricefeed.ConfigRecord{Feeds: []pricefeed.FeedConfig{priceFeedFeed(script2)}}); err != nil {
-		t.Fatal(err)
-	}
+	rewriteTariffScript(t, script, 0.42, 1.4)
 	// The backoff makes a FAILING feed due after its short retry, not
 	// the full interval: age the attempt with the error kept.
 	state.LastError = "aged out"
@@ -373,11 +402,13 @@ func TestEffectivePriceFeedFold(t *testing.T) {
 	}
 	put := func(docID, feed string, in float64) {
 		t.Helper()
-		if err := s.priceFeedConfigs.Put(context.Background(), docID, &pricefeed.ConfigRecord{Feeds: []pricefeed.FeedConfig{feedCfg(feed)}}); err != nil {
+		cfg := feedCfg(feed)
+		if err := s.priceFeedConfigs.Put(context.Background(), docID, &pricefeed.ConfigRecord{Feeds: []pricefeed.FeedConfig{cfg}}); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.priceFeedStates.Put(context.Background(), pricefeed.StateDocID(docID, feed), &pricefeed.StateRecord{
-			Feed: feed, Entries: map[string]modelspecs.Spec{"glm-5.3": spec(in), "team-only": spec(in)},
+			Feed: feed, Type: cfg.Type, SourceID: cfg.SourceID(),
+			Entries:     map[string]modelspecs.Spec{"glm-5.3": spec(in), "team-only": spec(in)},
 			RefreshedAt: time.Now(), FreshFor: pricefeed.D(2 * time.Hour),
 		}); err != nil {
 			t.Fatal(err)
@@ -507,9 +538,8 @@ func TestPriceFeedURLRedactionAndLateFailure(t *testing.T) {
 		t.Fatalf("the view leaked the URL's token: %s", w.Body.String())
 	}
 
-	// The late-failing revert: a successful refresh lands, then an
-	// overlapping refresh that read the OLDER state fails — its write is
-	// refused, the tariffs stay the successful ones.
+	// A failing attempt for a different URL under the same name must
+	// never replace the configured source's successful state.
 	outcome, err := s.priceFeedRefresh(context.Background(), docID, feed)
 	if err != nil || outcome.Status != pricefeed.StateOK {
 		t.Fatalf("the base refresh failed: %+v err %v", outcome, err)
@@ -517,8 +547,8 @@ func TestPriceFeedURLRedactionAndLateFailure(t *testing.T) {
 	failing := feed
 	failing.Params = map[string]string{"url": priceFeedDeadSource(t), "token": "tenant-litellm-bearer"}
 	lateOutcome, err := s.priceFeedRefresh(context.Background(), docID, failing)
-	if err != nil {
-		t.Fatal(err)
+	if err != errPlatformCAS {
+		t.Fatalf("mismatched source write: got %v, want a conflict", err)
 	}
 	if lateOutcome.Status != pricefeed.StateFailing {
 		t.Fatalf("the late refresh did not fail: %+v", lateOutcome)
@@ -541,7 +571,7 @@ func TestPriceFeedViewErrorExcerptKeepsRunesWhole(t *testing.T) {
 	}
 	head := strings.Repeat("x", 156)
 	state := &pricefeed.StateRecord{
-		Feed: feed.Name, Type: feed.Type, Status: pricefeed.StateFailing,
+		Feed: feed.Name, Type: feed.Type, SourceID: feed.SourceID(), Status: pricefeed.StateFailing,
 		LastAttempt: time.Now(), LastError: head + "€ while fetching the tariff table", UpdatedAt: time.Now(),
 	}
 	if err := s.priceFeedStates.Put(context.Background(), pricefeed.StateDocID(docID, feed.Name), state); err != nil {

@@ -113,8 +113,9 @@ func TestRefreshReportsAnEffortsChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	feed := FeedConfig{Name: "f", Type: TypeExec, Enabled: true, Interval: d(3600), Timeout: d(10), Params: map[string]string{"command": script}}
-	_, outcome := Refresh(context.Background(), feed, &StateRecord{Feed: "f", Entries: prev, RefreshedAt: time.Now(), FreshFor: d(7200)}, nil, time.Now())
-	if outcome.Status != StateOK || len(outcome.Changes) != 1 || outcome.Changes[0].ID != "deepseek-x" {
+	_, outcome := Refresh(context.Background(), feed, &StateRecord{Feed: "f", Type: feed.Type, SourceID: feed.SourceID(), Entries: prev, RefreshedAt: time.Now(), FreshFor: d(7200)}, nil, time.Now())
+	if outcome.Status != StateOK || len(outcome.Changes) != 1 || outcome.Changes[0].ID != "deepseek-x" ||
+		outcome.Changes[0].Old == nil || !SpecEqual(*outcome.Changes[0].Old, prev["deepseek-x"]) {
 		t.Fatalf("the exec refresh did not report the effort-list change: %+v", outcome)
 	}
 }
@@ -144,13 +145,15 @@ func TestMemoryStateStoreDoesNotAliasEfforts(t *testing.T) {
 }
 
 // The Mongo twin's encoding round-trips the effort lists under the
-// driver's default key, and the source-type stamp — the document the
+// driver's default key, and the source and version stamps. The document the
 // state store writes is the document it reads back.
 func TestMongoStateDocRoundTripsEfforts(t *testing.T) {
 	rec := StateRecord{Feed: "f", Type: TypeLiteLLM, Status: StateOK, Entries: map[string]modelspecs.Spec{
 		"deepseek-x": {InputCostPerM: 0.6, OutputCostPerM: 1.8, ReasoningEfforts: []string{"low", "high"}},
 		"glm-5.3":    {InputCostPerM: 2, OutputCostPerM: 6},
 	}}
+	rec.SourceID = (FeedConfig{Type: TypeLiteLLM}).SourceID()
+	rec.Revision = "observed-version"
 	doc, err := stateToDoc("org:o/f", rec)
 	if err != nil {
 		t.Fatal(err)
@@ -168,6 +171,9 @@ func TestMongoStateDocRoundTripsEfforts(t *testing.T) {
 	}
 	if back.ID != "org:o/f" {
 		t.Fatalf("the document id did not round-trip: %q", back.ID)
+	}
+	if doc["source_id"] != rec.SourceID || doc["revision"] != rec.Revision || back.SourceID != rec.SourceID || back.Revision != rec.Revision {
+		t.Fatal("source identity or state revision lost in BSON")
 	}
 	if back.Type != TypeLiteLLM {
 		t.Fatalf("the source-type stamp round-tripped as %q", back.Type)

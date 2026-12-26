@@ -484,9 +484,8 @@ func TestADeclaredFeedSyncPersistsNothing(t *testing.T) {
 	}
 }
 
-// The exec gate's failing record keeps only entries the feed's own
-// source type wrote: a record a litellm feed of the same name left is
-// not retained, an unstamped one still is.
+// The closed exec gate may retain prices only from this command. Even a
+// matching source ID needs a matching type, and vice versa.
 func TestPriceFeedExecGateRetainsOnlyItsOwnTypesEntries(t *testing.T) {
 	s, _ := priceFeedFixtureServer(t)
 	t.Setenv(priceFeedExecEnv, "")
@@ -494,16 +493,21 @@ func TestPriceFeedExecGateRetainsOnlyItsOwnTypesEntries(t *testing.T) {
 	stateID := pricefeed.StateDocID(docID, "pliage")
 	feed := pricefeed.FeedConfig{Name: "pliage", Type: pricefeed.TypeExec, Enabled: true, Interval: pricefeed.D(time.Hour), Timeout: pricefeed.D(time.Second),
 		Params: map[string]string{"command": "/nonexistent/iterion-feed"}}
+	putFeedDoc(t, s.priceFeedConfigs, docID, feed)
+	other := feed
+	other.Params = map[string]string{"command": "/nonexistent/other"}
 	for _, tc := range []struct {
-		stamp    string
-		retained int
+		stamp, sourceID string
+		retained        int
 	}{
-		{pricefeed.TypeLiteLLM, 0},
-		{"", 1},
-		{pricefeed.TypeExec, 1},
+		{pricefeed.TypeLiteLLM, feed.SourceID(), 0},
+		{"", feed.SourceID(), 0},
+		{pricefeed.TypeExec, "", 0},
+		{pricefeed.TypeExec, other.SourceID(), 0},
+		{pricefeed.TypeExec, feed.SourceID(), 1},
 	} {
 		if err := s.priceFeedStates.Put(context.Background(), stateID, &pricefeed.StateRecord{
-			Feed: "pliage", Type: tc.stamp, Status: pricefeed.StateOK,
+			Feed: "pliage", Type: tc.stamp, SourceID: tc.sourceID, Status: pricefeed.StateOK,
 			Entries:     map[string]modelspecs.Spec{"glm-5.3": {InputCostPerM: 2.01, OutputCostPerM: 6.15}},
 			RefreshedAt: time.Now(), FreshFor: pricefeed.D(2 * time.Hour), LastAttempt: time.Now(),
 		}); err != nil {
@@ -517,15 +521,13 @@ func TestPriceFeedExecGateRetainsOnlyItsOwnTypesEntries(t *testing.T) {
 		if err != nil || state == nil {
 			t.Fatalf("the gate wrote no record: %v", err)
 		}
-		if len(state.Entries) != tc.retained || state.Type != pricefeed.TypeExec {
-			t.Fatalf("over a record stamped %q the gate kept %d entries, stamped %q; want %d, stamped exec", tc.stamp, len(state.Entries), state.Type, tc.retained)
+		if len(state.Entries) != tc.retained || state.Type != pricefeed.TypeExec || state.SourceID != feed.SourceID() || state.LastError == "" {
+			t.Fatalf("over type %q (same source ID %t) the gate kept %d entries, want %d and the current command's failure", tc.stamp, tc.sourceID == feed.SourceID(), len(state.Entries), tc.retained)
 		}
 	}
 }
 
-// The view reads a fetched feed's status from a record of its own source
-// type only: a fresh record another type wrote under the name reads
-// never, an unstamped one still answers.
+// The view requires the correct type even if the source ID matches.
 func TestPriceFeedViewReadsOnlyItsOwnTypesState(t *testing.T) {
 	s, _ := priceFeedFixtureServer(t)
 	orgAdmin := asUser("u-orgadmin")
@@ -541,10 +543,11 @@ func TestPriceFeedViewReadsOnlyItsOwnTypesState(t *testing.T) {
 		entries       int
 	}{
 		{pricefeed.TypeLiteLLM, pricefeed.StateNever, 0},
-		{"", pricefeed.StateOK, 1},
+		{"", pricefeed.StateNever, 0},
+		{pricefeed.TypeExec, pricefeed.StateOK, 1},
 	} {
 		if err := s.priceFeedStates.Put(context.Background(), pricefeed.StateDocID(docID, "pliage"), &pricefeed.StateRecord{
-			Feed: "pliage", Type: tc.stamp, Status: pricefeed.StateOK,
+			Feed: "pliage", Type: tc.stamp, SourceID: feed.SourceID(), Status: pricefeed.StateOK,
 			Entries:     map[string]modelspecs.Spec{"glm-5.3": {InputCostPerM: 2.01, OutputCostPerM: 6.15}},
 			RefreshedAt: time.Now(), FreshFor: pricefeed.D(2 * time.Hour), LastAttempt: time.Now(),
 		}); err != nil {
@@ -576,7 +579,7 @@ func TestPriceFeedSweepJudgesOnlyItsOwnTypesState(t *testing.T) {
 	}
 	aged := time.Now().Add(-365 * 24 * time.Hour)
 	if err := s.priceFeedStates.Put(context.Background(), pricefeed.StateDocID(docID, "pliage"), &pricefeed.StateRecord{
-		Feed: "pliage", Type: pricefeed.TypeExec, Status: pricefeed.StateOK,
+		Feed: "pliage", Type: pricefeed.TypeExec, SourceID: litellm.SourceID(), Status: pricefeed.StateOK,
 		Entries:     map[string]modelspecs.Spec{"glm-5.3": {InputCostPerM: 2.01, OutputCostPerM: 6.15}},
 		RefreshedAt: aged, FreshFor: pricefeed.D(time.Hour), LastAttempt: aged,
 	}); err != nil {

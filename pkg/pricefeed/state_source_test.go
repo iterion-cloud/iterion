@@ -2,87 +2,167 @@ package pricefeed
 
 import (
 	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"maps"
+	"net/http"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/backend/modelspecs"
 )
 
-// A state document is keyed by (scope, name): a feed retyped under its
-// name finds its predecessor's document. The stamp decides whose it is —
-// a record written for another source type is not the feed's answer,
-// while an unstamped record (written before the stamp) still is.
-func TestFoldReadsOnlyAStateOfTheFeedsOwnType(t *testing.T) {
-	now := time.Now()
-	cfg := &ConfigRecord{UpdatedAt: now, Feeds: []FeedConfig{fetchedFeed("pliage")}} // type exec
-	for _, tc := range []struct {
-		stamp   string
-		answers bool
-	}{
-		{TypeLiteLLM, false},
-		{TypeDeclared, false},
-		{"", true},
-		{TypeExec, true},
+func TestSourceIDTracksSelectorsAndIgnoresCredentialRotation(t *testing.T) {
+	feed := FeedConfig{Name: "gw", Type: TypeLiteLLM, Enabled: true, Interval: d(3600), Timeout: d(5),
+		Params: map[string]string{
+			"url":   "https://user:old@gw.example/info?plan=a&%74oken=old&plan=b#old",
+			"token": "old", "provider": "private-provider", "api-key": "old",
+		}}
+	id := feed.SourceID()
+	digest, err := hex.DecodeString(strings.TrimPrefix(id, "sha384:"))
+	if !strings.HasPrefix(id, "sha384:") || err != nil || len(digest) != 48 {
+		t.Fatal("source identifier must contain only the algorithm and SHA-384 digest")
+	}
+	rotated := FeedConfig{Name: "other", Type: TypeLiteLLM, Interval: d(60), Timeout: d(2),
+		Params: map[string]string{
+			"provider": "private-provider", "token": "new", "api-key": "new",
+			"url": "https://user:new@gw.example/info?plan=a&plan=b&token=new#new",
+		}}
+	if rotated.SourceID() != id {
+		t.Fatal("credential rotation, parameter order or cadence changed the source")
+	}
+	if (FeedConfig{Type: TypeScaleway}).SourceID() != (FeedConfig{Type: TypeScaleway, Params: map[string]string{}}).SourceID() {
+		t.Fatal("empty parameters differ from absent parameters")
+	}
+	// A gateway may select a tariff document by its object key.
+	object := FeedConfig{Type: TypeLiteLLM, Params: map[string]string{"url": "https://gw.example/info?key=eu.json"}}
+	original := object.SourceID()
+	object.Params["url"] = "https://gw.example/info?key=us.json"
+	if object.SourceID() == original {
+		t.Fatal("changing the object key left the source unchanged")
+	}
+	retyped := feed
+	retyped.Type = TypeModelsDev
+	if retyped.SourceID() == id {
+		t.Fatal("two source types share an identity")
+	}
+	for key, value := range map[string]string{
+		"url": "https://gw.example/info?plan=b&plan=a", "provider": "other",
+		"keyspace": "other", "monkey": "other", "token_limit": "2048",
 	} {
-		state := freshState("pliage", now, map[string]modelspecs.Spec{"glm-5.3": {InputCostPerM: 2.01, OutputCostPerM: 6.15, ReasoningEfforts: []string{"max"}}})
-		state.Type = tc.stamp
-		table := Fold(FoldConfig{Now: now}, ScopeState{Config: cfg, States: map[string]*StateRecord{"pliage": state}})
-		if got := table != nil; got != tc.answers {
-			t.Fatalf("a fresh state stamped %q under an exec feed answered=%v, want %v (%+v)", tc.stamp, got, tc.answers, table)
+		changed := feed
+		changed.Params = maps.Clone(feed.Params)
+		changed.Params[key] = value
+		if changed.SourceID() == id {
+			t.Errorf("changing %q left the source unchanged", key)
 		}
 	}
-}
-
-// Refresh stamps the record with the feed's source type, and reads a prev
-// written for another type as no prev: a failing refresh of a retyped feed
-// retains nothing of its predecessor, a successful one reports every
-// entry as new. An unstamped prev is retained, as before the stamp.
-func TestRefreshKeepsOnlyAStateOfTheFeedsOwnType(t *testing.T) {
-	now := time.Now()
-	dead := FeedConfig{Name: "pliage", Type: TypeExec, Enabled: true, Interval: d(3600), Timeout: d(5),
-		Params: map[string]string{"command": "/nonexistent/iterion-feed"}}
-	prev := func(stamp string) *StateRecord {
-		state := freshState("pliage", now.Add(-time.Minute), map[string]modelspecs.Spec{"glm-5.3": {InputCostPerM: 2.01, OutputCostPerM: 6.15}})
-		state.Type = stamp
-		state.FreshFor = d(60 * 86400)
-		return state
+	exec := FeedConfig{Type: TypeExec, Params: map[string]string{"command": "/tariffs", "args": "a"}}
+	execID := exec.SourceID()
+	exec.Params["args"] = "b"
+	if exec.SourceID() == execID {
+		t.Fatal("changing the command arguments left the source unchanged")
 	}
-	state, outcome := Refresh(context.Background(), dead, prev(TypeDeclared), nil, now)
-	if outcome.Status != StateFailing {
-		t.Fatalf("the dead exec feed refreshed %+v", outcome)
-	}
-	if state.Type != TypeExec {
-		t.Fatalf("the record is stamped %q, want the feed's type %q", state.Type, TypeExec)
-	}
-	if len(state.Entries) != 0 || state.FreshFor != 0 || !state.RefreshedAt.IsZero() {
-		t.Fatalf("a failing refresh retained a declaration's record: %d entries, window %v, refreshed %v", len(state.Entries), time.Duration(state.FreshFor), state.RefreshedAt)
-	}
-	if state.Fresh(now) {
-		t.Fatal("the retyped feed's record reads fresh")
-	}
-	state, _ = Refresh(context.Background(), dead, prev(""), nil, now)
-	if len(state.Entries) != 1 || state.FreshFor != d(60*86400) {
-		t.Fatalf("an unstamped prev was not retained: %+v", state)
+	raw, err := json.Marshal(StateRecord{SourceID: id, Revision: "private-revision"})
+	if err != nil || strings.Contains(string(raw), id) || strings.Contains(string(raw), "private-revision") {
+		t.Fatal("internal state stamps reached JSON or failed to encode")
 	}
 }
 
-// Due reads only a state of the feed's own type: a retyped feed whose
-// predecessor just attempted is due at once; the same attempt by the feed
-// itself is not.
-func TestDueReadsOnlyAStateOfTheFeedsOwnType(t *testing.T) {
+// A state is addressed by (scope, name). Even a fresh entry under the
+// right name needs evidence of the same source before it can answer,
+// delay a fetch, or survive a failed attempt.
+func TestFeedReadsOnlyItsOwnSourceState(t *testing.T) {
 	now := time.Now()
 	feed := fetchedFeed("pliage")
+	feed.Params = map[string]string{"command": "/nonexistent/iterion-feed"}
+	other := feed
+	other.Params = map[string]string{"command": "/other/iterion-feed"}
+	cfg := &ConfigRecord{UpdatedAt: now, Feeds: []FeedConfig{feed}}
+	var missing *StateRecord
+	if missing.For(feed) != nil {
+		t.Fatal("missing state answered")
+	}
 	for _, tc := range []struct {
-		stamp string
-		due   bool
+		name, typ, sourceID string
+		matches             bool
 	}{
-		{TypeLiteLLM, true},
-		{TypeExec, false},
-		{"", false},
+		{"same", TypeExec, feed.SourceID(), true},
+		{"changed-command", TypeExec, other.SourceID(), false},
+		{"retyped", TypeLiteLLM, feed.SourceID(), false},
+		{"declaration", TypeDeclared, feed.SourceID(), false},
+		{"missing-type", "", feed.SourceID(), false},
+		{"missing-source", TypeExec, "", false},
+		{"unstamped", "", "", false},
 	} {
-		state := &StateRecord{Feed: "pliage", Type: tc.stamp, LastAttempt: now.Add(-time.Minute)}
-		if got := Due(feed, state, now); got != tc.due {
-			t.Fatalf("a state stamped %q attempted a minute ago: due=%v, want %v", tc.stamp, got, tc.due)
+		t.Run(tc.name, func(t *testing.T) {
+			prev := freshState(feed.Name, now.Add(-time.Minute), map[string]modelspecs.Spec{
+				"glm-5.3": {InputCostPerM: 2.01, OutputCostPerM: 6.15, ReasoningEfforts: []string{"max"}},
+			})
+			prev.Type, prev.SourceID = tc.typ, tc.sourceID
+			prev.FreshFor, prev.LastAttempt = d(60*86400), prev.RefreshedAt
+			table := Fold(FoldConfig{Now: now}, ScopeState{Config: cfg, States: map[string]*StateRecord{feed.Name: prev}})
+			if (table != nil) != tc.matches {
+				t.Errorf("fold answered=%v, want %v", table != nil, tc.matches)
+			}
+			if due := Due(feed, prev, now); due == tc.matches {
+				t.Errorf("due=%v, want %v", due, !tc.matches)
+			}
+			state, outcome := Refresh(context.Background(), feed, prev, nil, now)
+			if outcome.Status != StateFailing || state.Type != feed.Type || state.SourceID != feed.SourceID() || state.LastAttempt != now {
+				t.Fatal("failed attempt did not record its own source and time")
+			}
+			if tc.matches {
+				if !state.Fresh(now) || len(state.Entries) != 1 || !SpecEqual(state.Entries["glm-5.3"], prev.Entries["glm-5.3"]) ||
+					state.RefreshedAt != prev.RefreshedAt || state.FreshFor != prev.FreshFor {
+					t.Fatal("failed refresh lost or restamped its own entries")
+				}
+			} else if len(state.Entries) != 0 || state.FreshFor != 0 || !state.RefreshedAt.IsZero() || state.Fresh(now) || state.Status != StateFailing {
+				t.Fatal("failed refresh inherited a predecessor's entries or freshness")
+			}
+		})
+	}
+}
+
+func TestRefreshStartsANewDiffAfterURLChange(t *testing.T) {
+	stubHTTP(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"data":[{"model_name":"m","model_info":{"input_cost_per_token":0.000001,"output_cost_per_token":0.000002}}]}`))
+	})
+	now := time.Now()
+	feed := FeedConfig{Name: "gw", Type: TypeLiteLLM, Enabled: true, Interval: d(3600), Timeout: d(5),
+		Params: map[string]string{"url": os.Getenv("PRICEFEED_TEST_URL") + "/old"}}
+	prev, outcome := Refresh(context.Background(), feed, nil, nil, now)
+	if outcome.Status != StateOK || prev.For(feed) != &prev {
+		t.Fatal("initial success did not identify its source")
+	}
+	feed.Params["url"] = os.Getenv("PRICEFEED_TEST_URL") + "/new"
+	state, outcome := Refresh(context.Background(), feed, &prev, nil, now.Add(time.Second))
+	if outcome.Status != StateOK || state.For(feed) != &state || len(outcome.Changes) != 1 ||
+		outcome.Changes[0].ID != "m" || outcome.Changes[0].Old != nil || outcome.Changes[0].New == nil {
+		t.Fatal("the new URL's identical entry must be reported as new")
+	}
+}
+
+func TestRepeatedFailuresAgeTheOriginalSourceWindow(t *testing.T) {
+	at := time.Now()
+	feed := FeedConfig{Name: "gw", Type: TypeLiteLLM, Enabled: true, Interval: d(60), Timeout: d(5),
+		Params: map[string]string{"url": "https://gw.example/info", "token": "old"}}
+	entry := modelspecs.Spec{InputCostPerM: 1, OutputCostPerM: 2, ReasoningEfforts: []string{"high"}}
+	prev := StateRecord{Feed: feed.Name, Type: feed.Type, SourceID: feed.SourceID(), Entries: map[string]modelspecs.Spec{"m": entry},
+		RefreshedAt: at, FreshFor: feed.FreshFor(), LastAttempt: at}
+	feed.Params["token"] = "new"
+	feed.Interval, feed.Timeout = d(86400), d(30)
+	for i, want := range []string{StateOK, StateOK, StateStale} {
+		now := at.Add(time.Duration(i+1) * time.Minute)
+		state, outcome := FailedRefresh(feed, &prev, errors.New("unavailable"), now)
+		if state.Status != want || state.LastAttempt != now || state.RefreshedAt != at || state.FreshFor != d(120) ||
+			len(state.Entries) != 1 || !SpecEqual(state.Entries["m"], entry) || state.SourceID != feed.SourceID() ||
+			outcome.Status != StateFailing || outcome.RefreshedAt != at || outcome.FreshFor != d(120) {
+			t.Fatalf("attempt %d must leave the original entries %s at their original age", i+1, want)
 		}
+		prev = state
 	}
 }

@@ -37,15 +37,16 @@ type olderState struct {
 // An older replica holding the reconciler's lease refreshes an exec feed
 // that prints reasoning_efforts: its strict parser refuses the field, so the
 // refresh fails, and its failing path writes back the entries AS IT DECODED
-// THEM, with their fetch time — the prices stay fresh, the accepted efforts
-// and the type stamp are gone, and the fold seals no efforts from the feed
-// until a release that reads them refreshes it. The reason an exec feed
+// THEM, with their fetch time. The prices look fresh but the efforts and
+// source stamps are gone. This release must skip the whole record and
+// refresh it at once. The reason an exec feed
 // prints efforts only once no older replica can hold the lease (ADR-166,
 // mixed versions).
 func TestAnOlderReplicasFailingRefreshDropsAnExecFeedsEfforts(t *testing.T) {
 	const id = "scaleway/deepseek-v4.1-flash"
 	now := time.Now().UTC().Truncate(time.Millisecond)
-	fresh := StateRecord{Feed: "pliage-exec", Type: TypeExec, Status: StateOK, Entries: map[string]modelspecs.Spec{
+	feed := FeedConfig{Name: "pliage-exec", Type: TypeExec, Enabled: true, Interval: D(time.Hour), Timeout: D(10 * time.Second), Params: map[string]string{"command": "/x"}}
+	fresh := StateRecord{Feed: "pliage-exec", Type: TypeExec, SourceID: feed.SourceID(), Status: StateOK, Entries: map[string]modelspecs.Spec{
 		id: {InputCostPerM: 0.672, OutputCostPerM: 2.016, ReasoningEfforts: []string{"low", "high", "xhigh", "max"}},
 	}, RefreshedAt: now, FreshFor: D(2 * time.Hour), LastAttempt: now}
 	doc, err := stateToDoc("platform/pliage-exec", fresh)
@@ -70,18 +71,17 @@ func TestAnOlderReplicasFailingRefreshDropsAnExecFeedsEfforts(t *testing.T) {
 	if err := bson.Unmarshal(rewritten, &back); err != nil {
 		t.Fatal(err)
 	}
-	if back.Type != "" || !back.Fresh(now.Add(time.Minute)) || back.Entries[id].InputCostPerM != 0.672 || len(back.Entries[id].ReasoningEfforts) != 0 {
+	if back.Type != "" || back.SourceID != "" || !back.Fresh(now.Add(time.Minute)) || back.Entries[id].InputCostPerM != 0.672 || len(back.Entries[id].ReasoningEfforts) != 0 {
 		t.Fatalf("the rewritten state reads type=%q fresh=%v entry=%+v, want unstamped, fresh, priced, without efforts", back.Type, back.Fresh(now.Add(time.Minute)), back.Entries[id])
 	}
-	feed := FeedConfig{Name: "pliage-exec", Type: TypeExec, Enabled: true, Interval: D(time.Hour), Timeout: D(10 * time.Second), Params: map[string]string{"command": "/x"}}
 	scope := func(state *StateRecord) ScopeState {
 		return ScopeState{Config: &ConfigRecord{Feeds: []FeedConfig{feed}}, States: map[string]*StateRecord{"pliage-exec": state}}
 	}
-	if before := Fold(FoldConfig{Now: now.Add(time.Minute)}, scope(&fresh)); before.Efforts[id].Feed != "pliage-exec" {
+	if before := Fold(FoldConfig{Now: now.Add(time.Minute)}, scope(&fresh)); before == nil || before.Efforts[id].Feed != "pliage-exec" || before.Entries[id].Spec.InputCostPerM != 0.672 {
 		t.Fatalf("fixture: the fresh state folds no efforts: %+v", before)
 	}
 	after := Fold(FoldConfig{Now: now.Add(time.Minute)}, scope(&back))
-	if _, here := after.Efforts[id]; here || after.Entries[id].Spec.InputCostPerM != 0.672 {
-		t.Fatalf("after the older rewrite the fold answers efforts %+v and entry %+v, want the price and no efforts", after.Efforts, after.Entries[id])
+	if after != nil || !Due(feed, &back, now.Add(time.Minute)) {
+		t.Fatal("the older rewrite still answered or delayed the next attempt")
 	}
 }

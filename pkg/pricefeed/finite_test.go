@@ -26,7 +26,7 @@ func TestRefreshRefusesAPriceThatIsNotFinite(t *testing.T) {
 	})
 	now := time.Now()
 	feed := FeedConfig{Name: "gw", Type: TypeLiteLLM, Enabled: true, Interval: d(3600), Timeout: d(10), Params: map[string]string{"url": os.Getenv("PRICEFEED_TEST_URL")}}
-	prev := &StateRecord{Feed: "gw", Type: TypeLiteLLM, Entries: map[string]modelspecs.Spec{"glm-5.3": {InputCostPerM: 0.5, OutputCostPerM: 1.5}}, RefreshedAt: now.Add(-time.Minute), FreshFor: d(7200)}
+	prev := &StateRecord{Feed: "gw", Type: TypeLiteLLM, SourceID: feed.SourceID(), Entries: map[string]modelspecs.Spec{"glm-5.3": {InputCostPerM: 0.5, OutputCostPerM: 1.5}}, RefreshedAt: now.Add(-time.Minute), FreshFor: d(7200)}
 	state, outcome := Refresh(context.Background(), feed, prev, nil, now)
 	if outcome.Status != StateFailing || !strings.Contains(outcome.Error, `entry "bogus": input_usd_per_mtok is +Inf, not a finite price`) {
 		t.Fatalf("outcome = %+v, want failing, naming bogus's input price", outcome)

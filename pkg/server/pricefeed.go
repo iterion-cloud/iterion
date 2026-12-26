@@ -348,42 +348,57 @@ func priceFeedScopeState(ctx context.Context, configs pricefeed.ConfigStore, sta
 // execute. Read inherited (envtrust): a project `.env` plants nothing.
 const priceFeedExecEnv = "ITERION_PRICE_FEED_EXEC"
 
-// priceFeedRefresh runs one feed's sync through the shared Refresh and
-// writes the durable state — the ONE body the elected reconciler and the
-// manual trigger execute, so a forced refresh and the next pass converge
-// on the same answer. The drift report runs on every successful refresh:
-// one line per drifting id per refresh, the "not per dispatch" bound.
-//
-// A static feed (a declaration) is judged and reported, never persisted:
-// its answer is its config, and a state document under its name would
-// outlive it — a fetched feed later written under the same name would
-// inherit the declaration's entries as its own retained, fresh word.
-func (s *Server) priceFeedRefresh(ctx context.Context, scopeDocID string, feed pricefeed.FeedConfig) (pricefeed.SyncOutcome, error) {
-	return s.prepareFeed(ctx, scopeDocID, feed, s.priceFeedStates.Put)
+// The manual trigger can force a refresh of any configured feed. A
+// declaration is evaluated from config without reading or writing state.
+func (s *Server) prepareFeed(ctx context.Context, scopeDocID string, feed pricefeed.FeedConfig, save saveFeed) (pricefeed.SyncOutcome, error) {
+	var prev *pricefeed.StateRecord
+	if !pricefeed.IsStatic(feed.Type) {
+		var err error
+		prev, err = s.priceFeedStates.Get(ctx, pricefeed.StateDocID(scopeDocID, feed.Name))
+		if err != nil {
+			return pricefeed.SyncOutcome{}, err
+		}
+	}
+	return s.fetchPriceFeed(ctx, scopeDocID, feed, prev, save)
 }
 
-type saveFeed func(context.Context, string, *pricefeed.StateRecord) error
+// Keep the actual snapshot, including a different source's state. It is
+// the CAS precondition even when Refresh cannot retain its entries.
+type feedObservation struct {
+	id    string
+	state pricefeed.StateRecord
+	prev  *pricefeed.StateRecord
+}
 
-func (s *Server) prepareFeed(ctx context.Context, scopeDocID string, feed pricefeed.FeedConfig, save saveFeed) (pricefeed.SyncOutcome, error) {
-	if feed.Type == pricefeed.TypeExec && !priceFeedExecAllowed() {
-		err := fmt.Errorf("exec price feeds are the platform operator's: export %s=1 in the deployment's environment to arm them (super-admin configures them)", priceFeedExecEnv)
-		stateID := pricefeed.StateDocID(scopeDocID, feed.Name)
-		// Staleness, not amnesia — the same rule Refresh's own failure
-		// path holds: a deployment restarted without the hatch keeps the
-		// last good entries, aging out visibly, instead of wiping them;
-		// a record another source type wrote is not this feed's to keep.
-		state := pricefeed.StateRecord{Feed: feed.Name, Type: feed.Type, Status: pricefeed.StateFailing, LastAttempt: time.Now(), LastError: err.Error()}
-		if prev, getErr := s.priceFeedStates.Get(ctx, stateID); getErr == nil && prev.Of(feed.Type) != nil {
-			state.Entries = prev.Entries
-			state.RefreshedAt = prev.RefreshedAt
-			state.FreshFor = prev.FreshFor
-			state.Status = pricefeed.DeriveStatus(prev.Entries, prev.RefreshedAt, prev.FreshFor, err.Error(), time.Now())
-		}
-		if putErr := save(ctx, stateID, &state); putErr != nil {
-			return pricefeed.SyncOutcome{}, putErr
-		}
-		return pricefeed.SyncOutcome{Feed: feed.Name, Status: pricefeed.StateFailing, Error: err.Error()}, nil
+type saveFeed func(context.Context, string, feedObservation) error
+
+func (s *Server) saveFeedObservation(ctx context.Context, scope string, o feedObservation) error {
+	// A queued or in-flight refresh can outlive its source. Recheck
+	// membership before writing. Readers independently check the stamp
+	// if the config moves between this read and the state CAS.
+	current, err := s.priceFeedConfigs.Get(ctx, scope)
+	if err != nil {
+		return err
 	}
+	if current != nil {
+		for _, f := range current.Feeds {
+			if f.Name == o.state.Feed && o.state.For(f) != nil {
+				ok, err := s.priceFeedStates.PutIfUnchanged(ctx, o.id, &o.state, o.prev)
+				if err != nil {
+					return err
+				}
+				if ok {
+					return nil
+				}
+				break
+			}
+		}
+	}
+	return errPlatformCAS
+}
+
+// All fetches publish against the snapshot used to decide what to retain.
+func (s *Server) fetchPriceFeed(ctx context.Context, scopeDocID string, feed pricefeed.FeedConfig, prev *pricefeed.StateRecord, save saveFeed) (pricefeed.SyncOutcome, error) {
 	operatorTable, err := compatgw.OperatorTable(os.Getenv)
 	if err != nil {
 		// Malformed: the launch seam already refuses it loudly; drift
@@ -402,38 +417,26 @@ func (s *Server) prepareFeed(ctx context.Context, scopeDocID string, feed pricef
 			return pricefeed.SyncOutcome{Feed: feed.Name, Status: pricefeed.StateDeclared}, nil
 		}
 	}
-	stateID := pricefeed.StateDocID(scopeDocID, feed.Name)
-	prev, err := s.priceFeedStates.Get(ctx, stateID)
-	if err != nil {
-		return pricefeed.SyncOutcome{}, err
+	var state pricefeed.StateRecord
+	var outcome pricefeed.SyncOutcome
+	if feed.Type == pricefeed.TypeExec && !priceFeedExecAllowed() {
+		refusal := fmt.Errorf("exec price feeds are the platform operator's: export %s=1 in the deployment's environment to arm them (super-admin configures them)", priceFeedExecEnv)
+		state, outcome = pricefeed.FailedRefresh(feed, prev, refusal, time.Now())
+	} else {
+		state, outcome = pricefeed.Refresh(ctx, feed, prev, operatorTable, time.Now())
 	}
-	// The stamp this refresh BASED its retained state on: a failing
-	// refresh writes the PREVIOUS entries, and a slower failing refresh
-	// overlapping a successful one must not revert the newer tariffs
-	// (the gate's finding). The stamp check below refuses that write.
-	var basedOn time.Time
-	if prev != nil {
-		basedOn = prev.UpdatedAt
-	}
-	state, outcome := pricefeed.Refresh(ctx, feed, prev, operatorTable, time.Now())
 	// A fetch error embeds the configured URL — credentials in its query
 	// or userinfo must not reach the durable state and the member view.
 	state.LastError = sanitizeFeedError(state.LastError)
 	outcome.Error = sanitizeFeedError(outcome.Error)
-	for _, d := range pricefeed.DriftReport(feed.Name, state.Entries, operatorTable) {
-		s.warnf("%s", pricefeed.FormatDrift(d))
-	}
-	if outcome.Status != pricefeed.StateOK {
-		// The failing path writes RETAINED entries: if another writer
-		// landed while this fetch was in flight, ours is the older
-		// word — keep theirs (a successful fetch's data is real
-		// whichever writer wins; the retained snapshot is not).
-		if current, getErr := s.priceFeedStates.Get(ctx, stateID); getErr == nil && current != nil && !current.UpdatedAt.Equal(basedOn) {
-			return outcome, nil
-		}
-	}
-	if err := save(ctx, stateID, &state); err != nil {
+	stateID := pricefeed.StateDocID(scopeDocID, feed.Name)
+	if err := save(ctx, scopeDocID, feedObservation{stateID, state, prev}); err != nil {
 		return outcome, err
+	}
+	if outcome.Status == pricefeed.StateOK {
+		for _, d := range pricefeed.DriftReport(feed.Name, state.Entries, operatorTable) {
+			s.warnf("%s", pricefeed.FormatDrift(d))
+		}
 	}
 	return outcome, nil
 }
