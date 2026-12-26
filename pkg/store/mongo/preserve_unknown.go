@@ -60,6 +60,30 @@ func bsonKnownKey(fields map[string]reflect.Type, key string) bool {
 	return false
 }
 
+// bsonFieldAliases lists, for each field name of fields that stored keys
+// spell another way, those keys in key byte order: a key that is no field name
+// of fields and spells the name by bsonKnownKey's rule, asked of a schema
+// holding that one field. The merge drops such a key (preserveUnknownBSON); a
+// write that reads a field's stored value finds it under the same keys, so the
+// two decide one set. A key that spells two names is listed under both.
+func bsonFieldAliases(fields map[string]reflect.Type, keys []string) map[string][]string {
+	aliases := map[string][]string{}
+	for _, key := range keys {
+		if _, field := fields[key]; field || !bsonKnownKey(fields, key) {
+			continue
+		}
+		for name, typ := range fields {
+			if bsonKnownKey(map[string]reflect.Type{name: typ}, key) {
+				aliases[name] = append(aliases[name], key)
+			}
+		}
+	}
+	for _, keys := range aliases {
+		slices.Sort(keys)
+	}
+	return aliases
+}
+
 // bsonDocument is value as a map of its entries: a map as it is, a bson.D
 // read into one (the last entry of a repeated key wins).
 func bsonDocument(value any) (bson.M, bool) {
