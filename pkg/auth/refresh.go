@@ -433,18 +433,37 @@ type SessionRoot struct {
 // sign-in is refused as not durable instead, and succeeds once a majority
 // holds the raise.
 func NewSessionRoot(ctx context.Context, store SessionStore, userID string) (SessionRoot, error) {
-	generation, err := store.DurableSessionGeneration(ctx, userID)
+	generation, err := majorityHeldGeneration(ctx, store, userID)
 	if err != nil {
-		return SessionRoot{}, fmt.Errorf("auth: read the session generation of user %s: %w", userID, err)
+		return SessionRoot{}, err
+	}
+	return SessionRoot{ID: uuid.NewString(), Generation: generation}, nil
+}
+
+// majorityHeldGeneration is the generation a root or a record is named with:
+// what a majority holds, read within sessionOpTimeout. It is refused as not
+// durable while the account's own copy holds a higher one, and when the
+// majority read does not answer in time (a primary whose majority is down
+// may answer none): never the local read in its place. Every namer goes
+// through it.
+func majorityHeldGeneration(ctx context.Context, store SessionStore, userID string) (int64, error) {
+	bounded, cancel := context.WithTimeout(ctx, sessionOpTimeout)
+	defer cancel()
+	generation, err := store.DurableSessionGeneration(bounded, userID)
+	if err != nil && ctx.Err() == nil && bounded.Err() != nil {
+		return 0, fmt.Errorf("%w: what a majority holds of user %s's session generation did not answer within %s: %v", ErrCredentialNotDurable, userID, sessionOpTimeout, err)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("auth: read the session generation of user %s: %w", userID, err)
 	}
 	local, err := store.SessionGeneration(ctx, userID)
 	if err != nil {
-		return SessionRoot{}, fmt.Errorf("auth: read the session generation of user %s: %w", userID, err)
+		return 0, fmt.Errorf("auth: read the session generation of user %s: %w", userID, err)
 	}
 	if local > generation {
-		return SessionRoot{}, fmt.Errorf("%w: user %s's session generation %d is not yet held by a majority, which holds %d", ErrCredentialNotDurable, userID, local, generation)
+		return 0, fmt.Errorf("%w: user %s's session generation %d is not yet held by a majority, which holds %d", ErrCredentialNotDurable, userID, local, generation)
 	}
-	return SessionRoot{ID: uuid.NewString(), Generation: generation}, nil
+	return generation, nil
 }
 
 // NewAccountRoot names the root of the first login of an account the same

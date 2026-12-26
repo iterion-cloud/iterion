@@ -134,7 +134,16 @@ from slice 3, the others from slice 4), every change a signed-in
 administrator makes to a secret, a webhook, a config share, an
 invitation, a member's role, an org setting or a policy
 ([ADR-191](adr/191-a-session-carries-its-assurance-and-every-session-mint-passes-the-second-factor-gate.md)
-§8). A password reset by email proves no enrolment where an
+§8). An account whose sign out everywhere (or another end of all its
+sessions) is applied on the primary and not yet held by a majority, and
+any account while a majority read does not answer within five seconds,
+cannot sign in or ask for an address change: a password sign-in and an
+address change answer 503 `credential_not_durable`, and an SSO or
+desktop sign-in returns with `sso_error=login_failed`. A session opened
+then would be named with a generation the failover's rollback of that
+change could reuse, and would outlive the next sign out everywhere. Both
+succeed once a majority holds the change; the user retries then.
+A password reset by email proves no enrolment where an
 administrator's reset or the bootstrap marked the account, or a flagged
 SSO link protects it: such an account enrols only after an
 administrator's reset, or, for the bootstrap administrator with no

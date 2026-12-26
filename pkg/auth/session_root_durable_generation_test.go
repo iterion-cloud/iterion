@@ -470,3 +470,72 @@ func TestMongoDurableSessionGenerationIsReadAtMajority(t *testing.T) {
 		t.Errorf("the local read is sent at majority read concern too: the test cannot tell the two apart")
 	}
 }
+
+// stalledMajority answers no majority read until the caller gives up, as a
+// primary whose majority is down may.
+type stalledMajority struct{ *MemorySessionStore }
+
+func (s stalledMajority) DurableSessionGeneration(ctx context.Context, _ string) (int64, error) {
+	<-ctx.Done()
+	return 0, ctx.Err()
+}
+
+// A majority read that does not answer refuses the sign-in and the address
+// change as not durable within sessionOpTimeout, as a raise no majority
+// holds does, instead of holding the request for as long as the client
+// waits, and never falls back to the local read.
+//
+// Mutant: the durable read unbounded → each call ends only at the caller's
+// own deadline, with that deadline's error, not the refusal.
+func TestAMajorityReadThatDoesNotAnswerIsRefusedAsNotDurable(t *testing.T) {
+	ctx := context.Background()
+	sessions := stalledMajority{NewMemorySessionStore()}
+	svc, err := NewService(Config{Store: identity.NewMemoryStore(), Sessions: sessions, Signer: newTestSigner(t), SignupMode: SignupOpen,
+		RefreshTTL: time.Hour, Resets: NewMemoryPasswordResetStore(), Mailer: &captureMailer{}, PublicURL: "https://iterion.invalid",
+		EmailChanges: NewMemoryEmailChangeStore()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, err := svc.Register(ctx, electionEmail, electionPassword, "", "", "owner-laptop", "ip")
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	for name, call := range map[string]func(context.Context) error{
+		"SignIn": func(c context.Context) error {
+			_, err := svc.Login(c, electionEmail, electionPassword, "owner-laptop", "ip")
+			return err
+		},
+		"EmailChange": func(c context.Context) error {
+			_, err := svc.RequestEmailChange(c, reg.User.ID, electionPassword, electionTaken)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			caller, cancel := context.WithTimeout(ctx, 3*sessionOpTimeout)
+			defer cancel()
+			start := time.Now()
+			err := call(caller)
+			if !errors.Is(err, ErrCredentialNotDurable) {
+				t.Fatalf("with a majority read that does not answer: %v after %s, want ErrCredentialNotDurable", err, time.Since(start).Round(time.Millisecond))
+			}
+			if elapsed := time.Since(start); elapsed > 2*sessionOpTimeout {
+				t.Fatalf("the refusal came after %s, want it within sessionOpTimeout (%s)", elapsed.Round(time.Millisecond), sessionOpTimeout)
+			}
+		})
+	}
+}
+
+// While no majority holds the account's raise, an address change is refused
+// as not durable, the answer a sign-in gets in the same state, not as a
+// replaced credential.
+//
+// Mutant: RequestEmailChange naming its record with the bare durable read →
+// it answers invalid credentials (credential replaced).
+func TestAnEmailChangeWhileNoMajorityHoldsARaiseIsRefusedAsNotDurable(t *testing.T) {
+	f := newElectionFixture(t)
+	f.router.elect = nil
+	_, err := f.svc.RequestEmailChange(context.Background(), f.userID, electionPassword, electionTaken)
+	if !errors.Is(err, ErrCredentialNotDurable) {
+		t.Fatalf("an address change while no majority holds the raise: %v, want ErrCredentialNotDurable", err)
+	}
+}
