@@ -599,10 +599,12 @@ type UnnamedRunRowsError struct {
 	Rows []string
 }
 
-// unnamedRowsShown is how many rows UnnamedRunRowsError.Error names; the rest
-// are counted. A tenant can hold any number of such rows and the sweep logs
-// the error on every pass, so the message stays one bounded line while Rows,
-// and UnnamedRunRows, keep every row.
+// unnamedRowsShown is how many rows UnnamedRunRowsError.Error names, how many
+// runs LiveRecordsSkippedError.Error names, and how many refusals
+// CleanupStateSkippedError.Error quotes; the rest are counted. A tenant can
+// hold any number of each, and the org sweep logs the purge listing's error
+// on every pass, so each message stays one bounded line while Rows, Runs and
+// Refusals keep every one.
 const unnamedRowsShown = 20
 
 func (e *UnnamedRunRowsError) Error() string {
@@ -917,6 +919,114 @@ func (s *Store) completeValueDeletion(ctx context.Context, id string, target val
 	})
 	return err
 }
+
+// LiveRecordsSkippedError is what PruneDeletionMarkers answers beside the
+// count of the tombstones it reaped when its query matched protocol-1 records
+// that LoadRun's decode, bound to each record's own data header, reads as
+// live: a canonical deleted_at older than the cutoff that a later entry of
+// the deletion mark under another spelling (Deleted_At: null) overrides. A
+// protocol-0 record of that shape is a run LoadRun serves to the prune's own
+// read, kept as any live run is; no unbound read serves a protocol-1 one, so
+// the prune keeps it and names it here. It reaps none of them and goes on
+// with the next tombstone. Runs names each record by its run ID; reading
+// them again answers the same until they are repaired.
+type LiveRecordsSkippedError struct {
+	Runs []string
+}
+
+func (e *LiveRecordsSkippedError) Error() string {
+	shown, more := e.Runs, ""
+	if len(shown) > unnamedRowsShown {
+		shown = shown[:unnamedRowsShown]
+		more = fmt.Sprintf(" (the first %d shown, %d more: SkippedRuns lists every one)", unnamedRowsShown, len(e.Runs)-unnamedRowsShown)
+	}
+	return fmt.Sprintf("store/mongo: prune deletion markers: %d protocol-1 record(s) the prune's query matched as aged tombstones are runs LoadRun reads as live (a later spelling of the deletion mark overrides deleted_at); none was reaped: %s%s", len(e.Runs), strings.Join(shown, ", "), more)
+}
+
+// SkippedRuns names every record the prune kept, by run ID, however many
+// the message counts without naming.
+func (e *LiveRecordsSkippedError) SkippedRuns() []string { return e.Runs }
+
+// CleanupStateSkippedError is what PruneDeletionMarkers answers beside the
+// count of the tombstones it reaped when its query matched tombstones whose
+// cleanup state valueCleanupPending refuses: a protocol-1 tombstone that
+// records no state, or a state that is not a boolean. No delete finishes such
+// a tombstone and the prune reaps none of them: it keeps each and goes on
+// with the next tombstone. Refusals holds valueCleanupPending's refusal of
+// each, which names its run, and the error unwraps to every one, so a state
+// that is not a boolean answers store.ErrRunMetadataUndecodable. Reading them
+// again answers the same until they are repaired.
+type CleanupStateSkippedError struct {
+	Refusals []error
+}
+
+func (e *CleanupStateSkippedError) Error() string {
+	shown, more := e.Refusals, ""
+	if len(shown) > unnamedRowsShown {
+		shown = shown[:unnamedRowsShown]
+		more = fmt.Sprintf(" (the first %d shown, %d more: Refusals holds every one)", unnamedRowsShown, len(e.Refusals)-unnamedRowsShown)
+	}
+	quoted := make([]string, len(shown))
+	for i, refusal := range shown {
+		quoted[i] = refusal.Error()
+	}
+	return fmt.Sprintf("store/mongo: prune deletion markers: %d tombstone(s) kept, none reaped, their cleanup state not one a delete reads (%s absent from a protocol-1 tombstone, or not a boolean): %s%s", len(e.Refusals), valueCleanupPendingField, strings.Join(quoted, "; "), more)
+}
+
+// Unwrap answers every refusal, however many the message leaves out.
+func (e *CleanupStateSkippedError) Unwrap() []error { return e.Refusals }
+
+// protocolOneRecordLive answers the run ID of raw, a record the prune's
+// query matched, when raw is a protocol-1 record that LoadRun's decode,
+// bound to the record's own data header as decidedDeletion binds it, reads as
+// live: the record decidedDeletion keeps its refusal for.
+func protocolOneRecordLive(ctx context.Context, runs *mongo.Collection, raw bson.Raw) (string, bool) {
+	if _, bound := store.RunDataBindingFrom(ctx); bound {
+		return "", false
+	}
+	header, err := projectedRunDataHeader(ctx, raw)
+	if err != nil || header.Protocol != store.IncarnationRunData {
+		return "", false
+	}
+	binding, err := store.CaptureRunDataBinding(header)
+	if err != nil {
+		return "", false
+	}
+	bound, err := store.WithRunDataBinding(ctx, binding)
+	if err != nil {
+		return "", false
+	}
+	r, _, err := decodeRunFormatRecord(bound, runs, raw, false, false)
+	if err != nil || r == nil || r.DeletedAt != nil {
+		return "", false
+	}
+	return r.ID, true
+}
+
+// valueCleanupCompleteClause is the cleanup state valueCleanupPending reads
+// as complete, as the prune's DeleteOne holds it: false on a protocol-1
+// tombstone, which records its state, and on a protocol-0 one false or no
+// state at all, the historical protocol's completed tombstone. The protocol-1
+// clause compares the field itself, so an absent state, an array or a value of
+// another type matches nothing: a state another writer changed between the
+// prune's read and its write keeps the record.
+func valueCleanupCompleteClause(protocol store.RunDataProtocol) bson.M {
+	if protocol == store.IncarnationRunData {
+		return bson.M{"$expr": bson.M{"$eq": bson.A{"$" + valueCleanupPendingField, false}}}
+	}
+	return bson.M{valueCleanupPendingField: bson.M{"$ne": true}}
+}
+
+// pruneValueDeletionMarkers reaps, for PruneDeletionMarkers, the tombstones
+// of the tenant ctx carries deleted before cutoff whose cleanup completed:
+// each is read as LoadRun reads it, unbound (decidedDeletion for a protocol-1
+// tombstone), and deleted only in the format and cleanup state that read
+// judged (valueCleanupCompleteClause). A protocol-1 record LoadRun reads as
+// live is kept and named in a LiveRecordsSkippedError, a tombstone whose
+// cleanup state valueCleanupPending refuses is kept with that refusal in a
+// CleanupStateSkippedError, and both are returned beside the count once every
+// other tombstone was judged; any other refusal stops the prune there, its
+// run named, beside what it kept before the stop (pruneStopped).
 func (s *Store) pruneValueDeletionMarkers(ctx context.Context, cutoff time.Time) (int, error) {
 	cur, err := s.runs.Aggregate(ctx, mongo.Pipeline{{{Key: "$match", Value: withTenantFilter(ctx, bson.M{"deleted_at": bson.M{"$exists": true, "$lt": cutoff}, valueCleanupPendingField: bson.M{"$ne": true}})}}, {{Key: "$project", Value: runFormatMetadataProjection()}}})
 	if err != nil {
@@ -924,6 +1034,8 @@ func (s *Store) pruneValueDeletionMarkers(ctx context.Context, cutoff time.Time)
 	}
 	defer cur.Close(ctx)
 	reaped := 0
+	var live []string
+	var states []error
 	for cur.Next(ctx) {
 		raw := cur.Current
 		r, _, err := decodeRunFormatRecord(ctx, s.runs, raw, false, false)
@@ -938,42 +1050,86 @@ func (s *Store) pruneValueDeletionMarkers(ctx context.Context, cutoff time.Time)
 			continue
 		}
 		if err != nil {
-			return reaped, err
+			if id, ok := protocolOneRecordLive(ctx, s.runs, raw); ok {
+				live = append(live, id)
+				continue
+			}
+			return reaped, pruneStopped(raw, live, states, err)
 		}
 		f, err := store.NormalizeValueFormat(r.FormatVersion)
 		if err != nil {
-			return reaped, err
+			return reaped, pruneStopped(raw, live, states, err)
 		}
 		if r.DeletedAt == nil {
 			continue
 		}
 		pending, err := valueCleanupPending(raw, r)
 		if err != nil {
-			return reaped, err
+			states = append(states, err)
+			continue
 		}
 		if pending {
 			continue
 		}
-		changed, err := s.runs.DeleteOne(ctx, withTenantFilter(ctx, bson.M{"_id": r.ID, "deleted_at": *r.DeletedAt, "$and": bson.A{valueFormatPredicate(f)}, valueCleanupPendingField: bson.M{"$ne": true}}))
+		changed, err := s.runs.DeleteOne(ctx, withTenantFilter(ctx, bson.M{"_id": r.ID, "deleted_at": *r.DeletedAt, "$and": bson.A{valueFormatPredicate(f), valueCleanupCompleteClause(r.DataProtocol)}}))
 		if err != nil {
-			return reaped, err
+			return reaped, pruneStopped(raw, live, states, err)
 		}
 		if changed.DeletedCount == 0 {
 			_, current, _, e := s.readDecidedDeletion(ctx, r.ID)
 			if e != nil {
-				return reaped, e
+				return reaped, pruneStopped(raw, live, states, e)
 			}
 			if current != nil {
 				cf, e := store.NormalizeValueFormat(current.FormatVersion)
 				if e != nil {
-					return reaped, e
+					return reaped, pruneStopped(raw, live, states, e)
 				}
 				if cf != f {
-					return reaped, store.ErrValueFormatChanged
+					return reaped, pruneStopped(raw, live, states, store.ErrValueFormatChanged)
 				}
 			}
 		}
 		reaped += int(changed.DeletedCount)
 	}
-	return reaped, cur.Err()
+	if err := cur.Err(); err != nil {
+		return reaped, errors.Join(append(pruneSkips(live, states), err)...)
+	}
+	return reaped, errors.Join(pruneSkips(live, states)...)
+}
+
+// pruneSkips is what pruneValueDeletionMarkers kept and names: the
+// protocol-1 records it read as live and the refusals of the cleanup states
+// it kept, nothing when it kept neither.
+func pruneSkips(live []string, states []error) []error {
+	var skipped []error
+	if len(live) > 0 {
+		skipped = append(skipped, &LiveRecordsSkippedError{Runs: live})
+	}
+	if len(states) > 0 {
+		skipped = append(skipped, &CleanupStateSkippedError{Refusals: states})
+	}
+	return skipped
+}
+
+// pruneStopped is the answer of a pruneValueDeletionMarkers that err stopped
+// at raw: err, its run named, beside what the prune kept before it
+// (pruneSkips), so a stop never hides an earlier skip.
+func pruneStopped(raw bson.Raw, live []string, states []error, err error) error {
+	named := fmt.Errorf("store/mongo: prune deletion markers: run %s: %w", pruneRunID(raw), err)
+	return errors.Join(append(pruneSkips(live, states), named)...)
+}
+
+// pruneRunID renders the _id of raw, a record the prune's query matched:
+// the run ID itself when it is a string, else its BSON type and extended
+// JSON, so a record keyed otherwise is still named.
+func pruneRunID(raw bson.Raw) string {
+	v, err := raw.LookupErr("_id")
+	if err != nil {
+		return "(no _id: " + err.Error() + ")"
+	}
+	if id, ok := v.StringValueOK(); ok {
+		return id
+	}
+	return fmt.Sprintf("(_id is BSON %s: %s)", v.Type, v)
 }
