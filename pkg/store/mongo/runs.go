@@ -821,17 +821,15 @@ func (s *Store) saveRun(ctx context.Context, r *store.Run, park *store.CapacityP
 	} else if formatPreimage != nil {
 		// The merge drops a stored key that spells a run field another way;
 		// the replacement stage reads the stored fields it keeps by their own
-		// names. A field the pre-image holds only under another spelling is
-		// set under its own name first, so the value LoadRun read survives
-		// the save (canonicalRunAliases).
+		// names. A field the pre-image holds under keys holding different
+		// values refuses the save, and one it holds only under another
+		// spelling is set under its own name first, so the value LoadRun read
+		// survives the save (canonicalRunAliases).
 		canonical, err := canonicalRunAliases(r.ID, previousRaw, pipelineStoredReads(pipeline[0]))
 		if err != nil {
 			return err
 		}
-		if canonical.stage != nil {
-			pipeline = append(mongo.Pipeline{canonical.stage}, pipeline...)
-			filter["$and"] = append(filter["$and"].(bson.A), canonical.pin)
-		}
+		pipeline = canonical.apply(pipeline, filter)
 	}
 	result, err := s.runs.UpdateOne(ctx, filter, pipeline, options.UpdateOne().SetUpsert(birth))
 	if err != nil {

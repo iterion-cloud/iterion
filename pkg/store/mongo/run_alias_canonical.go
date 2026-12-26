@@ -8,37 +8,60 @@ import (
 	"strings"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
 
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // runAliasCanonical is what a whole-document save adds for the stored run
-// fields its update pipeline reads that the pre-image holds only under
-// another spelling of their name (bsonFieldAliases): stage, the update's first
-// stage, sets each such field's own key from those keys, read on the server by
-// their exact names, so the clauses that read the field by its own name find
-// the value LoadRun read; pin, a filter clause, binds that stage to the
-// pre-image it was decided on. A pre-image holding no such field yields
-// neither, and the update is the one it was.
+// fields its update pipeline reads that the pre-image holds under another
+// spelling of their name (bsonFieldAliases): stage, the update's first stage,
+// sets the own key of each such field the pre-image holds only under other
+// spellings from those keys, read on the server by their exact names, so the
+// clauses that read the field by its own name find the value LoadRun read;
+// pin, a filter clause, binds the update to the pre-image it was decided on.
+// A pre-image holding no such field yields neither, and the update is the one
+// it was; one whose such fields all hold their own key yields a pin alone.
 type runAliasCanonical struct {
 	stage bson.D
 	pin   bson.M
 }
 
+// apply adds c to a save's update: stage before the pipeline's first stage,
+// pin to the filter's $and clauses. It returns the pipeline.
+func (c runAliasCanonical) apply(pipeline mongo.Pipeline, filter bson.M) mongo.Pipeline {
+	if c.pin != nil {
+		and, _ := filter["$and"].(bson.A)
+		filter["$and"] = append(and, c.pin)
+	}
+	if c.stage != nil {
+		pipeline = append(mongo.Pipeline{c.stage}, pipeline...)
+	}
+	return pipeline
+}
+
 // canonicalRunAliases decides runAliasCanonical for run id on preimage, the
 // stored document the save read, and reads, the stored fields its pipeline
-// reads (pipelineStoredReads). A field whose own key the pre-image holds keeps
-// that key's value: its other spellings are dropped, as the merge drops them.
-// A field held only under other spellings is set from them when they hold one
-// value; spellings holding different values refuse the save, as does a value
-// the field does not decode (the legacy decode's registry): no key order
-// decides which one the field holds, and no save writes a field LoadRun
-// cannot read.
+// reads (pipelineStoredReads). Such a field's value is decided by the keys the
+// driver decode LoadRun reads a legacy record with takes for it
+// (bsonDecodedField: its own name, and a spelling strings.ToLower lowers to
+// it) when the pre-image holds one, and by its other spellings otherwise (a
+// long s, which that decode skips). The deciding keys must hold one value, a
+// BSON null or "" counted as a value: the decode takes the last key it
+// matches, a null as the field's zero value, so keys holding different values
+// leave the key order to pick the value, and the save refuses rather than
+// pick one. A field whose own key holds that value keeps it: its other
+// spellings are dropped, as the merge drops them. A field held only under
+// other spellings is set from the deciding ones; a value the field does not
+// decode (the legacy decode's registry) refuses the save too, so no save
+// writes a field LoadRun cannot read.
 //
-// The pin holds, for every such field, its own key still absent and each of
-// its spellings still holding the pre-image's value: a writer that changed one
-// of them since the read refuses the update, as a version moved since the read
-// does, and the stage sets exactly the value the save decided on.
+// The pin holds, for every such field, each deciding key still holding the
+// pre-image's value, and its own key still absent when the pre-image held
+// none: a writer that changed one of them since the read refuses the update,
+// as a version moved since the read does, so the agreement holds on the
+// document the update replaces and the stage sets exactly the value the save
+// decided on.
 func canonicalRunAliases(id string, preimage bson.Raw, reads []string) (runAliasCanonical, error) {
 	elements, err := preimage.Elements()
 	if err != nil {
@@ -59,35 +82,52 @@ func canonicalRunAliases(id string, preimage bson.Raw, reads []string) (runAlias
 	var pin bson.A
 	for _, name := range reads {
 		spellings := aliases[name]
-		if _, own := values[name]; own || len(spellings) == 0 {
+		if len(spellings) == 0 {
 			continue
 		}
-		value := values[spellings[0]][0]
+		_, own := values[name]
+		var held []string
+		if own {
+			held = append(held, name)
+		}
 		for _, key := range spellings {
-			for _, held := range values[key] {
-				if !held.Equal(value) {
-					return runAliasCanonical{}, fmt.Errorf("store/mongo: run %s holds field %s under no key of that name and under the keys %q, with different values: refusing to pick one", id, name, spellings)
-				}
+			if decoded, ok := bsonDecodedField(fields, key); ok && decoded == name {
+				held = append(held, key)
 			}
 		}
+		if len(held) == 0 {
+			held = spellings
+		}
+		value := values[held[0]][0]
+		for _, key := range held {
+			for _, stored := range values[key] {
+				if !stored.Equal(value) {
+					return runAliasCanonical{}, fmt.Errorf("store/mongo: run %s holds field %s under the keys %q, with different values: refusing to pick one", id, name, held)
+				}
+			}
+			pin = append(pin, bson.M{"$eq": bson.A{storedRootField(key), bson.M{"$literal": value}}})
+		}
+		if own {
+			continue
+		}
 		if err := value.UnmarshalWithRegistry(Registry(), reflect.New(fields[name]).Interface()); err != nil {
-			return runAliasCanonical{}, fmt.Errorf("store/mongo: run %s holds field %s under no key of that name and under the keys %q, with a value the field does not decode: %w", id, name, spellings, err)
+			return runAliasCanonical{}, fmt.Errorf("store/mongo: run %s holds field %s under no key of that name and under the keys %q, with a value the field does not decode: %w", id, name, held, err)
 		}
 		chain := bson.A{storedRootField(name)}
-		for _, key := range spellings {
+		for _, key := range held {
 			chain = append(chain, storedRootField(key))
-			pin = append(pin, bson.M{"$eq": bson.A{storedRootField(key), bson.M{"$literal": value}}})
 		}
 		set = append(set, bson.E{Key: name, Value: bson.M{"$ifNull": append(chain, "$$REMOVE")}})
 		pin = append(pin, bson.M{"$eq": bson.A{bson.M{"$type": storedRootField(name)}, "missing"}})
 	}
-	if len(set) == 0 {
-		return runAliasCanonical{}, nil
+	var canonical runAliasCanonical
+	if len(set) > 0 {
+		canonical.stage = bson.D{{Key: "$set", Value: set}}
 	}
-	return runAliasCanonical{
-		stage: bson.D{{Key: "$set", Value: set}},
-		pin:   bson.M{"$expr": bson.M{"$and": pin}},
-	}, nil
+	if len(pin) > 0 {
+		canonical.pin = bson.M{"$expr": bson.M{"$and": pin}}
+	}
+	return canonical, nil
 }
 
 // storedRootField is the value of the stored document's root key, named

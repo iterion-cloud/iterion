@@ -46,10 +46,7 @@ func bsonStructFields(typ reflect.Type) map[string]reflect.Type {
 // to keep: the driver reads it in the field's place, or the exact record
 // codec refuses a record holding it.
 func bsonKnownKey(fields map[string]reflect.Type, key string) bool {
-	if _, known := fields[key]; known {
-		return true
-	}
-	if _, known := fields[strings.ToLower(key)]; known {
+	if _, decoded := bsonDecodedField(fields, key); decoded {
 		return true
 	}
 	for name := range fields {
@@ -58,6 +55,21 @@ func bsonKnownKey(fields map[string]reflect.Type, key string) bool {
 		}
 	}
 	return false
+}
+
+// bsonDecodedField is the field of fields, a struct's bson field names, that
+// the driver's struct codec decodes a stored key as: the key itself when it
+// is a name, else its strings.ToLower when that is one. A key strings.EqualFold
+// to a name and lowering to none (a long s) decodes as no field.
+func bsonDecodedField(fields map[string]reflect.Type, key string) (string, bool) {
+	if _, known := fields[key]; known {
+		return key, true
+	}
+	lower := strings.ToLower(key)
+	if _, known := fields[lower]; known {
+		return lower, true
+	}
+	return "", false
 }
 
 // bsonFieldAliases lists, for each field name of fields that stored keys

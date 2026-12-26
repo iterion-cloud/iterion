@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
 
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
@@ -323,41 +324,314 @@ func TestMongoSaveRunKeepsAFieldHeldUnderAnotherSpellingOnly(t *testing.T) {
 	}
 }
 
-// TestMongoSaveRunKeepsTheFieldsOwnNameOverAnotherSpelling: a run holding a
-// field under its own name and another spelling keeps the value of its own
-// name, whatever LoadRun read; the other spelling is dropped.
-func TestMongoSaveRunKeepsTheFieldsOwnNameOverAnotherSpelling(t *testing.T) {
+// decidedRow is a run holding a field its save reads under keys LoadRun's
+// decode reads as it and other spellings, stored by two writes in the order
+// first, then second.
+type decidedRow struct {
+	name          string
+	key, spelling string
+	first, second bson.M
+	// savedByRun: the own key's null is the one a save of a failed run with
+	// no routing policy writes, not a direct write.
+	savedByRun bool
+	// clear: the saver's copy does not carry the field (a stale copy).
+	clear   bool
+	refused bool
+}
+
+// decidedKeys are the keys row stores the field under, its own name included
+// when a write stores it.
+func (row decidedRow) decidedKeys() []string {
+	var keys []string
+	if row.savedByRun {
+		keys = append(keys, row.key)
+	}
+	for _, write := range []bson.M{row.first, row.second} {
+		for key := range write {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+// decidedRows holds the own key holding the unset value (BSON null, or ""
+// for a write-once string) or another value, before or after another
+// spelling; the agreeing keys a save keeps; and a long s, which LoadRun's
+// decode skips, beside a key it reads.
+func decidedRows(t *testing.T) []decidedRow {
+	null := func(key string) bson.M { return bson.M{key: nil} }
+	held := func(key, as string) bson.M { return bson.M{as: aliasHeldGoValue(t, key, nil)} }
+	rows := []decidedRow{
+		{name: "own value, another after", key: "failure_code", spelling: "Failure_code", first: bson.M{"failure_code": "OWN"}, second: bson.M{"Failure_code": "OTHER"}, refused: true},
+		{name: "trust empty, fork after, stale copy", key: "trust", spelling: "Trust", first: bson.M{"trust": ""}, second: bson.M{"Trust": string(store.RunTrustFork)}, clear: true, refused: true},
+		{name: "trust null, fork after, stale copy", key: "trust", spelling: "Trust", first: null("trust"), second: bson.M{"Trust": string(store.RunTrustFork)}, clear: true, refused: true},
+		{name: "trust fork, null after", key: "trust", spelling: "Trust", first: bson.M{"Trust": string(store.RunTrustFork)}, second: null("trust"), refused: true},
+		{name: "failure code null, value after", key: "failure_code", spelling: "Failure_code", first: null("failure_code"), second: bson.M{"Failure_code": "STORED_CODE"}, refused: true},
+		{name: "outcome seq null, value after", key: "outcome_seq", spelling: "Outcome_seq", first: null("outcome_seq"), second: bson.M{"Outcome_seq": int64(7)}, refused: true},
+		{name: "routing policy null by a save, value after", key: "routing_policy", spelling: "Routing_policy", savedByRun: true, second: held("routing_policy", "Routing_policy"), refused: true},
+		{name: "one value", key: "failure_code", spelling: "Failure_code", first: bson.M{"failure_code": "A"}, second: bson.M{"Failure_code": "A"}},
+		{name: "both null", key: "failure_code", spelling: "Failure_code", first: null("failure_code"), second: null("Failure_code")},
+		{name: "own value, long s after", key: "outcome_seq", spelling: "outcome_\u017Feq", first: bson.M{"outcome_seq": int64(7)}, second: bson.M{"outcome_\u017Feq": int64(8)}},
+		{name: "spelling, long s after", key: "outcome_seq", spelling: "Outcome_seq", first: bson.M{"Outcome_seq": int64(7)}, second: bson.M{"outcome_\u017Feq": int64(8)}},
+	}
+	for _, key := range []string{"execution_epoch", "frozen_program", "pending_model_effects", "spent_tool_approvals"} {
+		spelling := strings.ToUpper(key[:1]) + key[1:]
+		rows = append(rows, decidedRow{name: key + " null, value after", key: key, spelling: spelling, first: null(key), second: held(key, spelling), refused: true})
+	}
+	return rows
+}
+
+// TestMongoSaveRunRefusesTheKeysLoadRunReadsHoldingDifferentValues: a run
+// holding a field its save reads under its own name and another spelling
+// LoadRun's decode reads as it, with different values, refuses the save,
+// naming the run, the field and the keys, and is left as stored: the decode
+// reads the last of the keys, a null as the zero value, so no key order picks
+// the value, and the own key's null or "" is a value like any other. Keys
+// holding one value are that value under the field's own name, the other
+// spelling gone; a long s, which the decode skips, is dropped beside a key it
+// reads. LoadRun reads the value it read before the save.
+func TestMongoSaveRunRefusesTheKeysLoadRunReadsHoldingDifferentValues(t *testing.T) {
 	t.Parallel()
-	s, ctx := valueFormatMongo(t, true)
-	const id = "both"
-	if _, err := s.CreateRun(ctx, id, "wf", nil); err != nil {
-		t.Fatal(err)
+	for _, row := range decidedRows(t) {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s, ctx := valueFormatMongo(t, true)
+			const id = "decided"
+			if _, err := s.CreateRun(ctx, id, "wf", nil); err != nil {
+				t.Fatal(err)
+			}
+			keys := row.decidedKeys()
+			if row.savedByRun {
+				bound, loaded, err := store.ObserveRun(ctx, s, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				loaded.Status = store.RunStatusFailed
+				if err := s.SaveRun(bound, loaded); err != nil {
+					t.Fatal(err)
+				}
+				saved, err := s.runs.FindOne(ctx, bson.M{"_id": id}).Raw()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got, err := saved.LookupErr(row.key); err != nil || got.Type != bson.TypeNull {
+					t.Fatalf("the save of a failed run holds %s = %v (%v), want the null it writes", row.key, got, err)
+				}
+			} else {
+				unset := bson.M{row.key: ""}
+				for _, key := range keys {
+					unset[key] = ""
+				}
+				if _, err := s.runs.UpdateOne(ctx, bson.M{"_id": id}, bson.M{"$unset": unset}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			first := bson.M{"status": string(store.RunStatusFailed)}
+			for key, value := range row.first {
+				first[key] = value
+			}
+			if _, err := s.runs.UpdateOne(ctx, bson.M{"_id": id}, bson.M{"$set": first}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.runs.UpdateOne(ctx, bson.M{"_id": id}, bson.M{"$set": row.second}); err != nil {
+				t.Fatal(err)
+			}
+			before, err := s.runs.FindOne(ctx, bson.M{"_id": id}).Raw()
+			if err != nil {
+				t.Fatal(err)
+			}
+			order := storedKeyOrder(t, before, keys...)
+			if len(order) != len(keys) {
+				t.Fatalf("the run holds the keys %v, want %v", order, keys)
+			}
+			if _, last := row.second[order[len(order)-1]]; !last {
+				t.Fatalf("the run holds %v in that order, want the second write's key last", order)
+			}
+			bound, loaded, err := store.ObserveRun(ctx, s, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			read := bsonValueOf(t, runFieldValue(t, loaded, row.key))
+			if row.clear {
+				clearRunField(t, loaded, row.key)
+			}
+			err = s.SaveRun(bound, loaded)
+			saved, ferr := s.runs.FindOne(ctx, bson.M{"_id": id}).Raw()
+			if ferr != nil {
+				t.Fatal(ferr)
+			}
+			if row.refused {
+				if err == nil {
+					_, reloaded, rerr := store.ObserveRun(ctx, s, id)
+					if rerr != nil {
+						t.Fatal(rerr)
+					}
+					t.Fatalf("the save succeeded: LoadRun read %s = %v before it, %v after: want it refused", row.key, read, bsonValueOf(t, runFieldValue(t, reloaded, row.key)))
+				}
+				for _, named := range []string{id, "field " + row.key, `"` + row.key + `"`, `"` + row.spelling + `"`, "different values"} {
+					if !strings.Contains(err.Error(), named) {
+						t.Errorf("the refusal %q does not name %s", err, named)
+					}
+				}
+				if !bytes.Equal(saved, before) {
+					t.Fatalf("the refused save changed the run:\n%s\nwant it as stored:\n%s", saved, before)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("the save: %v", err)
+			}
+			for _, key := range keys {
+				if got, err := saved.LookupErr(key); key != row.key && err == nil {
+					t.Fatalf("the save left %s = %v, another spelling of %s", key, got, row.key)
+				}
+			}
+			_, reloaded, err := store.ObserveRun(ctx, s, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := bsonValueOf(t, runFieldValue(t, reloaded, row.key)); !got.Equal(read) {
+				t.Fatalf("after the save LoadRun reads %s = %v, want the %v it read before", row.key, got, read)
+			}
+		})
 	}
-	if _, err := s.runs.UpdateOne(ctx, bson.M{"_id": id}, bson.M{"$set": bson.M{"status": string(store.RunStatusFailed), "failure_code": "OWN"}}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.runs.UpdateOne(ctx, bson.M{"_id": id}, bson.M{"$set": bson.M{"Failure_code": "OTHER"}}); err != nil {
-		t.Fatal(err)
-	}
-	bound, loaded, err := store.ObserveRun(ctx, s, id)
+}
+
+// storedKeyOrder lists the keys of doc among keys, in the order doc holds
+// them.
+func storedKeyOrder(t *testing.T, doc bson.Raw, keys ...string) []string {
+	t.Helper()
+	elements, err := doc.Elements()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.FailureCode != "OTHER" {
-		t.Fatalf("LoadRun reads failure_code %q, want OTHER: the driver reads the last spelling", loaded.FailureCode)
+	var order []string
+	for _, element := range elements {
+		if slices.Contains(keys, element.Key()) {
+			order = append(order, element.Key())
+		}
 	}
-	if err := s.SaveRun(bound, loaded); err != nil {
-		t.Fatalf("the save: %v", err)
+	return order
+}
+
+// TestCanonicalRunAliasesComparesEveryKeyOfAField: the decision over a
+// pre-image, in both key orders: an own key holding the unset value or
+// another value beside another spelling refuses; keys holding one value yield
+// a pin and, only when the own key is absent, a stage.
+func TestCanonicalRunAliasesComparesEveryKeyOfAField(t *testing.T) {
+	t.Parallel()
+	reads := []string{"failure_code", "status", "trust"}
+	for _, row := range []struct {
+		name      string
+		own, held any
+		ownAbsent bool
+		refused   bool
+		stage     bool
+	}{
+		{name: "own null", own: nil, held: "fork", refused: true},
+		{name: "own empty", own: "", held: "fork", refused: true},
+		{name: "own other", own: "OWN", held: "fork", refused: true},
+		{name: "own equal", own: "fork", held: "fork"},
+		{name: "both null", own: nil, held: nil},
+		{name: "own absent", ownAbsent: true, held: "fork", stage: true},
+	} {
+		for _, ownFirst := range []bool{true, false} {
+			if row.ownAbsent && !ownFirst {
+				continue
+			}
+			name := row.name + ", spelling after"
+			if !ownFirst {
+				name = row.name + ", spelling before"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				doc := bson.D{{Key: "_id", Value: "decided"}, {Key: "status", Value: "failed"}}
+				own := bson.E{Key: "trust", Value: row.own}
+				spelled := bson.E{Key: "Trust", Value: row.held}
+				switch {
+				case row.ownAbsent:
+					doc = append(doc, spelled)
+				case ownFirst:
+					doc = append(doc, own, spelled)
+				default:
+					doc = append(doc, spelled, own)
+				}
+				preimage, err := bson.Marshal(doc)
+				if err != nil {
+					t.Fatal(err)
+				}
+				canonical, err := canonicalRunAliases("decided", preimage, reads)
+				if row.refused {
+					if err == nil || !strings.Contains(err.Error(), `["trust" "Trust"]`) {
+						t.Fatalf("canonicalRunAliases = %+v, %v: want the refusal naming the keys trust and Trust", canonical, err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if canonical.pin == nil || (canonical.stage != nil) != row.stage {
+					t.Fatalf("canonicalRunAliases = %+v: want a pin, and a stage only when the own key is absent (%v)", canonical, row.stage)
+				}
+			})
+		}
 	}
-	saved, err := s.runs.FindOne(ctx, bson.M{"_id": id}).Raw()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, err := saved.LookupErr("failure_code"); err != nil || got.StringValue() != "OWN" {
-		t.Fatalf("the save holds failure_code %v (%v), want OWN, the value of the field's own name", got, err)
-	}
-	if got, err := saved.LookupErr("Failure_code"); err == nil {
-		t.Fatalf("the save left Failure_code = %v", got)
+}
+
+// TestCanonicalRunAliasesDecidesByTheKeysLoadRunReads: a long s spelling,
+// which LoadRun's decode skips, decides a field only when the pre-image holds
+// no key that decode reads as it: beside the own name or a lowering spelling
+// it is neither compared nor read by the stage or the pin; alone it is.
+func TestCanonicalRunAliasesDecidesByTheKeysLoadRunReads(t *testing.T) {
+	t.Parallel()
+	const longS = "tru\u017Ft"
+	for _, row := range []struct {
+		name    string
+		held    bson.D
+		refused bool
+		stage   bool
+		read    []string // keys the stage and the pin read
+		unread  []string // keys they do not read
+	}{
+		{name: "own name and long s", held: bson.D{{Key: "trust", Value: "fork"}, {Key: longS, Value: "other"}}, read: []string{"trust"}, unread: []string{longS}},
+		{name: "spelling and long s", held: bson.D{{Key: "Trust", Value: "fork"}, {Key: longS, Value: "other"}}, stage: true, read: []string{"trust", "Trust"}, unread: []string{longS}},
+		{name: "long s only", held: bson.D{{Key: longS, Value: "fork"}}, stage: true, read: []string{"trust", longS}},
+		{name: "two long s values", held: bson.D{{Key: longS, Value: "fork"}, {Key: "TRU\u017FT", Value: "other"}}, refused: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			preimage, err := bson.Marshal(append(bson.D{{Key: "_id", Value: "decided"}, {Key: "status", Value: "failed"}}, row.held...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			canonical, err := canonicalRunAliases("decided", preimage, []string{"status", "trust"})
+			if row.refused {
+				if err == nil {
+					t.Fatalf("canonicalRunAliases = %+v: want the refusal of two long s spellings holding different values", canonical)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if canonical.pin == nil || (canonical.stage != nil) != row.stage {
+				t.Fatalf("canonicalRunAliases = %+v: want a pin, and a stage = %v", canonical, row.stage)
+			}
+			update, err := bson.MarshalExtJSON(bson.D{{Key: "stage", Value: canonical.stage}, {Key: "pin", Value: canonical.pin}}, false, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range row.read {
+				if !bytes.Contains(update, []byte(`{"$literal":"`+key+`"}`)) {
+					t.Errorf("the stage and pin %s do not read %q", update, key)
+				}
+			}
+			for _, key := range row.unread {
+				if bytes.Contains(update, []byte(`"`+key+`"`)) {
+					t.Errorf("the stage and pin %s read %q, a key LoadRun's decode skips beside one it reads", update, key)
+				}
+			}
+		})
 	}
 }
 
@@ -499,76 +773,109 @@ func TestMongoSaveRunBirthIDSpellingNeverReachesThePipeline(t *testing.T) {
 	}
 }
 
-// TestRunAliasCanonicalPinsThePreimage: the stage canonicalRunAliases
-// decides on a pre-image applies only to a document that still holds that
-// pre-image's spellings with their values and not the field's own name: a
-// spelling changed or removed since, or the own name written since, matches
-// nothing. Without the pin, a document that lost the spelling reads no value
-// and no error.
+// TestRunAliasCanonicalPinsThePreimage: the update canonicalRunAliases
+// decides on a pre-image, added to a save's update by apply as saveRun adds
+// it, applies only to a document that still holds that pre-image's keys of
+// the field with their values, and not the field's own name when the
+// pre-image held none: a spelling changed or removed since, or the own name
+// written, changed or removed since, matches nothing. A pre-image holding the
+// own name beside a spelling of one value adds the pin alone. Without the
+// pin, a document that lost the spelling reads no value and no error.
 func TestRunAliasCanonicalPinsThePreimage(t *testing.T) {
-	t.Parallel()
-	s, ctx := valueFormatMongo(t, true)
-	stored := bson.D{{Key: "_id", Value: "pinned"}, {Key: "status", Value: "failed"}, {Key: "Failure_code", Value: "A"}}
-	preimage, err := bson.Marshal(stored)
-	if err != nil {
-		t.Fatal(err)
-	}
-	canonical, err := canonicalRunAliases("pinned", preimage, []string{"failure_code", "status"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if canonical.stage == nil || canonical.pin == nil {
-		t.Fatalf("no stage for a pre-image holding Failure_code only: %+v", canonical)
-	}
-	for _, row := range []struct {
+	type pinRow struct {
 		name    string
 		change  bson.M
 		pinned  bool
 		applied bool
 		want    any
+	}
+	t.Parallel()
+	s, ctx := valueFormatMongo(t, true)
+	for _, preimage := range []struct {
+		name   string
+		stored bson.D
+		stage  bool
+		rows   []pinRow
 	}{
-		{"as read", nil, true, true, "A"},
-		{"spelling changed", bson.M{"$set": bson.M{"Failure_code": "B"}}, true, false, nil},
-		{"spelling removed", bson.M{"$unset": bson.M{"Failure_code": ""}}, true, false, nil},
-		{"own name written", bson.M{"$set": bson.M{"failure_code": "OWN"}}, true, false, nil},
-		{"spelling removed, unpinned", bson.M{"$unset": bson.M{"Failure_code": ""}}, false, true, nil},
+		{
+			name: "spelling only", stage: true,
+			stored: bson.D{{Key: "_id", Value: "pinned"}, {Key: "status", Value: "failed"}, {Key: "Failure_code", Value: "A"}},
+			rows: []pinRow{
+				{"as read", nil, true, true, "A"},
+				{"spelling changed", bson.M{"$set": bson.M{"Failure_code": "B"}}, true, false, nil},
+				{"spelling removed", bson.M{"$unset": bson.M{"Failure_code": ""}}, true, false, nil},
+				{"own name written", bson.M{"$set": bson.M{"failure_code": "OWN"}}, true, false, nil},
+				{"spelling removed, unpinned", bson.M{"$unset": bson.M{"Failure_code": ""}}, false, true, nil},
+			},
+		},
+		{
+			name:   "own name and spelling",
+			stored: bson.D{{Key: "_id", Value: "pinned"}, {Key: "status", Value: "failed"}, {Key: "failure_code", Value: "A"}, {Key: "Failure_code", Value: "A"}},
+			rows: []pinRow{
+				{"as read", nil, true, true, "A"},
+				{"spelling changed", bson.M{"$set": bson.M{"Failure_code": "B"}}, true, false, nil},
+				{"spelling removed", bson.M{"$unset": bson.M{"Failure_code": ""}}, true, false, nil},
+				{"own name changed", bson.M{"$set": bson.M{"failure_code": "B"}}, true, false, nil},
+				{"own name removed", bson.M{"$unset": bson.M{"failure_code": ""}}, true, false, nil},
+				{"spelling changed, unpinned", bson.M{"$set": bson.M{"Failure_code": "B"}}, false, true, "A"},
+			},
+		},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			runs := s.db.Collection("pin_" + strings.ReplaceAll(row.name, " ", "_"))
-			if _, err := runs.InsertOne(ctx, stored); err != nil {
-				t.Fatal(err)
-			}
-			if row.change != nil {
-				if _, err := runs.UpdateOne(ctx, bson.M{"_id": "pinned"}, row.change); err != nil {
+		raw, err := bson.Marshal(preimage.stored)
+		if err != nil {
+			t.Fatal(err)
+		}
+		canonical, err := canonicalRunAliases("pinned", raw, []string{"failure_code", "status"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if canonical.pin == nil || (canonical.stage != nil) != preimage.stage {
+			t.Fatalf("%s: canonicalRunAliases = %+v, want a pin and a stage only when the own name is absent (%v)", preimage.name, canonical, preimage.stage)
+		}
+		for _, row := range preimage.rows {
+			t.Run(preimage.name+"/"+row.name, func(t *testing.T) {
+				runs := s.db.Collection("pin_" + strings.ReplaceAll(preimage.name+"_"+row.name, " ", "_"))
+				if _, err := runs.InsertOne(ctx, preimage.stored); err != nil {
 					t.Fatal(err)
 				}
-			}
-			filter := bson.M{"_id": "pinned"}
-			if row.pinned {
-				filter["$and"] = bson.A{canonical.pin}
-			}
-			res, err := runs.UpdateOne(ctx, filter, bson.A{canonical.stage})
-			if err != nil {
-				t.Fatalf("the canonical stage: %v", err)
-			}
-			if (res.MatchedCount == 1) != row.applied {
-				t.Fatalf("the stage matched %d documents, want applied=%v", res.MatchedCount, row.applied)
-			}
-			if !row.applied {
-				return
-			}
-			got, err := runs.FindOne(ctx, bson.M{"_id": "pinned"}).Raw()
-			if err != nil {
-				t.Fatal(err)
-			}
-			value, lerr := got.LookupErr("failure_code")
-			switch {
-			case row.want == nil && lerr == nil:
-				t.Fatalf("the stage wrote failure_code = %v from a spelling the document no longer holds", value)
-			case row.want != nil && (lerr != nil || value.StringValue() != row.want):
-				t.Fatalf("the stage wrote failure_code = %v (%v), want %v", value, lerr, row.want)
-			}
-		})
+				if row.change != nil {
+					if _, err := runs.UpdateOne(ctx, bson.M{"_id": "pinned"}, row.change); err != nil {
+						t.Fatal(err)
+					}
+				}
+				filter := bson.M{"_id": "pinned", "$and": bson.A{bson.M{"status": "failed"}}}
+				pipeline := mongo.Pipeline{{{Key: "$set", Value: bson.M{"saved": true}}}}
+				if row.pinned {
+					pipeline = canonical.apply(pipeline, filter)
+				} else if canonical.stage != nil {
+					pipeline = append(mongo.Pipeline{canonical.stage}, pipeline...)
+				}
+				res, err := runs.UpdateOne(ctx, filter, pipeline)
+				if err != nil {
+					t.Fatalf("the update: %v", err)
+				}
+				if (res.MatchedCount == 1) != row.applied {
+					t.Fatalf("the update matched %d documents, want applied=%v", res.MatchedCount, row.applied)
+				}
+				if !row.applied {
+					return
+				}
+				got, err := runs.FindOne(ctx, bson.M{"_id": "pinned"}).Raw()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if saved, err := got.LookupErr("saved"); err != nil || !saved.Boolean() {
+					t.Fatalf("the update did not run its own stage: saved = %v (%v)", saved, err)
+				}
+				value, lerr := got.LookupErr("failure_code")
+				switch {
+				case row.want == nil && lerr == nil:
+					t.Fatalf("the update wrote failure_code = %v from a spelling the document no longer holds", value)
+				case row.want != nil && (lerr != nil || value.StringValue() != row.want):
+					t.Fatalf("the update holds failure_code = %v (%v), want %v", value, lerr, row.want)
+				}
+			})
+		}
 	}
 }
 
