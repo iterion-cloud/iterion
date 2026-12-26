@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -442,18 +443,36 @@ func NewSessionRoot(ctx context.Context, store SessionStore, userID string) (Ses
 
 // majorityHeldGeneration is the generation a root or a record is named with:
 // what a majority holds, read within sessionOpTimeout. It is refused as not
-// durable while the account's own copy holds a higher one, and when the
-// majority read does not answer in time (a primary whose majority is down
-// may answer none): never the local read in its place. Every namer goes
-// through it.
+// durable while the account's own copy holds a higher one, when the store
+// says no majority can answer yet, and when the majority read does not
+// answer in time (a primary whose majority is down may answer none): never
+// the local read in its place. Every namer goes through it.
+//
+// The read's context carries no deadline. A deadline makes the Mongo driver
+// a client-side operation timeout, under which it retries a retryable read
+// without limit until the deadline: a majority read the primary cannot
+// answer yet (no majority snapshot) would be sent in a tight loop for the
+// whole bound, by every sign-in. A timer cancels the read instead, and the
+// timer's own flag, not the context's error, says the bound expired: a
+// driver that ends the read on its own deadline first cannot turn the
+// refusal into a read error. The caller's cancellation still ends it.
 func majorityHeldGeneration(ctx context.Context, store SessionStore, userID string) (int64, error) {
-	bounded, cancel := context.WithTimeout(ctx, sessionOpTimeout)
+	read, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancel()
-	generation, err := store.DurableSessionGeneration(bounded, userID)
-	if err != nil && ctx.Err() == nil && bounded.Err() != nil {
+	defer context.AfterFunc(ctx, cancel)()
+	var expired atomic.Bool
+	timer := time.AfterFunc(sessionOpTimeout, func() {
+		expired.Store(true)
+		cancel()
+	})
+	defer timer.Stop()
+	generation, err := store.DurableSessionGeneration(read, userID)
+	switch {
+	case err != nil && expired.Load() && ctx.Err() == nil:
 		return 0, fmt.Errorf("%w: what a majority holds of user %s's session generation did not answer within %s: %v", ErrCredentialNotDurable, userID, sessionOpTimeout, err)
-	}
-	if err != nil {
+	case errors.Is(err, ErrCredentialNotDurable):
+		return 0, err
+	case err != nil:
 		return 0, fmt.Errorf("auth: read the session generation of user %s: %w", userID, err)
 	}
 	local, err := store.SessionGeneration(ctx, userID)
@@ -1309,10 +1328,29 @@ func (s *MongoSessionStore) SessionGeneration(ctx context.Context, userID string
 // read concern inside a transaction, where the transaction's own applies:
 // a root named there is written by the same transaction, pinned to one
 // primary and committed at majority.
+//
+// A primary that holds no majority snapshot yet (elected or restarted while
+// its majority is down) answers ReadConcernMajorityNotAvailableYet: what a
+// majority holds cannot be read, which is answered as not durable.
 func (s *MongoSessionStore) DurableSessionGeneration(ctx context.Context, userID string) (int64, error) {
 	durable := *s
 	durable.revocations = s.revocations.Clone(options.Collection().SetReadConcern(readconcern.Majority()))
-	return durable.SessionGeneration(ctx, userID)
+	generation, err := durable.SessionGeneration(ctx, userID)
+	return generation, majorityUnavailable(err)
+}
+
+// readConcernMajorityNotAvailableYet is the server's code for a majority read
+// on a member that holds no majority snapshot yet.
+const readConcernMajorityNotAvailableYet = 134
+
+// majorityUnavailable answers err as not durable when the server says no
+// majority snapshot exists yet, and leaves any other error as it is.
+func majorityUnavailable(err error) error {
+	var cmd mongo.CommandError
+	if errors.As(err, &cmd) && cmd.Code == readConcernMajorityNotAvailableYet {
+		return fmt.Errorf("%w: the replica set holds no majority snapshot to read yet: %v", ErrCredentialNotDurable, err)
+	}
+	return err
 }
 
 func (s *MongoSessionStore) SSOLinkFloor(ctx context.Context, userID string) (int64, error) {

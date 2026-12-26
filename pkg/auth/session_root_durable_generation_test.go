@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
 	"github.com/iterion-cloud/iterion/pkg/identity"
 	"go.mongodb.org/mongo-driver/v2/event"
+	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
@@ -537,5 +539,102 @@ func TestAnEmailChangeWhileNoMajorityHoldsARaiseIsRefusedAsNotDurable(t *testing
 	_, err := f.svc.RequestEmailChange(context.Background(), f.userID, electionPassword, electionTaken)
 	if !errors.Is(err, ErrCredentialNotDurable) {
 		t.Fatalf("an address change while no majority holds the raise: %v, want ErrCredentialNotDurable", err)
+	}
+}
+
+type probeKey struct{}
+
+// deadlineProbe records the context the durable read is sent with.
+type deadlineProbe struct {
+	*MemorySessionStore
+	hadDeadline bool
+	value       any
+}
+
+func (p *deadlineProbe) DurableSessionGeneration(ctx context.Context, userID string) (int64, error) {
+	_, p.hadDeadline = ctx.Deadline()
+	p.value = ctx.Value(probeKey{})
+	return p.MemorySessionStore.DurableSessionGeneration(ctx, userID)
+}
+
+// The durable read is sent with no deadline, even under a caller's, and
+// with the caller's values: a context with a deadline makes the Mongo
+// driver a client-side operation timeout, which retries a retryable read
+// (ReadConcernMajorityNotAvailableYet, on a primary holding no majority
+// snapshot) without limit or backoff until the deadline. A timer bounds the
+// read instead. The values carry the transaction a step-up names its root in.
+//
+// Mutant: the read bounded by context.WithTimeout → it carries a deadline.
+func TestTheMajorityReadIsSentWithoutADeadline(t *testing.T) {
+	probe := &deadlineProbe{MemorySessionStore: NewMemorySessionStore()}
+	caller, cancel := context.WithTimeout(context.WithValue(context.Background(), probeKey{}, "kept"), time.Minute)
+	defer cancel()
+	if _, err := NewSessionRoot(caller, probe, "user-probe"); err != nil {
+		t.Fatal(err)
+	}
+	if probe.hadDeadline {
+		t.Error("the durable read is sent with a deadline: the driver would retry it without limit until then")
+	}
+	if probe.value != "kept" {
+		t.Errorf("the durable read lost the caller's values (got %v)", probe.value)
+	}
+}
+
+// A caller that gives up ends the durable read at once, and it is the
+// caller's own end, not the not-durable refusal.
+//
+// Mutant: the caller's cancellation not passed on → the read runs to the
+// bound, five seconds after the caller left.
+func TestACallerThatGivesUpEndsTheMajorityRead(t *testing.T) {
+	caller, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := NewSessionRoot(caller, stalledMajority{NewMemorySessionStore()}, "user-probe")
+	if err == nil || errors.Is(err, ErrCredentialNotDurable) {
+		t.Fatalf("a caller that gave up: %v, want its own end, not the refusal", err)
+	}
+	if elapsed := time.Since(start); elapsed > sessionOpTimeout/2 {
+		t.Fatalf("the read ended %s after the call, want at the caller's end (300ms)", elapsed.Round(time.Millisecond))
+	}
+}
+
+// A member that holds no majority snapshot yet answers the majority read
+// with ReadConcernMajorityNotAvailableYet: that is answered as not durable,
+// and any other server error is left as it is.
+//
+// Mutant: the code not checked → every server error reads as not durable.
+func TestNoMajoritySnapshotIsAnsweredAsNotDurable(t *testing.T) {
+	wrap := func(code int32) error {
+		return fmt.Errorf("auth: read the session generation: %w", mongo.CommandError{Code: code, Name: "probe"})
+	}
+	if err := majorityUnavailable(wrap(134)); !errors.Is(err, ErrCredentialNotDurable) {
+		t.Errorf("ReadConcernMajorityNotAvailableYet: %v, want ErrCredentialNotDurable", err)
+	}
+	other := wrap(11600)
+	if err := majorityUnavailable(other); err != other || errors.Is(err, ErrCredentialNotDurable) {
+		t.Errorf("InterruptedAtShutdown: %v, want the error as it is", err)
+	}
+	if err := majorityUnavailable(nil); err != nil {
+		t.Errorf("no error: %v", err)
+	}
+}
+
+// failingMajority fails the durable read at once with a store error.
+type failingMajority struct{ *MemorySessionStore }
+
+func (failingMajority) DurableSessionGeneration(context.Context, string) (int64, error) {
+	return 0, errors.New("probe: the store is unreachable")
+}
+
+// A durable read that fails before the bound is a read error, not the
+// not-durable refusal: only the bound's expiry, a higher local generation or
+// a member with no majority snapshot is answered as not durable.
+//
+// Mutant: the bound's own flag not checked → any read error is refused as
+// not durable.
+func TestAFailedMajorityReadIsAReadError(t *testing.T) {
+	_, err := NewSessionRoot(context.Background(), failingMajority{NewMemorySessionStore()}, "user-probe")
+	if err == nil || errors.Is(err, ErrCredentialNotDurable) || !strings.Contains(err.Error(), "the store is unreachable") {
+		t.Fatalf("a failed durable read: %v, want the read error itself", err)
 	}
 }
