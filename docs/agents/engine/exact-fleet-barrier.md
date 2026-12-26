@@ -2,7 +2,8 @@
 
 A fleet check: every live server and runner advertises `exact-births/1`.
 It is the `exact-births` step's barrier over the fleet registry (ADR-181
-P14), dormant: no build carries the token and no step calls the barrier yet.
+P14), dormant: no build carries the token and no step calls the barrier yet;
+how it meets the census's empty-registry rule is [below](#composition-the-census-wants-an-empty-registry).
 The token and the birth policy:
 [exact birth policy](exact-birth-policy.md); the tagged lane:
 [the qualification lane](exact-qualification-lane.md); the runner and its
@@ -53,7 +54,8 @@ KV `iterion-fleet-presence`) through
 (`pkg/queue/nats/presence.go`), which copies the capabilities into
 `FleetMember.Capabilities`. The two calls, in `runRunner`
 (`cmd/iterion/runner.go`) and `runServer` (`cmd/iterion/server.go`), pass
-`advertisedCapabilities()...` (`cmd/iterion/migrate_floor.go`):
+`advertisedCapabilities()...` (`cmd/iterion/migrate_floor.go`), which
+returns `compiledCapabilities()`:
 
 - the epoch's compiled capabilities (`compiledEpoch().Capabilities`), then
   the capability tokens, each once, in that order;
@@ -92,27 +94,34 @@ write and does not stop running work (D6). The barrier witnesses a fleet and
 fences nothing. The fence of the v8 window is the scale to 0 and the
 rotation of the Mongo and S3 credentials.
 
-## Relation to D6: the census wants an empty registry
+## Composition: the census wants an empty registry
 
-The `exact-births` census (ADR-181 D6) requires the fleet registry to be
-EMPTY: no server or runner record, draining ones included, because the step
-runs in the window with every workload scaled to 0. The barrier refuses an
-empty registry ("fleet registry lists no live server", from `CheckFleet`).
-The two answer different questions:
+The `exact-births` census (ADR-181 D6) requires the fleet registry EMPTY: no
+server or runner record, draining ones included, since the step runs in the
+window with every workload scaled to 0. This barrier refuses an empty
+registry ("no live server"). The two answer different questions (no process
+live while the step applies; every live process carries the token), so a
+step takes one rule, never both: `migrate.NewRegistry` refuses
+`Requirements.FleetEmpty` beside `FleetGuard`.
 
-- the census: no process is live while the step applies;
-- the barrier: every process that is live carries the token.
+`FleetEmpty` (`pkg/migrate`) composes with `Capabilities`, the floor's half
+(the step's apply records `exact-births/1`, [below](#the-other-readers-of-the-capabilities)):
 
-A `FleetGuard` step holds its `Requirements.Capabilities` with `CheckFleet`
-before its census, with `checkMembers` over the `WatchFleet` window at each
-claim and at the resume of an unacknowledged one, and with `CheckFleet` at
-the resume of an acknowledged one, so a step that only named the token there
-would refuse the empty registry its own census requires. Composing the two
-is P15's (#3967), with the step itself, its abort and the capability-subset
-boot floor: which moment of the step each one guards, and how the barrier's
-no-live-server rule meets the census's empty-registry rule. P14 ships the
-barrier, the tokens in presence and this page; no step's `Requirements`
-names the token yet.
+| Moment | Mongo | Filesystem |
+|---|---|---|
+| census | one read, `CheckEmptyFleet`: every member a refusal naming it | not applicable, reported |
+| claim, retry, re-claim, unacknowledged resume | `checkEmpty` over `WatchFleet(2×ClockSkew)` (`guardClaim`) | not applicable |
+| acknowledged resume | one read | not applicable |
+| no registry bound | refused | not read |
+
+On a filesystem store no server or runner registers. The census, the live
+census and the claim swap of a `FleetEmpty` step run under the ledger's own
+cross-process lock, taken once (`FSLedger.Exclusive`; `Runner.exclusive`);
+a swap inside goes through the held view, and any other swap of that ledger
+waits; a birth reading the ledger must take that lock too (P15a, #3968).
+`checkMembers`, `CheckFleet` and `FleetGuard` stay as they were for the MFA
+steps, which rely on refusing an empty fleet. `migrate.CheckExactBirthsFleet`
+stays a point-in-time witness that no step calls.
 
 ## The other readers of the capabilities
 
@@ -126,8 +135,8 @@ Answered by grep (`NewPresence(`; `\.Capabilities` under `cmd/iterion`,
 | `GET /api/admin/fleet` (`pkg/server/admin_fleet_routes.go`) | unchanged: it displays the records |
 | the engine floor | unchanged: it reads builds, epochs and the draining mark |
 | the key-check records (`rec.WithCapabilities(compiledEpoch().Capabilities)` in `cmd/iterion/server.go`) and `passwordseal.Compat` | unchanged: they compare the epoch's capabilities and ledger steps, P15's ground |
-| the boot floor (`migrate.EnforceFloor` with `epoch.Capabilities()`) | unchanged: the capability-subset boot floor is P15's |
-| `migrate epoch` (`Runner.Capabilities`, `cmd/iterion/migrate_epoch.go`) and `iterion contracts` (`compiledMigrateEpoch`) | unchanged: a step's requirements held against the epoch's capabilities, and their listing, P15's ground with the step |
+| the boot floor (`migrate.EnforceFloor`) | `compiledCapabilities()`: a ledger apply under a token this binary does not mint refuses the boot, naming it, past `--skip-migration-floor` alone, dormant or not |
+| `migrate epoch` (`migrateEpochRunner`, `Runner.Capabilities`) and `iterion contracts` (`compiledMigrateEpoch`) | `compiledCapabilities()`: a step needing the token applies only on a binary that mints it, and the listing names the set the floor holds |
 
 ## Witnesses
 
@@ -144,3 +153,5 @@ assertion under the mutation it names.
 | `TestEveryPresenceRecordAdvertisesTheCapabilityTokens` | `cmd/iterion` | `runRunner` or `runServer` back to `compiledEpoch().Capabilities...` (an AST scan) |
 | `TestOfflineResetUnderstandsTheCapabilityTokensItAdvertises` | `cmd/iterion` | the override's `have` back to `compiledEpoch().Capabilities` at its fleet check, its ledger listing check or its step entry check, each alone; `have` holding the token whatever the seam answers, each "not advertised" arm emptying the seam |
 | `TestFleetRecordCarriesTheCapabilityTokens` | `pkg/queue/nats` | the token dropped by the write, by `FleetMembers` or by a `WatchFleet` revision's decode; this change adds no code on that path |
+| `FleetEmptyContract` (FS, Mongo-shaped, Mongo) | `pkg/migrate`, `pkg/store/mongo` | the census branch dropped; `guardEmptyFleet` reading once instead of watching; the rule routed through `checkMembers`; the rule applied on FS; the FS section released before the claim |
+| `TestTheFloorHoldsTheLedgerAgainstTheEpochCapabilitiesAndTheTokens`, `TestMigrateEpochRunnerHolds…`, `TestEverySiteHolds…` | `cmd/iterion` | the floor, or `migrateEpochRunner`, back to `epoch.Capabilities()` |

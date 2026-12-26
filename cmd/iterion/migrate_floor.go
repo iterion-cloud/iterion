@@ -64,7 +64,7 @@ func (f *migrationFloor) enforce(ctx context.Context, ledger migrate.Ledger, log
 	}
 	ctx, cancel := context.WithTimeout(ctx, migrationFloorRead)
 	defer cancel()
-	if err := migrate.EnforceFloor(ctx, ledger, reg, epoch.Capabilities(), f.skip, logger.Error); err != nil {
+	if err := migrate.EnforceFloor(ctx, ledger, reg, migrate.NewCapabilities(compiledCapabilities()...), f.skip, logger.Error); err != nil {
 		return fmt.Errorf("%s: %w", f.process, err)
 	}
 	return nil
@@ -86,27 +86,29 @@ func applyMajorityTimeouts(cfg iterconfig.Config) error {
 }
 
 // compiledEpoch is what this binary knows of the migrate epoch: the ids of
-// its steps and the capabilities it compiles in — recorded with every key
-// check record (keyagreement.Record.Capabilities) and what the password
-// hash sealing's tools refuse a store that moved past
+// its steps and the epoch's capabilities, without the capability tokens —
+// recorded with every key check record (keyagreement.Record.Capabilities)
+// and what the password hash sealing's tools refuse a store that moved past
 // (passwordseal.Compat).
 func compiledEpoch() passwordseal.Compat {
 	return passwordseal.Compat{Steps: epoch.StepIDs(), Capabilities: epoch.CapabilityNames()}
 }
 
-// capabilityTokens is the seam advertisedCapabilities reads this binary's
+// capabilityTokens is the seam compiledCapabilities reads this binary's
 // versioned capability tokens through (store.CapabilityTokens, ADR-181 D1).
 // Only a test swaps it, restoring it in t.Cleanup, and such a test never
 // runs in parallel.
 var capabilityTokens = store.CapabilityTokens
 
-// advertisedCapabilities is what this process advertises in its fleet
-// registry record (queue.FleetMember.Capabilities) and what it holds a
-// member's record against: the epoch's compiled capabilities, then the
-// capability tokens, each once, in that order. migrate.CheckExactBirthsFleet
-// requires store.ExactBirthsToken there of every live process; no build of
-// this tree carries it, so the list is compiledEpoch().Capabilities.
-func advertisedCapabilities() []string {
+// compiledCapabilities is every capability this binary compiles in: the
+// epoch's (compiledEpoch().Capabilities), then the capability tokens, each
+// once, in that order. It is the one set the boot floor holds the ledger's
+// applies against (migrationFloor.enforce: a ledger capability that is not
+// in it refuses the boot, past the escape hatch alone), `migrate epoch`
+// holds a step's requirements against (migrateEpochRunner), `iterion
+// contracts` lists, and presence advertises (advertisedCapabilities). No
+// build of this tree mints a token, so today it is the epoch's.
+func compiledCapabilities() []string {
 	epochCaps, tokens := compiledEpoch().Capabilities, capabilityTokens()
 	caps := make([]string, 0, len(epochCaps)+len(tokens))
 	for _, c := range slices.Concat(epochCaps, tokens) {
@@ -115,6 +117,15 @@ func advertisedCapabilities() []string {
 		}
 	}
 	return caps
+}
+
+// advertisedCapabilities is what this process advertises in its fleet
+// registry record (queue.FleetMember.Capabilities) and what it holds a
+// member's record against: compiledCapabilities, the set its boot floor
+// holds the ledger against. migrate.CheckExactBirthsFleet requires
+// store.ExactBirthsToken there of every live process.
+func advertisedCapabilities() []string {
+	return compiledCapabilities()
 }
 
 // passwordSealingStarted reports whether the ledger records an apply of the

@@ -50,6 +50,9 @@ func NewRegistry(steps ...Step) (*Registry, error) {
 		if req.FleetGuard && len(req.Capabilities) == 0 {
 			return nil, fmt.Errorf("migrate: registry: fleet guard on step %q requires a capability", id)
 		}
+		if req.FleetGuard && req.FleetEmpty {
+			return nil, fmt.Errorf("migrate: registry: step %q asks for an empty fleet registry (FleetEmpty) and for a live fleet carrying its capabilities (FleetGuard): each refuses what the other requires — keep one", id)
+		}
 		for _, c := range req.Capabilities {
 			if c == "" {
 				return nil, fmt.Errorf("migrate: registry: step %q requires an empty capability name", id)

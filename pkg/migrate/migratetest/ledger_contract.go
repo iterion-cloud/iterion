@@ -257,6 +257,8 @@ func LedgerContract(t *testing.T, newLedger func(t *testing.T) migrate.Ledger) {
 		}
 	})
 
+	removeContract(t, newLedger, full, censused)
+
 	t.Run("ConcurrentSwapsFromOneRevisionHaveOneWinner", func(t *testing.T) {
 		l := newLedger(t)
 		r1, err := l.Swap(ctx, migrate.Entry{}, censused("s1", "fp-1"))

@@ -294,11 +294,20 @@ erDiagram
         string _id PK "immutable first-claim snapshot id"
         array users "platform role holders at the claim"
     }
+    schema_migration_aborts {
+        string _id PK "the abort's id, drawn at random by the runner"
+        string step_id "the step whose entry the abort removed"
+        datetime at "when the abort ran"
+        string actor "who ran it - binary, host, pid"
+        object removed "the schema_migrations entry it removed, history included"
+    }
     schema_migrations |o..o| mfa_role_snapshots : "claim_snapshot for mfa-records-armed"
+    schema_migration_aborts }o..o| schema_migrations : "step_id - the entry is gone, a census inserts it anew"
 ```
 
 - **One document per registered step** of `iterion migrate epoch` ([migration runner](../agents/ops/migration-runner.md)); a swap is a replace filtered on `revision`, `state` and `census.fingerprint`.
 - **The boot floor reads it**: the server and every runner pod refuse a ledger recording a step they do not know as applying or applied, or as censused after an apply, and the other refusals the [migration runner](../agents/ops/migration-runner.md#the-boot-floor) page lists. A missing collection is an empty ledger; nothing creates it until a step records.
+- **An abort leaves the ledger**: `iterion migrate epoch --abort` deletes a censused or applying entry and inserts its `schema_migration_aborts` record in one transaction ([abort](../agents/ops/migration-runner.md#abort)). The floor and the ledger's other readers never read that collection, so a record is never taken for a step; a census's insert reads it, in the insert's transaction, to store the step one `revision` past the last `removed.revision`, so a step's revisions never repeat.
 
 ## Block F — the secrets key agreement
 
@@ -335,6 +344,7 @@ erDiagram
 | `schedule_launch_intents` | `pkg/cloudsched` | `LaunchIntent` | `schedule.tenant_id` — a team | unique slot `_id`; no TTL | `schedule-intents.json` beside the native board (resident trigger scheduler) |
 | `mfa_role_snapshots` | `pkg/migrate` | `roleSnapshot` | deployment-wide | `_id` only, no TTL | migration file snapshot |
 | `schema_migrations` | `pkg/store/mongo` | `migrate.Entry` | none — deployment-wide step ids | the `_id` index only | file `schema_migrations.json` under the store root (`migrate.FSLedger`) |
+| `schema_migration_aborts` | `pkg/store/mongo` | `migrate.AbortRecord` | none — deployment-wide abort ids | the `_id` index only | file `schema_migration_aborts.json` beside the ledger file (`migrate.FSLedger`) |
 | `secrets_key_checks` | `pkg/secrets/keyagreement` | `keyagreement.Record` | none — one row per server process | TTL `seen_at_ttl`, 24 hours | memory-only (`keyagreement.MemoryStore`, tests) |
 | `secrets_key_pins` | `pkg/secrets/keyagreement` | `pinDoc` | none — one row per key id | the `_id` index only | memory-only (`keyagreement.MemoryStore`, tests) |
 | `leases` | `pkg/lease` | none — `{_id, owner, expires_at, renewed_at}` | none — deployment-wide names | the `_id` index only | memory-only (which elects every process, so it is for one) |

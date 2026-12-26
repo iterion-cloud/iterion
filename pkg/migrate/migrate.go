@@ -40,7 +40,10 @@
 // (pkg/store/mongo.SchemaMigrations). CheckFloor reads it at boot: the
 // server and every runner pod refuse to start on a ledger that records a
 // step this binary does not know, a step whose capability it lacks, a
-// state it does not know, or a boot-required step not applied.
+// state it does not know, or a boot-required step not applied. The entry of
+// a step whose apply writes only the ledger (Abortable) can be removed while
+// it is censused or applying (Runner.Abort): a compare-and-delete that
+// records who aborted beside the ledger (Remover, AbortRecord), never in it.
 package migrate
 
 import (
@@ -194,6 +197,30 @@ type Requirements struct {
 	StableCohort bool `json:"stable_cohort,omitempty"`
 	// FleetGuard checks every live server and runner at census and claim.
 	FleetGuard bool `json:"fleet_guard,omitempty"`
+	// FleetEmpty holds the step to an empty fleet registry: no server and no
+	// runner record, draining ones included. Its census reads the registry
+	// once. Its claim (the first, a retry from the same census, one after a
+	// re-census) and the resume of a claim whose acknowledgement was never
+	// recorded watch it over 2*ClockSkew, every member seen a refusal that
+	// names it; the resume of an acknowledged claim reads it once. A Mongo
+	// store with no registry bound is refused. A filesystem store has no
+	// fleet: the rule does not apply there and the report says so, and the
+	// census, the live census and the claim swap run under the ledger's own
+	// cross-process lock instead, held once (ExclusiveLedger). The registry
+	// refuses it beside FleetGuard, which requires a live server.
+	FleetEmpty bool `json:"fleet_empty,omitempty"`
+}
+
+// Abortable is a Step whose apply writes nothing beyond its own ledger
+// entry, so removing that entry while it is censused or applying returns the
+// store to where it stood before the census (ADR-181 D6). Runner.Abort
+// removes the entry of such a step alone, by a compare-and-delete that
+// records the abort (Remover). A step whose apply writes records is rolled
+// back by restoring the dump taken before the window, never by an abort.
+type Abortable interface {
+	// ApplyWritesOnlyTheLedger declares the property; the runner never calls
+	// it.
+	ApplyWritesOnlyTheLedger()
 }
 
 // Census is what a step's census observed.
@@ -410,4 +437,7 @@ var (
 	ErrDrift = errors.New("migrate: applied step has records to change again")
 	// ErrNotDone: Verify found a step not applied or with records left.
 	ErrNotDone = errors.New("migrate: steps not done")
+	// ErrAbortRefused: Runner.Abort, or a ledger's Remove, refused to remove
+	// a step's entry; nothing was written.
+	ErrAbortRefused = errors.New("migrate: abort refused")
 )
