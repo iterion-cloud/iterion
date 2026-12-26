@@ -516,3 +516,27 @@ func TestJWKSDocumentAsSent(t *testing.T) {
 		}
 	})
 }
+
+// TestJWKSDocumentBounds: a document over the size bound is refused, never
+// read as its truncated prefix; a refusal quotes no key value at length.
+func TestJWKSDocumentBounds(t *testing.T) {
+	ctx := context.Background()
+	key := testRSAKey(t)
+	k := rsaJWK("k1", &key.PublicKey)
+	entry := `{"kty":"RSA","kid":"k1","n":"` + k.N + `","e":"` + k.E + `"}`
+	t.Run("OversizeRefused", func(t *testing.T) {
+		doc := `{"keys":[` + entry + `]}` + strings.Repeat(" ", jwksMaxBytes)
+		cache, _ := rawJWKSServer(t, doc)
+		if _, err := cache.keyFor(ctx, "k1", "RS256"); err == nil {
+			t.Fatal("a document over the bound was read")
+		}
+	})
+	t.Run("RefusalValuesClipped", func(t *testing.T) {
+		long := strings.Repeat("u", 120000)
+		cache, _ := rawJWKSServer(t, `{"keys":[`+strings.Replace(entry, `"kty":"RSA"`, `"kty":"RSA","use":"`+long+`"`, 1)+`]}`)
+		_, err := cache.keyFor(ctx, "k1", "RS256")
+		if !errors.Is(err, ErrKeyNotForSignature) || len(err.Error()) > 512 {
+			t.Fatalf("a long use: %d bytes", len(err.Error()))
+		}
+	})
+}

@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/golang-jwt/jwt/v5"
 
@@ -227,22 +228,39 @@ func sameKey(a, b jwkEntry) bool {
 // the token's, an algorithm that does not fit the key's type, curve or size
 // (the signing library checks the key type only, never an EC curve).
 func (e jwkEntry) refuse(alg string) error {
+	kid := clip(e.kid)
 	switch {
 	case e.usePresent && e.use != "sig":
-		return fmt.Errorf("kid %q: use %q: %w", e.kid, e.use, ErrKeyNotForSignature)
+		return fmt.Errorf("kid %q: use %q: %w", kid, clip(e.use), ErrKeyNotForSignature)
 	case e.keyOps != nil && !slices.Contains(e.keyOps, "verify"):
-		return fmt.Errorf("kid %q: key_ops without verify: %w", e.kid, ErrKeyNotForSignature)
+		return fmt.Errorf("kid %q: key_ops without verify: %w", kid, ErrKeyNotForSignature)
 	case e.pub == nil:
-		return fmt.Errorf("kid %q: kty %q (%s): %w", e.kid, e.kty, e.why, ErrUnsupportedKey)
+		return fmt.Errorf("kid %q: kty %q (%s): %w", kid, clip(e.kty), clip(e.why), ErrUnsupportedKey)
 	case e.algPresent && e.alg != alg:
-		return fmt.Errorf("kid %q: declared %q, token %q: %w", e.kid, e.alg, alg, ErrAlgMismatch)
+		return fmt.Errorf("kid %q: declared %q, token %q: %w", kid, clip(e.alg), clip(alg), ErrAlgMismatch)
 	case e.kty != algFamily(alg):
-		return fmt.Errorf("kid %q: %q on kty %q: %w", e.kid, alg, e.kty, ErrKeyTypeMismatch)
+		return fmt.Errorf("kid %q: %q on kty %q: %w", kid, clip(alg), clip(e.kty), ErrKeyTypeMismatch)
 	}
 	if _, ok := sigclass.Classes(alg, e.crv, e.rsaBits); !ok {
-		return fmt.Errorf("kid %q: %q on kty %q crv %q (%d bits): %w", e.kid, alg, e.kty, e.crv, e.rsaBits, ErrKeyTypeMismatch)
+		return fmt.Errorf("kid %q: %q on kty %q crv %q (%d bits): %w", kid, clip(alg), clip(e.kty), clip(e.crv), e.rsaBits, ErrKeyTypeMismatch)
 	}
 	return nil
+}
+
+// clipLen bounds a key's value quoted in a refusal, which the callback
+// logs: the document's author writes it.
+const clipLen = 64
+
+// clip shortens s to clipLen bytes on a rune boundary, marking the cut.
+func clip(s string) string {
+	if len(s) <= clipLen {
+		return s
+	}
+	cut := clipLen
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "…"
 }
 
 // VerifiedKey is what the connector knows of the key that verified an ID
@@ -387,9 +405,13 @@ func (c *jwksCache) refetchLocked(ctx context.Context) error {
 	if resp.StatusCode/100 != 2 {
 		return fmt.Errorf("oidc/jwks: fetch %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, jwksMaxBytes))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, jwksMaxBytes+1))
 	if err != nil {
 		return fmt.Errorf("oidc/jwks: read: %w", err)
+	}
+	if len(body) > jwksMaxBytes {
+		// A truncated document could still parse as a smaller set.
+		return fmt.Errorf("oidc/jwks: the document exceeds %d bytes", jwksMaxBytes)
 	}
 	// The keys member is read by its exact name, once: encoding/json would
 	// fold its case and keep the last of two.
