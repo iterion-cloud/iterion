@@ -1329,9 +1329,11 @@ func (s *MongoSessionStore) SessionGeneration(ctx context.Context, userID string
 // a root named there is written by the same transaction, pinned to one
 // primary and committed at majority.
 //
-// A primary that holds no majority snapshot yet (elected or restarted while
-// its majority is down) answers ReadConcernMajorityNotAvailableYet: what a
-// majority holds cannot be read, which is answered as not durable.
+// A member with no majority snapshot to read from answers the majority read
+// with ReadConcernMajorityNotAvailableYet (code 134): what a majority holds
+// cannot be read, which is answered as not durable. A member whose majority
+// is down may instead answer from the last snapshot it knew committed, or
+// not answer, which the caller's bound turns into the same refusal.
 func (s *MongoSessionStore) DurableSessionGeneration(ctx context.Context, userID string) (int64, error) {
 	durable := *s
 	durable.revocations = s.revocations.Clone(options.Collection().SetReadConcern(readconcern.Majority()))

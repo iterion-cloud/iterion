@@ -136,13 +136,18 @@ invitation, a member's role, an org setting or a policy
 ([ADR-191](adr/191-a-session-carries-its-assurance-and-every-session-mint-passes-the-second-factor-gate.md)
 §8). An account whose sign out everywhere (or another end of all its
 sessions) is applied on the primary and not yet held by a majority, and
-any account while a majority read does not answer within five seconds,
+any account while a majority read does not answer within five seconds or
+the member has no majority snapshot to read from yet,
 cannot sign in or ask for an address change: a password sign-in and an
 address change answer 503 `credential_not_durable`, and an SSO or
 desktop sign-in returns with `sso_error=login_failed`. A session opened
 then would be named with a generation the failover's rollback of that
 change could reuse, and would outlive the next sign out everywhere. Both
-succeed once a majority holds the change; the user retries then.
+succeed once a majority holds the change; the user retries then. Leave
+`timeoutMS` out of the Mongo URI: it makes the driver retry a majority read
+the member cannot answer yet until that timeout, and a timeout or a
+`serverSelectionTimeoutMS` shorter than five seconds answers these sign-ins
+with an error instead of the 503.
 A password reset by email proves no enrolment where an
 administrator's reset or the bootstrap marked the account, or a flagged
 SSO link protects it: such an account enrols only after an
