@@ -781,7 +781,19 @@ const fixtureHeader = "# Changelog\n\nGenerated from Conventional Commits at eac
 
 func newWorld(t *testing.T) *world {
 	t.Helper()
-	w := &world{t: t, header: fixtureHeader}
+	return newWorldSeed(t).clone(t)
+}
+
+// A worldSeed holds only the initial history. Its owner must keep the
+// repository read-only and alive until all clones have finished.
+type worldSeed struct {
+	dir      string
+	firstSHA string
+	baseSHA  string
+}
+
+func newWorldSeed(t *testing.T) worldSeed {
+	t.Helper()
 	seed := t.TempDir()
 	gittest.InitRepo(t, seed)
 	files := map[string]string{
@@ -809,15 +821,22 @@ func newWorld(t *testing.T) *world {
 	writeTree(t, seed, files)
 	gittest.Run(t, seed, "add", "-A")
 	gittest.Run(t, seed, "commit", "-q", "-m", "chore: seed")
-	w.firstSHA = gittest.Run(t, seed, "rev-parse", "HEAD")
+	firstSHA := gittest.Run(t, seed, "rev-parse", "HEAD")
 	// The newest tag before the migration: release-it's annotation, no
 	// trailer.
 	gittest.Run(t, seed, "tag", "-a", "-m", "Release 1.0.0", "v1.0.0")
 	gittest.Run(t, seed, "commit", "-q", "--allow-empty", "-m", "feat(parser): a contract block")
-	w.baseSHA = gittest.Run(t, seed, "rev-parse", "HEAD")
+	baseSHA := gittest.Run(t, seed, "rev-parse", "HEAD")
+	return worldSeed{dir: seed, firstSHA: firstSHA, baseSHA: baseSHA}
+}
+
+func (seed worldSeed) clone(t *testing.T) *world {
+	t.Helper()
+	w := &world{t: t, header: fixtureHeader, firstSHA: seed.firstSHA, baseSHA: seed.baseSHA}
 
 	w.origin = filepath.Join(t.TempDir(), "origin.git")
-	gittest.Run(t, filepath.Dir(w.origin), "clone", "-q", "--bare", seed, w.origin)
+	// Keep even the loose Git objects private to each case.
+	gittest.Run(t, filepath.Dir(w.origin), "clone", "-q", "--bare", "--no-hardlinks", seed.dir, w.origin)
 	bareConfig(t, w.origin)
 	w.work = filepath.Join(t.TempDir(), "work")
 	gittest.Run(t, filepath.Dir(w.work), "clone", "-q", w.origin, w.work)
@@ -825,6 +844,7 @@ func newWorld(t *testing.T) *world {
 		gittest.Run(t, w.work, "config", kv[0], kv[1])
 	}
 	w.gh = newFakeGitHub(t, w.origin)
+	var err error
 	w.latestScript, err = filepath.Abs(filepath.Join(repoRoot, "scripts/ci/release-line-latest.sh"))
 	if err != nil {
 		t.Fatal(err)
