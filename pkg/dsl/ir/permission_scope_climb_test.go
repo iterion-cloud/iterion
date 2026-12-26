@@ -183,8 +183,9 @@ func TestEveryScopeThatClimbsOnAPathDimensionWarns(t *testing.T) {
 // one text candidate whatever they hold. So does a row that can meet no
 // candidate with or without the climb (a quoted scope, a dimension prefix
 // the tool does not offer, a bare scope on an MCP tool): the hint would not
-// be its fix — their own warning is #4660. And the closing kinds read every
-// spelling, so a row written against the climb itself keeps biting.
+// be its fix — their own warning is C363 (#4660). And the closing kinds
+// read every spelling, so a row written against the climb itself keeps
+// biting.
 func TestTheScopeShapesTheGateStillReadsDoNotWarn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
