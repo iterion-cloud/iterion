@@ -42,6 +42,9 @@ type FSLedger struct {
 	path   string
 	aborts string
 	mu     sync.Mutex
+	// writeFile replaces a file atomically: store.WriteFileAtomic, which a
+	// test swaps for one that fails.
+	writeFile func(path string, data []byte, perm os.FileMode) error
 }
 
 var (
@@ -53,7 +56,7 @@ var (
 
 // NewFSLedger returns the ledger of the store rooted at root.
 func NewFSLedger(root string) *FSLedger {
-	return &FSLedger{path: filepath.Join(root, FSLedgerFile), aborts: filepath.Join(root, FSAbortsFile)}
+	return &FSLedger{path: filepath.Join(root, FSLedgerFile), aborts: filepath.Join(root, FSAbortsFile), writeFile: store.WriteFileAtomic}
 }
 
 // Path is the ledger file's path.
@@ -128,6 +131,15 @@ func (l *FSLedger) swapLocked(prev, next Entry) (Entry, error) {
 	}
 	stored := next.Clone()
 	stored.Revision = prev.Revision + 1
+	if prev.Revision == 0 {
+		// Read under the lock Remove writes the abort file under: an abort
+		// that removed the step is in it before the entry is gone.
+		aborts, err := l.readAborts()
+		if err != nil {
+			return Entry{}, err
+		}
+		stored.Revision = LastRemovedRevision(aborts.Aborts, next.StepID) + 1
+	}
 	if stored.ClaimsFirstApply() && prev.FirstApplyAt().IsZero() {
 		stored.History[len(stored.History)-1].At = time.Now().UTC().Truncate(time.Millisecond)
 	}
@@ -152,13 +164,14 @@ func (l *FSLedger) swapLocked(prev, next Entry) (Entry, error) {
 }
 
 // Remove implements Remover. Under the cross-process lock it re-reads the
-// file and refuses an entry that is not prev; it then writes rec, with the
-// entry it removes, to the abort file (FSAbortsFile), and only then the
-// ledger without the entry, each by an atomic rename. A ledger write that
-// fails restores the abort file. A process killed between the two renames
-// leaves a record of an abort whose entry still stands, which the next abort
-// of that entry follows with its own record: an entry is never removed
-// without its record.
+// file, refuses an entry that is not prev or that CheckRemovable refuses,
+// then writes rec, with the entry it removes, to the abort file
+// (FSAbortsFile), and only then the ledger without the entry, each by an
+// atomic rename. Nothing takes a written record back: a process killed
+// between the two renames, or a ledger write that fails, leaves a record of
+// an abort whose entry may still stand, which the next abort of that entry
+// follows with its own record, and the error of a failed write says which
+// the ledger reads. An entry is never removed without its record.
 func (l *FSLedger) Remove(ctx context.Context, prev Entry, rec AbortRecord) (AbortRecord, error) {
 	if err := CheckRemove(prev, rec); err != nil {
 		return AbortRecord{}, err
@@ -184,6 +197,9 @@ func (l *FSLedger) Remove(ctx context.Context, prev Entry, rec AbortRecord) (Abo
 		return AbortRecord{}, fmt.Errorf("%w: %s is at revision %d state %s, expected revision %d state %s",
 			ErrLedgerConflict, prev.StepID, s.Revision, s.State, prev.Revision, prev.State)
 	}
+	if err := CheckRemovable(doc.Entries[i]); err != nil {
+		return AbortRecord{}, err
+	}
 	aborts, err := l.readAborts()
 	if err != nil {
 		return AbortRecord{}, err
@@ -195,12 +211,23 @@ func (l *FSLedger) Remove(ctx context.Context, prev Entry, rec AbortRecord) (Abo
 	}
 	doc.Entries = slices.Delete(doc.Entries, i, i+1)
 	if err := l.write(doc); err != nil {
-		if rerr := l.writeAborts(aborts); rerr != nil {
-			return AbortRecord{}, errors.Join(err, fmt.Errorf("migrate: ledger %s: restoring %s failed, so it records abort %s of an entry that still stands: %w", l.path, l.aborts, rec.ID, rerr))
-		}
-		return AbortRecord{}, err
+		return AbortRecord{}, l.removeFailed(prev.StepID, rec.ID, err)
 	}
 	return rec, nil
+}
+
+// removeFailed names a ledger write that failed after Remove wrote abort
+// record id: the write can fail after its rename (the directory sync), so
+// the ledger is read again to say whether it still holds the entry.
+func (l *FSLedger) removeFailed(stepID, id string, err error) error {
+	doc, rerr := l.read()
+	if rerr != nil {
+		return errors.Join(fmt.Errorf("migrate: ledger %s: abort record %s of %s is written in %s, and whether the ledger still holds the entry is unknown", l.path, id, stepID, l.aborts), err, rerr)
+	}
+	if slices.ContainsFunc(doc.Entries, func(e Entry) bool { return e.StepID == stepID }) {
+		return fmt.Errorf("migrate: ledger %s still holds %s: abort record %s in %s stands for an abort that did not happen, which the next abort of the entry follows with its own: %w", l.path, stepID, id, l.aborts, err)
+	}
+	return fmt.Errorf("migrate: ledger %s no longer holds %s and abort record %s in %s keeps it, but the write reported an error, so the removal may not survive a crash: %w", l.path, stepID, id, l.aborts, err)
 }
 
 // AbortRecords implements Remover. It reads without the lock: writes are
@@ -301,7 +328,7 @@ func (l *FSLedger) write(doc fsLedgerDoc) error {
 	if err != nil {
 		return fmt.Errorf("migrate: encode ledger %s: %w", l.path, err)
 	}
-	if err := store.WriteFileAtomic(l.path, append(b, '\n'), 0o600); err != nil {
+	if err := l.writeFile(l.path, append(b, '\n'), 0o600); err != nil {
 		return fmt.Errorf("migrate: write ledger %s: %w", l.path, err)
 	}
 	return nil
@@ -337,7 +364,7 @@ func (l *FSLedger) writeAborts(doc fsAbortsDoc) error {
 	if err != nil {
 		return fmt.Errorf("migrate: encode abort records %s: %w", l.aborts, err)
 	}
-	if err := store.WriteFileAtomic(l.aborts, append(b, '\n'), 0o600); err != nil {
+	if err := l.writeFile(l.aborts, append(b, '\n'), 0o600); err != nil {
 		return fmt.Errorf("migrate: write abort records %s: %w", l.aborts, err)
 	}
 	return nil

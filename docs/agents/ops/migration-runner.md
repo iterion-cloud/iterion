@@ -4,7 +4,7 @@
 
 The ledger tracks counts, apply and verification for each [step](../../../pkg/migrate/migrate.go) in
 `pkg/migrate/steps/<name>`. In v7.x no [step](../../../pkg/migrate/epoch/epoch.go)
-is `Boot`. An empty or missing ledger passes. Operators run `iterion migrate epoch`.
+is `Boot`. An empty or missing ledger passes.
 
 | Step | Store | Changes |
 |---|---|---|
@@ -46,26 +46,27 @@ A new handle a step needs (fleet registry, queue, blob) is a new field of
   capability the binary lacks (`ErrCapabilityMissing`).
 - An apply that fails or is killed leaves the entry `applying`. `--apply`
   then refuses (`ErrInterrupted`); `--resume` re-censuses what is left, takes
-  the apply over with a new token and finishes it. Witness: `KillMidApply`,
-  SIGKILL mid-apply, on both stores.
+  the apply over with a new token and finishes it.
 - A census-bound step (`ApplyCensused`) is held to the live census's `Bound`
   (else `Fingerprint`). Its `ErrSnapshotMoved` with nothing changed on a
   first `--apply` returns the entry to `censused`, pre-claim `Apply`
-  restored: `--census`, then `--apply`.
+  restored: `--census`, then `--apply`. `apply-done` records the census
+  applied under.
 - Applying an applied step with nothing left is a no-op recorded as
   `apply-noop`; records to change again are refused (`ErrDrift`) until a new
   census.
 - `--resume` does not lease: a previous apply still alive fails its next
   ledger swap, but both may write meanwhile (steps are idempotent).
-- An `applying` entry belongs to its apply, running or interrupted; its
-  final swap expects the revision it wrote. `--census` (going on to the next
-  step) and `--apply` refuse it (`ErrInterrupted`); only `--resume` writes
-  it, from its apply record and a live census. `--census` swaps from the
-  entry it read before counting: an apply ending meanwhile makes it fail
-  (`ErrLedgerConflict`).
+- An `applying` entry belongs to its apply, running or interrupted (the
+  ledger cannot tell them apart); its final swap expects the revision it
+  wrote. `--census` (going on to the next step) and `--apply` refuse it
+  (`ErrInterrupted`); only `--resume` writes it, from its apply record and a
+  live census, even with no census recorded. `--census` swaps from the entry
+  it read before counting: an apply ending meanwhile makes it fail
+  (`ErrLedgerConflict`) and the step stays `applied`.
 - `--verify` records only on an `applied` step; on a `censused` or
   `applying` one it reports the remaining count, `pending`, and records
-  nothing, so it can watch an `--apply` from re-census to last swap. A
+  nothing, so it can watch an `--apply`. A
   verify recorded while `--apply` replays an `applied` step makes the
   replay fail (`ErrLedgerConflict`); rerun `--apply`.
 
@@ -86,7 +87,7 @@ iterion migrate epoch --abort --step <id>   # remove one entry, recorded
 ```
 
 `--step <id>` (repeatable) narrows the run. The store is the Mongo database
-when `ITERION_MODE=cloud` (the pod's full environment, as for `migrate orgs`),
+when `ITERION_MODE=cloud` (the pod's environment),
 else the filesystem store of the working directory or `--store-dir`.
 `--json` prints `{mode, backend, location, steps, preflight, unknown, error}`
 (`preflight`: `--census` only, [below](#the-v8-census-preflight)). An
@@ -101,11 +102,12 @@ after an apply`). A cloud census opens the database without the store's
 the ledger (`migrate.Abortable`) while it is `censused` or `applying`: a
 compare-and-delete on revision, state and census fingerprint
 (`ErrLedgerConflict` to a racer) that records who, when and the entry with
-its history beside the ledger, never in it (Mongo `schema_migration_aborts`,
-same transaction; file `schema_migration_aborts.json`, written first). The
-step is absent again; the floor never reads the record. Refused, nothing
-written (`ErrAbortRefused`): another step, no entry, a finished apply
-(`applied`, or censused or claimed after one): restore the dump
+its history beside the ledger (Mongo `schema_migration_aborts`, same
+transaction; file `schema_migration_aborts.json`, written first). The step
+is absent again; the floor never reads the record. A census then inserts it
+at a revision no runner of the removed entry holds. Refused, nothing written
+(`ErrAbortRefused`): another step, no entry, a finished apply (`applied`, or
+censused or claimed after one): restore the dump
 ([v8 runbook](../../migrations/v8.md#rolling-back-the-window-abort-or-restore-the-dump)).
 
 ## The boot floor
@@ -116,7 +118,7 @@ before the other schema ensures, the fleet registry join, the epoch claim and
 a runner's queue bind — and refuse to boot when an entry is
 `applying`/`applied` for a step this binary does not know (a newer binary
 migrated the store), was applied under a capability it lacks
-(`compiledCapabilities()`: the epoch's, then the tokens), has a state it
+(`compiledCapabilities()`), has a state it
 does not know, or when a `Boot` step is not applied. A `censused` entry of
 an unknown step passes (a newer binary's rehearsal) unless it records an
 apply, which a census of an applied step keeps: an older binary still
@@ -136,7 +138,7 @@ the ledger records.
 in [cloud-admin.md §2](../../cloud-admin.md#2-required-secrets-at-boot).
 
 **Escape hatch:** `--skip-migration-floor`, one flag per process (`iterion
-server`, `iterion runner`), boots that process anyway, logging each
+server`, `iterion runner`), boots it anyway, logging each
 overridden refusal at error level (`migration floor skipped`) whatever the
 log level; the other process's floor stays closed.
 Local mode does not check the floor.
@@ -144,8 +146,8 @@ Local mode does not check the floor.
 ## The v8 census preflight
 
 `--census` also runs the census items of
-[`pkg/migrate/preflight`](../../../pkg/migrate/preflight/preflight.go)
-(v8 L6-02): named, versioned counts of what the store holds that the v8 cut
+[`pkg/migrate/preflight`](../../../pkg/migrate/preflight/preflight.go):
+named, versioned counts of what the store holds that the v8 cut
 must drain, answer or carry. They read through the read-only `Source` and
 record nothing; an unchanged store gives the same report and fingerprint.
 `--json` carries them under `preflight`, `refs` naming the records to act

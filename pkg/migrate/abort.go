@@ -16,13 +16,17 @@ import (
 //
 // It refuses, writing nothing and wrapping ErrAbortRefused: a step that does
 // not apply to the store, a step that is not Abortable, a step the ledger
-// holds no entry for, and — through CheckRemove, which both ledgers run — an
-// entry applied, or one censused or claimed again after an apply finished:
-// past an apply the rollback is the dump taken before the window (ADR-181
-// D10). An entry that moved since it was read is ErrLedgerConflict.
+// holds no entry for, and — through CheckRemove and CheckRemovable, which
+// both ledgers run, the latter on the stored entry too — an entry applied,
+// or one censused or claimed again after an apply finished: past an apply
+// the rollback is the dump taken before the window (ADR-181 D10). An entry
+// that moved since it was read is ErrLedgerConflict.
 //
 // An apply still running when its entry is removed fails its next ledger
-// swap: an abortable step's apply has nothing else to leave behind.
+// swap, and so does a claim that read the entry before: an abortable step's
+// apply has nothing else to leave behind, and a census that inserts the step
+// again stores it one revision past the entry removed (Ledger.Swap), which
+// no swap of the removed entry's runners expects.
 func (r *Runner) Abort(ctx context.Context, id string) (Report, error) {
 	rep := Report{StepID: id, Outcome: OutcomeFailed}
 	fail := func(err error) (Report, error) {

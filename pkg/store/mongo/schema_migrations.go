@@ -30,8 +30,13 @@ const colSchemaMigrationAborts = "schema_migration_aborts"
 // LedgerWriteTimeout bounds one swap of the ledger: its majority write
 // concern waits for a majority of the replica set to acknowledge, which a
 // replica set missing a data-bearing member (a PSA set with its secondary
-// down) never does.
+// down) never does. It bounds a transaction's commit too (ledgerTransaction).
 var LedgerWriteTimeout = 30 * time.Second
+
+// ledgerRetryPause is the wait before a ledger transaction runs again after
+// a conflicting write aborted it, or sends again a commit whose result is
+// unknown.
+const ledgerRetryPause = 50 * time.Millisecond
 
 // SchemaMigrations is the Mongo twin of the migration ledger. It needs no
 // index beyond _id and creates nothing until the first swap (nor the abort
@@ -164,7 +169,11 @@ func (s *SchemaMigrations) ObserveActivation(ctx context.Context, e migrate.Entr
 
 // Swap implements migrate.Ledger: an insert when prev is absent (a
 // duplicate _id is the conflict), otherwise a replace whose filter pins
-// the revision, the state and the census fingerprint prev carries.
+// the revision, the state and the census fingerprint prev carries. The
+// insert is one transaction that reads the step's abort records and inserts
+// one revision past the last one removed: an abort committed after that read
+// wrote the entry's _id, so the insert's write conflicts with it and the
+// transaction runs again, reading it.
 func (s *SchemaMigrations) Swap(ctx context.Context, prev, next migrate.Entry) (migrate.Entry, error) {
 	if err := migrate.CheckSwap(prev, next); err != nil {
 		return migrate.Entry{}, err
@@ -178,7 +187,16 @@ func (s *SchemaMigrations) Swap(ctx context.Context, prev, next migrate.Entry) (
 		bound = time.Until(d)
 	}
 	if prev.Revision == 0 {
-		if _, err := s.coll.InsertOne(ctx, stored); err != nil {
+		err := s.ledgerTransaction(ctx, func(tx context.Context) error {
+			last, err := s.lastRemovedRevision(tx, next.StepID)
+			if err != nil {
+				return err
+			}
+			stored.Revision = last + 1
+			_, err = s.coll.InsertOne(tx, stored)
+			return err
+		})
+		if err != nil {
 			if mongo.IsDuplicateKeyError(err) {
 				return migrate.Entry{}, fmt.Errorf("%w: %s already recorded", migrate.ErrLedgerConflict, next.StepID)
 			}
@@ -254,11 +272,13 @@ func entryFilter(prev migrate.Entry) bson.D {
 	return append(filter, bson.E{Key: "census", Value: bson.D{{Key: "$exists", Value: false}}})
 }
 
-// Remove implements migrate.Remover: one transaction, committed under
-// majority write concern, deletes the entry entryFilter(prev) matches and
-// inserts rec, with the deleted document as its Removed entry, into the
-// abort records. No match is migrate.ErrLedgerConflict and writes nothing; a
-// commit a majority did not acknowledge within LedgerWriteTimeout is
+// Remove implements migrate.Remover: one transaction (ledgerTransaction),
+// committed under majority write concern, deletes the entry entryFilter(prev)
+// matches and inserts rec, with the deleted document as its Removed entry,
+// into the abort records. No match is migrate.ErrLedgerConflict, a deleted
+// document migrate.CheckRemovable refuses aborts the transaction
+// (migrate.ErrAbortRefused), and either writes nothing; a commit a majority
+// did not acknowledge within LedgerWriteTimeout is
 // migrate.ErrLedgerUnacknowledged.
 func (s *SchemaMigrations) Remove(ctx context.Context, prev migrate.Entry, rec migrate.AbortRecord) (migrate.AbortRecord, error) {
 	if err := migrate.CheckRemove(prev, rec); err != nil {
@@ -270,30 +290,26 @@ func (s *SchemaMigrations) Remove(ctx context.Context, prev migrate.Entry, rec m
 	if d, ok := ctx.Deadline(); ok {
 		bound = time.Until(d)
 	}
-	session, err := s.coll.Database().Client().StartSession()
-	if err != nil {
-		return migrate.AbortRecord{}, fmt.Errorf("store/mongo: remove %s/%s: start a session: %w", colSchemaMigrations, prev.StepID, err)
-	}
-	defer session.EndSession(ctx)
 	var stored migrate.AbortRecord
-	_, err = session.WithTransaction(ctx, func(sc context.Context) (any, error) {
+	err := s.ledgerTransaction(ctx, func(tx context.Context) error {
 		var removed migrate.Entry
-		err := s.coll.FindOneAndDelete(sc, entryFilter(prev)).Decode(&removed)
+		err := s.coll.FindOneAndDelete(tx, entryFilter(prev)).Decode(&removed)
 		if errors.Is(err, mongo.ErrNoDocuments) {
-			return nil, fmt.Errorf("%w: %s is no longer at revision %d state %s", migrate.ErrLedgerConflict, prev.StepID, prev.Revision, prev.State)
+			return fmt.Errorf("%w: %s is no longer at revision %d state %s", migrate.ErrLedgerConflict, prev.StepID, prev.Revision, prev.State)
 		}
 		if err != nil {
-			return nil, err
+			return err
+		}
+		if err := migrate.CheckRemovable(removed); err != nil {
+			return err
 		}
 		stored = rec
 		stored.Removed = removed
-		if _, err := s.aborts.InsertOne(sc, stored); err != nil {
-			return nil, err
-		}
-		return nil, nil
-	}, options.Transaction().SetReadPreference(readpref.Primary()).SetWriteConcern(writeconcern.Majority()))
+		_, err = s.aborts.InsertOne(tx, stored)
+		return err
+	})
 	switch {
-	case errors.Is(err, migrate.ErrLedgerConflict):
+	case errors.Is(err, migrate.ErrLedgerConflict) || errors.Is(err, migrate.ErrAbortRefused):
 		return migrate.AbortRecord{}, err
 	case err != nil && (errors.Is(err, context.DeadlineExceeded) || mongo.IsTimeout(err)):
 		return migrate.AbortRecord{}, fmt.Errorf("store/mongo: the removal of the %s ledger entry (state %s) and its abort record %s, a transaction a majority of the replica set must acknowledge, did not answer within %s — a replica set member may be down, or the primary overloaded; the primary may hold it already, and it replicates once the set is whole; a set that answers slower raises the bound (ITERION_MIGRATE_LEDGER_WRITE_TIMEOUT): %w (%w)",
@@ -302,6 +318,91 @@ func (s *SchemaMigrations) Remove(ctx context.Context, prev migrate.Entry, rec m
 		return migrate.AbortRecord{}, fmt.Errorf("store/mongo: remove %s/%s and record abort %s in %s: %w", colSchemaMigrations, prev.StepID, rec.ID, colSchemaMigrationAborts, err)
 	}
 	return stored, nil
+}
+
+// ledgerTransaction runs fn in one transaction on the primary, committed
+// under majority write concern on ctx itself, so ctx's deadline
+// (LedgerWriteTimeout) bounds the commit's wait for a majority:
+// Session.WithTransaction commits on a context stripped of its deadline,
+// which a set missing a data-bearing member holds until the member is back.
+// A transaction a conflicting write aborted (TransientTransactionError) runs
+// again, and a commit whose result is unknown (UnknownTransactionCommitResult)
+// is sent again, while ctx lasts. An error of fn aborts the transaction and
+// is returned as fn gave it.
+func (s *SchemaMigrations) ledgerTransaction(ctx context.Context, fn func(tx context.Context) error) error {
+	session, err := s.coll.Database().Client().StartSession()
+	if err != nil {
+		return fmt.Errorf("start a session: %w", err)
+	}
+	defer func() {
+		end, cancel := context.WithTimeout(context.WithoutCancel(ctx), ledgerAbortWait())
+		defer cancel()
+		session.EndSession(end)
+	}()
+	for {
+		err := ledgerTransactionOnce(ctx, session, fn)
+		if err == nil || !hasErrorLabel(err, "TransientTransactionError") || !pauseLedger(ctx) {
+			return err
+		}
+	}
+}
+
+func ledgerTransactionOnce(ctx context.Context, session *mongo.Session, fn func(tx context.Context) error) error {
+	if err := session.StartTransaction(options.Transaction().
+		SetReadPreference(readpref.Primary()).
+		SetReadConcern(readconcern.Local()).
+		SetWriteConcern(writeconcern.Majority())); err != nil {
+		return fmt.Errorf("start a transaction: %w", err)
+	}
+	if err := fn(mongo.NewSessionContext(ctx, session)); err != nil {
+		// The abort waits on a context of its own: ctx may be over, and the
+		// abort, sent with the majority write concern too, publishes nothing.
+		abort, cancel := context.WithTimeout(context.WithoutCancel(ctx), ledgerAbortWait())
+		defer cancel()
+		_ = session.AbortTransaction(abort)
+		return err
+	}
+	for {
+		err := session.CommitTransaction(ctx)
+		if err == nil || !hasErrorLabel(err, "UnknownTransactionCommitResult") || !pauseLedger(ctx) {
+			return err
+		}
+	}
+}
+
+// ledgerAbortWait bounds the abort of a ledger transaction and the end of its
+// session: a tenth of LedgerWriteTimeout, a second at least.
+func ledgerAbortWait() time.Duration {
+	return max(LedgerWriteTimeout/10, time.Second)
+}
+
+// pauseLedger waits ledgerRetryPause; false when ctx ends first.
+func pauseLedger(ctx context.Context) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(ledgerRetryPause):
+		return true
+	}
+}
+
+func hasErrorLabel(err error, label string) bool {
+	var labeled mongo.LabeledError
+	return errors.As(err, &labeled) && labeled.HasErrorLabel(label)
+}
+
+// lastRemovedRevision is the highest revision an abort removed of stepID
+// (migrate.LastRemovedRevision), read in tx.
+func (s *SchemaMigrations) lastRemovedRevision(tx context.Context, stepID string) (int64, error) {
+	cur, err := s.aborts.Find(tx, bson.D{{Key: "step_id", Value: stepID}})
+	if err != nil {
+		return 0, fmt.Errorf("store/mongo: read %s of %s: %w", colSchemaMigrationAborts, stepID, err)
+	}
+	var recs []migrate.AbortRecord
+	if err := cur.All(tx, &recs); err != nil {
+		return 0, fmt.Errorf("store/mongo: decode %s of %s: %w", colSchemaMigrationAborts, stepID, err)
+	}
+	return migrate.LastRemovedRevision(recs, stepID), nil
 }
 
 // AbortRecords implements migrate.Remover, from the primary.

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/iterion-cloud/iterion/pkg/migrate"
@@ -165,8 +166,8 @@ func AbortContract(t *testing.T, b Backend) {
 		if reps, err := mustRunner(t, env, none, step).Census(ctx, nil); err != nil || reps[0].State != migrate.StateCensused {
 			t.Fatalf("census after the abort: %+v %v, want the step censused anew", reps, err)
 		}
-		if e := mustEntry(t, env.Ledger, ledgerOnlyID); e.Revision != 1 || fmt.Sprint(kinds(e)) != "[census]" {
-			t.Fatalf("entry after the new census = %s, want revision 1 with history [census]", canon(t, e))
+		if e := mustEntry(t, env.Ledger, ledgerOnlyID); e.Revision != before.Revision+1 || fmt.Sprint(kinds(e)) != "[census]" {
+			t.Fatalf("entry after the new census = %s, want revision %d, one past the entry removed, with history [census]", canon(t, e), before.Revision+1)
 		}
 	})
 
@@ -291,6 +292,121 @@ func AbortContract(t *testing.T, b Backend) {
 			t.Fatalf("abort records = %s, want the claimed entry %s", canonRecords(t, recs), canon(t, claimed))
 		}
 	})
+
+	// The apply of the removed run, still running when a census and a new
+	// claim took the step again, fails its next swap and leaves the new
+	// claim as it stood, whose apply then finishes: the new run's entry sits
+	// at revisions the removed run never held.
+	t.Run("AnApplyWhoseEntryIsAbortedThenClaimedAnewFailsItsNextSwap", func(t *testing.T) {
+		env := b.New(t)
+		Seed(t, env, "a")
+		step := &LedgerOnlyStep{StepID: ledgerOnlyID, Records: env.Records}
+		census := func() {
+			t.Helper()
+			if _, err := mustRunner(t, env, none, step).Census(ctx, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		census()
+		releaseRemoved, removedDone := pausedApply(t, env, none)
+		if _, err := mustRunner(t, env, none, step).Abort(ctx, ledgerOnlyID); err != nil {
+			t.Fatalf("abort during the apply: %v", err)
+		}
+		census()
+		releaseNew, newDone := pausedApply(t, env, none)
+		claim := mustEntry(t, env.Ledger, ledgerOnlyID)
+		releaseRemoved()
+		if err := <-removedDone; !errors.Is(err, migrate.ErrLedgerConflict) {
+			t.Fatalf("the removed run's apply over the new claim: err = %v, want its swap refused (ErrLedgerConflict)", err)
+		}
+		if got := mustEntry(t, env.Ledger, ledgerOnlyID); canon(t, got) != canon(t, claim) {
+			t.Fatalf("the removed run's apply changed the new claim:\n got %s\nwant %s", canon(t, got), canon(t, claim))
+		}
+		releaseNew()
+		if err := <-newDone; err != nil {
+			t.Fatalf("the new run's apply: %v", err)
+		}
+		if e := mustEntry(t, env.Ledger, ledgerOnlyID); e.State != migrate.StateApplied || e.Apply == nil || claim.Apply == nil || e.Apply.Token != claim.Apply.Token {
+			t.Fatalf("entry after the new run's apply = %s, want applied under the new claim's token", canon(t, e))
+		}
+	})
+
+	// A claim that read the censused entry before an abort and a new census
+	// fails its swap: it never replaces the new census with the removed
+	// run's census record and history.
+	t.Run("AClaimThatReadTheEntryBeforeAnAbortAndANewCensusFailsItsSwap", func(t *testing.T) {
+		env := b.New(t)
+		Seed(t, env, "a")
+		step := &LedgerOnlyStep{StepID: ledgerOnlyID, Records: env.Records}
+		if _, err := mustRunner(t, env, none, step).Census(ctx, nil); err != nil {
+			t.Fatal(err)
+		}
+		var recensus migrate.Entry
+		var meanwhile error
+		claimer := preApplyStep{LedgerOnlyStep: step, pre: func() {
+			if _, meanwhile = mustRunner(t, env, none, step).Abort(ctx, ledgerOnlyID); meanwhile != nil {
+				return
+			}
+			if _, meanwhile = mustRunner(t, env, none, step).Census(ctx, nil); meanwhile != nil {
+				return
+			}
+			recensus = mustEntry(t, env.Ledger, ledgerOnlyID)
+		}}
+		_, err := mustRunner(t, env, none, claimer).Apply(ctx, nil, migrate.ApplyOptions{})
+		if meanwhile != nil {
+			t.Fatalf("the abort and census between the claim's read and its swap: %v", meanwhile)
+		}
+		if !errors.Is(err, migrate.ErrLedgerConflict) {
+			t.Fatalf("a claim that read the removed run's entry, over the new census: err = %v, want ErrLedgerConflict", err)
+		}
+		if got := mustEntry(t, env.Ledger, ledgerOnlyID); canon(t, got) != canon(t, recensus) {
+			t.Fatalf("the stale claim replaced the new census:\n got %s\nwant %s", canon(t, got), canon(t, recensus))
+		}
+	})
+}
+
+// pausedApply starts an apply of the abortable fixture that stops midway,
+// its claim acknowledged, and answers once it is there: release lets it
+// go on, and done carries its result. The test's cleanup releases it.
+func pausedApply(t *testing.T, env Env, caps migrate.Capabilities) (release func(), done <-chan error) {
+	t.Helper()
+	midway, resume := make(chan struct{}), make(chan struct{})
+	step := &LedgerOnlyStep{StepID: ledgerOnlyID, Records: env.Records, Midway: func() {
+		close(midway)
+		<-resume
+	}}
+	r := mustRunner(t, env, caps, step)
+	out := make(chan error, 1)
+	go func() {
+		_, err := r.Apply(context.Background(), nil, migrate.ApplyOptions{})
+		out <- err
+	}()
+	var once sync.Once
+	release = func() { once.Do(func() { close(resume) }) }
+	t.Cleanup(release)
+	select {
+	case <-midway:
+	case err := <-out:
+		t.Fatalf("the apply ended before its midway: %v", err)
+	}
+	return release, out
+}
+
+// preApplyStep is the abortable fixture with a PreApply that runs pre: what
+// an operation run between a claim's read of the entry and its swap does.
+type preApplyStep struct {
+	*LedgerOnlyStep
+	pre func()
+}
+
+var (
+	_ migrate.PreApplier = preApplyStep{}
+	_ migrate.Abortable  = preApplyStep{}
+)
+
+func (s preApplyStep) PreApply(context.Context, migrate.Target) (string, error) {
+	s.pre()
+	return "", nil
 }
 
 // abortKill is the abortable fixture under the kill witness: its apply

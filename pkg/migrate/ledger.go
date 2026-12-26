@@ -21,8 +21,12 @@ type Ledger interface {
 	// Swap replaces prev with next when the stored entry still matches
 	// prev on revision, state and census fingerprint; prev.Revision == 0
 	// means the entry must be absent. It returns next as stored, with the
-	// revision the ledger gave it (prev.Revision + 1), or ErrLedgerConflict
-	// when the stored entry is not prev.
+	// revision the ledger gave it, or ErrLedgerConflict when the stored
+	// entry is not prev. A replace stores prev.Revision + 1; an insert
+	// stores one past the highest revision an abort removed of the step
+	// (Remover), 1 when none did: a step's revisions never repeat, so a
+	// runner holding an entry an abort removed matches no entry inserted
+	// after it.
 	Swap(ctx context.Context, prev, next Entry) (Entry, error)
 }
 
@@ -35,10 +39,11 @@ type Remover interface {
 	// Removed set to the entry it deleted, history included: in one
 	// transaction on Mongo; on the filesystem, rec first, in a file beside
 	// the ledger, then the ledger without the entry. A stored entry that is
-	// not prev, or none, is ErrLedgerConflict, and a request CheckRemove
-	// refuses never reaches storage; either writes nothing. It returns rec as
-	// recorded. The step is then absent: a census inserts it again at
-	// revision 1.
+	// not prev, or none, is ErrLedgerConflict; a request CheckRemove
+	// refuses never reaches storage, and a stored entry CheckRemovable
+	// refuses is ErrAbortRefused; each writes nothing. It returns rec as
+	// recorded. The step is then absent: a census inserts it again one
+	// revision past the entry removed (Swap), which rec keeps.
 	Remove(ctx context.Context, prev Entry, rec AbortRecord) (AbortRecord, error)
 	// AbortRecords returns every recorded abort, sorted by time, then id.
 	// The boot floor never reads them.
@@ -57,16 +62,27 @@ type AbortRecord struct {
 	At     time.Time `json:"at" bson:"at"`
 	Actor  string    `json:"actor" bson:"actor"`
 	// Removed is the entry the abort deleted, its history included, as the
-	// ledger stored it; the ledger sets it.
+	// ledger stored it; the ledger sets it. Its revision is the one a census
+	// of the step inserts past.
 	Removed Entry `json:"removed" bson:"removed"`
+}
+
+// LastRemovedRevision is the highest revision recs removed of stepID, 0
+// when none did: what an insert of the step stores one past (Ledger.Swap).
+func LastRemovedRevision(recs []AbortRecord, stepID string) int64 {
+	var last int64
+	for _, rec := range recs {
+		if rec.StepID == stepID && rec.Removed.Revision > last {
+			last = rec.Removed.Revision
+		}
+	}
+	return last
 }
 
 // CheckRemove validates a removal; both twins call it before touching
 // storage. It refuses a request that names no stored entry, an abort record
-// without its id, actor or time, or one of another step, and — wrapping
-// ErrAbortRefused — an entry that is neither censused nor applying, or that
-// records a finished apply (AppliedOnce): past an apply the rollback is the
-// dump taken before the window (ADR-181 D10), never an abort.
+// without its id, actor or time, or one of another step, and what
+// CheckRemovable refuses of prev.
 func CheckRemove(prev Entry, rec AbortRecord) error {
 	switch {
 	case prev.StepID == "":
@@ -78,15 +94,26 @@ func CheckRemove(prev Entry, rec AbortRecord) error {
 	case rec.StepID != prev.StepID:
 		return fmt.Errorf("migrate: ledger remove %s: the abort record names step %q", prev.StepID, rec.StepID)
 	}
-	switch prev.State {
+	return CheckRemovable(prev)
+}
+
+// CheckRemovable refuses, wrapping ErrAbortRefused, an entry that is neither
+// censused nor applying, or that records a finished apply (AppliedOnce):
+// past an apply the rollback is the dump taken before the window (ADR-181
+// D10), never an abort. CheckRemove runs it on the entry the caller read;
+// both twins run it again on the stored entry they are about to delete, in
+// the same lock or transaction, so the entry removed is judged, not the
+// caller's copy of it.
+func CheckRemovable(e Entry) error {
+	switch e.State {
 	case StateCensused, StateApplying:
 	default:
 		return fmt.Errorf("%w: step %s: the ledger records it %s: an abort removes a censused or applying entry only; past an apply, restore the dump taken before the window (ADR-181 D10)",
-			ErrAbortRefused, prev.StepID, prev.State)
+			ErrAbortRefused, e.StepID, e.State)
 	}
-	if prev.AppliedOnce() {
+	if e.AppliedOnce() {
 		return fmt.Errorf("%w: step %s: the ledger records it %s and its apply finished before: an abort would hand a migrated store to binaries that do not know the step; restore the dump taken before the window (ADR-181 D10)",
-			ErrAbortRefused, prev.StepID, prev.Recorded())
+			ErrAbortRefused, e.StepID, e.Recorded())
 	}
 	return nil
 }
@@ -387,7 +414,9 @@ func CheckSwap(prev, next Entry) error {
 
 // Matches reports whether a stored entry is the one a swap expects: same
 // revision, state and census fingerprint. The FS twin compares with it;
-// the Mongo twin puts the same three fields in its filter.
+// the Mongo twin puts the same three fields in its filter. A step's
+// revisions never repeat, not even across an abort (Ledger.Swap): an entry
+// an abort removed matches no entry stored after it.
 func Matches(stored, prev Entry) bool {
 	return stored.Revision == prev.Revision &&
 		stored.State == prev.State &&

@@ -29,6 +29,14 @@ func removeContract(t *testing.T, newLedger func(t *testing.T) migrate.Ledger, f
 	record := func(id, step string, offset time.Duration) migrate.AbortRecord {
 		return migrate.AbortRecord{ID: id, StepID: step, At: at.Add(offset), Actor: "aborter " + id}
 	}
+	// claimed is prev as a claim swaps it: applying, under an apply record.
+	claimed := func(prev migrate.Entry) migrate.Entry {
+		next := prev.Clone()
+		next.State = migrate.StateApplying
+		next.Apply = &migrate.ApplyRecord{Fingerprint: prev.CensusFingerprint(), Token: "tok", StartedAt: at, Actor: "apply-actor"}
+		next.History = append(next.History, migrate.Event{Kind: migrate.EventApplyStart, At: at, Actor: "apply-actor"})
+		return next
+	}
 	noRecords := func(t *testing.T, r migrate.Remover) {
 		t.Helper()
 		if recs := abortRecords(t, r); len(recs) != 0 {
@@ -70,9 +78,105 @@ func removeContract(t *testing.T, newLedger func(t *testing.T) migrate.Ledger, f
 			t.Fatalf("AbortRecords\n got %s\nwant %s", canonRecords(t, recs), canonRecords(t, []migrate.AbortRecord{want}))
 		}
 		again, err := l.Swap(ctx, migrate.Entry{}, censused("s1", "fp-again"))
-		if err != nil || again.Revision != 1 {
-			t.Fatalf("a census after the abort: revision %d err %v, want an insert at revision 1", again.Revision, err)
+		if err != nil || again.Revision != stored.Revision+1 {
+			t.Fatalf("a census after the abort: revision %d err %v, want an insert at revision %d, one past the entry removed", again.Revision, err, stored.Revision+1)
 		}
+	})
+
+	// A step's revisions never repeat across an abort: the census after it
+	// inserts one revision past the entry removed, so a runner holding an
+	// entry of the removed run — a claim that read it censused, an apply
+	// that holds it applying, an abort that read it — matches nothing the
+	// new run stores, even at the same state and census fingerprint.
+	t.Run("ACensusAfterAnAbortContinuesTheRevisionsSoNoSwapOfTheRemovedRunLands", func(t *testing.T) {
+		l, r := remover(t)
+		readCensused, err := l.Swap(ctx, migrate.Entry{}, censused("s1", "fp-1"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		heldApplying, err := l.Swap(ctx, readCensused, claimed(readCensused))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.Remove(ctx, heldApplying, record("abort-1", "s1", 0)); err != nil {
+			t.Fatalf("Remove: %v", err)
+		}
+		recensus, err := l.Swap(ctx, migrate.Entry{}, censused("s1", "fp-1"))
+		if err != nil {
+			t.Fatalf("the census after the abort: %v", err)
+		}
+		if _, err := l.Swap(ctx, readCensused, claimed(readCensused)); !errors.Is(err, migrate.ErrLedgerConflict) {
+			t.Fatalf("a claim from the removed run's census over the new census: err = %v, want ErrLedgerConflict", err)
+		}
+		if got := mustEntry(t, l, "s1"); canon(t, got) != canon(t, recensus) {
+			t.Fatalf("the stale claim changed the new census:\n got %s\nwant %s", canon(t, got), canon(t, recensus))
+		}
+		reclaim, err := l.Swap(ctx, recensus, claimed(recensus))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for reclaim.Revision < heldApplying.Revision {
+			next := reclaim.Clone()
+			next.UpdatedAt = next.UpdatedAt.Add(time.Second)
+			if reclaim, err = l.Swap(ctx, reclaim, next); err != nil {
+				t.Fatal(err)
+			}
+		}
+		done := heldApplying.Clone()
+		done.State = migrate.StateApplied
+		if _, err := l.Swap(ctx, heldApplying, done); !errors.Is(err, migrate.ErrLedgerConflict) {
+			t.Fatalf("the removed run's apply swapping over the new claim: err = %v, want ErrLedgerConflict", err)
+		}
+		if _, err := r.Remove(ctx, heldApplying, record("stale", "s1", time.Hour)); !errors.Is(err, migrate.ErrLedgerConflict) {
+			t.Fatalf("an abort that read the removed run's entry, over the new claim: err = %v, want ErrLedgerConflict", err)
+		}
+		if got := mustEntry(t, l, "s1"); canon(t, got) != canon(t, reclaim) {
+			t.Fatalf("a stale swap or abort changed the new claim:\n got %s\nwant %s", canon(t, got), canon(t, reclaim))
+		}
+		if recs := abortRecords(t, r); len(recs) != 1 || recs[0].ID != "abort-1" {
+			t.Fatalf("abort records = %s, want abort-1 alone", canonRecords(t, recs))
+		}
+		if recensus.Revision != heldApplying.Revision+1 {
+			t.Fatalf("the census after the abort stored revision %d, want %d, one past the entry removed", recensus.Revision, heldApplying.Revision+1)
+		}
+	})
+
+	// The twin judges the entry it deletes, not the caller's copy: a stored
+	// entry that records a finished apply is refused even when prev, at the
+	// same revision, state and census fingerprint, does not record one (a
+	// hand edit, or a binary that knows no abort, rewrote it).
+	t.Run("ARemoveOfAStoredEntryPastAnApplyIsRefusedWhateverTheCallerRead", func(t *testing.T) {
+		l, r := remover(t)
+		e := censused("s1", "fp-1")
+		e.State = migrate.StateApplying
+		e.Apply = &migrate.ApplyRecord{Fingerprint: "fp-1", Token: "tok", StartedAt: at, Actor: "apply-actor"}
+		e.History = []migrate.Event{
+			{Kind: migrate.EventCensus, At: at, Actor: "a"},
+			{Kind: migrate.EventApplyStart, At: at, Actor: "apply-actor"},
+			{Kind: migrate.EventApplyDone, At: at, Actor: "apply-actor"},
+			{Kind: migrate.EventCensus, At: at, Actor: "a"},
+			{Kind: migrate.EventApplyStart, At: at, Actor: "apply-actor"},
+		}
+		stored, err := l.Swap(ctx, migrate.Entry{}, e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !stored.AppliedOnce() {
+			t.Fatalf("setup: the stored entry %s records no finished apply", canon(t, stored))
+		}
+		read := stored.Clone()
+		read.History = read.History[:2]
+		if read.AppliedOnce() || migrate.CheckRemove(read, record("forged", "s1", 0)) != nil || !migrate.Matches(stored, read) {
+			t.Fatalf("setup: the caller's copy %s must pass CheckRemove and match the stored entry", canon(t, read))
+		}
+		_, err = r.Remove(ctx, read, record("forged", "s1", 0))
+		if !errors.Is(err, migrate.ErrAbortRefused) || errors.Is(err, migrate.ErrLedgerConflict) {
+			t.Fatalf("remove of a stored entry whose apply finished: err = %v, want ErrAbortRefused", err)
+		}
+		if got := mustEntry(t, l, "s1"); canon(t, got) != canon(t, stored) {
+			t.Fatalf("a refused removal changed the entry: %s", canon(t, got))
+		}
+		noRecords(t, r)
 	})
 
 	t.Run("ARemoveFromAStaleRevisionConflictsAndRecordsNothing", func(t *testing.T) {

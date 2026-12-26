@@ -307,7 +307,7 @@ erDiagram
 
 - **One document per registered step** of `iterion migrate epoch` ([migration runner](../agents/ops/migration-runner.md)); a swap is a replace filtered on `revision`, `state` and `census.fingerprint`.
 - **The boot floor reads it**: the server and every runner pod refuse a ledger recording a step they do not know as applying or applied, or as censused after an apply, and the other refusals the [migration runner](../agents/ops/migration-runner.md#the-boot-floor) page lists. A missing collection is an empty ledger; nothing creates it until a step records.
-- **An abort leaves the ledger**: `iterion migrate epoch --abort` deletes a censused or applying entry and inserts its `schema_migration_aborts` record in one transaction ([abort](../agents/ops/migration-runner.md#abort)). The floor and every reader of the ledger never read that collection, so a record is never taken for a step.
+- **An abort leaves the ledger**: `iterion migrate epoch --abort` deletes a censused or applying entry and inserts its `schema_migration_aborts` record in one transaction ([abort](../agents/ops/migration-runner.md#abort)). The floor and the ledger's other readers never read that collection, so a record is never taken for a step; a census's insert reads it, in the insert's transaction, to store the step one `revision` past the last `removed.revision`, so a step's revisions never repeat.
 
 ## Block F — the secrets key agreement
 
