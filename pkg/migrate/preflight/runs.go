@@ -13,6 +13,7 @@ import (
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
 	"github.com/iterion-cloud/iterion/pkg/migrate"
 	"github.com/iterion-cloud/iterion/pkg/store"
@@ -490,9 +491,9 @@ type RunDocument struct {
 	Protocol store.RunDataProtocol
 	// UpdatedAt is the run's updated_at, in UTC; zero when it records none.
 	UpdatedAt time.Time
-	// Tombstoned: the run is deleted (its directory holds the deletion
-	// marker, or its document carries deleted_at) and its document is still
-	// there.
+	// Tombstoned: the run is deleted as the store reads it (its directory
+	// holds the deletion marker, or LoadRun decodes a deletion mark from its
+	// document) and its document is still there.
 	Tombstoned bool
 }
 
@@ -544,51 +545,34 @@ func fsUpdatedAt(id string, raw json.RawMessage) (time.Time, error) {
 	return at.UTC(), nil
 }
 
+// mongoRunDocument is what the census of exact births decodes of a whole run
+// document: its status and deletion mark under the keys and Go types
+// store.Run decodes them into, and its updated_at as stored.
+type mongoRunDocument struct {
+	Status    store.RunStatus `bson:"status"`
+	UpdatedAt bson.RawValue   `bson:"updated_at"`
+	DeletedAt *time.Time      `bson:"deleted_at"`
+}
+
 // readMongoRunDocuments reads every document of the runs collection, the
-// deleted ones included, in id order, through the store's header parser.
+// deleted ones included, in id order, and judges each whole document as
+// stored (MongoRunDocument).
 func readMongoRunDocuments(ctx context.Context, db *migrate.ReadDB, visit func(RunDocument) error) error {
 	runs, err := mongoRuns(ctx, db)
 	if err != nil {
 		return err
 	}
-	cur, err := runs.Aggregate(ctx, mongo.Pipeline{
-		{{Key: "$sort", Value: bson.D{{Key: "_id", Value: 1}}}},
-		{{Key: "$project", Value: bson.D{
-			{Key: "format_version", Value: 1},
-			{Key: "data_protocol", Value: 1},
-			{Key: "birth_id", Value: 1},
-			{Key: "status", Value: 1},
-			{Key: "updated_at", Value: 1},
-			{Key: "deleted", Value: bson.D{{Key: "$ne", Value: bson.A{bson.D{{Key: "$type", Value: "$deleted_at"}}, "missing"}}}},
-		}}},
-	})
+	cur, err := runs.Find(ctx, bson.D{}, options.Find().SetSort(bson.D{{Key: "_id", Value: 1}}))
 	if err != nil {
 		return fmt.Errorf("read %s: %w", colRuns, err)
 	}
 	defer func() { _ = cur.Close(ctx) }()
 	for cur.Next(ctx) {
-		header, err := store.RunDataHeaderFromBSON(ctx, cur.Current)
+		d, err := MongoRunDocument(ctx, cur.Current)
 		if err != nil {
-			return fmt.Errorf("a %s document (%s): read its data header: %w", colRuns, cur.Current.Lookup("_id"), err)
+			return err
 		}
-		var d struct {
-			Status    string        `bson:"status"`
-			UpdatedAt bson.RawValue `bson:"updated_at"`
-			Deleted   bool          `bson:"deleted"`
-		}
-		if err := bson.Unmarshal(cur.Current, &d); err != nil {
-			return fmt.Errorf("run %s: decode its %s document: %w", header.RunID, colRuns, err)
-		}
-		var updated time.Time
-		switch d.UpdatedAt.Type {
-		case 0, bson.TypeNull:
-		case bson.TypeDateTime:
-			updated = d.UpdatedAt.Time().UTC()
-		default:
-			return fmt.Errorf("run %s: its updated_at is a BSON %s, not a date", header.RunID, d.UpdatedAt.Type)
-		}
-		if err := visit(RunDocument{ID: header.RunID, Status: store.RunStatus(d.Status), Format: header.Format, Protocol: header.Protocol,
-			UpdatedAt: updated, Tombstoned: d.Deleted}); err != nil {
+		if err := visit(d); err != nil {
 			return err
 		}
 	}
@@ -596,4 +580,35 @@ func readMongoRunDocuments(ctx context.Context, db *migrate.ReadDB, visit func(R
 		return fmt.Errorf("read %s: %w", colRuns, err)
 	}
 	return nil
+}
+
+// MongoRunDocument judges one whole document of the runs collection, raw as
+// stored, the way LoadRun reads it: its data header through the store's
+// parser (store.RunDataHeaderFromBSON), which refuses a duplicate or
+// noncanonical header key, and its status and deletion mark through the
+// driver's struct decode, LoadRun's decode of a legacy record. That decode
+// reads a key in another ASCII case as the same field, lets the last entry
+// of a repeated key win, and reads a deletion mark of null or undefined as
+// no mark. A format-2 record is premature whatever its deletion mark. A
+// document whose header, status, deletion mark or updated_at does not read
+// is refused.
+func MongoRunDocument(ctx context.Context, raw bson.Raw) (RunDocument, error) {
+	header, err := store.RunDataHeaderFromBSON(ctx, raw)
+	if err != nil {
+		return RunDocument{}, fmt.Errorf("a %s document (%s): read its data header: %w", colRuns, raw.Lookup("_id"), err)
+	}
+	var d mongoRunDocument
+	if err := bson.Unmarshal(raw, &d); err != nil {
+		return RunDocument{}, fmt.Errorf("run %s: decode its %s document: %w", header.RunID, colRuns, err)
+	}
+	var updated time.Time
+	switch d.UpdatedAt.Type {
+	case 0, bson.TypeNull:
+	case bson.TypeDateTime:
+		updated = d.UpdatedAt.Time().UTC()
+	default:
+		return RunDocument{}, fmt.Errorf("run %s: its updated_at is a BSON %s, not a date", header.RunID, d.UpdatedAt.Type)
+	}
+	return RunDocument{ID: header.RunID, Status: d.Status, Format: header.Format, Protocol: header.Protocol,
+		UpdatedAt: updated, Tombstoned: d.DeletedAt != nil}, nil
 }

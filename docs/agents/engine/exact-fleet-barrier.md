@@ -135,9 +135,9 @@ offender named):
 
 | Offender | Filesystem | Mongo |
 |---|---|---|
-| a live run the cut strands but a cancelled one (`preflight.HeldAtExactBirths`, Q6), whatever the registry says | `run.json` without the tombstone | `runs` without `deleted_at` |
+| a live run the cut strands but a cancelled one (`preflight.HeldAtExactBirths`, Q6), whatever the registry says | `run.json` without the tombstone | `runs` LoadRun reads as not deleted (`preflight.MongoRunDocument`) |
 | format 2 or protocol 1, either alone, a deleted run's included | `run.json` | `runs` |
-| incarnation run data | any entry under `.run-data-v1` | a `run_data_v1_*` document, or such a collection the census does not read by name |
+| incarnation run data | any entry under `.run-data-v1` | a `run_data_v1_*` document, or such a collection the census does not read by name; not the bucket's `run-data-v1/` (`docs/migrations/v8.md`) |
 | a message on a run or dead-letter stream | not applicable | `natsq.DrainReader` |
 
 The fingerprint folds the run documents' count, their latest `updated_at`
@@ -181,4 +181,5 @@ assertion under the mutation it names.
 | `FleetEmptyContract` (FS, Mongo-shaped, Mongo) | `pkg/migrate`, `pkg/store/mongo` | the census branch dropped; `guardEmptyFleet` reading once instead of watching; the rule routed through `checkMembers`; the rule applied on FS; the FS section released before the claim |
 | `TestTheFloorHoldsTheLedgerAgainstTheEpochCapabilitiesAndTheTokens`, `TestMigrateEpochRunnerHolds…`, `TestEverySiteHolds…` | `cmd/iterion` | the floor, or `migrateEpochRunner`, back to `epoch.Capabilities()` |
 | `TestTheCensusRefusesAnExactFormat…`, `TestAnEmptyRegistryHolds…`, `TestAKilledApply…`, `TestWithoutTheToken…` (FS, Mongo) | `pkg/migrate/steps/exactbirths` | the format read alone; the run predicate dropped, or `IsResumable`; the apply's fingerprint compare; the token |
+| `TestTheCensusReadsAMongoRunDocument…`, `TestExactBirthsCensus…ARunDocument…` (Mongo) | `exactbirths`, `pkg/store/mongo` | any canonical `deleted_at` a deletion; canonical keys alone judged |
 | `TestDrainReadOnARealBroker…` | `pkg/queue/nats` | pool or DLQ streams skipped; a stream created on open |
