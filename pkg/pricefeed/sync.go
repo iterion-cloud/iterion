@@ -27,7 +27,7 @@ type EntryChange struct {
 type SyncOutcome struct {
 	Feed        string        `json:"feed"`
 	Status      string        `json:"status"` // ok | failing | declared (staleness derives on read)
-	RefreshedAt time.Time     `json:"refreshed_at,omitzero"`
+	RefreshedAt time.Time     `json:"refreshed_at,omitzero" openapi:"optional"`
 	FreshFor    Duration      `json:"fresh_for,omitempty"`
 	Error       string        `json:"error,omitempty"`
 	Changes     []EntryChange `json:"changes,omitempty"`
