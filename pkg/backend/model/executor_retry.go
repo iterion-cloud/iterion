@@ -1006,6 +1006,25 @@ func (e *ErrChainExhausted) Error() string {
 // the whole set rather than the last element alone.
 func (e *ErrChainExhausted) Unwrap() []error { return e.Errs }
 
+// ErrChainStopped preserves route evidence when a failure forbids any later
+// fallback. Only Cause participates in error matching: earlier route failures
+// must not change the stop's classification, remedy, or restart-pin handling.
+type ErrChainStopped struct {
+	Cause  error
+	Errs   []error
+	Routes []ChainRoute
+}
+
+func (e *ErrChainStopped) Error() string { return e.Cause.Error() }
+
+func (e *ErrChainStopped) Unwrap() error { return e.Cause }
+
+// RouteFailures returns the visited causes and their routes in walk order,
+// including the stopping route. The slices are separate from error matching.
+func (e *ErrChainStopped) RouteFailures() ([]error, []ChainRoute) {
+	return e.Errs, e.Routes
+}
+
 // dispatchWithProviderFallback runs backend.Execute across the node's
 // provider chain, transparently falling through to the next provider on
 // a hard failure beyond the retry budget. It mutates task.ProviderHint
@@ -1366,7 +1385,7 @@ func (e *ClawExecutor) dispatchChain(
 		return itemised(chainOutcome{
 			Result: spent.applyTo(result), BackendName: lastBackend,
 			Route: lastModel, Provider: lastProvider, Task: lastTask,
-		}), cause
+		}), &ErrChainStopped{Cause: cause, Errs: causes, Routes: routes}
 	}
 	noteSpend := func(backendName string, task *delegate.Task, r delegate.Result) {
 		if r.Tokens > 0 || r.CostUSD > 0 {
