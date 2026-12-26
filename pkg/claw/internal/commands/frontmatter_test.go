@@ -249,13 +249,13 @@ func TestLookupWorkspaceUnquotesOneMatchingPairInTheDescription(t *testing.T) {
 	}
 }
 
-// An `allowed-tools:` entry loses ONE matching pair of quotes, in each
-// shape the parser reads — the inline list, the comma-separated string, the
-// block list — and a comma inside a quoted inline entry belongs to the
-// entry, as in a YAML flow sequence. The rows marked yaml are checked
+// An `allowed-tools:` entry loses ONE matching pair of quotes in each
+// shape the parser reads — the inline list, scalar and block list.
+// A comma inside a quoted inline entry belongs to the entry, as in a
+// YAML flow sequence. The rows marked yaml are checked
 // against yaml.v3's reading of the same header. The others pin what YAML
 // does not decide: escapes stay as written but do not close the entry; a
-// value that is one quoted scalar is the comma-separated string; quoted
+// value that is one quoted scalar is split on blanks and commas; quoted
 // entries in a bare string are unquoted one by one; `[""]` is a declared
 // list with nothing in it, a narrowing to nothing.
 //
@@ -263,8 +263,8 @@ func TestLookupWorkspaceUnquotesOneMatchingPairInTheDescription(t *testing.T) {
 // inline pair-around-pair row loses its inner pair; restore it in
 // parseAllowedToolsBlock and the block row does; split the inline list on
 // every comma and the quoted-comma rows are cut in two; let a quote open an
-// entry anywhere in splitFlowEntries and the apostrophe row swallows the
-// rest of the list; drop the escape skips in closingQuote and the escape
+// entry anywhere in splitToolEntries and the apostrophe row swallows the
+// rest of the list; drop the escape skips in ClosingQuote and the escape
 // rows are cut at the escaped quote; skip the unquoting of a value that is
 // one quoted scalar and the quoted-string row reads as the single entry
 // `Read, Grep`; compare only the first and last byte in cutQuotes and the
@@ -310,9 +310,31 @@ func TestLookupWorkspaceUnquotesOneMatchingPairInAllowedTools(t *testing.T) {
 	}
 }
 
+// referenceToolScalar splits the decoded YAML independently of the
+// command parser, keeping separators inside patterns. The dedicated
+// quoted-entry cases above also check the grouping of inner quotes.
+func referenceToolScalar(s string) []string {
+	var parts []string
+	depth, start := 0, 0
+	for i, r := range s {
+		switch r {
+		case '(':
+			depth++
+		case ')':
+			depth = max(0, depth-1)
+		case ',', ' ', '\t', '\r', '\n':
+			if depth == 0 {
+				parts = append(parts, s[start:i])
+				start = i + 1
+			}
+		}
+	}
+	return append(parts, s[start:])
+}
+
 // yamlAllowedTools reads the `allowed-tools:` of a one-header YAML document
-// with yaml.v3 and returns its entries: a string value split on its commas,
-// a list value item by item, each trimmed, empties dropped.
+// with yaml.v3. Scalars accept commas and blanks outside patterns. Lists
+// are read item by item, each trimmed, empties dropped.
 func yamlAllowedTools(t *testing.T, header string) []string {
 	t.Helper()
 	var doc map[string]any
@@ -322,7 +344,7 @@ func yamlAllowedTools(t *testing.T, header string) []string {
 	var raw []string
 	switch v := doc["allowed-tools"].(type) {
 	case string:
-		raw = strings.Split(v, ",")
+		raw = referenceToolScalar(v)
 	case []any:
 		for _, item := range v {
 			raw = append(raw, fmt.Sprint(item))
@@ -456,13 +478,49 @@ func TestLookupWorkspaceCutsAYAMLCommentFromAllowedTools(t *testing.T) {
 	}
 }
 
+// Commands share the skill scalar grammar (#4647). Restoring the comma-only
+// split loses Grep in the first case. Splitting a pattern or a quoted entry
+// at every blank can promote its embedded wildcard to a separate tool.
+func TestLookupWorkspaceAllowedToolsScalarSeparators(t *testing.T) {
+	ws := t.TempDir()
+	for _, tc := range []struct {
+		name, value string
+		want        []string
+	}{
+		{"blanks", "Read Grep", []string{"Read", "Grep"}},
+		{"comma", "Read, Grep", []string{"Read", "Grep"}},
+		{"pattern", "Bash(git add *) Read", []string{"Bash(git add *)", "Read"}},
+		{"quoted-close", "Bash(printf ')' word more) Read", []string{"Bash(printf ')' word more)", "Read"}},
+		{"quoted-open", `Bash(printf "(") Read`, []string{`Bash(printf "(")`, "Read"}},
+		{"apostrophe", "Bash(echo it's) Read", []string{"Bash(echo it's)", "Read"}},
+		{"mixed", " Read,\t Grep  , Bash(echo (a, b) * c)  # Write", []string{"Read", "Grep", "Bash(echo (a, b) * c)"}},
+		{"quoted-scalar", `"Read Grep" # Write`, []string{"Read", "Grep"}},
+		{"single-quote-escape", `'Bash(printf '')'' word more) Read'`, []string{"Bash(printf ')' word more)", "Read"}},
+		{"double-quote-escape", `"Bash(printf \")\" word more) Read"`, []string{`Bash(printf ")" word more)`, "Read"}},
+		{"quoted-tab", `"Read\tGrep"`, []string{"Read", "Grep"}},
+		{"quoted-entry", `Read, 'a * b', Grep`, []string{"Read", "a * b", "Grep"}},
+		{"unclosed", "Read Bash(git add * Write", []string{"Read", "Bash(git add * Write"}},
+		{"inline-list", `["Read Grep", Bash]`, []string{"Read Grep", "Bash"}},
+		{"block-list", "\n  - Read Grep\n  - Bash", []string{"Read Grep", "Bash"}},
+	} {
+		writeCommand(t, ws, tc.name+".md", "---\nallowed-tools: "+tc.value+"\n---\nShip it.\n")
+		cmd, ok, err := LookupWorkspace(ws, tc.name, 0)
+		if err != nil || !ok {
+			t.Fatalf("LookupWorkspace(%q) = (ok=%v, err=%v), want the command found", tc.name, ok, err)
+		}
+		if !slices.Equal(cmd.AllowedTools, tc.want) {
+			t.Errorf("allowed-tools: %s read as %#v, want %#v", tc.value, cmd.AllowedTools, tc.want)
+		}
+	}
+}
+
 // A comma inside parentheses belongs to its tool pattern, in every value
 // shape: `Bash(echo a, *, b)` is one Bash pattern, never a `*` entry that
 // opens every tool. A bracket at one end of a value only is text, as YAML
 // reads it: `Read, Bash]` names no Bash. An unclosed parenthesis keeps the
 // rest of the list in its pattern, which narrows rather than widens.
 //
-// Mutation: split on a comma whatever the depth in splitFlowEntries and the
+// Mutation: split on a comma whatever the depth in splitToolEntries and the
 // parenthesised rows gain `*`; trim a bracket at each end independently in
 // parseAllowedTools and the one-bracket row reads Bash.
 func TestLookupWorkspaceKeepsAParenthesisedPatternWhole(t *testing.T) {
@@ -496,10 +554,9 @@ func TestLookupWorkspaceKeepsAParenthesisedPatternWhole(t *testing.T) {
 // entry the parser returns that folds to a known name (`read`, `bash`,
 // `*`) must fold to an entry of yaml.v3's value too. The fold is the one
 // the scope applies: lower case, trimmed, cut at a `(` past the first byte.
-// yaml.v3's string value splits on its commas, each piece losing one
-// matching pair of quotes, the parser's documented reading of a quoted
-// entry; its list value is taken item by item. Values yaml.v3 refuses are
-// skipped: no YAML reading to compare with.
+// yaml.v3's string value splits on its commas and blanks outside
+// parentheses, each piece losing one matching pair of quotes. A list
+// value is taken item by item. Values yaml.v3 refuses are skipped.
 //
 // Mutation: return the value unchanged from cutYAMLComment and a comment
 // widens the list (`#,Bash`, which yaml.v3 reads as null); trim a bracket
@@ -525,7 +582,7 @@ func TestParseAllowedToolsNeverNamesAToolYAMLDoesNot(t *testing.T) {
 				ref := map[string]bool{}
 				switch y := doc["allowed-tools"].(type) {
 				case string:
-					for _, piece := range strings.Split(y, ",") {
+					for _, piece := range referenceToolScalar(y) {
 						ref[fold(unquoteScalar(strings.TrimSpace(piece)))] = true
 					}
 				case []any:

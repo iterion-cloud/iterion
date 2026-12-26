@@ -3,6 +3,9 @@ package commands
 import (
 	"strings"
 	"unicode/utf8"
+
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/strutil"
+	"gopkg.in/yaml.v3"
 )
 
 // stripFrontmatter splits an optional leading YAML frontmatter block
@@ -81,26 +84,27 @@ func stripFrontmatter(content string) (body, description string, keys []string, 
 	return body, capRunes(description, 117), keys, allowedTools
 }
 
-// parseAllowedTools reads an `allowed-tools:` value: the YAML inline list
-// (`[Read, Grep]`) or a comma-separated string (`Read, Grep`), the two
-// shapes the Claude Code docs publish. A trailing YAML comment is cut off
-// first (cutYAMLComment): `Read # never Bash, Write` names Read alone. A
-// value that is one quoted scalar is the comma-separated string with its
-// quotes as syntax, so `"Read, Grep"` names two tools; the inline list is a
-// value enclosed in one pair of brackets (cutBrackets). Every shape splits
-// on the commas outside parentheses and outside a quoted entry
-// (splitFlowEntries): `Bash(echo a, b)` and `["Bash(git add, commit)"]` are
-// one tool pattern each. Entries are trimmed of whitespace and of one
-// matching pair of quotes (unquoteScalar); empties are dropped.
+// parseAllowedTools reads an allowed-tools scalar or YAML inline list.
+// Cut any comment before splitting, so Read # never Bash names Read
+// alone. A quoted scalar such as "Read Grep" still names two tools, but
+// an item in ["Read Grep"] keeps its blanks. Each entry loses at most
+// one matching pair of quotes.
 func parseAllowedTools(raw string) []string {
 	raw = cutYAMLComment(strings.TrimSpace(raw))
 	var parts []string
-	if inner, quoted := cutQuotes(raw); quoted {
-		parts = splitFlowEntries(inner)
-	} else if inner, flow := cutBrackets(raw); flow {
-		parts = splitFlowEntries(inner)
+	if inner, flow := cutBrackets(raw); flow {
+		parts = strutil.SplitFlowToolEntries(inner)
 	} else {
-		parts = splitFlowEntries(raw)
+		// Decode a whole quoted scalar before splitting, as the skill
+		// reader does. Its escaped quotes can enclose literal parentheses.
+		if _, quoted := cutQuotes(raw); quoted {
+			var decoded string
+			if err := yaml.Unmarshal([]byte(raw), &decoded); err != nil {
+				return []string{}
+			}
+			raw = decoded
+		}
+		parts = strutil.SplitToolEntries(raw)
 	}
 	var out []string
 	for _, part := range parts {
@@ -140,7 +144,7 @@ func cutYAMLComment(s string) string {
 		case c == '#' && (i == 0 || s[i-1] == ' ' || s[i-1] == '\t' || tokenEnd == i-1):
 			return strings.TrimRight(s[:i], " \t")
 		case (c == '"' || c == '\'') && entryStart:
-			i = closingQuote(s, i)
+			i = strutil.ClosingQuote(s, i)
 			tokenEnd, entryStart = i, false
 		case flow && (c == '[' || c == ','):
 			entryStart = true
@@ -151,57 +155,6 @@ func cutYAMLComment(s string) string {
 		}
 	}
 	return s
-}
-
-// splitFlowEntries splits a list of entries on its commas, keeping a comma
-// inside parentheses — `Bash(echo a, b)` is one tool pattern, never a `b)`
-// entry beside it — and a comma inside a quoted entry. A quote opens a
-// quoted entry only as the entry's first non-blank character —
-// `Bash(echo 'x')` is a plain entry whose quotes are text — and the entry
-// closes at the matching quote, past the escapes that do not close it: a
-// backslash escape in double quotes, a doubled single quote in single
-// quotes. An unclosed quote or parenthesis runs to the end of the list; a
-// `)` with no open parenthesis is text.
-func splitFlowEntries(s string) []string {
-	var parts []string
-	start, depth := 0, 0
-	for i := 0; i < len(s); i++ {
-		switch c := s[i]; {
-		case c == ',' && depth == 0:
-			parts = append(parts, s[start:i])
-			start = i + 1
-		case c == '(':
-			depth++
-		case c == ')' && depth > 0:
-			depth--
-		case (c == '"' || c == '\'') && strings.TrimSpace(s[start:i]) == "":
-			i = closingQuote(s, i)
-		}
-	}
-	return append(parts, s[start:])
-}
-
-// closingQuote returns the index of the quote that closes the quoted
-// scalar opened at s[open], or len(s) when nothing closes it. In double
-// quotes a backslash escapes the next byte; in single quotes a doubled
-// single quote is an escaped quote. Neither closes the scalar.
-func closingQuote(s string, open int) int {
-	q := s[open]
-	for i := open + 1; i < len(s); i++ {
-		if q == '"' && s[i] == '\\' {
-			i++
-			continue
-		}
-		if s[i] != q {
-			continue
-		}
-		if q == '\'' && i+1 < len(s) && s[i+1] == '\'' {
-			i++
-			continue
-		}
-		return i
-	}
-	return len(s)
 }
 
 // unquoteScalar removes ONE matching pair of quotes around s — `"…"` or
@@ -222,7 +175,7 @@ func unquoteScalar(s string) string {
 // pair encloses. `"a" and "b"` opens and ends with a quote and is not one:
 // its first quote closes after `a`.
 func cutQuotes(s string) (inner string, quoted bool) {
-	if len(s) >= 2 && (s[0] == '"' || s[0] == '\'') && closingQuote(s, 0) == len(s)-1 {
+	if len(s) >= 2 && (s[0] == '"' || s[0] == '\'') && strutil.ClosingQuote(s, 0) == len(s)-1 {
 		return s[1 : len(s)-1], true
 	}
 	return s, false
@@ -351,7 +304,7 @@ func topLevelKey(line string, top *int) (key, value string, ok bool) {
 func yamlKey(line string) (key, value string, ok bool) {
 	line = strings.TrimSpace(line)
 	if line != "" && (line[0] == '"' || line[0] == '\'') {
-		end := closingQuote(line, 0)
+		end := strutil.ClosingQuote(line, 0)
 		if end == len(line) {
 			return "", "", false
 		}

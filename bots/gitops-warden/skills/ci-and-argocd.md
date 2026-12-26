@@ -1,6 +1,7 @@
 ---
 name: ci-and-argocd
-description: The gitops CD layout: apps/<app>-<env>/ wrappers, main/rendered branches, CI components and ArgoCD definitions — the structural class a value-level MR must not touch
+description: >-
+  The gitops CD layout: apps/<app>-<env>/ wrappers, main/rendered branches, CI components and ArgoCD definitions — the structural class a value-level MR must not touch
 ---
 
 > Curated for the gitops review bot from devops-agent-as-markdowns@a0d22bc (operator-local documentation of the platform). Trimmed to what a merge verdict needs; concrete host names are templated. Paths shown in backticks without a link (`15-build-ci/…`, `20-cd-pattern/…`, `scripts/…`, `.repos/…`, sibling pages) name files of that source, which this bundle does not ship.

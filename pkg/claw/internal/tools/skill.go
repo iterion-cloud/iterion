@@ -1,9 +1,11 @@
 package tools
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -11,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/iterion-cloud/iterion/pkg/claw/internal/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/strutil"
 	"gopkg.in/yaml.v3"
 )
 
@@ -343,11 +346,9 @@ func splitSkillName(name string) (plugin, skill string, namespaced bool) {
 // and an editor's leftovers, not its text: read as text, a SKILL.md saved
 // with either loses its `disable-model-invocation:` guard and hands its
 // header to the model as prompt.
-// A block decodeSkillHeader does not read as a header — not YAML, or YAML
-// that is a list or a string — leaves the whole content as the body. A
-// header it refuses (a repeated key) is an error: the skill is served to
-// no one, so the refusal can never drop a `disable-model-invocation:`
-// guard.
+// A Markdown paragraph or list between horizontal rules remains body
+// text. Malformed YAML and invalid invocation flags refuse the skill on
+// every path, just like repeated header keys.
 func parseSkill(content []byte) (SkillFrontmatter, string, bool, error) {
 	text := string(content)
 	unmarked := strings.TrimPrefix(text, "\ufeff")
@@ -370,7 +371,7 @@ func parseSkill(content []byte) (SkillFrontmatter, string, bool, error) {
 
 	front, ok, err := decodeSkillHeader([]byte(yamlBlock))
 	if err != nil {
-		return SkillFrontmatter{}, text, false, err
+		return SkillFrontmatter{}, "", false, err
 	}
 	if !ok {
 		return SkillFrontmatter{}, text, false, nil
@@ -378,57 +379,62 @@ func parseSkill(content []byte) (SkillFrontmatter, string, bool, error) {
 	return front, body, true, nil
 }
 
-// decodeSkillHeader decodes the YAML between a SKILL.md's delimiters. It
-// reports false when the block is not YAML, or is YAML that is neither
-// empty, null nor a mapping, and an error when the mapping repeats a key.
-//
-// A mapping is the skill's header even where a value's shape is not its
-// field's: yaml.v3 leaves that field empty, decodes the others and reports
-// the mismatch as a *yaml.TypeError, and the header keeps the fields that
-// decoded. An unquoted `argument-hint: [issue-number]` is a YAML list, not
-// the string the field holds; dropping the whole header for it would drop
-// `disable-model-invocation: true` with it and hand the header to the model.
-//
-// A repeated key is not such a mismatch: yaml.v3 refuses the whole mapping
-// before it decodes any field, with the same *yaml.TypeError, and the
-// header would read as one with every field empty. The header is refused
-// instead, with an error naming the key (skillHeaderRepeatedKey), as the
-// workspace agent reader refuses one: no reading of
-// `disable-model-invocation: true` then `false` is safe to serve.
-//
-// `allowed-tools` reads in each shape the Claude Code skill docs publish: a
-// YAML list, or a string of entries separated by commas or blanks
-// (skillToolListNode).
+// decodeSkillHeader reads one YAML document. Never fall back to a legacy
+// skill on malformed input: that would drop the invocation guard and put
+// the header in the prompt. Keep the error independent of the YAML values
+// since it also reaches the caller and the installer warning.
 func decodeSkillHeader(block []byte) (SkillFrontmatter, bool, error) {
 	var front SkillFrontmatter
 	var doc yaml.Node
-	if err := yaml.Unmarshal(block, &doc); err != nil {
-		return SkillFrontmatter{}, false, nil
+	dec := yaml.NewDecoder(bytes.NewReader(block))
+	if err := dec.Decode(&doc); err == io.EOF {
+		return front, true, nil // blank or comment-only
+	} else if err != nil {
+		return front, false, errors.New("SKILL.md header: invalid YAML")
 	}
-	if len(doc.Content) == 0 {
-		return front, true, nil
+	if err := dec.Decode(new(yaml.Node)); err != io.EOF {
+		return front, false, errors.New("SKILL.md header: invalid YAML, expected one document")
 	}
 	root := doc.Content[0]
+	if err := validateSkillTags(root); err != nil {
+		return front, false, err
+	}
 	if root.Kind != yaml.MappingNode {
 		return front, root.Decode(&front) == nil, nil
 	}
-	if err := skillHeaderRepeatedKey(root, map[*yaml.Node]bool{}); err != nil {
-		return SkillFrontmatter{}, false, err
+	if err := prepareSkillHeader(root, map[*yaml.Node]bool{}); err != nil {
+		return front, false, err
 	}
-	for i := 1; i < len(root.Content); i += 2 {
-		if root.Content[i-1].Value == "allowed-tools" {
-			root.Content[i] = skillToolListNode(root.Content[i])
-		}
-	}
+	// A mismatched optional field such as argument-hint: [issue-number]
+	// produces a partial decode. Keep the other fields, including the
+	// independently validated invocation guard.
 	var mismatch *yaml.TypeError
 	if err := root.Decode(&front); err != nil && !errors.As(err, &mismatch) {
-		return SkillFrontmatter{}, false, nil
+		return SkillFrontmatter{}, false, errors.New("SKILL.md header: invalid YAML mapping")
 	}
 	return front, true, nil
 }
 
-// skillHeaderRepeatedKey returns an error naming the first key mapping
-// repeats, or nil. Keys compare by the name they decode to: a scalar's
+// yaml.v3 checks explicit scalar tags only when decoding their values.
+// Check them before treating a paragraph as Markdown or splitting a tool
+// scalar into strings. Walk the syntax tree once, without following aliases.
+func validateSkillTags(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode && n.Style&yaml.TaggedStyle != 0 {
+		var value any
+		if err := n.Decode(&value); err != nil {
+			return fmt.Errorf("SKILL.md header: invalid YAML tag at line %d", n.Line)
+		}
+	}
+	for _, child := range n.Content {
+		if err := validateSkillTags(child); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// prepareSkillHeader checks keys and invocation flags and normalizes
+// allowed-tools before decoding. Keys compare by their decoded name: a scalar's
 // text, an alias's target text (`*k:` repeats the key `k` anchors). The
 // mappings a merge key (`<<`) brings in are checked too, each on its own:
 // a repeated key in one of them makes yaml.v3 drop that whole merge, which
@@ -436,29 +442,42 @@ func decodeSkillHeader(block []byte) (SkillFrontmatter, bool, error) {
 // mapping and the same key brought in by a merge is not a repetition: the
 // mapping's own key wins, YAML's merge rule. seen marks the mappings
 // already checked, so an anchor merged many times is walked once.
-func skillHeaderRepeatedKey(mapping *yaml.Node, seen map[*yaml.Node]bool) error {
+func prepareSkillHeader(mapping *yaml.Node, seen map[*yaml.Node]bool) error {
 	if seen[mapping] {
 		return nil
 	}
 	seen[mapping] = true
 	lines := map[string]int{}
 	for i := 0; i+1 < len(mapping.Content); i += 2 {
-		key := mapping.Content[i]
-		name := key.Value
-		if key.Kind == yaml.AliasNode && key.Alias != nil {
-			name = key.Alias.Value
+		key, value := mapping.Content[i], mapping.Content[i+1]
+		var name string
+		if err := key.Decode(&name); err != nil {
+			return fmt.Errorf("SKILL.md header: invalid YAML key at line %d", key.Line)
 		}
 		if line, repeated := lines[name]; repeated {
 			return fmt.Errorf("SKILL.md header: line %d: key %q already defined at line %d", key.Line, name, line)
 		}
 		lines[name] = key.Line
-		if !isSkillMergeKey(key) {
-			continue
+		// yaml.v3 checks raw (kind, value) pairs before decoding any
+		// field. Reusing an anchor name for two different keys can
+		// otherwise discard the whole mapping, including the guard.
+		if key.Kind == yaml.AliasNode || key.Value != name {
+			mapping.Content[i] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: name, Line: key.Line, Column: key.Column}
 		}
-		for _, source := range skillMergeSources(mapping.Content[i+1]) {
-			if err := skillHeaderRepeatedKey(source, seen); err != nil {
-				return err
+		switch {
+		case isSkillMergeKey(key):
+			for _, source := range skillMergeSources(value) {
+				if err := prepareSkillHeader(source, seen); err != nil {
+					return err
+				}
 			}
+		case name == "disable-model-invocation":
+			var flag bool
+			if value.ShortTag() != "!!bool" || value.Decode(&flag) != nil {
+				return fmt.Errorf("SKILL.md header: line %d: disable-model-invocation must be a YAML boolean", key.Line)
+			}
+		case name == "allowed-tools":
+			mapping.Content[i+1] = skillToolListNode(value)
 		}
 	}
 	return nil
@@ -497,7 +516,7 @@ func skillMergeSources(value *yaml.Node) []*yaml.Node {
 
 // skillToolListNode returns an `allowed-tools` value as the list it names.
 // A scalar, an alias of one included, becomes one sequence entry per tool
-// (skillToolEntries); a list, a null and any other shape are returned as
+// (strutil.SplitToolEntries). A list, a null and any other shape are returned as
 // they are.
 func skillToolListNode(value *yaml.Node) *yaml.Node {
 	scalar := value
@@ -508,35 +527,10 @@ func skillToolListNode(value *yaml.Node) *yaml.Node {
 		return value
 	}
 	list := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Line: scalar.Line, Column: scalar.Column}
-	for _, entry := range skillToolEntries(scalar.Value) {
+	for _, entry := range strutil.SplitToolEntries(scalar.Value) {
 		list.Content = append(list.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: entry})
 	}
 	return list
-}
-
-// skillToolEntries splits an `allowed-tools` string on its commas and
-// blanks outside parentheses: `Read, Grep` and `Read Grep` name two tools,
-// and `Bash(git add *)` is one tool pattern. Empty entries are dropped.
-func skillToolEntries(s string) []string {
-	var out []string
-	start, depth := 0, 0
-	for i := 0; i < len(s); i++ {
-		switch c := s[i]; {
-		case c == '(':
-			depth++
-		case c == ')' && depth > 0:
-			depth--
-		case depth == 0 && (c == ',' || c == ' ' || c == '\t' || c == '\n' || c == '\r'):
-			if start < i {
-				out = append(out, s[start:i])
-			}
-			start = i + 1
-		}
-	}
-	if start < len(s) {
-		out = append(out, s[start:])
-	}
-	return out
 }
 
 // findClosingDelimiter scans rest for the next "---" line, which may end
