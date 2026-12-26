@@ -48,7 +48,7 @@ type runResourceScope struct {
 	gate         *resourceGate
 	owned        map[string]string // exact bytes last mirrored by the active parent
 	setupRelease func()
-	finish       func() error
+	finish       func(end error) error
 }
 
 func retainResourceGate(path string) (*resourceGate, func()) {
@@ -96,7 +96,10 @@ func acquireResourceWriter(ctx context.Context, dir, parentID string, fallback *
 	}
 }
 
-func (e *Engine) beginRunResources(ctx context.Context, runID string, childInPlace bool) (context.Context, func() error, error) {
+// beginRunResources opens the run's resource scope. The function it returns
+// closes it, handed the run's end: the error the run returns, which carries
+// the verdict its transition writers recorded (finishRunResources).
+func (e *Engine) beginRunResources(ctx context.Context, runID string, childInPlace bool) (context.Context, func(end error) error, error) {
 	e.resourceScope = nil
 	dir, err := filepath.Abs(e.workDir)
 	if err != nil {
@@ -117,7 +120,7 @@ func (e *Engine) beginRunResources(ctx context.Context, runID string, childInPla
 		}
 	}
 	if !needed {
-		return ctx, func() error { return nil }, nil
+		return ctx, func(error) error { return nil }, nil
 	}
 	gate, release := retainResourceGate(dir)
 	gate, parent, err = acquireResourceWriter(ctx, dir, e.parentRunID, gate)
@@ -179,8 +182,8 @@ func (e *Engine) beginRunResources(ctx context.Context, runID string, childInPla
 			return ctx, nil, err
 		}
 	}
-	scope.finish = func() error {
-		return e.finishRunResources(ctx, runID, scope, backup, restore, func() { releaseWriter(); release() })
+	scope.finish = func(end error) error {
+		return e.finishRunResources(ctx, runID, scope, backup, restore, func() { releaseWriter(); release() }, end)
 	}
 
 	e.resourceScope = scope

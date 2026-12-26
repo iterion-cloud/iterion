@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -15,28 +17,44 @@ import (
 // its parent's SubbotRunner.
 type childSpendRefusal func(ctx context.Context, st store.RunStore, parentRunID, childRunID string) error
 
-// childSpendRefusals are both forms: the error the child engine itself
-// returns, and the failure a runner rebuilds from the child's record
-// (runview.subbotChildFailure), which carries the code and no sentinel.
+// childSpendRefusals are the forms: the error the child engine itself
+// returns; that error behind a resource cleanup failure of another code,
+// which the child engine joins ahead of its own end — a restore write
+// another writer's outcome declined hands back that outcome — so only the
+// refusal's sentinel marks it; and the failure a runner rebuilds from the
+// child's record (runview.subbotChildFailure), which carries the code and no
+// sentinel.
 var childSpendRefusals = map[string]childSpendRefusal{
-	"the child engine's error": func(ctx context.Context, st store.RunStore, parentRunID, childRunID string) error {
-		exec := newStubExecutor()
-		exec.on("a", func(map[string]any) (map[string]any, error) { return map[string]any{"_tokens": -5000}, nil })
-		// The child's own invocation, prepared as a runner prepares it: its
-		// run binding, and none of the parent's collectors.
-		inv, err := prepareResourceInvocation(ctx, st, childRunID, parentRunID)
-		if err != nil {
-			return fmt.Errorf("scenario broken: prepare the child's invocation: %w", err)
-		}
-		err = New(refusedSpendWorkflow(&ir.AgentNode{BaseNode: ir.BaseNode{ID: "a"}}), st, exec, WithParentRunID(parentRunID)).Run(inv.Context, childRunID, nil)
+	"the child engine's error": refusingChildEngine,
+	"the child engine's error behind its cleanup's failure": func(ctx context.Context, st store.RunStore, parentRunID, childRunID string) error {
+		err := refusingChildEngine(ctx, st, parentRunID, childRunID)
 		if !errors.Is(err, errSpendRefused) {
-			return fmt.Errorf("scenario broken: the child engine did not refuse its spend: %v", err)
+			return err
 		}
-		return err
+		cleanup := &RuntimeError{Code: ErrCodeResourceRestore, Message: "resource restoration failed", Cause: errors.New("restore child resources: rename failed")}
+		return errors.Join(cleanup, err)
 	},
 	"the child's record": func(_ context.Context, _ store.RunStore, _, childRunID string) error {
 		return &RuntimeError{Code: ErrCodeSpendRefused, Message: "subbot child run " + childRunID + ` ended failed_resumable: node "a": spend refused: _tokens -5000 is negative`}
 	},
+}
+
+// refusingChildEngine runs a real child engine whose node "a" declares a
+// figure no booking can hold, and returns the error the engine returns.
+func refusingChildEngine(ctx context.Context, st store.RunStore, parentRunID, childRunID string) error {
+	exec := newStubExecutor()
+	exec.on("a", func(map[string]any) (map[string]any, error) { return map[string]any{"_tokens": -5000}, nil })
+	// The child's own invocation, prepared as a runner prepares it: its
+	// run binding, and none of the parent's collectors.
+	inv, err := prepareResourceInvocation(ctx, st, childRunID, parentRunID)
+	if err != nil {
+		return fmt.Errorf("scenario broken: prepare the child's invocation: %w", err)
+	}
+	err = New(refusedSpendWorkflow(&ir.AgentNode{BaseNode: ir.BaseNode{ID: "a"}}), st, exec, WithParentRunID(parentRunID)).Run(inv.Context, childRunID, nil)
+	if !errors.Is(err, errSpendRefused) {
+		return fmt.Errorf("scenario broken: the child engine did not refuse its spend: %v", err)
+	}
+	return err
 }
 
 // A subbot child's refused spend is a spend no counter of the run held: it
@@ -44,7 +62,7 @@ var childSpendRefusals = map[string]childSpendRefusal{
 // auto-resumed, whatever the join awaits. A best_effort join does not go on
 // past it to its collector, and a wait_all join whose other branch failed on
 // a cause of its own does not record the catch-all a retry layer re-drives.
-// Both forms of the child's refusal, either item refused, and under wait_all
+// Every form of the child's refusal, either item refused, and under wait_all
 // either branch ending first — except a child engine stopped by its sibling's
 // failure before it refused, which refused nothing.
 func TestASubbotChildsRefusedSpendEndsTheParentAtTheJoin(t *testing.T) {
@@ -64,7 +82,7 @@ func TestASubbotChildsRefusedSpendEndsTheParentAtTheJoin(t *testing.T) {
 		} {
 			for _, refused := range []string{"A", "B"} {
 				for _, first := range join.first {
-					if name == "the child engine's error" && first == "the failure" {
+					if strings.HasPrefix(name, "the child engine's error") && first == "the failure" {
 						continue
 					}
 					t.Run(fmt.Sprintf("%s/%s/item %s refused/%s first", name, join.name, refused, first), func(t *testing.T) {
@@ -364,5 +382,137 @@ func TestAFanOutsBranchCancelCarriesTheEnginesCause(t *testing.T) {
 	cancel()
 	if cause := context.Cause(branchCtx); !errors.Is(cause, ErrRunInterrupted) || errors.Is(cause, errFanOutCancelledBranches) {
 		t.Fatalf("branch cause after the run's drain = %v; want the drain's", cause)
+	}
+}
+
+// A subbot child that borrowed its parent's workspace resources (not
+// isolated, no worktree), refused a spend, then could not restore those
+// resources keeps its refusal: the restore failure is recorded over the
+// child's SPEND_REFUSED end without lowering it, its text naming the restore
+// failure, and the parent's best_effort join ends the parent SPEND_REFUSED
+// instead of going on past a spend no counter held. Red when the restore
+// failure records RESOURCE_RESTORE_FAILED over the child's refusal — and, at
+// the parent, only when the parent also reads the child's refusal by the
+// first code the child's error carries, which the joined form of the
+// childSpendRefusals table pins alone.
+func TestASubbotChildThatCannotRestoreItsBorrowedResourcesKeepsItsRefusal(t *testing.T) {
+	// The restore's backup lands under TMPDIR: the test's own.
+	t.Setenv("TMPDIR", t.TempDir())
+	s, work := tmpStore(t), t.TempDir()
+	// The workspace holds the parent's resources, which the child borrows.
+	if err := New(resourceWorkflow(""), s, newStubExecutor(), WithWorkDir(work), WithBundle(resourceBundle(t, "parent")), WithSandboxOverride("none")).Run(context.Background(), "resources", nil); err != nil {
+		t.Fatalf("scenario broken: seed the workspace's resources: %v", err)
+	}
+	// Not isolated: one branch at a time, as workspace safety admits.
+	wf := subbotFanOutWorkflow(false, 1)
+	wf.Nodes["collect"].(*ir.AgentNode).AwaitMode = ir.AwaitBestEffort
+	collectCalls := 0
+	exec := newStubExecutor()
+	exec.on("entry", func(map[string]any) (map[string]any, error) {
+		return map[string]any{"items": []any{item("A"), item("B")}}, nil
+	})
+	exec.on("collect", func(map[string]any) (map[string]any, error) {
+		collectCalls++
+		return map[string]any{"done": true}, nil
+	})
+	childBundle := resourceBundle(t, "child")
+	const childID = "child-A"
+	var childErr error
+	runner := func(ctx context.Context, req SubbotRequest) (map[string]any, error) {
+		if req.Vars["ticket"] != "A" {
+			return map[string]any{"committed": true}, nil
+		}
+		cexec := newStubExecutor()
+		cexec.on("a", func(map[string]any) (map[string]any, error) {
+			// A file where the resources' directory was: the restore
+			// cannot put the parent's resources back.
+			if err := os.Rename(filepath.Join(work, ".claude"), filepath.Join(work, "claude-moved")); err != nil {
+				return nil, err
+			}
+			if err := os.WriteFile(filepath.Join(work, ".claude"), []byte("blocks restoration"), 0o600); err != nil {
+				return nil, err
+			}
+			return map[string]any{"_tokens": -5000}, nil
+		})
+		inv, err := prepareResourceInvocation(ctx, s, childID, req.ParentRunID)
+		if err != nil {
+			return nil, fmt.Errorf("scenario broken: prepare the child's invocation: %w", err)
+		}
+		childErr = New(refusedSpendWorkflow(&ir.AgentNode{BaseNode: ir.BaseNode{ID: "a"}}), s, cexec,
+			WithWorkDir(work), WithBundle(childBundle), WithParentRunID(req.ParentRunID), WithSandboxOverride("none")).Run(inv.Context, childID, nil)
+		return nil, childErr
+	}
+	err := New(wf, s, exec, WithSubbotRunner(runner)).Run(context.Background(), "run", nil)
+
+	child := loadEndedRun(t, s, childID)
+	if !strings.Contains(fmt.Sprint(childErr), "restore child resources") {
+		t.Fatalf("scenario broken: the child's resource restore did not fail: %v", childErr)
+	}
+	if child.status != store.RunStatusFailedResumable || child.code != store.FailureSpendRefused ||
+		!strings.Contains(child.run.Error, "resource restoration failed") || !strings.Contains(child.run.Error, "_tokens -5000 is negative") {
+		t.Fatalf("child run %s (%s) %q; want its refusal kept, failed_resumable SPEND_REFUSED, its text naming the restore failure and the refused figure", child.status, child.code, child.run.Error)
+	}
+	if child.runFailed == nil || child.runFailed["code"] != string(store.FailureSpendRefused) {
+		t.Fatalf("the child's last run_failed = %v; want the restore failure announced under SPEND_REFUSED", child.runFailed)
+	}
+	if code := nodeFailureCode(childErr); code != ErrCodeSpendRefused {
+		t.Fatalf("the child engine's error reads %s first: %v; want SPEND_REFUSED, the code its record keeps", code, childErr)
+	}
+	requireBestEffortJoinEndedOnRefusal(t, err, loadEndedRun(t, s, "run"), collectCalls, "dispatch")
+}
+
+// The resume twin: a child run resumed past its gate opens its own resource
+// scope, borrows the workspace's resources again, and closes that scope on
+// the resume's end. A refused spend after the gate, then a restore that
+// fails, keeps the child's refusal: failed_resumable SPEND_REFUSED, its text
+// naming the restore failure and the refused figure, its last run_failed
+// under SPEND_REFUSED, and the resume's error reading SPEND_REFUSED first,
+// as a parent reads it. Red when the resume closes the scope without its
+// end: RESOURCE_RESTORE_FAILED over the refusal.
+func TestAResumedChildThatCannotRestoreItsBorrowedResourcesKeepsItsRefusal(t *testing.T) {
+	// The restore's backup lands under TMPDIR: the test's own.
+	t.Setenv("TMPDIR", t.TempDir())
+	work, st := t.TempDir(), tmpStore(t)
+	// The workspace holds the parent's resources, which the child borrows.
+	if err := New(resourceWorkflow(""), st, newStubExecutor(), WithWorkDir(work), WithBundle(resourceBundle(t, "parent")), WithSandboxOverride("none")).Run(context.Background(), "parent", nil); err != nil {
+		t.Fatalf("scenario broken: seed the workspace's resources: %v", err)
+	}
+	wf := resourceWorkflow("")
+	wf.Budget = &ir.Budget{MaxTokens: 1000}
+	wf.Nodes["gate"] = &ir.HumanNode{BaseNode: ir.BaseNode{ID: "gate"}, InteractionFields: ir.InteractionFields{Interaction: ir.InteractionHuman}}
+	wf.Edges = []*ir.Edge{{From: "before", To: "gate"}, {From: "gate", To: "after"}, {From: "after", To: "done"}}
+	childBundle := resourceBundle(t, "child")
+	child := func() *Engine {
+		exec := newStubExecutor()
+		exec.on("after", func(map[string]any) (map[string]any, error) {
+			// A file where the resources' directory was: the restore
+			// cannot put the parent's resources back.
+			if err := os.Rename(filepath.Join(work, ".claude"), filepath.Join(work, "claude-moved")); err != nil {
+				return nil, err
+			}
+			if err := os.WriteFile(filepath.Join(work, ".claude"), []byte("blocks restoration"), 0o600); err != nil {
+				return nil, err
+			}
+			return map[string]any{"_tokens": -5000}, nil
+		})
+		return New(wf, st, exec, WithWorkDir(work), WithBundle(childBundle), WithParentRunID("parent"), WithSandboxOverride("none"))
+	}
+	if err := child().Run(context.Background(), "child", nil); !errors.Is(err, ErrRunPaused) {
+		t.Fatalf("scenario broken: the child did not pause at its gate: %v", err)
+	}
+	err := child().Resume(context.Background(), "child", map[string]any{"approved": true})
+	if !strings.Contains(fmt.Sprint(err), "restore child resources") {
+		t.Fatalf("scenario broken: the resumed child's resource restore did not fail: %v", err)
+	}
+	got := loadEndedRun(t, st, "child")
+	if got.status != store.RunStatusFailedResumable || got.code != store.FailureSpendRefused ||
+		!strings.Contains(got.run.Error, "resource restoration failed") || !strings.Contains(got.run.Error, "_tokens -5000 is negative") {
+		t.Fatalf("child run %s (%s) %q; want its refusal kept, failed_resumable SPEND_REFUSED, its text naming the restore failure and the refused figure", got.status, got.code, got.run.Error)
+	}
+	if got.runFailed == nil || got.runFailed["code"] != string(store.FailureSpendRefused) {
+		t.Fatalf("the child's last run_failed = %v; want the restore failure announced under SPEND_REFUSED", got.runFailed)
+	}
+	if code := nodeFailureCode(err); code != ErrCodeSpendRefused {
+		t.Fatalf("the resumed child's error reads %s first: %v; want SPEND_REFUSED, the code its record keeps", code, err)
 	}
 }

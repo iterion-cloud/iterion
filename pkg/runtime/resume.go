@@ -310,7 +310,7 @@ func (e *Engine) ResumeWithHostInputs(ctx context.Context, runID string, answers
 		return resourceErr
 	}
 	defer func() {
-		if cleanupErr := resourceCleanup(); cleanupErr != nil {
+		if cleanupErr := resourceCleanup(resultErr); cleanupErr != nil {
 			resultErr = errors.Join(cleanupErr, resultErr)
 		}
 	}()

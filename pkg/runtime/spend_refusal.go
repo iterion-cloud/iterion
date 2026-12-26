@@ -32,6 +32,10 @@ const spendRefusedHint = "a node declared, or its provider reported, a spend no 
 // trunk's continuation and exits (execLoop), the recovery dispatch, a
 // re-invocation with answers, a fan-out settling its branches (execFanOut,
 // execFanOutEach, execLLMRouterMulti) and a branch going on to its next node.
+// One writer records after the run state is gone — a child resource restore
+// that failed once the run ended (recordResourceRestoreFailure) — and reads
+// the verdict off the run's end instead (restoreKeepsRefusal): it keeps a
+// refusal's code, which a parent latches its subbot node on.
 //
 // A resume reads no latch from its checkpoint: none carries one. A spend
 // counter a checkpoint holds that no booking could have written is refused
@@ -173,8 +177,7 @@ func (e *Engine) settleSpendRefusal(rs *runState, nodeID string, err error) erro
 	if err == nil || rs.spendRefusal() == nil {
 		return err
 	}
-	var settled *terminationSettledError
-	if errors.As(err, &settled) && settled.owner == rs {
+	if settledBy(rs, err) {
 		return err
 	}
 	if terminationRefusal(err) || errors.Is(err, ErrResumeSuperseded) {

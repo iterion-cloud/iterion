@@ -323,3 +323,65 @@ func TestAClaimedApprovalsFailedReinvocationEndsOnItsRefusedSpend(t *testing.T) 
 		t.Fatalf("claim writer called %d time(s), claim %+v, delegate ran %d time(s); want the claim's writer once, the claim released", n, got.run.ToolApprovalClaim, calls)
 	}
 }
+
+// A child-resource restore that fails once the run ended is recorded over
+// that end (recordResourceRestoreFailure), but never lowers a refused spend:
+// over the verdict of the run's latch, which a parent latches its subbot
+// node on, the park keeps SPEND_REFUSED and the refusal's remedy, its text
+// naming the restore failure and the refused figure, and the error it
+// returns carries the kept code, which the engine joins ahead of the run's
+// end. An undecided remote effect outranks the refusal on the run's end, and
+// the restore failure outranks that effect
+// (TestChildResourcesAbandonedReaderReturnsBeforeRestore): over that end the
+// park is RESOURCE_RESTORE_FAILED, and the latched refusal behind it is not
+// promoted. Red when the park records RESOURCE_RESTORE_FAILED over the
+// refusal, or SPEND_REFUSED over the undecided effect.
+func TestARestoreFailureKeepsARefusedSpendsEnd(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		failure error
+		ended   store.FailureCode
+		want    store.FailureCode
+		words   []string
+	}{
+		{"a refused spend", &RuntimeError{Code: ErrCodeExecutionFailed, Message: "boom"}, store.FailureSpendRefused, store.FailureSpendRefused,
+			[]string{"resource restoration failed: restore: rename failed", "_tokens -5000 is negative", spendRefusedHint}},
+		{"an undecided effect", &RuntimeError{Code: ErrCodeAmbiguousEffect, Message: "the push may have landed"}, store.FailureAmbiguousEffect, store.FailureResourceRestore,
+			[]string{"restore: rename failed"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newStatusWriterFixture(t)
+			_ = f.rs.refuseSpend("step", errors.New("_tokens -5000 is negative"))
+			end := f.e.failRunErrWithCheckpoint(f.rs, "step", tc.failure)
+			prior, err := f.fs.LoadRun(context.Background(), statusWriterRun)
+			if err != nil || prior.FailureCode != tc.ended {
+				t.Fatalf("scenario broken: the run ended %+v, %v; want %s", prior, err, tc.ended)
+			}
+			// The end as the run could return it beside the latched refusal:
+			// its sentinel rides the end whatever the code the writer kept,
+			// so the undecided effect alone tells that end apart.
+			end = errors.Join(end, f.rs.spendRefusal())
+			hooks := f.hooks
+			rerr := f.e.recordResourceRestoreFailure(f.rs.ctx, statusWriterRun, end, errors.New("restore: rename failed"))
+			got, err := f.fs.LoadRun(context.Background(), statusWriterRun)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Status != store.RunStatusFailedResumable || got.FailureCode != tc.want {
+				t.Fatalf("after the restore failure the run reads %s (%s) %q; want failed_resumable %s", got.Status, got.FailureCode, got.Error, tc.want)
+			}
+			for _, words := range tc.words {
+				if !strings.Contains(got.Error, words) {
+					t.Fatalf("the run's text %q does not name %q", got.Error, words)
+				}
+			}
+			var rt *RuntimeError
+			if !errors.As(rerr, &rt) || rt.Code != tc.want {
+				t.Fatalf("returned %v; want %s", rerr, tc.want)
+			}
+			if f.hooks != hooks+1 {
+				t.Fatalf("park hook fired %d time(s) for the restore failure, want once", f.hooks-hooks)
+			}
+		})
+	}
+}

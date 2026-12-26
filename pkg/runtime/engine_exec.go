@@ -144,8 +144,7 @@ func (e *Engine) execLoop(ctx context.Context, rs *runState, startNodeID string)
 // A terminal verdict, ownership loss, format refusal or sibling cause remains
 // authoritative even when the request context has also ended.
 func (e *Engine) settleLoopPhaseError(rs *runState, nodeID string, err error) error {
-	var settled *terminationSettledError
-	if errors.As(err, &settled) && settled.owner == rs {
+	if settledBy(rs, err) {
 		return err
 	}
 
@@ -273,6 +272,15 @@ func (e *Engine) execLoopDispatchSpecial(ctx context.Context, rs *runState, curr
 			if lErr != nil {
 				if errors.Is(lErr, ErrRunPaused) {
 					return true, true, "", ErrRunPaused
+				}
+				// The router's budget checks end the run through their own
+				// writers, as a standard node's do: a cap pause — the daily
+				// cap's, on_exceeded: pause before or after the call — has
+				// recorded paused_operator, a cap failure its failure. That
+				// verdict stands: a second writer would record a failure
+				// over the pause, or announce the failure twice.
+				if errors.Is(lErr, ErrRunPausedOperator) || settledBy(rs, lErr) {
+					return true, true, "", lErr
 				}
 				return true, true, "", e.failRunErrWithCheckpoint(rs, currentNodeID, lErr)
 			}
