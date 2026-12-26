@@ -121,7 +121,13 @@ func (s *Store) LoadLatestArtifact(ctx context.Context, runID, nodeID string) (*
 
 // ListArtifactVersions enumerates persisted versions of an artifact
 // node. Reads from the blob LIST so the result matches what
-// LoadArtifact can actually return.
+// LoadArtifact can actually return. A version's WrittenAt is the
+// timestamp of its artifact_written event, read from the run's own stream
+// domain (withStreamRead): the events collection for data protocol 0, the
+// birth's data namespace in run_data_v1_events for protocol 1, so another
+// birth's rows under the same run ID and tenant never date a version. A
+// version whose event was never published (WriteArtifact PUTs the blob
+// first) has a zero WrittenAt; a failed read returns its error.
 func (s *Store) ListArtifactVersions(ctx context.Context, runID, nodeID string) ([]store.ArtifactVersionInfo, error) {
 	format, err := s.valueReadFormat(ctx, runID)
 	if err != nil {
@@ -142,38 +148,12 @@ func (s *Store) ListArtifactVersions(ctx context.Context, runID, nodeID string) 
 	if _, err = s.valueReadFormat(bound, runID); err != nil {
 		return nil, err
 	}
-	// Data is a frame in2, so decode the complete selected event rather than
-	// projecting a nonexistent data.version field from that frame.
-	times := map[int]time.Time{}
-	cur, err := s.events.Find(ctx, withTenantFilter(ctx, bson.M{"run_id": runID, "node_id": nodeID, "type": store.EventArtifactWritten}), options.Find())
+	var times map[int]time.Time
+	err = s.withStreamRead(bound, runID, func(sc context.Context, n streamDataNamespace, _ *store.Run) error {
+		times = map[int]time.Time{}
+		return artifactWrittenTimes(sc, n, format, nodeID, times)
+	})
 	if err != nil {
-		return nil, err
-	}
-	defer cur.Close(ctx)
-	for cur.Next(ctx) {
-		var evt store.Event
-		if err = decodeValueBSON(ctx, format, store.ExactEvent, cur.Current, &evt); err != nil {
-			if format == store.ExactValueFormat {
-				return nil, err
-			}
-			continue
-		}
-		var v int
-		switch n := evt.Data["version"].(type) {
-		case int:
-			v = n
-		case int32:
-			v = int(n)
-		case int64:
-			v = int(n)
-		case float64:
-			v = int(n)
-		default:
-			continue
-		}
-		times[v] = evt.Timestamp
-	}
-	if err = cur.Err(); err != nil {
 		return nil, err
 	}
 	out := make([]store.ArtifactVersionInfo, 0, len(versions))
@@ -181,6 +161,44 @@ func (s *Store) ListArtifactVersions(ctx context.Context, runID, nodeID string) 
 		out = append(out, store.ArtifactVersionInfo{Version: v, WrittenAt: times[v]})
 	}
 	return out, nil
+}
+
+// artifactWrittenTimes fills times with the timestamp of every
+// artifact_written event of nodeID in n, the stream domain withStreamRead
+// selected for the run, keyed by the version the event names. Data is a frame
+// in2, so it decodes the complete selected event rather than projecting a
+// nonexistent data.version field from that frame. A legacy-format event that
+// does not decode, or that names no numeric version, dates nothing.
+func artifactWrittenTimes(ctx context.Context, n streamDataNamespace, format store.ValueFormat, nodeID string, times map[int]time.Time) error {
+	cur, err := n.events.Find(ctx, n.filter(ctx, bson.M{"node_id": nodeID, "type": store.EventArtifactWritten}), options.Find())
+	if err != nil {
+		return err
+	}
+	defer cur.Close(ctx)
+	for cur.Next(ctx) {
+		var evt store.Event
+		if err = decodeValueBSON(ctx, format, store.ExactEvent, cur.Current, &evt); err != nil {
+			if format == store.ExactValueFormat {
+				return err
+			}
+			continue
+		}
+		var v int
+		switch num := evt.Data["version"].(type) {
+		case int:
+			v = num
+		case int32:
+			v = int(num)
+		case int64:
+			v = int(num)
+		case float64:
+			v = int(num)
+		default:
+			continue
+		}
+		times[v] = evt.Timestamp
+	}
+	return cur.Err()
 }
 
 func (s *Store) LockRun(ctx context.Context, runID string) (store.RunLock, error) {
