@@ -303,17 +303,25 @@ func TestAPauseEventNeverCarriesTheRunsGrant(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Launch: %v", err)
 	}
-	waitStatus(t, svc, res.RunID, store.RunStatusPausedWaitingHuman)
+	// The engine stores the paused status before publishing the questions.
+	// Join this local launch so we inspect the complete event log.
+	awaitRunCompletion(t, res.Done, "waiting for the paused run to exit")
 	assertEventsWithoutGrant(t, svc, res.RunID, grant, `"questions"`)
 	r, err := svc.store.LoadRun(context.Background(), res.RunID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if r.Status != store.RunStatusPausedWaitingHuman {
+		t.Fatalf("run status = %q, want %q", r.Status, store.RunStatusPausedWaitingHuman)
+	}
+	if r.Checkpoint == nil || r.Checkpoint.InteractionID == "" {
+		t.Fatal("paused run has no interaction checkpoint")
 	}
 	in, err := svc.store.LoadInteraction(context.Background(), res.RunID, r.Checkpoint.InteractionID)
 	if err != nil {
 		t.Fatalf("LoadInteraction: %v", err)
 	}
 	if got, _ := in.Questions[store.ForgePublishTokenVar].(string); got != grant {
-		t.Errorf("the interaction record holds %q under the grant's name, want the value a resume reads back", got)
+		t.Error("the interaction record did not preserve the grant for resume")
 	}
 }
