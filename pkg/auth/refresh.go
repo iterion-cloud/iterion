@@ -13,6 +13,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/mongo/readconcern"
 	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
 
 	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
@@ -236,6 +237,12 @@ type SessionStore interface {
 	// SessionGeneration reads the account's session generation: zero until
 	// its first revoke-all. IssueSession stamps it on the root it writes.
 	SessionGeneration(ctx context.Context, userID string) (int64, error)
+	// DurableSessionGeneration reads the generation as a failover cannot
+	// roll it back: what a majority of a replicated store acknowledged. A
+	// root is named with it (NewSessionRoot), so a raise an election loses
+	// never names a root, and the raise that replaces it covers the root.
+	// Inside a transaction the transaction's own reads apply.
+	DurableSessionGeneration(ctx context.Context, userID string) (int64, error)
 	// SSOLinkFloor reads the account's SSO link floor: zero until an end of
 	// what the account's sessions minted raised it.
 	SSOLinkFloor(ctx context.Context, userID string) (int64, error)
@@ -415,8 +422,15 @@ type SessionRoot struct {
 // revoke-all is never left outside it. A password sign-in reads it before the
 // stamp that commits it to the password it verified (Service.Login), so the
 // raise a credential change makes after its commit covers a sign-in it raced.
+//
+// The read is the durable one. The root is written by a later, separate
+// operation, which a failover can send to another member: a generation read
+// on a primary that then loses an unreplicated raise would name a root above
+// the account's generation, and the raise that replaces the lost one, reusing
+// its number, would not cover it. A raise still in flight is not read, so a
+// login racing it is born revoked.
 func NewSessionRoot(ctx context.Context, store SessionStore, userID string) (SessionRoot, error) {
-	generation, err := store.SessionGeneration(ctx, userID)
+	generation, err := store.DurableSessionGeneration(ctx, userID)
 	if err != nil {
 		return SessionRoot{}, fmt.Errorf("auth: read the session generation of user %s: %w", userID, err)
 	}
@@ -825,6 +839,12 @@ func (m *MemorySessionStore) SessionGeneration(ctx context.Context, userID strin
 	}
 	defer unlock()
 	return m.generations[userID], nil
+}
+
+// DurableSessionGeneration is SessionGeneration: the memory store has one
+// copy, which no failover rolls back.
+func (m *MemorySessionStore) DurableSessionGeneration(ctx context.Context, userID string) (int64, error) {
+	return m.SessionGeneration(ctx, userID)
 }
 
 func (m *MemorySessionStore) SSOLinkFloor(ctx context.Context, userID string) (int64, error) {
@@ -1253,6 +1273,17 @@ func (s *MongoSessionStore) SessionGeneration(ctx context.Context, userID string
 		return 0, fmt.Errorf("auth: read the session generation: %w", err)
 	}
 	return row.Generation, nil
+}
+
+// DurableSessionGeneration reads the generation at majority read concern
+// (the pattern Service.lineageEnded uses). The driver drops a collection's
+// read concern inside a transaction, where the transaction's own applies:
+// a root named there is written by the same transaction, pinned to one
+// primary and committed at majority.
+func (s *MongoSessionStore) DurableSessionGeneration(ctx context.Context, userID string) (int64, error) {
+	durable := *s
+	durable.revocations = s.revocations.Clone(options.Collection().SetReadConcern(readconcern.Majority()))
+	return durable.SessionGeneration(ctx, userID)
 }
 
 func (s *MongoSessionStore) SSOLinkFloor(ctx context.Context, userID string) (int64, error) {

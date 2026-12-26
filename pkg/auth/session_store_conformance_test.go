@@ -512,6 +512,11 @@ func runSessionStoreSuite(t *testing.T, st SessionStore) {
 			if err != nil {
 				t.Fatalf("SessionGeneration: %v", err)
 			}
+			// An acknowledged raise is one a majority holds: the durable
+			// read a root is named with answers it too.
+			if d, err := st.DurableSessionGeneration(ctx, user); err != nil || d != g {
+				t.Fatalf("DurableSessionGeneration = %d (err %v), want the acknowledged %d", d, err, g)
+			}
 			return g
 		}
 		if g := gen(t); g != 0 {
@@ -562,6 +567,9 @@ func runSessionStoreSuite(t *testing.T, st SessionStore) {
 		}
 		if g, err := st.SessionGeneration(ctx, "user-untouched"); err != nil || g != 0 {
 			t.Fatalf("another account's generation reads %d (err %v), want 0", g, err)
+		}
+		if g, err := st.DurableSessionGeneration(ctx, "user-untouched"); err != nil || g != 0 {
+			t.Fatalf("another account's durable generation reads %d (err %v), want 0", g, err)
 		}
 	})
 
