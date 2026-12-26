@@ -135,11 +135,14 @@ birth the run has no document: `local_run_get` answers *not found*
 `local_run_cancel` cannot reach the run by its ID — wait for the birth,
 or stop the runner by the `runner_pid` the answer gives.
 
-The stdio server answers one request at a time: while `local_run`
-waits, it answers no other request, `tools/list` included, and a
-client's `notifications/cancelled` does not end the wait. Keep
-`start_timeout` short when other calls must not stall: `starting` is a
-normal answer, and `local_run_get` follows the run from there.
+Other requests can proceed while `local_run` waits. Keep reading stdout
+as you send requests so replies do not accumulate. Match replies by
+request ID, as calls can finish out of order. To stop waiting, send
+[`notifications/cancelled`](https://modelcontextprotocol.io/specification/2024-11-05/basic/utilities/cancellation)
+with the call's ID in `params.requestId`. A cancelled call receives no
+reply unless completion won the race. A runner already started keeps
+running. To retain its ID and PID, use `start_timeout: "0"` and poll
+`local_run_get`. Use `local_run_cancel` to stop a run after its birth.
 
 A runner whose exit reaches the wait with the birth (it births the run,
 then ends, before the wait reads the run) is answered born; a non-zero

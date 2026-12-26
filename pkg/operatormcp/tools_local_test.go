@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/iterion-cloud/iterion/pkg/store"
@@ -247,6 +248,63 @@ func TestLocalResumeGuards(t *testing.T) {
 	}
 }
 
+// A liveness probe briefly takes the run's actual file lock. Another
+// request in this session must never mistake that probe for a runner.
+func TestLocalRunGetConcurrentProbes(t *testing.T) {
+	s := newTestServer(t)
+	st, err := s.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateRun(t.Context(), "idle", "wf", nil); err != nil {
+		t.Fatal(err)
+	}
+	var calls sync.WaitGroup
+	for range 8 {
+		calls.Go(func() {
+			for range 125 {
+				text, failed, err := handleLocalRunGet(t.Context(), s, json.RawMessage(`{"run_id":"idle"}`))
+				if err != nil || failed || !strings.Contains(text, `"executing": false`) {
+					t.Errorf("idle run reported as live or unreadable: %v, %s", err, text)
+					return
+				}
+			}
+		})
+	}
+	calls.Wait()
+}
+
+func TestLocalRunLockProbe(t *testing.T) {
+	s := newTestServer(t)
+	st, err := s.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "probe"
+	if _, err := st.CreateRun(t.Context(), id, "wf", nil); err != nil {
+		t.Fatal(err)
+	}
+	// Failure to open the lock file proves nothing about a live runner.
+	path := filepath.Join(filepath.Dir(st.PIDFilePath(id)), ".lock")
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if held, err := runHeldByLiveProcess(t.Context(), st, id); err == nil || held {
+		t.Fatalf("invalid lock path: held=%v, err=%v", held, err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := st.LockRun(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Unlock()
+	if held, err := runHeldByLiveProcess(t.Context(), st, id); err != nil || !held {
+		t.Fatalf("contended lock: held=%v, err=%v", held, err)
+	}
+}
+
 func TestLocalRunCancelGuards(t *testing.T) {
 	s := newTestServer(t)
 	st, err := s.store()
@@ -286,6 +344,21 @@ func TestLocalRunCancelGuards(t *testing.T) {
 	}
 }
 
+// Cancel at the first context check after the stale PID disappears.
+// A client can stop waiting, but the repair must still reach the run.
+type cancelAfterPIDRemoval struct {
+	context.Context
+	path   string
+	cancel context.CancelFunc
+}
+
+func (c cancelAfterPIDRemoval) Value(key any) any {
+	if _, err := os.Stat(c.path); os.IsNotExist(err) {
+		c.cancel()
+	}
+	return c.Context.Value(key)
+}
+
 // TestLocalRunCancelStalePid pins the PID-recycling guard: a dead
 // recorded runner with a free run lock is an explicit repair
 // (failed_resumable + .pid removed), NEVER a signal.
@@ -311,9 +384,14 @@ func TestLocalRunCancelStalePid(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	text, isErr := call(t, s, "local_run_cancel", `{"run_id":"run-stale"}`)
-	if isErr {
-		t.Fatalf("stale-pid cancel should repair, not error: %s", text)
+	wait, cancel := context.WithCancel(ctx)
+	defer cancel()
+	text, isErr, err := handleLocalRunCancel(cancelAfterPIDRemoval{wait, st.PIDFilePath("run-stale"), cancel}, s, json.RawMessage(`{"run_id":"run-stale"}`))
+	if wait.Err() != context.Canceled {
+		t.Fatal("test did not cancel during repair")
+	}
+	if err != nil || isErr {
+		t.Fatalf("stale-pid cancel should repair: %s, %v", text, err)
 	}
 	if !strings.Contains(text, "failed_resumable") {
 		t.Fatalf("repair should be reported: %s", text)

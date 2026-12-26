@@ -98,6 +98,13 @@ func TestMCPOperator_ToolsCallRoundTrip(t *testing.T) {
 	if len(resps) != 2 {
 		t.Fatalf("want 2 responses, got %d", len(resps))
 	}
+	// Concurrent calls may finish in either order. Match replies by ID.
+	if resps[0]["id"] == float64(2) {
+		resps[0], resps[1] = resps[1], resps[0]
+	}
+	if resps[0]["id"] != float64(1) || resps[1]["id"] != float64(2) {
+		t.Fatalf("unexpected response IDs: %v, %v", resps[0]["id"], resps[1]["id"])
+	}
 	created := resps[0]["result"].(map[string]any)
 	if created["isError"] == true {
 		t.Fatalf("create_issue failed: %+v", created)

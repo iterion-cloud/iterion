@@ -4,13 +4,38 @@ package cli
 
 import (
 	"context"
+	"errors"
+	"io"
 	"testing"
 
+	"github.com/iterion-cloud/iterion/pkg/runtime"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The tests of this file hold the process-wide exact-births grant and ledger
 // state: none calls t.Parallel (storetest.GrantExactBirths).
+
+// The Exact receipt is bound on a detached context if cancellation
+// arrives during publication. The launch still ended by cancellation.
+func TestBackgroundBirthCancelledAfterInsert(t *testing.T) {
+	exactEverywhere(t)
+	opts, state := backgroundBirthLaunch(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ctx = store.WithLaunchPersistenceGuard(ctx, func(c context.Context, write func(context.Context) error) error {
+		err := write(c)
+		if err == nil {
+			cancel()
+		}
+		return err
+	})
+	err := RunRun(ctx, opts, &Printer{W: io.Discard, Format: OutputJSON})
+	r := observeStoreRun(t, state, opts.RunID)
+	requireExactBirth(t, r)
+	if !errors.Is(err, runtime.ErrRunCancelled) || r.Status != store.RunStatusCancelled {
+		t.Fatalf("cancelled after birth: status %s, error %v", r.Status, err)
+	}
+}
 
 // TestBackgroundRunIsBornExact (#4418, ADR-181 D5): on a store whose policy
 // births exact, a managed runner (`iterion run --background`, the operator

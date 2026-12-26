@@ -463,20 +463,26 @@ func RunRun(ctx context.Context, opts RunOptions, p *Printer) (retErr error) {
 		}
 		preparation = store.LaunchBirthInvocation{Preimage: preimage}
 	}
+	launchCtx := ctx
 	invocation, err := store.PrepareRunInvocation(ctx, s, preparation)
 	if invocation.Context != nil {
 		ctx = invocation.Context
 	}
-	if err != nil {
-		return runtime.AbortPreparedRun(ctx, s, invocation, err)
-	}
+	// Until RunPrepared takes over, every setup failure must close the
+	// birth we own. RetirePreparedRun leaves pickups and successors alone.
+	// Name the failing stage without copying dynamic errors into the run.
+	stage := runtime.StagePreparation
 	engineHandoff := false
 	defer func() {
 		if !engineHandoff {
-			retErr = runtime.AbortPreparedRun(ctx, s, invocation, retErr)
+			retErr = runtime.RetirePreparedRun(ctx, s, invocation, retErr, runtime.PreparedStopOptions{Stage: stage, LaunchContext: launchCtx})
 		}
 	}()
+	if err != nil {
+		return err
+	}
 
+	stage = runtime.StageTelemetry
 	telemetry, err := startRunTelemetry(runID, logger)
 	if err != nil {
 		return err
@@ -490,6 +496,7 @@ func RunRun(ctx context.Context, opts RunOptions, p *Printer) (retErr error) {
 		engineOpts = append(engineOpts, runtime.WithEventObserver(telemetry.otlp.EventObserver()))
 	}
 
+	stage = runtime.StageRunLog
 	logger, logCloser, logErr := teeRunLogContext(ctx, logger, level, storeDir, runID)
 	if logErr != nil {
 		return fmt.Errorf("open run.log: %w", logErr)
@@ -528,6 +535,7 @@ func RunRun(ctx context.Context, opts RunOptions, p *Printer) (retErr error) {
 	if superviseHub != nil {
 		hookObservers = []func(store.Event){superviseHub.Publish}
 	}
+	stage = runtime.StageExecutor
 	// The connectors resolve for the trust the engine and the compile were
 	// given above: launchTrust, the one value for the whole run.
 	executor, err := buildRunExecutor(ctx, opts, tiersMatchTheEngine, wf, s, lineage{runID: runID, trust: connection.TrustOfRun(launchTrust)}, storeDir, logger,
@@ -558,6 +566,7 @@ func RunRun(ctx context.Context, opts RunOptions, p *Printer) (retErr error) {
 	// executor's: declared file secrets are mounted into the sandbox at
 	// run start, from the ctx handed to Run. Without this the mount is
 	// skipped and an optional secret silently never reaches the bot.
+	stage = runtime.StageSecrets
 	if localStore, localSealer, lsErr := localSecretsForRun(len(wf.Secrets) > 0, storeDir, logger); lsErr != nil {
 		return lsErr
 	} else if stamped, sErr := runview.StampLocalCredentials(ctx, wf, localStore, localSealer, logger); sErr != nil {
@@ -565,6 +574,7 @@ func RunRun(ctx context.Context, opts RunOptions, p *Printer) (retErr error) {
 	} else {
 		ctx = stamped
 	}
+	stage = runtime.StageMCP
 	if err := runview.MCPHealthCheck(ctx, executor, wf.ActiveMCPServers); err != nil {
 		if opts.SkipMCPHealth || skipMCPHealthFromEnv() {
 			logger.Warn("MCP health-check failed but tolerated (--skip-mcp-health / ITERION_SKIP_MCP_HEALTH): %v", err)
@@ -589,6 +599,7 @@ func RunRun(ctx context.Context, opts RunOptions, p *Printer) (retErr error) {
 	// Acquire exclusive run lock. Use the SIGINT-aware ctx so a
 	// contended lock can still be interrupted by Ctrl-C rather than
 	// blocking forever.
+	stage = runtime.StageLock
 	lock, err := s.LockRun(ctx, runID)
 	if err != nil {
 		return fmt.Errorf("cannot acquire run lock: %w", err)
@@ -627,6 +638,7 @@ func RunRun(ctx context.Context, opts RunOptions, p *Printer) (retErr error) {
 	// (bad image, daemon down, host_state-vs-k8s, malformed allowlist)
 	// surfaces in ~1s with a remediation hint instead of 30s into the run.
 	if sandboxPreflightEnabled() {
+		stage = runtime.StageSandbox
 		pfOpts := SandboxDoctorOptions{
 			File:                opts.File,
 			Sandbox:             opts.Sandbox,
