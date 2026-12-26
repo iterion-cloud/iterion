@@ -165,8 +165,12 @@ func (s *FilesystemRunStore) SetActiveDurationFn(fn ActiveDurationFn) {
 }
 
 // New creates a FilesystemRunStore rooted at the given directory.
-// The directory is created if it does not exist.
+// The directory is created if it does not exist. An empty root is refused:
+// joined, it would create and use the working directory's runs/.
 func New(root string, opts ...StoreOption) (*FilesystemRunStore, error) {
+	if root == "" {
+		return nil, errors.New("store: no root directory: name the store directory")
+	}
 	if err := os.MkdirAll(filepath.Join(root, "runs"), dirPerm); err != nil {
 		return nil, fmt.Errorf("store: create root: %w", err)
 	}

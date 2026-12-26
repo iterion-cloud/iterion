@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -90,9 +91,13 @@ type MigrateRunPathsResult struct {
 // <StoreDir>/runs/*/run.json that still points at a relocated bot's old
 // examples/ source. Idempotent and field-scoped (the rest of each
 // run.json is preserved byte-for-byte). A missing runs/ directory is a
-// no-op (returns a zero result, no error).
+// no-op (returns a zero result, no error). An empty StoreDir is refused:
+// joined, it would name the working directory's runs/.
 func MigrateRunPaths(opts MigrateRunPathsOptions) (MigrateRunPathsResult, error) {
 	var res MigrateRunPathsResult
+	if opts.StoreDir == "" {
+		return res, errors.New("migrate run-paths: no store dir: name the store whose runs to rewrite")
+	}
 	runsDir := filepath.Join(opts.StoreDir, "runs")
 	entries, err := os.ReadDir(runsDir)
 	if err != nil {

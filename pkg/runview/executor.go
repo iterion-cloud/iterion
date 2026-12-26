@@ -836,11 +836,17 @@ func BuildExecutor(spec ExecutorSpec) (*model.ClawExecutor, error) {
 	}
 	readScope := tool.NewReadScopeWithProvider(workspaceProvider)
 
+	// Plan mode keeps its state under the run's store. With no store dir it
+	// keeps it in memory (claw's empty state dir), where a join would root
+	// the state at the process's working directory.
 	planActive := false
-	planDir := filepath.Join(spec.StoreDir, "plan-mode")
-	if err := os.MkdirAll(planDir, 0o755); err != nil {
-		spec.Logger.Warn("runview: prepare plan_mode dir: %v — plan_mode tools disabled", err)
-		planDir = ""
+	planMode := &clawtools.PlanModeState{Active: &planActive}
+	if spec.StoreDir != "" {
+		planMode.Dir = filepath.Join(spec.StoreDir, "plan-mode")
+		if err := os.MkdirAll(planMode.Dir, 0o755); err != nil {
+			spec.Logger.Warn("runview: prepare plan_mode dir: %v — plan_mode tools disabled", err)
+			planMode = nil
+		}
 	}
 
 	// Dispatcher sub-store: capability-gated tools (the board MCP server) read
@@ -1080,9 +1086,7 @@ func BuildExecutor(spec ExecutorSpec) (*model.ClawExecutor, error) {
 	clawDefaults.SkillAllowlist = func() (map[string]string, bool) {
 		return executor.SkillAllowlist()
 	}
-	if planDir != "" {
-		clawDefaults.PlanMode = &clawtools.PlanModeState{Active: &planActive, Dir: planDir}
-	}
+	clawDefaults.PlanMode = planMode
 	if mcpManager != nil {
 		clawDefaults.MCPProvider = mcpManager.ClawProvider(oauthBroker)
 	}
