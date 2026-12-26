@@ -1,4 +1,4 @@
-# ADR-191, slices 1 through 4 and slice 6a. Production go/types symbols. Last column is the
+# ADR-191, slices 1 through 4 and slice 6. Production go/types symbols. Last column is the
 # number of references, including method values. Deleting a call matters.
 # A review updates only rows whose authority, scope and transaction were
 # checked. No update mode or generated baseline in the regression suite.
@@ -899,7 +899,7 @@ bound pkg/server.Server.handleCreateConnection via pkg/server.Server.teamDoor pk
 bound pkg/server.Server.handleCreateGenericSecret via pkg/server.Server.writeStored pkg/secrets.StoredWrite.CreateGeneric 1
 bound pkg/server.Server.handleCreateOrgSSODomain via pkg/server.Server.memberMutation pkg/auth/orgsso.DomainStore.Create 1
 bound pkg/server.Server.handleCreateOrgSSODomain via pkg/server.Server.memberMutation pkg/store.WithTenant 1
-bound pkg/server.Server.handleCreateOrgSSOProvider via pkg/server.Server.memberMutation pkg/auth/orgsso.Store.Create 1
+bound pkg/server.Server.handleCreateOrgSSOProvider via pkg/server.Server.memberMutation pkg/auth.Service.CreateOrgProvider 1
 bound pkg/server.Server.handleCreateOrgSSOProvider via pkg/server.Server.memberMutation pkg/server.Server.checkSSOProofs 1
 bound pkg/server.Server.handleCreateOrgSSOProvider via pkg/server.Server.memberMutation pkg/store.WithTenant 1
 bound pkg/server.Server.handleCreateOrgTeam via pkg/server.Server.memberMutation pkg/auth.Service.CreateTeamFor 1
@@ -1927,8 +1927,10 @@ policy pkg/auth.Service.savePolicyState pkg/auth/mfa.PolicyStore.FencePolicy 1
 policy pkg/auth.Service.savePolicyState pkg/auth/mfa.PolicyStore.SaveTimeline 1
 policy pkg/auth.Service.writeBootstrap pkg/auth/mfa.PolicyStore.FencePolicy 1
 policy pkg/cloud/orgsweep.Purger.PurgeOrg pkg/auth/mfa.MongoStore.PurgePolicies 1
+policy pkg/auth/mfa.MemoryStore.CommitTrustChange pkg/auth/mfa.MemoryStore.FencePolicy 1
+policy pkg/auth/mfa.MongoStore.CommitTrustChange pkg/auth/mfa.MongoStore.FencePolicy 1
 provider pkg/server.Server.handleCreateOrgSSODomain pkg/auth/orgsso.DomainStore.Create 1
-provider pkg/server.Server.handleCreateOrgSSOProvider pkg/auth/orgsso.Store.Create 1
+provider pkg/auth.Service.CreateOrgProvider pkg/auth/orgsso.Store.Create 1
 provider pkg/server.Server.handleDeleteOrgSSODomain pkg/auth/orgsso.DomainStore.Delete 1
 provider pkg/server.Server.handleDeleteOrgSSOProvider pkg/auth/orgsso.Store.Delete 1
 provider pkg/server.Server.handleUpdateOrgSSOProvider pkg/auth/orgsso.Store.Update 1
@@ -3326,7 +3328,7 @@ sink pkg/server.Server.handleCreateConfigShare pkg/configshare.Store.Create 1
 sink pkg/server.Server.handleCreateConnection pkg/connection.Store.Create 1
 sink pkg/server.Server.handleCreateGenericSecret pkg/secrets.StoredWrite.CreateGeneric 1
 sink pkg/server.Server.handleCreateOrgSSODomain pkg/auth/orgsso.DomainStore.Create 1
-sink pkg/server.Server.handleCreateOrgSSOProvider pkg/auth/orgsso.Store.Create 1
+sink pkg/server.Server.handleCreateOrgSSOProvider pkg/auth.Service.CreateOrgProvider 1
 sink pkg/server.Server.handleCreateOrgSSOProvider pkg/server.Server.checkSSOProofs 1
 sink pkg/server.Server.handleCreateOrgTeam pkg/auth.Service.CreateTeamFor 1
 sink pkg/server.Server.handleCreatePluginSource pkg/pluginsource.Store.Create 1

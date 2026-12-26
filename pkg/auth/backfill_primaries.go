@@ -99,7 +99,10 @@ func (p *accountPlan) resolvePrimaries(ctx context.Context, store identity.Store
 			record.RecordLink(next, now)
 			if facts.source != nil {
 				key := providerKey(row.Provider, c.ProviderAnchor)
-				p.stage(func(tx context.Context) error { return facts.source.EnsureProviderOff(tx, key, now) })
+				p.stage(func(tx context.Context) error {
+					_, err := facts.source.Trust().EnsureOff(tx, key, now)
+					return err
+				})
 			}
 		}
 	}
@@ -112,7 +115,9 @@ func (p *accountPlan) resolvePrimaries(ctx context.Context, store identity.Store
 			continue
 		}
 		if !entry.Mail && facts.source != nil {
-			wasOn, err := facts.source.ProviderEverOn(ctx, providerKey(entry.Provider, entry.Anchor), entry.WrittenAt)
+			// No trust change can stand before idp-trust is armed, so the
+			// whole log reads as today: an absent record is on.
+			wasOn, err := facts.source.Trust().ProviderEverOn(ctx, providerKey(entry.Provider, entry.Anchor), 0)
 			if err != nil {
 				return nil, err
 			}
@@ -138,9 +143,9 @@ func (p *accountPlan) resolvePrimaries(ctx context.Context, store identity.Store
 	return record, nil
 }
 
-func providerKey(provider, anchor string) string {
+func providerKey(provider, anchor string) mfa.ProviderKey {
 	if anchor != "" {
-		return anchor
+		return mfa.ProviderKey(anchor)
 	}
-	return "platform:" + provider
+	return mfa.DeploymentKey(provider)
 }

@@ -194,6 +194,7 @@ var notPurged = map[string]string{
 	"mfa_enrollments":      "pending account enrolments, consumed or expired",
 	"mfa_challenges":       "pending account proofs, consumed or expired",
 	"mfa_provider_trust":   "provider history survives removal of a provider",
+	"mfa_trust_changes":    "the dated trust transitions of providers, kept with the provider trust records they log; no account data",
 	"mfa_role_snapshots":   "first records claim snapshot across all accounts",
 	"session_revocations":  "revocation markers of a user's sessions, TTL-reaped",
 	"password_resets":      "a user's reset tokens, TTL-reaped",

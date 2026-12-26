@@ -306,7 +306,7 @@ func lineageWitnesses(t *testing.T) {
 			checkRecord(t, f.store.DeleteOIDCLink(t.Context(), f.slug, "a"))
 			f.history.Catalog = nil
 			if !history {
-				f.history.off = nil
+				loseTrustHistory(f.history)
 			}
 			u, a := f.load(t, "a")
 			if a.Sticky == history || len(u.Provenance.Removed) != 1 {
@@ -370,7 +370,7 @@ func TestBackfillAtomic(t *testing.T) {
 	checkRecord(t, err)
 	link, err := f.store.GetOIDCLink(t.Context(), f.slug, "a")
 	checkRecord(t, err)
-	if u.Provenance != nil || link.Provenance != nil || f.history.off != nil {
+	if u.Provenance != nil || link.Provenance != nil || trustRecord(t, f.history, f.anchor).Exists() {
 		t.Fatal("partial migration published")
 	}
 }

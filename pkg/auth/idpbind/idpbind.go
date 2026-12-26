@@ -1,0 +1,97 @@
+// Package idpbind holds the identity-provider binding a flagged provider's
+// trust stands on (ADR-191 §6): the five components a discovery or the
+// provider's configuration names, whether a discovery document supplied the
+// JWKS component, and the digest that names the whole.
+//
+// It imports the standard library only. pkg/auth/mfa carries a binding on
+// every trust record and every proof, and the OIDC connector, which observes
+// bindings, would drag its network and store dependencies into everything
+// that imports mfa (TestIdPBindIsALeaf).
+package idpbind
+
+import (
+	"crypto/sha512"
+	"encoding/binary"
+	"encoding/hex"
+	"strings"
+)
+
+// Binding is what a provider's trust is bound to. The zero value is
+// unbound. Issuer is always in the Issuer form; the other URL components are
+// in the Canonical form.
+type Binding struct {
+	Issuer    string `bson:"issuer,omitempty" json:"issuer,omitempty"`
+	Discovery string `bson:"discovery,omitempty" json:"discovery,omitempty"`
+	JWKS      string `bson:"jwks,omitempty" json:"jwks,omitempty"`
+	ClientID  string `bson:"client_id,omitempty" json:"client_id,omitempty"`
+	// Claims names the claim mapping the connector applies to the token.
+	Claims string `bson:"claims,omitempty" json:"claims,omitempty"`
+	// JWKSObserved holds only when a discovery document supplied the JWKS
+	// component. A document without a jwks_uri is observed as "" with the
+	// bit set, which differs from a JWKS never observed.
+	JWKSObserved bool `bson:"jwks_observed,omitempty" json:"jwks_observed,omitempty"`
+}
+
+// Bound reports whether b names anything.
+func (b Binding) Bound() bool { return b != Binding{} }
+
+// Config is the part of b the provider's configuration names, without what
+// only a discovery observes: the JWKS component blanked and the bit cleared.
+func (b Binding) Config() Binding {
+	b.JWKS = ""
+	b.JWKSObserved = false
+	return b
+}
+
+// digestLabel separates this digest from any other SHA-384 of the same
+// components.
+const digestLabel = "iterion/idp-binding/v1"
+
+// Digest names b: "sha384:" and the hex SHA-384 of the label, the five
+// components each prefixed by its length, and the observed bit. The length
+// prefixes keep ("ab", "c") apart from ("a", "bc"). An unbound binding has no
+// digest.
+func (b Binding) Digest() string {
+	if !b.Bound() {
+		return ""
+	}
+	h := sha512.New384()
+	var n [8]byte
+	for _, part := range []string{digestLabel, b.Issuer, b.Discovery, b.JWKS, b.ClientID, b.Claims} {
+		binary.BigEndian.PutUint64(n[:], uint64(len(part)))
+		h.Write(n[:])
+		h.Write([]byte(part))
+	}
+	if b.JWKSObserved {
+		h.Write([]byte{1})
+	} else {
+		h.Write([]byte{0})
+	}
+	return "sha384:" + hex.EncodeToString(h.Sum(nil))
+}
+
+// Canonical lowercases raw's scheme and host and drops the scheme's default
+// port; the path, query and fragment stay byte for byte. A value without a
+// scheme is returned unchanged.
+func Canonical(raw string) string {
+	scheme, rest, ok := strings.Cut(raw, "://")
+	if !ok || scheme == "" {
+		return raw
+	}
+	host, tail := rest, ""
+	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+		host, tail = rest[:i], rest[i:]
+	}
+	scheme, host = strings.ToLower(scheme), strings.ToLower(host)
+	switch scheme {
+	case "https":
+		host = strings.TrimSuffix(host, ":443")
+	case "http":
+		host = strings.TrimSuffix(host, ":80")
+	}
+	return scheme + "://" + host + tail
+}
+
+// Issuer is the one bound form of an issuer: Canonical with every trailing
+// "/" trimmed, as the frozen model compares issuers (rstrip("/")).
+func Issuer(raw string) string { return strings.TrimRight(Canonical(raw), "/") }

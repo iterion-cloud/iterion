@@ -137,7 +137,7 @@ func (s *Server) handleCreateOrgSSOProvider(w http.ResponseWriter, r *http.Reque
 		if err := s.checkSSOProofs(tx, teamID, proofs); err != nil {
 			return err
 		}
-		return s.orgSSO.Create(tx, row)
+		return s.authSvc.CreateOrgProvider(tx, s.orgSSO, orgID, row)
 	})
 	if replayed && err == nil {
 		actDone(w, r)

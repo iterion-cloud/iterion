@@ -170,20 +170,24 @@ func extraGrantWitnesses(t *testing.T) {
 			_, err := f.store.PatchUser(t.Context(), "a", identity.UserPatch{PasswordHash: &hash})
 			checkRecord(t, err)
 			before, a := f.load(t, "a")
-			if !f.history.off[f.anchor] || len(before.Provenance.Links) != 1 || a.Protected() {
+			if rec := trustRecord(t, f.history, f.anchor); !rec.Exists() || rec.Stood() || len(before.Provenance.Links) != 1 || a.Protected() {
 				t.Fatal("initial provider-off record missing")
 			}
 			protected := test == "W216" || test == "W225" || test == "W256"
 			switch test {
 			case "W216", "W225":
-				f.history.off[f.anchor] = false
+				standTrust(t, f.history, f.anchor, f.now)
 				if test == "W225" {
 					// Recording the same provider for a second account must not
 					// erase an existing trust history.
-					checkRecord(t, f.history.EnsureProviderOff(t.Context(), f.anchor, f.now))
+					_, err := f.history.Trust().EnsureOff(t.Context(), mfa.ProviderKey(f.anchor), f.now)
+					checkRecord(t, err)
+					if !trustRecord(t, f.history, f.anchor).Stood() {
+						t.Fatal("recording a provider again erased its trust history")
+					}
 				}
 			case "W256":
-				f.history.off = nil
+				loseTrustHistory(f.history)
 				f.history.Catalog = nil
 			case "W261":
 				f.history.Catalog = nil

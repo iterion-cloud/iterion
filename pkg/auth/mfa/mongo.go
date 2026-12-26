@@ -24,6 +24,7 @@ const (
 
 type MongoStore struct {
 	policies, revisions, timelines, policyFences *mongo.Collection
+	trustChanges                                 *mongo.Collection
 	factors, batches, challenges, enrollments    *mongo.Collection
 	devices, risk                                *mongo.Collection
 }
@@ -40,12 +41,13 @@ func NewMongoStore(db *mongo.Database) *MongoStore {
 	return &MongoStore{
 		policies: db.Collection(PoliciesCollection, opts), revisions: db.Collection(RevisionsCollection, opts),
 		timelines: db.Collection(TimelinesCollection, opts), policyFences: db.Collection(PolicyFencesCollection, opts),
-		factors:     db.Collection(FactorsCollection, opts),
-		batches:     db.Collection(RecoveryCollection, opts),
-		challenges:  db.Collection(ChallengesCollection, opts),
-		enrollments: db.Collection(EnrollmentsCollection, opts),
-		devices:     db.Collection(DevicesCollection, opts),
-		risk:        db.Collection(RiskMarksCollection, opts),
+		trustChanges: db.Collection(TrustChangesCollection, opts),
+		factors:      db.Collection(FactorsCollection, opts),
+		batches:      db.Collection(RecoveryCollection, opts),
+		challenges:   db.Collection(ChallengesCollection, opts),
+		enrollments:  db.Collection(EnrollmentsCollection, opts),
+		devices:      db.Collection(DevicesCollection, opts),
+		risk:         db.Collection(RiskMarksCollection, opts),
 	}
 }
 
@@ -68,6 +70,7 @@ func (m *MongoStore) EnsureSchema(ctx context.Context) error {
 		{m.timelines, mongo.IndexModel{Keys: bson.D{{Key: "ended.at", Value: 1}}, Options: options.Index().SetSparse(true)}},
 		{m.timelines, mongo.IndexModel{Keys: bson.D{{Key: "warnings.scope", Value: 1}}, Options: options.Index().SetSparse(true)}},
 		{m.policyFences, mongo.IndexModel{Keys: bson.D{{Key: "touch", Value: 1}}}},
+		{m.trustChanges, mongo.IndexModel{Keys: bson.D{{Key: "key", Value: 1}, {Key: "_id", Value: 1}}}},
 		{m.factors, mongo.IndexModel{Keys: bson.D{{Key: "user_id", Value: 1}}}},
 		{m.batches, mongo.IndexModel{Keys: bson.D{{Key: "batch_id", Value: 1}}, Options: options.Index().SetUnique(true)}},
 		{m.devices, mongo.IndexModel{Keys: bson.D{{Key: "user_id", Value: 1}}}},

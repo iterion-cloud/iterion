@@ -2,9 +2,8 @@ package auth
 
 import (
 	"context"
-	"maps"
 	"strings"
-	"time"
+	"sync"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -37,17 +36,21 @@ type AuditFact struct {
 }
 
 // ProvenanceEvidence supplies the audit facts that outlive a removed
-// provider or grant. Trust history is independent of provider ownership.
+// provider or grant, and the provider trust records. Trust history is
+// independent of provider ownership.
 type ProvenanceEvidence interface {
 	ProviderFacts(context.Context) ([]ProviderFact, error)
 	AuditFacts(context.Context, string) ([]AuditFact, error)
-	EnsureProviderOff(context.Context, string, time.Time) error
-	ProviderEverOn(context.Context, string, time.Time) (bool, error)
+	Trust() mfa.TrustStore
 }
 
 type mongoEvidence struct{ db *mongo.Database }
 
-const providerHistoryCollection = "mfa_provider_trust"
+// Trust is the database's trust store, logging to the policy store of the
+// same database.
+func (e mongoEvidence) Trust() mfa.TrustStore {
+	return mfa.NewMongoTrustStore(e.db, mfa.NewMongoStore(e.db))
+}
 
 func (e mongoEvidence) ProviderFacts(ctx context.Context) ([]ProviderFact, error) {
 	cur, err := e.db.Collection(orgsso.SSOProvidersCollectionName, primaryOptions()).Find(ctx, bson.M{}, options.Find().SetProjection(
@@ -84,35 +87,16 @@ func (e mongoEvidence) AuditFacts(ctx context.Context, id string) ([]AuditFact, 
 	return rows, nil
 }
 
-func (e mongoEvidence) EnsureProviderOff(ctx context.Context, key string, at time.Time) error {
-	_, err := e.db.Collection(providerHistoryCollection, primaryOptions()).UpdateOne(ctx, bson.M{"_id": key},
-		bson.M{"$setOnInsert": bson.M{"enabled": false, "created_at": at}}, options.UpdateOne().SetUpsert(true))
-	return err
-}
-
-func (e mongoEvidence) ProviderEverOn(ctx context.Context, key string, since time.Time) (bool, error) {
-	var row struct {
-		Enabled      bool      `bson:"enabled"`
-		LastEnabled  time.Time `bson:"last_enabled"`
-		LastDisabled time.Time `bson:"last_disabled"`
-	}
-	err := e.db.Collection(providerHistoryCollection, primaryOptions()).FindOne(ctx, bson.M{"_id": key}).Decode(&row)
-	if err == mongo.ErrNoDocuments {
-		return true, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return row.Enabled || !row.LastEnabled.Before(since) || !row.LastDisabled.Before(since), nil
-}
-
-// MemoryEvidence shares the identity transaction for history writes.
-// Catalog and Trail are the immutable input snapshot of a memory database.
+// MemoryEvidence is the in-process evidence. Catalog and Trail are the
+// immutable input snapshot of a memory database. TrustRecords stages on
+// Coordinator; when nil, Trust creates it there, logging to a policy store
+// of its own.
 type MemoryEvidence struct {
-	Catalog     []ProviderFact
-	Trail       []AuditFact
-	Coordinator *credentialtx.Memory
-	off         map[string]bool
+	Catalog      []ProviderFact
+	Trail        []AuditFact
+	Coordinator  *credentialtx.Memory
+	TrustRecords *mfa.MemoryTrustStore
+	once         sync.Once
 }
 
 func (e *MemoryEvidence) ProviderFacts(context.Context) ([]ProviderFact, error) {
@@ -127,38 +111,13 @@ func (e *MemoryEvidence) AuditFacts(_ context.Context, id string) ([]AuditFact, 
 	}
 	return out, nil
 }
-func (e *MemoryEvidence) view(ctx context.Context) (*MemoryEvidence, func(), error) {
-	coord := e.Coordinator
-	if coord == nil {
-		coord = credentialtx.SharedMemory()
-	}
-	return credentialtx.ViewContext(ctx, coord, e, func() *MemoryEvidence {
-		s := *e
-		s.off = maps.Clone(e.off)
-		return &s
-	}, func(s *MemoryEvidence) { e.off = s.off })
-}
-func (e *MemoryEvidence) EnsureProviderOff(ctx context.Context, key string, _ time.Time) error {
-	v, unlock, err := e.view(ctx)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	if v.off == nil {
-		v.off = map[string]bool{}
-	}
-	if _, known := v.off[key]; !known {
-		v.off[key] = true
-	}
-	return nil
-}
-func (e *MemoryEvidence) ProviderEverOn(ctx context.Context, key string, _ time.Time) (bool, error) {
-	v, unlock, err := e.view(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer unlock()
-	return !v.off[key], nil
+func (e *MemoryEvidence) Trust() mfa.TrustStore {
+	e.once.Do(func() {
+		if e.TrustRecords == nil {
+			e.TrustRecords = mfa.NewMemoryTrustStore(e.Coordinator, mfa.NewMemoryStore(e.Coordinator))
+		}
+	})
+	return e.TrustRecords
 }
 
 type evidence struct {
@@ -200,7 +159,7 @@ func readEvidence(ctx context.Context, store identity.Store, source ProvenanceEv
 				continue
 			}
 			slug := (orgsso.OrgSSOProvider{ID: r.ID}).OIDCSlug()
-			anchor := mfa.ProviderAnchor(org, slug)
+			anchor := string(mfa.OrgKey(org, slug))
 			e.slugs[slug] = anchor
 			e.live = append(e.live, anchor)
 		}

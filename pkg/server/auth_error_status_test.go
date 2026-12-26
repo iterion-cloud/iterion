@@ -152,6 +152,7 @@ var sentinelAnsweredElsewhere = map[string]struct {
 	"auth/mfa.ErrMailThrottled":              {mfa.ErrMailThrottled, "emailOTPFailure (mfa.MailThrottle): 429 email_otp_throttled with Retry-After"},
 	"auth/mfa.ErrMailSendsExhausted":         {mfa.ErrMailSendsExhausted, "emailOTPFailure: 429 email_otp_sends_exhausted, no Retry-After"},
 	"auth/mfa.ErrLastCodeLeavesChallenge":    {mfa.ErrLastCodeLeavesChallenge, "factorFailure: 409 mfa_last_code_cannot_continue"},
+	"auth/mfa.ErrTrustMoved":                 {mfa.ErrTrustMoved, "the trust stores' Put and MaterializeBinding, which no route calls yet: a refused compare-and-set that aborts the act's transaction"},
 	"auth.ErrEmailOTPUnavailable":            {auth.ErrEmailOTPUnavailable, "emailOTPFailure: 503 email_otp_unavailable"},
 	"identity.ErrProvenanceChanged":          {identity.ErrProvenanceChanged, "a failed compare-and-set while migrating or arming, retried as a credential conflict"},
 	"auth/desktopsso.ErrTicketNotFound":      {desktopsso.ErrTicketNotFound, "handleDesktopExchange: 401 invalid or expired ticket"},

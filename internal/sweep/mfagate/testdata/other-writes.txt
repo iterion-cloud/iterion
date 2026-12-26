@@ -422,3 +422,15 @@ writer pkg/server.Server.handleApproveAgoraDevice via net/http.Request.Context p
 writer pkg/server.Server.handleExchangeAgoraCode via net/http.Request.Context pkg/agora/devicetoken.Store.Create 1
 writer pkg/server.Server.handleExchangeAgoraCode via net/http.Request.Context pkg/agora/devicetoken.Store.Renew 1
 writer pkg/server.Server.handleExchangeAgoraCode via net/http.Request.Context pkg/agora/devicetoken.Store.TakeGrant 1
+
+# Provider trust records (ADR-191 §6): created off with the provider in the
+# act transaction, ensured off by a link's own transaction and by the
+# backfill's staged plan; a trust change fences its key and is appended by
+# the trust store's one writer.
+writer pkg/auth.Service.CreateOrgProvider via tx pkg/auth/mfa.TrustStore.EnsureOff 1
+writer pkg/auth.Service.CreateOrgProvider via tx pkg/auth/orgsso.Store.Create 1
+writer pkg/auth.Service.linkAnchor via ctx pkg/auth/mfa.TrustStore.EnsureOff 1
+writer pkg/auth.accountPlan.resolvePrimaries via tx pkg/auth/mfa.TrustStore.EnsureOff 1
+writer pkg/auth/mfa.MemoryStore.CommitTrustChange via ctx pkg/auth/mfa.MemoryStore.FencePolicy 1
+writer pkg/auth/mfa.MongoStore.CommitTrustChange via ctx pkg/auth/mfa.MongoStore.FencePolicy 1
+writer pkg/auth/mfa.stageTrustWrite via ctx pkg/auth/mfa.TrustLog.CommitTrustChange 1

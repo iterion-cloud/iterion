@@ -17,6 +17,12 @@ type PolicyStore interface {
 	EraseTimeline(context.Context, string) error
 	PurgePolicies(context.Context, []string) error
 	DueWarnings(context.Context, time.Time, int) ([]string, error)
+	// Sequence reads, in the caller's transaction, the highest sequence
+	// allocated to a policy revision or a trust change. Allocators serialize
+	// on the counter, so Sequence(tx) ≥ s exactly when the entry with
+	// sequence s is visible to the transaction (PE3).
+	Sequence(context.Context) (int64, error)
+	TrustLog
 }
 type Revision struct {
 	Key        string     `bson:"_id"`

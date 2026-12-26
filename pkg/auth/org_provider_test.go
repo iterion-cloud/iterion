@@ -1,0 +1,99 @@
+package auth
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
+	"github.com/iterion-cloud/iterion/pkg/auth/orgsso"
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
+)
+
+type refusingProviders struct{ orgsso.Store }
+
+func (refusingProviders) Create(context.Context, orgsso.OrgSSOProvider) error {
+	return errors.New("provider row refused")
+}
+
+// TestProviderCreatedWithTrust: an OIDC org provider is created with its
+// trust record off and unbound in the same act transaction (F15), whether
+// or not records are armed; a GitHub team gate has no trust record.
+func TestProviderCreatedWithTrust(t *testing.T) {
+	created := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	pod := func(t *testing.T) (*Service, *MemoryEvidence) {
+		s, _, _, _ := adminActServices(t)
+		e := &MemoryEvidence{}
+		s.records.backfill.Evidence = e
+		return s, e
+	}
+	row := func(id string, kind orgsso.Kind) orgsso.OrgSSOProvider {
+		return orgsso.OrgSSOProvider{ID: id, TenantID: "team-" + id, Kind: kind, CreatedAt: created}
+	}
+	create := func(t *testing.T, s *Service, store orgsso.Store, r orgsso.OrgSSOProvider, after error) error {
+		t.Helper()
+		return credentialtx.SharedMemory().Run(t.Context(), func(tx context.Context) error {
+			if err := s.CreateOrgProvider(tx, store, "org-1", r); err != nil {
+				return err
+			}
+			return after
+		})
+	}
+	key := func(r orgsso.OrgSSOProvider) string { return string(mfa.OrgKey("org-1", r.OIDCSlug())) }
+	t.Run("OIDC", func(t *testing.T) {
+		s, e := pod(t)
+		store, r := orgsso.NewMemoryStore(), row("oidc", orgsso.KindOIDC)
+		checkRecord(t, create(t, s, store, r, nil))
+		if _, err := store.Get(t.Context(), r.ID); err != nil {
+			t.Fatalf("row not created: %v", err)
+		}
+		rec := trustRecord(t, e, key(r))
+		if !rec.Exists() || rec.Stood() || rec.Binding.Bound() || rec.Revision != 0 || !rec.CreatedAt.Equal(created) {
+			t.Fatalf("trust record %+v, want inserted off and unbound at the row's creation", rec)
+		}
+	})
+	t.Run("GitHubHasNoRecord", func(t *testing.T) {
+		s, e := pod(t)
+		store, r := orgsso.NewMemoryStore(), row("gh", orgsso.KindGitHub)
+		checkRecord(t, create(t, s, store, r, nil))
+		if trustRecord(t, e, key(r)).Exists() {
+			t.Fatal("a GitHub team gate got a trust record")
+		}
+	})
+	t.Run("RecordsDisabled", func(t *testing.T) {
+		s := newTestService(t, SignupOpen)
+		if s.RecordsEnabled() {
+			t.Fatal("fixture has records")
+		}
+		store, r := orgsso.NewMemoryStore(), row("plain", orgsso.KindOIDC)
+		checkRecord(t, create(t, s, store, r, nil))
+		if _, err := store.Get(t.Context(), r.ID); err != nil {
+			t.Fatalf("row not created: %v", err)
+		}
+	})
+	t.Run("AbortedActWritesNeither", func(t *testing.T) {
+		s, e := pod(t)
+		store, r := orgsso.NewMemoryStore(), row("aborted", orgsso.KindOIDC)
+		boom := errors.New("the act failed after the create")
+		if err := create(t, s, store, r, boom); !errors.Is(err, boom) {
+			t.Fatalf("transaction: %v", err)
+		}
+		if _, err := store.Get(t.Context(), r.ID); !errors.Is(err, orgsso.ErrNotFound) {
+			t.Fatalf("row after an aborted act: %v", err)
+		}
+		if trustRecord(t, e, key(r)).Exists() {
+			t.Fatal("trust record after an aborted act")
+		}
+	})
+	t.Run("RefusedRowWritesNoRecord", func(t *testing.T) {
+		s, e := pod(t)
+		r := row("refused", orgsso.KindOIDC)
+		if err := create(t, s, refusingProviders{orgsso.NewMemoryStore()}, r, nil); err == nil {
+			t.Fatal("a refused row was accepted")
+		}
+		if trustRecord(t, e, key(r)).Exists() {
+			t.Fatal("trust record for a refused row")
+		}
+	})
+}

@@ -71,7 +71,7 @@ func (s *Service) linkAnchor(ctx context.Context, u identity.User, provider stri
 	}
 	anchor := e.anchor(provider)
 	if b.Evidence != nil {
-		err = b.Evidence.EnsureProviderOff(ctx, providerKey(provider, anchor), s.now().UTC())
+		_, err = b.Evidence.Trust().EnsureOff(ctx, providerKey(provider, anchor), s.now().UTC())
 	}
 	return anchor, err
 }
