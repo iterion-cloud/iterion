@@ -1098,8 +1098,7 @@ bound pkg/server.Server.sweepMissingStored via pkg/server.Server.writeStored pkg
 bound pkg/server.Server.sweepMissingStored via pkg/server.Server.writeStored pkg/secrets.StoredWrite.Context 3
 bound pkg/server.Server.sweepMissingStored via pkg/server.Server.writeStored pkg/server.Server.sweepCredentialPins 1
 bound pkg/server.Server.syncPriceFeeds via pkg/server.Server.commitDoor callback 1
-bound pkg/server.Server.syncPriceFeeds via pkg/server.Server.commitDoor pkg/pricefeed.StateStore.Get 1
-bound pkg/server.Server.syncPriceFeeds via pkg/server.Server.commitDoor pkg/pricefeed.StateStore.Put 1
+bound pkg/server.Server.syncPriceFeeds via pkg/server.Server.commitDoor pkg/pricefeed.StateStore.PutIfUnchanged 1
 bound pkg/server.Server.uploadOAuthForOwner via pkg/server.Server.oauthMutation pkg/secrets.OAuthWrite.Context 1
 bound pkg/server.Server.uploadOAuthForOwner via pkg/server.Server.oauthMutation pkg/secrets.OAuthWrite.Upsert 1
 bound pkg/server.Server.uploadOAuthForOwner via pkg/server.Server.oauthMutation pkg/server.Server.checkOAuthRevision 1
@@ -3112,6 +3111,7 @@ sink pkg/pat.MemoryStore.Touch pkg/internal/credentialtx.InTransaction 1
 sink pkg/pat.MongoStore.EnableAtFloor pkg/internal/credentialtx.InTransaction 1
 sink pkg/pat.MongoStore.Touch pkg/internal/credentialtx.InTransaction 1
 sink pkg/pluginsource.Resolver.Resolve pkg/pluginsource.Store.ClearDegraded 1
+sink pkg/pricefeed.MongoStateStore.PutIfUnchanged pkg/internal/credentialtx.InTransaction 1
 sink pkg/runner.Runner.followOAuthRecordOnce pkg/secrets.OAuthStore.GetByID 1
 sink pkg/runner.Runner.readFreshSecret pkg/secrets.GenericSecretStore.Get 1
 sink pkg/runner.Runner.usageGuardFor pkg/usagecap.Store.Record 1
@@ -3483,16 +3483,13 @@ sink pkg/server.Server.poolSignalProbeEntry pkg/secrets.OAuthStore.Get 1
 sink pkg/server.Server.poolSignalSyncSweep pkg/usagecap.Store.Record 1
 sink pkg/server.Server.poolWrite pkg/credpool.PoolStore.Get 1
 sink pkg/server.Server.poolWrite pkg/internal/credentialtx.InTransaction 1
-sink pkg/server.Server.prepareFeed pkg/pricefeed.StateStore.Get 3
 sink pkg/server.Server.previewCredentialsWithObservation pkg/server.Server.readWebhookForTenant 1
-sink pkg/server.Server.priceFeedRefresh pkg/pricefeed.StateStore.Put 1
-sink pkg/server.Server.priceFeedSyncSweep pkg/pricefeed.StateStore.Get 1
-sink pkg/server.Server.priceFeedViewOf pkg/pricefeed.StateStore.Get 1
 sink pkg/server.Server.probePoolSignals pkg/credpool.AttachmentStore.List 1
 sink pkg/server.Server.probePoolSignals pkg/credpool.PledgeStore.ListByPool 1
 sink pkg/server.Server.projectionWriter pkg/forge.RepoIntegrationStore.WithProvisionVersion 1
 sink pkg/server.Server.projectionWriter pkg/server.Server.checkProvisionGrant 1
 sink pkg/server.Server.provisionDecision pkg/identity.Store.GetOrg 1
+sink pkg/server.Server.prunePriceFeedState pkg/pricefeed.StateStore.PutIfUnchanged 1
 sink pkg/server.Server.publishBotSource pkg/botsource.Store.RunLocal 1
 sink pkg/server.Server.purgeRetiredHookTombstones pkg/webhooks.ConfigStore.Delete 1
 sink pkg/server.Server.putPoolAttachment pkg/credpool.AttachmentStore.Put 1
@@ -3551,6 +3548,7 @@ sink pkg/server.Server.revokeOrgTeamInvitations pkg/identity.Store.ListTeamsByOr
 sink pkg/server.Server.revokePendingInvitations pkg/identity.Store.DeleteInvitation 1
 sink pkg/server.Server.revokeUnconfirmedInvitation pkg/identity.Store.DeleteInvitation 1
 sink pkg/server.Server.revokeUndeliveredInvitation pkg/identity.Store.DeleteInvitation 1
+sink pkg/server.Server.saveFeedObservation pkg/pricefeed.StateStore.PutIfUnchanged 1
 sink pkg/server.Server.saveTrigger pkg/internal/credentialtx.InTransaction 1
 sink pkg/server.Server.saveTrigger pkg/server.Server.activatePolledSubscription 1
 sink pkg/server.Server.saveTrigger pkg/server.Server.triggerOverrideLane 1
@@ -3572,8 +3570,7 @@ sink pkg/server.Server.sweepMissingStored pkg/server.Server.sweepCredentialPins 
 sink pkg/server.Server.syncGrantedPermissions pkg/connection.ForgeStore.Update 1
 sink pkg/server.Server.syncGrantedPermissions pkg/server.Server.currentForgeTarget 1
 sink pkg/server.Server.syncOneIntegration pkg/connection.ForgeStore.Get 1
-sink pkg/server.Server.syncPriceFeeds pkg/pricefeed.StateStore.Get 1
-sink pkg/server.Server.syncPriceFeeds pkg/pricefeed.StateStore.Put 2
+sink pkg/server.Server.syncPriceFeeds pkg/pricefeed.StateStore.PutIfUnchanged 1
 sink pkg/server.Server.toPoolView pkg/credpool.PledgeStore.ListByPool 1
 sink pkg/server.Server.uploadOAuthForOwner pkg/secrets.OAuthWrite.Context 1
 sink pkg/server.Server.uploadOAuthForOwner pkg/secrets.OAuthWrite.Upsert 1
@@ -3617,7 +3614,6 @@ sink pkg/server.forgeProvision.target pkg/server.Server.requireForgeEpoch 1
 sink pkg/server.forgeProvision.target pkg/server.Server.validatePoolBindingWrite 1
 sink pkg/server.identityInTeamOn pkg/identity.Store.GetOrgMembership 2
 sink pkg/server.pinSweepingSecrets.Delete pkg/server.Server.sweepCredentialPins 1
-sink pkg/server.priceFeedScopeState pkg/pricefeed.StateStore.Get 1
 sink pkg/server.standingEdit.check pkg/server.Server.matchShare 1
 sink pkg/server.standingEdit.release pkg/auth.Write.Context 3
 sink pkg/server.standingEdit.release pkg/configshare.Store.RecordDelivery 1
@@ -3722,6 +3718,7 @@ transaction pkg/pat.MemoryStore.EnableAtFloor pkg/internal/credentialtx.InTransa
 transaction pkg/pat.MemoryStore.Touch pkg/internal/credentialtx.InTransaction 1
 transaction pkg/pat.MongoStore.EnableAtFloor pkg/internal/credentialtx.InTransaction 1
 transaction pkg/pat.MongoStore.Touch pkg/internal/credentialtx.InTransaction 1
+transaction pkg/pricefeed.MongoStateStore.PutIfUnchanged pkg/internal/credentialtx.InTransaction 1
 transaction pkg/secrets.InOAuthWrite construct-pkg/secrets.OAuthWrite 1
 transaction pkg/secrets.InOAuthWrite pkg/internal/credentialtx.InTransaction 1
 transaction pkg/secrets.InStoredWrite construct-pkg/secrets.StoredWrite 1

@@ -46,6 +46,11 @@ copy — priced or not, an unpriced one only where nothing prices the id
 `reasoning_efforts` answers its efforts alone. The `_gateway_spec` record carries
 `"feed:<name>"` with its age.
 
+The elected server bounds concurrent refreshes across ticks with
+`ITERION_PRICE_FEED_WORKERS` (default 4). Manual and scheduled refreshes
+compare the state version before publishing. The fold requires the same
+source identity, so finish the server rollout before repointing a feed.
+
 Commands: `iterion remote price-feeds list|set|delete|sync|declare
 [--platform|--org|--team]` (the platform level is super-admin) and
 `effective --team T [--model ID …]`, the table a run launched now for the

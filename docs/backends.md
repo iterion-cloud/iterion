@@ -1996,10 +1996,29 @@ run to the runner** — the operator table stays the floor.
   `error_code: PRICE_FEED_UNREAD`, `retryable: true`, the refusal
   naming the level and the server log the cause. A declaration and a
   disabled feed read no state.
-  A state records the source type it was written for: a feed retyped
-  under its name reads its predecessor's state as no state — not its
-  answer, not the entries a failing refresh keeps, not its status — and
-  is due at once.
+- **Concurrent refreshes.** The elected server runs up to four refreshes
+  at once. Set `ITERION_PRICE_FEED_WORKERS` to a positive integer in the
+  server environment to change this. A fetch can span several sweeps.
+  The scheduler skips that scope and feed name while the fetch runs.
+  It schedules the next attempt from the start of the last one, even
+  when the fetch completes between scans.
+  Each refresh writes only against the state version it read before
+  fetching. A failed fetch keeps the same source's last successful
+  entries, timestamp and original freshness window.
+- **Source changes.** Changing the source type, URL, provider or command
+  under a feed name makes it due immediately. The view and fold ignore
+  the old answer even when the new fetch fails. Rotating the bearer
+  token alone preserves the answer. Use the adapter's `token` parameter
+  for credentials. A URL's `key` parameter can select a tariff document,
+  so changing it changes the source. A declaration or disabled feed
+  still owns its name, so switching back to the same source can recover
+  a fresh answer. The next sweep removes unclaimed state, including
+  platform state, after checking ownership and the observed version.
+- **Rolling upgrades.** Upgraded servers require a source stamp on fetched
+  entries. They use the operator floor until a successful refresh replaces
+  unstamped state. Older replicas can still read by type and write back
+  unstamped state. Finish upgrading the servers before repointing a feed,
+  then force a sync if needed. Running invocations keep their sealed table.
 - **Precedence.** An answering feed over the operator table (for the
   ids it carries), team over org over platform. A price entry answers
   whole from one feed — prices, window, output cap, cache price and
@@ -2077,7 +2096,9 @@ run to the runner** — the operator table stays the floor.
   that shares a gateway; an org purge leaves it in place.
 - **Manual sync.** `iterion remote price-feeds sync [feed] --team … |
   --org … | --platform` forces one feed or every enabled one,
-  answering what changed per id (old → new). `list`, `set --file`,
+  answering what changed per id (old → new). If a competing write wins,
+  a 409 asks the caller to read the current state before retrying.
+  `list`, `set --file`,
   `delete` and `declare` manage the list; `interval`/`timeout` are
   seconds. The view redacts token-shaped source params (the list is
   member-readable; a litellm bearer is not) and names them in
