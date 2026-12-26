@@ -62,6 +62,10 @@ var nonPerRunCollections = map[string]bool{
 	// schema_migrations is the migration ledger (schema_migrations.go): one
 	// document per migration step, platform-wide; no run owns a row of it.
 	"schema_migrations": true,
+	// schema_migration_aborts holds the ledger's abort records
+	// (schema_migrations.go): platform-wide, keyed by the abort's id; no run
+	// owns a row of it.
+	"schema_migration_aborts": true,
 }
 
 func TestDeleteRunCoversEveryPerRunCollection(t *testing.T) {
