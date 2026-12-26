@@ -512,10 +512,9 @@ func (e *Engine) handleContextDoneWithDetail(rs *runState, nodeID string, ctxErr
 	// the run refused to book ends it instead, so the resume — a redelivery,
 	// an auto-resume — never passes it. An operator's cancel stays theirs. A
 	// subbot child the parent's fan-out cancelled is stopped by the engine,
-	// not an operator: it ends on its refusal too, which its parent latches.
-	cause := context.Cause(rs.ctx)
-	operatorCancel := errors.Is(ctxErr, context.Canceled) && !errors.Is(cause, ErrRunInterrupted) && !errors.Is(cause, errFanOutCancelledBranches)
-	if stop := rs.spendRefusalStop(nodeID); stop != nil && !operatorCancel {
+	// not an operator: it ends on its refusal too, which its parent latches
+	// (refusalOutranksStop).
+	if stop := rs.spendRefusalStop(nodeID); stop != nil && refusalOutranksStop(ctxErr, context.Cause(rs.ctx)) {
 		return e.failRunErrWithCheckpoint(rs, nodeID, stop)
 	}
 

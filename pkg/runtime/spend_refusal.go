@@ -1,9 +1,11 @@
 package runtime
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 )
 
@@ -172,6 +174,99 @@ func (rs *runState) withSpendRefusal(nodeID string, failure error) error {
 	}
 	return &stop
 }
+
+// refusalOutranksStop reports whether a stop of the run's context, ended
+// with ctxErr and cause, ends the run on a latched refusal instead of the
+// park it would leave for a resume. A drain and the deadline park the run
+// for a resume to go on from — a redelivery, an auto-resume — so they end on
+// the refusal, which no resume may pass; so does a branch cancel the fan-out
+// sends (errFanOutCancelledBranches), which is the engine's, not an
+// operator's. An operator's cancel stays theirs: the run ends cancelled. The
+// context-stop writers decide by it: the node loop's
+// (handleContextDoneWithDetail) and the resume's (recordResumeStop).
+func refusalOutranksStop(ctxErr, cause error) bool {
+	operatorCancel := errors.Is(ctxErr, context.Canceled) && !errors.Is(cause, ErrRunInterrupted) && !errors.Is(cause, errFanOutCancelledBranches)
+	return !operatorCancel
+}
+
+// resumeArmResult carries an error a resume arm returns once it built its
+// run state, and that no writer of that state settled, to the resume's stop
+// writer (recordResumeStop): the run state — the refusal latch it reads, and
+// the node the arm stood at — travels with the result. Error and Unwrap are
+// the arm's own error's: every other reader sees that error unchanged.
+type resumeArmResult struct {
+	err    error
+	owner  *runState
+	nodeID string
+}
+
+func (r *resumeArmResult) Error() string { return r.err.Error() }
+func (r *resumeArmResult) Unwrap() error { return r.err }
+
+// carryRunState is what a resume arm returns for err once rs exists, the run
+// standing at nodeID: err with rs carried along (resumeArmResult). nil, and a
+// stop one of rs's own writers already settled (settledBy), pass unchanged:
+// that writer recorded the run's end.
+func carryRunState(rs *runState, nodeID string, err error) error {
+	if err == nil || rs == nil || settledBy(rs, err) {
+		return err
+	}
+	return &resumeArmResult{err: err, owner: rs, nodeID: nodeID}
+}
+
+// splitArmResult parts what a resume arm returned into the run state it
+// carried (carryRunState), nil when none, and the error the resume hands
+// back: the arm's own, so no run state outlives the resume. A carrier another
+// step wrapped — the pause handoff's park joins the arm's error with its own
+// — stays inside that step's error, where it reads as the arm's error.
+func splitArmResult(err error) (*resumeArmResult, error) {
+	if outer, ok := err.(*resumeArmResult); ok {
+		return outer, outer.err
+	}
+	var arm *resumeArmResult
+	if errors.As(err, &arm) {
+		return arm, err
+	}
+	return nil, err
+}
+
+// resumeStopRefusal is the refusal a stop that reached a resume after its
+// claim ends the run on, when the arm's run state latched one: the arm's
+// error, carried with its run state (carryRunState), read through
+// withSpendRefusal at the node the arm stood at. Its message is stopped —
+// what the stop alone would record — followed by the refusal's. nil when the
+// arm carried no run state, when nothing is latched, and when the arm's error
+// records another code: an undecided remote effect outranks the refusal
+// (recordedCode).
+func resumeStopRefusal(arm *resumeArmResult, stopped string) *RuntimeError {
+	if arm == nil {
+		return nil
+	}
+	failure := arm.owner.withSpendRefusal(arm.nodeID, &resumeStopFailure{text: stopped, err: arm.err})
+	var rt *RuntimeError
+	if !errors.As(failure, &rt) || recordedCode(rt, failure) != ErrCodeSpendRefused {
+		return nil
+	}
+	stop := *rt
+	stop.NodeID = arm.nodeID
+	if !strings.HasPrefix(stop.Message, stopped) {
+		// The arm's own error carries the refusal, whose words stopped
+		// already holds.
+		stop.Message = stopped
+	}
+	return &stop
+}
+
+// resumeStopFailure is a resume arm's error as its stop reads on the run's
+// record: text, with the error itself underneath, so an undecided effect or
+// a refusal it carries is still found.
+type resumeStopFailure struct {
+	text string
+	err  error
+}
+
+func (f *resumeStopFailure) Error() string { return f.text }
+func (f *resumeStopFailure) Unwrap() error { return f.err }
 
 // settleSpendRefusal ends the run on a latched refusal when the run leaves
 // with an error no writer settled — a refusal a booking door returned raw, a

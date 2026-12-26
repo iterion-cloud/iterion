@@ -181,7 +181,7 @@ func TestSetupAndResumeParksKeepClassAfterAnnouncementFailure(t *testing.T) {
 		{"resume stop", func(f *statusWriterFixture) error {
 			var writeErr error
 			result, done := f.e.writeResumeStop(f.rs.ctx, statusWriterRun, "sandbox start", store.RunStatusFailedResumable,
-				"sandbox unavailable", store.FailureInterrupted, Remedy{}, sandbox.ErrPhaseTimeout, sandbox.ErrPhaseTimeout, &writeErr)
+				"sandbox unavailable", store.FailureInterrupted, Remedy{}, sandbox.ErrPhaseTimeout, sandbox.ErrPhaseTimeout, nil, &writeErr)
 			if !done || writeErr != nil {
 				t.Fatalf("resume stop did not settle: done=%t error=%v", done, writeErr)
 			}
