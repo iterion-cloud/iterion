@@ -187,6 +187,10 @@ func WriterFenceRows() []WriterFenceRow {
 			_, err := s.EnsureRunFilesDir(ctx, FenceRun)
 			return err
 		}),
+		row("FailLaunchAttempt", func(ctx context.Context, s store.LaunchAttemptFailer) error {
+			_, err := s.FailLaunchAttempt(ctx, FenceRun, queuedAt, "launch failed", []store.RunStatus{store.RunStatusQueued})
+			return err
+		}),
 		row("FailOwnedToolApproval", func(ctx context.Context, s store.ToolApprovalSpender) error {
 			_, err := s.FailOwnedToolApproval(ctx, FenceRun, claim, cp, "reason", "")
 			return err
@@ -222,6 +226,10 @@ func WriterFenceRows() []WriterFenceRow {
 		}),
 		row("GrantOwnedToolPermission", func(ctx context.Context, s store.ToolApprovalSpender) error {
 			_, err := s.GrantOwnedToolPermission(ctx, FenceRun, claim, map[string][]string{"tool": {"x"}})
+			return err
+		}),
+		row("ParkLaunchAttempt", func(ctx context.Context, s store.LaunchAttemptParker) error {
+			_, err := s.ParkLaunchAttempt(ctx, FenceRun, queuedAt, "parked", store.FailureCredSlotWait)
 			return err
 		}),
 		row("ParkResumePauseHandoff", func(ctx context.Context, s store.ResumePauseHandoffStore) error {

@@ -245,10 +245,24 @@ resumed together on a freed slot therefore queue one and put the other
 back, rather than each counting the other and both waiting on a key nobody
 holds. The mark is read on a queued run only: a run a runner claimed counts
 whatever it says. The one explicit release is the undo of a launch or a
-resume that **provably** never handed the run on — no row persisted, or a
-rollback that ended or reverted the row it wrote — and it names the entry
-its own admission wrote, like the eviction: a resume of the same run that
-re-admitted it before that undo ran keeps its slot. A publish can report
+resume that **provably** never handed the run on — a fresh launch that
+persisted no row, or a rollback that ended or reverted the row it wrote
+while that row was still its own attempt (its status and its `queued_at`
+marker) — and it names the entry its own admission wrote, like the
+eviction: a resume of the same run that re-admitted it before that undo ran
+keeps its slot. The next submission of a key whose run its first attempt
+persisted and never handed on completes that run as a new attempt under
+the next marker after the first attempt's, whatever clock mints it, legacy
+or Exact — re-admitting the run's entries in place. If the completion fails
+before it persists, at its write or at a later key's admission, the entries
+stay with the run that holds them, under the completion's admission: the
+first delivery of the queued run executes it, but a redelivery of the first
+attempt's message onto the run, parked since, no longer proves them and
+parks it on `CRED_SLOT_WAIT` for its retry. Only an entry on a key the run
+does not spend goes back. If the first attempt's publish fails after the
+completion, its rollback ends nothing and gives nothing back, and a park of
+the first attempt on a slot lost before publishing parks nothing: both are
+fenced on that attempt's marker. A publish can report
 an error after its message landed: the slot then stays, the rollback leaves
 a row a runner already claimed to that runner, and the reconcile frees the
 slot once the run stops spending. Because the reconcile reads the stamp, a

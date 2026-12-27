@@ -90,3 +90,10 @@ func newMongoCappedFixture(t *testing.T, max int) *mongoCappedFixture {
 func (f *mongoCappedFixture) publisher() *Publisher {
 	return cappedKeyPublisher(f.rst, f.keys, f.sealer, f.caps, f.published)
 }
+
+// seedLaterCappedKey is cappedFixture.seedLaterCappedKey on the Mongo
+// fixture: an openai key on a cap of one beside the anthropic key.
+func (f *mongoCappedFixture) seedLaterCappedKey(t *testing.T) {
+	t.Helper()
+	seedCappedKey(t, f.keys, f.sealer, cappedTeam, secrets.ProviderOpenAI, "sk-openai-capped", cappedFPLater, "openai-capped", 1)
+}
