@@ -131,10 +131,12 @@ func capacityHoldsOf(held []heldCredSlot) *queue.CapacityAdmission {
 
 // admitCredSlots reserves one slot per capped key the resolution sealed, in
 // stamp order, and returns the slots it holds. The first full key refuses
-// the whole admission: the slots taken before it are given back, and the
-// refusal names the key. A store error is an error, never a pass — a hard
-// cap that fails open on a blip is the advisory ceiling this step replaces.
-func (p *Publisher) admitCredSlots(ctx context.Context, runID string, wants []credSlotWant) ([]heldCredSlot, *credSlotRefusal, error) {
+// the whole admission: the slots taken before it are given back
+// (undoCredSlotAdmission), and the refusal names the key. A store error is an
+// error, never a pass — a hard cap that fails open on a blip is the advisory
+// ceiling this step replaces. completes is the run a keyed launch completes
+// (its first attempt's, as the launch read it), nil for a birth or a resume.
+func (p *Publisher) admitCredSlots(ctx context.Context, runID string, wants []credSlotWant, completes *store.Run) ([]heldCredSlot, *credSlotRefusal, error) {
 	if len(wants) == 0 {
 		return nil, nil, nil
 	}
@@ -147,16 +149,34 @@ func (p *Publisher) admitCredSlots(ctx context.Context, runID string, wants []cr
 	for _, w := range wants {
 		adm, err := reserveCredSlot(ctx, ledger, w, runID)
 		if err != nil {
-			p.releaseCredSlots(ctx, runID, held)
+			p.undoCredSlotAdmission(ctx, runID, held, completes)
 			return nil, nil, fmt.Errorf("cloudpublisher: run %s: reserve a slot of api-key(%s) %q: %w", runID, w.provider, w.name, err)
 		}
 		if !adm.Granted {
-			p.releaseCredSlots(ctx, runID, held)
+			p.undoCredSlotAdmission(ctx, runID, held, completes)
 			return nil, &credSlotRefusal{want: w, held: adm.Held}, nil
 		}
 		held = append(held, heldCredSlot{credSlotWant: w, token: adm.At, at: adm.At})
 	}
 	return held, nil, nil
+}
+
+// undoCredSlotAdmission gives back the slots an admission took before its
+// refusal or its error. A birth's and a resume's go back, each by the entry
+// it wrote. A completion's admission re-admits in place the entry the run it
+// completes holds on each key that run spends (store.Run.SpendsCredential,
+// the ledger's own predicate): that entry is the run's, which stands queued
+// by its first attempt, its message possibly claimed, and it stays. Only an
+// entry on a key that run does not spend is the completion's own new one,
+// and goes back.
+func (p *Publisher) undoCredSlotAdmission(ctx context.Context, runID string, held []heldCredSlot, completes *store.Run) {
+	if completes != nil {
+		now := time.Now().UTC()
+		held = slices.DeleteFunc(slices.Clone(held), func(h heldCredSlot) bool {
+			return completes.SpendsCredential(h.fingerprint, now)
+		})
+	}
+	p.releaseCredSlots(ctx, runID, held)
 }
 
 // reserveCredSlot asks ledger for one slot of w's key for runID
@@ -296,9 +316,14 @@ func launchCapacityPark(r *store.Run, refusal *credSlotRefusal) store.CapacityPa
 // carries no identity of this admission, which its re-assertion does not
 // hold. A held slot's newest instant is written back for the rollback. A
 // slot no longer held is asked for once more (ReserveCredSlot), its token and
-// instant replaced; refused, every other slot is given back and the refusal
-// returned — the caller parks the run. A store error is returned with the
-// slots as they stand, which the rollback gives back.
+// instant replaced; refused, the refusal is returned with every other slot as
+// it stands — the caller parks the run, and gives those back once its park,
+// fenced to this launch's attempt, landed: the run then spends none. A park
+// refused leaves them to the rollback, which gives them back only for a run it
+// ended at this attempt's marker: a slot asked for again may have been
+// re-admitted in place over the entry of the run a later attempt completed.
+// A store error is returned with the slots as they stand, which the rollback
+// gives back the same way.
 func (p *Publisher) reassertLaunchSlots(ctx context.Context, runID string, held []heldCredSlot) ([]heldCredSlot, *credSlotRefusal, error) {
 	if len(held) == 0 {
 		p.countLaunchReassert(metrics.CapacityLaunchHeld)
@@ -327,9 +352,8 @@ func (p *Publisher) reassertLaunchSlots(ctx context.Context, runID string, held 
 			return slices.Delete(out, i, i+1), nil, fmt.Errorf("cloudpublisher: run %s: reserve again the slot of api-key(%s) %q lost before publishing: %w", runID, h.provider, h.name, err)
 		}
 		if !adm.Granted {
-			p.releaseCredSlots(ctx, runID, slices.Delete(out, i, i+1))
 			p.countLaunchReassert(metrics.CapacityLaunchParked)
-			return nil, &credSlotRefusal{want: h.credSlotWant, held: adm.Held}, nil
+			return slices.Delete(out, i, i+1), &credSlotRefusal{want: h.credSlotWant, held: adm.Held}, nil
 		}
 		out[i].token, out[i].at = adm.At, adm.At
 		reserved = true
@@ -350,8 +374,13 @@ func (p *Publisher) countLaunchReassert(outcome string) {
 
 // parkQueuedLaunch parks a launch persisted queued whose re-assertion found a
 // slot gone and none free: in one write on a store that hosts the capacity
-// park (fenced to the launch's attempt), otherwise the status written then
-// the retry armed, as a parked launch always was on such a store.
+// park, otherwise the status written then the retry armed, as a parked
+// launch always was on such a store. Either write is fenced to the launch's
+// attempt, its queued_at marker (r.QueuedAt): the next submission of a key
+// completes the run its first attempt persisted, as a new attempt under its
+// own marker, and publishes it, and a park of the first attempt landing on it
+// would take a run handed on off its queue. A store that hosts neither fenced
+// write parks on the status alone, said by a warning.
 func (p *Publisher) parkQueuedLaunch(ctx context.Context, r *store.Run, refusal *credSlotRefusal) error {
 	park := launchCapacityPark(r, refusal)
 	if parker := store.AsCapacityParker(p.store); parker != nil {
@@ -369,13 +398,24 @@ func (p *Publisher) parkQueuedLaunch(ctx context.Context, r *store.Run, refusal 
 	retryStore := store.AsRunRetryStore(p.store)
 	parked := *r
 	parkRunOnCredSlot(&parked, refusal, retryStore)
-	changed, err := p.store.UpdateRunOutcome(ctx, r.ID, store.RunStatusFailedResumable, parked.Error,
-		store.RunOutcomeMeta{Code: store.FailureCredSlotWait}, []store.RunStatus{store.RunStatusQueued})
+	var changed bool
+	var err error
+	if attemptParker := store.AsLaunchAttemptParker(p.store); attemptParker != nil {
+		var attempt time.Time
+		if r.QueuedAt != nil {
+			attempt = *r.QueuedAt
+		}
+		changed, err = attemptParker.ParkLaunchAttempt(ctx, r.ID, attempt, parked.Error, store.FailureCredSlotWait)
+	} else {
+		p.logger.Warn("cloudpublisher: park %s: this store cannot tell this launch's attempt from a later one (store.LaunchAttemptParker) — the run is parked on its status alone, and an attempt of it queued since by the next submission of its key is parked with it", r.ID)
+		changed, err = p.store.UpdateRunOutcome(ctx, r.ID, store.RunStatusFailedResumable, parked.Error,
+			store.RunOutcomeMeta{Code: store.FailureCredSlotWait}, []store.RunStatus{store.RunStatusQueued})
+	}
 	if err != nil {
 		return fmt.Errorf("cloudpublisher: park run %s on its credential's cap: %w", r.ID, err)
 	}
 	if !changed {
-		return fmt.Errorf("cloudpublisher: run %s lost a credential slot before publishing (%v) and is no longer queued to park", r.ID, refusal)
+		return fmt.Errorf("cloudpublisher: run %s lost a credential slot before publishing (%v) and could not be parked: the row is no longer queued for this launch", r.ID, refusal)
 	}
 	return p.armCredSlotRetry(ctx, retryStore, r, refusal)
 }

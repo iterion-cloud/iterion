@@ -106,6 +106,9 @@ func TestRunMetadataPublicFilesystemMutatorsRefuseFuture(t *testing.T) {
 		{"fail-launch-attempt", RunStatusQueued, false, func(c context.Context, id string) error {
 			return changed(s.FailLaunchAttempt(c, id, at, "failed", []RunStatus{RunStatusQueued}))
 		}},
+		{"park-launch-attempt", RunStatusQueued, false, func(c context.Context, id string) error {
+			return changed(s.ParkLaunchAttempt(c, id, at, "parked", FailureCredSlotWait))
+		}},
 		{"fail-queued", RunStatusQueued, false, func(c context.Context, id string) error {
 			return changed(s.FailQueuedRunIfAttempt(c, id, "failed", at, RunOutcomeMeta{}))
 		}},

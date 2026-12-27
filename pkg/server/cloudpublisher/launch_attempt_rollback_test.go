@@ -26,18 +26,21 @@ type launchAttempts struct {
 	keyID string
 	// replica is a fresh publisher over runs: two of them are two replicas.
 	replica func() *Publisher
+	// seedLaterKey adds a second capped key (cappedFPLater, a cap of one)
+	// that every later launch seals and reserves after the first.
+	seedLaterKey func(t *testing.T)
 }
 
 func filesystemLaunchAttempts(t *testing.T, max int) launchAttempts {
 	t.Helper()
 	f := newCappedFixture(t, max)
-	return launchAttempts{ctx: f.ctx, runs: f.spy, keyID: f.keyID, replica: f.publisher}
+	return launchAttempts{ctx: f.ctx, runs: f.spy, keyID: f.keyID, replica: f.publisher, seedLaterKey: f.seedLaterCappedKey}
 }
 
 func mongoLaunchAttempts(t *testing.T, max int) launchAttempts {
 	t.Helper()
 	f := newMongoCappedFixture(t, max)
-	return launchAttempts{ctx: f.ctx, runs: f.rst, keyID: f.keyID, replica: f.publisher}
+	return launchAttempts{ctx: f.ctx, runs: f.rst, keyID: f.keyID, replica: f.publisher, seedLaterKey: f.seedLaterCappedKey}
 }
 
 // spec is the launch of key on the capped key; an empty key is an unkeyed

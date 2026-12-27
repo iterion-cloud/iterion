@@ -167,4 +167,180 @@ func testLaunchAttemptFailure(t *testing.T, s store.RunStore) {
 			t.Fatalf("the rollback naming the sub-millisecond marker its launch persisted = (%t, %v), want (true, nil)", ended, err)
 		}
 	})
+
+	t.Run("a completion minted in or before the first attempt's millisecond", func(t *testing.T) {
+		// The next submission of a key completes the run its first attempt
+		// persisted, its marker minted by store.LaunchCompletionOf on a clock
+		// that may read the first attempt's millisecond (the store's own mint
+		// right after it, another replica's clock) or an instant before it.
+		// The marker takes the floor (store.NextQueuedAt): a later
+		// millisecond than the first attempt's, so the first attempt's
+		// rollback, compared at the precision this store keeps, leaves the
+		// completed run queued. The row mints through LaunchCompletionOf at a
+		// stated clock and persists the minted marker by the whole-document
+		// save, as a legacy completion writes it.
+		for _, clock := range []struct {
+			name string
+			at   func(first time.Time) time.Time
+		}{
+			{"same-millisecond", func(first time.Time) time.Time { return first.Add(500 * time.Microsecond) }},
+			{"clock-behind", func(first time.Time) time.Time { return first.Add(-time.Second) }},
+		} {
+			t.Run(clock.name, func(t *testing.T) {
+				runID := "run-launch-attempt-floor-" + clock.name
+				// The first attempt's marker as a store's own mint holds it:
+				// below the millisecond, kept at this store's precision.
+				first := store.QueuedFlipAt(time.Now().Add(-time.Minute)).Add(200 * time.Microsecond)
+				launched(t, runID, store.RunStatusQueued, first)
+				prior := *observed(t, runID)
+				if prior.BirthID == "" {
+					// The run as a completion's caller reads it carries its birth.
+					prior.BirthID = "birth-" + runID
+				}
+				p, err := store.FreezeRunLaunch(ctx, &store.Run{ID: runID, WorkflowName: "wf", Status: store.RunStatusQueued})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := p.RecordSubmissionAttempt(); err != nil {
+					t.Fatal(err)
+				}
+				now := clock.at(first)
+				completed, _, err := store.LaunchCompletionOf(ctx, p, &prior, now)
+				if err != nil {
+					t.Fatalf("the completion of %s: %v", runID, err)
+				}
+				next := completed.QueuedAt
+				if next == nil || !next.After(first) || store.QueuedFlipAt(*next).Equal(store.QueuedFlipAt(first)) {
+					t.Fatalf("the completion of %s minted at %v queues at %v: want a later millisecond than the first attempt's marker %v", runID, now, next, first)
+				}
+				if completed.SubmissionAttemptAt == nil || !completed.SubmissionAttemptAt.Equal(*next) {
+					t.Fatalf("the completion of %s records its submission attempt at %v, want the attempt it queues, %v", runID, completed.SubmissionAttemptAt, next)
+				}
+				r := observed(t, runID)
+				r.QueuedAt, r.SubmissionAttemptAt = next, completed.SubmissionAttemptAt
+				if err := s.SaveRun(ctx, r); err != nil {
+					t.Fatalf("complete %s: %v", runID, err)
+				}
+				persisted := observed(t, runID)
+				ended, err := store.FailRunAtLaunchIfAttempt(ctx, s, runID, "publish: no acknowledgement", first, store.RunStatusQueued)
+				if err != nil || ended {
+					t.Fatalf("the first attempt's rollback over the completion it was superseded by = (%t, %v), want (false, nil)", ended, err)
+				}
+				unchanged(t, runID, persisted, "after the superseded attempt's rollback")
+				if ended, err := store.FailRunAtLaunchIfAttempt(ctx, s, runID, "publish: refused", *next, store.RunStatusQueued); err != nil || !ended {
+					t.Fatalf("the completion's own rollback = (%t, %v), want (true, nil)", ended, err)
+				}
+			})
+		}
+	})
+}
+
+// testLaunchAttemptPark: on a store that hosts no capacity park, a launch
+// whose slot is gone before publishing parks its run only while it is still
+// the launch's attempt (store.LaunchAttemptParker): queued AND at the
+// queued_at marker it persisted, in one write, the identity
+// FailLaunchAttempt matches.
+func testLaunchAttemptPark(t *testing.T, s store.RunStore) {
+	t.Helper()
+	parker := store.AsLaunchAttemptParker(s)
+	if parker == nil {
+		t.Skip("backend does not implement LaunchAttemptParker")
+	}
+	ctx := testCtx()
+	observed := func(t *testing.T, runID string) *store.Run {
+		t.Helper()
+		_, r, err := store.ObserveRun(ctx, s, runID)
+		if err != nil {
+			t.Fatalf("ObserveRun %s: %v", runID, err)
+		}
+		return r
+	}
+	launched := func(t *testing.T, runID string, marker time.Time) {
+		t.Helper()
+		now := time.Now().UTC()
+		if err := s.SaveRun(ctx, &store.Run{ID: runID, WorkflowName: "wf", Status: store.RunStatusQueued, CreatedAt: now, UpdatedAt: now, QueuedAt: &marker}); err != nil {
+			t.Fatalf("persist the launch of %s: %v", runID, err)
+		}
+	}
+	untouched := func(t *testing.T, runID string, before *store.Run, what string) {
+		t.Helper()
+		r := observed(t, runID)
+		if r.Status != before.Status || r.CASVersion != before.CASVersion || r.FailureCode != before.FailureCode || r.QueuedAt == nil || !r.QueuedAt.Equal(*before.QueuedAt) {
+			t.Fatalf("%s: run %s is %s/%s at version %d, queued %v: want it untouched, %s/%s at version %d, queued %v",
+				what, runID, r.Status, r.FailureCode, r.CASVersion, r.QueuedAt, before.Status, before.FailureCode, before.CASVersion, before.QueuedAt)
+		}
+	}
+	const why = "parked: credential at its concurrency cap"
+	marker := store.QueuedFlipAt(time.Now().Add(-time.Second))
+
+	t.Run("refusals", func(t *testing.T) {
+		const runID = "run-launch-park-refusals"
+		launched(t, runID, marker)
+		before := observed(t, runID)
+		if _, err := parker.ParkLaunchAttempt(ctx, runID, time.Time{}, why, store.FailureCredSlotWait); err == nil {
+			t.Fatal("a launch attempt parked without its marker: want an error")
+		}
+		if _, err := parker.ParkLaunchAttempt(ctx, runID, marker, why, ""); err == nil {
+			t.Fatal("a launch attempt parked without a failure code: want an error")
+		}
+		untouched(t, runID, before, "after the refused calls")
+	})
+
+	// parksItsOwnAttempt persists a launch at at and parks it.
+	parksItsOwnAttempt := func(t *testing.T, runID string, at time.Time) {
+		t.Helper()
+		launched(t, runID, at)
+		parked, err := parker.ParkLaunchAttempt(ctx, runID, at, why, store.FailureCredSlotWait)
+		if err != nil || !parked {
+			t.Fatalf("the park of %s's own attempt = (%t, %v), want (true, nil)", runID, parked, err)
+		}
+		if r := observed(t, runID); r.Status != store.RunStatusFailedResumable || r.FailureCode != store.FailureCredSlotWait || r.Error != why {
+			t.Fatalf("run %s after its park: %s/%s %q, want failed_resumable/%s %q", runID, r.Status, r.FailureCode, r.Error, store.FailureCredSlotWait, why)
+		}
+	}
+
+	t.Run("the attempt matches", func(t *testing.T) {
+		parksItsOwnAttempt(t, "run-launch-park-own", marker)
+	})
+
+	t.Run("a marker minted below the millisecond", func(t *testing.T) {
+		// An Exact birth's marker is the store's clock as it read it, kept at
+		// this store's precision: its own park still lands.
+		raw := time.Now().UTC()
+		if raw.Equal(store.QueuedFlipAt(raw)) {
+			raw = raw.Add(time.Microsecond)
+		}
+		parksItsOwnAttempt(t, "run-launch-park-sub-ms", raw)
+	})
+
+	t.Run("a later attempt holds the run", func(t *testing.T) {
+		const runID = "run-launch-park-superseded"
+		launched(t, runID, marker)
+		r := observed(t, runID)
+		next := store.NextQueuedAt(time.Now(), r.QueuedAt)
+		r.QueuedAt = &next
+		if err := s.SaveRun(ctx, r); err != nil {
+			t.Fatalf("complete %s: %v", runID, err)
+		}
+		completed := observed(t, runID)
+		parked, err := parker.ParkLaunchAttempt(ctx, runID, marker, why, store.FailureCredSlotWait)
+		if err != nil || parked {
+			t.Fatalf("the first attempt's park over its successor = (%t, %v), want (false, nil)", parked, err)
+		}
+		untouched(t, runID, completed, "after the superseded attempt's park")
+	})
+
+	t.Run("the attempt matches and the run is claimed", func(t *testing.T) {
+		const runID = "run-launch-park-claimed"
+		launched(t, runID, marker)
+		if ok, err := s.UpdateRunStatusIf(ctx, runID, store.RunStatusRunning, "", []store.RunStatus{store.RunStatusQueued}); err != nil || !ok {
+			t.Fatalf("claim %s: %v %v", runID, ok, err)
+		}
+		claimed := observed(t, runID)
+		parked, err := parker.ParkLaunchAttempt(ctx, runID, marker, why, store.FailureCredSlotWait)
+		if err != nil || parked {
+			t.Fatalf("the park of a claimed attempt = (%t, %v), want (false, nil)", parked, err)
+		}
+		untouched(t, runID, claimed, "after the park of a claimed attempt")
+	})
 }

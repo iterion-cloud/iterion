@@ -73,9 +73,11 @@ type RunLaunchCompletion interface {
 //
 //   - what prior's birth minted: its birth identity, value format, data
 //     protocol, execution epoch and creation instant;
-//   - the attempt's own mint: now as its update, queued and submission
-//     instants, and prior's version plus one, the version the write
-//     produces from the one it is conditional on;
+//   - the attempt's own mint: now as its update instant, its queued and
+//     submission instants the next marker after prior's (NextQueuedAt: now,
+//     but never at or before the millisecond prior's marker occupies), and
+//     prior's version plus one, the version the write produces from the one
+//     it is conditional on;
 //   - the birth budget the launch carries only on an Exact × Incarnation
 //     binding, as a birth keeps it (LaunchResolution.Mint).
 //
@@ -106,7 +108,14 @@ func LaunchCompletionOf(ctx context.Context, p *RunLaunchPreimage, prior *Run, n
 		completed.BirthBudget = nil
 	}
 	completed.CASVersion = prior.CASVersion + 1
-	queued, submitted := now, now
+	// The marker retires prior's attempt: a runner claims the run only for a
+	// delivery published at or after it (ClaimQueuedRunIfAttempt), and
+	// prior's rollback ends the run only at prior's marker
+	// (FailRunAtLaunchIfAttempt), compared at the millisecond a store such as
+	// Mongo keeps. Minted on this replica's clock, which may read prior's
+	// millisecond or an instant before it, it takes the floor.
+	queued := NextQueuedAt(now, prior.QueuedAt)
+	submitted := queued
 	completed.UpdatedAt, completed.QueuedAt, completed.SubmissionAttemptAt = now, &queued, &submitted
 	var park *CapacityPark
 	if p.park != nil {

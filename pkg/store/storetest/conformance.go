@@ -93,6 +93,7 @@ func RunWithOpts(t *testing.T, factory Factory, opts Opts) {
 	t.Run("ResumePauseHandoff", func(t *testing.T) { testResumePauseHandoff(t, factory(t)) })
 	t.Run("QueuedFlipRevert", func(t *testing.T) { testQueuedFlipRevert(t, factory(t)) })
 	t.Run("LaunchAttemptFailure", func(t *testing.T) { testLaunchAttemptFailure(t, factory(t)) })
+	t.Run("LaunchAttemptPark", func(t *testing.T) { testLaunchAttemptPark(t, factory(t)) })
 	t.Run("MergeClaimCAS", func(t *testing.T) { testMergeClaimCAS(t, factory(t)) })
 	t.Run("MergeExitExpectedBirth", func(t *testing.T) { testMergeExitExpectedBirth(t, factory(t)) })
 	t.Run("MergeClaimExpectedBirth", func(t *testing.T) { testMergeClaimExpectedBirth(t, factory(t)) })

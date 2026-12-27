@@ -820,8 +820,8 @@ func (s *FilesystemRunStore) RevertQueuedFlip(ctx context.Context, id string, fl
 }
 
 // queuedForAttempt reports whether r's queued_at is at, the marker of the
-// attempt that queued it: the identity a flip's revert and a launch attempt's
-// failure both match.
+// attempt that queued it: the identity a flip's revert, a launch attempt's
+// failure and a launch attempt's park all match.
 func queuedForAttempt(r *Run, at time.Time) bool {
 	return r.QueuedAt != nil && r.QueuedAt.Equal(at)
 }
@@ -837,6 +837,27 @@ func (s *FilesystemRunStore) FailLaunchAttempt(ctx context.Context, id string, q
 	if len(from) == 0 {
 		return false, fmt.Errorf("store: fail the launch attempt of run %s: empty expectedFrom", id)
 	}
+	return s.transitionLaunchAttempt(ctx, id, queuedAt, from, RunStatusFailed, runErr, RunOutcomeMeta{Code: FailureLaunchFailed})
+}
+
+var _ LaunchAttemptParker = (*FilesystemRunStore)(nil)
+
+// ParkLaunchAttempt parks a launch's attempt, while the run is still that
+// attempt's — see LaunchAttemptParker.
+func (s *FilesystemRunStore) ParkLaunchAttempt(ctx context.Context, id string, queuedAt time.Time, runErr string, code FailureCode) (bool, error) {
+	if queuedAt.IsZero() {
+		return false, fmt.Errorf("store: park the launch attempt of run %s without its queued_at marker", id)
+	}
+	if code == "" {
+		return false, fmt.Errorf("store: park the launch attempt of run %s without a failure code", id)
+	}
+	return s.transitionLaunchAttempt(ctx, id, queuedAt, []RunStatus{RunStatusQueued}, RunStatusFailedResumable, runErr, RunOutcomeMeta{Code: code})
+}
+
+// transitionLaunchAttempt writes a launch attempt's transition to status
+// under the run's lock, while the run's status is one of from and its
+// queued_at is the attempt's (queuedForAttempt).
+func (s *FilesystemRunStore) transitionLaunchAttempt(ctx context.Context, id string, queuedAt time.Time, from []RunStatus, status RunStatus, runErr string, meta RunOutcomeMeta) (bool, error) {
 	r, unlock, err := s.lockExistingRunMetadata(ctx, id)
 	if err != nil {
 		return false, err
@@ -845,7 +866,7 @@ func (s *FilesystemRunStore) FailLaunchAttempt(ctx context.Context, id string, q
 	if !slices.Contains(from, r.Status) || !queuedForAttempt(r, queuedAt) {
 		return false, nil
 	}
-	if err := s.applyStatusTransitionOutcome(ctx, r, RunStatusFailed, runErr, RunOutcomeMeta{Code: FailureLaunchFailed}); err != nil {
+	if err := s.applyStatusTransitionOutcome(ctx, r, status, runErr, meta); err != nil {
 		return false, err
 	}
 	return true, nil

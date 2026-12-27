@@ -559,10 +559,9 @@ type LaunchAttemptFailer interface {
 	// precision the store keeps: a store's own mint may carry its clock
 	// below the millisecond, and the launch that persisted it still ends its
 	// run. A store that keeps the millisecond (Mongo) tells apart only
-	// attempts minted in different milliseconds: an attempt minted by
-	// NextQueuedAt after another always is, while LaunchCompletionOf mints
-	// an Exact completion at the store's clock with no floor on the marker
-	// it supersedes.
+	// attempts minted in different milliseconds, which NextQueuedAt
+	// guarantees an attempt minted after another: a completion, legacy or
+	// Exact (LaunchCompletionOf), and a resume's flip.
 	FailLaunchAttempt(ctx context.Context, id string, queuedAt time.Time, runErr string, from []RunStatus) (changed bool, err error)
 }
 
@@ -570,6 +569,28 @@ type LaunchAttemptFailer interface {
 // nil for a store that has none.
 func AsLaunchAttemptFailer(s RunStore) LaunchAttemptFailer {
 	return capability[LaunchAttemptFailer](s)
+}
+
+// LaunchAttemptParker parks a launch's attempt — that one only — on a store
+// that hosts no capacity park (CapacityParker): the status half of the park
+// of a launch persisted queued whose credential slot is gone and none free,
+// its retry armed after it.
+type LaunchAttemptParker interface {
+	// ParkLaunchAttempt moves the run from queued to failed_resumable under
+	// code with runErr, the transition UpdateRunOutcome writes, only while
+	// its queued_at is queuedAt, the marker the launch persisted, matched as
+	// FailLaunchAttempt matches it: a run claimed since, or queued again by
+	// a later attempt (a keyed submission's completion), is left alone. The
+	// match and the write are one atomic operation. changed reports whether
+	// the run was parked. A zero queuedAt or an empty code is a caller
+	// error.
+	ParkLaunchAttempt(ctx context.Context, id string, queuedAt time.Time, runErr string, code FailureCode) (changed bool, err error)
+}
+
+// AsLaunchAttemptParker returns the attempt-conditioned launch park, or nil
+// for a store that has none.
+func AsLaunchAttemptParker(s RunStore) LaunchAttemptParker {
+	return capability[LaunchAttemptParker](s)
 }
 
 // RevisionQueuedFlipper binds a queue transition to the exact run revision

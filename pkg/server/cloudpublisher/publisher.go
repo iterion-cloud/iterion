@@ -4329,20 +4329,18 @@ func (p *Publisher) SubmitLaunch(ctx context.Context, runID string, spec runview
 	}
 	if prior != nil {
 		// Completing: the same row at the version read, created when it was,
-		// queued now. A legacy completion's whole-document save writes the
-		// marker minted here, the next one after the first attempt's
-		// (store.NextQueuedAt), never in a millisecond that attempt's marker
-		// occupies: Mongo keeps the millisecond. An Exact completion's marker
-		// is the store's own mint at its clock (store.LaunchCompletionOf),
-		// with no floor on the first attempt's: on a clock behind that marker
-		// it falls in the marker's millisecond or before it. The new
+		// queued now. Every completion queues under the next marker after the
+		// first attempt's (store.NextQueuedAt), never in a millisecond that
+		// attempt's marker occupies, whatever the minting clock reads: Mongo
+		// keeps the millisecond. A legacy completion's whole-document save
+		// writes the marker minted here; an Exact completion's is the store's
+		// own mint, on the same floor (store.LaunchCompletionOf). The new
 		// queued_at is what retires the first attempt: a runner claims a
 		// queued run only for a delivery published at or after its queued_at
 		// (ClaimQueuedRunIfAttempt), so a first publication stamped before it
 		// can no longer claim it; and the first attempt's rollback ends the
-		// run only at that attempt's own marker (FailRunAtLaunchIfAttempt),
-		// which Mongo reads in an Exact completion minted in that
-		// millisecond too. The attempt is the submission's, as for a birth.
+		// run only at that attempt's own marker (FailRunAtLaunchIfAttempt).
+		// The attempt is the submission's, as for a birth.
 		r.CASVersion = prior.run.CASVersion
 		r.CreatedAt = prior.run.CreatedAt
 		queued := store.NextQueuedAt(now, prior.run.QueuedAt)
@@ -4631,9 +4629,8 @@ func (p *Publisher) SubmitLaunch(ctx context.Context, runID string, spec runview
 			// admission decided), but a redelivery of that message onto the
 			// run, parked since, no longer re-asserts them (ReassertCredSlot)
 			// and parks it on CRED_SLOT_WAIT for its retry. An admission that
-			// fails on a later key gives back, itself, the entries it
-			// re-admitted before that key (admitCredSlots), and the run no
-			// longer holds those.
+			// fails on a later key keeps, the same way, the entries it
+			// re-admitted in place before that key (undoCredSlotAdmission).
 			if prior == nil {
 				p.releaseCredSlots(ctx, runID, heldSlots)
 			}
@@ -4689,8 +4686,14 @@ func (p *Publisher) SubmitLaunch(ctx context.Context, runID string, spec runview
 	//     PARKS the launch — the row is written failed_resumable with its
 	//     retry armed, and nothing is queued — rather than refusing it: a
 	//     webhook delivery has nobody to click again. A store error refuses
-	//     the launch, never admits it.
-	held, refusal, err := p.admitCredSlots(ctx, runID, creds.credSlots)
+	//     the launch, never admits it. A completion's admission re-admits in
+	//     place the entries the run it completes holds, and a refusal or an
+	//     error on a later key leaves those to that run.
+	var completes *store.Run
+	if prior != nil {
+		completes = prior.run
+	}
+	held, refusal, err := p.admitCredSlots(ctx, runID, creds.credSlots, completes)
 	if err != nil {
 		return runview.LaunchSubmission{}, err
 	}
@@ -4815,6 +4818,9 @@ func (p *Publisher) SubmitLaunch(ctx context.Context, runID string, spec runview
 		if err := p.parkQueuedLaunch(ctx, r, lostSlot); err != nil {
 			return runview.LaunchSubmission{}, err
 		}
+		// Parked at this attempt's marker: the run spends no slot, and the
+		// ones the re-assertion still holds go back.
+		p.releaseCredSlots(ctx, runID, heldSlots)
 		parked = true
 		if p.metrics != nil {
 			p.metrics.RunsCreatedTotal.WithLabelValues(string(store.RunStatusFailedResumable)).Inc()
@@ -5612,7 +5618,7 @@ func (p *Publisher) SubmitResume(ctx context.Context, spec runview.ResumeSpec, w
 	// automations with a retry of their own wait on it, an operator is
 	// answered 429. Granted, the slots are the rollback's to give back, and
 	// only with a reverted flip (heldSlots).
-	held, refusal, admitErr := p.admitCredSlots(secretsCtx, spec.RunID, creds.credSlots)
+	held, refusal, admitErr := p.admitCredSlots(secretsCtx, spec.RunID, creds.credSlots, nil)
 	if admitErr != nil {
 		return admitErr
 	}

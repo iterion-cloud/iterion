@@ -228,6 +228,10 @@ func WriterFenceRows() []WriterFenceRow {
 			_, err := s.GrantOwnedToolPermission(ctx, FenceRun, claim, map[string][]string{"tool": {"x"}})
 			return err
 		}),
+		row("ParkLaunchAttempt", func(ctx context.Context, s store.LaunchAttemptParker) error {
+			_, err := s.ParkLaunchAttempt(ctx, FenceRun, queuedAt, "parked", store.FailureCredSlotWait)
+			return err
+		}),
 		row("ParkResumePauseHandoff", func(ctx context.Context, s store.ResumePauseHandoffStore) error {
 			_, err := s.ParkResumePauseHandoff(ctx, FenceRun, "handoff", "reason", nil)
 			return err
