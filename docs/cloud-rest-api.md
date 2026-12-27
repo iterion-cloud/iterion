@@ -1070,10 +1070,12 @@ place of the label to renew. With `redirect_uri=http://127.0.0.1:<port>/…`
 with `code` and `state`, or `error=access_denied`; without it, the page
 shows the code to paste.
 
-A code lives five minutes and serves once: a wrong verifier uses it up, and
-every refusal reads the same, `401 agora_code_refused`. A renewal keeps the
-device and ends its former token. If the client then misses the answer, the
-device is still there to renew.
+A code lives five minutes and serves once: a wrong verifier uses it up. Every
+refusal of a code reads the same, `401 agora_code_refused`; `403 not_enabled`
+says that the organization has Agora off or is suspended. A renewal keeps the
+device and ends its former token. Of two approvals of one device, the first
+exchanged counts, and the other code is refused. If the client misses the
+answer, the device is still there to renew.
 
 Under `/api/agora/`, a refusal carries the relay contract's code:
 `401 token_refused` for a missing, expired, revoked or foreign credential,

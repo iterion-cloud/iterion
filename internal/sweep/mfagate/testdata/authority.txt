@@ -1243,8 +1243,7 @@ branch pkg/server.priceFeedAction Platform 1
 branch pkg/server.priceFeedAction RequirePlatform 1
 branch pkg/server.recordingMux.record Platform 1
 branch pkg/server.withdrawalAction Credentials 1
-device pkg/server.Server.endAgoraDevice pkg/agora/devicetoken.Store.Discard 1
-device pkg/server.Server.endAgoraDevice pkg/agora/devicetoken.Store.Revoke 1
+device pkg/server.Server.discardAgoraDevice pkg/agora/devicetoken.Store.Discard 1
 device pkg/server.Server.eraseAccountHoldings pkg/agora/devicetoken.Store.DeleteByUser 1
 device pkg/server.Server.handleApproveAgoraDevice pkg/agora/devicetoken.Store.PutGrant 2
 device pkg/server.Server.handleExchangeAgoraCode pkg/agora/devicetoken.Store.Create 1

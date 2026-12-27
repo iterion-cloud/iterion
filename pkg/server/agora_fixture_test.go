@@ -152,9 +152,8 @@ func (h *agoraDevicesHook) Create(ctx context.Context, d devicetoken.Device) err
 	return h.call(ctx, func() error { return h.Store.Create(ctx, d) })
 }
 
-func (h *agoraDevicesHook) Renew(ctx context.Context, r devicetoken.Renewal) (d devicetoken.Device, err error) {
-	err = h.call(ctx, func() error { d, err = h.Store.Renew(ctx, r); return err })
-	return d, err
+func (h *agoraDevicesHook) Renew(ctx context.Context, r devicetoken.Renewal) error {
+	return h.call(ctx, func() error { return h.Store.Renew(ctx, r) })
 }
 
 func (h *agoraDevicesHook) TakeGrant(ctx context.Context, hash string, now time.Time) (devicetoken.Grant, error) {

@@ -85,8 +85,7 @@ func (s *MongoStore) Create(ctx context.Context, d Device) error {
 	return s.devices.Insert(ctx, d, ErrDuplicate, "insert")
 }
 
-func (s *MongoStore) Renew(ctx context.Context, r Renewal) (Device, error) {
-	owner := bson.M{"_id": r.ID, "user_id": r.UserID, "org_id": r.OrgID}
+func (s *MongoStore) Renew(ctx context.Context, r Renewal) error {
 	set := bson.M{
 		"token_hash": r.TokenHash, "issued_at": r.IssuedAt,
 		"token_floor": r.TokenFloor, "token_revocation_floor": r.TokenRevocationFloor,
@@ -106,23 +105,19 @@ func (s *MongoStore) Renew(ctx context.Context, r Renewal) (Device, error) {
 	if len(unset) > 0 {
 		update["$unset"] = unset
 	}
-	var d Device
-	err := s.devices.Coll().FindOneAndUpdate(ctx,
-		bson.M{"_id": r.ID, "user_id": r.UserID, "org_id": r.OrgID, "revoked_at": bson.M{"$exists": false}},
-		update, options.FindOneAndUpdate().SetReturnDocument(options.After)).Decode(&d)
-	if err == nil {
-		return d, nil
-	}
+	res, err := s.devices.Coll().UpdateOne(ctx, bson.M{
+		"_id": r.ID, "user_id": r.UserID, "org_id": r.OrgID, "token_hash": r.Replaces, "revoked_at": bson.M{"$exists": false},
+	}, update)
 	if mongo.IsDuplicateKeyError(err) {
-		return Device{}, ErrDuplicate
+		return ErrDuplicate
 	}
-	if !errors.Is(err, mongo.ErrNoDocuments) {
-		return Device{}, fmt.Errorf("agora device: renew %s: %w", r.ID, err)
+	if err != nil {
+		return fmt.Errorf("agora device: renew %s: %w", r.ID, err)
 	}
-	if _, err := s.devices.FindOne(ctx, owner, "renew"); err != nil {
-		return Device{}, err
+	if res.MatchedCount == 0 {
+		return ErrNotFound
 	}
-	return Device{}, ErrRevoked
+	return nil
 }
 
 func (s *MongoStore) Get(ctx context.Context, id string) (Device, error) {
@@ -175,8 +170,8 @@ func (s *MongoStore) revoke(ctx context.Context, owner bson.M, at time.Time) (in
 	return res.ModifiedCount, nil
 }
 
-func (s *MongoStore) Discard(ctx context.Context, id, userID string) error {
-	return s.devices.DeleteWhere(ctx, bson.M{"_id": id, "user_id": userID}, "discard")
+func (s *MongoStore) Discard(ctx context.Context, tokenHash string) error {
+	return s.devices.DeleteWhere(ctx, bson.M{"token_hash": tokenHash}, "discard")
 }
 
 func (s *MongoStore) DeleteByUser(ctx context.Context, userID string) (int64, error) {

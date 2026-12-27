@@ -414,9 +414,9 @@ writer pkg/server.Server.eraseAccountHoldings via ctx pkg/agora/devicetoken.Stor
 # Agora devices. The approval is bound to its starter in the callback; the
 # second PutGrant site serves a deployment without MFA records. The exchange
 # carries no session: it checks the approver's session and standing before
-# and after its write, and ends the device it wrote when they no longer hold.
-writer pkg/server.Server.endAgoraDevice via ctx pkg/agora/devicetoken.Store.Discard 1
-writer pkg/server.Server.endAgoraDevice via ctx pkg/agora/devicetoken.Store.Revoke 1
+# and after its write, and discards the new device it wrote when they no longer
+# hold.
+writer pkg/server.Server.discardAgoraDevice via ctx pkg/agora/devicetoken.Store.Discard 1
 writer pkg/server.Server.handleApproveAgoraDevice via net/http.Request.Context pkg/agora/devicetoken.Store.PutGrant 1
 writer pkg/server.Server.handleExchangeAgoraCode via net/http.Request.Context pkg/agora/devicetoken.Store.Create 1
 writer pkg/server.Server.handleExchangeAgoraCode via net/http.Request.Context pkg/agora/devicetoken.Store.Renew 1

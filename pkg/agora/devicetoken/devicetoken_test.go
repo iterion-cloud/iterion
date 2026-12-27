@@ -100,8 +100,11 @@ func runStoreSuite(t *testing.T, s Store) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r := Renewal{ID: d.ID, UserID: d.UserID, OrgID: d.OrgID, TokenHash: hash, IssuedAt: now.Add(time.Hour), Proof: Proof{TokenFloor: 4}}
-		got := must[Device](t)(s.Renew(ctx, r))
+		r := Renewal{ID: d.ID, UserID: d.UserID, OrgID: d.OrgID, Replaces: d.TokenHash, TokenHash: hash, IssuedAt: now.Add(time.Hour), Proof: Proof{TokenFloor: 4}}
+		if err := s.Renew(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		got := must[Device](t)(s.Get(ctx, d.ID))
 		if got.ID != d.ID || got.Label != d.Label || !got.CreatedAt.Equal(now) || !got.IssuedAt.Equal(r.IssuedAt) ||
 			got.TokenFloor != 4 || got.TokenRevocationFloor != 0 || got.Assurance != nil || got.ProofStamp != nil {
 			t.Fatalf("renewed %+v", got)
@@ -113,16 +116,17 @@ func runStoreSuite(t *testing.T, s Store) {
 			t.Fatalf("the new token finds %s", got.ID)
 		}
 		for name, other := range map[string]Renewal{
-			"another account":      {ID: d.ID, UserID: "x", OrgID: d.OrgID, TokenHash: "h"},
-			"another organisation": {ID: d.ID, UserID: d.UserID, OrgID: "x", TokenHash: "h"},
-			"no such device":       {ID: "x", UserID: d.UserID, OrgID: d.OrgID, TokenHash: "h"},
+			"another account":        {ID: d.ID, UserID: "x", OrgID: d.OrgID, Replaces: hash, TokenHash: "h"},
+			"another organisation":   {ID: d.ID, UserID: d.UserID, OrgID: "x", Replaces: hash, TokenHash: "h"},
+			"no such device":         {ID: "x", UserID: d.UserID, OrgID: d.OrgID, Replaces: hash, TokenHash: "h"},
+			"a token replaced since": {ID: d.ID, UserID: d.UserID, OrgID: d.OrgID, Replaces: d.TokenHash, TokenHash: "h"},
 		} {
-			if _, err := s.Renew(ctx, other); !errors.Is(err, ErrNotFound) {
+			if err := s.Renew(ctx, other); !errors.Is(err, ErrNotFound) {
 				t.Errorf("%s: %v", name, err)
 			}
 		}
 		held, _ := create(t, "renew", "o1")
-		if _, err := s.Renew(ctx, Renewal{ID: d.ID, UserID: d.UserID, OrgID: d.OrgID, TokenHash: held.TokenHash, IssuedAt: now}); !errors.Is(err, ErrDuplicate) {
+		if err := s.Renew(ctx, Renewal{ID: d.ID, UserID: d.UserID, OrgID: d.OrgID, Replaces: hash, TokenHash: held.TokenHash, IssuedAt: now}); !errors.Is(err, ErrDuplicate) {
 			t.Errorf("a hash another device holds: %v", err)
 		}
 		if got := must[Device](t)(s.Get(ctx, d.ID)); got.TokenHash != hash {
@@ -135,7 +139,7 @@ func runStoreSuite(t *testing.T, s Store) {
 		if !must[bool](t)(s.Revoke(ctx, d.ID, d.UserID, now)) {
 			t.Fatal("the first revoke did nothing")
 		}
-		if _, err := s.Renew(ctx, Renewal{ID: d.ID, UserID: d.UserID, OrgID: d.OrgID, TokenHash: "other", IssuedAt: now}); !errors.Is(err, ErrRevoked) {
+		if err := s.Renew(ctx, Renewal{ID: d.ID, UserID: d.UserID, OrgID: d.OrgID, Replaces: d.TokenHash, TokenHash: "other", IssuedAt: now}); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("renew: %v", err)
 		}
 		if got := must[Device](t)(s.Get(ctx, d.ID)); got.TokenHash != d.TokenHash {
@@ -228,14 +232,14 @@ func runStoreSuite(t *testing.T, s Store) {
 		}
 	})
 
-	t.Run("discard removes the account's own row", func(t *testing.T) {
+	t.Run("discard removes the row that holds the token", func(t *testing.T) {
 		d, _ := create(t, "discard", "o1")
-		if err := s.Discard(ctx, d.ID, "someone"); err != nil {
+		if err := s.Discard(ctx, "another"); err != nil {
 			t.Fatal(err)
 		}
 		must[Device](t)(s.Get(ctx, d.ID))
 		for range 2 {
-			if err := s.Discard(ctx, d.ID, d.UserID); err != nil {
+			if err := s.Discard(ctx, d.TokenHash); err != nil {
 				t.Fatal(err)
 			}
 		}

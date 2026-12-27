@@ -80,28 +80,25 @@ func (m *MemoryStore) Create(ctx context.Context, d Device) error {
 	return s.devices.InsertUnless(d.ID, d.snapshot(), func(o Device) bool { return o.ID == d.ID || o.TokenHash == d.TokenHash }, ErrDuplicate)
 }
 
-func (m *MemoryStore) Renew(ctx context.Context, r Renewal) (Device, error) {
+func (m *MemoryStore) Renew(ctx context.Context, r Renewal) error {
 	s, unlock, err := m.view(ctx)
 	if err != nil {
-		return Device{}, err
+		return err
 	}
 	defer unlock()
 	d, err := s.devices.Get(r.ID)
 	if err != nil {
-		return Device{}, err
+		return err
 	}
-	if d.UserID != r.UserID || d.OrgID != r.OrgID {
-		return Device{}, ErrNotFound
-	}
-	if d.RevokedAt != nil {
-		return Device{}, ErrRevoked
+	if d.UserID != r.UserID || d.OrgID != r.OrgID || d.RevokedAt != nil || d.TokenHash != r.Replaces {
+		return ErrNotFound
 	}
 	if _, err := s.devices.Find(func(o Device) bool { return o.ID != d.ID && o.TokenHash == r.TokenHash }); err == nil {
-		return Device{}, ErrDuplicate
+		return ErrDuplicate
 	}
 	d.Proof, d.TokenHash, d.IssuedAt = r.snapshot(), r.TokenHash, r.IssuedAt
 	s.devices.Put(d.ID, d)
-	return d.snapshot(), nil
+	return nil
 }
 
 func (m *MemoryStore) Get(ctx context.Context, id string) (Device, error) {
@@ -189,13 +186,13 @@ func (m *MemoryStore) revoke(match func(Device) bool, at time.Time) int64 {
 	return int64(len(rows))
 }
 
-func (m *MemoryStore) Discard(ctx context.Context, id, userID string) error {
+func (m *MemoryStore) Discard(ctx context.Context, tokenHash string) error {
 	s, unlock, err := m.view(ctx)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	s.devices.DeleteWhere(func(d Device) bool { return d.ID == id && d.UserID == userID })
+	s.devices.DeleteWhere(func(d Device) bool { return d.TokenHash == tokenHash })
 	return nil
 }
 

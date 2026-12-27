@@ -391,13 +391,13 @@ func (s *Server) handleApproveAgoraDevice(w http.ResponseWriter, r *http.Request
 	}
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	g := devicetoken.Grant{
-		DeviceID: req.DeviceID, Renews: req.DeviceID != "", UserID: id.UserID, OrgID: req.OrgID, Label: req.Label,
+		DeviceID: req.DeviceID, UserID: id.UserID, OrgID: req.OrgID, Label: req.Label,
 		Challenge: req.CodeChallenge, SessionLineage: id.SessionLineage, SessionGeneration: id.SessionGeneration,
 		CreatedAt: now, ExpiresAt: now.Add(devicetoken.GrantTTL),
 	}
 	var err error
-	if g.Renews {
-		g.Label, err = s.renewableAgoraDevice(r.Context(), g)
+	if req.DeviceID != "" {
+		g.Label, g.Replaces, err = s.renewableAgoraDevice(r.Context(), g)
 	} else {
 		g.DeviceID, err = devicetoken.NewID()
 	}
@@ -446,20 +446,21 @@ func (s *Server) handleApproveAgoraDevice(w http.ResponseWriter, r *http.Request
 	writeJSON(w, agoraApprovalView{ActID: auth.ActID(r.Context()), Code: code, ExpiresAt: g.ExpiresAt})
 }
 
-// renewableAgoraDevice answers the label of the device a renewal names, once
-// it is the account's, in that organisation, and not revoked.
-func (s *Server) renewableAgoraDevice(ctx context.Context, g devicetoken.Grant) (string, error) {
+// renewableAgoraDevice answers the label of the device a renewal names, and the
+// hash of its current token, once it is the account's, in that organisation,
+// and not revoked.
+func (s *Server) renewableAgoraDevice(ctx context.Context, g devicetoken.Grant) (label, tokenHash string, err error) {
 	d, err := s.agoraDevices.Get(ctx, g.DeviceID)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if d.UserID != g.UserID || d.OrgID != g.OrgID {
-		return "", devicetoken.ErrNotFound
+		return "", "", devicetoken.ErrNotFound
 	}
 	if d.RevokedAt != nil {
-		return "", devicetoken.ErrRevoked
+		return "", "", devicetoken.ErrRevoked
 	}
-	return d.Label, nil
+	return d.Label, d.TokenHash, nil
 }
 
 type agoraExchangeReq struct {
@@ -485,10 +486,12 @@ var errAgoraCode = errors.New("this code is unknown, expired or already used: st
 // The code is taken before anything is judged: a wrong verifier has used it
 // up. The approval is then judged as it stands now — the session it was given
 // from, the account, its membership, the organisation — and once more after
-// the row is written: a "sign out everywhere", a disable or a removal from
-// the organisation that ran in between may have revoked the account's devices
-// without seeing this one. After a refusal, or a check that did not complete,
-// nobody is shown the token, and a new device goes.
+// the row is written, on the row as it is then: a "sign out everywhere", a
+// disable or a removal from the organisation that ran in between may have
+// revoked the account's devices without seeing this one, and the owner may
+// have revoked it. After a refusal, or a check that did not complete, nobody
+// is shown the token, and a new device goes. Of two approvals of one renewal,
+// the first exchanged gives a token.
 func (s *Server) handleExchangeAgoraCode(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	var req agoraExchangeReq
@@ -519,12 +522,12 @@ func (s *Server) handleExchangeAgoraCode(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	action := "agora.device_granted"
-	if g.Renews {
+	if g.Renews() {
 		action = "agora.device_renewed"
-		d, err = s.agoraDevices.Renew(r.Context(), devicetoken.Renewal{
-			Proof: g.Proof, ID: g.DeviceID, UserID: g.UserID, OrgID: g.OrgID, TokenHash: hash, IssuedAt: now,
+		err = s.agoraDevices.Renew(r.Context(), devicetoken.Renewal{
+			Proof: g.Proof, ID: g.DeviceID, UserID: g.UserID, OrgID: g.OrgID, Replaces: g.Replaces, TokenHash: hash, IssuedAt: now,
 		})
-		if errors.Is(err, devicetoken.ErrRevoked) || errors.Is(err, devicetoken.ErrNotFound) {
+		if errors.Is(err, devicetoken.ErrNotFound) {
 			err = errAgoraCode
 		}
 	} else {
@@ -534,9 +537,15 @@ func (s *Server) handleExchangeAgoraCode(w http.ResponseWriter, r *http.Request)
 		s.agoraExchangeError(w, r, err)
 		return
 	}
-	if err := s.agoraApprovalStands(r.Context(), g, d); err != nil {
-		if rerr := s.discardAgoraDevice(r.Context(), g); rerr != nil {
-			err = fmt.Errorf("discard the device %s whose approval no longer stands: %w (refusal: %v)", d.ID, rerr, err)
+	d, err = s.agoraDevices.GetByTokenHash(r.Context(), hash)
+	if errors.Is(err, devicetoken.ErrNotFound) {
+		err = errAgoraCode
+	} else if err == nil {
+		err = s.agoraApprovalStands(r.Context(), g, d)
+	}
+	if err != nil {
+		if rerr := s.discardAgoraDevice(r.Context(), g, hash); rerr != nil {
+			err = fmt.Errorf("discard the device %s whose approval no longer stands: %w (refusal: %v)", g.DeviceID, rerr, err)
 		}
 		s.agoraExchangeError(w, r, err)
 		return
@@ -552,13 +561,13 @@ func (s *Server) handleExchangeAgoraCode(w http.ResponseWriter, r *http.Request)
 // is. Its row was there all along for whatever ends the account's access, and
 // what refused this approval may leave the device alone: its owner renews it
 // again.
-func (s *Server) discardAgoraDevice(ctx context.Context, g devicetoken.Grant) error {
-	if g.Renews {
+func (s *Server) discardAgoraDevice(ctx context.Context, g devicetoken.Grant, tokenHash string) error {
+	if g.Renews() {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), grantCompensationTimeout)
 	defer cancel()
-	return s.agoraDevices.Discard(ctx, g.DeviceID, g.UserID)
+	return s.agoraDevices.Discard(ctx, tokenHash)
 }
 
 // agoraApprovalStands asks whether the approval g still gives device d: the

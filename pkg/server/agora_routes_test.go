@@ -783,8 +783,7 @@ func TestAgoraRenewalKeepsTheDevice(t *testing.T) {
 }
 
 // A renewal refused after its write shows no token and leaves the device to be
-// renewed again, by an approval that is already there too: only what ends a
-// device revokes it for good.
+// renewed again: only what ends a device revokes it for good.
 func TestAgoraRefusedRenewalLeavesTheDeviceMemoryAndMongo(t *testing.T) {
 	backends := newAgoraBackends(t)
 	for name, event := range map[string]func(*agoraFixture, context.CancelFunc){
@@ -826,24 +825,206 @@ func TestAgoraRefusedRenewalLeavesTheDeviceMemoryAndMongo(t *testing.T) {
 			})
 		})
 	}
+}
 
-	// Another renewal of the same device went through in between.
-	f := newAgoraFixture(t, agoraMemory(true))
-	device := f.grant().Device
-	one, two := f.approve(device), f.approve(device)
-	ctx, hangUp := context.WithCancel(t.Context())
-	defer hangUp()
-	var second agoraExchangeView
-	run := func() {
-		second = agoraDecode[agoraExchangeView](t, f.redeem(two), http.StatusCreated)
-		hangUp()
+// Every exchange, of a new device and of a renewal, with up to two events
+// between its steps. Whatever the order: a token that was shown works until
+// something ends the device or a later approval replaces it, nothing that was
+// ended comes back, and a device that nothing ended can be renewed.
+func TestAgoraExchangeInEveryOrder(t *testing.T) {
+	f := newAgoraFixture(t, agoraMemory(false))
+	member := "/api/admin/users/" + f.member.User.ID
+	send := func(bearer, method, path, body string, edit ...func(*http.Request)) {
+		if w := f.call(bearer, method, path, body, edit...); w.Code >= 300 {
+			t.Fatalf("%s %s: %d %s", method, path, w.Code, w.Body)
+		}
 	}
-	f.devices.after.Store(&run)
-	body := fmt.Sprintf(`{"code":%q,"code_verifier":%q}`, one.code, one.verifier)
-	if w := f.call("", "POST", agoraExchange, body, func(r *http.Request) { *r = *r.WithContext(ctx) }); w.Code < 400 {
-		t.Fatalf("the first exchange answered %d", w.Code)
+	// One history: the device, once there is one, an approval given before the
+	// one that is followed, the tokens in the order they were shown, whether
+	// something ended the device, and whether the approval that is followed no
+	// longer counts.
+	var (
+		device      string
+		earlier     *agoraPending
+		shown       []string
+		ended, void bool
+		hangUp      context.CancelFunc
+	)
+	exchange := func(p agoraPending) bool {
+		w := f.redeem(p)
+		if w.Code == http.StatusCreated {
+			shown, void = append(shown, agoraDecode[agoraExchangeView](t, w, http.StatusCreated).Token), true
+		}
+		return w.Code == http.StatusCreated
 	}
-	f.alive(second.Token)
+	// find names a new device as its owner's page does.
+	find := func() bool {
+		if device == "" {
+			for _, d := range agoraDecode[agoraDevicesView](t, f.call(f.member.AccessToken, "GET", agoraDevicesPath, ""), http.StatusOK).Devices {
+				device = d.ID
+			}
+		}
+		return device != ""
+	}
+	renew := func() bool {
+		if !find() {
+			return false
+		}
+		verifier, challenge := agoraPair()
+		w := f.call(f.member.AccessToken, "POST", agoraDevicesPath, f.approval(challenge, device))
+		return w.Code == http.StatusCreated && exchange(agoraPending{agoraDecode[agoraApprovalView](t, w, http.StatusCreated).Code, verifier})
+	}
+	// end says that the devices there are, and every approval, count no more.
+	end := func() { ended, void = ended || find(), true }
+	type event struct {
+		name string
+		run  func()
+	}
+	const away = "out of the organisation for a while"
+	events := []event{
+		{"approved and renewed", func() { renew() }},
+		{"renewed by an earlier approval", func() {
+			if earlier != nil {
+				exchange(*earlier)
+				earlier = nil
+			}
+		}},
+		{"revoked by its owner", func() {
+			if find() {
+				send(f.member.AccessToken, "DELETE", agoraDevicesPath+"/"+device, "")
+				ended, void = true, true
+			}
+		}},
+		{"signed out of one session", func() {
+			refresh := f.member.RefreshToken
+			f.member, void = f.login(f.memberEmail), true
+			send("", "POST", "/api/auth/logout", "", func(r *http.Request) {
+				for _, name := range []string{refreshCookieName, hostCookiePrefix + refreshCookieName} {
+					r.AddCookie(&http.Cookie{Name: name, Value: refresh})
+				}
+			})
+		}},
+		{"signed out everywhere", func() {
+			end()
+			send(f.member.AccessToken, "POST", "/api/me/sessions/revoke-all", "")
+			f.member = f.login(f.memberEmail)
+		}},
+		{"disabled for a while", func() {
+			end()
+			send(f.admin.AccessToken, "PATCH", member, `{"status":"disabled"}`)
+			send(f.admin.AccessToken, "PATCH", member, `{"status":"active"}`)
+			f.member = f.login(f.memberEmail)
+		}},
+		{away, func() {
+			end()
+			send(f.admin.AccessToken, "DELETE", "/api/orgs/"+f.org+"/members/"+f.member.User.ID, "")
+			seedOrgRow(t, f.s, f.member.User.ID, f.org, identity.OrgRoleMember)
+		}},
+		{"Agora turned off", func() { f.openOrg(false); void = true }},
+		{"the client hung up", func() { hangUp(); void = true }},
+	}
+	const approved, before, after = 0, 1, 2
+	works := func(token string) bool { return f.call(token, "GET", agoraVersions, "").Code == http.StatusOK }
+
+	history := func(name string, renewal bool, at map[int]event) {
+		device, earlier, shown, ended, void = "", nil, nil, false, false
+		_, err := f.devices.DeleteByUser(t.Context(), f.member.User.ID)
+		agoraCheck(t, err)
+		if renewal {
+			first := f.grant()
+			device, shown = first.Device, []string{first.Token}
+			p := f.approve(device)
+			earlier = &p
+		}
+		pending := f.approve(device)
+		var ctx context.Context
+		ctx, hangUp = context.WithCancel(t.Context())
+		defer hangUp()
+		happens := func(point int) {
+			if e, ok := at[point]; ok {
+				e.run()
+			}
+		}
+		// An event can be an exchange too: it runs with no hook left.
+		last := func() { happens(after) }
+		first := func() { happens(before); f.devices.after.Store(&last) }
+		happens(approved)
+		f.devices.before.Store(&first)
+		body := fmt.Sprintf(`{"code":%q,"code_verifier":%q}`, pending.code, pending.verifier)
+		w := f.call("", "POST", agoraExchange, body, func(r *http.Request) { *r = *r.WithContext(ctx) })
+		f.devices.before.Store(nil)
+		f.devices.after.Store(nil)
+		f.openOrg(true)
+		// Someone who leaves the organisation and is back between the check and
+		// the write of a new device leaves no trace of it: the membership has no
+		// identifier of its own yet (#4729).
+		unseen := !renewal && at[before].name == away
+		if answered := w.Code == http.StatusCreated; answered == void && !unseen {
+			t.Errorf("%s: answered %d %q", name, w.Code, agoraErrorCode(w))
+		}
+
+		// A refused exchange can have replaced the token, with one that nobody
+		// was shown.
+		wrote := false
+		if w.Code == http.StatusCreated {
+			token := agoraDecode[agoraExchangeView](t, w, http.StatusCreated).Token
+			if !works(token) {
+				t.Errorf("%s: the answer gives a dead token", name)
+			}
+			shown = append(shown, token)
+		} else {
+			if strings.Contains(w.Body.String(), devicetoken.TokenPrefix) {
+				t.Errorf("%s: a refusal shows a token", name)
+			}
+			rows, err := f.devices.ListByUser(t.Context(), f.member.User.ID)
+			agoraCheck(t, err)
+			for _, d := range rows {
+				wrote = !slices.ContainsFunc(shown, func(token string) bool { return devicetoken.VerifyToken(token, d.TokenHash) })
+			}
+			if wrote && !renewal {
+				t.Errorf("%s: the row of a device nobody has seen is left", name)
+			}
+		}
+		for i, token := range shown {
+			// The approval of this exchange is older than any other renewal:
+			// it can only replace the token there was before them.
+			want := !ended && i == len(shown)-1 && (i > 0 || !wrote)
+			if works(token) != want {
+				t.Errorf("%s: token %d of %d works: %v", name, i+1, len(shown), !want)
+			}
+		}
+		if device != "" {
+			if _, left := f.row(device); left && renew() == ended {
+				t.Errorf("%s: renewed afterwards: %v", name, !ended)
+			}
+		}
+	}
+
+	histories := 0
+	run := func(renewal bool, at map[int]event) {
+		histories++
+		name := fmt.Sprintf("renewal %v", renewal)
+		for point, when := range []string{"once approved", "before the write", "after the write"} {
+			if e, ok := at[point]; ok {
+				name += ", " + when + ": " + e.name
+			}
+		}
+		history(name, renewal, at)
+	}
+	for _, renewal := range []bool{true, false} {
+		run(renewal, nil)
+		for point := range 3 {
+			for _, e := range events {
+				run(renewal, map[int]event{point: e})
+				for next := point + 1; next < 3; next++ {
+					for _, then := range events {
+						run(renewal, map[int]event{point: e, next: then})
+					}
+				}
+			}
+		}
+	}
+	t.Logf("%d histories", histories)
 }
 
 // The owner's page: the devices, their last use, and the organisations that

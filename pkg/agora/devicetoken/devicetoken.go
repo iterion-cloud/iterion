@@ -119,10 +119,12 @@ type Grant struct {
 	Proof `bson:",inline"`
 
 	CodeHash string `bson:"_id"`
-	// DeviceID is the device the exchange creates or, with Renews, the one
-	// whose token it replaces.
+	// DeviceID is the device the exchange creates or, with Replaces, the one
+	// it renews. Replaces is the hash of the token that device had when the
+	// renewal was approved: once another exchange has replaced it, this
+	// approval gives nothing.
 	DeviceID string `bson:"device_id"`
-	Renews   bool   `bson:"renews,omitempty"`
+	Replaces string `bson:"replaces,omitempty"`
 	UserID   string `bson:"user_id"`
 	OrgID    string `bson:"org_id"`
 	Label    string `bson:"label"`
@@ -134,6 +136,9 @@ type Grant struct {
 	CreatedAt         time.Time `bson:"created_at"`
 	ExpiresAt         time.Time `bson:"expires_at"`
 }
+
+// Renews tells a renewal from the approval of a new device.
+func (g Grant) Renews() bool { return g.Replaces != "" }
 
 func (g Grant) snapshot() Grant {
 	g.Proof = g.Proof.snapshot()
@@ -152,10 +157,11 @@ type Store interface {
 	TakeGrant(ctx context.Context, codeHash string, now time.Time) (Grant, error)
 
 	Create(ctx context.Context, d Device) error
-	// Renew replaces the token on a live row of the same account and
-	// organisation. ErrRevoked for a revoked device, ErrDuplicate for a hash
-	// another device holds.
-	Renew(ctx context.Context, r Renewal) (Device, error)
+	// Renew replaces the token r.Replaces on a live row of the same account
+	// and organisation. ErrNotFound when no such row holds that token: the
+	// device is revoked, or was renewed since. ErrDuplicate for a hash another
+	// device holds.
+	Renew(ctx context.Context, r Renewal) error
 	Get(ctx context.Context, id string) (Device, error)
 	GetByTokenHash(ctx context.Context, hash string) (Device, error)
 	ListByUser(ctx context.Context, userID string) ([]Device, error)
@@ -163,9 +169,9 @@ type Store interface {
 	// a device already revoked keeps its first instant. ErrNotFound for a
 	// device that is not the account's.
 	Revoke(ctx context.Context, id, userID string, at time.Time) (bool, error)
-	// Discard removes the row of a device whose token nobody received.
-	// Removing nothing is not an error.
-	Discard(ctx context.Context, id, userID string) error
+	// Discard removes the row that holds a token nobody received. Removing
+	// nothing is not an error.
+	Discard(ctx context.Context, tokenHash string) error
 	// DeleteByUser removes every row of an erased account, revoked devices
 	// and pending approvals included, and answers how many devices went.
 	DeleteByUser(ctx context.Context, userID string) (int64, error)
@@ -178,8 +184,9 @@ type Store interface {
 type Renewal struct {
 	Proof
 	ID, UserID, OrgID string
-	TokenHash         string
-	IssuedAt          time.Time
+	// Replaces is the hash of the token this one takes the place of.
+	Replaces, TokenHash string
+	IssuedAt            time.Time
 }
 
 // NewID draws a device identifier: 16 random bytes in 32 lower-case
