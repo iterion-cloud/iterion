@@ -215,6 +215,13 @@ type Requirements struct {
 	// on a Mongo store, at census, apply and resume; the step refuses a Mongo
 	// census with no reader bound. A filesystem store has no queue.
 	QueueDrain bool `json:"queue_drain,omitempty"`
+	// BucketScan declares that the step's census lists the object-storage
+	// bucket through Source.Bucket. `iterion migrate epoch` binds the
+	// bucket's read-only lister (Handles.WithBucket) for such a step on a
+	// Mongo store, at census, apply and resume, or records that the
+	// configuration names no bucket (Handles.WithoutBucket); the step refuses
+	// a Mongo census with neither. A filesystem store has no bucket.
+	BucketScan bool `json:"bucket_scan,omitempty"`
 }
 
 // Abortable is a Step whose apply writes nothing beyond its own ledger
@@ -290,8 +297,8 @@ const (
 
 // Source is the read-only view Census and Verify receive. Exactly one of FS
 // and Mongo is set, the one of the runner's backend. None carries a write
-// path: FS opens every file read-only, Mongo refuses any write and Queue
-// lists and reads streams.
+// path: FS opens every file read-only, Mongo refuses any write, Queue lists
+// and reads streams and Bucket lists keys.
 type Source struct {
 	Backend Backend
 	// FS is the store root as a read-only file system confined to it.
@@ -302,6 +309,27 @@ type Source struct {
 	// declares Requirements.QueueDrain (Handles.WithQueue); nil when none is
 	// bound.
 	Queue QueueReader
+	// Bucket lists the keys of the object-storage bucket, for a step that
+	// declares Requirements.BucketScan (Handles.WithBucket); nil when none is
+	// bound.
+	Bucket BucketReader
+	// NoBucket says why the configuration names no object-storage bucket
+	// (Handles.WithoutBucket): there is none to list. Empty when a lister is
+	// bound, and when nothing is.
+	NoBucket string
+}
+
+// BucketReader is the read-only view of the object-storage bucket
+// (Source.Bucket): it lists keys, and reads, writes or deletes no object.
+// The S3 blob client implements it (blob.PrefixLister).
+type BucketReader interface {
+	// Bucket names the bucket for a census's report and fingerprint: where
+	// it is and its name, never a credential.
+	Bucket() string
+	// ListPrefix returns the first keys under prefix, in the order the
+	// bucket lists them, at most limit (positive), and whether more keys
+	// follow them.
+	ListPrefix(ctx context.Context, prefix string, limit int) (keys []string, more bool, err error)
 }
 
 // QueueStream is one stream of the queue as a census reads it: a run stream
@@ -347,7 +375,8 @@ type Target struct {
 	Sealer secrets.KeyedSealer
 	// Source is the read-only view Census receives (Handles.Source), for an
 	// apply that takes its census again before it decides: a census-bound
-	// step's ApplyCensused reads the store, and the queue, through it.
+	// step's ApplyCensused reads the store, the queue and the bucket through
+	// it.
 	Source Source
 }
 
@@ -411,6 +440,22 @@ func (h *Handles) WithSealer(sealer secrets.KeyedSealer) *Handles {
 // census-bound apply read it through Source.Queue. It returns h.
 func (h *Handles) WithQueue(q QueueReader) *Handles {
 	h.source.Queue = q
+	return h
+}
+
+// WithBucket binds the object-storage bucket's read-only lister: Census,
+// Verify and a census-bound apply list it through Source.Bucket. It clears
+// what WithoutBucket recorded, and returns h.
+func (h *Handles) WithBucket(b BucketReader) *Handles {
+	h.source.Bucket, h.source.NoBucket = b, ""
+	return h
+}
+
+// WithoutBucket records that the configuration names no object-storage
+// bucket, and why (Source.NoBucket), unbinding any lister WithBucket bound.
+// It returns h.
+func (h *Handles) WithoutBucket(reason string) *Handles {
+	h.source.Bucket, h.source.NoBucket = nil, reason
 	return h
 }
 
