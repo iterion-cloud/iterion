@@ -1,9 +1,11 @@
 package runtime
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 )
 
@@ -28,10 +30,12 @@ const spendRefusedHint = "a node declared, or its provider reported, a spend no 
 // failClaimedApproval, the approval claim's own), the pause writers (doPause,
 // through the claim's own writer on an approval claim, and
 // pauseOperatorWithCheckpoint, the operator, daily-cap and budget-cap
-// pauses), the drain and timeout teardown (handleContextDoneWithDetail), the
-// trunk's continuation and exits (execLoop), the recovery dispatch, a
-// re-invocation with answers, a fan-out settling its branches (execFanOut,
-// execFanOutEach, execLLMRouterMulti) and a branch going on to its next node.
+// pauses), the drain and timeout teardown (handleContextDoneWithDetail) and
+// the resume's own stop writer (recordResumeStop, through the run state the
+// resume arm carries), the trunk's continuation and exits (execLoop), the
+// recovery dispatch, a re-invocation with answers, a fan-out settling its
+// branches (execFanOut, execFanOutEach, execLLMRouterMulti) and a branch
+// going on to its next node.
 // One writer records after the run state is gone — a child resource restore
 // that failed once the run ended (recordResourceRestoreFailure) — and reads
 // the verdict off the run's end instead (restoreKeepsRefusal): it keeps a
@@ -40,12 +44,13 @@ const spendRefusedHint = "a node declared, or its provider reported, a spend no 
 // A resume reads no latch from its checkpoint: none carries one. A spend
 // counter a checkpoint holds that no booking could have written is refused
 // when the resume restores it (restoreBudgetAccounting), and the resume's
-// first transition ends the run on it; the budget preflight before the
-// restore reads the counters the same way (resumeBudget), so it judges no cap
-// on a checkpoint that holds such a counter, whatever its other counters
-// read. Under the accounting carrier, the preparation before the claim
-// (prepareCorrectionAccounting) reads them the same way too, and leaves such
-// a counter to the restore's refusal.
+// first transition ends the run on it — a drain or the deadline that stops
+// the resume before that transition too (recordResumeStop); the budget
+// preflight before the restore reads the counters the same way
+// (resumeBudget), so it judges no cap on a checkpoint that holds such a
+// counter, whatever its other counters read. Under the accounting carrier,
+// the preparation before the claim (prepareCorrectionAccounting) reads them
+// the same way too, and leaves such a counter to the restore's refusal.
 //
 // Nothing of it rides a checkpoint: every writer of a checkpoint the run
 // goes on from — a pause, an interruption, a timeout — reads the latch first
@@ -172,6 +177,104 @@ func (rs *runState) withSpendRefusal(nodeID string, failure error) error {
 	}
 	return &stop
 }
+
+// refusalOutranksStop reports whether a stop of the run's context, ended
+// with ctxErr and cause, ends the run on a latched refusal instead of the
+// park it would leave for a resume. A drain and the deadline park the run
+// for a resume to go on from — a redelivery, an auto-resume — so they end on
+// the refusal, which no resume may pass; so does a branch cancel the fan-out
+// sends (errFanOutCancelledBranches), which is the engine's, not an
+// operator's. An operator's cancel stays theirs: the run ends cancelled. The
+// context-stop writers decide by it: the node loop's
+// (handleContextDoneWithDetail) and the resume's (recordResumeStop).
+func refusalOutranksStop(ctxErr, cause error) bool {
+	operatorCancel := errors.Is(ctxErr, context.Canceled) && !errors.Is(cause, ErrRunInterrupted) && !errors.Is(cause, errFanOutCancelledBranches)
+	return !operatorCancel
+}
+
+// resumeArmResult carries an error a resume arm returns once it built its
+// run state to the resume's stop writer (recordResumeStop): the run state —
+// the refusal latch it reads, and the node the arm stood at — travels with
+// the result. Error and Unwrap are the arm's own error's: every other reader
+// sees that error unchanged.
+type resumeArmResult struct {
+	err    error
+	owner  *runState
+	nodeID string
+}
+
+func (r *resumeArmResult) Error() string { return r.err.Error() }
+func (r *resumeArmResult) Unwrap() error { return r.err }
+
+// carryRunState is what a resume arm returns for err once rs exists, the run
+// standing at nodeID: err with rs carried along (resumeArmResult); nil passes
+// unchanged. A stop one of rs's own writers settled (settledBy) travels with
+// rs too: a settled writer whose write failed — the node loop's refusal
+// write met a store outage — recorded nothing, and the stop writer's
+// compare-and-set from `running` declines over any end a writer did record.
+func carryRunState(rs *runState, nodeID string, err error) error {
+	if err == nil || rs == nil {
+		return err
+	}
+	return &resumeArmResult{err: err, owner: rs, nodeID: nodeID}
+}
+
+// splitArmResult parts what a resume arm returned into the run state it
+// carried (carryRunState), nil when none, and the error the resume hands
+// back: the arm's own, so no run state outlives the resume. A carrier another
+// step wrapped — the pause handoff's park joins the arm's error with its own
+// — stays inside that step's error, where it reads as the arm's error.
+func splitArmResult(err error) (*resumeArmResult, error) {
+	if outer, ok := err.(*resumeArmResult); ok {
+		return outer, outer.err
+	}
+	var arm *resumeArmResult
+	if errors.As(err, &arm) {
+		return arm, err
+	}
+	return nil, err
+}
+
+// resumeStopRefusal is the refusal a stop that reached a resume after its
+// claim ends the run on: the arm's error, carried with its run state
+// (carryRunState), read through withSpendRefusal at the node the arm stood
+// at — the refusal the run state latched, or the arm's error itself when it
+// already carries SPEND_REFUSED. Its message is stopped — what the stop alone
+// would record — followed by the latched refusal's, or stopped alone when the
+// arm's error carries the refusal, whose words stopped already holds. nil
+// when the arm carried no run state, when neither the latch nor the arm's
+// error holds a SPEND_REFUSED refusal, and when the arm's error records
+// another code: an undecided remote effect outranks the refusal
+// (recordedCode).
+func resumeStopRefusal(arm *resumeArmResult, stopped string) *RuntimeError {
+	if arm == nil {
+		return nil
+	}
+	failure := arm.owner.withSpendRefusal(arm.nodeID, &resumeStopFailure{text: stopped, err: arm.err})
+	var rt *RuntimeError
+	if !errors.As(failure, &rt) || recordedCode(rt, failure) != ErrCodeSpendRefused {
+		return nil
+	}
+	stop := *rt
+	stop.NodeID = arm.nodeID
+	if !strings.HasPrefix(stop.Message, stopped) {
+		// The arm's own error carries the refusal, whose words stopped
+		// already holds.
+		stop.Message = stopped
+	}
+	return &stop
+}
+
+// resumeStopFailure is a resume arm's error as its stop reads on the run's
+// record: text, with the error itself underneath, so an undecided effect or
+// a refusal it carries is still found.
+type resumeStopFailure struct {
+	text string
+	err  error
+}
+
+func (f *resumeStopFailure) Error() string { return f.text }
+func (f *resumeStopFailure) Unwrap() error { return f.err }
 
 // settleSpendRefusal ends the run on a latched refusal when the run leaves
 // with an error no writer settled — a refusal a booking door returned raw, a
