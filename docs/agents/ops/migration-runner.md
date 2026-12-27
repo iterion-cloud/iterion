@@ -9,11 +9,12 @@ is `Boot`. An empty or missing ledger passes.
 | Step | Store | Changes |
 |---|---|---|
 | `bot-sources-dsl-v8` | Mongo | bot sources via `iterion fix --to v8` ([report](../../migrations/v8.md#stored-bot-sources-in-iterioncloud)) |
-| `password-hash-sealing` | Mongo | every bare password hash, sealed (a capability, not `Boot`: [rollout](../../cloud-admin.md#2-required-secrets-at-boot)) |
+| `password-hash-sealing` | Mongo | every bare password hash, sealed while servers run (a capability, not `Boot`: [rollout, drain order](../../cloud-admin.md#2-required-secrets-at-boot)) |
 | `pair-order` | Mongo | routing pairs, codex → claw (see package docs) |
 | `mfa-records-armed` | Mongo | [Rollout](../../cloud-admin-guide.md#delivery-and-activation-of-second-factors) and first-claim snapshot |
 | `mfa-enforcement-armed` | Mongo | [Activation](../../cloud-admin-guide.md#activate-mfa-policy-enforcement) after records |
 | `mfa-step-up-armed` | Mongo | [Action step-ups](../../cloud-admin-guide.md#activate-action-step-ups) after enforcement |
+| `exact-births` | both | none: the flip, `iterion_exact` build only ([step](../engine/exact-fleet-barrier.md#the-exact-births-step)) |
 
 ## The step contract
 
@@ -24,7 +25,7 @@ A step implements `migrate.Step`:
 | `Census` | `Source`, read-only | fingerprint of the snapshot read + count of records to change; writes nothing |
 | `Apply` | `Target`, writable; `expected` | refuses (`CountMismatchError`) when the live count is not `expected`; idempotent |
 | `Verify` | `Source`, read-only | records still to change; 0 = done |
-| `Requirements` | — | compiled capabilities `Apply` needs; `Boot` = the floor waits for it; `FleetEmpty` = an empty fleet registry at census and claims ([rule](../engine/exact-fleet-barrier.md#composition-the-census-wants-an-empty-registry)) |
+| `Requirements` | — | compiled capabilities `Apply` needs; `Boot` = the floor waits for it; `FleetEmpty` = an empty fleet registry at census and claims ([rule](../engine/exact-fleet-barrier.md#composition-the-census-wants-an-empty-registry)); `QueueDrain` = reads the queue |
 | `AppliesTo` (`Scoped`, optional) | `Backend` | false + why: reported `not-applicable`, nothing run or recorded |
 | `PreApply` (optional) | `Target` | before the apply's swap; a refusal leaves ledger and records as they were |
 | `Abortable` (optional) | — | the apply writes only the ledger: [`--abort`](#abort) may remove its entry |
@@ -33,8 +34,8 @@ The read-only `Source` carries an `fs.FS` confined to the store root or a
 `ReadDB` exposing reads only, refusing an aggregation ending in
 `$out`/`$merge` (`ErrReadOnly`); reaching around it is a review defect.
 Fingerprint with `migrate.NewFingerprint` over the records in a stable order.
-A new handle a step needs (fleet registry, queue, blob) is a new field of
-`Source`/`Target`, wired by the CLI.
+Handles a step needs (fleet registry, queue, blob) are `Source`/`Target`
+fields the CLI wires.
 
 ## What the runner guarantees
 
@@ -67,8 +68,8 @@ A new handle a step needs (fleet registry, queue, blob) is a new field of
 - `--verify` records only on an `applied` step; on a `censused` or
   `applying` one it reports the remaining count, `pending`, and records
   nothing, so it can watch an `--apply`. A
-  verify recorded while `--apply` replays an `applied` step makes the
-  replay fail (`ErrLedgerConflict`); rerun `--apply`.
+  verify recorded while `--apply` replays an `applied` step fails the
+  replay (`ErrLedgerConflict`); rerun it.
 
 ## The ledger — two twins, one contract
 
@@ -130,12 +131,9 @@ buckets a refused process has already ensured.
 Servers recheck the floor on joining the fleet and poll explicit arms.
 Run `--apply` only once the previous generation is drained — no fleet
 registry member runs a binary that does not know the step. `iterion migrate
-to-cloud` and `iterion migrate orgs` write records into the cloud store
+to-cloud` and `iterion migrate orgs` write into the cloud store
 without checking the floor: run them with a binary that knows every step
 the ledger records.
-
-`password-hash-sealing` applies while servers run: the v8 drain's order is
-in [cloud-admin.md §2](../../cloud-admin.md#2-required-secrets-at-boot).
 
 **Escape hatch:** `--skip-migration-floor`, one flag per process (`iterion
 server`, `iterion runner`), boots it anyway, logging each
@@ -174,8 +172,8 @@ what it counts changes.
 
 ### Runbook: at T-weeks, T-7, T-1 and in the window
 
-Operator steps, against prod only on the operator's go; time the census on
-the R1 restored dump first, since it reads every run-keyed collection.
+Operator steps, on prod only at the operator's go; time the census on the
+R1 restored dump first: it reads every run-keyed collection.
 
 1. **Drift.** The cluster runs what GitOps holds: the generation check of
    [sync liveness](../../cloud-deployment.md#verifying-that-an-infra-apps-push-landed-argocd-sync-liveness),
