@@ -4329,15 +4329,20 @@ func (p *Publisher) SubmitLaunch(ctx context.Context, runID string, spec runview
 	}
 	if prior != nil {
 		// Completing: the same row at the version read, created when it was,
-		// queued now under the next marker after the first attempt's
+		// queued now. A legacy completion's whole-document save writes the
+		// marker minted here, the next one after the first attempt's
 		// (store.NextQueuedAt), never in a millisecond that attempt's marker
-		// occupies: Mongo keeps the millisecond. The new queued_at is what
-		// retires the first attempt: a runner claims a queued run only for a
-		// delivery published at or after its queued_at
-		// (ClaimQueuedRunIfAttempt), so a first publication that did land can
-		// no longer claim it, and the first attempt's rollback, which ends the
-		// run only at its own marker, leaves this attempt's run alone. The
-		// attempt is the submission's, as for a birth.
+		// occupies: Mongo keeps the millisecond. An Exact completion's marker
+		// is the store's own mint at its clock (store.LaunchCompletionOf),
+		// with no floor on the first attempt's: on a clock behind that marker
+		// it falls in the marker's millisecond or before it. The new
+		// queued_at is what retires the first attempt: a runner claims a
+		// queued run only for a delivery published at or after its queued_at
+		// (ClaimQueuedRunIfAttempt), so a first publication stamped before it
+		// can no longer claim it; and the first attempt's rollback ends the
+		// run only at that attempt's own marker (FailRunAtLaunchIfAttempt),
+		// which Mongo reads in an Exact completion minted in that
+		// millisecond too. The attempt is the submission's, as for a birth.
 		r.CASVersion = prior.run.CASVersion
 		r.CreatedAt = prior.run.CreatedAt
 		queued := store.NextQueuedAt(now, prior.run.QueuedAt)
@@ -4612,14 +4617,23 @@ func (p *Publisher) SubmitLaunch(ctx context.Context, runID string, spec runview
 			return
 		}
 		if !persisted {
-			// A birth's admission reserved for a run no one persisted: its
-			// slots go back. A completion's admission re-admitted in place
-			// the entries the run it completes holds
-			// (store.CredSlotStore.ReserveCredSlot), and that run stands as
-			// its own attempt wrote it, queued, its message possibly claimed:
-			// the entries stay with it, and the reconcile frees them once it
-			// stops spending (store.CredSlotHolderStale) — at once for an
-			// entry on a key it never spent.
+			// A birth's admission reserved for a run this launch did not
+			// persist: its slots go back, each by the entry it wrote. A
+			// completion's admission re-admitted in place the entries the run
+			// it completes holds (store.CredSlotStore.ReserveCredSlot), and
+			// that run stands as its own attempt wrote it, queued, its message
+			// possibly claimed: the entries stay with it, and the reconcile
+			// frees them once it stops spending (store.CredSlotHolderStale) —
+			// at once for an entry on a key it never spent. They carry this
+			// admission's identity, not the one the first attempt's message
+			// holds: the first delivery of the queued run executes it (a
+			// runner proves no place on a queued run, which its publication's
+			// admission decided), but a redelivery of that message onto the
+			// run, parked since, no longer re-asserts them (ReassertCredSlot)
+			// and parks it on CRED_SLOT_WAIT for its retry. An admission that
+			// fails on a later key gives back, itself, the entries it
+			// re-admitted before that key (admitCredSlots), and the run no
+			// longer holds those.
 			if prior == nil {
 				p.releaseCredSlots(ctx, runID, heldSlots)
 			}

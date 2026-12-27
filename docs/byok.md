@@ -251,11 +251,18 @@ while that row was still its own attempt (its status and its `queued_at`
 marker) — and it names the entry its own admission wrote, like the
 eviction: a resume of the same run that re-admitted it before that undo ran
 keeps its slot. The next submission of a key whose run its first attempt
-persisted and never handed on completes that run as a new attempt under a
-later marker, re-admitting the run's entries in place: if the completion
-fails before it persists, the entries stay with the run that holds them;
-if the first attempt's publish fails after the completion, its rollback
-ends nothing and gives nothing back. A publish can report
+persisted and never handed on completes that run as a new attempt under
+its own marker — the next one after the first attempt's for a legacy run,
+the store's clock as it reads it for an Exact run — re-admitting the run's
+entries in place. If the completion fails before it persists, the entries
+stay with the run that holds them, under the completion's admission: the
+first delivery of the queued run executes it, but a redelivery of the first
+attempt's message onto the run, parked since, no longer proves them and
+parks it on `CRED_SLOT_WAIT` for its retry; and an admission that fails on
+a later key gives back the entries it re-admitted before that key. If the
+first attempt's publish fails after the completion, its rollback ends
+nothing and gives nothing back, unless Mongo, which keeps the millisecond,
+reads an Exact completion's marker in the first attempt's. A publish can report
 an error after its message landed: the slot then stays, the rollback leaves
 a row a runner already claimed to that runner, and the reconcile frees the
 slot once the run stops spending. Because the reconcile reads the stamp, a

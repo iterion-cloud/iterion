@@ -61,7 +61,7 @@ func FailRunAtLaunchIf(ctx context.Context, s RunStore, runID, cause string, exp
 // marker this launch persisted, in one compare-and-set
 // (LaunchAttemptFailer.FailLaunchAttempt), and reports whether it was. The
 // next submission of a key completes the run its first attempt persisted, as
-// a new attempt queued under a later marker, and publishes it: the first
+// a new attempt queued under its own marker, and publishes it: the first
 // attempt's rollback, judged on the status alone, would end the run the
 // second attempt handed on. The timeline is written only with the transition.
 // A store that hosts no attempt-conditioned write is refused, named: the

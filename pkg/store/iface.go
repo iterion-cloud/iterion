@@ -559,8 +559,10 @@ type LaunchAttemptFailer interface {
 	// precision the store keeps: a store's own mint may carry its clock
 	// below the millisecond, and the launch that persisted it still ends its
 	// run. A store that keeps the millisecond (Mongo) tells apart only
-	// attempts minted in different milliseconds, which NextQueuedAt
-	// guarantees an attempt minted after another.
+	// attempts minted in different milliseconds: an attempt minted by
+	// NextQueuedAt after another always is, while LaunchCompletionOf mints
+	// an Exact completion at the store's clock with no floor on the marker
+	// it supersedes.
 	FailLaunchAttempt(ctx context.Context, id string, queuedAt time.Time, runErr string, from []RunStatus) (changed bool, err error)
 }
 
