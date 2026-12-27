@@ -97,7 +97,10 @@ type IDProof struct {
 	// ExchangeHTTPS says the document the exchange used advertises https
 	// authorization, token and userinfo endpoints. For the authorization
 	// endpoint it is the advertised scheme of the first URL the browser is
-	// sent to, never its journey (A1).
+	// sent to, never its journey (A1). A connector that fetched again
+	// between the sign-in's start and its exchange (its cached document
+	// expired or was never observed) judges the later document: only the
+	// provider itself serves the two.
 	ExchangeHTTPS bool
 	// Generation is the trust record's generation read before the token
 	// was verified.

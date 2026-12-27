@@ -56,15 +56,10 @@ func fenceFieldViolations(p *modtypes.Package) []string {
 				if s == nil || s.Kind() != types.FieldVal {
 					return true
 				}
-				recv := s.Recv()
-				if ptr, ok := recv.(*types.Pointer); ok {
-					recv = ptr.Elem()
-				}
-				named, ok := types.Unalias(recv).(*types.Named)
-				if !ok || named.Obj().Pkg() == nil || named.Obj().Pkg().Path() != oidcPackage {
+				key, ok := fenceFieldKey(s.Obj())
+				if !ok {
 					return true
 				}
-				key := "oidc." + named.Obj().Name() + "." + s.Obj().Name()
 				if allowed, tracked := fenceFieldReaders[key]; tracked && !slices.Contains(allowed, name) {
 					out = append(out, fmt.Sprintf("%s: %s reads %s", p.FileRels[i], name, key))
 				}
@@ -74,6 +69,31 @@ func fenceFieldViolations(p *modtypes.Package) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// fenceFieldKey names a field of oidc.Fence or oidc.TrustGeneration by the
+// field's own identity, whatever expression or embedding selects it.
+func fenceFieldKey(obj types.Object) (string, bool) {
+	v, ok := obj.(*types.Var)
+	if !ok || !v.IsField() || v.Pkg() == nil || v.Pkg().Path() != oidcPackage {
+		return "", false
+	}
+	for _, typ := range []string{"Fence", "TrustGeneration"} {
+		tn := v.Pkg().Scope().Lookup(typ)
+		if tn == nil {
+			continue
+		}
+		st, ok := tn.Type().Underlying().(*types.Struct)
+		if !ok {
+			continue
+		}
+		for i := range st.NumFields() {
+			if st.Field(i) == v {
+				return "oidc." + typ + "." + v.Name(), true
+			}
+		}
+	}
+	return "", false
 }
 
 // TestTrustFenceConsumers: a connector's fence flows only to an
@@ -107,16 +127,28 @@ func TestTrustFenceConsumers(t *testing.T) {
 		fixture, err := m.CheckSource(authPackage, "fixture.go", `package auth
 import "github.com/iterion-cloud/iterion/pkg/auth/oidc"
 type Service struct{}
+type wrapped struct{ oidc.Fence }
+type proofGen struct{ oidc.TrustGeneration }
 func (s *Service) fenceActTrust(f oidc.Fence) int64 { return f.Revision }
 func (s *Service) observeRecord(f oidc.Fence) int64 { return f.Revision }
 func build(rev int64) oidc.Fence { var f oidc.Fence; f.Revision = rev; return f }
+func actFence(f oidc.Fence) oidc.Fence { return f }
+func (s *Service) viaCall(f oidc.Fence) int64 { return actFence(f).Revision }
+func (s *Service) viaEmbedding(w wrapped) int64 { return w.Revision }
+func (s *Service) viaGeneration(g proofGen) int64 { return g.Epoch }
 `)
 		if err != nil {
 			t.Fatal(err)
 		}
 		got := strings.Join(fenceFieldViolations(fixture), "\n")
-		if got != "fixture.go: auth.Service.fenceActTrust reads oidc.Fence.Revision" {
-			t.Fatalf("census answered:\n%s\nwant only the act's read of the fence revision", got)
+		want := strings.Join([]string{
+			"fixture.go: auth.Service.fenceActTrust reads oidc.Fence.Revision",
+			"fixture.go: auth.Service.viaCall reads oidc.Fence.Revision",
+			"fixture.go: auth.Service.viaEmbedding reads oidc.Fence.Revision",
+			"fixture.go: auth.Service.viaGeneration reads oidc.TrustGeneration.Epoch",
+		}, "\n")
+		if got != want {
+			t.Fatalf("census answered:\n%s\nwant:\n%s", got, want)
 		}
 	})
 }
@@ -258,8 +290,23 @@ func majorityCollection(info *types.Info, body *ast.BlockStmt, value ast.Expr) b
 // the connector fence's bounded read (G-I1).
 var generationCallers = []string{"auth.Service.TrustFence"}
 
+// generationSignature reports a method shaped as TrustStore.Generation,
+// whatever interface or type declares it: (context.Context,
+// mfa.ProviderKey) (int64, int64, error).
+func generationSignature(obj types.Object) bool {
+	fn, ok := obj.(*types.Func)
+	if !ok {
+		return false
+	}
+	sig, ok := fn.Type().(*types.Signature)
+	if !ok || sig.Params().Len() != 2 || sig.Results().Len() != 3 {
+		return false
+	}
+	return typeName(sig.Params().At(1).Type()) == mfa+".ProviderKey"
+}
+
 // generationCallViolations lists the calls of a trust store's Generation
-// outside generationCallers.
+// outside generationCallers, through any interface, value or expression.
 func generationCallViolations(p *modtypes.Package) []string {
 	var out []string
 	for i, f := range p.Files {
@@ -278,7 +325,7 @@ func generationCallViolations(p *modtypes.Package) []string {
 					return true
 				}
 				s := p.Info.Selections[sel]
-				if s == nil || s.Kind() != types.MethodVal || s.Obj().Pkg() == nil || s.Obj().Pkg().Path() != mfa {
+				if s == nil || s.Kind() == types.FieldVal || !generationSignature(s.Obj()) {
 					return true
 				}
 				if !slices.Contains(generationCallers, name) {
@@ -370,15 +417,27 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 )
 type Service struct{ trust mfa.TrustStore }
+type generations interface {
+	Generation(context.Context, mfa.ProviderKey) (int64, int64, error)
+}
 func (s *Service) TrustFence(ctx context.Context) { s.trust.Generation(ctx, "k") }
 func (s *Service) admit(ctx context.Context) { s.trust.Generation(ctx, "k") }
+func (s *Service) local(ctx context.Context) { var g generations = s.trust; g.Generation(ctx, "k") }
+func (s *Service) value(ctx context.Context) { read := s.trust.Generation; read(ctx, "k") }
+func (s *Service) expression(ctx context.Context) { mfa.TrustStore.Generation(s.trust, ctx, "k") }
 `)
 		if err != nil {
 			t.Fatal(err)
 		}
 		got := strings.Join(generationCallViolations(fixture), "\n")
-		if got != "fixture.go: auth.Service.admit reads a trust generation" {
-			t.Fatalf("census answered:\n%s\nwant only the stray caller", got)
+		want := strings.Join([]string{
+			"fixture.go: auth.Service.admit reads a trust generation",
+			"fixture.go: auth.Service.local reads a trust generation",
+			"fixture.go: auth.Service.value reads a trust generation",
+			"fixture.go: auth.Service.expression reads a trust generation",
+		}, "\n")
+		if got != want {
+			t.Fatalf("census answered:\n%s\nwant:\n%s", got, want)
 		}
 	})
 }

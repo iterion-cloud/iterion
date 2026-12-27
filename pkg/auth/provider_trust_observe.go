@@ -124,6 +124,9 @@ func (s *Service) ObserveDiscovery(ctx context.Context, key mfa.ProviderKey, f o
 	if f.Key != string(key) {
 		return TrustObservation{}, fmt.Errorf("auth: an observation of %s fenced by %q", key, f.Key)
 	}
+	if !o.Binding.Config().Bound() || !o.Binding.JWKSObserved {
+		return TrustObservation{}, fmt.Errorf("auth: an observation of %s names no configured binding or no observed JWKS location", key)
+	}
 	return s.observeRecord(ctx, key, f, mfa.Live{Binding: o.Binding, Full: true, Row: mfa.RowPresent})
 }
 
@@ -180,10 +183,19 @@ func (s *Service) BootBinding(ctx context.Context, key mfa.ProviderKey, live idp
 
 // EnsureTrustRecord inserts key's record off and unbound when absent, in
 // its own act transaction: the boot's insertion of the deployment records.
+// A record already there opens no transaction, so a pod start on a set
+// without a majority waits on nothing.
 func (s *Service) EnsureTrustRecord(ctx context.Context, key mfa.ProviderKey) error {
 	trust, err := s.trustRecords()
 	if err != nil {
 		return err
+	}
+	rec, err := trust.Get(ctx, key)
+	if err != nil {
+		return fmt.Errorf("auth: read the trust record of %s: %w", key, err)
+	}
+	if rec.Exists() {
+		return nil
 	}
 	a := s.records.acts
 	return credentialtx.Retry(ctx, a.timeout, func(attempt context.Context) error {

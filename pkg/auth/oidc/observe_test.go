@@ -7,9 +7,13 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/iterion-cloud/iterion/pkg/auth/idpbind"
 )
 
 // recordingObserver hands out a fence and records what it observes.
@@ -50,8 +54,11 @@ type fakeProvider struct {
 	idToken  bool
 	fetches  int
 	base     string
-	// onKeys, when set, runs at each JWKS request.
-	onKeys func()
+	// onKeys, when set, runs at each JWKS request; onDiscovery at each
+	// discovery request. doc, when set, edits the document served.
+	onKeys      func()
+	onDiscovery func()
+	doc         func(map[string]string)
 }
 
 func newFakeProvider(t *testing.T, tls bool) (*fakeProvider, *httptest.Server) {
@@ -62,8 +69,15 @@ func newFakeProvider(t *testing.T, tls bool) (*fakeProvider, *httptest.Server) {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		p.fetches++
-		_ = json.NewEncoder(w).Encode(map[string]string{"issuer": p.base, "authorization_endpoint": p.base + "/authorize",
-			"token_endpoint": p.base + "/token", "userinfo_endpoint": p.base + "/userinfo", "jwks_uri": p.base + p.jwksPath})
+		if p.onDiscovery != nil {
+			p.onDiscovery()
+		}
+		doc := map[string]string{"issuer": p.base, "authorization_endpoint": p.base + "/authorize",
+			"token_endpoint": p.base + "/token", "userinfo_endpoint": p.base + "/userinfo", "jwks_uri": p.base + p.jwksPath}
+		if p.doc != nil {
+			p.doc(doc)
+		}
+		_ = json.NewEncoder(w).Encode(doc)
 	})
 	serveKeys := func(w http.ResponseWriter, _ *http.Request) {
 		p.mu.Lock()
@@ -155,6 +169,114 @@ func TestDiscoveryObservation(t *testing.T) {
 			t.Fatalf("plaintext endpoints observed as https: %+v", obs.observed)
 		}
 	})
+	t.Run("FenceBeforeFetch", func(t *testing.T) {
+		seq := &sequenceObserver{}
+		p, ts := newFakeProvider(t, true)
+		p.onDiscovery = func() { seq.note("discovery") }
+		c := NewGenericConnectorWithSlug("oidc-x", ts.URL, "client", "secret", "X", nil, ts.Client(), false, seq)
+		if _, err := c.AuthorizeURL(ctx, "https://app/cb", "s", "v"); err != nil {
+			t.Fatal(err)
+		}
+		if seq.epochBefore("discovery") == 0 || len(seq.observedUnder) != 1 || seq.observedUnder[0].Epoch != seq.epochBefore("discovery") {
+			t.Fatalf("sequence %v, observed under %+v: want the fence read before the fetch it observes", seq.events, seq.observedUnder)
+		}
+	})
+	t.Run("FencesReadOutsideTheDocumentLock", func(t *testing.T) {
+		const starts = 4
+		var inFlight sync.WaitGroup
+		inFlight.Add(starts)
+		release := make(chan struct{})
+		go func() { inFlight.Wait(); close(release) }()
+		obs := &barrierObserver{arrive: inFlight.Done, release: release}
+		c, _ := connector(t, true, obs)
+		done := make(chan error, starts)
+		for range starts {
+			go func() {
+				_, err := c.AuthorizeURL(ctx, "https://app/cb", "s", "v")
+				done <- err
+			}()
+		}
+		for range starts {
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("concurrent sign-ins never had their fences in flight together: the fence is read under the document lock")
+			}
+		}
+	})
+	t.Run("UnbindableIssuerCached", func(t *testing.T) {
+		p, ts := newFakeProvider(t, false)
+		const issuer = "http://idp.ex\u00e4mple.test"
+		p.base = issuer
+		client := &http.Client{Transport: hostRewrite{target: ts.URL}}
+		c := NewGenericConnectorWithSlug("oidc-x", issuer, "client", "secret", "X", nil, client, false, &recordingObserver{fence: fence})
+		for range 3 {
+			if _, err := c.AuthorizeURL(ctx, "https://app/cb", "s", "v"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if p.count() != 1 {
+			t.Fatalf("%d discoveries for a connector with no binding, want its document cached", p.count())
+		}
+	})
+	t.Run("EndpointLengthBounded", func(t *testing.T) {
+		obs := &recordingObserver{fence: fence}
+		c, p := connector(t, true, obs)
+		p.doc = func(d map[string]string) { d["jwks_uri"] = p.base + "/" + strings.Repeat("k", maxEndpointURL) }
+		if _, err := c.AuthorizeURL(ctx, "https://app/cb", "s", "v"); err == nil || len(obs.observed) != 0 {
+			t.Fatalf("a %d-byte jwks_uri: %v, observed %d; want the document refused", maxEndpointURL+len(p.base)+1, err, len(obs.observed))
+		}
+	})
+	t.Run("DocumentExpires", func(t *testing.T) {
+		obs := &recordingObserver{fence: fence}
+		c, p := connector(t, true, obs)
+		at := time.Date(2026, 12, 27, 9, 0, 0, 0, time.UTC)
+		c.now = func() time.Time { return at }
+		if _, err := c.AuthorizeURL(ctx, "https://app/cb", "s", "v"); err != nil {
+			t.Fatal(err)
+		}
+		at = at.Add(discoveryTTL - time.Second)
+		if _, err := c.AuthorizeURL(ctx, "https://app/cb", "s", "v"); err != nil || p.count() != 1 {
+			t.Fatalf("%d discoveries inside the TTL, %v", p.count(), err)
+		}
+		at = at.Add(2 * time.Second)
+		if _, err := c.AuthorizeURL(ctx, "https://app/cb", "s", "v"); err != nil || p.count() != 2 || len(obs.observed) != 2 {
+			t.Fatalf("%d discoveries, %d observations past the TTL, %v; want a fresh, observed fetch", p.count(), len(obs.observed), err)
+		}
+	})
+	t.Run("ObservedJWKSCanonical", func(t *testing.T) {
+		obs := &recordingObserver{fence: fence}
+		c, p := connector(t, true, obs)
+		p.doc = func(d map[string]string) { d["jwks_uri"] = strings.ToUpper(p.base) + "/jwks" }
+		if _, err := c.AuthorizeURL(ctx, "https://app/cb", "s", "v"); err != nil {
+			t.Fatal(err)
+		}
+		if len(obs.observed) != 1 || obs.observed[0].Binding.JWKS != idpbind.Canonical(strings.ToUpper(p.base)+"/jwks") || obs.observed[0].Binding.JWKS == strings.ToUpper(p.base)+"/jwks" {
+			t.Fatalf("observed %+v, want the canonical JWKS location", obs.observed)
+		}
+	})
+	t.Run("AbsentJWKSObservedEmpty", func(t *testing.T) {
+		obs := &recordingObserver{fence: fence}
+		c, p := connector(t, true, obs)
+		p.doc = func(d map[string]string) { delete(d, "jwks_uri") }
+		if _, err := c.AuthorizeURL(ctx, "https://app/cb", "s", "v"); err != nil {
+			t.Fatal(err)
+		}
+		if len(obs.observed) != 1 || obs.observed[0].Binding.JWKS != "" || !obs.observed[0].Binding.JWKSObserved {
+			t.Fatalf("observed %+v, want the empty location observed (D-19)", obs.observed)
+		}
+	})
+	t.Run("NilObserverRefused", func(t *testing.T) {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("a connector was built without an observer")
+			}
+		}()
+		NewGenericConnectorWithSlug("oidc-x", "https://idp.example", "client", "secret", "X", nil, nil, false, nil)
+	})
 	t.Run("ObserveFreshTouchesNothing", func(t *testing.T) {
 		obs := &recordingObserver{fence: fence}
 		c, p := connector(t, true, obs)
@@ -207,6 +329,15 @@ func TestExchangeTrustGeneration(t *testing.T) {
 		ext, err := c.ExchangeCode(ctx, "code", "https://app/cb", "v")
 		if err != nil || ext.Proof != nil {
 			t.Fatalf("an exchange without an ID token: %+v, %v", ext.Proof, err)
+		}
+	})
+	t.Run("ExchangeHTTPSFollowsTheDocument", func(t *testing.T) {
+		obs := &recordingObserver{fence: fence}
+		_, ts := newFakeProvider(t, false)
+		c := NewGenericConnectorWithSlug("oidc-x", ts.URL, "client", "secret", "X", nil, ts.Client(), false, obs)
+		ext, err := c.ExchangeCode(ctx, "code", "https://app/cb", "v")
+		if err != nil || ext.Proof == nil || ext.Proof.ExchangeHTTPS {
+			t.Fatalf("a plaintext provider's proof %+v, %v; want ExchangeHTTPS false", ext.Proof, err)
 		}
 	})
 	t.Run("Generation/FenceBeforeVerify", func(t *testing.T) {
@@ -316,4 +447,50 @@ func (o *sequenceObserver) epochBefore(event string) int64 {
 		}
 	}
 	return 0
+}
+
+// barrierObserver holds each fence until every expected fence is in
+// flight; its observations succeed.
+type barrierObserver struct {
+	arrive  func()
+	release chan struct{}
+}
+
+func (o *barrierObserver) Fence(context.Context, string) (Fence, error) {
+	o.arrive()
+	<-o.release
+	return Fence{Key: "org:o/oidc-x"}, errors.New("fence unavailable")
+}
+
+func (o *barrierObserver) Observe(context.Context, Fence, Observation) error { return nil }
+
+// hostRewrite sends every request to target's host, keeping its path.
+type hostRewrite struct{ target string }
+
+func (h hostRewrite) RoundTrip(r *http.Request) (*http.Response, error) {
+	u, err := url.Parse(h.target)
+	if err != nil {
+		return nil, err
+	}
+	r = r.Clone(r.Context())
+	r.URL.Scheme, r.URL.Host, r.Host = u.Scheme, u.Host, u.Host
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+func TestAdvertisedHTTPS(t *testing.T) {
+	all := discoveryDoc{AuthorizeURL: "https://idp/a", TokenURL: "https://idp/t", UserInfoURL: "https://idp/u"}
+	if !advertisedHTTPS(all) {
+		t.Fatal("three https endpoints not https")
+	}
+	for name, edit := range map[string]func(*discoveryDoc){
+		"authorization": func(d *discoveryDoc) { d.AuthorizeURL = "http://idp/a" },
+		"token":         func(d *discoveryDoc) { d.TokenURL = "http://idp/t" },
+		"userinfo":      func(d *discoveryDoc) { d.UserInfoURL = "http://idp/u" },
+	} {
+		d := all
+		edit(&d)
+		if advertisedHTTPS(d) {
+			t.Errorf("a plaintext %s endpoint read as https", name)
+		}
+	}
 }

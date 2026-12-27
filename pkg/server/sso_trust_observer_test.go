@@ -18,8 +18,10 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
 	"github.com/iterion-cloud/iterion/pkg/auth/orgsso"
+	"github.com/iterion-cloud/iterion/pkg/cloud/metrics"
 	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
 	"github.com/iterion-cloud/iterion/pkg/secrets"
+	dto "github.com/prometheus/client_model/go"
 )
 
 // standTrustOn writes key's record standing on b, as a flag-on would.
@@ -174,10 +176,20 @@ func TestSSOTrustObserver(t *testing.T) {
 		}
 	})
 	policyScenario(t, "TeamWithoutOrgFailsItsFence", true, "", func(f *policyFixture) {
+		f.a.cfg.Metrics = metrics.New()
 		row := orgsso.OrgSSOProvider{ID: "lost", TenantID: "no-such-team", Kind: orgsso.KindOIDC, Enabled: true, IssuerURL: issuer, ClientID: "app"}
 		obs := f.a.orgTrustObserver(row, nil)
 		if _, err := obs.Fence(f.Context(), row.OIDCSlug()); err == nil {
 			f.Fatal("a provider whose team has no org was fenced")
+		}
+		var m dto.Metric
+		if err := f.a.cfg.Metrics.IdPTrustObservationFailuresTotal.WithLabelValues(string(TrustObserverFence)).Write(&m); err != nil || m.GetCounter().GetValue() != 1 {
+			f.Fatalf("fence failures counted %v (%v), want 1", m.GetCounter().GetValue(), err)
+		}
+	})
+	policyScenario(t, "NoRecordsObservesNothing", false, "", func(f *policyFixture) {
+		if obs := DeploymentTrustObserver(newTestServiceWithoutRecords(f), "sso", nil); obs != oidc.NoDiscoveryObserver {
+			f.Fatalf("a service without records got observer %T", obs)
 		}
 	})
 	policyScenario(t, "ObserveFailureNotAcknowledged", true, "", func(f *policyFixture) {
@@ -263,10 +275,68 @@ func TestOrgSSOTestRouteAnswersTrustVoided(t *testing.T) {
 		if rec := f.trustRecord(trustKey); rec.Stood() {
 			f.Fatalf("record %+v, want voided by the test route's discovery", rec)
 		}
+		// An off record on which a setting stands, bound to a JWKS the
+		// provider no longer publishes: the discovery rebinds it, a write
+		// that voids nothing.
+		err = credentialtx.SharedMemory().Run(f.Context(), func(tx context.Context) error {
+			store := f.evidence.Trust()
+			rec, err := store.Get(tx, trustKey)
+			if err != nil {
+				return err
+			}
+			next := rec
+			next.Binding, next.RequiredAMR = trustTestBinding(f, idp.URL, idp.URL+"/older-jwks"), [][]string{{"mfa"}}
+			_, err = store.Put(tx, next, rec.Revision, rec.LinkSeq, mfa.TrustCauseRequiredAMR, time.Now().UTC())
+			return err
+		})
+		if err != nil {
+			f.Fatal(err)
+		}
 		w = f.do(f.a, f.admin.AccessToken, http.MethodPost, "/api/orgs/ox/sso/providers/p/test", "", http.StatusOK)
 		got.Voided = false
 		if err = json.Unmarshal(w.Body.Bytes(), &got); err != nil || !got.OK || got.Voided {
-			f.Fatalf("second test answered %s (%v), want ok without trust_voided: nothing stands", w.Body.String(), errors.Join(err))
+			f.Fatalf("test after a rebind answered %s (%v), want ok without trust_voided", w.Body.String(), err)
+		}
+		if rec := f.trustRecord(trustKey); len(rec.RequiredAMR) != 0 || rec.Binding.JWKS != idpbind.Canonical(idp.URL+"/jwks") {
+			f.Fatalf("record %+v, want rebound onto the published JWKS, its setting cleared", rec)
 		}
 	})
+}
+
+// newTestServiceWithoutRecords is an auth service whose records are
+// disabled.
+func newTestServiceWithoutRecords(f *policyFixture) *auth.Service {
+	f.Helper()
+	svc, err := auth.NewService(auth.Config{Store: f.users, Sessions: auth.NewMemorySessionStore(), Signer: mustSigner(f.T), SignupMode: auth.SignupOpen, RefreshTTL: time.Hour})
+	if err != nil {
+		f.Fatal(err)
+	}
+	if svc.RecordsEnabled() {
+		f.Fatal("fixture has records")
+	}
+	return svc
+}
+
+// TestTrustAuditEventActions: a void is audited trust_voided, a rebind
+// trust_rebound, each under its provider's scope.
+func TestTrustAuditEventActions(t *testing.T) {
+	void := auth.TrustObservation{Outcome: mfa.BindingOutcome{Kind: mfa.OutcomeVoid, Cause: mfa.CauseJWKSMoved}}
+	rebind := auth.TrustObservation{Outcome: mfa.BindingOutcome{Kind: mfa.OutcomeRebind, Cause: mfa.CauseJWKSMoved}}
+	org := mfa.OrgKey("ox", (orgsso.OrgSSOProvider{ID: "p"}).OIDCSlug())
+	for _, tc := range []struct {
+		key                    mfa.ProviderKey
+		got                    auth.TrustObservation
+		action, tenant, target string
+		scope                  audit.Scope
+	}{
+		{org, void, "org_sso.trust_voided", "ox", "p", audit.ScopeTenant},
+		{org, rebind, "org_sso.trust_rebound", "ox", "p", audit.ScopeTenant},
+		{mfa.DeploymentKey("sso"), void, "sso.trust_voided", "", "sso", audit.ScopePlatform},
+		{mfa.DeploymentKey("sso"), rebind, "sso.trust_rebound", "", "sso", audit.ScopePlatform},
+	} {
+		e := TrustAuditEvent(tc.key, tc.got)
+		if e.Action != tc.action || e.TenantID != tc.tenant || e.TargetID != tc.target || e.Scope != tc.scope || e.Meta["cause"] != string(mfa.CauseJWKSMoved) {
+			t.Errorf("%s %v: event %+v, want %s on %s/%s", tc.key, tc.got.Outcome.Kind, e, tc.action, tc.tenant, tc.target)
+		}
+	}
 }

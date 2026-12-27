@@ -169,9 +169,11 @@ func TestDiscoveryVoid(t *testing.T) {
 	t.Run("NothingToVoid", func(t *testing.T) {
 		f := newObserveFixture(t)
 		before := stand(t, f, f.org, "https://idp.example/jwks")
+		var audited auditRecorder
+		f.a.SetTrustAudit(audited.audit)
 		got := f.observe(t, f.a, f.org, f.fence(t, f.a, f.org), observedBinding(t, observeIssuer, "https://idp.example/jwks"))
-		if got.Written() {
-			t.Fatalf("an observation of the stored binding wrote %+v", got.Outcome)
+		if got.Written() || len(audited.rows) != 0 {
+			t.Fatalf("an observation of the stored binding wrote %+v, audited %d rows", got.Outcome, len(audited.rows))
 		}
 		if rec := f.record(t, f.org); rec.Revision != before.Revision || !rec.Stood() {
 			t.Fatalf("record %+v after observing its own binding, want unchanged at revision %d", rec, before.Revision)
@@ -233,7 +235,7 @@ func TestDiscoveryVoid(t *testing.T) {
 			fences := []oidc.Fence{f.fence(t, pods[0], f.org), f.fence(t, pods[1], f.org)}
 			moved := observedBinding(t, observeIssuer, "https://idp.example/rotated")
 			first := f.observe(t, pods[0], f.org, fences[0], moved)
-			if first.Outcome != (mfa.BindingOutcome{Kind: mfa.OutcomeRebind, Cause: mfa.CauseJWKSMoved}) {
+			if first.Outcome != (mfa.BindingOutcome{Kind: mfa.OutcomeRebind, Cause: mfa.CauseJWKSMoved}) || !first.Written() {
 				t.Fatalf("first observation %+v, want the jwks_moved rebind of an off record with settings", first.Outcome)
 			}
 			f.observeStale(t, pods[1], f.org, fences[1], moved)
@@ -346,15 +348,21 @@ func TestDiscoveryVoid(t *testing.T) {
 }
 
 // generationStore is a trust store whose Generation answers through gen
-// and whose Get counts its calls.
+// and whose Get counts its calls; deadlines records whether each
+// Generation read carried a deadline.
 type generationStore struct {
 	mfa.TrustStore
-	gen  func(context.Context) (int64, int64, error)
-	mu   sync.Mutex
-	gets int
+	gen       func(context.Context) (int64, int64, error)
+	mu        sync.Mutex
+	gets      int
+	deadlines []bool
 }
 
 func (g *generationStore) Generation(ctx context.Context, _ mfa.ProviderKey) (int64, int64, error) {
+	_, has := ctx.Deadline()
+	g.mu.Lock()
+	g.deadlines = append(g.deadlines, has)
+	g.mu.Unlock()
 	return g.gen(ctx)
 }
 
@@ -384,10 +392,13 @@ func TestTrustFence(t *testing.T) {
 	}
 	key := mfa.DeploymentKey("sso")
 	t.Run("KeyedGeneration", func(t *testing.T) {
-		s, _ := pod(t, func(context.Context) (int64, int64, error) { return 7, 3, nil })
+		s, g := pod(t, func(context.Context) (int64, int64, error) { return 7, 3, nil })
 		f, err := s.TrustFence(t.Context(), key)
 		if err != nil || f != (oidc.Fence{Key: string(key), Revision: 7, Epoch: 3}) {
 			t.Fatalf("fence %+v, %v; want {%s 7 3}", f, err, key)
+		}
+		if len(g.deadlines) != 1 || g.deadlines[0] {
+			t.Fatalf("generation reads with a deadline %v, want one read whose context carries none (the driver retries without limit under a deadline)", g.deadlines)
 		}
 	})
 	t.Run("AbsentIsZero", func(t *testing.T) {
@@ -437,9 +448,10 @@ func TestTrustFence(t *testing.T) {
 		})
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
+		start := time.Now()
 		_, err := s.TrustFence(ctx, key)
-		if err == nil || errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("fence error %v, want the caller's cancellation, not the bound", err)
+		if err == nil || errors.Is(err, context.DeadlineExceeded) || time.Since(start) > trustGenerationRead/2 {
+			t.Fatalf("fence error %v after %s, want the caller's cancellation at once, not the bound", err, time.Since(start))
 		}
 	})
 	t.Run("RecordsDisabled", func(t *testing.T) {
@@ -508,6 +520,9 @@ func TestBootBinding(t *testing.T) {
 		got, err := f.a.BootBinding(t.Context(), key, configBinding(t, observeIssuer), nil)
 		if err != nil || got.Written() {
 			t.Fatalf("boot under the stored Config: %+v, %v; want nothing written", got, err)
+		}
+		if n := f.runner.runs.Load(); n != 0 {
+			t.Fatalf("%d transactions opened by a boot with nothing to insert or write, want none", n)
 		}
 		if rec := f.record(t, key); rec.Revision != before.Revision || rec.Binding != before.Binding {
 			t.Fatalf("record %+v, want unchanged, the stored JWKS kept", rec)
@@ -592,9 +607,9 @@ func TestBootBinding(t *testing.T) {
 		stand(t, f)
 		var moved mfa.ProviderTrust
 		f.runner.before = func() {
-			// The boot's first transaction inserts the record; the second
-			// is the observation's, which this write beats.
-			if f.runner.runs.Load() == 2 {
+			// The record exists, so the boot's only transaction is the
+			// observation's, which this write beats.
+			if f.runner.runs.Load() == 1 {
 				moved = f.put(t, key, mfa.TrustCauseRequiredAMR, func(r *mfa.ProviderTrust) { r.RequiredAMR = [][]string{{"mfa"}} })
 			}
 		}
@@ -728,4 +743,67 @@ func TestTrustAuditInTransaction(t *testing.T) {
 			t.Fatalf("the next observation wrote %+v, %d rows; want nothing more", got.Outcome, len(rec.rows))
 		}
 	})
+}
+
+// TestOrgObservationCurrent: an org observation is current only when it
+// names the Config of the provider's OIDC row as read now.
+func TestOrgObservationCurrent(t *testing.T) {
+	cases := map[string]struct {
+		edit    func(*orgsso.MemoryStore, orgsso.OrgSSOProvider) error
+		current bool
+	}{
+		"SameConfig": {func(*orgsso.MemoryStore, orgsso.OrgSSOProvider) error { return nil }, true},
+		"IssuerEdited": {func(m *orgsso.MemoryStore, r orgsso.OrgSSOProvider) error {
+			r.IssuerURL = "https://other.example"
+			return m.Update(context.Background(), r)
+		}, false},
+		"ClientEdited": {func(m *orgsso.MemoryStore, r orgsso.OrgSSOProvider) error {
+			r.ClientID = "other-client"
+			return m.Update(context.Background(), r)
+		}, false},
+		"RowDeleted": {func(m *orgsso.MemoryStore, r orgsso.OrgSSOProvider) error {
+			return m.Delete(context.Background(), r.ID)
+		}, false},
+		"GitHubRow": {func(m *orgsso.MemoryStore, r orgsso.OrgSSOProvider) error {
+			r.Kind, r.IssuerURL, r.ClientID = orgsso.KindGitHub, "", ""
+			return m.Update(context.Background(), r)
+		}, false},
+		"UnbindableRow": {func(m *orgsso.MemoryStore, r orgsso.OrgSSOProvider) error {
+			r.IssuerURL = "https://idp.ex\u00e4mple"
+			return m.Update(context.Background(), r)
+		}, false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newObserveFixture(t)
+			if err := tc.edit(f.rows, f.row); err != nil {
+				t.Fatal(err)
+			}
+			live := mfa.Live{Binding: observedBinding(t, observeIssuer, "https://idp.example/jwks"), Full: true, Row: mfa.RowPresent}
+			got, err := f.a.orgObservationCurrent(t.Context(), f.row.OIDCSlug(), live)
+			if err != nil || got != tc.current {
+				t.Fatalf("current = %v, %v; want %v", got, err, tc.current)
+			}
+		})
+	}
+}
+
+// TestObserveRefusesAnUnboundObservation: an observation without a
+// configured binding or an observed JWKS location compares nothing.
+func TestObserveRefusesAnUnboundObservation(t *testing.T) {
+	f := newObserveFixture(t)
+	key := mfa.DeploymentKey("sso")
+	before := f.put(t, key, mfa.TrustCauseFlagOn, func(r *mfa.ProviderTrust) {
+		r.Enabled = true
+		r.Binding = observedBinding(t, observeIssuer, "https://idp.example/jwks")
+	})
+	unobserved := configBinding(t, observeIssuer)
+	for name, b := range map[string]idpbind.Binding{"NoConfig": {JWKS: "https://idp.example/jwks", JWKSObserved: true}, "JWKSUnobserved": unobserved} {
+		if _, err := f.a.ObserveDiscovery(t.Context(), key, f.fence(t, f.a, key), oidc.Observation{Binding: b}); err == nil {
+			t.Errorf("%s: an unbound observation was compared", name)
+		}
+	}
+	if rec := f.record(t, key); rec.Revision != before.Revision || !rec.Stood() {
+		t.Fatalf("record %+v, want unchanged", rec)
+	}
 }

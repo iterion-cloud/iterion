@@ -79,6 +79,18 @@ func TestTransportPolicy(t *testing.T) {
 			t.Fatalf("the caller's policy did not run first: %v", err)
 		}
 	})
+	t.Run("CallerFirstOnADowngrade", func(t *testing.T) {
+		stop := errors.New("caller stops")
+		reqs := chainRequests(t, "https,http")
+		if err := transportPolicy(func(*http.Request, []*http.Request) error { return stop })(reqs[1], reqs[:1]); !errors.Is(err, stop) {
+			t.Fatalf("the downgrade check ran before the caller's policy: %v", err)
+		}
+	})
+	t.Run("DefaultClientTimeout", func(t *testing.T) {
+		if c := policyClient(nil); c.Timeout != defaultConnectorTimeout {
+			t.Fatalf("default client timeout %s, want %s", c.Timeout, defaultConnectorTimeout)
+		}
+	})
 	t.Run("TenHopLimit", func(t *testing.T) {
 		reqs := chainRequests(t, strings.TrimSuffix(strings.Repeat("https,", 12), ","))
 		if err := policy(reqs[11], reqs[:10]); err == nil {

@@ -147,23 +147,42 @@ func (c *GenericConnector) SupportsPKCE() bool { return true }
 // A fetch reads the trust fence first (fence, when the caller already
 // read it) and is observed once after validation; a fence or observe
 // failure still serves the sign-in, but the document is cached unobserved.
+// The fence is read outside the document lock, so a slow or failing fence
+// never queues the sign-ins behind it. A connector on which no binding can
+// be made has nothing to observe: its document is cached as observed.
 func (c *GenericConnector) discover(ctx context.Context, fence *Fence, fenceErr error) (discoveryDoc, error) {
-	c.docMu.Lock()
-	defer c.docMu.Unlock()
-	if c.docOK && c.docObserved && c.now().Sub(c.discoveredAt) < discoveryTTL {
-		return c.doc, nil
+	if doc, ok := c.cachedDoc(); ok {
+		return doc, nil
 	}
 	if fence == nil {
 		f, err := c.observer.Fence(ctx, c.name)
 		fence, fenceErr = &f, err
+	}
+	c.docMu.Lock()
+	defer c.docMu.Unlock()
+	if c.docFresh() {
+		return c.doc, nil
 	}
 	doc, err := c.fetchDiscovery(ctx)
 	if err != nil {
 		return discoveryDoc{}, err
 	}
 	c.doc, c.docOK, c.discoveredAt = doc, true, c.now()
-	c.docObserved = fenceErr == nil && c.bindingErr == nil && c.observer.Observe(ctx, *fence, c.observed(doc)) == nil
+	c.docObserved = c.bindingErr != nil || fenceErr == nil && c.observer.Observe(ctx, *fence, c.observed(doc)) == nil
 	return c.doc, nil
+}
+
+// cachedDoc is the cached document while it is fresh and observed.
+func (c *GenericConnector) cachedDoc() (discoveryDoc, bool) {
+	c.docMu.Lock()
+	defer c.docMu.Unlock()
+	return c.doc, c.docFresh()
+}
+
+// docFresh reports a cached document younger than discoveryTTL and
+// observed; the caller holds docMu.
+func (c *GenericConnector) docFresh() bool {
+	return c.docOK && c.docObserved && c.now().Sub(c.discoveredAt) < discoveryTTL
 }
 
 // fetchDiscovery fetches and validates the provider's document, through
@@ -217,12 +236,21 @@ func (c *GenericConnector) Expire() {
 // required endpoints present, issuer matches the configured issuer (RFC 8414 —
 // prevents discovery/issuer confusion), and (strict) discovered endpoints are
 // https (defence-in-depth atop the SSRF-pinned transport).
+// maxEndpointURL bounds a discovered endpoint URL: the JWKS location is
+// stored in the trust record's binding and quoted in its audit rows.
+const maxEndpointURL = 2048
+
 func (c *GenericConnector) validateDiscovery(doc discoveryDoc) error {
 	if doc.AuthorizeURL == "" || doc.TokenURL == "" || doc.UserInfoURL == "" {
 		return fmt.Errorf("oidc/generic: discovery missing endpoints")
 	}
 	if doc.Issuer != "" && strings.TrimRight(doc.Issuer, "/") != c.issuerURL {
 		return fmt.Errorf("oidc/generic: discovery issuer mismatch")
+	}
+	for _, raw := range []string{doc.AuthorizeURL, doc.TokenURL, doc.UserInfoURL, doc.JWKSURL} {
+		if len(raw) > maxEndpointURL {
+			return fmt.Errorf("oidc/generic: a discovered endpoint is %d bytes long, over %d", len(raw), maxEndpointURL)
+		}
 	}
 	if c.strict {
 		for _, raw := range []string{doc.AuthorizeURL, doc.TokenURL, doc.UserInfoURL, doc.JWKSURL} {
