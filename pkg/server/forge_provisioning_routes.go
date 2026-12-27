@@ -1313,7 +1313,11 @@ func unreachedBotCellWarnings(block *llmroute.Policy, bots []llmroute.BotIdentit
 			}
 		}
 		if !reached {
-			out = append(out, fmt.Sprintf("routing: override cell %q is scoped to bot %q, which reaches none of this integration's enabled bots (%s) by bot id or manifest name — no enabled bot's own launch folds it: a typo, or a bot not enabled on this integration%s", o.Selector, sel.Bot, enabled, child))
+			warning := fmt.Sprintf("routing: override cell %q is scoped to bot %q, which reaches none of this integration's enabled bots (%s) by bot id or manifest name — no enabled bot's own launch folds it: a typo, or a bot not enabled on this integration%s", o.Selector, sel.Bot, enabled, child)
+			if hint := runview.BotSelectorHint(sel, bots); hint != "" {
+				warning += " — " + hint
+			}
+			out = append(out, warning)
 		}
 	}
 	return out

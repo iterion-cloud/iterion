@@ -342,7 +342,24 @@ func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 	schedulePinAudit(sb).put(createMeta, nil)
 	s.auditTenant(r, teamID, "schedule.created", "schedule", sb.ID, createMeta)
 	w.WriteHeader(http.StatusCreated)
-	writeJSON(w, cloudsched.ScheduleForRead(sb))
+	s.writeScheduleResult(w, r, sb, routing)
+}
+
+// Only the scheduled bot can consume this binding. A schedule can be
+// saved before the bot is available, so resolution is advisory.
+func (s *Server) writeScheduleResult(w http.ResponseWriter, r *http.Request, sb cloudsched.ScheduledBot, policy *llmroute.Policy) {
+	var warnings []string
+	if needsBotSpellings(policy) {
+		// Read just this bot, without freezing its children for dispatch.
+		if lb, err := s.resolveBotTieredRaw(r.Context(), sb.TenantID, sb.BotID, ""); err == nil && lb != nil {
+			defer lb.Cleanup()
+			warnings = botSpellingWarnings(policy, []llmroute.BotIdentity{lb.botIdentity()})
+		}
+	}
+	writeJSON(w, struct {
+		cloudsched.ScheduledBot
+		Warnings []string `json:"warnings,omitempty"`
+	}{cloudsched.ScheduleForRead(sb), warnings})
 }
 
 // scheduleCredentialAimAdmitted asks the derivation chokepoint whether the
@@ -731,7 +748,7 @@ func (s *Server) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 	}
 	schedulePinAudit(updated).put(updateMeta, schedulePinAudit(cur))
 	s.auditTenant(r, teamID, "schedule.updated", "schedule", updated.ID, updateMeta)
-	writeJSON(w, cloudsched.ScheduleForRead(updated))
+	s.writeScheduleResult(w, r, updated, patchRouting)
 }
 
 func (s *Server) handleDeleteSchedule(w http.ResponseWriter, r *http.Request) {
