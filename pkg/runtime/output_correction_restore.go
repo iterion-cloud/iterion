@@ -3,7 +3,6 @@ package runtime
 import (
 	"context"
 	"errors"
-	"math"
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/store"
@@ -13,6 +12,15 @@ import (
 // the checkpoint. It changes neither authority nor cursor. Public entry calls
 // it before effects; a successful resume claim repeats it on its fresh snapshot
 // before any spend gate or workspace restore.
+//
+// A spend counter no booking could have written is judged as the restore
+// judges it (restoredSpendCounters): the local copy reconciles from it as 0,
+// so every other shape the carrier refuses is still refused here, before the
+// claim. The reconciled copy is then dropped, not written back: the
+// checkpoint keeps the counter as read, the restore refuses it once, latched
+// (restoreBudgetAccounting), and the resume ends SPEND_REFUSED at its first
+// transition. Written back, the 0 would hide the counter from that refusal,
+// and the resume would go on past it.
 func (e *Engine) prepareCorrectionAccounting(ctx context.Context, r *store.Run) error {
 	if !e.correctionProtocolCapable() || r == nil {
 		return nil
@@ -28,16 +36,17 @@ func (e *Engine) prepareCorrectionAccounting(ctx context.Context, r *store.Run) 
 	if err := validateCorrectionCheckpoint(cp); err != nil {
 		return err
 	}
+	counters, unbookable := restoredSpendCounters(cp)
 	b := e.newRunBudget()
 	if b == nil {
 		b = &SharedBudget{logger: e.logger, startedAt: time.Now(), warningsEmitted: map[string]bool{}}
 	}
-	b.Restore(cp.BudgetTokensUsed, cp.BudgetCostUSD, cp.BudgetIterationsUsed, time.Duration(cp.BudgetElapsedNS), cp.BudgetUnpricedTokens, cp.BudgetUnpricedNodes, cp.BudgetUnreportedCalls)
+	b.Restore(counters.tokens, counters.costUSD, cp.BudgetIterationsUsed, time.Duration(cp.BudgetElapsedNS), counters.unpricedTokens, counters.unpricedNodes, counters.unreportedCalls)
 	a, err := newCorrectionAccounts(b, cp.CorrectionAccounting)
 	if err != nil {
 		return err
 	}
-	bases := map[string]float64{r.ID: cp.CostUSDTotal}
+	bases := map[string]float64{r.ID: counters.costUSDTotal}
 	if cp.Parallel != nil {
 		for id, branch := range cp.Parallel.Branches {
 			if branch != nil {
@@ -50,6 +59,9 @@ func (e *Engine) prepareCorrectionAccounting(ctx context.Context, r *store.Run) 
 	}
 	if err = a.reconcile(r); err != nil {
 		return err
+	}
+	if len(unbookable) != 0 {
+		return nil
 	}
 	snapshot := a.snapshot(cp)
 	cp.CorrectionAccounting = &snapshot
@@ -70,8 +82,13 @@ func copyCorrectionAccountingFields(dst, src *store.Checkpoint) {
 	dst.BudgetUnreportedCalls = src.BudgetUnreportedCalls
 	dst.CorrectionAccounting = src.CorrectionAccounting
 }
+
+// validateCorrectionCheckpoint refuses a checkpoint whose iteration count or
+// elapsed time is negative. Its spend counters are restoredSpendCounters' to
+// judge: one no booking could have written ends the resume SPEND_REFUSED
+// through the restore's refusal, not here.
 func validateCorrectionCheckpoint(cp *store.Checkpoint) error {
-	if cp.BudgetTokensUsed < 0 || cp.BudgetIterationsUsed < 0 || cp.BudgetUnpricedTokens < 0 || cp.BudgetUnpricedNodes < 0 || cp.BudgetUnreportedCalls < 0 || cp.BudgetElapsedNS < 0 || cp.BudgetCostUSD < 0 || math.IsNaN(cp.BudgetCostUSD) || math.IsInf(cp.BudgetCostUSD, 0) {
+	if cp.BudgetIterationsUsed < 0 || cp.BudgetElapsedNS < 0 {
 		return errors.New("output correction: invalid checkpoint accounting")
 	}
 	return nil

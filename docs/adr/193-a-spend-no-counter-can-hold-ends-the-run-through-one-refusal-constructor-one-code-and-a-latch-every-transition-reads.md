@@ -151,7 +151,7 @@ The budget preflight reads the counters the same way. It judges no cap on a chec
 ## Not decided here
 
 - The legacy event reader's handling of numbers beyond float64 shipped in the same PR, #4644. It is a separate rule, documented in `docs/persisted-formats.md`.
-- Under the accounting carrier, a resume over an unbookable checkpoint counter is refused before its claim, and every later resume is refused the same way (#4578). This record's §7 does not hold there yet.
+- Under the accounting carrier too, a resume over an unbookable checkpoint counter refuses it once, at its first transition, naming it, through the grant-fenced writer (#4578). The checkpoint keeps the counter as read, the failure checkpoint holds it as 0, and the next resume goes on, exactly as on the plain path: §7 holds there.
 - A subbot child running in another process does not yet receive the fan-out's cancel cause. It reads the cancel as an operator's and ends `CANCELLED`, so its refusal does not reach the parent (#4579). §4's branch-cancel sentence and §6 hold for an in-process child.
 
 ## Witnesses this record owes
@@ -160,5 +160,5 @@ The budget preflight reads the counters the same way. It judges no cap on a chec
 - **The writers still open:**
   - `recordResumeStop` reads no latch: a drain or a deadline that reaches a resume just after its claim records `INTERRUPTED` or `TIMEOUT` over a latched refusal (#4713).
   - An exact approval's failed checks go through the run's writer, which reads the latch, instead of the claim's writer `failClaimedApproval` (#4713).
-  - The carrier's resume (#4578).
+  - The carrier's resume (#4578) ends as §7 says, pinned by `correction_checkpoint_spend_refusal_test.go`: the refusal once at its first transition, through the grant-fenced writer, the counter held as 0, the next resume going on.
   - A re-driven parent re-attaching a refused child (#4577).
