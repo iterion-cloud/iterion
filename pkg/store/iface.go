@@ -543,6 +543,33 @@ type QueuedFlipper interface {
 	RevertQueuedFlip(ctx context.Context, id string, flip QueuedFlip, runErr string) (changed bool, err error)
 }
 
+// LaunchAttemptFailer ends a launch's attempt — that one only — when the
+// launch fails after it persisted the run.
+type LaunchAttemptFailer interface {
+	// FailLaunchAttempt moves the run to failed under FailureLaunchFailed with
+	// runErr, the transition UpdateRunStatusIfCoded writes, only while its
+	// status is one of from and its queued_at is queuedAt, the marker the
+	// launch persisted, matched as RevertQueuedFlip matches its flip's: a run
+	// claimed, parked or cancelled since, or queued again by a later attempt
+	// (a keyed submission's completion, a resume's flip), is left alone. The
+	// match and the write are one atomic operation. changed reports whether
+	// the run was ended. A zero queuedAt or an empty from is a caller error.
+	//
+	// queuedAt is the marker as the launch holds it, compared at the
+	// precision the store keeps: a store's own mint may carry its clock
+	// below the millisecond, and the launch that persisted it still ends its
+	// run. A store that keeps the millisecond (Mongo) tells apart only
+	// attempts minted in different milliseconds, which NextQueuedAt
+	// guarantees an attempt minted after another.
+	FailLaunchAttempt(ctx context.Context, id string, queuedAt time.Time, runErr string, from []RunStatus) (changed bool, err error)
+}
+
+// AsLaunchAttemptFailer returns the attempt-conditioned launch failure, or
+// nil for a store that has none.
+func AsLaunchAttemptFailer(s RunStore) LaunchAttemptFailer {
+	return capability[LaunchAttemptFailer](s)
+}
+
 // RevisionQueuedFlipper binds a queue transition to the exact run revision
 // whose pending interaction the publisher validated.
 type RevisionQueuedFlipper interface {

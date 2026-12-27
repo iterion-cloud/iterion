@@ -103,6 +103,9 @@ func TestRunMetadataPublicFilesystemMutatorsRefuseFuture(t *testing.T) {
 		{"revert-flip", RunStatusQueued, false, func(c context.Context, id string) error {
 			return changed(s.RevertQueuedFlip(c, id, QueuedFlip{At: at, Prior: QueuedFlipPrior{Status: RunStatusFailedResumable}}, "failed"))
 		}},
+		{"fail-launch-attempt", RunStatusQueued, false, func(c context.Context, id string) error {
+			return changed(s.FailLaunchAttempt(c, id, at, "failed", []RunStatus{RunStatusQueued}))
+		}},
 		{"fail-queued", RunStatusQueued, false, func(c context.Context, id string) error {
 			return changed(s.FailQueuedRunIfAttempt(c, id, "failed", at, RunOutcomeMeta{}))
 		}},

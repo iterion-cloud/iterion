@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"time"
 )
 
 // FailRunAtLaunch is the one place a run that never left its launch path is
@@ -48,6 +49,39 @@ func FailRunAtLaunchIf(ctx context.Context, s RunStore, runID, cause string, exp
 	}
 	cause = launchFailureCause(cause)
 	ended, err := s.UpdateRunStatusIfCoded(ctx, runID, RunStatusFailed, cause, FailureLaunchFailed, expectedFrom)
+	if err != nil || !ended {
+		return false, err
+	}
+	return true, appendLaunchFailedEvent(ctx, s, runID, cause)
+}
+
+// FailRunAtLaunchIfAttempt is FailRunAtLaunchIf for a launch whose run another
+// attempt may have taken over since it persisted it: the run is ended only
+// while its status is one of expectedFrom AND its queued_at is queuedAt, the
+// marker this launch persisted, in one compare-and-set
+// (LaunchAttemptFailer.FailLaunchAttempt), and reports whether it was. The
+// next submission of a key completes the run its first attempt persisted, as
+// a new attempt queued under a later marker, and publishes it: the first
+// attempt's rollback, judged on the status alone, would end the run the
+// second attempt handed on. The timeline is written only with the transition.
+// A store that hosts no attempt-conditioned write is refused, named: the
+// caller decides what a rollback on such a store does.
+func FailRunAtLaunchIfAttempt(ctx context.Context, s RunStore, runID, cause string, queuedAt time.Time, expectedFrom ...RunStatus) (bool, error) {
+	if s == nil {
+		return false, fmt.Errorf("store: FailRunAtLaunchIfAttempt: no store")
+	}
+	if queuedAt.IsZero() {
+		return false, fmt.Errorf("store: FailRunAtLaunchIfAttempt: run %s: no queued_at marker — a launch rollback must name the attempt it persisted", runID)
+	}
+	if len(expectedFrom) == 0 {
+		return false, fmt.Errorf("store: FailRunAtLaunchIfAttempt: run %s: no expected status — a launch rollback must name the status it persisted", runID)
+	}
+	failer := AsLaunchAttemptFailer(s)
+	if failer == nil {
+		return false, fmt.Errorf("store: FailRunAtLaunchIfAttempt: run %s: %T hosts no attempt-conditioned launch failure (LaunchAttemptFailer)", runID, s)
+	}
+	cause = launchFailureCause(cause)
+	ended, err := failer.FailLaunchAttempt(ctx, runID, queuedAt, cause, expectedFrom)
 	if err != nil || !ended {
 		return false, err
 	}

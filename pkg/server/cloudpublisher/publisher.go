@@ -4329,12 +4329,20 @@ func (p *Publisher) SubmitLaunch(ctx context.Context, runID string, spec runview
 	}
 	if prior != nil {
 		// Completing: the same row at the version read, created when it was,
-		// queued NOW. The new queued_at is what retires the first attempt: a
-		// runner claims a queued run only for a delivery published at or
-		// after its queued_at (ClaimQueuedRunIfAttempt), so a first
-		// publication that did land can no longer claim it.
+		// queued now under the next marker after the first attempt's
+		// (store.NextQueuedAt), never in a millisecond that attempt's marker
+		// occupies: Mongo keeps the millisecond. The new queued_at is what
+		// retires the first attempt: a runner claims a queued run only for a
+		// delivery published at or after its queued_at
+		// (ClaimQueuedRunIfAttempt), so a first publication that did land can
+		// no longer claim it, and the first attempt's rollback, which ends the
+		// run only at its own marker, leaves this attempt's run alone. The
+		// attempt is the submission's, as for a birth.
 		r.CASVersion = prior.run.CASVersion
 		r.CreatedAt = prior.run.CreatedAt
+		queued := store.NextQueuedAt(now, prior.run.QueuedAt)
+		attempt := queued
+		r.QueuedAt, r.SubmissionAttemptAt = &queued, &attempt
 	}
 	// Resolve the same versioned context the local launch authority stamps.
 	// The default policy is THIS process's rollout mode — the process floor,
@@ -4589,21 +4597,32 @@ func (p *Publisher) SubmitLaunch(ctx context.Context, runID string, spec runview
 	var launchStatus store.RunStatus
 	// heldSlots are the credential slots this launch's admission holds
 	// (cred_slots.go), set once it is granted. Given back by the rollback
-	// below ONLY when the launch provably never handed the run on: no row
-	// persisted (the publish follows the persist, so no message either), or
-	// a row the rollback itself ended. A publish can report an error after
-	// its message landed — an ack timeout, a context cancelled past the
-	// send — and a runner may claim and execute that attempt; a slot given
-	// back under a run that runs lets the next admission take it, the cap
-	// exceeded by one until the run ends. Kept, the slots follow the run
-	// document like any holder's (store.CredSlotHolderStale).
+	// below ONLY when the launch provably never handed the run on: a birth
+	// that persisted no row (the publish follows the persist, so no message
+	// either), or a row the rollback itself ended at this attempt's marker.
+	// A publish can report an error after its message landed — an ack
+	// timeout, a context cancelled past the send — and a runner may claim and
+	// execute that attempt; a slot given back under a run that runs lets the
+	// next admission take it, the cap exceeded by one until the run ends.
+	// Kept, the slots follow the run document like any holder's
+	// (store.CredSlotHolderStale).
 	var heldSlots []heldCredSlot
 	defer func() {
 		if launched || parked {
 			return
 		}
 		if !persisted {
-			p.releaseCredSlots(ctx, runID, heldSlots)
+			// A birth's admission reserved for a run no one persisted: its
+			// slots go back. A completion's admission re-admitted in place
+			// the entries the run it completes holds
+			// (store.CredSlotStore.ReserveCredSlot), and that run stands as
+			// its own attempt wrote it, queued, its message possibly claimed:
+			// the entries stay with it, and the reconcile frees them once it
+			// stops spending (store.CredSlotHolderStale) — at once for an
+			// entry on a key it never spent.
+			if prior == nil {
+				p.releaseCredSlots(ctx, runID, heldSlots)
+			}
 			return
 		}
 		cause := "launch failed before its queue message was published"
@@ -4612,15 +4631,34 @@ func (p *Publisher) SubmitLaunch(ctx context.Context, runID string, spec runview
 		}
 		rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer rbCancel()
-		// Conditional on the status this launch persisted, like the resume's
-		// rollback: a runner that claimed a message the publish reported as
-		// failed owns the run, and a row marked failed under it would read
-		// as a run that never left its launch path while it executes — and
-		// hand its slot to the next refusal's reconcile.
-		ended, uerr := store.FailRunAtLaunchIf(rbCtx, p.store, runID, cause, launchStatus)
+		// Conditional on the status this launch persisted AND on the queued_at
+		// it persisted, this attempt's marker, like the resume's rollback on
+		// its flip's: a runner that claimed a message the publish reported as
+		// failed owns the run, and the next submission of a key completes the
+		// run its first attempt persisted as a new attempt under a later
+		// marker, then publishes it. A row marked failed under either would
+		// read as a run that never left its launch path while it executes —
+		// and hand its slot to the next refusal's reconcile.
+		var attempt time.Time
+		if r.QueuedAt != nil {
+			attempt = *r.QueuedAt
+		}
+		var ended bool
+		var uerr error
+		if store.AsLaunchAttemptFailer(p.store) != nil {
+			ended, uerr = store.FailRunAtLaunchIfAttempt(rbCtx, p.store, runID, cause, attempt, launchStatus)
+		} else {
+			p.logger.Warn("cloudpublisher: rollback %s: this store cannot tell this launch's attempt from a later one (store.LaunchAttemptFailer) — the run is ended on its status alone, and an attempt of it queued since by the next submission of its key is ended with it", runID)
+			ended, uerr = store.FailRunAtLaunchIf(rbCtx, p.store, runID, cause, launchStatus)
+		}
 		switch {
 		case ended:
-			// Ended, its timeline aside: no executor will run this row.
+			// Ended at this attempt's marker: the run ended is the one this
+			// attempt persisted, and no attempt of it executes. Each slot
+			// goes back by the entry this attempt's admission, or its
+			// re-assertion, wrote (heldCredSlot.at): an entry a later
+			// admission of the run wrote since carries that admission's
+			// instant and stays.
 			p.releaseCredSlots(rbCtx, runID, heldSlots)
 			if uerr != nil {
 				retErr = errors.Join(retErr, fmt.Errorf("cloudpublisher: run %s marked failed after launch failure: %w", runID, uerr))
@@ -4628,7 +4666,7 @@ func (p *Publisher) SubmitLaunch(ctx context.Context, runID string, spec runview
 		case uerr != nil:
 			retErr = errors.Join(retErr, fmt.Errorf("cloudpublisher: mark run %s failed after launch failure (run may be stuck %s): %w", runID, launchStatus, uerr))
 		default:
-			p.logger.Warn("cloudpublisher: run %s: the launch failed (%s) but the row is no longer %s — a runner claimed the attempt whose publish reported the failure, or the run moved on; the run and its credential slots are left to it", runID, cause, launchStatus)
+			p.logger.Warn("cloudpublisher: run %s: the launch failed (%s) but the row is no longer %s at this attempt's queued_at %s — a runner claimed the attempt whose publish reported the failure, the next submission of its key queued a later attempt, or the run moved on; the run and its credential slots are left to it", runID, cause, launchStatus, attempt.Format(time.RFC3339Nano))
 		}
 	}()
 	// 2b. The HARD per-key concurrency cap, after the key is chosen and

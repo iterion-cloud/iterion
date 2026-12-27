@@ -187,6 +187,10 @@ func WriterFenceRows() []WriterFenceRow {
 			_, err := s.EnsureRunFilesDir(ctx, FenceRun)
 			return err
 		}),
+		row("FailLaunchAttempt", func(ctx context.Context, s store.LaunchAttemptFailer) error {
+			_, err := s.FailLaunchAttempt(ctx, FenceRun, queuedAt, "launch failed", []store.RunStatus{store.RunStatusQueued})
+			return err
+		}),
 		row("FailOwnedToolApproval", func(ctx context.Context, s store.ToolApprovalSpender) error {
 			_, err := s.FailOwnedToolApproval(ctx, FenceRun, claim, cp, "reason", "")
 			return err

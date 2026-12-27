@@ -786,7 +786,7 @@ func (s *FilesystemRunStore) RevertQueuedFlip(ctx context.Context, id string, fl
 		return false, err
 	}
 	defer unlock()
-	if !r.Status.IsQueued() || r.QueuedAt == nil || !r.QueuedAt.Equal(flip.At) {
+	if !r.Status.IsQueued() || !queuedForAttempt(r, flip.At) {
 		return false, nil
 	}
 	prior := flip.Prior
@@ -814,6 +814,38 @@ func (s *FilesystemRunStore) RevertQueuedFlip(ctx context.Context, id string, fl
 	r.CredAdmissionPending = false
 	r.UpdatedAt = time.Now().UTC()
 	if err := s.writeRunLockedContext(ctx, r, false, nil); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// queuedForAttempt reports whether r's queued_at is at, the marker of the
+// attempt that queued it: the identity a flip's revert and a launch attempt's
+// failure both match.
+func queuedForAttempt(r *Run, at time.Time) bool {
+	return r.QueuedAt != nil && r.QueuedAt.Equal(at)
+}
+
+var _ LaunchAttemptFailer = (*FilesystemRunStore)(nil)
+
+// FailLaunchAttempt ends a launch's attempt, while the run is still that
+// attempt's — see LaunchAttemptFailer.
+func (s *FilesystemRunStore) FailLaunchAttempt(ctx context.Context, id string, queuedAt time.Time, runErr string, from []RunStatus) (bool, error) {
+	if queuedAt.IsZero() {
+		return false, fmt.Errorf("store: fail the launch attempt of run %s without its queued_at marker", id)
+	}
+	if len(from) == 0 {
+		return false, fmt.Errorf("store: fail the launch attempt of run %s: empty expectedFrom", id)
+	}
+	r, unlock, err := s.lockExistingRunMetadata(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	if !slices.Contains(from, r.Status) || !queuedForAttempt(r, queuedAt) {
+		return false, nil
+	}
+	if err := s.applyStatusTransitionOutcome(ctx, r, RunStatusFailed, runErr, RunOutcomeMeta{Code: FailureLaunchFailed}); err != nil {
 		return false, err
 	}
 	return true, nil

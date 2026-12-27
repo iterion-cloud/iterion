@@ -245,10 +245,17 @@ resumed together on a freed slot therefore queue one and put the other
 back, rather than each counting the other and both waiting on a key nobody
 holds. The mark is read on a queued run only: a run a runner claimed counts
 whatever it says. The one explicit release is the undo of a launch or a
-resume that **provably** never handed the run on — no row persisted, or a
-rollback that ended or reverted the row it wrote — and it names the entry
-its own admission wrote, like the eviction: a resume of the same run that
-re-admitted it before that undo ran keeps its slot. A publish can report
+resume that **provably** never handed the run on — a fresh launch that
+persisted no row, or a rollback that ended or reverted the row it wrote
+while that row was still its own attempt (its status and its `queued_at`
+marker) — and it names the entry its own admission wrote, like the
+eviction: a resume of the same run that re-admitted it before that undo ran
+keeps its slot. The next submission of a key whose run its first attempt
+persisted and never handed on completes that run as a new attempt under a
+later marker, re-admitting the run's entries in place: if the completion
+fails before it persists, the entries stay with the run that holds them;
+if the first attempt's publish fails after the completion, its rollback
+ends nothing and gives nothing back. A publish can report
 an error after its message landed: the slot then stays, the rollback leaves
 a row a runner already claimed to that runner, and the reconcile frees the
 slot once the run stops spending. Because the reconcile reads the stamp, a
