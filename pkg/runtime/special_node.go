@@ -234,6 +234,17 @@ func (e *Engine) computeOutput(ctx context.Context, rs *runState, nodeID string,
 	return output, nil
 }
 
+// SubbotSpendRefusedHint is both the parent's remedy and the advice a
+// reattached child's failure puts ahead of the child's own words. Custom
+// runners may return a refusal without ever identifying the child.
+func SubbotSpendRefusedHint(childID string) string {
+	child := "the subbot child"
+	if childID != "" {
+		child = "child run " + childID
+	}
+	return "resume " + child + " first, or rewind the parent onto its subbot node, or inside a fan-out onto its router, to release that child"
+}
+
 // runSubbotNode resolves a SubbotNode's `with:` mappings against the given
 // scope, acquires its `needs:` resource leases (surfacing the leased instance id
 // to the child as `_lease_<resource>`), invokes the host-supplied SubbotRunner,
@@ -275,8 +286,13 @@ func (e *Engine) runSubbotNode(ctx context.Context, rs *runState, nodeID string,
 	if err != nil {
 		return nil, err
 	}
+	// Keep the identity local to this invocation, including in a fan-out.
+	// A later store read could see a replacement binding or a stopped ctx.
+	var childID string
 	output, err := e.subbotRunner(childCtx, SubbotRequest{
+		OnChildCreated: func(id string) { childID = id },
 		OnChildAttached: func(childRunID string) error {
+			childID = childRunID
 			return e.emitBranch(ctx, rs.runID, branchID, store.EventSubbotAttached, nodeID, map[string]any{"child_run_id": childRunID})
 		},
 		Source:      sn.Source,
@@ -326,7 +342,8 @@ func (e *Engine) runSubbotNode(ctx context.Context, rs *runState, nodeID string,
 		// error carries can be the cleanup's — and by its code, the only
 		// mark a failure rebuilt from the child's record carries.
 		if errors.Is(err, errSpendRefused) || nodeFailureCode(err) == ErrCodeSpendRefused {
-			return nil, rs.refuseSpend(nodeID, fmt.Errorf("subbot %q (source %q): %w", nodeID, sn.Source, err))
+			cause := fmt.Errorf("subbot %q (source %q): %w", nodeID, sn.Source, err)
+			return nil, rs.refuse(nodeID, fmt.Sprintf("node %q", nodeID), SubbotSpendRefusedHint(childID), cause)
 		}
 		hint := ""
 		if nodeFailureCode(err) == ErrCodeBudgetExceeded {
