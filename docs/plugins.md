@@ -24,7 +24,7 @@ A manifest's `contributes:` block lists one or more typed extension points:
 | `commands`    | markdown slash commands                                  | mirrored into `<workspace>/.claude/commands/<name>.md`; a prompt opening with `/<name>` resolves to that file's body on claude_code **and** claw ([capability matrix](backends.md#workspace-slash-commands)) |
 | `agents`      | markdown subagents                                       | mirrored into `<workspace>/.claude/agents/<name>.md` (claude_code discovers via `--setting-sources project`; claw resolves the same files in-process — `pkg/backend/model/workspace_agents.go`, see the parity table) |
 | `hooks`       | JSON settings fragments (`{"hooks": {...}}`)             | idempotently merged into `<workspace>/.claude/settings.json` (claude_code fires them via `--setting-sources project`; claw fires a subset — see the parity table) |
-| `lifecycle`   | `index` / `refresh` shell commands                        | `iterion plugin run <name> index|refresh` (+ optional `auto_index`) |
+| `lifecycle`   | `index` / `refresh` shell commands                        | `iterion plugin run <name> index\|refresh` (+ optional `auto_index`) |
 
 `skills` / `commands` / `agents` share one mirror mechanism + the bundle
 collision policy (copy / no-op / refresh / shadow) — a same-named
