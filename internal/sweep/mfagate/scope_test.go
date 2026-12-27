@@ -33,13 +33,17 @@ func meLanding(method, path string) string {
 		if method == "PUT" || method == "DELETE" {
 			return "pledge-org"
 		}
+	case "/api/me/agora/devices":
+		if method == "POST" {
+			return "requested-org"
+		}
 	case "/api/me/tokens":
 		if method == "POST" {
 			return "pin-or-platform"
 		}
 	case "/api/me/tokens/{token_id}/enable", "/api/me/tokens/{token_id}/regenerate":
 		return "pin-or-platform"
-	case "/api/me/password", "/api/me/sessions/revoke-all", "/api/me/tokens/{token_id}", "/api/me/tokens/{token_id}/disable", "/api/me/tokens/{token_id}/purge", "/api/me/oauth/{kind}/credentials", "/api/me/oauth/{kind}/authorize/complete":
+	case "/api/me/password", "/api/me/sessions/revoke-all", "/api/me/tokens/{token_id}", "/api/me/tokens/{token_id}/disable", "/api/me/tokens/{token_id}/purge", "/api/me/agora/devices/{device_id}", "/api/me/oauth/{kind}/credentials", "/api/me/oauth/{kind}/authorize/complete":
 		return "account-audit"
 	}
 	return "account"

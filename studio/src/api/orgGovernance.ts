@@ -74,6 +74,8 @@ export interface ProvisionApproval {
 
 export interface OrgSettings {
   require_provision_approval: boolean;
+  // Whether the members can approve Agora devices (ADR-194).
+  agora_enabled: boolean;
 }
 
 // The two list calls resolve to [] on servers without the feature (404)

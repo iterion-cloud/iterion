@@ -991,6 +991,9 @@ Also wired and admin-readable:
   for none, an invalid value refuses startup; read at mint and at every
   use, so it binds tokens minted before it). See
   [Iterion Cloud admin guide §2.6](cloud-admin-guide.md#26-personal-access-tokens-for-ci).
+- **Agora devices** — `ITERION_AGORA_ENABLED` for the server, then a switch
+  per organization; token lifetime via `ITERION_AGORA_TOKEN_MAX_TTL`. See
+  [Iterion Cloud admin guide §2.7](cloud-admin-guide.md#27-agora-devices).
 - **SMTP** — `ITERION_SMTP_*` env (or the chart's `config.smtp` +
   `secrets.smtp`); without it the `LogMailer` falls back to the log
   fallback and `/api/server/info` advertises `email_enabled=false`.

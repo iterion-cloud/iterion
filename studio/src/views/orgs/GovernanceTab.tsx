@@ -12,6 +12,7 @@ import { Table, THead, Th, TBody, Tr, Td } from "@/components/ui/Table";
 import { useConfirm } from "@/hooks/useConfirm";
 
 import {
+  type OrgSettings,
   type OrgTeamSummary,
   type ProvisionApproval,
   type TeamCapsPatch,
@@ -26,6 +27,7 @@ import {
   updateOrgTeamCaps,
 } from "@/api/orgGovernance";
 import { type TeamUsage, fmtUSD, getOrgUsage } from "@/api/usage";
+import { useServerInfoStore } from "@/store/serverInfo";
 import RoutingPolicySection from "./RoutingPolicySection";
 import MfaPolicySection from "@/components/shared/MfaPolicySection";
 import RunPolicySection from "@/components/shared/RunPolicySection";
@@ -89,9 +91,10 @@ export default function GovernanceTab({
     void queryClient.invalidateQueries({ queryKey: ["org-usage", orgID] });
   };
 
-  const toggleApprovalFlag = async (next: boolean) => {
+  const agoraServed = useServerInfoStore((s) => s.info?.agora_enabled === true);
+  const changeSettings = async (patch: Partial<OrgSettings>) => {
     try {
-      await updateOrgSettings(orgID, { require_provision_approval: next });
+      await updateOrgSettings(orgID, patch);
       reload();
     } catch (e) {
       setErr(errorMessage(e));
@@ -165,10 +168,27 @@ export default function GovernanceTab({
             label="Require org approval for repo provisioning"
             checked={settings.require_provision_approval}
             disabled={!canManage}
-            onChange={(e) => void toggleApprovalFlag(e.target.checked)}
+            onChange={(e) => void changeSettings({ require_provision_approval: e.target.checked })}
           />
         )}
       </section>
+
+      {agoraServed && settings && (
+        <section className="bg-surface-1 border border-border-subtle rounded-[var(--radius-lg)] shadow-[var(--shadow-sm)] p-4 space-y-2">
+          <h3 className="font-medium">Agora</h3>
+          <p className="text-xs text-fg-muted">
+            When on, members can approve devices that reach Agora in this
+            organisation. When off, no device is approved and those already
+            approved are refused until it is on again.
+          </p>
+          <Checkbox
+            label="Enable Agora for this organisation"
+            checked={settings.agora_enabled}
+            disabled={!canManage}
+            onChange={(e) => void changeSettings({ agora_enabled: e.target.checked })}
+          />
+        </section>
+      )}
 
       {canManage && (
         <section>

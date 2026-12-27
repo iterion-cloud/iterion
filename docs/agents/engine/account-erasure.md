@@ -66,6 +66,7 @@ an invitation to any address the account holds is refused
 | `store.RunNoteStore` | `ReattributeRunNotes(ctx, from, to)` | Every note authored by the address (case, blanks ignored), every run and tenant, rewritten to the id. |
 | `configshare.Store` | `ScrubActor(ctx, actor)` | `source_ip` and `user_agent` cleared on every delivery of `ActorUser(id)`. |
 | `webpush.SubscriptionStore` | `DeleteByUser(ctx, userID)` | Every browser push registration of the account. |
+| `devicetoken.Store` | `DeleteByUser(ctx, userID)` | The account's Agora devices, revoked ones included, and the approvals waiting for one: a label is the person's own words. |
 | `pat.Store` | `RevokeAllByUser` (existing) | Tokens revoked; rows kept (hash only) for the audit of the mint. |
 | `secrets.OAuthStore`, `credpool.PledgeStore` | `ListByUser` + `Delete` (existing) | The person's own forfaits (owner key = the id, never `org:`/platform) and pool pledges. |
 
@@ -110,7 +111,7 @@ with an error too).
 `pkg/server.handleAdminEraseUser` (`POST /api/admin/users/{id}/erase`,
 super-admin, refused on the caller's own account) runs that, handing it as
 `BeforeAnonymize` the stores it owns (`eraseAccountHoldings`): personal
-access tokens, pledges then forfaits, personal keys and secrets, push
+access tokens, Agora devices, pledges then forfaits, personal keys and secrets, push
 subscriptions, notes by every address it held (through the run service,
 the store notes are written to), config-share deliveries, audit rows (by
 every address, `meta.previous_email` included; the refused sign-ins

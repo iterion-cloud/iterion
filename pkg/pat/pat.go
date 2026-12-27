@@ -172,13 +172,18 @@ func Ceiling(maxTTL time.Duration) (ttl time.Duration, capped bool) {
 	return DefaultMaxTTL, true
 }
 
-// MaxTTLFromEnv reads MaxTTLEnv through getenv: unset or empty is
-// DefaultMaxTTL, "none" is NoMaxTTL, any other value is a Go duration greater
-// than zero. A value that does not parse, or is not positive, is an error:
-// the operator stated a bound, and the server refuses to start rather than
-// run with none.
+// MaxTTLFromEnv reads MaxTTLEnv through getenv (ParseMaxTTL).
 func MaxTTLFromEnv(getenv func(string) string) (time.Duration, error) {
-	raw := strings.TrimSpace(getenv(MaxTTLEnv))
+	return ParseMaxTTL(MaxTTLEnv, getenv(MaxTTLEnv))
+}
+
+// ParseMaxTTL reads raw, the value of the lifetime setting called name: unset
+// or empty is DefaultMaxTTL, "none" is NoMaxTTL, any other value is a Go
+// duration greater than zero. A value that does not parse, or is not
+// positive, is an error: the operator stated a bound, and the server refuses
+// to start rather than run with none.
+func ParseMaxTTL(name, raw string) (time.Duration, error) {
+	raw = strings.TrimSpace(raw)
 	switch raw {
 	case "":
 		return DefaultMaxTTL, nil
@@ -187,10 +192,10 @@ func MaxTTLFromEnv(getenv func(string) string) (time.Duration, error) {
 	}
 	d, err := time.ParseDuration(raw)
 	if err != nil {
-		return 0, fmt.Errorf("%s=%q is not a Go duration (e.g. 2160h) nor %q: %w", MaxTTLEnv, raw, MaxTTLNone, err)
+		return 0, fmt.Errorf("%s=%q is not a Go duration (e.g. 2160h) nor %q: %w", name, raw, MaxTTLNone, err)
 	}
 	if d <= 0 {
-		return 0, fmt.Errorf("%s=%q must be greater than zero; set %q for no ceiling", MaxTTLEnv, raw, MaxTTLNone)
+		return 0, fmt.Errorf("%s=%q must be greater than zero; set %q for no ceiling", name, raw, MaxTTLNone)
 	}
 	return d, nil
 }

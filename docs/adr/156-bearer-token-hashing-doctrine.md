@@ -42,6 +42,8 @@ unpredictable without the server key and the presented token, not drawn from
 | refresh (opaque) | 48 | 384 | `auth.IssueSession` — `refreshTokenBytes` |
 | refresh successor | 16 (rotation nonce), then HMAC-SHA512 under `derivedKey(kid, refreshSuccessorLabel)` over nonce ‖ 0 ‖ presented, truncated to 48 bytes | 384 of keyed output, not raw entropy | `Service.refreshSuccessor` |
 | `iap_` PAT | 32 | 256 | `pat.MintToken` |
+| `iag_` Agora device | 32 | 256 | `devicetoken.MintToken` |
+| `iagc_` Agora approval code | 32 | 256 | `devicetoken.MintCode` |
 | `iar_` reset | 32 | 256 | `Service.RequestPasswordReset` |
 | invitation | 32 | 256 | `Service.CreateInvitation` |
 | `iwh_` webhook | 32 | 256 | `webhooks.MintToken` |

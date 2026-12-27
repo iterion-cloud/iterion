@@ -809,6 +809,9 @@ func (m *MemoryStore) PatchOrg(ctx context.Context, id string, p OrgPatch) (Org,
 	if p.CredentialAudience != nil {
 		cur.CredentialAudience = *p.CredentialAudience
 	}
+	if p.AgoraEnabled != nil {
+		cur.AgoraEnabled = *p.AgoraEnabled
+	}
 	cur.UpdatedAt = time.Now().UTC()
 	m.orgs[id] = cur
 	return cur, nil

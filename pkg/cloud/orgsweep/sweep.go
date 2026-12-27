@@ -132,6 +132,8 @@ var teamScopedCollections = []string{
 var orgScopedCollections = []string{
 	"audit_events", // pkg/audit (control-plane log; the org-keyed half, see teamScopedCollections)
 	"marketplace",  // pkg/marketplace (a listing is published by an org)
+	// pkg/agora/devicetoken: a device is approved for one org
+	"agora_devices", "agora_device_grants",
 }
 
 // purgedByBespokeFilter name the collections PurgeOrg deletes from with a

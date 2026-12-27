@@ -21,6 +21,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/iterion-cloud/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/pkg/agora/devicetoken"
 	"github.com/iterion-cloud/iterion/pkg/audit"
 	iterauth "github.com/iterion-cloud/iterion/pkg/auth"
 	"github.com/iterion-cloud/iterion/pkg/auth/desktopsso"
@@ -565,6 +566,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 	// last_used_at through this one throttle table.
 	credUses := server.NewCredentialUseLedger(logger, server.CredentialUseStores{
 		PAT:              stores.pat,
+		AgoraDevices:     stores.agoraDevices,
 		GenericSecrets:   stores.genericSecrets,
 		ApiKeys:          stores.apiKeys,
 		OAuth:            stores.oauth,
@@ -921,6 +923,10 @@ func runServer(cmd *cobra.Command, _ []string) error {
 	} else {
 		logger.Info("server: personal access tokens live at most %s from their creation (%s)", patMaxTTL, pat.MaxTTLEnv)
 	}
+	agoraEnabled, agoraTokenMaxTTL, err := agoraSettings(os.Getenv)
+	if err != nil {
+		return fmt.Errorf("server: %w", err)
+	}
 
 	srv := server.New(server.Config{
 		Port:        serverOpts.port,
@@ -1060,6 +1066,9 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		Redis:                       redisClient,
 		PATs:                        stores.pat,
 		PATMaxTTL:                   patMaxTTL,
+		AgoraEnabled:                agoraEnabled,
+		AgoraDevices:                stores.agoraDevices,
+		AgoraTokenMaxTTL:            agoraTokenMaxTTL,
 		Queue:                       natsConn,
 		EventsBus:                   eventsBus,
 		PushSubscriptions:           pushSubs,
@@ -1192,6 +1201,7 @@ type cloudStores struct {
 	budgetFloor      *platformcfg.MongoStore[budgetfloor.Policy]
 	marketplace      marketplace.Store
 	pat              *pat.MongoStore
+	agoraDevices     *devicetoken.MongoStore
 	memory           *mongostore.MongoMemoryStore
 }
 
@@ -1248,6 +1258,7 @@ func buildCloudStores(ctx context.Context, st *mongostore.Store, logger *iterlog
 		audit:            audit.NewMongoStore(st.DB()),
 		usageCapSettings: usagecap.NewMongoSettingsStore(st.DB()),
 		pat:              pat.NewMongoStore(st.DB()),
+		agoraDevices:     devicetoken.NewMongoStore(st.DB()),
 		memory:           mongostore.NewMongoMemoryStore(st.DB()).WithLogger(logger),
 	}
 
@@ -1306,6 +1317,7 @@ func buildCloudStores(ctx context.Context, st *mongostore.Store, logger *iterlog
 	}
 	schemas = append(schemas,
 		schemaEnsurer{"pat", func(c context.Context) error { return pat.EnsureSchema(c, st.DB()) }},
+		schemaEnsurer{"agora_devices", func(c context.Context) error { return devicetoken.EnsureSchema(c, st.DB()) }},
 		schemaEnsurer{"memory", s.memory.EnsureSchema},
 	)
 
@@ -1455,6 +1467,7 @@ func buildAuthStack(ctx context.Context, cfg iterconfig.Config, st *mongostore.S
 		return nil, fmt.Errorf("server: build auth service: %w", err)
 	}
 	svc.SetPATReader(nil, stores.pat)
+	svc.SetDeviceRevoker(stores.agoraDevices)
 	a.authSvc = svc
 	return a, nil
 }
@@ -1666,6 +1679,19 @@ func runServerLoop(rootCtx context.Context, srv *server.Server, mreg *metrics.Re
 // registered or linked under the declared address keeps nothing it minted.
 type accountRevoker interface {
 	GrantUnderRevocation(ctx context.Context, userID string, commit func(context.Context) error) (iterauth.GrantRevocation, error)
+}
+
+// agoraSettings reads whether this server runs the Agora relay, off unless
+// asked for, and how long its device tokens live. A value that does not parse
+// refuses to start: the operator stated a choice.
+func agoraSettings(getenv func(string) string) (enabled bool, maxTTL time.Duration, err error) {
+	if raw := strings.TrimSpace(getenv("ITERION_AGORA_ENABLED")); raw != "" {
+		if enabled, err = strconv.ParseBool(raw); err != nil {
+			return false, 0, fmt.Errorf("ITERION_AGORA_ENABLED=%q is not a boolean", raw)
+		}
+	}
+	maxTTL, err = devicetoken.MaxTTLFromEnv(getenv)
+	return enabled, maxTTL, err
 }
 
 // bootstrapAccountRevoker is the server's accountRevoker: the auth

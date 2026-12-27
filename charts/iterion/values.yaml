@@ -572,6 +572,16 @@ config:
   # as built-in entries at startup. Maps to ITERION_CLOUD_MARKETPLACE.
   marketplace:
     enabled: false
+  # --- Agora relay (ADR-194) ---------------------------------------
+  # Opens the relay's routes and the approval of the devices that reach
+  # them. Off, neither exists. On, each organisation still enables Agora
+  # for itself in its settings. Maps to ITERION_AGORA_ENABLED.
+  agora:
+    enabled: false
+    # How long a device token lives before a person approves it again: a
+    # Go duration, or "none". "" keeps the server default, 2160h (90
+    # days). Maps to ITERION_AGORA_TOKEN_MAX_TTL.
+    tokenMaxTtl: ""
   # --- Auth disable (DEV / smoke tests ONLY) -----------------------
   # When true, the server synthesizes a super-admin identity for
   # every request and skips JWT verification — no login flow needed.

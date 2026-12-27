@@ -28,7 +28,7 @@ func NewOfflineRecovery(store identity.Store, sessions SessionStore, changes Ema
 	if err != nil {
 		return nil, err
 	}
-	return &Service{store: store, sessions: sessions, emailChanges: changes, records: records, passwords: passwords, writePAT: patWriter, now: time.Now, offline: true}, nil
+	return &Service{store: store, sessions: sessions, emailChanges: changes, records: records, passwords: passwords, writePAT: patWriter, devices: &deviceEnds{}, now: time.Now, offline: true}, nil
 }
 
 // AssumeRecords follows the offline ledger override's fleet check.
@@ -383,6 +383,9 @@ func (s *Service) endSessionAccess(ctx context.Context, id string) error {
 		return err
 	}
 	if _, err := s.store.DeletePendingSessionInvitations(ctx, id); err != nil {
+		return err
+	}
+	if _, err := s.devices.account(ctx, id, s.now().UTC()); err != nil {
 		return err
 	}
 	if s.writePAT != nil {

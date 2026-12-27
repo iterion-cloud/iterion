@@ -1330,6 +1330,37 @@ use), instant revocation, and audit rows on
 create / revoke. Member removal kills the PAT immediately — the
 membership re-check at every use returns "token team unavailable".
 
+### 2.7 Agora devices
+
+Agora ([ADR-194](adr/194-the-agora-relay-numbers-ciphertext-and-judges-nothing.md))
+is off by default, at two levels:
+
+1. the server: `ITERION_AGORA_ENABLED=true` (chart: `config.agora.enabled`).
+   Off, its routes and its pages do not exist;
+2. each organization: Governance → **Enable Agora for this organisation**, or
+   `PATCH /api/orgs/{id}/settings {"agora_enabled": true}` by an org admin.
+   Off, no device is approved and the tokens already given answer
+   `403 not_enabled` until it is on again.
+
+A person approves each of their devices from the client, on `/agora-auth`:
+they pick one organization, and the client receives a token (`iag_…`) that
+opens `/api/agora/` and nothing else. The browser sees a one-time code, never
+the token. A code shown on screen is for the client that asked for it: tell
+your members to give it to nobody.
+
+A token lives `ITERION_AGORA_TOKEN_MAX_TTL` from its issuance (chart:
+`config.agora.tokenMaxTtl`; `2160h` = 90 days unset, `none` for no limit, an
+invalid value refuses startup). It is read at every use, so lowering it ends
+the older tokens at once. Renewing takes a new approval, and keeps the device.
+
+A device ends for good when its owner revokes it (Account → Access tokens),
+on **Sign out everywhere**, when an admin disables or erases the account or
+ends its sessions, and when the account leaves the organization. It also
+stops, and takes a new approval, when the account enrols its first second
+factor or an admin resets its password. The org's audit log holds
+`agora.device_granted`, `agora.device_renewed` and `agora.device_revoked`.
+The other ends are counted on the row of the act that caused them.
+
 ---
 
 ## Where things live

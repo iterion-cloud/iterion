@@ -20,7 +20,7 @@ Diagram: [diagrams/data-model-credentials.md](diagrams/data-model-credentials.md
 | **Bot-secret binding** | policy that names a generic secret for a bot | team only | run launch | [pkg/secrets/bindings.go](../pkg/secrets/bindings.go) + ADR [018](adr/018-bot-secret-binding-egress-enforcement.md) |
 | **File secret** (`as: file`) | secret materialised on disk in the sandbox, or in the runner pod when the run is unsandboxed | engine | run launch | [pkg/secrets/files.go](../pkg/secrets/files.go) ([engine layers](secrets.md)) |
 | **OAuth-forfait** | Claude Pro / ChatGPT subscription blob | user, team, org tier or platform | run launch | [pkg/secrets/oauth.go](../pkg/secrets/oauth.go) |
-| **Tokens** | bearer credentials (`iwh_` / `iap_` / `iar_`) | varies | every request | [pkg/webhooks/token.go](../pkg/webhooks/token.go) · [pkg/pat/pat.go](../pkg/pat/pat.go) · [pkg/auth/password_reset.go](../pkg/auth/password_reset.go) |
+| **Tokens** | bearer credentials (`iwh_` / `iap_` / `iag_` / `iar_`) | varies | every request | [pkg/webhooks/token.go](../pkg/webhooks/token.go) · [pkg/pat/pat.go](../pkg/pat/pat.go) · [pkg/auth/password_reset.go](../pkg/auth/password_reset.go) |
 
 ## BYOK LLM keys
 
@@ -221,22 +221,24 @@ only. The `codex` OAuth flow has no equivalent restriction.
 |---|---|---|---|
 | `iwh_…` | Inbound webhook bearer | `webhook_configs.token_hash` | shown once at create / rotate |
 | `iap_…` | Personal access token | `pat.token_hash` | shown once at mint |
+| `iag_…` | Agora device token ([ADR-194](adr/194-the-agora-relay-numbers-ciphertext-and-judges-nothing.md)): one device of one account, in one organization; opens `/api/agora/` and nothing else | `agora_devices.token_hash` | answered once to the client, never to the browser |
+| `iagc_…` | Approval code the client trades for an `iag_` token, bound to its PKCE challenge | `agora_device_grants._id` (hashed) | shown once; 5 minutes, one use |
 | `iar_…` | Password-reset link | `password_resets.token_hash` | sent by email; 60-minute TTL |
 | (no prefix) | Refresh token (opaque, 48 bytes: random at login, HMAC-derived at each rotation) | `sessions` (hashed) | the `__Host-iterion_refresh` cookie |
 | (no prefix) | Access JWT (HS256) | not stored — signed at issue | the `__Host-iterion_auth` cookie / `Authorization: Bearer` |
 
-The three `i…_` tokens above, the `iws_` config-share token
+The `i…_` tokens above, the `iws_` config-share token
 ([config-share.md](config-share.md)) and the refresh token use the same
 primitive ([pkg/auth/password.go:GenerateRandomToken](../pkg/auth/password.go)
 + `HashRefreshToken`): random bytes URL-safe-encoded — 32 for the prefixed
-tokens, 48 for the refresh token, whose rotation successors are HMAC-derived
+tokens and codes, 48 for the refresh token, whose rotation successors are HMAC-derived
 from the presented token rather than drawn
 ([ADR-156](adr/156-bearer-token-hashing-doctrine.md), clause 3) — and the
 prefix is recognisability for humans. The hash on disk is the hex SHA-256 of
 the plaintext, **unsalted**: the token carries at least 256 bits an attacker
 cannot predict, so a salt (a defence for low-entropy inputs such as
 passwords, which use argon2id) adds nothing, and a dump of the hashes yields
-no token. PAT, webhook and config-share
+no token. PAT, Agora device, webhook and config-share
 verification compares the hashes in constant time; refresh, reset and
 invitation resolve the row by its unique `token_hash` index. The doctrine
 and its scope are [ADR-156](adr/156-bearer-token-hashing-doctrine.md).
@@ -250,7 +252,9 @@ mint is clamped to the ceiling
 ([pkg/server/pat_routes.go:clampPATExpiry](../pkg/server/pat_routes.go)), and
 every use refuses a token older than the ceiling from its `created_at`, those
 minted before the ceiling was set included
-([pkg/pat/pat.go:Token.Usable](../pkg/pat/pat.go)).
+([pkg/pat/pat.go:Token.Usable](../pkg/pat/pat.go)). Agora device tokens live
+`ITERION_AGORA_TOKEN_MAX_TTL` from their issuance, read the same
+way: `2160h` unset, `none` for no limit, checked at every use.
 
 ## The sealing model
 

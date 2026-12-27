@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/iterion-cloud/iterion/pkg/agora/devicetoken"
 	"github.com/iterion-cloud/iterion/pkg/auth/orgsso"
 	"github.com/iterion-cloud/iterion/pkg/connection"
 	"github.com/iterion-cloud/iterion/pkg/forge"
@@ -52,6 +53,7 @@ func (s *Server) markPATUsed(id string) {
 // kind through its store. A nil store wires no marker for its kind.
 type CredentialUseStores struct {
 	PAT              pat.Store
+	AgoraDevices     devicetoken.Store
 	GenericSecrets   secrets.GenericSecretStore
 	ApiKeys          secrets.ApiKeyStore
 	OAuth            secrets.OAuthStore
@@ -69,6 +71,9 @@ func NewCredentialUseLedger(logger *iterlog.Logger, st CredentialUseStores) *sec
 	markers := map[secrets.CredentialKind]secrets.UseMarker{}
 	if st.PAT != nil {
 		markers[patCredential] = patUseMarker(st.PAT)
+	}
+	if st.AgoraDevices != nil {
+		markers[agoraCredential] = agoraUseMarker(st.AgoraDevices)
 	}
 	if st.GenericSecrets != nil {
 		markers[secrets.CredentialGenericSecret] = secrets.GenericSecretUseMarker(st.GenericSecrets)
@@ -140,7 +145,8 @@ func (s *Server) credentialUses() secrets.UseRecorder {
 		}
 	}
 	s.credUses = secrets.NewUseLedger(s.logger, map[secrets.CredentialKind]secrets.UseMarker{
-		patCredential: lazy(patCredential, func() secrets.UseMarker { return patUseMarker(s.pats) }),
+		patCredential:   lazy(patCredential, func() secrets.UseMarker { return patUseMarker(s.pats) }),
+		agoraCredential: lazy(agoraCredential, func() secrets.UseMarker { return agoraUseMarker(s.agoraDevices) }),
 		secrets.CredentialGenericSecret: lazy(secrets.CredentialGenericSecret, func() secrets.UseMarker {
 			if s.genericSecrets == nil {
 				return nil

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/iterion-cloud/iterion/pkg/agora/devicetoken"
 	"github.com/iterion-cloud/iterion/pkg/cloudsched"
 	"github.com/iterion-cloud/iterion/pkg/server/cloudpublisher"
 	"io/fs"
@@ -310,6 +311,7 @@ type Server struct {
 	usageCaps     usagecap.Store
 	usageCapTrust usagecap.Trust
 	pats          pat.Store
+	agoraDevices  devicetoken.Store
 	queue         QueueBackend
 	botBindings   secrets.BotSecretBindingStore
 	// pluginSources holds team-scoped, git-hosted org-private plugins. Durable
@@ -1078,6 +1080,7 @@ func New(cfg Config, logger *iterlog.Logger) *Server {
 		auditStore:           cfg.Audit,
 		usageCapSettings:     cfg.UsageCapSettings,
 		pats:                 cfg.PATs,
+		agoraDevices:         cfg.AgoraDevices,
 		queue:                cfg.Queue,
 		botBindings:          cfg.BotBindings,
 		forgeConnections:     cfg.ForgeConnections,
@@ -1529,5 +1532,6 @@ func New(cfg Config, logger *iterlog.Logger) *Server {
 	s.wireTeamGrantSweep()
 	s.wireTeamRankReconcile()
 	s.wirePATState()
+	s.wireAgoraDevices()
 	return s
 }

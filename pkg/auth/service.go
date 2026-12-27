@@ -148,6 +148,7 @@ type Service struct {
 	offline                bool
 	readPAT                PATReader
 	listPAT                PATLister
+	devices                *deviceEnds
 	writePAT               PATWriter
 	bootstrapAdminPassword string
 	records                *Records
@@ -399,9 +400,10 @@ func NewService(cfg Config) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	devices := &deviceEnds{logger: cfg.Logger}
 	service := &Service{
-		records: cfg.Records, passwords: passwords,
-		store:                    grantGuard{Store: cfg.Store, records: cfg.Records != nil},
+		records: cfg.Records, passwords: passwords, devices: devices,
+		store:                    grantGuard{Store: cfg.Store, records: cfg.Records != nil, devices: devices},
 		sessions:                 cfg.Sessions,
 		signer:                   cfg.Signer,
 		signupMode:               cfg.SignupMode,

@@ -23,6 +23,8 @@ var protectedStores = map[string]struct{ writes, other string }{
 	"auth/orgsso.Store":             {"Create Update Delete", "Get ListByTenant ListByTenantKind FindGitHubGrantingOrgs GitHubGatingActive MarkUsed"},
 	"auth/orgsso.DomainStore":       {"Create Update Delete", "Get ListByTenant IsVerifiedForTenant TenantsForDomain"},
 	"auth.PATRemover":               {"Revoke Disable EndAccess", "AccessEnded"},
+	"auth.DeviceRevoker":            {"RevokeAllByUser RevokeByUserInOrg", ""},
+	"agora/devicetoken.Store":       {"PutGrant TakeGrant Create Renew Revoke Discard DeleteByUser", "Get GetByTokenHash ListByUser MarkUsed"},
 	"pat.Store":                     {"Touch Create Revoke RevokeIfLive RevokeAllByUser EraseProofs Disable Enable EnableAtFloor Purge", "GetByTokenHash Get ListByUser MarkUsed"},
 	"secrets.ApiKeyStore":           {"Create Patch Delete DeleteByScopeUser ClearDefault", "Get GetOwned GetForLend ListByTeam CountByTeam ListByUser MarkUsed MarkFingerprintUsed"},
 	"secrets.GenericSecretStore":    {"Create Update Delete DeleteByScopeUser", "Get ListByTeam ListByUser MarkUsed"},

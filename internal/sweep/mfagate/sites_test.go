@@ -172,6 +172,13 @@ func group(fn *types.Func) string {
 		case "Delete", "Create", "Update", "Upsert", "DeleteProvider", "CreateProvider", "UpdateProvider", "UpsertProvider", "DeleteByOrg", "PurgeOrg":
 			return "provider"
 		}
+	case module + "pkg/agora/devicetoken":
+		switch name {
+		case "MarkUsed":
+			return "stamp"
+		case "PutGrant", "TakeGrant", "Create", "Renew", "Revoke", "Discard", "DeleteByUser":
+			return "device"
+		}
 	case module + "pkg/pat":
 		if name == "MarkUsed" {
 			return "stamp"

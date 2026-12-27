@@ -139,6 +139,20 @@ func (s *Server) requestLanding(w http.ResponseWriter, r *http.Request, id auth.
 			return mfa.PlatformScope(), true
 		}
 		return s.teamLanding(w, r, id.TeamID)
+	case "POST /api/me/agora/devices":
+		var req agoraApprovalReq
+		if !replaySelector(w, r, &req) {
+			return mfa.Scope{}, false
+		}
+		if req.OrgID == "" {
+			httpError(w, http.StatusBadRequest, "org_id required")
+			return mfa.Scope{}, false
+		}
+		if err := s.agoraOrgFor(ctx, id.UserID, req.OrgID); err != nil {
+			s.agoraApprovalError(w, r, err)
+			return mfa.Scope{}, false
+		}
+		return mfa.ScopeForOrg(req.OrgID), true
 	case "POST /api/me/tokens/{token_id}/enable", "POST /api/me/tokens/{token_id}/regenerate":
 		row, err := s.pats.Get(ctx, extractRunID(r.URL.EscapedPath(), 3))
 		if err != nil {

@@ -329,6 +329,8 @@ var gatedRouteChokepointCodes = map[string][]int{
 	"POST /api/ws/ticket":                                {http.StatusUnauthorized, http.StatusForbidden},
 	"GET /api/me/sso/{provider}/link/start":              {http.StatusUnauthorized, http.StatusForbidden},
 	"DELETE /api/me/sso/links/{provider}/{subject}":      {http.StatusUnauthorized, http.StatusForbidden, http.StatusConflict},
+	"POST /api/me/agora/devices":                         {http.StatusUnauthorized, http.StatusForbidden},
+	"DELETE /api/me/agora/devices/{device_id}":           {http.StatusUnauthorized, http.StatusForbidden},
 	"DELETE /api/me/tokens/{token_id}":                   {http.StatusUnauthorized, http.StatusForbidden},
 	"POST /api/me/tokens/{token_id}/regenerate":          {http.StatusUnauthorized, http.StatusForbidden},
 	"POST /api/me/tokens/{token_id}/disable":             {http.StatusUnauthorized, http.StatusForbidden},

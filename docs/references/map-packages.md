@@ -99,12 +99,13 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `internal/testparallel` | bounds how wide a test binary runs its parallel tests, from TestMain. | — |
 | `internal/treeskip` | names the trees this repository's generated artifacts never describe: vendored or installed third-party code, sibling worktrees, the engine's own run… | — |
 | `internal/yamlx` | centralizes the repository's yaml.v3 entry points so the canonical style lives in one place: strict unmarshaling (unknown fields rejected) and… | — |
+| `pkg/agora/devicetoken` | holds the devices that reach the Agora relay, their `iag_` tokens, and the one-time codes a person's approval gives. | `Store` |
 | `pkg/alert` | implements run-health alerting for the iterion studio / server. | `ErrorReportingSink`, `ObservedLane`, `Sink` |
 | `pkg/artifactlabels` | derives semantic labels for a published artifact from the SHAPE of its output data — so an artifact groups under "Plans", "Verdicts", etc. | — |
 | `pkg/askusermcp` | holds the ask-user MCP tool surface shared by the two transports that expose it to a claude_code session: - the stdio server (`iterion`… | — |
 | `pkg/assistantmission` | persists bounded, host-authorized control loops between a conversational assistant and one target run. | `Store` |
 | `pkg/audit` | persists control-plane mutations into a queryable, tenant-scoped log. | `Store` |
-| `pkg/auth` | implements the multitenant authentication core: password hashing, JWT issuance/verification, refresh token rotation, and the per-request Identity… | `ActKeyRing`, `EmailChangeStore`, `JWTDenylist`, `PATRemover`, `PATRevoker`, `PATWriter`, `PasswordResetStore`, `ProofStore`, `ProvenanceEvidence`, `RiskEvaluator`, `SessionStore` |
+| `pkg/auth` | implements the multitenant authentication core: password hashing, JWT issuance/verification, refresh token rotation, and the per-request Identity… | `ActKeyRing`, `DeviceRevoker`, `EmailChangeStore`, `JWTDenylist`, `PATRemover`, `PATRevoker`, `PATWriter`, `PasswordResetStore`, `ProofStore`, `ProvenanceEvidence`, `RiskEvaluator`, `SessionStore` |
 | `pkg/auth/desktopsso` | holds the single-use, TTL-bounded ticket store that carries a DEFERRED login between the OIDC callback (which MINTS a ticket for a desktop SSO flow)… | `Store` |
 | `pkg/auth/mfa` | evaluates the assurance of human credentials under ADR-191. | `Beside`, `DeviceStore`, `KeyRing`, `Method`, `PolicyStore`, `RiskStore`, `Store` |
 | `pkg/auth/oidc` | owns the SSO connectors: Google, GitHub, and a generic OIDC discovery-based provider. | `Connector`, `FreshConnector`, `StateStore` |

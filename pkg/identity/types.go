@@ -503,6 +503,10 @@ type Org struct {
 	// parks. Empty reads as ProvisionApprovalAll — existing orgs keep the
 	// behaviour they have.
 	ProvisionApprovalScope ProvisionApprovalScope `bson:"provision_approval_scope,omitempty" json:"provision_approval_scope,omitempty"`
+
+	// AgoraEnabled (org-admin managed) opens the Agora relay to the org's
+	// members (ADR-194). It has no effect on a server where Agora is off.
+	AgoraEnabled bool `bson:"agora_enabled,omitempty" json:"agora_enabled,omitempty"`
 }
 
 // ProvisionApprovalScope says what an org's provisioning approval is FOR.
@@ -1068,10 +1072,11 @@ type OrgPatch struct {
 	RequireProvisionApproval *bool
 	ProvisionApprovalScope   *ProvisionApprovalScope
 	CredentialAudience       *CredentialAudience
+	AgoraEnabled             *bool
 }
 
 // Empty reports whether the patch would write nothing.
 func (p OrgPatch) Empty() bool {
 	return p.Name == nil && p.Slug == nil && p.RequireProvisionApproval == nil &&
-		p.ProvisionApprovalScope == nil && p.CredentialAudience == nil
+		p.ProvisionApprovalScope == nil && p.CredentialAudience == nil && p.AgoraEnabled == nil
 }

@@ -8,7 +8,7 @@ export default class StatusReporter implements Reporter {
   onError() { console.error("Authentication runner failed"); }
   onTestEnd(test: TestCase, result: TestResult) {
     const locations = result.errors.flatMap(error =>
-      Array.from(error.stack?.matchAll(/(?:mfa\.spec|fixture)\.ts:\d+:\d+/g) ?? [], match => match[0]));
+      Array.from(error.stack?.matchAll(/(?:mfa\.spec|agora\.spec|fixture)\.ts:\d+:\d+/g) ?? [], match => match[0]));
     const statuses = result.errors.flatMap(error => error.message?.match(/^Error: HTTP status [1-5]\d{2}$/) ?? []);
     console.log("Auth case", test.location.line, result.status, ...locations, ...statuses);
     if (result.attachments.length > 0) this.artifact = true;

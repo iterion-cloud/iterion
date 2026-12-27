@@ -130,6 +130,27 @@ erDiagram
         datetime expires_at
         datetime revoked_at
     }
+    agora_devices {
+        string _id PK "the device id, 32 hex digits"
+        string user_id FK "users._id"
+        string org_id FK "orgs._id"
+        string label
+        string token_hash UK "SHA-256 of the 'iag_' bearer"
+        object assurance
+        object proof_stamp
+        int token_floor
+        int token_revocation_floor
+        datetime issued_at "of the current token"
+        datetime revoked_at
+    }
+    agora_device_grants {
+        string _id PK "SHA-256 of the 'iagc_' code"
+        string device_id "the device to create or renew"
+        string user_id FK "users._id"
+        string org_id FK "orgs._id"
+        string challenge "PKCE S256"
+        datetime expires_at
+    }
     oidc_states {
         string _id PK "the opaque 'state' parameter"
         string pending.codeverifier
@@ -175,6 +196,11 @@ erDiagram
     email_changes |o--|| users : "user_id"
     email_changes |o..o{ password_resets : "no field: a confirmed change deletes the account's resets"
     personal_access_tokens }o--|| users : "user_id"
+    agora_devices }o--|| users : "user_id"
+    agora_devices }o--|| orgs : "org_id"
+    agora_device_grants }o--|| users : "user_id"
+    agora_device_grants }o--|| orgs : "org_id"
+    agora_device_grants |o..o| agora_devices : "device_id"
     oidc_states }o--o| users : "pending.linkuserid"
     oidc_states |o..o| desktop_sso_tickets : "no field: a desktop flow mints the ticket at callback"
     ws_tickets }o--|| users : "identity.userid"
@@ -185,6 +211,7 @@ erDiagram
 - Single use is a store primitive, not a flag. `oidc_states`, `desktop_sso_tickets` and `ws_tickets` redeem through `FindOneAndDelete`. `sessions` and `password_resets` instead compare-and-set `revoked_at` / `consumed_at`.
 - A refresh retires its session in the compare-and-set that records the rotation — `rotation_nonce`, `rotation_kid`, `successor_hash`, `rotation_ua`, `rotation_ip` — with `revoked_at` stamped by the database's clock (`$$NOW`), and the successor names it in `rotated_from` and copies its `lineage` and `generation`. `revoked_at` is written once: a sign-out or a revoke-all never moves it — their pass writes only the live sessions it covers, and a retired session keeps its rotation record, whose successor the revocation's record refuses at its delivery — so a session revoked with no rotation record was signed out, or revoked with its lineage or its account, while it was live. A successor is handed out once the refresh that writes it has checked it and claimed it (`delivered_at`, stamped once and only on a session not revoked); no refresh deletes a session it wrote, and a successor never claimed was handed to nobody, so its predecessor's next presentation completes it. `sessions` stores no refresh token, only hashes: the successor is re-derived from the token a client presents. `desktop_sso_tickets` rests no credential either ([#2635](https://github.com/iterion-cloud/iterion/issues/2635)): the callback DEFERS the login — the ticket's payload is the account, the lineage the session will be born under and the landing team, keyed by the ticket's SHA-256 — and the session is minted at redemption, so no refresh token exists while a ticket waits and an unredeemed one leaves no session behind.
 - A lineage is one login's sessions: the root `IssueSession` writes and every successor rotated from it, all naming the root's id in `lineage`. A sign-out and reuse detection revoke one lineage (`RecordLineageRevocation`, then `RevokeLineageSessions`), "sign out everywhere" every session of the account (`RecordAccountRevocation`, then `RevokeAccountSessions`). Each first records itself in `session_revocations` — the lineage row, or the account row's `generation` raised — which is its commit point; its pass then revokes the live sessions it covers, after the answer, reading them through the `user_live` and `user_lineage_live` indexes, never the retired history; and every successor is checked against those rows before it is delivered and again once it is claimed (`SessionRevoked`): a successor written after the pass ran is covered by the row written before it. No row of `session_revocations` is ever reaped — a lineage's row covers a session its pass did not reach for as long as that session lives, whatever refresh TTL it was written under — so a restore of `sessions` brings `session_revocations` with it. A row with no `lineage` was written before lineages were recorded: it is its own root, every write that touches it stamps one, and a retired one presented again names no family, so its reuse revokes the account.
+- `agora_devices` has no TTL index: a revoked device keeps its row until its account is erased or its org purged. `agora_device_grants` lives minutes, and an exchange deletes the row it takes.
 - `personal_access_tokens` has no TTL index and no `tenant_id`: rows survive expiry and revocation for audit, and the hash IS the credential.
 - An `oidc_links` row linked from the account settings records the lineage of the session that linked it (`session_lineage`); a row an SSO sign-in wrote itself — the account's sign-up through the IdP, its first SSO sign-in — and a row written before links recorded it carry none. "Sign out everywhere" and an admin disable delete every row that carries one (`DeleteSessionOIDCLinks`), a reuse detection the rows of the reused lineage; a sign-out deletes none, and the rows with no `session_lineage` stay.
 
@@ -445,6 +472,8 @@ identifiers available for the next sweep.
 | `session_revocations` | `pkg/auth` | `auth.sessionRevocation` | none — `user_id` names the account | `_id` only, no TTL: no row is reaped | none (cloud-only) |
 | `password_resets` | `pkg/auth` | `auth.PasswordReset` | none — the hash is the credential | `token_hash` unique; TTL `expires_at` at 0s | none (cloud-only) |
 | `email_changes` | `pkg/auth` | `auth.EmailChange` | none — `_id` is the account | `token_hash` unique; TTL `expires_at` at 0s | none (cloud-only) |
+| `agora_devices` | `pkg/agora/devicetoken` | `devicetoken.Device` | none — `org_id` binds the device to an org | `token_hash` unique; `{user_id, created_at}`; `org_id`; no TTL |
+| `agora_device_grants` | `pkg/agora/devicetoken` | `devicetoken.Grant` | none — `org_id` | `user_id`; `org_id`; TTL on `expires_at` |
 | `personal_access_tokens` | `pkg/pat` | `pat.Token` | none — `team_id` is an optional pin to a team | `token_hash` unique; `{user_id, created_at}`; no TTL | none (cloud-only) |
 | `oidc_states` | `pkg/auth/oidc` | `oidc.mongoStateDoc` wrapping `oidc.PendingAuth` | none; `pending.tenantid` is the org's primary team | TTL `expires_at` at 0s, 10 min as wired | memory-only |
 | `desktop_sso_tickets` | `pkg/auth/desktopsso` | `{_id, pending, expires_at}` — `_id` is the ticket's SHA-256, the payload is `auth.DesktopLogin` (the deferred login: account, lineage, landing team — no token) | none; `pending.preferred_team` is a team | TTL `expires_at` at 0s, 2 min as wired | memory-only |

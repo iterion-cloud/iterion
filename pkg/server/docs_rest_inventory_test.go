@@ -372,6 +372,7 @@ func TestRegistrationRungClassifiesTheOuterGate(t *testing.T) {
 		{"s.triggerWriteAuth", "GET", "/api/v1/triggers", "session + write rung"},
 		{"s.memoryWriteAuth", "PUT", "/api/memory/doc", "session + write rung"},
 		{"s.requireAuth", "GET", "/api/runs", "session"},
+		{"s.requireAgoraDevice", "GET", "/api/agora/versions", "Agora device"},
 		{"s.limitRoute", "POST", "/api/auth/login", "open"}, // the rate limiters are auth-neutral; the public-path rule decides
 		{"s.webhookAuth", "POST", "/api/webhooks/github/{id}", "open"},
 		{"s.configShareAuth", "GET", "/api/config-share/{id}/config", "open"},

@@ -14,6 +14,7 @@ import { currentSessionGeneration } from "@/api/client";
 import { PasswordUpdated } from "./factorDeliveryContext";
 import SecurityPanel from "./SecurityPanel";
 import SignOutEverywhereSection from "./SignOutEverywhereSection";
+import AgoraDevicesPanel from "./AgoraDevicesPanel";
 import ApiKeysPanel from "./ApiKeys";
 import ChangeEmailSection from "./ChangeEmailSection";
 import NotificationsPanel from "./NotificationsPanel";
@@ -94,7 +95,12 @@ export default function SettingsPage() {
           {tab === "api-keys" && <ApiKeysPanel />}
           {tab === "oauth" && <OAuthConnections />}
           {tab === "shared-quota" && showAuthTabs && <SharedQuota />}
-          {tab === "tokens" && showAuthTabs && <TokensPanel />}
+          {tab === "tokens" && showAuthTabs && (
+            <div className="space-y-6">
+              <TokensPanel />
+              {serverInfo?.agora_enabled && <AgoraDevicesPanel />}
+            </div>
+          )}
           {tab === "notifications" && serverInfo?.web_push_enabled && <NotificationsPanel />}
           {tab === "security" && securityAvailable && <SecurityPanel />}
           {tab === "profile" && (

@@ -153,6 +153,7 @@ func (s *Server) handleRevokeAllSessions(w http.ResponseWriter, r *http.Request)
 		"personal_access_tokens_revoked": ended.PATs,
 		"sso_links_removed":              ended.SSOLinks,
 		"invitations_removed":            ended.Invitations,
+		"agora_devices_revoked":          ended.Devices,
 	})
 	s.clearAuthCookies(w)
 	w.WriteHeader(http.StatusNoContent)

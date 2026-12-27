@@ -37,6 +37,8 @@ var operatorInfraPrefixes = []string{
 	"ITERION_JWT_", "ITERION_SECRETS_", "ITERION_S3_",
 	"ITERION_OIDC_", "ITERION_OAUTH_", "ITERION_AUTH_",
 	"ITERION_ACCESS_", "ITERION_PAT_", "ITERION_COOKIE_",
+	// The switch of the Agora relay and the lifetime of its device tokens.
+	"ITERION_AGORA_",
 	"ITERION_SMTP_", "ITERION_OTLP_", "ITERION_SANDBOX_",
 	"ITERION_USAGE_CAP", "ITERION_BOOTSTRAP_",
 	"ITERION_MODEL_SPECS_", "ITERION_UPDATE_", "ITERION_DISPATCHER_",

@@ -30,6 +30,8 @@ the generation rather than print a wrong rung):
   it is inert — what a READ requires is the curated page's prose.
 - `session` — any authenticated identity; the finer per-resource authorization
   is the curated page's prose.
+- `Agora device` — a live Agora device token (`iag_`, ADR-194) and
+  nothing else: no session, personal token or cookie opens the route.
 - `open` — the operator-JWT gate lets the request through: public bootstrap
   routes, the CORS preflight responder, and the self-authenticating families
   (inbound webhook tokens, config-share `iws_` tokens, per-run tokens) the
@@ -140,6 +142,12 @@ by `board_cloud_routes.go`, `board_forge.go`, `local_secrets_routes.go`, `mcp_bo
 | `POST` | `/api/admin/users/{id}/reset-password` | platform admin | yes |
 | `POST` | `/api/admin/users/{id}/sessions/revoke-all` | platform admin | yes |
 
+## `/api/agora` family
+
+| Method | Path | Auth | Spec |
+|---|---|---|---|
+| `GET` | `/api/agora/versions` | Agora device | yes |
+
 ## `/api/api` family
 
 | Method | Path | Auth | Spec |
@@ -169,6 +177,7 @@ by `board_cloud_routes.go`, `board_forge.go`, `local_secrets_routes.go`, `mcp_bo
 
 | Method | Path | Auth | Spec |
 |---|---|---|---|
+| `POST` | `/api/auth/agora/exchange` | open | yes |
 | `POST` | `/api/auth/desktop/exchange` | open | yes |
 | `POST` | `/api/auth/email/confirm` | open | yes |
 | `POST` | `/api/auth/invitations/accept` | session | yes |
@@ -371,6 +380,9 @@ by `board_cloud_routes.go`, `board_forge.go`, `local_secrets_routes.go`, `mcp_bo
 
 | Method | Path | Auth | Spec |
 |---|---|---|---|
+| `GET` | `/api/me/agora/devices` | session | yes |
+| `POST` | `/api/me/agora/devices` | session | yes |
+| `DELETE` | `/api/me/agora/devices/{device_id}` | session | yes |
 | `GET` | `/api/me/api-keys` | session | yes |
 | `POST` | `/api/me/api-keys` | session | yes |
 | `DELETE` | `/api/me/api-keys/{key_id}` | session | yes |
