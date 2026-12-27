@@ -1058,6 +1058,19 @@ These routes exist on a server where `ITERION_AGORA_ENABLED` is set
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | `GET` | `/api/agora/versions` | Agora device token | The relay contract versions served: `{"relay":["agora.relay/0"]}` |
+| `GET` | `/api/agora/v0/relay` | Agora device token | Who the token speaks for, the organization's directory log and the limits in force |
+| `GET` | `/api/agora/v0/logs` | Agora device token | The logs the account can read, and where each one ends. `?all=true`: every log of the organization, for its administrators |
+| `POST` | `/api/agora/v0/logs` | Agora device token | Create a log: `{request, audience}`, `members` or `organisation` |
+| `DELETE` | `/api/agora/v0/logs/{log}` | Agora device token, administrator of the log or of the organization | Close a log for good (`204`, idempotent). It stays readable |
+| `GET` | `/api/agora/v0/logs/{log}/entries` | Agora device token | The entries after `?after=<number>`: 256 of them or 8 MiB at most |
+| `POST` | `/api/agora/v0/logs/{log}/entries` | Agora device token | Append one encrypted entry. Answers its number |
+| `POST` | `/api/agora/v0/wait` | Agora device token | Held until one of the logs named in `{after}` moves, 30 seconds at most |
+| `GET` | `/api/agora/v0/logs/{log}/access` | Agora device token | The access list of a log |
+| `PUT` | `/api/agora/v0/logs/{log}/access/{account}` | Agora device token | Give an account of the organization a `{role}` (`204`) |
+| `DELETE` | `/api/agora/v0/logs/{log}/access/{account}` | Agora device token | Take an account off the list (`204`, idempotent) |
+| `GET` | `/api/agora/v0/key-packages` | Agora device token | How many of the device's key packages are left |
+| `POST` | `/api/agora/v0/key-packages` | Agora device token | Publish key packages of the device |
+| `POST` | `/api/agora/v0/key-packages/take` | Agora device token | Take one key package of a device: `{request, device}` |
 | `GET` | `/api/me/agora/devices` | member | Own devices, revoked ones left out, and the organizations one can be approved for |
 | `POST` | `/api/me/agora/devices` | session (a PAT answers `403`), with the same proof of identity as a PAT mint | Approve a device: `{org_id, label, code_challenge}`, or `{org_id, device_id, code_challenge}` to renew one. Answers `201 {code, expires_at}` |
 | `DELETE` | `/api/me/agora/devices/{device_id}` | member (owner) | Revoke for good (`204`, idempotent) |
@@ -1077,11 +1090,21 @@ device and ends its former token. Of two approvals of one device, the first
 exchanged counts, and the other code is refused. If the client misses the
 answer, the device is still there to renew.
 
-Under `/api/agora/`, a refusal carries the relay contract's code:
-`401 token_refused` for a missing, expired, revoked or foreign credential,
-`403 not_enabled` when the device's organization has Agora off or is
-suspended. A store failure answers `5xx`, never `401`: a client keeps its
-token.
+Under `/api/agora/`, the bodies and the refusals are those of the relay
+contract, `agora.relay/0` of
+[iterion-cloud/agora](https://github.com/iterion-cloud/agora). A refusal is
+`{error_code, error}`: `401 token_refused` for a missing, expired, revoked or
+foreign credential, `403 not_enabled` when the device's organization has Agora
+off or is suspended. A refusal by a ceiling also names the `setting` to change
+([limits](cloud-admin-guide.md#28-what-the-agora-relay-keeps)), and a
+`429` says when to ask again in `Retry-After`. A store failure answers `5xx`,
+never `401`: a client keeps its token.
+
+The relay numbers encrypted entries and reads none of them. A request that
+creates something carries a `request` identifier drawn by the client: the
+same one again gets the first answer, so a client that lost an answer asks
+again. Any access, a wait included, reads the membership and the access list
+as they are then.
 
 ## Personal access tokens (PATs)
 

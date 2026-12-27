@@ -87,7 +87,7 @@ func (s *MongoStore) Create(ctx context.Context, d Device) error {
 
 func (s *MongoStore) Renew(ctx context.Context, r Renewal) error {
 	set := bson.M{
-		"token_hash": r.TokenHash, "issued_at": r.IssuedAt,
+		"token_hash": r.TokenHash, "issued_at": r.IssuedAt, "membership": r.Membership,
 		"token_floor": r.TokenFloor, "token_revocation_floor": r.TokenRevocationFloor,
 	}
 	unset := bson.M{}

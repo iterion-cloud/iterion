@@ -4,6 +4,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iterion-cloud/iterion/pkg/agora"
+	iterconfig "github.com/iterion-cloud/iterion/pkg/config"
 	"github.com/iterion-cloud/iterion/pkg/pat"
 )
 
@@ -27,5 +29,22 @@ func TestAgoraSettings(t *testing.T) {
 		if (err != nil) != tc.refused || !tc.refused && (on != tc.on || max != tc.max) {
 			t.Errorf("%q, %q: %v, %s, %v", tc.enabled, tc.ttl, on, max, err)
 		}
+	}
+}
+
+func TestAgoraLimits(t *testing.T) {
+	got := agoraLimits(iterconfig.AgoraConfig{
+		EntryBytes: 1, WaitSeconds: 2, RetentionDays: 3, RequestsPerMinute: 4, TakesPerMinute: 5, WaitsPerDevice: 6,
+		OrganisationBytes: 7, DirectoryBytes: 8,
+	})
+	want := agora.Limits{
+		EntryBytes: 1, Wait: 2 * time.Second, RetentionDays: 3, RequestsPerMinute: 4, TakesPerMinute: 5, WaitsPerDevice: 6,
+		OrganisationBytes: 7, DirectoryBytes: 8,
+	}
+	if got != want {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+	if iterconfig.MaxAgoraEntryBytes != agora.MaxEntryBytes {
+		t.Fatalf("the configuration admits entries of %d bytes, the relay of %d", iterconfig.MaxAgoraEntryBytes, agora.MaxEntryBytes)
 	}
 }

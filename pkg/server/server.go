@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/iterion-cloud/iterion/pkg/agora"
 	"github.com/iterion-cloud/iterion/pkg/agora/devicetoken"
 	"github.com/iterion-cloud/iterion/pkg/cloudsched"
 	"github.com/iterion-cloud/iterion/pkg/server/cloudpublisher"
@@ -312,8 +313,11 @@ type Server struct {
 	usageCapTrust usagecap.Trust
 	pats          pat.Store
 	agoraDevices  devicetoken.Store
-	queue         QueueBackend
-	botBindings   secrets.BotSecretBindingStore
+	// agoraRelay is nil on a server without accounts, or without the relay's
+	// store (wireAgora).
+	agoraRelay  *agora.Relay
+	queue       QueueBackend
+	botBindings secrets.BotSecretBindingStore
 	// pluginSources holds team-scoped, git-hosted org-private plugins. Durable
 	// (unlike a plugin installed into this pod's ephemeral iterion home), so a
 	// restart re-derives instead of silently dropping the plugin from runs.
@@ -691,6 +695,9 @@ type Server struct {
 	// /healthz stays 200 throughout: a liveness failure would make the
 	// kubelet kill the pod mid-drain.
 	draining atomic.Bool
+	// drainBegan closes with draining, for what waits instead of asking.
+	drainBegan chan struct{}
+	drainOnce  sync.Once
 
 	// browserSessions is the per-run Chromium CDP session registry,
 	// shared with the runtime. Nil disables the Browser pane's live
@@ -1029,6 +1036,7 @@ func New(cfg Config, logger *iterlog.Logger) *Server {
 		mux:          newRecordingMux(),
 		addrReady:    make(chan struct{}),
 		shutdown:     make(chan struct{}),
+		drainBegan:   make(chan struct{}),
 		// The DSL-read admission gate (#2693): resolved from the environment
 		// like the read budget it complements, one per process.
 		readAdmission: readAdmissionFromEnv(),
@@ -1488,6 +1496,7 @@ func New(cfg Config, logger *iterlog.Logger) *Server {
 	// Wire the same Origin allowlist used for HTTP CORS into the WebSocket
 	// upgrader so cross-origin browser tabs can't subscribe to file events.
 	SetWebSocketOriginCheck(s.isAllowedOrigin)
+	s.wireAgora()
 	s.routes()
 	// Always wrap in authMiddleware. Public paths (health probes,
 	// auth endpoints, static SPA) bypass the JWT check internally;
@@ -1532,6 +1541,5 @@ func New(cfg Config, logger *iterlog.Logger) *Server {
 	s.wireTeamGrantSweep()
 	s.wireTeamRankReconcile()
 	s.wirePATState()
-	s.wireAgoraDevices()
 	return s
 }

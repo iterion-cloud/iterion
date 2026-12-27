@@ -126,7 +126,7 @@ func routeSchemas() map[string]routeOp {
 	policyErrors := map[int]string{400: "mfa_policy_invalid", 401: "Authentication required", 403: "Insufficient permissions, restricted_session, step_up_required (the stepUpResponse shape) or mfa_policy_not_met", 409: "session_changed, mfa_policy_conflict or credential_change_busy", 422: "idempotency_key_mismatch", 503: "mfa_state_unknown or credential_not_durable"}
 	readPolicy := routeOp{response: mfa.PolicyView{}, errors: policyErrors, description: "Read this level, effective policy, sources and time-limited holds."}
 	writePolicy := routeOp{request: mfa.PolicyChange{}, response: mfa.PolicyView{}, errors: policyErrors, credentialAct: true, description: "Replace this level at its current revision. Supply an empty policy object to inherit."}
-	return map[string]routeOp{
+	out := map[string]routeOp{
 		"POST /api/webhooks/deliveries/{id}/retry": {
 			response: webhookAcceptedResponse{}, responseStatus: 202,
 			description: "Super-admin only. Claims a launch_error delivery for retry under its original tenant and idempotency key. Bypasses the scheduled delay, never the attempt limit or a prior run.",
@@ -393,14 +393,6 @@ func routeSchemas() map[string]routeOp {
 			responseStatus: http.StatusNoContent,
 			description:    "Revoke one remembered device of the account by its public id.",
 			errors:         map[int]string{401: "Authentication required"},
-		},
-		"GET " + agoraPrefix + "versions": {
-			response:    agoraVersionsView{},
-			description: "The versions of the relay contract this server speaks (ADR-194). Like every route under /api/agora/, it takes an Agora device token and refuses every other credential.",
-			errors: map[int]string{
-				http.StatusUnauthorized: "The device token is missing, expired, revoked or of another kind (token_refused)",
-				http.StatusForbidden:    "Agora is not enabled for the device's organisation (not_enabled)",
-			},
 		},
 		"GET /api/me/agora/devices": {
 			response:    agoraDevicesView{},
@@ -950,6 +942,8 @@ func routeSchemas() map[string]routeOp {
 		},
 		"POST /api/teams/{id}/forge/connections/{conn_id}/avatar": {request: forgeAvatarReq{}, response: forgeAvatarResp{}, requestOptional: true},
 	}
+	maps.Copy(out, agoraSchemas())
+	return out
 }
 
 // schemaGen builds OpenAPI 3.1 schemas, collecting named struct schemas into a

@@ -492,6 +492,11 @@ func (s *Server) ListenAndServe() error {
 	} else if s.cfg.IRCopyQueueWindow > 0 && !s.irCopyReap.off && store.AsIRBlobStore(s.cfg.Store) != nil {
 		s.warnf("IR copy reaper NOT started: the store hosts IR blobs but cannot record or delete IR copies — offloaded IR copies accumulate until their run is deleted")
 	}
+	// Agora retention: empties the entries past their retention, on the ONE
+	// replica holding its lease (ADR-194).
+	if s.agoraRetentionStarts() {
+		s.goUntilShutdown("server.agoraRetention", s.runElectedAgoraRetention)
+	}
 	// Cloud board dispatcher: claim + run eligible cards across all tenants.
 	// Multi-replica-safe via the per-card Claim CAS (no leader election).
 	if s.cfg.CloudBoardCoordinator != nil {
@@ -854,6 +859,7 @@ func (s *Server) ShutdownDelay() time.Duration { return s.cfg.ShutdownDelay }
 // completion or to its own deadline.
 func (s *Server) beginDrain(ctx context.Context) {
 	s.draining.Store(true)
+	s.drainOnce.Do(func() { close(s.drainBegan) })
 	if s.cfg.ShutdownDelay <= 0 {
 		return
 	}

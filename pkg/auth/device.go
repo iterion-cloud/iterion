@@ -23,6 +23,7 @@ type DeviceRevoker interface {
 // DeviceSnapshot is what a device's row says of its token, read just now.
 type DeviceSnapshot struct {
 	ID, UserID, OrgID      string
+	Membership             string // identity.OrgMembership.ID, at the approval
 	ProofKind              string
 	Usable                 bool
 	Floor, RevocationFloor int64
@@ -58,8 +59,8 @@ func (e *deviceEnds) account(ctx context.Context, userID string, at time.Time) (
 // leaving wraps the removal of userID from orgID. The devices go first: a
 // store that cannot revoke them keeps the membership, and the caller asks
 // again. They go once more after it, for an approval that read the
-// membership before it was gone: without that pass its token, dead for want
-// of a membership, would stand again the day the account rejoins.
+// membership before it was gone: its token is dead, and its owner would
+// still find it among their devices.
 func (e *deviceEnds) leaving(ctx context.Context, userID, orgID string, remove func() error) error {
 	if e == nil || e.revoker == nil {
 		return remove()
@@ -94,8 +95,8 @@ func (e *deviceEnds) leaving(ctx context.Context, userID, orgID string, remove f
 
 // DeviceStanding asks whether a device's token still stands: its row usable,
 // its account present and active, neither of the account's token floors
-// raised since the approval, the account a member of the device's
-// organisation, and the proofs of the approval still meeting that
+// raised since the approval, the account still in the device's organisation
+// by the membership it was approved under, and the proofs of the approval still meeting that
 // organisation's policy. It answers the organisation as the same read sees
 // it.
 //
@@ -124,10 +125,15 @@ func (s *Service) DeviceStanding(ctx context.Context, row DeviceSnapshot) (ident
 		if u.TokenFloor != row.Floor || u.TokenRevocationFloor != row.RevocationFloor {
 			return refuse("its account ended the tokens given before")
 		}
-		if _, err = s.store.GetOrgMembership(tx, u.ID, row.OrgID); errors.Is(err, identity.ErrNotFound) {
+		m, err := s.store.GetOrgMembership(tx, u.ID, row.OrgID)
+		if errors.Is(err, identity.ErrNotFound) {
 			return refuse("its account is not a member of its organisation")
-		} else if err != nil {
+		}
+		if err != nil {
 			return fmt.Errorf("auth: read the membership of a device's account: %w", err)
+		}
+		if m.ID != row.Membership {
+			return refuse("the membership it was approved under ended")
 		}
 		if org, err = s.store.GetOrg(tx, row.OrgID); errors.Is(err, identity.ErrNotFound) {
 			return refuse("its organisation no longer exists")

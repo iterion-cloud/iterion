@@ -148,7 +148,7 @@ func (s *Server) requestLanding(w http.ResponseWriter, r *http.Request, id auth.
 			httpError(w, http.StatusBadRequest, "org_id required")
 			return mfa.Scope{}, false
 		}
-		if err := s.agoraOrgFor(ctx, id.UserID, req.OrgID); err != nil {
+		if _, err := s.agoraOrgFor(ctx, id.UserID, req.OrgID); err != nil {
 			s.agoraApprovalError(w, r, err)
 			return mfa.Scope{}, false
 		}

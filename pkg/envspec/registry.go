@@ -44,8 +44,16 @@ func removedIn(release, unit string) Fate { return Fate{In: release, Unit: unit}
 // census never reads it.
 var registryRows = []Var{
 	{Name: "ITERION_ACCESS_TTL", Class: Process, Type: Duration},
+	{Name: "ITERION_AGORA_DIRECTORY_BYTES", Class: Process, Type: Int, Note: noteGovernance},
 	{Name: "ITERION_AGORA_ENABLED", Class: Process, Type: Bool, Note: noteGovernance},
+	{Name: "ITERION_AGORA_ENTRY_BYTES", Class: Process, Type: Int, Note: noteGovernance},
+	{Name: "ITERION_AGORA_ORGANISATION_BYTES", Class: Process, Type: Int, Note: noteGovernance},
+	{Name: "ITERION_AGORA_REQUESTS_PER_MINUTE", Class: Process, Type: Int, Note: noteGovernance},
+	{Name: "ITERION_AGORA_RETENTION_DAYS", Class: Process, Type: Int, Note: noteGovernance},
+	{Name: "ITERION_AGORA_TAKES_PER_MINUTE", Class: Process, Type: Int, Note: noteGovernance},
 	{Name: "ITERION_AGORA_TOKEN_MAX_TTL", Class: Credential, Type: Duration, Note: "the lifetime of an Agora device token (ADR-194): a positive Go duration, or none (lowercase only) for no limit; the TOKEN segment reads as a credential"},
+	{Name: "ITERION_AGORA_WAITS_PER_DEVICE", Class: Process, Type: Int, Note: noteGovernance},
+	{Name: "ITERION_AGORA_WAIT_SECONDS", Class: Process, Type: Int, Note: noteGovernance},
 	{Name: "ITERION_ALERTS_BASE_URL", Class: Process, Type: URL},
 	{Name: "ITERION_ALERTS_DESKTOP_ENABLED", Class: Process, Type: Bool},
 	{Name: "ITERION_ALERTS_STALL_TIMEOUT", Class: Process, Type: Duration},

@@ -11,6 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/iterion-cloud/iterion/pkg/agora"
 	"github.com/iterion-cloud/iterion/pkg/agora/devicetoken"
 	"github.com/iterion-cloud/iterion/pkg/audit"
 	"github.com/iterion-cloud/iterion/pkg/auth"
@@ -29,33 +30,32 @@ import (
 // agoraPrefix is where a client's relay address points.
 const agoraPrefix = "/api/agora/"
 
-// agoraRelayVersion is the contract these routes speak.
-const agoraRelayVersion = "agora.relay/0"
-
-// The contract's refusal codes this server answers.
+// The contract's codes that the account routes answer too.
 const (
-	agoraTokenRefused = "token_refused"
-	agoraNotEnabled   = "not_enabled"
-	agoraMalformed    = "malformed"
+	agoraTokenRefused = string(agora.CodeTokenRefused)
+	agoraNotEnabled   = string(agora.CodeNotEnabled)
+	agoraMalformed    = string(agora.CodeMalformed)
 )
 
 // agoraOn reports whether this server runs Agora. Off, none of its routes and
 // neither of its pages exist.
 func (s *Server) agoraOn() bool {
-	return s.cfg.AgoraEnabled && s.agoraDevices != nil && s.authSvc != nil
+	return s.cfg.AgoraEnabled && s.agoraRelay != nil
 }
 
-// wireAgoraDevices makes the devices end with the accounts that hold them.
-func (s *Server) wireAgoraDevices() {
-	if s.authSvc != nil && s.agoraDevices != nil {
-		s.authSvc.SetDeviceRevoker(s.agoraDevices)
+// wireAgora makes the relay, and ends what it and the devices keep of an
+// account with that account's access. It asks nothing of AgoraEnabled: what
+// was written while Agora was on ends all the same.
+func (s *Server) wireAgora() {
+	if s.authSvc == nil || s.agoraDevices == nil {
+		return
 	}
-}
-
-// registerAgoraTable mounts every route a device token opens, all of them
-// under agoraPrefix and each behind requireAgoraDevice.
-func (s *Server) registerAgoraTable() {
-	s.mux.Handle("GET /api/agora/versions", s.requireAgoraDevice(http.HandlerFunc(s.handleAgoraVersions)))
+	if s.cfg.AgoraStore == nil {
+		s.authSvc.SetDeviceRevoker(s.agoraDevices)
+		return
+	}
+	s.authSvc.SetDeviceRevoker(agora.Departures{Devices: s.agoraDevices, Store: s.cfg.AgoraStore})
+	s.agoraRelay = agora.NewRelay(s.cfg.AgoraStore, s.agoraPeople(), s.cfg.AgoraLimits)
 }
 
 func (s *Server) registerAgoraRoutes() {
@@ -116,14 +116,18 @@ func (s *Server) requireAgoraDevice(next http.Handler) http.Handler {
 			s.agoraRefusal(w, r, err)
 			return
 		}
+		if ok, retry, _ := s.rateLimit("agora-relay", "agora-relay:"+d.ID, agoraPace(s.cfg.AgoraLimits.RequestsPerMinute)); !ok {
+			s.agoraRefusal(w, r, agoraTooFast(agora.SettingRequestsPerMinute, retry))
+			return
+		}
 		r, done, ok := s.prepareRequest(w, r)
 		if !ok {
 			return
 		}
 		defer done()
-		org, err := s.agoraDeviceStanding(r.Context(), d)
-		if err == nil && !agoraOpenFor(org) {
-			err = errAgoraNotEnabled
+		err = s.agoraDeviceAdmitted(r.Context(), d)
+		if err == nil && !s.agoraRouteExists(r) {
+			err = &agora.Refusal{Code: agora.CodeMalformed, Text: "there is no such route"}
 		}
 		if err != nil {
 			s.agoraRefusal(w, r, err)
@@ -164,11 +168,21 @@ func (s *Server) verifyAgoraToken(r *http.Request) (devicetoken.Device, error) {
 // membership, its sign-outs and the organisation, as they are now.
 func (s *Server) agoraDeviceStanding(ctx context.Context, d devicetoken.Device) (identity.Org, error) {
 	return s.authSvc.DeviceStanding(ctx, auth.DeviceSnapshot{
-		ID: d.ID, UserID: d.UserID, OrgID: d.OrgID, ProofKind: devicetoken.ProofKind,
+		ID: d.ID, UserID: d.UserID, OrgID: d.OrgID, Membership: d.Membership, ProofKind: devicetoken.ProofKind,
 		Usable: d.Usable(time.Now().UTC(), s.cfg.AgoraTokenMaxTTL),
 		Floor:  d.TokenFloor, RevocationFloor: d.TokenRevocationFloor,
 		Assurance: d.Assurance, Stamp: d.ProofStamp,
 	})
+}
+
+// agoraDeviceAdmitted refuses a device that does not stand now, or whose
+// organisation is closed to Agora.
+func (s *Server) agoraDeviceAdmitted(ctx context.Context, d devicetoken.Device) error {
+	org, err := s.agoraDeviceStanding(ctx, d)
+	if err == nil && !agoraOpenFor(org) {
+		err = errAgoraNotEnabled
+	}
+	return err
 }
 
 func agoraOpenFor(o identity.Org) bool { return o.AgoraEnabled && !o.Suspended() }
@@ -177,7 +191,11 @@ func agoraOpenFor(o identity.Org) bool { return o.AgoraEnabled && !o.Suspended()
 // code. A read that failed is the server's fault: a client drops its token on
 // a 401, so a store outage never answers one.
 func (s *Server) agoraRefusal(w http.ResponseWriter, r *http.Request, err error) {
+	var refusal *agora.Refusal
 	switch {
+	case errors.As(err, &refusal):
+		s.reflectAllowedOrigin(w, r)
+		writeAgoraRefusal(w, refusal)
 	case errors.Is(err, errAgoraToken), errors.Is(err, auth.ErrTokenRevoked):
 		s.httpErrorCode(w, r, http.StatusUnauthorized, agoraTokenRefused, "%s", errAgoraToken.Error())
 	case errors.Is(err, errAgoraNotEnabled):
@@ -185,7 +203,7 @@ func (s *Server) agoraRefusal(w http.ResponseWriter, r *http.Request, err error)
 	case errors.Is(err, auth.ErrMFAUnknown):
 		s.authError(w, r, err)
 	default:
-		s.identityFailure(w, r, fmt.Errorf("resolve an Agora device: %w", err))
+		s.identityFailure(w, r, fmt.Errorf("answer an Agora device: %w", err))
 	}
 }
 
@@ -208,14 +226,6 @@ func (s *Server) markAgoraDeviceUsed(id string) {
 	uses := s.credentialUses()
 	ctx := detachedUseContext(agoraCredential, agoraUseMarker(s.agoraDevices))
 	s.goSafe("agora-device-markused", func() { uses.RecordUse(ctx, secrets.CredentialUse{Kind: agoraCredential, ID: id}) })
-}
-
-type agoraVersionsView struct {
-	Relay []string `json:"relay"`
-}
-
-func (s *Server) handleAgoraVersions(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, agoraVersionsView{Relay: []string{agoraRelayVersion}})
 }
 
 // agoraDeviceView is a device as its owner sees it.
@@ -322,24 +332,20 @@ func validAgoraLabel(label string) bool {
 }
 
 // agoraOrgFor reads the organisation a device is approved for: the account is
-// a member of it, whatever its platform role, and Agora is enabled there.
-func (s *Server) agoraOrgFor(ctx context.Context, userID, orgID string) error {
-	if _, err := s.authStore().GetOrgMembership(ctx, userID, orgID); errors.Is(err, identity.ErrNotFound) {
-		return errAgoraNotMember
-	} else if err != nil {
-		return err
+// a member of it, whatever its platform role, and Agora is enabled there. It
+// answers the identifier of that membership.
+func (s *Server) agoraOrgFor(ctx context.Context, userID, orgID string) (string, error) {
+	m, err := s.authStore().IdentifyOrgMembership(ctx, userID, orgID)
+	if err == nil {
+		var org identity.Org
+		if org, err = s.authStore().GetOrg(ctx, orgID); err == nil && !agoraOpenFor(org) {
+			err = errAgoraNotEnabled
+		}
 	}
-	org, err := s.authStore().GetOrg(ctx, orgID)
 	if errors.Is(err, identity.ErrNotFound) {
-		return errAgoraNotMember
+		err = errAgoraNotMember
 	}
-	if err != nil {
-		return err
-	}
-	if !agoraOpenFor(org) {
-		return errAgoraNotEnabled
-	}
-	return nil
+	return m.ID, err
 }
 
 var errAgoraNotMember = errors.New("not a member of this organisation")
@@ -385,17 +391,18 @@ func (s *Server) handleApproveAgoraDevice(w http.ResponseWriter, r *http.Request
 		httpError(w, http.StatusBadRequest, "label must be 1 to %d printable characters", maxAgoraLabel)
 		return
 	}
-	if err := s.agoraOrgFor(r.Context(), id.UserID, req.OrgID); err != nil {
+	membership, err := s.agoraOrgFor(r.Context(), id.UserID, req.OrgID)
+	if err != nil {
 		s.agoraApprovalError(w, r, err)
 		return
 	}
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	g := devicetoken.Grant{
+		Proof:    devicetoken.Proof{Membership: membership},
 		DeviceID: req.DeviceID, UserID: id.UserID, OrgID: req.OrgID, Label: req.Label,
 		Challenge: req.CodeChallenge, SessionLineage: id.SessionLineage, SessionGeneration: id.SessionGeneration,
 		CreatedAt: now, ExpiresAt: now.Add(devicetoken.GrantTTL),
 	}
-	var err error
 	if req.DeviceID != "" {
 		g.Label, g.Replaces, err = s.renewableAgoraDevice(r.Context(), g)
 	} else {
@@ -422,7 +429,7 @@ func (s *Server) handleApproveAgoraDevice(w http.ResponseWriter, r *http.Request
 		if err == nil {
 			var replayed bool
 			replayed, err = s.authSvc.WriteStarter(r.Context(), starter, []string{req.DeviceID, req.Label, req.CodeChallenge}, func(act auth.Write) error {
-				if err := s.agoraOrgFor(act.Context(), id.UserID, req.OrgID); err != nil {
+				if _, err := s.agoraOrgFor(act.Context(), id.UserID, req.OrgID); err != nil {
 					return err
 				}
 				u, proof := act.Account(), act.Assurance()
@@ -571,6 +578,16 @@ func (s *Server) discardAgoraDevice(ctx context.Context, g devicetoken.Grant, to
 	return s.agoraDevices.Discard(ctx, tokenHash)
 }
 
+// revokeAgoraDevice ends one device and the key packages that wait for it. It
+// reports whether the device was live until now.
+func (s *Server) revokeAgoraDevice(ctx context.Context, id, userID string) (bool, error) {
+	revoked, err := s.agoraDevices.Revoke(ctx, id, userID, time.Now().UTC())
+	if err != nil || s.cfg.AgoraStore == nil {
+		return revoked, err
+	}
+	return revoked, s.cfg.AgoraStore.RemovePackages(ctx, userID, id)
+}
+
 // agoraApprovalStands asks whether the approval g still gives device d: the
 // session that approved is not signed out, and the device itself would stand.
 func (s *Server) agoraApprovalStands(ctx context.Context, g devicetoken.Grant, d devicetoken.Device) error {
@@ -618,18 +635,18 @@ func (s *Server) handleRevokeAgoraDevice(w http.ResponseWriter, r *http.Request)
 	}
 	var revoked bool
 	if err == nil {
-		revoked, err = s.agoraDevices.Revoke(r.Context(), deviceID, id.UserID, time.Now().UTC())
+		revoked, err = s.revokeAgoraDevice(r.Context(), deviceID, id.UserID)
 	}
 	if errors.Is(err, devicetoken.ErrNotFound) {
 		s.credentialError(w, r, http.StatusNotFound, "agora_device_unknown", "no such device on this account")
 		return
 	}
+	if revoked {
+		s.auditOrg(r, d.OrgID, "agora.device_revoked", "agora_device", d.ID, nil)
+	}
 	if err != nil {
 		s.identityFailure(w, r, fmt.Errorf("revoke a device: %w", err))
 		return
-	}
-	if revoked {
-		s.auditOrg(r, d.OrgID, "agora.device_revoked", "agora_device", d.ID, nil)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
