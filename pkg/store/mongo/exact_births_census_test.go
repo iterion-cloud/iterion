@@ -26,6 +26,16 @@ func (drainedQueue) QueueStreams(context.Context) ([]migrate.QueueStream, []stri
 	return []migrate.QueueStream{{Name: "ITERION_RUNS", LastSeq: 12}, {Name: "ITERION_RUNS_DLQ", DeadLetter: true, LastSeq: 2}}, nil, nil
 }
 
+// emptyBucket is a bucket that holds nothing under any root, as the S3
+// client lists it (migrate.BucketReader): what these tests vouch for is the
+// database, and pkg/migrate/steps/exactbirths lists a real bucket.
+type emptyBucket struct{}
+
+func (emptyBucket) Bucket() string { return "s3://exact-births-census" }
+func (emptyBucket) ListPrefix(context.Context, string, int) ([]string, bool, error) {
+	return nil, false, nil
+}
+
 // The exact-births census counts every incarnation run-data collection this
 // store names, by the store's own constants: one document in each is named,
 // with its count, and none reads as a collection the census does not know.
@@ -45,7 +55,7 @@ func TestExactBirthsCensusCountsEveryIncarnationCollectionTheStoreNames(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.WithQueue(drainedQueue{})
+	h.WithQueue(drainedQueue{}).WithBucket(emptyBucket{})
 	_, err = exactbirths.Step{}.Census(ctx, h.Source())
 	var nd *exactbirths.NotDrainedError
 	if !errors.As(err, &nd) {
@@ -104,7 +114,7 @@ func TestExactBirthsCensusReadsTheRunsTheMongoStoreWrote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.WithFleet(&migratetest.FleetScript{}).WithQueue(drainedQueue{})
+	h.WithFleet(&migratetest.FleetScript{}).WithQueue(drainedQueue{}).WithBucket(emptyBucket{})
 	reg, err := migrate.NewRegistry(exactbirths.Step{})
 	if err != nil {
 		t.Fatal(err)
@@ -253,7 +263,7 @@ func TestExactBirthsCensusJudgesARunDocumentAsLoadRunDoes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.WithQueue(drainedQueue{})
+	h.WithQueue(drainedQueue{}).WithBucket(emptyBucket{})
 	_, err = exactbirths.Step{}.Census(ctx, h.Source())
 	var nd *exactbirths.NotDrainedError
 	if !errors.As(err, &nd) {
@@ -276,7 +286,7 @@ func TestExactBirthsCensusRefusesARunDocumentWhoseHeaderLoadRunRefuses(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.WithQueue(drainedQueue{})
+	h.WithQueue(drainedQueue{}).WithBucket(emptyBucket{})
 	step := exactbirths.Step{}
 	for _, c := range []struct {
 		id  string

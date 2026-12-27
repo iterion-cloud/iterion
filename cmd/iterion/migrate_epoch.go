@@ -74,8 +74,10 @@ capability this binary does not compile in refuses to apply. On a Mongo
 store, --census, --apply and --resume read the queue (ITERION_NATS_URL)
 read-only for the steps that need it: the fleet registry for a step held to
 the fleet, the run and dead-letter streams for one whose census reads them
-(exact-births). The boot floor of 'iterion server' and 'iterion runner' reads the
-same ledger (see --` + migrate.FloorHatchFlag + ` on either).`,
+(exact-births); they list the object-storage bucket (ITERION_S3_*) read-only
+for a step whose census lists it (exact-births). The boot floor of 'iterion
+server' and 'iterion runner' reads the same ledger (see
+--` + migrate.FloorHatchFlag + ` on either).`,
 	Args: cobra.NoArgs,
 	RunE: runMigrateEpoch,
 }
@@ -190,6 +192,11 @@ func runMigrateEpoch(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	defer closeQueue()
+	closeBucket, err := bindMigrateEpochBucket(ctx, mode, handles, steps, s3MigrateEpochBucket(cfg.S3))
+	if err != nil {
+		return err
+	}
+	defer closeBucket()
 
 	runner := migrateEpochRunner(reg, ledger, handles)
 	var reports []migrate.Report
@@ -305,6 +312,56 @@ func bindMigrateEpochQueue(ctx context.Context, mode string, handles *migrate.Ha
 		handles.WithQueue(reader)
 	}
 	return closeAll, nil
+}
+
+// migrateEpochBucket is what `migrate epoch` lists of the object-storage
+// bucket: open builds the read-only lister over the bucket the configuration
+// names and returns it with what closes it; when the configuration names no
+// bucket, open is nil and none says why.
+type migrateEpochBucket struct {
+	open func(context.Context) (migrate.BucketReader, func(), error)
+	none string
+}
+
+// s3MigrateEpochBucket lists the bucket cfg names through the cloud blob
+// client (newCloudBlob), whose listing reads keys alone (blob.PrefixLister).
+func s3MigrateEpochBucket(cfg iterconfig.S3Config) migrateEpochBucket {
+	if cfg.Bucket == "" {
+		return migrateEpochBucket{none: "ITERION_S3_BUCKET is not set"}
+	}
+	return migrateEpochBucket{open: func(ctx context.Context) (migrate.BucketReader, func(), error) {
+		c, err := newCloudBlob(ctx, cfg)
+		if err != nil {
+			return nil, nil, err
+		}
+		return c, func() { _ = c.Close() }, nil
+	}}
+}
+
+// bindMigrateEpochBucket binds on a Mongo store, at --census, --apply and
+// --resume, the object-storage bucket a selected step lists (BucketScan): its
+// read-only lister, or, when the configuration names no bucket, why there is
+// none (Handles.WithoutBucket). --verify and --abort list nothing, and a
+// filesystem store has no bucket. It returns what closes the lister it
+// opened.
+func bindMigrateEpochBucket(ctx context.Context, mode string, handles *migrate.Handles, steps []migrate.Step, bucket migrateEpochBucket) (func(), error) {
+	nothing := func() {}
+	if handles.Backend() != migrate.BackendMongo || mode == "verify" || mode == "abort" {
+		return nothing, nil
+	}
+	if !slices.ContainsFunc(steps, func(s migrate.Step) bool { return s.Requirements().BucketScan }) {
+		return nothing, nil
+	}
+	if bucket.open == nil {
+		handles.WithoutBucket(bucket.none)
+		return nothing, nil
+	}
+	reader, closeReader, err := bucket.open(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("migrate epoch: open the object-storage bucket: %w", err)
+	}
+	handles.WithBucket(reader)
+	return closeReader, nil
 }
 
 // drainStateReader is what drainQueueReader reads: natsq.DrainReader.

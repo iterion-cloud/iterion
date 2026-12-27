@@ -41,6 +41,8 @@ var ErrListingOutsidePrefix = errors.New("blob: the S3 gateway listed a key outs
 type S3Client struct {
 	client *s3.Client
 	bucket string
+	// location names the bucket by where it is (Bucket, bucketLocation).
+	location string
 	// Set only on private copies owned by a bound RunObjects view.
 	runObjectsFormat store.ValueFormat
 	runObjectsScope  *store.IncarnationDataScope
@@ -119,8 +121,9 @@ func NewS3(ctx context.Context, cfg Config) (*S3Client, error) {
 	})
 
 	return &S3Client{
-		client: s3.NewFromConfig(awsCfg, clientOpts...),
-		bucket: cfg.Bucket,
+		client:   s3.NewFromConfig(awsCfg, clientOpts...),
+		bucket:   cfg.Bucket,
+		location: bucketLocation(cfg.Endpoint, cfg.Bucket),
 	}, nil
 }
 

@@ -127,26 +127,27 @@ stays a point-in-time witness that no step calls.
 ## The exact-births step
 
 `exactbirths.Step` (`pkg/migrate/steps/exactbirths`, P15) requires the token,
-`FleetEmpty`, `QueueDrain` and `ExplicitOnly`, and is `Abortable`.
-`epoch.Registry` appends it last in the `iterion_exact` build alone (#3967
-Q5): a release build does not know it; its floor refuses a store where it
-is applied. Its census counts 0 or refuses (`ErrNotDrained`, every
-offender named):
+`FleetEmpty`, `QueueDrain`, `BucketScan` and `ExplicitOnly`, and is
+`Abortable`. `epoch.Registry` appends it last in the `iterion_exact` build
+alone (#3967 Q5): a release build does not know it; its floor refuses a
+store where it is applied. Its census counts 0 or refuses (`ErrNotDrained`,
+every offender named):
 
 | Offender | Filesystem | Mongo |
 |---|---|---|
 | a live run the cut strands but a cancelled one (`preflight.HeldAtExactBirths`, Q6), whatever the registry says | `run.json` without the tombstone | `runs` LoadRun reads as not deleted (`preflight.MongoRunDocument`) |
 | format 2 or protocol 1, either alone, a deleted run's included | `run.json` | `runs` |
-| incarnation run data | any entry under `.run-data-v1` | a `run_data_v1_*` document, or such a collection the census does not read by name; not the bucket (#4739, `docs/migrations/v8.md`): `run-data-v1/`, `artifacts-v2/`, `attachments-v2/`, `tools-v2/`, `sessions-v2/`, `runfiles-v2/` |
+| incarnation run data | any entry under `.run-data-v1` | a `run_data_v1_*` document, or such a collection the census does not read by name |
+| an object under `blob.ExactRoots` | not applicable | 20 keys a root; unlistable refuses |
 | a message on a run or dead-letter stream | not applicable | `natsq.DrainReader` |
 
-The fingerprint folds the run documents' count and latest `updated_at`, and
-each stream's last sequence. The apply writes no record: it re-takes the
-census (`ApplyCensused` via `Target.Source`) and refuses a moved
-store (`ErrSnapshotMoved`); the claim recording the token is the flip.
-`migrate epoch` binds the drain reader on Mongo: it lists `ITERION_RUNS`, its
-DLQ and every `ITERION_RUNS_POOL_*` pair, asks for an unlisted shared one by
-name, creates nothing.
+The fingerprint folds the run documents' count and latest `updated_at`,
+each stream's last sequence and the bucket listing. The apply writes no
+record: it re-takes the census (`ApplyCensused` via `Target.Source`) and
+refuses a moved store (`ErrSnapshotMoved`); the claim recording the token
+is the flip. On Mongo `migrate epoch` binds the drain reader (lists
+`ITERION_RUNS`, its DLQ and every `ITERION_RUNS_POOL_*` pair, asks for an
+unlisted shared one by name, creates nothing) and a list-only S3 view.
 
 ## The other readers of the capabilities
 
