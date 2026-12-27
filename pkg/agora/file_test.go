@@ -3,12 +3,15 @@ package agora
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 func open(t *testing.T, path string) *MemoryStore {
@@ -19,6 +22,16 @@ func open(t *testing.T, path string) *MemoryStore {
 	}
 	t.Cleanup(func() { _ = s.Close() })
 	return s
+}
+
+// onDisk opens what the journal at path holds now, while its store has it.
+func onDisk(t *testing.T, path string) *MemoryStore {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	done(t, err)
+	copied := filepath.Join(t.TempDir(), "agora")
+	done(t, os.WriteFile(copied, data, 0o600))
+	return open(t, copied)
 }
 
 func sameRows(t *testing.T, when string, got, want rows) {
@@ -90,7 +103,7 @@ func TestFileCutShort(t *testing.T) {
 		// A shorter line leaves the end of the one that was cut behind it.
 		for number, content := range []string{"", last.Content + "longer than what was cut"} {
 			done(t, s.Insert(ctx(t), Entry{Org: b.org, Log: log, Number: int64(number + 2), Request: content, Content: content}))
-			sameRows(t, "a file written after a cut", open(t, cut).rows, s.rows)
+			sameRows(t, "a file written after a cut", onDisk(t, cut).rows, s.rows)
 		}
 		done(t, s.Close())
 	}
@@ -137,7 +150,11 @@ func TestFileForgets(t *testing.T) {
 	}
 	files, err := os.ReadDir(dir)
 	done(t, err)
-	same(t, "how many files are left", len(files), 1)
+	var names []string
+	for _, f := range files {
+		names = append(names, f.Name())
+	}
+	same(t, "the files left", names, []string{"agora", "agora.lock"})
 }
 
 // A write that failed may be on the disk in part: it is not shown, and
@@ -163,4 +180,18 @@ func TestFileBroken(t *testing.T) {
 	if _, err := s.Sweep(ctx(t), 0, 0); err == nil {
 		t.Fatal("a store that failed to write is swept")
 	}
+}
+
+// Two stores on one journal would each accept an entry under the same number.
+func TestFileHeldByOneStore(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agora")
+	s := open(t, path)
+	b, _, _ := talk(t, s)
+	b.later(46 * 24 * time.Hour)
+	b.sweep() // which replaces the journal
+	if _, err := OpenFile(path); !errors.Is(err, store.ErrFileLockBusy) {
+		t.Fatalf("a second store on the journal: %v", err)
+	}
+	done(t, s.Close())
+	sameRows(t, "a journal let go of", open(t, path).rows, s.rows)
 }
