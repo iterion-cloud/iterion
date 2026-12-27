@@ -121,6 +121,13 @@ func runStoreSuite(t *testing.T, s Store) {
 				t.Errorf("%s: %v", name, err)
 			}
 		}
+		held, _ := create(t, "renew", "o1")
+		if _, err := s.Renew(ctx, Renewal{ID: d.ID, UserID: d.UserID, OrgID: d.OrgID, TokenHash: held.TokenHash, IssuedAt: now}); !errors.Is(err, ErrDuplicate) {
+			t.Errorf("a hash another device holds: %v", err)
+		}
+		if got := must[Device](t)(s.Get(ctx, d.ID)); got.TokenHash != hash {
+			t.Error("the refused renewal wrote the row")
+		}
 	})
 
 	t.Run("a revoked device is never renewed", func(t *testing.T) {
@@ -244,6 +251,9 @@ func runStoreSuite(t *testing.T, s Store) {
 		}
 		if got := must[Device](t)(s.Get(ctx, d.ID)); got.LastUsedAt == nil || !got.LastUsedAt.Equal(now.Add(time.Minute)) {
 			t.Fatalf("last use %v", got.LastUsedAt)
+		}
+		if err := s.MarkUsed(ctx, "gone", now); err != nil {
+			t.Fatalf("a device that is gone: %v", err)
 		}
 	})
 

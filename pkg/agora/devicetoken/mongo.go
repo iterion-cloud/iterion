@@ -113,6 +113,9 @@ func (s *MongoStore) Renew(ctx context.Context, r Renewal) (Device, error) {
 	if err == nil {
 		return d, nil
 	}
+	if mongo.IsDuplicateKeyError(err) {
+		return Device{}, ErrDuplicate
+	}
 	if !errors.Is(err, mongo.ErrNoDocuments) {
 		return Device{}, fmt.Errorf("agora device: renew %s: %w", r.ID, err)
 	}

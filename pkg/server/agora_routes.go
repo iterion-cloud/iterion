@@ -64,8 +64,9 @@ func (s *Server) registerAgoraRoutes() {
 	s.mux.Handle("POST /api/me/agora/devices", s.requireAuth(s.gateDerivation(auth.MintAgoraDevice, s.handleApproveAgoraDevice)))
 	s.mux.Handle("DELETE /api/me/agora/devices/{device_id}", s.requireAuth(s.gateDerivation(auth.ChangeCredential, s.handleRevokeAgoraDevice)))
 	// Public: the code and its verifier are the credential. Throttled like a
-	// sign-in.
-	s.mux.HandleFunc("POST /api/auth/agora/exchange", s.limitRoute("login", loginRouteBucket, nil)(s.handleExchangeAgoraCode))
+	// sign-in, on a bucket of its own: a client that retries its exchange must
+	// not keep a person behind the same address from signing in.
+	s.mux.HandleFunc("POST /api/auth/agora/exchange", s.limitRoute("agora", loginRouteBucket, nil)(s.handleExchangeAgoraCode))
 }
 
 func isAgoraPath(p string) bool {
@@ -486,8 +487,8 @@ var errAgoraCode = errors.New("this code is unknown, expired or already used: st
 // from, the account, its membership, the organisation — and once more after
 // the row is written: a "sign out everywhere", a disable or a removal from
 // the organisation that ran in between may have revoked the account's devices
-// without seeing this one. A refusal, or a check that did not complete, then
-// ends the device before its token is shown.
+// without seeing this one. After a refusal, or a check that did not complete,
+// nobody is shown the token, and a new device goes.
 func (s *Server) handleExchangeAgoraCode(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	var req agoraExchangeReq
@@ -534,8 +535,8 @@ func (s *Server) handleExchangeAgoraCode(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if err := s.agoraApprovalStands(r.Context(), g, d); err != nil {
-		if rerr := s.endAgoraDevice(r.Context(), g); rerr != nil {
-			err = fmt.Errorf("end the device %s whose approval no longer stands: %w (refusal: %v)", d.ID, rerr, err)
+		if rerr := s.discardAgoraDevice(r.Context(), g); rerr != nil {
+			err = fmt.Errorf("discard the device %s whose approval no longer stands: %w (refusal: %v)", d.ID, rerr, err)
 		}
 		s.agoraExchangeError(w, r, err)
 		return
@@ -546,21 +547,18 @@ func (s *Server) handleExchangeAgoraCode(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, agoraExchangeView{Token: token, Device: d.ID, Account: d.UserID, OrgID: d.OrgID, ExpiresAt: expires})
 }
 
-// endAgoraDevice takes back what an exchange wrote. A new device goes with its
-// row: nobody has seen it, and it must not outlive an erasure that ran
-// meanwhile. A renewed one is revoked: logs cite it, and its former token is
-// already replaced.
-func (s *Server) endAgoraDevice(ctx context.Context, g devicetoken.Grant) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), grantCompensationTimeout)
-	defer cancel()
-	if !g.Renews {
-		return s.agoraDevices.Discard(ctx, g.DeviceID, g.UserID)
-	}
-	_, err := s.agoraDevices.Revoke(ctx, g.DeviceID, g.UserID, time.Now().UTC())
-	if errors.Is(err, devicetoken.ErrNotFound) {
+// discardAgoraDevice takes back a new device whose token nobody was shown: it
+// must not outlive an erasure that ran meanwhile. A renewed one stays as it
+// is. Its row was there all along for whatever ends the account's access, and
+// what refused this approval may leave the device alone: its owner renews it
+// again.
+func (s *Server) discardAgoraDevice(ctx context.Context, g devicetoken.Grant) error {
+	if g.Renews {
 		return nil
 	}
-	return err
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), grantCompensationTimeout)
+	defer cancel()
+	return s.agoraDevices.Discard(ctx, g.DeviceID, g.UserID)
 }
 
 // agoraApprovalStands asks whether the approval g still gives device d: the

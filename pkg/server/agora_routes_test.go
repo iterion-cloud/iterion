@@ -16,6 +16,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/agora/devicetoken"
 	"github.com/iterion-cloud/iterion/pkg/audit"
 	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/identity"
 	"github.com/iterion-cloud/iterion/pkg/pat"
 )
@@ -316,8 +317,9 @@ func TestAgoraDeviceEndsWithItsAccessMemoryAndMongo(t *testing.T) {
 	}
 }
 
-// Whatever ends the personal tokens of an account ends its devices: each path
-// is driven with one of each, and the device never outlives the other.
+// Whatever refuses the personal tokens of an account refuses its devices, for
+// as long: each path is driven with one of each, and the device never works
+// where the other does not.
 func TestAgoraDeviceEndsWithPersonalTokensMemoryAndMongo(t *testing.T) {
 	backends := newAgoraBackends(t)
 	admin := func(method, path, body string) func(*agoraFixture) {
@@ -425,6 +427,63 @@ func TestAgoraDeviceStandingRefusesOnEachCondition(t *testing.T) {
 	_, err = f.users.MarkUserErased(t.Context(), u.ID)
 	agoraCheck(t, err)
 	refused("erased", standing(same))
+}
+
+// The proofs of the approval meet the organisation's sign-in policy as it is
+// now: a requirement raised since refuses the device, and so do proofs whose
+// stamp is not the approval's own.
+func TestAgoraDeviceStandingFollowsTheSignInPolicy(t *testing.T) {
+	require := `{"roles":{"org:member":{"required":true,"minimum":"aal2"}}}`
+	snapshot := func(f *policyFixture) auth.DeviceSnapshot {
+		f.Helper()
+		id, err := f.a.signer.Verify(f.member.AccessToken)
+		agoraCheck(f.T, err)
+		s := auth.DeviceSnapshot{ID: "ad_fixture", UserID: id.UserID, OrgID: "oy", ProofKind: devicetoken.ProofKind, Usable: true}
+		starter, err := f.a.authSvc.PlanAction(f.Context(), id, mfa.Action{
+			Operation: "approve-agora-device", Target: "oy", Scope: mfa.ScopeForOrg("oy"), Category: mfa.Credentials, Grant: mfa.View,
+		})
+		agoraCheck(f.T, err)
+		_, err = f.a.authSvc.WriteStarter(f.Context(), starter, []string{s.ID}, func(act auth.Write) error {
+			u, proof := act.Account(), act.Assurance()
+			s.Floor, s.RevocationFloor, s.Assurance = u.TokenFloor, u.TokenRevocationFloor, &proof
+			s.Stamp = identity.StampProvenance(time.Now().UTC(), s.ProofKind, s.UserID, s.ID)
+			return nil
+		})
+		agoraCheck(f.T, err)
+		return s
+	}
+	check := func(f *policyFixture, name string, s auth.DeviceSnapshot, refused bool) {
+		f.Helper()
+		_, err := f.b.authSvc.DeviceStanding(f.Context(), s)
+		if refused != errors.Is(err, auth.ErrTokenRevoked) || !refused && err != nil {
+			f.Errorf("%s: %v", name, err)
+		}
+	}
+	policyWitness(t, "a requirement raised since", func(f *policyFixture) {
+		s := snapshot(f)
+		f.put(policyPlatform, `{"grace_seconds":0}`)
+		f.put(policyOrg, require)
+		check(f, "not in force yet", s, false)
+		f.arm()
+		check(f, "in force", s, true)
+	})
+	policyWitness(t, "a second factor behind the approval", func(f *policyFixture) {
+		f.enroll(false)
+		s := snapshot(f)
+		f.put(policyPlatform, `{"grace_seconds":0}`)
+		f.put(policyOrg, require)
+		f.arm()
+		check(f, "the approval's own proofs", s, false)
+		for name, stamp := range map[string]*identity.ProvenanceStamp{
+			"no stamp":                 nil,
+			"another device's stamp":   identity.StampProvenance(time.Now().UTC(), s.ProofKind, s.UserID, "ad_other"),
+			"a personal token's stamp": identity.StampProvenance(time.Now().UTC(), "pat", s.UserID, s.ID),
+		} {
+			other := s
+			other.Stamp = stamp
+			check(f, name, other, true)
+		}
+	})
 }
 
 // agoraStatus writes an account's status and nothing else.
@@ -624,6 +683,11 @@ func TestAgoraExchangeIsThrottledLikeASignIn(t *testing.T) {
 	if last = f.call("", "POST", agoraExchange, body, same); last.Code != http.StatusTooManyRequests || last.Header().Get("Retry-After") == "" {
 		t.Fatalf("past the burst: %d", last.Code)
 	}
+	// Someone behind the same address still signs in.
+	login := `{"email":"nobody@example.invalid","password":"wrong"}`
+	if w := f.call("", "POST", "/api/auth/login", login, same); w.Code != http.StatusUnauthorized {
+		t.Fatalf("a sign-in after the exchanges: %d", w.Code)
+	}
 }
 
 // A personal token approves no device. Without MFA records the route's gate is
@@ -716,6 +780,70 @@ func TestAgoraRenewalKeepsTheDevice(t *testing.T) {
 			}
 		}
 	}
+}
+
+// A renewal refused after its write shows no token and leaves the device to be
+// renewed again, by an approval that is already there too: only what ends a
+// device revokes it for good.
+func TestAgoraRefusedRenewalLeavesTheDevice(t *testing.T) {
+	backends := newAgoraBackends(t)
+	for name, event := range map[string]func(*agoraFixture, context.CancelFunc){
+		"the approver signs out of one session": func(f *agoraFixture, _ context.CancelFunc) {
+			refresh := f.member.RefreshToken
+			f.member = f.login(f.memberEmail)
+			w := f.call("", "POST", "/api/auth/logout", "", func(r *http.Request) {
+				for _, name := range []string{refreshCookieName, hostCookiePrefix + refreshCookieName} {
+					r.AddCookie(&http.Cookie{Name: name, Value: refresh})
+				}
+			})
+			if w.Code >= 300 {
+				f.Errorf("sign out: %d %s", w.Code, w.Body)
+			}
+		},
+		"the organisation turns Agora off": func(f *agoraFixture, _ context.CancelFunc) { f.openOrg(false) },
+		"the client hangs up":              func(_ *agoraFixture, hangUp context.CancelFunc) { hangUp() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			backends.each(t, func(t *testing.T, f *agoraFixture) {
+				first := f.grant()
+				pending := f.approve(first.Device)
+				ctx, hangUp := context.WithCancel(t.Context())
+				defer hangUp()
+				run := func() { event(f, hangUp) }
+				f.devices.after.Store(&run)
+				body := fmt.Sprintf(`{"code":%q,"code_verifier":%q}`, pending.code, pending.verifier)
+				w := f.call("", "POST", agoraExchange, body, func(r *http.Request) { *r = *r.WithContext(ctx) })
+				if w.Code < 400 || strings.Contains(w.Body.String(), devicetoken.TokenPrefix) {
+					t.Fatalf("the exchange answered %d: %s", w.Code, w.Body)
+				}
+				f.openOrg(true)
+				f.dead(first.Token)
+				again := agoraDecode[agoraExchangeView](t, f.redeem(f.approve(first.Device)), http.StatusCreated)
+				if again.Device != first.Device {
+					t.Fatalf("renewed %s into %s", first.Device, again.Device)
+				}
+				f.alive(again.Token)
+			})
+		})
+	}
+
+	// Another renewal of the same device went through in between.
+	f := newAgoraFixture(t, agoraMemory(true))
+	device := f.grant().Device
+	one, two := f.approve(device), f.approve(device)
+	ctx, hangUp := context.WithCancel(t.Context())
+	defer hangUp()
+	var second agoraExchangeView
+	run := func() {
+		second = agoraDecode[agoraExchangeView](t, f.redeem(two), http.StatusCreated)
+		hangUp()
+	}
+	f.devices.after.Store(&run)
+	body := fmt.Sprintf(`{"code":%q,"code_verifier":%q}`, one.code, one.verifier)
+	if w := f.call("", "POST", agoraExchange, body, func(r *http.Request) { *r = *r.WithContext(ctx) }); w.Code < 400 {
+		t.Fatalf("the first exchange answered %d", w.Code)
+	}
+	f.alive(second.Token)
 }
 
 // The owner's page: the devices, their last use, and the organisations that

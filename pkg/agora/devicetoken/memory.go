@@ -2,6 +2,7 @@ package devicetoken
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"time"
 
@@ -94,6 +95,9 @@ func (m *MemoryStore) Renew(ctx context.Context, r Renewal) (Device, error) {
 	}
 	if d.RevokedAt != nil {
 		return Device{}, ErrRevoked
+	}
+	if _, err := s.devices.Find(func(o Device) bool { return o.ID != d.ID && o.TokenHash == r.TokenHash }); err == nil {
+		return Device{}, ErrDuplicate
 	}
 	d.Proof, d.TokenHash, d.IssuedAt = r.snapshot(), r.TokenHash, r.IssuedAt
 	s.devices.Put(d.ID, d)
@@ -217,5 +221,8 @@ func (m *MemoryStore) MarkUsed(ctx context.Context, id string, at time.Time) err
 		d.LastUsedAt = &at
 		return true
 	})
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
 	return err
 }

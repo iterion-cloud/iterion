@@ -153,7 +153,8 @@ type Store interface {
 
 	Create(ctx context.Context, d Device) error
 	// Renew replaces the token on a live row of the same account and
-	// organisation. ErrRevoked for a revoked device.
+	// organisation. ErrRevoked for a revoked device, ErrDuplicate for a hash
+	// another device holds.
 	Renew(ctx context.Context, r Renewal) (Device, error)
 	Get(ctx context.Context, id string) (Device, error)
 	GetByTokenHash(ctx context.Context, hash string) (Device, error)
@@ -168,6 +169,8 @@ type Store interface {
 	// DeleteByUser removes every row of an erased account, revoked devices
 	// and pending approvals included, and answers how many devices went.
 	DeleteByUser(ctx context.Context, userID string) (int64, error)
+	// MarkUsed dates the last use. A device that is gone has none to date,
+	// which is not an error.
 	MarkUsed(ctx context.Context, id string, at time.Time) error
 }
 

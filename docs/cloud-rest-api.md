@@ -1072,7 +1072,8 @@ shows the code to paste.
 
 A code lives five minutes and serves once: a wrong verifier uses it up, and
 every refusal reads the same, `401 agora_code_refused`. A renewal keeps the
-device and ends its former token.
+device and ends its former token. If the client then misses the answer, the
+device is still there to renew.
 
 Under `/api/agora/`, a refusal carries the relay contract's code:
 `401 token_refused` for a missing, expired, revoked or foreign credential,
