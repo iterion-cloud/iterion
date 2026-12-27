@@ -91,7 +91,13 @@ func conformFieldValue(f *ir.SchemaField, val any) (any, error) {
 	return val, checkFieldType(f, val)
 }
 
+func enumViolation(f *ir.SchemaField, index, value string) OutputViolation {
+	return outputViolation(f.Name, OutputEnum, "field %q%s: value not in enum %v", f.Name, index, f.EnumValues).
+		withFeedback("field %q%s: value %q not in enum %v", f.Name, index, iterlog.Truncate(value, 2048), f.EnumValues)
+}
+
 // checkFieldType validates that val is compatible with the expected field type.
+// Error text reaches the run and its events. Reserve values for withFeedback.
 func checkFieldType(f *ir.SchemaField, val any) error {
 	if val == nil && f.Type != ir.FieldTypeJSON {
 		return outputViolation(f.Name, OutputNull, "field %q is null", f.Name)
@@ -104,7 +110,7 @@ func checkFieldType(f *ir.SchemaField, val any) error {
 			return outputViolation(f.Name, OutputWrongType, "field %q: expected string, got %T", f.Name, val)
 		}
 		if len(f.EnumValues) > 0 && !slices.Contains(f.EnumValues, s) {
-			return outputViolation(f.Name, OutputEnum, "field %q: value %q not in enum %v", f.Name, iterlog.Truncate(s, 2048), f.EnumValues)
+			return enumViolation(f, "", s)
 		}
 
 	case ir.FieldTypeBool:
@@ -117,7 +123,8 @@ func checkFieldType(f *ir.SchemaField, val any) error {
 		// to an int64: both are integers when whole.
 		_, ok, fractional := integerOf(val)
 		if fractional {
-			return outputViolation(f.Name, OutputWrongType, "field %q: expected integer, got float %v", f.Name, val)
+			return outputViolation(f.Name, OutputWrongType, "field %q: expected integer, got fractional number", f.Name).
+				withFeedback("field %q: expected integer, got float %v", f.Name, val)
 		}
 		if !ok {
 			return outputViolation(f.Name, OutputWrongType, "field %q: expected integer, got %T", f.Name, val)
@@ -168,7 +175,7 @@ func checkFieldType(f *ir.SchemaField, val any) error {
 			// but never enforced server-side, so a stray value would
 			// flow downstream unchecked).
 			if len(f.EnumValues) > 0 && !slices.Contains(f.EnumValues, s) {
-				return outputViolation(f.Name, OutputEnum, "field %q[%d]: value %q not in enum %v", f.Name, i, iterlog.Truncate(s, 2048), f.EnumValues)
+				return enumViolation(f, fmt.Sprintf("[%d]", i), s)
 			}
 		}
 	}

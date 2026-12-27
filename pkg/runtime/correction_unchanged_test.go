@@ -34,13 +34,19 @@ func TestExecutorCorrectionStopsOnUnchangedAnswer(t *testing.T) {
 		t.Fatalf("unchanged terminal reason lost: %v", executionErr)
 	}
 	// The engine wraps the executor's schema error in the node failure.
-	// Only the typed cause owns the model's answer.
+	// The typed cause retains the violation for correction. The public
+	// diagnostic names the field and the rule without quoting the answer.
 	var failure, validation *RuntimeError
 	if !errors.As(executionErr, &failure) || failure.Code != ErrCodeSchemaValidation ||
 		!errors.As(failure.Cause, &validation) || validation.Code != ErrCodeSchemaValidation ||
 		validation.NodeID != "my_agent" || validation.Message == "" || strings.Contains(validation.Message, "wrong") ||
-		!errors.Is(validation.Cause, schemaErr) || strings.Count(executionErr.Error(), "wrong") != 1 {
-		t.Fatalf("schema error must keep one copy of the rejected answer in its cause: %v", executionErr)
+		!errors.Is(validation.Cause, schemaErr) || strings.Contains(executionErr.Error(), "wrong") ||
+		!strings.Contains(executionErr.Error(), `"summary"`) || !strings.Contains(executionErr.Error(), "enum") {
+		t.Fatalf("expected a schema diagnostic without the rejected answer: %v", executionErr)
+	}
+	var detail *model.OutputValidationError
+	if !errors.As(schemaErr, &detail) || len(detail.Violations) != 1 || !strings.Contains(detail.Violations[0].InternalDetail, "wrong") {
+		t.Error("typed cause lost the internal correction detail")
 	}
 	run, err := st.LoadRun(context.Background(), "unchanged")
 	if err != nil {
@@ -77,7 +83,8 @@ func TestRouterSchemaFailureReason(t *testing.T) {
 			exec := model.NewClawExecutor(model.NewRegistry(), wf, model.WithBackendRegistry(reg))
 			err := New(wf, st, exec, WithOutputCorrectionBudget(tc.budget)).Run(ctx, "router", nil)
 			var schema *model.OutputSchemaError
-			if !errors.As(err, &schema) || ClassifyError(err) != ErrCodeSchemaValidation || strings.Count(err.Error(), "bad-choice") != 1 {
+			if !errors.As(err, &schema) || ClassifyError(err) != ErrCodeSchemaValidation ||
+				strings.Contains(err.Error(), "bad-choice") || !strings.Contains(err.Error(), `"selected_route"`) || !strings.Contains(err.Error(), "enum") {
 				t.Fatalf("router schema failure: %v", err)
 			}
 			run, err := st.LoadRun(ctx, "router")

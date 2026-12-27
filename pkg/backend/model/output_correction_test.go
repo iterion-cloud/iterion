@@ -33,8 +33,11 @@ func TestOutputViolationsShareLegacyRulesAndDoNotReadText(t *testing.T) {
 		t.Fatalf("violation kinds %v", kinds)
 	}
 	legacy := `missing required field "absent"; field "nil" is null; field "number": expected integer, got float 1.5; field "choice": value "missing required field" not in enum [allowed]; field "file": file descriptor has no path; field "list"[0]: expected string, got bool`
-	if err := ValidateOutput(output, schema); err == nil || err.Error() != legacy || !isMissingFieldError(err) {
-		t.Fatalf("legacy diagnostic changed: %v", err)
+	if err := ValidateOutput(output, schema); err == nil || !strings.Contains(formatSchemaRetryFeedback(err), legacy) || !isMissingFieldError(err) {
+		t.Fatal("model feedback changed or lost the missing field")
+	}
+	if got := formatSchemaRetryFeedback(errors.New("parse detail"), ValidateOutput(output, schema)); !strings.Contains(got, "parse detail\n"+legacy) {
+		t.Error("parse fallback lost the model's schema feedback")
 	}
 	output["absent"] = "present"
 	err := ValidateOutput(output, schema)
