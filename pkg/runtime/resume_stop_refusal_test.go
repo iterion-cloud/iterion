@@ -213,7 +213,7 @@ func (s *refusalWriteOutageStore) AppendEvent(ctx context.Context, id string, ev
 func (s *refusalWriteOutageStore) ListAttachments(ctx context.Context, runID string) ([]store.AttachmentRecord, error) {
 	list, err := s.RunStore.ListAttachments(ctx, runID)
 	if s.afterNode == "" {
-		r, loadErr := s.RunStore.LoadRun(context.Background(), runID)
+		r, loadErr := s.LoadRun(context.Background(), runID)
 		s.fireWhen(loadErr == nil && r.Status == store.RunStatusRunning)
 	}
 	return list, err
