@@ -1307,7 +1307,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: iterion-cloud/agora
-          ref: 2f0b9dcd95344fcbad6d280f50d051f23794a2b2
+          ref: 11949fcd3cbf2a103d39307b729089466614d4b1
           path: .agora
           persist-credentials: false
 
