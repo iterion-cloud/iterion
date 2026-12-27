@@ -280,6 +280,11 @@ func GenerateTextDirect(ctx context.Context, client api.APIClient, opts Generati
 
 		toolResults, toolErr := executeToolsDirect(ctx, agg.toolUses, toolMap, opts.OnToolStarted, opts.toolCallObserver(), opts.Hooks, opts.MaterializeSecrets, opts.Permission, opts.toolObserversAudited || (requireExecutedTool && observerless))
 		unmaterializeEchoingResults(toolResults, agg.toolUses, opts.MaterializeSecrets, opts.UnmaterializeSecrets, opts.NamesSecret)
+		// The model call has completed before a tool can suspend this loop.
+		// Settle the inbox it carried before its conversation is checkpointed.
+		if toolErr != nil {
+			acknowledgeInboxOnExit(ctx, opts)
+		}
 
 		// A joined ErrAskUser must never turn an ambiguous effect into a
 		// resumable question or replace its cause with a malformed-pause error.
@@ -800,6 +805,30 @@ func flushInboxAcks(ctx context.Context, opts GenerationOptions) {
 		case <-timer.C:
 		}
 		delay = min(2*delay, inboxFinalDrainMaxDelay)
+	}
+}
+
+// inboxExitAckTimeout bounds the one acknowledgement attempt
+// acknowledgeInboxOnExit makes.
+const inboxExitAckTimeout = 10 * time.Second
+
+// acknowledgeInboxOnExit writes the acknowledgements a completed model call
+// earned when the loop leaves through a tool error: a pause on a question,
+// an ambiguous effect, a cancellation. It makes one attempt, detached from
+// ctx's cancellation and bounded by inboxExitAckTimeout, so the exit it
+// precedes is neither held for the end-of-turn retry window nor turned into
+// another outcome, and a cancelled node still records what its completed
+// call carried. A failed attempt is reported; its rows stay delivered
+// unless the write landed despite the reported error, which leaves them
+// consumed without their event.
+func acknowledgeInboxOnExit(ctx context.Context, opts GenerationOptions) {
+	if opts.Inbox == nil {
+		return
+	}
+	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), inboxExitAckTimeout)
+	defer cancel()
+	if err := opts.Inbox.Consume(actx); err != nil {
+		reportInboxFailure(opts, err)
 	}
 }
 
