@@ -1,6 +1,6 @@
 # ADR-194 — The Agora relay numbers ciphertext, waits and forgets; it judges no group change, because every client decides from the log alone
 
-- **Status**: Accepted — the operator accepted the design of #4721 on 2026-12-26, then, the same day, the rules its encryption proof (#4726) added. The relay itself is owed by #4729 and its device token is `pkg/agora/devicetoken` (#4728).
+- **Status**: Accepted — the operator accepted the design of #4721 on 2026-12-26, then, the same day, the rules its encryption proof (#4726) added. The device token is `pkg/agora/devicetoken` (#4728), the relay `pkg/agora` and `pkg/server/agora_relay.go` (#4729), which also adds here what the wire contract settled.
 - **Date**: 2026-12-26
 - **Deciders**: jo (the direction and the arbitrations), Claude (the design and the proof), codex gpt-6-astra (the plan review and this record's) and GLM glm-5.4 (the plan review)
 - **Relates to**: [ADR-139](139-language-stays-go-sidecars-for-the-rest.md) (the engine stays Go) · [ADR-159](159-identity-data-lifecycle-erasure-by-anonymization.md) (erasure) · [ADR-168](168-an-event-source-is-a-connector-package.md) (how a bot will listen)
@@ -49,6 +49,8 @@ Appending goes in this order.
 - **Steps 1 and 2 share one causally consistent session**, so the second read is never older than the first. A request accepted before the entry read in step 1 is therefore found in step 2.
 - **An answer is given once a majority has written the entry to its journal.** Otherwise a failover could take back a number that clients have seen, and they would rightly call it a fork.
 - **An entry is never removed while its log exists** (§5). The index is therefore a complete barrier: a number computed from a late read collides instead of being given twice.
+- **Closing is final, and takes a place in the same index.** An administrator closes a log; from then on it takes no entry, and an append answers `log_closed`. Reading, waiting and retrying an accepted append go on. The relay inserts a row at the next number, so an append under way either comes before the closing or collides with it: once the closing has answered, the last number moves no more. That row is never shown and never counted in the last number.
+- **The right to read comes before everything else**, a retry included: an account taken off the list gets no number back, even for an entry it posted. An account that lost the log it created is told the same as anyone who may not read it.
 - A note encrypted again is a new request, with a new identifier.
 - The file store does the same in one process: one lock, one append, flushed to disk before the answer. A last line cut short by a crash is dropped at opening; its author never received a number.
 
@@ -58,6 +60,7 @@ The relay refuses a note that cites a position older than the last group change 
 
 - The relay compares the cited number with the change mark of the last entry, and reads no content. Both come from the same read as the number, and the insert fails if anything was appended since.
 - The kind of an entry is what its author declares. A member who keeps declaring false changes can hold back every note of the channel, within the rate cap. It shows them nothing, and every client sees who does it. The remedy is to take that account's access away (§6).
+- Two kinds joined the five of the first design. A **statement** is a line of the organisation's directory (§6). A **join** is a device that can append to a log and asks to come into its group. The relay treats both like any kind but a note: it never holds them back.
 - The rule serves honest clients behind an honest relay. A relay that ignores it can still help a removed member read a late note.
 
 ### 4. Waiting reads the log again
@@ -66,19 +69,23 @@ A reader passes the last number it has for each of its channels, and gets an ans
 
 Waits end when the drain begins, and a draining server accepts none. This needs a signal of its own, raised by `beginDrain`: the server's `shutdown` channel closes only after the lame-duck delay and the workflow drain. The client gets an empty answer, asks again and lands on another replica. It loses nothing, since its position is on its own side.
 
+- A wait names every log the client follows, and the answer names every one of them that has something to say: those that end elsewhere than the client says, and those it can no longer read.
+- The membership, the access lists and the device itself are judged again before an answer: what changed during a wait counts at once.
+- A device has at most 8 waits open on one replica. Each of them reads the store every second, which the rate of the requests alone would not bound.
+
 ### 5. Retention, purge, erasure, restore
 
-- **An entry is emptied 45 days after it was posted**, in one write. Its ciphertext, device, kind, time and size go. Its number and its change mark stay, for as long as the log, with two digests: one of the device and its request identifier, one of the content. They are what §2 compares, so a retry is recognised however late it comes. The pass runs on the replica that holds the lease ([ADR-117](117-server-side-leader-lease-for-idempotent-nets.md)).
+- **An entry is emptied 45 days after it was posted**, in one write. Its ciphertext, device, kind, time and size go. Its number and its change mark stay, for as long as the log, with two digests: one of the device and its request identifier, one of the content. They are what §2 compares, so a retry is recognised however late it comes. It then gets the number, without the time, which went with the content. The pass runs on the replica that holds the lease ([ADR-117](117-server-side-leader-lease-for-idempotent-nets.md)).
 - **A reader is told that an entry was emptied.** It is not an invalid entry to skip: it may have been a group change. A device that meets one before it has caught up stops there and comes back as new. A device can catch up for 30 days; the margin covers clocks and late readers.
 - **Purging an organisation** removes everything. Every row of every Agora collection carries the organisation's identifier, because the purge matches on it. The purge test of `pkg/cloud/orgsweep` checks that a collection is classified, not that its rows match: #4729 owes a purge of one organisation out of two.
 - **Erasing an account** removes its device tokens, its key packages and its place on the access lists, among the account's other holdings (`eraseAccountHoldings`). **Leaving an organisation** does the same for that organisation, with the other grants its removal cascades to. The account's entries stay until they are emptied: they name an opaque device (ADR-159).
-- **An access names a membership, not an account.** Each place on an access list and each key package carries the identifier of the organisation membership it was written under. It counts only while that membership is the account's current one, checked at each use.
+- **An access names a membership, not an account.** Each device token, each place on an access list and each key package carries the identifier of the organisation membership it was written under. It counts only while that membership is the account's current one, checked at each use.
   - A sweep alone is not enough: a request in flight, or a server that dies at the wrong moment, can leave a row behind it. Such a row is dead, because coming back to the organisation makes a new membership.
   - iterion's membership row has no identifier today, only a date. #4729 adds one to new and existing rows: drawn at random when the membership is created, kept when the role changes. Writers that rebuild the whole row on a role change, such as `planOrgGrantForTeam` and `handlePutOrgMember`, would drop it: both stores have to keep it themselves.
 - **Backups** hold ciphertext until they are destroyed in their turn.
 - **A restore keeps nothing of Agora.** Before the routes reopen, the restore procedure drops every log, access list, key package and directory it brought back. What the relay holds is in transit; the clients hold the history.
   - Kept, a log would give new entries the numbers that some clients already hold, and an access list would bring back accounts removed since the backup. Audit rows cannot repair that: they are written on a best effort, and are lost with the live side.
-  - Clients find their log unknown, keep their local history and open the channel again in a new log, with a new access list.
+  - No channel goes on. Clients find their log unknown and keep their local history; an administrator's client opens a new channel, with a log and an access list like any other. The relay does nothing for it.
   - What a device had not read yet is lost, also when the backup held it.
   - Device tokens follow the rule of the other bearer credentials (step 6 of [cloud-backup.md](../cloud-backup.md)). #4729 adds both gestures to that procedure.
 
@@ -86,14 +93,15 @@ Waits end when the drain begins, and a draining server accepts none. This needs 
 
 **The directory** is one more log per organisation: who signs for whom, in opaque identifiers and key fingerprints. It never holds the organisation's key, so a compromised relay can create an account but not a person.
 
-- It has no access list and no owner: every account of the organisation today reads it and appends to it. Clients judge each entry by its signatures.
+- It has no access list and no owner: every account of the organisation today reads it and appends to it. Clients judge each entry by its signatures. Asking for its list, or closing it, answers `not_allowed`, to an administrator too.
+- What one account adds to it has a ceiling, for the whole life of the directory, since nothing in it is ever emptied. The administrators of the organisation have none: after a restore, one of them posts every line again.
 - A newcomer has to read it whole, so its entries are never emptied.
 - After a restore, the holder of the organisation's key posts its entries again from their own device, in their order, and closes them with a signed checkpoint. Until then, clients add nobody. A client that knows a later entry says so and does not follow.
 
 **Key packages** let a member add a device that is offline.
 
 - A device publishes several, and each is handed out once: one atomic take, durable before the answer. A retry of the same request gets the same package.
-- A package taken is remembered by its digest until it expires, so publishing it again does not bring it back.
+- A package counts once, by its bytes: published twice, by a retry or under another identifier, it is handed out once. It is remembered by its digest until it expires, so publishing it again once taken does not bring it back.
 - When none is left, the relay hands out the **last-resort** package, if the device published one as such (RFC 9750, section 5.1). It never reuses an ordinary one: the device deletes its private key after the first use.
 - A member could empty another's stock. Takes are limited per requester and per target (RFC 9420, section 16.8).
 
@@ -102,15 +110,19 @@ Waits end when the drain begins, and a draining server accepts none. This needs 
 - The creator is the channel's first administrator for the relay. Any account on the list can add another. Only an administrator, the account itself or an administrator of the organisation can take one off.
 - An account must also hold, today, the membership its place on the list was written under (§5).
 - A public channel has no such list: it is open to every current member of the organisation, except the accounts an administrator has shut out of it.
+- **The audience of a log never changes.** A channel that has to open or to close its doors goes on in a new log: what was written for a few stays with them, whatever the relay is asked later.
+- Only an account of the organisation can be put on a list, taken off it or shut out. Naming another one answers `not_allowed`.
 - Adding someone offline goes: take a key package, add the account to the list, post the group change, then post the welcome once that change has won.
-- The organisation's administrators can always close a channel. They still cannot read it.
+- The organisation's administrators can always close a channel. They also list every log of the organisation, with where it ends (`GET /v0/logs?all=true`, `not_allowed` for anyone else), and read and change any access list. They still cannot read an entry of a log whose list they are not on; putting themselves on it shows on the list.
 
 ### 7. Off by default, bounded, adjustable
 
 - The routes do not exist until the operator enables Agora on the server, then for an organisation.
 - They accept only the device token of #4728, which works nowhere else. A personal access token is refused, so that an agent never carries all the rights of its owner.
 - Defaults: 1 MiB per entry, 30 seconds of waiting, 45 days, a rate per device and a volume per organisation. Each is a setting in `pkg/config` and in the chart. A refusal names the setting that caused it.
-- Rates and volumes are counted in the shared store, so that a second replica does not double them. They are ceilings, not accounts: requests in flight together can pass one by their own size. The volume counts all that stays, emptied entries and directory included.
+- `Retry-After` comes with every refusal by a rate. The relay writes it in seconds; a proxy in between may write a date, and clients read both.
+- Volumes are counted in Mongo, and rates in the server's own limiter, which Valkey shares between replicas when it is configured. Without it, each replica counts the rates it sees. Both are ceilings, not accounts: requests in flight together can pass one by their own size. The volume counts all that stays, emptied entries and directory included: 512 bytes a row, and what it carries. A store that does not answer refuses the write that needs a volume, and lets a rate through ([ADR-033](033-launch-gate-fails-open-on-metering-error.md)).
+- The relay writes no audit row. Its acts, a log created or an account put on a list, say who talks to whom: the trail would keep for 400 days what the relay forgets.
 
 ## What the relay sees
 
@@ -118,7 +130,7 @@ Waits end when the drain begins, and a draining server accepts none. This needs 
 |---|---|
 | The organisation, the account and the device behind each request | The text of a message, its type, or who it is addressed to |
 | Which devices read and write in which channel, and when | The names given inside Agora to people, agents and channels |
-| The kind of an entry: note, group change, welcome, revocation, checkpoint | The policy of a channel, its functions or its decisions |
+| The kind of an entry: note, group change, welcome, revocation, checkpoint, statement, join | The policy of a channel, its functions or its decisions |
 | Sizes, numbers and cited positions | Any private key |
 
 Whoever operates the relay sees the left column too. iterion also knows the name and the address behind each account, so an operator can tie a device to a person. The design says so to its users.
@@ -144,7 +156,7 @@ Whoever operates the relay sees the left column too. iterion also knows the name
 | An emptied entry is never skipped in silence | The pass runs between two pages of a late reader |
 | Waits end when the drain begins | A busy server stopped while clients wait: each gets an answer before the workflow drain ends |
 | Purge, departure and erasure are complete | One organisation purged out of two; an account erased, or removed from the organisation, while a key package and an access are being written; the server killed just after that write; in each case, when the account comes back, no place on a list revives and no old package is handed out |
-| A restore keeps nothing of Agora | A backup put back while one client is ahead: no log, list, package or directory survives, and the channel opens again in a new log |
+| A restore keeps nothing of Agora | A backup put back while one client is ahead: no log, list, package or directory survives, and a new channel opens in a new log |
 | A key package is handed out once | Two replicas taking together; a lost answer; the stock empty, with and without a last resort |
 | Off means off | Every route absent when Agora is off; refused for an organisation that is not enabled; refused to every other kind of token |
 
@@ -152,7 +164,6 @@ Each guard is removed once, and its test must fail on its own assertion.
 
 ## Not decided here
 
-- Which new log continues a channel, when two members open one after a restore: the clients settle it, with the client's design in `iterion-cloud/agora`.
 - The token's life cycle: #4728.
 - History for newcomers, which clients will export and sign themselves: slice 3 of #4721.
 - Moving a channel from one relay to another: slice 3. This record only asks that no contract contains a relay's address.
