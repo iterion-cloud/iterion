@@ -608,14 +608,29 @@ func settleContext(ctx context.Context) (context.Context, context.CancelFunc) {
 
 // MarkConsumed transitions every id in ids from "delivered" to
 // "consumed" and emits a user_message_consumed event per transition.
+// The transition is conditional on "delivered", so acknowledging a row
+// twice — a retry after a write that landed while reporting an error —
+// writes no second transition and emits no second event: a row already
+// "consumed" or "cancelled" is settled silently (settleQueuedConsume).
 // It returns the IDs whose transition failed and may succeed on a later
 // call, with every failure joined; an ID the store no longer holds
-// (ErrQueuedMessageNotFound) is reported but not returned for retry.
+// (ErrQueuedMessageNotFound), or one still "queued", is reported but not
+// returned for retry: no later acknowledgement can move it.
 func MarkConsumed(ctx context.Context, s RunStore, publish func(Event), runID string, ids []string) (unacked []string, err error) {
 	now := time.Now().UTC()
 	var errs []error
 	for _, id := range ids {
-		if err := s.UpdateQueuedMessageStatus(ctx, runID, id, QueuedMessageStatusConsumed); err != nil {
+		if err := s.UpdateQueuedMessageStatus(ctx, runID, id, QueuedMessageStatusConsumed, QueuedMessageStatusDelivered); err != nil {
+			if errors.Is(err, ErrQueuedMessageStatusConflict) {
+				retry, settleErr := settleQueuedConsume(ctx, s, runID, id, err)
+				if settleErr != nil {
+					errs = append(errs, settleErr)
+					if retry {
+						unacked = append(unacked, id)
+					}
+				}
+				continue
+			}
 			errs = append(errs, fmt.Errorf("store: mark queued message %s of run %s consumed: %w", id, runID, err))
 			if !errors.Is(err, ErrQueuedMessageNotFound) {
 				unacked = append(unacked, id)
@@ -627,6 +642,31 @@ func MarkConsumed(ctx context.Context, s RunStore, publish func(Event), runID st
 		PublishInboxEvent(ctx, s, publish, EventUserMessageConsumed, runID, msg)
 	}
 	return unacked, errors.Join(errs...)
+}
+
+// settleQueuedConsume reads back the row whose delivered → consumed
+// transition met a status conflict. A row already "consumed" (an earlier
+// acknowledgement landed) or "cancelled" is settled: nil error, nothing to
+// retry, no event. A row still "queued" or no longer in the inbox is an
+// error a retry cannot fix; a failed re-read is an error worth retrying.
+func settleQueuedConsume(ctx context.Context, s RunStore, runID, msgID string, cause error) (retry bool, err error) {
+	failed := fmt.Errorf("store: mark queued message %s of run %s consumed: %w", msgID, runID, cause)
+	rows, err := s.ListQueuedMessages(ctx, runID)
+	if err != nil {
+		return true, errors.Join(failed, fmt.Errorf("store: re-read queued message %s of run %s: %w", msgID, runID, err))
+	}
+	for _, row := range rows {
+		if row.ID != msgID {
+			continue
+		}
+		switch row.Status {
+		case QueuedMessageStatusConsumed, QueuedMessageStatusCancelled:
+			return false, nil
+		default:
+			return false, fmt.Errorf("%w (the row is %s)", failed, row.Status)
+		}
+	}
+	return false, fmt.Errorf("%w (the row is no longer in the inbox)", failed)
 }
 
 // QueuedInboxVersion returns the run's inbox revision counter. It
