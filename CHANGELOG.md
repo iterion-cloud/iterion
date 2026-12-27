@@ -3,6 +3,217 @@
 Generated from Conventional Commits at each release. Older majors are archived
 under [docs/changelog/](https://github.com/iterion-cloud/iterion/tree/main/docs/changelog).
 
+## [7.64.0](https://github.com/iterion-cloud/iterion/compare/v7.63.0...v7.64.0) (2026-12-27)
+
+### Features
+
+* **migrate:** hold a step to an empty fleet registry, abort a censused step by compare-and-delete, and floor boots on the epoch capabilities plus the tokens (Exact P15, [#3967](https://github.com/iterion-cloud/iterion/issues/3967)) ([#4703](https://github.com/iterion-cloud/iterion/issues/4703)) ([da116b7](https://github.com/iterion-cloud/iterion/commit/da116b7a861ead644eb7bc08338b3538d51281f2)), references [#3540](https://github.com/iterion-cloud/iterion/issues/3540)
+
+    <details><summary>why</summary>
+
+    The runner and ledger seams of Exact P15 (ADR-181 D6, D10), dormant in v7.x: no registered step uses them and no build mints exact-births/1.
+
+    </details>
+* **permissions:** C363 names an allow rule whose scope opens nothing ([#4660](https://github.com/iterion-cloud/iterion/issues/4660)) ([#4699](https://github.com/iterion-cloud/iterion/issues/4699)) ([1985a90](https://github.com/iterion-cloud/iterion/commit/1985a90e67387a6ce74423445bb09069880d1a79)), references [#4687](https://github.com/iterion-cloud/iterion/issues/4687)
+
+    <details><summary>why</summary>
+
+    The permission gate matches a rule's text as written. An author who writes `Read("sub/shared/**")`, `Read(path:sub/shared/**")`, `WebFetch(domain:example.com/**)` or `mcp__fs__read(sub/shared/**)` holds a row that reads as a grant and opens nothing, silently, on every call and under whatever arms the gate. C362 names a scope that spells a climb, and was silent on these by design: its remedy is not theirs.
+
+    </details>
+
+### Bug Fixes
+
+* **auth/mfa:** judge a policy edit against the document the level holds, so a value an ancestor's tightening overtook no longer blocks every edit (Refs [#4343](https://github.com/iterion-cloud/iterion/issues/4343)) ([#4700](https://github.com/iterion-cloud/iterion/issues/4700)) ([54a914f](https://github.com/iterion-cloud/iterion/commit/54a914ff154e927e0ab303c6e63f647c3e7727d9)), references [#4334](https://github.com/iterion-cloud/iterion/issues/4334)
+
+    <details><summary>why</summary>
+
+    Validate judged a level's whole document against its parent's current policy. After an ancestor tightened, every edit of a level that kept the value it held (its own aal1 under the platform's raised aal2, a method or class the platform narrowed away, a longer remember duration or maximum age, a risk rule list without the platform's new rule) was refused as an override, until the level raised or dropped that value, and dropping it needed a relaxation proof.
+
+    </details>
+* **auth:** name a sign-in's root with the session generation a majority holds, and refuse it as not durable while no majority holds the account's raise (Refs [#4343](https://github.com/iterion-cloud/iterion/issues/4343)) ([#4711](https://github.com/iterion-cloud/iterion/issues/4711)) ([3d516c0](https://github.com/iterion-cloud/iterion/commit/3d516c080a4d7029d6676ac90cac248b37f9329c)), references [#4334](https://github.com/iterion-cloud/iterion/issues/4334)
+
+    <details><summary>why</summary>
+
+    NewSessionRoot named a root with SessionGeneration, read at the client's default read concern, and the root is written by a later, separate operation. An election between the two, on a primary holding a revoke-all raise no majority held, left the root above the elected member's generation: the owner's next sign-out everywhere reused the lost number, and SessionRevoked compares with >, so the session (or a desktop SSO ticket) outlived it.
+
+    </details>
+* **bots:** judge what a tool recipe prints against the schema it declares, read against bash itself ([#3047](https://github.com/iterion-cloud/iterion/issues/3047)) ([#4678](https://github.com/iterion-cloud/iterion/issues/4678)) ([72b1052](https://github.com/iterion-cloud/iterion/commit/72b105217e0d5504137532932a148ee922c60bdf)), references [#4658](https://github.com/iterion-cloud/iterion/issues/4658)
+
+    <details><summary>why</summary>
+
+    A tool node's stdout is judged against the schema it declares: every declared field is required, and the engine fails the node (strict) or warns on a missing one. Eight catalog nodes printed, on some exit, an object their schema refused — the refusal paths of test-coverage and e2e-coverage's verify_run omitted fields a later change had added; sec-audit-source's three shell scanners shared a schema with a field only the deep scanner fills; adr-cartograph's scan_adrs could not run at all, an…
+
+    </details>
+* **claw:** read command, skill and memory frontmatter the way YAML does (Refs [#3468](https://github.com/iterion-cloud/iterion/issues/3468)) ([#4679](https://github.com/iterion-cloud/iterion/issues/4679)) ([8b5b6c6](https://github.com/iterion-cloud/iterion/commit/8b5b6c61f695ab39d31a99c805c14eaf1125d24d)), references [#4607](https://github.com/iterion-cloud/iterion/issues/4607)
+
+    <details><summary>why</summary>
+
+    A `.claude/commands` file saved with a UTF-8 byte order mark did not open with `---` for stripFrontmatter, which folded CRLF but not the mark. `\ufeff---\nallowed-tools: [Read]\n---\nShip it.` read as AllowedTools=nil, Description="\ufeff---" and a Body carrying the raw YAML header. The `command` tool narrows only when AllowedTools is non-nil, so the file ran with the node's whole tool set (CommandScope inactive, Allows("bash") true) and its header reached the model as prompt text. The…
+
+    </details>
+* **claw:** the llm_request event counts the images the request's bounds omitted, and tool_called keeps a reduced screenshot as the model read it ([#4662](https://github.com/iterion-cloud/iterion/issues/4662)) ([#4686](https://github.com/iterion-cloud/iterion/issues/4686)) ([2de5937](https://github.com/iterion-cloud/iterion/commit/2de59372bd8a0c79a67354ed73d1754d7bf1a53f)), references [#3805](https://github.com/iterion-cloud/iterion/issues/3805)
+
+    <details><summary>why</summary>
+
+    On a model route that TAKES images a request is still bounded — bytes, count, the many-image rule — and the bounds are a verdict on the whole request, replayed over the history on every turn. An image they replaced with a marker still stood, raw, on its call's tool_called event, and nothing on the stream said it had been replaced: an operator reading the run saw an image that never reached the model — the symptom #3805 was filed for, on the other side of the image policy. And where the door had…
+
+    </details>
+* **claw:** the tool_called event says what the receiver read of an image tool's result ([#3805](https://github.com/iterion-cloud/iterion/issues/3805)) ([#4676](https://github.com/iterion-cloud/iterion/issues/4676)) ([6e4d9e6](https://github.com/iterion-cloud/iterion/commit/6e4d9e64aa970fed2805abaaefe3e2d0b0a7f5b1)), references [#4662](https://github.com/iterion-cloud/iterion/issues/4662)
+
+    <details><summary>why</summary>
+
+    On a model route that refuses images, an image tool's call recorded its RAW image result on the `tool_called` event — description and image blocks — while the model had received a refusal error. An operator reading the run saw an image that seemed to reach the model. The same raw bytes stood on a text-only receiver's event (a codemode program, which had read the description and an omission marker), and the images a fallback replayed onto a refusing route replaced in the history were counted…
+
+    </details>
+* **claw:** validate skill headers and share allowed-tools scalar parsing ([#4706](https://github.com/iterion-cloud/iterion/issues/4706)) ([1700ef2](https://github.com/iterion-cloud/iterion/commit/1700ef26c6e8bdd759b4c7be9b02068d6a53a163)), closes [#4645](https://github.com/iterion-cloud/iterion/issues/4645) [#4647](https://github.com/iterion-cloud/iterion/issues/4647)
+
+    <details><summary>why</summary>
+
+    Reject invalid skill YAML and non-boolean invocation flags without serving the header as prompt text. Fold seven catalog descriptions. Share scalar splitting for commands and skills while preserving YAML list entries and quoted arguments inside tool patterns.
+
+    </details>
+* **delegate:** carry the own-config credential stamp on every CLI agent result ([#4722](https://github.com/iterion-cloud/iterion/issues/4722)) ([446d173](https://github.com/iterion-cloud/iterion/commit/446d1731c82fcec9bc6a60f4539e59a74df4f65c)), closes [#4710](https://github.com/iterion-cloud/iterion/issues/4710), references [#4705](https://github.com/iterion-cloud/iterion/issues/4705)
+
+    <details><summary>why</summary>
+
+    The own-config arms (Kimi, Grok, OpenCode) answer the resolver with credroute.Spend{Channel: own config}, but the shared CLI agent result and the OpenCode wrapper never carried it: Result.Credential was empty on success and error alike. The runner places a route verdict on the credential its route resolved (#4710), so an OpenCode "invalid api key" was unplaced, the fine condition table was withheld, and the run-wide auth condition rested an unrelated donor's lease.
+
+    </details>
+* **forge:** retry unreadable webhook claims and refresh provisioned commands ([#4730](https://github.com/iterion-cloud/iterion/issues/4730)) ([36379c1](https://github.com/iterion-cloud/iterion/commit/36379c1a87042afca3f57458e99d12a252465aa3)), closes [#3386](https://github.com/iterion-cloud/iterion/issues/3386) [#3784](https://github.com/iterion-cloud/iterion/issues/3784)
+
+    <details><summary>why</summary>
+
+    Require a readable winning delivery before acknowledging a duplicate. Reconcile commands from the same manifest snapshot as the event rules.
+
+    </details>
+* isolate delegate output and preserve watch handovers across read refusals ([#4693](https://github.com/iterion-cloud/iterion/issues/4693)) ([7e5d225](https://github.com/iterion-cloud/iterion/commit/7e5d225ff256103b10496d5609cc47daadb10f75)), closes [#4675](https://github.com/iterion-cloud/iterion/issues/4675) [#3625](https://github.com/iterion-cloud/iterion/issues/3625)
+
+    <details><summary>why</summary>
+
+    Clone the answer at the common model boundary, including failed calls, before retry bookkeeping and metadata stamps can change a shared map.
+
+    </details>
+* **mcp:** cancel in-flight calls and close failed CLI launches ([#4743](https://github.com/iterion-cloud/iterion/issues/4743)) ([ec4e664](https://github.com/iterion-cloud/iterion/commit/ec4e66418aed929b01dfb22a0ca9976f7ddd65b4)), closes [#4614](https://github.com/iterion-cloud/iterion/issues/4614) [#4615](https://github.com/iterion-cloud/iterion/issues/4615)
+
+    <details><summary>why</summary>
+
+    Cancel operator calls by ID without stopping a detached runner. Retire a new CLI run on setup failure and record only the failing stage.
+
+    </details>
+* **migrate:** keep the census's Verify count in the ledger; set aside the session-root rollback suspicion ([#4688](https://github.com/iterion-cloud/iterion/issues/4688)) ([5f87738](https://github.com/iterion-cloud/iterion/commit/5f877380f4817931fbd05f1407caef46f11e8e1a)), references [#4682](https://github.com/iterion-cloud/iterion/issues/4682) [#4343](https://github.com/iterion-cloud/iterion/issues/4343) [#4334](https://github.com/iterion-cloud/iterion/issues/4334)
+
+    <details><summary>why</summary>
+
+    A census of an applied AsOfCensus step whose count is zero asks Verify and, when Verify still counts records, records the step as censused. The note naming that count reached the census report only: the ledger's CensusRecord was built before it, so a later reader of the ledger saw a censused step with a count of zero and no reason. The note now joins the recorded census notes (recordedNotes bounds them as before).
+
+    </details>
+* **migrate:** measure an applied AsOfCensus step's replay through Verify ([#4682](https://github.com/iterion-cloud/iterion/issues/4682)) ([997b87c](https://github.com/iterion-cloud/iterion/commit/997b87cad56c89867535cb0e14925837b368ac9a)), references [#4343](https://github.com/iterion-cloud/iterion/issues/4343) [#4334](https://github.com/iterion-cloud/iterion/issues/4334)
+
+    <details><summary>why</summary>
+
+    A replay of an applied step (Apply again on it) records a no-op when nothing is left to change. A StableCohort step measured what is left through Verify; any other step trusted its census. An AsOfCensus step's census counts only the records older than its cutoff — passwordseal counts the accounts created more than five minutes before the store's clock — so an unsealed hash written since (a pod of the previous release during a rollout) was invisible to it: the replay recorded a no-op, the ledger…
+
+    </details>
+* **model:** keep earlier route verdicts when a fallback chain stops early ([#4705](https://github.com/iterion-cloud/iterion/issues/4705)) ([83455d5](https://github.com/iterion-cloud/iterion/commit/83455d5c021b8b5fc03dcba276279c3c6c4c7da3))
+
+    <details><summary>why</summary>
+
+    dispatchChain stops before any later route when a route meets something no later route may serve: a done context, an ambiguous effect, effected ACP progress, or a run fork replay refusal, in its build arm as in its execution arm. The stop returned its cause alone, so what an earlier route met was lost: a primary route's usage window or auth failure no longer reached the node_recovery route verdicts, and the credential pool booked ConditionOK for a credential that had met a usage window.
+
+    </details>
+* **mongo:** guard concurrent board edits and preserve last use on metadata writes ([#4716](https://github.com/iterion-cloud/iterion/issues/4716)) ([dc64040](https://github.com/iterion-cloud/iterion/commit/dc64040bc13c2d5e914843d0f69e3710d459f600)), closes [#4567](https://github.com/iterion-cloud/iterion/issues/4567) [#4569](https://github.com/iterion-cloud/iterion/issues/4569)
+
+    <details><summary>why</summary>
+
+    Require the observed board version for edits and report partial cascades. Preserve last_used_at at write time when replacing metadata.
+
+    </details>
+* **ops:** scope Revi verification and restore to effort backups ([#4680](https://github.com/iterion-cloud/iterion/issues/4680)) ([8a0a831](https://github.com/iterion-cloud/iterion/commit/8a0a8316da3c05745d3ff12b4bd27370f15c6156)), closes [#3330](https://github.com/iterion-cloud/iterion/issues/3330) [#3611](https://github.com/iterion-cloud/iterion/issues/3611)
+
+    <details><summary>why</summary>
+
+    Add a read-only verify --dir for a saved rollout. Compare the backed-up targets with the requested efforts and current routing. Keep the global audit and exclude migration records from effort restoration.
+
+    </details>
+* **pricefeed:** keep refreshes atomic and prices tied to their source ([#4712](https://github.com/iterion-cloud/iterion/issues/4712)) ([1785168](https://github.com/iterion-cloud/iterion/commit/1785168691acac3998bc47678c5601df24e5349d)), closes [#3113](https://github.com/iterion-cloud/iterion/issues/3113) [#3228](https://github.com/iterion-cloud/iterion/issues/3228)
+
+    <details><summary>why</summary>
+
+    Guard refreshes and orphan cleanup with the observed state version. Keep fetched prices tied to their source and original freshness window. Bound parallel work across ticks and preserve manual dispatch receipts.
+
+    </details>
+* **runner,credpool:** place a route verdict on no lease only for a channel no lease lends ([#4710](https://github.com/iterion-cloud/iterion/issues/4710)) ([5c39e9f](https://github.com/iterion-cloud/iterion/commit/5c39e9f930608aa2805550aa97202d234b16f885)), references [#4705](https://github.com/iterion-cloud/iterion/issues/4705)
+
+    <details><summary>why</summary>
+
+    Since #4705, a verdict placed on no lease (the environment's credential) leaves an empty fine condition table when it is the attempt's only kind, and the broker gives each lease ConditionOK. Two inputs reached that outcome wrongly, or missed it.
+
+    </details>
+* **runtime,store:** end the run on a node spend its ledger cannot book (SPEND_REFUSED), and deliver a legacy event number beyond float64 as written ([#4644](https://github.com/iterion-cloud/iterion/issues/4644)) ([c93e04d](https://github.com/iterion-cloud/iterion/commit/c93e04d3ae81c809c3119a38455e9032aaf10a5d)), references [#4512](https://github.com/iterion-cloud/iterion/issues/4512) [#4689](https://github.com/iterion-cloud/iterion/issues/4689)
+
+    <details><summary>why</summary>
+
+    A node output's `_tokens` / `_cost_usd` reach the budget through extractUsage whichever executor ran the node. It now refuses, with errSpendRefused naming the key and the value, a figure no booking can hold: a negative count or cost, a cost that is not finite, a count past the int range, a lexeme past the float64 range. Before, the stub path booked `_tokens: -5000` under a 1000-token cap with no overrun, a float64 past the int range booked the wrapped conversion, and a lexeme past the int or…
+
+    </details>
+* **runtime:** fence every run status writer by its execution grant and keep a landed outcome's class ([#4689](https://github.com/iterion-cloud/iterion/issues/4689)) ([4ade3f3](https://github.com/iterion-cloud/iterion/commit/4ade3f3fe6733279d50810b6433bad4b8ae8a8fc))
+
+    <details><summary>why</summary>
+
+    An execution that holds a grant now writes every outcome of its run (finish, failure arms, operator and human pause, resource restore, context-stop park, resume parks, budget preflight, owned approval failure, prepared retirement) through UpdateRunOutcomeIf with the epoch it was granted. A declined write announces nothing and reports the ownership loss; a storage error on the outcome write is returned to the caller, never announced.
+
+    </details>
+* **runtime:** keep a run fork child's pinned conversation until its node completes ([#4702](https://github.com/iterion-cloud/iterion/issues/4702)) ([ddf0375](https://github.com/iterion-cloud/iterion/commit/ddf0375d3c4a68c5b336e6bc44d9ef1ed63829bd))
+
+    <details><summary>why</summary>
+
+    A run fork child carries its parent's conversation as a pin, handed to the restart node's first execution once. When that execution failed an ordinary way (the model peer down, for instance), the failure checkpoint carried no conversation, so the next resume ran the node from its prompt and repeated the parent's tool calls before the fork point.
+
+    </details>
+* **runview,store,cli:** keep plan mode in memory without a store dir, and refuse an empty store root wherever it named the working directory (Refs [#4343](https://github.com/iterion-cloud/iterion/issues/4343)) ([#4698](https://github.com/iterion-cloud/iterion/issues/4698)) ([acfba65](https://github.com/iterion-cloud/iterion/commit/acfba65a9cf39856d6b0b65df0b1b5756b4f2d73)), references [#4334](https://github.com/iterion-cloud/iterion/issues/4334)
+
+    <details><summary>why</summary>
+
+    BuildExecutor joined the plan-mode state dir to spec.StoreDir with no empty guard, so an executor built without a store dir created `plan-mode` in the process's working directory, and enter_plan_mode wrote its settings there (`pkg/server/plan-mode` after the pricefeed tests). With no store dir, plan mode now keeps its state in memory (claw's empty state dir); with one, the state stays under it, and a failure to create it still disables the tools.
+
+    </details>
+* **sandbox:** keep foreign probes out of run stores and time dispatch phases ([#4674](https://github.com/iterion-cloud/iterion/issues/4674)) ([4d37bf5](https://github.com/iterion-cloud/iterion/commit/4d37bf5d3995f3c991fe00a3723827f325318c78)), closes [#3648](https://github.com/iterion-cloud/iterion/issues/3648) [#3405](https://github.com/iterion-cloud/iterion/issues/3405)
+
+    <details><summary>why</summary>
+
+    Probe candidate sandbox owners without creating missing run directories. Preserve the normal execution lock for birth and leave unknown owners alone.
+
+    </details>
+* **store,cloudpublisher:** judge an Exact credential-slot holder through the read door, and bound an Exact park's phase 3 (Refs [#4394](https://github.com/iterion-cloud/iterion/issues/4394)) ([#4718](https://github.com/iterion-cloud/iterion/issues/4718)) ([7958194](https://github.com/iterion-cloud/iterion/commit/7958194d55fd9c7896ae3a2f4c4825eab5848da1)), references [#4305](https://github.com/iterion-cloud/iterion/issues/4305)
+
+    <details><summary>why</summary>
+
+    The store-side reconcile of the credential-slot ledger read each holder's run bare. An Exact × Incarnation holder's bare read is refused (ErrRunDataBindingRequired), store.CredSlotHolderStale keeps a holder whose read is refused, so an Exact holder that ended by a status write (queued -> running -> finished, no slot release) was never evicted, and an Exact launch parked behind it was refused on its wake with "credential at its concurrency cap: ... holds 1/1 alive runs".
+
+    </details>
+* **store,server,orgsweep:** refuse a run ID no file name holds at every site, answer it 404, and name the purge rows no delete can take (Refs [#4479](https://github.com/iterion-cloud/iterion/issues/4479)) ([#4691](https://github.com/iterion-cloud/iterion/issues/4691)) ([59779be](https://github.com/iterion-cloud/iterion/commit/59779be56670f9423e54361f9cccdcda595509ab)), references [#4585](https://github.com/iterion-cloud/iterion/issues/4585)
+
+    <details><summary>why</summary>
+
+    ids-F1 (store) and ids-F4, left by round 4 of the #4585 review.
+
+    </details>
+* **store/mongo:** artifact versions read a protocol-1 run's events from its birth namespace, and the run_id-keyed readers prove what a successor birth sees (Exact P10, [#4603](https://github.com/iterion-cloud/iterion/issues/4603)) ([#4701](https://github.com/iterion-cloud/iterion/issues/4701)) ([b97d793](https://github.com/iterion-cloud/iterion/commit/b97d7934425f3abb676e5fbf42563c0a172431ef)), references [#3962](https://github.com/iterion-cloud/iterion/issues/3962) [#4695](https://github.com/iterion-cloud/iterion/issues/4695)
+
+    <details><summary>why</summary>
+
+    ListArtifactVersions read the artifact_written events of a run from the historical events collection by run_id and tenant. A protocol-1 run keeps its events in run_data_v1_events under its birth's data namespace, so each version came back with a zero WrittenAt and a nil error. The read now goes through withStreamRead, in the snapshot that compares the run header with the caller's binding: the events collection with the same filter as before for data protocol 0, the birth's data namespace for…
+
+    </details>
+* **store/mongo:** keep a run field held only under an alias spelling through a save (Refs [#4619](https://github.com/iterion-cloud/iterion/issues/4619)) ([#4724](https://github.com/iterion-cloud/iterion/issues/4724)) ([e78aee3](https://github.com/iterion-cloud/iterion/commit/e78aee37122069f71401c0a8d8b1b9b733742cb7)), references [#4442](https://github.com/iterion-cloud/iterion/issues/4442)
+
+    <details><summary>why</summary>
+
+    Since #4442 the whole-document save drops every stored key that spells a store.Run field another way (bsonKnownKey: the exact name, a key whose strings.ToLower is one, a key strings.EqualFold to one), while the clauses of its update pipeline keep some stored values by reading the field's own key on the server. A run holding such a field only under another spelling read the value through LoadRun and lost it on the next same-status save.
+
+    </details>
+
 ## [7.63.0](https://github.com/iterion-cloud/iterion/compare/v7.62.0...v7.63.0) (2026-12-25)
 
 ### Features
