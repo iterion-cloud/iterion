@@ -384,9 +384,10 @@ func (r *Relay) Append(ctx context.Context, c Caller, id string, read func() (Ap
 	return out, v.settle(ctx, err)
 }
 
-// EntryTooLarge is the refusal of an entry over the entry_bytes setting.
+// EntryTooLarge is the refusal of an entry, or of the packages of one request
+// together, over the entry_bytes setting.
 func EntryTooLarge() error {
-	return ceiling(CodeEntryTooLarge, SettingEntryBytes, "this entry is larger than the relay takes")
+	return ceiling(CodeEntryTooLarge, SettingEntryBytes, "this is larger than the relay takes in one request")
 }
 
 func appended(e Entry) Appended {
@@ -705,6 +706,13 @@ func (r *Relay) Stock(ctx context.Context, c Caller) (Stock, error) {
 func (r *Relay) Publish(ctx context.Context, c Caller, n Publish) (Stock, error) {
 	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
+	var size int64
+	for _, p := range n.Packages {
+		size += int64(len(p.Package))
+	}
+	if size > r.limits.EntryBytes {
+		return Stock{}, EntryTooLarge()
+	}
 	now := r.now()
 	var fresh []Package
 	var ids []string

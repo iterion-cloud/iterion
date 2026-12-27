@@ -322,6 +322,7 @@ func runSuite(t *testing.T, s Store, again func(*testing.T) Store) {
 		"packages at once":   testPackagesAtOnce,
 		"last resort":        testLastResort,
 		"packages expire":    testPackagesExpire,
+		"packages too large": testPackagesTooLarge,
 		"a mark expires":     testMarkExpires,
 		"crashes":            testCrashes,
 	} {
@@ -1318,6 +1319,22 @@ func testPackagesExpire(b *bench, _ Store) {
 	b.sweep()
 	got, err = b.take(b.first, request, b.second)
 	same(b.T, "the request after a pass", must(b.T, got, err).Package, short)
+}
+
+// The packages of one request have together the ceiling of an entry.
+func testPackagesTooLarge(b *bench, _ Store) {
+	of := func(size int64) NewPackage {
+		p := make([]byte, size)
+		_, _ = rand.Read(p)
+		return NewPackage{p, uint64(b.relay.clock() + 60), false}
+	}
+	half := testLimits.EntryBytes / 2
+	s, err := b.relay.Publish(ctx(b.T), b.second, Publish{[]NewPackage{of(half), of(testLimits.EntryBytes - half)}})
+	same(b.T, "the largest request", must(b.T, s, err), Stock{Available: 2})
+	_, err = b.relay.Publish(ctx(b.T), b.second, Publish{[]NewPackage{of(half), of(testLimits.EntryBytes - half + 1)}})
+	same(b.T, "the setting", refused(b.T, err, CodeEntryTooLarge).Setting, SettingEntryBytes)
+	s, err = b.relay.Stock(ctx(b.T), b.second)
+	same(b.T, "the stock after the refusal", must(b.T, s, err), Stock{Available: 2})
 }
 
 // A server died after marking a package, and the request comes back once the
