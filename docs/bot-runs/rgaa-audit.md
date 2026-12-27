@@ -254,7 +254,7 @@ label sweep (#2590, 17 fixes).
   --max-cost-usd 30`; resumed once at 60 $ (`iterion resume --run-id … --max-cost-usd 60`).
   The resumed run died `AUDIT_INTEGRITY` at `final_report` (the old `refute_apply` had not
   recorded the engine's rewrite of the audit); the hash record was realigned on the engine's
-  write by hand and the run rewound to `final_report` (`iterion rewind --node final_report` +
+  write by hand and the run rewound to `final_report` (`iterion rewind --run-id … --node final_report` +
   `resume --force`).
 - Result: **35.36 $** over 24 model calls — adjudication 14 calls, 27.71 $ (0.29 to 3.78 $
   for a batch of at most 8 criteria, 5 min on average), second reader 10 calls, 7.65 $ — and

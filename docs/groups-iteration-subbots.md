@@ -277,7 +277,8 @@ parent picks up its terminal output (reconstructed from the child's
 across parallel `isolated:` children, all work the same way — each pause is
 just another answerable review on the parent's card. A child that ends
 `failed`/`failed_resumable`/`cancelled` after its pause fails the parent's
-subbot node (resuming the PARENT re-runs that subbot with a fresh child).
+subbot node (resuming the PARENT re-runs that subbot with a fresh child,
+unless the child's code keeps it bound — see re-attach below).
 Runnable demo: [examples/pipeline-board-demo](../examples/pipeline-board-demo/main.bot).
 
 **Not under a parent sandbox that keeps its scratch in the container, or
@@ -299,7 +300,21 @@ loop iteration + fan-out branch) **before** running it. On a resumed
 re-execution the runner re-attaches to that same child instead of spawning a
 fresh one: a still-paused child simply re-parks, and a child answered while the
 parent was down has its terminal output picked up. A child that ended
-`failed`/`cancelled`, or one that was pruned, falls back to spawning fresh.
+`failed`/`failed_resumable`/`cancelled`, or one that was pruned, falls back to
+spawning fresh — except a child that ended `AMBIGUOUS_EFFECT`, whose effect a
+fresh child could duplicate, or `SPEND_REFUSED`, whose spend no budget counter
+held. The parent keeps that child: its subbot node fails with the child's code
+and names the child (a refused spend latches on the parent as its own). Every
+resume of the parent ends the same way for as long as the child stays as it
+ended, so resume the child first — reconciled, or with its node fixed — then
+the parent. A rewind of the parent onto its subbot node — inside a fan-out,
+onto its router (`iterion rewind --run-id <parent> --node <fan-out router>`),
+since a fan-out whose refused child ran first never reached its subbot node —
+releases the child for a fresh one, as an operator's cancel of a
+`failed_resumable` `SPEND_REFUSED` child does (a `failed` one cannot be
+cancelled); in a fan-out the rewind re-runs every item's child, and the fresh
+child of an `AMBIGUOUS_EFFECT` one performs the undecided effect again
+([resume](resume.md#an-engine-code-can-be-un-retryable-too)).
 Both the studio in-process runner and `iterion resume` share the one re-attach
 oracle, so a bot behaves identically on either. See
 [ADR-084](adr/084-subbot-reattach-across-restarts.md).
