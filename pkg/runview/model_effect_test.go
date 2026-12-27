@@ -2,6 +2,8 @@ package runview
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -157,5 +159,75 @@ func TestPendingModelEffectStopsPausedChildWait(t *testing.T) {
 	_, parent, err := store.ObserveRun(ctx, st, req.ParentRunID)
 	if err != nil || parent.SubbotChildren[req.ReattachKey] != child.ID {
 		t.Fatal("lost the binding to the paused child")
+	}
+}
+
+// Mutation: return the pending effect's refusal alone from
+// ReattachSubbotChild's early return, without attaching. A stopped child that
+// holds a model effect no continuation recorded keeps its binding, so the
+// attempt that ends on it records it in its own event window, as an attempt
+// that ends on any other kept child does; a write that fails leaves the
+// child's undecided effect leading the error.
+func TestReattachSubbotRecordsAChildWithAPendingModelEffect(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		attached func(string) error
+		events   int
+	}{
+		{"attachment recorded", nil, 1},
+		{"attachment write fails", func(string) error { return errors.New("event log unreachable") }, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			st, err := store.New(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range []string{"parent", "child"} {
+				if _, err := st.CreateRun(ctx, id, id, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := st.SetSubbotChild(ctx, "parent", "invoke", "child"); err != nil {
+				t.Fatal(err)
+			}
+			_, child, err := store.ObserveRun(ctx, st, "child")
+			if err != nil {
+				t.Fatal(err)
+			}
+			grant := store.RunExecutionAuthority{RunID: child.ID, Epoch: child.ExecutionEpoch}
+			if ok, err := st.ArmModelEffectIf(ctx, child.ID, grant, "one"); err != nil || !ok {
+				t.Fatalf("arm: %v %v", ok, err)
+			}
+			// An ordinary code: only the pending effect keeps the child bound.
+			if err := st.UpdateRunStatusCoded(ctx, child.ID, store.RunStatusFailedResumable, "lost", store.FailureProcessOrphaned); err != nil {
+				t.Fatal(err)
+			}
+			req := runtime.SubbotRequest{ParentRunID: "parent", NodeID: "invoke", ReattachKey: "invoke", OnChildAttached: tc.attached}
+			_, rerr, handled := ReattachSubbotChild(ctx, st, req, iterlog.Nop())
+			if !handled || runtime.ClassifyError(rerr) != runtime.ErrCodeAmbiguousEffect {
+				t.Fatalf("scenario broken: the child with a pending effect is not kept: handled=%v code=%s err=%v", handled, runtime.ClassifyError(rerr), rerr)
+			}
+			events, err := st.LoadEvents(ctx, "parent")
+			if err != nil {
+				t.Fatal(err)
+			}
+			n := 0
+			for _, e := range events {
+				if e.Type == store.EventSubbotAttached && e.Data["child_run_id"] == child.ID {
+					n++
+				}
+			}
+			if n != tc.events {
+				t.Errorf("PENDING_EFFECT_CHILD_NOT_ATTACHED: the attempt records %d subbot_attached events for the kept child, want %d", n, tc.events)
+			}
+			if tc.attached != nil && !strings.Contains(rerr.Error(), "record subbot attachment: event log unreachable") {
+				t.Errorf("the failure loses the write's words: %v", rerr)
+			}
+			_, parent, err := store.ObserveRun(ctx, st, "parent")
+			if err != nil || parent.SubbotChildren["invoke"] != child.ID {
+				t.Fatalf("the pending child lost its parent binding: %v", err)
+			}
+		})
 	}
 }

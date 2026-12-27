@@ -476,3 +476,162 @@ func TestANestedSpendRefusalNamesTheDirectChildFirst(t *testing.T) {
 		t.Errorf("CLAUSE_CLIPPED: the runs list's clip of the top's failure drops the child to resume first: %q", clipped)
 	}
 }
+
+// Mutation: join the attachment write's error with %w whatever it is, or
+// with %v whatever it is. A cancel of the parent landing while its re-driven
+// attempt records the kept child fails that write with the attempt's context
+// error; the error the subbot node returns keeps the child's code and the
+// write's words, but no context error in its chain, which the runtime reads
+// as a stopped child and settles as the parent's cancellation over the
+// child's deterministic refusal. An authority refusal the write meets — the
+// run's value format changed — stays in the chain, which the runtime reads to
+// write no failure over a successor.
+func TestReattachSubbotKeepsAKeptChildVerdictOverAStoppedAttachment(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		writeErr  error
+		ctxErr    error
+		authority bool
+	}{
+		{"cancelled", fmt.Errorf("runtime: emit subbot_attached: %w", context.Canceled), context.Canceled, false},
+		{"deadline", fmt.Errorf("runtime: emit subbot_attached: %w", context.DeadlineExceeded), context.DeadlineExceeded, false},
+		{"value format changed", fmt.Errorf("runtime: emit subbot_attached: %w", store.ErrValueFormatChanged), nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err, handled := keptChildReattach(t, store.FailureSpendRefused, func(string) error { return tc.writeErr })
+			if !handled || runtime.ClassifyError(err) != runtime.ErrCodeSpendRefused {
+				t.Fatalf("scenario broken: the refused child is not kept: handled=%v err=%v", handled, err)
+			}
+			if !strings.Contains(err.Error(), tc.writeErr.Error()) {
+				t.Errorf("the failure loses the write's words: %v", err)
+			}
+			if tc.ctxErr != nil && errors.Is(err, tc.ctxErr) {
+				t.Errorf("STOPPED_ATTACH_IN_CHAIN: the kept child's failure carries the write's %v, which the runtime reads as a stopped child: %v", tc.ctxErr, err)
+			}
+			if tc.authority && !store.IsValueFormatRefusal(err) {
+				t.Errorf("AUTHORITY_REFUSAL_DROPPED: the write's value-format refusal leaves the chain: %v", err)
+			}
+		})
+	}
+}
+
+// fanRefusalChild is a fan-out item's child: its tool marks that the item ran,
+// then runs the refusal logic the test picks.
+const fanRefusalChild = `vars:
+  ticket: string = "none"
+
+tool work:
+  command: ` + "`printf x >> '%[1]s/ran-{{vars.ticket}}'; %[2]s`" + `
+
+workflow fan_child:
+  worktree: none
+  sandbox: none
+  entry: work
+  budget:
+    max_tokens: 1000
+  work -> done
+`
+
+// The first child to run refuses its spend once.
+const fanRefuseFirst = `if [ ! -e '%[1]s/spent' ]; then : > '%[1]s/spent'; printf '{"_tokens": -5000}'; else printf '{"ok":true}'; fi`
+
+// The second child to run refuses its spend once; the first finishes.
+const fanRefuseSecond = `if [ ! -e '%[1]s/first' ]; then : > '%[1]s/first'; printf '{"ok":true}'; elif [ ! -e '%[1]s/spent' ]; then : > '%[1]s/spent'; printf '{"_tokens": -5000}'; else printf '{"ok":true}'; fi`
+
+const fanRefusalParent = `schema items_out:
+  items: json
+
+router dispatch:
+  mode: fan_out_each
+  over: "{{outputs.make_items.items}}"
+  as: ep
+
+tool make_items:
+  command: "printf '{\"items\":[{\"id\":\"ep1\"},{\"id\":\"ep2\"}]}'"
+  output: items_out
+
+compute collect:
+  await: wait_all
+  expr:
+    done: "true"
+
+subbot run_child:
+  source: "fan_child.bot"
+  with {
+    ticket: "{{outputs.dispatch.ep.id}}",
+  }
+
+workflow fan_parent:
+  worktree: none
+  sandbox: none
+  entry: make_items
+  budget:
+    max_parallel_branches: 1
+  make_items -> dispatch
+  dispatch -> run_child
+  run_child -> collect
+  collect -> done
+`
+
+// Mutation: drop the fan-out router from the SPEND_REFUSED clause. Inside a
+// fan-out whose refused child ran first, the fan-out never reached its subbot
+// node, so a rewind onto it is refused (#4746): the re-driven parent's failure
+// names the rewind onto the fan-out's router, and that rewind releases the
+// refused child, whichever item's child refused, so the next resume finishes.
+func TestAFanOutParentNamesItsRouterToReleaseARefusedChild(t *testing.T) {
+	for _, order := range []struct{ name, logic string }{
+		{"refused child runs first", fanRefuseFirst},
+		{"sibling finishes first", fanRefuseSecond},
+	} {
+		t.Run(order.name, func(t *testing.T) {
+			t.Setenv("ITERION_ORPHAN_RECONCILE_INTERVAL", "0")
+			// The code under test gets a home and a temp dir the test owns.
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("TMPDIR", t.TempDir())
+			dir := t.TempDir()
+			marks := t.TempDir()
+			writeFile(t, dir, "fan_child.bot", fmt.Sprintf(fanRefusalChild, marks, fmt.Sprintf(order.logic, marks)))
+			parentPath := filepath.Join(dir, "fan_parent.bot")
+			writeFile(t, dir, "fan_parent.bot", fanRefusalParent)
+			svc, err := NewService(filepath.Join(dir, "store"), WithLogger(iterlog.Nop()), WithWorkDir(dir), WithSandboxDefault("none"))
+			if err != nil {
+				t.Fatalf("NewService: %v", err)
+			}
+			t.Cleanup(func() { stopService(t, svc) })
+			ctx := context.Background()
+			res, err := svc.Launch(ctx, LaunchSpec{FilePath: parentPath})
+			if err != nil {
+				t.Fatalf("Launch: %v", err)
+			}
+			awaitRunCompletion(t, res.Done, "the fan-out parent did not end after a child refused a spend")
+			requireRunEnded(t, svc, res.RunID, store.RunStatusFailedResumable, store.FailureSpendRefused)
+			tree := spendRefusedTree{svc: svc, parentPath: parentPath, parentID: res.RunID}
+			for _, id := range childRunsOf(t, svc, res.RunID) {
+				r, err := svc.store.LoadRun(ctx, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if r.FailureCode == store.FailureSpendRefused {
+					tree.childID = id
+				}
+			}
+			if tree.childID == "" {
+				t.Fatalf("scenario broken: no child refused its spend: %v", childRunsOf(t, svc, res.RunID))
+			}
+			tree.resumeParent(t)
+			parent := requireRunEnded(t, svc, res.RunID, store.RunStatusFailedResumable, store.FailureSpendRefused)
+			if !strings.Contains(parent.Error, "resume child run "+tree.childID+" first") || !strings.Contains(parent.Error, "or inside a fan-out onto its router") {
+				t.Errorf("ROUTER_REWIND_UNNAMED: the re-driven parent's failure does not name the rewind onto the fan-out's router: %q", parent.Error)
+			}
+			rw, err := svc.Rewind(ctx, RewindSpec{RunID: res.RunID, NodeID: "dispatch"})
+			if err != nil {
+				t.Fatalf("rewind the parent onto its fan-out router: %v", err)
+			}
+			if !slices.Contains(rw.OrphanedChildRuns, tree.childID) {
+				t.Fatalf("the rewind onto the router did not release the refused child %s: %v", tree.childID, rw.OrphanedChildRuns)
+			}
+			tree.resumeParent(t)
+			requireRunEnded(t, svc, res.RunID, store.RunStatusFinished, "")
+		})
+	}
+}

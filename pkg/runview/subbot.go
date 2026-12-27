@@ -679,7 +679,8 @@ func ReattachSubbotChild(ctx context.Context, rs store.RunStore, req runtime.Sub
 		return nil
 	}
 	if err := stoppedChildModelEffect(child); err != nil {
-		return nil, err, true
+		// The binding stays, as for a kept child: this attempt ends on it.
+		return nil, endOnKeptChild(err, attach), true
 	}
 	switch child.Status {
 	case store.RunStatusFinished:
@@ -700,16 +701,7 @@ func ReattachSubbotChild(ctx context.Context, rs store.RunStore, req runtime.Sub
 		return out, nil, true
 	case store.RunStatusFailed, store.RunStatusFailedResumable, store.RunStatusCancelled:
 		if childEndKeepsBinding(child.FailureCode) {
-			// This attempt ends on the kept child: record it in the attempt's
-			// window, as the other arms do. The child's failure leads the
-			// error whatever that write meets, so the parent still reads the
-			// child's code — an undecided effect, a refused spend — and the
-			// write's own failure follows it.
-			failure := subbotChildFailure(child)
-			if err := attach(); err != nil {
-				return nil, fmt.Errorf("%w; %w", failure, err), true
-			}
-			return nil, failure, true
+			return nil, endOnKeptChild(subbotChildFailure(child), attach), true
 		}
 		// The prior child ended badly; the documented behaviour is to re-run
 		// the subbot fresh. Drop the record so the fresh child is re-recorded.
@@ -791,6 +783,26 @@ func AwaitSubbotTerminal(ctx context.Context, rs store.RunStore, childRunID stri
 	}
 }
 
+// endOnKeptChild ends an attempt on a child that keeps its binding: it
+// records the child in the attempt's window, as the arms that consume or park
+// on a child do, and returns the attempt's failure. The child's verdict leads
+// the error whatever that write meets, so the parent still reads the child's
+// code — an undecided effect, a refused spend — and the write's own failure
+// follows it. A context error stays text: the runtime reads one in the chain
+// as a stopped child and settles the parent as cancelled over the child's
+// deterministic verdict. Any other error, an authority refusal included,
+// stays in the chain.
+func endOnKeptChild(verdict error, attach func() error) error {
+	err := attach()
+	if err == nil {
+		return verdict
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("%w; %v", verdict, err)
+	}
+	return fmt.Errorf("%w; %w", verdict, err)
+}
+
 // A running child can still commit its continuation. Once that execution
 // has stopped, even a human pause cannot be resumed with a pending effect.
 // Keep the attachment so a parent retry cannot spawn a duplicate child.
@@ -813,11 +825,13 @@ func stoppedChildModelEffect(child *store.Run) error {
 //     child's code latches the refusal on the parent too.
 //
 // Only an operator lifts either: by resuming the child once its cause is
-// settled, or by rewinding the parent onto its subbot node, which releases
-// the binding — for an AMBIGUOUS_EFFECT child, the fresh child then performs
-// the undecided effect again. A cancel of a SPEND_REFUSED child releases it
-// too: the cancel records CANCELLED, an ordinary end, while the store refuses
-// to cancel an AMBIGUOUS_EFFECT run. Every other code is an ordinary failure a
+// settled, or by rewinding the parent onto its subbot node — inside a
+// fan-out, onto the fan-out's router, since a fan-out whose refused child ran
+// first never reached its subbot node — which releases the binding: for an
+// AMBIGUOUS_EFFECT child, the fresh child then performs the undecided effect
+// again. A cancel of a failed_resumable SPEND_REFUSED child releases it too:
+// the cancel records CANCELLED, an ordinary end. A failed run cannot be
+// cancelled, and the store refuses to cancel an AMBIGUOUS_EFFECT run. Every other code is an ordinary failure a
 // fresh child re-runs.
 func childEndKeepsBinding(code store.FailureCode) bool {
 	switch code {
@@ -836,7 +850,8 @@ func childEndKeepsBinding(code store.FailureCode) bool {
 // past it right after the child's id, ahead of the child's words, near the
 // head of the record, the part store.ClipRunError keeps when it clips the
 // failure's text: resuming the child, or — the only way for a `failed`
-// child, which no resume takes — rewinding the parent onto its subbot node.
+// child, which no resume takes — rewinding the parent onto its subbot node,
+// or inside a fan-out onto its router.
 // The child's own remedy, the text after its last
 // store.RunErrorHintSeparator, is cut: it tells the operator to resume the
 // run by hand, which on the parent ends the same way, and the parent's
@@ -853,7 +868,7 @@ func subbotChildFailure(run *store.Run) error {
 		if i := strings.LastIndex(msg, store.RunErrorHintSeparator); i >= 0 {
 			msg = msg[:i]
 		}
-		ended += fmt.Sprintf(" (every resume of the parent re-attaches this child and ends the same way: resume child run %s first, or rewind the parent onto its subbot node to release that child)", run.ID)
+		ended += fmt.Sprintf(" (every resume of the parent re-attaches this child and ends the same way: resume child run %s first, or rewind the parent onto its subbot node, or inside a fan-out onto its router, to release that child)", run.ID)
 	}
 	if msg == "" {
 		msg = string(run.Status)
