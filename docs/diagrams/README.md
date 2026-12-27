@@ -117,8 +117,8 @@ In `erDiagram` blocks, labels and comments are quoted and never contain a double
 
 | Notation | Meaning |
 |---|---|
-| `||` · `|o` or `o|` · `}o` or `o{` | at that end of the line: exactly one · zero or one · zero or more |
-| `A }o--|| B : "field"` | `field` links A and B, and A — the only end with a crow's foot — holds it; a label opening `B.field` says B does |
+| `\|\|` · `\|o` or `o\|` · `}o` or `o{` | at that end of the line: exactly one · zero or one · zero or more |
+| `A }o--\|\| B : "field"` | `field` links A and B, and A — the only end with a crow's foot — holds it; a label opening `B.field` says B does |
 | `--` · `..` | solid · dotted: a link not to be read as a plain key, which its label or its block's notes explain |
 | `PK` · `FK` · `UK` | the document id · a reference to a collection · a field under a unique index |
 | `"S3: …"` `"FS: …"` `"NATS KV: …"` `"external: …"` | a participant that is not a Mongo collection |

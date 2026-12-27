@@ -22,7 +22,7 @@ Path scoping and HttpOnly reduce unrelated exposure, while Lax preserves the bro
 ## Trade-offs
 
 | Dimension | HttpOnly SameSite=Lax cookie bound to state | SameSite=Strict cookie | State only |
-|---|---|---|
+|---|---|---|---|
 | IdP callback compatibility | Sent on cross-site top-level GET callback. | Usually blocked on the callback. | Compatible. |
 | Login-CSRF resistance | Binds state to initiating user agent. | Strong cookie boundary but breaks flow. | Does not bind browser to flow. |
 | Complexity | Requires cookie plus server-side state check. | Same complexity but unusable callback. | Simpler. |
