@@ -193,10 +193,10 @@ func refusalOutranksStop(ctxErr, cause error) bool {
 }
 
 // resumeArmResult carries an error a resume arm returns once it built its
-// run state, and that no writer of that state settled, to the resume's stop
-// writer (recordResumeStop): the run state — the refusal latch it reads, and
-// the node the arm stood at — travels with the result. Error and Unwrap are
-// the arm's own error's: every other reader sees that error unchanged.
+// run state to the resume's stop writer (recordResumeStop): the run state —
+// the refusal latch it reads, and the node the arm stood at — travels with
+// the result. Error and Unwrap are the arm's own error's: every other reader
+// sees that error unchanged.
 type resumeArmResult struct {
 	err    error
 	owner  *runState
@@ -207,11 +207,13 @@ func (r *resumeArmResult) Error() string { return r.err.Error() }
 func (r *resumeArmResult) Unwrap() error { return r.err }
 
 // carryRunState is what a resume arm returns for err once rs exists, the run
-// standing at nodeID: err with rs carried along (resumeArmResult). nil, and a
-// stop one of rs's own writers already settled (settledBy), pass unchanged:
-// that writer recorded the run's end.
+// standing at nodeID: err with rs carried along (resumeArmResult); nil passes
+// unchanged. A stop one of rs's own writers settled (settledBy) travels with
+// rs too: a settled writer whose write failed — the node loop's refusal
+// write met a store outage — recorded nothing, and the stop writer's
+// compare-and-set from `running` declines over any end a writer did record.
 func carryRunState(rs *runState, nodeID string, err error) error {
-	if err == nil || rs == nil || settledBy(rs, err) {
+	if err == nil || rs == nil {
 		return err
 	}
 	return &resumeArmResult{err: err, owner: rs, nodeID: nodeID}
@@ -234,12 +236,15 @@ func splitArmResult(err error) (*resumeArmResult, error) {
 }
 
 // resumeStopRefusal is the refusal a stop that reached a resume after its
-// claim ends the run on, when the arm's run state latched one: the arm's
-// error, carried with its run state (carryRunState), read through
-// withSpendRefusal at the node the arm stood at. Its message is stopped —
-// what the stop alone would record — followed by the refusal's. nil when the
-// arm carried no run state, when nothing is latched, and when the arm's error
-// records another code: an undecided remote effect outranks the refusal
+// claim ends the run on: the arm's error, carried with its run state
+// (carryRunState), read through withSpendRefusal at the node the arm stood
+// at — the refusal the run state latched, or the arm's error itself when it
+// already carries SPEND_REFUSED. Its message is stopped — what the stop alone
+// would record — followed by the latched refusal's, or stopped alone when the
+// arm's error carries the refusal, whose words stopped already holds. nil
+// when the arm carried no run state, when neither the latch nor the arm's
+// error holds a SPEND_REFUSED refusal, and when the arm's error records
+// another code: an undecided remote effect outranks the refusal
 // (recordedCode).
 func resumeStopRefusal(arm *resumeArmResult, stopped string) *RuntimeError {
 	if arm == nil {

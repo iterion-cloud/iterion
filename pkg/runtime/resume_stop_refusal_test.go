@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
@@ -177,6 +179,95 @@ func TestAResumeStopWithoutALatchedRefusalKeepsItsRecord(t *testing.T) {
 	}
 }
 
+// refusalWriteOutageStore ends the resume's context once the resumed review
+// gate's node_finished lands, so the stop reaches the node loop's first
+// iteration, and fails the two status writes of the node loop's failure door
+// — FailRunResumable, then UpdateRunStatusCoded, failRunErr's fallback — as a
+// store outage would. The compare-and-set of the resume's stop writer
+// (UpdateRunStatusIfCoded) goes through.
+type refusalWriteOutageStore struct {
+	store.RunStore
+	stop func()
+
+	mu sync.Mutex
+	// fired reports that the stop was sent.
+	fired bool
+	// failed holds the code of each status write the outage failed.
+	failed []store.FailureCode
+}
+
+// Unwrap hands the store's other capabilities through.
+func (s *refusalWriteOutageStore) Unwrap() store.RunStore { return s.RunStore }
+
+func (s *refusalWriteOutageStore) AppendEvent(ctx context.Context, id string, ev store.Event) (*store.Event, error) {
+	appended, err := s.RunStore.AppendEvent(ctx, id, ev)
+	s.mu.Lock()
+	fire := err == nil && !s.fired && ev.Type == store.EventNodeFinished && ev.NodeID == "gate"
+	if fire {
+		s.fired = true
+	}
+	s.mu.Unlock()
+	if fire {
+		s.stop()
+	}
+	return appended, err
+}
+
+func (s *refusalWriteOutageStore) FailRunResumable(_ context.Context, _ string, _ *store.Checkpoint, _ string, code store.FailureCode) error {
+	return s.outage(code)
+}
+
+func (s *refusalWriteOutageStore) UpdateRunStatusCoded(_ context.Context, _ string, _ store.RunStatus, _ string, code store.FailureCode) error {
+	return s.outage(code)
+}
+
+func (s *refusalWriteOutageStore) outage(code store.FailureCode) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failed = append(s.failed, code)
+	return errors.New("fixture: store unavailable")
+}
+
+// A drain or the deadline reaches the node loop of a resume whose restore
+// latched a refused checkpoint counter, and the loop's context-stop writer
+// ends the run on the refusal — but the store is out, and the write records
+// nothing. The stop that writer returns is settled, its own, yet the run is
+// still `running`, and the resume's stop writer records it: failed_resumable
+// SPEND_REFUSED with the refusal's remedy, the stop's words and the failed
+// write's first, never the INTERRUPTED or TIMEOUT a redelivery or an
+// auto-resume would go on from. The checkpoint the claim persisted stands.
+// Red when carryRunState leaves the run state of a settled stop behind.
+func TestAResumeStopOverAnUnrecordedRefusalEndsSpendRefused(t *testing.T) {
+	for _, stop := range runStops[1:] {
+		t.Run(stop.name, func(t *testing.T) {
+			base := tmpStore(t)
+			const runID = "run-review-stop-unrecorded-refusal"
+			seedReviewGatePause(t, base, runID, -5000)
+			ctx, stopRun := stop.start(t.Context())
+			s := &refusalWriteOutageStore{RunStore: base, stop: stopRun}
+			err := New(reviewGateResumeWorkflow(t), s, newStubExecutor()).Resume(ctx, runID, map[string]any{reviewActionKey: reviewActionRequestChanges})
+			s.mu.Lock()
+			fired, failed := s.fired, slices.Clone(s.failed)
+			s.mu.Unlock()
+			if !fired || !slices.Contains(failed, store.FailureSpendRefused) {
+				t.Fatalf("stop sent %t, failed writes %v (Resume = %v); want the node loop's refusal write met by the outage", fired, failed, err)
+			}
+			checkRefusedStopRecord(t, base, runID, "resume", err)
+			r, loadErr := base.LoadRun(t.Context(), runID)
+			if loadErr != nil {
+				t.Fatal(loadErr)
+			}
+			stopped := map[string]string{"interrupt": resumeInterrupted, "deadline": resumeTimedOut}[stop.name]
+			if !strings.HasPrefix(r.Error, stopped) || !strings.Contains(r.Error, "could not persist failure: fixture: store unavailable") {
+				t.Fatalf("reason = %q; want the stop's words %q and the failed write's first", r.Error, stopped)
+			}
+			if r.Checkpoint == nil || r.Checkpoint.NodeID != "gate" || r.Checkpoint.BudgetTokensUsed != -5000 {
+				t.Fatalf("checkpoint %+v; want the one the claim persisted, at the gate", r.Checkpoint)
+			}
+		})
+	}
+}
+
 // checkRefusedStopRecord asserts what a resume stop that ends on the latched
 // refusal of a -5000 token counter leaves: failed_resumable SPEND_REFUSED,
 // the reason naming the phase, the stop and the refused counter, the
@@ -220,16 +311,33 @@ type resumeStopRow struct {
 	// start returns the resume's context, already ended.
 	start   func() context.Context
 	latched bool
+	// arm is the arm's error, rs the run state it carries; nil for the
+	// verdict's event write met by the ended context.
+	arm func(t *testing.T, rs *runState) error
 	// undecided makes the arm's error an undecided remote effect.
 	undecided bool
 	// moved is what another writer recorded first, "" for none.
 	moved      store.FailureCode
 	wantStatus store.RunStatus
 	wantCode   store.FailureCode
+	// wantReason starts the reason the stop writer records, "" for no check.
+	wantReason string
 	// wantEvent is the one stop event the timeline carries, "" for none.
 	wantEvent store.EventType
 	returned  func(error) bool
 }
+
+// latchedRefusalOf is the refusal of a -5000 token counter a checkpoint held,
+// as rs's restore latched it at the campaign node.
+func latchedRefusalOf(rs *runState) error {
+	rs.refuseCheckpointSpend("campaign", fmt.Errorf("%w: budget_tokens_used -5000 is negative", errSpendRefused))
+	return rs.spendRefusalStop("campaign")
+}
+
+const (
+	resumeInterrupted = "resume interrupted before the first node (resumable): "
+	resumeTimedOut    = "resume timed out before the first node (resumable): "
+)
 
 func endedBy(stop runStop) func() context.Context {
 	return func() context.Context {
@@ -260,14 +368,38 @@ func isTheRefusal(err error) bool {
 // keep the stop's own record. A write another writer got to first declines,
 // and the resume hands back the document's outcome — the refusal itself
 // when that writer recorded SPEND_REFUSED, never the bare context failure.
+//
+// The arm's error may carry the refusal itself — the latched one, or a raw
+// one a booking door returned — and the record then starts with the stop's
+// words, which already hold the refusal's: the refusal's own words alone
+// would hide the stop. A refusal the arm's error carries is the record even
+// when the carried run state latched nothing. A stop one of the run state's
+// own writers settled while its write failed — nothing recorded — is
+// recorded on the refusal too.
 func TestTheResumeStopReadsTheLatchTheArmCarried(t *testing.T) {
 	interrupt, deadline, cancel := endedBy(runStops[1]), endedBy(runStops[2]), endedBy(runStops[0])
 	isCancel := runStops[0].returned
 	isInterrupt := runStops[1].returned
 	for _, row := range []resumeStopRow{
-		{name: "drain", start: interrupt, latched: true, wantStatus: store.RunStatusFailedResumable, wantCode: store.FailureSpendRefused, wantEvent: store.EventRunFailed, returned: isTheRefusal},
-		{name: "deadline", start: deadline, latched: true, wantStatus: store.RunStatusFailedResumable, wantCode: store.FailureSpendRefused, wantEvent: store.EventRunFailed, returned: isTheRefusal},
-		{name: "fan-out branch cancel", start: endedByTheFanOut, latched: true, wantStatus: store.RunStatusFailedResumable, wantCode: store.FailureSpendRefused, wantEvent: store.EventRunFailed, returned: isTheRefusal},
+		{name: "drain", start: interrupt, latched: true, wantStatus: store.RunStatusFailedResumable, wantCode: store.FailureSpendRefused, wantReason: resumeInterrupted + "runtime: emit human_answers_recorded: context canceled; the run stops on ", wantEvent: store.EventRunFailed, returned: isTheRefusal},
+		{name: "deadline", start: deadline, latched: true, wantStatus: store.RunStatusFailedResumable, wantCode: store.FailureSpendRefused, wantReason: resumeTimedOut, wantEvent: store.EventRunFailed, returned: isTheRefusal},
+		{name: "fan-out branch cancel", start: endedByTheFanOut, latched: true, wantStatus: store.RunStatusFailedResumable, wantCode: store.FailureSpendRefused, wantReason: "resume cancelled before the first node: ", wantEvent: store.EventRunFailed, returned: isTheRefusal},
+		{name: "drain on the latched refusal itself", start: interrupt, latched: true, arm: func(_ *testing.T, rs *runState) error {
+			return fmt.Errorf("runtime: emit human_answers_recorded: %w", rs.spendRefusalStop("campaign"))
+		}, wantStatus: store.RunStatusFailedResumable, wantCode: store.FailureSpendRefused, wantReason: resumeInterrupted + "runtime: emit human_answers_recorded: [SPEND_REFUSED] the checkpoint at node \"campaign\": spend refused", wantEvent: store.EventRunFailed, returned: isTheRefusal},
+		{name: "drain on a raw refusal", start: interrupt, latched: true, arm: func(*testing.T, *runState) error {
+			return fmt.Errorf("runtime: book the node's spend: %w", fmt.Errorf("%w: budget_tokens_used -5000 is negative", errSpendRefused))
+		}, wantStatus: store.RunStatusFailedResumable, wantCode: store.FailureSpendRefused, wantReason: resumeInterrupted + "runtime: book the node's spend: spend refused", wantEvent: store.EventRunFailed, returned: isTheRefusal},
+		{name: "drain on a refusal another run state latched", start: interrupt, arm: func(*testing.T, *runState) error {
+			return fmt.Errorf("runtime: emit human_answers_recorded: %w", latchedRefusalOf(&runState{}))
+		}, wantStatus: store.RunStatusFailedResumable, wantCode: store.FailureSpendRefused, wantReason: resumeInterrupted + "runtime: emit human_answers_recorded: [SPEND_REFUSED] the checkpoint at node \"campaign\": spend refused", wantEvent: store.EventRunFailed, returned: isTheRefusal},
+		{name: "drain on a settled refusal write that recorded nothing", start: interrupt, latched: true, arm: func(t *testing.T, rs *runState) error {
+			var refusal *RuntimeError
+			if !errors.As(rs.spendRefusalStop("campaign"), &refusal) {
+				t.Fatal("the run state latched no refusal")
+			}
+			return &terminationSettledError{cause: unpersisted(refusal, "campaign", refusal.Message, errors.New("fixture: store unavailable")), owner: rs}
+		}, wantStatus: store.RunStatusFailedResumable, wantCode: store.FailureSpendRefused, wantReason: resumeInterrupted + "runtime: node \"campaign\" failed (", wantEvent: store.EventRunFailed, returned: isTheRefusal},
 		{name: "operator cancel", start: cancel, latched: true, wantStatus: store.RunStatusCancelled, wantCode: store.FailureCancelled, wantEvent: store.EventRunCancelled, returned: isCancel},
 		{name: "drain on an undecided effect", start: interrupt, latched: true, undecided: true, wantStatus: store.RunStatusFailedResumable, wantCode: store.FailureInterrupted, wantEvent: store.EventRunFailed, returned: isInterrupt},
 		{name: "drain with nothing latched", start: interrupt, wantStatus: store.RunStatusFailedResumable, wantCode: store.FailureInterrupted, wantEvent: store.EventRunFailed, returned: isInterrupt},
@@ -293,10 +425,13 @@ func TestTheResumeStopReadsTheLatchTheArmCarried(t *testing.T) {
 			before := len(timelineOf(t, s, runID))
 			rs := &runState{runID: runID}
 			if row.latched {
-				rs.refuseCheckpointSpend("campaign", fmt.Errorf("%w: budget_tokens_used -5000 is negative", errSpendRefused))
+				_ = latchedRefusalOf(rs)
 			}
 			ctx := row.start()
 			armErr := fmt.Errorf("runtime: emit human_answers_recorded: %w", ctx.Err())
+			if row.arm != nil {
+				armErr = row.arm(t, rs)
+			}
 			if row.undecided {
 				armErr = &RuntimeError{Code: ErrCodeAmbiguousEffect, NodeID: "campaign", Message: "the approved call may have run", Cause: armErr}
 			}
@@ -327,6 +462,9 @@ func TestTheResumeStopReadsTheLatchTheArmCarried(t *testing.T) {
 			}
 			if len(stops) != 1 || stops[0].Type != row.wantEvent || (row.wantEvent == store.EventRunFailed && stops[0].Data["code"] != string(row.wantCode)) {
 				t.Fatalf("stop events %v; want one %s with code %s", stops, row.wantEvent, row.wantCode)
+			}
+			if !strings.HasPrefix(r.Error, row.wantReason) {
+				t.Fatalf("reason = %q; want it to start with %q", r.Error, row.wantReason)
 			}
 			if row.wantCode == store.FailureSpendRefused {
 				if !strings.Contains(r.Error, "interrupted") && !strings.Contains(r.Error, "timed out") && !strings.Contains(r.Error, "cancelled") {
