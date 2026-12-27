@@ -76,7 +76,7 @@ workflow my_workflow:
 | `agent` | LLM with tools and structured I/O | Most common |
 | `judge` | LLM verdict, no mutation | Tools optional |
 | `router` | Branch selection | Modes: `fan_out_all`, `fan_out_each`, `condition`, `round_robin`, `llm` |
-| `human` | Pause for human input | `interaction: human | llm | llm_or_human | review` (`async` is agent/judge-only — C240) |
+| `human` | Pause for human input | `interaction: human \| llm \| llm_or_human \| review` (`async` is agent/judge-only — C240) |
 | `tool` | Deterministic shell | No LLM; uses `{{input.x}}` templates with auto shell-escape |
 | `compute` | Deterministic expression | No LLM, no shell. Use for passthrough, derived booleans, loop guards. |
 | `emit` | Publish a run-scoped event | `event: "<name>"` + optional `with { k: "{{ref}}" }` payload. No LLM, no shell (ADR-051). |

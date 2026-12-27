@@ -520,13 +520,13 @@ identifiers available for the next sweep.
 | `session_revocations` | `pkg/auth` | `auth.sessionRevocation` | none — `user_id` names the account | `_id` only, no TTL: no row is reaped | none (cloud-only) |
 | `password_resets` | `pkg/auth` | `auth.PasswordReset` | none — the hash is the credential | `token_hash` unique; TTL `expires_at` at 0s | none (cloud-only) |
 | `email_changes` | `pkg/auth` | `auth.EmailChange` | none — `_id` is the account | `token_hash` unique; TTL `expires_at` at 0s | none (cloud-only) |
-| `agora_devices` | `pkg/agora/devicetoken` | `devicetoken.Device` | none — `org_id` binds the device to an org | `token_hash` unique; `{user_id, created_at}`; `org_id`; no TTL |
-| `agora_device_grants` | `pkg/agora/devicetoken` | `devicetoken.Grant` | none — `org_id` | `user_id`; `org_id`; TTL on `expires_at` |
-| `agora_logs` | `pkg/agora` | `agora.Log` | none — `org_id` | `org_id` unique partial on `audience: directory`; `{org_id, request}` unique partial; `places.account`; no TTL |
-| `agora_entries` | `pkg/agora` | `agora.Entry` | none — `org_id` | `{log, number}` unique; `{log, request}` unique partial; `body.ages` partial; `{org_id, body.size}`; no TTL |
-| `agora_key_packages` | `pkg/agora` | `agora.Package` | none — `org_id` | `{device, last_resort, order}`; `taken_by` unique partial; `{device, current}` unique partial; `account`; `expires`; `{org_id, size}`; no TTL |
-| `agora_key_handouts` | `pkg/agora` | `agora.Handout` | none — `org_id` | `expires`; `org_id`; no TTL |
-| `agora_volumes` | `pkg/agora` | `agora.counted` | none — `org_id` | `org_id`; `account` partial; no TTL |
+| `agora_devices` | `pkg/agora/devicetoken` | `devicetoken.Device` | none — `org_id` binds the device to an org | `token_hash` unique; `{user_id, created_at}`; `org_id`; no TTL | memory-only |
+| `agora_device_grants` | `pkg/agora/devicetoken` | `devicetoken.Grant` | none — `org_id` | `user_id`; `org_id`; TTL on `expires_at` | memory-only |
+| `agora_logs` | `pkg/agora` | `agora.Log` | none — `org_id` | `org_id` unique partial on `audience: directory`; `{org_id, request}` unique partial; `places.account`; no TTL | memory-only (a journal file through `OpenFile`) |
+| `agora_entries` | `pkg/agora` | `agora.Entry` | none — `org_id` | `{log, number}` unique; `{log, request}` unique partial; `body.ages` partial; `{org_id, body.size}`; no TTL | memory-only (a journal file through `OpenFile`) |
+| `agora_key_packages` | `pkg/agora` | `agora.Package` | none — `org_id` | `{device, last_resort, order}`; `taken_by` unique partial; `{device, current}` unique partial; `account`; `expires`; `{org_id, size}`; no TTL | memory-only (a journal file through `OpenFile`) |
+| `agora_key_handouts` | `pkg/agora` | `agora.Handout` | none — `org_id` | `expires`; `org_id`; no TTL | memory-only (a journal file through `OpenFile`) |
+| `agora_volumes` | `pkg/agora` | `agora.counted` | none — `org_id` | `org_id`; `account` partial; no TTL | memory-only (a journal file through `OpenFile`) |
 | `personal_access_tokens` | `pkg/pat` | `pat.Token` | none — `team_id` is an optional pin to a team | `token_hash` unique; `{user_id, created_at}`; no TTL | none (cloud-only) |
 | `oidc_states` | `pkg/auth/oidc` | `oidc.mongoStateDoc` wrapping `oidc.PendingAuth` | none; `pending.tenantid` is the org's primary team | TTL `expires_at` at 0s, 10 min as wired | memory-only |
 | `desktop_sso_tickets` | `pkg/auth/desktopsso` | `{_id, pending, expires_at}` — `_id` is the ticket's SHA-256, the payload is `auth.DesktopLogin` (the deferred login: account, lineage, landing team — no token) | none; `pending.preferred_team` is a team | TTL `expires_at` at 0s, 2 min as wired | memory-only |
