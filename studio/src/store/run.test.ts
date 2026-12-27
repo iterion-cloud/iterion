@@ -1023,3 +1023,31 @@ describe("applyEventsBatch — result-links (headline PR/deploy surfacing)", () 
     expect(browser.lastEventSeqSeen).toBe(1);
   });
 });
+
+describe("setQueuedMessages", () => {
+  it("lets a REST row advance a live inbox status it never received an event for", () => {
+    runStore.setState({
+      queuedMessages: [
+        { id: "m1", text: "steer", queued_at: "2026-12-27T10:00:00Z", status: "delivered", delivered_at: "2026-12-27T10:00:01Z" },
+      ],
+    } as never);
+    runStore.getState().setQueuedMessages([
+      { id: "m1", text: "steer", queued_at: "2026-12-27T10:00:00Z", status: "consumed", delivered_at: "2026-12-27T10:00:01Z", consumed_at: "2026-12-27T10:00:05Z" },
+    ]);
+    const m1 = runStore.getState().queuedMessages[0];
+    expect(m1?.status).toBe("consumed");
+    expect(m1?.consumed_at).toBe("2026-12-27T10:00:05Z");
+  });
+
+  it("keeps a live consumed status against an older REST row", () => {
+    runStore.setState({
+      queuedMessages: [
+        { id: "m1", text: "steer", queued_at: "2026-12-27T10:00:00Z", status: "consumed", consumed_at: "2026-12-27T10:00:05Z" },
+      ],
+    } as never);
+    runStore.getState().setQueuedMessages([
+      { id: "m1", text: "steer", queued_at: "2026-12-27T10:00:00Z", status: "delivered", delivered_at: "2026-12-27T10:00:01Z" },
+    ]);
+    expect(runStore.getState().queuedMessages[0]?.status).toBe("consumed");
+  });
+});

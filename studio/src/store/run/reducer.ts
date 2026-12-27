@@ -99,19 +99,36 @@ export function sameQueuedMessages(
   return true;
 }
 
+// queuedStatusRank orders the inbox lifecycle: a row only moves forward
+// (queued → delivered → consumed, or queued → cancelled), so the more
+// advanced of two observations is the newer one.
+const queuedStatusRank: Record<QueuedUserMessage["status"], number> = {
+  queued: 0,
+  delivered: 1,
+  consumed: 2,
+  cancelled: 2,
+};
+
 // mergeQueuedMessage folds an incoming record into an existing one,
 // preferring non-null transition timestamps from EITHER side and the
-// incoming status (the backend is the source of truth: it rejects
-// cancel-after-deliver at the store layer, so a status moving
-// "backwards" can only happen as out-of-order delivery, never as a
-// real state regression).
+// more advanced status of the two. The backend rejects every backwards
+// move, so a status moving "backwards" can only be an older observation
+// arriving late (a slow REST hydration, an out-of-order event), and a
+// transition the backend wrote without its event (an acknowledgement
+// whose write landed while reporting an error) still reaches the view
+// through the next hydration.
 export function mergeQueuedMessage(
   existing: QueuedUserMessage,
   incoming: QueuedUserMessage,
 ): QueuedUserMessage {
+  const status =
+    queuedStatusRank[existing.status] > queuedStatusRank[incoming.status]
+      ? existing.status
+      : incoming.status;
   return {
     ...existing,
     ...incoming,
+    status,
     text: incoming.text || existing.text,
     queued_at: existing.queued_at || incoming.queued_at,
     delivered_at: incoming.delivered_at ?? existing.delivered_at,
