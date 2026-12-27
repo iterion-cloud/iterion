@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/iterion-cloud/iterion/pkg/migrate"
+	"github.com/iterion-cloud/iterion/pkg/store/blob"
 )
 
 // stubBucket answers each root's listing from a fixed table, recording what
@@ -153,5 +154,59 @@ func TestTheBucketFingerprintFollowsWhatTheListerRead(t *testing.T) {
 	}
 	if bucketFingerprint(t, mongoSource(nil, "ITERION_S3_BUCKET is not set")) == bucketFingerprint(t, mongoSource(nil, "the deployment keeps no object")) {
 		t.Error("two reasons for no bucket fingerprint alike")
+	}
+}
+
+// mapBucket is a lister whose value is a map, so a nil one is a typed nil
+// that is not a pointer.
+type mapBucket map[string][]string
+
+func (b mapBucket) Bucket() string { return "map" }
+
+func (b mapBucket) ListPrefix(_ context.Context, prefix string, _ int) ([]string, bool, error) {
+	if b == nil {
+		panic("mapBucket listed through a nil map")
+	}
+	return b[prefix], false, nil
+}
+
+// A typed-nil lister bound through Handles.WithBucket binds nothing, like an
+// untyped nil: Source.Bucket stays nil and the census's bucket listing
+// refuses with its "no bucket lister is bound" error, never a nil-pointer
+// panic.
+func TestWithBucketTreatsATypedNilListerAsUnbound(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		b    migrate.BucketReader
+	}{
+		{"nil *blob.S3Client", (*blob.S3Client)(nil)},
+		{"nil map lister", mapBucket(nil)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, err := migrate.OpenFS(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = h.Close() })
+			src := h.WithoutBucket("set first").WithBucket(tc.b).Source()
+			if src.Bucket != nil {
+				t.Fatalf("Source.Bucket = %T, want nil for a typed-nil lister", src.Bucket)
+			}
+			if src.NoBucket != "" {
+				t.Fatalf("Source.NoBucket = %q, want WithBucket to clear it", src.NoBucket)
+			}
+			var lerr error
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						t.Fatalf("the census's bucket listing panicked on a typed-nil lister: %v", r)
+					}
+				}()
+				_, _, lerr = bucketObjects(context.Background(), src, migrate.NewFingerprint(StepID))
+			}()
+			if lerr == nil || !strings.Contains(lerr.Error(), "no bucket lister is bound") {
+				t.Fatalf("census with a typed-nil lister bound: %v, want the no-bucket-lister refusal", lerr)
+			}
+		})
 	}
 }

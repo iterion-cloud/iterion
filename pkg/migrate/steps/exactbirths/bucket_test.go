@@ -10,6 +10,7 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/migrate/steps/exactbirths"
 	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store/blob"
 )
 
 // exactRoots are the roots of the bucket only an exact run writes, in the
@@ -242,6 +243,16 @@ func TestACensusWithNoBucketConfiguredPassesAndSaysSo(t *testing.T) {
 	}
 	if _, ok := entry(t, u); ok {
 		t.Fatal("a census with no bucket lister bound recorded an entry")
+	}
+
+	n := newMongoEnv(t)
+	n.handles.WithBucket((*blob.S3Client)(nil))
+	_, err = census(t, n)
+	if err == nil || errors.Is(err, exactbirths.ErrNotDrained) || !strings.Contains(err.Error(), "no bucket lister is bound") {
+		t.Fatalf("census with a typed-nil *blob.S3Client bound: %v, want it refused as no lister bound", err)
+	}
+	if _, ok := entry(t, n); ok {
+		t.Fatal("a census with a typed-nil lister bound recorded an entry")
 	}
 }
 

@@ -52,6 +52,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"reflect"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -439,8 +440,14 @@ func (h *Handles) WithSealer(sealer secrets.KeyedSealer) *Handles {
 }
 
 // WithQueue binds the queue's read-only drain reader: Census, Verify and a
-// census-bound apply read it through Source.Queue. It returns h.
+// census-bound apply read it through Source.Queue. A nil q unbinds the
+// reader, and so does a q holding a nil pointer, map, slice, func or chan
+// (unbound): Source.Queue stays nil and a census refuses with its own error
+// rather than calling a method on nothing. It returns h.
 func (h *Handles) WithQueue(q QueueReader) *Handles {
+	if unbound(q) {
+		q = nil
+	}
 	h.source.Queue = q
 	return h
 }
@@ -449,7 +456,10 @@ func (h *Handles) WithQueue(q QueueReader) *Handles {
 // Verify and a census-bound apply list it through Source.Bucket, which
 // carries a bucketView of b, so a type assertion on it reaches no other
 // method of b (the S3 client's writes and deletes among them). A nil b
-// unbinds the lister. It clears what WithoutBucket recorded, and returns h.
+// unbinds the lister, and so does a b holding a nil pointer, map, slice,
+// func or chan, a nil *blob.S3Client among them (unbound): Source.Bucket
+// stays nil and a census refuses with its own error rather than calling a
+// method on nothing. It clears what WithoutBucket recorded, and returns h.
 func (h *Handles) WithBucket(b BucketReader) *Handles {
 	h.source.Bucket, h.source.NoBucket = readOnlyBucket(b), ""
 	return h
@@ -468,16 +478,33 @@ func (v bucketView) ListPrefix(ctx context.Context, prefix string, limit int) ([
 	return v.r.ListPrefix(ctx, prefix, limit)
 }
 
-// readOnlyBucket is the view WithBucket binds of b: nil for nil, b itself
-// when it is already a view, a bucketView of it otherwise.
+// readOnlyBucket is the view WithBucket binds of b: nil for an unbound b,
+// b itself when it is already a view, a bucketView of it otherwise.
 func readOnlyBucket(b BucketReader) BucketReader {
-	switch v := b.(type) {
-	case nil:
+	if unbound(b) {
 		return nil
-	case bucketView:
+	}
+	if v, ok := b.(bucketView); ok {
 		return v
 	}
 	return bucketView{r: b}
+}
+
+// unbound reports whether a seam's value binds nothing: a nil interface, or
+// a non-nil one whose dynamic value is a nil pointer, map, slice, func or
+// chan. Comparing the interface to nil sees the first alone, so a typed nil
+// would pass a census's "nothing bound" check and panic at its first call.
+// The check is by kind, not by the types the tree binds today: every
+// implementer of an exported seam, a test fake or a future binder, takes it.
+func unbound(v any) bool {
+	if v == nil {
+		return true
+	}
+	switch r := reflect.ValueOf(v); r.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan, reflect.UnsafePointer:
+		return r.IsNil()
+	}
+	return false
 }
 
 // WithoutBucket records that the configuration names no object-storage
