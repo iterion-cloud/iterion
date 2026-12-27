@@ -576,9 +576,12 @@ func ConnectorTrustOfRun(run *store.Run) connection.ActionTrust {
 // run doc so a PARENT resumed after a process restart re-attaches to this
 // child instead of spawning a fresh one. Called at child launch, BEFORE the
 // child engine runs, so an interrupt while parked leaves a durable record.
-// No-op when the key or parent id is empty (re-attach disabled). Failures are
-// logged, not fatal — the worst case degrades to today's spawn-fresh.
+// The parent learns which child ran even if re-attachment is disabled or
+// persisting the binding fails. A failed write is logged and non-fatal.
 func RecordSubbotChild(ctx context.Context, rs store.RunStore, req runtime.SubbotRequest, childRunID string, logger *iterlog.Logger) {
+	if req.OnChildCreated != nil {
+		req.OnChildCreated(childRunID)
+	}
 	if req.ReattachKey == "" || req.ParentRunID == "" {
 		return
 	}
@@ -868,7 +871,7 @@ func subbotChildFailure(run *store.Run) error {
 		if i := strings.LastIndex(msg, store.RunErrorHintSeparator); i >= 0 {
 			msg = msg[:i]
 		}
-		ended += fmt.Sprintf(" (every resume of the parent re-attaches this child and ends the same way: resume child run %s first, or rewind the parent onto its subbot node, or inside a fan-out onto its router, to release that child)", run.ID)
+		ended += " (every resume of the parent re-attaches this child and ends the same way: " + runtime.SubbotSpendRefusedHint(run.ID) + ")"
 	}
 	if msg == "" {
 		msg = string(run.Status)

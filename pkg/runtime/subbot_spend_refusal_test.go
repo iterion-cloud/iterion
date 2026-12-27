@@ -13,6 +13,29 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
+// A parent that is itself a child can fail to return its borrowed
+// resources. The restore error leads the join, so readers of that error
+// must see the same direct child as readers of the parent's record.
+func TestResourceRestoreFailureKeepsTheRefusedChildRemedy(t *testing.T) {
+	t.Parallel()
+	f := newStatusWriterFixture(t)
+	const childID = "direct-child"
+	f.e.subbotRunner = func(_ context.Context, req SubbotRequest) (map[string]any, error) {
+		req.OnChildCreated(childID)
+		return nil, &RuntimeError{Code: ErrCodeSpendRefused, Message: "negative token count"}
+	}
+	_, err := f.e.runSubbotNode(f.rs.ctx, f.rs, "step", &ir.SubbotNode{Source: "child.bot"}, f.rs.scope(), "")
+	end := f.e.failRunErrWithCheckpoint(f.rs, "step", err)
+	cleanup := f.e.recordResourceRestoreFailure(f.rs.ctx, statusWriterRun, end, errors.New("restore failed"))
+	got := loadEndedRun(t, f.fs, statusWriterRun)
+	hint := RemedyOf(errors.Join(cleanup, end)).Hint
+	if got.code != store.FailureSpendRefused || !strings.Contains(got.run.Error, "restore failed") ||
+		!strings.Contains(hint, "resume child run "+childID+" first") || got.runFailed["hint"] != hint ||
+		!strings.HasSuffix(got.run.Error, store.RunErrorHintSeparator+hint) {
+		t.Fatalf("restore returned %v with hint %q, run %s %q, run_failed %v", cleanup, hint, got.code, got.run.Error, got.runFailed)
+	}
+}
+
 // childSpendRefusal is a form in which a subbot child's refused spend reaches
 // its parent's SubbotRunner.
 type childSpendRefusal func(ctx context.Context, st store.RunStore, parentRunID, childRunID string) error

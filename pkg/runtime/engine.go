@@ -361,7 +361,10 @@ type SubbotRequest struct {
 	// OnChildAttached records a reused child through the engine event sink,
 	// including the live observer. Direct callers may leave it nil.
 	OnChildAttached func(childRunID string) error
-	Source          string // child .bot path/ref (relative to the parent workdir)
+	// OnChildCreated identifies a fresh child to the parent for failure
+	// remedies. Call it synchronously at launch, without an attachment event.
+	OnChildCreated func(childRunID string)
+	Source         string // child .bot path/ref (relative to the parent workdir)
 	// ParentSandbox is the live sandbox the PARENT run executes in, nil when
 	// it has none. A child must execute in it — not in a sandbox of its own:
 	// on a copy-based driver (kubernetes) a second pod is a second copy of
@@ -909,23 +912,11 @@ func (e *Engine) markFailedBestEffort(ctx context.Context, runID, phase string, 
 	return "", "", fmt.Errorf("runtime: persist setup outcome for run %s: %w", runID, err)
 }
 
-// recordStoppedSetup is what a launch setup step that records nothing of its
-// own returns for err: the correction accounting and the read of the run's
-// vars (runInitState). Once the run's context has ended, err is that step's
-// context-bound call refusing the ended context — store.ValueFormatForWrite
-// answers ctx.Err() when the vars are read, a SpendStore that honours its
-// context refuses the daily-spend read — and returned as is it leaves the
-// run `running` with no owner: an operator's cancel lost until the orphan
-// reconcile reaps the run as failed. The stop is recorded through
-// markFailedBestEffort, as the sandbox start and run_started's emit record
-// theirs, and the error handed back is that record's (setupErrFrom). With
-// the context ended every outcome setupFailureStatus decides is
-// compare-and-set from `running`, so an outcome a peer recorded first stands.
-// Under a live context err is returned unchanged.
-func (e *Engine) recordStoppedSetup(ctx context.Context, runID, phase string, err error) error {
-	if err == nil || ctx.Err() == nil {
-		return err
-	}
+// recordSetupFailure handles launch steps that do not write their own
+// outcome. An ordinary refusal needs a terminal record even while ctx is
+// live. Use the same grant-fenced decision for the record and the return,
+// including when a stop or a successor overtook this step.
+func (e *Engine) recordSetupFailure(ctx context.Context, runID, phase string, err error) error {
 	st, code, ferr := e.markFailedBestEffort(ctx, runID, phase, err)
 	return setupErrFrom(st, code, ferr)
 }

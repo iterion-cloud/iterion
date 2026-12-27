@@ -75,9 +75,8 @@ func (e *Engine) finishRunResources(ctx context.Context, runID string, scope *ru
 // The park is RESOURCE_RESTORE_FAILED, which outranks every end but a
 // refused spend (restoreKeepsRefusal): there the park keeps SPEND_REFUSED,
 // never auto-resumed, and the refusal's remedy, and the restore failure leads
-// its text. The error returned carries the kept code, which the engine's join
-// puts ahead of the run's own end, where a parent reads its subbot child's
-// refusal.
+// its text. The engine puts the restore error first in the join, so it
+// must carry the kept code and remedy for readers of the returned error.
 func (e *Engine) recordResourceRestoreFailure(ctx context.Context, runID string, end, cause error) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), childResourceIOTimeout)
 	defer cancel()
@@ -97,7 +96,7 @@ func (e *Engine) recordResourceRestoreFailure(ctx context.Context, runID string,
 		}
 		return fmt.Errorf("runtime: persist resource restoration failure for %s: %w", runID, err)
 	}
-	returned := &RuntimeError{Code: code, Message: "resource restoration failed", Cause: cause}
+	returned := &RuntimeError{Code: code, Message: "resource restoration failed", Cause: cause, Hint: remedy.Hint, AlsoNeedsForce: remedy.AlsoNeedsForce}
 	e.announceSetupOutcome(ctx, runID, "resource restoration", store.RunStatusFailedResumable, reason, code, remedy, returned)
 	return returned
 }
