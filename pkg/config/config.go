@@ -86,9 +86,10 @@ type AgoraConfig struct {
 	TakesPerMinute    int64 `yaml:"takes_per_minute"`
 	// WaitsPerDevice is how many waits a device has open on one replica.
 	WaitsPerDevice int64 `yaml:"waits_per_device"`
-	// OrganisationBytes is all that the relay keeps for an organisation,
-	// emptied entries and directory included. DirectoryBytes is what one
-	// account adds to the directory over the whole life of it.
+	// OrganisationBytes is all that the relay keeps for an organisation, the
+	// rows of emptied entries and the entries of the directory included.
+	// DirectoryBytes is what one account adds to the directory over the whole
+	// life of it.
 	OrganisationBytes int64 `yaml:"organisation_bytes"`
 	DirectoryBytes    int64 `yaml:"directory_bytes"`
 }
@@ -96,24 +97,33 @@ type AgoraConfig struct {
 // MaxAgoraEntryBytes is what a page of the relay's contract holds.
 const MaxAgoraEntryBytes = 8 << 20
 
+// Far above any use, and far below what overflows once it is turned into
+// another unit: a retention that wraps would empty every entry at once.
+const (
+	maxAgoraWaitSeconds   = 60 * 60
+	maxAgoraRetentionDays = 100 * 365
+	maxAgoraCount         = 1_000_000
+	maxAgoraBytes         = 1 << 50
+)
+
 func (a AgoraConfig) validate() error {
 	if a.EntryBytes < 1 || a.EntryBytes > MaxAgoraEntryBytes {
 		return fmt.Errorf("ITERION_AGORA_ENTRY_BYTES %d invalid (want 1 to %d)", a.EntryBytes, MaxAgoraEntryBytes)
 	}
 	for _, setting := range []struct {
-		name  string
-		value int64
+		name        string
+		value, most int64
 	}{
-		{"ITERION_AGORA_WAIT_SECONDS", a.WaitSeconds},
-		{"ITERION_AGORA_RETENTION_DAYS", a.RetentionDays},
-		{"ITERION_AGORA_REQUESTS_PER_MINUTE", a.RequestsPerMinute},
-		{"ITERION_AGORA_TAKES_PER_MINUTE", a.TakesPerMinute},
-		{"ITERION_AGORA_WAITS_PER_DEVICE", a.WaitsPerDevice},
-		{"ITERION_AGORA_ORGANISATION_BYTES", a.OrganisationBytes},
-		{"ITERION_AGORA_DIRECTORY_BYTES", a.DirectoryBytes},
+		{"ITERION_AGORA_WAIT_SECONDS", a.WaitSeconds, maxAgoraWaitSeconds},
+		{"ITERION_AGORA_RETENTION_DAYS", a.RetentionDays, maxAgoraRetentionDays},
+		{"ITERION_AGORA_REQUESTS_PER_MINUTE", a.RequestsPerMinute, maxAgoraCount},
+		{"ITERION_AGORA_TAKES_PER_MINUTE", a.TakesPerMinute, maxAgoraCount},
+		{"ITERION_AGORA_WAITS_PER_DEVICE", a.WaitsPerDevice, maxAgoraCount},
+		{"ITERION_AGORA_ORGANISATION_BYTES", a.OrganisationBytes, maxAgoraBytes},
+		{"ITERION_AGORA_DIRECTORY_BYTES", a.DirectoryBytes, maxAgoraBytes},
 	} {
-		if setting.value < 1 {
-			return fmt.Errorf("%s %d invalid (want a positive number)", setting.name, setting.value)
+		if setting.value < 1 || setting.value > setting.most {
+			return fmt.Errorf("%s %d invalid (want 1 to %d)", setting.name, setting.value, setting.most)
 		}
 	}
 	return nil

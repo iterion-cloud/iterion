@@ -45,13 +45,13 @@ func TestLoad_Agora(t *testing.T) {
 func TestValidate_RefusesAnAgoraSettingOutOfBounds(t *testing.T) {
 	for name, values := range map[string][]string{
 		"ITERION_AGORA_ENTRY_BYTES":         {"0", "8388609", "1MiB"},
-		"ITERION_AGORA_WAIT_SECONDS":        {"0", "30s"},
-		"ITERION_AGORA_RETENTION_DAYS":      {"0", "-1"},
-		"ITERION_AGORA_REQUESTS_PER_MINUTE": {"0"},
-		"ITERION_AGORA_TAKES_PER_MINUTE":    {"0"},
-		"ITERION_AGORA_WAITS_PER_DEVICE":    {"0"},
-		"ITERION_AGORA_ORGANISATION_BYTES":  {"0"},
-		"ITERION_AGORA_DIRECTORY_BYTES":     {"0"},
+		"ITERION_AGORA_WAIT_SECONDS":        {"0", "30s", "3601"},
+		"ITERION_AGORA_RETENTION_DAYS":      {"0", "-1", "36501"},
+		"ITERION_AGORA_REQUESTS_PER_MINUTE": {"0", "1000001"},
+		"ITERION_AGORA_TAKES_PER_MINUTE":    {"0", "1000001"},
+		"ITERION_AGORA_WAITS_PER_DEVICE":    {"0", "1000001"},
+		"ITERION_AGORA_ORGANISATION_BYTES":  {"0", "1125899906842625"},
+		"ITERION_AGORA_DIRECTORY_BYTES":     {"0", "1125899906842625"},
 	} {
 		for _, value := range values {
 			t.Run(name+"="+value, func(t *testing.T) {
@@ -64,8 +64,14 @@ func TestValidate_RefusesAnAgoraSettingOutOfBounds(t *testing.T) {
 		}
 	}
 	clearITERION(t)
-	t.Setenv("ITERION_AGORA_ENTRY_BYTES", "8388608")
+	for name, most := range map[string]string{
+		"ITERION_AGORA_ENTRY_BYTES": "8388608", "ITERION_AGORA_WAIT_SECONDS": "3600", "ITERION_AGORA_RETENTION_DAYS": "36500",
+		"ITERION_AGORA_REQUESTS_PER_MINUTE": "1000000", "ITERION_AGORA_TAKES_PER_MINUTE": "1000000", "ITERION_AGORA_WAITS_PER_DEVICE": "1000000",
+		"ITERION_AGORA_ORGANISATION_BYTES": "1125899906842624", "ITERION_AGORA_DIRECTORY_BYTES": "1125899906842624",
+	} {
+		t.Setenv(name, most)
+	}
 	if _, err := Load(LoadOptions{}); err != nil {
-		t.Fatalf("the largest entry a page holds: %v", err)
+		t.Fatalf("the largest settings: %v", err)
 	}
 }

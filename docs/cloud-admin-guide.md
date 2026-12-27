@@ -1371,16 +1371,17 @@ which device writes to which log, when, and how much.
 | Setting (chart: `config.agora.limits`) | Default | What it bounds |
 |---|---|---|
 | `ITERION_AGORA_ENTRY_BYTES` (`entryBytes`) | 1048576 | One entry, before base64. At most 8388608 |
-| `ITERION_AGORA_WAIT_SECONDS` (`waitSeconds`) | 30 | How long a wait is held. A proxy in front of the server must allow more |
-| `ITERION_AGORA_RETENTION_DAYS` (`retentionDays`) | 45 | How long an entry keeps its content |
+| `ITERION_AGORA_WAIT_SECONDS` (`waitSeconds`) | 30 | How long a wait is held, an hour at most. A proxy in front of the server must allow more |
+| `ITERION_AGORA_RETENTION_DAYS` (`retentionDays`) | 45 | How long an entry keeps its content. At most 36500 |
 | `ITERION_AGORA_REQUESTS_PER_MINUTE` (`requestsPerMinute`) | 600 | The requests of one device |
 | `ITERION_AGORA_TAKES_PER_MINUTE` (`takesPerMinute`) | 60 | The key packages a device takes, and those taken of a device |
 | `ITERION_AGORA_WAITS_PER_DEVICE` (`waitsPerDevice`) | 8 | The waits a device has open on one replica. Each reads the database every second |
 | `ITERION_AGORA_ORGANISATION_BYTES` (`organisationBytes`) | 5368709120 | All that is kept for an organization |
 | `ITERION_AGORA_DIRECTORY_BYTES` (`directoryBytes`) | 16777216 | What one account adds to its organization's directory, for the whole life of it. Administrators of the organization have no such limit |
 
-Each takes a positive whole number; any other value refuses startup. A
-refusal by one of them names it in `setting`, without the prefix and in lower
+Each takes a whole number from 1 to the maximum above, or else to a million
+for a rate or a count, and to 2^50 for a volume. Any other value refuses
+startup. A refusal by one of them names it in `setting`, without the prefix and in lower
 case. Rates are counted in Valkey when it is configured
 ([quotas and limits](quotas-and-limits.md#prometheus-metrics)), and per replica
 otherwise; volumes are counted in Mongo.
