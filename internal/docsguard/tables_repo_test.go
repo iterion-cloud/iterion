@@ -35,7 +35,8 @@ func authoredMarkdown(t *testing.T) []string {
 // and fails on a table GitHub does not read as the page wrote it: a header
 // whose delimiter row does not follow, a delimiter row a cell short of its
 // header, a row cut by a line break, an unescaped pipe inside a code span,
-// rows written under a paragraph with no header. The catalogue keeps its
+// rows written under a paragraph with no header, a table written under a tag
+// with no blank line between. The catalogue keeps its
 // own guard (pkg/dsl/ir: its data rows must head with a code); this one asks
 // of every table only what GitHub asks of it.
 //
@@ -48,9 +49,11 @@ func authoredMarkdown(t *testing.T) []string {
 // — repaired with the rest. Nothing else is exempted: a page that must show
 // a broken table shows it in a fence, where no table is read, and a table an
 // upstream sync breaks is named like any other — it is repaired in the fork
-// or reported upstream. Not named: a row an HTML block holds — a table
-// written under `<details>` with no blank line, which GitHub renders as the
-// block's text —; the reading knows the line's block, not its type.
+// or reported upstream. A row an HTML block holds is named since #4774 — a
+// table written under `<details>` with no blank line is the block's text on
+// GitHub —: no page did it when the rule came, of 973 read. Not named: a
+// line of the first five types' blocks: no table renders in any of them,
+// and none is written to hold one — a comment renders nothing at all.
 func TestEveryTrackedMarkdownTableHoldsItsShape(t *testing.T) {
 	pages := authoredMarkdown(t)
 	// The floors are under what was measured, never at it, so a tree may be

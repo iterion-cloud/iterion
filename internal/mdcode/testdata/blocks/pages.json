@@ -3699,5 +3699,13 @@
 {"name": "Z16_Q_decl_para_lower", "text": "<div a=\"x>\n\ny <!Aa \"y>\n\n| a | b |\n| - | - |\n| c | d |\n"},
 {"name": "Z16_Q_decl_AZ", "text": "<div a=\"x>\n\ny <!AZ \"y>\n\n| a | b |\n| - | - |\n| c | d |\n"},
 {"name": "Z16_R_dropped_cell3", "text": "<div a=\"x>\n\n| a | b |\n| - | - |\n|||<b title=\"x>|\n\n| e | f |\n| - | - |\n| g | h |\n"},
-{"name": "Z16_FI_hex_tab", "text": "<div a=\"x>\n\n```&#x9;\ny\n```\n\n| a | b |\n| - | - |\n| c | d |\n"}
+{"name": "Z16_FI_hex_tab", "text": "<div a=\"x>\n\n```&#x9;\ny\n```\n\n| a | b |\n| - | - |\n| c | d |\n"},
+{"name": "H52_then_table", "text": "<details>\n<summary>S</summary>\n| a | b |\n| - | - |\n| c || d |\n"},
+{"name": "H52_blank_table", "text": "<details>\n<summary>S</summary>\n\n| a | b |\n| - | - |\n| c || d |\n"},
+{"name": "H52_closed_then_table", "text": "<details>\n<summary>S</summary>\n| a | b |\n| - | - |\n| c || d |\n</details>\n"},
+{"name": "H52_closed_blank_table", "text": "<details>\n<summary>S</summary>\n\n| a | b |\n| - | - |\n| c || d |\n\n</details>\n"},
+{"name": "H52_after_rows", "text": "| a | b |\n| - | - |\n| c || d |\n<details>\n<summary>S</summary>\n"},
+{"name": "H52_table_then_then_table", "text": "| a | b |\n| - | - |\n| c || d |\n<details>\n<summary>S</summary>\n| a | b |\n| - | - |\n| c || d |\n"},
+{"name": "H52_item_line", "text": "- <details>\n  <summary>S</summary>\n  | a | b |\n  | - | - |\n  | c || d |\n"},
+{"name": "H52_item_line_blank", "text": "- <details>\n  <summary>S</summary>\n\n  | a | b |\n  | - | - |\n  | c || d |\n"}
 ]

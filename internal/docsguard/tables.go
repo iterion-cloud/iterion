@@ -38,6 +38,13 @@ import (
 //     row below a list item's or a blockquote's margin — a paragraph's lazy
 //     line, from which no table opens —, and a row indented as code under a
 //     table, which cuts the table;
+//   - of a line GitHub renders as an HTML block's text: a row written under
+//     a tag with no blank line between — a block-level one, or a complete
+//     tag alone on its line: the sixth and seventh types, which a blank line
+//     ends —; a run of pipe-led lines is named once, at its first. The first
+//     five types are not named: no table renders in any of them, and none is
+//     written to hold one — a comment renders nothing at all, a pre shows its
+//     lines as they stand, a script is shown as text;
 //   - a byte-order mark on a line a row can stand on — a paragraph's line, a
 //     row, a delimiter row —: GitHub reads it as a character of its line, so
 //     a marked header or delimiter row opens no table. In code, in an HTML
@@ -49,7 +56,10 @@ import (
 // reference definitions alone, followed by `===`, is read as a heading where
 // GitHub renders none; the lines an unclosed comment holds render nothing on
 // GitHub, and a table an open tag holds is no table there — its cells render
-// as the tag's text —: nothing of them is judged here; and where the link,
+// as the tag's text —: nothing of them is judged here; and a block a page
+// leaves open in ending on no blank line is never taken by that reading: an
+// unclosed comment under a tag at such an end holds nothing here, and the
+// rows it swallows on GitHub are named; and where the link,
 // reference or footnote machinery
 // carries the release (a link's destination or title, an image's description,
 // a definition's line), a hold is released that GitHub keeps, and lines
@@ -99,6 +109,9 @@ func TableShapeProblems(doc string, rows Rows) []string {
 		return kind == mdcode.KindParagraph || kind == mdcode.KindRow || kind == mdcode.KindDelimiter
 	}
 	pipeLed := func(i int) bool { return strings.HasPrefix(lines[i].Text, "|") }
+	inHTML := func(i int) bool { // line i, zero-based: a pipe-led line of two cells or more, in an HTML block a blank line ends
+		return isRow(i, mdcode.KindHTML) && lines[i].HTML >= 6 && pipeLed(i) && lines[i].Cells >= 2
+	}
 
 	for i := range raw { // the mark's story first, as the line is read
 		if marks[i] && rowStands(lines[i].Kind) {
@@ -160,6 +173,25 @@ func TableShapeProblems(doc string, rows Rows) []string {
 			// Four columns of indent under a table's row open a code block, and end the table.
 			if text := strings.TrimLeft(l.Text, " \t"); !l.Fenced && strings.HasPrefix(text, "|") && (isRow(i-1, mdcode.KindRow) || isRow(i-1, mdcode.KindDelimiter)) { // the text as its block read it: a quote's marker, an item's margin, the code's indent left behind
 				name(n, "a row indented as a code block — four spaces, or a tab, make one of it on GitHub, and cut its table: %.60s", text)
+			}
+			continue
+		case mdcode.KindHTML:
+			// A table written under a tag with no blank line between — a block-level one, or a
+			// complete tag alone on its line — is the HTML block's on GitHub: its lines are the
+			// block's text, and no table is read there. The sixth and seventh types end at a
+			// blank line — the repair. The first five types: no table renders in any of them,
+			// and none is written to hold one. A run of pipe-led lines is named once, at its
+			// first.
+			if inHTML(i) && !inHTML(i-1) {
+				run := 1
+				for inHTML(i + run) {
+					run++
+				}
+				if run == 1 {
+					name(n, "a row stands inside an HTML block — GitHub renders it as the block's text, not as a table: a blank line ends the block, write one before the table: %.60s", l.Text)
+				} else {
+					name(n, "rows stand inside an HTML block — GitHub renders these %d lines as the block's text, not as a table: a blank line ends the block, write one before the table: %.60s", run, l.Text)
+				}
 			}
 			continue
 		case mdcode.KindParagraph:
