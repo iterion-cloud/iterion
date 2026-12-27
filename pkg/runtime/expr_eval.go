@@ -95,10 +95,16 @@ func (e *Engine) exprContextScoped(rs *runState, sc resolveScope, input map[stri
 // edge, as a shaped bool would, and the pass reads the edge on both sides
 // across its two biases instead of never. A failure that is the exact
 // contract's refusal (whenRefusal) is no skip: the selection fails on it.
+// Nor is an evaluation that ctx's end interrupted (contextStopped): it
+// decided nothing about the edge, so no stand-in decides it either — the
+// error is returned for the selection to stop on (whenFailed).
 func (e *Engine) edgeWhenHolds(ctx context.Context, edge *ir.Edge, fromNodeID string, exprCtx *expr.Context) (bool, error) {
 	ok, err := edge.Expression.EvalBoolContext(ctx, exprCtx)
 	if err == nil {
 		return ok, nil
+	}
+	if contextStopped(ctx, err) {
+		return false, err
 	}
 	standIn, inconclusive := e.inconclusiveExpression(ExpressionFailure{
 		NodeID: fromNodeID,
@@ -134,4 +140,33 @@ func whenRefusal(edge *ir.Edge, fromNodeID string, err error) error {
 		Hint:    inexactArithmeticHint,
 		Cause:   err,
 	}
+}
+
+// contextStopped reports whether err, the outcome of an evaluation made under
+// ctx, is ctx's own end — an operator's cancel, a drain, the deadline — and
+// not anything the evaluated text or value did.
+func contextStopped(ctx context.Context, err error) bool {
+	if ctx == nil || err == nil {
+		return false
+	}
+	ctxErr := ctx.Err()
+	return ctxErr != nil && errors.Is(err, ctxErr)
+}
+
+// selectionStop is the selection's stop out of fromNodeID: an evaluation the
+// selection made under ctx — what names it — ended because ctx did
+// (contextStopped). The stop decided nothing about the crossing: read as a
+// false `when`, an empty collection or a cap that cannot resolve, it would
+// hand the crossing to a sibling, an `else` or a fallback the program never
+// chose, or record the run's stop as the program's failure. It carries ctx's
+// error alone under one wrap, which the run's stop writer reads through
+// (simpleContextCause, stoppedBranch): the node loop records the cancel, the
+// drain or the deadline with the checkpoint on fromNodeID.
+func selectionStop(ctx context.Context, fromNodeID, what string) error {
+	return fmt.Errorf("node %q: %s: the run stopped while the node's edges were chosen: %w", fromNodeID, what, ctx.Err())
+}
+
+// whenSite names edge's `when` for a selection error.
+func whenSite(edge *ir.Edge) string {
+	return fmt.Sprintf("edge to %q: `when` expression %q", edge.To, expr.Excerpt(edge.ExpressionSrc))
 }
