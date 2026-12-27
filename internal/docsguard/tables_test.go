@@ -2,11 +2,19 @@ package docsguard
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/iterion-cloud/iterion/internal/mdcode"
 )
+
+// The messages of a row an HTML block holds, as TableShapeProblems writes
+// them: one row, and a run of pipe-led lines (#4774).
+const inBlock = "rows stand inside an HTML block — GitHub renders these %d lines as the block's text, not as a table: a blank line ends the block, write one before the table"
+const inBlockRow = "a row stands inside an HTML block — GitHub renders it as the block's text, not as a table: a blank line ends the block, write one before the table"
 
 // TestTheTablesShapeReading pins the reading on built pages, each shaped
 // like a defect a hand-maintained table carried or could. The oracle is
@@ -214,9 +222,12 @@ func TestTheTablesShapeReading(t *testing.T) {
 		{name: "a tag inline in text after the rows is a row of the table on GitHub, and the row after it is read", page: head + c307 + "\n<em>x</em> and more\n" + c001 + "\n",
 			want: []string{"line 4: a line that is no row stands inside the table"}},
 		// An HTML block of CommonMark's other types holds its lines until a blank line, or the line that holds what its type ends with.
-		{name: "a block-level tag after the rows holds the lines after it: the table it swallows is not read", page: head + c307 + "\n<div>x</div>\n" + head + merged + "\n"},
-		{name: "a complete tag alone after the rows ends the table, and holds the line after it: the block's line is nobody's", page: head + c307 + "\n<em>\n" + c001 + "\n"},
-		{name: "a closing tag after the rows holds the lines after it until a blank line", page: head + c307 + "\n</div>\n" + head + merged + "\n"},
+		{name: "a block-level tag after the rows holds the lines after it: the table it swallows is not read", page: head + c307 + "\n<div>x</div>\n" + head + merged + "\n",
+			want: []string{"line 5: " + fmt.Sprintf(inBlock, 3)}},
+		{name: "a complete tag alone after the rows ends the table, and holds the line after it: the block's line is nobody's", page: head + c307 + "\n<em>\n" + c001 + "\n",
+			want: []string{"line 5: " + inBlockRow}},
+		{name: "a closing tag after the rows holds the lines after it until a blank line", page: head + c307 + "\n</div>\n" + head + merged + "\n",
+			want: []string{"line 5: " + fmt.Sprintf(inBlock, 3)}},
 		{name: "a processing instruction holds its lines until the line that holds its close; the table after that line is read", page: head + c307 + "\n<?php\n" + head + merged + "\n?>\n" + head + merged + "\n",
 			want: []string{"line 11: 11 cells where the table holds 5"}},
 		{name: "a processing instruction closed on its own line holds nothing: the table after it is read", page: head + c307 + "\n<?xml version=\"1.0\"?>\n" + head + merged + "\n",
@@ -225,9 +236,10 @@ func TestTheTablesShapeReading(t *testing.T) {
 			want: []string{"line 7: 11 cells where the table holds 5"}},
 		{name: "a CDATA section holds its lines until the line that holds its close", page: head + c307 + "\n<![CDATA[\n" + head + merged + "\n]]>\n" + head + merged + "\n",
 			want: []string{"line 11: 11 cells where the table holds 5"}},
-		{name: "a fence does not open inside a tag's block, and the blank line that ends the block lets the table after it be read", page: head + c307 + "\n<div>\n```\n" + head + merged + "\n```\n\n" + head + c001 + "\n"},
+		{name: "a fence does not open inside a tag's block, and the blank line that ends the block lets the table after it be read", page: head + c307 + "\n<div>\n```\n" + head + merged + "\n```\n\n" + head + c001 + "\n",
+			want: []string{"line 6: " + fmt.Sprintf(inBlock, 3)}},
 		{name: "a tag's block between a header and its delimiter row: the header is rendered as text, and the block holds the delimiter row", page: "| Code | Severity | Description | Cause | Fix |\n<div>\n|------|----------|-------------|-------|-----|\n",
-			want: []string{"line 1: " + alone}},
+			want: []string{"line 1: " + alone, "line 3: " + inBlockRow}},
 		{name: "a comment opener inside a tag's block holds the rest of the page, as an unclosed comment does: a `-->` the page reads as a row closes nothing", page: head + c307 + "\n<div>\n<!-- x\n" + head + c001 + "\n\n" + head + merged + "\n-->\n\n" + head + merged + "\n"},
 		{name: "a comment opener inside a tag's block holds the page until a line of HTML closes it: the table after that line is read", page: head + c307 + "\n<div>\n<!-- x\n</div>\n<!-- closes it -->\n\n" + head + merged + "\n",
 			want: []string{"line 11: 11 cells where the table holds 5"}},
@@ -237,30 +249,37 @@ func TestTheTablesShapeReading(t *testing.T) {
 			want: []string{"line 12: 11 cells where the table holds 5"}},
 		{name: "a comment opener a list item holds, closed by a line of the item: nothing is held", page: "- <!-- x\n  -->\n\n" + head + merged + "\n",
 			want: []string{"line 6: 11 cells where the table holds 5"}},
-		{name: "a tag's block a paragraph does not stop: the table it swallows is not read", page: "Some prose.\n<div>\n" + head + merged + "\n"},
+		{name: "a tag's block a paragraph does not stop: the table it swallows is not read", page: "Some prose.\n<div>\n" + head + merged + "\n",
+			want: []string{"line 3: " + fmt.Sprintf(inBlock, 3)}},
 		{name: "a raw-text element opened within three spaces of the margin holds its lines until its close, and no further", page: "   <script>\n" + head + merged + "\n</script>\n" + head + merged + "\n",
 			want: []string{"line 8: 11 cells where the table holds 5"}},
 		{name: "a block-level tag opened within three spaces of the margin holds its lines until a blank line", page: "  <div>\n" + head + merged + "\n\n" + head + merged + "\n",
-			want: []string{"line 8: 11 cells where the table holds 5"}},
+			want: []string{"line 2: " + fmt.Sprintf(inBlock, 3), "line 8: 11 cells where the table holds 5"}},
 		{name: "a tag's block inside a list item holds the item's lines until a blank line", page: "- x\n  <div>\n  | a | b |\n  | - | - |\n\n  | c | d |\n  | - | - |\n  | e | f | g |\n",
-			want: []string{"line 8: 3 cells where the table holds 2"}},
+			want: []string{"line 3: " + fmt.Sprintf(inBlock, 2), "line 8: 3 cells where the table holds 2"}},
 
 		// A block the item's line opens in its own text, judged on that text.
-		{name: "a block-level tag on an item's line holds the item's lines", page: "- <div>\n  | a | b |\n  | - | - |\n  | c | d | e |\n"},
+		{name: "a block-level tag on an item's line holds the item's lines", page: "- <div>\n  | a | b |\n  | - | - |\n  | c | d | e |\n",
+			want: []string{"line 2: " + fmt.Sprintf(inBlock, 3)}},
 		{name: "a comment on an item's line holds the item's lines", page: "- <!-- x\n  | a | b |\n  | - | - |\n  | c | d | e |\n"},
 		{name: "a comment opened and closed on an item's line holds nothing: the table in the item is read, and a defect of it named", page: "- <!-- x -->\n  | a | b |\n  | - | - |\n  | c | d | e |\n",
 			want: []string{"line 4: 3 cells where the table holds 2"}},
 		{name: "a raw-text element on an item's line holds the item's lines until its close", page: "- <script>\n  | a | b |\n  | - | - |\n  </script>\n\n  | c | d |\n  | - | - |\n  | e | f | g |\n",
 			want: []string{"line 8: 3 cells where the table holds 2"}},
-		{name: "a complete tag alone on an item's line opens a block there, no paragraph standing above it", page: "- <em>\n  | a | b |\n  | - | - |\n  | c | d | e |\n"},
+		{name: "a complete tag alone on an item's line opens a block there, no paragraph standing above it", page: "- <em>\n  | a | b |\n  | - | - |\n  | c | d | e |\n",
+			want: []string{"line 2: " + fmt.Sprintf(inBlock, 3)}},
 		{name: "a tag inline in an item's text opens no block: the table glued to the item's paragraph is read", page: "- text <div>\n  | a | b |\n  | - | - |\n"},
 		{name: "a blank line ends the block an item's line opened: the table after it, in the item, is read", page: "- <div>\n\n  | a | b |\n  | - | - |\n  | c | d | e |\n",
 			want: []string{"line 5: 3 cells where the table holds 2"}},
 		{name: "five spaces after the marker make the item's first block code: the tag is its text, and the rows after it code, a merged one included", page: "-     <div>\n      | a | b |\n      | - | - |\n      | c || d |\n"},
-		{name: "a block on a nested item's line holds the inner item's lines, a merged row among them", page: "- outer\n  - <div>\n    | a | b |\n    | - | - |\n    | c || d |\n"},
-		{name: "a block on an item's line the page indents two spaces, a merged row among the held lines", page: "  - <div>\n    | a | b |\n    | - | - |\n    | c || d |\n"},
-		{name: "a block on an ordered item's line", page: "10. <div>\n    | a | b |\n    | - | - |\n"},
-		{name: "a block on an item's line a tab follows the marker of", page: "-\t<div>\n    | a | b |\n    | - | - |\n    | c | d | e |\n"},
+		{name: "a block on a nested item's line holds the inner item's lines, a merged row among them", page: "- outer\n  - <div>\n    | a | b |\n    | - | - |\n    | c || d |\n",
+			want: []string{"line 3: " + fmt.Sprintf(inBlock, 3)}},
+		{name: "a block on an item's line the page indents two spaces, a merged row among the held lines", page: "  - <div>\n    | a | b |\n    | - | - |\n    | c || d |\n",
+			want: []string{"line 2: " + fmt.Sprintf(inBlock, 3)}},
+		{name: "a block on an ordered item's line", page: "10. <div>\n    | a | b |\n    | - | - |\n",
+			want: []string{"line 2: " + fmt.Sprintf(inBlock, 2)}},
+		{name: "a block on an item's line a tab follows the marker of", page: "-\t<div>\n    | a | b |\n    | - | - |\n    | c | d | e |\n",
+			want: []string{"line 2: " + fmt.Sprintf(inBlock, 3)}},
 		{name: "details on an item's line hold the summary line, and a blank line ends the block", page: "- <details>\n  <summary>S</summary>\n\n  | **C001** | error |\n  | - | - |\n  | **C002** | error |\n\n  </details>\n"},
 		{name: "an item holds its lines across a blank line: the table after it, four spaces in under a two-digit marker, is read", page: "10. x\n\n    | a | b |\n    | - | - |\n    | c | d | e |\n",
 			want: []string{"line 5: 3 cells where the table holds 2"}},
@@ -299,8 +318,10 @@ func TestTheTablesShapeReading(t *testing.T) {
 			want: []string{"line 2: a row stands alone — GitHub renders it as text: it stands below a list item's margin, in that paragraph", "line 6: 3 cells where the table holds 2 — two rows on one line, or a cell missing"}},
 		{name: "an ordered marker that starts past one, with a tag in its text, is prose under a paragraph: the table glued to the paragraph is read", page: "Prose.\n10. <div>\n| a | b |\n| - | - |\n| c || d |\n",
 			want: []string{"line 5: 3 cells where the table holds 2"}},
-		{name: "a `<div>` after an item's text ends the lazy paragraph, and holds the lines after it", page: "- text\n<div>\n| a | b |\n| - | - |\n| c || d |\n"},
-		{name: "a complete tag alone after an item's text opens a block: no paragraph stands open at the page's margin", page: "- text\n<em>\n| a | b |\n| - | - |\n| c || d |\n"},
+		{name: "a `<div>` after an item's text ends the lazy paragraph, and holds the lines after it", page: "- text\n<div>\n| a | b |\n| - | - |\n| c || d |\n",
+			want: []string{"line 3: " + fmt.Sprintf(inBlock, 3)}},
+		{name: "a complete tag alone after an item's text opens a block: no paragraph stands open at the page's margin", page: "- text\n<em>\n| a | b |\n| - | - |\n| c || d |\n",
+			want: []string{"line 3: " + fmt.Sprintf(inBlock, 3)}},
 		// A list that interrupts a paragraph: a bullet or an ordered marker starting at one alone.
 		{name: "an ordered item that starts past one interrupts no paragraph: its line is prose, and the four-space rows after a blank line are code", page: "Prose.\n10. x\n\n    | a | b |\n    | - | - |\n    | c || d |\n"},
 		{name: "a bare marker under prose is a setext underline, no item: the same", page: "Prose.\n-\n\n    | a | b |\n    | - | - |\n    | c || d |\n"},
@@ -324,7 +345,7 @@ func TestTheTablesShapeReading(t *testing.T) {
 		{name: "… a block opened inside the item's lines, the same", page: "- x\n  <div>\n  held\n| a | b |\n| - | - |\n| c || d |\n",
 			want: []string{"line 6: 3 cells where the table holds 2"}},
 		{name: "… a `pre` that outlives its item ends at the item; a close tag after the rows holds the lines under it", page: "- <pre>\n  x\n| a | b |\n| - | - |\n| c || d |\n</pre>\n| e | f |\n| - | - |\n| g || h |\n",
-			want: []string{"line 5: 3 cells where the table holds 2"}},
+			want: []string{"line 5: 3 cells where the table holds 2", "line 7: " + fmt.Sprintf(inBlock, 3)}},
 		// A raw-text block ends at the close of any of the four elements; a self-closing one is a complete tag alone.
 		{name: "a raw-text block ends at the close of any of the four: `</script>` closes a `pre`", page: "<pre>\n<script>\n</script>\n\n| a | b |\n| - | - |\n| c || d |\n</pre>\n",
 			want: []string{"line 7: 3 cells where the table holds 2"}},
@@ -337,8 +358,10 @@ func TestTheTablesShapeReading(t *testing.T) {
 		{name: "a close with text before `>` is none: the block holds on", page: "<pre>\n</pre x>\n\n| a | b |\n| - | - |\n| c || d |\n"},
 		{name: "a self-closing `<script/>` is no raw-text element: a complete tag alone, which a blank line ends", page: "<script/>\nhello\n\n| a | b |\n| - | - |\n| c || d |\n",
 			want: []string{"line 6: 3 cells where the table holds 2"}},
-		{name: "… at the page's start it holds the lines after it until a blank line", page: "<script/>\n| a | b |\n| - | - |\n| c || d |\n"},
-		{name: "… after a table's rows it holds the lines after it", page: head + c307 + "\n<script/>\n" + head + "|| **C308** | warning | d | c | f |\n"},
+		{name: "… at the page's start it holds the lines after it until a blank line", page: "<script/>\n| a | b |\n| - | - |\n| c || d |\n",
+			want: []string{"line 2: " + fmt.Sprintf(inBlock, 3)}},
+		{name: "… after a table's rows it holds the lines after it", page: head + c307 + "\n<script/>\n" + head + "|| **C308** | warning | d | c | f |\n",
+			want: []string{"line 5: " + fmt.Sprintf(inBlock, 3)}},
 		// A header no delimiter row follows leaves its lines to the paragraph.
 		{name: "a header no delimiter row follows is named, and the row under it; a glued table may still open under its lines", page: "| a | b |\n| x | y |\n| c | d |\n| - | - |\n",
 			want: []string{"line 1: a row stands alone — no delimiter row follows it, so GitHub renders it as text: a line that is no row cut it from its table, or the delimiter row is missing", "line 2: " + where}},
@@ -354,21 +377,27 @@ func TestTheTablesShapeReading(t *testing.T) {
 		{name: "a processing instruction closed on an item's line holds nothing: the table in the item is read", page: "- <?x?>\n  | a | b |\n  | - | - |\n  | c | d | e |\n",
 			want: []string{"line 4: 3 cells where the table holds 2"}},
 		{name: "a tag whose name begins as a raw-text element's does, and ends otherwise, is a block of another type: a blank line ends it", page: head + c307 + "\n<textarea-x>\n" + head + c001 + "\n\n" + head + merged + "\n",
-			want: []string{"line 11: 11 cells where the table holds 5"}},
+			want: []string{"line 5: " + fmt.Sprintf(inBlock, 3), "line 11: 11 cells where the table holds 5"}},
 		{name: "a raw-text element indented four spaces is code: it opens no block, and the page's table after it is read", page: "    <script>\n| a | b |\n| - | - |\n| c | d | e |\n",
 			want: []string{"line 4: 3 cells where the table holds 2"}},
 		{name: "a heading after the rows ends the table and holds nothing: the table after it is read", page: head + c001 + "\n# Title\n" + head + merged + "\n",
 			want: []string{"line 7: 11 cells where the table holds 5"}},
 		{name: "a self-closing block-level tag under a header interrupts it: the delimiter row is the block's", page: "| a | b |\n<div/>\n| - | - |\n| c | d |\n",
-			want: []string{"line 1: " + alone}},
+			want: []string{"line 1: " + alone, "line 3: " + fmt.Sprintf(inBlock, 2)}},
 		{name: "a self-closing closing tag under a header, the same", page: "| a | b |\n</div/>\n| - | - |\n| c | d |\n",
-			want: []string{"line 1: " + alone}},
-		{name: "a complete tag alone after a blank line opens a block: the table it swallows is not read", page: "| a | b |\n| - | - |\n| **C001** | error |\n" + "\n<em>\n" + "| a | b |\n| - | - |\n| **C002** | error | extra |\n"},
-		{name: "… at the page's start", page: "<em>\n" + "| a | b |\n| - | - |\n| **C002** | error | extra |\n"},
-		{name: "… after a heading", page: "# T\n\n<em>\n" + "| a | b |\n| - | - |\n| **C002** | error | extra |\n"},
-		{name: "… after a fence", page: "```\nx\n```\n\n<em>\n" + "| a | b |\n| - | - |\n| **C002** | error | extra |\n"},
-		{name: "… after an item's table", page: "- | a | b |\n  | - | - |\n\n<em>\n" + "| a | b |\n| - | - |\n| **C002** | error | extra |\n"},
-		{name: "a `<br/>` alone after a blank line, the same", page: "| a | b |\n| - | - |\n| **C001** | error |\n" + "\n<br/>\n" + "| a | b |\n| - | - |\n| **C002** | error | extra |\n"},
+			want: []string{"line 1: " + alone, "line 3: " + fmt.Sprintf(inBlock, 2)}},
+		{name: "a complete tag alone after a blank line opens a block: the table it swallows is not read", page: "| a | b |\n| - | - |\n| **C001** | error |\n" + "\n<em>\n" + "| a | b |\n| - | - |\n| **C002** | error | extra |\n",
+			want: []string{"line 6: " + fmt.Sprintf(inBlock, 3)}},
+		{name: "… at the page's start", page: "<em>\n" + "| a | b |\n| - | - |\n| **C002** | error | extra |\n",
+			want: []string{"line 2: " + fmt.Sprintf(inBlock, 3)}},
+		{name: "… after a heading", page: "# T\n\n<em>\n" + "| a | b |\n| - | - |\n| **C002** | error | extra |\n",
+			want: []string{"line 4: " + fmt.Sprintf(inBlock, 3)}},
+		{name: "… after a fence", page: "```\nx\n```\n\n<em>\n" + "| a | b |\n| - | - |\n| **C002** | error | extra |\n",
+			want: []string{"line 6: " + fmt.Sprintf(inBlock, 3)}},
+		{name: "… after an item's table", page: "- | a | b |\n  | - | - |\n\n<em>\n" + "| a | b |\n| - | - |\n| **C002** | error | extra |\n",
+			want: []string{"line 5: " + fmt.Sprintf(inBlock, 3)}},
+		{name: "a `<br/>` alone after a blank line, the same", page: "| a | b |\n| - | - |\n| **C001** | error |\n" + "\n<br/>\n" + "| a | b |\n| - | - |\n| **C002** | error | extra |\n",
+			want: []string{"line 6: " + fmt.Sprintf(inBlock, 3)}},
 		{name: "the blank line ends the block a tag alone opened: the table after it is read", page: "<em>\n\n" + "| a | b |\n| - | - |\n| **C002** | error | extra |\n",
 			want: []string{"line 5: 3 cells where the table holds 2"}},
 		{name: "a complete tag alone under a line of prose is prose: the table glued to the paragraph is read", page: "Prose.\n<em>\n" + "| a | b |\n| - | - |\n| **C002** | error | extra |\n",
@@ -381,7 +410,8 @@ func TestTheTablesShapeReading(t *testing.T) {
 			want: []string{"line 4: " + alone}},
 		{name: "… and a line indented as code after that row is the paragraph's", page: "- | a | b |\n  | - | - |\n| e | f |\n    | g | h |\n",
 			want: []string{"line 3: a row stands alone — no delimiter row follows it, so GitHub renders it as text: a line that is no row cut it from its table, or the delimiter row is missing", "line 4: " + indented}},
-		{name: "after a row that repeats the header's text, a complete tag alone opens a block: the delimiter row under it is the block's", page: head + c307 + "\n" + c307 + "\n<em>\n|------|----------|-------------|-------|-----|\n"},
+		{name: "after a row that repeats the header's text, a complete tag alone opens a block: the delimiter row under it is the block's", page: head + c307 + "\n" + c307 + "\n<em>\n|------|----------|-------------|-------|-----|\n",
+			want: []string{"line 6: " + inBlockRow}},
 		{name: "a complete tag alone under a header is prose, no paragraph standing closed: the delimiter row after it stands alone", page: "| Code | Severity | Description | Cause | Fix |\n<em>\n|------|----------|-------------|-------|-----|\n",
 			want: []string{"line 1: " + alone, "line 3: " + alone}},
 		{name: "a tag CommonMark's grammar refuses, alone after the rows: a row of the table on GitHub", page: head + c307 + "\n<x a=\"1>b>\n" + c001 + "\n",
@@ -551,5 +581,73 @@ func TestALineIsNamedOnce(t *testing.T) {
 			}
 			seen[m[1]] = true
 		}
+	}
+}
+
+// TestARowAnHTMLBlockHolds: a table written under a tag with no blank line between
+// — a block-level one, or a complete tag alone on its line — is the HTML block's on
+// GitHub, its lines the block's text, and no table is read there (#4774). Each page
+// here was rendered on GitHub's markdown endpoint when this was written: as many
+// tables as GitHub rendered are read, and the shape names what that rendering shows
+// — a pipe-led line of two cells or more in a block of the sixth or seventh type, a
+// run of them once, at its first. The first five types name nothing: no table renders
+// in any of them, and none is written to hold one — a comment renders nothing at all,
+// a pre shows its lines as they stand, a script is shown as text.
+func TestARowAnHTMLBlockHolds(t *testing.T) {
+	t.Parallel()
+	three := fmt.Sprintf(inBlock, 3)
+	for _, tc := range []struct {
+		name   string
+		page   string
+		tables int // the tables GitHub rendered
+		want   []string
+	}{
+		// Swallowed: the rows are the block's text.
+		{name: "under details and a summary", page: "<details>\n<summary>S</summary>\n| a | b |\n| - | - |\n| c | d |\n</details>\n", want: []string{"line 3: " + three}},
+		{name: "under a div", page: "<div>\n| a | b |\n| - | - |\n| c | d |\n</div>\n", want: []string{"line 2: " + three}},
+		{name: "under a tag of the seventh type, the page's first line", page: "<x>\n| a | b |\n| - | - |\n| c | d |\n", want: []string{"line 2: " + three}},
+		{name: "under a paragraph: the sixth type ends it", page: "text\n<details>\n| a | b |\n| - | - |\n| c | d |\n", want: []string{"line 3: " + three}},
+		{name: "under a quote's marker", page: "> <details>\n> | a | b |\n> | - | - |\n> | c | d |\n", want: []string{"line 2: " + three}},
+		{name: "under a list item's margin", page: "- <details>\n  | a | b |\n  | - | - |\n  | c | d |\n", want: []string{"line 2: " + three}},
+		{name: "two runs, each named at its first line", page: "<div>\n| a | b |\ntext\n| c | d |\n</div>\n", want: []string{"line 2: " + inBlockRow, "line 4: " + inBlockRow}},
+		{name: "two runs a tag line parts, the same", page: "<div>\n| a | b |\n<span>x</span>\n| c | d |\n</div>\n", want: []string{"line 2: " + inBlockRow, "line 4: " + inBlockRow}},
+		{name: "a table, then a div, then a table: the first is a table's, the second the block's", page: "| a | b |\n| - | - |\n| c | d |\n<div>\n| e | f |\n| - | - |\n| g | h |\n",
+			tables: 1, want: []string{"line 5: " + three}},
+
+		// Read as tables: a blank line ended the block.
+		{name: "a blank line before the table and after it", page: "<details>\n<summary>S</summary>\n\n| a | b |\n| - | - |\n| c | d |\n\n</details>\n", tables: 1},
+		{name: "a blank line before the table; the closing tag stands after its rows", page: "<details>\n\n| a | b |\n| - | - |\n| c | d |\n</details>\n", tables: 1},
+		{name: "a tag of the seventh type under a paragraph opens no block", page: "p\n<x>\n| a | b |\n| - | - |\n| c | d |\n", tables: 1},
+		{name: "a declaration ends on its own line", page: "<!DOCTYPE html>\n| a | b |\n| - | - |\n| c | d |\n", tables: 1},
+		{name: "the sixth type under a paragraph, a blank line, the table", page: "text\n<details>\n\n| a | b |\n| - | - |\n| c | d |\n", tables: 1},
+		{name: "two tables around a div", page: "| a | b |\n| - | - |\n| c | d |\n\n<div align=\"center\">\n\n| e | f |\n| - | - |\n| g | h |\n", tables: 2},
+		{name: "two tables inside details, a blank line around each", page: "<details>\n\n| a | b |\n| - | - |\n| c | d |\n\n| e | f |\n| - | - |\n| g | h |\n\n</details>\n", tables: 2},
+
+		// Rendering no table, and written to hold none: the first five types.
+		{name: "a script", page: "<script>\n| a | b |\n| - | - |\n| c | d |\n</script>\n"},
+		{name: "a pre", page: "<pre>\n| a | b |\n| - | - |\n| c | d |\n</pre>\n"},
+		{name: "a comment", page: "<!--\n| a | b |\n| - | - |\n| c | d |\n-->\n"},
+		{name: "a processing instruction", page: "<?x\n| a | b |\n| - | - |\n| c | d |\n?>\n"},
+
+		// A div's text that is no row.
+		{name: "a line of one cell is prose that begins with a pipe", page: "<div>\n| a\n</div>\n"},
+		{name: "a text holding a pipe, not beginning with one", page: "<div>\na | b\n</div>\n"},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if _, tables := mdcode.ReadBlocks(tc.page); len(tables) != tc.tables {
+				t.Errorf("%d tables read, GitHub rendered %d", len(tables), tc.tables)
+			}
+			problems := TableShapeProblems(tc.page, Rows{})
+			if len(problems) != len(tc.want) {
+				t.Fatalf("%d problems, want %d: %q", len(problems), len(tc.want), problems)
+			}
+			for i, want := range tc.want {
+				if !strings.HasPrefix(problems[i], want) {
+					t.Errorf("problem %d is not said as read: want it to start %q, got %q", i+1, want, problems[i])
+				}
+			}
+		})
 	}
 }
