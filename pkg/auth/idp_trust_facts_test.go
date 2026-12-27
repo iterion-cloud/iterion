@@ -95,6 +95,35 @@ func TestIdPTrustFacts(t *testing.T) {
 			t.Fatalf("a never-flagged record: %+v (present %t)", lt, ok)
 		}
 	})
+	t.Run("W192/UnknownAnchor", func(t *testing.T) {
+		// A link to an org provider the evidence cannot resolve (deleted,
+		// or its team in no org) is anchored "unknown:<slug>": its account
+		// still evaluates, signs in, and its link is never flagged.
+		f := newObserveFixture(t)
+		const email, pw = "unknown-anchor@example.org", "synthetic fixture only"
+		if _, err := f.a.Register(t.Context(), email, pw, "U", "", "ua", "ip"); err != nil {
+			t.Fatal(err)
+		}
+		u, err := f.a.store.GetUserByEmail(t.Context(), email)
+		if err != nil {
+			t.Fatal(err)
+		}
+		slug := (orgsso.OrgSSOProvider{ID: "gone"}).OIDCSlug()
+		if err := f.a.store.UpsertOIDCLink(t.Context(), identity.OIDCLink{UserID: u.ID, Provider: slug, ProviderUserID: "subject", CreatedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		_, a, err := f.a.facts(t.Context(), u)
+		if err != nil {
+			t.Fatalf("facts of an account with an unknown-anchored link: %v", err)
+		}
+		lt, ok := a.IdPTrust[identity.LinkCredentialID(slug, "subject")]
+		if !ok || lt.Flagged || lt.Key != mfa.ProviderKey("unknown:"+slug) {
+			t.Fatalf("IdPTrust %+v (present %t), want the unknown key, not flagged", lt, ok)
+		}
+		if _, err := f.a.Login(t.Context(), email, pw, "ua", "ip"); err != nil {
+			t.Fatalf("password sign-in: %v", err)
+		}
+	})
 	t.Run("GoneLinkOnHistory", func(t *testing.T) {
 		f := newObserveFixture(t)
 		u := idpTrustUser(t, f, "gone@example.org")
@@ -137,8 +166,10 @@ func TestLiveConfig(t *testing.T) {
 	if live, err := f.a.liveConfig(t.Context(), mfa.DeploymentKey("sso")); err != nil || live.Row != mfa.RowPresent || live.Binding != configBinding(t, observeIssuer) {
 		t.Fatalf("recorded connector: %+v, %v (the caller's map must be copied)", live, err)
 	}
-	if _, err := f.a.liveConfig(t.Context(), mfa.ProviderKey("nonsense")); err == nil {
-		t.Fatal("a malformed key reads a configuration")
+	for _, key := range []mfa.ProviderKey{"nonsense", mfa.ProviderKey("unknown:" + (orgsso.OrgSSOProvider{ID: "gone"}).OIDCSlug())} {
+		if live, err := f.a.liveConfig(t.Context(), key); err != nil || live != (mfa.Live{}) {
+			t.Fatalf("a key naming no provider: %+v, %v; want no configuration and no error", live, err)
+		}
 	}
 }
 
@@ -229,4 +260,21 @@ func TestLoadPolicyTrust(t *testing.T) {
 			t.Fatalf("a link born after the change read %+v (keys %v)", st.snapshot.Trust, st.keys)
 		}
 	})
+}
+
+// TestIdPTrustFactsUnarmed: on a pod whose records are not armed, a flag
+// the live configuration confirms is neither flagged nor assessable.
+func TestIdPTrustFactsUnarmed(t *testing.T) {
+	f := newObserveFixture(t)
+	b := observedBinding(t, observeIssuer, observeIssuer+"/jwks")
+	f.a.SetDeploymentBindings(map[string]idpbind.Binding{"sso": b.Config()})
+	u := idpTrustUser(t, f, "unarmed@example.org")
+	flagDeployment(t, f, b)
+	if lt, _ := f.linkTrust(t, u, identity.LinkCredentialID("sso", "subject-"+u.ID)); !lt.Flagged || !lt.Assessable {
+		t.Fatalf("fixture: the armed read %+v", lt)
+	}
+	f.a.records.epoch.Store(nil)
+	if lt, _ := f.linkTrust(t, u, identity.LinkCredentialID("sso", "subject-"+u.ID)); lt.Flagged || lt.Assessable || !lt.OnHistory {
+		t.Fatalf("an unarmed read %+v, want neither flagged nor assessable, on-history kept", lt)
+	}
 }

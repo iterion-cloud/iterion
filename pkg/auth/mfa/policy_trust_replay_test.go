@@ -330,3 +330,38 @@ func TestOverlayTrust(t *testing.T) {
 		t.Fatal("a state that does not stand is flagged")
 	}
 }
+
+// TestTrustReplayBirthAndArming holds two guards of the walk: a link born
+// between two changes starts from the state before the first change after
+// its birth (I-T5), and a change before a non-zero arming date dates no
+// loss.
+func TestTrustReplayBirthAndArming(t *testing.T) {
+	t.Run("LinkBornBetweenChanges", func(t *testing.T) {
+		// A flag-on before the link's birth, a void after it: the walk
+		// starts the link at the void's before state (standing), so the
+		// void dates its loss; starting it at the flag-on's before state
+		// (not standing) would date none.
+		w := newReplayWorld(change(1, true), change(2, false))
+		f := w.facts(replayDay(3), false)
+		lt := f.Account.IdPTrust["L"]
+		lt.From = 1
+		f.Account.IdPTrust = map[string]IdPTrust{"L": lt}
+		var line Timeline
+		snap := w.snap
+		snap.Trust = w.entries
+		snap.Replay(&line, f, replayDay(3), replayDay0)
+		if d := line.deadline(w.x.PolicyKey()); !d.Since.Equal(replayDay(2)) {
+			t.Fatalf("the void after the link's birth dated %v, want day 2", d.Since)
+		}
+	})
+	t.Run("ChangeBeforeArming", func(t *testing.T) {
+		w := newReplayWorld(change(1, false))
+		var line Timeline
+		snap := w.snap
+		snap.Trust = w.entries
+		snap.Replay(&line, w.facts(replayDay(5), true), replayDay(5), replayDay(3))
+		if d := line.deadline(w.x.PolicyKey()); !d.Since.IsZero() || line.Through != 1 {
+			t.Fatalf("a change before arming dated %+v (cursor %d)", d, line.Through)
+		}
+	})
+}

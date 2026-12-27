@@ -364,6 +364,14 @@ func (e evaluation) storedValid() bool {
 	if a.Version != AssuranceVersion {
 		return false
 	}
+	// Evidence rides only on a link proof, in its minted shape, never
+	// projected: a carried assurance of any kind, a post-claim one
+	// included, never hands a verdict other evidence.
+	if slices.ContainsFunc(a.Proofs, func(p Proof) bool {
+		return p.IdP != nil && (p.Method != KindLink || !p.IdP.valid() || p.IdP.Projected)
+	}) {
+		return false
+	}
 	if a.PostClaim {
 		return true
 	}
@@ -373,8 +381,7 @@ func (e evaluation) storedValid() bool {
 	for _, p := range a.Proofs {
 		if p.Challenge <= 0 || p.Method == "" || p.Level.rank() == 0 || p.Anchors == nil ||
 			(p.Method != KindStandIn && (p.FactorID == "" || p.At.IsZero())) ||
-			(p.ProviderAnchor != "" && !p.Anchors.Contains(p.ProviderAnchor)) ||
-			(p.IdP != nil && (p.Method != KindLink || !p.IdP.valid() || p.IdP.Projected)) {
+			(p.ProviderAnchor != "" && !p.Anchors.Contains(p.ProviderAnchor)) {
 			return false
 		}
 	}

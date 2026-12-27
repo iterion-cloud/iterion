@@ -508,3 +508,131 @@ func TestIssueRefusesProjectedBinding(t *testing.T) {
 		t.Fatalf("a ticket issued on projected evidence: %v", err)
 	}
 }
+
+// TestCredentialProfileReadsWhatDecides: two links alike for every
+// decision are one profile whatever their hints' watermarks and first
+// sights, their birth cursors or their on-history; a different content
+// or flag splits them (the search's work stays linear in its links).
+func TestCredentialProfileReadsWhatDecides(t *testing.T) {
+	w := newDeploymentWorld(t, true)
+	r := w.open(passwordProof())
+	link := w.link()
+	base := credentialProfile(r, link, "", nil)
+	edit := func(f func(*Account)) string {
+		r := w.open(passwordProof())
+		a := r.Account
+		a.IdPTrust = map[string]IdPTrust{"L": a.IdPTrust["L"]}
+		a.IdPEvidence = map[string]LinkEvidence{"L": a.IdPEvidence["L"].Clone()}
+		f(&a)
+		r.Account = a
+		return credentialProfile(r, link, "", nil)
+	}
+	same := map[string]func(*Account){
+		"Watermark": func(a *Account) {
+			h := a.IdPEvidence["L"]
+			h.Evidence.VerifiedAt = h.Evidence.VerifiedAt.Add(time.Hour)
+			a.IdPEvidence["L"] = h
+		},
+		"FirstSeen": func(a *Account) {
+			h := a.IdPEvidence["L"]
+			h.FirstSeen = h.FirstSeen.Add(-time.Hour)
+			a.IdPEvidence["L"] = h
+		},
+		"Cursors": func(a *Account) {
+			lt := a.IdPTrust["L"]
+			lt.From, lt.ChangeSeq, lt.OnHistory, lt.Assessable = 9, 12, true, false
+			a.IdPTrust["L"] = lt
+		},
+	}
+	for name, f := range same {
+		if got := edit(f); got != base {
+			t.Errorf("%s splits the profile", name)
+		}
+	}
+	apart := map[string]func(*Account){
+		"Content": func(a *Account) { h := a.IdPEvidence["L"]; h.Evidence.AMR = []string{"hwk"}; a.IdPEvidence["L"] = h },
+		"Flag":    func(a *Account) { lt := a.IdPTrust["L"]; lt.Flagged = false; a.IdPTrust["L"] = lt },
+		"Epoch":   func(a *Account) { lt := a.IdPTrust["L"]; lt.Epoch++; a.IdPTrust["L"] = lt },
+		"NoHint":  func(a *Account) { a.IdPEvidence = nil },
+	}
+	for name, f := range apart {
+		if got := edit(f); got == base {
+			t.Errorf("%s does not split the profile", name)
+		}
+	}
+}
+
+// TestProjectionAndCarriedEvidenceShape: a hint lends no evidence outside
+// its minted shape, and no carried assurance, a post-claim one included,
+// hands a verdict misplaced, invalid or projected evidence (I5).
+func TestProjectionAndCarriedEvidenceShape(t *testing.T) {
+	t.Run("InvalidHintLendsNothing", func(t *testing.T) {
+		w := newDeploymentWorld(t, true)
+		row := w.facts.Account.IdPEvidence["L"]
+		row.Evidence.KeyClasses = nil
+		w.facts.Account.IdPEvidence = map[string]LinkEvidence{"L": row}
+		w.policy = resolved(w.snap, w.facts, w.y, "", mfNow)
+		if d := Evaluate(w.open(passwordProof())); len(d.Alone) != 0 {
+			t.Fatalf("an invalid hint offers the link alone: %v", d.Alone)
+		}
+		if got := w.policy.inventoryFloor(w.facts, w.y, mfNow, AAL2); got == AAL2 {
+			t.Fatal("an invalid hint floors the account at aal2")
+		}
+		if p := (evaluation{Request: w.open(passwordProof())}).projected(w.link()); p.IdP != nil {
+			t.Fatalf("an invalid hint is projected: %+v", p.IdP)
+		}
+	})
+	t.Run("PostClaimCarriesNoProjectedEvidence", func(t *testing.T) {
+		w := newDeploymentWorld(t, false)
+		for name, edit := range map[string]func(*Proof){
+			"Projected": func(p *Proof) { p.IdP.Projected = true },
+			"Invalid":   func(p *Proof) { p.IdP.Binding = "" },
+			"OnPassword": func(p *Proof) {
+				ev := *p.IdP
+				*p = passwordProof()
+				p.IdP = &ev
+			},
+		} {
+			r := w.open(w.proof(false))
+			r.Use, r.Verified = Renew, nil
+			p := w.proof(true)
+			p.Challenge, p.Opening = 1, true
+			edit(&p)
+			r.Carried = Assurance{Version: AssuranceVersion, PostClaim: true, Proofs: []Proof{p}}
+			if d := Evaluate(r); d.Outcome != Refused {
+				t.Fatalf("%s evidence in a post-claim assurance: %s", name, d.Outcome)
+			}
+		}
+	})
+}
+
+// TestAnswerableLinkAnswerContinues: a step-up ticket accepts a link
+// whose projected answer carries evidence and needs a held factor after
+// it: the continuation that verifies the projected proof is a trial.
+func TestAnswerableLinkAnswerContinues(t *testing.T) {
+	totp := Credential{ID: "T", Version: 1, Method: KindTOTP, Class: Symmetric, Algorithm: SHA512, Level: AAL2, Anchors: Anchors{}}
+	w := newDeploymentWorld(t, true, totp)
+	lt := deploymentTrust()
+	lt.Flagged = false
+	w.facts.Account.IdPTrust = map[string]IdPTrust{"L": lt}
+	// Under org Y's aal2 the TOTP completes alone and is a completion, so
+	// the link is offered as a first answer the TOTP continues.
+	action := Action{Operation: "op", Target: "t", Scope: w.y, Use: StepUp, Category: AccountSecurity}
+	carried := Proof{FactorID: "password", FactorVersion: 1, Method: KindPassword, Level: AAL1, At: mfNow.Add(-time.Hour), Anchors: Anchors{}, Challenge: 1, Opening: true}
+	r := Request{AccountID: "A", Root: "lineage", Use: StepUp, Category: AccountSecurity, Scope: w.y, Action: action, Policy: w.policy,
+		Account: w.facts.Account, RecordsArmed: true, StepUpArmed: true, Now: mfNow,
+		Carried: Assurance{Version: AssuranceVersion, Proofs: []Proof{carried}}}
+	b := Binding{UserID: "A", Root: "lineage", Use: StepUp, Scope: w.y, Category: AccountSecurity, Primary: carried,
+		Step: &StepBinding{Action: action, AccessExpires: mfNow.Add(time.Hour)}}
+	if p := (evaluation{Request: r}).projected(w.link()); p.IdP == nil {
+		t.Fatal("fixture: the link's projection carries no evidence")
+	}
+	svc, err := NewService(NewMemoryStore(credentialtx.SharedMemory()), mfaRing(t, "k1"), Options{Now: func() time.Time { return mfNow }, RecordsArmed: func() bool { return true }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, _ := svc.Answerable(b, r)
+	if !slices.Contains(ids, "L") || !slices.Contains(ids, "T") {
+		t.Fatalf("the ticket accepts %v, want the link (continued by the TOTP) and the TOTP", ids)
+	}
+}

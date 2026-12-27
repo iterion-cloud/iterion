@@ -71,15 +71,19 @@ func (p Policy) idpStands(t IdPTrust, ev IdPEvidence) bool {
 
 // multiFactor reports a link proof the evaluation counts as multi-factor
 // (ADR-191 §2 Rule 8): step-ups armed, a proven link proof carrying
-// evidence, of the account's current proven and usable link credential,
-// whose provider's flag stands for that evidence. It is derived at every
+// evidence of its credential's provider and trust key, of the account's
+// current proven and usable link credential, whose provider's flag stands
+// for that evidence. Every consumer reaches the evidence through it, so a
+// carried proof is held to the same credential terms prepare checks on a
+// verified one. It is derived at every
 // evaluation, never stored: the proof's Level stays aal1.
 func (e evaluation) multiFactor(p Proof) bool {
 	if !e.StepUpArmed || p.Method != KindLink || p.IdP == nil || p.Unproven {
 		return false
 	}
 	c, ok := e.find(p.FactorID)
-	if !ok || c.Method != KindLink || c.Version != p.FactorVersion || c.Unproven || c.Unusable {
+	if !ok || c.Method != KindLink || c.Version != p.FactorVersion || c.Unproven || c.Unusable ||
+		p.IdP.Provider != c.Provider || p.IdP.TrustKey != LinkKey(c.Provider, c.ProviderAnchor) {
 		return false
 	}
 	t, ok := e.Account.IdPTrust[c.ID]
@@ -97,8 +101,8 @@ func (e evaluation) level(p Proof) Level {
 
 // projected is the proof a fresh answer of c would give: c's proof now,
 // and for a link an asserted time and the newest evidence of c the
-// request or the account's hint row holds at c's version (evidenceAfter),
-// marked Projected. A projection never commits, and an evaluation refuses
+// request or the account's hint row holds at c's version (evidenceAfter;
+// a hint only in its minted shape), marked Projected. A projection never commits, and an evaluation refuses
 // projected evidence outside one (Request.projection).
 func (e evaluation) projected(c Credential) Proof {
 	p := c.Proof(e.Now)
@@ -117,7 +121,8 @@ func (e evaluation) projected(c Credential) Proof {
 			consider(q.IdP)
 		}
 	}
-	if hint, ok := e.Account.IdPEvidence[c.ID]; ok && hint.Version == c.Version {
+	// A hint lends only evidence in its minted shape.
+	if hint, ok := e.Account.IdPEvidence[c.ID]; ok && hint.Version == c.Version && hint.Evidence.valid() {
 		consider(&hint.Evidence)
 	}
 	if newest != nil {

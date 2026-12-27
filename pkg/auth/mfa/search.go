@@ -159,17 +159,22 @@ func (ps profiles) find(id string) (Credential, bool) {
 }
 
 // credentialProfile is c's profile in r; awards are the holds of r's
-// policy naming c's ID. The link's provider trust and its hint are read by
-// value: a pointer printed by address would split one profile in two.
+// policy naming c's ID. A link adds what the evaluation reads of its
+// provider trust and the content of its projected evidence (the newest of
+// the request's and the hint's), by value: never a watermark, a first
+// sight, a cursor or a pointer, which no decision reads and which would
+// split one profile into many.
 func credentialProfile(r Request, c Credential, primary string, awards []Award) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%d|%q|%q|%q|%q|%q|%#v|%q|%q|%#v|%#v|%t|%t|%t|%t",
 		c.Version, c.Method, c.Class, c.Algorithm, c.Transport, c.Level, c.Anchors, c.Provider, c.ProviderAnchor,
 		c.AccountCap, c.StandsFor, c.Designated, c.SessionWritten, c.Unproven, c.Unusable)
 	fmt.Fprintf(&b, "|%t|%t|%t", c.ID == "password", c.ID == MailboxID, c.ID == primary)
-	trust, trusted := r.Account.IdPTrust[c.ID]
-	hint, hinted := r.Account.IdPEvidence[c.ID]
-	fmt.Fprintf(&b, "|%t:%#v|%t:%s", trusted, trust, hinted, hintProfile(hint))
+	if c.Method == KindLink {
+		t, trusted := r.Account.IdPTrust[c.ID]
+		fmt.Fprintf(&b, "|%t:%q|%q|%q|%d|%t|%q|%q|%s", trusted, t.Key, t.Issuer, t.Binding, t.Epoch, t.Flagged, t.Family, t.RequiredAMR,
+			evidenceContent(evaluation{Request: r}.projected(c).IdP))
+	}
 	var held []string
 	for _, a := range awards {
 		a.ID = ""
@@ -186,24 +191,21 @@ func credentialProfile(r Request, c Credential, primary string, awards []Award) 
 	return b.String()
 }
 
-// proofValue prints a proof with its evidence by value.
+// proofValue prints a proof with its evidence's content.
 func proofValue(p Proof) string {
 	ev := p.IdP
 	p.IdP = nil
-	return fmt.Sprintf("%#v|%s", p, evidenceValue(ev))
+	return fmt.Sprintf("%#v|%s", p, evidenceContent(ev))
 }
 
-// evidenceValue prints an evidence by value, or "nil".
-func evidenceValue(ev *IdPEvidence) string {
+// evidenceContent prints what a decision reads of an evidence: its
+// content and whether it is projected, never its watermark; "nil" when
+// absent.
+func evidenceContent(ev *IdPEvidence) string {
 	if ev == nil {
 		return "nil"
 	}
-	return fmt.Sprintf("%#v", *ev)
-}
-
-// hintProfile prints a hint row by value.
-func hintProfile(h LinkEvidence) string {
-	return fmt.Sprintf("%d|%s|%#v", h.Version, evidenceValue(&h.Evidence), h.FirstSeen)
+	return fmt.Sprintf("%x|%t", contentKey(*ev), ev.Projected)
 }
 
 // proof is the profile of a proof: its credential's profile and what
@@ -216,7 +218,7 @@ func (ps profiles) proof(p Proof) string {
 		return "unknown|" + proofValue(p)
 	}
 	return fmt.Sprintf("%s|%d|%t|%t|%t|%s", ps.byID[c.ID], p.At.UnixNano(), p.AssertedTime, p.Replaced,
-		c.Version == p.FactorVersion && c.Method == p.Method && p.Anchors.Equal(c.Anchors), evidenceValue(p.IdP))
+		c.Version == p.FactorVersion && c.Method == p.Method && p.Anchors.Equal(c.Anchors), evidenceContent(p.IdP))
 }
 
 // set is the canonical key of a set of proofs: the sorted profiles of its

@@ -52,6 +52,12 @@ func TestIdPEvidenceDerivedAtRead(t *testing.T) {
 		{"W107/BindingMoved", func(e *evaluation, _ *Proof) { setTrust(e, func(lt *IdPTrust) { lt.Binding = "binding-digest-2" }) }},
 		{"IssuerMoved", func(e *evaluation, _ *Proof) { setTrust(e, func(lt *IdPTrust) { lt.Issuer = "https://other.example" }) }},
 		{"OtherKey", func(_ *evaluation, p *Proof) { p.IdP.TrustKey = OrgKey(idpOrg, "q") }},
+		{"OtherProvider", func(_ *evaluation, p *Proof) { p.IdP.Provider = "q" }},
+		{"TrustOfAnotherKey", func(e *evaluation, p *Proof) {
+			// The trust and the evidence agree, the credential's key differs.
+			setTrust(e, func(lt *IdPTrust) { lt.Key = OrgKey(idpOrg, "q") })
+			p.IdP.TrustKey = OrgKey(idpOrg, "q")
+		}},
 		{"W219/DecisionTwoGoogle", func(e *evaluation, p *Proof) {
 			setTrust(e, func(lt *IdPTrust) { lt.Issuer = "https://accounts.google.com" })
 			p.IdP.Issuer = "https://accounts.google.com"

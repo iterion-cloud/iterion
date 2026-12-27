@@ -31,7 +31,10 @@ func (s *Service) SetDeploymentBindings(bindings map[string]idpbind.Binding) {
 func (s *Service) liveConfig(ctx context.Context, key mfa.ProviderKey) (mfa.Live, error) {
 	_, slug, deployment, ok := key.Parse()
 	if !ok {
-		return mfa.Live{}, fmt.Errorf("auth: %q is no provider key", key)
+		// A key that names no provider (an anchor the evidence could not
+		// resolve: a deleted provider, a team without an org) has no live
+		// configuration: its trust never assesses On.
+		return mfa.Live{}, nil
 	}
 	if deployment {
 		if m := s.deploymentBindings.Load(); m != nil {
