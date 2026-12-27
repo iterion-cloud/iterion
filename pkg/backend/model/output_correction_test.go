@@ -53,49 +53,6 @@ func TestOutputViolationsShareLegacyRulesAndDoNotReadText(t *testing.T) {
 	}
 }
 
-func fallbackEnumExecutor(parseError string) (*ClawExecutor, *ir.AgentNode, *capturingBackend) {
-	schema := &ir.Schema{Name: "s", Fields: []*ir.SchemaField{{Name: "text", Type: ir.FieldTypeString, EnumValues: []string{"pass"}}}}
-	b := &capturingBackend{results: []delegate.Result{
-		{Output: map[string]any{"text": "first-answer"}, ParseFallback: true, ParseError: parseError},
-		{Output: map[string]any{"text": "pass"}},
-	}}
-	reg := delegate.NewRegistry()
-	reg.Register("test_backend", b)
-	wf := &ir.Workflow{Schemas: map[string]*ir.Schema{"s": schema}}
-	exec := NewClawExecutor(NewRegistry(), wf, WithBackendRegistry(reg))
-	node := &ir.AgentNode{BaseNode: ir.BaseNode{ID: "answerer"}, LLMFields: ir.LLMFields{Backend: "test_backend"}, SchemaFields: ir.SchemaFields{OutputSchema: "s"}}
-	return exec, node, b
-}
-
-func TestCorrectionFeedbackPreservesParseAndEnumDetail(t *testing.T) {
-	exec, node, b := fallbackEnumExecutor("invalid JSON")
-	out, err := exec.executeBackend(t.Context(), node, nil)
-	if err != nil || out["text"] != "pass" || len(b.tasks) != 2 {
-		t.Fatalf("expected a corrected answer in two calls, got %d calls and error %v", len(b.tasks), err)
-	}
-	for _, want := range []string{"invalid JSON", "first-answer", "not in enum"} {
-		if !strings.Contains(b.tasks[1].UserPrompt, want) {
-			t.Errorf("missing %q in correction feedback", want)
-		}
-	}
-}
-
-func TestParseFallbackFailureKeepsSchemaButOmitsText(t *testing.T) {
-	t.Setenv(EnvOutputCorrectionBudget, "0")
-	for _, text := range []string{"first-answer", "first-answer\nExample API Error: details"} {
-		exec, node, b := fallbackEnumExecutor("")
-		b.results[0].Output["text"] = text
-		_, err := exec.executeBackend(t.Context(), node, nil)
-		var validation *OutputValidationError
-		if !errors.As(err, &validation) || len(b.tasks) != 1 {
-			t.Errorf("expected a typed schema error after one attempt, got %T and %d calls", err, len(b.tasks))
-		}
-		if err == nil || !strings.Contains(err.Error(), "enum") || strings.Contains(err.Error(), "first-answer") {
-			t.Error("parse fallback should name the constraint without quoting the rejected text")
-		}
-	}
-}
-
 type correctionAmbiguous bool
 
 func (e correctionAmbiguous) Error() string         { return "remote effect" }

@@ -8,6 +8,7 @@ import (
 )
 
 func TestPromptInputMissingOnlyAtTheDeclaredRoot(t *testing.T) {
+	t.Parallel()
 	schema := &ir.Schema{Fields: []*ir.SchemaField{{Name: "notes"}, {Name: "meta"}}}
 	var missing []string
 	r := TemplateResolver{
