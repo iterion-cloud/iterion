@@ -311,6 +311,18 @@ it("forgets a pending primary on departure before a challenge arrives", async ()
   expect(!!currentSignIn()).toBe(false);
 });
 
+it.each([
+  { path: "/cli-auth?state=s-1&redirect_uri=http://localhost", label: "Authorize" },
+  { path: "/agora-auth?state=s-1&label=laptop&code_challenge=c&redirect_uri=http://localhost:4000/", label: "Approve" },
+])("carries a client's request across the sign-in, up to $label", async ({ path, label }) => {
+  openPage(path);
+  fireEvent.change(await screen.findByPlaceholderText("Email", {}, { timeout: 6000 }), { target: { value: "u@example.test" } });
+  fireEvent.change(screen.getByPlaceholderText("Password"), { target: { value: "test" } });
+  fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+  expect(await screen.findByRole("button", { name: label }, { timeout: 6000 })).toBeTruthy();
+  expect(location.pathname + location.search).toBe(path);
+});
+
 it("keeps an SSO failure visible over a previous session", async () => {
   signedIn = true;
   openLogin("?sso_error=state_expired");

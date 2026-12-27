@@ -151,8 +151,9 @@ function ScopedPaneReauth() {
 }
 
 // StudioSignIn bounces an anonymous visitor who followed a studio deep link
-// (a run URL out of mail or a pull-request comment) to the sign-in page, with
-// the address they wanted carried in ?next= so the login lands them on it.
+// (a run URL out of mail or a pull-request comment) or a client's approval
+// link to the sign-in page, with the address they wanted carried in ?next= so
+// the login lands them on it.
 // window.location rather than the router's location: `next` travels through
 // the server and comes back as a redirect target, so it has to be the absolute
 // path, pane scope included.
@@ -385,6 +386,11 @@ function AuthGate() {
           <Route path="/auth/reset" component={ResetPassword} />
           <Route path="/auth/email/confirm" component={ConfirmEmail} />
           <Route path="/invitations/accept" component={AcceptInvitation} />
+          {/* A client's request for approval is in the page's query: it
+              crosses the sign-in with its address. The product home below
+              would lose it. */}
+          <Route path="/cli-auth" component={StudioSignIn} />
+          <Route path="/agora-auth" component={StudioSignIn} />
           {/* Self-authenticating config-share editor. Renders shell-less
               (no AppShell/Sidebar/Header) — the visitor is NOT an
               operator, and the token in the URL fragment authenticates
