@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 	"github.com/iterion-cloud/iterion/pkg/llmroute"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
@@ -504,6 +505,36 @@ func scopedTarget(selector string) bool {
 	return err == nil && sel.Class != llmroute.SelectorNode
 }
 
+// BotSelectorHint suggests a spelling only for a literal that misses every
+// bot in the caller's scope. Use the registry's normalization for advice
+// alone. A differently cased id or manifest name can be a real match.
+func BotSelectorHint(sel llmroute.Selector, bots []llmroute.BotIdentity) string {
+	if !sel.HasLiteralBot() {
+		return ""
+	}
+	key := bundle.NormalizeBotName(sel.Bot)
+	var suggestion string
+	for _, bot := range bots {
+		if sel.MatchBot(bot) != llmroute.BotMatchNone {
+			return ""
+		}
+		for _, name := range []string{bot.ID, bot.Name} {
+			if name == "" || bundle.NormalizeBotName(name) != key {
+				continue
+			}
+			// Several forks can share a name. Keep the answer stable even
+			// if the store lists the bots in a different order.
+			if suggestion == "" || name < suggestion {
+				suggestion = name
+			}
+		}
+	}
+	if suggestion == "" {
+		return ""
+	}
+	return fmt.Sprintf("did you mean %q?", suggestion)
+}
+
 // unmatchedPolicyCells lists the policy cells written for bot BY NAME — its
 // id or its manifest name — whose target reaches nothing in wf
 // (model.SelectorReaches): the zero-match warning ADR-132 §2 owes, a typo'd
@@ -541,12 +572,12 @@ func zeroMatchWarning(bot llmroute.BotIdentity, selector string) string {
 	return fmt.Sprintf("routing: override cell %q names bot %s, and its target matches no node, fallbacks: route or supervisor of that bot — the cell pins nothing (a typo, or a site the bot no longer declares)", selector, named)
 }
 
-// unreachedLaunchRowWarnings names each of a launch's own rows whose
+// UnreachedLaunchRowWarnings names each of a launch's own rows whose
 // selector reaches nothing in wf (model.SelectorReaches) — the row is
 // admitted (the grammar holds) and pins no site of the run. A workflow with
 // a subbot node folds the row into every child (FoldForSubbotChild), where
 // it pins a site the child declares; a workflow with none holds a typo.
-func unreachedLaunchRowWarnings(wf *ir.Workflow, rows []ModelOverrideEntry, bot llmroute.BotIdentity) []string {
+func UnreachedLaunchRowWarnings(wf *ir.Workflow, rows []ModelOverrideEntry, bot llmroute.BotIdentity) []string {
 	if wf == nil || len(rows) == 0 {
 		return nil
 	}

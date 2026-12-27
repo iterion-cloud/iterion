@@ -11663,6 +11663,7 @@ export interface components {
             routing_effective?: components["schemas"]["RunLLMRoutePolicy"];
             routing_effective_scope: string;
             stored?: components["schemas"]["PlatformCredentials"];
+            warnings?: string[];
         };
         poolAttachmentRequest: {
             enabled?: boolean;
@@ -11907,6 +11908,7 @@ export interface components {
             /** Format: date-time */
             updated_at?: string;
             updated_by?: string;
+            warnings?: string[];
         };
         runPolicyResolved: {
             human_pause_warm: string;

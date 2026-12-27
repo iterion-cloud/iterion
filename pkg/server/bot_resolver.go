@@ -351,17 +351,7 @@ func (s *Server) resolveBotTier(ctx context.Context, teamID, botID, filePath str
 	// `slug`: rewriting it let a platform entry's canonical name miss the
 	// team row and hijack the team tier — team > platform must hold even
 	// across spellings.
-	platformSlug := slug
-	if s.botSources != nil {
-		if norm := botregistry.NormalizeName(slug); norm != slug {
-			for _, e := range s.platformBotEntries() {
-				if botregistry.NormalizeName(e.Name) == norm {
-					platformSlug = e.Name
-					break
-				}
-			}
-		}
-	}
+	platformSlug := s.platformLookupSlug(slug)
 	if s.botSources != nil {
 		// Only ErrNotFound falls through to the next tier: any other store
 		// error must surface, or a Mongo blip would silently launch the
@@ -399,6 +389,20 @@ func (s *Server) resolveBotTier(ctx context.Context, teamID, botID, filePath str
 		return botTierHit{}, false, err
 	}
 	return botTierHit{origin: "catalog", slug: slug, entry: entry}, true, nil
+}
+
+// platformLookupSlug is the spelling queried in the platform store.
+// A canonical id gets an exact lookup. Other spellings may resolve to a
+// platform override before the catalog can serve its own exact entry.
+func (s *Server) platformLookupSlug(slug string) string {
+	if norm := botregistry.NormalizeName(slug); norm != slug {
+		for _, e := range s.platformBotEntries() {
+			if botregistry.NormalizeName(e.Name) == norm {
+				return e.Name
+			}
+		}
+	}
+	return slug
 }
 
 // loadCatalogManifest reads the manifest beside a catalogue bot's main file,
@@ -669,6 +673,65 @@ func overlayEntriesByName(base, overrides []botregistry.EntryWithSchema) []botre
 		out = append(out, e)
 	}
 	return out
+}
+
+// routingBotIdentities lists the spellings a routing policy can reach.
+// List each team's rows once, without materializing a bundle for every
+// selector. A team slug shadows the lower tiers across
+// spelling variants (teamBotRow). An org can still reach a lower tier if
+// even one of its teams leaves that name unshadowed.
+func (s *Server) routingBotIdentities(ctx context.Context, teamIDs []string) []llmroute.BotIdentity {
+	var bots []llmroute.BotIdentity
+	shadowed := make(map[string]int)
+	if s.botSources != nil {
+		for _, teamID := range teamIDs {
+			rows, err := s.botSources.ListByTenant(store.WithTenant(ctx, teamID), teamID)
+			if err != nil {
+				return nil // an incomplete inventory could miss an exact match
+			}
+			seen := make(map[string]bool)
+			for _, row := range rows {
+				key := botregistry.NormalizeName(row.Slug)
+				if !seen[key] {
+					shadowed[key]++
+					seen[key] = true
+				}
+				bot := launchBot{BotID: row.Slug, Manifest: row.Manifest()}
+				bots = append(bots, bot.botIdentity())
+			}
+		}
+	}
+	entries, err := s.effectiveEntries()
+	if err != nil {
+		return nil
+	}
+	for _, entry := range entries {
+		key := botregistry.NormalizeName(entry.Name)
+		if len(teamIDs) > 0 && shadowed[key] == len(teamIDs) {
+			continue
+		}
+		if platform := s.platformLookupSlug(entry.Name); platform != entry.Name {
+			// The platform serves this spelling. If neither spelling is
+			// canonical, asking for the canonical id may still launch
+			// this catalog bot. Resolve that collision on the same tiers
+			// left after accounting for the teams above.
+			if platform != key {
+				hit, found, err := s.resolveBotTier(ctx, "", key, "")
+				if err != nil {
+					return nil
+				}
+				if found && hit.origin == "catalog" && hit.entry.Name == entry.Name {
+					bots = append(bots, llmroute.BotIdentity{ID: entry.Name})
+				}
+			}
+			continue
+		}
+		// A catalog entry already bears its manifest name. A stored
+		// platform entry bears its slug, like a team fork above.
+		bot := launchBot{BotID: entry.Name, Manifest: s.platformBotManifest(entry.Name)}
+		bots = append(bots, bot.botIdentity())
+	}
+	return bots
 }
 
 // effectiveEntries is effectiveEntriesWithSchema flattened to plain entries.
