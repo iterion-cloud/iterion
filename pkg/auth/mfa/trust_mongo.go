@@ -8,6 +8,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/mongo/readconcern"
 	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
 	"go.mongodb.org/mongo-driver/v2/mongo/writeconcern"
 
@@ -22,7 +23,10 @@ const ProviderTrustCollection = "mfa_provider_trust"
 // transaction; the log is the policy store of the same database.
 type MongoTrustStore struct {
 	records *mongo.Collection
-	log     TrustLog
+	// majority reads the same collection on the primary at read concern
+	// majority: the trust generation's one handle.
+	majority *mongo.Collection
+	log      TrustLog
 }
 
 var _ TrustStore = (*MongoTrustStore)(nil)
@@ -34,7 +38,8 @@ func NewMongoTrustStore(db *mongo.Database, log TrustLog) *MongoTrustStore {
 		panic("mfa: a trust store needs its trust log")
 	}
 	opts := options.Collection().SetReadPreference(readpref.Primary()).SetWriteConcern(writeconcern.Majority())
-	return &MongoTrustStore{records: db.Collection(ProviderTrustCollection, opts), log: log}
+	majority := options.Collection().SetReadPreference(readpref.Primary()).SetReadConcern(readconcern.Majority())
+	return &MongoTrustStore{records: db.Collection(ProviderTrustCollection, opts), majority: db.Collection(ProviderTrustCollection, majority), log: log}
 }
 
 // sameOrMissing matches a counter a slice-1 document may lack: the
@@ -131,6 +136,23 @@ func (s *MongoTrustStore) MaterializeBinding(ctx context.Context, key ProviderKe
 	}
 	written, err := s.write(ctx, prev, true, next, outcomeCause(out), now)
 	return written, out, err
+}
+
+// Generation reads at majority outside any transaction: inside one the
+// driver drops the collection's read concern for the transaction's own.
+func (s *MongoTrustStore) Generation(ctx context.Context, key ProviderKey) (int64, int64, error) {
+	if credentialtx.InTransaction(ctx) {
+		return 0, 0, ErrGenerationInTransaction
+	}
+	var rec struct {
+		Revision int64 `bson:"revision"`
+		Epoch    int64 `bson:"epoch"`
+	}
+	err := s.majority.FindOne(ctx, bson.M{"_id": key}, options.FindOne().SetProjection(bson.M{"revision": 1, "epoch": 1})).Decode(&rec)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return 0, 0, nil
+	}
+	return rec.Revision, rec.Epoch, err
 }
 
 // write is the Mongo twin's one record writer (TestTrustRecordWritesLogged).

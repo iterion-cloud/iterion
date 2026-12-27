@@ -57,13 +57,15 @@ func TestTrustRecordWritesLogged(t *testing.T) {
 		}
 		st := obj.Type().Underlying().(*types.Struct)
 		for i := range st.NumFields() {
-			if st.Field(i).Name() == "records" {
+			// Every handle on the records: the store's and the majority
+			// read's.
+			if name := st.Field(i).Name(); name == "records" || name == "majority" {
 				fields[st.Field(i)] = twin
 			}
 		}
 	}
-	if len(fields) != 2 {
-		t.Fatalf("found %d records fields, want one per twin", len(fields))
+	if len(fields) != 3 {
+		t.Fatalf("found %d records handles, want one per twin and the Mongo majority read", len(fields))
 	}
 	uses, stages := 0, map[string]bool{}
 	for _, f := range p.Files {

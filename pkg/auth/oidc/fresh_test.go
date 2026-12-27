@@ -20,8 +20,8 @@ func TestFreshConnector(t *testing.T) {
 	if at, err := authenticationTime(json.RawMessage("1700000000"), now); err != nil || !at.Equal(now) {
 		t.Fatal("valid signed timestamp rejected")
 	}
-	c := NewGenericConnector("https://issuer.example", "client", "", "", nil)
-	c.docOK, c.discoveredAt, c.doc = true, time.Now(), discoveryDoc{AuthorizeURL: "https://issuer.example/auth?custom=kept&max_age=42&prompt=none"}
+	c := NewGenericConnector("https://issuer.example", "client", "", "", nil, NoDiscoveryObserver)
+	c.docOK, c.docObserved, c.discoveredAt, c.doc = true, true, time.Now(), discoveryDoc{AuthorizeURL: "https://issuer.example/auth?custom=kept&max_age=42&prompt=none"}
 	raw, err := c.AuthorizeFreshURL(t.Context(), "https://app.example/callback", "state", "verifier", 15*time.Minute)
 	if err != nil {
 		t.Fatal("cannot create timed request")

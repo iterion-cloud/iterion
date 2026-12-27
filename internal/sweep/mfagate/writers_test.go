@@ -20,7 +20,7 @@ var protectedStores = map[string]struct{ writes, other string }{
 	"identity.ProvenanceStore":      {"AnnotateMembership AnnotateOrgMembership AnnotateInvitation AnnotateOIDCLink", "MembershipsGrantedBy PendingByInviter"},
 	"auth/mfa.PolicyStore":          {"CommitPolicy FencePolicy SaveTimeline EraseTimeline PurgePolicies", "PolicySnapshot ReadTimeline DueWarnings Sequence"},
 	"auth/mfa.TrustLog":             {"CommitTrustChange", "TrustChanges"},
-	"auth/mfa.TrustStore":           {"EnsureOff Put AdvanceLinkSeq MaterializeBinding", "Get ProviderEverOn"},
+	"auth/mfa.TrustStore":           {"EnsureOff Put AdvanceLinkSeq MaterializeBinding", "Get ProviderEverOn Generation"},
 	"auth/mfa.Store":                {"RemoveFactor RemoveRecovery Invalidate DeleteByUser putFactor putRecovery putFlow consumeFlow putMailed endMailed claimMailedCode", "Factors Recovery Visit getFlow"},
 	"auth/orgsso.Store":             {"Create Update Delete", "Get ListByTenant ListByTenantKind FindGitHubGrantingOrgs GitHubGatingActive MarkUsed"},
 	"auth/orgsso.DomainStore":       {"Create Update Delete", "Get ListByTenant IsVerifiedForTenant TenantsForDomain"},

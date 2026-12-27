@@ -90,6 +90,18 @@ type IDProof struct {
 	AMRMalformed bool
 	ACR          string
 	Key          VerifiedKey
+	// Binding is the provider's binding the exchange observed, its JWKS the
+	// location the token was verified against; zero when no binding can
+	// be made on the issuer.
+	Binding Binding
+	// ExchangeHTTPS says the document the exchange used advertises https
+	// authorization, token and userinfo endpoints. For the authorization
+	// endpoint it is the advertised scheme of the first URL the browser is
+	// sent to, never its journey (A1).
+	ExchangeHTTPS bool
+	// Generation is the trust record's generation read before the token
+	// was verified.
+	Generation TrustGeneration
 }
 
 // Sentinel errors raised by connectors. The HTTP layer maps them.

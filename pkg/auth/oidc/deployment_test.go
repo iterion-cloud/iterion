@@ -12,7 +12,7 @@ func TestDeploymentSlugsCoverRegistry(t *testing.T) {
 	registered := []string{
 		NewGoogleConnector("client", "secret", "Google").Name(),
 		NewGitHubConnector("client", "secret", "GitHub").Name(),
-		NewGenericConnector("https://idp.example", "client", "secret", "SSO", nil).Name(),
+		NewGenericConnector("https://idp.example", "client", "secret", "SSO", nil, NoDiscoveryObserver).Name(),
 	}
 	slices.Sort(registered)
 	if got := DeploymentSlugs(); !slices.Equal(got, registered) {

@@ -879,6 +879,41 @@ func runTrustStore(t *testing.T, p trustPods) {
 		}
 	})
 
+	t.Run("Generation", func(t *testing.T) {
+		t.Run("AbsentIsZero", func(t *testing.T) {
+			rev, epoch, err := p.a.Generation(t.Context(), trustKey(t))
+			if err != nil || rev != 0 || epoch != 0 {
+				t.Fatalf("an absent record's generation: %d %d %v", rev, epoch, err)
+			}
+		})
+		t.Run("ReadsPublished", func(t *testing.T) {
+			key := trustKey(t)
+			flagOn(t, p, key, a, at)
+			got, _ := normalizeWrite(t, p, p.a, key, configLive(configured(issuerB)), at)
+			rev, epoch, err := p.b.Generation(t.Context(), key)
+			if err != nil || rev != got.Revision || epoch != got.Epoch {
+				t.Fatalf("generation %d %d %v, the record is at %d %d", rev, epoch, err, got.Revision, got.Epoch)
+			}
+		})
+		t.Run("InTransactionRefused", func(t *testing.T) {
+			key := trustKey(t)
+			before := flagOn(t, p, key, a, at)
+			err := p.tx.Run(t.Context(), func(tx context.Context) error {
+				if _, _, err := p.a.MaterializeBinding(tx, key, before.Revision, configLive(configured(issuerB)), "", false, at); err != nil {
+					return err
+				}
+				rev, epoch, err := p.b.Generation(tx, key)
+				if !errors.Is(err, ErrGenerationInTransaction) || rev != 0 || epoch != 0 {
+					t.Errorf("a generation read inside a transaction: %d %d %v", rev, epoch, err)
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
+
 	t.Run("TrustChangeLog", func(t *testing.T) {
 		t.Run("Atomic", func(t *testing.T) {
 			key := trustKey(t)

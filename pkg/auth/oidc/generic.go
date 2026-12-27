@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/iterion-cloud/iterion/pkg/auth/idpbind"
 	"github.com/iterion-cloud/iterion/pkg/secure/httpdial"
 )
 
@@ -58,6 +59,18 @@ type GenericConnector struct {
 	doc          discoveryDoc
 	docOK        bool
 	discoveredAt time.Time
+	// docObserved holds when the cached document was observed with a
+	// fence; an unobserved document is fetched again at the next use.
+	docObserved bool
+
+	// observer is told of every discovery; binding is what the
+	// configuration names (bindingErr when no binding can be made on the
+	// issuer, which still signs in but observes nothing).
+	observer   DiscoveryObserver
+	binding    Binding
+	bindingErr error
+	// now is the connector's clock.
+	now func() time.Time
 }
 
 type discoveryDoc struct {
@@ -80,8 +93,8 @@ const maxOIDCBodyBytes = 1 << 20 // 1 MiB
 // "sso" using a plain HTTP client (back-compat: the deployment-global,
 // operator-configured generic provider). Per-org Keycloak rows use
 // NewGenericConnectorWithSlug with an SSRF-guarded client.
-func NewGenericConnector(issuerURL, clientID, clientSecret, display string, scopes []string) *GenericConnector {
-	return NewGenericConnectorWithSlug("sso", issuerURL, clientID, clientSecret, display, scopes, nil, false)
+func NewGenericConnector(issuerURL, clientID, clientSecret, display string, scopes []string, observer DiscoveryObserver) *GenericConnector {
+	return NewGenericConnectorWithSlug("sso", issuerURL, clientID, clientSecret, display, scopes, nil, false, observer)
 }
 
 // NewGenericConnectorWithSlug returns a discovery-based connector under the
@@ -89,26 +102,33 @@ func NewGenericConnector(issuerURL, clientID, clientSecret, display string, scop
 // server passes httpdial.SafeClient(strict, …) for per-org issuers so every
 // dial is SSRF-guarded. strict additionally requires discovered endpoints to
 // be https (the issuer-match check runs regardless of strict).
-func NewGenericConnectorWithSlug(slug, issuerURL, clientID, clientSecret, display string, scopes []string, client *http.Client, strict bool) *GenericConnector {
+//
+// observer is told of every discovery (NoDiscoveryObserver when the process
+// keeps no provider trust records); nil panics.
+func NewGenericConnectorWithSlug(slug, issuerURL, clientID, clientSecret, display string, scopes []string, client *http.Client, strict bool, observer DiscoveryObserver) *GenericConnector {
+	if observer == nil {
+		panic("oidc: a generic connector needs a discovery observer")
+	}
 	if display == "" {
 		display = "SSO"
 	}
 	if len(scopes) == 0 {
 		scopes = []string{"openid", "email", "profile"}
 	}
-	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
-	}
-	return &GenericConnector{
+	c := &GenericConnector{
 		name:         slug,
 		display:      display,
 		issuerURL:    strings.TrimRight(issuerURL, "/"),
 		clientID:     clientID,
 		clientSecret: clientSecret,
 		scopes:       scopes,
-		httpClient:   client,
+		httpClient:   policyClient(client),
 		strict:       strict,
+		observer:     observer,
+		now:          time.Now,
 	}
+	c.binding, c.bindingErr = ConfigBinding(c.issuerURL, clientID)
+	return c
 }
 
 // SafeGenericClient builds the SSRF-guarded HTTP client a per-org connector
@@ -122,12 +142,33 @@ func (c *GenericConnector) Name() string       { return c.name }
 func (c *GenericConnector) Display() string    { return c.display }
 func (c *GenericConnector) SupportsPKCE() bool { return true }
 
-func (c *GenericConnector) discover(ctx context.Context) (discoveryDoc, error) {
+// discover returns the provider's document, fetching it when none is
+// cached, the cached one is older than discoveryTTL or was never observed.
+// A fetch reads the trust fence first (fence, when the caller already
+// read it) and is observed once after validation; a fence or observe
+// failure still serves the sign-in, but the document is cached unobserved.
+func (c *GenericConnector) discover(ctx context.Context, fence *Fence, fenceErr error) (discoveryDoc, error) {
 	c.docMu.Lock()
 	defer c.docMu.Unlock()
-	if c.docOK && time.Since(c.discoveredAt) < discoveryTTL {
+	if c.docOK && c.docObserved && c.now().Sub(c.discoveredAt) < discoveryTTL {
 		return c.doc, nil
 	}
+	if fence == nil {
+		f, err := c.observer.Fence(ctx, c.name)
+		fence, fenceErr = &f, err
+	}
+	doc, err := c.fetchDiscovery(ctx)
+	if err != nil {
+		return discoveryDoc{}, err
+	}
+	c.doc, c.docOK, c.discoveredAt = doc, true, c.now()
+	c.docObserved = fenceErr == nil && c.bindingErr == nil && c.observer.Observe(ctx, *fence, c.observed(doc)) == nil
+	return c.doc, nil
+}
+
+// fetchDiscovery fetches and validates the provider's document, through
+// the transport policy, outside every cache.
+func (c *GenericConnector) fetchDiscovery(ctx context.Context) (discoveryDoc, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.issuerURL+"/.well-known/openid-configuration", nil)
 	if err != nil {
 		return discoveryDoc{}, fmt.Errorf("oidc/generic: build discovery req: %w", err)
@@ -148,10 +189,28 @@ func (c *GenericConnector) discover(ctx context.Context) (discoveryDoc, error) {
 	if err := c.validateDiscovery(doc); err != nil {
 		return discoveryDoc{}, err
 	}
-	c.doc = doc
-	c.docOK = true
-	c.discoveredAt = time.Now()
-	return c.doc, nil
+	return doc, nil
+}
+
+// ObserveFresh fetches the provider's document outside the cache and
+// returns what it observes. It reads no fence, tells no observer and
+// caches nothing: an act that carries it judges it in its own transaction.
+func (c *GenericConnector) ObserveFresh(ctx context.Context) (Observation, error) {
+	if c.bindingErr != nil {
+		return Observation{}, c.bindingErr
+	}
+	doc, err := c.fetchDiscovery(ctx)
+	if err != nil {
+		return Observation{}, err
+	}
+	return c.observed(doc), nil
+}
+
+// Expire drops the cached document, so the next use discovers again.
+func (c *GenericConnector) Expire() {
+	c.docMu.Lock()
+	defer c.docMu.Unlock()
+	c.docOK = false
 }
 
 // validateDiscovery enforces the spec + security checks on a discovery doc:
@@ -179,8 +238,11 @@ func (c *GenericConnector) validateDiscovery(doc discoveryDoc) error {
 	return nil
 }
 
+// AuthorizeURL formats the provider's authorization URL and makes no
+// request to it: the browser's hops from the returned URL are outside the
+// connector's transport policy (A1).
 func (c *GenericConnector) AuthorizeURL(ctx context.Context, redirectURI, state, codeVerifier string) (string, error) {
-	doc, err := c.discover(ctx)
+	doc, err := c.discover(ctx, nil, nil)
 	if err != nil {
 		return "", err
 	}
@@ -252,7 +314,10 @@ func exchangeAuthTime(raw json.RawMessage, now time.Time) (time.Time, error) {
 }
 
 func (c *GenericConnector) ExchangeCode(ctx context.Context, code, redirectURI, codeVerifier string) (ExternalUser, error) {
-	doc, err := c.discover(ctx)
+	// The trust generation is read before anything is verified: the
+	// evidence carries this generation, never a later one.
+	fence, fenceErr := c.observer.Fence(ctx, c.name)
+	doc, err := c.discover(ctx, &fence, fenceErr)
 	if err != nil {
 		return ExternalUser{}, err
 	}
@@ -302,8 +367,10 @@ func (c *GenericConnector) ExchangeCode(ctx context.Context, code, redirectURI, 
 	var proof *IDProof
 	if tok.IDToken != "" && doc.JWKSURL != "" {
 		c.docMu.Lock()
-		if c.jwks == nil {
-			c.jwks = newJWKSCache(doc.JWKSURL, c.httpClient)
+		// A cache follows the document's JWKS location: a re-discovery that
+		// moves it builds a new one.
+		if jwksURL := idpbind.Canonical(doc.JWKSURL); c.jwks == nil || c.jwks.url != jwksURL {
+			c.jwks = newJWKSCache(jwksURL, c.httpClient)
 		}
 		cache := c.jwks
 		c.docMu.Unlock()
@@ -325,7 +392,17 @@ func (c *GenericConnector) ExchangeCode(ctx context.Context, code, redirectURI, 
 		if acrMalformed {
 			amr = nil
 		}
-		proof = &IDProof{Issuer: claims.Issuer, Subject: claims.Subject, AuthTime: authenticated, AMR: amr, AMRMalformed: amrMalformed || acrMalformed, ACR: acr, Key: key}
+		// A verified token's generation cannot be read again afterwards:
+		// without it the exchange fails, retryably.
+		if fenceErr != nil {
+			return ExternalUser{}, fmt.Errorf("oidc/generic: trust generation of %s: %w", c.name, fenceErr)
+		}
+		binding := c.binding
+		if c.bindingErr == nil {
+			binding.JWKS, binding.JWKSObserved = cache.url, true
+		}
+		proof = &IDProof{Issuer: claims.Issuer, Subject: claims.Subject, AuthTime: authenticated, AMR: amr, AMRMalformed: amrMalformed || acrMalformed, ACR: acr, Key: key,
+			Binding: binding, ExchangeHTTPS: advertisedHTTPS(doc), Generation: TrustGeneration{Key: fence.Key, Epoch: fence.Epoch}}
 	} else if c.strict {
 		return ExternalUser{}, fmt.Errorf("oidc/generic: issuer returned no id_token")
 	}

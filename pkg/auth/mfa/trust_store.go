@@ -17,6 +17,11 @@ import (
 // act, never credentialtx.ErrConflict, and the act's transaction aborts.
 var ErrTrustMoved = errors.New("mfa: provider trust record moved")
 
+// ErrGenerationInTransaction refuses a trust generation read inside a
+// credential transaction, which would read the transaction's own snapshot
+// at local read concern instead of the majority's.
+var ErrGenerationInTransaction = errors.New("mfa: the trust generation is read outside a transaction")
+
 // TrustStore holds the provider trust records. Every write that changes a
 // record's eligibility projection appends its TrustChange to the store's
 // TrustLog in the same transaction (TestTrustRecordWritesLogged).
@@ -45,6 +50,10 @@ type TrustStore interface {
 	// (CauseRowAbsent, CauseOrgPurged), the void itself. It never adopts.
 	// Two pods: the loser's compare-and-set misses and writes nothing.
 	MaterializeBinding(ctx context.Context, key ProviderKey, fenceRevision int64, live Live, direct BindingCause, reopened bool, now time.Time) (ProviderTrust, BindingOutcome, error)
+	// Generation reads a record's revision and epoch as a majority holds
+	// them, outside any transaction (ErrGenerationInTransaction); an
+	// absent record reads zero. It never falls back to a weaker read.
+	Generation(ctx context.Context, key ProviderKey) (revision, epoch int64, err error)
 }
 
 // errTrustWriteShape refuses a write whose Voids or Epoch move breaks the
@@ -256,6 +265,21 @@ func (m *MemoryTrustStore) MaterializeBinding(ctx context.Context, key ProviderK
 	}
 	written, err := v.write(ctx, prev, true, next, outcomeCause(out), now)
 	return written, out, err
+}
+
+// Generation reads the published record: outside a transaction the view
+// is the live store.
+func (m *MemoryTrustStore) Generation(ctx context.Context, key ProviderKey) (int64, int64, error) {
+	if credentialtx.InTransaction(ctx) {
+		return 0, 0, ErrGenerationInTransaction
+	}
+	v, unlock, err := m.view(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer unlock()
+	rec := v.records[key]
+	return rec.Revision, rec.Epoch, nil
 }
 
 // write is the memory twin's one record writer (TestTrustRecordWritesLogged).

@@ -184,7 +184,7 @@ func TestGenericConnector_VerifiesIDToken(t *testing.T) {
 	// strict=false + http loopback (strict's https-endpoint check would reject
 	// the test server's http endpoints); id_token verification runs regardless
 	// of strict (verify-if-present).
-	c := NewGenericConnectorWithSlug("oidc-org-x", ts.URL, "client", "secret", "Acme", nil, ts.Client(), false)
+	c := NewGenericConnectorWithSlug("oidc-org-x", ts.URL, "client", "secret", "Acme", nil, ts.Client(), false, NoDiscoveryObserver)
 	ext, err := c.ExchangeCode(context.Background(), "code", "https://app/cb", "verifier")
 	if err != nil {
 		t.Fatalf("ExchangeCode: %v", err)
@@ -233,7 +233,7 @@ func TestGenericConnector_ProofOnlyFromAVerifiedToken(t *testing.T) {
 			ts := httptest.NewServer(mux)
 			defer ts.Close()
 			base = ts.URL
-			c := NewGenericConnectorWithSlug("oidc-org-x", ts.URL, "client", "secret", "Acme", nil, ts.Client(), false)
+			c := NewGenericConnectorWithSlug("oidc-org-x", ts.URL, "client", "secret", "Acme", nil, ts.Client(), false, NoDiscoveryObserver)
 			ext, err := c.ExchangeCode(context.Background(), "code", "https://app/cb", "verifier")
 			if err != nil {
 				t.Fatalf("ExchangeCode: %v", err)
@@ -277,7 +277,7 @@ func TestGenericConnector_StrictRequiresIDToken(t *testing.T) {
 	ts := httptest.NewTLSServer(mux)
 	defer ts.Close()
 	base = ts.URL
-	c := NewGenericConnectorWithSlug("oidc-org-x", ts.URL, "client", "secret", "Acme", nil, ts.Client(), true)
+	c := NewGenericConnectorWithSlug("oidc-org-x", ts.URL, "client", "secret", "Acme", nil, ts.Client(), true, NoDiscoveryObserver)
 	if _, err := c.ExchangeCode(context.Background(), "code", "https://app/cb", "v"); err == nil {
 		t.Fatal("expected strict connector to reject a response with no id_token")
 	} else if !strings.Contains(err.Error(), "no id_token") {

@@ -1,0 +1,384 @@
+package mfagate
+
+import (
+	"fmt"
+	"go/ast"
+	"go/types"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/iterion-cloud/iterion/internal/modtypes"
+)
+
+const oidcPackage = auth + "/oidc"
+
+// fenceFieldReaders are the functions allowed to read each field of the
+// trust generation a connector carries (G-I2): a fence's revision guards
+// only an observation's compare-and-set, its epoch and key label only the
+// exchange's proof, and a proof's generation is read only where link
+// evidence is minted. No act fences itself with a connector's fence.
+var fenceFieldReaders = map[string][]string{
+	"oidc.Fence.Revision":        {"auth.Service.observeRecord"},
+	"oidc.Fence.Epoch":           {"oidc.GenericConnector.ExchangeCode"},
+	"oidc.Fence.Key":             {"oidc.GenericConnector.ExchangeCode", "auth.Service.ObserveDiscovery"},
+	"oidc.TrustGeneration.Key":   {"auth.Service.linkProof"},
+	"oidc.TrustGeneration.Epoch": {"auth.Service.linkProof"},
+}
+
+// fenceFieldViolations lists the reads of a fence or trust generation
+// field outside fenceFieldReaders, by the type of each selector. An
+// assignment's target is a write, not a read.
+func fenceFieldViolations(p *modtypes.Package) []string {
+	var out []string
+	for i, f := range p.Files {
+		for _, d := range f.Decls {
+			fn, ok := d.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			name := p.Name + "." + fn.Name.Name
+			if r := receiverName(fn); r != "" {
+				name = p.Name + "." + r + "." + fn.Name.Name
+			}
+			written := map[ast.Expr]bool{}
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				if as, ok := n.(*ast.AssignStmt); ok {
+					for _, lhs := range as.Lhs {
+						written[lhs] = true
+					}
+				}
+				sel, ok := n.(*ast.SelectorExpr)
+				if !ok || written[sel] {
+					return true
+				}
+				s := p.Info.Selections[sel]
+				if s == nil || s.Kind() != types.FieldVal {
+					return true
+				}
+				recv := s.Recv()
+				if ptr, ok := recv.(*types.Pointer); ok {
+					recv = ptr.Elem()
+				}
+				named, ok := types.Unalias(recv).(*types.Named)
+				if !ok || named.Obj().Pkg() == nil || named.Obj().Pkg().Path() != oidcPackage {
+					return true
+				}
+				key := "oidc." + named.Obj().Name() + "." + s.Obj().Name()
+				if allowed, tracked := fenceFieldReaders[key]; tracked && !slices.Contains(allowed, name) {
+					out = append(out, fmt.Sprintf("%s: %s reads %s", p.FileRels[i], name, key))
+				}
+				return true
+			})
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// TestTrustFenceConsumers: a connector's fence flows only to an
+// observation's compare-and-set and to the proof's generation (G-I2).
+func TestTrustFenceConsumers(t *testing.T) {
+	m := load(t)
+	for _, p := range m.Packages {
+		for _, v := range fenceFieldViolations(p) {
+			t.Error(v)
+		}
+	}
+	if o := m.Package(oidcPackage); o != nil {
+		for _, typ := range []string{"Fence", "TrustGeneration"} {
+			obj := o.Types.Scope().Lookup(typ)
+			if obj == nil {
+				t.Fatalf("oidc.%s is gone: the census guards nothing", typ)
+			}
+			st, ok := obj.Type().Underlying().(*types.Struct)
+			if !ok {
+				t.Fatalf("oidc.%s is no struct", typ)
+			}
+			for i := range st.NumFields() {
+				key := "oidc." + typ + "." + st.Field(i).Name()
+				if _, ok := fenceFieldReaders[key]; !ok {
+					t.Errorf("%s has no reader list: a field added to the fence is confined like the others", key)
+				}
+			}
+		}
+	}
+	t.Run("SelfCheck/ActReadsFenceRevision", func(t *testing.T) {
+		fixture, err := m.CheckSource(authPackage, "fixture.go", `package auth
+import "github.com/iterion-cloud/iterion/pkg/auth/oidc"
+type Service struct{}
+func (s *Service) fenceActTrust(f oidc.Fence) int64 { return f.Revision }
+func (s *Service) observeRecord(f oidc.Fence) int64 { return f.Revision }
+func build(rev int64) oidc.Fence { var f oidc.Fence; f.Revision = rev; return f }
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := strings.Join(fenceFieldViolations(fixture), "\n")
+		if got != "fixture.go: auth.Service.fenceActTrust reads oidc.Fence.Revision" {
+			t.Fatalf("census answered:\n%s\nwant only the act's read of the fence revision", got)
+		}
+	})
+}
+
+// generationHandleViolations judges the Mongo trust store's generation
+// read (G-I1): Generation reads only through the majority field, which
+// one constructor assigns once from a collection built at read
+// preference primary and read concern majority, and no other method reads.
+func generationHandleViolations(p *modtypes.Package) []string {
+	var out []string
+	const store = "MongoTrustStore"
+	isStoreField := func(sel *ast.SelectorExpr) (string, bool) {
+		s := p.Info.Selections[sel]
+		if s == nil {
+			return "", false
+		}
+		recv := s.Recv()
+		if ptr, ok := recv.(*types.Pointer); ok {
+			recv = ptr.Elem()
+		}
+		named, ok := types.Unalias(recv).(*types.Named)
+		if !ok || named.Obj().Name() != store || named.Obj().Pkg() != p.Types {
+			return "", false
+		}
+		return s.Obj().Name(), true
+	}
+	assigned := 0
+	sawGeneration := false
+	for i, f := range p.Files {
+		for _, d := range f.Decls {
+			fn, ok := d.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			generation := receiverName(fn) == store && fn.Name.Name == "Generation"
+			sawGeneration = sawGeneration || generation
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				switch n := n.(type) {
+				case *ast.SelectorExpr:
+					field, ok := isStoreField(n)
+					switch {
+					case !ok:
+					case generation && field != "majority":
+						out = append(out, fmt.Sprintf("%s: %s.Generation reads %s, not the majority handle", p.FileRels[i], store, field))
+					case !generation && field == "majority":
+						out = append(out, fmt.Sprintf("%s: %s reads the majority handle", p.FileRels[i], fn.Name.Name))
+					}
+				case *ast.CompositeLit:
+					if typeName(p.Info.TypeOf(n)) != p.ImportPath+"."+store {
+						return true
+					}
+					for _, e := range n.Elts {
+						kv, ok := e.(*ast.KeyValueExpr)
+						if id, isID := kv.Key.(*ast.Ident); !ok || !isID || id.Name != "majority" {
+							continue
+						}
+						assigned++
+						if !majorityCollection(p.Info, fn.Body, kv.Value) {
+							out = append(out, fmt.Sprintf("%s: %s assigns the majority handle from a collection not built at primary and majority", p.FileRels[i], fn.Name.Name))
+						}
+					}
+				}
+				return true
+			})
+		}
+	}
+	if !sawGeneration {
+		out = append(out, store+".Generation is gone")
+	}
+	if assigned != 1 {
+		out = append(out, fmt.Sprintf("the majority handle is assigned %d times, want once", assigned))
+	}
+	slices.Sort(out)
+	return out
+}
+
+// majorityCollection reports whether value is db.Collection(name, opts)
+// with opts, inline or a variable of body, a chain that sets read
+// preference primary and read concern majority and nothing else.
+func majorityCollection(info *types.Info, body *ast.BlockStmt, value ast.Expr) bool {
+	call, ok := value.(*ast.CallExpr)
+	if !ok || len(call.Args) != 2 {
+		return false
+	}
+	if fn := callee(info, call.Fun); fn == nil || fn.Name() != "Collection" {
+		return false
+	}
+	opts := call.Args[1]
+	if id, ok := opts.(*ast.Ident); ok {
+		opts = nil
+		def := info.Uses[id]
+		ast.Inspect(body, func(n ast.Node) bool {
+			as, ok := n.(*ast.AssignStmt)
+			if !ok || len(as.Lhs) != len(as.Rhs) {
+				return true
+			}
+			for j, lhs := range as.Lhs {
+				if l, ok := lhs.(*ast.Ident); ok && info.Defs[l] == def && def != nil {
+					opts = as.Rhs[j]
+				}
+			}
+			return true
+		})
+		if opts == nil {
+			return false
+		}
+	}
+	setters := map[string]string{}
+	for e := opts; ; {
+		c, ok := e.(*ast.CallExpr)
+		if !ok {
+			return false
+		}
+		sel, ok := c.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return false
+		}
+		if sel.Sel.Name == "Collection" {
+			break
+		}
+		if len(c.Args) != 1 {
+			return false
+		}
+		arg, ok := c.Args[0].(*ast.CallExpr)
+		if !ok {
+			return false
+		}
+		fn := callee(info, arg.Fun)
+		if fn == nil || fn.Pkg() == nil {
+			return false
+		}
+		setters[sel.Sel.Name] = fn.Pkg().Name() + "." + fn.Name()
+		e = sel.X
+	}
+	return len(setters) == 2 && setters["SetReadPreference"] == "readpref.Primary" && setters["SetReadConcern"] == "readconcern.Majority"
+}
+
+// generationCallers are the only callers of a trust store's Generation:
+// the connector fence's bounded read (G-I1).
+var generationCallers = []string{"auth.Service.TrustFence"}
+
+// generationCallViolations lists the calls of a trust store's Generation
+// outside generationCallers.
+func generationCallViolations(p *modtypes.Package) []string {
+	var out []string
+	for i, f := range p.Files {
+		for _, d := range f.Decls {
+			fn, ok := d.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			name := p.Name + "." + fn.Name.Name
+			if r := receiverName(fn); r != "" {
+				name = p.Name + "." + r + "." + fn.Name.Name
+			}
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				sel, ok := n.(*ast.SelectorExpr)
+				if !ok || sel.Sel.Name != "Generation" {
+					return true
+				}
+				s := p.Info.Selections[sel]
+				if s == nil || s.Kind() != types.MethodVal || s.Obj().Pkg() == nil || s.Obj().Pkg().Path() != mfa {
+					return true
+				}
+				if !slices.Contains(generationCallers, name) {
+					out = append(out, fmt.Sprintf("%s: %s reads a trust generation", p.FileRels[i], name))
+				}
+				return true
+			})
+		}
+	}
+	return out
+}
+
+// TestTrustGenerationMajorityHandle: the trust generation is read through
+// one handle at majority on the primary, with no other read in its place,
+// and only by the connector fence (G-I1). A shape guard: the conformance
+// and the PSA witnesses prove the behaviour.
+func TestTrustGenerationMajorityHandle(t *testing.T) {
+	m := load(t)
+	p := m.Package(mfa)
+	if p == nil {
+		t.Fatal("no pkg/auth/mfa")
+	}
+	for _, v := range generationHandleViolations(p) {
+		t.Error(v)
+	}
+	for _, pkg := range m.Packages {
+		if pkg.ImportPath == mfa {
+			continue
+		}
+		for _, v := range generationCallViolations(pkg) {
+			t.Error(v)
+		}
+	}
+	const fixtureHead = `package mfa
+import (
+	"context"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/mongo/readconcern"
+	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
+)
+type MongoTrustStore struct{ records, majority *mongo.Collection }
+`
+	cases := map[string]struct{ src, want string }{
+		"LocalFallback": {`
+func New(db *mongo.Database) *MongoTrustStore {
+	majority := options.Collection().SetReadPreference(readpref.Primary()).SetReadConcern(readconcern.Majority())
+	return &MongoTrustStore{records: db.Collection("t"), majority: db.Collection("t", majority)}
+}
+func (s *MongoTrustStore) Generation(ctx context.Context) error {
+	if err := s.majority.FindOne(ctx, bson.M{}).Err(); err != nil {
+		return s.records.FindOne(ctx, bson.M{}).Err()
+	}
+	return nil
+}
+`, "MongoTrustStore.Generation reads records, not the majority handle"},
+		"LocalHandle": {`
+func New(db *mongo.Database) *MongoTrustStore {
+	majority := options.Collection().SetReadPreference(readpref.Primary()).SetReadConcern(readconcern.Local())
+	return &MongoTrustStore{majority: db.Collection("t", majority)}
+}
+func (s *MongoTrustStore) Generation(ctx context.Context) error { return s.majority.FindOne(ctx, bson.M{}).Err() }
+`, "New assigns the majority handle from a collection not built at primary and majority"},
+		"OtherReader": {`
+func New(db *mongo.Database) *MongoTrustStore {
+	return &MongoTrustStore{majority: db.Collection("t", options.Collection().SetReadPreference(readpref.Primary()).SetReadConcern(readconcern.Majority()))}
+}
+func (s *MongoTrustStore) Generation(ctx context.Context) error { return s.majority.FindOne(ctx, bson.M{}).Err() }
+func (s *MongoTrustStore) Get(ctx context.Context) error { return s.majority.FindOne(ctx, bson.M{}).Err() }
+`, "Get reads the majority handle"},
+	}
+	for name, tc := range cases {
+		t.Run("SelfCheck/"+name, func(t *testing.T) {
+			fixture, err := m.CheckSource(mfa, "fixture.go", fixtureHead+tc.src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := strings.Join(generationHandleViolations(fixture), "\n")
+			if got != "fixture.go: "+tc.want {
+				t.Fatalf("census answered:\n%s\nwant fixture.go: %s", got, tc.want)
+			}
+		})
+	}
+	t.Run("SelfCheck/StrayCaller", func(t *testing.T) {
+		fixture, err := m.CheckSource(authPackage, "fixture.go", `package auth
+import (
+	"context"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
+)
+type Service struct{ trust mfa.TrustStore }
+func (s *Service) TrustFence(ctx context.Context) { s.trust.Generation(ctx, "k") }
+func (s *Service) admit(ctx context.Context) { s.trust.Generation(ctx, "k") }
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := strings.Join(generationCallViolations(fixture), "\n")
+		if got != "fixture.go: auth.Service.admit reads a trust generation" {
+			t.Fatalf("census answered:\n%s\nwant only the stray caller", got)
+		}
+	})
+}

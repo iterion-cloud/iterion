@@ -369,6 +369,12 @@ func decideObserve(prev ProviderTrust, live Live, reopened bool) BindingOutcome 
 	return BindingOutcome{}
 }
 
+// ObserveOutcome is the outcome an observation of live writes on prev: an
+// observer's pre-check, which opens no transaction when it is Unchanged.
+func ObserveOutcome(prev ProviderTrust, live Live, reopened bool) BindingOutcome {
+	return decideObserve(prev, live, reopened)
+}
+
 // directOutcome is a purge's or an absent row's void, applied without an
 // observation: Void if the flag stood, Rebind if settings stand.
 func directOutcome(prev ProviderTrust, cause BindingCause) BindingOutcome {

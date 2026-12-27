@@ -736,7 +736,9 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		}, logger)
 	}
 
-	registry := buildOIDCRegistry(cfg)
+	trustAudit := trustAuditSink(stores.audit, logger)
+	registry := buildOIDCRegistry(cfg, server.DeploymentTrustObserver(authStack.authSvc, "sso", trustAudit, trustObserverFailures(mreg.IdPTrustObservationFailuresTotal, logger)))
+	bootIdPTrust(rootCtx, cfg, authStack.authSvc, trustAudit, mreg.AuthTrustVoidWriteFailuresTotal, logger)
 
 	if disableAuth {
 		logger.Warn("server: ITERION_DISABLE_AUTH set — /api/* endpoints are unauthenticated; do not expose the server publicly")
@@ -2340,8 +2342,9 @@ func buildMailer(logger *iterlog.Logger) (mail.Mailer, error) {
 }
 
 // buildOIDCRegistry wires the enabled OIDC connectors (Google, GitHub,
-// generic) into a fresh registry.
-func buildOIDCRegistry(cfg iterconfig.Config) *oidc.Registry {
+// generic) into a fresh registry. The generic connector tells ssoObserver
+// of each discovery it makes.
+func buildOIDCRegistry(cfg iterconfig.Config, ssoObserver oidc.DiscoveryObserver) *oidc.Registry {
 	registry := oidc.NewRegistry()
 	if cfg.Auth.OIDC.Google.Enabled {
 		registry.Register(oidc.NewGoogleConnector(cfg.Auth.OIDC.Google.ClientID, cfg.Auth.OIDC.Google.ClientSecret, cfg.Auth.OIDC.Google.DisplayName))
@@ -2350,7 +2353,7 @@ func buildOIDCRegistry(cfg iterconfig.Config) *oidc.Registry {
 		registry.Register(oidc.NewGitHubConnector(cfg.Auth.OIDC.GitHub.ClientID, cfg.Auth.OIDC.GitHub.ClientSecret, cfg.Auth.OIDC.GitHub.DisplayName))
 	}
 	if cfg.Auth.OIDC.Generic.Enabled {
-		registry.Register(oidc.NewGenericConnector(cfg.Auth.OIDC.Generic.IssuerURL, cfg.Auth.OIDC.Generic.ClientID, cfg.Auth.OIDC.Generic.ClientSecret, cfg.Auth.OIDC.Generic.DisplayName, cfg.Auth.OIDC.Generic.Scopes))
+		registry.Register(oidc.NewGenericConnector(cfg.Auth.OIDC.Generic.IssuerURL, cfg.Auth.OIDC.Generic.ClientID, cfg.Auth.OIDC.Generic.ClientSecret, cfg.Auth.OIDC.Generic.DisplayName, cfg.Auth.OIDC.Generic.Scopes, ssoObserver))
 	}
 	return registry
 }
