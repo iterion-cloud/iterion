@@ -209,7 +209,12 @@ func TestMigrateEpochListsTheConfiguredBucket(t *testing.T) {
 // configuration: the queue's readers and the bucket's lister, once each,
 // each in a statement of its own body, unconditional, that comes before
 // the first statement calling the runner, so every census, apply and resume
-// it drives reads the handles bound.
+// it drives reads the handles bound. Nothing undoes a binding before the
+// runner reads it: runMigrateEpoch uses cfg, handles and runner exactly as
+// listed, so a rebinding (Handles.WithBucket, WithoutBucket, WithQueue), a
+// reassignment, a field written or a hand-off to another function is a use
+// the list lacks; and migrateEpochRunner uses its handles only as the
+// runner's Handles.
 func TestRunMigrateEpochBindsTheQueueAndTheBucketFromTheConfiguration(t *testing.T) {
 	src, err := os.ReadFile("migrate_epoch.go")
 	if err != nil {
@@ -220,38 +225,43 @@ func TestRunMigrateEpochBindsTheQueueAndTheBucketFromTheConfiguration(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
+	bodies := map[string]*ast.BlockStmt{}
+	for _, d := range file.Decls {
+		if fd, ok := d.(*ast.FuncDecl); ok && fd.Recv == nil && fd.Body != nil {
+			bodies[fd.Name.Name] = fd.Body
+		}
+	}
+	for _, name := range []string{"runMigrateEpoch", "migrateEpochRunner"} {
+		if bodies[name] == nil {
+			t.Fatalf("migrate_epoch.go declares no function %s", name)
+		}
+	}
 	calls := map[string]int{}
 	// at is the index, in runMigrateEpoch's body, of the statement each
 	// binder call is, or -1 for a call nested in another statement.
 	at := map[string]int{}
 	firstRun := -1
-	for _, d := range file.Decls {
-		fd, ok := d.(*ast.FuncDecl)
-		if !ok || fd.Name.Name != "runMigrateEpoch" || fd.Body == nil {
-			continue
-		}
-		for i, stmt := range fd.Body.List {
-			ast.Inspect(stmt, func(n ast.Node) bool {
-				call, ok := n.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				if sel, ok := call.Fun.(*ast.SelectorExpr); ok && firstRun < 0 {
-					if recv, ok := sel.X.(*ast.Ident); ok && recv.Name == "runner" {
-						firstRun = i
-					}
-				}
-				if name := types.ExprString(call.Fun); strings.HasPrefix(name, "bindMigrateEpoch") {
-					key := types.ExprString(call)
-					calls[key]++
-					at[key] = -1
-					if as, ok := stmt.(*ast.AssignStmt); ok && len(as.Rhs) == 1 && as.Rhs[0] == call {
-						at[key] = i
-					}
-				}
+	for i, stmt := range bodies["runMigrateEpoch"].List {
+		ast.Inspect(stmt, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
 				return true
-			})
-		}
+			}
+			if sel, ok := call.Fun.(*ast.SelectorExpr); ok && firstRun < 0 {
+				if recv, ok := sel.X.(*ast.Ident); ok && recv.Name == "runner" {
+					firstRun = i
+				}
+			}
+			if name := types.ExprString(call.Fun); strings.HasPrefix(name, "bindMigrateEpoch") {
+				key := types.ExprString(call)
+				calls[key]++
+				at[key] = -1
+				if as, ok := stmt.(*ast.AssignStmt); ok && len(as.Rhs) == 1 && as.Rhs[0] == call {
+					at[key] = i
+				}
+			}
+			return true
+		})
 	}
 	want := map[string]int{
 		"bindMigrateEpochQueue(ctx, mode, handles, steps, natsMigrateEpochQueue(natsConfig(cfg, nil)))": 1,
@@ -276,6 +286,115 @@ func TestRunMigrateEpochBindsTheQueueAndTheBucketFromTheConfiguration(t *testing
 			t.Fatalf("runMigrateEpoch makes %s at statement %d, at or after statement %d, the first to call the runner: the census, apply or resume reads handles it binds too late", call, at[call], firstRun)
 		}
 	}
+	uses := map[string]int{
+		"cfg := iterconfig.Load":            1,
+		"applyMajorityTimeouts(cfg)":        1,
+		"openMigrateEpochTarget(cfg)":       1,
+		"handles := openMigrateEpochTarget": 1,
+		"bindMigrateEpochQueue(handles)":    1,
+		"natsConfig(cfg)":                   1,
+		"bindMigrateEpochBucket(handles)":   1,
+		"s3MigrateEpochBucket(cfg.S3)":      1,
+		"runner := migrateEpochRunner":      1,
+		"migrateEpochRunner(handles)":       1,
+		"runner.Census":                     1,
+		"runner.CensusItems":                1,
+		"runner.Apply":                      2,
+		"runner.Verify":                     1,
+		"runner.Abort":                      1,
+		"handles.Backend":                   1,
+		"handles.Location":                  1,
+		"runner.Unknown":                    1,
+	}
+	if d := usesDiff(identUses(bodies["runMigrateEpoch"], "cfg", "handles", "runner"), uses); d != "" {
+		t.Fatalf("runMigrateEpoch: %s: a use the list lacks can rebind, replace or reconfigure what the binders bound before the census, apply or resume reads it", d)
+	}
+	if d := usesDiff(identUses(bodies["migrateEpochRunner"], "handles"), map[string]int{"Handles: handles": 1}); d != "" {
+		t.Fatalf("migrateEpochRunner: %s: the runner reads handles other than those the binders bound", d)
+	}
+}
+
+// identUses counts the uses in body of the identifiers names, each described
+// by describeUse; a selector's field or method name is not a use.
+func identUses(body *ast.BlockStmt, names ...string) map[string]int {
+	uses := map[string]int{}
+	var path []ast.Node
+	ast.Inspect(body, func(n ast.Node) bool {
+		if n == nil {
+			path = path[:len(path)-1]
+			return false
+		}
+		if id, ok := n.(*ast.Ident); ok && slices.Contains(names, id.Name) {
+			if sel, ok := path[len(path)-1].(*ast.SelectorExpr); !ok || sel.Sel != id {
+				uses[describeUse(id, path)]++
+			}
+		}
+		path = append(path, n)
+		return true
+	})
+	return uses
+}
+
+// describeUse names the use of id under path, its ancestors outermost
+// first, by the innermost of: the method it calls ("runner.Census"), the
+// call it is an argument of ("bindMigrateEpochBucket(handles)"), the field
+// it is the value of ("Handles: handles"), the assignment it is a target of
+// ("handles := openMigrateEpochTarget", "cfg.S3 = iterconfig.S3Config{}")
+// or is assigned by ("h := handles"), or else the statement it sits in.
+func describeUse(id *ast.Ident, path []ast.Node) string {
+	var child ast.Node = id
+	for i := len(path) - 1; i >= 0; i-- {
+		switch p := path[i].(type) {
+		case *ast.CallExpr:
+			if child == p.Fun {
+				return types.ExprString(p.Fun)
+			}
+			return types.ExprString(p.Fun) + "(" + types.ExprString(child.(ast.Expr)) + ")"
+		case *ast.KeyValueExpr:
+			return types.ExprString(p.Key) + ": " + types.ExprString(p.Value)
+		case *ast.AssignStmt:
+			if j := slices.Index(p.Lhs, child.(ast.Expr)); j >= 0 {
+				rhs := p.Rhs[0]
+				if len(p.Rhs) == len(p.Lhs) {
+					rhs = p.Rhs[j]
+				}
+				by := types.ExprString(rhs)
+				if call, ok := rhs.(*ast.CallExpr); ok {
+					by = types.ExprString(call.Fun)
+				}
+				return types.ExprString(p.Lhs[j]) + " " + p.Tok.String() + " " + by
+			}
+			lhs := make([]string, len(p.Lhs))
+			for j, l := range p.Lhs {
+				lhs[j] = types.ExprString(l)
+			}
+			return strings.Join(lhs, ", ") + " " + p.Tok.String() + " " + types.ExprString(child.(ast.Expr))
+		case ast.Stmt:
+			if e, ok := child.(ast.Expr); ok {
+				return fmt.Sprintf("%T holding %s", p, types.ExprString(e))
+			}
+			return fmt.Sprintf("%T holding %s", p, id.Name)
+		}
+		child = path[i]
+	}
+	return "outside any statement: " + id.Name
+}
+
+// usesDiff lists, sorted, every use whose count in got differs from want's.
+func usesDiff(got, want map[string]int) string {
+	var out []string
+	for use := range got {
+		if got[use] != want[use] {
+			out = append(out, fmt.Sprintf("%q used %d time(s), want %d", use, got[use], want[use]))
+		}
+	}
+	for use := range want {
+		if _, ok := got[use]; !ok {
+			out = append(out, fmt.Sprintf("%q used 0 time(s), want %d", use, want[use]))
+		}
+	}
+	slices.Sort(out)
+	return strings.Join(out, "; ")
 }
 
 // The cloud binding hands the census and the apply the bucket's listing
