@@ -1730,7 +1730,13 @@ route the allowlist keeps, the model from a step, a cell or the bot — and
 judges it with dispatch's own gateway rule (`GatewayCrossingRefusal`): a
 gateway route on a literal non-claw backend (the node's own `backend: claude_code` included), a vendor
 hint beside a gateway model, the gateway hint beside a model that is not a
-gateway route. When a cell or a launch row wrote one of the fields that
+gateway route. An agent or judge left without a model after composition
+cannot use the gateway hint alone. Claw's detector has no default gateway
+ID. Pin `openai_compatible/<gateway model id>` on the node or on the
+provider step. An LLM router can also take its model from the runner's
+`ITERION_DEFAULT_SUPERVISOR_MODEL`.
+
+When a cell or a launch row wrote one of the fields that
 refusal reads, the launch refuses it, naming each field and where it came from — a
 launch row by its selector, a cell by the selector its level wrote (bot part
 included) and that level (`written at level "team"`; an integration's cell
@@ -1742,8 +1748,15 @@ to change is one the bot wrote, what the cell can pin instead: `"backend":
 it) beside a vendor hint the bot wrote next to the cell's gateway model — in
 a cell on the route (`<bot>/<node>#<route>`) when the hint is a route's own
 and the model came from a node cell; the integration's write screen warns
-instead. A field a slot dial decides is
-the runner's: the launch reads the dial's default and warns — unless
+instead. The gateway check skips a fallback when the launch can tell
+that its `when:` condition is false. A provider dial can supply a whole
+chain, including steps with their own models. Complete steps before
+the dial are fixed. For the rest, the preview and launch apply the
+provider allowlist to the default chain and warn about a crossing there.
+The runner makes the final decision on the expanded chain. A warning
+based on a workflow variable names the reference and omits its value.
+Presets and topology settings can still change that value after this check.
+For a model dial the launch also warns on the default, unless
 dispatch refuses the element whatever a model dial expands to, a gateway
 route and any other model alike (the gateway hint a cell pins on a literal
 `claude_code` node), which the launch refuses. A crossing the

@@ -52,11 +52,15 @@ func (f composedPairFinding) subject() string {
 // read the same refusal, whichever map iteration found it first. wf is the
 // workflow as the run dispatches it (withRunDefaultBackend); runBackend
 // names the run-level backend that replaced its default, "" for none; bot
-// is the launch's bot and pol its resolved policy, whose provider allowlist
+// is the launch's bot and spec carries the vars for conditional routes
+// and the resolved policy, whose provider allowlist
 // dispatch drops by — so an allowlist alone, no entry folded, still has the
 // elements it makes dispatch build judged.
-func composedPairFindings(wf *ir.Workflow, folded []sourcedOverrideEntry, runBackend string, bot llmroute.BotIdentity, pol *store.RunLLMRoutePolicy) []composedPairFinding {
-	allowlist := launchGatewayAllowlist(pol)
+func composedPairFindings(wf *ir.Workflow, folded []sourcedOverrideEntry, runBackend string, bot llmroute.BotIdentity, spec *LaunchSpec) []composedPairFinding {
+	if spec == nil {
+		spec = &LaunchSpec{}
+	}
+	allowlist := launchGatewayAllowlist(spec.LLMRoutePolicy)
 	if wf == nil || (len(folded) == 0 && allowlist.set == nil) {
 		return nil
 	}
@@ -77,7 +81,8 @@ func composedPairFindings(wf *ir.Workflow, folded []sourcedOverrideEntry, runBac
 		}
 		findings = append(findings, routePairFindings(wf.Nodes[id], overrides, res.Backend, src.Backend, folded)...)
 	}
-	return append(findings, gatewayCrossingFindings(wf, overrides, folded, runBackend, bot, allowlist)...)
+	view := model.RouteViewForLaunch(wf, overrides, nil, spec.Vars, spec.TrustedVarNames)
+	return append(findings, gatewayCrossingFindings(view, folded, runBackend, bot, allowlist)...)
 }
 
 // overrideSiteNodeIDs is, sorted, every node whose LLM call a launch
@@ -199,7 +204,7 @@ func foldedEntryOrigin(folded []sourcedOverrideEntry, src model.FieldSource, val
 // composedPairWarnings renders the findings as the write-surface screen's
 // WARNING lines (C1xx posture): the launch refusal stays the gate.
 func composedPairWarnings(wf *ir.Workflow, folded []sourcedOverrideEntry, bot llmroute.BotIdentity, pol *store.RunLLMRoutePolicy) []string {
-	findings := composedPairFindings(wf, folded, "", bot, pol)
+	findings := composedPairFindings(wf, folded, "", bot, &LaunchSpec{LLMRoutePolicy: pol})
 	if len(findings) == 0 {
 		return nil
 	}
@@ -215,7 +220,7 @@ func composedPairWarnings(wf *ir.Workflow, folded []sourcedOverrideEntry, bot ll
 func (f composedPairFinding) sentence() string {
 	switch {
 	case f.undecided:
-		return fmt.Sprintf("composes %s onto an element dispatch refuses unless the runner's environment decides a dial otherwise: %v", f.subject(), f.err)
+		return fmt.Sprintf("composes %s onto an element dispatch refuses unless the runner resolves its fields differently: %v", f.subject(), f.err)
 	case f.element:
 		return fmt.Sprintf("composes %s onto an element dispatch refuses: %v", f.subject(), f.err)
 	}
