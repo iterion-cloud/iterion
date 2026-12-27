@@ -58,16 +58,20 @@ import (
 // let the sites trade keys under the pin), and why they still ship. A count
 // or a site that no longer matches reddens, so an exception cannot outlive
 // its sites or cover a new one.
+//
+// Empty since #4658. The last recipe listed, golden-master's oracle program,
+// prints the report its schema declares from every path that reaches a
+// stdout: its refusal before the gate runs, the extension ledger's listing,
+// verdict and refusals are built on the one function that seeds the verdict
+// (`empty_report`) — a report built before it is printed is what this reading
+// cannot read, so bots/golden_master_oracle_output_fields_test.go stands each
+// path up and judges the bytes with the engine's check. An entry is a debt
+// with a ticket in its `why`; it is not where a recipe stays.
 var toolOutputFieldExceptions = map[string]struct {
 	sites   int
 	perSite string
 	why     string
-}{
-	"golden-master/main.bot::oracle_run": {7, "error\nerror\nlog_tail\nlog_tail\nlog_tail\nlog_tail,mode\npending",
-		"the oracle program dispatches on GM_MODE: its `extensions` mode prints a pending list, an error or a {mode, log_tail} pair, and its bench wraps main() in a redirect_stdout whose crash handler prints {log_tail} — none of it a mutation_report (#4658)"},
-	"golden-master/sync-harness.bot::sync_harness": {7, "error\nerror\nlog_tail\nlog_tail\nlog_tail\nlog_tail,mode\npending",
-		"the same program, carried to judge the harness: the same GM_MODE paths against sync_state (#4658)"},
-}
+}{}
 
 // TestCatalogToolRecipesPrintTheirDeclaredFields reads every shipped tool
 // recipe that declares `output:` and fails on a print site whose object lacks
