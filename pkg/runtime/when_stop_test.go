@@ -3,8 +3,11 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
+	"math"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -473,6 +476,266 @@ func TestWhenStopAtAReviewGateResumeIsTheStop(t *testing.T) {
 			requireNeverReached(t, base, id, "fail")
 			if !errors.Is(err, ErrRunPaused) || after.Status != store.RunStatusPausedWaitingHuman || after.Checkpoint == nil || after.Checkpoint.NodeID != "gate" || runs.of("impl") != 0 {
 				t.Fatalf("next resume: err=%v status=%s impl=%d; want the gate paused for the human again", err, after.Status, runs.of("impl"))
+			}
+		})
+	}
+}
+
+// stopAtRead is a context that ends at a read of its error: the first n
+// reads see it live, every later one context.Canceled. A stop another
+// goroutine posts while a selection runs lands between two of the
+// selection's reads; n chooses which two.
+type stopAtRead struct {
+	context.Context
+	n     int32
+	reads atomic.Int32
+	done  chan struct{}
+	once  sync.Once
+}
+
+func newStopAtRead(n int32) *stopAtRead {
+	return &stopAtRead{Context: context.Background(), n: n, done: make(chan struct{})}
+}
+
+func (c *stopAtRead) Err() error {
+	if c.reads.Add(1) > c.n {
+		c.once.Do(func() { close(c.done) })
+		return context.Canceled
+	}
+	return nil
+}
+
+func (c *stopAtRead) Done() <-chan struct{} { return c.done }
+
+const whenStopNestedCapBot = `schema s:
+  n: int
+agent a:
+  model: "m"
+  output: s
+agent b:
+  model: "m"
+agent fallback:
+  model: "m"
+workflow w:
+  entry: a
+  worktree: none
+  sandbox: none
+  a -> b when "%s"
+  a -> fallback
+  b -> a as retry("outputs.a.n + 0")
+  b -> done
+  fallback -> done
+`
+
+// TestWhenStopLandingInAWhenEvaluationIsTheStop: the stop lands between two
+// of the selection's reads of the run's context, each pair in turn. Once the
+// `when`'s evaluation has read a live context, a read nested in it — the
+// `loop.retry.max` cap, evaluated under the run's context — turns the stop
+// into a value or an error the evaluation does not check again: the cap
+// resolves to 0, `loop.retry.max > 0` reads false, `10 / loop.retry.max`
+// divides by zero, and either handed the crossing to the unconditional
+// fallback (in a simulation, through the stand-in). Wherever the stop lands,
+// the selection returns it, and the stand-in is never asked; a selection no
+// stop overtakes takes b.
+func TestWhenStopLandingInAWhenEvaluationIsTheStop(t *testing.T) {
+	for _, when := range []struct{ name, src string }{
+		{"value", "loop.retry.max > 0"},
+		{"error", "10 / loop.retry.max >= 1"},
+	} {
+		for _, simulated := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/simulated=%t", when.name, simulated), func(t *testing.T) {
+				wf := enginefixture.CompileBotText(t, fmt.Sprintf(whenStopNestedCapBot, when.src))
+				selectAt := func(n int32) (string, int32, int, error) {
+					invented := &standInRecorder{}
+					var opts []EngineOption
+					if simulated {
+						opts = append(opts, WithSimulation(Simulation{Invented: invented}))
+					}
+					e := New(wf, tmpStore(t), newStubExecutor(), opts...)
+					rs := e.newRunState("nested", nil)
+					rs.outputs["a"] = map[string]any{"n": 3}
+					ctx := newStopAtRead(n)
+					rs.ctx = ctx
+					edge, err := e.evaluateEdgesWithLoopsRS("a", "main", rs.outputs["a"], rs)
+					to := ""
+					if edge != nil {
+						to = edge.To
+					}
+					invented.mu.Lock()
+					defer invented.mu.Unlock()
+					return to, ctx.reads.Load(), len(invented.errs), err
+				}
+
+				to, reads, asked, err := selectAt(math.MaxInt32)
+				if err != nil || to != "b" || asked != 0 {
+					t.Fatalf("live selection: to=%q err=%v stand-in asked %d; want b", to, err, asked)
+				}
+				if reads < 2 {
+					t.Fatalf("the selection read its context %d time(s); a stop between two reads needs two", reads)
+				}
+				for n := range reads {
+					to, _, asked, err := selectAt(n)
+					if to != "" || !errors.Is(err, context.Canceled) {
+						t.Fatalf("STOP_READ_AS_A_VERDICT: the stop at read %d of %d: to=%q err=%v; want the stop, never the fallback", n+1, reads, to, err)
+					}
+					if asked != 0 {
+						t.Fatalf("STOP_HANDED_TO_THE_STAND_IN: the stop at read %d of %d asked the stand-in %d time(s)", n+1, reads, asked)
+					}
+				}
+			})
+		}
+	}
+}
+
+const whenStopSiblingPauseBot = `prompt p:
+  Approve?
+schema s:
+  go: bool
+schema decision:
+  approve: bool
+router fan:
+  mode: fan_out_all
+agent x:
+  model: "m"
+  output: s
+agent xb:
+  model: "m"
+agent xfb:
+  model: "m"
+agent g:
+  model: "m"
+human h:
+  interaction: human
+  output: decision
+  instructions: p
+agent collect:
+  model: "m"
+  await: wait_all
+workflow w:
+  entry: fan
+  worktree: none
+  sandbox: none
+  fan -> x
+  fan -> g
+  x -> xb when "outputs.x.go == true"
+  x -> xfb
+  g -> h
+  xb -> collect
+  xfb -> collect
+  h -> collect
+  collect -> done
+`
+
+// TestWhenStopAtASiblingPauseIsTheStop: no operator stop — a sibling branch
+// pauses at a human interaction, which cancels the fan-out's other branches,
+// and x finishes in that window (g, ahead of h, waits for x to run), so x's
+// `when` is evaluated under the cancelled branch. Read as a false `when`, the
+// cancellation handed x's crossing to xfb, which the resume ran. The
+// cancellation is the stop: the run pauses, x's branch cursor stays on x,
+// neither xb nor xfb runs, and the resume runs x again, then takes xb.
+func TestWhenStopAtASiblingPauseIsTheStop(t *testing.T) {
+	const branch = "branch_fan_x"
+	wf := enginefixture.CompileBotText(t, whenStopSiblingPauseBot)
+	s := tmpStore(t)
+	runs := &nodeRuns{}
+	xRan := make(chan struct{})
+	var xOnce sync.Once
+	x := countedStub(runs, nil, "xb", "xfb", "collect")
+	x.on("x", func(map[string]any) (map[string]any, error) {
+		runs.add("x")
+		xOnce.Do(func() { close(xRan) })
+		return map[string]any{"go": true}, nil
+	})
+	x.on("g", func(map[string]any) (map[string]any, error) {
+		runs.add("g")
+		select {
+		case <-xRan:
+		case <-time.After(time.Minute):
+		}
+		return map[string]any{}, nil
+	})
+	err := New(wf, s, x, WithOnNodeFinished(stopOnceAt("x", func() {}))).Run(context.Background(), "sibling", nil)
+	r, loadErr := s.LoadRun(context.Background(), "sibling")
+	if loadErr != nil {
+		t.Fatal(loadErr)
+	}
+	if !errors.Is(err, ErrRunPaused) || r.Status != store.RunStatusPausedWaitingHuman {
+		t.Fatalf("err=%v status=%s; want the sibling's pause", err, r.Status)
+	}
+	if r.Checkpoint == nil || r.Checkpoint.Parallel == nil || r.Checkpoint.Parallel.Branches[branch] == nil {
+		t.Fatalf("the paused fan-out left no cursor for %s: %+v", branch, r.Checkpoint)
+	}
+	if got := r.Checkpoint.Parallel.Branches[branch].CurrentNodeID; got != "x" {
+		t.Fatalf("STOP_CHECKPOINTED_ELSEWHERE: branch %s cursor at %q, want %q, the node whose edges were being chosen", branch, got, "x")
+	}
+	if runs.of("x") != 1 || runs.of("xb") != 0 || runs.of("xfb") != 0 {
+		t.Fatalf("at the pause: x=%d xb=%d xfb=%d; want x once, neither xb nor xfb", runs.of("x"), runs.of("xb"), runs.of("xfb"))
+	}
+
+	if err := New(wf, s, x).Resume(context.Background(), "sibling", map[string]any{"approve": true}); err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	r, loadErr = s.LoadRun(context.Background(), "sibling")
+	if loadErr != nil {
+		t.Fatal(loadErr)
+	}
+	if r.Status != store.RunStatusFinished || runs.of("x") != 2 || runs.of("xb") != 1 || runs.of("xfb") != 0 {
+		t.Fatalf("resume: status=%s x=%d xb=%d xfb=%d; want finished through x again, then xb, never xfb",
+			r.Status, runs.of("x"), runs.of("xb"), runs.of("xfb"))
+	}
+}
+
+const whenStopSubbotBot = `schema out:
+  go: bool
+subbot kid:
+  source: "kid.bot"
+  output: out
+agent b:
+  model: "m"
+agent fallback:
+  model: "m"
+workflow w:
+  entry: kid
+  worktree: none
+  sandbox: none
+  kid -> b when "outputs.kid.go == true"
+  kid -> fallback
+  b -> done
+  fallback -> done
+`
+
+// TestWhenStopAtASubbotRunsTheChildAgain: a stop at a subbot node's
+// completion lands while its `when` is evaluated. It is recorded at kid, and
+// the resume goes on from kid: it calls the subbot runner for a child run
+// again before it chooses b — the cost of a stop that lands there.
+func TestWhenStopAtASubbotRunsTheChildAgain(t *testing.T) {
+	for _, stop := range runStops {
+		t.Run(stop.name, func(t *testing.T) {
+			wf := enginefixture.CompileBotText(t, whenStopSubbotBot)
+			s := tmpStore(t)
+			runs := &nodeRuns{}
+			x := countedStub(runs, nil, "b", "fallback")
+			runner := func(context.Context, SubbotRequest) (map[string]any, error) {
+				runs.add("kid")
+				return map[string]any{"go": true}, nil
+			}
+			ctx, fire := stop.start(context.Background())
+			err := New(wf, s, x, WithSubbotRunner(runner), WithOnNodeFinished(stopOnceAt("kid", fire))).Run(ctx, "subbot", nil)
+			requireStopAt(t, s, "subbot", stop, "kid", err)
+			if runs.of("kid") != 1 || runs.of("b") != 0 || runs.of("fallback") != 0 {
+				t.Fatalf("after the stop: children=%d b=%d fallback=%d; want one child, neither b nor the fallback", runs.of("kid"), runs.of("b"), runs.of("fallback"))
+			}
+
+			if err := New(wf, s, x, WithSubbotRunner(runner)).Resume(context.Background(), "subbot", nil); err != nil {
+				t.Fatalf("resume: %v", err)
+			}
+			r, loadErr := s.LoadRun(context.Background(), "subbot")
+			if loadErr != nil {
+				t.Fatal(loadErr)
+			}
+			if r.Status != store.RunStatusFinished || runs.of("kid") != 2 || runs.of("b") != 1 || runs.of("fallback") != 0 {
+				t.Fatalf("resume: status=%s children=%d b=%d fallback=%d; want a second child, then b, never the fallback",
+					r.Status, runs.of("kid"), runs.of("b"), runs.of("fallback"))
 			}
 		})
 	}

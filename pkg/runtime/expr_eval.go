@@ -95,16 +95,16 @@ func (e *Engine) exprContextScoped(rs *runState, sc resolveScope, input map[stri
 // edge, as a shaped bool would, and the pass reads the edge on both sides
 // across its two biases instead of never. A failure that is the exact
 // contract's refusal (whenRefusal) is no skip: the selection fails on it.
-// Nor is an evaluation that ctx's end interrupted (contextStopped): it
-// decided nothing about the edge, so no stand-in decides it either — the
-// error is returned for the selection to stop on (whenFailed).
+// Nor is an evaluation that ctx's end overtook (evaluationStop), whatever it
+// returned: it decided nothing about the edge, so no stand-in decides it
+// either — the stop is returned for the selection to stop on (whenFailed).
 func (e *Engine) edgeWhenHolds(ctx context.Context, edge *ir.Edge, fromNodeID string, exprCtx *expr.Context) (bool, error) {
 	ok, err := edge.Expression.EvalBoolContext(ctx, exprCtx)
+	if stop := evaluationStop(ctx, err); stop != nil {
+		return false, stop
+	}
 	if err == nil {
 		return ok, nil
-	}
-	if contextStopped(ctx, err) {
-		return false, err
 	}
 	standIn, inconclusive := e.inconclusiveExpression(ExpressionFailure{
 		NodeID: fromNodeID,
@@ -153,15 +153,34 @@ func contextStopped(ctx context.Context, err error) bool {
 	return ctxErr != nil && errors.Is(err, ctxErr)
 }
 
+// evaluationStop is the stop of an evaluation made under ctx once ctx has
+// ended, and nil while ctx is live. Whatever such an evaluation returned is no
+// verdict: the evaluator samples ctx only at its entry and every 64 units of
+// work, and a read nested in the evaluation can turn ctx's end into a value
+// or another error — a `loop.<name>.max` resolves to 0 on any error, so
+// `loop.retry.max > 0` reads false and `10 / loop.retry.max` divides by zero.
+// The stop is the evaluation's error when that is ctx's end (contextStopped),
+// a wrap of ctx's error otherwise.
+func evaluationStop(ctx context.Context, err error) error {
+	if ctx == nil || ctx.Err() == nil {
+		return nil
+	}
+	if contextStopped(ctx, err) {
+		return err
+	}
+	return fmt.Errorf("expr: evaluation interrupted: %w", ctx.Err())
+}
+
 // selectionStop is the selection's stop out of fromNodeID: an evaluation the
 // selection made under ctx — what names it — ended because ctx did
-// (contextStopped). The stop decided nothing about the crossing: read as a
-// false `when`, an empty collection or a cap that cannot resolve, it would
-// hand the crossing to a sibling, an `else` or a fallback the program never
-// chose, or record the run's stop as the program's failure. It carries ctx's
-// error alone under one wrap, which the run's stop writer reads through
-// (simpleContextCause, stoppedBranch): the node loop records the cancel, the
-// drain or the deadline with the checkpoint on fromNodeID.
+// (contextStopped), or ctx ended under it (evaluationStop, for a `when`). The
+// stop decided nothing about the crossing: read as a false `when`, an empty
+// collection or a cap that cannot resolve, it would hand the crossing to a
+// sibling, an `else` or a fallback the program never chose, or record the
+// run's stop as the program's failure. It carries ctx's error alone under one
+// wrap, which the run's stop writer reads through (simpleContextCause,
+// stoppedBranch): the node loop records the cancel, the drain or the deadline
+// with the checkpoint on fromNodeID.
 func selectionStop(ctx context.Context, fromNodeID, what string) error {
 	return fmt.Errorf("node %q: %s: the run stopped while the node's edges were chosen: %w", fromNodeID, what, ctx.Err())
 }
