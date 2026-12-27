@@ -43,9 +43,9 @@ const spendRefusedHint = "a node declared, or its provider reported, a spend no 
 // first transition ends the run on it; the budget preflight before the
 // restore reads the counters the same way (resumeBudget), so it judges no cap
 // on a checkpoint that holds such a counter, whatever its other counters
-// read. Under the accounting carrier the resume is refused
-// before its claim instead (prepareCorrectionAccounting), and the run stays
-// parked.
+// read. Under the accounting carrier, the preparation before the claim
+// (prepareCorrectionAccounting) reads them the same way too, and leaves such
+// a counter to the restore's refusal.
 //
 // Nothing of it rides a checkpoint: every writer of a checkpoint the run
 // goes on from — a pause, an interruption, a timeout — reads the latch first
@@ -65,9 +65,14 @@ func (rs *runState) refuseSpend(nodeID string, err error) error {
 
 // refuseCheckpointSpend latches the refusal of a spend counter a resumed
 // checkpoint holds (restoreBudgetAccounting): the counter is the refused
-// figure, not the node the checkpoint is anchored on.
+// figure, not the node the checkpoint is anchored on. A checkpoint that names
+// no node — the one a carrier's launch restores — is worded without one.
 func (rs *runState) refuseCheckpointSpend(nodeID string, err error) {
-	_ = rs.refuse(nodeID, fmt.Sprintf("the checkpoint at node %q", nodeID), checkpointSpendRefusedHint, err)
+	refused := "the checkpoint"
+	if nodeID != "" {
+		refused = fmt.Sprintf("the checkpoint at node %q", nodeID)
+	}
+	_ = rs.refuse(nodeID, refused, checkpointSpendRefusedHint, err)
 }
 
 // checkpointSpendRefusedHint is the remedy of a refused checkpoint counter:
