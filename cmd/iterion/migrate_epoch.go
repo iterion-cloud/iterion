@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -69,7 +70,11 @@ default: the store the working directory resolves to).
 --json prints {mode, backend, location, steps, preflight, unknown, error};
 preflight is {fingerprint, items: [{id, version, summary, applies, reason,
 count, fingerprint, breakdown, refs, notes, error}]}. A step needing a
-capability this binary does not compile in refuses to apply. The boot floor of 'iterion server' and 'iterion runner' reads the
+capability this binary does not compile in refuses to apply. On a Mongo
+store, --census, --apply and --resume read the queue (ITERION_NATS_URL)
+read-only for the steps that need it: the fleet registry for a step held to
+the fleet, the run and dead-letter streams for one whose census reads them
+(exact-births). The boot floor of 'iterion server' and 'iterion runner' reads the
 same ledger (see --` + migrate.FloorHatchFlag + ` on either).`,
 	Args: cobra.NoArgs,
 	RunE: runMigrateEpoch,
@@ -180,23 +185,11 @@ func runMigrateEpoch(cmd *cobra.Command, _ []string) error {
 	}
 	defer closeTarget()
 
-	// A census and a claim of a step with a fleet rule read the registry;
-	// verify and abort never need the broker. The registry reader has no
-	// provision, epoch write or presence join.
-	if handles.Backend() == migrate.BackendMongo && mode != "verify" && mode != "abort" {
-		for _, step := range steps {
-			if req := step.Requirements(); !req.FleetGuard && !req.FleetEmpty {
-				continue
-			}
-			reader, err := natsq.OpenFleetReader(ctx, natsConfig(cfg, nil))
-			if err != nil {
-				return fmt.Errorf("migrate epoch: open fleet registry: %w", err)
-			}
-			defer reader.Close()
-			handles.WithFleet(reader)
-			break
-		}
+	closeQueue, err := bindMigrateEpochQueue(ctx, mode, handles, steps, natsMigrateEpochQueue(natsConfig(cfg, nil)))
+	if err != nil {
+		return err
 	}
+	defer closeQueue()
 
 	runner := migrateEpochRunner(reg, ledger, handles)
 	var reports []migrate.Report
@@ -240,6 +233,100 @@ func runMigrateEpoch(cmd *cobra.Command, _ []string) error {
 	}
 	printMigrateEpoch(p, res, len(reg.Steps()))
 	return err
+}
+
+// migrateEpochQueue opens what `migrate epoch` reads of the queue: the fleet
+// registry and the run and dead-letter streams, each read-only, each
+// returned with what closes it.
+type migrateEpochQueue struct {
+	fleet func(context.Context) (migrate.FleetWatcher, func(), error)
+	drain func(context.Context) (migrate.QueueReader, func(), error)
+}
+
+// natsMigrateEpochQueue opens the readers on the broker cfg names: the fleet
+// registry reader (natsq.OpenFleetReader) and the drain reader
+// (natsq.OpenDrainReader). Neither provisions a stream, a bucket or a
+// consumer, writes an epoch or joins presence.
+func natsMigrateEpochQueue(cfg natsq.Config) migrateEpochQueue {
+	return migrateEpochQueue{
+		fleet: func(ctx context.Context) (migrate.FleetWatcher, func(), error) {
+			r, err := natsq.OpenFleetReader(ctx, cfg)
+			if err != nil {
+				return nil, nil, err
+			}
+			return r, r.Close, nil
+		},
+		drain: func(ctx context.Context) (migrate.QueueReader, func(), error) {
+			r, err := natsq.OpenDrainReader(ctx, cfg)
+			if err != nil {
+				return nil, nil, err
+			}
+			return drainQueueReader{r: r}, r.Close, nil
+		},
+	}
+}
+
+// bindMigrateEpochQueue binds on a Mongo store what the selected steps read
+// of the queue, at --census, --apply and --resume: the fleet registry for a
+// step with a fleet rule (FleetGuard, FleetEmpty), the run and dead-letter
+// streams for a step that declares QueueDrain. --verify and --abort read
+// neither, and a filesystem store has no queue. It returns what closes the
+// readers it opened, which it closes itself when it fails.
+func bindMigrateEpochQueue(ctx context.Context, mode string, handles *migrate.Handles, steps []migrate.Step, open migrateEpochQueue) (func(), error) {
+	var closers []func()
+	closeAll := func() {
+		for i := len(closers) - 1; i >= 0; i-- {
+			closers[i]()
+		}
+	}
+	if handles.Backend() != migrate.BackendMongo || mode == "verify" || mode == "abort" {
+		return closeAll, nil
+	}
+	fleet := slices.ContainsFunc(steps, func(s migrate.Step) bool {
+		req := s.Requirements()
+		return req.FleetGuard || req.FleetEmpty
+	})
+	drain := slices.ContainsFunc(steps, func(s migrate.Step) bool { return s.Requirements().QueueDrain })
+	if fleet {
+		reader, closeReader, err := open.fleet(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("migrate epoch: open fleet registry: %w", err)
+		}
+		closers = append(closers, closeReader)
+		handles.WithFleet(reader)
+	}
+	if drain {
+		reader, closeReader, err := open.drain(ctx)
+		if err != nil {
+			closeAll()
+			return nil, fmt.Errorf("migrate epoch: open the queue's run and dead-letter streams: %w", err)
+		}
+		closers = append(closers, closeReader)
+		handles.WithQueue(reader)
+	}
+	return closeAll, nil
+}
+
+// drainStateReader is what drainQueueReader reads: natsq.DrainReader.
+type drainStateReader interface {
+	RunStreams(context.Context) (natsq.DrainState, error)
+}
+
+// drainQueueReader is the queue's drain reader as the migrate seam reads it
+// (migrate.QueueReader).
+type drainQueueReader struct{ r drainStateReader }
+
+// QueueStreams implements migrate.QueueReader.
+func (d drainQueueReader) QueueStreams(ctx context.Context) ([]migrate.QueueStream, []string, error) {
+	st, err := d.r.RunStreams(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	out := make([]migrate.QueueStream, len(st.Streams))
+	for i, s := range st.Streams {
+		out[i] = migrate.QueueStream{Name: s.Name, DeadLetter: s.DLQ, Messages: s.Msgs, LastSeq: s.LastSeq}
+	}
+	return out, slices.Clone(st.Absent), nil
 }
 
 // openMigrateEpochTarget opens the ledger and handles of the store the

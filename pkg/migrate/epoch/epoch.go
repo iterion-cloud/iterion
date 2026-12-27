@@ -11,7 +11,11 @@
 // once the ledger records it applying or applied the floor refuses every
 // binary without that capability. The census items are the v8 cut's
 // preflight (pkg/migrate/preflight): they read and record nothing, so they
-// leave the floor dormant.
+// leave the floor dormant. exact-births (pkg/migrate/steps/exactbirths), the
+// flip, is registered last and explicit-only, in the iterion_exact
+// qualification build alone (store.ExactQualificationBuild): a release build
+// does not know it, so its census never runs there and its floor refuses a
+// store where it is applied.
 package epoch
 
 import (
@@ -23,10 +27,12 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/migrate"
 	"github.com/iterion-cloud/iterion/pkg/migrate/preflight"
 	"github.com/iterion-cloud/iterion/pkg/migrate/steps/dslv8"
+	"github.com/iterion-cloud/iterion/pkg/migrate/steps/exactbirths"
 	"github.com/iterion-cloud/iterion/pkg/migrate/steps/mfaenforcement"
 	"github.com/iterion-cloud/iterion/pkg/migrate/steps/mfarecords"
 	"github.com/iterion-cloud/iterion/pkg/migrate/steps/mfastepup"
 	"github.com/iterion-cloud/iterion/pkg/migrate/steps/pairorder"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // These names let the boot observer follow the entry without importing
@@ -42,12 +48,23 @@ const (
 
 // stepIDs are the ids of steps(), named apart so the sealing step can be
 // told them without building the list it belongs to.
-var stepIDs = []string{dslv8.StepID, passwordseal.StepID, pairorder.StepID, RecordsStepID, EnforcementStepID, StepUpStepID}
+var stepIDs = withExactBirths([]string{dslv8.StepID, passwordseal.StepID, pairorder.StepID, RecordsStepID, EnforcementStepID, StepUpStepID}, exactbirths.StepID)
+
+// withExactBirths returns list with last appended in the iterion_exact
+// qualification build (store.ExactQualificationBuild), list alone in every
+// other build: exact-births joins the epoch last, and only there (ADR-181
+// D6, Q5 of #3967).
+func withExactBirths[T any](list []T, last T) []T {
+	if !store.ExactQualificationBuild() {
+		return list
+	}
+	return append(list, last)
+}
 
 // steps returns the epoch's steps in apply order. A step joins by being
 // appended here; its id never changes once shipped.
 func steps() []migrate.Step {
-	return []migrate.Step{
+	return withExactBirths([]migrate.Step{
 		// v8 reads syntax profile 2 only: the stored bot sources are
 		// rewritten with iterion fix --to v8 while 7.x reads both (#4216).
 		&dslv8.Step{},
@@ -61,7 +78,10 @@ func steps() []migrate.Step {
 		mfarecords.New(auth.Backfill{}),
 		mfaenforcement.Step{},
 		mfastepup.Step{},
-	}
+	},
+		// The flip, last and explicit-only: the census of a drained store,
+		// then the claim the ledger records under the token (ADR-181 D6).
+		migrate.Step(exactbirths.Step{}))
 }
 
 // censusItems returns the census items --census reports, in report order.

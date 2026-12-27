@@ -14,6 +14,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/migrate"
 	"github.com/iterion-cloud/iterion/pkg/migrate/epoch"
 	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // Simulate an interrupted write and loss of the committed prerequisite,
@@ -162,7 +163,13 @@ func TestStepUpOrder(t *testing.T) {
 	})
 
 	t.Run("ExplicitOnly", func(t *testing.T) {
-		if id != "mfa-step-up-armed" || epoch.StepUpCapability != "mfa-step-up-v1" || !slices.Equal(epoch.StepIDs()[3:], []string{epoch.RecordsStepID, epoch.EnforcementStepID, id}) {
+		ids := epoch.StepIDs()
+		// exact-births, the flip, follows every activation in the
+		// qualification build (ADR-181 D6).
+		if store.ExactQualificationBuild() && ids[len(ids)-1] == "exact-births" {
+			ids = ids[:len(ids)-1]
+		}
+		if id != "mfa-step-up-armed" || epoch.StepUpCapability != "mfa-step-up-v1" || !slices.Equal(ids[3:], []string{epoch.RecordsStepID, epoch.EnforcementStepID, id}) {
 			t.Fatal("wrong step identity or later activation registered")
 		}
 		s, ok := reg.Lookup(id)
@@ -177,7 +184,7 @@ func TestStepUpOrder(t *testing.T) {
 		}
 		var steps []migrate.Step
 		for _, s := range reg.Steps() {
-			if slices.Contains(epoch.StepIDs()[3:], s.ID()) {
+			if slices.Contains(ids[3:], s.ID()) {
 				steps = append(steps, s)
 			}
 		}
