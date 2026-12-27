@@ -1669,6 +1669,7 @@ landing pkg/server.Server.resolveTenantScope pkg/store.WithTenant 2
 landing pkg/server.Server.resumeEffect TeamID 1
 landing pkg/server.Server.retireForge pkg/store.WithTenant 1
 landing pkg/server.Server.retireRunCloneToken pkg/store.WithTenant 1
+landing pkg/server.Server.routingBotIdentities pkg/store.WithTenant 1
 landing pkg/server.Server.runSocketStanding Role 1
 landing pkg/server.Server.scheduledForgeOverrides pkg/store.WithTenant 1
 landing pkg/server.Server.scopeIssueByID Role 1
@@ -3613,6 +3614,7 @@ sink pkg/server.Server.revokeOrgTeamInvitations pkg/identity.Store.ListTeamsByOr
 sink pkg/server.Server.revokePendingInvitations pkg/identity.Store.DeleteInvitation 1
 sink pkg/server.Server.revokeUnconfirmedInvitation pkg/identity.Store.DeleteInvitation 1
 sink pkg/server.Server.revokeUndeliveredInvitation pkg/identity.Store.DeleteInvitation 1
+sink pkg/server.Server.routingSpellingWarnings pkg/identity.Store.ListTeamsByOrg 1
 sink pkg/server.Server.saveFeedObservation pkg/pricefeed.StateStore.PutIfUnchanged 1
 sink pkg/server.Server.saveTrigger pkg/internal/credentialtx.InTransaction 1
 sink pkg/server.Server.saveTrigger pkg/server.Server.activatePolledSubscription 1
