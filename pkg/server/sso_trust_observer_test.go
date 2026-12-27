@@ -7,10 +7,15 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
 	"github.com/iterion-cloud/iterion/pkg/audit"
 	"github.com/iterion-cloud/iterion/pkg/auth"
@@ -20,6 +25,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/auth/orgsso"
 	"github.com/iterion-cloud/iterion/pkg/cloud/metrics"
 	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
+	"github.com/iterion-cloud/iterion/pkg/internal/mongotest"
 	"github.com/iterion-cloud/iterion/pkg/secrets"
 	dto "github.com/prometheus/client_model/go"
 )
@@ -112,7 +118,7 @@ func TestSSOTrustObserver(t *testing.T) {
 			f.Fatal(err)
 		}
 		f.a.orgSSO = f.providers
-		f.a.authSvc.SetTrustAudit(TrustAuditWriter(f.audit))
+		f.a.authSvc.SetTrustAudit(TrustAuditWriter(f.audit, f.Logf))
 		key := mfa.OrgKey("ox", row.OIDCSlug())
 		f.standTrustOn(key, trustTestBinding(f, issuer, issuer+"/jwks"))
 		var wrote []auth.TrustObservation
@@ -146,7 +152,7 @@ func TestSSOTrustObserver(t *testing.T) {
 	policyScenario(t, "DeploymentVoidAudited", true, "", func(f *policyFixture) {
 		key := mfa.DeploymentKey("sso")
 		f.standTrustOn(key, trustTestBinding(f, issuer, issuer+"/jwks"))
-		f.a.authSvc.SetTrustAudit(TrustAuditWriter(f.audit))
+		f.a.authSvc.SetTrustAudit(TrustAuditWriter(f.audit, f.Logf))
 		var failures observerFailures
 		obs := DeploymentTrustObserver(f.a.authSvc, "sso", failures.record)
 		fence, err := obs.Fence(f.Context(), "sso")
@@ -260,6 +266,7 @@ func TestOrgSSOTestRouteAnswersTrustVoided(t *testing.T) {
 			f.Fatal(err)
 		}
 		f.a.orgSSO, f.a.sealer = f.providers, sealer
+		f.a.authSvc.SetTrustAudit(TrustAuditWriter(f.audit, f.Logf))
 		f.a.registerOrgSSORoutes()
 		trustKey := mfa.OrgKey("ox", row.OIDCSlug())
 		f.standTrustOn(trustKey, trustTestBinding(f, idp.URL, idp.URL+"/old-jwks"))
@@ -338,5 +345,94 @@ func TestTrustAuditEventActions(t *testing.T) {
 		if e.Action != tc.action || e.TenantID != tc.tenant || e.TargetID != tc.target || e.Scope != tc.scope || e.Meta["cause"] != string(mfa.CauseJWKSMoved) {
 			t.Errorf("%s %v: event %+v, want %s on %s/%s", tc.key, tc.got.Outcome.Kind, e, tc.action, tc.tenant, tc.target)
 		}
+	}
+}
+
+// TestTrustAuditWriterOutsideMongo: a store that takes no part in the
+// write's transaction gets its row once the transaction committed, never
+// for an aborted or a retried attempt.
+func TestTrustAuditWriterOutsideMongo(t *testing.T) {
+	store := audit.NewMemoryStore()
+	write := TrustAuditWriter(store, t.Logf)
+	key := mfa.DeploymentKey("sso")
+	got := auth.TrustObservation{Outcome: mfa.BindingOutcome{Kind: mfa.OutcomeVoid, Cause: mfa.CauseConfigMoved}}
+	rows := func() int {
+		all, err := store.ListPlatform(t.Context(), audit.Page{Limit: 100})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(all)
+	}
+	aborted := errors.New("the act aborts after the row")
+	err := credentialtx.SharedMemory().Run(t.Context(), func(tx context.Context) error {
+		if err := write(tx, key, got); err != nil {
+			return err
+		}
+		return aborted
+	})
+	if !errors.Is(err, aborted) || rows() != 0 {
+		t.Fatalf("an aborted write left %d audit rows (%v), want none", rows(), err)
+	}
+	attempts := 0
+	err = credentialtx.Retry(t.Context(), 5*time.Second, func(attempt context.Context) error {
+		return credentialtx.SharedMemory().Run(attempt, func(tx context.Context) error {
+			attempts++
+			if err := write(tx, key, got); err != nil {
+				return err
+			}
+			if attempts == 1 {
+				return credentialtx.ErrConflict
+			}
+			return nil
+		})
+	})
+	if err != nil || attempts != 2 || rows() != 1 {
+		t.Fatalf("a write committed on its second attempt left %d audit rows after %d attempts (%v), want one", rows(), attempts, err)
+	}
+}
+
+// TestTrustAuditWriterJoinsTheMongoTransaction: on Mongo the audit row is
+// written in the trust write's transaction: an aborted attempt leaves no
+// row, a committed one its single row.
+func TestTrustAuditWriterJoinsTheMongoTransaction(t *testing.T) {
+	uri := os.Getenv("ITERION_TEST_MONGO_URI")
+	if uri == "" {
+		t.Skip("ITERION_TEST_MONGO_URI not set; the Mongo audit row's transaction unverified")
+	}
+	client, err := mongo.Connect(options.Client().ApplyURI(uri))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := client.Database("iterion_trust_audit_" + bson.NewObjectID().Hex())
+	t.Cleanup(func() {
+		teardown, cancel := mongotest.TeardownCtx()
+		defer cancel()
+		_ = db.Drop(teardown)
+		_ = client.Disconnect(teardown)
+	})
+	store := audit.NewMongoStore(db)
+	write := TrustAuditWriter(store, t.Logf)
+	key := mfa.DeploymentKey("sso")
+	got := auth.TrustObservation{Outcome: mfa.BindingOutcome{Kind: mfa.OutcomeVoid, Cause: mfa.CauseConfigMoved}}
+	rows := func() int {
+		all, err := store.ListPlatform(t.Context(), audit.Page{Limit: 100})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(all)
+	}
+	runner := credentialtx.NewMongo(db)
+	aborted := errors.New("the act aborts after the row")
+	err = runner.Run(t.Context(), func(tx context.Context) error {
+		if err := write(tx, key, got); err != nil {
+			return err
+		}
+		return aborted
+	})
+	if !errors.Is(err, aborted) || rows() != 0 {
+		t.Fatalf("an aborted trust write left %d audit rows (%v), want none: the row is outside the transaction", rows(), err)
+	}
+	if err = runner.Run(t.Context(), func(tx context.Context) error { return write(tx, key, got) }); err != nil || rows() != 1 {
+		t.Fatalf("a committed trust write left %d audit rows (%v), want one", rows(), err)
 	}
 }

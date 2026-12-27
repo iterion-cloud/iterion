@@ -222,12 +222,42 @@ func TestDiscoveryObservation(t *testing.T) {
 			t.Fatalf("%d discoveries for a connector with no binding, want its document cached", p.count())
 		}
 	})
-	t.Run("EndpointLengthBounded", func(t *testing.T) {
-		obs := &recordingObserver{fence: fence}
+	for _, member := range []string{"authorization_endpoint", "token_endpoint", "userinfo_endpoint", "jwks_uri"} {
+		t.Run("EndpointLengthBounded/"+member, func(t *testing.T) {
+			for _, size := range []int{maxEndpointURL, maxEndpointURL + 1} {
+				obs := &recordingObserver{fence: fence}
+				c, p := connector(t, true, obs)
+				p.doc = func(d map[string]string) {
+					d[member] = p.base + "/" + strings.Repeat("k", size-len(p.base)-1)
+				}
+				_, err := c.AuthorizeURL(ctx, "https://app/cb", "s", "v")
+				if refused := err != nil; refused != (size > maxEndpointURL) {
+					t.Fatalf("a %d-byte %s: %v; want refused only past %d bytes", size, member, err, maxEndpointURL)
+				}
+			}
+		})
+	}
+	t.Run("ConcurrentColdStartsFetchOnce", func(t *testing.T) {
+		const starts = 8
+		var inFlight sync.WaitGroup
+		inFlight.Add(starts)
+		release := make(chan struct{})
+		go func() { inFlight.Wait(); close(release) }()
+		obs := &barrierObserver{arrive: inFlight.Done, release: release, succeed: true}
 		c, p := connector(t, true, obs)
-		p.doc = func(d map[string]string) { d["jwks_uri"] = p.base + "/" + strings.Repeat("k", maxEndpointURL) }
-		if _, err := c.AuthorizeURL(ctx, "https://app/cb", "s", "v"); err == nil || len(obs.observed) != 0 {
-			t.Fatalf("a %d-byte jwks_uri: %v, observed %d; want the document refused", maxEndpointURL+len(p.base)+1, err, len(obs.observed))
+		var done sync.WaitGroup
+		for range starts {
+			done.Add(1)
+			go func() {
+				defer done.Done()
+				if _, err := c.AuthorizeURL(ctx, "https://app/cb", "s", "v"); err != nil {
+					t.Error(err)
+				}
+			}()
+		}
+		done.Wait()
+		if p.count() != 1 || obs.observations() != 1 {
+			t.Fatalf("%d fetches and %d observations for %d concurrent cold sign-ins, want one of each: the cache is re-checked under the lock", p.count(), obs.observations(), starts)
 		}
 	})
 	t.Run("DocumentExpires", func(t *testing.T) {
@@ -450,19 +480,36 @@ func (o *sequenceObserver) epochBefore(event string) int64 {
 }
 
 // barrierObserver holds each fence until every expected fence is in
-// flight; its observations succeed.
+// flight; its fences fail unless succeed, and it counts its observations.
 type barrierObserver struct {
-	arrive  func()
-	release chan struct{}
+	arrive   func()
+	release  chan struct{}
+	succeed  bool
+	mu       sync.Mutex
+	observed int
 }
 
 func (o *barrierObserver) Fence(context.Context, string) (Fence, error) {
 	o.arrive()
 	<-o.release
+	if o.succeed {
+		return Fence{Key: "org:o/oidc-x", Revision: 1}, nil
+	}
 	return Fence{Key: "org:o/oidc-x"}, errors.New("fence unavailable")
 }
 
-func (o *barrierObserver) Observe(context.Context, Fence, Observation) error { return nil }
+func (o *barrierObserver) Observe(context.Context, Fence, Observation) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.observed++
+	return nil
+}
+
+func (o *barrierObserver) observations() int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.observed
+}
 
 // hostRewrite sends every request to target's host, keeping its path.
 type hostRewrite struct{ target string }

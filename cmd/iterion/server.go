@@ -738,7 +738,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 
 	// A trust observer's write is audited in its own transaction; set before
 	// any connector or the boot can observe.
-	authStack.authSvc.SetTrustAudit(server.TrustAuditWriter(stores.audit))
+	authStack.authSvc.SetTrustAudit(server.TrustAuditWriter(stores.audit, logger.Warn))
 	registry := buildOIDCRegistry(cfg, server.DeploymentTrustObserver(authStack.authSvc, "sso", trustObserverFailures(mreg.IdPTrustObservationFailuresTotal, logger)))
 	bootIdPTrust(rootCtx, cfg, authStack.authSvc, mreg.AuthTrustVoidWriteFailuresTotal, logger)
 

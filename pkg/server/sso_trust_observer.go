@@ -15,6 +15,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
 	"github.com/iterion-cloud/iterion/pkg/auth/orgsso"
 	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/internal/credentialtx"
 )
 
 // trustAuditActor names the provider trust observers in the audit log.
@@ -63,13 +64,30 @@ func DeploymentTrustObserver(svc *auth.Service, slug string, failed func(TrustOb
 	}}
 }
 
-// TrustAuditWriter audits a trust observer's write into store, inside the
-// write's transaction (auth.SetTrustAudit).
-func TrustAuditWriter(store audit.Store) auth.TrustAudit {
+// TrustAuditWriter audits a trust observer's write into store
+// (auth.SetTrustAudit). The Mongo store writes the row inside the write's
+// transaction, so the two share one outcome. Any other store takes no part
+// in a transaction: its row is written once the transaction committed
+// (credentialtx.AfterCommit), never for an aborted or retried attempt, and
+// a failure to write it is said to warn.
+func TrustAuditWriter(store audit.Store, warn func(format string, args ...any)) auth.TrustAudit {
+	if store == nil {
+		panic("server: a trust audit writer needs an audit store (auth.NoTrustAudit is the choice of a process without one)")
+	}
 	return func(tx context.Context, key mfa.ProviderKey, got auth.TrustObservation) error {
 		e := TrustAuditEvent(key, got)
 		e.ID, e.CreatedAt = uuid.NewString(), time.Now().UTC()
-		return store.Insert(tx, e)
+		if _, transactional := store.(*audit.MongoStore); transactional {
+			return store.Insert(tx, e)
+		}
+		credentialtx.AfterCommit(tx, func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := store.Insert(ctx, e); err != nil && warn != nil {
+				warn("idp trust: audit %s of %s: %v", e.Action, key, err)
+			}
+		})
+		return nil
 	}
 }
 

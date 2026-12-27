@@ -3,6 +3,7 @@ package mfagate
 import (
 	"fmt"
 	"go/ast"
+	"go/token"
 	"go/types"
 	"slices"
 	"strings"
@@ -33,20 +34,19 @@ func fenceFieldViolations(p *modtypes.Package) []string {
 	var out []string
 	for i, f := range p.Files {
 		for _, d := range f.Decls {
-			fn, ok := d.(*ast.FuncDecl)
-			if !ok || fn.Body == nil {
+			name, body := declScope(p, d)
+			if body == nil {
 				continue
 			}
-			name := p.Name + "." + fn.Name.Name
-			if r := receiverName(fn); r != "" {
-				name = p.Name + "." + r + "." + fn.Name.Name
-			}
 			written := map[ast.Expr]bool{}
-			ast.Inspect(fn.Body, func(n ast.Node) bool {
+			ast.Inspect(body, func(n ast.Node) bool {
 				if as, ok := n.(*ast.AssignStmt); ok {
 					for _, lhs := range as.Lhs {
 						written[lhs] = true
 					}
+				}
+				if whole := fenceWholeUse(p.Info, n); whole != "" {
+					out = append(out, fmt.Sprintf("%s: %s %s", p.FileRels[i], name, whole))
 				}
 				sel, ok := n.(*ast.SelectorExpr)
 				if !ok || written[sel] {
@@ -69,6 +69,71 @@ func fenceFieldViolations(p *modtypes.Package) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// declScope names a declaration for the censuses and returns what they
+// inspect: a function's body, or a package-level declaration as a whole,
+// whose initializers run outside any allowed reader.
+func declScope(p *modtypes.Package, d ast.Decl) (string, ast.Node) {
+	switch d := d.(type) {
+	case *ast.FuncDecl:
+		if d.Body == nil {
+			return "", nil
+		}
+		if r := receiverName(d); r != "" {
+			return p.Name + "." + r + "." + d.Name.Name, d.Body
+		}
+		return p.Name + "." + d.Name.Name, d.Body
+	case *ast.GenDecl:
+		return p.Name + ".package-level", d
+	}
+	return "", nil
+}
+
+// fenceWholeUse names a read of a whole fence or trust generation that
+// no selector shows: a comparison with ==/!=, or a conversion to another
+// type. No reader needs either.
+func fenceWholeUse(info *types.Info, n ast.Node) string {
+	fenceType := func(e ast.Expr) string {
+		t := info.TypeOf(e)
+		if t == nil {
+			return ""
+		}
+		if _, pointer := types.Unalias(t).(*types.Pointer); pointer {
+			// A pointer's nil test reads nothing of the fence.
+			return ""
+		}
+		switch typeName(t) {
+		case oidcPackage + ".Fence":
+			return "oidc.Fence"
+		case oidcPackage + ".TrustGeneration":
+			return "oidc.TrustGeneration"
+		}
+		return ""
+	}
+	switch n := n.(type) {
+	case *ast.BinaryExpr:
+		if n.Op != token.EQL && n.Op != token.NEQ {
+			return ""
+		}
+		for _, e := range []ast.Expr{n.X, n.Y} {
+			if typ := fenceType(e); typ != "" {
+				return "compares " + typ
+			}
+		}
+	case *ast.CallExpr:
+		if len(n.Args) != 1 {
+			return ""
+		}
+		tv, ok := info.Types[n.Fun]
+		if !ok || !tv.IsType() {
+			return ""
+		}
+		if typ := fenceType(n.Args[0]); typ != "" && fenceType(n) != typ {
+			return "converts " + typ
+		}
+	}
+	return ""
 }
 
 // fenceFieldKey names a field of oidc.Fence or oidc.TrustGeneration by the
@@ -136,16 +201,25 @@ func actFence(f oidc.Fence) oidc.Fence { return f }
 func (s *Service) viaCall(f oidc.Fence) int64 { return actFence(f).Revision }
 func (s *Service) viaEmbedding(w wrapped) int64 { return w.Revision }
 func (s *Service) viaGeneration(g proofGen) int64 { return g.Epoch }
+var packageRevision = actFence(oidc.Fence{}).Revision
+type sameFields struct{ Key string; Revision, Epoch int64 }
+func (s *Service) compares(f oidc.Fence, rev int64) bool { return f == oidc.Fence{Revision: rev} }
+func (s *Service) converts(f oidc.Fence) int64 { return sameFields(f).Revision }
+func (s *Service) comparesGeneration(g oidc.TrustGeneration) bool { return g != oidc.TrustGeneration{} }
 `)
 		if err != nil {
 			t.Fatal(err)
 		}
 		got := strings.Join(fenceFieldViolations(fixture), "\n")
 		want := strings.Join([]string{
+			"fixture.go: auth.Service.compares compares oidc.Fence",
+			"fixture.go: auth.Service.comparesGeneration compares oidc.TrustGeneration",
+			"fixture.go: auth.Service.converts converts oidc.Fence",
 			"fixture.go: auth.Service.fenceActTrust reads oidc.Fence.Revision",
 			"fixture.go: auth.Service.viaCall reads oidc.Fence.Revision",
 			"fixture.go: auth.Service.viaEmbedding reads oidc.Fence.Revision",
 			"fixture.go: auth.Service.viaGeneration reads oidc.TrustGeneration.Epoch",
+			"fixture.go: auth.package-level reads oidc.Fence.Revision",
 		}, "\n")
 		if got != want {
 			t.Fatalf("census answered:\n%s\nwant:\n%s", got, want)
@@ -292,7 +366,9 @@ var generationCallers = []string{"auth.Service.TrustFence"}
 
 // generationSignature reports a method shaped as TrustStore.Generation,
 // whatever interface or type declares it: (context.Context,
-// mfa.ProviderKey) (int64, int64, error).
+// mfa.ProviderKey) (int64, int64, error). A method of that shape is a
+// trust generation read wherever it is declared: one that is not renames,
+// rather than the census trusting a declaring type it cannot follow.
 func generationSignature(obj types.Object) bool {
 	fn, ok := obj.(*types.Func)
 	if !ok {
@@ -311,15 +387,11 @@ func generationCallViolations(p *modtypes.Package) []string {
 	var out []string
 	for i, f := range p.Files {
 		for _, d := range f.Decls {
-			fn, ok := d.(*ast.FuncDecl)
-			if !ok || fn.Body == nil {
+			name, body := declScope(p, d)
+			if body == nil {
 				continue
 			}
-			name := p.Name + "." + fn.Name.Name
-			if r := receiverName(fn); r != "" {
-				name = p.Name + "." + r + "." + fn.Name.Name
-			}
-			ast.Inspect(fn.Body, func(n ast.Node) bool {
+			ast.Inspect(body, func(n ast.Node) bool {
 				sel, ok := n.(*ast.SelectorExpr)
 				if !ok || sel.Sel.Name != "Generation" {
 					return true
@@ -352,9 +424,6 @@ func TestTrustGenerationMajorityHandle(t *testing.T) {
 		t.Error(v)
 	}
 	for _, pkg := range m.Packages {
-		if pkg.ImportPath == mfa {
-			continue
-		}
 		for _, v := range generationCallViolations(pkg) {
 			t.Error(v)
 		}
@@ -425,6 +494,7 @@ func (s *Service) admit(ctx context.Context) { s.trust.Generation(ctx, "k") }
 func (s *Service) local(ctx context.Context) { var g generations = s.trust; g.Generation(ctx, "k") }
 func (s *Service) value(ctx context.Context) { read := s.trust.Generation; read(ctx, "k") }
 func (s *Service) expression(ctx context.Context) { mfa.TrustStore.Generation(s.trust, ctx, "k") }
+var packageRead = mfa.TrustStore.Generation
 `)
 		if err != nil {
 			t.Fatal(err)
@@ -435,6 +505,7 @@ func (s *Service) expression(ctx context.Context) { mfa.TrustStore.Generation(s.
 			"fixture.go: auth.Service.local reads a trust generation",
 			"fixture.go: auth.Service.value reads a trust generation",
 			"fixture.go: auth.Service.expression reads a trust generation",
+			"fixture.go: auth.package-level reads a trust generation",
 		}, "\n")
 		if got != want {
 			t.Fatalf("census answered:\n%s\nwant:\n%s", got, want)

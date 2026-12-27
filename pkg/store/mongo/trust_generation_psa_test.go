@@ -52,6 +52,7 @@ func trustPod(t *testing.T, db *mongo.Database, actTimeout time.Duration, schema
 	if err != nil {
 		t.Fatal(err)
 	}
+	svc.SetTrustAudit(auth.NoTrustAudit)
 	return svc
 }
 

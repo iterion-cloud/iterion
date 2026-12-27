@@ -91,9 +91,20 @@ var ErrObservationStale = errors.New("auth: the observation is stale: the trust 
 // write, which the next observation makes again.
 type TrustAudit func(tx context.Context, key mfa.ProviderKey, got TrustObservation) error
 
-// SetTrustAudit sets where the observers' writes are audited. Nil audits
-// nothing: a process without an audit store.
+// SetTrustAudit sets where the observers' writes are audited, before any
+// connector or the boot observes. Until it is set, an observation that
+// would write is refused: no void goes unaudited because a process forgot
+// its wiring. NoTrustAudit is the explicit choice of a process without an
+// audit store.
 func (s *Service) SetTrustAudit(audit TrustAudit) { s.trustAudit.Store(&audit) }
+
+// NoTrustAudit audits nothing: the explicit choice of a process without an
+// audit store.
+var NoTrustAudit TrustAudit = func(context.Context, mfa.ProviderKey, TrustObservation) error { return nil }
+
+// errNoTrustAudit refuses an observer's write on a service whose audit was
+// never chosen.
+var errNoTrustAudit = errors.New("auth: no trust audit is set (SetTrustAudit): an observer's write is refused rather than left unaudited")
 
 func (s *Service) trustAuditor() TrustAudit {
 	if a := s.trustAudit.Load(); a != nil {
@@ -276,6 +287,10 @@ func (s *Service) observeRecord(ctx context.Context, key mfa.ProviderKey, f oidc
 			return mfa.ProviderTrust{}, observeNothing, fmt.Errorf("auth: read the trust record of %s: %w", key, err)
 		case !rec.Exists():
 			return rec, observeNothing, nil
+		case mfa.ObserveOutcome(rec, live, reopened).Kind == mfa.OutcomeUnchanged:
+			// Compared with the record as it stands and equal: nothing to
+			// write needs no fence, even one a lagging majority trails.
+			return rec, observeNothing, nil
 		case rec.Revision != f.Revision:
 			return rec, observeStale, nil
 		}
@@ -288,9 +303,6 @@ func (s *Service) observeRecord(ctx context.Context, key mfa.ProviderKey, f oidc
 				return rec, observeStale, nil
 			}
 		}
-		if mfa.ObserveOutcome(rec, live, reopened).Kind == mfa.OutcomeUnchanged {
-			return rec, observeNothing, nil
-		}
 		return rec, observeWrites, nil
 	}
 	_, verdict, err := decide(ctx)
@@ -301,6 +313,10 @@ func (s *Service) observeRecord(ctx context.Context, key mfa.ProviderKey, f oidc
 		return TrustObservation{}, ErrObservationStale
 	case verdict == observeNothing:
 		return TrustObservation{}, nil
+	}
+	audit := s.trustAuditor()
+	if audit == nil {
+		return TrustObservation{}, errNoTrustAudit
 	}
 	var result TrustObservation
 	stale := false
@@ -331,10 +347,8 @@ func (s *Service) observeRecord(ctx context.Context, key mfa.ProviderKey, f oidc
 				return errObservationDecidesNothing
 			}
 			result = TrustObservation{Outcome: out, Before: before, After: after}
-			if audit := s.trustAuditor(); audit != nil {
-				if err := audit(tx, key, result); err != nil {
-					return fmt.Errorf("auth: audit the trust write of %s: %w", key, err)
-				}
+			if err := audit(tx, key, result); err != nil {
+				return fmt.Errorf("auth: audit the trust write of %s: %w", key, err)
 			}
 			return nil
 		})
@@ -352,10 +366,10 @@ func (s *Service) observeRecord(ctx context.Context, key mfa.ProviderKey, f oidc
 
 // orgObservationCurrent reports whether an observation of the org provider
 // slug names the Config of the provider's row as read now. A connector
-// built before an edit of the row observes the old Config, and writes
-// nothing: the row's editor normalizes the record in its own transaction.
-// An absent row, a row of another kind and a row no binding is built on
-// (no connector observes one) are never current.
+// built before an edit of the row observes the old Config, which says
+// nothing of the row as it stands: it writes nothing. An absent row, a row
+// of another kind and a row no binding is built on (no connector observes
+// one) are never current.
 func (s *Service) orgObservationCurrent(ctx context.Context, slug string, live mfa.Live) (bool, error) {
 	id, ok := orgsso.ParseOIDCSlug(slug)
 	if !ok {

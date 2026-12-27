@@ -80,6 +80,7 @@ func newObserveFixture(t *testing.T) *observeFixture {
 	for _, s := range []*Service{a, b} {
 		s.records.backfill.Evidence = f.evidence
 		s.orgSSO = f.rows
+		s.SetTrustAudit(NoTrustAudit)
 	}
 	f.runner = &countingRunner{Runner: a.records.acts.runner}
 	a.records.acts.runner = f.runner
@@ -188,7 +189,9 @@ func TestDiscoveryVoid(t *testing.T) {
 		if first.Outcome != (mfa.BindingOutcome{Kind: mfa.OutcomeVoid, Cause: mfa.CauseJWKSMoved}) || !first.Before.Stood() || first.After.Stood() {
 			t.Fatalf("first observation %+v, want the jwks_moved void of the standing flag", first)
 		}
-		f.observeStale(t, f.b, f.org, fb, moved)
+		if second := f.observe(t, f.b, f.org, fb, moved); second.Written() {
+			t.Fatalf("the second pod's observation wrote %+v after the first voided", second.Outcome)
+		}
 		rec := f.record(t, f.org)
 		if rec.Voids != 1 || rec.Epoch != 1 || rec.Stood() || rec.Binding != moved || !rec.LastVoided.Equal(f.clock) {
 			t.Fatalf("record %+v, want one void at the store clock, epoch 1, nothing standing, bound to the observed JWKS", rec)
@@ -238,7 +241,9 @@ func TestDiscoveryVoid(t *testing.T) {
 			if first.Outcome != (mfa.BindingOutcome{Kind: mfa.OutcomeRebind, Cause: mfa.CauseJWKSMoved}) || !first.Written() {
 				t.Fatalf("first observation %+v, want the jwks_moved rebind of an off record with settings", first.Outcome)
 			}
-			f.observeStale(t, pods[1], f.org, fences[1], moved)
+			if second := f.observe(t, pods[1], f.org, fences[1], moved); second.Written() {
+				t.Fatalf("the second observation wrote %+v", second.Outcome)
+			}
 			rec := f.record(t, f.org)
 			if rec.Epoch != 1 || rec.Voids != 0 || len(rec.RequiredAMR) != 0 || rec.Binding != moved {
 				t.Fatalf("record %+v, want one rebind: epoch 1, no void, settings cleared, bound to the observed JWKS", rec)
@@ -312,6 +317,16 @@ func TestDiscoveryVoid(t *testing.T) {
 		}
 		if rec := f.record(t, f.org); rec.Revision != moved.Revision || !rec.Stood() {
 			t.Fatalf("record %+v, want the concurrent write's, still standing", rec)
+		}
+	})
+	t.Run("EqualUnderATrailingFenceIsObserved", func(t *testing.T) {
+		f := newObserveFixture(t)
+		stand(t, f, f.org, "https://idp.example/jwks")
+		trailing := f.fence(t, f.a, f.org)
+		f.put(t, f.org, mfa.TrustCauseRequiredAMR, func(r *mfa.ProviderTrust) { r.RequiredAMR = [][]string{{"mfa"}} })
+		got, err := f.a.ObserveDiscovery(t.Context(), f.org, trailing, oidc.Observation{Binding: observedBinding(t, observeIssuer, "https://idp.example/jwks")})
+		if err != nil || got.Written() {
+			t.Fatalf("an observation equal to the record under a trailing fence: %+v, %v; want acknowledged, nothing written", got.Outcome, err)
 		}
 	})
 	t.Run("DeploymentVoid", func(t *testing.T) {
@@ -805,5 +820,27 @@ func TestObserveRefusesAnUnboundObservation(t *testing.T) {
 	}
 	if rec := f.record(t, key); rec.Revision != before.Revision || !rec.Stood() {
 		t.Fatalf("record %+v, want unchanged", rec)
+	}
+}
+
+// TestTrustAuditRequired: a service whose audit was never chosen refuses an
+// observer's write instead of leaving it unaudited; an observation that
+// writes nothing needs no audit.
+func TestTrustAuditRequired(t *testing.T) {
+	f := newObserveFixture(t)
+	f.a.trustAudit.Store(nil)
+	f.put(t, f.org, mfa.TrustCauseFlagOn, func(r *mfa.ProviderTrust) {
+		r.Enabled = true
+		r.Binding = observedBinding(t, observeIssuer, "https://idp.example/jwks")
+	})
+	if _, err := f.a.ObserveDiscovery(t.Context(), f.org, f.fence(t, f.a, f.org), oidc.Observation{Binding: observedBinding(t, observeIssuer, "https://idp.example/jwks")}); err != nil {
+		t.Fatalf("an observation that writes nothing was refused: %v", err)
+	}
+	_, err := f.a.ObserveDiscovery(t.Context(), f.org, f.fence(t, f.a, f.org), oidc.Observation{Binding: observedBinding(t, observeIssuer, "https://idp.example/rotated")})
+	if !errors.Is(err, errNoTrustAudit) {
+		t.Fatalf("a void with no audit chosen: %v, want errNoTrustAudit", err)
+	}
+	if rec := f.record(t, f.org); !rec.Stood() || rec.Voids != 0 {
+		t.Fatalf("record %+v, want the void refused", rec)
 	}
 }
