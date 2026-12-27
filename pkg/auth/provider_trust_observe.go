@@ -79,6 +79,29 @@ func (s *Service) TrustFence(ctx context.Context, key mfa.ProviderKey) (oidc.Fen
 	return oidc.Fence{Key: string(key), Revision: revision, Epoch: epoch}, nil
 }
 
+// ErrObservationStale says an observation was not compared with the
+// record as it stands: the record moved since the connector's fence, or the
+// org row since the connector was built. Nothing is written; the
+// connector's next use discovers again under a fresh fence.
+var ErrObservationStale = errors.New("auth: the observation is stale: the trust record or the provider row moved since it was fenced")
+
+// TrustAudit records an observation's write in the audit log, inside the
+// transaction that commits the write: the write and its row share one
+// outcome, an uncertain commit included, and a refused row refuses the
+// write, which the next observation makes again.
+type TrustAudit func(tx context.Context, key mfa.ProviderKey, got TrustObservation) error
+
+// SetTrustAudit sets where the observers' writes are audited. Nil audits
+// nothing: a process without an audit store.
+func (s *Service) SetTrustAudit(audit TrustAudit) { s.trustAudit.Store(&audit) }
+
+func (s *Service) trustAuditor() TrustAudit {
+	if a := s.trustAudit.Load(); a != nil {
+		return *a
+	}
+	return nil
+}
+
 // TrustObservation is what an observation wrote on a provider's trust
 // record: the outcome, and the record before and after. The zero value
 // wrote nothing.
@@ -93,9 +116,10 @@ func (o TrustObservation) Written() bool { return o.Outcome.Kind != mfa.OutcomeU
 // ObserveDiscovery compares one discovery of key's provider with its trust
 // record and commits what the observers' decision writes: the void of a
 // flag that stood on another binding, or the rebind of a record that did
-// not stand. f is the fence the connector read before the fetch; a record
-// that moved since writes nothing, the next observation deciding. Each
-// write is returned for the caller to audit.
+// not stand, audited in the same transaction (SetTrustAudit). f is the
+// fence the connector read before the fetch; a record that moved since
+// writes nothing and answers ErrObservationStale, the next observation
+// deciding.
 func (s *Service) ObserveDiscovery(ctx context.Context, key mfa.ProviderKey, f oidc.Fence, o oidc.Observation) (TrustObservation, error) {
 	if f.Key != string(key) {
 		return TrustObservation{}, fmt.Errorf("auth: an observation of %s fenced by %q", key, f.Key)
@@ -182,7 +206,10 @@ func (s *Service) bootBindingOnce(ctx context.Context, key mfa.ProviderKey, live
 		return TrustObservation{}, BootFence, err
 	}
 	got, err := s.observeRecord(ctx, key, f, mfa.Live{Binding: live.Config(), Row: mfa.RowPresent})
-	if err != nil {
+	switch {
+	case errors.Is(err, ErrObservationStale):
+		return TrustObservation{}, "", nil
+	case err != nil:
 		return TrustObservation{}, BootObserve, err
 	}
 	return got, "", nil
@@ -192,17 +219,31 @@ func (s *Service) bootBindingOnce(ctx context.Context, key mfa.ProviderKey, live
 // reads decide no write, instead of committing it at majority.
 var errObservationDecidesNothing = errors.New("auth: the observation writes nothing")
 
+// observeVerdict is what an observation's reads decide.
+type observeVerdict uint8
+
+const (
+	// observeNothing: no record, or a current observation that changes
+	// nothing.
+	observeNothing observeVerdict = iota
+	// observeStale: the record moved since the fence, or the org row since
+	// the connector was built.
+	observeStale
+	observeWrites
+)
+
 // observeRecord applies the observers' binding decision to key's record
-// through MaterializeBinding, fenced by f.Revision. It opens a transaction
-// only on a difference: a pre-check outside any transaction reads what the
-// transaction reads and opens nothing when the observation is stale, the
-// record moved since f, or the decision is Unchanged with reopened taken
-// true, so it never skips a write the transaction makes. The transaction
-// re-reads and aborts read-only when its reads decide nothing; a lost
-// compare-and-set writes nothing either.
+// through MaterializeBinding, fenced by f.Revision, and audits the write in
+// its transaction. It opens a transaction only on a difference: a
+// pre-check outside any transaction reads what the transaction reads and
+// opens nothing when the observation is stale or changes nothing. The
+// transaction re-reads and aborts read-only when its reads decide nothing.
+// A stale observation, or a compare-and-set lost to a writer, writes
+// nothing and answers ErrObservationStale.
 //
-// No writer stores a provider reopen, so the transaction observes with
-// reopened false.
+// No writer stores a provider reopen, so the pre-check and the transaction
+// both observe with reopened false: the pre-check opens a transaction
+// exactly when the transaction can write.
 func (s *Service) observeRecord(ctx context.Context, key mfa.ProviderKey, f oidc.Fence, live mfa.Live) (TrustObservation, error) {
 	if credentialtx.InTransaction(ctx) {
 		return TrustObservation{}, fmt.Errorf("auth: an observation of %s opens its own transaction", key)
@@ -215,44 +256,62 @@ func (s *Service) observeRecord(ctx context.Context, key mfa.ProviderKey, f oidc
 	if !ok {
 		return TrustObservation{}, fmt.Errorf("auth: %q is no provider trust key", key)
 	}
-	decide := func(read context.Context, reopened bool) (mfa.ProviderTrust, bool, error) {
+	const reopened = false
+	decide := func(read context.Context) (mfa.ProviderTrust, observeVerdict, error) {
 		rec, err := trust.Get(read, key)
-		if err != nil {
-			return mfa.ProviderTrust{}, false, fmt.Errorf("auth: read the trust record of %s: %w", key, err)
-		}
-		if !rec.Exists() || rec.Revision != f.Revision {
-			return rec, false, nil
+		switch {
+		case err != nil:
+			return mfa.ProviderTrust{}, observeNothing, fmt.Errorf("auth: read the trust record of %s: %w", key, err)
+		case !rec.Exists():
+			return rec, observeNothing, nil
+		case rec.Revision != f.Revision:
+			return rec, observeStale, nil
 		}
 		if !deployment {
 			current, err := s.orgObservationCurrent(read, slug, live)
-			if err != nil || !current {
-				return rec, false, err
+			if err != nil {
+				return rec, observeNothing, err
+			}
+			if !current {
+				return rec, observeStale, nil
 			}
 		}
-		return rec, mfa.ObserveOutcome(rec, live, reopened).Kind != mfa.OutcomeUnchanged, nil
+		if mfa.ObserveOutcome(rec, live, reopened).Kind == mfa.OutcomeUnchanged {
+			return rec, observeNothing, nil
+		}
+		return rec, observeWrites, nil
 	}
-	if _, writes, err := decide(ctx, true); err != nil || !writes {
+	_, verdict, err := decide(ctx)
+	switch {
+	case err != nil:
 		return TrustObservation{}, err
+	case verdict == observeStale:
+		return TrustObservation{}, ErrObservationStale
+	case verdict == observeNothing:
+		return TrustObservation{}, nil
 	}
 	var result TrustObservation
+	stale := false
 	a := s.records.acts
 	err = credentialtx.Retry(ctx, a.timeout, func(attempt context.Context) error {
-		result = TrustObservation{}
+		result, stale = TrustObservation{}, false
 		return a.runner.Run(attempt, func(tx context.Context) error {
-			before, writes, err := decide(tx, false)
+			before, verdict, err := decide(tx)
 			if err != nil {
 				return err
 			}
-			if !writes {
+			if verdict != observeWrites {
+				stale = verdict == observeStale
 				return errObservationDecidesNothing
 			}
 			now, err := s.sessions.Now(tx)
 			if err != nil {
 				return err
 			}
-			after, out, err := trust.MaterializeBinding(tx, key, f.Revision, live, "", false, now)
+			after, out, err := trust.MaterializeBinding(tx, key, f.Revision, live, "", reopened, now)
 			switch {
 			case errors.Is(err, mfa.ErrTrustMoved):
+				stale = true
 				return errObservationDecidesNothing
 			case err != nil:
 				return err
@@ -260,13 +319,20 @@ func (s *Service) observeRecord(ctx context.Context, key mfa.ProviderKey, f oidc
 				return errObservationDecidesNothing
 			}
 			result = TrustObservation{Outcome: out, Before: before, After: after}
+			if audit := s.trustAuditor(); audit != nil {
+				if err := audit(tx, key, result); err != nil {
+					return fmt.Errorf("auth: audit the trust write of %s: %w", key, err)
+				}
+			}
 			return nil
 		})
 	})
-	if errors.Is(err, errObservationDecidesNothing) {
+	switch {
+	case errors.Is(err, errObservationDecidesNothing) && stale:
+		return TrustObservation{}, ErrObservationStale
+	case errors.Is(err, errObservationDecidesNothing):
 		return TrustObservation{}, nil
-	}
-	if err != nil {
+	case err != nil:
 		return TrustObservation{}, fmt.Errorf("auth: observe the trust record of %s: %w", key, err)
 	}
 	return result, nil

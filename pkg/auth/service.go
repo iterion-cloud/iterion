@@ -155,9 +155,12 @@ type Service struct {
 	enforcement            atomic.Pointer[enforcementObserver]
 	stepUpObserver         atomic.Pointer[enforcementObserver]
 	idpTrustObserver       atomic.Pointer[enforcementObserver]
-	removalCounter         func(string)
-	store                  identity.Store
-	sessions               SessionStore
+	// trustAudit audits a trust observer's write in its transaction
+	// (SetTrustAudit).
+	trustAudit     atomic.Pointer[TrustAudit]
+	removalCounter func(string)
+	store          identity.Store
+	sessions       SessionStore
 	// patState reads a personal access token's row for CheckDerivation and
 	// CheckStanding (SetPATState).
 	patState   PATState

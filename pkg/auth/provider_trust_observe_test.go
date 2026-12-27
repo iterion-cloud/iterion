@@ -20,13 +20,23 @@ import (
 type countingRunner struct {
 	credentialtx.Runner
 	runs, commits atomic.Int64
+	// before, when set, runs ahead of each transaction; after, when set,
+	// answers in place of a committed transaction's nil.
+	before func()
+	after  func() error
 }
 
 func (r *countingRunner) Run(ctx context.Context, fn func(context.Context) error) error {
 	r.runs.Add(1)
+	if r.before != nil {
+		r.before()
+	}
 	err := r.Runner.Run(ctx, fn)
 	if err == nil {
 		r.commits.Add(1)
+		if r.after != nil {
+			return r.after()
+		}
 	}
 	return err
 }
@@ -137,6 +147,15 @@ func (f *observeFixture) observe(t *testing.T, s *Service, key mfa.ProviderKey, 
 	return got
 }
 
+// observeStale observes and wants the observation refused as stale.
+func (f *observeFixture) observeStale(t *testing.T, s *Service, key mfa.ProviderKey, fence oidc.Fence, b idpbind.Binding) {
+	t.Helper()
+	got, err := s.ObserveDiscovery(t.Context(), key, fence, oidc.Observation{Binding: b, EndpointsHTTPS: true})
+	if !errors.Is(err, ErrObservationStale) || got.Written() {
+		t.Fatalf("observation %+v, %v; want ErrObservationStale and nothing written", got.Outcome, err)
+	}
+}
+
 // TestDiscoveryVoid: an observation voids a flag that stood on another
 // binding once, whichever pod observes it, and writes nothing otherwise;
 // it opens a transaction only on a difference.
@@ -167,9 +186,7 @@ func TestDiscoveryVoid(t *testing.T) {
 		if first.Outcome != (mfa.BindingOutcome{Kind: mfa.OutcomeVoid, Cause: mfa.CauseJWKSMoved}) || !first.Before.Stood() || first.After.Stood() {
 			t.Fatalf("first observation %+v, want the jwks_moved void of the standing flag", first)
 		}
-		if second := f.observe(t, f.b, f.org, fb, moved); second.Written() {
-			t.Fatalf("the second pod's observation wrote %+v after the first voided", second.Outcome)
-		}
+		f.observeStale(t, f.b, f.org, fb, moved)
 		rec := f.record(t, f.org)
 		if rec.Voids != 1 || rec.Epoch != 1 || rec.Stood() || rec.Binding != moved || !rec.LastVoided.Equal(f.clock) {
 			t.Fatalf("record %+v, want one void at the store clock, epoch 1, nothing standing, bound to the observed JWKS", rec)
@@ -184,9 +201,7 @@ func TestDiscoveryVoid(t *testing.T) {
 		stand(t, f, f.org, "https://idp.example/jwks")
 		stale := f.fence(t, f.a, f.org)
 		moved := f.put(t, f.org, mfa.TrustCauseRequiredAMR, func(r *mfa.ProviderTrust) { r.RequiredAMR = [][]string{{"mfa"}} })
-		if got := f.observe(t, f.a, f.org, stale, observedBinding(t, observeIssuer, "https://idp.example/rotated")); got.Written() {
-			t.Fatalf("an observation fenced before a write wrote %+v", got.Outcome)
-		}
+		f.observeStale(t, f.a, f.org, stale, observedBinding(t, observeIssuer, "https://idp.example/rotated"))
 		if rec := f.record(t, f.org); rec.Revision != moved.Revision || !rec.Stood() || rec.Voids != 0 {
 			t.Fatalf("record %+v, want the write's revision %d still standing", rec, moved.Revision)
 		}
@@ -221,9 +236,7 @@ func TestDiscoveryVoid(t *testing.T) {
 			if first.Outcome != (mfa.BindingOutcome{Kind: mfa.OutcomeRebind, Cause: mfa.CauseJWKSMoved}) {
 				t.Fatalf("first observation %+v, want the jwks_moved rebind of an off record with settings", first.Outcome)
 			}
-			if second := f.observe(t, pods[1], f.org, fences[1], moved); second.Written() {
-				t.Fatalf("the second observation wrote %+v", second.Outcome)
-			}
+			f.observeStale(t, pods[1], f.org, fences[1], moved)
 			rec := f.record(t, f.org)
 			if rec.Epoch != 1 || rec.Voids != 0 || len(rec.RequiredAMR) != 0 || rec.Binding != moved {
 				t.Fatalf("record %+v, want one rebind: epoch 1, no void, settings cleared, bound to the observed JWKS", rec)
@@ -247,9 +260,7 @@ func TestDiscoveryVoid(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := f.record(t, f.org)
-		if got := f.observe(t, f.a, f.org, f.fence(t, f.a, f.org), observedBinding(t, observeIssuer, "https://idp.example/rotated")); got.Written() {
-			t.Fatalf("an observation of the row's previous Config wrote %+v", got.Outcome)
-		}
+		f.observeStale(t, f.a, f.org, f.fence(t, f.a, f.org), observedBinding(t, observeIssuer, "https://idp.example/rotated"))
 		if rec := f.record(t, f.org); rec.Revision != before.Revision || !rec.Stood() {
 			t.Fatalf("record %+v, want unchanged by a stale observation", rec)
 		}
@@ -262,12 +273,12 @@ func TestDiscoveryVoid(t *testing.T) {
 		stand(t, f, f.org, "https://idp.example/jwks")
 		stale := f.fence(t, f.a, f.org)
 		f.put(t, f.org, mfa.TrustCauseRequiredAMR, func(r *mfa.ProviderTrust) { r.RequiredAMR = [][]string{{"mfa"}} })
-		f.observe(t, f.a, f.org, stale, observedBinding(t, observeIssuer, "https://idp.example/rotated"))
+		f.observeStale(t, f.a, f.org, stale, observedBinding(t, observeIssuer, "https://idp.example/rotated"))
 		if n := f.runner.runs.Load(); n != 0 {
 			t.Fatalf("%d transactions opened for a fence behind the record, want none", n)
 		}
 	})
-	t.Run("OffRecordConfigMoved/NothingStandingWritesNothing", func(t *testing.T) {
+	t.Run("OffRecordConfigMoved/NothingStandingOpensNothing", func(t *testing.T) {
 		f := newObserveFixture(t)
 		key := mfa.DeploymentKey("sso")
 		before := f.put(t, key, mfa.TrustCauseRepoint, func(r *mfa.ProviderTrust) {
@@ -280,8 +291,25 @@ func TestDiscoveryVoid(t *testing.T) {
 		if rec := f.record(t, key); rec.Revision != before.Revision {
 			t.Fatalf("record %+v, want unchanged at revision %d", rec, before.Revision)
 		}
+		if n := f.runner.runs.Load(); n != 0 {
+			t.Fatalf("%d transactions opened, want none: no reopen can make the transaction write", n)
+		}
+	})
+	t.Run("MovedBeforeTransaction/AbortsReadOnly", func(t *testing.T) {
+		f := newObserveFixture(t)
+		stand(t, f, f.org, "https://idp.example/jwks")
+		fence := f.fence(t, f.a, f.org)
+		var moved mfa.ProviderTrust
+		f.runner.before = func() {
+			f.runner.before = nil
+			moved = f.put(t, f.org, mfa.TrustCauseRequiredAMR, func(r *mfa.ProviderTrust) { r.RequiredAMR = [][]string{{"mfa"}} })
+		}
+		f.observeStale(t, f.a, f.org, fence, observedBinding(t, observeIssuer, "https://idp.example/rotated"))
 		if n, c := f.runner.runs.Load(), f.runner.commits.Load(); n != 1 || c != 0 {
-			t.Fatalf("%d transactions opened, %d committed; want the one the pre-check's reopen opens, aborted read-only", n, c)
+			t.Fatalf("%d transactions opened, %d committed; want the one the pre-check opened, aborted read-only", n, c)
+		}
+		if rec := f.record(t, f.org); rec.Revision != moved.Revision || !rec.Stood() {
+			t.Fatalf("record %+v, want the concurrent write's, still standing", rec)
 		}
 	})
 	t.Run("DeploymentVoid", func(t *testing.T) {
@@ -558,6 +586,27 @@ func TestBootBinding(t *testing.T) {
 			t.Fatalf("record %+v, want Google's inserted off and unbound", rec)
 		}
 	})
+	t.Run("LostCompareAndSetIsFinal", func(t *testing.T) {
+		quickBootBackoff(t)
+		f := newObserveFixture(t)
+		stand(t, f)
+		var moved mfa.ProviderTrust
+		f.runner.before = func() {
+			// The boot's first transaction inserts the record; the second
+			// is the observation's, which this write beats.
+			if f.runner.runs.Load() == 2 {
+				moved = f.put(t, key, mfa.TrustCauseRequiredAMR, func(r *mfa.ProviderTrust) { r.RequiredAMR = [][]string{{"mfa"}} })
+			}
+		}
+		var failures bootFailures
+		got, err := f.a.BootBinding(t.Context(), key, configBinding(t, "https://other.example"), failures.record)
+		if err != nil || got.Written() || len(failures.steps) != 0 {
+			t.Fatalf("boot after a write raced it: %+v, %v, failures %v; want final, nothing written, nothing retried", got.Outcome, err, failures.steps)
+		}
+		if rec := f.record(t, key); rec.Revision != moved.Revision || !rec.Stood() {
+			t.Fatalf("record %+v, want the racing write's", rec)
+		}
+	})
 	t.Run("OrgKeyRefused", func(t *testing.T) {
 		f := newObserveFixture(t)
 		if _, err := f.a.BootBinding(t.Context(), f.org, configBinding(t, observeIssuer), nil); err == nil {
@@ -590,6 +639,93 @@ func TestDeploymentTrustVoid(t *testing.T) {
 		}
 		if len(voids) != 1 || !voids[0].At.Equal(f.clock) || !voids[0].Before.Standing || voids[0].After.Standing {
 			t.Fatalf("trust log %+v, want one void entry at the store clock, from standing to off", changes)
+		}
+	})
+}
+
+// auditRecorder is a TrustAudit that records each call and whether it ran
+// inside a transaction; fail, while it returns an error, refuses the row.
+type auditRecorder struct {
+	mu   sync.Mutex
+	rows []TrustObservation
+	inTx []bool
+	fail func() error
+}
+
+func (a *auditRecorder) audit(tx context.Context, _ mfa.ProviderKey, got TrustObservation) error {
+	if a.fail != nil {
+		if err := a.fail(); err != nil {
+			return err
+		}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.rows = append(a.rows, got)
+	a.inTx = append(a.inTx, credentialtx.InTransaction(tx))
+	return nil
+}
+
+// TestTrustAuditInTransaction: an observer's write is audited inside the
+// transaction that commits it, so a refused row refuses the write and an
+// uncertain commit carries its row.
+func TestTrustAuditInTransaction(t *testing.T) {
+	stand := func(t *testing.T, f *observeFixture) {
+		f.put(t, f.org, mfa.TrustCauseFlagOn, func(r *mfa.ProviderTrust) {
+			r.Enabled = true
+			r.Binding = observedBinding(t, observeIssuer, "https://idp.example/jwks")
+		})
+	}
+	moved := func(t *testing.T) idpbind.Binding {
+		return observedBinding(t, observeIssuer, "https://idp.example/rotated")
+	}
+	t.Run("AuditedInTheWriteTransaction", func(t *testing.T) {
+		f := newObserveFixture(t)
+		stand(t, f)
+		var rec auditRecorder
+		f.a.SetTrustAudit(rec.audit)
+		got := f.observe(t, f.a, f.org, f.fence(t, f.a, f.org), moved(t))
+		if len(rec.rows) != 1 || !rec.inTx[0] || rec.rows[0].Outcome != got.Outcome || rec.rows[0].After.Revision != got.After.Revision {
+			t.Fatalf("audit calls %+v (in transaction %v), want the one void, inside its transaction", rec.rows, rec.inTx)
+		}
+	})
+	t.Run("AuditFailureRefusesTheWrite", func(t *testing.T) {
+		f := newObserveFixture(t)
+		stand(t, f)
+		refuse := true
+		rec := auditRecorder{fail: func() error {
+			if refuse {
+				return errors.New("audit store unavailable")
+			}
+			return nil
+		}}
+		f.a.SetTrustAudit(rec.audit)
+		if _, err := f.a.ObserveDiscovery(t.Context(), f.org, f.fence(t, f.a, f.org), oidc.Observation{Binding: moved(t)}); err == nil {
+			t.Fatal("a void whose audit row was refused was acknowledged")
+		}
+		if r := f.record(t, f.org); !r.Stood() || r.Voids != 0 {
+			t.Fatalf("record %+v, want the void refused with its row", r)
+		}
+		refuse = false
+		got := f.observe(t, f.a, f.org, f.fence(t, f.a, f.org), moved(t))
+		if got.Outcome.Kind != mfa.OutcomeVoid || len(rec.rows) != 1 {
+			t.Fatalf("the next observation %+v, audit rows %d; want the void and its row", got.Outcome, len(rec.rows))
+		}
+	})
+	t.Run("UncertainCommitCarriesItsRow", func(t *testing.T) {
+		f := newObserveFixture(t)
+		stand(t, f)
+		var rec auditRecorder
+		f.a.SetTrustAudit(rec.audit)
+		f.runner.after = func() error { return credentialtx.ErrNotDurable }
+		if _, err := f.a.ObserveDiscovery(t.Context(), f.org, f.fence(t, f.a, f.org), oidc.Observation{Binding: moved(t)}); !errors.Is(err, credentialtx.ErrNotDurable) {
+			t.Fatalf("observation error %v, want the uncertain commit", err)
+		}
+		f.runner.after = nil
+		if r := f.record(t, f.org); r.Voids != 1 || len(rec.rows) != 1 || !rec.inTx[0] {
+			t.Fatalf("record %+v, audit rows %d; want the committed void with the row its transaction wrote", r, len(rec.rows))
+		}
+		if got := f.observe(t, f.a, f.org, f.fence(t, f.a, f.org), moved(t)); got.Written() || len(rec.rows) != 1 {
+			t.Fatalf("the next observation wrote %+v, %d rows; want nothing more", got.Outcome, len(rec.rows))
 		}
 	})
 }

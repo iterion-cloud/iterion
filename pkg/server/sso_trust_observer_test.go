@@ -110,6 +110,7 @@ func TestSSOTrustObserver(t *testing.T) {
 			f.Fatal(err)
 		}
 		f.a.orgSSO = f.providers
+		f.a.authSvc.SetTrustAudit(TrustAuditWriter(f.audit))
 		key := mfa.OrgKey("ox", row.OIDCSlug())
 		f.standTrustOn(key, trustTestBinding(f, issuer, issuer+"/jwks"))
 		var wrote []auth.TrustObservation
@@ -143,9 +144,9 @@ func TestSSOTrustObserver(t *testing.T) {
 	policyScenario(t, "DeploymentVoidAudited", true, "", func(f *policyFixture) {
 		key := mfa.DeploymentKey("sso")
 		f.standTrustOn(key, trustTestBinding(f, issuer, issuer+"/jwks"))
-		var rows []audit.Event
+		f.a.authSvc.SetTrustAudit(TrustAuditWriter(f.audit))
 		var failures observerFailures
-		obs := DeploymentTrustObserver(f.a.authSvc, "sso", func(e audit.Event) { rows = append(rows, e) }, failures.record)
+		obs := DeploymentTrustObserver(f.a.authSvc, "sso", failures.record)
 		fence, err := obs.Fence(f.Context(), "sso")
 		if err != nil {
 			f.Fatal(err)
@@ -153,7 +154,9 @@ func TestSSOTrustObserver(t *testing.T) {
 		if err = obs.Observe(f.Context(), fence, oidc.Observation{Binding: trustTestBinding(f, "https://other.example.test", "https://other.example.test/jwks")}); err != nil {
 			f.Fatal(err)
 		}
-		if len(rows) != 1 || rows[0].Action != "sso.trust_voided" || rows[0].Scope != audit.ScopePlatform || rows[0].TargetID != "sso" || rows[0].Meta["cause"] != string(mfa.CauseConfigMoved) {
+		rows := f.auditRows("")
+		row, ok := rowWithAction(rows, "sso.trust_voided")
+		if !ok || len(rows) != 1 || row.Scope != audit.ScopePlatform || row.TargetID != "sso" || row.Meta["cause"] != string(mfa.CauseConfigMoved) || row.ID == "" {
 			f.Fatalf("audit rows %+v, want one platform sso.trust_voided, cause config_moved", rows)
 		}
 		if len(failures.steps) != 0 {
@@ -162,7 +165,7 @@ func TestSSOTrustObserver(t *testing.T) {
 	})
 	policyScenario(t, "FenceOfAnotherSlugRefused", true, "", func(f *policyFixture) {
 		var failures observerFailures
-		obs := DeploymentTrustObserver(f.a.authSvc, "sso", nil, failures.record)
+		obs := DeploymentTrustObserver(f.a.authSvc, "sso", failures.record)
 		if _, err := obs.Fence(f.Context(), "google"); err == nil {
 			f.Fatal("the sso observer fenced another connector")
 		}
@@ -179,10 +182,30 @@ func TestSSOTrustObserver(t *testing.T) {
 	})
 	policyScenario(t, "ObserveFailureNotAcknowledged", true, "", func(f *policyFixture) {
 		var failures observerFailures
-		obs := DeploymentTrustObserver(f.a.authSvc, "sso", nil, failures.record)
+		obs := DeploymentTrustObserver(f.a.authSvc, "sso", failures.record)
 		err := obs.Observe(f.Context(), oidc.Fence{Key: "platform:google"}, oidc.Observation{})
 		if err == nil || len(failures.steps) != 1 || failures.steps[0] != TrustObserverObserve {
 			f.Fatalf("observe %v, failures %v; want the refusal reported", err, failures.steps)
+		}
+	})
+}
+
+// TestSSOTrustObserverStaleNotAFailure: an observation fenced before a
+// write is returned unacknowledged, without counting as a failure.
+func TestSSOTrustObserverStaleNotAFailure(t *testing.T) {
+	policyScenario(t, "Stale", true, "", func(f *policyFixture) {
+		key := mfa.DeploymentKey("sso")
+		f.standTrustOn(key, trustTestBinding(f, "https://p.example.test", "https://p.example.test/jwks"))
+		var failures observerFailures
+		obs := DeploymentTrustObserver(f.a.authSvc, "sso", failures.record)
+		fence, err := obs.Fence(f.Context(), "sso")
+		if err != nil {
+			f.Fatal(err)
+		}
+		f.standTrustOn(mfa.DeploymentKey("sso"), trustTestBinding(f, "https://p.example.test", "https://p.example.test/jwks"))
+		err = obs.Observe(f.Context(), fence, oidc.Observation{Binding: trustTestBinding(f, "https://p.example.test", "https://p.example.test/rotated")})
+		if !errors.Is(err, auth.ErrObservationStale) || len(failures.steps) != 0 {
+			f.Fatalf("observe %v, failures %v; want the stale refusal, uncounted", err, failures.steps)
 		}
 	})
 }

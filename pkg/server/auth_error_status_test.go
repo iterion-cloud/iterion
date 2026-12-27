@@ -143,6 +143,7 @@ var sentinelAnsweredElsewhere = map[string]struct {
 	where string
 }{
 	"auth.ErrBootstrapReplaced":              {auth.ErrBootstrapReplaced, "consumed by bootstrap reconciliation and the password login challenge"},
+	"auth.ErrObservationStale":               {auth.ErrObservationStale, "the trust observers' ObserveDiscovery: an observation the connector leaves unacknowledged and makes again at its next discovery, never an HTTP answer"},
 	"auth/mfa.ErrBadCode":                    {mfa.ErrBadCode, "factorFailure: 401 mfa_invalid"},
 	"auth/mfa.ErrExpiredChallenge":           {mfa.ErrExpiredChallenge, "factorFailure: 401 mfa_invalid"},
 	"auth/mfa.ErrFactorChanged":              {mfa.ErrFactorChanged, "factorFailure: 401 mfa_invalid"},

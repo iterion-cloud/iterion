@@ -2,12 +2,9 @@ package main
 
 import (
 	"context"
-	"time"
 
-	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
 
-	"github.com/iterion-cloud/iterion/pkg/audit"
 	iterauth "github.com/iterion-cloud/iterion/pkg/auth"
 	"github.com/iterion-cloud/iterion/pkg/auth/idpbind"
 	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
@@ -16,25 +13,6 @@ import (
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/server"
 )
-
-// trustAuditSink writes a provider trust observation's audit row to store,
-// detached and bounded: an audit-store blip never fails or slows the
-// discovery it reports.
-func trustAuditSink(store audit.Store, logger *iterlog.Logger) func(audit.Event) {
-	return func(e audit.Event) {
-		if store == nil {
-			return
-		}
-		e.ID, e.CreatedAt = uuid.NewString(), time.Now().UTC()
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			if err := store.Insert(ctx, e); err != nil && logger != nil {
-				logger.Warn("audit: could not record %s: %v", e.Action, err)
-			}
-		}()
-	}
-}
 
 // trustObserverFailures logs a deployment connector's trust observer
 // failure and counts it on iterion_idp_trust_observation_failures_total.
@@ -54,8 +32,9 @@ func trustObserverFailures(failures *prometheus.CounterVec, logger *iterlog.Logg
 // compiled deployment slugs off, and compares the configured generic
 // connector's Config with its record's. Each comparison retries until it
 // lands or ctx ends; its failed attempts are logged and counted on
-// iterion_auth_trust_void_write_failures_total, its writes audited.
-func bootIdPTrust(ctx context.Context, cfg iterconfig.Config, svc *iterauth.Service, sink func(audit.Event), failures *prometheus.CounterVec, logger *iterlog.Logger) {
+// iterion_auth_trust_void_write_failures_total, and its writes are audited
+// in their transactions (SetTrustAudit) and logged.
+func bootIdPTrust(ctx context.Context, cfg iterconfig.Config, svc *iterauth.Service, failures *prometheus.CounterVec, logger *iterlog.Logger) {
 	if !svc.RecordsEnabled() {
 		return
 	}
@@ -82,8 +61,7 @@ func bootIdPTrust(ctx context.Context, cfg iterconfig.Config, svc *iterauth.Serv
 				return
 			}
 			if got.Written() {
-				logger.Warn("idp trust: the boot comparison of %s wrote %s (%s)", key, server.TrustAuditEvent(key, "", got).Action, got.Outcome.Cause)
-				sink(server.TrustAuditEvent(key, "", got))
+				logger.Warn("idp trust: the boot comparison of %s wrote %s (%s)", key, server.TrustAuditEvent(key, got).Action, got.Outcome.Cause)
 			}
 		}()
 	}

@@ -736,9 +736,11 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		}, logger)
 	}
 
-	trustAudit := trustAuditSink(stores.audit, logger)
-	registry := buildOIDCRegistry(cfg, server.DeploymentTrustObserver(authStack.authSvc, "sso", trustAudit, trustObserverFailures(mreg.IdPTrustObservationFailuresTotal, logger)))
-	bootIdPTrust(rootCtx, cfg, authStack.authSvc, trustAudit, mreg.AuthTrustVoidWriteFailuresTotal, logger)
+	// A trust observer's write is audited in its own transaction; set before
+	// any connector or the boot can observe.
+	authStack.authSvc.SetTrustAudit(server.TrustAuditWriter(stores.audit))
+	registry := buildOIDCRegistry(cfg, server.DeploymentTrustObserver(authStack.authSvc, "sso", trustObserverFailures(mreg.IdPTrustObservationFailuresTotal, logger)))
+	bootIdPTrust(rootCtx, cfg, authStack.authSvc, mreg.AuthTrustVoidWriteFailuresTotal, logger)
 
 	if disableAuth {
 		logger.Warn("server: ITERION_DISABLE_AUTH set — /api/* endpoints are unauthenticated; do not expose the server publicly")

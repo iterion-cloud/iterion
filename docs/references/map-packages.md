@@ -110,7 +110,7 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `pkg/auth/desktopsso` | holds the single-use, TTL-bounded ticket store that carries a DEFERRED login between the OIDC callback (which MINTS a ticket for a desktop SSO flow)… | `Store` |
 | `pkg/auth/idpbind` | holds the identity-provider binding a flagged provider's trust stands on (ADR-191 §6): the five components a discovery or the provider's… | — |
 | `pkg/auth/mfa` | evaluates the assurance of human credentials under ADR-191. | `Beside`, `DeviceStore`, `KeyRing`, `Method`, `PolicyStore`, `RiskStore`, `Store`, `TrustLog`, `TrustStore` |
-| `pkg/auth/oidc` | owns the SSO connectors: Google, GitHub, and a generic OIDC discovery-based provider. | `Connector`, `FreshConnector`, `StateStore` |
+| `pkg/auth/oidc` | owns the SSO connectors: Google, GitHub, and a generic OIDC discovery-based provider. | `Connector`, `DiscoveryObserver`, `FreshConnector`, `StateStore` |
 | `pkg/auth/orgsso` | owns the per-tenant (per-org) SSO provider configuration: the rows an iterion org admin self-serves to enable login via their own Keycloak (a… | `DomainStore`, `Store` |
 | `pkg/auth/passwordseal` | the password-hash-sealing data migration: every account password hash still stored as a bare Argon2id PHC string is sealed under the secrets key… | — |
 | `pkg/auth/sigclass` | the one table of ADR-191 §5's signature classes: the classes of a public key that verifies under an algorithm. | — |

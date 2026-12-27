@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/iterion-cloud/iterion/pkg/audit"
 	"github.com/iterion-cloud/iterion/pkg/auth"
@@ -28,16 +31,16 @@ const (
 
 // ssoTrustObserver is an OIDC connector's DiscoveryObserver: it reads the
 // provider's trust fence before each discovery the connector makes and
-// hands the observation to the auth service after, auditing each write and
-// reporting each failure. A failed fence or observation is never
-// acknowledged: the connector refetches at its next use.
+// hands the observation to the auth service after, which audits each write
+// in its transaction (TrustAuditWriter); it reports each failure. A failed
+// or stale fence or observation is never acknowledged: the connector
+// refetches at its next use.
 type ssoTrustObserver struct {
 	svc  *auth.Service
 	slug string
-	// resolve names the provider's trust key and, for an org provider, its
-	// org; its answer is kept once it succeeds.
-	resolve func(context.Context) (mfa.ProviderKey, string, error)
-	audit   func(audit.Event)
+	// resolve names the provider's trust key; its answer is kept once it
+	// succeeds.
+	resolve func(context.Context) (mfa.ProviderKey, error)
 	failed  func(TrustObserverStep, error)
 	// wrote, when set, also receives each write.
 	wrote func(auth.TrustObservation)
@@ -45,20 +48,29 @@ type ssoTrustObserver struct {
 	mu       sync.Mutex
 	resolved bool
 	key      mfa.ProviderKey
-	orgID    string
 }
 
 // DeploymentTrustObserver observes the discoveries of the deployment
-// connector slug for svc: audit receives the rows of its writes, failed its
-// failures. A service whose records are disabled observes nothing.
-func DeploymentTrustObserver(svc *auth.Service, slug string, audit func(audit.Event), failed func(TrustObserverStep, error)) oidc.DiscoveryObserver {
+// connector slug for svc; failed receives its failures. A service whose
+// records are disabled observes nothing.
+func DeploymentTrustObserver(svc *auth.Service, slug string, failed func(TrustObserverStep, error)) oidc.DiscoveryObserver {
 	if !svc.RecordsEnabled() {
 		return oidc.NoDiscoveryObserver
 	}
 	key := mfa.DeploymentKey(slug)
-	return &ssoTrustObserver{svc: svc, slug: slug, audit: audit, failed: failed, resolve: func(context.Context) (mfa.ProviderKey, string, error) {
-		return key, "", nil
+	return &ssoTrustObserver{svc: svc, slug: slug, failed: failed, resolve: func(context.Context) (mfa.ProviderKey, error) {
+		return key, nil
 	}}
+}
+
+// TrustAuditWriter audits a trust observer's write into store, inside the
+// write's transaction (auth.SetTrustAudit).
+func TrustAuditWriter(store audit.Store) auth.TrustAudit {
+	return func(tx context.Context, key mfa.ProviderKey, got auth.TrustObservation) error {
+		e := TrustAuditEvent(key, got)
+		e.ID, e.CreatedAt = uuid.NewString(), time.Now().UTC()
+		return store.Insert(tx, e)
+	}
 }
 
 // orgTrustObserver observes the discoveries of row's connector. The key is
@@ -70,16 +82,16 @@ func (s *Server) orgTrustObserver(row orgsso.OrgSSOProvider, wrote func(auth.Tru
 		return oidc.NoDiscoveryObserver
 	}
 	slug := row.OIDCSlug()
-	return &ssoTrustObserver{svc: s.authSvc, slug: slug, audit: s.auditInsert, failed: s.trustObserverFailed, wrote: wrote,
-		resolve: func(ctx context.Context) (mfa.ProviderKey, string, error) {
+	return &ssoTrustObserver{svc: s.authSvc, slug: slug, failed: s.trustObserverFailed, wrote: wrote,
+		resolve: func(ctx context.Context) (mfa.ProviderKey, error) {
 			team, err := s.authStore().GetTeam(ctx, row.TenantID)
 			if errors.Is(err, identity.ErrNotFound) || err == nil && team.OrgID == "" {
-				return "", "", fmt.Errorf("server: SSO provider %s names team %q, which has no org: it has no trust record", row.ID, row.TenantID)
+				return "", fmt.Errorf("server: SSO provider %s names team %q, which has no org: it has no trust record", row.ID, row.TenantID)
 			}
 			if err != nil {
-				return "", "", fmt.Errorf("server: read the team of SSO provider %s: %w", row.ID, err)
+				return "", fmt.Errorf("server: read the team of SSO provider %s: %w", row.ID, err)
 			}
-			return mfa.OrgKey(team.OrgID, slug), team.OrgID, nil
+			return mfa.OrgKey(team.OrgID, slug), nil
 		}}
 }
 
@@ -94,17 +106,17 @@ func (s *Server) trustObserverFailed(step TrustObserverStep, err error) {
 	}
 }
 
-func (o *ssoTrustObserver) target(ctx context.Context) (mfa.ProviderKey, string, error) {
+func (o *ssoTrustObserver) target(ctx context.Context) (mfa.ProviderKey, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if !o.resolved {
-		key, orgID, err := o.resolve(ctx)
+		key, err := o.resolve(ctx)
 		if err != nil {
-			return "", "", err
+			return "", err
 		}
-		o.key, o.orgID, o.resolved = key, orgID, true
+		o.key, o.resolved = key, true
 	}
-	return o.key, o.orgID, nil
+	return o.key, nil
 }
 
 func (o *ssoTrustObserver) fail(step TrustObserverStep, err error) error {
@@ -120,7 +132,7 @@ func (o *ssoTrustObserver) Fence(ctx context.Context, slug string) (oidc.Fence, 
 	if slug != o.slug {
 		return oidc.Fence{}, o.fail(TrustObserverFence, fmt.Errorf("server: the trust observer of %s was asked to fence %s", o.slug, slug))
 	}
-	key, _, err := o.target(ctx)
+	key, err := o.target(ctx)
 	if err != nil {
 		return oidc.Fence{}, o.fail(TrustObserverFence, err)
 	}
@@ -131,24 +143,22 @@ func (o *ssoTrustObserver) Fence(ctx context.Context, slug string) (oidc.Fence, 
 	return f, nil
 }
 
-// Observe hands one discovery's observation to the auth service and audits
-// what it wrote.
+// Observe hands one discovery's observation to the auth service. A stale
+// observation is no failure: it is returned unacknowledged, so the
+// connector discovers again under a fresh fence.
 func (o *ssoTrustObserver) Observe(ctx context.Context, f oidc.Fence, obs oidc.Observation) error {
-	key, orgID, err := o.target(ctx)
+	key, err := o.target(ctx)
 	if err != nil {
 		return o.fail(TrustObserverObserve, err)
 	}
 	got, err := o.svc.ObserveDiscovery(ctx, key, f, obs)
+	if errors.Is(err, auth.ErrObservationStale) {
+		return err
+	}
 	if err != nil {
 		return o.fail(TrustObserverObserve, err)
 	}
-	if !got.Written() {
-		return nil
-	}
-	if o.audit != nil {
-		o.audit(TrustAuditEvent(key, orgID, got))
-	}
-	if o.wrote != nil {
+	if got.Written() && o.wrote != nil {
 		o.wrote(got)
 	}
 	return nil
@@ -157,13 +167,13 @@ func (o *ssoTrustObserver) Observe(ctx context.Context, f oidc.Fence, obs oidc.O
 // TrustAuditEvent is the audit row of a trust observation's write: sso.*
 // for a deployment provider, platform-scoped; org_sso.* for an org
 // provider, visible to the org's admins. Each voiding is audited.
-func TrustAuditEvent(key mfa.ProviderKey, orgID string, got auth.TrustObservation) audit.Event {
+func TrustAuditEvent(key mfa.ProviderKey, got auth.TrustObservation) audit.Event {
 	action := "trust_rebound"
 	if got.Outcome.Kind == mfa.OutcomeVoid {
 		action = "trust_voided"
 	}
 	meta := map[string]any{"cause": string(got.Outcome.Cause), "before": trustAuditState(got.Before), "after": trustAuditState(got.After)}
-	_, slug, deployment, _ := key.Parse()
+	orgID, slug, deployment, _ := key.Parse()
 	if deployment {
 		return audit.Event{Scope: audit.ScopePlatform, ActorID: trustAuditActor, ActorKind: "system", Action: "sso." + action, Target: "sso_provider", TargetID: slug, Meta: meta}
 	}
