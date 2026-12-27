@@ -1249,7 +1249,7 @@ device pkg/server.Server.handleApproveAgoraDevice pkg/agora/devicetoken.Store.Pu
 device pkg/server.Server.handleExchangeAgoraCode pkg/agora/devicetoken.Store.Create 1
 device pkg/server.Server.handleExchangeAgoraCode pkg/agora/devicetoken.Store.Renew 1
 device pkg/server.Server.handleExchangeAgoraCode pkg/agora/devicetoken.Store.TakeGrant 1
-device pkg/server.Server.handleRevokeAgoraDevice pkg/agora/devicetoken.Store.Revoke 1
+device pkg/server.Server.revokeAgoraDevice pkg/agora/devicetoken.Store.Revoke 1
 dynamic pkg/server.Server.registerStudioLegacyRedirects pattern 2
 dynamic pkg/server.rawRegistrar.Handle pattern 1
 dynamic pkg/server.rawRegistrar.HandleFunc pattern 1
@@ -2179,6 +2179,8 @@ route DELETE /api/admin/orgs/{id} pkg/server.Server.requireSuperAdmin,pkg/server
 route DELETE /api/admin/tenants/{tenant}/bot-sources/{slug}/history pkg/server.Server.requireSuperAdmin,pkg/server.Server.handleAdminPurgeBotSourceHistory 1
 route DELETE /api/admin/usage-readings/{fingerprint} pkg/server.Server.requireSuperAdmin,pkg/server.Server.handleAdminClearUsageReadings 1
 route DELETE /api/admin/users/{id}/mfa/exemption pkg/server.Server.requireSuperAdmin,pkg/server.Server.handleMFAExemption 1
+route DELETE /api/agora/v0/logs/{log} pkg/server.Server.requireAgoraDevice,pkg/server.Server.agoraRoute,pkg/server.Server.agoraCloseLog 1
+route DELETE /api/agora/v0/logs/{log}/access/{account} pkg/server.Server.requireAgoraDevice,pkg/server.Server.agoraRoute,pkg/server.Server.agoraRemoveAccess 1
 route DELETE /api/assistant-watches/{watchID} pkg/server.Server.handleStopAssistantWatch 1
 route DELETE /api/local/secrets/{secret_id} pkg/server.Server.handleDeleteLocalSecret 1
 route DELETE /api/local/skills/{name} pkg/server.Server.handleDeleteLocalSkill 1
@@ -2268,6 +2270,11 @@ route GET /api/admin/settings/usage-caps pkg/server.Server.requireSuperAdmin,pkg
 route GET /api/admin/users pkg/server.Server.requireSuperAdmin,pkg/server.Server.handleAdminListUsers 1
 route GET /api/admin/users/{id} pkg/server.Server.requireSuperAdmin,pkg/server.Server.handleAdminGetUser 1
 route GET /api/admin/users/{id}/mfa/exemption pkg/server.Server.requireSuperAdmin,pkg/server.Server.handleMFAExemption 1
+route GET /api/agora/v0/key-packages pkg/server.Server.requireAgoraDevice,pkg/server.Server.agoraRoute,pkg/server.Server.agoraStock 1
+route GET /api/agora/v0/logs pkg/server.Server.requireAgoraDevice,pkg/server.Server.agoraRoute,pkg/server.Server.agoraListLogs 1
+route GET /api/agora/v0/logs/{log}/access pkg/server.Server.requireAgoraDevice,pkg/server.Server.agoraRoute,pkg/server.Server.agoraListAccess 1
+route GET /api/agora/v0/logs/{log}/entries pkg/server.Server.requireAgoraDevice,pkg/server.Server.agoraRoute,pkg/server.Server.agoraReadEntries 1
+route GET /api/agora/v0/relay pkg/server.Server.requireAgoraDevice,pkg/server.Server.agoraRoute,pkg/server.Server.agoraHello 1
 route GET /api/agora/versions pkg/server.Server.requireAgoraDevice,pkg/server.Server.handleAgoraVersions 1
 route GET /api/auth/invitations/lookup pkg/server.Server.handleInvitationLookup 1
 route GET /api/auth/me pkg/server.Server.requireAuth,pkg/server.Server.handleMe 1
@@ -2523,6 +2530,11 @@ route POST /api/admin/price-feeds/sync pkg/server.Server.requireSuperAdmin,pkg/s
 route POST /api/admin/users/{id}/erase pkg/server.Server.requireSuperAdmin,pkg/server.Server.handleAdminEraseUser 1
 route POST /api/admin/users/{id}/reset-password pkg/server.Server.requireSuperAdmin,pkg/server.Server.handleAdminResetUserPassword 1
 route POST /api/admin/users/{id}/sessions/revoke-all pkg/server.Server.requireSuperAdmin,pkg/server.Server.handleAdminEndSessions 1
+route POST /api/agora/v0/key-packages pkg/server.Server.requireAgoraDevice,pkg/server.Server.agoraRoute,pkg/server.Server.agoraPublish 1
+route POST /api/agora/v0/key-packages/take pkg/server.Server.requireAgoraDevice,pkg/server.Server.agoraRoute,pkg/server.Server.agoraTake 1
+route POST /api/agora/v0/logs pkg/server.Server.requireAgoraDevice,pkg/server.Server.agoraRoute,pkg/server.Server.agoraCreateLog 1
+route POST /api/agora/v0/logs/{log}/entries pkg/server.Server.requireAgoraDevice,pkg/server.Server.agoraRoute,pkg/server.Server.agoraAppendEntry 1
+route POST /api/agora/v0/wait pkg/server.Server.requireAgoraDevice,pkg/server.Server.agoraRoute,pkg/server.Server.agoraWait 1
 route POST /api/auth/agora/exchange pkg/server.Server.limitRoute,pkg/server.Server.handleExchangeAgoraCode 1
 route POST /api/auth/desktop/exchange pkg/server.Server.handleDesktopExchange 1
 route POST /api/auth/email/confirm pkg/server.Server.handleConfirmEmailChange 1
@@ -2735,6 +2747,7 @@ route PUT /api/admin/teams/{id}/caps-override pkg/server.Server.requireSuperAdmi
 route PUT /api/admin/teams/{id}/llm-fallback pkg/server.Server.requireSuperAdmin,pkg/server.Server.gateDerivation,pkg/server.Server.handleAdminSetTeamLLMFallback 1
 route PUT /api/admin/teams/{id}/runner-pool pkg/server.Server.requireSuperAdmin,pkg/server.Server.handleAdminSetTeamRunnerPool 1
 route PUT /api/admin/users/{id}/mfa/exemption pkg/server.Server.requireSuperAdmin,pkg/server.Server.handleMFAExemption 1
+route PUT /api/agora/v0/logs/{log}/access/{account} pkg/server.Server.requireAgoraDevice,pkg/server.Server.agoraRoute,pkg/server.Server.agoraGrantAccess 1
 route PUT /api/local/skills/{name} pkg/server.Server.handleUpdateLocalSkill 1
 route PUT /api/me/pool/{source}/{ref} pkg/server.Server.requireAuth,pkg/server.Server.handlePutMyPledge 1
 route PUT /api/memory/doc pkg/server.Server.memoryWriteAuth,pkg/server.Server.handleMemoryWriteDoc 1
@@ -2820,7 +2833,9 @@ scope pkg/identity.MemoryStore.AccessGone pkg/identity.MemoryStore.GetMembership
 scope pkg/identity.MemoryStore.AccessGone pkg/identity.MemoryStore.GetOrgMembership 1
 scope pkg/identity.MemoryStore.GrantHasRole pkg/identity.MemoryStore.GetMembership 1
 scope pkg/identity.MemoryStore.GrantHasRole pkg/identity.MemoryStore.GetOrgMembership 1
-scope pkg/server.Server.agoraOrgFor pkg/identity.Store.GetOrgMembership 1
+scope pkg/identity.MemoryStore.IdentifyOrgMembership pkg/identity.MemoryStore.GetOrgMembership 1
+scope pkg/identity.MongoStore.IdentifyOrgMembership pkg/identity.MongoStore.GetOrgMembership 2
+scope pkg/server.Server.agoraOrgFor pkg/identity.Store.IdentifyOrgMembership 1
 scope pkg/server.Server.allowCuratorRequest pkg/identity.Store.GetMembership 1
 scope pkg/server.Server.buildAdminUserDetail pkg/identity.Store.ListMembershipsByUser 1
 scope pkg/server.Server.buildAdminUserDetail pkg/identity.Store.ListOrgMembershipsByUser 1
@@ -2848,6 +2863,8 @@ scope pkg/server.Server.revokeOrgTeamAccess pkg/identity.Store.ListMembershipsBy
 scope pkg/server.Server.storedAction pkg/identity.Store.GetMembership 1
 scope pkg/server.Server.writeMembership pkg/identity.Store.GetMembership 1
 scope pkg/server.Server.writeMembership pkg/identity.Store.GetOrgMembership 2
+scope pkg/server.agoraPeople.Member pkg/identity.Store.IdentifyOrgMembership 1
+scope pkg/server.agoraPeople.Memberships pkg/identity.Store.ListOrgMembershipsByOrg 1
 scope pkg/server.identityInTeamOn pkg/identity.Store.GetMembership 1
 scope pkg/server.identityInTeamOn pkg/identity.Store.GetOrgMembership 2
 served DELETE /api/me/agora/devices/{device_id} account-audit 1
@@ -2954,6 +2971,7 @@ sign pkg/auth.Service.replaceProvingSession pkg/auth.Service.signLogin 1
 sign pkg/auth.Service.replaceSession pkg/auth.Service.signLogin 1
 sign pkg/auth.Service.signLogin pkg/auth.JWTSigner.IssueAccessFor 1
 sign pkg/auth.Service.writeSuccessor pkg/auth.SessionStore.CreateSession 1
+sink pkg/agora.afterCommit pkg/internal/credentialtx.InTransaction 1
 sink pkg/auth.Backfill.apply pkg/internal/credentialtx.InTransaction 1
 sink pkg/auth.IssueSession pkg/internal/credentialtx.InTransaction 1
 sink pkg/auth.Service.CompleteOAuthRefresh pkg/secrets.OAuthStore.GetByID 1
@@ -3182,7 +3200,6 @@ sink pkg/secrets.StoredWrite.checkKey pkg/secrets.ApiKeyStore.Get 1
 sink pkg/secrets.StoredWrite.checkKey pkg/secrets.StoredWrite.Context 1
 sink pkg/server.Server.admitPledges pkg/credpool.PoolStore.Get 1
 sink pkg/server.Server.agoraOrgFor pkg/identity.Store.GetOrg 1
-sink pkg/server.Server.agoraOrgFor pkg/identity.Store.GetOrgMembership 1
 sink pkg/server.Server.answerPATRow pkg/pat.Store.Get 1
 sink pkg/server.Server.applyBotAvatarEffect pkg/auth.Write.Context 2
 sink pkg/server.Server.applyBotAvatarEffect pkg/connection.ForgeStore.Get 1
@@ -3680,6 +3697,7 @@ sink pkg/trigger.ReconcileManifests pkg/trigger.SubscriptionStore.Update 1
 sink pkg/trigger.Scheduler.launchPlan pkg/trigger.SubscriptionStore.Get 1
 stamp pkg/server.agoraUseMarker pkg/agora/devicetoken.Store.MarkUsed 1
 stamp pkg/server.patUseMarker pkg/pat.Store.MarkUsed 1
+transaction pkg/agora.afterCommit pkg/internal/credentialtx.InTransaction 1
 transaction pkg/auth.Backfill.apply pkg/internal/credentialtx.InTransaction 1
 transaction pkg/auth.Backfill.apply pkg/internal/credentialtx.Runner.Run 1
 transaction pkg/auth.CredentialActs.run pkg/internal/credentialtx.Runner.Run 1

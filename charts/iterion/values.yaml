@@ -582,6 +582,19 @@ config:
     # Go duration, or "none". "" keeps the server default, 2160h (90
     # days). Maps to ITERION_AGORA_TOKEN_MAX_TTL.
     tokenMaxTtl: ""
+    # What the relay bounds, each a whole number. "" keeps the server
+    # default, given here. They hold with Agora off too: what it took while
+    # it was on still expires. Map to ITERION_AGORA_ENTRY_BYTES,
+    # _WAIT_SECONDS, and so on.
+    limits:
+      entryBytes: ""         # 1048576: one encrypted message (at most 8388608)
+      waitSeconds: ""        # 30: a wait is held that long; an ingress must allow more
+      retentionDays: ""      # 45: then a message loses its content
+      requestsPerMinute: ""  # 600 per device
+      takesPerMinute: ""     # 60 key packages taken by a device, and of a device
+      waitsPerDevice: ""     # 8 open at once on one replica
+      organisationBytes: ""  # 5368709120: all that is kept for an organisation
+      directoryBytes: ""     # 16777216: what one account adds to the device directory
   # --- Auth disable (DEV / smoke tests ONLY) -----------------------
   # When true, the server synthesizes a super-admin identity for
   # every request and skips JWT verification — no login flow needed.

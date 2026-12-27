@@ -35,7 +35,7 @@ func newDevice(t *testing.T, user, org string, at time.Time) (Device, string) {
 	id := must[string](t)(NewID())
 	proof := mfa.MissingAssurance()
 	return Device{
-		Proof: Proof{Assurance: &proof, ProofStamp: identity.StampProvenance(at, ProofKind, user, id), TokenFloor: 1, TokenRevocationFloor: 2},
+		Proof: Proof{Assurance: &proof, ProofStamp: identity.StampProvenance(at, ProofKind, user, id), Membership: "m1", TokenFloor: 1, TokenRevocationFloor: 2},
 		ID:    id, UserID: user, OrgID: org, Label: "laptop", TokenHash: hash, CreatedAt: at, IssuedAt: at,
 	}, token
 }
@@ -71,7 +71,7 @@ func runStoreSuite(t *testing.T, s Store) {
 		want, token := create(t, "read", "o1")
 		got := must[Device](t)(s.GetByTokenHash(ctx, Hash(token)))
 		if got.ID != want.ID || got.UserID != want.UserID || got.OrgID != want.OrgID || got.Label != want.Label ||
-			!got.CreatedAt.Equal(now) || !got.IssuedAt.Equal(now) || got.TokenFloor != 1 || got.TokenRevocationFloor != 2 ||
+			!got.CreatedAt.Equal(now) || !got.IssuedAt.Equal(now) || got.Membership != "m1" || got.TokenFloor != 1 || got.TokenRevocationFloor != 2 ||
 			got.Assurance == nil || !got.ProofStamp.Matches(ProofKind, want.UserID, want.ID) {
 			t.Fatalf("read back %+v", got)
 		}
@@ -100,13 +100,13 @@ func runStoreSuite(t *testing.T, s Store) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r := Renewal{ID: d.ID, UserID: d.UserID, OrgID: d.OrgID, Replaces: d.TokenHash, TokenHash: hash, IssuedAt: now.Add(time.Hour), Proof: Proof{TokenFloor: 4}}
+		r := Renewal{ID: d.ID, UserID: d.UserID, OrgID: d.OrgID, Replaces: d.TokenHash, TokenHash: hash, IssuedAt: now.Add(time.Hour), Proof: Proof{Membership: "m2", TokenFloor: 4}}
 		if err := s.Renew(ctx, r); err != nil {
 			t.Fatal(err)
 		}
 		got := must[Device](t)(s.Get(ctx, d.ID))
 		if got.ID != d.ID || got.Label != d.Label || !got.CreatedAt.Equal(now) || !got.IssuedAt.Equal(r.IssuedAt) ||
-			got.TokenFloor != 4 || got.TokenRevocationFloor != 0 || got.Assurance != nil || got.ProofStamp != nil {
+			got.Membership != "m2" || got.TokenFloor != 4 || got.TokenRevocationFloor != 0 || got.Assurance != nil || got.ProofStamp != nil {
 			t.Fatalf("renewed %+v", got)
 		}
 		if _, err := s.GetByTokenHash(ctx, Hash(old)); !errors.Is(err, ErrNotFound) {

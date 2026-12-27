@@ -158,7 +158,8 @@ func (s *Server) auditErasure(r *http.Request, id string, out adminEraseUserResp
 // address. Every step is idempotent. In order:
 //   - every personal access token revoked and its MFA proofs removed;
 //   - every Agora device deleted, its label being the person's own words,
-//     and every approval waiting for one;
+//     and every approval waiting for one, then its key packages and its
+//     places on the access lists of the Agora relay;
 //   - every credential-pool pledge withdrawn, then every LLM subscription
 //     credential the person holds under their own owner key deleted — the
 //     forfait a resumed run of theirs would otherwise still be sealed with,
@@ -191,6 +192,11 @@ func (s *Server) eraseAccountHoldings(ctx context.Context, u identity.User, out 
 	if s.agoraDevices != nil {
 		if out.AgoraDevicesRemoved, err = s.agoraDevices.DeleteByUser(ctx, u.ID); err != nil {
 			return fmt.Errorf("delete its Agora devices: %w", err)
+		}
+	}
+	if s.cfg.AgoraStore != nil {
+		if err := s.cfg.AgoraStore.RemoveAccount(ctx, u.ID); err != nil {
+			return fmt.Errorf("delete its Agora key packages and accesses: %w", err)
 		}
 	}
 	if s.credPoolPledges != nil {

@@ -1,6 +1,35 @@
 {
   "components": {
     "schemas": {
+      "Access": {
+        "properties": {
+          "accounts": {
+            "items": {
+              "$ref": "#/components/schemas/AccessPlace"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "accounts"
+        ],
+        "type": "object"
+      },
+      "AccessPlace": {
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "account",
+          "role"
+        ],
+        "type": "object"
+      },
       "Accessibility": {
         "properties": {
           "date": {
@@ -61,6 +90,44 @@
         "required": [
           "decision",
           "checked_at"
+        ],
+        "type": "object"
+      },
+      "Append": {
+        "properties": {
+          "cites": {
+            "$ref": "#/components/schemas/Position"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "payload": {
+            "format": "byte",
+            "type": "string"
+          },
+          "request": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "request",
+          "kind",
+          "cites",
+          "payload"
+        ],
+        "type": "object"
+      },
+      "Appended": {
+        "properties": {
+          "number": {
+            "type": "integer"
+          },
+          "time": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "number"
         ],
         "type": "object"
       },
@@ -1538,6 +1605,21 @@
         ],
         "type": "object"
       },
+      "CreateLog": {
+        "properties": {
+          "audience": {
+            "type": "string"
+          },
+          "request": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "request",
+          "audience"
+        ],
+        "type": "object"
+      },
       "CredentialPreview": {
         "properties": {
           "candidates": {
@@ -2224,6 +2306,39 @@
         },
         "required": [
           "id"
+        ],
+        "type": "object"
+      },
+      "EntryView": {
+        "properties": {
+          "cites": {
+            "$ref": "#/components/schemas/Position"
+          },
+          "device": {
+            "type": "string"
+          },
+          "emptied": {
+            "type": "boolean"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "number": {
+            "type": "integer"
+          },
+          "payload": {
+            "format": "byte",
+            "type": "string"
+          },
+          "request": {
+            "type": "string"
+          },
+          "time": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "number"
         ],
         "type": "object"
       },
@@ -2922,6 +3037,17 @@
         ],
         "type": "object"
       },
+      "Grant": {
+        "properties": {
+          "role": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "role"
+        ],
+        "type": "object"
+      },
       "Guidance": {
         "properties": {
           "allowed_totp": {
@@ -2967,6 +3093,48 @@
           "armed",
           "allowed_totp",
           "require_pq_transport"
+        ],
+        "type": "object"
+      },
+      "Hello": {
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "device": {
+            "type": "string"
+          },
+          "directory": {
+            "type": "string"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/HelloLimits"
+          }
+        },
+        "required": [
+          "account",
+          "device",
+          "directory",
+          "limits"
+        ],
+        "type": "object"
+      },
+      "HelloLimits": {
+        "properties": {
+          "entry_bytes": {
+            "type": "integer"
+          },
+          "retention_days": {
+            "type": "integer"
+          },
+          "wait_seconds": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "entry_bytes",
+          "wait_seconds",
+          "retention_days"
         ],
         "type": "object"
       },
@@ -3532,6 +3700,43 @@
         },
         "type": "object"
       },
+      "LogView": {
+        "properties": {
+          "audience": {
+            "type": "string"
+          },
+          "closed": {
+            "type": "boolean"
+          },
+          "last": {
+            "type": "integer"
+          },
+          "log": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "log",
+          "audience",
+          "last",
+          "closed"
+        ],
+        "type": "object"
+      },
+      "Logs": {
+        "properties": {
+          "logs": {
+            "items": {
+              "$ref": "#/components/schemas/LogView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "logs"
+        ],
+        "type": "object"
+      },
       "Maintenance": {
         "properties": {
           "fence_launches": {
@@ -3637,6 +3842,26 @@
           "team_name",
           "team_slug",
           "role"
+        ],
+        "type": "object"
+      },
+      "NewPackage": {
+        "properties": {
+          "expires": {
+            "type": "integer"
+          },
+          "last_resort": {
+            "type": "boolean"
+          },
+          "package": {
+            "format": "byte",
+            "type": "string"
+          }
+        },
+        "required": [
+          "package",
+          "expires",
+          "last_resort"
         ],
         "type": "object"
       },
@@ -3938,6 +4163,24 @@
         },
         "required": [
           "selector"
+        ],
+        "type": "object"
+      },
+      "Page": {
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/EntryView"
+            },
+            "type": "array"
+          },
+          "last": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "entries",
+          "last"
         ],
         "type": "object"
       },
@@ -4571,6 +4814,21 @@
         ],
         "type": "object"
       },
+      "Position": {
+        "properties": {
+          "digest": {
+            "type": "string"
+          },
+          "number": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "number",
+          "digest"
+        ],
+        "type": "object"
+      },
       "PreEngineRefusal": {
         "properties": {
           "code": {
@@ -4814,6 +5072,41 @@
           "version",
           "webhook_id",
           "webhook_version"
+        ],
+        "type": "object"
+      },
+      "Publish": {
+        "properties": {
+          "packages": {
+            "items": {
+              "$ref": "#/components/schemas/NewPackage"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "packages"
+        ],
+        "type": "object"
+      },
+      "Ready": {
+        "properties": {
+          "logs": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "unavailable": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "logs",
+          "unavailable"
         ],
         "type": "object"
       },
@@ -6293,6 +6586,21 @@
         ],
         "type": "object"
       },
+      "Stock": {
+        "properties": {
+          "available": {
+            "type": "integer"
+          },
+          "last_resort": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "available",
+          "last_resort"
+        ],
+        "type": "object"
+      },
       "Strategy": {
         "properties": {
           "margin_pct": {
@@ -6559,6 +6867,41 @@
         },
         "required": [
           "entries"
+        ],
+        "type": "object"
+      },
+      "Take": {
+        "properties": {
+          "device": {
+            "type": "string"
+          },
+          "request": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "request",
+          "device"
+        ],
+        "type": "object"
+      },
+      "Taken": {
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "last_resort": {
+            "type": "boolean"
+          },
+          "package": {
+            "format": "byte",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account",
+          "package",
+          "last_resort"
         ],
         "type": "object"
       },
@@ -6952,6 +7295,34 @@
             "type": "array"
           }
         },
+        "type": "object"
+      },
+      "Versions": {
+        "properties": {
+          "relay": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "relay"
+        ],
+        "type": "object"
+      },
+      "Wait": {
+        "properties": {
+          "after": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "after"
+        ],
         "type": "object"
       },
       "WarmHold": {
@@ -7885,20 +8256,6 @@
         "required": [
           "id",
           "name"
-        ],
-        "type": "object"
-      },
-      "agoraVersionsView": {
-        "properties": {
-          "relay": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "relay"
         ],
         "type": "object"
       },
@@ -14726,26 +15083,626 @@
         ]
       }
     },
-    "/api/agora/versions": {
+    "/api/agora/v0/key-packages": {
       "get": {
-        "description": "The versions of the relay contract this server speaks (ADR-194). Like every route under /api/agora/, it takes an Agora device token and refuses every other credential.",
-        "operationId": "getAgoraVersions",
+        "description": "What is left of the key packages this device published. It takes an Agora device token and refuses every other credential.",
+        "operationId": "getAgoraV0KeyPackages",
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/agoraVersionsView"
+                  "$ref": "#/components/schemas/Stock"
                 }
               }
             },
             "description": "OK"
+          },
+          "400": {
+            "description": "The request does not follow the contract (malformed)"
           },
           "401": {
             "description": "The device token is missing, expired, revoked or of another kind (token_refused)"
           },
           "403": {
             "description": "Agora is not enabled for the device's organisation (not_enabled)"
+          },
+          "429": {
+            "description": "A rate is exceeded: setting names it, and Retry-After says when to ask again (rate_exceeded)"
+          }
+        },
+        "summary": "GET /api/agora/v0/key-packages",
+        "tags": [
+          "agora"
+        ]
+      },
+      "post": {
+        "description": "Publish up to 64 key packages of this device. One published twice counts once, by its bytes. It takes an Agora device token and refuses every other credential.",
+        "operationId": "postAgoraV0KeyPackages",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Publish"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Stock"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "The request does not follow the contract (malformed)"
+          },
+          "401": {
+            "description": "The device token is missing, expired, revoked or of another kind (token_refused)"
+          },
+          "403": {
+            "description": "Agora is not enabled for the device's organisation (not_enabled)"
+          },
+          "413": {
+            "description": "The body is larger than an entry may be: setting names the ceiling (entry_too_large)"
+          },
+          "429": {
+            "description": "A rate is exceeded: setting names it, and Retry-After says when to ask again (rate_exceeded)"
+          },
+          "507": {
+            "description": "The organisation, or the account in the directory, keeps as much as it may: setting names the ceiling (volume_exceeded)"
+          }
+        },
+        "summary": "POST /api/agora/v0/key-packages",
+        "tags": [
+          "agora"
+        ]
+      }
+    },
+    "/api/agora/v0/key-packages/take": {
+      "post": {
+        "description": "Take a key package of a device: an ordinary one is handed out once, then the last-resort one each time. It takes an Agora device token and refuses every other credential.",
+        "operationId": "postAgoraV0KeyPackagesTake",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Take"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Taken"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "The request does not follow the contract (malformed)"
+          },
+          "401": {
+            "description": "The device token is missing, expired, revoked or of another kind (token_refused)"
+          },
+          "403": {
+            "description": "Agora is not enabled for the device's organisation (not_enabled)"
+          },
+          "404": {
+            "description": "There is no such device in the organisation (unknown_device), or it has no package left (no_key_package)"
+          },
+          "409": {
+            "description": "The same request came before with another content (request_reused)"
+          },
+          "429": {
+            "description": "A rate is exceeded: setting names it, and Retry-After says when to ask again (rate_exceeded)"
+          },
+          "507": {
+            "description": "The organisation, or the account in the directory, keeps as much as it may: setting names the ceiling (volume_exceeded)"
+          }
+        },
+        "summary": "POST /api/agora/v0/key-packages/take",
+        "tags": [
+          "agora"
+        ]
+      }
+    },
+    "/api/agora/v0/logs": {
+      "get": {
+        "description": "The logs the account can read. It takes an Agora device token and refuses every other credential.",
+        "operationId": "getAgoraV0Logs",
+        "parameters": [
+          {
+            "description": "true lists every log of the organisation, for its administrators alone.",
+            "in": "query",
+            "name": "all",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Logs"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "The request does not follow the contract (malformed)"
+          },
+          "401": {
+            "description": "The device token is missing, expired, revoked or of another kind (token_refused)"
+          },
+          "403": {
+            "description": "Agora is not enabled for the device's organisation (not_enabled), or the account may not do this (not_allowed)"
+          },
+          "429": {
+            "description": "A rate is exceeded: setting names it, and Retry-After says when to ask again (rate_exceeded)"
+          }
+        },
+        "summary": "GET /api/agora/v0/logs",
+        "tags": [
+          "agora"
+        ]
+      },
+      "post": {
+        "description": "Create a log, whose first administrator is the account. The same request answers the same log. It takes an Agora device token and refuses every other credential.",
+        "operationId": "postAgoraV0Logs",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateLog"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "The request does not follow the contract (malformed)"
+          },
+          "401": {
+            "description": "The device token is missing, expired, revoked or of another kind (token_refused)"
+          },
+          "403": {
+            "description": "Agora is not enabled for the device's organisation (not_enabled)"
+          },
+          "409": {
+            "description": "The same request came before with another content (request_reused)"
+          },
+          "429": {
+            "description": "A rate is exceeded: setting names it, and Retry-After says when to ask again (rate_exceeded)"
+          },
+          "507": {
+            "description": "The organisation, or the account in the directory, keeps as much as it may: setting names the ceiling (volume_exceeded)"
+          }
+        },
+        "summary": "POST /api/agora/v0/logs",
+        "tags": [
+          "agora"
+        ]
+      }
+    },
+    "/api/agora/v0/logs/{log}": {
+      "delete": {
+        "description": "Close a log for good, as an administrator of it or of the organisation. What it holds stays readable until it is emptied. It takes an Agora device token and refuses every other credential.",
+        "operationId": "deleteAgoraV0LogsByLog",
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "description": "The request does not follow the contract (malformed)"
+          },
+          "401": {
+            "description": "The device token is missing, expired, revoked or of another kind (token_refused)"
+          },
+          "403": {
+            "description": "Agora is not enabled for the device's organisation (not_enabled), or the account may not do this (not_allowed)"
+          },
+          "404": {
+            "description": "There is no such log, or the account may not read it: the answer is the same (unknown_log)"
+          },
+          "429": {
+            "description": "A rate is exceeded: setting names it, and Retry-After says when to ask again (rate_exceeded)"
+          }
+        },
+        "summary": "DELETE /api/agora/v0/logs/{log}",
+        "tags": [
+          "agora"
+        ]
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "log",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    "/api/agora/v0/logs/{log}/access": {
+      "get": {
+        "description": "The access list of a log. It takes an Agora device token and refuses every other credential.",
+        "operationId": "getAgoraV0LogsByLogAccess",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Access"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "The request does not follow the contract (malformed)"
+          },
+          "401": {
+            "description": "The device token is missing, expired, revoked or of another kind (token_refused)"
+          },
+          "403": {
+            "description": "Agora is not enabled for the device's organisation (not_enabled), or the account may not do this (not_allowed)"
+          },
+          "404": {
+            "description": "There is no such log, or the account may not read it: the answer is the same (unknown_log)"
+          },
+          "429": {
+            "description": "A rate is exceeded: setting names it, and Retry-After says when to ask again (rate_exceeded)"
+          }
+        },
+        "summary": "GET /api/agora/v0/logs/{log}/access",
+        "tags": [
+          "agora"
+        ]
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "log",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    "/api/agora/v0/logs/{log}/access/{account}": {
+      "delete": {
+        "description": "Take an account off the access list of a log. It takes an Agora device token and refuses every other credential.",
+        "operationId": "deleteAgoraV0LogsByLogAccessByAccount",
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "description": "The request does not follow the contract (malformed)"
+          },
+          "401": {
+            "description": "The device token is missing, expired, revoked or of another kind (token_refused)"
+          },
+          "403": {
+            "description": "Agora is not enabled for the device's organisation (not_enabled), or the account may not do this (not_allowed)"
+          },
+          "404": {
+            "description": "There is no such log, or the account may not read it: the answer is the same (unknown_log)"
+          },
+          "429": {
+            "description": "A rate is exceeded: setting names it, and Retry-After says when to ask again (rate_exceeded)"
+          }
+        },
+        "summary": "DELETE /api/agora/v0/logs/{log}/access/{account}",
+        "tags": [
+          "agora"
+        ]
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "log",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "in": "path",
+          "name": "account",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "put": {
+        "description": "Put an account of the organisation on the access list of a log. It takes an Agora device token and refuses every other credential.",
+        "operationId": "putAgoraV0LogsByLogAccessByAccount",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Grant"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "description": "The request does not follow the contract (malformed)"
+          },
+          "401": {
+            "description": "The device token is missing, expired, revoked or of another kind (token_refused)"
+          },
+          "403": {
+            "description": "Agora is not enabled for the device's organisation (not_enabled), or the account may not do this (not_allowed)"
+          },
+          "404": {
+            "description": "There is no such log, or the account may not read it: the answer is the same (unknown_log)"
+          },
+          "429": {
+            "description": "A rate is exceeded: setting names it, and Retry-After says when to ask again (rate_exceeded)"
+          }
+        },
+        "summary": "PUT /api/agora/v0/logs/{log}/access/{account}",
+        "tags": [
+          "agora"
+        ]
+      }
+    },
+    "/api/agora/v0/logs/{log}/entries": {
+      "get": {
+        "description": "The entries after a number, in order and without a gap: at most 256 of them and 8 MiB. last is where the log ends. It takes an Agora device token and refuses every other credential.",
+        "operationId": "getAgoraV0LogsByLogEntries",
+        "parameters": [
+          {
+            "description": "The number the page starts after, 0 by default.",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "The request does not follow the contract (malformed)"
+          },
+          "401": {
+            "description": "The device token is missing, expired, revoked or of another kind (token_refused)"
+          },
+          "403": {
+            "description": "Agora is not enabled for the device's organisation (not_enabled)"
+          },
+          "404": {
+            "description": "There is no such log, or the account may not read it: the answer is the same (unknown_log)"
+          },
+          "429": {
+            "description": "A rate is exceeded: setting names it, and Retry-After says when to ask again (rate_exceeded)"
+          }
+        },
+        "summary": "GET /api/agora/v0/logs/{log}/entries",
+        "tags": [
+          "agora"
+        ]
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "log",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "description": "Append an entry and answer its number. The same request answers the number it got first. It takes an Agora device token and refuses every other credential.",
+        "operationId": "postAgoraV0LogsByLogEntries",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Append"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Appended"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "The request does not follow the contract (malformed)"
+          },
+          "401": {
+            "description": "The device token is missing, expired, revoked or of another kind (token_refused)"
+          },
+          "403": {
+            "description": "Agora is not enabled for the device's organisation (not_enabled)"
+          },
+          "404": {
+            "description": "There is no such log, or the account may not read it: the answer is the same (unknown_log)"
+          },
+          "409": {
+            "description": "The same request came before with another content (request_reused), a group change came after the position a note cites (stale_note, with last_change), or the log is closed (log_closed)"
+          },
+          "413": {
+            "description": "The body is larger than an entry may be: setting names the ceiling (entry_too_large)"
+          },
+          "429": {
+            "description": "A rate is exceeded: setting names it, and Retry-After says when to ask again (rate_exceeded)"
+          },
+          "507": {
+            "description": "The organisation, or the account in the directory, keeps as much as it may: setting names the ceiling (volume_exceeded)"
+          }
+        },
+        "summary": "POST /api/agora/v0/logs/{log}/entries",
+        "tags": [
+          "agora"
+        ]
+      }
+    },
+    "/api/agora/v0/relay": {
+      "get": {
+        "description": "The account and the device of the token, the log that is the organisation's directory, and the limits of this relay. It takes an Agora device token and refuses every other credential.",
+        "operationId": "getAgoraV0Relay",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Hello"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "The request does not follow the contract (malformed)"
+          },
+          "401": {
+            "description": "The device token is missing, expired, revoked or of another kind (token_refused)"
+          },
+          "403": {
+            "description": "Agora is not enabled for the device's organisation (not_enabled)"
+          },
+          "429": {
+            "description": "A rate is exceeded: setting names it, and Retry-After says when to ask again (rate_exceeded)"
+          }
+        },
+        "summary": "GET /api/agora/v0/relay",
+        "tags": [
+          "agora"
+        ]
+      }
+    },
+    "/api/agora/v0/wait": {
+      "post": {
+        "description": "Wait until one of up to 256 logs has another last number than the one given, or cannot be read, and answer every log in that case. Both fields are empty when nothing happened in time, or when the server is about to stop. It takes an Agora device token and refuses every other credential.",
+        "operationId": "postAgoraV0Wait",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Wait"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ready"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "The request does not follow the contract (malformed)"
+          },
+          "401": {
+            "description": "The device token is missing, expired, revoked or of another kind (token_refused)"
+          },
+          "403": {
+            "description": "Agora is not enabled for the device's organisation (not_enabled)"
+          },
+          "429": {
+            "description": "A rate is exceeded: setting names it, and Retry-After says when to ask again (rate_exceeded)"
+          },
+          "503": {
+            "description": "The server is about to stop: ask again (draining)"
+          }
+        },
+        "summary": "POST /api/agora/v0/wait",
+        "tags": [
+          "agora"
+        ]
+      }
+    },
+    "/api/agora/versions": {
+      "get": {
+        "description": "The versions of the relay contract this server speaks (ADR-194). It takes an Agora device token and refuses every other credential.",
+        "operationId": "getAgoraVersions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Versions"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "The request does not follow the contract (malformed)"
+          },
+          "401": {
+            "description": "The device token is missing, expired, revoked or of another kind (token_refused)"
+          },
+          "403": {
+            "description": "Agora is not enabled for the device's organisation (not_enabled)"
+          },
+          "429": {
+            "description": "A rate is exceeded: setting names it, and Retry-After says when to ask again (rate_exceeded)"
           }
         },
         "summary": "GET /api/agora/versions",

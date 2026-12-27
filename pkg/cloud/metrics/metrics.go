@@ -351,6 +351,8 @@ var rateLimitBuckets = []string{
 	"wcip",
 	"csip",
 	"cs",
+	"agora-relay",
+	"agora-take",
 }
 
 // The dispositions of one pull-forward probe, each counted at the ONE site

@@ -134,6 +134,9 @@ var orgScopedCollections = []string{
 	"marketplace",  // pkg/marketplace (a listing is published by an org)
 	// pkg/agora/devicetoken: a device is approved for one org
 	"agora_devices", "agora_device_grants",
+	// pkg/agora: the relay's logs, their entries, the key packages and what
+	// each org's rows weigh
+	"agora_logs", "agora_entries", "agora_key_packages", "agora_key_handouts", "agora_volumes",
 }
 
 // purgedByBespokeFilter name the collections PurgeOrg deletes from with a

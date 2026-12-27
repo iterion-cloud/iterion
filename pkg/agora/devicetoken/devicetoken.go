@@ -56,12 +56,15 @@ var (
 )
 
 // Proof is what a token keeps of the approval it was given by: the proofs of
-// identity presented, and the account's two token floors. A floor raised
-// since — "sign out everywhere", a disabled account, a second factor
-// enrolled — ends the token whatever its row says.
+// identity presented, the organisation membership it was given under
+// (identity.OrgMembership.ID), and the account's two token floors. A floor
+// raised since — "sign out everywhere", a disabled account, a second factor
+// enrolled — ends the token whatever its row says, and so does the end of
+// that membership, even if the account comes back.
 type Proof struct {
 	Assurance            *mfa.Assurance            `bson:"assurance,omitempty" json:"-"`
 	ProofStamp           *identity.ProvenanceStamp `bson:"proof_stamp,omitempty" json:"-"`
+	Membership           string                    `bson:"membership,omitempty" json:"-"`
 	TokenFloor           int64                     `bson:"token_floor,omitempty" json:"-"`
 	TokenRevocationFloor int64                     `bson:"token_revocation_floor,omitempty" json:"-"`
 }

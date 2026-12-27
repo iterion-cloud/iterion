@@ -197,7 +197,7 @@ func TestAssistantWatchShutdownBoundsJoinAndStopsFollowOnEffects(t *testing.T) {
 				f.srv.runs = newTestRunviewService(t, "", runview.WithStore(blocker))
 				f.srv.hub = NewHub(f.srv.logger)
 				f.srv.cfg.EventsBus = eventbus.NewInProcBus(f.srv.logger)
-				f.srv.shutdown = make(chan struct{})
+				f.srv.shutdown, f.srv.drainBegan = make(chan struct{}), make(chan struct{})
 				httpDrained := make(chan struct{})
 				f.srv.server = &http.Server{}
 				f.srv.server.RegisterOnShutdown(sync.OnceFunc(func() { close(httpDrained) }))

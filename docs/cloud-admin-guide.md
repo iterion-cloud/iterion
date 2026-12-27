@@ -1361,6 +1361,48 @@ factor or an admin resets its password. The org's audit log holds
 `agora.device_granted`, `agora.device_renewed` and `agora.device_revoked`.
 The other ends are counted on the row of the act that caused them.
 
+### 2.8 What the Agora relay keeps
+
+The relay is part of the server: numbered logs of encrypted entries, their
+access lists, and the key packages by which a device can be added while it is
+offline. It holds no key and reads no message. Whoever operates it does see
+which device writes to which log, when, and how much.
+
+| Setting (chart: `config.agora.limits`) | Default | What it bounds |
+|---|---|---|
+| `ITERION_AGORA_ENTRY_BYTES` (`entryBytes`) | 1048576 | One entry, before base64. At most 8388608 |
+| `ITERION_AGORA_WAIT_SECONDS` (`waitSeconds`) | 30 | How long a wait is held, an hour at most. A proxy in front of the server must allow more |
+| `ITERION_AGORA_RETENTION_DAYS` (`retentionDays`) | 45 | How long an entry keeps its content. At most 36500 |
+| `ITERION_AGORA_REQUESTS_PER_MINUTE` (`requestsPerMinute`) | 600 | The requests of one device |
+| `ITERION_AGORA_TAKES_PER_MINUTE` (`takesPerMinute`) | 60 | The key packages a device takes, and those taken of a device |
+| `ITERION_AGORA_WAITS_PER_DEVICE` (`waitsPerDevice`) | 8 | The waits a device has open on one replica. Each reads the database every second |
+| `ITERION_AGORA_ORGANISATION_BYTES` (`organisationBytes`) | 5368709120 | All that is kept for an organization |
+| `ITERION_AGORA_DIRECTORY_BYTES` (`directoryBytes`) | 16777216 | What one account adds to its organization's directory, for the whole life of it. Administrators of the organization have no such limit |
+
+Each takes a whole number from 1 to the maximum above, or else to a million
+for a rate or a count, and to 2^50 for a volume. Any other value refuses
+startup. A refusal by one of them names it in `setting`, without the prefix and in lower
+case. Rates are counted in Valkey when it is configured
+([quotas and limits](quotas-and-limits.md#prometheus-metrics)), and per replica
+otherwise; volumes are counted in Mongo.
+
+Once an hour, one replica empties the entries past their retention, forgets
+the key packages that expired, and counts each organization's volume again. It
+does so with Agora off too. An emptied entry keeps its number for as long as
+its log, and weighs 512 bytes. The directory is never emptied.
+
+An administrator of the organization lists every log and closes any of them,
+and changes who is on its access list, from an Agora client. They still read
+only the logs whose list they are on. Closing is for good. The relay writes no
+audit row for these acts.
+
+What an account has on the relay goes with its access: its key packages when
+its devices are revoked, and its places on the access lists when it leaves the
+organization or is erased. Its entries stay until the retention empties them:
+they name a device, not a person. Purging an organization removes everything.
+A restored backup keeps nothing of the relay:
+[cloud-backup.md](cloud-backup.md#restore-drill), step 5.
+
 ---
 
 ## Where things live

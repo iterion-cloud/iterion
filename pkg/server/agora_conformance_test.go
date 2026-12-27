@@ -1,0 +1,74 @@
+package server
+
+import (
+	"encoding/json"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+)
+
+// someone is another account, with a role in org.
+func (f *agoraFixture) someone(org string, role identity.OrgRole) auth.LoginResult {
+	f.Helper()
+	email := "someone-" + bson.NewObjectID().Hex() + "@example.test"
+	res, err := f.s.authSvc.Register(f.Context(), email, fixturePassword, "Fixture", "", "ua", "ip")
+	agoraCheck(f.T, err)
+	seedOrgRow(f.T, f.s, res.User.ID, org, role)
+	return f.login(email)
+}
+
+// TestAgoraConformance holds the relay to its contract from outside, by the
+// program of iterion-cloud/agora that judges any relay. The program is not
+// built here: ITERION_TEST_AGORA_CONFORMANCE names it. The limits are those a
+// server has by default.
+func TestAgoraConformance(t *testing.T) {
+	program := os.Getenv("ITERION_TEST_AGORA_CONFORMANCE")
+	if program == "" {
+		t.Skip("ITERION_TEST_AGORA_CONFORMANCE not set; skipping the conformance program of agora.relay/0")
+	}
+	backends := map[string]func(*testing.T) agoraBackend{"memory": func(*testing.T) agoraBackend { return agoraMemory(false) }}
+	if os.Getenv("ITERION_TEST_MONGO_URI") != "" {
+		backends["mongo"] = agoraMongo
+	}
+	for name, backend := range backends {
+		t.Run(name, func(t *testing.T) {
+			f := newAgoraFixture(t, backend(t), func(c *Config) {
+				c.AgoraLimits.RequestsPerMinute, c.AgoraLimits.TakesPerMinute = 600, 60
+				c.AgoraLimits.OrganisationBytes, c.AgoraLimits.DirectoryBytes = 5<<30, 16<<20
+			})
+			elsewhere := func(name string) string {
+				f.org = name + "-" + f.org
+				seedOrg(t, f.s, f.org, f.org)
+				f.openOrg(true)
+				return f.grantTo(f.someone(f.org, identity.OrgRoleOwner)).Token
+			}
+			tokens := map[string]string{
+				"administrator": f.grantTo(f.admin).Token, "first": f.grant().Token, "first_again": f.grant().Token,
+				"second": f.grantTo(f.someone(f.org, identity.OrgRoleMember)).Token,
+				"third":  f.grantTo(f.someone(f.org, identity.OrgRoleMember)).Token,
+			}
+			tokens["outsider"] = elsewhere("outside")
+			tokens["off"] = elsewhere("off")
+			f.openOrg(false)
+
+			server := httptest.NewServer(f.s.Handler())
+			t.Cleanup(server.Close)
+			relay, err := json.Marshal(map[string]any{"address": server.URL + "/api/agora", "tokens": tokens})
+			agoraCheck(t, err)
+			path := filepath.Join(t.TempDir(), "relay.json")
+			agoraCheck(t, os.WriteFile(path, relay, 0o600))
+			began := time.Now()
+			report, err := exec.CommandContext(t.Context(), program, path).CombinedOutput()
+			t.Logf("%s, in %s:\n%s", program, time.Since(began).Round(time.Second), report)
+			agoraCheck(t, err)
+		})
+	}
+}

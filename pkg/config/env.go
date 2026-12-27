@@ -256,6 +256,24 @@ func loadEnv(cfg *Config) error {
 		return err
 	}
 
+	for _, setting := range []struct {
+		key string
+		dst *int64
+	}{
+		{"ITERION_AGORA_ENTRY_BYTES", &cfg.Agora.EntryBytes},
+		{"ITERION_AGORA_WAIT_SECONDS", &cfg.Agora.WaitSeconds},
+		{"ITERION_AGORA_RETENTION_DAYS", &cfg.Agora.RetentionDays},
+		{"ITERION_AGORA_REQUESTS_PER_MINUTE", &cfg.Agora.RequestsPerMinute},
+		{"ITERION_AGORA_TAKES_PER_MINUTE", &cfg.Agora.TakesPerMinute},
+		{"ITERION_AGORA_WAITS_PER_DEVICE", &cfg.Agora.WaitsPerDevice},
+		{"ITERION_AGORA_ORGANISATION_BYTES", &cfg.Agora.OrganisationBytes},
+		{"ITERION_AGORA_DIRECTORY_BYTES", &cfg.Agora.DirectoryBytes},
+	} {
+		if err := lookupInt64(setting.key, setting.dst); err != nil {
+			return err
+		}
+	}
+
 	lookupString("ITERION_LEGAL_DOCUMENTS_DIR", &cfg.Legal.DocumentsDir)
 	lookupString("ITERION_LEGAL_CONTACT_EMAIL", &cfg.Legal.ContactEmail)
 	lookupString("ITERION_LEGAL_ACCESSIBILITY_STATUS", &cfg.Legal.AccessibilityStatus)
@@ -283,6 +301,20 @@ func lookupInt(key string, dst *int) error {
 		return nil
 	}
 	n, err := strconv.Atoi(v)
+	if err != nil {
+		return fmt.Errorf("%s: %w", key, err)
+	}
+	*dst = n
+	return nil
+}
+
+// lookupInt64 is lookupInt for a number that may not fit an int.
+func lookupInt64(key string, dst *int64) error {
+	v, ok := lookup(key)
+	if !ok {
+		return nil
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
 	if err != nil {
 		return fmt.Errorf("%s: %w", key, err)
 	}

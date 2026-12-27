@@ -30,6 +30,9 @@ the doctrine across them. Decision records:
   redeems the code, and `agora.device_revoked` when the owner revokes; none
   holds the token. An act that ends every device of an account counts them on
   its own row (`agora_devices_revoked`, `agora_devices_removed`).
+- The Agora relay audits none of its acts: a log created or closed, a change
+  of an access list. Such rows would keep who talks to whom for the 400 days
+  of the trail, when the relay itself forgets it after its retention.
 
 ## What a row carries, and what it never does
 

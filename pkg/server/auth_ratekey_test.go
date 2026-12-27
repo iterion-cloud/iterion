@@ -465,7 +465,9 @@ func TestTheBucketIsAPrefixAndTheAuditRowIsTheAddress(t *testing.T) {
 // key that shows neither fails here, whatever helper built it. The
 // behavioural side of the same defect is
 // TestAnIPv6ClientsPrefixDoesNotBuyFreshConfigShareProbes.
-var limiterKeyNamespacesNotAClient = []string{`"wh:"`, `"cs:"`, `"orglaunch:"`, `"mfa-mail:ticket:"`}
+var limiterKeyNamespacesNotAClient = []string{
+	`"wh:"`, `"cs:"`, `"orglaunch:"`, `"mfa-mail:ticket:"`, `"agora-relay:"`, `"agora-take:by:"`, `"agora-take:of:"`,
+}
 
 // limiterKeyFullAddressSeeds are the expressions that read a full client
 // address — the identity chokepoint, the forwarded walk under it, the

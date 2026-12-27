@@ -44,6 +44,7 @@ type yamlConfig struct {
 	Auth    *yamlAuthConfig    `yaml:"auth"`
 	Alerts  *yamlAlertsConfig  `yaml:"alerts"`
 	Legal   *yamlLegalConfig   `yaml:"legal"`
+	Agora   yaml.Node          `yaml:"agora"`
 }
 
 type yamlLegalConfig struct {
@@ -378,6 +379,12 @@ func (y *yamlConfig) applyTo(cfg *Config) error {
 		applyString(y.Legal.AccessibilityStatus, &cfg.Legal.AccessibilityStatus)
 		applyString(y.Legal.AccessibilityDate, &cfg.Legal.AccessibilityDate)
 		applyString(y.Legal.AccessibilityRate, &cfg.Legal.AccessibilityRate)
+	}
+	if !y.Agora.IsZero() {
+		// Decoded over the settings there are, so that an absent one stays.
+		if err := y.Agora.Decode(&cfg.Agora); err != nil {
+			return fmt.Errorf("agora: %w", err)
+		}
 	}
 	if y.Sandbox != nil {
 		applyString(y.Sandbox.Default, &cfg.Sandbox.Default)

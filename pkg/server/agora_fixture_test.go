@@ -21,6 +21,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
+	"github.com/iterion-cloud/iterion/pkg/agora"
 	"github.com/iterion-cloud/iterion/pkg/agora/devicetoken"
 	"github.com/iterion-cloud/iterion/pkg/audit"
 	"github.com/iterion-cloud/iterion/pkg/auth"
@@ -41,16 +42,19 @@ type agoraBackend struct {
 	sessions auth.SessionStore
 	pats     pat.Store
 	devices  devicetoken.Store
+	relay    agora.Store
 	factors  mfa.Store
 	acts     func(auth.ActKeyRing) *auth.CredentialActs
 	backfill auth.Backfill
+	// db is nil over memory.
+	db *mongo.Database
 }
 
 func agoraMemory(records bool) agoraBackend {
 	sessions, pats := auth.NewMemorySessionStore(), pat.NewMemoryStore()
 	return agoraBackend{
 		name: "memory", records: records, users: identity.NewMemoryStore(), sessions: sessions, pats: pats,
-		devices: devicetoken.NewMemoryStore(), factors: mfa.NewMemoryStore(),
+		devices: devicetoken.NewMemoryStore(), relay: agora.NewMemoryStore(), factors: mfa.NewMemoryStore(),
 		acts:     func(ring auth.ActKeyRing) *auth.CredentialActs { return auth.NewMemoryCredentialActs(nil, ring, 0, 0) },
 		backfill: auth.Backfill{Sessions: sessions, PATs: pats},
 	}
@@ -75,11 +79,13 @@ func agoraMongo(t *testing.T) agoraBackend {
 		users.EnsureSchema, sessions.EnsureSchema, factors.EnsureSchema, auth.NewMongoCredentialActs(db, agoraRing(t), 0, 0).EnsureSchema,
 		func(ctx context.Context) error { return pat.EnsureSchema(ctx, db) },
 		func(ctx context.Context) error { return devicetoken.EnsureSchema(ctx, db) },
+		agora.NewMongoStore(db).EnsureSchema,
 	} {
 		agoraCheck(t, ensure(ctx))
 	}
 	return agoraBackend{
 		name: "mongo", users: users, sessions: sessions, pats: pat.NewMongoStore(db), devices: devicetoken.NewMongoStore(db), factors: factors,
+		relay: agora.NewMongoStore(db), db: db,
 		acts:     func(ring auth.ActKeyRing) *auth.CredentialActs { return auth.NewMongoCredentialActs(db, ring, 0, 0) },
 		backfill: auth.Backfill{DB: db},
 	}
@@ -232,9 +238,9 @@ func (l *agoraLog) String() string {
 // Agora is on.
 type agoraFixture struct {
 	*testing.T
+	agoraBackend
 	s             *Server
 	cfg           Config
-	records       bool
 	users         *agoraUsersHook
 	sessions      *agoraSessionsHook
 	devices       *agoraDevicesHook
@@ -247,6 +253,11 @@ type agoraFixture struct {
 	address                      atomic.Int64
 }
 
+var agoraTestLimits = agora.Limits{
+	EntryBytes: 1 << 20, Wait: 30 * time.Second, RetentionDays: 45, RequestsPerMinute: 10000, TakesPerMinute: 1000,
+	WaitsPerDevice: 8, OrganisationBytes: 1 << 30, DirectoryBytes: 1 << 20,
+}
+
 const (
 	agoraVersions    = "/api/agora/versions"
 	agoraDevicesPath = "/api/me/agora/devices"
@@ -257,7 +268,7 @@ func newAgoraFixture(t *testing.T, b agoraBackend, configure ...func(*Config)) *
 	t.Helper()
 	ctx := t.Context()
 	f := &agoraFixture{
-		T: t, records: b.records, users: &agoraUsersHook{Store: b.users}, sessions: &agoraSessionsHook{SessionStore: b.sessions},
+		T: t, agoraBackend: b, users: &agoraUsersHook{Store: b.users}, sessions: &agoraSessionsHook{SessionStore: b.sessions},
 		devices: &agoraDevicesHook{Store: b.devices}, audit: audit.NewMemoryStore(), log: &agoraLog{},
 	}
 	own := bson.NewObjectID().Hex()
@@ -276,6 +287,7 @@ func newAgoraFixture(t *testing.T, b agoraBackend, configure ...func(*Config)) *
 	cfg := cloudWalkConfig(t)
 	cfg.DisableAuth, cfg.AuthService, cfg.AuthSigner = false, svc, acfg.Signer
 	cfg.PATs, cfg.AgoraDevices, cfg.Audit, cfg.Sealer = b.pats, f.devices, f.audit, ring
+	cfg.AgoraStore, cfg.AgoraLimits = b.relay, agoraTestLimits
 	for _, apply := range configure {
 		apply(&cfg)
 	}
@@ -398,8 +410,13 @@ func (f *agoraFixture) approval(challenge, deviceID string) string {
 // for deviceID.
 func (f *agoraFixture) approve(deviceID string) agoraPending {
 	f.Helper()
+	return f.approveAs(f.member, deviceID)
+}
+
+func (f *agoraFixture) approveAs(who auth.LoginResult, deviceID string) agoraPending {
+	f.Helper()
 	verifier, challenge := agoraPair()
-	w := f.call(f.member.AccessToken, "POST", agoraDevicesPath, f.approval(challenge, deviceID))
+	w := f.call(who.AccessToken, "POST", agoraDevicesPath, f.approval(challenge, deviceID))
 	return agoraPending{code: agoraDecode[agoraApprovalView](f.T, w, http.StatusCreated).Code, verifier: verifier}
 }
 
@@ -410,7 +427,12 @@ func (f *agoraFixture) redeem(p agoraPending) *httptest.ResponseRecorder {
 
 func (f *agoraFixture) grant() agoraExchangeView {
 	f.Helper()
-	v := agoraDecode[agoraExchangeView](f.T, f.redeem(f.approve("")), http.StatusCreated)
+	return f.grantTo(f.member)
+}
+
+func (f *agoraFixture) grantTo(who auth.LoginResult) agoraExchangeView {
+	f.Helper()
+	v := agoraDecode[agoraExchangeView](f.T, f.redeem(f.approveAs(who, "")), http.StatusCreated)
 	f.alive(v.Token)
 	return v
 }
