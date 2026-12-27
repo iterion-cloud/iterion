@@ -19,8 +19,8 @@ import (
 type Kind string
 
 const (
-	// KindUnresolvedRef: a `{{…}}` the renderer kept as written — the node
-	// would have sent the placeholder to the model or the shell.
+	// KindUnresolvedRef marks a reference with no value, including a
+	// declared prompt input that renders empty on every path.
 	KindUnresolvedRef Kind = "unresolved_ref"
 	// KindShellSyntax: the interpreter refuses the rendered text, or the
 	// run refuses to render it — a value no form of the script carries.
@@ -43,7 +43,7 @@ const (
 	// it; the field it computed reads as a shape in turn, and the pass goes
 	// on. Not a defect: Report.Failing reads past it, Report.Clean does not.
 	KindInconclusive Kind = "inconclusive"
-	// KindUnmappedOnPath: an `{{input.X}}` the renderer kept as written
+	// KindUnmappedOnPath: an absent `{{input.X}}`
 	// whose field ANOTHER incoming edge maps — a loop's back-edge, a
 	// sibling `when` path — so it is legitimately empty on the flagged path
 	// only. A warning: Failing reads past it (the never-mapped case stays
@@ -481,7 +481,7 @@ func (x *Executor) bodyEnv(n *ir.ToolNode, body string) (string, []ir.BracedEnvR
 }
 
 // prompt renders a prompt the node names and reports each reference the
-// renderer kept as written.
+// renderer could not look up, including inputs rendered as empty.
 func (x *Executor) prompt(id, where, name string, input, vars map[string]any, td *model.TemplateData) {
 	if name == "" {
 		return
@@ -491,20 +491,23 @@ func (x *Executor) prompt(id, where, name string, input, vars map[string]any, td
 		x.add(Finding{Node: id, Kind: KindUnchecked, Where: where, Detail: fmt.Sprintf("prompt %q is not declared", name)})
 		return
 	}
-	r := &model.TemplateResolver{Vars: vars, Secrets: declaredSecrets{x.wf}, Unresolved: func(ref string) {
-		x.unresolved(id, where, ref, input)
-	}}
+	r := &model.TemplateResolver{
+		Vars:        vars,
+		Secrets:     declaredSecrets{x.wf},
+		InputSchema: x.wf.Schemas[ir.NodeInputSchema(x.wf.Nodes[id])],
+		Unresolved:  x.reporter(id, where, input),
+	}
 	r.Resolve(p.Body, input, td)
 }
 
-// unresolved reports a reference kept as written. A declared secret never
+// unresolved reports a reference without a value. A declared secret never
 // reaches it: the prompt resolver renders it as a placeholder
 // (declaredSecrets) and the command renderer as the guard's placeholder.
 // A reference the consult proves to rest on a value the dry run invented —
 // an item a fan-out drew from a shaped collection — is inconclusive, not a
 // defect: the render names the value and what would decide it, and the
 // verdict reads it the way it reads every undecided expression.
-// An `{{input.…}}` kept as written is classified first (inputRefFinding):
+// An unresolved `{{input.…}}` is classified first (inputRefFinding):
 // mapped by no incoming edge stays the unresolved_ref it always was — a
 // --strict failure; mapped by another incoming edge is the path-only kind,
 // a warning (#1455).
@@ -513,7 +516,7 @@ func (x *Executor) unresolved(id, where, ref string, input map[string]any) {
 		x.add(Finding{Node: id, Kind: KindInconclusive, Where: where, Detail: fmt.Sprintf("{{%s}} renders a shape: %s", ref, why)})
 		return
 	}
-	ns, rest, _ := strings.Cut(ref, ".")
+	ns, rest, _ := strings.Cut(strings.TrimSpace(strings.TrimPrefix(ref, "!")), ".")
 	if ns == "input" {
 		x.add(x.inputRefFinding(id, where, ref, rest, input))
 		return
@@ -541,7 +544,7 @@ func (x *Executor) reporter(id, where string, input map[string]any) func(ref str
 	return func(ref string) { x.unresolved(id, where, ref, input) }
 }
 
-// inputRefFinding classifies an `{{input.X}}` the renderer kept as written
+// inputRefFinding classifies a missing `{{input.X}}`
 // (#1455), from the input the pass actually handed the node and from the
 // node's incoming edges:
 //
@@ -1012,7 +1015,7 @@ func subbotContractShape(child *ir.Workflow, pass *Pass, bias bool, iterated map
 	return subbotcontracts.ProjectOutput(child.Contract, nodeShapes)
 }
 
-// whyUnresolved says, for a reference kept as written, what a dry run can
+// whyUnresolved says, for a reference without a value, what a dry run can
 // say about why — from the program it holds, never from the text alone: a
 // declared attachment that resolves to nothing is not an undeclared one.
 func (x *Executor) whyUnresolved(ref string) string {

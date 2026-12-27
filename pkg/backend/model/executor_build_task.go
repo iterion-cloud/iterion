@@ -1098,14 +1098,37 @@ func textOf(output map[string]any) string {
 }
 
 func validateStructuredResult(result delegate.Result, schema *ir.Schema) error {
-	if result.ParseFallback {
-		detail := result.ParseError
-		if detail == "" {
-			detail = textOf(result.Output)
-		}
-		return fmt.Errorf("structured response could not be parsed: %s", iterlog.Truncate(detail, 2048))
+	err := ValidateOutput(result.Output, schema)
+	if !result.ParseFallback {
+		return err
 	}
-	return ValidateOutput(result.Output, schema)
+	// The parser may include rejected text in its error. Only the model
+	// should receive that detail, even when the retry budget is zero.
+	reason := "structured response could not be parsed"
+	if strings.Contains(result.ParseError, "malformed JSON") {
+		// Claw includes a raw excerpt after this diagnosis.
+		reason += " (malformed JSON)"
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %w", reason, err)
+	}
+	return errors.New(reason)
+}
+
+func structuredRetryFeedback(result delegate.Result, validation error) string {
+	if !result.ParseFallback {
+		return formatSchemaRetryFeedback(validation)
+	}
+	detail := result.ParseError
+	if detail == "" {
+		detail = textOf(result.Output)
+	}
+	parseErr := fmt.Errorf("structured response could not be parsed: %s", iterlog.Truncate(detail, 2048))
+	var schemaErr *OutputValidationError
+	if errors.As(validation, &schemaErr) {
+		return formatSchemaRetryFeedback(parseErr, schemaErr)
+	}
+	return formatSchemaRetryFeedback(parseErr)
 }
 
 func (e *ClawExecutor) validateAndRetry(
@@ -1131,15 +1154,14 @@ func (e *ClawExecutor) validateAndRetry(
 		if exactClawApprovalFrom(ctx) != nil {
 			return result, validationErr
 		}
-		if text := textOf(result.Output); strings.Contains(text, "API Error:") {
-			line := strings.SplitN(strings.TrimSpace(text), "\n", 2)[0]
-			return result, fmt.Errorf("model: %s: the backend produced no structured output — its result is the provider's own error: %s", f.subject(), line)
+		if err := schemaProviderError(f, result); err != nil {
+			return result, err
 		}
 		callCtx, cancelCall, err := policy.begin(ctx, result.Output, validationErr)
 		if err != nil {
 			return result, err
 		}
-		reask := e.planSchemaReask(ctx, backendName, task, result, formatSchemaRetryFeedback(validationErr))
+		reask := e.planSchemaReask(ctx, backendName, task, result, structuredRetryFeedback(result, validationErr))
 		e.logger.Warn("[%s#%d/%s] structured output validation failed, re-asking the model (%s): %v", f.id, task.Iteration, backendName, reask.label(), validationErr)
 		if e.hooks.OnDelegateRetry != nil {
 			di := delegateInfoFromResult(backendName, result)
@@ -1415,13 +1437,27 @@ func fallbackText(output map[string]any) string {
 const schemaRetryFeedbackMarker = "[OUTPUT SCHEMA VALIDATION FAILED]"
 
 // formatSchemaRetryFeedback renders the delimited feedback block appended to
-// a retry prompt when structured output fails validation. err is the concrete
-// validation failure (missing field, parse fallback) so the model knows what
-// to fix.
-func formatSchemaRetryFeedback(err error) string {
+// a retry prompt. Format schema violations for the model before joining
+// them with a parse failure. The ordinary Error string omits output values.
+func formatSchemaRetryFeedback(errs ...error) string {
+	var details []string
+	for _, err := range errs {
+		if err == nil {
+			continue
+		}
+		if validation, ok := err.(*OutputValidationError); ok {
+			parts := make([]string, len(validation.Violations))
+			for i, v := range validation.Violations {
+				parts[i] = v.InternalDetail
+			}
+			details = append(details, strings.Join(parts, "; "))
+		} else {
+			details = append(details, err.Error())
+		}
+	}
 	return fmt.Sprintf(
 		"%s\n%s\nReturn a corrected response that matches the required output schema exactly. Output only the JSON object.",
-		schemaRetryFeedbackMarker, err.Error(),
+		schemaRetryFeedbackMarker, strings.Join(details, "\n"),
 	)
 }
 
@@ -1483,8 +1519,9 @@ func (e *ClawExecutor) buildTask(ctx context.Context, node ir.Node, f backendFie
 	codemodeDefer := codemodePolicy.On && e.codemodeDeferOn(f)
 	td := TemplateDataFromContext(ctx)
 
-	systemText := e.resolveSystemPrompt(f.systemPrompt, input, td)
-	userText, userContent := e.buildUserPromptParts(ctx, f, input, td, backendName, sess)
+	pc := e.promptContext(node, input, td)
+	systemText := e.resolveSystemPrompt(f.systemPrompt, pc)
+	userText, userContent := e.buildUserPromptParts(ctx, f, pc, backendName, sess)
 
 	// Emit prompt content for observability — once per node execution,
 	// not once per chain element (see nodeBuildSession).
@@ -1697,7 +1734,7 @@ func (e *ClawExecutor) buildTask(ctx context.Context, node ir.Node, f backendFie
 	}
 	task.SkillChannelRoot = e.SkillChannelRoot()
 	task.SharedStateDir = e.sharedStateDir
-	e.applyPresetFragment(&task, input, td)
+	e.applyPresetFragment(&task, pc)
 
 	effectiveTools, runtimeAppended := e.assembleEffectiveToolsAndAppends(f, backendName, effectiveCaps, ultracode)
 	if !sameStringSlice(effectiveTools, f.tools) {
@@ -2002,7 +2039,7 @@ var mcpForwardingBackends = backendcaps.Set(backendcaps.MCPForwarding)
 // resolveSystemPrompt returns the {{vars}}-resolved body of the named
 // prompt block, or "" when the name is empty or unknown. Kept as a
 // helper so buildTask's top reads as a flat assembly.
-func (e *ClawExecutor) resolveSystemPrompt(promptName string, input map[string]any, td *TemplateData) string {
+func (e *ClawExecutor) resolveSystemPrompt(promptName string, pc promptContext) string {
 	if promptName == "" {
 		return ""
 	}
@@ -2016,7 +2053,7 @@ func (e *ClawExecutor) resolveSystemPrompt(promptName string, input map[string]a
 		}
 		return ""
 	}
-	return e.resolveTemplate(p.Body, input, td)
+	return pc.render(p.Body)
 }
 
 // buildUserPromptParts assembles the user-side prompt: the rendered
@@ -2026,13 +2063,13 @@ func (e *ClawExecutor) resolveSystemPrompt(promptName string, input map[string]a
 // the (stateless) LLM doesn't lose the thread — without this, claw
 // would re-ask the same question because its conversation history isn't
 // persisted.
-func (e *ClawExecutor) buildUserPromptParts(ctx context.Context, f backendFields, input map[string]any, td *TemplateData, backendName string, sess *nodeBuildSession) (string, []delegate.ContentBlock) {
-	userText := e.buildUserMessage(f.userPrompt, input, td)
+func (e *ClawExecutor) buildUserPromptParts(ctx context.Context, f backendFields, pc promptContext, backendName string, sess *nodeBuildSession) (string, []delegate.ContentBlock) {
+	userText := e.buildUserMessage(f.userPrompt, pc)
 	// And the multimodal variant when this backend supports it AND the
 	// resolved prompt references at least one image attachment.
 	var userContent []delegate.ContentBlock
 	if backendName == delegate.BackendClaw {
-		_, userContent = e.buildUserContent(f.userPrompt, input, td, e.imageAttachs)
+		_, userContent = e.buildUserContent(f.userPrompt, pc, e.imageAttachs)
 	}
 
 	// A workspace `.claude/commands/` command, substituted for its
@@ -2067,7 +2104,7 @@ func (e *ClawExecutor) buildUserPromptParts(ctx context.Context, f backendFields
 	// records it as sent. That loses the operator's answer and the node
 	// re-asks the same question, which is the one thing this prepend
 	// exists to stop.
-	prior := prependPriorAskUser(userText, input)
+	prior := prependPriorAskUser(userText, pc.input)
 	if prefix, ok := strings.CutSuffix(prior, userText); ok && prefix != "" && len(userContent) > 0 {
 		userContent = append([]delegate.ContentBlock{{Type: "text", Text: prefix}}, userContent...)
 	}
@@ -2118,11 +2155,11 @@ func (e *ClawExecutor) applyMemorySpec(task *delegate.Task, m *ir.Memory) {
 // LLM node — and a "sous-bot" focus (e.g. Willy as improve-quality SRE)
 // shapes the reviewer and fixer alike without the author wiring it into
 // each prompt.
-func (e *ClawExecutor) applyPresetFragment(task *delegate.Task, input map[string]any, td *TemplateData) {
+func (e *ClawExecutor) applyPresetFragment(task *delegate.Task, pc promptContext) {
 	if e.presetPrompt == "" && len(e.presetSkills) == 0 {
 		return
 	}
-	frag := e.resolveTemplate(e.presetPrompt, input, td)
+	frag := pc.render(e.presetPrompt)
 	if len(e.presetSkills) > 0 {
 		if frag != "" {
 			frag += "\n\n"

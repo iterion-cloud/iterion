@@ -23,8 +23,10 @@ type schemaCorrectionRound struct {
 }
 
 func schemaProviderError(f backendFields, result delegate.Result) error {
-	if text := textOf(result.Output); strings.Contains(text, "API Error:") {
-		line := strings.SplitN(strings.TrimSpace(text), "\n", 2)[0]
+	// Only a plain-text fallback beginning with the provider marker
+	// denotes an error. Structured fields and prose can quote that marker.
+	if text := strings.TrimSpace(textOf(result.Output)); result.ParseFallback && strings.HasPrefix(text, "API Error:") {
+		line, _, _ := strings.Cut(text, "\n")
 		return fmt.Errorf("model: %s: the backend produced no structured output — its result is the provider's own error: %s", f.subject(), line)
 	}
 	return nil
@@ -188,11 +190,7 @@ func (e *ClawExecutor) runSchemaCorrectionRound(ctx context.Context, h *OutputCo
 		return schemaCorrectionRound{err: copyErr}
 	}
 	first := copyCorrectionResult(h.raw)
-	feedbackValidation := validation
-	if first.ParseFallback {
-		feedbackValidation = errors.Join(validateStructuredResult(first, h.schema), validation)
-	}
-	reask := e.planSchemaReask(context.WithValue(ctx, correctionConversationKey{}, h.continuation), h.backendName, &task, first, formatSchemaRetryFeedback(feedbackValidation))
+	reask := e.planSchemaReask(context.WithValue(ctx, correctionConversationKey{}, h.continuation), h.backendName, &task, first, structuredRetryFeedback(first, validation))
 	// As in validateAndRetry, retry N announces model attempt N+1. The
 	// handle spans the separately reserved rounds of this invocation.
 	h.reasks++
