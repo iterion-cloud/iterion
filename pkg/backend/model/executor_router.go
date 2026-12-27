@@ -278,7 +278,7 @@ func (e *ClawExecutor) executeLLMRouterUnified(ctx context.Context, node *ir.Rou
 			ReasoningEffortSource: routerEffortSource,
 			Sandbox:               e.sandbox,
 			// ProviderHint is set per-attempt by the chain walker.
-			InboxDrain: e.bindInboxDrain(ctx),
+			InboxDrain: e.bindInboxDrain(ctx, node.ID),
 			// A claude_code router keeps the CLI's native tools, background
 			// agents included: its sessions go through the run's ledger too.
 			SessionLedger:        SessionLedgerFromContext(ctx),

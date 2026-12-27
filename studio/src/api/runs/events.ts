@@ -523,6 +523,7 @@ export type PassthroughEventType =
   | "model_fallback"
   | "model_drift"
   | "model_served_via_facade"
+  | "inbox_unbound"
   | "session_degraded"
   | "workspace_trust_withdrawal"
   | "sandbox_skipped"

@@ -122,3 +122,37 @@ func TestInboxCancellationDoesNotConsumeDelivery(t *testing.T) {
 		t.Fatalf("retry consume: %v %v", rows, err)
 	}
 }
+
+func TestInboxIdentityOverridesSessionKeysAndRefusesStaleScope(t *testing.T) {
+	t.Parallel()
+	s, r, ctx := inboxScopeFixture(t)
+	for _, m := range []store.QueuedUserMessage{
+		{ID: "for-a", RunID: r.ID, Text: "for-a", NodeID: "a", QueuedAt: time.Now()},
+		{ID: "for-b", RunID: r.ID, Text: "for-b", NodeID: "b", QueuedAt: time.Now()},
+	} {
+		if err := s.AppendQueuedMessage(t.Context(), r.ID, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx = WithInboxIdentity(ctx, r.ID, "a")
+	if gotRun, gotNode, ok := InboxIdentityFrom(ctx); !ok || gotRun != r.ID || gotNode != "a" {
+		t.Fatalf("inbox identity = %q/%q present=%t", gotRun, gotNode, ok)
+	}
+	if RunIDFromContext(ctx) != "" || NodeIDFromContext(ctx) != "" {
+		t.Fatal("dedicated inbox identity enabled session keys")
+	}
+	h := (&StoreInboxBinder{Store: s}).Bind(ctx, r.ID)
+	if got, err := h.Drain(t.Context()); err != nil || len(got) != 1 || got[0] != "for-a" {
+		t.Fatalf("node a drain = %v, %v; want only for-a", got, err)
+	}
+	pending, err := s.LoadPendingQueuedMessages(t.Context(), r.ID)
+	if err != nil || len(pending) != 1 || pending[0].ID != "for-b" {
+		t.Fatalf("foreign node pending = %+v, %v", pending, err)
+	}
+	for _, stale := range []context.Context{WithInboxIdentity(ctx, "other", "a"), WithInboxIdentity(ctx, r.ID, "")} {
+		h := (&StoreInboxBinder{Store: s}).Bind(stale, r.ID)
+		if h != nil {
+			t.Fatal("stale identity bound an inbox")
+		}
+	}
+}
