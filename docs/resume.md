@@ -227,7 +227,10 @@ would go on past it ends the run `failed_resumable` with this code instead:
 the next node, a retry, a recovery pause, a question to a human, a budget,
 daily-cap or operator pause, a branch's next node, a join (`wait_all` and
 `best_effort`, the run anchored on the fan-out router), a drain, a timeout —
-a resume's own included, met after its claim and before its first node.
+a resume's own included, met after its claim and before its first node, save
+one that keeps a resumed pause's handoff (the claimed pause, held until its
+continuation is durable) from completing: that resume still parks
+`INTERRUPTED` ([#4735](https://github.com/iterion-cloud/iterion/issues/4735)).
 A failure the run meets
 after the refusal records it too, its own cause kept in the text; a resumed
 exact approval's records it through the approval claim's own writer, which
@@ -264,9 +267,10 @@ A checkpoint written by an
 engine that booked such a figure as is holds a negative counter; the resume
 refuses that counter once, naming it, before any node runs, and restores it as
 0, so the next resume goes on. A drain or a timeout that stops that resume
-before its first node records the refusal on the status alone, the checkpoint
-as the claim left it: the next resume refuses the counter once more, and the
-one after goes on. The refusal outranks a cap the checkpoint's
+before its first node records the refusal on the status alone (`INTERRUPTED`
+where it keeps the pause's handoff from completing), the checkpoint as the
+claim left it: the next resume refuses the counter once more, and the one
+after goes on. The refusal outranks a cap the checkpoint's
 other counters cross: that resume ends `SPEND_REFUSED`, and the next one
 judges the cap. Under the accounting carrier (the claw executor
 over a store with the accounting protocol, the filesystem store included) the
