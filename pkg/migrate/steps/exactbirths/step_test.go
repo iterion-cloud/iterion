@@ -46,15 +46,16 @@ func mustCensus(t *testing.T, e *env) migrate.Report {
 	return reps[0]
 }
 
-// The step is the flip: it needs the token, an empty fleet registry and the
-// queue's streams, it is never part of an unnamed run, it is held to the
-// census it applies under, and its entry is abortable.
+// The step is the flip: it needs the token, an empty fleet registry, the
+// queue's streams and the bucket's listing, it is never part of an unnamed
+// run, it is held to the census it applies under, and its entry is
+// abortable.
 func TestTheStepDeclaresTheFlip(t *testing.T) {
 	s := exactbirths.Step{}
 	req := s.Requirements()
-	if s.ID() != "exact-births" || !slices.Equal(req.Capabilities, []string{store.ExactBirthsToken}) || !req.FleetEmpty || !req.QueueDrain ||
+	if s.ID() != "exact-births" || !slices.Equal(req.Capabilities, []string{store.ExactBirthsToken}) || !req.FleetEmpty || !req.QueueDrain || !req.BucketScan ||
 		!req.ExplicitOnly || req.FleetGuard || req.Boot || req.StableCohort || req.TrackActivation || len(req.RequiresApplied) != 0 {
-		t.Fatalf("%s requires %+v, want the token, an empty fleet registry, the queue's streams and an explicit --step alone", s.ID(), req)
+		t.Fatalf("%s requires %+v, want the token, an empty fleet registry, the queue's streams, the bucket's listing and an explicit --step alone", s.ID(), req)
 	}
 	var step migrate.Step = s
 	if _, ok := step.(migrate.Abortable); !ok {
@@ -102,8 +103,9 @@ func TestTheApplyRefusesWhatSkipsItsCensus(t *testing.T) {
 
 // A drained store passes at count 0: its cancelled run with it, named in a
 // note, a deleted run's legacy document counted; on a filesystem store the
-// fleet and the queue are reported not applicable, on Mongo the registry is
-// read once and the queue once.
+// fleet, the queue and the bucket are reported not applicable, on Mongo the
+// registry is read once, the queue once and the bucket listed once under
+// each exact root, its empty roots named in a note.
 func TestTheCensusOfADrainedStorePasses(t *testing.T) {
 	eachBackend(t, func(t *testing.T, b backend) {
 		e := b.new(t)
@@ -115,8 +117,9 @@ func TestTheCensusOfADrainedStorePasses(t *testing.T) {
 		}
 		switch b.name() {
 		case "fs":
-			if !strings.Contains(notes, "fleet registry: not applicable") || !strings.Contains(notes, "queue streams: not applicable") {
-				t.Fatalf("notes %q do not report the fleet and the queue not applicable", notes)
+			if !strings.Contains(notes, "fleet registry: not applicable") || !strings.Contains(notes, "queue streams: not applicable") ||
+				!strings.Contains(notes, "object-storage bucket: not applicable") {
+				t.Fatalf("notes %q do not report the fleet, the queue and the bucket not applicable", notes)
 			}
 		case "mongo":
 			if reads, watches := e.fleet.Counts(); reads != 1 || watches != 0 {
@@ -124,6 +127,12 @@ func TestTheCensusOfADrainedStorePasses(t *testing.T) {
 			}
 			if e.queue.reads != 1 {
 				t.Fatalf("the census read the queue %d time(s), want once", e.queue.reads)
+			}
+			if got, want := e.bucket.served(), listings(exactRoots...); !slices.Equal(got, want) {
+				t.Fatalf("the census sent the bucket %v, want %v", got, want)
+			}
+			if want := "object-storage bucket " + e.blob.Bucket() + ": no object under " + strings.Join(exactRoots, ", "); !strings.Contains(notes, want) {
+				t.Fatalf("notes %q do not say %q", notes, want)
 			}
 		}
 		if e := mustEntry(t, e); e.Census == nil || e.Census.Count != 0 || e.Census.Fingerprint != rep.Fingerprint || e.Apply != nil {
@@ -170,7 +179,8 @@ func TestTheCensusRefusesAnExactFormatOrAnIncarnationProtocolAlone(t *testing.T)
 
 // Neither the step's census nor the runner's census of it writes a record:
 // the store reads the same before and after, the ledger included for the
-// step's own census, and so does a census that refuses.
+// step's own census, and so does a census that refuses; on Mongo every
+// request they send the bucket is a listing, and it holds what it held.
 func TestTheCensusWritesNothing(t *testing.T) {
 	eachBackend(t, func(t *testing.T, b backend) {
 		ctx := context.Background()
@@ -195,6 +205,16 @@ func TestTheCensusWritesNothing(t *testing.T) {
 		}
 		if got := e.snapshotAll(t); got != all {
 			t.Fatalf("a refused census wrote:\nbefore %s\n after %s", all, got)
+		}
+		if b.name() == "mongo" {
+			for _, r := range e.bucket.served() {
+				if !strings.HasPrefix(r, "LIST ") {
+					t.Fatalf("the censuses sent the bucket %v, want listings alone", e.bucket.served())
+				}
+			}
+			if keys := e.bucket.keys(); len(keys) != 0 {
+				t.Fatalf("the bucket holds %v after the censuses, want nothing", keys)
+			}
 		}
 	})
 }
@@ -376,8 +396,10 @@ func TestASecondApplyIsANoopThatChangesNothing(t *testing.T) {
 
 // What moves the fingerprint between --census and --apply refuses the
 // apply before its claim: a run born, and on Mongo a message published and
-// consumed on a run stream. A message still queued refuses it as not
-// drained. Either way the entry stays the census it was.
+// consumed on a run stream, another bucket bound, or the bucket said
+// unconfigured. A message still queued, or an object written under an exact
+// root of the bucket, refuses it as not drained. Either way the entry stays
+// the census it was.
 func TestAMovedSnapshotRefusesTheApply(t *testing.T) {
 	eachBackend(t, func(t *testing.T, b backend) {
 		for _, tc := range []struct {
@@ -400,10 +422,25 @@ func TestAMovedSnapshotRefusesTheApply(t *testing.T) {
 			{name: "a message still queued", mongo: true, move: func(_ *testing.T, e *env) {
 				e.queue.publish(runStream, false)
 			}, want: exactbirths.ErrNotDrained},
+			{name: "an object written under an exact root", mongo: true, move: func(_ *testing.T, e *env) {
+				e.bucket.put("attachments-v2/r-orphan/a/f.txt")
+			}, want: exactbirths.ErrNotDrained},
+			{name: "another bucket bound", mongo: true, move: func(t *testing.T, e *env) {
+				other := newBucketGateway(t, "exactbirths-other")
+				client, err := newFixtureS3(context.Background(), other.url, "exactbirths-other")
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = client.Close() })
+				e.handles.WithBucket(client)
+			}, want: migrate.ErrSnapshotMoved},
+			{name: "the bucket said unconfigured", mongo: true, move: func(_ *testing.T, e *env) {
+				e.handles.WithoutBucket("ITERION_S3_BUCKET is not set")
+			}, want: migrate.ErrSnapshotMoved},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				if tc.mongo && b.name() != "mongo" {
-					t.Skip("a filesystem store has no queue")
+					t.Skip("a filesystem store has no queue and no bucket")
 				}
 				e := b.new(t)
 				seedDrained(t, e)
@@ -477,7 +514,8 @@ func TestTheCensusRefusesARunDataCollectionItDoesNotRead(t *testing.T) {
 }
 
 // The refusal names every offender, in the order the census read them:
-// runs by id, then run data, then streams by name.
+// runs by id, then run data, then streams by name, then the bucket's exact
+// roots.
 func TestTheRefusalNamesEveryOffender(t *testing.T) {
 	eachBackend(t, func(t *testing.T, b backend) {
 		e := b.new(t)
@@ -494,7 +532,8 @@ func TestTheRefusalNamesEveryOffender(t *testing.T) {
 			want = append(want, "run-data:run_data_v1_events")
 			e.queue.publish(runStream, false)
 			e.queue.publish("ITERION_RUNS_POOL_gpu_DLQ", true)
-			want = append(want, "stream:"+runStream, "stream:ITERION_RUNS_POOL_gpu_DLQ")
+			e.bucket.put("tools-v2/r12-exact/u/output", "run-data-v1/f2/r-incarnation/birth-1/events")
+			want = append(want, "stream:"+runStream, "stream:ITERION_RUNS_POOL_gpu_DLQ", "object:run-data-v1/", "object:tools-v2/")
 		}
 		_, err := census(t, e)
 		nd := notDrained(t, err)

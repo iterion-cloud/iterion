@@ -25,7 +25,7 @@ A step implements `migrate.Step`:
 | `Census` | `Source`, read-only | fingerprint of the snapshot read + count of records to change; writes nothing |
 | `Apply` | `Target`, writable; `expected` | refuses (`CountMismatchError`) when the live count is not `expected`; idempotent |
 | `Verify` | `Source`, read-only | records still to change; 0 = done |
-| `Requirements` | — | compiled capabilities `Apply` needs; `Boot` = the floor waits for it; `FleetEmpty` = an empty fleet registry at census and claims ([rule](../engine/exact-fleet-barrier.md#composition-the-census-wants-an-empty-registry)); `QueueDrain` = reads the queue |
+| `Requirements` | — | compiled capabilities `Apply` needs; `Boot` = the floor waits for it; `FleetEmpty` = an empty fleet registry at census and claims ([rule](../engine/exact-fleet-barrier.md#composition-the-census-wants-an-empty-registry)); `QueueDrain`/`BucketScan` = reads queue/bucket |
 | `AppliesTo` (`Scoped`, optional) | `Backend` | false + why: reported `not-applicable`, nothing run or recorded |
 | `PreApply` (optional) | `Target` | before the apply's swap; a refusal leaves ledger and records as they were |
 | `Abortable` (optional) | — | the apply writes only the ledger: [`--abort`](#abort) may remove its entry |
@@ -34,8 +34,7 @@ The read-only `Source` carries an `fs.FS` confined to the store root or a
 `ReadDB` exposing reads only, refusing an aggregation ending in
 `$out`/`$merge` (`ErrReadOnly`); reaching around it is a review defect.
 Fingerprint with `migrate.NewFingerprint` over the records in a stable order.
-Handles a step needs (fleet registry, queue, blob) are `Source`/`Target`
-fields the CLI wires.
+The CLI wires a step's handles (fleet, queue, bucket) into `Source`/`Target`.
 
 ## What the runner guarantees
 

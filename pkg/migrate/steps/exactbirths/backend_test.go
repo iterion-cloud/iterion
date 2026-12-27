@@ -7,14 +7,19 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -28,6 +33,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/migrate/migratetest"
 	"github.com/iterion-cloud/iterion/pkg/migrate/steps/exactbirths"
 	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store/blob"
 	mongostore "github.com/iterion-cloud/iterion/pkg/store/mongo"
 )
 
@@ -89,6 +95,13 @@ type env struct {
 	// filesystem store, which has neither.
 	queue *fakeQueue
 	fleet *migratetest.FleetScript
+	// bucket is the Mongo store's object-storage bucket, an in-process S3
+	// gateway, empty until a test writes to it, and blob the real S3 client
+	// over it, the one the handles bind (Handles.WithBucket). Nil on a
+	// filesystem store, which has no bucket, and bucket nil in a helper
+	// process, which lists its parent's.
+	bucket *bucketGateway
+	blob   *blob.S3Client
 }
 
 // backend provisions stores; reopen opens one from its locator, in a helper
@@ -262,6 +275,8 @@ type mongoBackend struct{ uri string }
 type mongoLocator struct {
 	URI string `json:"uri"`
 	DB  string `json:"db"`
+	// S3 is the endpoint of the store's bucket gateway.
+	S3 string `json:"s3"`
 }
 
 func newMongoBackend(t *testing.T) mongoBackend {
@@ -281,7 +296,8 @@ func (b mongoBackend) new(t *testing.T) *env {
 	if _, err := rand.Read(nonce); err != nil {
 		t.Fatal(err)
 	}
-	loc, err := json.Marshal(mongoLocator{URI: b.uri, DB: "iterion_exactbirths_" + hex.EncodeToString(nonce)})
+	gw := newBucketGateway(t, fixtureBucket)
+	loc, err := json.Marshal(mongoLocator{URI: b.uri, DB: "iterion_exactbirths_" + hex.EncodeToString(nonce), S3: gw.url})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,6 +307,7 @@ func (b mongoBackend) new(t *testing.T) *env {
 	if err != nil {
 		t.Fatalf("open the migration database: %v", err)
 	}
+	e.bucket = gw
 	db := e.handles.Target().Mongo
 	t.Cleanup(func() {
 		drop, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -321,15 +338,167 @@ func (mongoBackend) reopen(ctx context.Context, locator string) (*env, func(), e
 	if err != nil {
 		return nil, nil, err
 	}
+	client, err := newFixtureS3(ctx, loc.S3, fixtureBucket)
+	if err != nil {
+		return nil, nil, err
+	}
 	q, fleet := newFakeQueue(), &migratetest.FleetScript{}
-	h.WithFleet(fleet).WithQueue(q).WithLedgerWriteTimeout(mongostore.LedgerWriteTimeout)
+	h.WithFleet(fleet).WithQueue(q).WithBucket(client).WithLedgerWriteTimeout(mongostore.LedgerWriteTimeout)
 	release := func() {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		_ = mdb.Close(closeCtx)
+		_ = client.Close()
 	}
 	return &env{fixtures: mongoFixtures{db: mdb.DB()}, backend: "mongo", ledger: mongostore.NewSchemaMigrations(mdb.DB()), handles: h,
-		locator: locator, queue: q, fleet: fleet}, release, nil
+		locator: locator, queue: q, fleet: fleet, blob: client}, release, nil
+}
+
+// fixtureBucket is the bucket a Mongo store's gateway serves.
+const fixtureBucket = "exactbirths-bucket"
+
+// newFixtureS3 is the real S3 client over the gateway at endpoint, as
+// `iterion migrate epoch` builds it for a cloud store, path-style.
+func newFixtureS3(ctx context.Context, endpoint, bucket string) (*blob.S3Client, error) {
+	return blob.NewS3(ctx, blob.Config{Endpoint: endpoint, Region: "us-east-1", Bucket: bucket, UsePathStyle: true, AccessKeyID: "fixture", SecretAccessKey: "fixture"})
+}
+
+// bucketGateway is an in-process S3 gateway (path-style) serving what the
+// real S3 client sends it: ListObjectsV2 (prefix, max-keys,
+// continuation-token), object PUT and HEAD bucket. A fixture also writes
+// keys into it directly (put). It records every request it serves, so a test
+// sees what the census sent; refuse answers every request 403 AccessDenied.
+type bucketGateway struct {
+	mu       sync.Mutex
+	bucket   string
+	url      string
+	objects  map[string]bool
+	requests []string
+	refuse   bool
+}
+
+func newBucketGateway(t *testing.T, bucket string) *bucketGateway {
+	t.Helper()
+	g := &bucketGateway{bucket: bucket, objects: map[string]bool{}}
+	srv := httptest.NewServer(g)
+	t.Cleanup(srv.Close)
+	g.url = srv.URL
+	return g
+}
+
+// put writes keys into the bucket.
+func (g *bucketGateway) put(keys ...string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, k := range keys {
+		g.objects[k] = true
+	}
+}
+
+// setRefuse makes the gateway refuse every request, or serve them again.
+func (g *bucketGateway) setRefuse(v bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.refuse = v
+}
+
+// served returns the requests served so far: "LIST <prefix>" for a
+// listing, "<method> <key>" otherwise.
+func (g *bucketGateway) served() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.requests)
+}
+
+func (g *bucketGateway) keys() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	out := make([]string, 0, len(g.objects))
+	for k := range g.objects {
+		out = append(out, k)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func (g *bucketGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	bucket, key, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	listing := r.Method == http.MethodGet && key == "" && r.URL.Query().Get("list-type") == "2"
+	g.mu.Lock()
+	if listing {
+		g.requests = append(g.requests, "LIST "+r.URL.Query().Get("prefix"))
+	} else {
+		g.requests = append(g.requests, r.Method+" "+key)
+	}
+	refuse := g.refuse
+	g.mu.Unlock()
+	switch {
+	case refuse:
+		bucketGatewayError(w, http.StatusForbidden, "AccessDenied")
+	case bucket != g.bucket:
+		bucketGatewayError(w, http.StatusNotFound, "NoSuchBucket")
+	case listing:
+		g.list(w, r)
+	case r.Method == http.MethodPut && key != "":
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			bucketGatewayError(w, http.StatusBadRequest, "IncompleteBody")
+			return
+		}
+		g.put(key)
+		w.WriteHeader(http.StatusOK)
+	case r.Method == http.MethodHead && key == "":
+		w.WriteHeader(http.StatusOK)
+	default:
+		bucketGatewayError(w, http.StatusMethodNotAllowed, "MethodNotAllowed")
+	}
+}
+
+func (g *bucketGateway) list(w http.ResponseWriter, r *http.Request) {
+	type object struct {
+		Key  string `xml:"Key"`
+		Size int    `xml:"Size"`
+	}
+	type result struct {
+		XMLName               xml.Name `xml:"ListBucketResult"`
+		Name                  string   `xml:"Name"`
+		Prefix                string   `xml:"Prefix"`
+		KeyCount              int      `xml:"KeyCount"`
+		IsTruncated           bool     `xml:"IsTruncated"`
+		NextContinuationToken string   `xml:"NextContinuationToken,omitempty"`
+		Contents              []object `xml:"Contents"`
+	}
+	q := r.URL.Query()
+	prefix, after := q.Get("prefix"), q.Get("continuation-token")
+	limit := 1000
+	if raw := q.Get("max-keys"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 {
+			bucketGatewayError(w, http.StatusBadRequest, "InvalidArgument")
+			return
+		}
+		limit = n
+	}
+	res := result{Name: g.bucket, Prefix: prefix}
+	for _, k := range g.keys() {
+		if !strings.HasPrefix(k, prefix) || (after != "" && k <= after) {
+			continue
+		}
+		if len(res.Contents) == limit {
+			res.IsTruncated = true
+			res.NextContinuationToken = res.Contents[len(res.Contents)-1].Key
+			break
+		}
+		res.Contents = append(res.Contents, object{Key: k, Size: 1})
+	}
+	res.KeyCount = len(res.Contents)
+	w.Header().Set("Content-Type", "application/xml")
+	_ = xml.NewEncoder(w).Encode(res)
+}
+
+func bucketGatewayError(w http.ResponseWriter, status int, code string) {
+	w.Header().Set("Content-Type", "application/xml")
+	w.WriteHeader(status)
+	_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>%s</Code><Message>%s</Message></Error>`, code, code)
 }
 
 // mongoFixtures writes a Mongo store's documents in the fields the store

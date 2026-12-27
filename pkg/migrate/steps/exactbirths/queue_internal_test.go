@@ -92,3 +92,37 @@ func TestTheQueueFingerprintFollowsEachStreamsLastSequenceInEitherOrder(t *testi
 		}
 	}
 }
+
+// ptrQueue is a queue reader with a pointer receiver that reads its value.
+type ptrQueue struct{ streams []migrate.QueueStream }
+
+func (q *ptrQueue) QueueStreams(context.Context) ([]migrate.QueueStream, []string, error) {
+	return q.streams, nil, nil
+}
+
+// A typed-nil queue reader bound through Handles.WithQueue binds nothing,
+// like an untyped nil: Source.Queue stays nil and the census's queue read
+// refuses with its "no queue reader" error, never a nil-pointer panic.
+func TestWithQueueTreatsATypedNilReaderAsUnbound(t *testing.T) {
+	h, err := migrate.OpenFS(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.Close() })
+	src := h.WithQueue((*ptrQueue)(nil)).Source()
+	if src.Queue != nil {
+		t.Fatalf("Source.Queue = %T, want nil for a typed-nil reader", src.Queue)
+	}
+	var qerr error
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("the census's queue read panicked on a typed-nil reader: %v", r)
+			}
+		}()
+		_, _, qerr = queueStreams(context.Background(), src.Queue, migrate.NewFingerprint(StepID))
+	}()
+	if qerr == nil || !strings.Contains(qerr.Error(), "no queue reader") {
+		t.Fatalf("census with a typed-nil reader bound: %v, want the no-queue-reader refusal", qerr)
+	}
+}

@@ -52,6 +52,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"reflect"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -215,6 +216,13 @@ type Requirements struct {
 	// on a Mongo store, at census, apply and resume; the step refuses a Mongo
 	// census with no reader bound. A filesystem store has no queue.
 	QueueDrain bool `json:"queue_drain,omitempty"`
+	// BucketScan declares that the step's census lists the object-storage
+	// bucket through Source.Bucket. `iterion migrate epoch` binds the
+	// bucket's read-only lister (Handles.WithBucket) for such a step on a
+	// Mongo store, at census, apply and resume, or records that the
+	// configuration names no bucket (Handles.WithoutBucket); the step refuses
+	// a Mongo census with neither. A filesystem store has no bucket.
+	BucketScan bool `json:"bucket_scan,omitempty"`
 }
 
 // Abortable is a Step whose apply writes nothing beyond its own ledger
@@ -290,8 +298,8 @@ const (
 
 // Source is the read-only view Census and Verify receive. Exactly one of FS
 // and Mongo is set, the one of the runner's backend. None carries a write
-// path: FS opens every file read-only, Mongo refuses any write and Queue
-// lists and reads streams.
+// path: FS opens every file read-only, Mongo refuses any write, Queue lists
+// and reads streams and Bucket lists keys.
 type Source struct {
 	Backend Backend
 	// FS is the store root as a read-only file system confined to it.
@@ -302,6 +310,29 @@ type Source struct {
 	// declares Requirements.QueueDrain (Handles.WithQueue); nil when none is
 	// bound.
 	Queue QueueReader
+	// Bucket lists the keys of the object-storage bucket, for a step that
+	// declares Requirements.BucketScan (Handles.WithBucket, which binds a
+	// view carrying the two methods of BucketReader alone); nil when none is
+	// bound.
+	Bucket BucketReader
+	// NoBucket says why the configuration names no object-storage bucket
+	// (Handles.WithoutBucket): there is none to list. Empty when a lister is
+	// bound, and when nothing is.
+	NoBucket string
+}
+
+// BucketReader is the read-only view of the object-storage bucket
+// (Source.Bucket): it lists keys, and reads, writes or deletes no object.
+// The S3 blob client implements it (blob.PrefixLister); Handles.WithBucket
+// hands a census the view bucketView makes of it, never the client.
+type BucketReader interface {
+	// Bucket names the bucket for a census's report and fingerprint: where
+	// it is and its name, never a credential.
+	Bucket() string
+	// ListPrefix returns the first keys under prefix, in the order the
+	// bucket lists them, at most limit (positive), and whether more keys
+	// follow them.
+	ListPrefix(ctx context.Context, prefix string, limit int) (keys []string, more bool, err error)
 }
 
 // QueueStream is one stream of the queue as a census reads it: a run stream
@@ -347,7 +378,8 @@ type Target struct {
 	Sealer secrets.KeyedSealer
 	// Source is the read-only view Census receives (Handles.Source), for an
 	// apply that takes its census again before it decides: a census-bound
-	// step's ApplyCensused reads the store, and the queue, through it.
+	// step's ApplyCensused reads the store, the queue and the bucket through
+	// it.
 	Source Source
 }
 
@@ -408,9 +440,78 @@ func (h *Handles) WithSealer(sealer secrets.KeyedSealer) *Handles {
 }
 
 // WithQueue binds the queue's read-only drain reader: Census, Verify and a
-// census-bound apply read it through Source.Queue. It returns h.
+// census-bound apply read it through Source.Queue. A nil q unbinds the
+// reader, and so does a q holding a nil pointer, map, slice, func or chan
+// (unbound): Source.Queue stays nil and a census refuses with its own error
+// rather than calling a method on nothing. It returns h.
 func (h *Handles) WithQueue(q QueueReader) *Handles {
+	if unbound(q) {
+		q = nil
+	}
 	h.source.Queue = q
+	return h
+}
+
+// WithBucket binds the object-storage bucket's read-only lister: Census,
+// Verify and a census-bound apply list it through Source.Bucket, which
+// carries a bucketView of b, so a type assertion on it reaches no other
+// method of b (the S3 client's writes and deletes among them). A nil b
+// unbinds the lister, and so does a b holding a nil pointer, map, slice,
+// func or chan, a nil *blob.S3Client among them (unbound): Source.Bucket
+// stays nil and a census refuses with its own error rather than calling a
+// method on nothing. It clears what WithoutBucket recorded, and returns h.
+func (h *Handles) WithBucket(b BucketReader) *Handles {
+	h.source.Bucket, h.source.NoBucket = readOnlyBucket(b), ""
+	return h
+}
+
+// bucketView is the BucketReader Source.Bucket carries: its unexported named
+// field keeps every method of the reader it wraps but Bucket and ListPrefix
+// from being promoted, the way ReadDB keeps the *mongo.Database.
+type bucketView struct{ r BucketReader }
+
+// Bucket implements BucketReader.
+func (v bucketView) Bucket() string { return v.r.Bucket() }
+
+// ListPrefix implements BucketReader.
+func (v bucketView) ListPrefix(ctx context.Context, prefix string, limit int) ([]string, bool, error) {
+	return v.r.ListPrefix(ctx, prefix, limit)
+}
+
+// readOnlyBucket is the view WithBucket binds of b: nil for an unbound b,
+// b itself when it is already a view, a bucketView of it otherwise.
+func readOnlyBucket(b BucketReader) BucketReader {
+	if unbound(b) {
+		return nil
+	}
+	if v, ok := b.(bucketView); ok {
+		return v
+	}
+	return bucketView{r: b}
+}
+
+// unbound reports whether a seam's value binds nothing: a nil interface, or
+// a non-nil one whose dynamic value is a nil pointer, map, slice, func or
+// chan. Comparing the interface to nil sees the first alone, so a typed nil
+// would pass a census's "nothing bound" check and panic at its first call.
+// The check is by kind, not by the types the tree binds today: every
+// implementer of an exported seam, a test fake or a future binder, takes it.
+func unbound(v any) bool {
+	if v == nil {
+		return true
+	}
+	switch r := reflect.ValueOf(v); r.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan, reflect.UnsafePointer:
+		return r.IsNil()
+	}
+	return false
+}
+
+// WithoutBucket records that the configuration names no object-storage
+// bucket, and why (Source.NoBucket), unbinding any lister WithBucket bound.
+// It returns h.
+func (h *Handles) WithoutBucket(reason string) *Handles {
+	h.source.Bucket, h.source.NoBucket = nil, reason
 	return h
 }
 

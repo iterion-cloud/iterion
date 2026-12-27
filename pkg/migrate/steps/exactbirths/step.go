@@ -3,12 +3,13 @@
 // census is the witness of the drain, on a fingerprinted snapshot: no live
 // run a cut strands but a cancelled one, no premature exact document (format
 // 2 or protocol 1, a deleted run's included), no protocol-1 run data, and on
-// Mongo no message on a run or dead-letter stream; the runner holds the step
-// to an empty fleet registry (Requirements.FleetEmpty). Its apply writes no
-// record: it takes the census again, refuses a store that moved since the
-// census it applies under, and the claim the ledger records under
-// store.ExactBirthsToken is the flip. Its entry is removed by an abort
-// while it is censused or applying (migrate.Abortable).
+// Mongo no message on a run or dead-letter stream and no object under a root
+// of the bucket only an exact run writes (blob.ExactRoots); the runner holds
+// the step to an empty fleet registry (Requirements.FleetEmpty). Its apply
+// writes no record: it takes the census again, refuses a store that moved
+// since the census it applies under, and the claim the ledger records under
+// store.ExactBirthsToken is the flip. Its entry is removed by an abort while
+// it is censused or applying (migrate.Abortable).
 //
 // The epoch registers the step in the iterion_exact qualification build
 // alone (store.ExactQualificationBuild): a release build neither knows nor
@@ -28,8 +29,8 @@ import (
 // StepID is the step's ledger key and CLI name.
 const StepID = "exact-births"
 
-// Step is the exact-births step. It is stateless: the store and the queue
-// arrive through migrate.Source and migrate.Target.
+// Step is the exact-births step. It is stateless: the store, the queue and
+// the bucket arrive through migrate.Source and migrate.Target.
 type Step struct{}
 
 var (
@@ -47,13 +48,14 @@ func (Step) Summary() string {
 
 // Requirements implements migrate.Step: the token the apply records and the
 // boot floor holds every binary to, an empty fleet registry at the census
-// and every claim, the queue's streams read at the census, and an explicit
-// --step: no unnamed run takes the flip.
+// and every claim, the queue's streams and the bucket's exact roots read at
+// the census, and an explicit --step: no unnamed run takes the flip.
 func (Step) Requirements() migrate.Requirements {
 	return migrate.Requirements{
 		Capabilities: []string{store.ExactBirthsToken},
 		FleetEmpty:   true,
 		QueueDrain:   true,
+		BucketScan:   true,
 		ExplicitOnly: true,
 	}
 }
@@ -67,7 +69,9 @@ func (Step) ApplyWritesOnlyTheLedger() {}
 // with a *NotDrainedError naming every offender (errors.Is ErrNotDrained),
 // and otherwise answers a count of 0 and the fingerprint of the snapshot:
 // the number of run documents, the latest updated_at among them, and, on
-// Mongo, each run and dead-letter stream's last sequence.
+// Mongo, each run and dead-letter stream's last sequence and the bucket
+// listed with what it holds under each exact root (or that none is
+// configured).
 func (Step) Census(ctx context.Context, src migrate.Source) (migrate.Census, error) {
 	s, err := survey(ctx, src)
 	if err != nil {
@@ -83,7 +87,8 @@ func (Step) Census(ctx context.Context, src migrate.Source) (migrate.Census, err
 // through the read-only source the target carries and compares its
 // fingerprint with bound, the census the apply runs under (the recorded one
 // on an --apply, the resume's own on a --resume). A store that moved, or no
-// longer drained, is refused with migrate.ErrSnapshotMoved before anything
+// longer drained (a bucket that holds an object since, or another bucket
+// bound, included), is refused with migrate.ErrSnapshotMoved before anything
 // is decided; nothing is written either way, and the claim the runner
 // recorded before this call is the flip.
 func (Step) ApplyCensused(ctx context.Context, dst migrate.Target, expected int64, bound string) (int64, error) {

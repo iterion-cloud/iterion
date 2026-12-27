@@ -17,6 +17,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/migrate"
 	"github.com/iterion-cloud/iterion/pkg/migrate/preflight"
 	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store/blob"
 )
 
 // The Mongo collections of the incarnation run-data protocol (ADR-181 D7),
@@ -37,6 +38,12 @@ const (
 // collection: one the database holds under it that the census does not read
 // by name refuses the census, whatever it holds.
 const runDataNamePrefix = "run_data_v1_"
+
+// bucketKeyLimit bounds what the census lists under each root of the
+// object-storage bucket only an exact run writes (blob.ExactRoots): the first
+// keys, which its refusal names, and whether more follow. One key under a
+// root refuses the census.
+const bucketKeyLimit = 20
 
 // ErrNotDrained is the census's refusal: the store holds what the flip must
 // not find (NotDrainedError names it).
@@ -59,15 +66,21 @@ const (
 	// OffenderStream is a run or dead-letter stream of the queue holding a
 	// message.
 	OffenderStream OffenderKind = "stream"
+	// OffenderObject is a root of the object-storage bucket that only an
+	// exact run writes (blob.ExactRoots: run-data-v1/, the incarnation run
+	// data, and the format-2 roots) holding an object, a deleted run's or an
+	// orphan's included.
+	OffenderObject OffenderKind = "object"
 )
 
 // Offender is one record the census refuses.
 type Offender struct {
 	Kind OffenderKind `json:"kind"`
-	// Name is the run id, the run data's path or collection, or the stream.
+	// Name is the run id, the run data's path or collection, the stream, or
+	// the bucket's root.
 	Name string `json:"name"`
 	// Detail says what the census found: the run's status, its format and
-	// protocol, a count of entries, documents or messages.
+	// protocol, a count of entries, documents or messages, the keys listed.
 	Detail string `json:"detail"`
 }
 
@@ -75,7 +88,8 @@ func (o Offender) String() string { return fmt.Sprintf("%s %s (%s)", o.Kind, o.N
 
 // NotDrainedError is the census's refusal of a store that is not drained,
 // naming every offender in the order the census read them: runs in id
-// order, then run data, then streams in name order.
+// order, then run data, then streams in name order, then the bucket's roots
+// in the order of blob.ExactRoots.
 type NotDrainedError struct {
 	Offenders []Offender
 }
@@ -85,7 +99,7 @@ func (e *NotDrainedError) Error() string {
 	for i, o := range e.Offenders {
 		parts[i] = o.String()
 	}
-	return fmt.Sprintf("exactbirths: the store is not drained, %d offender(s): %s; drain or end every live run but a cancelled one, export and discard the dead-letter streams, and take the census again with an empty fleet registry",
+	return fmt.Sprintf("exactbirths: the store is not drained, %d offender(s): %s; drain or end every live run but a cancelled one, export and discard the dead-letter streams, empty the bucket's exact roots, and take the census again with an empty fleet registry",
 		len(e.Offenders), strings.Join(parts, "; "))
 }
 
@@ -100,7 +114,7 @@ type surveyed struct {
 }
 
 // survey reads the source once: every run document, the incarnation run
-// data, and on Mongo the queue's streams.
+// data, and on Mongo the queue's streams and the bucket's exact roots.
 func survey(ctx context.Context, src migrate.Source) (surveyed, error) {
 	var out surveyed
 	fp := migrate.NewFingerprint(StepID)
@@ -150,13 +164,20 @@ func survey(ctx context.Context, src migrate.Source) (surveyed, error) {
 
 	switch src.Backend {
 	case migrate.BackendFS:
-		out.notes = append(out.notes, "queue streams: not applicable to a filesystem store, where no queue holds a run")
+		out.notes = append(out.notes, "queue streams: not applicable to a filesystem store, where no queue holds a run",
+			"object-storage bucket: not applicable to a filesystem store, which keeps its run data in its root")
 	case migrate.BackendMongo:
 		streams, notes, err := queueStreams(ctx, src.Queue, fp)
 		if err != nil {
 			return surveyed{}, err
 		}
 		out.offenders = append(out.offenders, streams...)
+		out.notes = append(out.notes, notes...)
+		objects, notes, err := bucketObjects(ctx, src, fp)
+		if err != nil {
+			return surveyed{}, err
+		}
+		out.offenders = append(out.offenders, objects...)
 		out.notes = append(out.notes, notes...)
 	}
 	out.fingerprint = fp.Sum()
@@ -284,6 +305,60 @@ func queueStreams(ctx context.Context, q migrate.QueueReader, fp *migrate.Finger
 	var notes []string
 	if len(absent) > 0 {
 		notes = append(notes, fmt.Sprintf("queue stream(s) %s: not on the broker, nothing is queued there", strings.Join(absent, ", ")))
+	}
+	return out, notes, nil
+}
+
+// bucketObjects lists the first keys, at most bucketKeyLimit, under each root
+// of the object-storage bucket only an exact run writes (blob.ExactRoots),
+// folds the bucket's name and what it read under each root into fp, and names
+// every root holding an object with the keys it listed. A Mongo store with
+// no lister bound is refused, unless the configuration names no bucket
+// (Source.NoBucket), which a note says: an unread bucket is never an empty
+// one, and a listing that fails, or answers what was not asked, refuses the
+// census with its error.
+func bucketObjects(ctx context.Context, src migrate.Source, fp *migrate.Fingerprint) ([]Offender, []string, error) {
+	if src.Bucket == nil {
+		if src.NoBucket == "" {
+			return nil, nil, errors.New("exactbirths: no bucket lister is bound: the census of a Mongo store lists the object-storage bucket under the roots only an exact run writes (`iterion migrate epoch` binds the bucket's lister for this step, migrate.Handles.WithBucket, or records that the configuration names none, migrate.Handles.WithoutBucket)")
+		}
+		fp.Add("bucket", "none", src.NoBucket)
+		return nil, []string{fmt.Sprintf("object-storage bucket: none configured (%s), so no object is listed", src.NoBucket)}, nil
+	}
+	name := src.Bucket.Bucket()
+	fp.Add("bucket", name)
+	roots := blob.ExactRoots()
+	var out []Offender
+	for _, root := range roots {
+		keys, more, err := src.Bucket.ListPrefix(ctx, root, bucketKeyLimit)
+		if err != nil {
+			return nil, nil, fmt.Errorf("exactbirths: list the bucket %s under %s: %w", name, root, err)
+		}
+		if len(keys) > bucketKeyLimit {
+			return nil, nil, fmt.Errorf("exactbirths: list the bucket %s under %s: %d keys listed, %d asked for", name, root, len(keys), bucketKeyLimit)
+		}
+		if more && len(keys) == 0 {
+			return nil, nil, fmt.Errorf("exactbirths: list the bucket %s under %s: more keys follow, none listed", name, root)
+		}
+		keys = slices.Sorted(slices.Values(keys))
+		for _, k := range keys {
+			if !strings.HasPrefix(k, root) {
+				return nil, nil, fmt.Errorf("exactbirths: list the bucket %s under %s: the listing answered a key outside it", name, root)
+			}
+		}
+		fp.Add(append([]string{"root", root, strconv.FormatBool(more)}, keys...)...)
+		if len(keys) == 0 {
+			continue
+		}
+		detail := fmt.Sprintf("%d object(s): %s", len(keys), strings.Join(keys, ", "))
+		if more {
+			detail = fmt.Sprintf("the first %d object(s): %s, and more", len(keys), strings.Join(keys, ", "))
+		}
+		out = append(out, Offender{Kind: OffenderObject, Name: root, Detail: detail})
+	}
+	var notes []string
+	if len(out) == 0 {
+		notes = append(notes, fmt.Sprintf("object-storage bucket %s: no object under %s", name, strings.Join(roots, ", ")))
 	}
 	return out, notes, nil
 }
