@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	mathrand "math/rand/v2"
 	"slices"
@@ -156,6 +157,14 @@ func (l Log) place(c Caller) *Place {
 	return nil
 }
 
+// held is the place of the one account that l was read for, dead or not.
+func (l Log) held() *Place {
+	if len(l.Places) == 0 {
+		return nil
+	}
+	return &l.Places[0]
+}
+
 func (l Log) readableBy(c Caller) bool {
 	p := l.place(c)
 	switch l.Audience {
@@ -173,6 +182,28 @@ func (l Log) readableBy(c Caller) bool {
 func (l Log) administeredBy(c Caller) bool {
 	p := l.place(c)
 	return c.Administrator || p != nil && p.Role == RoleAdministrator
+}
+
+// current gives c the membership its account holds now, and reports whether
+// it has one.
+func (r *Relay) current(ctx context.Context, c *Caller) (bool, error) {
+	m, member, err := r.people.Member(ctx, c.Org, c.Account)
+	c.Membership, c.Administrator = m.ID, m.Administrator
+	return member, err
+}
+
+// again judges c on a log as it stands now. An operation calls it last, once
+// it has read what it answers or where it writes: nothing that came after a
+// removal is shown to the account removed, or put behind by what it posts.
+func (r *Relay) again(ctx context.Context, c *Caller, id string, may func(context.Context, Caller, string) (Log, error)) (Log, error) {
+	member, err := r.current(ctx, c)
+	if err != nil {
+		return Log{}, err
+	}
+	if !member {
+		return Log{}, unknownLog()
+	}
+	return may(ctx, *c, id)
 }
 
 func (r *Relay) log(ctx context.Context, c Caller, id string, may func(Log) bool) (Log, error) {
@@ -235,7 +266,27 @@ func (r *Relay) List(ctx context.Context, c Caller, query string) (Logs, error) 
 		logs = slices.DeleteFunc(logs, func(l Log) bool { return !l.readableBy(c) })
 	}
 	views, err := r.views(ctx, logs)
-	return Logs{Logs: views}, err
+	if err != nil {
+		return Logs{}, err
+	}
+	member, err := r.current(ctx, &c)
+	switch {
+	case err != nil:
+		return Logs{}, err
+	case all && (!member || !c.Administrator):
+		return Logs{}, notAllowed("only an administrator of the organisation lists every log")
+	case all:
+		return Logs{Logs: views}, nil
+	}
+	ids := make([]string, len(logs))
+	for i, l := range logs {
+		ids[i] = l.ID
+	}
+	now, err := r.store.Logs(ctx, c.Org, c.Account, ids)
+	return Logs{Logs: slices.DeleteFunc(views, func(v LogView) bool {
+		l, ok := now[v.Log]
+		return !ok || !member || !l.readableBy(c)
+	})}, err
 }
 
 func (r *Relay) views(ctx context.Context, logs []Log) ([]LogView, error) {
@@ -294,6 +345,9 @@ func (r *Relay) Create(ctx context.Context, c Caller, n CreateLog) (LogView, err
 	if err != nil {
 		return LogView{}, err
 	}
+	if _, err := r.again(ctx, &c, l.ID, r.readable); err != nil {
+		return LogView{}, err
+	}
 	return views[0], nil
 }
 
@@ -305,52 +359,61 @@ func reused() error {
 func (r *Relay) Close(ctx context.Context, c Caller, id string) error {
 	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
-	l, err := r.managed(ctx, c, id)
-	if err != nil {
-		return err
-	}
-	if !l.administeredBy(c) {
-		return notAllowed("only an administrator closes a log")
-	}
 	return turns(ctx, func() error {
-		head, _, err := r.store.Tail(ctx, l.ID, "")
-		if err != nil || head.Closed {
+		head, _, err := r.store.Tail(ctx, id, "")
+		if err != nil {
 			return err
+		}
+		l, err := r.again(ctx, &c, id, r.managed)
+		switch {
+		case err != nil:
+			return err
+		case !l.administeredBy(c):
+			return notAllowed("only an administrator closes a log")
+		case head.Closed:
+			return nil
 		}
 		return r.store.Insert(ctx, Entry{Org: l.Org, Log: l.ID, Number: head.next(), Change: head.Change, Closing: true})
 	})
 }
 
-// Append answers POST /v0/logs/{log}/entries. read gives the body, once the
-// caller may read the log: that right comes before every other answer.
+// Append answers POST /v0/logs/{log}/entries. read gives the body. The right
+// to read the log comes before every other answer, a refused body included.
 //
 // One insert appends, and the store refuses it when its number is held. There
-// is no counter to raise first, so a crash leaves no hole.
+// is no counter to raise first, so a crash leaves no hole. The right is judged
+// between the read of the last number and the insert: an append under way when
+// its account is taken off the list may still get its number, and nothing
+// posted after the removal comes before it.
 func (r *Relay) Append(ctx context.Context, c Caller, id string, read func() (Append, error)) (Appended, error) {
-	l, err := r.readable(ctx, c, id)
-	if err != nil {
-		return Appended{}, err
-	}
 	a, err := read()
-	if err != nil {
-		return Appended{}, err
+	if err == nil && int64(len(a.Payload)) > r.limits.EntryBytes {
+		err = EntryTooLarge()
 	}
-	if int64(len(a.Payload)) > r.limits.EntryBytes {
-		return Appended{}, EntryTooLarge()
+	if err != nil {
+		if _, unknown := r.readable(ctx, c, id); unknown != nil {
+			return Appended{}, unknown
+		}
+		return Appended{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
-	e := Entry{Org: l.Org, Log: l.ID, Request: requestDigest(c.Device, a.Request), Content: contentDigest(a)}
-	v := &volume{relay: r, org: l.Org, bytes: rowBytes + int64(len(a.Payload))}
-	if l.Audience == AudienceDirectory {
-		v.directory = &c
-	}
+	e := Entry{Org: c.Org, Log: id, Request: requestDigest(c.Device, a.Request), Content: contentDigest(a)}
+	v := &volume{relay: r, org: c.Org, bytes: rowBytes + int64(len(a.Payload))}
 	var out Appended
 	err = turns(ctx, func() error {
-		head, known, err := r.store.Tail(ctx, l.ID, e.Request)
-		switch {
-		case err != nil:
+		head, known, err := r.store.Tail(ctx, id, e.Request)
+		if err != nil {
 			return err
+		}
+		l, err := r.again(ctx, &c, id, r.readable)
+		if err != nil {
+			return err
+		}
+		if l.Audience == AudienceDirectory {
+			v.directory = &c
+		}
+		switch {
 		case known != nil && known.Content != e.Content:
 			return reused()
 		case known != nil:
@@ -477,6 +540,9 @@ func (r *Relay) Read(ctx context.Context, c Caller, id, query string) (Page, err
 	for i, e := range entries {
 		p.Entries[i] = view(e)
 	}
+	if _, err := r.again(ctx, &c, l.ID, r.readable); err != nil {
+		return Page{}, err
+	}
 	return p, nil
 }
 
@@ -547,38 +613,28 @@ func (r *Relay) Wait(ctx context.Context, c Caller, w Wait, stop <-chan struct{}
 	}
 }
 
-// look names every log of w that has something to say. The membership is read
-// again each time: what changes during a wait counts at once.
+// look names every log of w that has something to say. The membership and the
+// lists are read again each time, after the ends they allow to tell: what
+// changes during a wait counts at once.
 func (r *Relay) look(ctx context.Context, c Caller, w Wait) (Ready, error) {
 	ready := Ready{Logs: map[string]uint64{}, Unavailable: []string{}}
-	m, member, err := r.people.Member(ctx, c.Org, c.Account)
+	ids := slices.Sorted(maps.Keys(w.After))
+	heads, err := r.store.Heads(ctx, ids)
 	if err != nil {
 		return ready, err
 	}
-	c.Membership, c.Administrator = m.ID, m.Administrator
-	ids := make([]string, 0, len(w.After))
-	for id := range w.After {
-		ids = append(ids, id)
+	member, err := r.current(ctx, &c)
+	if err != nil {
+		return ready, err
 	}
-	slices.Sort(ids)
 	logs, err := r.store.Logs(ctx, c.Org, c.Account, ids)
 	if err != nil {
 		return ready, err
 	}
-	readable := ids[:0:0]
 	for _, id := range ids {
-		if l, ok := logs[id]; ok && member && l.readableBy(c) {
-			readable = append(readable, id)
-		} else {
+		if l, ok := logs[id]; !ok || !member || !l.readableBy(c) {
 			ready.Unavailable = append(ready.Unavailable, id)
-		}
-	}
-	heads, err := r.store.Heads(ctx, readable)
-	if err != nil {
-		return ready, err
-	}
-	for _, id := range readable {
-		if last := uint64(heads[id].Last); last != w.After[id] {
+		} else if last := uint64(heads[id].Last); last != w.After[id] {
 			ready.Logs[id] = last
 		}
 	}
@@ -598,6 +654,9 @@ func (r *Relay) Access(ctx context.Context, c Caller, id string) (Access, error)
 	}
 	current, err := r.people.Memberships(ctx, c.Org)
 	if err != nil {
+		return out, err
+	}
+	if _, err := r.again(ctx, &c, l.ID, r.managed); err != nil {
 		return out, err
 	}
 	for _, p := range places {
@@ -622,9 +681,9 @@ func (r *Relay) Grant(ctx context.Context, c Caller, id, account string, read fu
 	if role == RoleShutOut && l.Audience != AudienceOrganisation {
 		return malformed(errors.New("shut-out exists only on a log open to the organisation"))
 	}
-	return r.swap(ctx, c, l, account, func(now *Place) (Role, error) {
+	return r.swap(ctx, c, id, account, func(administers bool, now *Place) (Role, error) {
 		plain := role == RoleMember && (now == nil || now.Role == RoleMember)
-		if !plain && !l.administeredBy(c) {
+		if !plain && !administers {
 			return "", notAllowed("only an administrator does more than add a member")
 		}
 		return role, nil
@@ -633,22 +692,22 @@ func (r *Relay) Grant(ctx context.Context, c Caller, id, account string, read fu
 
 // Remove answers DELETE /v0/logs/{log}/access/{account}.
 func (r *Relay) Remove(ctx context.Context, c Caller, id, account string) error {
-	l, err := r.managed(ctx, c, id)
-	if err != nil {
+	if _, err := r.managed(ctx, c, id); err != nil {
 		return err
 	}
-	return r.swap(ctx, c, l, account, func(*Place) (Role, error) {
-		if account != c.Account && !l.administeredBy(c) {
+	return r.swap(ctx, c, id, account, func(administers bool, _ *Place) (Role, error) {
+		if account != c.Account && !administers {
 			return "", notAllowed("only an administrator removes someone else")
 		}
 		return "", nil
 	})
 }
 
-// swap changes the place of an account of the organisation. decide judges the
-// place that counts today and answers the role to write, "" for no place. It
-// judges again when the place changed meanwhile.
-func (r *Relay) swap(ctx context.Context, c Caller, l Log, account string, decide func(now *Place) (Role, error)) error {
+// swap changes the place of an account of the organisation. decide is told
+// whether c administers the log and the place that counts today, and answers
+// the role to write, "" for no place. It judges again when that place, or the
+// one of c, changed meanwhile.
+func (r *Relay) swap(ctx context.Context, c Caller, id, account string, decide func(administers bool, now *Place) (Role, error)) error {
 	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
 	m, member, err := r.people.Member(ctx, c.Org, account)
@@ -660,15 +719,16 @@ func (r *Relay) swap(ctx context.Context, c Caller, l Log, account string, decid
 	}
 	var after *Place
 	err = turns(ctx, func() error {
-		logs, err := r.store.Logs(ctx, c.Org, account, []string{l.ID})
+		l, err := r.again(ctx, &c, id, r.managed)
 		if err != nil {
 			return err
 		}
-		var before *Place
-		if places := logs[l.ID].Places; len(places) > 0 {
-			before = &places[0]
+		logs, err := r.store.Logs(ctx, c.Org, account, []string{id})
+		if err != nil {
+			return err
 		}
-		role, err := decide(logs[l.ID].place(Caller{Account: account, Membership: m.ID}))
+		before := logs[id].held()
+		role, err := decide(l.administeredBy(c), logs[id].place(Caller{Account: account, Membership: m.ID}))
 		if err != nil {
 			return err
 		}
@@ -678,7 +738,7 @@ func (r *Relay) swap(ctx context.Context, c Caller, l Log, account string, decid
 		if before == nil && after == nil || before != nil && after != nil && *before == *after {
 			return nil
 		}
-		return r.store.SwapPlace(ctx, l.ID, before, after)
+		return r.store.SwapPlace(ctx, id, before, after, &Holder{Account: c.Account, Place: l.held()})
 	})
 	if err != nil || after == nil {
 		return err
@@ -689,7 +749,7 @@ func (r *Relay) swap(ctx context.Context, c Caller, l Log, account string, decid
 	if err != nil || member && now.ID == m.ID {
 		return err
 	}
-	if err := r.store.SwapPlace(ctx, l.ID, after, nil); err != nil && !errors.Is(err, ErrTaken) {
+	if err := r.store.SwapPlace(ctx, id, after, nil, nil); err != nil && !errors.Is(err, ErrTaken) {
 		return err
 	}
 	return notAllowed("this account is not of the organisation")
@@ -756,24 +816,11 @@ func (r *Relay) Publish(ctx context.Context, c Caller, n Publish) (Stock, error)
 func (r *Relay) Take(ctx context.Context, c Caller, t Take) (Taken, error) {
 	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
-	owner, ok, err := r.people.DeviceOwner(ctx, c.Org, t.Device)
-	if err != nil {
-		return Taken{}, err
-	}
-	var m Member
-	if ok {
-		if m, ok, err = r.people.Member(ctx, c.Org, owner); err != nil {
-			return Taken{}, err
-		}
-	}
-	if !ok {
-		return Taken{}, refuse(CodeUnknownDevice, "there is no such device in this organisation")
-	}
 	request := requestDigest(c.Device, t.Request)
 	mark := digest([]byte("agora take"), []byte(request), []byte(t.Device))
 	v := &volume{relay: r, org: c.Org, bytes: rowBytes}
 	var out Taken
-	err = turns(ctx, func() error {
+	err := turns(ctx, func() error {
 		now := r.clock()
 		h, p, err := r.store.HandedOut(ctx, request, now)
 		if err != nil {
@@ -783,19 +830,24 @@ func (r *Relay) Take(ctx context.Context, c Caller, t Take) (Taken, error) {
 			return reused()
 		}
 		if h == nil {
-			if p, err = r.store.TakePackage(ctx, t.Device, m.ID, mark, now); err != nil {
+			membership, err := r.membershipOf(ctx, c.Org, t.Device)
+			if err != nil {
+				return err
+			}
+			// Before a package is marked: a refusal must not spend one.
+			if err := v.reserve(ctx); err != nil {
+				return err
+			}
+			if p, err = r.store.TakePackage(ctx, t.Device, membership, mark, now); err != nil {
 				return err
 			}
 			if p == nil {
-				if p, err = r.store.LastResort(ctx, t.Device, m.ID, now); err != nil {
+				if p, err = r.store.LastResort(ctx, t.Device, membership, now); err != nil {
 					return err
 				}
 			}
 			if p == nil {
 				return refuse(CodeNoKeyPackage, "this device has no key package left")
-			}
-			if err := v.reserve(ctx); err != nil {
-				return err
 			}
 			err = v.wrote(r.store.RecordHandout(ctx, Handout{Request: request, Org: c.Org, Device: t.Device, Package: p.ID, Expires: p.Expires}))
 			if err != nil {
@@ -806,6 +858,25 @@ func (r *Relay) Take(ctx context.Context, c Caller, t Take) (Taken, error) {
 		return nil
 	})
 	return out, v.settle(ctx, err)
+}
+
+// membershipOf answers the membership under which a device publishes its key
+// packages now.
+func (r *Relay) membershipOf(ctx context.Context, org, device string) (string, error) {
+	owner, ok, err := r.people.DeviceOwner(ctx, org, device)
+	if err != nil {
+		return "", err
+	}
+	var m Member
+	if ok {
+		if m, ok, err = r.people.Member(ctx, org, owner); err != nil {
+			return "", err
+		}
+	}
+	if !ok {
+		return "", refuse(CodeUnknownDevice, "there is no such device in this organisation")
+	}
+	return m.ID, nil
 }
 
 // Sweep is one pass of the retention.

@@ -171,7 +171,7 @@ func (m *MemoryStore) Places(_ context.Context, log string) ([]Place, error) {
 	return slices.Clone(m.logs[log].Places), nil
 }
 
-func (m *MemoryStore) SwapPlace(_ context.Context, log string, before, after *Place) error {
+func (m *MemoryStore) SwapPlace(_ context.Context, log string, before, after *Place, by *Holder) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	l, ok := m.logs[log]
@@ -183,9 +183,18 @@ func (m *MemoryStore) SwapPlace(_ context.Context, log string, before, after *Pl
 		subject = after
 	}
 	places := slices.Clone(l.Places)
-	at := slices.IndexFunc(places, func(p Place) bool { return p.Account == subject.Account })
+	of := func(account string) int {
+		return slices.IndexFunc(places, func(p Place) bool { return p.Account == account })
+	}
+	differs := func(at int, want *Place) bool {
+		if want == nil {
+			return at >= 0
+		}
+		return at < 0 || places[at] != *want
+	}
+	at := of(subject.Account)
 	switch {
-	case before == nil && at >= 0, before != nil && (at < 0 || places[at] != *before):
+	case differs(at, before), by != nil && differs(of(by.Account), by.Place):
 		return ErrTaken
 	case before == nil:
 		places = append(places, *after)

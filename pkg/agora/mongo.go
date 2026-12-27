@@ -220,20 +220,30 @@ func (s *MongoStore) Places(ctx context.Context, log string) ([]Place, error) {
 	return l.Places, nil
 }
 
-func (s *MongoStore) SwapPlace(ctx context.Context, log string, before, after *Place) error {
-	var filter, update bson.M
+func (s *MongoStore) SwapPlace(ctx context.Context, log string, before, after *Place, by *Holder) error {
+	says := func(account string, place *Place) bson.M {
+		if place == nil {
+			return bson.M{"places.account": bson.M{"$ne": account}}
+		}
+		return bson.M{"places": place}
+	}
+	opts := options.UpdateOne()
+	var update bson.M
+	var subject string
 	switch {
 	case before == nil:
-		filter = bson.M{"_id": log, "places.account": bson.M{"$ne": after.Account}}
-		update = bson.M{"$push": bson.M{"places": after}}
+		subject, update = after.Account, bson.M{"$push": bson.M{"places": after}}
 	case after == nil:
-		filter = bson.M{"_id": log, "places": before}
-		update = bson.M{"$pull": bson.M{"places": before}}
+		subject, update = before.Account, bson.M{"$pull": bson.M{"places": before}}
 	default:
-		filter = bson.M{"_id": log, "places": before}
-		update = bson.M{"$set": bson.M{"places.$": after}}
+		subject, update = before.Account, bson.M{"$set": bson.M{"places.$[subject]": after}}
+		opts.SetArrayFilters([]any{bson.M{"subject.account": before.Account}})
 	}
-	res, err := s.logs.UpdateOne(ctx, filter, update)
+	list := bson.A{says(subject, before)}
+	if by != nil {
+		list = append(list, says(by.Account, by.Place))
+	}
+	res, err := s.logs.UpdateOne(ctx, bson.M{"_id": log, "$and": list}, update, opts)
 	if err == nil && res.MatchedCount == 0 {
 		return ErrTaken
 	}
@@ -545,7 +555,9 @@ func (s *MongoStore) Sweep(ctx context.Context, cutoff, now int64) (int64, error
 }
 
 // recount sets each organisation's volume to what its rows weigh. It adds the
-// difference it finds, so what is reserved meanwhile stays counted.
+// difference it finds, so what is reserved after it began stays counted. What
+// was reserved before and is written after it counted the rows is left out
+// until the next pass: the volume is a ceiling, not an account.
 func (s *MongoStore) recount(ctx context.Context) error {
 	cur, err := s.volumes.Find(ctx, bson.M{"account": bson.M{"$exists": false}})
 	before, err := all[counted](ctx, "read the volumes", cur, err)

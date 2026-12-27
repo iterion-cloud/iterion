@@ -36,6 +36,13 @@ func (p *people) join(org, account string, administrator bool) Caller {
 	return c
 }
 
+// demote leaves c its membership, and no more.
+func (p *people) demote(c Caller) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.members[c.Org+"/"+c.Account] = Member{ID: c.Membership}
+}
+
 func (p *people) leave(c Caller) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -310,6 +317,7 @@ func runSuite(t *testing.T, s Store, again func(*testing.T) Store) {
 		"shut out":           testShutOut,
 		"a return":           testReturn,
 		"a grant and a loss": testGrantAndDeparture,
+		"a loss under way":   testLossUnderWay,
 		"removals":           testRemovals,
 		"erased":             testErased,
 		"directory":          testDirectory,
@@ -323,6 +331,7 @@ func runSuite(t *testing.T, s Store, again func(*testing.T) Store) {
 		"last resort":        testLastResort,
 		"packages expire":    testPackagesExpire,
 		"packages too large": testPackagesTooLarge,
+		"take over ceiling":  testTakeOverTheCeiling,
 		"a mark expires":     testMarkExpires,
 		"crashes":            testCrashes,
 	} {
@@ -364,14 +373,21 @@ func testGuards(b *bench, s Store) {
 	ada, ben := Place{"ada", "m1", RoleMember}, Place{"ben", "m2", RoleMember}
 	former := ada
 	former.Role = RoleAdministrator
-	done(b.T, s.SwapPlace(c, log, nil, &ada))
-	done(b.T, s.SwapPlace(c, log, nil, &ben))
-	taken("a place that is there", s.SwapPlace(c, log, nil, &former))
-	taken("a change of what is no longer so", s.SwapPlace(c, log, &former, &ada))
-	taken("a removal of what is no longer so", s.SwapPlace(c, log, &former, nil))
-	done(b.T, s.SwapPlace(c, log, &ada, &former))
-	done(b.T, s.SwapPlace(c, log, &ben, nil))
-	taken("a change of what is gone", s.SwapPlace(c, log, &ben, &ben))
+	done(b.T, s.SwapPlace(c, log, nil, &ada, nil))
+	done(b.T, s.SwapPlace(c, log, nil, &ben, nil))
+	taken("a place that is there", s.SwapPlace(c, log, nil, &former, nil))
+	taken("a change of what is no longer so", s.SwapPlace(c, log, &former, &ada, nil))
+	taken("a removal of what is no longer so", s.SwapPlace(c, log, &former, nil, nil))
+	done(b.T, s.SwapPlace(c, log, &ada, &former, nil))
+	done(b.T, s.SwapPlace(c, log, &ben, nil, nil))
+	taken("a change of what is gone", s.SwapPlace(c, log, &ben, &ben, nil))
+	taken("a change by who has no place any more", s.SwapPlace(c, log, nil, &ben, &Holder{"ada", &ada}))
+	taken("a change by who had none", s.SwapPlace(c, log, nil, &ben, &Holder{"ada", nil}))
+	taken("a removal by who has another place", s.SwapPlace(c, log, &former, nil, &Holder{"ada", &ada}))
+	done(b.T, s.SwapPlace(c, log, nil, &ben, &Holder{"ada", &former}))
+	taken("a change by a place that moved", s.SwapPlace(c, log, &ben, &Place{"ben", "m2", RoleAdministrator}, &Holder{"ada", &ada}))
+	done(b.T, s.SwapPlace(c, log, &ben, &Place{"ben", "m2", RoleAdministrator}, &Holder{"cid", nil}))
+	done(b.T, s.SwapPlace(c, log, &Place{"ben", "m2", RoleAdministrator}, nil, &Holder{"ben", &Place{"ben", "m2", RoleAdministrator}}))
 	places, err := s.Places(c, log)
 	same(b.T, "the list", must(b.T, places, err), []Place{former})
 
@@ -621,7 +637,7 @@ func testCreate(b *bench, other Store) {
 	refused(b.T, err, CodeUnknownLog)
 }
 
-func testList(b *bench, _ Store) {
+func testList(b *bench, s Store) {
 	stranger := b.join("elsewhere-"+b.org, "stranger", true)
 	hello, err := b.relay.Hello(ctx(b.T), b.first)
 	directory := must(b.T, hello, err).Directory
@@ -648,6 +664,14 @@ func testList(b *bench, _ Store) {
 		_, err := b.relay.Access(ctx(b.T), stranger, log)
 		refused(b.T, err, CodeUnknownLog)
 		refused(b.T, b.relay.Close(ctx(b.T), stranger, log), CodeUnknownLog)
+	}
+	for _, falls := range []func(Caller){b.demote, b.leave} {
+		chief := b.join(b.org, "chief", true)
+		m := &moment{Store: s, People: b.people, left: 2, act: func() { falls(chief) }}
+		r := b.over(m)
+		r.people = m
+		_, err := r.List(ctx(b.T), chief, "all=true")
+		refused(b.T, err, CodeNotAllowed)
 	}
 }
 
@@ -728,8 +752,16 @@ func testAccess(b *bench, _ Store) {
 	// The body is not read for who may not see the list.
 	err := b.relay.Grant(ctx(b.T), b.first, log, "first", func() (Role, error) { b.Error("the body was read"); return "", nil })
 	refused(b.T, err, CodeUnknownLog)
-	_, err = b.relay.Append(ctx(b.T), b.first, log, func() (Append, error) { b.Error("the body was read"); return Append{}, nil })
-	refused(b.T, err, CodeUnknownLog)
+	// Nor is a wrong one told from a right one.
+	for _, a := range []Append{{Payload: make([]byte, testLimits.EntryBytes+1)}, {}, an(KindNote, 0)} {
+		_, err = b.relay.Append(ctx(b.T), b.first, log, func() (Append, error) {
+			if a.Payload == nil {
+				return a, malformed(errors.New("a wrong body"))
+			}
+			return a, nil
+		})
+		refused(b.T, err, CodeUnknownLog)
+	}
 }
 
 func testShutOut(b *bench, _ Store) {
@@ -784,8 +816,8 @@ type departing struct {
 	depart func()
 }
 
-func (d departing) SwapPlace(c context.Context, log string, before, after *Place) error {
-	err := d.Store.SwapPlace(c, log, before, after)
+func (d departing) SwapPlace(c context.Context, log string, before, after *Place, by *Holder) error {
+	err := d.Store.SwapPlace(c, log, before, after, by)
 	d.depart()
 	return err
 }
@@ -798,6 +830,207 @@ func testGrantAndDeparture(b *bench, s Store) {
 	places, err := s.Places(ctx(b.T), log)
 	same(b.T, "the rows of the list", len(must(b.T, places, err)), 1)
 	b.unreadable(b.join(b.org, "second", false), log)
+}
+
+// moment is what the relay asks for, one step after the other. act happens
+// right before one of them.
+type moment struct {
+	Store
+	People
+	left  int
+	act   func()
+	steps []string
+}
+
+func (m *moment) before(step string) {
+	m.steps = append(m.steps, step)
+	if m.left--; m.left == 0 {
+		m.act()
+	}
+}
+
+func (m *moment) LogMadeBy(c context.Context, org, request string) (Log, error) {
+	m.before("LogMadeBy")
+	return m.Store.LogMadeBy(c, org, request)
+}
+
+func (m *moment) Logs(c context.Context, org, account string, ids []string) (map[string]Log, error) {
+	m.before("Logs")
+	return m.Store.Logs(c, org, account, ids)
+}
+
+func (m *moment) ListLogs(c context.Context, org, account string) ([]Log, error) {
+	m.before("ListLogs")
+	return m.Store.ListLogs(c, org, account)
+}
+
+func (m *moment) Places(c context.Context, log string) ([]Place, error) {
+	m.before("Places")
+	return m.Store.Places(c, log)
+}
+
+func (m *moment) SwapPlace(c context.Context, log string, before, after *Place, by *Holder) error {
+	m.before("SwapPlace")
+	return m.Store.SwapPlace(c, log, before, after, by)
+}
+
+func (m *moment) Heads(c context.Context, logs []string) (map[string]Head, error) {
+	m.before("Heads")
+	return m.Store.Heads(c, logs)
+}
+
+func (m *moment) Tail(c context.Context, log, request string) (Head, *Entry, error) {
+	m.before("Tail")
+	return m.Store.Tail(c, log, request)
+}
+
+func (m *moment) Insert(c context.Context, e Entry) error {
+	m.before("Insert")
+	return m.Store.Insert(c, e)
+}
+
+func (m *moment) Page(c context.Context, log string, after int64, count int, bytes int64) ([]Entry, Head, error) {
+	m.before("Page")
+	return m.Store.Page(c, log, after, count, bytes)
+}
+
+func (m *moment) Reserve(c context.Context, org, account string, bytes, limit int64) (bool, error) {
+	m.before("Reserve")
+	return m.Store.Reserve(c, org, account, bytes, limit)
+}
+
+func (m *moment) Member(c context.Context, org, account string) (Member, bool, error) {
+	m.before("Member")
+	return m.People.Member(c, org, account)
+}
+
+func (m *moment) Memberships(c context.Context, org string) (map[string]string, error) {
+	m.before("Memberships")
+	return m.People.Memberships(c, org)
+}
+
+// An account loses a log right before each step of each thing it asks: by the
+// list, or by leaving. Someone posts and someone joins at once. What it is told
+// holds nothing of that, and what it does comes to nothing.
+func testLossUnderWay(b *bench, s Store) {
+	if m, ok := s.(*MemoryStore); ok && m.journal != nil {
+		b.Skip("the memory store runs it, and the journal changes nothing to it")
+	}
+	b.join(b.org, "fourth", false)
+	member := func() (Role, error) { return RoleMember, nil }
+	last := func(l LogView) bool { return l.Last > 1 }
+	ways := []struct {
+		name     string
+		audience Audience
+		creator  bool
+		loses    func(c Caller, log string) error
+	}{
+		{"taken off its own log", AudienceMembers, true, func(c Caller, log string) error { return b.relay.Remove(ctx(b.T), b.admin, log, c.Account) }},
+		{"shut out of its own log", AudienceOrganisation, true, func(c Caller, log string) error { return b.grant(b.admin, log, c, RoleShutOut) }},
+		{"shut out", AudienceOrganisation, false, func(c Caller, log string) error { return b.grant(b.admin, log, c, RoleShutOut) }},
+		{"gone, with a log of its own", AudienceMembers, true, nil},
+		{"gone, with a public log of its own", AudienceOrganisation, true, nil},
+		{"gone", AudienceOrganisation, false, nil},
+	}
+	for _, way := range ways {
+		// Each answers whether something of after the loss shows, or was done.
+		asks := map[string]func(r *Relay, c Caller, log, request string) (bool, error){
+			"read": func(r *Relay, c Caller, log, _ string) (bool, error) {
+				p, err := r.Read(ctx(b.T), c, log, "")
+				return len(p.Entries) > 1 || p.Last > 1, err
+			},
+			"list": func(r *Relay, c Caller, log, _ string) (bool, error) {
+				l, err := r.List(ctx(b.T), c, "")
+				l.Logs = slices.DeleteFunc(l.Logs, func(v LogView) bool { return v.Log != log })
+				if err == nil && len(l.Logs) == 0 {
+					err = unknownLog()
+				}
+				return slices.ContainsFunc(l.Logs, last), err
+			},
+			"wait": func(r *Relay, c Caller, log, _ string) (bool, error) {
+				ready, err := r.Wait(ctx(b.T), c, Wait{map[string]uint64{log: 1}}, make(chan struct{}))
+				if err == nil && len(ready.Unavailable) > 0 {
+					err = unknownLog()
+				}
+				return len(ready.Logs) > 0, err
+			},
+			"access": func(r *Relay, c Caller, log, _ string) (bool, error) {
+				a, err := r.Access(ctx(b.T), c, log)
+				return slices.ContainsFunc(a.Accounts, func(p AccessPlace) bool { return p.Account == "third" }), err
+			},
+			"append": func(r *Relay, c Caller, log, _ string) (bool, error) {
+				a, err := r.Append(ctx(b.T), c, log, func() (Append, error) { return an(KindCheckpoint, 0), nil })
+				return a.Number > 2, err
+			},
+			"grant": func(r *Relay, c Caller, log, _ string) (bool, error) {
+				err := r.Grant(ctx(b.T), c, log, "fourth", member)
+				return b.places(b.admin, log)["fourth"] != "", err
+			},
+		}
+		if way.creator {
+			asks["create again"] = func(r *Relay, c Caller, _, request string) (bool, error) {
+				l, err := r.Create(ctx(b.T), c, CreateLog{request, way.audience})
+				return last(l), err
+			}
+			asks["remove"] = func(r *Relay, c Caller, log, _ string) (bool, error) {
+				err := r.Remove(ctx(b.T), c, log, "first")
+				return b.places(b.admin, log)["first"] == "", err
+			}
+			asks["close"] = func(r *Relay, c Caller, log, _ string) (bool, error) {
+				err := r.Close(ctx(b.T), c, log)
+				l, lerr := b.relay.List(ctx(b.T), b.admin, "all=true")
+				done(b.T, lerr)
+				return slices.ContainsFunc(l.Logs, func(v LogView) bool { return v.Log == log && v.Closed }), err
+			}
+		}
+		for ask, act := range asks {
+			for step := 1; ; step++ {
+				c, request := b.join(b.org, "loser-"+id()[:8], false), id()
+				by := c
+				if !way.creator {
+					by = b.first
+				}
+				l, err := b.relay.Create(ctx(b.T), by, CreateLog{request, way.audience})
+				log := must(b.T, l, err).Log
+				if way.creator {
+					done(b.T, b.grant(c, log, b.first, RoleMember))
+				}
+				b.added(b.first, log, an(KindCheckpoint, 0))
+				lost := false
+				m := &moment{Store: s, People: b.people, left: step, act: func() {
+					lost = true
+					if way.loses != nil {
+						done(b.T, way.loses(c, log))
+					} else {
+						b.leave(c)
+						done(b.T, s.RemoveMember(ctx(b.T), b.org, c.Account))
+					}
+					b.added(b.first, log, an(KindCheckpoint, 0))
+					done(b.T, b.grant(b.admin, log, b.third, RoleMember))
+				}}
+				r := b.over(m)
+				r.people, r.limits.Wait = m, time.Millisecond
+				late, err := act(r, c, log, request)
+				if !lost {
+					if err != nil || late != slices.Contains([]string{"grant", "remove", "close"}, ask) {
+						b.Fatalf("%s, nothing lost: late %v, %v", ask, late, err)
+					}
+					break
+				}
+				where := fmt.Sprintf("%s, %s before step %d of %v", ask, way.name, step, m.steps)
+				done := slices.Contains(m.steps[:step-1], "SwapPlace")
+				// The list of a public log does not say that someone left. Who
+				// leaves at that moment adds someone who reads the log already.
+				harmless := ask == "grant" && way.audience == AudienceOrganisation && way.loses == nil
+				if late && !done && !harmless {
+					b.Errorf("%s: it goes on", where)
+				}
+				if err != nil && !isRefusal(err, CodeUnknownLog) && !isRefusal(err, CodeNotAllowed) || err == nil && step == 1 {
+					b.Errorf("%s: got %v, want %s", where, err, CodeUnknownLog)
+				}
+			}
+		}
+	}
 }
 
 func testRemovals(b *bench, s Store) {
@@ -1171,6 +1404,8 @@ func testPackages(b *bench, _ Store) {
 	stranger := b.join("elsewhere-"+b.org, "stranger", false)
 	_, err = b.take(stranger, id(), b.second)
 	refused(b.T, err, CodeUnknownDevice)
+	_, err = b.take(b.first, request, stranger)
+	refused(b.T, err, CodeRequestReused)
 	_, err = b.take(b.second, id(), b.first)
 	refused(b.T, err, CodeNoKeyPackage)
 	// A server died between marking a package for a request and noting it. The
@@ -1322,6 +1557,21 @@ func testPackagesExpire(b *bench, _ Store) {
 }
 
 // The packages of one request have together the ceiling of an entry.
+// A take that the ceiling refuses costs its device nothing.
+func testTakeOverTheCeiling(b *bench, _ Store) {
+	b.publish(b.second, time.Hour, false, true)
+	b.relay.limits.OrganisationBytes = b.volume("") + rowBytes - 1
+	for range 2 {
+		_, err := b.take(b.first, id(), b.second)
+		same(b.T, "the ceiling", refused(b.T, err, CodeVolumeExceeded).Setting, SettingOrganisationBytes)
+	}
+	left, err := b.relay.Stock(ctx(b.T), b.second)
+	same(b.T, "the stock after the refusals", must(b.T, left, err), Stock{1, true})
+	b.relay.limits.OrganisationBytes++
+	got, err := b.take(b.first, id(), b.second)
+	same(b.T, "a take that fits is the last resort", must(b.T, got, err).LastResort, false)
+}
+
 func testPackagesTooLarge(b *bench, _ Store) {
 	of := func(size int64) NewPackage {
 		p := make([]byte, size)
@@ -1396,8 +1646,8 @@ func (m *mortal) Directory(c context.Context, l Log) (Log, error) {
 	return written(m, "Directory", func() (Log, error) { return m.Store.Directory(c, l) })
 }
 
-func (m *mortal) SwapPlace(c context.Context, log string, before, after *Place) error {
-	return m.write("SwapPlace", func() error { return m.Store.SwapPlace(c, log, before, after) })
+func (m *mortal) SwapPlace(c context.Context, log string, before, after *Place, by *Holder) error {
+	return m.write("SwapPlace", func() error { return m.Store.SwapPlace(c, log, before, after, by) })
 }
 
 func (m *mortal) Insert(c context.Context, e Entry) error {

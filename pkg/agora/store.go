@@ -38,6 +38,12 @@ type Place struct {
 	Role       Role   `bson:"role" json:"role"`
 }
 
+// Holder is an account and the place a list gives it, nil for none.
+type Holder struct {
+	Account string
+	Place   *Place
+}
+
 // Entry is one number of a log. It is never removed while its log exists.
 type Entry struct {
 	Org    string `bson:"org_id" json:"org_id"`
@@ -141,8 +147,9 @@ type Store interface {
 	ListLogs(ctx context.Context, org, account string) ([]Log, error)
 	Places(ctx context.Context, log string) ([]Place, error)
 	// SwapPlace puts after where before is, on the access list of a log. nil
-	// is no place. ErrTaken when the list no longer says before.
-	SwapPlace(ctx context.Context, log string, before, after *Place) error
+	// is no place. ErrTaken when the list no longer says before, or no longer
+	// gives by what its right rests on.
+	SwapPlace(ctx context.Context, log string, before, after *Place, by *Holder) error
 
 	// Heads answers where each log ends. A log with no entry is absent.
 	Heads(ctx context.Context, logs []string) (map[string]Head, error)
@@ -196,6 +203,7 @@ type Store interface {
 
 	// Sweep empties the entries posted before cutoff, forgets the packages
 	// that expired by now, and counts each organisation's volume again. It
-	// answers how many entries it emptied.
+	// answers how many entries it emptied. What is reserved and not written
+	// yet while it counts may be left out, until the next Sweep.
 	Sweep(ctx context.Context, cutoff, now int64) (int64, error)
 }
