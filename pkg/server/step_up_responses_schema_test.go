@@ -114,7 +114,9 @@ func TestGatedWriteForbiddenNamesStepUpResponse(t *testing.T) {
 			continue
 		}
 		p := s.mux.policies[rt.Method+" "+rt.Pattern]
-		if !p.write || p.public || answersNoStepUp[rt.Method+" "+rt.Pattern] {
+		// authMiddleware hands Agora's routes to requireAgoraDevice before
+		// the gate: a device has no session, and is asked no proof.
+		if !p.write || p.public || isAgoraPath(rt.Pattern) || answersNoStepUp[rt.Method+" "+rt.Pattern] {
 			continue
 		}
 		item, _ := paths[toOpenAPIPath(rt.Pattern)].(map[string]any)
