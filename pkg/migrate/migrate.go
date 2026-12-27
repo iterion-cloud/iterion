@@ -310,7 +310,8 @@ type Source struct {
 	// bound.
 	Queue QueueReader
 	// Bucket lists the keys of the object-storage bucket, for a step that
-	// declares Requirements.BucketScan (Handles.WithBucket); nil when none is
+	// declares Requirements.BucketScan (Handles.WithBucket, which binds a
+	// view carrying the two methods of BucketReader alone); nil when none is
 	// bound.
 	Bucket BucketReader
 	// NoBucket says why the configuration names no object-storage bucket
@@ -321,7 +322,8 @@ type Source struct {
 
 // BucketReader is the read-only view of the object-storage bucket
 // (Source.Bucket): it lists keys, and reads, writes or deletes no object.
-// The S3 blob client implements it (blob.PrefixLister).
+// The S3 blob client implements it (blob.PrefixLister); Handles.WithBucket
+// hands a census the view bucketView makes of it, never the client.
 type BucketReader interface {
 	// Bucket names the bucket for a census's report and fingerprint: where
 	// it is and its name, never a credential.
@@ -444,11 +446,38 @@ func (h *Handles) WithQueue(q QueueReader) *Handles {
 }
 
 // WithBucket binds the object-storage bucket's read-only lister: Census,
-// Verify and a census-bound apply list it through Source.Bucket. It clears
-// what WithoutBucket recorded, and returns h.
+// Verify and a census-bound apply list it through Source.Bucket, which
+// carries a bucketView of b, so a type assertion on it reaches no other
+// method of b (the S3 client's writes and deletes among them). A nil b
+// unbinds the lister. It clears what WithoutBucket recorded, and returns h.
 func (h *Handles) WithBucket(b BucketReader) *Handles {
-	h.source.Bucket, h.source.NoBucket = b, ""
+	h.source.Bucket, h.source.NoBucket = readOnlyBucket(b), ""
 	return h
+}
+
+// bucketView is the BucketReader Source.Bucket carries: its unexported named
+// field keeps every method of the reader it wraps but Bucket and ListPrefix
+// from being promoted, the way ReadDB keeps the *mongo.Database.
+type bucketView struct{ r BucketReader }
+
+// Bucket implements BucketReader.
+func (v bucketView) Bucket() string { return v.r.Bucket() }
+
+// ListPrefix implements BucketReader.
+func (v bucketView) ListPrefix(ctx context.Context, prefix string, limit int) ([]string, bool, error) {
+	return v.r.ListPrefix(ctx, prefix, limit)
+}
+
+// readOnlyBucket is the view WithBucket binds of b: nil for nil, b itself
+// when it is already a view, a bucketView of it otherwise.
+func readOnlyBucket(b BucketReader) BucketReader {
+	switch v := b.(type) {
+	case nil:
+		return nil
+	case bucketView:
+		return v
+	}
+	return bucketView{r: b}
 }
 
 // WithoutBucket records that the configuration names no object-storage

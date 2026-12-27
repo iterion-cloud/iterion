@@ -60,29 +60,30 @@ func bucketLocation(endpoint, bucket string) string {
 	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: strings.TrimSuffix(u.Path, "/")}).String() + "/" + bucket
 }
 
-// ListPrefix implements PrefixLister over ListObjectsV2, asking for limit+1
-// keys so that one key past the limit says more follow, with the guarded
-// pagination of the other listings: a page that fails to list, a key outside
-// prefix (ErrListingOutsidePrefix), an object listed without a key and a
-// truncated page that cannot advance (listingStuck) each fail the listing,
-// since a census never reads a listing it could not trust as an empty one.
-// Every key of a page it reads is checked, kept or not.
+// ListPrefix implements PrefixLister over ListObjectsV2, reading until it
+// holds one key past limit, which says more follow, or the listing ends,
+// with the guarded pagination of the other listings: a page that fails to
+// list, a key outside prefix (ErrListingOutsidePrefix), an object listed
+// without a key and a truncated page that cannot advance (listingStuck) each
+// fail the listing, since a census never reads a listing it could not trust
+// as an empty one. Every key of a page it reads is checked, kept or not.
+// limit+1 is computed only below maxListKeys, so every positive limit,
+// math.MaxInt included, lists without overflow.
 func (c *S3Client) ListPrefix(ctx context.Context, prefix string, limit int) ([]string, bool, error) {
 	if limit <= 0 {
 		return nil, false, fmt.Errorf("blob: list %s: limit %d, want a positive one", prefix, limit)
 	}
-	want := limit + 1
 	in := &s3.ListObjectsV2Input{
 		Bucket: aws.String(c.bucket),
 		Prefix: aws.String(prefix),
 	}
-	if want <= maxListKeys {
-		in.MaxKeys = aws.Int32(int32(want))
+	if limit < maxListKeys {
+		in.MaxKeys = aws.Int32(int32(limit + 1))
 	}
 	pager := s3.NewListObjectsV2Paginator(c.client, in)
-	keys := make([]string, 0, min(want, maxListKeys))
+	keys := make([]string, 0, min(limit, maxListKeys-1)+1)
 	prevToken := ""
-	for len(keys) < want && pager.HasMorePages() {
+	for len(keys) <= limit && pager.HasMorePages() {
 		page, err := pager.NextPage(ctx)
 		if err != nil {
 			return nil, false, fmt.Errorf("blob: list %s: %w", prefix, err)
@@ -98,7 +99,7 @@ func (c *S3Client) ListPrefix(ctx context.Context, prefix string, limit int) ([]
 			if !strings.HasPrefix(*obj.Key, prefix) {
 				return nil, false, fmt.Errorf("%w: listing %s returned a key outside it", ErrListingOutsidePrefix, prefix)
 			}
-			if len(keys) < want {
+			if len(keys) <= limit {
 				keys = append(keys, *obj.Key)
 			}
 		}

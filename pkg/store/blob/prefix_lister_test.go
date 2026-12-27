@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -89,6 +90,38 @@ func TestS3ListPrefixListsTheFirstKeysAndSaysWhetherMoreFollow(t *testing.T) {
 				t.Fatalf("the bucket holds %v after the listings, want what was seeded", f.keys())
 			}
 		})
+	}
+}
+
+// A limit as large as an int holds lists every key under the prefix and says
+// none follow, over one page or several: ListPrefix adds nothing to such a
+// limit, so it neither overflows nor panics.
+func TestS3ListPrefixTakesTheLargestLimits(t *testing.T) {
+	ctx := context.Background()
+	own := []string{"run-data-v1/f2/r/b/a", "run-data-v1/f2/r/b/b", "run-data-v1/f2/r/b/c"}
+	for _, pageSize := range []int{0, 1} {
+		f, log, c := newLoggedS3(t)
+		f.setPageSize(pageSize)
+		seed(f, own...)
+		seed(f, "run-data-v10/f2/r/b/a", "zzz")
+		for _, limit := range []int{math.MaxInt32, math.MaxInt - 1, math.MaxInt} {
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						t.Fatalf("ListPrefix(run-data-v1/, %d) with page size %d panicked: %v", limit, pageSize, r)
+					}
+				}()
+				keys, more, err := c.ListPrefix(ctx, "run-data-v1/", limit)
+				if err != nil || !slices.Equal(keys, own) || more {
+					t.Fatalf("ListPrefix(run-data-v1/, %d) with page size %d = %v, more %v, %v; want every key, none following", limit, pageSize, keys, more, err)
+				}
+			}()
+		}
+		for _, r := range log.requests() {
+			if r != "GET 2" {
+				t.Fatalf("the listings sent %v, want ListObjectsV2 requests alone", log.requests())
+			}
+		}
 	}
 }
 

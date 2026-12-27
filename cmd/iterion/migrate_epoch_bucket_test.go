@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -20,6 +21,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/migrate"
 	"github.com/iterion-cloud/iterion/pkg/migrate/epoch"
 	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store/blob"
 )
 
 type emptyBucketReader struct{}
@@ -204,7 +206,10 @@ func TestMigrateEpochListsTheConfiguredBucket(t *testing.T) {
 }
 
 // runMigrateEpoch binds what the selected steps read, each from the
-// configuration: the queue's readers and the bucket's lister, once each.
+// configuration: the queue's readers and the bucket's lister, once each,
+// each in a statement of its own body, unconditional, that comes before
+// the first statement calling the runner, so every census, apply and resume
+// it drives reads the handles bound.
 func TestRunMigrateEpochBindsTheQueueAndTheBucketFromTheConfiguration(t *testing.T) {
 	src, err := os.ReadFile("migrate_epoch.go")
 	if err != nil {
@@ -216,19 +221,37 @@ func TestRunMigrateEpochBindsTheQueueAndTheBucketFromTheConfiguration(t *testing
 		t.Fatal(err)
 	}
 	calls := map[string]int{}
+	// at is the index, in runMigrateEpoch's body, of the statement each
+	// binder call is, or -1 for a call nested in another statement.
+	at := map[string]int{}
+	firstRun := -1
 	for _, d := range file.Decls {
 		fd, ok := d.(*ast.FuncDecl)
 		if !ok || fd.Name.Name != "runMigrateEpoch" || fd.Body == nil {
 			continue
 		}
-		ast.Inspect(fd.Body, func(n ast.Node) bool {
-			if call, ok := n.(*ast.CallExpr); ok {
-				if name := types.ExprString(call.Fun); strings.HasPrefix(name, "bindMigrateEpoch") {
-					calls[types.ExprString(call)]++
+		for i, stmt := range fd.Body.List {
+			ast.Inspect(stmt, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
 				}
-			}
-			return true
-		})
+				if sel, ok := call.Fun.(*ast.SelectorExpr); ok && firstRun < 0 {
+					if recv, ok := sel.X.(*ast.Ident); ok && recv.Name == "runner" {
+						firstRun = i
+					}
+				}
+				if name := types.ExprString(call.Fun); strings.HasPrefix(name, "bindMigrateEpoch") {
+					key := types.ExprString(call)
+					calls[key]++
+					at[key] = -1
+					if as, ok := stmt.(*ast.AssignStmt); ok && len(as.Rhs) == 1 && as.Rhs[0] == call {
+						at[key] = i
+					}
+				}
+				return true
+			})
+		}
 	}
 	want := map[string]int{
 		"bindMigrateEpochQueue(ctx, mode, handles, steps, natsMigrateEpochQueue(natsConfig(cfg, nil)))": 1,
@@ -241,5 +264,72 @@ func TestRunMigrateEpochBindsTheQueueAndTheBucketFromTheConfiguration(t *testing
 		if calls[call] != n {
 			t.Fatalf("runMigrateEpoch binds %v, want %v", calls, want)
 		}
+	}
+	if firstRun < 0 {
+		t.Fatal("runMigrateEpoch calls no method of runner")
+	}
+	for call := range want {
+		if at[call] < 0 {
+			t.Fatalf("runMigrateEpoch makes %s inside another statement, want it a statement of its body, run whatever the mode", call)
+		}
+		if at[call] >= firstRun {
+			t.Fatalf("runMigrateEpoch makes %s at statement %d, at or after statement %d, the first to call the runner: the census, apply or resume reads handles it binds too late", call, at[call], firstRun)
+		}
+	}
+}
+
+// The cloud binding hands the census and the apply the bucket's listing
+// alone: the lister they list through carries the two methods of
+// migrate.BucketReader and none of the S3 client's, so no step reaches a
+// write, a delete or a run sweep through a type assertion; and it lists
+// through ListObjectsV2 requests alone.
+func TestMigrateEpochHandsTheStepsTheBucketsListingAlone(t *testing.T) {
+	var mu sync.Mutex
+	var seen []string
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := strings.TrimSuffix(r.URL.Path, "/")
+		mu.Lock()
+		seen = append(seen, r.Method+" "+path+" "+r.URL.Query().Get("list-type"))
+		mu.Unlock()
+		if r.Method != http.MethodGet || path != "/epoch-bucket" || r.URL.Query().Get("list-type") != "2" {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		prefix := r.URL.Query().Get("prefix")
+		w.Header().Set("Content-Type", "application/xml")
+		_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult><Name>epoch-bucket</Name><Prefix>%s</Prefix><KeyCount>1</KeyCount><IsTruncated>false</IsTruncated><Contents><Key>%sf2/r1/b1/events</Key><Size>1</Size></Contents></ListBucketResult>`, prefix, prefix)
+	}))
+	t.Cleanup(gw.Close)
+	h := mongoShapedHandles(t)
+	scans := requirementsOnly{migrate.Requirements{FleetEmpty: true, QueueDrain: true, BucketScan: true}}
+	closeBucket, err := bindMigrateEpochBucket(context.Background(), "census", h, []migrate.Step{scans},
+		s3MigrateEpochBucket(iterconfig.S3Config{Endpoint: gw.URL, Region: "us-east-1", Bucket: "epoch-bucket", UsePathStyle: true, AccessKeyID: "fixture", SecretAccessKey: "fixture"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeBucket()
+	readerMethods := reflect.TypeFor[migrate.BucketReader]().NumMethod()
+	for name, src := range map[string]migrate.Source{"census": h.Source(), "apply": h.Target().Source} {
+		if src.Bucket == nil {
+			t.Fatalf("the %s source carries no bucket lister", name)
+		}
+		if _, ok := src.Bucket.(blob.Client); ok {
+			t.Fatalf("the %s source's bucket lister (%T) is a blob.Client: a step reaches the bucket's writes through it", name, src.Bucket)
+		}
+		if n := reflect.TypeOf(src.Bucket).NumMethod(); n != readerMethods {
+			t.Fatalf("the %s source's bucket lister (%T) carries %d methods, want the %d of migrate.BucketReader", name, src.Bucket, n, readerMethods)
+		}
+		if got, want := src.Bucket.Bucket(), gw.URL+"/epoch-bucket"; got != want {
+			t.Fatalf("the %s source's lister names the bucket %q, want %q", name, got, want)
+		}
+		keys, more, err := src.Bucket.ListPrefix(context.Background(), "run-data-v1/", 20)
+		if err != nil || !slices.Equal(keys, []string{"run-data-v1/f2/r1/b1/events"}) || more {
+			t.Fatalf("the %s source's ListPrefix = %v, more %v, %v; want the gateway's one key", name, keys, more, err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(seen, []string{"GET /epoch-bucket 2", "GET /epoch-bucket 2"}) {
+		t.Fatalf("the listers sent %v, want one ListObjectsV2 request each", seen)
 	}
 }
