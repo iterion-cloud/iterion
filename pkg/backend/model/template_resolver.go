@@ -42,13 +42,16 @@ type SinkSecretRefResolver interface {
 //     (.url is not found when no signer is wired or the signer fails — said to Warn)
 //
 // Cross-namespace references need a TemplateData; with nil they resolve as
-// not found. A reference that resolves to nothing is kept as written, and
-// reported to Unresolved when a caller listens: the executor is silent (the
-// model reads the placeholder), a dry run names it.
+// not found. Missing references are reported to Unresolved and kept as
+// written, except for declared inputs absent on this path in a prompt.
 type TemplateResolver struct {
 	Vars    map[string]any
 	Secrets SecretRefResolver
-	// Unresolved receives every reference kept as written; nil listens to none.
+	// InputSchema identifies declared fields that render empty in prompts
+	// when no value arrived. Raw lookups for executable bodies ignore it.
+	InputSchema *ir.Schema
+	// Unresolved also receives absent inputs that rendered empty.
+	// This lets a dry run distinguish a path-only gap from a missing mapping.
 	Unresolved func(ref string)
 	// Warn receives the resolver's warnings — the expansion limit, a
 	// presign that fails; nil is silent.
@@ -294,13 +297,47 @@ func (r *TemplateResolver) ResolveValue(ref string, input map[string]any, td *Te
 
 // ResolveRef resolves a single reference to the text a prompt shows for it
 // — ResolveValue formatted: a string as is, anything else as JSON — or
-// ("", false) when the reference resolves to nothing.
+// ("", false) for an unknown reference. A declared input that did not
+// arrive on this path contributes no text, even on a loop's first visit.
 func (r *TemplateResolver) ResolveRef(ref string, input map[string]any, td *TemplateData) (string, bool) {
-	v, ok := r.ResolveValue(ref, input, td)
-	if !ok {
+	// ir.parseRef accepts spaces after the inert bang in a prompt.
+	// Keep the original spelling for the dry-run diagnostic.
+	expr := ref
+	if r.InputSchema != nil && strings.HasPrefix(ref, "!") {
+		if bare := strings.TrimSpace(ref[1:]); strings.HasPrefix(bare, "input.") {
+			expr = bare
+		}
+	}
+	v, ok := r.ResolveValue(expr, input, td)
+	if ok {
+		return formatValue(v), true
+	}
+	if !r.absentInput(expr, input) {
 		return "", false
 	}
-	return formatValue(v), true
+	if r.Unresolved != nil {
+		r.Unresolved(ref)
+	}
+	return "", true
+}
+
+// Only the root field is mapped by an edge. A bad path inside a supplied
+// object is still unresolved, as is a misspelled field.
+func (r *TemplateResolver) absentInput(ref string, input map[string]any) bool {
+	path, ok := strings.CutPrefix(ref, "input.")
+	if !ok || r.InputSchema == nil {
+		return false
+	}
+	root, _, _ := strings.Cut(path, ".")
+	if _, supplied := input[root]; supplied {
+		return false
+	}
+	for _, f := range r.InputSchema.Fields {
+		if f != nil && f.Name == root {
+			return true
+		}
+	}
+	return false
 }
 
 // RenderCommand renders a tool node's `command:` (or its `postcondition:`)

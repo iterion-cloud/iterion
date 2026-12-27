@@ -81,19 +81,19 @@ func (e *ClawExecutor) executeHumanLLMWithSpend(ctx context.Context, node *ir.Hu
 		}
 	}
 
-	td := TemplateDataFromContext(ctx)
+	pc := e.promptContext(node, input, TemplateDataFromContext(ctx))
 
 	// System prompt.
 	var systemText string
 	if node.SystemPrompt != "" {
 		if p, ok := e.prompts[node.SystemPrompt]; ok {
-			systemText = e.resolveTemplate(p.Body, input, td)
+			systemText = pc.render(p.Body)
 			genOpts.System = systemText
 		}
 	}
 
 	// User message from input.
-	userText := e.buildUserMessage("", input, td)
+	userText := e.buildUserMessage("", pc)
 
 	// Emit prompt content for observability.
 	if e.hooks.OnLLMPrompt != nil {

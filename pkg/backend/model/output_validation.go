@@ -19,17 +19,30 @@ const (
 	OutputInvalidFile OutputViolationKind = "invalid_file"
 )
 
-// OutputViolation is internal validation evidence. InternalDetail can contain
-// model output and must pass the run's scrubber before persistence or logging.
+// OutputViolation names a field and its failed constraint. Only the model's
+// correction prompt may use InternalDetail, which can quote rejected output.
 type OutputViolation struct {
 	Field          string
 	Kind           OutputViolationKind
-	InternalDetail string
+	InternalDetail string `json:"-"`
+	diagnostic     string
 }
 
-func (v OutputViolation) Error() string { return v.InternalDetail }
-func outputViolation(field string, kind OutputViolationKind, format string, args ...any) error {
-	return OutputViolation{Field: field, Kind: kind, InternalDetail: fmt.Sprintf(format, args...)}
+func (v OutputViolation) Error() string {
+	if v.diagnostic == "" {
+		return fmt.Sprintf("field %q: %s", v.Field, v.Kind)
+	}
+	return v.diagnostic
+}
+
+func outputViolation(field string, kind OutputViolationKind, format string, args ...any) OutputViolation {
+	msg := fmt.Sprintf(format, args...)
+	return OutputViolation{Field: field, Kind: kind, InternalDetail: msg, diagnostic: msg}
+}
+
+func (v OutputViolation) withFeedback(format string, args ...any) OutputViolation {
+	v.InternalDetail = fmt.Sprintf(format, args...)
+	return v
 }
 
 // OutputValidationError renders violations in schema declaration order.
@@ -38,7 +51,7 @@ type OutputValidationError struct{ Violations []OutputViolation }
 func (e *OutputValidationError) Error() string {
 	parts := make([]string, len(e.Violations))
 	for i, v := range e.Violations {
-		parts[i] = v.InternalDetail
+		parts[i] = v.Error()
 	}
 	return strings.Join(parts, "; ")
 }
@@ -57,7 +70,7 @@ func CollectOutputViolations(output map[string]any, schema *ir.Schema, registry 
 		}
 		val, ok := output[f.Name]
 		if !ok {
-			violations = append(violations, OutputViolation{Field: f.Name, Kind: OutputMissing, InternalDetail: fmt.Sprintf("missing required field %q", f.Name)})
+			violations = append(violations, outputViolation(f.Name, OutputMissing, "missing required field %q", f.Name))
 			continue
 		}
 		if err := checkFieldType(f, val); err != nil {

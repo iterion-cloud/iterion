@@ -196,19 +196,19 @@ func (e *ClawExecutor) executeLLMRouterUnified(ctx context.Context, node *ir.Rou
 		}
 	}
 
-	td := TemplateDataFromContext(ctx)
+	pc := e.promptContext(node, cleanInput, TemplateDataFromContext(ctx))
 
 	// Build system prompt with routing instruction.
 	var systemText string
 	if node.SystemPrompt != "" {
 		if p, ok := e.prompts[node.SystemPrompt]; ok {
-			systemText = e.resolveTemplate(p.Body, cleanInput, td)
+			systemText = pc.render(p.Body)
 		}
 	}
 	systemText += routerRoutingInstruction(candidates)
 
 	// User message.
-	userText := e.buildUserMessage(node.UserPrompt, cleanInput, td)
+	userText := e.buildUserMessage(node.UserPrompt, pc)
 
 	// Auto-generate schema from candidates.
 	schema := buildRouterSchema(node, candidates)

@@ -33,8 +33,11 @@ func TestOutputViolationsShareLegacyRulesAndDoNotReadText(t *testing.T) {
 		t.Fatalf("violation kinds %v", kinds)
 	}
 	legacy := `missing required field "absent"; field "nil" is null; field "number": expected integer, got float 1.5; field "choice": value "missing required field" not in enum [allowed]; field "file": file descriptor has no path; field "list"[0]: expected string, got bool`
-	if err := ValidateOutput(output, schema); err == nil || err.Error() != legacy || !isMissingFieldError(err) {
-		t.Fatalf("legacy diagnostic changed: %v", err)
+	if err := ValidateOutput(output, schema); err == nil || !strings.Contains(formatSchemaRetryFeedback(err), legacy) || !isMissingFieldError(err) {
+		t.Fatal("model feedback changed or lost the missing field")
+	}
+	if got := formatSchemaRetryFeedback(errors.New("parse detail"), ValidateOutput(output, schema)); !strings.Contains(got, "parse detail\n"+legacy) {
+		t.Error("parse fallback lost the model's schema feedback")
 	}
 	output["absent"] = "present"
 	err := ValidateOutput(output, schema)
@@ -47,6 +50,49 @@ func TestOutputViolationsShareLegacyRulesAndDoNotReadText(t *testing.T) {
 	}
 	if !OutputCorrectionEligible(nil, true) {
 		t.Fatal("parse fallback lost eligibility")
+	}
+}
+
+func fallbackEnumExecutor(parseError string) (*ClawExecutor, *ir.AgentNode, *capturingBackend) {
+	schema := &ir.Schema{Name: "s", Fields: []*ir.SchemaField{{Name: "text", Type: ir.FieldTypeString, EnumValues: []string{"pass"}}}}
+	b := &capturingBackend{results: []delegate.Result{
+		{Output: map[string]any{"text": "first-answer"}, ParseFallback: true, ParseError: parseError},
+		{Output: map[string]any{"text": "pass"}},
+	}}
+	reg := delegate.NewRegistry()
+	reg.Register("test_backend", b)
+	wf := &ir.Workflow{Schemas: map[string]*ir.Schema{"s": schema}}
+	exec := NewClawExecutor(NewRegistry(), wf, WithBackendRegistry(reg))
+	node := &ir.AgentNode{BaseNode: ir.BaseNode{ID: "answerer"}, LLMFields: ir.LLMFields{Backend: "test_backend"}, SchemaFields: ir.SchemaFields{OutputSchema: "s"}}
+	return exec, node, b
+}
+
+func TestCorrectionFeedbackPreservesParseAndEnumDetail(t *testing.T) {
+	exec, node, b := fallbackEnumExecutor("invalid JSON")
+	out, err := exec.executeBackend(t.Context(), node, nil)
+	if err != nil || out["text"] != "pass" || len(b.tasks) != 2 {
+		t.Fatalf("expected a corrected answer in two calls, got %d calls and error %v", len(b.tasks), err)
+	}
+	for _, want := range []string{"invalid JSON", "first-answer", "not in enum"} {
+		if !strings.Contains(b.tasks[1].UserPrompt, want) {
+			t.Errorf("missing %q in correction feedback", want)
+		}
+	}
+}
+
+func TestParseFallbackFailureKeepsSchemaButOmitsText(t *testing.T) {
+	t.Setenv(EnvOutputCorrectionBudget, "0")
+	for _, text := range []string{"first-answer", "first-answer\nExample API Error: details"} {
+		exec, node, b := fallbackEnumExecutor("")
+		b.results[0].Output["text"] = text
+		_, err := exec.executeBackend(t.Context(), node, nil)
+		var validation *OutputValidationError
+		if !errors.As(err, &validation) || len(b.tasks) != 1 {
+			t.Errorf("expected a typed schema error after one attempt, got %T and %d calls", err, len(b.tasks))
+		}
+		if err == nil || !strings.Contains(err.Error(), "enum") || strings.Contains(err.Error(), "first-answer") {
+			t.Error("parse fallback should name the constraint without quoting the rejected text")
+		}
 	}
 }
 
