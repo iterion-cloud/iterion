@@ -103,22 +103,25 @@ test("a signed-out person comes back to the approval, and the client's listener 
     await enable(page, server);
     await page.context().clearCookies();
 
-    const agora = client(server, { redirect_uri: back + "/callback", state: "s-1" });
+    // The client's address may carry a query. What looks like an answer in it goes.
+    const answered = back + "/callback?tab=1&code=old&error=old";
+    const agora = client(server, { redirect_uri: answered, state: "s-1" });
     await page.goto(agora.page);
     await login(page, server);
     await page.getByRole("heading", { name: "Approve an Agora device", exact: true }).waitFor();
     await button(page, "Approve").click();
     await page.waitForURL(back + "/callback?**");
     const answer = calls.find(u => u.pathname === "/callback")!.searchParams;
+    expect([...answer.keys()]).toEqual(["tab", "code", "state"]);
     expect(answer.get("state")).toBe("s-1");
     expect((await http.exchange(answer.get("code")!, agora.verifier)).status()).toBe(201);
 
     calls.length = 0;
-    await page.goto(client(server, { redirect_uri: back + "/callback", state: "s-2" }).page);
+    await page.goto(client(server, { redirect_uri: answered, state: "s-2" }).page);
     await button(page, "Cancel").click();
     await page.waitForURL(back + "/callback?**");
     const refusal = calls.find(u => u.pathname === "/callback")!.searchParams;
-    expect(refusal.get("error") === "access_denied" && refusal.get("state") === "s-2" && !refusal.has("code")).toBe(true);
+    expect(refusal.toString()).toBe("tab=1&error=access_denied&state=s-2");
   } finally {
     await http.close();
     listener.close();

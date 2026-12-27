@@ -50,6 +50,8 @@ export default function AgoraAuthPage() {
 
   const finish = (extra: Record<string, string>) => {
     const u = new URL(redirectURI!);
+    // The client's own query must not answer in place of this page.
+    for (const k of ["code", "error"]) u.searchParams.delete(k);
     for (const [k, v] of Object.entries(extra)) u.searchParams.set(k, v);
     if (state) u.searchParams.set("state", state);
     window.location.replace(u.toString());
