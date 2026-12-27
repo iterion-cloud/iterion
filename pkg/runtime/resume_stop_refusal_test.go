@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
@@ -179,15 +180,19 @@ func TestAResumeStopWithoutALatchedRefusalKeepsItsRecord(t *testing.T) {
 	}
 }
 
-// refusalWriteOutageStore ends the resume's context once the resumed review
-// gate's node_finished lands, so the stop reaches the node loop's first
-// iteration, and fails the two status writes of the node loop's failure door
-// — FailRunResumable, then UpdateRunStatusCoded, failRunErr's fallback — as a
-// store outage would. The compare-and-set of the resume's stop writer
-// (UpdateRunStatusIfCoded) goes through.
+// refusalWriteOutageStore sends the stop to a resume and fails the two
+// status writes of the node loop's failure door — FailRunResumable, then
+// UpdateRunStatusCoded, failRunErr's fallback — as a store outage would.
+// With afterNode set, the stop goes once that node's node_finished lands;
+// with none, at the first ListAttachments of the `running` run — the resume
+// reads the run's attachments into the run state it rebuilds after its
+// claim. Either way it reaches the resumed node loop's first iteration. The
+// compare-and-set of the resume's stop writer (UpdateRunStatusIfCoded) goes
+// through.
 type refusalWriteOutageStore struct {
 	store.RunStore
-	stop func()
+	stop      func()
+	afterNode string
 
 	mu sync.Mutex
 	// fired reports that the stop was sent.
@@ -201,16 +206,30 @@ func (s *refusalWriteOutageStore) Unwrap() store.RunStore { return s.RunStore }
 
 func (s *refusalWriteOutageStore) AppendEvent(ctx context.Context, id string, ev store.Event) (*store.Event, error) {
 	appended, err := s.RunStore.AppendEvent(ctx, id, ev)
+	s.fireWhen(err == nil && s.afterNode != "" && ev.Type == store.EventNodeFinished && ev.NodeID == s.afterNode)
+	return appended, err
+}
+
+func (s *refusalWriteOutageStore) ListAttachments(ctx context.Context, runID string) ([]store.AttachmentRecord, error) {
+	list, err := s.RunStore.ListAttachments(ctx, runID)
+	if s.afterNode == "" {
+		r, loadErr := s.RunStore.LoadRun(context.Background(), runID)
+		s.fireWhen(loadErr == nil && r.Status == store.RunStatusRunning)
+	}
+	return list, err
+}
+
+// fireWhen sends the stop the first time cond holds.
+func (s *refusalWriteOutageStore) fireWhen(cond bool) {
 	s.mu.Lock()
-	fire := err == nil && !s.fired && ev.Type == store.EventNodeFinished && ev.NodeID == "gate"
-	if fire {
+	send := cond && !s.fired
+	if send {
 		s.fired = true
 	}
 	s.mu.Unlock()
-	if fire {
+	if send {
 		s.stop()
 	}
-	return appended, err
 }
 
 func (s *refusalWriteOutageStore) FailRunResumable(_ context.Context, _ string, _ *store.Checkpoint, _ string, code store.FailureCode) error {
@@ -228,6 +247,130 @@ func (s *refusalWriteOutageStore) outage(code store.FailureCode) error {
 	return errors.New("fixture: store unavailable")
 }
 
+// refuseCheckpointCounter puts a token counter no booking could have
+// written, -5000, on the checkpoint of the paused runID, and returns the
+// checkpoint's node.
+func refuseCheckpointCounter(t *testing.T, s store.RunStore, runID string) string {
+	t.Helper()
+	paused, err := s.LoadRun(t.Context(), runID)
+	if err != nil || paused.Status != store.RunStatusPausedWaitingHuman || paused.Checkpoint == nil {
+		t.Fatalf("run %+v, %v; want it paused for a human, with a checkpoint", paused, err)
+	}
+	cp := *paused.Checkpoint
+	cp.BudgetTokensUsed = -5000
+	if err := s.PauseRun(t.Context(), runID, &cp); err != nil {
+		t.Fatal(err)
+	}
+	return cp.NodeID
+}
+
+// countedRuns makes every node of wf that exec runs from now on count, and
+// returns the count.
+func countedRuns(exec *stubExecutor, wf *ir.Workflow) func() int64 {
+	var runs atomic.Int64
+	for id := range wf.Nodes {
+		handler, ok := exec.handlers[id]
+		exec.on(id, func(input map[string]any) (map[string]any, error) {
+			runs.Add(1)
+			if ok {
+				return handler(input)
+			}
+			return map[string]any{}, nil
+		})
+	}
+	return runs.Load
+}
+
+// runCountingExecutor counts the nodes an executor with no capability beyond
+// Execute runs.
+type runCountingExecutor struct {
+	NodeExecutor
+	runs atomic.Int64
+}
+
+func (c *runCountingExecutor) Execute(ctx context.Context, node ir.Node, input map[string]any) (map[string]any, error) {
+	c.runs.Add(1)
+	return c.NodeExecutor.Execute(ctx, node, input)
+}
+
+// unrecordedRefusalArm is one resume arm that rebuilds a run state. seed
+// leaves runID where Resume routes it to the arm, a token counter of -5000
+// on its checkpoint, and returns the engine that resumes it on a store, the
+// checkpoint's node, and the count of the nodes that engine's executor runs.
+type unrecordedRefusalArm struct {
+	name string
+	// afterNode is the refusalWriteOutageStore's.
+	afterNode string
+	answers   map[string]any
+	seed      func(t *testing.T, s store.RunStore, runID string) (engine func(store.RunStore) *Engine, node string, runs func() int64)
+}
+
+var unrecordedRefusalArms = []unrecordedRefusalArm{
+	{name: "review gate", afterNode: "gate", answers: map[string]any{reviewActionKey: reviewActionRequestChanges}, seed: func(t *testing.T, s store.RunStore, runID string) (func(store.RunStore) *Engine, string, func() int64) {
+		seedReviewGatePause(t, s, runID, -5000)
+		exec, wf := newStubExecutor(), reviewGateResumeWorkflow(t)
+		runs := countedRuns(exec, wf)
+		return func(s store.RunStore) *Engine { return New(wf, s, exec) }, "gate", runs
+	}},
+	{name: "failure", seed: func(t *testing.T, s store.RunStore, runID string) (func(store.RunStore) *Engine, string, func() int64) {
+		if _, err := s.CreateRun(t.Context(), runID, "resume_char", nil); err != nil {
+			t.Fatal(err)
+		}
+		cp := &store.Checkpoint{NodeID: "step_b", Outputs: map[string]map[string]any{"step_a": {"result": "ok"}}, LoopCounters: map[string]int{}, ArtifactVersions: map[string]int{}, BudgetTokensUsed: -5000}
+		if err := s.FailRunResumable(t.Context(), runID, cp, "boom", ""); err != nil {
+			t.Fatal(err)
+		}
+		exec, wf := newStubExecutor(), charResumeWF()
+		runs := countedRuns(exec, wf)
+		workDir := t.TempDir()
+		return func(s store.RunStore) *Engine { return New(wf, s, exec, WithWorkDir(workDir)) }, "step_b", runs
+	}},
+	{name: "human pause", answers: map[string]any{"approve": true, "comment": "Ship it!"}, seed: func(t *testing.T, s store.RunStore, runID string) (func(store.RunStore) *Engine, string, func() int64) {
+		integrated := 0
+		exec, wf := humanExec(&integrated), humanWorkflow()
+		pauseHumanRun(t, s, runID, exec)
+		node := refuseCheckpointCounter(t, s, runID)
+		runs := countedRuns(exec, wf)
+		workDir := t.TempDir()
+		return func(s store.RunStore) *Engine { return New(wf, s, exec, WithWorkDir(workDir)) }, node, runs
+	}},
+	{name: "recovery pause", answers: map[string]any{"acknowledge_recovery": "credential restored, retry"}, seed: func(t *testing.T, s store.RunStore, runID string) (func(store.RunStore) *Engine, string, func() int64) {
+		exec := &runCountingExecutor{NodeExecutor: &flakyExecutor{target: "agent_a", failErr: &RuntimeError{Code: ErrCodeAuthFailed, Message: "authentication failed: Not logged in"}, failures: 1}}
+		engine := func(s store.RunStore) *Engine {
+			return New(newRecoveryGateWorkflow(), s, exec, WithRecoveryDispatch(pauseForHumanOn(ErrCodeAuthFailed)))
+		}
+		if err := engine(s).Run(t.Context(), runID, nil); !errors.Is(err, ErrRunPaused) {
+			t.Fatalf("launch = %v, want ErrRunPaused", err)
+		}
+		if r, err := s.LoadRun(t.Context(), runID); err != nil || r.Checkpoint == nil || !r.Checkpoint.RecoveryPause {
+			t.Fatalf("run %+v, %v; want a recovery pause", r, err)
+		}
+		node := refuseCheckpointCounter(t, s, runID)
+		launched := exec.runs.Load()
+		return engine, node, func() int64 { return exec.runs.Load() - launched }
+	}},
+	{name: "fan-out branch pause", answers: map[string]any{}, seed: func(t *testing.T, s store.RunStore, runID string) (func(store.RunStore) *Engine, string, func() int64) {
+		exec, wf := newStubExecutor(), branchFirstHumanLoopWorkflow()
+		exec.on("entry", func(map[string]any) (map[string]any, error) {
+			return map[string]any{"items": []any{map[string]any{"id": "only"}}}, nil
+		})
+		for _, id := range []string{"work", "judge"} {
+			exec.on(id, func(input map[string]any) (map[string]any, error) {
+				return map[string]any{"id": input["id"], "again": false}, nil
+			})
+		}
+		if err := New(wf, s, exec).Run(t.Context(), runID, nil); !errors.Is(err, ErrRunPaused) {
+			t.Fatalf("launch = %v, want ErrRunPaused", err)
+		}
+		if r, err := s.LoadRun(t.Context(), runID); err != nil || r.Checkpoint == nil || r.Checkpoint.Parallel == nil || r.Checkpoint.Parallel.PendingNodeID != "gate" {
+			t.Fatalf("run %+v, %v; want a branch paused at its gate", r, err)
+		}
+		node := refuseCheckpointCounter(t, s, runID)
+		runs := countedRuns(exec, wf)
+		return func(s store.RunStore) *Engine { return New(wf, s, exec) }, node, runs
+	}},
+}
+
 // A drain or the deadline reaches the node loop of a resume whose restore
 // latched a refused checkpoint counter, and the loop's context-stop writer
 // ends the run on the refusal — but the store is out, and the write records
@@ -235,36 +378,46 @@ func (s *refusalWriteOutageStore) outage(code store.FailureCode) error {
 // still `running`, and the resume's stop writer records it: failed_resumable
 // SPEND_REFUSED with the refusal's remedy, the stop's words and the failed
 // write's first, never the INTERRUPTED or TIMEOUT a redelivery or an
-// auto-resume would go on from. The checkpoint the claim persisted stands.
-// Red when carryRunState leaves the run state of a settled stop behind.
+// auto-resume would go on from. The executor runs no node, and the
+// checkpoint the claim persisted stands. Every resume arm that rebuilds a
+// run state hands it to the stop writer through its own carry
+// (carryRunState): the review gate's, the failure arm's, the human pause's,
+// the recovery pause's and the fan-out branch pause's. Red on an arm's rows
+// alone when that arm's carry is gone, and on every row when carryRunState
+// leaves the run state of a settled stop behind.
 func TestAResumeStopOverAnUnrecordedRefusalEndsSpendRefused(t *testing.T) {
-	for _, stop := range runStops[1:] {
-		t.Run(stop.name, func(t *testing.T) {
-			base := tmpStore(t)
-			const runID = "run-review-stop-unrecorded-refusal"
-			seedReviewGatePause(t, base, runID, -5000)
-			ctx, stopRun := stop.start(t.Context())
-			s := &refusalWriteOutageStore{RunStore: base, stop: stopRun}
-			err := New(reviewGateResumeWorkflow(t), s, newStubExecutor()).Resume(ctx, runID, map[string]any{reviewActionKey: reviewActionRequestChanges})
-			s.mu.Lock()
-			fired, failed := s.fired, slices.Clone(s.failed)
-			s.mu.Unlock()
-			if !fired || !slices.Contains(failed, store.FailureSpendRefused) {
-				t.Fatalf("stop sent %t, failed writes %v (Resume = %v); want the node loop's refusal write met by the outage", fired, failed, err)
-			}
-			checkRefusedStopRecord(t, base, runID, "resume", err)
-			r, loadErr := base.LoadRun(t.Context(), runID)
-			if loadErr != nil {
-				t.Fatal(loadErr)
-			}
-			stopped := map[string]string{"interrupt": resumeInterrupted, "deadline": resumeTimedOut}[stop.name]
-			if !strings.HasPrefix(r.Error, stopped) || !strings.Contains(r.Error, "could not persist failure: fixture: store unavailable") {
-				t.Fatalf("reason = %q; want the stop's words %q and the failed write's first", r.Error, stopped)
-			}
-			if r.Checkpoint == nil || r.Checkpoint.NodeID != "gate" || r.Checkpoint.BudgetTokensUsed != -5000 {
-				t.Fatalf("checkpoint %+v; want the one the claim persisted, at the gate", r.Checkpoint)
-			}
-		})
+	for _, arm := range unrecordedRefusalArms {
+		for _, stop := range runStops[1:] {
+			t.Run(arm.name+"/"+stop.name, func(t *testing.T) {
+				base := tmpStore(t)
+				const runID = "run-stop-unrecorded-refusal"
+				engine, node, runs := arm.seed(t, base, runID)
+				ctx, stopRun := stop.start(t.Context())
+				s := &refusalWriteOutageStore{RunStore: base, stop: stopRun, afterNode: arm.afterNode}
+				err := engine(s).Resume(ctx, runID, arm.answers)
+				s.mu.Lock()
+				fired, failed := s.fired, slices.Clone(s.failed)
+				s.mu.Unlock()
+				if !fired || !slices.Contains(failed, store.FailureSpendRefused) {
+					t.Fatalf("stop sent %t, failed writes %v (Resume = %v); want the node loop's refusal write met by the outage", fired, failed, err)
+				}
+				if n := runs(); n != 0 {
+					t.Fatalf("the executor ran %d node(s) (Resume = %v); want the stop to end the resume before the first", n, err)
+				}
+				checkRefusedStopRecord(t, base, runID, "resume", err)
+				r, loadErr := base.LoadRun(t.Context(), runID)
+				if loadErr != nil {
+					t.Fatal(loadErr)
+				}
+				stopped := map[string]string{"interrupt": resumeInterrupted, "deadline": resumeTimedOut}[stop.name]
+				if !strings.HasPrefix(r.Error, stopped) || !strings.Contains(r.Error, "could not persist failure: fixture: store unavailable") {
+					t.Fatalf("reason = %q; want the stop's words %q and the failed write's first", r.Error, stopped)
+				}
+				if r.Checkpoint == nil || r.Checkpoint.NodeID != node || r.Checkpoint.BudgetTokensUsed != -5000 {
+					t.Fatalf("checkpoint %+v; want the one the claim persisted, at %q", r.Checkpoint, node)
+				}
+			})
+		}
 	}
 }
 
@@ -275,16 +428,16 @@ func TestAResumeStopOverAnUnrecordedRefusalEndsSpendRefused(t *testing.T) {
 // carries, and the refusal handed back.
 func checkRefusedStopRecord(t *testing.T, s store.RunStore, runID, phase string, err error) {
 	t.Helper()
-	var rt *RuntimeError
-	if !errors.Is(err, errSpendRefused) || !errors.As(err, &rt) || rt.Code != ErrCodeSpendRefused {
-		t.Fatalf("Resume = %v; want the latched refusal handed back, SPEND_REFUSED", err)
-	}
 	r, loadErr := s.LoadRun(t.Context(), runID)
 	if loadErr != nil {
 		t.Fatal(loadErr)
 	}
 	if r.Status != store.RunStatusFailedResumable || r.FailureCode != store.FailureSpendRefused {
 		t.Fatalf("run %s (%s) %q; want failed_resumable SPEND_REFUSED", r.Status, r.FailureCode, r.Error)
+	}
+	var rt *RuntimeError
+	if !errors.Is(err, errSpendRefused) || !errors.As(err, &rt) || rt.Code != ErrCodeSpendRefused {
+		t.Fatalf("Resume = %v; want the latched refusal handed back, SPEND_REFUSED", err)
 	}
 	if !strings.HasPrefix(r.Error, phase+" ") || !strings.Contains(r.Error, "budget_tokens_used -5000 is negative") || !strings.HasSuffix(r.Error, store.RunErrorHintSeparator+checkpointSpendRefusedHint) {
 		t.Fatalf("reason = %q; want the phase %q, the refused counter, and the refusal's remedy", r.Error, phase)
