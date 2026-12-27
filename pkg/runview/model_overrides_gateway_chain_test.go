@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 	"github.com/iterion-cloud/iterion/pkg/llmroute"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/store"
@@ -216,17 +218,46 @@ func TestLaunchKeepsTheStepsTheBotsOwnReadingBuilds(t *testing.T) {
 	}
 }
 
-// A provider a dial decides: the steps the runner expands it to decide
-// what the allowlist drops, so the launch judges the element every
-// expansion builds — here a cell's gateway model on the bot's claude_code,
-// which dispatch refuses whether the list keeps the step or drops the
-// node's last route. A model a dial decides beside no hint names the
-// provider the drop reads only at the runner: the element is kept, the
-// process environment unread.
+func gatewayPreview(t *testing.T, src string, cells []store.RunLLMRouteOverride, allowed []string) (string, error) {
+	t.Helper()
+	svc, err := NewService(t.TempDir(), WithLogger(iterlog.Nop()), WithLaunchPublisher(&stubPolicyFoldPublisher{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := svc.PreviewCredentials(context.Background(), CredentialPreviewSpec{
+		Launch:         LaunchSpec{FilePath: "gwhint.bot", Source: src, BotID: "gwhint"},
+		LLMRoutePolicy: &store.RunLLMRoutePolicy{Overrides: cells, Providers: allowed},
+	})
+	return strings.Join(out.Warnings, "\n"), err
+}
+
+// The runner can replace the baseline with a permitted step model even
+// when the default hint alone would leave the cell's model in place.
 func TestTheAllowlistDropReadsNoDialedValue(t *testing.T) {
 	dialed := strings.NewReplacer(`backend: "claw"`, `backend: "claude_code"`, `model: "anthropic/claude-opus-5"`, `model: "claude-opus-5"`, "  system: p\n", "  provider: \"${G_P:-anthropic}\"\n  system: p\n").Replace(chainHeadBot)
-	pub, err := launchGatewayBotUnderProviders(t, dialed, []store.RunLLMRouteOverride{{Selector: "work", Model: gatewayTestModel}}, []string{"anthropic"})
-	requireRefusal(t, pub, err, `agent "work"`, "cannot serve an OpenAI-compatible gateway route", `the routing policy's override cell "work"`)
+	allowed := []string{"anthropic"}
+	cells := []store.RunLLMRouteOverride{{Selector: "work", Model: gatewayTestModel}}
+	t.Setenv("G_P", "anthropic:claude-opus-5")
+	wf, _, err := compileRouteCrossingBot(t, dialed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := model.RouteView{AllowedProviders: allowed}
+	view.Overrides.SetModel("work", gatewayTestModel)
+	legs := model.Legs(view, wf.Nodes["work"])
+	if len(legs) != 1 || legs[0].Provider != "anthropic" || legs[0].Model != "claude-opus-5" ||
+		model.GatewayCrossingRefusal("claude_code", legs[0].Provider, legs[0].Model) != nil {
+		t.Fatalf("dispatch must keep the permitted step and its own model, got %+v", legs)
+	}
+	pub, err := launchGatewayBotUnderProviders(t, dialed, cells, allowed)
+	requireAdmitted(t, pub, err)
+	warnings, err := gatewayPreview(t, dialed, cells, allowed)
+	if err != nil || !strings.Contains(warnings, "${G_P:-anthropic}") || !strings.Contains(warnings, "names another wire") {
+		t.Fatalf("preview = %q, %v, want a warning on the default despite the local expansion", warnings, err)
+	}
+	if got := strings.Join(screenGatewayBot(t, dialed, cells), "\n"); !strings.Contains(got, "read on the defaults") || !strings.Contains(got, `override cell "work"`) {
+		t.Errorf("write screen = %q, want the default and the cell named", got)
+	}
 
 	t.Setenv("G_M", "")
 	list := gatewayAllowlist{set: map[string]bool{"openai_compatible": true}}
@@ -235,5 +266,163 @@ func TestTheAllowlistDropReadsNoDialedValue(t *testing.T) {
 	}
 	if !list.drops(gatewayElement{model: gatewayField{value: "anthropic/claude-opus-5"}}) {
 		t.Error("a literal anthropic model beside no hint kept under [openai_compatible]")
+	}
+}
+
+func TestGatewayProviderDialUsesTheAllowedDefaultSteps(t *testing.T) {
+	cells := []store.RunLLMRouteOverride{{Selector: "work", Model: gatewayTestModel}}
+	for _, tc := range []struct {
+		name, backend, provider string
+		allowed                 []string
+		warn                    bool
+	}{
+		{"step replaces baseline", "claude_code", "${G_P:-anthropic:claude-opus-5}", nil, false},
+		{"dropped head", "claw", "${G_P:-anthropic,openai_compatible}", []string{"openai_compatible"}, false},
+		{"kept head", "claw", "${G_P:-anthropic,openai_compatible}", nil, true},
+		{"bare variable", "claw", "$G_P", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("G_P", "")
+			src := strings.NewReplacer(`backend: "claw"`, `backend: "`+tc.backend+`"`, "  system: p", "  provider: \""+tc.provider+"\"\n  system: p").Replace(chainHeadBot)
+			pub, err := launchGatewayBotUnderProviders(t, src, cells, tc.allowed)
+			requireAdmitted(t, pub, err)
+			warnings, err := gatewayPreview(t, src, cells, tc.allowed)
+			if err != nil || strings.Contains(warnings, "dispatch refuses") != tc.warn {
+				t.Fatalf("preview = %q, %v, want crossing warning %v", warnings, err, tc.warn)
+			}
+		})
+	}
+}
+
+func TestGatewayHintWithNoNodeModel(t *testing.T) {
+	src := strings.Replace(chainHeadBot, "  model: \"anthropic/claude-opus-5\"\n", "", 1)
+	cells := []store.RunLLMRouteOverride{{Selector: "gwhint/work", Provider: "openai_compatible"}}
+	pub, err := launchGatewayBot(t, "gwhint", src, cells, nil)
+	requireRefusal(t, pub, err, `the routing policy's override cell "gwhint/work"`, "default model", "use openai_compatible/<gateway model id>")
+	pub, err = launchGatewayBot(t, "gwhint", src, nil, []ModelOverrideEntry{{Selector: "work", Provider: "openai_compatible"}})
+	requireRefusal(t, pub, err, `the launch's own override row "work"`, "default model")
+	if _, err := gatewayPreview(t, src, cells, nil); err == nil || !strings.Contains(err.Error(), "default model") {
+		t.Fatalf("preview must refuse the same crossing, got %v", err)
+	}
+	if warnings := screenGatewayBot(t, src, cells); !strings.Contains(strings.Join(warnings, "\n"), "default model") {
+		t.Fatalf("write screen = %q, want a warning about the default model", warnings)
+	}
+	for _, provider := range []string{"anthropic", "openai_compatible:" + gatewayTestModel} {
+		pub, err = launchGatewayBot(t, "gwhint", src, []store.RunLLMRouteOverride{{Selector: "work", Provider: provider}}, nil)
+		requireAdmitted(t, pub, err)
+	}
+	dial := strings.Replace(src, "  system: p", "  model: \"${G_M}\"\n  system: p", 1)
+	warnings, err := gatewayPreview(t, dial, cells, nil)
+	if err != nil || !strings.Contains(warnings, "default model") || !strings.Contains(warnings, "${G_M}") {
+		t.Fatalf("preview = %q, %v, want only a warning for the empty default", warnings, err)
+	}
+}
+
+func TestGatewayDefaultDistinguishesTheLLMRouter(t *testing.T) {
+	// A router can take a gateway model from ITERION_DEFAULT_SUPERVISOR_MODEL.
+	router := &ir.RouterNode{RouterMode: ir.RouterLLM}
+	router.ID = "work"
+	judge := &ir.JudgeNode{}
+	judge.ID = "work"
+	for _, node := range []ir.Node{judge, router} {
+		wf := &ir.Workflow{Nodes: map[string]ir.Node{"work": node}}
+		pol := &store.RunLLMRoutePolicy{Overrides: []store.RunLLMRouteOverride{{Selector: "work", Provider: "openai_compatible"}}}
+		folded := foldSourcedOverrides(nil, pol, llmroute.BotIdentity{})
+		got := composedPairFindings(wf, folded, "", llmroute.BotIdentity{}, &LaunchSpec{LLMRoutePolicy: pol})
+		if refused := len(got) > 0 && !got[0].undecided; refused != (node != router) {
+			t.Errorf("%T without a model: findings = %+v, only the judge has a decided crossing", node, got)
+		}
+	}
+}
+
+// Dispatch installs a node's model override verbatim, even when the same
+// spelling in the bot's own model field would expand on the runner.
+func TestGatewayNodeModelOverrideIsLiteral(t *testing.T) {
+	t.Setenv("G_MODEL", gatewayTestModel)
+	for _, spec := range []string{"$G_MODEL", "${G_MODEL}"} {
+		cells := []store.RunLLMRouteOverride{{Selector: "work", Model: spec}, {Selector: "*", Provider: "openai_compatible"}}
+		view := model.RouteView{}
+		view.Overrides.SetModel("work", spec)
+		if got := model.Baseline(view, mustCompileFold(t, chainHeadBot).Nodes["work"]); got != spec {
+			t.Fatalf("dispatch baseline = %q, want literal %q", got, spec)
+		}
+		pub, err := launchGatewayBot(t, "gwhint", chainHeadBot, cells, nil)
+		requireRefusal(t, pub, err, spec, "not a gateway route")
+	}
+}
+
+func TestGatewayRouteWithAnEmptyModelDialInheritsItsNodeModel(t *testing.T) {
+	route := "  fallbacks:\n    rescue:\n      model: \"${G_RESCUE}\"\n"
+	src := strings.Replace(chainHeadBot, "  tools: [read_file]\n", "  tools: [read_file]\n"+route, 1)
+	cells := []store.RunLLMRouteOverride{{Selector: "gwhint/work#rescue", Provider: "openai_compatible"}}
+	warnings, err := gatewayPreview(t, src, cells, nil)
+	if err != nil || !strings.Contains(warnings, `model "anthropic/claude-opus-5" from the node`) || !strings.Contains(warnings, "G_RESCUE") {
+		t.Fatalf("preview = %q, %v, want the inherited vendor model in the warning", warnings, err)
+	}
+	templated := "vars:\n  slot: string = \"anthropic/vendor-model\"\n" + strings.Replace(src, "anthropic/claude-opus-5", "{{vars.slot}}", 1)
+	warnings, err = gatewayPreview(t, templated, cells, nil)
+	if err != nil || !strings.Contains(warnings, "{{vars.slot}}") || !strings.Contains(warnings, "G_RESCUE") || strings.Contains(warnings, "vendor-model") {
+		t.Fatalf("preview = %q, %v, want both references without the inherited value", warnings, err)
+	}
+	cells = append(cells, store.RunLLMRouteOverride{Selector: "work", Model: gatewayTestModel})
+	warnings, err = gatewayPreview(t, src, cells, nil)
+	if err != nil || strings.Contains(warnings, "dispatch refuses") {
+		t.Fatalf("preview = %q, %v, want no crossing with the inherited gateway model", warnings, err)
+	}
+}
+
+func TestGatewayDefaultOnAConditionalFallback(t *testing.T) {
+	src := strings.Replace(chainHeadBot, "  model: \"anthropic/claude-opus-5\"\n", "", 1)
+	src = "vars:\n  enabled: string = \"no\"\n" + strings.Replace(src, "  tools: [read_file]\n", `  tools: [read_file]
+  fallbacks:
+    rescue:
+      provider: "anthropic"
+      when: "vars.enabled == 'yes'"
+`, 1)
+	pol := &store.RunLLMRoutePolicy{Overrides: []store.RunLLMRouteOverride{{Selector: "gwhint/work#rescue", Provider: "openai_compatible"}}}
+	pub, err := launchGatewayBot(t, "gwhint", src, pol.Overrides, nil)
+	requireAdmitted(t, pub, err)
+	spec := &LaunchSpec{BotID: "gwhint", LLMRoutePolicy: pol, Vars: map[string]string{"enabled": "yes"}, TrustedVarNames: []string{"enabled"}}
+	if _, err := foldAndScreen(mustCompileFold(t, src), spec, ""); err == nil || !strings.Contains(err.Error(), "work#rescue") {
+		t.Fatalf("enabled fallback must be checked, got %v", err)
+	}
+}
+
+func TestGatewayLiteralHeadBeforeADial(t *testing.T) {
+	cells := []store.RunLLMRouteOverride{{Selector: "work", Model: gatewayTestModel}}
+	for _, provider := range []string{"anthropic,$G_P", "anthropic,${G_P:-zai}"} {
+		pub, err := launchGatewayBot(t, "gwhint", chainHeadBot, cells, []ModelOverrideEntry{{Selector: "work", Provider: provider}})
+		requireRefusal(t, pub, err, "anthropic", "names another wire")
+	}
+}
+
+func TestGatewayWarningsReadRoutingVarDefaults(t *testing.T) {
+	for _, tc := range []struct {
+		field, value string
+		cell         store.RunLLMRouteOverride
+		warn         bool
+	}{
+		{"provider", "anthropic", store.RunLLMRouteOverride{Selector: "work", Model: gatewayTestModel}, true},
+		{"provider", "anthropic:claude-opus-5", store.RunLLMRouteOverride{Selector: "work", Model: gatewayTestModel}, false},
+		{"model", "anthropic/vendor-model", store.RunLLMRouteOverride{Selector: "work", Provider: "openai_compatible"}, true},
+		{"model", gatewayTestModel, store.RunLLMRouteOverride{Selector: "work", Provider: "openai_compatible"}, false},
+	} {
+		t.Run(tc.field+"="+tc.value, func(t *testing.T) {
+			src := strings.Replace(chainHeadBot, "  system: p", "  provider: \"{{vars.slot}}\"\n  system: p", 1)
+			if tc.field == "model" {
+				src = strings.Replace(chainHeadBot, "anthropic/claude-opus-5", "{{vars.slot}}", 1)
+			}
+			src = "vars:\n  slot: string = \"" + tc.value + "\"\n" + src
+			cells := []store.RunLLMRouteOverride{tc.cell}
+			pub, err := launchGatewayBot(t, "gwhint", src, cells, nil)
+			requireAdmitted(t, pub, err)
+			warnings, err := gatewayPreview(t, src, cells, nil)
+			if err != nil || strings.Contains(warnings, "dispatch refuses") != tc.warn {
+				t.Fatalf("preview = %q, %v, want crossing warning %v", warnings, err, tc.warn)
+			}
+			if tc.warn && (!strings.Contains(warnings, "{{vars.slot}}") || strings.Contains(warnings, tc.value)) {
+				t.Errorf("warning must name the reference without its expansion, got %q", warnings)
+			}
+		})
 	}
 }
