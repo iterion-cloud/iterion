@@ -785,7 +785,7 @@ func TestAgoraRenewalKeepsTheDevice(t *testing.T) {
 // A renewal refused after its write shows no token and leaves the device to be
 // renewed again, by an approval that is already there too: only what ends a
 // device revokes it for good.
-func TestAgoraRefusedRenewalLeavesTheDevice(t *testing.T) {
+func TestAgoraRefusedRenewalLeavesTheDeviceMemoryAndMongo(t *testing.T) {
 	backends := newAgoraBackends(t)
 	for name, event := range map[string]func(*agoraFixture, context.CancelFunc){
 		"the approver signs out of one session": func(f *agoraFixture, _ context.CancelFunc) {
