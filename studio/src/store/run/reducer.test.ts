@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { ExecutionState, RunEvent, RunSnapshot } from "@/api/runs";
 
-import { execKey, reduceEvents, rehydratePendingHumanInput } from "./reducer";
+import { execKey, mergeQueuedMessage, reduceEvents, rehydratePendingHumanInput } from "./reducer";
 
 // Minimal ReduceInput state: one finished exec for `analyze` (pre-pivot)
 // and one finished exec for `verify` (rewind pivot), plus the lookup
@@ -183,5 +183,21 @@ describe("reduceEvents run_rewound", () => {
     expect(verify?.status).toBe("running");
     expect(verify?.finished_at).toBeUndefined();
     expect(after.snapshot?.executions).toHaveLength(2);
+  });
+});
+
+describe("mergeQueuedMessage", () => {
+  const delivered = { id: "m1", text: "steer", queued_at: "2026-12-27T10:00:00Z", status: "delivered" as const, delivered_at: "2026-12-27T10:00:01Z" };
+  const consumed = { ...delivered, status: "consumed" as const, consumed_at: "2026-12-27T10:00:05Z" };
+
+  it("keeps the more advanced status whichever side carries it", () => {
+    expect(mergeQueuedMessage(delivered, consumed).status).toBe("consumed");
+    expect(mergeQueuedMessage(consumed, delivered).status).toBe("consumed");
+  });
+
+  it("takes the incoming status when both are equally advanced", () => {
+    const queued = { ...delivered, status: "queued" as const, delivered_at: null };
+    expect(mergeQueuedMessage(queued, delivered).status).toBe("delivered");
+    expect(mergeQueuedMessage(delivered, delivered).status).toBe("delivered");
   });
 });
