@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/iterion-cloud/iterion/internal/docsguard"
 )
 
 // Diagnostic codes (Cnnn) are scattered string-literal consts across the ir
@@ -15,10 +17,12 @@ import (
 // in compiler output that mapped to two unrelated checks) and let
 // docs/references/diagnostics.md drift 25 codes behind the implementation.
 //
-// These two tests are the durable guards for both failure classes:
+// These tests are the durable guards for both failure classes, and for the
+// reference's own shape:
 //   - TestDiagCodesAreUnique — no code string is bound to two different consts.
 //   - TestDiagCodesAreDocumented — every defined code appears in the reference.
 //   - TestDiagRowsAreDefinedOnce — no code heads two rows in the reference.
+//   - TestDiagRowsHoldTheTablesShape — every row of the reference is a row.
 //
 // They scan source rather than reflect because Go consts are not enumerable at
 // runtime. The scan deliberately reads the package's own *.go files (relative
@@ -121,6 +125,34 @@ func TestDiagCodesAreDocumented(t *testing.T) {
 		t.Errorf("%d diagnostic code(s) defined in source but undocumented in docs/references/diagnostics.md: %s\n"+
 			"add a row for each (severity + one-line check) so the predictability surface stays accurate",
 			len(missing), strings.Join(missing, ", "))
+	}
+}
+
+// TestDiagRowsHoldTheTablesShape fails when a row of the reference catalogue
+// is not a row of its table. This is the regression guard for a class the
+// three tests above read straight through: from #3596 to #4690 the C307 row
+// sat on C357's line behind a `||`, and until the same ticket the C158 row
+// carried two pipes no backslash escaped, each splitting a cell — GitHub
+// rendered the row without its Fix. TestDiagCodesAreDocumented found the
+// text wherever it stood; TestDiagRowsAreDefinedOnce anchors a row's head at
+// the start of its line, so a second row hidden there was invisible to it —
+// a stale duplicate, the defect it exists for, can hide the same way. The
+// reference is hand-maintained, and an edit that misses a newline, or an
+// escape, is the cheapest defect to write into it.
+//
+// The reading is internal/docsguard's — a table read the way GitHub renders
+// it, on the lines internal/mdcode says are neither code nor front matter —
+// pinned there on built pages; here it is asked one question of the real
+// page.
+func TestDiagRowsHoldTheTablesShape(t *testing.T) {
+	const docPath = "../../../docs/references/diagnostics.md"
+	data, err := os.ReadFile(docPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", docPath, err)
+	}
+	rows := docsguard.Rows{Head: regexp.MustCompile(`^\| \*\*C[0-9]{3}\*\* \|`)}
+	for _, problem := range docsguard.TableShapeProblems(string(data), rows) {
+		t.Error(problem + "\nthe reference is hand-maintained: one row per line, five cells each — code, severity, description, cause, fix")
 	}
 }
 
