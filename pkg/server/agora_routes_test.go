@@ -827,6 +827,37 @@ func TestAgoraRefusedRenewalLeavesTheDeviceMemoryAndMongo(t *testing.T) {
 	}
 }
 
+// A store that fails once a new device is written leaves no device whose token
+// nobody was shown.
+func TestAgoraFailedExchangeLeavesNoDeviceMemoryAndMongo(t *testing.T) {
+	backends := newAgoraBackends(t)
+	broken := errors.New("the store is down")
+	for name, failing := range map[string]func(*agoraFixture){
+		"the answer to the write is lost": func(f *agoraFixture) { f.devices.lost.Store(&broken) },
+		"the read that follows fails": func(f *agoraFixture) {
+			run := func() { f.devices.fail.Store(&broken) }
+			f.devices.after.Store(&run)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			backends.each(t, func(t *testing.T, f *agoraFixture) {
+				pending := f.approve("")
+				failing(f)
+				w := f.redeem(pending)
+				f.devices.fail.Store(nil)
+				if w.Code < http.StatusInternalServerError || strings.Contains(w.Body.String(), devicetoken.TokenPrefix) {
+					t.Fatalf("the exchange answered %d: %s", w.Code, w.Body)
+				}
+				rows, err := f.devices.ListByUser(t.Context(), f.member.User.ID)
+				agoraCheck(t, err)
+				if len(rows) != 0 {
+					t.Fatalf("a device nobody has seen is left: %+v", rows)
+				}
+			})
+		})
+	}
+}
+
 // Every exchange, of a new device and of a renewal, with up to two events
 // between its steps. Whatever the order: a token that was shown works until
 // something ends the device or a later approval replaces it, nothing that was
@@ -841,21 +872,27 @@ func TestAgoraExchangeInEveryOrder(t *testing.T) {
 	}
 	// One history: the device, once there is one, an approval given before the
 	// one that is followed, the tokens in the order they were shown, whether
-	// something ended the device, and whether the approval that is followed no
-	// longer counts.
+	// something ended the device, whether the approval that is followed no
+	// longer counts, and what tells how another exchange must answer.
 	var (
-		device      string
-		earlier     *agoraPending
-		shown       []string
-		ended, void bool
-		hangUp      context.CancelFunc
+		title          string
+		device         string
+		earlier        *agoraPending
+		replaces       string
+		shown          []string
+		ended, void    bool
+		off, signedOut bool
+		hangUp         context.CancelFunc
 	)
-	exchange := func(p agoraPending) bool {
+	exchange := func(p agoraPending, want bool) {
 		w := f.redeem(p)
-		if w.Code == http.StatusCreated {
-			shown, void = append(shown, agoraDecode[agoraExchangeView](t, w, http.StatusCreated).Token), true
+		if (w.Code == http.StatusCreated) != want {
+			t.Errorf("%s: another exchange answered %d %q", title, w.Code, agoraErrorCode(w))
 		}
-		return w.Code == http.StatusCreated
+		if w.Code == http.StatusCreated {
+			shown = append(shown, agoraDecode[agoraExchangeView](t, w, http.StatusCreated).Token)
+		}
+		void = void || want
 	}
 	// find names a new device as its owner's page does.
 	find := func() bool {
@@ -866,26 +903,34 @@ func TestAgoraExchangeInEveryOrder(t *testing.T) {
 		}
 		return device != ""
 	}
-	renew := func() bool {
+	renew := func() {
 		if !find() {
-			return false
+			return
 		}
 		verifier, challenge := agoraPair()
 		w := f.call(f.member.AccessToken, "POST", agoraDevicesPath, f.approval(challenge, device))
-		return w.Code == http.StatusCreated && exchange(agoraPending{agoraDecode[agoraApprovalView](t, w, http.StatusCreated).Code, verifier})
+		if want := !ended && !off; (w.Code == http.StatusCreated) != want {
+			t.Errorf("%s: another approval answered %d %q", title, w.Code, agoraErrorCode(w))
+		}
+		if w.Code == http.StatusCreated {
+			exchange(agoraPending{agoraDecode[agoraApprovalView](t, w, http.StatusCreated).Code, verifier}, true)
+		}
 	}
 	// end says that the devices there are, and every approval, count no more.
 	end := func() { ended, void = ended || find(), true }
+	// again signs the person in once the sessions of before are over.
+	again := func() { f.member, signedOut = f.login(f.memberEmail), true }
 	type event struct {
 		name string
 		run  func()
 	}
 	const away = "out of the organisation for a while"
 	events := []event{
-		{"approved and renewed", func() { renew() }},
+		{"approved and renewed", renew},
 		{"renewed by an earlier approval", func() {
 			if earlier != nil {
-				exchange(*earlier)
+				d, _ := f.row(device)
+				exchange(*earlier, !ended && !off && !signedOut && d.TokenHash == replaces)
 				earlier = nil
 			}
 		}},
@@ -897,7 +942,8 @@ func TestAgoraExchangeInEveryOrder(t *testing.T) {
 		}},
 		{"signed out of one session", func() {
 			refresh := f.member.RefreshToken
-			f.member, void = f.login(f.memberEmail), true
+			again()
+			void = true
 			send("", "POST", "/api/auth/logout", "", func(r *http.Request) {
 				for _, name := range []string{refreshCookieName, hostCookiePrefix + refreshCookieName} {
 					r.AddCookie(&http.Cookie{Name: name, Value: refresh})
@@ -907,34 +953,36 @@ func TestAgoraExchangeInEveryOrder(t *testing.T) {
 		{"signed out everywhere", func() {
 			end()
 			send(f.member.AccessToken, "POST", "/api/me/sessions/revoke-all", "")
-			f.member = f.login(f.memberEmail)
+			again()
 		}},
 		{"disabled for a while", func() {
 			end()
 			send(f.admin.AccessToken, "PATCH", member, `{"status":"disabled"}`)
 			send(f.admin.AccessToken, "PATCH", member, `{"status":"active"}`)
-			f.member = f.login(f.memberEmail)
+			again()
 		}},
 		{away, func() {
 			end()
 			send(f.admin.AccessToken, "DELETE", "/api/orgs/"+f.org+"/members/"+f.member.User.ID, "")
 			seedOrgRow(t, f.s, f.member.User.ID, f.org, identity.OrgRoleMember)
 		}},
-		{"Agora turned off", func() { f.openOrg(false); void = true }},
+		{"Agora turned off", func() { f.openOrg(false); off, void = true, true }},
 		{"the client hung up", func() { hangUp(); void = true }},
 	}
 	const approved, before, after = 0, 1, 2
 	works := func(token string) bool { return f.call(token, "GET", agoraVersions, "").Code == http.StatusOK }
 
 	history := func(name string, renewal bool, at map[int]event) {
-		device, earlier, shown, ended, void = "", nil, nil, false, false
+		title, device, earlier, shown = name, "", nil, nil
+		ended, void, off, signedOut = false, false, false, false
 		_, err := f.devices.DeleteByUser(t.Context(), f.member.User.ID)
 		agoraCheck(t, err)
 		if renewal {
 			first := f.grant()
 			device, shown = first.Device, []string{first.Token}
+			d, _ := f.row(device)
 			p := f.approve(device)
-			earlier = &p
+			earlier, replaces = &p, d.TokenHash
 		}
 		pending := f.approve(device)
 		var ctx context.Context
@@ -955,6 +1003,7 @@ func TestAgoraExchangeInEveryOrder(t *testing.T) {
 		f.devices.before.Store(nil)
 		f.devices.after.Store(nil)
 		f.openOrg(true)
+		off = false
 		// Someone who leaves the organisation and is back between the check and
 		// the write of a new device leaves no trace of it: the membership has no
 		// identifier of its own yet (#4729).
@@ -993,10 +1042,9 @@ func TestAgoraExchangeInEveryOrder(t *testing.T) {
 				t.Errorf("%s: token %d of %d works: %v", name, i+1, len(shown), !want)
 			}
 		}
-		if device != "" {
-			if _, left := f.row(device); left && renew() == ended {
-				t.Errorf("%s: renewed afterwards: %v", name, !ended)
-			}
+		// What nothing ended can be renewed, and what ended cannot.
+		if _, left := f.row(device); left {
+			renew()
 		}
 	}
 

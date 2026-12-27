@@ -127,11 +127,12 @@ func (b agoraBackends) each(t *testing.T, run func(*testing.T, *agoraFixture)) {
 	}
 }
 
-// agoraDevicesHook puts a scenario inside a store call.
+// agoraDevicesHook puts a scenario inside a store call, fails the calls, or
+// loses the answer to one write that was made.
 type agoraDevicesHook struct {
 	devicetoken.Store
 	before, after atomic.Pointer[func()]
-	fail          atomic.Pointer[error]
+	fail, lost    atomic.Pointer[error]
 }
 
 func (h *agoraDevicesHook) call(ctx context.Context, write func() error) error {
@@ -144,6 +145,9 @@ func (h *agoraDevicesHook) call(ctx context.Context, write func() error) error {
 	err := write()
 	if f := h.after.Swap(nil); f != nil {
 		(*f)()
+	}
+	if e := h.lost.Swap(nil); e != nil {
+		return *e
 	}
 	return err
 }

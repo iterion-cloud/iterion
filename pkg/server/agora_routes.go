@@ -489,9 +489,11 @@ var errAgoraCode = errors.New("this code is unknown, expired or already used: st
 // the row is written, on the row as it is then: a "sign out everywhere", a
 // disable or a removal from the organisation that ran in between may have
 // revoked the account's devices without seeing this one, and the owner may
-// have revoked it. After a refusal, or a check that did not complete, nobody
-// is shown the token, and a new device goes. Of two approvals of one renewal,
-// the first exchanged gives a token.
+// have revoked it. After a refusal, a write whose answer is an error, or a
+// check that did not complete, nobody is shown the token, and a new device
+// goes. Whatever ends the device after that second look ends it as on any
+// other day: its token is refused at its next use. Of two approvals of one
+// renewal, the first exchanged gives a token.
 func (s *Server) handleExchangeAgoraCode(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	var req agoraExchangeReq
@@ -533,19 +535,17 @@ func (s *Server) handleExchangeAgoraCode(w http.ResponseWriter, r *http.Request)
 	} else {
 		err = s.agoraDevices.Create(r.Context(), d)
 	}
-	if err != nil {
-		s.agoraExchangeError(w, r, err)
-		return
-	}
-	d, err = s.agoraDevices.GetByTokenHash(r.Context(), hash)
-	if errors.Is(err, devicetoken.ErrNotFound) {
-		err = errAgoraCode
-	} else if err == nil {
-		err = s.agoraApprovalStands(r.Context(), g, d)
+	if err == nil {
+		d, err = s.agoraDevices.GetByTokenHash(r.Context(), hash)
+		if errors.Is(err, devicetoken.ErrNotFound) {
+			err = errAgoraCode
+		} else if err == nil {
+			err = s.agoraApprovalStands(r.Context(), g, d)
+		}
 	}
 	if err != nil {
 		if rerr := s.discardAgoraDevice(r.Context(), g, hash); rerr != nil {
-			err = fmt.Errorf("discard the device %s whose approval no longer stands: %w (refusal: %v)", g.DeviceID, rerr, err)
+			err = fmt.Errorf("discard the device %s whose token nobody was shown: %w (refusal: %v)", g.DeviceID, rerr, err)
 		}
 		s.agoraExchangeError(w, r, err)
 		return
@@ -560,7 +560,8 @@ func (s *Server) handleExchangeAgoraCode(w http.ResponseWriter, r *http.Request)
 // must not outlive an erasure that ran meanwhile. A renewed one stays as it
 // is. Its row was there all along for whatever ends the account's access, and
 // what refused this approval may leave the device alone: its owner renews it
-// again.
+// again. If the store fails here too, the new device stays on its owner's
+// page, with a token nobody holds.
 func (s *Server) discardAgoraDevice(ctx context.Context, g devicetoken.Grant, tokenHash string) error {
 	if g.Renews() {
 		return nil

@@ -1348,7 +1348,7 @@ opens `/api/agora/` and nothing else. The browser sees a one-time code, never
 the token. A code shown on screen is for the client that asked for it: tell
 your members to give it to nobody.
 
-A token lives `ITERION_AGORA_TOKEN_MAX_TTL` from its approval (chart:
+A token lives `ITERION_AGORA_TOKEN_MAX_TTL` from its issuance (chart:
 `config.agora.tokenMaxTtl`; `2160h` = 90 days unset, `none` for no limit, an
 invalid value refuses startup). It is read at every use, so lowering it ends
 the older tokens at once. Renewing takes a new approval, and keeps the device.

@@ -253,7 +253,7 @@ mint is clamped to the ceiling
 every use refuses a token older than the ceiling from its `created_at`, those
 minted before the ceiling was set included
 ([pkg/pat/pat.go:Token.Usable](../pkg/pat/pat.go)). Agora device tokens live
-`ITERION_AGORA_TOKEN_MAX_TTL` from the approval that gave them, read the same
+`ITERION_AGORA_TOKEN_MAX_TTL` from their issuance, read the same
 way: `2160h` unset, `none` for no limit, checked at every use.
 
 ## The sealing model
