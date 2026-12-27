@@ -112,9 +112,12 @@ func LaunchCompletionOf(ctx context.Context, p *RunLaunchPreimage, prior *Run, n
 	// delivery published at or after it (ClaimQueuedRunIfAttempt), and
 	// prior's rollback ends the run only at prior's marker
 	// (FailRunAtLaunchIfAttempt), compared at the millisecond a store such as
-	// Mongo keeps. Minted on this replica's clock, which may read prior's
-	// millisecond or an instant before it, it takes the floor.
-	queued := NextQueuedAt(now, prior.QueuedAt)
+	// Mongo keeps. It is minted strictly after now (RetiringQueuedAt): a
+	// delivery prior's attempt published up to now, floored to the
+	// millisecond after prior's marker or not, is older than it; and on this
+	// replica's clock, which may read prior's millisecond or an instant
+	// before it, it still takes the floor after prior's millisecond.
+	queued := RetiringQueuedAt(now, prior.QueuedAt)
 	submitted := queued
 	completed.UpdatedAt, completed.QueuedAt, completed.SubmissionAttemptAt = now, &queued, &submitted
 	var park *CapacityPark

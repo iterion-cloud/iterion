@@ -101,3 +101,50 @@ func TestPublishAt_neverInsideTheInstantItFollows(t *testing.T) {
 		t.Fatalf("PublishAt = %v, want it strictly after the instant it follows (%v)", got, future)
 	}
 }
+
+// TestRetiringQueuedAt_retiresEveryEarlierPublicationAndNotItsOwn: a
+// completion's marker is strictly later than every delivery the earlier
+// attempt published up to the completion's now — the one PublishAt floored
+// to the millisecond after that attempt's marker, and one stamped earlier
+// in the completion's own millisecond — while the completion's own
+// delivery, published after it, stays at or after it. Two shapes are the
+// ones a NextQueuedAt(now, prior) mint lost: a tie on the floored
+// millisecond, and a truncation below a publication of the same
+// millisecond.
+func TestRetiringQueuedAt_retiresEveryEarlierPublicationAndNotItsOwn(t *testing.T) {
+	base := time.Date(2026, 12, 27, 21, 0, 0, 0, time.UTC)
+	check := func(t *testing.T, prior, published, now time.Time) {
+		t.Helper()
+		m := RetiringQueuedAt(now, &prior)
+		if !m.Equal(QueuedFlipAt(m)) {
+			t.Fatalf("marker %v is not at the millisecond every store keeps", m)
+		}
+		if !m.After(prior.Truncate(time.Millisecond).Add(time.Millisecond - 1)) {
+			t.Fatalf("marker %v sits in or before the millisecond of the marker it replaces (%v)", m, prior)
+		}
+		if !m.After(published) {
+			t.Fatalf("marker %v does not retire the earlier attempt's delivery published at %v (prior marker %v, now %v)", m, published, prior, now)
+		}
+		own := PublishAt(now, m)
+		if own.Before(m) {
+			t.Fatalf("the completion's own delivery (%v) is published before its marker (%v): it could never claim the run", own, m)
+		}
+	}
+	prior := base.Add(100 * time.Millisecond)
+	t.Run("tie on the floored millisecond", func(t *testing.T) {
+		published := PublishAt(prior.Add(300*time.Microsecond), prior) // floored to .101
+		check(t, prior, published, published.Add(400*time.Microsecond))
+	})
+	t.Run("an earlier publication of the same millisecond", func(t *testing.T) {
+		published := base.Add(105*time.Millisecond + 300*time.Microsecond)
+		check(t, prior, published, published.Add(400*time.Microsecond))
+	})
+	t.Run("every microsecond offset", func(t *testing.T) {
+		for pub := 0; pub < 3000; pub += 37 {
+			for gap := 0; gap < 2000; gap += 53 {
+				p := PublishAt(prior.Add(time.Duration(pub)*time.Microsecond), prior)
+				check(t, prior, p, p.Add(time.Duration(gap)*time.Microsecond))
+			}
+		}
+	})
+}

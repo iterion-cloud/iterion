@@ -502,6 +502,19 @@ func NextQueuedAt(at time.Time, prior *time.Time) time.Time {
 	return m
 }
 
+// RetiringQueuedAt is the marker a completion of an earlier attempt's run
+// takes: the first millisecond strictly after now, and never at or before
+// the millisecond prior occupies (NextQueuedAt). Every delivery published
+// up to now — the earlier attempt's included, which PublishAt may have
+// floored to the millisecond after prior's — is then strictly older than
+// the marker at the precision every store keeps, so it is retired
+// (queue.Superseded, ClaimQueuedRunIfAttempt). The completion's own
+// delivery is published after it: PublishAt never stamps a publication
+// inside its marker's millisecond.
+func RetiringQueuedAt(now time.Time, prior *time.Time) time.Time {
+	return NextQueuedAt(QueuedFlipAt(now).Add(time.Millisecond), prior)
+}
+
 // MatchesExactQueuedAt tests an optional exact attempt fence. The precision
 // check keeps sub-millisecond inputs from matching only on Mongo.
 func MatchesExactQueuedAt(stored *time.Time, exact time.Time) bool {

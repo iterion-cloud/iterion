@@ -4329,10 +4329,12 @@ func (p *Publisher) SubmitLaunch(ctx context.Context, runID string, spec runview
 	}
 	if prior != nil {
 		// Completing: the same row at the version read, created when it was,
-		// queued now. Every completion queues under the next marker after the
-		// first attempt's (store.NextQueuedAt), never in a millisecond that
-		// attempt's marker occupies, whatever the minting clock reads: Mongo
-		// keeps the millisecond. A legacy completion's whole-document save
+		// queued now. Every completion queues strictly after now and after
+		// the first attempt's marker (store.RetiringQueuedAt), never in a
+		// millisecond that attempt's marker occupies, whatever the minting
+		// clock reads: Mongo keeps the millisecond, and a first publication
+		// floored to the millisecond after that marker (store.PublishAt) is
+		// older than it all the same. A legacy completion's whole-document save
 		// writes the marker minted here; an Exact completion's is the store's
 		// own mint, on the same floor (store.LaunchCompletionOf). The new
 		// queued_at is what retires the first attempt: a runner claims a
@@ -4343,7 +4345,7 @@ func (p *Publisher) SubmitLaunch(ctx context.Context, runID string, spec runview
 		// The attempt is the submission's, as for a birth.
 		r.CASVersion = prior.run.CASVersion
 		r.CreatedAt = prior.run.CreatedAt
-		queued := store.NextQueuedAt(now, prior.run.QueuedAt)
+		queued := store.RetiringQueuedAt(now, prior.run.QueuedAt)
 		attempt := queued
 		r.QueuedAt, r.SubmissionAttemptAt = &queued, &attempt
 	}
