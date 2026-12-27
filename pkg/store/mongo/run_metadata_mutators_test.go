@@ -99,6 +99,9 @@ func TestRunMetadataPublicMutatorsRefuseFuture(t *testing.T) {
 		{"revert-flip", store.RunStatusQueued, false, func(c context.Context, id string) error {
 			return changed(s.RevertQueuedFlip(c, id, store.QueuedFlip{At: at, Prior: store.QueuedFlipPrior{Status: store.RunStatusFailedResumable}}, "failed"))
 		}},
+		{"fail-launch-attempt", store.RunStatusQueued, false, func(c context.Context, id string) error {
+			return changed(s.FailLaunchAttempt(c, id, at, "failed", []store.RunStatus{store.RunStatusQueued}))
+		}},
 		{"fail-queued", store.RunStatusQueued, false, func(c context.Context, id string) error {
 			return changed(s.FailQueuedRunIfAttempt(c, id, "failed", at, store.RunOutcomeMeta{}))
 		}},

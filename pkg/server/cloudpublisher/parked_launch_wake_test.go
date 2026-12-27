@@ -50,7 +50,7 @@ func (w parkedLaunchWake) observe(t *testing.T, id string) (context.Context, *st
 // frees the slot: the holder's launch is persisted queued, a second launch
 // arrives while the holder is publishing and the full key parks it, then the
 // holder's publication fails and its rollback ends the holder
-// (store.FailRunAtLaunchIf) and gives its slot back.
+// (store.FailRunAtLaunchIfAttempt) and gives its slot back.
 func (w parkedLaunchWake) parkBehindAHolder(t *testing.T, p *Publisher) {
 	t.Helper()
 	var parked runview.LaunchSubmission

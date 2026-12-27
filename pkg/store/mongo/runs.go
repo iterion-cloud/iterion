@@ -2255,10 +2255,38 @@ func (s *Store) RevertQueuedFlip(ctx context.Context, id string, flip store.Queu
 	field("workflow_source", prior.WorkflowSource, prior.WorkflowSource == "")
 	field("workflow_sources", prior.WorkflowSources, len(prior.WorkflowSources) == 0)
 	field("workflow_hash", prior.WorkflowHash, prior.WorkflowHash == "")
-	filter := notDeleted(withTenantFilter(ctx, bson.M{"_id": id, "status": store.RunStatusQueued, "queued_at": flip.At}))
+	filter := notDeleted(withTenantFilter(ctx, queuedAttemptFilter(id, store.RunStatusQueued, flip.At)))
 	res, err := s.updateRunMetadata(ctx, id, filter, bson.M{"$set": set, "$unset": unset, "$inc": bson.M{"version": 1}})
 	if err != nil {
 		return false, fmt.Errorf("store/mongo: revert queued run %s: %w", id, err)
+	}
+	return res.MatchedCount > 0, nil
+}
+
+// queuedAttemptFilter matches run id in status while its queued_at is at, the
+// marker of the attempt that queued it: the identity a flip's revert and a
+// launch attempt's failure both match.
+func queuedAttemptFilter(id string, status any, at time.Time) bson.M {
+	return bson.M{"_id": id, "status": status, "queued_at": at}
+}
+
+var _ store.LaunchAttemptFailer = (*Store)(nil)
+
+// FailLaunchAttempt ends a launch's attempt, while the run is still that
+// attempt's — see store.LaunchAttemptFailer. The status, the marker and the
+// transition land in one update.
+func (s *Store) FailLaunchAttempt(ctx context.Context, id string, queuedAt time.Time, runErr string, from []store.RunStatus) (bool, error) {
+	if queuedAt.IsZero() {
+		return false, fmt.Errorf("store/mongo: fail the launch attempt of run %s without its queued_at marker", id)
+	}
+	if len(from) == 0 {
+		return false, fmt.Errorf("store/mongo: fail the launch attempt of run %s: empty expectedFrom", id)
+	}
+	pipeline := statusTransitionPipeline(statusTransitionSet(store.RunStatusFailed, runErr, store.RunOutcomeMeta{Code: store.FailureLaunchFailed}, time.Now().UTC()))
+	filter := notDeleted(withTenantFilter(ctx, queuedAttemptFilter(id, bson.M{"$in": from}, queuedAt)))
+	res, err := s.updateRunMetadata(ctx, id, filter, versionRunUpdate(pipeline))
+	if err != nil {
+		return false, fmt.Errorf("store/mongo: fail the launch attempt of run %s: %w", id, err)
 	}
 	return res.MatchedCount > 0, nil
 }
