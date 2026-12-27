@@ -39,14 +39,14 @@ The operator chose the first.
 
 ### 1. One constructor makes a latched refusal
 
-`runState.refuse` (`pkg/runtime/spend_refusal.go`) is the only constructor of a latched refusal. It builds a `RuntimeError` with code `SPEND_REFUSED`, naming what was refused, with the sentinel `errSpendRefused` in its chain. It has two doors:
+`runState.refuse` (`pkg/runtime/spend_refusal.go`) is the only constructor of a latched refusal. It builds a `RuntimeError` with code `SPEND_REFUSED`, naming what was refused, with the sentinel `errSpendRefused` in its chain. Three paths select the remedy before the latch copies the refusal.
 
 - **`refuseSpend`**, for every booking that refuses:
   - the extraction of a node's declared figure;
   - the run budget's sum guard;
   - the accounting carrier's book and reconcile;
-  - the execution collector's readings;
-  - a subbot child's `SPEND_REFUSED`, latched as its node's (§6).
+  - the execution collector's readings.
+- **`runSubbotNode`**, for a child's `SPEND_REFUSED`, latched as its node's (§6).
 - **`refuseCheckpointSpend`**, for a counter a resumed checkpoint holds (§7).
 
 One writer relabels without constructing: `restoreKeepsRefusal` keeps the code of an end that already carries the sentinel (§4).
@@ -115,6 +115,8 @@ An in-process child that ends `SPEND_REFUSED` latches the refusal on its parent'
 
 So a parent's `best_effort` join cannot tolerate a child's refused spend.
 
+The parent keeps its binding to the refused child. Resuming the parent alone reattaches that child and fails again. The parent's remedy names the direct child to resume first, both on launch and on reattachment. Rewinding the parent onto the subbot node, or onto the router inside a fan-out, releases the binding. The reattachment message drops the child's own remedy so the parent records just one (#4745).
+
 ### 7. A resumed checkpoint is refused once
 
 A checkpoint carries no latch. A spend counter in it that no booking could have written was booked by an earlier engine. The resume refuses that counter when it restores it (`restoreBudgetAccounting`):
@@ -161,4 +163,4 @@ The budget preflight reads the counters the same way. It judges no cap on a chec
   - `recordResumeStop` reads no latch: a drain or a deadline that reaches a resume just after its claim records `INTERRUPTED` or `TIMEOUT` over a latched refusal (#4713).
   - An exact approval's failed checks go through the run's writer, which reads the latch, instead of the claim's writer `failClaimedApproval` (#4713).
   - The carrier's resume (#4578) ends as §7 says, pinned by `correction_checkpoint_spend_refusal_test.go`: the refusal once at its first transition, through the grant-fenced writer, the counter held as 0, the next resume going on.
-  - A re-driven parent re-attaching a refused child (#4577).
+  - A re-driven parent re-attaches a refused child (#4577). `pkg/runview/subbot_spend_refused_test.go` checks which child the parent names at launch and on each reattachment (#4745).

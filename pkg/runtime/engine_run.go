@@ -223,7 +223,7 @@ func (e *Engine) runPreparedEntry(ctx context.Context, runID string, inputs map[
 	}
 
 	if err := e.prepareCorrectionAccounting(ctx, run); err != nil {
-		return e.recordStoppedSetup(ctx, runID, "correction accounting", err)
+		return e.recordSetupFailure(ctx, runID, "correction accounting", err)
 	}
 	if e.correctionProtocolCapable() {
 		if err := e.failSpentBudgetBeforeResume(ctx, run); err != nil {
@@ -391,7 +391,7 @@ func (e *Engine) runPreparedEntry(ctx context.Context, runID string, inputs map[
 	}
 
 	if err := e.prepareCorrectionAccounting(ctx, run); err != nil {
-		return e.recordStoppedSetup(ctx, runID, "correction accounting", err)
+		return e.recordSetupFailure(ctx, runID, "correction accounting", err)
 	}
 	rs, initErr := e.runInitState(ctx, run, inputs)
 	if initErr != nil {
@@ -1470,11 +1470,7 @@ func (e *Engine) runInitState(ctx context.Context, run *store.Run, inputs map[st
 	e.runScratchOwner = e.resolveRunScratchOwner(ctx, runID, e.parentRunID)
 	rs, err := e.startRunState(ctx, run, inputs)
 	if err != nil {
-		if errors.Is(err, ErrExactValueRefused) {
-			st, stCode, ferr := e.markFailedBestEffort(ctx, runID, "read the run's vars", err)
-			return nil, setupErrFrom(st, stCode, ferr)
-		}
-		return nil, e.recordStoppedSetup(ctx, runID, "read the run's vars", err)
+		return nil, e.recordSetupFailure(ctx, runID, "read the run's vars", err)
 	}
 	rs.codemodeState = e.bindCodemodeState(ctx, run)
 	rs.attachments = e.loadAttachmentInfos(ctx, runID)

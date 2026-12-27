@@ -232,7 +232,22 @@ func launchSpendRefusedTree(t *testing.T) spendRefusedTree {
 	if parent.SubbotChildren["run_child"] != tree.childID {
 		t.Fatalf("scenario broken: the parent does not bind its refused child after the first execution: %v", parent.SubbotChildren)
 	}
+	requireChildRemedy(t, parent, tree.childID)
 	return tree
+}
+
+// The parent's record must tell the operator which child to resume in its
+// own remedy, even when the earlier text already mentions a kept child.
+func requireChildRemedy(t *testing.T, parent *store.Run, childID string) {
+	t.Helper()
+	_, hint, ok := strings.Cut(parent.Error, store.RunErrorHintSeparator)
+	if !ok || strings.Contains(hint, store.RunErrorHintSeparator) ||
+		!strings.Contains(hint, "resume child run "+childID+" first") ||
+		!strings.Contains(hint, "rewind the parent onto its subbot node") ||
+		!strings.Contains(hint, "or inside a fan-out onto its router") ||
+		strings.Contains(hint, "then resume the run by hand") {
+		t.Errorf("want one parent remedy naming child %s and how to release it, got %q", childID, parent.Error)
+	}
 }
 
 // resumeParent re-drives the parent from its persisted state and waits for
@@ -318,12 +333,7 @@ func TestAReDrivenParentReattachesItsSpendRefusedChild(t *testing.T) {
 			if parent.Status != store.RunStatusFailedResumable || parent.FailureCode != store.FailureSpendRefused {
 				t.Errorf("REFUSAL_NOT_LATCHED: the parent ended %s (%s): %q; want failed_resumable (SPEND_REFUSED)", parent.Status, parent.FailureCode, parent.Error)
 			}
-			if !strings.Contains(parent.Error, "resume child run "+tree.childID+" first") {
-				t.Errorf("the parent's failure does not name the child to resume first: %q", parent.Error)
-			}
-			if n := strings.Count(parent.Error, store.RunErrorHintSeparator); n != 1 {
-				t.Errorf("the parent's failure carries %d remedies, want its own alone: %q", n, parent.Error)
-			}
+			requireChildRemedy(t, parent, tree.childID)
 			if parent.SubbotChildren["run_child"] != tree.childID {
 				t.Errorf("the refused child's binding is lost: %v", parent.SubbotChildren)
 			}
@@ -446,15 +456,16 @@ func TestANestedSpendRefusalNamesTheDirectChildFirst(t *testing.T) {
 		t.Fatalf("scenario broken: the middle run binds no child: %v", mid.SubbotChildren)
 	}
 
+	requireChildRemedy(t, top, midID)
+	requireChildRemedy(t, mid, grandID)
+
 	rm, err := svc.Resume(ctx, ResumeSpec{RunID: midID, FilePath: mid.FilePath})
 	if err != nil {
 		t.Fatalf("resume the middle run: %v", err)
 	}
 	awaitRunCompletion(t, rm.Done, "the resumed middle run did not end")
 	mid = requireRunEnded(t, svc, midID, store.RunStatusFailedResumable, store.FailureSpendRefused)
-	if !strings.Contains(mid.Error, "resume child run "+grandID+" first") {
-		t.Errorf("the middle run's failure does not name its refused child %s first: %q", grandID, mid.Error)
-	}
+	requireChildRemedy(t, mid, grandID)
 
 	rt, err := svc.Resume(ctx, ResumeSpec{RunID: res.RunID, FilePath: topPath})
 	if err != nil {
@@ -465,9 +476,7 @@ func TestANestedSpendRefusalNamesTheDirectChildFirst(t *testing.T) {
 	if n := utf8.RuneCountInString(top.Error); n <= runsListErrorRunes {
 		t.Fatalf("scenario broken: the top's failure is %d runes, within the runs list's %d-rune bound: %q", n, runsListErrorRunes, top.Error)
 	}
-	if n := strings.Count(top.Error, store.RunErrorHintSeparator); n != 1 {
-		t.Errorf("the top's failure carries %d remedies, want its own alone: %q", n, top.Error)
-	}
+	requireChildRemedy(t, top, midID)
 	midClause := "resume child run " + midID + " first"
 	if i, j := strings.Index(top.Error, midClause), strings.Index(top.Error, "resume child run "+grandID+" first"); i < 0 || j < 0 || i > j {
 		t.Errorf("the top's failure does not name its direct child %s ahead of the grandchild %s: %q", midID, grandID, top.Error)
@@ -604,7 +613,7 @@ func TestAFanOutParentNamesItsRouterToReleaseARefusedChild(t *testing.T) {
 				t.Fatalf("Launch: %v", err)
 			}
 			awaitRunCompletion(t, res.Done, "the fan-out parent did not end after a child refused a spend")
-			requireRunEnded(t, svc, res.RunID, store.RunStatusFailedResumable, store.FailureSpendRefused)
+			first := requireRunEnded(t, svc, res.RunID, store.RunStatusFailedResumable, store.FailureSpendRefused)
 			tree := spendRefusedTree{svc: svc, parentPath: parentPath, parentID: res.RunID}
 			for _, id := range childRunsOf(t, svc, res.RunID) {
 				r, err := svc.store.LoadRun(ctx, id)
@@ -618,11 +627,10 @@ func TestAFanOutParentNamesItsRouterToReleaseARefusedChild(t *testing.T) {
 			if tree.childID == "" {
 				t.Fatalf("scenario broken: no child refused its spend: %v", childRunsOf(t, svc, res.RunID))
 			}
+			requireChildRemedy(t, first, tree.childID)
 			tree.resumeParent(t)
 			parent := requireRunEnded(t, svc, res.RunID, store.RunStatusFailedResumable, store.FailureSpendRefused)
-			if !strings.Contains(parent.Error, "resume child run "+tree.childID+" first") || !strings.Contains(parent.Error, "or inside a fan-out onto its router") {
-				t.Errorf("ROUTER_REWIND_UNNAMED: the re-driven parent's failure does not name the rewind onto the fan-out's router: %q", parent.Error)
-			}
+			requireChildRemedy(t, parent, tree.childID)
 			rw, err := svc.Rewind(ctx, RewindSpec{RunID: res.RunID, NodeID: "dispatch"})
 			if err != nil {
 				t.Fatalf("rewind the parent onto its fan-out router: %v", err)
