@@ -1469,6 +1469,9 @@ func (e *Engine) resumeFromPauseWithHostInputs(ctx context.Context, r *store.Run
 		return rbErr
 	}
 	defer sandboxCleanup()
+	// The run state — the refusal latch its restore may have set — travels
+	// with what this arm returns (carryRunState).
+	defer func() { resultErr = carryRunState(rs, humanNodeID, resultErr) }()
 
 	// Pin the resume ctx onto runState now. execLoop also does this, but the
 	// delegate-pause branch below (cp.BackendName != "") calls reInvokeBackend
@@ -1514,15 +1517,19 @@ func (e *Engine) resumeFromPauseWithHostInputs(ctx context.Context, r *store.Run
 		}
 		resumeCtx := ctx
 		if exactClaim != nil {
+			// The run holds this attempt's approval claim: a check the
+			// approval fails ends the run through the claim's own writer
+			// (failClaimedApproval), which records it only while the claim is
+			// still this attempt's, and releases it.
 			answer, _ := answers[delegate.AskUserQuestionKey].(string)
 			allow, always := permission.ParseExactApprovalAnswer(answer)
 			if allow && answers[permission.ApprovalInteractionKey] != exactClaim.InteractionID {
-				return e.failRunWithCheckpoint(rs, humanNodeID, "approval does not match the pending interaction")
+				return e.failClaimedApproval(rs, humanNodeID, *exactClaim, errors.New("approval does not match the pending interaction"))
 			}
 			if allow && !always {
 				tool, _, _, valid := permission.ParseMarker(ni.Questions[permission.InteractionMarkerKey])
 				if !valid {
-					return e.failRunWithCheckpoint(rs, humanNodeID, "exact approval has no valid permission marker")
+					return e.failClaimedApproval(rs, humanNodeID, *exactClaim, errors.New("exact approval has no valid permission marker"))
 				}
 				spender := store.AsToolApprovalSpender(e.store)
 				resumeCtx = model.WithExactClawApproval(ctx, r.ID, humanNodeID, tool, ni.PermissionInput, func(callCtx context.Context) (bool, error) {
@@ -1611,7 +1618,7 @@ func (e *Engine) resumeFromPauseWithHostInputs(ctx context.Context, r *store.Run
 // The restored NodeAttempts keep the dispatcher's per-(node, code) budget
 // counting across the pause, so a second identical failure is judged as
 // the second attempt, not a fresh first one.
-func (e *Engine) resumeFromRecoveryPause(ctx context.Context, r *store.Run, cp *store.Checkpoint, answers map[string]any, artifactState *resumeArtifactState) error {
+func (e *Engine) resumeFromRecoveryPause(ctx context.Context, r *store.Run, cp *store.Checkpoint, answers map[string]any, artifactState *resumeArtifactState) (resultErr error) {
 	runID := r.ID
 	nodeID := cp.NodeID
 	if _, ok := e.workflow.Nodes[nodeID]; !ok {
@@ -1675,6 +1682,7 @@ func (e *Engine) resumeFromRecoveryPause(ctx context.Context, r *store.Run, cp *
 		return rbErr
 	}
 	defer sandboxCleanup()
+	defer func() { resultErr = carryRunState(rs, nodeID, resultErr) }()
 	rs.ctx = ctx
 	// The re-execution replays the restart pin the pause kept, as a failure
 	// resume would.
@@ -1695,7 +1703,7 @@ func (e *Engine) resumeFromRecoveryPause(ctx context.Context, r *store.Run, cp *
 // restarts at the router. The durable branch cursors make completed siblings
 // return immediately and the answered branch consumes ResumeAnswers exactly
 // once before continuing with its private loop counters.
-func (e *Engine) resumeParallelPause(ctx context.Context, r *store.Run, cp *store.Checkpoint, answers map[string]any, artifactState *resumeArtifactState) error {
+func (e *Engine) resumeParallelPause(ctx context.Context, r *store.Run, cp *store.Checkpoint, answers map[string]any, artifactState *resumeArtifactState) (resultErr error) {
 	runID := r.ID
 	humanNodeID := cp.Parallel.PendingNodeID
 	branchID := cp.Parallel.PendingBranchID
@@ -1781,6 +1789,7 @@ func (e *Engine) resumeParallelPause(ctx context.Context, r *store.Run, cp *stor
 		return err
 	}
 	defer sandboxCleanup()
+	defer func() { resultErr = carryRunState(rs, persisted.Parallel.RouterNodeID, resultErr) }()
 	rs.ctx = ctx
 
 	loopErr := e.execLoop(ctx, rs, persisted.Parallel.RouterNodeID)
@@ -2791,9 +2800,13 @@ func (e *Engine) declinedStopErr(ctx context.Context, runID, phase string, statu
 // the result every resume arm returns. The stop is recorded when err is
 // non-nil, the resume's context has ended, and this attempt's claim landed
 // (landResumeClaim) — before the claim the run is not this attempt's to
-// write, and another attempt may hold it `running`. A live-context failure
-// is the step's own to report: the runner's redelivery adopts a `running`
-// document, a terminal record here would end a run it could recover.
+// write, and another attempt may hold it `running`. Nor is it once a
+// successor took this attempt's approval claim (ErrResumeSuperseded, which
+// the claim's own writers return): the `running` document is the
+// successor's, and an engine without an execution grant has no epoch to
+// tell it from its own. A live-context failure is the step's own to report:
+// the runner's redelivery adopts a `running` document, a terminal record
+// here would end a run it could recover.
 //
 // The record is the status alone, compare-and-set from `running` and, while
 // the engine holds the run's execution grant, from its epoch (recordStopIf):
@@ -2807,19 +2820,35 @@ func (e *Engine) declinedStopErr(ctx context.Context, runID, phase string, statu
 // phase is the step's (resumeStep), else "resume". The writes ride a
 // detached, bounded context, three tries as markFailedBestEffort makes.
 //
-// The error handed back is the recorded outcome's (setupErrFrom). On a
-// declined CAS an error that is the stop's bare context failure
+// A refusal the arm's run state latched — the restore of a checkpoint
+// counter no booking could have written — travels with the arm's error
+// (carryRunState) and is read through the latch's own rule
+// (resumeStopRefusal): a drain, the deadline or a branch cancel the fan-out
+// sent ends the run failed_resumable SPEND_REFUSED instead, with the
+// refusal's remedy, as the node loop's context stop does
+// (refusalOutranksStop); a redelivery or an auto-resume never passes it. The
+// record is the status alone, as every stop's: a refused checkpoint counter
+// stays on the checkpoint the claim persisted, and the next resume refuses it
+// again at its first transition, which writes it back as 0. An operator's
+// cancel stays theirs, recorded cancelled; an undecided remote effect keeps
+// its own record.
+//
+// The error handed back is the recorded outcome's (setupErrFrom), the
+// refusal itself when the record is the refusal's; without a record, the
+// arm's own error, the run state it carried left behind (splitArmResult). On
+// a declined CAS an error that is the stop's bare context failure
 // (simpleContextCause) — nothing classified it — takes the outcome the
 // DOCUMENT records (stopOutcomeOf), as markFailedBestEffort hands it back on
-// the launch path; any other error is what its recorder returned and stays
-// as is.
+// the launch path, and the refusal when the document records SPEND_REFUSED;
+// any other error is what its recorder returned and stays as is.
 func (e *Engine) recordResumeStop(ctx context.Context, runID string, err error) error {
 	claimed := e.resumeClaimLanded
 	e.resumeClaimLanded = false
+	arm, err := splitArmResult(err)
 	if err == nil || ctx.Err() == nil || !claimed {
 		return err
 	}
-	if errors.Is(err, errCorrectionOwnershipLost) || store.IsValueFormatRefusal(err) {
+	if errors.Is(err, errCorrectionOwnershipLost) || errors.Is(err, ErrResumeSuperseded) || store.IsValueFormatRefusal(err) {
 		return err
 	}
 	phase := "resume"
@@ -2830,12 +2859,13 @@ func (e *Engine) recordResumeStop(ctx context.Context, runID string, err error) 
 	status, msg, code := setupFailureStatus(ctx, phase, err)
 	remedy := setupFailureRemedy(err, code)
 	returned := setupErrFrom(status, code, err)
+	refusal := resumeStopRefusal(arm, msg)
 	var werr error
 	for attempt, delay := 0, 500*time.Millisecond; attempt < 3; attempt, delay = attempt+1, delay*4 {
 		if attempt > 0 {
 			time.Sleep(delay)
 		}
-		if out, done := e.writeResumeStop(ctx, runID, phase, status, msg, code, remedy, err, returned, &werr); done {
+		if out, done := e.writeResumeStop(ctx, runID, phase, status, msg, code, remedy, err, returned, refusal, &werr); done {
 			return out
 		}
 		if isRunValueFormatRefusal(werr) || errors.Is(werr, errCorrectionOwnershipLost) {
@@ -2843,7 +2873,7 @@ func (e *Engine) recordResumeStop(ctx context.Context, runID string, err error) 
 		}
 	}
 	if e.logger != nil {
-		e.logger.Warn("runtime: resume: could not record the stop of run %s as %s during %s after 3 attempts: %v (cause: %v) — the run stays running until the orphan reconcile catches it", runID, status, phase, werr, err)
+		e.logger.Warn("runtime: resume: could not record the stop of run %s during %s after 3 attempts: %v (cause: %v) — the run stays running until the orphan reconcile catches it", runID, phase, werr, err)
 	}
 	return fmt.Errorf("runtime: persist resume stop for run %s: %w", runID, werr)
 }
@@ -2851,8 +2881,16 @@ func (e *Engine) recordResumeStop(ctx context.Context, runID string, err error) 
 // writeResumeStop is one try of recordResumeStop's write, on its own
 // detached budget. done reports that the try settled the outcome — the CAS
 // landed or declined — and out is the error to return; *werr holds the
-// store's error of a try that did not settle.
-func (e *Engine) writeResumeStop(ctx context.Context, runID, phase string, status store.RunStatus, msg string, code store.FailureCode, remedy Remedy, cause, returned error, werr *error) (out error, done bool) {
+// store's error of a try that did not settle. status, msg, code, remedy and
+// returned are the stop's own record; refusal is the latched refusal the
+// arm's error carried (resumeStopRefusal), nil when none. A stop the refusal
+// outranks (refusalOutranksStop) records the refusal instead, and a decline
+// over a document that records SPEND_REFUSED hands the refusal back.
+func (e *Engine) writeResumeStop(ctx context.Context, runID, phase string, status store.RunStatus, msg string, code store.FailureCode, remedy Remedy, cause, returned error, refusal *RuntimeError, werr *error) (out error, done bool) {
+	if refusal != nil && refusalOutranksStop(ctx.Err(), context.Cause(ctx)) {
+		status, msg, code = store.RunStatusFailedResumable, refusal.Message, ErrCodeSpendRefused
+		remedy, returned = RemedyOf(refusal), refusal
+	}
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), resumeParkWriteBudget)
 	defer cancel()
 	changed, err := e.recordStopIf(writeCtx, runID, status, remedy.Annotate(msg), code,
@@ -2878,6 +2916,9 @@ func (e *Engine) writeResumeStop(ctx context.Context, runID, phase string, statu
 			return fmt.Errorf("runtime: read declined resume stop for run %s: %w", runID, lerr), true
 		}
 		return fmt.Errorf("runtime: read declined resume stop for run %s: %w", runID, store.ErrRunNotFound), true
+	}
+	if refusal != nil && cur.FailureCode == store.FailureSpendRefused {
+		return stopOutcomeOf(writeCtx, cur, refusal), true
 	}
 	return stopOutcomeOf(writeCtx, cur, cause), true
 }
@@ -2938,7 +2979,7 @@ var (
 // here: Engine.Resume's dispatch routes it to resumeFromPause via
 // answeredHumanGateReplay, so the transition is the pause path's own
 // code (PR #1490 gate round 2 — no duplicated mechanism to drift).
-func (e *Engine) resumeFromFailure(ctx context.Context, r *store.Run, prepared ...*resumeArtifactState) error {
+func (e *Engine) resumeFromFailure(ctx context.Context, r *store.Run, prepared ...*resumeArtifactState) (resultErr error) {
 	runID := r.ID
 
 	cp := r.Checkpoint
@@ -3029,6 +3070,9 @@ func (e *Engine) resumeFromFailure(ctx context.Context, r *store.Run, prepared .
 	if err != nil {
 		return resumeStep("read the run's vars", err)
 	}
+	// From here the run state — the refusal latch the restore below may set
+	// — travels with what this arm returns (carryRunState).
+	defer func() { resultErr = carryRunState(rs, restartNodeID, resultErr) }()
 	rs.codemodeState = e.bindCodemodeState(ctx, r)
 	// Same reason as the paused-resume path above: without this every
 	// {{attachments.<name>}} reference silently resolves to nothing for

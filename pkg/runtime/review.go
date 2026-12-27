@@ -95,7 +95,7 @@ func (e *Engine) execReviewGate(ctx context.Context, rs *runState, nodeID string
 // resumeReviewGate handles resuming a paused review gate. The answers carry a
 // __review_action that decides whether to continue the dialogue (reply),
 // squash-merge (approve_merge / force_merge), or request changes.
-func (e *Engine) resumeReviewGate(ctx context.Context, r *store.Run, cp *store.Checkpoint, hn *ir.HumanNode, answers map[string]any, preparedArtifacts *resumeArtifactState) error {
+func (e *Engine) resumeReviewGate(ctx context.Context, r *store.Run, cp *store.Checkpoint, hn *ir.HumanNode, answers map[string]any, preparedArtifacts *resumeArtifactState) (resultErr error) {
 	runID := r.ID
 	nodeID := cp.NodeID
 	action := reviewActionOf(answers)
@@ -140,6 +140,9 @@ func (e *Engine) resumeReviewGate(ctx context.Context, r *store.Run, cp *store.C
 		return rbErr
 	}
 	defer sandboxCleanup()
+	// The run state — the refusal latch its restore may have set — travels
+	// with what this arm returns to the resume's stop writer (carryRunState).
+	defer func() { resultErr = carryRunState(rs, nodeID, resultErr) }()
 
 	switch action {
 	case reviewActionApproveMerge, reviewActionForceMerge:
