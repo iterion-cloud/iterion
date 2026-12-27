@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/iterion-cloud/iterion/internal/enginefixture"
 	"github.com/iterion-cloud/iterion/internal/gittest"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
@@ -626,14 +628,46 @@ workflow w:
   collect -> done
 `
 
-// TestWhenStopAtASiblingPauseIsTheStop: no operator stop — a sibling branch
-// pauses at a human interaction, which cancels the fan-out's other branches,
-// and x finishes in that window (g, ahead of h, waits for x to run), so x's
-// `when` is evaluated under the cancelled branch. Read as a false `when`, the
-// cancellation handed x's crossing to xfb, which the resume ran. The
-// cancellation is the stop: the run pauses, x's branch cursor stays on x,
-// neither xb nor xfb runs, and the resume runs x again, then takes xb.
-func TestWhenStopAtASiblingPauseIsTheStop(t *testing.T) {
+// branchCancelledAt returns an onNodeFinished hook that, the first time node
+// finishes, runs before, then waits for the hook's context — the branch's —
+// to end, and records in ended whether it did: a selection made under a live
+// branch context proves nothing about a cancelled one.
+func branchCancelledAt(node string, before func(), ended *atomic.Bool) func(context.Context, string, string, map[string]any) {
+	var once sync.Once
+	return func(ctx context.Context, _, finished string, _ map[string]any) {
+		if finished != node {
+			return
+		}
+		once.Do(func() {
+			before()
+			select {
+			case <-ctx.Done():
+				ended.Store(true)
+			case <-time.After(time.Minute):
+			}
+		})
+	}
+}
+
+// branchCursor is the node a fan-out branch's durable cursor names in r's
+// checkpoint, failing the test when the checkpoint holds no such branch.
+func branchCursor(t *testing.T, r *store.Run, branch string) string {
+	t.Helper()
+	if r.Checkpoint == nil || r.Checkpoint.Parallel == nil || r.Checkpoint.Parallel.Branches[branch] == nil {
+		t.Fatalf("the fan-out left no cursor for %s: %+v", branch, r.Checkpoint)
+	}
+	return r.Checkpoint.Parallel.Branches[branch].CurrentNodeID
+}
+
+// TestWhenAtASiblingPauseIsChosen: no operator stop — a sibling branch pauses
+// at a human interaction, which cancels the fan-out's other branches, and x
+// finishes in that window (g, ahead of h, waits for x to run), so x's edges
+// are chosen once its branch's context has ended. That cancellation stops
+// work in flight and decides nothing about x's edges: x's `when` reads x's
+// output and chooses xb. The run pauses with x's branch cursor on xb — never
+// on xfb, the fallback a failed `when` hands the crossing to, nor on x, which
+// the resume would run again — and the resume runs xb, never x again nor xfb.
+func TestWhenAtASiblingPauseIsChosen(t *testing.T) {
 	const branch = "branch_fan_x"
 	wf := enginefixture.CompileBotText(t, whenStopSiblingPauseBot)
 	s := tmpStore(t)
@@ -654,7 +688,11 @@ func TestWhenStopAtASiblingPauseIsTheStop(t *testing.T) {
 		}
 		return map[string]any{}, nil
 	})
-	err := New(wf, s, x, WithOnNodeFinished(stopOnceAt("x", func() {}))).Run(context.Background(), "sibling", nil)
+	var cancelled atomic.Bool
+	err := New(wf, s, x, WithOnNodeFinished(branchCancelledAt("x", func() {}, &cancelled))).Run(context.Background(), "sibling", nil)
+	if !cancelled.Load() {
+		t.Fatal("x's branch context was live when its edges were chosen: the sibling's pause never cancelled it")
+	}
 	r, loadErr := s.LoadRun(context.Background(), "sibling")
 	if loadErr != nil {
 		t.Fatal(loadErr)
@@ -662,11 +700,8 @@ func TestWhenStopAtASiblingPauseIsTheStop(t *testing.T) {
 	if !errors.Is(err, ErrRunPaused) || r.Status != store.RunStatusPausedWaitingHuman {
 		t.Fatalf("err=%v status=%s; want the sibling's pause", err, r.Status)
 	}
-	if r.Checkpoint == nil || r.Checkpoint.Parallel == nil || r.Checkpoint.Parallel.Branches[branch] == nil {
-		t.Fatalf("the paused fan-out left no cursor for %s: %+v", branch, r.Checkpoint)
-	}
-	if got := r.Checkpoint.Parallel.Branches[branch].CurrentNodeID; got != "x" {
-		t.Fatalf("STOP_CHECKPOINTED_ELSEWHERE: branch %s cursor at %q, want %q, the node whose edges were being chosen", branch, got, "x")
+	if got := branchCursor(t, r, branch); got != "xb" {
+		t.Fatalf("CANCELLATION_READ_AS_A_DECISION: branch %s cursor at %q, want %q, the edge x's `when` chose", branch, got, "xb")
 	}
 	if runs.of("x") != 1 || runs.of("xb") != 0 || runs.of("xfb") != 0 {
 		t.Fatalf("at the pause: x=%d xb=%d xfb=%d; want x once, neither xb nor xfb", runs.of("x"), runs.of("xb"), runs.of("xfb"))
@@ -679,10 +714,246 @@ func TestWhenStopAtASiblingPauseIsTheStop(t *testing.T) {
 	if loadErr != nil {
 		t.Fatal(loadErr)
 	}
-	if r.Status != store.RunStatusFinished || runs.of("x") != 2 || runs.of("xb") != 1 || runs.of("xfb") != 0 {
-		t.Fatalf("resume: status=%s x=%d xb=%d xfb=%d; want finished through x again, then xb, never xfb",
+	if r.Status != store.RunStatusFinished || runs.of("x") != 1 || runs.of("xb") != 1 || runs.of("xfb") != 0 {
+		t.Fatalf("resume: status=%s x=%d xb=%d xfb=%d; want finished through xb, x never again, never xfb",
 			r.Status, runs.of("x"), runs.of("xb"), runs.of("xfb"))
 	}
+	requireNeverReached(t, s, "sibling", "xfb")
+}
+
+// clawPrompts counts the model calls of each claw agent, told apart by the
+// marker its `user:` prompt carries; the provider answers concurrent
+// branches. A call that carries no marker, or more than one, counts under "?".
+type clawPrompts struct {
+	markers map[string]string
+	mu      sync.Mutex
+	n       map[string]int
+}
+
+func newClawPrompts(markers map[string]string) *clawPrompts {
+	return &clawPrompts{markers: markers, n: map[string]int{}}
+}
+
+// record counts req under its agent and returns the agent.
+func (p *clawPrompts) record(req api.CreateMessageRequest) string {
+	node := ""
+	for marker, id := range p.markers {
+		for _, m := range req.Messages {
+			for _, c := range m.Content {
+				if strings.Contains(c.Text, marker) && node != id {
+					if node != "" {
+						node = "?"
+					} else {
+						node = id
+					}
+				}
+			}
+		}
+	}
+	if node == "" {
+		node = "?"
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.n[node]++
+	return node
+}
+
+func (p *clawPrompts) of(node string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.n[node]
+}
+
+func (p *clawPrompts) String() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return fmt.Sprint(p.n)
+}
+
+const whenSiblingClawBot = `router fan:
+  mode: fan_out_all
+agent a:
+  backend: claw
+  model: "acp/test-model"
+  user: "PROMPT-A"
+agent other:
+  backend: claw
+  model: "acp/test-model"
+  user: "PROMPT-OTHER"
+human gate:
+  interaction: human
+agent collect:
+  backend: claw
+  model: "acp/test-model"
+  user: "PROMPT-COLLECT"
+  await: wait_all
+workflow w:
+  entry: fan
+  worktree: none
+  sandbox: none
+  budget:
+    max_parallel_branches: 2
+  fan -> a
+  fan -> gate
+  a -> collect when "length(outputs.a.text) > 0"
+  a -> other
+  other -> collect
+  gate -> collect
+  collect -> done
+`
+
+var whenSiblingClawMarkers = map[string]string{"PROMPT-A": "a", "PROMPT-OTHER": "other", "PROMPT-COLLECT": "collect", "PROMPT-BOOM": "boom"}
+
+// TestWhenAtASiblingPauseCommitsTheClawContinuation: the same window with a
+// claw agent, whose finished model call has no durable continuation until
+// one is written on its successor. The sibling's gate pauses the run and
+// cancels a's branch once a finished; a's `when` still chooses collect, and
+// a's continuation is flushed on collect under the elected pause: the run
+// pauses — never AMBIGUOUS_EFFECT — with no model effect pending, and the
+// resume calls a never again, nor its fallback.
+func TestWhenAtASiblingPauseCommitsTheClawContinuation(t *testing.T) {
+	const id, branch = "sibling-claw", "branch_fan_a"
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	s, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pauses := &siblingPauseStore{s, make(chan struct{}), make(chan struct{})}
+	prompts := newClawPrompts(whenSiblingClawMarkers)
+	answer := func(req api.CreateMessageRequest) string { prompts.record(req); return `{"text":"ok"}` }
+	first := acpEffectEngine(t, pauses, whenSiblingClawBot, answer)
+	var cancelled atomic.Bool
+	first.onNodeFinished = branchCancelledAt("a", func() {
+		close(pauses.ready)
+		select {
+		case <-pauses.paused:
+		case <-ctx.Done():
+		}
+	}, &cancelled)
+	runErr := first.Run(ctx, id, nil)
+	if !cancelled.Load() {
+		t.Fatal("a's branch context was live when its edges were chosen: the sibling's pause never cancelled it")
+	}
+	r, err := s.LoadRun(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(runErr, ErrRunPaused) || r.Status != store.RunStatusPausedWaitingHuman || len(r.PendingModelEffects) != 0 {
+		t.Fatalf("PAUSE_TURNED_AMBIGUOUS: err=%v status=%s code=%q pending=%d; want the sibling's pause with no model effect pending",
+			runErr, r.Status, r.FailureCode, len(r.PendingModelEffects))
+	}
+	if got := branchCursor(t, r, branch); got != "collect" {
+		t.Fatalf("CONTINUATION_ELSEWHERE: branch %s cursor at %q, want %q, the edge a's `when` chose", branch, got, "collect")
+	}
+	if prompts.of("a") != 1 || prompts.of("other") != 0 || prompts.of("?") != 0 {
+		t.Fatalf("at the pause: prompts %v; want a once, never other", prompts)
+	}
+
+	if err := acpEffectEngine(t, s, whenSiblingClawBot, answer).Resume(ctx, id, map[string]any{}); err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	r, err = s.LoadRun(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Status != store.RunStatusFinished || prompts.of("a") != 1 || prompts.of("collect") != 1 || prompts.of("other") != 0 || prompts.of("?") != 0 {
+		t.Fatalf("resume: status=%s prompts %v; want finished through collect, a never called again, never other", r.Status, prompts)
+	}
+	requireNeverReached(t, s, id, "other")
+}
+
+const whenSiblingFailClawBot = `router fan:
+  mode: fan_out_all
+agent a:
+  backend: claw
+  model: "acp/test-model"
+  user: "PROMPT-A"
+agent other:
+  backend: claw
+  model: "acp/test-model"
+  user: "PROMPT-OTHER"
+agent boom:
+  backend: claw
+  model: "acp/test-model"
+  user: "PROMPT-BOOM"
+agent collect:
+  backend: claw
+  model: "acp/test-model"
+  user: "PROMPT-COLLECT"
+  await: wait_all
+workflow w:
+  entry: fan
+  worktree: none
+  sandbox: none
+  budget:
+    max_parallel_branches: 2
+  fan -> a
+  fan -> boom
+  a -> collect when "length(outputs.a.text) > 0"
+  a -> other
+  other -> collect
+  boom -> fail
+  collect -> done
+`
+
+// TestWhenAtAWaitAllSiblingFailureCommitsTheClawContinuation: under
+// wait_all, a sibling reaching `fail` cancels a's branch once a finished; a's
+// `when` still chooses collect, and a's continuation is written there. The
+// run fails on the sibling's verdict, FAIL_NODE — never AMBIGUOUS_EFFECT —
+// with no model effect pending, and a resume fails on that verdict again
+// without calling a again or its fallback.
+func TestWhenAtAWaitAllSiblingFailureCommitsTheClawContinuation(t *testing.T) {
+	const id, branch = "sibling-fail-claw", "branch_fan_a"
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	s, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	aFinished := make(chan struct{})
+	prompts := newClawPrompts(whenSiblingClawMarkers)
+	answer := func(req api.CreateMessageRequest) string {
+		if prompts.record(req) == "boom" {
+			select {
+			case <-aFinished:
+			case <-ctx.Done():
+			}
+		}
+		return `{"text":"ok"}`
+	}
+	first := acpEffectEngine(t, s, whenSiblingFailClawBot, answer)
+	var cancelled atomic.Bool
+	first.onNodeFinished = branchCancelledAt("a", func() { close(aFinished) }, &cancelled)
+	runErr := first.Run(ctx, id, nil)
+	if !cancelled.Load() {
+		t.Fatal("a's branch context was live when its edges were chosen: the sibling's failure never cancelled it")
+	}
+	r, err := s.LoadRun(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if IsAmbiguousEffect(runErr) || r.FailureCode != store.FailureFailNode || len(r.PendingModelEffects) != 0 {
+		t.Fatalf("FAILURE_TURNED_AMBIGUOUS: err=%v status=%s code=%q pending=%d; want the sibling's FAIL_NODE with no model effect pending",
+			runErr, r.Status, r.FailureCode, len(r.PendingModelEffects))
+	}
+	if got := branchCursor(t, r, branch); got != "collect" {
+		t.Fatalf("CONTINUATION_ELSEWHERE: branch %s cursor at %q, want %q, the edge a's `when` chose", branch, got, "collect")
+	}
+	if prompts.of("a") != 1 || prompts.of("other") != 0 || prompts.of("?") != 0 {
+		t.Fatalf("after the failure: prompts %v; want a once, never other", prompts)
+	}
+
+	resumeErr := acpEffectEngine(t, s, whenSiblingFailClawBot, answer).Resume(ctx, id, nil)
+	r, err = s.LoadRun(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if IsAmbiguousEffect(resumeErr) || r.FailureCode != store.FailureFailNode || prompts.of("a") != 1 || prompts.of("other") != 0 || prompts.of("?") != 0 {
+		t.Fatalf("resume: err=%v code=%q prompts %v; want the sibling's FAIL_NODE again, a never called again, never other", resumeErr, r.FailureCode, prompts)
+	}
+	requireNeverReached(t, s, id, "other")
 }
 
 const whenStopSubbotBot = `schema out:

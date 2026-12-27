@@ -345,7 +345,18 @@ func (e *Engine) execBranch(ctx context.Context, rs *runState, branchID string, 
 			e.onNodeFinished(ctx, runID, currentNodeID, output)
 		}
 
+		// The node's edges are chosen under rs.ctx, the context the fan-out
+		// runs under, not under the branch's own. The fan-out cancels its
+		// branches — a sibling's pause, a wait_all sibling's failure — to stop
+		// work in flight, and that cancellation decides nothing about the
+		// edges of a node that finished: the selection completes, and the
+		// branch's cursor and its model continuation name the chosen edge's
+		// target, never the node again. The run's stop — an operator's
+		// cancel, a drain, the deadline — ends rs.ctx as well, and is the
+		// selection's stop (whenFailed).
+		branchRS.ctx = rs.ctx
 		selected, err := e.selectEdgeBranch(ctx, runID, branchID, currentNodeID, output, result, branchRS)
+		branchRS.ctx = ctx
 		if err != nil {
 			result.err = err
 			return result
