@@ -125,7 +125,13 @@ func (s *Server) requireAgoraDevice(next http.Handler) http.Handler {
 			return
 		}
 		defer done()
-		err = s.agoraDeviceAdmitted(r.Context(), d)
+		if r.Body != nil && r.Body != http.NoBody {
+			// The device may have been revoked while it sent its body.
+			d, err = s.verifyAgoraToken(r)
+		}
+		if err == nil {
+			err = s.agoraDeviceAdmitted(r.Context(), d)
+		}
 		if err == nil && !s.agoraRouteExists(r) {
 			err = &agora.Refusal{Code: agora.CodeMalformed, Text: "there is no such route"}
 		}

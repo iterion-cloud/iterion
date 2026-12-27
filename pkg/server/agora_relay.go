@@ -274,8 +274,9 @@ func (s *Server) agoraBodyRefused(w http.ResponseWriter, r *http.Request, p requ
 }
 
 // agoraRouteExists reports whether a request under agoraPrefix has a route of
-// its own there. The mux would send any other one to the studio's page.
+// its own there. The mux would send any other one to the studio's page, and
+// takes a HEAD for a GET, which the contract does not.
 func (s *Server) agoraRouteExists(r *http.Request) bool {
-	_, path, _ := strings.Cut(s.routePattern(r), " ")
-	return strings.HasPrefix(path, agoraPrefix)
+	method, path, _ := strings.Cut(s.routePattern(r), " ")
+	return method == r.Method && strings.HasPrefix(path, agoraPrefix)
 }

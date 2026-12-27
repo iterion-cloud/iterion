@@ -170,7 +170,7 @@ func TestAgoraRelayRefusesWhatItDoesNotKnow(t *testing.T) {
 	c := f.client(f.grant())
 	for _, r := range [][2]string{
 		{"GET", "/api/agora"}, {"GET", "/api/agora/"}, {"GET", "/api/agora/v1/relay"}, {"POST", "/api/agora/versions"},
-		{"PATCH", "/api/agora/v0/logs"}, {"DELETE", "/api/agora/v0/key-packages"}, {"GET", "/api/agora/v0/logs/a/b/c"},
+		{"HEAD", "/api/agora/v0/relay"}, {"PATCH", "/api/agora/v0/logs"}, {"DELETE", "/api/agora/v0/key-packages"}, {"GET", "/api/agora/v0/logs/a/b/c"},
 	} {
 		w := f.call(c.Token, r[0], r[1], "")
 		f.want(w, http.StatusBadRequest, "malformed")
@@ -183,6 +183,37 @@ func TestAgoraRelayRefusesWhatItDoesNotKnow(t *testing.T) {
 type brokenBody struct{}
 
 func (brokenBody) Read([]byte) (int, error) { return 0, errors.New("the client went away") }
+
+// slowBody does something else before it gives its first byte.
+type slowBody struct {
+	io.Reader
+	first func()
+}
+
+func (b *slowBody) Read(p []byte) (int, error) {
+	if b.first != nil {
+		b.first()
+		b.first = nil
+	}
+	return b.Reader.Read(p)
+}
+
+// A device revoked while it sends its body has sent nothing.
+func TestAgoraRelayJudgesADeviceAfterItsBody(t *testing.T) {
+	f := newAgoraFixture(t, agoraMemory(false))
+	c, other := f.client(f.grant()), f.client(f.grant())
+	log := c.newLog("members")
+	revoke := func(r *http.Request) {
+		r.Body = io.NopCloser(&slowBody{r.Body, func() {
+			c.none(f.call(f.member.AccessToken, "DELETE", "/api/me/agora/devices/"+c.Device, ""))
+		}})
+	}
+	w := f.call(c.Token, "POST", "/api/agora/v0/logs/"+log+"/entries", agoraEntry("change", 0, []byte("late")), revoke)
+	f.want(w, http.StatusUnauthorized, agoraTokenRefused)
+	if page := got[agora.Page](t, other.ask("GET", "/logs/"+log+"/entries", "")); page.Last != 0 {
+		t.Fatalf("the log ends at %d", page.Last)
+	}
+}
 
 // A body is bounded before it is read, and refused in the contract's codes.
 func TestAgoraRelayBoundsABody(t *testing.T) {
