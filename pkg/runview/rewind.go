@@ -17,10 +17,8 @@ import (
 // in-place rewind. Callers map it to 409.
 var ErrRewindNotRewindable = errors.New("runview: rewind: run is not in a rewindable status")
 
-// ErrRewindNodeNotReached is returned when the requested pivot node has
-// no recorded output and is not the current checkpoint anchor — i.e. the
-// run never got there, so there is nothing to rewind to. Callers map it
-// to 400.
+// ErrRewindNodeNotReached means neither the checkpoint nor a subbot
+// binding shows that the run reached the pivot. Callers map it to 400.
 var ErrRewindNodeNotReached = errors.New("runview: rewind: node was never reached by this run")
 
 // ErrRewindScopeUnavailable is returned when the requested restore scope
@@ -238,22 +236,7 @@ func (s *Service) ResolveRewindPivot(ctx context.Context, spec RewindSpec) (*Rew
 	if err != nil {
 		return nil, fmt.Errorf("compile workflow %s (needed to resolve what is downstream of %q): %w", currentPath, spec.NodeID, err)
 	}
-	executed := map[string]bool{}
-	for id := range cp.Outputs {
-		executed[id] = true
-	}
-	if cp.Parallel != nil {
-		for _, branch := range cp.Parallel.Branches {
-			if branch != nil {
-				for id := range branch.Outputs {
-					executed[id] = true
-				}
-			}
-		}
-	}
-	if cp.NodeID != "" {
-		executed[cp.NodeID] = true
-	}
+	executed, bound := rewindReachedNodes(run, wf)
 	pivot := spec.NodeID
 	var changes []DeclChange
 	autoTargeted := false
@@ -271,7 +254,7 @@ func (s *Service) ResolveRewindPivot(ctx context.Context, spec RewindSpec) (*Rew
 		return nil, fmt.Errorf("%w: %q (reached: %s)", ErrRewindNodeNotReached, pivot, joinSorted(setKeys(executed)))
 	}
 	promotedFrom := ""
-	if router := fanOutRouterFor(wf, pivot); router != "" && router != pivot {
+	if router := rewindRouterFor(wf, pivot, bound); router != "" && router != pivot {
 		promotedFrom, pivot = pivot, router
 	}
 	return &RewindPivot{NodeID: pivot, EntryNodeID: wf.Entry, PromotedFrom: promotedFrom, AutoTargeted: autoTargeted, Changes: changes}, nil
@@ -459,30 +442,7 @@ func (s *Service) Rewind(ctx context.Context, spec RewindSpec) (*RewindResult, e
 		return nil, fmt.Errorf("compile workflow %s (needed to resolve what is downstream of %q): %w",
 			currentPath, spec.NodeID, err)
 	}
-	// Nodes this run actually executed — the search space for --auto and
-	// the validity domain for an explicit --node.
-	executed := map[string]bool{}
-	for id := range cp.Outputs {
-		executed[id] = true
-	}
-	// Branch outputs have not reached cp.Outputs before convergence. Include
-	// every durable branch cursor so an in-flight body node is a valid explicit
-	// or --auto pivot; fanOutRouterFor below still promotes it to the router and
-	// applyRewind discards the whole Parallel checkpoint before replay.
-	if cp.Parallel != nil {
-		for _, branch := range cp.Parallel.Branches {
-			if branch == nil {
-				continue
-			}
-			for id := range branch.Outputs {
-				executed[id] = true
-			}
-		}
-	}
-	if cp.NodeID != "" {
-		executed[cp.NodeID] = true
-	}
-
+	executed, bound := rewindReachedNodes(run, wf)
 	pivot := spec.NodeID
 	var changes []DeclChange
 	autoTargeted := false
@@ -517,7 +477,7 @@ func (s *Service) Rewind(ctx context.Context, spec RewindSpec) (*RewindResult, e
 	// Re-running every instance is only expressible as "re-run the
 	// fan-out".
 	promotedFrom := ""
-	if router := fanOutRouterFor(wf, pivot); router != "" && router != pivot {
+	if router := rewindRouterFor(wf, pivot, bound); router != "" && router != pivot {
 		promotedFrom, pivot = pivot, router
 		if s.logger != nil {
 			s.logger.Info("rewind: %q is inside the fan-out of %q — anchoring on the router so every parallel execution replays",
@@ -606,10 +566,9 @@ func (s *Service) Rewind(ctx context.Context, spec RewindSpec) (*RewindResult, e
 	// adopt the pre-rewind child and its output, and the edited child
 	// workflow would never run.
 	//
-	// The happy path already cleared the pointer when the child finished;
-	// what survives is exactly the interesting case — a child still
-	// parked on a human gate, or in flight.
-	orphaned := detachSubbotChildren(run, invalidated)
+	// A binding can survive even after the child finishes if it was
+	// resumed independently of this parent.
+	orphaned := detachSubbotChildren(run, bound, pivot, invalidated)
 
 	// Capture persist blobs to delete AFTER the checkpoint lands
 	// without those refs (ADR-089).
@@ -1065,8 +1024,102 @@ func collectDroppedSessionRefs(cp *store.Checkpoint, dropped, invalidated []stri
 	return refs, cp.BackendSessionStateRef
 }
 
+// rewindReachedNodes is the common search space for preview and mutation,
+// for both explicit and automatic pivots. A branch's outputs only reach the
+// trunk on convergence. A subbot can park even earlier, before its branch
+// has any output, leaving only its child binding on the parent (ADR-084).
+// The second map records the owning router of a bound subbot. An empty
+// owner means the subbot was called directly on the trunk.
+func rewindReachedNodes(run *store.Run, wf *ir.Workflow) (map[string]bool, map[string]string) {
+	cp := run.Checkpoint
+	reached := map[string]bool{}
+	for id := range cp.Outputs {
+		reached[id] = true
+	}
+	if cp.Parallel != nil {
+		for _, branch := range cp.Parallel.Branches {
+			if branch != nil {
+				for id := range branch.Outputs {
+					reached[id] = true
+				}
+			}
+		}
+	}
+	if cp.NodeID != "" {
+		reached[cp.NodeID] = true
+	}
+	if len(run.SubbotChildren) == 0 {
+		return reached, nil
+	}
+
+	// Keys are sanitized, while pivots use the workflow's original IDs.
+	// If two subbots collapse to the same spelling, a binding alone
+	// cannot establish which one ran.
+	byKey := make(map[string]string)
+	for id, node := range wf.Nodes {
+		if _, ok := node.(*ir.SubbotNode); !ok {
+			continue
+		}
+		key := sanitizeSubbotKey(id)
+		if _, exists := byKey[key]; exists {
+			byKey[key] = ""
+		} else {
+			byKey[key] = id
+		}
+	}
+	// Match the recorded branch, since the current graph alone cannot
+	// distinguish direct calls from selected routes of a multi-router.
+	branches := make(map[string]bool)
+	router := cp.NodeID
+	if p := cp.Parallel; p != nil {
+		router = p.RouterNodeID
+		for branch := range p.Branches {
+			branches[sanitizeSubbotKey(branch)] = true
+		}
+	}
+	r, ok := wf.Nodes[router].(*ir.RouterNode)
+	fanOut := ok && (r.RouterMode == ir.RouterFanOutEach || r.RouterMode == ir.RouterFanOutAll ||
+		(r.RouterMode == ir.RouterLLM && r.RouterMulti))
+	var body map[string]bool
+	if fanOut && cp.Parallel == nil {
+		// With only a router anchor, use the body from the current graph.
+		body = fanOutBody(wf, router)
+	}
+	bound := make(map[string]string)
+	for key, child := range run.SubbotChildren {
+		id := byKey[subbotKeyHead(key)]
+		if id == "" || child == "" {
+			continue
+		}
+		reached[id] = true
+		_, branch, parallel := strings.Cut(key, "#")
+		if parallel && fanOut && (branches[branch] || body[id]) {
+			bound[id] = router
+		} else if !parallel && bound[id] == "" {
+			// A direct call can be newer than the checkpoint after a
+			// crash. Never overwrite evidence of a matching branch.
+			bound[id] = ""
+		}
+	}
+	return reached, bound
+}
+
+func rewindRouterFor(wf *ir.Workflow, pivot string, bound map[string]string) string {
+	if router, ok := bound[pivot]; ok {
+		return router
+	}
+	return fanOutRouterFor(wf, pivot)
+}
+
+func subbotKeyHead(key string) string {
+	if i := strings.IndexAny(key, "@#"); i >= 0 {
+		return key[:i]
+	}
+	return key
+}
+
 // detachSubbotChildren removes, from the run's in-memory SubbotChildren
-// map, every entry belonging to a dropped node, and returns the child
+// map, every entry belonging to a replayed node, and returns the child
 // run ids released (sorted, deduped). The caller persists the run
 // afterwards, so the removal rides the same SaveRun as the rest of the
 // rewind rather than racing it through ClearSubbotChild.
@@ -1078,22 +1131,25 @@ func collectDroppedSessionRefs(cp *store.Checkpoint, dropped, invalidated []stri
 // so a node's entries are its sanitized id alone, or that id followed by
 // the '@' / '#' delimiter. Matching on the delimiter — not a bare prefix
 // — is what keeps node "run" from stealing node "run_child"'s entries.
-func detachSubbotChildren(run *store.Run, dropped []string) []string {
+func detachSubbotChildren(run *store.Run, bound map[string]string, pivot string, invalidated []string) []string {
 	if len(run.SubbotChildren) == 0 {
 		return nil
 	}
-	prefixes := make(map[string]bool, len(dropped))
-	for _, id := range dropped {
+	prefixes := make(map[string]bool, len(invalidated))
+	for _, id := range invalidated {
 		prefixes[sanitizeSubbotKey(id)] = true
+	}
+	// In an outer loop, downstreamOf preserves the body's outputs as
+	// inputs to the next iteration. Its branch bindings must still go.
+	for id, router := range bound {
+		if router == pivot {
+			prefixes[sanitizeSubbotKey(id)] = true
+		}
 	}
 	seen := map[string]bool{}
 	var released []string
 	for key, childID := range run.SubbotChildren {
-		head := key
-		if i := strings.IndexAny(key, "@#"); i >= 0 {
-			head = key[:i]
-		}
-		if !prefixes[head] {
+		if !prefixes[subbotKeyHead(key)] {
 			continue
 		}
 		delete(run.SubbotChildren, key)

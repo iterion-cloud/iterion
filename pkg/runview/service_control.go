@@ -64,8 +64,9 @@ func (s *Service) CancelWithReason(runID string, reason store.RunEndReason) erro
 // when the operator clicked Cancel on a paused_waiting_human or
 // failed_resumable run. Returns (cancelled, error): cancelled=true means
 // the status was actually flipped; false+nil means the run was already
-// terminal (no-op). Cross-process cancel of a held run is still not
-// supported — this only handles the case where no goroutine owns it.
+// terminal (no-op). A refused write returns false and the reason, including
+// AMBIGUOUS_EFFECT when the outcome of an earlier operation is still unknown.
+// This only handles the case where no goroutine owns the run.
 //
 // After flipping, RecoverFinalize fires so the studio's merge UI can act
 // on whatever commits the run produced before it stalled (counterpart to
@@ -149,12 +150,28 @@ func (s *Service) CancelInactiveCtx(ctx context.Context, runID string) (bool, er
 	}
 	// An operator cancel is the one server-side writer that KNOWS the
 	// continuation: nobody owns this run's future any more (final).
-	if _, err := s.store.UpdateRunOutcome(bound, runID, store.RunStatusCancelled, reason,
-		store.RunOutcomeMeta{Code: store.FailureCancelled, Continuation: store.ContinuationFinal}, nil); err != nil {
+	// Only cancel from the observed status. The run can resume or finish
+	// between the read and the write.
+	changed, err := s.store.UpdateRunOutcome(bound, runID, store.RunStatusCancelled, reason,
+		store.RunOutcomeMeta{Code: store.FailureCancelled, Continuation: store.ContinuationFinal}, []store.RunStatus{r.Status})
+	if err != nil {
 		return false, fmt.Errorf("update status: %w", err)
 	}
-	// Re-load post-flip so RecoverFinalize sees the new status.
+	// An ambiguous effect can land after the initial read. Re-read under
+	// the same binding to explain a refusal or finalize a successful flip.
 	bound, r, err = store.ObserveRunFrom(bound, s.store, runID)
+	if !changed {
+		if err != nil {
+			return false, fmt.Errorf("reload run after cancellation was refused: %w", err)
+		}
+		if r.FailureCode == store.FailureAmbiguousEffect {
+			return false, &runtime.RuntimeError{
+				Code:    runtime.ErrCodeAmbiguousEffect,
+				Message: "cancellation refused because an operation may have taken effect. Verify its outcome before resuming",
+			}
+		}
+		return false, errors.New("runview: store refused cancellation, check the current run state")
+	}
 	if err == nil {
 		// The RUN's logger, which carries its secret matcher when this
 		// process holds the run: RecoverFinalize logs git output on the
