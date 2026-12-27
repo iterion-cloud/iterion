@@ -355,7 +355,8 @@ func reused() error {
 	return refuse(CodeRequestReused, "this request identifier came before with another content")
 }
 
-// Close answers DELETE /v0/logs/{log}. It is for good.
+// Close answers DELETE /v0/logs/{log}. It is for good. As for an append, its
+// author may lose the log between the judgement and the insert.
 func (r *Relay) Close(ctx context.Context, c Caller, id string) error {
 	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()

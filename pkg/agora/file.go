@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
@@ -21,6 +22,13 @@ const journalPerm = 0o600
 // an answer, and the next write goes over it. Any other line that does not read
 // stops the opening, since what follows was built on it.
 func OpenFile(path string) (_ *MemoryStore, err error) {
+	// A link to the journal is the journal: a rewrite would replace the link,
+	// and each name would have a lock of its own.
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("agora: find the journal: %w", err)
+	}
 	// Beside the journal, which a rewrite replaces.
 	lock, err := store.AcquireFileLock(path+".lock", "the journal "+path)
 	if err != nil {

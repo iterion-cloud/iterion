@@ -189,8 +189,12 @@ func TestFileHeldByOneStore(t *testing.T) {
 	b, _, _ := talk(t, s)
 	b.later(46 * 24 * time.Hour)
 	b.sweep() // which replaces the journal
-	if _, err := OpenFile(path); !errors.Is(err, store.ErrFileLockBusy) {
-		t.Fatalf("a second store on the journal: %v", err)
+	link := path + "-link"
+	done(t, os.Symlink(path, link))
+	for _, name := range []string{path, link} {
+		if _, err := OpenFile(name); !errors.Is(err, store.ErrFileLockBusy) {
+			t.Fatalf("a second store on the journal, by %s: %v", filepath.Base(name), err)
+		}
 	}
 	done(t, s.Close())
 	sameRows(t, "a journal let go of", open(t, path).rows, s.rows)

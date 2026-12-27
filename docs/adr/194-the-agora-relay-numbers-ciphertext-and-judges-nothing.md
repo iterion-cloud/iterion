@@ -51,7 +51,7 @@ Appending goes in this order.
 - **An entry is never removed while its log exists** (§5). The index is therefore a complete barrier: a number computed from a late read collides instead of being given twice.
 - **Closing is final, and takes a place in the same index.** An administrator closes a log; from then on it takes no entry, and an append answers `log_closed`. Reading, waiting and retrying an accepted append go on. The relay inserts a row at the next number, so an append under way either comes before the closing or collides with it: once the closing has answered, the last number moves no more. That row is never shown and never counted in the last number.
 - **The right to read comes before everything else**, a retry included: an account taken off the list gets no number back, even for an entry it posted. An account that lost the log it created is told the same as anyone who may not read it.
-- **That right is judged after the store is read, and before anything is written or told.** Whatever an account is shown was there before it was taken off the list. An append under way at that moment may still get its number, but nothing posted after the removal comes before it: the insert would have lost its number to that entry. A change of the list goes through only if its author's own place is still the one it was judged on.
+- **That right is judged after the store is read, and before anything is written or told.** Whatever an account is shown was there before it was taken off the list. An append or a closing under way at that moment may still take its number, but nothing posted after the removal comes before it: the insert would have lost its number to that entry. A change of the list goes through only if its author's own place is still the one it was judged on.
 - A note encrypted again is a new request, with a new identifier.
 - The file store does the same in one process: one lock, one append, flushed to disk before the answer. A last line cut short by a crash is dropped at opening; its author never received a number.
 
@@ -101,7 +101,7 @@ Waits end when the drain begins, and a draining server accepts none. This needs 
 
 **Key packages** let a member add a device that is offline.
 
-- A device publishes several, and each is handed out once: one atomic take, durable before the answer. A retry of the same request gets the same package.
+- A device publishes several, and each is handed out once: one atomic take, durable before the answer. A retry of the same request gets the same package. A package is marked before its handout is recorded: a crash that nobody retries, or one identifier sent for two devices at once, spends a package that nobody gets.
 - A package counts once, by its bytes: published twice, by a retry or under another identifier, it is handed out once. It is remembered by its digest until it expires, so publishing it again once taken does not bring it back.
 - When none is left, the relay hands out the **last-resort** package, if the device published one as such (RFC 9750, section 5.1). It never reuses an ordinary one: the device deletes its private key after the first use.
 - A member could empty another's stock. Takes are limited per requester and per target (RFC 9420, section 16.8).
